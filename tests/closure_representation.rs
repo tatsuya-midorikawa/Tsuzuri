@@ -549,3 +549,167 @@ fn the_object_of_a_lambda_called_from_many_places_grows_with_the_calls_only() {
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }
+
+/// PB33: functions that are only called directly emit no `@tz.apply.*`, `@tz.env.*`, or
+/// `@tz.desc.*` adapters; partially applying or passing a function as a value emits them on demand.
+#[test]
+fn direct_only_functions_omit_closure_adapters() {
+    let direct_only = "\
+private def mix3 :: i64 -> i64 -> i64 -> i64
+fn mix3 a b c = a * 3 + b * 2 + c
+
+def pub3 :: i64 -> i64 -> i64 -> i64
+fn pub3 a b c = mix3 a b c + 1
+
+def rec fact :: i64 -> i64 -> i64
+fn rec fact n acc = if n <= 1 then acc else fact (n - 1) (acc * n)
+
+export def run :: i64 -> i64
+fn run x =
+    let arr = new [i64](4, \\i -> i * x)
+    pub3 x 2 3 + fact 5 1 + arr[1]
+";
+    let direct_module = analyze(direct_only).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&direct_module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&direct_module, llvm::Entry::Library, wasm).unwrap(),
+            "deterministic IR (wasm: {wasm})"
+        );
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.mix3("))
+        );
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.pub3("))
+        );
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.fact("))
+        );
+        assert!(
+            ir.lines()
+                .any(|line| line.starts_with("define ") && line.contains("@tz_run("))
+        );
+        assert!(!ir.contains("@tz.apply."), "wasm: {wasm}\n{ir}");
+        assert!(!ir.contains("@tz.env."), "wasm: {wasm}\n{ir}");
+        assert!(!ir.contains("@tz.desc."), "wasm: {wasm}\n{ir}");
+    }
+
+    let with_values = "\
+private def mix3 :: i64 -> i64 -> i64 -> i64
+fn mix3 a b c = a * 3 + b * 2 + c
+
+def pub3 :: i64 -> i64 -> i64 -> i64
+fn pub3 a b c = mix3 a b c + 1
+
+def rec fact :: i64 -> i64 -> i64
+fn rec fact n acc = if n <= 1 then acc else fact (n - 1) (acc * n)
+
+def apply3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64
+fn apply3 f a b c = f a b c
+
+export def run :: i64 -> i64
+fn run x =
+    let partial = pub3 x 2
+    partial 3 + apply3 mix3 x 2 3 + fact 5 1
+";
+    let values_module = analyze(with_values).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&values_module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&values_module, llvm::Entry::Library, wasm).unwrap(),
+            "deterministic IR (wasm: {wasm})"
+        );
+        assert!(ir.contains("@tz.apply.Main.pub3.2("), "wasm: {wasm}");
+        assert!(ir.contains("@tz.desc.Main.pub3.2 = "), "wasm: {wasm}");
+        assert!(ir.contains("@tz.apply.Main.mix3.0("), "wasm: {wasm}");
+        assert!(ir.contains("@tz.desc.Main.mix3.0 = "), "wasm: {wasm}");
+        assert!(!ir.contains("@tz.apply.Main.fact."), "wasm: {wasm}");
+        assert!(!ir.contains("@tz.desc.Main.fact."), "wasm: {wasm}");
+        assert!(!ir.contains("@tz.apply.Main.apply3."), "wasm: {wasm}");
+        assert!(!ir.contains("@tz.apply.Main.run."), "wasm: {wasm}");
+    }
+}
+
+/// PB33 + PB07: split codegen units emit cross-module closure adapters on demand without perturbing
+/// unrelated module units.
+#[test]
+fn split_units_handle_on_demand_adapters_across_modules() {
+    let helper = "def add3 :: i64 -> i64 -> i64 -> i64\nfn add3 a b c = a + b + c\n";
+    let other = "def keep :: i64 -> i64\nfn keep x = x * 7\n";
+    let main_direct = "Helper.add3 1 2 3 + Other.keep 4\n";
+    let main_partial = "let f = Helper.add3 1 2\nf 3 + Other.keep 4\n";
+    let options = llvm::EmitOptions {
+        entry: llvm::Entry::Console,
+        wasm: false,
+        wasm_simd128: false,
+        debug_output: false,
+        runtime_objects: true,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let module_names = &["Helper", "Main", "Other"];
+    let direct_mod = analyze_modules(&[
+        ("Helper.tz", helper),
+        ("Other.tz", other),
+        ("Main.tz", main_direct),
+    ])
+    .unwrap();
+    let partial_mod = analyze_modules(&[
+        ("Helper.tz", helper),
+        ("Other.tz", other),
+        ("Main.tz", main_partial),
+    ])
+    .unwrap();
+    let direct_units = llvm::emit_units(
+        &direct_mod,
+        options,
+        module_names,
+        llvm::split::SplitOptions::default(),
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    let partial_units = llvm::emit_units(
+        &partial_mod,
+        options,
+        module_names,
+        llvm::split::SplitOptions::default(),
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        direct_units
+            .iter()
+            .all(|unit| !unit.text.contains("tz.apply.Helper.add3")),
+        "direct-only build must not emit adapters for Helper.add3"
+    );
+    let helper_partial = partial_units
+        .iter()
+        .find(|unit| unit.name == "m.Helper")
+        .unwrap();
+    assert!(
+        helper_partial
+            .text
+            .contains("define hidden i64 @tz.apply.Helper.add3.2("),
+        "{}",
+        helper_partial.text
+    );
+    let other_direct = direct_units
+        .iter()
+        .find(|unit| unit.name == "m.Other")
+        .unwrap();
+    let other_partial = partial_units
+        .iter()
+        .find(|unit| unit.name == "m.Other")
+        .unwrap();
+    assert_eq!(
+        other_direct.text, other_partial.text,
+        "unrelated module unit stays byte-for-byte identical"
+    );
+}

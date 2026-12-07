@@ -543,3 +543,31 @@ fn curries_builtins_methods_module_functions_and_pipelines() {
     .unwrap();
     llvm::emit(&module, llvm::Entry::Console).unwrap();
 }
+
+#[test]
+fn on_demand_adapters_follow_partial_application_and_higher_order_use() {
+    let direct = analyze(
+        "def add3 :: i32 -> i32 -> i32 -> i32\nfn add3 a b c = a + b + c\ndef answer :: i32\nfn answer = add3 1 2 3",
+    )
+    .unwrap();
+    let direct_ir = llvm::emit(&direct, llvm::Entry::Library).unwrap();
+    assert_eq!(
+        direct_ir,
+        llvm::emit(&direct, llvm::Entry::Library).unwrap()
+    );
+    assert!(!direct_ir.contains("@tz.apply.Main.add3."));
+    assert!(!direct_ir.contains("@tz.desc.Main.add3."));
+
+    let partial = analyze(
+        "def add3 :: i32 -> i32 -> i32 -> i32\nfn add3 a b c = a + b + c\ndef answer :: i32\nfn answer = { let f = add3 1; f 2 3 }",
+    )
+    .unwrap();
+    let partial_ir = llvm::emit(&partial, llvm::Entry::Library).unwrap();
+    assert_eq!(
+        partial_ir,
+        llvm::emit(&partial, llvm::Entry::Library).unwrap()
+    );
+    assert!(partial_ir.contains("@tz.apply.Main.add3.1("));
+    assert!(partial_ir.contains("@tz.desc.Main.add3.1 = "));
+    assert!(!partial_ir.contains("@tz.apply.Main.answer."));
+}

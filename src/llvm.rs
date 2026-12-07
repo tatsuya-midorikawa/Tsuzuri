@@ -3271,15 +3271,48 @@ fn emit_program_in_sections(
         &mut globals,
         &mut specializations,
     ));
-    call_specialization::emit_workers(
-        module,
-        &mut builtins,
-        &mut intrinsics,
-        &mut globals,
-        &mut specializations,
-        drain,
-        &mut output,
-    );
+    // PB33: emit closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) on demand only for
+    // functions actually converted into closure values, iterating with specialized workers to a
+    // fixpoint so closures created inside workers and borrowed workers requested by adapters are
+    // all covered in deterministic visit order.
+    let mut emitted_closures = BTreeSet::new();
+    loop {
+        call_specialization::emit_workers(
+            module,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+            drain,
+            &mut output,
+        );
+        let mut pending: Vec<usize> = globals
+            .closure_wrappers
+            .difference(&emitted_closures)
+            .copied()
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        pending.sort_unstable_by_key(|&id| (emitted_names.order_pos[id], id));
+        for id in pending {
+            emitted_closures.insert(id);
+            let function = &module.functions[id];
+            let start = output.len();
+            output.push_str(&closure_wrappers(
+                module,
+                function,
+                id,
+                &mut builtins,
+                &mut intrinsics,
+                &mut globals,
+                &mut specializations,
+            ));
+            if let Some(marks) = &mut globals.traps {
+                marks.source(&output[start..], function);
+            }
+        }
+    }
     *exhausted = specializations.exhausted();
     // The functions passed to the host as callbacks or Block invoke functions get ABI wrappers,
     // in deterministic visit order so unreached dependency functions do not shift their order (PB28).
@@ -3466,6 +3499,10 @@ entry:\n\
         &mut globals,
         &mut specializations,
     ));
+    debug_assert!(
+        globals.closure_wrappers.is_subset(&emitted_closures),
+        "closure wrapper demanded after closure_wrappers fixpoint loop"
+    );
     // Only a program that reads `Env.args` receives argc and argv; other entries keep `@main()`.
     let uses_args = intrinsics.contains("declare void @tsuzuri_os_set_args(i32, ptr)");
     if entry != Entry::BenchRunner && intrinsics.contains("declare i64 @tsuzuri_bench_now()") {
@@ -4849,6 +4886,7 @@ struct WorkerFunctionChunk {
     recursive_types: BTreeSet<Type>,
     shared_types: BTreeSet<(Type, bool)>,
     anchor_types: BTreeSet<Type>,
+    closure_wrappers: BTreeSet<usize>,
     callbacks: BTreeSet<usize>,
     objc_blocks: BTreeSet<usize>,
     data_symbols: BTreeMap<String, Span>,
@@ -4887,15 +4925,6 @@ fn emit_one_function(
         specializations,
     );
     output.push_str(&emitter.emit());
-    output.push_str(&closure_wrappers(
-        module,
-        function,
-        id,
-        builtins,
-        intrinsics,
-        globals,
-        specializations,
-    ));
     if function.exported {
         let wrapper = if host_abi::extended(function)
             || (!wasm && host_abi::has_handle_parameter(function))
@@ -4972,15 +5001,6 @@ fn emit_function_worker(
         &mut specializations,
     );
     text.push_str(&emitter.emit());
-    text.push_str(&closure_wrappers(
-        module,
-        function,
-        id,
-        &mut builtins,
-        &mut intrinsics,
-        &mut globals,
-        &mut specializations,
-    ));
     if function.exported {
         let wrapper = if host_abi::extended(function)
             || (!wasm && host_abi::has_handle_parameter(function))
@@ -5021,6 +5041,7 @@ fn emit_function_worker(
         recursive_types: globals.recursive_types,
         shared_types: globals.shared_types,
         anchor_types: globals.anchor_types,
+        closure_wrappers: globals.closure_wrappers,
         callbacks: globals.callbacks,
         objc_blocks: globals.objc_blocks,
         data_symbols: globals.data_symbols,
@@ -5146,6 +5167,7 @@ fn merge_worker_chunk(
     globals.recursive_types.append(&mut chunk.recursive_types);
     globals.shared_types.append(&mut chunk.shared_types);
     globals.anchor_types.append(&mut chunk.anchor_types);
+    globals.closure_wrappers.append(&mut chunk.closure_wrappers);
     globals.callbacks.append(&mut chunk.callbacks);
     globals.objc_blocks.append(&mut chunk.objc_blocks);
     for (symbol, span) in chunk.data_symbols {
@@ -5200,6 +5222,8 @@ struct Globals {
     shared_types: BTreeSet<(Type, bool)>,
     /// W23: anchored value types whose `@tz.anchor.type.*` and `@tz.anchor.drop.*` helpers are emitted.
     anchor_types: BTreeSet<Type>,
+    /// PB33: function IDs whose closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) are referenced.
+    closure_wrappers: BTreeSet<usize>,
     /// The user drop of each Drop type's `codegen_identity`, `identity_drops` (A29).
     user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
     /// User functions the program hands to the host as C function pointers.
@@ -5397,6 +5421,7 @@ impl Default for Globals {
             recursive_types: BTreeSet::new(),
             shared_types: BTreeSet::new(),
             anchor_types: BTreeSet::new(),
+            closure_wrappers: BTreeSet::new(),
             user_drops: std::sync::Arc::default(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),

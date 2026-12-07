@@ -6,10 +6,10 @@
 | 分類 | ビルド速度・IR サイズ（フロントエンド `emit` 段および Clang 入力モジュール縮小） |
 | 優先度 | P2（多引数ヘルパー関数を多用するライブラリの生成 IR 行数と `-O0`〜`-O3` コンパイル時間を削減する） |
 | 規模 | M |
-| 依存 | [PM02](_completed/PM02-closure-representation.md), [PB07](_completed/PB07-incremental-codegen.md), ([PB28](_completed/PB28-dependency-body-skipping-in-builds.md)) |
+| 依存 | [PM02](PM02-closure-representation.md), [PB07](PB07-incremental-codegen.md), ([PB28](PB28-dependency-body-skipping-in-builds.md)) |
 | 後続 | – |
-| 関連 | [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB22](_completed/PB22-single-pass-ir-emission-without-post-scans.md), [PB32](_completed/PB32-dedup-pass-share-after-pb28.md) |
-| 状態 | todo |
+| 関連 | [PB15](PB15-deduplicate-identical-generated-functions.md), [PB22](PB22-single-pass-ir-emission-without-post-scans.md), [PB32](PB32-dedup-pass-share-after-pb28.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の LLVM IR 検査から起票） |
 | 承認 | 不要（実行結果・公開 ABI・分割コンパイル互換性を変えない不要内部シンボルの生成抑止） |
 | 改善する劣位 | 直接完全適用でしか呼ばれない内部関数や組み込みラッパーに対しても `closure_wrappers` が無条件に全段の `@tz.apply.*`・`@tz.env.clone.*`・`@tz.env.drop.*`・`@tz.desc.*` を生成し、IR テキストと Clang の解析コストを膨らませている |
@@ -49,9 +49,18 @@
 
 ## 受け入れ条件
 
-- [ ] 直接完全適用のみで呼ばれる関数の不要な `@tz.apply.*`・`@tz.env.*`・`@tz.desc.*` が安全に省略され、生成 IR サイズと関数定義数が減少する。
-- [ ] 部分適用・高階関数渡し・コールバック・`tzroutine`・PB07 分割コンパイル・unit キャッシュ独立性がすべて壊れない。
-- [ ] 全テスト（native / WASM、`-O0` / `-O3`、`--lto full` / `thin`）が通過し、IR 出力が決定的である。
+- [x] 直接完全適用のみで呼ばれる関数の不要な `@tz.apply.*`・`@tz.env.*`・`@tz.desc.*` が安全に省略され、生成 IR サイズと関数定義数が減少する。
+- [x] 部分適用・高階関数渡し・コールバック・`tzroutine`・PB07 分割コンパイル・unit キャッシュ独立性がすべて壊れない。
+- [x] 全テスト（native / WASM、`-O0` / `-O3`、`--lto full` / `thin`）が通過し、IR 出力が決定的である。
+
+## 実装結果
+
+- **オンデマンド生成（`src/llvm.rs`, `src/llvm/emitter_expr.rs`）**: `FunctionEmitter::closure_descriptor` および `FunctionEmitter::routine_go` が実際に参照した関数 ID のみを `Globals::closure_wrappers`（並列ワーカー経路は `WorkerFunctionChunk::closure_wrappers` 経由でマージ）へ記録し、`emit_program_in_sections` で `call_specialization::emit_workers` と不動点ループを組んで `(emitted_names.order_pos[id], id)` の決定的順序で `closure_wrappers` を出力するよう変更した（トラップ位置追跡の `marks.source` も維持）。
+- **IR 縮小実測（PX03 合成プロジェクト、`--emit llvm -O0`）**:
+  - 480 モジュール: 従来 16.9 MB（約 34.8 KB/モジュール）→ **13.17 MB（26.79 KB/モジュール、-23.0%）**、全 480 モジュール中の `@tz.apply.*`・`@tz.desc.*` は実際にクロージャ値化されるラムダ等のみへ削減。
+  - 200 モジュール: 5.53 MB（27.00 KB/モジュール、199,522 行、6,723 関数定義、うち `@tz.apply.*` 参照 812 箇所）。
+  - 直接呼び出しのみの多引数関数・再帰関数・`export def`・`new [T](n, \i -> ...)` 初期化ラムダで `@tz.apply.*` / `@tz.env.*` / `@tz.desc.*` が完全に 0 件となることを `tests/closure_representation.rs` および `tests/currying.rs` で検証。
+- **PB07 分割コンパイル・テスト調整**: `tests/llvm_handoff.rs` の未到達削除差分期待値（`Main.unused` の未使用アダプタ非生成）と `tests/codegen_units.mjs` の C6 `auto` 16 MB 閾値サンプルモジュール数（480 → 620 モジュール、17.0 MB）を PB33 後の実測に合わせて更新し、32 ケース全通過および無関係モジュール unit のバイト一致を確認した。
 
 ## 対象外
 

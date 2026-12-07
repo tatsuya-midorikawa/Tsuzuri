@@ -2560,6 +2560,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         count: usize,
         environment: &str,
     ) -> String {
+        self.globals.closure_wrappers.insert(id);
         let name = self.globals.function_name(id);
         let value = self.value(format!(
             "insertvalue %tz.closure zeroinitializer, ptr @tz.desc.{name}.{count}, 0"
@@ -2607,6 +2608,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // The lowering turns every lambda into a `Closure` of its lifted function; anything else
         // would still run through the adapter it points to.
         let start = if let TypedExprKind::Closure(id, captures) = &task.kind {
+            self.globals.closure_wrappers.insert(*id);
             let name = self.globals.function_name(*id);
             let count = captures.len();
             self.intrinsics.insert(format!(
