@@ -692,81 +692,6 @@ impl<'w, 'a> Lower<'w, 'a> {
             .collect()
     }
 
-    /// The values that an instruction reads.
-    fn for_each_use(&self, inst: Inst<'a>, mut visit: impl FnMut(u32)) {
-        let func = self.func;
-        let mut op = |operand: Op| {
-            if let Op::Local(id) = operand {
-                visit(id);
-            }
-        };
-        match inst {
-            Inst::Bin { a, b, .. }
-            | Inst::ICmp { a, b, .. }
-            | Inst::FCmp { a, b, .. }
-            | Inst::ShuffleVector { a, b, .. } => {
-                op(a);
-                op(b);
-            }
-            Inst::FNeg { a, .. } | Inst::Cast { a, .. } | Inst::Freeze { a, .. } => op(a),
-            Inst::Select { cond, a, b, .. } => {
-                op(cond);
-                op(a);
-                op(b);
-            }
-            Inst::Load { ptr, .. } => op(ptr),
-            Inst::Store { val, ptr, .. } | Inst::AtomicRmw { val, ptr, .. } => {
-                op(val);
-                op(ptr);
-            }
-            Inst::Gep {
-                base, start, len, ..
-            } => {
-                op(base);
-                for &(_, index) in &func.gep_idx[start as usize..(start + len) as usize] {
-                    op(index);
-                }
-            }
-            Inst::ExtractValue { agg, .. } => op(agg),
-            Inst::InsertValue { agg, val, .. } => {
-                op(agg);
-                op(val);
-            }
-            Inst::ExtractElement { vec, idx, .. } => {
-                op(vec);
-                op(idx);
-            }
-            Inst::InsertElement { vec, elem, idx, .. } => {
-                op(vec);
-                op(elem);
-                op(idx);
-            }
-            Inst::Call {
-                callee, start, len, ..
-            } => {
-                if let Callee::Indirect(pointer) = callee {
-                    op(pointer);
-                }
-                for argument in &func.call_args[start as usize..(start + len) as usize] {
-                    op(argument.op);
-                }
-            }
-            Inst::CmpXchg { ptr, cmp, new, .. } => {
-                op(ptr);
-                op(cmp);
-                op(new);
-            }
-            Inst::Ret { val, .. } => op(val),
-            Inst::CondBr { cond, .. } | Inst::Switch { cond, .. } => op(cond),
-            // A phi reads its values on the edges that enter it.
-            Inst::Phi { .. }
-            | Inst::Alloca { .. }
-            | Inst::Fence
-            | Inst::Unreachable
-            | Inst::Br { .. } => {}
-        }
-    }
-
     /// The value that an instruction defines.
     fn defined_value(inst: Inst<'a>) -> Option<u32> {
         match inst {
@@ -879,7 +804,7 @@ impl<'w, 'a> Lower<'w, 'a> {
             for index in block.first..block.last {
                 let inst = func.insts[index as usize];
                 step += 1;
-                self.for_each_use(inst, |value| {
+                func.for_each_use(inst, |value| {
                     if let Some(slot) = last_use.get_mut(value as usize) {
                         *slot = (*slot).max(step);
                     }
