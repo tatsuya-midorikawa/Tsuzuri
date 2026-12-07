@@ -61,6 +61,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::AnchorRead
         | Builtin::AnchorReadShared
         | Builtin::AnchorUpdate
+        | Builtin::BumpArenaInitSlice
         | Builtin::DomainRun => Position::Inline,
 
         Builtin::RoutineGo
@@ -424,6 +425,15 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BoolUnlikely
         | Builtin::Ignore
         | Builtin::ArenaNextId
+        | Builtin::BumpArenaNew
+        | Builtin::BumpArenaDrop
+        | Builtin::BumpArenaReset
+        | Builtin::BumpArenaAllocatedBytes
+        | Builtin::BumpArenaCapacity
+        | Builtin::BumpArenaAllocBytes
+        | Builtin::BumpArenaCopySlice
+        | Builtin::BumpArenaFillSlice
+        | Builtin::BumpArenaAlloc
         | Builtin::BenchNow
         | Builtin::BenchConsume
         | Builtin::AllocCounter

@@ -3727,6 +3727,9 @@ entry:\n\
     if runtime_symbols.prefix("tz.rec.") {
         runtime_symbols.append(&mut output, include_str!("runtime/recursive.ll"));
     }
+    if runtime_symbols.prefix("tz.bump.") {
+        runtime_symbols.append(&mut output, bulk::BUMP_ARENA_RUNTIME);
+    }
     // A counting build also lets a WASM host allocate the buffer that `tsuzuri_alloc_stats` fills.
     // The tzroutine runtime of JSPI allocates its records and its stacks with it (TZ09).
     if uses_host_abi(module)
@@ -8772,6 +8775,9 @@ fn emit_builtin(
         builtin if builtin.name().starts_with("Math.") => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
+        builtin if builtin.is_bump_arena() => {
+            emit_typed_builtin(instance, ty, module, intrinsics, globals)
+        }
         Builtin::GpuOpen
         | Builtin::GpuFeatures
         | Builtin::GpuRun
@@ -9260,6 +9266,8 @@ fn emit_typed_builtin(
         emitter.rational_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Vec.") {
         emitter.vector_builtin(instance, ty)
+    } else if instance.builtin.is_bump_arena() {
+        emitter.bump_arena_builtin(instance, ty)
     } else if instance.builtin.shared_kind().is_some() {
         emitter.shared_builtin(instance, ty)
     } else if instance.builtin.is_anchor() {

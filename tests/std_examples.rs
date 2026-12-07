@@ -23,6 +23,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Bench", 2),
     ("BigInt", 4),
     ("Blas", 4),
+    ("BumpArena", 10),
     ("Cbor", 4),
     ("Channel", 0),
     ("Char", 6),

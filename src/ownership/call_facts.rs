@@ -635,6 +635,7 @@ pub(in crate::ownership) struct JointFacts {
 ///   `RwMutex.with_read` (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and
 ///   `Timer.__reset`,
 ///   `Ticker.__reset`,
+///   `BumpArena.__reset`,
 ///   `WaitGroup.add`, `Semaphore.acquire`, `Semaphore.try_acquire`, `Semaphore.release`,
 ///   `Context.__with_timeout` and `Context.__with_deadline` (take integers).
 /// - Lend a `ref mut` to a callback and store nothing themselves: `Mutex.with_lock`,

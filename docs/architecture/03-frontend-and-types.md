@@ -378,6 +378,13 @@ arena ID は std 専用の組み込み関数 `Arena.__next_id`（`Builtin::Arena
 既定の wasm32（atomics 機能なし）では LLVM の WebAssembly backend が atomic 命令を通常の load／add／store へ下げ、`--wasm-feature threads` では `i64.atomic.rmw.add` になります。どちらも WASM の import は増えません。Arena を使わないプログラムの IR は変わりません。
 std の Arena 関数は他の std の generic 関数と同じく利用者コードから到達した要素型ごとに特殊化され、特殊化の上限（65,536 件）に数えます。検証は `cargo test --locked --test arena` と `cargo build --release --locked && node tests/features.mjs target/release/tsuzuri arena`（`TSUZURI_TSAN=1` での並列採番を含む）で行っています。
 
+### BumpArena（C17）
+
+`BumpArena.BumpArena` は `tsuzuri-stdlib` の `RESERVED_MODULES`・`opaque_record` と `src/stdlib.rs` の `OPT_IN` に登録した不透明標準レコード（`record BumpArena { state: i64 }` + `instance Drop<BumpArena>`）であり、新規 `Type` バリアントは追加しません。`state` はヒープ上の状態ヘッダ `{ ptr cursor, ptr end, ptr current, ptr first, i64 allocated, i64 total_cap, i64 next_cap }` を指し、`first` から単方向連結リストでチャンク `{ ptr next, i64 capacity }`（64-bit・wasm32 共通 16B ヘッダ + ペイロード）を管理します。
+
+- **高速経路とチャンク再利用（`src/llvm_bulk.rs`）**: `emit_bump_alloc` がインラインで `cursor` のアラインメント補正（`(-ptrtoint(cursor)) & (align - 1)`・`getelementptr inbounds` でポインタ由来性を維持）と残容量比較を行い、収まる場合は数命令のポインタ加算で完了します。溢れた場合のみ `cold noinline` の `@tz.bump.alloc_slow` へ遷移し、`current.next` 以降の既存チャンクを再利用するか、末尾に 2 倍成長の新規チャンクを連結します（既存チャンクの `realloc` 移動を行わないためポインタ不動性を保証）。`@tz.bump.reset` は `current = first`・`cursor = first + 16`・`allocated = 0` に戻す純 $O(1)$ 処理で、2 バッチ目以降の OS ヒープ確保・解放を 0 回にします。`@tz.bump.drop` は `first` から全チャンクと状態ヘッダを解放します。`BUMP_ARENA_RUNTIME` は `runtime_symbols.prefix("tz.bump.")` が真のときのみ出力するため、未使用プログラムの IR は変化しません。
+- **安全性検査**: `Type::is_unsync_record` に `"BumpArena.BumpArena"` を追加して `Send` 可・非 `Sync` とし、不透明レコードにより `Type::is_frozen` が偽となるため LLVM の `readonly`/`noalias` 属性は付与されません。`src/polymorph/specializer.rs` の `validate_bump_arena_element` が `is_copy && !needs_drop && !carries_loans` を特殊化時に検証し、`src/ownership/checker_body.rs` で `BumpArena.__copy_slice` の第 0 引数と `BumpArena.__init_slice` の第 1 引数を返却 loan から除外することで、`std/BumpArena.tz` の名前付き領域 `{r}` 契約（結果スライス寿命を `arena` のみに束縛）を健全に成立させています。検証は `tests/bump_arena.rs`（`suite_ownership`、native/wasm32 の `-O0`/`-O3`・`Alloc` 0 確保検証・ASan/UBSan・`E1013`/`E1014`/非 `Sync`/`E1005` 拒否）および `tests/std_argument_order.rs`・`tests/std_examples.rs` で行っています。
+
 ### Rc／Arc（C10 Phase 2）
 
 共有ポインタは `Type::Shared(Box<Type>, SharedKind)`（`Rc`・`RcWeak`・`Arc`・`ArcWeak`）で、std のソースを持たない組み込み型です。`resolve_type` が `Rc<T>`・`Rc.Weak<T>`・`Arc<T>`・`Arc.Weak<T>`（`std::` 付きも）を `Vec` と同じく宣言の解決より先に読み、`builtin_type_head` が公開型の検査・型エイリアスの展開・制約の収集で名前の解決を飛ばします。型名 `Rc`・`Arc` は `Vec` と同じく利用者の宣言に使えません（`E1001`）。関数は `Builtin::RcNew`〜`Builtin::ArcPtrEq` の 18 個で、`Builtin::shared_kind` と `SharedOperation` が `Rc`／`Arc` の同じ処理を引きます。`new` は予約語のまま、parser の `dot_member` がドットの後ろでだけメンバー名として読みます。
