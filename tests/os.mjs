@@ -2166,6 +2166,37 @@ def main :: unit -> i32 = \\() ->
     ]);
     assert.equal(nativeGuard.stderr, "E\n");
 
+    // E27 review regression: writing to a stdout pipe whose reader has exited must return
+    // Result.Error (EPIPE) instead of terminating the process with SIGPIPE.
+    if (process.platform !== "win32") {
+      const brokenPipeProg = program("broken-stdout-pipe", `
+def main :: unit -> i32 = \\() ->
+    let payload = new [ubyte](4096, \\_ -> 65ubyte)
+    let mut result = "ok"
+    for _ in 0 ..< 512 do
+        match File.write_slice (File.stdout ()) (ref payload) with
+        | Result.Ok () -> ()
+        | Result.Error e ->
+            result = Os.message (ref e)
+            break
+    let msg = Utf8String.from_string (result + "\\n")
+    let _ = File.write_slice (File.stderr ()) (Utf8String.as_bytes (ref msg))
+    0
+`);
+      const bin = brokenPipeProg(optimization);
+      const epipeResult = await new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(bin, [], { cwd: nativeDir, stdio: ["ignore", "pipe", "pipe"] });
+        let stderrText = "";
+        child.stderr.on("data", chunk => { stderrText += chunk.toString("utf8"); });
+        child.stdout.destroy();
+        child.on("error", rejectPromise);
+        child.on("close", (code, signal) => resolvePromise({ code, signal, stderrText }));
+      });
+      assert.equal(epipeResult.signal, null, `must not be killed by SIGPIPE: ${JSON.stringify(epipeResult)}`);
+      assert.equal(epipeResult.code, 0, epipeResult.stderrText);
+      assert.match(epipeResult.stderrText, /^other \(os error \d+\)\n$/);
+    }
+
     const wasiGuard = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiBuild("stdclose", optimization), "/work", wasiDir], {
       env: { ...process.env, TZ_WASI_ENV: "{}" }, input: Buffer.from([120, 121]), encoding: "utf8", timeout: 180_000,
     });
