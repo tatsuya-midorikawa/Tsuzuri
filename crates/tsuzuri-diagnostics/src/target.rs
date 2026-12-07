@@ -794,11 +794,11 @@ mod tests {
         ] {
             assert_eq!(Platform::new(Some(triple)).shared_extension(), extension);
         }
-        // What `src/runtime/cpu.c` detects: CPUID on x86-64 off Windows, hwcap on a Linux AArch64.
+        // What `src/runtime/cpu.c` detects: CPUID on x86-64, hwcap on a Linux AArch64.
         for (triple, levels) in [
             (X86_64LinuxGnu, 0b1110),
-            (X86_64WindowsMsvc, 0),
-            (X86_64WindowsGnu, 0),
+            (X86_64WindowsMsvc, 0b1110),
+            (X86_64WindowsGnu, 0b1110),
             (Aarch64LinuxGnu, 0b11_0000),
             (Aarch64LinuxMusl, 0b11_0000),
             (Aarch64AppleDarwin, 0),

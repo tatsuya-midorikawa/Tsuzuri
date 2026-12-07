@@ -3678,6 +3678,7 @@ typedef struct {
     _Atomic int reader_woke;
     _Atomic int writer_woke;
     size_t sent_before_block;
+    _Atomic size_t extra_sent;
 } pr21_duplex_ctx;
 static void pr21_duplex_reader(void *env) {
     pr21_duplex_ctx *ctx = env;
@@ -3697,6 +3698,7 @@ static void pr21_duplex_writer(void *env) {
     pr21_duplex_ctx *ctx = env;
     char chunk[4096];
     memset(chunk, 'W', sizeof chunk);
+    int parked = 0;
     for (;;) {
 #if defined(_WIN32)
         int n = send(ctx->fds[0], chunk, (int)sizeof chunk, 0);
@@ -3704,10 +3706,17 @@ static void pr21_duplex_writer(void *env) {
         ssize_t n = send(ctx->fds[0], chunk, sizeof chunk, 0);
 #endif
         if (n > 0) {
-            atomic_store_explicit(&ctx->writer_woke, 1, memory_order_release);
-            return;
+            if (parked) {
+                atomic_store_explicit(&ctx->writer_woke, 1, memory_order_release);
+                return;
+            }
+            /* On Windows TCP loopback, queued bytes can move into the peer buffer between
+             * pre-fill and writer startup; keep refilling until send actually blocks. */
+            atomic_fetch_add_explicit(&ctx->extra_sent, (size_t)n, memory_order_release);
+            continue;
         }
         CHECK(sock_would_block());
+        parked = 1;
         CHECK(tzr_netpoll_wait((intptr_t)ctx->fds[0], 1, 5000000000LL, pr21_open_cb, ctx->handle) == 0);
     }
 }
@@ -3811,6 +3820,7 @@ static void test_netpoll_high_concurrency_and_cancel(void) {
     atomic_store_explicit(&pr21_open_flags[500], 1, memory_order_release);
     atomic_store(&dup.reader_woke, 0);
     atomic_store(&dup.writer_woke, 0);
+    atomic_store(&dup.extra_sent, 0);
     /* Fill fds[0]'s send buffer until non-blocking send hits EAGAIN / WSAEWOULDBLOCK. */
     char fill[16384];
     memset(fill, 'F', sizeof fill);
@@ -3839,7 +3849,8 @@ static void test_netpoll_high_concurrency_and_cancel(void) {
     /* Now drain the send buffer on the peer so the writer wakes up. */
     char drain[16384];
     size_t drained = 0;
-    while (!atomic_load_explicit(&dup.writer_woke, memory_order_acquire) || drained < dup.sent_before_block) {
+    while (!atomic_load_explicit(&dup.writer_woke, memory_order_acquire)
+           || drained < dup.sent_before_block + atomic_load_explicit(&dup.extra_sent, memory_order_acquire)) {
 #if defined(_WIN32)
         int n = recv(dup.fds[1], drain, (int)sizeof drain, 0);
 #else
