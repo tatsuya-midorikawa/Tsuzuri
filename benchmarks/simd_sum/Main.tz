@@ -1,0 +1,112 @@
+// PR22: one horizontal sum per chunk of a loaded vector, added into an i64, for 8 integer vector shapes. The
+// measurement and its harnesses are bench.c (native) and bench.mjs (wasm32).
+
+def sums_i8ux16 :: ref [ubyte] -> i64
+fn sums_i8ux16 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 16 do
+        let chunk: i8ux16 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 16
+    total
+
+def sums_i8ux32 :: ref [ubyte] -> i64
+fn sums_i8ux32 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 32 do
+        let chunk: i8ux32 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 32
+    total
+
+def sums_i16x8 :: ref [i16] -> i64
+fn sums_i16x8 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 8 do
+        let chunk: i16x8 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 8
+    total
+
+def sums_i16x16 :: ref [i16] -> i64
+fn sums_i16x16 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 16 do
+        let chunk: i16x16 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 16
+    total
+
+def sums_i32x4 :: ref [i32] -> i64
+fn sums_i32x4 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 4 do
+        let chunk: i32x4 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 4
+    total
+
+def sums_i32x8 :: ref [i32] -> i64
+fn sums_i32x8 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 8 do
+        let chunk: i32x8 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 8
+    total
+
+def sums_i64x2 :: ref [i64] -> i64
+fn sums_i64x2 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 2 do
+        let chunk: i64x2 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 2
+    total
+
+def sums_i64x4 :: ref [i64] -> i64
+fn sums_i64x4 data =
+    let mut total = 0
+    let mut index = 0
+    while index <= data.length - 4 do
+        let chunk: i64x4 = Simd.load data index
+        total = total + (Simd.sum_lanes chunk) as i64
+        index = index + 4
+    total
+
+/// The little-endian word `index` of `width` bytes.
+def word :: ref [ubyte] -> i64 -> i64 -> i64
+fn word bytes width index =
+    let mut value = 0
+    for byte in 0 ..< width do value = value ||| ((bytes[width * index + byte] as i64) <<< (8 * byte))
+    value
+
+/// Runs kernel `kernel` (0 to 7: i8ux16, i8ux32, i16x8, i16x16, i32x4, i32x8, i64x2, i64x4) `passes` times over the
+/// bytes (the wider lanes over the bytes as little-endian words) and returns the sum of the results.
+export def run :: ref [ubyte] -> own i64 -> own i64 -> i64
+fn run bytes kernel passes =
+    let width = if kernel < 2 then 1 elif kernel < 4 then 2 elif kernel < 6 then 4 else 8
+    let halves = Array.init (if width == 2 then bytes.length / 2 else 0) (\i -> (word bytes 2 i) as i16)
+    let words = Array.init (if width == 4 then bytes.length / 4 else 0) (\i -> (word bytes 4 i) as i32)
+    let longs = Array.init (if width == 8 then bytes.length / 8 else 0) (\i -> word bytes 8 i)
+    let mut total = 0
+    for pass in 0 ..< passes do
+        // A barrier that may write memory: each pass reads the bytes again.
+        Bench.consume pass
+        total = total + (match kernel with
+            | 0 -> sums_i8ux16 bytes
+            | 1 -> sums_i8ux32 bytes
+            | 2 -> sums_i16x8 (ref halves)
+            | 3 -> sums_i16x16 (ref halves)
+            | 4 -> sums_i32x4 (ref words)
+            | 5 -> sums_i32x8 (ref words)
+            | 6 -> sums_i64x2 (ref longs)
+            | _ -> sums_i64x4 (ref longs))
+    total

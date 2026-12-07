@@ -178,7 +178,11 @@ pub(super) fn multiversion(
                     let Some(call) = call_of(line) else {
                         continue;
                     };
-                    let wide_edge = simd::holds_wide_vector(&line[..=call.close], &wide);
+                    // An LLVM intrinsic (`@llvm.vector.reduce.add.v8i32` from `Simd.sum_lanes`) is
+                    // lowered inside each version with that version's features: no ABI boundary,
+                    // and no body to version.
+                    let wide_edge = !call.name.starts_with("@llvm.")
+                        && simd::holds_wide_vector(&line[..=call.close], &wide);
                     if wide_edge && !bodies.contains_key(call.name) {
                         return Err(Diagnostic::of(
                             DiagnosticKind::CpuFunctionWideVectorBoundary,

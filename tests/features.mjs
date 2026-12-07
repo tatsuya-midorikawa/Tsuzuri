@@ -1079,6 +1079,18 @@ const suites = {
         }
         return [`${width === 128 ? "vector" : "wide"}_i${bits}${unsigned ? "u" : ""}`, [seed, shift], BigInt.asIntN(64, expected)];
       }))))),
+      // PR22: lane i is `high` where bit i of the pattern is set and `low` elsewhere, and the lanes add modulo 2^bits:
+      // all lanes 255ubyte, MIN and MAX mixed, and the sums that cross the top of the lane type.
+      ...[[8, 16], [8, 32], [16, 8], [16, 16], [32, 4], [32, 8], [64, 2], [64, 4]].flatMap(([bits, lanes]) => [false, true].flatMap((unsigned) => {
+        const cast = (value) => unsigned ? BigInt.asUintN(bits, value) : BigInt.asIntN(bits, value);
+        const top = (1n << BigInt(bits - 1)) - 1n, bottom = -(1n << BigInt(bits - 1));
+        const pairs = unsigned ? [[-1n, -1n], [-1n, 0n], [-1n, top + 1n], [top, top + 1n]] : [[top, bottom], [bottom, top], [top, top], [bottom, -1n]];
+        return [0n, -1n, 0x5555555555555555n, -0x5a5a5a5a5a5a5a5bn, 1n << BigInt(lanes - 1)].flatMap((pattern) => pairs.map(([high, low]) => {
+          let total = 0n;
+          for (let lane = 0; lane < lanes; lane++) total += cast((pattern >> BigInt(lane)) & 1n ? high : low);
+          return [`lanes_i${bits}${unsigned ? "u" : ""}x${lanes}`, [pattern, BigInt.asIntN(64, high), BigInt.asIntN(64, low)], BigInt.asIntN(64, cast(total))];
+        }));
+      })),
       ["float_semantics", [], 1], ["float_order", [], 1], ["simd_owned", [], 42n], ["mask_storage", [], 1],
       ...[0n, 1n, 4n].map((index) => ["simd_load", [index], 10n + index * 4n]),
       ["operator_method", [41n], 42n],
