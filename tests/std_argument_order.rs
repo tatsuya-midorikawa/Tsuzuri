@@ -550,6 +550,8 @@ fn the_builtins_take_the_subject_last() {
         matches!(
             (module, core(ty)),
             ("Array", BuiltinType::Array(_) | BuiltinType::ArrayView(_))
+                // D18: the bytes of a word load or store, a module of builtins only.
+                | ("Bytes", BuiltinType::Array(_) | BuiltinType::ArrayView(_))
                 | ("List", BuiltinType::List(_))
                 | ("Vec", BuiltinType::Vec(_))
                 | ("String", BuiltinType::Concrete(Type::String))
@@ -563,7 +565,7 @@ fn the_builtins_take_the_subject_last() {
         let Some((module, _)) = name.split_once('.') else {
             continue;
         };
-        if !["Array", "List", "Vec", "String", "Utf8String"].contains(&module) {
+        if !["Array", "Bytes", "List", "Vec", "String", "Utf8String"].contains(&module) {
             continue;
         }
         let parameters = builtin.scheme().parameters;

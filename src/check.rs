@@ -2273,6 +2273,23 @@ pub enum Builtin {
     IntCheckedLcm,
     IntDivFloor,
     IntRemFloor,
+    /// `Bytes.load_u16_le :: i64 -> ref [ubyte] -> i16u` (D18) and the other loads read the `W` bytes from the
+    /// position as an unsigned integer, in little-endian (`_le`) or big-endian (`_be`) order: one unaligned load
+    /// after one check `W <= length && 0 <= position <= length - W` (`BoundsCheck`).
+    BytesLoadU16Le,
+    BytesLoadU16Be,
+    BytesLoadU32Le,
+    BytesLoadU32Be,
+    BytesLoadU64Le,
+    BytesLoadU64Be,
+    /// `Bytes.store_u16_le :: i64 -> i16u -> ref mut [ubyte..] -> unit` (D18) and the other stores write the word
+    /// in that order after the same check, so a store out of range writes no byte.
+    BytesStoreU16Le,
+    BytesStoreU16Be,
+    BytesStoreU32Le,
+    BytesStoreU32Be,
+    BytesStoreU64Le,
+    BytesStoreU64Be,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).

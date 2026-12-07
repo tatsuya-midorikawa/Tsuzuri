@@ -412,7 +412,7 @@ driver (src/driver.rs)        同じディレクトリの .tz/.tt/.tc をファ�
   宣言文字列を登録し重複させない。**演算子と組み込み関数で同じ intrinsic を使う**（`binary`／`cast` と揃える）。
 - 組み込み関数名はユーザーのトップレベル関数名として再定義できない（`check_modules` で拒否）。
   名前を追加すると既存ユーザーコードを壊す可能性があるため、新しい汎用名は std の修飾名（`Math.sin` など）を優先する。
-- 引数は D-59 の順（操作する値を最後）にする。`Array`・`List`・`Vec`・`String`・`Utf8String` の組み込みは、
+- 引数は D-59 の順（操作する値を最後）にする。`Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の組み込みは、
   `tests/std_argument_order.rs` が型を検査する。資源のハンドルを先に取る組み込み（`Atomic`・`Mutex`・`Channel` など）は例外で、理由を同じファイルの表に書く。
 
 ### 6.6 新しいランタイム関数
@@ -1942,7 +1942,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - 評価順: 対象は最後に移動・借用されるので、前の引数の式は対象を読める（`Array.write 0 (v[1] * 10) v`）。パイプ（`v |> Array.write 0 (v[1] * 10)`）は対象を先に借りるので `E1014`。
 - **例外は 4 種類だけ**（`std/` のファイルがある例外は、理由を `tests/std_argument_order.rs` の `MODULES` の行に書く。組み込みだけのモジュールにはファイルがないので、この一覧が記録）: (1) 資源のハンドル（`File`・`Net`・`Process`・`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Owned`・`ObjC.Block`・`Task`）。ハンドルが先で、.NET のメソッドの受け手と同じ。(2) 数値の関数（`Int`・`Math`・`Simd`・`Char`）。数式の被演算子の順。(3) コンパイラが呼ぶプロトコル。計算式ビルダーの大文字の操作（`Bind` など）と、`derive` が呼ぶ `Json.decode_field`・`Json.case_index`。(4) テストとベンチマークの入口（`Gen.for_all`・`Test.*`・`Bench.*`）。理由のない例外と、純粋な変換の例外は認めない。資源のモジュールの順序を変えるときは、`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Task` の組み込みの生成（`src/llvm_*.rs` が引数の位置で読む）と、ネットワーク・非同期のテストも一緒に直す別のチケットにする。
 - コンパイラが名前や位置で見ている std 関数は、順序を変えるときにフックも同時に直す。`String.slice`（`src/llvm_strings.rs` の `compact_body`）、組み込みの `Utf8String.decode_at`、組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.swap_in`・`Array.split_at_mut`（`src/check.rs` の `Builtin::name` で見つかる）。`src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は順序を変えない。`src/` で名前を検索して確かめる。
-- 検査は `tests/std_argument_order.rs`。`std/` の全ファイルを `MODULES` に分類しないと赤になるので、新しいモジュールは必ずここに当たる。`def` 行の型で「対象を取る関数は対象が最後」を調べ、同じ型が 2 つ並ぶ `String`・`Utf8String`・`Regex` は `fn` 行の最後の仮引数名（`text`・`parts`）で調べる。コンパイラ組み込みの `Array`・`List`・`Vec`・`String`・`Utf8String` の型にも同じ規則を当て、旧順の呼び出しが型エラーになること、パイプと合成が通ることも確かめる。
+- 検査は `tests/std_argument_order.rs`。`std/` の全ファイルを `MODULES` に分類しないと赤になるので、新しいモジュールは必ずここに当たる。`def` 行の型で「対象を取る関数は対象が最後」を調べ、同じ型が 2 つ並ぶ `String`・`Utf8String`・`Regex` は `fn` 行の最後の仮引数名（`text`・`parts`）で調べる。コンパイラ組み込みの `Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の型にも同じ規則を当て、旧順の呼び出しが型エラーになること、パイプと合成が通ることも確かめる。
 - 文書は、利用者向けの `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` と各モジュールのページの「引数の順序」の節、仕様の `docs/language.md`（標準ライブラリの引数の順序）、AI 向けの `AGENTS.md`（Standard library API conventions）。
 - 経緯: `Array`・`List`・`Vec` を先に揃え（`Vec` は .NET の `List<T>` との互換と同時）、その後に `Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`String`・`Utf8String`・`Matrix`・`MatrixView`・`Tensor`・`Maybe`・`Result`・`IO`・`Regex`・`Json` を同じ規則に揃えた。
 

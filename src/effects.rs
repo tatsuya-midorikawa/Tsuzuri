@@ -643,6 +643,19 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntWrappingPow
         | IntDivFloor
         | IntRemFloor
+        // D18: the position is checked against the length of the bytes.
+        | BytesLoadU16Le
+        | BytesLoadU16Be
+        | BytesLoadU32Le
+        | BytesLoadU32Be
+        | BytesLoadU64Le
+        | BytesLoadU64Be
+        | BytesStoreU16Le
+        | BytesStoreU16Be
+        | BytesStoreU32Le
+        | BytesStoreU32Be
+        | BytesStoreU64Le
+        | BytesStoreU64Be
         | FixedDivTrunc
         | FixedClamp
         | FixedScalarDiv
