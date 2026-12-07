@@ -506,11 +506,13 @@ impl FunctionEmitter<'_, '_> {
                     _ => unreachable!(),
                 }
             }
-            VecTruncate | VecClear => {
+            VecTruncate | VecTruncateMut | VecClear => {
                 let (requested, vector) = if instance.builtin == VecClear {
-                    ("0", "%arg0")
+                    ("0", "%arg0".to_owned())
+                } else if instance.builtin == VecTruncateMut {
+                    ("%arg0", self.value("load %tz.vec, ptr %arg1"))
                 } else {
-                    ("%arg0", "%arg1")
+                    ("%arg0", "%arg1".to_owned())
                 };
                 let valid = self.value(format!("icmp sge i64 {requested}, 0"));
                 self.guard(&valid, TrapKind::BoundsCheck);
@@ -534,9 +536,15 @@ impl FunctionEmitter<'_, '_> {
                         ));
                     });
                 }
-                self.value(format!(
+                let result = self.value(format!(
                     "insertvalue %tz.vec {vector}, i64 {next_length}, 1"
-                ))
+                ));
+                if instance.builtin == VecTruncateMut {
+                    self.instruction(format!("store %tz.vec {result}, ptr %arg1"));
+                    "0".into()
+                } else {
+                    result
+                }
             }
             // An exclusive or a shared slice of the initialized elements: the same pointer and length.
             VecView | VecAsSlice => {

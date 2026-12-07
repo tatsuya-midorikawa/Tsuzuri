@@ -150,6 +150,57 @@ fn json_units(name: &Ident, attribute: Option<&JsonName>) -> Vec<u16> {
     )
 }
 
+/// Escapes UTF-16 code units as the interior of a JSON string (RFC 8259 / ECMAScript `JSON.stringify`),
+/// matching `emit_string` in `std/Json.tz` byte-for-byte, including `\udxxx` for lone surrogates.
+fn json_escape_utf8(units: &[u16]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        match unit {
+            0x22 => out.push_str("\\\""),
+            0x5C => out.push_str("\\\\"),
+            0x08 => out.push_str("\\b"),
+            0x0C => out.push_str("\\f"),
+            0x0A => out.push_str("\\n"),
+            0x0D => out.push_str("\\r"),
+            0x09 => out.push_str("\\t"),
+            0x00..=0x1F => {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+            0xD800..=0xDBFF
+                if index + 1 < units.len() && (0xDC00..=0xDFFF).contains(&units[index + 1]) =>
+            {
+                let high = u32::from(unit - 0xD800);
+                let low = u32::from(units[index + 1] - 0xDC00);
+                let scalar = char::from_u32(0x10000 + (high << 10) + low).expect("valid surrogate");
+                out.push(scalar);
+                index += 1;
+            }
+            0xD800..=0xDFFF => {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+            _ => {
+                out.push(char::from_u32(u32::from(unit)).expect("BMP scalar"));
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Length-prefixed UTF-8 key table (`<byte_len>:<bytes>...`) for zero-alloc key lookup on large
+/// records and unions (`N > 16`).
+fn packed_key_table(keys: &[&str]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for key in keys {
+        let _ = write!(out, "{}:{key}", key.len());
+    }
+    out
+}
+
 fn declared_type(
     module: &str,
     name: &Ident,
@@ -221,6 +272,7 @@ impl Build<'_> {
                 .depth
                 .max(then_branch.depth)
                 .max(else_branch.depth),
+            While { condition, body } => condition.depth.max(body.depth),
             Block { bindings, result } => bindings
                 .iter()
                 .map(|binding| binding.value.depth)
@@ -271,6 +323,111 @@ impl Build<'_> {
         self.make(ExprKind::String(StringLiteral::Utf16(
             value.encode_utf16().collect(),
         )))
+    }
+    fn utf8_text(&self, value: &str) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::String(StringLiteral::Utf8(value.into())))
+    }
+    fn borrow_expr(&self, value: Expr, mutable: bool) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Borrow(
+            Box::new(value),
+            mutable,
+            Notation::Keyword,
+        ))
+    }
+    fn borrow_mut(&self, name: &str) -> Result<Expr, Diagnostic> {
+        self.borrow_expr(self.name(name)?, true)
+    }
+    fn mut_bind(&self, name: impl Into<String>, value: Expr) -> Binding {
+        Binding {
+            name: self.ident(name),
+            pattern: None,
+            mutable: true,
+            using: false,
+            recursion: Recursion::None,
+            annotation: None,
+            value,
+        }
+    }
+    fn stmt(&self, value: Expr) -> Binding {
+        self.bind("_", value)
+    }
+    fn while_loop(&self, condition: Expr, body: Expr) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::While {
+            condition: Box::new(condition),
+            body: Box::new(body),
+        })
+    }
+    fn negative_one(&self) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Unary(UnaryOp::Negate, Box::new(self.integer(1)?)))
+    }
+    /// Generates an expression returning the matched 0-based index of the current key token in
+    /// `$state` against `names`, or `-1` when none matches. Uses inline `if`/`elif` for up to 16
+    /// entries so LLVM specializes constant key comparisons, and a packed UTF-8 table above 16 to
+    /// keep AST depth and node count O(1).
+    fn key_matcher(
+        &self,
+        names: &[(Vec<u16>, Option<String>)],
+        eq_fn: &str,
+        eq_utf16_fn: &str,
+        table_fn: &str,
+        utf16_fn: &str,
+    ) -> Result<Expr, Diagnostic> {
+        if names.len() <= 16 {
+            let mut expr = self.negative_one()?;
+            for (index, (units, utf8)) in names.iter().enumerate().rev() {
+                let matches = if let Some(text) = utf8 {
+                    self.apply(
+                        eq_fn,
+                        vec![
+                            self.borrow_expr(self.utf8_text(text)?, false)?,
+                            self.name("$input")?,
+                            self.borrow("$state")?,
+                        ],
+                    )?
+                } else {
+                    let lit = self.make(ExprKind::String(StringLiteral::Utf16(units.clone())))?;
+                    self.apply(
+                        eq_utf16_fn,
+                        vec![
+                            self.borrow_expr(lit, false)?,
+                            self.name("$input")?,
+                            self.borrow("$state")?,
+                        ],
+                    )?
+                };
+                expr = self.conditional(matches, self.integer(index)?, expr)?;
+            }
+            return Ok(expr);
+        }
+        if names.iter().all(|(_, utf8)| utf8.is_some()) {
+            let refs: Vec<&str> = names
+                .iter()
+                .map(|(_, utf8)| utf8.as_deref().unwrap())
+                .collect();
+            let packed = packed_key_table(&refs);
+            return self.apply(
+                table_fn,
+                vec![
+                    self.borrow_expr(self.utf8_text(&packed)?, false)?,
+                    self.name("$input")?,
+                    self.borrow("$state")?,
+                ],
+            );
+        }
+        let array = names
+            .iter()
+            .map(|(units, _)| self.make(ExprKind::String(StringLiteral::Utf16(units.clone()))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bindings = vec![self.bind("$keys", self.make(ExprKind::Array(array))?)];
+        let call = self.apply(
+            utf16_fn,
+            vec![
+                self.borrow("$keys")?,
+                self.name("$input")?,
+                self.borrow("$state")?,
+            ],
+        )?;
+        self.block(bindings, call)
     }
     fn json_name(&self, name: &Ident, attribute: Option<&JsonName>) -> Result<Expr, Diagnostic> {
         self.make(ExprKind::String(StringLiteral::Utf16(json_units(
@@ -502,7 +659,7 @@ impl Build<'_> {
         class: DeriveClass,
     ) -> Result<Vec<Definition>, Diagnostic> {
         if class == DeriveClass::Encode {
-            // let $object{i+1} = Json.encode_field $object{i} "name" (ref $value.name)
+            // Method 0: `encode` (Value AST, backward-compatible).
             let mut bindings = vec![self.bind(
                 "$object0",
                 self.apply(
@@ -525,13 +682,50 @@ impl Build<'_> {
                 "Json.end_object",
                 vec![self.name(&format!("$object{}", record.fields.len()))?],
             )?;
-            return Ok(vec![self.definition(
-                "encode",
-                &["$value"],
-                self.block(bindings, result)?,
-            )]);
+            let encode_def = self.definition("encode", &["$value"], self.block(bindings, result)?);
+
+            // Method 1: `encode_into` (D29 direct UTF-8 streaming without intermediate Value).
+            self.nodes.set(0);
+            let encode_into_body = if record.fields.is_empty() {
+                self.apply("Json.empty_object_into", vec![self.name("$out")?])?
+            } else {
+                let mut sbindings = vec![self.bind(
+                    "$r0",
+                    self.construct("Result.Result", "Ok", self.make(ExprKind::Unit)?)?,
+                )];
+                for (index, field) in record.fields.iter().enumerate() {
+                    let units = json_units(&field.name, field.json.as_ref());
+                    let prefix = format!(
+                        "{}\"{}\":",
+                        if index == 0 { "{" } else { "," },
+                        json_escape_utf8(&units)
+                    );
+                    let value = self.apply(
+                        "Json.write_field_into",
+                        vec![
+                            self.name(&format!("$r{index}"))?,
+                            self.borrow_expr(self.utf8_text(&prefix)?, false)?,
+                            self.field("$value", &field.name.text)?,
+                            self.name("$out")?,
+                        ],
+                    )?;
+                    sbindings.push(self.bind(format!("$r{}", index + 1), value));
+                }
+                let sresult = self.apply(
+                    "Json.close_object_into",
+                    vec![
+                        self.name(&format!("$r{}", record.fields.len()))?,
+                        self.name("$out")?,
+                    ],
+                )?;
+                self.block(sbindings, sresult)?
+            };
+            let encode_into_def =
+                self.definition("encode_into", &["$value", "$out"], encode_into_body);
+            return Ok(vec![encode_def, encode_into_def]);
         }
         if class == DeriveClass::Decode {
+            // Method 0: `decode` (Value AST, backward-compatible).
             // Every field is decoded in declaration order; the first error in that order wins.
             let count = record.fields.len();
             let mut bindings = vec![self.bind(
@@ -614,11 +808,158 @@ impl Build<'_> {
             let success = self.construct("Result.Result", "Ok", value)?;
             let result =
                 self.conditional(self.name(&format!("$failed{count}"))?, failure, success)?;
-            return Ok(vec![self.definition(
-                "decode",
-                &["$json"],
-                self.block(bindings, result)?,
-            )]);
+            let decode_def = self.definition("decode", &["$json"], self.block(bindings, result)?);
+
+            // Method 1: `decode_from` (D29 direct pull decoding via `Json.SliceReader`).
+            self.nodes.set(0);
+            let field_names: Vec<(Vec<u16>, Option<String>)> = record
+                .fields
+                .iter()
+                .map(|field| {
+                    let units = json_units(&field.name, field.json.as_ref());
+                    let utf8 = String::from_utf16(&units).ok();
+                    (units, utf8)
+                })
+                .collect();
+            let mut sbindings = vec![self.mut_bind(
+                "$state",
+                self.apply(
+                    "Json.begin_decode_object",
+                    vec![
+                        self.integer(count)?,
+                        self.name("$input")?,
+                        self.name("$reader")?,
+                    ],
+                )?,
+            )];
+            for index in 0..count {
+                sbindings.push(
+                    self.mut_bind(format!("$slot{index}"), self.case("Maybe.Maybe", "None")?),
+                );
+            }
+            let loop_cond = self.apply(
+                "Json.next_object_key",
+                vec![
+                    self.name("$input")?,
+                    self.name("$reader")?,
+                    self.borrow_mut("$state")?,
+                ],
+            )?;
+            let loop_body = if count == 0 {
+                self.apply(
+                    "Json.skip_unknown_field",
+                    vec![
+                        self.name("$input")?,
+                        self.name("$reader")?,
+                        self.borrow_mut("$state")?,
+                    ],
+                )?
+            } else {
+                let matcher = self.key_matcher(
+                    &field_names,
+                    "Json.key_equals",
+                    "Json.key_equals_utf16",
+                    "Json.find_key_in_table",
+                    "Json.find_key_utf16",
+                )?;
+                let mut arms = Vec::with_capacity(count + 1);
+                for index in 0..count {
+                    let arm_body = self.apply(
+                        "Json.decode_slot",
+                        vec![
+                            self.integer(index)?,
+                            self.name("$input")?,
+                            self.name("$reader")?,
+                            self.borrow_mut(&format!("$slot{index}"))?,
+                            self.borrow_mut("$state")?,
+                        ],
+                    )?;
+                    arms.push(self.arm(self.integer_pattern(index)?, arm_body));
+                }
+                arms.push(self.arm(
+                    Pattern {
+                        kind: PatternKind::Wildcard,
+                        span: self.span,
+                        depth: 1,
+                    },
+                    self.apply(
+                        "Json.skip_unknown_field",
+                        vec![
+                            self.name("$input")?,
+                            self.name("$reader")?,
+                            self.borrow_mut("$state")?,
+                        ],
+                    )?,
+                ));
+                let dispatch = self.make(ExprKind::Match {
+                    value: Box::new(self.name("$index")?),
+                    arms,
+                    origin: MatchOrigin::Explicit,
+                })?;
+                self.block(vec![self.bind("$index", matcher)], dispatch)?
+            };
+            sbindings.push(self.stmt(self.while_loop(loop_cond, loop_body)?));
+            for (index, (units, utf8)) in field_names.iter().enumerate() {
+                let finish = if let Some(text) = utf8 {
+                    self.apply(
+                        "Json.finish_slot",
+                        vec![
+                            self.integer(index)?,
+                            self.borrow_expr(self.utf8_text(text)?, false)?,
+                            self.borrow_mut(&format!("$slot{index}"))?,
+                            self.borrow_mut("$state")?,
+                        ],
+                    )?
+                } else {
+                    let lit = self.make(ExprKind::String(StringLiteral::Utf16(units.clone())))?;
+                    self.apply(
+                        "Json.finish_slot_utf16",
+                        vec![
+                            self.integer(index)?,
+                            self.borrow_expr(lit, false)?,
+                            self.borrow_mut(&format!("$slot{index}"))?,
+                            self.borrow_mut("$state")?,
+                        ],
+                    )?
+                };
+                sbindings.push(self.stmt(finish));
+            }
+            let sfailure = self.construct(
+                "Result.Result",
+                "Error",
+                self.apply("Json.object_error", vec![self.name("$state")?])?,
+            )?;
+            let sfields = record
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    Ok(RecordField {
+                        name: self.ident(&field.name.text),
+                        value: self
+                            .apply("Maybe.get", vec![self.name(&format!("$slot{index}"))?])?,
+                        shorthand: false,
+                    })
+                })
+                .collect::<Result<_, Diagnostic>>()?;
+            let svalue = self.make(ExprKind::Record {
+                name: Box::new(
+                    self.ident(key_path(&format!("{}.{}", self.module, record.name.text))),
+                ),
+                fields: sfields,
+            })?;
+            let ssuccess = self.construct("Result.Result", "Ok", svalue)?;
+            let sresult = self.conditional(
+                self.apply("Json.object_failed", vec![self.borrow("$state")?])?,
+                sfailure,
+                ssuccess,
+            )?;
+            let decode_from_def = self.definition(
+                "decode_from",
+                &["$input", "$reader"],
+                self.block(sbindings, sresult)?,
+            );
+            return Ok(vec![decode_def, decode_from_def]);
         }
         if class == DeriveClass::Display {
             let mut text = self.text(&format!("{} {{", record.name.text))?;
@@ -825,6 +1166,7 @@ impl Build<'_> {
     fn union(&self, union: &UnionDecl, class: DeriveClass) -> Result<Vec<Definition>, Diagnostic> {
         let owner = format!("{}.{}", self.module, union.name.text);
         if class == DeriveClass::Encode {
+            // Method 0: `encode` (Value AST, backward-compatible).
             // `"Case"` without a payload, `{"Case": payload}` with one.
             let mut arms = Vec::new();
             for (index, case) in union.cases.iter().enumerate() {
@@ -844,13 +1186,45 @@ impl Build<'_> {
                 };
                 arms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
             }
-            return Ok(vec![self.definition(
-                "encode",
-                &["$value"],
-                self.matched("$value", arms)?,
-            )]);
+            let encode_def = self.definition("encode", &["$value"], self.matched("$value", arms)?);
+
+            // Method 1: `encode_into` (D29 direct UTF-8 streaming without intermediate Value).
+            self.nodes.set(0);
+            let mut sarms = Vec::new();
+            for (index, case) in union.cases.iter().enumerate() {
+                let units = json_units(&case.name, case.json.as_ref());
+                let escaped = json_escape_utf8(&units);
+                let body = if case.payload.is_some() {
+                    let prefix = format!("{{\"{escaped}\":");
+                    self.apply(
+                        "Json.write_case_into",
+                        vec![
+                            self.borrow_expr(self.utf8_text(&prefix)?, false)?,
+                            self.name("$payload")?,
+                            self.name("$out")?,
+                        ],
+                    )?
+                } else {
+                    let raw = format!("\"{escaped}\"");
+                    self.apply(
+                        "Json.write_raw_into",
+                        vec![
+                            self.borrow_expr(self.utf8_text(&raw)?, false)?,
+                            self.name("$out")?,
+                        ],
+                    )?
+                };
+                sarms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
+            }
+            let encode_into_def = self.definition(
+                "encode_into",
+                &["$value", "$out"],
+                self.matched("$value", sarms)?,
+            );
+            return Ok(vec![encode_def, encode_into_def]);
         }
         if class == DeriveClass::Decode {
+            // Method 0: `decode` (Value AST, backward-compatible).
             let names = union
                 .cases
                 .iter()
@@ -914,11 +1288,95 @@ impl Build<'_> {
                 failure,
                 selected,
             )?;
-            return Ok(vec![self.definition(
-                "decode",
-                &["$json"],
-                self.block(bindings, result)?,
-            )]);
+            let decode_def = self.definition("decode", &["$json"], self.block(bindings, result)?);
+
+            // Method 1: `decode_from` (D29 direct pull decoding via `Json.SliceReader`).
+            self.nodes.set(0);
+            let case_names: Vec<(Vec<u16>, Option<String>)> = union
+                .cases
+                .iter()
+                .map(|case| {
+                    let units = json_units(&case.name, case.json.as_ref());
+                    let utf8 = String::from_utf16(&units).ok();
+                    (units, utf8)
+                })
+                .collect();
+            let sbindings = vec![self.bind(
+                "$state",
+                self.apply(
+                    "Json.begin_decode_union",
+                    vec![self.name("$input")?, self.name("$reader")?],
+                )?,
+            )];
+            let matcher = self.key_matcher(
+                &case_names,
+                "Json.union_key_equals",
+                "Json.union_key_equals_utf16",
+                "Json.find_union_key_in_table",
+                "Json.find_union_key_utf16",
+            )?;
+            let mut sarms = Vec::with_capacity(union.cases.len() + 1);
+            for (index, case) in union.cases.iter().enumerate() {
+                let arm_body = if case.payload.is_some() {
+                    self.apply(
+                        "Json.decode_union_case",
+                        vec![
+                            self.case(&owner, &case.name.text)?,
+                            self.name("$input")?,
+                            self.name("$reader")?,
+                            self.name("$state")?,
+                        ],
+                    )?
+                } else {
+                    self.apply(
+                        "Json.decode_union_tag",
+                        vec![
+                            self.case(&owner, &case.name.text)?,
+                            self.name("$input")?,
+                            self.name("$reader")?,
+                            self.name("$state")?,
+                        ],
+                    )?
+                };
+                sarms.push(self.arm(self.integer_pattern(index)?, arm_body));
+            }
+            sarms.push(self.arm(
+                Pattern {
+                    kind: PatternKind::Wildcard,
+                    span: self.span,
+                    depth: 1,
+                },
+                self.apply(
+                    "Json.unknown_union_case",
+                    vec![
+                        self.name("$input")?,
+                        self.name("$reader")?,
+                        self.name("$state")?,
+                    ],
+                )?,
+            ));
+            let sdispatch = self.make(ExprKind::Match {
+                value: Box::new(self.name("$index")?),
+                arms: sarms,
+                origin: MatchOrigin::Explicit,
+            })?;
+            let smatched = self.block(vec![self.bind("$index", matcher)], sdispatch)?;
+            let sfailure = self.construct(
+                "Result.Result",
+                "Error",
+                self.apply("Json.union_error", vec![self.name("$state")?])?,
+            )?;
+            let sresult = self.conditional(
+                self.apply("Json.union_failed", vec![self.borrow("$state")?])?,
+                sfailure,
+                smatched,
+            )?;
+            let decode_from_def = self.definition(
+                "decode_from",
+                &["$input", "$reader"],
+                self.block(sbindings, sresult)?,
+            );
+            return Ok(vec![decode_def, decode_from_def]);
         }
         if class == DeriveClass::Display {
             let mut arms = Vec::new();

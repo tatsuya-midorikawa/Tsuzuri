@@ -319,6 +319,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecPop
         | Builtin::VecReserve
         | Builtin::VecTruncate
+        | Builtin::VecTruncateMut
         | Builtin::VecClear
         | Builtin::VecSet
         | Builtin::VecSwap

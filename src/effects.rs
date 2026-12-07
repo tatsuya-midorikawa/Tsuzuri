@@ -653,6 +653,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecAt
         | VecAtMut
         | VecTruncate
+        | VecTruncateMut
         | Utf8CharOfU32Unchecked
         | Utf8StringDecodeAt
         | IntClamp

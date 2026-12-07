@@ -380,21 +380,24 @@ impl Classes {
                 operation: None,
                 default: None,
             });
-        // `Encode.encode value` and `Decode.decode json` convert through the data model of the
-        // std module `Json` (D08). Std and user source instances implement them, so the methods
-        // have no operation; an anonymous union alone has built-in instances
+        // `Encode` and `Decode` convert through `Json.Value` (D08) or directly via UTF-8 byte
+        // buffers / `Json.SliceReader` (D29). Std and user source instances implement them, so the
+        // methods have no operation; an anonymous union alone has built-in instances
         // (`Specializer::union_codec`, A26).
         let json = |class: &str| {
             let span = Span::default();
             let value = names.std_type("Json", "Value", Box::default(), span);
             let error = names.std_type("Json", "Error", Box::default(), span);
-            value.and_then(|value| Ok((value, error?))).map_err(|_| {
-                Diagnostic::of(
-                    DiagnosticKind::StdItemMissing,
-                    format!("{class} needs the standard module Json"),
-                    span,
-                )
-            })
+            let slice_reader = names.std_type("Json", "SliceReader", Box::default(), span);
+            value
+                .and_then(|value| Ok((value, error?, slice_reader?)))
+                .map_err(|_| {
+                    Diagnostic::of(
+                        DiagnosticKind::StdItemMissing,
+                        format!("{class} needs the standard module Json"),
+                        span,
+                    )
+                })
         };
         let result = |ok: Type, error: Type| {
             names
@@ -408,20 +411,43 @@ impl Classes {
                 })
         };
         let a = Type::Variable("a".into());
-        let encode = json("Encode").and_then(|(value, error)| {
+        let byte = Type::Integer(8, false);
+        let encode = json("Encode").and_then(|(value, error, _)| {
             Ok(Signature {
                 parameters: vec![Type::Reference(Box::new(a.clone()), false)],
                 result: result(value, error)?,
             })
         });
-        let decode = json("Decode").and_then(|(value, error)| {
+        let encode_into = json("Encode").and_then(|(_, error, _)| {
+            Ok(Signature {
+                parameters: vec![
+                    Type::Reference(Box::new(a.clone()), false),
+                    Type::Reference(Box::new(Type::Vec(Box::new(byte.clone()))), true),
+                ],
+                result: result(Type::Unit, error)?,
+            })
+        });
+        let decode = json("Decode").and_then(|(value, error, _)| {
             Ok(Signature {
                 parameters: vec![Type::Reference(Box::new(value), false)],
                 result: result(a.clone(), error)?,
             })
         });
-        for (class, name, signature) in [("Encode", "encode", encode), ("Decode", "decode", decode)]
-        {
+        let decode_from = json("Decode").and_then(|(_, error, slice_reader)| {
+            Ok(Signature {
+                parameters: vec![
+                    Type::Reference(Box::new(Type::Array(Box::new(byte.clone()))), false),
+                    Type::Reference(Box::new(slice_reader), true),
+                ],
+                result: result(a.clone(), error)?,
+            })
+        });
+        for (class, name, signature) in [
+            ("Encode", "encode", encode),
+            ("Encode", "encode_into", encode_into),
+            ("Decode", "decode", decode),
+            ("Decode", "decode_from", decode_from),
+        ] {
             classes.declarations[classes.names[class]]
                 .methods
                 .push(Method {
@@ -1202,6 +1228,90 @@ impl Classes {
                     }
                     method.default = Some(function);
                 }
+            }
+        }
+        // D29: default streaming methods for hand-written `Encode` / `Decode` instances that only
+        // implement `encode` / `decode` (synthesized only when std's `Json` module is loaded).
+        if modules
+            .iter()
+            .any(|input| input.name == "Json" && names.origin(input.name) == ModuleOrigin::Std)
+        {
+            for (class_name, method_index, helper, params) in [
+                (
+                    "Encode",
+                    1,
+                    "Json.__encode_into_default",
+                    ["$value", "$output"],
+                ),
+                (
+                    "Decode",
+                    1,
+                    "Json.__decode_from_default",
+                    ["$input", "$reader"],
+                ),
+            ] {
+                let id = self.names[class_name];
+                let class = &mut self.declarations[id];
+                let method = &mut class.methods[method_index];
+                let Ok(signature) = &method.signature else {
+                    continue;
+                };
+                let span = Span::default();
+                let ident = |text: String| Ident {
+                    text,
+                    span,
+                    provenance: Provenance::Generated,
+                };
+                let call = Expr {
+                    kind: ExprKind::Call(
+                        Box::new(Expr {
+                            kind: ExprKind::QualifiedFunction(ident(helper.into())),
+                            span,
+                            depth: 1,
+                        }),
+                        params
+                            .iter()
+                            .map(|name| Expr {
+                                kind: ExprKind::Name(ident((*name).into())),
+                                span,
+                                depth: 1,
+                            })
+                            .collect(),
+                    ),
+                    span,
+                    depth: 2,
+                };
+                let definition = Definition {
+                    pure: false,
+                    name: ident(method.name.clone()),
+                    recursion: Some(method.name.clone()),
+                    parameters: params
+                        .iter()
+                        .map(|name| (ident((*name).into()), false))
+                        .collect(),
+                    body: call,
+                };
+                let constraints = vec![ConstraintExpr {
+                    name: ConstraintName::Class(ident(class_name.into())),
+                    ty: TypeExpr {
+                        kind: TypeExprKind::Variable(class.variable.clone()),
+                        span,
+                    },
+                }];
+                let function = functions.len();
+                functions.push((
+                    "Json".to_owned(),
+                    instance_function(
+                        signature,
+                        None,
+                        &BTreeMap::new(),
+                        &definition,
+                        format!("$instance.default.{function}.{}", method.name),
+                        constraints,
+                        types,
+                    )?,
+                ));
+                method.default = Some(function);
             }
         }
         // The instances of `dyn` types come first, so a user instance that repeats one overlaps it.

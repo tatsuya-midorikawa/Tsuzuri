@@ -316,6 +316,7 @@ impl Builtin {
         Self::VecPop,
         Self::VecReserve,
         Self::VecTruncate,
+        Self::VecTruncateMut,
         Self::VecClear,
         Self::VecSet,
         Self::VecSwap,
@@ -864,6 +865,7 @@ impl Builtin {
             Self::VecPop => "Vec.pop",
             Self::VecReserve => "Vec.reserve",
             Self::VecTruncate => "Vec.truncate",
+            Self::VecTruncateMut => "Vec.__truncate_mut",
             Self::VecClear => "Vec.clear",
             Self::VecSet => "Vec.set",
             Self::VecSwap => "Vec.swap",
@@ -1611,6 +1613,7 @@ impl Builtin {
             | Self::VecPop
             | Self::VecReserve
             | Self::VecTruncate
+            | Self::VecTruncateMut
             | Self::VecClear
             | Self::VecSet
             | Self::VecSwap
@@ -1649,6 +1652,7 @@ impl Builtin {
                     Self::VecReserve | Self::VecTruncate | Self::VecSetCapacity => {
                         vec![Concrete(Type::I64), vector()]
                     }
+                    Self::VecTruncateMut => vec![Concrete(Type::I64), exclusive()],
                     Self::VecSet | Self::VecInsert => {
                         vec![Concrete(Type::I64), a(), vector()]
                     }
@@ -1674,6 +1678,7 @@ impl Builtin {
                     Self::VecLength | Self::VecCapacity => Concrete(Type::I64),
                     Self::VecIsEmpty => Concrete(Type::Bool),
                     Self::VecPushMut
+                    | Self::VecTruncateMut
                     | Self::VecExtendSlice
                     | Self::VecInsertSlice
                     | Self::VecExtendFromWithin => Concrete(Type::Unit),

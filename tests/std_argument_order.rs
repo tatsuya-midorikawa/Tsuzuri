@@ -118,12 +118,14 @@ const MODULES: &[(&str, Kind)] = &[
     (
         "Json",
         Subject {
-            // `unescape_into` writes its `Vec<ubyte>`, which comes last as the written one does.
+            // `unescape_into` and `encode_into` write their `Vec<ubyte>`, which comes last.
             heads: &[
                 "Value",
                 "Writer",
                 "Reader",
                 "SliceReader",
+                "DecodeObjectState",
+                "DecodeUnionState",
                 "Numeral",
                 "Lexeme",
                 "Vec",
