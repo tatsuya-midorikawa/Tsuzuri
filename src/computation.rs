@@ -201,10 +201,20 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
             return Ok(());
         }
         ExprKind::Record { name, fields }
-            if fields.is_empty() && names.empty_block_is_computation(module, &name.text) =>
+            if (fields.is_empty() || (fields.len() == 1 && fields[0].shorthand))
+                && names.empty_block_is_computation(module, &name.text) =>
         {
+            let statements = if let Some(field) = fields.pop() {
+                vec![ComputationStatement {
+                    span: field.value.span,
+                    kind: ComputationStatementKind::Expression(field.value),
+                    do_keyword: false,
+                }]
+            } else {
+                Vec::new()
+            };
             let body = ComputationBlock {
-                statements: Vec::new(),
+                statements,
                 span,
                 depth: 1,
             };
@@ -304,7 +314,9 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
             values.push(result.as_mut());
             values
         }
-        ExprKind::Record { fields, .. } => fields.iter_mut().map(|(_, value)| value).collect(),
+        ExprKind::Record { fields, .. } => {
+            fields.iter_mut().map(|field| &mut field.value).collect()
+        }
         ExprKind::Slice { value, range, .. } => std::iter::once(value.as_mut())
             .chain(range.start.iter_mut().map(Box::as_mut))
             .chain(range.step.iter_mut().map(Box::as_mut))
@@ -326,7 +338,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
             sub
         }
         ExprKind::RecordUpdate { base, fields } => std::iter::once(base.as_mut())
-            .chain(fields.iter_mut().map(|(_, value)| value))
+            .chain(fields.iter_mut().map(|field| &mut field.value))
             .collect(),
         ExprKind::Array(values) | ExprKind::List(values) | ExprKind::Tuple(values) => {
             values.iter_mut().collect()
@@ -394,7 +406,9 @@ fn expand_pattern(pattern: &mut Pattern, names: &Names, module: &str) -> Result<
         | PatternKind::Array(values)
         | PatternKind::List(values)
         | PatternKind::Apply(_, values) => values.iter_mut().collect(),
-        PatternKind::Record(_, fields) => fields.iter_mut().map(|(_, pattern)| pattern).collect(),
+        PatternKind::Record(_, fields) => {
+            fields.iter_mut().map(|field| &mut field.pattern).collect()
+        }
         PatternKind::Cons(a, b) | PatternKind::Or(a, b) | PatternKind::And(a, b) => vec![a, b],
         PatternKind::As(pattern, _) | PatternKind::Annotated(pattern, _) => vec![pattern],
         PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::TypeTest(..) => Vec::new(),

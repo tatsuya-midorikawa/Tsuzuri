@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [A22](A22-edition-2027-canonical-forms.md), [G05](G05-formatter.md), [G22](G22-diagnostic-v2.md) |
 | 後続 | – |
-| 関連 | [G69](G69-leading-bitwise-operators-and-multiline-call-help.md), [G31](G31-ai-cost-metrics.md), [C15](../C15-record-field-punning.md) |
+| 関連 | [G69](G69-leading-bitwise-operators-and-multiline-call-help.md), [G31](G31-ai-cost-metrics.md), [C15](C15-record-field-punning.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 実装時に 3 バリアントすべてで最初に発生した `record Edge { to: i32, dist: i32 }` / `edge.to` の `E0002` と、`std/Slice.tz` の調査から起票） |
 | 承認 | 要確認（識別子として許可する文脈位置の範囲：`.` 後・レコードフィールド・`def` 名のみとするか、edition 2028 以降で `to`/`downto` 自体を文脈キーワードへ格下げするかの確定） |
@@ -35,7 +35,7 @@
 - **案 A（全 edition で完全に無曖昧なメンバ・フィールド位置の解禁 — 最小・非破壊）**:
   - 以下の構文上 100% 識別子しか来ない位置で `TokenKind::To` および `TokenKind::Downto`（必要なら構文衝突のない他の文脈語も精査）を識別子として受理する：
     1. `record` 宣言のフィールド名（`record Edge { to: i32 }`）
-    2. レコードリテラル・レコード更新 `{ r with to = v }`・レコードパターン `{ to = x }`（および [C15](../C15-record-field-punning.md) の連携条件を確認）のフィールドラベル名
+    2. レコードリテラル・レコード更新 `{ r with to = v }`・レコードパターン `{ to = x }`（および [C15](C15-record-field-punning.md) の連携条件を確認）のフィールドラベル名
     3. ドット `.` 直後のフィールド投影・モジュールメンバ参照・メソッド呼び出し（`edge.to`、`Slice.to`）
     4. モジュール内 `def` / `fn` / `class` メソッドの宣言名（呼び出し側で `Module.to` と書ける。無修飾ローカル変数 `let to = ...` まで許す場合は案 B と合流）
 - **案 B（edition 2027/2028 以降での文脈キーワード格下げ — より一貫性が高くローカル変数 `to` も使用可）**:
@@ -47,7 +47,7 @@
 ## 設計
 
 1. `Parser` に `expect_member_ident` / `expect_field_ident` ヘルパーを設け、レコード宣言フィールド・レコードリテラル／更新／パターンラベル・`.` 後メンバアクセス（およびモジュール修飾可能な宣言名）で `Ident` に加えて `To` / `Downto` を識別子文字列 `"to"` / `"downto"` として受理する（`send f to ch` の曖昧性を完全に回避）。
-2. [C15](../C15-record-field-punning.md)（同名フィールド省略記法 `{ to }`）と組み合わせる際、裸の変数 `to` が予約語のままだと `{ to: v }` の明示形のみ有効になる点を仕様に明記する。
+2. [C15](C15-record-field-punning.md)（同名フィールド省略記法 `{ to }`）と組み合わせる際、裸の変数 `to` が予約語のままだと `{ to: v }` の明示形のみ有効になる点を仕様に明記する。
 3. `src/formatter.rs` で `record Edge { to: i32 }`・`edge.to` がそのまま出力・再パース一致すること、および LSP（補完・ホバー・定義ジャンプ・rename・セマンティックトークン）で `.to` がキーワード色ではなくフィールド／プロパティとして正しく扱われることを確認する。
 4. `docs/language.md`（予約語と識別子の節）および `Tsuzuri-Reference` を更新する。
 

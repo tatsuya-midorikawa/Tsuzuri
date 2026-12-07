@@ -4102,3 +4102,111 @@ fn read edge =
         responses[8]
     );
 }
+
+#[test]
+fn c15_record_field_punning_lsp_hover_definition_and_rename() {
+    use serde_json::json;
+    let source = "\
+record Point { x: i64, y: i64 }
+def make :: i64 -> i64 -> Point
+fn make x y =
+    let p = Point { x, y }
+    { p with x }
+def read :: Point -> i64
+fn read p =
+    match p with
+    | Point { x, y } -> x + y + p.x
+";
+    let responses = scripted(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        vec![
+            // 0: hover on punned `x` in literal `Point { x, y }`
+            json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "x, y }", "utf-16")}}),
+            // 1: definition from punned `x` in literal `Point { x, y }` -> param `x` in `fn make x y`
+            json!({"id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "x, y }", "utf-16")}}),
+            // 2: definition from punned `x` in pattern `Point { x, y } ->` -> field `x` in `record Point`
+            json!({"id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "x, y } ->", "utf-16")}}),
+            // 3: rename param `x` in `fn make x y` -> `x2` expands `Point { x, y }` and `{ p with x }`
+            rename_request(4, &main, source, "x y =", "x2"),
+            // 4: rename directly on punned `x` in `Point { x, y }` -> `x2` (same as renaming local `x`)
+            rename_request(5, &main, source, "x, y }", "x2"),
+            // 5: rename pattern-bound `x` in `-> x + y` -> `x2` expands `| Point { x, y }` to `| Point { x: x2, y }`
+            rename_request(6, &main, source, "x + y + p.x", "x2"),
+            // 6: rename field `x` in `record Point { x: i64, ... }` -> `x2` expands literal, update, and pattern puns to `x2: x`
+            rename_request(7, &main, source, "x: i64", "x2"),
+        ]
+    });
+
+    // 0: hover shows `x: i64`
+    assert!(
+        responses[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("x: i64"),
+        "{}",
+        responses[0]
+    );
+    // 1: definition from literal pun jumps to `fn make x y` (line 2, char 8)
+    assert_eq!(
+        responses[1]["result"]["range"]["start"],
+        json!({"line": 2, "character": 8}),
+        "{}",
+        responses[1]
+    );
+    // 2: definition from pattern pun jumps to `record Point { x: i64, ... }` (line 0, char 15)
+    assert_eq!(
+        responses[2]["result"]["range"]["start"],
+        json!({"line": 0, "character": 15}),
+        "{}",
+        responses[2]
+    );
+    let applied = |resp: &serde_json::Value| -> String {
+        let edits = resp["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected changes: {resp}"))
+            .values()
+            .next()
+            .unwrap()
+            .as_array()
+            .unwrap();
+        apply_text_edits(source, edits)
+    };
+    // 3 & 4: renaming local `x` -> `x2` expands `Point { x, y }` to `Point { x: x2, y }` and `{ p with x }` to `{ p with x: x2 }`
+    let renamed_local = applied(&responses[3]);
+    assert!(renamed_local.contains("fn make x2 y ="), "{renamed_local}");
+    assert!(
+        renamed_local.contains("let p = Point { x: x2, y }"),
+        "{renamed_local}"
+    );
+    assert!(
+        renamed_local.contains("{ p with x: x2 }"),
+        "{renamed_local}"
+    );
+    assert_eq!(applied(&responses[4]), renamed_local);
+
+    // 5: renaming pattern local `x` -> `x2` expands `| Point { x, y }` to `| Point { x: x2, y }`
+    let renamed_pat = applied(&responses[5]);
+    assert!(
+        renamed_pat.contains("| Point { x: x2, y } -> x2 + y + p.x"),
+        "{renamed_pat}"
+    );
+
+    // 6: renaming field `x` -> `x2` expands all three punned sites to `x2: x` and rewrites `p.x` -> `p.x2`
+    let renamed_field = applied(&responses[6]);
+    assert!(
+        renamed_field.contains("record Point { x2: i64, y: i64 }"),
+        "{renamed_field}"
+    );
+    assert!(
+        renamed_field.contains("let p = Point { x2: x, y }"),
+        "{renamed_field}"
+    );
+    assert!(
+        renamed_field.contains("{ p with x2: x }"),
+        "{renamed_field}"
+    );
+    assert!(
+        renamed_field.contains("| Point { x2: x, y } -> x + y + p.x2"),
+        "{renamed_field}"
+    );
+}

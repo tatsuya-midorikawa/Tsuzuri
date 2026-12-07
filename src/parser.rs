@@ -3923,13 +3923,27 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut depth = base.depth;
         loop {
+            let is_ident = matches!(self.current().kind, TokenKind::Ident(_));
             let name = self.field_ident()?;
-            if !self.eat(&TokenKind::Equal) {
-                self.expect(&TokenKind::Colon, "'=' or ':' after the update field name")?;
-            }
-            let value = self.expression(0, true)?;
+            let (value, shorthand) = if is_ident
+                && matches!(
+                    self.current().kind,
+                    TokenKind::Semicolon | TokenKind::Comma | TokenKind::RightBrace
+                ) {
+                let span = name.span;
+                (self.make(ExprKind::Name(name.clone()), span, 1)?, true)
+            } else {
+                if !self.eat(&TokenKind::Equal) {
+                    self.expect(&TokenKind::Colon, "'=' or ':' after the update field name")?;
+                }
+                (self.expression(0, true)?, false)
+            };
             depth = depth.max(value.depth);
-            fields.push((name, value));
+            fields.push(RecordField {
+                name,
+                value,
+                shorthand,
+            });
             if !(self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma))
                 || self.at(&TokenKind::RightBrace)
             {
@@ -4241,14 +4255,28 @@ impl Parser<'_> {
         let start = name.span;
         self.expect(&TokenKind::LeftBrace, "'{' after the record name")?;
         let outer = self.enter_delimited();
-        let fields_res = (|| -> Result<(Vec<(Ident, Expr)>, Token), Diagnostic> {
+        let fields_res = (|| -> Result<(Vec<RecordField>, Token), Diagnostic> {
             let mut fields = Vec::new();
             if !self.at(&TokenKind::RightBrace) {
                 loop {
+                    let is_ident = matches!(self.current().kind, TokenKind::Ident(_));
                     let field = self.field_ident()?;
-                    self.expect(&TokenKind::Colon, "':' before a field value")?;
-                    let value = self.expression(0, true)?;
-                    fields.push((field, value));
+                    let (value, shorthand) = if is_ident
+                        && matches!(
+                            self.current().kind,
+                            TokenKind::Comma | TokenKind::RightBrace
+                        ) {
+                        let span = field.span;
+                        (self.make(ExprKind::Name(field.clone()), span, 1)?, true)
+                    } else {
+                        self.expect(&TokenKind::Colon, "':' before a field value")?;
+                        (self.expression(0, true)?, false)
+                    };
+                    fields.push(RecordField {
+                        name: field,
+                        value,
+                        shorthand,
+                    });
                     if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::RightBrace) {
                         break;
                     }
@@ -4261,7 +4289,7 @@ impl Parser<'_> {
         let (fields, end) = fields_res?;
         let depth = fields
             .iter()
-            .map(|(_, value)| value.depth)
+            .map(|field| field.value.depth)
             .max()
             .unwrap_or(0)
             + 1;
@@ -7117,6 +7145,10 @@ impl Parser<'_> {
                             .tokens
                             .get(self.position + 2)
                             .is_some_and(|next| next.kind == TokenKind::Colon))
+                    || (matches!(token.kind, TokenKind::Ident(_))
+                        && self.tokens.get(self.position + 2).is_some_and(|next| {
+                            matches!(next.kind, TokenKind::Comma | TokenKind::RightBrace)
+                        }))
             });
             return if record {
                 self.record(name)
@@ -7699,7 +7731,15 @@ mod tests {
             assert!(!format!("{program:?}").contains("RecordUpdate"), "{source}");
         }
         assert!(parse("{ value with }").is_err());
-        assert!(parse("{ value with x }").is_err());
+        assert!(parse("{ value with x = }").is_err());
+        assert!(parse("{ value with 1 }").is_err());
+        // C15: shorthand field punning `{ value with x }` is a RecordUpdate with `shorthand: true`.
+        let punned = parse("{ value with x }").unwrap();
+        assert!(
+            format!("{punned:?}").contains("RecordUpdate")
+                && format!("{punned:?}").contains("shorthand: true"),
+            "{punned:?}"
+        );
     }
 
     #[test]

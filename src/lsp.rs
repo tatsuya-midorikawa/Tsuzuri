@@ -960,8 +960,21 @@ impl Session {
                     (occ.span.start <= offset && offset < occ.span.end)
                         .then_some((occ, index.definitions[occ.definition].span))
                 });
-                let target = match (entry, field_occurrence) {
-                    (Some(entry), Some((occ, def_span)))
+                let shorthand_field_target = state.index.as_ref().and_then(|index| {
+                    let entry = entry?;
+                    (entry.target == Some(entry.span) && index.is_shorthand_field(entry.span))
+                        .then(|| {
+                            index.all_occurrences().find_map(|occ| {
+                                (occ.span == entry.span
+                                    && index.definitions[occ.definition].kind == SymbolKind::Field)
+                                    .then(|| index.definitions[occ.definition].span)
+                            })
+                        })
+                        .flatten()
+                });
+                let target = match (entry, field_occurrence, shorthand_field_target) {
+                    (_, _, Some(def_span)) => Some(def_span),
+                    (Some(entry), Some((occ, def_span)), None)
                         if entry.target.is_none()
                             || (state.index.as_ref().is_some_and(|index| {
                                 index.definitions[occ.definition].kind == SymbolKind::Field
@@ -970,9 +983,9 @@ impl Session {
                     {
                         Some(def_span)
                     }
-                    (Some(entry), _) => entry.target,
-                    (None, Some((_, def_span))) => Some(def_span),
-                    (None, None) => None,
+                    (Some(entry), _, None) => entry.target,
+                    (None, Some((_, def_span)), None) => Some(def_span),
+                    (None, None, None) => None,
                 };
                 let Some(target) = target else {
                     return Ok(Value::Null);
@@ -1270,37 +1283,65 @@ impl Session {
                 "rename would change more than 10000 locations; rename in smaller steps",
             ));
         }
-        self.verify_edits(directory, state, &spans, new_name)
+        // C15: renaming a local variable or field that appears in a shorthand pun (`Rec { x }`,
+        // `{ base with x }`, or pattern `Rec { x }`) expands that site so the other side keeps its
+        // original name (`x: x2` when renaming the local, `x2: x` when renaming the field).
+        let edits: Vec<RenameEdit> = spans
+            .into_iter()
+            .map(|span| {
+                if index.is_shorthand_field(span) {
+                    if definition.kind == SymbolKind::Field {
+                        RenameEdit {
+                            span,
+                            replacement: format!("{new_name}: {}", definition.name),
+                            right_offset: Some(new_name.len() + 2),
+                        }
+                    } else {
+                        RenameEdit {
+                            span,
+                            replacement: format!("{}: {new_name}", definition.name),
+                            right_offset: Some(definition.name.len() + 2),
+                        }
+                    }
+                } else {
+                    RenameEdit {
+                        span,
+                        replacement: new_name.to_owned(),
+                        right_offset: None,
+                    }
+                }
+            })
+            .collect();
+        self.verify_edits(directory, state, &edits)
             .map_err(|detail| {
                 failed(format!(
                     "rename would change the meaning of the program ({detail}); choose another name or rename manually"
                 ))
             })?;
         let mut changes = serde_json::Map::new();
-        for span in spans {
-            let id = span.source.expect("occurrences carry their source");
+        for edit in edits {
+            let id = edit.span.source.expect("occurrences carry their source");
             let file = &state.project.sources[id];
             let (Some(uri), Some(range)) = (
                 self.uri(&file.path),
-                state.mappers[id].range(&file.text, span),
+                state.mappers[id].range(&file.text, edit.span),
             ) else {
                 return Err((-32603, "cannot address a renamed location".into()));
             };
-            if let Value::Array(edits) = changes.entry(uri).or_insert_with(|| json!([])) {
-                edits.push(json!({"range": range, "newText": new_name}));
+            if let Value::Array(file_edits) = changes.entry(uri).or_insert_with(|| json!([])) {
+                file_edits.push(json!({"range": range, "newText": edit.replacement}));
             }
         }
         Ok(json!({"changes": changes}))
     }
 
-    /// Reanalyzes the project with `spans` renamed and requires the same
+    /// Reanalyzes the project with `edits` applied and requires the same
     /// warnings and the same binding of every name.
     fn verify_edits(
         &self,
         directory: &Path,
         state: &ProjectState,
-        spans: &[Span],
-        new_name: &str,
+        edits: &[RenameEdit],
     ) -> Result<(), String> {
         let index = state
             .index
@@ -1311,18 +1352,18 @@ impl Session {
             .iter()
             .map(|(path, buffer)| (path.clone(), buffer.text.clone()))
             .collect();
-        let mut edited: BTreeMap<usize, Vec<Span>> = BTreeMap::new();
-        for span in spans {
+        let mut edited: BTreeMap<usize, Vec<&RenameEdit>> = BTreeMap::new();
+        for edit in edits {
             edited
-                .entry(span.source.expect("occurrences carry their source"))
+                .entry(edit.span.source.expect("occurrences carry their source"))
                 .or_default()
-                .push(*span);
+                .push(edit);
         }
-        for (source, spans) in &edited {
+        for (source, file_edits) in &edited {
             let file = &state.project.sources[*source];
             let mut text = file.text.clone();
-            for span in spans.iter().rev() {
-                text.replace_range(span.start..span.end, new_name);
+            for edit in file_edits.iter().rev() {
+                text.replace_range(edit.span.start..edit.span.end, &edit.replacement);
             }
             overlays.insert(file.path.clone(), text);
         }
@@ -1365,19 +1406,29 @@ impl Session {
             .enumerate()
             .map(|(id, source)| (source.path.as_path(), id))
             .collect();
-        let place = |span: Span| -> Option<(usize, usize)> {
+        let place_span = |span: Span, is_field: bool| -> Option<(usize, usize)> {
             let source = span.source?;
             let id = *new_ids.get(state.project.sources.get(source)?.path.as_path())?;
-            let shift: isize = edited
-                .get(&source)
-                .into_iter()
-                .flatten()
-                .filter(|edit| edit.end <= span.start)
-                .map(|edit| new_name.len() as isize - (edit.end - edit.start) as isize)
+            let file_edits = edited.get(&source).map(Vec::as_slice).unwrap_or(&[]);
+            let shift: isize = file_edits
+                .iter()
+                .filter(|edit| edit.span.end <= span.start)
+                .map(|edit| {
+                    edit.replacement.len() as isize - (edit.span.end - edit.span.start) as isize
+                })
                 .sum();
-            Some((id, span.start.checked_add_signed(shift)?))
+            let inner: usize = if !is_field {
+                file_edits
+                    .iter()
+                    .find(|edit| edit.span.start == span.start && edit.span.end == span.end)
+                    .and_then(|edit| edit.right_offset)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            Some((id, span.start.checked_add_signed(shift)? + inner))
         };
-        let mut bound = BTreeMap::new();
+        let mut bound: BTreeMap<(usize, usize), BTreeSet<(usize, usize)>> = BTreeMap::new();
         for occurrence in renamed.all_occurrences() {
             if let (Some(source), Some(target)) = (
                 occurrence
@@ -1389,24 +1440,24 @@ impl Session {
                 let definition = renamed.definitions[occurrence.definition].span.start;
                 bound
                     .entry((source, occurrence.span.start))
-                    .or_insert((target, definition));
+                    .or_default()
+                    .insert((target, definition));
             }
         }
-        let mut seen = BTreeSet::new();
+        let mut expected: BTreeMap<(usize, usize), BTreeSet<(usize, usize)>> = BTreeMap::new();
         for occurrence in index
             .all_occurrences()
             .filter(|occurrence| is_user(&state.project, occurrence.span))
         {
-            let at = place(occurrence.span).ok_or_else(moved)?;
-            if !seen.insert(at) {
-                continue;
-            }
-            let definition = place(index.definitions[occurrence.definition].span);
-            if bound.get(&at).copied() != definition {
-                return Err(moved());
+            let def = &index.definitions[occurrence.definition];
+            let is_field = def.kind == SymbolKind::Field;
+            let at = place_span(occurrence.span, is_field).ok_or_else(moved)?;
+            if def.span.source.is_some() {
+                let target = place_span(def.span, is_field).ok_or_else(moved)?;
+                expected.entry(at).or_default().insert(target);
             }
         }
-        if seen.len() != bound.len() {
+        if expected != bound {
             return Err(moved());
         }
         Ok(())
@@ -2046,15 +2097,29 @@ fn add_function_heads_subset(
             }
         }
     }
+    let shorthands = &index.shorthand_fields;
     let key = |reference: &Reference| {
         (
             reference.span.source,
             reference.span.start,
             reference.span.end,
+            shorthands
+                .contains(&(
+                    reference.span.source,
+                    reference.span.start,
+                    reference.span.end,
+                ))
+                .then_some(reference.definition),
         )
     };
     index.references.sort_by_key(key);
     index.references.dedup_by_key(|reference| key(reference));
+}
+
+struct RenameEdit {
+    span: Span,
+    replacement: String,
+    right_offset: Option<usize>,
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -2100,9 +2165,21 @@ fn rename_target(
             ));
         }
     };
-    let occurrence = index
+    let mut occurrence = index
         .occurrence_at(source, offset)
         .ok_or_else(|| failed(NO_RENAMABLE_NAME))?;
+    // C15: when the cursor is directly on a shorthand pun (`Rec { x }`), target the local variable
+    // so rename matches hover/definition on that token (renaming the field is done from the record
+    // declaration or `.x`).
+    if index.is_shorthand_field(occurrence.span)
+        && index.definitions[occurrence.definition].kind == SymbolKind::Field
+        && let Some(local_occ) = index.all_occurrences().find(|occ| {
+            occ.span == occurrence.span
+                && index.definitions[occ.definition].kind != SymbolKind::Field
+        })
+    {
+        occurrence = local_occ;
+    }
     let definition = &index.definitions[occurrence.definition];
     let name = &definition.name;
     if !is_user(&state.project, definition.span) {
