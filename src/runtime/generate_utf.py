@@ -131,25 +131,76 @@ compare_bulk:
     return scalar + bulk + wrapper
 
 
+def utf8_dfa_global():
+    # 32-bit Shift-DFA (PR29): 12 valid states (ACC=2, SYNC=16) + 20 closed error states.
+    entries = []
+    for b in range(256):
+        if b <= 0x7f:
+            v = 0xcae2bb8a
+        elif b <= 0x8f:
+            v = 0xaef05f22
+        elif b <= 0x9f:
+            v = 0xbff05f22
+        elif b <= 0xbf:
+            v = 0xbf905f22
+        elif b <= 0xc1:
+            v = 0xc6318cbb
+        elif b <= 0xdf:
+            v = 0xcb8dc637
+        elif b == 0xe0:
+            v = 0xc6565dd9
+        elif b <= 0xec:
+            v = 0xc8c7771d
+        elif b == 0xed:
+            v = 0xc63318cc
+        elif b <= 0xef:
+            v = 0xc8c7771d
+        elif b == 0xf0:
+            v = 0xcbbaeeeb
+        elif b <= 0xf3:
+            v = 0xc8c97725
+        elif b == 0xf4:
+            v = 0xc6546551
+        else:
+            v = 0xc6318cbb
+        entries.append(v)
+    rows = []
+    for i in range(0, 256, 8):
+        chunk = ", ".join(f"i32 {entries[i + j]}" for j in range(8))
+        rows.append("  " + chunk + ("," if i + 8 < 256 else ""))
+    return "@tz.utf8.dfa = internal unnamed_addr constant [256 x i32] [\n" + "\n".join(rows) + "\n]\n"
+
+
 def utf8_block():
-    # Each block starts at a scalar boundary. Incomplete/unhandled blocks return
-    # zero, so the scalar decoder validates the entire failed window.
+    # Each block starts at a scalar boundary.
+    # For validation/counting (output == null), mixed validates all legal non-ASCII blocks and trims
+    # any incomplete 1-3 byte trailing lead sequence so the caller continues SIMD from its start;
+    # returning zero means the 16-byte window contains an invalid UTF-8 sequence.
+    # For writing (output != null), uniform ASCII/2B/3B/4B blocks convert in bulk and mixed blocks
+    # return zero so the caller decodes one local 16-byte scalar window before resuming SIMD.
     text = """define internal { i64, i64 } @tz.utf8.block(ptr %source, ptr %output) nounwind {
 entry:
   %v = load <16 x i8>, ptr %source, align 1
   %ascii = icmp ult <16 x i8> %v, """ + constant(16, 8, 128) + """
   %am = bitcast <16 x i1> %ascii to i16
   %all = icmp eq i16 %am, -1
-  br i1 %all, label %ascii_write, label %test2
+  br i1 %all, label %ascii_write, label %non_ascii
 ascii_write:
-  %aw = zext <16 x i8> %v to <16 x i16>
   %astore = icmp ne ptr %output, null
   br i1 %astore, label %ascii_store, label %ascii_done
 ascii_store:
+  %aw = zext <16 x i8> %v to <16 x i16>
   store <16 x i16> %aw, ptr %output, align 2
   br label %ascii_done
 ascii_done:
   ret { i64, i64 } { i64 16, i64 16 }
+non_ascii:
+  %count_only = icmp eq ptr %output, null
+  br i1 %count_only, label %mixed, label %write_classify
+write_classify:
+  %first_byte = extractelement <16 x i8> %v, i32 0
+  %first_ascii = icmp ult i8 %first_byte, 128
+  br i1 %first_ascii, label %no_block, label %test2
 """
     for width, n in [(2, 8), (3, 4), (4, 4)]:
         text += f"test{width}:\n"
@@ -182,9 +233,8 @@ ascii_done:
         text += f"  %legal{width} = and <{n} x i1> %legal{width}b, %ok{width}_{width-1}\n"
         text += f"  %mask{width} = bitcast <{n} x i1> %legal{width} to i{n}\n"
         text += f"  %all{width} = icmp eq i{n} %mask{width}, -1\n"
-        following = f"test{width+1}" if width < 4 else "fallback"
-        text += f"  br i1 %all{width}, label %write{width}, label %{following}\nwrite{width}:\n"
-        text += f"  %do_store{width} = icmp ne ptr %output, null\n  br i1 %do_store{width}, label %store{width}, label %done{width}\nstore{width}:\n"
+        following = f"test{width+1}" if width < 4 else "no_block"
+        text += f"  br i1 %all{width}, label %store{width}, label %{following}\nstore{width}:\n"
         if width == 4:
             text += f"  %remainder4 = sub <4 x i32> {scalar}, {constant(4,32,65536)}\n"
             text += f"  %high4a = lshr <4 x i32> %remainder4, {constant(4,32,10)}\n"
@@ -197,15 +247,12 @@ ascii_done:
         else:
             text += f"  %units{width} = trunc <{n} x i32> {scalar} to <{n} x i16>\n"
             text += f"  store <{n} x i16> %units{width}, ptr %output, align 2\n"
-        text += f"  br label %done{width}\ndone{width}:\n  ret {{ i64, i64 }} {{ i64 {n*width}, i64 {n*(2 if width==4 else 1)} }}\n"
+        text += f"  ret {{ i64, i64 }} {{ i64 {n*width}, i64 {n*(2 if width==4 else 1)} }}\n"
     return text + utf8_mixed()
 
 
 def utf8_mixed():
-    text = """fallback:
-  %count_only = icmp eq ptr %output, null
-  br i1 %count_only, label %mixed, label %no_block
-mixed:
+    text = """mixed:
 """
     for distance, minimum in [(1,194),(2,224),(3,240)]:
         indexes = [0] * distance + list(range(16,32-distance))
@@ -232,19 +279,26 @@ mixed:
         text += f"  %bad{j} = or <16 x i1> %bad{j-1}, %special_bad{j}\n"
     text += """  %bad_mask = bitcast <16 x i1> %bad4 to i16
   %mixed_legal = icmp eq i16 %bad_mask, 0
-"""
-    for position, maximum in [(15,194),(14,224),(13,240)]:
-        text += f"  %tail{position} = extractelement <16 x i8> %v, i32 {position}\n"
-        text += f"  %complete{position} = icmp ult i8 %tail{position}, {maximum}\n"
-    text += """  %complete_pair = and i1 %complete15, %complete14
-  %complete = and i1 %complete_pair, %complete13
-  %mixed_valid = and i1 %mixed_legal, %complete
-  br i1 %mixed_valid, label %mixed_count, label %no_block
+  br i1 %mixed_legal, label %mixed_count, label %no_block
 mixed_count:
+  %tail15 = extractelement <16 x i8> %v, i32 15
+  %tail14 = extractelement <16 x i8> %v, i32 14
+  %tail13 = extractelement <16 x i8> %v, i32 13
+  %inc15 = icmp uge i8 %tail15, 194
+  %inc14 = icmp uge i8 %tail14, 224
+  %inc13 = icmp uge i8 %tail13, 240
+  %trim3 = select i1 %inc13, i64 3, i64 0
+  %trim2 = select i1 %inc14, i64 2, i64 %trim3
+  %trim = select i1 %inc15, i64 1, i64 %trim2
+  %consumed = sub i64 16, %trim
+  %trim16 = trunc i64 %trim to i16
+  %keep_mask = lshr i16 -1, %trim16
   %starts = xor <16 x i1> %continuation, """ + constant(16,1,1) + """
   %four_leads = icmp uge <16 x i8> %v, """ + constant(16,8,240) + """
-  %start_mask = bitcast <16 x i1> %starts to i16
-  %four_mask = bitcast <16 x i1> %four_leads to i16
+  %start_raw = bitcast <16 x i1> %starts to i16
+  %four_raw = bitcast <16 x i1> %four_leads to i16
+  %start_mask = and i16 %start_raw, %keep_mask
+  %four_mask = and i16 %four_raw, %keep_mask
 """
     for name in ["start", "four"]:
         text += f"""  %{name}_half = lshr i16 %{name}_mask, 1
@@ -263,7 +317,7 @@ mixed_count:
 """
     text += """  %unit_count = add i16 %start_count, %four_count
   %units = zext i16 %unit_count to i64
-  %count0 = insertvalue { i64, i64 } zeroinitializer, i64 16, 0
+  %count0 = insertvalue { i64, i64 } zeroinitializer, i64 %consumed, 0
   %count1 = insertvalue { i64, i64 } %count0, i64 %units, 1
   ret { i64, i64 } %count1
 no_block:
@@ -343,8 +397,160 @@ test1:
     return text + "fallback:\n  ret { i64, i64 } zeroinitializer\n}\n"
 
 
+def utf8_simd_carry_body(counting):
+    # Keiser-Lemire carry-over 16B SIMD loop (Method B, PR29):
+    # Fixed 16B stride with <16 x i8> %prev carry, zero per-block trim overhead,
+    # and a single boundary back-up before the tail when %may_inc is true.
+    p1_mask = "<" + ", ".join(f"i32 {i}" for i in ([15] + list(range(16, 31)))) + ">"
+    p2_mask = "<" + ", ".join(f"i32 {i}" for i in ([14, 15] + list(range(16, 30)))) + ">"
+    p3_mask = "<" + ", ".join(f"i32 {i}" for i in ([13, 14, 15] + list(range(16, 29)))) + ">"
+    fail_label = "fail" if counting else "invalid"
+    text = """block_loop:
+  %block_i = phi i64 [ 0, %entry ], [ %ascii_next, %ascii_advance ], [ %ascii_reset_next, %ascii_reset ], [ %simd_next, %simd_advance ]
+  %prev = phi <16 x i8> [ zeroinitializer, %entry ], [ %prev, %ascii_advance ], [ zeroinitializer, %ascii_reset ], [ %v, %simd_advance ]
+  %may_inc = phi i1 [ false, %entry ], [ false, %ascii_advance ], [ false, %ascii_reset ], [ true, %simd_advance ]
+"""
+    if counting:
+        text += """  %block_total = phi i64 [ 0, %entry ], [ %ascii_total, %ascii_advance ], [ %ascii_reset_total, %ascii_reset ], [ %simd_total, %simd_advance ]
+"""
+    text += f"""  %remaining = sub i64 %byte_length, %block_i
+  %enough = icmp uge i64 %remaining, 16
+  br i1 %enough, label %block_read, label %block_scalar_start
+block_read:
+  %p = getelementptr i8, ptr %source, i64 %block_i
+  %v = load <16 x i8>, ptr %p, align 1
+  %high = icmp slt <16 x i8> %v, zeroinitializer
+  %high_mask = bitcast <16 x i1> %high to i16
+  %all_ascii = icmp eq i16 %high_mask, 0
+  br i1 %all_ascii, label %ascii_check, label %simd_check
+ascii_check:
+  br i1 %may_inc, label %ascii_prev_check, label %ascii_advance
+ascii_prev_check:
+  %pt1 = extractelement <16 x i8> %prev, i32 15
+  %pt2 = extractelement <16 x i8> %prev, i32 14
+  %pt3 = extractelement <16 x i8> %prev, i32 13
+  %pi1 = icmp uge i8 %pt1, 194
+  %pi2 = icmp uge i8 %pt2, 224
+  %pi3 = icmp uge i8 %pt3, 240
+  %pi12 = or i1 %pi1, %pi2
+  %prev_inc = or i1 %pi12, %pi3
+  br i1 %prev_inc, label %{fail_label}, label %ascii_reset
+ascii_reset:
+  %ascii_reset_next = add i64 %block_i, 16
+"""
+    if counting:
+        text += """  %ascii_reset_total = add i64 %block_total, 16
+  %ascii_reset_fits = icmp ule i64 %ascii_reset_total, 9007199254740991
+  br i1 %ascii_reset_fits, label %block_loop, label %fail
+"""
+    else:
+        text += "  br label %block_loop\n"
+    text += """ascii_advance:
+  %ascii_next = add i64 %block_i, 16
+"""
+    if counting:
+        text += """  %ascii_total = add i64 %block_total, 16
+  %ascii_fits = icmp ule i64 %ascii_total, 9007199254740991
+  br i1 %ascii_fits, label %block_loop, label %fail
+"""
+    else:
+        text += "  br label %block_loop\n"
+    text += f"""simd_check:
+  %p1 = shufflevector <16 x i8> %prev, <16 x i8> %v, <16 x i32> {p1_mask}
+  %p2 = shufflevector <16 x i8> %prev, <16 x i8> %v, <16 x i32> {p2_mask}
+  %p3 = shufflevector <16 x i8> %prev, <16 x i8> %v, <16 x i32> {p3_mask}
+  %lead1 = icmp uge <16 x i8> %p1, {constant(16, 8, 194)}
+  %lead2 = icmp uge <16 x i8> %p2, {constant(16, 8, 224)}
+  %lead3 = icmp uge <16 x i8> %p3, {constant(16, 8, 240)}
+  %expected12 = or <16 x i1> %lead1, %lead2
+  %expected = or <16 x i1> %expected12, %lead3
+  %continuation = icmp slt <16 x i8> %v, {constant(16, 8, -64)}
+  %bad_struct = xor <16 x i1> %expected, %continuation
+  %c0c1_bits = and <16 x i8> %v, {constant(16, 8, 254)}
+  %is_c0c1 = icmp eq <16 x i8> %c0c1_bits, {constant(16, 8, 192)}
+  %is_f5ff = icmp uge <16 x i8> %v, {constant(16, 8, 245)}
+  %illegal = or <16 x i1> %is_c0c1, %is_f5ff
+  %bad0 = or <16 x i1> %bad_struct, %illegal
+"""
+    for j, (lead, limit, comparison) in enumerate([(224, 160, "ult"), (237, 160, "uge"), (240, 144, "ult"), (244, 144, "uge")], 1):
+        text += f"  %special{j} = icmp eq <16 x i8> %p1, {constant(16, 8, lead)}\n"
+        text += f"  %outside{j} = icmp {comparison} <16 x i8> %v, {constant(16, 8, limit)}\n"
+        text += f"  %special_bad{j} = and <16 x i1> %special{j}, %outside{j}\n"
+        text += f"  %bad{j} = or <16 x i1> %bad{j - 1}, %special_bad{j}\n"
+    text += f"""  %bad_mask = bitcast <16 x i1> %bad4 to i16
+  %simd_ok = icmp eq i16 %bad_mask, 0
+  br i1 %simd_ok, label %simd_advance, label %{fail_label}
+simd_advance:
+  %simd_next = add i64 %block_i, 16
+"""
+    if counting:
+        text += f"""  %starts = xor <16 x i1> %continuation, {constant(16, 1, 1)}
+  %fours = icmp uge <16 x i8> %v, {constant(16, 8, 240)}
+  %start_mask = bitcast <16 x i1> %starts to i16
+  %four_mask = bitcast <16 x i1> %fours to i16
+"""
+        for name in ["start", "four"]:
+            text += f"""  %{name}_half = lshr i16 %{name}_mask, 1
+  %{name}_odd = and i16 %{name}_half, 21845
+  %{name}_a = sub i16 %{name}_mask, %{name}_odd
+  %{name}_shift2 = lshr i16 %{name}_a, 2
+  %{name}_even2 = and i16 %{name}_a, 13107
+  %{name}_odd2 = and i16 %{name}_shift2, 13107
+  %{name}_b = add i16 %{name}_even2, %{name}_odd2
+  %{name}_shift4 = lshr i16 %{name}_b, 4
+  %{name}_c0 = add i16 %{name}_b, %{name}_shift4
+  %{name}_c = and i16 %{name}_c0, 3855
+  %{name}_shift8 = lshr i16 %{name}_c, 8
+  %{name}_d = add i16 %{name}_c, %{name}_shift8
+  %{name}_count = and i16 %{name}_d, 31
+"""
+        text += """  %unit_count = add i16 %start_count, %four_count
+  %units = zext i16 %unit_count to i64
+  %simd_total = add i64 %block_total, %units
+  %simd_fits = icmp ule i64 %simd_total, 9007199254740991
+  br i1 %simd_fits, label %block_loop, label %fail
+"""
+    else:
+        text += "  br label %block_loop\n"
+    text += """block_scalar_start:
+  br i1 %may_inc, label %tail_adjust, label %tail_ready
+tail_adjust:
+  %tb1 = extractelement <16 x i8> %prev, i32 15
+  %tb2 = extractelement <16 x i8> %prev, i32 14
+  %tb3 = extractelement <16 x i8> %prev, i32 13
+  %ti1 = icmp uge i8 %tb1, 194
+  %ti2 = icmp uge i8 %tb2, 224
+  %ti3 = icmp uge i8 %tb3, 240
+  %t3 = select i1 %ti3, i64 3, i64 0
+  %t2 = select i1 %ti2, i64 2, i64 %t3
+  %trim = select i1 %ti1, i64 1, i64 %t2
+  %adj_i = sub i64 %block_i, %trim
+"""
+    if counting:
+        text += """  %has_trim = icmp ne i64 %trim, 0
+  %tlead2 = select i1 %ti2, i8 %tb2, i8 %tb3
+  %tlead = select i1 %ti1, i8 %tb1, i8 %tlead2
+  %tfour = icmp uge i8 %tlead, 240
+  %t_one = zext i1 %has_trim to i64
+  %t_extra_cond = and i1 %has_trim, %tfour
+  %t_extra = zext i1 %t_extra_cond to i64
+  %t_sub = add i64 %t_one, %t_extra
+  %adj_total = sub i64 %block_total, %t_sub
+"""
+    text += "  br label %tail_ready\ntail_ready:\n"
+    text += "  %start_i = phi i64 [ %block_i, %block_scalar_start ], [ %adj_i, %tail_adjust ]\n"
+    if counting:
+        text += "  %start_total = phi i64 [ %block_total, %block_scalar_start ], [ %adj_total, %tail_adjust ]\n"
+    return text
+
+
 def vector_loop(body, utf8, counting):
-    # ponytail: later bulk runs stay scalar; re-probe only if end-to-end measurements justify it.
+    if utf8 and counting:
+        body = body.replace("label %count", "label %block_loop", 1)
+        body = body.replace("[ 0, %entry ]", "[ %start_i, %tail_ready ]", 1)
+        body = body.replace("[ 0, %entry ]", "[ %start_total, %tail_ready ]", 1)
+        probe = utf8_simd_carry_body(True) + "  br label %count\n"
+        return body.replace("count:\n", probe + "count:\n", 1)
     width = 16 if utf8 else 8
     srcbits, dstbits = (8, 16) if utf8 else (16, 8)
     loop, entry = ("count", "entry") if counting else ("write", "unicode")
@@ -352,6 +558,66 @@ def vector_loop(body, utf8, counting):
     body = body.replace(f"label %{loop}", "label %block_loop", 1)
     body = body.replace(f"[ 0, %{entry} ]", "[ %block_i, %block_scalar_start ]", 1)
     body = body.replace(f"[ 0, %{entry} ]", "[ %block_total, %block_scalar_start ]", 1)
+    if utf8 and not counting:
+        # On a mixed 16-byte window, decode scalars through one 16-byte window and return to SIMD.
+        probe = f"""block_loop:
+  %block_i = phi i64 [ 0, %{entry} ], [ %block_next, %block_advance ], [ %mi, %mixed_loop ]
+  %block_total = phi i64 [ 0, %{entry} ], [ %block_total_next, %block_advance ], [ %mo, %mixed_loop ]
+  %block_done = icmp eq i64 %block_i, %{limit}
+  br i1 %block_done, label %block_scalar_start, label %block_width
+block_width:
+  %block_remaining = sub i64 %{limit}, %block_i
+  %block_enough = icmp uge i64 %block_remaining, {width}
+  br i1 %block_enough, label %block_read, label %block_scalar_start
+block_read:
+  %block_source = getelementptr i{srcbits}, ptr %source, i64 %block_i
+  %block_destination = getelementptr inbounds i{dstbits}, ptr %data, i64 %block_total
+  %block = call {{ i64, i64 }} @tz.utf8.block(ptr %block_source, ptr %block_destination)
+  %block_consumed = extractvalue {{ i64, i64 }} %block, 0
+  %block_produced = extractvalue {{ i64, i64 }} %block, 1
+  %block_success = icmp ne i64 %block_consumed, 0
+  br i1 %block_success, label %block_advance, label %mixed_start
+block_advance:
+  %block_next = add i64 %block_i, %block_consumed
+  %block_total_next = add i64 %block_total, %block_produced
+  br label %block_loop
+mixed_start:
+  %mixed_end = add i64 %block_i, 16
+  br label %mixed_loop
+mixed_loop:
+  %mi = phi i64 [ %block_i, %mixed_start ], [ %mi_next, %mixed_single ], [ %mi_next, %mixed_double ]
+  %mo = phi i64 [ %block_total, %mixed_start ], [ %mo_single, %mixed_single ], [ %mo_double, %mixed_double ]
+  %mixed_done = icmp uge i64 %mi, %mixed_end
+  br i1 %mixed_done, label %block_loop, label %mixed_decode
+mixed_decode:
+  %mitem = call {{ i32, i64 }} @tz.string.decode_utf8(ptr %source, i64 %byte_length, i64 %mi, i1 true)
+  %mval = extractvalue {{ i32, i64 }} %mitem, 0
+  %mi_next = extractvalue {{ i32, i64 }} %mitem, 1
+  %mp = getelementptr inbounds i16, ptr %data, i64 %mo
+  %mo_single = add i64 %mo, 1
+  %msup = icmp uge i32 %mval, 65536
+  br i1 %msup, label %mixed_double, label %mixed_single
+mixed_single:
+  %munit = trunc i32 %mval to i16
+  store i16 %munit, ptr %mp
+  br label %mixed_loop
+mixed_double:
+  %moff = sub i32 %mval, 65536
+  %mhb = lshr i32 %moff, 10
+  %mlb = and i32 %moff, 1023
+  %mh = add i32 %mhb, 55296
+  %ml = add i32 %mlb, 56320
+  %mhu = trunc i32 %mh to i16
+  %mlu = trunc i32 %ml to i16
+  store i16 %mhu, ptr %mp
+  %mlp = getelementptr inbounds i16, ptr %data, i64 %mo_single
+  store i16 %mlu, ptr %mlp
+  %mo_double = add i64 %mo, 2
+  br label %mixed_loop
+block_scalar_start:
+  br label %{loop}
+"""
+        return body.replace(f"{loop}:\n", probe + f"{loop}:\n", 1)
     probe = f"""block_loop:
   %block_i = phi i64 [ 0, %{entry} ], [ %block_next, %block_advance ]
   %block_total = phi i64 [ 0, %{entry} ], [ %block_total_next, %block_advance ]
@@ -368,11 +634,12 @@ block_read:
     if not counting:
         probe += f"  %block_destination = getelementptr inbounds i{dstbits}, ptr %data, i64 %block_total\n"
         out = "%block_destination"
+    fail_target = "fail" if (counting and utf8) else "block_scalar_start"
     probe += f"""  %block = call {{ i64, i64 }} @tz.utf{8 if utf8 else 16}.block(ptr %block_source, ptr {out})
   %block_consumed = extractvalue {{ i64, i64 }} %block, 0
   %block_produced = extractvalue {{ i64, i64 }} %block, 1
   %block_success = icmp ne i64 %block_consumed, 0
-  br i1 %block_success, label %block_advance, label %block_scalar_start
+  br i1 %block_success, label %block_advance, label %{fail_target}
 block_advance:
   %block_next = add i64 %block_i, %block_consumed
   %block_total_next = add i64 %block_total, %block_produced
@@ -410,27 +677,34 @@ loop:
 """, 1)
 
 
-def validation_utf8(body):
-    body = body.replace("label %loop\n", "label %block_loop\n", 1)
-    body = body.replace("[ 0, %entry ]", "[ %block_i, %block_scalar_start ]", 1)
-    return body.replace("loop:\n", """block_loop:
-  %block_i = phi i64 [ 0, %entry ], [ %block_next, %block_advance ]
-  %remaining = sub i64 %byte_length, %block_i
-  %enough = icmp uge i64 %remaining, 16
-  br i1 %enough, label %block_read, label %block_scalar_start
-block_read:
-  %p = getelementptr i8, ptr %source, i64 %block_i
-  %result = call { i64, i64 } @tz.utf8.block(ptr %p, ptr null)
-  %consumed = extractvalue { i64, i64 } %result, 0
-  %success = icmp ne i64 %consumed, 0
-  br i1 %success, label %block_advance, label %block_scalar_start
-block_advance:
-  %block_next = add i64 %block_i, %consumed
+def validation_utf8(_body):
+    return ("""define internal i1 @tz.string.validate_utf8(ptr %source, i64 %byte_length) nounwind {
+entry:
   br label %block_loop
-block_scalar_start:
-  br label %loop
-loop:
-""", 1)
+""" + utf8_simd_carry_body(False) + """  br label %tail_loop
+tail_loop:
+  %i = phi i64 [ %start_i, %tail_ready ], [ %next, %tail_step ]
+  %state = phi i32 [ 2, %tail_ready ], [ %state_next, %tail_step ]
+  %done = icmp eq i64 %i, %byte_length
+  br i1 %done, label %finish, label %tail_step
+tail_step:
+  %bp = getelementptr inbounds i8, ptr %source, i64 %i
+  %byte = load i8, ptr %bp, align 1
+  %idx = zext i8 %byte to i64
+  %entry_p = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx
+  %word = load i32, ptr %entry_p, align 4
+  %shift = and i32 %state, 31
+  %state_next = lshr i32 %word, %shift
+  %next = add i64 %i, 1
+  br label %tail_loop
+finish:
+  %final = and i32 %state, 31
+  %valid = icmp eq i32 %final, 2
+  ret i1 %valid
+invalid:
+  ret i1 false
+}
+""")
 
 
 def latin1_tail(body, name):
@@ -1049,6 +1323,9 @@ def write_lf(path, text):
 def main(output=ROOT):
     scalar_path = ROOT / "string_scalar.ll"
     scalar = scalar_path.read_text(encoding="utf-8")
+    dfa_table = utf8_dfa_global()
+    if not scalar.startswith(dfa_table):
+        raise ValueError("string_scalar.ll @tz.utf8.dfa table drifted from generate_utf.py")
     functions = {m[1]: m[0] for m in PATTERN.finditer(scalar)}
     vector = []
     for name, body in functions.items():
@@ -1143,7 +1420,7 @@ fail:
     for utf8 in [True, False]:
         vector.append(ascii_copy(utf8, 8, ".short").replace(" nounwind {", " nounwind alwaysinline {"))
     write_lf(output / "string_v128.ll", "; Generated by generate_utf.py; retain string_scalar.ll as reference.\n\n" +
-             "\n".join(vector) + "\n" + utf8_block() + "\n" +
+             dfa_table + "\n" + "\n".join(vector) + "\n" + utf8_block() + "\n" +
              utf16_block().replace(" nounwind {", " nounwind alwaysinline {") +
              "\ndeclare i16 @llvm.vector.reduce.add.v8i16(<8 x i16>)\n")
     write_lf(output / "string_latin1_v128.ll", latin1_v128((ROOT / "string_latin1.ll").read_text(encoding="utf-8")))

@@ -204,11 +204,11 @@ static int conversion_cases(void) {
         for (unsigned i = 0; i < (unsigned)expected; ++i) input8[i] = ((uint8_t *)encoded)[i];
         test_drop(encoded);
         unsigned prefix_bytes = 64 * (kind + 1);
-        unsigned bulk_bytes = kind == 2 ? 12 : 16;
         probes = test_utf_probes(); starts = test_utf_starts(); calls = test_calls();
         if (v_length8(input8, expected) != 192 || test_calls() != calls) return 61;
 #ifdef UTF_VECTOR
-        if (test_utf_probes() - probes != prefix_bytes / bulk_bytes + 1 ||
+        // PR29: mixed window-boundary continuation keeps SIMD active through prefix + mixed + trailing ASCII.
+        if (test_utf_probes() - probes < (uint64_t)expected / 16 ||
             test_utf_starts() - starts != 1) return 62;
 #endif
         probes = test_utf_probes(); starts = test_utf_starts();
@@ -219,7 +219,7 @@ static int conversion_cases(void) {
         uint64_t decoded_bytes = test_bytes() - allocated;
         test_drop(decoded);
 #ifdef UTF_VECTOR
-        if (test_utf_probes() - probes != 2 * (prefix_bytes / bulk_bytes + 1) ||
+        if (test_utf_probes() - probes < (uint64_t)expected / 16 + (uint64_t)expected / 19 ||
             test_utf_starts() - starts != 2) return 64;
 #endif
         calls = test_calls(); allocated = test_bytes();
@@ -229,7 +229,7 @@ static int conversion_cases(void) {
         probes = test_utf_probes(); starts = test_utf_starts(); calls = test_calls();
         if (!p_valid8(input8, expected) || test_calls() != calls) return 65;
 #ifdef UTF_VECTOR
-        if (test_utf_probes() - probes != prefix_bytes / bulk_bytes + 1 ||
+        if (test_utf_probes() - probes < (uint64_t)expected / 16 ||
             test_utf_starts() - starts != 1) return 66;
 #endif
 #ifndef __wasm__
@@ -243,29 +243,29 @@ static int conversion_cases(void) {
             if (write && !equal_bytes(bytes, input8, expected)) return 69;
             cp = test_cpu8_probes(); cs = test_cpu8_starts();
             if (tsuzuri_cpu_utf8_to_utf16(input8, expected, write ? units : 0) != 192) return 70;
-            uint64_t consumed = kind == 2 ? 3 * test_cpu8_width() / 4 : test_cpu8_width();
-            if (test_cpu8_starts() - cs > 1 ||
-                ((write || test_cpu8_width() <= 32) &&
-                 (test_cpu8_probes() - cp != prefix_bytes / consumed + 1 ||
-                  test_cpu8_starts() - cs != 1))) return 71;
+            uint64_t w = test_cpu8_width();
+            if (write) {
+                if (test_cpu8_probes() - cp < (uint64_t)expected / (w + 3) ||
+                    test_cpu8_starts() - cs != 1) return 71;
+            } else {
+                if (test_cpu8_probes() - cp != (uint64_t)expected / w ||
+                    test_cpu8_starts() - cs != 1) return 71;
+            }
             if (write && !equal_bytes(units, input16, 384)) return 72;
         }
         uint64_t cp = test_cpu8_probes(), cs = test_cpu8_starts();
         if (!tsuzuri_cpu_utf8_validate(input8, expected)) return 73;
-        uint64_t consumed = kind == 2 ? 3 * test_cpu8_width() / 4 : test_cpu8_width();
-        if (test_cpu8_starts() - cs > 1 ||
-            (test_cpu8_width() <= 32 &&
-             (test_cpu8_probes() - cp != prefix_bytes / consumed + 1 ||
-              test_cpu8_starts() - cs != 1))) return 74;
+        if (test_cpu8_probes() - cp != (uint64_t)expected / test_cpu8_width() ||
+            test_cpu8_starts() - cs != 1) return 74;
 #endif
         input8[prefix_bytes] = 0xff;
         probes = test_utf_probes(); starts = test_utf_starts(); calls = test_calls();
         if (v_length8(input8, expected) != -1 || p_valid8(input8, expected) || test_calls() != calls) return 75;
 #ifdef UTF_VECTOR
-        if (test_utf_probes() - probes != 2 * (prefix_bytes / bulk_bytes + 1) ||
-            test_utf_starts() - starts != 2) return 76;
+        if (test_utf_probes() - probes < 2 * (prefix_bytes / 16 + 1) ||
+            test_utf_starts() - starts != 0) return 76;
 #endif
-        (void)probes; (void)starts; (void)bulk_bytes;
+        (void)probes; (void)starts;
     }
     return 0;
 }
@@ -327,12 +327,12 @@ static int validation_cases(void) {
         uint64_t probes = test_utf_probes(), starts = test_utf_starts();
         if (p_valid8(input8, lengths[i])) return 77;
 #ifdef UTF_VECTOR
-        if (test_utf_probes() - probes != 1 || test_utf_starts() - starts != 1) return 78;
+        if (test_utf_probes() - probes != 1 || test_utf_starts() - starts != 0) return 78;
 #endif
 #ifndef __wasm__
         uint64_t cp = test_cpu8_probes(), cs = test_cpu8_starts();
         if (v_valid8(input8, lengths[i]) ||
-            test_cpu8_probes() - cp != 1 || test_cpu8_starts() - cs != 1) return 79;
+            test_cpu8_probes() - cp != 1 || test_cpu8_starts() - cs != 0) return 79;
 #endif
         if (v_valid8(input8, lengths[i]) || r_valid8(input8, lengths[i])) return 49;
         if (v_well(0, lengths[i]) || r_well(0, lengths[i])) return 50;
@@ -579,7 +579,77 @@ static int latin1_guard(uint8_t *end) {
     return 0;
 }
 
+static int pr29_edge_cases(void) {
+    /* 1. Consecutive continuation bytes at offsets across 16/32B boundaries
+          (stresses 2-stream Shift-DFA 4-byte overlap + DFA_SYNC and SIMD carry-over). */
+    const uint8_t conts[] = {0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf};
+    const uint8_t leads[] = {0xc2, 0xe0, 0xe4, 0xed, 0xf0, 0xf1, 0xf4};
+    for (unsigned ci = 0; ci < sizeof(conts); ++ci) {
+#ifdef UTF_QUICK
+        if (ci != 0 && ci != 2 && ci != 5) continue;
+#endif
+        for (unsigned run = 1; run <= 36; ++run) {
+#ifdef UTF_QUICK
+            if (run > 5 && run != 14 && run != 16 && run != 18 && run != 32 && run != 36) continue;
+#endif
+            for (unsigned off = 0; off <= 34; off += (off < 20 ? 1 : 3)) {
+#ifdef UTF_QUICK
+                if (off != 0 && off != 1 && off != 13 && off != 14 && off != 15 && off != 16 && off != 31 && off != 34) continue;
+#endif
+                unsigned n = off + run + 8;
+                for (unsigned i = 0; i < n; ++i) input8[i] = 65;
+                for (unsigned i = 0; i < run; ++i) input8[off + i] = conts[ci];
+                if (check8(input8, n, 1)) return 90;
+                if (off >= 1) {
+                    for (unsigned li = 0; li < sizeof(leads); ++li) {
+                        input8[off - 1] = leads[li];
+                        if (check8(input8, n, 1)) return 91;
+                    }
+                    input8[off - 1] = 65;
+                }
+            }
+        }
+    }
+    /* 2. Valid and invalid multi-byte sequences crossing 16/32/64B SIMD window boundaries
+          and the 14..17B Shift-DFA 2-stream overlap zone. */
+    const uint8_t seqs[][4] = {
+        {0xc2, 0x80}, {0xdf, 0xbf}, {0xe0, 0xa0, 0x80}, {0xed, 0x9f, 0xbf},
+        {0xf0, 0x90, 0x80, 0x80}, {0xf4, 0x8f, 0xbf, 0xbf},
+        {0xc0, 0x80}, {0xc1, 0xbf}, {0xe0, 0x80, 0x80}, {0xe0, 0x9f, 0xbf},
+        {0xed, 0xa0, 0x80}, {0xed, 0xbf, 0xbf}, {0xf0, 0x80, 0x80, 0x80},
+        {0xf0, 0x8f, 0xbf, 0xbf}, {0xf4, 0x90, 0x80, 0x80}, {0xf5, 0x80, 0x80, 0x80},
+        {0x80, 0x80, 0x80, 0x80}, {0xe4, 0xb8, 0x41}, {0xf0, 0x9f, 0x98, 0x41},
+    };
+    const unsigned lens[] = {2,2,3,3,4,4, 2,2,3,3,3,3,4,4,4,4, 4,3,4};
+    const unsigned boundaries[] = {0, 12, 13, 14, 15, 16, 17, 29, 30, 31, 32, 33, 61, 62, 63, 64};
+    for (unsigned si = 0; si < sizeof(lens) / sizeof(lens[0]); ++si) {
+        for (unsigned bi = 0; bi < sizeof(boundaries) / sizeof(boundaries[0]); ++bi) {
+            unsigned at = boundaries[bi];
+            unsigned total = at + lens[si] + 32;
+            for (unsigned i = 0; i < total; ++i) input8[i] = 65;
+            for (unsigned j = 0; j < lens[si]; ++j) input8[at + j] = seqs[si][j];
+            if (check8(input8, total, 1)) return 92;
+            /* Also test truncated right after the sequence (0..lens[si] bytes). */
+            for (unsigned cut = 1; cut <= lens[si]; ++cut) {
+                if (check8(input8, at + cut, 1)) return 93;
+            }
+        }
+    }
+    /* 3. Mixed 13B and Latin 11B patterns across lengths 0..160 (including truncations). */
+    const uint8_t mix13[] = {'A', 0, 0xce, 0xa9, 0xf0, 0x9f, 0x98, 0x80, 0xe4, 0xb8, 0xad, 'z', '\n'};
+    const uint8_t lat11[] = {'A', 0xc3, 0xa9, '0', 0xc3, 0xbc, '-', 0xc3, 0xb1, ' ', '\n'};
+    for (unsigned n = 0; n <= 160; ++n) {
+        for (unsigned i = 0; i < n; ++i) input8[i] = mix13[i % sizeof(mix13)];
+        if (check8(input8, n, 1)) return 94;
+        for (unsigned i = 0; i < n; ++i) input8[i] = lat11[i % sizeof(lat11)];
+        if (check8(input8, n, 1)) return 95;
+    }
+    return 0;
+}
+
 int differential(void) {
+    int pr29 = pr29_edge_cases();
+    if (pr29) return pr29;
     int latin1 = latin1_cases();
     if (latin1) return latin1;
     int conversions = conversion_cases();

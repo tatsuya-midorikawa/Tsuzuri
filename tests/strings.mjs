@@ -115,10 +115,11 @@ const utf8Vectors = [
   [0xfe], [0xff],
   [0xc2], [0xe0, 0xa0], [0xe6], [0xf0, 0x9f, 0x98], [0xf4], [0x41, 0xe6, 0x97],
   [0xc2, 0x41], [0xe6, 0x41, 0xa5], [0xe6, 0x97, 0x41], [0xf0, 0x9f, 0x41, 0x80], [0xf0, 0x9f, 0x98, 0x41],
-  [0xc2, 0xc2, 0x80],
+  [0xc2, 0xc2, 0x80], [0x80, 0x80, 0x80, 0x80], [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+  [0xf0, 0x90, 0x80, 0x80, 0x80],
 ];
 const utf8Layouts = [
-  [0, 0, 0], [0, 1, 0], [0, 15, 0], [0, 16, 0], [0, 31, 0], [0, 32, 0], [0, 33, 40], [0, 64, 64], [0, 0, 40],
+  [0, 0, 0], [0, 1, 0], [0, 14, 18], [0, 15, 0], [0, 16, 0], [0, 30, 34], [0, 31, 0], [0, 32, 0], [0, 33, 40], [0, 64, 64], [0, 0, 40],
   [1, 8, 0], [1, 16, 17], [2, 5, 0], [2, 11, 40], [3, 4, 0], [3, 8, 17],
 ];
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
@@ -201,8 +202,14 @@ define void @test_concat(i64 %left, i64 %right) {
   cli(["build", fixture, "--target", "wasm32", "--emit", "llvm", "-o", wasmRuntimeIr]);
   writeFileSync(wasmRuntimeIr, readFileSync(wasmRuntimeIr, "utf8") + runtimeBridges);
   const runtimeHarness = join(root, "tests/strings_runtime.c");
-  // The tzroutine runtime, when the IR calls it (Parallel, Mutex, DataChannel or a tzroutine).
+  // The tzroutine and CPU runtimes, when the IR calls them.
   const scheduler = /@tsuzuri_(tz|channel)_/.test(sourceIr) ? [join(root, "src/runtime/tzroutine.c")] : [];
+  const cpuRuntime = /@tsuzuri_cpu_/.test(sourceIr) ? [join(root, "src/runtime/cpu.c")] : [];
+  const isWin = process.platform === "win32";
+  const posixLibs = isWin ? [] : ["-pthread", "-lm"];
+  const mathLib = isWin ? [] : ["-lm"];
+  const nativeExe = (name) => join(scratch, isWin ? `${name}.exe` : name);
+  const isNativeTrap = (r) => ["SIGILL", "SIGTRAP"].includes(r.signal) || (r.status >>> 0) === 0xc000001d;
 
   // Exercise the real length guards without attempting petabyte allocations.
   const maxLength = BigInt(Number.MAX_SAFE_INTEGER);
@@ -231,6 +238,10 @@ define void @test_concat(i64 %left, i64 %right) {
   writeFileSync(guardIr, `%tz.string = type { ptr, i64 }
 @recorded_bytes = internal global i64 0
 declare void @llvm.trap()
+define internal void @tz.trap.fail(i32 %site) nounwind {
+  call void @llvm.trap()
+  unreachable
+}
 define internal ptr @tz.alloc(i64 %bytes) {
   store i64 %bytes, ptr @recorded_bytes
   ret ptr null
@@ -359,10 +370,10 @@ extern int64_t tz_value(void);
 int main(void) { assert(tz_value() == 42); return 0; }
 `);
   for (const optimization of [0, 3]) {
-    const native = join(scratch, `strings-O${optimization}`);
+    const native = nativeExe(`strings-O${optimization}`);
     execute(clang, [
       "-std=c11", `-O${optimization}`, "-Wno-override-module", host, ir,
-      ...scheduler, "-pthread", "-lm", "-o", native,
+      ...scheduler, ...cpuRuntime, ...posixLibs, "-o", native,
     ]);
     execute(native, []);
     for (const [index, [name, args]] of traps.entries()) {
@@ -392,7 +403,7 @@ int main(void) { assert(tz_value() == 42); return 0; }
       const isolated = new WebAssembly.Instance(module).exports;
       assert.throws(() => isolated[`tz_${name}`](...args), WebAssembly.RuntimeError, `${name}(${args})`);
     }
-    const nativeGuards = join(scratch, `length-guards-O${optimization}`);
+    const nativeGuards = nativeExe(`length-guards-O${optimization}`);
     execute(clang, [`-O${optimization}`, "-Wno-override-module", guardHost, guardIr, "-o", nativeGuards]);
     execute(nativeGuards, []);
     for (const [index, [name, args]] of guardTraps.entries()) {
@@ -415,8 +426,8 @@ int main(void) { assert(tz_value() == 42); return 0; }
     for (const [name, args] of guardTraps) {
       assert.throws(() => guards[`tz_${name}`](...args), WebAssembly.RuntimeError, `${name}(${args})`);
     }
-    const noTextNative = join(scratch, `no-text-O${optimization}`);
-    execute(clang, [`-O${optimization}`, "-Wno-override-module", noTextHost, noTextIr, "-lm", "-o", noTextNative]);
+    const noTextNative = nativeExe(`no-text-O${optimization}`);
+    execute(clang, [`-O${optimization}`, "-Wno-override-module", noTextHost, noTextIr, ...mathLib, "-o", noTextNative]);
     execute(noTextNative, []);
     const noTextWasm = join(scratch, `no-text-O${optimization}.wasm`);
     cli(["build", noTextFixture, "--target", "wasm32", `-O${optimization}`, "-o", noTextWasm]);
@@ -424,19 +435,19 @@ int main(void) { assert(tz_value() == 42); return 0; }
     assert.deepEqual(WebAssembly.Module.imports(noTextModule), []);
     assert.equal(new WebAssembly.Instance(noTextModule).exports.tz_value(), 42n);
 
-    const nativeRuntime = join(scratch, `runtime-O${optimization}`);
+    const nativeRuntime = nativeExe(`runtime-O${optimization}`);
     execute(clang, [
       "-std=c11", `-O${optimization}`, "-Wno-override-module", runtimeHarness, nativeRuntimeIr,
-      ...scheduler, "-pthread", "-lm", "-o", nativeRuntime,
+      ...scheduler, ...cpuRuntime, ...posixLibs, "-o", nativeRuntime,
     ]);
     execute(nativeRuntime, []);
     for (let index = 0; index < 6; ++index) {
       const result = execute(nativeRuntime, [`s${index}`], false);
-      assert.ok(["SIGILL", "SIGTRAP"].includes(result.signal), `append/concat_into overflow ${index}`);
+      assert.ok(isNativeTrap(result), `append/concat_into overflow ${index}`);
     }
     for (let index = 0; index < 28; ++index) {
       const result = execute(nativeRuntime, [String(index)], false);
-      assert.ok(["SIGILL", "SIGTRAP"].includes(result.signal),
+      assert.ok(isNativeTrap(result),
         `native runtime trap ${index}: expected llvm.trap, got ${result.signal ?? result.status}\n${result.stderr}`);
     }
     const wasmRuntime = join(scratch, `runtime-O${optimization}.wasm`);
