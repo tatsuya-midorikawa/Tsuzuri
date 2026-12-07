@@ -2169,21 +2169,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.begin(&done);
                 self.value(format!("load {}, ptr {slot}", self.ty(ty)))
             }
+            // PR12: a plain element (a slice's `deref`, `Array.copy`, `Array.sub`) moves with `llvm.memcpy`.
             Type::Array(element) => {
                 let data = self.value(format!("extractvalue %tz.array {value}, 0"));
                 let length = self.value(format!("extractvalue %tz.array {value}, 1"));
                 let (result, target) = self.allocate_array(element, &length);
-                self.array_loop(&length, |emitter, index| {
-                    let source = emitter.element_pointer(element, &data, index);
-                    let element_value =
-                        emitter.value(format!("load {}, ptr {source}", emitter.ty(element)));
-                    let copy = emitter.clone_value(element, &element_value);
-                    let destination = emitter.element_pointer(element, &target, index);
-                    emitter.instruction(format!(
-                        "store {} {copy}, ptr {destination}",
-                        emitter.ty(element)
-                    ));
-                });
+                self.clone_slots(element, &target, &data, &length);
                 result
             }
             // A16: a Copy fixed-length array is an SSA value copy; owned elements clone in a loop.

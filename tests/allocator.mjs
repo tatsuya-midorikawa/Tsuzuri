@@ -231,8 +231,9 @@ int main(void) {
   for (const optimization of ["-O0", "-O3"]) {
     const object = join(work, `free${optimization}.o`);
     cli(["build", abi, "--emit", "object", "--allocator", "host", "--freestanding", optimization, "--no-cache", "-o", object]);
-    // Freestanding C still provides memcpy, memmove, memset, and memcmp; the rest is the host's.
-    const allowed = /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bzero|__bzero)$/;
+    // Freestanding C still provides memcpy, memmove, memset, and memcmp (which LLVM may call as bcmp on Linux, PR12);
+    // the rest is the host's.
+    const allowed = /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bcmp|bzero|__bzero)$/;
     const unexpected = undefinedSymbols(object).filter((name) => !allowed.test(name));
     assert.deepEqual(unexpected, [], `freestanding ${optimization} undefined symbols`);
     assert.equal(runHost(object, `free${optimization}`).split(" ")[0], runHost(join(work, `host${optimization}.o`), `again${optimization}`).split(" ")[0]);

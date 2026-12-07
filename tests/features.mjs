@@ -2198,6 +2198,145 @@ const suites = {
       },
     };
   })(),
+  // PR12: copies of arrays (a slice's deref, Array.copy, Array.sub, Array.append, Array.concat, Vec.clone) on elements
+  // that are copied as bytes (kinds 0 to 6) and cloned (7 to 9), keyed as in array_copy; and the structural comparisons
+  // of slices that start at index 1, on element types that compare as bytes natively (==/!= of integers and
+  // characters, the order of ubyte) and on those that keep the element loop (floats with NaN and -0.0, signed and wider
+  // integers in order, bool, a tuple with padding). The reference compares in JavaScript, element by element.
+  array_bytes: (() => {
+    const key = (kind, origin) => {
+      const o = BigInt(origin);
+      const zero = o % 5n === 4n;
+      switch (kind) {
+        case 0: return zero ? 0n : o * 3n + 1n;
+        case 1: return zero ? 0n : (o * 7n + 1n) % 256n;
+        case 2: return zero ? 0n : BigInt.asUintN(32, o * 1000003n + 5n);
+        case 3: return zero ? 0n : o % 5n === 3n ? 1n : (2n * o + 1n) * 2n;
+        case 4: return o % 3n === 0n ? 1n : 0n;
+        case 5: return (o % 5n) * 1000n + o * 11n;
+        case 6: return zero ? 0n : o * 1000n + o + 1n;
+        case 7: return o * 100n + o % 3n + 1n;
+        case 8: return o * 10n + o % 2n + 1n;
+        default: return o * 5n;
+      }
+    };
+    const range = (length, from = 0) => Array.from({ length }, (_, index) => from + index);
+    const checksum = (kind, origins) =>
+      origins.reduce((total, origin, index) => total + BigInt(index + 1) * key(kind, origin), BigInt(origins.length) * 1000000n);
+    const sliced = (kind, length, start, count) =>
+      checksum(kind, range(count, start)) + checksum(kind, range(length)) * 7n;
+    const appended = (kind, left, right) => checksum(kind, [...range(left), ...range(right, 100)]);
+    const concatenated = (kind, a, b, c) => checksum(kind, [...range(a), ...range(b, 100), ...range(c, 200)]);
+    // The element of a code, as tests/fixtures/array_bytes/Main.tz makes it: kinds 0 ubyte, 1 i8, 2 i32, 3 i64, 4 f64
+    // (1000001 is NaN, 1000002 is -0.0), 5 char, 6 utf8char, 7 bool, 8 (i8 * i64), 9 i128, 10 i16u.
+    const element = (kind, code) => {
+      const c = BigInt(code);
+      switch (kind) {
+        case 0: return BigInt.asUintN(8, c);
+        case 1: return BigInt.asIntN(8, c);
+        case 2: return BigInt.asIntN(32, c);
+        case 3: case 6: return c;
+        case 4: return c === 1000001n ? NaN : c === 1000002n ? -0 : Number(c);
+        case 5: case 10: return BigInt.asUintN(16, c);
+        case 7: return c % 2n !== 0n;
+        case 8: return [BigInt.asIntN(8, c), c / 256n];
+        default: return c * (1n << 64n) + c;
+      }
+    };
+    const less = (a, b) => a < b;
+    const operators = { lt: less, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b };
+    const equal = (kind, a, b) => kind === 8 ? a[0] === b[0] && a[1] === b[1] : a === b;
+    // A tuple compares its fields in order: the first that differs decides, and equal fields leave le and ge true.
+    const order = (kind, name, a, b) => {
+      if (kind !== 8) return operators[name](a, b);
+      for (const field of [0, 1]) if (a[field] !== b[field]) return operators[name](a[field], b[field]);
+      return name === "le" || name === "ge";
+    };
+    const arrays = (kind, name, left, right) => {
+      if (name === "eq" || name === "ne") {
+        const same = left.length === right.length && left.every((value, index) => equal(kind, value, right[index]));
+        return name === "eq" ? same : !same;
+      }
+      for (let index = 0; index < Math.min(left.length, right.length); index++) {
+        if (!equal(kind, left[index], right[index])) return order(kind, name, left[index], right[index]);
+      }
+      return operators[name](left.length, right.length);
+    };
+    const compared = (kind, leftLength, rightLength, position, leftCode, rightCode) => {
+      const side = (length, code) => range(length).map((index) => element(kind, index === position ? code : index + 11));
+      const left = side(leftLength, leftCode);
+      const right = side(rightLength, rightCode);
+      const bit = (name, value) => (arrays(kind, name, left, right) ? value : 0n);
+      const equality = bit("eq", 1n) + bit("ne", 2n) + bit("eq", 64n);
+      return kind === 7 ? equality : equality + bit("lt", 4n) + bit("le", 8n) + bit("gt", 16n) + bit("ge", 32n) + bit("lt", 128n);
+    };
+    const kinds = range(10);
+    const big = (values) => values.map(BigInt);
+    // Empty slices and arrays, a slice at an offset, the whole array, and lengths past a vector register.
+    const sliceShapes = [[0, 0, 0], [8, 0, 0], [8, 8, 0], [8, 0, 8], [8, 3, 4], [8, 7, 1], [64, 1, 63], [300, 17, 250]];
+    const appendShapes = [[0, 0], [0, 5], [5, 0], [1, 1], [3, 5], [64, 33], [300, 257]];
+    const concatShapes = [[0, 0, 0], [0, 3, 0], [3, 0, 4], [1, 1, 1], [40, 0, 70], [5, 300, 9]];
+    // Codes whose bytes order unlike their values: 127 and 128 (signed bytes), 1 and 256 (little-endian words), -1 and
+    // 0, 255 and 0, NaN against NaN, and -0.0 against 0.0. Each pair is tried in both orders.
+    const pairs = {
+      0: [[127, 128], [0, 255], [1, 2]],
+      1: [[127, 128], [255, 0], [1, 2]],
+      2: [[1, 256], [-1, 0], [65536, 255]],
+      3: [[1, 256], [-1, 0], [4294967296, 1]],
+      4: [[1000001, 1000001], [1000002, 0], [1, 2], [1000001, 3]],
+      5: [[1, 256], [55296, 65], [255, 0]],
+      6: [[1, 256], [1114111, 65], [65536, 255]],
+      7: [[1, 0], [3, 1]],
+      8: [[5, 261], [127, 128], [1, 2]],
+      9: [[1, 256], [-1, 0], [1, 2]],
+      10: [[1, 256], [65535, 0], [255, 256]],
+    };
+    const compareCases = () => range(11).flatMap((kind) => [
+      // Empty against empty and non-empty, equal prefixes of other lengths, and equal arrays short and long.
+      ...[[0, 0], [0, 3], [3, 0], [3, 5], [5, 3], [4, 4], [100, 100], [4097, 4097], [4096, 4097]].map(([left, right]) =>
+        ["compared", big([kind, left, right, -1, 0, 0]), compared(kind, left, right, -1, 0, 0)]),
+      // The first difference at the start, the middle and the end, of short and long slices, and past the shorter one.
+      ...pairs[kind].flatMap(([low, high]) => [[low, high], [high, low]]).flatMap(([leftCode, rightCode]) =>
+        [[1, 1, 0], [9, 9, 0], [9, 9, 4], [9, 9, 8], [4096, 4096, 0], [4096, 4096, 2048], [4096, 4096, 4095], [9, 5, 7], [5, 9, 7], [9, 8, 7]]
+          .map(([left, right, position]) =>
+            ["compared", big([kind, left, right, position, leftCode, rightCode]), compared(kind, left, right, position, leftCode, rightCode)])),
+    ]);
+    const max = (1n << 63n) - 1n;
+    return {
+      // The comparisons build up to 2 x 4,097 elements per case: computed only when the suite runs.
+      get cases() {
+        return (this.computed ??= [
+          ...kinds.flatMap((kind) => sliceShapes.map((shape) => ["sliced", big([kind, ...shape]), sliced(kind, ...shape)])),
+          ...[0, 1, 7, 9].flatMap((kind) => [[8, 3, 4], [8, 0, 0], [8, 8, 0]].map((shape) =>
+            ["subbed", big([kind, ...shape]), checksum(kind, range(shape[2], shape[1]))])),
+          ...kinds.flatMap((kind) => appendShapes.map((shape) => ["appended", big([kind, ...shape]), appended(kind, ...shape)])),
+          ...kinds.flatMap((kind) => concatShapes.map((shape) => ["concatenated", big([kind, ...shape]), concatenated(kind, ...shape)])),
+          ...[0, 1, 3, 5, 7, 9].flatMap((kind) => [0, 1, 70].map((length) =>
+            ["vec_cloned", big([kind, length]), checksum(kind, range(length))])),
+          ...compareCases(),
+        ]);
+      },
+      // Array.sub keeps its assertion, before any allocation, for elements copied as bytes (1) and cloned (7).
+      traps: [1n, 7n].flatMap((kind) => [
+        ["subbed", [kind, 8n, 7n, 2n]],
+        ["subbed", [kind, 8n, -1n, 1n]],
+        ["subbed", [kind, 8n, 0n, -1n]],
+        ["subbed", [kind, 8n, max, 2n]],
+      ]),
+      trapKind: "assertion failed",
+      inspect(ir) {
+        // memcmp is declared once and called by the comparisons that read bytes; the copies use llvm.memcpy.
+        assert.equal(ir.match(/^declare i32 @memcmp\(ptr, ptr, i64\)$/gm)?.length, 1);
+        assert.match(ir, /call i32 @memcmp\(ptr %v\d+, ptr %v\d+, i64 %v\d+\)/);
+        const append = ir.split("\n}\n").find((text) => text.includes("define internal %tz.array @tz.builtin.Array.__append.i8u(")) ?? "";
+        assert.equal(append.match(/call void @llvm\.memcpy\.p0\.p0\.i64\(/g)?.length, 2, append);
+        const rows = ir.split("\n}\n").find((text) => text.includes("define internal %tz.array @tz.builtin.Array.__append.array$Li64$R(")) ?? "";
+        // Arrays of arrays clone each row (whose numbers move with memcpy); no memcpy copies the row headers.
+        assert.match(rows, /load %tz\.array, ptr %v\d+/);
+        assert.doesNotMatch(rows, /mul i64 %v\d+, ptrtoint \(ptr getelementptr \(%tz\.array, ptr null, i32 1\) to i64\)/);
+      },
+    };
+  })(),
   consuming_update: {
     cases: [
       ["update_numbers", [4n, 2n, 42n], 46n],

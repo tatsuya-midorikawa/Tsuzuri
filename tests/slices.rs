@@ -84,3 +84,41 @@ fn slices_reject_escaping_loans_and_source_mutations() {
         assert_eq!(error.code, code, "{source}\n{}", error.message);
     }
 }
+
+/// PR12: the value `deref` of a shared slice that starts anywhere copies an element type that owns nothing and holds
+/// no loan with one `llvm.memcpy` guarded for no bytes (an `i64` length natively, `i32` on wasm32), without a loop. A
+/// slice of arrays clones each row in a loop, the numbers of a row move with `memcpy`, and no `memcpy` copies the row
+/// headers.
+#[test]
+fn value_dereference_of_a_slice_copies_plain_elements_with_memcpy() {
+    let header_copy = ", ptrtoint (ptr getelementptr (%tz.array, ptr null, i32 1) to i64)\n";
+    for (element, plain) in [
+        ("ubyte", true),
+        ("f64", true),
+        ("(i32 * i64)", true),
+        ("[i64]", false),
+    ] {
+        let source = format!(
+            "def copy :: ref [{element}] -> i64 -> [{element}]\nfn copy values start = deref (ref values[start..<values.length])"
+        );
+        let module = analyze(&source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        for (wasm, width) in [(false, "i64"), (true, "i32")] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+            let body = ir
+                .split("\n}\n")
+                .find(|text| text.contains("define internal %tz.array @tz.fn.Main.copy("))
+                .unwrap_or_else(|| panic!("no copy\n{ir}"));
+            let memcpy = format!("call void @llvm.memcpy.p0.p0.{width}(ptr ");
+            assert_eq!(body.matches(&memcpy).count(), 1, "{element}\n{body}");
+            assert!(body.contains("icmp ne i64 %v"), "{body}");
+            // Only the rows are cloned in a loop.
+            assert_eq!(body.contains("phi i64 [ 0, %"), !plain, "{element}\n{body}");
+            assert!(!body.contains(header_copy), "{body}");
+        }
+    }
+}

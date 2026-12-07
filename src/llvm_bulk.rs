@@ -244,17 +244,30 @@ impl FunctionEmitter<'_, '_> {
             self.value(format!("extractvalue %tz.vec {source}, 2"))
         };
         let output = self.vector_buffer(element, &capacity);
-        self.array_loop(&length, |emitter, index| {
-            let pointer = emitter.element_pointer(element, &data, index);
-            let value = emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
-            let value = emitter.clone_value(element, &value);
-            let pointer = emitter.element_pointer(element, &output, index);
-            emitter.instruction(format!(
-                "store {} {value}, ptr {pointer}",
-                emitter.ty(element)
-            ));
-        });
+        self.clone_slots(element, &output, &data, &length);
         self.make_vector(&output, &length, &capacity)
+    }
+
+    /// Whether an element of `element` is plain bytes (C13, PR12): it owns nothing and holds no loan, so its copy is
+    /// the same bytes and an overwritten element drops nothing.
+    pub(super) fn plain_element(&self, element: &Type) -> bool {
+        let types = self.module.types();
+        !element.needs_drop(&types) && !element.carries_loans(&types)
+    }
+
+    /// Copies `count` elements of `element` from `source` into the fresh slots from `target` (PR12): a plain element
+    /// as bytes with `llvm.memcpy`, any other element by cloning it in a loop. The two ranges do not overlap.
+    pub(super) fn clone_slots(&mut self, element: &Type, target: &str, source: &str, count: &str) {
+        if self.plain_element(element) {
+            return self.vector_copy_slots(element, target, source, count, false);
+        }
+        self.array_loop(count, |emitter, index| {
+            let from = emitter.element_pointer(element, source, index);
+            let value = emitter.value(format!("load {}, ptr {from}", emitter.ty(element)));
+            let copy = emitter.clone_value(element, &value);
+            let to = emitter.element_pointer(element, target, index);
+            emitter.instruction(format!("store {} {copy}, ptr {to}", emitter.ty(element)));
+        });
     }
 
     pub(super) fn vector_builtin(
@@ -843,8 +856,7 @@ impl FunctionEmitter<'_, '_> {
             valid = self.value(format!("and i1 {valid}, {read}"));
         }
         self.guard(&valid, TrapKind::BoundsCheck);
-        let types = self.module.types();
-        if element.needs_drop(&types) || element.carries_loans(&types) {
+        if !self.plain_element(element) {
             return "false".to_owned();
         }
         let data = self.value(format!("extractvalue %tz.array {view}, 0"));
@@ -927,21 +939,25 @@ impl FunctionEmitter<'_, '_> {
                     let data = emitter.value(format!("extractvalue %tz.array {row}, 0"));
                     let length = emitter.value(format!("extractvalue %tz.array {row}, 1"));
                     let start = emitter.value(format!("load i64, ptr {offset}"));
-                    emitter.array_loop(&length, |emitter, index| {
-                        let source = emitter.element_pointer(element, &data, index);
-                        let value =
-                            emitter.value(format!("load {}, ptr {source}", emitter.ty(element)));
-                        let value = emitter.clone_value(element, &value);
-                        let target_index = emitter.value(format!("add i64 {start}, {index}"));
-                        let target = emitter.element_pointer(element, &output, &target_index);
-                        emitter.instruction(format!(
-                            "store {} {value}, ptr {target}",
-                            emitter.ty(element)
-                        ));
-                    });
+                    let target = emitter.element_pointer(element, &output, &start);
+                    emitter.clone_slots(element, &target, &data, &length);
                     let next = emitter.value(format!("add i64 {start}, {length}"));
                     emitter.instruction(format!("store i64 {next}, ptr {offset}"));
                 });
+                result
+            }
+            // PR12: the std `Array.append` asserts first that the total length is an `i64`.
+            Builtin::ArrayAppend => {
+                let (left, right) = ("%arg0", "%arg1");
+                let left_data = self.value(format!("extractvalue %tz.array {left}, 0"));
+                let left_length = self.value(format!("extractvalue %tz.array {left}, 1"));
+                let right_data = self.value(format!("extractvalue %tz.array {right}, 0"));
+                let right_length = self.value(format!("extractvalue %tz.array {right}, 1"));
+                let length = self.value(format!("add i64 {left_length}, {right_length}"));
+                let (result, output) = self.allocate_array(element, &length);
+                self.clone_slots(element, &output, &left_data, &left_length);
+                let target = self.element_pointer(element, &output, &left_length);
+                self.clone_slots(element, &target, &right_data, &right_length);
                 result
             }
             Builtin::ArrayToList => {

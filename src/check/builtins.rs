@@ -272,6 +272,7 @@ impl Builtin {
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
+        Self::ArrayAppend,
         Self::ArrayToList,
         Self::ArraySortBy,
         Self::ListMap,
@@ -778,6 +779,7 @@ impl Builtin {
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
+            Self::ArrayAppend => "Array.__append",
             Self::ArrayToList => "Array.to_list",
             Self::ArraySortBy => "Array.__sort_with",
             Self::ListMap => "List.map",
@@ -1585,6 +1587,7 @@ impl Builtin {
                 (parameters, result, constraints)
             }
             Self::ArrayConcat
+            | Self::ArrayAppend
             | Self::ArrayToList
             | Self::ArraySortBy
             | Self::ListMap
@@ -1607,6 +1610,7 @@ impl Builtin {
                         array(),
                         copy,
                     ),
+                    Self::ArrayAppend => (vec![read_array(), read_array()], array(), copy),
                     Self::ArrayToList => (vec![read_array()], list(), copy),
                     Self::ArraySortBy => (
                         vec![
