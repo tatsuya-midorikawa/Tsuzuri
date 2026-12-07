@@ -6,7 +6,7 @@
 | 分類 | 実行速度（言語の不変性保証を活かした関数呼び出し跨ぎの LICM・CSE 強化） |
 | 優先度 | P2（`@tz.realloc` や補助関数呼び出しを含む走査ループでも、不変テーブル記述子・要素のレジスタ保持とループ外ホイストを保証する） |
 | 規模 | M |
-| 依存 | [PR01](_completed/PR01-ownership-facts.md), ([PR16](PR16-record-field-and-byte-slice-scoped-noalias.md)), ([PR23](PR23-vec-push-hot-cold-split-and-single-check.md)) |
+| 依存 | [PR01](_completed/PR01-ownership-facts.md), ([PR16](_completed/PR16-record-field-and-byte-slice-scoped-noalias.md)), ([PR23](PR23-vec-push-hot-cold-split-and-single-check.md)) |
 | 後続 | – |
 | 関連 | [F10](../_features/_completed/F10-concurrency-primitives.md), [A31](../_features/_completed/A31-in-place-writes-keep-stored-borrows.md) |
 | 状態 | todo |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR16](PR16-record-field-and-byte-slice-scoped-noalias.md)（引数・所有配列フィールド間の Scoped `!noalias`）では原理的にカバーできない **「不透明な関数呼び出し（`@tz.realloc`・アウトライン補助関数・I/O 等）を跨いだ不変データの再ロード」** を解消するため、Tsuzuri の型・所有権システムが保証する深い不変性（`Type::is_frozen` かつ共有借用／不変所有）に基づき、LLVM の **`!invariant.load !{}`**（または `llvm.invariant.start`）を健全に付与する。
+[PR16](_completed/PR16-record-field-and-byte-slice-scoped-noalias.md)（引数・所有配列フィールド間の Scoped `!noalias`）では原理的にカバーできない **「不透明な関数呼び出し（`@tz.realloc`・アウトライン補助関数・I/O 等）を跨いだ不変データの再ロード」** を解消するため、Tsuzuri の型・所有権システムが保証する深い不変性（`Type::is_frozen` かつ共有借用／不変所有）に基づき、LLVM の **`!invariant.load !{}`**（または `llvm.invariant.start`）を健全に付与する。
 
 ## 現状
 
@@ -67,4 +67,4 @@
 
 ## 対象外
 
-- 引数同士のメモリスコープ分離（[PR16](PR16-record-field-and-byte-slice-scoped-noalias.md) の範囲）。
+- 引数同士のメモリスコープ分離（[PR16](_completed/PR16-record-field-and-byte-slice-scoped-noalias.md) の範囲）。

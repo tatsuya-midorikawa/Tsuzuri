@@ -166,14 +166,14 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR12 | [平たい `Copy` 配列の複製・スライス実体化の `@llvm.memcpy` 下降と構造的 `Eq`/`Ord` の `memcmp` 化](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md) | P1 | M | C03, A11, (C13) | done（2026-12-07。平たい配列の複製・スライスの実体化・`Array.append`・`concat`・`Vec.clone` を `llvm.memcpy`、native の整数配列の `==` と `i8u` 配列の大小比較を `memcmp`） |
 | PR13 | [ゼロ初期化・均一バイト初期化配列（`Array.zero_create`・`new [T](n, \_ -> 0)`）の `@calloc`・`@llvm.memset` 直接下降](PR13-zero-init-array-calloc-and-memset.md) | P1 | M | PM05, F13, (C13) | todo |
 | PR14 | [トップレベル `const` 定数配列の長さ事実伝達と静的テーブル直接添字化](PR14-const-array-length-facts-and-static-indexing.md) | P2 | S | D06, D11, F12, (PR10) | todo |
-| PR15 | [可変ステップループに対する残りマージン関係証明（`pos + K <= xs.length`）による一括境界検査除去](PR15-loop-slack-margin-bounds-proofs.md) | P1 | M | F12, PR02, (PR09), (PR10) | todo |
-| PR16 | [`ref mut` レコード内所有配列フィールドとバイト書き込みの Scoped `noalias` 拡張](PR16-record-field-and-byte-slice-scoped-noalias.md) | P1 | M | PR01, A13, A31, A39 | todo |
+| PR15 | [可変ステップループに対する残りマージン関係証明（`pos + K <= xs.length`）による一括境界検査除去](_completed/PR15-loop-slack-margin-bounds-proofs.md) | P1 | M | F12, PR02, (PR09), (PR10) | done（2026-12-07。`pos >= 0 && pos <= xs.length - K` の窓で、位置が変わるまで可変の位置の添字・スライス・`Bytes` のワード・`Simd.load`／`store` の境界検査を除去。`pos = pos + c` は余裕を減らし、`if` の枝と `match` の腕は条件の時点の余裕から始まる） |
+| PR16 | [`ref mut` レコード内所有配列フィールドとバイト書き込みの Scoped `noalias` 拡張](_completed/PR16-record-field-and-byte-slice-scoped-noalias.md) | P1 | M | PR01, A13, A31, A39 | done（2026-12-07。借用したレコードの記憶域と、関数の中で再代入されないスカラー要素の配列フィールドのバッファに scoped noalias を付与。生成コードは改善、時間は雑音の範囲） |
 | PR17 | [内部関数の `fastcc` 呼び出し規約化と小規模集成体（スライス・多値タプル・`Result`）のレジスタ展開](PR17-internal-fastcc-and-small-aggregate-ssa.md) | P2 | L | PB16, PM09, PM02, (PB07) | todo |
 | PR18 | [トラップガードおよびコールド異常系分岐への分岐重み（`!prof` `branch_weights`）付与](PR18-trap-guard-and-cold-branch-weights.md) | P2 | S | G04, (PR07), (F18) | todo |
 | PR19 | [ユーザービルドの PGO 対象拡大（Windows・`--lto thin` 対応）と Linux Post-Link 最適化（BOLT）](PR19-pgo-windows-thinlto-and-bolt.md) | P3 | L | PR07, PB13, PB25, G10 | todo |
 | PR20 | [大サイズ不変 `Copy` 引数（32B 超のレコード・タプル・`[T; N]`）の内部読み取り専用ポインタ渡し昇格](PR20-large-byvalue-readonly-pointer-promotion.md) | P2 | M | PR01, A16, (PR17), (A45) | todo |
 | PR21 | [tzroutine ネットポーラーの OS ネイティブ完了型・高スケーラブル I/O 化（Windows `IOCP`・Linux `io_uring`）](PR21-netpoller-windows-iocp-and-linux-io-uring.md) | P3 | XL | TZ08, E09, (PR11) | todo |
-| PR22 | [整数ベクトル `Simd.sum_lanes` の `@llvm.vector.reduce.add` 直接下降](PR22-integer-simd-sum-lanes-vector-reduce.md) | P1 | S | F04, F03, (F08), (D05) | todo |
+| PR22 | [整数ベクトル `Simd.sum_lanes` の `@llvm.vector.reduce.add` 直接下降](_completed/PR22-integer-simd-sum-lanes-vector-reduce.md) | P1 | S | F04, F03, (F08), (D05) | done（2026-12-07。レーン数 8 以上の整数 10 型を native で `@llvm.vector.reduce.add` 1 回へ下降。2・4 レーンと WebAssembly は測定で退行するため連鎖のまま。`-O0` で 1.06〜4.03 倍、`-O3` は Apple clang 21 の `i32x8` が 1.25 倍） |
 | PR23 | [`Vec.push`・`Vec.push_mut` のホット／コールド分離（再確保スローパスの `cold noinline` アウトライン化と単一比較化）](PR23-vec-push-hot-cold-split-and-single-check.md) | P1 | M | C02, (PB15) | todo |
 | PR24 | [動的ビットマスク上界証明・`else` 枝否定条件接続・`Vec`／文字列添字への境界検査除去拡張](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) | P1 | M | F12, PR02, PR10, (PR15) | todo |
 | PR25 | [不変配列 `[T]`・文字列および `frozen` 共有参照配下の `!invariant.load` 付与（関数呼び出し越しの再ロード除去）](PR25-immutable-array-and-frozen-ref-invariant-loads.md) | P2 | M | PR01, (PR16), (PR23) | todo |
@@ -185,6 +185,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR31 | [wasm32 で詰め物のある記述子の再読み込みが統合されず境界検査が残る問題](PR31-wasm32-padded-descriptor-reloads.md) | P3 | S | PR09 | todo |
 | PR32 | [`IO.readln` ランタイム（`src/runtime/io.c`）の 1 バイトロック付き `fgetc` 廃止とストリーム位置保持高速走査化](PR32-io-readln-buffered-unlocked-scan.md) | P1 | S | E17, (TZ08) | todo |
 | PR33 | [非ゼロ変数範囲 `for idx in beg ..< fin`（CSR 走査）と単調縮小添字 `(i - 1) >>> K`（ヒープ／木構造）の境界検査除去](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) | P1 | M | F12, PR02, PR09, PR10 | todo |
+| PR34 | [比較関数を渡す安定整列（`Array.sort_with`・`sort_by`・`Vec.sort_with`）が比較の呼び出しごとにヒープ確保する](PR34-sort-with-comparator-call-allocations.md) | P2 | S〜M | – | todo |
 
 ### PM. メモリと成果物サイズ
 

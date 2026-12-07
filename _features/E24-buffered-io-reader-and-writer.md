@@ -5,7 +5,7 @@
 | ID | E24 |
 | 優先度 | P2（細かい送受信のシステムコール回数を激減させ、パケット境界跨ぎの 1 バイト状態機械を手書きせずにプロトコル実装できる） |
 | 規模 | M |
-| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](D25-simd-byte-search-memchr-memmem.md)) |
+| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](_completed/D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
 | 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | todo |
@@ -35,7 +35,7 @@
    - `consume :: own i64 -> ref mut BufReader<'r> -> unit`（`pos` を進める）
    - `fill_buf`（空なら 1 回読み込み、既に未消費データがあるとき／さらに継ぎ足したい `fill_more` を区別して提供）
    - `read_exact :: ref mut [ubyte..] -> ref mut BufReader<'r> -> ...`（指定バイト数が揃うまで読み込むか `UnexpectedEof`）
-   - `read_until :: own ubyte -> own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> ...`（**セキュリティ上重要**: 悪意あるピアが区切り文字を送らずメモリ枯渇させるのを防ぐため、`max_bytes` 上限引数を必須または設定可能にし、[D25](D25-simd-byte-search-memchr-memmem.md) の `Bytes.find_byte` で高速スキャンする！）
+   - `read_until :: own ubyte -> own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> ...`（**セキュリティ上重要**: 悪意あるピアが区切り文字を送らずメモリ枯渇させるのを防ぐため、`max_bytes` 上限引数を必須または設定可能にし、[D25](_completed/D25-simd-byte-search-memchr-memmem.md) の `Bytes.find_byte` で高速スキャンする！）
 3. **`BufWriter` の主な操作**:
    - `with_capacity :: own i64 -> own 'w -> BufWriter<'w>`
    - `write_bytes :: ref [ubyte] -> ref mut BufWriter<'w> -> ...`（バッファ空きに収まれば `memcpy` のみでシステムコール **0 回**。バッファ容量を超える大きな `data` が来た場合は、[E23](E23-net-vectored-write-and-unix-sockets.md) の `write_vectored` または flush＋直接送信でバッファコピーをバイパスする）
@@ -45,7 +45,7 @@
 
 ## 設計
 
-1. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
+1. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](_completed/D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
 2. D-59（ハンドル先頭免除か対象末尾かを `MODULES` 表で明確化）および G34 の実行可能ドキュメント例を整備する。
 3. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 

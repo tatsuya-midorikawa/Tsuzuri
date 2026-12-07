@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](_completed/C02-growable-vec.md), [C09](_completed/C09-hash-map.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [A13](_completed/A13-exclusive-borrow-fields.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md) |
 | 後続 | – |
-| 関連 | [C16](C16-vec-extend-from-within-and-word-push.md), [PM14](../_perfs/PM14-hashmap-compact-slot-indices-and-scalar-keys.md), [PR23](../_perfs/PR23-vec-push-hot-cold-split-and-single-check.md) |
+| 関連 | [C16](_completed/C16-vec-extend-from-within-and-word-push.md), [PM14](../_perfs/PM14-hashmap-compact-slot-indices-and-scalar-keys.md), [PR23](../_perfs/PR23-vec-push-hot-cold-split-and-single-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 実装時に `ref mut` 経由で `Vec.clear`・`Vec.pop`・`HashMap.insert` が呼べず発生した `E1012` と、`get_idx` の二重検索コスト分析から起票） |
 | 承認 | 要確認（公開関数名 `pop_mut` / `clear_mut` / `truncate_mut` / `reserve_mut`・`insert_mut` / `remove_mut`・`get_or_insert` / `get_or_insert_with` と引数順の確定） |
@@ -20,7 +20,7 @@
 2. `HashMap` および `HashSet` に **`ref mut` インプレース更新操作（`insert_mut`・`remove_mut`・`clear_mut`・`reserve_mut`）** を追加し、`ref mut Graph` 等のレコードフィールドに置いたマップ／セットを所有権の出し入れなしに更新できるようにする。
 3. C++ `try_emplace`・Rust `entry(k).or_insert_with(...)`・.NET `GetOrAdd` に相当する **単一ハッシュ・単一プローブの `HashMap.get_or_insert` / `get_or_insert_with`**（所有版および `ref mut` 版）を提供し、「未登録なら連番や初期値を入れてその値を返す」処理の検索回数を 2 回から 1 回へ半減させる。
 
-※ `Vec` の自己履歴コピー `Vec.extend_from_within` とワード追記は既存の [C16](C16-vec-extend-from-within-and-word-push.md) の範囲、`HashMap` の内部スロット配列のメモリ圧縮は [PM14](../_perfs/PM14-hashmap-compact-slot-indices-and-scalar-keys.md) の範囲とし、本チケットはそれらと重複しない公開 API の完結を扱う。
+※ `Vec` の自己履歴コピー `Vec.extend_from_within` とワード追記は既存の [C16](_completed/C16-vec-extend-from-within-and-word-push.md) の範囲、`HashMap` の内部スロット配列のメモリ圧縮は [PM14](../_perfs/PM14-hashmap-compact-slot-indices-and-scalar-keys.md) の範囲とし、本チケットはそれらと重複しない公開 API の完結を扱う。
 
 ## 現状
 

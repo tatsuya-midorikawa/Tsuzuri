@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D08](D08-json-serialization.md), [C03](C03-slices.md), [A13](A13-exclusive-borrow-fields.md), ([D19](D19-utf8string-zero-copy-bytes-and-validation.md)), ([D20](../D20-ascii-integer-byte-parse-and-format.md)) |
 | 後続 | ([D29](../D29-direct-streaming-utf8-json-derive.md)) |
-| 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [D25](../D25-simd-byte-search-memchr-memmem.md) |
+| 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の `/sse` Datastar JSON シグナル解析における `std/Json.reader` のヒープ確保調査と `std/Json.tz` 精査から起票） |
 | 承認 | 委任で決定（2026-12-07。API と互換の方針は「決定事項（実装時、委任で決定）」） |
@@ -45,7 +45,7 @@
      - `BeginObject` / `EndObject` / `BeginArray` / `EndArray` / `Null` / `Bool bool`
      - `KeyRaw (ref [ubyte])` / `StringRaw (ref [ubyte])`（バックスラッシュ `\` を含まない 99% の ASCII / 有効 UTF-8 文字列は入力スライスをゼロコピー借用！ エスケープを含む場合のみアンエスケープ用ヘルパー `unescape_into` / `unescape_string` を呼ぶかタグで区別する。もちろん走査時に RFC 8259 の制御文字 `< 0x20` と UTF-8 妥当性は厳密に検査する！）
      - `NumberRaw (ref [ubyte])`（RFC 8259 の数値文法検証済みのスライス。そのまま [D20](../D20-ascii-integer-byte-parse-and-format.md) の `parse_i64_ascii` 等でヒープ確保 0 回で整数化できる！）
-   - `skip_value`: 未知の JSON フィールド（例: クライアントが送ってきた余分なプロパティ）を深さカウンタと [D25](../D25-simd-byte-search-memchr-memmem.md) のクォート走査だけで **1 バイトも確保せずに高速スキップ** する関数を提供する（[D29](../D29-direct-streaming-utf8-json-derive.md) の構造体 `Decode` で絶大な効果を発揮する！）。
+   - `skip_value`: 未知の JSON フィールド（例: クライアントが送ってきた余分なプロパティ）を深さカウンタと [D25](D25-simd-byte-search-memchr-memmem.md) のクォート走査だけで **1 バイトも確保せずに高速スキップ** する関数を提供する（[D29](../D29-direct-streaming-utf8-json-derive.md) の構造体 `Decode` で絶大な効果を発揮する！）。
 2. **`Json.parse` 内の重複キー検査の高速化**:
    - `members.length <= 1` なら重複検査自体を即スキップし、`offsets` 用の別 `Vec` も不要化する（エラー位置は軽量タプルまたは必要時再走査で保持可能）。
    - キー数が小さい間（例: `<= 8`）は長さ＋先頭文字フィルタ付き線形比較、キー数が大きい場合（`> 8`）はハッシュ表（またはソートインデックス検査）へ切り替えることで、最悪計算量を $O(k^2)$ から $O(k)$（または $O(k \log k)$）へ改善し、**最初の重複キーのバイトオフセットを報告する既存仕様（`DuplicateKey`）を 1 byte の狂いもなく保つ**。
@@ -60,7 +60,7 @@
 - **D4 インプレース更新と誤り**: 成功したときだけ状態を進める。`next_token`・`skip_value` は誤りのとき状態を呼び出し前に戻すので、もう一度呼ぶと同じ誤りを返す。`skip_value` は飛ばした値の最初のトークンを返し、値以外が続く位置（キー、配列・object の終わり、入力の終わり）ではそのトークンを 1 つ読む（`next_token` と同じ）。
 - **D5 厳密さ**: 種類と位置は `parse` と同じ。加えて文字列の中の UTF-8 を RFC 3629 で検査する（`utf8string` でないバイト列を読むため）。整形式の列が許さない最初のバイトの位置で `InvalidUtf8`、列の途中で入力が終われば入力の長さの位置で `UnexpectedEnd`（ほかの誤りと同じく「入力を不正にした最初のバイト」）。文字列の外の 0x80 以上は従来どおり `Syntax`。重複キーは `SliceReader` では検査しない（キーの数に比例する記憶が要り、ゼロ確保と両立しない。D29 は既知のフィールドの重複をビットマスクで検出する）。`Json.parse`・`Json.reader` は従来どおり検査する。
 - **D6 補助関数**: `token_equals` は `utf8string` の期待値とエスケープをその都度解きながら比較する（確保なし）。真になるのは入力の `start - 1` から `finish` までが正しい文字列リテラルのときだけで、エスケープの有無は利用者が書ける `token.escaped` ではなく入力から判定する（レビューの指摘で修正。下の「レビュー後の修正」）。`unescape_into` はエスケープを解いた UTF-8 を `Vec<ubyte>` の末尾に足す（容量が足りれば確保なし）。UTF-8 にできない孤立サロゲートのエスケープは `LoneSurrogate`（その `\` の位置）で、誤りのとき `Vec` は変えない。`unescape_string` は足さない（`Vec` から `Utf8String.from_bytes` で作れる）。整数化は [D20](../D20-ascii-integer-byte-parse-and-format.md) に任せる。
-- **D7 走査**: `"`・`\`・制御文字・UTF-8 を 1 回のバイトのループで検査する（SWAR は使わない）。[D25](../D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte*`）はこのバッチトレインの別の lane で実装中のため、その検索への置き換えは後の変更とする。
+- **D7 走査**: `"`・`\`・制御文字・UTF-8 を 1 回のバイトのループで検査する（SWAR は使わない）。[D25](D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte*`）はこのバッチトレインの別の lane で実装中のため、その検索への置き換えは後の変更とする。
 - **D8 コードの共有**: `Json.parse` と `Json.reader`／`Json.next` も同じバイトの走査（`skip_space`・`scan_number`・`keyword`・`scan_string`・`parse_string`）を `Utf8String.as_bytes`（複製なし）で使う。`Json.next` は `SliceReader` の 1 段（`step`）に、重複検査のためのキーの記録（`keys`・`marks`）を足した薄い層になり、`containers: Vec<bool>` はビットの段になった。`Reader` の表現は変わったが不透明で、観測できる結果（誤りの種類・位置、重複キーの報告の時点）は同じ（`tests/json.mjs` の 297 入力で確認）。
 - **D9 `Json.parse` の重複検査**: メンバーが 1 個以下なら検査しない。16 個以下は線形の比較（文字列の `==`）。それを超えるとメンバーの番号を（長さ、コード単位）の順に安定な下からのマージソートで整列し（配列 2 本、クロージャなし、キーの複製なし）、隣り合う等しいキーの後ろの番号の最小値を最初の重複とする（従来と同じ定義）。ハッシュ表は採らない: 固定のハッシュ関数では衝突を狙った入力で $O(k^2)$ になるが、整列はどの入力でも $O(k \log k)$ の比較で済む。組み込みの `Array.__sort_with` は計測で退けた（キーを比べるクロージャで比較 1 回に約 1 回確保し、1000 キーの `parse` が 1 回 14,866 確保になった。変更前は 4,020）。`offsets` の `Vec` は廃止し、報告するキーの位置は重複があるときだけ、その object をバイトの読み手で読み直して求める（`key_offset`）。閾値は 32 から 16 に下げた（32 キーで整列の方が速い。下の計測）。
 - **D10 リテラル**: 読み手の内部では `Json.Value` を作らない（ペイロードを持つ `Value` は 48 バイトのヒープの節点で、`true`・`false` を読むたびに確保していたことをゼロ確保のテストで見つけた）。
@@ -68,7 +68,7 @@
 ## 設計
 
 1. 深さ 128 ビットスタックを用いたヒープ確保ゼロの状態機械を `std/Json.tz` 内に構築し、既存の `Json.reader` もその上に薄く実装してコード重複を防ぐ。
-2. [D25](../D25-simd-byte-search-memchr-memmem.md) が利用可能な場合は `"` / `\` / 制御文字スキャンに SIMD 検索を活用する（未完了でも 8B SWAR またはクリーンなループで先行実装可能）。
+2. [D25](D25-simd-byte-search-memchr-memmem.md) が利用可能な場合は `"` / `\` / 制御文字スキャンに SIMD 検索を活用する（未完了でも 8B SWAR またはクリーンなループで先行実装可能）。
 3. `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` を更新する。
 
 ## テスト計画

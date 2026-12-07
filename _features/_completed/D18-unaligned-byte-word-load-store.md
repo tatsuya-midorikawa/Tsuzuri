@@ -6,7 +6,7 @@
 | 優先度 | P1（圧縮・暗号・ハッシュ・ネットワーク・バイナリ形式パーサの性能と記述性に直結） |
 | 規模 | M |
 | 依存 | [C08](C08-mutable-slices.md), [D04](D04-integer-intrinsics.md) |
-| 後続 | [C16](../C16-vec-extend-from-within-and-word-push.md) |
+| 後続 | [C16](C16-vec-extend-from-within-and-word-push.md) |
 | 関連 | [PR09](../../_perfs/_completed/PR09-collection-length-nonnegative-facts.md), [C13](C13-array-bulk-memcpy-and-copy-within.md), [F04](F04-portable-simd-types.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
@@ -83,7 +83,7 @@
 
 ### 決定（委任で決定）
 
-1. **モジュールは std のファイルを持たない組み込みのモジュール `Bytes`（`Array` の下にしない）。** 関数は `[ubyte]` 専用で、`Array` の関数のような要素の型変数を持たない。チケットの名前と後続の [C16](../C16-vec-extend-from-within-and-word-push.md) も `Bytes` を前提にしている。公開の組み込みにしたのは、std に公開のラッパーを置くと `-O0` で呼び出しが 1 段増え、非公開の組み込みの `E1022` の仕組みも要るため（`Int`・`Simd` と同じ組み込みだけのモジュール）。C16 などで std の関数が要るようになれば、`Char` のように組み込みと std のファイルを同じモジュールに併せ持てる。代わりに `Bytes` は予約名になり、利用者の `Bytes.tz` は `E1011`、同名の定数を `Bytes.x` で読むことはできない。
+1. **モジュールは std のファイルを持たない組み込みのモジュール `Bytes`（`Array` の下にしない）。** 関数は `[ubyte]` 専用で、`Array` の関数のような要素の型変数を持たない。チケットの名前と後続の [C16](C16-vec-extend-from-within-and-word-push.md) も `Bytes` を前提にしている。公開の組み込みにしたのは、std に公開のラッパーを置くと `-O0` で呼び出しが 1 段増え、非公開の組み込みの `E1022` の仕組みも要るため（`Int`・`Simd` と同じ組み込みだけのモジュール）。C16 などで std の関数が要るようになれば、`Char` のように組み込みと std のファイルを同じモジュールに併せ持てる。代わりに `Bytes` は予約名になり、利用者の `Bytes.tz` は `E1011`、同名の定数を `Bytes.x` で読むことはできない。
 2. **符号付き版（`load_i16_le` など）は足さない。** 同じ幅の `as` の変換がビットをそのまま読むので（`(Bytes.load_u16_le 0 bytes) as i16`）、関数を倍にする理由がない。
 3. **位置は `i64` だけ。** std の関数の添字・個数の引数が `i64` である規約に合わせた（`Array.write` と同じ）。
 4. **引数は `position [value] bytes`（D-59）。** 読み取りは共有の参照 `ref [ubyte]`（配列全体・スライス・固定長配列）、書き込みは排他スライス `ref mut [ubyte..]` で、`Array.write` と同じく前の引数は同じバイト列を読める。

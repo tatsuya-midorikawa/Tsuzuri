@@ -5,7 +5,7 @@
 | ID | D31 |
 | 優先度 | P2（HTML テンプレート・SSE・HTTP レスポンス・ログ出力における手動オフセット管理 120 SLOC と UTF-16 一時確保を一掃する） |
 | 規模 | M |
-| 依存 | [C08](_completed/C08-mutable-slices.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D20](D20-ascii-integer-byte-parse-and-format.md), ([D25](D25-simd-byte-search-memchr-memmem.md)) |
+| 依存 | [C08](_completed/C08-mutable-slices.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D20](D20-ascii-integer-byte-parse-and-format.md), ([D25](_completed/D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
 | 関連 | [D01](_completed/D01-display-parse-format.md), [D07](_completed/D07-string-interpolation.md), [E24](E24-buffered-io-reader-and-writer.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
 | 状態 | todo |

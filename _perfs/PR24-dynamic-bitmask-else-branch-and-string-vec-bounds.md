@@ -6,7 +6,7 @@
 | 分類 | 実行速度（フロントエンド境界検査除去の対象型・制御枝・動的 2 冪テーブルへの拡張） |
 | 優先度 | P1（`unsafe` 添字を導入せずに 2 冪サイズの実行時構築 DFA 遷移表・ハッシュ表・文字列スキャナの内側境界検査をゼロにする） |
 | 規模 | M |
-| 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md), ([PR15](PR15-loop-slack-margin-bounds-proofs.md)) |
+| 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md), ([PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)) |
 | 後続 | – |
 | 関連 | [PR09](_completed/PR09-collection-length-nonnegative-facts.md), [PR14](PR14-const-array-length-facts-and-static-indexing.md), [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
 | 状態 | todo |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)（定数マスク `x & C` と `assert` 伝播）および [PR15](PR15-loop-slack-margin-bounds-proofs.md)（`pos + K <= xs.length` スラック証明）と重複しない残りの 3 つの構造的盲点を塞ぎ、Tsuzuri の「`unsafe`／unchecked 添字は入れず、証明で境界検査を消す」方針を実用データ構造の全域へ行き届かせる。
+[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)（定数マスク `x & C` と `assert` 伝播）および [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)（`pos + K <= xs.length` スラック証明）と重複しない残りの 3 つの構造的盲点を塞ぎ、Tsuzuri の「`unsafe`／unchecked 添字は入れず、証明で境界検査を消す」方針を実用データ構造の全域へ行き届かせる。
 
 1. **動的（実行時ローカル変数）ビットマスク `expr & mask` の上界証明**: 実行時の要素数・状態数に応じて確保された 2 冪テーブル（DFA 遷移表やオープンアドレスハッシュ表）で境界検査ゼロを実現する。
 2. **`if` の `else` 枝における否定条件事実の LLVM コード生成への接続**: すでに `@no_trap` 効果検査（A20）向けに実装済みの `RangeFacts::enter_else_condition` を emitter にも適用する。
@@ -40,7 +40,7 @@
 - **1. 非負変数マスクの上界関係証明**:
   - 不変ローカル `mask: i64` について `0 <= mask` かつ `mask < table.length`（またはシフト合成 `((x & state_mask) <<< K) ||| low` で `state_mask >= 0`・`low` の上界 `< (1 <<< K)`・`(state_mask <<< K) + ((1 <<< K) - 1) < table.length` が `assert` や `if` で証明済み）のとき、任意の `i64` 式 `x` に対して **`0 <= (x &&& mask) <= mask < table.length`** が符号付き 2 の補数表現で恒真（`mask` の符号ビットが `0` なので `x &&& mask` の符号ビットも必ず `0`、かつ各ビット `<= mask` より値も `<= mask`！）であることを用いて `index_in_bounds` を `true` にする。
 - **2. `else` 枝への `enter_else_condition` 接続**:
-  - `src/llvm_control.rs`（条件分岐の下降）の `else` 枝生成時に `self.ranges.enter_else_condition(self.module, condition)` / `leave_condition` を呼び、`if idx < 0 || idx >= xs.length then default else xs[idx]` の `else` 枝で境界検査を安全に除去する（[PR15](PR15-loop-slack-margin-bounds-proofs.md) と組み合わせる場合は `condition` 評価中に書き換えられるローカルを除外）。
+  - `src/llvm_control.rs`（条件分岐の下降）の `else` 枝生成時に `self.ranges.enter_else_condition(self.module, condition)` / `leave_condition` を呼び、`if idx < 0 || idx >= xs.length then default else xs[idx]` の `else` 枝で境界検査を安全に除去する（[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md) と組み合わせる場合は `condition` 評価中に書き換えられるローカルを除外）。
 - **3. `string`・`utf8string`・共有借用 `Vec<T>` への拡張**:
   - `root`・`is_collection_length`（`Array.length`, `.length`, `String.length`, `Utf8String.length`, `Vec.length`）を拡張し、不変の `string` / `utf8string`、およびスコープ内で長さを変える操作（`push_mut` / `clear` / 再代入等）を受けない `Vec<T>`（特に `ref Vec<T>` 引数！）に対して同じ `index_in_bounds` 証明を適用する。
 
@@ -67,4 +67,4 @@
 
 ## 対象外
 
-- 定数マスク `x & C` 単体（[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) の範囲）および `pos + K <= xs.length` スラック証明（[PR15](PR15-loop-slack-margin-bounds-proofs.md) の範囲）。
+- 定数マスク `x & C` 単体（[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) の範囲）および `pos + K <= xs.length` スラック証明（[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md) の範囲）。

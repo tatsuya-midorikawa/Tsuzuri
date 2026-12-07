@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [C02](../_features/_completed/C02-growable-vec.md), ([PB15](_completed/PB15-deduplicate-identical-generated-functions.md)) |
 | 後続 | – |
-| 関連 | [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../_features/C16-vec-extend-from-within-and-word-push.md), [PR18](PR18-trap-guard-and-cold-branch-weights.md) |
+| 関連 | [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md), [PR18](PR18-trap-guard-and-cold-branch-weights.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現エンジンの密ヒット走査ループと `src/llvm_bulk.rs` 精査から起票） |
 | 承認 | 不要（公開 API・容量成長規則・`AllocationSize` トラップ条件を一切変えない内部下降構造の最適化） |
@@ -44,7 +44,7 @@ Rust 標準ライブラリの `Vec::push`（インラインの `len == cap` 1 �
 ## 設計
 
 1. `src/llvm_bulk.rs` に `emit_vec_grow_one`（`noinline cold` 内部ヘルパー生成、または `VecReserve` との共有）を実装し、`VecPush` / `VecPushMut` を `icmp ult %len, %cap` ファーストの形へ書き換える。
-2. [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md)（`Vec.extend_slice`）や [C16](../_features/C16-vec-extend-from-within-and-word-push.md)（ワード追記）とも同じ `grow` ヘルパーを共有できるように整える。
+2. [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md)（`Vec.extend_slice`）や [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md)（ワード追記）とも同じ `grow` ヘルパーを共有できるように整える。
 3. `--trap-info` 有効時に `AllocationSize` トラップの報告が退行しないことを確認する。
 
 ## テスト計画

@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A16](_completed/A16-fixed-arrays.md), [C03](_completed/C03-slices.md), [C08](_completed/C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
-| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [PR15](../_perfs/PR15-loop-slack-margin-bounds-proofs.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
+| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の h2c 9B フレームヘッダ解析・HTTP 定型ヘッダ書出し・バイナリ構造体読み書きの機械語分析から起票） |
 | 承認 | 要確認（関数名 `Array.sub_fixed` / `sub_fixed_mut` / `try_as_fixed` / `try_as_fixed_mut` と戻り値 `Maybe` 版／トラップ版の構成の確定） |

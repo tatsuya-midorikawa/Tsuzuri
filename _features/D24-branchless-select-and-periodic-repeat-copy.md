@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D04](_completed/D04-integer-intrinsics.md), [C08](_completed/C08-mutable-slices.md), [D18](_completed/D18-unaligned-byte-word-load-store.md), ([C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
 | 後続 | – |
-| 関連 | [C16](C16-vec-extend-from-within-and-word-push.md) |
+| 関連 | [C16](_completed/C16-vec-extend-from-within-and-word-push.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（DEFLATE 展開のさらなる高速化検討——Branchless Dual-Bitbuffer リフィルと短距離重複マッチ SIMD 展開——から起票） |
 | 承認 | 要確認（関数名 `Int.select`（または `Bool.select`）と `Bytes.copy_within_repeat`（および `Vec` 版）のシグネチャ確定） |
@@ -45,7 +45,7 @@
      - `distance == 1`: `buf[target - 1]` の 1 バイトで `@llvm.memset` へ直結。
      - `distance >= 16`: 16 バイト単位の非整列ベクトルロード＆ストア＋末尾端数処理。
      - `2 <= distance < 16`: 先頭 `distance` バイトから 16 バイト周期シャッフルテーブル（`tbl` / `pshufb` / `i8x16.swizzle`、スカラー環境は 8B 倍増シフト合成）で 16 バイトチャンクを構築し、16 バイト単位で高速ストア（**バッファ末尾 `buffer.length` を 1 バイトたりとも超えてオーバーライト（wild copy）しない安全なループ＋端数処理**とすることで、呼び出し側に余分なスロップ確保を要求せず 100% メモリ安全に保つ！）。
-   - （あわせて検討）[C16](C16-vec-extend-from-within-and-word-push.md) と連携する `Vec<ubyte>` 末尾追記版 `Bytes.extend_repeat_within :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit`（`distance`, `count`, `out`）。
+   - （あわせて検討）[C16](_completed/C16-vec-extend-from-within-and-word-push.md) と連携する `Vec<ubyte>` 末尾追記版 `Bytes.extend_repeat_within :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit`（`distance`, `count`, `out`）。
 
 ## 設計
 

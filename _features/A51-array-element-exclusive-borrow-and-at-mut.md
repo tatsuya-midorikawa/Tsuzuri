@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C08](_completed/C08-mutable-slices.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [A39](_completed/A39-field-exclusive-borrow.md), ([A41](A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
-| 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), [C20](C20-soa-multi-vec-container.md), [PR16](../_perfs/PR16-record-field-and-byte-slice-scoped-noalias.md) |
+| 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), [C20](C20-soa-multi-vec-container.md), [PR16](../_perfs/_completed/PR16-record-field-and-byte-slice-scoped-noalias.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` 検証の `tsuzuri-kqueue` で `Conn` レコード配列要素の `ref mut` が取れず 10 配列へ手動分解した実例から起票） |
 | 承認 | 要確認（公開関数名 `Array.at_mut` / `try_at_mut` と edition 2027 以降の場所構文 `ref mut arr[i]`・`ref mut arr[i].field` の範囲の確定） |
