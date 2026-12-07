@@ -168,6 +168,10 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
 | A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | todo |
 | A46 | [共用体（`union`）宣言への名前付き region 対応によるゼロコピー値表現](A46-union-named-regions.md) | P1 | L | A02, A09, A12, A31 | todo |
+| A47 | [関数呼び出し引数における 2 段階借用（Two-Phase Borrows）](A47-two-phase-borrows-in-call-arguments.md) | P2 | L | A13, A31, A38 | todo |
+| A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | todo |
+| A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | todo |
+| A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
 
 ### B. エラー処理・制御
 
@@ -189,6 +193,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
 | B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |
 | B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | todo |
+| B17 | [条件付きパターン束縛ループ `while let <pattern> = <expr> [when <guard>] do <body>`](B17-while-let-conditional-loop.md) | P2 | M | NS06, B03, (G03) | todo |
 
 ### C. コレクション・データ
 
@@ -212,6 +217,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | todo |
 | C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | todo |
 | C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | todo |
+| C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | todo |
+| C20 | [Structure-of-Arrays（SoA）コンテナの言語／コンパイラサポート（`@soa` / `MultiVec`）](C20-soa-multi-vec-container.md) | P3 | XL | C09, A07, (PR23) | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -242,6 +249,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
 | D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
 | D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | todo |
+| D26 | [`const def` における一時 `Vec` 構築・文字列走査・`Unicode` 参照と静的 `.rodata` オートマトン／表の生成](D26-const-def-vec-string-and-static-automata.md) | P2 | L | D11, D22 | todo |
+| D27 | [`std/Regex` のハイブリッド派生 DFA＋SIMD プレフィルタ刷新・バイトスライス API・`String` UTF-16 SIMD 検索](D27-regex-hybrid-dfa-and-simd-prefilters.md) | P2 | XL | D25, (F23), (C19) | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -298,6 +307,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | todo |
 | F21 | [x86-64 `@cpu` マルチバージョニングへの `BMI1/BMI2/LZCNT/POPCNT` 追加と `win32-x64` ディスパッチ解禁](F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md) | P1 | M | F05, F08, G10 | todo |
 | F22 | [共有コンテキスト付きゼロコピー並列構築 `Parallel.init_with` とワーカー単位状態再利用 `Parallel.init_with_worker`](F22-parallel-init-with-shared-and-worker-state.md) | P2 | M | F01, F02, C03, A31 | todo |
+| F23 | [SIMD レーン連結バイトシフト `Simd.alignr` と 256-bit 16B 単位シャッフル `Simd.swizzle_lanes16`](F23-simd-alignr-and-256bit-lane-swizzle.md) | P2 | M | F08, D12, (F19), (F20) | todo |
+| F24 | [分岐予測ヒント組み込み `Bool.likely` / `Bool.unlikely`（`@llvm.expect.i1` 下降）](F24-branch-probability-hints-likely-unlikely.md) | P3 | S | D12, (PR18) | todo |
 
 ### G. ツール・開発体験
 
