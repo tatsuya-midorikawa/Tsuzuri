@@ -172,6 +172,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | todo |
 | A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | todo |
 | A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
+| A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | todo |
+| A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | todo |
 
 ### B. エラー処理・制御
 
@@ -219,6 +221,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | todo |
 | C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | todo |
 | C20 | [Structure-of-Arrays（SoA）コンテナの言語／コンパイラサポート（`@soa` / `MultiVec`）](C20-soa-multi-vec-container.md) | P3 | XL | C09, A07, (PR23) | todo |
+| C21 | [スライスからの固定長配列参照のゼロコピー切り出し（`Array.sub_fixed`・`Array.sub_fixed_mut`・`try_as_fixed`）](C21-slice-to-fixed-array-borrow-views.md) | P2 | M | A16, C03, C08, (A41) | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -251,6 +254,10 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | todo |
 | D26 | [`const def` における一時 `Vec` 構築・文字列走査・`Unicode` 参照と静的 `.rodata` オートマトン／表の生成](D26-const-def-vec-string-and-static-automata.md) | P2 | L | D11, D22 | todo |
 | D27 | [`std/Regex` のハイブリッド派生 DFA＋SIMD プレフィルタ刷新・バイトスライス API・`String` UTF-16 SIMD 検索](D27-regex-hybrid-dfa-and-simd-prefilters.md) | P2 | XL | D25, (F23), (C19) | todo |
+| D28 | [`std/Json` プルパーサのゼロ確保再利用（`Reader` インプレース更新・`[ubyte]` 直接入力）と重複キー検査の高速化](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md) | P1 | M | D08, C03, A13, (D19), (D20) | todo |
+| D29 | [`deriving (Encode, Decode)` の中間 `Json.Value` AST 廃止（UTF-8 バイトバッファ直結シリアライズ／プルデシリアライズ）](D29-direct-streaming-utf8-json-derive.md) | P1 | L | D08, D28, (C14), (D20) | todo |
+| D30 | [`Bytes` のゼロコピー分割・接頭辞／接尾辞・空白除去・SWAR/SIMD 大文字小文字無視 ASCII 比較 API](D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) | P2 | S | C03, D18, D25 | todo |
+| D31 | [ゼロ確保インメモリバイト書式ライタ（`ByteWriter`）と SIMD 高速エスケープ書き出し（HTML・JSON・URL）](D31-byte-writer-and-simd-escaping-primitives.md) | P2 | M | C08, C14, D20, (D25) | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -280,6 +287,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E22 | [`Net` のバッファ再利用送受信（`Net.read_into`・`Net.write_slice`）と `TCP_NODELAY` 設定](E22-net-buffer-io-and-nodelay.md) | P1 | M | E09, C08 | todo |
 | E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | todo |
 | E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | todo |
+| E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | todo |
+| E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | todo |
 
 ### F. 並列・性能バックエンド
 
