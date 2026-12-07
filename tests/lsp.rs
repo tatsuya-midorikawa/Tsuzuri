@@ -3982,3 +3982,123 @@ fn same a b = Extras.is_equal a b
     );
     assert_eq!(responses[4]["result"]["activeParameter"], 1);
 }
+
+#[test]
+fn g72_contextual_to_and_downto_lsp_support() {
+    use serde_json::json;
+    let helper = "/// Upper bound.\ndef to :: i64 -> i64\nfn to n = n + 1\n";
+    let main = "\
+record Node { id: i64 }
+record Edge { to: Node, dst: i64 }
+def read :: Edge -> i64
+fn read edge =
+    let target = edge.to.id
+    let built = Edge { to: Node { id: 1 }, dst: Helper.to target }
+    match built with
+    | Edge { to = n, dst = d } -> n.id + d
+";
+    let responses = scripted(
+        &[("Main.tz", main), ("Helper.tz", helper)],
+        "utf-16",
+        |uri| {
+            let main_uri = uri("Main.tz");
+            vec![
+                // Hover on `edge.to`
+                json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "to.id", "utf-16")}}),
+                // Definition from `edge.to` jumps to `record Edge { to: Node, ... }`
+                json!({"id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "to.id", "utf-16")}}),
+                // Hover on `Helper.to`
+                json!({"id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "to target", "utf-16")}}),
+                // Completion after `edge.` offers `to` and `dst`
+                json!({"id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "to.id", "utf-16")}}),
+                // Completion after chained `edge.to.` offers `id`
+                json!({"id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "id\n    let built", "utf-16")}}),
+                // Semantic tokens classify `to` as property/function, not omitted/keyword
+                json!({"id": 6, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": main_uri}}}),
+                // Rename field `to` -> `downto`
+                rename_request(7, &main_uri, main, "to.id", "downto"),
+                // Rename field `dst` -> `to` would collide with `to`, so rename `dst` -> `downto`
+                rename_request(8, &main_uri, main, "dst: i64", "downto"),
+                // Rename local `target` -> `to` must still be rejected (-32602)
+                rename_request(9, &main_uri, main, "target =", "to"),
+            ]
+        },
+    );
+
+    // 1. Hover on `edge.to`
+    assert!(
+        responses[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Node"),
+        "{}",
+        responses[0]
+    );
+    // 2. Definition of `edge.to` points to line 1 (`record Edge { to: Node, ... }`)
+    assert_eq!(
+        responses[1]["result"]["range"]["start"],
+        json!({"line": 1, "character": 14}),
+        "{}",
+        responses[1]
+    );
+    // 3. Hover on `Helper.to`
+    assert!(
+        responses[2]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Upper bound."),
+        "{}",
+        responses[2]
+    );
+    // 4. Completion after `edge.` contains `to`
+    let edge_items: Vec<_> = responses[3]["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert!(edge_items.contains(&"to"), "{edge_items:?}");
+    // 5. Completion after `edge.to.` contains `id`
+    let chained_items: Vec<_> = responses[4]["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert!(chained_items.contains(&"id"), "{chained_items:?}");
+    // 6. Semantic tokens include `to` at `edge.to.id` (line 4, col 22, len 2) as Field (type 4)
+    let sem_tokens = decode(&responses[5]["result"]["data"]);
+    assert!(
+        sem_tokens
+            .iter()
+            .any(|t| t[0] == 4 && t[1] == 22 && t[2] == 2 && t[3] == 4),
+        "{sem_tokens:?}"
+    );
+    // 7. Rename field `to` -> `downto` rewrites all 4 field occurrences
+    let edits_to = responses[6]["result"]["changes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(edits_to.len(), 4, "{edits_to:?}");
+    // 8. Rename field `dst` -> `downto` succeeds (contextual field keyword)
+    let edits_dst = responses[7]["result"]["changes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(edits_dst.len(), 3, "{edits_dst:?}");
+    // 9. Rename local `target` -> `to` rejected with -32602
+    assert_eq!(
+        responses[8]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[8]
+    );
+}
