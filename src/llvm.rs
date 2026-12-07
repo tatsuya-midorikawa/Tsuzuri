@@ -3674,6 +3674,15 @@ entry:\n\
             &mut globals,
         ));
     }
+    if globals.vec_grow_one {
+        output.push_str(&bulk::emit_vec_grow_one(
+            module,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        ));
+    }
     let io_wrapper = if matches!(entry, Entry::Library | Entry::Console) && io_entry(module) {
         Some(io::entry(FunctionEmitter::new(
             module,
@@ -5445,6 +5454,9 @@ struct Globals {
     anchor_types: BTreeSet<Type>,
     /// PB33: function IDs whose closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) are referenced.
     closure_wrappers: BTreeSet<usize>,
+    /// PR23: whether `Vec.push` or `Vec.push_mut` was emitted and needs the shared `@tz.vec.grow_one`
+    /// `cold noinline` slow-path helper.
+    vec_grow_one: bool,
     /// The user drop of each Drop type's `codegen_identity`, `identity_drops` (A29).
     user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
     /// User functions the program hands to the host as C function pointers.
@@ -5643,6 +5655,7 @@ impl Default for Globals {
             shared_types: BTreeSet::new(),
             anchor_types: BTreeSet::new(),
             closure_wrappers: BTreeSet::new(),
+            vec_grow_one: false,
             user_drops: std::sync::Arc::default(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),
@@ -9568,6 +9581,7 @@ fn emit_typed_builtin(
         shared_globals
             .anchor_types
             .append(&mut local_globals.anchor_types);
+        shared_globals.vec_grow_one |= local_globals.vec_grow_one;
         shared_globals.objc = std::mem::take(&mut local_globals.objc);
         shared_globals
             .com
