@@ -368,57 +368,204 @@ TZ_CPU_ENTRY(max, i16u, uint16_t, int64_t)
 TZ_CPU_ENTRY(max, i32u, uint32_t, int64_t)
 TZ_CPU_ENTRY(max, i64u, uint64_t, int64_t)
 
-/* UTF conversions share one validating/counting pass and one writing pass.
-   output == NULL never writes; a conversion allocates only after validation.
-   A failed vector probe transfers once to the scalar remainder. */
-static int tz_utf8_scalar(const uint8_t *s, uint64_t n, uint64_t *index, uint32_t *value) {
-    uint64_t i = *index;
-    uint32_t first = s[i++];
-    if (first < 128) { *index = i; *value = first; return 1; }
-    unsigned width = first >= 194 && first <= 223 ? 2 :
-        first >= 224 && first <= 239 ? 3 : first >= 240 && first <= 244 ? 4 : 0;
-    if (!width || n - *index < width) return 0;
-    uint32_t scalar = first & (127u >> width);
-    for (unsigned j = 1; j < width; ++j) {
-        uint32_t b = s[i++];
-        if ((b & 192) != 128) return 0;
-        scalar = (scalar << 6) | (b & 63);
+/* 32-bit Shift-DFA for UTF-8 validation (PR29): 12 valid states (ACC=2, SYNC=16) + 20 closed error states. */
+static const uint32_t tz_utf8_dfa[256] = {
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au, 0xcae2bb8au,
+    0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u,
+    0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u, 0xaef05f22u,
+    0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u,
+    0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u, 0xbff05f22u,
+    0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u,
+    0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u,
+    0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u,
+    0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u, 0xbf905f22u,
+    0xc6318cbbu, 0xc6318cbbu, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u,
+    0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u,
+    0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u,
+    0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u, 0xcb8dc637u,
+    0xc6565dd9u, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du,
+    0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc8c7771du, 0xc63318ccu, 0xc8c7771du, 0xc8c7771du,
+    0xcbbaeeebu, 0xc8c97725u, 0xc8c97725u, 0xc8c97725u, 0xc6546551u, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu,
+    0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu, 0xc6318cbbu,
+};
+
+static inline int tz_utf8_validate_dfa(const uint8_t *s, uint64_t n) {
+    uint32_t state = 2u;
+    for (uint64_t i = 0; i < n; ++i) {
+        state = tz_utf8_dfa[s[i]] >> (state & 31u);
     }
-    uint32_t minimum = width == 2 ? 128 : width == 3 ? 2048 : 65536;
-    if (scalar < minimum || scalar > 0x10ffff || scalar - 0xd800 < 2048) return 0;
-    *index = i; *value = scalar;
-    return 1;
+    return (state & 31u) == 2u;
 }
 
-#define TZ_CPU_UTF8(NAME, BYTES, ATTR) \
-    ATTR static int64_t NAME(const uint8_t *source, uint64_t length, uint16_t *output, int validate) { \
+/* UTF conversions share one validating/counting pass and one writing pass.
+   output == NULL never writes; a conversion allocates only after validation.
+   Validation/counting carry incomplete trailing bytes across SIMD windows (PR29);
+   writing decodes mixed windows locally before resuming SIMD. */
+static inline int tz_utf8_decode_one(
+    const uint8_t *s, uint64_t n, uint64_t *index, uint16_t *output, uint64_t *count
+) {
+    uint64_t i = *index;
+    uint32_t b0 = s[i];
+    if (b0 < 128u) {
+        if (output) output[*count] = (uint16_t)b0;
+        *index = i + 1;
+        *count += 1;
+        return 1;
+    }
+    if (b0 >= 194u && b0 <= 223u) {
+        if (n - i < 2u) return 0;
+        uint32_t b1 = s[i + 1];
+        if ((b1 & 192u) != 128u) return 0;
+        if (output) output[*count] = (uint16_t)(((b0 & 31u) << 6) | (b1 & 63u));
+        *index = i + 2;
+        *count += 1;
+        return 1;
+    }
+    if (b0 >= 224u && b0 <= 239u) {
+        if (n - i < 3u) return 0;
+        uint32_t b1 = s[i + 1], b2 = s[i + 2];
+        if (((b1 & 192u) != 128u) | ((b2 & 192u) != 128u)) return 0;
+        uint32_t scalar = ((b0 & 15u) << 12) | ((b1 & 63u) << 6) | (b2 & 63u);
+        if (scalar < 2048u || (scalar - 0xd800u) < 2048u) return 0;
+        if (output) output[*count] = (uint16_t)scalar;
+        *index = i + 3;
+        *count += 1;
+        return 1;
+    }
+    if (b0 >= 240u && b0 <= 244u) {
+        if (n - i < 4u) return 0;
+        uint32_t b1 = s[i + 1], b2 = s[i + 2], b3 = s[i + 3];
+        if (((b1 & 192u) != 128u) | ((b2 & 192u) != 128u) | ((b3 & 192u) != 128u)) return 0;
+        uint32_t scalar = ((b0 & 7u) << 18) | ((b1 & 63u) << 12) | ((b2 & 63u) << 6) | (b3 & 63u);
+        if (scalar < 65536u || scalar > 0x10ffffu) return 0;
+        if (output) {
+            scalar -= 65536u;
+            output[*count] = (uint16_t)(0xd800u + (scalar >> 10));
+            output[*count + 1] = (uint16_t)(0xdc00u + (scalar & 1023u));
+        }
+        *index = i + 4;
+        *count += 2;
+        return 1;
+    }
+    return 0;
+}
+
+#define TZ_CPU_UTF8_SCAN(NAME, BYTES, ATTR, VALIDATE) \
+    ATTR static int64_t NAME(const uint8_t *source, uint64_t length) { \
         typedef uint8_t vector __attribute__((ext_vector_type(BYTES))); \
+        typedef int8_t svector __attribute__((ext_vector_type(BYTES))); \
+        const int validate = (VALIDATE); \
         uint64_t i = 0, count = 0; \
         if (!validate && length > UINT64_C(27021597764222973)) return -1; \
-        while (i < length) { \
-            if (length - i >= BYTES) { \
-                vector v; memcpy(&v, source + i, BYTES); \
-                if (!__builtin_reduce_or(v & (vector)128)) { \
-                    if (output) { \
-                        typedef uint16_t wide __attribute__((ext_vector_type(BYTES))); \
-                        wide units = __builtin_convertvector(v, wide); \
-                        memcpy(output + count, &units, 2 * BYTES); \
-                    } \
-                    i += BYTES; count += BYTES; \
-                    if (!validate && count > UINT64_C(9007199254740991)) return -1; \
-                    continue; \
+        svector sprev = (svector)(-128); \
+        int may_inc = 0; \
+        while (length - i >= BYTES) { \
+            vector v; memcpy(&v, source + i, BYTES); \
+            if (!__builtin_reduce_or((vector)((svector)v < (svector)0))) { \
+                if (may_inc) { \
+                    uint8_t t1 = source[i - 1], t2 = source[i - 2], t3 = source[i - 3]; \
+                    if (t1 >= 194 || t2 >= 224 || t3 >= 240) return -1; \
+                    sprev = (svector)(-128); \
+                    may_inc = 0; \
                 } \
+                i += BYTES; \
+                if (!validate) { \
+                    count += BYTES; \
+                    if (count > UINT64_C(9007199254740991)) return -1; \
+                } \
+                continue; \
+            } \
+            svector sv = (svector)(v ^ (vector)0x80); \
+            svector sp1, sp2, sp3; \
+            sp1[0] = sprev[BYTES - 1]; \
+            for (unsigned j = 1; j < BYTES; ++j) sp1[j] = sv[j - 1]; \
+            sp2[0] = sprev[BYTES - 2]; sp2[1] = sprev[BYTES - 1]; \
+            for (unsigned j = 2; j < BYTES; ++j) sp2[j] = sv[j - 2]; \
+            sp3[0] = sprev[BYTES - 3]; sp3[1] = sprev[BYTES - 2]; sp3[2] = sprev[BYTES - 1]; \
+            for (unsigned j = 3; j < BYTES; ++j) sp3[j] = sv[j - 3]; \
+            svector expected = (svector)(sp1 > (svector)65) \
+                | (svector)(sp2 > (svector)95) \
+                | (svector)(sp3 > (svector)111); \
+            svector actual = (svector)((svector)v < (svector)(-64)); \
+            svector bad = expected ^ actual; \
+            bad |= (svector)((sv & (svector)(-2)) == (svector)64) | (svector)(sv > (svector)116); \
+            bad |= (svector)(sp1 == (svector)96) & (svector)(sv < (svector)32); \
+            bad |= (svector)(sp1 == (svector)109) & (svector)(sv > (svector)31); \
+            bad |= (svector)(sp1 == (svector)112) & (svector)(sv < (svector)16); \
+            bad |= (svector)(sp1 == (svector)116) & (svector)(sv > (svector)15); \
+            if (__builtin_reduce_or((vector)bad)) return -1; \
+            if (!validate) { \
+                vector widths = (vector)((svector)1 + actual - (svector)(sv > (svector)111)); \
+                count += __builtin_reduce_add(widths); \
+                if (count > UINT64_C(9007199254740991)) return -1; \
+            } \
+            sprev = sv; \
+            may_inc = 1; \
+            i += BYTES; \
+        } \
+        if (may_inc) { \
+            uint8_t t1 = source[i - 1], t2 = source[i - 2], t3 = source[i - 3]; \
+            unsigned trim = t1 >= 194 ? 1 : t2 >= 224 ? 2 : t3 >= 240 ? 3 : 0; \
+            if (trim) { \
+                i -= trim; \
+                if (!validate) count -= 1u + (source[i] >= 240); \
+            } \
+        } \
+        if (validate) return tz_utf8_validate_dfa(source + i, length - i) ? 0 : -1; \
+        while (i < length) { \
+            if (!tz_utf8_decode_one(source, length, &i, NULL, &count)) return -1; \
+            if (count > UINT64_C(9007199254740991)) return -1; \
+        } \
+        return (int64_t)count; \
+    }
+
+#define TZ_CPU_UTF8(NAME, BYTES, ATTR) \
+    TZ_CPU_UTF8_SCAN(NAME##_count, BYTES, ATTR, 0) \
+    TZ_CPU_UTF8_SCAN(NAME##_check, BYTES, ATTR, 1) \
+    ATTR static int64_t NAME##_write(const uint8_t *source, uint64_t length, uint16_t *output) { \
+        typedef uint8_t vector __attribute__((ext_vector_type(BYTES))); \
+        typedef int8_t svector __attribute__((ext_vector_type(BYTES))); \
+        uint64_t i = 0, count = 0; \
+        if (length > UINT64_C(27021597764222973)) return -1; \
+        while (length - i >= BYTES) { \
+            vector v; memcpy(&v, source + i, BYTES); \
+            if (!__builtin_reduce_or((vector)((svector)v < (svector)0))) { \
+                typedef uint16_t wide __attribute__((ext_vector_type(BYTES))); \
+                wide units = __builtin_convertvector(v, wide); \
+                memcpy(output + count, &units, 2 * BYTES); \
+                i += BYTES; count += BYTES; \
+                if (count > UINT64_C(9007199254740991)) return -1; \
+                continue; \
+            } \
+            uint8_t first = source[i]; \
+            if (first >= 194 && first <= 223) { \
                 typedef uint16_t pairs __attribute__((ext_vector_type(BYTES / 2))); \
                 pairs lead, tail; \
                 for (unsigned j = 0; j < BYTES / 2; ++j) { lead[j] = v[2*j]; tail[j] = v[2*j+1]; } \
                 if (__builtin_reduce_and((lead >= (pairs)194) & (lead <= (pairs)223) \
                     & ((tail & (pairs)192) == (pairs)128))) { \
                     pairs units = ((lead & (pairs)31) << 6) | (tail & (pairs)63); \
-                    if (output) memcpy(output + count, &units, BYTES); \
+                    memcpy(output + count, &units, BYTES); \
                     i += BYTES; count += BYTES / 2; \
-                    if (!validate && count > UINT64_C(9007199254740991)) return -1; \
+                    if (count > UINT64_C(9007199254740991)) return -1; \
                     continue; \
                 } \
+            } else if (first >= 224 && first <= 239) { \
                 typedef uint32_t triples __attribute__((ext_vector_type(BYTES / 4))); \
                 triples a, b, c; \
                 for (unsigned j = 0; j < BYTES / 4; ++j) { a[j] = v[3*j]; b[j] = v[3*j+1]; c[j] = v[3*j+2]; } \
@@ -426,57 +573,52 @@ static int tz_utf8_scalar(const uint8_t *s, uint64_t n, uint64_t *index, uint32_
                 if (__builtin_reduce_and((a >= (triples)224) & (a <= (triples)239) \
                     & ((b & (triples)192) == (triples)128) & ((c & (triples)192) == (triples)128) \
                     & (scalars >= (triples)2048) & ((scalars - (triples)0xd800) >= (triples)2048))) { \
-                    if (output) { \
-                        typedef uint16_t units __attribute__((ext_vector_type(BYTES / 4))); \
-                        units converted = __builtin_convertvector(scalars, units); \
-                        memcpy(output + count, &converted, BYTES / 2); \
-                    } \
+                    typedef uint16_t units __attribute__((ext_vector_type(BYTES / 4))); \
+                    units converted = __builtin_convertvector(scalars, units); \
+                    memcpy(output + count, &converted, BYTES / 2); \
                     i += 3 * BYTES / 4; count += BYTES / 4; \
-                    if (!validate && count > UINT64_C(9007199254740991)) return -1; \
+                    if (count > UINT64_C(9007199254740991)) return -1; \
                     continue; \
                 } \
-                if (!output) { \
-                    vector p1 = {0}, p2 = {0}, p3 = {0}; \
-                    for (unsigned j = 1; j < BYTES; ++j) p1[j] = v[j-1]; \
-                    for (unsigned j = 2; j < BYTES; ++j) p2[j] = v[j-2]; \
-                    for (unsigned j = 3; j < BYTES; ++j) p3[j] = v[j-3]; \
-                    vector expected = (vector)((p1 >= (vector)194) & (p1 <= (vector)244)) \
-                        | (vector)((p2 >= (vector)224) & (p2 <= (vector)244)) \
-                        | (vector)((p3 >= (vector)240) & (p3 <= (vector)244)); \
-                    vector actual = (vector)((v & (vector)192) == (vector)128); \
-                    vector bad = expected ^ actual; \
-                    bad |= (vector)((v == (vector)192) | (v == (vector)193) | (v >= (vector)245)); \
-                    bad |= (vector)((p1 == (vector)224) & (v < (vector)160)); \
-                    bad |= (vector)((p1 == (vector)237) & (v >= (vector)160)); \
-                    bad |= (vector)((p1 == (vector)240) & (v < (vector)144)); \
-                    bad |= (vector)((p1 == (vector)244) & (v >= (vector)144)); \
-                    int complete = v[BYTES-1] < 194 && v[BYTES-2] < 224 && v[BYTES-3] < 240; \
-                    if (complete && !__builtin_reduce_or(bad)) { \
-                        vector widths = ((vector)((v < (vector)128) | (v >= (vector)194)) & (vector)1) \
-                            + ((vector)(v >= (vector)240) & (vector)1); \
-                        count += __builtin_reduce_add(widths); i += BYTES; \
-                        if (!validate && count > UINT64_C(9007199254740991)) return -1; \
-                        continue; \
+            } else if (first >= 240 && first <= 244) { \
+                typedef uint32_t quads __attribute__((ext_vector_type(BYTES / 4))); \
+                quads a, b, c, d; \
+                for (unsigned j = 0; j < BYTES / 4; ++j) { \
+                    a[j] = v[4*j]; b[j] = v[4*j+1]; c[j] = v[4*j+2]; d[j] = v[4*j+3]; \
+                } \
+                quads scalars = ((a & (quads)7) << 18) | ((b & (quads)63) << 12) \
+                    | ((c & (quads)63) << 6) | (d & (quads)63); \
+                if (__builtin_reduce_and((a >= (quads)240) & (a <= (quads)244) \
+                    & ((b & (quads)192) == (quads)128) & ((c & (quads)192) == (quads)128) \
+                    & ((d & (quads)192) == (quads)128) \
+                    & (scalars >= (quads)65536) & (scalars <= (quads)0x10ffff))) { \
+                    quads off = scalars - (quads)65536; \
+                    typedef uint16_t wide __attribute__((ext_vector_type(BYTES / 2))); \
+                    wide out_units; \
+                    for (unsigned j = 0; j < BYTES / 4; ++j) { \
+                        out_units[2*j] = (uint16_t)(0xd800u + (off[j] >> 10)); \
+                        out_units[2*j+1] = (uint16_t)(0xdc00u + (off[j] & 1023u)); \
                     } \
+                    memcpy(output + count, &out_units, BYTES); \
+                    i += BYTES; count += BYTES / 2; \
+                    if (count > UINT64_C(9007199254740991)) return -1; \
+                    continue; \
                 } \
             } \
-            break; \
+            uint64_t end = i + BYTES; \
+            while (i < end) { \
+                if (!tz_utf8_decode_one(source, length, &i, output, &count)) return -1; \
+                if (count > UINT64_C(9007199254740991)) return -1; \
+            } \
         } \
         while (i < length) { \
-                uint32_t scalar; \
-                if (!tz_utf8_scalar(source, length, &i, &scalar)) return -1; \
-                if (scalar < 65536) { \
-                    if (output) output[count] = (uint16_t)scalar; \
-                    ++count; \
-                } else { \
-                    scalar -= 65536; \
-                    if (output) { output[count] = (uint16_t)(0xd800 + (scalar >> 10)); \
-                        output[count + 1] = (uint16_t)(0xdc00 + (scalar & 1023)); } \
-                    count += 2; \
-                } \
-                if (!validate && count > UINT64_C(9007199254740991)) return -1; \
+            if (!tz_utf8_decode_one(source, length, &i, output, &count)) return -1; \
+            if (count > UINT64_C(9007199254740991)) return -1; \
         } \
-        return validate ? 0 : (int64_t)count; \
+        return (int64_t)count; \
+    } \
+    static inline int64_t NAME(const uint8_t *source, uint64_t length, uint16_t *output, int validate) { \
+        return output ? NAME##_write(source, length, output) : (validate ? NAME##_check(source, length) : NAME##_count(source, length)); \
     }
 
 #define TZ_CPU_UTF16(NAME, BYTES, ATTR) \

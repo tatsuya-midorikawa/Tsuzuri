@@ -19,15 +19,26 @@ const read = (file) => readFileSync(join(root, "src/runtime", file), "utf8");
 let cpu = read("cpu.c");
 for (const bits of [8, 16]) {
   const width = bits === 8 ? "BYTES" : "lanes";
-  const pattern = new RegExp(`(#define TZ_CPU_UTF${bits}\\([\\s\\S]*?)(?=\\n#define)`);
+  const pattern = bits === 8
+    ? /(#define TZ_CPU_UTF8_SCAN\([\s\S]*?)(?=\n#define TZ_CPU_UTF16)/
+    : /(#define TZ_CPU_UTF16\([\s\S]*?)(?=\n#define)/;
   const original = cpu.match(pattern)[1];
-  const instrumented = original
-    .replace("uint64_t i = 0, count = 0; \\\n",
-      bits === 8 ? "uint64_t i = 0, count = validate ? (UINT64_C(1) << 63) : 0; \\\n" :
+  const instrumented = bits === 8
+    ? original
+      .replace("uint64_t i = 0, count = 0; \\\n",
+        "uint64_t i = 0, count = validate ? (UINT64_C(1) << 63) : 0; \\\n")
+      .replaceAll("while (length - i >= BYTES) { \\\n",
+        "while (length - i >= BYTES) { \\\n ++test_cpu8_probe_count; test_cpu8_window = BYTES; \\\n")
+      .replace("if (validate) return tz_utf8_validate_dfa(source + i, length - i) ? 0 : -1;",
+        "if (validate) { ++test_cpu8_scalar_count; return tz_utf8_validate_dfa(source + i, length - i) ? 0 : -1; }")
+      .replaceAll("while (i < length) { \\\n",
+        "++test_cpu8_scalar_count; while (i < length) { \\\n")
+    : original
+      .replace("uint64_t i = 0, count = 0; \\\n",
         "uint64_t i = 0, count = 0; \\\n")
-    .replace(`if (length - i >= ${width}) { \\\n`,
-      `if (length - i >= ${width}) { \\\n ++test_cpu${bits}_probe_count; test_cpu${bits}_window = ${width}; \\\n`)
-    .replace("            break; \\\n", `            ++test_cpu${bits}_scalar_count; \\\n            break; \\\n`);
+      .replace(`if (length - i >= ${width}) { \\\n`,
+        `if (length - i >= ${width}) { \\\n ++test_cpu${bits}_probe_count; test_cpu${bits}_window = ${width}; \\\n`)
+      .replace("            break; \\\n", `            ++test_cpu${bits}_scalar_count; \\\n            break; \\\n`);
   assert.notEqual(original, instrumented);
   cpu = cpu.replace(pattern, instrumented);
 }
@@ -39,13 +50,15 @@ uint64_t test_cpu${bits}_starts(void) { return test_cpu${bits}_scalar_count; }
 uint64_t test_cpu${bits}_width(void) { return test_cpu${bits}_window; }
 `;
 }
-cpu = cpu.replace("#define TZ_CPU_UTF8(", cpuCounters + "#define TZ_CPU_UTF8(");
+cpu = cpu.replace("#define TZ_CPU_UTF8_SCAN(", cpuCounters + "#define TZ_CPU_UTF8_SCAN(");
 const cpuSource = join(scratch, "cpu-instrumented.c");
 writeFileSync(cpuSource, cpu);
 const scalar = read("string_scalar.ll");
 const names = [...scalar.matchAll(/^define internal .* @([\w.]+)\(/gm)].map((m) => m[1]);
+const globals = [...scalar.matchAll(/^@([\w.]+) = internal /gm)].map((m) => m[1]);
 let reference = scalar;
 for (const name of names) reference = reference.replaceAll(`@${name}(`, `@ref.${name.slice(3)}(`);
+for (const name of globals) reference = reference.replaceAll(`@${name}`, `@ref.${name.slice(3)}`);
 // PM03: the Latin-1 kernels of the compact string form have the same shape: a scalar reference and, where the
 // vector runtime is selected, a generated vector file. The generator must reproduce both files exactly.
 const latin1Scalar = read("string_latin1.ll");
