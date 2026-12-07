@@ -71,6 +71,18 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "SmallBytes",
+        names: &["SmallBytes"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "SmallVec",
+        names: &["SmallVec"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "Regex",
         names: &["Regex", "RegexText"],
         aliases: &[],

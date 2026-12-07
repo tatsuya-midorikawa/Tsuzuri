@@ -44,6 +44,8 @@ mod priority_queue;
 mod property;
 #[path = "regex.rs"]
 mod regex;
+#[path = "small_vec.rs"]
+mod small_vec;
 #[path = "std_argument_order.rs"]
 mod std_argument_order;
 #[path = "std_examples.rs"]
