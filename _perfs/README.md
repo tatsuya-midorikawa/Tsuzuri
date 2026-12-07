@@ -243,6 +243,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB31 | [デバッグ用のテストランナー（`test --index N -g -o PATH`）の `--debug-map`（PB26 の Phase 2）](_completed/PB31-debug-map-for-the-debug-test-runner.md) | P2 | M | G62, PB26, PB23, PB12 | done（`test --index N -g -o PATH --debug-map` はランナーを unit に分けて unit の cache の object からリンクし、`PATH.dwarf` を書かない。VS Code 拡張のテストのデバッグも旗を付ける。1 モジュール編集後のランナーのビルドは 200 モジュールで 2,253 → 1,157 ms、1,000 モジュールで 12,068 → 6,830 ms、`tool.dsymutil` は 0） |
 | PB32 | [PB30 の後に残る、同一生成関数の統合のパスの時間（`emit` 段の 3% の目標）](_completed/PB32-dedup-pass-share-after-pb28.md) | P3 | M | PB30, PB28 | done（チケットの案 A・C は採らず、計測で見つけた重い処理を軽くした。鍵の字句の走査は局所名と字句を始めない byte を 8 byte ずつ読み飛ばし、名前の鍵は確保なしで求め、鍵を 3 段から 2 段にして関数を読む作業スレッドが求める。呼び出し元のスレッドは断片を受け取りながら名前の表を作り、2 つ目の鍵は同じ作業スレッドが求めて起動し直さない。出力の IR は 248 プロジェクト × 10 構成と unit の分割 2 構成で同一。重複なし 200 モジュールのパスは 2.70 → 1.17 ms（`emit` 段の 6.2% → 2.7%）、同一の組がある合成 200・1,000 モジュールも 20.99 → 18.97 ms、96.16 → 88.74 ms） |
 | PB33 | [未使用のカリー化・クロージャアダプタ（`@tz.apply.*`・`@tz.env.*`・`@tz.desc.*`）のオンデマンド生成](PB33-on-demand-closure-adapters.md) | P2 | M | PM02, PB07, (PB28) | todo |
+| PB34 | [知識グラフの依存パッケージの行の記録を契約のモードごとに使えるようにし、`check`・`run` と `build` の交互の実行でも縮小解析を使う](PB34-kg-dependency-rows-per-contract-mode.md) | P2 | M | PB27, PB28, PB29 | todo |
 
 ## `_features` との関係
 
@@ -261,7 +262,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
-| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28 |
+| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28、知識グラフの行の記録を契約のモードごとに使うのは PB34 |
 | [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01、関数呼び出し跨ぎの `frozen` 共有参照・不変配列への不変ロード証明は PR25 |
 | [E12](../_features/_completed/E12-ffi-extensions.md) FFI の拡張 | `extern` の構文とリンク指定は E12、bitcode 出力と言語間 LTO は PR08 |
 | [D07](../_features/_completed/D07-string-interpolation.md) 文字列補間 | 書式指定で `numeric.ll` に関数を足すのは D07（要承認）、数値の表示・解析の高速化は PR04 |
@@ -660,6 +661,9 @@ graph LR
   G62 --> PB31
   PB30 --> PB32
   PB28 --> PB32
+  PB27 --> PB34
+  PB28 --> PB34
+  PB29 --> PB34
   PB03 --> PB28
   PB07 --> PB28
   PB12 --> PB26
@@ -748,6 +752,7 @@ graph LR
 | PB30 | なし（出力の IR を変えない内部最適化） |
 | PB31 | 承認済み（PB26 の D1。2026-12-05 に利用者が承認） |
 | PB32 | なし（出力の IR を変えない内部最適化） |
+| PB34 | なし（出力を変えない、frontend cache の知識グラフの行の記録の持ち方の変更） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 
