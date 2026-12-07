@@ -459,8 +459,9 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 `at` は要素への共有借用参照を返し、範囲外アクセスの場合は安全にトラップします（`get` は範囲外に対して `None` を返します）。
 インデックス添字アクセスおよび `for` ループによる走査にも対応しており、非 Copy な要素は借用参照として安全に取り扱われます（要素への排他参照は関数 `Vec.at_mut` で得ます。添字の形の排他借用 `ref mut values[i]` はありません）。
 `Vec.extend_slice items (ref mut values)` は、スライス `items: ref [T]` の要素を `Vec` の末尾へその場で複製します（`Copy<T>` が必要です。容量は `add_range` と同じ規則で増え、複製に clone の要らない要素（数値と、それだけからなるレコード・タプルなど）は容量の確保の後の `llvm.memcpy` 1 回です）。`add_range` と `insert_range` もスライスから直接複製し、一時配列を確保しません。容量が足りていれば、これらはヒープを 1 回も確保しません。
+`Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.length (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
 `Vec.as_slice (ref values)` は初期化済みの要素 `[0, length)` を共有スライス `ref [T]` として、`Vec.as_mut_slice (ref mut values)` は排他スライス `ref mut [T..]` として、複製なしで貸します（`Array`・`Simd`・`Net` のスライスを受け取る関数へそのまま渡せます。`as_mut_slice` は長さも容量も変えません）。`Vec.at_mut index (ref mut values)` は 1 要素への排他参照 `ref mut T` を返し、範囲外の添字は `at` と同じくトラップします（`deref` で書き換えるほか、入れ子の `Vec` を `Vec.push_mut x (Vec.at_mut i (ref mut rows))` のようにその場で伸ばせます）。
-これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身を追記するときは `Vec.clone` で作った複製のスライスを渡します。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` の持ち主に残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。
+これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身の要素を追記するときは `Vec.extend_from_within` を使います（`Vec.clone` で作った複製のスライスも渡せます）。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` の持ち主に残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。`extend_from_within` は同じ `Vec` の要素を複製するだけなので、`Vec` の持ち主が持つ借用の集合は変わりません。
 
 .NET が例外を投げる場面（範囲外の添字、負の個数、`Vec` の外に出る範囲、長さより小さい `set_capacity`、足りない書き込み先の配列など）は安全にトラップします。.NET が `-1` を返す検索（`index_of`、`find_index` など）と、二分探索の補数（`-1 - 位置`）は同じ値を返します。`find` と `find_last` は、見つからないと `None` を返します。
 内部バッファの容量は .NET の `List<T>` と同じ規則（空なら 4、以降は 2 倍、足りなければ必要な個数）で増え、`set_capacity`・`ensure_capacity`・`trim_excess` の値も一致します。要素数、容量、および合計バイト数の整数オーバーフロー、ならびに負の容量指定は安全にトラップします。
@@ -1402,7 +1403,7 @@ let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 
 ### Bytes（バイト列のワードの読み書き）
 
-組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器が、バイトごとのシフトと論理和を手で書かずに、1 回の境界検査と 1 回の読み書きで済ませるための関数です。
+組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数と、同じ整数を `Vec<ubyte>` の末尾へ追記する 6 つの関数（C16）を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器や直列化器が、バイトごとのシフトと論理和を手で書かずに、1 回の検査と 1 回の読み書きで済ませるための関数です。
 
 ```text
 let mut header = new [ubyte](8, \_ -> 0)
@@ -1411,6 +1412,9 @@ Bytes.store_u16_le 4 513i16u (ref mut header)          // 01 02
 let magic = Bytes.load_u32_be 0 (ref header)           // 0x89504E47
 let width = Bytes.load_u16_le 4 header                 // 513
 let signed = (Bytes.load_u16_be 0 header) as i16       // 0x8950 は -30384
+let mut out: Vec<ubyte> = Vec.with_capacity 6
+Bytes.push_u32_be 0x89504E47i32u (ref mut out)         // 89 50 4E 47（長さ 4）
+Bytes.push_u16_le 513i16u (ref mut out)                // 01 02（長さ 6）
 ```
 
 | 関数 | 型 |
@@ -1421,12 +1425,16 @@ let signed = (Bytes.load_u16_be 0 header) as i16       // 0x8950 は -30384
 | `Bytes.store_u16_le`・`Bytes.store_u16_be` | `i64 -> i16u -> ref mut [ubyte..] -> unit` |
 | `Bytes.store_u32_le`・`Bytes.store_u32_be` | `i64 -> i32u -> ref mut [ubyte..] -> unit` |
 | `Bytes.store_u64_le`・`Bytes.store_u64_be` | `i64 -> i64u -> ref mut [ubyte..] -> unit` |
+| `Bytes.push_u16_le`・`Bytes.push_u16_be` | `i16u -> ref mut Vec<ubyte> -> unit` |
+| `Bytes.push_u32_le`・`Bytes.push_u32_be` | `i32u -> ref mut Vec<ubyte> -> unit` |
+| `Bytes.push_u64_le`・`Bytes.push_u64_be` | `i64u -> ref mut Vec<ubyte> -> unit` |
 
 - 引数は位置（`i64`）、書き込みでは値、最後にバイト列の順です（[標準ライブラリの引数の順序](#標準ライブラリの引数の順序)）。読み取りは共有の参照 `ref [ubyte]`（配列全体・スライス・固定長配列 `[ubyte; N]`）を、書き込みは排他スライス `ref mut [ubyte..]` を取ります（`let mut` の配列と `ref mut [ubyte]` の参照は配列全体の排他スライスになります）。バイト列は最後に借用されるので、その前の引数は同じバイト列を読めます（`Bytes.store_u32_le 0 (Bytes.load_u32_be 4 (ref bytes)) (ref mut bytes)`）。パイプはバイト列を先に借りるので、後ろの引数で同じバイト列を読むと `E1014` です。
 - 幅を `W` バイトとすると、すべての引数を左から右へ評価した後に 1 回だけ `W <= length` かつ `0 <= position <= length - W` を検査し、偽なら範囲外（`index out of bounds`）でトラップします。検査は位置を符号なしの値として `length - W` と比べるので、負の位置や `i64` の最大値付近の位置が加算の折り返しで範囲内に見えることはありません。書き込みは検査の後に行うので、範囲外の書き込みは 1 バイトも書き換えません。
 - 位置に整列の要求はありません（奇数の位置も読み書きできます）。値は符号なしで、符号付きの値が要るときは同じ幅の型へ `as` で変換します（ビットをそのまま読みます）。
-- 効果は `trap` だけで、確保も複製もしません。`@no_alloc`・`@no_copy`・`@terminates` の関数と、読み取りは `pure def` からも呼べます（`pure def` は排他参照を受け取れません）。`@no_trap` の関数からの呼び出しは `E1031` です。
+- 読み取りと書き込みの効果は `trap` だけで、確保も複製もしません。`@no_alloc`・`@no_copy`・`@terminates` の関数と、読み取りは `pure def` からも呼べます（`pure def` は排他参照を受け取れません）。`@no_trap` の関数からの呼び出しは `E1031` です。
 - 生成コードは、検査の後の 1 回の非整列のロード・ストア（LLVM の `load`・`store` の `i16`・`i32`・`i64`、`align 1`）です。対応するすべてのターゲット（x86-64・AArch64・wasm32・wasm64）はリトルエンディアンなので、`_le` はそのまま、`_be` は `@llvm.bswap` を 1 回挟みます。`-O3` では呼び出し元へインライン展開され、AArch64 では `ldr`・`str`（`_be` は `rev` が加わります）、x86-64 では `mov`（`_be` は `bswap` が加わります）、WebAssembly では `align=1` の `i32.load`・`i64.load` などになります（WebAssembly にはバイト順を入れ替える命令がないので、`_be` は数個のシフトと論理演算に展開されます）。結果は最適化の水準と native・WebAssembly のどれでも同じです。
+- 追記（`push_*`）は値、最後に `ref mut Vec<ubyte>` の順で、`W` バイトをそのバイト順で `Vec` の末尾へ追加し、長さを `W` だけ増加させます（`let mut` の `Vec` はそのまま渡しても排他借用になります）。値の式は同じ `Vec` を読めますが、パイプは `Vec` を先に借りるので `E1014` です。容量が十分な（`length + W <= capacity`）ときは比較 1 回・非整列のストア 1 回・長さのストア 1 回だけで、不足するときだけ `Vec.extend_slice` と同じ規則（2 倍、空なら 4、それでも不足なら必要な長さ）で容量を拡張してから書きます。長さの合計が `i64` を超える場合はどの容量にも収まらず、容量の拡張が確保の大きさの検査でトラップします。効果は `alloc` だけで（論理のトラップを持たないので `@no_trap`・`@no_copy`・`@terminates` の関数から呼べます）、`@no_alloc` の関数からの呼び出しは `E1031` です。`Vec.with_capacity` で最終の大きさを確保しておけば、事前のゼロ埋めなしに確保 0 回で書き込めます。`-O3` では呼び出し元へインライン展開され、AArch64・x86-64 のループでは、`ref mut` の引数の `Vec` への追記が容量との比較と分岐・語のストア・長さのストアになり（データの番地と容量はレジスターに残ります。`_be` は `rev`・`bswap` が加わります）、局所の `Vec` では長さもレジスターに残り、長さのストアも除去されます。wasm32 では `Vec` の欄を反復ごとに再読み込みします。
 - 検査を省く形と、任意のレコードをバイト列として再解釈する形はありません。
 
 ### 標準コレクションの計算量

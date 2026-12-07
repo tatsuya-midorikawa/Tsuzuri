@@ -7,7 +7,7 @@
 // take it by value, so the element type must be `Copy`; the `r` forms (`existsr`, `findr`, `containsr`, ...) borrow
 // each element, or the item to look for, and work for any element type. The span helpers of .NET (C14) borrow the `Vec`
 // instead: `extend_slice` appends to a `ref mut Vec` in place, and `as_slice`, `as_mut_slice` and `at_mut` lend its
-// elements without a copy.
+// elements without a copy. `extend_from_within` (C16) appends a range of the `Vec`'s own elements in place.
 
 private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a>
 fn rec iter_from values index = Seq.defer (\() ->
@@ -142,6 +142,24 @@ fn add_range items values =
 /// ```
 def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit
 fn extend_slice items values = Vec.__extend_slice items values
+
+/// Copies the `count` elements from `start` to the end of the same `Vec` in place, which `extend_slice` cannot do (a
+/// slice of the `Vec` would still borrow it while it grows, `E1014`). The range lies inside the elements, so it never
+/// overlaps the copies: a negative `start` or `count`, or a `start + count` past the length, traps before anything
+/// changes, and a `count` of 0 changes nothing. The capacity grows as for `add_range`, and the copy reads from the
+/// buffer after the growth; elements that need no clone are copied with one `memcpy`.
+///
+/// @complexity amortized O(m), worst O(n + m)
+/// @since 0.1.0
+/// @see Vec.extend_slice
+///
+/// ```tsuzuri run=[1,%202,%203,%202,%203]
+/// let mut values = Vec.of_array [1, 2, 3]
+/// Vec.extend_from_within 1 2 (ref mut values)
+/// Vec.to_array values
+/// ```
+def extend_from_within :: Copy<'a> => own i64 -> own i64 -> ref mut Vec<'a> -> unit
+fn extend_from_within start count values = Vec.__extend_from_within start count values
 
 /// Adds the elements of a sequence at the end, which may be any type, as the sequence gives them up one by one.
 ///

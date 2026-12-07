@@ -2555,11 +2555,12 @@ impl Checker<'_> {
                 | Builtin::VecInsertSlice
                 | Builtin::VecAsSlice
                 | Builtin::VecAtMut
+                | Builtin::VecExtendFromWithin
         ) && !(self.module == "Vec" && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the Vec primitives are private to the standard Vec module; use its API instead (Vec.insert, Vec.remove_range, Vec.set_capacity, Vec.sort, Vec.extend_slice, Vec.as_slice, Vec.at_mut, ...)",
+                "the Vec primitives are private to the standard Vec module; use its API instead (Vec.insert, Vec.remove_range, Vec.set_capacity, Vec.sort, Vec.extend_slice, Vec.extend_from_within, Vec.as_slice, Vec.at_mut, ...)",
                 span,
             ));
         }

@@ -2075,6 +2075,128 @@ const suites = {
     ],
     traps: [["insert_outside", [4n]], ["insert_outside", [-1n]], ["at_mut_outside", [3n]], ["at_mut_outside", [-1n]], ["at_mut_empty", []]],
   },
+  // C16: Vec.extend_from_within against a JavaScript model of the elements and the capacity (Vec.push_mut doubles up to
+  // the length it needs; a copy grows as Vec.extend_slice does: twice the capacity, 4 for none, or the new length when
+  // that is more), and Bytes.push_* against the bytes of each word. A range outside the elements traps first.
+  vec_extend_words: (() => {
+    const pushRule = (capacity, required) => {
+      if (required <= capacity) return capacity;
+      let next = capacity === 0n ? 4n : capacity;
+      while (next < required) next *= 2n;
+      return next;
+    };
+    const growRule = (capacity, required) => {
+      if (required <= capacity) return capacity;
+      const next = capacity === 0n ? 4n : capacity * 2n;
+      return next < required ? required : next;
+    };
+    const pushed = (capacity, length) => {
+      let current = capacity;
+      for (let size = 1n; size <= length; size++) current = pushRule(current, size);
+      return current;
+    };
+    const numbers = (length) => numbersFrom(100n, length);
+    const pattern = (length) => Array.from({ length: Number(length) }, (_, index) => (index * 37 + 11) % 256);
+    const checksum = (bytes) => bytes.reduce((total, byte, index) => total + BigInt(index + 1) * BigInt(byte), 0n);
+    const copied = (values, start, count) => [...values, ...values.slice(Number(start), Number(start + count))];
+    const widths = [2n, 2n, 4n, 4n, 8n, 8n];
+    // The bytes of the low bits of `value` as the word of the kind, little-endian for the even kinds.
+    const word = (kind, value) => {
+      const bytes = Array.from({ length: Number(widths[kind]) }, (_, index) => Number((BigInt.asUintN(64, value) >> BigInt(8 * index)) & 255n));
+      return kind % 2 === 1 ? bytes.reverse() : bytes;
+    };
+    const pushedWords = (kind, start, count, value) =>
+      [...pattern(start), ...Array.from({ length: Number(count) }, (_, index) => word(kind, value + BigInt(index) * 31n)).flat()];
+    const wordCapacity = (kind, start, count, capacity) => {
+      let current = pushed(capacity, start);
+      for (let index = 1n; index <= count; index++) current = growRule(current, start + index * widths[kind]);
+      return current;
+    };
+    const values = [0x0123456789abcdefn, -1n, 0n, BigInt.asIntN(64, 0x8000000000000001n), 0x7fn, -0x5a5a5a5a5a5a5a5bn];
+    // Every range of `length` numbers in a Vec of no capacity, of exactly the length (every copy then grows it, which
+    // ASan checks) and of room to spare.
+    const ranges = [0n, 1n, 3n, 4n, 8n].flatMap((length) => [...new Set([0n, length, 16n])].flatMap((capacity) =>
+      Array.from({ length: Number(length) + 1 }, (_, start) => Array.from({ length: Number(length) - start + 1 }, (_, count) =>
+        [BigInt(start), BigInt(count), length, capacity])).flat()));
+    const nested = (start, count, length) => {
+      const rows = Array.from({ length: Number(length) }, (_, index) => Array.from({ length: index + 1 }, (_, inner) => BigInt(index * 10 + inner)));
+      const all = [...rows, ...rows.slice(Number(start), Number(start + count)).map((row) => [...row])];
+      if (count > 0n) all[Number(length)][0] = -1n;
+      return all.reduce((total, row, index) => total + BigInt(index + 1) * row.reduce((sum, value) => sum + value, 0n), 0n);
+    };
+    const lz = (literals, distance, length) => {
+      const out = pattern(literals);
+      for (let index = 0n; index < length; index++) out.push(out[out.length - Number(distance)]);
+      return checksum(out) * 1000n + BigInt(out.length);
+    };
+    const doubling = (length, rounds) => {
+      let elements = Array.from({ length: Number(length) }, (_, index) => BigInt(index * 7 + 1));
+      let capacity = length;
+      for (let round = 0n; round < rounds; round++) {
+        capacity = growRule(capacity, BigInt(elements.length * 2));
+        elements = [...elements, ...elements];
+      }
+      return weightedSum(elements) * 1000n + capacity;
+    };
+    const wordShapes = [0, 1, 2, 3, 4, 5].flatMap((kind) => [0n, 1n, 2n, 3n, 5n, 7n].flatMap((start) => [1n, 3n].flatMap((count) => {
+      const exact = start + count * widths[kind];
+      return [exact, exact - 1n, 0n].map((capacity) => [kind, start, count, capacity]);
+    })));
+    return {
+      trapKind: "index out of bounds",
+      cases: [
+        ...ranges.flatMap(([start, count, length, capacity]) => [
+          ["within", [start, count, length, capacity], weightedSum(copied(numbers(length), start, count))],
+          ["within_capacity", [start, count, length, capacity], growRule(pushed(capacity, length), length + count)],
+        ]),
+        ...[[0n, 3n], [1n, 0n], [1n, 1n], [1n, 5n], [3n, 4n], [5n, 6n]].map(([length, rounds]) => ["doubling", [length, rounds], doubling(length, rounds)]),
+        ...[[0n, 0n, 0n], [0n, 1n, 1n], [0n, 0n, 4n], [0n, 1n, 4n], [1n, 2n, 4n], [0n, 4n, 4n], [3n, 1n, 4n], [4n, 0n, 4n]].map(([start, count, length]) =>
+          ["within_nested", [start, count, length], nested(start, count, length)]),
+        ...[[0n, 0n], [0n, 3n], [1n, 2n], [2n, 1n], [3n, 0n], [0n, 1n]].map(([start, count]) =>
+          ["within_refs", [start, count], weightedSum(copied([3n, 5n, 7n], start, count))]),
+        ...[1n, 2n, 3n, 7n, 8n, 16n].flatMap((distance) => [0n, 1n, 5n, 17n, 258n].map((length) => ["lz_expand", [16n, distance, length], lz(16n, distance, length)])),
+        ["lz_expand", [1n, 1n, 300n], lz(1n, 1n, 300n)],
+        ...wordShapes.flatMap(([kind, start, count, capacity], index) => {
+          const value = values[index % values.length];
+          return [
+            ["push_words", [BigInt(kind), start, count, capacity, value], checksum(pushedWords(kind, start, count, value))],
+            ["push_capacity", [BigInt(kind), start, count, capacity, value], wordCapacity(kind, start, count, capacity)],
+          ];
+        }),
+        ...[0, 1, 2, 3, 4, 5].flatMap((kind) => [0n, 1n, 2n, 3n, 5n, 7n].map((start, index) => {
+          const value = values[(kind + index) % values.length];
+          return ["push_read", [BigInt(kind), start, value], BigInt.asIntN(64, BigInt.asUintN(Number(widths[kind]) * 8, value))];
+        })),
+        ...values.map((value) => ["push_mixed", [value],
+          checksum([0xaa, ...[0, 1, 2, 3, 4, 5].flatMap((kind) => word(kind, value + BigInt(kind)))]) * 100n + 29n]),
+      ],
+      traps: [
+        // Negative, past the length, a sum past the length, and the ends of i64 (the sum is never formed).
+        ...[[-1n, 0n], [0n, -1n], [6n, 0n], [0n, 6n], [3n, 3n], [5n, 1n], [4n, 2n], [1n, max], [max, 1n], [min, 0n], [0n, min], [max, max]]
+          .flatMap(([start, count]) => [["within", [start, count, 5n, 5n]], ["within", [start, count, 5n, 16n]]]),
+        ...[[0n, 1n], [1n, 0n], [-1n, 1n], [-1n, 0n]].map(([start, count]) => ["within", [start, count, 0n, 0n]]),
+        ["within_nested", [5n, 0n, 4n]], ["within_nested", [2n, 3n, 4n]],
+        ["within_refs", [3n, 1n]], ["within_refs", [-1n, 1n]],
+        // A match that reaches before the first byte.
+        ["lz_expand", [16n, 17n, 1n]],
+      ],
+      inspect(ir) {
+        // The copy checks its range before it grows the buffer, and takes both ends from the grown buffer; a push is one
+        // comparison, then the word and the length, each stored once after the growth.
+        const body = (header) => ir.split("\n}\n").find((text) => text.includes(header)) ?? "";
+        const within = body("define internal i8 @tz.builtin.Vec.__extend_from_within.i64(");
+        assert.ok(within.search(/icmp ule i64 %arg1, /) < within.indexOf("@tz.realloc("), "the range is checked first");
+        assert.ok(within.indexOf("@tz.realloc(") < within.search(/getelementptr inbounds i64, ptr %v\d+, i64 %arg0/), "the source is in the grown buffer");
+        assert.equal(within.match(/call void @llvm\.memcpy\./g)?.length, 1, "one memcpy");
+        for (const name of ["u16_le", "u16_be", "u32_le", "u32_be", "u64_le", "u64_be"]) {
+          const push = body(`define internal i8 @tz.builtin.Bytes.push_${name}(`);
+          assert.equal(push.match(/store i(16|32|64) %(arg0|v\d+), ptr %v\d+, align 1/g)?.length, 1, name);
+          assert.match(push, /getelementptr inbounds %tz\.vec, ptr %arg1, i32 0, i32 1\n\s+store i64 %v\d+, ptr %v\d+\n\s+ret i8 0/, name);
+          assert.ok(push.indexOf("phi ptr") < push.search(/, align 1/), `${name}: the word goes into the grown buffer`);
+        }
+      },
+    };
+  })(),
   // PM05: a bounded live set in the WASM heap. A temporary that is freed above kept blocks must leave a hole that later rounds
   // reuse: the heap stays under 8 MiB (the 16 MiB heap was full after 100 rounds and failed after 3,000 when only the first
   // hole was looked at). 3600 rounds: 1800 * 299999 + 1800 * 37499 + 3600. The steady churn (a live set of 3 MB, blocks of up to
