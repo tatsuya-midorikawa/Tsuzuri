@@ -1766,6 +1766,11 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | `Vec.of_list` | $O(n)$ | - | - |
 | `Vec.set_capacity` | $O(k)$ | - | - |
 | `Vec.ensure_capacity` | $O(k)$ | - | - |
+| `Vec.reserve_mut` | $O(k)$ | 0.1.0 | - |
+| `Vec.ensure_capacity_mut` | $O(k)$ | 0.1.0 | `Vec.ensure_capacity` |
+| `Vec.pop_mut` | $O(1)$ | 0.1.0 | - |
+| `Vec.clear_mut` | $O(n)$ | 0.1.0 | - |
+| `Vec.truncate_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.trim_excess` | $O(n)$ | - | - |
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
@@ -1884,57 +1889,70 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 **HashMap**
 
 <!-- generated:complexity:HashMap -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `HashMap.empty` | $O(1)$ | - |
-| `HashMap.length` | $O(1)$ | - |
-| `HashMap.is_empty` | $O(1)$ | - |
-| `HashMap.sip13` | $O(1)$ | - |
-| `HashMap.with_capacity` | $O(k)$ | - |
-| `HashMap.with_seed` | $O(1)$ | - |
-| `HashMap.with_capacity_and_seed` | $O(k)$ | - |
-| `HashMap.try_randomized` | $O(1)$ | - |
-| `HashMap.randomized` | $O(1)$ | - |
-| `HashMap.contains_key_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.contains_key` |
-| `HashMap.contains_key` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.contains_key_ref` |
-| `HashMap.get_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.get` |
-| `HashMap.get` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.get_ref` |
-| `HashMap.at_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at` |
-| `HashMap.try_at_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at_ref` |
-| `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at_ref` |
-| `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - |
-| `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.remove` |
-| `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.remove_ref` |
-| `HashMap.longest_probe` | $O(k)$ | - |
-| `HashMap.to_array` | $O(n)$ | - |
-| `HashMap.keys` | $O(n)$ | - |
-| `HashMap.values` | $O(n)$ | - |
-| `HashMap.fold` | $O(n)$ | - |
-| `HashMap.iter` | $O(1)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `HashMap.empty` | $O(1)$ | - | - |
+| `HashMap.length` | $O(1)$ | - | - |
+| `HashMap.is_empty` | $O(1)$ | - | - |
+| `HashMap.sip13` | $O(1)$ | - | - |
+| `HashMap.with_capacity` | $O(k)$ | - | - |
+| `HashMap.with_seed` | $O(1)$ | - | - |
+| `HashMap.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashMap.try_randomized` | $O(1)$ | - | - |
+| `HashMap.randomized` | $O(1)$ | - | - |
+| `HashMap.contains_key_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key` |
+| `HashMap.contains_key` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key_ref` |
+| `HashMap.get_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get` |
+| `HashMap.get` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get_ref` |
+| `HashMap.at_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at` |
+| `HashMap.try_at_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
+| `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
+| `HashMap.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.insert` |
+| `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashMap.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashMap.remove_ref` |
+| `HashMap.clear_mut` | $O(k)$ | 0.1.0 | - |
+| `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_capacity` |
+| `HashMap.get_or_insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.get_or_insert_with_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert_with_ref_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert_with` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove` |
+| `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove_ref` |
+| `HashMap.longest_probe` | $O(k)$ | - | - |
+| `HashMap.to_array` | $O(n)$ | - | - |
+| `HashMap.keys` | $O(n)$ | - | - |
+| `HashMap.values` | $O(n)$ | - | - |
+| `HashMap.fold` | $O(n)$ | - | - |
+| `HashMap.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashMap -->
 
 **HashSet**
 
 <!-- generated:complexity:HashSet -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `HashSet.empty` | $O(1)$ | - |
-| `HashSet.with_capacity` | $O(k)$ | - |
-| `HashSet.length` | $O(1)$ | - |
-| `HashSet.is_empty` | $O(1)$ | - |
-| `HashSet.with_seed` | $O(1)$ | - |
-| `HashSet.with_capacity_and_seed` | $O(k)$ | - |
-| `HashSet.try_randomized` | $O(1)$ | - |
-| `HashSet.randomized` | $O(1)$ | - |
-| `HashSet.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - |
-| `HashSet.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.remove` |
-| `HashSet.remove` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.remove_ref` |
-| `HashSet.contains_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.contains` |
-| `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.contains_ref` |
-| `HashSet.longest_probe` | $O(k)$ | - |
-| `HashSet.to_array` | $O(n)$ | - |
-| `HashSet.fold` | $O(n)$ | - |
-| `HashSet.iter` | $O(1)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `HashSet.empty` | $O(1)$ | - | - |
+| `HashSet.with_capacity` | $O(k)$ | - | - |
+| `HashSet.length` | $O(1)$ | - | - |
+| `HashSet.is_empty` | $O(1)$ | - | - |
+| `HashSet.with_seed` | $O(1)$ | - | - |
+| `HashSet.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashSet.try_randomized` | $O(1)$ | - | - |
+| `HashSet.randomized` | $O(1)$ | - | - |
+| `HashSet.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashSet.insert` |
+| `HashSet.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashSet.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashSet.remove_ref` |
+| `HashSet.clear_mut` | $O(k)$ | 0.1.0 | - |
+| `HashSet.reserve_mut` | $O(k)$ | 0.1.0 | `HashSet.with_capacity` |
+| `HashSet.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove` |
+| `HashSet.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove_ref` |
+| `HashSet.contains_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains` |
+| `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains_ref` |
+| `HashSet.longest_probe` | $O(k)$ | - | - |
+| `HashSet.to_array` | $O(n)$ | - | - |
+| `HashSet.fold` | $O(n)$ | - | - |
+| `HashSet.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashSet -->
 
 **List**

@@ -5,7 +5,7 @@
 | ID | D32 |
 | 優先度 | P2（ネットワーク・ファイルチャンク読み込み・外部プロセス出力・バイナリ解析で必須となるエラー位置診断・ゼロコピー文字列借用・`U+FFFD` 修復を標準提供する） |
 | 規模 | M |
-| 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
+| 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
 | 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](_completed/A28-function-results-retain-ref-arguments.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | todo |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
+[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
 
 1. **ゼロコピー借用検証（`ref [ubyte]` → `Result<ref utf8string, Utf8String.Error>`）**: 検証に成功したバイトスライスを**ヒープ確保 0 回・コピー 0 回**のまま `ref utf8string` として借用返却する（`as_bytes` の逆方向ゼロコピー変換）。
 2. **正確なエラー位置と途中切断の判別（`valid_up_to`・`Error`）**: Rust の `std::str::Utf8Error` と同様に、先頭からの有効プレフィックス長 `valid_up_to` と、不正部分長 `error_len: Maybe<i64>`（`None`＝入力末尾での 1〜3B 途中切断、`Some (1..=3)`＝確定した不正 maximal subpart 長）を返す。
@@ -53,7 +53,7 @@
    - `Utf8String.from_slice_lossy :: ref [ubyte] -> utf8string`
    - `String.from_utf8_lossy :: ref [ubyte] -> string`
    - アルゴリズムと意味論：
-     - 先頭から SIMD バリデータ（[PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）で有効区間を高速走査し、入力全体が有効な場合（通常ケース）は `from_slice` / `String.from_utf8` と同じく 1 回の確保と一括コピー／SIMD 変換で完了する。
+     - 先頭から SIMD バリデータ（[PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）で有効区間を高速走査し、入力全体が有効な場合（通常ケース）は `from_slice` / `String.from_utf8` と同じく 1 回の確保と一括コピー／SIMD 変換で完了する。
      - 不正区間を含む場合は 32-bit Shift-DFA で `t = step(s, b)` を進め、`is_error(t)` となった時点で `p = partial(s)`（`0..=3`）を読む：
        - `p == 0` のとき：`b` 自体が不正開始バイトなので 1 バイト消費して `U+FFFD` を出力し、`s = DFA_ACCEPT` で `i + 1` へ進む。
        - `p > 0` のとき：直前の `p` バイト（例: `0xE0` の後に `0x80` が来た場合の `0xE0` 1 バイト、または `0xE4 0xB8` の後に `'A'` が来た場合の 2 バイト）を 1 個の `U+FFFD` に置換し、現在のバイト `b` は消費せずに `s = DFA_ACCEPT` から再評価する。
@@ -65,7 +65,7 @@
 
 ## 設計
 
-1. [PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) の SIMD バリデータ＋32-bit Shift-DFA を共通利用し、「SIMD で最初の不正 16/32B 窓まで一気にスキップ → その窓の先頭から Shift-DFA の `step` / `is_error` / `partial` で正確な `valid_up_to` と `error_len` を算出」する共通ランタイム関数 `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を設ける。
+1. [PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) の SIMD バリデータ＋32-bit Shift-DFA を共通利用し、「SIMD で最初の不正 16/32B 窓まで一気にスキップ → その窓の先頭から Shift-DFA の `step` / `is_error` / `partial` で正確な `valid_up_to` と `error_len` を算出」する共通ランタイム関数 `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を設ける。
 2. `src/ownership/call_facts.rs` に、`Utf8String.validate` / `try_borrow` が引数 `bytes` の共有借用を結果（`Result` / `Maybe` 内の `ref utf8string` — 必要に応じて [A46](A46-union-named-regions.md) の共用体 region または専用組み込み表現と連携）へ引き継ぐ規則を登録する。もし [A46](A46-union-named-regions.md) 着手前に先行実装する場合は、`Maybe<ref utf8string>`（niche 最適化済みポインタ／長さ表現、`Array.try_findr` と同じ既存の `Maybe<ref T>` 仕組み）を Phase 1 として先行提供し、`Result<ref utf8string, Error>` または `(Maybe<ref utf8string> * Maybe<Error>)` の形を選べるようにする。
 3. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
 

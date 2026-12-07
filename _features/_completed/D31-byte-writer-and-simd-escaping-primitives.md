@@ -51,7 +51,7 @@ D-59（書き込み先の `Vec<ubyte>` または `SliceCursor` を最後の引�
      - OWASP / HTML5 準拠の 5 文字（`&` → `&amp;`, `<` → `&lt;`, `>` → `&gt;`, `"` → `&quot;`, `'` → `&#39;` または `&#x27;` — 標準仕様として明記）をエスケープする。
      - 内部は 16B SIMD で 5 文字のいずれも含まないチャンクを一括通過し、無害な連続区間 `[safe_start ..< hit]` を 1 回の `Vec.extend_slice`（`@llvm.memcpy`）でコピーする！
    - **JSON 文字列内容エスケープ（`write_json_escaped_bytes` / `write_json_escaped_string`）**:
-     - `"`、`\`、および制御文字 `0x00..=0x1F`（`\b`, `\f`, `\n`, `\r`, `\t`, `\u00XX`）を 16B SIMD で一括検出し、`std/Json.tz` の `emit_string`（現在 1 文字ずつ `Vec.push_owned` している！）および [D29](../D29-direct-streaming-utf8-json-derive.md) のストリーミング `Encode` と共有する！
+     - `"`、`\`、および制御文字 `0x00..=0x1F`（`\b`, `\f`, `\n`, `\r`, `\t`, `\u00XX`）を 16B SIMD で一括検出し、`std/Json.tz` の `emit_string`（現在 1 文字ずつ `Vec.push_owned` している！）および [D29](D29-direct-streaming-utf8-json-derive.md) のストリーミング `Encode` と共有する！
    - **URL パーセントエンコード／デコード（`write_url_encoded` / `decode_url_into`）**:
      - RFC 3986 非予約文字（`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`）の SIMD レンジ通過と `%XX` 2 桁 16 進展開・デコード（クエリ文字列用の `+` → `' '` オプション区別付き）をゼロ確保で提供する。
 

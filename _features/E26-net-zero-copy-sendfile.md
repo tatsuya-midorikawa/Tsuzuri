@@ -5,9 +5,9 @@
 | ID | E26 |
 | 優先度 | P3（静的ファイル配信・メディア配信・オブジェクトストレージ転送でユーザ空間へのページコピーとコンテキストスイッチを完全に除去する） |
 | 規模 | M |
-| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
+| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md), ([E22](_completed/E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
-| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [E24](E24-buffered-io-reader-and-writer.md), [PR21](../_perfs/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../_perfs/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
+| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [E24](E24-buffered-io-reader-and-writer.md), [PR21](../_perfs/_completed/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` 検証を踏まえた Web サーバーさらなる高速化施策として起票） |
 | 承認 | 要確認（公開シグネチャ、ファイルカーソル位置を動かさない `offset` 明示方式、およびケイパビリティ監査の `fs` + `net` 要件の確定） |

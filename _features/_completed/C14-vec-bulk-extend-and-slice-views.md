@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), [A31](A31-in-place-writes-keep-stored-borrows.md), ([C13](C13-array-bulk-memcpy-and-copy-within.md)) |
 | 後続 | – |
-| 関連 | [A41](../A41-fixed-array-mutable-slice.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [A53](../A53-top-level-view-borrow-outlives-last-use.md) |
+| 関連 | [A41](../A41-fixed-array-mutable-slice.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [A53](A53-top-level-view-borrow-outlives-last-use.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `redis-rs` 1.6.0 の比較・ARM64 逆アセンブルから起票） |
 | 承認 | 委任で決定（2026-12-07。API 名は案のとおり、引数の順序は D-59 のとおり対象の `Vec` を最後） |
@@ -81,5 +81,5 @@
 - 追加したテスト: `tests/vec.rs` に 7 件（ビューが生きている間の拒否 14 例と `Vec` より長く生きるビュー 2 例の `E1014`・`E1013`、A31 の借用の格納 5 例の `E1013` と中身だけを残す 3 例の受理、最後の使用で終わるビュー 6 例、memcpy への下降と一時配列のない IR（native・wasm32）、容量確保済みの複製とビューの確保 0 回（`Alloc`、native・wasm32 の -O0・-O3）、効果の表明）。`tests/features.mjs` に suite `vec_views`（`tests/fixtures/vec_views/Main.tz`、69 件と trap 5 件。空の `Vec`・空のスライス・容量をまたぐ増加・自身の複製の追記・clone の要る要素・`insert_range` の境界・`Simd.load`／`Simd.store`・`Array.sort_in_place`・`Vec<Record>` と入れ子の `Vec` の `at_mut`、native と WASM の -O0・-O3、漏れの検査つき）。
 - 実行したコマンドと結果: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo clippy --test suite_stdlib -- -D warnings`、`cargo nextest run --locked --lib`（829 件通過）、`cargo nextest run --locked --test suite_stdlib`（237 件通過、効果の表明のテストを足した後に `vec::vec_views_keep_the_effect_promises` 1 件通過）、`suite_types` の `capabilities::`・`effects_alloc_conservative::`・`effects_alloc::`（42 件通過）、`suite_ownership`（396 件通過）、`node tests/features.mjs target/debug/tsuzuri` の `vec`（15 件）・`mutable_slices`（49 件）・`in_place_writes`（85 件）・`vec_views`（69 件）、`tsuzuri test --doc std --filter Vec`（-O0・-O3、73 件通過）、`node scripts/gen-docs.mjs`、Tsuzuri-Reference の `check-docs.mjs`（`docs/stdlib/collections/vec.md`・`docs/ownership/borrowing.md`）。
 - 性能（Apple M1 Max、Homebrew clang 23.1.1、`tsuzuri bench -O3 --samples 11 --allocs`。容量 4096 を確保した `Vec<ubyte>` へ 64 バイトの配列を 64 回追記する 1 反復の中央値）: `extend_slice` 161 ns（確保 1 回、`with_capacity` の分）、`add_range` 158 ns（確保 1 回）、旧 `add_range` と同じ経路の「一時配列（`deref`）＋ `__splice`」1.82 µs（確保 65 回）、`push_mut` の 1 バイトずつのループ 2.36 µs（確保 1 回）。生成 IR は `llvm.memcpy` 1 回（`tests/vec.rs` が確かめる）。CI に速度の閾値は入れない。
-- 見つけた既存の不具合: 入口のコード（トップレベル）で使い終えた排他スライスの借用が結果の値まで生き続ける誤検出を [A53](../A53-top-level-view-borrow-outlives-last-use.md) に起票した（`at_mut` の doc テストは、結果を `values[1]` にして避けた）。
+- 見つけた既存の不具合: 入口のコード（トップレベル）で使い終えた排他スライスの借用が結果の値まで生き続ける誤検出を [A53](A53-top-level-view-borrow-outlives-last-use.md) に起票した（`at_mut` の doc テストは、結果を `values[1]` にして避けた）。
 - 更新した文書: `docs/language/05-control-and-expressions.md`（Vec の節、複雑度の表）、`docs/language/03-types-and-memory.md`（A31 の種）、`docs/architecture/03-frontend-and-types.md`（Vec の非公開の組み込み）、`docs/architecture/04-ownership-and-lowering.md`（`store_seed`）。Tsuzuri-Reference の `docs/stdlib/collections/vec.md`（要点・容量の規則・新しい節「スライス・要素の借用ビューと一括追記」・引数の順序・公開関数一覧・複雑度の表）と `docs/ownership/borrowing.md`。

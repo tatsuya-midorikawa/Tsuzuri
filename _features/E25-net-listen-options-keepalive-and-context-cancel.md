@@ -5,9 +5,9 @@
 | ID | E25 |
 | 優先度 | P2（高並行接続バースト時の SYN ドロップ防止・マルチアクセプタ拡張・半開接続検知・グレースフルシャットダウンを標準 `Net` で完結させる） |
 | 規模 | M |
-| 依存 | [E09](_completed/E09-network.md), [TZ07](_completed/TZ07-context-errgroup.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
+| 依存 | [E09](_completed/E09-network.md), [TZ07](_completed/TZ07-context-errgroup.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md), ([E22](_completed/E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
-| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [PR21](../_perfs/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../_perfs/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
+| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [PR21](../_perfs/_completed/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の `Churn` 高並列接続ワークロード検証と `src/runtime/net.c`・`std/Context.tz` の連携調査から起票） |
 | 承認 | 要確認（`ListenOptions` のフィールド構成、OS ごとの `SO_REUSEPORT` 契約、および `Context` 連動 I/O の API 形式の確定） |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[E22](E22-net-buffer-io-and-nodelay.md)（`read_into`・`write_slice`・`set_nodelay`）および [E23](E23-net-vectored-write-and-unix-sockets.md)（`write_vectored`・`AF_UNIX`）と重ならないサーバー運用・制御面のミッシングリンクとして、以下 3 点を `std/Net.tz` に追加する：
+[E22](_completed/E22-net-buffer-io-and-nodelay.md)（`read_into`・`write_slice`・`set_nodelay`）および [E23](E23-net-vectored-write-and-unix-sockets.md)（`write_vectored`・`AF_UNIX`）と重ならないサーバー運用・制御面のミッシングリンクとして、以下 3 点を `std/Net.tz` に追加する：
 
 1. **リスナー構成オプション `Net.ListenOptions` と `Net.bind_with`**（`backlog` 指定と安全な `reuse_port`）。
 2. **TCP Keep-Alive 設定 `Net.set_keepalive`**（長寿命 SSE / HTTP/2 / コネクションプールの死活監視）。
@@ -28,7 +28,7 @@
   - `src/runtime/net.c` の `tz_net_bind_listener` は `listen(fd, 128)`（`SOMAXCONN` ではなくリテラル `128`）にハードコードされている。`roux-webserver` の `Churn` や数千並列接続バーストでは、バックログが 128 だと OS の SYN / accept キュー溢れによる再送タイムアウト（1 秒ストール）が起きるため、Rust / Go / C の本番サーバーは `1024`〜`4096`（または `SOMAXCONN`）を設定している。
   - また Linux（および BSD/macOS）でコアごとの専用 accept ループや無停止リロードを行う `SO_REUSEPORT` を設定する手段がない。
 - **TCP Keep-Alive 不在**:
-  - `/sse` のような一方向ストリームやアイドル Keep-Alive 接続では、NAT 切断や対向クラッシュを検知するために `SO_KEEPALIVE`（およびアイドル秒数 `TCP_KEEPIDLE` / `TCP_KEEPALIVE`）が不可欠だが、[E22](E22-net-buffer-io-and-nodelay.md) は `TCP_NODELAY` のみを対象としている。
+  - `/sse` のような一方向ストリームやアイドル Keep-Alive 接続では、NAT 切断や対向クラッシュを検知するために `SO_KEEPALIVE`（およびアイドル秒数 `TCP_KEEPIDLE` / `TCP_KEEPALIVE`）が不可欠だが、[E22](_completed/E22-net-buffer-io-and-nodelay.md) は `TCP_NODELAY` のみを対象としている。
 - **`Context` と `Net` の分断**:
   - [TZ07](_completed/TZ07-context-errgroup.md) で Go 相当の `Context`（キャンセル伝播と絶対時刻 `deadline`）が導入されたにもかかわらず、`Net` の全関数は依然として相対ミリ秒 `Maybe<i64>` しか受け取らない。そのため親 `Context` がキャンセルされたときにブロック中の `Net.accept` や `Net.read` を起こすには、利用者が毎回別 `tzroutine` を立てて `Context.done` を待ちソケットを強制 `Net.close` するボイラープレートを書く必要がある。
 

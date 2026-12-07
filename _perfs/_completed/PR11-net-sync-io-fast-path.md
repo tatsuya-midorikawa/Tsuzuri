@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [E09](../../_features/_completed/E09-network.md), ([TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md)) |
 | 後続 | – |
-| 関連 | [E22](../../_features/E22-net-buffer-io-and-nodelay.md), [E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) |
+| 関連 | [E22](../../_features/_completed/E22-net-buffer-io-and-nodelay.md), [E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `redis-rs` 1.6.0・`hiredis` の比較検証から起票） |
 | 承認 | 不要（公開 API・エラーコード・TZ08 並行クローズ安全性を変えないランタイム内部最適化） |
@@ -58,7 +58,7 @@
 ## 対象外
 
 - ソケットの `O_NONBLOCK` 方針自体の変更（TZ08 ネットポーラーおよびタイムアウト制御の前提のため維持）。
-- 新規公開 API の追加（[E22](../../_features/E22-net-buffer-io-and-nodelay.md)・[E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) で扱う）。
+- 新規公開 API の追加（[E22](../../_features/_completed/E22-net-buffer-io-and-nodelay.md)・[E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) で扱う）。
 
 ## 実装と検証（2026-12-07）
 

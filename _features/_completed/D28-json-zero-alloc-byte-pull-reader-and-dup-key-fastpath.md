@@ -45,7 +45,7 @@
      - `BeginObject` / `EndObject` / `BeginArray` / `EndArray` / `Null` / `Bool bool`
      - `KeyRaw (ref [ubyte])` / `StringRaw (ref [ubyte])`（バックスラッシュ `\` を含まない 99% の ASCII / 有効 UTF-8 文字列は入力スライスをゼロコピー借用！ エスケープを含む場合のみアンエスケープ用ヘルパー `unescape_into` / `unescape_string` を呼ぶかタグで区別する。もちろん走査時に RFC 8259 の制御文字 `< 0x20` と UTF-8 妥当性は厳密に検査する！）
      - `NumberRaw (ref [ubyte])`（RFC 8259 の数値文法検証済みのスライス。そのまま [D20](D20-ascii-integer-byte-parse-and-format.md) の `parse_i64_ascii` 等でヒープ確保 0 回で整数化できる！）
-   - `skip_value`: 未知の JSON フィールド（例: クライアントが送ってきた余分なプロパティ）を深さカウンタと [D25](D25-simd-byte-search-memchr-memmem.md) のクォート走査だけで **1 バイトも確保せずに高速スキップ** する関数を提供する（[D29](../D29-direct-streaming-utf8-json-derive.md) の構造体 `Decode` で絶大な効果を発揮する！）。
+   - `skip_value`: 未知の JSON フィールド（例: クライアントが送ってきた余分なプロパティ）を深さカウンタと [D25](D25-simd-byte-search-memchr-memmem.md) のクォート走査だけで **1 バイトも確保せずに高速スキップ** する関数を提供する（[D29](D29-direct-streaming-utf8-json-derive.md) の構造体 `Decode` で絶大な効果を発揮する！）。
 2. **`Json.parse` 内の重複キー検査の高速化**:
    - `members.length <= 1` なら重複検査自体を即スキップし、`offsets` 用の別 `Vec` も不要化する（エラー位置は軽量タプルまたは必要時再走査で保持可能）。
    - キー数が小さい間（例: `<= 8`）は長さ＋先頭文字フィルタ付き線形比較、キー数が大きい場合（`> 8`）はハッシュ表（またはソートインデックス検査）へ切り替えることで、最悪計算量を $O(k^2)$ から $O(k)$（または $O(k \log k)$）へ改善し、**最初の重複キーのバイトオフセットを報告する既存仕様（`DuplicateKey`）を 1 byte の狂いもなく保つ**。
@@ -54,7 +54,7 @@
 
 利用者は判断を委任している（委任で決定、2026-12-07）。「仕様（案）」の例示と異なる点とその理由を記録する。
 
-- **D1 API の名前と形**: 不透明なレコード `Json.SliceReader` と、`Json.slice_reader :: ref [ubyte] -> Result<SliceReader, Error>`（64 MiB 超は `TooLarge`）、`Json.next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`、`Json.skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`、`Json.token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool`、`Json.unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error>` の 5 関数。`SliceReader`・`skip_value` は仕様（案）の名前で、[D29](../D29-direct-streaming-utf8-json-derive.md) もこの名前で参照している。入力は `Json.next` と同じく呼び出しごとに渡し、レコードに借用のフィールドを持たせない（リージョンの引数がなく、5 個の整数だけの Copy の値になり、`let saved = reader` で保存・再開できる）。D-59: 読む・書く対象（`SliceReader`・`Lexeme`、書き込み先の `Vec<ubyte>`）が最後。`tests/std_argument_order.rs` の `Json` の行の対象の型に `SliceReader` と `Vec` を足した。
+- **D1 API の名前と形**: 不透明なレコード `Json.SliceReader` と、`Json.slice_reader :: ref [ubyte] -> Result<SliceReader, Error>`（64 MiB 超は `TooLarge`）、`Json.next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`、`Json.skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`、`Json.token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool`、`Json.unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error>` の 5 関数。`SliceReader`・`skip_value` は仕様（案）の名前で、[D29](D29-direct-streaming-utf8-json-derive.md) もこの名前で参照している。入力は `Json.next` と同じく呼び出しごとに渡し、レコードに借用のフィールドを持たせない（リージョンの引数がなく、5 個の整数だけの Copy の値になり、`let saved = reader` で保存・再開できる）。D-59: 読む・書く対象（`SliceReader`・`Lexeme`、書き込み先の `Vec<ubyte>`）が最後。`tests/std_argument_order.rs` の `Json` の行の対象の型に `SliceReader` と `Vec` を足した。
 - **D2 トークンの型**: 新しい `ByteToken`（`KeyRaw (ref [ubyte])` など）は作らず、`Json.next` と同じ `Event`・`Lexeme` を返す。`Lexeme` のバイト範囲はすでにゼロコピーで（`ref input[token.start ..< token.finish]`）、借用をペイロードに持つ共用体はトークンにリージョンの引数が要り、2 つの読み手で `match` を共有できなくなるため。
 - **D3 入れ子の状態**: `[u64; 2]` の代わりに `i64u` のフィールド 2 個（`objects` が 1〜64 段、`deeper` が 65〜128 段。1 が object）。添字の境界検査がなく、レコードは 40 バイトのまま。
 - **D4 インプレース更新と誤り**: 成功したときだけ状態を進める。`next_token`・`skip_value` は誤りのとき状態を呼び出し前に戻すので、もう一度呼ぶと同じ誤りを返す。`skip_value` は飛ばした値の最初のトークンを返し、値以外が続く位置（キー、配列・object の終わり、入力の終わり）ではそのトークンを 1 つ読む（`next_token` と同じ）。
@@ -85,7 +85,7 @@
 
 ## 対象外
 
-- `deriving (Encode, Decode)` のコード生成自体のストリーミング化（後続の [D29](../D29-direct-streaming-utf8-json-derive.md) で扱う）。
+- `deriving (Encode, Decode)` のコード生成自体のストリーミング化（後続の [D29](D29-direct-streaming-utf8-json-derive.md) で扱う）。
 
 ## 実装と検証（2026-12-07）
 

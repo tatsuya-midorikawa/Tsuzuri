@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ効率（型不変条件に基づく冗長な UTF-8 再検証パスと中間ヒープ確保の除去） |
 | 優先度 | P2（`String.from_utf8`・文字列表示・`File.read_text`・`IO.readln`・`Cbor.decode` の UTF-8 走査パス数と一時バッファ確保を削減する） |
 | 規模 | M |
-| 依存 | [PR05](_completed/PR05-utf-simd.md), [PM03](_completed/PM03-compact-strings.md), ([D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)), ([PR29](PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
+| 依存 | [PR05](_completed/PR05-utf-simd.md), [PM03](_completed/PM03-compact-strings.md), ([D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)), ([PR29](_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
 | 関連 | [D02](../_features/_completed/D02-string-library.md), [E08](../_features/_completed/E08-os-api.md), [D08](../_features/_completed/D08-json-serialization.md) |
 | 状態 | todo |

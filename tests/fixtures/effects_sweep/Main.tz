@@ -138,7 +138,29 @@ export def pure_values :: i64 -> i64 = \_n ->
         | Result.Error _ -> 0) + (match split with
         | Result.Ok _ -> 1
         | Result.Error _ -> 0)
-    flags + pairs.length + values.length + count + lengths + more
+    // C23: in-place Vec / HashMap / HashSet mutation and single-probe get_or_insert APIs
+    let mut vec: Vec<i64> = Vec.empty()
+    Vec.reserve_mut 4 (ref mut vec)
+    Vec.ensure_capacity_mut 8 (ref mut vec)
+    Vec.push_mut 1 (ref mut vec)
+    Vec.truncate_mut 1 (ref mut vec)
+    Vec.clear_mut (ref mut vec)
+    let mut mmap: HashMap<i64, i64> = HashMap.empty()
+    HashMap.reserve_mut 4 (ref mut mmap)
+    let _g1 = HashMap.get_or_insert_mut 1 10 (ref mut mmap)
+    let _g2 = HashMap.get_or_insert_with_mut 2 (\() -> 20) (ref mut mmap)
+    let _g3 = deref (HashMap.get_or_insert_with_ref_mut 3 (\() -> 30) (ref mut mmap))
+    let rm_key = 1
+    let _rm = HashMap.remove_mut (ref rm_key) (ref mut mmap)
+    HashMap.clear_mut (ref mut mmap)
+    let (m2, _g4) = HashMap.get_or_insert 1 10 (HashMap.empty())
+    let (_m3, _g5) = HashMap.get_or_insert_with 2 (\() -> 20) m2
+    let mut mset: HashSet<i64> = HashSet.empty()
+    HashSet.reserve_mut 4 (ref mut mset)
+    let _hs1 = HashSet.insert_mut 1 (ref mut mset)
+    let _hs2 = HashSet.remove_mut (ref rm_key) (ref mut mset)
+    HashSet.clear_mut (ref mut mset)
+    flags + pairs.length + values.length + count + lengths + more + _g1 + _g2 + _g3 + _g4 + _g5
 export def devices :: i64 -> i64 = \_n ->
     match Gpu.request Gpu.Backend.CpuReference with
     | Result.Ok device ->
@@ -163,6 +185,37 @@ export def devices :: i64 -> i64 = \_n ->
     | Result.Error _ -> 0
 
 export def json_values :: i64 -> i64 = \_n ->
+    let mut out: Vec<ubyte> = Vec.empty()
+    let sample = [1, 2]
+    let _eo = Json.empty_object_into (ref mut out)
+    let _ei = Json.encode_into (ref sample) (ref mut out)
+    let _eu = Json.encode_utf8 (ref sample)
+    let raw = u8"[1, 2]"
+    let raw_bytes = Utf8String.as_bytes (ref raw)
+    let _db: Result<[i64], Json.Error> = Json.decode_bytes raw_bytes
+    let _du: Result<[i64], Json.Error> = Json.decode_utf8 (ref raw)
+    let obj_text = u8"{\"a\":1}"
+    let obj_bytes = Utf8String.as_bytes (ref obj_text)
+    let mut sr = Result.get (Json.slice_reader obj_bytes)
+    let mut st = Json.begin_decode_object 1 obj_bytes (ref mut sr)
+    let k16 = "a"
+    let kt8 = u8"1:a"
+    let kt16 = ["a"]
+    let _k1 = Json.key_equals_utf16 (ref k16) obj_bytes (ref st)
+    let _k2 = Json.find_key_in_table (ref kt8) obj_bytes (ref st)
+    let _k3 = Json.find_key_utf16 (ref kt16) obj_bytes (ref st)
+    let mut slot: Maybe<i64> = Maybe.None
+    Json.finish_slot_utf16 0 (ref k16) (ref mut slot) (ref mut st)
+    let union_text = u8"\"A\""
+    let union_bytes = Utf8String.as_bytes (ref union_text)
+    let mut usr = Result.get (Json.slice_reader union_bytes)
+    let ust = Json.begin_decode_union union_bytes (ref mut usr)
+    let uk16 = "A"
+    let ukt8 = u8"1:A"
+    let ukt16 = ["A"]
+    let _u1 = Json.union_key_equals_utf16 (ref uk16) union_bytes (ref ust)
+    let _u2 = Json.find_union_key_in_table (ref ukt8) union_bytes (ref ust)
+    let _u3 = Json.find_union_key_utf16 (ref ukt16) union_bytes (ref ust)
     match Json.parse (ref u8"[1, 2]") with
     | Result.Ok value ->
         let decoded: Result<[i64], Json.Error> = Json.decode (ref value)

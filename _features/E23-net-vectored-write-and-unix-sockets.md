@@ -5,7 +5,7 @@
 | ID | E23 |
 | 優先度 | P2（大ペイロード送信時のフレーミング結合コピーを排除し、同一ホスト上の DB・キャッシュ・IPC 通信の RTT を半減させる） |
 | 規模 | L |
-| 依存 | [E09](_completed/E09-network.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
+| 依存 | [E09](_completed/E09-network.md), ([E22](_completed/E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
 | 関連 | [PR11](../_perfs/_completed/PR11-net-sync-io-fast-path.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md) |
 | 状態 | todo |

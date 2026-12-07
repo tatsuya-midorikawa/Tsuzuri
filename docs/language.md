@@ -45,13 +45,14 @@ aggregate の noundef、trap・分岐・反復・未知呼出しの memory effec
 `--emit object`・`llvm`・`header`・`wasm`・`shared`・`bitcode` は公開関数をすべて出力します。
 詳細は [出力とターゲット](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
 
-プロファイル誘導最適化（PR07）の `--profile-generate DIR` と `--profile-use PATH` は、native の `exe`・`object` と wasm32 の module で、Clang が IR を機械語にするときのフラグ（`-fprofile-generate`・`-fprofile-use`）を足すだけです。
-Tsuzuri が出す LLVM IR（プロファイルのビルドでは、ループ展開の要求 `llvm.loop.unroll.enable` を書かないことだけが違います）・診断・終了コード、fast-math を使わない方針、整数の折り返し・NaN・符号付きゼロ・トラップは、プロファイルの有無で変わらず、フラグを付けないビルドの成果物とキャッシュのキーも変わりません。
-プロファイルは IR の関数ごとの制御フローに結び付くので、計装と使用は同じコンパイラ・ソース・Clang・オプションで行います。合わない関数はプロファイルなしで最適化され、`W2001` の 1 行で知らされます。
+プロファイル誘導最適化（PR07・PR19）の `--profile-generate DIR` と `--profile-use PATH` は、native の `exe`・`object`（macOS・Linux・Windows MSVC）と wasm32 の module、および `--lto thin` ビルドで、Clang が IR を機械語・bitcode に変換する際のオプション（`-fprofile-generate`・`-fprofile-use`）を追加します。
+Tsuzuri が出力する LLVM IR（プロファイル指定ビルドではループ展開ヒント `llvm.loop.unroll.enable` を付与しない点のみ相違）・診断・終了コード、fast-math 不使用方針、整数のラップアラウンド・NaN・符号付きゼロ・トラップはプロファイルの有無で変化せず、フラグ未指定ビルドの成果物とキャッシュキーも不変です。
+プロファイルは IR の関数単位の制御フローに紐付くため、計装ビルドと適用ビルドは同一のコンパイラ・ソース・Clang・オプション（`--lto full`／`--lto thin` を含む）で実行します。不一致関数はプロファイルなしで最適化され、1 行の `W2001` 警告で通知されます。
 
-高速バックエンド（PB05・PB24）の `--backend fast` は、`-O0` の native `build`・`run`・`test` と wasm32 の `build` で、Tsuzuri が出力する `-O0` の LLVM IR を Clang に渡さずにトランスレータで object へ変換します（native は Cranelift で native object を生成して Clang にリンクを委譲し、wasm32 は WebAssembly 命令を直接出力する再配置可能 object を生成して `wasm-ld` にリンクを委譲します）。既定は `--backend llvm` です。IR・診断・終了コード、整数の折り返し・NaN・符号付きゼロ・トラップ・`E2005` の報告・`--trap-info` の位置表は `llvm` と同一で、フラグ未指定ビルドの IR・object・実行ファイルは不変です。macOS／Linux（AArch64・x86-64）および Windows x86-64（COFF `.xdata`/`.pdata` SEH アンワインド情報・`IMAGE_COMDAT_SELECT_ANY` 弱シンボル対応）で利用でき、`-O0` 以外、`--lto thin`、native と wasm32 以外の target（`wasm64`・`--target TRIPLE`）、native の `exe`・`object` と wasm32 の `wasm`・`object` 以外の `--emit`、`--cpu native`・`--profile-generate`・`--profile-use`、wasm32 の SIMD・threads・jspi・webgpu・net・tail-call・`--wasm-host wasi`・`--wasm-opt`・`-g`、Windows の `-g` と `--emit object --trap-mode return`、および Windows AArch64 は `E2000` となります。Unix native の `-g` は関数名と行番号対応の DWARF を出力します。翻訳不能な構成要素は `E2002` です。`cargo build --release --features fast-backend` でビルドした `tsuzuri` が受け付けます。詳細は [コード生成器](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
-`.profraw` のディレクトリは `llvm-profdata`（`TSUZURI_LLVM_PROFDATA`、Clang の隣、Clang の toolchain の順）で merge し、中身がキャッシュのキーに入ります。Windows、ビルド機と違う `--target`、同梱の `tsuzuri-clang` は受け付けません。
+高速バックエンド（PB05・PB24）の `--backend fast` は、`-O0` の native `build`・`run`・`test` と wasm32 の `build` で、Tsuzuri が出力する `-O0` の LLVM IR を Clang に渡さずにトランスレータで object へ変換します（native は Cranelift で native object を生成して Clang にリンクを委譲し、wasm32 は WebAssembly 命令を直接出力する再配置可能 object を生成して `wasm-ld` にリンクを委譲します）。既定は `--backend llvm` です。IR・診断・終了コード、整数の折り返し・NaN・符号付きゼロ・トラップ・`E2005` の報告・`--trap-info` の位置表は `llvm` と同一で、フラグ未指定ビルドの IR・object・実行ファイルは不変です。macOS／Linux（AArch64・x86-64）および Windows x86-64（COFF `.xdata`/`.pdata` SEH アンワインド情報・`IMAGE_COMDAT_SELECT_ANY` 弱シンボル対応）で利用でき、`-O0` 以外、`--lto thin`、native と wasm32 以外の target（`wasm64`・`--target TRIPLE`）、native の `exe`・`object` と wasm32 の `wasm`・`object` 以外の `--emit`、`--cpu native`・`--profile-generate`・`--profile-use`・`--emit-relocs`・`--bolt-use`、wasm32 の SIMD・threads・jspi・webgpu・net・tail-call・`--wasm-host wasi`・`--wasm-opt`・`-g`、Windows の `-g` と `--emit object --trap-mode return`、および Windows AArch64 は `E2000` となります。Unix native の `-g` は関数名と行番号対応の DWARF を出力します。翻訳不能な構成要素は `E2002` です。`cargo build --release --features fast-backend` でビルドした `tsuzuri` が受け付けます。詳細は [コード生成器](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
+`.profraw` ディレクトリは `llvm-profdata`（`TSUZURI_LLVM_PROFDATA`、Clang と同一ディレクトリ、Clang ツールチェーンの順で探索）でマージし、マージ済み内容の SHA-256 をビルドキャッシュキーおよび `--lto thin` の `<cache>/units/`・`<cache>/thinlto/` キャッシュキーに含めます。システム LLVM Clang（Windows MSVC では `clang_rt.profile-<arch>.lib` と `llvm-profdata.exe` が必須、Arm64 MSVC の計装リンクでは Microsoft `link.exe` のプロファイルセクションパディング不具合を回避するため `lld-link` があれば優先使用）が必要で、同梱 `tsuzuri-clang` ランチャーや不足ツールは `E2002`、Windows MinGW やクロスビルド `--target` は `E2000` となります。
 速くなる種目も遅くなる種目もあります（`benchmarks/control` は 2 種目が 12〜17% 速く、4 種目が 20〜63% 遅い）。
+また Linux ELF ネイティブ実行ファイル（`*-unknown-linux-gnu`・`*-unknown-linux-musl`、`build`・`run`）では、Post-Link 最適化（PR19 Phase 2）として `--emit-relocs`（リンカーへ `-Wl,--emit-relocs` を付与し外部の `perf2bolt`／`llvm-bolt` ワークフローへ接続）および `--bolt-use PATH`（`-Wl,--emit-relocs` リンク後に `TSUZURI_LLVM_BOLT` または `llvm-bolt` へ `-data=<staged.fdata> -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -icf=1`、`-g` 併用時は `-update-debug-sections` を追加して出力バイナリをアトミックに最適化）を利用できます。`--profile-use` や `--lto thin` と併用でき、プロファイル内容の SHA-256 とツール識別子がビルドキャッシュキーに含まれます。非 Linux ターゲット・WASM・非実行ファイル出力・`--backend fast`・`build`/`run` 以外のコマンドは `E2000`、`llvm-bolt` 不在・失敗は `E2002`、実行意味論とトラップ動作は不変です。
 詳細は [プロファイル誘導最適化](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
 
 codegen unit（PB07・PB09・PB12・PB24）は、環境変数 `TSUZURI_CODEGEN_UNITS` で選択する `-O0` 向け opt-in 機構です。選択すると、`-O0` の native 実行ファイル（macOS・Linux・Windows）と Unix の `--emit object`、wasm32 の `--emit wasm`（`--trap-info`・`-g`・`--wasm-feature tail-call`・`--backend fast`・`test` ランナーを含む）が、生成した LLVM IR を決定論的な unit（モジュールごとに 1 つと、ランタイムなどのための 16 個）に分割し、unit ごとの object を `<cache>/units/` に内容ハッシュで保存して、変更された unit のみを並列コンパイル（`--backend llvm` は Clang、`--backend fast` は内蔵の Cranelift／WASM トランスレータ）し、全 object を 1 回でリンクします。
@@ -151,6 +152,7 @@ native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比�
   識別子同士を空白を挟まずに連結し、末尾の要素が大文字で始まる（モジュールを指す）場合、または行頭の `namespace`／`using` 宣言内に現れる `::` がパス区切り文字として認識されます。パターンマッチにおける `x::xs` はリストのコンスとして解釈されます。
   なお、`Set.union` と `Routine.yield` のため、`union` と `yield` はモジュール関数の宣言名およびドットに後続するメンバー名としても使用可能です（変数名、型名、モジュール名としては使用できません）。単独の `yield` はコンピュテーション式の文のままです。
   同様に `new` は、ドットに後続するメンバー名としてだけ使用可能です（`Rc.new`、`Arc.new`。C10）。
+  さらに `to` および `downto` は、レコードフィールド宣言・レコードリテラル／更新／パターンのフィールドラベル、ドットに後続するフィールド／メンバー／メソッド名（例: `edge.to`、`Slice.to`）、ならびにモジュール関数・型クラスメソッドの宣言名として使用可能です（G72）。無修飾のローカル変数名・裸の式位置では予約語のまま維持されるため、`select` の `| send edge.to to ch ->` や edition 2026 の `for i = a to b` と競合しません。
 - コメント構文には、行末までをコメントアウトする `//`（行コメント）と、ネスト記述が可能な `/* ... */`（ブロックコメント）が利用できます。 <!-- rule: LEX-004 -->
 - ファイルの先頭（バイト 0）が `#!` で始まる場合、その 1 行（shebang 行。例: `#!/usr/bin/env -S tsuzuri script`）は行コメントとして読み飛ばされ、改行はそのまま残ります（G13）。`.tz`・`.tt`・`.tc` のどのソースにも同じ規則が適用され、位置（行・列）は shebang 行を含むファイルのまま数えます。BOM の後や 2 行目以降の `#!` はこれまでどおり構文エラーです。`#` で始まる正しいプログラムはないため、この規則で意味が変わる既存のプログラムはありません。
 - `=`, `then`, `do`, `->` などのトークンに続く複数行の式ブロック（インデント本体）は、最初の式のインデントレベルを基準として解釈され、それより浅いインデントが出現した時点でブロックが終了します。明示的な波括弧 `{ ... }` によるブロック構文も使用可能です。空白区切りの関数適用は改行を跨ぐことはできません。
@@ -1205,7 +1207,7 @@ instance Eq<'a> => Total<Box<'a>> {}
 | `Default` | `default :: 'a`（`Default.default()` で呼び出し） | 数値の 0、false、unit、空文字列、文字の 0、空配列、空リスト、全要素が Default を満たすタプル |
 | `Elementary` | 初等超越関数用制約（メソッドなし） | f32／f64 のみ（ユーザーによるインスタンス追加は不可） |
 | `Err` | `msg :: ref 'a -> string`（`try` ハンドラの戻り値型に要求） | なし（標準ライブラリの `Exception` がインスタンスを保持。[検査付き算術と例外](#検査付き算術と例外) 参照） |
-| `Encode`／`Decode` | `encode :: ref 'a -> Result<Json.Value, Json.Error>`／`decode :: ref Json.Value -> Result<'a, Json.Error>` | [匿名共用体](#匿名共用体)だけ（`Encode` は要素がすべて持つとき、`Decode` はさらに要素が読む JSON の種類が重ならないとき）。ほかは標準ライブラリの `Json` が bool、全整数型、全浮動小数点型、decimal 型、文字列型、`Maybe`、配列、リスト、`Vec`、`Map`、`Set`、`HashMap`、`HashSet`、2〜4 要素のタプル、`Json.Value` のインスタンスを保持（[Json](#json) 参照） |
+| `Encode`／`Decode` | `encode :: ref 'a -> Result<Json.Value, Json.Error>`・`encode_into :: ref 'a -> ref mut Vec<ubyte> -> Result<unit, Json.Error>`（既定実装あり）／`decode :: ref Json.Value -> Result<'a, Json.Error>`・`decode_from :: ref [ubyte] -> ref mut Json.SliceReader -> Result<'a, Json.Error>`（既定実装あり） | [匿名共用体](#匿名共用体)だけ（`Encode` は全要素が実装するとき、`Decode` はさらに各要素の JSON 値種別が重複しないとき）。ほかは標準ライブラリの `Json` が bool、全整数型、全浮動小数点型、decimal 型、固定小数点型、有理数型、文字列型、`Maybe`、配列、リスト、`Vec`、`Map`、`Set`、`HashMap`、`HashSet`、2〜4 要素のタプル、`Json.Value` のインスタンスを保持（[Json](#json) 参照） |
 | `Drop` | `drop :: ref mut 'a -> unit`（スコープ終了時に drop glue が自動呼び出し。式からは直接参照不可） | なし（ユーザー定義の record や union に対して明示実装。[利用者定義の解放](#利用者定義の解放drop) 参照） |
 
 `Capture` 制約は、排他参照、`Drop` を実装した型、`Owned.Function`、extern ハンドル、`Copy` でない `dyn`、`Rc`、`Atomic`・`Mutex` およびそれらを含む集約値を、再利用可能な関数値へ捕捉することを静的に拒否します。
@@ -1358,6 +1360,7 @@ total (Box { value: Pair { first: 20, second: 22 } })
 `Add<'a>` と `Pair<i64, string>` は構文上同一の型適用記法ですが、識別子が型クラスであれば型変数への制約として、レコードであれば型の具体化として解決されます。クラス名とレコード名は同一の名前空間を共有するため、組み込み型クラス名（`Add` など）や同一モジュール修飾名を持つクラスと衝突するレコード宣言は、宣言順序によらず `E1001` エラーとなります。
 
 リテラル式における型引数は、期待される型コンテキストが存在すればそれを採用し、存在しない場合は各フィールドに渡された値の型から自動的に推論されます。
+レコードリテラル（`Pair { first, second: expr }`）、レコード更新式（`{ base with first, second = expr }`）、およびレコードパターン（`Pair { first, second = p }`・無名 `{ first, second }`）では、フィールド名と同名の通常識別子を用いる場合に `:`／`=` 以降を省略するフィールド省略記法（Field Punning、C15）を使用でき、明示記法と混在可能です（`to`・`downto` は裸の変数名になれないため `{ to: v }` の明示記法を用います）。型・所有権・評価順序・生成 IR は明示記法と同一です。
 フィールドアクセス式や `Pair { first = x }` などのレコードパターンマッチは、宣言時のフィールド型を実際の具象型引数で置換した型情報に基づいて型付けされます。
 Copy、move、drop、借用、および tzroutine への送信（Send）の可否は、置換後の具象フィールド型から構造的に自動判定されます。
 例えば `Pair<i64, bool>` はすべてのフィールドが Copy 可能であるため全体も Copy 可能となりますが、`Pair<string, i64>` は文字列フィールドを含むため、フィールド単位で move が行われる非 Copy なレコードとなります。
@@ -1852,13 +1855,13 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 ### ネットワーク（Net）
 
-標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケットの操作はすべて遅延評価される `IO<Result<T, Os.Error>>` で、実行した回数だけ OS を呼びます。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
+標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケット操作は原則として遅延評価される `IO<Result<T, Os.Error>>` ですが、呼び出し元のスライスを借用するバッファ再利用送受信（`read_into`・`write_slice`）は、排他借用が未実行の `IO` サンクへ脱出することを防ぎヒープ確保をゼロにするため、直接 `Result<T, Os.Error>` を返します。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
 
 | 区分 | API |
 |---|---|
 | アドレス（純粋） | `parse_address :: ref string -> Maybe<Address>`、`parse_ip :: i64 -> ref string -> Maybe<Address>`、`address_text`／`ip_text :: Address -> string`、`port :: Address -> i64`、`is_ipv6 :: Address -> bool` |
 | 名前解決 | `resolve :: string -> i64 -> IO<Result<[Address], Os.Error>>` |
-| TCP クライアント | `connect :: Address -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`read :: TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
+| TCP クライアント | `connect :: Address -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`read :: TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>>`、`read_into :: TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`write_slice :: TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`set_nodelay :: TcpStream -> bool -> IO<Result<unit, Os.Error>>`、`nodelay :: TcpStream -> IO<Result<bool, Os.Error>>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
 | TCP サーバー | `bind :: Address -> IO<Result<TcpListener, Os.Error>>`、`accept :: TcpListener -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`local_addr`、`close_listener` |
 | UDP | `bind_udp`、`send_to :: UdpSocket -> [ubyte] -> Address -> IO<Result<unit, Os.Error>>`、`recv_from :: UdpSocket -> i64 -> Maybe<i64> -> IO<Result<([ubyte] * Address), Os.Error>>`、`udp_local_addr`、`close_udp` |
 | 括弧 | `with_connection`・`with_accepted`・`with_listener`・`with_udp`（`Capture<'a> => ... (handle -> IO<'a>) -> IO<Result<'a, Os.Error>>`。本体の成否にかかわらず戻る前に閉じる） |
@@ -1868,17 +1871,17 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 `TcpStream { id, local, peer }`・`TcpListener { id, local }`・`UdpSocket { id, local }` は、runtime の世代検査付きのソケット表の添字と、2 つのアドレスを持つオペークな `Copy` の値です（構築・フィールド参照は `E1022`）。`File.Handle` と同じ規則で、`Drop` にはしません（std の型は `Drop` の instance を持てず `E1016`、`Drop` の値は `let!` の継続をまたげず `E1005`）。開くたびに新しい世代が付くので、`close` 済みのハンドルは別のソケットに当たらず、使うと `InvalidInput`（`code` は `EBADF`）です。閉じ忘れたソケットはプロセスが終わるまで開いたままで、終了時に OS が閉じます。`close` は失敗しても、また `EINTR` でも再試行せずに、ハンドルを無効にします。
 
-時間制限は `Maybe<i64>` のミリ秒で、呼び出し全体の期限（`CLOCK_MONOTONIC`）です。`None` は無期限、`Some n` は 1〜2,147,483,647 で、範囲外は OS を呼ばずに `InvalidInput`（`code` 0）です。期限が来ると `ETIMEDOUT` を `code` に持つ `Os.ErrorKind.Other` を返し、`Net.error_kind` は `TimedOut` です。ソケットは壊れません。`read`・`recv_from` の最大長は 1〜16,777,216 byte で、範囲外は `InvalidInput`（`code` 0）です。`read` は 1 回の受信で得た分だけを返し、空の配列は相手の送信終了です。`recv_from` は最大長より長いデータグラムを切り詰めずに `InvalidInput`（`code` は `EMSGSIZE`）にし、そのデータグラムを捨てます。`write` は全 byte を送るまで繰り返し、途中で失敗しても送れた量は分かりません。`send_to` は 1 データグラムを送り、時間制限は取りません。`resolve` は host を UTF-8 にし（孤立サロゲートは `InvalidEncoding`）、空・NUL を含む・253 byte 超・port が 0〜65535 の外は `InvalidInput`（`code` 0）にします。アドレスに読める host は OS に渡さず、`parse_ip port host` だけで決めます。そのような host は、`:` か `%` を含む、空白か制御文字（0x20 以下と 0x7f）を含む、ASCII 以外のバイトを含む（Node.js の `dns.lookup` などが IDNA で ASCII に直し、全角の `１２７．０．０．１` を 127.0.0.1 に引くため。国際化ドメイン名は `xn--` の形で書く）、または最後のラベル（末尾の `.` が 1 つあれば除く）が数字だけか `0x`・`0X` で始まるものです。厳密に読めればシステムを呼ばずにそのアドレス 1 つの配列を返し、読めなければ `InvalidInput`（`code` 0）なので、`127.1`・`0x7f000001`・`2130706433`・`010.0.0.1`・`1.2.3`・`0`・`fe80::1%lo0`・`１２７．０．０．１` は拒否されます（`getaddrinfo` はこれらを数値のアドレスとして読み、読み方は OS で違います。`0177.0.0.1` は macOS が 177.0.0.1、先頭の 0 を 8 進数と読む実装は 127.0.0.1、ゾーンは捨てられます）。残りの名前だけが `getaddrinfo`（`AF_UNSPEC`、`SOCK_STREAM`、`AI_ADDRCONFIG` なし）に渡り、結果を OS の順で、重複を除き先頭 64 件まで返します。名前が無ければ `NotFound`（`code` 0）です。native のランタイムはさらに、`getaddrinfo` を `AI_NUMERICHOST` で呼び、システムが数値のアドレスと読む host を名前の問い合わせの前に `InvalidInput`（`code` 0）で断ります。分類が取りこぼした書き方があっても、システムのアドレス解析がアドレスを決めることはありません。
+時間制限は `Maybe<i64>` のミリ秒で、呼び出し全体の期限（`CLOCK_MONOTONIC`）です。`None` は無期限、`Some n` は 1〜2,147,483,647 で、範囲外は OS を呼ばずに `InvalidInput`（`code` 0）です。期限が来ると `ETIMEDOUT` を `code` に持つ `Os.ErrorKind.Other` を返し、`Net.error_kind` は `TimedOut` です。ソケットは壊れません。`read`・`recv_from` の最大長は 1〜16,777,216 byte で、範囲外は `InvalidInput`（`code` 0）です。`read` は 1 回の受信で得た分だけを返し、空の配列は相手の送信終了です。`read_into` は呼び出し元の排他スライス `ref mut [ubyte..]` へヒープ確保・中間コピーなしで直接受信し、読み取ったバイト数（`0` はストリーム終端 EOF）を `Result.Ok n` で返します。オープン状態のストリームに対して空スライス（長さ 0）を渡した場合は `recv` を呼ばず即座に `Result.Ok 0` を返し（クローズ済みハンドルは `InvalidInput`／`EBADF`、範囲外のタイムアウトは `InvalidInput`／code 0）、`INT_MAX` を超えるスライス長も 1 回の受信上限（1 GiB）へ安全にクランプします。`write_slice` は共有スライス `ref [ubyte]` を消費せずに全バイト送信し、Tsuzuri ヒープ確保をゼロにします（ネイティブ実行環境では中間コピーなし、`--wasm-feature net` の Node.js JSPI グルーでは非同期 `socket.write` 中の線形メモリ拡張・タイムアウト安全性のため非空スライスをホストバッファへ複製して送信します。タイムアウト・部分送信再開・エラー分類は `write` と同一）。`set_nodelay` と `nodelay` は `TcpStream` の `TCP_NODELAY` オプション（`IPPROTO_TCP`）を設定・取得し、クローズ済みハンドルは `InvalidInput`（`EBADF`）です。`recv_from` は最大長より長いデータグラムを切り詰めずに `InvalidInput`（`code` は `EMSGSIZE`）にし、そのデータグラムを捨てます。`write` は全 byte を送るまで繰り返し、途中で失敗しても送れた量は分かりません。`send_to` は 1 データグラムを送り、時間制限は取りません。`resolve` は host を UTF-8 にし（孤立サロゲートは `InvalidEncoding`）、空・NUL を含む・253 byte 超・port が 0〜65535 の外は `InvalidInput`（`code` 0）にします。アドレスに読める host は OS に渡さず、`parse_ip port host` だけで決めます。そのような host は、`:` か `%` を含む、空白か制御文字（0x20 以下と 0x7f）を含む、ASCII 以外のバイトを含む（Node.js の `dns.lookup` などが IDNA で ASCII に直し、全角の `１２７．０．０．１` を 127.0.0.1 に引くため。国際化ドメイン名は `xn--` の形で書く）、または最後のラベル（末尾の `.` が 1 つあれば除く）が数字だけか `0x`・`0X` で始まるものです。厳密に読めればシステムを呼ばずにそのアドレス 1 つの配列を返し、読めなければ `InvalidInput`（`code` 0）なので、`127.1`・`0x7f000001`・`2130706433`・`010.0.0.1`・`1.2.3`・`0`・`fe80::1%lo0`・`１２７．０．０．１` は拒否されます（`getaddrinfo` はこれらを数値のアドレスとして読み、読み方は OS で違います。`0177.0.0.1` は macOS が 177.0.0.1、先頭の 0 を 8 進数と読む実装は 127.0.0.1、ゾーンは捨てられます）。残りの名前だけが `getaddrinfo`（`AF_UNSPEC`、`SOCK_STREAM`、`AI_ADDRCONFIG` なし）に渡り、結果を OS の順で、重複を除き先頭 64 件まで返します。名前が無ければ `NotFound`（`code` 0）です。native のランタイムはさらに、`getaddrinfo` を `AI_NUMERICHOST` で呼び、システムが数値のアドレスと読む host を名前の問い合わせの前に `InvalidInput`（`code` 0）で断ります。分類が取りこぼした書き方があっても、システムのアドレス解析がアドレスを決めることはありません。
 
 失敗は `Os.Error` で、`Os.ErrorKind` に case を足せないため、`errno` を `code` に持つ `Other` が多くなります。`errno` から `Os.ErrorKind` への対応は、`EACCES`・`EPERM` が `PermissionDenied`、`EADDRINUSE` が `AlreadyExists`、`EINVAL`・`EAFNOSUPPORT`・`EADDRNOTAVAIL`・`EMSGSIZE` が `InvalidInput`、`getaddrinfo` の `EAI_NONAME`（と `EAI_NODATA`）が `NotFound`（`code` 0）、それ以外の `EAI_*` は `Other`（`code` 0）、残りは `Other` です。`Net.error_kind` は、`ETIMEDOUT` を `TimedOut`、`ECONNREFUSED` を `ConnectionRefused`、`ECONNRESET`・`ECONNABORTED`・`EPIPE` を `ConnectionReset`、`EADDRINUSE` を `AddressInUse`、`EADDRNOTAVAIL` を `AddressNotAvailable`、`ENETUNREACH`・`EHOSTUNREACH`・`ENETDOWN`・`EHOSTDOWN` を `Unreachable` に分類し、`code` 0 とそれ以外は `Unclassified` です。`errno` の値は OS ごとに違いますが、分類は同じ結果になります。`EINTR` はランタイムが再試行します。
 
-すべてのソケットは `FD_CLOEXEC` 付きで（Linux は作成と同時、macOS は直後）、内部では非ブロッキングです。送信は SIGPIPE を起こさず（`MSG_NOSIGNAL`、macOS は `SO_NOSIGPIPE`）、相手が切れたソケットへの書き込みは `ConnectionReset` の `Error` です。IPv6 のソケットは `IPV6_V6ONLY` を有効にし、listener は `SO_REUSEADDR` と `SOMAXCONN` の backlog を付けます（`SO_REUSEPORT`・`TCP_NODELAY` は使いません）。ソケットの数の上限は OS に従います。Windows は、送ったデータグラムの宛先のポートが閉じていると、同じソケットの次の受信を `WSAECONNRESET` で失敗させるので、`bind_udp` が `SIO_UDP_CONNRESET` でそれを切り、受信はそれでも報告された `WSAECONNRESET` を飛ばして次を待ちます。`accept` は、相手が `accept` の前に切った接続（`ECONNABORTED`。Windows は `WSAECONNRESET`）をエラーにせず、次の接続を返します。Windows の実行は CI だけで確かめます。`0.0.0.0` や `::` で待つとネットワークへ公開されるので、例と文書は `127.0.0.1` を使います。tzroutine でないスレッド（`main` のトップレベル、`export` を呼んだホストのスレッド）の待ちは、そのスレッドを止めます。tzroutine の中の待ちは、その tzroutine だけがスケジューラーの netpoller で待ち、ほかの tzroutine は走り続けます（TZ08。[tzroutine](#tzroutine) の「OS を待つ呼び出し」）。
+すべてのソケットは `FD_CLOEXEC` 付きで（Linux は作成と同時、macOS は直後）、内部では非ブロッキングです。送信は SIGPIPE を起こさず（`MSG_NOSIGNAL`、macOS は `SO_NOSIGPIPE`）、相手が切れたソケットへの書き込みは `ConnectionReset` の `Error` です。IPv6 のソケットは `IPV6_V6ONLY` を有効にし、listener は `SO_REUSEADDR` と `SOMAXCONN` の backlog を付けます（`SO_REUSEPORT` は使いません。`TCP_NODELAY` は既定では無効で、`Net.set_nodelay`／`Net.nodelay` で設定・取得できます）。ソケットの数の上限は OS に従います。Windows は、送ったデータグラムの宛先のポートが閉じていると、同じソケットの次の受信を `WSAECONNRESET` で失敗させるので、`bind_udp` が `SIO_UDP_CONNRESET` でそれを切り、受信はそれでも報告された `WSAECONNRESET` を飛ばして次を待ちます。`accept` は、相手が `accept` の前に切った接続（`ECONNABORTED`。Windows は `WSAECONNRESET`）をエラーにせず、次の接続を返します。Windows の実行は CI だけで確かめます。`0.0.0.0` や `::` で待つとネットワークへ公開されるので、例と文書は `127.0.0.1` を使います。tzroutine でないスレッド（`main` のトップレベル、`export` を呼んだホストのスレッド）の待ちは、そのスレッドを止めます。tzroutine の中の待ちは、その tzroutine だけがスケジューラーの netpoller で待ち、ほかの tzroutine は走り続けます（TZ08。[tzroutine](#tzroutine) の「OS を待つ呼び出し」）。
 
-実装は `std/Net.tz` と、std 専用の組み込み関数 `Net.__resolve`・`__open`・`__accept`・`__read`・`__write`・`__close`・`__classify`（std の `Net` 以外から参照すると `E1022`）、そして `src/runtime/net.c` です。IR が `@tsuzuri_net_` を宣言したときだけ native の runtime に連結され、アドレスの関数だけのプログラムは runtime も import も持ちません。既定の wasm32（と `--wasm-host wasi`）でソケットに到達するビルドは `E2000`（`--wasm-feature net` の例外は下記）、macOS・Linux・Windows 以外の native（ホストと、`--target` で名指しした FreeBSD・Android・iOS）は `E2002`、`--freestanding` は `E2000` です。macOS・Linux は POSIX のソケット、Windows は Winsock（`WSAStartup` は最初の呼び出しで一度だけ、`closesocket`・`WSAPoll`・`ioctlsocket`、`ws2_32` をリンク）で動かします。
+実装は `std/Net.tz` と、std 専用の組み込み関数 `Net.__resolve`・`__open`・`__accept`・`__read`・`__read_into`・`__write`・`__close`・`__option`・`__classify`（std の `Net` 以外から参照すると `E1022`）、そして `src/runtime/net.c` です。IR が `@tsuzuri_net_` を宣言したときだけ native の runtime に連結され、アドレスの関数だけのプログラムは runtime も import も持ちません。既定の wasm32（と `--wasm-host wasi`）でソケットに到達するビルドは `E2000`（`--wasm-feature net` の例外は下記）、macOS・Linux・Windows 以外の native（ホストと、`--target` で名指しした FreeBSD・Android・iOS）は `E2002`、`--freestanding` は `E2000` です。macOS・Linux は POSIX のソケット、Windows は Winsock（`WSAStartup` は最初の呼び出しで一度だけ、`closesocket`・`WSAPoll`・`ioctlsocket`、`ws2_32` をリンク）で動かします。
 
 **削除した `_async` の操作（TZ13）。**`connect_async`・`accept_async`・`read_async`・`write_async`・`recv_from_async`・`send_to_async`・`bind_async`・`bind_udp_async`・`close_async`・`close_listener_async`・`close_udp_async`・`shutdown_async` の 12 関数は、`Async` とともに削除しました。書くと `E1040`（`removed_net_async`、`'Net.connect_async' was removed`、help は `call Net.connect (and the others without '_async') in a tzroutine; it waits without stopping other tzroutines`）です。tzroutine の中で同期版を呼べば、待つのはその tzroutine だけです。監視のスレッド、`Net.__watch`・`__unwatch`・`__connect`・`__names`・`__send`、`net.c` の `tsuzuri_net_watch`・`connect`・`unwatch` もなくなりました。書き換えの例は [非同期計算（Async）](#非同期計算async) にあります。
 
-**wasm32（Node.js）。**`--wasm-feature net` は、wasm32 の object・LLVM IR・WASM と `--emit bindings-js` だけで使え、`--wasm-feature jspi` が要ります（threads・`--wasm-host`・wasm64・native との併用は `E2000`）。IR の `tsuzuri_net_*` の宣言のうち到達したものだけに、`"wasm-import-module"="tsuzuri_net"` と `"wasm-import-name"` を付けて import にします。`net.c` は連結しません。`--emit bindings-js` のグルーは、`node:net`・`node:dgram`・`node:dns` で 9 個の import（`resolve`・`open`・`accept`・`read`・`write`・`try_accept`・`try_read`・`close`・`classify`）を実装します（TZ13 で `_async` の操作のための `names`・`send`・`watch`・`unwatch`・`connect` を削除しました）。世代検査付きのハンドルの表、`(kind << 32) | code` の状態、呼び出し全体の期限、時間制限 0 の「1 回だけ試す」は `net.c` と同じ約束です。待つ呼び出し（`resolve`・`open`・`accept`・`read`・`write`）は `WebAssembly.Suspending` でラップし、WebAssembly のスタックを中断します。時間制限 0 の `accept`・`read` は、`.wasm` の中で実行時にその値を見て、中断しない普通の import の `try_accept`・`try_read` へ分けます。この分岐を使ったのは TZ13 で削除した `_async` の操作の最初の試行で、`std/Net.tz` の同期版は時間制限 0 で呼びませんが、同期版の IR と import を変えないために残しています。グルーの import は、Node.js が投げた例外をその呼び出しの状態にして返し、例外がモジュールへ届くことはありません。ソケットに到達しないモジュール（`llvm::reaches_net`。IR に `@tsuzuri_net_` の宣言が出るかどうかと同じ基準）は、`--wasm-feature net` を付けても `--wasm-feature jspi` だけのグルーになります。ブラウザーには生の TCP も UDP もないので、Node.js の組み込みモジュールがない環境では `load` が失敗します。ネイティブとの違いは、listener の `SO_REUSEADDR` が Node.js の既定に従うこと、`shutdown` の `Read` が OS の `SHUT_RD` を呼ばず以後の `read` を EOF にすること、`write` の期限が積んだデータの送信を取り消さないこと、`close` が受け取ったデータを送り終えてから閉じ、それまでプロセスが終わらないこと、UDP のデータグラムのポート 0 宛てが `EINVAL` になること、UDP の送信が 1 回につき 1 つのデータグラムで、`send_to` はその送信自身の結果（OS が断る大きさなら `EMSGSIZE` など。64 KiB を超えるものはグルーが先に `EMSGSIZE` にします）を待って返し、受信には送信の失敗が現れないこと、UDP のソケットの `close` が Node.js の終えていない送信を終えてから閉じること、`accept` した接続の相手のアドレスが接続の届いた時点のもので、相手が `accept` の前に RST で切っても残ること、エラー番号が Node.js の `os.constants.errno` に libuv だけが名前を付けるもの（`EHOSTDOWN` など）を足した表であること、待っていないソケットはプロセスを生かさずインスタンスが捨てられるとすべて閉じること、読まれないまま届く UDP を 1 MiB と 4096 個、`accept` されない接続を 128 個までしか保たず、あふれた接続は RST で切ることです。`resolve` は、ASCII 以外のバイトを含む host を全ターゲットで `InvalidInput` にします（Node.js の `dns.lookup` が IDNA で変換するため）。検証は macOS の Node.js 24 の loopback（`127.0.0.1` と `::1`）です。Linux と Windows の Node.js、ブラウザーは未検証です。
+**wasm32（Node.js）。**`--wasm-feature net` は、wasm32 の object・LLVM IR・WASM と `--emit bindings-js` だけで使え、`--wasm-feature jspi` が要ります（threads・`--wasm-host`・wasm64・native との併用は `E2000`）。IR の `tsuzuri_net_*` の宣言のうち到達したものだけに、`"wasm-import-module"="tsuzuri_net"` と `"wasm-import-name"` を付けて import にします。`net.c` は連結しません。`--emit bindings-js` のグルーは、`node:net`・`node:dgram`・`node:dns` で 11 個の import（`resolve`・`open`・`accept`・`read`・`read_into`・`write`・`try_accept`・`try_read`・`close`・`option`・`classify`）を実装します（TZ13 で `_async` の操作のための `names`・`send`・`watch`・`unwatch`・`connect` を削除し、E22 で `read_into`・`option` を追加しました）。世代検査付きのハンドルの表、`(kind << 32) | code` の状態、呼び出し全体の期限、時間制限 0 の「1 回だけ試す」は `net.c` と同じ約束です。待つ呼び出し（`resolve`・`open`・`accept`・`read`・`read_into`・`write`）は `WebAssembly.Suspending` でラップし、WebAssembly のスタックを中断します。`option` は `socket.setNoDelay` を同期的に呼び出して現在の `TCP_NODELAY` 状態を保持・返却します。時間制限 0 の `accept`・`read` は、`.wasm` の中で実行時にその値を見て、中断しない普通の import の `try_accept`・`try_read` へ分けます。この分岐を使ったのは TZ13 で削除した `_async` の操作の最初の試行で、`std/Net.tz` の同期版は時間制限 0 で呼びませんが、同期版の IR と import を変えないために残しています。グルーの import は、Node.js が投げた例外をその呼び出しの状態にして返し、例外がモジュールへ届くことはありません。ソケットに到達しないモジュール（`llvm::reaches_net`。IR に `@tsuzuri_net_` の宣言が出るかどうかと同じ基準）は、`--wasm-feature net` を付けても `--wasm-feature jspi` だけのグルーになります。ブラウザーには生の TCP も UDP もないので、Node.js の組み込みモジュールがない環境では `load` が失敗します。ネイティブとの違いは、listener の `SO_REUSEADDR` が Node.js の既定に従うこと、`shutdown` の `Read` が OS の `SHUT_RD` を呼ばず以後の `read` を EOF にすること、`write` の期限が積んだデータの送信を取り消さないこと、`close` が受け取ったデータを送り終えてから閉じ、それまでプロセスが終わらないこと、UDP のデータグラムのポート 0 宛てが `EINVAL` になること、UDP の送信が 1 回につき 1 つのデータグラムで、`send_to` はその送信自身の結果（OS が断る大きさなら `EMSGSIZE` など。64 KiB を超えるものはグルーが先に `EMSGSIZE` にします）を待って返し、受信には送信の失敗が現れないこと、UDP のソケットの `close` が Node.js の終えていない送信を終えてから閉じること、`accept` した接続の相手のアドレスが接続の届いた時点のもので、相手が `accept` の前に RST で切っても残ること、エラー番号が Node.js の `os.constants.errno` に libuv だけが名前を付けるもの（`EHOSTDOWN` など）を足した表であること、待っていないソケットはプロセスを生かさずインスタンスが捨てられるとすべて閉じること、読まれないまま届く UDP を 1 MiB と 4096 個、`accept` されない接続を 128 個までしか保たず、あふれた接続は RST で切ることです。`resolve` は、ASCII 以外のバイトを含む host を全ターゲットで `InvalidInput` にします（Node.js の `dns.lookup` が IDNA で変換するため）。検証は macOS の Node.js 24 の loopback（`127.0.0.1` と `::1`）です。Linux と Windows の Node.js、ブラウザーは未検証です。
 
 ## トラップ位置
 
@@ -2343,9 +2346,9 @@ let len4 = text |> String.length
 ローカル変数を可変に宣言したい場合は、`let mut name = value;` または `fn f mut name = ...` の構文を使用します。
 変数への再代入 `name = value;` や、参照先メモリの置換 `deref reference = value;`（記号形式では `*reference = value;`）は、値全体を新しい値で完全に上書きし、古い所有値のデストラクタを安全に実行してメモリを解放します。
 代入式の評価結果型は `unit` であり、評価順序は常に「右辺の評価 → 代入先プレースの特定」（添字への代入 `b[k] = v` では、右辺の後にベース `b`、次にキー `k` の順）で確定します（なお、通常の `let` 束縛はデフォルトで厳格な不変です）。
-複合代入 `p += e`・`-=`・`*=`・`/=`・`%=`（全 edition、型は `unit`）は、組み込みの算術を持つ型（整数・浮動小数点・SIMD 数値ベクトル・`string`・`utf8string`）では `p = p op e` と同じ意味に下がり、組み込みでない型では組み込みクラス `AddAssign<Target, Rhs>`〜`RemAssign<Target, Rhs>`（メソッド `add_assign :: ref Rhs -> ref mut Target -> unit`）のインスタンスがあるときだけ in-place で更新し（確保する `p = p + e` へ黙って落ちない）、`IndexBorrowMut<Self, Key, Output>`（std 限定、`ref mut t[1..3, ..]`・`ref mut t[[…]]` で `Tensor.Mut<'a>` の書き込みビューを返す）と組んでビューや要素への `t[1..3, ..] += u`・`t[i, j] += 1.0` も書けます。
+複合代入 `p += e`・`-=`・`*=`・`/=`・`%=`・`&=`（`&&&=`）・`|=`（`|||=`）・`^=`（`^^^=`）・`<<<=`・`>>>=`（全 edition、型は `unit`）は、組み込みの算術・ビット演算を持つ型（算術 5 種は整数・浮動小数点・SIMD 数値ベクトル・`string`・`utf8string`、ビット・シフト 5 種は `Bits` 組み込みインスタンスを持つ整数型および非浮動小数点 SIMD ベクトル型。`bool` は二項ビット演算と同様に `E1005`）では `p = p op e` と同じ意味に下がり、組み込みでない型では算術 5 種について組み込みクラス `AddAssign<Target, Rhs>`〜`RemAssign<Target, Rhs>`（メソッド `add_assign :: ref Rhs -> ref mut Target -> unit`）のインスタンスがあるときだけ in-place で更新し（確保する `p = p + e` へ黙って落ちない。ビット・シフト複合代入は組み込み `Bits` 型専用で、非組み込み型では `E1005`）、`IndexBorrowMut<Self, Key, Output>`（std 限定、`ref mut t[1..3, ..]`・`ref mut t[[…]]` で `Tensor.Mut<'a>` の書き込みビューを返す）と組んでビューや要素への `t[1..3, ..] += u`・`t[i, j] += 1.0`・`t[i, j] |= 1` も書けます。
 可変参照自身を保持する変数について、単に参照先のメモリを置換するだけであれば、参照変数自身を `mut` として再代入可能に宣言する必要はありません。
-edition 2026 ではレコードの特定フィールドへの代入も排他借用もできず、リストの特定要素や文字列の特定コード単位・バイトをその場で書き換えることも全 edition で禁止されています。edition 2027 以降では、可変なオーナー（`let mut`）または排他参照（`ref mut`）をルートとし、途中の段がすべてレコードのフィールドである場所への代入（`b.n = 5`）、複合代入（`b.n += 1`、`model.w += g`）、排他借用（`ref mut b.n`、`ref mut b.xs[0..]`、`ref mut model.w[[…]]`、`Array.write 0 9 b.xs`）が許されます（要素・ペイロード・タプル成分を経由する要素単位の排他借用はどの edition にもありません）。
+edition 2026 ではレコードの特定フィールドへの代入も排他借用もできず、リストの特定要素や文字列の特定コード単位・バイトをその場で書き換えることも全 edition で禁止されています。edition 2027 以降では、可変なオーナー（`let mut`）または排他参照（`ref mut`）をルートとし、途中の段がすべてレコードのフィールドである場所への代入（`b.n = 5`）、複合代入（`b.n += 1`、`model.w += g`）、排他借用（`ref mut b.n`、`ref mut b.xs[0..]`、`ref mut model.w[[…]]`、`Array.write 0 9 b.xs`）が許されます（配列・リスト要素への要素単位の排他借用はどの edition にもありません。一方、名前付き共用体の `ref mut U` に対する `match`／`if let` では、全 edition でペイロードおよび入れ子のタプル・レコード成分を `ref mut` として束縛できます）。
 コレクションは共有されている間は不変であり、配列の要素は edition 2027 以降の可変なオーナー・排他参照をルートとする添字代入 `values[index] = value`（edition 2026 にはありません）と、全 edition の排他スライス `ref mut [T..]` を通した `Array.write`、`Array.swap_in`、`Array.sort_in_place` によってその場で置き換えられます（要素単位の排他借用 `ref mut values[index]` はありません）。
 また配列やリストは、多次元や共有参照を経由する場合も含めて、要素型として排他借用参照 `ref mut T` を格納することはできません。
 共有参照を要素に持つコレクションを構築することは可能ですが、借用チェッカーにより、そのコレクションを経由した最終アクセスが完了するまで、参照先の実体を書き換える操作は安全に拒否されます。
@@ -3334,7 +3337,7 @@ match value with
 | 定数リテラル | `42`、`-1i8`、`0.5f128`、`"text"`、`true`、`()`。対象の型で比較され、NaN や符号付きゼロも通常の等価比較規則に従う |
 | 変数／ワイルドカード | 変数名 `x` は対象の値を束縛。`_` または `otherwise` は値を束縛せず任意の値に無条件一致 |
 | タプルパターン | `(x, 0)`。値は `(a, b)`、型は `T * U`。ネスト構造、多相型、所有値パターンを自由に使用可能 |
-| レコードパターン | `Point { x: a }` または `{ x = a; y = 0 }`。一部の注目フィールドのみを指定して部分マッチ可能 |
+| レコードパターン | `Point { x: a }`、`Point { x, y }`、または `{ x, y = 0 }`。一部の注目フィールドのみを指定して部分マッチ可能。フィールド名と同名変数へ束縛する省略記法（Field Punning、C15）も使用可能 |
 | 共用体（union）case | `None`、`Some x`、`Rect (w, h)`、`Shapes.Circle r`。内部タグを比較し、ペイロードを内部パターンへ渡す |
 | 型テスト | `:? i64`、`:? string as s`、`Some (:? string as s)`。[匿名共用体](#匿名共用体)の値が要素 `T` のケースかをタグで比較し、`as` の名前に要素の値を束縛する。`:?` は空白なしで、型は `type_product`（関数型と匿名共用体は括弧で囲む）。`T` が匿名共用体 `(A \| B)` なら、その要素のどれかのケースかを比較し、`as` の名前を `(A \| B)` の値に束縛する（絞り込み） |
 | 配列パターン | `[x; y]` または `[x, y]`。要素数が厳密に 2 つの固定長配列に一致 |
@@ -3357,6 +3360,17 @@ Copy 型の変数をパターン束縛する場合は、後から元の領域が
 ガード条件式 `when` の評価中において、束縛された変数は検査対象に対する一時的な読み取り専用ビューとして機能します。
 ガードが不成立となった際に元の値が破壊されて失われないようにするため、ガード式の中での非 Copy 値の消費や対象データの変更は禁止されており、ガード条件が真（`true`）となってマッチが確定した後に初めて、所有権を持つ正規のパターン変数へと安全に移動されます（前述の読み取り専用ビュー束縛は、ガード成立後も読み取り専用のまま維持されます）。
 Copy 型の値の複製コストや借用参照の生存期間は、通常コードと同様に厳密に検査されます。
+
+#### `ref mut` 共用体の可変ペイロード束縛（A42）
+
+`match`（および `if let`／`elif let`、関数ガード）の検査対象が名前付き共用体への排他参照 `ref mut U`（`match ref mut u with ...` を含む）である場合、case パターン内の変数束縛（入れ子のタプル・レコード・名前付き共用体の分解および OR パターンを含む）はコピーを伴わず、一致した case のペイロード領域（再帰的共用体ではヒープボックス内のペイロード領域）を直接指す排他参照 `ref mut Payload` として束縛されます。全 edition で有効です。
+
+- **互いに素な複数束縛**: `| Lazy (st, params) -> ...` や `| Node (l, v, r) -> ...` のように 1 つの case 内でタプルやレコードの異なる成分・フィールドを分解した場合、各変数は互いに素な排他借用として同時に生存できます。
+- **元共用体の保護（`E1014`）**: ペイロードへの `ref mut` 束縛が生存している間、元の共用体に対する読み取り・書き込み・タグの上書き（`deref u = OtherCase`）・再借用・move、および同一領域と重なる `as` 束縛はすべて `E1014` で拒否されます。一方、ペイロード束縛を持たない腕（例: `| None -> u = Some 1`）や、ペイロード束縛の最終使用後には元の共用体を安全に更新できます。
+- **ガード式（`when`）の制限**: `when` ガードの中ではペイロード束縛は共有参照 `ref Payload` としてのみ参照でき、ガード内でのペイロード書き換えや元共用体のタグ変更は `E1014` で拒否されます。
+- **A31 の借用格納追跡（`E1013`）**: ペイロードの `ref mut` 経由で行った書き込み（`Array.write` や `deref p = ...` など）は元の共用体の所有者に結び付けられ、局所借用を外部や長寿命な共用体へ格納する操作および自己参照の格納は `E1013` で拒否されます。
+- **対象外・`Drop` 境界**: 配列・リストの要素パターン（`[a, b]`、`h :: t`）および匿名共用体の型テスト（`:? T as x`）は `ref mut` 束縛を行いません。`Drop` を実装する共用体であっても `Drop.drop` の外では `ref mut` 経由のペイロード更新が許可されます（所有値からの部分 move は従来どおり `E1012`）。`Drop.drop` の内部では、レシーバ `self` に対する `match self with ...` は読み取り専用のまま維持され、明示的な `ref mut (deref self)` 等の排他借用は `E1012` で拒否されます。
+
 なお、同一行に現れる縦線 `|` はマッチ節または OR パターンの区切り文字として認識されます。ガード式や戻り値式の中でビットごとの論理和演算子を使用したい場合は、曖昧性を避けるため `(a | b)` や `{ a | b }` のように明示的に括弧で囲んでください。
 
 ### 関数ガード
@@ -3398,6 +3412,23 @@ def judgeScore :: i32 -> i32 -> string = \left -> \right ->
 遅延評価や相互再帰ではなく、使用されなかった束縛値であっても必ず評価されます。引数変数、外側のスコープの値、および自身より前方に記述された `where` 束縛変数を自由に参照できますが、後方に宣言された束縛やマッチ節内部のパターン変数を参照することはできません。
 宣言されたすべての束縛変数は、そのガードブロック内のすべての条件式および結果式から参照可能であり、その有効スコープはこの関数ガード本体ブロックの内部に厳格に限定されます。型推論、所有権の移動、借用検査、および生存期間の規則は、通常のローカル `let` 束縛と完全に同一です。
 なお、整数の絶対値を計算する際は `Int.abs` を明示的に呼び出してください（無修飾の `abs` は従来どおり `f64` 浮動小数点型専用です）。
+
+### パターンマッチ短縮ラムダ（`\match`）
+
+既存の `\` と予約語 `match` を結合した **`\match | p1 -> e1 | p2 -> e2`** により、仮引数名と `match ... with` を省略した 1 引数の無名ケース関数を記述できます（新たな予約語は追加されません）。単一行パイプライン形式およびインデントされた複数行形式の双方に対応します。
+
+```text
+// 単一行パイプライン形式
+items |> Array.map (\match | Maybe.Some x -> x | Maybe.None -> 0)
+
+// 複数行形式
+Request.new cmd (\match
+    | Resp.SimpleString "OK"B -> Result.Ok ()
+    | Resp.ErrorReply err -> Result.Error (ServerError err)
+    | actual -> Result.Error (Unexpected actual))
+```
+
+意味論・型推論・Edition 2027 以降の呼び出し規約推論（期待される関数型が `[Read]`／`ref T -> U` か `own T -> U` かに応じた借用・所有権規則）・網羅性検査（`E1021`）・到達不能アーム警告（`W1003`）・`when` ガード・生成 LLVM IR は、ユーザーコードから参照できない一意の合成仮引数を用いた `\<fresh> -> match <fresh> with | ...` と完全に同一です。アームが 0 個の場合は通常の `match` 式と同様に構文エラー `E0002` となります。`tsuzuri fmt` は `\match` 表記を保持し、単一行および複数行アームを通常の `match` 式と同じ整列規則で整形します。
 
 ### アクティブパターン
 
@@ -3503,7 +3534,7 @@ def calculate :: i64 -> i64 = \value -> {
 通常の二項演算、関数呼び出しにおける呼び出し先式（callee）から各実引数への評価、配列やリストの要素式、
 ならびにレコードリテラルの初期化フィールド式は、すべて **ソースコードに記述された順序に従って左から右へ** と厳密に正格評価されます。
 添字式 `b[k]`・`b[c1, …]` は組み込みの型でも `Index`・`IndexMut` の型でも常にベース `b`、次にキーの成分を左から右（範囲の成分の中は始点、刻み、終点）の順に評価し、キーの評価中はベースに共有のガードが置かれます。
-複合代入 `p op= e`（`+=`・`-=`・`*=`・`/=`・`%=`）は通常の代入 `=`（右辺が先）とは逆に、(1) 対象の場所 `p` の部分式を 1 回だけ評価し（添字の中はベース、次にキーの成分を左から右）、(2) 古い値を読み、(3) 対象に共有のガードを置いたまま右辺 `e` を評価し（`e` は対象を読めますが、対象への代入・move・排他借用は `E1014`）、(4) 更新した値を格納します。
+複合代入 `p op= e`（`+=`・`-=`・`*=`・`/=`・`%=`・`&=`・`&&&=`・`|=`・`|||=`・`^=`・`^^^=`・`<<<=`・`>>>=`）は通常の代入 `=`（右辺が先）とは逆に、(1) 対象の場所 `p` の部分式を 1 回だけ評価し（添字の中はベース、次にキーの成分を左から右）、(2) 古い値を読み、(3) 対象に共有のガードを置いたまま右辺 `e` を評価し（`e` は対象を読めますが、対象への代入・move・排他借用は `E1014`）、(4) 更新した値を格納します。
 パイプライン演算子 `a |> f` は、まず左辺 `a` を評価した後に右辺 `f` を評価し、関数 `f` に対して単一の引数として `a` を適用します（結果がカリー化の残りの関数値となる場合もあります）。
 論理演算子 `&&` および `||` は厳格な短絡評価（short-circuit evaluation）を行います。
 分岐予測のヒントを与える組み込み関数として、`Bool.likely :: bool -> bool`（`true` が高頻度）と `Bool.unlikely :: bool -> bool`（`false` が高頻度）が提供されます（F24）。どちらも入力の真偽値をそのまま返す純粋な恒等関数であり、値・評価順序・短絡評価を変えません（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` および `const def` 内で利用可能、高階関数値やパイプライン `cond |> Bool.unlikely` にも対応）。LLVM IR では `@llvm.expect.i1(i1 %x, i1 true/false)` に下降し、未使用のモジュールには宣言を出力しません。`Bool` は組み込みモジュール名として予約されています（`E1011`）。
@@ -3677,6 +3708,7 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 `Vec.extend_slice items (ref mut values)` は、スライス `items: ref [T]` の要素を `Vec` の末尾へその場で複製します（`Copy<T>` が必要です。容量は `add_range` と同じ規則で増え、複製に clone の要らない要素（数値と、それだけからなるレコード・タプルなど）は容量の確保の後の `llvm.memcpy` 1 回です）。`add_range` と `insert_range` もスライスから直接複製し、一時配列を確保しません。容量が足りていれば、これらはヒープを 1 回も確保しません。
 `Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.length (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
 `Vec.as_slice (ref values)` は初期化済みの要素 `[0, length)` を共有スライス `ref [T]` として、`Vec.as_mut_slice (ref mut values)` は排他スライス `ref mut [T..]` として、複製なしで貸します（`Array`・`Simd`・`Net` のスライスを受け取る関数へそのまま渡せます。`as_mut_slice` は長さも容量も変えません）。`Vec.at_mut index (ref mut values)` は 1 要素への排他参照 `ref mut T` を返し、範囲外の添字は `at` と同じくトラップします（`deref` で書き換えるほか、入れ子の `Vec` を `Vec.push_mut x (Vec.at_mut i (ref mut rows))` のようにその場で伸ばせます）。
+C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容量調整する操作も提供されます。`Vec.pop_mut (ref mut values)` は末尾要素の所有権を `Maybe<T>` として取り出し（空なら `None`、容量維持）、`Vec.clear_mut (ref mut values)` は全要素を解放して長さを `0` にし（平たい要素型では要素ループなしの長さに `0` を格納する 1 命令へ下降、容量維持）、`Vec.truncate_mut length (ref mut values)` は長さを `length` 以下へ縮めて余剰要素を解放します（負数はトラップ、平たい要素型はループなし）。`Vec.reserve_mut additional (ref mut values)` および `Vec.ensure_capacity_mut capacity (ref mut values)` はそれぞれ `reserve`・`ensure_capacity` と同一の容量拡張規則・`AllocationSize` トラップ条件でバッファ容量をインプレースに確保します。`Vec.pop_mut` が返す `Maybe<T>` は取り出した要素が保持していた借用（contents loan）のみを引き継ぎ、`Vec` 自体への排他借用は呼び出し終了時に解除されます。
 これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身の要素を追記するときは `Vec.extend_from_within` を使います（`Vec.clone` で作った複製のスライスも渡せます）。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` のオーナーに残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。`extend_from_within` は同じ `Vec` の要素を複製するだけなので、`Vec` のオーナーが持つ借用の集合は変わりません。
 
 .NET が例外を投げる場面（範囲外の添字、負の個数、`Vec` の外に出る範囲、長さより小さい `set_capacity`、足りない書き込み先の配列など）は安全にトラップします。.NET が `-1` を返す検索（`index_of`、`find_index` など）と、二分探索の補数（`-1 - 位置`）は同じ値を返します。`find` と `find_last` は、見つからないと `None` を返します。
@@ -3704,6 +3736,10 @@ Json.encode :: Encode<'a> => ref 'a -> Result<Value, Error>
 Json.decode :: Decode<'a> => ref Value -> Result<'a, Error>
 Json.serialize :: Encode<'a> => ref 'a -> Result<utf8string, Error>
 Json.deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error>
+Json.encode_utf8 :: Encode<'a> => ref 'a -> Result<utf8string, Error>
+Json.encode_into :: Encode<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error>
+Json.decode_utf8 :: Decode<'a> => ref utf8string -> Result<'a, Error>
+Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 ```
 
 - 数値は字句をそのまま保つ `Numeral` です。`parse` は入力の字句を保持し（`1.0E+2` は `1.0E+2`）、`numeral` は字句を検証して複製します。直接書いた不正な `Numeral` は `to_utf8string` でトラップします。配列の case は、組み込みの型名 `Array` を case 名に使えないため `Items` です。
@@ -3716,6 +3752,10 @@ Json.deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error>
 - `to_utf8string_pretty indent value`／`serialize_pretty indent value` は `JSON.stringify(value, null, indent)` と同じインデント（1 段 `indent` 個の空白、10 で頭打ち、1 未満は空白なし）で書きます。
 - `Json.reader`／`Json.next` は AST（DOM ツリー）を構築しないプル型パーサで、`Event`（`ObjectStart`、`KeyToken of Lexeme` など）と、入力のバイト範囲 `Lexeme { start, finish, escaped }` を返します（`token_text`・`token_matches`・`token_numeral` で中身を取り出す）。検査・上限・エラーの種類と位置は `parse` と同じで、重複キーはその object が閉じるか入力が失敗したときに報告します。`Json.writer` と `open_object`／`write_key`／`write_text`／`finish` などは、`,`・`:` を補いながら入れ子と順序を検査する逐次シリアライザ（ライタ）で、誤りは出力のバイト数を位置とする `Syntax`／`UnexpectedEnd`／`TooDeep` です。`Reader`・`Writer` はオペークです。
 - `Json.slice_reader :: ref [ubyte] -> Result<SliceReader, Error>`・`Json.next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`・`Json.skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>` は、`utf8string` でなくてよいバイト列を直接読むプル型パーサです（D28）。状態 `SliceReader`（オペーク、Copy）は位置・入れ子の段数・128 段分の object／配列の別を 2 個の `i64u` のビットで持つ値で、`ref mut` でインプレースに更新され、ヒープを確保しません。トークンは `Json.next` と同じ `Event`・`Lexeme` で、エスケープのない文字列と数値は入力の範囲 `ref input[token.start ..< token.finish]` をそのまま借用できます。検査は `parse` と同じ種類・位置で、加えて文字列の中の UTF-8 を RFC 3629 で検査し、整形式の列が許さない最初のバイトの位置で `InvalidUtf8`、列の途中で入力が終われば入力の長さの位置で `UnexpectedEnd` です（文字列の外の 0x80 以上のバイトは `parse` と同じく `Syntax`）。重複キーは検査しません（必要な利用者がキーを照合して判断します）。誤りの後は状態を更新しないので、再度呼ぶと同じ誤りを返します。`skip_value` は次の値（配列・object なら閉じるまで）を同じ検査でスキップしてその最初のトークンを返し、値以外が続く位置（キー、配列・object の終わり、入力の終わり）ではそのトークンを 1 つ読みます。`Json.token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool` はエスケープを解いた文字列トークンを UTF-8 の期待値と複製せずに比較して確保せず（真になるのは入力の `start - 1` から `finish` までが正しい文字列リテラルのときだけで、数値トークンや閉じ引用符の手前で切れた範囲は偽。エスケープの有無はトークンの `escaped` ではなく入力から判定します）、`Json.unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error>` はエスケープを解いた UTF-8 を `Vec<ubyte>` の末尾に追加し、容量が足りれば確保しません（UTF-8 にできない孤立サロゲートのエスケープはその `\` の位置で `LoneSurrogate`、入力の文字列でないトークンはその先頭の位置で `Syntax` で、どちらも `Vec` を変えません）。`Json.reader`／`Json.next` はこのパーサの上で、重複キーの検査のためにキーの範囲を `Vec` に保ちます。
+- `Json.encode_utf8`・`Json.encode_into`・`Json.decode_utf8`・`Json.decode_bytes` は、中間の `Json.Value` ツリーを構築せず UTF-8 バイトバッファへ直接シリアライズ／`SliceReader` で直接プルデシリアライズするエントリポイントです（D29）。`Encode` の第 2 メソッド `encode_into :: ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error>` と `Decode` の第 2 メソッド `decode_from :: ref [ubyte] -> ref mut SliceReader -> Result<'a, Error>` を使用し、標準インスタンスおよび `deriving (Encode, Decode)` が両メソッドを直接生成します。
+  - `Json.encode_into` は既存バッファ `ref mut Vec<ubyte>` の末尾へ直接追記し、`NonFinite` 等のエラー発生時は呼び出し前の長さへトランザクション的にロールバックします（既存の接頭バイト列と容量を保持）。整数・`bool`・`Maybe`・レコード・共用体・タプル・匿名共用体の `Copy` 構成では、容量確保済みバッファへの `encode_into` および `ref [ubyte]` からの `decode_bytes` の双方でヒープ確保 0 回で動作します。
+  - 出力バイト列・エラー種別・オフセット・重複キー検出（既知フィールドはビットマスク、未知フィールドおよびスキップした入れ子オブジェクトも検査）・宣言順フィールドエラー優先度・深さ上限 128・末尾トークン拒否・`InvalidUtf8` 検出は `Json.serialize`／`Json.deserialize`（および `SliceReader` の UTF-8 検証）と完全互換です。
+  - 従来の `encode`／`decode` のみを手書き実装した `instance Encode<T>`／`instance Decode<T>` は、型クラスの既定メソッドが自動的に `Value` 経由のアダプタを提供するため、既存コードを変更せず 100% 後方互換で動作します。`dyn Encode` も `encode` と `encode_into` の 2 スロットを保持します。
 - std の `Cbor` は同じ `Json.Value` を RFC 8949 の決定的な符号化（最短の引数、長さを前置、値を保つ最短の浮動小数点、符号化したキーの辞書順）で `[ubyte]` に書き（`Cbor.encode`／`serialize`）、JSON のデータモデルに入る CBOR だけを厳密に読みます（`Cbor.decode`／`deserialize`。64 MiB、入れ子 128 段、バイト文字列やタグ 2・3 以外は `Unsupported`、不正な UTF-8 は `InvalidUtf8`）。整数の字句は整数（64 ビットを超えれば bignum）、それ以外の数値は `f64` に一度だけ丸めた値です。
 - `deriving (Encode, Decode)` の形は[自動導出](#自動導出deriving)にあります。`Json` を使わないプログラムの生成コードは、std の追加による生成関数の番号の付け替えを除いて変わりません。
 
@@ -3894,11 +3934,11 @@ Simd.sum_lanes shifted
 特定レーンのスカラー値を読み取る `Simd.extract vector index`、および特定レーンを置換する `Simd.replace vector index scalar` は、負のインデックスやレーン数以上の範囲外アクセスに対して安全にトラップします。
 `Simd.load (&array) index` は数値ベクトル専用のロード関数であり、すべてのレーンが配列の有効範囲内に完全に収まっているかをロード実行前に厳密に検査したうえで、アライメント非依存の連続読み出しを行います。
 `Simd.store slice index vector` は排他スライス `ref mut [T..]` への書き込みであり、同じく全レーンの範囲を書き込み前に検査します。範囲外ならどの要素も書き換えずにトラップし、共有スライスやマスク型は受け付けません。
-すべての数値ベクトル型は加減乗算（`+`、`-`、`*`）に対応し、浮動小数点ベクトル型は除算（`/`）、符号付き整数および浮動小数点ベクトル型は単項負符号（`-`）、整数ベクトルおよびマスク型はビット演算（`&&&`、`|||`、`^^^`、`~~~`）をサポートしています。
-整数レーンでの演算はオーバーフロー時にレーンごとにモジュロ折り返しされ、ビットシフト量は各レーンのビット幅マイナス 1 のマスクによって保護されます（整数除算・剰余演算、およびスカラーとベクトルの暗黙の型変換は提供されません）。
+すべての数値ベクトル型は加減乗算（`+`、`-`、`*`）に対応し、浮動小数点ベクトル型は除算（`/`）、符号付き整数および浮動小数点ベクトル型は単項負符号（`-`）、整数ベクトルおよびマスク型はビット演算（`&&&`、`|||`、`^^^`、`~~~`、および複合代入 `&=`・`|=`・`^=`・`<<<=`・`>>>=`）をサポートしています。
+整数レーンでの演算はオーバーフロー時にレーンごとにモジュロ折り返しされ、ビットシフト量は各レーンのビット幅マイナス 1 のマスクによって保護されます（整数ベクトルへの `<<<`・`>>>`・`<<<=`・`>>>=` は同型ベクトルに加え任意のスカラー整数型シフト量も受理します。整数除算・剰余演算、およびスカラーとベクトルの暗黙の型変換は提供されません）。
 比較演算 `Simd.eq/ne/lt/le/gt/ge` は対応するマスク型を返却し、標準の `Eq` や `Ord` インスタンスは定義されていません。NaN に対する等価比較や順序比較は常に `false`、不等比較 `ne` は `true` となり、符号付きゼロ（`+0` と `-0`）は等価として扱われます。
 `Simd.select mask yes no` による条件レーン選択、ならびに `Simd.all mask` や `Simd.any mask` による全レーン真偽値判定リダクションが提供されています。
-`Simd.all`・`Simd.any` は LLVM の `@llvm.vector.reduce.and`・`@llvm.vector.reduce.or` 1 回へ下降し、AArch64 は水平縮約（`umaxv`・`uminv` など）、x86-64 は `pmovmskb` と比較、WASM simd128 は `v128.any_true` などになります。`Simd.any (Simd.eq v cr) || Simd.any (Simd.eq v lf)` は短絡評価のため分岐を残すので、1 回の判定にしたいときはマスクのビット演算で `Simd.any (Simd.eq v cr ||| Simd.eq v lf)` と合成します（2 つの形の値は同じです）。
+`Simd.all`・`Simd.any` は LLVM の `@llvm.vector.reduce.and`・`@llvm.vector.reduce.or` 1 回へ下降し、AArch64 は水平縮約（`umaxv`・`uminv` など）、x86-64 は `pmovmskb` と比較、WASM simd128 は `v128.any_true`・`all_true` などになります（WASM simd128 の `mask8x32` だけは、LLVM 21〜22 の WebAssembly バックエンドが 256-bit 比較の bitcast を誤って結合する不具合を回避するため、`<32 x i8>` へ符号拡張して 16 レーンずつ `@llvm.wasm.alltrue.v16i8`・`@llvm.wasm.anytrue.v16i8` で縮約し、`and`／`or` で結合します）。`Simd.any (Simd.eq v cr) || Simd.any (Simd.eq v lf)` は短絡評価のため分岐を残すので、1 回の判定にしたいときはマスクのビット演算で `Simd.any (Simd.eq v cr ||| Simd.eq v lf)` と合成します（2 つの形の値は同じです）。
 `Simd.to_bitmask mask` は、マスク（`SimdMask<'a> => 'a -> i32u`）のレーン `i` が真なら第 `i` ビットが 1 の `i32u` を返します。レーン数 L（2・4・8・16・32）以上の上位ビットは常に 0 です。レーン番号とビット番号の対応は、全ホスト・WASM（simd128 の有無を問わず）・最適化水準で同一です。`Int.trailing_zeros (Simd.to_bitmask m)` は最初に真となるレーンの番号（全レーン偽なら 32）、`Int.count_ones` は真のレーン数です。トラップ・確保・コピーはなく、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure` の関数から呼べます。生成コードは `bitcast <L x i1> to iL`（L < 32 なら `i32` への `zext`）で、x86-64 は `pmovmskb`・`movmskps` など、WASM simd128 は `i8x16.bitmask` など、AArch64 は定数の重みとの `and` と `addp`／`addv` の数命令、simd128 のない WASM はレーンごとのスカラー比較とシフトです。WASM simd128 の `mask8x32` だけは、LLVM の WebAssembly バックエンドが 256-bit 比較の bitcast を 2 つの `i8x16.bitmask` へ下げる際に上下の 16 ビットを逆に結合する（LLVM 23.1 で確認）ため、半分ずつ `@llvm.wasm.bitmask.v16i8` で求めて結合します。
 `Simd.sum_lanes` はレーン 0 を初期値とし、1, 2, ... の昇順で各レーンの値を厳密に加算します（浮動小数点における恣意的な再結合、暗黙の FMA、および fast-math は一切使用されません）。
 整数ベクトルの加算はレーンのビット幅で折り返し、トラップしないので、どの順序で加算しても結果はこの昇順の和とビット単位で同一です。この性質により、レーン数 8 以上の整数ベクトル（`i8x16`・`i8ux16`・`i8x32`・`i8ux32`・`i16x8`・`i16ux8`・`i16x16`・`i16ux16`・`i32x8`・`i32ux8`）の和は、native では LLVM の `@llvm.vector.reduce.add` 1 回へ下降します（PR22。AArch64 は `addv`、256-bit は 2 つの半分の `add` の後に `addv`、x86-64 は `pshufd` と加算の数段で、8 ビットのレーンは最後に `psadbw`）。2・4 レーンの整数ベクトル（`i32x4`・`i32ux4`・`i64x2`・`i64ux2`・`i64x4`・`i64ux4`）、浮動小数点ベクトル、および WebAssembly の全ベクトルは、レーン 0 から順に加算する `extractelement` と加算の連鎖のままです。2・4 レーンの連鎖は、ロードしたベクトルをそのまま加算するループを LLVM がループの反復をまたいでベクトル化できる構造を保つためで、WebAssembly は、縮約を展開したシャッフルや加算の木が V8 で連鎖より遅くなる型があるためです。`-O3` では連鎖からも LLVM が多くの場合に同じ水平加算命令を生成するので、生成コードの差は主に `-O0` に現れます。
@@ -3908,9 +3948,9 @@ Simd.sum_lanes shifted
 
 ### CPU ごとの関数の版（`@cpu`）
 
-トップレベル関数の `def` シグネチャの直前（`private` や `export` より前）に `@cpu ["avx2", "sve"]` のように CPU の命令セット名の文字列を並べると、native の exe と object はその関数を命令セットごとにもう一度 compile し、実行時に CPU が対応する最新の版を選びます。名前は `"sse4.2"`、`"avx2"`、`"avx512"`（Linux x64）、`"sve"`、`"sve2"`（Linux Arm64）で、build 先（`--target`。既定はビルド機）で選べない名前は無視します。未知の名前、重複、空の並び、`def` 以外への指定は `E0002` です。`cpu` は予約語ではありません。
-どの版も同じ型付き IR から作るため、整数の折り返し、浮動小数点の演算順序、NaN、符号付きゼロ、トラップは変わりません。版ごとに 256-bit ベクトルを渡すレジスタが異なるため、引数と結果は 256-bit ベクトルを（レコード、union、タプル、固定長配列の中を含め）持てず、本体は 256-bit ベクトルを渡す関数値を呼べません（いずれも `E1005`。ジェネリック関数は具体化した型で検査します）。256-bit ベクトルを渡して直接呼ぶ関数は同じ命令セットで compile し、それ以外の呼び出し先は portable 版のままです。
-選択は関数ごとに最初の呼び出しで一度だけ行い、テスト用の `TSUZURI_CPU_FORCE` があればその水準以下の同じ系統の版に限ります。x86-64 では `"avx2"` 版と `"avx512"` 版は実行時 CPUID で AVX2 と FMA3（`CPUID.1:ECX[12]`）の双方を確認したうえで選択され、`+fma` 属性が付与されるため、そのクローン（およびそこから直接呼ばれる補助クローン）内の `f32`・`f64` の `Math.fma` はハードウェア `@llvm.fma`（`vfmadd*`）へ下降します（`--cpu native` でもビルド機が FMA3 を持つ場合はモジュール全体で `@llvm.fma` へ下降します）。WASM、`--emit llvm`、`--freestanding`、および対応する命令セットのない build 先（macOS の AArch64 など）では portable 版だけを作ります。
+トップレベル関数の `def` シグネチャの直前（`private` や `export` より前）に `@cpu ["avx2", "sve"]` のように CPU の命令セット名の文字列を並べると、native の exe と object（Windows では exe と `--emit shared`）はその関数を命令セットごとにもう一度コンパイルし、実行時に CPU が対応する最新の版を選択します。名前は `"sse4.2"`、`"avx2"`、`"avx512"`（Linux x64・Windows x64）、`"sve"`、`"sve2"`（Linux Arm64）で、ビルド先（`--target`。既定はビルド機）で選択できない名前は無視します。未知の名前、重複、空の並び、`def` 以外への指定は `E0002` です。`cpu` は予約語ではありません。
+どの版も同じ型付き IR から生成するため、整数の折り返し、浮動小数点の演算順序、NaN、符号付きゼロ、トラップは変わりません。版ごとに 256-bit ベクトルを渡すレジスタが異なるため、引数と結果は 256-bit ベクトルを（レコード、union、タプル、固定長配列の中を含め）持てず、本体は 256-bit ベクトルを渡す関数値を呼べません（いずれも `E1005`。ジェネリック関数は具体化した型で検査します）。256-bit ベクトルを渡して直接呼ぶ関数は同じ命令セットでコンパイルし、それ以外の呼び出し先は portable 版のままです。
+選択は関数ごとに最初の呼び出しで一度だけ行い、テスト用の `TSUZURI_CPU_FORCE` があればその水準以下の同じ系統の版に限定します。x86-64（Linux x64・Windows x64、F21）の各水準で有効化する LLVM ターゲット機能は、実行時 CPUID および OS `XCR0` の全ビットを厳密に検査したうえで選択します（1 ビットでも欠ける CPU では下位水準へフォールバックします）：`"sse4.2"` は `+sse4.2,+popcnt`（`CPUID.01H:ECX[20,23]`）、`"avx2"`（`x86-64-v3` 相当）は `+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt`（`CPUID.01H:ECX[12,20,23,27,28]`・`XCR0[2:1]=0x6`・`CPUID.07H:EBX[3,5,8]`・`CPUID.80000001H:ECX[5]`）、`"avx512"`（`x86-64-v4` 相当）は `"avx2"` の全条件に加えて `+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl`（`CPUID.07H:EBX[16,17,28,30,31]`・`XCR0=0xE6`）です。これにより `"avx2"` 版と `"avx512"` 版ではビットマスク・可変シフト・ビット計数が `bzhi`・`shrx`・`shlx`・`tzcnt`・`lzcnt`・`popcnt` へ、またそのクローン（およびそこから直接呼ばれる補助クローン）内の `f32`・`f64` の `Math.fma` がハードウェア `@llvm.fma`（`vfmadd*`）へ下降します（`--cpu native` でもビルド機が FMA3 を持つ場合はモジュール全体で `@llvm.fma` へ下降します）。WASM、`--emit llvm`、`--freestanding`、および対応する命令セットのないビルド先（macOS Arm64・Windows Arm64 など）では portable 版だけを生成します。
 
 ### 効果の表明（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`）
 
@@ -4219,7 +4259,11 @@ to_string (HashMap.keys (ref ages))      // [10, 40, 30]
 | `empty()`／`with_capacity count` | 空のマップ、または `count` 件まで再確保なしで挿入可能な容量を事前確保したマップを生成（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一） |
 | `length (&map)`／`is_empty (&map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
 | `insert key value map` | マップを消費して更新結果を返却。新しいキーは末尾に追加。`Eq` で等しい既存キーが存在する場合は最初のキー代表値を維持し、新しいキーと古い値を解放して値のみをインプレース置換（順序位置は変更なし） |
+| `insert_mut key value (ref mut map)` | `ref mut HashMap` をインプレース更新し、既存キーを置換した場合は旧値を `Maybe.Some old`、新規挿入なら `Maybe.None` を返却（単一ハッシュ・単一プローブ。A31 により `key`・`value` が保持する借用は `map` の所有者へ記録される） |
 | `remove key map` | マップを消費して結果を返却。キーが存在しなければそのまま返し、存在すればエントリを安全に解放（要素順序への影響は後述） |
+| `remove_mut (ref key) (ref mut map)` | `ref 'key` で検索して `ref mut HashMap` からインプレース削除し、削除した値を `Maybe<V>` として返却（キーの複製・消費なし） |
+| `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
+| `get_or_insert_mut key default (ref mut map)`／`get_or_insert_with_mut key make (ref mut map)`／`get_or_insert_with_ref_mut key make (ref mut map)` | 単一ハッシュ・単一プローブで検索し、キーが存在すれば `make` を評価せず既存値（`_ref_mut` は非 `Copy` 値にも使える `ref 'value`）を返却、不在時のみ 1 回挿入して返却（テーブル拡張時もハッシュ再計算なし）。所有渡し版 `get_or_insert`／`get_or_insert_with` は `(HashMap * 'value)` を返却 |
 | `contains_key key (&map)`／`get key (&map)`／`at key (&map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `contains_key_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
 | `to_array (&map)`／`keys (&map)`／`values (&map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
@@ -4229,7 +4273,7 @@ to_string (HashMap.keys (ref ages))      // [10, 40, 30]
 | `longest_probe (&map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
 | `sip13 key0 key1 word` | `i64u` の 1 ワードに対する SipHash-1-3 を計算して返す純粋関数（シード付きマップが内部で使用するアルゴリズムと同一） |
 
-`HashSet` モジュールも同様に、`empty()`、`with_capacity`、`length`、`is_empty`、`insert key set`、`remove`、`contains key (&set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_capacity_and_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は `Seq<ref K>`、`to_array` は `[K]` を返します）。
+`HashSet` モジュールも同様に、`empty()`、`with_capacity`、`length`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (&set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_capacity_and_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は `Seq<ref K>`、`to_array` は `[K]` を返します）。
 所有権の管理規則は `Map` と同一です。`insert` や `remove` によって消費されたマップ変数を再利用しようとするとコンパイルエラー `E1012`、`at` による借用参照の生存中にマップ自身を更新・移動しようとすると `E1014`、`at` で得た参照を関数の外側へ返却しようとすると `E1013` エラーとなります。また、キー型に `Hash` または `Eq` インスタンスが定義されていない場合、ならびに `get`、`keys`、`values`、`to_array` において対象型に `Copy` 制約が満たされていない場合は `E1005` エラーとなります。
 
 #### 反復順序
@@ -4940,6 +4984,11 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | `Vec.of_list` | $O(n)$ | - | - |
 | `Vec.set_capacity` | $O(k)$ | - | - |
 | `Vec.ensure_capacity` | $O(k)$ | - | - |
+| `Vec.reserve_mut` | $O(k)$ | 0.1.0 | - |
+| `Vec.ensure_capacity_mut` | $O(k)$ | 0.1.0 | `Vec.ensure_capacity` |
+| `Vec.pop_mut` | $O(1)$ | 0.1.0 | - |
+| `Vec.clear_mut` | $O(n)$ | 0.1.0 | - |
+| `Vec.truncate_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.trim_excess` | $O(n)$ | - | - |
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
@@ -5058,57 +5107,70 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 **HashMap**
 
 <!-- generated:complexity:HashMap -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `HashMap.empty` | $O(1)$ | - |
-| `HashMap.length` | $O(1)$ | - |
-| `HashMap.is_empty` | $O(1)$ | - |
-| `HashMap.sip13` | $O(1)$ | - |
-| `HashMap.with_capacity` | $O(k)$ | - |
-| `HashMap.with_seed` | $O(1)$ | - |
-| `HashMap.with_capacity_and_seed` | $O(k)$ | - |
-| `HashMap.try_randomized` | $O(1)$ | - |
-| `HashMap.randomized` | $O(1)$ | - |
-| `HashMap.contains_key_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.contains_key` |
-| `HashMap.contains_key` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.contains_key_ref` |
-| `HashMap.get_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.get` |
-| `HashMap.get` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.get_ref` |
-| `HashMap.at_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at` |
-| `HashMap.try_at_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at_ref` |
-| `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.at_ref` |
-| `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - |
-| `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.remove` |
-| `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | `HashMap.remove_ref` |
-| `HashMap.longest_probe` | $O(k)$ | - |
-| `HashMap.to_array` | $O(n)$ | - |
-| `HashMap.keys` | $O(n)$ | - |
-| `HashMap.values` | $O(n)$ | - |
-| `HashMap.fold` | $O(n)$ | - |
-| `HashMap.iter` | $O(1)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `HashMap.empty` | $O(1)$ | - | - |
+| `HashMap.length` | $O(1)$ | - | - |
+| `HashMap.is_empty` | $O(1)$ | - | - |
+| `HashMap.sip13` | $O(1)$ | - | - |
+| `HashMap.with_capacity` | $O(k)$ | - | - |
+| `HashMap.with_seed` | $O(1)$ | - | - |
+| `HashMap.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashMap.try_randomized` | $O(1)$ | - | - |
+| `HashMap.randomized` | $O(1)$ | - | - |
+| `HashMap.contains_key_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key` |
+| `HashMap.contains_key` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key_ref` |
+| `HashMap.get_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get` |
+| `HashMap.get` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get_ref` |
+| `HashMap.at_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at` |
+| `HashMap.try_at_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
+| `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
+| `HashMap.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.insert` |
+| `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashMap.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashMap.remove_ref` |
+| `HashMap.clear_mut` | $O(k)$ | 0.1.0 | - |
+| `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_capacity` |
+| `HashMap.get_or_insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.get_or_insert_with_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert_with_ref_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert_with` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
+| `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove` |
+| `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove_ref` |
+| `HashMap.longest_probe` | $O(k)$ | - | - |
+| `HashMap.to_array` | $O(n)$ | - | - |
+| `HashMap.keys` | $O(n)$ | - | - |
+| `HashMap.values` | $O(n)$ | - | - |
+| `HashMap.fold` | $O(n)$ | - | - |
+| `HashMap.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashMap -->
 
 **HashSet**
 
 <!-- generated:complexity:HashSet -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `HashSet.empty` | $O(1)$ | - |
-| `HashSet.with_capacity` | $O(k)$ | - |
-| `HashSet.length` | $O(1)$ | - |
-| `HashSet.is_empty` | $O(1)$ | - |
-| `HashSet.with_seed` | $O(1)$ | - |
-| `HashSet.with_capacity_and_seed` | $O(k)$ | - |
-| `HashSet.try_randomized` | $O(1)$ | - |
-| `HashSet.randomized` | $O(1)$ | - |
-| `HashSet.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - |
-| `HashSet.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.remove` |
-| `HashSet.remove` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.remove_ref` |
-| `HashSet.contains_ref` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.contains` |
-| `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | `HashSet.contains_ref` |
-| `HashSet.longest_probe` | $O(k)$ | - |
-| `HashSet.to_array` | $O(n)$ | - |
-| `HashSet.fold` | $O(n)$ | - |
-| `HashSet.iter` | $O(1)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `HashSet.empty` | $O(1)$ | - | - |
+| `HashSet.with_capacity` | $O(k)$ | - | - |
+| `HashSet.length` | $O(1)$ | - | - |
+| `HashSet.is_empty` | $O(1)$ | - | - |
+| `HashSet.with_seed` | $O(1)$ | - | - |
+| `HashSet.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashSet.try_randomized` | $O(1)$ | - | - |
+| `HashSet.randomized` | $O(1)$ | - | - |
+| `HashSet.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashSet.insert` |
+| `HashSet.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashSet.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashSet.remove_ref` |
+| `HashSet.clear_mut` | $O(k)$ | 0.1.0 | - |
+| `HashSet.reserve_mut` | $O(k)$ | 0.1.0 | `HashSet.with_capacity` |
+| `HashSet.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove` |
+| `HashSet.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove_ref` |
+| `HashSet.contains_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains` |
+| `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains_ref` |
+| `HashSet.longest_probe` | $O(k)$ | - | - |
+| `HashSet.to_array` | $O(n)$ | - | - |
+| `HashSet.fold` | $O(n)$ | - | - |
+| `HashSet.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashSet -->
 
 **List**
@@ -5300,11 +5362,11 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 
 - 単項プラス `+x` は数値オペランドをそのまま返却します。単項演算子はべき乗 `**` よりも強く結合するため、例えば `-2 ** 2` は `(-2) ** 2` として解釈され、結果は `4` となります。
 - `**` はべき乗演算子であり、右結合であるため `2 ** 3 ** 2` は `2 ** (3 ** 2) = 2 ** 9 = 512` と計算されます。整数型（指数も同一型）、`f32`、`f64`、および `bigint` に対して使用可能であり、組み込み型クラス `Pow` に対応します。
-- ビット演算子には F# 互換の `&&&`、`|||`、`^^^`、`~~~` が用意されています。従来の `&`、`|`、`^`、`~` も完全に同一の演算に対する別名として等価に受理されます。
-- `<<<` は論理左シフト、`>>>` は右シフト演算子です。`>>>` は符号付き整数に対しては算術右シフト、符号なし整数に対しては論理右シフトとして動作します（符号付き整数に対する論理右シフトを行いたい場合は `Bits.ushr x n` を使用します）。
+- ビット演算子には F# 互換の `&&&`、`|||`、`^^^`、`~~~` が用意されています。従来の `&`、`|`、`^`、`~` も完全に同一の演算に対する別名として等価に受理されます。対応する複合代入演算子 `&=`（`&&&=`）、`|=`（`|||=`）、`^=`（`^^^=`）、`<<<=`、`>>>=` も同様に両記法を等価に受理します。
+- `<<<` は論理左シフト、`>>>` は右シフト演算子です。`>>>` は符号付き整数に対しては算術右シフト、符号なし整数に対しては論理右シフトとして動作します（符号付き整数に対する論理右シフトを行いたい場合は `Bits.ushr x n` を使用します）。スカラー整数型（`i8`〜`i128`、`i8u`〜`i128u`）および整数 SIMD ベクトル型を左辺とする `<<<`・`>>>`・`<<<=`・`>>>=` では、左辺と同一型に加え任意のスカラー整数型の右辺を受理し、左辺の要素ビット幅 $W$ に対して下位 $\log_2 W$ ビット（`count & (W - 1)`）でマスクしてシフトします（結果の型は常に左辺の型です）。
 - `f >> g` は合成関数 `\x -> g (f x)` を表し、`f << g` は `\x -> f (g x)` を表す関数合成演算子です（ビットシフト演算子ではありません）。
 - `not` は言語組み込みのファーストクラス関数 `bool -> bool` であり、パイプライン（例: `x |> not`）等で自然に使用可能です（従来の感嘆符 `!` による単項論理否定も引き続き使用できます）。`ignore` は引数を安全に評価して破棄する組み込み関数 `'a -> unit` です。
-- 行頭に置かれたパイプライン演算子 `|>`、関数合成 `>>`／`<<`、論理演算子 `||`／`&&` は、前行の式から継続する連続した式として自然にパースされます。
+- 行頭に置かれたパイプライン演算子 `|>`、関数合成 `>>`／`<<`、論理演算子 `||`／`&&`、およびビット・シフト演算子 `|||`／`&&&`／`^^^`／`<<<`／`>>>` は、前行の式から継続する連続した式として括弧なしでパースされます（単体 `|` は `match` 腕や `union` 宣言の区切りと競合するため行頭継続には含めません。空白区切りの複数行関数適用は改行を跨がないため、全体を `(...)` で囲みます）。
 
 ```text
 let n = [1, 2, 3]
@@ -5317,7 +5379,7 @@ let logical = Bits.ushr (-8) 28           // 15
 ```
 
 組み込みの等価演算子 `==` および `!=` は、同一のスカラー型、`unit`、`string` に対して使用可能です。大小順序比較演算子は同一の数値型同士、
-論理演算子は `bool` 型同士、ビット演算子および剰余演算子 `%` は同一の整数型同士に対して適用可能です。算術演算子（`+`・`-`・`*`・`/`・`%`・`**`・単項 `-`）は、同一型のインスタンスが合わない場合に統一演算子表（`Add<L, R, O>`〜`Pow<L, R, O>`・`Neg<S, O>`）を検索し、接尾辞のない数値リテラルは相手の名前付き型から一意に決まる型を受け取ります（候補が複数なら `E1043`）。標準ライブラリの `Complex<'a>` は実数スカラー `'a` との `+`・`-`・`*`・`/` を両方の順で持ち、`+`・`-`・`*` および `c / s` では実数を虚部を持たない数として直接計算します（`s / c` は `Complex.div (Complex.from_real s) c` と同一です）。
+論理演算子は `bool` 型同士、ビット論理演算子（`&`・`|`・`^`）および剰余演算子 `%` は同一の整数型同士（シフト演算子 `<<<`・`>>>` は同一型に加え任意のスカラー整数型の右辺を受理）に対して適用可能です。算術演算子（`+`・`-`・`*`・`/`・`%`・`**`・単項 `-`）は、同一型のインスタンスが合わない場合に統一演算子表（`Add<L, R, O>`〜`Pow<L, R, O>`・`Neg<S, O>`）を検索し、接尾辞のない数値リテラルは相手の名前付き型から一意に決まる型を受け取ります（候補が複数なら `E1043`）。標準ライブラリの `Complex<'a>` は実数スカラー `'a` との `+`・`-`・`*`・`/` を両方の順で持ち、`+`・`-`・`*` および `c / s` では実数を虚部を持たない数として直接計算します（`s / c` は `Complex.div (Complex.from_real s) c` と同一です）。
 算術・比較・ビット・論理演算子の被演算子が `ref T` または `ref mut T` であり、`T` の先頭の型が定まっていて参照型のままでは型検査を通らない（`E1003`・`E1005`）場合は、参照を 1 段外した `T` として型付けされます。借用で受け取る演算子にはその参照が渡され、値を取る演算子では `deref` と同じ読み出しが行われます（`string`／`utf8string` の `+` は参照の被演算子を消費せず読み取ります。`ref 'a` のような総称参照には適用されず `deref` を明記します）。
 なお、代入演算子 `=` の優先順位は、すべての二項演算子よりも低く設定されています。
 
@@ -5361,7 +5423,7 @@ binary リテラルは目的のビット幅へと直接丸められ、中間表�
 - 整数の除算演算子 `/` はゼロ方向への切り捨て除算（truncate）を行い、剰余演算子 `%` は被除数と同符号の剰余を計算します。 <!-- rule: NUM-006 --> <!-- rule: NUM-007 -->
 - 整数におけるゼロ除算、ならびに符号付き整数型の最小値を `-1` で除算または剰余計算する操作は、整数のオーバーフローを防ぐため安全に言語トラップが発生します。 <!-- rule: NUM-008 --> <!-- rule: NUM-009 --> <!-- rule: NUM-010 -->
 - ビットシフト量は `count & (bit_width - 1)` のマスクによって安全に制限されます。`<<<` は論理左シフト、`>>>` は符号付き整数では算術右シフト、 <!-- rule: NUM-011 --> <!-- rule: NUM-012 -->
-  符号なし整数では論理右シフトとして機能します（符号付き整数に対する論理右シフトは `Bits.ushr value count` を使用します）。
+  符号なし整数では論理右シフトとして機能します（符号付き整数に対する論理右シフトは `Bits.ushr value count` を使用します）。`<<<`・`>>>` および複合代入 `<<<=`・`>>>=` では、左辺がスカラー整数型（`i8`〜`i128`、`i8u`〜`i128u`）または整数 SIMD ベクトル型のとき、左辺と同一型に加えて任意のスカラー整数型（`i64`・`i32u` 等）を右辺シフト量として指定でき、2 の補数表現の下位ビットを `count & (bit_width - 1)` でマスクして適用します（結果の型は左辺と同一です）。
 - 整数におけるべき乗演算子 `**` の指数は底と同一の型である必要があり、負の指数を指定した場合は安全にトラップします。`f32` および `f64` に対する `**` は、同梱の高精度な数学ランタイムの `pow` 関数（[数学 API](#数学-api) 参照）によって厳密に計算されます。 <!-- rule: NUM-015 -->
 - すべての浮動小数点型は、IEEE 754 準拠の非数（NaN）、正負の無限大（`+inf`／`-inf`）、符号付きゼロ（`+0`／`-0`）、および非正規化数を忠実に保持し、最近接偶数丸め（round to nearest, ties to even）を採用しています。 <!-- rule: NUM-025 --> <!-- rule: NUM-028 -->
   なお、NaN の内部ペイロードビット、浮動小数点例外ステータスフラグ、および実行時丸めモードの動的変更機能は安全のため外部へ公開されていません。

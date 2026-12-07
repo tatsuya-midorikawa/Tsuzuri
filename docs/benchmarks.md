@@ -1595,7 +1595,7 @@ D28 は、`ref [ubyte]` を確保なしで読むプル型パーサ `Json.SliceRe
 | `Json.parse`、4000 キー | 571.1 µs、19,024 確保 | 490.2 µs、15,014 確保 |
 | `Json.parse`、8000 キー | 1.164 ms、39,026 確保 | 1.013 ms、31,015 確保 |
 
-キー数を倍にしたときの時間の比は 2.26・2.12・2.07 倍で、ほぼ線形です。`SliceReader` の抽出の 104.8 ns は、レビューの指摘で `Json.token_equals` に文字列リテラルの検証を加えた後の値です（加える前は 95.7 ns、前後を交互に測った回では 97.4 ns）。組み込みの `Array.__sort_with` にクロージャの比較関数を渡す案は、1000 キーで 14,866 確保・約 152 µs となったため採りませんでした（[PR34](../_perfs/PR34-sort-with-comparator-call-allocations.md)）。WebAssembly の速度は計測していません（確保の数は、テストで wasm32 の `-O0`／`-O3` でも 0 回です）。
+キー数を倍にしたときの時間の比は 2.26・2.12・2.07 倍で、ほぼ線形です。`SliceReader` の抽出の 104.8 ns は、レビューの指摘で `Json.token_equals` に文字列リテラルの検証を加えた後の値です（加える前は 95.7 ns、前後を交互に測った回では 97.4 ns）。組み込みの `Array.__sort_with` にクロージャの比較関数を渡す案は、1000 キーで 14,866 確保・約 152 µs となったため採りませんでした（[PR34](../_perfs/_completed/PR34-sort-with-comparator-call-allocations.md)）。WebAssembly の速度は計測していません（確保の数は、テストで wasm32 の `-O0`／`-O3` でも 0 回です）。
 
 ### 整数ベクトルの水平和（PR22）
 
@@ -6929,6 +6929,27 @@ PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時の�
 | ゼロ初期化配列（PR13） | 64 MiB `Array.zero_create`＋先頭 4 KiB 書込み（`-O0` RSS / 100 回時間） | 65.69 MiB / 24,988 ms | **1.69 MiB / 1,340 ms** | **−97.4% / 18.6×** |
 | `--allocator small` 高速パス（PM11） | `tree_transform` / `binary_trees` / `tokenize`（`-O3`） | 8.080 / 11.92 / 6.838 ms | **7.252 / 10.88 / 6.696 ms** | **−10.2% / −8.7% / −2.1%** |
 | リテラル `match` ワードツリー（PR28） | 14 ルート HTTP ディスパッチ（3,200 万回、`-O3`） | 528.4 ms（線形 `if-elif`） | **311.9 ms** | **1.69×** |
+
+## バッチトレイン 4（PR32・PR21・PR29・D29・PR33・PR23・C23・E22・PR34、2026-12-07）
+
+バッチトレイン 4 で完了したランタイム・UTF-8・JSON 導出・境界検査・コレクション・整列最適化の代表実測値です（各チケット詳細: [PR32](../_perfs/_completed/PR32-io-readln-buffered-unlocked-scan.md)・[PR21](../_perfs/_completed/PR21-netpoller-windows-iocp-and-linux-io-uring.md)・[PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)・[D29](../_features/_completed/D29-direct-streaming-utf8-json-derive.md)・[PR33](../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)・[C23](../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)・[E22](../_features/_completed/E22-net-buffer-io-and-nodelay.md)・[PR34](../_perfs/_completed/PR34-sort-with-comparator-call-allocations.md)）。
+
+- **条件**: AMD Ryzen AI 7 PRO 350（8 コア / 16 論理コア）、Windows 11（10.0.26300 x64）、LLVM Clang 22.1.8 `-O3`、Node.js v26.13.0（WASM32）。PR32・PR29 は交互 9 サンプル中央値、PR34 は交互 5 試行中央値、その他はチケット記載の対照計測値。macOS・Linux 上での時間実測（PR26 の `kqueue`/`epoll`・PR21 の `io_uring`・PR19 の BOLT を含む）は未実施であり、未計測環境の速度向上は主張しません。
+
+| 対象（チケット） | ワークロード・指標 | 変更前 | 変更後 | 比率 / 削減率 |
+| --- | --- | ---: | ---: | ---: |
+| `IO.readln`（PR32） | 1,035,447 行・56.9 MiB CSV 読込み（9 サンプル中央値） | 1,703.4 ms | **423.2 ms** | **4.03×（−75.2%）** |
+| Windows `IOCP` ポーラー（PR21） | 1,000 アイドル待機＋10 アクティブ TCP 往復（`P=4`） | 8,495 rtt/s（p99 1.451 ms） | **88,605 rtt/s（p99 0.195 ms）** | **10.4×** |
+| Windows `IOCP` ポーラー（PR21） | 500 全アクティブ TCP 往復（`P=4`） | 32,746 rtt/s（p99 21.965 ms） | **62,741 rtt/s（p99 11.093 ms）** | **1.92×** |
+| UTF-8 Shift-DFA＋SIMD 継続（PR29） | Native 65 KB `mixed` validate / count（9 サンプル中央値） | 1.636 / 1.966 ns/B | **0.335 / 0.366 ns/B** | **4.88× / 5.38×** |
+| UTF-8 Shift-DFA＋SIMD 継続（PR29） | 既定 `wasm32` scalar 65 KB `ascii` / `mixed` validate | 3.417 / 4.212 ns/B | **0.064 / 1.889 ns/B** | **53.39× / 2.23×** |
+| UTF-8 Shift-DFA＋SIMD 継続（PR29） | `wasm32+simd128` 65 KB `ascii` / `mixed` validate | – | **7.35× / 4.25×** | **7.35× / 4.25×** |
+| JSON ストリーミング導出（D29） | 単体 `Signals` `encode_into` / `decode_bytes`（確保数・時間） | 14 回 1,766 ns / 15 回 1,970 ns | **0 回 44 ns / 0 回 402 ns** | **40.1× / 4.9×** |
+| JSON ストリーミング導出（D29） | `[Item; 1000]` `encode_into` / `decode_bytes`（確保数・時間） | 16,003 回 5,281 µs / 20,003 回 6,764 µs | **0 回 64 µs / 1,001 回 1,010 µs** | **82.5× / 6.7×** |
+| 間接範囲・単調縮小境界証明（PR33） | CSR 走査・`min` クランプ・4 分ヒープ `sift_up`/`sift_down` 残存トラップ | 毎反復 `BoundsCheck` | **0 件**（native / WASM） | **100% 除去** |
+| バッファ再利用 I/O・コレクション（C23・E22） | `Net.read_into`/`write_slice` 1,000 往復・`Vec`/`HashMap.clear_mut` 再利用 | 毎回ヒープ確保 | **0 確保（`Alloc.since == 0`）** | **100% 削減** |
+| 安定整列比較確保除去（PR34） | 1,000 要素 `Array.sort_with`（`i64`、native / WASM32） | 17,459 回 606.7 µs / 26,187 回 148.7 µs | **2 回 20.8 µs / 2 回 22.9 µs** | **29.1× / 6.5×** |
+| 安定整列比較確保除去（PR34） | 1,000 要素捕捉比較 `Array.sort_with`（native / WASM32） | 34,820 回 1,224.0 µs / 34,820 回 247.6 µs | **2 回 72.0 µs / 2 回 69.9 µs** | **17.0× / 3.5×** |
 
 ## 現実的な次の指標
 
