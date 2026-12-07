@@ -59,6 +59,8 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
         let module = module.strip_prefix("std::").unwrap_or(module);
         match (module, member) {
             ("FixedArray", "init") => Some("FixedArray.init"),
+            ("Bool", "likely") => Some("Bool.likely"),
+            ("Bool", "unlikely") => Some("Bool.unlikely"),
             ("String", "slice") => Some("String.slice"),
             ("String", "sub") => Some("String.sub"),
             ("Utf8String", "slice") => Some("Utf8String.slice"),

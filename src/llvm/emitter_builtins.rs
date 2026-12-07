@@ -433,8 +433,26 @@ impl FunctionEmitter<'_, '_> {
                 let operand = self.expression(operand);
                 Some(self.value(format!("sub {ty} 0, {operand}")))
             }
+            (Builtin::BoolLikely | Builtin::BoolUnlikely, [operand]) => {
+                let operand = self.expression(operand);
+                Some(self.emit_bool_expect(builtin, &operand))
+            }
             _ => None,
         }
+    }
+
+    /// F24: emits `@llvm.expect.i1` for `Bool.likely` (`true`) or `Bool.unlikely` (`false`).
+    pub(in crate::llvm) fn emit_bool_expect(&mut self, builtin: Builtin, operand: &str) -> String {
+        let expected = if builtin == Builtin::BoolLikely {
+            "true"
+        } else {
+            "false"
+        };
+        self.intrinsics
+            .insert("declare i1 @llvm.expect.i1(i1, i1)".into());
+        self.value(format!(
+            "call i1 @llvm.expect.i1(i1 {operand}, i1 {expected})"
+        ))
     }
 
     pub(in crate::llvm) fn integer_none_on(&mut self, result: &Type, invalid: &str) {

@@ -169,6 +169,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Simd",
     // D18: unaligned words of byte arrays, a built-in module without a std file.
     "Bytes",
+    // F24: branch-probability hints (`Bool.likely`, `Bool.unlikely`), a built-in module without a std file.
+    "Bool",
     "Map",
     "Set",
     "HashMap",
