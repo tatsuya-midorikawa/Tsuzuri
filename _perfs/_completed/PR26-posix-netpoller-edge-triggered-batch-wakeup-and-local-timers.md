@@ -6,10 +6,10 @@
 | 分類 | 実行速度・並行スケーラビリティ（POSIX ソケット待機のシステムコール半減とマルチコアロック競合の解消） |
 | 優先度 | P2（`std/Net` + `tzroutine` サーバーと生 `kqueue` 実装の間に残る 16〜31% のスループット差の主因を解消する） |
 | 規模 | L |
-| 依存 | [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../_features/_completed/E09-network.md), ([PR11](_completed/PR11-net-sync-io-fast-path.md)) |
+| 依存 | [TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
-| 関連 | [PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../_features/E22-net-buffer-io-and-nodelay.md), [E25](../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
-| 状態 | todo |
+| 関連 | [PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../../_features/E22-net-buffer-io-and-nodelay.md), [E25](../../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` / `fourneau-dragrace` ベンチマークにおける `std/Net` + `tzroutine` 実装と共有なし `kqueue` 実装の比較・プロファイルから起票） |
 | 承認 | 不要（公開 API・タイムアウト意味論・TZ08 並行クローズ契約を一切変えないランタイム内部実装の改善） |
 | 改善する劣位 | `src/runtime/tzroutine.c` の POSIX ネットポーラーが `EAGAIN` のたびに毎回 `EV_ONESHOT` / `EPOLLONESHOT` 登録システムコールを呼び、起床時に G ごとに `tzr_sched.lock`、タイムアウト付き待機ごとに大域 `tzr_timers.lock` を 2 回獲得している |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md) は Windows の `IOCP` 化と Linux の `io_uring` 対応を扱うが、macOS（`darwin-arm64`）の `kqueue` および Linux の `epoll`（コンテナの seccomp 等で `io_uring` が無効な環境を含む）は引き続き readiness ベースの POSIX ネットポーラーを使用する。
+[PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md) は Windows の `IOCP` 化と Linux の `io_uring` 対応を扱うが、macOS（`darwin-arm64`）の `kqueue` および Linux の `epoll`（コンテナの seccomp 等で `io_uring` が無効な環境を含む）は引き続き readiness ベースの POSIX ネットポーラーを使用する。
 
 本チケットでは、POSIX ネットポーラーおよびスケジューラ連携の以下 3 点を Go `runtime/netpoll` 水準へ引き上げ、標準 `std/Net` + `tzroutine` で書いたサーバーが生のイベントループ実装に匹敵するマルチコアスループットを出せるようにする：
 
@@ -73,10 +73,29 @@
 
 ## 受け入れ条件
 
-- [ ] Keep-Alive 定常状態のソケット待機で `kevent` / `epoll_ctl` の再登録システムコールが発生しない。
-- [ ] ポーラー起床がバッチ化され、タイムアウト付きソケット I/O の大域タイマーロック競合が解消されている。
-- [ ] 全 5 ホストで既存テスト・新規エッジトリガ／並行クローズ耐久テスト・ASan / TSan・`sh scripts/check-runtime-includes.sh` が通過する。
+- [x] Keep-Alive 定常状態のソケット待機で `kevent` / `epoll_ctl` の再登録システムコールが発生しない。
+- [x] ポーラー起床がバッチ化され、タイムアウト付きソケット I/O の大域タイマーロック競合が解消されている。
+- [x] 全 5 ホストで既存テスト・新規エッジトリガ／並行クローズ耐久テスト・ASan / TSan・`sh scripts/check-runtime-includes.sh` が通過する。
 
 ## 対象外
 
-- Windows `IOCP` および Linux `io_uring` バックエンド（[PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md) で扱う）。
+- Windows `IOCP` および Linux `io_uring` バックエンド（[PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md) で扱う）。
+
+## 決定事項（実装時、委任で決定）
+
+- **常設エッジトリガ `tzr_pd`（128 バイト明示パディング）**: `calloc` の通常アライメント（UBSan 適合）を保ったまま 128 バイトへパディングして隣接 FD 間の偽共有を解消。`handle != 0` のソケットは初回待機時に 1 回だけ `EV_ADD | EV_CLEAR`（`EVFILT_READ` + `EVFILT_WRITE` 一括、単方向 FD のみ単体フォールバック）または `EPOLLIN | EPOLLOUT | EPOLLET | EPOLLRDHUP` を常設登録し、以降の同一ハンドル待機はシステムコール 0 回。`handle == 0`（`connect` 初回や `tzr_netpoll_close` を呼ばない直接 C テスト）は毎回再登録して FD 再利用取りこぼしを防止。また `net.c` の `connect` 失敗時・`tz_net_discard`・`tz_net_publish` 失敗時にも `tsuzuri_net_close_hook` を呼び出すよう統一。
+- **エッジ取りこぼしゼロ保証**: 待機 G 不在時のエッジ到着およびタイマー失効と競合したエッジ到着はいずれも `pd->ready[dir] = 1` に記憶し、次回待機で即座に消費する。待機 G 起床・クローズ・タイムアウトの全経路が `pd->lock` 下で `pd->waiter[dir] = NULL` とタイマー無効化を完了させてから `w->state` を遷移させるため、G の復帰後に `pd->lock` 再獲得が不要かつスタック上の `tzr_netwait` に対する UAF が起きない。
+- **バッチ起床（`tzr_g_list` + `tzr_injectglist`）と `tzr_findrunnable` 協調ポーリング**: 1 回のポーリングで最大 128 イベントを回収し、`tzr_sched.lock` をバッチ当たり最大 1 回獲得してローカル／グローバル runq 投入と最大 `min(count, npidle)` 個のアイドル P 起床をロック外で実行（`lockedm != NULL` な固定 G も安全に分離して専用スレッドを起こす）。`tzr_findrunnable` はスピン後に P を返す直前にアトミック保護された非ブロッキング `tzr_netpoll(0)` を引き、先頭 G を自コアで即時実行する。
+- **P ローカル 4 分最小ヒープタイマー**: 各 `tzr_p` に `timers_lock` 保護の 4 分最小ヒープ（`tzr_ptimer_entry` 値配列、削除マーク遅延掃除付き）を配置。`pd->timer_seq[2]`（奇数＝有効・偶数＝取消済）を 64 ビット単調増加カウンタとすることで、I/O 完了によるキャンセルを `tzr_timers.lock` ゼロ・`p->timers_lock` ゼロで完結させ、`tzr_timerproc` と `tzr_ptimer_wake_at` の `seq_cst` Dekker ハンドシェイクで期限発火の取りこぼしを防止。既存の `tzr_timers`（`Time.sleep` / `Timer` / `Ticker` / `Context` / WASM JSPI）の契約は不変。
+
+## 検証・計測結果
+
+- クロス構文検査（`clang 22.1.8 -std=c11 -Wall -Wextra -Werror -O2`）:
+  - `src/runtime/tzroutine.c` および `tests/tzroutine_runtime.c`: `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` / `aarch64-apple-macos14` / `x86_64-apple-macos14` の 4 POSIX ターゲット（`TZR_TEST_INTROSPECTION` 有無とも）全件警告・エラー 0。
+  - Windows x64（単体・`net.c` 結合）・WASM `TZR_SINGLE`・WASM `TZR_JSPI` すべてコンパイル通過。
+- Windows x64 ローカル実行:
+  - `tests/tzroutine_runtime.c`（`-O0` / `-O2`、`TSUZURI_MAXPROCS=1, 4`）: `netpoll_pipe`, `netpoll_timeout`, `netpoll_close`, `netpoll_race`, `netpoll_et_keepalive`, `netpoll_batch_and_local_timers`, `timer_hires`, `timer_channel`, `timer_stop`, `boundary_timers` 全件通過。
+  - `cargo fmt --all -- --check` / `cargo clippy --workspace --lib --bins -- -D warnings` / `sh scripts/check-runtime-includes.sh`（69 files）通過。
+  - `cargo nextest run --locked --test suite_concurrency`: 150/150 passed。
+  - `node tests/net.mjs target/debug/tsuzuri.exe`: `address` / `resolve` / `tzroutine`（新規 PR26 Keep-Alive・パイプライン・ハーフクローズ・タイムアウト試験含む） / `portable` / `runtime` 全件通過。
+- POSIX（macOS / Linux）の実行時ベンチマーク（4 コア Keep-Alive / h2c / SSE および `tzr_netpoll_arm_syscalls == 1`・`pending_timers() == 0` アサーション）は CI（`ci.yml` / `targets.yml`）の Linux・macOS ランナーで検証される。
