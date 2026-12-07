@@ -8,10 +8,16 @@
 //! An index `e` of an array `a` whose length cannot change in the function is proved when
 //! - the interval of `e` lies in `[0, n - 1]`, where `n` is a length that `a` has at least: its
 //!   literal length, or `len(a) >= n` from a condition or an `assert` (`h & 0xFFFF`, `b as i64`
-//!   of a byte, `(h & 0x7FFF) <<< 1`), or
+//!   of a byte, `(h & 0x7FFF) <<< 1`),
 //! - `e` is bounded by an immutable local `m` that a guard proves `0 <= m < len(a)`: `m` itself, a
 //!   `let` copy of it, a cast of it to 64 bits or more, or `x & e'` with `e'` bounded so (a mask
-//!   with the sign bit clear keeps any `x` in `[0, e']`).
+//!   with the sign bit clear keeps any `x` in `[0, e']`),
+//! - `e` is the counter of a general `ForRange` (`start ..< finish` with `0 <= start` and
+//!   `finish <= len(a)`, or `start ..= finish` with `0 <= start` and `finish < len(a)`, including
+//!   transitive bounds and `min` clamps `if x < n then x else n`, PR33), or
+//! - `e` is a monotone shrinking expression (`x >>> k`, `(x - c) >>> k` under `x >= c`, `x / d`
+//!   for `d >= 1`, `x & y`, `x - c` under `x >= c`) or a mutable tracked local whose initial value
+//!   and every assignment in scope inductively preserve `0 <= m < len(a)` (PR33).
 //!
 //! The vector of `L` lanes that `Simd.load s e` reads (or `Simd.store s e v` writes) is in range
 //! (F19) when the interval of `e` lies in `[0, n - L]` for a length `n` that `s` has at least, or
@@ -27,12 +33,17 @@
 //! emitter computes them.
 
 use super::*;
+use crate::syntax::UnaryOp;
 
-/// The nesting of casts, masks and `let` copies that one bound follows.
+/// The nesting of casts, masks, shrinking operations and `let` copies that one bound follows.
 const MAX_DEPTH: u32 = 32;
+/// Maximum fixed-point passes for inductive mutable-local refutations (PR33).
+const MAX_INDUCTIVE_PASSES: usize = 16;
 
 enum Step<'a> {
     Visit(&'a TypedExpr),
+    /// Check an array index after both the array and index expressions have been visited (PR33).
+    CheckIndex(&'a TypedExpr, &'a TypedExpr),
     /// The `then` branch of this condition begins.
     Enter(&'a TypedExpr),
     /// The innermost `then` branch ends.
@@ -45,14 +56,15 @@ enum Step<'a> {
     /// The body of this `for` range loop begins.
     Counter(&'a TypedExpr),
     /// A loop begins: what changes in its body may have changed before the code that it repeats,
-    /// so the windows of the locals that can change end (F19, PR15).
+    /// so the windows and floors of the locals that can change end (F19, PR15, PR33).
     Loop,
-    /// The tracked local has been assigned, `local + c` for `Some(c)` (F19, PR15).
-    Assigned(usize, Option<u64>),
-    /// The alternatives of an `if` or a `match` begin (PR15): each starts from the windows here,
+    /// The tracked local has been assigned `value`, which is `local + c` for `Some(c)` (F19,
+    /// PR15, PR33).
+    Assigned(usize, Option<u64>, &'a TypedExpr),
+    /// The alternatives of an `if` or a `match` begin (PR15): each starts from the state here,
     /// and the code after them keeps what all of them leave.
     Fork,
-    /// The guard of a `match` arm has been computed: the next arm starts from the windows here.
+    /// The guard of a `match` arm has been computed: the next arm starts from the state here.
     Guarded,
     /// One alternative ends and the next one begins.
     Next,
@@ -60,22 +72,29 @@ enum Step<'a> {
     Join,
 }
 
-/// Whether each window is live and its slack.
-type WindowState = Vec<(bool, u64)>;
-
-/// The windows where the alternatives of an `if` or a `match` begin, and what the alternatives
-/// walked so far leave of them: live where all are, with the least slack (PR15).
-struct Fork {
-    start: WindowState,
-    merged: Option<WindowState>,
+/// Live state of windows and floors across branch forks (PR15, PR33).
+#[derive(Clone)]
+struct FlowState {
+    windows: Vec<(bool, u64)>,
+    floors: Vec<bool>,
 }
 
-/// How many guards, length bounds and narrowings were there when a block began.
+/// The state where the alternatives of an `if` or a `match` begin, and what the alternatives
+/// walked so far leave of them: live where all are, with the least slack (PR15, PR33).
+struct Fork {
+    start: FlowState,
+    merged: Option<FlowState>,
+}
+
+/// How many scoped facts were present when a block or `ForRange` began.
 struct Mark {
     guards: usize,
     lengths: usize,
     narrowed: usize,
     windows: usize,
+    upper_bounds: usize,
+    floors: usize,
+    bounded: usize,
 }
 
 struct Walk<'a, 'f> {
@@ -92,34 +111,75 @@ struct Walk<'a, 'f> {
     /// The counters assigned outside a window that bounds the step.
     broken: BTreeSet<usize>,
     forks: Vec<Fork>,
+    /// `(local, array)` inductive candidates refuted by an unproven assignment (PR33).
+    refuted: &'f mut BTreeSet<(usize, Target)>,
+    /// Whether inductive mutable-local bounds may be entered during this pass (PR33).
+    allow_inductive: bool,
+    /// Whether any inductive mutable-local bound was entered during this pass (PR33).
+    used_inductive: bool,
 }
 
 /// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
 pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeFacts) {
     let steps = std::mem::replace(&mut facts.steps, intervals::STEP_BUDGET);
-    let mut walk = Walk {
-        module,
-        facts,
-        definitions: BTreeMap::new(),
-        entered: Vec::new(),
-        marks: Vec::new(),
-        accesses: Vec::new(),
-        broken: BTreeSet::new(),
-        forks: Vec::new(),
-    };
-    walk.run(body);
-    let Walk {
-        accesses, broken, ..
-    } = walk;
-    facts.proven.extend(
-        accesses
-            .into_iter()
-            .filter(|(_, counter)| counter.is_none_or(|counter| !broken.contains(&counter)))
-            .map(|(offset, _)| offset),
-    );
+    let mut refuted: BTreeSet<(usize, Target)> = BTreeSet::new();
+    let mut allow_inductive = true;
+    for pass in 0..=MAX_INDUCTIVE_PASSES {
+        facts.proven.clear();
+        facts.windows.clear();
+        facts.values.clear();
+        facts.undo.clear();
+        facts.upper_bounds.clear();
+        facts.floors.clear();
+        facts.bounded.clear();
+        facts.guards.clear();
+        facts.min_lengths.clear();
+        facts.steps = intervals::STEP_BUDGET;
+
+        let before = refuted.len();
+        let mut walk = Walk {
+            module,
+            facts,
+            definitions: BTreeMap::new(),
+            entered: Vec::new(),
+            marks: Vec::new(),
+            accesses: Vec::new(),
+            broken: BTreeSet::new(),
+            forks: Vec::new(),
+            refuted: &mut refuted,
+            allow_inductive,
+            used_inductive: false,
+        };
+        walk.run(body);
+        let Walk {
+            accesses,
+            broken,
+            used_inductive,
+            ..
+        } = walk;
+        let converged = !used_inductive || refuted.len() == before;
+        if converged {
+            facts.proven.extend(
+                accesses
+                    .into_iter()
+                    .filter(|(_, counter)| counter.is_none_or(|counter| !broken.contains(&counter)))
+                    .map(|(offset, _)| offset),
+            );
+            break;
+        }
+        if pass + 1 == MAX_INDUCTIVE_PASSES {
+            // Conservative fallback if refutation chains exceed the pass cap.
+            allow_inductive = false;
+        }
+    }
     facts.windows.clear();
     facts.values.clear();
     facts.undo.clear();
+    facts.upper_bounds.clear();
+    facts.floors.clear();
+    facts.bounded.clear();
+    facts.guards.clear();
+    facts.min_lengths.clear();
     facts.steps = steps;
 }
 
@@ -129,8 +189,18 @@ impl<'a> Walk<'a, '_> {
         while let Some(step) = stack.pop() {
             match step {
                 Step::Visit(expression) => self.visit(expression, &mut stack),
+                Step::CheckIndex(array, index) => {
+                    if self.proves(array, index) {
+                        self.facts.proven.insert(address(index));
+                    } else if let Some(target) = self.facts.array_target(array)
+                        && let Some((base, start)) = based(index)
+                        && let Some(counter) = self.window(&target, base, start.checked_add(1))
+                    {
+                        self.accesses.push((address(index), counter));
+                    }
+                }
                 Step::Enter(condition) => {
-                    let entered = self.facts.enter_condition(self.module, condition);
+                    let entered = self.enter_condition_facts(condition);
                     self.entered.push(entered);
                 }
                 Step::Leave => {
@@ -142,6 +212,9 @@ impl<'a> Walk<'a, '_> {
                     lengths: self.facts.min_lengths.len(),
                     narrowed: self.facts.undo.len(),
                     windows: self.facts.windows.len(),
+                    upper_bounds: self.facts.upper_bounds.len(),
+                    floors: self.facts.floors.len(),
+                    bounded: self.facts.bounded.len(),
                 }),
                 Step::Bind(local, value) => self.bind(local, value),
                 Step::Close => {
@@ -149,6 +222,9 @@ impl<'a> Walk<'a, '_> {
                     self.facts.guards.truncate(mark.guards);
                     self.facts.min_lengths.truncate(mark.lengths);
                     self.facts.windows.truncate(mark.windows);
+                    self.facts.upper_bounds.truncate(mark.upper_bounds);
+                    self.facts.floors.truncate(mark.floors);
+                    self.facts.bounded.truncate(mark.bounded);
                     self.facts.restore(mark.narrowed);
                 }
                 Step::Loop => {
@@ -157,8 +233,13 @@ impl<'a> Walk<'a, '_> {
                             window.live = false;
                         }
                     }
+                    for floor in &mut self.facts.floors {
+                        if !self.facts.fixed.contains(&floor.base) {
+                            floor.live = false;
+                        }
+                    }
                 }
-                Step::Assigned(local, step) => {
+                Step::Assigned(local, step, value) => {
                     if self.facts.counters.contains(&local) {
                         let bounded = step.is_some_and(|step| {
                             self.facts.windows.iter().any(|window| {
@@ -167,6 +248,25 @@ impl<'a> Walk<'a, '_> {
                         });
                         if !bounded {
                             self.broken.insert(local);
+                        }
+                    }
+                    // PR33: check that the RHS preserves every active inductive bound on `local`
+                    // before killing `local`'s floors (the RHS ran before the write).
+                    let active: Vec<Target> = self
+                        .facts
+                        .bounded
+                        .iter()
+                        .filter(|(id, _)| *id == local)
+                        .map(|(_, array)| array.clone())
+                        .collect();
+                    for array in active {
+                        if !self.expr_in_bounds(value, &array, 0) {
+                            self.refuted.insert((local, array));
+                        }
+                    }
+                    for floor in &mut self.facts.floors {
+                        if floor.base == local {
+                            floor.live = false;
                         }
                     }
                     // `0 <= b` and `b + k <= len` before `b = b + c` give `0 <= b` and
@@ -182,26 +282,7 @@ impl<'a> Walk<'a, '_> {
                         }
                     }
                 }
-                Step::Counter(expression) => {
-                    if let TypedExprKind::ForRange {
-                        local,
-                        start,
-                        step,
-                        finish,
-                        descending,
-                        ..
-                    } = &expression.kind
-                    {
-                        self.facts.enter_counter(
-                            self.module,
-                            local,
-                            start,
-                            step,
-                            finish,
-                            *descending,
-                        );
-                    }
-                }
+                Step::Counter(expression) => self.enter_for_range(expression),
                 Step::Fork => {
                     let start = self.state();
                     self.forks.push(Fork {
@@ -229,34 +310,157 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// The windows as they are here. The windows that an alternative opens are closed again when
-    /// it ends, so the state of a fork covers the windows below it.
-    fn state(&self) -> WindowState {
-        self.facts
-            .windows
-            .iter()
-            .map(|window| (window.live, window.slack))
-            .collect()
+    /// The windows and floors as they are here. Entries opened inside an alternative are truncated
+    /// when it ends, so the state of a fork covers the entries below it.
+    fn state(&self) -> FlowState {
+        FlowState {
+            windows: self
+                .facts
+                .windows
+                .iter()
+                .map(|window| (window.live, window.slack))
+                .collect(),
+            floors: self.facts.floors.iter().map(|floor| floor.live).collect(),
+        }
     }
 
-    fn restore(&mut self, state: &WindowState) {
-        for (window, &(live, slack)) in self.facts.windows.iter_mut().zip(state) {
+    fn restore(&mut self, state: &FlowState) {
+        for (window, &(live, slack)) in self.facts.windows.iter_mut().zip(&state.windows) {
             window.live = live;
             window.slack = slack;
+        }
+        for (floor, &live) in self.facts.floors.iter_mut().zip(&state.floors) {
+            floor.live = live;
+        }
+    }
+
+    /// Enters `condition` facts and, when inductive proofs are enabled, activates `bounded` scopes
+    /// for mutable tracked locals proven `0 <= m < len(arr)` by `condition` (PR33).
+    fn enter_condition_facts(&mut self, condition: &TypedExpr) -> Entered {
+        let mut entered = self.facts.enter_condition(self.module, condition);
+        if !self.allow_inductive {
+            return entered;
+        }
+        let mut comparisons = Vec::new();
+        let mut terms = vec![condition];
+        while let Some(term) = terms.pop() {
+            let TypedExprKind::Binary(operator, left, right) = &term.kind else {
+                continue;
+            };
+            if *operator == BinaryOp::And {
+                terms.push(right);
+                terms.push(left);
+            } else {
+                comparisons.push((*operator, left.as_ref(), right.as_ref()));
+            }
+        }
+        if comparisons.is_empty() {
+            return entered;
+        }
+        let assigned = assigned_locals(condition);
+        for (operator, left, right) in comparisons {
+            let pairs: [Option<(&TypedExpr, &TypedExpr, bool)>; 2] = match operator {
+                BinaryOp::Less => [Some((left, right, true)), None],
+                BinaryOp::LessEqual => [Some((left, right, false)), None],
+                BinaryOp::Greater => [Some((right, left, true)), None],
+                BinaryOp::GreaterEqual => [Some((right, left, false)), None],
+                BinaryOp::Equal => [Some((left, right, false)), Some((right, left, false))],
+                _ => [None, None],
+            };
+            for (small, large, strict) in pairs.into_iter().flatten() {
+                let Some(m) = index_local(small) else {
+                    continue;
+                };
+                if !self.facts.tracked.contains(&m)
+                    || self.facts.fixed.contains(&m)
+                    || assigned.contains(&m)
+                    || !self.facts.non_negative_local(m)
+                {
+                    continue;
+                }
+                for array in self.arrays_bounding_expr(large, !strict, 0) {
+                    if !self.refuted.contains(&(m, array.clone()))
+                        && !self.facts.bounded_mut(m, &array)
+                    {
+                        self.facts.bounded.push((m, array));
+                        entered.bounded += 1;
+                        self.used_inductive = true;
+                    }
+                }
+            }
+        }
+        entered
+    }
+
+    /// Enters interval and general range bounds for a `ForRange` loop counter (PR33).
+    fn enter_for_range(&mut self, expression: &TypedExpr) {
+        let TypedExprKind::ForRange {
+            local,
+            start,
+            step,
+            finish,
+            descending,
+            exclusive,
+            start_open,
+            ..
+        } = &expression.kind
+        else {
+            return;
+        };
+        self.facts
+            .enter_counter(self.module, local, start, step, finish, *descending);
+        if local.ty != Type::I64 || !self.facts.fixed.contains(&local.id) {
+            return;
+        }
+        let ascending_positive = !*descending && offset_literal(step).is_some_and(|s| s >= 1);
+        if *exclusive
+            && ascending_positive
+            && let Some(last_iv) = self.facts.interval(self.module, finish)
+            && let Some(current) = self.facts.values.get(&local.id).copied()
+        {
+            let high = current.high.min(last_iv.high - 1);
+            if current.low <= high && high < current.high {
+                self.facts.undo.push((local.id, Some(current)));
+                self.facts
+                    .values
+                    .insert(local.id, Interval::new(current.low, high));
+            }
+        }
+        if ascending_positive {
+            let min_start = if *start_open { -1 } else { 0 };
+            if self.expr_ge(start, min_start) {
+                for array in self.arrays_bounding_expr(finish, !*exclusive, 0) {
+                    self.facts.guards.push((local.id, array.clone()));
+                    self.facts.upper_bounds.push(UpperBound {
+                        local: local.id,
+                        target: BoundTarget::Length(array),
+                        strict: true,
+                    });
+                }
+            }
+        } else {
+            let descending_one = (*descending && matches!(step.kind, TypedExprKind::Int(1)))
+                || (!*descending && matches!(step.kind, TypedExprKind::Int(MINUS_ONE)));
+            if descending_one && !*start_open {
+                let min_finish = if *exclusive { -1 } else { 0 };
+                if self.expr_ge(finish, min_finish) {
+                    for array in self.arrays_bounding_expr(start, true, 0) {
+                        self.facts.guards.push((local.id, array.clone()));
+                        self.facts.upper_bounds.push(UpperBound {
+                            local: local.id,
+                            target: BoundTarget::Length(array),
+                            strict: true,
+                        });
+                    }
+                }
+            }
         }
     }
 
     fn visit(&mut self, expression: &'a TypedExpr, stack: &mut Vec<Step<'a>>) {
         match &expression.kind {
             TypedExprKind::Index(array, index) => {
-                if self.proves(array, index) {
-                    self.facts.proven.insert(address(index));
-                } else if let Some(target) = self.facts.array_target(array)
-                    && let Some((base, start)) = based(index)
-                    && let Some(counter) = self.window(&target, base, start.checked_add(1))
-                {
-                    self.accesses.push((address(index), counter));
-                }
+                stack.push(Step::CheckIndex(array, index));
                 stack.push(Step::Visit(index));
                 stack.push(Step::Visit(array));
             }
@@ -315,9 +519,11 @@ impl<'a> Walk<'a, '_> {
                 body,
                 ..
             } => {
+                stack.push(Step::Close);
                 stack.push(Step::Visit(body));
-                stack.push(Step::Counter(expression));
                 stack.push(Step::Loop);
+                stack.push(Step::Counter(expression));
+                stack.push(Step::Open);
                 stack.push(Step::Visit(finish));
                 stack.push(Step::Visit(step));
                 stack.push(Step::Visit(start));
@@ -342,7 +548,7 @@ impl<'a> Walk<'a, '_> {
                 if let TypedExprKind::Local(id) = target.kind
                     && self.facts.tracked.contains(&id)
                 {
-                    stack.push(Step::Assigned(id, increment(id, value)));
+                    stack.push(Step::Assigned(id, increment(id, value), value));
                 }
                 stack.push(Step::Visit(target));
                 stack.push(Step::Visit(value));
@@ -438,14 +644,471 @@ impl<'a> Walk<'a, '_> {
         proof
     }
 
+    /// All length-stable array targets currently referenced by facts in scope, in deterministic
+    /// order (PR33).
+    fn candidate_arrays(&self) -> Vec<Target> {
+        let mut arrays = BTreeSet::new();
+        for array in self.facts.below_length.values() {
+            arrays.insert(array.clone());
+        }
+        for (_, array) in &self.facts.guards {
+            arrays.insert(array.clone());
+        }
+        for (_, array) in &self.facts.bounded {
+            arrays.insert(array.clone());
+        }
+        for bound in &self.facts.upper_bounds {
+            if let BoundTarget::Length(array) = &bound.target {
+                arrays.insert(array.clone());
+            }
+        }
+        for window in &self.facts.windows {
+            if window.live {
+                arrays.insert(window.array.clone());
+            }
+        }
+        for (array, _) in &self.facts.min_lengths {
+            arrays.insert(array.clone());
+        }
+        for &local in self.facts.lengths.keys() {
+            let target = Target {
+                local,
+                fields: Vec::new(),
+            };
+            if self.facts.length_stable(&target) {
+                arrays.insert(target);
+            }
+        }
+        arrays.into_iter().collect()
+    }
+
+    /// Records relational upper bounds (`<= other` / `<= len(arr)` / `min` idiom) for a newly
+    /// bound `fixed` `i64` local `local_id = value` (PR33).
+    fn record_value_upper_bounds(&mut self, local_id: usize, value: &TypedExpr) {
+        let mut targets = Vec::new();
+        self.collect_direct_upper_bounds(value, &mut targets, 0);
+        for (target, strict) in targets {
+            self.facts.upper_bounds.push(UpperBound {
+                local: local_id,
+                target,
+                strict,
+            });
+        }
+    }
+
+    fn collect_direct_upper_bounds(
+        &mut self,
+        expr: &TypedExpr,
+        out: &mut Vec<(BoundTarget, bool)>,
+        depth: u32,
+    ) {
+        if depth >= MAX_DEPTH || expr.ty != Type::I64 {
+            return;
+        }
+        if let Some(array) = length_root(self.module, expr)
+            && self.facts.length_stable(&array)
+        {
+            out.push((BoundTarget::Length(array), false));
+            return;
+        }
+        if let Some(array) = last_index_root(self.module, expr)
+            && self.facts.length_stable(&array)
+        {
+            out.push((BoundTarget::Length(array), true));
+            return;
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) if self.facts.fixed.contains(id) => {
+                out.push((BoundTarget::Local(*id), false));
+            }
+            TypedExprKind::Binary(BinaryOp::Subtract, lhs, rhs)
+                if offset_literal(rhs).is_some_and(|c| c >= 1) =>
+            {
+                if let Some(array) = length_root(self.module, lhs)
+                    && self.facts.length_stable(&array)
+                {
+                    out.push((BoundTarget::Length(array), true));
+                }
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                if let Some((a, b)) = self.min_operands(condition, then_branch, else_branch) {
+                    self.collect_direct_upper_bounds(a, out, depth + 1);
+                    self.collect_direct_upper_bounds(b, out, depth + 1);
+                } else {
+                    let then_le: BTreeSet<Target> = self
+                        .arrays_bounding_expr(then_branch, false, depth + 1)
+                        .into_iter()
+                        .collect();
+                    let else_le: BTreeSet<Target> = self
+                        .arrays_bounding_expr(else_branch, false, depth + 1)
+                        .into_iter()
+                        .collect();
+                    let then_lt: BTreeSet<Target> = self
+                        .arrays_bounding_expr(then_branch, true, depth + 1)
+                        .into_iter()
+                        .collect();
+                    let else_lt: BTreeSet<Target> = self
+                        .arrays_bounding_expr(else_branch, true, depth + 1)
+                        .into_iter()
+                        .collect();
+                    for array in then_le.intersection(&else_le) {
+                        let strict = then_lt.contains(array) && else_lt.contains(array);
+                        out.push((BoundTarget::Length(array.clone()), strict));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Recognizes `min(a, b)` expressed as `if a < b then a else b` (or `<=`, `>`, `>=` with
+    /// swapped branches) for pure `i64` expressions (PR33).
+    fn min_operands<'e>(
+        &self,
+        condition: &'e TypedExpr,
+        then_branch: &'e TypedExpr,
+        else_branch: &'e TypedExpr,
+    ) -> Option<(&'e TypedExpr, &'e TypedExpr)> {
+        let TypedExprKind::Binary(operator, lhs, rhs) = &condition.kind else {
+            return None;
+        };
+        if lhs.ty != Type::I64 || rhs.ty != Type::I64 {
+            return None;
+        }
+        match operator {
+            BinaryOp::Less | BinaryOp::LessEqual
+                if self.same_pure_expr(lhs, then_branch, 0)
+                    && self.same_pure_expr(rhs, else_branch, 0) =>
+            {
+                Some((lhs, rhs))
+            }
+            BinaryOp::Greater | BinaryOp::GreaterEqual
+                if self.same_pure_expr(rhs, then_branch, 0)
+                    && self.same_pure_expr(lhs, else_branch, 0) =>
+            {
+                Some((lhs, rhs))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `a` and `b` are syntactically identical side-effect-free expressions that evaluate to
+    /// the same value (PR33).
+    fn same_pure_expr(&self, a: &TypedExpr, b: &TypedExpr, depth: u32) -> bool {
+        if depth >= MAX_DEPTH || a.ty != b.ty {
+            return false;
+        }
+        if let (Some(a_arr), Some(b_arr)) =
+            (length_root(self.module, a), length_root(self.module, b))
+        {
+            return a_arr == b_arr && self.facts.length_stable(&a_arr);
+        }
+        match (&a.kind, &b.kind) {
+            (TypedExprKind::Int(x), TypedExprKind::Int(y)) => x == y,
+            (TypedExprKind::Local(x), TypedExprKind::Local(y)) => {
+                x == y && self.facts.tracked.contains(x)
+            }
+            (TypedExprKind::Binary(op1, l1, r1), TypedExprKind::Binary(op2, l2, r2))
+                if op1 == op2
+                    && matches!(
+                        op1,
+                        BinaryOp::Add
+                            | BinaryOp::Subtract
+                            | BinaryOp::Multiply
+                            | BinaryOp::BitAnd
+                            | BinaryOp::BitOr
+                            | BinaryOp::BitXor
+                            | BinaryOp::ShiftLeft
+                            | BinaryOp::ShiftRight
+                            | BinaryOp::ShiftRightUnsigned
+                    ) =>
+            {
+                self.same_pure_expr(l1, l2, depth + 1) && self.same_pure_expr(r1, r2, depth + 1)
+            }
+            (TypedExprKind::Unary(op1, o1), TypedExprKind::Unary(op2, o2))
+                if op1 == op2
+                    && matches!(op1, UnaryOp::Negate | UnaryOp::BitNot | UnaryOp::Plus) =>
+            {
+                self.same_pure_expr(o1, o2, depth + 1)
+            }
+            (TypedExprKind::Cast(o1), TypedExprKind::Cast(o2)) => {
+                self.same_pure_expr(o1, o2, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Every length-stable array `arr` such that `expr <= len(arr)` (or `< len(arr)` when
+    /// `strict_required` is true) at the current program point (PR33).
+    fn arrays_bounding_expr(
+        &mut self,
+        expr: &TypedExpr,
+        strict_required: bool,
+        depth: u32,
+    ) -> Vec<Target> {
+        if depth >= MAX_DEPTH || expr.ty != Type::I64 {
+            return Vec::new();
+        }
+        let mut arrays = BTreeSet::new();
+        if let Some(arr) = length_root(self.module, expr)
+            && self.facts.length_stable(&arr)
+            && !strict_required
+        {
+            arrays.insert(arr);
+        }
+        if let Some(arr) = last_index_root(self.module, expr)
+            && self.facts.length_stable(&arr)
+        {
+            arrays.insert(arr);
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) => {
+                if self.facts.fixed.contains(id) {
+                    arrays.extend(self.facts.upper_bound_arrays(*id, strict_required));
+                }
+                for (bounded_id, arr) in &self.facts.bounded {
+                    if *bounded_id == *id {
+                        arrays.insert(arr.clone());
+                    }
+                }
+                for window in &self.facts.windows {
+                    if window.live
+                        && window.base == *id
+                        && !window.counted
+                        && (!strict_required || window.slack >= 1)
+                    {
+                        arrays.insert(window.array.clone());
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Subtract, lhs, rhs)
+                if offset_literal(rhs).is_some_and(|c| c >= 1) =>
+            {
+                if let Some(arr) = length_root(self.module, lhs)
+                    && self.facts.length_stable(&arr)
+                {
+                    arrays.insert(arr);
+                } else if let Some(c) = offset_literal(rhs).and_then(|c| i64::try_from(c).ok())
+                    && self.expr_ge(lhs, c)
+                {
+                    arrays.extend(self.arrays_bounding_expr(lhs, false, depth + 1));
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned, lhs, _)
+                if self.expr_ge(lhs, 0) =>
+            {
+                arrays.extend(self.arrays_bounding_expr(lhs, strict_required, depth + 1));
+            }
+            TypedExprKind::Binary(BinaryOp::Divide, lhs, rhs)
+                if self.expr_ge(lhs, 0)
+                    && self
+                        .facts
+                        .interval(self.module, rhs)
+                        .is_some_and(|iv| iv.low >= 1) =>
+            {
+                arrays.extend(self.arrays_bounding_expr(lhs, strict_required, depth + 1));
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                if let Some((a, b)) = self.min_operands(condition, then_branch, else_branch) {
+                    arrays.extend(self.arrays_bounding_expr(a, strict_required, depth + 1));
+                    arrays.extend(self.arrays_bounding_expr(b, strict_required, depth + 1));
+                } else {
+                    let left: BTreeSet<Target> = self
+                        .arrays_bounding_expr(then_branch, strict_required, depth + 1)
+                        .into_iter()
+                        .collect();
+                    let right: BTreeSet<Target> = self
+                        .arrays_bounding_expr(else_branch, strict_required, depth + 1)
+                        .into_iter()
+                        .collect();
+                    arrays.extend(left.intersection(&right).cloned());
+                }
+            }
+            _ => {}
+        }
+        if let Some(iv) = self.facts.interval(self.module, expr) {
+            for arr in self.candidate_arrays() {
+                let len = self.facts.min_length(&arr);
+                if len > 0
+                    && if strict_required {
+                        iv.high < i128::from(len)
+                    } else {
+                        iv.high <= i128::from(len)
+                    }
+                {
+                    arrays.insert(arr);
+                }
+            }
+        }
+        arrays.into_iter().collect()
+    }
+
+    /// Whether `expr >= min` is provable at the current program point (PR33).
+    fn expr_ge(&mut self, expr: &TypedExpr, min: i64) -> bool {
+        if expr.ty != Type::I64 {
+            return false;
+        }
+        if self
+            .facts
+            .interval(self.module, expr)
+            .is_some_and(|values| values.low >= i128::from(min))
+        {
+            return true;
+        }
+        if let TypedExprKind::Local(id) = expr.kind {
+            if self.facts.floor_at(id, min) {
+                return true;
+            }
+            if min <= 0 && self.facts.non_negative_local(id) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `0 <= expr < len(array)` is provable at the current program point, including
+    /// transitive upper bounds, inductive mutable locals, and monotone shrinking expressions
+    /// (PR33).
+    fn expr_in_bounds(&mut self, expr: &TypedExpr, array: &Target, depth: u32) -> bool {
+        if depth >= MAX_DEPTH || expr.ty != Type::I64 || !self.facts.length_stable(array) {
+            return false;
+        }
+        let length = self.facts.min_length(array);
+        if length > 0
+            && self
+                .facts
+                .interval(self.module, expr)
+                .is_some_and(|values| values.low >= 0 && values.high < i128::from(length))
+        {
+            return true;
+        }
+        if self.masked(expr, array, depth) {
+            return true;
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) => {
+                if self.facts.below_length.get(id) == Some(array)
+                    || self.facts.guarded(*id, array)
+                    || self.facts.bounded_mut(*id, array)
+                {
+                    return true;
+                }
+                if self.facts.windows.iter().any(|window| {
+                    window.live
+                        && window.base == *id
+                        && window.array == *array
+                        && window.slack >= 1
+                        && !window.counted
+                }) {
+                    return true;
+                }
+                if self.facts.fixed.contains(id)
+                    && self.facts.non_negative_local(*id)
+                    && self.facts.has_upper_bound(*id, array, true)
+                {
+                    return true;
+                }
+                false
+            }
+            // For `0 <= left < len(array)`, arithmetic/logical right shift by `(right & 63)` keeps
+            // the result in `[0, left]`, hence `< len(array)`.
+            TypedExprKind::Binary(BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned, left, _) => {
+                self.expr_in_bounds(left, array, depth + 1)
+            }
+            // For `0 <= left < len(array)` and `right >= 1`, integer division toward zero keeps
+            // the result in `[0, left]`, hence `< len(array)`.
+            TypedExprKind::Binary(BinaryOp::Divide, left, right) => {
+                self.facts
+                    .interval(self.module, right)
+                    .is_some_and(|iv| iv.low >= 1)
+                    && self.expr_in_bounds(left, array, depth + 1)
+            }
+            // For `0 <= left < len(array)` and `left >= c >= 1`, `left - c` cannot underflow and
+            // lies in `[0, left - 1]`, hence `< len(array)`.
+            TypedExprKind::Binary(BinaryOp::Subtract, left, right) => {
+                let Some(c) = offset_literal(right).and_then(|c| i64::try_from(c).ok()) else {
+                    return false;
+                };
+                (c == 0 || self.expr_ge(left, c)) && self.expr_in_bounds(left, array, depth + 1)
+            }
+            // For `0 <= side < len(array)` (sign bit clear), `left & right` clears bits only, so
+            // it lies in `[0, side]`, hence `< len(array)`.
+            TypedExprKind::Binary(BinaryOp::BitAnd, left, right) => {
+                self.expr_in_bounds(left, array, depth + 1)
+                    || self.expr_in_bounds(right, array, depth + 1)
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let then_ok = if assigned_locals(condition).is_empty() {
+                    let entered = self.facts.enter_condition(self.module, condition);
+                    let ok = self.expr_in_bounds(then_branch, array, depth + 1);
+                    self.facts.leave_condition(entered);
+                    ok
+                } else {
+                    self.expr_in_bounds(then_branch, array, depth + 1)
+                };
+                then_ok && self.expr_in_bounds(else_branch, array, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
     fn bind(&mut self, local: &'a Local, value: &'a TypedExpr) {
         self.facts.bind(self.module, local, value);
         if self.facts.fixed.contains(&local.id) && matches!(local.ty, Type::Integer(..)) {
             self.definitions.insert(local.id, value);
         }
+        if local.ty == Type::I64 {
+            if self.facts.fixed.contains(&local.id) {
+                self.record_value_upper_bounds(local.id, value);
+                let mut bounded_any = false;
+                for array in self.candidate_arrays() {
+                    if self.expr_in_bounds(value, &array, 0) {
+                        self.facts.guards.push((local.id, array.clone()));
+                        self.facts.upper_bounds.push(UpperBound {
+                            local: local.id,
+                            target: BoundTarget::Length(array),
+                            strict: true,
+                        });
+                        bounded_any = true;
+                    }
+                }
+                if bounded_any {
+                    let prev = self.facts.values.get(&local.id).copied();
+                    let high = prev.map_or(i128::from(i64::MAX), |iv| iv.high);
+                    if prev.is_none_or(|iv| iv.low < 0) && high >= 0 {
+                        self.facts.undo.push((local.id, prev));
+                        self.facts.values.insert(local.id, Interval::new(0, high));
+                    }
+                }
+            } else if local.mutable
+                && self.facts.tracked.contains(&local.id)
+                && self.allow_inductive
+            {
+                for array in self.candidate_arrays() {
+                    if !self.refuted.contains(&(local.id, array.clone()))
+                        && self.expr_in_bounds(value, &array, 0)
+                    {
+                        self.facts.bounded.push((local.id, array));
+                        self.used_inductive = true;
+                    }
+                }
+            }
+        }
         // The rest of the block runs only where the condition held; `Close` ends its facts.
         if let Some(condition) = asserted(self.module, value) {
-            self.facts.enter_condition(self.module, condition);
+            let _ = self.enter_condition_facts(condition);
         }
     }
 
@@ -460,11 +1123,15 @@ impl<'a> Walk<'a, '_> {
             return true;
         }
         let length = self.facts.min_length(&target);
-        length > 0
+        if length > 0
             && self
                 .facts
                 .interval(self.module, index)
                 .is_some_and(|values| values.low >= 0 && values.high < i128::from(length))
+        {
+            return true;
+        }
+        self.expr_in_bounds(index, &target, 0)
     }
 
     /// Whether `0 <= expression < len(array)` follows from a guard of an immutable local that
@@ -498,18 +1165,28 @@ impl<'a> Walk<'a, '_> {
     }
 }
 
-/// What two alternatives leave of the windows: live where both are, with the smaller slack.
-fn meet(merged: Option<WindowState>, state: WindowState) -> WindowState {
+/// What two alternatives leave of the windows and floors: live where both are, with the smaller
+/// slack.
+fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
     let Some(merged) = merged else {
         return state;
     };
-    merged
-        .into_iter()
-        .zip(state)
-        .map(|((live, slack), (other_live, other_slack))| {
-            (live && other_live, slack.min(other_slack))
-        })
-        .collect()
+    FlowState {
+        windows: merged
+            .windows
+            .into_iter()
+            .zip(state.windows)
+            .map(|((live, slack), (other_live, other_slack))| {
+                (live && other_live, slack.min(other_slack))
+            })
+            .collect(),
+        floors: merged
+            .floors
+            .into_iter()
+            .zip(state.floors)
+            .map(|(live, other_live)| live && other_live)
+            .collect(),
+    }
 }
 
 /// The condition of a binding `assert condition` or of a `@requires` check, which traps unless
