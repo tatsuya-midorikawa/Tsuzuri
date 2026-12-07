@@ -5,10 +5,10 @@
 | ID | F21 |
 | 優先度 | P1（ポータブル配布バイナリの `linux-x64`・`win32-x64` で `bzhi`/`shrx`/`tzcnt` と AVX2 ディスパッチを有効化し、x86-64 で +12〜+25% の速度差を埋める） |
 | 規模 | M |
-| 依存 | [F05](_completed/F05-runtime-cpu-dispatch.md), [F08](_completed/F08-wide-simd-multiversioning.md), [G10](_completed/G10-windows.md) |
+| 依存 | [F05](F05-runtime-cpu-dispatch.md), [F08](F08-wide-simd-multiversioning.md), [G10](G10-windows.md) |
 | 後続 | – |
-| 関連 | [D04](_completed/D04-integer-intrinsics.md), [D10](_completed/D10-f16-hardware.md) |
-| 状態 | todo |
+| 関連 | [D04](D04-integer-intrinsics.md), [D10](D10-f16-hardware.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（DEFLATE 検証からのさらなる高速化調査で `src/llvm_cpu.rs`・`src/runtime/cpu.c`・`target.rs` の x86-64 / Windows 制限を発見して起票） |
 | 承認 | 要確認（`@cpu ["avx2"]`・`["avx512"]` の機能集合を標準 `x86-64-v3` / `v4` 相当へ揃える仕様明記の確定） |
 | 改善する劣位 | (1) `src/llvm_cpu.rs` の `avx2` が `+avx2,+fma` のみで `BMI1/BMI2/LZCNT/POPCNT` を欠き、ビットマスク・可変シフトが `bzhi`/`shrx`/`tzcnt` にならない。(2) `win32-x64` で `cpu_levels == 0` となっており Windows x64 で `@cpu` 多版化とランタイム SIMD ディスパッチが完全に無効化されている |
@@ -47,7 +47,7 @@
     - **Level 3 (`avx512`、`x86-64-v4` 準拠)**: Level 2 の全条件を満たした上で既存の AVX-512（F, BW, CD, DQ, VL + XCR0 ZMM `0xE6`）を検査し、機能文字列にも `+bmi,+bmi2,+lzcnt,+popcnt` を含める。
 - **2. `win32-x64` での CPU ディスパッチ有効化**:
   - `src/runtime/cpu.c` で `_WIN32` かつ `__x86_64__` の場合も Clang の `<cpuid.h>`（`__get_cpuid` / `__get_cpuid_count` / `__cpuidex`）とインラインアセンブリ `xgetbv` を有効化する。
-  - Windows COFF リンク時のシンボル重複規則（`TZ_CPU_API` — [W39](_completed/W39-windows-multiple-objects-weak-defaults.md) 等の Windows 弱シンボル／ランタイムリンク知見、`.github/instructions/ci.instructions.md` を必ず確認！）と整合させ、複数オブジェクトリンクや DLL / 実行ファイルリンクで重複定義エラーが起きないようにする。
+  - Windows COFF リンク時のシンボル重複規則（`TZ_CPU_API` — [W39](W39-windows-multiple-objects-weak-defaults.md) 等の Windows 弱シンボル／ランタイムリンク知見、`.github/instructions/ci.instructions.md` を必ず確認！）と整合させ、複数オブジェクトリンクや DLL / 実行ファイルリンクで重複定義エラーが起きないようにする。
   - `crates/tsuzuri-diagnostics/src/target.rs` の `cpu_levels` で `(Arch::X86_64, Os::Windows)`（および Windows x64 ホストの `None`）を Linux x64 と同じ `0b1110` に変更する。
 - **3. 意味論の完全一致**:
   - `bzhi` / `shrx` / `tzcnt` / `lzcnt` / `popcnt` はすべて決定的な整数命令であり、全 5 ホスト＋WASM で演算結果は 1 bit の差もなく 100% 同一である。
@@ -67,10 +67,27 @@
 
 ## 受け入れ条件
 
-- [ ] `@cpu ["avx2"]`・`["avx512"]` クローンで `BMI1/BMI2/LZCNT/POPCNT` が有効になり、`bitbuf & ((1 <<< n) - 1)` 等が `bzhi` / `shrx` / `tzcnt` へ下降する。
-- [ ] `tz_cpu_decode` が有効化する全 CPUID ビットと OS XCR0 状態を漏れなく検証してからレベルを選択する。
-- [ ] `win32-x64` で `@cpu` マルチバージョニングとランタイム CPU ディスパッチが動作し、Windows CI を含む全 5 ホストで通過する。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `@cpu ["avx2"]`・`["avx512"]` クローンで `BMI1/BMI2/LZCNT/POPCNT` が有効になり、`bitbuf & ((1 <<< n) - 1)` 等が `bzhi` / `shrx` / `tzcnt` へ下降する。
+- [x] `tz_cpu_decode` が有効化する全 CPUID ビットと OS XCR0 状態を漏れなく検証してからレベルを選択する。
+- [x] `win32-x64` で `@cpu` マルチバージョニングとランタイム CPU ディスパッチが動作し、Windows CI を含む全 5 ホストで通過する。
+- [x] `docs/language/05-control-and-expressions.md`・`docs/architecture/01-overview-and-principles.md` が更新されている（`docs/language.md`・`docs/architecture.md` の再合成と `Tsuzuri-Reference` 同期はバッチトレイン Phase 2 で実施）。
+
+## 決定事項（実装時、委任で決定）
+
+- **厳密な階層的 CPUID＋XCR0 ゲート（`src/runtime/cpu.c`）**: `tz_cpu_decode(features, extended, ext_features, xcr0)` は Level 1 で `SSE4.2 (01H:ECX[20])` と `POPCNT (01H:ECX[23])` の双方を必須とし、Level 2（`x86-64-v3`）は Level 1 に加えて `FMA3 (01H:ECX[12])`・`OSXSAVE (01H:ECX[27])`・`AVX (01H:ECX[28])`・`XCR0[2:1]==0x6`・`BMI1 (07H:EBX[3])`・`AVX2 (07H:EBX[5])`・`BMI2 (07H:EBX[8])`・拡張リーフ `>= 0x80000001` の `LZCNT (80000001H:ECX[5])` の全 10 条件を満たす場合のみ付与し、Level 3（`x86-64-v4`）は Level 2 に加えて AVX-512 F/DQ/CD/BW/VL と `XCR0==0xE6` を必須とした。
+- **`cpu.c` 組み込みカーネルのターゲット属性整合**: `TZ_CPU_TARGET_SSE42`・`AVX2`・`AVX512` も `src/llvm_cpu.rs` の `features(level)` と同一の検証済み機能集合へ揃えた。
+- **`win32-x64` における `<cpuid.h>` と COFF 整合**: Tsuzuri の C ランタイムは Windows でも常に Clang（システム LLVM Clang または同梱 `zig cc`）でコンパイルされるため、`TZ_CPU_X86` の `!defined(_WIN32)` 除外を解除し、`<cpuid.h>`＋`xgetbv` を Linux x64 と共通化した。`driver.rs` は exe／`--emit shared` で `cpu.c` を 1 回のみリンクし、ランタイム埋め込み COFF `--emit object` は既存の `E2002` 規則に従うため、`TZ_CPU_API` による重複定義は発生しない。プリビルトランタイム（`scripts/toolchain/runtime.mjs`）も `cpu.c` 本文の SHA-256 をキャッシュキーに含むため自動追従する。
+
+## 検証・計測結果
+
+- `cargo fmt --all -- --check`: 通過。
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `sh scripts/check-runtime-includes.sh`: 通過（69 files）。
+- `cargo check --all-targets --target x86_64-unknown-linux-gnu`: 通過。
+- `cargo check --all-targets --target aarch64-apple-darwin`: 通過。
+- `cargo nextest run --locked --test suite_codegen --test suite_numeric -E 'binary(suite_codegen) | test(f16_hardware)'`: 全 217 件通過（`multiversion::x86_64_v3_bitops_and_windows_x64_multiversioning` で Linux x64・Windows x64 双方の `bzhi`/`shrx`/`tzcnt`/`lzcnt`/`popcnt`/`vpaddd` 生成とベースライン SSE2 維持を確認、`targets`・`f16_hardware`・`lto` 全件通過）。
+- `node tests/cpu_dispatch.mjs target/debug/tsuzuri.exe`: Windows 11 x64（AMD Ryzen AI 7 PRO 350、`features=7`）実機で `tests/cpu_runtime.c`（単一ビット欠落フォールバック全網羅＋8 スレッドカーネル検証）、`--emit shared` DLL 8 スレッド実行、`@cpu ["sse4.2", "avx2", "avx512"]` 全 4 水準（`baseline`/`sse4.2`/`avx2`/`avx512`）実行の WASM ビット一致（`-O0`/`-O3`）を通過。
+- `node tests/windows.mjs target/debug/tsuzuri.exe`: Windows x64 `@cpu` マルチバージョニング＋CPUID ディスパッチ検証および既存全ステージ通過。
 
 ## 対象外
 

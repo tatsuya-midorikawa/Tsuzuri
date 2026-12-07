@@ -1,9 +1,17 @@
-/* Checks src/runtime/cpu.c from the inside (F08): feature decoding, TSUZURI_CPU_FORCE parsing,
+/* Checks src/runtime/cpu.c from the inside (F08, F21): feature decoding, TSUZURI_CPU_FORCE parsing,
    and every kernel of every level the CPU runs against scalar references. tests/cpu_kernels.mjs
-   compiles and runs it at -O0 and -O3. */
+   and tests/cpu_dispatch.mjs compile and run it at -O0 and -O3. */
+#undef NDEBUG
 #include <assert.h>
-#include <pthread.h>
 #include <string.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include "../src/runtime/cpu.c"
 
 #define CHECK_SUM(T, U, TYPE, LEVEL, ARRAY) \
@@ -99,18 +107,43 @@ static void *check_kernels(void *unused) {
     return NULL;
 }
 
+#if defined(_WIN32)
+static DWORD WINAPI check_kernels_win(LPVOID unused) {
+    (void)check_kernels(unused);
+    return 0;
+}
+#endif
+
 int main(void) {
-    unsigned avx = (1u << 12) | (1u << 27) | (1u << 28);
-    unsigned avx512 = (1u << 5) | (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
-    assert(tz_cpu_decode(0, 0, 0) == 0);
-    assert(tz_cpu_decode(1u << 20, 0, 0) == 1);
-    assert(tz_cpu_decode(avx, 1u << 5, 6) == 2);
-    assert(tz_cpu_decode((1u << 27) | (1u << 28), 1u << 5, 6) == 0);
-    assert(tz_cpu_decode(avx, 1u << 5, 2) == 0);
-    assert(tz_cpu_decode(1u << 28, 1u << 5, 6) == 0);
-    assert(tz_cpu_decode(avx, avx512, 0xE6) == (TZ_CPU_HAS_AVX2 | TZ_CPU_HAS_AVX512));
-    assert(tz_cpu_decode(avx, avx512, 6) == TZ_CPU_HAS_AVX2);
-    assert(tz_cpu_decode(avx, avx512 & ~(1u << 31), 0xE6) == TZ_CPU_HAS_AVX2);
+    unsigned sse42 = (1u << 20) | (1u << 23);
+    unsigned avx = sse42 | (1u << 12) | (1u << 27) | (1u << 28);
+    unsigned avx2_ebx = (1u << 3) | (1u << 5) | (1u << 8);
+    unsigned avx512 = avx2_ebx | (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
+    unsigned lzcnt = 1u << 5;
+    /* Baseline and Level 1 (SSE4.2 + POPCNT): missing either bit falls back to baseline. */
+    assert(tz_cpu_decode(0, 0, 0, 0) == 0);
+    assert(tz_cpu_decode(1u << 20, 0, 0, 0) == 0);
+    assert(tz_cpu_decode(1u << 23, 0, 0, 0) == 0);
+    assert(tz_cpu_decode(sse42, 0, 0, 0) == TZ_CPU_HAS_SSE42);
+    /* Level 2 (x86-64-v3): SSE4.2 + POPCNT + FMA + OSXSAVE + AVX + XCR0(0x6) + BMI1 + AVX2 + BMI2 + LZCNT. */
+    assert(tz_cpu_decode(avx, avx2_ebx, lzcnt, 6) == (TZ_CPU_HAS_SSE42 | TZ_CPU_HAS_AVX2));
+    /* Removing any single required bit for Level 2 must safely fall back to Level 1 (or baseline). */
+    assert(tz_cpu_decode(avx & ~(1u << 20), avx2_ebx, lzcnt, 6) == 0);
+    assert(tz_cpu_decode(avx & ~(1u << 23), avx2_ebx, lzcnt, 6) == 0);
+    assert(tz_cpu_decode(avx & ~(1u << 12), avx2_ebx, lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx & ~(1u << 27), avx2_ebx, lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx & ~(1u << 28), avx2_ebx, lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx2_ebx, lzcnt, 2) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx2_ebx & ~(1u << 3), lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx2_ebx & ~(1u << 5), lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx2_ebx & ~(1u << 8), lzcnt, 6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx2_ebx, 0, 6) == TZ_CPU_HAS_SSE42);
+    /* Level 3 (x86-64-v4): requires all Level 2 bits plus AVX-512 F/DQ/CD/BW/VL and XCR0 0xE6. */
+    assert(tz_cpu_decode(avx, avx512, lzcnt, 0xE6) == (TZ_CPU_HAS_SSE42 | TZ_CPU_HAS_AVX2 | TZ_CPU_HAS_AVX512));
+    assert(tz_cpu_decode(avx, avx512, lzcnt, 6) == (TZ_CPU_HAS_SSE42 | TZ_CPU_HAS_AVX2));
+    assert(tz_cpu_decode(avx, avx512 & ~(1u << 31), lzcnt, 0xE6) == (TZ_CPU_HAS_SSE42 | TZ_CPU_HAS_AVX2));
+    assert(tz_cpu_decode(avx, avx512 & ~(1u << 8), lzcnt, 0xE6) == TZ_CPU_HAS_SSE42);
+    assert(tz_cpu_decode(avx, avx512, 0, 0xE6) == TZ_CPU_HAS_SSE42);
     assert(tz_cpu_decode_arm(0, 2) == 0);
     assert(tz_cpu_decode_arm(1ul << 22, 0) == TZ_CPU_HAS_SVE);
     assert(tz_cpu_decode_arm(1ul << 22, 2) == (TZ_CPU_HAS_SVE | TZ_CPU_HAS_SVE2));
@@ -135,9 +168,19 @@ int main(void) {
     assert(!tz_cpu_within(TZ_CPU_AVX512, TZ_CPU_AVX2) && !tz_cpu_within(TZ_CPU_AVX2, TZ_CPU_BASELINE));
     assert(tz_cpu_within(TZ_CPU_SVE, TZ_CPU_SVE2) && !tz_cpu_within(TZ_CPU_SVE2, TZ_CPU_SVE));
     assert(!tz_cpu_within(TZ_CPU_SVE, TZ_CPU_AVX512) && !tz_cpu_within(TZ_CPU_AVX2, TZ_CPU_SVE2));
+#if defined(_WIN32)
+    HANDLE threads[8];
+    for (int index = 0; index < 8; ++index) {
+        threads[index] = CreateThread(NULL, 0, check_kernels_win, NULL, 0, NULL);
+        assert(threads[index] != NULL);
+    }
+    assert(WaitForMultipleObjects(8, threads, TRUE, 30000) == WAIT_OBJECT_0);
+    for (int index = 0; index < 8; ++index) CloseHandle(threads[index]);
+#else
     pthread_t threads[8];
     for (int index = 0; index < 8; ++index) assert(pthread_create(&threads[index], NULL, check_kernels, NULL) == 0);
     for (int index = 0; index < 8; ++index) assert(pthread_join(threads[index], NULL) == 0);
+#endif
     /* A multiversioned function runs the newest clone the CPU supports, or the portable one. */
     uint64_t features = tsuzuri_cpu_features();
     int picked = tsuzuri_cpu_pick((UINT64_C(1) << TZ_CPU_AVX2) | (UINT64_C(1) << TZ_CPU_SVE));
