@@ -16,9 +16,15 @@
 //! The vector of `L` lanes that `Simd.load s e` reads (or `Simd.store s e v` writes) is in range
 //! (F19) when the interval of `e` lies in `[0, n - L]` for a length `n` that `s` has at least, or
 //! when `e` is `b` or `b + c` and a window of a condition proves `0 <= b` and `b + k <= len(s)`
-//! with `c + L <= k`. The base `b` is an immutable local, or a counter (`RangeFacts::counters`)
-//! whose window lasts until its next assignment or the start of a loop; each `b = b + c` must run
-//! inside a window of `b` with `k >= c`, or no proof keeps that counter.
+//! with `c + L <= k`. The same proofs hold for the `W` bytes of a `Bytes` word access at `e`
+//! (PR15), and the windows also prove the index `b + c` of an array (`W = 1`) and the slice
+//! `b + c1 .. b + c2` (`c1 <= c2 <= k`). The base `b` is a tracked local (`RangeFacts::tracked`):
+//! a window of an immutable local lasts as long as its condition, and a window of any other lasts
+//! until the next assignment of `b` or the start of a loop; `b = b + c` keeps it with the slack
+//! `k - c` when `c <= k` (PR15). A counter (`RangeFacts::counters`) needs no `b >= 0` of its own,
+//! but a proof that relies on that (`Window::counted`) holds only if each `b = b + c` runs inside a
+//! window of `b` with `k >= c`. The walk sees the value of an assignment before its place, as the
+//! emitter computes them.
 
 use super::*;
 
@@ -39,10 +45,29 @@ enum Step<'a> {
     /// The body of this `for` range loop begins.
     Counter(&'a TypedExpr),
     /// A loop begins: what changes in its body may have changed before the code that it repeats,
-    /// so the windows of counters end (F19).
+    /// so the windows of the locals that can change end (F19, PR15).
     Loop,
-    /// The counter has been assigned `counter + c` (F19).
-    Assigned(usize, u64),
+    /// The tracked local has been assigned, `local + c` for `Some(c)` (F19, PR15).
+    Assigned(usize, Option<u64>),
+    /// The alternatives of an `if` or a `match` begin (PR15): each starts from the windows here,
+    /// and the code after them keeps what all of them leave.
+    Fork,
+    /// The guard of a `match` arm has been computed: the next arm starts from the windows here.
+    Guarded,
+    /// One alternative ends and the next one begins.
+    Next,
+    /// The last alternative ends.
+    Join,
+}
+
+/// Whether each window is live and its slack.
+type WindowState = Vec<(bool, u64)>;
+
+/// The windows where the alternatives of an `if` or a `match` begin, and what the alternatives
+/// walked so far leave of them: live where all are, with the least slack (PR15).
+struct Fork {
+    start: WindowState,
+    merged: Option<WindowState>,
 }
 
 /// How many guards, length bounds and narrowings were there when a block began.
@@ -60,11 +85,13 @@ struct Walk<'a, 'f> {
     definitions: BTreeMap<usize, &'a TypedExpr>,
     entered: Vec<Entered>,
     marks: Vec<Mark>,
-    /// The offsets of the `Simd.load`/`Simd.store` calls proved in range, with the counter that
-    /// the proof assumes (F19).
+    /// The expressions that a window proves in range, with the counter that the proof assumes: the
+    /// offsets of `Simd.load`/`Simd.store` calls (F19), and the indexes, the positions of `Bytes`
+    /// word accesses and the slices (PR15).
     accesses: Vec<(usize, Option<usize>)>,
     /// The counters assigned outside a window that bounds the step.
     broken: BTreeSet<usize>,
+    forks: Vec<Fork>,
 }
 
 /// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
@@ -78,6 +105,7 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
         marks: Vec::new(),
         accesses: Vec::new(),
         broken: BTreeSet::new(),
+        forks: Vec::new(),
     };
     walk.run(body);
     let Walk {
@@ -125,21 +153,32 @@ impl<'a> Walk<'a, '_> {
                 }
                 Step::Loop => {
                     for window in &mut self.facts.windows {
-                        if self.facts.counters.contains(&window.base) {
+                        if !self.facts.fixed.contains(&window.base) {
                             window.live = false;
                         }
                     }
                 }
-                Step::Assigned(counter, step) => {
-                    let bounded = self.facts.windows.iter().any(|window| {
-                        window.live && window.base == counter && window.slack >= step
-                    });
-                    if !bounded {
-                        self.broken.insert(counter);
+                Step::Assigned(local, step) => {
+                    if self.facts.counters.contains(&local) {
+                        let bounded = step.is_some_and(|step| {
+                            self.facts.windows.iter().any(|window| {
+                                window.live && window.base == local && window.slack >= step
+                            })
+                        });
+                        if !bounded {
+                            self.broken.insert(local);
+                        }
                     }
+                    // `0 <= b` and `b + k <= len` before `b = b + c` give `0 <= b` and
+                    // `b + (k - c) <= len` after it, without a wrap (PR15).
                     for window in &mut self.facts.windows {
-                        if window.base == counter {
-                            window.live = false;
+                        if window.base == local {
+                            match step {
+                                Some(step) if window.live && window.slack >= step => {
+                                    window.slack -= step;
+                                }
+                                _ => window.live = false,
+                            }
                         }
                     }
                 }
@@ -163,7 +202,47 @@ impl<'a> Walk<'a, '_> {
                         );
                     }
                 }
+                Step::Fork => {
+                    let start = self.state();
+                    self.forks.push(Fork {
+                        start,
+                        merged: None,
+                    });
+                }
+                Step::Guarded => {
+                    let state = self.state();
+                    self.forks.last_mut().expect("a match began").start = state;
+                }
+                Step::Next => {
+                    let state = self.state();
+                    let fork = self.forks.last_mut().expect("alternatives began");
+                    fork.merged = Some(meet(fork.merged.take(), state));
+                    let start = fork.start.clone();
+                    self.restore(&start);
+                }
+                Step::Join => {
+                    let fork = self.forks.pop().expect("alternatives began");
+                    let state = meet(fork.merged, self.state());
+                    self.restore(&state);
+                }
             }
+        }
+    }
+
+    /// The windows as they are here. The windows that an alternative opens are closed again when
+    /// it ends, so the state of a fork covers the windows below it.
+    fn state(&self) -> WindowState {
+        self.facts
+            .windows
+            .iter()
+            .map(|window| (window.live, window.slack))
+            .collect()
+    }
+
+    fn restore(&mut self, state: &WindowState) {
+        for (window, &(live, slack)) in self.facts.windows.iter_mut().zip(state) {
+            window.live = live;
+            window.slack = slack;
         }
     }
 
@@ -172,6 +251,11 @@ impl<'a> Walk<'a, '_> {
             TypedExprKind::Index(array, index) => {
                 if self.proves(array, index) {
                     self.facts.proven.insert(address(index));
+                } else if let Some(target) = self.facts.array_target(array)
+                    && let Some((base, start)) = based(index)
+                    && let Some(counter) = self.window(&target, base, start.checked_add(1))
+                {
+                    self.accesses.push((address(index), counter));
                 }
                 stack.push(Step::Visit(index));
                 stack.push(Step::Visit(array));
@@ -181,11 +265,39 @@ impl<'a> Walk<'a, '_> {
                 then_branch,
                 else_branch,
             } => {
+                stack.push(Step::Join);
                 stack.push(Step::Visit(else_branch));
+                stack.push(Step::Next);
                 stack.push(Step::Leave);
                 stack.push(Step::Visit(then_branch));
                 stack.push(Step::Enter(condition));
+                stack.push(Step::Fork);
                 stack.push(Step::Visit(condition));
+            }
+            // An arm begins where the tests and guards of the arms before it left the windows; its
+            // body does not reach the next arm (PR15).
+            TypedExprKind::Match { value, arms, .. } => {
+                stack.push(Step::Join);
+                for (index, arm) in arms.iter().enumerate().rev() {
+                    if index + 1 < arms.len() {
+                        stack.push(Step::Next);
+                    }
+                    stack.push(Step::Visit(&arm.body));
+                    stack.push(Step::Guarded);
+                    if let Some(guard) = &arm.guard {
+                        stack.push(Step::Visit(guard));
+                    }
+                    for alternative in arm.alternatives.iter().rev() {
+                        for (_, value) in alternative.bindings.iter().rev() {
+                            stack.push(Step::Visit(value));
+                        }
+                        for step in alternative.steps.iter().rev() {
+                            stack.push(Step::Visit(step.expression()));
+                        }
+                    }
+                }
+                stack.push(Step::Fork);
+                stack.push(Step::Visit(value));
             }
             TypedExprKind::Block { bindings, result } => {
                 stack.push(Step::Close);
@@ -224,21 +336,38 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Loop);
                 stack.push(Step::Visit(source));
             }
+            // The emitter computes the value before the place, whose index can read the local
+            // that the value assigns (PR15).
             TypedExprKind::Assign(target, value) => {
                 if let TypedExprKind::Local(id) = target.kind
-                    && self.facts.counters.contains(&id)
-                    && let Some(step) = increment(id, value)
+                    && self.facts.tracked.contains(&id)
                 {
-                    stack.push(Step::Assigned(id, step));
+                    stack.push(Step::Assigned(id, increment(id, value)));
                 }
-                stack.push(Step::Visit(value));
                 stack.push(Step::Visit(target));
+                stack.push(Step::Visit(value));
             }
             TypedExprKind::Call(callee, arguments) => {
                 if let Some((_, vector)) = simd_access(self.module, callee, arguments.len())
-                    && let Some(counter) = self.simd_proof(&arguments[0], &arguments[1], vector)
+                    && let Some(counter) =
+                        self.access_proof(&arguments[0], &arguments[1], u64::from(vector.lanes()))
                 {
                     self.accesses.push((address(&arguments[1]), counter));
+                } else if let Some((_, width)) = bytes_access(self.module, callee, arguments.len())
+                    && let Some(counter) =
+                        self.access_proof(&arguments[arguments.len() - 1], &arguments[0], width)
+                {
+                    self.accesses.push((address(&arguments[0]), counter));
+                }
+                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+            }
+            TypedExprKind::Slice {
+                value,
+                start: Some(start),
+                end: Some(end),
+            } => {
+                if let Some(counter) = self.slice_proof(value, start, end) {
+                    self.accesses.push((address(expression), counter));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
@@ -248,49 +377,65 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// Whether the vector at `offset` of the slice `array` lies in it, and the counter that the
-    /// proof assumes (F19); `None` when it is not proved.
-    fn simd_proof(
+    /// Whether the `width` elements at `offset` of the slice `array` lie in it (the vector of a
+    /// `Simd.load`/`Simd.store`, F19, or the word of a `Bytes` access, PR15), and the counter that
+    /// the proof assumes; `None` when it is not proved.
+    fn access_proof(
         &mut self,
         array: &TypedExpr,
         offset: &TypedExpr,
-        vector: crate::simd::SimdType,
+        width: u64,
     ) -> Option<Option<usize>> {
         let target = self.facts.view_target(array)?;
-        let lanes = u64::from(vector.lanes());
         let length = self.facts.min_length(&target);
-        if length >= lanes
+        if length >= width
             && self
                 .facts
                 .interval(self.module, offset)
-                .is_some_and(|values| values.low >= 0 && values.high <= i128::from(length - lanes))
+                .is_some_and(|values| values.low >= 0 && values.high <= i128::from(length - width))
         {
             return Some(None);
         }
-        let (base, start) = match &offset.kind {
-            TypedExprKind::Local(id) if offset.ty == Type::I64 => (*id, 0),
-            _ => {
-                let TypedExprKind::Binary(BinaryOp::Add, first, second) = &offset.kind else {
-                    return None;
-                };
-                match (&first.kind, &second.kind) {
-                    (TypedExprKind::Local(id), _) => (*id, offset_literal(second)?),
-                    (_, TypedExprKind::Local(id)) => (*id, offset_literal(first)?),
-                    _ => return None,
+        let (base, start) = based(offset)?;
+        self.window(&target, base, start.checked_add(width))
+    }
+
+    /// Whether `ref value[start .. end]` lies in its array, with the bounds as the typed IR holds
+    /// them (an inclusive end `e` is `e + 1`): `b + c1` and `b + c2` with `c1 <= c2` and a window
+    /// of `b` with `k >= c2` (PR15); the counter that the proof assumes.
+    fn slice_proof(
+        &self,
+        value: &TypedExpr,
+        start: &TypedExpr,
+        end: &TypedExpr,
+    ) -> Option<Option<usize>> {
+        let target = self.facts.array_target(value)?;
+        let (base, first) = based(start)?;
+        let (other, last) = based(end)?;
+        if other != base || first > last {
+            return None;
+        }
+        self.window(&target, base, Some(last))
+    }
+
+    /// `Some(counter)` when a live window of `base` on `array` has a slack of `needed` or more,
+    /// with the counter that the proof assumes when every such window needs it (F19, PR15).
+    fn window(&self, array: &Target, base: usize, needed: Option<u64>) -> Option<Option<usize>> {
+        let needed = needed?;
+        let mut proof = None;
+        for window in &self.facts.windows {
+            if window.live
+                && window.base == base
+                && window.array == *array
+                && window.slack >= needed
+            {
+                if !window.counted {
+                    return Some(None);
                 }
+                proof = Some(Some(base));
             }
-        };
-        let needed = start.checked_add(lanes)?;
-        self.facts
-            .windows
-            .iter()
-            .any(|window| {
-                window.live
-                    && window.base == base
-                    && window.array == target
-                    && window.slack >= needed
-            })
-            .then(|| self.facts.counters.contains(&base).then_some(base))
+        }
+        proof
     }
 
     fn bind(&mut self, local: &'a Local, value: &'a TypedExpr) {
@@ -351,6 +496,20 @@ impl<'a> Walk<'a, '_> {
             _ => false,
         }
     }
+}
+
+/// What two alternatives leave of the windows: live where both are, with the smaller slack.
+fn meet(merged: Option<WindowState>, state: WindowState) -> WindowState {
+    let Some(merged) = merged else {
+        return state;
+    };
+    merged
+        .into_iter()
+        .zip(state)
+        .map(|((live, slack), (other_live, other_slack))| {
+            (live && other_live, slack.min(other_slack))
+        })
+        .collect()
 }
 
 /// The condition of a binding `assert condition` or of a `@requires` check, which traps unless

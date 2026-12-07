@@ -1,0 +1,41 @@
+// PR15: a stream decoder in the shape of a binary protocol parser. Each record is a tag byte and a
+// body that the tag chooses: a 2-, 4- or 8-byte word, or a length byte and a run of 1 to 16 bytes
+// that a 16-byte vector reads whole. The position moves by a step that the data decides, which
+// LLVM's induction variable analysis cannot follow. The fast loop runs while
+// `pos >= 0 && pos <= data.length - 18`, and every read in it is inside that window: the tag, the
+// words, the length and the vector. The tail decodes the bytes that the fast loop leaves, with
+// their checks.
+def decode :: ref [ubyte] -> i64
+fn decode data =
+    let zero: i8ux16 = Simd.splat 0ubyte
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 18 do
+        let kind = (data[pos] as i64) & 3
+        if kind == 0 then
+            total = total + (Bytes.load_u16_le (pos + 1) data) as i64
+            pos = pos + 3
+        elif kind == 1 then
+            total = total + (Bytes.load_u32_be (pos + 1) data) as i64
+            pos = pos + 5
+        elif kind == 2 then
+            total = total + (Bytes.load_u64_le (pos + 1) data) as i64
+            pos = pos + 9
+        else
+            let length = ((data[pos + 1] as i64) & 15) + 1
+            let block: i8ux16 = Simd.load data (pos + 2)
+            let zeros = Int.count_ones (Simd.to_bitmask (Simd.eq block zero))
+            total = total + (zeros as i64) * length
+            pos = pos + 2 + length
+    while pos >= 0 && pos < data.length do
+        total = total + (data[pos] as i64)
+        pos = pos + 1
+    total
+
+/// The checksum of `decode` over `data`, `passes` times: the host times the whole call.
+export def run :: ref [ubyte] -> i64 -> i64
+fn run data passes =
+    let mut total = 0
+    for _ in 1 ..= passes do
+        total = total + decode data
+    total

@@ -674,6 +674,35 @@ fn trap_sites_proven_by_asserts_and_masks() {
 }
 
 #[test]
+fn trap_sites_proven_by_slack_windows() {
+    // PR15: an index and a slice at a moving position, proven by the window of the condition.
+    let model = one(
+        "def scan :: ref [i64] -> i64 -> i64 = \\data step ->\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 4 do\n        total = total + data[pos + 3] + (ref data[pos ..< pos + 4]).length + data[pos + 4]\n        pos = pos + step\n    total\n",
+    );
+    let traps: Vec<_> = facts_of(&model, "Main", "Main.scan")["trap_sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| {
+            (
+                site["kind"].as_str().unwrap().to_owned(),
+                site["proven"].as_bool().unwrap(),
+                site["span"]["line"].as_u64().unwrap(),
+                site["span"]["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        traps,
+        [
+            ("bounds_check".into(), true, 5, 25),
+            ("bounds_check".into(), true, 5, 41),
+            ("bounds_check".into(), false, 5, 78)
+        ]
+    );
+}
+
+#[test]
 fn trap_sites_proven_and_unproven() {
     let model = kg_basic();
     let traps = |name: &str| {

@@ -131,12 +131,14 @@ fn shape count =
     total
 ";
 
+// PR15 proves the counter of `while i < values.length` (`COUNTER_WHILE`); `i <= values.length`
+// leaves the window no room for the read, and the read at `i == values.length` traps.
 const WHILE: &str = r"export def shape :: i64 -> i64
 fn shape count =
     let values = new [i64](count, \i -> i * 3 + 1)
     let mut total = 0
     let mut i = 0
-    while i < values.length do
+    while i <= values.length do
         total = total + values[i]
         i = i + 1
     total
@@ -1083,35 +1085,562 @@ fn shape data =
     ),
 ];
 
-/// The calls of the checked `Simd.load`/`Simd.store` wrappers in the functions of `Main`. A proved
-/// access is written in place without its check; the unused wrapper (and the closure thunk of every
-/// function) stays in the text until LLVM removes it.
-fn checked_simd_calls(ir: &str) -> usize {
+/// The calls of the checked wrappers whose names contain one of `wrappers` in the functions of
+/// `Main`. A proved access is written in place without its check; the unused wrapper (and the
+/// closure thunk of every function) stays in the text until LLVM removes it.
+fn checked_calls(ir: &str, wrappers: &[&str]) -> usize {
     let mut user = false;
     ir.lines()
         .filter(|line| {
             if line.starts_with("define ") {
                 user = line.contains("@tz.fn.Main.");
             }
-            user && line.contains(" call ")
-                && (line.contains("$builtin.Simd.load") || line.contains("$builtin.Simd.store"))
+            user && line.contains(" call ") && wrappers.iter().any(|name| line.contains(name))
         })
         .count()
 }
+
+const SIMD_WRAPPERS: [&str; 2] = ["$builtin.Simd.load", "$builtin.Simd.store"];
 
 #[test]
 fn simd_accesses_in_windows_emit_no_bounds_guard() {
     for (name, source) in SIMD_PROVEN {
         for wasm in [false, true] {
             let ir = emitted(source, wasm, None).ir;
-            assert_eq!(checked_simd_calls(&ir), 0, "{name}\n{ir}");
+            assert_eq!(checked_calls(&ir, &SIMD_WRAPPERS), 0, "{name}\n{ir}");
             assert!(ir.contains(", align 1"), "{name}");
         }
     }
     for (name, source) in SIMD_RETAINED {
         for wasm in [false, true] {
             let ir = emitted(source, wasm, None).ir;
-            assert!(checked_simd_calls(&ir) > 0, "{name} keeps its check");
+            assert!(
+                checked_calls(&ir, &SIMD_WRAPPERS) > 0,
+                "{name} keeps its check"
+            );
         }
+    }
+}
+
+// PR15: the window `0 <= pos` and `pos <= len - k` (or `pos < len - k`, `len - pos >= k`) of a
+// condition proves the reads at `pos + c` with `c + width <= k` until `pos` moves; `pos = pos + c`
+// leaves `k - c`. The position here moves by a step that the data decides.
+const COUNTER_WHILE: &str = r"export def shape :: i64 -> i64
+fn shape count =
+    let values = new [i64](count, \i -> i * 3 + 1)
+    let mut total = 0
+    let mut i = 0
+    while i < values.length do
+        total = total + values[i]
+        i = i + 1
+    total
+";
+
+const SUM: &str = r"def sum :: ref [i64] -> i64
+fn sum part =
+    let mut total = 0
+    for i in 0 ..< part.length do
+        total = total + part[i]
+    total
+";
+
+const PR15_PROVEN: [(&str, &str); 6] = [
+    (
+        "variable step",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos] + data[pos + 15]
+        pos = pos + 1 + (data[pos + 7] & 7)
+    total
+",
+    ),
+    ("counter while", COUNTER_WHILE),
+    (
+        "literal steps",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos]
+        pos += 8
+        total = total + data[pos + 7]
+        pos += 8
+    total
+",
+    ),
+    (
+        "slices",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 8 do
+        total = total + sum (ref data[pos + 2 ..< pos + 6]) + sum (ref data[pos ..= pos + 7])
+        pos = pos + 1 + (data[pos] & 3)
+    total
+",
+    ),
+    (
+        "outer window",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos < data.length do
+        if data[pos] == 0 && pos <= data.length - 3 then
+            total = total + data[pos + 1] + data[pos + 2]
+            pos = pos + 3
+        else
+            pos = pos + 1
+    total
+",
+    ),
+    (
+        "guarded parameter",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data pos =
+    if pos >= 0 && pos <= data.length - 4 then data[pos] + data[pos + 1] + data[pos + 2] + data[pos + 3] else 0
+",
+    ),
+];
+
+// The same reads where the window does not cover them: each keeps its check.
+const PR15_RETAINED: [(&str, &str, &str); 7] = [
+    (
+        "past the slack",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos + 16]
+        pos = pos + 1 + (data[pos] & 7)
+    total
+",
+        "data[pos + 16]",
+    ),
+    (
+        "may be negative",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    let mut pos = start
+    let mut total = 0
+    while pos <= data.length - 16 do
+        total = total + data[pos]
+        pos = pos + 16
+    total
+",
+        "data[pos]",
+    ),
+    (
+        "after the step",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos]
+        pos += 8
+        total = total + data[pos + 12]
+        pos += 8
+    total
+",
+        "data[pos + 12]",
+    ),
+    (
+        "inner loop",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        for _ in 0 ..< 4 do
+            total = total + data[pos]
+            pos = pos + 6
+    total
+",
+        "data[pos]",
+    ),
+    (
+        "slice past the slack",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 8 do
+        total = total + sum (ref data[pos ..< pos + 9])
+        pos = pos + 1 + (data[pos] & 3)
+    total
+",
+        "(ref data[pos ..< pos + 9])",
+    ),
+    (
+        "reversed slice",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 8 do
+        total = total + sum (ref data[pos + 4 ..< pos + 2])
+        pos = pos + 1 + (data[pos] & 3)
+    total
+",
+        "(ref data[pos + 4 ..< pos + 2])",
+    ),
+    (
+        "lent position",
+        r"def advance :: ref mut i64 -> unit
+fn advance pos = { deref pos = deref pos + 1; }
+
+export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 4 do
+        total = total + data[pos]
+        advance (ref mut pos)
+    total
+",
+        "data[pos]",
+    ),
+];
+
+#[test]
+fn slack_windows_prove_reads_until_the_position_moves() {
+    for (name, source) in PR15_PROVEN {
+        let source = format!("{SUM}\n{source}");
+        // The public entry checks the array that the host passes, a site named `shape`.
+        let sites: Vec<String> = sites_in(&source, TrapKind::BoundsCheck, Some(Edition::E2028))
+            .into_iter()
+            .filter(|site| site != "shape")
+            .collect();
+        assert_eq!(sites, Vec::<String>::new(), "{name}");
+    }
+    for (name, source, read) in PR15_RETAINED {
+        let source = format!("{SUM}\n{source}");
+        let sites = sites_in(&source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+    }
+}
+
+const BYTES_WRAPPERS: [&str; 1] = ["$builtin.Bytes."];
+
+// PR15: the `Bytes` word accesses and `Simd.load` in the windows of a moving position.
+const PR15_ACCESSES: [(&str, &str); 4] = [
+    (
+        "vector at a variable step",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        let lanes: i8ux16 = Simd.load data pos
+        total = total + (Simd.to_bitmask (Simd.eq lanes (Simd.splat 0ubyte))) as i64
+        pos = pos + 1 + ((data[pos] as i64) & 15)
+    total
+",
+    ),
+    (
+        "words at a variable step",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        let word = Bytes.load_u64_le pos data
+        let half = Bytes.load_u32_be (pos + 8) data
+        let last = Bytes.load_u16_le (pos + 14) data
+        total = total + (word as i64) + (half as i64) + (last as i64)
+        pos = pos + 1 + ((data[pos] as i64) & 15)
+    total
+",
+    ),
+    (
+        "stored words",
+        r"def fill :: ref mut [ubyte..] -> unit
+fn fill out =
+    let mut at = 0
+    while at >= 0 && at <= out.length - 8 do
+        Bytes.store_u64_be at 258i64u out
+        Bytes.store_u16_le (at + 6) 513i16u out
+        at = at + 8
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count >= 0)
+    let mut bytes = new [ubyte](count, \_ -> 0ubyte)
+    fill (ref mut bytes)
+    bytes.length
+",
+    ),
+    (
+        "word in an outer window",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos < data.length do
+        if data[pos] == 0ubyte && pos <= data.length - 5 then
+            total = total + (Bytes.load_u32_le (pos + 1) data) as i64
+            pos = pos + 5
+        else
+            pos = pos + 1
+    total
+",
+    ),
+];
+
+// The same accesses where the window does not cover the word: each keeps its check.
+const PR15_ACCESSES_RETAINED: [(&str, &str); 3] = [
+    (
+        "word past the slack",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + (Bytes.load_u64_le (pos + 9) data) as i64
+        pos = pos + 1 + ((data[pos] as i64) & 15)
+    total
+",
+    ),
+    (
+        "word that may be negative",
+        r"export def shape :: ref [ubyte] -> i64 -> i64
+fn shape data start =
+    let mut pos = start
+    let mut total = 0
+    while pos <= data.length - 8 do
+        total = total + (Bytes.load_u64_le pos data) as i64
+        pos = pos + 8
+    total
+",
+    ),
+    (
+        "store after the step",
+        r"def fill :: ref mut [ubyte..] -> unit
+fn fill out =
+    let mut at = 0
+    while at >= 0 && at <= out.length - 8 do
+        at = at + 4
+        Bytes.store_u64_le at 1i64u out
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count >= 0)
+    let mut bytes = new [ubyte](count, \_ -> 0ubyte)
+    fill (ref mut bytes)
+    bytes.length
+",
+    ),
+];
+
+#[test]
+fn byte_words_and_vectors_in_slack_windows_emit_no_bounds_guard() {
+    let wrappers = [SIMD_WRAPPERS.as_slice(), BYTES_WRAPPERS.as_slice()].concat();
+    for (name, source) in PR15_ACCESSES {
+        for wasm in [false, true] {
+            let ir = emitted(source, wasm, Some(Edition::E2028)).ir;
+            assert_eq!(checked_calls(&ir, &wrappers), 0, "{name}\n{ir}");
+            assert!(ir.contains(", align 1"), "{name}");
+        }
+    }
+    for (name, source) in PR15_ACCESSES_RETAINED {
+        for wasm in [false, true] {
+            let ir = emitted(source, wasm, Some(Edition::E2028)).ir;
+            assert!(
+                checked_calls(&ir, &BYTES_WRAPPERS) > 0,
+                "{name} keeps its check"
+            );
+        }
+    }
+}
+
+#[test]
+fn pr15_proofs_add_no_llvm_facts() {
+    // As F12: the removed checks leave no `llvm.assume` or `!range` of their own behind.
+    let sources = PR15_PROVEN
+        .iter()
+        .map(|(name, source)| (*name, format!("{SUM}\n{source}")))
+        .chain(
+            PR15_ACCESSES
+                .iter()
+                .map(|(name, source)| (*name, (*source).to_owned())),
+        );
+    for (name, source) in sources {
+        let module = tsuzuri::analyze_with_edition(&source, Edition::E2028).unwrap();
+        for flags in [RangeFlags::Off, RangeFlags::Proven] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: tsuzuri::llvm::Allocator::System,
+                f16: tsuzuri::llvm::F16Path::Soft,
+            };
+            let ir = emit_with_range_flags(&module, options, flags).unwrap();
+            assert!(!ir.contains("!range"), "{name} {flags:?}: !range");
+            assert_eq!(
+                assumes_beyond_lengths(&ir),
+                Vec::<String>::new(),
+                "{name} {flags:?}"
+            );
+        }
+    }
+}
+
+// PR15: a condition that assigns the position after the terms that compare it describes the old
+// value, so it opens no window: every access below keeps its check (D12). The four accesses are the
+// arms of one `match`, each of which a window of slack 16 would cover.
+const ACCESSES: &str = "match kind with
+            | 0 -> (data[pos] as i64)
+            | 1 -> (Bytes.load_u32_le pos data) as i64
+            | 2 -> (ref data[pos ..< pos + 4]).length
+            | _ -> { let lanes: i8ux16 = Simd.load data pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }";
+
+/// The shapes of `if`, `while` and `assert` whose condition moves `pos` by 16, with `pos >= 0` in
+/// the condition or with `pos` a counter whose step lies in the window of an enclosing loop.
+fn condition_assigns() -> [(&'static str, String); 6] {
+    [
+        (
+            "if with pos >= 0",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64 -> i64
+fn shape data start kind =
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 16 && {{ pos = pos + 16; true }} then
+        {ACCESSES}
+    else
+        -1
+"
+            ),
+        ),
+        (
+            "if of a counter",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64
+fn shape data kind =
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 do
+        if pos <= data.length - 16 && {{ pos = pos + 16; true }} then
+            total = total + {ACCESSES}
+    total
+"
+            ),
+        ),
+        (
+            "while with pos >= 0",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64 -> i64
+fn shape data start kind =
+    let mut pos = start
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 && {{ pos = pos + 16; true }} do
+        total = total + {ACCESSES}
+    total
+"
+            ),
+        ),
+        (
+            "while of a counter",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64
+fn shape data kind =
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 && {{ pos = pos + 16; true }} do
+        total = total + {ACCESSES}
+    total
+"
+            ),
+        ),
+        (
+            "assert with pos >= 0",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64 -> i64
+fn shape data start kind =
+    let mut pos = start
+    assert (pos >= 0 && pos <= data.length - 16 && {{ pos = pos + 16; true }})
+    {ACCESSES}
+"
+            ),
+        ),
+        (
+            "assert of a counter",
+            format!(
+                "export def shape :: ref [ubyte] -> i64 -> i64
+fn shape data kind =
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 do
+        assert (pos <= data.length - 16 && {{ pos = pos + 16; true }})
+        total = total + {ACCESSES}
+    total
+"
+            ),
+        ),
+    ]
+}
+
+/// The programs of the review that read past the end before D12: a far jump, a lexer step, and a
+/// counter stepped inside the condition of an `if`.
+const CONDITION_ASSIGNS_PROGRAMS: [(&str, &str, &str); 3] = [
+    (
+        "jump",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 1 && { pos = pos + 100000000; true } then data[pos] else -1
+",
+        "data[pos]",
+    ),
+    (
+        "lexer",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 2 && (if data[pos] == 0 then { pos = pos + 1; true } else false) then data[pos + 1] else -1
+",
+        "data[pos + 1]",
+    ),
+    (
+        "counter",
+        r"export def shape :: ref [i64] -> i64
+fn shape xs =
+    let mut i = 0
+    let mut total = 0
+    while i < xs.length do
+        if i < xs.length && { i = i + 1; true } then total = total + xs[i] else ()
+    total
+",
+        "xs[i]",
+    ),
+];
+
+#[test]
+fn a_condition_that_assigns_the_position_keeps_every_check() {
+    for (name, source) in condition_assigns() {
+        let sites = sites_in(&source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        for read in ["data[pos]", "(ref data[pos ..< pos + 4])"] {
+            assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+        }
+        for wasm in [false, true] {
+            let ir = emitted(&source, wasm, Some(Edition::E2028)).ir;
+            assert!(checked_calls(&ir, &BYTES_WRAPPERS) > 0, "{name}: Bytes");
+            assert!(
+                checked_calls(&ir, &["$builtin.Simd.load"]) > 0,
+                "{name}: Simd.load"
+            );
+        }
+    }
+    for (name, source, read) in CONDITION_ASSIGNS_PROGRAMS {
+        let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
     }
 }

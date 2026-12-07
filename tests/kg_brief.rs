@@ -198,21 +198,24 @@ fn shop_graph() -> KgData {
 
 #[test]
 fn card_fit_drops_the_lowest_priority_first() {
-    // Appendix E-1: the L2 card of `Cart.total` at smaller and smaller limits.
+    // Appendix E-1: the L2 card of `Cart.total` at smaller and smaller limits. Since PR15 proves
+    // the index of `Cart.total`, the card has no `sites:` line (14 characters): 384 - 14 = 370.
     let graph = shop_graph();
     let card = |limit| brief::l2(&graph, "Acme::Shop::Cart.total", limit).unwrap();
     let length = |text: &str| text.chars().count();
-    assert_eq!(length(&card(700)), 384);
-    assert_eq!(length(&card(330)), 315);
+    assert_eq!(length(&card(700)), 370);
+    assert_eq!(length(&card(330)), 301);
     assert!(card(330).ends_with(&format!("{ELLIPSIS}1 more\n")));
-    assert_eq!(length(&card(280)), 204);
+    assert_eq!(length(&card(280)), 190);
     assert!(card(280).ends_with(&format!(
         "callees (1): Acme::Shop::Cart.line_total\n{ELLIPSIS}2 more\n"
     )));
-    assert_eq!(length(&card(200)), 163);
-    assert!(card(200).ends_with(&format!("sites: trap 1\n{ELLIPSIS}3 more\n")));
+    assert_eq!(length(&card(160)), 149);
+    assert!(card(160).ends_with(&format!(
+        "doc: The price of all lines in cents.\n{ELLIPSIS}3 more\n"
+    )));
     assert_eq!(length(&card(100)), 93);
-    assert!(card(100).ends_with(&format!("{ELLIPSIS}6 more\n")));
+    assert!(card(100).ends_with(&format!("{ELLIPSIS}5 more\n")));
     assert_eq!(
         card(40),
         format!("Acme::Shop::Cart.total\ndef | public | C{ELLIPSIS}")

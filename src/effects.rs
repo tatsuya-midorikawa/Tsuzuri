@@ -2277,14 +2277,25 @@ impl<'s, 'a> Scan<'s, 'a> {
                     }
                 }
                 // F19: a `Simd.load`/`Simd.store` that the range facts prove in range cannot trap,
-                // as the emitter writes it without its check; the call does nothing else.
-                if crate::ranges::simd_access(self.state.module, callee, arguments.len()).is_some()
+                // as the emitter writes it without its check; the call does nothing else. PR15: nor
+                // can a `Bytes` word load or store.
+                let module = self.state.module;
+                let proven = if crate::ranges::simd_access(module, callee, arguments.len())
+                    .is_some()
+                {
+                    Some((&arguments[1], "proven-simd-access"))
+                } else if crate::ranges::bytes_access(module, callee, arguments.len()).is_some() {
+                    Some((&arguments[0], "proven-bytes-access"))
+                } else {
+                    None
+                };
+                if let Some((offset, reason)) = proven
                     && self
                         .facts
                         .as_ref()
-                        .is_some_and(|facts| facts.simd_access_in_bounds(&arguments[1]))
+                        .is_some_and(|facts| facts.access_in_bounds(offset))
                 {
-                    self.exempt(Effect::Trap, span, "proven-simd-access");
+                    self.exempt(Effect::Trap, span, reason);
                     for value in arguments.iter().rev() {
                         stack.push(Item::Node(value, read(false)));
                     }
@@ -2720,6 +2731,13 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // values` becomes where an exclusive slice is expected (C08): `0..length` is valid.
                 if start.is_none() && end.is_none() {
                     self.exempt(Effect::Trap, span, "whole-view");
+                } else if self
+                    .facts
+                    .as_ref()
+                    .is_some_and(|facts| facts.slice_in_bounds(expression))
+                {
+                    // PR15: the emitter writes a proven slice without its check.
+                    self.exempt(Effect::Trap, span, "proven-slice");
                 } else {
                     self.source(Effect::Trap, span, "slice");
                 }
