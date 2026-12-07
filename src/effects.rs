@@ -783,8 +783,13 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B23
-        ParallelInit | ParallelMap | ParallelMapRef | ParallelReduce => {
+        // B23 / F22
+        ParallelInit
+        | ParallelInitWith
+        | ParallelInitWithWorker
+        | ParallelMap
+        | ParallelMapRef
+        | ParallelReduce => {
             facts(Some(Effect::Task), true, false, false, true, false, None)
         }
         // TZ11: the children may wait for each other, and a deadlock among them traps at the call.

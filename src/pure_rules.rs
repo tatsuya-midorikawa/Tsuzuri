@@ -222,6 +222,7 @@ fn closed_task_operation(builtin: Builtin) -> bool {
     matches!(
         builtin,
         Builtin::ParallelInit
+            | Builtin::ParallelInitWith
             | Builtin::ParallelMap
             | Builtin::ParallelMapRef
             | Builtin::ParallelReduce
@@ -680,6 +681,12 @@ impl<'a> Scanner<'a> {
                     K::Parallel(Builtin::RoutineScope, _) => {
                         Some(Effect::Builtin(Builtin::RoutineScope, Category::Task))
                     }
+                    // F22: Parallel.init_with_worker shares mutable per-worker state across
+                    // dynamically assigned indices, so it is not statically sequential-equivalent.
+                    K::Parallel(Builtin::ParallelInitWithWorker, _) => Some(Effect::Builtin(
+                        Builtin::ParallelInitWithWorker,
+                        Category::Task,
+                    )),
                     K::Parallel(_, arguments) => {
                         let mut closed = true;
                         for argument in arguments

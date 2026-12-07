@@ -134,6 +134,8 @@ impl Builtin {
         Self::StringIsWellFormed,
         Self::StringToWellFormed,
         Self::ParallelInit,
+        Self::ParallelInitWith,
+        Self::ParallelInitWithWorker,
         Self::ParallelMap,
         Self::ParallelMapRef,
         Self::ParallelReduce,
@@ -660,6 +662,8 @@ impl Builtin {
             Self::StringIsWellFormed => "String.is_well_formed",
             Self::StringToWellFormed => "String.to_well_formed",
             Self::ParallelInit => "Parallel.init",
+            Self::ParallelInitWith => "Parallel.init_with",
+            Self::ParallelInitWithWorker => "Parallel.init_with_worker",
             Self::ParallelMap => "Parallel.map",
             Self::ParallelMapRef => "Parallel.map_ref",
             Self::ParallelReduce => "Parallel.reduce",
@@ -2493,6 +2497,58 @@ impl Builtin {
                     ty: a(),
                 }],
             ),
+            Self::ParallelInitWith => {
+                let shared = || Reference(Box::new(Var("s")), false);
+                (
+                    vec![
+                        Concrete(Type::I64),
+                        shared(),
+                        BuiltinType::Function(vec![shared(), Concrete(Type::I64)], Box::new(a())),
+                    ],
+                    Array(Box::new(a())),
+                    vec![
+                        BuiltinConstraint {
+                            class: "Sync",
+                            ty: Var("s"),
+                        },
+                        BuiltinConstraint {
+                            class: "Send",
+                            ty: a(),
+                        },
+                    ],
+                )
+            }
+            Self::ParallelInitWithWorker => {
+                let shared = || Reference(Box::new(Var("s")), false);
+                let worker = || Var("w");
+                let worker_mut = || Reference(Box::new(worker()), true);
+                (
+                    vec![
+                        Concrete(Type::I64),
+                        shared(),
+                        BuiltinType::Function(vec![Concrete(Type::Unit)], Box::new(worker())),
+                        BuiltinType::Function(
+                            vec![shared(), worker_mut(), Concrete(Type::I64)],
+                            Box::new(a()),
+                        ),
+                    ],
+                    Array(Box::new(a())),
+                    vec![
+                        BuiltinConstraint {
+                            class: "Sync",
+                            ty: Var("s"),
+                        },
+                        BuiltinConstraint {
+                            class: "Send",
+                            ty: worker(),
+                        },
+                        BuiltinConstraint {
+                            class: "Send",
+                            ty: a(),
+                        },
+                    ],
+                )
+            }
             Self::ParallelMap | Self::ParallelMapRef => {
                 let input = if self == Self::ParallelMapRef {
                     Reference(Box::new(a()), false)
@@ -3121,6 +3177,8 @@ impl Builtin {
         matches!(
             self,
             Self::ParallelInit
+                | Self::ParallelInitWith
+                | Self::ParallelInitWithWorker
                 | Self::ParallelMap
                 | Self::ParallelMapRef
                 | Self::ParallelReduce
@@ -3130,12 +3188,21 @@ impl Builtin {
         )
     }
 
-    /// The argument of a parallel operation that holds the callback.
+    /// The primary argument of a parallel operation that holds the callback.
     pub(crate) fn parallel_callback(self) -> usize {
         match self {
-            Self::RoutineScope | Self::ParallelForEachChunkWith => 2,
+            Self::ParallelInitWithWorker => 3,
+            Self::RoutineScope | Self::ParallelForEachChunkWith | Self::ParallelInitWith => 2,
             Self::ParallelInit | Self::ParallelReduce | Self::ParallelForEachChunk => 1,
             _ => 0,
+        }
+    }
+
+    /// Whether argument `index` of a parallel operation is a callback that runs on workers.
+    pub(crate) fn is_parallel_callback(self, index: usize) -> bool {
+        match self {
+            Self::ParallelInitWithWorker => matches!(index, 2 | 3),
+            _ => index == self.parallel_callback(),
         }
     }
 

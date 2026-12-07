@@ -69,6 +69,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::TimeAfterFunc
         | Builtin::ContextAfterFunc
         | Builtin::ParallelInit
+        | Builtin::ParallelInitWith
+        | Builtin::ParallelInitWithWorker
         | Builtin::ParallelMap
         | Builtin::ParallelMapRef
         | Builtin::ParallelReduce
@@ -714,11 +716,10 @@ impl<'a> Checker<'a> {
                 }
             }
 
-            // `Routine.scope` and `Parallel.*` run their callback across tzroutines / workers.
+            // `Routine.scope` and `Parallel.*` run their callback(s) across tzroutines / workers.
             K::Parallel(builtin, arguments) => {
-                let callback_index = builtin.parallel_callback();
                 for (index, arg) in arguments.iter().enumerate() {
-                    if index == callback_index {
+                    if builtin.is_parallel_callback(index) {
                         self.visit_spawned_arg(arg, expression.span);
                     } else {
                         self.visit(arg);

@@ -200,7 +200,9 @@ fn inspect(
     match &expression.kind {
         TypedExprKind::Parallel(builtin, arguments) => {
             let callback = match builtin {
-                Builtin::ParallelForEachChunkWith => arguments.get(2)?,
+                Builtin::ParallelForEachChunkWith | Builtin::ParallelInitWith => {
+                    arguments.get(2)?
+                }
                 Builtin::ParallelInit | Builtin::ParallelReduce | Builtin::ParallelForEachChunk => {
                     arguments.get(1)?
                 }
