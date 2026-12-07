@@ -645,6 +645,35 @@ fn loops_kinds() {
 }
 
 #[test]
+fn trap_sites_proven_by_asserts_and_masks() {
+    // PR10: the knowledge graph records the verdicts that remove the emitter's checks.
+    let model = one(
+        "def lookup :: ref [i64] -> i64 -> i64 = \\table h ->\n    assert (table.length >= 16)\n    table[h & 15] + table[h & 31]\n",
+    );
+    let traps: Vec<_> = facts_of(&model, "Main", "Main.lookup")["trap_sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| {
+            (
+                site["kind"].as_str().unwrap().to_owned(),
+                site["proven"].as_bool().unwrap(),
+                site["span"]["line"].as_u64().unwrap(),
+                site["span"]["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        traps,
+        [
+            ("assert".into(), false, 2, 5),
+            ("bounds_check".into(), true, 3, 5),
+            ("bounds_check".into(), false, 3, 21)
+        ]
+    );
+}
+
+#[test]
 fn trap_sites_proven_and_unproven() {
     let model = kg_basic();
     let traps = |name: &str| {

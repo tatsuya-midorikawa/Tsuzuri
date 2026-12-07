@@ -298,6 +298,42 @@ fn indexes_need_a_proof() {
 }
 
 #[test]
+fn masks_lengths_and_array_fields_prove_indices() {
+    // PR10: the effect summary reads the verdicts of the emitter's proofs.
+    no_trap(
+        "def f :: ref [i64] -> i64 -> i64 = \\xs h -> if xs.length >= 16 then xs[h & 15] else 0",
+    );
+    no_trap(
+        "def f :: ref [i64] -> ubyte -> i64 = \\xs b -> if xs.length > 255 then xs[b as i64] else 0",
+    );
+    trap(
+        "def f :: ref [i64] -> ubyte -> i64 = \\xs b -> if xs.length > 254 then xs[b as i64] else 0",
+        "indexes without a proof",
+    );
+    no_trap("def f :: i64 -> i64 = \\h ->\n    let xs = [1, 2, 3, 4]\n    xs[h & 3]");
+    trap(
+        "def f :: i64 -> i64 = \\h ->\n    let xs = [1, 2, 3, 4]\n    xs[h & 4]",
+        "indexes without a proof",
+    );
+    no_trap(
+        "def f :: ref [i64] -> i64 -> i64 -> i64 = \\xs m h -> if m >= 0 && m < xs.length then xs[h & m] else 0",
+    );
+    trap(
+        "def f :: ref [i64] -> i64 -> i64 -> i64 = \\xs m h -> if m < xs.length then xs[h & m] else 0",
+        "indexes without a proof",
+    );
+    let field = |guard: &str| {
+        analyze(&format!(
+            "record Table {{ slots: [i64] }}\n@no_trap\ndef f :: ref Table -> i64 -> i64 = \\t h -> if {guard} then t.slots[h & 7] else 0\n{MAIN}"
+        ))
+        .map(|_| ())
+        .map_err(|error| error.code)
+    };
+    assert_eq!(field("t.slots.length >= 8"), Ok(()));
+    assert_eq!(field("t.slots.length >= 7"), Err("E1031"));
+}
+
+#[test]
 fn guard_with_or_proves_the_else_branch() {
     no_trap(
         "def f :: ref [i64] -> i64 -> i64 = \\xs i -> if i < 0 || i >= xs.length then 0 else xs[i]",

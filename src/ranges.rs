@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
-    CheckedFunction, CheckedModule, FunctionRef, Local, ModuleOrigin, PatternStep, Type, TypedExpr,
-    TypedExprKind,
+    Builtin, CheckedFunction, CheckedModule, FunctionRef, Local, ModuleOrigin, PatternStep, Type,
+    TypedExpr, TypedExprKind,
 };
 use crate::interval::Interval;
 use crate::syntax::BinaryOp;
 
+#[path = "ranges_flow.rs"]
+mod flow;
 #[path = "ranges_intervals.rs"]
 mod intervals;
 
@@ -20,21 +22,42 @@ const MINUS_ONE: u128 = u128::MAX >> 64;
 /// Integer literals below this are non-negative `i64` values.
 const SIGNED_LIMIT: u128 = 1 << 63;
 
+/// An array that an index reads: an array local, or an array field of the record that a local
+/// holds or references, named by the fields from the local to it (PR10).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Target {
+    local: usize,
+    fields: Vec<usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RangeFacts {
-    /// Loop local -> array local; the local lies in `[0, len(array) - 1]` (R1, R2).
-    below_length: BTreeMap<usize, usize>,
+    /// Loop local -> array; the local lies in `[0, len(array) - 1]` (R1, R2).
+    below_length: BTreeMap<usize, Target>,
     /// Loop local -> inclusive constant interval (R3).
     constant: BTreeMap<usize, (u64, u64)>,
     /// Array local -> statically known length (R4).
     lengths: BTreeMap<usize, u64>,
-    /// Locals declared once and never assigned or mutably borrowed.
+    /// Locals declared once and never assigned or mutably borrowed as a whole. A write into an
+    /// element or a field leaves a local here (PR10): no array changes its length that way, and
+    /// `replaced` names the fields that are written as a whole.
     stable: BTreeSet<usize>,
+    /// Stable local -> its fields that are assigned or mutably borrowed as a whole, as the fields
+    /// from the local (PR10). The arrays in and below such a field can change their length.
+    replaced: BTreeMap<usize, Vec<Vec<usize>>>,
     /// The stable locals that are not declared `mut`: what is known of their values (PR02) holds
     /// wherever they are read.
     fixed: BTreeSet<usize>,
-    /// `(index local, array local)` pairs from enclosing `if` conditions (R5), innermost last.
-    guards: Vec<(usize, usize)>,
+    /// `(index local, array)` pairs from enclosing `if` conditions (R5) and earlier `assert`s of
+    /// the block (PR10), innermost last.
+    guards: Vec<(usize, Target)>,
+    /// `(array, n)`: `len(array) >= n`, from enclosing `if` conditions and earlier `assert`s of
+    /// the block (PR10), innermost last.
+    min_lengths: Vec<(Target, u64)>,
+    /// The index expressions, by address, that the walk of `flow` proves in range (PR10). It
+    /// walks the body that the facts are asked about, so the emitter, the effect summary and the
+    /// knowledge graph find the same expressions here.
+    proven: BTreeSet<usize>,
     /// The values of immutable integer locals: loop counters, `let` values and what the enclosing
     /// `if` conditions prove (PR02). A local without an entry can have any value of its type.
     values: BTreeMap<usize, Interval>,
@@ -49,6 +72,7 @@ pub(crate) struct RangeFacts {
 pub(crate) struct Entered {
     guards: usize,
     narrowed: usize,
+    lengths: usize,
 }
 
 /// The facts of `function`. The integer intervals (PR02) are tracked only when `intervals` is set,
@@ -82,33 +106,84 @@ fn analyze_within(
         scan.visit(module, expression);
         work.extend(expression.children());
     }
-    scan.finish(intervals)
+    let indexes = scan.indexes;
+    let mut facts = scan.finish(intervals);
+    if indexes {
+        flow::prove(module, &function.body, &mut facts);
+    }
+    facts
 }
 
 impl RangeFacts {
     /// Whether `array[index]` is provably within the array's length.
     pub(crate) fn index_in_bounds(&self, array: &TypedExpr, index: &TypedExpr) -> bool {
-        if !matches!(array.ty, Type::Array(_)) {
-            return false;
-        }
-        let Some(array) = root(array).filter(|id| self.stable.contains(id)) else {
+        self.proven.contains(&address(index)) || self.local_proof(array, index)
+    }
+
+    /// What the loop, literal and guard facts prove of `array[index]` here, where the index is
+    /// a local or a literal (F12).
+    fn local_proof(&self, array: &TypedExpr, index: &TypedExpr) -> bool {
+        let Some(array) = self.array_target(array) else {
             return false;
         };
+        let literal = self.literal_length(&array);
         match &index.kind {
             TypedExprKind::Local(local) if index.ty == Type::I64 => {
                 self.below_length.get(local) == Some(&array)
-                    || self.guards.contains(&(*local, array))
+                    || self.guarded(*local, &array)
                     || matches!(
-                        (self.constant.get(local), self.lengths.get(&array)),
-                        (Some((_, high)), Some(length)) if high < length
+                        (self.constant.get(local), literal),
+                        (Some((_, high)), Some(length)) if *high < length
                     )
             }
-            TypedExprKind::Int(value) => self
-                .lengths
-                .get(&array)
-                .is_some_and(|length| *value < u128::from(*length)),
+            TypedExprKind::Int(value) => literal.is_some_and(|length| *value < u128::from(length)),
             _ => false,
         }
+    }
+
+    /// The array that `array` names, when it is an array whose length cannot change here.
+    fn array_target(&self, array: &TypedExpr) -> Option<Target> {
+        if !matches!(array.ty, Type::Array(_)) {
+            return None;
+        }
+        target(array).filter(|target| self.length_stable(target))
+    }
+
+    /// Whether no assignment or mutable borrow of the function can replace the array `target`
+    /// or a record or reference that holds it (PR10).
+    fn length_stable(&self, target: &Target) -> bool {
+        self.stable.contains(&target.local)
+            && self
+                .replaced
+                .get(&target.local)
+                .is_none_or(|paths| !paths.iter().any(|path| target.fields.starts_with(path)))
+    }
+
+    fn literal_length(&self, array: &Target) -> Option<u64> {
+        if array.fields.is_empty() {
+            self.lengths.get(&array.local).copied()
+        } else {
+            None
+        }
+    }
+
+    /// The length that `array` has at least, here: its literal length or what the enclosing
+    /// conditions and `assert`s prove.
+    fn min_length(&self, array: &Target) -> u64 {
+        self.min_lengths
+            .iter()
+            .filter(|(target, _)| target == array)
+            .map(|(_, length)| *length)
+            .chain(self.literal_length(array))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether a guard proves `0 <= local < len(array)` here.
+    fn guarded(&self, local: usize, array: &Target) -> bool {
+        self.guards
+            .iter()
+            .any(|(index, target)| *index == local && target == array)
     }
 
     /// Records what `condition` proves inside the `then` branch and returns what it pushed.
@@ -119,6 +194,7 @@ impl RangeFacts {
     ) -> Entered {
         let mut non_negative = BTreeSet::new();
         let mut below = Vec::new();
+        let mut bounds = Vec::new();
         let mut terms = vec![condition];
         while let Some(term) = terms.pop() {
             let TypedExprKind::Binary(operator, left, right) = &term.kind else {
@@ -131,19 +207,39 @@ impl RangeFacts {
             }
             non_negative.extend(lower_term(*operator, left, right));
             below.extend(upper_term(module, *operator, left, right));
+            bounds.extend(length_term(module, *operator, left, right));
         }
+        // The intervals first: an index that an earlier `assert` or this condition proves not
+        // negative needs no `i >= 0` of its own (PR10).
+        let narrowed = self.refine(module, condition, 0);
         let before = self.guards.len();
         for (index, array) in below {
-            if non_negative.contains(&index)
-                && self.stable.contains(&index)
-                && self.stable.contains(&array)
-            {
+            let positive = non_negative.contains(&index)
+                || self
+                    .values
+                    .get(&index)
+                    .is_some_and(|values| values.low >= 0);
+            if positive && self.stable.contains(&index) && self.length_stable(&array) {
                 self.guards.push((index, array));
+            }
+        }
+        let lengths = self.min_lengths.len();
+        for (array, strict, other) in bounds {
+            if !self.length_stable(&array) {
+                continue;
+            }
+            let Some(values) = self.interval(module, other) else {
+                continue;
+            };
+            let least = values.low + i128::from(strict);
+            if let Ok(least @ 1..) = u64::try_from(least) {
+                self.min_lengths.push((array, least));
             }
         }
         Entered {
             guards: self.guards.len() - before,
-            narrowed: self.refine(module, condition, 0),
+            narrowed,
+            lengths: self.min_lengths.len() - lengths,
         }
     }
 
@@ -176,7 +272,7 @@ impl RangeFacts {
         for (index, array) in below {
             if non_negative.contains(&index)
                 && self.stable.contains(&index)
-                && self.stable.contains(&array)
+                && self.length_stable(&array)
             {
                 self.guards.push((index, array));
             }
@@ -184,13 +280,21 @@ impl RangeFacts {
         Entered {
             guards: self.guards.len() - before,
             narrowed: 0,
+            lengths: 0,
         }
     }
 
     pub(crate) fn leave_condition(&mut self, entered: Entered) {
         self.guards.truncate(self.guards.len() - entered.guards);
         self.restore(self.undo.len() - entered.narrowed);
+        self.min_lengths
+            .truncate(self.min_lengths.len() - entered.lengths);
     }
+}
+
+/// The address that identifies an index expression of the body in `RangeFacts::proven`.
+fn address(expression: &TypedExpr) -> usize {
+    std::ptr::from_ref(expression).addr()
 }
 
 /// The comparison that holds when `operator` does not.
@@ -205,7 +309,7 @@ fn negate(operator: BinaryOp) -> Option<BinaryOp> {
 }
 
 enum Loop {
-    BelowLength(usize),
+    BelowLength(Target),
     Constant(u64, u64),
 }
 
@@ -216,9 +320,14 @@ struct Scan {
     mutable: BTreeSet<usize>,
     /// Ids declared more than once cannot carry facts.
     duplicated: BTreeSet<usize>,
+    /// The locals assigned or mutably borrowed as a whole.
     unstable: BTreeSet<usize>,
+    /// The fields of locals assigned or mutably borrowed as a whole (PR10).
+    replaced: BTreeMap<usize, Vec<Vec<usize>>>,
     loops: Vec<(usize, Loop)>,
     literals: Vec<(usize, u64)>,
+    /// Whether the function indexes an array, the only case where `flow` can prove anything.
+    indexes: bool,
 }
 
 impl Scan {
@@ -235,22 +344,38 @@ impl Scan {
         }
     }
 
-    /// Marks the local that an assignment or mutable borrow can replace.
+    /// Marks what an assignment or mutable borrow of `target` can replace: the local, or the
+    /// field of it that the place is. A place inside an element (of an array, a list or a union
+    /// payload) replaces nothing that has a length here: an element write keeps every length
+    /// (PR10).
     fn mutate(&mut self, target: &TypedExpr) {
         let mut place = target;
+        let mut fields = Vec::new();
+        let mut element = false;
         loop {
             match &place.kind {
                 TypedExprKind::Local(id) => {
-                    self.unstable.insert(*id);
+                    if !element && fields.is_empty() {
+                        self.unstable.insert(*id);
+                    } else if !element {
+                        fields.reverse();
+                        self.replaced.entry(*id).or_default().push(fields);
+                    }
                     return;
                 }
-                TypedExprKind::Field(inner, _)
-                | TypedExprKind::Index(inner, _)
-                | TypedExprKind::Dereference(inner)
+                TypedExprKind::Field(inner, field) => {
+                    fields.push(*field);
+                    place = inner.as_ref();
+                }
+                TypedExprKind::Index(inner, _)
                 | TypedExprKind::ListTail(inner, _)
+                | TypedExprKind::UnionPayload { value: inner, .. } => {
+                    element = true;
+                    place = inner.as_ref();
+                }
+                TypedExprKind::Dereference(inner)
                 | TypedExprKind::Borrow(inner, _)
-                | TypedExprKind::BorrowOperand(inner)
-                | TypedExprKind::UnionPayload { value: inner, .. } => place = inner.as_ref(),
+                | TypedExprKind::BorrowOperand(inner) => place = inner.as_ref(),
                 _ => return,
             }
         }
@@ -265,6 +390,9 @@ impl Scan {
                 if matches!(expression.ty, Type::Reference(_, true)) =>
             {
                 self.mutate(target);
+            }
+            TypedExprKind::Index(array, _) if matches!(array.ty, Type::Array(_)) => {
+                self.indexes = true;
             }
             TypedExprKind::Block { bindings, .. } => {
                 for (local, value) in bindings {
@@ -323,6 +451,7 @@ impl Scan {
         let fixed = stable.difference(&self.mutable).copied().collect();
         let mut facts = RangeFacts {
             stable,
+            replaced: self.replaced,
             fixed,
             steps: if intervals { intervals::STEP_BUDGET } else { 0 },
             ..RangeFacts::default()
@@ -332,7 +461,7 @@ impl Scan {
                 continue;
             }
             match kind {
-                Loop::BelowLength(array) if facts.stable.contains(&array) => {
+                Loop::BelowLength(array) if facts.length_stable(&array) => {
                     facts.below_length.insert(local, array);
                 }
                 Loop::Constant(low, high) => {
@@ -350,18 +479,36 @@ impl Scan {
     }
 }
 
-/// The local that an array expression names, looking through shared borrows and dereferences.
-fn root(array: &TypedExpr) -> Option<usize> {
+/// The array that an array expression names, looking through shared borrows and dereferences of
+/// references: an array local, a reference to an array, or the array field of a record that a
+/// local holds or references (PR10).
+fn target(array: &TypedExpr) -> Option<Target> {
     let mut place = array;
+    let mut fields = Vec::new();
     loop {
         match &place.kind {
-            TypedExprKind::Borrow(inner, false)
-            | TypedExprKind::BorrowOperand(inner)
-            | TypedExprKind::Dereference(inner) => place = inner.as_ref(),
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                place = inner.as_ref();
+            }
+            TypedExprKind::Dereference(inner) if matches!(inner.ty, Type::Reference(..)) => {
+                place = inner.as_ref();
+            }
+            TypedExprKind::Field(record, field) if matches!(record.ty, Type::Record(..)) => {
+                fields.push(*field);
+                place = record.as_ref();
+            }
             TypedExprKind::Local(id) => {
-                let array =
-                    matches!(place.ty, Type::Array(_)) || place.ty.slice_element().is_some();
-                return array.then_some(*id);
+                let referent = match &place.ty {
+                    Type::Reference(inner, _) => inner.as_ref(),
+                    ty => ty,
+                };
+                let named = if fields.is_empty() {
+                    matches!(referent, Type::Array(_)) || place.ty.slice_element().is_some()
+                } else {
+                    matches!(referent, Type::Record(..))
+                };
+                fields.reverse();
+                return named.then_some(Target { local: *id, fields });
             }
             _ => return None,
         }
@@ -376,16 +523,16 @@ fn is_array_length(module: &CheckedModule, id: usize) -> bool {
         && function.name.split(".$mono.").next() == Some("length")
 }
 
-/// `array.length` or std `Array.length array`, returning the array's local.
-fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<usize> {
+/// `array.length` or std `Array.length array`, returning the array.
+fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Target> {
     match &expression.kind {
-        TypedExprKind::Length(array) => root(array),
+        TypedExprKind::Length(array) => target(array),
         TypedExprKind::Call(callee, arguments) if arguments.len() == 1 => {
             let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
                 return None;
             };
             if is_array_length(module, id) {
-                root(&arguments[0])
+                target(&arguments[0])
             } else {
                 None
             }
@@ -394,8 +541,8 @@ fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<usize> 
     }
 }
 
-/// `len(array) - 1`, returning the array's local.
-fn last_index_root(module: &CheckedModule, expression: &TypedExpr) -> Option<usize> {
+/// `len(array) - 1`, returning the array.
+fn last_index_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Target> {
     let TypedExprKind::Binary(BinaryOp::Subtract, length, one) = &expression.kind else {
         return None;
     };
@@ -519,19 +666,39 @@ fn lower_term(operator: BinaryOp, left: &TypedExpr, right: &TypedExpr) -> Option
     }
 }
 
-/// `i < len(v)`, `len(v) > i` or `i <= len(v) - 1`, returning the local and the array's local.
+/// `i < len(v)`, `len(v) > i` or `i <= len(v) - 1`, returning the local and the array.
 fn upper_term(
     module: &CheckedModule,
     operator: BinaryOp,
     left: &TypedExpr,
     right: &TypedExpr,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, Target)> {
     match operator {
         BinaryOp::Less => Some((index_local(left)?, length_root(module, right)?)),
         BinaryOp::Greater => Some((index_local(right)?, length_root(module, left)?)),
         BinaryOp::LessEqual => Some((index_local(left)?, last_index_root(module, right)?)),
         _ => None,
     }
+}
+
+/// `len(v) >= n`, `len(v) == n`, `len(v) > n` and their mirrors `n <= len(v)`, `n == len(v)`,
+/// `n < len(v)` (PR10): the array, whether the bound is strict, and `n`.
+fn length_term<'a>(
+    module: &CheckedModule,
+    operator: BinaryOp,
+    left: &'a TypedExpr,
+    right: &'a TypedExpr,
+) -> Option<(Target, bool, &'a TypedExpr)> {
+    let (length, strict, other) = match operator {
+        BinaryOp::GreaterEqual | BinaryOp::Greater => (left, operator == BinaryOp::Greater, right),
+        BinaryOp::LessEqual | BinaryOp::Less => (right, operator == BinaryOp::Less, left),
+        BinaryOp::Equal => match length_root(module, left) {
+            Some(array) => return Some((array, false, right)),
+            None => (right, false, left),
+        },
+        _ => return None,
+    };
+    Some((length_root(module, length)?, strict, other))
 }
 
 #[cfg(test)]
@@ -592,6 +759,187 @@ mod tests {
         });
         let function = function(&module, name);
         verdicts_with(&module, function, analyze(&module, function, true))
+    }
+
+    /// `verdicts` in edition 2028, where record fields and array elements are assigned, in both
+    /// modes of the emitter: the walk of `flow` proves the same with intervals or without.
+    fn verdicts_2028(source: &str, name: &str) -> Vec<bool> {
+        let module = crate::analyze_with_edition(source, crate::syntax::Edition::E2028)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        let function = function(&module, name);
+        let with = verdicts_with(&module, function, analyze(&module, function, true));
+        let without = verdicts_with(&module, function, analyze(&module, function, false));
+        assert_eq!(with, without, "{name}: the same in both modes");
+        with
+    }
+
+    /// One `verdicts_2028` row per function of `source`, by name.
+    fn expect_verdicts(source: &str, rows: &[(&str, &[bool])]) {
+        for (name, expected) in rows {
+            assert_eq!(verdicts_2028(source, name), *expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn asserts_prove_the_rest_of_their_block() {
+        let source = "def both :: ref [i64] -> i64 -> i64\n\
+            fn both values i =\n    assert (i >= 0 && i < values.length)\n    values[i] + values[i]\n\
+            def split :: ref [i64] -> i64 -> i64\n\
+            fn split values i =\n    assert (i >= 0)\n    assert (i < values.length)\n    values[i]\n\
+            def before :: ref [i64] -> i64 -> i64\n\
+            fn before values i =\n    let first = values[i]\n    assert (i >= 0 && i < values.length)\n    first + values[i]\n\
+            def inner :: ref [i64] -> i64 -> bool -> i64\n\
+            fn inner values i flag =\n    let first = if flag then { assert (i >= 0 && i < values.length); values[i] } else 0\n    first + values[i]\n\
+            def upper :: ref [i64] -> i64 -> i64\n\
+            fn upper values i =\n    assert (i < values.length)\n    values[i]\n\
+            def other :: ref [i64] -> ref [i64] -> i64 -> i64\n\
+            fn other values others i =\n    assert (i >= 0 && i < others.length)\n    values[i]\n\
+            def moved :: ref [i64] -> i64 -> i64\n\
+            fn moved values start =\n    let mut i = start\n    assert (i >= 0 && i < values.length)\n    i = i + 1\n    values[i]\n\
+            def replaced :: i64 -> i64 -> i64\n\
+            fn replaced count i =\n    let mut values = new [i64](count, \\k -> k)\n    assert (i >= 0 && i < values.length)\n    values = [0]\n    values[i]\n\
+            def required :: ref [i64] -> i64 -> i64\n\
+            fn required values i =\n    assert (i >= 0 && i < values.length)\n    if i > 0 then values[i - 1] else values[i]";
+        expect_verdicts(
+            source,
+            &[
+                ("both", &[true, true]),
+                ("split", &[true]),
+                // An index before the `assert` and after the block that holds it keeps its check.
+                ("before", &[false, true]),
+                ("inner", &[true, false]),
+                ("upper", &[false]),
+                ("other", &[false]),
+                ("moved", &[false]),
+                ("replaced", &[false]),
+                // `i - 1` is in `[0, len - 2]`, but no rule relates it to the length: it keeps its check.
+                ("required", &[false, true]),
+            ],
+        );
+    }
+
+    #[test]
+    fn masks_and_narrow_casts_prove_indices_below_a_known_length() {
+        let source = "def literal :: i64 -> i64\n\
+            fn literal h =\n    let table = new [i64](16, \\k -> k)\n    table[h & 15] + table[h & 16] + table[h & 31] + table[h % 16]\n\
+            def asserted :: ref [i64] -> i64 -> i64\n\
+            fn asserted table h =\n    assert (table.length >= 65536)\n    table[h & 0xFFFF] + table[h & 0x1FFFF]\n\
+            def short :: ref [i64] -> i64 -> i64\n\
+            fn short table h =\n    assert (table.length >= 65535)\n    table[h & 0xFFFF]\n\
+            def byte :: ref [i64] -> ubyte -> i64\n\
+            fn byte table b =\n    assert (256 <= table.length)\n    let i = b as i64\n    table[b as i64] + table[i]\n\
+            def byte_short :: ref [i64] -> ubyte -> i64\n\
+            fn byte_short table b =\n    assert (table.length > 254)\n    table[b as i64]\n\
+            def shifted :: ref [i64] -> i64 -> i64\n\
+            fn shifted table h =\n    assert (table.length >= 65535)\n    let slot = (h & 0x7FFF) <<< 1\n    table[slot] + table[slot + 1]\n\
+            def condition :: ref [i64] -> ubyte -> i64\n\
+            fn condition table b =\n    if table.length > 255 then table[b as i64] else 0\n\
+            def equal :: ref [i64] -> i64 -> i64\n\
+            fn equal table h =\n    if table.length == 8 then table[h & 7] else table[h & 7]\n\
+            def unsigned :: ref [i64] -> i32u -> i64\n\
+            fn unsigned table seq =\n    assert (table.length >= 256)\n    table[(seq &&& 255i32u) as i64]";
+        expect_verdicts(
+            source,
+            &[
+                ("literal", &[true, false, false, false]),
+                ("asserted", &[true, false]),
+                ("short", &[false]),
+                ("byte", &[true, true]),
+                ("byte_short", &[false]),
+                // `slot + 1` can be 65535, one past the length that the `assert` proves.
+                ("shifted", &[true, false]),
+                ("condition", &[true]),
+                ("equal", &[true, false]),
+                ("unsigned", &[true]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_guarded_mask_bounds_what_it_masks() {
+        let source = "def direct :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn direct table mask bits =\n    assert (mask >= 0 && mask < table.length)\n    table[bits & mask] + table[mask & bits]\n\
+            def unsigned :: ref [i64] -> i64 -> i64u -> i64\n\
+            fn unsigned table mask bits =\n    assert (mask >= 0 && mask < table.length)\n    let wide = mask as i64u\n    table[(bits & wide) as i64] + table[(bits & (mask as i64u)) as i64]\n\
+            def narrow :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn narrow table mask bits =\n    assert (mask >= 0 && mask < table.length)\n    table[((bits & mask) as i32) as i64]\n\
+            def negative :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn negative table mask bits =\n    assert (mask < table.length)\n    table[bits & mask]\n\
+            def either :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn either table mask bits =\n    assert (mask >= 0 && mask < table.length)\n    table[bits ||| mask]\n\
+            def changed :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn changed table start bits =\n    let mut mask = start\n    assert (mask >= 0 && mask < table.length)\n    mask = mask + 1\n    table[bits & mask]";
+        expect_verdicts(
+            source,
+            &[
+                ("direct", &[true, true]),
+                ("unsigned", &[true, true]),
+                ("narrow", &[false]),
+                ("negative", &[false]),
+                ("either", &[false]),
+                ("changed", &[false]),
+            ],
+        );
+    }
+
+    #[test]
+    fn array_fields_keep_their_length_until_replaced() {
+        let source = "record State { table: [i64], count: i64 }\n\
+            record Outer { inner: State, tag: i64 }\n\
+            def touch :: ref mut State -> unit\n\
+            fn touch state = { state.count = 1; }\n\
+            def written :: ref mut State -> i64 -> i64\n\
+            fn written state h =\n    assert (state.table.length >= 16)\n    state.table[h & 15] = 3\n    state.count = state.count + 1\n    Array.write 0 5 state.table\n    state.table[h & 15]\n\
+            def lent :: ref mut State -> i64 -> i64\n\
+            fn lent state h =\n    assert (state.table.length >= 16)\n    touch state\n    state.table[h & 15]\n\
+            def replaced :: ref mut State -> i64 -> i64\n\
+            fn replaced state h =\n    assert (state.table.length >= 16)\n    state.table = [1]\n    state.table[h & 15]\n\
+            def nested :: ref mut Outer -> i64 -> i64\n\
+            fn nested outer h =\n    assert (outer.inner.table.length >= 16)\n    outer.tag = 2\n    outer.inner.count = 3\n    outer.inner.table[h & 15]\n\
+            def nested_replaced :: ref mut Outer -> i64 -> i64\n\
+            fn nested_replaced outer h =\n    assert (outer.inner.table.length >= 16)\n    outer.inner = State { table: [1], count: 0 }\n    outer.inner.table[h & 15]\n\
+            def shared :: ref State -> i64\n\
+            fn shared state =\n    let mut total = 0\n    for i in 0 ..< state.table.length do\n        total = total + state.table[i]\n    total\n\
+            def local :: i64 -> i64\n\
+            fn local h =\n    let mut state = State { table: new [i64](32, \\k -> k), count: 0 }\n    assert (state.table.length >= 32)\n    state.count = 5\n    state.table[h & 31]";
+        expect_verdicts(
+            source,
+            &[
+                ("written", &[true, true]),
+                ("lent", &[false]),
+                ("replaced", &[false]),
+                ("nested", &[true]),
+                ("nested_replaced", &[false]),
+                ("shared", &[true]),
+                ("local", &[true]),
+            ],
+        );
+    }
+
+    #[test]
+    fn element_writes_keep_an_array_length() {
+        let source = "def counted :: i64 -> i64\n\
+            fn counted count =\n    let mut freqs = new [i64](count, \\_ -> 0)\n    for i in 0 ..< freqs.length do\n        freqs[i] = freqs[i] + 1\n    freqs.length\n\
+            def through :: ref mut [i64] -> i64 -> i64\n\
+            fn through values h =\n    assert (values.length >= 8)\n    values[h & 7] = 1\n    Array.write 0 2 values\n    values[h & 7]\n\
+            def touch :: ref mut [i64] -> unit\n\
+            fn touch values = { deref values = [0]; }\n\
+            def lent :: ref mut [i64] -> i64 -> i64\n\
+            fn lent values h =\n    assert (values.length >= 8)\n    touch values\n    values[h & 7]\n\
+            def whole :: i64 -> i64\n\
+            fn whole h =\n    let mut values = new [i64](8, \\k -> k)\n    values[h & 7] = 1\n    values = [0]\n    values[h & 7]\n\
+            def view :: ref mut [i64..] -> i64 -> i64\n\
+            fn view values h =\n    assert (values.length >= 8)\n    values[h & 7] = 1\n    Array.write 0 2 values\n    values[h & 7]";
+        expect_verdicts(
+            source,
+            &[
+                ("counted", &[true, true]),
+                ("through", &[true, true]),
+                ("lent", &[false]),
+                ("whole", &[false, false]),
+                ("view", &[true, true]),
+            ],
+        );
     }
 
     /// `walk`, and the facts of the `else` branch too, as the effect summary applies them (A20).

@@ -61,9 +61,9 @@ fn mirror(operator: BinaryOp) -> Option<BinaryOp> {
 }
 
 impl RangeFacts {
-    /// The values of `expression` where the emitter is now, when it is an integer of at most 64 bits.
-    #[cfg(test)]
-    pub(crate) fn interval(
+    /// The values of `expression` where the emitter or the walk of `flow` is now, when it is an
+    /// integer of at most 64 bits.
+    pub(super) fn interval(
         &mut self,
         module: &CheckedModule,
         expression: &TypedExpr,

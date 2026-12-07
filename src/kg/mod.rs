@@ -27,7 +27,7 @@ pub mod model;
 pub mod open;
 pub mod query;
 pub mod settings;
-mod sites;
+pub(crate) mod sites;
 pub mod std_kg;
 pub mod store;
 pub mod suggest;

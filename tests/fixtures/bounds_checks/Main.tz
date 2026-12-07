@@ -80,3 +80,98 @@ fn rec walk i total =
 
 export def tail_walk :: own i64 -> i64
 fn tail_walk start = walk start 0
+
+// PR10: an `assert` on the length proves the masked reads after it.
+def lookup :: ref [i64] -> i64 -> i64
+fn lookup table h =
+    assert (table.length >= 65536)
+    table[h & 0xFFFF] + table[(h >>> 16) & 0xFFFF]
+
+export def masked :: own i64 -> i64
+fn masked h =
+    let table = new [i64](65536, \i -> i * 3)
+    lookup table h
+
+export def masked_short :: own i64 -> i64
+fn masked_short h =
+    let table = new [i64](65535, \i -> i * 3)
+    lookup table h
+
+// PR10: a byte indexes 256 counts that are written in place; 255 counts keep the check.
+export def bytes :: own i64 -> i64
+fn bytes count =
+    let data = new [ubyte](count, \i -> (i * 7) as ubyte)
+    let mut counts = new [i64](256, \_ -> 0)
+    for i in 0 ..< data.length do
+        let b = data[i] as i64
+        counts[b] = counts[b] + 1
+    counts[0] * 1000000 + counts[7] * 1000 + counts[255]
+
+export def bytes_short :: own i64 -> i64
+fn bytes_short value =
+    let mut counts = new [i64](255, \_ -> 0)
+    let b = (value as ubyte) as i64
+    counts[b] = counts[b] + 1
+    counts[b]
+
+// PR10: the array field of a `ref mut` record keeps its length while only its elements change.
+record Slots { slots: [i64], used: i64 }
+
+def mix :: own i64 -> i64
+fn mix h = h * 40503 + (h >>> 7)
+
+def fill :: ref mut Slots -> i64 -> i64
+fn fill table count =
+    assert (table.slots.length >= 65536)
+    for i in 0 ..< count do
+        let slot = (mix i & 0x7FFF) <<< 1
+        table.slots[slot] = table.slots[slot] + i
+        table.slots[slot + 1] = table.used
+        table.used = table.used + 1
+    let mut total = 0
+    for i in 0 ..< table.slots.length do
+        total = total + table.slots[i]
+    total
+
+export def field_table :: own i64 -> i64
+fn field_table count =
+    let mut table = Slots { slots: new [i64](65536, \_ -> 0), used: 0 }
+    fill (ref mut table) count
+
+def shrink :: ref mut Slots -> unit
+fn shrink table = { table.slots = new [i64](1, \_ -> 0); }
+
+def refill :: ref mut Slots -> i64 -> i64
+fn refill table h =
+    assert (table.slots.length >= 65536)
+    shrink table
+    table.slots[h & 0xFFFF]
+
+export def field_shrunk :: own i64 -> i64
+fn field_shrunk h =
+    let mut table = Slots { slots: new [i64](65536, \i -> i), used: 0 }
+    refill (ref mut table) h
+
+export def reassigned :: own i64 -> i64
+fn reassigned h =
+    let mut values = new [i64](65536, \i -> i)
+    assert (values.length >= 65536)
+    values = new [i64](2, \i -> i + 5)
+    values[h & 0xFFFF]
+
+// PR10: a mask that a guard bounds by the table's length (the Huffman decode shape).
+def decode :: ref [i64] -> i64 -> i64u -> i64
+fn decode table mask bits =
+    assert (mask >= 0 && mask < table.length)
+    let wide = mask as i64u
+    table[(bits & wide) as i64]
+
+export def masked_guard :: own i64 -> i64
+fn masked_guard bits =
+    let table = new [i64](512, \i -> i * 2 + 1)
+    decode table 511 (bits as i64u)
+
+export def masked_guard_wide :: own i64 -> i64
+fn masked_guard_wide bits =
+    let table = new [i64](512, \i -> i * 2 + 1)
+    decode table 512 (bits as i64u)
