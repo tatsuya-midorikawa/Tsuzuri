@@ -1958,6 +1958,17 @@ pub enum Builtin {
     ArraySwap,
     /// `Array.write :: i64 -> 'a -> ref mut ['a..] -> unit` replaces one element in place (C08).
     ArrayWrite,
+    /// `Array.__blit :: Copy<'a> => i64 -> i64 -> i64 -> ref ['a] -> ref mut ['a..] -> bool` (C13), the bulk path of
+    /// the std `Array.blit`: it traps (`BoundsCheck`) unless both ranges lie inside their arrays; then, for an element
+    /// type that owns nothing and holds no loan, it copies them with `llvm.memcpy` and returns true. For any other
+    /// element type it writes nothing and returns false, and the std function writes element by element.
+    ArrayBlit,
+    /// `Array.__fill :: Copy<'a> => i64 -> i64 -> ref 'a -> ref mut ['a..] -> bool` (C13), the same for `Array.fill`:
+    /// `llvm.memset` for a one-byte element or a zero value, a store loop for the other values.
+    ArrayFill,
+    /// `Array.__copy_within :: Copy<'a> => i64 -> i64 -> i64 -> ref mut ['a..] -> bool` (C13), the same for
+    /// `Array.copy_within`, with `llvm.memmove` because the two ranges may overlap.
+    ArrayCopyWithin,
     /// `Array.swap_in :: i64 -> i64 -> ref mut ['a..] -> unit` exchanges two elements in place.
     ArraySwapIn,
     /// `Array.split_at_mut :: i64 -> ref mut ['a..] -> (ref mut ['a..] * ref mut ['a..])`.

@@ -357,7 +357,7 @@ LLVM 上の定義は具体化の組み合わせごとに 1 回だけ、`@tz.buil
 - `src/llvm_strings.rs` の `compact_body`: `compact` の `String.slice` を、引数の型が `i64`・`i64`・`ref string` の関数として読み（`%p0`・`%p1` が位置、`%p2` が文字列）、`String.join` を `ref string`・`ref [string]` の関数として読みます。型が合わない関数は、言語で書いた本体のままになります（確保が増えるだけで、結果は変わりません）。
 - 組み込みの `Utf8String.decode_at`: `src/check.rs` の scheme と `src/llvm_bulk.rs` の生成が、位置（`i64`）、文字列（`ref utf8string`）の順で読みます。
 - std の `Utf8String` だけが使う組み込みの `Utf8String.__from_valid_slice`（D19）: scheme と `src/llvm_bulk.rs` の生成が、始点・終点（`i64`）、文字列（`ref utf8string`）の順で読みます。
-- 組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.swap_in`・`Array.split_at_mut`: 対象の配列が最後の引数です。
+- 組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.__blit`・`Array.__fill`・`Array.__copy_within`・`Array.swap_in`・`Array.split_at_mut`: 対象の配列が最後の引数です。
 - `src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は、導出コードの生成と対になっているので、順序を変えません。
 
 ### エントリー

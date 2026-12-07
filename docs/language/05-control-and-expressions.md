@@ -1353,13 +1353,15 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 `Array` モジュールは、[F# の `Array` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-arraymodule.html)のうち `Array.Parallel` を除く 131 関数を、配列を最後の引数に取る形で提供します。引数の順は F# と同じですが、F# で配列が最後にない `get`、`set`、`sub`、`fill`、`blit`、`fold_back`、`fold_back2`、`scan_back`、`map_fold_back` だけは、配列を最後へ移しています（`Array.get index values`、`Array.fold_back f state values`）。名前は camelCase を snake_case にしたもの（`tryFind` は `try_find`、`foldBack` は `fold_back`）です。
 関数の添字、個数、比較関数の戻り値は `i64` で（添字式 `xs[i]` はどの整数型でも書けます）、F# が例外を投げる場面（空配列、範囲外、長さの不一致、見つからない `find`）は安全なトラップになります。`try_item`、`try_find`、`try_head` のように `try_` が付く関数は `Maybe` を返します。
 `seq` の引数は配列で受け取り（`to_seq` と `of_seq` は `Seq<'a>`）、`Choice` は `Result` に対応します。全関数の一覧と型は [Array](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/array.md) にあります。
-F# にはない `at`、`count`、`index_of`、`equal`、`binary_search`、`product`、`sum_pairwise`、`sum_kahan`、`dot`、`dot_fma` と、更新の `update`、`swap`、`write`、`swap_in`、`split_at_mut`、キャッシュの先読みのヒントの `prefetch_read`、`prefetch_write` も提供します。
+F# にはない `at`、`count`、`index_of`、`equal`、`binary_search`、`product`、`sum_pairwise`、`sum_kahan`、`dot`、`dot_fma` と、更新の `update`、`swap`、`write`、`copy_within`、`swap_in`、`split_at_mut`、キャッシュの先読みのヒントの `prefetch_read`、`prefetch_write` も提供します。
 `List` モジュールは、[F# の `List` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-listmodule.html)のうち、廃止予定の `nth` を除く 117 関数を、`Array` と同じ規則（snake_case の名前、リストを最後に取る引数順、`i64`、トラップと `try_`、`Choice` は `Result`、`seq` の引数はリスト）で提供します。F# でリストが最後にない `fold_back`、`fold_back2`、`scan_back`、`map_fold_back` は、リストを最後へ移しています。全関数の一覧と型は [List](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/list.md) にあります。
 F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提供します。`cons`、`tail`、`map`、`mapr`、`rev`、`foldr`、`to_array` はコンパイラ組み込みで、残りは `std/List.tz` の関数です。
 2 つのリストを取る関数は、F# と同じく共有する組を先に処理してから長さの違いをトラップします（`exists2` と `forall2` は、答えが決まれば長さを問いません。`fold_back2` と、コールバックのない `zip` などは先に検査します）。
 リストの添字は先行する chunk の数に比例するので、`List` の関数はリストを添字で回さず、`for` で走査するか、いったん配列へ複写して処理します。F# のリストと違ってリストどうしは末尾を共有しないため、`append` や `skip` は要素を複製します。
 なお、`Array.copy` および `List.copy` は、借用したコレクションの全要素を明示的に複製して新しい独立所有コレクションを構築する関数です（要素型に対して `Copy` 制約を要求します）。
-排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_in_place`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
+排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.copy_within`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_in_place`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
+`Array.copy_within source_index target_index count slice`（`Copy<'a> => i64 -> i64 -> i64 -> ref mut ['a..] -> unit`、C13）は、同じ排他スライスの中で `source_index` からの `count` 要素を `target_index` からの位置へ複写します。2 つの範囲は重なってもよく、結果は元の範囲を先にすべて読んでから書き込んだもの（C の `memmove`、Rust の `copy_within`、.NET の 1 つの配列での `Array.Copy`）と同じです。添字の順は `Array.blit` と同じで、`count >= 0`、両方の添字が 0 以上、`source_index <= length - count`、`target_index <= length - count` のどれかが偽なら、要素を書き換える前に範囲外（`index out of bounds`）でトラップします。`Array.blit` と `Array.fill` の範囲の違反は、従来どおり `assert` のトラップ（`assertion failed`）です。書き込みながら複写元を繰り返す LZ77 の一致の展開（重なりを前から 1 要素ずつ写した結果）は `memmove` と意味が異なるので、`copy_within` には含めません。
+要素型が何も所有せず借用も持たない `Copy` 型（整数・浮動小数点数・`bool`・文字、それらだけからなるレコード・タプル・固定長配列など）のとき、`Array.blit`・`Array.copy_within`・`Array.fill` は範囲を 1 回検査したあと、要素ごとの呼び出しや境界検査なしに、それぞれ `llvm.memcpy`・`llvm.memmove`・`llvm.memset`（1 バイトの要素と、ビットがすべて 0 の数値。浮動小数点数はビットで判定するので `-0.0` は含みません）で書き込み、ほかの値の `fill` は格納のループで書き込みます。最適化の水準（`-O0` を含む）に依らずこの経路を通り、WebAssembly では bulk-memory の命令（`memory.copy`・`memory.fill`）になります。配列・関数・借用などを含む要素型は、従来どおり要素を 1 つずつ複製して書き込み、置き換えた要素を drop します（`copy_within` は、複写元を書き換える前に読む向きで進みます）。結果と計算量 $O(n)$ はどちらの経路でも同じです。
 キャッシュの先読みのヒントとして、コンパイラ組み込みの `Array.prefetch_read index values`（`i64 -> ref [T] -> unit`）と `Array.prefetch_write index slice`（`i64 -> ref mut [T..] -> unit`）が提供されます（F17）。添字の要素を含むキャッシュラインを読み取り用・書き込み用に先読みするよう CPU に伝えるだけで、観測できる効果を持たず、計算量は $O(1)$ です。範囲外の添字（負の値、長さ以上、空の配列）はトラップせず何もしません（範囲内のときだけ要素のアドレスを作ります）。
 ネイティブの全ターゲットでは最適化の水準に依らず `@llvm.prefetch`（読み取り 0・書き込み 1、局所性 3、データキャッシュ。C の `__builtin_prefetch` の既定と同じ）に下降し、AArch64 では `prfm pldl1keep`・`prfm pstl1keep`、x86-64 では `prefetcht0` になります。WebAssembly と `--backend fast` には先読みの命令がないので、引数を評価するだけです。効果を持たないので、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` の関数と `pure def`（`prefetch_read` だけ。`pure def` は排他参照を受け取れません）から呼べます。局所性を選ぶ形と、任意のアドレスの先読みはありません。
 固定長配列 `[T; N]` は `FixedArray.init f` で作れ、`ref [T]` を受け取る `Array` の関数（`sum`、`foldr`、`find` など）には名前付きの値をそのまま渡せます（配列全体の共有スライスに変換されます）。
@@ -1520,7 +1522,8 @@ let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 | `Array.update_at` | $O(1)$ | - | - |
 | `Array.set` | $O(1)$ | - | - |
 | `Array.fill` | $O(n)$ | - | - |
-| `Array.blit` | $O(n)$ | - | - |
+| `Array.blit` | $O(n)$ | - | `Array.copy_within` |
+| `Array.copy_within` | $O(n)$ | 0.1.0 | `Array.blit` |
 | `Array.of_list` | $O(n)$ | - | - |
 | `Array.of_seq` | $O(n)$ | - | - |
 | `Array.to_seq` | $O(1)$ | - | `Array.to_seqr` |
