@@ -51,7 +51,7 @@
 ## 設計
 
 1. `src/parser.rs`・`src/parse_control.rs`・`src/syntax.rs`・`src/syntax_codec.rs`（`FRONTEND_FORMAT` 更新）および `src/formatter.rs` に `WhileLet`（または `While` の拡張）を追加する。
-2. `src/control.rs` で `while` + `match`（不一致アーム `break`）へ下降し、`const def`（[D22](D22-const-def-in-place-mutation-and-pure-builtins.md)）・コンピュテーション式（[B12](B12-io-builder-mutable-loops.md)）・効果解析（`diverge` 効果、A20）と完全に整合させる。
+2. `src/control.rs` で `while` + `match`（不一致アーム `break`）へ下降し、`const def`（[D22](D22-const-def-in-place-mutation-and-pure-builtins.md)）・コンピュテーション式（[B12](_completed/B12-io-builder-mutable-loops.md)）・効果解析（`diverge` 効果、A20）と完全に整合させる。
 3. 不変ローカル `<expr>` の無限ループ警告と反駁不可能パターン警告を実装し、`docs/language.md`・`Tsuzuri-Reference` を更新する。
 
 ## テスト計画

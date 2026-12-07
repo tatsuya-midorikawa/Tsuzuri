@@ -194,13 +194,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
                 expression.depth = body.depth + 1;
                 return bounded_depth(expression.depth, span);
             }
-            names.check_module(module, &builder.text, builder.span)?;
-            let lowered = lower_from(
-                &resolved_builder(builder, names, module)?,
-                body,
-                names,
-                Some(module),
-            )?;
+            let lowered = lower_in_module(builder, body, names, module)?;
             expression.depth = lowered.depth;
             expression.kind = ExprKind::ComputationBoundary(Box::new(lowered));
             bounded_depth(expression.depth, span)?;
@@ -214,13 +208,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
                 span,
                 depth: 1,
             };
-            names.check_module(module, &name.text, name.span)?;
-            let lowered = lower_from(
-                &resolved_builder(name, names, module)?,
-                &body,
-                names,
-                Some(module),
-            )?;
+            let lowered = lower_in_module(name, &body, names, module)?;
             expression.depth = lowered.depth;
             expression.kind = ExprKind::ComputationBoundary(Box::new(lowered));
             bounded_depth(expression.depth, span)?;
@@ -369,20 +357,30 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
     bounded_depth(expression.depth, span)
 }
 
-/// `builder` spelled with the key of the builder module it names from `module`, as a module name
-/// or as an `@alias`, or unchanged when it names none. An alias that several builders in sight
-/// declare is an error.
-fn resolved_builder(builder: &Ident, names: &Names, module: &str) -> Result<Ident, Diagnostic> {
-    match names.builder_name(module, &builder.text) {
-        BuilderName::Builder(key) if key != builder.text => Ok(Ident {
+/// Lowers an explicit `builder { body }` written in `module`. When `builder` unambiguously names
+/// the standard `std::IO` module, lowers `body` into one `IO.thunk (\_ -> ...)` direct body so
+/// mutable locals declared inside `IO { ... }` work across `while` and `for` loops (B12).
+fn lower_in_module(
+    written: &Ident,
+    body: &ComputationBlock,
+    names: &Names,
+    module: &str,
+) -> Result<Expr, Diagnostic> {
+    names.check_module(module, &written.text, written.span)?;
+    if names.names_std_module(module, &written.text, "IO") {
+        return io_direct_thunk(written.span.through(body.span), body);
+    }
+    let resolved = match names.builder_name(module, &written.text) {
+        BuilderName::Builder(key) => Some(Ident {
             text: key.to_owned(),
-            ..builder.clone()
+            ..written.clone()
         }),
         BuilderName::Ambiguous(keys) => {
-            Err(names.ambiguous_alias(&builder.text, &keys, builder.span))
+            return Err(names.ambiguous_alias(&written.text, &keys, written.span));
         }
-        _ => Ok(builder.clone()),
-    }
+        BuilderName::Missing => None,
+    };
+    lower_resolved(written, resolved.as_ref(), body, names, Some(module))
 }
 
 fn expand_pattern(pattern: &mut Pattern, names: &Names, module: &str) -> Result<(), Diagnostic> {
@@ -483,64 +481,80 @@ fn expand_block(
 }
 
 fn lower(builder: &Ident, body: &ComputationBlock, names: &Names) -> Result<Expr, Diagnostic> {
-    lower_from(builder, body, names, None)
+    if builder.text == "IO" && names.origin("IO") == ModuleOrigin::Std {
+        return io_direct_thunk(builder.span.through(body.span), body);
+    }
+    let resolved = names
+        .builders
+        .contains_key(&builder.text)
+        .then(|| builder.clone());
+    lower_resolved(builder, resolved.as_ref(), body, names, None)
 }
 
-/// `lower` for an expression that `module` writes (`None`: a builder that is resolved already, so
-/// it is never missing): a module named `Async` decides the error of `Async { }` only where
-/// `module` sees it.
-fn lower_from(
-    builder: &Ident,
+/// Lowers `body` for `resolved` (`None` when `written` names no builder in `module`). A module
+/// named `Async` decides the error of `Async { }` only where `module` sees it.
+fn lower_resolved(
+    written: &Ident,
+    resolved: Option<&Ident>,
     body: &ComputationBlock,
     names: &Names,
     module: Option<&str>,
 ) -> Result<Expr, Diagnostic> {
-    let methods = names.builders.get(&builder.text).ok_or_else(|| {
+    let Some((builder, methods)) =
+        resolved.and_then(|builder| Some((builder, names.builders.get(&builder.text)?)))
+    else {
         // TZ12: `task { }` was the language's own; a builder `@alias task` of the program comes first.
-        if builder.text == "task" {
-            return Diagnostic::of(
+        if written.text == "task" {
+            return Err(Diagnostic::of(
                 DiagnosticKind::RemovedTaskExpression,
                 "'task { }' was removed",
-                builder.span,
+                written.span,
             )
             .with_help(
                 "run the work directly, or spawn it with 'tzroutine { ... }' and wait with WaitGroup or a Channel",
-            );
+            ));
         }
         // TZ13: `Async { }` and `async { }` were the std builder `Async`; a builder of the program named
         // `Async` or `@alias async` comes first, and a module of the program named `Async` that is
         // no builder gets the message of any other module.
-        if builder.text == "async"
-            || (builder.text == "Async"
+        if written.text == "async"
+            || (written.text == "Async"
                 && !module.is_some_and(|module| names.module_path(module, "Async").is_some()))
         {
-            return Diagnostic::of(
+            return Err(Diagnostic::of(
                 DiagnosticKind::RemovedAsync,
-                format!("'{} {{ }}' was removed", builder.text),
-                builder.span,
+                format!("'{} {{ }}' was removed", written.text),
+                written.span,
             )
-            .with_help(ASYNC_EXPRESSION_HELP);
+            .with_help(ASYNC_EXPRESSION_HELP));
         }
         // Module names are capitalized, so a lowercase name can only be an alias.
-        let message = if builder.text.starts_with(|first: char| first.is_ascii_lowercase()) {
+        let message = if written
+            .text
+            .starts_with(|first: char| first.is_ascii_lowercase())
+        {
             format!(
                 "unknown computation builder '{0}'; declare '@alias {0}' in the .tc file of its builder, or write the builder's name",
-                builder.text
+                written.text
             )
         } else {
             format!(
                 "unknown computation builder '{}'; define its operations in {}.tc",
-                builder.text, builder.text
+                written.text, written.text
             )
         };
-        Diagnostic::of(DiagnosticKind::UnknownComputationBuilder, message, builder.span)
-    })?;
+        return Err(Diagnostic::of(
+            DiagnosticKind::UnknownComputationBuilder,
+            message,
+            written.span,
+        ));
+    };
     let lowering = Lowering {
         builder,
         methods,
         implicit: false,
     };
-    let span = builder.span.through(body.span);
+    let span = written.span.through(body.span);
     let body = lowering.block(body)?;
     let body = lowering.delay(body, span)?;
     if methods.contains("Run") {
@@ -548,6 +562,270 @@ fn lower_from(
     } else {
         Ok(body)
     }
+}
+
+fn io_direct_run(value: &Expr) -> Result<Expr, Diagnostic> {
+    let callee = make(
+        ExprKind::QualifiedFunction(ident("IO.run", value.span)),
+        value.span,
+        1,
+    )?;
+    make(
+        ExprKind::Call(Box::new(callee), vec![value.clone()]),
+        value.span,
+        value.depth + 1,
+    )
+}
+
+fn io_direct_thunk(span: Span, body: &ComputationBlock) -> Result<Expr, Diagnostic> {
+    let direct = io_direct_block(body)?;
+    let direct_depth = direct.depth;
+    let lambda = make(
+        ExprKind::Lambda(vec![(ident("_", span), false)], Box::new(direct)),
+        span,
+        direct_depth + 1,
+    )?;
+    let lambda_depth = lambda.depth;
+    let callee = make(
+        ExprKind::QualifiedFunction(ident("IO.thunk", span)),
+        span,
+        1,
+    )?;
+    make(
+        ExprKind::Call(Box::new(callee), vec![lambda]),
+        span,
+        lambda_depth + 1,
+    )
+}
+
+fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
+    let mut bindings = Vec::new();
+    let mut result = None;
+    let count = body.statements.len();
+    for (index, statement) in body.statements.iter().enumerate() {
+        let span = statement.span;
+        let value = match &statement.kind {
+            ComputationStatementKind::Let(binding, false) => {
+                bindings.push(binding.clone());
+                continue;
+            }
+            ComputationStatementKind::Let(binding, true) => {
+                bindings.push(Binding {
+                    value: io_direct_run(&binding.value)?,
+                    ..binding.clone()
+                });
+                continue;
+            }
+            ComputationStatementKind::LetAnd(group) => {
+                for (slot, binding) in group.iter().enumerate() {
+                    let source_name = ident(
+                        &format!("$computation_source_{}_{}_{}", span.start, index, slot),
+                        binding.name.span,
+                    );
+                    bindings.push(Binding {
+                        name: source_name,
+                        pattern: None,
+                        mutable: false,
+                        using: false,
+                        recursion: Recursion::None,
+                        annotation: None,
+                        value: binding.value.clone(),
+                    });
+                }
+                for (slot, binding) in group.iter().enumerate() {
+                    let source_name = ident(
+                        &format!("$computation_source_{}_{}_{}", span.start, index, slot),
+                        binding.name.span,
+                    );
+                    let bound_name = ident(
+                        &format!("$computation_bound_{}_{}_{}", span.start, index, slot),
+                        binding.name.span,
+                    );
+                    let source = make(ExprKind::Name(source_name), binding.value.span, 1)?;
+                    bindings.push(Binding {
+                        name: bound_name,
+                        pattern: None,
+                        mutable: false,
+                        using: false,
+                        recursion: Recursion::None,
+                        annotation: None,
+                        value: io_direct_run(&source)?,
+                    });
+                }
+                for (slot, binding) in group.iter().enumerate() {
+                    let bound_name = ident(
+                        &format!("$computation_bound_{}_{}_{}", span.start, index, slot),
+                        binding.name.span,
+                    );
+                    let bound = make(ExprKind::Name(bound_name), binding.name.span, 1)?;
+                    bindings.push(Binding {
+                        value: bound,
+                        ..binding.clone()
+                    });
+                }
+                continue;
+            }
+            ComputationStatementKind::Do(value) => {
+                bindings.push(Binding {
+                    name: ident("_", span),
+                    pattern: None,
+                    mutable: false,
+                    using: false,
+                    recursion: Recursion::None,
+                    annotation: Some(annotation("unit", span)),
+                    value: io_direct_run(value)?,
+                });
+                continue;
+            }
+            ComputationStatementKind::Expression(value) => {
+                bindings.push(Binding {
+                    name: ident("_", span),
+                    pattern: None,
+                    mutable: false,
+                    using: false,
+                    recursion: Recursion::None,
+                    annotation: Some(annotation("unit", span)),
+                    value: value.clone(),
+                });
+                continue;
+            }
+            ComputationStatementKind::Operation("Return", value) => value.clone(),
+            ComputationStatementKind::Operation("ReturnFrom", value) => io_direct_run(value)?,
+            ComputationStatementKind::Operation(operation, _) => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::BuilderMissingOperation,
+                    format!("computation builder 'IO' does not define '{operation}'"),
+                    span,
+                ));
+            }
+            ComputationStatementKind::If(condition, yes, no) => {
+                let then_branch = io_direct_block(yes)?;
+                let else_branch = match no {
+                    Some(no) => io_direct_block(no)?,
+                    None => make(ExprKind::Unit, span, 1)?,
+                };
+                let depth = condition
+                    .depth
+                    .max(then_branch.depth)
+                    .max(else_branch.depth)
+                    + 1;
+                make(
+                    ExprKind::If {
+                        condition: Box::new(condition.clone()),
+                        then_branch: Box::new(then_branch),
+                        else_branch: Box::new(else_branch),
+                    },
+                    span,
+                    depth,
+                )?
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                let then_branch = io_direct_block(&if_let.then_branch)?;
+                let has_else = if_let.else_branch.is_some();
+                let else_branch = match &if_let.else_branch {
+                    Some(no) => io_direct_block(no)?,
+                    None => make(ExprKind::Unit, span, 1)?,
+                };
+                let depth = if_let
+                    .pattern
+                    .depth
+                    .max(if_let.value.depth)
+                    .max(if_let.guard.as_ref().map_or(0, |guard| guard.depth))
+                    .max(then_branch.depth)
+                    .max(else_branch.depth)
+                    + 1;
+                make(
+                    ExprKind::IfLet(Box::new(IfLetExpr {
+                        pattern: (*if_let.pattern).clone(),
+                        value: if_let.value.clone(),
+                        guard: if_let.guard.clone(),
+                        then_branch,
+                        else_branch,
+                        has_else,
+                    })),
+                    span,
+                    depth,
+                )?
+            }
+            ComputationStatementKind::For(pattern, source, loop_body) => {
+                let lowered_body = io_direct_block(loop_body)?;
+                let depth = pattern.depth.max(source.depth).max(lowered_body.depth) + 1;
+                make(
+                    ExprKind::For {
+                        pattern: pattern.clone(),
+                        source: Box::new(source.clone()),
+                        body: Box::new(lowered_body),
+                    },
+                    span,
+                    depth,
+                )?
+            }
+            ComputationStatementKind::While(condition, loop_body) => {
+                let lowered_body = io_direct_block(loop_body)?;
+                let depth = condition.depth.max(lowered_body.depth) + 1;
+                make(
+                    ExprKind::While {
+                        condition: Box::new(condition.clone()),
+                        body: Box::new(lowered_body),
+                    },
+                    span,
+                    depth,
+                )?
+            }
+            ComputationStatementKind::Match(value, arms) => {
+                let matched_value = io_direct_run(value)?;
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        Ok(MatchArm {
+                            pattern: arm.pattern.clone(),
+                            guard: arm.guard.clone(),
+                            body: io_direct_block(&arm.body)?,
+                            span: arm.span,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Diagnostic>>()?;
+                let arms_depth = arms
+                    .iter()
+                    .map(|arm| {
+                        arm.body
+                            .depth
+                            .max(arm.pattern.depth)
+                            .max(arm.guard.as_ref().map_or(0, |guard| guard.depth))
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let depth = matched_value.depth.max(arms_depth) + 1;
+                make(
+                    ExprKind::Match {
+                        value: Box::new(matched_value),
+                        arms,
+                        origin: MatchOrigin::Explicit,
+                    },
+                    span,
+                    depth,
+                )?
+            }
+        };
+        if index + 1 < count {
+            bindings.push(Binding {
+                name: ident("_", span),
+                pattern: None,
+                mutable: false,
+                using: false,
+                recursion: Recursion::None,
+                annotation: Some(annotation("unit", span)),
+                value,
+            });
+        } else {
+            result = Some(value);
+        }
+    }
+    let result = match result {
+        Some(result) => result,
+        None => make(ExprKind::Unit, body.span, 1)?,
+    };
+    block(bindings, result, body.span)
 }
 
 struct Lowering<'a> {
