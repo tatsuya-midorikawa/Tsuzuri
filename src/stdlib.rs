@@ -762,6 +762,20 @@ mod tests {
                         tokens.get(index + 2).map(|next| &next.kind),
                         Some(TokenKind::Ident(member)) if member == "Object"
                     ))
+                && !(word == "Bytes"
+                    && matches!(
+                        tokens.get(index + 1).map(|next| &next.kind),
+                        Some(TokenKind::Dot)
+                    )
+                    && matches!(
+                        tokens.get(index + 2).map(|next| &next.kind),
+                        Some(TokenKind::Ident(member))
+                            if member.starts_with("load_u")
+                                || member.starts_with("store_u")
+                                || member.starts_with("push_u")
+                                || member.starts_with("find_")
+                                || member.starts_with("rfind_")
+                    ))
         })
     }
 

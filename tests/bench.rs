@@ -243,7 +243,7 @@ fn bench_allocs_rejects_other_commands_and_reports_failures() {
         r#"
 bench "negative allocation delta" = \n ->
     if n == 1 then
-        let xs = new [i64](10, \i -> i)
+        let xs = new [i64](256, \i -> i)
         Bench.consume (ref xs)
     else ()
     0

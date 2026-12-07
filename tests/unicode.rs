@@ -70,7 +70,7 @@ fn public_api_signatures_type_check() {
         for line in ir.lines().filter(|line| line.starts_with("declare ")) {
             let name = line.split_once('@').unwrap().1;
             assert!(
-                ["llvm.", "malloc(", "free(", "realloc("]
+                ["llvm.", "malloc(", "free(", "realloc(", "calloc("]
                     .iter()
                     .any(|known| name.starts_with(known)),
                 "{line}"

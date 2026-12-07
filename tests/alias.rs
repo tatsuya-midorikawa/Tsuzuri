@@ -141,7 +141,10 @@ fn a_user_builder_may_be_called_async() {
         ir(&[("Main.tz", &program("Mine")), ("Mine.tc", &mine)])
     );
     let named = ir(&[("Main.tz", &program("Async")), ("Async.tc", &builder(""))]);
-    assert!(named.contains("call i64 @tz.fn.Async.Return"), "{named}");
+    assert!(
+        named.contains("define internal noundef i64 @tz.fn.Async.Return"),
+        "{named}"
+    );
 }
 
 /// TZ12 removed `task { }`: `task` is an ordinary word, so a user builder may take it as its alias.

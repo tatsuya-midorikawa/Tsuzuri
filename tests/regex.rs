@@ -181,7 +181,7 @@ fn regex_ir_is_deterministic() {
             assert!(
                 name.starts_with("llvm.")
                     || (index == 0
-                        && ["malloc(", "free(", "realloc("]
+                        && ["malloc(", "free(", "realloc(", "calloc("]
                             .iter()
                             .any(|known| name.starts_with(known))),
                 "{line}"

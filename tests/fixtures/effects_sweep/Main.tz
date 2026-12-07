@@ -531,6 +531,116 @@ export def polynomials :: i64 -> i64 = \_n ->
     let _p6 = (Polynomial.cheb_eval 0.5 (ref p), Polynomial.cheb_fit 2 (ref pv) (ref vv), Polynomial.leg_eval 0.5 (ref p), Polynomial.leg_fit 2 (ref pv) (ref vv))
     p.length
 
+// Batch 5: BumpArena (C17), PriorityQueue (C22), SmallBytes/SmallVec (C18), ByteWriter (D31), Unicode (D26)
+export def batch5_std_sweep :: i64 -> i64 = \_n ->
+    let _b0 = BumpArena.empty()
+    let mut ba = BumpArena.with_capacity 64
+    let _ba1 = (BumpArena.allocated_bytes (ref ba), BumpArena.capacity (ref ba))
+    let src_i64 = [1i64, 2i64]
+    let _ba2 = {
+        let s1 = BumpArena.alloc_bytes 8 (ref ba);
+        let s2 = BumpArena.copy_slice (ref src_i64) (ref ba);
+        let s3 = BumpArena.init_slice 2 (\i -> i) (ref ba);
+        let s4 = BumpArena.fill_slice 2 9i64 (ref ba);
+        let v1 = BumpArena.alloc 42i64 (ref ba);
+        s1.length + s2.length + s3.length + s4.length + deref v1
+    }
+    BumpArena.reset (ref mut ba)
+    let mut bw_vec: Vec<ubyte> = Vec.with_capacity 64
+    let raw_bytes: [ubyte] = [65ubyte, 66ubyte]
+    let u8txt = u8"hi"
+    let s16txt = "hi"
+    ByteWriter.write_byte 65ubyte (ref mut bw_vec)
+    ByteWriter.write_bytes (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.write_utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.write_string (ref s16txt) (ref mut bw_vec)
+    ByteWriter.write_i64 (-7i64) (ref mut bw_vec)
+    ByteWriter.write_u64 7i64u (ref mut bw_vec)
+    ByteWriter.write_hex_lower 255i64u (ref mut bw_vec)
+    ByteWriter.write_hex_upper 255i64u (ref mut bw_vec)
+    ByteWriter.write_f64 1.5 (ref mut bw_vec)
+    ByteWriter.write_f64_fixed 2 1.5 (ref mut bw_vec)
+    ByteWriter.write_html_escaped_bytes (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.write_html_escaped_utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.write_html_escaped_string (ref s16txt) (ref mut bw_vec)
+    ByteWriter.write_json_escaped_bytes (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.write_json_escaped_utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.write_json_escaped_string (ref s16txt) (ref mut bw_vec)
+    ByteWriter.write_url_encoded (ref raw_bytes) (ref mut bw_vec)
+    let _bw_dec = ByteWriter.decode_url_into false (ref raw_bytes) (ref mut bw_vec)
+    let mut sw_buf = new [ubyte](128, \_ -> 0ubyte)
+    let _sw_len = {
+        let mut sw = ByteWriter.slice_writer (ref mut sw_buf);
+        let _r1 = ByteWriter.slice_write_byte 65ubyte (ref mut sw);
+        let _r2 = ByteWriter.slice_write_bytes (ref raw_bytes) (ref mut sw);
+        let _r3 = ByteWriter.slice_write_utf8 (ref u8txt) (ref mut sw);
+        let _r4 = ByteWriter.slice_write_string (ref s16txt) (ref mut sw);
+        let _r5 = ByteWriter.slice_write_i64 1i64 (ref mut sw);
+        let _r6 = ByteWriter.slice_write_u64 1i64u (ref mut sw);
+        let _r7 = ByteWriter.slice_write_hex_lower 15i64u (ref mut sw);
+        let _r8 = ByteWriter.slice_write_hex_upper 15i64u (ref mut sw);
+        let _r9 = ByteWriter.slice_write_f64 1.5 (ref mut sw);
+        let _r10 = ByteWriter.slice_write_f64_fixed 1 1.5 (ref mut sw);
+        let _r11 = ByteWriter.slice_write_html_escaped_bytes (ref raw_bytes) (ref mut sw);
+        let _r12 = ByteWriter.slice_write_json_escaped_bytes (ref raw_bytes) (ref mut sw);
+        let _r13 = ByteWriter.slice_write_url_encoded (ref raw_bytes) (ref mut sw);
+        let _asb = (ByteWriter.slice_as_bytes (ref sw)).length;
+        ByteWriter.slice_written (ref sw) + ByteWriter.slice_remaining (ref sw) + _asb
+    }
+    let pq0: PriorityQueue<i64, i64> = PriorityQueue.empty()
+    let pq1: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 4
+    let pq2 = PriorityQueue.of_array [(1i64, 2i64), (3i64, 1i64)]
+    let pq_src = [(2i64, 5i64)]
+    let pq3 = PriorityQueue.of_seq (Array.to_seq (ref pq_src))
+    let mut pq = PriorityQueue.enqueue 9i64 3i64 pq2
+    let _pq_info = (PriorityQueue.length (ref pq), PriorityQueue.capacity (ref pq), PriorityQueue.is_empty (ref pq), PriorityQueue.peek (ref pq), PriorityQueue.iter (ref pq))
+    PriorityQueue.enqueue_mut 4i64 0i64 (ref mut pq)
+    let _pq_dm = PriorityQueue.dequeue_mut (ref mut pq)
+    let _pq_dem = PriorityQueue.dequeue_enqueue_mut 5i64 2i64 (ref mut pq)
+    let _pq_edm = PriorityQueue.enqueue_dequeue_mut 6i64 1i64 (ref mut pq)
+    PriorityQueue.ensure_capacity_mut 8 (ref mut pq)
+    PriorityQueue.clear_mut (ref mut pq)
+    let (pq_a, _) = PriorityQueue.dequeue pq
+    let (pq_b, _) = PriorityQueue.dequeue_enqueue 7i64 1i64 pq_a
+    let (pq_c, _) = PriorityQueue.enqueue_dequeue 8i64 2i64 pq_b
+    let pq_d = PriorityQueue.ensure_capacity 16 pq_c
+    let pq_e = PriorityQueue.trim_excess pq_d
+    let _pq_f = (PriorityQueue.clear pq_e, pq0, pq1, pq3)
+    let sb0 = SmallBytes.empty
+    let _sb_cap = SmallBytes.inline_capacity
+    let sb1 = SmallBytes.of_slice (ref raw_bytes)
+    let sb2 = SmallBytes.of_bytes [1ubyte, 2ubyte]
+    let mut sb = SmallBytes.of_utf8 (ref u8txt)
+    let _sb_info = (SmallBytes.length (ref sb), SmallBytes.capacity (ref sb), SmallBytes.is_empty (ref sb), SmallBytes.is_inline (ref sb), (SmallBytes.as_slice (ref sb)).length, SmallBytes.get 0 (ref sb), SmallBytes.at 0 (ref sb), SmallBytes.clone (ref sb), SmallBytes.to_utf8 (ref sb))
+    SmallBytes.push_mut 67ubyte (ref mut sb)
+    SmallBytes.extend_slice (ref raw_bytes) (ref mut sb)
+    let _sb_pm = SmallBytes.pop_mut (ref mut sb)
+    SmallBytes.set_mut 0 68ubyte (ref mut sb)
+    SmallBytes.clear_mut (ref mut sb)
+    let sb_a = SmallBytes.push 65ubyte sb
+    let sb_b = SmallBytes.set 0 66ubyte sb_a
+    let (sb_c, _) = SmallBytes.pop sb_b
+    let sb_d = SmallBytes.clear sb_c
+    let _sb_end = (SmallBytes.to_bytes sb_d, sb0, sb1, sb2)
+    let sv0: SmallVec<i64, 4> = SmallVec.empty()
+    let sv1: SmallVec<i64, 4> = SmallVec.with_fill 0i64
+    let sv2: SmallVec<i64, 4> = SmallVec.of_slice (ref src_i64)
+    let mut sv: SmallVec<i64, 4> = SmallVec.of_array [1i64, 2i64]
+    let _sv_info = (SmallVec.length (ref sv), SmallVec.capacity (ref sv), SmallVec.inline_capacity (ref sv), SmallVec.is_empty (ref sv), SmallVec.is_inline (ref sv), (SmallVec.as_slice (ref sv)).length, SmallVec.get 0 (ref sv), deref (SmallVec.at 0 (ref sv)), SmallVec.iter (ref sv), SmallVec.clone (ref sv))
+    SmallVec.push_mut 3i64 (ref mut sv)
+    SmallVec.extend_slice (ref src_i64) (ref mut sv)
+    let _sv_pm = SmallVec.pop_mut (ref mut sv)
+    SmallVec.set_mut 0 9i64 (ref mut sv)
+    SmallVec.clear_mut (ref mut sv)
+    let sv_a = SmallVec.push 5i64 sv
+    let sv_b = SmallVec.set 0 6i64 sv_a
+    let (sv_c, _) = SmallVec.pop sv_b
+    let sv_d = SmallVec.clear sv_c
+    let _sv_end = (SmallVec.to_array sv_d, sv0, sv1, sv2)
+    let uc = Maybe.get (Utf8Char.of_u32 65i32u)
+    let _u_new = (Unicode.is_alphabetic uc, Unicode.is_whitespace uc, Unicode.is_cased uc, Unicode.is_case_ignorable uc, Unicode.is_join_control uc, Unicode.simple_case_fold uc)
+    _ba2 + _sw_len
+
 test "generators" =
     Gen.for_all (Gen.array Gen.i64()) (\xs -> xs.length >= 0)
     Gen.for_all (Gen.map (\x -> Int.wrapping_add x 1) Gen.i32()) (\_x -> true)

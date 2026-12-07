@@ -68,11 +68,11 @@ fn simd_operations_use_vectors_masks_and_guarded_access() {
         ("f64x2", "f64", "1.0"),
     ] {
         let source = format!(
-            "fn add(left: {name}, right: {name}) -> {name} {{ left + right }}\nlet first: {name} = Simd.splat {literal}\nlet second = Simd.replace first 0 {literal}\nlet mask = Simd.eq first second\nassert (Simd.all mask)\nlet result = Simd.select mask (add first second) first\nlet total: {scalar} = Simd.sum_lanes result\ntotal"
+            "fn add(left: {name}, right: {name}) -> {name} {{ left + right }}\nlet first: {name} = Simd.splat {literal}\nlet second = Simd.replace first 0 {literal}\nlet mask = Simd.eq first second\nassert (Simd.all mask)\nlet result = Simd.select mask (add first second) first\nlet lane: {scalar} = Simd.extract result 0\nlet total: {scalar} = Simd.sum_lanes result\n(lane, total)"
         );
         let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
         for wasm in [false, true] {
-            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            let ir = llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap();
             assert!(
                 ir.contains("insertelement")
                     && ir.contains("extractelement")
@@ -81,7 +81,7 @@ fn simd_operations_use_vectors_masks_and_guarded_access() {
             assert!(!ir.contains("fadd fast") && !ir.contains("add nsw <"));
             assert_eq!(
                 ir,
-                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+                llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap()
             );
         }
     }
