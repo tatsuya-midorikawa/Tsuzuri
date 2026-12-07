@@ -623,6 +623,18 @@ impl FunctionEmitter<'_, '_> {
                     self.value(format!("zext i{lanes} {bits} to i32"))
                 }
             }
+            SimdSum if vector.kind != SimdKind::Float && lanes >= 8 && !self.globals.wasm => {
+                // PR22: integer lanes add modulo 2^bits without a trap, so any order of the additions gives the value
+                // of the ordered chain below, and one reduction (`addv`, `psadbw`) replaces its 7 to 31 additions.
+                // Two and four lanes keep the chain: LLVM splits a loaded vector that only the chain reads into
+                // scalar loads, which its loop vectorizer interleaves across iterations (`ld2`, `ld4`). WebAssembly
+                // keeps it too: there the reduction becomes shuffles or an add tree, which V8 ran slower than the
+                // chain for some shapes.
+                let name = format!("@llvm.vector.reduce.add.v{lanes}i{}", vector.bits);
+                self.intrinsics
+                    .insert(format!("declare {scalar} {name}({ty})"));
+                self.value(format!("call {scalar} {name}({ty} %arg0)"))
+            }
             SimdSum => {
                 let mut total = self.value(format!("extractelement {ty} %arg0, i32 0"));
                 if vector.kind == SimdKind::Float && vector.bits == 16 {
