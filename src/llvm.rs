@@ -8945,7 +8945,8 @@ fn emit_builtin(
         builtin
             if builtin.bytes_word().is_some()
                 || builtin.bytes_push().is_some()
-                || builtin.is_bytes_search() =>
+                || builtin.is_bytes_search()
+                || builtin.is_bytes_write_ascii() =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9260,6 +9261,8 @@ fn emit_typed_builtin(
         emitter.bytes_push(instance.builtin)
     } else if instance.builtin.is_bytes_search() {
         emitter.bytes_search(instance.builtin, ty)
+    } else if instance.builtin.is_bytes_write_ascii() {
+        emitter.bytes_write_ascii(instance.builtin)
     } else if instance.builtin.name().starts_with("Fixed.") {
         emitter.fixed_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Rational.") {

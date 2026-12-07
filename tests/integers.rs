@@ -172,3 +172,37 @@ fn checked_saturating_and_power_lowering_preserves_maybe_layout() {
         }
     }
 }
+
+/// D20: `Bytes` ASCII integer writers and parsers coexist cleanly with float number formatting
+/// (`numeric.ll`) and `Int.leading_zeros` without duplicate declarations, deterministically on
+/// both native and WebAssembly targets.
+#[test]
+fn ascii_writers_beside_number_formatting_declare_each_symbol_once() {
+    let source = r#"
+def format_mix :: own i64 -> own i64u -> own f64 -> string
+fn format_mix signed_val unsigned_val float_val =
+    let mut buf = new [ubyte](64, \_ -> 0ubyte)
+    let p1 = Bytes.write_i64_ascii 0 signed_val (ref mut buf)
+    let p2 = Bytes.write_u64_ascii p1 unsigned_val (ref mut buf)
+    let p3 = Bytes.write_u64_hex_lower_ascii p2 unsigned_val (ref mut buf)
+    let p4 = Bytes.write_u64_hex_upper_ascii p3 unsigned_val (ref mut buf)
+    let lz = Int.leading_zeros unsigned_val
+    $"{p4}:{lz}:{float_val}"
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert!(ir.contains("define weak hidden i32 @tz_soft_format("));
+        assert!(ir.contains("@tz.integer.digits_u64("));
+        assert!(ir.contains("@tz.integer.pairs"));
+        assert_eq!(
+            llvm::duplicate_declarations(&ir),
+            Vec::<String>::new(),
+            "wasm={wasm}"
+        );
+    }
+}

@@ -1,0 +1,253 @@
+// Zero-allocation ASCII integer parsing and formatting directly on byte slices (D20), alongside
+// the compiler's `Bytes.load_*` / `Bytes.store_*` unaligned word builtins (D18). Every function
+// that reads or writes a byte slice takes that slice as its last parameter (D-59).
+
+private pure def hex_nibble :: own ubyte -> i64u
+fn hex_nibble byte =
+	let dec = Int.wrapping_sub byte 48ubyte
+	if dec < 10ubyte then dec as i64u
+	else
+		let folded = byte ||| 32ubyte
+		let hex = Int.wrapping_sub folded 97ubyte
+		if hex < 6ubyte then (hex as i64u) + 10i64u
+		else 255i64u
+
+/// Reads a signed ASCII decimal `i64` starting at `start` in `bytes` (optional `+` or `-` followed
+/// by one or more ASCII digits `0`-`9`; no whitespace, underscores, or base prefixes). Returns
+/// `Some (value, next_offset)` stopping before the first non-digit byte, or `None` when `start` is
+/// out of range, no digit follows an optional sign, or the value overflows `i64`.
+///
+/// ```tsuzuri run=-42%203
+/// let text = u8"-42ms"
+/// match Bytes.read_i64_ascii 0 (Utf8String.as_bytes (ref text)) with
+/// | Maybe.Some (value, next) -> $"{value} {next}"
+/// | Maybe.None -> "none"
+/// ```
+pure def read_i64_ascii :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)>
+fn read_i64_ascii start bytes =
+	if start >= 0 && start < bytes.length then
+		let first = bytes[start]
+		let negative = first == 45ubyte
+		let digit_start = if negative || first == 43ubyte then start + 1 else start
+		let max_last = if negative then 8i64u else 7i64u
+		let mut magnitude = 0i64u
+		let mut next = digit_start
+		let mut overflow = false
+		for index in digit_start ..< bytes.length do
+			if index >= 0 && index < bytes.length then
+				let byte = bytes[index]
+				if byte < 48ubyte || byte > 57ubyte then break
+				let digit = (byte - 48ubyte) as i64u
+				if magnitude > 922337203685477580i64u || (magnitude == 922337203685477580i64u && digit > max_last) then
+					overflow = true
+					break
+				magnitude = magnitude * 10i64u + digit
+				next = index + 1
+		if overflow || next == digit_start then Maybe.None
+		else
+			let value = if negative then (Int.wrapping_sub 0i64u magnitude) as i64 else magnitude as i64
+			Maybe.Some (value, next)
+	else Maybe.None
+
+/// Reads an unsigned ASCII decimal `i64u` starting at `start` in `bytes` (optional `+` followed by
+/// one or more ASCII digits `0`-`9`; `-`, whitespace, underscores, and base prefixes are not
+/// accepted). Returns `Some (value, next_offset)`, or `None` when `start` is out of range, no
+/// digit is present, or the value exceeds `18446744073709551615`.
+///
+/// ```tsuzuri run=1024%204
+/// let text = u8"1024B"
+/// match Bytes.read_u64_ascii 0 (Utf8String.as_bytes (ref text)) with
+/// | Maybe.Some (value, next) -> $"{value} {next}"
+/// | Maybe.None -> "none"
+/// ```
+pure def read_u64_ascii :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)>
+fn read_u64_ascii start bytes =
+	if start >= 0 && start < bytes.length then
+		let first = bytes[start]
+		let digit_start = if first == 43ubyte then start + 1 else start
+		let mut value = 0i64u
+		let mut next = digit_start
+		let mut overflow = false
+		for index in digit_start ..< bytes.length do
+			if index >= 0 && index < bytes.length then
+				let byte = bytes[index]
+				if byte < 48ubyte || byte > 57ubyte then break
+				let digit = (byte - 48ubyte) as i64u
+				if value > 1844674407370955161i64u || (value == 1844674407370955161i64u && digit > 5i64u) then
+					overflow = true
+					break
+				value = value * 10i64u + digit
+				next = index + 1
+		if overflow || next == digit_start then Maybe.None
+		else Maybe.Some (value, next)
+	else Maybe.None
+
+/// Reads an unsigned ASCII hexadecimal `i64u` starting at `start` in `bytes` (one or more ASCII
+/// digits `0`-`9`, `a`-`f`, or `A`-`F`; no `0x` prefix, sign, whitespace, or underscores). Returns
+/// `Some (value, next_offset)`, or `None` when `start` is out of range, no hexadecimal digit is at
+/// `start`, or the value overflows `i64u`.
+///
+/// ```tsuzuri run=4095%203
+/// let text = u8"fFf\r\n"
+/// match Bytes.read_u64_hex_ascii 0 (Utf8String.as_bytes (ref text)) with
+/// | Maybe.Some (value, next) -> $"{value} {next}"
+/// | Maybe.None -> "none"
+/// ```
+pure def read_u64_hex_ascii :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)>
+fn read_u64_hex_ascii start bytes =
+	if start >= 0 && start < bytes.length then
+		let mut value = 0i64u
+		let mut next = start
+		let mut overflow = false
+		for index in start ..< bytes.length do
+			if index >= 0 && index < bytes.length then
+				let digit = hex_nibble bytes[index]
+				if digit >= 16i64u then break
+				if value > 1152921504606846975i64u then
+					overflow = true
+					break
+				value = (value <<< 4i64u) ||| digit
+				next = index + 1
+		if overflow || next == start then Maybe.None
+		else Maybe.Some (value, next)
+	else Maybe.None
+
+/// Parses the entire byte slice `bytes` as a signed ASCII decimal `i64` (optional `+` or `-`
+/// followed by one or more ASCII digits `0`-`9`; no whitespace, underscores, or base prefixes).
+/// Leading zeros and `-0` are accepted; overflows including `9223372036854775808` and
+/// `-9223372036854775809` return `None`.
+///
+/// ```tsuzuri run=-9223372036854775808
+/// let text = u8"-9223372036854775808"
+/// Bytes.parse_i64_ascii (Utf8String.as_bytes (ref text)) |> Maybe.default_value 0
+/// ```
+pure def parse_i64_ascii :: ref [ubyte] -> Maybe<i64>
+fn parse_i64_ascii bytes =
+	match read_i64_ascii 0 bytes with
+	| Maybe.Some (value, next) -> if next == bytes.length then Maybe.Some value else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Parses the entire byte slice `bytes` as an unsigned ASCII decimal `i64u` (optional `+` followed
+/// by one or more ASCII digits `0`-`9`; no `-`, whitespace, underscores, or base prefixes).
+///
+/// ```tsuzuri run=18446744073709551615
+/// let text = u8"18446744073709551615"
+/// Bytes.parse_u64_ascii (Utf8String.as_bytes (ref text)) |> Maybe.default_value 0i64u
+/// ```
+pure def parse_u64_ascii :: ref [ubyte] -> Maybe<i64u>
+fn parse_u64_ascii bytes =
+	match read_u64_ascii 0 bytes with
+	| Maybe.Some (value, next) -> if next == bytes.length then Maybe.Some value else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Parses the entire byte slice `bytes` as an unsigned ASCII hexadecimal `i64u` (`0`-`9`, `a`-`f`,
+/// `A`-`F` with no `0x` prefix, sign, whitespace, or underscores).
+///
+/// ```tsuzuri run=3735928559
+/// let text = u8"deadBEEF"
+/// Bytes.parse_u64_hex_ascii (Utf8String.as_bytes (ref text)) |> Maybe.default_value 0i64u
+/// ```
+pure def parse_u64_hex_ascii :: ref [ubyte] -> Maybe<i64u>
+fn parse_u64_hex_ascii bytes =
+	match read_u64_hex_ascii 0 bytes with
+	| Maybe.Some (value, next) -> if next == bytes.length then Maybe.Some value else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Exact number of ASCII decimal digits (`1` to `20`) required to format `value`.
+///
+/// ```tsuzuri run=1%2020
+/// $"{Bytes.ascii_digits_u64 0i64u} {Bytes.ascii_digits_u64 18446744073709551615i64u}"
+/// ```
+pure def ascii_digits_u64 :: own i64u -> i64
+fn ascii_digits_u64 value =
+	if value < 10000000000i64u then
+		if value < 100000i64u then
+			if value < 100i64u then (if value < 10i64u then 1 else 2)
+			elif value < 1000i64u then 3
+			elif value < 10000i64u then 4
+			else 5
+		elif value < 10000000i64u then (if value < 1000000i64u then 6 else 7)
+		elif value < 100000000i64u then 8
+		elif value < 1000000000i64u then 9
+		else 10
+	elif value < 1000000000000000i64u then
+		if value < 1000000000000i64u then (if value < 100000000000i64u then 11 else 12)
+		elif value < 10000000000000i64u then 13
+		elif value < 100000000000000i64u then 14
+		else 15
+	elif value < 100000000000000000i64u then (if value < 10000000000000000i64u then 16 else 17)
+	elif value < 1000000000000000000i64u then 18
+	elif value < 10000000000000000000i64u then 19
+	else 20
+
+/// Exact number of ASCII bytes (`1` to `20`, including a leading `-` when negative) required to
+/// format `value` in decimal.
+///
+/// ```tsuzuri run=1%202%2020
+/// $"{Bytes.ascii_digits_i64 0} {Bytes.ascii_digits_i64 (-1)} {Bytes.ascii_digits_i64 (-9223372036854775808)}"
+/// ```
+pure def ascii_digits_i64 :: own i64 -> i64
+fn ascii_digits_i64 value =
+	(if value < 0 then 1 else 0) + ascii_digits_u64 (Int.unsigned_abs value)
+
+/// Exact number of ASCII hexadecimal digits (`1` to `16`, without a `0x` prefix) required to
+/// format `value`.
+///
+/// ```tsuzuri run=1%202%2016
+/// $"{Bytes.ascii_hex_digits_u64 0i64u} {Bytes.ascii_hex_digits_u64 255i64u} {Bytes.ascii_hex_digits_u64 18446744073709551615i64u}"
+/// ```
+pure def ascii_hex_digits_u64 :: own i64u -> i64
+fn ascii_hex_digits_u64 value =
+	if value == 0i64u then 1 else (67 - Int.leading_zeros value) >>> 2
+
+/// Writes the signed ASCII decimal representation of `value` into `bytes` starting at `position`,
+/// returning `position + written`. Traps with `BoundsCheck` without modifying any byte when
+/// `position < 0` or `bytes.length - position < Bytes.ascii_digits_i64 value`.
+///
+/// ```tsuzuri run=-42%203
+/// let mut buf: [ubyte] = [0, 0, 0, 0]
+/// let next = Bytes.write_i64_ascii 0 (-42) (ref mut buf)
+/// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
+/// $"{text} {next}"
+/// ```
+def write_i64_ascii :: own i64 -> own i64 -> ref mut [ubyte..] -> i64
+fn write_i64_ascii position value bytes = Bytes.__write_i64_ascii position value bytes
+
+/// Writes the unsigned ASCII decimal representation of `value` into `bytes` starting at
+/// `position`, returning `position + written`. Traps with `BoundsCheck` without modifying any byte
+/// when `position < 0` or `bytes.length - position < Bytes.ascii_digits_u64 value`.
+///
+/// ```tsuzuri run=12345%205
+/// let mut buf: [ubyte] = [0, 0, 0, 0, 0]
+/// let next = Bytes.write_u64_ascii 0 12345i64u (ref mut buf)
+/// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
+/// $"{text} {next}"
+/// ```
+def write_u64_ascii :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
+fn write_u64_ascii position value bytes = Bytes.__write_u64_ascii position value bytes
+
+/// Writes the lowercase ASCII hexadecimal representation of `value` (no `0x` prefix) into `bytes`
+/// starting at `position`, returning `position + written`. Traps with `BoundsCheck` without
+/// modifying any byte when `position < 0` or `bytes.length - position < Bytes.ascii_hex_digits_u64 value`.
+///
+/// ```tsuzuri run=deadbeef%208
+/// let mut buf: [ubyte] = [0, 0, 0, 0, 0, 0, 0, 0]
+/// let next = Bytes.write_u64_hex_lower_ascii 0 3735928559i64u (ref mut buf)
+/// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
+/// $"{text} {next}"
+/// ```
+def write_u64_hex_lower_ascii :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
+fn write_u64_hex_lower_ascii position value bytes = Bytes.__write_u64_hex_ascii position value false bytes
+
+/// Writes the uppercase ASCII hexadecimal representation of `value` (no `0x` prefix) into `bytes`
+/// starting at `position`, returning `position + written`. Traps with `BoundsCheck` without
+/// modifying any byte when `position < 0` or `bytes.length - position < Bytes.ascii_hex_digits_u64 value`.
+///
+/// ```tsuzuri run=DEADBEEF%208
+/// let mut buf: [ubyte] = [0, 0, 0, 0, 0, 0, 0, 0]
+/// let next = Bytes.write_u64_hex_upper_ascii 0 3735928559i64u (ref mut buf)
+/// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
+/// $"{text} {next}"
+/// ```
+def write_u64_hex_upper_ascii :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
+fn write_u64_hex_upper_ascii position value bytes = Bytes.__write_u64_hex_ascii position value true bytes

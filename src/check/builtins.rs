@@ -414,6 +414,9 @@ impl Builtin {
         Self::BytesRfindByte,
         Self::BytesFindSlice,
         Self::BytesRfindSlice,
+        Self::BytesWriteI64Ascii,
+        Self::BytesWriteU64Ascii,
+        Self::BytesWriteU64HexAscii,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -952,6 +955,9 @@ impl Builtin {
             Self::BytesRfindByte => "Bytes.rfind_byte",
             Self::BytesFindSlice => "Bytes.find_slice",
             Self::BytesRfindSlice => "Bytes.rfind_slice",
+            Self::BytesWriteI64Ascii => "Bytes.__write_i64_ascii",
+            Self::BytesWriteU64Ascii => "Bytes.__write_u64_ascii",
+            Self::BytesWriteU64HexAscii => "Bytes.__write_u64_hex_ascii",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -2352,6 +2358,50 @@ impl Builtin {
                 };
                 (parameters, position, Vec::new())
             }
+            // D20: private ASCII integer writers into an exclusive byte slice (`std/Bytes.tz`).
+            Self::BytesWriteI64Ascii => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::BytesWriteU64Ascii => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::Integer(64, false)),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::BytesWriteU64HexAscii => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::Integer(64, false)),
+                    Concrete(Type::Bool),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
             Self::MathSqrt
             | Self::MathFloor
             | Self::MathCeil
@@ -3350,6 +3400,14 @@ impl Builtin {
                 | Self::BytesRfindByte
                 | Self::BytesFindSlice
                 | Self::BytesRfindSlice
+        )
+    }
+
+    /// Whether this builtin is one of the D20 private ASCII integer writers of `Bytes`.
+    pub(crate) fn is_bytes_write_ascii(self) -> bool {
+        matches!(
+            self,
+            Self::BytesWriteI64Ascii | Self::BytesWriteU64Ascii | Self::BytesWriteU64HexAscii
         )
     }
 

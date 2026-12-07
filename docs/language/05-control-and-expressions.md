@@ -1453,9 +1453,11 @@ let texts = ["a", "bcd"]
 let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 ```
 
-### Bytes（バイト列のワードの読み書きと検索）
+### Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換）
 
-組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数と、同じ整数を `Vec<ubyte>` の末尾へ追記する 6 つの関数（C16）と、バイト列から 1〜3 種類のバイトまたは部分列を検索する 7 つの関数（D25。C の `memchr`・`memrchr`・`memmem` に相当）を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器や直列化器が、バイトごとのシフトと論理和を手で書かずに 1 回の検査と 1 回の読み書きで済ませ、区切りや行末（`\r\n`）の探索をベクトルの走査ループを手で書かずに 1 回の呼び出しで済ませるための関数です。
+予約モジュール `Bytes` は、D18 の非整列ワード読み書き組み込み（12 関数）、C16 の `Vec<ubyte>` 末尾ワード追記組み込み（6 関数）、D25 の SIMD バイト／部分列検索組み込み（7 関数。C の `memchr`・`memrchr`・`memmem` に相当）、および D20 のオプトイン標準ライブラリ `std/Bytes.tz` が提供するバイトスライス直結のゼロ確保 ASCII 整数パース・桁数取得・フォーマット API（13 関数）を併せ持ちます。圧縮・暗号・ハッシュ・バイナリ形式・RESP・HTTP・JSON・CSV 等のワイヤプロトコル処理で、UTF-16 `string` 経由のヒープ確保やバイト単位のシフト合成・探索・桁走査ループを手書きせずに済ませられます。
+
+#### 非整列ワード読み書き・追記・検索（D18・C16・D25）
 
 ```text
 let mut header = new [ubyte](8, \_ -> 0)
@@ -1506,6 +1508,28 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 - 検索の生成コードは、native と `--wasm-feature simd128` の WebAssembly では 16 バイトのベクトル（`load <16 x i8>`、`align 1`）の走査で、64 バイト以上が残る間は 4 ブロックの比較の論理和を 1 回の `@llvm.vector.reduce.or` で調べ、一致を含むブロックだけビットマスク（`bitcast <16 x i1> to i16`）と `@llvm.cttz`（後方は `@llvm.ctlz`）で位置を求めます。残りは 16 バイトずつ、最後のブロックは直前のブロックと重ねて読み、走査済みの位置をマスクで除きます。16 バイトに満たないバイト列は 1 バイトずつ読みます。simd128 を持たない WebAssembly では、LLVM がベクトルを 1 バイトずつに分解する代わりに、8 バイトの語ごとに一致したバイトを SWAR の厳密なマスク（バイトの間の桁上がりのない形）で求めます。`find_byte` の AArch64 の `-O3` の主ループは 64 バイトあたり `ldp` 2 回・`cmeq` 4 回・`orr` 3 回・`umaxv` 1 回と分岐で、境界の検査を含みません。
 - `find_slice`・`rfind_slice` は Crochemore–Perrin の Two-Way 法（glibc の `memmem` と同じ形）で、`needle` の長さを `m`、バイト列の長さを `n` として最悪でも $O(n + m)$ 時間です（`"aaaa…ab"` のような周期的な入力でも二次時間になりません）。比較する位置について何も分かっていない（Two-Way の記憶が 0 の）とき、`needle` の先頭と末尾のバイトが両方一致する次の位置まで同じベクトルの走査で進みます。50 回の走査の前進が平均 8 バイト未満になった検索では、走査をやめて Two-Way だけで進みます（Rust の `memchr` クレートと同じ規則）。長さ 1 の `needle` は `find_byte`・`rfind_byte` と同じ走査です。`rfind_slice` は、逆順に読んだ `needle` とバイト列に同じ探索を行います。
 - 利用者が検査を外す形（unchecked の関数や旗）と、任意のレコードをバイト列として再解釈する形はありません。
+
+#### ゼロ確保 ASCII 整数パース・フォーマット（D20）
+
+| 関数 | 型 | 用途 |
+| --- | --- | --- |
+| `Bytes.parse_i64_ascii` | `ref [ubyte] -> Maybe<i64>` | スライス全体の符号付き 10 進 ASCII 整数パース（`[+-]?[0-9]+`） |
+| `Bytes.parse_u64_ascii` | `ref [ubyte] -> Maybe<i64u>` | スライス全体の符号なし 10 進 ASCII 整数パース（`\+?[0-9]+`） |
+| `Bytes.parse_u64_hex_ascii` | `ref [ubyte] -> Maybe<i64u>` | スライス全体の符号なし 16 進 ASCII 整数パース（`[0-9a-fA-F]+`、`0x` 接頭辞・符号不可） |
+| `Bytes.read_i64_ascii` | `own i64 -> ref [ubyte] -> Maybe<(i64 * i64)>` | オフセット `start` から連続する符号付き 10 進 ASCII 整数を読み `(value, next_offset)` を返す |
+| `Bytes.read_u64_ascii` | `own i64 -> ref [ubyte] -> Maybe<(i64u * i64)>` | オフセット `start` から連続する符号なし 10 進 ASCII 整数を読み `(value, next_offset)` を返す |
+| `Bytes.read_u64_hex_ascii` | `own i64 -> ref [ubyte] -> Maybe<(i64u * i64)>` | オフセット `start` から連続する符号なし 16 進 ASCII 整数を読み `(value, next_offset)` を返す |
+| `Bytes.ascii_digits_i64` | `own i64 -> i64` | 符号付き 10 進 ASCII 表現の必要バイト数（負符号 `-` を含み `1..=20`） |
+| `Bytes.ascii_digits_u64` | `own i64u -> i64` | 符号なし 10 進 ASCII 表現の必要バイト数（`1..=20`） |
+| `Bytes.ascii_hex_digits_u64` | `own i64u -> i64` | 符号なし 16 進 ASCII 表現の必要バイト数（`0x` なし、`1..=16`） |
+| `Bytes.write_i64_ascii` | `own i64 -> own i64 -> ref mut [ubyte..] -> i64` | 位置 `position` から符号付き 10 進 ASCII を直接書き出し `position + written` を返す |
+| `Bytes.write_u64_ascii` | `own i64 -> own i64u -> ref mut [ubyte..] -> i64` | 位置 `position` から符号なし 10 進 ASCII を直接書き出し `position + written` を返す |
+| `Bytes.write_u64_hex_lower_ascii` | `own i64 -> own i64u -> ref mut [ubyte..] -> i64` | 位置 `position` から小文字 16 進 ASCII（`0x` なし）を直接書き出し `position + written` を返す |
+| `Bytes.write_u64_hex_upper_ascii` | `own i64 -> own i64u -> ref mut [ubyte..] -> i64` | 位置 `position` から大文字 16 進 ASCII（`0x` なし）を直接書き出し `position + written` を返す |
+
+- **構文規則**: 空白（前後ともスキップしない）・アンダースコア `_`・基数接頭辞（`0x`・`0X`・`0b`・`0B`）はすべて受理しません。先頭ゼロは値が表現範囲内である限り受理し（20 桁超の先頭ゼロ列も可）、符号付き 10 進では `-0`・`+0` は `0`、`i64::MIN`（`-9223372036854775808`）もオーバーフローせず正確に読み取れます。符号のみ（`"-"`・`"+"`）、空スライス、範囲外オフセット（`start < 0` または `start >= bytes.length`）、桁列途中のオーバーフロー（後続に非数字がある場合を含む）はすべて `None` を返します。
+- **範囲検査と書出し**: `write_*_ascii` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`to_string`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
+- **効果保証**: 全 13 関数がヒープ確保 0 回・`@no_alloc`・`@no_copy`・`@terminates` を満たし、パース系 6 関数と桁数系 3 関数は `pure def` かつ `@no_trap` も満たします。書出し系 4 関数は `BoundsCheck` でトラップし得るため `@no_trap` の関数からは呼べません（`E1031`）。
 
 ### 標準コレクションの計算量
 

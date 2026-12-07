@@ -712,6 +712,75 @@ impl FunctionEmitter<'_, '_> {
             }
         }
     }
+
+    /// `Bytes.__write_i64_ascii`, `Bytes.__write_u64_ascii`, and `Bytes.__write_u64_hex_ascii`
+    /// (D20): compute the exact ASCII byte width first, guard `(length >= width) && (pos <=u length - width)`
+    /// once with `TrapKind::BoundsCheck` so no byte is written on failure, then emit directly into
+    /// `[data + pos, data + pos + width)` via `integer.ll` and return `pos + width`.
+    pub(in crate::llvm) fn bytes_write_ascii(&mut self, builtin: Builtin) -> String {
+        let (digits, target) = match builtin {
+            Builtin::BytesWriteU64Ascii => (
+                self.value("call i64 @tz.integer.digits_u64(i64 %arg1)"),
+                "%arg2",
+            ),
+            Builtin::BytesWriteI64Ascii => {
+                let negative = self.value("icmp slt i64 %arg1, 0");
+                let negated = self.value("sub i64 0, %arg1");
+                let magnitude =
+                    self.value(format!("select i1 {negative}, i64 {negated}, i64 %arg1"));
+                let mag_digits =
+                    self.value(format!("call i64 @tz.integer.digits_u64(i64 {magnitude})"));
+                let sign_len = self.value(format!("zext i1 {negative} to i64"));
+                (
+                    self.value(format!("add i64 {mag_digits}, {sign_len}")),
+                    "%arg2",
+                )
+            }
+            Builtin::BytesWriteU64HexAscii => {
+                self.intrinsics
+                    .insert("declare i64 @llvm.ctlz.i64(i64, i1)".into());
+                let lz = self.value("call i64 @llvm.ctlz.i64(i64 %arg1, i1 false)");
+                let is_zero = self.value("icmp eq i64 %arg1, 0");
+                let span = self.value(format!("sub i64 67, {lz}"));
+                let nonzero = self.value(format!("lshr i64 {span}, 2"));
+                (
+                    self.value(format!("select i1 {is_zero}, i64 1, i64 {nonzero}")),
+                    "%arg3",
+                )
+            }
+            _ => unreachable!("a Bytes ASCII writer builtin"),
+        };
+        let length = self.value(format!("extractvalue %tz.array {target}, 1"));
+        let enough = self.value(format!("icmp uge i64 {length}, {digits}"));
+        let last = self.value(format!("sub i64 {length}, {digits}"));
+        let inside = self.value(format!("icmp ule i64 %arg0, {last}"));
+        let valid = self.value(format!("and i1 {enough}, {inside}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let data = self.value(format!("extractvalue %tz.array {target}, 0"));
+        let end_offset = self.value(format!("add i64 %arg0, {digits}"));
+        let end = self.value(format!(
+            "getelementptr inbounds i8, ptr {data}, i64 {end_offset}"
+        ));
+        match builtin {
+            Builtin::BytesWriteU64Ascii => {
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.digits(ptr {end}, i64 %arg1, i32 1)"
+                ));
+            }
+            Builtin::BytesWriteI64Ascii => {
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.format(ptr {end}, i64 %arg1, i1 true)"
+                ));
+            }
+            Builtin::BytesWriteU64HexAscii => {
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.radix(ptr {end}, i64 0, i64 %arg1, i32 4, i1 %arg2)"
+                ));
+            }
+            _ => unreachable!("a Bytes ASCII writer builtin"),
+        }
+        end_offset
+    }
 }
 
 pub(in crate::llvm) fn emit_character_conversion(

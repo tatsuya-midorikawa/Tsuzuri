@@ -13,6 +13,7 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Atomic.tz", include_str!("../../../std/Atomic.tz")),
     ("std/Bench.tz", include_str!("../../../std/Bench.tz")),
     ("std/BigInt.tz", include_str!("../../../std/BigInt.tz")),
+    ("std/Bytes.tz", include_str!("../../../std/Bytes.tz")),
     ("std/Cbor.tz", include_str!("../../../std/Cbor.tz")),
     (
         "std/DataChannel.tz",
