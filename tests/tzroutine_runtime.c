@@ -3603,7 +3603,15 @@ static void test_netpoll_batch_and_local_timers(void) {
     }
     scope = tsuzuri_tz_scope_enter();
     for (int i = 0; i < MIX_N; i++) tsuzuri_tz_go(pr26_batch_worker, &mix[i]);
-    while (atomic_load(&tzr_sched.nnetwait) < MIX_N) tzr_os_yield();
+    /* Read done before nnetwait: workers transition monotonically parked -> exited -> done,
+     * so done + waiting can never double-count a worker and avoids hanging if a short timeout
+     * fires before all 32 workers have simultaneously parked. */
+    for (;;) {
+        int64_t done = atomic_load(&pr26_batch_done);
+        int64_t waiting = atomic_load(&tzr_sched.nnetwait);
+        if (done + waiting >= MIX_N) break;
+        tzr_os_yield();
+    }
     for (int i = 1; i < MIX_N; i += 2) CHECK(sock_write(mix[i].fds[1], "B") == 1);
     join(scope);
     CHECK(atomic_load(&pr26_batch_done) == MIX_N);
@@ -3749,6 +3757,7 @@ static void test_netpoll_high_concurrency_and_cancel(void) {
             if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 1400) {
                 int safe = ((int)rl.rlim_cur - 96) / 2;
                 if (safe < 40) safe = 40;
+                if (safe > n_conns) safe = n_conns;
                 n_conns = (safe / 4) * 4;
             }
         }
@@ -3768,7 +3777,14 @@ static void test_netpoll_high_concurrency_and_cancel(void) {
     }
     scope = tsuzuri_tz_scope_enter();
     for (int i = 0; i < n_conns; i++) tsuzuri_tz_go(pr21_conn_worker, &items[i]);
-    while (atomic_load(&tzr_sched.nnetwait) < n_conns) tzr_os_yield();
+    /* Read timed_out before nnetwait so already-expired 25 ms workers do not stall waiting
+     * for all n_conns workers to overlap in nnetwait at once. */
+    for (;;) {
+        int64_t timed_out = atomic_load(&pr21_counts[2]);
+        int64_t waiting = atomic_load(&tzr_sched.nnetwait);
+        if (timed_out + waiting >= n_conns) break;
+        tzr_os_yield();
+    }
     CHECK(pending_timers() == 0);
     for (int i = 0; i < n_data; i++) CHECK(sock_write(items[i].fds[1], "Z") == 1);
     for (int i = n_data; i < n_data + n_close; i++) {

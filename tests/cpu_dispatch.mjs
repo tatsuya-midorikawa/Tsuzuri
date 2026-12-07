@@ -152,11 +152,13 @@ check_all()
     const f21Exe = join(root, `f21${optimization}${exeSuffix}`);
     execute(compiler, ["build", f21Src, optimization, "-o", f21Exe]);
     assert.equal(execute(f21Exe, []).stdout.trim(), f21Expected, `F21 default ${optimization}`);
-    for (const [variant, feature] of [["baseline", 0], ["sse4.2", 1], ["avx2", 2], ["avx512", 4]]) {
-      const supported = feature === 0 || (hostFeatures & feature) !== 0;
-      const result = execute(f21Exe, [], { ...process.env, TSUZURI_CPU_FORCE: variant }, supported);
-      if (supported) assert.equal(result.stdout.trim(), f21Expected, `F21 ${variant} ${optimization}`);
-      else { assert.notEqual(result.status, 0); assert.match(result.stderr, /requested variant is unavailable or unknown/); }
+    if (process.arch === "x64") {
+      for (const [variant, feature] of [["baseline", 0], ["sse4.2", 1], ["avx2", 2], ["avx512", 4]]) {
+        const supported = feature === 0 || (hostFeatures & feature) !== 0;
+        const result = execute(f21Exe, [], { ...process.env, TSUZURI_CPU_FORCE: variant }, supported);
+        if (supported) assert.equal(result.stdout.trim(), f21Expected, `F21 ${variant} ${optimization}`);
+        else { assert.notEqual(result.status, 0); assert.match(result.stderr, /requested variant is unavailable or unknown/); }
+      }
     }
   }
   console.log(`dispatch: F21 @cpu bitops + AVX2 parity with WASM passed (${f21Expected})`);
