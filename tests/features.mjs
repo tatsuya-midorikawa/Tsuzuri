@@ -1411,6 +1411,9 @@ const suites = {
       // A39:xs=[10,90,40] -> sum=140 -> n=145 -> "updated-145" (len 11) + 42 + 7 = 205; "inside-42" len 9 -> 909.
       ["a39_field_slice_and_disjoint", [], 205n],
       ["a39_arena_frame_escape", [], 309n],
+      // A42: fast(42) + lazy(47) + mv(30) + ms(6) = 125; tree(336) + either(43) = 379.
+      ["a42_compressor_and_if_let", [], 125n],
+      ["a42_recursive_tree_and_or_pattern", [], 379n],
     ],
   },
   iteration_protocol: {

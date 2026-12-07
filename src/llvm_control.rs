@@ -1431,6 +1431,14 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             let temporaries = self.scopes.last().unwrap().clone();
+            let ref_bindings: BTreeSet<usize> = arm
+                .alternatives
+                .iter()
+                .flat_map(|alternative| &alternative.bindings)
+                .filter(|(_, projection)| matches!(projection.kind, TypedExprKind::Borrow(_, true)))
+                .map(|(binding, _)| binding.id)
+                .collect();
+            let mut guard_array_refs: Vec<(&Local, String)> = Vec::new();
             if switch.is_none() && dispatched_by_seq.is_none() {
                 let ready = self.label();
                 // The block of an only alternative is the one way to the body, so its bindings name
@@ -1478,6 +1486,28 @@ impl FunctionEmitter<'_, '_> {
                         }
                     }
                     for (binding, projection) in &alternative.bindings {
+                        if ref_bindings.contains(&binding.id) {
+                            let pointer = self.expression_mode(projection, false);
+                            if single {
+                                if arm.guard.is_some()
+                                    && matches!(
+                                        &binding.ty,
+                                        Type::Reference(inner, true)
+                                            if matches!(inner.as_ref(), Type::Array(_))
+                                    )
+                                {
+                                    guard_array_refs.push((binding, pointer));
+                                } else {
+                                    self.bind_local(binding, &pointer);
+                                }
+                            } else {
+                                self.instruction(format!(
+                                    "store ptr {pointer}, ptr {}",
+                                    pointers[&binding.id]
+                                ));
+                            }
+                            continue;
+                        }
                         if single {
                             self.bind_alias(binding.id, projection);
                             continue;
@@ -1496,7 +1526,21 @@ impl FunctionEmitter<'_, '_> {
                 self.begin(&ready);
                 for (binding, _) in bindings.iter().filter(|_| !single) {
                     let pointer = self.value(format!("load ptr, ptr {}", pointers[&binding.id]));
-                    self.bind_storage(binding.id, pointer);
+                    if ref_bindings.contains(&binding.id) {
+                        if arm.guard.is_some()
+                            && matches!(
+                                &binding.ty,
+                                Type::Reference(inner, true)
+                                    if matches!(inner.as_ref(), Type::Array(_))
+                            )
+                        {
+                            guard_array_refs.push((binding, pointer));
+                        } else {
+                            self.bind_local(binding, &pointer);
+                        }
+                    } else {
+                        self.bind_storage(binding.id, pointer);
+                    }
                 }
             } else {
                 // Every alternative of a switched arm binds the subject or its payload storage.
@@ -1505,6 +1549,9 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             for (binding, _) in bindings {
+                if ref_bindings.contains(&binding.id) {
+                    continue;
+                }
                 self.borrowed_locals.insert(binding.id);
                 // A binding aliases part of the scrutinee in whichever alternative matched.
                 let frames: Vec<Frame> = arm
@@ -1519,6 +1566,19 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             if let Some(guard) = &arm.guard {
+                // A42: in `when` guards, exclusive array payload bindings (`ref mut [T]`) are typed
+                // as shared `ref [T]` (`%tz.array`), not `ptr`; bind a shared view for the guard
+                // and rebind the exclusive `ptr` once the guard passes.
+                for (binding, pointer) in &guard_array_refs {
+                    let Type::Reference(inner, true) = &binding.ty else {
+                        unreachable!()
+                    };
+                    let shared_ty = Type::Reference(inner.clone(), false);
+                    let view = self.value(format!("load %tz.array, ptr {pointer}"));
+                    let guard_slot = self.slot(&shared_ty);
+                    self.instruction(format!("store %tz.array {view}, ptr {guard_slot}"));
+                    self.bind_storage(binding.id, guard_slot);
+                }
                 let condition = self.expression(guard);
                 let success = self.label();
                 let failed = self.label();
@@ -1527,6 +1587,9 @@ impl FunctionEmitter<'_, '_> {
                 self.clear_pattern_temporaries(&temporaries);
                 self.jump(next_arm);
                 self.begin(&success);
+                for (binding, pointer) in guard_array_refs {
+                    self.bind_local(binding, &pointer);
+                }
             }
             self.scopes.push(Vec::new());
             let types = self.module.types();
@@ -1536,8 +1599,9 @@ impl FunctionEmitter<'_, '_> {
                 .map(|(binding, _)| binding.id)
                 .collect();
             for (binding, _) in bindings {
-                if views.contains(&binding.id) {
-                    // The body keeps reading the matched storage in place.
+                if views.contains(&binding.id) || ref_bindings.contains(&binding.id) {
+                    // The body keeps reading the matched storage in place (or already holds its
+                    // direct payload `ref mut` pointer).
                     continue;
                 }
                 let expression = TypedExpr {
