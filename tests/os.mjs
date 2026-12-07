@@ -351,6 +351,109 @@ def main :: Array<string> -> i32 = \\args ->
     0
 `);
 
+  // 22. E27: File.read_into / File.write_slice (zero-alloc) & standard streams (binary, close protection)
+  const winBufDir = join(root, "win-bufio");
+  mkdirSync(winBufDir, { recursive: true });
+  writeFileSync(join(winBufDir, "Main.tz"), `
+def main :: unit -> i32 = \\() ->
+    let mut wbuf = new [ubyte](4096, \\i -> ((i * 31 + 7) % 256) as ubyte)
+    let! wh = File.open "chunks.bin" File.Write
+    let w_handle = Result.get wh
+    let w_start = Alloc.snapshot ()
+    let mut w_ok = true
+    let mut chunk = 0
+    while chunk < 100 do
+        match File.write_slice w_handle (ref wbuf) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> w_ok = false
+        chunk = chunk + 1
+    let w_used = Alloc.since w_start
+    let w_empty = unit_text (File.write_slice w_handle (ref wbuf[0 ..< 0]))
+    let w_bad_read = match File.read_into w_handle (ref mut wbuf) with
+        | Result.Ok _ -> "unexpected"
+        | Result.Error e -> Os.message (ref e)
+    let! _wc = File.close w_handle
+    let mut rbuf = Array.create 4096 0ubyte
+    let! rh = File.open "chunks.bin" File.Read
+    let r_handle = Result.get rh
+    let r_start = Alloc.snapshot ()
+    let mut total = 0
+    let mut r_ok = true
+    let mut done = false
+    while !done do
+        match File.read_into r_handle (ref mut rbuf) with
+        | Result.Ok 0 -> done = true
+        | Result.Ok n ->
+            let mut idx = 0
+            while idx < n do
+                if rbuf[idx] != (((total + idx) % 4096 * 31 + 7) % 256) as ubyte then r_ok = false
+                idx = idx + 1
+            total = total + n
+        | Result.Error _ ->
+            r_ok = false
+            done = true
+    let r_used = Alloc.since r_start
+    let r_zero_buf = match File.read_into r_handle (ref mut rbuf[0 ..< 0]) with
+        | Result.Ok _ -> "unexpected"
+        | Result.Error e -> Os.message (ref e)
+    let r_bad_write = unit_text (File.write_slice r_handle (ref rbuf))
+    let! _rc = File.close r_handle
+    do! say ("w:" + to_string w_ok + ":" + to_string w_used.allocs + ":" + to_string w_used.bytes)
+    do! say ("r:" + to_string r_ok + ":" + to_string total + ":" + to_string r_used.allocs + ":" + to_string r_used.bytes)
+    do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write)
+    0
+` + prelude);
+  const winBufProg = optimization => {
+    const key = `win-bufio${optimization}`;
+    if (!builds.has(key)) {
+      const executable = join(winBufDir, `program${optimization}.exe`);
+      execute(compiler, ["build", winBufDir, "--no-cache", "--allocator", "counting", optimization, "-o", executable]);
+      builds.set(key, executable);
+    }
+    return builds.get(key);
+  };
+  const winStdEcho = winProgram("stdecho", `
+def main :: unit -> i32 = \\() ->
+    let input = File.stdin ()
+    let output = File.stdout ()
+    let err = File.stderr ()
+    let mut buf = Array.create 17 0ubyte
+    let mut done = false
+    let mut failed = false
+    while !done do
+        match File.read_into input (ref mut buf) with
+        | Result.Ok 0 -> done = true
+        | Result.Ok n ->
+            match File.write_slice output (ref buf[0 ..< n]) with
+            | Result.Ok _ -> ()
+            | Result.Error _ ->
+                failed = true
+                done = true
+        | Result.Error _ ->
+            failed = true
+            done = true
+    let marker = [0ubyte, 26ubyte, 13ubyte, 10ubyte, 255ubyte]
+    match File.write_slice err (ref marker) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> failed = true
+    if failed then 1i32 else 0i32
+`);
+  const winStdClose = winProgram("stdclose", `
+def main :: unit -> i32 = \\() ->
+    let! c0 = File.close (File.stdin ())
+    let! c1 = File.close (File.stdout ())
+    let! c2 = File.close (File.stderr ())
+    let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+    let bad_w = unit_text (File.write_slice (File.stdin ()) (ref [1ubyte]))
+    let bad_r1 = match File.read_into (File.stdout ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
+    let bad_r2 = match File.read_into (File.stderr ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
+    let after_w = unit_text (File.write_slice (File.stdout ()) (ref [65ubyte, 66ubyte, 10ubyte]))
+    let after_e = unit_text (File.write_slice (File.stderr ()) (ref [69ubyte, 10ubyte]))
+    do! say (unit_text c0 + "|" + unit_text c1 + "|" + unit_text c2)
+    do! say (bad_w + "|" + bad_r1 + "|" + bad_r2 + "|" + after_w + "|" + after_e)
+    0
+`);
+
   for (const optimization of optimizations) {
     // 1. Files
     {
@@ -526,8 +629,38 @@ def main :: Array<string> -> i32 = \\args ->
       assert.equal(out[8], "order:fast,slow");
       assert.equal(existsSync(join(cwd, "marker.txt")), false);
     }
+
+    // 22. E27: File.read_into / write_slice zero-alloc + binary stdin/stdout/stderr + close guard
+    {
+      const cwd = scratch("w-bufio", optimization);
+      const out = lines(run(winBufProg(optimization), cwd));
+      assert.equal(out[0], "w:true:0:0");
+      assert.equal(out[1], "r:true:409600:0:0");
+      assert.equal(out[2], `ok|${message("invalid input", 6)}|invalid input|${message("invalid input", 6)}`);
+
+      const payload = Buffer.from([
+        0x00, 0x1a, 0x0d, 0x0a, 0x0a, 0x0d, 0x80, 0xfe, 0xff,
+        ...Array.from({ length: 256 }, (_, i) => i),
+        0x1a, 0x00, 0x0d, 0x0a, 0x41,
+      ]);
+      const echoed = spawnSync(winStdEcho(optimization), [], { cwd, input: payload, timeout: 180_000 });
+      assert.ifError(echoed.error);
+      assert.equal(echoed.status, 0);
+      assert.deepEqual(echoed.stdout, payload, "Windows binary stdin/stdout round-trip must not translate CRLF or truncate at Ctrl-Z");
+      assert.deepEqual(echoed.stderr, Buffer.from([0x00, 0x1a, 0x0d, 0x0a, 0xff]));
+
+      const guarded = spawnSync(winStdClose(optimization), [], { cwd, encoding: "utf8", timeout: 180_000 });
+      assert.ifError(guarded.error);
+      assert.equal(guarded.status, 0);
+      assert.deepEqual(lines(guarded), [
+        "AB",
+        "invalid input|invalid input|invalid input",
+        `${message("invalid input", 6)}|${message("invalid input", 6)}|${message("invalid input", 6)}|ok|ok`,
+      ]);
+      assert.equal(guarded.stderr, "E\n");
+    }
   }
-  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, and Process.run at -O0 and -O3 passed");
+  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, and E27 buffer/stdio at -O0 and -O3 passed");
 }
 
 try {
@@ -1829,6 +1962,223 @@ def main :: unit -> i32 = \\() ->
     assert.equal(runWasi("os-version", optimization, cwd).stdout, "other (os error 52)\n");
   }
 
+  // 22. E27: File.read_into / File.write_slice (zero heap allocation, sub-slice, error cases) and
+  // File.stdin / stdout / stderr (raw binary round-trip via Process.run & WASI, close protection).
+  const bufIoDir = join(root, "project-bufio");
+  mkdirSync(bufIoDir, { recursive: true });
+  writeFileSync(join(bufIoDir, "Main.tz"), `
+def main :: unit -> i32 = \\() ->
+    let mut wbuf = new [ubyte](4096, \\i -> ((i * 31 + 7) % 256) as ubyte)
+    let! wh = File.open "chunks.bin" File.Write
+    let w_handle = Result.get wh
+    let w_start = Alloc.snapshot ()
+    let mut w_ok = true
+    let mut chunk = 0
+    while chunk < 100 do
+        match File.write_slice w_handle (ref wbuf) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> w_ok = false
+        chunk = chunk + 1
+    let w_used = Alloc.since w_start
+    let w_empty = unit_text (File.write_slice w_handle (ref wbuf[0 ..< 0]))
+    let w_bad_read = match File.read_into w_handle (ref mut wbuf) with
+        | Result.Ok _ -> "unexpected"
+        | Result.Error e -> Os.message (ref e)
+    let! _wc = File.close w_handle
+    let mut rbuf = Array.create 4096 0ubyte
+    let! rh = File.open "chunks.bin" File.Read
+    let r_handle = Result.get rh
+    let r_start = Alloc.snapshot ()
+    let mut total = 0
+    let mut r_ok = true
+    let mut done = false
+    while !done do
+        match File.read_into r_handle (ref mut rbuf) with
+        | Result.Ok 0 -> done = true
+        | Result.Ok n ->
+            let mut idx = 0
+            while idx < n do
+                if rbuf[idx] != (((total + idx) % 4096 * 31 + 7) % 256) as ubyte then r_ok = false
+                idx = idx + 1
+            total = total + n
+        | Result.Error _ ->
+            r_ok = false
+            done = true
+    let r_used = Alloc.since r_start
+    let r_zero_buf = match File.read_into r_handle (ref mut rbuf[0 ..< 0]) with
+        | Result.Ok _ -> "unexpected"
+        | Result.Error e -> Os.message (ref e)
+    let r_bad_write = unit_text (File.write_slice r_handle (ref rbuf))
+    let! _rc = File.close r_handle
+    let r_closed = match File.read_into r_handle (ref mut rbuf) with
+        | Result.Ok _ -> "unexpected"
+        | Result.Error e -> Os.message (ref e)
+    let w_closed = unit_text (File.write_slice r_handle (ref rbuf))
+    // Sub-slice read_into must only overwrite [2 ..< 6] and leave surrounding guard bytes untouched.
+    let! sub_w = File.open "sub.bin" File.Write
+    let sh_w = Result.get sub_w
+    let sub_src = [10ubyte, 20ubyte, 30ubyte, 40ubyte, 50ubyte, 60ubyte]
+    let _sw = File.write_slice sh_w (ref sub_src)
+    let! _scw = File.close sh_w
+    let! sub_r = File.open "sub.bin" File.Read
+    let sh_r = Result.get sub_r
+    let mut guard = [99ubyte, 99ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 88ubyte, 88ubyte]
+    let sub_n = Result.get (File.read_into sh_r (ref mut guard[2 ..< 6]))
+    let! _scr = File.close sh_r
+    do! say ("w:" + to_string w_ok + ":" + to_string w_used.allocs + ":" + to_string w_used.bytes)
+    do! say ("r:" + to_string r_ok + ":" + to_string total + ":" + to_string r_used.allocs + ":" + to_string r_used.bytes)
+    do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write + "|" + r_closed + "|" + w_closed)
+    do! say ("sub:" + to_string sub_n + ":" + digits (ref guard))
+    0
+` + prelude);
+  const bufIoProg = optimization => {
+    const key = `bufio${optimization}`;
+    if (!builds.has(key)) {
+      const executable = join(bufIoDir, `program${optimization}`);
+      execute(compiler, ["build", bufIoDir, "--allocator", "counting", optimization, "-o", executable]);
+      builds.set(key, executable);
+    }
+    return builds.get(key);
+  };
+  const bufIoWasiBuild = optimization => {
+    const key = `wasi-bufio${optimization}`;
+    if (!wasiModules.has(key)) {
+      const output = join(root, `wasi-bufio${optimization}.wasm`);
+      execute(compiler, ["build", bufIoDir, "--target", "wasm32", "--wasm-host", "wasi", "--allocator", "counting", optimization, "-o", output]);
+      wasiModules.set(key, output);
+    }
+    return wasiModules.get(key);
+  };
+
+  const stdEcho = program("stdecho", `
+def main :: unit -> i32 = \\() ->
+    let input = File.stdin ()
+    let output = File.stdout ()
+    let err = File.stderr ()
+    let mut buf = Array.create 17 0ubyte
+    let mut done = false
+    let mut failed = false
+    while !done do
+        match File.read_into input (ref mut buf) with
+        | Result.Ok 0 -> done = true
+        | Result.Ok n ->
+            match File.write_slice output (ref buf[0 ..< n]) with
+            | Result.Ok _ -> ()
+            | Result.Error _ ->
+                failed = true
+                done = true
+        | Result.Error _ ->
+            failed = true
+            done = true
+    let marker = [0ubyte, 26ubyte, 13ubyte, 10ubyte, 255ubyte]
+    match File.write_slice err (ref marker) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> failed = true
+    if failed then 1i32 else 0i32
+`);
+  const stdParent = program("stdparent", `
+def main :: Array<string> -> i32 = \\args ->
+    let child = Maybe.get (String.slice 0 args[0].length (ref args[0]))
+    let payload = [0ubyte, 26ubyte, 13ubyte, 10ubyte, 10ubyte, 13ubyte, 128ubyte, 254ubyte, 255ubyte, 65ubyte, 0ubyte, 26ubyte]
+    let! res = Process.run child [] payload
+    match res with
+    | Result.Ok out ->
+        do! say ("code:" + to_string out.code + ":" + digits (ref out.stdout) + "|" + digits (ref out.stderr))
+        0
+    | Result.Error e ->
+        do! say ("err:" + Os.message (ref e))
+        1
+`);
+  const stdCloseGuard = program("stdclose", `
+def main :: unit -> i32 = \\() ->
+    let! c0 = File.close (File.stdin ())
+    let! c1 = File.close (File.stdout ())
+    let! c2 = File.close (File.stderr ())
+    let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+    let bad_w = unit_text (File.write_slice (File.stdin ()) (ref [1ubyte]))
+    let bad_r1 = match File.read_into (File.stdout ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
+    let bad_r2 = match File.read_into (File.stderr ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
+    let after_r = match File.read_into (File.stdin ()) (ref mut buf) with | Result.Ok n -> "read:" + to_string n + ":" + digits (ref buf[0 ..< n]) | Result.Error e -> Os.message (ref e)
+    let after_w = unit_text (File.write_slice (File.stdout ()) (ref [65ubyte, 66ubyte, 10ubyte]))
+    let after_e = unit_text (File.write_slice (File.stderr ()) (ref [69ubyte, 10ubyte]))
+    do! say (unit_text c0 + "|" + unit_text c1 + "|" + unit_text c2)
+    do! say (bad_w + "|" + bad_r1 + "|" + bad_r2 + "|" + after_r + "|" + after_w + "|" + after_e)
+    0
+`);
+
+  const binaryPayload = Buffer.from([
+    0x00, 0x1a, 0x0d, 0x0a, 0x0a, 0x0d, 0x80, 0xfe, 0xff,
+    ...Array.from({ length: 256 }, (_, i) => i),
+    0x1a, 0x00, 0x0d, 0x0a, 0x41,
+  ]);
+  const stderrMarker = Buffer.from([0x00, 0x1a, 0x0d, 0x0a, 0xff]);
+  for (const optimization of optimizations) {
+    const nativeDir = scratch("bufio-native", optimization);
+    const nativeBufOut = lines(run(bufIoProg(optimization), nativeDir));
+    const ebadf = message("invalid input", errno.EBADF);
+    assert.deepEqual(nativeBufOut, [
+      "w:true:0:0",
+      "r:true:409600:0:0",
+      `ok|${ebadf}|invalid input|${ebadf}|${ebadf}|${ebadf}`,
+      "sub:4:99,99,10,20,30,40,88,88",
+    ]);
+
+    const wasiDir = scratch("bufio-wasi", optimization);
+    const wasiBufRun = execute(process.execPath, ["--no-warnings", wasiHost, bufIoWasiBuild(optimization), "/work", wasiDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}" },
+    });
+    const wasiEbadf = message("invalid input", wasiCode.EBADF);
+    assert.deepEqual(lines(wasiBufRun), [
+      "w:true:0:0",
+      "r:true:409600:0:0",
+      `ok|${wasiEbadf}|invalid input|${wasiEbadf}|${wasiEbadf}|${wasiEbadf}`,
+      "sub:4:99,99,10,20,30,40,88,88",
+    ]);
+
+    // Native binary stdin/stdout/stderr round-trip (direct and through Process.run).
+    const echoBin = stdEcho(optimization);
+    const nativeEcho = spawnSync(echoBin, [], { cwd: nativeDir, input: binaryPayload, timeout: 180_000 });
+    assert.ifError(nativeEcho.error);
+    assert.equal(nativeEcho.status, 0);
+    assert.deepEqual(nativeEcho.stdout, binaryPayload);
+    assert.deepEqual(nativeEcho.stderr, stderrMarker);
+
+    const parentOut = lines(run(stdParent(optimization), nativeDir, { args: [echoBin] }));
+    assert.deepEqual(parentOut, ["code:0:0,26,13,10,10,13,128,254,255,65,0,26|0,26,13,10,255"]);
+
+    // WASI binary stdin/stdout/stderr round-trip.
+    const wasiEcho = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiBuild("stdecho", optimization), "/work", wasiDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}" }, input: binaryPayload, timeout: 180_000,
+    });
+    assert.ifError(wasiEcho.error);
+    assert.equal(wasiEcho.status, 0);
+    assert.deepEqual(wasiEcho.stdout, binaryPayload);
+    assert.deepEqual(wasiEcho.stderr, stderrMarker);
+
+    // Close protection on File.stdin / stdout / stderr (native and WASI).
+    const nativeGuard = spawnSync(stdCloseGuard(optimization), [], { cwd: nativeDir, input: Buffer.from([120, 121]), encoding: "utf8", timeout: 180_000 });
+    assert.ifError(nativeGuard.error);
+    assert.equal(nativeGuard.status, 0);
+    assert.deepEqual(lines(nativeGuard), [
+      "AB",
+      "invalid input|invalid input|invalid input",
+      `${ebadf}|${ebadf}|${ebadf}|read:2:120,121|ok|ok`,
+    ]);
+    assert.equal(nativeGuard.stderr, "E\n");
+
+    const wasiGuard = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiBuild("stdclose", optimization), "/work", wasiDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}" }, input: Buffer.from([120, 121]), encoding: "utf8", timeout: 180_000,
+    });
+    assert.ifError(wasiGuard.error);
+    assert.equal(wasiGuard.status, 0);
+    assert.deepEqual(lines(wasiGuard), [
+      "AB",
+      "invalid input|invalid input|invalid input",
+      `${wasiEbadf}|${wasiEbadf}|${wasiEbadf}|read:2:120,121|ok|ok`,
+    ]);
+    assert.equal(wasiGuard.stderr, "E\n");
+  }
+
   // M15: Env.executable_path is the canonical path of the executable, also when the process was started
   // through a symbolic link or with a relative path, and ENOSYS (52) on WASI.
   const executablePathProg = program("executable-path", `
@@ -2047,11 +2397,15 @@ fn handle_text opened =
     | Result.Error error -> IO.pure (Os.message (ref error))
     | Result.Ok handle -> IO {
         let! wrote = File.write handle [1ubyte, 2ubyte, 3ubyte]
+        let extra = [4ubyte, 5ubyte]
+        let _wrote_slice = File.write_slice handle (ref extra)
         let! closed = File.close handle
         let! again = File.open "s.bin" File.Read
         return! match again with
             | Result.Error error -> IO.pure (Os.message (ref error))
             | Result.Ok reader -> IO {
+                let mut scratch_buf = [0ubyte, 0ubyte]
+                let _direct = File.read_into reader (ref mut scratch_buf)
                 let! bytes = File.read reader 100
                 let! finished = File.close reader
                 return unit_text wrote + "," + unit_text closed + "," + length_text bytes + "," + unit_text finished

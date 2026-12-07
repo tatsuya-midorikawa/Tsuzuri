@@ -54,7 +54,7 @@ OS の呼び出しは、`IO` アクションを実行したとき（エントリ
 
 | モジュール | 主な提供機能 |
 |---|---|
-| `File` | `read_bytes`／`read_text`／`write_bytes`／`write_text`／`append_text`／`remove`、`metadata`／`link_metadata`、ハンドル操作の `open`／`read`／`write`／`flush`／`close`／`with_open` |
+| `File` | `read_bytes`／`read_text`／`write_bytes`／`write_text`／`append_text`／`remove`、`metadata`／`link_metadata`、ハンドル操作の `open`／`read`／`write`／`read_into`／`write_slice`／`flush`／`close`／`with_open`、標準ストリームの `stdin`／`stdout`／`stderr` |
 | `Dir` | `list`／`create`／`remove`／`walk` |
 | `Path` | `join`／`parent`／`file_name`／`extension`（スラッシュ `/` 区切りの純粋なパス文字列操作） |
 | `Env` | `args ()`／`var name`／`current_dir ()` |
@@ -135,6 +135,15 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 - `File.CreateNew`: 対象ファイルが存在しない場合に限り新規作成して開く
 
 `File.read handle count` は最大 `count` バイト（0 以上 $2^{30}$ 以下）を読み取り、空配列が返却された場合はファイルの終端（EOF）を意味します（指定した `count` より短い配列が返された場合であっても、直ちに EOF を意味するわけではありません）。`File.write handle bytes` は指定されたバイト列の全量を書き込み、`File.flush handle` はハンドルの妥当性を検証します（Tsuzuri ランタイムは独自バッファリングを行わないため、`write` 完了時点でデータはすでに OS カーネルへ引き渡されています）。なお、`Read` モードで開いたハンドルに対する書き込みや、書き込み専用ハンドルからの読み取り操作は `InvalidInput` エラーとなります。
+
+呼び出し元のバッファを再利用してヒープ確保および中間コピーなしで読み書きする場合は、`File.read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>` および `File.write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error>` を使用します（E27）。
+- `File.read_into handle buffer` は `buffer` の領域へ OS の `read`／`ReadFile`／WASI `fd_read` で直接書き込み、読み取ったバイト数（`0` は EOF、`1 ..= buffer.length`）を `Ok n` で返します。`buffer.length == 0` または $2^{30}$ 超過は `InvalidInput`（code 0）です。排他借用 `ref mut [ubyte..]` は再利用可能な `IO` クロージャへ捕捉できない（`E1005`）ため、同期呼び出しとして借用寿命を呼び出し区間内に完結させ、`@no_alloc` 関数内でも安全に利用できます（`pure def` からは拒否されます）。
+- `File.write_slice handle slice` は借用スライス `slice` の全バイトをコピーなしで書き切ります（`EINTR` は自動再試行、`slice.length == 0` は有効な書き込み可能ハンドルで `Ok ()`）。
+
+プロセスの標準入力・標準出力・標準エラー出力をクロスプラットフォームなバイナリストリームハンドルとして取得するには、`File.stdin ()`・`File.stdout ()`・`File.stderr ()`（`unit -> File.Handle`）を使用します。
+- 5 ホスト（macOS・Linux・Windows x64/Arm64）および `--wasm-host wasi` のすべてでバイナリ無変換で動作します（Windows では Win32 の `GetStdHandle` と `ReadFile`／`WriteFile` を直接呼び出すため、CRT のテキストモード変換による `\r\n` 変換や `0x1A` Ctrl-Z での EOF 打ち切りは発生しません）。
+- 標準ストリームハンドルはプロセス共有資源であるため、`File.close` に渡された場合は OS の記述子・ハンドルを閉じずに `InvalidInput`（code 0）を返します。標準ハンドルが不在（Windows GUI サブシステムや POSIX で fd 0〜2 が閉じている場合）のときは読み書き時に `Os.Error` を返します。
+- 権限監査（`tsuzuri audit`／`[capabilities]`）では、`File.stdin`／`stdout`／`stderr` は `stdio` 権限に分類され、`File.read_into`／`write_slice` は不透明ハンドル `File.Handle` の取得元（`File.open` なら `fs`、標準ストリームなら `stdio`）の権限に従うため、`fs` 権限を持たない CLI フィルタでも `stdio` 権限のみでバイナリ標準入出力を行えます。
 
 ```text
 def main :: unit -> i32 = \() ->

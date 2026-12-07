@@ -2289,6 +2289,8 @@ impl Checker<'_> {
                 | Builtin::OsSleep
                 | Builtin::OsOpen
                 | Builtin::OsHandle
+                | Builtin::OsReadInto
+                | Builtin::OsWriteSlice
                 | Builtin::OsClose
                 | Builtin::OsSpawn
         ) && !(matches!(

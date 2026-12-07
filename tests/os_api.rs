@@ -49,6 +49,8 @@ fn os_primitives_are_private_to_std() {
         "Os.__sleep",
         "Os.__open",
         "Os.__handle",
+        "Os.__read_into",
+        "Os.__write_slice",
         "Os.__close",
         "Os.__spawn",
     ] {
@@ -95,6 +97,11 @@ fn os_api_signatures_type_check() {
     let open: string -> File.Mode -> IO<Result<File.Handle, Os.Error>> = File.open
     let read: File.Handle -> i64 -> IO<Result<[ubyte], Os.Error>> = File.read
     let write: File.Handle -> [ubyte] -> IO<Result<unit, Os.Error>> = File.write
+    let read_into: File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = File.read_into
+    let write_slice: File.Handle -> ref [ubyte] -> Result<unit, Os.Error> = File.write_slice
+    let stdin_fn: unit -> File.Handle = File.stdin
+    let stdout_fn: unit -> File.Handle = File.stdout
+    let stderr_fn: unit -> File.Handle = File.stderr
     let flush: File.Handle -> IO<Result<unit, Os.Error>> = File.flush
     let close: File.Handle -> IO<Result<unit, Os.Error>> = File.close
     let modes = [File.Read, File.Write, File.Append, File.CreateNew]
@@ -305,4 +312,85 @@ fn exit_code_entry_returns_the_value() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn file_buffer_io_declares_direct_runtime_primitives_and_preserves_borrow_safety() {
+    let program = module(
+        "@no_alloc\ndef copy_once :: File.Handle -> File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>\n\
+         fn copy_once input output buf =\n\
+         \x20   match File.read_into input buf with\n\
+         \x20   | Result.Error error -> Result.Error error\n\
+         \x20   | Result.Ok n ->\n\
+         \x20       if n == 0 then Result.Ok 0\n\
+         \x20       else\n\
+         \x20           match File.write_slice output (ref buf[0 ..< n]) with\n\
+         \x20           | Result.Ok _ -> Result.Ok n\n\
+         \x20           | Result.Error error -> Result.Error error\n\
+         def main :: unit -> i32 = \\() ->\n\
+         \x20   let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]\n\
+         \x20   let _ = copy_once (File.stdin ()) (File.stdout ()) (ref mut buf)\n\
+         \x20   0\n",
+    );
+    for wasm in [false, true] {
+        let text = ir(&program, llvm::Entry::Library, wasm);
+        assert!(
+            text.contains("declare i64 @tsuzuri_os_read_into(i64, ptr, i64)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("declare i64 @tsuzuri_os_write_slice(i64, ptr, i64)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("@tsuzuri_os_handle"), "{text}");
+    }
+
+    // Borrow safety: an exclusive slice of a local buffer cannot be captured in an unexecuted IO thunk.
+    let escape_mut = analyze(
+        "def bad :: File.Handle -> IO<Result<i64, Os.Error>>\n\
+         fn bad handle =\n\
+         \x20   let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]\n\
+         \x20   let view = ref mut buf\n\
+         \x20   IO { return File.read_into handle view }\n\
+         0\n",
+    )
+    .expect_err("ref mut [ubyte..] must not escape inside an IO thunk");
+    assert_eq!(escape_mut.code, "E1005", "{}", escape_mut.message);
+
+    // Borrow safety: a shared slice of a local buffer cannot escape its owning block in an IO thunk.
+    let escape_ref = analyze(
+        "def bad :: File.Handle -> IO<Result<unit, Os.Error>>\n\
+         fn bad handle =\n\
+         \x20   let buf = [1ubyte, 2ubyte, 3ubyte, 4ubyte]\n\
+         \x20   let view = ref buf\n\
+         \x20   IO { return File.write_slice handle view }\n\
+         0\n",
+    )
+    .expect_err("ref [ubyte] must not escape its owning block inside an IO thunk");
+    assert_eq!(escape_ref.code, "E1013", "{}", escape_ref.message);
+
+    // Pure functions cannot call File.read_into or File.write_slice.
+    let impure_read = analyze(
+        "pure def bad :: File.Handle -> i64\n\
+         fn bad handle =\n\
+         \x20   let mut buf = [0ubyte]\n\
+         \x20   match File.read_into handle (ref mut buf) with\n\
+         \x20   | Result.Ok n -> n\n\
+         \x20   | Result.Error _ -> 0\n\
+         0\n",
+    )
+    .expect_err("File.read_into must be rejected in pure def");
+    assert_eq!(impure_read.code, "E1029", "{}", impure_read.message);
+
+    let impure_write = analyze(
+        "pure def bad :: File.Handle -> i64\n\
+         fn bad handle =\n\
+         \x20   let buf = [1ubyte]\n\
+         \x20   match File.write_slice handle (ref buf) with\n\
+         \x20   | Result.Ok _ -> 1\n\
+         \x20   | Result.Error _ -> 0\n\
+         0\n",
+    )
+    .expect_err("File.write_slice must be rejected in pure def");
+    assert_eq!(impure_write.code, "E1029", "{}", impure_write.message);
 }

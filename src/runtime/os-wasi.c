@@ -578,6 +578,7 @@ static int64_t tz_write_all(uint32_t descriptor, const unsigned char *data, int6
         uint32_t error = tz_wasi_fd_write(descriptor, &vector, 1, &written);
         if (error == TZ_WASI_INTR) continue;
         if (error != 0) return tz_error(error);
+        if (written == 0) return tz_status(TZ_OS_OTHER, TZ_WASI_IO);
         offset += written;
     }
     return 0;
@@ -764,10 +765,47 @@ int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64_t length)
     return (file->generation << 32) | (int64_t)(slot + 1);
 }
 
+#define TZ_OS_HANDLE_STDIN (-1)
+#define TZ_OS_HANDLE_STDOUT (-2)
+#define TZ_OS_HANDLE_STDERR (-3)
+
+static int tz_is_std_handle(int64_t handle) {
+    return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
+}
+
+static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
+    if (handle == TZ_OS_HANDLE_STDIN) {
+        out->descriptor = 0;
+        out->generation = 0;
+        out->readable = 1;
+        out->writable = 0;
+        return 1;
+    }
+    if (handle == TZ_OS_HANDLE_STDOUT) {
+        out->descriptor = 1;
+        out->generation = 0;
+        out->readable = 0;
+        out->writable = 1;
+        return 1;
+    }
+    if (handle == TZ_OS_HANDLE_STDERR) {
+        out->descriptor = 2;
+        out->generation = 0;
+        out->readable = 0;
+        out->writable = 1;
+        return 1;
+    }
+    struct tz_os_file *entry = tz_os_file_of(handle);
+    if (entry == NULL) return 0;
+    *out = *entry;
+    return 1;
+}
+
 int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     tz_clear(output);
-    struct tz_os_file *file = tz_os_file_of(handle);
-    if (file == NULL) return tz_bad_handle();
+    struct tz_os_file copy;
+    if (!tz_os_resolve_file(handle, &copy)) return tz_bad_handle();
+    const struct tz_os_file *file = &copy;
     switch (operation) {
     case 0: {
         if (!file->readable) return tz_bad_handle();
@@ -796,7 +834,31 @@ int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_
     }
 }
 
+int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return -tz_bad_handle();
+    if (!file.readable) return -tz_bad_handle();
+    if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_invalid_input();
+    for (;;) {
+        struct tz_iovec vector = { data, (uint32_t)data_length };
+        uint32_t received = 0;
+        uint32_t error = tz_wasi_fd_read(file.descriptor, &vector, 1, &received);
+        if (error == TZ_WASI_INTR) continue;
+        if (error != 0) return -tz_error(error);
+        return (int64_t)received;
+    }
+}
+
+int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return tz_bad_handle();
+    if (!file.writable) return tz_bad_handle();
+    if (data_length < 0) return tz_invalid_input();
+    return tz_write_all(file.descriptor, data, data_length);
+}
+
 int64_t tsuzuri_os_close(int64_t handle) {
+    if (tz_is_std_handle(handle)) return tz_invalid_input();
     struct tz_os_file *file = tz_os_file_of(handle);
     if (file == NULL) return tz_bad_handle();
     uint32_t error = tz_wasi_fd_close(file->descriptor);

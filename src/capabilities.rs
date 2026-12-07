@@ -494,12 +494,16 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 64] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 66] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
     // NC11: releasing a mapping, copying element storage and lending mapped memory touch only memory.
     "Os.__unmap",
+    // E27: direct buffer I/O operates only on an opaque `File.Handle`, whose creation already
+    // required `fs` (`File.open`) or `stdio` (`File.stdin`/`stdout`/`stderr`).
+    "Os.__read_into",
+    "Os.__write_slice",
     "TensorCodec.__to_bytes",
     "TensorCodec.__of_bytes",
     "TensorIO.__mmap_slice",
@@ -574,13 +578,16 @@ fn multiplexed(name: &str) -> bool {
 }
 
 /// The std functions whose capability comes from intent, not from their body (appendix A.3):
-/// only a program that names another backend reroutes them to the private `Gpu` builtins.
+/// only a program that names another backend reroutes them to the private `Gpu` builtins, and
+/// `File.stdin`/`stdout`/`stderr` return reserved standard-stream handles (E27).
 fn explicit(declared: &str) -> Option<Capability> {
-    matches!(
-        declared,
-        "Gpu.request" | "Gpu.init" | "Gpu.map" | "Gpu.init_relaxed" | "Gpu.map_relaxed"
-    )
-    .then_some(Capability::Gpu)
+    match declared {
+        "Gpu.request" | "Gpu.init" | "Gpu.map" | "Gpu.init_relaxed" | "Gpu.map_relaxed" => {
+            Some(Capability::Gpu)
+        }
+        "File.stdin" | "File.stdout" | "File.stderr" => Some(Capability::Stdio),
+        _ => None,
+    }
 }
 
 /// The declared name of a function: an instance `f.$mono.3` is `f`.
