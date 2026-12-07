@@ -191,6 +191,7 @@ function hostSource() {
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "semantics.h"
 static void trapped(int signal_number) { (void)signal_number; _Exit(86); }
 int main(int argc, char **argv) {
@@ -460,12 +461,13 @@ async function typeAliasChecks() {
   const text = readFileSync(ir, "utf8");
   assert.equal(text, readFileSync(repeated, "utf8"));
   assert.doesNotMatch(text, /Meters|Pair2|Borrowed/);
-  writeFileSync(tracked, text.replaceAll("@malloc(", "@alias_tracked_alloc(")
+  writeFileSync(tracked, text.replaceAll("@malloc(", "@alias_tracked_alloc(").replaceAll("@calloc(", "@alias_tracked_calloc(")
     .replaceAll("@free(", "@alias_tracked_free(").replaceAll("@realloc(", "@alias_tracked_realloc("));
   writeFileSync(host, `
 #undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 #include "aliases.h"
 static size_t live;
 void *alias_tracked_alloc(uint64_t size) {
@@ -474,6 +476,7 @@ void *alias_tracked_alloc(uint64_t size) {
   live++;
   return memory;
 }
+void *alias_tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = alias_tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void alias_tracked_free(void *memory) {
   if (memory != NULL) { assert(live > 0); live--; free(memory); }
 }

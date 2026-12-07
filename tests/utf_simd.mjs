@@ -260,7 +260,7 @@ define i64 @test_bytes() {
   ret i64 %value
 }
 `;
-    if (!wasm) ir = ir.replaceAll("@malloc(", "@tracked_alloc(").replaceAll("@free(", "@tracked_free(")
+    if (!wasm) ir = ir.replaceAll("@malloc(", "@tracked_alloc(").replaceAll("@calloc(", "@tracked_calloc(").replaceAll("@free(", "@tracked_free(")
       .replaceAll("@realloc(", "@tracked_realloc(");
     const source = join(scratch, `${wasm ? "wasm" : "native"}-${simd}.ll`);
     writeFileSync(source, ir);

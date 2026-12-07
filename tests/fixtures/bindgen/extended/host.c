@@ -21,6 +21,7 @@ void *tracked_alloc(uint64_t size) {
     return value + 2;
 }
 
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *value = (uint64_t *)pointer - 2;

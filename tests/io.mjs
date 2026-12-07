@@ -171,6 +171,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return value + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *value = (uint64_t *)pointer - 2;
@@ -197,7 +198,7 @@ int main(void) {
 `);
   const irPath = join(root, "tracked.ll");
   execute(compiler, ["build", source, "--emit", "llvm", "-o", irPath]);
-  writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
+  writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   for (const optimization of ["-O0", "-O3"]) {
     const tracked = join(root, `tracked${optimization}`);
     execute(clang, [optimization, "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-Wno-override-module", irPath, "src/runtime/io.c", harness, "-lm", "-o", tracked]);
@@ -652,7 +653,7 @@ do! IO.writeln (Helpers.functions())
       }
       if (name === "drop") {
         execute(compiler, ["build", source, "--emit", "llvm", "-o", irPath]);
-        writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
+        writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
         const tracked = join(root, `implicit-tracked${optimization}`);
         execute(clang, [optimization, "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-Wno-override-module", irPath, "src/runtime/io.c", harness, "-lm", "-o", tracked]);
         execute(tracked, [], { input: "hello\n".repeat(256) });

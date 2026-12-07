@@ -45,7 +45,7 @@ try {
   assert.doesNotMatch(headerText, /e12_|sqrt/);
   const irPath = join(root, "ffi.ll");
   execute(compiler, ["build", fixture, "--emit", "llvm", "-o", irPath]);
-  const ir = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+  const ir = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   writeFileSync(irPath, ir);
   for (const optimization of ["-O0", "-O3"]) {
     const executable = join(root, `ffi${optimization}`);

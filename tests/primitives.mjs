@@ -213,6 +213,7 @@ try {
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include "primitives.h"
 static uint64_t live, peak, allocations;
@@ -224,6 +225,7 @@ void *tracked_alloc(uint64_t n) {
     ++allocations;
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *p = (uint64_t *)pointer - 2;
@@ -407,7 +409,7 @@ int main(int argc, char **argv) {
     const native = join(temporary, `primitives-${optimization}`);
     const wasm = join(temporary, `primitives-${optimization}.wasm`);
     cli(["build", input, "--emit", "llvm", "-o", ir]);
-    writeFileSync(ir, readFileSync(ir, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@realloc", "@tracked_realloc").replaceAll("@free", "@tracked_free"));
+    writeFileSync(ir, readFileSync(ir, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@realloc", "@tracked_realloc").replaceAll("@free", "@tracked_free"));
     execute(clang, [`-O${optimization}`, "-Wno-override-module", host, ir, "-lm", "-o", native]);
     execute(native, []);
     for (let trap = 0; trap < 16; ++trap) {

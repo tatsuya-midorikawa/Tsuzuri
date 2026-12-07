@@ -116,7 +116,7 @@ try {
   for (const method of ["Bind", "Return", "Yield", "Combine", "Delay", "Run", "For", "While"]) {
     assert.match(sourceIr, new RegExp(`@tz\\.fn\\.Flow\\.${method}(?:[.(])`));
   }
-  let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+  let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   if (sanitizer.length) trackedIr = trackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");
   writeFileSync(ir, trackedIr);
   const host = join(temporary, "host.c");
@@ -126,6 +126,7 @@ try {
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "computations.h"
 static uint64_t live, allocated;
 void *tracked_alloc(uint64_t size) {
@@ -137,6 +138,7 @@ void *tracked_alloc(uint64_t size) {
     allocated += size;
     return pointer + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *pointer = (uint64_t *)value - 2;
@@ -597,7 +599,7 @@ fn b12_entry seed =
   cli(["build", b12WasmDir, "--emit", "header", "-o", b12Header]);
   cli(["build", b12WasmDir, "--emit", "llvm", "-o", b12Ir]);
   let b12TrackedIr = readFileSync(b12Ir, "utf8")
-    .replaceAll("@malloc", "@tracked_alloc")
+    .replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc")
     .replaceAll("@free", "@tracked_free")
     .replaceAll("@realloc", "@tracked_realloc");
   if (sanitizer.length) b12TrackedIr = b12TrackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");
@@ -608,6 +610,7 @@ fn b12_entry seed =
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "b12-wasm-native.h"
 static uint64_t live;
 void *tracked_alloc(uint64_t size) {
@@ -618,6 +621,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *v) {
     if (!v) return;
     uint64_t *p = (uint64_t *)v - 2;

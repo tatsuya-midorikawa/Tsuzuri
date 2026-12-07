@@ -151,7 +151,7 @@ try {
   const declarations = sourceIr.match(/^declare .*$/gm) ?? [];
   const declaredNames = declarations.map((line) => line.match(/@([^\s(]+)\(/)[1]);
   assert.equal(new Set(declaredNames).size, declaredNames.length, "runtime declarations are deduplicated");
-  writeFileSync(ir, sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free")
+  writeFileSync(ir, sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free")
     .replaceAll("@realloc", "@tracked_realloc"));
 
   // With TSUZURI_STRINGS=compact, UTF-8 text of Latin-1 scalars decodes to a Latin-1 string; the C harness reads
@@ -195,7 +195,7 @@ define void @test_concat(i64 %left, i64 %right) {
 ` + storageBridges();
   const nativeRuntimeIr = join(scratch, "runtime-native.ll");
   writeFileSync(nativeRuntimeIr, (sourceIr + runtimeBridges)
-    .replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free")
+    .replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free")
     .replaceAll("@realloc", "@tracked_realloc"));
   const wasmRuntimeIr = join(scratch, "runtime-wasm.ll");
   cli(["build", fixture, "--target", "wasm32", "--emit", "llvm", "-o", wasmRuntimeIr]);
@@ -263,6 +263,7 @@ define i64 @tz_guard_bytes() {
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 extern int64_t tz_guard_length(int64_t);
 extern int64_t tz_guard_concat(int64_t, int64_t);
 extern int64_t tz_guard_bytes(void);
@@ -286,6 +287,7 @@ int main(int argc, char **argv) {
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "tz-strings.h"
 static _Atomic uint64_t live, allocations;
 void *tracked_alloc(uint64_t size) {
@@ -297,6 +299,7 @@ void *tracked_alloc(uint64_t size) {
     atomic_fetch_add(&allocations, 1);
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *p = (uint64_t *)value - 2;

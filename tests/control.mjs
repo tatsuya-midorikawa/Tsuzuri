@@ -470,7 +470,7 @@ try {
     cli(["build", join(root, "tests/fixtures/simd"), "--emit", "llvm", ...buildArguments, "-o", simdIr]);
     checkMarkerSizes(readFileSync(simdIr, "utf8"), targetArguments);
   }
-  let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+  let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   if (sanitizer.length) trackedIr = trackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");
   writeFileSync(ir, trackedIr);
   const host = join(temporary, "host.c");
@@ -480,6 +480,7 @@ try {
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "control.h"
 static uint64_t live;
 void *tracked_alloc(uint64_t size) {
@@ -490,6 +491,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *p = (uint64_t *)value - 2;

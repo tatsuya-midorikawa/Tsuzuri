@@ -862,7 +862,7 @@ int main(int argc, char **argv) {
     const trackedIr = (name, instrument = "", change = undefined) => {
       const irPath = join(root, `tracked-${name}${instrument}.ll`);
       execute(compiler, ["build", fixture(name, change), "--emit", "llvm", "-o", irPath]);
-      let text = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+      let text = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
       // The functions of the IR carry the attribute that makes a sanitizer look at them.
       if (instrument) text = text.replace(/ nounwind(?=[^{}\n]* \{)/g, ` nounwind sanitize_${instrument}`);
       writeFileSync(irPath, text);
@@ -889,6 +889,7 @@ void *tracked_alloc(uint64_t size) {
     atomic_fetch_add(&live, size);
     return value + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *value = (uint64_t *)pointer - 2;

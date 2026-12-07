@@ -508,11 +508,12 @@ try {
   const source = readFileSync(ir, "utf8");
   execute(compiler, ["build", project, "--emit", "llvm", "-o", `${ir}.again`]);
   assert.equal(source, readFileSync(`${ir}.again`, "utf8"), "the IR is deterministic");
-  writeFileSync(ir, source.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
+  writeFileSync(ir, source.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   const host = join(temporary, "host.c");
   writeFileSync(host, `#include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "tz-cases.h"
 static uint64_t live;
 void *tracked_alloc(uint64_t size) {
@@ -522,6 +523,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *p = (uint64_t *)value - 2;

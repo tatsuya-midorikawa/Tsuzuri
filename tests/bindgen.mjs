@@ -123,7 +123,7 @@ try {
   execute(compiler, ["build", extendedProject, "--emit", "llvm", "-o", irPath]);
   const ir = readFileSync(irPath, "utf8");
   assert.equal(ir, (execute(compiler, ["build", extendedProject, "--emit", "llvm", "-o", irPath]), readFileSync(irPath, "utf8")));
-  writeFileSync(irPath, ir.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
+  writeFileSync(irPath, ir.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   const extendedSources = [join(fixtures, "extended", "ext.c"), join(fixtures, "extended", "host.c"), "-I", join(fixtures, "extended"), "-I", root, "-lm"];
   // The tzroutine runtime, when the IR calls it (Parallel, Mutex, DataChannel or a tzroutine).
   const scheduler = /@tsuzuri_(tz|channel)_/.test(ir) ? ["src/runtime/tzroutine.c"] : [];
