@@ -38,6 +38,8 @@ mod maybe_result;
 mod net_api;
 #[path = "os_api.rs"]
 mod os_api;
+#[path = "priority_queue.rs"]
+mod priority_queue;
 #[path = "property.rs"]
 mod property;
 #[path = "regex.rs"]

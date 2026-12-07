@@ -1077,6 +1077,17 @@ def main :: unit -> i32 = \() ->
 
 なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、スレッドセーフな並行 HashMap、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（`Hash.hash` の出力形式自体は変更されません）。
 
+### PriorityQueue
+
+`PriorityQueue<'element, 'priority>` は、連続配列上の 4 分最小ヒープ（4-ary min-heap）に基づく標準優先度付きキューです（C22。`.NET` の `PriorityQueue<TElement, TPriority>` に準拠し、標準ライブラリ規約 D-59 に従って対象キューを最後の引数に取ります）。opt-in モジュールとして提供され、利用しないプログラムのコンパイル時間と出力 IR に影響しません。
+`PriorityQueue<'element, 'priority>` は常に非 Copy の不透明な標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008` です。モジュール名 `PriorityQueue` は予約済み（`E1011`）です。
+
+- **順序規則**: `Ord<'priority>` に基づく最小値優先（min-heap）です。`NaN` など自己等価性を満たさない優先度は `Vec.sort` および `.NET` と同じくすべての有限・無限値より先に整列し、無限ループや範囲外アクセスを起こしません。
+- **構築と検査**: `empty`（$O(1)$・確保なし）、`with_capacity`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`length`・`capacity`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
+- **所有渡し版とインプレース版**:
+  - 所有渡し版（`enqueue`・`dequeue`・`dequeue_enqueue`・`enqueue_dequeue`・`clear`・`ensure_capacity`・`trim_excess`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`dequeue_enqueue` および `enqueue_dequeue` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`enqueue_dequeue` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
+  - 排他参照版（`enqueue_mut`・`clear_mut` は任意型、`dequeue_mut`・`dequeue_enqueue_mut`・`enqueue_dequeue_mut`・`ensure_capacity_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます。
+
 ### Arena
 
 `Arena<'a>` は、値を世代付きのハンドル `Arena.Handle<'a>` で指す所有コンテナです（C10。Rust の `slotmap::DenseSlotMap` に相当）。グラフ・DAG・循環する構造を、言語の意味を変えずに所有権モデルのまま表します。

@@ -51,6 +51,10 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Parallel.tz", include_str!("../../../std/Parallel.tz")),
     ("std/Process.tz", include_str!("../../../std/Process.tz")),
     ("std/Path.tz", include_str!("../../../std/Path.tz")),
+    (
+        "std/PriorityQueue.tz",
+        include_str!("../../../std/PriorityQueue.tz"),
+    ),
     ("std/Random.tz", include_str!("../../../std/Random.tz")),
     ("std/Rational.tz", include_str!("../../../std/Rational.tz")),
     ("std/Regex.tz", include_str!("../../../std/Regex.tz")),
@@ -164,6 +168,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Set",
     "HashMap",
     "HashSet",
+    "PriorityQueue",
     "Seq",
     "Test",
     "Gpu",
@@ -282,6 +287,8 @@ pub fn opaque_record(name: &str) -> bool {
             | "HashMap.HashMap"
             | "HashMap.Entry"
             | "HashSet.HashSet"
+            | "PriorityQueue.PriorityQueue"
+            | "PriorityQueue.Entry"
             | "Seq.Seq"
             | "Gpu.Device"
             | "Gpu.Buffer"

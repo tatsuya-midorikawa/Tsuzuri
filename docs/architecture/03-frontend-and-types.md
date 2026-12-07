@@ -358,6 +358,11 @@ NLL（非字句的生存期間）における借用情報の解放処理では�
 キーの所有権を消費しない読み取り操作（`contains_key_ref`、`get_ref`、`at_ref`、`remove_ref` など）は `ref 'key` を受け取り、`at_ref {r s}` における region 契約によって、戻り値の参照はマップ自身の借用期間のみに拘束されます。キー型の `Eq` が反射律を満たさない場合（NaN など）は、`hash_of` 内部のアサートによって安全にトラップします。`longest_probe` は理想スロットから最も離れたエントリーの探査距離を返す診断用メソッドです。なお、SIMD による群探査（F08）、テーブル縮小、および集合演算（union／intersection）は現時点で未実装です。
 検証は `cargo test --locked --test hash_map` および `cargo build --release --locked && node tests/features.mjs target/release/tsuzuri hash_map` で行われています。シード付きコンテナが OS ランタイムを要求せず、`randomized` のみが OS ランタイムを要求することは `tests/os_api.rs`、ネイティブ・WASI・デフォルト wasm32 での挙動は `tests/os.mjs` の `randommaps` で検査されています。
 
+### 優先度付きキュー（PriorityQueue、C22）
+
+`PriorityQueue.PriorityQueue` および `PriorityQueue.Entry` は `crates/tsuzuri-stdlib` に不透明な標準レコードとして登録され、`src/stdlib.rs` の `OPT_IN` により参照時のみロードされます。実装は `std/PriorityQueue.tz` の純粋な Tsuzuri ソースコードのみで構成され、コンパイラ本体へ専用の型・組み込み・ランタイムを追加しません。
+内部表現は `items: Vec<Entry<'element, 'priority>>`（タグなしの連続配列）および有効要素数 `count: i64` であり、4 分木（親 `(i - 1) >>> 2`、子 `(i <<< 2) + 1 ..< min(first + 4, count)`）の min-heap を維持します。`of_array`・`of_seq` は Floyd のボトムアップ構築（最後の内部節点 `(count - 2) >>> 2` から降順の `sift_down`）により $O(n)$ で初期化します。`Copy` 型のインプレース取り出し（`dequeue_mut`・`dequeue_enqueue_mut`・`enqueue_dequeue_mut`）では `sift_down_hole` による単一 `Array.write` の hole sifting と `count` 減算で容量を保持したまま再確保ゼロで動作し、非 `Copy`／`Drop` 型の所有渡し操作では `Vec.truncate`・`Array.swap_in`・`Vec.pop` により複製・再確保なしで安全に所有権を移動します。優先度比較 `priority_lt` は `Ord.lt` に加えて `!(Eq.eq left left) && Eq.eq right right` により NaN を最小側へ一貫整列させます（整数型では LLVM が後段を定数畳み込みで除去します）。検証は `suite_stdlib` の `priority_queue`（native／WASM の `-O0`・`-O3`、A31 借用検査、`Drop` 計数、ゼロ再確保、プロパティテスト）で行います。
+
 ### Arena（C10）
 
 `Arena.Arena`・`Arena.Handle`・`Arena.Slot` も `stdlib.rs` の不透明な標準 record として登録され、実装は `std/Arena.tz` の Tsuzuri ソースだけです。専用の `Type` バリアント、ランタイムのファイル、リンク条件は増えません。
