@@ -93,6 +93,44 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
         .collect()
 }
 
+/// Whether a value of type `ty` is a descriptor whose field 1 is a length word that is never
+/// negative (PR09): an array, a slice, a list, a `Vec`, a `string` or a `utf8string`. A `Maybe` of
+/// an array or a string is not, even with the same LLVM type: its `None` is a negative length.
+fn has_length_word(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::String | Type::Utf8String
+    ) || ty.slice_element().is_some()
+}
+
+impl FunctionEmitter<'_, '_> {
+    /// PR09: tells LLVM that `word`, the length word (field 1) of a collection or string descriptor,
+    /// is in `0 ..= i64::MAX`. Every descriptor of these types holds this (a string's word keeps
+    /// bit 63 clear beside the Latin-1 mark of bit 62), and an unsigned bounds check is only sound
+    /// because of it, so the fact trusts nothing new. An aggregate load cannot carry `!range` and an
+    /// aggregate parameter cannot carry `range(...)`, so the fact is an `llvm.assume`, which
+    /// code generation drops at every level.
+    pub(super) fn assume_length(&mut self, word: &str) {
+        let nonnegative = self.value(format!("icmp sge i64 {word}, 0"));
+        self.intrinsics
+            .insert("declare void @llvm.assume(i1)".into());
+        self.instruction(format!("call void @llvm.assume(i1 {nonnegative})"));
+    }
+
+    /// PR09: the length facts of the descriptor parameters, once at the head of the body. The
+    /// parameter `%pN` is the head's phi, so a fact holds for every round of a self tail call too.
+    pub(super) fn assume_parameter_lengths(&mut self) {
+        let function = self.function;
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if has_length_word(&parameter.ty) {
+                let ty = self.ty(&parameter.ty);
+                let word = self.value(format!("extractvalue {ty} %p{index}, 1"));
+                self.assume_length(&word);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
     Stack,
@@ -153,6 +191,12 @@ fn memory_free_call(rhs: &str) -> bool {
         return false;
     };
     let name = name.split('(').next().unwrap_or("");
+    // An assumption (a length fact of PR09, the counter of a narrow range loop) holds by
+    // construction and only informs the optimizer; Clang too keeps `memory(none)` on a function
+    // with an `llvm.assume`.
+    if name == "llvm.assume" {
+        return true;
+    }
     // Do not classify constrained FP, memory, pointer, target-specific or experimental intrinsics.
     [
         "llvm.sqrt.",

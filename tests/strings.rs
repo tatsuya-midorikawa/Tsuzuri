@@ -105,7 +105,14 @@ text.length + bytes.length
         };
         let length = body(&format!("{namespace}.length"));
         assert_eq!(length, body("Main.by_property"));
-        assert!(!length.contains("call "), "{length}");
+        // The only call is the length fact of PR09, which code generation drops.
+        assert!(
+            length
+                .lines()
+                .filter(|line| line.contains("call "))
+                .all(|line| line.trim().starts_with("call void @llvm.assume(")),
+            "{length}"
+        );
         accepts(&format!(
             "let text = {literal}\nlet length = {namespace}.length text\nlength + text.length"
         ));

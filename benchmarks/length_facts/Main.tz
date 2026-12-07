@@ -1,0 +1,44 @@
+// PR09: a hash-chain match finder in the shape of DEFLATE's longest_match. Each candidate is first
+// compared as a 4-byte word under `pos >= 0 && pos <= data.length - 4`, with no assert on a length.
+def word4 :: ref [ubyte] -> i64 -> i64
+fn word4 data pos =
+    if pos >= 0 && pos <= data.length - 4 then
+        (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
+    else
+        -1
+
+def longest :: ref [ubyte] -> ref [i64] -> i64 -> i64 -> i64
+fn longest data chain pos limit =
+    let mut best = 0
+    let mut candidate = chain[pos]
+    let mut steps = 0
+    let first = word4 data pos
+    while candidate >= 0 && steps < limit do
+        if word4 data candidate == first then
+            let mut length = 4
+            while pos + length < data.length && data[candidate + length] == data[pos + length] && length < 258 do
+                length = length + 1
+            if length > best then
+                best = length
+        candidate = chain[candidate]
+        steps = steps + 1
+    best
+
+/// The sum of the longest match at each position, searching at most `limit` candidates (after a
+/// quick search of 4 that stops at a match of 32 bytes).
+export def run :: ref [ubyte] -> i64 -> i64
+fn run data limit =
+    let count = data.length
+    let mut heads = new [i64](65536, \_ -> -1)
+    let mut chain = new [i64](count, \_ -> -1)
+    let mut total = 0
+    let mut pos = 0
+    while pos + 4 <= count do
+        let hash = (word4 data pos * 2654435761) & 65535
+        chain = Array.update_at pos heads[hash] chain
+        heads = Array.update_at hash pos heads
+        let quick = longest data (ref chain) pos 4
+        let found = if quick < 32 then longest data (ref chain) pos limit else quick
+        total = total + found
+        pos = pos + 1
+    total
