@@ -1063,14 +1063,20 @@ ${marker}`));
     const lockTarget = "tz_net_mutex_lock(&tz_net_table_lock);";
     assert.equal(netText.split(clockTarget).length - 1, 2);
     assert.ok(netText.includes(lockTarget));
+    const sendStreamTarget = "static int64_t tz_net_send_stream(tz_net_fd descriptor, const unsigned char *data, size_t length) {";
+    assert.ok(netText.includes(sendStreamTarget));
     const instrumentedBody = netText
       .replaceAll(clockTarget, `${clockTarget}\n    atomic_fetch_add_explicit(&tz_pr11_clock_calls, 1, memory_order_relaxed);`)
-      .replace(lockTarget, `atomic_fetch_add_explicit(&tz_pr11_lock_calls, 1, memory_order_relaxed);\n    ${lockTarget}`);
+      .replace(lockTarget, `atomic_fetch_add_explicit(&tz_pr11_lock_calls, 1, memory_order_relaxed);\n    ${lockTarget}`)
+      .replace(
+        sendStreamTarget,
+        `${sendStreamTarget}\n    int pr11_mode = atomic_load_explicit(&tz_pr11_partial_mode, memory_order_acquire);\n    if (pr11_mode == 1 && length > 4) { length = 4; atomic_store_explicit(&tz_pr11_partial_mode, 2, memory_order_release); }\n    else if (pr11_mode == 2) {\n        atomic_store_explicit(&tz_pr11_partial_mode, 0, memory_order_release);\n#if defined(_WIN32)\n        Sleep(40);\n        WSASetLastError(WSAEWOULDBLOCK);\n#else\n        struct timespec ts = {0, 40 * 1000 * 1000};\n        nanosleep(&ts, NULL);\n        errno = EAGAIN;\n#endif\n        return -1;\n    }`,
+      );
     const atomicInclude = "#include <stdatomic.h>";
     assert.ok(instrumentedBody.includes(atomicInclude));
     writeFileSync(fastpathNet, instrumentedBody.replace(
       atomicInclude,
-      `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;`,
+      `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;\nextern _Atomic int tz_pr11_partial_mode;`,
     ));
     const fastpathHarness = join(root, "net-pr11-harness.c");
     writeFileSync(fastpathHarness, `#undef NDEBUG
@@ -1107,6 +1113,7 @@ extern int64_t tsuzuri_net_close(int32_t, int64_t);
 
 _Atomic int64_t tz_pr11_clock_calls = 0;
 _Atomic int64_t tz_pr11_lock_calls = 0;
+_Atomic int tz_pr11_partial_mode = 0;
 void *tsuzuri_alloc(int64_t size) { return malloc((size_t)size); }
 void tsuzuri_free(void *pointer) { free(pointer); }
 
@@ -1174,15 +1181,37 @@ int main(void) {
     }
     assert(atomic_load(&tz_pr11_clock_calls) == 0);
     assert(atomic_load(&tz_pr11_lock_calls) == 0);
-    assert(tsuzuri_net_read(&bytes, 0, client, 256, 5000) == 0 && bytes.length == 256);
-    tsuzuri_free(bytes.data);
+    int64_t drained = 0;
+    while (drained < 256) {
+        assert(tsuzuri_net_read(&bytes, 0, client, 256 - drained, 5000) == 0 && bytes.length > 0);
+        drained += bytes.length;
+        tsuzuri_free(bytes.data);
+    }
 
     // timeout == 0 (try once) on empty socket: 0 clock calls and 0 lock calls!
+    atomic_store(&tz_pr11_clock_calls, 0);
+    atomic_store(&tz_pr11_lock_calls, 0);
     assert(tsuzuri_net_read(&bytes, 0, server, 4, 0) == PENDING);
     assert(atomic_load(&tz_pr11_clock_calls) == 0);
     assert(atomic_load(&tz_pr11_lock_calls) == 0);
 
+    // Partial stream write followed by slow WOULD_BLOCK preserves call-wide timeout deadline:
+    // first send writes 4/8 bytes and anchors deadline (+15 ms); second send stalls 40 ms and
+    // returns WOULD_BLOCK, which must fail with TIMED_OUT instead of starting a fresh 15 ms wait.
+    const unsigned char ping8[8] = {'P', 'I', 'N', 'G', 'P', 'O', 'N', 'G'};
+    atomic_store(&tz_pr11_partial_mode, 1);
+    assert(tsuzuri_net_write(0, server, ping8, 8, 0, 0, 0, 15) == TIMED_OUT);
+    assert(atomic_load(&tz_pr11_partial_mode) == 0);
+    int64_t partial_drained = 0;
+    while (partial_drained < 4) {
+        assert(tsuzuri_net_read(&bytes, 0, client, 4 - partial_drained, 5000) == 0 && bytes.length > 0);
+        partial_drained += bytes.length;
+        tsuzuri_free(bytes.data);
+    }
+
     // Real timeout (20 ms): lazy deadline initializes on first wait, 0 table lock calls.
+    atomic_store(&tz_pr11_clock_calls, 0);
+    atomic_store(&tz_pr11_lock_calls, 0);
     assert(tsuzuri_net_read(&bytes, 0, server, 4, 20) == TIMED_OUT);
     assert(atomic_load(&tz_pr11_clock_calls) >= 1 && atomic_load(&tz_pr11_lock_calls) == 0);
 

@@ -527,12 +527,25 @@ static int tz_net_forget(int64_t handle, tz_net_fd *descriptor) {
 
 // ---- Deadlines and blocking waits ----
 
-// Lazy deadline state (PR11): `tz_net_now()` is not queried until a non-blocking socket call actually
-// has to wait, and the initial clock sample also computes the first wait's remaining budget.
+// Lazy deadline state (PR11): `tz_net_now()` is not queried when the first non-blocking attempt
+// completes the whole call; a partial stream write or retry anchors `deadline` before continuing,
+// and a first-attempt wait initializes and reuses the single clock sample.
 struct tz_net_timer {
     int64_t timeout_ms; // < 0: no deadline, 0: try once without waiting, > 0: milliseconds
-    int64_t deadline;   // -1 until initialized on the first wait
+    int64_t deadline;   // -1 until initialized
 };
+
+static int64_t tz_net_timer_remaining(struct tz_net_timer *timer) {
+    int64_t now = tz_net_now();
+    if (timer->deadline < 0) {
+        int64_t budget = timer->timeout_ms > (INT64_MAX - now) / INT64_C(1000000)
+            ? INT64_MAX - now
+            : timer->timeout_ms * INT64_C(1000000);
+        timer->deadline = now + budget;
+        return budget;
+    }
+    return timer->deadline - now;
+}
 
 // Whether `handle` is still open with `descriptor`. The netpoller asks it under the lock that the close hook takes,
 // which a close calls after it has forgotten the handle (TZ08).
@@ -556,16 +569,7 @@ static int tz_net_wait(tz_net_fd descriptor, short events, struct tz_net_timer *
         int timeout = -1;
         int64_t remaining = -1;
         if (timer->timeout_ms > 0) {
-            int64_t now = tz_net_now();
-            if (timer->deadline < 0) {
-                int64_t budget = timer->timeout_ms > (INT64_MAX - now) / INT64_C(1000000)
-                    ? INT64_MAX - now
-                    : timer->timeout_ms * INT64_C(1000000);
-                timer->deadline = now + budget;
-                remaining = budget;
-            } else {
-                remaining = timer->deadline - now;
-            }
+            remaining = tz_net_timer_remaining(timer);
             if (remaining <= 0) return TZ_NET_E_TIMEDOUT;
             int64_t milliseconds = remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
             timeout = milliseconds > INT_MAX ? INT_MAX : (int)milliseconds;
@@ -828,11 +832,15 @@ TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t hand
             // macOS refuses a socket option (EINVAL) on a connection that the peer has already reset: like
             // ECONNABORTED (and WSAECONNRESET on Windows), that is a connection that is gone, and the next one is the answer.
             if (error != TZ_NET_E_INVAL && !TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
         int error = tz_net_errno();
         // A connection that the peer gave up before this call is not an error for the next one.
-        if (error == TZ_NET_E_INTR || TZ_NET_GONE_BEFORE_ACCEPT(error)) continue;
+        if (error == TZ_NET_E_INTR || TZ_NET_GONE_BEFORE_ACCEPT(error)) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
         if (!TZ_NET_WOULD_BLOCK(error)) return -tz_net_error(error);
         error = tz_net_wait(listener.descriptor, TZ_NET_POLL_READ, &timer, handle);
         if (error != 0) return -tz_net_error(error);
@@ -908,11 +916,17 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
             return tz_net_deliver(output, packet, TZ_NET_RECORD + (size_t)count);
         }
         int error = tz_net_errno();
-        if (error == TZ_NET_E_INTR) continue;
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
 #if defined(_WIN32)
         // The report of an earlier send to a closed port (see tz_net_create): it says nothing about this receive, so it is
         // skipped, and the datagram that is there, or the wait, comes next.
-        if (error == TZ_NET_E_CONNRESET) continue;
+        if (error == TZ_NET_E_CONNRESET) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
 #endif
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
         error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
@@ -931,12 +945,17 @@ static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd des
         int64_t count = tz_net_receive(descriptor, buffer, (size_t)maximum);
         if (count >= 0) return tz_net_finish_read(output, buffer, owned, maximum, (size_t)count);
         int error = tz_net_errno();
-        if (error != TZ_NET_E_INTR) {
-            if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
-            if (error != 0) {
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
                 if (owned) tsuzuri_free(buffer);
-                return tz_net_error(error);
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
             }
+            continue;
+        }
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
+        if (error != 0) {
+            if (owned) tsuzuri_free(buffer);
+            return tz_net_error(error);
         }
     }
 }
@@ -1000,10 +1019,18 @@ TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const un
         int64_t count = tz_net_send_stream(descriptor, data + sent, (size_t)chunk);
         if (count > 0) {
             sent += count;
+            if (sent < length && timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
             continue;
         }
         int error = count < 0 ? tz_net_errno() : TZ_NET_E_WOULDBLOCK;
-        if (error == TZ_NET_E_INTR) continue;
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
+            continue;
+        }
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
         error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, handle);
         if (error != 0) return tz_net_error(error);

@@ -31,7 +31,7 @@ fn run_native_and_wasm(label: &str, lib_source: &str, export_check_fn: &str, exp
     std::fs::write(wasm_dir.join("Tsuzuri.toml"), manifest).unwrap();
 
     let native_src = format!(
-        "{lib_source}\ndef main :: [string] -> i32\nfn main args =\n    let n = {export_check_fn} (args.length * 0)\n    if n == {expected} then 0i32 else 1i32\n"
+        "{lib_source}\ndef main :: [string] -> i32\nfn main args =\n    let n = {export_check_fn} args.length\n    if n == {expected} then 0i32 else 1i32\n"
     );
     std::fs::write(native_dir.join("Main.tz"), &native_src).unwrap();
     std::fs::write(wasm_dir.join("Main.tz"), lib_source).unwrap();
