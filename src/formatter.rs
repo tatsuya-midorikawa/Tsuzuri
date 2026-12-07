@@ -893,6 +893,8 @@ fn spacing(
         && matches!(
             previous.kind,
             Ident(_)
+                | To
+                | Downto
                 | Integer(_)
                 | Float(_)
                 | String(_)

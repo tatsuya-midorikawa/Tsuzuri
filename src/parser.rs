@@ -1300,7 +1300,7 @@ impl Parser<'_> {
                     let pure = self.pure_function_ahead();
                     if pure { self.position += 1; }
                     if self.eat(&TokenKind::Def) {
-                        let method = self.ident()?;
+                        let method = self.member_ident()?;
                         self.type_colon("'::' before the method type")?;
                         let mut signature = self.signature(method.clone(), false, column, pure)?;
                         signature.doc = method_doc;
@@ -2639,12 +2639,15 @@ impl Parser<'_> {
         self.member_ident()
     }
 
-    /// A function or member name. The keywords `union` and `yield` name members such as
-    /// `Set.union` and `Routine.yield` (B08, TZ02); unqualified, they stay keywords.
-    fn member_ident(&mut self) -> Result<Ident, Diagnostic> {
+    /// A function or member name. The keywords `union`, `yield`, `to`, and `downto` name
+    /// members such as `Set.union`, `Routine.yield`, and `Slice.to` (B08, TZ02, G72);
+    /// unqualified, they stay keywords.
+    pub(super) fn member_ident(&mut self) -> Result<Ident, Diagnostic> {
         let text = match self.current().kind {
             TokenKind::Union => "union",
             TokenKind::Yield => "yield",
+            TokenKind::To => "to",
+            TokenKind::Downto => "downto",
             _ => return self.ident(),
         };
         let token = self.take();
@@ -2653,6 +2656,28 @@ impl Parser<'_> {
             span: token.span,
             provenance: Provenance::User,
         })
+    }
+
+    /// A record field name (G72): an identifier or the contextual keywords `to` / `downto`.
+    pub(super) fn field_ident(&mut self) -> Result<Ident, Diagnostic> {
+        let text = match self.current().kind {
+            TokenKind::To => "to",
+            TokenKind::Downto => "downto",
+            _ => return self.ident(),
+        };
+        let token = self.take();
+        Ok(Ident {
+            text: text.into(),
+            span: token.span,
+            provenance: Provenance::User,
+        })
+    }
+
+    pub(super) fn is_field_ident(kind: &TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::Ident(_) | TokenKind::To | TokenKind::Downto
+        )
     }
 
     fn qualified_ident(&mut self) -> Result<Ident, Diagnostic> {
@@ -2946,7 +2971,7 @@ impl Parser<'_> {
             self.expect(&TokenKind::Fn, "a 'fn' or 'let' method definition, or '}'")?;
         }
         let recursive = self.eat(&TokenKind::Rec);
-        let name = self.ident()?;
+        let name = self.member_ident()?;
         let mut definition = self.definition(name.clone(), false)?;
         definition.pure = pure;
         definition.recursion = recursive.then_some(name.text);
@@ -3256,7 +3281,7 @@ impl Parser<'_> {
             loop {
                 let json = self.json_attribute("record field")?;
                 let mutable = self.eat(&TokenKind::Mut);
-                let name = self.ident()?;
+                let name = self.field_ident()?;
                 self.expect(&TokenKind::Colon, "':' and a type")?;
                 let ty = self.type_expr()?;
                 fields.push(Parameter {
@@ -3898,7 +3923,7 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut depth = base.depth;
         loop {
-            let name = self.ident()?;
+            let name = self.field_ident()?;
             if !self.eat(&TokenKind::Equal) {
                 self.expect(&TokenKind::Colon, "'=' or ':' after the update field name")?;
             }
@@ -4220,7 +4245,7 @@ impl Parser<'_> {
             let mut fields = Vec::new();
             if !self.at(&TokenKind::RightBrace) {
                 loop {
-                    let field = self.ident()?;
+                    let field = self.field_ident()?;
                     self.expect(&TokenKind::Colon, "':' before a field value")?;
                     let value = self.expression(0, true)?;
                     fields.push((field, value));
@@ -6019,7 +6044,7 @@ impl Parser<'_> {
             self.expect(&TokenKind::Def, "'def' after extern")?;
             (false, None)
         };
-        let name = self.ident()?;
+        let name = self.member_ident()?;
         if taken(&name.text) {
             return Err(Diagnostic::of(
                 DiagnosticKind::DuplicateExternDeclaration,
@@ -7087,7 +7112,7 @@ impl Parser<'_> {
         {
             let record = self.tokens.get(self.position + 1).is_some_and(|token| {
                 token.kind == TokenKind::RightBrace
-                    || (matches!(token.kind, TokenKind::Ident(_))
+                    || (Self::is_field_ident(&token.kind)
                         && self
                             .tokens
                             .get(self.position + 2)
@@ -7109,7 +7134,7 @@ impl Parser<'_> {
             &TokenKind::Dot,
             "'.' before a type-constrained function name",
         )?;
-        let function = self.ident()?;
+        let function = self.dot_member()?;
         let span = variable.span.through(function.span);
         self.make(
             ExprKind::TypeFunction(Box::new(variable), Box::new(function)),
