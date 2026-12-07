@@ -1333,7 +1333,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 ### 標準ライブラリの引数の順序
 
-標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Gen`）、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・書き込み器・読み取り器です。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
+標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Gen`）、`Bytes` のバイト列、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・書き込み器・読み取り器です。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
 
 - 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。
 - 対象を持たない関数（`empty`・`init`・`of_array`・`parse` など）は、この規則の外です。借用版の関数（`get_ref`・`foldr` など）は、値渡し版と同じ順序です。
@@ -1341,7 +1341,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - `Regex.replace_all` は `re replacement text` の順です。置換文字列とテキストはどちらも `ref string` なので、取り違えても型検査を通ります。`String.replace needle replacement text` も、3 つとも `ref string` です。
 - 例外は次の 4 種類だけです。(1) 資源のハンドルを先に取る関数（`File`・`Net`・`Process`・`Atomic`・`Mutex`・`DataChannel`・`Rc`・`Arc`・`Owned`）。.NET のメソッドの受け手と同じです。(2) 数式の被演算子の順で書く数値の関数（`Int`・`Math`・`Simd`・`Char`）。(3) コンパイラが呼ぶ関数（計算式ビルダーの大文字の操作と、`derive` が生成するコードが呼ぶ `Json.decode_field`・`Json.case_index`）。(4) テストとベンチマークの入口（`Gen.for_all`・`Test.*`・`Bench.*`）。
 
-規則は `tests/std_argument_order.rs` が検査します。`std/` の `def` 行と、`Array`・`List`・`Vec`・`String`・`Utf8String` の組み込み関数の型を調べ、分類していない新しい `std/` のファイルがあると失敗します。モジュールごとの表と例は [標準ライブラリの引数の順序](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/conventions.md) にあります。
+規則は `tests/std_argument_order.rs` が検査します。`std/` の `def` 行と、`Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の組み込み関数の型を調べ、分類していない新しい `std/` のファイルがあると失敗します。モジュールごとの表と例は [標準ライブラリの引数の順序](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/conventions.md) にあります。
 
 ### 配列・リスト API
 
@@ -1394,6 +1394,35 @@ let digits = Array.fold_back (\x acc -> acc * 10 + x) 0 xs   // 4321
 let texts = ["a", "bcd"]
 let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 ```
+
+### Bytes（バイト列のワードの読み書き）
+
+組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器が、バイトごとのシフトと論理和を手で書かずに、1 回の境界検査と 1 回の読み書きで済ませるための関数です。
+
+```text
+let mut header = new [ubyte](8, \_ -> 0)
+Bytes.store_u32_be 0 0x89504E47i32u (ref mut header)   // 89 50 4E 47
+Bytes.store_u16_le 4 513i16u (ref mut header)          // 01 02
+let magic = Bytes.load_u32_be 0 (ref header)           // 0x89504E47
+let width = Bytes.load_u16_le 4 header                 // 513
+let signed = (Bytes.load_u16_be 0 header) as i16       // 0x8950 は -30384
+```
+
+| 関数 | 型 |
+| --- | --- |
+| `Bytes.load_u16_le`・`Bytes.load_u16_be` | `i64 -> ref [ubyte] -> i16u` |
+| `Bytes.load_u32_le`・`Bytes.load_u32_be` | `i64 -> ref [ubyte] -> i32u` |
+| `Bytes.load_u64_le`・`Bytes.load_u64_be` | `i64 -> ref [ubyte] -> i64u` |
+| `Bytes.store_u16_le`・`Bytes.store_u16_be` | `i64 -> i16u -> ref mut [ubyte..] -> unit` |
+| `Bytes.store_u32_le`・`Bytes.store_u32_be` | `i64 -> i32u -> ref mut [ubyte..] -> unit` |
+| `Bytes.store_u64_le`・`Bytes.store_u64_be` | `i64 -> i64u -> ref mut [ubyte..] -> unit` |
+
+- 引数は位置（`i64`）、書き込みでは値、最後にバイト列の順です（[標準ライブラリの引数の順序](#標準ライブラリの引数の順序)）。読み取りは共有の参照 `ref [ubyte]`（配列全体・スライス・固定長配列 `[ubyte; N]`）を、書き込みは排他スライス `ref mut [ubyte..]` を取ります（`let mut` の配列と `ref mut [ubyte]` の参照は配列全体の排他スライスになります）。バイト列は最後に借用されるので、その前の引数は同じバイト列を読めます（`Bytes.store_u32_le 0 (Bytes.load_u32_be 4 (ref bytes)) (ref mut bytes)`）。パイプはバイト列を先に借りるので、後ろの引数で同じバイト列を読むと `E1014` です。
+- 幅を `W` バイトとすると、すべての引数を左から右へ評価した後に 1 回だけ `W <= length` かつ `0 <= position <= length - W` を検査し、偽なら範囲外（`index out of bounds`）でトラップします。検査は位置を符号なしの値として `length - W` と比べるので、負の位置や `i64` の最大値付近の位置が加算の折り返しで範囲内に見えることはありません。書き込みは検査の後に行うので、範囲外の書き込みは 1 バイトも書き換えません。
+- 位置に整列の要求はありません（奇数の位置も読み書きできます）。値は符号なしで、符号付きの値が要るときは同じ幅の型へ `as` で変換します（ビットをそのまま読みます）。
+- 効果は `trap` だけで、確保も複製もしません。`@no_alloc`・`@no_copy`・`@terminates` の関数と、読み取りは `pure def` からも呼べます（`pure def` は排他参照を受け取れません）。`@no_trap` の関数からの呼び出しは `E1031` です。
+- 生成コードは、検査の後の 1 回の非整列のロード・ストア（LLVM の `load`・`store` の `i16`・`i32`・`i64`、`align 1`）です。対応するすべてのターゲット（x86-64・AArch64・wasm32・wasm64）はリトルエンディアンなので、`_le` はそのまま、`_be` は `@llvm.bswap` を 1 回挟みます。`-O3` では呼び出し元へインライン展開され、AArch64 では `ldr`・`str`（`_be` は `rev` が加わります）、x86-64 では `mov`（`_be` は `bswap` が加わります）、WebAssembly では `align=1` の `i32.load`・`i64.load` などになります（WebAssembly にはバイト順を入れ替える命令がないので、`_be` は数個のシフトと論理演算に展開されます）。結果は最適化の水準と native・WebAssembly のどれでも同じです。
+- 検査を省く形と、任意のレコードをバイト列として再解釈する形はありません。
 
 ### 標準コレクションの計算量
 

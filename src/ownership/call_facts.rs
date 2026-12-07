@@ -615,9 +615,10 @@ pub(in crate::ownership) struct JointFacts {
 ///
 /// - Seeds: the five above.
 /// - Store numbers only, so never a loan: `Simd.store` (a lane value: `SimdNumeric` holds only for
-///   SIMD vectors of numbers), and `Atomic.store`, `Atomic.swap`, `Atomic.compare_exchange` and the
-///   `Atomic.fetch_*` operations (`AtomicValue` holds only for the integers and `bool`, and a
-///   program cannot give a builtin class an instance).
+///   SIMD vectors of numbers), the `Bytes.store_*` words (D18: an unsigned integer), and
+///   `Atomic.store`, `Atomic.swap`, `Atomic.compare_exchange` and the `Atomic.fetch_*` operations
+///   (`AtomicValue` holds only for the integers and `bool`, and a program cannot give a builtin
+///   class an instance).
 /// - Tracked otherwise: `Channel.send`, `Channel.try_send`, `SendOnly.send`, `SendOnly.try_send`
 ///   and `DataChannel.send` (the item is checked to hold no borrow, `Checker::sent_item`),
 ///   `OnceValue.get` (the initializer's result is checked to hold no borrow,

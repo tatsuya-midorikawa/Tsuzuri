@@ -384,6 +384,18 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::IntCheckedLcm
         | Builtin::IntDivFloor
         | Builtin::IntRemFloor
+        | Builtin::BytesLoadU16Le
+        | Builtin::BytesLoadU16Be
+        | Builtin::BytesLoadU32Le
+        | Builtin::BytesLoadU32Be
+        | Builtin::BytesLoadU64Le
+        | Builtin::BytesLoadU64Be
+        | Builtin::BytesStoreU16Le
+        | Builtin::BytesStoreU16Be
+        | Builtin::BytesStoreU32Le
+        | Builtin::BytesStoreU32Be
+        | Builtin::BytesStoreU64Le
+        | Builtin::BytesStoreU64Be
         | Builtin::OwnedDrop
         | Builtin::OwnedFunction
         | Builtin::OwnedCall

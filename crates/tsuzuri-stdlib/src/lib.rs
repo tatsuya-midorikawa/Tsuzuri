@@ -158,6 +158,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Debug",
     "Parallel",
     "Simd",
+    // D18: unaligned words of byte arrays, a built-in module without a std file.
+    "Bytes",
     "Map",
     "Set",
     "HashMap",

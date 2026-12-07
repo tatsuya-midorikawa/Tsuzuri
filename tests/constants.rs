@@ -1152,7 +1152,7 @@ fn static_data_has_the_bits_of_its_constants() {
     let source = "const Halves: [f16] = [1.5, -2.5]\n\
         const Singles: [f32] = [-0.0, 0.0 / 0.0]\n\
         const Flags: [bool] = [true, false]\n\
-        const Bytes: [ubyte] = [1, 255]\n\
+        const Octets: [ubyte] = [1, 255]\n\
         const Letters: [char] = ['a', 'z']\n\
         const Wide: [i128u] = [340282366920938463463374607431768211455]\n\
         const Signed: [i8] = [-1, 127]\n\
@@ -1165,7 +1165,7 @@ fn static_data_has_the_bits_of_its_constants() {
         const Pairs: [i64 * bool] = [(5, true)]\n\
         const Empty: [i64] = []\n\
         def total :: unit -> i64\n\
-        fn total _ = Halves.length + Singles.length + Flags.length + Bytes.length + Letters.length + Wide.length + Signed.length + Points.length + Readings.length + Shades.length + Pairs.length + Empty.length\n\
+        fn total _ = Halves.length + Singles.length + Flags.length + Octets.length + Letters.length + Wide.length + Signed.length + Points.length + Readings.length + Shades.length + Pairs.length + Empty.length\n\
         total ()";
     let data = static_data(source).join("\n");
     for expected in [
