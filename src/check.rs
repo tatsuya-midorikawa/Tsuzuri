@@ -2201,6 +2201,11 @@ pub enum Builtin {
     /// `Vec.__at_mut :: i64 -> ref mut Vec<'a> -> ref mut 'a` (C14) borrows one element exclusively; an index outside
     /// the vector traps. Private to the std `Vec` module (`Vec.at_mut`).
     VecAtMut,
+    /// `Vec.__extend_from_within :: Copy<'a> => i64 -> i64 -> ref mut Vec<'a> -> unit` (C16) copies the `count`
+    /// elements from `start` to the end of the same vector in place: a range outside the elements traps before
+    /// anything changes, and the copy reads from the buffer after the growth (one `llvm.memcpy` for elements that need
+    /// no clone). Private to the std `Vec` module (`Vec.extend_from_within`).
+    VecExtendFromWithin,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.
@@ -2295,6 +2300,15 @@ pub enum Builtin {
     BytesStoreU32Be,
     BytesStoreU64Le,
     BytesStoreU64Be,
+    /// `Bytes.push_u16_le :: i16u -> ref mut Vec<ubyte> -> unit` (C16) and the other pushes append the `W` bytes of
+    /// the word to the vector in that order: with room for them, one comparison, one unaligned store and one store of
+    /// the length; otherwise the buffer grows first, as for `Vec.extend_slice`.
+    BytesPushU16Le,
+    BytesPushU16Be,
+    BytesPushU32Le,
+    BytesPushU32Be,
+    BytesPushU64Le,
+    BytesPushU64Be,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).

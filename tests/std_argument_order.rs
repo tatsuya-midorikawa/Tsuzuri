@@ -550,8 +550,9 @@ fn the_builtins_take_the_subject_last() {
         matches!(
             (module, core(ty)),
             ("Array", BuiltinType::Array(_) | BuiltinType::ArrayView(_))
-                // D18: the bytes of a word load or store, a module of builtins only.
-                | ("Bytes", BuiltinType::Array(_) | BuiltinType::ArrayView(_))
+                // D18: the bytes of a word load or store, a module of builtins only; C16: the `Vec<ubyte>` that a
+                // word push appends to.
+                | ("Bytes", BuiltinType::Array(_) | BuiltinType::ArrayView(_) | BuiltinType::Vec(_))
                 | ("List", BuiltinType::List(_))
                 | ("Vec", BuiltinType::Vec(_))
                 | ("String", BuiltinType::Concrete(Type::String))

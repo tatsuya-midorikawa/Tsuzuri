@@ -330,6 +330,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecInsertSlice
         | Builtin::VecAsSlice
         | Builtin::VecAtMut
+        | Builtin::VecExtendFromWithin
         | Builtin::TensorCodecToBytes
         | Builtin::TensorCodecOfBytes
         | Builtin::TensorIOMmapSlice
@@ -398,6 +399,12 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BytesStoreU32Be
         | Builtin::BytesStoreU64Le
         | Builtin::BytesStoreU64Be
+        | Builtin::BytesPushU16Le
+        | Builtin::BytesPushU16Be
+        | Builtin::BytesPushU32Le
+        | Builtin::BytesPushU32Be
+        | Builtin::BytesPushU64Le
+        | Builtin::BytesPushU64Be
         | Builtin::OwnedDrop
         | Builtin::OwnedFunction
         | Builtin::OwnedCall

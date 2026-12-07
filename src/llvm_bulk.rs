@@ -448,6 +448,34 @@ impl FunctionEmitter<'_, '_> {
                 let vector = Type::Vec(Box::new(element.clone()));
                 self.checked_element_pointer(&vector, &value, "%arg0")
             }
+            VecExtendFromWithin => {
+                // (start, count, vector): one check that [start, start + count) lies inside the elements, before
+                // anything changes. Unsigned, so a negative start or count fails too, and the sum is never formed.
+                let value = self.value("load %tz.vec, ptr %arg2");
+                let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+                let starts = self.value(format!("icmp ule i64 %arg0, {length}"));
+                let rest = self.value(format!("sub i64 {length}, %arg0"));
+                let fits = self.value(format!("icmp ule i64 %arg1, {rest}"));
+                let valid = self.value(format!("and i1 {starts}, {fits}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                // `count <= length`; a sum past `i64::MAX` exceeds every capacity, and the growth traps on it.
+                let next_length = self.value(format!("add i64 {length}, %arg1"));
+                let grown = self.grow_vector(element, &value, &next_length);
+                // Both ends come from the buffer after the growth, which may have moved it. The source
+                // [start, start + count) and the target [length, length + count) never overlap.
+                let data = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+                let source = self.element_pointer(element, &data, "%arg0");
+                let slot = self.element_pointer(element, &data, &length);
+                if element.needs_drop(&self.module.types()) {
+                    self.clone_slots(element, &slot, &source, "%arg1");
+                } else {
+                    self.vector_copy_slots(element, &slot, &source, "%arg1", false);
+                }
+                let result =
+                    self.value(format!("insertvalue %tz.vec {grown}, i64 {next_length}, 1"));
+                self.instruction(format!("store %tz.vec {result}, ptr %arg2"));
+                "0".into()
+            }
             VecExtendSlice | VecInsertSlice => {
                 // The slice comes before the vector, and the index of `__insert_slice` before both.
                 let (index, items, target) = if instance.builtin == VecInsertSlice {
@@ -695,6 +723,26 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&unchanged);
         self.jump(&done);
         self.begin(&grow);
+        let resized = self.reallocate_vector(element, value, &length, &capacity, required);
+        let resized_block = self.block.clone();
+        self.jump(&done);
+        self.begin(&done);
+        self.value(format!(
+            "phi %tz.vec [ {value}, %{unchanged} ], [ {resized}, %{resized_block} ]"
+        ))
+    }
+
+    /// The vector `value`, of `length` and `capacity`, in a buffer of the next capacity for `required` elements, which
+    /// is more than `capacity`: twice the capacity (4 for an empty vector), or `required` when that is more. A
+    /// `required` past `i64::MAX` is more as an unsigned number and fails the size check of the allocation.
+    fn reallocate_vector(
+        &mut self,
+        element: &Type,
+        value: &str,
+        length: &str,
+        capacity: &str,
+        required: &str,
+    ) -> String {
         let empty = self.value(format!("icmp eq i64 {capacity}, 0"));
         let doubled = self.value(format!("mul i64 {capacity}, 2"));
         let next = self.value(format!("select i1 {empty}, i64 4, i64 {doubled}"));
@@ -703,18 +751,58 @@ impl FunctionEmitter<'_, '_> {
         let larger = self.value(format!("icmp ugt i64 {required}, {next}"));
         let next_capacity = self.value(format!("select i1 {larger}, i64 {required}, i64 {next}"));
         let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
-        let old_size = self.allocation_size(&self.ty(element), &capacity);
+        let old_size = self.allocation_size(&self.ty(element), capacity);
         let new_size = self.allocation_size(&self.ty(element), &next_capacity);
         let data = self.value(format!(
             "call ptr @tz.realloc(ptr {data}, i64 {old_size}, i64 {new_size})"
         ));
-        let resized = self.make_vector(&data, &length, &next_capacity);
-        let resized_block = self.block.clone();
-        self.jump(&done);
-        self.begin(&done);
-        self.value(format!(
-            "phi %tz.vec [ {value}, %{unchanged} ], [ {resized}, %{resized_block} ]"
-        ))
+        self.make_vector(&data, length, &next_capacity)
+    }
+
+    /// `Bytes.push_*` (C16): appends the `W` bytes of the word to the `Vec<ubyte>` in place. With room for them
+    /// (`length + W <= capacity`, which `Vec.with_capacity` of the final size gives every push) this is one
+    /// comparison, one unaligned store of the word and one store of the length; only otherwise does the buffer grow
+    /// first, by the rule of `Vec.extend_slice`. A length past `i64::MAX` exceeds every capacity, and the growth traps
+    /// on it. As for `Bytes.store_*`, every target is little-endian, so only a big-endian word goes through
+    /// `llvm.bswap`.
+    pub(super) fn bytes_push(&mut self, builtin: Builtin) -> String {
+        let (bits, big_endian) = builtin.bytes_push().expect("a Bytes push builtin");
+        let value = self.value("load %tz.vec, ptr %arg1");
+        let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
+        let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+        let capacity = self.value(format!("extractvalue %tz.vec {value}, 2"));
+        let required = self.value(format!("add i64 {length}, {}", bits / 8));
+        let room = self.value(format!("icmp ule i64 {required}, {capacity}"));
+        let ready = self.block.clone();
+        let grow = self.label();
+        let append = self.label();
+        self.branch(&room, &append, &grow);
+        self.begin(&grow);
+        let byte = Type::Integer(8, false);
+        let grown = self.reallocate_vector(&byte, &value, &length, &capacity, &required);
+        self.instruction(format!("store %tz.vec {grown}, ptr %arg1"));
+        let moved = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+        let grown_block = self.block.clone();
+        self.jump(&append);
+        self.begin(&append);
+        let buffer = self.value(format!(
+            "phi ptr [ {data}, %{ready} ], [ {moved}, %{grown_block} ]"
+        ));
+        let slot = self.value(format!(
+            "getelementptr inbounds i8, ptr {buffer}, i64 {length}"
+        ));
+        let ty = format!("i{bits}");
+        let word = if big_endian {
+            let swap = format!("@llvm.bswap.{ty}");
+            self.intrinsics.insert(format!("declare {ty} {swap}({ty})"));
+            self.value(format!("call {ty} {swap}({ty} %arg0)"))
+        } else {
+            "%arg0".to_owned()
+        };
+        self.instruction(format!("store {ty} {word}, ptr {slot}, align 1"));
+        let field = self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+        self.instruction(format!("store i64 {required}, ptr {field}"));
+        "0".into()
     }
 
     /// Copies `count` slots of `element` from `source` to `target` as bytes: with `llvm.memmove` when the two may
