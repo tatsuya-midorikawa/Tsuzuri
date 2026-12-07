@@ -4232,6 +4232,15 @@ impl Classes {
             .map(|instance| &instance.head)
     }
 
+    /// Whether `function_id` is the `Drop.drop` method of a `Drop` instance (B07, A42).
+    pub(in crate::check) fn is_drop_function(&self, function_id: usize) -> bool {
+        let drop = self.names["Drop"];
+        self.instances
+            .iter()
+            .filter(|instance| instance.class == drop)
+            .any(|instance| instance.methods.iter().any(|(id, _)| *id == function_id))
+    }
+
     /// Checks that every instance context entails the class's superclasses. It runs after the
     /// `Drop` marks are set, so `Copy`-like superclasses see the final type properties.
     pub fn check_superclasses(

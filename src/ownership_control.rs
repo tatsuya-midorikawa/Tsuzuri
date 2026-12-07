@@ -595,6 +595,7 @@ impl<'a> Checker<'a, '_> {
             fields: Vec::new(),
             through_drop: false,
             non_record_step: false,
+            element_step: false,
         };
         self.state
             .aliases
@@ -899,6 +900,7 @@ impl<'a> Checker<'a, '_> {
                     for (place, _) in &mut places {
                         place.fields.push(ELEMENT);
                         place.non_record_step = true;
+                        place.element_step = true;
                     }
                     self.state.aliases.insert(local.id, places);
                 }
@@ -1011,7 +1013,24 @@ impl<'a> Checker<'a, '_> {
                 }
                 let mut ids = BTreeSet::new();
                 for (local, projection) in &alternative.bindings {
-                    self.alias_source(local, projection, during)?;
+                    if let E::Borrow(inner, true) = &projection.kind {
+                        if arm.guard.is_some() {
+                            // A42: guard expressions only get shared `ref` access to the payload.
+                            let shared = TypedExpr {
+                                kind: E::Borrow(inner.clone(), false),
+                                ty: Type::Reference(Box::new(inner.ty.clone()), false),
+                                span: projection.span,
+                            };
+                            let value = self.eval(&shared, Use::Consume, during)?;
+                            self.note_pointing(local, &shared, &value);
+                            self.state
+                                .locals
+                                .insert(local.id, (self.declarations[&local.id], value));
+                            self.note_binding(local.id);
+                        }
+                    } else {
+                        self.alias_source(local, projection, during)?;
+                    }
                     ids.insert(local.id);
                 }
                 if let Some(guard) = &arm.guard {
@@ -1021,6 +1040,7 @@ impl<'a> Checker<'a, '_> {
                 for id in &ids {
                     self.state.locals.remove(id);
                     self.state.aliases.remove(id);
+                    self.pointing.remove(id);
                 }
                 let success = self.state.clone();
                 let success_reachable = self.reachable;
@@ -1050,10 +1070,16 @@ impl<'a> Checker<'a, '_> {
                         self.view(local, projection, during)?;
                         continue;
                     }
-                    // The generated code copies through the binding's own name (A15).
-                    self.note_copy(projection, local.span, read_kind(projection), false);
+                    let is_pattern_borrow = matches!(projection.kind, E::Borrow(_, true));
+                    if !is_pattern_borrow {
+                        // The generated code copies through the binding's own name (A15).
+                        self.note_copy(projection, local.span, read_kind(projection), false);
+                    }
                     let copies = self.copies.take();
+                    let prev_pattern_borrow =
+                        std::mem::replace(&mut self.in_pattern_borrow, is_pattern_borrow);
                     let value = self.eval(projection, Use::Consume, during);
+                    self.in_pattern_borrow = prev_pattern_borrow;
                     self.copies = copies;
                     let value = value?;
                     // A31: a variable bound to a reference that points at its loans' places (the
@@ -1069,6 +1095,16 @@ impl<'a> Checker<'a, '_> {
                         .generic_moves
                         .retain(|place, _| place.root != local.id);
                     self.note_binding(local.id);
+                }
+                // A42: once pattern bindings have been materialized, the generated `$match`
+                // subject local is never referenced by `arm.body`. Clearing a reference subject's
+                // loans lets arms with no live payload binding (e.g. `| None -> u = Some 1` on
+                // `match ref mut u`) release the temporary borrow, while live payload bindings
+                // keep their own loans (and parent loans) active.
+                if matches!(subject.ty, Type::Reference(..))
+                    && let Some((_, subject_value)) = self.state.locals.get_mut(&subject.id)
+                {
+                    subject_value.clear_loans();
                 }
                 let value = self.eval(&arm.body, Use::Consume, &live)?;
                 ids.extend(temporaries);

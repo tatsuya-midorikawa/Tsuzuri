@@ -3,6 +3,19 @@ use super::*;
 
 pub(super) const MAX_PATTERN_ALTERNATIVES: usize = 1024;
 
+/// How pattern variable bindings are produced inside a `match` / `if let` pattern (A42).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingMode {
+    /// Normal value / shared-view matching.
+    Value,
+    /// Inside a named union matched through an exclusive reference (`ref mut U`): variable
+    /// bindings become `ref mut Payload` in the arm body and shared `ref Payload` in `when` guards.
+    Exclusive,
+    /// Behind a shared reference (`ref T`), a `Drop.drop` receiver, or a collection element/tail:
+    /// cannot upgrade to `Exclusive`.
+    Shared,
+}
+
 #[derive(Clone, Default)]
 struct Alternative {
     steps: Vec<PatternStep>,
@@ -869,6 +882,31 @@ impl Checker<'_> {
         self.match_value_with_soft(matched, arms, expected, span, coverage, None)
     }
 
+    /// Whether `expr` is rooted at the `self` parameter of the `Drop.drop` method currently being
+    /// checked (A42). `Drop.drop` receives `ref mut T`, but matching the dropped receiver stays
+    /// read-only so existing `match self with ...` reads continue to work while explicit exclusive
+    /// borrows stay rejected.
+    fn is_drop_receiver(&self, expr: &TypedExpr) -> bool {
+        if !self
+            .function
+            .is_some_and(|id| self.classes.is_drop_function(id))
+        {
+            return false;
+        }
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Local(0) => return true,
+                TypedExprKind::Dereference(inner)
+                | TypedExprKind::Field(inner, _)
+                | TypedExprKind::UnionPayload { value: inner, .. }
+                | TypedExprKind::Index(inner, _)
+                | TypedExprKind::ListTail(inner, _) => cur = inner,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn match_value_with_soft(
         &mut self,
         matched: TypedExpr,
@@ -881,6 +919,11 @@ impl Checker<'_> {
         if matched.ty.contains_error() {
             return Ok(TypedExpr::error(span));
         }
+        let initial_mode = if self.is_drop_receiver(&matched) {
+            BindingMode::Shared
+        } else {
+            BindingMode::Value
+        };
         let slot = coverage.map(|origin| {
             self.coverage.push(MatchCoverage {
                 span,
@@ -902,7 +945,7 @@ impl Checker<'_> {
         for (arm_index, arm) in arms.iter().enumerate() {
             self.scopes.push(BTreeMap::new());
             let (alternatives, pattern) =
-                self.pattern_alternatives(&arm.pattern, local_value(&subject))?;
+                self.pattern_alternatives(&arm.pattern, local_value(&subject), initial_mode)?;
             let (stepped, owned) = self.stepped_narrowings(&alternatives, arm.guard.is_some())?;
             coverage.push(CoverageArm {
                 pattern,
@@ -1039,11 +1082,44 @@ impl Checker<'_> {
                 }
             }
             self.borrowed.extend(&borrowed);
-            let guard = arm
+            // A42: in `when` guards, exclusive payload bindings (`ref mut Payload`) are exposed
+            // only as shared `ref Payload` so guards cannot mutate payloads before the arm runs.
+            let mut exclusive_guard_locals = Vec::new();
+            if arm.guard.is_some() {
+                let exclusive_ids: BTreeSet<usize> = plans
+                    .iter()
+                    .flat_map(|plan| &plan.bindings)
+                    .filter(|(_, projection)| {
+                        matches!(projection.kind, TypedExprKind::Borrow(_, true))
+                    })
+                    .map(|(local, _)| local.id)
+                    .collect();
+                if !exclusive_ids.is_empty() {
+                    let scope = self.scopes.last_mut().unwrap();
+                    for local in scope.values_mut() {
+                        if exclusive_ids.contains(&local.id)
+                            && let Type::Reference(inner, true) = self.inference.resolve(&local.ty)
+                        {
+                            exclusive_guard_locals.push((local.name.clone(), local.ty.clone()));
+                            local.ty = Type::Reference(inner, false);
+                        }
+                    }
+                }
+            }
+            let guard_result = arm
                 .guard
                 .as_ref()
                 .map(|guard| self.expression(guard, Some(&Type::Bool)))
-                .transpose()?;
+                .transpose();
+            if !exclusive_guard_locals.is_empty() {
+                let scope = self.scopes.last_mut().unwrap();
+                for (name, ty) in exclusive_guard_locals {
+                    if let Some(local) = scope.get_mut(&name) {
+                        local.ty = ty;
+                    }
+                }
+            }
+            let guard = guard_result?;
             if arm_index == 0 {
                 self.soft_hint_class = soft;
             }
@@ -1311,6 +1387,7 @@ impl Checker<'_> {
         &mut self,
         pattern: &Pattern,
         mut matched: TypedExpr,
+        mut mode: BindingMode,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
         matched.ty = self.inference.resolve(&matched.ty);
         if matches!(
@@ -1322,6 +1399,13 @@ impl Checker<'_> {
                 | PatternKind::List(_)
                 | PatternKind::Cons(..)
         ) {
+            let mut cur = matched.ty.clone();
+            while let Some(inner) = self.inference.resolve(&cur).dereferenced() {
+                if matches!(self.inference.resolve(&cur), Type::Reference(_, false)) {
+                    mode = BindingMode::Shared;
+                }
+                cur = inner;
+            }
             matched = Self::autoderef(matched);
         }
         let mut alternatives = vec![Alternative::default()];
@@ -1329,7 +1413,7 @@ impl Checker<'_> {
             PatternKind::Wildcard => CoveragePat::Wildcard,
             PatternKind::Binding(name) => {
                 if let Some(case) = self.pattern_case(name)? {
-                    return self.case_pattern(name, case, &[], matched);
+                    return self.case_pattern(name, case, &[], matched, mode);
                 }
                 if self.active_recognizer(name)?.is_some() {
                     return self.active_pattern(name, &[], matched);
@@ -1341,12 +1425,21 @@ impl Checker<'_> {
                         name.span,
                     ));
                 }
-                alternatives[0].bindings.push((name.clone(), matched));
+                let binding = if mode == BindingMode::Exclusive {
+                    value(
+                        TypedExprKind::Borrow(Box::new(matched.clone()), true),
+                        Type::Reference(Box::new(matched.ty.clone()), true),
+                        name.span,
+                    )
+                } else {
+                    matched
+                };
+                alternatives[0].bindings.push((name.clone(), binding));
                 CoveragePat::Wildcard
             }
             PatternKind::Apply(name, arguments) => {
                 if let Some(case) = self.pattern_case(name)? {
-                    return self.case_pattern(name, case, arguments, matched);
+                    return self.case_pattern(name, case, arguments, matched, mode);
                 }
                 return self.active_pattern(name, arguments, matched);
             }
@@ -1381,19 +1474,29 @@ impl Checker<'_> {
                 let ty = self.annotation(annotation)?;
                 self.same(&matched.ty, &ty, pattern.span)?;
                 matched.ty = self.inference.resolve(&ty);
-                return self.pattern_alternatives(inner, matched);
+                return self.pattern_alternatives(inner, matched, mode);
             }
             PatternKind::As(inner, name) => {
                 let (mut alternatives, coverage) =
-                    self.pattern_alternatives(inner, matched.clone())?;
+                    self.pattern_alternatives(inner, matched.clone(), mode)?;
+                let binding = if mode == BindingMode::Exclusive {
+                    value(
+                        TypedExprKind::Borrow(Box::new(matched.clone()), true),
+                        Type::Reference(Box::new(matched.ty.clone()), true),
+                        name.span,
+                    )
+                } else {
+                    matched
+                };
                 for alternative in &mut alternatives {
-                    alternative.bindings.push((name.clone(), matched.clone()));
+                    alternative.bindings.push((name.clone(), binding.clone()));
                 }
                 return Ok((alternatives, coverage));
             }
             PatternKind::Or(left, right) => {
-                let (mut alternatives, left) = self.pattern_alternatives(left, matched.clone())?;
-                let (others, right) = self.pattern_alternatives(right, matched)?;
+                let (mut alternatives, left) =
+                    self.pattern_alternatives(left, matched.clone(), mode)?;
+                let (others, right) = self.pattern_alternatives(right, matched, mode)?;
                 alternatives.extend(others);
                 if alternatives.len() > MAX_PATTERN_ALTERNATIVES {
                     return Err(Diagnostic::of(
@@ -1408,8 +1511,9 @@ impl Checker<'_> {
                 ));
             }
             PatternKind::And(left, right) => {
-                let (left, left_coverage) = self.pattern_alternatives(left, matched.clone())?;
-                let (right, right_coverage) = self.pattern_alternatives(right, matched)?;
+                let (left, left_coverage) =
+                    self.pattern_alternatives(left, matched.clone(), mode)?;
+                let (right, right_coverage) = self.pattern_alternatives(right, matched, mode)?;
                 return Ok((
                     combine(left, right, pattern.span)?,
                     CoveragePat::And(Box::new(left_coverage), Box::new(right_coverage)),
@@ -1426,7 +1530,7 @@ impl Checker<'_> {
                         self.inference.resolve(&ty),
                         pattern.span,
                     );
-                    let (next, coverage) = self.pattern_alternatives(pattern, projection)?;
+                    let (next, coverage) = self.pattern_alternatives(pattern, projection, mode)?;
                     alternatives = combine(alternatives, next, pattern.span)?;
                     elements.push(coverage);
                 }
@@ -1484,7 +1588,8 @@ impl Checker<'_> {
                         ty,
                         field.pattern.span,
                     );
-                    let (next, pat) = self.pattern_alternatives(&field.pattern, projection)?;
+                    let (next, pat) =
+                        self.pattern_alternatives(&field.pattern, projection, mode)?;
                     alternatives = combine(alternatives, next, pattern.span)?;
                     coverage[index] = pat;
                 }
@@ -1528,7 +1633,8 @@ impl Checker<'_> {
                         self.inference.resolve(&element),
                         pattern.span,
                     );
-                    let (next, coverage) = self.pattern_alternatives(pattern, projection)?;
+                    let (next, coverage) =
+                        self.pattern_alternatives(pattern, projection, BindingMode::Shared)?;
                     alternatives = combine(alternatives, next, pattern.span)?;
                     elements.push(coverage);
                 }
@@ -1560,14 +1666,16 @@ impl Checker<'_> {
                     self.inference.resolve(&element),
                     head.span,
                 );
-                let (next, head_coverage) = self.pattern_alternatives(head, projection)?;
+                let (next, head_coverage) =
+                    self.pattern_alternatives(head, projection, BindingMode::Shared)?;
                 alternatives = combine(alternatives, next, head.span)?;
                 let projection = value(
                     TypedExprKind::ListTail(Box::new(matched.clone()), 1),
                     matched.ty.clone(),
                     tail.span,
                 );
-                let (next, tail_coverage) = self.pattern_alternatives(tail, projection)?;
+                let (next, tail_coverage) =
+                    self.pattern_alternatives(tail, projection, BindingMode::Shared)?;
                 alternatives = combine(alternatives, next, tail.span)?;
                 CoveragePat::Constructor(Constructor::ListCons, vec![head_coverage, tail_coverage])
             }
@@ -1608,6 +1716,7 @@ impl Checker<'_> {
         (union_id, case_id, has_payload): (usize, usize, bool),
         arguments: &[Pattern],
         matched: TypedExpr,
+        mode: BindingMode,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
         self.note_case(name, union_id, case_id);
         let payload = match (has_payload, arguments) {
@@ -1644,7 +1753,7 @@ impl Checker<'_> {
                 ));
             }
         };
-        self.union_case_pattern(name.span, union_id, case_id, payload, matched)
+        self.union_case_pattern(name.span, union_id, case_id, payload, matched, mode)
     }
 
     /// The tag test of case `case_id` of union `union_id` on the matched value (dereferenced),
@@ -1657,7 +1766,29 @@ impl Checker<'_> {
         case_id: usize,
         payload: Option<&Pattern>,
         matched: TypedExpr,
+        mode: BindingMode,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
+        let mut saw_ref = false;
+        let mut all_mut = true;
+        let mut cur = matched.ty.clone();
+        while let Some(inner) = self.inference.resolve(&cur).dereferenced() {
+            saw_ref = true;
+            if !matches!(self.inference.resolve(&cur), Type::Reference(_, true)) {
+                all_mut = false;
+            }
+            cur = inner;
+        }
+        let next_mode = if self.names.is_anonymous_union(union_id) {
+            BindingMode::Value
+        } else if saw_ref {
+            if all_mut && mode != BindingMode::Shared {
+                BindingMode::Exclusive
+            } else {
+                BindingMode::Shared
+            }
+        } else {
+            mode
+        };
         let mut matched = Self::autoderef(matched);
         let arity = self.types.unions[union_id].parameters.len();
         let args: Box<[Type]> = (0..arity).map(|_| self.inference.fresh()).collect();
@@ -1700,7 +1831,7 @@ impl Checker<'_> {
             self.inference.resolve(&ty),
             pattern.span,
         );
-        let (next, coverage) = self.pattern_alternatives(pattern, projection)?;
+        let (next, coverage) = self.pattern_alternatives(pattern, projection, next_mode)?;
         Ok((
             combine(alternatives, next, pattern.span)?,
             CoveragePat::Constructor(case, vec![coverage]),
@@ -1794,7 +1925,14 @@ impl Checker<'_> {
             },
             _ => wildcard,
         };
-        self.union_case_pattern(span, union_id, case, Some(&payload), matched)
+        self.union_case_pattern(
+            span,
+            union_id,
+            case,
+            Some(&payload),
+            matched,
+            BindingMode::Value,
+        )
     }
 
     /// The member of `members` that the type `ty` after `:?` names: the one equal to it, or the
@@ -2315,11 +2453,12 @@ impl Checker<'_> {
                 (union_id, case_id, has_payload),
                 patterns,
                 local_value(&local),
+                BindingMode::Value,
             )?;
             (alternatives, None)
         } else if let Some(payload) = payload {
             let (alternatives, coverage) =
-                self.pattern_alternatives(payload, local_value(&local))?;
+                self.pattern_alternatives(payload, local_value(&local), BindingMode::Value)?;
             (alternatives, Some(Box::new(coverage)))
         } else {
             (vec![Alternative::default()], None)

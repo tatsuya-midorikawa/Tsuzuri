@@ -604,6 +604,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 fields,
                 through_drop: false,
                 non_record_step: false,
+                element_step: false,
             };
             let mutable = exclusive & (1 << slot) != 0;
             loans.push(self.loan(place, mutable, BTreeSet::new(), parameter.span));
@@ -1240,15 +1241,28 @@ impl<'a, 'run> Checker<'a, 'run> {
                 span,
             ));
         }
+        let max_via_fields = via
+            .iter()
+            .filter(|id| self.loans[**id].place.overlaps(place))
+            .map(|id| self.loans[*id].place.fields.len())
+            .max()
+            .unwrap_or(0);
+        let added_fields = place.fields.len() > max_via_fields;
         if usage == Use::MutBorrow
             && Some(place.root) == self.drop_root
             && !place.fields.is_empty()
-            && self.field_borrows
-            && !place.non_record_step
+            && !place.element_step
+            && ((self.field_borrows && (!place.non_record_step || !added_fields))
+                || self.in_pattern_borrow
+                || !added_fields)
         {
             return Err(error(
                 DiagnosticKind::DropReplaceWholeValue,
-                "cannot borrow a field exclusively inside Drop.drop; read it or borrow it with 'ref' instead",
+                if place.fields.contains(&PAYLOAD) {
+                    "cannot borrow a union payload exclusively inside Drop.drop; read it or borrow it with 'ref' instead"
+                } else {
+                    "cannot borrow a field exclusively inside Drop.drop; read it or borrow it with 'ref' instead"
+                },
                 span,
             ));
         }
@@ -1283,9 +1297,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 via.iter().all(|id| self.loans[*id].mutable)
             };
             let has_fields = !unmarked_fields(place).is_empty();
-            let disallow_field_borrow = usage != Use::Write
-                && has_fields
-                && !(self.field_borrows && !place.non_record_step);
+            let pattern_or_reborrow =
+                !place.element_step && (self.in_pattern_borrow || !added_fields);
+            let field_borrow_ok = self.field_borrows && !place.element_step;
+            let disallow_field_borrow =
+                usage != Use::Write && has_fields && !(pattern_or_reborrow || field_borrow_ok);
             if !mutable || disallow_field_borrow {
                 let diagnostic = if !has_fields {
                     let diagnostic = Diagnostic::of(
@@ -1331,7 +1347,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         span.end,
                     )) {
                         diagnostic.with_help(help.clone())
-                    } else if mutable && !place.non_record_step {
+                    } else if mutable && !place.element_step {
                         diagnostic.with_help(
                             "record fields are immutable in edition 2026: copy the field into a 'let mut' local, change it, and rebuild the record with '{ b with f = ... }'; edition 2027 can borrow it with 'ref mut b.f'",
                         )
@@ -1340,7 +1356,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
                         )
                     }
-                } else if place.non_record_step {
+                } else if place.element_step {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
                         "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); array elements, list elements, union payloads, and tuple components cannot be borrowed exclusively",
@@ -1681,6 +1697,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     fields: Vec::new(),
                     through_drop: false,
                     non_record_step: false,
+                    element_step: false,
                 },
                 BTreeSet::new(),
             )]),
@@ -1690,6 +1707,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     fields: Vec::new(),
                     through_drop: false,
                     non_record_step: false,
+                    element_step: false,
                 },
                 BTreeSet::new(),
             )]),
@@ -1719,6 +1737,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 for (place, _) in &mut places {
                     place.fields.push(ELEMENT);
                     place.non_record_step = true;
+                    place.element_step = true;
                 }
                 Ok(places)
             }
@@ -1743,6 +1762,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     // Collection loans conservatively cover every element.
                     place.fields.push(ELEMENT);
                     place.non_record_step = true;
+                    place.element_step = true;
                 }
                 Ok(places)
             }
@@ -1916,7 +1936,22 @@ impl<'a, 'run> Checker<'a, 'run> {
         live: &BTreeSet<usize>,
     ) -> Result<Vec<(Place, BTreeSet<usize>)>, Diagnostic> {
         let places = self.place(target, live)?;
-        if !matches!(target.kind, E::Dereference(_)) {
+        let mut through_deref = false;
+        let mut cur = target;
+        loop {
+            match &cur.kind {
+                E::Dereference(_) => {
+                    through_deref = true;
+                    break;
+                }
+                E::Field(inner, _)
+                | E::UnionPayload { value: inner, .. }
+                | E::Index(inner, _)
+                | E::ListTail(inner, _) => cur = inner,
+                _ => break,
+            }
+        }
+        if !through_deref {
             return Ok(places);
         }
         let exclusive = |(place, via): &(Place, BTreeSet<usize>)| {
@@ -4415,14 +4450,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                     // A step that starts at a value whose type implements Drop, as `place` marks it.
                     let mut through_drop = original.place.through_drop;
                     let mut non_record_step = original.place.non_record_step;
+                    let mut element_step = original.place.element_step;
                     let mut current = target.cloned();
                     for &field in path {
                         let Some(ty) = current.take() else {
                             non_record_step = true;
+                            element_step = true;
                             break;
                         };
                         through_drop |= ty.has_user_drop(&types);
                         non_record_step |= !matches!(ty, Type::Record(..));
+                        element_step |= !matches!(ty, Type::Record(..) | Type::Tuple(..));
                         current = match ty {
                             Type::Record(id, arguments)
                                 if field < types.records[id].fields.len() =>
@@ -4450,6 +4488,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             &fields,
                             through_drop,
                             non_record_step,
+                            element_step,
                         ));
                     }
                     let copy = Loan {
@@ -4458,6 +4497,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             fields,
                             through_drop,
                             non_record_step,
+                            element_step,
                         },
                         mutable: false,
                         parents: narrowed_parents,
@@ -4482,6 +4522,7 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// (added by reborrowing a reference local such as `let q1 = ref p1`) is narrowed to
     /// `target_fields` as well so unrelated sibling fields stay movable. Parents pointing at
     /// other values (borrows held inside the borrowed value) are preserved unchanged.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::ownership) fn narrow_outer_parent(
         &mut self,
         parent: usize,
@@ -4490,6 +4531,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         target_fields: &[usize],
         through_drop: bool,
         non_record_step: bool,
+        element_step: bool,
     ) -> usize {
         let p = &self.loans[parent];
         let is_outer_same = !p.mutable
@@ -4509,6 +4551,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let p_span = p.span;
         let p_through_drop = p.place.through_drop || through_drop;
         let p_non_record_step = p.place.non_record_step || non_record_step;
+        let p_element_step = p.place.element_step || element_step;
         let grand_parents: Vec<usize> = p.parents.iter().copied().collect();
         let mut narrowed = BTreeSet::new();
         for gp in grand_parents {
@@ -4519,6 +4562,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 target_fields,
                 p_through_drop,
                 p_non_record_step,
+                p_element_step,
             ));
         }
         let copy = Loan {
@@ -4527,6 +4571,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 fields: target_fields.to_vec(),
                 through_drop: p_through_drop,
                 non_record_step: p_non_record_step,
+                element_step: p_element_step,
             },
             mutable: false,
             parents: narrowed,
@@ -4726,6 +4771,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 fields,
                                 through_drop: original.place.through_drop,
                                 non_record_step: true,
+                                element_step: true,
                             },
                             mutable: false,
                             parents,
@@ -6968,6 +7014,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 fields: Vec::new(),
                 through_drop: false,
                 non_record_step: false,
+                element_step: false,
             },
             false,
             BTreeSet::new(),
@@ -8265,6 +8312,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     fields: Vec::new(),
                     through_drop: false,
                     non_record_step: false,
+                    element_step: false,
                 };
                 self.state
                     .moved
@@ -8471,6 +8519,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 fields: Vec::new(),
                 through_drop: false,
                 non_record_step: false,
+                element_step: false,
             };
             let via = BTreeSet::new();
             self.access(&place, &via, Use::Borrow, loan_span)?;
@@ -8943,6 +8992,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         fields: Vec::new(),
                         through_drop: false,
                         non_record_step: false,
+                        element_step: false,
                     },
                     false,
                     BTreeSet::new(),
@@ -9282,6 +9332,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 fields: Vec::new(),
                                 through_drop: false,
                                 non_record_step: false,
+                                element_step: false,
                             };
                             let via = BTreeSet::new();
                             self.access(&rplace, &via, Use::Borrow, target_span)?;

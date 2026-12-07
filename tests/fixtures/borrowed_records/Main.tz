@@ -462,3 +462,107 @@ fn a39_arena_frame_escape =
     a39_set_label (ref mut b.label) $"inside-{42}"
     b.xs.length * 100 + b.label.length
 
+// A42: mutable payload bindings when matching a `ref mut` union (native & WASM, -O0 & -O3, `live == 0`).
+private record A42FastState { pos: i64, window: [i64], tag: string }
+private record A42LazyState { pos: i64, prev: i64, window: [i64] }
+private record A42LazyParams { bias: i64 }
+private union A42Compressor =
+    | A42Store
+    | A42Fast of A42FastState
+    | A42Lazy of (A42LazyState * A42LazyParams)
+
+private def a42_fast_step :: ref mut A42FastState -> own i64 -> unit
+fn a42_fast_step st v =
+    Array.write st.pos v st.window
+    st.pos = st.pos + 1
+    st.tag = ref st.tag + "!"
+
+private def a42_lazy_step :: ref mut A42LazyState -> ref mut A42LazyParams -> own i64 -> unit
+fn a42_lazy_step st params v =
+    Array.write st.pos (v + params.bias) st.window
+    st.prev = v
+    st.pos = st.pos + 1
+    params.bias = params.bias + 1
+
+private def a42_compress :: ref mut A42Compressor -> own i64 -> unit
+fn a42_compress comp v =
+    match comp with
+    | A42Store -> ()
+    | A42Fast st -> a42_fast_step st v
+    | A42Lazy (st, params) -> a42_lazy_step st params v
+
+export def a42_compressor_and_if_let :: i64
+fn a42_compressor_and_if_let =
+    let mut fast = A42Fast (A42FastState { pos: 0, window: [1, 2, 3, 4], tag: "f" })
+    a42_compress (ref mut fast) 10
+    a42_compress (ref mut fast) 20
+    let fast_score = match ref fast with
+        | A42Fast st -> Array.sum (ref st.window) + st.pos + st.tag.length
+        | _ -> 0
+    let mut lazy = A42Lazy (A42LazyState { pos: 0, prev: 0, window: [0, 0, 0] }, A42LazyParams { bias: 5 })
+    a42_compress (ref mut lazy) 7
+    a42_compress (ref mut lazy) 10
+    let lazy_score = match ref lazy with
+        | A42Lazy (st, params) -> Array.sum (ref st.window) + st.prev + st.pos + params.bias
+        | _ -> 0
+    let mut mv: Maybe<Vec<i64>> = Maybe.Some (Vec.empty())
+    if let Maybe.Some v = ref mut mv then
+        Vec.push 11 v
+    if let Maybe.Some v = ref mut mv when Vec.length (ref v) == 1 then
+        Vec.push 19 v
+    let mv_score = match ref mv with
+        | Maybe.Some v -> v[0] + v[1]
+        | Maybe.None -> 0
+    let mut ms: Maybe<string> = Maybe.Some ("hi" + "!")
+    match ref mut ms with
+    | Maybe.Some s when s.length == 3 -> deref s = s + "!!!"
+    | _ -> ()
+    let ms_score = match ref ms with
+        | Maybe.Some s -> s.length
+        | Maybe.None -> 0
+    fast_score + lazy_score + mv_score + ms_score
+
+private union A42Tree =
+    | A42Empty
+    | A42Leaf of i64
+    | A42Node of (A42Tree * i64 * A42Tree)
+
+private def rec a42_add_all :: ref mut A42Tree -> own i64 -> unit
+fn rec a42_add_all tree delta =
+    match tree with
+    | A42Empty -> ()
+    | A42Leaf n -> deref n = deref n + delta
+    | A42Node (left, value, right) ->
+        a42_add_all left delta
+        deref value = deref value + delta
+        a42_add_all right delta
+
+private def rec a42_sum_tree :: ref A42Tree -> i64
+fn rec a42_sum_tree tree =
+    match tree with
+    | A42Empty -> 0
+    | A42Leaf n -> n
+    | A42Node (left, value, right) -> a42_sum_tree (ref left) + value + a42_sum_tree (ref right)
+
+private union A42Either = A42Left of i64 | A42Right of i64
+
+private def a42_bump_either :: ref mut A42Either -> own i64 -> unit
+fn a42_bump_either either delta =
+    match either with
+    | A42Left x | A42Right x -> deref x = deref x + delta
+
+export def a42_recursive_tree_and_or_pattern :: i64
+fn a42_recursive_tree_and_or_pattern =
+    let mut tree = A42Node (A42Node (A42Leaf 1, 2, A42Empty), 3, A42Leaf 4)
+    a42_add_all (ref mut tree) 10
+    match ref mut tree with
+    | A42Node (_, _, right) -> deref right = A42Node (A42Leaf 100, 200, A42Empty)
+    | _ -> ()
+    let mut e1 = A42Left 5
+    let mut e2 = A42Right 8
+    a42_bump_either (ref mut e1) 10
+    a42_bump_either (ref mut e2) 20
+    let either_sum = (match e1 with | A42Left n | A42Right n -> n) + (match e2 with | A42Left n | A42Right n -> n)
+    a42_sum_tree (ref tree) + either_sum
+
+

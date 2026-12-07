@@ -1642,3 +1642,322 @@ d.xs[0]";
         "borrow_conflict",
     );
 }
+
+#[test]
+fn a42_mutable_union_match_soundness_rejections() {
+    // 1. Tag overwrite (`deref u = OtherCase`) while payload `ref mut` is live -> E1014.
+    rejects_2027(
+        r#"union U = A of [i64] | B of string
+def bad :: ref mut U -> i64 = \u ->
+    match u with
+    | A xs ->
+        deref u = B "gone"
+        xs[0]
+    | B _ -> 0
+0"#,
+        "E1014",
+        "borrow_conflict",
+    );
+    rejects_2027(
+        r#"union U = A of i64 | B of string
+let mut u = A 10
+match ref mut u with
+| A n ->
+    u = B "gone"
+    deref n = 20
+| B _ -> ()
+0"#,
+        "E1014",
+        "borrow_conflict",
+    );
+    // Recursive union tag overwrite while child payload binding is live -> E1014.
+    rejects_2027(
+        r#"union Tree = Leaf of i64 | Node of (Tree * i64 * Tree)
+def bad :: ref mut Tree -> unit = \t ->
+    match t with
+    | Node (_l, v, _r) ->
+        deref t = Leaf 0
+        deref v = 99
+    | Leaf _ -> ()
+0"#,
+        "E1014",
+        "borrow_conflict",
+    );
+
+    // 2. Reborrow or move of original union while payload `ref mut` is live -> E1014.
+    for bad in [
+        r#"let mut u = Maybe.Some [1, 2]
+match ref mut u with
+| Some xs ->
+    let r = ref u
+    Array.write 0 9 xs
+    match r with | Some ys -> ys[0] | None -> 0
+| None -> 0"#,
+        r#"let mut u = Maybe.Some [1, 2]
+match ref mut u with
+| Some xs ->
+    let r = ref mut u
+    Array.write 0 9 xs
+    match r with | Some ys -> ys[0] | None -> 0
+| None -> 0"#,
+        r#"def take :: own Maybe<string> -> i64 = \m -> match m with | Some s -> s.length | None -> 0
+let mut u = Maybe.Some ("hi" + "!")
+match ref mut u with
+| Some s ->
+    let k = take u
+    deref s = "next"
+    k
+| None -> 0"#,
+    ] {
+        rejects_2027(bad, "E1014", "borrow_conflict");
+    }
+    // Moving `comp` (`ref mut U`) while payload `ref mut` is live -> E1014.
+    rejects_2027(
+        r#"union U = A of i64 | B
+def consume_ref :: own 'a -> unit = \_x -> ()
+def bad :: ref mut U -> i64 = \u ->
+    match u with
+    | A n ->
+        consume_ref u
+        deref n = 5
+        deref n
+    | B -> 0
+0"#,
+        "E1014",
+        "move_reborrowed_exclusive_reference",
+    );
+
+    // 3. Overlapping bindings in one pattern -> E1014.
+    rejects_2027(
+        r#"union PairU = Pair of (i64 * i64)
+let mut u = Pair (1, 2)
+match ref mut u with
+| Pair ((a, _b) as whole) ->
+    deref whole = (3, 4)
+    deref a = 5
+0"#,
+        "E1014",
+        "borrow_conflict",
+    );
+    rejects_2027(
+        r#"union U = A of i64 | B
+let mut u = A 1
+match ref mut u with
+| (A n) as whole ->
+    deref whole = B
+    deref n = 2
+| B -> ()
+0"#,
+        "E1014",
+        "move_reborrowed_exclusive_reference",
+    );
+
+    // 4. Immutable value, shared `ref U`, and temporary scrutinee rejections.
+    rejects_2027(
+        r#"let u = Maybe.Some 1
+match ref mut u with
+| Some n -> deref n = 2
+| None -> ()
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+    rejects_2027(
+        r#"def bad :: ref Maybe<i64> -> unit = \r ->
+    match ref mut r with
+    | Some n -> deref n = 2
+    | None -> ()
+0"#,
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    rejects_2027(
+        r#"def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+def bad :: ref Maybe<i64> -> unit = \r ->
+    match r with
+    | Some n -> bump (ref mut n)
+    | None -> ()
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+    rejects_2027(
+        r#"def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+match Maybe.Some 42 with
+| Some n -> bump (ref mut n)
+| None -> ()
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+    rejects_2027(
+        r#"match ref mut (Maybe.Some 42) with
+| Some n -> deref n = 2
+| None -> ()
+0"#,
+        "E1013",
+        "borrow_of_temporary",
+    );
+
+    // 5. Guard expressions cannot mutate payload or overwrite tag -> E1014.
+    rejects_2027(
+        r#"union U = A of i64 | B
+def bad :: ref mut U -> i64 = \u ->
+    match u with
+    | A n when { deref n = 0; true } -> deref n
+    | _ -> 0
+0"#,
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    rejects_2027(
+        r#"union U = A of i64 | B
+def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+def bad :: ref mut U -> i64 = \u ->
+    match u with
+    | A n when { bump n; true } -> deref n
+    | _ -> 0
+0"#,
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    rejects_2027(
+        r#"union U = A of i64 | B
+def bad :: ref mut U -> i64 = \u ->
+    match u with
+    | A n when { deref u = B; true } -> deref n
+    | _ -> 0
+0"#,
+        "E1014",
+        "borrow_conflict",
+    );
+
+    // 6. Array elements inside `ref mut U` stay non-exclusively-borrowable -> E1014.
+    rejects_2027(
+        r#"union U = Items of [i64]
+def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+let mut u = Items [1, 2]
+match ref mut u with
+| Items [a, _b] -> bump (ref mut a)
+| _ -> ()
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+    rejects_2027(
+        r#"union U = Items of [i64]
+def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+let mut u = Items [1, 2]
+match ref mut u with
+| Items xs -> bump (ref mut xs[0])
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+
+    // 7. Record field exclusive borrow on payload (`ref mut st.n`) follows A39 edition gate.
+    let field_on_payload = format!(
+        "{A39_PRELUDE}union U = A of B\nlet mut u = U.A (B {{ n: 1, xs: [2] }})\nmatch ref mut u with | U.A b -> bump (ref mut b.n)\n0"
+    );
+    emits_2027(&field_on_payload);
+    let err_2026 = analyze(&field_on_payload).expect_err(&field_on_payload);
+    assert_eq!(err_2026.code, "E1014");
+
+    // 8. Drop.drop boundary: matching `self` stays read-only; explicit `ref mut (deref self)` is E1012.
+    rejects_2027(
+        r#"union DropU = Empty | Full of [i64]
+instance Drop<DropU> {
+    fn drop self =
+        match ref mut (deref self) with
+        | Full xs -> Array.write 0 9 xs
+        | Empty -> ()
+}
+let d = Full [1, 2]
+0"#,
+        "E1012",
+        "drop_pass_exclusive_value",
+    );
+    rejects_2027(
+        r#"union DropU = Empty | Full of [i64]
+instance Drop<DropU> {
+    fn drop self =
+        match self with
+        | Full xs -> Array.write 0 9 xs
+        | Empty -> ()
+}
+let d = Full [1, 2]
+0"#,
+        "E1014",
+        "mutate_immutable_value",
+    );
+
+    // 9. A31: storing a local borrow into a mutable payload's array or field -> E1013.
+    let err_ext = tsuzuri::analyze_with_edition(
+        r#"union Holder = Box of [(unit -> i64)] | Empty
+def bad :: ref mut Holder -> unit = \h ->
+    let local = "temp"
+    let r = ref local
+    match h with
+    | Box arr -> Array.write 0 (\() -> String.length r) arr
+    | Empty -> ()
+let mut h = Box [\() -> 0]
+bad (ref mut h)
+match ref h with | Box arr -> arr[0] () | Empty -> 0"#,
+        tsuzuri::syntax::Edition::E2027,
+    )
+    .expect_err("must reject local borrow stored into external union payload array");
+    assert_eq!(err_ext.code, "E1013", "{}", err_ext.message);
+
+    let err_block = tsuzuri::analyze_with_edition(
+        r#"union Holder<'a> = Box of ['a] | Empty
+let init = "init"
+let mut h: Holder<ref string> = Box [ref init]
+{ let local = "temp"; match ref mut h with | Box arr -> Array.write 0 (ref local) arr | Empty -> () }
+match ref h with
+| Box arr -> arr[0].length
+| Empty -> 0"#,
+        tsuzuri::syntax::Edition::E2027,
+    )
+    .expect_err("must reject inner-block borrow stored into outer union payload array");
+    assert_eq!(err_block.code, "E1013", "{}", err_block.message);
+
+    let err_deref = tsuzuri::analyze_with_edition(
+        r#"union Slot = One of (unit -> i64) | Empty
+def bad :: ref mut Slot -> unit = \h ->
+    let local = "temp"
+    let r = ref local
+    match h with
+    | One p -> deref p = (\() -> String.length r)
+    | Empty -> ()
+let mut h = One (\() -> 0)
+bad (ref mut h)
+match ref h with | One f -> f () | Empty -> 0"#,
+        tsuzuri::syntax::Edition::E2027,
+    )
+    .expect_err("must reject local borrow stored through deref of payload");
+    assert_eq!(err_deref.code, "E1013", "{}", err_deref.message);
+
+    rejects_2027(
+        r#"record View { r } { data: ref { r } string }
+union Pair<'a> = Both of ('a * string)
+let init = "ext"
+let mut p = Both (View { data: ref init }, "self")
+match ref mut p with
+| Both (v, s) -> deref v = View { data: ref s }
+0"#,
+        "E1013",
+        "self_referential_store",
+    );
+
+    let err_escape = tsuzuri::analyze_with_edition(
+        r#"union Wrap = WrapVal of i64
+def escape :: unit -> ref mut i64 = \() ->
+    let mut u = WrapVal 42
+    match ref mut u with
+    | WrapVal x -> x
+0"#,
+        tsuzuri::syntax::Edition::E2027,
+    )
+    .expect_err("must reject escaping ref mut payload of local union");
+    assert_eq!(err_escape.code, "E1013", "{}", err_escape.message);
+}

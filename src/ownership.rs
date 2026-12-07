@@ -67,6 +67,9 @@ struct Place {
     /// A39: whether any step after any leading region-slot marker is not a `Type::Record` field
     /// (i.e. `ELEMENT`, `PAYLOAD`, or a `Type::Tuple` component).
     non_record_step: bool,
+    /// A42: whether any step after any leading region-slot marker is an array/list element or
+    /// list tail (`ELEMENT`), which can never be borrowed exclusively.
+    element_step: bool,
 }
 
 /// Collection elements are conservatively one place.
@@ -1089,6 +1092,7 @@ fn start_checker<'a, 'run>(
         injections: BTreeSet::new(),
         checking_contents: false,
         last_deref_all_through: false,
+        in_pattern_borrow: false,
         growth_stats: None,
     };
     if !infer && facts.seeded {
@@ -1879,6 +1883,8 @@ struct Checker<'a, 'run> {
     injections: BTreeSet<(Option<usize>, usize, usize)>,
     checking_contents: bool,
     last_deref_all_through: bool,
+    /// A42: true while materializing a `ref mut` pattern binding of a `ref mut` union `match`.
+    in_pattern_borrow: bool,
     /// A35: collects settled loop growth statistics for `settled_loop_growth`, with the checked
     /// function's id; `None` during normal compilation.
     growth_stats: Option<(usize, &'run std::cell::RefCell<SettledLoopGrowth>)>,

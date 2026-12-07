@@ -3133,15 +3133,24 @@ fn a_borrow_of_a_view_of_the_callers_data_is_a_borrow_of_that_data() {
             "assignment_extends_borrow",
             (7, 5),
         ),
-        // m02_view_then_mutate
+        // m02_view_then_mutate (explicit `deref m` binds a read-only view of a writable target)
         (
-            "def put :: ref mut Maybe<string> -> ref mut [(unit -> i64)..] -> unit\nfn put m slot =\n    match m with | Maybe.Some s -> { let sr = ref s; Array.write 0 (\\() -> String.length sr) slot } | Maybe.None -> ()\n    deref m = Maybe.None\ndef run :: i64 -> i64\nfn run n =\n    let mut v0 = Maybe.Some (to_string n)\n    let mut arr = [\\() -> 0]\n    put (ref mut v0) (ref mut arr)\n    let other = [to_string 777777, to_string 88888888, to_string 12345678]\n    arr[0] () + other.length * 0\nrun 123456789",
+            "def put :: ref mut Maybe<string> -> ref mut [(unit -> i64)..] -> unit\nfn put m slot =\n    match deref m with | Maybe.Some s -> { let sr = ref s; Array.write 0 (\\() -> String.length sr) slot } | Maybe.None -> ()\n    deref m = Maybe.None\ndef run :: i64 -> i64\nfn run n =\n    let mut v0 = Maybe.Some (to_string n)\n    let mut arr = [\\() -> 0]\n    put (ref mut v0) (ref mut arr)\n    let other = [to_string 777777, to_string 88888888, to_string 12345678]\n    arr[0] () + other.length * 0\nrun 123456789",
             "store_local_borrow_through_reference",
-            (3, 54),
+            (3, 60),
         ),
     ] {
         rejects_at(source, "E1013", kind, at);
     }
+    // A42: matching `m: ref mut Maybe<string>` binds `s: ref mut string` directly into `*m`'s
+    // payload, so storing `ref s` into `slot` keeps `*m` borrowed and conflicts with `deref m = ...`.
+    let mut_payload_then_overwrite = "def put :: ref mut Maybe<string> -> ref mut [(unit -> i64)..] -> unit\nfn put m slot =\n    match m with | Maybe.Some s -> { let sr = ref s; Array.write 0 (\\() -> String.length sr) slot } | Maybe.None -> ()\n    deref m = Maybe.None\ndef run :: i64 -> i64\nfn run n =\n    let mut v0 = Maybe.Some (to_string n)\n    let mut arr = [\\() -> 0]\n    put (ref mut v0) (ref mut arr)\n    let other = [to_string 777777, to_string 88888888, to_string 12345678]\n    arr[0] () + other.length * 0\nrun 123456789";
+    rejects_at(
+        mut_payload_then_overwrite,
+        "E1014",
+        "borrow_conflict",
+        (4, 5),
+    );
     // A borrow of the target of a parameter through which the body may write, kept in the
     // caller's data, stays live: a later write through the parameter conflicts with it.
     // m03_elem_reborrow_then_push
