@@ -4283,6 +4283,77 @@ const suites = {
       ],
     };
   })(),
+  // D31: ByteWriter (Vec<ubyte>, SliceWriter, SIMD HTML/JSON/URL escaping, f64/f64_fixed) against JS references.
+  byte_writer: (() => {
+    const samples = [
+      "",
+      "plain ascii text without any escapes across 64 bytes 0123456789abcdef",
+      "&<>\"'",
+      "0123456789abcde&0123456789abcde<0123456789abcde>",
+      "line1\nline2\r\n\t\"quoted\"\\slash\b\f",
+      "https://example.com/search?q=a b+c&lang=ja~_.-",
+      "hello+world%20%2f%2F%7e%3D%2B",
+      "日本語と😀絵文字 & <\"'>",
+    ];
+    const htmlEsc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    const jsonEsc = (s) => JSON.stringify(s).slice(1, -1);
+    const urlEnc = (s) => [...Buffer.from(s, "utf8")].map((b) =>
+      ((b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || (b >= 0x30 && b <= 0x39)
+        || b === 0x2d || b === 0x2e || b === 0x5f || b === 0x7e)
+        ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`).join("");
+    const urlDec = (s, plusSpace) => {
+      const src = plusSpace ? s.replace(/\+/g, " ") : s;
+      const out = [];
+      for (let i = 0; i < src.length; ) {
+        if (src[i] === "%") {
+          out.push(Number.parseInt(src.slice(i + 1, i + 3), 16));
+          i += 3;
+        } else {
+          for (const b of Buffer.from(src[i], "utf8")) out.push(b);
+          i += 1;
+        }
+      }
+      return Buffer.from(out);
+    };
+    const hashStr = (s) => BigInt.asIntN(64, fnv64(Buffer.from(s, "utf8")));
+    const hashBuf = (b) => BigInt.asIntN(64, fnv64(b));
+    const controls = Array.from({ length: 32 }, (_, i) => String.fromCharCode(i)).join("");
+    const controlsHash = hashStr(jsonEsc(controls));
+    const floatCases = [
+      [0, -1, "0"], [1, -1, "-0"], [2, -1, "3.141592653589793"], [3, -1, "-19.95"],
+      [4, -1, "nan"], [5, -1, "inf"], [6, -1, "-inf"],
+      [0, 2, "0.00"], [1, 2, "-0.00"], [2, 4, "3.1416"], [3, 2, "-19.95"],
+      [4, 2, "nan"], [5, 2, "inf"], [6, 2, "-inf"],
+      [7, 1, "1.2"], [8, 1, "1.4"], // exact round-to-nearest-even midpoints
+      [0, 0, "0"], [3, 0, "-20"],
+    ];
+    return {
+      cases: [
+        ...samples.flatMap((text, which) => [
+          ["escape_hash", [0n, BigInt(which)], hashStr(htmlEsc(text))],
+          ["escape_hash", [1n, BigInt(which)], hashStr(jsonEsc(text))],
+          ["escape_hash", [2n, BigInt(which)], hashStr(urlEnc(text))],
+          ["slice_escape_hash", [0n, BigInt(which)], hashStr(htmlEsc(text))],
+          ["slice_escape_hash", [1n, BigInt(which)], hashStr(jsonEsc(text))],
+          ["slice_escape_hash", [2n, BigInt(which)], hashStr(urlEnc(text))],
+        ]),
+        ["escape_hash", [3n, 6n], hashBuf(urlDec(samples[6], false))],
+        ["escape_hash", [4n, 6n], hashBuf(urlDec(samples[6], true))],
+        ["escape_hash", [3n, 1n], hashBuf(urlDec(samples[1], false))],
+        ["escape_hash", [4n, 0n], hashBuf(urlDec(samples[0], true))],
+        ["json_controls_hash", [0n], controlsHash],
+        ["json_controls_hash", [1n], controlsHash],
+        ...[0n, 1n, 2n, 3n, 4n].map((which) => ["url_decode_invalid", [which], 1n]),
+        ...floatCases.map(([which, prec, expected]) =>
+          ["float_hash", [BigInt(which), BigInt(prec)], hashStr(expected)]),
+      ],
+      traps: [
+        ["bad_precision", [-1n]],
+        ["bad_precision", [4097n]],
+      ],
+    };
+  })(),
   display_parse: {
     cases: [
       ["displays", [], 1],

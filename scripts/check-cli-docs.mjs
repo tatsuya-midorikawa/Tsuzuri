@@ -101,6 +101,7 @@ export const STD_PAGES = {
     Bench: 'stdlib/testing/bench.md',
     BigInt: 'stdlib/numeric/bigint.md',
     Blas: 'stdlib/numeric/blas-lapack.md',
+    ByteWriter: 'stdlib/encoding/byte-writer.md',
     Bytes: 'stdlib/encoding/bytes.md',
     Cbor: 'stdlib/encoding/cbor.md',
     Channel: 'stdlib/sync/channel.md',

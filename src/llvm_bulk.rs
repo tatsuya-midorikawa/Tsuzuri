@@ -712,7 +712,12 @@ impl FunctionEmitter<'_, '_> {
 
     /// Grows the buffer of the vector `value` to hold at least `required` elements by the rule of .NET's `List<T>`:
     /// twice the capacity (4 for an empty vector), or `required` when that is more. The length stays.
-    fn grow_vector(&mut self, element: &Type, value: &str, required: &str) -> String {
+    pub(in crate::llvm) fn grow_vector(
+        &mut self,
+        element: &Type,
+        value: &str,
+        required: &str,
+    ) -> String {
         let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
         let capacity = self.value(format!("extractvalue %tz.vec {value}, 2"));
         let enough = self.value(format!("icmp ule i64 {required}, {capacity}"));

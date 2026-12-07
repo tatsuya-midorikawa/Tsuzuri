@@ -618,7 +618,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | RationalCheckedAdd
         | RationalCheckedSub
         | RationalCheckedMul
-        | RationalCheckedDiv => facts(None, false, false, false, false, false, None),
+        | RationalCheckedDiv
+        // D31: stack-only f64 shortest-representation formatter; returns -1 when slice is short.
+        | ByteWriterFormatF64 => facts(None, false, false, false, false, false, None),
         #[cfg(test)]
         TestAdd | TestUnsigned | TestWiden => facts(None, false, false, false, false, false, None),
         // B2: the index is checked before the bounds guard, which never fails.
@@ -674,6 +676,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | BytesWriteI64Ascii
         | BytesWriteU64Ascii
         | BytesWriteU64HexAscii
+        // D31: precision outside 0..=4096 traps; formatting itself allocates nothing.
+        | ByteWriterFormatF64Fixed
         | FixedDivTrunc
         | FixedClamp
         | FixedScalarDiv
@@ -1143,9 +1147,20 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         DomainMessage => facts(None, true, false, false, false, false, None),
         // B38: the growing `Vec` operations, which check their index or length (C16: the range that
-        // `extend_from_within` copies).
-        VecSetCapacity | VecInsert | VecSplice | VecExtendSlice | VecInsertSlice
-        | VecExtendFromWithin => facts(None, true, true, false, false, false, None),
+        // `extend_from_within` copies; D31: `ByteWriter` vec formatters).
+        VecSetCapacity
+        | VecInsert
+        | VecSplice
+        | VecExtendSlice
+        | VecInsertSlice
+        | VecExtendFromWithin
+        | ByteWriterWriteVecI64
+        | ByteWriterWriteVecU64
+        | ByteWriterWriteVecHex
+        | ByteWriterWriteVecF64
+        | ByteWriterWriteVecF64Fixed => {
+            facts(None, true, true, false, false, false, None)
+        }
     }
 }
 

@@ -13,6 +13,10 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Atomic.tz", include_str!("../../../std/Atomic.tz")),
     ("std/Bench.tz", include_str!("../../../std/Bench.tz")),
     ("std/BigInt.tz", include_str!("../../../std/BigInt.tz")),
+    (
+        "std/ByteWriter.tz",
+        include_str!("../../../std/ByteWriter.tz"),
+    ),
     ("std/Bytes.tz", include_str!("../../../std/Bytes.tz")),
     ("std/Cbor.tz", include_str!("../../../std/Cbor.tz")),
     (
@@ -172,10 +176,12 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Debug",
     "Parallel",
     "Simd",
-    // D18: unaligned words of byte arrays, a built-in module without a std file.
+    // D18 / D20: unaligned byte-word builtins and ASCII byte-slice integer parse/format.
     "Bytes",
     // F24: branch-probability hints (`Bool.likely`, `Bool.unlikely`), a built-in module without a std file.
     "Bool",
+    // D31: zero-allocation in-memory byte writer and SIMD HTML/JSON/URL escaping.
+    "ByteWriter",
     "Map",
     "Set",
     "HashMap",

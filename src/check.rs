@@ -2341,6 +2341,30 @@ pub enum Builtin {
     /// `Bytes.__write_u64_hex_ascii :: i64 -> i64u -> bool -> ref mut [ubyte..] -> i64` (D20)
     /// writes the lowercase or uppercase ASCII hexadecimal text of an `i64u` after one bounds check.
     BytesWriteU64HexAscii,
+    /// `ByteWriter.__format_f64 :: f64 -> ref mut [ubyte..] -> i64` (D31) formats an `f64` via
+    /// `numeric.ll`'s shortest round-trip formatter into an exclusive byte slice with zero heap
+    /// allocation, returning the written byte count or `-1` when the slice is too short.
+    ByteWriterFormatF64,
+    /// `ByteWriter.__format_f64_fixed :: i64 -> f64 -> ref mut [ubyte..] -> i64` (D31) formats an
+    /// `f64` with `precision` (`0..=4096`) fractional digits via `numeric.ll`'s fixed-point
+    /// formatter into an exclusive byte slice with zero heap allocation, returning the written
+    /// byte count or `-1` when the slice is too short.
+    ByteWriterFormatF64Fixed,
+    /// `ByteWriter.__write_vec_i64 :: i64 -> ref mut Vec<ubyte> -> unit` (D31) appends signed
+    /// ASCII decimal digits directly into a `Vec<ubyte>`'s spare capacity via `integer.ll`.
+    ByteWriterWriteVecI64,
+    /// `ByteWriter.__write_vec_u64 :: i64u -> ref mut Vec<ubyte> -> unit` (D31) appends unsigned
+    /// ASCII decimal digits directly into a `Vec<ubyte>`'s spare capacity via `integer.ll`.
+    ByteWriterWriteVecU64,
+    /// `ByteWriter.__write_vec_hex :: i64u -> bool -> ref mut Vec<ubyte> -> unit` (D31) appends
+    /// lowercase or uppercase ASCII hexadecimal digits directly into a `Vec<ubyte>`'s spare capacity.
+    ByteWriterWriteVecHex,
+    /// `ByteWriter.__write_vec_f64 :: f64 -> ref mut Vec<ubyte> -> unit` (D31) appends shortest
+    /// round-trip ASCII `f64` text directly into a `Vec<ubyte>` via `numeric.ll` with zero temp allocation.
+    ByteWriterWriteVecF64,
+    /// `ByteWriter.__write_vec_f64_fixed :: i64 -> f64 -> ref mut Vec<ubyte> -> unit` (D31) appends
+    /// fixed-point ASCII `f64` text (`0..=4096` fractional digits) directly into a `Vec<ubyte>`.
+    ByteWriterWriteVecF64Fixed,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).

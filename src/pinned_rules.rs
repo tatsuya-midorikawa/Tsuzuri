@@ -420,6 +420,13 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BytesWriteI64Ascii
         | Builtin::BytesWriteU64Ascii
         | Builtin::BytesWriteU64HexAscii
+        | Builtin::ByteWriterFormatF64
+        | Builtin::ByteWriterFormatF64Fixed
+        | Builtin::ByteWriterWriteVecI64
+        | Builtin::ByteWriterWriteVecU64
+        | Builtin::ByteWriterWriteVecHex
+        | Builtin::ByteWriterWriteVecF64
+        | Builtin::ByteWriterWriteVecF64Fixed
         | Builtin::OwnedDrop
         | Builtin::OwnedFunction
         | Builtin::OwnedCall
