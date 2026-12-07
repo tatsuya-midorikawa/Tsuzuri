@@ -5,10 +5,10 @@
 | ID | A53 |
 | 優先度 | P2（正しいプログラムが `E1014` で拒否される。関数の中へ移せば通るので回避はできる） |
 | 規模 | S〜M |
-| 依存 | [A17](_completed/A17-last-use-move.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md) |
+| 依存 | [A17](A17-last-use-move.md), [A31](A31-in-place-writes-keep-stored-borrows.md) |
 | 後続 | – |
-| 関連 | [C08](_completed/C08-mutable-slices.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
-| 状態 | todo |
+| 関連 | [C08](C08-mutable-slices.md), [C14](C14-vec-bulk-extend-and-slice-views.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（C14 の doc テストの作成中に発見） |
 | 承認 | 不要（不具合の修正） |
 | 改善する劣位 | 入口のコードで `let` に束縛した排他スライス・排他参照を関数へ渡したあと、最後の使用を過ぎても借用が終わらず、持ち主の move・複製を結果にすると `E1014` になる |
@@ -43,5 +43,18 @@ values
 
 ## 受け入れ条件
 
-- [ ] 入口のコードで使い終えた排他スライス・排他参照が、持ち主の move・複製を結果にしても `E1014` にならない。
-- [ ] 既存の所有権の拒否の例（`tests/last_use.rs`・`tests/vec.rs`・`tests/mutable_slices.rs` など）が変わらない。
+- [x] 入口のコードで使い終えた排他スライス・排他参照が、持ち主の move・複製を結果にしても `E1014` にならない。
+- [x] 既存の所有権の拒否の例（`tests/last_use.rs`・`tests/vec.rs`・`tests/mutable_slices.rs` など）が変わらない。
+
+## 決定事項（実装時、委任で決定）
+
+- 原因は、`entry_result`（`src/check/ffi_objc_com.rs`）が非スカラー結果のトップレベルブロックを `Builtin::Ignore`／`Builtin::ToString` 呼び出しで包んだ際、`eval_call` の `uses(expression, &mut during)` がブロック内部で宣言されるローカル変数（`s`・`slot` 等）まで `during` に含めて `eval_block` へ渡し、`retain_live_loans` が最終使用後も借用を解放できなくなる点であった。
+- `check_loop`（`src/ownership_control.rs`）と対称に、`eval_block`（`src/ownership/checker_body.rs`）および `eval_match`（`src/ownership_control.rs`）の入口で `live` を「そのスコープ開始時点で既に `self.state.locals` に存在する外部ローカル」へ絞り込む修正を採用した。これによりトップレベルだけでなく関数呼び出し引数内のブロック・`match` 腕の内部ローカルにも同様に正確な最終使用解放が成立し、外部借用の競合検出は一切緩めない。
+- 仕様変更を伴わない不具合修正のため、`docs/language/` および `Tsuzuri-Reference` の変更は不要。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 成功（警告 0 件）
+- `cargo nextest run --locked --test suite_ownership`: 既存 397 件全通過、および修正後の `last_use::` 34 件（新規 `a53_top_level_view_borrow_ends_at_last_use` を含む）全通過
+
