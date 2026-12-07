@@ -541,10 +541,17 @@ fn cpu_versions_keep_the_features_of_their_half_operations() {
     };
     const X86: u8 = 0b1110;
     const ARM: u8 = 0b11_0000;
+    const AVX2: &str = "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt";
     for (path, expected) in [
-        (F16Path::Soft, "+avx2,+fma"),
-        (F16Path::Conversions, "+avx2,+fma,+f16c"),
-        (F16Path::Hardware, "+avx2,+fma,+avx512fp16,+f16c"),
+        (F16Path::Soft, AVX2),
+        (
+            F16Path::Conversions,
+            "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+f16c",
+        ),
+        (
+            F16Path::Hardware,
+            "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+avx512fp16,+f16c",
+        ),
     ] {
         let ir = build(SOURCE, path, X86);
         assert_eq!(attribute(&ir, "Main.scale.cpu.avx2"), expected, "{path:?}");
@@ -557,7 +564,7 @@ fn cpu_versions_keep_the_features_of_their_half_operations() {
         assert!(!has_half(&plain), "{path:?}");
         assert_eq!(
             attribute(&plain, "Main.half_add.cpu.avx2"),
-            "+avx2,+fma",
+            AVX2,
             "{path:?}"
         );
     }

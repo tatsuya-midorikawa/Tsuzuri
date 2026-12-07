@@ -455,18 +455,17 @@ impl Platform {
     }
 
     /// The CPU levels of `syntax::CPU_TARGETS` (bit `L` for level `L`) that `src/runtime/cpu.c`
-    /// detects: x86-64 outside Windows, and AArch64 on a Linux kernel. Elsewhere a `@cpu`
+    /// detects: x86-64 (Linux and Windows), and AArch64 on a Linux kernel. Elsewhere a `@cpu`
     /// function keeps only its portable version.
     pub const fn cpu_levels(self) -> u8 {
         match self.0 {
             Some(triple) => match (triple.arch(), triple.os()) {
-                (Arch::X86_64, Os::Windows) => 0,
                 (Arch::X86_64, _) => 0b1110,
                 (Arch::Aarch64, Os::Linux) => 0b11_0000,
                 _ => 0,
             },
             None => {
-                if cfg!(all(target_arch = "x86_64", not(windows))) {
+                if cfg!(target_arch = "x86_64") {
                     0b1110
                 } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
                     0b11_0000
@@ -795,11 +794,11 @@ mod tests {
         ] {
             assert_eq!(Platform::new(Some(triple)).shared_extension(), extension);
         }
-        // What `src/runtime/cpu.c` detects: CPUID on x86-64 off Windows, hwcap on a Linux AArch64.
+        // What `src/runtime/cpu.c` detects: CPUID on x86-64, hwcap on a Linux AArch64.
         for (triple, levels) in [
             (X86_64LinuxGnu, 0b1110),
-            (X86_64WindowsMsvc, 0),
-            (X86_64WindowsGnu, 0),
+            (X86_64WindowsMsvc, 0b1110),
+            (X86_64WindowsGnu, 0b1110),
             (Aarch64LinuxGnu, 0b11_0000),
             (Aarch64LinuxMusl, 0b11_0000),
             (Aarch64AppleDarwin, 0),
