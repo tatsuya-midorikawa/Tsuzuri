@@ -83,6 +83,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "BumpArena",
+        names: &["BumpArena"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "Regex",
         names: &["Regex", "RegexText"],
         aliases: &[],

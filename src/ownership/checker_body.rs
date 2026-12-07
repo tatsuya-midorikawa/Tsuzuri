@@ -8839,6 +8839,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 None if self.builtin_called(callee)
                     == Some(crate::check::Builtin::AnchorUpdate)
                     && index == 0 => {}
+                // C17: `BumpArena.__copy_slice` and `BumpArena.__init_slice` copy or construct flat
+                // values (checked to hold no borrows), so the returned slice borrows only the arena.
+                None if self.builtin_called(callee)
+                    == Some(crate::check::Builtin::BumpArenaCopySlice)
+                    && index == 0 => {}
+                None if self.builtin_called(callee)
+                    == Some(crate::check::Builtin::BumpArenaInitSlice)
+                    && index == 1 => {}
                 // A28: `Rc.share` and its kin hold what the borrowed owner holds, when that is
                 // the body's own (`read_through`).
                 None if index == 0 && read_through => {

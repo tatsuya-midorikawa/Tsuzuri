@@ -2457,6 +2457,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin.is_bump_arena()
+            && !(self.module == "BumpArena" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the bump-arena primitives are private to the standard BumpArena module; use BumpArena.empty, BumpArena.with_capacity, BumpArena.copy_slice, BumpArena.init_slice, BumpArena.alloc_bytes or BumpArena.reset",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::DataChannelCloseSender | Builtin::DataChannelCloseReceiver

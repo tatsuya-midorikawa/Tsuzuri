@@ -1142,6 +1142,30 @@ arena ID は std 専用の組み込み関数 `Arena.__next_id`（std の `Arena`
 std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで使わない（phantom な）宣言を許すのは、コンパイラが登録した不透明な標準レコードだけです。利用者のレコードの未使用の型引数は従来どおり `E1024` です。
 要素の排他借用、複数要素の同時借用、複数の tzroutine による共有読み取り、`clear`・`retain` などは提供しません。
 
+### BumpArena
+
+`BumpArena` は、連続メモリチャンクからアラインメント付きで $O(1)$ ポインタ加算確保し、`reset` で確保済みチャンクを保持したまま $O(1)$ 時間で一括再利用できるスコープ付き線形バンプアロケータです（C17）。opt-in の std モジュール `std/BumpArena.tz` が提供し、`BumpArena` は非 Copy・非 Capture・`Drop` 実装付きの不透明な標準レコードです（構築・フィールド参照・分解・更新構文は `E1022`、公開 ABI の export は `E1008`、const 初期化は `E1026`）。
+
+- **所有権・借用規則**: 確保関数（`alloc_bytes`・`copy_slice`・`init_slice`・`fill_slice`・`alloc`）は `ref {r} BumpArena` を受け取り、結果のスライス／参照に領域 `{r}` のみを紐づけます。成長時に既存チャンクを `realloc` 移動せず新規チャンクを連結するため、確保済みポインタは `reset` または破棄まで不動です。`BumpArena.reset` は `ref mut BumpArena` を要求するため、切り出したスライスや参照（それらを保持する借用ビューレコードを含む）が 1 つでも生存している間の `reset` や move は `E1014` で拒否されます。また、スコープ外へのスライス返却は `E1013` で拒否されます。
+- **対象要素型**: 個別のデストラクタ走査を行わずに真の $O(1)$ `reset` と `{r}` 領域健全性を保証するため、`copy_slice`・`init_slice`・`fill_slice`・`alloc` の要素型は `Drop` 不要かつ借用を保持しない平たい `Copy` 型（数値・`bool`・`char`・`utf8char`・`unit`・SIMD ベクタ・固定長配列・タプル・平たいレコード／非再帰共用体等）に限定されます。ヒープ所有を持つ `Copy` 型（`[T]`・`[|T|]`・関数値等）や参照を含む型を指定すると `E1005` で拒否されます。
+- **スレッド安全性**: 共有借用 `ref BumpArena` から内部カーソルを進めるため、`BumpArena` は **`Send` 可・非 `Sync`** です。所有する `BumpArena` を 1 つの tzroutine へ move して利用することは可能ですが、`Routine.scope`・`Parallel.for_each_chunk_with`・`Arc<BumpArena>` 等による複数スレッド間の共有借用は `E1013` で拒否されます。
+- **引数の順序（D-59）**: 対象である `BumpArena` を常に最後の引数に取ります（パイプライン `ref pool |> BumpArena.copy_slice (ref xs)`・`ref mut pool |> BumpArena.reset` に対応）。
+
+| API | 型 | 計算量 | 備考 |
+|---|---|---|---|
+| `BumpArena.empty()` | `BumpArena` | $O(1)$ | 初回確保までデータチャンク未確保 |
+| `BumpArena.with_capacity cap` | `own i64 -> BumpArena` | $O(1)$ | 初期チャンクを事前確保（負値はトラップ） |
+| `BumpArena.alloc_bytes count arena` | `{r} :: own i64 -> ref {r} BumpArena -> ref {r} [ubyte]` | 償却 $O(1)$ | 0 初期化バイトスライス（負値はトラップ、0 は空スライス） |
+| `BumpArena.copy_slice source arena` | `{r} :: Copy<'a> => ref ['a] -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | 平たい要素型限定。結果寿命は `arena` のみに依存 |
+| `BumpArena.init_slice count init arena` | `{r} :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | 平たい要素型限定（負値はトラップ、0 は `init` 未呼出） |
+| `BumpArena.fill_slice count value arena` | `{r} :: Copy<'a> => own i64 -> own 'a -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | 平たい要素型限定（負値はトラップ） |
+| `BumpArena.alloc value arena` | `{r} :: Copy<'a> => own 'a -> ref {r} BumpArena -> ref {r} 'a` | 償却 $O(1)$ | 平たい単一要素を配置 |
+| `BumpArena.reset arena` | `ref mut BumpArena -> unit` | $O(1)$ | 確保済みチャンクを保持しカーソルを先頭へ巻き戻し |
+| `BumpArena.allocated_bytes arena` | `ref BumpArena -> i64` | $O(1)$ | 生成または直前 `reset` 以降の確保バイト総計 |
+| `BumpArena.capacity arena` | `ref BumpArena -> i64` | $O(1)$ | 保持中チャンクの使用可能容量総計（バイト） |
+
+内部プリミティブ `BumpArena.__*` は std の `BumpArena` モジュール専用であり、ユーザーコードからの直接参照は `E1022` です。`Drop` は連結された全チャンクと状態ヘッダを解放します。
+
 ### Rc / Arc
 
 `Rc<'a>` と `Arc<'a>` は、1 つの値を複数の所有者で共有する参照カウントのポインタです（C10 Phase 2）。`Rc.Weak<'a>` と `Arc.Weak<'a>` は値の寿命を延ばさない弱参照です。型は組み込みで、std のソースはなく、関数は組み込み関数です（予約モジュール `Rc`・`Arc`）。

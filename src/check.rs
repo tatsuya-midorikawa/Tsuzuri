@@ -857,10 +857,11 @@ impl Type {
     }
 
     /// Std records that borrows must not share between threads: a lazy sequence holds function
-    /// values whose environments are not visible, and GPU handles are not thread-safe (F10 D6;
-    /// M12: a `Gpu.Surface` moves to another thread but is never shared).
+    /// values whose environments are not visible, GPU handles are not thread-safe (F10 D6;
+    /// M12: a `Gpu.Surface` moves to another thread but is never shared), and a `BumpArena`
+    /// advances its cursor through shared borrows (C17).
     fn is_unsync_record(&self, types: &TypeContext<'_>) -> bool {
-        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Gpu.Surface" | "Owned.Function" | "Anchor.Anchor"))
+        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Gpu.Surface" | "Owned.Function" | "Anchor.Anchor" | "BumpArena.BumpArena"))
     }
 
     fn is_unsend_record(&self, types: &TypeContext<'_>) -> bool {
@@ -2348,6 +2349,26 @@ pub enum Builtin {
     /// `Arena.__next_id :: i64` takes the next arena id from a process-wide atomic counter (C10).
     /// Only the std `Arena` module may call it.
     ArenaNextId,
+    /// `BumpArena.__new :: i64 -> i64` allocates a bump-arena state block and optional initial chunk (C17).
+    BumpArenaNew,
+    /// `BumpArena.__drop :: i64 -> unit` frees every chunk and the state block (C17).
+    BumpArenaDrop,
+    /// `BumpArena.__reset :: ref mut BumpArena -> unit` resets the cursor to the first chunk in O(1) (C17).
+    BumpArenaReset,
+    /// `BumpArena.__allocated_bytes :: ref BumpArena -> i64` reads allocated payload bytes (C17).
+    BumpArenaAllocatedBytes,
+    /// `BumpArena.__capacity :: ref BumpArena -> i64` reads retained chunk capacity in bytes (C17).
+    BumpArenaCapacity,
+    /// `BumpArena.__alloc_bytes :: i64 -> ref BumpArena -> ref [ubyte]` allocates zeroed bytes (C17).
+    BumpArenaAllocBytes,
+    /// `BumpArena.__copy_slice :: Copy<'a> => ref ['a] -> ref BumpArena -> ref ['a]` copies flat elements (C17).
+    BumpArenaCopySlice,
+    /// `BumpArena.__init_slice :: Copy<'a> => i64 -> (i64 -> 'a) -> ref BumpArena -> ref ['a]` initializes flat elements (C17).
+    BumpArenaInitSlice,
+    /// `BumpArena.__fill_slice :: Copy<'a> => i64 -> 'a -> ref BumpArena -> ref ['a]` fills flat elements (C17).
+    BumpArenaFillSlice,
+    /// `BumpArena.__alloc :: Copy<'a> => 'a -> ref BumpArena -> ref 'a` stores one flat value (C17).
+    BumpArenaAlloc,
     /// `Bench.now :: i64`, called as `Bench.now()`: nanoseconds of a monotonic clock from an
     /// arbitrary origin. Only the `tsuzuri bench` runner defines its clock (G18 D3).
     BenchNow,

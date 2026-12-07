@@ -74,7 +74,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1019` | 再帰関数に必要な `rec` 修飾子の欠落、宣言と実装の再帰契約の不一致、先行関数を持たない単独の `and` |
 | `E1020` | 不正なパターン構文、OR パターン間での束縛変数の不一致、未対応のアクティブパターン形式、共用体バリアントのペイロード不整合 |
 | `E1021` | 明示的な `match` 式、関数ガード、不変 `let` のパターン分解、および edition 2027 のラムダ引数・`for...in`・計算式束縛におけるパターンの網羅性不足（不足している具体的なケース例を提示） |
-| `E1022` | 他モジュールの private 識別子の不正参照、public 宣言からの private 型の露出、不正な `private` 修飾、不透明な標準ライブラリレコード（`HashMap`、`Random.Pcg`、`Random.Pcg64`、`Random.SeedSequence`、`File.Handle`、`BigInt`、`Arena`、`Arena.Handle`、`Net.Address`、`Atomic`、`Mutex` 等）の不正な直接構築・フィールドアクセス、内部 `Os.__*`・`Net.__*`・`Arena.__next_id`・`Array.__blit`・`Array.__fill`・`Array.__copy_within` プリミティブの不正参照 |
+| `E1022` | 他モジュールの private 識別子の不正参照、public 宣言からの private 型の露出、不正な `private` 修飾、不透明な標準ライブラリレコード（`HashMap`、`Random.Pcg`、`Random.Pcg64`、`Random.SeedSequence`、`File.Handle`、`BigInt`、`Arena`、`Arena.Handle`、`BumpArena`、`Net.Address`、`Atomic`、`Mutex` 等）の不正な直接構築・フィールドアクセス、内部 `Os.__*`・`Net.__*`・`Arena.__next_id`・`BumpArena.__*`・`Array.__blit`・`Array.__fill`・`Array.__copy_within` プリミティブの不正参照 |
 | `E1023` | ループ外での脱出、関数・tzroutine の本体・ビルダー境界を越える不正な `break`／`continue`、`finally` 節を持つ `try` 式から抜け出す不正なジャンプ |
 | `E1024` | 型宣言における型パラメータ・長さパラメーター（`const N: i64`）の重複・未使用・未宣言、union／case／型エイリアスの大文字始まり規則違反、同一 union 内でのバリアント名重複、型エイリアスの循環参照・型引数の個数不一致 |
 | `E1027` | 条件付きインスタンス、スーパークラス、デフォルトメソッドにおけるトレイト制約の不整合 |

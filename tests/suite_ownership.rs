@@ -11,6 +11,8 @@ mod arena;
 mod borrowed_arithmetic;
 #[path = "borrowed_records.rs"]
 mod borrowed_records;
+#[path = "bump_arena.rs"]
+mod bump_arena;
 #[path = "consuming_update.rs"]
 mod consuming_update;
 #[path = "copy_cost.rs"]

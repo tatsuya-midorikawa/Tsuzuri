@@ -5,6 +5,10 @@
 pub static SOURCES: &[(&str, &str)] = &[
     ("std/Alloc.tz", include_str!("../../../std/Alloc.tz")),
     ("std/Arena.tz", include_str!("../../../std/Arena.tz")),
+    (
+        "std/BumpArena.tz",
+        include_str!("../../../std/BumpArena.tz"),
+    ),
     ("std/Array.tz", include_str!("../../../std/Array.tz")),
     ("std/Atomic.tz", include_str!("../../../std/Atomic.tz")),
     ("std/Bench.tz", include_str!("../../../std/Bench.tz")),
@@ -200,6 +204,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "FixedArray",
     "Dyn",
     "Arena",
+    "BumpArena",
     "Rc",
     "Arc",
     "Regex",
@@ -314,6 +319,7 @@ pub fn opaque_record(name: &str) -> bool {
             | "Arena.Arena"
             | "Arena.Handle"
             | "Arena.Slot"
+            | "BumpArena.BumpArena"
             | "Regex.Regex"
             | "Json.Reader"
             | "Json.SliceReader"

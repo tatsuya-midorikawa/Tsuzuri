@@ -1345,4 +1345,464 @@ impl FunctionEmitter<'_, '_> {
             ));
         });
     }
+
+    fn bump_arena_state(&mut self, arena_ty: &Type, arena_ptr: &str) -> String {
+        let slot = self.field_slot(arena_ty, 0);
+        let field_ptr = self.value(format!(
+            "getelementptr inbounds {}, ptr {arena_ptr}, i32 0, i32 {slot}",
+            self.ty(arena_ty)
+        ));
+        let word = self.value(format!("load i64, ptr {field_ptr}"));
+        self.value(format!("inttoptr i64 {word} to ptr"))
+    }
+
+    /// C17: inline O(1) bump-pointer fast path; falls back to `@tz.bump.alloc_slow` on chunk
+    /// overflow or initial allocation. `bytes` must be positive and bounded by `allocation_size`.
+    fn emit_bump_alloc(&mut self, state: &str, bytes: &str, align: usize) -> String {
+        const STATE: &str = "{ ptr, ptr, ptr, ptr, i64, i64, i64 }";
+        let cursor_slot = self.value(format!(
+            "getelementptr inbounds {STATE}, ptr {state}, i32 0, i32 0"
+        ));
+        let end_slot = self.value(format!(
+            "getelementptr inbounds {STATE}, ptr {state}, i32 0, i32 1"
+        ));
+        let cursor = self.value(format!("load ptr, ptr {cursor_slot}"));
+        let end = self.value(format!("load ptr, ptr {end_slot}"));
+        let cur_i = self.value(format!("ptrtoint ptr {cursor} to i64"));
+        let end_i = self.value(format!("ptrtoint ptr {end} to i64"));
+        let avail = self.value(format!("sub i64 {end_i}, {cur_i}"));
+        let (fits, pad) = if align <= 1 {
+            (self.value(format!("icmp ule i64 {bytes}, {avail}")), None)
+        } else {
+            let neg = self.value(format!("sub i64 0, {cur_i}"));
+            let pad = self.value(format!("and i64 {neg}, {}", align - 1));
+            let pad_ok = self.value(format!("icmp ule i64 {pad}, {avail}"));
+            let rem = self.value(format!("sub i64 {avail}, {pad}"));
+            let bytes_ok = self.value(format!("icmp ule i64 {bytes}, {rem}"));
+            let fits = self.value(format!("and i1 {pad_ok}, {bytes_ok}"));
+            (fits, Some(pad))
+        };
+        let fast = self.label();
+        let slow = self.label();
+        let done = self.label();
+        self.branch(&fits, &fast, &slow);
+        self.begin(&fast);
+        let aligned = match pad {
+            Some(pad) => self.value(format!(
+                "getelementptr inbounds i8, ptr {cursor}, i64 {pad}"
+            )),
+            None => cursor,
+        };
+        let next = self.value(format!(
+            "getelementptr inbounds i8, ptr {aligned}, i64 {bytes}"
+        ));
+        self.instruction(format!("store ptr {next}, ptr {cursor_slot}"));
+        let alloc_slot = self.value(format!(
+            "getelementptr inbounds {STATE}, ptr {state}, i32 0, i32 4"
+        ));
+        let old_alloc = self.value(format!("load i64, ptr {alloc_slot}"));
+        let new_alloc = self.value(format!("add i64 {old_alloc}, {bytes}"));
+        self.instruction(format!("store i64 {new_alloc}, ptr {alloc_slot}"));
+        self.jump(&done);
+        self.begin(&slow);
+        let slow_ptr = self.value(format!(
+            "call ptr @tz.bump.alloc_slow(ptr {state}, i64 {bytes}, i64 {})",
+            align.max(1)
+        ));
+        self.jump(&done);
+        self.begin(&done);
+        self.value(format!(
+            "phi ptr [ {aligned}, %{fast} ], [ {slow_ptr}, %{slow} ]"
+        ))
+    }
+
+    /// C17: lowers the private `BumpArena.__*` builtins.
+    pub(super) fn bump_arena_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        signature: &Type,
+    ) -> String {
+        use Builtin::*;
+        const STATE: &str = "{ ptr, ptr, ptr, ptr, i64, i64, i64 }";
+        let Type::Function(parameters, _) = signature else {
+            unreachable!("bump arena builtin has function type")
+        };
+        match instance.builtin {
+            BumpArenaNew => {
+                // Reject negative capacity and capacity + 16 overflow with AllocationSize.
+                let valid = self.value("icmp ule i64 %arg0, 9223372036854775791");
+                self.guard(&valid, TrapKind::AllocationSize);
+                self.value("call i64 @tz.bump.new(i64 %arg0)")
+            }
+            BumpArenaDrop => {
+                let state = self.value("inttoptr i64 %arg0 to ptr");
+                self.instruction(format!("call void @tz.bump.drop(ptr {state})"));
+                "0".to_owned()
+            }
+            BumpArenaReset => {
+                let Type::Reference(arena_ty, true) = &parameters[0] else {
+                    unreachable!("BumpArena.__reset takes ref mut BumpArena")
+                };
+                let state = self.bump_arena_state(arena_ty, "%arg0");
+                self.instruction(format!("call void @tz.bump.reset(ptr {state})"));
+                "0".to_owned()
+            }
+            BumpArenaAllocatedBytes | BumpArenaCapacity => {
+                let Type::Reference(arena_ty, false) = &parameters[0] else {
+                    unreachable!("BumpArena reader takes ref BumpArena")
+                };
+                let state = self.bump_arena_state(arena_ty, "%arg0");
+                let field = if instance.builtin == BumpArenaAllocatedBytes {
+                    4
+                } else {
+                    5
+                };
+                let ptr = self.value(format!(
+                    "getelementptr inbounds {STATE}, ptr {state}, i32 0, i32 {field}"
+                ));
+                self.value(format!("load i64, ptr {ptr}"))
+            }
+            BumpArenaAllocBytes => {
+                let Type::Reference(arena_ty, false) = &parameters[1] else {
+                    unreachable!("BumpArena.__alloc_bytes takes ref BumpArena")
+                };
+                let valid = self.value("icmp sge i64 %arg0, 0");
+                self.guard(&valid, TrapKind::AllocationSize);
+                let zero = self.value("icmp eq i64 %arg0, 0");
+                let empty = self.label();
+                let alloc = self.label();
+                let done = self.label();
+                self.branch(&zero, &empty, &alloc);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&alloc);
+                let state = self.bump_arena_state(arena_ty, "%arg1");
+                let data = self.emit_bump_alloc(&state, "%arg0", 1);
+                self.memset_bytes(&data, "0", "%arg0");
+                let alloc_end = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let ptr = self.value(format!(
+                    "phi ptr [ null, %{empty} ], [ {data}, %{alloc_end} ]"
+                ));
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {ptr}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
+            }
+            BumpArenaCopySlice => {
+                let element = &instance.types[0];
+                let Type::Reference(arena_ty, false) = &parameters[1] else {
+                    unreachable!("BumpArena.__copy_slice takes ref BumpArena")
+                };
+                let source = self.value("extractvalue %tz.array %arg0, 0");
+                let length = self.value("extractvalue %tz.array %arg0, 1");
+                let zero = self.value(format!("icmp eq i64 {length}, 0"));
+                let empty = self.label();
+                let alloc = self.label();
+                let done = self.label();
+                self.branch(&zero, &empty, &alloc);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&alloc);
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, &length);
+                let align = storage_layout(element, self.module).1.max(1);
+                let state = self.bump_arena_state(arena_ty, "%arg1");
+                let target = self.emit_bump_alloc(&state, &bytes, align);
+                self.vector_copy_slots(element, &target, &source, &length, false);
+                let alloc_end = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let ptr = self.value(format!(
+                    "phi ptr [ null, %{empty} ], [ {target}, %{alloc_end} ]"
+                ));
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {ptr}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 {length}, 1"))
+            }
+            BumpArenaInitSlice => {
+                let element = &instance.types[0];
+                let initializer = parameters[1].clone();
+                let Type::Reference(arena_ty, false) = &parameters[2] else {
+                    unreachable!("BumpArena.__init_slice takes ref BumpArena")
+                };
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, "%arg0");
+                let zero = self.value("icmp eq i64 %arg0, 0");
+                let empty = self.label();
+                let alloc = self.label();
+                let done = self.label();
+                self.branch(&zero, &empty, &alloc);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&alloc);
+                let align = storage_layout(element, self.module).1.max(1);
+                let state = self.bump_arena_state(arena_ty, "%arg2");
+                let target = self.emit_bump_alloc(&state, &bytes, align);
+                self.array_loop("%arg0", |emitter, index| {
+                    let value = emitter
+                        .apply_value("%arg1", &initializer, Some((&Type::I64, index)), true)
+                        .0;
+                    let slot = emitter.element_pointer(element, &target, index);
+                    emitter.instruction(format!("store {elem_ty} {value}, ptr {slot}"));
+                });
+                let alloc_end = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let ptr = self.value(format!(
+                    "phi ptr [ null, %{empty} ], [ {target}, %{alloc_end} ]"
+                ));
+                self.drop_value(&initializer, "%arg1");
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {ptr}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
+            }
+            BumpArenaFillSlice => {
+                let element = &instance.types[0];
+                let Type::Reference(arena_ty, false) = &parameters[2] else {
+                    unreachable!("BumpArena.__fill_slice takes ref BumpArena")
+                };
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, "%arg0");
+                let zero = self.value("icmp eq i64 %arg0, 0");
+                let empty = self.label();
+                let alloc = self.label();
+                let done = self.label();
+                self.branch(&zero, &empty, &alloc);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&alloc);
+                let align = storage_layout(element, self.module).1.max(1);
+                let state = self.bump_arena_state(arena_ty, "%arg2");
+                let target = self.emit_bump_alloc(&state, &bytes, align);
+                self.fill_slots(element, &target, "%arg1", "%arg0");
+                let alloc_end = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let ptr = self.value(format!(
+                    "phi ptr [ null, %{empty} ], [ {target}, %{alloc_end} ]"
+                ));
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {ptr}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
+            }
+            BumpArenaAlloc => {
+                let element = &instance.types[0];
+                let Type::Reference(arena_ty, false) = &parameters[1] else {
+                    unreachable!("BumpArena.__alloc takes ref BumpArena")
+                };
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, "1");
+                let align = storage_layout(element, self.module).1.max(1);
+                let state = self.bump_arena_state(arena_ty, "%arg1");
+                let target = self.emit_bump_alloc(&state, &bytes, align);
+                self.instruction(format!("store {elem_ty} %arg0, ptr {target}"));
+                target
+            }
+            _ => unreachable!("not a BumpArena builtin"),
+        }
+    }
 }
+
+/// C17: chunk management runtime for `BumpArena` (appended only when a program reaches `BumpArena`).
+/// State layout: `{ ptr cursor, ptr end, ptr current, ptr first, i64 allocated, i64 total_cap, i64 next_cap }`.
+/// Chunk header layout: `{ ptr next, i64 capacity }` (16 bytes on both 64-bit and wasm32; payload at +16).
+pub(super) const BUMP_ARENA_RUNTIME: &str = "\
+define internal i64 @tz.bump.new(i64 %capacity) nounwind {\n\
+entry:\n\
+  %state = call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr null, i32 1) to i64))\n\
+  %s0 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 0\n\
+  %s1 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 1\n\
+  %s2 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 2\n\
+  %s3 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 3\n\
+  %s4 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 4\n\
+  %s5 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 5\n\
+  %s6 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 6\n\
+  store i64 0, ptr %s4\n\
+  %has_cap = icmp ne i64 %capacity, 0\n\
+  br i1 %has_cap, label %alloc_chunk, label %empty_state\n\
+empty_state:\n\
+  store ptr null, ptr %s0\n\
+  store ptr null, ptr %s1\n\
+  store ptr null, ptr %s2\n\
+  store ptr null, ptr %s3\n\
+  store i64 0, ptr %s5\n\
+  store i64 0, ptr %s6\n\
+  br label %done\n\
+alloc_chunk:\n\
+  %total = add i64 %capacity, 16\n\
+  %chunk = call ptr @tz.alloc(i64 %total)\n\
+  %c_next = getelementptr inbounds { ptr, i64 }, ptr %chunk, i32 0, i32 0\n\
+  %c_cap = getelementptr inbounds { ptr, i64 }, ptr %chunk, i32 0, i32 1\n\
+  store ptr null, ptr %c_next\n\
+  store i64 %capacity, ptr %c_cap\n\
+  %base = getelementptr inbounds i8, ptr %chunk, i64 16\n\
+  %end = getelementptr inbounds i8, ptr %base, i64 %capacity\n\
+  store ptr %base, ptr %s0\n\
+  store ptr %end, ptr %s1\n\
+  store ptr %chunk, ptr %s2\n\
+  store ptr %chunk, ptr %s3\n\
+  store i64 %capacity, ptr %s5\n\
+  store i64 %capacity, ptr %s6\n\
+  br label %done\n\
+done:\n\
+  %word = ptrtoint ptr %state to i64\n\
+  ret i64 %word\n\
+}\n\
+define internal void @tz.bump.reset(ptr %state) nounwind {\n\
+entry:\n\
+  %null_state = icmp eq ptr %state, null\n\
+  br i1 %null_state, label %done, label %live\n\
+live:\n\
+  %s0 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 0\n\
+  %s1 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 1\n\
+  %s2 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 2\n\
+  %s3 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 3\n\
+  %s4 = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 4\n\
+  store i64 0, ptr %s4\n\
+  %first = load ptr, ptr %s3\n\
+  store ptr %first, ptr %s2\n\
+  %has_first = icmp ne ptr %first, null\n\
+  br i1 %has_first, label %rewind, label %clear\n\
+rewind:\n\
+  %cap_slot = getelementptr inbounds { ptr, i64 }, ptr %first, i32 0, i32 1\n\
+  %cap = load i64, ptr %cap_slot\n\
+  %base = getelementptr inbounds i8, ptr %first, i64 16\n\
+  %end = getelementptr inbounds i8, ptr %base, i64 %cap\n\
+  store ptr %base, ptr %s0\n\
+  store ptr %end, ptr %s1\n\
+  br label %done\n\
+clear:\n\
+  store ptr null, ptr %s0\n\
+  store ptr null, ptr %s1\n\
+  br label %done\n\
+done:\n\
+  ret void\n\
+}\n\
+define internal void @tz.bump.drop(ptr %state) nounwind {\n\
+entry:\n\
+  %null_state = icmp eq ptr %state, null\n\
+  br i1 %null_state, label %done, label %start\n\
+start:\n\
+  %first_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 3\n\
+  %first = load ptr, ptr %first_slot\n\
+  br label %loop\n\
+loop:\n\
+  %chunk = phi ptr [ %first, %start ], [ %next, %free_chunk ]\n\
+  %more = icmp ne ptr %chunk, null\n\
+  br i1 %more, label %free_chunk, label %free_state\n\
+free_chunk:\n\
+  %next_slot = getelementptr inbounds { ptr, i64 }, ptr %chunk, i32 0, i32 0\n\
+  %next = load ptr, ptr %next_slot\n\
+  call void @tz.free(ptr %chunk)\n\
+  br label %loop\n\
+free_state:\n\
+  call void @tz.free(ptr %state)\n\
+  br label %done\n\
+done:\n\
+  ret void\n\
+}\n\
+define internal ptr @tz.bump.alloc_slow(ptr %state, i64 %bytes, i64 %align) cold noinline nounwind {\n\
+entry:\n\
+  %align_mask = sub i64 %align, 1\n\
+  %max_bytes = sub i64 9223372036854775791, %align_mask\n\
+  %too_big = icmp ugt i64 %bytes, %max_bytes\n\
+  br i1 %too_big, label %trap, label %scan_init\n\
+trap:\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+scan_init:\n\
+  %cur_chunk_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 2\n\
+  %cur_chunk = load ptr, ptr %cur_chunk_slot\n\
+  %has_cur = icmp ne ptr %cur_chunk, null\n\
+  br i1 %has_cur, label %scan_loop, label %alloc_new\n\
+scan_loop:\n\
+  %prev = phi ptr [ %cur_chunk, %scan_init ], [ %cand, %scan_next ]\n\
+  %next_ptr_slot = getelementptr inbounds { ptr, i64 }, ptr %prev, i32 0, i32 0\n\
+  %cand = load ptr, ptr %next_ptr_slot\n\
+  %cand_null = icmp eq ptr %cand, null\n\
+  br i1 %cand_null, label %alloc_new, label %check_cand\n\
+check_cand:\n\
+  %cand_cap_slot = getelementptr inbounds { ptr, i64 }, ptr %cand, i32 0, i32 1\n\
+  %cand_cap = load i64, ptr %cand_cap_slot\n\
+  %cand_base = getelementptr inbounds i8, ptr %cand, i64 16\n\
+  %cand_base_i = ptrtoint ptr %cand_base to i64\n\
+  %cand_neg = sub i64 0, %cand_base_i\n\
+  %cand_pad = and i64 %cand_neg, %align_mask\n\
+  %cand_pad_ok = icmp ule i64 %cand_pad, %cand_cap\n\
+  %cand_rem = sub i64 %cand_cap, %cand_pad\n\
+  %cand_fits = icmp ule i64 %bytes, %cand_rem\n\
+  %cand_ok = and i1 %cand_pad_ok, %cand_fits\n\
+  br i1 %cand_ok, label %reuse_cand, label %scan_next\n\
+scan_next:\n\
+  br label %scan_loop\n\
+reuse_cand:\n\
+  %reuse_out = getelementptr inbounds i8, ptr %cand_base, i64 %cand_pad\n\
+  %reuse_cursor = getelementptr inbounds i8, ptr %reuse_out, i64 %bytes\n\
+  %reuse_end = getelementptr inbounds i8, ptr %cand_base, i64 %cand_cap\n\
+  %r_cursor_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 0\n\
+  %r_end_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 1\n\
+  %r_alloc_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 4\n\
+  store ptr %reuse_cursor, ptr %r_cursor_slot\n\
+  store ptr %reuse_end, ptr %r_end_slot\n\
+  store ptr %cand, ptr %cur_chunk_slot\n\
+  %r_old_alloc = load i64, ptr %r_alloc_slot\n\
+  %r_new_alloc = add i64 %r_old_alloc, %bytes\n\
+  store i64 %r_new_alloc, ptr %r_alloc_slot\n\
+  ret ptr %reuse_out\n\
+alloc_new:\n\
+  %tail = phi ptr [ null, %scan_init ], [ %prev, %scan_loop ]\n\
+  %needed = add i64 %bytes, %align_mask\n\
+  %next_cap_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 6\n\
+  %prev_cap = load i64, ptr %next_cap_slot\n\
+  %has_prev_cap = icmp sgt i64 %prev_cap, 0\n\
+  %can_double = icmp ule i64 %prev_cap, 4611686018427387895\n\
+  %doubled_raw = shl i64 %prev_cap, 1\n\
+  %doubled = select i1 %can_double, i64 %doubled_raw, i64 9223372036854775791\n\
+  %base_cap = select i1 %has_prev_cap, i64 %doubled, i64 4096\n\
+  %use_needed = icmp ugt i64 %needed, %base_cap\n\
+  %cap = select i1 %use_needed, i64 %needed, i64 %base_cap\n\
+  %total_size = add i64 %cap, 16\n\
+  %chunk = call ptr @tz.alloc(i64 %total_size)\n\
+  %chunk_next_slot = getelementptr inbounds { ptr, i64 }, ptr %chunk, i32 0, i32 0\n\
+  %chunk_cap_slot = getelementptr inbounds { ptr, i64 }, ptr %chunk, i32 0, i32 1\n\
+  store ptr null, ptr %chunk_next_slot\n\
+  store i64 %cap, ptr %chunk_cap_slot\n\
+  %has_tail = icmp ne ptr %tail, null\n\
+  br i1 %has_tail, label %link_tail, label %link_first\n\
+link_tail:\n\
+  %tail_next_slot = getelementptr inbounds { ptr, i64 }, ptr %tail, i32 0, i32 0\n\
+  store ptr %chunk, ptr %tail_next_slot\n\
+  br label %finish_new\n\
+link_first:\n\
+  %first_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 3\n\
+  store ptr %chunk, ptr %first_slot\n\
+  br label %finish_new\n\
+finish_new:\n\
+  %new_base = getelementptr inbounds i8, ptr %chunk, i64 16\n\
+  %new_base_i = ptrtoint ptr %new_base to i64\n\
+  %new_neg = sub i64 0, %new_base_i\n\
+  %new_pad = and i64 %new_neg, %align_mask\n\
+  %new_out = getelementptr inbounds i8, ptr %new_base, i64 %new_pad\n\
+  %new_cursor = getelementptr inbounds i8, ptr %new_out, i64 %bytes\n\
+  %new_end = getelementptr inbounds i8, ptr %new_base, i64 %cap\n\
+  %n_cursor_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 0\n\
+  %n_end_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 1\n\
+  %n_alloc_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 4\n\
+  %n_tcap_slot = getelementptr inbounds { ptr, ptr, ptr, ptr, i64, i64, i64 }, ptr %state, i32 0, i32 5\n\
+  store ptr %new_cursor, ptr %n_cursor_slot\n\
+  store ptr %new_end, ptr %n_end_slot\n\
+  store ptr %chunk, ptr %cur_chunk_slot\n\
+  %n_old_alloc = load i64, ptr %n_alloc_slot\n\
+  %n_new_alloc = add i64 %n_old_alloc, %bytes\n\
+  store i64 %n_new_alloc, ptr %n_alloc_slot\n\
+  %n_old_tcap = load i64, ptr %n_tcap_slot\n\
+  %n_new_tcap = add i64 %n_old_tcap, %cap\n\
+  store i64 %n_new_tcap, ptr %n_tcap_slot\n\
+  store i64 %cap, ptr %next_cap_slot\n\
+  ret ptr %new_out\n\
+}\n\n";
