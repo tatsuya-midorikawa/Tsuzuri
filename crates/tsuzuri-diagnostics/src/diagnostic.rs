@@ -97,6 +97,7 @@ type DiagnosticKey = (usize, usize, usize, Severity, &'static str, String);
 pub struct Diagnostics {
     entries: BTreeMap<DiagnosticKey, Diagnostic>,
     root: usize,
+    hit_cap: bool,
 }
 
 impl Diagnostics {
@@ -104,6 +105,7 @@ impl Diagnostics {
         Self {
             entries: BTreeMap::new(),
             root,
+            hit_cap: false,
         }
     }
 
@@ -117,6 +119,28 @@ impl Diagnostics {
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
         if !self.is_full() {
+            let span = diagnostic.span;
+            self.entries
+                .entry((
+                    span.source.unwrap_or(self.root),
+                    span.start,
+                    span.end,
+                    diagnostic.severity,
+                    diagnostic.code,
+                    diagnostic.message.clone(),
+                ))
+                .or_insert(diagnostic);
+        } else {
+            self.hit_cap = true;
+        }
+    }
+
+    /// Rewrites or filters all collected diagnostics before [`Self::finish`] truncates to
+    /// `MAX_REPORTED_ERRORS`, so `counts`, `omitted`, and displayed errors stay consistent.
+    pub fn filter_in_place(&mut self, visit: impl FnOnce(&mut Vec<Diagnostic>)) {
+        let mut all: Vec<Diagnostic> = std::mem::take(&mut self.entries).into_values().collect();
+        visit(&mut all);
+        for diagnostic in all {
             let span = diagnostic.span;
             self.entries
                 .entry((
@@ -148,7 +172,7 @@ impl Diagnostics {
     }
 
     pub fn finish(self) -> DiagnosticSet {
-        let omitted_is_lower_bound = self.is_full();
+        let omitted_is_lower_bound = self.hit_cap || self.is_full();
         let mut counts = BTreeMap::new();
         let mut data_channel_candidates = Vec::new();
         for diagnostic in self.entries.values() {

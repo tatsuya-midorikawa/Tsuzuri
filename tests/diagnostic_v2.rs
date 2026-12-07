@@ -1621,3 +1621,122 @@ fn literal_constraint_points_at_the_deciding_use() {
     assert_eq!(line["related"][0]["span"]["column"], 13);
     assert!(line.get("expected").is_none() && line.get("found").is_none());
 }
+
+#[test]
+fn g69_multiline_unparenthesized_call_help_and_cascade_suppression() {
+    let expected_help = "juxtaposition function calls do not cross newlines; wrap the multi-line call in parentheses '(f\n    arg1\n    ...)' or keep arguments on the same line";
+
+    // Multi-argument indented call in block middle: 1 crisp E1003 with help; secondary argument
+    // `expected unit` cascade errors are suppressed and `counts` matches.
+    let multi = "def flush_block :: i64 -> i64 -> bool -> unit\nfn flush_block _out _pos _is_final = ()\n\ndef run :: unit -> i64\nfn run _u =\n    flush_block\n        1\n        2\n        true\n    0\n\nrun ()\n";
+    let set = analyze_all(multi).expect_err(multi);
+    assert_eq!(set.diagnostics.len(), 1, "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].code, "E1003");
+    assert_eq!(line_of(multi, set.diagnostics[0].span), 6);
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+    assert_eq!(
+        set.counts
+            .get(&(tsuzuri::diagnostic::Severity::Error, "E1003"))
+            .copied(),
+        Some(1)
+    );
+
+    // Partial application on first line + indented remaining arguments: upgrades generic partial
+    // application help to the multiline-call help and suppresses argument cascades.
+    let partial = "def flush_block :: i64 -> i64 -> bool -> unit\nfn flush_block _out _pos _is_final = ()\n\ndef run :: unit -> i64\nfn run _u =\n    flush_block 1\n        2\n        true\n    0\n\nrun ()\n";
+    let set = analyze_all(partial).expect_err(partial);
+    assert_eq!(set.diagnostics.len(), 1, "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].code, "E1003");
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+
+    // Single indented argument at block tail (argument itself has no error): still emits help.
+    let tail_arg = "def inc :: i64 -> i64\nfn inc x = x + 1\n\ndef run :: unit -> i64\nfn run _u =\n    inc\n        41\n\nrun ()\n";
+    let set = analyze_all(tail_arg).expect_err(tail_arg);
+    assert_eq!(set.diagnostics.len(), 1, "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].code, "E1003");
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+
+    // Higher-order argument (function value passed on an indented line) is suppressed as part of
+    // the outer cascade rather than triggering a second multiline-call hint.
+    let ho_arg = "def apply2 :: (i64 -> i64) -> i64 -> unit\nfn apply2 f x = ignore (f x)\n\ndef inc :: i64 -> i64\nfn inc x = x + 1\n\ndef run :: unit -> i64\nfn run _u =\n    apply2\n        inc\n        41\n    0\n\nrun ()\n";
+    let set = analyze_all(ho_arg).expect_err(ho_arg);
+    assert_eq!(set.diagnostics.len(), 1, "{:#?}", set.diagnostics);
+    assert_eq!(line_of(ho_arg, set.diagnostics[0].span), 9);
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+
+    // A genuine non-unit error (E1002 unknown value) inside indented arguments is still reported.
+    let with_real_err = "def flush_block :: i64 -> i64 -> bool -> unit\nfn flush_block _out _pos _is_final = ()\n\ndef run :: unit -> i64\nfn run _u =\n    flush_block\n        1\n        missing_var\n        true\n    0\n\nrun ()\n";
+    let set = analyze_all(with_real_err).expect_err(with_real_err);
+    let codes: Vec<_> = set.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, ["E1003", "E1002"], "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+
+    // A genuine `ExpectedBecause` type error inside an indented argument (e.g.
+    // `let _x: unit = true` inside a block or lambda) must NOT be suppressed along with the cascade.
+    let with_expected_because = "def apply_unit :: unit -> unit\nfn apply_unit _u = ()\n\ndef run :: unit -> i64\nfn run _u =\n    apply_unit\n        { let _x: unit = true; () }\n    0\n\nrun ()\n";
+    let set = analyze_all(with_expected_because).expect_err(with_expected_because);
+    assert_eq!(set.diagnostics.len(), 2, "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].code, "E1003", "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+    assert_eq!(set.diagnostics[1].code, "E1003", "{:#?}", set.diagnostics);
+    assert!(
+        set.diagnostics[1]
+            .related
+            .iter()
+            .any(|r| r.role == RelatedRole::ExpectedBecause),
+        "{:#?}",
+        set.diagnostics[1]
+    );
+
+    // Independent `expected unit` errors nested inside an indented argument (`while` body or
+    // lambda block) must NOT be suppressed; only direct sibling argument statements are.
+    let nested_while = "def apply_unit :: unit -> unit\nfn apply_unit _u = ()\n\ndef run :: unit -> i64\nfn run _u =\n    apply_unit\n        while false do\n            true\n    0\n\nrun ()\n";
+    let set = analyze_all(nested_while).expect_err(nested_while);
+    assert_eq!(set.diagnostics.len(), 2, "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].code, "E1003", "{:#?}", set.diagnostics);
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+    assert_eq!(set.diagnostics[1].code, "E1003", "{:#?}", set.diagnostics);
+    assert_eq!(line_of(nested_while, set.diagnostics[1].span), 8);
+
+    // Cascade suppression runs BEFORE `Diagnostics::finish()` truncates to 50 errors, so 60
+    // indented argument lines do not leave stale `counts`/`omitted` or hide a subsequent real error.
+    let mut many = String::from(
+        "def flush_block :: i64 -> unit\nfn flush_block _x = ()\n\ndef run :: unit -> i64\nfn run _u =\n    flush_block\n",
+    );
+    for n in 1..=60 {
+        many.push_str(&format!("        {n}\n"));
+    }
+    many.push_str("    missing_after_cascade\n\nrun ()\n");
+    let set = analyze_all(&many).expect_err(&many);
+    assert_eq!(set.diagnostics.len(), 2, "{:#?}", set.diagnostics);
+    assert_eq!(set.omitted, 0, "{:#?}", set);
+    assert_eq!(set.diagnostics[0].code, "E1003");
+    assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
+    assert_eq!(set.diagnostics[1].code, "E1002");
+    assert_eq!(
+        set.counts
+            .get(&(tsuzuri::diagnostic::Severity::Error, "E1003"))
+            .copied(),
+        Some(1)
+    );
+    assert_eq!(
+        set.counts
+            .get(&(tsuzuri::diagnostic::Severity::Error, "E1002"))
+            .copied(),
+        Some(1)
+    );
+
+    // Negative cases: same-indent unused function value, non-function value, and explicit `: unit`
+    // annotation must NOT get the multiline-call help.
+    let same_indent = "def inc :: i64 -> i64\nfn inc x = x + 1\n\ndef run :: unit -> i64\nfn run _u =\n    inc\n    1\n\nrun ()\n";
+    let diag = first(same_indent, "E1003");
+    assert_ne!(diag.help.as_deref(), Some(expected_help));
+
+    let non_fn = "def run :: unit -> i64\nfn run _u =\n    42\n        1\n\nrun ()\n";
+    let diag = first(non_fn, "E1003");
+    assert_ne!(diag.help.as_deref(), Some(expected_help));
+
+    let explicit_annot = "def inc :: i64 -> i64\nfn inc x = x + 1\n\ndef run :: unit -> i64\nfn run _u =\n    let _x: unit = inc\n        1\n\nrun ()\n";
+    let diag = first(explicit_annot, "E1003");
+    assert_ne!(diag.help.as_deref(), Some(expected_help));
+}

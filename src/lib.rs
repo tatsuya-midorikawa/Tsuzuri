@@ -660,6 +660,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                         check::contracts::ContractMode::Check,
                         Some(&mut editor),
                         embedded_std_from,
+                        Some(inputs),
                     );
                     drop(_plan_scope);
                     let counts = package_summary::counts();
@@ -742,6 +743,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
         check::contracts::ContractMode::Check,
         Some(&mut editor),
         embedded_std_from,
+        Some(inputs),
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -988,6 +990,7 @@ fn analyze_inputs_unannotated(
             check::contracts::ContractMode::Check,
             None,
             embedded_std_from,
+            Some(inputs),
         )?;
     }
     // When no reduced plan applied, try any full resident snapshot before cold check.
@@ -1015,6 +1018,7 @@ fn analyze_inputs_unannotated(
             contracts,
             editor,
             embedded_std_from,
+            Some(inputs),
         ),
     };
     drop(modules);
@@ -1366,6 +1370,7 @@ fn judge_reduced(
             check::contracts::ContractMode::Check,
             None,
             embedded_std_from,
+            Some(inputs),
         )
         .map(|_| ())
     } else {
@@ -1381,6 +1386,7 @@ fn judge_reduced(
             contracts,
             None,
             embedded_std_from,
+            Some(inputs),
         )
     });
     let counts = package_summary::counts();
