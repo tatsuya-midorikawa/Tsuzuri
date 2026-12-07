@@ -417,6 +417,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BytesRfindByte
         | Builtin::BytesFindSlice
         | Builtin::BytesRfindSlice
+        | Builtin::BytesWriteI64Ascii
+        | Builtin::BytesWriteU64Ascii
+        | Builtin::BytesWriteU64HexAscii
         | Builtin::OwnedDrop
         | Builtin::OwnedFunction
         | Builtin::OwnedCall

@@ -2332,6 +2332,15 @@ pub enum Builtin {
     BytesRfindByte,
     BytesFindSlice,
     BytesRfindSlice,
+    /// `Bytes.__write_i64_ascii :: i64 -> i64 -> ref mut [ubyte..] -> i64` (D20) writes the signed
+    /// ASCII decimal text of an `i64` into an exclusive byte slice after one bounds check.
+    BytesWriteI64Ascii,
+    /// `Bytes.__write_u64_ascii :: i64 -> i64u -> ref mut [ubyte..] -> i64` (D20) writes the
+    /// unsigned ASCII decimal text of an `i64u` into an exclusive byte slice after one bounds check.
+    BytesWriteU64Ascii,
+    /// `Bytes.__write_u64_hex_ascii :: i64 -> i64u -> bool -> ref mut [ubyte..] -> i64` (D20)
+    /// writes the lowercase or uppercase ASCII hexadecimal text of an `i64u` after one bounds check.
+    BytesWriteU64HexAscii,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).

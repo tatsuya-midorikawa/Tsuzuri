@@ -16,10 +16,78 @@
 ; The parsers read the UTF-16 code units of a string directly. The numeric runtime's parser and
 ; formatters, which the tests compare these functions with, give the same results.
 
+; Two-digit decimal lookup table ("00" to "99") shared by @tz.integer.digits and D20's byte-slice writers.
+@tz.integer.pairs = private unnamed_addr constant [200 x i8] c"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899", align 2
+
+; Exact number of ASCII decimal digits (1 to 20) of an unsigned 64-bit integer.
+define internal i64 @tz.integer.digits_u64(i64 %value) nounwind {
+entry:
+  %lt10 = icmp ult i64 %value, 10000000000
+  br i1 %lt10, label %d1_10, label %d11_20
+d1_10:
+  %lt5 = icmp ult i64 %value, 100000
+  br i1 %lt5, label %d1_5, label %d6_10
+d1_5:
+  %lt2 = icmp ult i64 %value, 100
+  br i1 %lt2, label %d1_2, label %d3_5
+d1_2:
+  %lt1 = icmp ult i64 %value, 10
+  %r1_2 = select i1 %lt1, i64 1, i64 2
+  ret i64 %r1_2
+d3_5:
+  %lt3 = icmp ult i64 %value, 1000
+  %lt4 = icmp ult i64 %value, 10000
+  %r4_5 = select i1 %lt4, i64 4, i64 5
+  %r3_5 = select i1 %lt3, i64 3, i64 %r4_5
+  ret i64 %r3_5
+d6_10:
+  %lt7 = icmp ult i64 %value, 10000000
+  br i1 %lt7, label %d6_7, label %d8_10
+d6_7:
+  %lt6 = icmp ult i64 %value, 1000000
+  %r6_7 = select i1 %lt6, i64 6, i64 7
+  ret i64 %r6_7
+d8_10:
+  %lt8 = icmp ult i64 %value, 100000000
+  %lt9 = icmp ult i64 %value, 1000000000
+  %r9_10 = select i1 %lt9, i64 9, i64 10
+  %r8_10 = select i1 %lt8, i64 8, i64 %r9_10
+  ret i64 %r8_10
+d11_20:
+  %lt15 = icmp ult i64 %value, 1000000000000000
+  br i1 %lt15, label %d11_15, label %d16_20
+d11_15:
+  %lt12 = icmp ult i64 %value, 1000000000000
+  br i1 %lt12, label %d11_12, label %d13_15
+d11_12:
+  %lt11 = icmp ult i64 %value, 100000000000
+  %r11_12 = select i1 %lt11, i64 11, i64 12
+  ret i64 %r11_12
+d13_15:
+  %lt13 = icmp ult i64 %value, 10000000000000
+  %lt14 = icmp ult i64 %value, 100000000000000
+  %r14_15 = select i1 %lt14, i64 14, i64 15
+  %r13_15 = select i1 %lt13, i64 13, i64 %r14_15
+  ret i64 %r13_15
+d16_20:
+  %lt17 = icmp ult i64 %value, 100000000000000000
+  br i1 %lt17, label %d16_17, label %d18_20
+d16_17:
+  %lt16 = icmp ult i64 %value, 10000000000000000
+  %r16_17 = select i1 %lt16, i64 16, i64 17
+  ret i64 %r16_17
+d18_20:
+  %lt18 = icmp ult i64 %value, 1000000000000000000
+  %lt19 = icmp ult i64 %value, -8446744073709551616
+  %r19_20 = select i1 %lt19, i64 19, i64 20
+  %r18_20 = select i1 %lt18, i64 18, i64 %r19_20
+  ret i64 %r18_20
+}
+
 ; Writes the decimal digits of an unsigned number before `%end`, with leading zeros up to `%least`
-; digits (at least 1), and returns how many bytes it wrote. Two digits at a time while the number
-; has more than two; the last one or two digits one at a time. Once the number is used up, the
-; division yields zeros, which is the padding.
+; digits (at least 1), and returns how many bytes it wrote. Two digits at a time via the 200-byte
+; lookup table while the number has more than two; when `%least <= 1`, the final one or two digits
+; finish directly without division. Zero-padded chunks (`%least > 1`) fall through to the byte loop.
 define internal i32 @tz.integer.digits(ptr %end, i64 %value, i32 %least) noinline nounwind {
 entry:
   br label %wide
@@ -28,32 +96,50 @@ wide:
   %big.at = phi ptr [ %end, %entry ], [ %big.slot, %wide.step ]
   %big.count = phi i32 [ 0, %entry ], [ %big.count.next, %wide.step ]
   %is.big = icmp uge i64 %big, 100
-  br i1 %is.big, label %wide.step, label %loop
+  br i1 %is.big, label %wide.step, label %small
 wide.step:
   %big.rest = udiv i64 %big, 100
   %big.times = mul i64 %big.rest, 100
   %big.pair = sub i64 %big, %big.times
-  %pair = trunc i64 %big.pair to i32
-  %tens = udiv i32 %pair, 10
-  %tens.times = mul i32 %tens, 10
-  %ones = sub i32 %pair, %tens.times
-  %ones.shifted = shl i32 %ones, 8
-  %pack = or i32 %tens, %ones.shifted
-  %chars = add i32 %pack, 12336
-  %chars.small = trunc i32 %chars to i16
+  %big.pair32 = trunc i64 %big.pair to i32
+  %big.offset = shl i32 %big.pair32, 1
+  %pair.ptr = getelementptr inbounds [200 x i8], ptr @tz.integer.pairs, i32 0, i32 %big.offset
+  %chars.small = load i16, ptr %pair.ptr, align 2
   %big.slot = getelementptr inbounds i8, ptr %big.at, i32 -2
   store i16 %chars.small, ptr %big.slot, align 1
   %big.count.next = add i32 %big.count, 2
   br label %wide
+small:
+  %plain = icmp ule i32 %least, 1
+  br i1 %plain, label %tail, label %loop
+tail:
+  %two = icmp uge i64 %big, 10
+  br i1 %two, label %tail.two, label %tail.one
+tail.two:
+  %tail.pair32 = trunc i64 %big to i32
+  %tail.offset = shl i32 %tail.pair32, 1
+  %tail.ptr = getelementptr inbounds [200 x i8], ptr @tz.integer.pairs, i32 0, i32 %tail.offset
+  %tail.pair = load i16, ptr %tail.ptr, align 2
+  %tail.slot = getelementptr inbounds i8, ptr %big.at, i32 -2
+  store i16 %tail.pair, ptr %tail.slot, align 1
+  %tail.two.count = add i32 %big.count, 2
+  ret i32 %tail.two.count
+tail.one:
+  %tail.small = trunc i64 %big to i8
+  %tail.char = add i8 %tail.small, 48
+  %tail.one.slot = getelementptr inbounds i8, ptr %big.at, i32 -1
+  store i8 %tail.char, ptr %tail.one.slot
+  %tail.one.count = add i32 %big.count, 1
+  ret i32 %tail.one.count
 loop:
-  %rest = phi i64 [ %big, %wide ], [ %quotient, %loop ]
-  %at = phi ptr [ %big.at, %wide ], [ %slot, %loop ]
-  %count = phi i32 [ %big.count, %wide ], [ %count.next, %loop ]
+  %rest = phi i64 [ %big, %small ], [ %quotient, %loop ]
+  %at = phi ptr [ %big.at, %small ], [ %slot, %loop ]
+  %count = phi i32 [ %big.count, %small ], [ %count.next, %loop ]
   %quotient = udiv i64 %rest, 10
   %times = mul i64 %quotient, 10
   %digit = sub i64 %rest, %times
-  %small = trunc i64 %digit to i8
-  %char = add i8 %small, 48
+  %small.digit = trunc i64 %digit to i8
+  %char = add i8 %small.digit, 48
   %slot = getelementptr inbounds i8, ptr %at, i32 -1
   store i8 %char, ptr %slot
   %count.next = add i32 %count, 1

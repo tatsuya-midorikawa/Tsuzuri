@@ -4163,6 +4163,126 @@ const suites = {
       },
     };
   })(),
+  // D20: Bytes ASCII integer parsing, digit counting, and formatting directly on byte slices against independent JS BigInt references.
+  bytes_ascii: (() => {
+    const samples = [
+      "", "0", "-0", "+0", "1", "-1", "+1", "-", "+",
+      "9223372036854775807", "+9223372036854775807", "9223372036854775808",
+      "-9223372036854775808", "-9223372036854775809",
+      "18446744073709551615", "+18446744073709551615", "18446744073709551616",
+      "184467440737095516150", "99999999999999999999",
+      "000000000000000000000042", "-0000000000000000000009223372036854775808",
+      "00000000000000000000018446744073709551615", "00000000000000000000018446744073709551616",
+      " 42", "42 ", "1_000", "42abc", "-42abc",
+      "9223372036854775808abc", "18446744073709551616abc",
+      "--1", "+-1", "-+1", "0x10", "0X10",
+      "deadBEEF", "ffffffffffffffff", "FFFFFFFFFFFFFFFF", "10000000000000000",
+      "00000000000000000000ffffffffffffffff", "10000000000000000xyz",
+      "fFf\r\n", "key=-12345;len=67890;hex=aBc9!", "\xff1",
+    ];
+    const u64Max = (1n << 64n) - 1n;
+    const readRef = (kind, text, start) => {
+      if (start < 0 || start >= text.length) return null;
+      const slice = text.slice(start);
+      const regex = kind === 0 ? /^[+-]?[0-9]+/ : kind === 1 ? /^\+?[0-9]+/ : /^[0-9a-fA-F]+/;
+      const match = regex.exec(slice);
+      if (!match) return null;
+      const raw = match[0];
+      const value = kind === 2 ? BigInt("0x" + raw) : BigInt(raw);
+      if (kind === 0 && (value < min || value > max)) return null;
+      if (kind !== 0 && (value < 0n || value > u64Max)) return null;
+      return [BigInt.asIntN(64, value), BigInt(start + raw.length)];
+    };
+    const parseRef = (kind, text) => {
+      const result = readRef(kind, text, 0);
+      return result && result[1] === BigInt(text.length) ? result[0] : null;
+    };
+    const pattern = (seed, length) => Array.from({ length }, (_, index) => (index * 37 + seed) % 256);
+    const checksum = (bytes) => bytes.reduce((total, byte, index) => total + BigInt(index + 1) * BigInt(byte), 0n);
+    const textOf = (kind, bits) => {
+      if (kind === 0) return BigInt.asIntN(64, bits).toString(10);
+      const u = BigInt.asUintN(64, bits);
+      if (kind === 1) return u.toString(10);
+      if (kind === 2) return u.toString(16);
+      return u.toString(16).toUpperCase();
+    };
+    const writeRef = (kind, pos, length, bits) => {
+      const buf = pattern(19, length);
+      const text = textOf(kind, bits);
+      for (let i = 0; i < text.length; ++i) buf[pos + i] = text.charCodeAt(i);
+      return BigInt(pos + text.length) * 1000000000n + checksum(buf);
+    };
+    const signedValues = [0n, 1n, -1n, 9n, -9n, 10n, -10n, 99n, -99n, 100n, -100n, 999n, 1000n,
+      99999n, 100000n, 999999999n, 1000000000n, 9999999999n, 10000000000n,
+      999999999999999n, 1000000000000000n, 999999999999999999n, 1000000000000000000n,
+      max, max - 1n, min, min + 1n];
+    const unsignedValues = [0n, 1n, 9n, 10n, 15n, 16n, 99n, 100n, 255n, 256n, 99999n, 100000n,
+      0xdeadbeefn, 9999999999n, 10000000000n, 9999999999999999999n, 10000000000000000000n,
+      0x0fffffffffffffffn, 0x1000000000000000n, u64Max - 1n, u64Max].map((v) => BigInt.asIntN(64, v));
+    return {
+      trapKind: "index out of bounds",
+      cases: [
+        ...samples.flatMap((text, which) => [0, 1, 2].flatMap((kind) => {
+          const parsed = parseRef(kind, text);
+          const read0 = readRef(kind, text, 0);
+          return [
+            ["parse_ok", [BigInt(kind), BigInt(which)], parsed === null ? 0n : 1n],
+            ...(parsed === null ? [] : [["parse_val", [BigInt(kind), BigInt(which)], parsed]]),
+            ["read_next", [BigInt(kind), BigInt(which), 0n], read0 === null ? -1n : read0[1]],
+            ...(read0 === null ? [] : [["read_val", [BigInt(kind), BigInt(which), 0n], read0[0]]]),
+          ];
+        })),
+        // Non-zero offsets and out-of-range offsets on read_* (must return None, never trap).
+        ...[
+          [0, 42, 4], [1, 42, 15], [2, 42, 25], [2, 43, 1],
+          [0, 42, -1], [0, 42, 30], [0, 42, 999], [1, 0, 0], [2, 42, -100],
+        ].flatMap(([kind, which, start]) => {
+          const res = readRef(kind, samples[which], start);
+          return [
+            ["read_next", [BigInt(kind), BigInt(which), BigInt(start)], res === null ? -1n : res[1]],
+            ...(res === null ? [] : [["read_val", [BigInt(kind), BigInt(which), BigInt(start)], res[0]]]),
+          ];
+        }),
+        ...[[0, min], [1, max], [2, min]].map(([kind, start]) =>
+          ["read_next", [BigInt(kind), 42n, start], -1n]),
+        // Exact digit counts across all widths 1..=20 (decimal) and 1..=16 (hex).
+        ...signedValues.map((v) => ["digits_i64", [v], BigInt(v.toString(10).length)]),
+        ...unsignedValues.map((v) => ["digits_u64", [v], BigInt(BigInt.asUintN(64, v).toString(10).length)]),
+        ...unsignedValues.map((v) => ["digits_hex", [v], BigInt(BigInt.asUintN(64, v).toString(16).length)]),
+        // Exact-capacity writes match `to_string` / format spec byte-for-byte and round-trip through parse.
+        ...signedValues.map((v) => ["write_matches_format", [0n, v], BigInt(textOf(0, v).length)]),
+        ...unsignedValues.flatMap((v) => [1, 2, 3].map((kind) =>
+          ["write_matches_format", [BigInt(kind), v], BigInt(textOf(kind, v).length)])),
+        // Offset writes inside patterned buffers preserve untouched bytes before and after.
+        ...[
+          [0, 0, 20, min], [0, 4, 24, min], [0, 3, 22, max], [0, 5, 6, 0n],
+          [1, 0, 20, -1n], [1, 4, 24, -1n], [1, 2, 3, 0n],
+          [2, 0, 16, -1n], [2, 5, 21, -1n], [2, 3, 11, 0xdeadbeefn],
+          [3, 0, 16, -1n], [3, 5, 21, -1n], [3, 3, 11, 0xdeadbeefn],
+        ].map(([kind, pos, len, bits]) =>
+          ["write_at", [BigInt(kind), BigInt(pos), BigInt(len), bits], writeRef(kind, pos, len, bits)]),
+      ],
+      traps: [
+        // 1 byte short of exact capacity, empty buffer, negative position, and i64::MAX wrap-around.
+        ["write_at", [0n, 0n, 19n, min]],
+        ["write_at", [0n, 1n, 20n, min]],
+        ["write_at", [0n, 0n, 0n, 0n]],
+        ["write_at", [0n, -1n, 24n, 0n]],
+        ["write_at", [0n, min, 24n, 0n]],
+        ["write_at", [0n, max, 24n, 0n]],
+        ["write_at", [1n, 0n, 19n, -1n]],
+        ["write_at", [1n, 5n, 24n, -1n]],
+        ["write_at", [1n, -1n, 24n, 0n]],
+        ["write_at", [1n, max, 24n, 0n]],
+        ["write_at", [2n, 0n, 15n, -1n]],
+        ["write_at", [2n, 9n, 24n, -1n]],
+        ["write_at", [2n, -1n, 24n, 0n]],
+        ["write_at", [3n, 0n, 15n, -1n]],
+        ["write_at", [3n, 9n, 24n, -1n]],
+        ["write_at", [3n, max, 24n, 0n]],
+      ],
+    };
+  })(),
   display_parse: {
     cases: [
       ["displays", [], 1],
@@ -5581,6 +5701,40 @@ function bytesChecks() {
   console.log("bytes: stores out of range write nothing on WASM; one access per call at -O3");
 }
 
+// D20: out-of-range `Bytes.write_*_ascii` traps with BoundsCheck without modifying any byte of the
+// 24-byte target slice in WebAssembly linear memory at -O0 and -O3.
+function bytesAsciiChecks() {
+  const directory = mkdtempSync(join(tmpdir(), "tsuzuri-bytes-ascii-"));
+  const fixture = join(root, "tests/fixtures/bytes_ascii");
+  const original = Buffer.from(Array.from({ length: 24 }, (_, index) => (index * 37 + 173) % 256));
+  const cases = [
+    [0n, min, 20], // i64::MIN (20 bytes)
+    [1n, -1n, 20], // u64::MAX (20 bytes)
+    [2n, -1n, 16], // u64::MAX hex lower (16 bytes)
+    [3n, -1n, 16], // u64::MAX hex upper (16 bytes)
+  ];
+  try {
+    for (const optimization of [0, 3]) {
+      const wasm = join(directory, `bytes-ascii-${optimization}.wasm`);
+      cli(["build", fixture, "--target", wasmTarget, ...wasmOptions, `-O${optimization}`, "-o", wasm]);
+      const module = new WebAssembly.Module(readFileSync(wasm));
+      const holds = (exports, bytes) => Buffer.from(exports.memory.buffer).includes(bytes);
+      for (const [kind, bits, width] of cases) {
+        // Control: writing in-range at `24 - width` overwrites the tail of the 24-byte buffer.
+        const control = new WebAssembly.Instance(module).exports;
+        control.tz_write_trap(kind, BigInt(24 - width), bits, 173n);
+        assert.ok(!holds(control, original), `bytes_ascii WASM O${optimization}: control write kind ${kind} mutated buffer`);
+        for (const position of [24 - width + 1, 23, 24, -1]) {
+          const exports = new WebAssembly.Instance(module).exports;
+          assert.throws(() => exports.tz_write_trap(kind, BigInt(position), bits, 173n), WebAssembly.RuntimeError);
+          assert.ok(holds(exports, original), `bytes_ascii WASM O${optimization}: kind ${kind} at ${position} wrote before its trap`);
+        }
+      }
+    }
+  } finally { removeDirectory(directory); }
+  console.log("bytes_ascii: out-of-range ASCII integer writes leave all bytes untouched on WASM at O0/O3");
+}
+
 function wasmReallocationChecks() {
   const directory = mkdtempSync(join(tmpdir(), "tsuzuri-realloc-"));
   try {
@@ -5736,6 +5890,7 @@ for (const [name, suite] of Object.entries(suites)) {
   if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
   if (name === "chars") characterConsoleChecks();
   if (name === "bytes") bytesChecks();
+  if (name === "bytes_ascii") bytesAsciiChecks();
   if (name === "debug_output") debugOutputChecks();
   console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
 }

@@ -1,0 +1,170 @@
+// D20: Zero-allocation ASCII integer parsing, digit counting, and formatting directly on byte slices.
+// Verified natively and on WebAssembly at -O0 and -O3 against independent JavaScript BigInt references.
+
+def sample_utf8 :: own i64 -> utf8string
+fn sample_utf8 which =
+    match which with
+    | 0 -> u8""
+    | 1 -> u8"0"
+    | 2 -> u8"-0"
+    | 3 -> u8"+0"
+    | 4 -> u8"1"
+    | 5 -> u8"-1"
+    | 6 -> u8"+1"
+    | 7 -> u8"-"
+    | 8 -> u8"+"
+    | 9 -> u8"9223372036854775807"
+    | 10 -> u8"+9223372036854775807"
+    | 11 -> u8"9223372036854775808"
+    | 12 -> u8"-9223372036854775808"
+    | 13 -> u8"-9223372036854775809"
+    | 14 -> u8"18446744073709551615"
+    | 15 -> u8"+18446744073709551615"
+    | 16 -> u8"18446744073709551616"
+    | 17 -> u8"184467440737095516150"
+    | 18 -> u8"99999999999999999999"
+    | 19 -> u8"000000000000000000000042"
+    | 20 -> u8"-0000000000000000000009223372036854775808"
+    | 21 -> u8"00000000000000000000018446744073709551615"
+    | 22 -> u8"00000000000000000000018446744073709551616"
+    | 23 -> u8" 42"
+    | 24 -> u8"42 "
+    | 25 -> u8"1_000"
+    | 26 -> u8"42abc"
+    | 27 -> u8"-42abc"
+    | 28 -> u8"9223372036854775808abc"
+    | 29 -> u8"18446744073709551616abc"
+    | 30 -> u8"--1"
+    | 31 -> u8"+-1"
+    | 32 -> u8"-+1"
+    | 33 -> u8"0x10"
+    | 34 -> u8"0X10"
+    | 35 -> u8"deadBEEF"
+    | 36 -> u8"ffffffffffffffff"
+    | 37 -> u8"FFFFFFFFFFFFFFFF"
+    | 38 -> u8"10000000000000000"
+    | 39 -> u8"00000000000000000000ffffffffffffffff"
+    | 40 -> u8"10000000000000000xyz"
+    | 41 -> u8"fFf\r\n"
+    | 42 -> u8"key=-12345;len=67890;hex=aBc9!"
+    | _ -> u8""
+
+def sample_bytes :: own i64 -> [ubyte]
+fn sample_bytes which =
+    if which == 43 then [255ubyte, 49ubyte]
+    else Utf8String.to_bytes (sample_utf8 which)
+
+// kind: 0 = parse_i64, 1 = parse_u64, 2 = parse_u64_hex
+export def parse_ok :: own i64 -> own i64 -> i64
+fn parse_ok kind which =
+    let bytes = sample_bytes which
+    if kind == 0 then (if Maybe.is_some (Bytes.parse_i64_ascii (ref bytes)) then 1 else 0)
+    elif kind == 1 then (if Maybe.is_some (Bytes.parse_u64_ascii (ref bytes)) then 1 else 0)
+    else (if Maybe.is_some (Bytes.parse_u64_hex_ascii (ref bytes)) then 1 else 0)
+
+export def parse_val :: own i64 -> own i64 -> i64
+fn parse_val kind which =
+    let bytes = sample_bytes which
+    if kind == 0 then Maybe.default_value 0 (Bytes.parse_i64_ascii (ref bytes))
+    elif kind == 1 then (Maybe.default_value 0i64u (Bytes.parse_u64_ascii (ref bytes))) as i64
+    else (Maybe.default_value 0i64u (Bytes.parse_u64_hex_ascii (ref bytes))) as i64
+
+// kind: 0 = read_i64, 1 = read_u64, 2 = read_u64_hex
+export def read_next :: own i64 -> own i64 -> own i64 -> i64
+fn read_next kind which start =
+    let bytes = sample_bytes which
+    if kind == 0 then
+        match Bytes.read_i64_ascii start (ref bytes) with
+        | Maybe.Some (_, next) -> next
+        | Maybe.None -> -1
+    elif kind == 1 then
+        match Bytes.read_u64_ascii start (ref bytes) with
+        | Maybe.Some (_, next) -> next
+        | Maybe.None -> -1
+    else
+        match Bytes.read_u64_hex_ascii start (ref bytes) with
+        | Maybe.Some (_, next) -> next
+        | Maybe.None -> -1
+
+export def read_val :: own i64 -> own i64 -> own i64 -> i64
+fn read_val kind which start =
+    let bytes = sample_bytes which
+    if kind == 0 then
+        match Bytes.read_i64_ascii start (ref bytes) with
+        | Maybe.Some (value, _) -> value
+        | Maybe.None -> 0
+    elif kind == 1 then
+        match Bytes.read_u64_ascii start (ref bytes) with
+        | Maybe.Some (value, _) -> value as i64
+        | Maybe.None -> 0
+    else
+        match Bytes.read_u64_hex_ascii start (ref bytes) with
+        | Maybe.Some (value, _) -> value as i64
+        | Maybe.None -> 0
+
+export def digits_i64 :: own i64 -> i64
+fn digits_i64 value = Bytes.ascii_digits_i64 value
+
+export def digits_u64 :: own i64 -> i64
+fn digits_u64 bits = Bytes.ascii_digits_u64 (bits as i64u)
+
+export def digits_hex :: own i64 -> i64
+fn digits_hex bits = Bytes.ascii_hex_digits_u64 (bits as i64u)
+
+// Pattern `(index * 37 + seed) mod 256` and weighted checksum `(index + 1) * byte`.
+def pattern :: own i64 -> own i64 -> [ubyte]
+fn pattern seed length = new [ubyte](length, \index -> (index * 37 + seed) as ubyte)
+
+def checksum :: ref [ubyte] -> i64
+fn checksum bytes =
+    let mut total = 0
+    for index in 0 ..< bytes.length do
+        total = total + (index + 1) * (bytes[index] as i64)
+    total
+
+// kind: 0 = i64, 1 = u64, 2 = hex_lower, 3 = hex_upper
+def write_kind :: own i64 -> own i64 -> own i64 -> ref mut [ubyte..] -> i64
+fn write_kind kind position bits target =
+    if kind == 0 then Bytes.write_i64_ascii position bits target
+    elif kind == 1 then Bytes.write_u64_ascii position (bits as i64u) target
+    elif kind == 2 then Bytes.write_u64_hex_lower_ascii position (bits as i64u) target
+    else Bytes.write_u64_hex_upper_ascii position (bits as i64u) target
+
+// Writes into a patterned buffer of `length` bytes at `position`, returning `next * 1_000_000_000 + checksum`.
+export def write_at :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn write_at kind position length bits =
+    let mut buf = pattern 19 length
+    let next = write_kind kind position bits (ref mut buf)
+    next * 1000000000 + checksum (ref buf)
+
+// Writes at exact buffer capacity, verifies byte-for-byte equality with `to_string` / format spec, and round-trips through parse.
+export def write_matches_format :: own i64 -> own i64 -> i64
+fn write_matches_format kind bits =
+    let needed =
+        if kind == 0 then Bytes.ascii_digits_i64 bits
+        elif kind == 1 then Bytes.ascii_digits_u64 (bits as i64u)
+        else Bytes.ascii_hex_digits_u64 (bits as i64u)
+    let mut buf = new [ubyte](needed, \_ -> 0ubyte)
+    let next = write_kind kind 0 bits (ref mut buf)
+    let expected =
+        if kind == 0 then to_string bits
+        elif kind == 1 then to_string (bits as i64u)
+        elif kind == 2 then $"{bits as i64u:x}"
+        else $"{bits as i64u:X}"
+    let expected_bytes = Utf8String.to_bytes (Utf8String.from_string (ref expected))
+    let mut ok = next == needed && expected_bytes.length == needed
+    for index in 0 ..< needed do
+        if index < expected_bytes.length && buf[index] != expected_bytes[index] then ok = false
+    let parsed_ok =
+        if kind == 0 then Bytes.parse_i64_ascii (ref buf) == Maybe.Some bits
+        elif kind == 1 then Bytes.parse_u64_ascii (ref buf) == Maybe.Some (bits as i64u)
+        else Bytes.parse_u64_hex_ascii (ref buf) == Maybe.Some (bits as i64u)
+    if ok && parsed_ok then next else -1
+
+// Used by WASM memory scan: writes into a 24-byte patterned buffer with seed `seed`.
+// Out-of-range calls must trap with BoundsCheck leaving all 24 bytes intact.
+export def write_trap :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn write_trap kind position bits seed =
+    let mut buf = pattern seed 24
+    let next = write_kind kind position bits (ref mut buf)
+    next * 1000000000 + checksum (ref buf)

@@ -670,6 +670,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | BytesStoreU32Be
         | BytesStoreU64Le
         | BytesStoreU64Be
+        // D20: the position and digit count are checked once against the slice length.
+        | BytesWriteI64Ascii
+        | BytesWriteU64Ascii
+        | BytesWriteU64HexAscii
         | FixedDivTrunc
         | FixedClamp
         | FixedScalarDiv

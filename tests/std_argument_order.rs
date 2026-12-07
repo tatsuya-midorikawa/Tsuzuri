@@ -70,6 +70,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("BigInt", subject(&["BigInt"])),
     ("Blas", subject(&["Tensor.View"])),
     ("BumpArena", subject(&["BumpArena"])),
+    ("Bytes", subject(&["[]"])),
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),

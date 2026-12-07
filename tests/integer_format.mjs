@@ -38,10 +38,15 @@ try {
   assert.ok(parses.some(([, , expected]) => expected === null) && parses.some(([, , expected]) => expected !== null));
   // The runtime's functions are internal and take an i1 and an i128; the host calls these wrappers instead.
   const source = readFileSync(join(root, "src/runtime/integer.ll"), "utf8");
-  for (const name of ["format", "format128", "spec", "spec128", "parse", "parse128"]) {
+  for (const name of ["digits_u64", "format", "format128", "spec", "spec128", "parse", "parse128"]) {
     assert.match(source, new RegExp(`define internal \\S+ @tz\\.integer\\.${name}\\(`), name);
   }
   const wrappers = `
+define i64 @tz_integer_digits_u64(i64 %value) {
+  %count = call i64 @tz.integer.digits_u64(i64 %value)
+  ret i64 %count
+}
+
 define i32 @tz_integer_format(ptr %end, i64 %value, i32 %signed) {
   %flag = trunc i32 %signed to i1
   %length = call i32 @tz.integer.format(ptr %end, i64 %value, i1 %flag)
@@ -159,7 +164,7 @@ define i32 @tz_integer_parse128(ptr %units, i64 %length, i32 %signed, ptr %out) 
     execute(clang, ["--target=wasm32-unknown-unknown", `-O${level}`, "-ffreestanding", "-fno-builtin", "-Wno-override-module",
       "-mbulk-memory", "-nostdlib", harness, runtime, join(root, "src/runtime/wasm.ll"), "-Wl,--no-entry",
       "-Wl,--export-memory", "-Wl,-z,stack-size=1048576", "-Wl,--max-memory=16777216",
-      ...["format_value", "spec_value", "parse_value", "text_pointer", "input_pointer", "result_low", "result_high"]
+      ...["format_value", "spec_value", "parse_value", "text_pointer", "input_pointer", "result_low", "result_high", "tz_integer_digits_u64"]
         .map((name) => `-Wl,--export=${name}`),
       "-o", wasm]);
     const module = new WebAssembly.Module(readFileSync(wasm));
@@ -184,6 +189,10 @@ define i32 @tz_integer_parse128(ptr %units, i64 %length, i32 %signed, ptr %out) 
     for (const [kind, raw] of cases) {
       const [low, high] = halves(raw);
       assert.equal(formatted(kind, low, high), expected[index], `WASM O${level}: ${describe(requests[index])}`);
+      if (kind === 27) {
+        assert.equal(api.tz_integer_digits_u64(low), BigInt(expected[index].length),
+          `WASM O${level}: digits_u64(${low})`);
+      }
       ++index;
     }
     for (const [kind, flags, raw] of specs) {

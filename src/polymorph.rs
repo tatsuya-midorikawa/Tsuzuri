@@ -2575,6 +2575,19 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if matches!(
+            builtin,
+            Builtin::BytesWriteI64Ascii
+                | Builtin::BytesWriteU64Ascii
+                | Builtin::BytesWriteU64HexAscii
+        ) && !(self.module == "Bytes" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the ASCII integer writers are private to the standard Bytes module; use Bytes.write_i64_ascii, Bytes.write_u64_ascii, Bytes.write_u64_hex_lower_ascii, or Bytes.write_u64_hex_upper_ascii",
+                span,
+            ));
+        }
         // A dyn value is built only where its type is known, so `Dyn.of` is never a value (A14 D9).
         if builtin == Builtin::DynOf && !std::mem::take(&mut self.dyn_callee) {
             return Err(Diagnostic::of(

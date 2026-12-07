@@ -580,3 +580,191 @@ fn searches_agree_with_the_references_and_finish_on_periodic_inputs() {
         }
     }
 }
+
+/// D20: all 13 ASCII integer parse/read/digits/write functions in `Bytes` satisfy D-59, effect
+/// attributes (`@no_alloc @no_copy @terminates`, plus `@no_trap` and `pure` for parse/read/digits),
+/// private-builtin encapsulation, and deterministic single-bounds-check IR lowering.
+#[test]
+fn ascii_integer_functions_satisfy_types_effects_and_ir_contracts() {
+    let source = r#"
+@no_alloc @no_copy @no_trap @terminates
+pure def check_parse :: ref [ubyte] -> i64
+fn check_parse bytes =
+    let a = Maybe.default_value 0 (Bytes.parse_i64_ascii bytes)
+    let b = Maybe.default_value 0i64u (Bytes.parse_u64_ascii bytes)
+    let c = Maybe.default_value 0i64u (Bytes.parse_u64_hex_ascii bytes)
+    let d = match Bytes.read_i64_ascii 0 bytes with | Maybe.Some (v, n) -> v + n | Maybe.None -> 0
+    let e = match Bytes.read_u64_ascii 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
+    let f = match Bytes.read_u64_hex_ascii 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
+    let g = Bytes.ascii_digits_i64 a + Bytes.ascii_digits_u64 b + Bytes.ascii_hex_digits_u64 c
+    a + (b as i64) + (c as i64) + d + e + f + g
+
+@no_alloc @no_copy @terminates
+def check_write :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
+fn check_write signed_val unsigned_val target =
+    let p1 = Bytes.write_i64_ascii 0 signed_val target
+    let p2 = Bytes.write_u64_ascii p1 unsigned_val target
+    let p3 = Bytes.write_u64_hex_lower_ascii p2 unsigned_val target
+    Bytes.write_u64_hex_upper_ascii p3 unsigned_val target
+
+export def entry :: own i64 -> i64
+fn entry seed =
+    let mut buf = new [ubyte](80, \_ -> 48ubyte)
+    let p = check_write seed (seed as i64u) (ref mut buf)
+    let p_pipe = ref mut buf |> Bytes.write_u64_hex_upper_ascii 0 (seed as i64u)
+    let fixed: [ubyte; 4] = FixedArray.init (\_ -> 49ubyte)
+    let from_fixed = Bytes.parse_i64_ascii fixed |> Maybe.default_value 0
+    let from_slice = ref buf[0 ..< 1] |> Bytes.parse_i64_ascii |> Maybe.default_value 0
+    let leading = Int.leading_zeros (seed as i64u)
+    p + p_pipe + from_fixed + from_slice + check_parse (ref buf) + leading
+"#;
+    let module = analyze(source)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert_eq!(
+            llvm::duplicate_declarations(&ir),
+            Vec::<String>::new(),
+            "wasm={wasm}\n{ir}"
+        );
+        for symbol in [
+            "@tz.builtin.Bytes.__write_i64_ascii(",
+            "@tz.builtin.Bytes.__write_u64_ascii(",
+            "@tz.builtin.Bytes.__write_u64_hex_ascii(",
+            "@tz.integer.digits_u64(",
+            "@tz.integer.digits(",
+            "@tz.integer.format(",
+            "@tz.integer.radix(",
+            "@tz.integer.pairs",
+        ] {
+            assert!(ir.contains(symbol), "wasm={wasm}: missing {symbol}\n{ir}");
+        }
+    }
+
+    // Wrong argument order, wrong slice/integer types, private writers, and `@no_trap` on writers are rejected.
+    for (bad, code) in [
+        (
+            "let mut buf: [ubyte] = [0, 0]\nBytes.write_i64_ascii (ref mut buf) 0 1\n0",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [49]\nBytes.read_i64_ascii (ref xs) 0",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [49]\nBytes.write_u64_ascii 0 1i64u (ref xs)\n0",
+            "E1003",
+        ),
+        (
+            "let mut buf: [ubyte] = [0, 0]\nBytes.write_u64_ascii 0 1 (ref mut buf)\n0",
+            "E1003",
+        ),
+        (
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_i64_ascii 0 1 b\n0",
+            "E1031",
+        ),
+        (
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_u64_ascii 0 1i64u b\n0",
+            "E1031",
+        ),
+        (
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_u64_hex_lower_ascii 0 1i64u b\n0",
+            "E1031",
+        ),
+        (
+            "let mut buf: [ubyte] = [0, 0]\nBytes.__write_i64_ascii 0 1 (ref mut buf)",
+            "E1022",
+        ),
+        (
+            "let mut buf: [ubyte] = [0, 0]\nBytes.__write_u64_ascii 0 1i64u (ref mut buf)",
+            "E1022",
+        ),
+        (
+            "let mut buf: [ubyte] = [0, 0]\nBytes.__write_u64_hex_ascii 0 1i64u false (ref mut buf)",
+            "E1022",
+        ),
+    ] {
+        let error = analyze(bad).expect_err(bad);
+        assert_eq!(error.code, code, "{bad}\n{}", error.message);
+    }
+}
+
+/// D20: all 13 `Bytes` ASCII integer functions allocate zero heap blocks (`Alloc.since` == 0)
+/// natively and on WebAssembly at `-O0` and `-O3`, and match `to_string`/format across all widths.
+#[test]
+fn ascii_integer_functions_allocate_nothing_at_runtime() {
+    let source = r#"
+test "Bytes ASCII parse, read, digits, and write allocate 0 blocks" =
+    let s_min = Utf8String.to_bytes u8"-9223372036854775808"
+    let s_max = Utf8String.to_bytes u8"9223372036854775807"
+    let s_umax = Utf8String.to_bytes u8"18446744073709551615"
+    let s_hex = Utf8String.to_bytes u8"deadBEEF01234567"
+    let s_stream = Utf8String.to_bytes u8"x=-42;u=1024;h=fFf!"
+    let mut buf = new [ubyte](64, \_ -> 0ubyte)
+    let start = Alloc.snapshot ()
+    let p_min = Bytes.parse_i64_ascii (ref s_min)
+    let p_max = Bytes.parse_i64_ascii (ref s_max)
+    let p_umax = Bytes.parse_u64_ascii (ref s_umax)
+    let p_hex = Bytes.parse_u64_hex_ascii (ref s_hex)
+    let r_i = Bytes.read_i64_ascii 2 (ref s_stream)
+    let r_u = Bytes.read_u64_ascii 8 (ref s_stream)
+    let r_h = Bytes.read_u64_hex_ascii 15 (ref s_stream)
+    let d_i = Bytes.ascii_digits_i64 (-9223372036854775808)
+    let d_u = Bytes.ascii_digits_u64 18446744073709551615i64u
+    let d_h = Bytes.ascii_hex_digits_u64 18446744073709551615i64u
+    let n1 = Bytes.write_i64_ascii 0 (-9223372036854775808) (ref mut buf)
+    let n2 = Bytes.write_u64_ascii n1 18446744073709551615i64u (ref mut buf)
+    let n3 = Bytes.write_u64_hex_lower_ascii n2 3735928559i64u (ref mut buf)
+    let n4 = Bytes.write_u64_hex_upper_ascii n3 3735928559i64u (ref mut buf)
+    let round_min = Bytes.parse_i64_ascii (ref buf[0 ..< n1])
+    let round_umax = Bytes.parse_u64_ascii (ref buf[n1 ..< n2])
+    let round_lo = Bytes.parse_u64_hex_ascii (ref buf[n2 ..< n3])
+    let round_hi = Bytes.parse_u64_hex_ascii (ref buf[n3 ..< n4])
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+        && p_min == Maybe.Some (-9223372036854775808)
+        && p_max == Maybe.Some 9223372036854775807
+        && p_umax == Maybe.Some 18446744073709551615i64u
+        && p_hex == Maybe.Some 0xdeadbeef01234567i64u
+        && r_i == Maybe.Some (-42, 5)
+        && r_u == Maybe.Some (1024i64u, 12)
+        && r_h == Maybe.Some (4095i64u, 18)
+        && d_i == 20 && d_u == 20 && d_h == 16
+        && n1 == 20 && n2 == 40 && n3 == 48 && n4 == 56
+        && round_min == Maybe.Some (-9223372036854775808)
+        && round_umax == Maybe.Some 18446744073709551615i64u
+        && round_lo == Maybe.Some 3735928559i64u
+        && round_hi == Maybe.Some 3735928559i64u
+    )
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 1);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
