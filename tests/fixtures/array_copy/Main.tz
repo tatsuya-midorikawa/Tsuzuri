@@ -1,0 +1,185 @@
+// C13: `Array.blit`, `Array.fill` and `Array.copy_within` on every kind of element. An element that owns nothing
+// and holds no borrow (numbers, booleans, a record of numbers) is copied as bytes (`memcpy`, `memmove`, `memset` or
+// a store loop); the others (nested arrays, a record that holds an array, functions) are cloned one at a time.
+// Every result is a checksum of the elements, which `tests/features.mjs` computes from a copy of the source taken
+// before the writes (the `memmove` semantics of `copy_within`).
+
+record Pair { tag: i32, weight: i64 }
+
+record Bag { id: i64, items: [i64] }
+
+// Each element is made from an origin index. Origins with remainder 4 (and 3 for `f64`, as -0.0) make a zero, so a
+// fill with it takes the path that clears the bytes, and a fill of -0.0 must not.
+
+def make_i64 :: own i64 -> i64
+fn make_i64 origin = if origin % 5 == 4 then 0 else origin * 3 + 1
+
+def key_i64 :: own i64 -> i64
+fn key_i64 value = value
+
+def make_byte :: own i64 -> ubyte
+fn make_byte origin = if origin % 5 == 4 then 0ubyte else ((origin * 7 + 1) % 256) as ubyte
+
+def key_byte :: own ubyte -> i64
+fn key_byte value = value as i64
+
+def make_word :: own i64 -> i32u
+fn make_word origin = if origin % 5 == 4 then 0i32u else (origin * 1000003 + 5) as i32u
+
+def key_word :: own i32u -> i64
+fn key_word value = value as i64
+
+def make_float :: own i64 -> f64
+fn make_float origin =
+    if origin % 5 == 4 then 0.0
+    elif origin % 5 == 3 then -0.0
+    else (origin as f64) + 0.5
+
+def key_float :: own f64 -> i64
+fn key_float value = ((value * 2.0) as i64) * 2 + (if Math.signbit value then 1 else 0)
+
+def make_flag :: own i64 -> bool
+fn make_flag origin = origin % 3 == 0
+
+def key_flag :: own bool -> i64
+fn key_flag value = if value then 1 else 0
+
+def make_pair :: own i64 -> Pair
+fn make_pair origin = Pair { tag: (origin % 5) as i32, weight: origin * 11 }
+
+def key_pair :: own Pair -> i64
+fn key_pair value = (value.tag as i64) * 1000 + value.weight
+
+def make_wide :: own i64 -> i128
+fn make_wide origin =
+    if origin % 5 == 4 then 0i128
+    else (origin as i128) * 18446744073709551616i128 + (origin as i128) + 1i128
+
+def key_wide :: own i128 -> i64
+fn key_wide value = ((value / 18446744073709551616i128) as i64) * 1000 + ((value % 18446744073709551616i128) as i64)
+
+def make_row :: own i64 -> [i64]
+fn make_row origin = new [i64](origin % 3 + 1, \k -> origin * 10 + k)
+
+def key_row :: own [i64] -> i64
+fn key_row value = value[0] * 10 + value.length
+
+def make_bag :: own i64 -> Bag
+fn make_bag origin = Bag { id: origin, items: new [i64](origin % 2 + 1, \k -> k) }
+
+def key_bag :: own Bag -> i64
+fn key_bag value = value.id * 10 + value.items.length
+
+def make_thunk :: own i64 -> (unit -> i64)
+fn make_thunk origin = \() -> origin * 5
+
+def key_thunk :: own (unit -> i64) -> i64
+fn key_thunk value = value ()
+
+// The sum of (position + 1) * key over the elements.
+def checksum :: Copy<'a> => own ('a -> i64) -> ref ['a] -> i64
+fn checksum key values =
+    let mut total = 0
+    let mut index = 0
+    while index < values.length do
+        total = total + (index + 1) * key values[index]
+        index = index + 1
+    total
+
+def run_within :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn run_within make key length source target count =
+    let mut values = new ['a](length, make)
+    Array.copy_within source target count values
+    checksum key (ref values)
+
+def run_fill :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn run_fill make key length start count origin =
+    let value = make origin
+    let mut values = new ['a](length, make)
+    Array.fill start count value values
+    checksum key (ref values)
+
+def run_blit :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn run_blit make key source_length target_length source target count =
+    let from = new ['a](source_length, \j -> make (100 + j))
+    let mut values = new ['a](target_length, make)
+    Array.blit source target count (ref from) values
+    checksum key (ref values)
+
+// The three writers on slices that do not start at the beginning of the array.
+def run_slices :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> i64
+fn run_slices make key =
+    let mut values = new ['a](12, make)
+    Array.copy_within 0 2 5 (ref mut values[3..<10])
+    Array.fill 1 2 (make 500) (ref mut values[6..<12])
+    let from = new ['a](4, \j -> make (200 + j))
+    Array.blit 1 0 3 (ref from) (ref mut values[0..<3])
+    checksum key (ref values)
+
+// `kind`: 0 i64, 1 ubyte, 2 i32u, 3 f64, 4 bool, 5 a record of numbers, 6 i128, 7 [i64], 8 a record that holds an
+// array, 9 a function.
+export def within :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn within kind length source target count =
+    if kind == 0 then run_within make_i64 key_i64 length source target count
+    elif kind == 1 then run_within make_byte key_byte length source target count
+    elif kind == 2 then run_within make_word key_word length source target count
+    elif kind == 3 then run_within make_float key_float length source target count
+    elif kind == 4 then run_within make_flag key_flag length source target count
+    elif kind == 5 then run_within make_pair key_pair length source target count
+    elif kind == 6 then run_within make_wide key_wide length source target count
+    elif kind == 7 then run_within make_row key_row length source target count
+    elif kind == 8 then run_within make_bag key_bag length source target count
+    else run_within make_thunk key_thunk length source target count
+
+export def filled :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn filled kind length start count origin =
+    if kind == 0 then run_fill make_i64 key_i64 length start count origin
+    elif kind == 1 then run_fill make_byte key_byte length start count origin
+    elif kind == 2 then run_fill make_word key_word length start count origin
+    elif kind == 3 then run_fill make_float key_float length start count origin
+    elif kind == 4 then run_fill make_flag key_flag length start count origin
+    elif kind == 5 then run_fill make_pair key_pair length start count origin
+    elif kind == 6 then run_fill make_wide key_wide length start count origin
+    elif kind == 7 then run_fill make_row key_row length start count origin
+    elif kind == 8 then run_fill make_bag key_bag length start count origin
+    else run_fill make_thunk key_thunk length start count origin
+
+export def blitted :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn blitted kind source_length target_length source target count =
+    if kind == 0 then run_blit make_i64 key_i64 source_length target_length source target count
+    elif kind == 1 then run_blit make_byte key_byte source_length target_length source target count
+    elif kind == 2 then run_blit make_word key_word source_length target_length source target count
+    elif kind == 3 then run_blit make_float key_float source_length target_length source target count
+    elif kind == 4 then run_blit make_flag key_flag source_length target_length source target count
+    elif kind == 5 then run_blit make_pair key_pair source_length target_length source target count
+    elif kind == 6 then run_blit make_wide key_wide source_length target_length source target count
+    elif kind == 7 then run_blit make_row key_row source_length target_length source target count
+    elif kind == 8 then run_blit make_bag key_bag source_length target_length source target count
+    else run_blit make_thunk key_thunk source_length target_length source target count
+
+export def in_slices :: own i64 -> i64
+fn in_slices kind =
+    if kind == 0 then run_slices make_i64 key_i64
+    elif kind == 1 then run_slices make_byte key_byte
+    elif kind == 2 then run_slices make_word key_word
+    elif kind == 3 then run_slices make_float key_float
+    elif kind == 4 then run_slices make_flag key_flag
+    elif kind == 5 then run_slices make_pair key_pair
+    elif kind == 6 then run_slices make_wide key_wide
+    elif kind == 7 then run_slices make_row key_row
+    elif kind == 8 then run_slices make_bag key_bag
+    else run_slices make_thunk key_thunk
+
+// Borrowed elements hold loans, so they take the element loop, whose writes the borrow check follows (A31).
+export def references :: own i64 -> i64
+fn references seed =
+    let a = seed
+    let b = seed + 1
+    let c = seed + 2
+    let mut refs = [ref a, ref b, ref c, ref a]
+    Array.copy_within 0 1 3 refs
+    Array.copy_within 2 0 2 refs
+    Array.fill 3 1 (ref b) refs
+    let from = [ref c, ref a]
+    Array.blit 0 1 1 (ref from) refs
+    deref refs[0] * 1000 + deref refs[1] * 100 + deref refs[2] * 10 + deref refs[3]

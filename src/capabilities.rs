@@ -494,7 +494,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 59] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 62] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -514,6 +514,10 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 59] = [
     "Utf8String.__from_valid_bytes",
     "Array.__set",
     "Array.__sort_with",
+    // C13: the bulk paths of `Array.blit`, `fill` and `copy_within` touch only the arrays they get.
+    "Array.__blit",
+    "Array.__fill",
+    "Array.__copy_within",
     "Vec.__view",
     "Vec.__set_capacity",
     "Vec.__insert",

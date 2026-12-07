@@ -623,6 +623,9 @@ pub(in crate::ownership) struct JointFacts {
 ///   `OnceValue.get` (the initializer's result is checked to hold no borrow,
 ///   `Checker::locked_result`), `WaitGroup.go` and `Context.__after_func` (an `Owned.Function`,
 ///   which holds no borrow, A30).
+/// - Store no loan: `Array.__blit`, `Array.__fill` and `Array.__copy_within` (C13) write only
+///   element types that hold no loan and decline the others, which the std loop that runs then
+///   writes with `Array.write`.
 /// - Store nothing that they get: `Array.swap_in` (exchanges two elements of the same view),
 ///   `Array.split_at_mut`, `Vec.__view` and `Vec.__at_mut` (return views of what they get),
 ///   `RwMutex.with_read` (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and

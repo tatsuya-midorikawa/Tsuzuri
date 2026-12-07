@@ -625,7 +625,8 @@ fn a_read_parameter_keeps_what_its_writer_stores() {
 /// with std writers, partial applications of writers, `MatrixView` wrappers, write-backs of an
 /// element read from the same target (`put_last_first`, `bump`, two `rotate`s before the array
 /// moves), `Array.blit` before its source is written (the source's element, not the borrow of the
-/// source, goes into `dst`), and a function value that only reads what it captured.
+/// source, goes into `dst`), `Array.copy_within` of borrowed elements and of functions that borrow
+/// (C13: what the array holds moves inside it), and a function value that only reads what it captured.
 #[test]
 fn writes_that_store_nothing_new_stay_accepted() {
     for source in [
@@ -641,6 +642,8 @@ fn writes_that_store_nothing_new_stay_accepted() {
         "def bump :: ref mut [(unit -> i64)..] -> unit\nfn bump arr =\n    for i in 0 ..= (arr.length - 1) do\n        let f = arr[i]\n        Array.write i (\\() -> f () + 1) arr\nlet mut a = [\\() -> 1, \\() -> 2]\nbump (ref mut a)\na[0] () + a[1] ()",
         "def rotate :: ref mut [(unit -> i64)..] -> unit\nfn rotate arr =\n    let second = arr[1]\n    Array.write 0 second arr\nlet mut a = [\\() -> 1, \\() -> 2]\nrotate (ref mut a)\nrotate (ref mut a)\nlet b = a\nb[0] () + b[1] ()",
         "let a = 1\nlet b = 2\nlet mut src = [ref a]\nlet mut dst = [ref b]\nArray.blit 0 0 1 (ref src) (ref mut dst)\nArray.set 0 (ref b) (ref mut src)\nderef dst[0] * 10 + deref src[0]",
+        "let a = 1\nlet b = 2\nlet mut arr = [ref a, ref b, ref a]\nArray.copy_within 0 1 2 (ref mut arr)\nlet moved = arr\nderef moved[0] * 100 + deref moved[1] * 10 + deref moved[2]",
+        "let text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1, \\() -> String.length borrowed]\nArray.copy_within 1 0 1 (ref mut arr)\narr[0] () + arr[1] ()",
         "def apply :: own (ref mut [(unit -> i64)..] -> i64) -> ref mut [(unit -> i64)..] -> i64\nfn apply g arr = g arr\nlet text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 3]\nlet n = apply (\\a -> a[0] () + String.length borrowed) (ref mut arr)\nlet moved = text\narr[0] () + n + moved.length",
     ] {
         accepts_in_both(source);
@@ -658,13 +661,13 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_with (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
             &[
-                ("E1013", "task_result_retains_borrow", (2003, 32)),
-                ("E1014", "borrow_conflict", (2084, 15)),
+                ("E1013", "task_result_retains_borrow", (2040, 32)),
+                ("E1014", "borrow_conflict", (2121, 15)),
             ][..],
         ),
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_by (\\x -> x ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (2098, 15))][..],
+            &[("E1014", "borrow_conflict", (2135, 15))][..],
         ),
     ] {
         let found: Vec<_> = analyze_all(source)

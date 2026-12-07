@@ -2059,6 +2059,124 @@ const suites = {
     ],
     traps: [["trap_sub", []], ["trap_zip", []]],
   },
+  // C13: Array.copy_within, fill and blit on elements that are copied as bytes (kinds 0 to 6) and on elements that
+  // are cloned (7 to 9). The reference moves origin indices in JavaScript, copying the source range of copy_within
+  // before writing (memmove), and keys each origin as tests/fixtures/array_copy/Main.tz does.
+  array_copy: (() => {
+    const key = (kind, origin) => {
+      const o = BigInt(origin);
+      const zero = o % 5n === 4n;
+      switch (kind) {
+        case 0: return zero ? 0n : o * 3n + 1n;
+        case 1: return zero ? 0n : (o * 7n + 1n) % 256n;
+        case 2: return zero ? 0n : BigInt.asUintN(32, o * 1000003n + 5n);
+        // +0.0 keys 0, -0.0 keys 1 (its sign bit), x + 0.5 keys (2x + 1) * 2.
+        case 3: return zero ? 0n : o % 5n === 3n ? 1n : (2n * o + 1n) * 2n;
+        case 4: return o % 3n === 0n ? 1n : 0n;
+        case 5: return (o % 5n) * 1000n + o * 11n;
+        case 6: return zero ? 0n : o * 1000n + o + 1n;
+        case 7: return o * 100n + o % 3n + 1n;
+        case 8: return o * 10n + o % 2n + 1n;
+        default: return o * 5n;
+      }
+    };
+    const checksum = (kind, origins) => origins.reduce((total, origin, index) => total + BigInt(index + 1) * key(kind, origin), 0n);
+    const range = (length, from = 0) => Array.from({ length }, (_, index) => from + index);
+    const within = (kind, length, source, target, count) => {
+      const values = range(length);
+      const copied = values.slice(source, source + count);
+      copied.forEach((origin, offset) => { values[target + offset] = origin; });
+      return checksum(kind, values);
+    };
+    const filled = (kind, length, start, count, origin) => {
+      const values = range(length);
+      for (let offset = 0; offset < count; offset++) values[start + offset] = origin;
+      return checksum(kind, values);
+    };
+    const blitted = (kind, sourceLength, targetLength, source, target, count) => {
+      const from = range(sourceLength, 100);
+      const values = range(targetLength);
+      for (let offset = 0; offset < count; offset++) values[target + offset] = from[source + offset];
+      return checksum(kind, values);
+    };
+    const inSlices = (kind) => {
+      const values = range(12);
+      const view = values.slice(3, 10);
+      view.slice(0, 5).forEach((origin, offset) => { values[3 + 2 + offset] = origin; });
+      values[7] = 500;
+      values[8] = 500;
+      [201, 202, 203].forEach((origin, offset) => { values[offset] = origin; });
+      return checksum(kind, values);
+    };
+    const kinds = range(10);
+    const big = (values) => values.map(BigInt);
+    // Empty arrays and ranges, whole arrays, the same position, overlaps in both directions, disjoint ranges, and
+    // ranges longer than a vector register.
+    const withinShapes = [[0, 0, 0, 0], [8, 0, 0, 8], [8, 3, 3, 4], [8, 0, 1, 7], [8, 1, 0, 7], [8, 2, 4, 4], [8, 4, 2, 4],
+      [8, 2, 5, 3], [8, 5, 1, 3], [8, 0, 8, 0], [8, 8, 0, 0], [64, 0, 1, 63], [64, 1, 0, 63], [64, 7, 3, 50], [64, 3, 7, 50]];
+    // Origins 1000 (a value), 1004 (zero: the bytes are cleared) and 1003 (-0.0 for f64, stored as it is).
+    const fillShapes = [[0, 0, 0], [8, 0, 8], [8, 2, 3], [8, 8, 0], [8, 0, 0], [33, 1, 31], [64, 0, 64]];
+    const blitShapes = [[0, 0, 0, 0, 0], [5, 8, 0, 0, 5], [5, 8, 1, 3, 4], [5, 8, 0, 3, 5], [5, 8, 5, 8, 0], [8, 8, 0, 0, 8],
+      [40, 50, 3, 7, 37]];
+    const max = (1n << 63n) - 1n;
+    return {
+      trapKind: "index out of bounds",
+      cases: [
+        ...kinds.flatMap((kind) => withinShapes.map((shape) => ["within", big([kind, ...shape]), within(kind, ...shape)])),
+        ...kinds.flatMap((kind) => fillShapes.flatMap((shape) => [1000, 1004, 1003].map((origin) =>
+          ["filled", big([kind, ...shape, origin]), filled(kind, ...shape, origin)]))),
+        ...kinds.flatMap((kind) => blitShapes.map((shape) => ["blitted", big([kind, ...shape]), blitted(kind, ...shape)])),
+        ...kinds.map((kind) => ["in_slices", [BigInt(kind)], inSlices(kind)]),
+        // [a, b, c, a]: copy_within 0 1 3 gives [a, a, b, c], copy_within 2 0 2 [b, c, b, c], fill b at 3 [b, c, b, b],
+        // and blit c to 1 leaves [b, c, b, b].
+        ["references", [10n], 11n * 1000n + 12n * 100n + 11n * 10n + 11n],
+      ],
+      // copy_within checks its ranges itself (an index out of bounds); fill and blit keep the assertions that they had
+      // before C13. Each traps before an element changes, for elements copied as bytes (0) and cloned (7, 9).
+      traps: [
+        ...[0n, 7n, 9n].flatMap((kind) => [
+          ["within", [kind, 8n, 0n, 0n, 9n]],
+          ["within", [kind, 8n, -1n, 0n, 1n]],
+          ["within", [kind, 8n, 0n, -1n, 1n]],
+          ["within", [kind, 8n, 0n, 0n, -1n]],
+          ["within", [kind, 8n, 8n, 0n, 1n]],
+          ["within", [kind, 8n, 0n, 8n, 1n]],
+          ["within", [kind, 8n, 6n, 0n, 3n]],
+          ["within", [kind, 8n, max, 0n, 2n]],
+          ["within", [kind, 8n, 0n, max, 2n]],
+          ["within", [kind, 8n, 1n, 0n, max]],
+          ["within", [kind, 0n, 0n, 0n, 1n]],
+          ["filled", [kind, 8n, 7n, 2n, 1000n], "assertion failed"],
+          ["filled", [kind, 8n, -1n, 1n, 1000n], "assertion failed"],
+          ["filled", [kind, 8n, 0n, -1n, 1000n], "assertion failed"],
+          ["filled", [kind, 8n, 9n, 0n, 1000n], "assertion failed"],
+          ["filled", [kind, 8n, max, 2n, 1000n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, 3n, 0n, 3n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, 0n, 6n, 3n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, -1n, 0n, 1n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, 0n, -1n, 1n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, 0n, 0n, -1n], "assertion failed"],
+          ["blitted", [kind, 5n, 8n, max, 0n, 2n], "assertion failed"],
+        ]),
+      ],
+      inspect(ir) {
+        const body = (name) => ir.split("\n}\n").find((text) => text.includes(`define internal i1 @tz.builtin.Array.${name}(`)) ?? "";
+        // Plain elements move as bytes; i8 fills with its own byte, the wider numbers clear zero with memset.
+        assert.match(body("__copy_within.i64"), /call void @llvm\.memmove\.p0\.p0\.i64\(/);
+        assert.match(body("__blit.f64"), /call void @llvm\.memcpy\.p0\.p0\.i64\(/);
+        assert.match(body("__fill.i8u"), /call void @llvm\.memset\.p0\.i64\(ptr %v\d+, i8 %v\d+, i64 %arg1, i1 false\)/);
+        assert.match(body("__fill.f64"), /bitcast double %v\d+ to i64[\s\S]*call void @llvm\.memset\.p0\.i64\(ptr %v\d+, i8 0,/);
+        // A boolean, a record and an i128 are stored in a loop (only zero clears an i128).
+        assert.doesNotMatch(body("__fill.bool"), /llvm\.memset/);
+        // Elements that own memory or hold a loan decline: the std loop clones them.
+        for (const name of ["__copy_within.array$Li64$R", "__fill.array$Li64$R", "__blit.array$Li64$R"]) {
+          const text = body(name);
+          assert.match(text, /ret i1 false/, name);
+          assert.doesNotMatch(text, /llvm\.mem/, name);
+        }
+      },
+    };
+  })(),
   consuming_update: {
     cases: [
       ["update_numbers", [4n, 2n, 42n], 46n],

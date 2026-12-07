@@ -2369,6 +2369,22 @@ impl Checker<'_> {
                 span,
             ));
         }
+        // C13: the bulk paths return whether they wrote; the std functions that write element by
+        // element when a path declines are their only callers.
+        if matches!(
+            builtin,
+            Builtin::ArrayBlit | Builtin::ArrayFill | Builtin::ArrayCopyWithin
+        ) && !(self.module == "Array" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                format!(
+                    "{} is private to the standard Array module; call Array.blit, Array.fill or Array.copy_within",
+                    builtin.name()
+                ),
+                span,
+            ));
+        }
         if builtin == Builtin::DebugPrintString
             && !(self.module == "Debug" && self.names.origin(self.module) == ModuleOrigin::Std)
         {

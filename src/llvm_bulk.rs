@@ -706,7 +706,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Copies `count` slots of `element` from `source` to `target` as bytes: with `llvm.memmove` when the two may
     /// overlap, else with `llvm.memcpy`. Nothing is read or written for no bytes, so the pointers may be null then.
-    fn vector_copy_slots(
+    pub(super) fn vector_copy_slots(
         &mut self,
         element: &Type,
         target: &str,
@@ -746,6 +746,127 @@ impl FunctionEmitter<'_, '_> {
         }
         self.jump(&done);
         self.begin(&done);
+    }
+
+    /// Stores `value` into `count` slots of `element` from `target` (C13): with `llvm.memset` when every byte of
+    /// the slots is the same (a one-byte element, or a number whose bits are all zero), else with a store loop.
+    /// `element` owns nothing, so no old slot needs a drop.
+    pub(super) fn fill_slots(&mut self, element: &Type, target: &str, value: &str, count: &str) {
+        let ty = self.ty(element);
+        let stores = |emitter: &mut Self| {
+            emitter.array_loop(count, |emitter, index| {
+                let slot = emitter.element_pointer(element, target, index);
+                emitter.instruction(format!("store {ty} {value}, ptr {slot}"));
+            });
+        };
+        // The bits of a float compare with zero, so -0.0 and NaN keep their stores.
+        let bits = match ty.as_str() {
+            "i8" => {
+                self.memset_bytes(target, value, count);
+                return;
+            }
+            "i16" | "i32" | "i64" | "i128" => value.to_owned(),
+            "float" => self.value(format!("bitcast float {value} to i32")),
+            "double" => self.value(format!("bitcast double {value} to i64")),
+            _ => return stores(self),
+        };
+        let width = match ty.as_str() {
+            "float" => "i32",
+            "double" => "i64",
+            integer => integer,
+        };
+        let zero = self.value(format!("icmp eq {width} {bits}, 0"));
+        let clear = self.label();
+        let store = self.label();
+        let done = self.label();
+        self.branch(&zero, &clear, &store);
+        self.begin(&clear);
+        let bytes = self.value(format!(
+            "mul i64 {count}, ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
+        ));
+        self.memset_bytes(target, "0", &bytes);
+        self.jump(&done);
+        self.begin(&store);
+        stores(self);
+        self.jump(&done);
+        self.begin(&done);
+    }
+
+    /// `llvm.memset` of `bytes` (an `i64` that fits the target's pointer width, as the size of memory that exists
+    /// does) bytes from `target` to `byte`, an `i8`.
+    pub(super) fn memset_bytes(&mut self, target: &str, byte: &str, bytes: &str) {
+        let (width, bytes) = if self.globals.wasm && !self.globals.memory64 {
+            ("i32", self.value(format!("trunc i64 {bytes} to i32")))
+        } else {
+            ("i64", bytes.to_owned())
+        };
+        self.intrinsics.insert(format!(
+            "declare void @llvm.memset.p0.{width}(ptr writeonly, i8, {width}, i1 immarg)"
+        ));
+        self.instruction(format!(
+            "call void @llvm.memset.p0.{width}(ptr {target}, i8 {byte}, {width} {bytes}, i1 false)"
+        ));
+    }
+
+    /// The bulk paths of the std `Array.blit`, `fill` and `copy_within` (C13). Both ranges are checked first
+    /// (`BoundsCheck`): `copy_within` has no other check, and the path stays inside the arrays whatever its caller
+    /// checked before (`blit` and `fill` assert first, so the check never fails for them). An element type that
+    /// owns nothing and holds no loan is plain bytes: its copy is the same bytes and an overwritten element drops
+    /// nothing, so the elements move with `llvm.memcpy`, `llvm.memmove` or `fill_slots` and the result is true. Any
+    /// other element type writes nothing and returns false: the std function then clones and drops element by
+    /// element, and the borrow check follows the loans through that loop's `Array.write` (A31).
+    pub(super) fn array_bulk_write(&mut self, builtin: Builtin, element: &Type) -> String {
+        // (source index, target index, count, source, slice), (start, count, value, slice) or (source index,
+        // target index, count, slice).
+        let (start, count, view) = match builtin {
+            Builtin::ArrayBlit => ("%arg1", "%arg2", "%arg4"),
+            Builtin::ArrayFill => ("%arg0", "%arg1", "%arg3"),
+            _ => ("%arg1", "%arg2", "%arg3"),
+        };
+        let source = match builtin {
+            Builtin::ArrayBlit => Some("%arg3"),
+            Builtin::ArrayCopyWithin => Some(view),
+            _ => None,
+        };
+        // `count <= length` and `start <= length - count` as unsigned numbers: both are non-negative and the range
+        // ends inside, and the subtraction cannot wrap once `count <= length`.
+        let inside = |emitter: &mut Self, start: &str, array: &str| {
+            let length = emitter.value(format!("extractvalue %tz.array {array}, 1"));
+            let fits = emitter.value(format!("icmp ule i64 {count}, {length}"));
+            let room = emitter.value(format!("sub i64 {length}, {count}"));
+            let from = emitter.value(format!("icmp ule i64 {start}, {room}"));
+            emitter.value(format!("and i1 {fits}, {from}"))
+        };
+        let mut valid = inside(self, start, view);
+        if let Some(array) = source {
+            let read = inside(self, "%arg0", array);
+            valid = self.value(format!("and i1 {valid}, {read}"));
+        }
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let types = self.module.types();
+        if element.needs_drop(&types) || element.carries_loans(&types) {
+            return "false".to_owned();
+        }
+        let data = self.value(format!("extractvalue %tz.array {view}, 0"));
+        let target = self.element_pointer(element, &data, start);
+        match source {
+            Some(array) => {
+                let data = self.value(format!("extractvalue %tz.array {array}, 0"));
+                let from = self.element_pointer(element, &data, "%arg0");
+                self.vector_copy_slots(
+                    element,
+                    &target,
+                    &from,
+                    count,
+                    builtin == Builtin::ArrayCopyWithin,
+                );
+            }
+            None => {
+                let value = self.value(format!("load {}, ptr %arg2", self.ty(element)));
+                self.fill_slots(element, &target, &value, count);
+            }
+        }
+        "true".to_owned()
     }
 
     pub(super) fn borrowed_element(&mut self, element: &Type, pointer: &str) -> String {

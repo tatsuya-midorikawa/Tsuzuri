@@ -622,6 +622,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ArraySet
         | ArraySwap
         | ArrayWrite
+        | ArrayBlit
+        | ArrayFill
+        | ArrayCopyWithin
         | ArraySwapIn
         | ArraySplitAtMut
         | ListTail

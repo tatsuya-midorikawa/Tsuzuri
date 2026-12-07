@@ -1731,16 +1731,21 @@ fn set index value values = Array.write index value values
 def fill :: Copy<'a> => own i64 -> own i64 -> own 'a -> ref mut ['a..] -> unit
 fn fill start count value target =
     assert (start >= 0 && count >= 0 && start <= target.length && count <= target.length - start)
-    let mut offset = 0
-    while offset < count do
-        Array.write (start + offset) value target
-        offset = offset + 1
+    // An element that owns nothing and holds no borrow is written in one pass (`memset` or a store loop); any other
+    // element is cloned into each position, which drops the element it replaces.
+    if !(Array.__fill start count (ref value) target) then
+        let mut offset = 0
+        while offset < count do
+            Array.write (start + offset) value target
+            offset = offset + 1
 
 /// Copies `count` elements of `source` from `source_index` into an exclusive slice from `target_index`.
-/// The two cannot overlap, because the slice is an exclusive borrow. F# `blit` takes the indices between the two
-/// arrays; here the indices come first and the arrays last, `source` before `target`.
+/// The two cannot overlap, because the slice is an exclusive borrow; `copy_within` copies inside one slice. F# `blit`
+/// takes the indices between the two arrays; here the indices come first and the arrays last, `source` before
+/// `target`.
 ///
 /// @complexity O(n)
+/// @see Array.copy_within
 ///
 /// ```tsuzuri run=[0,%200,%202,%203]
 /// let mut target = [0, 0, 0, 0]
@@ -1751,10 +1756,42 @@ def blit :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref ['a] -> ref mut ['a
 fn blit source_index target_index count source target =
     assert (count >= 0 && source_index >= 0 && target_index >= 0)
     assert (source_index <= source.length - count && target_index <= target.length - count)
-    let mut offset = 0
-    while offset < count do
-        Array.write (target_index + offset) source[source_index + offset] target
-        offset = offset + 1
+    // An element that owns nothing and holds no borrow is copied as bytes (`memcpy`); any other element is cloned.
+    if !(Array.__blit source_index target_index count source target) then
+        let mut offset = 0
+        while offset < count do
+            Array.write (target_index + offset) source[source_index + offset] target
+            offset = offset + 1
+
+/// Copies `count` elements of an exclusive slice from `source_index` to `target_index` of the same slice, in place.
+/// The two ranges may overlap: the result is that of reading the whole source range before writing (C `memmove`,
+/// Rust `copy_within`, .NET `Array.Copy` within one array). Unless both ranges lie inside the slice, it traps with
+/// an index out of bounds before any element changes. The indices come in the order of `blit`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Array.blit
+///
+/// ```tsuzuri run=[1,%201,%202,%203,%205]
+/// let mut values = [1, 2, 3, 4, 5]
+/// Array.copy_within 0 1 3 values
+/// values
+/// ```
+def copy_within :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
+fn copy_within source_index target_index count values =
+    // An element that owns nothing and holds no borrow moves as bytes (`memmove`). Any other element is cloned one
+    // at a time, in the direction that reads each source element before a copy overwrites it.
+    if !(Array.__copy_within source_index target_index count values) && source_index != target_index then
+        if target_index < source_index then
+            let mut offset = 0
+            while offset < count do
+                Array.write (target_index + offset) values[source_index + offset] values
+                offset = offset + 1
+        else
+            let mut offset = count
+            while offset > 0 do
+                offset = offset - 1
+                Array.write (target_index + offset) values[source_index + offset] values
 
 // ---- Conversions ----
 
