@@ -190,6 +190,7 @@ jobs:
     env:
       TSUZURI_CLANG: /usr/lib/llvm-21/bin/clang
       TSUZURI_WASM_LD: /usr/lib/llvm-21/bin/wasm-ld
+      TSUZURI_OBJDUMP: /usr/lib/llvm-21/bin/llvm-objdump
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -213,6 +214,11 @@ jobs:
       - name: Slot script
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: node tests/slot.mjs
+      - name: SIMD and WebAssembly simd128 (F03, F19, G73)
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
+        run: |
+          node tests/simd.mjs target/debug/tsuzuri
+          node tests/wasm_simd.mjs target/debug/tsuzuri
       - name: LLDB collection views and stepping
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         env:

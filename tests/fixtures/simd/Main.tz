@@ -367,6 +367,15 @@ fn bitmask_8x32 pattern =
     let values: i8ux32 = Simd.load (ref data) 0
     summarize (Simd.gt values (Simd.splat 0ubyte))
 
+// G73: standalone `Simd.any`/`Simd.all` on `mask8x32` (without `Simd.to_bitmask`) so LLVM 21-22's
+// 256-bit bitcast combine is tested directly at `-O0` and `-O3` on native and WebAssembly.
+export def any_all_8x32 :: own i64 -> i64
+fn any_all_8x32 pattern =
+    let data = Array.init 32 (\lane -> ((pattern >>> lane) &&& 1) as ubyte)
+    let values: i8ux32 = Simd.load (ref data) 0
+    let mask = Simd.gt values (Simd.splat 0ubyte)
+    (if Simd.any mask then 2 else 0) + (if Simd.all mask then 1 else 0)
+
 export def bitmask_16x8 :: own i64 -> i64
 fn bitmask_16x8 pattern =
     let data = Array.init 8 (\lane -> ((pattern >>> lane) &&& 1) as i16)
