@@ -3851,10 +3851,11 @@ impl TypedExpr {
     ) -> Option<Span> {
         let moves = arms.iter().any(|arm| {
             arm.alternatives.iter().any(|alternative| {
-                alternative
-                    .bindings
-                    .iter()
-                    .any(|(binding, _)| !binding.ty.is_copy(types) && !arm.views(binding, types))
+                alternative.bindings.iter().any(|(binding, projection)| {
+                    !matches!(projection.kind, TypedExprKind::Borrow(_, true))
+                        && !binding.ty.is_copy(types)
+                        && !arm.views(binding, types)
+                })
             })
         });
         let access = if moves { access } else { LocalAccess::Read };

@@ -5,14 +5,14 @@
 | ID | A42 |
 | 優先度 | P2（状態機械・複数バックエンドのディスパッチ・バッファ保持型共用体の重複コードを大幅に減らせる） |
 | 規模 | M |
-| 依存 | [A02](_completed/A02-union-types.md), [A13](_completed/A13-exclusive-borrow-fields.md), [A39](_completed/A39-field-exclusive-borrow.md) |
+| 依存 | [A02](A02-union-types.md), [A13](A13-exclusive-borrow-fields.md), [A39](A39-field-exclusive-borrow.md) |
 | 後続 | – |
-| 関連 | [A17](_completed/A17-last-use-move.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [NS06](_completed/NS06-if-let-conditional-binding.md) |
-| 状態 | todo |
+| 関連 | [A17](A17-last-use-move.md), [A31](A31-in-place-writes-keep-stored-borrows.md), [NS06](NS06-if-let-conditional-binding.md) |
+| 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
-| 承認 | 要確認（構文の選択: `ref mut` scrutinee で自動的に `ref mut` 束縛する match ergonomics か、パターン側の明示的 `ref mut x`／`mut x` 記法か） |
+| 承認 | 承認済み（実装時、委任で案 1 を採用: 構文追加なしで `ref mut U` scrutinee 追従の match ergonomics を実装） |
 | 改善する劣位 | 複数の可変状態を 1 つの `union`（例: 圧縮器の `Fast` / `Lazy` / `Optimal` 状態）にまとめて `ref mut` で渡しても、`match` のペイロードが常に共有参照／不変束縛になり、ケースの中身をインプレース更新できない（`E1014`） |
-| 主な影響ファイル | `src/parser.rs`, `src/check/checker_expr.rs`, `src/ownership/checker_body.rs`, `src/llvm_control.rs`, `tests/unions.rs`, `tests/ownership.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/control.rs`, `src/check.rs`, `src/polymorph/classes.rs`, `src/ownership.rs`, `src/ownership_control.rs`, `src/ownership/checker_body.rs`, `src/llvm_control.rs`, `src/explain/mutate_immutable_value.md`, `tests/union_types.rs`, `tests/borrowed_records.rs`, `tests/rc.rs`, `tests/fixtures/borrowed_records/Main.tz`, `tests/features.mjs`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md` |
 
 ## 目的
 
@@ -22,7 +22,7 @@
 
 - 現在、排他参照 `comp: ref mut Compressor` に対して `match comp with | Compressor.Fast st -> ...` と書くと、ペイロード束縛 `st` は共有参照／不変束縛として扱われ、`st` を `ref mut FastState` 引数へ渡したりフィールドを書き換えたりすると `E1014`（`mutable access requires 'let mut' or an exclusive reference`）で拒否される。
 - 今回の DEFLATE 実装では、`union Compressor = Store | Fast of FastState | Lazy of (LazyState * LazyParams) | Optimal of (OptimalState * OptimalParams)` のような自然な 1 本の圧縮器型で `compress_with :: ref mut Compressor -> ...` を実装しようとしたところ、`E1014` によりコンパイルできず、結局 `Deflate` の関数を 3 分割し `Main.tz` の検証・ベンチマークループを 4 箇所に重複記述する必要があった。
-- 一方、レコードのフィールド経路については既に [A39](_completed/A39-field-exclusive-borrow.md) で可変フィールドの排他借用が実装されており、共用体のペイロードだけが非対称な制限として残っている。
+- 一方、レコードのフィールド経路については既に [A39](A39-field-exclusive-borrow.md) で可変フィールドの排他借用が実装されており、共用体のペイロードだけが非対称な制限として残っている。
 
 ## 仕様（案）
 
@@ -60,12 +60,29 @@
 
 ## 受け入れ条件
 
-- [ ] `ref mut` 共用体の `match`（および `if let`）で、一致ケースのペイロードをコピーなしで排他借用・インプレース更新できる。
-- [ ] ペイロード排他借用中の元共用体のタグ書き換え・再借用・move が `E1014` で確実に拒否される。
-- [ ] 再帰的共用体・タプルペイロード・非 `Copy` 要素・A31 借用追跡のすべてで健全性が保たれる（ASan 通過）。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `ref mut` 共用体の `match`（および `if let`）で、一致ケースのペイロードをコピーなしで排他借用・インプレース更新できる。
+- [x] ペイロード排他借用中の元共用体のタグ書き換え・再借用・move が `E1014` で確実に拒否される。
+- [x] 再帰的共用体・タプルペイロード・非 `Copy` 要素・A31 借用追跡のすべてで健全性が保たれる（ASan 通過）。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（本レーンで分割章 `docs/language/03-types-and-memory.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md`・`src/explain/mutate_immutable_value.md` を更新済み。統合ブランチで `node scripts/gen-docs.mjs` により `docs/language.md` を再合成する）。
 
 ## 対象外
 
 - ガード式の中でのペイロード破壊的変更。
 - 匿名共用体 `(A | B)` の型テストパターン `:? T as x` の可変束縛（必要なら後続チケットで検討）。
+
+## 決定事項（実装時、委任で決定）
+
+- **D1（案 1: scrutinee 追従 / Rust match ergonomics 型の採用）**: パーサー・構文 AST・バイナリキャッシュ・フォーマッタを変更せず、`match`／`if let`（および関数ガード）の検査対象が名前付き共用体への排他参照 `ref mut U` であるとき、`src/control.rs` の `BindingMode::Exclusive` によって case 内の変数束縛（入れ子のタプル・レコード・名前付き共用体分解・OR パターン・`as` を含む）を `TypedExprKind::Borrow(projection, true)`（型 `ref mut Payload`）として束縛する。既存テスト全件で回帰ゼロを確認済み（`tests/rc.rs` の `m02_view_then_mutate` のみ、`match m with` がビューではなく直接の `ref mut` ペイロード借用になったため `deref m = Maybe.None` で `m03` と同じく `E1014 borrow_conflict` へ精密化し、明示 `match deref m with` でビュー側の `E1013` 回帰検査も併存させた）。
+- **D2（ガード式 `when` の読み取り専用保証）**: `when` ガード評価中は型検査側で一時的に共有参照 `ref Payload` として公開し、`src/ownership_control.rs` でも共有借用として検証するため、ガード内のペイロード書き換えと元共用体のタグ上書きはいずれも `E1014` で拒否される。
+- **D3（`Place::element_step` と `in_pattern_borrow` による所有権規則）**: `Place` に `element_step` を追加し、`ELEMENT`（配列・リスト要素と `ListTail`）の排他借用を引き続き全 edition で `E1014` 拒否する一方、A42 のパターン束縛（`in_pattern_borrow`）および既存排他参照の再借用（`!added_fields`）は全 edition で許可し、ペイロード経由の明示フィールド借用（`ref mut st.n`）は A39 の edition 2027 ゲートに従わせる。
+- **D4（`Drop` 境界）**: A39 と同じく `Drop.drop` の外では `Drop` 共用体の `ref mut` 経由のペイロード更新を許可し（所有値からの部分 move は `E1012` 維持）、`Drop.drop` 内では `is_drop_receiver` により `match self with ...` を読み取り専用のまま維持して既存 `tests/fixtures/user_drop` との互換性を保ち、明示 `ref mut (deref self)` 等は `E1012` で拒否する。
+- **D5（ゼロコピー LLVM 下降と既存 IR 不変）**: `src/llvm_control.rs` の `match_expression` で `Borrow(_, true)` 束縛に対して `expression_mode(projection, false)`（`payload_pointer` の直接 `getelementptr`、再帰ノードではボックス内ペイロードへの `getelementptr`、ニッチ共用体ではスロット自身）を `bind_local` し、値コピー・配列クローンを一切発生させない。`ref U`・値 `U` の `match` は従来経路を通り IR 不変。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`: PASS
+- `node scripts/slot.mjs -- cargo clippy --workspace --all-targets -- -D warnings`: PASS
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --test suite_types --test suite_codegen`: 全 1,161 件 PASS（`suite_ownership` 400/400、`suite_codegen` 200/200、`suite_types` 561/561。CPU 競合で `Native -O3` タイムアウトした `anonymous_unions` 7 件も単独再実行で 7/7 PASS 確認）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend` / `--test suite_stdlib --test suite_concurrency`: 回帰なし全件 PASS
+- `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri borrowed_records`: 61 cases PASS（native / wasm32 の `-O0`・`-O3`、`live == 0`、`a42_compressor_and_if_let` = 125、`a42_recursive_tree_and_or_pattern` = 379）
+
