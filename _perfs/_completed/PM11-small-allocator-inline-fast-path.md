@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PM05](PM05-small-allocator.md), [F13](../../_features/_completed/F13-custom-allocators.md) |
 | 後続 | – |
-| 関連 | [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [C18](../../_features/C18-small-bytes-and-small-vec.md) |
+| 関連 | [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [C18](../../_features/_completed/C18-small-bytes-and-small-vec.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の `--allocator small` 実測と `src/runtime/heap-small.ll` 検査から起票） |
 | 承認 | 不要（公開 ABI・共有ライブラリ境界の解放契約・統計整合性を変えない内部ランタイム IR 改善。既定アロケータ切り替えを伴う場合のみ別途承認） |

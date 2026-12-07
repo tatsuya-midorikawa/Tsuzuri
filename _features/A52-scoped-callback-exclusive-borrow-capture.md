@@ -5,7 +5,7 @@
 | ID | A52 |
 | 優先度 | P2（ロック区間や `Routine.with_locked_thread`・`Array.update` 内で外側の可変状態・バッファを更新できない表現力制約を解消する） |
 | 規模 | L |
-| 依存 | [A13](_completed/A13-exclusive-borrow-fields.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [TZ06](_completed/TZ06-sync.md), ([PR27](../_perfs/PR27-higher-order-builtin-direct-call-and-stack-env.md)) |
+| 依存 | [A13](_completed/A13-exclusive-borrow-fields.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [TZ06](_completed/TZ06-sync.md), ([PR27](../_perfs/_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)) |
 | 後続 | – |
 | 関連 | [A30](_completed/A30-owned-function-from-borrowing-value.md), [A33](_completed/A33-remaining-store-soundness-holes.md), [M10](_completed/M10-objc-autorelease-pools.md) |
 | 状態 | todo |
@@ -56,7 +56,7 @@
 
 1. `src/check/checker_expr.rs` でスコープ付き同期コールバック位置に直接書かれたラムダに対し、排他借用捕捉を許可するコンテキストフラグを導入する。
 2. `src/ownership/checker_body.rs`・`src/ownership/call_facts.rs` で、ラムダが捕捉した排他借用を呼び出し式全体の排他アクセス＋A31 の書き込み先（`target`）として追跡し、ロック内部借用の漏洩（`E1013`）や他引数との競合（`E1014`）を既存の単一モデル（A33）の上で検査する。
-3. [PR27](../_perfs/PR27-higher-order-builtin-direct-call-and-stack-env.md) の直接展開／スタック環境と組み合わせ、捕捉された `ref mut` ポインタがヒープ確保ゼロで渡るようにする。
+3. [PR27](../_perfs/_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md) の直接展開／スタック環境と組み合わせ、捕捉された `ref mut` ポインタがヒープ確保ゼロで渡るようにする。
 
 ## テスト計画
 

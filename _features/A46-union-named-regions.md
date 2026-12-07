@@ -7,7 +7,7 @@
 | 規模 | L |
 | 依存 | [A02](_completed/A02-union-types.md), [A09](_completed/A09-named-lifetimes.md), [A12](_completed/A12-multiple-regions.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md) |
 | 後続 | – |
-| 関連 | [C03](_completed/C03-slices.md), [C17](C17-bump-arena-scoped-allocator.md), [PM01](../_perfs/_completed/PM01-value-layout.md) |
+| 関連 | [C03](_completed/C03-slices.md), [C17](_completed/C17-bump-arena-scoped-allocator.md), [PM01](../_perfs/_completed/PM01-value-layout.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの確保ボトルネック分析と `src/regions.rs` 調査から起票） |
 | 承認 | 要確認（非再帰 `union` の単一・複数 region 解禁範囲と、再帰 `union`／コレクション格納との境界規則の確定） |
@@ -43,7 +43,7 @@
     - `match` / `if let` でケースを分解してペイロードを取り出したときは、そのケースが持つ region スロットの loan のみを束縛変数へ引き継ぐ（`Integer n` のように借用を持たないケースを取り出した結果には loan が付かず、元のバッファ寿命に縛られない！）。
     - 排他借用ペイロード `ref mut {r} T` を持つケースについては、A13 の排他借用フィールド規則と同様に `Copy` 不可とし、単一所有・再借用規則と A31 の格納追跡を適用する。
     - `tzroutine` 捕捉・チャネル送信・region なし `Dyn.of` での脱出禁止（`E1013`）も借用レコードと同一規則で強制する。
-  - **Phase 2（必要に応じて検討）**: 再帰ボックスを持つ `union` や [C17](C17-bump-arena-scoped-allocator.md) のアリーナ確保スライス配列と組み合わせたネスト集約（例: `ArrayVal of ref {r} [RespView {r}]`）。なお通常のヒープ配列 `[T]` に排他参照を入れない不変条件は厳守する。
+  - **Phase 2（必要に応じて検討）**: 再帰ボックスを持つ `union` や [C17](_completed/C17-bump-arena-scoped-allocator.md) のアリーナ確保スライス配列と組み合わせたネスト集約（例: `ArrayVal of ref {r} [RespView {r}]`）。なお通常のヒープ配列 `[T]` に排他参照を入れない不変条件は厳守する。
 
 ## 設計
 

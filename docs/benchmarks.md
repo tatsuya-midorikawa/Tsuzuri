@@ -6913,6 +6913,23 @@ PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時の�
 | `serve` 経由 `check --no-kg`：単相関数本体の連続編集 | 572.1 | **172.5** | **0.302** |
 | `serve` 経由 `check --no-kg`：縮小計画切替 / 切替後の本体編集 | 661.4 / 957.4 | **290.9 / 169.5** | **0.440 / 0.177** |
 
+## バッチトレイン 5（PM14・D31・PB33・PR13・PM11・PR28、2026-12-07）
+
+バッチトレイン 5 で完了した標準ライブラリ・コード生成・メモリ最適化の代表実測値です（各チケット詳細: [PM14](../_perfs/_completed/PM14-hashmap-compact-slot-indices-and-scalar-keys.md)・[D31](../_features/_completed/D31-byte-writer-and-simd-escaping-primitives.md)・[PB33](../_perfs/_completed/PB33-on-demand-closure-adapters.md)・[PR13](../_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md)・[PM11](../_perfs/_completed/PM11-small-allocator-inline-fast-path.md)・[PR28](../_perfs/_completed/PR28-string-and-byte-literal-match-word-trie-lowering.md)）。
+
+- **条件**: Apple Silicon macOS（`darwin-arm64`）、`-O3`（明記のある項目は `-O0`）。PM14・D31 は 9 サンプル中央値、PM11 は `benchmarks/run-small.mjs --rounds 5`、その他はチケット記載の単独計測値。Linux・Windows 上での時間実測は未実施です。
+
+| 対象（チケット） | ワークロード・指標 | 変更前 | 変更後 | 比率 / 削減率 |
+| --- | --- | ---: | ---: | ---: |
+| `HashMap` スロット圧縮（PM14） | `100,000 × 16 要素 HashMap<i64, i64>`（`B1`）`slots` / 全体確保量 | 25.6 MB / 64.0 MB | **3.2 MB / 41.6 MB** | **−87.5% / −35.0%** |
+| `HashMap` スロット圧縮（PM14） | `354,297 要素 HashMap<i32, i32>`（`B4`）`slots` / 全体確保量 | 8.00 MiB / 14.05 MiB | **4.00 MiB / 9.41 MiB** | **−50.0% / −29.8%** |
+| `ByteWriter` SIMD エスケープ（D31） | 8 KiB HTML クリーン / 混在（9 サンプル中央値） | 10.658 µs / 10.217 µs | **0.704 µs / 5.332 µs** | **15.1× / 1.92×** |
+| `ByteWriter` SIMD エスケープ（D31） | 8 KiB JSON クリーン / 混在（9 サンプル中央値） | 11.512 µs / 9.352 µs | **0.494 µs / 2.941 µs** | **23.3× / 3.18×** |
+| クロージャアダプタ削減（PB33） | PX03 480 モジュール `--emit llvm -O0` IR サイズ | 16.9 MB | **13.17 MB** | **−23.0%** |
+| ゼロ初期化配列（PR13） | 64 MiB `Array.zero_create`＋先頭 4 KiB 書込み（`-O0` RSS / 100 回時間） | 65.69 MiB / 24,988 ms | **1.69 MiB / 1,340 ms** | **−97.4% / 18.6×** |
+| `--allocator small` 高速パス（PM11） | `tree_transform` / `binary_trees` / `tokenize`（`-O3`） | 8.080 / 11.92 / 6.838 ms | **7.252 / 10.88 / 6.696 ms** | **−10.2% / −8.7% / −2.1%** |
+| リテラル `match` ワード木（PR28） | 14 ルート HTTP ディスパッチ（3,200 万回、`-O3`） | 528.4 ms（線形 `if-elif`） | **311.9 ms** | **1.69×** |
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

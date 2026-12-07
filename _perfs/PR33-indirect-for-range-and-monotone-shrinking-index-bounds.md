@@ -8,13 +8,13 @@
 | 規模 | M |
 | 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), [PR09](_completed/PR09-collection-length-nonnegative-facts.md), [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) |
 | 後続 | – |
-| 関連 | [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../_features/C22-priority-queue-four-ary-heap.md), [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
+| 関連 | [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../_features/_completed/C22-priority-queue-four-ary-heap.md), [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 最速 CSR＋4 分ヒープ実装の `-O3` LLVM IR 精査と `src/ranges.rs`・`src/ranges_flow.rs` の未証明パターン特定から起票） |
 | 承認 | 不要（トラップの有無・種類・評価順序を一切変えない健全な範囲証明規則の追加） |
 | 改善する劣位 | ① `src/ranges.rs` の `half_open_loop_kind` が `0 ..< xs.length`（始点リテラル `0`・終端 `xs.length`）しか扱えず、CSR やスライス窓の `for idx in beg ..< fin` で毎回境界検査が残る点、② `sift_up` 等の単調縮小添字 `p = (i - 1) >>> K`（`0 < i < data.length`）が `let mut` 変更で棄却され毎段 2 回の `@llvm.trap` 分岐が残る点 |
 | 主な影響ファイル | `src/ranges.rs`, `src/ranges_flow.rs`, `src/ranges_intervals.rs`, `tests/bounds_checks.rs`, `docs/architecture.md`, `docs/benchmarks.md` |
-| 計測対象 | CSR グラフ探索（Dijkstra / BFS）・疎行列 CSR 積・4 分ヒープ `PriorityQueue`（[C22](../_features/C22-priority-queue-four-ary-heap.md)）の残存 `@llvm.trap` 数と `-O3` 実行時間（native / WASM） |
+| 計測対象 | CSR グラフ探索（Dijkstra / BFS）・疎行列 CSR 積・4 分ヒープ `PriorityQueue`（[C22](../_features/_completed/C22-priority-queue-four-ary-heap.md)）の残存 `@llvm.trap` 数と `-O3` 実行時間（native / WASM） |
 
 ## 目的
 

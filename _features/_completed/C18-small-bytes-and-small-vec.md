@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A16](A16-fixed-arrays.md), [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), ([A41](../A41-fixed-array-mutable-slice.md)), ([A45](../A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
-| 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [PM03](../../_perfs/_completed/PM03-compact-strings.md), [PM11](../../_perfs/PM11-small-allocator-inline-fast-path.md) |
+| 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [PM03](../../_perfs/_completed/PM03-compact-strings.md), [PM11](../../_perfs/_completed/PM11-small-allocator-inline-fast-path.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 短応答・キー構築のヒープ確保分析から起票） |
 | 承認 | 自律確定（opt-in 二段構成 `std/SmallBytes.tz`（30 バイトインライン・64 バイト値サイズ）＋ `std/SmallVec.tz`（`SmallVec<'a, const N: i64>`）を採用） |

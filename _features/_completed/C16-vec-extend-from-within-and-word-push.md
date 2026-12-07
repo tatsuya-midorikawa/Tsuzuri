@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](C02-growable-vec.md), [C14](C14-vec-bulk-extend-and-slice-views.md), [D18](D18-unaligned-byte-word-load-store.md) |
 | 後続 | – |
-| 関連 | [C13](C13-array-bulk-memcpy-and-copy-within.md), [PR13](../../_perfs/PR13-zero-init-array-calloc-and-memset.md), [D24](../D24-branchless-select-and-periodic-repeat-copy.md) |
+| 関連 | [C13](C13-array-bulk-memcpy-and-copy-within.md), [PR13](../../_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md), [D24](../D24-branchless-select-and-periodic-repeat-copy.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の出力バッファ設計と [C14](C14-vec-bulk-extend-and-slice-views.md)・[D18](D18-unaligned-byte-word-load-store.md) の境界分析から起票） |
 | 承認 | 委任で決定（公開 API 名と配置先は下の「決定事項」の D1・D2。`Vec.resize` は D8 で対象外） |

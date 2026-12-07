@@ -8,7 +8,7 @@
 | 規模 | S〜M |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [D28](../_features/_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [PB33](PB33-on-demand-closure-adapters.md) |
+| 関連 | [D28](../_features/_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [PB33](_completed/PB33-on-demand-closure-adapters.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（D28 の実装で、`Json.parse` の重複キー検査に組み込みの `Array.__sort_with` を使うと 1000 キーで 14,866 回確保・約 152 µs となり、独自のマージソートに切り替えた調査から起票） |
 | 承認 | 不要（整列の結果・安定性・比較の回数と順序・トラップを変えない内部の下降の変更） |
