@@ -168,8 +168,8 @@ fn pruning_only_removes_unreachable_definitions() {
     let pruned = defined(&executable(SOURCE, false).ir);
     let full = defined(&unpruned(SOURCE, false).ir);
     let removed: Vec<_> = full.difference(&pruned).cloned().collect();
-    // The function and the closure body of its lambda.
-    assert_eq!(removed, ["tz.apply.Main.unused.0", "tz.fn.Main.unused"]);
+    // Only the unreachable function itself is removed; unused closure adapters are no longer emitted (PB33).
+    assert_eq!(removed, ["tz.fn.Main.unused"]);
     assert!(pruned.is_subset(&full));
 }
 
