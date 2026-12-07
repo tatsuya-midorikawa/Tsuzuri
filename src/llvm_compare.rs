@@ -24,13 +24,16 @@ impl FunctionEmitter<'_, '_> {
             unreachable!()
         };
         let count = target.parameters.len();
-        let arguments = parameters
-            .iter()
-            .zip(values)
-            .take(count)
-            .map(|(ty, value)| format!("{} {value}", self.ty(ty)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut passed = Vec::with_capacity(count);
+        for (ty, value) in parameters.iter().zip(values).take(count) {
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let slot = self.spill(ty, value);
+                passed.push(format!("ptr {slot}"));
+            } else {
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
+        let arguments = passed.join(", ");
         let mut result = self.value(format!(
             "call {} @tz.fn.{}({arguments})",
             self.ty(&target.signature.result),

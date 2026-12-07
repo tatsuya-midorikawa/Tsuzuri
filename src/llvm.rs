@@ -5983,12 +5983,16 @@ fn closure_wrappers(
                 values.push(apply.closure_capture_value(function, count, index, "%env"));
             }
             values.push("%argument".into());
-            let arguments = values
-                .iter()
-                .zip(&function.signature.parameters)
-                .map(|(value, ty)| format!("{} {value}", apply.ty(ty)))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let mut passed = Vec::with_capacity(values.len());
+            for (value, ty) in values.iter().zip(&function.signature.parameters) {
+                if facts::promoted_byval_param(ty, module).is_some() {
+                    let slot = apply.spill(ty, value);
+                    passed.push(format!("ptr {slot}"));
+                } else {
+                    passed.push(format!("{} {value}", apply.ty(ty)));
+                }
+            }
+            let arguments = passed.join(", ");
             let result = apply.ty(&function.signature.result);
             let value = apply.value(format!("call {result} @tz.fn.{name}({arguments})"));
             let release = apply.label();
@@ -6062,14 +6066,21 @@ fn closure_wrappers(
                     let pointer = apply.value(format!(
                         "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
                     ));
-                    let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
-                    values.push(format!("{} {value}", apply.ty(ty)));
+                    if facts::promoted_byval_param(ty, module).is_some() {
+                        values.push(format!("ptr {pointer}"));
+                    } else {
+                        let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                        values.push(format!("{} {value}", apply.ty(ty)));
+                    }
                 }
                 if count < arity {
-                    values.push(format!(
-                        "{} %argument",
-                        apply.ty(&function.signature.parameters[count])
-                    ));
+                    let ty = &function.signature.parameters[count];
+                    if facts::promoted_byval_param(ty, module).is_some() {
+                        let slot = apply.spill(ty, "%argument");
+                        values.push(format!("ptr {slot}"));
+                    } else {
+                        values.push(format!("{} %argument", apply.ty(ty)));
+                    }
                 }
                 let result = apply.ty(&function.signature.result);
                 let value = apply.value(format!("call {result} {worker}({})", values.join(", ")));
@@ -6095,12 +6106,16 @@ fn closure_wrappers(
             apply.instruction(format!("call void @tz.free(ptr {env})"));
         }
         let (value, result) = if values.len() == arity {
-            let arguments = values
-                .iter()
-                .zip(&function.signature.parameters)
-                .map(|(value, ty)| format!("{} {value}", apply.ty(ty)))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let mut passed = Vec::with_capacity(values.len());
+            for (value, ty) in values.iter().zip(&function.signature.parameters) {
+                if facts::promoted_byval_param(ty, module).is_some() {
+                    let slot = apply.spill(ty, value);
+                    passed.push(format!("ptr {slot}"));
+                } else {
+                    passed.push(format!("{} {value}", apply.ty(ty)));
+                }
+            }
+            let arguments = passed.join(", ");
             let value = apply.value(format!(
                 "call {} @tz.fn.{name}({arguments})",
                 apply.ty(&function.signature.result)
@@ -6618,11 +6633,16 @@ fn dyn_adapter(
         values.push((ty.clone(), format!("%a{index}")));
     }
     let count = function.parameters.len();
-    let direct = values[..count]
-        .iter()
-        .map(|(ty, value)| format!("{} {value}", adapter.ty(ty)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut passed = Vec::with_capacity(count);
+    for (ty, value) in &values[..count] {
+        if facts::promoted_byval_param(ty, module).is_some() {
+            let slot = adapter.spill(ty, value);
+            passed.push(format!("ptr {slot}"));
+        } else {
+            passed.push(format!("{} {value}", adapter.ty(ty)));
+        }
+    }
+    let direct = passed.join(", ");
     let emitted_name = adapter.globals.function_name(id).to_owned();
     let mut ty = function.signature.as_type().after_arguments(count);
     let mut value = adapter.value(format!(
@@ -8770,6 +8790,8 @@ struct FunctionEmitter<'a, 'b> {
     specializations: &'b mut Specializations,
     known_closures: BTreeMap<usize, ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
+    mutable_locals: BTreeSet<usize>,
+    self_tail_slots: BTreeMap<usize, String>,
     single_use: BTreeSet<usize>,
     last_uses: last_use::LastUses,
     moving_bindings: BTreeSet<usize>,

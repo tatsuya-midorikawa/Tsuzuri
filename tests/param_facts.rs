@@ -594,3 +594,313 @@ def wide :: ref mut [i64..] -> ref Wide -> unit = \out w ->
         assert_eq!(wide[17], "argument 1 field 15");
     }
 }
+
+#[test]
+fn large_frozen_copy_arguments_promote_to_readonly_nocapture_pointers() {
+    let source = r#"
+record R32 { a: i64, b: i64, c: i64, d: i64 }
+record Limits { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64 }
+record HasString { text: string, a: i64, b: i64, c: i64, d: i64 }
+record HasAtomic { cell: Atomic<i64>, a: i64, b: i64, c: i64, d: i64 }
+record HasLoan {r} { ptr: ref {r} i64, a: i64, b: i64, c: i64, d: i64 }
+
+def small_rec :: R32 -> i64 = \x -> x.a + x.d
+def small_tup :: (i64 * i64 * i64 * i64) -> i64 = \x -> match x with | (a, _, _, d) -> a + d
+def small_arr :: [i64; 4] -> i64 = \x -> x[0] + x[3]
+
+def big_rec :: Limits -> i64 = \x -> x.a + x.f
+def big_tup :: (i64 * i64 * i64 * i64 * i64) -> i64 = \x -> match x with | (a, _, _, _, e) -> a + e
+def big_arr :: [i64; 5] -> i64 = \x -> x[0] + x[4]
+def big_bytes :: [ubyte; 33] -> ubyte = \x -> x[0] + x[32]
+
+def noncopy_rec :: HasString -> i64 = \x -> x.a + x.text.length
+def atomic_rec :: HasAtomic -> i64 = \x -> x.a + Atomic.load (ref x.cell)
+def loan_rec {r} :: HasLoan {r} -> i64 = \x -> deref x.ptr + x.a
+
+def call_big :: i64
+fn call_big =
+    let lim = Limits { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }
+    big_rec lim
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        // <= 32B Copy aggregates stay by-value.
+        assert!(
+            !header(&ir, "small_rec").contains("ptr "),
+            "{}",
+            header(&ir, "small_rec")
+        );
+        assert!(
+            !header(&ir, "small_tup").contains("ptr "),
+            "{}",
+            header(&ir, "small_tup")
+        );
+        assert!(
+            !header(&ir, "small_arr").contains("ptr "),
+            "{}",
+            header(&ir, "small_arr")
+        );
+
+        // > 32B frozen Copy records, tuples, and fixed arrays promote to readonly nocapture ptr.
+        assert!(
+            header(&ir, "big_rec").contains(
+                "ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0"
+            ),
+            "{}",
+            header(&ir, "big_rec")
+        );
+        assert!(
+            header(&ir, "big_rec").contains("memory(argmem: read)"),
+            "{}",
+            header(&ir, "big_rec")
+        );
+        assert!(
+            header(&ir, "big_tup").contains(
+                "ptr readonly nocapture noundef nonnull align 8 dereferenceable(40) %arg0"
+            ),
+            "{}",
+            header(&ir, "big_tup")
+        );
+        assert!(
+            header(&ir, "big_arr").contains(
+                "ptr readonly nocapture noundef nonnull align 8 dereferenceable(40) %arg0"
+            ),
+            "{}",
+            header(&ir, "big_arr")
+        );
+        assert!(
+            header(&ir, "big_bytes").contains(
+                "ptr readonly nocapture noundef nonnull align 1 dereferenceable(33) %arg0"
+            ),
+            "{}",
+            header(&ir, "big_bytes")
+        );
+
+        // Non-Copy, interior-mutable, and loan-carrying records are NOT promoted.
+        assert!(
+            !header(&ir, "noncopy_rec").contains("dereferenceable("),
+            "{}",
+            header(&ir, "noncopy_rec")
+        );
+        assert!(
+            !header(&ir, "atomic_rec").contains("dereferenceable("),
+            "{}",
+            header(&ir, "atomic_rec")
+        );
+        assert!(
+            !header(&ir, "loan_rec").contains("dereferenceable("),
+            "{}",
+            header(&ir, "loan_rec")
+        );
+
+        // Caller passes stack slot pointer directly with no whole-struct reload or copy.
+        let caller = function(&ir, "call_big");
+        assert!(
+            caller.contains("call i64 @tz.fn.Main.big_rec(ptr %"),
+            "{caller}"
+        );
+        assert!(
+            !caller.contains("load %\"tz.record.Main.Limits\""),
+            "caller should not reload the promoted record before calling:\n{caller}"
+        );
+        // Callee reads fields directly through `%p0` without an alloca copy.
+        let callee = function(&ir, "big_rec");
+        assert!(
+            !callee.contains("alloca %\"tz.record.Main.Limits\""),
+            "callee should not allocate a local copy for an immutable promoted param:\n{callee}"
+        );
+    }
+}
+
+#[test]
+fn promoted_byval_preserves_evaluation_order_aliasing_closures_and_tail_calls() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64 }
+
+def make_big :: i64 -> Big
+fn make_big base =
+    Big { a: base, b: base + 1, c: base + 2, d: base + 3, e: base + 4, f: base + 5 }
+
+def sum_big :: Big -> i64
+fn sum_big x = x.a + x.b + x.c + x.d + x.e + x.f
+
+def take_two :: Big -> i64 -> i64
+fn take_two x extra = x.a * 100 + x.f + extra
+
+def mutate_and_read :: Big -> ref mut Big -> i64
+fn mutate_and_read snapshot target =
+    deref target = make_big 900
+    snapshot.a * 1000 + target.a
+
+def add_two :: Big -> Big -> i64
+fn add_two x y = x.a + y.f
+
+def consume_arr :: [Big] -> i64
+fn consume_arr xs = xs.length
+
+def apply_fn :: (Big -> i64) -> Big -> i64
+fn apply_fn f x = f x
+
+def rec self_const :: Big -> i64 -> i64 -> i64
+fn rec self_const cfg n acc =
+    if n == 0 then acc + cfg.f
+    else self_const cfg (n - 1) (acc + cfg.a)
+
+def rec self_swap :: Big -> Big -> i64 -> i64
+fn rec self_swap x y n =
+    if n == 0 then x.a * 10 + y.a
+    else self_swap y x (n - 1)
+
+def rec self_update :: Big -> i64 -> i64
+fn rec self_update cur n =
+    if n == 0 then cur.a
+    else self_update ({ cur with a: cur.a + 1 }) (n - 1)
+
+def rec even_fwd :: Big -> i64 -> i64
+fn rec even_fwd cfg n =
+    if n == 0 then cfg.a
+    else odd_fwd cfg (n - 1)
+
+def rec odd_fwd :: Big -> i64 -> i64
+fn rec odd_fwd cfg n =
+    if n == 0 then cfg.f
+    else even_fwd cfg (n - 1)
+
+def rec even_local :: Big -> i64 -> i64
+fn rec even_local cur n =
+    if n == 0 then cur.a
+    else
+        let next = { cur with a: cur.a + 1 }
+        odd_local next (n - 1)
+
+def rec odd_local :: Big -> i64 -> i64
+fn rec odd_local cur n =
+    if n == 0 then cur.a
+    else
+        let next = { cur with a: cur.a + 2 }
+        even_local next (n - 1)
+
+test "evaluation order, aliasing, heap UAF guard, closures, and tail calls" =
+    // 1. Later argument mutates `mut x` after argument 0 snapshots it.
+    let mut x = make_big 1
+    let r1 = take_two x ({ x = make_big 99; 7 })
+    Test.is_true (r1 == 113 && x.a == 99)
+
+    // 2. Passing `mut x` by value alongside `ref mut x` preserves snapshot isolation.
+    let mut y = make_big 5
+    let r2 = mutate_and_read y (ref mut y)
+    Test.is_true (r2 == 5900 && y.a == 900)
+
+    // 3. Reading `arr[0]` before a later argument consumes and frees `arr`.
+    let arr = [make_big 3, make_big 4]
+    let r3 = take_two arr[0] (consume_arr arr)
+    Test.is_true (r3 == 310)
+
+    // 4. Dual immutable alias (`add_two a a`) is sound.
+    let a = make_big 10
+    Test.is_true (add_two a a == 25)
+
+    // 5. Partial application, closure adapter, and higher-order call.
+    let partial = add_two a
+    let b = make_big 20
+    Test.is_true (partial b == 35)
+    Test.is_true (apply_fn sum_big a == 75)
+    let known = \r -> sum_big r + 1
+    Test.is_true (known a == 76)
+
+    // 6. Self tail recursion: unchanged config, swap, and update.
+    Test.is_true (self_const a 100 0 == 1015)
+    Test.is_true (self_swap a b 5 == 210)
+    Test.is_true (self_swap a b 6 == 120)
+    Test.is_true (self_update a 20 == 30)
+
+    // 7. Mutual tail recursion: forwarding param (musttail) and local update (UAR-safe).
+    Test.is_true (even_fwd a 100 == 10)
+    Test.is_true (even_fwd a 101 == 15)
+    Test.is_true (even_local a 10 == 25)
+    Test.is_true (even_local a 11 == 26)
+"#;
+    let module = analyze(source).unwrap();
+    let ir = emit(source, false);
+    // Forwarding caller-owned promoted parameter keeps `musttail`.
+    assert!(
+        function(&ir, "even_fwd").contains("musttail call i64 @tz.fn.Main.odd_fwd(ptr %p0,"),
+        "{}",
+        function(&ir, "even_fwd")
+    );
+    // Passing a local `Big` record to a mutual partner must NOT emit `musttail` (prevents UAR).
+    assert!(
+        !function(&ir, "even_local").contains("musttail call"),
+        "{}",
+        function(&ir, "even_local")
+    );
+    assert!(
+        !function(&ir, "odd_local").contains("musttail call"),
+        "{}",
+        function(&ir, "odd_local")
+    );
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn promoted_byval_pb07_split_compilation_matches_across_units() {
+    let sources = &[
+        (
+            "Helper.tz",
+            "record Limits { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64 }\n\
+             def score :: Limits -> [i64; 16] -> i64\n\
+             fn score lim arr = lim.a + lim.f + arr[0] + arr[15]\n",
+        ),
+        (
+            "Main.tz",
+            "def run :: i64\n\
+             fn run =\n\
+                 let lim = Helper.Limits { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }\n\
+                 let arr: [i64; 16] = FixedArray.init (\\i -> i * 2)\n\
+                 Helper.score lim arr\n",
+        ),
+    ];
+    let module = tsuzuri::analyze_modules(sources).unwrap();
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    let units = llvm::split::split(&llvm::split::SplitInput {
+        ir: &ir,
+        modules: &["Helper", "Main"],
+    })
+    .unwrap();
+    let helper_unit = units.iter().find(|u| u.name == "m.Helper").unwrap();
+    let main_unit = units.iter().find(|u| u.name == "m.Main").unwrap();
+    assert!(
+        helper_unit.text.contains(
+            "define hidden i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0, ptr readonly nocapture noundef nonnull align 8 dereferenceable(128) %arg1)"
+        ),
+        "{}",
+        helper_unit.text
+    );
+    assert!(
+        main_unit.text.contains(
+            "declare hidden i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48), ptr readonly nocapture noundef nonnull align 8 dereferenceable(128))"
+        ),
+        "{}",
+        main_unit.text
+    );
+}

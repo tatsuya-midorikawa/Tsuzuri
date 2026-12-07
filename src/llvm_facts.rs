@@ -3,6 +3,46 @@ use super::*;
 
 const BUDGET: usize = 200_000;
 
+/// Minimum portable lower-bound size (in bytes) above which an immutable `Copy` aggregate
+/// value parameter is promoted to a read-only pointer in internal function signatures (PR20).
+pub(in crate::llvm) const PROMOTED_BYVAL_THRESHOLD: usize = 32;
+
+/// Whether a value parameter of type `ty` is promoted to
+/// `ptr readonly nocapture noundef nonnull align A dereferenceable(S)` in internal
+/// `@tz.fn.*` / `@tz.specialized.*` signatures (PR20). Depends only on `(ty, module)` so
+/// PB07 split codegen units agree on declarations without inspecting callee bodies.
+pub(in crate::llvm) fn promoted_byval_param(
+    ty: &Type,
+    module: &CheckedModule,
+) -> Option<(usize, usize)> {
+    if !matches!(
+        ty,
+        Type::Record(..) | Type::Tuple(..) | Type::FixedArray(..)
+    ) {
+        return None;
+    }
+    let types = module.types();
+    if !ty.is_copy(&types)
+        || ty.needs_drop(&types)
+        || !ty.is_frozen(&types)
+        || ty.carries_loans(&types)
+    {
+        return None;
+    }
+    let (size, align) = layout_bound(ty, module, true);
+    (size > PROMOTED_BYVAL_THRESHOLD).then_some((size, align))
+}
+
+/// The LLVM IR parameter type of an internal `@tz.fn.*` / `@tz.specialized.*` parameter:
+/// `ptr` when PR20 promotes a large frozen `Copy` aggregate, otherwise `llvm_type(ty, module)`.
+pub(in crate::llvm) fn param_llvm_type(ty: &Type, module: &CheckedModule) -> String {
+    if promoted_byval_param(ty, module).is_some() {
+        "ptr".into()
+    } else {
+        llvm_type(ty, module)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Metadata {
     tbaa: BTreeMap<String, usize>,
@@ -52,6 +92,11 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
             let ty = &parameter.ty;
             if scalar(ty) {
                 return " noundef".into();
+            }
+            if let Some((size, align)) = promoted_byval_param(ty, module) {
+                return format!(
+                    " readonly nocapture noundef nonnull align {align} dereferenceable({size})"
+                );
             }
             let Type::Reference(target, mutable) = ty else {
                 return String::new();
@@ -135,6 +180,7 @@ impl FunctionEmitter<'_, '_> {
 enum Origin {
     Stack,
     Argument(usize),
+    ReadOnlyArgument,
     Buffer(usize),
     Allocation,
     Descriptor(usize),
@@ -511,6 +557,10 @@ fn provenance(
     let mut records = BTreeMap::new();
     for (index, parameter) in function.parameters.iter().enumerate() {
         let ty = &parameter.ty;
+        if promoted_byval_param(ty, module).is_some() {
+            values.insert(format!("%p{index}"), Origin::ReadOnlyArgument);
+            continue;
+        }
         let Type::Reference(target, exclusive) = ty else {
             continue;
         };
@@ -808,7 +858,7 @@ fn memory_effects(
         if let Some((_, address, storing)) = access(rhs) {
             match values.get(address) {
                 Some(Origin::Stack) => {}
-                Some(Origin::Argument(_)) => {
+                Some(Origin::Argument(_) | Origin::ReadOnlyArgument) => {
                     read |= !storing;
                     write |= storing;
                 }
