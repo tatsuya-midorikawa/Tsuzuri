@@ -466,3 +466,56 @@ fn identity_concat_copy n =
     let original = (if n == 0 then "ab" else "abcd") + "!"
     let copied = to_string (clone_string ref original)
     original.length * 10 + copied.length
+
+export def promoted_zero_create :: i64
+fn promoted_zero_create =
+    let mut buf: [ubyte] = Array.zero_create 160
+    Array.write 0 65ubyte (ref mut buf[0..<160])
+    Array.write 159 10ubyte (ref mut buf[0..<160])
+    buf[0] as i64 + buf[1] as i64 + buf[159] as i64 + buf.length
+
+export def promoted_create :: i64
+fn promoted_create =
+    let mut buf = Array.create 32 7i64
+    Array.write 5 100i64 (ref mut buf)
+    buf[0] + buf[5] + buf[31]
+
+export def promoted_new_array :: i64
+fn promoted_new_array =
+    let mut buf = new [i64](16, \i -> i * 2)
+    Array.write 1 99i64 (ref mut buf[4..<12])
+    buf[0] + buf[5] + buf[15]
+
+export def promoted_loop_rezero :: own i64 -> i64
+fn promoted_loop_rezero rounds =
+    let mut ok = 0i64
+    for r in 0 ..< rounds do
+        let mut buf: [ubyte] = Array.zero_create 64
+        if buf[0] == 0ubyte && buf[63] == 0ubyte then ok = ok + 1 else ()
+        Array.write 0 ((r + 1) as ubyte) (ref mut buf)
+        Array.write 63 255ubyte (ref mut buf)
+    ok
+
+export def promoted_oversized :: i64
+fn promoted_oversized =
+    let buf: [ubyte] = Array.zero_create 4096
+    buf.length + buf[0] as i64
+
+def make_promoted_escape :: [ubyte]
+fn make_promoted_escape =
+    let buf: [ubyte] = Array.zero_create 32
+    buf
+
+export def promoted_escape :: i64
+fn promoted_escape =
+    let buf = make_promoted_escape()
+    buf.length + buf[0] as i64
+
+export def promoted_budget :: i64
+fn promoted_budget =
+    let a: [ubyte] = Array.zero_create 900
+    let b: [ubyte] = Array.zero_create 900
+    let c: [ubyte] = Array.zero_create 900
+    let d: [ubyte] = Array.zero_create 900
+    let e: [ubyte] = Array.zero_create 900
+    a.length + b.length + c.length + d.length + e.length

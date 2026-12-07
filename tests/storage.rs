@@ -596,3 +596,303 @@ fn domain_run_and_higher_order_builtin_closures_use_stack_environments() {
         }
     }
 }
+
+#[test]
+fn promoted_constant_arrays_use_entry_block_allocas_and_respect_limits() {
+    let source = "\
+def zero_buf :: i64
+fn zero_buf = {
+    let mut buf: [ubyte] = Array.zero_create 160;
+    Array.write 0 65ubyte (ref mut buf[0..<160]);
+    buf[0] as i64 + buf[159] as i64 + buf.length
+}
+
+def create_buf :: i64
+fn create_buf = {
+    let mut buf = Array.create 32 7i64;
+    Array.write 4 99i64 (ref mut buf);
+    buf[0] + buf[4] + buf[31]
+}
+
+def new_buf :: i64
+fn new_buf = {
+    let mut buf = new [i64](16, \\i -> i * 2);
+    Array.write 2 50i64 (ref mut buf[1..<10]);
+    buf[0] + buf[3] + buf[15]
+}
+
+def init_buf :: i64
+fn init_buf = {
+    let buf = Array.init 16 (\\i -> i + 1);
+    buf[0] + buf[15]
+}
+
+def loop_rezero :: i64 -> i64
+fn loop_rezero n = {
+    let mut total = 0i64;
+    for r in 0 ..< n do {
+        let mut buf: [ubyte] = Array.zero_create 64;
+        total = total + buf[0] as i64;
+        Array.write 0 ((r + 1) as ubyte) (ref mut buf)
+    };
+    total
+}
+
+def oversized_buf :: i64
+fn oversized_buf = {
+    let buf: [ubyte] = Array.zero_create 4096;
+    buf.length + buf[0] as i64
+}
+
+def budget_buf :: i64
+fn budget_buf = {
+    let a: [ubyte] = Array.zero_create 900;
+    let b: [ubyte] = Array.zero_create 900;
+    let c: [ubyte] = Array.zero_create 900;
+    let d: [ubyte] = Array.zero_create 900;
+    let e: [ubyte] = Array.zero_create 900;
+    a.length + b.length + c.length + d.length + e.length
+}
+
+def rec recursive_buf :: i64 -> i64
+fn rec recursive_buf n = {
+    let buf: [ubyte] = Array.zero_create 64;
+    if n == 0 then buf.length else buf.length + recursive_buf (n - 1)
+}
+
+def escape_buf :: [ubyte]
+fn escape_buf = {
+    let buf: [ubyte] = Array.zero_create 32;
+    buf
+}
+
+def negative_buf :: i64
+fn negative_buf = {
+    let buf: [ubyte] = Array.zero_create (-1);
+    buf.length
+}
+";
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+
+        let zero = function(&ir, "zero_buf");
+        assert!(
+            entry(zero).contains("alloca [160 x i8], align 16"),
+            "{zero}"
+        );
+        assert!(zero.contains("@llvm.memset.p0."), "{zero}");
+        assert!(!zero.contains("@tz.alloc("), "{zero}");
+
+        let created = function(&ir, "create_buf");
+        assert!(
+            entry(created).contains("alloca [32 x i64], align 16"),
+            "{created}"
+        );
+        assert!(!created.contains("@tz.alloc("), "{created}");
+
+        let newly = function(&ir, "new_buf");
+        assert!(
+            entry(newly).contains("alloca [16 x i64], align 16"),
+            "{newly}"
+        );
+        assert!(!newly.contains("@tz.alloc("), "{newly}");
+
+        let inited = function(&ir, "init_buf");
+        assert!(
+            entry(inited).contains("alloca [16 x i64], align 16"),
+            "{inited}"
+        );
+        assert!(!inited.contains("@tz.alloc("), "{inited}");
+
+        let looped = function(&ir, "loop_rezero");
+        let (before, after) = looped.split_once("\nloop:\n").unwrap();
+        assert!(before.contains("alloca [64 x i8], align 16"), "{looped}");
+        assert!(!after.contains(" alloca "), "{looped}");
+        assert!(after.contains("@llvm.memset.p0."), "{looped}");
+        assert!(after.contains("@llvm.lifetime.start.p0(i64 64"), "{looped}");
+        assert!(after.contains("@llvm.lifetime.end.p0(i64 64"), "{looped}");
+        assert!(!looped.contains("@tz.alloc("), "{looped}");
+
+        let oversized = function(&ir, "oversized_buf");
+        assert!(
+            !entry(oversized).contains("alloca [4096 x i8]"),
+            "{oversized}"
+        );
+        assert!(
+            oversized.contains("@tz.fn.Array.zero_create"),
+            "{oversized}"
+        );
+
+        let budget = function(&ir, "budget_buf");
+        assert_eq!(
+            entry(budget).matches("alloca [900 x i8], align 16").count(),
+            4,
+            "{budget}"
+        );
+        assert_eq!(
+            budget.matches("@tz.fn.Array.zero_create").count(),
+            1,
+            "{budget}"
+        );
+
+        let recursive = function(&ir, "recursive_buf");
+        assert!(
+            !entry(recursive).contains("alloca [64 x i8]"),
+            "{recursive}"
+        );
+        assert!(
+            recursive.contains("@tz.fn.Array.zero_create"),
+            "{recursive}"
+        );
+
+        let escaping = function(&ir, "escape_buf");
+        assert!(!entry(escaping).contains("alloca [32 x i8]"), "{escaping}");
+        assert!(escaping.contains("@tz.fn.Array.zero_create"), "{escaping}");
+
+        let negative = function(&ir, "negative_buf");
+        assert!(!entry(negative).contains("alloca ["), "{negative}");
+        assert!(negative.contains("@tz.fn.Array.zero_create"), "{negative}");
+    }
+
+    let routine_ir = emit(
+        "def spawn_buf :: i64
+         fn spawn_buf = {
+             tzroutine {
+                 let buf: [ubyte] = Array.zero_create 64;
+                 let _n = buf.length
+             };
+             0
+         }",
+        false,
+    );
+    assert!(
+        !routine_ir.contains("alloca [64 x i8]"),
+        "tzroutine body must keep heap storage:\n{routine_ir}"
+    );
+}
+
+#[test]
+fn promoted_constant_arrays_execute_with_zero_allocs_drop_and_traps() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let portable = "\
+record Tracked { value: i64, log: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop item = {
+        let _ = Atomic.fetch_add (Arc.get (ref item.log)) item.value;
+        ()
+    }
+}
+
+def bump :: ref mut i64 -> i64
+fn bump slot = {
+    deref slot = deref slot + 1;
+    deref slot
+}
+
+test \"Array.zero_create, Array.create, and new [T](N, f) allocate zero with exclusive slice writes\" =
+    let start = Alloc.snapshot ()
+    let mut z: [ubyte] = Array.zero_create 160
+    Array.write 0 65ubyte (ref mut z[0..<160])
+    Array.write 159 90ubyte (ref mut z[0..<160])
+    let mut c = Array.create 32 7i64
+    Array.write 3 100i64 (ref mut c)
+    let mut a = new [i64](16, \\i -> i * 2)
+    Array.write 1 50i64 (ref mut a[4..<12])
+    let mut r: [r64] = Array.zero_create 8
+    let half: r64 = 1 / 2
+    let r_ok = (r[0] + half) == half && (r[7] + half) == half
+    let total = z[0] as i64 + z[1] as i64 + z[159] as i64 + c[0] + c[3] + c[31] + a[0] + a[5] + a[15]
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.frees == 0 && r_ok && total == 65 + 0 + 90 + 7 + 100 + 7 + 0 + 50 + 30)
+
+test \"loop re-zeroes stack Array.zero_create on every iteration\" =
+    let start = Alloc.snapshot ()
+    let mut clean = true
+    for iter in 0 ..< 50 do
+        let mut buf: [ubyte] = Array.zero_create 64
+        for j in 0 ..< 64 do
+            if buf[j] != 0ubyte then clean = false else ()
+        Array.fill 0 64 255ubyte (ref mut buf)
+        Array.write 0 ((iter + 1) as ubyte) (ref mut buf)
+    let used = Alloc.since start
+    Test.is_true (clean && used.allocs == 0 && used.frees == 0)
+
+test \"non-Copy Drop elements in promoted array inside loop drop completely without leaks\" =
+    let log = Arc.new (Atomic.create 0i64)
+    let log_ref = ref log
+    let start = Alloc.snapshot ()
+    for iter in 0 ..< 4 do
+        let mut items = new [Tracked](3, \\i -> Tracked { value: iter * 10 + i + 1, log: Arc.share log_ref })
+        Array.write 0 (Tracked { value: 100, log: Arc.share log_ref }) (ref mut items)
+        let _ = items.length
+        ()
+    let used = Alloc.since start
+    // Each iteration drops: overwritten elem0 (iter*10+1), then on scope exit 100 + (iter*10+2) + (iter*10+3).
+    // Sum over iter=0..3: (1+2+3+100) + (11+12+13+100) + (21+22+23+100) + (31+32+33+100) = 604.
+    Test.is_true (Atomic.load (Arc.get log_ref) == 604 && used.allocs == used.frees)
+
+test \"zero-length promoted arrays still evaluate side effects and allocate zero\" =
+    let mut hits = 0i64
+    let start = Alloc.snapshot ()
+    let z: [ubyte] = Array.zero_create 0
+    let c = Array.create 0 (bump (ref mut hits))
+    let n = new [i64](0, { let _ = bump (ref mut hits); \\i -> i })
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.frees == 0 && hits == 2 && z.length == 0 && c.length == 0 && n.length == 0)
+";
+    let module = analyze(portable).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let traps = "\
+test \"negative constant lengths keep AllocationSize trap\" =
+    let r1 = Domain.run (\\() -> { let a: [ubyte] = Array.zero_create (-1); a.length })
+    let r2 = Domain.run (\\() -> { let a = new [i64](-1, \\i -> i); a.length })
+    let r3 = Domain.run (\\() -> { let a = Array.create (-1) 0i64; a.length })
+    let ok1 = match r1 with | Result.Ok _ -> false | Result.Error f -> f.kind == 4
+    let ok2 = match r2 with | Result.Ok _ -> false | Result.Error f -> f.kind == 4
+    let ok3 = match r3 with | Result.Ok _ -> false | Result.Error f -> f.kind == 4
+    Test.is_true (ok1 && ok2 && ok3)
+";
+    let traps_module = analyze(traps).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &traps_module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("traps -O{optimization}: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "traps -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}

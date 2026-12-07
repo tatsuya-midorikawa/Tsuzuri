@@ -48,10 +48,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             last_uses: last_use::LastUses::default(),
             moving_bindings: BTreeSet::new(),
             staying: BTreeSet::new(),
+            staying_arrays: BTreeSet::new(),
             buffer_bytes: 0,
             frame_bytes_used: 0,
             unmarked_frames: 0,
             heap_initializer: false,
+            array_heap_initializer: false,
             ranges: crate::ranges::RangeFacts::default(),
             borrowed_worker: false,
             builtins,
@@ -149,6 +151,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &self.specializations.eligible,
             )
         };
+        self.staying_arrays = escape::staying_array_locals(&self.function.body);
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         self.ranges = crate::ranges::analyze(
             self.module,
@@ -696,10 +699,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &mut self.heap_initializer,
                 !self.staying.contains(&local.id),
             );
-            // An assignment ends the lifetime of the frame before the binding is done with it.
-            self.unmarked_frames += usize::from(local.mutable);
+            let stays_array = self.staying_arrays.contains(&local.id);
+            let previous_array = std::mem::replace(&mut self.array_heap_initializer, !stays_array);
+            // An assignment ends the lifetime of the frame before the binding is done with it,
+            // except a `staying_arrays` binding, which is proven never reassigned (PM12).
+            let unmarked = usize::from(local.mutable && !stays_array);
+            self.unmarked_frames += unmarked;
             let (value, frames) = self.frame_value(expression);
-            self.unmarked_frames -= usize::from(local.mutable);
+            self.unmarked_frames -= unmarked;
+            self.array_heap_initializer = previous_array;
             self.heap_initializer = previous;
             self.bind_local(local, &value);
             self.ranges.bind(self.module, local, expression);
@@ -1520,11 +1528,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.record_update(expression, base, fields)
             }
             TypedExprKind::Slice { value, start, end } => {
+                // `coerce_slice_argument` may wrap `ref mut arr` in `Dereference(Borrow(arr, true))`
+                // before slicing it into an exclusive view; unwrap it so flat stack frames stay in
+                // place instead of relocating through `Borrow(_, true)` (PM12).
+                let source = match &value.kind {
+                    TypedExprKind::Dereference(inner)
+                        if expression.ty.is_view()
+                            && matches!(inner.kind, TypedExprKind::Borrow(_, true)) =>
+                    {
+                        let TypedExprKind::Borrow(target, true) = &inner.kind else {
+                            unreachable!()
+                        };
+                        target.as_ref()
+                    }
+                    _ => value.as_ref(),
+                };
                 if expression.ty.is_view() {
-                    self.own_heap_storage(value);
+                    self.own_heap_storage(source);
                 }
                 let proven = self.ranges.slice_in_bounds(expression);
-                self.array_slice(value, start.as_deref(), end.as_deref(), proven)
+                self.array_slice(source, start.as_deref(), end.as_deref(), proven)
             }
             TypedExprKind::Record(fields) => {
                 let mut record = "zeroinitializer".into();
@@ -2995,7 +3018,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             if Self::is_place(operand) {
                 self.expression_mode(operand, false)
             } else {
+                let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
                 let (value, frames) = self.frame_value(operand);
+                self.array_heap_initializer = previous_array;
                 let slot = self.spill(&operand.ty, &value);
                 cleanup.push((operand.ty.clone(), slot, value.clone(), frames));
                 value
@@ -3003,7 +3028,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else if Self::is_place(operand) {
             self.place(operand)
         } else {
+            let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
             let (value, frames) = self.frame_value(operand);
+            self.array_heap_initializer = previous_array;
             let slot = self.spill(&operand.ty, &value);
             cleanup.push((operand.ty.clone(), slot.clone(), value, frames));
             slot

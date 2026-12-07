@@ -31,9 +31,9 @@ fn rec count_nodes tree =
     | Leaf -> 0
     | Node (left, _, right) -> 1 + count_nodes left + count_nodes right
 
-def make_and_drop :: unit -> i64
-fn make_and_drop _unit =
-    let xs = new [i64](10, \i -> i)
+def make_and_drop :: own i64 -> i64
+fn make_and_drop n =
+    let xs = new [i64](n, \i -> i)
     Array.length (ref xs)
 
 def build_and_drop_tree :: unit -> i64
@@ -43,21 +43,32 @@ fn build_and_drop_tree _unit =
 
 // --- Array ---
 
-// Rule: new [T](n, f) takes one block of n elements (array.md). 10 x 8 bytes.
+// Rule: dynamic-length new [T](n, f) takes one block of n elements (10 x 8 bytes), while a small
+// non-escaping constant-length new [T](10, f) promotes to the function frame (PM12).
 test "new array: one block of n elements" =
+    let n = 10
     let start = Alloc.snapshot ()
-    let xs = new [i64](10, \i -> i)
+    let xs = new [i64](n, \i -> i)
     let used = Alloc.since start
-    expect "new [i64](10)" 1 0 0 80 used
-    assert (Array.length (ref xs) == 10)
+    expect "new [i64](n)" 1 0 0 80 used
+    let stack_start = Alloc.snapshot ()
+    let small = new [i64](10, \i -> i)
+    let stack_used = Alloc.since stack_start
+    expect "new [i64](10) promoted" 0 0 0 0 stack_used
+    assert (Array.length (ref xs) == 10 && Array.length (ref small) == 10)
 
-// Rule: allocate_array requests one byte even for length zero.
+// Rule: dynamic allocate_array requests one byte even for length zero; constant length 0 promotes to zero allocs (PM12).
 test "new array of length 0: one block of one byte" =
+    let n = 0
     let start = Alloc.snapshot ()
-    let xs = new [i64](0, \i -> i)
+    let xs = new [i64](n, \i -> i)
     let used = Alloc.since start
-    expect "new [i64](0)" 1 0 0 1 used
-    assert (Array.length (ref xs) == 0)
+    expect "new [i64](n=0)" 1 0 0 1 used
+    let stack_start = Alloc.snapshot ()
+    let empty = new [i64](0, \i -> i)
+    let stack_used = Alloc.since stack_start
+    expect "new [i64](0) promoted" 0 0 0 0 stack_used
+    assert (Array.length (ref xs) == 0 && Array.length (ref empty) == 0)
 
 // Rule: a literal without new lives on the stack (stack-and-heap.md).
 test "array literal without new: nothing on the heap" =
@@ -151,7 +162,7 @@ test "a slice borrows: no allocation" =
 // Rule: an owner frees its block at scope exit (ownership.md).
 test "dropping an array frees its block" =
     let start = Alloc.snapshot ()
-    let length = make_and_drop ()
+    let length = make_and_drop 10
     let used = Alloc.since start
     expect "make and drop" 1 0 1 80 used
     assert (length == 10)
@@ -473,9 +484,9 @@ test "Alloc.measure of code that allocates nothing" =
 // Rule: cumulative counters let an outer window contain all inner windows.
 test "an outer window contains the windows inside it" =
     let outer = Alloc.snapshot ()
-    let a = new [i64](4, \i -> i)
+    let a = new [0i64, 1i64, 2i64, 3i64]
     let inner = Alloc.snapshot ()
-    let b = new [i64](4, \i -> i)
+    let b = new [0i64, 1i64, 2i64, 3i64]
     let inner_used = Alloc.since inner
     let outer_used = Alloc.since outer
     expect "inner" 1 0 0 32 inner_used
