@@ -521,3 +521,78 @@ fn owned_heap_concatenation_reuses_only_unframed_left_operands() {
         assert!(!function(&ir, "literal").contains("@tz.string.append("));
     }
 }
+
+#[test]
+fn domain_run_and_higher_order_builtin_closures_use_stack_environments() {
+    let domain_ir = emit(
+        "def run_small :: i64 -> i64 -> i64 -> i64 -> string -> i64
+         fn run_small a b c d text =
+             match Domain.run (\\() -> a + b + c + d + text.length) with
+             | Result.Ok v -> v
+             | Result.Error _ -> -1
+         def rec run_recursive :: i64 -> i64 -> i64 -> i64 -> i64
+         fn rec run_recursive n a b c =
+             if n == 0 then
+                 match Domain.run (\\() -> a + b + c) with
+                 | Result.Ok v -> v
+                 | Result.Error _ -> -1
+             else run_recursive (n - 1) a b c",
+        false,
+    );
+    let small = function(&domain_ir, "run_small");
+    assert!(
+        entry(small).contains("alloca { i64, i64, i64, i64, %tz.string }, align 16"),
+        "{small}"
+    );
+    assert!(!small.contains("@tz.alloc("), "{small}");
+    assert!(small.contains("@tz.specialized."), "{small}");
+    assert!(
+        domain_ir.contains("call i32 @tsuzuri_domain_run("),
+        "{domain_ir}"
+    );
+    // Recursive callers keep heap closure environments to bound stack frames.
+    let recursive = function(&domain_ir, "run_recursive");
+    assert!(recursive.contains("@tz.alloc("), "{recursive}");
+
+    // Oversized (> 1 KiB) capture environments in `Domain.run` also fall back to the heap.
+    let mut oversized = String::from("def run_big :: i64 -> i64\nfn run_big n = {\n");
+    for i in 0..65 {
+        oversized.push_str(&format!("let a{i} = n + {i};\n"));
+    }
+    oversized.push_str("match Domain.run (\\() -> ");
+    oversized.push_str(
+        &(0..65)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(" + "),
+    );
+    oversized.push_str(") with | Result.Ok v -> v | Result.Error _ -> -1\n}");
+    let oversized_ir = emit(&oversized, false);
+    assert!(
+        function(&oversized_ir, "run_big").contains("@tz.alloc("),
+        "{}",
+        function(&oversized_ir, "run_big")
+    );
+
+    // Local closures passed to synchronous higher-order builtins stay on the stack (on non-Windows / WASM).
+    for wasm in [false, true] {
+        let local_ir = emit(
+            "def branch_update :: bool -> own [i64] -> i64 -> i64 -> i64 -> i64 -> [i64]
+             fn branch_update flag values a b c d = {
+                 let f = if flag then (\\x -> x + a + b) else (\\x -> x + c + d);
+                 Array.update 0 f values
+             }",
+            wasm,
+        );
+        let body = function(&local_ir, "branch_update");
+        if cfg!(windows) && !wasm {
+            assert!(body.contains("@tz.alloc("), "{body}");
+        } else {
+            assert!(
+                entry(body).contains("alloca { i64, i64 }, align 16"),
+                "{body}"
+            );
+            assert!(!body.contains("@tz.alloc("), "{body}");
+        }
+    }
+}

@@ -6,10 +6,10 @@
 | 分類 | 実行速度・メモリ確保削減（高階組み込み呼び出しでのクロージャ環境ヒープ確保と間接呼び出しの完全除去） |
 | 優先度 | P1（ホットパスで `Array.update` や `Mutex.with_lock` に捕捉付きラムダを渡すとスループットが半減する性能の罠を解消する） |
 | 規模 | M |
-| 依存 | [PR03](_completed/PR03-zero-cost-abstractions.md), [PM06](_completed/PM06-allocation-elimination.md), [PM02](_completed/PM02-closure-representation.md) |
-| 後続 | ([A52](../_features/A52-scoped-callback-exclusive-borrow-capture.md)) |
-| 関連 | [PB33](PB33-on-demand-closure-adapters.md), [C01](../_features/_completed/C01-consuming-update.md), [TZ06](../_features/_completed/TZ06-sync.md) |
-| 状態 | todo |
+| 依存 | [PR03](PR03-zero-cost-abstractions.md), [PM06](PM06-allocation-elimination.md), [PM02](PM02-closure-representation.md) |
+| 後続 | ([A52](../../_features/A52-scoped-callback-exclusive-borrow-capture.md)) |
+| 関連 | [PB33](../PB33-on-demand-closure-adapters.md), [C01](../../_features/_completed/C01-consuming-update.md), [TZ06](../../_features/_completed/TZ06-sync.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` 検証の `tsuzuri-kqueue` v1 における `Array.update` ヒープクロージャ確保ボトルネックの実測から起票） |
 | 承認 | 不要（言語仕様・評価順序・トラップ・ロック解放意味論を 1 bit も変えないコード生成最適化） |
 | 改善する劣位 | `src/call_specialization.rs` の非エスケープ関数値特殊化がユーザー定義関数と `Seq.*` のみを対象としており、`Array.update`・`Mutex.with_lock` 等のコンパイラ高階組み込みへ捕捉付きラムダを渡すと毎回 `@tz.alloc` / `@tz.free` と間接呼び出しが発生する |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR03](_completed/PR03-zero-cost-abstractions.md) と [PM06](_completed/PM06-allocation-elimination.md) により、ユーザー定義の高階関数（`List.map`・`Maybe.bind` 等）に渡す非エスケープラムダはすでに直接呼び出し・スタック捕捉環境へ最適化されている。一方、コンパイラ組み込みとして直接 IR 生成される高階関数群はその対象から漏れていた。
+[PR03](PR03-zero-cost-abstractions.md) と [PM06](PM06-allocation-elimination.md) により、ユーザー定義の高階関数（`List.map`・`Maybe.bind` 等）に渡す非エスケープラムダはすでに直接呼び出し・スタック捕捉環境へ最適化されている。一方、コンパイラ組み込みとして直接 IR 生成される高階関数群はその対象から漏れていた。
 
 本チケットでは、コールバックをその場の呼び出し中にのみ同期実行して外へ逃がさないすべての高階組み込み関数に対し、**捕捉環境のヒープ確保ゼロ（直接インライン展開またはスタック環境直接呼び出し）** を保証する。
 
@@ -72,10 +72,10 @@
 
 ## 受け入れ条件
 
-- [ ] 16B を超えるローカル環境を捕捉するラムダを `Array.update`・`Mutex.with_lock`・`RwMutex.with_*`・`Routine.with_locked_thread`・`Domain.run`（および macOS の `ObjC.with_autorelease_pool`）に直接渡したとき、クロージャ環境のヒープ確保が 0 回になる。
-- [ ] `-O3` において一意所有配列に対する `Array.update idx (\x -> x + k) arr` ループに間接呼び出し・`@tz.alloc` が一切残らない。
-- [ ] 評価順序・範囲外トラップ時のクリーンアップ・ロック解放・ASan / TSan・全ターゲット一致が保たれている。
+- [x] 16B を超えるローカル環境を捕捉するラムダを `Array.update`・`Mutex.with_lock`・`RwMutex.with_*`・`Routine.with_locked_thread`・`Domain.run`（および macOS の `ObjC.with_autorelease_pool`）に直接渡したとき、クロージャ環境のヒープ確保が 0 回になる。
+- [x] `-O3` において一意所有配列に対する `Array.update idx (\x -> x + k) arr` ループに間接呼び出し・`@tz.alloc` が一切残らない。
+- [x] 評価順序・範囲外トラップ時のクリーンアップ・ロック解放・ASan / TSan・全ターゲット一致が保たれている。
 
 ## 対象外
 
-- ラムダ内での `ref mut` 排他借用変数の捕捉解禁（型・所有権検査の拡張であり、[A52](../_features/A52-scoped-callback-exclusive-borrow-capture.md) で扱う）。
+- ラムダ内での `ref mut` 排他借用変数の捕捉解禁（型・所有権検査の拡張であり、[A52](../../_features/A52-scoped-callback-exclusive-borrow-capture.md) で扱う）。

@@ -758,6 +758,18 @@ impl FunctionEmitter<'_, '_> {
         let Type::Function(parameters, _) = ty else {
             unreachable!("builtin has function type")
         };
+        self.emit_objc_with_autorelease_pool(|emitter| {
+            let (value, _) =
+                emitter.apply_value("%arg0", &parameters[0], Some((&Type::Unit, "0")), true);
+            emitter.drop_value(&parameters[0], "%arg0");
+            value
+        })
+    }
+
+    pub(super) fn emit_objc_with_autorelease_pool(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> String,
+    ) -> String {
         let pinned = self.globals.scheduler;
         if pinned {
             self.intrinsics
@@ -768,8 +780,7 @@ impl FunctionEmitter<'_, '_> {
         }
         self.globals.objc.pool();
         let pool = self.value("call ptr @objc_autoreleasePoolPush()");
-        let (value, _) = self.apply_value("%arg0", &parameters[0], Some((&Type::Unit, "0")), true);
-        self.drop_value(&parameters[0], "%arg0");
+        let value = body(self);
         self.instruction(format!("call void @objc_autoreleasePoolPop(ptr {pool})"));
         if pinned {
             self.instruction("call void @tsuzuri_tz_unlock_thread()");

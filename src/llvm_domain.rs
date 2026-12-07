@@ -5,10 +5,69 @@
 use super::*;
 
 impl FunctionEmitter<'_, '_> {
-    /// `Domain.__run body`: `Ok (body ())`, or `Error (site, kind)` when the call trapped. The closure
-    /// `%arg0` is borrowed by the call, whose captures are copied inside the domain, so a trap never loses
-    /// a block of the caller; it is dropped once, outside the domain, on both paths (ticket appendix C).
-    pub(super) fn domain_run(&mut self, instance: &BuiltinInstance, ty: &Type) -> String {
+    /// `Domain.__run body`: `Ok (body ())`, or `Error (site, kind)` when the call trapped. The
+    /// shared helper `@tz.domain.run.<T>(%closure, i1 %borrow)` keeps one `tsuzuri_domain_run`
+    /// call and one `@tz.domain.thunk.<T>` per result type while letting specialized `Domain.run`
+    /// callers keep the closure environment on their stack without freeing it (PR27).
+    pub(super) fn domain_run(
+        &mut self,
+        instance: &BuiltinInstance,
+        ty: &Type,
+        extra_definitions: &mut String,
+    ) -> String {
+        let value_type = instance.types.first().cloned().unwrap_or(Type::Unit);
+        let result = ty.after_arguments(1);
+        let result_llvm = self.ty(&result);
+        let helper = Self::domain_run_helper_symbol(&value_type, self.module);
+        let mut runner = FunctionEmitter::new(
+            self.module,
+            self.function,
+            self.function_id,
+            self.builtins,
+            self.intrinsics,
+            self.globals,
+            self.specializations,
+        );
+        runner.current_span = self.current_span;
+        let output = runner.emit_domain_run_body(instance, ty);
+        runner.instruction(format!("ret {result_llvm} {output}"));
+        let definition = runner.auxiliary(&format!(
+            "{result_llvm} {helper}(%tz.closure %arg0, i1 %borrow)"
+        ));
+        extra_definitions.push_str(&definition);
+        self.value(format!(
+            "call {result_llvm} {helper}(%tz.closure %arg0, i1 false)"
+        ))
+    }
+
+    pub(super) fn domain_run_helper_symbol(value_type: &Type, module: &CheckedModule) -> String {
+        format!("@tz.domain.run.{}", mangled_type(value_type, module))
+    }
+
+    /// Calls the shared `@tz.domain.run.<T>` helper in borrowed mode (`i1 true`) and ensures
+    /// `Domain.__run` is registered in `self.builtins` so the helper is emitted once.
+    pub(super) fn domain_run_borrowed(
+        &mut self,
+        instance: &BuiltinInstance,
+        callee_ty: &Type,
+        closure: &str,
+    ) -> String {
+        let value_type = instance.types.first().cloned().unwrap_or(Type::Unit);
+        let result = callee_ty.after_arguments(1);
+        self.builtins
+            .entry(BuiltinInstance {
+                builtin: instance.builtin,
+                types: instance.types.iter().map(codegen_identity).collect(),
+            })
+            .or_insert_with(|| codegen_identity(callee_ty));
+        let helper = Self::domain_run_helper_symbol(&value_type, self.module);
+        self.value(format!(
+            "call {} {helper}(%tz.closure {closure}, i1 true)",
+            self.ty(&result)
+        ))
+    }
+
+    fn emit_domain_run_body(&mut self, instance: &BuiltinInstance, ty: &Type) -> String {
         let value_type = instance.types.first().cloned().unwrap_or(Type::Unit);
         let result = ty.after_arguments(1);
         let Type::Union(result_id, arguments) = &result else {
@@ -53,9 +112,14 @@ impl FunctionEmitter<'_, '_> {
         let closure_slot = emitter.value(format!(
             "getelementptr {context_type}, ptr %context, i32 0, i32 0"
         ));
-        let closure = emitter.value(format!("load %tz.closure, ptr {closure_slot}"));
+        let loaded_closure = emitter.value(format!("load %tz.closure, ptr {closure_slot}"));
         let value = emitter
-            .apply_value(&closure, &function_type, Some((&Type::Unit, "0")), true)
+            .apply_value(
+                &loaded_closure,
+                &function_type,
+                Some((&Type::Unit, "0")),
+                true,
+            )
             .0;
         let value_slot = emitter.value(format!(
             "getelementptr {context_type}, ptr %context, i32 0, i32 1"
@@ -140,7 +204,13 @@ impl FunctionEmitter<'_, '_> {
         ));
         self.jump(&done);
         self.begin(&done);
+        let drop_bb = self.label();
+        let finish = self.label();
+        self.branch("%borrow", &finish, &drop_bb);
+        self.begin(&drop_bb);
         self.drop_value(&function_type, "%arg0");
+        self.jump(&finish);
+        self.begin(&finish);
         self.value(format!("load {}, ptr {output}", self.ty(&result)))
     }
 

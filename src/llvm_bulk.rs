@@ -1611,6 +1611,524 @@ impl FunctionEmitter<'_, '_> {
             _ => unreachable!("not a BumpArena builtin"),
         }
     }
+
+    /// Evaluates a callback argument to a synchronous higher-order builtin without heap-allocating
+    /// its capture environment whenever the target is known or fits in the frame buffer budget
+    /// (PR27).
+    fn prepare_callback(
+        &mut self,
+        argument: &TypedExpr,
+        arity: usize,
+        single_shot: bool,
+        later_mutates: bool,
+        drop_before_end: bool,
+    ) -> CallbackArg {
+        let is_place = Self::is_place(argument);
+        if (!is_place || !later_mutates)
+            && let Some(target) =
+                call_specialization::target(argument, &self.known_closures, self.module)
+        {
+            let function = &self.module.functions[target.function];
+            if target.bound + arity == function.parameters.len()
+                && self.specializations.can_borrow(target, self.module)
+            {
+                let take_place = is_place
+                    && (!argument.ty.is_copy(&self.module.types())
+                        || (drop_before_end && !self.clones_on_take(argument)));
+                if take_place {
+                    if let Some(call) = self.prepare_taken_place_call(argument, target) {
+                        return CallbackArg::Borrowed(call);
+                    }
+                } else if !is_place
+                    && target.bound > 0
+                    && function.signature.parameters[..target.bound]
+                        .iter()
+                        .all(|ty| !ty.needs_drop(&self.module.types()))
+                {
+                    let captures = self
+                        .capture_values(argument)
+                        .into_iter()
+                        .map(|(value, _)| value)
+                        .collect();
+                    return CallbackArg::Borrowed(BorrowedCall {
+                        target,
+                        symbol: format!("@tz.fn.{}", self.globals.function_name(target.function)),
+                        captures,
+                        cleanup: Vec::new(),
+                    });
+                } else if let Some(call) = self.prepare_borrowed_call(argument, target) {
+                    return CallbackArg::Borrowed(call);
+                }
+            }
+        }
+        if single_shot {
+            let inner = self.skip_identity_calls(argument);
+            if !Self::is_place(inner)
+                && let Some(target) =
+                    call_specialization::target(inner, &self.known_closures, self.module)
+            {
+                let function = &self.module.functions[target.function];
+                if !function.owned_captures && target.bound + arity == function.parameters.len() {
+                    let values = match &inner.kind {
+                        TypedExprKind::Closure(_, values) => {
+                            self.owned_capture_values(values, inner.span)
+                        }
+                        TypedExprKind::Call(_, values) => {
+                            values.iter().map(|value| self.expression(value)).collect()
+                        }
+                        TypedExprKind::Function(_) => Vec::new(),
+                        _ => unreachable!("known temporary closures have explicit captures"),
+                    };
+                    let captures = values
+                        .into_iter()
+                        .zip(&function.signature.parameters[..target.bound])
+                        .map(|(value, ty)| (ty.clone(), value))
+                        .collect();
+                    let symbol = format!("@tz.fn.{}", self.globals.function_name(target.function));
+                    return CallbackArg::Owned {
+                        symbol,
+                        target,
+                        captures,
+                    };
+                }
+            }
+        }
+        if !is_place {
+            let (value, frames) = self.take_operand(argument);
+            let borrowed = !frames.is_empty() || !single_shot || drop_before_end;
+            return CallbackArg::Closure {
+                value,
+                ty: argument.ty.clone(),
+                frames,
+                borrowed,
+                owned: true,
+            };
+        }
+        if !later_mutates
+            && argument.ty.is_copy(&self.module.types())
+            && !(drop_before_end && !self.clones_on_take(argument))
+        {
+            let value = self.expression_mode(argument, false);
+            return CallbackArg::Closure {
+                value,
+                ty: argument.ty.clone(),
+                frames: Vec::new(),
+                borrowed: true,
+                owned: false,
+            };
+        }
+        let (value, frames) = self.take_operand(argument);
+        let borrowed = !frames.is_empty() || !single_shot || drop_before_end;
+        CallbackArg::Closure {
+            value,
+            ty: argument.ty.clone(),
+            frames,
+            borrowed,
+            owned: true,
+        }
+    }
+
+    /// Like `prepare_borrowed_call`, but moves a place closure out without relocating its stack
+    /// frame so its drop runs immediately on `finish_borrowed_call` (e.g. before autorelease pool
+    /// pop or for a non-Copy closure).
+    fn prepare_taken_place_call(
+        &mut self,
+        callee: &TypedExpr,
+        target: ClosureTarget,
+    ) -> Option<BorrowedCall> {
+        let function = &self.module.functions[target.function];
+        let symbol = if target.bound == 0
+            || function.signature.parameters[..target.bound]
+                .iter()
+                .all(|ty| !ty.needs_drop(&self.module.types()))
+        {
+            format!("@tz.fn.{}", self.globals.function_name(target.function))
+        } else {
+            self.specializations.request_symbol(
+                self.globals,
+                Specialization {
+                    function: target.function,
+                    callbacks: Vec::new(),
+                    borrowed: target.bound,
+                },
+            )?
+        };
+        let callee = self.skip_identity_calls(callee);
+        let (value, frames) = self.take_operand(callee);
+        let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
+        let mut captures = Vec::with_capacity(target.bound);
+        for index in 0..target.bound {
+            captures.push(self.closure_capture_value(function, target.bound, index, &environment));
+        }
+        let mut cleanup = Vec::new();
+        if callee.ty.needs_drop(&self.module.types()) {
+            cleanup.push((callee.ty.clone(), value, frames));
+        }
+        Some(BorrowedCall {
+            target,
+            symbol,
+            captures,
+            cleanup,
+        })
+    }
+
+    fn invoke_callback(&mut self, callback: &CallbackArg, argument: (&Type, &str)) -> String {
+        match callback {
+            CallbackArg::Borrowed(call) => self.emit_borrowed_call(call, &[argument.1.to_owned()]),
+            CallbackArg::Owned {
+                symbol,
+                target,
+                captures,
+            } => {
+                let function = &self.module.functions[target.function];
+                let mut parts = Vec::with_capacity(captures.len() + 1);
+                for (ty, value) in captures {
+                    self.forget_temporary(value);
+                    parts.push(format!("{} {value}", self.ty(ty)));
+                }
+                parts.push(format!("{} {}", self.ty(argument.0), argument.1));
+                self.value(format!(
+                    "call {} {symbol}({})",
+                    self.ty(&function.signature.result),
+                    parts.join(", ")
+                ))
+            }
+            CallbackArg::Closure {
+                value,
+                ty,
+                borrowed,
+                ..
+            } => {
+                if !*borrowed {
+                    self.forget_temporary(value);
+                }
+                self.apply_value(value, ty, Some(argument), *borrowed).0
+            }
+        }
+    }
+
+    fn finish_callback_called(&mut self, callback: &CallbackArg) {
+        match callback {
+            CallbackArg::Borrowed(call) => self.finish_borrowed_call(call),
+            CallbackArg::Owned { .. } => {}
+            CallbackArg::Closure {
+                value,
+                ty,
+                frames,
+                borrowed,
+                owned,
+            } => {
+                if *borrowed && *owned {
+                    self.drop_framed(ty, value, frames);
+                }
+            }
+        }
+    }
+
+    fn finish_callback_uncalled(&mut self, callback: &CallbackArg) {
+        match callback {
+            CallbackArg::Borrowed(call) => self.finish_borrowed_call(call),
+            CallbackArg::Owned { captures, .. } => {
+                for (ty, value) in captures.iter().rev() {
+                    self.forget_temporary(value);
+                    if ty.needs_drop(&self.module.types()) {
+                        self.drop_value(ty, value);
+                    }
+                }
+            }
+            CallbackArg::Closure {
+                value,
+                ty,
+                frames,
+                owned,
+                ..
+            } => {
+                if *owned {
+                    self.drop_framed(ty, value, frames);
+                }
+            }
+        }
+    }
+
+    /// Lowers a direct full call to a synchronous higher-order builtin inline (PR27), preserving
+    /// left-to-right argument evaluation order and exact trap/lock/drop semantics.
+    pub(super) fn higher_order_builtin_call(
+        &mut self,
+        instance: &BuiltinInstance,
+        callee_ty: &Type,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let order: Vec<usize> = (0..arguments.len()).collect();
+        self.emit_higher_order_builtin(instance, callee_ty, arguments, &order)
+    }
+
+    /// Lowers `piped |> builtin prefix...` inline (PR27): evaluates `piped` first (left-to-right),
+    /// then `prefix` left-to-right, then emits the builtin body.
+    pub(super) fn higher_order_builtin_pipe(
+        &mut self,
+        instance: &BuiltinInstance,
+        callee_ty: &Type,
+        piped: &TypedExpr,
+        prefix: &[TypedExpr],
+    ) -> String {
+        let mut arguments = Vec::with_capacity(prefix.len() + 1);
+        arguments.extend(prefix.iter().cloned());
+        arguments.push(piped.clone());
+        let mut order = Vec::with_capacity(arguments.len());
+        order.push(prefix.len());
+        order.extend(0..prefix.len());
+        self.emit_higher_order_builtin(instance, callee_ty, &arguments, &order)
+    }
+
+    fn emit_higher_order_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        callee_ty: &Type,
+        arguments: &[TypedExpr],
+        eval_order: &[usize],
+    ) -> String {
+        let count = arguments.len();
+        let result_ty = callee_ty.after_arguments(count);
+        let temporary_base = self.temporaries.len();
+        let mut borrow_cleanup = Vec::new();
+        let mut values = vec![String::new(); count];
+        let mut callbacks: Vec<Option<CallbackArg>> = (0..count).map(|_| None).collect();
+        let callback_slots = call_specialization::inline_builtin_callback_params(instance.builtin);
+        let drop_before_end = matches!(
+            instance.builtin,
+            Builtin::ObjcWithAutoreleasePool | Builtin::RoutineWithLockedThread
+        );
+
+        for (step, &index) in eval_order.iter().enumerate() {
+            let argument = &arguments[index];
+            if instance.builtin == Builtin::DomainRun && index == 0 {
+                // `Domain.__run` keeps the runtime thunk ABI; only avoid heap allocation when the
+                // closure is borrowed from a caller specialization or fits in frame storage.
+                continue;
+            }
+            if callback_slots.contains(&index) {
+                let single_shot = !(instance.builtin == Builtin::CondWaitWith && index == 2);
+                let later_mutates = eval_order[step + 1..]
+                    .iter()
+                    .any(|&later| call_specialization::may_mutate(&arguments[later], self.module));
+                callbacks[index] = Some(self.prepare_callback(
+                    argument,
+                    1,
+                    single_shot,
+                    later_mutates,
+                    drop_before_end,
+                ));
+            } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                values[index] = self.operand_borrow(argument, operand, &mut borrow_cleanup);
+            } else {
+                values[index] = self.expression(argument);
+            }
+        }
+
+        let result = match instance.builtin {
+            Builtin::ArrayUpdate => {
+                let element = instance.types[0].clone();
+                let element_type = self.ty(&element);
+                let collection = Type::Array(Box::new(element.clone()));
+                let cb = callbacks[1].as_ref().unwrap();
+                let first = self.checked_element_pointer(&collection, &values[2], &values[0]);
+                let previous = self.value(format!("load {element_type}, ptr {first}"));
+                let replacement = self.invoke_callback(cb, (&element, &previous));
+                self.instruction(format!("store {element_type} {replacement}, ptr {first}"));
+                self.finish_callback_called(cb);
+                values[2].clone()
+            }
+            Builtin::MutexWith => {
+                let Type::Reference(record, false) = &arguments[0].ty else {
+                    unreachable!("Mutex.with_lock borrows the mutex")
+                };
+                let value = instance.types[0].clone();
+                let cb = callbacks[1].as_ref().unwrap();
+                self.emit_mutex_with(record, &value, &values[0], |emitter, borrow, pointer| {
+                    let output = emitter.invoke_callback(cb, (borrow, pointer));
+                    emitter.finish_callback_called(cb);
+                    output
+                })
+            }
+            Builtin::RwMutexWithRead | Builtin::RwMutexWithWrite => {
+                let Type::Reference(record, false) = &arguments[0].ty else {
+                    unreachable!("an RwMutex operation borrows the lock")
+                };
+                let value = instance.types[0].clone();
+                let write = instance.builtin == Builtin::RwMutexWithWrite;
+                let cb = callbacks[1].as_ref().unwrap();
+                self.emit_rw_mutex_with(
+                    record,
+                    &value,
+                    write,
+                    &values[0],
+                    |emitter, borrow, lent| {
+                        let output = emitter.invoke_callback(cb, (borrow, lent));
+                        emitter.finish_callback_called(cb);
+                        output
+                    },
+                )
+            }
+            Builtin::AnchorRead | Builtin::AnchorReadShared => {
+                let value_ty = codegen_identity(&instance.types[0]);
+                let out_ty = &instance.types[1];
+                let cb = callbacks[0].as_ref().unwrap();
+                self.emit_anchor_read(
+                    instance.builtin == Builtin::AnchorReadShared,
+                    &value_ty,
+                    out_ty,
+                    &result_ty,
+                    &values[1],
+                    |emitter, borrow_ty, box_ptr| {
+                        let produced = emitter.invoke_callback(cb, (borrow_ty, box_ptr));
+                        emitter.finish_callback_called(cb);
+                        produced
+                    },
+                    |emitter| emitter.finish_callback_uncalled(cb),
+                )
+            }
+            Builtin::AnchorUpdate => {
+                let value_ty = codegen_identity(&instance.types[0]);
+                let cb = callbacks[0].as_ref().unwrap();
+                self.emit_anchor_update(
+                    &value_ty,
+                    &result_ty,
+                    &values[1],
+                    |emitter, val_ty, old_val| {
+                        let updated = emitter.invoke_callback(cb, (val_ty, old_val));
+                        emitter.finish_callback_called(cb);
+                        updated
+                    },
+                    |emitter| emitter.finish_callback_uncalled(cb),
+                )
+            }
+            Builtin::OnceValueGet => {
+                let Type::Reference(record, false) = &arguments[0].ty else {
+                    unreachable!("OnceValue.get borrows the cell")
+                };
+                let value = instance.types[0].clone();
+                let cb = callbacks[1].as_ref().unwrap();
+                self.emit_once_value_get(
+                    record,
+                    &value,
+                    &values[0],
+                    |emitter| emitter.invoke_callback(cb, (&Type::Unit, "0")),
+                    |emitter| emitter.finish_callback_called(cb),
+                    |emitter| emitter.finish_callback_uncalled(cb),
+                )
+            }
+            Builtin::CondWaitWith => {
+                let Type::Reference(cond_record, false) = &arguments[0].ty else {
+                    unreachable!("Cond.wait_with borrows the condition")
+                };
+                let Type::Reference(lock_record, false) = &arguments[1].ty else {
+                    unreachable!("Cond.wait_with borrows the mutex")
+                };
+                let value = instance.types[0].clone();
+                let ready = callbacks[2].as_ref().unwrap();
+                let body = callbacks[3].as_ref().unwrap();
+                self.emit_cond_wait_with(
+                    cond_record,
+                    lock_record,
+                    &value,
+                    &values[0],
+                    &values[1],
+                    |emitter, shared, viewed| emitter.invoke_callback(ready, (shared, viewed)),
+                    |emitter| emitter.finish_callback_called(ready),
+                    |emitter, exclusive, pointer| {
+                        let output = emitter.invoke_callback(body, (exclusive, pointer));
+                        emitter.finish_callback_called(body);
+                        output
+                    },
+                )
+            }
+            Builtin::RoutineWithLockedThread => {
+                let cb = callbacks[0].as_ref().unwrap();
+                let value = self.emit_routine_with_locked_thread(|emitter| {
+                    emitter.invoke_callback(cb, (&Type::Unit, "0"))
+                });
+                self.finish_callback_called(cb);
+                value
+            }
+            Builtin::ObjcWithAutoreleasePool => {
+                let cb = callbacks[0].as_ref().unwrap();
+                self.emit_objc_with_autorelease_pool(|emitter| {
+                    let value = emitter.invoke_callback(cb, (&Type::Unit, "0"));
+                    emitter.finish_callback_called(cb);
+                    value
+                })
+            }
+            Builtin::DomainRun => {
+                let arg = &arguments[0];
+                let borrowed_param = matches!(arg.kind, TypedExprKind::Local(id) if self.borrowed_locals.contains(&id));
+                if borrowed_param || (Self::is_place(arg) && arg.ty.is_copy(&self.module.types())) {
+                    let closure = self.expression_mode(arg, false);
+                    self.domain_run_borrowed(instance, callee_ty, &closure)
+                } else {
+                    let (closure, frames) = self.take_operand(arg);
+                    let output = self.domain_run_borrowed(instance, callee_ty, &closure);
+                    self.drop_framed(&arg.ty, &closure, &frames);
+                    output
+                }
+            }
+            _ => unreachable!("not a synchronous higher-order builtin"),
+        };
+
+        self.release_operands(borrow_cleanup);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(&result_ty, &result, &[]);
+        result
+    }
+
+    /// Calls `Domain.run` through its single `borrowed: 1` specialization so the callback
+    /// environment stays in the caller's entry-block `alloca` (within PM06's 1 KiB / 4 KiB budget)
+    /// while preserving `tsuzuri_domain_run`'s function-call trap boundary (PR27).
+    pub(super) fn domain_run_call(&mut self, id: usize, argument: &TypedExpr) -> Option<String> {
+        let symbol = self.specializations.request_symbol(
+            self.globals,
+            Specialization {
+                function: id,
+                callbacks: Vec::new(),
+                borrowed: 1,
+            },
+        )?;
+        let temporary_base = self.temporaries.len();
+        let (closure, frames, drop_after) =
+            if Self::is_place(argument) && argument.ty.is_copy(&self.module.types()) {
+                (self.expression_mode(argument, false), Vec::new(), false)
+            } else {
+                let (value, frames) = self.take_operand(argument);
+                (value, frames, true)
+            };
+        let result_ty = &self.module.functions[id].signature.result;
+        let result = self.value(format!(
+            "call {} {symbol}({} {closure})",
+            self.ty(result_ty),
+            self.ty(&argument.ty),
+        ));
+        if drop_after {
+            self.drop_framed(&argument.ty, &closure, &frames);
+        }
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(result_ty, &result, &[]);
+        Some(result)
+    }
+}
+
+enum CallbackArg {
+    Borrowed(BorrowedCall),
+    Owned {
+        symbol: String,
+        target: ClosureTarget,
+        captures: Vec<(Type, String)>,
+    },
+    Closure {
+        value: String,
+        ty: Type,
+        frames: Vec<Frame>,
+        borrowed: bool,
+        owned: bool,
+    },
 }
 
 /// C17: chunk management runtime for `BumpArena` (appended only when a program reaches `BumpArena`).

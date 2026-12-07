@@ -9355,6 +9355,7 @@ fn emit_typed_builtin(
     );
     let element = instance.types.first().unwrap_or(&Type::Unit);
     let element_type = emitter.ty(element);
+    let mut extra_definitions = String::new();
     let result = if matches!(
         instance.builtin,
         Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs
@@ -9419,7 +9420,7 @@ fn emit_typed_builtin(
             "insertvalue {owned} zeroinitializer, %tz.closure %arg0, 0"
         ))
     } else if instance.builtin == Builtin::DomainRun {
-        emitter.domain_run(instance, ty)
+        emitter.domain_run(instance, ty, &mut extra_definitions)
     } else if instance.builtin == Builtin::DomainMessage {
         emitter.domain_message()
     } else if instance.builtin == Builtin::OwnedCall {
@@ -9707,7 +9708,12 @@ fn emit_typed_builtin(
             .com
             .merge_from(std::mem::take(&mut local_globals.com));
     }
-    definition
+    if extra_definitions.is_empty() {
+        definition
+    } else {
+        extra_definitions.push_str(&definition);
+        extra_definitions
+    }
 }
 
 #[path = "llvm/emitter_builtins.rs"]

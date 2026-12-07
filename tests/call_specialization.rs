@@ -600,3 +600,355 @@ fn workers_within_the_budget_are_emitted_in_request_order() {
     assert!(ids.windows(2).all(|pair| pair[0] + 1 == pair[1]), "{ids:?}");
     reachable_workers(&ir, &["tz.fn.Main.step0", "tz.fn.Main.step39"]);
 }
+
+#[test]
+fn higher_order_builtins_inline_direct_calls_without_closure_alloc() {
+    let portable = analyze(
+        "def update_loop :: own [i64] -> i64 -> i64 -> i64 -> i64 -> [i64]
+         fn update_loop mut values a b c d = {
+             for i in 0 ..< values.length do
+                 values = Array.update i (\\x -> x + a + b + c + d) values;
+             values
+         }
+         def update_piped :: own [i64] -> i64 -> i64 -> i64 -> i64 -> [i64]
+         fn update_piped values a b c d =
+             values |> Array.update 0 (\\x -> x + a + b + c + d)
+         def update_via_helper :: (i64 -> i64) -> own [i64] -> [i64]
+         fn update_via_helper f values = Array.update 0 f values
+         def call_helper :: own [i64] -> i64 -> i64 -> i64 -> i64 -> [i64]
+         fn call_helper values a b c d =
+             update_via_helper (\\x -> x + a + b + c + d) values
+         def mutex_read :: ref Mutex<i64> -> i64 -> i64 -> i64 -> i64 -> i64
+         fn mutex_read lock a b c d =
+             Mutex.with_lock lock (\\slot -> { deref slot = deref slot + a + b + c + d; deref slot })
+         def locked_thread :: i64 -> i64 -> i64 -> i64 -> i64
+         fn locked_thread a b c d =
+             Routine.with_locked_thread (\\() -> a + b + c + d)",
+    )
+    .unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&portable, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&portable, llvm::Entry::Library, wasm).unwrap()
+        );
+        for name in [
+            "update_loop",
+            "update_piped",
+            "call_helper",
+            "mutex_read",
+            "locked_thread",
+        ] {
+            let root = format!("tz.fn.Main.{name}");
+            let fn_ir = body(&ir, &root);
+            assert!(!fn_ir.contains("@tz.alloc("), "{name} wasm={wasm}\n{fn_ir}");
+            assert!(
+                !fn_ir.contains("@tz.builtin.Array.update"),
+                "{name} wasm={wasm}\n{fn_ir}"
+            );
+            assert!(
+                !fn_ir.contains("@tz.builtin.Mutex.with_lock"),
+                "{name} wasm={wasm}\n{fn_ir}"
+            );
+            assert!(
+                !fn_ir.contains("@tz.builtin.Routine.with_locked_thread"),
+                "{name} wasm={wasm}\n{fn_ir}"
+            );
+            for line in fn_ir.lines().filter(|line| line.contains("call ")) {
+                let target = callee(line);
+                assert!(
+                    target.contains('@'),
+                    "{name} wasm={wasm} indirect call: {line}\n{fn_ir}"
+                );
+            }
+        }
+    }
+
+    let native_only = analyze(
+        "def rw_ops :: ref RwMutex<i64> -> i64 -> i64 -> i64 -> i64 -> i64
+         fn rw_ops lock a b c d = {
+             let _ = RwMutex.with_write lock (\\slot -> { deref slot = deref slot + a + b + c + d; () });
+             RwMutex.with_read lock (\\slot -> deref slot + a + b + c + d)
+         }
+         def once_op :: ref OnceValue<i64> -> i64 -> i64 -> i64 -> i64 -> i64
+         fn once_op cell a b c d =
+             deref (OnceValue.get cell (\\() -> a + b + c + d))
+         def anchor_ops :: i64 -> i64 -> i64 -> i64 -> i64 -> i64
+         fn anchor_ops token a b c d = {
+             let _ = Anchor.update (\\v -> v + a + b + c + d) token;
+             match Anchor.read (\\(v: ref i64) -> deref v + a + b + c + d) token with
+             | Result.Ok n -> n
+             | Result.Error _ -> -1
+         }
+         def anchor_shared_op :: i64 -> i64 -> i64 -> i64 -> i64 -> i64
+         fn anchor_shared_op token a b c d =
+             match Anchor.read_shared (\\(v: ref i64) -> deref v + a + b + c + d) token with
+             | Result.Ok n -> n
+             | Result.Error _ -> -1",
+    )
+    .unwrap();
+    let ir = llvm::emit_target(&native_only, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        ir,
+        llvm::emit_target(&native_only, llvm::Entry::Library, false).unwrap()
+    );
+    for name in ["rw_ops", "once_op", "anchor_ops", "anchor_shared_op"] {
+        let fn_ir = body(&ir, &format!("tz.fn.Main.{name}"));
+        assert!(!fn_ir.contains("@tz.alloc("), "{name}\n{fn_ir}");
+        for line in fn_ir.lines().filter(|line| line.contains("call ")) {
+            assert!(
+                callee(line).contains('@'),
+                "{name} indirect call: {line}\n{fn_ir}"
+            );
+        }
+    }
+}
+
+#[test]
+fn objc_autorelease_pool_direct_call_drops_captures_before_pop() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+    let _guard = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+    let module = analyze(
+        "def pooled :: own string -> i64 -> i64 -> i64 -> i64 -> i64
+         fn pooled text a b c d =
+             ObjC.with_autorelease_pool (\\() -> text.length + a + b + c + d)",
+    )
+    .unwrap();
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
+    let fn_ir = body(&ir, "tz.fn.Main.pooled");
+    assert!(!fn_ir.contains("@tz.alloc("), "{fn_ir}");
+    let lines: Vec<&str> = fn_ir.lines().collect();
+    let push = lines
+        .iter()
+        .position(|line| line.contains("call ptr @objc_autoreleasePoolPush()"))
+        .expect("pool push");
+    let drop = lines
+        .iter()
+        .position(|line| line.contains("call void @tz.free(ptr "))
+        .expect("capture drop");
+    let pop = lines
+        .iter()
+        .position(|line| line.contains("call void @objc_autoreleasePoolPop(ptr "))
+        .expect("pool pop");
+    assert!(push < drop && drop < pop, "{fn_ir}");
+    assert!(
+        lines[push + 1..drop]
+            .iter()
+            .any(|line| line.contains("call i64 @tz.")),
+        "{fn_ir}"
+    );
+    for line in &lines {
+        if line.contains("call ") {
+            assert!(callee(line).contains('@'), "indirect call: {line}\n{fn_ir}");
+        }
+    }
+}
+
+#[test]
+fn higher_order_builtins_execute_with_zero_closure_allocs_and_exact_semantics() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let portable = "\
+record Tracked { value: i64, log: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop item = {
+        let _ = Atomic.fetch_add (Arc.get (ref item.log)) item.value;
+        ()
+    }
+}
+
+def bump_and_return :: ref mut i64 -> own [i64] -> [i64]
+fn bump_and_return slot values = {
+    deref slot = deref slot + 100;
+    values
+}
+
+test \"Array.update loop with >16B captures allocates zero\" =
+    let mut xs = new [i64](8, \\i -> i)
+    let a = 1i64
+    let b = 2i64
+    let c = 3i64
+    let d = 4i64
+    let e = 5i64
+    let f = 6i64
+    let start = Alloc.snapshot ()
+    for i in 0 ..< xs.length do
+        xs = Array.update i (\\x -> x + a + b + c + d + e + f) xs
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.frees == 0 && xs[0] == 21 && xs[7] == 28)
+
+test \"Array.update preserves left-to-right evaluation order and pipe\" =
+    let mut k = 10i64
+    let xs = Array.update 0 (\\x -> x + k + 1 + 2 + 3) (bump_and_return (ref mut k) [5i64])
+    let ys = xs |> Array.update 0 (\\x -> x + k + 1 + 2 + 3)
+    Test.is_true (k == 110 && ys[0] == 137)
+
+test \"Array.update non-Copy string elements and shared Copy arrays\" =
+    let s1 = \"pre_\" + \"a\"
+    let s2 = \"_suf\"
+    let a = 1i64
+    let b = 2i64
+    let c = 3i64
+    let d = 4i64
+    let shared = [10i64, 20i64]
+    let updated_shared = Array.update 1 (\\v -> v + a + b + c + d) shared
+    let mut unique = [\"p\", \"q\"]
+    unique = Array.update 0 (\\v -> s1 + v + s2) unique
+    Test.is_true (shared[1] == 20 && updated_shared[1] == 30 && unique[0] == \"pre_ap_suf\" && unique[1] == \"q\")
+
+test \"Array.update user Drop element drop order and leak freedom\" =
+    let log = Arc.new (Atomic.create 0i64)
+    let log_ref = ref log
+    let start = Alloc.snapshot ()
+    {
+        let mut items = [Tracked { value: 7, log: Arc.share log_ref }, Tracked { value: 11, log: Arc.share log_ref }];
+        let a = 1i64;
+        let b = 2i64;
+        let c = 3i64;
+        let d = 4i64;
+        items = Array.update 0 (\\old -> Tracked { value: old.value + a + b + c + d, log: Arc.share log_ref }) items;
+        Test.is_true (Atomic.load (Arc.get log_ref) == 7);
+        let _ = items.length;
+        ()
+    }
+    let used = Alloc.since start
+    Test.is_true (Atomic.load (Arc.get log_ref) == 7 + 17 + 11 && used.allocs == used.frees)
+
+test \"Mutex.with_lock and Routine.with_locked_thread allocate zero for >16B captures\" =
+    let lock = Mutex.create 10i64
+    let a = 1i64
+    let b = 2i64
+    let c = 3i64
+    let d = 4i64
+    let e = 5i64
+    let start = Alloc.snapshot ()
+    let r1 = Mutex.with_lock (ref lock) (\\slot -> {
+        deref slot = deref slot + a + b + c + d + e;
+        deref slot
+    })
+    let r2 = Routine.with_locked_thread (\\() -> a + b + c + d + e + r1)
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.frees == 0 && r1 == 25 && r2 == 40)
+";
+    let module = analyze(portable).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 5);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let native_sync = "\
+test \"RwMutex, OnceValue, and Anchor allocate zero for >16B captures\" =
+    let rw = RwMutex.create 10i64
+    let cell: OnceValue<i64> = OnceValue.create ()
+    let anchor = Anchor.create 20i64
+    let token = Anchor.token (ref anchor)
+    let shared = Anchor.create_shared 30i64
+    let shared_token = Anchor.shared_token (ref shared)
+    let a = 1i64
+    let b = 2i64
+    let c = 3i64
+    let d = 4i64
+    let e = 5i64
+    let start = Alloc.snapshot ()
+    let w = RwMutex.with_write (ref rw) (\\slot -> { deref slot = deref slot + a + b + c + d + e; deref slot })
+    let r = RwMutex.with_read (ref rw) (\\slot -> deref slot + a + b + c + d + e)
+    let o1 = deref (OnceValue.get (ref cell) (\\() -> a + b + c + d + e + 100))
+    let o2 = deref (OnceValue.get (ref cell) (\\() -> a + b + c + d + e + 999))
+    let u = Anchor.update (\\v -> v + a + b + c + d + e) token
+    let ar = Anchor.read (\\(v: ref i64) -> deref v + a + b + c + d + e) token
+    let sr = Anchor.read_shared (\\(v: ref i64) -> deref v + a + b + c + d + e) shared_token
+    let stale = Anchor.read (\\(v: ref i64) -> deref v + a + b + c + d + e) 999999i64
+    let used = Alloc.since start
+    let ok_u = match u with | Result.Ok _ -> true | Result.Error _ -> false
+    let ok_ar = match ar with | Result.Ok n -> n == 50 | Result.Error _ -> false
+    let ok_sr = match sr with | Result.Ok n -> n == 45 | Result.Error _ -> false
+    let ok_stale = match stale with | Result.Ok _ -> false | Result.Error _ -> true
+    Test.is_true (used.allocs == 0 && used.frees == 0 && w == 25 && r == 40 && o1 == 115 && o2 == 115 && ok_u && ok_ar && ok_sr && ok_stale)
+";
+    let native_module =
+        analyze(native_sync).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &native_module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("native -O{optimization}: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    let domain_source = "\
+test \"Domain.run with >16B captures succeeds and traps safely\" =
+    let a = 10i64
+    let b = 20i64
+    let c = 30i64
+    let d = 40i64
+    let text1 = \"hello_\" + \"domain\"
+    let text2 = \"trap_\" + \"capture\"
+    let text3 = \"oob_\" + \"capture\"
+    let ok = Domain.run (\\() -> a + b + c + d + text1.length)
+    let trapped = Domain.run (\\() -> {
+        let n = a + b + c + d + text2.length;
+        assert (n < 0);
+        n
+    })
+    let oob = Domain.run (\\() -> {
+        let xs = [1i64, 2i64];
+        let ys = Array.update 5 (\\x -> { assert false; x + a + b + c + d + text3.length }) xs;
+        ys[0]
+    })
+    let ok_res = match ok with | Result.Ok v -> v == 112 | Result.Error _ -> false
+    let trap_res = match trapped with | Result.Ok _ -> false | Result.Error f -> f.kind == 0
+    let oob_res = match oob with | Result.Ok _ -> false | Result.Error f -> f.kind == 3
+    Test.is_true (ok_res && trap_res && oob_res)
+";
+    let domain_module =
+        analyze(domain_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &domain_module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("domain -O{optimization}: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "domain -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
