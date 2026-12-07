@@ -1377,8 +1377,10 @@ fn entry_value_keeps_the_unit_context_of_a_unit_builder() {
         "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    let! v = 41i64;\n    Debug.print (to_string v)\n}\n| false -> ()\n",
     );
     assert!(
-        ir.lines()
-            .any(|line| line.contains("call ") && line.contains("Step.Bind")),
+        ir.contains("@tz.fn.Step.Bind(")
+            && ir
+                .lines()
+                .any(|line| line.contains("call ") && line.contains("(i64 41,")),
         "the arm's let! is a Step.Bind"
     );
     // The value of code without such a body is the entry's value in that project too.

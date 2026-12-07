@@ -386,7 +386,7 @@ pub(super) fn intrinsic_operation(function: &CheckedFunction) -> Option<BinaryOp
 
 /// The builtin instance that a generated `$builtin` wrapper forwards all of its parameters to in
 /// order.
-pub(super) fn builtin_wrapper(function: &CheckedFunction) -> Option<&BuiltinInstance> {
+pub(crate) fn builtin_wrapper(function: &CheckedFunction) -> Option<&BuiltinInstance> {
     if function.module != "$builtin" {
         return None;
     }
@@ -431,7 +431,7 @@ pub(super) fn inline_builtin_callback_params(builtin: Builtin) -> &'static [usiz
     }
 }
 
-pub(super) fn is_inline_higher_order_builtin(builtin: Builtin) -> bool {
+pub(crate) fn is_inline_higher_order_builtin(builtin: Builtin) -> bool {
     !inline_builtin_callback_params(builtin).is_empty()
 }
 

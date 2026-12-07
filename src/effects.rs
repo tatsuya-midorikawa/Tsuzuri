@@ -1831,6 +1831,15 @@ impl<'s, 'a> Scan<'s, 'a> {
     /// Records a call of `callee` with all the values it receives (captures first).
     fn record_call(&mut self, callee: usize, supplied: Vec<&'a TypedExpr>, span: Span) {
         let target = &self.state.module.functions[callee];
+        // PR27: inline-lowered higher-order builtins emit their guard traps directly in the caller
+        // at this call site, so record the direct trap site on the caller as well.
+        if let Some(instance) = crate::llvm::call_specialization::builtin_wrapper(target)
+            && crate::llvm::call_specialization::is_inline_higher_order_builtin(instance.builtin)
+            && supplied.len() == target.parameters.len()
+            && builtin_facts(instance.builtin).trap
+        {
+            self.source_why(Effect::Trap, span, builtin_why(instance.builtin));
+        }
         let open: Vec<bool> = target
             .parameters
             .iter()
