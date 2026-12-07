@@ -727,10 +727,19 @@ static int tz_net_names(tz_net_fd descriptor, unsigned char *records, const stru
     return 0;
 }
 
+// Notifies the netpoller before closing a descriptor that may have waited in it.
+static void tz_net_notify_close(tz_net_fd descriptor) {
+    void (*closing)(intptr_t) = atomic_load_explicit(&tsuzuri_net_close_hook, memory_order_acquire);
+    if (closing != NULL) closing((intptr_t)descriptor);
+}
+
 // Closes a handle that nobody has seen yet: the socket whose addresses could not be delivered.
 static void tz_net_discard(int64_t handle) {
     tz_net_fd descriptor;
-    if (tz_net_forget(handle, &descriptor)) tz_net_close_fd(descriptor);
+    if (tz_net_forget(handle, &descriptor)) {
+        tz_net_notify_close(descriptor);
+        tz_net_close_fd(descriptor);
+    }
 }
 
 // Registers an open socket and hands the caller its handle and the 40 bytes of addresses; a failure closes the socket.
@@ -740,6 +749,7 @@ static int64_t tz_net_publish(struct tz_net_buffer *output, tz_net_fd descriptor
     int64_t handle = 0;
     if (error == 0) error = tz_net_register(descriptor, kind, family, &handle);
     if (error != 0) {
+        tz_net_notify_close(descriptor);
         tz_net_close_fd(descriptor);
         return -tz_net_error(error);
     }
@@ -766,12 +776,14 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
     int family = target.ss_family;
     tz_net_fd descriptor = tz_net_create(family, operation == 2 ? SOCK_DGRAM : SOCK_STREAM);
     if (descriptor == TZ_NET_NO_FD) return -tz_net_error(tz_net_errno());
+    int waited_connect = 0;
     if (operation == 0) {
         if (connect(descriptor, (struct sockaddr *)&target, length) != 0) {
             error = tz_net_errno();
             // An interrupted or slow connect goes on by itself; it is finished when the socket can be written.
             if (TZ_NET_CONNECT_PENDING(error)) {
                 struct tz_net_timer timer = {timeout, -1};
+                waited_connect = 1;
                 error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, 0);
                 if (error == 0) {
                     int pending = 0;
@@ -793,6 +805,7 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
         if (error == 0 && operation == 1 && listen(descriptor, SOMAXCONN) != 0) error = tz_net_errno();
     }
     if (error != 0) {
+        if (waited_connect) tz_net_notify_close(descriptor);
         tz_net_close_fd(descriptor);
         return -tz_net_error(error);
     }

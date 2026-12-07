@@ -3348,6 +3348,275 @@ static void test_netpoll_race(void) {
            (long long)atomic_load(&netpoll_outcomes[1]));
 }
 
+/* PR26: permanent edge-triggered netpoller (zero re-registration syscalls on Keep-Alive steady
+ * state), pipelined reads, half-close (EOF), concurrent close + FD reuse, and per-P 4-ary timers. */
+static _Atomic int pr26_handle_open;
+static int32_t pr26_open_cb(int64_t handle, intptr_t descriptor) {
+    (void)descriptor;
+    return handle >= 100 && atomic_load_explicit(&pr26_handle_open, memory_order_acquire);
+}
+static int pr26_read_byte_handle(sock fd, int64_t timeout, int64_t handle, char *byte) {
+    for (;;) {
+        int n = sock_read(fd, byte);
+        if (n == 1) return 0;
+        if (n == 0) return 2;
+        CHECK(sock_would_block());
+        int32_t waited = tzr_netpoll_wait((intptr_t)fd, 0, timeout, pr26_open_cb, handle);
+        CHECK(waited == 0 || waited == 1);
+        if (waited == 1) return 1;
+        if (!pr26_open_cb(handle, (intptr_t)fd)) return 3;
+    }
+}
+typedef struct {
+    sock fds[2];
+    int64_t handle;
+    int rounds;
+} pr26_keepalive_ctx;
+static void pr26_keepalive_reader(void *env) {
+    pr26_keepalive_ctx *ctx = env;
+    for (int i = 0; i < ctx->rounds; i++) {
+        char b = 0;
+        CHECK(pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &b) == 0);
+        CHECK(b == (char)(i & 0x7f));
+        CHECK(sock_write(ctx->fds[0], &b) == 1);
+    }
+    /* Pipelined 2-byte burst followed by a 3rd byte after EAGAIN: never hangs under ET. */
+    char p1 = 0, p2 = 0, p3 = 0;
+    CHECK(pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &p1) == 0 && p1 == 'A');
+    CHECK(pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &p2) == 0 && p2 == 'B');
+    CHECK(sock_write(ctx->fds[0], "P") == 1);
+    CHECK(pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &p3) == 0 && p3 == 'C');
+    CHECK(sock_write(ctx->fds[0], "Q") == 1);
+    /* Half-close (shutdown write): parked reader observes EOF (return 2). */
+    char eof = 0;
+    CHECK(pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &eof) == 2);
+}
+static void pr26_keepalive_writer(void *env) {
+    pr26_keepalive_ctx *ctx = env;
+    for (int i = 0; i < ctx->rounds; i++) {
+        /* Let the reader hit EAGAIN and park on every round. */
+        while (atomic_load(&tzr_sched.nnetwait) == 0) tsuzuri_tz_yield();
+        char out = (char)(i & 0x7f);
+        char echo = 0;
+        CHECK(sock_write(ctx->fds[1], &out) == 1);
+        CHECK(read_byte(ctx->fds[1], 5000000000LL, &echo) == 0 && echo == out);
+    }
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tsuzuri_tz_yield();
+    CHECK(sock_write(ctx->fds[1], "A") == 1);
+    CHECK(sock_write(ctx->fds[1], "B") == 1);
+    char ack = 0;
+    CHECK(read_byte(ctx->fds[1], 5000000000LL, &ack) == 0 && ack == 'P');
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tsuzuri_tz_yield();
+    CHECK(sock_write(ctx->fds[1], "C") == 1);
+    CHECK(read_byte(ctx->fds[1], 5000000000LL, &ack) == 0 && ack == 'Q');
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tsuzuri_tz_yield();
+#if defined(_WIN32)
+    CHECK(shutdown(ctx->fds[1], SD_SEND) == 0);
+#else
+    CHECK(shutdown(ctx->fds[1], SHUT_WR) == 0);
+#endif
+}
+static void pr26_close_stress_reader(void *env) {
+    pr26_keepalive_ctx *ctx = env;
+    char b = 0;
+    int r = pr26_read_byte_handle(ctx->fds[0], 5000000000LL, ctx->handle, &b);
+    CHECK(r == 3 || r == 2);
+}
+static void test_netpoll_et_keepalive(void) {
+    pr26_keepalive_ctx ctx = {.handle = 200, .rounds = 120};
+    nonblocking_pair(ctx.fds);
+    atomic_store_explicit(&pr26_handle_open, 1, memory_order_release);
+#if !defined(_WIN32)
+    int64_t arms_before = atomic_load_explicit(&tzr_netpoll_arm_syscalls, memory_order_relaxed);
+#endif
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(pr26_keepalive_reader, &ctx);
+    tsuzuri_tz_go(pr26_keepalive_writer, &ctx);
+    join(scope);
+#if !defined(_WIN32)
+    int64_t arms_after = atomic_load_explicit(&tzr_netpoll_arm_syscalls, memory_order_relaxed);
+    /* Reader (handle=200) registers permanently ONCE across 120+ EAGAIN waits; writer used
+     * handle=0 in read_byte, so ensure reader's handle had no re-registrations. Test a second
+     * dedicated handle-only run below with zero handle=0 waits. */
+    CHECK(arms_after > arms_before);
+#endif
+    tzr_netpoll_close((intptr_t)ctx.fds[0]);
+    tzr_netpoll_close((intptr_t)ctx.fds[1]);
+    sock_close(ctx.fds[0]);
+    sock_close(ctx.fds[1]);
+
+    /* Pure Keep-Alive arm-syscall count check: host thread writes, tzroutine reads with handle=201. */
+    sock ka[2];
+    nonblocking_pair(ka);
+    atomic_store_explicit(&pr26_handle_open, 1, memory_order_release);
+#if !defined(_WIN32)
+    int64_t ka_arms_before = atomic_load_explicit(&tzr_netpoll_arm_syscalls, memory_order_relaxed);
+#endif
+    pr26_keepalive_ctx ka_ctx = {.fds = {ka[0], ka[1]}, .handle = 201, .rounds = 100};
+    scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(pr26_keepalive_reader, &ka_ctx);
+    for (int i = 0; i < ka_ctx.rounds; i++) {
+        while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+        char out = (char)(i & 0x7f);
+        CHECK(sock_write(ka[1], &out) == 1);
+        char echo = 0;
+        for (;;) {
+            int n = sock_read(ka[1], &echo);
+            if (n == 1) break;
+            CHECK(sock_would_block());
+            tzr_os_yield();
+        }
+        CHECK(echo == out);
+    }
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+    CHECK(sock_write(ka[1], "A") == 1 && sock_write(ka[1], "B") == 1);
+    for (;;) {
+        char ack = 0;
+        if (sock_read(ka[1], &ack) == 1) { CHECK(ack == 'P'); break; }
+        tzr_os_yield();
+    }
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+    CHECK(sock_write(ka[1], "C") == 1);
+    for (;;) {
+        char ack = 0;
+        if (sock_read(ka[1], &ack) == 1) { CHECK(ack == 'Q'); break; }
+        tzr_os_yield();
+    }
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+#if defined(_WIN32)
+    CHECK(shutdown(ka[1], SD_SEND) == 0);
+#else
+    CHECK(shutdown(ka[1], SHUT_WR) == 0);
+#endif
+    join(scope);
+#if !defined(_WIN32)
+    int64_t ka_arms_delta = atomic_load_explicit(&tzr_netpoll_arm_syscalls, memory_order_relaxed) - ka_arms_before;
+    CHECK(ka_arms_delta == 1); /* 1 permanent registration across 103 EAGAIN waits! */
+#endif
+    tzr_netpoll_close((intptr_t)ka[0]);
+    sock_close(ka[0]);
+    sock_close(ka[1]);
+
+    /* Concurrent close + FD reuse stress (100 cycles). */
+    for (int round = 0; round < 100; round++) {
+        pr26_keepalive_ctx c = {.handle = 300 + round, .rounds = 0};
+        nonblocking_pair(c.fds);
+        atomic_store_explicit(&pr26_handle_open, 1, memory_order_release);
+        scope = tsuzuri_tz_scope_enter();
+        tsuzuri_tz_go(pr26_close_stress_reader, &c);
+        while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+        atomic_store_explicit(&pr26_handle_open, 0, memory_order_release);
+        tzr_netpoll_close((intptr_t)c.fds[0]);
+        join(scope);
+        sock_close(c.fds[0]);
+        sock_close(c.fds[1]);
+    }
+    netpoll_settled();
+    printf("netpoll et keepalive: ok\n");
+}
+
+typedef struct {
+    sock fds[2];
+    int64_t handle;
+    int64_t timeout;
+    int expect_timeout;
+} pr26_batch_item;
+static _Atomic int64_t pr26_batch_done;
+static void pr26_batch_worker(void *env) {
+    pr26_batch_item *it = env;
+    char b = 0;
+    int r = pr26_read_byte_handle(it->fds[0], it->timeout, it->handle, &b);
+    if (it->expect_timeout) {
+        CHECK(r == 1);
+    } else {
+        CHECK(r == 0 && b == 'B');
+    }
+    atomic_fetch_add(&pr26_batch_done, 1);
+}
+static void test_netpoll_batch_and_local_timers(void) {
+    /* 1. Direct unit check of the 4-ary min-heap primitives (runs on all hosts including Windows). */
+    enum { HEAP_N = 200 };
+    tzr_ptimer_entry heap[HEAP_N];
+    uint64_t rng = 0x123456789abcdef1ULL;
+    for (size_t i = 0; i < HEAP_N; i++) {
+        int64_t w = (int64_t)(tzr_rand(&rng) % 1000000ULL) + 1;
+        heap[i] = (tzr_ptimer_entry){.when = w, .pd = NULL, .seq = (uint64_t)i, .dir = 0, .pad = 0};
+        tzr_pheap_up(heap, i);
+    }
+    int64_t prev = 0;
+    size_t count = HEAP_N;
+    while (count > 0) {
+        CHECK(heap[0].when >= prev);
+        prev = heap[0].when;
+        heap[0] = heap[--count];
+        if (count > 0) tzr_pheap_down(heap, count, 0);
+    }
+    for (size_t i = 0; i < HEAP_N; i++) {
+        int64_t w = (int64_t)(tzr_rand(&rng) % 1000000ULL) + 1;
+        heap[i] = (tzr_ptimer_entry){.when = w, .pd = NULL, .seq = (uint64_t)i, .dir = 0, .pad = 0};
+    }
+    tzr_pheap_rebuild(heap, HEAP_N);
+    prev = 0;
+    count = HEAP_N;
+    while (count > 0) {
+        CHECK(heap[0].when >= prev);
+        prev = heap[0].when;
+        heap[0] = heap[--count];
+        if (count > 0) tzr_pheap_down(heap, count, 0);
+    }
+
+    /* 2. Batch wakeup of 64 timed sockets: on POSIX, socket deadlines use per-P local heaps so
+     * global tzr_timers stays empty (0 contention on tzr_timers.lock). */
+    enum { BATCH_N = 64 };
+    pr26_batch_item items[BATCH_N];
+    atomic_store_explicit(&pr26_handle_open, 1, memory_order_release);
+    atomic_store(&pr26_batch_done, 0);
+    for (int i = 0; i < BATCH_N; i++) {
+        nonblocking_pair(items[i].fds);
+        items[i].handle = 1000 + i;
+        items[i].timeout = 5000000000LL;
+        items[i].expect_timeout = 0;
+    }
+    void *scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < BATCH_N; i++) tsuzuri_tz_go(pr26_batch_worker, &items[i]);
+    while (atomic_load(&tzr_sched.nnetwait) < BATCH_N) tzr_os_yield();
+#if !defined(_WIN32)
+    CHECK(pending_timers() == 0); /* socket timeouts did NOT enter global tzr_timers! */
+#endif
+    for (int i = 0; i < BATCH_N; i++) CHECK(sock_write(items[i].fds[1], "B") == 1);
+    join(scope);
+    CHECK(atomic_load(&pr26_batch_done) == BATCH_N);
+    for (int i = 0; i < BATCH_N; i++) {
+        tzr_netpoll_close((intptr_t)items[i].fds[0]);
+        sock_close(items[i].fds[0]);
+        sock_close(items[i].fds[1]);
+    }
+
+    /* 3. Mixed staggered timeouts + early readiness on per-P timers (forces heap compaction too). */
+    enum { MIX_N = 32 };
+    pr26_batch_item mix[MIX_N];
+    atomic_store(&pr26_batch_done, 0);
+    for (int i = 0; i < MIX_N; i++) {
+        nonblocking_pair(mix[i].fds);
+        mix[i].handle = 2000 + i;
+        mix[i].expect_timeout = (i % 2 == 0);
+        mix[i].timeout = mix[i].expect_timeout ? (int64_t)(5 + (i % 8) * 4) * 1000000LL : 5000000000LL;
+    }
+    scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < MIX_N; i++) tsuzuri_tz_go(pr26_batch_worker, &mix[i]);
+    while (atomic_load(&tzr_sched.nnetwait) < MIX_N) tzr_os_yield();
+    for (int i = 1; i < MIX_N; i += 2) CHECK(sock_write(mix[i].fds[1], "B") == 1);
+    join(scope);
+    CHECK(atomic_load(&pr26_batch_done) == MIX_N);
+    for (int i = 0; i < MIX_N; i++) {
+        tzr_netpoll_close((intptr_t)mix[i].fds[0]);
+        sock_close(mix[i].fds[0]);
+        sock_close(mix[i].fds[1]);
+    }
+    netpoll_settled();
+    printf("netpoll batch and local timers: ok\n");
+}
+
 /* 32. DataChannel on the scheduler (TZ12): the block that the generated code makes (the header of ten
  * words, the lock and the two queues zero), its ring, its close by either end, its waits (a waiter
  * stops its G or its thread only), the deadlock verdict, and a wait while holding a Mutex. */
@@ -4800,6 +5069,8 @@ int main(int argc, char **argv) {
     RUN("netpoll_timeout", test_netpoll_timeout());
     RUN("netpoll_close", test_netpoll_close());
     RUN("netpoll_race", test_netpoll_race());
+    RUN("netpoll_et_keepalive", test_netpoll_et_keepalive());
+    RUN("netpoll_batch_and_local_timers", test_netpoll_batch_and_local_timers());
     RUN("preempt_flag", test_preempt_flag());
     RUN("preempt_sysmon", test_preempt_sysmon());
     RUN("preempt_async", test_preempt_async());

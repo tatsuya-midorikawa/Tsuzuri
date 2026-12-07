@@ -645,9 +645,10 @@ try {
     console.log("Net sockets: blocking TCP and UDP, timeouts, resets, resolution, and the handle lifecycle passed at -O0 and -O3");
   }
 
-  // TZ08: a tzroutine that waits for its socket waits alone (the netpoller), so a server with a tzroutine per
+  // TZ08 & PR26: a tzroutine that waits for its socket waits alone (the netpoller), so a server with a tzroutine per
   // connection serves 100 clients at once with one P, a read's timeout leaves the other tzroutines running, and a
-  // read that waits ends when another tzroutine closes its stream.
+  // read that waits ends when another tzroutine closes its stream; Keep-Alive pipelining, timeouts, and half-close
+  // work reliably under edge-triggered polling and per-P socket deadline timers.
   if (wanted("tzroutine")) {
     const project = fixture("net_tzroutine");
     for (const optimization of optimizations) {
@@ -657,7 +658,80 @@ try {
         assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "echoes: 100\nread: TimedOut, others ran: true\nread across a close: closed\n", `${optimization} ${procs}`);
       }
     }
-    console.log("Net tzroutines: an echo server with a tzroutine per connection and 100 clients, and a read timeout, passed with 1 and 4 Ps at -O0 and -O3");
+    const pr26Project = join(root, "pr26-keepalive");
+    mkdirSync(pr26Project, { recursive: true });
+    writeFileSync(join(pr26Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get bound
+    let address = Net.local_addr listener
+    let done: Channel<i64> = Channel.make 32
+    tzroutine {
+        for _c in 0 ..< 32 do
+            let! acc = Net.accept listener (Maybe.Some 5000)
+            let s = Result.get acc
+            tzroutine {
+                let mut total = 0
+                let mut alive = true
+                while alive do
+                    let! chunk = Net.read s 4 (Maybe.Some 5000)
+                    match chunk with
+                    | Result.Ok bytes ->
+                        if bytes.length == 0 then
+                            alive = false
+                        else
+                            total = total + bytes.length
+                            let! _w = Net.write s bytes (Maybe.Some 5000)
+                            ()
+                    | Result.Error _ -> alive = false
+                let! _cl = Net.close s
+                ()
+            }
+        let! _cl = Net.close_listener listener
+        ()
+    }
+    for _i in 0 ..< 32 do
+        let out = Channel.share done
+        tzroutine {
+            let! conn = Net.connect address (Maybe.Some 5000)
+            let s = Result.get conn
+            let mut echoed = 0
+            // 2 pipelined 4-byte requests in one write + 10 Keep-Alive ping-pongs with timeout
+            let pipe = Utf8String.to_bytes u8"12345678"
+            let! _w0 = Net.write s pipe (Maybe.Some 5000)
+            while echoed < 8 do
+                let! r0 = Net.read s 8 (Maybe.Some 5000)
+                let b0 = Result.get r0
+                echoed = echoed + b0.length
+            let ping = Utf8String.to_bytes u8"PING"
+            for _r in 0 ..< 10 do
+                let! _w = Net.write s ping (Maybe.Some 5000)
+                let mut got = 0
+                while got < 4 do
+                    let! rr = Net.read s 4 (Maybe.Some 5000)
+                    got = got + (Result.get rr).length
+                echoed = echoed + got
+            let! _sh = Net.shutdown s Net.Write
+            let! eof = Net.read s 4 (Maybe.Some 5000)
+            assert ((Result.get eof).length == 0)
+            let! _cl = Net.close s
+            Channel.send out echoed
+        }
+    let mut sum = 0
+    for _i in 0 ..< 32 do
+        match Channel.recv done with
+        | Maybe.Some n -> sum = sum + n
+        | Maybe.None -> ()
+    do! IO.writeln $"keepalive-bytes: {sum}"
+    0
+`);
+    for (const optimization of optimizations) {
+      const kaExe = build(pr26Project, optimization);
+      for (const procs of ["1", "4"]) {
+        const outcome = execute(kaExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: procs } });
+        assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`, `pr26 ${optimization} ${procs}`);
+      }
+    }
+    console.log("Net tzroutines: an echo server with a tzroutine per connection and 100 clients, a read timeout, and PR26 Keep-Alive/pipelined/half-close passed with 1 and 4 Ps at -O0 and -O3");
   }
 
   // The socket cases that run on every platform, Windows too, whose runtime skips a connection reset before the accept and
