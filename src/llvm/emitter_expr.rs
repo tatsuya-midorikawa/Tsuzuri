@@ -1510,7 +1510,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if expression.ty.is_view() {
                     self.own_heap_storage(value);
                 }
-                self.array_slice(value, start.as_deref(), end.as_deref())
+                let proven = self.ranges.slice_in_bounds(expression);
+                self.array_slice(value, start.as_deref(), end.as_deref(), proven)
             }
             TypedExprKind::Record(fields) => {
                 let mut record = "zeroinitializer".into();
@@ -2250,11 +2251,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// The view `{ ptr, length }` of `source[start .. end]` (the bounds as the typed IR holds them),
+    /// after the check `start <= end <= length` unless the range facts prove it (`proven`, PR15).
     pub(in crate::llvm) fn array_slice(
         &mut self,
         source: &TypedExpr,
         start: Option<&TypedExpr>,
         end: Option<&TypedExpr>,
+        proven: bool,
     ) -> String {
         let view = if matches!(source.ty, Type::FixedArray(..)) {
             // A16: a fixed-length array place is viewed in place as `{ ptr, N }`.
@@ -2272,10 +2276,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let length = self.value(format!("extractvalue %tz.array {view}, 1"));
         let start = start.map_or_else(|| "0".into(), |start| self.bound_value(start, &length));
         let end = end.map_or_else(|| length.clone(), |end| self.bound_value(end, &length));
-        let ordered = self.value(format!("icmp ule i64 {start}, {end}"));
-        let bounded = self.value(format!("icmp ule i64 {end}, {length}"));
-        let valid = self.value(format!("and i1 {ordered}, {bounded}"));
-        self.guard(&valid, TrapKind::BoundsCheck);
+        if !proven {
+            let ordered = self.value(format!("icmp ule i64 {start}, {end}"));
+            let bounded = self.value(format!("icmp ule i64 {end}, {length}"));
+            let valid = self.value(format!("and i1 {ordered}, {bounded}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        }
         let data = self.value(format!("extractvalue %tz.array {view}, 0"));
         let (Type::Array(element) | Type::FixedArray(element, _)) = &source.ty else {
             unreachable!("slice source type checked")
@@ -2941,9 +2947,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // F19: a `Simd.load`/`Simd.store` that the range facts prove in range has no check.
             if let Some((builtin, vector)) =
                 crate::ranges::simd_access(self.module, callee, arguments.len())
-                && self.ranges.simd_access_in_bounds(&arguments[1])
+                && self.ranges.access_in_bounds(&arguments[1])
             {
                 let value = self.unchecked_simd_access(builtin, vector, arguments);
+                self.cover_call(id);
+                return value;
+            }
+            // PR15: so has a `Bytes` word load or store.
+            if let Some((builtin, _)) =
+                crate::ranges::bytes_access(self.module, callee, arguments.len())
+                && self.ranges.access_in_bounds(&arguments[0])
+            {
+                let value = self.unchecked_bytes_access(builtin, arguments);
                 self.cover_call(id);
                 return value;
             }

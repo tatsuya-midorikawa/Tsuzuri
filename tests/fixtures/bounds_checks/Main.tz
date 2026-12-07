@@ -175,3 +175,243 @@ export def masked_guard_wide :: own i64 -> i64
 fn masked_guard_wide bits =
     let table = new [i64](512, \i -> i * 2 + 1)
     decode table 512 (bits as i64u)
+
+// PR15: reads at a position that a data-dependent step moves, inside the window of the loop's
+// condition `pos >= 0 && pos <= data.length - 16`: the index, the words and the vector at `pos` lose
+// their checks until `pos` moves.
+export def stream :: own i64 -> i64
+fn stream count =
+    let data = new [ubyte](count, \i -> ((i * 37 + 11) & 255) as ubyte)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        let word = Bytes.load_u32_le (pos + 12) (ref data)
+        let half = Bytes.load_u16_be pos (ref data)
+        let long = Bytes.load_u64_be (pos + 8) (ref data)
+        let lanes: i8ux16 = Simd.load (ref data) pos
+        let hits = (Simd.to_bitmask (Simd.eq lanes (Simd.splat 11ubyte))) as i64
+        total = total + (data[pos] as i64) + (data[pos + 15] as i64) * 3 + (word as i64) + (half as i64) * 5 + (long as i64) + hits * 7
+        pos = pos + 1 + ((data[pos] as i64) & 15)
+    total
+
+// PR15, kept: `data[pos + 16]` is one past the slack of 16 and traps when `pos == data.length - 16`.
+export def past_slack :: own i64 -> i64
+fn past_slack count =
+    let data = new [i64](count, \i -> i)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos] + data[pos + 15] + data[pos + 16]
+        pos = pos + 1 + (data[pos] & 7)
+    total
+
+// PR15, kept: without `pos >= 0`, `pos = -15` meets `pos <= data.length - 16` (-12) and `data[pos]` traps.
+export def unsure :: own i64 -> i64
+fn unsure start =
+    let data = new [ubyte](4, \i -> i as ubyte)
+    let mut pos = start
+    let mut total = 0
+    while pos <= data.length - 16 do
+        total = total + (data[pos] as i64)
+        pos = pos + 16
+    total
+
+// PR15: `pos += 8` leaves a slack of 8, which covers `data[pos + 7]`; `data[pos + 12]` keeps its check.
+export def after_step :: own i64 -> i64
+fn after_step count =
+    let data = new [i64](count, \i -> i * 2 + 1)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + data[pos]
+        pos += 8
+        total = total + data[pos + 7] + data[pos + 12]
+        pos += 8
+    total
+
+// PR15, kept: the inner loop moves `pos`, so the window of the outer condition does not reach it.
+export def nested_writes :: own i64 -> i64
+fn nested_writes count =
+    let data = new [i64](count, \i -> i + 1)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        for k in 0 ..< 4 do
+            total = total + data[pos] + k
+            pos = pos + 6
+    total
+
+def total_of :: ref [i64] -> i64
+fn total_of part =
+    let mut total = 0
+    for i in 0 ..< part.length do
+        total = total + part[i]
+    total
+
+// PR15: slices between two offsets of a moving position, inside the window of the condition.
+export def slice_window :: own i64 -> i64
+fn slice_window count =
+    let data = new [i64](count, \i -> i * 3 + 1)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 8 do
+        total = total + total_of (ref data[pos + 2 ..< pos + 6]) + total_of (ref data[pos ..= pos + 7]) * 2
+        pos = pos + 1 + (data[pos] & 3)
+    total
+
+// PR15, kept: the slice reaches one past the slack of 8.
+export def slice_past :: own i64 -> i64
+fn slice_past count =
+    let data = new [i64](count, \i -> i)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 8 do
+        total = total + total_of (ref data[pos ..< pos + 9])
+        pos = pos + 8
+    total
+
+// PR15, kept: the word at `pos + 9` reaches one past the slack of 16.
+export def word_past :: own i64 -> i64
+fn word_past count =
+    let data = new [ubyte](count, \i -> i as ubyte)
+    let mut pos = 0
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 do
+        total = total + (Bytes.load_u64_le (pos + 9) (ref data)) as i64
+        pos = pos + 16
+    total
+
+// PR15: stores of words inside the window of the condition, then a hash of the bytes.
+def fill_words :: ref mut [ubyte..] -> unit
+fn fill_words out =
+    let mut at = 0
+    while at >= 0 && at <= out.length - 8 do
+        Bytes.store_u32_be at 0x01020304i32u out
+        Bytes.store_u16_le (at + 6) 0x0506i16u out
+        at = at + 8
+
+export def stored :: own i64 -> i64
+fn stored count =
+    let mut bytes = new [ubyte](count, \_ -> 0ubyte)
+    fill_words (ref mut bytes)
+    let mut total = 0
+    for i in 0 ..< bytes.length do
+        total = total * 7 + (bytes[i] as i64)
+    total
+
+// PR15 D12: a condition that moves `pos` after the terms that compare it opens no window, so every
+// access keeps its check and traps past the end. `kind` picks the access: an index, a `Bytes` word,
+// a slice or a vector, each of which a window of slack 16 would cover.
+export def cond_if :: own i64 -> own i64 -> i64
+fn cond_if start kind =
+    let data = new [ubyte](32, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 16 && { pos = pos + 16; true } then
+        match kind with
+        | 0 -> (data[pos] as i64)
+        | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+        | 2 -> (ref data[pos ..< pos + 4]).length
+        | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+    else
+        -1
+
+// PR15 D12: `pos` is a counter whose step lies in the window of the loop, but the window of the `if`
+// would describe `pos` before the step.
+export def cond_if_counter :: own i64 -> own i64 -> i64
+fn cond_if_counter count kind =
+    let data = new [ubyte](count, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 do
+        if pos <= data.length - 16 && { pos = pos + 16; true } then
+            let read = match kind with
+                | 0 -> (data[pos] as i64)
+                | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+                | 2 -> (ref data[pos ..< pos + 4]).length
+                | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+            total = total + read
+    total
+
+export def cond_while :: own i64 -> own i64 -> i64
+fn cond_while start kind =
+    let data = new [ubyte](32, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = start
+    let mut total = 0
+    while pos >= 0 && pos <= data.length - 16 && { pos = pos + 16; true } do
+        let read = match kind with
+            | 0 -> (data[pos] as i64)
+            | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+            | 2 -> (ref data[pos ..< pos + 4]).length
+            | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+        total = total + read
+    total
+
+export def cond_while_counter :: own i64 -> own i64 -> i64
+fn cond_while_counter count kind =
+    let data = new [ubyte](count, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 && { pos = pos + 16; true } do
+        let read = match kind with
+            | 0 -> (data[pos] as i64)
+            | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+            | 2 -> (ref data[pos ..< pos + 4]).length
+            | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+        total = total + read
+    total
+
+export def cond_assert :: own i64 -> own i64 -> i64
+fn cond_assert start kind =
+    let data = new [ubyte](32, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = start
+    assert (pos >= 0 && pos <= data.length - 16 && { pos = pos + 16; true })
+    match kind with
+    | 0 -> (data[pos] as i64)
+    | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+    | 2 -> (ref data[pos ..< pos + 4]).length
+    | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+
+export def cond_assert_counter :: own i64 -> own i64 -> i64
+fn cond_assert_counter count kind =
+    let data = new [ubyte](count, \i -> ((i * 7 + 3) & 255) as ubyte)
+    let mut pos = 0
+    let mut total = 0
+    while pos <= data.length - 16 do
+        assert (pos <= data.length - 16 && { pos = pos + 16; true })
+        let read = match kind with
+            | 0 -> (data[pos] as i64)
+            | 1 -> (Bytes.load_u32_le pos (ref data)) as i64
+            | 2 -> (ref data[pos ..< pos + 4]).length
+            | _ -> { let lanes: i8ux16 = Simd.load (ref data) pos; (Simd.to_bitmask (Simd.eq lanes lanes)) as i64 }
+        total = total + read
+    total
+
+// PR15 D12: the programs of the review (a far jump, a lexer step, a counter stepped in an `if`).
+export def program_jump :: own i64 -> i64
+fn program_jump start =
+    let data = [10, 20, 30, 40]
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 1 && { pos = pos + 100000000; true } then data[pos] else -1
+
+export def program_lexer :: own i64 -> i64
+fn program_lexer start =
+    let data = [0, 0, 0, 0]
+    let mut pos = start
+    if pos >= 0 && pos <= data.length - 2 && (if data[pos] == 0 then { pos = pos + 1; true } else false) then data[pos + 1] else -1
+
+export def program_counter :: own i64 -> i64
+fn program_counter count =
+    let xs = new [i64](count, \i -> i + 1)
+    let mut i = 0
+    let mut total = 0
+    while i < xs.length do
+        if i < xs.length && { i = i + 1; true } then total = total + xs[i] else ()
+    total
+
+export def program_counter_write :: own i64 -> i64
+fn program_counter_write count =
+    let mut xs = new [i64](count, \i -> i + 1)
+    let mut i = 0
+    while i < xs.length do
+        if i < xs.length && { i = i + 1; true } then xs[i] = 77 else ()
+    xs.length

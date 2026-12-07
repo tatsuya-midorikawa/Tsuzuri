@@ -6,7 +6,7 @@ params:
   lines  ref  ref [Line]
 result: i64
 effects: none
-sites: trap 1, alloc 0, copy 0
+sites: trap 0, alloc 0, copy 0 (1 proven trap site not counted)
 callees (1):
   Acme::Shop::Cart.line_total  Cart.tz:14:21  args ref
 callers (3):

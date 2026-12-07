@@ -30,15 +30,20 @@ struct Target {
     fields: Vec<usize>,
 }
 
-/// `0 <= base` and `base + slack <= len(array)`, from a condition (F19): the vector of `lanes`
-/// lanes at `base + c` is in range when `c + lanes <= slack`. A window of a counter dies at the
-/// counter's next assignment, and at the start of a loop (`live`).
+/// `0 <= base` and `base + slack <= len(array)`, from a condition (F19): the `width` elements at
+/// `base + c` (the lanes of a vector, the bytes of a `Bytes` word, one element) are in range when
+/// `c + width <= slack`. A window of a local that can change (`RangeFacts::tracked`) loses `c` of
+/// its slack at `base = base + c` and dies at any other assignment of the local, and at the start
+/// of a loop (`live`, PR15).
 #[derive(Clone, Debug)]
 struct Window {
     base: usize,
     array: Target,
     slack: u64,
     live: bool,
+    /// Whether `0 <= base` holds only because the base is a counter (F19), so that a proof from
+    /// the window keeps the counter (PR15).
+    counted: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,15 +73,21 @@ pub(crate) struct RangeFacts {
     /// The index expressions, by address, that the walk of `flow` proves in range (PR10). It
     /// walks the body that the facts are asked about, so the emitter, the effect summary and the
     /// knowledge graph find the same expressions here. The offset arguments of the `Simd.load` and
-    /// `Simd.store` calls that it proves in range are here too (F19).
+    /// `Simd.store` calls that it proves in range are here too (F19), and the position arguments
+    /// of the `Bytes` word accesses and the slices that it proves (PR15).
     proven: BTreeSet<usize>,
     /// The windows of the enclosing conditions and earlier `assert`s, innermost last (F19).
     windows: Vec<Window>,
     /// The `let mut` integer locals that start at a literal `>= 0` and change only by `i = i + c`
     /// with a literal `c >= 0`, and that nothing borrows mutably (F19). The walk of `flow` proves
     /// that each `i = i + c` runs inside a window of `i` with `slack >= c`, so that `i` stays in
-    /// `[0, len]`; a counter for which it cannot loses every proof that it took part in.
+    /// `[0, len]`; a counter for which it cannot loses every proof that relied on it
+    /// (`Window::counted`).
     counters: BTreeSet<usize>,
+    /// The `i64` locals declared once that nothing borrows mutably (PR15): the walk of `flow` sees
+    /// every assignment of one (a lambda cannot assign a captured local), so a window of it holds
+    /// until the next one. The `fixed` locals and the `counters` are among them.
+    tracked: BTreeSet<usize>,
     /// The values of immutable integer locals: loop counters, `let` values and what the enclosing
     /// `if` conditions prove (PR02). A local without an entry can have any value of its type.
     values: BTreeMap<usize, Interval>,
@@ -140,10 +151,16 @@ impl RangeFacts {
         self.proven.contains(&address(index)) || self.local_proof(array, index)
     }
 
-    /// Whether the `Simd.load` or `Simd.store` call whose offset argument is `offset` reads or
-    /// writes only elements of its slice (F19): `0 <= offset` and `offset + lanes <= len`.
-    pub(crate) fn simd_access_in_bounds(&self, offset: &TypedExpr) -> bool {
+    /// Whether the `Simd.load` or `Simd.store` call whose offset argument is `offset` (F19), or the
+    /// `Bytes` word load or store whose position argument it is (PR15), reads or writes only
+    /// elements of its slice: `0 <= offset` and `offset + width <= len`.
+    pub(crate) fn access_in_bounds(&self, offset: &TypedExpr) -> bool {
         self.proven.contains(&address(offset))
+    }
+
+    /// Whether the bounds of the slice expression `slice` lie in order inside its array (PR15).
+    pub(crate) fn slice_in_bounds(&self, slice: &TypedExpr) -> bool {
+        self.proven.contains(&address(slice))
     }
 
     /// The array that the slice argument of `Simd.load`/`Simd.store` lends whole, when its length
@@ -291,19 +308,35 @@ impl RangeFacts {
             }
         }
         let open = self.windows.len();
+        // Each term compares a local when it runs, so a local that the condition itself assigns
+        // can have another value where the condition ends: it gets no window from it (PR15 D12).
+        let assigned = if unwrapped.is_empty() {
+            BTreeSet::new()
+        } else {
+            assigned_locals(condition)
+        };
         for (base, array, slack) in unwrapped {
-            // A fixed local keeps its value; a counter keeps the window until it changes, and is
-            // not negative while the walk of `flow` finds every change of it in a window.
-            let counter = self.counters.contains(&base);
-            let positive = counter
-                || non_negative.contains(&base)
-                || self.values.get(&base).is_some_and(|values| values.low >= 0);
-            if positive && (counter || self.fixed.contains(&base)) && self.length_stable(&array) {
+            if assigned.contains(&base) {
+                continue;
+            }
+            // A fixed local keeps its value; any other tracked local keeps the window until it
+            // changes (PR15). `0 <= b` comes from the condition, the interval, or a live window of
+            // `b` that says so now; else a counter is not negative while the walk of `flow` finds
+            // every change of it in a window (F19).
+            let known = non_negative.contains(&base)
+                || self.values.get(&base).is_some_and(|values| values.low >= 0)
+                || self
+                    .windows
+                    .iter()
+                    .any(|window| window.live && window.base == base && !window.counted);
+            let counted = !known && self.counters.contains(&base);
+            if (known || counted) && self.tracked.contains(&base) && self.length_stable(&array) {
                 self.windows.push(Window {
                     base,
                     array,
                     slack,
                     live: true,
+                    counted,
                 });
             }
         }
@@ -366,6 +399,26 @@ impl RangeFacts {
     }
 }
 
+/// The locals that `expression` assigns as a whole, outside the bodies of its lambdas, which
+/// cannot assign the locals that they capture (PR15 D12).
+fn assigned_locals(expression: &TypedExpr) -> BTreeSet<usize> {
+    let mut assigned = BTreeSet::new();
+    let mut work = vec![expression];
+    while let Some(expression) = work.pop() {
+        match &expression.kind {
+            TypedExprKind::Lambda { .. } => continue,
+            TypedExprKind::Assign(target, _) => {
+                if let TypedExprKind::Local(id) = target.kind {
+                    assigned.insert(id);
+                }
+            }
+            _ => {}
+        }
+        work.extend(expression.children());
+    }
+    assigned
+}
+
 /// The address that identifies an index expression of the body in `RangeFacts::proven`.
 fn address(expression: &TypedExpr) -> usize {
     std::ptr::from_ref(expression).addr()
@@ -400,13 +453,17 @@ struct Scan {
     replaced: BTreeMap<usize, Vec<Vec<usize>>>,
     loops: Vec<(usize, Loop)>,
     literals: Vec<(usize, u64)>,
-    /// Whether the function indexes an array or calls `Simd.load`/`Simd.store`, the only cases
-    /// where `flow` can prove anything.
+    /// Whether the function indexes an array, calls `Simd.load`/`Simd.store` or a `Bytes` word
+    /// access, or slices an array between two bounds, the only cases where `flow` can prove
+    /// anything.
     indexes: bool,
     /// The `let mut` `i64` locals bound to a literal `>= 0`, and those of them that something
-    /// other than `i = i + c` assigns or that a mutable borrow lends (F19).
+    /// other than `i = i + c` assigns (F19).
     counter_starts: BTreeSet<usize>,
     counter_breaks: BTreeSet<usize>,
+    /// The `i64` locals, and the locals that a mutable borrow lends (PR15).
+    integers: BTreeSet<usize>,
+    lent: BTreeSet<usize>,
 }
 
 impl Scan {
@@ -420,6 +477,9 @@ impl Scan {
         self.declare(local.id);
         if local.mutable {
             self.mutable.insert(local.id);
+        }
+        if local.ty == Type::I64 {
+            self.integers.insert(local.id);
         }
     }
 
@@ -472,20 +532,28 @@ impl Scan {
             }
             TypedExprKind::Borrow(target, true) => {
                 self.mutate(target);
-                self.break_counter(target);
+                self.lend(target);
             }
             TypedExprKind::BorrowOperand(target)
                 if matches!(expression.ty, Type::Reference(_, true)) =>
             {
                 self.mutate(target);
-                self.break_counter(target);
+                self.lend(target);
             }
             TypedExprKind::Index(array, _) if matches!(array.ty, Type::Array(_)) => {
                 self.indexes = true;
             }
             TypedExprKind::Call(callee, arguments)
-                if simd_access(module, callee, arguments.len()).is_some() =>
+                if simd_access(module, callee, arguments.len()).is_some()
+                    || bytes_access(module, callee, arguments.len()).is_some() =>
             {
+                self.indexes = true;
+            }
+            TypedExprKind::Slice {
+                start: Some(_),
+                end: Some(_),
+                ..
+            } => {
                 self.indexes = true;
             }
             TypedExprKind::Block { bindings, .. } => {
@@ -539,18 +607,24 @@ impl Scan {
         }
     }
 
-    /// A counter that a mutable borrow lends can change where the walk does not see it.
-    fn break_counter(&mut self, target: &TypedExpr) {
+    /// A local that a mutable borrow lends can change where the walk does not see it.
+    fn lend(&mut self, target: &TypedExpr) {
         if let TypedExprKind::Local(id) = target.kind {
-            self.counter_breaks.insert(id);
+            self.lent.insert(id);
         }
     }
 
     fn finish(self, intervals: bool) -> RangeFacts {
+        let tracked: BTreeSet<usize> = self
+            .integers
+            .iter()
+            .filter(|id| !self.lent.contains(id) && !self.duplicated.contains(id))
+            .copied()
+            .collect();
         let counters = self
             .counter_starts
             .iter()
-            .filter(|id| !self.counter_breaks.contains(id) && !self.duplicated.contains(id))
+            .filter(|id| !self.counter_breaks.contains(id) && tracked.contains(id))
             .copied()
             .collect();
         let stable: BTreeSet<usize> = self
@@ -563,6 +637,7 @@ impl Scan {
             stable,
             replaced: self.replaced,
             counters,
+            tracked,
             fixed,
             steps: if intervals { intervals::STEP_BUDGET } else { 0 },
             ..RangeFacts::default()
@@ -877,6 +952,27 @@ fn increment(local: usize, value: &TypedExpr) -> Option<u64> {
     }
 }
 
+/// An `i64` local `b`, or `b + c` and `c + b` with an `i64` literal `c >= 0`, also nested (the
+/// inclusive end `e` of a slice is `e + 1`): `b` and the sum of the literals (F19, PR15).
+fn based(expression: &TypedExpr) -> Option<(usize, u64)> {
+    let mut expression = expression;
+    let mut sum = 0_u64;
+    loop {
+        match &expression.kind {
+            TypedExprKind::Local(id) => return index_local(expression).map(|_| (*id, sum)),
+            TypedExprKind::Binary(BinaryOp::Add, first, second) => {
+                let (rest, literal) = match offset_literal(second) {
+                    Some(literal) => (first, literal),
+                    None => (second, offset_literal(first)?),
+                };
+                sum = sum.checked_add(literal)?;
+                expression = rest;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// The built-in and the vector type of a full call of `Simd.load` (2 arguments) or `Simd.store`
 /// (3), directly or through its generated `$builtin` wrapper (F19).
 pub(crate) fn simd_access(
@@ -908,6 +1004,19 @@ pub(crate) fn simd_access(
         Some(Type::Simd(vector)) if count == arity => Some((instance.builtin, *vector)),
         _ => None,
     }
+}
+
+/// The built-in and the width in bytes of a full call of a `Bytes` word load (2 arguments, the
+/// position and the bytes) or store (3, the word between them), directly or through its generated
+/// `$builtin` wrapper (PR15).
+pub(crate) fn bytes_access(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    count: usize,
+) -> Option<(Builtin, u64)> {
+    let builtin = crate::kg::sites::called_builtin(module, callee)?;
+    let (bits, _, store) = builtin.bytes_word()?;
+    (count == 2 + usize::from(store)).then_some((builtin, u64::from(bits / 8)))
 }
 
 #[cfg(test)]
@@ -1151,6 +1260,103 @@ mod tests {
         );
     }
 
+    #[test]
+    fn slack_windows_prove_reads_until_the_position_moves() {
+        let source = "def stream :: ref [i64] -> i64 -> i64\n\
+            fn stream data step =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 16 do\n        total = total + data[pos] + data[pos + 15] + data[pos + 16]\n        pos = pos + step\n    total\n\
+            def unsure :: ref [i64] -> i64 -> i64\n\
+            fn unsure data start =\n    let mut pos = start\n    let mut total = 0\n    while pos <= data.length - 16 do\n        total = total + data[pos]\n        pos = pos + 16\n    total\n\
+            def stepped :: ref [i64] -> i64\n\
+            fn stepped data =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 16 do\n        total = total + data[pos]\n        pos += 8\n        total = total + data[pos + 7] + data[pos + 8]\n        pos = pos + 8\n    total\n\
+            def varied :: ref [i64] -> i64 -> i64\n\
+            fn varied data step =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 4 do\n        total = total + data[pos]\n        pos = pos + step\n        total = total + data[pos]\n    total\n\
+            def nested :: ref [i64] -> i64 -> i64\n\
+            fn nested data step =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 16 do\n        for k in 0 ..< 2 do\n            total = total + data[pos] + k\n            pos = pos + step\n        total = total + data[pos]\n    total\n\
+            def inner :: ref [i64] -> i64 -> i64\n\
+            fn inner data step =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 16 do\n        for k in 0 ..< 2 do\n            total = total + data[pos] + k\n        pos = pos + step\n    total\n\
+            def advance :: ref mut i64 -> unit\n\
+            fn advance pos = { deref pos = deref pos + 1; }\n\
+            def lent :: ref [i64] -> i64\n\
+            fn lent data =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 4 do\n        total = total + data[pos]\n        advance (ref mut pos)\n    total\n\
+            def outer :: ref [i64] -> i64 -> i64\n\
+            fn outer data step =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos < data.length do\n        if pos <= data.length - 4 then total = total + data[pos + 3]\n        total = total + data[pos]\n        pos = pos + step\n    total\n\
+            def before :: ref [i64] -> i64 -> i64\n\
+            fn before data start =\n    let mut pos = start\n    pos = pos + 1\n    if pos >= 0 && pos <= data.length - 2 then data[pos] + data[pos + 1] else 0\n\
+            def value_first :: ref mut [i64..] -> i64 -> i64\n\
+            fn value_first data start =\n    let mut pos = start\n    if pos >= 0 && pos <= data.length - 2 then\n        data[pos] = { pos = pos + 100; 1 }\n    pos\n\
+            def branches :: ref [i64] -> i64\n\
+            fn branches data =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos < data.length do\n        if data[pos] == 0 && pos <= data.length - 3 then\n            total = total + data[pos + 1] + data[pos + 2]\n            pos = pos + 3\n        else\n            pos = pos + 1\n    total\n\
+            def branches_counter :: ref [i64] -> i64\n\
+            fn branches_counter data =\n    let mut pos = 0\n    let mut total = 0\n    while pos < data.length do\n        if data[pos] == 0 && pos <= data.length - 3 then\n            total = total + data[pos + 1] + data[pos + 2]\n            pos = pos + 3\n        else\n            pos = pos + 1\n    total\n\
+            def dispatch :: ref [i64] -> i64\n\
+            fn dispatch data =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 9 do\n        let tag = data[pos] & 3\n        if tag == 0 then\n            total = total + data[pos + 2]\n            pos = pos + 3\n        elif tag == 1 then\n            total = total + data[pos + 4]\n            pos = pos + 5\n        else\n            total = total + data[pos + 8]\n            pos = pos + 9\n        total = total + data[pos]\n    total\n\
+            def dispatch_match :: ref [i64] -> i64\n\
+            fn dispatch_match data =\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 9 do\n        match data[pos] & 3 with\n        | 0 -> { total = total + data[pos + 2]; pos = pos + 3; }\n        | 1 -> { total = total + data[pos + 4]; pos = pos + 5; }\n        | _ -> { total = total + data[pos + 8]; pos = pos + 9; }\n        total = total + data[pos]\n    total";
+        expect_verdicts(
+            source,
+            &[
+                // `pos + 16` reaches one past the slack of 16.
+                ("stream", &[true, true, false]),
+                // Without `pos >= 0`, a negative `pos` meets `pos <= data.length - 16`.
+                ("unsure", &[false]),
+                // `pos += 8` leaves a slack of 8: `pos + 7` is in it, `pos + 8` is not.
+                ("stepped", &[true, true, false]),
+                ("varied", &[true, false]),
+                // A loop ends the windows of the locals that can change, written in it or not.
+                ("nested", &[false, false]),
+                ("inner", &[false]),
+                ("lent", &[false]),
+                ("outer", &[true, true]),
+                ("before", &[true, true]),
+                // The value is computed first, so the place reads `pos` after it moved.
+                ("value_first", &[false]),
+                // Each branch starts from the windows before the `if`: the `else` branch's
+                // `pos = pos + 1` is inside the window of the loop, so `pos` stays a counter.
+                ("branches", &[true, true, true]),
+                ("branches_counter", &[true, true, true]),
+                // After the branches, the window keeps the least slack that they leave (`9 - 9`).
+                ("dispatch", &[true, true, true, true, false]),
+                ("dispatch_match", &[true, true, true, true, false]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_condition_that_assigns_a_position_opens_no_window_for_it() {
+        // Each term compares `pos` when it runs; an assignment later in the same condition leaves
+        // the then branch, the `while` body or the rest of the block with another value.
+        let source = "def jump :: ref [i64] -> i64 -> i64\n\
+            fn jump data start =\n    let mut pos = start\n    if pos >= 0 && pos <= data.length - 1 && { pos = pos + 100000000; true } then data[pos] else -1\n\
+            def lexer :: ref [i64] -> i64 -> i64\n\
+            fn lexer data start =\n    let mut pos = start\n    if pos >= 0 && pos <= data.length - 2 && (if data[pos] == 0 then { pos = pos + 1; true } else false) then data[pos + 1] else -1\n\
+            def counter :: ref [i64] -> i64\n\
+            fn counter xs =\n    let mut i = 0\n    let mut total = 0\n    while i < xs.length do\n        if i < xs.length && { i = i + 1; true } then total = total + xs[i] else ()\n    total\n\
+            def between :: ref [i64] -> i64 -> i64\n\
+            fn between data start =\n    let mut pos = start\n    if pos >= 0 && { pos = pos - 5; true } && pos <= data.length - 1 then data[pos] else -1\n\
+            def looped :: ref [i64] -> i64 -> i64\n\
+            fn looped data start =\n    let mut pos = start\n    let mut total = 0\n    while pos >= 0 && pos < data.length && { pos = pos + 1; true } do\n        total = total + data[pos]\n    total\n\
+            def asserted :: ref [i64] -> i64 -> i64\n\
+            fn asserted data start =\n    let mut pos = start\n    assert (pos >= 0 && pos <= data.length - 1 && { pos = pos + 3; true })\n    data[pos]\n\
+            def first :: ref [i64] -> i64 -> i64\n\
+            fn first data start =\n    let mut pos = start\n    if { pos = pos + 1; true } && pos >= 0 && pos <= data.length - 1 then data[pos] else -1";
+        expect_verdicts(
+            source,
+            &[
+                ("jump", &[false]),
+                // `data[pos]` in the condition runs before any window; `data[pos + 1]` after it moved.
+                ("lexer", &[false, false]),
+                // The increment lies in the loop's window, so `i` stays a counter, but the window of
+                // the `if` would describe `i` before it.
+                ("counter", &[false]),
+                ("between", &[false]),
+                ("looped", &[false]),
+                ("asserted", &[false]),
+                // Even an assignment before every term opens no window (the rule is the simplest).
+                ("first", &[false]),
+            ],
+        );
+    }
+
     /// `walk`, and the facts of the `else` branch too, as the effect summary applies them (A20).
     fn walk_else(
         module: &CheckedModule,
@@ -1309,9 +1515,11 @@ mod tests {
             fn linked count =\n    let values = new [|i64|](count, \\i -> i)\n    let mut total = 0\n    for i in 0 .. values.length - 1 do\n        total = total + values[i]\n    total\n\
             def nested :: i64 -> i64\n\
             fn nested count =\n    let rows = new [[i64]](count, \\i -> new [i64](count, \\j -> j))\n    let mut total = 0\n    for i in 0 .. rows.length - 1 do\n        total = total + rows[i][0]\n    total";
-        for name in ["inclusive", "other", "counted", "folded", "linked"] {
+        for name in ["inclusive", "other", "folded", "linked"] {
             assert_eq!(verdicts(source, name), [false], "{name}");
         }
+        // PR15: the window of `i < values.length` proves the counter `i` (F19's induction).
+        assert_eq!(verdicts(source, "counted"), [true]);
         // The outer index (`[0]`) comes first in traversal order and indexes a temporary.
         assert_eq!(verdicts(source, "nested"), [false, true]);
     }
@@ -1355,7 +1563,8 @@ mod tests {
         assert_eq!(verdicts(source, "forms"), [true, true]);
         assert_eq!(verdicts(source, "upper_only"), [false]);
         assert_eq!(verdicts(source, "disjunction"), [false]);
-        assert_eq!(verdicts(source, "reassigned"), [false]);
+        // PR15: the condition proves the value that the mutable local has there.
+        assert_eq!(verdicts(source, "reassigned"), [true]);
         // Parameters change at a self tail call, but the guard only covers the same iteration.
         assert_eq!(verdicts(source, "walk"), [true]);
     }

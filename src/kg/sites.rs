@@ -240,7 +240,9 @@ pub(crate) fn sites(
             TypedExprKind::Index(array, index) if !projection && indexed(&array.ty) => {
                 trap("bounds_check", facts.index_in_bounds(array, index))
             }
-            TypedExprKind::Slice { .. } if !projection => trap("bounds_check", false),
+            TypedExprKind::Slice { .. } if !projection => {
+                trap("bounds_check", facts.slice_in_bounds(expression))
+            }
             TypedExprKind::ForRange { step, .. } => trap(
                 "range_step_zero",
                 matches!(step.kind, TypedExprKind::Int(value) if value != 0),

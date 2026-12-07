@@ -626,8 +626,13 @@ impl FunctionEmitter<'_, '_> {
     /// of the word. Every supported target is little-endian, so only a big-endian word goes through `llvm.bswap`.
     /// The check comes first, so a store out of range writes no byte.
     pub(in crate::llvm) fn bytes_word_access(&mut self, builtin: Builtin) -> String {
-        let (bits, big_endian, store) = builtin.bytes_word().expect("a Bytes word builtin");
-        let bytes = if store { "%arg2" } else { "%arg1" };
+        let (bits, _, store) = builtin.bytes_word().expect("a Bytes word builtin");
+        let operands: &[&str] = if store {
+            &["%arg0", "%arg1", "%arg2"]
+        } else {
+            &["%arg0", "%arg1"]
+        };
+        let bytes = operands[operands.len() - 1];
         let width = bits / 8;
         let length = self.value(format!("extractvalue %tz.array {bytes}, 1"));
         let enough = self.value(format!("icmp uge i64 {length}, {width}"));
@@ -635,8 +640,38 @@ impl FunctionEmitter<'_, '_> {
         let inside = self.value(format!("icmp ule i64 %arg0, {last}"));
         let valid = self.value(format!("and i1 {enough}, {inside}"));
         self.guard(&valid, TrapKind::BoundsCheck);
+        self.bytes_word(builtin, operands)
+    }
+
+    /// PR15: a `Bytes` word load or store whose position the range facts prove in range, at its call: the
+    /// arguments in order, then the access of `bytes_word_access` without its check. The bytes are a place
+    /// (`RangeFacts::view_target`), so their value needs no cleanup.
+    pub(in crate::llvm) fn unchecked_bytes_access(
+        &mut self,
+        builtin: Builtin,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let temporary_base = self.temporaries.len();
+        let values: Vec<String> = arguments
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        let operands: Vec<&str> = values.iter().map(String::as_str).collect();
+        let result = self.bytes_word(builtin, &operands);
+        self.temporaries.truncate(temporary_base);
+        result
+    }
+
+    /// The unaligned load or store of the word of `builtin`; `operands` are the position, the word of a store and
+    /// the bytes, as the arguments of the builtin.
+    fn bytes_word(&mut self, builtin: Builtin, operands: &[&str]) -> String {
+        let (bits, big_endian, store) = builtin.bytes_word().expect("a Bytes word builtin");
+        let bytes = operands[operands.len() - 1];
         let data = self.value(format!("extractvalue %tz.array {bytes}, 0"));
-        let pointer = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 %arg0"));
+        let pointer = self.value(format!(
+            "getelementptr inbounds i8, ptr {data}, i64 {}",
+            operands[0]
+        ));
         let ty = format!("i{bits}");
         let swap = format!("@llvm.bswap.{ty}");
         if big_endian {
@@ -644,9 +679,9 @@ impl FunctionEmitter<'_, '_> {
         }
         if store {
             let word = if big_endian {
-                self.value(format!("call {ty} {swap}({ty} %arg1)"))
+                self.value(format!("call {ty} {swap}({ty} {})", operands[1]))
             } else {
-                "%arg1".to_owned()
+                operands[1].to_owned()
             };
             self.instruction(format!("store {ty} {word}, ptr {pointer}, align 1"));
             "0".to_owned()

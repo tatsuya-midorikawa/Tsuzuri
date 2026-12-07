@@ -475,6 +475,185 @@ function byteCounts(count) {
   return counts[0] * 1000000n + counts[7] * 1000n + counts[255];
 }
 
+// PR15 (bounds_checks): the loops of the fixture over arrays of `count` elements, with every read checked here; a read
+// out of range returns "trap".
+function windowLoop(count, element, body) {
+  const data = Array.from({ length: Number(count) }, (_, i) => element(BigInt(i)));
+  const at = (index) => {
+    if (index < 0 || index >= data.length) throw new RangeError("trap");
+    return data[index];
+  };
+  try {
+    return BigInt.asIntN(64, body(data.length, at));
+  } catch (error) {
+    if (error instanceof RangeError) return "trap";
+    throw error;
+  }
+}
+// The unsigned word of `width` bytes at `position`, in little-endian or big-endian order.
+const word = (at, position, width, bigEndian) => {
+  let value = 0n;
+  for (let k = 0; k < width; k++) value |= at(position + k) << BigInt(8 * (bigEndian ? width - 1 - k : k));
+  return value;
+};
+const pr15 = {
+  stream: (count) => windowLoop(count, (i) => (i * 37n + 11n) & 255n, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 16) {
+      let hits = 0n;
+      for (let lane = 0; lane < 16; lane++) if (at(pos + lane) === 11n) hits |= 1n << BigInt(lane);
+      const long = BigInt.asIntN(64, word(at, pos + 8, 8, true));
+      total = BigInt.asIntN(64, total + at(pos) + at(pos + 15) * 3n + word(at, pos + 12, 4, false) + word(at, pos, 2, true) * 5n + long + hits * 7n);
+      pos += 1 + Number(at(pos) & 15n);
+    }
+    return total;
+  }),
+  past_slack: (count) => windowLoop(count, (i) => i, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 16) {
+      total += at(pos) + at(pos + 15) + at(pos + 16);
+      pos += 1 + Number(at(pos) & 7n);
+    }
+    return total;
+  }),
+  unsure: (start) => windowLoop(4n, (i) => i, (length, at) => {
+    let pos = start, total = 0n;
+    while (pos <= BigInt(length - 16)) {
+      total += at(Number(pos));
+      pos += 16n;
+    }
+    return total;
+  }),
+  after_step: (count) => windowLoop(count, (i) => i * 2n + 1n, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 16) {
+      total += at(pos);
+      pos += 8;
+      total += at(pos + 7) + at(pos + 12);
+      pos += 8;
+    }
+    return total;
+  }),
+  nested_writes: (count) => windowLoop(count, (i) => i + 1n, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 16) {
+      for (let k = 0n; k < 4n; k++) {
+        total += at(pos) + k;
+        pos += 6;
+      }
+    }
+    return total;
+  }),
+  slice_window: (count) => windowLoop(count, (i) => i * 3n + 1n, (length, at) => {
+    const sum = (first, end) => {
+      if (first < 0 || first > end || end > length) throw new RangeError("trap");
+      let total = 0n;
+      for (let i = first; i < end; i++) total += at(i);
+      return total;
+    };
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 8) {
+      total += sum(pos + 2, pos + 6) + sum(pos, pos + 8) * 2n;
+      pos += 1 + Number(at(pos) & 3n);
+    }
+    return total;
+  }),
+  slice_past: (count) => windowLoop(count, (i) => i, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 8) {
+      if (pos + 9 > length) throw new RangeError("trap");
+      for (let i = pos; i < pos + 9; i++) total += at(i);
+      pos += 8;
+    }
+    return total;
+  }),
+  word_past: (count) => windowLoop(count, (i) => i & 255n, (length, at) => {
+    let pos = 0, total = 0n;
+    while (pos >= 0 && pos <= length - 16) {
+      total = BigInt.asIntN(64, total + BigInt.asIntN(64, word(at, pos + 9, 8, false)));
+      pos += 16;
+    }
+    return total;
+  }),
+  stored: (count) => {
+    const bytes = new Array(Number(count)).fill(0n);
+    for (let at = 0; at >= 0 && at <= bytes.length - 8; at += 8) {
+      [1n, 2n, 3n, 4n].forEach((byte, k) => { bytes[at + k] = byte; });
+      bytes[at + 6] = 6n;
+      bytes[at + 7] = 5n;
+    }
+    return bytes.reduce((total, byte) => BigInt.asIntN(64, total * 7n + byte), 0n);
+  },
+};
+// PR15 D12 (bounds_checks): the functions of the fixture whose condition moves `pos` by 16 after the terms that compare
+// it, on `(7 i + 3) mod 256` for `i` below 32 (or below the count of a `_counter` function). Every read is checked here
+// and returns "trap" out of range; a failed `assert` returns "assert". `kind` picks the read: 0 the byte, 1 the
+// little-endian u32, 2 the length of the 4-byte slice, 3 the bitmask of the 16 lanes, each equal to itself.
+function conditionAssigns(name, value, kind) {
+  const count = name.endsWith("_counter") ? Number(value) : 32;
+  const data = Array.from({ length: count }, (_, i) => (BigInt(i) * 7n + 3n) & 255n);
+  const at = (index) => {
+    if (index < 0 || index >= data.length) throw new RangeError("trap");
+    return data[index];
+  };
+  const read = (pos) => {
+    if (kind === 0n) return at(pos);
+    if (kind === 1n) return word(at, pos, 4, false);
+    const width = kind === 2n ? 4 : 16;
+    for (let lane = 0; lane < width; lane++) at(pos + lane);
+    return kind === 2n ? 4n : 65535n;
+  };
+  try {
+    let pos = name.endsWith("_counter") ? 0 : Number(value), total = 0n;
+    switch (name) {
+      case "cond_if":
+        return pos >= 0 && pos <= count - 16 ? read(pos + 16) : -1n;
+      case "cond_assert":
+        return pos >= 0 && pos <= count - 16 ? read(pos + 16) : "assert";
+      case "cond_while":
+      case "cond_while_counter":
+        while ((name === "cond_while_counter" || pos >= 0) && pos <= count - 16) {
+          pos += 16;
+          total += read(pos);
+        }
+        return total;
+      default:
+        // cond_if_counter and cond_assert_counter: the condition of the `if` (or `assert`) repeats the loop's.
+        while (pos <= count - 16) {
+          pos += 16;
+          total += read(pos);
+        }
+        return total;
+    }
+  } catch (error) {
+    if (error instanceof RangeError) return "trap";
+    throw error;
+  }
+}
+// PR15 D12 (bounds_checks): the programs of the review, read with every access checked.
+const reviewPrograms = {
+  program_jump: (start) => (start >= 0n && start <= 3n ? "trap" : -1n),
+  program_lexer: (start) => {
+    const data = [0n, 0n, 0n, 0n];
+    if (!(start >= 0n && start <= 2n)) return -1n;
+    if (data[Number(start)] !== 0n) return -1n;
+    const pos = Number(start) + 1;
+    return pos + 1 < data.length ? data[pos + 1] : "trap";
+  },
+  // The step makes `i` reach `count`, where the read (or the write) traps, unless the loop never runs.
+  program_counter: (count) => (count === 0n ? 0n : "trap"),
+  program_counter_write: (count) => (count === 0n ? 0n : "trap"),
+};
+const conditionCases = [
+  ["cond_if", [-1n, 0n, 13n, 16n, 17n]], ["cond_if_counter", [0n, 15n, 16n, 40n]],
+  ["cond_while", [-1n, 0n, 1n, 16n, 17n]], ["cond_while_counter", [0n, 15n, 16n, 20n, 32n]],
+  ["cond_assert", [-1n, 0n, 13n, 16n, 17n]], ["cond_assert_counter", [0n, 15n, 16n, 20n, 40n]],
+].flatMap(([name, values]) => values.flatMap((value) => [0n, 1n, 2n, 3n].map((kind) => [name, [value, kind], conditionAssigns(name, value, kind)])))
+  .concat([
+    ["program_jump", [-1n, 0n, 3n, 4n]], ["program_lexer", [-1n, 1n, 2n, 3n]], ["program_counter", [0n, 1n, 5n]],
+    ["program_counter_write", [0n, 1n, 3n]],
+  ].flatMap(([name, values]) => values.map((value) => [name, [value], reviewPrograms[name](value)])));
+
 // PR10 (bounds_checks): `fill` of the fixture, run on 65536 slots, and the wrapping sum of the slots.
 function fieldTable(count) {
   const slots = new Array(65536).fill(0n);
@@ -4021,12 +4200,37 @@ const suites = {
       ["field_shrunk", [0n], 0n], ["field_shrunk", [65536n], 0n],
       ["reassigned", [0n], 5n], ["reassigned", [1n], 6n], ["reassigned", [65537n], 6n],
       ...[0n, 1n, 511n, 512n, -1n, min, max].map((bits) => ["masked_guard", [bits], 2n * (BigInt.asUintN(64, bits) & 511n) + 1n]),
+      // PR15: reads in the windows of a position that moves by a data-dependent or literal step. Each argument list
+      // here is one for which the reference above finds no read out of range.
+      ...[
+        ["stream", [0n, 15n, 16n, 17n, 100n, 1000n]], ["past_slack", [0n, 15n, 18n, 20n]], ["unsure", [-11n, 0n, max]],
+        ["after_step", [0n, 15n, 21n, 101n]], ["nested_writes", [0n, 15n, 19n, 43n]],
+        ["slice_window", [0n, 7n, 8n, 9n, 30n, 200n]], ["slice_past", [0n, 7n, 9n, 17n]], ["word_past", [0n, 15n, 17n]],
+        ["stored", [0n, 7n, 8n, 17n, 24n]],
+      ].flatMap(([name, values]) => values.map((value) => {
+        const expected = pr15[name](value);
+        assert.notEqual(expected, "trap", `${name} ${value}`);
+        return [name, [value], expected];
+      })),
+      // PR15 D12: a condition that moves `pos` opens no window; the reads that stay in range give their values.
+      ...conditionCases.filter(([, , expected]) => typeof expected === "bigint"),
     ],
     traps: [
       ["replaced", [2n]], ["other", [1n]], ["past_end", [0n]], ["past_end", [3n]], ["literal_past", [0n]],
       // PR10: the checks that the proofs keep, and the `assert`s that the removed checks rely on.
       ["bytes_short", [255n]], ["bytes_short", [-1n]], ["field_shrunk", [1n]], ["field_shrunk", [-1n]], ["reassigned", [2n]],
       ["masked_short", [0n], "assertion failed"], ["masked_guard_wide", [0n], "assertion failed"],
+      // PR15: the checks that the windows do not cover (the reference above finds the same reads out of range).
+      ...[
+        ["past_slack", [16n, 17n, 19n]], ["unsure", [-15n, -12n, min]], ["after_step", [20n, 100n]],
+        ["nested_writes", [16n, 40n]], ["slice_past", [8n, 16n]], ["word_past", [16n, 32n]],
+      ].flatMap(([name, values]) => values.map((value) => {
+        assert.equal(pr15[name](value), "trap", `${name} ${value}`);
+        return [name, [value]];
+      })),
+      // PR15 D12: every read past the end traps, in each of the four kinds and each form (the review's programs too).
+      ...conditionCases.filter(([, , expected]) => expected === "trap").map(([name, values]) => [name, values]),
+      ...conditionCases.filter(([, , expected]) => expected === "assert").map(([name, values]) => [name, values, "assertion failed"]),
     ],
     trapKind: "index out of bounds",
     // Range proofs remove checks and add no facts beside PR09's length facts; overflow flags (PR02) are written only in

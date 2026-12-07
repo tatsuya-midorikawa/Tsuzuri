@@ -418,3 +418,39 @@ fn simd_accesses_in_windows_are_trap_free() {
         "Simd.load",
     );
 }
+
+#[test]
+fn reads_after_a_condition_that_moves_the_position_can_trap() {
+    // PR15 D12: a window of a condition that assigns the position would describe its old value.
+    trap(
+        "def f :: ref [ubyte] -> i64 -> i64 = \\data start ->\n    let mut pos = start\n    if pos >= 0 && pos <= data.length - 16 && { pos = pos + 16; true } then (data[pos] as i64) + (Bytes.load_u64_le pos data) as i64 + (ref data[pos ..< pos + 4]).length else -1",
+        "indexes without a proof",
+    );
+    trap(
+        "def f :: ref [i64] -> i64 = \\xs ->\n    let mut i = 0\n    let mut total = 0\n    while i < xs.length do\n        if i < xs.length && { i = i + 1; true } then total = total + xs[i] else ()\n    total",
+        "indexes without a proof",
+    );
+}
+
+#[test]
+fn reads_in_slack_windows_are_trap_free() {
+    // PR15: the emitter writes the index, the word and the slice at a moving position without their
+    // check, from the window of the loop's condition until the position moves.
+    let scan = |reads: &str| {
+        format!(
+            "def f :: ref [ubyte] -> i64 = \\data ->\n    let mut pos = 0\n    let mut total = 0\n    while pos >= 0 && pos <= data.length - 16 do\n        total = total + {reads}\n        pos = pos + 1 + ((data[pos] as i64) & 7)\n    total"
+        )
+    };
+    no_trap(&scan(
+        "(data[pos + 15] as i64) + (Bytes.load_u64_le (pos + 8) data) as i64 + (ref data[pos ..< pos + 16]).length",
+    ));
+    trap(&scan("(data[pos + 16] as i64)"), "indexes without a proof");
+    trap(
+        &scan("(Bytes.load_u64_le (pos + 9) data) as i64"),
+        "Bytes.load_u64_le",
+    );
+    trap(
+        &scan("(ref data[pos ..< pos + 17]).length"),
+        "slices without a proof",
+    );
+}
