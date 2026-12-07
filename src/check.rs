@@ -2335,6 +2335,10 @@ pub enum Builtin {
     OwnedCall,
     /// `not :: bool -> bool`; a full application is the `!` operator.
     Not,
+    /// `Bool.likely :: bool -> bool` (F24): identity on `bool` that hints `true` is expected (`@llvm.expect.i1`).
+    BoolLikely,
+    /// `Bool.unlikely :: bool -> bool` (F24): identity on `bool` that hints `false` is expected (`@llvm.expect.i1`).
+    BoolUnlikely,
     /// `ignore :: 'a -> unit` drops its argument, as in `do! action |> ignore`.
     Ignore,
     /// `Arena.__next_id :: i64` takes the next arena id from a process-wide atomic counter (C10).

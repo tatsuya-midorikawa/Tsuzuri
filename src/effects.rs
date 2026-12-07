@@ -571,6 +571,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | OwnedDrop
         | OwnedFunction
         | Not
+        | BoolLikely
+        | BoolUnlikely
         | Ignore
         | FixedFromRaw
         | FixedToRaw

@@ -8766,6 +8766,8 @@ fn emit_builtin(
         | Builtin::Ignore
         | Builtin::BenchConsume
         | Builtin::Not
+        | Builtin::BoolLikely
+        | Builtin::BoolUnlikely
         | Builtin::OwnedFunction
         | Builtin::OwnedCall
         | Builtin::IOReadLine
@@ -9100,6 +9102,11 @@ fn emit_typed_builtin(
         "0".to_owned()
     } else if instance.builtin == Builtin::Not {
         emitter.value("xor i1 %arg0, 1")
+    } else if matches!(
+        instance.builtin,
+        Builtin::BoolLikely | Builtin::BoolUnlikely
+    ) {
+        emitter.emit_bool_expect(instance.builtin, "%arg0")
     } else if instance.builtin.is_routine() {
         emitter.routine_builtin(instance.builtin, ty)
     } else if instance.builtin == Builtin::ObjcWithAutoreleasePool {

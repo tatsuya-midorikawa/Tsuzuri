@@ -120,6 +120,8 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
     matches!(
         builtin,
         Builtin::Not
+            | Builtin::BoolLikely
+            | Builtin::BoolUnlikely
             | Builtin::FixedArrayInit
             | Builtin::IntMin
             | Builtin::IntMax

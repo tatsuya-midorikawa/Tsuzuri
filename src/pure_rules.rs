@@ -1351,6 +1351,8 @@ mod tests {
         assert!(builtin_impure(Builtin::OsVersion));
         assert!(builtin_impure(Builtin::OsReadInto));
         assert!(builtin_impure(Builtin::OsWriteSlice));
+        assert!(!builtin_impure(Builtin::BoolLikely));
+        assert!(!builtin_impure(Builtin::BoolUnlikely));
     }
 
     #[test]
