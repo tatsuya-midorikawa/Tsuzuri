@@ -18,6 +18,8 @@ struct Parser<'a, 'c> {
     unnamed_entry: Option<u32>,
     /// False once the second block begins: an alloca after that would be a dynamic one.
     in_entry: bool,
+    /// The values that a skipped `llvm.assume` reads.
+    assumed: Vec<u32>,
 }
 
 const SKIPPED_INTRINSICS: [&str; 8] = [
@@ -60,6 +62,7 @@ pub(crate) fn parse_function<'a>(cx: &mut Cx<'a>, header_pos: usize) -> Res<Func
         labels: FxMap::default(),
         unnamed_entry: None,
         in_entry: true,
+        assumed: Vec::new(),
     };
     parser.func.subprogram = subprogram;
     parser.run()?;
@@ -142,7 +145,60 @@ impl<'a> Parser<'a, '_> {
             }
         }
         self.func.n_locals = self.locals.len() as u32;
+        self.drop_assumed_compares();
         Ok(())
+    }
+
+    /// The translators skip `llvm.assume`, so a compare that only an assumption reads would compute
+    /// a value that nothing uses (PR09 assumes that each length word that it reads is not negative).
+    /// A compare has no effect, so it goes when no instruction, phi or terminator reads it, and each
+    /// block keeps its instructions.
+    fn drop_assumed_compares(&mut self) {
+        if self.assumed.is_empty() {
+            return;
+        }
+        let func = &mut self.func;
+        let mut uses = vec![0u32; func.local_ty.len()];
+        let mut count = |value: u32| {
+            if let Some(count) = uses.get_mut(value as usize) {
+                *count += 1;
+            }
+        };
+        for &inst in &func.insts {
+            func.for_each_use(inst, &mut count);
+        }
+        for &(operand, _) in &func.phi_in {
+            if let Op::Local(value) = operand {
+                count(value);
+            }
+        }
+        let mut dead = vec![false; uses.len()];
+        for &value in &self.assumed {
+            dead[value as usize] = uses[value as usize] == 0;
+        }
+        // The new index of each instruction. A terminator stays, so no block becomes empty.
+        let mut moved = Vec::with_capacity(func.insts.len() + 1);
+        let mut kept = 0;
+        for index in 0..func.insts.len() {
+            moved.push(kept as u32);
+            if let Inst::ICmp { dst, .. } | Inst::FCmp { dst, .. } = func.insts[index]
+                && dead[dst as usize]
+            {
+                continue;
+            }
+            func.insts[kept] = func.insts[index];
+            if let Some(&location) = func.dbg.get(index) {
+                func.dbg[kept] = location;
+            }
+            kept += 1;
+        }
+        moved.push(kept as u32);
+        func.insts.truncate(kept);
+        func.dbg.truncate(kept);
+        for block in &mut func.blocks {
+            block.first = moved[block.first as usize];
+            block.last = moved[block.last as usize];
+        }
     }
 
     /// Only attachments, a comment or the closing brace may follow an instruction on its line. A
@@ -1151,6 +1207,14 @@ impl<'a> Parser<'a, '_> {
                         .iter()
                         .any(|prefix| name.starts_with(prefix))
                     {
+                        if name == "llvm.assume" {
+                            self.lex.expect(b'(')?;
+                            let ty = self.ty()?;
+                            self.argument_attributes()?;
+                            if let Op::Local(value) = self.operand(ty)? {
+                                self.assumed.push(value);
+                            }
+                        }
                         self.lex.skip_to_eol();
                         return Ok(());
                     }

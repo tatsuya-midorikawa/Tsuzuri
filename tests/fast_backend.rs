@@ -407,6 +407,101 @@ fn object_is_deterministic() {
     }
 }
 
+/// `ir` without its `llvm.assume` calls and without each compare that nothing but an assumption
+/// reads, with the number of compares removed.
+fn without_assumptions(ir: &str) -> (String, usize) {
+    let words = |line: &str| -> Vec<String> {
+        line.split(|c: char| !(c.is_alphanumeric() || matches!(c, '%' | '.' | '_')))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut out = String::with_capacity(ir.len());
+    let mut removed = 0;
+    let mut body: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in ir.lines() {
+        if inside && line != "}" {
+            body.push(line);
+            continue;
+        }
+        if inside {
+            let dead: Vec<String> = body
+                .iter()
+                .filter_map(|line| {
+                    let fact = line
+                        .trim()
+                        .strip_prefix("call void @llvm.assume(i1 ")?
+                        .strip_suffix(')')?;
+                    let reads = body
+                        .iter()
+                        .flat_map(|line| words(line))
+                        .filter(|word| word == fact)
+                        .count();
+                    (fact.starts_with('%') && reads == 2).then(|| fact.to_owned())
+                })
+                .collect();
+            for line in body.drain(..) {
+                let trimmed = line.trim();
+                if trimmed.starts_with("call void @llvm.assume(") {
+                    continue;
+                }
+                if let Some((name, value)) = trimmed.split_once(" = ")
+                    && (value.starts_with("icmp ") || value.starts_with("fcmp "))
+                    && dead.iter().any(|dead| dead == name)
+                {
+                    removed += 1;
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            inside = false;
+        } else {
+            inside = line.starts_with("define ") && line.ends_with('{');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, removed)
+}
+
+/// PR09 writes `icmp sge i64 %length, 0` and `llvm.assume` for every length word that it reads, and
+/// a narrow range loop assumes that its counter is in range. The translators skip an assumption, and
+/// a compare that only the assumption reads goes with it: a program with the facts translates to the
+/// same bytes as the program without them, on both targets.
+#[test]
+fn assumptions_and_the_compares_only_they_read_add_no_code() {
+    let source = "def sum_slice :: ref [i64] -> i64\nfn sum_slice values =\n    let mut total = 0\n    let mut i = 0\n    while i < values.length do\n        total = total + values[i]\n        i = i + 1\n    total\n\ndef sum_owned :: [i64] -> i64\nfn sum_owned values =\n    let mut total = 0\n    for i in 0..<values.length do\n        total = total + values[i]\n    total\n\ndef count_vec :: ref Vec<i64> -> i64\nfn count_vec items =\n    let mut i = 0\n    while i < Vec.length items do\n        i = i + 1\n    i\n\ndef count_text :: ref string -> i64\nfn count_text text =\n    let mut i = 0\n    while i < text.length do\n        i = i + 1\n    i\n\ndef narrow :: i8 -> i64\nfn narrow top =\n    let mut total = 0\n    for i in 0i8..top do\n        total = total + (i as i64)\n    total\n\ndef main :: unit -> i32 = \\() ->\n    let numbers = [1, 2, 3, 4]\n    let items: Vec<i64> = Vec.push_owned 7 (Vec.push_owned 5 (Vec.empty()))\n    let text = \"length\"\n    do! IO.writeln (sum_slice (ref numbers) + count_vec (ref items) + count_text (ref text) + narrow 9i8 + sum_owned numbers)\n    0\n";
+    let module = tsuzuri::analyze(source).unwrap_or_else(|error| panic!("{error:?}"));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, Entry::Console, wasm).unwrap();
+        let (plain, removed) = without_assumptions(&ir);
+        assert!(removed >= 8, "wasm={wasm}: {removed} facts");
+        let translate = |ir: &str| {
+            if wasm {
+                backend::compile_wasm(ir, 1, false)
+            } else {
+                backend::compile(ir, &options(1))
+            }
+            .unwrap_or_else(|error| panic!("wasm={wasm}: {}", error.message))
+        };
+        assert!(
+            translate(&ir) == translate(&plain),
+            "wasm={wasm}: the facts add code"
+        );
+    }
+
+    // A compare that something else reads stays: a cast, the phi of a later block, a branch, and
+    // an instruction of a block written before the compare's own.
+    let read = "declare void @llvm.assume(i1)\ndefine i64 @cast(i64 %n) {\n  %c = icmp sge i64 %n, 0\n  call void @llvm.assume(i1 %c)\n  %r = zext i1 %c to i64\n  ret i64 %r\n}\ndefine i1 @phi(i64 %n) {\nentry:\n  %c = icmp sge i64 %n, 0\n  call void @llvm.assume(i1 %c)\n  br label %next\nnext:\n  %p = phi i1 [ %c, %entry ]\n  ret i1 %p\n}\ndefine i64 @branch(double %x) {\nentry:\n  %c = fcmp oge double %x, 0.0\n  call void @llvm.assume(i1 %c)\n  br i1 %c, label %yes, label %no\nyes:\n  ret i64 1\nno:\n  ret i64 0\n}\ndefine i64 @earlier(i64 %n) {\nentry:\n  br label %def\nuse:\n  %r = zext i1 %c to i64\n  ret i64 %r\ndef:\n  %c = icmp ult i64 %n, 100\n  call void @llvm.assume(i1 %c)\n  br label %use\n}\ndefine i64 @dead(i64 %n) {\n  %c = icmp sge i64 %n, 0\n  call void @llvm.assume(i1 %c)\n  ret i64 %n\n}\n";
+    let (plain, removed) = without_assumptions(read);
+    assert_eq!(removed, 1, "only the compare of @dead goes:\n{plain}");
+    let native = |ir: &str| backend::compile(ir, &options(1)).unwrap();
+    let wasm = |ir: &str| backend::compile_wasm(ir, 1, false).unwrap();
+    assert!(native(read) == native(&plain), "native");
+    assert!(wasm(read) == wasm(&plain), "wasm");
+}
+
 /// Links `object` with the C `host` (the object alone when there is none), runs the program, and
 /// returns what it printed. `None` where there is no Clang to link with.
 fn link_and_run(label: &str, object: &[u8], host: Option<&str>) -> Option<String> {

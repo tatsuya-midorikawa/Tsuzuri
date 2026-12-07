@@ -441,6 +441,22 @@ function chunkLengths(first, largest, limit) {
 const weightedSum = (values) => values.reduce((total, value, position) => total + value * BigInt(position + 1), 0n);
 const descending = (n) => Array.from({ length: n }, (_, i) => BigInt(n - 1 - i));
 const ascending = (n) => Array.from({ length: n }, (_, i) => BigInt(i));
+// `ir` without the length facts of PR09: `call void @llvm.assume(i1 %c)` with `%c = icmp sge i64 %w, 0` of
+// the length word `%w = extractvalue %tz.<descriptor> <value>, 1` of an array, list, `Vec` or string.
+function withoutLengthFacts(ir) {
+  return ir.split("\ndefine ").map((body) => {
+    const definitions = new Map();
+    for (const line of body.split("\n")) {
+      const at = line.indexOf(" = ");
+      if (at > 0) definitions.set(line.slice(0, at).trim(), line.slice(at + 3).trim());
+    }
+    return body.split("\n").filter((line) => {
+      const fact = /^call void @llvm\.assume\(i1 (%[\w.$-]+)\)(, .*)?$/.exec(line.trim());
+      const word = fact && /^icmp sge i64 (%[\w.$-]+), 0$/.exec(definitions.get(fact[1]) ?? "");
+      return !(word && /^extractvalue %tz\.(array|list|vec|string|utf8string) .*, 1$/.test(definitions.get(word[1]) ?? ""));
+    }).join("\n");
+  }).join("\ndefine ").replaceAll("declare void @llvm.assume(i1)", "");
+}
 
 const suites = {
   range_forms: {
@@ -3188,8 +3204,9 @@ const suites = {
       ...[-1n, 0n, 1n, 2n, 3n, 4n].map((start) => ["tail_walk", [start], start >= 0n && start < 3n ? [10n, 20n, 30n].slice(Number(start)).reduce((sum, value) => sum + value, 0n) : 0n]),
     ],
     traps: [["replaced", [2n]], ["other", [1n]], ["past_end", [0n]], ["past_end", [3n]], ["literal_past", [0n]]],
-    // Range proofs remove checks and add no facts; overflow flags (PR02) are written only in proven mode.
-    inspect(ir) { assert.doesNotMatch(ir, process.env.TSUZURI_RANGE_FLAGS === "proven" ? /llvm\.assume|!range/ : /llvm\.assume|!range| nsw | nuw /); },
+    // Range proofs remove checks and add no facts beside PR09's length facts; overflow flags (PR02) are written only in
+    // proven mode.
+    inspect(ir) { assert.doesNotMatch(withoutLengthFacts(ir), process.env.TSUZURI_RANGE_FLAGS === "proven" ? /llvm\.assume|!range/ : /llvm\.assume|!range| nsw | nuw /); },
   },
   // C11: every expected value is computed by tests/matrix-cases.mjs from JavaScript numbers and BigInt.
   matrix: {

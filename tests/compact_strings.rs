@@ -272,7 +272,7 @@ fn literals_are_bytes_when_every_unit_fits_and_units_otherwise() {
 /// The uses of the length word of a string in the code that the emitter writes (not the runtime).
 /// A word is a count only after `and %word, 2^62 - 1`; everything else it may do is to be passed
 /// on whole, to a function that takes the word apart, or to be compared with 0 (the empty string),
-/// with another word, or with the sign of the niche of `Maybe<string>`.
+/// with another word, or by its sign: the niche of `Maybe<string>` and the length fact of PR09.
 fn raw_word_uses(ir: &str) -> Vec<String> {
     let runtime = [
         "tz.string.",
@@ -337,6 +337,7 @@ fn raw_word_uses(ir: &str) -> Vec<String> {
                 || operation.starts_with("insertvalue %tz.string")
                 || operation.starts_with(&format!("icmp ne i64 {word}, 0"))
                 || operation.starts_with(&format!("icmp slt i64 {word}, 0"))
+                || operation.starts_with(&format!("icmp sge i64 {word}, 0"))
                 || operation
                     .strip_prefix(&format!("icmp eq i64 {word}, "))
                     .is_some_and(|constant| constant.parse::<u64>().is_ok())
