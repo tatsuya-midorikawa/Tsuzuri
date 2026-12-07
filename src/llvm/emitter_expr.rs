@@ -1548,11 +1548,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::NewLiteral(literal) => self.heap_collection(literal),
             TypedExprKind::NewArray(length, initializer) => {
                 let length = self.expression(length);
-                let direct = self.prepare_known_call(initializer, 1);
-                let callee = direct.is_none().then(|| self.expression(initializer));
                 let Type::Array(element) = &expression.ty else {
                     unreachable!()
                 };
+                if self.globals.coverage.is_none()
+                    && let Some(fill) = self.constant_array_fill(element, initializer)
+                {
+                    return self.allocate_filled_array(element, &length, fill);
+                }
+                let direct = self.prepare_known_call(initializer, 1);
+                let callee = direct.is_none().then(|| self.expression(initializer));
                 let (array, data) = self.allocate_array(element, &length);
                 self.array_loop(&length, |emitter, index| {
                     let value = if let Some(call) = &direct {
@@ -2211,6 +2216,199 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ));
         let array = self.value(format!("insertvalue %tz.array {array}, i64 {length}, 1"));
         (array, data)
+    }
+
+    /// PR13: lowers a constant-filled `NewArray` (`Array.zero_create` / `new [T](n, \_ -> const)`)
+    /// directly to `@tz.calloc` (all-bits-zero) or `@tz.alloc` + `@llvm.memset` (uniform non-zero
+    /// byte), preserving the `length < 0`/overflow guard and `length == 0` 1-byte non-null contract.
+    fn allocate_filled_array(&mut self, element: &Type, length: &str, fill: Option<u8>) -> String {
+        let ty = self.ty(element);
+        let raw_bytes = self.allocation_size(&ty, length);
+        let empty = self.value(format!("icmp eq i64 {length}, 0"));
+        let alloc_bytes = self.value(format!("select i1 {empty}, i64 1, i64 {raw_bytes}"));
+        let data = match fill {
+            None | Some(0) => self.value(format!("call ptr @tz.calloc(i64 {alloc_bytes})")),
+            Some(byte) => {
+                let data = self.value(format!("call ptr @tz.alloc(i64 {alloc_bytes})"));
+                self.memset_bytes(&data, &byte.to_string(), &raw_bytes);
+                data
+            }
+        };
+        let array = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+        ));
+        self.value(format!("insertvalue %tz.array {array}, i64 {length}, 1"))
+    }
+
+    /// Returns `Some(None)` for an all-bits-zero initializer (including tuples/records/fixed arrays
+    /// and `Default.default()`), `Some(Some(byte))` for a uniform non-zero byte fill on integer or
+    /// `bool` elements, or `None` when the general initialization loop is required.
+    fn constant_array_fill(&self, element: &Type, initializer: &TypedExpr) -> Option<Option<u8>> {
+        let mut init = initializer;
+        while let TypedExprKind::Cast(inner) = &init.kind {
+            if inner.ty.function_purity().is_some() && init.ty.function_purity().is_some() {
+                init = inner;
+            } else {
+                break;
+            }
+        }
+        let fn_id = match &init.kind {
+            TypedExprKind::Closure(id, captures) if captures.is_empty() => *id,
+            TypedExprKind::Function(FunctionRef::User(id)) => *id,
+            _ => return None,
+        };
+        let function = &self.module.functions[fn_id];
+        if function.capture_count != 0 || function.parameters.len() != 1 {
+            return None;
+        }
+        if self.is_zero_constant(&function.body, 8) {
+            return Some(None);
+        }
+        if matches!(
+            element,
+            Type::Integer(8 | 16 | 32 | 64 | 128, _) | Type::Bool
+        ) && let Some(byte) = self.uniform_byte_constant(&function.body, 8)
+        {
+            return Some(if byte == 0 { None } else { Some(byte) });
+        }
+        None
+    }
+
+    /// Unwraps empty blocks and unconditional wildcard matches on a local/unit parameter
+    /// (such as the lowered body of `\_ -> expr` or `fn default () = expr`).
+    fn unwrap_wildcard_body(mut expr: &TypedExpr) -> &TypedExpr {
+        loop {
+            match &expr.kind {
+                TypedExprKind::Block { bindings, result } if bindings.is_empty() => expr = result,
+                TypedExprKind::Match { value, arms, .. }
+                    if matches!(value.kind, TypedExprKind::Local(_) | TypedExprKind::Unit)
+                        && arms.len() == 1
+                        && arms[0].guard.is_none()
+                        && arms[0].alternatives.len() == 1
+                        && arms[0].alternatives[0].steps.is_empty()
+                        && arms[0].alternatives[0].bindings.is_empty() =>
+                {
+                    expr = &arms[0].body;
+                }
+                _ => return expr,
+            }
+        }
+    }
+
+    /// Whether `expr` evaluates with no side effects and no dependence on any local variable to an
+    /// all-bits-zero representation (`+0.0` only for floats — `-0.0` has its sign bit set and
+    /// returns `false`; `Rational` default `{0, 1}` and records with drop flags return `false`).
+    fn is_zero_constant(&self, expr: &TypedExpr, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let expr = Self::unwrap_wildcard_body(expr);
+        match &expr.kind {
+            TypedExprKind::Int(0) | TypedExprKind::Bool(false) | TypedExprKind::Unit => true,
+            TypedExprKind::Float(text) => match expr.ty {
+                Type::Binary(32 | 64) => text == "0x0000000000000000",
+                Type::Binary(16 | 128) | Type::Decimal(_) => text == "0",
+                _ => false,
+            },
+            TypedExprKind::Array(elements) if matches!(expr.ty, Type::Array(_)) => {
+                elements.is_empty()
+            }
+            TypedExprKind::List(elements) if matches!(expr.ty, Type::List(_)) => {
+                elements.is_empty()
+            }
+            TypedExprKind::Array(elements) if matches!(expr.ty, Type::FixedArray(..)) => elements
+                .iter()
+                .all(|element| self.is_zero_constant(element, depth - 1)),
+            TypedExprKind::Tuple(elements) => elements
+                .iter()
+                .all(|element| self.is_zero_constant(element, depth - 1)),
+            TypedExprKind::Record(fields) => {
+                drop_flag(&expr.ty, self.module).is_none()
+                    && fields
+                        .iter()
+                        .all(|(_, field)| self.is_zero_constant(field, depth - 1))
+            }
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
+                self.is_zero_constant(result, depth - 1)
+            }
+            TypedExprKind::Cast(inner) => match (&inner.ty, &expr.ty) {
+                (
+                    Type::Integer(..) | Type::Char | Type::Utf8Char,
+                    Type::Integer(..) | Type::Char | Type::Utf8Char | Type::Binary(..),
+                )
+                | (Type::Binary(..), Type::Binary(..)) => self.is_zero_constant(inner, depth - 1),
+                _ if inner.ty == expr.ty => self.is_zero_constant(inner, depth - 1),
+                _ => false,
+            },
+            TypedExprKind::Call(callee, args)
+                if args
+                    .iter()
+                    .all(|arg| matches!(arg.kind, TypedExprKind::Unit)) =>
+            {
+                match &callee.kind {
+                    TypedExprKind::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::Default =>
+                    {
+                        !matches!(expr.ty, Type::Rational(_))
+                    }
+                    TypedExprKind::Function(FunctionRef::User(id)) => {
+                        let callee_fn = &self.module.functions[*id];
+                        callee_fn.capture_count == 0
+                            && callee_fn.parameters.len() == args.len()
+                            && self.is_zero_constant(&callee_fn.body, depth - 1)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the repeated byte value if `expr` is a pure constant integer or `bool` whose bytes
+    /// are all equal.
+    fn uniform_byte_constant(&self, expr: &TypedExpr, depth: usize) -> Option<u8> {
+        if depth == 0 {
+            return None;
+        }
+        let expr = Self::unwrap_wildcard_body(expr);
+        let uniform_int = |raw: u128, bits: u16| -> Option<u8> {
+            let byte = (raw & 0xFF) as u8;
+            let count = usize::from(bits / 8);
+            (0..count)
+                .all(|index| ((raw >> (index * 8)) & 0xFF) as u8 == byte)
+                .then_some(byte)
+        };
+        match &expr.kind {
+            TypedExprKind::Bool(value) if expr.ty == Type::Bool => Some(u8::from(*value)),
+            TypedExprKind::Int(raw) => match expr.ty {
+                Type::Integer(bits @ (8 | 16 | 32 | 64 | 128), _) => uniform_int(*raw, bits),
+                _ => None,
+            },
+            TypedExprKind::Unary(UnaryOp::Negate, inner)
+                if self.globals.overflow.is_none()
+                    && matches!(expr.ty, Type::Integer(8 | 16 | 32 | 64 | 128, true)) =>
+            {
+                let TypedExprKind::Int(raw) = inner.kind else {
+                    return None;
+                };
+                let Type::Integer(bits, true) = expr.ty else {
+                    unreachable!()
+                };
+                uniform_int(0u128.wrapping_sub(raw), bits)
+            }
+            TypedExprKind::Cast(inner) if matches!(expr.ty, Type::Integer(8, _)) => {
+                match (&inner.kind, &inner.ty) {
+                    (TypedExprKind::Int(raw), Type::Integer(..) | Type::Char | Type::Utf8Char) => {
+                        Some(*raw as u8)
+                    }
+                    _ => None,
+                }
+            }
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
+                self.uniform_byte_constant(result, depth - 1)
+            }
+            _ => None,
+        }
     }
 
     pub(in crate::llvm) fn allocation_size(&mut self, ty: &str, length: &str) -> String {
