@@ -55,7 +55,8 @@ impl Specializations {
                     .filter(|(index, parameter)| {
                         matches!(parameter.ty, Type::Function(..))
                             && (!function.signature.result.carries_loans(&module.types())
-                                || (once_value_get && *index == 1))
+                                || (once_value_get && *index == 1)
+                                || !callback_may_leak_loan(&parameter.ty, module))
                     })
                     .map(|(index, _)| index)
                     .collect()
@@ -497,25 +498,44 @@ pub(crate) fn single_use_locals(expression: &TypedExpr) -> BTreeSet<usize> {
         .collect()
 }
 
-pub(super) fn may_mutate(expression: &TypedExpr, module: &CheckedModule) -> bool {
-    fn mutable_reference(ty: &Type, module: &CheckedModule) -> bool {
-        match ty {
-            Type::Reference(_, true) => true,
-            Type::Array(ty)
-            | Type::List(ty)
-            | Type::Vec(ty)
-            | Type::FixedArray(ty, _)
-            | Type::Shared(ty, _)
-            | Type::Reference(ty, false) => mutable_reference(ty, module),
-            Type::Record(id, arguments) => module
-                .types()
-                .record_fields(*id, arguments)
-                .iter()
-                .any(|ty| mutable_reference(ty, module)),
-            Type::Tuple(elements) => elements.iter().any(|ty| mutable_reference(ty, module)),
-            _ => false,
-        }
+fn has_mutable_reference(ty: &Type, module: &CheckedModule) -> bool {
+    match ty {
+        Type::Reference(_, true) => true,
+        Type::Array(ty)
+        | Type::List(ty)
+        | Type::Vec(ty)
+        | Type::FixedArray(ty, _)
+        | Type::Shared(ty, _)
+        | Type::Reference(ty, false) => has_mutable_reference(ty, module),
+        Type::Record(id, arguments) => module
+            .types()
+            .record_fields(*id, arguments)
+            .iter()
+            .any(|ty| has_mutable_reference(ty, module)),
+        Type::Tuple(elements) => elements.iter().any(|ty| has_mutable_reference(ty, module)),
+        Type::Union(..) => ty.carries_loans(&module.types()),
+        _ => false,
     }
+}
+
+/// Whether calling a callback of type `ty` could return a loan or write one into a `ref mut`
+/// parameter. A callback that neither takes a `ref mut` nor returns loans (such as a sort
+/// comparator returning `i64`) can safely borrow a caller's stack closure even when the outer
+/// function returns borrowed elements (for example `[ref i64]`).
+fn callback_may_leak_loan(ty: &Type, module: &CheckedModule) -> bool {
+    match ty {
+        Type::Function(parameters, result) => {
+            result.carries_loans(&module.types())
+                || parameters
+                    .types
+                    .iter()
+                    .any(|param| has_mutable_reference(param, module))
+        }
+        _ => true,
+    }
+}
+
+pub(super) fn may_mutate(expression: &TypedExpr, module: &CheckedModule) -> bool {
     matches!(
         expression.kind,
         TypedExprKind::Assign(..)
@@ -525,8 +545,61 @@ pub(super) fn may_mutate(expression: &TypedExpr, module: &CheckedModule) -> bool
             | TypedExprKind::StructuralHash(_)
             | TypedExprKind::StructuralDisplay(_)
             | TypedExprKind::Interpolated(_)
-    ) || mutable_reference(&expression.ty, module)
+    ) || has_mutable_reference(&expression.ty, module)
         || !all_children(expression, &mut |child| !may_mutate(child, module))
+}
+
+fn place_root(mut expression: &TypedExpr) -> Option<usize> {
+    loop {
+        match &expression.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::UnionPayload { value: inner, .. } => expression = inner,
+            _ => return None,
+        }
+    }
+}
+
+/// Locals of `function` that are declared mutable, assigned to, or mutably borrowed. Any other
+/// local has immutable storage for its whole lifetime in this function.
+pub(super) fn mutated_locals(function: &CheckedFunction) -> BTreeSet<usize> {
+    fn visit(expression: &TypedExpr, mutated: &mut BTreeSet<usize>) {
+        match &expression.kind {
+            TypedExprKind::Block { bindings, .. } => {
+                for (local, _) in bindings {
+                    if local.mutable {
+                        mutated.insert(local.id);
+                    }
+                }
+            }
+            TypedExprKind::Assign(place, _) | TypedExprKind::Borrow(place, true) => {
+                if let Some(id) = place_root(place) {
+                    mutated.insert(id);
+                }
+            }
+            _ => {}
+        }
+        all_children(expression, &mut |child| {
+            visit(child, mutated);
+            true
+        });
+    }
+    let mut mutated = BTreeSet::new();
+    for parameter in &function.parameters {
+        if parameter.mutable {
+            mutated.insert(parameter.id);
+        }
+    }
+    visit(&function.body, &mut mutated);
+    mutated
+}
+
+pub(super) fn mentions_local(expression: &TypedExpr, local: usize) -> bool {
+    matches!(expression.kind, TypedExprKind::Local(id) if id == local)
+        || !all_children(expression, &mut |child| !mentions_local(child, local))
 }
 
 fn non_escaping(
@@ -597,7 +670,11 @@ fn non_escaping(
                             }
                             Function(FunctionRef::Builtin(instance)) => {
                                 arguments.len() == instance.builtin.scheme().parameters.len()
-                                    && builtin_callback_params(instance.builtin).contains(&index)
+                                    && (builtin_callback_params(instance.builtin).contains(&index)
+                                        || (matches!(
+                                            instance.builtin,
+                                            Builtin::ArraySortBy | Builtin::ArraySortWith
+                                        ) && index == 0))
                             }
                             _ => false,
                         }

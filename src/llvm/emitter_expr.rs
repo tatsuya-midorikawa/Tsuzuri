@@ -46,6 +46,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             },
             mutable_locals: BTreeSet::new(),
             self_tail_slots: BTreeMap::new(),
+            mutated_locals: BTreeSet::new(),
             single_use: BTreeSet::new(),
             last_uses: last_use::LastUses::default(),
             moving_bindings: BTreeSet::new(),
@@ -137,6 +138,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             &self.symbol,
             false,
         );
+        self.mutated_locals = call_specialization::mutated_locals(self.function);
         self.single_use = call_specialization::single_use_locals(&self.function.body);
         self.last_uses = last_use::LastUses::analyze(self.function, self.module);
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
@@ -3276,11 +3278,104 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         callee: &TypedExpr,
         arguments: &[TypedExpr],
     ) -> String {
+        if !matches!(callee.kind, TypedExprKind::Function(_))
+            && let Some(target) =
+                call_specialization::target(callee, &self.known_closures, self.module)
+            && target.bound + arguments.len()
+                == self.module.functions[target.function].parameters.len()
+            && self.closure_unaffected_by(callee, arguments)
+            && self.specializations.can_borrow(target, self.module)
+            && let Some(call) = self.prepare_borrowed_call(callee, target)
+        {
+            let mut operand_cleanup = Vec::new();
+            let mut values = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                let value = if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                    self.operand_borrow(argument, operand, &mut operand_cleanup)
+                } else {
+                    self.expression(argument)
+                };
+                values.push(value);
+            }
+            let result = self.emit_borrowed_call(&call, &values);
+            self.release_operands(operand_cleanup);
+            self.finish_borrowed_call(&call);
+            return result;
+        }
         let direct = match callee.kind {
             TypedExprKind::Function(FunctionRef::User(id)) => Some(id),
             _ => None,
         };
-        let borrowed = Self::is_place(callee);
+        if let Some(id) = direct
+            && arguments.len() == self.module.functions[id].parameters.len()
+        {
+            let mut callbacks = Vec::new();
+            for index in self.specializations.eligible[id].clone() {
+                if matches!(arguments[index].kind, TypedExprKind::BorrowOperand(_))
+                    || !self.closure_unaffected_by(&arguments[index], &arguments[index + 1..])
+                {
+                    continue;
+                }
+                if let Some(target) = call_specialization::target(
+                    &arguments[index],
+                    &self.known_closures,
+                    self.module,
+                ) && self.specializations.can_borrow(target, self.module)
+                {
+                    callbacks.push((index, target));
+                }
+            }
+            if !callbacks.is_empty()
+                && let Some(symbol) = self.specializations.request_symbol(
+                    self.globals,
+                    Specialization {
+                        function: id,
+                        callbacks: callbacks.clone(),
+                        borrowed: 0,
+                    },
+                )
+            {
+                let signature = self.module.functions[id].signature.clone();
+                let temporary_base = self.temporaries.len();
+                let mut operand_cleanup = Vec::new();
+                let mut callback_cleanup = Vec::new();
+                let mut values = Vec::with_capacity(arguments.len());
+                for (index, argument) in arguments.iter().enumerate() {
+                    let value = if let Some((_, target)) =
+                        callbacks.iter().find(|(slot, _)| *slot == index)
+                    {
+                        let argument = self.skip_identity_calls(argument);
+                        if Self::is_place(argument) {
+                            self.expression_mode(argument, false)
+                        } else {
+                            let captures = self.capture_values(argument);
+                            self.capture_cleanup(*target, &captures, &mut callback_cleanup);
+                            let captures: Vec<_> =
+                                captures.into_iter().map(|(value, _)| value).collect();
+                            self.stack_closure(*target, &captures)
+                        }
+                    } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                        self.operand_borrow(argument, operand, &mut operand_cleanup)
+                    } else {
+                        self.expression(argument)
+                    };
+                    values.push(format!("{} {value}", self.ty(&argument.ty)));
+                }
+                let result = self.value(format!(
+                    "call {} {symbol}({})",
+                    self.ty(&signature.result),
+                    values.join(", ")
+                ));
+                self.release_operands(operand_cleanup);
+                for (ty, value, frames) in callback_cleanup.iter().rev() {
+                    self.drop_framed(ty, value, frames);
+                }
+                self.temporaries.truncate(temporary_base);
+                self.remember_temporary(&signature.result, &result, &[]);
+                return result;
+            }
+        }
+        let borrowed = Self::is_place(callee) && self.closure_unaffected_by(callee, arguments);
         let mut function = direct
             .is_none()
             .then(|| self.expression_mode(callee, !borrowed));
@@ -3497,6 +3592,30 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             return array;
         }
+        // PR34: a known comparator passed to `Array.__sort_with` or `Array.__sort_with_value` is
+        // invoked directly with its borrowed captures instead of curried through two `apply_value`
+        // calls that heap-allocate a partial-application closure on every comparison.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && matches!(
+                instance.builtin,
+                Builtin::ArraySortBy | Builtin::ArraySortWith
+            )
+            && let [comparator, array] = arguments
+            && self.closure_unaffected_by(comparator, std::slice::from_ref(array))
+            && let Some(direct) = self.prepare_known_call(comparator, 2)
+        {
+            let array_value = self.expression(array);
+            let by_value = instance.builtin == Builtin::ArraySortWith;
+            let result = self.stable_array_sort(
+                &instance.types[0],
+                &array_value,
+                None,
+                Some(&direct),
+                by_value,
+            );
+            self.finish_borrowed_call(&direct);
+            return result;
+        }
         // A23 D8: a full application of `Int.wrapping_add x y` (or `wrapping_sub`, `wrapping_mul`,
         // `wrapping_neg`) is the operator's instruction without flags, as `Add.add` is (PR02 D10):
         // here in the body of its `$builtin` wrapper, and below in a direct call of the wrapper.
@@ -3577,9 +3696,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             {
                 if target.bound + arguments.len()
                     == self.module.functions[target.function].parameters.len()
-                    && !arguments
-                        .iter()
-                        .any(|argument| call_specialization::may_mutate(argument, self.module))
+                    && self.closure_unaffected_by(callee, arguments)
                     && self.specializations.can_borrow(target, self.module)
                 {
                     if let Some(value) = self.borrowed_call(callee, target, arguments) {
@@ -3601,10 +3718,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let mut callbacks = Vec::new();
                 if arguments.len() == function.parameters.len() {
                     for index in self.specializations.eligible[id].clone() {
-                        if arguments[index + 1..]
-                            .iter()
-                            .any(|argument| call_specialization::may_mutate(argument, self.module))
-                        {
+                        if !self.closure_unaffected_by(&arguments[index], &arguments[index + 1..]) {
                             continue;
                         }
                         if let Some(target) = call_specialization::target(
@@ -3708,10 +3822,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.remember_temporary(&signature.result, &value, &[]);
                 (value, signature.result, count)
             } else {
-                borrowed = Self::is_place(callee)
-                    && !arguments
-                        .iter()
-                        .any(|argument| call_specialization::may_mutate(argument, self.module));
+                borrowed = Self::is_place(callee) && self.closure_unaffected_by(callee, arguments);
                 let value = self.expression_mode(callee, !borrowed);
                 if arguments.is_empty() {
                     return self.apply_value(&value, &callee.ty, None, borrowed).0;
@@ -3730,6 +3841,40 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             borrowed = false;
         }
         value
+    }
+
+    /// Whether borrowing `expression` (as a callee or callback argument) cannot be invalidated by
+    /// evaluating `later`: either nothing in `later` mutates, `expression` is an immutable local
+    /// function value not mentioned in `later`, or `expression` is a non-place temporary whose
+    /// captures are snapshotted into stack storage before `later` runs.
+    pub(in crate::llvm) fn closure_unaffected_by(
+        &self,
+        expression: &TypedExpr,
+        later: &[TypedExpr],
+    ) -> bool {
+        if !later
+            .iter()
+            .any(|argument| call_specialization::may_mutate(argument, self.module))
+        {
+            return true;
+        }
+        let expression = call_specialization::transparent(expression, self.module);
+        match &expression.kind {
+            TypedExprKind::Local(id) if matches!(expression.ty, Type::Function(..)) => {
+                !self.mutated_locals.contains(id)
+                    && !later
+                        .iter()
+                        .any(|argument| call_specialization::mentions_local(argument, *id))
+            }
+            TypedExprKind::Closure(..)
+            | TypedExprKind::Function(FunctionRef::User(_))
+            | TypedExprKind::Call(..)
+                if !Self::is_place(expression) =>
+            {
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(in crate::llvm) fn capture_values(

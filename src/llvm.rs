@@ -6099,6 +6099,21 @@ fn closure_wrappers(
                 let value = apply.value(format!("call {result} {worker}({})", values.join(", ")));
                 apply.instruction(format!("ret {result} {value}"));
                 apply.begin(&owned);
+            } else if count + 1 < arity {
+                // PR34: a borrowed partial application builds the next environment directly from
+                // `%env` instead of cloning `%env` into a temporary heap block and freeing it.
+                let mut borrowed_values = Vec::with_capacity(count + 1);
+                for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                    let pointer = apply.value(format!(
+                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                    ));
+                    let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                    borrowed_values.push(apply.clone_value(ty, &value));
+                }
+                borrowed_values.push("%argument".into());
+                let partial = apply.make_closure(id, &borrowed_values);
+                apply.instruction(format!("ret %tz.closure {partial}"));
+                apply.begin(&owned);
             } else {
                 let cloned =
                     apply.value(format!("call ptr @tz.env.clone.{name}.{count}(ptr %env)"));
@@ -8645,6 +8660,7 @@ struct FunctionEmitter<'a, 'b> {
     borrowed_locals: BTreeSet<usize>,
     mutable_locals: BTreeSet<usize>,
     self_tail_slots: BTreeMap<usize, String>,
+    mutated_locals: BTreeSet<usize>,
     single_use: BTreeSet<usize>,
     last_uses: last_use::LastUses,
     moving_bindings: BTreeSet<usize>,
@@ -9063,6 +9079,7 @@ fn emit_builtin(
         | Builtin::ArrayAppend
         | Builtin::ArrayToList
         | Builtin::ArraySortBy
+        | Builtin::ArraySortWith
         | Builtin::ListMap
         | Builtin::ListMapRef
         | Builtin::ListReverse

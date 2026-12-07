@@ -2033,11 +2033,7 @@ fn sort_descending values = Array.__sort_with (\left right -> if Ord.lt left rig
 /// Array.sort_with (\a b -> a / 10 - b / 10) [25, 11, 21, 15]
 /// ```
 def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ['a]
-fn sort_with comparer values = sort_with_borrowed (ref comparer) values
-
-/// The adapter captures a borrow of the comparer, so a comparison does not copy the comparer's environment into it.
-private def sort_with_borrowed :: Copy<'a> => ref ('a -> 'a -> i64) -> ref ['a] -> ['a]
-fn sort_with_borrowed comparer values = Array.__sort_with (\left right -> (deref comparer) (deref left) (deref right)) values
+fn sort_with comparer values = Array.__sort_with_value comparer values
 
 private def indices :: own i64 -> [i64]
 fn indices count = new [i64](count, \index -> index)

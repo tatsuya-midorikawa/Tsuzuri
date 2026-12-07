@@ -1373,3 +1373,170 @@ clear_map_bombs (ref mut m)
         );
     }
 }
+
+/// PR34: `Vec.sort_with` allocates only the temporary sorted array and scratch (2 allocations,
+/// independent of comparison count) and `Vec.sort_withr` allocates 0 times in place — including
+/// with capturing `ref Vec<(string * i64)>` comparators and non-`Copy` `Vec<string>` — while
+/// preserving stability and comparator traps across native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn vec_sort_with_and_sort_withr_do_not_allocate_per_comparison() {
+    let source = r#"def make_i64_input :: own i64 -> [i64]
+fn make_i64_input n =
+    new [i64](n, \i -> ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64)
+
+def make_table :: own i64 -> Vec<(string * i64)>
+fn make_table n =
+    let mut tbl: Vec<(string * i64)> = Vec.with_capacity n
+    for i in 0i64 ..< n do
+        let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
+        tbl = Vec.push_owned ($"key_{k}_{i}", i) tbl
+    tbl
+
+def cmp_tbl_val :: ref Vec<(string * i64)> -> own i64 -> own i64 -> i64
+fn cmp_tbl_val tbl a b =
+    match Vec.at a tbl with
+    | (x, _) ->
+        match Vec.at b tbl with
+        | (y, _) -> String.compare x y
+
+def cmp_tbl_ref :: ref Vec<(string * i64)> -> ref i64 -> ref i64 -> i64
+fn cmp_tbl_ref tbl l r =
+    cmp_tbl_val tbl (deref l) (deref r)
+
+test "Vec.sort_with on 1000 i64 allocates only 2 blocks" =
+    let v = Vec.of_array (make_i64_input 1000)
+    let start = Alloc.snapshot ()
+    let v = Vec.sort_with (\a b -> a - b) v
+    let used = Alloc.since start
+    let mut ok = Vec.length (ref v) == 1000
+    for i in 1i64 ..< 1000 do
+        if v[i - 1] > v[i] then ok = false
+    Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
+
+test "Vec.sort_with capturing ref Vec<(string * i64)> allocates only 2 blocks" =
+    let tbl = make_table 1000
+    let tbl_ref = ref tbl
+    let v = Vec.of_array (new [i64](1000, \i -> i))
+    let start = Alloc.snapshot ()
+    let v = Vec.sort_with (\a b -> cmp_tbl_val tbl_ref a b) v
+    let used = Alloc.since start
+    let mut ok = Vec.length (ref v) == 1000
+    for i in 1i64 ..< 1000 do
+        if cmp_tbl_val tbl_ref v[i - 1] v[i] > 0 then ok = false
+    Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
+
+test "Vec.sort_withr on 1000 non-Copy strings and capturing comparator allocates nothing" =
+    let mut words: Vec<string> = Vec.with_capacity 1000
+    for i in 0i64 ..< 1000 do
+        let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
+        words = Vec.push_owned $"key_{k}_{i}" words
+    let s1 = Alloc.snapshot ()
+    let words = Vec.sort_withr (\a b -> String.compare a b) words
+    let u1 = Alloc.since s1
+    let mut ok1 = Vec.length (ref words) == 1000
+    for i in 1i64 ..< 1000 do
+        if String.compare (Vec.at (i - 1) (ref words)) (Vec.at i (ref words)) > 0 then ok1 = false
+
+    let tbl = make_table 200
+    let tbl_ref = ref tbl
+    let idx = Vec.of_array (new [i64](200, \i -> i))
+    let s2 = Alloc.snapshot ()
+    let idx = Vec.sort_withr (\l r -> cmp_tbl_ref tbl_ref l r) idx
+    let u2 = Alloc.since s2
+    let mut ok2 = Vec.length (ref idx) == 200
+    for i in 1i64 ..< 200 do
+        if cmp_tbl_val tbl_ref idx[i - 1] idx[i] > 0 then ok2 = false
+    Test.is_true (u1.allocs == 0 && u1.reallocs == 0 && u1.frees == 0 && ok1 && u2.allocs == 0 && u2.reallocs == 0 && u2.frees == 0 && ok2)
+
+test "Vec.sort_with and Vec.sort_withr preserve stability on equal keys" =
+    let v1 = Vec.of_array (new [(i64 * i64)](200, \i -> ((i * 37) % 11, i)))
+    let v1 = Vec.sort_with (\a b -> match (a, b) with | ((ka, _), (kb, _)) -> ka - kb) v1
+    let mut ok1 = Vec.length (ref v1) == 200
+    for i in 1i64 ..< 200 do
+        match (v1[i - 1], v1[i]) with
+        | ((k0, o0), (k1, o1)) -> if !(k0 < k1 || (k0 == k1 && o0 < o1)) then ok1 = false
+
+    let mut v2: Vec<(i64 * string)> = Vec.with_capacity 64
+    for i in 0i64 ..< 64 do
+        v2 = Vec.push_owned ((i * 19) % 7, $"v{i}") v2
+    let s = Alloc.snapshot ()
+    let v2 = Vec.sort_withr (\a b -> match (a, b) with | ((ka, _), (kb, _)) -> ka - kb) v2
+    let u = Alloc.since s
+    let mut ok2 = Vec.length (ref v2) == 64 && u.allocs == 0
+    for i in 1i64 ..< 64 do
+        match (Vec.at (i - 1) (ref v2), Vec.at i (ref v2)) with
+        | ((k0, s0), (k1, s1)) ->
+            if k0 > k1 then ok2 = false
+            elif k0 == k1 && s0.length > s1.length then ok2 = false
+    Test.is_true (ok1 && ok2)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PR34: comparator traps in `Vec.sort_with` and `Vec.sort_withr` propagate on native and WASM at
+/// `-O0` and `-O3`.
+#[test]
+fn vec_sort_with_comparator_traps_propagate() {
+    let source = r#"test "Vec.sort_with comparator trap propagates" =
+    let v = Vec.of_array [3, 1, 42, 2]
+    let v = Vec.sort_with (\a b -> { assert (a != 42 && b != 42); a - b }) v
+    Test.is_true (Vec.length (ref v) == 4)
+
+test "Vec.sort_withr comparator trap propagates on Vec<string>" =
+    let mut v: Vec<string> = Vec.empty()
+    v = Vec.push_owned "c" v
+    v = Vec.push_owned "boom" v
+    v = Vec.push_owned "a" v
+    let boom = "boom"
+    let boom_ref = ref boom
+    let v = Vec.sort_withr (\a b -> { assert (String.compare a boom_ref != 0 && String.compare b boom_ref != 0); String.compare a b }) v
+    Test.is_true (Vec.length (ref v) == 3)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped",
+                    result.case.name
+                );
+            }
+        }
+    }
+}
