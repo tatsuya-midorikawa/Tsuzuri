@@ -86,5 +86,5 @@ macOS 27.2.1（Apple M1 Max）、Apple Clang 21.0.0。基準は `main` の最新
 
 - コンパイラ: `src/llvm_dedup.rs`、`src/llvm_split.rs`
 - テスト: 両ファイルの単体テスト
-- 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」の鍵の段落とテストの段落）、`docs/benchmarks.md`（PB32 の節と、PB30 の節からの参照）、`_perfs/README.md`、[PB30](PB30-dedup-without-reparsing-the-ir.md)・[PB33](../PB33-on-demand-closure-adapters.md) のリンク
+- 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」の鍵の段落とテストの段落）、`docs/benchmarks.md`（PB32 の節と、PB30 の節からの参照）、`_perfs/README.md`、[PB30](PB30-dedup-without-reparsing-the-ir.md)・[PB33](PB33-on-demand-closure-adapters.md) のリンク
 - `docs/language.md`・`Tsuzuri-Reference`: 更新なし。利用者に見える動作（IR・フラグ・診断・言語の意味）は変わらない

@@ -5,9 +5,9 @@
 | ID | D29 |
 | 優先度 | P1（75 行の手書き JSON パーサを `deriving (Encode, Decode)` の 2 行に縮めつつ、JSON API の直列化・復元速度を 5〜15 倍引き上げて Rust `serde_json` を凌駕する） |
 | 規模 | L |
-| 依存 | [D08](_completed/D08-json-serialization.md), [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), ([C14](_completed/C14-vec-bulk-extend-and-slice-views.md)), ([D20](D20-ascii-integer-byte-parse-and-format.md)) |
+| 依存 | [D08](_completed/D08-json-serialization.md), [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), ([C14](_completed/C14-vec-bulk-extend-and-slice-views.md)), ([D20](_completed/D20-ascii-integer-byte-parse-and-format.md)) |
 | 後続 | – |
-| 関連 | [A07](_completed/A07-deriving.md), [A26](_completed/A26-anonymous-union-classes.md), [PR28](../_perfs/PR28-string-and-byte-literal-match-word-trie-lowering.md) |
+| 関連 | [A07](_completed/A07-deriving.md), [A26](_completed/A26-anonymous-union-classes.md), [PR28](../_perfs/_completed/PR28-string-and-byte-literal-match-word-trie-lowering.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` 検証における手書き JSON シグナルデコーダ 75 SLOC と `src/derive.rs` の `Json.Value` 経由導出コードの比較から起票） |
 | 承認 | 要確認（`Encode` / `Decode` 型クラスへのストリーミングメソッド追加と既存の手書き `instance Encode<T>` / `Decode<T>` に対する既定フォールバック設計の確定） |
@@ -55,9 +55,9 @@ record Signals { delay: Maybe<i64> } deriving (Encode, Decode)
      - `Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>`（ネットワーク受信スライスからコピーゼロで直接デコード！）
 2. **コンパイラ導出（`src/derive.rs`）のストリーミング直接生成**:
    - **レコードのストリーミング `Encode`**:
-     - `{"field1":` や `,"field2":` といった静的 JSON キーリテラル断片を**コンパイル時にエスケープ済みの静的バイト列定数**として `Vec<ubyte>` へ一括 `memcpy` し、各フィールド値（整数なら [D20](D20-ascii-integer-byte-parse-and-format.md) の 2 桁テーブル直接書出し、`string` / `utf8string` なら直接 JSON エスケープ書出し）をバッファへ直書きする。中間確保 **0 回**！
+     - `{"field1":` や `,"field2":` といった静的 JSON キーリテラル断片を**コンパイル時にエスケープ済みの静的バイト列定数**として `Vec<ubyte>` へ一括 `memcpy` し、各フィールド値（整数なら [D20](_completed/D20-ascii-integer-byte-parse-and-format.md) の 2 桁テーブル直接書出し、`string` / `utf8string` なら直接 JSON エスケープ書出し）をバッファへ直書きする。中間確保 **0 回**！
    - **レコードのストリーミング `Decode`**:
-     - [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md) のゼロ確保 `SliceReader` を回し、キー名バイト列を（[PR28](../_perfs/PR28-string-and-byte-literal-match-word-trie-lowering.md) のワード比較木で！）照合してローカルの `Maybe<FieldType>` スロットへ直接デコードする。
+     - [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md) のゼロ確保 `SliceReader` を回し、キー名バイト列を（[PR28](../_perfs/_completed/PR28-string-and-byte-literal-match-word-trie-lowering.md) のワード比較木で！）照合してローカルの `Maybe<FieldType>` スロットへ直接デコードする。
      - 未知キーは `SliceReader` のゼロ確保 `skip_value` で読み飛ばす（ただし RFC 8259 文法エラーと重複キー検査は既存 `Json.parse` + `Decode` の仕様と整合させる：既知フィールドの重複はビットマスク 1 命令で即検出でき、未知フィールド間の重複キーも仕様どおり扱うか明記する！）。
      - `Maybe<T>` フィールドの省略時 `None` 補完、必須フィールド欠落時の `MissingField` エラーは既存の `deriving (Decode)` と **100% 同一** にする。
    - **共用体（`union` および匿名共用体 [A26](_completed/A26-anonymous-union-classes.md)）の対応**:
