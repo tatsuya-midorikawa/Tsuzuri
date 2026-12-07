@@ -6,11 +6,13 @@
 def length :: ref utf8string -> i64
 fn length text = text.length
 
-private def append_range :: own Vec<ubyte> -> ref utf8string -> own i64 -> own i64 -> Vec<ubyte>
-fn append_range initial text first last =
-	let mut output = initial
-	for index in first ..= (last - 1) do output = Vec.push_owned text[index] output
-	output
+// D19: the functions below build their results from whole characters of valid texts (or change ASCII bytes only), so
+// they copy byte ranges with `Vec.extend_slice` (one `llvm.memcpy`) and wrap the buffer with the private
+// `Utf8String.__from_valid_bytes` or `Utf8String.__from_valid_slice`, without validating the UTF-8 again.
+private def append_range :: ref utf8string -> own i64 -> own i64 -> ref mut Vec<ubyte> -> unit
+fn append_range text first last output =
+	let bytes = Utf8String.as_bytes text
+	Vec.extend_slice (ref bytes[first ..< last]) output
 
 private def add_length :: own i64 -> own i64 -> i64
 fn add_length left right =
@@ -99,9 +101,7 @@ def slice :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string>
 fn slice first last text =
 	if first < 0 || last < first || last > text.length then Maybe.None
 	elif !(boundary text first) || !(boundary text last) then Maybe.None
-	else
-		let output = append_range (Vec.with_capacity (last - first)) text first last
-		Utf8String.from_bytes (Vec.to_array output)
+	else Maybe.Some (Utf8String.__from_valid_slice first last text)
 
 /// The `count` bytes of `text` that start at `first`; `None` when the range is negative, not inside `text`, or
 /// does not start and end between characters.
@@ -157,9 +157,9 @@ fn join separator parts =
 		if index > 0 then size = add_length size separator.length
 	let mut output: Vec<ubyte> = Vec.with_capacity size
 	for index in 0 ..= (parts.length - 1) do
-		if index > 0 then output = append_range output separator 0 separator.length
-		output = append_range output (ref parts[index]) 0 parts[index].length
-	Maybe.get (Utf8String.from_bytes (Vec.to_array output))
+		if index > 0 then Vec.extend_slice (Utf8String.as_bytes separator) (ref mut output)
+		Vec.extend_slice (Utf8String.as_bytes (ref parts[index])) (ref mut output)
+	Utf8String.__from_valid_bytes (Vec.to_array output)
 
 /// The elements of `parts` joined with nothing between them; an empty array gives `u8""`.
 ///
@@ -184,7 +184,7 @@ fn split separator text =
 		let mut index = 0
 		while index < text.length do
 			match Utf8String.decode_at index text with | (_, next) ->
-				output = Vec.push_owned (Maybe.get (slice index next text)) output
+				output = Vec.push_owned (Utf8String.__from_valid_slice index next text) output
 				index = next
 		Vec.to_array output
 	else
@@ -199,12 +199,13 @@ fn split separator text =
 		let mut start = 0
 		let mut offset = 0
 		while offset <= text.length - separator.length do
+			// A match of a valid separator starts and ends between characters.
 			if matches_at separator text offset then
-				output = Vec.push_owned (Maybe.get (slice start offset text)) output
+				output = Vec.push_owned (Utf8String.__from_valid_slice start offset text) output
 				offset = offset + separator.length
 				start = offset
 			else offset = offset + 1
-		output = Vec.push_owned (Maybe.get (slice start text.length text)) output
+		output = Vec.push_owned (Utf8String.__from_valid_slice start text.length text) output
 		Vec.to_array output
 
 private def whitespace :: own ubyte -> bool
@@ -219,7 +220,7 @@ def trim_start :: ref utf8string -> utf8string
 fn trim_start text =
 	let mut first = 0
 	while first < text.length && whitespace text[first] do first = first + 1
-	Maybe.get (slice first text.length text)
+	Utf8String.__from_valid_slice first text.length text
 
 /// `text` without its trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
@@ -230,7 +231,7 @@ def trim_end :: ref utf8string -> utf8string
 fn trim_end text =
 	let mut last = text.length
 	while last > 0 && whitespace text[last - 1] do last = last - 1
-	Maybe.get (slice 0 last text)
+	Utf8String.__from_valid_slice 0 last text
 
 /// `text` without its leading and trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
@@ -243,7 +244,7 @@ fn trim text =
 	let mut last = text.length
 	while first < last && whitespace text[first] do first = first + 1
 	while last > first && whitespace text[last - 1] do last = last - 1
-	Maybe.get (slice first last text)
+	Utf8String.__from_valid_slice first last text
 
 /// `text` with the ASCII letters `A` to `Z` made lowercase; every other byte is kept.
 ///
@@ -251,7 +252,7 @@ fn trim text =
 /// Utf8String.to_ascii_lower u8"TSUZURI ÄB"
 /// ```
 def to_ascii_lower :: ref utf8string -> utf8string
-fn to_ascii_lower text = Maybe.get (Utf8String.from_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index])))
+fn to_ascii_lower text = Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other byte is kept.
 ///
@@ -259,7 +260,7 @@ fn to_ascii_lower text = Maybe.get (Utf8String.from_bytes (new [ubyte](text.leng
 /// Utf8String.to_ascii_upper u8"straße"
 /// ```
 def to_ascii_upper :: ref utf8string -> utf8string
-fn to_ascii_upper text = Maybe.get (Utf8String.from_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index])))
+fn to_ascii_upper text = Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
@@ -271,7 +272,10 @@ fn repeat count text =
 	assert (count >= 0)
 	if count == 0 || text.length == 0 then u8"" else
 		let size = Maybe.get (Int.checked_mul text.length count)
-		Maybe.get (Utf8String.from_bytes (new [ubyte](size, \index -> text[index % text.length])))
+		let bytes = Utf8String.as_bytes text
+		let mut output: Vec<ubyte> = Vec.with_capacity size
+		for _ in 1 ..= count do Vec.extend_slice bytes (ref mut output)
+		Utf8String.__from_valid_bytes (Vec.to_array output)
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`; an empty
 /// `needle` inserts `replacement` between characters and at both ends.
@@ -295,22 +299,29 @@ fn replace needle replacement text =
 	let removed = Maybe.get (Int.checked_mul occurrences needle.length)
 	let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
 	let size = add_length (text.length - removed) inserted
+	let added = Utf8String.as_bytes replacement
 	let mut output: Vec<ubyte> = Vec.with_capacity size
-	let mut index = 0
-	while index <= text.length do
-		if needle.length == 0 then
-			output = append_range output replacement 0 replacement.length
-			if index == text.length then break
+	if needle.length == 0 then
+		Vec.extend_slice added (ref mut output)
+		let mut index = 0
+		while index < text.length do
 			match Utf8String.decode_at index text with | (_, next) ->
-				output = append_range output text index next
+				append_range text index next (ref mut output)
+				Vec.extend_slice added (ref mut output)
 				index = next
-		elif matches_at needle text index then
-			output = append_range output replacement 0 replacement.length
-			index = index + needle.length
-		else
-			if index < text.length then output = Vec.push_owned text[index] output
-			index = index + 1
-	Maybe.get (Utf8String.from_bytes (Vec.to_array output))
+	else
+		// The bytes between two matches are copied as one range.
+		let mut start = 0
+		let mut index = 0
+		while index <= text.length - needle.length do
+			if matches_at needle text index then
+				append_range text start index (ref mut output)
+				Vec.extend_slice added (ref mut output)
+				index = index + needle.length
+				start = index
+			else index = index + 1
+		append_range text start text.length (ref mut output)
+	Utf8String.__from_valid_bytes (Vec.to_array output)
 
 // `utf8string` is a `Text`: each method calls the function of the same name in `Utf8String`.
 instance Text<utf8string> {

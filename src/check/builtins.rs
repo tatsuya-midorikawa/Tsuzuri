@@ -333,6 +333,11 @@ impl Builtin {
         Self::StringFromCodeUnits,
         Self::Utf8StringToBytes,
         Self::Utf8StringFromBytes,
+        Self::Utf8StringAsBytes,
+        Self::Utf8StringIsValid,
+        Self::Utf8StringFromSlice,
+        Self::Utf8StringFromValidSlice,
+        Self::Utf8StringFromValidBytes,
         Self::Utf8StringDecodeAt,
         Self::StringCompare,
         Self::Utf8StringCompare,
@@ -817,6 +822,11 @@ impl Builtin {
             Self::StringFromCodeUnits => "String.from_code_units",
             Self::Utf8StringToBytes => "Utf8String.to_bytes",
             Self::Utf8StringFromBytes => "Utf8String.from_bytes",
+            Self::Utf8StringAsBytes => "Utf8String.as_bytes",
+            Self::Utf8StringIsValid => "Utf8String.is_valid",
+            Self::Utf8StringFromSlice => "Utf8String.from_slice",
+            Self::Utf8StringFromValidSlice => "Utf8String.__from_valid_slice",
+            Self::Utf8StringFromValidBytes => "Utf8String.__from_valid_bytes",
             Self::Utf8StringDecodeAt => "Utf8String.decode_at",
             Self::StringCompare => "String.compare",
             Self::Utf8StringCompare => "Utf8String.compare",
@@ -1332,6 +1342,48 @@ impl Builtin {
                     name: "Maybe",
                     args: vec![Concrete(Type::Utf8String)],
                 },
+                Vec::new(),
+            ),
+            Self::Utf8StringAsBytes => (
+                vec![Reference(Box::new(Concrete(Type::Utf8String)), false)],
+                Reference(
+                    Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                    false,
+                ),
+                Vec::new(),
+            ),
+            Self::Utf8StringIsValid => (
+                vec![Reference(
+                    Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                    false,
+                )],
+                Concrete(Type::Bool),
+                Vec::new(),
+            ),
+            Self::Utf8StringFromSlice => (
+                vec![Reference(
+                    Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Concrete(Type::Utf8String)],
+                },
+                Vec::new(),
+            ),
+            Self::Utf8StringFromValidSlice => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(Box::new(Concrete(Type::Utf8String)), false),
+                ],
+                Concrete(Type::Utf8String),
+                Vec::new(),
+            ),
+            Self::Utf8StringFromValidBytes => (
+                vec![Array(Box::new(Concrete(Type::Integer(8, false))))],
+                Concrete(Type::Utf8String),
                 Vec::new(),
             ),
             Self::Utf8StringDecodeAt => (

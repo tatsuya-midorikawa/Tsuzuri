@@ -519,6 +519,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8CharOfU32
         | Utf8StringToBytes
         | Utf8StringFromBytes
+        | Utf8StringAsBytes
+        | Utf8StringIsValid
+        | Utf8StringFromValidBytes
         | StringCompare
         | Utf8StringCompare
         | IntMin
@@ -647,12 +650,16 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
         // new buffer when the program's strings are compact; the rule does not depend on the form.
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
-        | StringToWellFormed | ToString | Display | Parse | DisplayQuoted | ListCons
-        | ArrayConcat | ArrayToList | ListReverse | ListToArray | VecWithCapacity | VecPush
-        | VecPushMut | VecReserve | VecClone | StringToCodeUnits | StringFromCodeUnits
-        | TensorCodecToBytes => facts(None, true, false, false, false, false, None),
+        | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
+        | ListCons | ArrayConcat | ArrayToList | ListReverse | ListToArray | VecWithCapacity
+        | VecPush | VecPushMut | VecReserve | VecClone | StringToCodeUnits
+        | StringFromCodeUnits | TensorCodecToBytes => {
+            facts(None, true, false, false, false, false, None)
+        }
         // NC11: the range of the bytes is checked, and the std module checks it first.
         TensorCodecOfBytes => facts(None, true, true, false, false, false, None),
+        // D19: the range of the bytes is checked, and the std module checks it first.
+        Utf8StringFromValidSlice => facts(None, true, true, false, false, false, None),
         // B7
         ArraySortBy | ListMap | ListMapRef => facts(None, true, false, false, true, false, None),
         // B8
