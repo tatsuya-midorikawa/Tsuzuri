@@ -196,8 +196,16 @@ static void tzr_fatal(const char *message);
 #endif
 #if defined(__linux__)
 #include <linux/futex.h>
+#include <poll.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/syscall.h>
+#ifndef POLLRDHUP
+#define POLLRDHUP 0x2000
+#endif
+#ifndef ECANCELED
+#define ECANCELED 125
+#endif
 #endif
 #endif
 
@@ -1378,10 +1386,8 @@ typedef struct {
 
 static inline tzr_g *tzr_glist_pop_runnable(tzr_g_list *list);
 static void tzr_injectglist(tzr_g_list *list);
-#if !defined(_WIN32)
 static int tzr_netpoll_should_poll(void);
 static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list);
-#endif
 #endif
 
 static tzr_g *tzr_findrunnable(tzr_m *m) {
@@ -1417,9 +1423,9 @@ static tzr_g *tzr_findrunnable(tzr_m *m) {
                 }
             }
         }
-#if !defined(_WIN32)
-        /* PR26: poll ready sockets without blocking before releasing P and parking, so a worker M
-         * can execute the next ready request on its own core without a cross-thread wakeup hop. */
+#if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
+        /* PR26/PR21: poll ready sockets without blocking before releasing P and parking, so a worker
+         * M can execute the next ready request on its own core without a cross-thread wakeup hop. */
         if (tzr_netpoll_should_poll()) {
             tzr_g_list polled = {0};
             tzr_netpoll(0, &polled);
@@ -4342,8 +4348,8 @@ static _Atomic int tzr_timers_started;
 static tzr_hires tzr_timer_wait;
 #endif
 
-#if !defined(_WIN32) || defined(TZR_TEST_INTROSPECTION)
-/* PR26: 4-ary min-heap primitives for per-P socket wait deadlines. */
+#if !defined(_WIN32) || defined(TZ_NET_WINSOCK) || defined(TZR_TEST_INTROSPECTION)
+/* PR26/PR21: 4-ary min-heap primitives for per-P socket wait deadlines. */
 static void tzr_pheap_up(tzr_ptimer_entry *heap, size_t i) {
     tzr_ptimer_entry elem = heap[i];
     while (i > 0) {
@@ -4384,7 +4390,7 @@ static void tzr_pheap_rebuild(tzr_ptimer_entry *heap, size_t n) {
 }
 #endif
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
 static _Atomic int64_t tzr_ptimer_wake_at = -1;
 static int tzr_pd_timer_alive(void *pd, int dir, uint64_t seq);
 static void tzr_pd_expire(void *pd, int dir, uint64_t seq, tzr_g_list *list);
@@ -4394,6 +4400,9 @@ static void tzr_timerproc_ensure(void) {
     tzr_lock_acquire(&tzr_timers.lock);
     if (!tzr_timers.started) {
         tzr_timer_cond_init(&tzr_timers.wake);
+#if defined(_WIN32)
+        tzr_hires_init(&tzr_timer_wait, 1);
+#endif
         tzr_thread_start(tzr_timerproc, NULL, 0, "cannot start the timer thread");
         tzr_timers.started = 1;
         atomic_store_explicit(&tzr_timers_started, 1, memory_order_release);
@@ -4406,6 +4415,9 @@ static void tzr_ptimer_kick(void) {
     tzr_mutex_lock(&tzr_timers.wake_mutex);
     tzr_timers.kicked = 1;
     tzr_cond_signal(&tzr_timers.wake);
+#if defined(_WIN32)
+    tzr_hires_wake(&tzr_timer_wait);
+#endif
     tzr_mutex_unlock(&tzr_timers.wake_mutex);
 }
 
@@ -4513,7 +4525,7 @@ static int64_t tzr_ptimers_run(void) {
     if (wake_list.head != NULL) tzr_injectglist(&wake_list);
     return earliest;
 }
-#endif /* !defined(_WIN32) */
+#endif /* !defined(_WIN32) || defined(TZ_NET_WINSOCK) */
 #endif
 static int tzr_netwait_post(tzr_netwait *w, int outcome);
 enum { TZR_NW_ARMED, TZR_NW_PARKED, TZR_NW_READY, TZR_NW_TIMEDOUT };
@@ -4747,7 +4759,7 @@ static void *tzr_timerproc(void *arg) {
     (void)arg;
     for (;;) {
         int64_t next = tzr_timers_run();
-#if !defined(_WIN32)
+#if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
         int64_t next_net = tzr_ptimers_run();
         if (next_net >= 0 && (next < 0 || next_net < next)) next = next_net;
         /* Dekker with tzr_ptimer_push: publish wake target before re-scanning Ps. */
@@ -5216,14 +5228,373 @@ static int tzr_netpoll_open(void) {
     }
     return kq;
 }
+#if defined(TZR_TEST_INTROSPECTION)
+static __attribute__((unused)) const char *tzr_netpoll_backend_name(void) { return "kqueue"; }
+#endif
 #else
+/* PR21 Phase 2: Linux io_uring backend (zero liburing dependency, raw syscalls + mmap, permanent
+ * multishot IORING_OP_POLL_ADD for handle != 0, oneshot POLL_ADD for handle == 0, zero-syscall CQ
+ * ring peek in tzr_findrunnable) with automatic transparent fallback to permanent ET epoll when
+ * io_uring_setup or multishot POLL_ADD is unavailable or TSUZURI_NETPOLL=epoll is set. */
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_io_uring_register
+#define __NR_io_uring_register 427
+#endif
+
+#define TZR_IORING_OFF_SQ_RING      0ULL
+#define TZR_IORING_OFF_SQES         0x10000000ULL
+#define TZR_IORING_SETUP_CQSIZE     (1u << 3)
+#define TZR_IORING_FEAT_SINGLE_MMAP (1u << 0)
+#define TZR_IORING_FEAT_NODROP      (1u << 1)
+#define TZR_IORING_ENTER_GETEVENTS  (1u << 0)
+#define TZR_IORING_OP_POLL_ADD      6u
+#define TZR_IORING_OP_POLL_REMOVE   7u
+#define TZR_IORING_POLL_ADD_MULTI   (1u << 0)
+#define TZR_IORING_CQE_F_MORE       (1u << 1)
+#define TZR_URING_UD_IGNORE         0ULL
+#define TZR_URING_UD_PROBE          UINT64_MAX
+
+typedef struct {
+    uint32_t head;
+    uint32_t tail;
+    uint32_t ring_mask;
+    uint32_t ring_entries;
+    uint32_t flags;
+    uint32_t dropped;
+    uint32_t array;
+    uint32_t resv1;
+    uint64_t user_addr;
+} tzr_io_sqring_offsets;
+_Static_assert(sizeof(tzr_io_sqring_offsets) == 40, "io_sqring_offsets ABI size");
+
+typedef struct {
+    uint32_t head;
+    uint32_t tail;
+    uint32_t ring_mask;
+    uint32_t ring_entries;
+    uint32_t overflow;
+    uint32_t cqes;
+    uint32_t flags;
+    uint32_t resv1;
+    uint64_t user_addr;
+} tzr_io_cqring_offsets;
+_Static_assert(sizeof(tzr_io_cqring_offsets) == 40, "io_cqring_offsets ABI size");
+
+typedef struct {
+    uint32_t sq_entries;
+    uint32_t cq_entries;
+    uint32_t flags;
+    uint32_t sq_thread_cpu;
+    uint32_t sq_thread_idle;
+    uint32_t features;
+    uint32_t wq_fd;
+    uint32_t resv[3];
+    tzr_io_sqring_offsets sq_off;
+    tzr_io_cqring_offsets cq_off;
+} tzr_io_uring_params;
+_Static_assert(sizeof(tzr_io_uring_params) == 120, "io_uring_params ABI size");
+
+typedef struct {
+    uint8_t opcode;
+    uint8_t flags;
+    uint16_t ioprio;
+    int32_t fd;
+    uint64_t off;
+    uint64_t addr;
+    uint32_t len;
+    uint32_t op_flags;
+    uint64_t user_data;
+    uint16_t buf_index;
+    uint16_t personality;
+    int32_t splice_fd_in;
+    uint64_t pad2[2];
+} tzr_io_uring_sqe;
+_Static_assert(sizeof(tzr_io_uring_sqe) == 64, "io_uring_sqe ABI size");
+
+typedef struct {
+    uint64_t user_data;
+    int32_t res;
+    uint32_t flags;
+} tzr_io_uring_cqe;
+_Static_assert(sizeof(tzr_io_uring_cqe) == 16, "io_uring_cqe ABI size");
+
+static struct {
+    int ring_fd;
+    void *ring_ptr;
+    size_t ring_sz;
+    tzr_io_uring_sqe *sqes;
+    size_t sqes_sz;
+    _Atomic uint32_t *sq_head;
+    _Atomic uint32_t *sq_tail;
+    uint32_t sq_mask;
+    uint32_t sq_entries;
+    uint32_t *sq_array;
+    _Atomic uint32_t *cq_head;
+    _Atomic uint32_t *cq_tail;
+    uint32_t cq_mask;
+    tzr_io_uring_cqe *cqes;
+    tzr_lock sq_lock;
+    tzr_lock cq_lock;
+} tzr_uring = {.ring_fd = -1};
+
+static int tzr_linux_use_uring;
+
+static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
+    tzr_lock_acquire(&tzr_uring.sq_lock);
+    for (;;) {
+        uint32_t tail = atomic_load_explicit(tzr_uring.sq_tail, memory_order_relaxed);
+        uint32_t head = atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire);
+        if (tail - head < tzr_uring.sq_entries) {
+            uint32_t idx = tail & tzr_uring.sq_mask;
+            tzr_uring.sqes[idx] = *sqe;
+            tzr_uring.sq_array[idx] = idx;
+            atomic_store_explicit(tzr_uring.sq_tail, tail + 1u, memory_order_release);
+            break;
+        }
+        long flushed;
+        do {
+            flushed = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 0u, 0u, (void *)NULL, (size_t)0);
+        } while (flushed < 0 && errno == EINTR);
+        if (flushed < 0) {
+            tzr_lock_release(&tzr_uring.sq_lock);
+            return -1;
+        }
+        tzr_os_yield();
+    }
+    long entered;
+    do {
+        entered = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 1u, 0u, 0u, (void *)NULL, (size_t)0);
+    } while (entered < 0 && errno == EINTR);
+    tzr_lock_release(&tzr_uring.sq_lock);
+    return entered < 0 ? -1 : 0;
+}
+
+static void tzr_uring_cancel_key(uint64_t key) {
+    tzr_io_uring_sqe sqe;
+    memset(&sqe, 0, sizeof sqe);
+    sqe.opcode = TZR_IORING_OP_POLL_REMOVE;
+    sqe.addr = key;
+    sqe.user_data = TZR_URING_UD_IGNORE;
+    (void)tzr_uring_submit_one(&sqe);
+}
+
+static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
+    if (pd->registered) tzr_uring_cancel_key(tzr_pd_key(fd, pd->seq[0]));
+    if (handle != 0 && pd->registered_handle != handle) {
+        pd->ready[0] = 0;
+        pd->ready[1] = 0;
+    } else if (handle == 0) {
+        pd->ready[dir] = 0;
+        if (!pd->registered) pd->ready[1 - dir] = 0;
+    }
+    uint32_t seq = tzr_next_seq(pd->seq[0]);
+    tzr_io_uring_sqe sqe;
+    memset(&sqe, 0, sizeof sqe);
+    sqe.opcode = TZR_IORING_OP_POLL_ADD;
+    sqe.fd = (int32_t)fd;
+    if (handle != 0) {
+        sqe.len = TZR_IORING_POLL_ADD_MULTI;
+        sqe.op_flags = (uint32_t)(POLLIN | POLLOUT | POLLRDHUP);
+    } else {
+        uint32_t mask = 0;
+        if (pd->waiter[0] != NULL || dir == 0) mask |= (uint32_t)(POLLIN | POLLRDHUP);
+        if (pd->waiter[1] != NULL || dir == 1) mask |= (uint32_t)POLLOUT;
+        sqe.len = 0;
+        sqe.op_flags = mask;
+    }
+    sqe.user_data = tzr_pd_key(fd, seq);
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_netpoll_arm_syscalls, 1, memory_order_relaxed);
+#endif
+    if (tzr_uring_submit_one(&sqe) != 0) {
+        pd->seq[0] = seq;
+        pd->registered = 0;
+        return -1;
+    }
+    pd->seq[0] = seq;
+    pd->registered = 1;
+    pd->registered_handle = handle;
+    return 0;
+}
+
+static void tzr_uring_handle_cqe(const tzr_io_uring_cqe *cqe, tzr_g_list *list) {
+    if (cqe->user_data == TZR_URING_UD_IGNORE || cqe->user_data == TZR_URING_UD_PROBE) return;
+    intptr_t fd = (intptr_t)(cqe->user_data >> 32);
+    uint32_t seq = (uint32_t)cqe->user_data;
+    tzr_pd *pd = tzr_pd_of(fd, 0);
+    if (pd == NULL) return;
+    tzr_lock_acquire(&pd->lock);
+    if (pd->seq[0] == seq) {
+        int more = (cqe->flags & TZR_IORING_CQE_F_MORE) != 0;
+        if (!more) pd->registered = 0;
+        if (cqe->res < 0) {
+            if (cqe->res != -ECANCELED) {
+                tzr_pd_ready(pd, 0, list);
+                tzr_pd_ready(pd, 1, list);
+            }
+        } else {
+            uint32_t mask = (uint32_t)cqe->res;
+            if (mask & (uint32_t)(POLLIN | POLLRDHUP | POLLERR | POLLHUP)) tzr_pd_ready(pd, 0, list);
+            if (mask & (uint32_t)(POLLOUT | POLLERR | POLLHUP)) tzr_pd_ready(pd, 1, list);
+        }
+        if (!more && (pd->waiter[0] != NULL || pd->waiter[1] != NULL)) {
+            int next_dir = pd->waiter[0] != NULL ? 0 : 1;
+            if (tzr_uring_arm(pd, fd, next_dir, pd->registered_handle) != 0) {
+                tzr_pd_wake_close(pd, 0, list);
+                tzr_pd_wake_close(pd, 1, list);
+            }
+        }
+    }
+    tzr_lock_release(&pd->lock);
+}
+
+static void tzr_uring_poll(int64_t delay_ns, tzr_g_list *list) {
+    int nonblock = delay_ns == 0;
+    if (nonblock) {
+        uint32_t h = atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire);
+        uint32_t t = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        if (h == t) return; /* zero-syscall CQ ring check */
+        int expected = 0;
+        if (!atomic_compare_exchange_strong_explicit(&tzr_netpoll_nonblock_busy, &expected, 1,
+                                                     memory_order_acquire, memory_order_relaxed))
+            return;
+    } else {
+        uint32_t h = atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire);
+        uint32_t t = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        if (h == t) {
+            (void)syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 1u,
+                          TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+        }
+    }
+    tzr_io_uring_cqe batch[TZR_NETPOLL_BATCH];
+    int n = 0;
+    tzr_lock_acquire(&tzr_uring.cq_lock);
+    uint32_t head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+    uint32_t tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+    while (head != tail && n < TZR_NETPOLL_BATCH) {
+        batch[n++] = tzr_uring.cqes[head & tzr_uring.cq_mask];
+        head++;
+    }
+    if (n > 0) atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
+    tzr_lock_release(&tzr_uring.cq_lock);
+    if (nonblock) atomic_store_explicit(&tzr_netpoll_nonblock_busy, 0, memory_order_release);
+    for (int i = 0; i < n; i++) tzr_uring_handle_cqe(&batch[i], list);
+}
+
+static int tzr_uring_init(void) {
+    tzr_io_uring_params params;
+    memset(&params, 0, sizeof params);
+    params.flags = TZR_IORING_SETUP_CQSIZE;
+    params.cq_entries = 4096;
+    int ring_fd = (int)syscall(__NR_io_uring_setup, 256u, &params);
+    if (ring_fd < 0) return -1;
+    if (fcntl(ring_fd, F_SETFD, FD_CLOEXEC) != 0) {
+        close(ring_fd);
+        return -1;
+    }
+    const uint32_t need = TZR_IORING_FEAT_SINGLE_MMAP | TZR_IORING_FEAT_NODROP;
+    if ((params.features & need) != need || params.sq_entries == 0 || params.cq_entries == 0) {
+        close(ring_fd);
+        return -1;
+    }
+    size_t sring_sz = (size_t)params.sq_off.array + (size_t)params.sq_entries * sizeof(uint32_t);
+    size_t cring_sz = (size_t)params.cq_off.cqes + (size_t)params.cq_entries * sizeof(tzr_io_uring_cqe);
+    size_t ring_sz = sring_sz > cring_sz ? sring_sz : cring_sz;
+    void *ring_ptr = mmap(NULL, ring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+                          ring_fd, (off_t)TZR_IORING_OFF_SQ_RING);
+    if (ring_ptr == MAP_FAILED) {
+        close(ring_fd);
+        return -1;
+    }
+    size_t sqes_sz = (size_t)params.sq_entries * sizeof(tzr_io_uring_sqe);
+    void *sqes_ptr = mmap(NULL, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+                          ring_fd, (off_t)TZR_IORING_OFF_SQES);
+    if (sqes_ptr == MAP_FAILED) {
+        munmap(ring_ptr, ring_sz);
+        close(ring_fd);
+        return -1;
+    }
+    char *base = ring_ptr;
+    tzr_uring.ring_fd = ring_fd;
+    tzr_uring.ring_ptr = ring_ptr;
+    tzr_uring.ring_sz = ring_sz;
+    tzr_uring.sqes = sqes_ptr;
+    tzr_uring.sqes_sz = sqes_sz;
+    tzr_uring.sq_head = (_Atomic uint32_t *)(void *)(base + params.sq_off.head);
+    tzr_uring.sq_tail = (_Atomic uint32_t *)(void *)(base + params.sq_off.tail);
+    tzr_uring.sq_mask = *(uint32_t *)(void *)(base + params.sq_off.ring_mask);
+    tzr_uring.sq_entries = params.sq_entries;
+    tzr_uring.sq_array = (uint32_t *)(void *)(base + params.sq_off.array);
+    tzr_uring.cq_head = (_Atomic uint32_t *)(void *)(base + params.cq_off.head);
+    tzr_uring.cq_tail = (_Atomic uint32_t *)(void *)(base + params.cq_off.tail);
+    tzr_uring.cq_mask = *(uint32_t *)(void *)(base + params.cq_off.ring_mask);
+    tzr_uring.cqes = (tzr_io_uring_cqe *)(void *)(base + params.cq_off.cqes);
+
+    /* Probe IORING_POLL_ADD_MULTI support (Linux 5.13+): kernels without multishot poll fall back
+     * transparently to permanent edge-triggered epoll. */
+    int efd = eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (efd < 0) goto fail;
+    tzr_io_uring_sqe probe;
+    memset(&probe, 0, sizeof probe);
+    probe.opcode = TZR_IORING_OP_POLL_ADD;
+    probe.fd = efd;
+    probe.len = TZR_IORING_POLL_ADD_MULTI;
+    probe.op_flags = (uint32_t)POLLIN;
+    probe.user_data = TZR_URING_UD_PROBE;
+    if (tzr_uring_submit_one(&probe) != 0) {
+        close(efd);
+        goto fail;
+    }
+    long got;
+    do {
+        got = syscall(__NR_io_uring_enter, ring_fd, 0u, 1u, TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+    } while (got < 0 && errno == EINTR);
+    int multi_ok = 0;
+    uint32_t head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+    uint32_t tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+    while (head != tail) {
+        tzr_io_uring_cqe cqe = tzr_uring.cqes[head & tzr_uring.cq_mask];
+        head++;
+        if (cqe.user_data == TZR_URING_UD_PROBE && cqe.res >= 0 && (cqe.flags & TZR_IORING_CQE_F_MORE) != 0)
+            multi_ok = 1;
+    }
+    atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
+    if (multi_ok) {
+        tzr_uring_cancel_key(TZR_URING_UD_PROBE);
+        do {
+            got = syscall(__NR_io_uring_enter, ring_fd, 0u, 1u, TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+        } while (got < 0 && errno == EINTR);
+        head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+        tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        atomic_store_explicit(tzr_uring.cq_head, tail, memory_order_release);
+    }
+    close(efd);
+    if (!multi_ok) goto fail;
+    return 0;
+
+fail:
+    munmap(sqes_ptr, sqes_sz);
+    munmap(ring_ptr, ring_sz);
+    close(ring_fd);
+    tzr_uring.ring_fd = -1;
+    tzr_uring.ring_ptr = NULL;
+    tzr_uring.sqes = NULL;
+    return -1;
+}
+
 static int tzr_pd_is_armed(const tzr_pd *pd, int dir, int64_t handle) {
     (void)dir;
     return handle != 0 && pd->registered_handle == handle && pd->registered != 0;
 }
 
-/* Registers permanent edge-triggered interest (EPOLLIN | EPOLLOUT | EPOLLET | EPOLLRDHUP) (pd->lock held). */
+/* Registers permanent edge-triggered interest on io_uring (multishot) or epoll (pd->lock held). */
 static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
+    if (tzr_linux_use_uring) return tzr_uring_arm(pd, fd, dir, handle);
     if (handle != 0 && pd->registered_handle != handle) {
         pd->ready[0] = 0;
         pd->ready[1] = 0;
@@ -5252,10 +5623,18 @@ static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
 
 static void tzr_netpoll_delete(tzr_pd *pd, intptr_t fd) {
     if (!pd->registered) return;
+    if (tzr_linux_use_uring) {
+        tzr_uring_cancel_key(tzr_pd_key(fd, pd->seq[0]));
+        return;
+    }
     (void)epoll_ctl(tzr_netpoll_fd, EPOLL_CTL_DEL, (int)fd, NULL);
 }
 
 static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list) {
+    if (tzr_linux_use_uring) {
+        tzr_uring_poll(delay_ns, list);
+        return;
+    }
     int nonblock = delay_ns == 0;
     if (nonblock) {
         int expected = 0;
@@ -5280,7 +5659,18 @@ static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list) {
     }
 }
 
-static int tzr_netpoll_open(void) { return epoll_create1(EPOLL_CLOEXEC); }
+static int tzr_netpoll_open(void) {
+    const char *pref = getenv("TSUZURI_NETPOLL");
+    if ((pref == NULL || strcmp(pref, "epoll") != 0) && tzr_uring_init() == 0) {
+        tzr_linux_use_uring = 1;
+        return tzr_uring.ring_fd;
+    }
+    tzr_linux_use_uring = 0;
+    return epoll_create1(EPOLL_CLOEXEC);
+}
+#if defined(TZR_TEST_INTROSPECTION)
+static __attribute__((unused)) const char *tzr_netpoll_backend_name(void) { return tzr_linux_use_uring ? "io_uring" : "epoll"; }
+#endif
 #endif
 
 static void *tzr_netpoller(void *arg) {
@@ -5359,7 +5749,21 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
         tzr_park(tzr_netwait_commit, &w, "Net wait");
     }
     atomic_fetch_sub(&tzr_sched.nnetwait, 1);
-    return atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_TIMEDOUT;
+    int timed_out = atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_TIMEDOUT;
+#if defined(__linux__)
+    /* On io_uring with handle == 0 (connect or direct tests without tzr_netpoll_close), cancel an
+     * expired oneshot POLL_ADD promptly so its kernel file reference drops before close(fd). */
+    if (timed_out && handle == 0 && tzr_linux_use_uring) {
+        tzr_lock_acquire(&pd->lock);
+        if (pd->registered && pd->registered_handle == 0 && pd->waiter[0] == NULL && pd->waiter[1] == NULL) {
+            tzr_uring_cancel_key(tzr_pd_key(fd, pd->seq[0]));
+            pd->seq[0] = tzr_next_seq(pd->seq[0]);
+            pd->registered = 0;
+        }
+        tzr_lock_release(&pd->lock);
+    }
+#endif
+    return timed_out;
 }
 
 /* A socket that net.c is about to close, after it forgot its handle: removes permanent kernel
@@ -5369,9 +5773,9 @@ static void tzr_netpoll_close(intptr_t fd) {
     if (pd == NULL) return;
     tzr_g_list ready = {0};
     tzr_lock_acquire(&pd->lock);
+    tzr_netpoll_delete(pd, fd);
     pd->seq[0] = tzr_next_seq(pd->seq[0]);
     pd->seq[1] = tzr_next_seq(pd->seq[1]);
-    tzr_netpoll_delete(pd, fd);
     pd->registered = 0;
     pd->registered_handle = 0;
     pd->ready[0] = 0;
@@ -5382,199 +5786,434 @@ static void tzr_netpoll_close(intptr_t fd) {
     if (ready.head != NULL) tzr_injectglist(&ready);
 }
 #elif defined(TZ_NET_WINSOCK)
-/* Windows (Phase 3): net.c is in the unit (it includes winsock2.h and defines TZ_NET_WINSOCK). One
- * thread polls every waited socket with WSAPoll, and a UDP socket that sends to itself wakes it when
- * the set changes, as net.c's own poller does (D6: no IOCP). A waiter is in the list until it leaves
- * (the poller settles it and takes it out, or the G takes it out after its timer); the poller reads a
- * waiter only under the list's lock, as the G removes it. */
-typedef struct {
-    SOCKET socket;
-    short events;   /* POLLRDNORM or POLLWRNORM */
-    uint64_t serial; /* the order of registration */
-    tzr_netwait *w;
-} tzr_winwait;
+/* PR21 Phase 1: native Windows IOCP netpoller over \Device\Afd\Tsuzuri (IOCTL_AFD_POLL) +
+ * GetQueuedCompletionStatusEx. Replaces the O(N) WSAPoll array and loopback UDP kick with O(1)
+ * kernel completion notifications, sharded socket-to-descriptor lookup, immortal slab-pooled
+ * tzr_win_pd records (never freed; recycled only after the in-flight IRP completes), per-P 4-ary
+ * socket deadline timers, batch wakeups (tzr_injectglist), and non-blocking tzr_netpoll(0) in
+ * tzr_findrunnable. Handles TCP listen/accept, connect (+ connect failure), read/write, and UDP
+ * recvfrom/sendto uniformly with zero extra linker dependencies. */
+#define TZR_NETPOLL_BATCH 128
+#define TZR_WIN_BUCKETS 64u
+#define TZR_WIN_POOL_CHUNK 64u
+#define TZR_IOCP_KEY_AFD ((ULONG_PTR)1)
+#define TZR_IOCP_KEY_WAKE ((ULONG_PTR)2)
 
-static struct {
+#define TZR_AFD_READ_EVENTS \
+    (TZR_AFD_POLL_RECEIVE | TZR_AFD_POLL_ACCEPT | TZR_AFD_POLL_DISCONNECT | TZR_AFD_POLL_ABORT | TZR_AFD_POLL_LOCAL_CLOSE)
+#define TZR_AFD_WRITE_EVENTS \
+    (TZR_AFD_POLL_SEND | TZR_AFD_POLL_CONNECT | TZR_AFD_POLL_CONNECT_FAIL | TZR_AFD_POLL_ABORT | TZR_AFD_POLL_LOCAL_CLOSE)
+
+typedef struct tzr_win_pd {
     tzr_lock lock;
-    tzr_winwait *waits;
-    size_t count, capacity;
-    uint64_t serial;
-    SOCKET wake;
-    struct sockaddr_in wake_address;
-} tzr_winpoll = {.wake = INVALID_SOCKET};
+    SOCKET sock;
+    HANDLE base_sock;
+    int64_t registered_handle;
+    int closed;
+    int poll_inflight;
+    int poll_cancelling;
+    ULONG armed_events;
+    tzr_netwait *waiter[2];
+    _Atomic uint64_t timer_seq[2]; /* odd = active deadline in timer_p[dir], even = inactive; monotonic across reuse */
+    tzr_p *timer_p[2];
+    tzr_io_status_block iosb;
+    tzr_afd_poll_info poll_info;
+    struct tzr_win_pd *hash_next;
+    struct tzr_win_pd *free_next;
+} tzr_win_pd;
+
+typedef struct {
+    tzr_lock lock;
+    tzr_win_pd *head;
+} tzr_win_bucket;
+
+static tzr_win_bucket tzr_win_buckets[TZR_WIN_BUCKETS];
+static tzr_lock tzr_win_pool_lock;
+static tzr_win_pd *tzr_win_pd_free;
+static tzr_nt_afd_api tzr_win_afd_api;
+static HANDLE tzr_win_iocp;
+static HANDLE tzr_win_afd;
 
 static tzr_once tzr_netpoll_once = TZR_ONCE_INIT;
 static _Atomic int tzr_netpoll_state; /* 0 not started, 1 running, 2 cannot start (net.c polls) */
+static _Atomic int tzr_netpoll_nonblock_busy;
 
-static void tzr_winpoll_kick(void) {
-    char byte = 1;
-    sendto(tzr_winpoll.wake, &byte, 1, 0, (const struct sockaddr *)&tzr_winpoll.wake_address, sizeof tzr_winpoll.wake_address);
+#if defined(TZR_TEST_INTROSPECTION)
+static __attribute__((unused)) const char *tzr_netpoll_backend_name(void) { return "iocp"; }
+#endif
+
+static int tzr_netpoll_should_poll(void) {
+    return atomic_load_explicit(&tzr_sched.nnetwait, memory_order_relaxed) > 0
+           && atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) == 1;
 }
 
-/* Settles and removes the waits of `socket`, or every wait when it is INVALID_SOCKET (the list's lock
- * held). */
-static void tzr_winpoll_wake_all(SOCKET socket, tzr_g_list *list) {
-    size_t kept = 0;
-    for (size_t i = 0; i < tzr_winpoll.count; i++) {
-        tzr_winwait wait = tzr_winpoll.waits[i];
-        if (socket == INVALID_SOCKET || wait.socket == socket) tzr_netwait_post_collect(wait.w, TZR_NW_READY, list);
-        else tzr_winpoll.waits[kept++] = wait;
+static size_t tzr_win_bucket_index(SOCKET sock) {
+    uintptr_t h = (uintptr_t)sock;
+    return (size_t)(((h >> 2) ^ (h >> 10)) & (TZR_WIN_BUCKETS - 1u));
+}
+
+/* Allocates an immortal tzr_win_pd from the slab pool (preserving monotonic timer_seq across reuse). */
+static tzr_win_pd *tzr_win_pd_alloc(SOCKET sock) {
+    tzr_lock_acquire(&tzr_win_pool_lock);
+    tzr_win_pd *pd = tzr_win_pd_free;
+    if (pd != NULL) {
+        tzr_win_pd_free = pd->free_next;
+    } else {
+        tzr_win_pd *chunk = calloc(TZR_WIN_POOL_CHUNK, sizeof *chunk);
+        if (chunk != NULL) {
+            pd = &chunk[0];
+            for (size_t i = 1; i < TZR_WIN_POOL_CHUNK; i++) {
+                chunk[i].free_next = tzr_win_pd_free;
+                tzr_win_pd_free = &chunk[i];
+            }
+        }
     }
-    tzr_winpoll.count = kept;
+    tzr_lock_release(&tzr_win_pool_lock);
+    if (pd == NULL) return NULL;
+    pd->sock = sock;
+    pd->base_sock = NULL;
+    pd->registered_handle = 0;
+    pd->closed = 0;
+    pd->poll_inflight = 0;
+    pd->poll_cancelling = 0;
+    pd->armed_events = 0;
+    pd->waiter[0] = NULL;
+    pd->waiter[1] = NULL;
+    pd->timer_p[0] = NULL;
+    pd->timer_p[1] = NULL;
+    pd->hash_next = NULL;
+    pd->free_next = NULL;
+    return pd;
+}
+
+static void tzr_win_pd_recycle(tzr_win_pd *pd) {
+    tzr_lock_acquire(&tzr_win_pool_lock);
+    pd->free_next = tzr_win_pd_free;
+    tzr_win_pd_free = pd;
+    tzr_lock_release(&tzr_win_pool_lock);
+}
+
+static void tzr_pd_cancel_timer_locked(tzr_win_pd *pd, int dir) {
+    uint64_t ts = atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed);
+    if (ts & 1u) {
+        atomic_store_explicit(&pd->timer_seq[dir], ts + 1u, memory_order_release);
+        tzr_p *tp = pd->timer_p[dir];
+        pd->timer_p[dir] = NULL;
+        if (tp != NULL) atomic_fetch_add_explicit(&tp->net_timers_deleted, 1, memory_order_relaxed);
+    }
+}
+
+static int tzr_pd_timer_alive(void *opaque, int dir, uint64_t seq) {
+    tzr_win_pd *pd = opaque;
+    return atomic_load_explicit(&pd->timer_seq[dir], memory_order_acquire) == seq;
+}
+
+static void tzr_pd_expire(void *opaque, int dir, uint64_t seq, tzr_g_list *list) {
+    tzr_win_pd *pd = opaque;
+    tzr_lock_acquire(&pd->lock);
+    if (atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) == seq) {
+        atomic_store_explicit(&pd->timer_seq[dir], seq + 1u, memory_order_release);
+        pd->timer_p[dir] = NULL;
+        tzr_netwait *w = pd->waiter[dir];
+        if (w != NULL) {
+            pd->waiter[dir] = NULL;
+            (void)tzr_netwait_post_collect(w, TZR_NW_TIMEDOUT, list);
+        }
+    }
+    tzr_lock_release(&pd->lock);
+}
+
+static void tzr_win_pd_wake(tzr_win_pd *pd, int dir, tzr_g_list *list) {
+    tzr_netwait *w = pd->waiter[dir];
+    if (w == NULL) return;
+    pd->waiter[dir] = NULL;
+    tzr_pd_cancel_timer_locked(pd, dir);
+    (void)tzr_netwait_post_collect(w, TZR_NW_READY, list);
+}
+
+/* Submits an async IOCTL_AFD_POLL IRP on tzr_win_afd for pd (pd->lock held, poll_inflight == 0). */
+static int tzr_win_afd_submit(tzr_win_pd *pd, ULONG events) {
+    if (pd->base_sock == NULL) return -1;
+    ZeroMemory(&pd->iosb, sizeof pd->iosb);
+    ZeroMemory(&pd->poll_info, sizeof pd->poll_info);
+    pd->poll_info.Timeout.QuadPart = INT64_MAX;
+    pd->poll_info.NumberOfHandles = 1;
+    pd->poll_info.Exclusive = 0;
+    pd->poll_info.Handles[0].Handle = pd->base_sock;
+    pd->poll_info.Handles[0].Events = events;
+    pd->poll_info.Handles[0].Status = 0;
+    tzr_ntstatus st = tzr_win_afd_api.device_io_control(
+        tzr_win_afd,
+        NULL,
+        NULL,
+        pd,
+        &pd->iosb,
+        TZR_IOCTL_AFD_POLL,
+        &pd->poll_info,
+        (ULONG)sizeof pd->poll_info,
+        &pd->poll_info,
+        (ULONG)sizeof pd->poll_info);
+    if (!TZR_NT_SUCCESS(st)) return -1;
+    /* Without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, both STATUS_SUCCESS and STATUS_PENDING deliver
+     * a completion packet to tzr_win_iocp carrying ApcContext == pd. */
+    pd->poll_inflight = 1;
+    pd->poll_cancelling = 0;
+    pd->armed_events = events;
+    return 0;
+}
+
+static void tzr_win_afd_cancel_locked(tzr_win_pd *pd) {
+    if (!pd->poll_inflight || pd->poll_cancelling) return;
+    pd->poll_cancelling = 1;
+    tzr_io_status_block cancel_iosb;
+    ZeroMemory(&cancel_iosb, sizeof cancel_iosb);
+    (void)tzr_win_afd_api.cancel_io_ex(tzr_win_afd, &pd->iosb, &cancel_iosb);
+}
+
+static void tzr_win_iocp_complete(tzr_win_pd *pd, tzr_g_list *list) {
+    int recycle = 0;
+    int detach_local_close = 0;
+    SOCKET close_sock = INVALID_SOCKET;
+    tzr_lock_acquire(&pd->lock);
+    pd->poll_inflight = 0;
+    pd->poll_cancelling = 0;
+    pd->armed_events = 0;
+    if (pd->closed) {
+        recycle = 1;
+    } else {
+        tzr_ntstatus status = pd->iosb.Status;
+        ULONG revents = pd->poll_info.NumberOfHandles > 0 ? pd->poll_info.Handles[0].Events : 0;
+        if (status != TZR_STATUS_CANCELLED) {
+            int err = !TZR_NT_SUCCESS(status)
+                      || (revents & (TZR_AFD_POLL_ABORT | TZR_AFD_POLL_LOCAL_CLOSE)) != 0;
+            if (err || (revents & (TZR_AFD_POLL_RECEIVE | TZR_AFD_POLL_ACCEPT | TZR_AFD_POLL_DISCONNECT)) != 0)
+                tzr_win_pd_wake(pd, 0, list);
+            if (err || (revents & (TZR_AFD_POLL_SEND | TZR_AFD_POLL_CONNECT | TZR_AFD_POLL_CONNECT_FAIL)) != 0)
+                tzr_win_pd_wake(pd, 1, list);
+        }
+        if (pd->waiter[0] != NULL || pd->waiter[1] != NULL) {
+            ULONG want = 0;
+            if (pd->waiter[0] != NULL) want |= TZR_AFD_READ_EVENTS;
+            if (pd->waiter[1] != NULL) want |= TZR_AFD_WRITE_EVENTS;
+            if (tzr_win_afd_submit(pd, want) != 0) {
+                tzr_win_pd_wake(pd, 0, list);
+                tzr_win_pd_wake(pd, 1, list);
+            }
+        } else if ((revents & TZR_AFD_POLL_LOCAL_CLOSE) != 0) {
+            detach_local_close = 1;
+            close_sock = pd->sock;
+        }
+    }
+    tzr_lock_release(&pd->lock);
+    if (recycle) {
+        tzr_win_pd_recycle(pd);
+        return;
+    }
+    if (detach_local_close) {
+        tzr_win_bucket *b = &tzr_win_buckets[tzr_win_bucket_index(close_sock)];
+        tzr_lock_acquire(&b->lock);
+        for (tzr_win_pd **link = &b->head; *link != NULL; link = &(*link)->hash_next) {
+            if (*link == pd) {
+                tzr_lock_acquire(&pd->lock);
+                if (!pd->closed && !pd->poll_inflight && pd->waiter[0] == NULL && pd->waiter[1] == NULL) {
+                    *link = pd->hash_next;
+                    pd->hash_next = NULL;
+                    pd->closed = 1;
+                    recycle = 1;
+                }
+                tzr_lock_release(&pd->lock);
+                break;
+            }
+        }
+        tzr_lock_release(&b->lock);
+        if (recycle) tzr_win_pd_recycle(pd);
+    }
+}
+
+static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list) {
+    int nonblock = delay_ns == 0;
+    if (nonblock) {
+        int expected = 0;
+        if (!atomic_compare_exchange_strong_explicit(&tzr_netpoll_nonblock_busy, &expected, 1,
+                                                     memory_order_acquire, memory_order_relaxed))
+            return;
+    }
+    OVERLAPPED_ENTRY entries[TZR_NETPOLL_BATCH];
+    ULONG count = 0;
+    BOOL ok = GetQueuedCompletionStatusEx(tzr_win_iocp, entries, TZR_NETPOLL_BATCH, &count,
+                                          nonblock ? 0 : INFINITE, FALSE);
+    if (nonblock) atomic_store_explicit(&tzr_netpoll_nonblock_busy, 0, memory_order_release);
+    if (!ok) return;
+    for (ULONG i = 0; i < count; i++) {
+        if (entries[i].lpCompletionKey == TZR_IOCP_KEY_AFD && entries[i].lpOverlapped != NULL) {
+            tzr_win_iocp_complete((tzr_win_pd *)entries[i].lpOverlapped, list);
+        }
+    }
 }
 
 static void *tzr_netpoller(void *arg) {
     (void)arg;
-    WSAPOLLFD *entries = NULL;
-    uint64_t *serials = NULL;
-    size_t capacity = 0;
     for (;;) {
-        tzr_g_list woke = {0};
-        tzr_lock_acquire(&tzr_winpoll.lock);
-        size_t count = tzr_winpoll.count;
-        if (count + 1 > capacity) {
-            size_t next = capacity ? capacity * 2 : 64;
-            while (next < count + 1) next *= 2;
-            WSAPOLLFD *more_entries = realloc(entries, next * sizeof *entries);
-            uint64_t *more_serials = more_entries ? realloc(serials, next * sizeof *serials) : NULL;
-            if (more_entries) entries = more_entries;
-            if (more_serials) serials = more_serials;
-            if (!more_entries || !more_serials) {
-                tzr_winpoll_wake_all(INVALID_SOCKET, &woke); /* the retries poll in net.c */
-                tzr_lock_release(&tzr_winpoll.lock);
-                if (woke.head != NULL) tzr_injectglist(&woke);
-                continue;
-            }
-            capacity = next;
-        }
-        entries[0].fd = tzr_winpoll.wake;
-        entries[0].events = POLLRDNORM;
-        entries[0].revents = 0;
-        for (size_t i = 0; i < count; i++) {
-            entries[1 + i].fd = tzr_winpoll.waits[i].socket;
-            entries[1 + i].events = tzr_winpoll.waits[i].events;
-            entries[1 + i].revents = 0;
-            serials[i] = tzr_winpoll.waits[i].serial;
-        }
-        tzr_lock_release(&tzr_winpoll.lock);
-        int ready = WSAPoll(entries, (ULONG)(count + 1), -1);
-        tzr_lock_acquire(&tzr_winpoll.lock);
-        if (ready == SOCKET_ERROR) {
-            if (WSAGetLastError() != WSAEINTR) tzr_winpoll_wake_all(INVALID_SOCKET, &woke); /* the retries report it */
-        } else if (ready > 0) {
-            if (entries[0].revents != 0) {
-                char bytes[64];
-                while (recv(tzr_winpoll.wake, bytes, sizeof bytes, 0) > 0) {
-                }
-            }
-            /* the list is in the order of `serial`, as the snapshot: a wait that left is skipped */
-            size_t kept = 0, seen = 0;
-            for (size_t i = 0; i < tzr_winpoll.count; i++) {
-                tzr_winwait wait = tzr_winpoll.waits[i];
-                while (seen < count && serials[seen] < wait.serial) seen++;
-                short revents = seen < count && serials[seen] == wait.serial ? entries[1 + seen].revents : 0;
-                if (revents != 0) tzr_netwait_post_collect(wait.w, TZR_NW_READY, &woke); /* an error or the end counts */
-                else tzr_winpoll.waits[kept++] = wait;
-            }
-            tzr_winpoll.count = kept;
-        }
-        tzr_lock_release(&tzr_winpoll.lock);
-        if (woke.head != NULL) tzr_injectglist(&woke);
+        tzr_g_list ready = {0};
+        tzr_netpoll(-1, &ready);
+        if (ready.head != NULL) tzr_injectglist(&ready);
     }
     return NULL;
 }
 
-/* The wake socket is overlapped, as socket() makes them and net.c does: Windows runs the calls on a
- * socket made without WSA_FLAG_OVERLAPPED (a synchronous handle) one at a time, so a kick's sendto
- * would wait for the WSAPoll of the netpoller thread on the same socket, which only the kick ends. */
 static void tzr_netpoll_init(void) {
-    SOCKET wake = WSASocketW(AF_INET, SOCK_DGRAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
-    struct sockaddr_in address;
-    int length = sizeof address;
-    memset(&address, 0, sizeof address);
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    u_long nonblocking = 1;
-    if (wake == INVALID_SOCKET || ioctlsocket(wake, FIONBIO, &nonblocking) != 0
-        || bind(wake, (struct sockaddr *)&address, sizeof address) != 0
-        || getsockname(wake, (struct sockaddr *)&address, &length) != 0) {
-        if (wake != INVALID_SOCKET) closesocket(wake);
-        atomic_store(&tzr_netpoll_state, 2);
+    if (!tzr_nt_afd_load(&tzr_win_afd_api)) {
+        atomic_store_explicit(&tzr_netpoll_state, 2, memory_order_release);
         return;
     }
-    tzr_winpoll.wake = wake;
-    tzr_winpoll.wake_address = address;
+    HANDLE iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+    if (iocp == NULL) {
+        atomic_store_explicit(&tzr_netpoll_state, 2, memory_order_release);
+        return;
+    }
+    HANDLE afd = tzr_win_afd_open(&tzr_win_afd_api);
+    if (afd == NULL || CreateIoCompletionPort(afd, iocp, TZR_IOCP_KEY_AFD, 0) != iocp) {
+        if (afd != NULL) CloseHandle(afd);
+        CloseHandle(iocp);
+        atomic_store_explicit(&tzr_netpoll_state, 2, memory_order_release);
+        return;
+    }
+    tzr_win_iocp = iocp;
+    tzr_win_afd = afd;
     tzr_thread_start(tzr_netpoller, NULL, 256 * 1024, "cannot start the netpoller thread");
-    atomic_store(&tzr_netpoll_state, 1);
+    atomic_store_explicit(&tzr_netpoll_state, 1, memory_order_release);
 }
 
-/* As on POSIX, the handle is checked under the lock that the close takes. */
+/* Waits on a tzroutine for socket readiness via Windows IOCP + IOCTL_AFD_POLL. `open` is checked
+ * under the socket's shard bucket lock, synchronized with tzr_netpoll_close (TZ08). */
 static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
                                 int64_t handle) {
     tzr_m *m = tzr_this_m();
-    if (m == NULL || m->curg == NULL || m->syscall_depth > 0) return -1;
-    if (atomic_load(&tzr_netpoll_state) == 0) tzr_run_once(&tzr_netpoll_once, tzr_netpoll_init);
-    if (atomic_load(&tzr_netpoll_state) != 1) return -1;
+    if (m == NULL || m->curg == NULL || m->syscall_depth > 0 || m->p == NULL) return -1;
+    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) == 0)
+        tzr_run_once(&tzr_netpoll_once, tzr_netpoll_init);
+    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return -1;
+
+    SOCKET sock = (SOCKET)fd;
+    tzr_p *owner_p = m->p;
+    int dir = write != 0;
     tzr_netwait w = {.g = m->curg, .state = TZR_NW_ARMED};
-    tzr_lock_acquire(&tzr_winpoll.lock);
+    uint64_t tseq = 0;
+
+    tzr_win_bucket *b = &tzr_win_buckets[tzr_win_bucket_index(sock)];
+    tzr_win_pd *pd = NULL;
+    tzr_lock_acquire(&b->lock);
     if (handle != 0 && !open(handle, fd)) {
-        tzr_lock_release(&tzr_winpoll.lock);
+        tzr_lock_release(&b->lock);
         return 0; /* ready: net.c sees the closed handle */
     }
-    if (tzr_winpoll.count == tzr_winpoll.capacity) {
-        size_t next = tzr_winpoll.capacity ? tzr_winpoll.capacity * 2 : 64;
-        tzr_winwait *more = realloc(tzr_winpoll.waits, next * sizeof *more);
-        if (more == NULL) {
-            tzr_lock_release(&tzr_winpoll.lock);
-            return -1;
-        }
-        tzr_winpoll.waits = more;
-        tzr_winpoll.capacity = next;
-    }
-    tzr_winpoll.waits[tzr_winpoll.count++] =
-        (tzr_winwait){(SOCKET)fd, write ? POLLWRNORM : POLLRDNORM, ++tzr_winpoll.serial, &w};
-    tzr_lock_release(&tzr_winpoll.lock);
-    tzr_winpoll_kick();
-    atomic_fetch_add(&tzr_sched.nnetwait, 1);
-    if (timeout >= 0) {
-        w.timer.when = tzr_deadline(tzr_nanotime(), timeout);
-        w.timer.kind = TZR_TIMER_NET;
-        w.timer.net = &w;
-        tzr_lock_acquire(&tzr_timers.lock);
-        tzr_heap_push(&w.timer);
-        atomic_fetch_add(&tzr_sched.ntimers, 1);
-        tzr_lock_release(&tzr_timers.lock);
-    }
-    tzr_park(tzr_netwait_commit, &w, "Net wait");
-    if (timeout >= 0) {
-        tzr_lock_acquire(&tzr_timers.lock);
-        int taken = tzr_timer_take(&w.timer);
-        tzr_lock_release(&tzr_timers.lock);
-        if (taken == 2) tzr_timers_gone(1);
-    }
-    tzr_lock_acquire(&tzr_winpoll.lock);
-    for (size_t i = 0; i < tzr_winpoll.count; i++) {
-        if (tzr_winpoll.waits[i].w == &w) { /* timed out: still listed */
-            memmove(&tzr_winpoll.waits[i], &tzr_winpoll.waits[i + 1], (tzr_winpoll.count - i - 1) * sizeof *tzr_winpoll.waits);
-            tzr_winpoll.count--;
+    for (tzr_win_pd **link = &b->head; *link != NULL; link = &(*link)->hash_next) {
+        if ((*link)->sock == sock) {
+            tzr_win_pd *cand = *link;
+            tzr_lock_acquire(&cand->lock);
+            /* If this descriptor belonged to a different handle (or handle == 0 without close) and
+             * still has an idle in-flight IRP, detach and cancel it so the new wait uses a fresh pd. */
+            if ((handle == 0 || cand->registered_handle != handle)
+                && cand->waiter[0] == NULL && cand->waiter[1] == NULL && cand->poll_inflight) {
+                *link = cand->hash_next;
+                cand->hash_next = NULL;
+                cand->closed = 1;
+                tzr_win_afd_cancel_locked(cand);
+                tzr_lock_release(&cand->lock);
+                break;
+            }
+            pd = cand;
             break;
         }
     }
-    tzr_lock_release(&tzr_winpoll.lock);
+    if (pd == NULL) {
+        pd = tzr_win_pd_alloc(sock);
+        if (pd == NULL) {
+            tzr_lock_release(&b->lock);
+            return -1;
+        }
+        pd->hash_next = b->head;
+        b->head = pd;
+        tzr_lock_acquire(&pd->lock);
+    }
+    tzr_lock_release(&b->lock);
+
+    /* pd->lock is held. */
+    if (pd->closed) {
+        tzr_lock_release(&pd->lock);
+        return 0;
+    }
+    if (pd->waiter[dir] != NULL) {
+        tzr_lock_release(&pd->lock);
+        return -1;
+    }
+    if (pd->base_sock == NULL || handle == 0 || pd->registered_handle != handle) {
+        pd->base_sock = tzr_win_base_socket(sock);
+        pd->registered_handle = handle;
+    }
+    ULONG want = dir ? TZR_AFD_WRITE_EVENTS : TZR_AFD_READ_EVENTS;
+    if (pd->waiter[1 - dir] != NULL) want |= (1 - dir) ? TZR_AFD_WRITE_EVENTS : TZR_AFD_READ_EVENTS;
+    if (!pd->poll_inflight) {
+        if (tzr_win_afd_submit(pd, want) != 0) {
+            tzr_lock_release(&pd->lock);
+            return -1;
+        }
+    } else if ((pd->armed_events & want) != want) {
+        /* Upgrade an in-flight IRP (e.g. concurrent reader + writer) by cancelling and re-submitting on completion. */
+        tzr_win_afd_cancel_locked(pd);
+    }
+    pd->waiter[dir] = &w;
+    if (timeout >= 0) {
+        tseq = (atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) + 1u) | 1u;
+        atomic_store_explicit(&pd->timer_seq[dir], tseq, memory_order_release);
+        pd->timer_p[dir] = owner_p;
+    }
+    tzr_lock_release(&pd->lock);
+
+    atomic_fetch_add(&tzr_sched.nnetwait, 1);
+    if (timeout >= 0 && atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_ARMED) {
+        int64_t when = tzr_deadline(tzr_nanotime(), timeout);
+        tzr_ptimer_push(owner_p, when, pd, tseq, dir);
+    }
+    if (atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_ARMED) {
+        tzr_park(tzr_netwait_commit, &w, "Net wait");
+    }
     atomic_fetch_sub(&tzr_sched.nnetwait, 1);
-    return atomic_load(&w.state) == TZR_NW_TIMEDOUT;
+    return atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_TIMEDOUT;
 }
 
-/* As on POSIX: before the close, after net.c forgot the handle, the waits of the socket end; a wait
- * that comes later finds the handle closed. */
+/* Before closesocket, after net.c forgot the handle: detaches the socket's pd from its shard bucket,
+ * wakes all waiters immediately, cancels any in-flight AFD poll IRP, and recycles pd once idle. */
 static void tzr_netpoll_close(intptr_t fd) {
-    if (atomic_load(&tzr_netpoll_state) != 1) return;
+    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return;
+    SOCKET sock = (SOCKET)fd;
+    tzr_win_bucket *b = &tzr_win_buckets[tzr_win_bucket_index(sock)];
+    tzr_win_pd *pd = NULL;
+    tzr_lock_acquire(&b->lock);
+    for (tzr_win_pd **link = &b->head; *link != NULL; link = &(*link)->hash_next) {
+        if ((*link)->sock == sock) {
+            pd = *link;
+            *link = pd->hash_next;
+            pd->hash_next = NULL;
+            break;
+        }
+    }
+    tzr_lock_release(&b->lock);
+    if (pd == NULL) return;
     tzr_g_list woke = {0};
-    tzr_lock_acquire(&tzr_winpoll.lock);
-    tzr_winpoll_wake_all((SOCKET)fd, &woke);
-    tzr_lock_release(&tzr_winpoll.lock);
+    int recycle = 0;
+    tzr_lock_acquire(&pd->lock);
+    pd->closed = 1;
+    tzr_win_pd_wake(pd, 0, &woke);
+    tzr_win_pd_wake(pd, 1, &woke);
+    if (pd->poll_inflight) {
+        tzr_win_afd_cancel_locked(pd);
+    } else {
+        recycle = 1;
+    }
+    tzr_lock_release(&pd->lock);
+    if (recycle) tzr_win_pd_recycle(pd);
     if (woke.head != NULL) tzr_injectglist(&woke);
-    tzr_winpoll_kick();
 }
 #endif /* !_WIN32 */
 
