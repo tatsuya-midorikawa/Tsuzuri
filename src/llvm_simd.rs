@@ -403,6 +403,7 @@ impl FunctionEmitter<'_, '_> {
         vector: SimdType,
         left: &str,
         right: &str,
+        right_ty: &Type,
     ) -> String {
         use BinaryOp::*;
         let ty = self.ty(&Type::Simd(vector));
@@ -487,8 +488,26 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 vector.bits
             };
-            let counts = self.vector_constant(vector, &(bits - 1).to_string());
-            self.value(format!("and {ty} {right}, {counts}"))
+            if let Type::Integer(rhs_bits, _) = *right_ty {
+                let elem_ty = self.ty(&vector.element());
+                let mut scalar = right.to_owned();
+                if rhs_bits > bits {
+                    scalar = self.value(format!("trunc i{rhs_bits} {scalar} to {elem_ty}"));
+                } else if rhs_bits < bits {
+                    scalar = self.value(format!("zext i{rhs_bits} {scalar} to {elem_ty}"));
+                }
+                let masked = self.value(format!("and {elem_ty} {scalar}, {}", bits - 1));
+                let lanes = vector.lanes();
+                let inserted = self.value(format!(
+                    "insertelement {ty} poison, {elem_ty} {masked}, i32 0"
+                ));
+                self.value(format!(
+                    "shufflevector {ty} {inserted}, {ty} poison, <{lanes} x i32> zeroinitializer"
+                ))
+            } else {
+                let counts = self.vector_constant(vector, &(bits - 1).to_string());
+                self.value(format!("and {ty} {right}, {counts}"))
+            }
         } else {
             right.to_owned()
         };

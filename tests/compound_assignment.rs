@@ -783,3 +783,204 @@ fn deferred_slice_borrow_and_array_slice_target_diagnostics() {
     assert!(!formatted.changed);
     assert_eq!(formatted.formatted, src);
 }
+
+#[test]
+fn d23_bitwise_and_shift_compound_assignment_semantics() {
+    // All 8 new tokens across all integer widths, SIMD integer/mask vectors, deref, const def, and editions.
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        emits_in(
+            "\
+const def c :: unit -> i64 = \\() -> { let mut v = 1; v <<<= 4; v |= 3; v &&&= 0xFF; v ^^^= 5; v >>>= 1; v }
+let mut a8: i8 = 10i8
+a8 |= 3i8
+a8 &= 15i8
+a8 ^= 5i8
+a8 <<<= 2i64
+a8 >>>= 1i32u
+let mut a16: i16 = 100i16
+a16 |||= 7i16
+a16 &&&= 0xFFi16
+a16 ^^^= 3i16
+a16 <<<= 3i64
+a16 >>>= 2i8u
+let mut a32: i32 = 50i32
+a32 |= 1i32
+a32 <<<= 4i64
+let mut a64: i64 = 1
+a64 <<<= 8
+a64 |= 0xFF
+a64 &= 0x10F
+a64 ^= 0x05
+a64 >>>= 2i32
+let mut a128: i128 = 40i128
+a128 <<<= 64i64
+a128 >>>= 32i32u
+let mut u8v: i8u = 1i8u
+u8v <<<= 3i64
+u8v |= 2i8u
+let mut u16v: i16u = 1i16u
+u16v <<<= 10i64
+u16v >>>= 2i64
+let mut u32v: i32u = 30i32u
+u32v ^= 7i32u
+u32v <<<= 5i64
+let mut u64v: i64u = 99i64u
+u64v |= 1 <<< 12i64
+u64v >>>= 3i64
+let mut u128v: i128u = 50i128u
+u128v <<<= 70i64
+u128v >>>= 10i8u
+let mut vi: i32x4 = Simd.splat 3i32
+vi |= Simd.splat 4i32
+vi &= Simd.splat 7i32
+vi ^= Simd.splat 1i32
+vi <<<= Simd.splat 2i32
+vi >>>= 1i64
+vi <<<= 2
+let mut vm: mask32x4 = Simd.eq vi vi
+vm &= Simd.eq vi vi
+vm |= Simd.eq vi vi
+vm ^= Simd.eq vi vi
+let mut r_target: i64u = 10i64u
+let r = ref mut r_target
+deref r |= 5i64u
+deref r <<<= 2i64
+let n_ref = 1i64
+deref r >>>= ref n_ref
+a64 + (r_target as i64) + c () + (a8 as i64) + (a16 as i64) + (a32 as i64) + (a128 as i64) + (u8v as i64) + (u16v as i64) + (u32v as i64) + (u64v as i64) + (u128v as i64) + (Simd.sum_lanes vi as i64) + (if Simd.all vm then 1 else 0)
+",
+            edition,
+        );
+    }
+
+    // Edition 2027+: record fields, arrays, fixed arrays, Vec, Tensor elements, and nested generic `>>>=`.
+    emits_in(
+        "\
+record State { bitbuf: i64u, bits: i64 }
+record Wrap<'a> { inner: 'a }
+def main :: unit -> i32 = \\() ->
+    let mut st = State { bitbuf: 0i64u, bits: 0 }
+    st.bitbuf |= (5i16u as i64u) <<< st.bits
+    st.bitbuf >>>= 1i64
+    let mut xs: [i16u] = [1i16u, 2i16u, 3i16u]
+    xs[1] |= 8i16u
+    xs[1] <<<= 2i64
+    let mut v: Vec<i32u> = Vec.of_array [4i32u, 8i32u]
+    v[0] ^= 3i32u
+    v[0] >>>= 1i64
+    let mut t = Tensor.of_array [2] [10i64, 20i64]
+    t[0] |= 5
+    t[1] <<<= 2i32u
+    let w: Wrap<Wrap<Wrap<i64>>>= Wrap { inner: Wrap { inner: Wrap { inner: 7 } } }
+    if st.bitbuf == 2i64u && xs[1] == 40i16u && v[0] == 3i32u && t[0] == 15 && t[1] == 80 && w.inner.inner.inner == 7 then 0i32 else 1i32
+",
+        Edition::E2027,
+    );
+
+    // Simple places emit identical IR to expanded `p = p op e`.
+    let pairs = [
+        (
+            "export def f :: own i64u -> own i64 -> i64u = \\x n -> { let mut a = x; a |= 0xFFi64u; a &= 0x0FFFi64u; a ^= 3i64u; a <<<= n; a >>>= n; a }\n",
+            "export def f :: own i64u -> own i64 -> i64u = \\x n -> { let mut a = x; a = a | 0xFFi64u; a = a & 0x0FFFi64u; a = a ^ 3i64u; a = a <<< n; a = a >>> n; a }\n",
+        ),
+        (
+            "export def f :: own i64 -> i64 = \\i -> { let mut xs = [1i16u, 2i16u, 3i16u]; xs[i] |||= 4i16u; xs[i] as i64 }\n",
+            "export def f :: own i64 -> i64 = \\i -> { let mut xs = [1i16u, 2i16u, 3i16u]; xs[i] = xs[i] ||| 4i16u; xs[i] as i64 }\n",
+        ),
+    ];
+    for (compound, expanded) in pairs {
+        let ir_c = emits_in(compound, Edition::E2027);
+        let ir_e = emits_in(expanded, Edition::E2027);
+        for side in [0, 1] {
+            assert_eq!(
+                strip_debug_and_trap_spans(&ir_c[side]),
+                strip_debug_and_trap_spans(&ir_e[side]),
+                "IR mismatch (side={side}):\n{compound}"
+            );
+        }
+    }
+
+    // RHS ownership guard rejects mutating target on RHS with E1014 and operator symbol.
+    for (src, expected_help) in [
+        (
+            "let mut x = 1\nx |= { x = 5; 2 }\nx",
+            "the right side of '|=' cannot change 'x'; compute it into a 'let' first",
+        ),
+        (
+            "let mut x: i64u = 1i64u\nx <<<= { x = 0i64u; 2i64 }\nx as i64",
+            "the right side of '<<<=' cannot change 'x'; compute it into a 'let' first",
+        ),
+        (
+            "def main :: unit -> i32 = \\() ->\n    let mut xs = [1, 2, 3]\n    xs[1] ^= { xs = [9]; 4 }\n    0i32\n",
+            "the right side of '^=' cannot change 'xs'; compute it into a 'let' first",
+        ),
+    ] {
+        let diag = rejects_in(src, Edition::E2027, "E1014").into_data();
+        assert_eq!(diag.kind, Some("borrow_conflict"), "{src}\n{diag:?}");
+        assert_eq!(diag.help.as_deref(), Some(expected_help), "{src}");
+    }
+
+    // Rejections: bool, float, generic 'a, non-builtin record (with and without Bits), Tensor window.
+    let bool_or =
+        rejects_in("let mut b = false\nb |= true\n0", Edition::E2027, "E1005").into_data();
+    assert_eq!(bool_or.kind, Some("no_instance"));
+    assert!(
+        bool_or.message.contains("Bits<bool>"),
+        "{}",
+        bool_or.message
+    );
+
+    let f64_and = rejects_in("let mut x = 1.0\nx &= 2.0\n0", Edition::E2027, "E1005").into_data();
+    assert_eq!(f64_and.kind, Some("no_instance"));
+
+    let gen_or = rejects_in(
+        "def f :: Bits<'a> => 'a -> 'a -> 'a = \\x y -> { let mut a = x; a |= y; a }\n0",
+        Edition::E2027,
+        "E1005",
+    )
+    .into_data();
+    assert_eq!(gen_or.kind, Some("compound_assign_unsupported_target"));
+    assert_eq!(
+        gen_or.message,
+        "'|=' needs a concrete target type; write 'x = x | y' for a generic 'a"
+    );
+
+    let rec_bits = rejects_in(
+        "record Flags { raw: i64 }\ninstance Bits<Flags> {\n    fn bit_and a b = Flags { raw: a.raw & b.raw }\n    fn bit_or a b = Flags { raw: a.raw | b.raw }\n    fn bit_xor a b = Flags { raw: a.raw ^ b.raw }\n    fn bit_not a = Flags { raw: ~a.raw }\n    fn shl a b = Flags { raw: a.raw <<< b.raw }\n    fn shr a b = Flags { raw: a.raw >>> b.raw }\n    fn ushr a b = Flags { raw: Bits.ushr a.raw b.raw }\n}\ndef main :: unit -> i32 = \\() ->\n    let mut f = Flags { raw: 1 }\n    f |= Flags { raw: 2 }\n    0i32\n",
+        Edition::E2027,
+        "E1005",
+    )
+    .into_data();
+    assert_eq!(rec_bits.kind, Some("compound_assign_unsupported_target"));
+    assert_eq!(rec_bits.help.as_deref(), Some("write 'x = x | y'"));
+
+    let rec_plain = rejects_in(
+        "record Plain { raw: i64 }\ndef main :: unit -> i32 = \\() ->\n    let mut p = Plain { raw: 1 }\n    p &= Plain { raw: 2 }\n    0i32\n",
+        Edition::E2027,
+        "E1005",
+    )
+    .into_data();
+    assert_eq!(rec_plain.kind, Some("compound_assign_unsupported_target"));
+    assert_eq!(rec_plain.help, None);
+
+    let tensor_win = rejects_in(
+        "def main :: unit -> i32 = \\() ->\n    let mut t = Tensor.of_array [4] [1, 2, 3, 4]\n    t[0..2] |= 1\n    0i32\n",
+        Edition::E2028,
+        "E1005",
+    )
+    .into_data();
+    assert_eq!(tensor_win.kind, Some("compound_assign_unsupported_target"));
+
+    // Edition 2026 rejects record field bitwise compound assignment with edition 2027 help.
+    let e2026_field = rejects_in(
+        "record S { x: i64 }\ndef main :: unit -> i32 = \\() ->\n    let mut s = S { x: 1 }\n    s.x |= 2\n    0i32\n",
+        Edition::E2026,
+        "E1012",
+    )
+    .into_data();
+    assert_eq!(e2026_field.kind, Some("assign_to_immutable_place"));
+    assert_eq!(
+        e2026_field.help.as_deref(),
+        Some("record fields can be updated with '|=' from edition 2027")
+    );
+}

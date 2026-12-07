@@ -1047,13 +1047,22 @@ impl Lexer<'_> {
 
     fn symbol(&mut self) -> Result<TokenKind, Diagnostic> {
         use TokenKind::*;
-        // Keep a generic close followed by a constraint arrow separate from '>='.
+        // Keep a generic close followed by a constraint arrow separate from '>=' / '>>>='.
         if self.rest().starts_with(">=>") {
             self.position += 1;
             return Ok(Greater);
         }
+        if self.rest().starts_with(">>>=>") {
+            self.position += 3;
+            return Ok(TripleGreater);
+        }
         for (text, kind) in [
             ("[|", LeftList),
+            ("<<<=", TripleLessEqual),
+            (">>>=", TripleGreaterEqual),
+            ("&&&=", TripleAmpersandEqual),
+            ("|||=", TriplePipeEqual),
+            ("^^^=", TripleCaretEqual),
             ("<<<", TripleLess),
             (">>>", TripleGreater),
             ("&&&", TripleAmpersand),
@@ -1075,6 +1084,9 @@ impl Lexer<'_> {
             ("*=", StarEqual),
             ("/=", SlashEqual),
             ("%=", PercentEqual),
+            ("&=", AmpersandEqual),
+            ("|=", PipeEqual),
+            ("^=", CaretEqual),
             ("==", EqualEqual),
             ("!=", BangEqual),
             ("<=", LessEqual),
@@ -1459,6 +1471,28 @@ mod tests {
         assert_eq!(tokens[11].kind, TokenKind::TriplePipe);
         assert_eq!(tokens[12].kind, TokenKind::TripleCaret);
         assert_eq!(tokens[13].kind, TokenKind::TripleTilde);
+    }
+
+    #[test]
+    fn lexes_bitwise_and_shift_compound_assign_operators() {
+        let tokens = lex("&= |= ^= &&&= |||= ^^^= <<<= >>>= >>>=>").unwrap();
+        let kinds: Vec<_> = tokens.into_iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::AmpersandEqual,
+                TokenKind::PipeEqual,
+                TokenKind::CaretEqual,
+                TokenKind::TripleAmpersandEqual,
+                TokenKind::TriplePipeEqual,
+                TokenKind::TripleCaretEqual,
+                TokenKind::TripleLessEqual,
+                TokenKind::TripleGreaterEqual,
+                TokenKind::TripleGreater,
+                TokenKind::FatArrow,
+                TokenKind::End,
+            ]
+        );
     }
 
     #[test]

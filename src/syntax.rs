@@ -174,6 +174,14 @@ pub enum TokenKind {
     StarEqual,
     SlashEqual,
     PercentEqual,
+    AmpersandEqual,
+    PipeEqual,
+    CaretEqual,
+    TripleAmpersandEqual,
+    TriplePipeEqual,
+    TripleCaretEqual,
+    TripleLessEqual,
+    TripleGreaterEqual,
     Plus,
     Minus,
     Star,
@@ -1497,7 +1505,12 @@ impl BinaryOp {
             Self::Multiply => "*=",
             Self::Divide => "/=",
             Self::Remainder => "%=",
-            _ => unreachable!("only + - * / % have compound assignment"),
+            Self::BitAnd => "&=",
+            Self::BitOr => "|=",
+            Self::BitXor => "^=",
+            Self::ShiftLeft => "<<<=",
+            Self::ShiftRight => ">>>=",
+            _ => unreachable!("only + - * / % & | ^ <<< >>> have compound assignment"),
         }
     }
 }
@@ -1981,7 +1994,7 @@ pub enum ExprKind {
     Borrow(Box<Expr>, bool, Notation),
     Dereference(Box<Expr>, Notation),
     Assign(Box<Expr>, Box<Expr>),
-    /// `target += value` (`+=`, `-=`, `*=`, `/=`, `%=`, NC20).
+    /// `target op= value` (`+=`, `-=`, `*=`, `/=`, `%=`, NC20; `&=`, `|=`, `^=`, `&&&=`, `|||=`, `^^^=`, `<<<=`, `>>>=`, D23).
     CompoundAssign {
         op: BinaryOp,
         op_span: Span,

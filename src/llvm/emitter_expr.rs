@@ -5152,7 +5152,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let lhs = self.expression(left);
         let mut rhs = self.expression(right);
         if let Type::Simd(vector) = left.ty {
-            return self.simd_binary(operator, vector, &lhs, &rhs);
+            return self.simd_binary(operator, vector, &lhs, &rhs, &right.ty);
         }
         if operator == Power {
             let span = self.current_span;
@@ -5370,6 +5370,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let Type::Integer(bits, _) = left.ty else {
                 unreachable!()
             };
+            if let Type::Integer(rhs_bits, _) = right.ty {
+                if rhs_bits > bits {
+                    rhs = self.value(format!("trunc i{rhs_bits} {rhs} to {ty}"));
+                } else if rhs_bits < bits {
+                    rhs = self.value(format!("zext i{rhs_bits} {rhs} to {ty}"));
+                }
+            }
             rhs = self.value(format!("and {ty} {rhs}, {}", bits - 1));
         }
         let unsigned = matches!(

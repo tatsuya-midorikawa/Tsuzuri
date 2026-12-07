@@ -650,7 +650,7 @@ impl<'a> Translator<'a> {
         let left_value = self.translate(left, path)?;
         let right_value = self.translate(right, path)?;
         match (&left_value, &right_value) {
-            (Value::Bits(a, width), Value::Bits(b, _)) => {
+            (Value::Bits(a, width), Value::Bits(b, right_width)) => {
                 let is_fixed = matches!(left.ty, Type::FixedPoint(..))
                     || matches!(&left.ty, Type::Reference(inner, _) if matches!(**inner, Type::FixedPoint(..)));
                 if is_fixed {
@@ -690,7 +690,23 @@ impl<'a> Translator<'a> {
                         );
                     }
                 }
-                let term = binary_term(operator, width, signed, a, b)
+                let resized;
+                let right_term: &str = if matches!(
+                    operator,
+                    BinaryOp::ShiftLeft | BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned
+                ) && *right_width != width
+                {
+                    let expr = if width < *right_width {
+                        format!("((_ extract {} 0) {b})", width - 1)
+                    } else {
+                        format!("((_ zero_extend {}) {b})", width - *right_width)
+                    };
+                    resized = self.define(&sort(width), expr, span)?;
+                    &resized
+                } else {
+                    b
+                };
+                let term = binary_term(operator, width, signed, a, right_term)
                     .ok_or_else(|| unsupported("an unresolved expression", span))?;
                 Ok(match operator {
                     BinaryOp::Less
@@ -869,5 +885,55 @@ pub(crate) fn constants(value: &Value, into: &mut Vec<String>) {
         Value::Unit => {}
         Value::Bool(term) | Value::Bits(term, _) => into.push(term.clone()),
         Value::Tuple(values) => values.iter().for_each(|value| constants(value, into)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_width_shifts_resize_rhs_to_lhs_bitvec_width() {
+        let source = "\
+def narrow_lhs :: i16u -> i64 -> i16u
+fn narrow_lhs x n = x <<< n
+
+def wide_lhs :: i64u -> i8 -> i64u
+fn wide_lhs x n = x >>> n
+";
+        let module = crate::analyze(source).unwrap();
+        let narrow = module
+            .functions
+            .iter()
+            .find(|f| f.module == "Main" && f.name == "narrow_lhs")
+            .unwrap();
+        let mut t1 = Translator::new(&module);
+        t1.parameters(narrow).unwrap();
+        let out1 = t1.translate(&narrow.body, "true").unwrap();
+        assert!(matches!(out1, Value::Bits(_, 16)));
+        assert!(
+            t1.definitions
+                .iter()
+                .any(|d| d.contains("((_ extract 15 0) p1)")),
+            "{:?}",
+            t1.definitions
+        );
+
+        let wide = module
+            .functions
+            .iter()
+            .find(|f| f.module == "Main" && f.name == "wide_lhs")
+            .unwrap();
+        let mut t2 = Translator::new(&module);
+        t2.parameters(wide).unwrap();
+        let out2 = t2.translate(&wide.body, "true").unwrap();
+        assert!(matches!(out2, Value::Bits(_, 64)));
+        assert!(
+            t2.definitions
+                .iter()
+                .any(|d| d.contains("((_ zero_extend 56) p1)")),
+            "{:?}",
+            t2.definitions
+        );
     }
 }

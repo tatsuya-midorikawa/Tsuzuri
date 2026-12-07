@@ -1445,6 +1445,11 @@ impl<'a> Checker<'a> {
             BinaryOp::Multiply => "*",
             BinaryOp::Divide => "/",
             BinaryOp::Remainder => "%",
+            BinaryOp::BitAnd => "&",
+            BinaryOp::BitOr => "|",
+            BinaryOp::BitXor => "^",
+            BinaryOp::ShiftLeft => "<<<",
+            BinaryOp::ShiftRight => ">>>",
             BinaryOp::Power => "**",
             _ => "?",
         }
@@ -1630,6 +1635,79 @@ impl<'a> Checker<'a> {
     }
 
     pub(in crate::check) fn binary_expression_today_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        outer_soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Binary(operator, left_ast, right_ast) = &expression.kind else {
+            unreachable!("binary expressions only")
+        };
+        if matches!(operator, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) {
+            let mark = self.begin_watermark();
+            let normal_res =
+                self.binary_expression_same_type_with_soft(expression, expected, outer_soft);
+            let failed_shift_same_type = match &normal_res {
+                Err(e) => matches!(e.code, "E1003" | "E1005" | "E1009"),
+                Ok(_) => {
+                    self.recovered.len() > mark.recovered_len
+                        && self.recovered[mark.recovered_len..]
+                            .iter()
+                            .any(|e| matches!(e.code, "E1003" | "E1005" | "E1009"))
+                }
+            };
+            let dead_ref = normal_res.is_ok()
+                && self.recovered.len() == mark.recovered_len
+                && self.has_dead_ref_constraint(mark.constraints_len);
+            if !failed_shift_same_type && !dead_ref {
+                self.commit_watermark(mark);
+                return normal_res;
+            }
+            self.rollback_watermark(mark);
+
+            let flex_mark = self.begin_watermark();
+            let saved_recovering = flex_mark.recovering;
+            self.recovering = false;
+            self.inference.set_quiet(true);
+            let flex_res = (|| -> Result<TypedExpr, Diagnostic> {
+                let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
+                let left = self.expression(left_ast, resolved_expected.as_ref())?;
+                let marked = self.operand_results(right_ast);
+                let right_res = self.expression(right_ast, None);
+                self.operand.truncate(marked);
+                let right = right_res?;
+                let result = self.validate_flexible_shift_types(
+                    &left.ty,
+                    &right.ty,
+                    left.span,
+                    right.span,
+                    expression.span,
+                )?;
+                self.finish_binary_with_soft(
+                    *operator,
+                    left,
+                    right,
+                    result,
+                    resolved_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )
+            })();
+            if let Ok(flex_expr) = flex_res
+                && self.recovered.len() == flex_mark.recovered_len
+                && !self.has_dead_ref_constraint(flex_mark.constraints_len)
+                && !self.has_unsatisfied_trial_constraint(flex_mark.constraints_len)
+            {
+                self.recovering = saved_recovering;
+                self.commit_watermark(flex_mark);
+                return Ok(flex_expr);
+            }
+            self.rollback_watermark(flex_mark);
+        }
+        self.binary_expression_same_type_with_soft(expression, expected, outer_soft)
+    }
+
+    pub(in crate::check) fn binary_expression_same_type_with_soft(
         &mut self,
         expression: &Expr,
         expected: Option<&Type>,
@@ -2939,6 +3017,25 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// D23: whether `ty` has a built-in element-level compound-assignment path for `op`.
+    /// Bitwise/shift compound assignment covers scalar integers and non-float SIMD vectors
+    /// (including SIMD masks); arithmetic compound assignment retains NC20's set.
+    pub(crate) fn is_compound_builtin_type(op: BinaryOp, ty: &Type) -> bool {
+        if matches!(
+            op,
+            BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::ShiftLeft
+                | BinaryOp::ShiftRight
+        ) {
+            matches!(ty, Type::Integer(..))
+                || matches!(ty, Type::Simd(vector) if vector.kind != crate::simd::SimdKind::Float)
+        } else {
+            Self::is_compound_builtin_arithmetic_type(ty)
+        }
+    }
+
     pub(in crate::check) fn compound_target_name(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Name(ident) => Some(ident.text.clone()),
@@ -3153,13 +3250,13 @@ impl<'a> Checker<'a> {
                     op_span,
                 )
             })();
-            let is_e1003_or_e1005 = match direct {
+            let (is_e1003_or_e1005, is_e1009) = match direct {
                 Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
                     self.commit_watermark(mark);
                     return Some(ok);
                 }
-                Err(ref e) => matches!(e.code, "E1003" | "E1005"),
-                Ok(_) => false,
+                Err(ref e) => (matches!(e.code, "E1003" | "E1005"), e.code == "E1009"),
+                Ok(_) => (false, false),
             };
             self.rollback_watermark(mark);
 
@@ -3196,6 +3293,53 @@ impl<'a> Checker<'a> {
                     return Some(ok);
                 }
                 self.rollback_watermark(mark_a40);
+            }
+
+            if (is_e1003_or_e1005 || is_e1009)
+                && matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
+            {
+                let mark_shift = self.begin_watermark();
+                self.inference.set_quiet(true);
+                let shift_try = (|| -> Result<TypedExpr, Diagnostic> {
+                    let prev_trial = std::mem::replace(&mut self.in_a40_trial, true);
+                    let marked = self.operand_results(value_expr);
+                    let res = self.a40_check_operand(value_expr, None, false, None);
+                    self.operand.truncate(marked);
+                    self.in_a40_trial = prev_trial;
+                    let (mut right, mut r_strip, _) = res?;
+                    let mut r_eff = if r_strip {
+                        self.reference_operand(&right.ty).unwrap()
+                    } else {
+                        self.inference.resolve(&right.ty)
+                    };
+                    if !r_strip && let Some(sr) = self.reference_operand(&r_eff) {
+                        r_strip = true;
+                        r_eff = sr;
+                    }
+                    if r_strip {
+                        right = Self::wrap_stripped_operand(right, r_eff.clone(), true);
+                    }
+                    let result = self.validate_flexible_shift_types(
+                        &place_ty, &r_eff, left.span, right.span, op_span,
+                    )?;
+                    self.finish_binary_with_soft(
+                        op,
+                        left.clone(),
+                        right,
+                        result,
+                        Some(&place_ty),
+                        None,
+                        op_span,
+                    )
+                })();
+                if let Ok(ok) = shift_try
+                    && !self.has_dead_ref_constraint(mark_shift.constraints_len)
+                    && !self.has_unsatisfied_trial_constraint(mark_shift.constraints_len)
+                {
+                    self.commit_watermark(mark_shift);
+                    return Some(ok);
+                }
+                self.rollback_watermark(mark_shift);
             }
 
             if is_e1003_or_e1005 && (place_ty.is_fixed_point() || place_ty.is_rational()) {
@@ -3271,9 +3415,24 @@ impl<'a> Checker<'a> {
         target_ty: &Type,
         value_expr: &Expr,
     ) -> Result<(polymorph::ResolvedAssignOp, TypedExpr, bool), Diagnostic> {
-        let class_name = polymorph::assign_op_class(op).expect("compound assign op");
-        let class_id = self.classes.class_id(class_name).expect("assign class");
         let op_str = op.compound_symbol();
+        let Some(class_name) = polymorph::assign_op_class(op) else {
+            let shown_target = self.inference.resolve(target_ty).display_with(self.names);
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::CompoundAssignUnsupportedTarget,
+                format!("'{op_str}' on {shown_target} is not available"),
+                op_span,
+            );
+            if let Some(bits_class) = self.classes.class_id("Bits")
+                && self
+                    .classes
+                    .has_direct_candidate(bits_class, target_ty, &self.types)
+            {
+                diag = diag.with_help(format!("write 'x = x {} y'", Self::binary_op_symbol(op)));
+            }
+            return Err(diag);
+        };
+        let class_id = self.classes.class_id(class_name).expect("assign class");
         let rhs_is_lit = Self::untyped_number(value_expr);
         let (lit_is_flt, lit_int, lit_text) = if rhs_is_lit {
             Self::untyped_number_info(value_expr)
@@ -3901,9 +4060,7 @@ impl<'a> Checker<'a> {
                 target.span,
             ));
         }
-        if !matches!(elem_ty, Type::Infer(_))
-            && !Self::is_compound_builtin_arithmetic_type(&elem_ty)
-        {
+        if !matches!(elem_ty, Type::Infer(_)) && !Self::is_compound_builtin_type(op, &elem_ty) {
             let rhs_probe = self.expression(value_expr, None);
             let rhs_ty = rhs_probe
                 .as_ref()
@@ -7975,13 +8132,18 @@ impl<'a> Checker<'a> {
         };
         self.in_a40_tree = false;
 
+        let is_shift = is_binary
+            && matches!(
+                expression.kind,
+                ExprKind::Binary(BinaryOp::ShiftLeft | BinaryOp::ShiftRight, ..)
+            );
         let failed_e1003_e1005 = match &today_res {
-            Err(e) => matches!(e.code, "E1003" | "E1005"),
+            Err(e) => matches!(e.code, "E1003" | "E1005") || (is_shift && e.code == "E1009"),
             Ok(_) => {
                 self.recovered.len() > mark.recovered_len
-                    && self.recovered[mark.recovered_len..]
-                        .iter()
-                        .any(|e| matches!(e.code, "E1003" | "E1005"))
+                    && self.recovered[mark.recovered_len..].iter().any(|e| {
+                        matches!(e.code, "E1003" | "E1005") || (is_shift && e.code == "E1009")
+                    })
             }
         };
         let dead_ref = today_res.is_ok()
@@ -8248,6 +8410,114 @@ impl<'a> Checker<'a> {
     }
 
     pub(in crate::check) fn a40_binary_inner(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        expected_is_sibling: bool,
+        outer_soft: Option<usize>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let ExprKind::Binary(operator, _, _) = &expression.kind else {
+            unreachable!()
+        };
+        if matches!(operator, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) {
+            let mark = self.begin_watermark();
+            let same_res =
+                self.a40_binary_core(expression, expected, expected_is_sibling, outer_soft);
+            if let Ok(ok) = same_res
+                && !self.has_dead_ref_constraint(mark.constraints_len)
+                && !self.has_unsatisfied_trial_constraint(mark.constraints_len)
+            {
+                self.commit_watermark(mark);
+                return Ok(ok);
+            }
+            self.rollback_watermark(mark);
+            return self.a40_flexible_shift(expression, expected, expected_is_sibling, outer_soft);
+        }
+        self.a40_binary_core(expression, expected, expected_is_sibling, outer_soft)
+    }
+
+    pub(in crate::check) fn a40_flexible_shift(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        expected_is_sibling: bool,
+        outer_soft: Option<usize>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let ExprKind::Binary(operator, left_ast, right_ast) = &expression.kind else {
+            unreachable!()
+        };
+        let op = *operator;
+        let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
+        let mut parent_sibling_stripped = false;
+        let adjusted_expected = if expected_is_sibling
+            && let Some(ref exp) = resolved_expected
+            && let Some(stripped_exp) = self.reference_operand(exp)
+        {
+            parent_sibling_stripped = true;
+            Some(stripped_exp)
+        } else {
+            resolved_expected.clone()
+        };
+        let isolated_open = self.is_isolated_open_expected(adjusted_expected.as_ref());
+        let child_hint = if !isolated_open {
+            adjusted_expected.as_ref()
+        } else {
+            None
+        };
+
+        let (mut left, mut left_stripped, from_parent) =
+            self.a40_check_operand(left_ast, child_hint, expected_is_sibling, None)?;
+        parent_sibling_stripped |= from_parent;
+        let mut left_eff = if left_stripped {
+            self.reference_operand(&left.ty).unwrap()
+        } else {
+            self.inference.resolve(&left.ty)
+        };
+        if !left_stripped && let Some(sl) = self.reference_operand(&left_eff) {
+            left_stripped = true;
+            left_eff = sl;
+        }
+
+        let marked = self.operand_results(right_ast);
+        let right_res = self.a40_check_operand(right_ast, None, false, None);
+        self.operand.truncate(marked);
+        let (mut right, mut right_stripped, _) = right_res?;
+        let mut right_eff = if right_stripped {
+            self.reference_operand(&right.ty).unwrap()
+        } else {
+            self.inference.resolve(&right.ty)
+        };
+        if !right_stripped && let Some(sr) = self.reference_operand(&right_eff) {
+            right_stripped = true;
+            right_eff = sr;
+        }
+
+        let result_ty = self.validate_flexible_shift_types(
+            &left_eff,
+            &right_eff,
+            left.span,
+            right.span,
+            expression.span,
+        )?;
+        if left_stripped {
+            left = Self::wrap_stripped_operand(left, self.inference.resolve(&left_eff), false);
+        }
+        if right_stripped {
+            right = Self::wrap_stripped_operand(right, self.inference.resolve(&right_eff), false);
+        }
+        let finished = self.finish_binary_with_soft(
+            op,
+            left,
+            right,
+            result_ty,
+            adjusted_expected.as_ref(),
+            outer_soft,
+            expression.span,
+        )?;
+        Ok((finished, parent_sibling_stripped))
+    }
+
+    pub(in crate::check) fn a40_binary_core(
         &mut self,
         expression: &Expr,
         expected: Option<&Type>,
@@ -10705,6 +10975,71 @@ impl<'a> Checker<'a> {
             },
             kind => TypedExprKind::Call(Box::new(TypedExpr { kind, ..callee }), arguments),
         }
+    }
+
+    /// D23: validates a cross-width or scalar-RHS shift (`x <<< n`, `x >>> n`, `x <<<= n`, `x >>>= n`)
+    /// when the same-type path failed.
+    pub(in crate::check) fn validate_flexible_shift_types(
+        &mut self,
+        left_ty: &Type,
+        right_ty: &Type,
+        left_span: Span,
+        right_span: Span,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let left_ty = self.inference.resolve(left_ty);
+        let right_ty = self.inference.resolve(right_ty);
+        if left_ty.contains_error() || right_ty.contains_error() {
+            return Ok(Type::Error);
+        }
+        match &left_ty {
+            Type::Integer(..) => {}
+            Type::Simd(vector)
+                if matches!(
+                    vector.kind,
+                    crate::simd::SimdKind::Signed | crate::simd::SimdKind::Unsigned
+                ) => {}
+            Type::Variable(_) => {
+                self.require("Integer", left_ty.clone(), left_span)?;
+            }
+            Type::Infer(_)
+                if self
+                    .inference
+                    .numeric_default(&left_ty)
+                    .is_some_and(|d| d.is_integer()) =>
+            {
+                self.require("Integer", left_ty.clone(), left_span)?;
+            }
+            _ => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TypeMismatch,
+                    "flexible shift requires an integer or integer SIMD left operand",
+                    span,
+                ));
+            }
+        }
+        match &right_ty {
+            Type::Integer(..) => {}
+            Type::Variable(_) => {
+                self.require("Integer", right_ty.clone(), right_span)?;
+            }
+            Type::Infer(_)
+                if self
+                    .inference
+                    .numeric_default(&right_ty)
+                    .is_some_and(|d| d.is_integer()) =>
+            {
+                self.require("Integer", right_ty.clone(), right_span)?;
+            }
+            _ => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TypeMismatch,
+                    "shift count must be an integer",
+                    right_span,
+                ));
+            }
+        }
+        Ok(left_ty)
     }
 
     pub(in crate::check) fn binary_type(

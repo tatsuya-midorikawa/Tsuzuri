@@ -4646,10 +4646,113 @@ const suites = {
         vals[5] += 3n;
         return vals.reduce((a, b) => a + b, 0n) + 540n;
       };
+      const asI = (bits, v) => BigInt.asIntN(bits, v);
+      const asU = (bits, v) => BigInt.asUintN(bits, v);
+      const shlS = (bits, x, n) => asI(bits, x << (asU(64, n) & BigInt(bits - 1)));
+      const shrS = (bits, x, n) => asI(bits, asI(bits, x) >> (asU(64, n) & BigInt(bits - 1)));
+      const shlU = (bits, x, n) => asU(bits, asU(bits, x) << (asU(64, n) & BigInt(bits - 1)));
+      const shrU = (bits, x, n) => asU(bits, asU(bits, x) >> (asU(64, n) & BigInt(bits - 1)));
+      const bitwiseShiftAllWidths = (shift) => {
+        const s8 = asI(8, shift), s8u = asU(8, shift), s32u = asU(32, shift), s128u = asU(128, shift);
+        let a8 = asI(8, -35n);
+        a8 = asI(8, a8 | 0x06n);
+        a8 = asI(8, a8 & asI(8, 0xF7n));
+        a8 = asI(8, a8 ^ 0x11n);
+        a8 = shlS(8, a8, shift);
+        a8 = shrS(8, a8, s128u);
+        let a16 = asI(16, -1234n);
+        a16 = asI(16, a16 | 0x00F0n);
+        a16 = asI(16, a16 & 0x7FFFn);
+        a16 = asI(16, a16 ^ 0x0101n);
+        a16 = shlS(16, a16, shift);
+        a16 = shrS(16, a16, s8);
+        let a32 = asI(32, -100000n);
+        a32 = asI(32, a32 | 0x55n);
+        a32 = shlS(32, a32, s8);
+        a32 = shrS(32, a32, shift);
+        let a64 = asI(64, -987654321n);
+        a64 = asI(64, a64 ^ 0x123456n);
+        a64 = shlS(64, a64, s32u);
+        a64 = shrS(64, a64, s8);
+        let a128 = asI(128, -1000000000000n);
+        a128 = asI(128, a128 | 0xABCDn);
+        a128 = shlS(128, a128, shift);
+        a128 = shrS(128, a128, s8);
+        let u8v = asU(8, 0xB3n);
+        u8v = asU(8, u8v ^ 0x5An);
+        u8v = shlU(8, u8v, shift);
+        u8v = shrU(8, u8v, s32u);
+        let u16v = asU(16, 0xCAFEn);
+        u16v = asU(16, u16v & 0xFFF0n);
+        u16v = asU(16, u16v | shlU(16, 1n, shift));
+        u16v = shrU(16, u16v, s8);
+        let u32v = asU(32, 0xDEADBEEFn);
+        u32v = asU(32, u32v ^ 0x0F0F0F0Fn);
+        u32v = shlU(32, u32v, shift);
+        u32v = shrU(32, u32v, s8u);
+        let u64v = asU(64, 0x0123456789ABCDEFn);
+        u64v = asU(64, u64v | shlU(64, 1n, shift));
+        u64v = shrU(64, u64v, s32u);
+        u64v = shlU(64, u64v, s8);
+        let u128v = asU(128, 0x0011223344556677n);
+        u128v = shlU(128, u128v, 64n);
+        u128v = asU(128, u128v | 0x8899AABBCCDDEEFFn);
+        u128v = shlU(128, u128v, shift);
+        u128v = shrU(128, u128v, s8u);
+        const v32 = [-10n, 7n, 100n, -500n].map((lane) => {
+          let x = asI(32, lane);
+          x = asI(32, x | 3n);
+          x = asI(32, x & asI(32, -2n));
+          x = asI(32, x ^ 5n);
+          x = shlS(32, x, shift);
+          x = shrS(32, x, s8);
+          return x;
+        });
+        const v32Sum = v32.reduce((a, b) => asI(32, a + b), 0n);
+        const v16uLane = shrU(16, shlU(16, 0x1234n, shift), 2n);
+        const v16uSum = asU(16, v16uLane * 8n);
+        let vmMask = 0n;
+        for (let i = 0; i < 4; i++) {
+          let b = v32[i] > 0n;
+          b = b || (v32[i] === 0n);
+          b = b && (v32[i] >= 0n);
+          b = b !== (v32[i] < 0n);
+          if (b) vmMask |= 1n << BigInt(i);
+        }
+        const items = [
+          a8, a16, a32, a64, asI(64, a128), asI(64, shrS(128, a128, 64n)),
+          u8v, u16v, u32v, asI(64, u64v), asI(64, u128v), asI(64, shrU(128, u128v, 64n)),
+          v32Sum, v16uSum, vmMask,
+        ];
+        return items.reduce((acc, v) => asI(64, acc * 131n + v), 0n);
+      };
+      const bitwiseShiftPlaces = (shift) => {
+        const xs = [
+          asU(16, 0x10n | 0x05n),
+          shlU(16, 0x20n, shift),
+          shrU(16, 0x30n, shift),
+          asU(16, 0x40n ^ 0x0Fn),
+        ];
+        const bitbuf = shrU(64, asU(64, 0x03n | shlU(64, 0xABn, shift)), 2n);
+        const v0 = asU(32, (0x3FFn & 0x0FFn) | 0x100n);
+        const t01 = shlS(64, 9n | 0x10n, 2n);
+        const target = 0xF0n | 0x0An;
+        let acc = 412n;
+        for (const v of [xs[0], xs[1], xs[2], xs[3], asI(64, bitbuf), v0, t01, target]) {
+          acc = asI(64, acc * 131n + v);
+        }
+        return acc;
+      };
       return [
         ...[0n, 5n, -3n, 47n].map((n) => ["builtin_arithmetic", [n], builtin(n)]),
         ["evaluation_order", [], 1206n],
         ...[1n, 2n, -1n, 4n].map((s) => ["tensor_in_place_and_fields", [s], tensorFields(s)]),
+        ...[0n, 1n, 3n, 7n, 8n, 16n, 32n, 64n, 128n, 1000n, -1n, -3n, -128n].map((s) => [
+          "bitwise_shift_all_widths", [s], bitwiseShiftAllWidths(s),
+        ]),
+        ...[0n, 3n, 17n, -1n].map((s) => [
+          "bitwise_shift_places_single_eval", [s], bitwiseShiftPlaces(s),
+        ]),
       ];
     })(),
     traps: [["trap_div_zero", []], ["trap_tensor_mismatch", []]],

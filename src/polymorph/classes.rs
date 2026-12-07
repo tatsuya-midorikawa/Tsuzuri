@@ -4307,6 +4307,10 @@ impl Classes {
         };
         let t_res = inference.resolve(target_ty);
         let r_res = inference.resolve(rhs_ty);
+        if binary_class(op) == "Bits" {
+            return self.has_direct_candidate(arith_class, &t_res, types)
+                && inference.unifies(&t_res, &r_res, types, |_| true);
+        }
         let actual = Type::Tuple(vec![t_res.clone(), r_res, t_res]);
         let was_quiet = inference.quiet;
         inference.quiet = true;

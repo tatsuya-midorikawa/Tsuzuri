@@ -206,3 +206,97 @@ fn format_mix signed_val unsigned_val float_val =
         );
     }
 }
+
+#[test]
+fn d23_flexible_shift_rhs_all_widths_inference_and_edge_cases() {
+    // Every (LHS integer width, RHS integer width) pair compiles deterministically for native & WASM.
+    let widths = [
+        "i8", "i16", "i32", "i64", "i128", "i8u", "i16u", "i32u", "i64u", "i128u",
+    ];
+    let mut source = String::new();
+    for (li, lhs) in widths.iter().enumerate() {
+        for (ri, rhs) in widths.iter().enumerate() {
+            source.push_str(&format!(
+                "def s_{li}_{ri} :: {lhs} -> {rhs} -> {lhs}\nfn s_{li}_{ri} x n = (x <<< n) ^ (x >>> n)\n"
+            ));
+        }
+    }
+    source.push_str("s_0_3 1i8 2i64 as i64\n");
+    let module = analyze(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+    }
+
+    // Type inference preservation & flexible literal / DEFLATE / A40 / SIMD / generic / const patterns.
+    for (src, expected) in [
+        ("1 <<< 8", Type::Integer(32, true)),
+        ("let x: i32u = 1 <<< 8\nx", Type::Integer(32, false)),
+        ("let n = 4i64\n1 <<< n", Type::I64),
+        (
+            "let n = 4i64\nlet x: i16u = 1 <<< n\nx",
+            Type::Integer(16, false),
+        ),
+        (
+            "let bitbuf: i64u = 0x1234i64u\nlet entry: i32u = 0x104i32u\nbitbuf >>> (entry & 255)",
+            Type::Integer(64, false),
+        ),
+        (
+            "let mut bitbuf: i64u = 0i64u\nlet len: i64 = 5\nbitbuf |= 1 <<< len\nbitbuf",
+            Type::Integer(64, false),
+        ),
+        (
+            "let x = 1i16u\nlet n = 3i64\n((ref x) <<< n) ^ (x >>> (ref n)) ^ ((ref x) <<< (ref n))",
+            Type::Integer(16, false),
+        ),
+        (
+            "let v: i32x4 = Simd.splat 1i32\nlet n: i64 = 3\nSimd.sum_lanes ((v <<< n) ^ (v >>> 1))",
+            Type::Integer(32, true),
+        ),
+        (
+            "def sh :: Integer<'a> => 'a -> i64 -> 'a\nfn sh x n = x <<< n\nsh 1i16u 4",
+            Type::Integer(16, false),
+        ),
+        (
+            "const C: i16u = (1i16u <<< 5i64) ^ (256i16u >>> (-12i8))\nC",
+            Type::Integer(16, false),
+        ),
+        ("let x: i8u = 1i8u\nx <<< 300", Type::Integer(8, false)),
+        ("let x: i8u = 1i8u\nx <<< (-1)", Type::Integer(8, false)),
+    ] {
+        let module = analyze(src).unwrap_or_else(|e| panic!("{src}\n{}: {}", e.code, e.message));
+        assert_eq!(
+            module.functions[module.entry.unwrap()].signature.result,
+            expected,
+            "{src}"
+        );
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+    }
+
+    // Rejections: non-integer LHS/RHS and calling a Bits<'a> shift helper with a non-integer Bits type.
+    for (bad, code) in [
+        ("1i64 <<< \"a\"", "E1003"),
+        ("1i64 <<< 2.0", "E1003"),
+        ("1i64 <<< true", "E1003"),
+        ("1.0 <<< 2", "E1005"),
+        ("true <<< 1", "E1003"),
+        ("let f: f32x4 = Simd.splat 1.0f32\nf <<< 2i64", "E1003"),
+        (
+            "record Flags { raw: i64 }\ninstance Bits<Flags> {\n    fn bit_and a b = Flags { raw: a.raw & b.raw }\n    fn bit_or a b = Flags { raw: a.raw | b.raw }\n    fn bit_xor a b = Flags { raw: a.raw ^ b.raw }\n    fn bit_not a = Flags { raw: ~a.raw }\n    fn shl a b = Flags { raw: a.raw <<< b.raw }\n    fn shr a b = Flags { raw: a.raw >>> b.raw }\n    fn ushr a b = Flags { raw: Bits.ushr a.raw b.raw }\n}\ndef bad :: Bits<'a> => 'a -> i64 -> 'a\nfn bad x n = x <<< n\nbad (Flags { raw: 1 }) 2\n",
+            "E1005",
+        ),
+    ] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, code, "{bad}\n{}", err.message);
+    }
+}
