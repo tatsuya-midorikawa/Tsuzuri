@@ -44,6 +44,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else {
                 BTreeSet::new()
             },
+            mutable_locals: BTreeSet::new(),
+            self_tail_slots: BTreeMap::new(),
             single_use: BTreeSet::new(),
             last_uses: last_use::LastUses::default(),
             moving_bindings: BTreeSet::new(),
@@ -165,7 +167,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else {
             self.assume_parameter_lengths();
             for (index, parameter) in self.function.parameters.iter().enumerate() {
-                self.bind_local(parameter, &format!("%p{index}"));
+                if facts::promoted_byval_param(&parameter.ty, self.module).is_some() {
+                    self.bind_promoted_parameter(parameter, index);
+                } else {
+                    self.bind_local(parameter, &format!("%p{index}"));
+                }
             }
             self.cover(crate::coverage::RegionKind::Body, self.function.body.span);
             self.emit_body();
@@ -188,7 +194,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .map(|(index, parameter)| {
                 format!(
                     "{}{} %arg{index}",
-                    self.ty(&parameter.ty),
+                    facts::param_llvm_type(&parameter.ty, self.module),
                     facts.parameters[index]
                 )
             })
@@ -256,7 +262,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let _ = writeln!(
                 output,
                 "  %p{index} = phi {} {incoming}",
-                llvm_type(&parameter.ty, self.module)
+                facts::param_llvm_type(&parameter.ty, self.module)
             );
         }
         for line in self.lines {
@@ -311,7 +317,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .enumerate()
             .skip(1)
         {
-            arguments.push(format!("{} %p{index}", self.ty(ty)));
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let llvm = self.ty(ty);
+                let loaded = self.value(format!("load {llvm}, ptr %p{index}"));
+                arguments.push(format!("{llvm} {loaded}"));
+            } else {
+                arguments.push(format!("{} %p{index}", self.ty(ty)));
+            }
         }
         let result = self.ty(&self.function.signature.result);
         let value = self.value(format!("call {result} {method}({})", arguments.join(", ")));
@@ -609,6 +621,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     /// Binds `local` to `value`: as the value itself (`holds_value`), or in a new slot.
     pub(in crate::llvm) fn bind_local(&mut self, local: &Local, value: &str) {
+        if local.mutable {
+            self.mutable_locals.insert(local.id);
+        }
         if self.holds_value(local) {
             debug_assert!(!local.ty.needs_drop(&self.module.types()));
             self.locals.remove(&local.id);
@@ -618,8 +633,42 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// Binds a PR20 promoted large `Copy` parameter (`%p{index}` is `ptr` to caller storage).
+    /// Immutable parameters read directly through `%p{index}` with zero copy; mutable parameters
+    /// materialize a private stack copy so writes never touch the `readonly` pointer.
+    fn bind_promoted_parameter(&mut self, parameter: &Local, index: usize) {
+        if parameter.mutable {
+            self.mutable_locals.insert(parameter.id);
+            let loaded = self.value(format!("load {}, ptr %p{index}", self.ty(&parameter.ty)));
+            self.bind_slot(parameter, &loaded);
+            return;
+        }
+        self.bind_storage(parameter.id, format!("%p{index}"));
+        if let Some(scope) = self.debug_scope
+            && parameter.provenance == crate::syntax::Provenance::User
+            && parameter.name != "_"
+            && let Some((variable, location)) =
+                self.globals
+                    .debug_variable(self.module, scope, parameter, Some(index + 1))
+        {
+            let dbg_slot = self.fresh();
+            self.allocas
+                .push(format!("{dbg_slot} = alloca ptr, align 8"));
+            self.lines
+                .push(format!("  store ptr %p{index}, ptr {dbg_slot}"));
+            self.intrinsics
+                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+            self.debug_declarations.push(format!(
+                "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
+            ));
+        }
+    }
+
     /// Binds `local` to a new slot that holds `value`.
     pub(in crate::llvm) fn bind_slot(&mut self, local: &Local, value: &str) {
+        if local.mutable {
+            self.mutable_locals.insert(local.id);
+        }
         self.forget_temporary(value);
         let slot = self.slot(&local.ty);
         if let Some(scope) = self.debug_scope
@@ -740,6 +789,179 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 })
     }
 
+    fn contains_mutable_ref(ty: &Type, module: &CheckedModule) -> bool {
+        match ty {
+            Type::Reference(_, true) => true,
+            Type::Array(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::Shared(inner, _)
+            | Type::Reference(inner, false) => Self::contains_mutable_ref(inner, module),
+            Type::Record(id, arguments) => module
+                .types()
+                .record_fields(*id, arguments)
+                .iter()
+                .any(|field| Self::contains_mutable_ref(field, module)),
+            Type::Tuple(elements) => elements
+                .iter()
+                .any(|element| Self::contains_mutable_ref(element, module)),
+            Type::Union(id, arguments) => {
+                let types = module.types();
+                !types.recursive(ty)
+                    && (0..module.unions[*id].cases.len()).any(|case| {
+                        types
+                            .union_payload(*id, arguments, case)
+                            .is_some_and(|payload| Self::contains_mutable_ref(&payload, module))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` is a place rooted in static storage or an immutable, non-aliased,
+    /// non-dropping local, reached only through inline projections (fields, union payloads,
+    /// fixed-length arrays). Such storage cannot be mutated, moved, or freed before the call ends.
+    fn is_frozen_stack_place(&self, mut expression: &TypedExpr) -> bool {
+        let types = self.module.types();
+        loop {
+            match &expression.kind {
+                TypedExprKind::Static(_) => return true,
+                TypedExprKind::Local(id) => {
+                    return !self.mutable_locals.contains(id)
+                        && !self.borrowed_locals.contains(id)
+                        && !expression.ty.needs_drop(&types);
+                }
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::UnionPayload { value: inner, .. } => expression = inner,
+                TypedExprKind::Index(inner, _) if matches!(inner.ty, Type::FixedArray(..)) => {
+                    expression = inner;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether `expression` is a pure read with no side effects, no mutation, no function call,
+    /// and no move of any dropping value.
+    fn is_pure_read_expr(&self, expression: &TypedExpr) -> bool {
+        let types = self.module.types();
+        match &expression.kind {
+            TypedExprKind::Int(_)
+            | TypedExprKind::Float(_)
+            | TypedExprKind::Rational(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::Unit => true,
+            TypedExprKind::Static(_) | TypedExprKind::Local(_) => !expression.ty.needs_drop(&types),
+            TypedExprKind::Borrow(inner, false) => {
+                matches!(
+                    inner.kind,
+                    TypedExprKind::Local(_) | TypedExprKind::Static(_)
+                )
+            }
+            TypedExprKind::Length(inner) | TypedExprKind::StringLength(inner) => {
+                matches!(
+                    inner.kind,
+                    TypedExprKind::Local(_) | TypedExprKind::Static(_)
+                ) || self.is_pure_read_expr(inner)
+            }
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::UnionTag(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Cast(inner)
+            | TypedExprKind::Unary(_, inner) => {
+                !expression.ty.needs_drop(&types) && self.is_pure_read_expr(inner)
+            }
+            TypedExprKind::Binary(op, left, right) if *op != BinaryOp::Pipe => {
+                !expression.ty.needs_drop(&types)
+                    && self.is_pure_read_expr(left)
+                    && self.is_pure_read_expr(right)
+            }
+            TypedExprKind::Index(base, index) => {
+                !expression.ty.needs_drop(&types)
+                    && self.is_pure_read_expr(base)
+                    && self.is_pure_read_expr(index)
+            }
+            _ => false,
+        }
+    }
+
+    /// Evaluates `argument` for a PR20 promoted `ptr readonly nocapture` parameter at `index` of
+    /// a direct call with arguments `arguments`, returning an LLVM `ptr` while preserving
+    /// left-to-right evaluation order and value-snapshot semantics.
+    fn eval_promoted_argument(
+        &mut self,
+        argument: &TypedExpr,
+        index: usize,
+        arguments: &[TypedExpr],
+    ) -> String {
+        if Self::is_place(argument) {
+            let safe_direct = if self.is_frozen_stack_place(argument) {
+                true
+            } else {
+                let later_pure = arguments[index + 1..]
+                    .iter()
+                    .all(|later| self.is_pure_read_expr(later));
+                let other_has_mut_ref = arguments.iter().enumerate().any(|(other, arg)| {
+                    other != index
+                        && (Self::contains_mutable_ref(&arg.ty, self.module)
+                            || matches!(arg.kind, TypedExprKind::Borrow(_, true)))
+                });
+                later_pure && !other_has_mut_ref
+            };
+            if safe_direct {
+                return self.place(argument);
+            }
+        }
+        let value = self.expression(argument);
+        self.spill(&argument.ty, &value)
+    }
+
+    /// Whether any self-tail-call in `self.function.body` rebinds promoted parameter `param_index`
+    /// to a local self-tail slot (making `%p{param_index}` point into this stack frame and therefore
+    /// unsafe to forward through `musttail`).
+    fn body_rebinds_promoted_param(&self, param_index: usize) -> bool {
+        let param_id = self.function.parameters[param_index].id;
+        let param_mutable = self.function.parameters[param_index].mutable;
+        let mut rebinds = false;
+        let mut stack = vec![&self.function.body];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                TypedExprKind::Call(callee, args)
+                    if self.is_self(callee, args)
+                        && args.len() == self.function.parameters.len() =>
+                {
+                    let arg = &args[param_index];
+                    let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                        || (!param_mutable
+                            && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+                    if !caller_owned {
+                        rebinds = true;
+                        break;
+                    }
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, arg, callee)
+                    if self.function.parameters.len() == 1
+                        && self.is_self(callee, std::slice::from_ref(arg.as_ref())) =>
+                {
+                    let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                        || (!param_mutable
+                            && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+                    if !caller_owned {
+                        rebinds = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        rebinds
+    }
+
     /// The callee of a call at the end of this function that the language guarantees to be a tail
     /// call (PM09 D1), or `None`. It is a full call of a function of the same direct-call group
     /// (the cycle of a mutual recursion), by name; neither function has captures or is a tzroutine body or
@@ -751,8 +973,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn guaranteed_tail(
         &self,
         callee: &TypedExpr,
-        count: usize,
+        arguments: &[TypedExpr],
     ) -> Option<usize> {
+        let count = arguments.len();
         let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
             return None;
         };
@@ -773,13 +996,47 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 .parameters
                 .iter()
                 .zip(&other.parameters)
-                .all(|(own, other)| self.ty(own) == self.ty(other));
+                .all(|(own, other)| {
+                    facts::param_llvm_type(own, self.module)
+                        == facts::param_llvm_type(other, self.module)
+                });
+        // PR20 UAR safety: `musttail` tears down this stack frame before entering the callee,
+        // so any promoted `ptr` argument must be proven to outlive this frame (either a static
+        // global or an unmodified caller-owned promoted parameter of this function).
+        let promoted_safe = other
+            .parameters
+            .iter()
+            .enumerate()
+            .all(|(index, param_ty)| {
+                if facts::promoted_byval_param(param_ty, self.module).is_none() {
+                    return true;
+                }
+                let Some(argument) = arguments.get(index) else {
+                    return false;
+                };
+                match argument.kind {
+                    TypedExprKind::Static(_) => true,
+                    TypedExprKind::Local(local_id) => self
+                        .function
+                        .parameters
+                        .iter()
+                        .enumerate()
+                        .any(|(param_index, param)| {
+                            param.id == local_id
+                                && !param.mutable
+                                && facts::promoted_byval_param(&param.ty, self.module).is_some()
+                                && !self.body_rebinds_promoted_param(param_index)
+                        }),
+                    _ => false,
+                }
+            });
         // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
         let dispatched =
             self.globals.multiversion && (self.function.origin.cpu != 0 || target.origin.cpu != 0);
         let ok = self.globals.tail_groups[id] == self.globals.tail_groups[self.function_id]
             && count == target.parameters.len()
             && same_parameters
+            && promoted_safe
             && self.function.capture_count == 0
             && target.capture_count == 0
             && !self.function.is_once
@@ -812,9 +1069,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// takes the place of this frame. The drops come before the call, as they do before the jump of a
     /// tail call to the function itself.
     pub(in crate::llvm) fn guaranteed_call(&mut self, id: usize, arguments: &[TypedExpr]) {
+        let target_params = self.module.functions[id].signature.parameters.clone();
         let values: Vec<_> = arguments
             .iter()
-            .map(|argument| self.expression(argument))
+            .zip(&target_params)
+            .map(|(argument, param_ty)| {
+                if facts::promoted_byval_param(param_ty, self.module).is_some() {
+                    match argument.kind {
+                        TypedExprKind::Static(_) => self.place(argument),
+                        TypedExprKind::Local(local_id) => self.locals[&local_id].clone(),
+                        _ => unreachable!("guaranteed_tail verified caller-owned promoted arg"),
+                    }
+                } else {
+                    self.expression(argument)
+                }
+            })
             .collect();
         self.drop_all();
         let target = &self.module.functions[id];
@@ -822,7 +1091,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let passed: Vec<_> = values
             .iter()
             .zip(&target.signature.parameters)
-            .map(|(value, ty)| format!("{} {value}", self.ty(ty)))
+            .map(|(value, ty)| format!("{} {value}", facts::param_llvm_type(ty, self.module)))
             .collect();
         let call = self.value(format!(
             "musttail call {result} @tz.fn.{}({})",
@@ -833,22 +1102,39 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     pub(in crate::llvm) fn tail_arguments(&mut self, arguments: &[TypedExpr]) -> Vec<String> {
-        if self.globals.wasm {
-            return arguments
-                .iter()
-                .map(|argument| self.expression(argument))
-                .collect();
-        }
         enum Argument {
             Value(String),
             Arithmetic(String),
+            PromotedDirect(String),
+            PromotedValue(usize, Type, String),
         }
         let mut pending = Vec::with_capacity(arguments.len());
         // A23: under the overflow report a helper of the program (`def plus a b = a + b`) stays a
         // call, so its arithmetic is reported by the helper's own body and policy; the compiler's
         // `Add.add` is the operator itself, as in `binary`.
         let reporting = self.globals.overflow.is_some();
-        for argument in arguments {
+        for (index, argument) in arguments.iter().enumerate() {
+            if facts::promoted_byval_param(&self.function.signature.parameters[index], self.module)
+                .is_some()
+            {
+                let param = &self.function.parameters[index];
+                if !param.mutable
+                    && matches!(argument.kind, TypedExprKind::Local(id) if id == param.id)
+                {
+                    pending.push(Argument::PromotedDirect(format!("%p{index}")));
+                } else if matches!(argument.kind, TypedExprKind::Static(_)) {
+                    let ptr = self.place(argument);
+                    pending.push(Argument::PromotedDirect(ptr));
+                } else {
+                    let value = self.expression(argument);
+                    pending.push(Argument::PromotedValue(index, argument.ty.clone(), value));
+                }
+                continue;
+            }
+            if self.globals.wasm {
+                pending.push(Argument::Value(self.expression(argument)));
+                continue;
+            }
             let operation = call_specialization::binary_operation(argument, self.module).filter(
                 |(operator, _, _, helper)| {
                     argument.ty.is_integer()
@@ -896,8 +1182,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         pending
             .into_iter()
             .map(|argument| match argument {
-                Argument::Value(value) => value,
+                Argument::Value(value) | Argument::PromotedDirect(value) => value,
                 Argument::Arithmetic(instruction) => self.value(instruction),
+                Argument::PromotedValue(index, ty, value) => {
+                    let slot = match self.self_tail_slots.get(&index) {
+                        Some(existing) => existing.clone(),
+                        None => {
+                            let created = self.slot(&ty);
+                            self.self_tail_slots.insert(index, created.clone());
+                            created
+                        }
+                    };
+                    self.instruction(format!("store {} {value}, ptr {slot}", self.ty(&ty)));
+                    slot
+                }
             })
             .collect()
     }
@@ -956,15 +1254,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.jump("loop");
             }
             TypedExprKind::Call(callee, arguments)
-                if self.guaranteed_tail(callee, arguments.len()).is_some() =>
+                if self.guaranteed_tail(callee, arguments).is_some() =>
             {
-                let id = self.guaranteed_tail(callee, arguments.len()).unwrap();
+                let id = self.guaranteed_tail(callee, arguments).unwrap();
                 self.guaranteed_call(id, arguments);
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
-                if self.guaranteed_tail(callee, 1).is_some() =>
+                if self
+                    .guaranteed_tail(callee, std::slice::from_ref(argument.as_ref()))
+                    .is_some() =>
             {
-                let id = self.guaranteed_tail(callee, 1).unwrap();
+                let id = self
+                    .guaranteed_tail(callee, std::slice::from_ref(argument.as_ref()))
+                    .unwrap();
                 self.guaranteed_call(id, std::slice::from_ref(argument.as_ref()));
             }
             _ => {
@@ -3299,7 +3601,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     callbacks.clear();
                     format!("@tz.fn.{}", self.globals.function_name(id))
                 };
-                Some((symbol, function.signature.clone(), callbacks))
+                Some((symbol, function.signature.clone(), callbacks, true))
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
                 let count = instance.builtin.scheme().parameters.len();
@@ -3321,21 +3623,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         types: instance.types.iter().map(codegen_identity).collect(),
                     })
                     .or_insert_with(|| codegen_identity(&callee.ty));
-                Some((builtin_symbol(instance, self.module), signature, Vec::new()))
+                Some((
+                    builtin_symbol(instance, self.module),
+                    signature,
+                    Vec::new(),
+                    false,
+                ))
             }
             _ => None,
         };
         let mut borrowed = false;
-        let (mut value, mut ty, consumed) = if let Some((symbol, signature, callbacks)) = known {
-            let temporary_base = self.temporaries.len();
-            let count = signature.parameters.len();
-            let mut values = Vec::new();
-            let mut cleanup = Vec::new();
-            for (index, argument) in arguments[..count].iter().enumerate() {
-                let value =
+        let (mut value, mut ty, consumed) =
+            if let Some((symbol, signature, callbacks, promote_params)) = known {
+                let temporary_base = self.temporaries.len();
+                let count = signature.parameters.len();
+                let direct_args = &arguments[..count];
+                let mut values = Vec::new();
+                let mut cleanup = Vec::new();
+                for (index, argument) in direct_args.iter().enumerate() {
                     if let Some((_, target)) = callbacks.iter().find(|(slot, _)| *slot == index) {
                         let argument = self.skip_identity_calls(argument);
-                        if Self::is_place(argument) {
+                        let value = if Self::is_place(argument) {
                             self.expression_mode(argument, false)
                         } else {
                             let captures = self.capture_values(argument);
@@ -3343,34 +3651,41 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                             let captures: Vec<_> =
                                 captures.into_iter().map(|(value, _)| value).collect();
                             self.stack_closure(*target, &captures)
-                        }
+                        };
+                        values.push(format!("{} {value}", self.ty(&argument.ty)));
+                    } else if promote_params
+                        && facts::promoted_byval_param(&signature.parameters[index], self.module)
+                            .is_some()
+                    {
+                        let ptr = self.eval_promoted_argument(argument, index, direct_args);
+                        values.push(format!("ptr {ptr}"));
                     } else {
-                        self.expression(argument)
-                    };
-                values.push(format!("{} {value}", self.ty(&argument.ty)));
-            }
-            let values = values.join(", ");
-            let value = self.value(format!(
-                "call {} {symbol}({values})",
-                self.ty(&signature.result)
-            ));
-            for (ty, value, frames) in cleanup.iter().rev() {
-                self.drop_framed(ty, value, frames);
-            }
-            self.temporaries.truncate(temporary_base);
-            self.remember_temporary(&signature.result, &value, &[]);
-            (value, signature.result, count)
-        } else {
-            borrowed = Self::is_place(callee)
-                && !arguments
-                    .iter()
-                    .any(|argument| call_specialization::may_mutate(argument, self.module));
-            let value = self.expression_mode(callee, !borrowed);
-            if arguments.is_empty() {
-                return self.apply_value(&value, &callee.ty, None, borrowed).0;
-            }
-            (value, callee.ty.clone(), 0)
-        };
+                        let value = self.expression(argument);
+                        values.push(format!("{} {value}", self.ty(&argument.ty)));
+                    }
+                }
+                let values = values.join(", ");
+                let value = self.value(format!(
+                    "call {} {symbol}({values})",
+                    self.ty(&signature.result)
+                ));
+                for (ty, value, frames) in cleanup.iter().rev() {
+                    self.drop_framed(ty, value, frames);
+                }
+                self.temporaries.truncate(temporary_base);
+                self.remember_temporary(&signature.result, &value, &[]);
+                (value, signature.result, count)
+            } else {
+                borrowed = Self::is_place(callee)
+                    && !arguments
+                        .iter()
+                        .any(|argument| call_specialization::may_mutate(argument, self.module));
+                let value = self.expression_mode(callee, !borrowed);
+                if arguments.is_empty() {
+                    return self.apply_value(&value, &callee.ty, None, borrowed).0;
+                }
+                (value, callee.ty.clone(), 0)
+            };
         for argument in &arguments[consumed..] {
             let next = self.expression(argument);
             let callee = value.clone();
@@ -3425,11 +3740,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         arguments: &[TypedExpr],
     ) -> Option<String> {
         let call = self.prepare_borrowed_call(callee, target)?;
-        let arguments: Vec<_> = arguments
-            .iter()
-            .map(|argument| self.expression(argument))
-            .collect();
-        let result = self.emit_borrowed_call(&call, &arguments);
+        let function = &self.module.functions[call.target.function];
+        let bound = call.captures.len();
+        let params = function.signature.parameters.clone();
+        let mut passed = Vec::with_capacity(params.len());
+        for (value, ty) in call.captures.iter().zip(&params[..bound]) {
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let slot = self.spill(ty, value);
+                passed.push(format!("ptr {slot}"));
+            } else {
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
+        for (index, argument) in arguments.iter().enumerate() {
+            let ty = &params[bound + index];
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let ptr = self.eval_promoted_argument(argument, index, arguments);
+                passed.push(format!("ptr {ptr}"));
+            } else {
+                let value = self.expression(argument);
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
+        let result = self.value(format!(
+            "call {} {}({})",
+            self.ty(&self.module.functions[call.target.function].signature.result),
+            call.symbol,
+            passed.join(", ")
+        ));
         self.finish_borrowed_call(&call);
         Some(result)
     }
@@ -3500,19 +3838,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         call: &BorrowedCall,
         arguments: &[String],
     ) -> String {
-        let function = &self.module.functions[call.target.function];
-        let values = call
-            .captures
-            .iter()
-            .chain(arguments)
-            .zip(&function.signature.parameters)
-            .map(|(value, ty)| format!("{} {value}", self.ty(ty)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let params = self.module.functions[call.target.function]
+            .signature
+            .parameters
+            .clone();
+        let mut passed = Vec::with_capacity(params.len());
+        for (value, ty) in call.captures.iter().chain(arguments).zip(&params) {
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let slot = self.spill(ty, value);
+                passed.push(format!("ptr {slot}"));
+            } else {
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
         self.value(format!(
-            "call {} {}({values})",
-            self.ty(&function.signature.result),
-            call.symbol
+            "call {} {}({})",
+            self.ty(&self.module.functions[call.target.function].signature.result),
+            call.symbol,
+            passed.join(", ")
         ))
     }
 

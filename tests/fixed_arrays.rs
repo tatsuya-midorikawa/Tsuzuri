@@ -546,3 +546,119 @@ fn exported_records_hold_scalar_fixed_arrays() {
     assert!(Path::new(&root).exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn large_fixed_arrays_promote_to_readonly_pointers_without_call_copies() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def small4 :: [i64; 4] -> i64
+fn small4 xs = xs[0] + xs[3]
+
+def sum512 :: [i64; 512] -> i64
+fn sum512 xs =
+    let mut total = 0i64
+    for i in 0i64 .. 511i64 do
+        total = total + xs[i]
+    total
+
+def slice_and_pass :: [i64; 512] -> i64
+fn slice_and_pass xs =
+    let head = sum512 xs
+    let part = Array.sum (ref xs[0 ..< 10])
+    head + part
+
+def bytes33 :: [ubyte; 33] -> i64
+fn bytes33 bs = (bs[0] as i64) + (bs[32] as i64)
+
+def copy_and_mutate_local :: [i64; 64] -> i64
+fn copy_and_mutate_local xs =
+    let mut local = xs
+    local = FixedArray.init (\_i -> 7i64)
+    local[0] + xs[63]
+
+def call_sum :: i64
+fn call_sum =
+    let buf: [i64; 512] = FixedArray.init (\i -> i + 1)
+    sum512 buf
+
+test "large fixed arrays pass by readonly pointer across native and wasm" =
+    let s4: [i64; 4] = [1, 2, 3, 4]
+    let buf: [i64; 512] = FixedArray.init (\i -> i + 1)
+    let buf64: [i64; 64] = FixedArray.init (\i -> i + 1)
+    let bs: [ubyte; 33] = FixedArray.init (\i -> (i + 1) as ubyte)
+    Test.is_true (small4 s4 == 5)
+    Test.is_true (sum512 buf == 131328)
+    Test.is_true (slice_and_pass buf == 131328 + 55)
+    Test.is_true (bytes33 bs == 34)
+    // Mutating a local copy inside callee must not affect caller's buffer.
+    Test.is_true (copy_and_mutate_local buf64 == 71)
+    Test.is_true (buf64[0] == 1 && buf64[63] == 64)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap(),
+            "deterministic IR (wasm={wasm})"
+        );
+        let small_hdr = ir
+            .lines()
+            .find(|line| line.contains("@tz.fn.Main.small4("))
+            .unwrap();
+        assert!(small_hdr.contains("[4 x i64]"), "{small_hdr}");
+
+        let sum_hdr = ir
+            .lines()
+            .find(|line| line.contains("@tz.fn.Main.sum512("))
+            .unwrap();
+        assert!(
+            sum_hdr.contains(
+                "ptr readonly nocapture noundef nonnull align 8 dereferenceable(4096) %arg0"
+            ),
+            "{sum_hdr}"
+        );
+
+        let b33_hdr = ir
+            .lines()
+            .find(|line| line.contains("@tz.fn.Main.bytes33("))
+            .unwrap();
+        assert!(
+            b33_hdr.contains(
+                "ptr readonly nocapture noundef nonnull align 1 dereferenceable(33) %arg0"
+            ),
+            "{b33_hdr}"
+        );
+
+        // No 4 KiB load or alloca copy in either caller or callee.
+        let caller = function(&ir, "call_sum");
+        assert!(
+            caller.contains("call i64 @tz.fn.Main.sum512(ptr %"),
+            "{caller}"
+        );
+        assert!(!caller.contains("load [512 x i64]"), "{caller}");
+        assert!(!caller.contains("@llvm.memcpy"), "{caller}");
+        let callee = function(&ir, "sum512");
+        assert!(!callee.contains("alloca [512 x i64]"), "{callee}");
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+}
