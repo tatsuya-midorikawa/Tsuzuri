@@ -516,11 +516,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecToArray
         | VecView
         | VecAsSlice
-        // C17: BumpArena read/reset/drop primitives touch only arena state in memory.
+        // C17: BumpArena reset/drop require exclusive or owned access; shared-reference getters are stateful below.
         | BumpArenaDrop
         | BumpArenaReset
-        | BumpArenaAllocatedBytes
-        | BumpArenaCapacity
         | TensorIOMmapSlice
         | CharToU16
         | CharOfU16
@@ -688,17 +686,25 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
         | VecPush | VecPushMut | VecReserve | VecClone | StringToCodeUnits
-        | StringFromCodeUnits | TensorCodecToBytes | BumpArenaCopySlice | BumpArenaAlloc
+        | StringFromCodeUnits | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
         | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
         | BytesPushU64Be => {
             facts(None, true, false, false, false, false, None)
         }
-        // C17: negative capacity/count traps; chunks allocate on the slow path.
-        BumpArenaNew | BumpArenaAllocBytes | BumpArenaFillSlice => {
-            facts(None, true, true, false, false, false, None)
+        // C17: negative capacity traps; chunks allocate on the slow path.
+        BumpArenaNew => facts(None, true, true, false, false, false, None),
+        // C17: shared-reference BumpArena operations mutate or observe interior cursor/capacity state.
+        BumpArenaAllocatedBytes | BumpArenaCapacity => {
+            facts(Some(Effect::Rc), false, false, false, false, false, None)
         }
-        BumpArenaInitSlice => facts(None, true, true, false, true, false, None),
+        BumpArenaCopySlice | BumpArenaAlloc => {
+            facts(Some(Effect::Rc), true, false, false, false, false, None)
+        }
+        BumpArenaAllocBytes | BumpArenaFillSlice => {
+            facts(Some(Effect::Rc), true, true, false, false, false, None)
+        }
+        BumpArenaInitSlice => facts(Some(Effect::Rc), true, true, false, true, false, None),
         // NC11: the range of the bytes is checked, and the std module checks it first.
         TensorCodecOfBytes => facts(None, true, true, false, false, false, None),
         // D19: the range of the bytes is checked, and the std module checks it first.

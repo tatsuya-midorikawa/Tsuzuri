@@ -2179,6 +2179,28 @@ def main :: unit -> i32 = \\() ->
     assert.equal(wasiGuard.stderr, "E\n");
   }
 
+  // E27 review regression: closed stdout descriptor on WASI must fail empty write_slice, empty write, and flush.
+  program("wasi-closed-stdout", `
+def main :: unit -> i32 = \\() ->
+    let empty: [ubyte] = []
+    let r_slice = unit_text (File.write_slice (File.stdout ()) (ref empty))
+    let! r_write = File.write (File.stdout ()) []
+    let! r_flush = File.flush (File.stdout ())
+    let msg = Utf8String.from_string (r_slice + "|" + unit_text r_write + "|" + unit_text r_flush + "\\n")
+    let _ = File.write_slice (File.stderr ()) (Utf8String.as_bytes (ref msg))
+    0
+`);
+  for (const optimization of optimizations) {
+    const wasiDir = scratch("wasi-closed-stdout", optimization);
+    const closedOut = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiBuild("wasi-closed-stdout", optimization), "/work", wasiDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}", TZ_WASI_CLOSE_STDOUT: "1" }, encoding: "utf8", timeout: 180_000,
+    });
+    assert.ifError(closedOut.error);
+    assert.equal(closedOut.status, 0, closedOut.stderr);
+    const wasiClosed = message("other", wasiCode.EBADF);
+    assert.equal(closedOut.stderr, `${wasiClosed}|${wasiClosed}|${wasiClosed}\n`);
+  }
+
   // M15: Env.executable_path is the canonical path of the executable, also when the process was started
   // through a symbolic link or with a relative path, and ENOSYS (52) on WASI.
   const executablePathProg = program("executable-path", `

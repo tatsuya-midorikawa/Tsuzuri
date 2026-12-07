@@ -271,6 +271,28 @@ fn bump_arena_is_send_and_not_sync() {
 }
 
 #[test]
+fn bump_arena_shared_ops_are_rejected_in_pure_def() {
+    for body in [
+        "    let _ = BumpArena.alloc_bytes 1 pool\n    BumpArena.allocated_bytes pool",
+        "    BumpArena.allocated_bytes pool",
+        "    BumpArena.capacity pool",
+        "    let v = BumpArena.alloc 42i64 pool\n    deref v",
+        "    let src = [1i64, 2i64]\n    let s = BumpArena.copy_slice (ref src) pool\n    s.length",
+        "    let s = BumpArena.fill_slice 4 7i64 pool\n    s.length",
+        "    let s = BumpArena.init_slice 4 (\\i -> i) pool\n    s.length",
+    ] {
+        let source = format!(
+            "pure def f :: ref BumpArena -> i64\n\
+             fn f pool =\n\
+             {body}\n\
+             let pool = BumpArena.empty()\n\
+             f (ref pool)"
+        );
+        rejects(&source, "E1029");
+    }
+}
+
+#[test]
 fn bump_arena_ir_contains_inline_fast_path_and_cold_slow_path() {
     let source = "export def run :: i64 -> i64\n\
         fn run n =\n\

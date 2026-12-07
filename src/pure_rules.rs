@@ -1347,7 +1347,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            207
+            216
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));
@@ -1360,6 +1360,13 @@ mod tests {
         assert!(builtin_impure(Builtin::OsWriteSlice));
         assert!(!builtin_impure(Builtin::BoolLikely));
         assert!(!builtin_impure(Builtin::BoolUnlikely));
+        assert!(builtin_impure(Builtin::BumpArenaAllocBytes));
+        assert!(builtin_impure(Builtin::BumpArenaCopySlice));
+        assert!(builtin_impure(Builtin::BumpArenaInitSlice));
+        assert!(builtin_impure(Builtin::BumpArenaFillSlice));
+        assert!(builtin_impure(Builtin::BumpArenaAlloc));
+        assert!(builtin_impure(Builtin::BumpArenaAllocatedBytes));
+        assert!(builtin_impure(Builtin::BumpArenaCapacity));
     }
 
     #[test]
