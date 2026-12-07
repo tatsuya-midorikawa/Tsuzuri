@@ -720,6 +720,20 @@ test "token_equals and unescape_into refuse a token that is not a string of the 
         | Ok _ -> false
     Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_error (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && Vec.length (ref buffer) == 0)
 
+test "token_equals holds only for a string token of the input that spells the text" =
+    let text = u8"[12, \"a\\u0062\", \"plain\"]"
+    let input = Utf8String.as_bytes (ref text)
+    let number = Json.Lexeme { start: 1, finish: 3, escaped: false }
+    let escaped = Json.Lexeme { start: 6, finish: 13, escaped: true }
+    let unflagged = Json.Lexeme { start: 6, finish: 13, escaped: false }
+    let plain = Json.Lexeme { start: 17, finish: 22, escaped: false }
+    let flagged = Json.Lexeme { start: 17, finish: 22, escaped: true }
+    let short_end = Json.Lexeme { start: 17, finish: 21, escaped: false }
+    let short_start = Json.Lexeme { start: 18, finish: 22, escaped: false }
+    let refused = !(Json.token_equals u8"12" input (ref number)) && !(Json.token_equals u8"plai" input (ref short_end)) && !(Json.token_equals u8"lain" input (ref short_start)) && !(Json.token_equals u8"a\\u0062" input (ref unflagged))
+    let accepted = Json.token_equals u8"ab" input (ref escaped) && Json.token_equals u8"ab" input (ref unflagged) && Json.token_equals u8"plain" input (ref plain) && Json.token_equals u8"plain" input (ref flagged)
+    Test.is_true (refused && accepted)
+
 test "skip_value skips one value or reads the one token that comes instead" =
     let text = u8"{\"a\":[1,2,{\"b\":null}],\"c\":{},\"d\":[]}"
     let input = Utf8String.as_bytes (ref text)
@@ -863,7 +877,7 @@ test "a failed skip_value leaves the reader where it was" =
         )
         .unwrap();
     }
-    runs_everywhere(&source, 7 + cases.len());
+    runs_everywhere(&source, 8 + cases.len());
 }
 
 #[test]

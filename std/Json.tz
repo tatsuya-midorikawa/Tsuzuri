@@ -1902,9 +1902,18 @@ fn decoded_equals expected input start finish =
 			index = index + 1
 	same && at == expected.length
 
+/// Whether `bytes` hold no `"`, `\` or control byte, so that they are the text of a string without escapes.
+private def plain_text :: ref [ubyte] -> bool
+fn plain_text bytes =
+	let mut index = 0
+	while index < bytes.length && bytes[index] != 34ubyte && bytes[index] != 92ubyte && bytes[index] >= 32ubyte do index = index + 1
+	index == bytes.length
+
 /// Whether the string token `token` of the bytes `input` (a `KeyToken` or `TextToken` of `next_token`) spells
-/// `expected` once its escapes are resolved. It compares in place and allocates nothing; a token that is not a string
-/// of `input` is not equal.
+/// `expected` once its escapes are resolved. It compares in place and allocates nothing. It is true only when the
+/// bytes of `input` from `start - 1` through `finish` are a valid string literal, so a number token or a token that
+/// stops before its closing quote is not equal; whether the text holds escapes is read from `input`, not from
+/// `token.escaped`.
 ///
 /// ```tsuzuri run=true%20false
 /// let text = u8"{\"caf\\u00e9\": 1}"
@@ -1918,12 +1927,17 @@ fn decoded_equals expected input start finish =
 def token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool
 fn token_equals expected input token =
 	let bytes = Utf8String.as_bytes expected
-	if token.start < 1 || token.finish < token.start || token.finish >= input.length then false
-	elif !token.escaped then token.finish - token.start == bytes.length && ref input[token.start ..< token.finish] == bytes
-	elif input[token.start - 1] != 34ubyte then false
+	let length = token.finish - token.start
+	// Resolving escapes never makes a text longer, so a token shorter than `expected` cannot spell it.
+	if token.start < 1 || length < bytes.length || token.finish >= input.length || input[token.start - 1] != 34ubyte then false
+	// Of the same length only the same bytes without escapes can; with no `"`, `\` or control byte and `"` after them,
+	// they are a whole string literal.
+	elif length == bytes.length then input[token.finish] == 34ubyte && ref input[token.start ..< token.finish] == bytes && plain_text bytes
+	// A longer token needs escapes, and up to its first escape a string is its own bytes.
+	elif bytes.length > 0 && input[token.start] != 92ubyte && input[token.start] != bytes[0] then false
 	else
 		match scan_string input (token.start - 1) with
-		| Result.Ok (checked, _) -> checked.finish == token.finish && decoded_equals bytes input token.start token.finish
+		| Result.Ok (checked, _) -> checked.finish == token.finish && checked.escaped && decoded_equals bytes input token.start token.finish
 		| Result.Error _ -> false
 
 /// Appends to `output` the UTF-8 text of the string token `token` of the bytes `input`, with its escapes resolved:
