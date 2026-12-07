@@ -223,7 +223,15 @@ impl Parser<'_> {
             level: FixLevel::Certain,
             edits: vec![slash.clone()],
         };
-        if let ExprKind::Lambda(parameters, _) = &body.kind {
+        if let ExprKind::Lambda(parameters, inner_body) = &body.kind
+            && !matches!(
+                inner_body.kind,
+                ExprKind::Match {
+                    origin: MatchOrigin::MatchLambda,
+                    ..
+                }
+            )
+        {
             let inner: Vec<&str> = parameters
                 .iter()
                 .map(|(parameter, _)| parameter.text.as_str())

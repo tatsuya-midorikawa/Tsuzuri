@@ -720,7 +720,7 @@ impl Layout {
     ) {
         if matches!(
             token.kind,
-            TokenKind::If | TokenKind::Elif | TokenKind::Match
+            TokenKind::If | TokenKind::Elif | TokenKind::Match | TokenKind::Backslash
         ) {
             if let Some((start, end)) = hints.heads.range(..=token.span.start).next_back() {
                 if token.span.start < *end {

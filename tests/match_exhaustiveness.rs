@@ -473,3 +473,284 @@ fn let_destructuring_accepts_irrefutable_patterns_and_rejects_refutable_ones() {
     assert_eq!(formatted.formatted, formatted_source);
     assert!(!formatted.changed);
 }
+
+#[test]
+fn b16_shorthand_match_lambda_semantics_conventions_diagnostics_and_ir() {
+    use tsuzuri::syntax::Edition;
+
+    let emit_ir = |edition: Edition, source: &str, wasm: bool| -> String {
+        let module = tsuzuri::analyze_with_edition(source, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}\n{source}\n{}: {}", e.code, e.message));
+        assert!(
+            module.warnings.is_empty(),
+            "{edition:?}\n{source}\n{:?}",
+            module.warnings
+        );
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        ir
+    };
+
+    // 1. Single-line pipeline, multiline higher-order argument, `when` guard, `def` / `let`
+    //    bindings, tuple 1-arg, nested `\match`, `Owned.function`, `let rec`, and `:? T` type test.
+    for (shorthand, explicit, edition) in [
+        // Single-line pipeline (Edition 2027: Read convention on callback parameter & auto-borrowed array)
+        (
+            "def sum_some :: [Maybe<i64>] -> i64 = \\items ->\n\
+             \x20   items |> Array.map (\\match | Maybe.Some x -> x | Maybe.None -> 0) |> Array.sum\n\
+             export def answer :: i64 = sum_some [Maybe.Some 10, Maybe.None, Maybe.Some 32]\n",
+            "def sum_some :: [Maybe<i64>] -> i64 = \\items ->\n\
+             \x20   items |> Array.map (\\arg -> match arg with | Maybe.Some x -> x | Maybe.None -> 0) |> Array.sum\n\
+             export def answer :: i64 = sum_some [Maybe.Some 10, Maybe.None, Maybe.Some 32]\n",
+            Edition::E2027,
+        ),
+        // Multiline indented higher-order callback with `ref` (shared borrow)
+        (
+            "union Resp = SimpleString of string | ErrorReply of string | Integer of i64\n\
+             union ClientError = ServerError of string | Unexpected of i64\n\
+             def decode_with :: (ref Resp -> Result<i64, ClientError>) -> Resp -> Result<i64, ClientError> =\n\
+             \x20   \\handler resp -> handler resp\n\
+             def run :: Resp -> i64 = \\resp ->\n\
+             \x20   let out = decode_with (\\match\n\
+             \x20       | SimpleString s -> Result.Ok s.length\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError (clone_string (ref err)))\n\
+             \x20       | Integer n when n > 0 -> Result.Ok n\n\
+             \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
+             \x20   match out with\n\
+             \x20   | Result.Ok n -> n\n\
+             \x20   | Result.Error _ -> -1\n\
+             export def answer :: i64 = run (SimpleString \"OK\") + run (Integer 40)\n",
+            "union Resp = SimpleString of string | ErrorReply of string | Integer of i64\n\
+             union ClientError = ServerError of string | Unexpected of i64\n\
+             def decode_with :: (ref Resp -> Result<i64, ClientError>) -> Resp -> Result<i64, ClientError> =\n\
+             \x20   \\handler resp -> handler resp\n\
+             def run :: Resp -> i64 = \\resp ->\n\
+             \x20   let out = decode_with (\\arg -> match arg with\n\
+             \x20       | SimpleString s -> Result.Ok s.length\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError (clone_string (ref err)))\n\
+             \x20       | Integer n when n > 0 -> Result.Ok n\n\
+             \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
+             \x20   match out with\n\
+             \x20   | Result.Ok n -> n\n\
+             \x20   | Result.Error _ -> -1\n\
+             export def answer :: i64 = run (SimpleString \"OK\") + run (Integer 40)\n",
+            Edition::E2027,
+        ),
+        // Multiline indented higher-order callback with owned parameter consumption
+        (
+            "union Resp = SimpleString of string | ErrorReply of string | Integer of i64\n\
+             union ClientError = ServerError of string | Unexpected of i64\n\
+             def decode_with :: (Resp -> Result<i64, ClientError>) -> own Resp -> Result<i64, ClientError> =\n\
+             \x20   \\handler resp -> handler resp\n\
+             def run :: own Resp -> i64 = \\resp ->\n\
+             \x20   let out = decode_with (\\match\n\
+             \x20       | SimpleString s -> Result.Ok s.length\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError err)\n\
+             \x20       | Integer n when n > 0 -> Result.Ok n\n\
+             \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
+             \x20   match out with\n\
+             \x20   | Result.Ok n -> n\n\
+             \x20   | Result.Error _ -> -1\n\
+             export def answer :: i64 = run (SimpleString \"OK\") + run (Integer 40)\n",
+            "union Resp = SimpleString of string | ErrorReply of string | Integer of i64\n\
+             union ClientError = ServerError of string | Unexpected of i64\n\
+             def decode_with :: (Resp -> Result<i64, ClientError>) -> own Resp -> Result<i64, ClientError> =\n\
+             \x20   \\handler resp -> handler resp\n\
+             def run :: own Resp -> i64 = \\resp ->\n\
+             \x20   let out = decode_with (\\arg -> match arg with\n\
+             \x20       | SimpleString s -> Result.Ok s.length\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError err)\n\
+             \x20       | Integer n when n > 0 -> Result.Ok n\n\
+             \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
+             \x20   match out with\n\
+             \x20   | Result.Ok n -> n\n\
+             \x20   | Result.Error _ -> -1\n\
+             export def answer :: i64 = run (SimpleString \"OK\") + run (Integer 40)\n",
+            Edition::E2027,
+        ),
+        // Edition 2027 [Read] convention: non-Copy shared borrow (argument remains live after call)
+        (
+            "def measure :: Maybe<string> -> i64 = \\match\n\
+             \x20   | Maybe.Some s -> s.length\n\
+             \x20   | Maybe.None -> 0\n\
+             export def answer :: i64 =\n\
+             \x20   let item: Maybe<string> = Maybe.Some \"hello\"\n\
+             \x20   measure item + measure item\n",
+            "def measure :: Maybe<string> -> i64 = \\arg ->\n\
+             \x20   match arg with\n\
+             \x20   | Maybe.Some s -> s.length\n\
+             \x20   | Maybe.None -> 0\n\
+             export def answer :: i64 =\n\
+             \x20   let item: Maybe<string> = Maybe.Some \"hello\"\n\
+             \x20   measure item + measure item\n",
+            Edition::E2027,
+        ),
+        // Edition 2027 `own` convention: non-Copy ownership consumption
+        (
+            "def unwrap_or :: own Maybe<string> -> string = \\match\n\
+             \x20   | Maybe.Some s -> s\n\
+             \x20   | Maybe.None -> \"\"\n\
+             export def answer :: i64 =\n\
+             \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
+             \x20   s.length\n",
+            "def unwrap_or :: own Maybe<string> -> string = \\arg ->\n\
+             \x20   match arg with\n\
+             \x20   | Maybe.Some s -> s\n\
+             \x20   | Maybe.None -> \"\"\n\
+             export def answer :: i64 =\n\
+             \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
+             \x20   s.length\n",
+            Edition::E2027,
+        ),
+        // Explicit `ref` expected function type in `let` binding
+        (
+            "export def answer :: i64 =\n\
+             \x20   let f: ref Maybe<string> -> i64 = \\match\n\
+             \x20       | Maybe.Some s -> s.length\n\
+             \x20       | Maybe.None -> 0\n\
+             \x20   let item: Maybe<string> = Maybe.Some \"abc\"\n\
+             \x20   f (ref item) + f (ref item)\n",
+            "export def answer :: i64 =\n\
+             \x20   let f: ref Maybe<string> -> i64 = \\arg ->\n\
+             \x20       match arg with\n\
+             \x20       | Maybe.Some s -> s.length\n\
+             \x20       | Maybe.None -> 0\n\
+             \x20   let item: Maybe<string> = Maybe.Some \"abc\"\n\
+             \x20   f (ref item) + f (ref item)\n",
+            Edition::E2027,
+        ),
+        // Edition 2026 owned value consumption
+        (
+            "def unwrap_or :: Maybe<string> -> string = \\match\n\
+             \x20   | Maybe.Some s -> s\n\
+             \x20   | Maybe.None -> \"\"\n\
+             export def answer :: i64 =\n\
+             \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
+             \x20   String.length (ref s)\n",
+            "def unwrap_or :: Maybe<string> -> string = \\arg ->\n\
+             \x20   match arg with\n\
+             \x20   | Maybe.Some s -> s\n\
+             \x20   | Maybe.None -> \"\"\n\
+             export def answer :: i64 =\n\
+             \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
+             \x20   String.length (ref s)\n",
+            Edition::E2026,
+        ),
+    ] {
+        for wasm in [false, true] {
+            let short_ir = emit_ir(edition, shorthand, wasm);
+            let explicit_ir = emit_ir(edition, explicit, wasm);
+            assert_eq!(
+                short_ir, explicit_ir,
+                "IR mismatch ({edition:?}, wasm={wasm})\n{shorthand}"
+            );
+        }
+    }
+
+    // 2. Non-Copy pipeline borrow + array stays live, nested `\match`, tuple 1-arg,
+    //    `Owned.function`, `let rec`, and anonymous union `:? T` type test.
+    for source in [
+        "let items: [Maybe<string>] = [Maybe.Some \"hi\", Maybe.None]\n\
+         let lens = items |> Array.map (\\match | Maybe.Some s -> s.length | Maybe.None -> 0)\n\
+         Array.sum lens + items.length\n",
+        "let f: bool -> Maybe<i64> -> i64 = \\match\n\
+         \x20   | true -> \\match\n\
+         \x20       | Maybe.Some x -> x\n\
+         \x20       | Maybe.None -> 0\n\
+         \x20   | false -> \\match\n\
+         \x20       | Maybe.Some x -> -x\n\
+         \x20       | Maybe.None -> 0\n\
+         f true (Maybe.Some 42)\n",
+        "let pair_sum: (i64 * i64) -> i64 = \\match | (a, b) -> a + b\n\
+         pair_sum (20, 22)\n",
+        "let f = Owned.function (\\match | Maybe.Some x -> x | Maybe.None -> 0)\n\
+         Owned.call f (Maybe.Some 42)\n",
+        "let rec count: [|i64|] -> i64 = \\match\n\
+         \x20   | [||] -> 0\n\
+         \x20   | _ :: tail -> 1 + count tail\n\
+         count [|1, 2, 3|]\n",
+        "let describe: (i64 | string) -> i64 = \\match\n\
+         \x20   | :? i64 as n -> n\n\
+         \x20   | :? string as s -> s.length\n\
+         let v: (i64 | string) = \"hello\"\n\
+         describe v\n",
+    ] {
+        emit_ir(Edition::E2027, source, false);
+    }
+
+    // 3. Moving non-Copy payload out of a borrowed `[Read]` / `ref` `\match` is rejected with E1012,
+    //    and double-moving via `as` is rejected with E1012 without leaking the synthetic parameter name.
+    for bad_move in [
+        "def bad :: Maybe<string> -> string = \\match\n\
+         \x20   | Maybe.Some s -> s\n\
+         \x20   | Maybe.None -> \"\"\n",
+        "def bad :: own Maybe<string> -> (string * Maybe<string>) = \\match\n\
+         \x20   | (Maybe.Some s as whole) -> (s, whole)\n\
+         \x20   | Maybe.None -> (\"\", Maybe.None)\n",
+    ] {
+        let error = tsuzuri::analyze_with_edition(bad_move, Edition::E2027).unwrap_err();
+        assert_eq!(error.code, "E1012", "{bad_move}\n{}", error.message);
+        assert!(
+            !error.message.contains("$case"),
+            "leaked synthetic name: {}",
+            error.message
+        );
+    }
+
+    // 4. Exhaustiveness E1021 (with quick-fix), unreachable arm W1003, and 0-arm E0002.
+    let non_exhaustive = "let f: Maybe<i64> -> i64 = \\match | Maybe.Some x -> x\nf Maybe.None\n";
+    let error = tsuzuri::analyze_with_edition(non_exhaustive, Edition::E2027).unwrap_err();
+    assert_eq!(error.code, "E1021", "{}", error.message);
+    assert_eq!(error.message, "match is not exhaustive; missing: None");
+    assert!(
+        error
+            .fixes
+            .iter()
+            .any(|fix| fix.title.contains("None -> unreachable ()")),
+        "expected missing-arm quick fix: {:?}",
+        error.fixes
+    );
+
+    let redundant = "let f: Maybe<i64> -> i64 = \\match | Maybe.Some x -> x | Maybe.None -> 0 | _ -> 1\nf Maybe.None\n";
+    let module = tsuzuri::analyze_with_edition(redundant, Edition::E2027).unwrap();
+    assert_eq!(module.warnings.len(), 1, "{:?}", module.warnings);
+    assert_eq!(module.warnings[0].code, "W1003");
+    assert_eq!(
+        &redundant[module.warnings[0].span.start..module.warnings[0].span.end],
+        "_"
+    );
+
+    for empty_arms in [
+        "let f = \\match\n",
+        "let xs = [1]\nxs |> Array.map (\\match)\n",
+        "let f = \\match\nlet x = 1\nx\n",
+    ] {
+        let error = tsuzuri::analyze_with_edition(empty_arms, Edition::E2027).unwrap_err();
+        assert_eq!(error.code, "E0002", "{empty_arms}\n{}", error.message);
+    }
+
+    // 5. Legacy arrow lambda before `\match` in Edition 2026 stays curried and canonicalizes cleanly.
+    let legacy =
+        "let add = x -> \\match | Maybe.Some y -> x + y | Maybe.None -> x\nadd 1 (Maybe.Some 2)\n";
+    let parsed = tsuzuri::parser::parse_with_source_all(legacy, 0, Edition::E2026).unwrap();
+    assert_eq!(parsed.noncanonical.len(), 1, "{:?}", parsed.noncanonical);
+    let finding = &parsed.noncanonical[0];
+    assert_eq!(finding.canonical, "\\x ->");
+    assert!(
+        !finding.canonical.contains("$case"),
+        "canonical leaked synthetic name: {}",
+        finding.canonical
+    );
+    let mut fixed = legacy.to_owned();
+    for edit in finding.edits.iter().rev() {
+        fixed.replace_range(edit.span.start..edit.span.end, &edit.text);
+    }
+    assert!(fixed.starts_with("let add = \\x -> \\match"), "{fixed}");
+    tsuzuri::analyze_with_edition(legacy, Edition::E2026).unwrap();
+    let e0004 = tsuzuri::analyze_with_edition(legacy, Edition::E2027).unwrap_err();
+    assert_eq!(e0004.code, "E0004", "{}", e0004.message);
+    tsuzuri::analyze_with_edition(&fixed, Edition::E2027).unwrap();
+}

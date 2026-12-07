@@ -7196,7 +7196,16 @@ impl Parser<'_> {
             Expr {
                 kind: ExprKind::Lambda(parameters, body),
                 ..
-            } => (parameters, body),
+            } if !matches!(
+                body.kind,
+                ExprKind::Match {
+                    origin: MatchOrigin::MatchLambda,
+                    ..
+                }
+            ) =>
+            {
+                (parameters, body)
+            }
             body => (Vec::new(), Box::new(body)),
         };
         parameters.insert(0, (name, false));
