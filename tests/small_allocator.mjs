@@ -300,6 +300,10 @@ fn grown i =
   const realloc = readFileSync(join(root, "src/runtime/heap-small.ll"), "utf8").split(/\r?\n/).find((line) => line.startsWith("define internal ptr @tz_small_realloc("));
   const nestedRealloc = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal ptr @tz_small_realloc("));
   assert.deepEqual(nestedRealloc.map((line) => line.replace(' "probe-stack"="inline-asm"', "").replace(" uwtable", "")), [realloc.replace(/ \{$/, " noinline {")], "nested: tz_small_realloc is noinline");
+  // PM11 + TZ14: @tz.alloc.fast reads @tz_small_tc, so waiting Parallel.* helpers keep it noinline too.
+  const nestedFast = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal noalias ptr @tz.alloc.fast("));
+  assert.equal(nestedFast.length, 1, "nested defines @tz.alloc.fast once");
+  assert.ok(nestedFast[0].includes(" noinline "), `nested: @tz.alloc.fast must be noinline: ${nestedFast[0]}`);
   const fixtures = {
     grow: { source: library, body: "    assert(tz_grow(100) == 5050); settled(); assert(tz_grow(0) == 0); settled(); assert(tz_grow(20000) == 200010000); settled();" },
     primitives: {
@@ -438,6 +442,51 @@ int main(void) {
     execute(clang, ["-std=c11", loader, ...(process.platform === "darwin" ? [] : ["-ldl"]), "-o", loaded]);
     execute(loaded, []);
   }
+
+  // H. PM11: at -O3, constant small allocations inline @tz.alloc.fast (folding size-class math and
+  // CSE'ing @llvm.threadlocal.address across consecutive allocations in one function); at -O0 and
+  // -Oz, calls stay on @tz.alloc to avoid code-size bloat.
+  const fastProbeDir = join(work, "fast_probe");
+  mkdirSync(fastProbeDir);
+  writeFileSync(join(fastProbeDir, "Main.tz"), `
+union Tree = Leaf | Node of Tree * Tree
+def rec build :: own i64 -> Tree
+fn rec build d = if d == 0 then Leaf else Node (build (d - 1), build (d - 1))
+export def make_two :: own i64 -> i64
+fn make_two d =
+    let a = build d
+    let b = build d
+    match (a, b) with
+    | (Leaf, Leaf) -> 0
+    | _ -> 1
+`);
+  for (const [opt, expectFast] of [["-O3", true], ["-O0", false], ["-Oz", false]]) {
+    const ll = join(work, `fast-probe${opt}.ll`);
+    build(fastProbeDir, ["--emit", "llvm", "--allocator", "small", opt], ll);
+    const ir = readFileSync(ll, "utf8");
+    assert.equal(ir.includes("call ptr @tz.alloc.fast(") || ir.includes("call nonnull ptr @tz.alloc.fast("), expectFast, `${opt}: @tz.alloc.fast selection`);
+  }
+  const cseProbe = join(work, "cse-probe.ll");
+  writeFileSync(cseProbe, `${smallIr}
+@cse_sink = global [3 x ptr] zeroinitializer
+define void @cse_three(i64 %x) {
+  %a = call ptr @tz.alloc.fast(i64 32)
+  %b = call ptr @tz.alloc.fast(i64 32)
+  %c = call ptr @tz.alloc.fast(i64 64)
+  store i64 %x, ptr %a
+  store i64 %x, ptr %b
+  store i64 %x, ptr %c
+  store ptr %a, ptr @cse_sink
+  store ptr %b, ptr getelementptr inbounds (ptr, ptr @cse_sink, i64 1)
+  store ptr %c, ptr getelementptr inbounds (ptr, ptr @cse_sink, i64 2)
+  ret void
+}
+`);
+  const cseOpt = execute(clang, ["-O3", "-Wno-override-module", "-S", "-emit-llvm", "-x", "ir", cseProbe, "-o", "-"]).stdout;
+  const cseBody = cseOpt.match(/^define [^\n]*@cse_three\(.*?^}/ms)?.[0] ?? assert.fail("cse_three is missing");
+  assert.equal((cseBody.match(/@llvm\.threadlocal\.address/g) ?? []).length, 1, `TLS lookup should be CSE'd to 1:\n${cseBody}`);
+  assert.ok(!cseBody.includes("@tz_small_alloc("), `fast path should not call @tz_small_alloc directly:\n${cseBody}`);
+  assert.ok(cseBody.includes("@tz.alloc.slow("), `cold fallback should call @tz.alloc.slow:\n${cseBody}`);
   console.log("small allocator: ok");
 } finally {
   rmSync(work, { recursive: true, force: true });
