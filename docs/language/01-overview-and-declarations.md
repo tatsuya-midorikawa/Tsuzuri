@@ -849,12 +849,12 @@ const Greeting: string = "hello"
 const Table: [i64] = [20, 22]
 ```
 
-定数の初期化式には、リテラル値（UTF-16／UTF-8 文字列および文字を含む）、配列、タプル、レコード、他の定数への参照とそのフィールド参照、単項・二項の基本演算子、`if` 条件式、数値型キャスト、および `const def` 関数の呼び出し（後述。引数に union の case を書けます）が使用可能です。
+定数の初期化式には、リテラル値（UTF-16／UTF-8 文字列および文字を含む）、配列、タプル、レコード、他の定数への参照とそのフィールド・添字参照、共有スライス読み取り（`ref xs[a..<b]`・`deref (ref xs[a..<b])`・`String.slice`／`String.sub`・`Utf8String.slice`／`Utf8String.sub`）、単項・二項の基本演算子（文字列連結 `+` およびパイプライン演算子 `|>` を含む）、`if` 条件式、数値型キャスト、`FixedArray.init`、`Int` モジュールの純粋関数群（`not` を含む）、および `const def` 関数の呼び出し（後述。引数に union の case を書けます）が使用可能です。
 条件分岐はコンパイル時に両分岐が静的型検査を受け、`if`、`&&`、`||` の実際の評価処理においては選択された側の式のみが評価されます。整数演算はビット幅に応じて厳密に折り返し処理され、ビットシフト量はビット幅に合わせてマスクされます。
 整数のゼロ除算、`MIN / -1` によるオーバーフロー、定数同士の循環参照、および未対応の式が出現した場合は `E1026` エラーとなります。binary 浮動小数点は各ビット幅の最近接偶数丸め規則に従ってコンパイル時に正確に計算され、NaN、符号付きゼロ、非正規化数（subnormal）の意味論が忠実に保持されます。`f16` と `f128` の `+ - * /` が NaN を返すときは、同梱の整数ベース実装（`tz_soft_op`）と同じ規則の NaN（`+`・`-` は左辺の符号、`*`・`/` は両辺の符号の排他的論理和、ペイロードなし）で、実行時と符号まで一致します。`f32` と `f64` の NaN の符号は実行時には機械の命令が決めるので、定数は NaN であることだけを決めています。
 浮動小数点数から整数へのキャストは、実行時と完全に同一のゼロ方向切り捨て、飽和演算、および NaN から 0 への変換が行われます。
 decimal 型については、リテラル、符号反転、および同一型間の恒等キャストのみが許可され、四則演算、比較演算、および他形式との相互キャストはコンパイル時評価では拒否されます。
-`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、インデックスアクセス、ループ構文、`match` 式、ラムダ式、`tzroutine { }`、借用演算、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。
+許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。
 
 定数を値として使う箇所（`let t = Table`、値の引数、`Greeting + Greeting` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `Greeting + Greeting` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
 `String.length (&Greeting)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、平たいデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = Greeting` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
@@ -897,13 +897,13 @@ const CrcTable: [i32u] = crc_table()
 
 | 分類 | 使えるもの | 使えないもの（`E1026`） |
 | --- | --- | --- |
-| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、他の定数への参照 | リスト `[\|..\|]`、`Vec`、`ref`・`&`・`&mut` の借用、スライス `xs[a..b]`、文字列補間 |
-| 演算 | 算術、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、数値型の `as`、文字列の `.length`・添字（UTF-16 のコード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`\|>`、`@checked`、`try` |
-| 束縛と制御 | `let`、`let mut` と再代入、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・文字列の `for`、`break`、`continue` | const 評価でのフィールドや要素への代入（`E1026`。2027 の runtime def では使用可能） |
-| 配列 | `xs[i]`、`xs.length`、`new [T](n, f)`（`f` はラムダか、引数 1 個の `const def`） | 上記以外のラムダ、関数値、部分適用 |
-| 呼び出し | `const def` の完全適用（再帰を含む） | `const def` でない関数、std・組み込み関数（`Array.sum`、`String.length`、`to_string` など）、型クラスメソッド、`extern` |
+| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、共有スライス読み取り `ref xs[a..<b]`（`deref` による複製・添字・長さ・`for` 反復を含む）、他の定数への参照 | リスト `[\|..\|]`、`Vec`、共有スライス以外の `ref`・`&` 束縛、`ref mut`・`&mut` の排他借用・排他スライス、文字列補間 |
+| 演算 | 算術（文字列連結 `+` を含む）、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、パイプライン演算子 `\|>`、数値型の `as`、文字列の `.length`・添字（UTF-16 コード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`@checked`、`try` |
+| 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` を根とする配列・固定長配列要素／レコードフィールドへの代入・複合代入（edition 2027 以降：`arr[i] = v`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
+| 配列 | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数） | 上記以外のラムダ、関数値、部分適用 |
+| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String.slice`／`String.sub`、`Utf8String.slice`／`Utf8String.sub`（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`String.length`、`to_string` など）、型クラスメソッド、`extern` |
 
-ループの変数、`match` の束縛、再代入の意味は実行時と同じです。評価順序も実行時と同じで、引数は左から右、`&&`・`||` は短絡、`if` は選んだ枝だけ、範囲は start・step・finish を一度ずつ、配列の `for` は添字の昇順、`match` は arm の順（ガードが偽なら次の arm）です。
+ループの変数、`match` の束縛、再代入および局所 `let mut` 要素・フィールド更新の意味は実行時と同じです（別のローカル束縛が保持する配列やレコードは値意味論を保ち、更新の影響を受けません）。評価順序も実行時と同じで、引数は左から右、`e |> f a` は `e` の後に `a`、要素代入 `p[i] = v` は右辺 `v` の後に場所・添字、複合代入 `p[i] += v` は場所・添字を 1 回評価してから右辺 `v` を評価、`&&`・`||` は短絡、`if` は選んだ枝だけ、範囲は start・step・finish を一度ずつ、配列の `for` は添字の昇順、`match` は arm の順（ガードが偽なら次の arm）です。
 
 整数・浮動小数点・`as` は、定数の初期化式と同じ規則で計算するので、実行時と同じ結果になります（整数は型の幅で折り返し、シフト量はビット幅でマスク、2 進浮動小数点は最近接偶数丸め、浮動小数点から整数への変換は飽和します）。同じ `const def` を実行時に呼んだ結果と、定数の値が一致することが契約です。
 
@@ -913,9 +913,10 @@ const CrcTable: [i32u] = crc_table()
 
 | 条件 | メッセージ（先頭） |
 | --- | --- |
-| 整数の `/`・`%` のゼロ除算、`MIN / -1` | `const division trapped on zero or signed overflow` |
-| 符号付き整数の負の指数 | `const power trapped on a negative exponent` |
-| 範囲外・負の添字 | `const evaluation trapped: index out of bounds` |
+| 整数の `/`・`%`・`Int.div_floor`・`Int.rem_floor` のゼロ除算、`MIN / -1` | `const division trapped on zero or signed overflow` |
+| 符号付き整数の負の指数、`Int.wrapping_pow` の負の指数 | `const power trapped on a negative exponent` |
+| `Int.clamp` で `low > high` | `const evaluation trapped: Int.clamp lower bound exceeds upper bound` |
+| 範囲外・負の添字またはスライス境界 | `const evaluation trapped: index out of bounds` |
 | 範囲の step が 0 | `const evaluation trapped: range step is zero` |
 | `new [T](n, f)` の `n` が負 | `const evaluation trapped: negative array length` |
 | どの arm にも一致しない（`for` の分解パターンなど） | `const evaluation trapped: no pattern matched` |
