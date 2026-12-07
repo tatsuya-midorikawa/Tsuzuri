@@ -3,9 +3,22 @@
 //! one bounds check and one access. tests/features.mjs (`bytes`) runs them natively and on WebAssembly.
 //! C16: `Bytes.push_*` append one word to a `Vec<ubyte>`, the last argument; tests/features.mjs (`vec_extend_words`)
 //! runs them too.
+//! D25: `Bytes.find_byte`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`
+//! search the bytes, the last argument, without a bounds check, a trap or an allocation; tests/fixtures/bytes_search
+//! compares them with references here and in tests/features.mjs (`bytes_search`).
 
 use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, llvm};
+
+const SEARCHES: [&str; 7] = [
+    "find_byte",
+    "find_byte_from",
+    "find_byte2",
+    "find_byte3",
+    "rfind_byte",
+    "find_slice",
+    "rfind_slice",
+];
 
 const WORDS: [(&str, &str); 6] = [
     ("u16_le", "i16u"),
@@ -355,6 +368,206 @@ fn pushes_into_reserved_room_allocate_nothing() {
             )
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
             assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// D25: each search takes the bytes that it searches last (a whole array, a slice, a fixed-length array, also in a
+/// pipeline), after the start, the bytes or the needle that it looks for, which may read the same bytes. A search
+/// neither allocates, copies nor traps: `pure def`, `@no_alloc`, `@no_copy`, `@no_trap` and `@terminates` accept it.
+#[test]
+fn searches_take_the_bytes_last() {
+    let source = "let xs: [ubyte] = [104, 101, 108, 108, 111, 13, 10]\n\
+                  let crlf: [ubyte] = [13, 10]\n\
+                  let fixed: [ubyte; 4] = FixedArray.init (\\i -> (i + 104) as ubyte)\n\
+                  let a = Bytes.find_byte 108 (ref xs) |> Maybe.default_value (-1)\n\
+                  let b = Bytes.find_byte_from 3 xs[2] (ref xs[1..]) |> Maybe.default_value (-1)\n\
+                  let c = ref xs |> Bytes.find_byte2 13 10 |> Maybe.default_value (-1)\n\
+                  let d = Bytes.find_byte3 1 2 105 fixed |> Maybe.default_value (-1)\n\
+                  let e = Bytes.rfind_byte 108 xs |> Maybe.default_value (-1)\n\
+                  let f = Bytes.find_slice (ref crlf) (ref xs) |> Maybe.default_value (-1)\n\
+                  let g = ref xs |> Bytes.rfind_slice (ref xs[2 ..< 4]) |> Maybe.default_value (-1)\n\
+                  a + b + c + d + e + f + g";
+    analyze(source).unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    for source in [
+        "pure def line_end :: ref [ubyte] -> i64\nfn line_end bytes = Maybe.default_value (-1) (Bytes.find_byte2 13 10 bytes)\nlet xs: [ubyte] = [1, 13]\nline_end (ref xs)",
+        "@no_alloc @no_copy @no_trap @terminates\ndef positions :: ref [ubyte] -> ref [ubyte] -> i64\nfn positions needle bytes =\n    let found = \\result -> Maybe.default_value (-1) result\n    found (Bytes.find_byte 1 bytes) + found (Bytes.find_byte_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind_byte 1 bytes) + found (Bytes.find_slice needle bytes) + found (Bytes.rfind_slice needle bytes)\nlet xs: [ubyte] = [1, 2, 3]\npositions (ref xs[1..]) (ref xs)",
+    ] {
+        analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    }
+}
+
+/// D25: the bytes are `[ubyte]` and come last, a byte is a `ubyte`, a start an `i64`, a needle bytes too, and the
+/// result a `Maybe<i64>`. A `Vec<ubyte>` lends its bytes through `Vec.as_slice`.
+#[test]
+fn searches_reject_other_types_and_orders() {
+    for (source, code) in [
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.find_byte (ref xs) 1ubyte",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.find_byte 1i64 (ref xs)",
+            "E1003",
+        ),
+        (
+            "let xs: [i8] = [1, 2]\nBytes.rfind_byte 1 (ref xs)",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.find_byte_from 1i32 1 (ref xs)",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nlet ns: [i64] = [1]\nBytes.find_slice (ref ns) (ref xs)",
+            "E1003",
+        ),
+        (
+            "let v: Vec<ubyte> = Vec.empty()\nBytes.find_byte2 1 2 (ref v)",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nlet x: i64 = Bytes.find_byte3 1 2 3 (ref xs)\nx",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.find_byte4 1 (ref xs)",
+            "E1002",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+}
+
+/// D25: natively (and on WebAssembly with simd128) a search reads 16-byte vectors with `align 1`, four blocks per step
+/// and one `llvm.vector.reduce.or` of their union; on WebAssembly without simd128 it reads 8-byte words and masks their
+/// matching bytes (SWAR), where LLVM would split a vector into its bytes. No body traps, allocates or calls anything but
+/// intrinsics (so no bounds check is left in a loop), each intrinsic is declared once, and the IR is deterministic.
+#[test]
+fn searches_lower_to_block_scans_without_checks() {
+    let source = "def all :: ref [ubyte] -> ref [ubyte] -> i64\n\
+                  fn all needle bytes =\n    \
+                  let found = \\result -> Maybe.default_value (-1) result\n    \
+                  found (Bytes.find_byte 1 bytes) + found (Bytes.find_byte_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind_byte 1 bytes) + found (Bytes.find_slice needle bytes) + found (Bytes.rfind_slice needle bytes)\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    let simd = llvm::emit_with_options(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: true,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    let body = |ir: &str, name: &str| -> String {
+        let header = format!("@tz.builtin.Bytes.{name}(");
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define") && line.contains(&header))
+            .unwrap_or_else(|| panic!("no {header}\n{ir}"));
+        let text = ir.lines().skip(start).collect::<Vec<_>>().join("\n");
+        text[..text.find("\n}").unwrap()].to_owned()
+    };
+    for name in SEARCHES {
+        let text = body(&native, name);
+        assert_eq!(text, body(&simd, name), "{name}");
+        for expected in [
+            "load <16 x i8>, ptr %v",
+            ", align 1",
+            "icmp eq <16 x i8>",
+            "call i1 @llvm.vector.reduce.or.v16i1(<16 x i1>",
+        ] {
+            assert!(text.contains(expected), "{name}: {expected}\n{text}");
+        }
+        for call in text.lines().filter(|line| line.contains("call ")) {
+            assert!(
+                call.contains("call i") && call.contains(" @llvm."),
+                "{name}: {call}"
+            );
+        }
+        assert!(
+            !text.contains("@llvm.trap") && !text.contains("unreachable"),
+            "{name}\n{text}"
+        );
+        let scalar = body(&wasm, name);
+        assert!(!scalar.contains('<'), "{name}\n{scalar}");
+        for expected in [
+            "load i64, ptr %v",
+            "and i64 %v",
+            ", 9187201950435737471",
+            "xor i64 %v",
+        ] {
+            assert!(scalar.contains(expected), "{name}: {expected}\n{scalar}");
+        }
+        assert!(!scalar.contains("@llvm.trap"), "{name}\n{scalar}");
+    }
+    // Two-Way: the maximal suffixes for both orders of the bytes, then the filter of the needle's first and last bytes.
+    for name in ["find_slice", "rfind_slice"] {
+        let text = body(&native, name);
+        assert!(
+            text.contains("icmp ult i8") && text.contains("icmp ugt i8"),
+            "{name}\n{text}"
+        );
+    }
+    for declaration in [
+        "declare i1 @llvm.vector.reduce.or.v16i1(<16 x i1>)",
+        "declare i16 @llvm.cttz.i16(i16, i1)",
+        "declare i64 @llvm.cttz.i64(i64, i1)",
+        "declare i16 @llvm.ctlz.i16(i16, i1)",
+        "declare i64 @llvm.ctlz.i64(i64, i1)",
+    ] {
+        assert_eq!(native.matches(declaration).count(), 1, "{declaration}");
+    }
+}
+
+/// D25: tests/fixtures/bytes_search, natively and on WebAssembly without simd128 at -O0 and -O3 (tests/features.mjs
+/// runs its exports with simd128 too): every length from 0 to 200 of slices from offsets 0 to 16 with the byte at every
+/// position or nowhere and the byte in every byte around the slice, two bytes at distances across the 16- and 64-byte
+/// blocks, every haystack of up to 10 letters a and b against every needle of up to 5, pseudo-random haystacks against
+/// the naive searches, and the periodic inputs of 4 MiB with needles of 512 KiB that make a naive search compare about
+/// 10^12 bytes. No test measures time: a quadratic search would not finish, so the run is the check.
+#[test]
+fn searches_agree_with_the_references_and_finish_on_periodic_inputs() {
+    // The edition of a project without a manifest, as `tsuzuri test` and tests/features.mjs read the fixture.
+    let module = tsuzuri::analyze_with_edition(
+        include_str!("fixtures/bytes_search/Main.tz"),
+        tsuzuri::syntax::Edition::LATEST,
+    )
+    .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
             for result in &report.results {
                 assert!(
                     result.failure.is_none(),

@@ -29,7 +29,18 @@ fn matches_at needle text offset =
 private def boundary :: ref utf8string -> own i64 -> bool
 fn boundary text offset = offset == 0 || offset == text.length || (text[offset] & 192ubyte) != 128ubyte
 
-/// The byte offset of the first occurrence of `needle` in `text`, or `None` when there is none.
+// D25: the searches use `Bytes.find_slice` and `Bytes.rfind_slice` (a vector scan and Two-Way, linear in the worst
+// case). In valid UTF-8 a match of a valid needle starts and ends between characters, so the byte offsets are the
+// offsets of characters.
+private def next_match :: ref utf8string -> ref utf8string -> own i64 -> i64
+fn next_match needle text start =
+	let bytes = Utf8String.as_bytes text
+	match Bytes.find_slice (Utf8String.as_bytes needle) (ref bytes[start ..< text.length]) with
+	| Maybe.Some at -> start + at
+	| Maybe.None -> -1
+
+/// The byte offset of the first occurrence of `needle` in `text`, or `None` when there is none; an empty `needle` is
+/// at 0. The search takes linear time in the worst case.
 ///
 /// ```tsuzuri run=3%20-1
 /// let at = Utf8String.find u8"l" u8"héllo" |> Maybe.default_value (-1)
@@ -37,31 +48,16 @@ fn boundary text offset = offset == 0 || offset == text.length || (text[offset] 
 /// $"{at} {missing}"
 /// ```
 def find :: ref utf8string -> ref utf8string -> Maybe<i64>
-fn find needle text =
-	let mut offset = 0
-	let mut result = Maybe.None
-	while offset <= text.length do
-		if matches_at needle text offset then
-			result = Maybe.Some offset
-			break
-		offset = offset + 1
-	result
+fn find needle text = Bytes.find_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
-/// The byte offset of the last occurrence of `needle` in `text`, or `None` when there is none.
+/// The byte offset of the last occurrence of `needle` in `text`, or `None` when there is none; an empty `needle` is at
+/// `text.length`. The search takes linear time in the worst case.
 ///
 /// ```tsuzuri run=3
 /// Utf8String.rfind u8"an" u8"banana" |> Maybe.default_value (-1)
 /// ```
 def rfind :: ref utf8string -> ref utf8string -> Maybe<i64>
-fn rfind needle text =
-	let mut offset = text.length
-	let mut result = Maybe.None
-	while offset >= 0 do
-		if matches_at needle text offset then
-			result = Maybe.Some offset
-			break
-		offset = offset - 1
-	result
+fn rfind needle text = Bytes.rfind_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
 /// Whether `needle` occurs in `text`.
 ///
@@ -188,23 +184,19 @@ fn split separator text =
 				index = next
 		Vec.to_array output
 	else
+		// The matches from the left that do not overlap: each search starts after the match before it.
 		let mut count = 1
-		let mut index = 0
-		while index <= text.length - separator.length do
-			if matches_at separator text index then
-				count = count + 1
-				index = index + separator.length
-			else index = index + 1
+		let mut at = next_match separator text 0
+		while at >= 0 do
+			count = count + 1
+			at = next_match separator text (at + separator.length)
 		let mut output: Vec<utf8string> = Vec.with_capacity count
 		let mut start = 0
-		let mut offset = 0
-		while offset <= text.length - separator.length do
-			// A match of a valid separator starts and ends between characters.
-			if matches_at separator text offset then
-				output = Vec.push_owned (Utf8String.__from_valid_slice start offset text) output
-				offset = offset + separator.length
-				start = offset
-			else offset = offset + 1
+		at = next_match separator text 0
+		while at >= 0 do
+			output = Vec.push_owned (Utf8String.__from_valid_slice start at text) output
+			start = at + separator.length
+			at = next_match separator text start
 		output = Vec.push_owned (Utf8String.__from_valid_slice start text.length text) output
 		Vec.to_array output
 
@@ -285,17 +277,14 @@ fn repeat count text =
 /// ```
 def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string
 fn replace needle replacement text =
+	// An empty needle occurs before each character and at the end.
 	let mut occurrences = 0
-	let mut offset = 0
-	while offset <= text.length do
-		if needle.length == 0 then
+	if needle.length == 0 then occurrences = char_count text + 1
+	else
+		let mut at = next_match needle text 0
+		while at >= 0 do
 			occurrences = occurrences + 1
-			if offset == text.length then break
-			match Utf8String.decode_at offset text with | (_, next) -> offset = next
-		elif matches_at needle text offset then
-			occurrences = occurrences + 1
-			offset = offset + needle.length
-		else offset = offset + 1
+			at = next_match needle text (at + needle.length)
 	let removed = Maybe.get (Int.checked_mul occurrences needle.length)
 	let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
 	let size = add_length (text.length - removed) inserted
@@ -312,14 +301,12 @@ fn replace needle replacement text =
 	else
 		// The bytes between two matches are copied as one range.
 		let mut start = 0
-		let mut index = 0
-		while index <= text.length - needle.length do
-			if matches_at needle text index then
-				append_range text start index (ref mut output)
-				Vec.extend_slice added (ref mut output)
-				index = index + needle.length
-				start = index
-			else index = index + 1
+		let mut at = next_match needle text 0
+		while at >= 0 do
+			append_range text start at (ref mut output)
+			Vec.extend_slice added (ref mut output)
+			start = at + needle.length
+			at = next_match needle text start
 		append_range text start text.length (ref mut output)
 	Utf8String.__from_valid_bytes (Vec.to_array output)
 

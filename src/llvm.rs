@@ -1058,6 +1058,8 @@ pub(crate) fn with_stack_checks(ir: String, bounds: StackBounds) -> String {
 mod anchor;
 #[path = "llvm_bulk.rs"]
 mod bulk;
+#[path = "llvm_bytes_search.rs"]
+mod bytes_search;
 #[path = "llvm_byvalue.rs"]
 pub(crate) mod byvalue;
 #[path = "llvm_channel.rs"]
@@ -8898,7 +8900,11 @@ fn emit_builtin(
         builtin if builtin.name().starts_with("Int.") => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
-        builtin if builtin.bytes_word().is_some() || builtin.bytes_push().is_some() => {
+        builtin
+            if builtin.bytes_word().is_some()
+                || builtin.bytes_push().is_some()
+                || builtin.is_bytes_search() =>
+        {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
         builtin if builtin.name().starts_with("Fixed.") => {
@@ -9203,6 +9209,8 @@ fn emit_typed_builtin(
         emitter.bytes_word_access(instance.builtin)
     } else if instance.builtin.bytes_push().is_some() {
         emitter.bytes_push(instance.builtin)
+    } else if instance.builtin.is_bytes_search() {
+        emitter.bytes_search(instance.builtin, ty)
     } else if instance.builtin.name().starts_with("Fixed.") {
         emitter.fixed_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Rational.") {

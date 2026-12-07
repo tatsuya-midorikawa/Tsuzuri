@@ -2309,6 +2309,19 @@ pub enum Builtin {
     BytesPushU32Be,
     BytesPushU64Le,
     BytesPushU64Be,
+    /// `Bytes.find_byte :: ubyte -> ref [ubyte] -> Maybe<i64>` (D25) and the other searches return the first (or,
+    /// `rfind_*`, the last) position of the byte (`find_byte2`, `find_byte3`: of any of the bytes) or of the needle
+    /// (`find_slice needle bytes`; an empty needle is at 0, or at the length for `rfind_slice`). Each scans the bytes
+    /// with 16-byte vectors (8-byte words on WebAssembly without simd128) and no bounds check, and `find_slice` is
+    /// Two-Way (linear in the worst case) after a vector filter of the needle's first and last bytes; none traps or
+    /// allocates. `find_byte_from start` searches the positions from `start` on (a negative start is 0).
+    BytesFindByte,
+    BytesFindByteFrom,
+    BytesFindByte2,
+    BytesFindByte3,
+    BytesRfindByte,
+    BytesFindSlice,
+    BytesRfindSlice,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).
