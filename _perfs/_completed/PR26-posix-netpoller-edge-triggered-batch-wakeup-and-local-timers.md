@@ -8,7 +8,7 @@
 | 規模 | L |
 | 依存 | [TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
-| 関連 | [PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../../_features/E22-net-buffer-io-and-nodelay.md), [E25](../../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
+| 関連 | [PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../../_features/E22-net-buffer-io-and-nodelay.md), [E25](../../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` / `fourneau-dragrace` ベンチマークにおける `std/Net` + `tzroutine` 実装と共有なし `kqueue` 実装の比較・プロファイルから起票） |
 | 承認 | 不要（公開 API・タイムアウト意味論・TZ08 並行クローズ契約を一切変えないランタイム内部実装の改善） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md) は Windows の `IOCP` 化と Linux の `io_uring` 対応を扱うが、macOS（`darwin-arm64`）の `kqueue` および Linux の `epoll`（コンテナの seccomp 等で `io_uring` が無効な環境を含む）は引き続き readiness ベースの POSIX ネットポーラーを使用する。
+[PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md) は Windows の `IOCP` 化と Linux の `io_uring` 対応を扱うが、macOS（`darwin-arm64`）の `kqueue` および Linux の `epoll`（コンテナの seccomp 等で `io_uring` が無効な環境を含む）は引き続き readiness ベースの POSIX ネットポーラーを使用する。
 
 本チケットでは、POSIX ネットポーラーおよびスケジューラ連携の以下 3 点を Go `runtime/netpoll` 水準へ引き上げ、標準 `std/Net` + `tzroutine` で書いたサーバーが生のイベントループ実装に匹敵するマルチコアスループットを出せるようにする：
 
@@ -79,7 +79,7 @@
 
 ## 対象外
 
-- Windows `IOCP` および Linux `io_uring` バックエンド（[PR21](../PR21-netpoller-windows-iocp-and-linux-io-uring.md) で扱う）。
+- Windows `IOCP` および Linux `io_uring` バックエンド（[PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md) で扱う）。
 
 ## 決定事項（実装時、委任で決定）
 

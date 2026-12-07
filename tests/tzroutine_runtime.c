@@ -36,6 +36,7 @@ static void urgent_kick_pause(void) __attribute__((unused));
 #include <fenv.h>
 #if !defined(_WIN32)
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #endif
@@ -3580,9 +3581,7 @@ static void test_netpoll_batch_and_local_timers(void) {
     void *scope = tsuzuri_tz_scope_enter();
     for (int i = 0; i < BATCH_N; i++) tsuzuri_tz_go(pr26_batch_worker, &items[i]);
     while (atomic_load(&tzr_sched.nnetwait) < BATCH_N) tzr_os_yield();
-#if !defined(_WIN32)
-    CHECK(pending_timers() == 0); /* socket timeouts did NOT enter global tzr_timers! */
-#endif
+    CHECK(pending_timers() == 0); /* socket timeouts use per-P heaps and never touch global tzr_timers! */
     for (int i = 0; i < BATCH_N; i++) CHECK(sock_write(items[i].fds[1], "B") == 1);
     join(scope);
     CHECK(atomic_load(&pr26_batch_done) == BATCH_N);
@@ -3615,6 +3614,230 @@ static void test_netpoll_batch_and_local_timers(void) {
     }
     netpoll_settled();
     printf("netpoll batch and local timers: ok\n");
+}
+
+/* PR21: high-concurrency socket scalability (500 concurrent connections with mixed data wakeup,
+ * concurrent close, and timeout expiry), simultaneous read+write on the same socket (testing
+ * Windows IOCP AFD mask upgrade via NtCancelIoFileEx and Linux io_uring multishot / epoll ET),
+ * and backend selection verification (IOCP on Windows, io_uring or TSUZURI_NETPOLL=epoll on Linux). */
+typedef struct {
+    sock fds[2];
+    int64_t handle;
+    int mode; /* 0 = data ready, 1 = concurrent close, 2 = timeout */
+} pr21_conn_item;
+static _Atomic int pr21_open_flags[512];
+static int32_t pr21_open_cb(int64_t handle, intptr_t descriptor) {
+    (void)descriptor;
+    int idx = (int)(handle - 5000);
+    return idx >= 0 && idx < 512 && atomic_load_explicit(&pr21_open_flags[idx], memory_order_acquire) != 0;
+}
+static _Atomic int64_t pr21_counts[3];
+static void pr21_conn_worker(void *env) {
+    pr21_conn_item *it = env;
+    int64_t timeout = it->mode == 2 ? 25000000LL : 5000000000LL;
+    for (;;) {
+        char b = 0;
+        int n = sock_read(it->fds[0], &b);
+        if (n == 1) {
+            CHECK(it->mode == 0 && b == 'Z');
+            atomic_fetch_add(&pr21_counts[0], 1);
+            return;
+        }
+        if (n == 0) {
+            CHECK(it->mode == 1);
+            atomic_fetch_add(&pr21_counts[1], 1);
+            return;
+        }
+        CHECK(sock_would_block());
+        int32_t waited = tzr_netpoll_wait((intptr_t)it->fds[0], 0, timeout, pr21_open_cb, it->handle);
+        CHECK(waited == 0 || waited == 1);
+        if (waited == 1) {
+            CHECK(it->mode == 2);
+            atomic_fetch_add(&pr21_counts[2], 1);
+            return;
+        }
+        if (!pr21_open_cb(it->handle, (intptr_t)it->fds[0])) {
+            CHECK(it->mode == 1);
+            atomic_fetch_add(&pr21_counts[1], 1);
+            return;
+        }
+    }
+}
+
+typedef struct {
+    sock fds[2];
+    int64_t handle;
+    _Atomic int reader_woke;
+    _Atomic int writer_woke;
+    size_t sent_before_block;
+} pr21_duplex_ctx;
+static void pr21_duplex_reader(void *env) {
+    pr21_duplex_ctx *ctx = env;
+    char b = 0;
+    for (;;) {
+        int n = sock_read(ctx->fds[0], &b);
+        if (n == 1) {
+            CHECK(b == 'R');
+            atomic_store_explicit(&ctx->reader_woke, 1, memory_order_release);
+            return;
+        }
+        CHECK(n < 0 && sock_would_block());
+        CHECK(tzr_netpoll_wait((intptr_t)ctx->fds[0], 0, 5000000000LL, pr21_open_cb, ctx->handle) == 0);
+    }
+}
+static void pr21_duplex_writer(void *env) {
+    pr21_duplex_ctx *ctx = env;
+    char chunk[4096];
+    memset(chunk, 'W', sizeof chunk);
+    for (;;) {
+#if defined(_WIN32)
+        int n = send(ctx->fds[0], chunk, (int)sizeof chunk, 0);
+#else
+        ssize_t n = send(ctx->fds[0], chunk, sizeof chunk, 0);
+#endif
+        if (n > 0) {
+            atomic_store_explicit(&ctx->writer_woke, 1, memory_order_release);
+            return;
+        }
+        CHECK(sock_would_block());
+        CHECK(tzr_netpoll_wait((intptr_t)ctx->fds[0], 1, 5000000000LL, pr21_open_cb, ctx->handle) == 0);
+    }
+}
+
+static void test_netpoll_high_concurrency_and_cancel(void) {
+    /* 1. Verify active backend matches platform and TSUZURI_NETPOLL setting. */
+    sock probe[2];
+    nonblocking_pair(probe);
+    atomic_store_explicit(&pr21_open_flags[0], 1, memory_order_release);
+    void *scope = tsuzuri_tz_scope_enter();
+    pr21_conn_item p0 = {.fds = {probe[0], probe[1]}, .handle = 5000, .mode = 0};
+    atomic_store(&pr21_counts[0], 0);
+    tsuzuri_tz_go(pr21_conn_worker, &p0);
+    while (atomic_load(&tzr_sched.nnetwait) == 0) tzr_os_yield();
+    CHECK(sock_write(probe[1], "Z") == 1);
+    join(scope);
+    tzr_netpoll_close((intptr_t)probe[0]);
+    sock_close(probe[0]);
+    sock_close(probe[1]);
+    const char *backend = tzr_netpoll_backend_name();
+#if defined(_WIN32)
+    CHECK(strcmp(backend, "iocp") == 0);
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+    CHECK(strcmp(backend, "kqueue") == 0);
+#elif defined(__linux__)
+    const char *pref = getenv("TSUZURI_NETPOLL");
+    if (pref != NULL && strcmp(pref, "epoll") == 0) CHECK(strcmp(backend, "epoll") == 0);
+    else CHECK(strcmp(backend, "io_uring") == 0 || strcmp(backend, "epoll") == 0);
+#endif
+
+    /* 2. Up to 500 concurrent connections (raising RLIMIT_NOFILE on POSIX where permitted, or
+     * scaling down if a sandbox caps FDs): 50% woken by data, 25% concurrent close, 25% timeout. */
+    int n_conns = 500;
+#if !defined(_WIN32)
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+            if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 1400) {
+                rlim_t target = 2048;
+                if (rl.rlim_max != RLIM_INFINITY && rl.rlim_max < target) target = rl.rlim_max;
+                if (target > rl.rlim_cur) {
+                    rl.rlim_cur = target;
+                    (void)setrlimit(RLIMIT_NOFILE, &rl);
+                    (void)getrlimit(RLIMIT_NOFILE, &rl);
+                }
+            }
+            if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 1400) {
+                int safe = ((int)rl.rlim_cur - 96) / 2;
+                if (safe < 40) safe = 40;
+                n_conns = (safe / 4) * 4;
+            }
+        }
+    }
+#endif
+    int n_data = n_conns / 2;
+    int n_close = n_conns / 4;
+    int n_timeout = n_conns - n_data - n_close;
+    pr21_conn_item *items = calloc((size_t)n_conns, sizeof *items);
+    CHECK(items != NULL);
+    for (int i = 0; i < 3; i++) atomic_store(&pr21_counts[i], 0);
+    for (int i = 0; i < n_conns; i++) {
+        nonblocking_pair(items[i].fds);
+        items[i].handle = 5000 + i;
+        items[i].mode = (i < n_data) ? 0 : (i < n_data + n_close) ? 1 : 2;
+        atomic_store_explicit(&pr21_open_flags[i], 1, memory_order_release);
+    }
+    scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < n_conns; i++) tsuzuri_tz_go(pr21_conn_worker, &items[i]);
+    while (atomic_load(&tzr_sched.nnetwait) < n_conns) tzr_os_yield();
+    CHECK(pending_timers() == 0);
+    for (int i = 0; i < n_data; i++) CHECK(sock_write(items[i].fds[1], "Z") == 1);
+    for (int i = n_data; i < n_data + n_close; i++) {
+        atomic_store_explicit(&pr21_open_flags[i], 0, memory_order_release);
+        tzr_netpoll_close((intptr_t)items[i].fds[0]);
+        sock_close(items[i].fds[0]);
+    }
+    join(scope);
+    CHECK(atomic_load(&pr21_counts[0]) == n_data);
+    CHECK(atomic_load(&pr21_counts[1]) == n_close);
+    CHECK(atomic_load(&pr21_counts[2]) == n_timeout);
+    for (int i = 0; i < n_conns; i++) {
+        if (i < n_data || i >= n_data + n_close) {
+            tzr_netpoll_close((intptr_t)items[i].fds[0]);
+            sock_close(items[i].fds[0]);
+        }
+        sock_close(items[i].fds[1]);
+    }
+    free(items);
+
+    /* 3. Simultaneous READ + WRITE waiters on the same socket (AFD mask upgrade / multishot). */
+    pr21_duplex_ctx dup = {.handle = 5500};
+    nonblocking_pair(dup.fds);
+    atomic_store_explicit(&pr21_open_flags[500], 1, memory_order_release);
+    atomic_store(&dup.reader_woke, 0);
+    atomic_store(&dup.writer_woke, 0);
+    /* Fill fds[0]'s send buffer until non-blocking send hits EAGAIN / WSAEWOULDBLOCK. */
+    char fill[16384];
+    memset(fill, 'F', sizeof fill);
+    dup.sent_before_block = 0;
+    for (;;) {
+#if defined(_WIN32)
+        int n = send(dup.fds[0], fill, (int)sizeof fill, 0);
+#else
+        ssize_t n = send(dup.fds[0], fill, sizeof fill, 0);
+#endif
+        if (n > 0) {
+            dup.sent_before_block += (size_t)n;
+            continue;
+        }
+        CHECK(sock_would_block());
+        break;
+    }
+    scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(pr21_duplex_reader, &dup);
+    while (atomic_load(&tzr_sched.nnetwait) < 1) tzr_os_yield();
+    tsuzuri_tz_go(pr21_duplex_writer, &dup);
+    while (atomic_load(&tzr_sched.nnetwait) < 2) tzr_os_yield();
+    /* Wake reader first while send buffer is still full. */
+    CHECK(sock_write(dup.fds[1], "R") == 1);
+    while (!atomic_load_explicit(&dup.reader_woke, memory_order_acquire)) tzr_os_yield();
+    /* Now drain the send buffer on the peer so the writer wakes up. */
+    char drain[16384];
+    size_t drained = 0;
+    while (!atomic_load_explicit(&dup.writer_woke, memory_order_acquire) || drained < dup.sent_before_block) {
+#if defined(_WIN32)
+        int n = recv(dup.fds[1], drain, (int)sizeof drain, 0);
+#else
+        ssize_t n = recv(dup.fds[1], drain, sizeof drain, 0);
+#endif
+        if (n > 0) drained += (size_t)n;
+        else tzr_os_yield();
+    }
+    join(scope);
+    tzr_netpoll_close((intptr_t)dup.fds[0]);
+    sock_close(dup.fds[0]);
+    sock_close(dup.fds[1]);
+    netpoll_settled();
+    printf("netpoll high concurrency and cancel (%s): ok\n", backend);
 }
 
 /* 32. DataChannel on the scheduler (TZ12): the block that the generated code makes (the header of ten
@@ -5071,6 +5294,7 @@ int main(int argc, char **argv) {
     RUN("netpoll_race", test_netpoll_race());
     RUN("netpoll_et_keepalive", test_netpoll_et_keepalive());
     RUN("netpoll_batch_and_local_timers", test_netpoll_batch_and_local_timers());
+    RUN("netpoll_high_concurrency_and_cancel", test_netpoll_high_concurrency_and_cancel());
     RUN("preempt_flag", test_preempt_flag());
     RUN("preempt_sysmon", test_preempt_sysmon());
     RUN("preempt_async", test_preempt_async());

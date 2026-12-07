@@ -375,4 +375,153 @@ static inline void tzr_lock_stack_guarantee(size_t reserve) {
     (void)SetThreadStackGuarantee(&guarantee);
 }
 
+#if defined(TZ_NET_WINSOCK)
+/* PR21 Phase 1: Win32/NT IOCP + AFD poll primitives for the Windows netpoller. Self-contained types
+ * avoid <winternl.h> / <mswsock.h> divergence between the Windows SDK and MinGW-w64 (zig cc), and
+ * ntdll.dll is resolved dynamically so no extra import library is required. */
+typedef LONG tzr_ntstatus;
+#define TZR_STATUS_SUCCESS             ((tzr_ntstatus)0x00000000L)
+#define TZR_STATUS_PENDING             ((tzr_ntstatus)0x00000103L)
+#define TZR_STATUS_CANCELLED           ((tzr_ntstatus)0xC0000120L)
+#define TZR_NT_SUCCESS(s)              ((tzr_ntstatus)(s) >= 0)
+
+#define TZR_OBJ_CASE_INSENSITIVE       0x00000040UL
+#define TZR_FILE_OPEN                  0x00000001UL
+#define TZR_IOCTL_AFD_POLL             0x00012024UL
+
+#define TZR_AFD_POLL_RECEIVE           0x0001UL
+#define TZR_AFD_POLL_RECEIVE_EXPEDITED 0x0002UL
+#define TZR_AFD_POLL_SEND              0x0004UL
+#define TZR_AFD_POLL_DISCONNECT        0x0008UL
+#define TZR_AFD_POLL_ABORT             0x0010UL
+#define TZR_AFD_POLL_LOCAL_CLOSE       0x0020UL
+#define TZR_AFD_POLL_CONNECT           0x0040UL
+#define TZR_AFD_POLL_ACCEPT            0x0080UL
+#define TZR_AFD_POLL_CONNECT_FAIL      0x0100UL
+
+#define TZR_SIO_BSP_HANDLE             0x4800001BUL
+#define TZR_SIO_BSP_HANDLE_POLL        0x4800001DUL
+#define TZR_SIO_BASE_HANDLE            0x48000022UL
+
+#ifndef FILE_SKIP_SET_EVENT_ON_HANDLE
+#define FILE_SKIP_SET_EVENT_ON_HANDLE  0x02
+#endif
+
+typedef struct {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+} tzr_unicode_string;
+
+typedef struct {
+    ULONG Length;
+    HANDLE RootDirectory;
+    tzr_unicode_string *ObjectName;
+    ULONG Attributes;
+    PVOID SecurityDescriptor;
+    PVOID SecurityQualityOfService;
+} tzr_object_attributes;
+
+typedef struct {
+    union {
+        tzr_ntstatus Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+} tzr_io_status_block;
+
+typedef struct {
+    HANDLE Handle;
+    ULONG Events;
+    tzr_ntstatus Status;
+} tzr_afd_poll_handle_info;
+
+typedef struct {
+    LARGE_INTEGER Timeout;
+    ULONG NumberOfHandles;
+    ULONG Exclusive;
+    tzr_afd_poll_handle_info Handles[1];
+} tzr_afd_poll_info;
+
+_Static_assert(sizeof(tzr_unicode_string) == 16, "tzr_unicode_string ABI size");
+_Static_assert(sizeof(tzr_object_attributes) == 48, "tzr_object_attributes ABI size");
+_Static_assert(sizeof(tzr_io_status_block) == 16, "tzr_io_status_block ABI size");
+_Static_assert(sizeof(tzr_afd_poll_handle_info) == 16, "tzr_afd_poll_handle_info ABI size");
+_Static_assert(sizeof(tzr_afd_poll_info) == 32, "tzr_afd_poll_info ABI size");
+
+typedef tzr_ntstatus (NTAPI *tzr_nt_create_file_fn)(
+    HANDLE *, ACCESS_MASK, tzr_object_attributes *, tzr_io_status_block *,
+    LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+typedef tzr_ntstatus (NTAPI *tzr_nt_device_io_control_file_fn)(
+    HANDLE, HANDLE, PVOID, PVOID, tzr_io_status_block *, ULONG, PVOID, ULONG, PVOID, ULONG);
+typedef tzr_ntstatus (NTAPI *tzr_nt_cancel_io_file_ex_fn)(
+    HANDLE, tzr_io_status_block *, tzr_io_status_block *);
+
+typedef struct {
+    tzr_nt_create_file_fn create_file;
+    tzr_nt_device_io_control_file_fn device_io_control;
+    tzr_nt_cancel_io_file_ex_fn cancel_io_ex;
+} tzr_nt_afd_api;
+
+static int tzr_nt_afd_load(tzr_nt_afd_api *api) {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == NULL) return 0;
+    api->create_file = (tzr_nt_create_file_fn)(void *)GetProcAddress(ntdll, "NtCreateFile");
+    api->device_io_control = (tzr_nt_device_io_control_file_fn)(void *)GetProcAddress(ntdll, "NtDeviceIoControlFile");
+    api->cancel_io_ex = (tzr_nt_cancel_io_file_ex_fn)(void *)GetProcAddress(ntdll, "NtCancelIoFileEx");
+    return api->create_file != NULL && api->device_io_control != NULL && api->cancel_io_ex != NULL;
+}
+
+static HANDLE tzr_win_afd_open(const tzr_nt_afd_api *api) {
+    static WCHAR device_path[] = L"\\Device\\Afd\\Tsuzuri";
+    tzr_unicode_string name;
+    name.Length = (USHORT)(sizeof(device_path) - sizeof(WCHAR));
+    name.MaximumLength = (USHORT)sizeof(device_path);
+    name.Buffer = device_path;
+    tzr_object_attributes attr;
+    ZeroMemory(&attr, sizeof attr);
+    attr.Length = sizeof attr;
+    attr.ObjectName = &name;
+    attr.Attributes = TZR_OBJ_CASE_INSENSITIVE;
+    tzr_io_status_block iosb;
+    ZeroMemory(&iosb, sizeof iosb);
+    HANDLE handle = NULL;
+    tzr_ntstatus st = api->create_file(
+        &handle,
+        SYNCHRONIZE,
+        &attr,
+        &iosb,
+        NULL,
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        TZR_FILE_OPEN,
+        0,
+        NULL,
+        0);
+    if (!TZR_NT_SUCCESS(st) || handle == NULL || handle == INVALID_HANDLE_VALUE) return NULL;
+    (void)SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+    (void)SetFileCompletionNotificationModes(handle, FILE_SKIP_SET_EVENT_ON_HANDLE);
+    return handle;
+}
+
+/* Resolves the underlying AFD base socket handle (unwrapping any Winsock LSP layer). */
+static HANDLE tzr_win_base_socket(SOCKET sock) {
+    SOCKET base = INVALID_SOCKET;
+    DWORD bytes = 0;
+    if (WSAIoctl(sock, TZR_SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &bytes, NULL, NULL) == 0
+        && base != INVALID_SOCKET) {
+        return (HANDLE)base;
+    }
+    if (WSAIoctl(sock, TZR_SIO_BSP_HANDLE_POLL, NULL, 0, &base, sizeof base, &bytes, NULL, NULL) == 0
+        && base != INVALID_SOCKET) {
+        return (HANDLE)base;
+    }
+    if (WSAIoctl(sock, TZR_SIO_BSP_HANDLE, NULL, 0, &base, sizeof base, &bytes, NULL, NULL) == 0
+        && base != INVALID_SOCKET) {
+        return (HANDLE)base;
+    }
+    return (HANDLE)sock;
+}
+#endif /* TZ_NET_WINSOCK */
+
 #endif

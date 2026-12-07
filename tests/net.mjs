@@ -731,7 +731,137 @@ try {
         assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`, `pr26 ${optimization} ${procs}`);
       }
     }
-    console.log("Net tzroutines: an echo server with a tzroutine per connection and 100 clients, a read timeout, and PR26 Keep-Alive/pipelined/half-close passed with 1 and 4 Ps at -O0 and -O3");
+    // PR21: full socket matrix on tzroutines (TCP accept/connect/refused/backpressure-write/concurrent-close + UDP recv/send/timeout)
+    // exercising Windows IOCP (AFD poll) and Linux io_uring + epoll fallback.
+    const pr21Project = join(root, "pr21-matrix");
+    mkdirSync(pr21Project, { recursive: true });
+    writeFileSync(join(pr21Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    // 1. TCP refused connect on a tzroutine (AFD_POLL_CONNECT_FAIL on Windows IOCP)
+    let! dead_l = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let dead_listener = Result.get dead_l
+    let dead_addr = Net.local_addr dead_listener
+    let! _cl_dead = Net.close_listener dead_listener
+    let refused_ch: Channel<string> = Channel.make 1
+    let refused_out = Channel.share refused_ch
+    tzroutine {
+        let! res = Net.connect dead_addr (Maybe.Some 5000)
+        Channel.send refused_out (match res with
+            | Result.Ok s ->
+                let! _c = Net.close s
+                "connected"
+            | Result.Error err -> to_string (Net.error_kind err))
+    }
+    let refused_kind = Maybe.get (Channel.recv refused_ch)
+    assert (refused_kind == "ConnectionRefused")
+
+    // 2. UDP send_to / recv_from + timeout on tzroutines
+    let any_udp = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let! ua_res = Net.bind_udp any_udp
+    let ua = Result.get ua_res
+    let! ub_res = Net.bind_udp any_udp
+    let ub = Result.get ub_res
+    let ua_addr = Net.udp_local_addr ua
+    let ub_addr = Net.udp_local_addr ub
+    let udp_ch: Channel<i64> = Channel.make 1
+    let udp_out = Channel.share udp_ch
+    tzroutine {
+        let! got = Net.recv_from ub 64 (Maybe.Some 5000)
+        match got with
+        | Result.Ok (bytes, from) ->
+            let! _sent = Net.send_to ub bytes from
+            Channel.send udp_out bytes.length
+        | Result.Error _ -> Channel.send udp_out (-1)
+    }
+    Time.sleep (5 * Time.millisecond())
+    let! _us = Net.send_to ua (Utf8String.to_bytes u8"hello-udp") ub_addr
+    let! ureply = Net.recv_from ua 64 (Maybe.Some 5000)
+    let ureply_len = match ureply with
+        | Result.Ok (bytes, _) -> bytes.length
+        | Result.Error _ -> -1
+    assert (Maybe.get (Channel.recv udp_ch) == 9 && ureply_len == 9)
+    let! uquiet = Net.recv_from ua 64 (Maybe.Some 25)
+    match uquiet with
+    | Result.Error err -> assert (to_string (Net.error_kind err) == "TimedOut")
+    | Result.Ok _ -> assert false
+    let! _cu1 = Net.close_udp ua
+    let! _cu2 = Net.close_udp ub
+
+    // 3. Large stream write backpressure on tzroutines (1 MiB) + 64 concurrent echo clients + 16 concurrent closes
+    let! b_res = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get b_res
+    let addr = Net.local_addr listener
+    let big_ch: Channel<i64> = Channel.make 1
+    let big_out = Channel.share big_ch
+    tzroutine {
+        let! acc = Net.accept listener (Maybe.Some 5000)
+        let s = Result.get acc
+        let mut got = 0
+        while got < 1048576 do
+            let! r = Net.read s 16384 (Maybe.Some 5000)
+            let b = Result.get r
+            assert (b.length > 0)
+            got = got + b.length
+        let! _c = Net.close s
+        Channel.send big_out got
+    }
+    tzroutine {
+        let! conn = Net.connect addr (Maybe.Some 5000)
+        let s = Result.get conn
+        for _k in 0 ..< 16 do
+            let chunk = Array.init 65536 (\\i -> (i % 251) as ubyte)
+            let! w = Net.write s chunk (Maybe.Some 5000)
+            assert (Result.is_ok (ref w))
+        let! _c = Net.close s
+    }
+    assert (Maybe.get (Channel.recv big_ch) == 1048576)
+
+    // 4. 16 concurrent close-while-waiting streams
+    let cl_ch: Channel<i64> = Channel.make 16
+    for _i in 0 ..< 16 do
+        let! c_res = Net.connect addr (Maybe.Some 5000)
+        let c = Result.get c_res
+        let! a_res = Net.accept listener (Maybe.Some 5000)
+        let s = Result.get a_res
+        let out = Channel.share cl_ch
+        tzroutine {
+            let! r = Net.read s 16 (Maybe.Some 5000)
+            Channel.send out (match r with
+                | Result.Error err -> match err.kind with
+                    | Os.InvalidInput -> 1
+                    | _ -> 0
+                | Result.Ok _ -> 0)
+        }
+        Time.sleep (2 * Time.millisecond())
+        let! _cs = Net.close s
+        let! _cc = Net.close c
+    let mut closed_ok = 0
+    for _i in 0 ..< 16 do
+        closed_ok = closed_ok + Maybe.get (Channel.recv cl_ch)
+    assert (closed_ok == 16)
+    let! _cl = Net.close_listener listener
+    do! IO.writeln "pr21-matrix-ok"
+    0
+`);
+    const netpollModes = process.platform === "linux" ? [{}, { TSUZURI_NETPOLL: "epoll" }] : [{}];
+    for (const optimization of optimizations) {
+      const mExe = build(pr21Project, optimization);
+      for (const extraEnv of netpollModes) {
+        for (const procs of ["1", "4"]) {
+          const outcome = execute(mExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: procs, ...extraEnv } });
+          assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "pr21-matrix-ok\n", `pr21 ${optimization} ${procs} ${JSON.stringify(extraEnv)}`);
+        }
+      }
+    }
+    if (process.platform === "linux") {
+      // Also run net_tzroutine and pr26-keepalive under explicit TSUZURI_NETPOLL=epoll fallback on Linux.
+      const tzExe = build(project, "-O3");
+      const outTz = execute(tzExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" } });
+      assert.equal(outTz.stdout.replace(/\r\n/g, "\n"), "echoes: 100\nread: TimedOut, others ran: true\nread across a close: closed\n");
+      const kaExe = build(pr26Project, "-O3");
+      const outKa = execute(kaExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" } });
+      assert.equal(outKa.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`);
+    }
+    console.log("Net tzroutines: an echo server with a tzroutine per connection and 100 clients, a read timeout, PR26 Keep-Alive/pipelined/half-close, and PR21 IOCP/io_uring matrix passed with 1 and 4 Ps at -O0 and -O3");
   }
 
   // The socket cases that run on every platform, Windows too, whose runtime skips a connection reset before the accept and
