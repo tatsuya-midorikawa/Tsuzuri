@@ -110,6 +110,14 @@ enum Task<'a> {
     Bind(usize),
     /// Stores the value on the stack in a local and pushes unit.
     Assign(usize, &'a TypedExpr),
+    /// Stores the value on the stack into a field or element of a local and pushes unit.
+    AssignPlace(&'a TypedExpr),
+    /// Finishes `left |> right` once `left` and any pre-applied arguments of `right` are on the stack.
+    FinishPipe(&'a TypedExpr),
+    /// Evaluates a shared slice of a local place without cloning the whole container.
+    SlicePlace(&'a TypedExpr),
+    /// Evaluates a shared slice of a constant without cloning the whole constant.
+    SliceConst(&'a TypedExpr, usize),
     /// Drops the value on top of the stack.
     Discard,
     /// Ends a call: the result stays, the frame goes.
@@ -126,12 +134,14 @@ enum Task<'a> {
     EachStart(&'a TypedExpr),
     /// Starts `new [T](n, f)` with the length on the stack.
     FillStart(&'a TypedExpr),
-    /// Computes element `next` of `new [T](n, f)`; the elements so far are above `base`.
+    /// Computes element `next` of `new [T](n, f)` or `FixedArray.init f`; elements so far are above `base`.
     Fill {
         expression: &'a TypedExpr,
+        initializer: &'a TypedExpr,
         next: usize,
         length: usize,
         base: usize,
+        fixed: bool,
     },
     /// Binds the subject of a `match`, which is on the stack, and tries the first arm.
     Subject(&'a TypedExpr),
@@ -251,6 +261,10 @@ impl<'a> Run<'a, '_> {
                 self.unit(expression);
                 Ok(())
             }
+            Task::AssignPlace(expression) => self.assign_place(expression),
+            Task::FinishPipe(expression) => self.finish_pipe(expression),
+            Task::SlicePlace(expression) => self.slice_place(expression),
+            Task::SliceConst(expression, id) => self.slice_const(expression, id),
             Task::Discard => {
                 self.stack.pop();
                 Ok(())
@@ -271,10 +285,12 @@ impl<'a> Run<'a, '_> {
             Task::FillStart(expression) => self.fill_start(expression),
             Task::Fill {
                 expression,
+                initializer,
                 next,
                 length,
                 base,
-            } => self.fill(expression, next, length, base),
+                fixed,
+            } => self.fill(expression, initializer, next, length, base, fixed),
             Task::Subject(expression) => self.subject(expression),
             Task::Arm(cursor) => self.arm(cursor),
             Task::Test(cursor) => self.test(cursor),
@@ -355,7 +371,21 @@ impl<'a> Run<'a, '_> {
                 self.tasks.push(Task::Finish(expression));
                 self.tasks.push(Task::Eval(operand));
             }
-            K::Binary(BinaryOp::Pipe, ..) => return Err(unsupported(span)),
+            K::Binary(BinaryOp::Pipe, left, right) => {
+                if let K::Function(FunctionRef::Builtin(instance)) =
+                    &rules::peel_callable_cast(right).kind
+                    && instance.builtin == Builtin::FixedArrayInit
+                {
+                    return self.start_fixed_array_init(expression, left);
+                }
+                self.tasks.push(Task::FinishPipe(expression));
+                if let K::Call(_, pre_args) = &right.kind {
+                    for argument in pre_args.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                self.tasks.push(Task::Eval(left));
+            }
             K::Binary(BinaryOp::And | BinaryOp::Or, left, _) => {
                 self.tasks.push(Task::Logic(expression));
                 self.tasks.push(Task::Eval(left));
@@ -404,28 +434,97 @@ impl<'a> Run<'a, '_> {
                 return self.jump(matches!(expression.kind, K::Break), expression);
             }
             K::Assign(target, value) => {
-                let K::Local(id) = target.kind else {
-                    return Err(unsupported(span));
-                };
-                self.tasks.push(Task::Assign(id, expression));
-                self.tasks.push(Task::Eval(value));
+                if let K::Local(id) = target.kind {
+                    self.tasks.push(Task::Assign(id, expression));
+                    self.tasks.push(Task::Eval(value));
+                } else {
+                    let Some((_, steps)) = Self::assign_steps(target) else {
+                        return Err(unsupported(span));
+                    };
+                    self.tasks.push(Task::AssignPlace(expression));
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    self.tasks.push(Task::Eval(value));
+                }
             }
             K::NewArray(length, _) => {
                 self.tasks.push(Task::FillStart(expression));
                 self.tasks.push(Task::Eval(length));
             }
-            K::Call(callee, arguments) => {
-                let K::Function(FunctionRef::User(id)) = callee.kind else {
-                    return Err(unsupported(span));
-                };
-                if !self.machine.const_functions.contains(&id)
-                    || arguments.len() != self.machine.functions[id].parameters.len()
+            K::Call(callee, arguments) => match &callee.kind {
+                K::Function(FunctionRef::User(id))
+                    if self.machine.const_functions.contains(id)
+                        && arguments.len() == self.machine.functions[*id].parameters.len() =>
                 {
+                    self.tasks.push(Task::Invoke(expression));
+                    for argument in arguments.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                K::Function(FunctionRef::User(id))
+                    if rules::const_std_string_op(&self.machine.functions[*id]).is_some()
+                        && arguments.len() == 3 =>
+                {
+                    self.tasks.push(Task::Finish(expression));
+                    for argument in arguments.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                K::Function(FunctionRef::Builtin(instance))
+                    if instance.builtin == Builtin::FixedArrayInit && arguments.len() == 1 =>
+                {
+                    return self.start_fixed_array_init(expression, &arguments[0]);
+                }
+                K::Function(FunctionRef::Builtin(instance))
+                    if rules::is_const_builtin(instance.builtin)
+                        && arguments.len() == instance.builtin.scheme().parameters.len() =>
+                {
+                    self.tasks.push(Task::Finish(expression));
+                    for argument in arguments.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                _ => return Err(unsupported(span)),
+            },
+            K::Slice { value, start, end } => {
+                if expression.ty.is_view() || expression.ty.slice_element().is_none() {
                     return Err(unsupported(span));
                 }
-                self.tasks.push(Task::Invoke(expression));
-                for argument in arguments.iter().rev() {
-                    self.tasks.push(Task::Eval(argument));
+                if let Some(id) =
+                    constant_id(value).filter(|id| self.machine.constants.contains(id))
+                {
+                    self.tasks.push(Task::SliceConst(expression, id));
+                    if let Some(end) = end {
+                        self.tasks.push(Task::Eval(bound_inner(end)));
+                    }
+                    if let Some(start) = start {
+                        self.tasks.push(Task::Eval(bound_inner(start)));
+                    }
+                } else if let Some((_, steps, Read::Value)) = Self::place_of(value) {
+                    self.tasks.push(Task::SlicePlace(expression));
+                    if let Some(end) = end {
+                        self.tasks.push(Task::Eval(bound_inner(end)));
+                    }
+                    if let Some(start) = start {
+                        self.tasks.push(Task::Eval(bound_inner(start)));
+                    }
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                } else {
+                    self.tasks.push(Task::Finish(expression));
+                    if let Some(end) = end {
+                        self.tasks.push(Task::Eval(bound_inner(end)));
+                    }
+                    if let Some(start) = start {
+                        self.tasks.push(Task::Eval(bound_inner(start)));
+                    }
+                    self.tasks.push(Task::Eval(value));
                 }
             }
             K::Index(..)
@@ -433,7 +532,11 @@ impl<'a> Run<'a, '_> {
             | K::Length(_)
             | K::StringLength(_)
             | K::UnionTag(_)
-            | K::UnionPayload { .. } => return self.eval_projection(expression),
+            | K::UnionPayload { .. }
+            | K::Borrow(_, false)
+            | K::BorrowOperand(_)
+            | K::Dereference(_)
+            | K::ReferenceOperand(_) => return self.eval_projection(expression),
             K::Array(values) | K::Tuple(values) => {
                 self.tasks.push(Task::Finish(expression));
                 for value in values.iter().rev() {
@@ -477,12 +580,8 @@ impl<'a> Run<'a, '_> {
             | K::List(_)
             | K::ListTail(..)
             | K::NewList(..)
-            | K::Slice { .. }
             | K::FromEnd { .. }
-            | K::Borrow(..)
-            | K::BorrowOperand(_)
-            | K::Dereference(_)
-            | K::ReferenceOperand(_)
+            | K::Borrow(_, true)
             | K::CaseConstructor { .. }
             | K::Checked(_)
             | K::Try(_)
@@ -604,6 +703,56 @@ impl<'a> Run<'a, '_> {
                         case_id,
                         payload: present.then(|| Box::new(children.remove(0))),
                     })?;
+                self.stack.push(value);
+            }
+            K::Call(callee, arguments) => match &callee.kind {
+                K::Function(FunctionRef::Builtin(instance)) => {
+                    let args = self.take(arguments.len());
+                    let value = self.eval_builtin(instance, args, expression)?;
+                    self.stack.push(value);
+                }
+                K::Function(FunctionRef::User(id)) => {
+                    let Some(op) = rules::const_std_string_op(&self.machine.functions[*id]) else {
+                        return Err(unsupported(span));
+                    };
+                    let args = self.take(arguments.len());
+                    let value = self.eval_std_string_op(op, args, expression)?;
+                    self.stack.push(value);
+                }
+                _ => return Err(unsupported(span)),
+            },
+            K::Slice { start, end, .. } => {
+                let raw_end = match end {
+                    Some(_) => {
+                        Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?)
+                    }
+                    None => None,
+                };
+                let raw_start = match start {
+                    Some(_) => {
+                        Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?)
+                    }
+                    None => None,
+                };
+                let base = self.pop(span)?;
+                let (K::Array(items) | K::Tuple(items)) = base.expr.kind else {
+                    return Err(unsupported(span));
+                };
+                let (lo, hi) = slice_bounds(
+                    start.as_deref(),
+                    raw_start,
+                    end.as_deref(),
+                    raw_end,
+                    items.len(),
+                    span,
+                )?;
+                let selected: Vec<Value> = items
+                    .into_iter()
+                    .skip(lo)
+                    .take(hi - lo)
+                    .map(Value::measured)
+                    .collect();
+                let value = self.aggregate(expression, selected, TypedExprKind::Array)?;
                 self.stack.push(value);
             }
             K::Index(..)
@@ -951,8 +1100,35 @@ impl<'a> Run<'a, '_> {
         Ok(())
     }
 
+    fn start_fixed_array_init(
+        &mut self,
+        expression: &'a TypedExpr,
+        initializer: &'a TypedExpr,
+    ) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let Some(length) = expression.ty.fixed_length() else {
+            return Err(unsupported(span));
+        };
+        let length = usize::try_from(length).map_err(|_| limit(span))?;
+        if length > *self.machine.remaining {
+            return Err(limit(span));
+        }
+        self.tasks.push(Task::Fill {
+            expression,
+            initializer: rules::peel_callable_cast(initializer),
+            next: 0,
+            length,
+            base: self.stack.len(),
+            fixed: true,
+        });
+        Ok(())
+    }
+
     fn fill_start(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
         let span = expression.span;
+        let TypedExprKind::NewArray(_, initializer) = &expression.kind else {
+            return Err(unsupported(span));
+        };
         let length = self.pop(span)?;
         let Some(length) = integer(&length.expr) else {
             return Err(unsupported(span));
@@ -969,9 +1145,11 @@ impl<'a> Run<'a, '_> {
         }
         self.tasks.push(Task::Fill {
             expression,
+            initializer: rules::peel_callable_cast(initializer),
             next: 0,
             length,
             base: self.stack.len(),
+            fixed: false,
         });
         Ok(())
     }
@@ -979,25 +1157,31 @@ impl<'a> Run<'a, '_> {
     fn fill(
         &mut self,
         expression: &'a TypedExpr,
+        initializer: &'a TypedExpr,
         next: usize,
         length: usize,
         base: usize,
+        fixed: bool,
     ) -> Result<(), Diagnostic> {
         let span = expression.span;
         if next == length {
             let items = self.stack.split_off(base);
-            let value = self.aggregate(expression, items, TypedExprKind::Array)?;
+            let make = if fixed {
+                TypedExprKind::Tuple
+            } else {
+                TypedExprKind::Array
+            };
+            let value = self.aggregate(expression, items, make)?;
             self.stack.push(value);
             return Ok(());
         }
-        let TypedExprKind::NewArray(_, initializer) = &expression.kind else {
-            return Err(unsupported(span));
-        };
         self.tasks.push(Task::Fill {
             expression,
+            initializer,
             next: next + 1,
             length,
             base,
+            fixed,
         });
         match &initializer.kind {
             TypedExprKind::Lambda {
@@ -1027,6 +1211,34 @@ impl<'a> Run<'a, '_> {
                     },
                 );
                 self.call(*id, vec![index], span)
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if rules::is_const_builtin(instance.builtin)
+                    && instance.builtin != Builtin::FixedArrayInit
+                    && instance.builtin.scheme().parameters.len() == 1 =>
+            {
+                let Some(element_ty) = (match &expression.ty {
+                    Type::Array(el) | Type::FixedArray(el, _) => Some(el.as_ref().clone()),
+                    _ => None,
+                }) else {
+                    return Err(unsupported(span));
+                };
+                let index = Value::leaf(
+                    TypedExprKind::Int(next as u128),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::I64,
+                        span,
+                    },
+                );
+                let element_template = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: element_ty,
+                    span,
+                };
+                let value = self.eval_builtin(instance, vec![index], &element_template)?;
+                self.stack.push(value);
+                Ok(())
             }
             _ => Err(unsupported(span)),
         }
@@ -1180,18 +1392,28 @@ impl<'a> Run<'a, '_> {
     /// array does not copy the array; any other base is evaluated whole first.
     fn eval_projection(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
         let Some((_, steps, _)) = Self::place_of(expression) else {
-            self.tasks.push(Task::Finish(expression));
             use TypedExprKind as K;
             match &expression.kind {
+                K::Borrow(base, false)
+                | K::BorrowOperand(base)
+                | K::Dereference(base)
+                | K::ReferenceOperand(base) => {
+                    self.tasks.push(Task::Relabel(expression));
+                    self.tasks.push(Task::Eval(base));
+                }
                 K::Index(base, index) => {
-                    self.tasks.push(Task::Eval(index));
+                    self.tasks.push(Task::Finish(expression));
+                    self.tasks.push(Task::Eval(bound_inner(index)));
                     self.tasks.push(Task::Eval(base));
                 }
                 K::Field(base, _)
                 | K::Length(base)
                 | K::StringLength(base)
                 | K::UnionTag(base)
-                | K::UnionPayload { value: base, .. } => self.tasks.push(Task::Eval(base)),
+                | K::UnionPayload { value: base, .. } => {
+                    self.tasks.push(Task::Finish(expression));
+                    self.tasks.push(Task::Eval(base));
+                }
                 _ => return Err(unsupported(expression.span)),
             }
             return Ok(());
@@ -1199,7 +1421,7 @@ impl<'a> Run<'a, '_> {
         self.tasks.push(Task::Place(expression));
         for step in steps.iter().rev() {
             if let Step::Index(index) = step {
-                self.tasks.push(Task::Eval(index));
+                self.tasks.push(Task::Eval(bound_inner(index)));
             }
         }
         Ok(())
@@ -1245,7 +1467,7 @@ impl<'a> Run<'a, '_> {
                         ..
                     },
                 ) => current = payload,
-                (Step::Index(_), kind) => {
+                (Step::Index(index_expr), kind) => {
                     let index = indices.next().and_then(|value| integer(&value.expr));
                     let Some(index) = index else {
                         return Err(unsupported(span));
@@ -1253,16 +1475,17 @@ impl<'a> Run<'a, '_> {
                     match kind {
                         // A fixed-length array literal is a tuple-like node of the array type.
                         TypedExprKind::Array(items) | TypedExprKind::Tuple(items) => {
-                            let Some(item) = usize::try_from(index)
-                                .ok()
-                                .and_then(|index| items.get(index))
+                            let pos = resolve_bound(index_expr, index, items.len());
+                            let Some(item) =
+                                usize::try_from(pos).ok().and_then(|index| items.get(index))
                             else {
                                 return Err(out_of_bounds(span));
                             };
                             current = item;
                         }
                         TypedExprKind::String(text) => {
-                            scalar = Some(string_unit(text, index, expression)?);
+                            let pos = resolve_bound(index_expr, index, string_length(text));
+                            scalar = Some(string_unit(text, u128::from(pos), expression)?);
                         }
                         _ => return Err(unsupported(span)),
                     }
@@ -1313,7 +1536,7 @@ impl<'a> Run<'a, '_> {
         use TypedExprKind as K;
         let span = expression.span;
         let value = match &expression.kind {
-            K::Index(..) => {
+            K::Index(_, index_expr) => {
                 let index = self.pop(span)?;
                 let base = self.pop(span)?;
                 let Some(index) = integer(&index.expr) else {
@@ -1321,7 +1544,8 @@ impl<'a> Run<'a, '_> {
                 };
                 match base.expr.kind {
                     K::Array(items) | K::Tuple(items) => {
-                        let Some(item) = usize::try_from(index)
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) = usize::try_from(pos)
                             .ok()
                             .and_then(|index| items.into_iter().nth(index))
                         else {
@@ -1330,7 +1554,11 @@ impl<'a> Run<'a, '_> {
                         Value::measured(item).relabel(expression)
                     }
                     K::String(text) => {
-                        Value::leaf(string_unit(&text, index, expression)?.kind, expression)
+                        let pos = resolve_bound(index_expr, index, string_length(&text));
+                        Value::leaf(
+                            string_unit(&text, u128::from(pos), expression)?.kind,
+                            expression,
+                        )
                     }
                     _ => return Err(unsupported(span)),
                 }
@@ -1387,6 +1615,857 @@ impl<'a> Run<'a, '_> {
         self.stack.push(value);
         Ok(())
     }
+
+    fn assign_steps(target: &'a TypedExpr) -> Option<(usize, Vec<Step<'a>>)> {
+        use TypedExprKind as K;
+        let mut current = target;
+        let mut steps = Vec::new();
+        loop {
+            match &current.kind {
+                K::Local(id) => {
+                    steps.reverse();
+                    return Some((*id, steps));
+                }
+                K::Field(base, index) => {
+                    steps.push(Step::Field(*index));
+                    current = base;
+                }
+                K::Index(base, index) => {
+                    steps.push(Step::Index(index));
+                    current = base;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn assign_place(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let TypedExprKind::Assign(target, _) = &expression.kind else {
+            return Err(unsupported(span));
+        };
+        let Some((root, steps)) = Self::assign_steps(target) else {
+            return Err(unsupported(span));
+        };
+        let operands = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let mut indices = self.take(operands).into_iter();
+        let rhs = self.pop(span)?;
+        if steps.len() + rhs.depth > MAX_NESTING {
+            return Err(limit(span));
+        }
+        let Some(local) = self
+            .frames
+            .last_mut()
+            .expect("the root frame stays")
+            .locals
+            .get_mut(&root)
+        else {
+            return Err(unsupported(span));
+        };
+        let mut current = &mut local.expr;
+        for step in &steps {
+            match (step, &mut current.kind) {
+                (Step::Field(index), TypedExprKind::Record(fields)) => {
+                    let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index)
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    current = field;
+                }
+                (Step::Field(index), TypedExprKind::Tuple(items)) => {
+                    let Some(item) = items.get_mut(*index) else {
+                        return Err(unsupported(span));
+                    };
+                    current = item;
+                }
+                (
+                    Step::Index(index_expr),
+                    TypedExprKind::Array(items) | TypedExprKind::Tuple(items),
+                ) => {
+                    let Some(index) = indices.next().and_then(|value| integer(&value.expr)) else {
+                        return Err(unsupported(span));
+                    };
+                    let pos = resolve_bound(index_expr, index, items.len());
+                    let Some(item) = usize::try_from(pos)
+                        .ok()
+                        .and_then(|index| items.get_mut(index))
+                    else {
+                        return Err(out_of_bounds(target.span));
+                    };
+                    current = item;
+                }
+                _ => return Err(unsupported(span)),
+            }
+        }
+        let (old_size, old_depth) = measure(current);
+        *current = rhs.expr;
+        local.size = local.size - old_size + rhs.size;
+        if rhs.depth >= old_depth {
+            local.depth = local.depth.max(steps.len() + rhs.depth);
+        } else if steps.len() + old_depth == local.depth {
+            local.depth = measure(&local.expr).1;
+        }
+        self.unit(expression);
+        Ok(())
+    }
+
+    fn finish_pipe(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        use TypedExprKind as K;
+        let span = expression.span;
+        let K::Binary(BinaryOp::Pipe, _, right) = &expression.kind else {
+            return Err(unsupported(span));
+        };
+        let (callee, pre_count) = match &right.kind {
+            K::Call(callee, pre_args) => (callee.as_ref(), pre_args.len()),
+            _ => (right.as_ref(), 0),
+        };
+        let mut arguments = self.take(pre_count);
+        let piped = self.pop(span)?;
+        arguments.push(piped);
+        match &callee.kind {
+            K::CaseConstructor {
+                union_id, case_id, ..
+            } if arguments.len() == 1 => {
+                let (union_id, case_id) = (*union_id, *case_id);
+                let value = self.aggregate(expression, arguments, |mut children| K::Construct {
+                    union_id,
+                    case_id,
+                    payload: Some(Box::new(children.remove(0))),
+                })?;
+                self.stack.push(value);
+                Ok(())
+            }
+            K::Function(FunctionRef::User(id))
+                if self.machine.const_functions.contains(id)
+                    && arguments.len() == self.machine.functions[*id].parameters.len() =>
+            {
+                self.call(*id, arguments, span)
+            }
+            K::Function(FunctionRef::User(id))
+                if rules::const_std_string_op(&self.machine.functions[*id]).is_some()
+                    && arguments.len() == 3 =>
+            {
+                let op = rules::const_std_string_op(&self.machine.functions[*id]).unwrap();
+                let value = self.eval_std_string_op(op, arguments, expression)?;
+                self.stack.push(value);
+                Ok(())
+            }
+            K::Function(FunctionRef::Builtin(instance))
+                if rules::is_const_builtin(instance.builtin)
+                    && arguments.len() == instance.builtin.scheme().parameters.len() =>
+            {
+                let value = self.eval_builtin(instance, arguments, expression)?;
+                self.stack.push(value);
+                Ok(())
+            }
+            _ => Err(failure(
+                DiagnosticKind::ConstPipeNotAllowed,
+                span,
+                "this pipe target is not allowed in const evaluation; pipe directly into a const def or pure builtin",
+            )),
+        }
+    }
+
+    fn slice_items(
+        &mut self,
+        expression: &'a TypedExpr,
+        items: &[TypedExpr],
+        start: Option<&TypedExpr>,
+        raw_start: Option<u128>,
+        end: Option<&TypedExpr>,
+        raw_end: Option<u128>,
+    ) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let (lo, hi) = slice_bounds(start, raw_start, end, raw_end, items.len(), span)?;
+        let mut selected = Vec::with_capacity(hi - lo);
+        let mut total_size = 1usize;
+        let mut max_child_depth = 0usize;
+        let budget = *self.machine.remaining;
+        for item in &items[lo..hi] {
+            let (size, depth) = measure(item);
+            total_size = total_size.saturating_add(size);
+            if total_size > budget {
+                return Err(limit(span));
+            }
+            max_child_depth = max_child_depth.max(depth);
+            selected.push(item.clone());
+        }
+        if 1 + max_child_depth > MAX_NESTING {
+            return Err(limit(span));
+        }
+        self.charge(total_size, span)?;
+        self.stack.push(Value {
+            expr: TypedExpr {
+                kind: TypedExprKind::Array(selected),
+                ty: expression.ty.clone(),
+                span,
+            },
+            size: total_size,
+            depth: 1 + max_child_depth,
+        });
+        Ok(())
+    }
+
+    fn slice_const(&mut self, expression: &'a TypedExpr, id: usize) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let TypedExprKind::Slice { start, end, .. } = &expression.kind else {
+            return Err(unsupported(span));
+        };
+        let raw_end = match end {
+            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            None => None,
+        };
+        let raw_start = match start {
+            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            None => None,
+        };
+        let Some(constant) = self.machine.values.get(&id) else {
+            return Err(failure(
+                DiagnosticKind::ConstCycle,
+                span,
+                "cyclic const definition; break the cycle or make one value a function",
+            ));
+        };
+        let (TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) = &constant.expr.kind
+        else {
+            return Err(unsupported(span));
+        };
+        let items_ref: Vec<TypedExpr> = {
+            let (lo, hi) = slice_bounds(
+                start.as_deref(),
+                raw_start,
+                end.as_deref(),
+                raw_end,
+                items.len(),
+                span,
+            )?;
+            let mut total_size = 1usize;
+            for item in &items[lo..hi] {
+                total_size = total_size.saturating_add(measure(item).0);
+                if total_size > *self.machine.remaining {
+                    return Err(limit(span));
+                }
+            }
+            items[lo..hi].to_vec()
+        };
+        self.slice_items(expression, &items_ref, None, None, None, None)
+    }
+
+    fn slice_place(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let TypedExprKind::Slice {
+            value, start, end, ..
+        } = &expression.kind
+        else {
+            return Err(unsupported(span));
+        };
+        let Some((root, steps, Read::Value)) = Self::place_of(value) else {
+            return Err(unsupported(span));
+        };
+        let raw_end = match end {
+            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            None => None,
+        };
+        let raw_start = match start {
+            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            None => None,
+        };
+        let operands = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let mut indices = self.take(operands).into_iter();
+        let selected = {
+            let frame = self.frames.last().expect("the root frame stays");
+            let Some(local) = frame.locals.get(&root) else {
+                return Err(unsupported(span));
+            };
+            let mut current = &local.expr;
+            for step in &steps {
+                match (step, &current.kind) {
+                    (Step::Field(index), TypedExprKind::Record(fields)) => {
+                        let Some((_, field)) = fields.iter().find(|(field, _)| field == index)
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        current = field;
+                    }
+                    (Step::Field(index), TypedExprKind::Tuple(items)) => {
+                        let Some(item) = items.get(*index) else {
+                            return Err(unsupported(span));
+                        };
+                        current = item;
+                    }
+                    (
+                        Step::Payload,
+                        TypedExprKind::Construct {
+                            payload: Some(payload),
+                            ..
+                        },
+                    ) => current = payload,
+                    (
+                        Step::Index(index_expr),
+                        TypedExprKind::Array(items) | TypedExprKind::Tuple(items),
+                    ) => {
+                        let Some(index) = indices.next().and_then(|v| integer(&v.expr)) else {
+                            return Err(unsupported(span));
+                        };
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) =
+                            usize::try_from(pos).ok().and_then(|index| items.get(index))
+                        else {
+                            return Err(out_of_bounds(value.span));
+                        };
+                        current = item;
+                    }
+                    _ => return Err(unsupported(span)),
+                }
+            }
+            let (TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) = &current.kind else {
+                return Err(unsupported(span));
+            };
+            let (lo, hi) = slice_bounds(
+                start.as_deref(),
+                raw_start,
+                end.as_deref(),
+                raw_end,
+                items.len(),
+                span,
+            )?;
+            let mut total_size = 1usize;
+            for item in &items[lo..hi] {
+                total_size = total_size.saturating_add(measure(item).0);
+                if total_size > *self.machine.remaining {
+                    return Err(limit(span));
+                }
+            }
+            items[lo..hi].to_vec()
+        };
+        self.slice_items(expression, &selected, None, None, None, None)
+    }
+
+    fn maybe_value(
+        &mut self,
+        template: &TypedExpr,
+        payload: Option<Value>,
+    ) -> Result<Value, Diagnostic> {
+        let Type::Union(union_id, _) = &template.ty else {
+            return Err(unsupported(template.span));
+        };
+        let union_id = *union_id;
+        let cases = &self.machine.types.unions[union_id].cases;
+        match payload {
+            None => {
+                let Some(case_id) = cases.iter().position(|(name, _)| name == "None") else {
+                    return Err(unsupported(template.span));
+                };
+                Ok(Value::leaf(
+                    TypedExprKind::Construct {
+                        union_id,
+                        case_id,
+                        payload: None,
+                    },
+                    template,
+                ))
+            }
+            Some(value) => {
+                let Some(case_id) = cases.iter().position(|(name, _)| name == "Some") else {
+                    return Err(unsupported(template.span));
+                };
+                self.aggregate(template, vec![value], |mut children| {
+                    TypedExprKind::Construct {
+                        union_id,
+                        case_id,
+                        payload: Some(Box::new(children.remove(0))),
+                    }
+                })
+            }
+        }
+    }
+
+    fn eval_std_string_op(
+        &mut self,
+        op: rules::ConstStdStringOp,
+        arguments: Vec<Value>,
+        template: &TypedExpr,
+    ) -> Result<Value, Diagnostic> {
+        use rules::ConstStdStringOp as Op;
+        let span = template.span;
+        let [first_val, second_val, text_val] =
+            <[Value; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+        let (Some(first_raw), Some(second_raw)) =
+            (integer(&first_val.expr), integer(&second_val.expr))
+        else {
+            return Err(unsupported(span));
+        };
+        let first = signed(first_raw, 64) as i64;
+        let second = signed(second_raw, 64) as i64;
+        let (first, last) = match op {
+            Op::StringSlice | Op::Utf8StringSlice => (first, second),
+            Op::StringSub | Op::Utf8StringSub => {
+                if first < 0 || second < 0 || first > i64::MAX - second {
+                    return self.maybe_value(template, None);
+                }
+                (first, first + second)
+            }
+        };
+        match (op, &text_val.expr.kind) {
+            (
+                Op::StringSlice | Op::StringSub,
+                TypedExprKind::String(StringLiteral::Utf16(units)),
+            ) => {
+                let len = units.len() as i64;
+                if first < 0 || last < first || last > len {
+                    return self.maybe_value(template, None);
+                }
+                let slice = units[first as usize..last as usize].to_vec();
+                let payload = Value::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(slice)),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::String,
+                        span,
+                    },
+                );
+                self.maybe_value(template, Some(payload))
+            }
+            (
+                Op::Utf8StringSlice | Op::Utf8StringSub,
+                TypedExprKind::String(StringLiteral::Utf8(text)),
+            ) => {
+                let len = text.len() as i64;
+                if first < 0 || last < first || last > len {
+                    return self.maybe_value(template, None);
+                }
+                let (lo, hi) = (first as usize, last as usize);
+                if !text.is_char_boundary(lo) || !text.is_char_boundary(hi) {
+                    return self.maybe_value(template, None);
+                }
+                let slice = text[lo..hi].to_owned();
+                let payload = Value::leaf(
+                    TypedExprKind::String(StringLiteral::Utf8(slice)),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Utf8String,
+                        span,
+                    },
+                );
+                self.maybe_value(template, Some(payload))
+            }
+            _ => Err(unsupported(span)),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        arguments: Vec<Value>,
+        template: &TypedExpr,
+    ) -> Result<Value, Diagnostic> {
+        use Builtin::*;
+        let span = template.span;
+        if instance.builtin == Not {
+            let [operand] = <[Value; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let TypedExprKind::Bool(value) = operand.expr.kind else {
+                return Err(unsupported(span));
+            };
+            return Ok(Value::leaf(TypedExprKind::Bool(!value), template));
+        }
+        let Some(&Type::Integer(bits, is_signed)) = instance.types.first() else {
+            return Err(unsupported(span));
+        };
+        let m = mask(bits);
+        let min_s = if bits == 128 {
+            i128::MIN
+        } else {
+            -(1i128 << (bits - 1))
+        };
+        let max_s = if bits == 128 {
+            i128::MAX
+        } else {
+            (1i128 << (bits - 1)) - 1
+        };
+        let cmp_int = |a: u128, b: u128| {
+            if is_signed {
+                signed(a, bits).cmp(&signed(b, bits))
+            } else {
+                a.cmp(&b)
+            }
+        };
+        let checked_add_val = |a: u128, b: u128| -> Option<u128> {
+            if is_signed {
+                signed(a, bits)
+                    .checked_add(signed(b, bits))
+                    .filter(|&v| v >= min_s && v <= max_s)
+                    .map(|v| (v as u128) & m)
+            } else {
+                a.checked_add(b).filter(|&v| v <= m)
+            }
+        };
+        let checked_sub_val = |a: u128, b: u128| -> Option<u128> {
+            if is_signed {
+                signed(a, bits)
+                    .checked_sub(signed(b, bits))
+                    .filter(|&v| v >= min_s && v <= max_s)
+                    .map(|v| (v as u128) & m)
+            } else {
+                a.checked_sub(b)
+            }
+        };
+        let checked_mul_val = |a: u128, b: u128| -> Option<u128> {
+            if is_signed {
+                signed(a, bits)
+                    .checked_mul(signed(b, bits))
+                    .filter(|&v| v >= min_s && v <= max_s)
+                    .map(|v| (v as u128) & m)
+            } else {
+                a.checked_mul(b).filter(|&v| v <= m)
+            }
+        };
+        let elem_ty = Type::Integer(bits, is_signed);
+        let maybe_int = |this: &mut Self, value: Option<u128>| -> Result<Value, Diagnostic> {
+            let payload = value.map(|v| {
+                Value::leaf(
+                    TypedExprKind::Int(v & m),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: elem_ty.clone(),
+                        span,
+                    },
+                )
+            });
+            this.maybe_value(template, payload)
+        };
+        let ints: Vec<u128> = arguments
+            .iter()
+            .map(|arg| integer(&arg.expr))
+            .collect::<Option<_>>()
+            .ok_or_else(|| unsupported(span))?;
+        let raw = match (instance.builtin, ints.as_slice()) {
+            (IntMin, &[a, b]) => {
+                if cmp_int(a, b).is_le() {
+                    a
+                } else {
+                    b
+                }
+            }
+            (IntMax, &[a, b]) => {
+                if cmp_int(a, b).is_ge() {
+                    a
+                } else {
+                    b
+                }
+            }
+            (IntClamp, &[val, lo, hi]) => {
+                if cmp_int(lo, hi).is_gt() {
+                    return Err(trapped(span, "Int.clamp lower bound exceeds upper bound"));
+                }
+                if cmp_int(val, lo).is_lt() {
+                    lo
+                } else if cmp_int(val, hi).is_gt() {
+                    hi
+                } else {
+                    val
+                }
+            }
+            (IntAbs, &[a]) => {
+                if signed(a, bits) < 0 {
+                    a.wrapping_neg() & m
+                } else {
+                    a
+                }
+            }
+            (IntUnsignedAbs, &[a]) => signed(a, bits).unsigned_abs() & m,
+            (IntAbsDiff, &[a, b]) => {
+                if cmp_int(a, b).is_lt() {
+                    b.wrapping_sub(a) & m
+                } else {
+                    a.wrapping_sub(b) & m
+                }
+            }
+            (IntCountOnes, &[a]) => u128::from((a & m).count_ones()),
+            (IntLeadingZeros, &[a]) => {
+                u128::from((a & m).leading_zeros() - (128 - u32::from(bits)))
+            }
+            (IntTrailingZeros, &[a]) => {
+                let v = a & m;
+                if v == 0 {
+                    u128::from(bits)
+                } else {
+                    u128::from(v.trailing_zeros())
+                }
+            }
+            (IntRotateLeft, &[a, amt]) => {
+                let s = (amt & u128::from(bits - 1)) as u32;
+                let v = a & m;
+                if s == 0 {
+                    v
+                } else {
+                    ((v << s) | (v >> (u32::from(bits) - s))) & m
+                }
+            }
+            (IntRotateRight, &[a, amt]) => {
+                let s = (amt & u128::from(bits - 1)) as u32;
+                let v = a & m;
+                if s == 0 {
+                    v
+                } else {
+                    ((v >> s) | (v << (u32::from(bits) - s))) & m
+                }
+            }
+            (IntSwapBytes, &[a]) => match bits {
+                8 => a & m,
+                16 => u128::from((a as u16).swap_bytes()),
+                32 => u128::from((a as u32).swap_bytes()),
+                64 => u128::from((a as u64).swap_bytes()),
+                128 => a.swap_bytes(),
+                _ => return Err(unsupported(span)),
+            },
+            (IntReverseBits, &[a]) => match bits {
+                8 => u128::from((a as u8).reverse_bits()),
+                16 => u128::from((a as u16).reverse_bits()),
+                32 => u128::from((a as u32).reverse_bits()),
+                64 => u128::from((a as u64).reverse_bits()),
+                128 => a.reverse_bits(),
+                _ => return Err(unsupported(span)),
+            },
+            (IntIsPowerOfTwo, &[a]) => {
+                let v = a & m;
+                return Ok(Value::leaf(
+                    TypedExprKind::Bool(v != 0 && (v & (v - 1)) == 0),
+                    template,
+                ));
+            }
+            (IntWideningMul, &[a, b]) => {
+                let wide_bits = bits * 2;
+                let prod = if is_signed {
+                    (signed(a, bits) * signed(b, bits)) as u128
+                } else {
+                    a * b
+                };
+                prod & mask(wide_bits)
+            }
+            (IntCheckedAdd, &[a, b]) => return maybe_int(self, checked_add_val(a, b)),
+            (IntCheckedSub, &[a, b]) => return maybe_int(self, checked_sub_val(a, b)),
+            (IntCheckedMul, &[a, b]) => return maybe_int(self, checked_mul_val(a, b)),
+            (IntCheckedNeg, &[a]) => return maybe_int(self, checked_sub_val(0, a)),
+            (IntCheckedDiv, &[a, b]) => {
+                let res = if b == 0 || (is_signed && a == 1u128 << (bits - 1) && b == m) {
+                    None
+                } else if is_signed {
+                    Some(((signed(a, bits) / signed(b, bits)) as u128) & m)
+                } else {
+                    Some((a / b) & m)
+                };
+                return maybe_int(self, res);
+            }
+            (IntCheckedRem, &[a, b]) => {
+                let res = if b == 0 || (is_signed && a == 1u128 << (bits - 1) && b == m) {
+                    None
+                } else if is_signed {
+                    Some(((signed(a, bits) % signed(b, bits)) as u128) & m)
+                } else {
+                    Some((a % b) & m)
+                };
+                return maybe_int(self, res);
+            }
+            (IntSaturatingAdd, &[a, b]) => {
+                if is_signed {
+                    (signed(a, bits)
+                        .saturating_add(signed(b, bits))
+                        .clamp(min_s, max_s) as u128)
+                        & m
+                } else {
+                    a.saturating_add(b).min(m)
+                }
+            }
+            (IntSaturatingSub, &[a, b]) => {
+                if is_signed {
+                    (signed(a, bits)
+                        .saturating_sub(signed(b, bits))
+                        .clamp(min_s, max_s) as u128)
+                        & m
+                } else {
+                    a.saturating_sub(b)
+                }
+            }
+            (IntSaturatingMul, &[a, b]) => {
+                if is_signed {
+                    (signed(a, bits)
+                        .saturating_mul(signed(b, bits))
+                        .clamp(min_s, max_s) as u128)
+                        & m
+                } else {
+                    a.saturating_mul(b).min(m)
+                }
+            }
+            (IntWrappingAdd, &[a, b]) => a.wrapping_add(b) & m,
+            (IntWrappingSub, &[a, b]) => a.wrapping_sub(b) & m,
+            (IntWrappingMul, &[a, b]) => a.wrapping_mul(b) & m,
+            (IntWrappingNeg, &[a]) => a.wrapping_neg() & m,
+            (IntWrappingPow, &[a, exp_raw]) => {
+                if signed(exp_raw, 64) < 0 {
+                    return Err(failure(
+                        DiagnosticKind::ConstEvaluationTrapped,
+                        span,
+                        "const power trapped on a negative exponent; use a nonnegative exponent",
+                    ));
+                }
+                let (mut rem, mut acc, mut base) = (exp_raw as u64, 1u128 & m, a & m);
+                while rem != 0 {
+                    if rem & 1 != 0 {
+                        acc = acc.wrapping_mul(base) & m;
+                    }
+                    rem >>= 1;
+                    if rem != 0 {
+                        base = base.wrapping_mul(base) & m;
+                    }
+                }
+                acc
+            }
+            (IntCheckedPow, &[a, exp_raw]) => {
+                if signed(exp_raw, 64) < 0 {
+                    return maybe_int(self, None);
+                }
+                let (mut rem, mut acc, mut base) = (exp_raw as u64, 1u128 & m, a & m);
+                while rem != 0 {
+                    if rem & 1 != 0 {
+                        let Some(next_acc) = checked_mul_val(acc, base) else {
+                            return maybe_int(self, None);
+                        };
+                        acc = next_acc;
+                    }
+                    rem >>= 1;
+                    if rem != 0 {
+                        let Some(next_base) = checked_mul_val(base, base) else {
+                            return maybe_int(self, None);
+                        };
+                        base = next_base;
+                    }
+                }
+                return maybe_int(self, Some(acc));
+            }
+            (IntDivFloor | IntRemFloor, &[a, b]) => {
+                if b == 0 || (is_signed && a == 1u128 << (bits - 1) && b == m) {
+                    return Err(failure(
+                        DiagnosticKind::ConstEvaluationTrapped,
+                        span,
+                        "const division trapped on zero or signed overflow; use a nonzero divisor without overflow",
+                    ));
+                }
+                let is_div = instance.builtin == IntDivFloor;
+                if !is_signed {
+                    if is_div { (a / b) & m } else { (a % b) & m }
+                } else {
+                    let (sa, sb) = (signed(a, bits), signed(b, bits));
+                    let (q, r) = (sa / sb, sa % sb);
+                    let adjust = r != 0 && (r < 0) != (sb < 0);
+                    if is_div {
+                        ((if adjust { q - 1 } else { q }) as u128) & m
+                    } else {
+                        ((if adjust { r + sb } else { r }) as u128) & m
+                    }
+                }
+            }
+            (IntGcd | IntCheckedGcd | IntLcm | IntCheckedLcm, &[a, b]) => {
+                let ua = if is_signed && signed(a, bits) < 0 {
+                    a.wrapping_neg() & m
+                } else {
+                    a & m
+                };
+                let ub = if is_signed && signed(b, bits) < 0 {
+                    b.wrapping_neg() & m
+                } else {
+                    b & m
+                };
+                let (mut ga, mut gb) = (ua, ub);
+                while gb != 0 {
+                    (ga, gb) = (gb, ga % gb);
+                }
+                match instance.builtin {
+                    IntGcd => ga,
+                    IntCheckedGcd => {
+                        let res = if is_signed && signed(ga, bits) < 0 {
+                            None
+                        } else {
+                            Some(ga)
+                        };
+                        return maybe_int(self, res);
+                    }
+                    IntLcm => {
+                        if ua == 0 || ub == 0 {
+                            0
+                        } else {
+                            (ua / ga).wrapping_mul(ub) & m
+                        }
+                    }
+                    IntCheckedLcm => {
+                        let res = if ua == 0 || ub == 0 {
+                            Some(0)
+                        } else {
+                            let q = ua / ga;
+                            q.checked_mul(ub)
+                                .filter(|&p| p <= m && (!is_signed || signed(p, bits) >= 0))
+                        };
+                        return maybe_int(self, res);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ => return Err(unsupported(span)),
+        };
+        Ok(Value::leaf(TypedExprKind::Int(raw), template))
+    }
+}
+
+fn bound_inner(expression: &TypedExpr) -> &TypedExpr {
+    match &expression.kind {
+        TypedExprKind::FromEnd { offset, .. } => offset,
+        _ => expression,
+    }
+}
+
+fn resolve_bound(bound: &TypedExpr, raw: u128, len: usize) -> u64 {
+    let raw64 = raw as u64;
+    if let TypedExprKind::FromEnd { after, .. } = bound.kind {
+        let shifted = (len as u64).wrapping_sub(raw64);
+        if after {
+            shifted
+        } else {
+            shifted.wrapping_sub(1)
+        }
+    } else {
+        raw64
+    }
+}
+
+fn slice_bounds(
+    start: Option<&TypedExpr>,
+    raw_start: Option<u128>,
+    end: Option<&TypedExpr>,
+    raw_end: Option<u128>,
+    len: usize,
+    span: Span,
+) -> Result<(usize, usize), Diagnostic> {
+    let len64 = len as u64;
+    let start_pos = match (start, raw_start) {
+        (Some(expr), Some(raw)) => resolve_bound(expr, raw, len),
+        (None, None) => 0,
+        _ => return Err(unsupported(span)),
+    };
+    let end_pos = match (end, raw_end) {
+        (Some(expr), Some(raw)) => resolve_bound(expr, raw, len),
+        (None, None) => len64,
+        _ => return Err(unsupported(span)),
+    };
+    if start_pos > end_pos || end_pos > len64 {
+        return Err(out_of_bounds(span));
+    }
+    Ok((start_pos as usize, end_pos as usize))
 }
 
 fn out_of_bounds(span: Span) -> Diagnostic {

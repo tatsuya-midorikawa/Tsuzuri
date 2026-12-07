@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A16](_completed/A16-fixed-arrays.md), [D06](_completed/D06-compile-time-constants.md), ([D11](_completed/D11-const-evaluation.md)) |
 | 後続 | – |
-| 関連 | [A41](A41-fixed-array-mutable-slice.md), [D22](D22-const-def-in-place-mutation-and-pure-builtins.md) |
+| 関連 | [A41](A41-fixed-array-mutable-slice.md), [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `Inflate`・`HuffmanEncode` 構造体設計と `src/check.rs` 調査から起票） |
 | 承認 | 要確認（型内長さ式の許容構文と、`MAX_FIXED_ARRAY_LENGTH` の新上限値・`MAX_VALUE_BYTES` 64 KiB との組み合わせの確定） |

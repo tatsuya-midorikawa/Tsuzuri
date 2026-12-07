@@ -5,7 +5,7 @@
 | ID | D26 |
 | 優先度 | P2（正規表現 DFA・パーサ表・SIMD ルックアップ表・完璧ハッシュ表をコンパイル時に構築して `.rodata` に焼き込み、起動コストとヒープ確保をゼロにする） |
 | 規模 | L |
-| 依存 | [D11](_completed/D11-const-evaluation.md), [D22](D22-const-def-in-place-mutation-and-pure-builtins.md) |
+| 依存 | [D11](_completed/D11-const-evaluation.md), [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) |
 | 後続 | – |
 | 関連 | [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md) |
 | 状態 | todo |
@@ -16,12 +16,12 @@
 
 ## 目的
 
-[D22](D22-const-def-in-place-mutation-and-pure-builtins.md)（`const def` 内でのローカル配列・レコードの in-place 変更と純粋組み込み演算の解禁）の次のステップとして、**`const def` の評価中にローカルな可変長 `Vec<T>` 構築・文字列（`string` / `utf8string`）の読み取り・`std/Unicode` の純粋分類関数を実行でき、最終結果を静的 `.rodata` 定数（不変配列 `[T]` / `[T; N]` / オートマトン構造体）へ昇格（freeze）できる**ようにする。
+[D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)（`const def` 内でのローカル配列・レコードの in-place 変更と純粋組み込み演算の解禁）の次のステップとして、**`const def` の評価中にローカルな可変長 `Vec<T>` 構築・文字列（`string` / `utf8string`）の読み取り・`std/Unicode` の純粋分類関数を実行でき、最終結果を静的 `.rodata` 定数（不変配列 `[T]` / `[T; N]` / オートマトン構造体）へ昇格（freeze）できる**ようにする。
 
 ## 現状
 
 - 正規表現ベンチマークにおいて、パターンコンパイル（AST 解析 → 文字クラス構築 → 先頭リテラル／Teddy マスク構築 → 初期 DFA 構築）は 1 パターンあたり数 µs〜数十 µs かかる。Rust では `regex-automata` の事前構築 DFA や `lazy_static` / `OnceLock`、Zig では `comptime Regex.compile("...")` によって実行時の初期化コストやヒープ確保を排除できる。
-- Tsuzuri にはすでに決定的な AST 定数評価器（`src/const_machine.rs`、ステップ上限 1,000,000）があり、[D22](D22-const-def-in-place-mutation-and-pure-builtins.md) で固定サイズ配列 `Array.make` の in-place 書き換えが計画されているが、以下の 3 点が未対応のため、パーサや DFA ビルダーを `const def` として共有実行することができない：
+- Tsuzuri にはすでに決定的な AST 定数評価器（`src/const_machine.rs`、ステップ上限 1,000,000）があり、[D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) で固定サイズ配列 `Array.make` の in-place 書き換えが計画されているが、以下の 3 点が未対応のため、パーサや DFA ビルダーを `const def` として共有実行することができない：
   1. パターン文字列 `utf8string` / `string` の長さと各バイト／コード単位を読む演算（`Utf8String.length`, `s[i]`, `Utf8String.to_bytes`, `String.length`, `String.code_unit_at` 等）が `const_rules.rs` で許可されていない。
   2. 状態数や AST ノード数が事前に固定できない処理で必須となるローカル `Vec<T>`（`Vec.new`, `Vec.with_capacity`, `Vec.push_mut`, `Vec.pop_mut`, `Vec.to_array`）が `const_machine.rs` にない。
   3. 文字クラス展開に必要な `Unicode` の純粋検索関数が `const def` になっていない。
@@ -41,7 +41,7 @@
 
 ## 設計
 
-1. [D22](D22-const-def-in-place-mutation-and-pure-builtins.md) の完了後、`src/const_rules.rs` と `src/const_machine.rs` に文字列読み取りと `ConstValue::Vec`（容量上限付き）を追加する。
+1. [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) の完了後、`src/const_rules.rs` と `src/const_machine.rs` に文字列読み取りと `ConstValue::Vec`（容量上限付き）を追加する。
 2. `src/llvm/constants.rs` で `ConstValue::Array`（不変 `[T]` ヘッダ＋要素配列の静的定数表現。ランタイムの静的リテラル判定ビット／RC 不変規約と 100% 一致させること！）をグローバル `.rodata` 定数として出力する。
 3. `std/Unicode.tz` の分類関数群を `const` 対応にし、`docs/language.md`・`Tsuzuri-Reference` を更新する。
 

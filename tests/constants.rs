@@ -432,7 +432,14 @@ fn const_def_bodies_reject_unsupported_operations() {
             "fn f n = if (n, n) == (n, n) then n else 0",
             "operator on a record, tuple, array, or union",
         ),
-        ("fn f n = to_string n |> String.length", "pipe operator"),
+        (
+            "fn f n = to_string n |> String.length",
+            "'to_string' is not a const def",
+        ),
+        (
+            "fn f n = n |> plain",
+            "'plain' is not a const def; mark it 'const def'",
+        ),
         ("fn f n = host n", "'host' is not a const def"),
         (
             "fn f n = (\\x -> x + 1) n",
@@ -756,10 +763,14 @@ fn const_dependencies_flow_through_const_defs() {
         ),
         42
     );
+    assert_eq!(
+        integer_of("const def f :: i64 -> i64\nfn f x = x + 1\nconst A: i64 = f 40 |> f\nA"),
+        42
+    );
     // Calls of other functions from an initializer keep the old error.
     for source in [
         "const A: i64 = missing 1\nA",
-        "const def f :: i64 -> i64\nfn f x = x\nconst A: i64 = f 1 |> f\nA",
+        "def plain :: i64 -> i64\nfn plain x = x\nconst A: i64 = 1 |> plain\nA",
     ] {
         assert_eq!(rejected(source).code, "E1026", "{source}");
     }
@@ -1291,4 +1302,386 @@ fn a_private_const_def_that_a_constant_calls_is_used() {
         "{:?}",
         module.warnings
     );
+}
+
+#[test]
+fn const_def_in_place_mutation_and_huffman_lookup_table() {
+    use tsuzuri::analyze_with_edition;
+    use tsuzuri::syntax::Edition;
+
+    let integer_in = |source: &str, edition: Edition| -> u128 {
+        let module = analyze_with_edition(source, edition)
+            .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        let body = &module.functions[module.entry.unwrap()].body;
+        let kind = match &body.kind {
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => &result.kind,
+            kind => kind,
+        };
+        match kind {
+            TypedExprKind::Int(value) => *value,
+            other => panic!("{source}\n{other:?}"),
+        }
+    };
+
+    // Out-of-order lookup table filled via bit-reversed codeword indices and emitted as static data.
+    let huffman_src = "\
+const def build_rev_table :: [i32u]
+fn build_rev_table =
+    let mut table = new [i32u](256, \\_ -> 0i32u)
+    for i in 0 ..< 256 do
+        let rev = (Int.reverse_bits (i as i8u)) as i64
+        table[rev] = (i as i32u) * 3i32u + 7i32u
+    table
+
+const RevTable: [i32u] = build_rev_table()
+def check_at :: i64 -> i32u
+fn check_at idx = RevTable[idx]
+check_at 0";
+    let module = analyze_with_edition(huffman_src, Edition::E2027)
+        .unwrap_or_else(|error| panic!("{huffman_src}\n{error:?}"));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(
+            ir.lines().any(|line| line.starts_with("@tz.static.")),
+            "{ir}"
+        );
+        assert_static_data_is_only_read(&ir, huffman_src);
+    }
+
+    let entries_mod = analyze_with_edition(
+        "\
+const def build_rev_table :: [i32u]
+fn build_rev_table =
+    let mut table = new [i32u](256, \\_ -> 0i32u)
+    for i in 0 ..< 256 do
+        let rev = (Int.reverse_bits (i as i8u)) as i64
+        table[rev] = (i as i32u) * 3i32u + 7i32u
+    table
+const RevTable: [i32u] = build_rev_table()
+let copy = RevTable
+copy",
+        Edition::E2027,
+    )
+    .unwrap();
+    let mut pending = vec![&entries_mod.functions[entries_mod.entry.unwrap()].body];
+    let mut entries = None;
+    while let Some(expr) = pending.pop() {
+        if let TypedExprKind::Array(items) = &expr.kind {
+            entries = Some(
+                items
+                    .iter()
+                    .map(|item| match item.kind {
+                        TypedExprKind::Int(v) => v,
+                        _ => panic!("{item:?}"),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            break;
+        }
+        pending.extend(expr.children());
+    }
+    let entries = entries.unwrap();
+    assert_eq!(entries.len(), 256);
+    for (rev, &got) in entries.iter().enumerate() {
+        let orig = (rev as u8).reverse_bits() as u32;
+        assert_eq!(got, u128::from(orig * 3 + 7), "rev={rev}");
+    }
+
+    // Edition 2027: value isolation / copy-on-write across arrays, fixed arrays, and nested records,
+    // 2D element updates, compound assignments, and evaluation order.
+    for (src, edition, expected) in [
+        (
+            "\
+const def alias_isolation :: i64
+fn alias_isolation =
+    let a = [10, 20, 30]
+    let mut b = a
+    b[0] = 99
+    b[2] += 5
+    b[1] -= 3
+    let fa: [i64; 3] = [1, 2, 3]
+    let mut fb = fa
+    fb[1] = 40
+    fb[2] *= 10
+    a[0] * 100000 + a[1] * 10000 + a[2] * 1000 + b[0] * 10 + b[1] + b[2] + fa[1] + fa[2] + fb[1] + fb[2]
+const V: i64 = alias_isolation()
+V",
+            Edition::E2027,
+            (10 * 100000 + 20 * 10000 + 30 * 1000 + 99 * 10 + 17 + 35 + 2 + 3 + 40 + 30) as u128,
+        ),
+        (
+            "\
+record Boxed { count: i64, grid: [[i64]], fixed: [i32u; 4] }
+const def mutate_nested :: i64
+fn mutate_nested =
+    let orig = Boxed { count: 1, grid: [[1, 2], [3, 4]], fixed: FixedArray.init (\\i -> (i + 1) as i32u) }
+    let mut st = orig
+    st.count += 9
+    st.grid[0][1] = 20
+    st.grid[1][0] += 30
+    st.fixed[2] *= 5i32u
+    st.fixed[3] += 6i32u
+    let mut label = \"ab\"
+    label += \"cd\"
+    orig.count * 10000 + orig.grid[0][1] * 1000 + st.count * 100 + st.grid[0][1] + st.grid[1][0] + (st.fixed[2] as i64) + (st.fixed[3] as i64) + label.length
+const V: i64 = mutate_nested()
+V",
+            Edition::E2028,
+            (10000 + 2 * 1000 + 10 * 100 + 20 + 33 + 15 + 10 + 4) as u128,
+        ),
+        (
+            "\
+const def eval_order :: i64
+fn eval_order =
+    let mut log = 0
+    let mut xs = [10, 20, 30]
+    xs[{ log = log * 10 + 2; 1 }] = { log = log * 10 + 1; 77 }
+    let mut k = 0
+    xs[{ k += 1; k - 1 }] += { log = log * 10 + 3; 5 }
+    log * 1000 + xs[0] * 10 + xs[1] + k
+const V: i64 = eval_order()
+V",
+            Edition::E2027,
+            (123 * 1000 + 15 * 10 + 77 + 1) as u128,
+        ),
+    ] {
+        assert_eq!(integer_in(src, edition), expected, "{src}");
+    }
+}
+
+#[test]
+fn const_def_and_const_pure_builtins_pipes_and_slices() {
+    use tsuzuri::analyze_with_edition;
+    use tsuzuri::syntax::Edition;
+
+    for (src, edition, expected) in [
+        // Top-level const using Int.*, FixedArray.init, |>, and slices directly.
+        (
+            "\
+const Base: [i64] = [10, 20, 30, 40, 50]
+const Fixed: [i64; 4] = (\\i -> (i + 1) * 10) |> FixedArray.init
+const Window: [i64] = deref (ref Base[1..<4])
+const Val: i64 = (0x01i8u |> Int.reverse_bits |> Int.count_ones) + (10 |> Int.clamp 15 0) + Fixed[2] + Window[0] + Window[2] + (ref Fixed[1..=3]).length
+Val",
+            Edition::E2027,
+            (1 + 10 + 30 + 20 + 40 + 3) as u128,
+        ),
+        // Open-ended and inclusive shared slices in const.
+        (
+            "\
+const Base: [i64] = [10, 20, 30, 40, 50]
+const Window: [i64] = deref (ref Base[1..=3])
+const Val: i64 = Base[4] + Window[2] + Window.length
+Val",
+            Edition::E2027,
+            (50 + 40 + 3) as u128,
+        ),
+        // String.slice, String.sub, Utf8String.slice, Utf8String.sub in const and const def.
+        (
+            "\
+const Greeting: string = \"Tsuzuri\"
+const Piece: Maybe<string> = Greeting |> String.slice 1 4
+const UtfOk: Maybe<utf8string> = Utf8String.slice 0 3 u8\"héllo\"
+const UtfBad: Maybe<utf8string> = Utf8String.slice 0 2 u8\"héllo\"
+const def inspect :: Maybe<string> -> Maybe<utf8string> -> Maybe<utf8string> -> i64
+fn inspect a b c =
+    let la = match a with | Maybe.Some s -> (s[0] as i64) * 10 + s.length | Maybe.None -> -1
+    let lb = match b with | Maybe.Some u -> u.length | Maybe.None -> -10
+    let lc = match c with | Maybe.Some _ -> 999 | Maybe.None -> 7
+    let sub_ok = match String.sub 3 2 \"Tsuzuri\" with | Maybe.Some s -> s.length | Maybe.None -> 0
+    let sub_bad = match Utf8String.sub 1 1 u8\"é\" with | Maybe.Some _ -> 99 | Maybe.None -> 5
+    la * 100 + lb * 10 + lc + sub_ok + sub_bad
+const V: i64 = inspect Piece UtfOk UtfBad
+V",
+            Edition::E2027,
+            (((b's' as i64 * 10 + 3) * 100) + 3 * 10 + 7 + 2 + 5) as u128,
+        ),
+        // Shared slice bindings, iteration, open-ended bounds, and pipeline evaluation order.
+        (
+            "\
+const def add_pair :: i64 -> i64 -> i64
+fn add_pair a b = a * 100 + b
+const def slice_and_pipe :: i64
+fn slice_and_pipe =
+    let xs = [5, 10, 15, 20, 25]
+    let mid = ref xs[1..=3]
+    let tail = ref xs[3..]
+    let head = ref xs[..<2]
+    let whole = ref xs[0..]
+    let mut sum = 0
+    for v in mid do
+        sum += v
+    let mut step = 0
+    let piped = { step = step * 10 + 1; 9 } |> add_pair ({ step = step * 10 + 2; 4 })
+    let boxed = 7 |> Maybe.Some
+    let unboxed = match boxed with | Maybe.Some v -> v | Maybe.None -> 0
+    sum + tail[0] + head[1] + whole.length + piped + step * 1000 + unboxed
+const V: i64 = slice_and_pipe()
+V",
+            Edition::E2027,
+            ((10 + 15 + 20) + 20 + 10 + 5 + 409 + 12 * 1000 + 7) as u128,
+        ),
+        // Boundary checks across Int.* builtins (MIN, MAX, 0, i128).
+        (
+            "\
+const def int_boundaries :: i64
+fn int_boundaries =
+    let a = if Int.abs (-128i8) == -128i8 then 1 else 0
+    let b = if Int.unsigned_abs (-128i8) == 128i8u then 2 else 0
+    let c = if Int.abs_diff (-128i8) 127i8 == 255i8u then 4 else 0
+    let d = if Int.leading_zeros 0i128 == 128 && Int.trailing_zeros 0i128u == 128 then 8 else 0
+    let e = if Int.rotate_left 0x81i8u (-1) == 0xC0i8u && Int.rotate_right 0x81i8u 65 == 0xC0i8u then 16 else 0
+    let f = if Int.swap_bytes 0x12i8u == 0x12i8u && Int.swap_bytes 0x1234i16u == 0x3412i16u then 32 else 0
+    let g = if Int.is_power_of_two 0i64u == false && Int.is_power_of_two (1i128u <<< 127) then 64 else 0
+    let h = if Int.widening_mul (-128i8) (-128i8) == 16384i16 then 128 else 0
+    let i = match Int.checked_mul (-1i128) (-170141183460469231731687303715884105727i128 - 1i128) with | Maybe.None -> 256 | Maybe.Some _ -> 0
+    let j = if Int.saturating_mul (-128i8) (-1i8) == 127i8 && Int.saturating_sub 3i8u 9i8u == 0i8u then 512 else 0
+    let k = if Int.div_floor (-7i32) 3i32 == -3i32 && Int.rem_floor (-7i32) 3i32 == 2i32 then 1024 else 0
+    let l = match Int.checked_gcd (-128i8) 0i8 with | Maybe.None -> 2048 | Maybe.Some _ -> 0
+    let m = match Int.checked_pow (-128i8) 1 with | Maybe.Some (-128i8) -> 4096 | _ -> 0
+    let n = match Int.checked_pow (-128i8) 2 with | Maybe.None -> 8192 | _ -> 0
+    a + b + c + d + e + f + g + h + i + j + k + l + m + n
+const V: i64 = int_boundaries()
+V",
+            Edition::E2027,
+            ((1 << 14) - 1) as u128,
+        ),
+    ] {
+        let module = analyze_with_edition(src, edition)
+            .unwrap_or_else(|error| panic!("{src}\n{error:?}"));
+        let body = &module.functions[module.entry.unwrap()].body;
+        let kind = match &body.kind {
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => &result.kind,
+            kind => kind,
+        };
+        assert!(
+            matches!(kind, TypedExprKind::Int(v) if *v == expected),
+            "{src}\n{kind:?}"
+        );
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn const_def_mutation_and_builtin_negative_cases() {
+    use tsuzuri::analyze_with_edition;
+    use tsuzuri::syntax::Edition;
+
+    for (src, edition, expected_msg) in [
+        (
+            "const def f :: [i64]\nfn f = { let mut t = new [i64](4, \\i -> i); t[4] = 1; t }\nconst V: [i64] = f()\nV.length",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const def f :: [i64]\nfn f = { let mut t = [1, 2]; t[-1] = 1; t }\nconst V: [i64] = f()\nV.length",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const def f :: [i64; 2]\nfn f = { let mut t: [i64; 2] = [1, 2]; t[2] = 9; t }\nconst V: [i64; 2] = f()\nV[0]",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const def f :: i8\nfn f = { let mut t = [-128i8]; t[0] /= -1i8; t[0] }\nconst V: i8 = f()\nV",
+            Edition::E2027,
+            "const division trapped",
+        ),
+        (
+            "const def f :: i64\nfn f = { let mut t = [10]; t[0] %= 0; t[0] }\nconst V: i64 = f()\nV",
+            Edition::E2027,
+            "const division trapped",
+        ),
+        (
+            "const V: i64 = Int.clamp 5 10 3\nV",
+            Edition::E2027,
+            "Int.clamp lower bound exceeds upper bound",
+        ),
+        (
+            "const V: i64 = Int.wrapping_pow 2 (-1)\nV",
+            Edition::E2027,
+            "negative exponent",
+        ),
+        (
+            "const V: i8 = Int.div_floor (-128i8) (-1i8)\nV",
+            Edition::E2027,
+            "const division trapped",
+        ),
+        (
+            "const Base: [i64] = [1, 2, 3]\nconst V: i64 = (ref Base[2..<1]).length\nV",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const Base: [i64] = [1, 2, 3]\nconst V: i64 = (ref Base[0..<4]).length\nV",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const Base: [i64] = [1, 2, 3]\nconst V: i64 = (ref Base[..=9223372036854775807]).length\nV",
+            Edition::E2027,
+            "index out of bounds",
+        ),
+        (
+            "const def f :: i64\nfn f = { let mut t = [1, 2]; while true do t[0] += 1; t[0] }\nconst V: i64 = f()\nV",
+            Edition::E2027,
+            "compiler limit",
+        ),
+    ] {
+        let error = analyze_with_edition(src, edition).expect_err(src);
+        assert_eq!(error.code, "E1026", "{src}\n{error:?}");
+        assert!(error.message.contains(expected_msg), "{src}\n{error:?}");
+    }
+
+    // Immutable `let` element write is rejected by mutability/ownership checking (`E1012`/`E1014`),
+    // both inside a `const def` and inside a `FixedArray.init` lambda of a `const` initializer.
+    for (src, edition) in [
+        (
+            "const def f :: i64\nfn f =\n    let table = [1, 2]\n    table[0] = 9\n    table[0]\n0",
+            Edition::E2027,
+        ),
+        (
+            "const A: [i64; 1] = FixedArray.init (\\_ -> { let a = [1]; a[0] = 2; a[0] })\nA[0]",
+            Edition::E2028,
+        ),
+        (
+            "const A: [i64; 1] = FixedArray.init (\\_ -> { let s = \"hi\"; let _moved = s; s.length })\nA[0]",
+            Edition::E2028,
+        ),
+    ] {
+        let immut_err = analyze_with_edition(src, edition).unwrap_err();
+        assert!(
+            matches!(immut_err.code, "E1012" | "E1014"),
+            "{src}\n{immut_err:?}"
+        );
+    }
+
+    // Exclusive slice (`ref mut xs[..]`) in a const def remains rejected with `E1026`.
+    let excl_err = analyze_with_edition(
+        "const def f :: i64\nfn f =\n    let mut xs = [1, 2, 3]\n    let s = ref mut xs[0..<2]\n    s.length\n0",
+        Edition::E2027,
+    )
+    .unwrap_err();
+    assert_eq!(excl_err.code, "E1026", "{excl_err:?}");
+
+    // Shadowed module member (`App::Int.min`) in an unselected branch of `const` is still rejected with `E1026`.
+    let shadowed_err = analyze_modules(&[
+        (
+            "App/Int.tz",
+            "namespace App\ndef min :: i64 -> i64 -> i64 = \\a _b -> a\n",
+        ),
+        (
+            "App/Main.tz",
+            "namespace App\nconst X: i64 = if false then Int.min 1 2 else 0\ndef main :: unit -> i32 = \\() -> X as i32\n",
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(shadowed_err.code, "E1026", "{shadowed_err:?}");
 }

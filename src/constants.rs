@@ -54,8 +54,77 @@ fn is_fnptr_of(callee: &Expr) -> bool {
     }
 }
 
-/// Checks the initializer of a constant as written: a call is allowed only when it names a
-/// `const def` (D11); whether the name resolves to one is decided after type checking.
+fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
+    let match_mod_member = |module: &str, member: &str| -> Option<&'static str> {
+        let module = module.strip_prefix("std::").unwrap_or(module);
+        match (module, member) {
+            ("FixedArray", "init") => Some("FixedArray.init"),
+            ("String", "slice") => Some("String.slice"),
+            ("String", "sub") => Some("String.sub"),
+            ("Utf8String", "slice") => Some("Utf8String.slice"),
+            ("Utf8String", "sub") => Some("Utf8String.sub"),
+            ("Int", member) => Builtin::ALL
+                .iter()
+                .copied()
+                .find(|builtin| {
+                    rules::is_const_builtin(*builtin)
+                        && builtin.name().strip_prefix("Int.") == Some(member)
+                })
+                .map(Builtin::name),
+            _ => None,
+        }
+    };
+    match &callee.kind {
+        ExprKind::Name(ident) | ExprKind::QualifiedFunction(ident) => {
+            let text = ident.text.strip_prefix("std::").unwrap_or(&ident.text);
+            if text == "not" {
+                return Some("not");
+            }
+            let (module, member) = text.split_once('.')?;
+            match_mod_member(module, member)
+        }
+        ExprKind::Field(base, member) => match &base.kind {
+            ExprKind::Name(ident) => match_mod_member(&ident.text, &member.text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_allowed_const_callee(callee: &Expr, const_names: &BTreeSet<String>) -> bool {
+    !is_fnptr_of(callee)
+        && (callee_name(callee).is_some_and(|name| const_names.contains(name))
+            || qualified_const_callee(callee).is_some())
+}
+
+fn validate_fixed_init_arg(arg: &Expr, const_names: &BTreeSet<String>) -> Result<(), Diagnostic> {
+    match &arg.kind {
+        ExprKind::Lambda(params, _) if params.len() == 1 => Ok(()),
+        _ if is_allowed_const_callee(arg, const_names) => Ok(()),
+        _ => validate(arg, const_names),
+    }
+}
+
+fn validate_bound(bound: &Expr, const_names: &BTreeSet<String>) -> Result<(), Diagnostic> {
+    validate(bound, const_names)
+}
+
+fn validate_text_arg(arg: &Expr, const_names: &BTreeSet<String>) -> Result<(), Diagnostic> {
+    match &arg.kind {
+        ExprKind::Borrow(inner, false, _) => validate(inner, const_names),
+        _ => validate(arg, const_names),
+    }
+}
+
+fn is_syntactic_string_slice(callee: &Expr) -> bool {
+    matches!(
+        qualified_const_callee(callee),
+        Some("String.slice" | "String.sub" | "Utf8String.slice" | "Utf8String.sub")
+    )
+}
+
+/// Checks the initializer of a constant as written: a call is allowed when it names a `const def`
+/// or an allowed pure builtin; whether the name resolves to one is decided after type checking.
 pub(super) fn validate(
     expression: &Expr,
     const_names: &BTreeSet<String>,
@@ -79,10 +148,62 @@ pub(super) fn validate(
         | Expr::Name(_)
         // A typed hole reaches the checker, which reports it with the constant's type (G25).
         | Expr::Hole(_) => Ok(()),
-        Expr::Unary(_, value) | Expr::Cast(value, _) | Expr::Field(value, _) => {
+        Expr::Unary(_, value)
+        | Expr::Cast(value, _)
+        | Expr::Field(value, _)
+        | Expr::Dereference(value, _) => validate(value, const_names),
+        Expr::Borrow(value, false, _) if matches!(value.kind, Expr::Slice { .. }) => {
             validate(value, const_names)
         }
-        Expr::Binary(operator, left, right) if *operator != BinaryOp::Pipe => {
+        Expr::Index(value, index) => {
+            validate(value, const_names)?;
+            validate_bound(index, const_names)
+        }
+        Expr::Slice {
+            value,
+            range,
+            mutable: Some(false) | None,
+        } if range.step.is_none() => {
+            validate(value, const_names)?;
+            if let Some(start) = &range.start {
+                validate_bound(start, const_names)?;
+            }
+            if let Some(end) = &range.end {
+                validate_bound(end, const_names)?;
+            }
+            Ok(())
+        }
+        Expr::Binary(BinaryOp::Pipe, left, right) => {
+            if is_fnptr_of(right) || matches!(&right.kind, Expr::Call(c, _) if is_fnptr_of(c)) {
+                return Err(failure(
+                    DiagnosticKind::ConstFnptr,
+                    expression.span,
+                    "FnPtr values cannot be used in const declarations; bind the function pointer with let at run time",
+                ));
+            }
+            if qualified_const_callee(right) == Some("FixedArray.init") {
+                return validate_fixed_init_arg(left, const_names);
+            }
+            match &right.kind {
+                Expr::Call(callee, arguments) if is_allowed_const_callee(callee, const_names) => {
+                    if is_syntactic_string_slice(callee) && arguments.len() == 2 {
+                        validate_text_arg(left, const_names)?;
+                    } else {
+                        validate(left, const_names)?;
+                    }
+                    arguments
+                        .iter()
+                        .try_for_each(|argument| validate(argument, const_names))
+                }
+                _ if is_allowed_const_callee(right, const_names) => validate(left, const_names),
+                _ => Err(failure(
+                    DiagnosticKind::ConstExpressionNotAllowed,
+                    expression.span,
+                    "this expression is not allowed in a phase-1 const; precompute it or use a runtime let",
+                )),
+            }
+        }
+        Expr::Binary(_, left, right) => {
             validate(left, const_names)?;
             validate(right, const_names)
         }
@@ -108,11 +229,26 @@ pub(super) fn validate(
             "FnPtr values cannot be used in const declarations; bind the function pointer with let at run time",
         )),
         Expr::Call(callee, arguments)
-            if callee_name(callee).is_some_and(|name| const_names.contains(name)) =>
+            if qualified_const_callee(callee) == Some("FixedArray.init") =>
         {
-            arguments
-                .iter()
-                .try_for_each(|argument| validate(argument, const_names))
+            if arguments.len() == 1 {
+                validate_fixed_init_arg(&arguments[0], const_names)
+            } else {
+                arguments
+                    .iter()
+                    .try_for_each(|argument| validate(argument, const_names))
+            }
+        }
+        Expr::Call(callee, arguments) if is_allowed_const_callee(callee, const_names) => {
+            if is_syntactic_string_slice(callee) && arguments.len() == 3 {
+                validate(&arguments[0], const_names)?;
+                validate(&arguments[1], const_names)?;
+                validate_text_arg(&arguments[2], const_names)
+            } else {
+                arguments
+                    .iter()
+                    .try_for_each(|argument| validate(argument, const_names))
+            }
         }
         _ => Err(failure(
             DiagnosticKind::ConstExpressionNotAllowed,
@@ -263,6 +399,47 @@ pub(super) fn fold_saving(
     for &id in const_functions {
         rules::validate_function(id, functions, constants, const_functions, types)?;
     }
+    let mut constants_with_lambdas = Vec::new();
+    for &id in constants {
+        let mut has_lambda = false;
+        let mut stack = vec![&functions[id].body];
+        while let Some(node) = stack.pop() {
+            match &node.kind {
+                TypedExprKind::Lambda { body, .. } => {
+                    has_lambda = true;
+                    rules::validate_expr(body, functions, constants, const_functions, types)?;
+                }
+                TypedExprKind::Function(FunctionRef::User(callee)) => {
+                    if !constants.contains(callee)
+                        && !const_functions.contains(callee)
+                        && rules::const_std_string_op(&functions[*callee]).is_none()
+                    {
+                        return Err(rules::not_const_def(node.span, &functions[*callee].name));
+                    }
+                }
+                TypedExprKind::GenericFunction(callee, _) => {
+                    return Err(rules::not_const_def(node.span, &functions[*callee].name));
+                }
+                TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                    if !rules::is_const_builtin(instance.builtin) {
+                        return Err(rules::not_const_def(node.span, instance.builtin.name()));
+                    }
+                }
+                _ => {
+                    node.try_for_each_child(&mut |child| {
+                        stack.push(child);
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+        if has_lambda {
+            constants_with_lambdas.push(id);
+        }
+    }
+    if !constants_with_lambdas.is_empty() {
+        check_constant_lambdas_ownership(&constants_with_lambdas, functions, types)?;
+    }
     let mut evaluator = Evaluator {
         functions,
         constants,
@@ -304,6 +481,86 @@ pub(super) fn fold_saving(
         *slot = Some(SavedConstants { values, eligible });
     }
     Ok(out)
+}
+
+fn check_constant_lambdas_ownership(
+    roots: &[usize],
+    functions: &[CheckedFunction],
+    types: &TypeContext<'_>,
+) -> Result<(), Diagnostic> {
+    let mut needed = BTreeSet::new();
+    let mut work: Vec<usize> = roots.to_vec();
+    while let Some(fn_id) = work.pop() {
+        if !needed.insert(fn_id) {
+            continue;
+        }
+        let mut stack = vec![&functions[fn_id].body];
+        while let Some(expr) = stack.pop() {
+            if let TypedExprKind::Function(FunctionRef::User(callee)) = expr.kind
+                && !needed.contains(&callee)
+            {
+                work.push(callee);
+            }
+            expr.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            })
+            .expect("infallible child scan");
+        }
+    }
+    let remap: BTreeMap<usize, usize> = needed
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(new_id, old_id)| (old_id, new_id))
+        .collect();
+    fn remap_expr(expr: &mut TypedExpr, remap: &BTreeMap<usize, usize>) {
+        if let TypedExprKind::Function(FunctionRef::User(callee)) = &mut expr.kind {
+            *callee = remap[callee];
+        }
+        expr.try_for_each_child_mut(&mut |child| {
+            remap_expr(child, remap);
+            Ok(())
+        })
+        .expect("infallible child scan");
+    }
+    let mut subset_functions: Vec<CheckedFunction> = needed
+        .iter()
+        .map(|&old_id| functions[old_id].clone())
+        .collect();
+    for function in &mut subset_functions {
+        remap_expr(&mut function.body, &remap);
+    }
+    let shell = CheckedModule {
+        records: types.records.to_vec(),
+        unions: types.unions.to_vec(),
+        functions: subset_functions,
+        entry: None,
+        tests: Vec::new(),
+        benches: Vec::new(),
+        warnings: Vec::new(),
+        user_drops: BTreeMap::new(),
+        bench_drops: BTreeSet::new(),
+        vtables: BTreeMap::new(),
+        dyn_layouts: BTreeMap::new(),
+        uses_dyn: false,
+        thread_bound: false,
+        main_bound: false,
+        gpu: Default::default(),
+        statics: BTreeMap::new(),
+        effects: None,
+        noncanonical: Vec::new(),
+        unchecked_unwraps: Vec::new(),
+        generic_declarations: Vec::new(),
+        extern_abis: BTreeMap::new(),
+        link_libraries: BTreeMap::new(),
+        link_frameworks: BTreeMap::new(),
+        weak_symbols: BTreeSet::new(),
+        compound_assigns: Default::default(),
+        objc: Default::default(),
+        com: Default::default(),
+    };
+    crate::ownership::check(&shell)
 }
 
 /// Folds constant references inside one non-constant `function` using `saved`. Returns `None` if
@@ -694,6 +951,34 @@ fn binary(
         (Expr::Unit, Expr::Unit, _) if comparing => Ok(Expr::Bool(operator == Equal)),
         (Expr::String(left), Expr::String(right), _) if comparing => {
             Ok(Expr::Bool(comparison(operator, Some(left.cmp(right)))))
+        }
+        (
+            Expr::String(StringLiteral::Utf16(left)),
+            Expr::String(StringLiteral::Utf16(right)),
+            Type::String,
+        ) if operator == Add => {
+            let len = left.len().saturating_add(right.len());
+            if len.saturating_mul(2) > MAX_STATIC_BYTES {
+                return Err(limit(span));
+            }
+            let mut units = Vec::with_capacity(len);
+            units.extend_from_slice(left);
+            units.extend_from_slice(right);
+            Ok(Expr::String(StringLiteral::Utf16(units)))
+        }
+        (
+            Expr::String(StringLiteral::Utf8(left)),
+            Expr::String(StringLiteral::Utf8(right)),
+            Type::Utf8String,
+        ) if operator == Add => {
+            let len = left.len().saturating_add(right.len());
+            if len > MAX_STATIC_BYTES {
+                return Err(limit(span));
+            }
+            let mut bytes = String::with_capacity(len);
+            bytes.push_str(left);
+            bytes.push_str(right);
+            Ok(Expr::String(StringLiteral::Utf8(bytes)))
         }
         (Expr::Int(left), Expr::Int(right), Type::Char | Type::Utf8Char) if comparing => {
             Ok(Expr::Bool(comparison(operator, Some(left.cmp(right)))))
