@@ -1,4 +1,5 @@
-use tsuzuri::driver::{Target, TestOptions, run_tests};
+use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+use tsuzuri::trap::{TrapKind, TrapSource, side_table};
 use tsuzuri::{analyze, analyze_modules, check::Type, llvm};
 
 #[test]
@@ -516,4 +517,477 @@ fn extend_from_within_allocates_only_to_grow() {
             }
         }
     }
+}
+
+/// PR23: `Vec.push` and `Vec.push_mut` check only `length < capacity` (`icmp ult`) on the hot path
+/// with zero `alloca`s and zero inline `@tz.realloc` calls, delegating growth and `AllocationSize`
+/// traps to a single deduplicated `cold noinline` `@tz.vec.grow_one` helper. Under `--trap-info`,
+/// the helper inherits `%tz.context` so `AllocationSize` / `AllocationFailure` attribute to the
+/// caller's `Vec.push` / `Vec.push_mut` site.
+#[test]
+fn vec_push_hot_cold_split_and_single_check() {
+    let source = "export def push_all :: i64 -> i64\nfn push_all n =\n    let mut a: Vec<i64> = Vec.empty()\n    let mut b: Vec<ubyte> = Vec.empty()\n    let mut c: Vec<string> = Vec.empty()\n    for i in 0 .. n do\n        Vec.push_mut i (ref mut a)\n        Vec.push_mut (i as ubyte) (ref mut b)\n        c = Vec.push_owned (to_string i) c\n    Vec.length (ref a) + Vec.length (ref b) + Vec.length (ref c)\n";
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        // Deduplicated single `cold noinline` slow-path helper across all element types.
+        assert_eq!(
+            ir.matches("define internal { ptr, i64 } @tz.vec.grow_one(")
+                .count(),
+            1,
+            "{ir}"
+        );
+        let grow = function_body(&ir, "@tz.vec.grow_one(");
+        let grow_header = grow.lines().next().unwrap();
+        assert!(
+            grow_header.contains("cold noinline nounwind"),
+            "{grow_header}"
+        );
+        assert!(
+            grow.contains("icmp ule i64 %arg1, 4611686018427387903"),
+            "{grow}"
+        );
+        assert!(grow.contains("udiv i64 9223372036854775807"), "{grow}");
+        assert!(grow.contains("call ptr @tz.realloc("), "{grow}");
+        assert!(!grow.contains("alloca "), "{grow}");
+
+        // Every `Vec.push` / `Vec.push_mut` builtin has 1 `icmp ult`, 0 `alloca`, 0 `@tz.realloc`.
+        let mut checked = 0usize;
+        for line in ir.lines() {
+            if line.starts_with("define ")
+                && (line.contains("@tz.builtin.Vec.push.")
+                    || line.contains("@tz.builtin.Vec.push_mut."))
+            {
+                let symbol = line
+                    .split_whitespace()
+                    .find(|token| token.starts_with("@tz.builtin.Vec.push"))
+                    .unwrap()
+                    .split('(')
+                    .next()
+                    .unwrap();
+                let body = function_body(&ir, symbol);
+                assert!(!body.contains("alloca "), "{symbol}:\n{body}");
+                assert!(!body.contains("@tz.realloc"), "{symbol}:\n{body}");
+                assert_eq!(body.matches("icmp ").count(), 1, "{symbol}:\n{body}");
+                assert!(body.contains("icmp ult i64 "), "{symbol}:\n{body}");
+                assert_eq!(
+                    body.matches("call { ptr, i64 } @tz.vec.grow_one(").count(),
+                    1,
+                    "{symbol}:\n{body}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 3,
+            "expected at least 3 Vec.push* builtins, saw {checked}"
+        );
+
+        // `--trap-info` attributes `AllocationSize` and `AllocationFailure` through `@tz.vec.grow_one`.
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let options = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let trapped = llvm::emit_with_trap_info(&module, options, &sources).unwrap();
+        let trapped_grow = function_body(&trapped.ir, "@tz.vec.grow_one(");
+        assert!(
+            trapped_grow
+                .lines()
+                .next()
+                .unwrap()
+                .contains("i32 %tz.context"),
+            "{trapped_grow}"
+        );
+        assert!(
+            trapped
+                .trap_sites
+                .iter()
+                .any(|site| site.kind == TrapKind::AllocationSize),
+            "expected AllocationSize trap site"
+        );
+        assert!(
+            trapped
+                .trap_sites
+                .iter()
+                .any(|site| site.kind == TrapKind::AllocationFailure),
+            "expected AllocationFailure trap site"
+        );
+    }
+}
+
+/// PR23: capacity transitions (empty 0 -> 4 -> 8 -> 16 -> 32, non-power-of-two initial capacities
+/// 1/2/3/5, Drop elements, zero-sized record elements, and hot multi-push loops) behave identically
+/// across native (-O0, -O3, fast backend) and WebAssembly (-O0, -O3).
+#[test]
+fn vec_push_growth_boundaries_and_drop_elements() {
+    let source = r#"record EmptyRec {}
+
+test "empty Vec growth sequence matches 0->4->8->16->32 for push and push_mut" =
+    let mut vm: Vec<i64> = Vec.empty()
+    let mut vo: Vec<i64> = Vec.empty()
+    let mut ok = Vec.capacity (ref vm) == 0 && Vec.capacity (ref vo) == 0
+    for i in 0 ..= 16 do
+        Vec.push_mut (i * 3) (ref mut vm)
+        vo = Vec.push_owned (i * 3) vo
+        let expected_cap = if i < 4 then 4 elif i < 8 then 8 elif i < 16 then 16 else 32
+        ok = ok && Vec.length (ref vm) == i + 1 && Vec.capacity (ref vm) == expected_cap
+        ok = ok && Vec.length (ref vo) == i + 1 && Vec.capacity (ref vo) == expected_cap
+    for i in 0 ..= 16 do
+        ok = ok && vm[i] == i * 3 && vo[i] == i * 3
+    Test.is_true ok
+
+test "non-power-of-two with_capacity doubles cleanly" =
+    let mut v1: Vec<i64> = Vec.with_capacity 1
+    let mut v2: Vec<i64> = Vec.with_capacity 2
+    let mut v3: Vec<i64> = Vec.with_capacity 3
+    let mut v5: Vec<i64> = Vec.with_capacity 5
+    for i in 0 ..= 6 do
+        Vec.push_mut i (ref mut v1)
+        Vec.push_mut i (ref mut v2)
+        Vec.push_mut i (ref mut v3)
+        Vec.push_mut i (ref mut v5)
+    Test.is_true (Vec.capacity (ref v1) == 8 && Vec.capacity (ref v2) == 8 && Vec.capacity (ref v3) == 12 && Vec.capacity (ref v5) == 10 && v1[6] == 6 && v3[6] == 6 && v5[6] == 6)
+
+test "Drop elements and zero-sized records push across growth boundaries" =
+    let mut words: Vec<string> = Vec.empty()
+    let mut units: Vec<EmptyRec> = Vec.empty()
+    for i in 0 ..= 9 do
+        Vec.push_mut (to_string i) (ref mut words)
+        Vec.push_mut (EmptyRec {}) (ref mut units)
+    Test.is_true (Vec.length (ref words) == 10 && Vec.capacity (ref words) == 16 && deref (Vec.at 0 (ref words)) == "0" && deref (Vec.at 9 (ref words)) == "9" && Vec.length (ref units) == 10 && Vec.capacity (ref units) == 16)
+
+test "multiple push_mut calls in one loop allocate zero times inside capacity" =
+    let mut a: Vec<i64> = Vec.with_capacity 64
+    let mut b: Vec<i64> = Vec.with_capacity 64
+    let mut c: Vec<i64> = Vec.with_capacity 64
+    let start = Alloc.snapshot ()
+    for i in 0 ..= 63 do
+        Vec.push_mut i (ref mut a)
+        Vec.push_mut (i * 2) (ref mut b)
+        Vec.push_mut (i * 3) (ref mut c)
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && a[63] == 63 && b[63] == 126 && c[63] == 189)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let configs = [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Native, 3, Backend::Llvm),
+        #[cfg(feature = "fast-backend")]
+        (Target::Native, 0, Backend::Fast),
+        (Target::Wasm32, 0, Backend::Llvm),
+        (Target::Wasm32, 3, Backend::Llvm),
+    ];
+    for (target, optimization, backend) in configs {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 4);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {backend:?} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
+
+/// PR23: drives `@tz.builtin.Vec.push_mut` and `@tz.builtin.Vec.push` with forged boundary
+/// capacities (`i64::MAX / 2 + 1` doubling overflow and `i64::MAX / 8 + 1` byte-size overflow for
+/// `i64` elements) without giant allocations, verifying that `@tz.vec.grow_one` traps with
+/// `AllocationSize` BEFORE reaching `@tz.realloc` and attributes the trap to the exact `Vec.push*`
+/// call line across native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn vec_push_grow_one_overflow_traps_at_call_site() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let source = concat!(
+        "export def push_mut_site :: i64 -> i64\n",
+        "fn push_mut_site x =\n",
+        "    let mut v: Vec<i64> = Vec.empty()\n",
+        "    Vec.push_mut x (ref mut v)\n",
+        "    Vec.length (ref v)\n",
+        "\n",
+        "export def push_site :: i64 -> i64\n",
+        "fn push_site x =\n",
+        "    let v: Vec<i64> = Vec.empty()\n",
+        "    let v = Vec.push_owned x v\n",
+        "    Vec.length (ref v)\n",
+    );
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let extract_call = |ir: &str, caller: &str, prefix: &str| -> (String, i32) {
+        let caller_body = function_body(ir, caller);
+        let line = caller_body
+            .lines()
+            .find(|line| line.contains(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} call in {caller}:\n{caller_body}"));
+        let sym_start = line.find(prefix).unwrap();
+        let after_sym = &line[sym_start..];
+        let paren = after_sym.find('(').unwrap();
+        let symbol = after_sym[..paren].to_owned();
+        let args = &after_sym[paren + 1..after_sym.find(')').unwrap()];
+        let ctx_arg = args
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .trim()
+            .strip_prefix("i32 ")
+            .unwrap_or_else(|| panic!("expected i32 context arg in: {line}"));
+        let ctx_id: i32 = ctx_arg
+            .parse()
+            .unwrap_or_else(|_| panic!("expected integer context id in: {line}"));
+        (symbol, ctx_id)
+    };
+    let poison_realloc_and_append_probe = |ir: &str, wasm: bool| -> String {
+        let (push_mut_sym, push_mut_ctx) = extract_call(
+            ir,
+            "@tz.fn.Main.push_mut_site(",
+            "@tz.fn.$builtin.Vec.push_mut.",
+        );
+        let (push_sym, push_ctx) =
+            extract_call(ir, "@tz.fn.Main.push_site(", "@tz.fn.$builtin.Vec.push.");
+        let realloc_marker = "define internal ptr @tz.realloc(";
+        let pos = ir
+            .find(realloc_marker)
+            .unwrap_or_else(|| panic!("missing @tz.realloc in IR"));
+        let brace_rel = ir[pos..]
+            .find("{\n")
+            .unwrap_or_else(|| panic!("missing body open in @tz.realloc"));
+        let body_start = pos + brace_rel + "{\n".len();
+        let end_rel = ir[body_start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("missing body close in @tz.realloc"));
+        let body_end = body_start + end_rel;
+        let mut modified = String::with_capacity(ir.len() + 1024);
+        modified.push_str(&ir[..body_start]);
+        if wasm {
+            modified.push_str("entry:\n  store i32 1, ptr @tz_realloc_called\n  unreachable");
+        } else {
+            modified.push_str("entry:\n  call void @tz_realloc_forbidden()\n  unreachable");
+        }
+        modified.push_str(&ir[body_end..]);
+        if wasm {
+            modified.push_str("\n@tz_realloc_called = internal global i32 0\n");
+            modified.push_str(
+                "define i32 @tz_realloc_was_called() nounwind {\nentry:\n  %v = load i32, ptr @tz_realloc_called\n  ret i32 %v\n}\n",
+            );
+        } else {
+            modified.push_str("\ndeclare void @tz_realloc_forbidden()\n");
+        }
+        // Modes:
+        // 0: Vec.push_mut doubling overflow (cap = i64::MAX / 2 + 1 = 4611686018427387904)
+        // 1: Vec.push_mut byte-size overflow (cap = i64::MAX / 8 + 1 = 1152921504606846976, elem = i64)
+        // 2: Vec.push_owned doubling overflow (cap = 4611686018427387904)
+        // 3: Vec.push_owned byte-size overflow (cap = 1152921504606846976, elem = i64)
+        modified.push_str(&format!(
+            "\ndefine void @tz_probe_overflow(i32 %mode) nounwind {{\n\
+entry:\n\
+  %slot = alloca %tz.vec, align 16\n\
+  switch i32 %mode, label %m3 [ i32 0, label %m0 i32 1, label %m1 i32 2, label %m2 ]\n\
+m0:\n\
+  store %tz.vec {{ ptr null, i64 4611686018427387904, i64 4611686018427387904 }}, ptr %slot\n\
+  %r0 = call i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
+  ret void\n\
+m1:\n\
+  store %tz.vec {{ ptr null, i64 1152921504606846976, i64 1152921504606846976 }}, ptr %slot\n\
+  %r1 = call i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
+  ret void\n\
+m2:\n\
+  %r2 = call %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 4611686018427387904, i64 4611686018427387904 }}, i32 {push_ctx})\n\
+  ret void\n\
+m3:\n\
+  %r3 = call %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 1152921504606846976, i64 1152921504606846976 }}, i32 {push_ctx})\n\
+  ret void\n\
+}}\n"
+        ));
+        modified
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-pr23-overflow-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let linker = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{command:?}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+
+    let native_emitted = llvm::emit_with_trap_info(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+        &sources,
+    )
+    .unwrap();
+    let native_ir_path = root.join("native.ll");
+    fs::write(
+        &native_ir_path,
+        poison_realloc_and_append_probe(&native_emitted.ir, false),
+    )
+    .unwrap();
+    let host_c = root.join("host.c");
+    fs::write(
+        &host_c,
+        "#undef NDEBUG\n#include <stdio.h>\n#include <stdlib.h>\nextern void tz_probe_overflow(int);\nvoid tz_realloc_forbidden(void) { fputs(\"REALLOC_CALLED\\n\", stderr); exit(77); }\nint main(int argc, char **argv) { if (argc < 2) return 2; tz_probe_overflow(argv[1][0] - '0'); return 9; }\n",
+    )
+    .unwrap();
+
+    let wasm_emitted = llvm::emit_with_trap_info(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+        &sources,
+    )
+    .unwrap();
+    let wasm_ir_path = root.join("wasm.ll");
+    fs::write(
+        &wasm_ir_path,
+        poison_realloc_and_append_probe(&wasm_emitted.ir, true),
+    )
+    .unwrap();
+    let sites_json = root.join("sites.json");
+    fs::write(
+        &sites_json,
+        side_table(&wasm_emitted.trap_sites, &sources).unwrap(),
+    )
+    .unwrap();
+    let check_mjs = root.join("check.mjs");
+    fs::write(
+        &check_mjs,
+        "import assert from 'node:assert/strict';\nimport { readFileSync } from 'node:fs';\nconst mod = new WebAssembly.Module(readFileSync(process.argv[2]));\nconst sites = JSON.parse(readFileSync(process.argv[3], 'utf8')).sites;\nfor (const [mode, line] of [[0, 4], [1, 4], [2, 10], [3, 10]]) {\n  const api = new WebAssembly.Instance(mod).exports;\n  assert.throws(() => api.tz_probe_overflow(mode), WebAssembly.RuntimeError, `mode ${mode}`);\n  assert.equal(api.tz_realloc_was_called(), 0, `realloc must not run for mode ${mode}`);\n  const site = sites.find((s) => s.id === api.tsuzuri_trap_site());\n  assert.ok(site, `missing trap site for mode ${mode}`);\n  assert.equal(site.kind, 'allocation size overflow', `mode ${mode}`);\n  assert.equal(site.path, 'Main.tz', `mode ${mode}`);\n  assert.equal(site.span.line, line, `mode ${mode}`);\n}\n",
+    )
+    .unwrap();
+
+    for optimization in ["-O0", "-O3"] {
+        let native_bin = root.join(format!(
+            "probe{optimization}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        run(Command::new(&clang)
+            .args([optimization, "-Wno-override-module"])
+            .arg(&native_ir_path)
+            .arg(&host_c)
+            .args(if cfg!(windows) {
+                &["-o"][..]
+            } else {
+                &["-lm", "-o"][..]
+            })
+            .arg(&native_bin));
+        for (mode, expected_line) in [(0, 4), (1, 4), (2, 10), (3, 10)] {
+            let output = Command::new(&native_bin)
+                .arg(mode.to_string())
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{optimization} mode {mode}");
+            assert_ne!(
+                output.status.code(),
+                Some(77),
+                "realloc was reached for {optimization} mode {mode}"
+            );
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !stderr.contains("REALLOC_CALLED"),
+                "{optimization} mode {mode}: {stderr}"
+            );
+            assert!(
+                stderr.contains(&format!(
+                    "trap: {} at Main.tz:{expected_line}:",
+                    TrapKind::AllocationSize.description()
+                )),
+                "{optimization} mode {mode}: {stderr}"
+            );
+        }
+
+        let wasm_obj = root.join(format!("wasm{optimization}.o"));
+        let wasm_mod = root.join(format!("module{optimization}.wasm"));
+        run(Command::new(&clang)
+            .args([
+                "--target=wasm32-unknown-unknown",
+                "-mbulk-memory",
+                optimization,
+                "-Wno-override-module",
+                "-c",
+            ])
+            .arg(&wasm_ir_path)
+            .arg("-o")
+            .arg(&wasm_obj));
+        run(Command::new(&linker)
+            .args([
+                "--no-entry",
+                "--stack-first",
+                "-z",
+                "stack-size=1048576",
+                "--max-memory=16777216",
+                "--export=tz_probe_overflow",
+                "--export=tz_realloc_was_called",
+                "--export=tsuzuri_trap_site",
+            ])
+            .arg(&wasm_obj)
+            .arg("-o")
+            .arg(&wasm_mod));
+        run(Command::new("node")
+            .arg(&check_mjs)
+            .arg(&wasm_mod)
+            .arg(&sites_json));
+    }
+    fs::remove_dir_all(root).unwrap();
 }

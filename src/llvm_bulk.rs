@@ -1,5 +1,55 @@
 use super::*;
 
+/// PR23: Outlined `cold noinline` slow-path growth helper shared by `Vec.push` and `Vec.push_mut`.
+/// Takes `(data, capacity, elem_size)` when `length == capacity` and returns `{ new_data,
+/// new_capacity }`, keeping the .NET `List<T>` growth rule (0 -> 4, otherwise `capacity * 2`) and
+/// trapping with `TrapKind::AllocationSize` when doubling or byte-size multiplication overflows
+/// `i64::MAX`.
+pub(super) fn emit_vec_grow_one(
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let function = &module.functions[0];
+    let mut emitter = FunctionEmitter::new(
+        module,
+        function,
+        0,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    let fits = emitter.value("icmp ule i64 %arg1, 4611686018427387903");
+    emitter.guard(&fits, TrapKind::AllocationSize);
+    let empty = emitter.value("icmp eq i64 %arg1, 0");
+    let doubled = emitter.value("mul i64 %arg1, 2");
+    let next_capacity = emitter.value(format!("select i1 {empty}, i64 4, i64 {doubled}"));
+    let zero = emitter.value("icmp eq i64 %arg2, 0");
+    let stride = emitter.value(format!("select i1 {zero}, i64 1, i64 %arg2"));
+    let limit = emitter.value(format!("udiv i64 {}, {stride}", i64::MAX));
+    let valid = emitter.value(format!("icmp ule i64 {next_capacity}, {limit}"));
+    emitter.guard(&valid, TrapKind::AllocationSize);
+    let old_size = emitter.value(format!("mul i64 %arg1, {stride}"));
+    let new_size = emitter.value(format!("mul i64 {next_capacity}, {stride}"));
+    let data = emitter.value(format!(
+        "call ptr @tz.realloc(ptr %arg0, i64 {old_size}, i64 {new_size})"
+    ));
+    let pair = emitter.value(format!(
+        "insertvalue {{ ptr, i64 }} zeroinitializer, ptr {data}, 0"
+    ));
+    let pair = emitter.value(format!(
+        "insertvalue {{ ptr, i64 }} {pair}, i64 {next_capacity}, 1"
+    ));
+    emitter.instruction(format!("ret {{ ptr, i64 }} {pair}"));
+    emitter.auxiliary_with(
+        "{ ptr, i64 } @tz.vec.grow_one(ptr %arg0, i64 %arg1, i64 %arg2)",
+        "cold noinline nounwind",
+    )
+}
+
 impl FunctionEmitter<'_, '_> {
     pub(super) fn string_buffer_builtin(
         &mut self,
@@ -306,23 +356,79 @@ impl FunctionEmitter<'_, '_> {
             }
             VecReserve => self.reserve_vector(element, "%arg1", "%arg0"),
             VecPush | VecPushMut => {
-                let vector = if instance.builtin == VecPushMut {
-                    self.value("load %tz.vec, ptr %arg1")
-                } else {
-                    "%arg1".into()
-                };
-                let value = self.reserve_vector(element, &vector, "1");
-                let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
-                let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
-                let pointer = self.element_pointer(element, &data, &length);
-                self.instruction(format!("store {} %arg0, ptr {pointer}", self.ty(element)));
-                let length = self.value(format!("add i64 {length}, 1"));
-                let result = self.value(format!("insertvalue %tz.vec {value}, i64 {length}, 1"));
+                // PR23: hot path is a single `length < capacity` unsigned comparison with zero
+                // allocas and zero calls. Since `0 <= length <= capacity <= i64::MAX`, `length <
+                // capacity` guarantees `length + 1 <= capacity <= i64::MAX` without a separate
+                // overflow check; capacity growth and `AllocationSize` traps live in the shared
+                // `cold noinline` `@tz.vec.grow_one` helper.
+                self.globals.vec_grow_one = true;
+                let elem_ty = self.ty(element);
+                let elem_size =
+                    format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
                 if instance.builtin == VecPushMut {
-                    self.instruction(format!("store %tz.vec {result}, ptr %arg1"));
+                    let vector = self.value("load %tz.vec, ptr %arg1");
+                    let data = self.value(format!("extractvalue %tz.vec {vector}, 0"));
+                    let length = self.value(format!("extractvalue %tz.vec {vector}, 1"));
+                    let capacity = self.value(format!("extractvalue %tz.vec {vector}, 2"));
+                    let room = self.value(format!("icmp ult i64 {length}, {capacity}"));
+                    let ready = self.block.clone();
+                    let grow = self.label();
+                    let append = self.label();
+                    self.branch(&room, &append, &grow);
+                    self.begin(&grow);
+                    let grown = self.value(format!(
+                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+                    ));
+                    let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
+                    let next_capacity =
+                        self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 1"));
+                    let data_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                    self.instruction(format!("store ptr {moved}, ptr {data_field}"));
+                    let cap_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 2");
+                    self.instruction(format!("store i64 {next_capacity}, ptr {cap_field}"));
+                    let grown_block = self.block.clone();
+                    self.jump(&append);
+                    self.begin(&append);
+                    let buffer = self.value(format!(
+                        "phi ptr [ {data}, %{ready} ], [ {moved}, %{grown_block} ]"
+                    ));
+                    let pointer = self.element_pointer(element, &buffer, &length);
+                    self.instruction(format!("store {elem_ty} %arg0, ptr {pointer}"));
+                    let next_length = self.value(format!("add i64 {length}, 1"));
+                    let len_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                    self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
                     "0".into()
                 } else {
-                    result
+                    let data = self.value("extractvalue %tz.vec %arg1, 0");
+                    let length = self.value("extractvalue %tz.vec %arg1, 1");
+                    let capacity = self.value("extractvalue %tz.vec %arg1, 2");
+                    let room = self.value(format!("icmp ult i64 {length}, {capacity}"));
+                    let ready = self.block.clone();
+                    let grow = self.label();
+                    let append = self.label();
+                    self.branch(&room, &append, &grow);
+                    self.begin(&grow);
+                    let grown = self.value(format!(
+                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+                    ));
+                    let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
+                    let next_capacity =
+                        self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 1"));
+                    let resized = self.make_vector(&moved, &length, &next_capacity);
+                    let grown_block = self.block.clone();
+                    self.jump(&append);
+                    self.begin(&append);
+                    let value = self.value(format!(
+                        "phi %tz.vec [ %arg1, %{ready} ], [ {resized}, %{grown_block} ]"
+                    ));
+                    let buffer = self.value(format!("extractvalue %tz.vec {value}, 0"));
+                    let pointer = self.element_pointer(element, &buffer, &length);
+                    self.instruction(format!("store {elem_ty} %arg0, ptr {pointer}"));
+                    let next_length = self.value(format!("add i64 {length}, 1"));
+                    self.value(format!("insertvalue %tz.vec {value}, i64 {next_length}, 1"))
                 }
             }
             VecToArray => {
