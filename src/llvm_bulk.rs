@@ -1299,7 +1299,20 @@ impl FunctionEmitter<'_, '_> {
                 }
                 self.list_finish(element, &builder, &length)
             }
-            Builtin::ArraySortBy => self.stable_array_sort(element, &parameters[0]),
+            Builtin::ArraySortBy => self.stable_array_sort(
+                element,
+                "%arg1",
+                Some(("%arg0", &parameters[0])),
+                None,
+                false,
+            ),
+            Builtin::ArraySortWith => self.stable_array_sort(
+                element,
+                "%arg1",
+                Some(("%arg0", &parameters[0])),
+                None,
+                true,
+            ),
             Builtin::ListMap
             | Builtin::ListMapRef
             | Builtin::ListReverse
@@ -1407,11 +1420,18 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
-    fn stable_array_sort(&mut self, element: &Type, comparator: &Type) -> String {
+    pub(in crate::llvm) fn stable_array_sort(
+        &mut self,
+        element: &Type,
+        array_value: &str,
+        dynamic_comparator: Option<(&str, &Type)>,
+        direct: Option<&BorrowedCall>,
+        by_value: bool,
+    ) -> String {
         let array_type = Type::Array(Box::new(element.clone()));
-        let copied = self.clone_value(&array_type, "%arg1");
+        let copied = self.clone_value(&array_type, array_value);
         let data = self.value(format!("extractvalue %tz.array {copied}, 0"));
-        let length = self.value("extractvalue %tz.array %arg1, 1");
+        let length = self.value(format!("extractvalue %tz.array {array_value}, 1"));
         let (_, scratch) = self.allocate_array(element, &length);
         let pointer_type = Type::Reference(Box::new(Type::Unit), false);
         let source_slot = self.spill(&pointer_type, &data);
@@ -1461,23 +1481,35 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&choose);
         let left_pointer = self.element_pointer(element, &source, &left);
         let right_pointer = self.element_pointer(element, &source, &right);
-        let left_borrow = self.borrowed_element(element, &left_pointer);
-        let right_borrow = self.borrowed_element(element, &right_pointer);
-        let borrowed_type = Type::Reference(Box::new(element.clone()), false);
-        let (partial, rest) = self.apply_value(
-            "%arg0",
-            comparator,
-            Some((&borrowed_type, &left_borrow)),
-            true,
-        );
-        let comparison = self
-            .apply_value(
-                &partial,
-                &rest,
-                Some((&borrowed_type, &right_borrow)),
-                false,
+        let (arg_type, left_arg, right_arg) = if by_value {
+            let left_raw = self.value(format!("load {}, ptr {left_pointer}", self.ty(element)));
+            let left_val = self.clone_value(element, &left_raw);
+            let right_raw = self.value(format!("load {}, ptr {right_pointer}", self.ty(element)));
+            let right_val = self.clone_value(element, &right_raw);
+            (element.clone(), left_val, right_val)
+        } else {
+            let left_borrow = self.borrowed_element(element, &left_pointer);
+            let right_borrow = self.borrowed_element(element, &right_pointer);
+            (
+                Type::Reference(Box::new(element.clone()), false),
+                left_borrow,
+                right_borrow,
             )
-            .0;
+        };
+        let comparison = if let Some(call) = direct {
+            self.emit_borrowed_call(call, &[left_arg, right_arg])
+        } else {
+            let (comparator_value, comparator_type) =
+                dynamic_comparator.expect("dynamic sort passes comparator closure");
+            let (partial, rest) = self.apply_value(
+                comparator_value,
+                comparator_type,
+                Some((&arg_type, &left_arg)),
+                true,
+            );
+            self.apply_value(&partial, &rest, Some((&arg_type, &right_arg)), false)
+                .0
+        };
         let mut take_right = self.value(format!("icmp sgt i64 {comparison}, 0"));
         if matches!(element, Type::Binary(32 | 64)) {
             let left_value = self.value(format!("load {}, ptr {left_pointer}", self.ty(element)));
@@ -1547,7 +1579,9 @@ impl FunctionEmitter<'_, '_> {
         let final_data = self.value(format!("load ptr, ptr {source_slot}"));
         let empty_data = self.value(format!("load ptr, ptr {target_slot}"));
         self.instruction(format!("call void @tz.free(ptr {empty_data})"));
-        self.drop_value(comparator, "%arg0");
+        if let Some((comparator_value, comparator_type)) = dynamic_comparator {
+            self.drop_value(comparator_type, comparator_value);
+        }
         self.value(format!(
             "insertvalue %tz.array {copied}, ptr {final_data}, 0"
         ))

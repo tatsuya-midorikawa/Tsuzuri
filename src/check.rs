@@ -2144,6 +2144,9 @@ pub enum Builtin {
     /// `Array.__sort_with :: Copy<'a> => (ref 'a -> ref 'a -> i64) -> ref ['a] -> ['a]` is the stable merge sort behind
     /// the std `Array` sorts, which give it by-value comparers and keys. It is private to the std `Array` module.
     ArraySortBy,
+    /// `Array.__sort_with_value :: Copy<'a> => ('a -> 'a -> i64) -> ref ['a] -> ['a]` is the stable merge sort behind
+    /// `Array.sort_with`, passing copied values directly to the comparer without an adapter closure.
+    ArraySortWith,
     ListMap,
     ListMapRef,
     ListReverse,

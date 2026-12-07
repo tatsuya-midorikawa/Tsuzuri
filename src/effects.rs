@@ -721,7 +721,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // D19: the range of the bytes is checked, and the std module checks it first.
         Utf8StringFromValidSlice => facts(None, true, true, false, false, false, None),
         // B7
-        ArraySortBy | ListMap | ListMapRef => facts(None, true, false, false, true, false, None),
+        ArraySortBy | ArraySortWith | ListMap | ListMapRef => {
+            facts(None, true, false, false, true, false, None)
+        }
         // B8
         DynOf => facts(None, true, false, false, false, true, None),
         // B9

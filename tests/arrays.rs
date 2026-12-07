@@ -1,3 +1,4 @@
+use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, analyze_modules, llvm};
 
 fn accepts(source: &str) {
@@ -396,4 +397,224 @@ fn both n =
     assert!(ir.contains("define internal ptr @tz.calloc(i64 %size)"));
     assert!(ir.contains("declare i64 @calloc(i64, i64)"));
     assert!(!ir.contains("declare ptr @calloc(i64, i64)"));
+}
+
+/// PR34: comparator-based stable sorts (`Array.sort_with`, `Array.__sort_with`, `Array.sort_by`)
+/// specialize known comparators and do not heap-allocate per comparison on native or WebAssembly at
+/// `-O0` or `-O3`, while preserving stability, NaN-last ordering, `Copy + Drop` elements, curried
+/// factory comparators, and dynamic comparators.
+#[test]
+fn sort_with_and_sort_by_do_not_allocate_per_comparison() {
+    let source = r#"def make_i64_input :: own i64 -> [i64]
+fn make_i64_input n =
+    new [i64](n, \i -> ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64)
+
+def make_table :: own i64 -> Vec<(string * i64)>
+fn make_table n =
+    let mut tbl: Vec<(string * i64)> = Vec.with_capacity n
+    for i in 0i64 ..< n do
+        let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
+        tbl = Vec.push_owned ($"key_{k}_{i}", i) tbl
+    tbl
+
+def cmp_tbl_ref :: ref Vec<(string * i64)> -> ref i64 -> ref i64 -> i64
+fn cmp_tbl_ref tbl l r =
+    match Vec.at (deref l) tbl with
+    | (a, _) ->
+        match Vec.at (deref r) tbl with
+        | (b, _) -> String.compare a b
+
+def cmp_tbl_val :: ref Vec<(string * i64)> -> own i64 -> own i64 -> i64
+fn cmp_tbl_val tbl a b =
+    match Vec.at a tbl with
+    | (x, _) ->
+        match Vec.at b tbl with
+        | (y, _) -> String.compare x y
+
+def is_sorted_i64 :: ref [i64] -> bool
+fn is_sorted_i64 xs =
+    let mut ok = true
+    for i in 1i64 ..< xs.length do
+        if xs[i - 1] > xs[i] then ok = false
+    ok
+
+def is_sorted_by_tbl :: ref Vec<(string * i64)> -> ref [i64] -> bool
+fn is_sorted_by_tbl tbl order =
+    let mut ok = true
+    for i in 1i64 ..< order.length do
+        if cmp_tbl_val tbl order[i - 1] order[i] > 0 then ok = false
+    ok
+
+def is_stable_pairs :: ref [(i64 * i64)] -> bool
+fn is_stable_pairs arr =
+    let mut ok = arr.length == 1000
+    for i in 1i64 ..< arr.length do
+        match (arr[i - 1], arr[i]) with
+        | ((k0, o0), (k1, o1)) -> if !(k0 < k1 || (k0 == k1 && o0 < o1)) then ok = false
+    ok
+
+def make_curried_cmp :: own i64 -> (i64 -> i64)
+fn make_curried_cmp a =
+    let doubled = a * 2
+    \b -> doubled - b * 2
+
+test "Array.sort_with on 1000 i64 allocates only output copy and scratch" =
+    let input = make_i64_input 1000
+    let start = Alloc.snapshot ()
+    let sorted = Array.sort_with (\a b -> a - b) (ref input)
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 2 && used.reallocs == 0 && sorted.length == 1000 && is_sorted_i64 (ref sorted))
+
+test "Array.__sort_with on 1000 i64 and 8-element temporary input has constant allocations" =
+    let input = make_i64_input 1000
+    let s1 = Alloc.snapshot ()
+    let r1 = Array.__sort_with (\l r -> if deref r < deref l then 1i64 else 0i64) (ref input)
+    let u1 = Alloc.since s1
+    let s2 = Alloc.snapshot ()
+    let tmp = new [i64](8, \i -> 8 - i)
+    let r2 = Array.__sort_with (\l r -> if deref r < deref l then 1i64 else 0i64) (ref tmp)
+    let u2 = Alloc.since s2
+    Test.is_true (u1.allocs == 2 && u1.reallocs == 0 && is_sorted_i64 (ref r1) && u2.allocs == 2 && r2[0] == 1 && r2[7] == 8)
+
+test "capturing ref Vec<(string * i64)> comparator allocates only output copy and scratch" =
+    let tbl = make_table 1000
+    let idx = new [i64](1000, \i -> i)
+    let tbl_ref = ref tbl
+    let s1 = Alloc.snapshot ()
+    let r1 = Array.__sort_with (\l r -> cmp_tbl_ref tbl_ref l r) (ref idx)
+    let u1 = Alloc.since s1
+    let s2 = Alloc.snapshot ()
+    let r2 = Array.sort_with (\a b -> cmp_tbl_val tbl_ref a b) (ref idx)
+    let u2 = Alloc.since s2
+    let mut same = r1.length == 1000 && r2.length == 1000
+    for i in 0i64 ..< 1000 do
+        if r1[i] != r2[i] then same = false
+    Test.is_true (u1.allocs == 2 && u1.reallocs == 0 && u2.allocs == 2 && u2.reallocs == 0 && same && is_sorted_by_tbl tbl_ref (ref r2))
+
+test "Array.sort_by with integer and string keys does not allocate per comparison" =
+    let input = make_i64_input 1000
+    let s1 = Alloc.snapshot ()
+    let r1 = Array.sort_by (\x -> x % 97) (ref input)
+    let u1 = Alloc.since s1
+    let mut ok1 = r1.length == 1000
+    for i in 1i64 ..< 1000 do
+        if (r1[i - 1] % 97) > (r1[i] % 97) then ok1 = false
+    let tbl = make_table 1000
+    let idx = new [i64](1000, \i -> i)
+    let tbl_ref = ref tbl
+    let s2 = Alloc.snapshot ()
+    let r2 = Array.sort_by (\i -> match Vec.at i tbl_ref with | (k, _) -> String.trim k) (ref idx)
+    let u2 = Alloc.since s2
+    // 5 constant structural allocations (keys vec, indices, sort copy, scratch, output) + 1000 projected strings.
+    Test.is_true (u1.allocs == 5 && ok1 && u2.allocs == 1005 && is_sorted_by_tbl tbl_ref (ref r2))
+
+test "owned Drop capture, Copy+Drop elements, NaN, curried factory, and dynamic comparator" =
+    let tag = "offset"
+    let input = make_i64_input 200
+    let s1 = Alloc.snapshot ()
+    let r1 = Array.sort_with (\a b -> (a + tag.length) - (b + tag.length)) (ref input)
+    let u1 = Alloc.since s1
+    let fn_pairs = new [(i64 * (i64 -> i64))](8, \i -> ((8 - i) % 4, \x -> x + i))
+    let sorted_pairs = Array.sort_with (\l r -> match (l, r) with | ((kl, _), (kr, _)) -> kl - kr) (ref fn_pairs)
+    let p0_ok = match sorted_pairs[0] with | (k, f) -> k == 0 && f 0 == 0
+    let p1_ok = match sorted_pairs[1] with | (k, f) -> k == 0 && f 0 == 4
+    let pairs_ok = p0_ok && p1_ok
+    let nan = 0.0 / 0.0
+    let floats = [3.0, nan, 1.0, nan, 2.0]
+    let sf = Array.sort_with (\a b -> if a < b then -1 elif a > b then 1 else 0) (ref floats)
+    let nan_ok = sf[0] == 1.0 && sf[1] == 2.0 && sf[2] == 3.0 && sf[3] != sf[3] && sf[4] != sf[4]
+    let curried_in = [5, 1, 4, 2, 3]
+    let curried = Array.sort_with make_curried_cmp (ref curried_in)
+    let curried_ok = curried[0] == 1 && curried[4] == 5
+    let flag = input.length > 10
+    let dyn_cmp: ref i64 -> ref i64 -> i64 =
+        if flag then (\l r -> if deref r < deref l then 1i64 else 0i64)
+        else (\l r -> if deref l < deref r then 1i64 else 0i64)
+    let r2 = Array.__sort_with dyn_cmp (ref input)
+    Test.is_true (u1.allocs == 2 && is_sorted_i64 (ref r1) && pairs_ok && nan_ok && curried_ok && is_sorted_i64 (ref r2))
+
+test "stability preserves original order for equal keys across 1000 elements" =
+    let pairs = new [(i64 * i64)](1000, \i -> ((i * 37) % 13, i))
+    let r1 = Array.sort_with (\a b -> match (a, b) with | ((ka, _), (kb, _)) -> ka - kb) (ref pairs)
+    let r2 = Array.sort_by (\p -> match p with | (k, _) -> k) (ref pairs)
+    let r3 = Array.__sort_with (\l r -> match (deref l, deref r) with | ((kl, _), (kr, _)) -> kl - kr) (ref pairs)
+    Test.is_true (is_stable_pairs (ref r1) && is_stable_pairs (ref r2) && is_stable_pairs (ref r3))
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 6);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PR34: comparator and projection traps propagate identically on native and WebAssembly at `-O0`
+/// and `-O3` through the specialized sort paths.
+#[test]
+fn sort_with_comparator_traps_propagate_on_native_and_wasm() {
+    let source = r#"test "Array.sort_with comparator trap propagates" =
+    let xs = [3, 1, 42, 2]
+    let r = Array.sort_with (\a b -> { assert (a != 42 && b != 42); a - b }) (ref xs)
+    Test.is_true (r.length == 4)
+
+test "Array.__sort_with capturing comparator trap propagates" =
+    let limit = 42
+    let xs = [3, 1, 42, 2]
+    let r = Array.__sort_with (\l r -> { assert (deref l != limit && deref r != limit); deref l - deref r }) (ref xs)
+    Test.is_true (r.length == 4)
+
+test "Array.sort_by projection trap propagates" =
+    let xs = [3, 1, 42, 2]
+    let r = Array.sort_by (\x -> { assert (x != 42); x }) (ref xs)
+    Test.is_true (r.length == 4)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped",
+                    result.case.name
+                );
+            }
+        }
+    }
 }
