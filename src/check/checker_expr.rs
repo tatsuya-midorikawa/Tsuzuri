@@ -66,6 +66,7 @@ impl<'a> Checker<'a> {
             in_a40_tree: false,
             in_a40_trial: false,
             soft_hint_class: None,
+            multiline_candidates: Vec::new(),
         }
     }
 
@@ -882,7 +883,7 @@ impl<'a> Checker<'a> {
             .iter()
             .position(|binding| binding.pattern.is_some())
         else {
-            let checked = self.block_bindings(bindings)?;
+            let checked = self.block_bindings(bindings, Some(result.span))?;
             self.soft_hint_class = soft;
             let result = self.expression(result, expected)?;
             let ty = result.ty.clone();
@@ -894,7 +895,7 @@ impl<'a> Checker<'a> {
                 ty,
             ));
         };
-        let checked = self.block_bindings(&bindings[..split])?;
+        let checked = self.block_bindings(&bindings[..split], None)?;
         let binding = &bindings[split];
         let (pattern, origin) = binding.pattern.as_ref().unwrap().as_ref();
         let annotation = self.binding_annotation(binding)?;
@@ -972,7 +973,20 @@ impl<'a> Checker<'a> {
     pub(in crate::check) fn block_bindings(
         &mut self,
         bindings: &[Binding],
+        tail: Option<Span>,
     ) -> Result<Vec<(Local, TypedExpr)>, Diagnostic> {
+        let is_unit_expr_stmt = |b: &Binding| {
+            b.name.text == "_"
+                && b.name.provenance == Provenance::Generated
+                && b.pattern.is_none()
+                && matches!(
+                    &b.annotation,
+                    Some(TypeExpr {
+                        kind: TypeExprKind::Named(name),
+                        ..
+                    }) if name == "unit"
+                )
+        };
         let mut checked = Vec::new();
         let mut index = 0;
         while index < bindings.len() {
@@ -990,11 +1004,51 @@ impl<'a> Checker<'a> {
                 Ok(value) => value,
                 Err(mut error) => {
                     self.annotation_because(binding, annotation.as_ref(), from, Some(&mut error));
+                    if is_unit_expr_stmt(binding)
+                        && error.span == binding.value.span
+                        && crate::hints::is_multiline_callee_candidate(&error)
+                    {
+                        let siblings: Vec<Span> = bindings[index..]
+                            .iter()
+                            .take_while(|other| is_unit_expr_stmt(other))
+                            .map(|other| other.value.span)
+                            .collect();
+                        let next_tail = (index == bindings.len()).then_some(tail).flatten();
+                        if !siblings.is_empty() || next_tail.is_some() {
+                            self.multiline_candidates
+                                .push(crate::hints::MultilineCallCandidate {
+                                    callee: binding.value.span,
+                                    siblings,
+                                    tail: next_tail,
+                                });
+                        }
+                    }
                     return Err(error);
                 }
             };
             if self.recovered.len() > from {
                 self.annotation_because(binding, annotation.as_ref(), from, None);
+                if is_unit_expr_stmt(binding)
+                    && self.recovered[from..].iter().any(|diag| {
+                        diag.span == binding.value.span
+                            && crate::hints::is_multiline_callee_candidate(diag)
+                    })
+                {
+                    let siblings: Vec<Span> = bindings[index..]
+                        .iter()
+                        .take_while(|other| is_unit_expr_stmt(other))
+                        .map(|other| other.value.span)
+                        .collect();
+                    let next_tail = (index == bindings.len()).then_some(tail).flatten();
+                    if !siblings.is_empty() || next_tail.is_some() {
+                        self.multiline_candidates
+                            .push(crate::hints::MultilineCallCandidate {
+                                callee: binding.value.span,
+                                siblings,
+                                tail: next_tail,
+                            });
+                    }
+                }
             }
             let ty = if annotation.as_ref().is_some_and(Type::contains_error) {
                 Type::Error

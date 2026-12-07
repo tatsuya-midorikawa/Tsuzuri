@@ -2029,7 +2029,7 @@ impl Checker<'_> {
             });
         }
         if let Some(split) = bindings.iter().position(|b| b.pattern.is_some()) {
-            let head_checked = self.block_bindings(&bindings[..split])?;
+            let head_checked = self.block_bindings(&bindings[..split], None)?;
             prefix.extend(head_checked);
             let mut tail_stmts = Vec::with_capacity(head.len() - split);
             tail_stmts.extend(head[split + 1..].iter().cloned());
@@ -2065,7 +2065,7 @@ impl Checker<'_> {
             )?;
             return Ok(typed_block(prefix, matched, body_span));
         }
-        prefix.extend(self.block_bindings(&bindings)?);
+        prefix.extend(self.block_bindings(&bindings, None)?);
         self.last_value(prefix, last_expr, last.span, body_span, expected)
     }
 

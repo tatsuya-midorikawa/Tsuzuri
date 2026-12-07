@@ -4,12 +4,15 @@
 //! the start of its span. Hints are attached once, to the diagnostics of a failed analysis of
 //! user sources; the same table is the source of the guide's list of common mistakes (G21).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use crate::SourceInput;
 use crate::check::ModuleOrigin;
-use crate::diagnostic::{Applicability, Diagnostic, DiagnosticSet, Edit, Fix, MAX_FIXES, Span};
+use crate::diagnostic::{
+    Applicability, Diagnostic, DiagnosticSet, Diagnostics, Edit, Fix, MAX_FIXES, RelatedRole, Span,
+};
+use crate::diagnostic_kinds::DiagnosticKind;
 use crate::lexer;
 use crate::syntax::{Token, TokenKind};
 
@@ -62,6 +65,162 @@ static BY_KIND: LazyLock<Index> = LazyLock::new(|| index(TABLE));
 pub(crate) fn annotate(set: &mut DiagnosticSet, inputs: &[SourceInput<'_>]) {
     renamed_channel_calls(set, inputs);
     annotate_with(set, inputs, &BY_KIND);
+}
+
+const MULTILINE_CALL_HELP: &str = "juxtaposition function calls do not cross newlines; wrap the multi-line call in parentheses '(f\n    arg1\n    ...)' or keep arguments on the same line";
+
+/// AST-exact sibling statement spans captured when a non-final block expression statement fails
+/// with `expected unit, found '<fn>'` (G69).
+#[derive(Clone, Debug)]
+pub(crate) struct MultilineCallCandidate {
+    pub(crate) callee: Span,
+    pub(crate) siblings: Vec<Span>,
+    pub(crate) tail: Option<Span>,
+}
+
+/// Whether `diag` is an unannotated non-final statement `expected unit, found '<fn>'` error
+/// eligible for the G69 multiline-call help.
+pub(crate) fn is_multiline_callee_candidate(diag: &Diagnostic) -> bool {
+    diag.kind == Some(DiagnosticKind::TypeMismatch.id())
+        && diag.detail.expected.as_deref() == Some("unit")
+        && diag
+            .detail
+            .found
+            .as_deref()
+            .is_some_and(is_function_type_display)
+        && !diag
+            .related
+            .iter()
+            .any(|related| related.role == RelatedRole::ExpectedBecause)
+        && diag
+            .help
+            .as_deref()
+            .is_none_or(|help| help.starts_with("a call with too few arguments"))
+}
+
+/// Whether a displayed type string is a top-level function type (`... -> ...` at bracket depth 0).
+fn is_function_type_display(ty: &str) -> bool {
+    let bytes = ty.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b" -> ") {
+            if depth == 0 {
+                return true;
+            }
+            i += 4;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'[' | b'<' | b'{' => depth += 1,
+            b')' | b']' | b'>' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn column_at(source: &str, offset: usize) -> usize {
+    offset
+        - source[..offset]
+            .rfind(['\r', '\n'])
+            .map_or(0, |index| index + 1)
+}
+
+/// G69: attaches `MULTILINE_CALL_HELP` to non-final function-valued block statements followed by
+/// more deeply indented sibling statements on subsequent lines, and suppresses ONLY the cascaded
+/// outer-statement `expected unit` errors on those sibling statements BEFORE `Diagnostics::finish`
+/// truncates to `MAX_REPORTED_ERRORS`. Errors nested inside an indented argument (e.g., inside a
+/// `while` body, block, or lambda) have different spans and are never suppressed.
+pub(crate) fn apply_multiline_call_hints(
+    diagnostics: &mut Diagnostics,
+    candidates: &[MultilineCallCandidate],
+    inputs: &[SourceInput<'_>],
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    let valid_span = |text: &str, span: Span| {
+        span.start < span.end
+            && span.end <= text.len()
+            && text.is_char_boundary(span.start)
+            && text.is_char_boundary(span.end)
+    };
+    type SpanKey = (usize, usize, usize);
+    let span_key = |span: Span| -> SpanKey { (span.source.unwrap_or(0), span.start, span.end) };
+    let mut resolved: BTreeMap<SpanKey, Vec<SpanKey>> = BTreeMap::new();
+    for candidate in candidates {
+        let callee = candidate.callee;
+        let source = callee.source.unwrap_or(0);
+        let Some(input) = inputs
+            .get(source)
+            .filter(|input| input.origin == ModuleOrigin::User)
+        else {
+            continue;
+        };
+        if !valid_span(input.text, callee) {
+            continue;
+        }
+        let Some(first) = candidate.siblings.first().copied().or(candidate.tail) else {
+            continue;
+        };
+        if first.source.unwrap_or(0) != source
+            || !valid_span(input.text, first)
+            || first.start < callee.end
+            || !input.text[callee.end..first.start].contains(['\n', '\r'])
+        {
+            continue;
+        }
+        let callee_col = column_at(input.text, callee.start);
+        if column_at(input.text, first.start) <= callee_col {
+            continue;
+        }
+        let mut prev_end = callee.end;
+        let mut indented_siblings = Vec::new();
+        for &sib in &candidate.siblings {
+            if sib.source.unwrap_or(0) != source
+                || !valid_span(input.text, sib)
+                || sib.start < prev_end
+                || !input.text[prev_end..sib.start].contains(['\n', '\r'])
+                || column_at(input.text, sib.start) <= callee_col
+            {
+                break;
+            }
+            indented_siblings.push(span_key(sib));
+            prev_end = sib.end;
+        }
+        resolved
+            .entry(span_key(callee))
+            .or_insert(indented_siblings);
+    }
+    if resolved.is_empty() {
+        return;
+    }
+    diagnostics.filter_in_place(|all| {
+        let mut suppress: BTreeSet<SpanKey> = BTreeSet::new();
+        for diag in all.iter_mut() {
+            let key = span_key(diag.span);
+            if suppress.contains(&key) || !is_multiline_callee_candidate(diag) {
+                continue;
+            }
+            if let Some(indented_siblings) = resolved.get(&key) {
+                diag.help = Some(MULTILINE_CALL_HELP.to_owned());
+                suppress.extend(indented_siblings.iter().copied());
+            }
+        }
+        if !suppress.is_empty() {
+            all.retain(|diag| {
+                !(suppress.contains(&span_key(diag.span))
+                    && diag.kind == Some(DiagnosticKind::TypeMismatch.id())
+                    && diag.detail.expected.as_deref() == Some("unit")
+                    && !diag
+                        .related
+                        .iter()
+                        .any(|related| related.role == RelatedRole::ExpectedBecause))
+            });
+        }
+    });
 }
 
 /// `Channel.send` or `Channel.recv` given an end of a `DataChannel` (TZ03): the program was

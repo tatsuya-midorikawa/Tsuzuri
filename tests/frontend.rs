@@ -123,3 +123,40 @@ fn bench_became_a_reserved_word() {
     );
     analyze("let benchmark = 1\nlet benches = benchmark + 1\nbenches").unwrap();
 }
+
+#[test]
+fn g69_leading_bitwise_and_shift_continuation_operators() {
+    // Leading `|||`, `&&&`, `^^^`, `<<<`, `>>>` continue the preceding expression across newlines
+    // without outer parentheses, in `let` bindings, indent blocks, `if` conditions, and `match` arms.
+    let accepted = [
+        "let word =\n    (1i32u)\n    ||| (2i32u <<< 8)\n    ||| (3i32u <<< 16)\nword\n",
+        "let bits =\n    0xffi64\n    &&& 0x3fi64\n    ^^^ 0x0fi64\n    <<< 4\n    >>> 2\nbits\n",
+        "def check :: i64 -> i64 -> i64\nfn check a b =\n    if (a\n        &&& b\n        ||| 1) != 0 then\n        a\n        ^^^ b\n    else\n        a\n        >>> 1\ncheck 12 10\n",
+        // Critical boundary: leading `|||` inside a `match` arm continues the arm body, while a
+        // following single `| Pattern ->` cleanly starts the next match arm.
+        "union Tag = A | B\ndef pick :: Tag -> i64 -> i64 -> i64\nfn pick tag a b =\n    match tag with\n    | A -> a\n        ||| b\n        &&& 0xff\n    | B -> a\n        <<< 2\n        >>> 1\npick Tag.A 1 2\n",
+        // Multiline indented arm body with leading `|||` followed by `| B ->`.
+        "union Tag = A | B\ndef pick :: Tag -> i64 -> i64 -> i64\nfn pick tag a b =\n    match tag with\n    | A ->\n        a\n        ||| b\n    | B ->\n        a\n        ^^^ b\npick Tag.B 3 5\n",
+    ];
+    for source in accepted {
+        let module =
+            analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        let ir = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).unwrap();
+        assert_eq!(
+            ir,
+            tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).unwrap()
+        );
+    }
+
+    // Precedence across newlines matches single-line precedence: `a ||| b &&& c` == `a ||| (b &&& c)`.
+    let multi = tsuzuri::parser::parse("let x =\n    1\n    ||| 2\n    &&& 3\nx\n").unwrap();
+    let single = tsuzuri::parser::parse("let x = 1 ||| (2 &&& 3)\nx\n").unwrap();
+    assert_eq!(
+        tsuzuri::formatter::ast_fingerprint(multi),
+        tsuzuri::formatter::ast_fingerprint(single)
+    );
+
+    // Single `|` at line start must remain rejected as a continuation so it never collides with `match`/`union`.
+    let err = analyze("let x =\n    1\n    | 2\nx\n").expect_err("single leading pipe");
+    assert_eq!(err.code, "E0002", "{}", err.message);
+}

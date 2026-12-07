@@ -950,3 +950,16 @@ fn elif_after_else_less_if_preserves_outer_chain() {
         ast_fingerprint(parser::parse(&formatted_outer.formatted).unwrap()),
     );
 }
+
+#[test]
+fn g69_formats_leading_bitwise_operators_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027] {
+        for source in [
+            "let word =\n    (1i32u)\n    ||| (2i32u <<< 8)\n    ||| (3i32u <<< 16)\nword\n",
+            "let bits =\n    0xffi64\n    &&& 0x3fi64\n    ^^^ 0x0fi64\n    <<< 4\n    >>> 2\nbits\n",
+            "union Tag = A | B\ndef pick :: Tag -> i64 -> i64 -> i64\nfn pick tag a b =\n    match tag with\n    | A ->\n        a\n        ||| b\n    | B ->\n        a\n        ^^^ b\npick Tag.A 1 2\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+    }
+}
