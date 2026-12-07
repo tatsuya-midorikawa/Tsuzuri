@@ -1638,6 +1638,7 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
 | `Vec.extend_slice` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.add_range` |
+| `Vec.extend_from_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_slice` |
 | `Vec.add_range_seq` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.append` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.insert` | $O(n)$ | - | - |

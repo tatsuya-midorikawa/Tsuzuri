@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [F08](_completed/F08-wide-simd-multiversioning.md), [D12](_completed/D12-intrinsic-declaration-duplicates.md), ([F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
 | 後続 | – |
-| 関連 | [D25](D25-simd-byte-search-memchr-memmem.md), [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md), [PR22](../_perfs/PR22-integer-simd-sum-lanes-vector-reduce.md) |
+| 関連 | [D25](_completed/D25-simd-byte-search-memchr-memmem.md), [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md), [PR22](../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` / Rust `aho-corasick` の Teddy 2〜4 byte 窓シフトおよび AVX2 Fat Teddy 調査と、[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) の対象範囲精査から起票） |
 | 承認 | 要確認（API 名 `Simd.alignr` / `Simd.swizzle_lanes16` とシフト量 `OFFSET` の引数形式の確定） |

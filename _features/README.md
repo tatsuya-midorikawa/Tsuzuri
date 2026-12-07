@@ -217,7 +217,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](_completed/C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | done（2026-12-07。平たい `Copy` 型の `blit`・`copy_within`・`fill` を `llvm.memcpy`・`memmove`・`memset` へ直接下降、`Array.copy_within` を追加） |
 | C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](_completed/C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | done（2026-12-07。`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`、`add_range`・`insert_range` の一時配列の除去） |
 | C15 | [レコード生成式・レコードパターンにおける同名フィールド省略記法（Field Punning）](C15-record-field-punning.md) | P2 | S | A01, C05, (NS04) | todo |
-| C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | todo |
+| C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](_completed/C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | done（2026-12-07。`Vec.extend_from_within`（範囲の検査 1 回、再確保の後の番地から `memcpy`）と `Bytes.push_u{16,32,64}_{le,be}`（容量の比較 1 回＋非整列のストア＋長さのストア）） |
 | C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | todo |
 | C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | todo |
 | C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | todo |
@@ -254,10 +254,10 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | done（2026-12-07。`const def` 内の局所 `let mut` を根とする配列・固定長配列・レコードの要素／フィールド代入・複合代入、および `Int.*` 全 36 種・`not`・`FixedArray.init`・文字列スライス・共有スライス読み取り・`\|>` を解禁。6 経路差分等価性テストを追加） |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
 | D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
-| D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | todo |
+| D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](_completed/D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | done（2026-12-07。`Bytes.find_byte`・`find_byte_from`・`find_byte2`・`find_byte3`・`rfind_byte`・`find_slice`・`rfind_slice`（16 バイトのベクトルの走査、Two-Way 法で最悪 O(n + m)）。`Utf8String.find`・`rfind`・`split`・`replace` の内部の検索も置き換え） |
 | D26 | [`const def` における一時 `Vec` 構築・文字列走査・`Unicode` 参照と静的 `.rodata` オートマトン／表の生成](D26-const-def-vec-string-and-static-automata.md) | P2 | L | D11, D22 | todo |
 | D27 | [`std/Regex` のハイブリッド派生 DFA＋SIMD プレフィルタ刷新・バイトスライス API・`String` UTF-16 SIMD 検索](D27-regex-hybrid-dfa-and-simd-prefilters.md) | P2 | XL | D25, (F23), (C19) | todo |
-| D28 | [`std/Json` プルパーサのゼロ確保再利用（`Reader` インプレース更新・`[ubyte]` 直接入力）と重複キー検査の高速化](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md) | P1 | M | D08, C03, A13, (D19), (D20) | todo |
+| D28 | [`std/Json` プルパーサのゼロ確保再利用（`Reader` インプレース更新・`[ubyte]` 直接入力）と重複キー検査の高速化](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md) | P1 | M | D08, C03, A13, (D19), (D20) | done（2026-12-07。確保 0 回のバイト列プル型パーサ `Json.SliceReader`（`slice_reader`・`next_token`・`skip_value`・`token_equals`・`unescape_into`）。`Json.parse` の重複キー検査は 16 キー以下で線形、それを超えると安定マージソート（最悪 O(k log k)）） |
 | D29 | [`deriving (Encode, Decode)` の中間 `Json.Value` AST 廃止（UTF-8 バイトバッファ直結シリアライズ／プルデシリアライズ）](D29-direct-streaming-utf8-json-derive.md) | P1 | L | D08, D28, (C14), (D20) | todo |
 | D30 | [`Bytes` のゼロコピー分割・接頭辞／接尾辞・空白除去・SWAR/SIMD 大文字小文字無視 ASCII 比較 API](D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) | P2 | S | C03, D18, D25 | todo |
 | D31 | [ゼロ確保インメモリバイト書式ライタ（`ByteWriter`）と SIMD 高速エスケープ書き出し（HTML・JSON・URL）](D31-byte-writer-and-simd-escaping-primitives.md) | P2 | M | C08, C14, D20, (D25) | todo |
@@ -400,6 +400,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G70 | [バッチトレイン PR 計画基盤（`repo-kb train`）と `ci.yml` 並列シャード倍増による多チケット統合の高速化](_completed/G70-batch-train-workflow-and-ci-sharding.md) | P1 | S | – | done（2026-12-07。`ci.yml` の `rust` を 8 スライスに倍増し、`suites` を `build-tests` 生成 `tsuzuri` バイナリ共有の 2 スライスへ分離して重複ビルドを廃止。`node scripts/repo-kb.mjs train` による非競合連結成分レーン計画・CI ラベル推論を追加し、`AGENTS.md`・`.github/copilot-instructions.md` に 1 チケット＝1 コミットのバッチトレイン PR 規約を整備） |
 | G71 | [`tests/gpu_spirv.rs` の `integer_kernels_match_the_reference_on_a_vulkan_device` が、G67 で増えた 32 bit のカーネル 3 件を数えずに失敗する](_completed/G71-gpu-spirv-integer-kernel-count-after-g67.md) | P2 | S | G67 | done（2026-12-07。`cases()` の整数カーネル期待件数を G67 追加の 32 bit カーネル 3 件を含む `12`／`8` 件へ更新） |
 | G72 | [レコードフィールド・メンバ名・関数名位置における文脈キーワード（`to`・`downto`）の識別子許可](G72-contextual-keywords-in-member-and-field-names.md) | P2 | S | A22, G05, G22 | todo |
+| G73 | [WebAssembly simd128 の `mask8x32` の `Simd.any`・`Simd.all` が LLVM 21・22 の `-O1` 以上で誤った値を返す（F19）](G73-wasm-simd128-mask8x32-any-all-llvm21.md) | P1 | S | F19 | todo |
+| G74 | [CI が `tests/features.mjs` のスイートの約 7 割と WebAssembly simd128・wasm64 の実行を行わない](G74-features-suites-not-run-in-ci.md) | P2 | M | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

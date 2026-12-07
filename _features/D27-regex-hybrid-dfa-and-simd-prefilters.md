@@ -5,9 +5,9 @@
 | ID | D27 |
 | 優先度 | P2（現行 `std/Regex.tz` の NFA 実行を **15 倍〜550 倍** 高速化し、Rust `regex` クレートと同等帯のスループットを標準ライブラリで提供する） |
 | 規模 | XL |
-| 依存 | [D25](D25-simd-byte-search-memchr-memmem.md), ([F23](F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](C19-zero-alloc-value-iterator-protocol.md)) |
+| 依存 | [D25](_completed/D25-simd-byte-search-memchr-memmem.md), ([F23](F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](C19-zero-alloc-value-iterator-protocol.md)) |
 | 後続 | – |
-| 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../_perfs/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../_perfs/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](A47-two-phase-borrows-in-call-arguments.md), [A49](A49-const-generic-function-specialization.md) |
+| 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../_perfs/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](A47-two-phase-borrows-in-call-arguments.md), [A49](A49-const-generic-function-specialization.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` を参考にした Tsuzuri 製 RE# 派生 DFA＋SIMD エンジン `tz-regex` と現行 `std/Regex.tz`・Rust `regex` 1.13.2 のローカル実測検証から起票） |
 | 承認 | 要確認（新規追加する `[ubyte]` 対象 API / 再利用バッファ API / `String` UTF-16 SIMD 検索の公開シグネチャと D-59 引数順の確認） |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[D25](D25-simd-byte-search-memchr-memmem.md) が対象外（Out of Scope）として分離した `std/Regex.tz` の高速化、および UTF-16 `String` 側の SIMD 部分文字列検索を担うチケットとして、`std/Regex.tz` の既存機能（キャプチャグループ・Unicode 文字クラス・名前付きグループ・アンカー・置換）との **100% 後方互換を維持したまま**、キャプチャ不要パスおよびアンカー／プレフィックス走査に **遅延構築バイト DFA（Lazy Brzozowski / Thompson Byte DFA）＋グラフ導出 SIMD アクセラレータ** を導入する。
+[D25](_completed/D25-simd-byte-search-memchr-memmem.md) が対象外（Out of Scope）として分離した `std/Regex.tz` の高速化、および UTF-16 `String` 側の SIMD 部分文字列検索を担うチケットとして、`std/Regex.tz` の既存機能（キャプチャグループ・Unicode 文字クラス・名前付きグループ・アンカー・置換）との **100% 後方互換を維持したまま**、キャプチャ不要パスおよびアンカー／プレフィックス走査に **遅延構築バイト DFA（Lazy Brzozowski / Thompson Byte DFA）＋グラフ導出 SIMD アクセラレータ** を導入する。
 
 ## ローカル実測による裏付け（Apple M1 Max, 256 KB テキスト, 9 回計測中央値）
 
@@ -34,7 +34,7 @@
 さらに検証から、試作版が Rust `regex` に負けていた残り 3 ケースの原因と解決策も完全に特定できた：
 1. **純粋正規表現に対する 1-pass 前向き DFA の自動選択**: Lookaround や複雑な有界反復を含まない通常のパターンでは 2-pass（逆方向開始位置再走査）を行う必要がなく、**1-pass 前向き最小／最長一致 DFA（または Lazy DFA の match-start 追跡）** に切り替えるだけで素の DFA 走査コストがほぼ半減する（`a[^a]{0,30}b` 等で 2 倍改善）。
 2. **AST 正規化前の先頭／内部レアバイト・リテラル集合抽出と UTF-8 マルチバイト 2-byte アンカー**:
-   - 文字クラス分割（minterm 化）の前に AST からリテラル集合（`Sherlock|Holmes|...`、必須内部リテラル `@` や `://`）を抽出し、[D25](D25-simd-byte-search-memchr-memmem.md) の SIMD `memchr` / packed-pair `memmem` および Teddy ニブルシャッフル（[F23](F23-simd-alignr-and-256bit-lane-swizzle.md) 完了時は Fat Teddy 対応）へ接続する。
+   - 文字クラス分割（minterm 化）の前に AST からリテラル集合（`Sherlock|Holmes|...`、必須内部リテラル `@` や `://`）を抽出し、[D25](_completed/D25-simd-byte-search-memchr-memmem.md) の SIMD `memchr` / packed-pair `memmem` および Teddy ニブルシャッフル（[F23](F23-simd-alignr-and-256bit-lane-swizzle.md) 完了時は Fat Teddy 対応）へ接続する。
    - 日本語・ギリシャ語などの UTF-8 マルチバイト文字では先頭バイト（`0xE3` 等）がテキスト全体で高頻度に出現するため、**第 2・第 3 継続バイト（情報量の高い低頻度バイト）を packed-pair アンカーに選ぶ周波数ヒューリスティック**を入れることで非 ASCII 検索を 10 倍以上高速化する。
 3. **DFA 遷移表の状態上限と NFA フォールバック**:
    - DFA キャッシュ状態数に固定上限（例: 2,048〜4,096 状態）を設け、病理的パターン（`[01]*1[01]{12}` 等）で上限に達した場合はキャッシュフラッシュまたは既存の線形時間 PikeVM NFA へシームレスにフォールバックする（指数爆発ゼロ！）。
@@ -47,8 +47,8 @@
 - **2. ゼロコピー `[ubyte]` API と再利用バッファ／イテレータ API（D-59 準拠：すべて主語＝最後の引数 `haystack` / `text`）**:
   - ファイル読込バッファやネットワークパケットを `utf8string` 検証コピーなしで直接検索できるバイトスライス検索関数（または `Regex.Bytes` サブモジュール：すべて最後の引数が `bytes: ref [ubyte]`）を提供する。
   - 短文を何百万回も処理するホットループ向けに、出力 `Vec` を呼び出し側で再利用できる `find_all_into`（または [C19](C19-zero-alloc-value-iterator-protocol.md) 完了時はゼロ確保イテレータ `find_iter`）を提供する。
-- **3. `String`（UTF-16）の SIMD 部分文字列検索（[D25](D25-simd-byte-search-memchr-memmem.md) の UTF-16 対向）**:
-  - [D25](D25-simd-byte-search-memchr-memmem.md) は `[ubyte]` と `Utf8String` のみを対象としているため、`String.find` / `String.contains` / `String.rfind` / `String.replace` の UTF-16 コード単位列（または compact ASCII 内部表現）に対しても `i16ux8`（および compact ASCII 時は `i8ux16`）による packed-pair SIMD 検索を導入し、`String` ベースの `Regex` リテラル高速パスと共通化する。
+- **3. `String`（UTF-16）の SIMD 部分文字列検索（[D25](_completed/D25-simd-byte-search-memchr-memmem.md) の UTF-16 対向）**:
+  - [D25](_completed/D25-simd-byte-search-memchr-memmem.md) は `[ubyte]` と `Utf8String` のみを対象としているため、`String.find` / `String.contains` / `String.rfind` / `String.replace` の UTF-16 コード単位列（または compact ASCII 内部表現）に対しても `i16ux8`（および compact ASCII 時は `i8ux16`）による packed-pair SIMD 検索を導入し、`String` ベースの `Regex` リテラル高速パスと共通化する。
 
 ## 設計
 

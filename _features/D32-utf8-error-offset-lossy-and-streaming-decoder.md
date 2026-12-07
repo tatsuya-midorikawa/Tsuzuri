@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
-| 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](_completed/A28-function-results-retain-ref-arguments.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
+| 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](_completed/A28-function-results-retain-ref-arguments.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の `partial(s)` エラー回復特性の評価と `Utf8String` / `String` API の機能ギャップ調査から起票） |
 | 承認 | 要確認（公開関数・型名 `Utf8String.Error`・`valid_up_to`・`validate` / `try_borrow_slice`・`from_slice_lossy`・`String.from_utf8_lossy`・`StreamDecoder` の確定） |
