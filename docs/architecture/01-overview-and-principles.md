@@ -82,7 +82,7 @@ UTF-8 .tz / .tt / .tc files below one project root (application entry: root/Main
 | `std/Format.tz` / `src/runtime/format.ll` | 文字列補間の書式指定。`Format.parse`／`Format.pad` と、パディング処理のランタイム補助（文字列結合は `src/llvm_display.rs`） |
 | `src/simd.rs` / `src/llvm_simd.rs` | 128-bit・256-bit の vector/mask 型、lane 型族、境界検査、LLVM vector への lowering、マスクの縮約（`@llvm.vector.reduce.and`・`or`）と `Simd.to_bitmask`（F19）、レーン数 8 以上の整数ベクトルの `Simd.sum_lanes` の `@llvm.vector.reduce.add`（native、PR22）、256-bit の load／store の `align 16` |
 | `src/llvm_cpu.rs` | `@cpu` 関数の level ごとの版、版を選ぶ stub、256-bit ベクトルを渡す呼び出し先の版（F08 Phase 3）。x86-64 の版の `target-features` には、f16 の経路が要る `+f16c`・`+avx512fp16` も足す（D10） |
-| `src/llvm_control.rs` | 直接反復・switch・定数テーブル生成、パターンマッチ手順の分岐展開と全経路での解放処理 |
+| `src/llvm_control.rs` | 直接反復・switch・定数テーブル・文字列／バイト列リテラル `match` の長さ `switch`＋非整列ワード比較決定木（PR28）、パターンマッチ手順の分岐展開と全経路での解放処理 |
 | `src/llvm_bulk.rs` | 配列連結・リストの一括走査・安定なマージソート（merge sort）の型付き builtin lowering |
 | `src/llvm_list.rs` | リストの表現（PM04）。chunk の構造、一括生成・`List.cons`・`List.tail`・走査・索引・tail の view・複製・解放・スタックのリテラルの helper。リストの配置を知るのはこの module だけです |
 | `src/llvm_compare.rs` | 配列・リスト・タプルの借用構造比較、短絡評価と段階的な比較メソッド適用、ネイティブの整数・文字の配列の `memcmp`（PR12） |

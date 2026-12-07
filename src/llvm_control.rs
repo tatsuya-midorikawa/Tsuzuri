@@ -1,6 +1,48 @@
 use super::*;
 use crate::check::{PatternStep, TypedMatchArm};
 
+/// Maximum remaining byte span verified with inline unaligned 2/4/8-byte word loads
+/// instead of a bulk byte comparison call (PR28).
+const INLINE_SEQ_COMPARE_MAX: usize = 32;
+
+/// Sequence representation of a `match` subject eligible for length-switch + word-trie lowering (PR28).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeqKind {
+    /// `string`: UTF-16 code units, or Latin-1 bytes when bit 62 is set in compact mode.
+    Utf16,
+    /// `utf8string`: contiguous UTF-8 bytes.
+    Utf8,
+    /// `[ubyte]`: contiguous unsigned bytes.
+    Bytes,
+}
+
+/// Binding projection path allowed on an arm dispatched by a sequence trie.
+#[derive(Clone, PartialEq, Eq)]
+enum SeqBindingPath {
+    Subject(usize),
+    ByteIndex(usize, usize),
+}
+
+/// One constant literal extracted from a sequence-match alternative.
+enum SeqLiteral {
+    Utf16(Vec<u16>),
+    Bytes(Vec<u8>),
+}
+
+/// Contiguous run `[start, end)` of pure literal arms dispatched via length `switch` + word trie.
+struct SeqRun {
+    end: usize,
+    buckets: BTreeMap<u64, Vec<(Vec<u8>, usize)>>,
+    latin1_buckets: BTreeMap<u64, Vec<(Vec<u8>, usize)>>,
+}
+
+/// Sequence-match dispatch plan for one `match` expression.
+struct SeqDispatchPlan {
+    kind: SeqKind,
+    runs: BTreeMap<usize, SeqRun>,
+    body_labels: BTreeMap<usize, String>,
+}
+
 /// A match whose arms select on constants, lowered to one `switch`.
 struct SwitchPlan {
     /// The type of the switched value: the subject's, or `i32` for a union tag.
@@ -596,6 +638,688 @@ impl FunctionEmitter<'_, '_> {
         )))
     }
 
+    /// Classifies a `match` subject type (after peeling any `ref` / `ref mut` layers) for
+    /// PR28 length-switch + unaligned word-trie lowering.
+    fn seq_subject(mut ty: &Type) -> Option<(SeqKind, usize)> {
+        let mut derefs = 0;
+        while let Type::Reference(inner, _) = ty {
+            derefs += 1;
+            ty = inner;
+        }
+        let kind = match ty {
+            Type::String => SeqKind::Utf16,
+            Type::Utf8String => SeqKind::Utf8,
+            Type::Array(element) if **element == Type::Integer(8, false) => SeqKind::Bytes,
+            _ => return None,
+        };
+        Some((kind, derefs))
+    }
+
+    fn subject_derefs(mut expr: &TypedExpr, subject: usize) -> Option<usize> {
+        let mut derefs = 0;
+        while let TypedExprKind::Dereference(inner) = &expr.kind {
+            derefs += 1;
+            expr = inner;
+        }
+        matches!(expr.kind, TypedExprKind::Local(id) if id == subject).then_some(derefs)
+    }
+
+    fn seq_binding_path(expr: &TypedExpr, subject: usize) -> Option<SeqBindingPath> {
+        if let Some(derefs) = Self::subject_derefs(expr, subject) {
+            return Some(SeqBindingPath::Subject(derefs));
+        }
+        if let TypedExprKind::Index(base, index) = &expr.kind
+            && let Some(derefs) = Self::subject_derefs(base, subject)
+            && let TypedExprKind::Int(i) = index.kind
+            && let Ok(i) = usize::try_from(i)
+        {
+            return Some(SeqBindingPath::ByteIndex(derefs, i));
+        }
+        None
+    }
+
+    fn extract_seq_literal(
+        alternative: &crate::check::PatternAlternative,
+        subject: usize,
+        kind: SeqKind,
+        derefs: usize,
+    ) -> Option<SeqLiteral> {
+        match kind {
+            SeqKind::Utf16 => {
+                let [PatternStep::Test(condition)] = alternative.steps.as_slice() else {
+                    return None;
+                };
+                let TypedExprKind::Binary(BinaryOp::Equal, left, right) = &condition.kind else {
+                    return None;
+                };
+                if Self::subject_derefs(left, subject) != Some(derefs) {
+                    return None;
+                }
+                let TypedExprKind::String(StringLiteral::Utf16(units)) = &right.kind else {
+                    return None;
+                };
+                Some(SeqLiteral::Utf16(units.clone()))
+            }
+            SeqKind::Utf8 => {
+                let [PatternStep::Test(condition)] = alternative.steps.as_slice() else {
+                    return None;
+                };
+                let TypedExprKind::Binary(BinaryOp::Equal, left, right) = &condition.kind else {
+                    return None;
+                };
+                if Self::subject_derefs(left, subject) != Some(derefs) {
+                    return None;
+                }
+                let TypedExprKind::String(StringLiteral::Utf8(text)) = &right.kind else {
+                    return None;
+                };
+                Some(SeqLiteral::Bytes(text.as_bytes().to_vec()))
+            }
+            SeqKind::Bytes => {
+                let (first, rest) = alternative.steps.split_first()?;
+                let PatternStep::Test(len_cond) = first else {
+                    return None;
+                };
+                let TypedExprKind::Binary(BinaryOp::Equal, len_lhs, len_rhs) = &len_cond.kind
+                else {
+                    return None;
+                };
+                let TypedExprKind::Length(target) = &len_lhs.kind else {
+                    return None;
+                };
+                if Self::subject_derefs(target, subject) != Some(derefs) {
+                    return None;
+                }
+                let TypedExprKind::Int(expected_len) = len_rhs.kind else {
+                    return None;
+                };
+                let expected_len = usize::try_from(expected_len).ok()?;
+                if rest.len() != expected_len {
+                    return None;
+                }
+                let mut bytes = Vec::with_capacity(expected_len);
+                for (expected_index, step) in rest.iter().enumerate() {
+                    let PatternStep::Test(elem_cond) = step else {
+                        return None;
+                    };
+                    let TypedExprKind::Binary(BinaryOp::Equal, elem_lhs, elem_rhs) =
+                        &elem_cond.kind
+                    else {
+                        return None;
+                    };
+                    let TypedExprKind::Index(base, idx) = &elem_lhs.kind else {
+                        return None;
+                    };
+                    if Self::subject_derefs(base, subject) != Some(derefs) {
+                        return None;
+                    }
+                    if !matches!(idx.kind, TypedExprKind::Int(i) if i == expected_index as u128) {
+                        return None;
+                    }
+                    let TypedExprKind::Int(byte) = elem_rhs.kind else {
+                        return None;
+                    };
+                    bytes.push(u8::try_from(byte).ok()?);
+                }
+                Some(SeqLiteral::Bytes(bytes))
+            }
+        }
+    }
+
+    fn extract_seq_arm(
+        arm: &TypedMatchArm,
+        subject: usize,
+        kind: SeqKind,
+        derefs: usize,
+    ) -> Option<Vec<SeqLiteral>> {
+        if arm.alternatives.is_empty() {
+            return None;
+        }
+        let mut paths = BTreeMap::new();
+        let mut literals = Vec::with_capacity(arm.alternatives.len());
+        for alternative in &arm.alternatives {
+            for (binding, value) in &alternative.bindings {
+                let path = Self::seq_binding_path(value, subject)?;
+                if paths.entry(binding.id).or_insert_with(|| path.clone()) != &path {
+                    return None;
+                }
+            }
+            literals.push(Self::extract_seq_literal(
+                alternative,
+                subject,
+                kind,
+                derefs,
+            )?);
+        }
+        Some(literals)
+    }
+
+    /// Plans length-switch + word-trie dispatch runs across pure literal arms of a `string`,
+    /// `utf8string`, or `[ubyte]` match (PR28). Guarded literal arms form singleton runs so guard
+    /// side effects and fallthrough order match sequential evaluation exactly.
+    fn seq_dispatch_plan(
+        &mut self,
+        local: &Local,
+        arms: &[TypedMatchArm],
+    ) -> Option<SeqDispatchPlan> {
+        let (kind, derefs) = Self::seq_subject(&local.ty)?;
+        let compact =
+            kind == SeqKind::Utf16 && self.globals.strings == strings::StringForm::Compact;
+        let mut runs = BTreeMap::new();
+        let mut body_labels = BTreeMap::new();
+        let mut index = 0;
+        while index < arms.len() {
+            let Some(first_literals) = Self::extract_seq_arm(&arms[index], local.id, kind, derefs)
+            else {
+                index += 1;
+                continue;
+            };
+            let start = index;
+            let mut collected = vec![(index, first_literals)];
+            index += 1;
+            if arms[start].guard.is_none() {
+                while index < arms.len() && arms[index].guard.is_none() {
+                    let Some(literals) =
+                        Self::extract_seq_arm(&arms[index], local.id, kind, derefs)
+                    else {
+                        break;
+                    };
+                    collected.push((index, literals));
+                    index += 1;
+                }
+            }
+            let end = index;
+            let mut buckets: BTreeMap<u64, Vec<(Vec<u8>, usize)>> = BTreeMap::new();
+            let mut latin1_buckets: BTreeMap<u64, Vec<(Vec<u8>, usize)>> = BTreeMap::new();
+            let mut seen: BTreeSet<(u64, Vec<u8>)> = BTreeSet::new();
+            let mut seen_latin1: BTreeSet<(u64, Vec<u8>)> = BTreeSet::new();
+            for (arm_index, literals) in collected {
+                for literal in literals {
+                    match literal {
+                        SeqLiteral::Bytes(bytes) => {
+                            let key = bytes.len() as u64;
+                            if seen.insert((key, bytes.clone())) {
+                                buckets.entry(key).or_default().push((bytes, arm_index));
+                            }
+                        }
+                        SeqLiteral::Utf16(units) => {
+                            let len_key = units.len() as u64;
+                            let mut utf16_bytes = Vec::with_capacity(units.len() * 2);
+                            for unit in &units {
+                                utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+                            }
+                            if seen.insert((len_key, utf16_bytes.clone())) {
+                                buckets
+                                    .entry(len_key)
+                                    .or_default()
+                                    .push((utf16_bytes, arm_index));
+                            }
+                            // In compact mode a runtime non-empty `string` whose units are all <= 0xFF
+                            // may be stored either as Latin-1 bytes or as UTF-16 code units.
+                            // The empty string always carries word `0` (UTF-16 path).
+                            if compact && !units.is_empty() && units.iter().all(|&u| u <= 0xFF) {
+                                let latin1_bytes: Vec<u8> =
+                                    units.iter().map(|&u| u as u8).collect();
+                                if seen_latin1.insert((len_key, latin1_bytes.clone())) {
+                                    latin1_buckets
+                                        .entry(len_key)
+                                        .or_default()
+                                        .push((latin1_bytes, arm_index));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for arm_index in start..end {
+                body_labels.insert(arm_index, self.label());
+            }
+            runs.insert(
+                start,
+                SeqRun {
+                    end,
+                    buckets,
+                    latin1_buckets,
+                },
+            );
+        }
+        (!runs.is_empty()).then_some(SeqDispatchPlan {
+            kind,
+            runs,
+            body_labels,
+        })
+    }
+
+    fn load_seq_header(&mut self, local: &Local, kind: SeqKind) -> (String, String) {
+        let mut value = if let Some(held) = self.ssa_locals.get(&local.id) {
+            held.clone()
+        } else {
+            self.value(format!(
+                "load {}, ptr {}",
+                self.ty(&local.ty),
+                self.locals[&local.id]
+            ))
+        };
+        let mut ty = &local.ty;
+        while let Type::Reference(inner, _) = ty {
+            // A shared slice `ref [ubyte]` is already passed by value as `%tz.array`.
+            if ty.slice_element().is_none() {
+                value = self.value(format!("load {}, ptr {value}", self.ty(inner)));
+            }
+            ty = inner;
+        }
+        let aggregate = match kind {
+            SeqKind::Utf16 => "%tz.string",
+            SeqKind::Utf8 => "%tz.utf8string",
+            SeqKind::Bytes => "%tz.array",
+        };
+        let data = self.value(format!("extractvalue {aggregate} {value}, 0"));
+        let word = self.value(format!("extractvalue {aggregate} {value}, 1"));
+        (data, word)
+    }
+
+    fn le_word(bytes: &[u8], offset: usize, width: usize) -> u64 {
+        let mut word = 0u64;
+        for i in 0..width {
+            word |= u64::from(bytes[offset + i]) << (i * 8);
+        }
+        word
+    }
+
+    fn load_unaligned_word(&mut self, data: &str, offset: usize, width: usize) -> String {
+        let ptr = if offset == 0 {
+            data.to_owned()
+        } else {
+            self.value(format!(
+                "getelementptr inbounds i8, ptr {data}, i64 {offset}"
+            ))
+        };
+        let ty = format!("i{}", width * 8);
+        if width == 1 {
+            self.value(format!("load i8, ptr {ptr}"))
+        } else {
+            self.value(format!("load {ty}, ptr {ptr}, align 1"))
+        }
+    }
+
+    /// Chooses an in-bounds `(offset, width)` word probe (`width` in {1, 2, 4, 8},
+    /// `offset + width <= total_len`) that splits `candidates` into the largest number of groups.
+    fn choose_discriminant(candidates: &[(&[u8], usize)], verified: &[bool]) -> (usize, usize) {
+        let total_len = candidates[0].0.len();
+        let unverified_lo = verified.iter().position(|&v| !v).unwrap();
+        let unverified_hi = verified.iter().rposition(|&v| !v).unwrap() + 1;
+        let span = unverified_hi - unverified_lo;
+        let max_w = if total_len >= 8 {
+            8
+        } else if total_len >= 4 {
+            4
+        } else if total_len >= 2 {
+            2
+        } else {
+            1
+        };
+        let span_w = if span >= 5 {
+            8
+        } else if span >= 3 {
+            4
+        } else if span == 2 {
+            2
+        } else {
+            1
+        };
+        let width = max_w.min(span_w);
+        let max_off = total_len - width;
+        let first = candidates[0].0;
+        let diff_positions: Vec<usize> = (0..total_len)
+            .filter(|&pos| {
+                candidates[1..]
+                    .iter()
+                    .any(|(bytes, _)| bytes[pos] != first[pos])
+            })
+            .collect();
+        let mut offsets = BTreeSet::new();
+        offsets.insert(unverified_lo.min(max_off));
+        offsets.insert(unverified_hi.saturating_sub(width));
+        for &pos in diff_positions.iter().take(16).chain(diff_positions.last()) {
+            offsets.insert(((pos / width) * width).min(max_off));
+            offsets.insert(pos.min(max_off));
+            offsets.insert((pos + 1).saturating_sub(width));
+        }
+        let mut best = None;
+        for offset in offsets {
+            let mut values = BTreeSet::new();
+            for &(bytes, _) in candidates {
+                values.insert(Self::le_word(bytes, offset, width));
+            }
+            let distinct = values.len();
+            if distinct < 2 {
+                continue;
+            }
+            let newly_verified = (offset..offset + width).filter(|&p| !verified[p]).count();
+            let split_sides = usize::from((0..offset).any(|p| !verified[p]))
+                + usize::from((offset + width..total_len).any(|p| !verified[p]));
+            let score = (
+                distinct,
+                newly_verified,
+                std::cmp::Reverse(split_sides),
+                std::cmp::Reverse(offset),
+            );
+            let replace = match best {
+                None => true,
+                Some((best_score, _)) => score > best_score,
+            };
+            if replace {
+                best = Some((score, offset));
+            }
+        }
+        let (_, offset) = best.expect("distinct equal-length candidates differ at some byte");
+        (offset, width)
+    }
+
+    /// Covers `[lo, hi)` with in-bounds `(offset, width)` loads (`offset + width <= total_len`),
+    /// using overlapping loads inside `[0, total_len)` when that minimizes load count and keeps
+    /// a uniform register width.
+    fn plan_interval_loads(
+        lo: usize,
+        hi: usize,
+        total_len: usize,
+        loads: &mut Vec<(usize, usize)>,
+    ) {
+        let mut pos = lo;
+        let mut used_width = 0usize;
+        while pos < hi {
+            let rem = hi - pos;
+            if rem >= 8 {
+                loads.push((pos, 8));
+                used_width = used_width.max(8);
+                pos += 8;
+            } else if rem >= 5 {
+                if total_len >= 8 {
+                    loads.push((hi.saturating_sub(8), 8));
+                    used_width = used_width.max(8);
+                    pos = hi;
+                } else {
+                    loads.push((pos, 4));
+                    loads.push((hi - 4, 4));
+                    used_width = used_width.max(4);
+                    pos = hi;
+                }
+            } else if rem == 4 {
+                loads.push((pos, 4));
+                used_width = used_width.max(4);
+                pos += 4;
+            } else if rem == 3 {
+                if total_len >= 4 {
+                    loads.push((hi.saturating_sub(4), 4));
+                    used_width = used_width.max(4);
+                    pos = hi;
+                } else {
+                    loads.push((0, 2));
+                    loads.push((1, 2));
+                    used_width = used_width.max(2);
+                    pos = hi;
+                }
+            } else if rem == 2 {
+                if used_width >= 8 && total_len >= 8 && hi >= 8 {
+                    loads.push((hi - 8, 8));
+                } else if used_width >= 4 && total_len >= 4 && hi >= 4 {
+                    loads.push((hi - 4, 4));
+                } else {
+                    loads.push((pos, 2));
+                }
+                pos = hi;
+            } else {
+                if used_width >= 8 && total_len >= 8 && hi >= 8 {
+                    loads.push((hi - 8, 8));
+                } else if used_width >= 4 && total_len >= 4 && hi >= 4 {
+                    loads.push((hi - 4, 4));
+                } else if used_width >= 2 && total_len >= 2 && hi >= 2 {
+                    loads.push((hi - 2, 2));
+                } else {
+                    loads.push((pos, 1));
+                }
+                pos = hi;
+            }
+        }
+    }
+
+    fn emit_seq_leaf(
+        &mut self,
+        data: &str,
+        expected: &[u8],
+        verified: &[bool],
+        target: &str,
+        fallback: &str,
+    ) {
+        let total_len = expected.len();
+        let mut intervals = Vec::new();
+        let mut pos = 0;
+        while pos < total_len {
+            if verified[pos] {
+                pos += 1;
+                continue;
+            }
+            let lo = pos;
+            while pos < total_len && !verified[pos] {
+                pos += 1;
+            }
+            intervals.push((lo, pos));
+        }
+        if intervals.is_empty() {
+            self.jump(target);
+            return;
+        }
+        let first = intervals[0].0;
+        let last = intervals.last().unwrap().1;
+        let span = last - first;
+        let total_unverified: usize = intervals.iter().map(|(lo, hi)| hi - lo).sum();
+        let mut loads = Vec::new();
+        if total_unverified <= INLINE_SEQ_COMPARE_MAX {
+            for &(lo, hi) in &intervals {
+                Self::plan_interval_loads(lo, hi, total_len, &mut loads);
+            }
+        }
+        if (loads.is_empty() || loads.len() > 4) && span <= INLINE_SEQ_COMPARE_MAX {
+            loads.clear();
+            Self::plan_interval_loads(first, last, total_len, &mut loads);
+        }
+        if loads.is_empty() || loads.len() > 4 {
+            let slice = &expected[first..last];
+            let escaped: String = slice.iter().map(|byte| format!("\\{byte:02X}")).collect();
+            let global = self.globals.define_numbered(
+                "@tz.match.bytes.",
+                format!(
+                    "private unnamed_addr constant [{} x i8] c\"{escaped}\"",
+                    slice.len()
+                ),
+            );
+            let ptr = if first == 0 {
+                data.to_owned()
+            } else {
+                self.value(format!(
+                    "getelementptr inbounds i8, ptr {data}, i64 {first}"
+                ))
+            };
+            let equal = if self.globals.wasm {
+                let lhs = self.value(format!(
+                    "insertvalue %tz.utf8string zeroinitializer, ptr {ptr}, 0"
+                ));
+                let lhs = self.value(format!("insertvalue %tz.utf8string {lhs}, i64 {span}, 1"));
+                let rhs = self.value(format!(
+                    "insertvalue %tz.utf8string zeroinitializer, ptr {global}, 0"
+                ));
+                let rhs = self.value(format!("insertvalue %tz.utf8string {rhs}, i64 {span}, 1"));
+                self.value(format!(
+                    "call i1 @tz.utf8string.equal(%tz.utf8string {lhs}, %tz.utf8string {rhs})"
+                ))
+            } else {
+                self.intrinsics
+                    .insert("declare i32 @memcmp(ptr, ptr, i64)".to_owned());
+                let order = self.value(format!(
+                    "call i32 @memcmp(ptr {ptr}, ptr {global}, i64 {span})"
+                ));
+                self.value(format!("icmp eq i32 {order}, 0"))
+            };
+            self.branch(&equal, target, fallback);
+            return;
+        }
+        if loads.len() == 1 {
+            let (offset, width) = loads[0];
+            debug_assert!(offset + width <= total_len);
+            let loaded = self.load_unaligned_word(data, offset, width);
+            let expected_word = Self::le_word(expected, offset, width);
+            let ty = format!("i{}", width * 8);
+            let equal = self.value(format!("icmp eq {ty} {loaded}, {expected_word}"));
+            self.branch(&equal, target, fallback);
+            return;
+        }
+        let max_width = loads.iter().map(|&(_, w)| w).max().unwrap();
+        let acc_ty = format!("i{}", max_width * 8);
+        let mut acc: Option<String> = None;
+        for (offset, width) in loads {
+            debug_assert!(offset + width <= total_len);
+            let loaded = self.load_unaligned_word(data, offset, width);
+            let expected_word = Self::le_word(expected, offset, width);
+            let ty = format!("i{}", width * 8);
+            let mut diff = self.value(format!("xor {ty} {loaded}, {expected_word}"));
+            if width < max_width {
+                diff = self.value(format!("zext {ty} {diff} to {acc_ty}"));
+            }
+            acc = Some(match acc {
+                None => diff,
+                Some(prev) => self.value(format!("or {acc_ty} {prev}, {diff}")),
+            });
+        }
+        let diff = acc.unwrap();
+        let equal = self.value(format!("icmp eq {acc_ty} {diff}, 0"));
+        self.branch(&equal, target, fallback);
+    }
+
+    fn emit_seq_trie(
+        &mut self,
+        data: &str,
+        candidates: &[(&[u8], usize)],
+        verified: &[bool],
+        body_labels: &BTreeMap<usize, String>,
+        fallback: &str,
+    ) {
+        debug_assert!(!candidates.is_empty());
+        if candidates.len() == 1 {
+            let (expected, arm) = candidates[0];
+            self.emit_seq_leaf(data, expected, verified, &body_labels[&arm], fallback);
+            return;
+        }
+        let (offset, width) = Self::choose_discriminant(candidates, verified);
+        let word = self.load_unaligned_word(data, offset, width);
+        let mut groups: BTreeMap<u64, Vec<(&[u8], usize)>> = BTreeMap::new();
+        for &(bytes, arm) in candidates {
+            groups
+                .entry(Self::le_word(bytes, offset, width))
+                .or_default()
+                .push((bytes, arm));
+        }
+        let mut next_verified = verified.to_vec();
+        for slot in &mut next_verified[offset..offset + width] {
+            *slot = true;
+        }
+        let all_done = next_verified.iter().all(|&v| v);
+        let word_ty = format!("i{}", width * 8);
+        let mut branches = Vec::with_capacity(groups.len());
+        for (key, group) in groups {
+            if group.len() == 1 && all_done {
+                branches.push((key, body_labels[&group[0].1].clone(), None));
+            } else {
+                let label = self.label();
+                branches.push((key, label, Some(group)));
+            }
+        }
+        self.instruction(format!("switch {word_ty} {word}, label %{fallback} ["));
+        for (key, target, _) in &branches {
+            self.instruction(format!("  {word_ty} {key}, label %{target}"));
+        }
+        self.instruction("]");
+        for (_, label, group) in branches {
+            let Some(group) = group else {
+                continue;
+            };
+            self.begin(&label);
+            self.emit_seq_trie(data, &group, &next_verified, body_labels, fallback);
+        }
+    }
+
+    fn emit_seq_length_switch(
+        &mut self,
+        data: &str,
+        length: &str,
+        buckets: &BTreeMap<u64, Vec<(Vec<u8>, usize)>>,
+        body_labels: &BTreeMap<usize, String>,
+        fallback: &str,
+    ) {
+        let mut cases = Vec::with_capacity(buckets.len());
+        for (&key, candidates) in buckets {
+            if candidates.len() == 1 && candidates[0].0.is_empty() {
+                cases.push((key, body_labels[&candidates[0].1].clone(), None));
+            } else {
+                let label = self.label();
+                cases.push((key, label, Some(candidates.as_slice())));
+            }
+        }
+        self.instruction(format!("switch i64 {length}, label %{fallback} ["));
+        for (key, target, _) in &cases {
+            self.instruction(format!("  i64 {key}, label %{target}"));
+        }
+        self.instruction("]");
+        for (_, label, candidates) in cases {
+            let Some(candidates) = candidates else {
+                continue;
+            };
+            self.begin(&label);
+            let total_len = candidates[0].0.len();
+            let refs: Vec<(&[u8], usize)> = candidates
+                .iter()
+                .map(|(bytes, arm)| (bytes.as_slice(), *arm))
+                .collect();
+            let verified = vec![false; total_len];
+            self.emit_seq_trie(data, &refs, &verified, body_labels, fallback);
+        }
+    }
+
+    fn emit_seq_run(
+        &mut self,
+        local: &Local,
+        kind: SeqKind,
+        run: &SeqRun,
+        body_labels: &BTreeMap<usize, String>,
+        fallback: &str,
+    ) {
+        let (data, word) = self.load_seq_header(local, kind);
+        let compact =
+            kind == SeqKind::Utf16 && self.globals.strings == strings::StringForm::Compact;
+        if compact {
+            let latin1 = self.string_is_latin1(&word);
+            let length = self.string_count(&Type::String, &word);
+            let utf16_label = self.label();
+            if run.latin1_buckets.is_empty() {
+                self.branch(&latin1, fallback, &utf16_label);
+            } else {
+                let latin1_label = self.label();
+                self.branch(&latin1, &latin1_label, &utf16_label);
+                self.begin(&latin1_label);
+                self.emit_seq_length_switch(
+                    &data,
+                    &length,
+                    &run.latin1_buckets,
+                    body_labels,
+                    fallback,
+                );
+            }
+            self.begin(&utf16_label);
+            self.emit_seq_length_switch(&data, &length, &run.buckets, body_labels, fallback);
+        } else {
+            self.emit_seq_length_switch(&data, &word, &run.buckets, body_labels, fallback);
+        }
+    }
+
     pub(super) fn match_expression(
         &mut self,
         local: &Local,
@@ -636,6 +1360,11 @@ impl FunctionEmitter<'_, '_> {
         let failure = self.label();
         let labels: Vec<_> = arms.iter().map(|_| self.label()).collect();
         let switch = self.switch_plan(local, arms);
+        let seq_plan = if switch.is_none() {
+            self.seq_dispatch_plan(local, arms)
+        } else {
+            None
+        };
         if let Some(plan) = &switch {
             let subject = if plan.tag {
                 let slot = self.locals[&local.id].clone();
@@ -671,7 +1400,22 @@ impl FunctionEmitter<'_, '_> {
         let temporary_base = self.temporaries.len();
         for (index, arm) in arms.iter().enumerate() {
             self.temporaries.truncate(temporary_base);
-            self.begin(&labels[index]);
+            let dispatched_by_seq = seq_plan
+                .as_ref()
+                .and_then(|plan| plan.body_labels.get(&index))
+                .cloned();
+            if let Some(plan) = &seq_plan
+                && let Some(run) = plan.runs.get(&index)
+            {
+                self.begin(&labels[index]);
+                let run_fallback = labels.get(run.end).unwrap_or(&failure);
+                self.emit_seq_run(local, plan.kind, run, &plan.body_labels, run_fallback);
+            }
+            if let Some(body_label) = &dispatched_by_seq {
+                self.begin(body_label);
+            } else {
+                self.begin(&labels[index]);
+            }
             let next_arm = labels.get(index + 1).unwrap_or(&failure);
             let bindings = &arm.alternatives[0].bindings;
             self.scopes.push(Vec::new());
@@ -687,7 +1431,7 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             let temporaries = self.scopes.last().unwrap().clone();
-            if switch.is_none() {
+            if switch.is_none() && dispatched_by_seq.is_none() {
                 let ready = self.label();
                 // The block of an only alternative is the one way to the body, so its bindings name
                 // their storage there; several alternatives meet through a slot per binding. With

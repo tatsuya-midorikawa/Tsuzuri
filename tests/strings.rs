@@ -883,3 +883,156 @@ test "periodic texts take linear time" =
         }
     }
 }
+
+#[test]
+fn string_literal_match_word_trie_works_in_utf16_compact_and_wasm() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+
+    let source = r#"
+def classify :: ref string -> i64
+fn classify text =
+    match text with
+    | "" -> 0
+    | "a" -> 1
+    | "ab" -> 2
+    | "GET" -> 3
+    | "PUT" -> 4
+    | "POST" -> 5
+    | "HEAD" -> 6
+    | "/plaintext" -> 7
+    | "/catalog" -> 8
+    | "/metrics" -> 9
+    | "日本語" -> 10
+    | "😀" -> 11
+    | "😀a" -> 12
+    | "\uD800" -> 13
+    | "\uDC00" -> 14
+    | "é" -> 15
+    | "e\u0301" -> 16
+    | "0123456789abcdef" -> 17
+    | "0123456789abcdef0" -> 18
+    | _ -> -1
+
+test "utf16 and compact strings match exact units including mixed form" =
+    // In compact mode, slicing a non-Latin-1 string yields a UTF-16 string carrying ASCII units.
+    let wide_host = "あGET"
+    let utf16_get = Maybe.get (String.slice 1 4 (ref wide_host))
+    let wide_plain = "あ/plaintext"
+    let utf16_plain = Maybe.get (String.slice 1 11 (ref wide_plain))
+    Test.is_true (classify (ref "") == 0)
+    Test.is_true (classify (ref "a") == 1)
+    Test.is_true (classify (ref "b") == -1)
+    Test.is_true (classify (ref "ab") == 2)
+    Test.is_true (classify (ref "GET") == 3)
+    Test.is_true (classify (ref utf16_get) == 3)
+    Test.is_true (classify (ref "PUT") == 4)
+    Test.is_true (classify (ref "GEX") == -1)
+    Test.is_true (classify (ref "POST") == 5)
+    Test.is_true (classify (ref "HEAD") == 6)
+    Test.is_true (classify (ref "/plaintext") == 7)
+    Test.is_true (classify (ref utf16_plain) == 7)
+    Test.is_true (classify (ref "/plaintexX") == -1)
+    Test.is_true (classify (ref "/catalog") == 8)
+    Test.is_true (classify (ref "/metrics") == 9)
+    Test.is_true (classify (ref "日本語") == 10)
+    Test.is_true (classify (ref "日本誤") == -1)
+    Test.is_true (classify (ref "😀") == 11)
+    Test.is_true (classify (ref "😀a") == 12)
+    Test.is_true (classify (ref "😀b") == -1)
+    Test.is_true (classify (ref "\uD800") == 13)
+    Test.is_true (classify (ref "\uDC00") == 14)
+    Test.is_true (classify (ref "é") == 15)
+    Test.is_true (classify (ref "e\u0301") == 16)
+    Test.is_true (classify (ref "0123456789abcdef") == 17)
+    Test.is_true (classify (ref "0123456789abcdeX") == -1)
+    Test.is_true (classify (ref "0123456789abcdef0") == 18)
+    Test.is_true (classify (ref "0123456789abcdefX") == -1)
+"#;
+    let module = analyze(source).unwrap();
+    // Verify deterministic IR and absence of @tz.string.equal in both UTF-16 and compact modes.
+    for form in [StringForm::Utf16, StringForm::Compact] {
+        for wasm in [false, true] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_with_strings(&module, options, form).unwrap(),
+                "deterministic IR ({form:?}, wasm={wasm})"
+            );
+            assert!(llvm::duplicate_declarations(&ir).is_empty());
+            let body = ir
+                .split(" @tz.fn.Main.classify(")
+                .nth(1)
+                .unwrap()
+                .split_once("{\n")
+                .unwrap()
+                .1
+                .split("\n}\n")
+                .next()
+                .unwrap();
+            assert!(body.contains("switch i64 "), "{form:?}\n{body}");
+            assert!(body.contains("load i64, ptr "), "{form:?}\n{body}");
+            assert!(
+                !body.contains("@tz.string.equal"),
+                "string match should avoid @tz.string.equal ({form:?}):\n{body}"
+            );
+        }
+    }
+    // Run native and WASM at -O0 and -O3 in default (utf16) mode.
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+    // Run native -O0/-O3 and WASM -O3 in TSUZURI_STRINGS=compact mode via the CLI binary.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("pr28-compact-match-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for args in [
+        &["test", "-O0"][..],
+        &["test", "-O3"][..],
+        &["test", "--target", "wasm32", "-O3"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
