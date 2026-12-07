@@ -90,6 +90,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("Seq", 7),
     ("Set", 15),
     ("Slice", 12),
+    ("SmallBytes", 24),
+    ("SmallVec", 24),
     ("String", 21),
     ("SyncMap", 8),
     ("Tensor", 27),

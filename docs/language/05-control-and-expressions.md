@@ -1088,6 +1088,13 @@ def main :: unit -> i32 = \() ->
   - 所有渡し版（`enqueue`・`dequeue`・`dequeue_enqueue`・`enqueue_dequeue`・`clear`・`ensure_capacity`・`trim_excess`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`dequeue_enqueue` および `enqueue_dequeue` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`enqueue_dequeue` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
   - 排他参照版（`enqueue_mut`・`clear_mut` は任意型、`dequeue_mut`・`dequeue_enqueue_mut`・`enqueue_dequeue_mut`・`ensure_capacity_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます。
 
+### SmallBytes / SmallVec
+
+`SmallBytes` および `SmallVec<'a, const N: i64>` は、短いバイト列や少数の要素列を値自身の固定長配列領域にヒープ確保ゼロでインライン保持し、容量を超過した時点で自動的にヒープの `Vec` へ移行（spill）する opt-in 標準コンテナです（C18。標準ライブラリ規約 D-59 に従って対象コンテナを最後の引数に取ります）。どちらも常に非 Copy の不透明な標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008`、モジュール名 `SmallBytes`・`SmallVec` は予約済み（`E1011`）です。
+
+- **`SmallBytes`**: 0〜30 バイト（`SmallBytes.inline_capacity()`）までを内部固定長配列 `[ubyte; 30]` にヒープ確保 0 回で保持し、31 バイト以上で `Vec<ubyte>` へ移行します。構築（`empty`・`of_slice`・`of_bytes`・`of_utf8`）、検査（`length`・`capacity`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`clone`・`to_bytes`・`to_utf8`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`as_slice` はコピー・確保なしで連続する `ref [ubyte]` を返し、インライン状態とヒープ移行後で同一のバイト列であれば `Eq`・`Ord`・`Hash`・`Display` が完全に一致します。
+- **`SmallVec<'a, const N: i64>`**: 長さパラメーター `N`（$0 \le N \le 1024$）個までの `Copy` 要素を `[ 'a; N ]` にヒープ確保 0 回でインライン保持し、超過時は `Vec<'a>` へ移行します。構築（`empty`・`with_fill`・`of_slice`・`of_array`）、検査（`length`・`capacity`・`inline_capacity`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`iter`・`clone`・`to_array`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`Default` を持たない `Copy` 型には `with_fill` を使用できます。
+
 ### Arena
 
 `Arena<'a>` は、値を世代付きのハンドル `Arena.Handle<'a>` で指す所有コンテナです（C10。Rust の `slotmap::DenseSlotMap` に相当）。グラフ・DAG・循環する構造を、言語の意味を変えずに所有権モデルのまま表します。

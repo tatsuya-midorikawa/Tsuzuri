@@ -1,0 +1,461 @@
+// Generic small-buffer vector `SmallVec<'a, const N: i64>` (C18).
+// Stores up to `N` elements inline in a fixed-length array `['a; N]` with zero heap
+// allocations and spills automatically to `Vec<'a>` once length exceeds `N`.
+// All operations follow D-59 with the `SmallVec` subject as the last argument, and
+// `as_slice` borrows the active elements as a contiguous `ref ['a]` without copying.
+// Pure-stdlib inline fixed-array storage targets `Copy` element types (`Default` for
+// `empty`/`of_slice`/`of_array`, or any `Copy` via `with_fill`); arbitrary non-`Copy` /
+// `Drop` inline slots require a dedicated uninitialized-slice compiler primitive.
+
+record SmallVec<'a, const N: i64> { heap: Vec<'a>, len: i64, inline: ['a; N], spilled: bool }
+
+private def spill_capacity :: own i64 -> own i64 -> i64
+fn spill_capacity inline_cap needed =
+    let doubled = if inline_cap < 2 then 4 else inline_cap * 2
+    if needed > doubled then needed else doubled
+
+private def rec slices_eq :: Eq<'a> => ref ['a] -> ref ['a] -> bool
+fn rec slices_eq left right =
+    if left.length != right.length then false
+    else
+        let mut index = 0
+        let mut same = true
+        while index < left.length && same do
+            if !(Eq.eq (ref left[index]) (ref right[index])) then same = false
+            index = index + 1
+        same
+
+private def rec slices_lt :: Ord<'a> => ref ['a] -> ref ['a] -> bool
+fn rec slices_lt left right =
+    let limit = if left.length < right.length then left.length else right.length
+    let mut index = 0
+    let mut decided = false
+    let mut result = false
+    while index < limit && !decided do
+        if Ord.lt (ref left[index]) (ref right[index]) then
+            decided = true
+            result = true
+        elif Ord.lt (ref right[index]) (ref left[index]) then
+            decided = true
+            result = false
+        index = index + 1
+    if decided then result else left.length < right.length
+
+private def append_spilled :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit
+fn append_spilled items values =
+    let count = items.length
+    if count > 0 then
+        let existing = Vec.length (ref values.heap)
+        let current = values.len
+        let reusable = if existing > current then existing - current else 0
+        let overwrite = if count < reusable then count else reusable
+        if overwrite > 0 then
+            let view = Vec.as_mut_slice (ref mut values.heap)
+            for i in 0 ..< overwrite do
+                Array.write (current + i) items[i] view
+        if overwrite < count then
+            Vec.extend_slice (ref items[overwrite ..< count]) (ref mut values.heap)
+        values.len = current + count
+
+// ---- Construction ----
+
+/// An empty `SmallVec<'a, N>` stored inline with zero heap allocations.
+///
+/// @complexity O(k)
+///
+/// ```tsuzuri run=0%204
+/// let v: SmallVec<i64, 4> = SmallVec.empty()
+/// $"{SmallVec.length v} {SmallVec.inline_capacity v}"
+/// ```
+def empty :: (Copy<'a>, Default<'a>) => SmallVec<'a, N>
+fn empty = SmallVec { heap: Vec.empty(), len: 0, inline: FixedArray.init (\_i -> Default.default()), spilled: false }
+
+/// An empty `SmallVec<'a, N>` initialized with placeholder `fill` for `Copy` types without `Default`.
+///
+/// @complexity O(k)
+///
+/// ```tsuzuri run=0%20true
+/// let v: SmallVec<i64, 4> = SmallVec.with_fill 0
+/// $"{SmallVec.length v} {SmallVec.is_inline v}"
+/// ```
+def with_fill :: Copy<'a> => own 'a -> SmallVec<'a, N>
+fn with_fill fill = SmallVec { heap: Vec.empty(), len: 0, inline: FixedArray.init (\_i -> fill), spilled: false }
+
+/// Copies `slice` into a `SmallVec<'a, N>`; allocates zero heap memory when `slice.length <= N`.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=3%20true
+/// let src = [10, 20, 30]
+/// let v: SmallVec<i64, 4> = SmallVec.of_slice (ref src)
+/// $"{SmallVec.length v} {SmallVec.is_inline v}"
+/// ```
+def of_slice :: (Copy<'a>, Default<'a>) => ref ['a] -> SmallVec<'a, N>
+fn of_slice slice =
+    let mut result: SmallVec<'a, N> = empty()
+    extend_slice slice (ref mut result)
+    result
+
+/// Builds a `SmallVec<'a, N>` from an owned array, storing inline when `items.length <= N` and moving directly onto the heap otherwise.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=2%20true
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [7, 8]
+/// $"{SmallVec.length v} {SmallVec.is_inline v}"
+/// ```
+def of_array :: (Copy<'a>, Default<'a>) => own ['a] -> SmallVec<'a, N>
+fn of_array items =
+    let count = items.length
+    let mut inline: ['a; N] = FixedArray.init (\_i -> Default.default())
+    if count <= inline.length then
+        for i in 0 ..< count do inline[i] = items[i]
+        SmallVec { heap: Vec.empty(), len: count, inline: inline, spilled: false }
+    else
+        SmallVec { heap: Vec.of_array items, len: count, inline: inline, spilled: true }
+
+// ---- Inspection ----
+
+/// The number of elements currently held.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=2
+/// let v: SmallVec<i64, 4> = SmallVec.empty() |> SmallVec.push 1 |> SmallVec.push 2
+/// SmallVec.length v
+/// ```
+def length :: ref SmallVec<'a, N> -> i64
+fn length values = values.len
+
+/// The element capacity available without reallocating (`N` while inline, or the heap `Vec` capacity once spilled).
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=4
+/// let v: SmallVec<i64, 4> = SmallVec.empty()
+/// SmallVec.capacity v
+/// ```
+def capacity :: ref SmallVec<'a, N> -> i64
+fn capacity values = if values.spilled then Vec.capacity (ref values.heap) else values.inline.length
+
+/// The fixed inline capacity `N`.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=8
+/// let v: SmallVec<i64, 8> = SmallVec.empty()
+/// SmallVec.inline_capacity v
+/// ```
+def inline_capacity :: ref SmallVec<'a, N> -> i64
+fn inline_capacity values = values.inline.length
+
+/// Whether no elements are held.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=true
+/// let v: SmallVec<i64, 4> = SmallVec.empty()
+/// SmallVec.is_empty v
+/// ```
+def is_empty :: ref SmallVec<'a, N> -> bool
+fn is_empty values = values.len == 0
+
+/// Whether the elements are stored inline without a heap buffer.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=true
+/// let v: SmallVec<i64, 4> = SmallVec.empty() |> SmallVec.push 1
+/// SmallVec.is_inline v
+/// ```
+def is_inline :: ref SmallVec<'a, N> -> bool
+fn is_inline values = !values.spilled
+
+/// Borrows the held elements as a contiguous slice without copying or allocating.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=6
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+/// Array.sum (SmallVec.as_slice v)
+/// ```
+def as_slice :: ref SmallVec<'a, N> -> ref ['a]
+fn as_slice values =
+    if values.spilled then ref (Vec.as_slice (ref values.heap))[0 ..< values.len]
+    else ref values.inline[0 ..< values.len]
+
+/// Returns a copy of the element at `index`, or `None` when out of bounds.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=20
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20, 30]
+/// SmallVec.get 1 v |> Maybe.default_value 0
+/// ```
+def get :: Copy<'a> => own i64 -> ref SmallVec<'a, N> -> Maybe<'a>
+fn get index values =
+    if index < 0 || index >= values.len then Maybe.None
+    elif values.spilled then Maybe.Some values.heap[index]
+    else Maybe.Some values.inline[index]
+
+/// Borrows the element at `index`; traps when out of bounds.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=30
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20, 30]
+/// deref (SmallVec.at 2 v)
+/// ```
+def at :: own i64 -> ref SmallVec<'a, N> -> ref 'a
+fn at index values =
+    assert (index >= 0 && index < values.len)
+    if values.spilled then Vec.at index (ref values.heap)
+    else ref values.inline[index]
+
+private def rec iter_from :: ref SmallVec<'a, N> -> own i64 -> Seq<ref 'a>
+fn rec iter_from values index = Seq.defer (\() ->
+    if index < values.len then (iter_from values (index + 1), Maybe.Some (at index values))
+    else (Seq.empty(), Maybe.None))
+
+/// A sequence of shared references to the elements in index order.
+///
+/// @complexity O(1)
+///
+/// ```tsuzuri run=6
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+/// let mut total = 0
+/// for x in SmallVec.iter v do total = total + deref x
+/// total
+/// ```
+def iter :: ref SmallVec<'a, N> -> Seq<ref 'a>
+fn iter values = iter_from values 0
+
+/// Clones `values`; allocates zero heap memory when inline.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=true
+/// let original: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+/// let copied = SmallVec.clone original
+/// original == copied
+/// ```
+def clone :: Copy<'a> => ref SmallVec<'a, N> -> SmallVec<'a, N>
+fn clone values =
+    if values.spilled then
+        let mut heap: Vec<'a> = Vec.with_capacity values.len
+        if values.len > 0 then Vec.extend_slice (ref (Vec.as_slice (ref values.heap))[0 ..< values.len]) (ref mut heap)
+        SmallVec { heap: heap, len: values.len, inline: values.inline, spilled: true }
+    else
+        SmallVec { heap: Vec.empty(), len: values.len, inline: values.inline, spilled: false }
+
+/// Converts `values` into an owned array, moving the heap buffer without copying when already spilled.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+/// SmallVec.to_array v
+/// ```
+def to_array :: Copy<'a> => own SmallVec<'a, N> -> ['a]
+fn to_array values =
+    if values.spilled then Vec.to_array (Vec.truncate values.len values.heap)
+    else Array.copy (ref values.inline[0 ..< values.len])
+
+// ---- Mutation ----
+
+/// Appends `item` in place, spilling automatically to `Vec<'a>` when length exceeds `N`.
+///
+/// @complexity amortized O(1), worst O(n)
+/// @see SmallVec.push
+///
+/// ```tsuzuri run=3
+/// let mut v: SmallVec<i64, 2> = SmallVec.empty()
+/// SmallVec.push_mut 1 (ref mut v)
+/// SmallVec.push_mut 2 (ref mut v)
+/// SmallVec.push_mut 3 (ref mut v)
+/// SmallVec.length (ref v)
+/// ```
+def push_mut :: Copy<'a> => own 'a -> ref mut SmallVec<'a, N> -> unit
+fn push_mut item values =
+    let count = values.len
+    if values.spilled then
+        if count < Vec.length (ref values.heap) then
+            Array.write count item (Vec.as_mut_slice (ref mut values.heap))
+        else
+            Vec.push_mut item (ref mut values.heap)
+        values.len = count + 1
+    elif count < values.inline.length then
+        values.inline[count] = item
+        values.len = count + 1
+    else
+        let mut heap: Vec<'a> = Vec.with_capacity (spill_capacity values.inline.length (count + 1))
+        if count > 0 then Vec.extend_slice (ref values.inline[0 ..< count]) (ref mut heap)
+        Vec.push_mut item (ref mut heap)
+        values.heap = heap
+        values.len = count + 1
+        values.spilled = true
+
+/// Appends `item` and returns the updated `SmallVec<'a, N>`.
+///
+/// @complexity amortized O(1), worst O(n)
+/// @see SmallVec.push_mut
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// let v: SmallVec<i64, 2> = SmallVec.empty() |> SmallVec.push 1 |> SmallVec.push 2 |> SmallVec.push 3
+/// SmallVec.to_array v
+/// ```
+def push :: Copy<'a> => own 'a -> own SmallVec<'a, N> -> SmallVec<'a, N>
+fn push item values =
+    let mut owned = values
+    push_mut item (ref mut owned)
+    owned
+
+/// Appends copies of `items` in place, spilling once if the combined length exceeds `N`.
+///
+/// @complexity amortized O(m), worst O(n + m)
+///
+/// ```tsuzuri run=[1,%202,%203,%204]
+/// let mut v: SmallVec<i64, 4> = SmallVec.of_array [1, 2]
+/// let more = [3, 4]
+/// SmallVec.extend_slice (ref more) (ref mut v)
+/// SmallVec.to_array v
+/// ```
+def extend_slice :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit
+fn extend_slice items values =
+    let extra = items.length
+    if extra > 0 then
+        if values.spilled then
+            append_spilled items values
+        else
+            let count = values.len
+            if extra <= values.inline.length - count then
+                for i in 0 ..< extra do values.inline[count + i] = items[i]
+                values.len = count + extra
+            else
+                let mut heap: Vec<'a> = Vec.with_capacity (spill_capacity values.inline.length (count + extra))
+                if count > 0 then Vec.extend_slice (ref values.inline[0 ..< count]) (ref mut heap)
+                Vec.extend_slice items (ref mut heap)
+                values.heap = heap
+                values.len = count + extra
+                values.spilled = true
+
+/// Removes and returns the last element in place, or `None` when empty.
+///
+/// @complexity O(1)
+/// @see SmallVec.pop
+///
+/// ```tsuzuri run=20%201
+/// let mut v: SmallVec<i64, 4> = SmallVec.of_array [10, 20]
+/// let last = SmallVec.pop_mut (ref mut v) |> Maybe.default_value 0
+/// $"{last} {SmallVec.length (ref v)}"
+/// ```
+def pop_mut :: Copy<'a> => ref mut SmallVec<'a, N> -> Maybe<'a>
+fn pop_mut values =
+    if values.len == 0 then Maybe.None
+    else
+        let next = values.len - 1
+        let item = if values.spilled then values.heap[next] else values.inline[next]
+        values.len = next
+        Maybe.Some item
+
+/// Removes and returns the last element, or `None` when empty.
+///
+/// @complexity O(1)
+/// @see SmallVec.pop_mut
+///
+/// ```tsuzuri run=20%201
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20]
+/// match SmallVec.pop v with
+/// | (rest, Maybe.Some last) -> $"{last} {SmallVec.length rest}"
+/// | _ -> ""
+/// ```
+def pop :: Copy<'a> => own SmallVec<'a, N> -> (SmallVec<'a, N> * Maybe<'a>)
+fn pop values =
+    let mut owned = values
+    let popped = pop_mut (ref mut owned)
+    (owned, popped)
+
+/// Overwrites the element at `index` in place; traps when out of bounds.
+///
+/// @complexity O(1)
+/// @see SmallVec.set
+///
+/// ```tsuzuri run=99
+/// let mut v: SmallVec<i64, 4> = SmallVec.of_array [10, 20]
+/// SmallVec.set_mut 1 99 (ref mut v)
+/// deref (SmallVec.at 1 (ref v))
+/// ```
+def set_mut :: Copy<'a> => own i64 -> own 'a -> ref mut SmallVec<'a, N> -> unit
+fn set_mut index item values =
+    assert (index >= 0 && index < values.len)
+    if values.spilled then Array.write index item (Vec.as_mut_slice (ref mut values.heap))
+    else values.inline[index] = item
+
+/// Overwrites the element at `index` and returns the updated `SmallVec<'a, N>`; traps when out of bounds.
+///
+/// @complexity O(1)
+/// @see SmallVec.set_mut
+///
+/// ```tsuzuri run=[10,%2099]
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20] |> SmallVec.set 1 99
+/// SmallVec.to_array v
+/// ```
+def set :: Copy<'a> => own i64 -> own 'a -> own SmallVec<'a, N> -> SmallVec<'a, N>
+fn set index item values =
+    let mut owned = values
+    set_mut index item (ref mut owned)
+    owned
+
+/// Clears all elements in place while keeping any already-allocated capacity.
+///
+/// @complexity O(1)
+/// @see SmallVec.clear
+///
+/// ```tsuzuri run=0
+/// let mut v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+/// SmallVec.clear_mut (ref mut v)
+/// SmallVec.length (ref v)
+/// ```
+def clear_mut :: ref mut SmallVec<'a, N> -> unit
+fn clear_mut values = values.len = 0
+
+/// Clears all elements while keeping any already-allocated capacity.
+///
+/// @complexity O(1)
+/// @see SmallVec.clear_mut
+///
+/// ```tsuzuri run=0
+/// let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3] |> SmallVec.clear
+/// SmallVec.length v
+/// ```
+def clear :: own SmallVec<'a, N> -> SmallVec<'a, N>
+fn clear values =
+    let mut owned = values
+    clear_mut (ref mut owned)
+    owned
+
+// ---- Standard instances ----
+
+instance Eq<'a> => Eq<SmallVec<'a, N>> {
+    fn rec eq left right = slices_eq (as_slice left) (as_slice right)
+    fn rec ne left right = !(slices_eq (as_slice left) (as_slice right))
+}
+
+instance Ord<'a> => Ord<SmallVec<'a, N>> {
+    fn rec lt left right = slices_lt (as_slice left) (as_slice right)
+    fn rec le left right = !(slices_lt (as_slice right) (as_slice left))
+    fn rec gt left right = slices_lt (as_slice right) (as_slice left)
+    fn rec ge left right = !(slices_lt (as_slice left) (as_slice right))
+}
+
+instance Hash<'a> => Hash<SmallVec<'a, N>> {
+    fn rec hash values = Hash.hash (as_slice values)
+}
+
+instance Display<'a> => Display<SmallVec<'a, N>> {
+    fn rec display values = Display.display (as_slice values)
+}
+
+instance (Copy<'a>, Default<'a>) => Default<SmallVec<'a, N>> {
+    fn rec default = SmallVec { heap: Vec.empty(), len: 0, inline: FixedArray.init (\_i -> Default.default()), spilled: false }
+}
