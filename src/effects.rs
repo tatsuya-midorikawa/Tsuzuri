@@ -511,6 +511,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecOfArray
         | VecToArray
         | VecView
+        | VecAsSlice
         | TensorIOMmapSlice
         | CharToU16
         | CharOfU16
@@ -625,6 +626,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecSet
         | VecSwap
         | VecAt
+        | VecAtMut
         | VecTruncate
         | Utf8CharOfU32Unchecked
         | Utf8StringDecodeAt
@@ -1066,7 +1068,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         DomainMessage => facts(None, true, false, false, false, false, None),
         // B38: the growing `Vec` operations, which check their index or length.
-        VecSetCapacity | VecInsert | VecSplice => {
+        VecSetCapacity | VecInsert | VecSplice | VecExtendSlice | VecInsertSlice => {
             facts(None, true, true, false, false, false, None)
         }
     }

@@ -601,16 +601,19 @@ pub(in crate::ownership) struct JointFacts {
 }
 
 /// A31: the builtins that store a value that they get where an exclusive reference that they get
-/// reaches: (stored argument, target argument). `Array.write` (which `Array.set`, `Array.fill`,
-/// `Array.blit` and the other std functions that write in place call), `SyncMap.__replace` (through
-/// the `ref mut` that `RwMutex.with_write` lends) and `Vec.push_mut`, whose region slots add the
-/// pushed value's loans to the vector's owner only at a direct call (`store_arguments`), not when a
-/// lock or another function calls it.
+/// reaches: (stored argument, the part of it that is stored, target argument). `Array.write` (which
+/// `Array.set`, `Array.fill`, `Array.blit` and the other std functions that write in place call),
+/// `SyncMap.__replace` (through the `ref mut` that `RwMutex.with_write` lends) and `Vec.push_mut`,
+/// whose region slots add the pushed value's loans to the vector's owner only at a direct call
+/// (`store_arguments`), not when a lock or another function calls it, store the value itself
+/// (`Part::Value`). `Vec.__extend_slice` and `Vec.__insert_slice` (C14) copy the elements of the
+/// shared slice that they get into the vector, so they store what the slice's target holds
+/// (`Part::Contents`), not the borrow of the slice: the source stays free once the call returns.
 ///
 /// Every builtin of `Builtin::ALL` whose scheme has a `ref mut` parameter, or that takes a shared
 /// reference to a cell and a value, was decided (A28, 8th review; A31):
 ///
-/// - Seeds: the three above.
+/// - Seeds: the five above.
 /// - Store numbers only, so never a loan: `Simd.store` (a lane value: `SimdNumeric` holds only for
 ///   SIMD vectors of numbers), and `Atomic.store`, `Atomic.swap`, `Atomic.compare_exchange` and the
 ///   `Atomic.fetch_*` operations (`AtomicValue` holds only for the integers and `bool`, and a
@@ -621,8 +624,9 @@ pub(in crate::ownership) struct JointFacts {
 ///   `Checker::locked_result`), `WaitGroup.go` and `Context.__after_func` (an `Owned.Function`,
 ///   which holds no borrow, A30).
 /// - Store nothing that they get: `Array.swap_in` (exchanges two elements of the same view),
-///   `Array.split_at_mut` and `Vec.__view` (return views of what they get), `RwMutex.with_read`
-///   (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and `Timer.__reset`,
+///   `Array.split_at_mut`, `Vec.__view` and `Vec.__at_mut` (return views of what they get),
+///   `RwMutex.with_read` (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and
+///   `Timer.__reset`,
 ///   `Ticker.__reset`,
 ///   `WaitGroup.add`, `Semaphore.acquire`, `Semaphore.try_acquire`, `Semaphore.release`,
 ///   `Context.__with_timeout` and `Context.__with_deadline` (take integers).
@@ -636,12 +640,27 @@ pub(in crate::ownership) struct JointFacts {
 /// The builtins that take an array, a vector or a map by value and return the updated one
 /// (`Array.__set`, `Array.update`, `Array.swap`, `Vec.push`, ...) store nothing through a reference:
 /// their result holds the loans of every argument.
-pub(in crate::ownership) fn store_seed(builtin: crate::check::Builtin) -> Option<(usize, usize)> {
-    use crate::check::Builtin::{ArrayWrite, SyncMapReplace, VecPushMut};
+pub(in crate::ownership) fn store_seed(
+    builtin: crate::check::Builtin,
+) -> Option<(usize, Part, usize)> {
+    use crate::check::Builtin::{
+        ArrayWrite, SyncMapReplace, VecExtendSlice, VecInsertSlice, VecPushMut,
+    };
     match builtin {
-        ArrayWrite => Some((1, 2)),
-        SyncMapReplace | VecPushMut => Some((0, 1)),
+        ArrayWrite => Some((1, Part::Value, 2)),
+        SyncMapReplace | VecPushMut => Some((0, Part::Value, 1)),
+        VecExtendSlice => Some((0, Part::Contents, 1)),
+        VecInsertSlice => Some((1, Part::Contents, 2)),
         _ => None,
+    }
+}
+
+/// A31: the type whose values a seed stores (`store_seed`), from the type of its stored
+/// parameter: the parameter's own type, or for `Part::Contents` the target of the reference.
+pub(in crate::ownership) fn seed_stored_type(parameter: &Type, part: Part) -> &Type {
+    match (part, parameter) {
+        (Part::Contents, Type::Reference(target, _)) => target,
+        _ => parameter,
     }
 }
 
@@ -708,8 +727,9 @@ pub(in crate::ownership) fn store_candidates(
     let mut dispatch: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     // In the abstract bodies of the inference a type variable carries no loans: each instance of
     // a generic writer is a function of the specialized module, which has its own facts.
-    let stores_loans = |expression: &TypedExpr, index: usize| match &expression.ty {
+    let stores_loans = |expression: &TypedExpr, index: usize, part: Part| match &expression.ty {
         Type::Function(parameters, _) => parameters.get(index).is_none_or(|stored| {
+            let stored = seed_stored_type(stored, part);
             stored.carries_loans(&types) || (!infer && stored.contains_unknown())
         }),
         _ => true,
@@ -734,7 +754,7 @@ pub(in crate::ownership) fn store_candidates(
                 }
                 E::Function(crate::check::FunctionRef::Builtin(instance)) => {
                     let seed = store_seed(instance.builtin)
-                        .is_some_and(|(stored, _)| stores_loans(expression, stored));
+                        .is_some_and(|(stored, part, _)| stores_loans(expression, stored, part));
                     seeded |= seed;
                     if seed || callback_builtin(instance.builtin) {
                         may_store[id] = true;

@@ -317,6 +317,10 @@ impl Builtin {
         Self::VecSetCapacity,
         Self::VecInsert,
         Self::VecSplice,
+        Self::VecExtendSlice,
+        Self::VecInsertSlice,
+        Self::VecAsSlice,
+        Self::VecAtMut,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -797,6 +801,10 @@ impl Builtin {
             Self::VecSetCapacity => "Vec.__set_capacity",
             Self::VecInsert => "Vec.__insert",
             Self::VecSplice => "Vec.__splice",
+            Self::VecExtendSlice => "Vec.__extend_slice",
+            Self::VecInsertSlice => "Vec.__insert_slice",
+            Self::VecAsSlice => "Vec.__as_slice",
+            Self::VecAtMut => "Vec.__at_mut",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -1416,9 +1424,15 @@ impl Builtin {
             | Self::VecView
             | Self::VecSetCapacity
             | Self::VecInsert
-            | Self::VecSplice => {
+            | Self::VecSplice
+            | Self::VecExtendSlice
+            | Self::VecInsertSlice
+            | Self::VecAsSlice
+            | Self::VecAtMut => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
+                let exclusive = || Reference(Box::new(vector()), true);
+                let slice = || Reference(Box::new(Array(Box::new(a()))), false);
                 let option = || BuiltinType::Std {
                     module: "Maybe",
                     name: "Maybe",
@@ -1448,12 +1462,18 @@ impl Builtin {
                     ],
                     Self::VecView => vec![Reference(Box::new(vector()), true)],
                     Self::VecOfArray => vec![Array(Box::new(a()))],
+                    Self::VecExtendSlice => vec![slice(), exclusive()],
+                    Self::VecInsertSlice => vec![Concrete(Type::I64), slice(), exclusive()],
+                    Self::VecAsSlice => vec![borrowed()],
+                    Self::VecAtMut => vec![Concrete(Type::I64), exclusive()],
                     _ => vec![vector()],
                 };
                 let result = match self {
                     Self::VecLength | Self::VecCapacity => Concrete(Type::I64),
                     Self::VecIsEmpty => Concrete(Type::Bool),
-                    Self::VecPushMut => Concrete(Type::Unit),
+                    Self::VecPushMut | Self::VecExtendSlice | Self::VecInsertSlice => {
+                        Concrete(Type::Unit)
+                    }
                     Self::VecPop => BuiltinType::Tuple(vec![vector(), option()]),
                     Self::VecGet => option(),
                     Self::VecAt => Reference(Box::new(a()), false),
@@ -1461,9 +1481,14 @@ impl Builtin {
                     Self::VecView => {
                         Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true)
                     }
+                    Self::VecAsSlice => slice(),
+                    Self::VecAtMut => Reference(Box::new(a()), true),
                     _ => vector(),
                 };
-                let constraints = if matches!(self, Self::VecGet | Self::VecClone) {
+                let constraints = if matches!(
+                    self,
+                    Self::VecGet | Self::VecClone | Self::VecExtendSlice | Self::VecInsertSlice
+                ) {
                     vec![BuiltinConstraint {
                         class: "Copy",
                         ty: a(),

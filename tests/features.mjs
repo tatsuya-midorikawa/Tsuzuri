@@ -457,6 +457,16 @@ function withoutLengthFacts(ir) {
     }).join("\n");
   }).join("\ndefine ").replaceAll("declare void @llvm.assume(i1)", "");
 }
+// C14: `count` numbers from `first`, as `numbers` in tests/fixtures/vec_views makes them, and the capacity of .NET's
+// `List<T>` after `start` single additions and one `AddRange` of `more` elements (twice, or the number needed).
+const numbersFrom = (first, count) => Array.from({ length: Number(count) }, (_, i) => first + BigInt(i));
+const pushedCapacity = (count) => { let capacity = 0n; while (capacity < count) capacity = capacity === 0n ? 4n : capacity * 2n; return capacity; };
+const listAddRangeCapacity = (start, more) => {
+  const capacity = pushedCapacity(start);
+  if (start + more <= capacity) return capacity;
+  const next = capacity === 0n ? 4n : capacity * 2n;
+  return next < start + more ? start + more : next;
+};
 
 const suites = {
   range_forms: {
@@ -1975,6 +1985,36 @@ const suites = {
       ["vec_capture", [], 44n], ["vec_empty_transfer", [], 0n], ["vec_nested", [], 42n],
     ],
     traps: [["vec_bounds", []], ["vec_negative_capacity", []], ["vec_negative_reserve", []], ["vec_overflow_reserve", []], ["vec_overflow_capacity", []], ["vec_negative_truncate", []]],
+  },
+  // C14: copies from a slice into a Vec without a temporary array (the empty Vec and slice, the growth of the capacity,
+  // elements that need a clone), and the views of its elements.
+  vec_views: {
+    cases: [
+      ...[[0n, 0n], [0n, 1n], [0n, 5n], [3n, 0n], [3n, 1n], [4n, 1n], [4n, 4n], [4n, 5n], [5n, 100n], [17n, 3n]].flatMap(([start, count]) => {
+        const expected = weightedSum([...numbersFrom(0n, start), ...numbersFrom(1000n, count)]);
+        return [
+          ["extend_weighted", [start, count], expected],
+          ["extend_capacity", [start, count], listAddRangeCapacity(start, count)],
+          ["add_range_capacity", [start, count], listAddRangeCapacity(start, count) * 1000000000n + expected],
+        ];
+      }),
+      ...[0n, 1n, 7n].map((count) => ["self_append", [count], weightedSum([...numbersFrom(1n, count), ...numbersFrom(1n, count)])]),
+      ...[0n, 1n, 6n].map((count) => ["extend_nested", [count], (1n + count * (count + 1n)) * 1000n + count * (count + 1n) / 2n]),
+      ["extend_arrays", [], 912n],
+      ...[[0n, 0n, 0n], [0n, 0n, 2n], [3n, 0n, 2n], [3n, 1n, 2n], [3n, 3n, 2n], [3n, 3n, 0n], [4n, 2n, 9n]].map(([start, index, count]) =>
+        ["insert_weighted", [start, index, count], weightedSum([...numbersFrom(0n, index), ...numbersFrom(1000n, count), ...numbersFrom(index, start - index)])]),
+      ["insert_nested", [0n], 2314n], ["insert_nested", [1n], 1234n], ["insert_nested", [2n], 1423n],
+      ["insert_outside", [0n], 5n], ["insert_outside", [3n], 5n],
+      ...[0n, 1n, 10n].map((count) => ["slice_sum", [count], count * (count + 1n) / 2n + count * 1000000n]),
+      ["slice_simd", [], 14n],
+      ...[0n, 1n, 9n].map((count) => ["sort_view", [count], weightedSum([...numbersFrom(0n, count), 5000n])]),
+      ["store_view", [], 7777n],
+      ...[0n, 2n, 4n].map((index) => ["at_mut_update", [index], weightedSum(numbersFrom(1n, 5n).map((value, position) => BigInt(position) === index ? value * 100n : value))]),
+      ["at_mut_frames", [0n], 0n], ["at_mut_frames", [3n], 300n], ["at_mut_frames", [5n], 307n], ["at_mut_frames", [6n], 31200n],
+      ...[0n, 1n, 4n].map((count) => ["at_mut_nested", [count], 3000n + weightedSum([2n, ...numbersFrom(0n, count)])]),
+      ["at_mut_outside", [0n], 1n], ["at_mut_outside", [2n], 3n],
+    ],
+    traps: [["insert_outside", [4n]], ["insert_outside", [-1n]], ["at_mut_outside", [3n]], ["at_mut_outside", [-1n]], ["at_mut_empty", []]],
   },
   // PM05: a bounded live set in the WASM heap. A temporary that is freed above kept blocks must leave a hole that later rounds
   // reuse: the heap stays under 8 MiB (the 16 MiB heap was full after 100 rounds and failed after 3,000 when only the first

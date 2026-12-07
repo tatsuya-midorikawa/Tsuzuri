@@ -373,10 +373,11 @@ fn has_loan_seed_or_retention_call(
             E::Function(crate::check::FunctionRef::Builtin(inst)) => {
                 let stores = match &expr.ty {
                     Type::Function(parameters, _) => {
-                        store_seed(inst.builtin).is_some_and(|(stored, _)| {
-                            parameters
-                                .get(stored)
-                                .is_none_or(|t| t.carries_loans(types) || t.contains_unknown())
+                        store_seed(inst.builtin).is_some_and(|(stored, part, _)| {
+                            parameters.get(stored).is_none_or(|t| {
+                                let t = seed_stored_type(t, part);
+                                t.carries_loans(types) || t.contains_unknown()
+                            })
                         })
                     }
                     _ => store_seed(inst.builtin).is_some(),

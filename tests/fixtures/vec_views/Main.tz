@@ -1,0 +1,178 @@
+// C14: `Vec.extend_slice`, `Vec.insert_range` and `Vec.add_range` copy from a slice without a temporary array, and
+// `Vec.as_slice`, `Vec.as_mut_slice` and `Vec.at_mut` borrow the elements without a copy. The cases cover the empty
+// `Vec`, the empty slice, the growth of the capacity, elements that need a clone, and the traps.
+
+record Frame { depth: i64, total: i64 }
+
+def numbers :: own i64 -> own i64 -> Vec<i64>
+fn numbers first count =
+    let mut values: Vec<i64> = Vec.empty()
+    let mut index = 0
+    while index < count do
+        Vec.push_mut (first + index) (ref mut values)
+        index = index + 1
+    values
+
+// The sum of `(index + 1) * element`, which tells the order of the elements.
+def weighted :: ref Vec<i64> -> i64
+fn weighted values =
+    let mut total = 0
+    let mut index = 0
+    while index < Vec.length values do
+        total = total + (index + 1) * values[index]
+        index = index + 1
+    total
+
+// `start` numbers from 0, then `count` numbers from 1000 copied from an array.
+export def extend_weighted :: own i64 -> own i64 -> i64
+fn extend_weighted start count =
+    let mut values = numbers 0 start
+    let more = new [i64](count, \index -> 1000 + index)
+    Vec.extend_slice (ref more) (ref mut values)
+    assert (Vec.length (ref values) == start + count && more.length == count)
+    weighted (ref values)
+
+// The capacity after the copy: the growth of .NET's `List<T>.AddRange` (twice, or the number needed when that is more).
+export def extend_capacity :: own i64 -> own i64 -> i64
+fn extend_capacity start count =
+    let mut values = numbers 0 start
+    let more = new [i64](count, \index -> index)
+    Vec.extend_slice (ref more) (ref mut values)
+    Vec.capacity (ref values)
+
+// `add_range` gives the same elements and capacity as `extend_slice`.
+export def add_range_capacity :: own i64 -> own i64 -> i64
+fn add_range_capacity start count =
+    let more = new [i64](count, \index -> 1000 + index)
+    let values = Vec.add_range (ref more) (numbers 0 start)
+    Vec.capacity (ref values) * 1000000000 + weighted (ref values)
+
+// A copy of the `Vec` itself goes through a clone: the slice may not borrow the `Vec` that grows.
+export def self_append :: own i64 -> i64
+fn self_append count =
+    let mut values = numbers 1 count
+    let copy = Vec.clone (ref values)
+    Vec.extend_slice (Vec.as_slice (ref copy)) (ref mut values)
+    weighted (ref values)
+
+// Arrays need a clone each: the copies own their buffers, and the source stays usable.
+export def extend_nested :: own i64 -> i64
+fn extend_nested count =
+    let mut values = Vec.of_array [[100]]
+    let more = new [[i64]](count, \index -> new [i64](index + 1, \inner -> inner))
+    Vec.extend_slice (ref more) (ref mut values)
+    Vec.extend_slice (ref more) (ref mut values)
+    let mut total = 0
+    for row in Vec.iter values do total = total + row.length
+    let mut source = 0
+    for row in more do source = source + row.length
+    total * 1000 + source
+
+// Arrays are `Copy` and cloned deeply: writing into a copy leaves the source alone.
+export def extend_arrays :: i64
+fn extend_arrays =
+    let mut values: Vec<[i64]> = Vec.empty()
+    let more = [[1, 2], [3]]
+    Vec.extend_slice (ref more) (ref mut values)
+    let first = Vec.at_mut 0 (ref mut values)
+    Array.write 0 9 (ref mut (deref first)[0..])
+    (Vec.at 0 (ref values))[0] * 100 + more[0][0] * 10 + Vec.length (ref values)
+
+// `insert_range` at `index`, which may be the length.
+export def insert_weighted :: own i64 -> own i64 -> own i64 -> i64
+fn insert_weighted start index count =
+    let more = new [i64](count, \offset -> 1000 + offset)
+    let values = Vec.insert_range index (ref more) (numbers 0 start)
+    assert (Vec.length (ref values) == start + count)
+    weighted (ref values)
+
+export def insert_nested :: own i64 -> i64
+fn insert_nested index =
+    let more = [[2, 2], [3, 3, 3]]
+    let values = Vec.insert_range index (ref more) (Vec.of_array [[1], [4, 4, 4, 4]])
+    let mut total = 0
+    let mut position = 0
+    while position < Vec.length (ref values) do
+        total = total * 10 + (Vec.at position (ref values)).length
+        position = position + 1
+    total
+
+export def insert_outside :: own i64 -> i64
+fn insert_outside index =
+    let more = [7, 8]
+    Vec.length (ref (Vec.insert_range index (ref more) (numbers 0 3)))
+
+export def slice_sum :: own i64 -> i64
+fn slice_sum count =
+    let values = numbers 1 count
+    let slice = Vec.as_slice (ref values)
+    Array.sum slice + slice.length * 1000000
+
+export def slice_simd :: i64
+fn slice_simd =
+    let values: Vec<i32> = Vec.of_array [1i32, 2i32, 3i32, 4i32, 5i32]
+    let lanes: i32x4 = Simd.load (Vec.as_slice (ref values)) 1
+    Simd.sum_lanes lanes as i64
+
+export def sort_view :: own i64 -> i64
+fn sort_view count =
+    let mut values = numbers 0 count
+    values = Vec.reverse values
+    let capacity = Vec.capacity (ref values)
+    Array.sort_in_place (Vec.as_mut_slice (ref mut values))
+    assert (Vec.capacity (ref values) == capacity)
+    Vec.push_mut 5000 (ref mut values)
+    weighted (ref values)
+
+export def store_view :: i64
+fn store_view =
+    let mut values: Vec<i32> = Vec.of_array [0i32, 0i32, 0i32, 0i32, 0i32]
+    let lanes: i32x4 = Simd.splat 7i32
+    Simd.store (Vec.as_mut_slice (ref mut values)) 1 lanes
+    let mut total = 0
+    for value in values do total = total * 10 + value as i64
+    total
+
+export def at_mut_update :: own i64 -> i64
+fn at_mut_update index =
+    let mut values = numbers 1 5
+    let slot = Vec.at_mut index (ref mut values)
+    deref slot = deref slot * 100
+    weighted (ref values)
+
+// The last frame of a stack changes in place, without popping and pushing it again.
+export def at_mut_frames :: own i64 -> i64
+fn at_mut_frames count =
+    let mut frames = Vec.of_array [Frame { depth: 0, total: 0 }]
+    let mut index = 0
+    while index < count do
+        let last = Vec.at_mut (Vec.length (ref frames) - 1) (ref mut frames)
+        last.total = last.total + index
+        if index % 3 == 2 then Vec.push_mut (Frame { depth: index, total: 0 }) (ref mut frames)
+        index = index + 1
+    let mut result = 0
+    for frame in Vec.iter frames do result = result * 100 + frame.total
+    result
+
+// A nested `Vec` grows in place through the exclusive reference.
+export def at_mut_nested :: own i64 -> i64
+fn at_mut_nested count =
+    let mut rows = Vec.of_array [Vec.of_array [1], Vec.of_array [2]]
+    let mut index = 0
+    while index < count do
+        Vec.push_mut index (Vec.at_mut 1 (ref mut rows))
+        index = index + 1
+    let more = [5, 6]
+    Vec.extend_slice (ref more) (Vec.at_mut 0 (ref mut rows))
+    Vec.length (Vec.at 0 (ref rows)) * 1000 + weighted (Vec.at 1 (ref rows))
+
+export def at_mut_outside :: own i64 -> i64
+fn at_mut_outside index =
+    let mut values = numbers 1 3
+    let slot = Vec.at_mut index (ref mut values)
+    deref slot
+
+export def at_mut_empty :: i64
+fn at_mut_empty =
+    let mut values: Vec<i64> = Vec.empty()
+    deref (Vec.at_mut 0 (ref mut values))
