@@ -171,6 +171,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR17 | [内部関数の `fastcc` 呼び出し規約化と小規模集成体（スライス・多値タプル・`Result`）のレジスタ展開](PR17-internal-fastcc-and-small-aggregate-ssa.md) | P2 | L | PB16, PM09, PM02, (PB07) | todo |
 | PR18 | [トラップガードおよびコールド異常系分岐への分岐重み（`!prof` `branch_weights`）付与](PR18-trap-guard-and-cold-branch-weights.md) | P2 | S | G04, (PR07), (F18) | todo |
 | PR19 | [ユーザービルドの PGO 対象拡大（Windows・`--lto thin` 対応）と Linux Post-Link 最適化（BOLT）](PR19-pgo-windows-thinlto-and-bolt.md) | P3 | L | PR07, PB13, PB25, G10 | todo |
+| PR20 | [大サイズ不変 `Copy` 引数（32B 超のレコード・タプル・`[T; N]`）の内部読み取り専用ポインタ渡し昇格](PR20-large-byvalue-readonly-pointer-promotion.md) | P2 | M | PR01, A16, (PR17), (A45) | todo |
+| PR21 | [tzroutine ネットポーラーの OS ネイティブ完了型・高スケーラブル I/O 化（Windows `IOCP`・Linux `io_uring`）](PR21-netpoller-windows-iocp-and-linux-io-uring.md) | P3 | XL | TZ08, E09, (PR11) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -186,6 +188,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PM08 | [成果物サイズの最小化](_completed/PM08-binary-size.md) | P2 | M | PB01 | done |
 | PM09 | [スタック使用量の削減と末尾呼び出しの保証](_completed/PM09-stack-and-tail-calls.md) | P3 | L | PX01 | done |
 | PM10 | [std の所有を移す関数の要素の複製の除去と、借用の根になる局所の最後の使用での移動（A17 の X1 の精密化）](_completed/PM10-std-consume-copies.md) | P1 | M | A17, PM07 | done（Phase 1–2: `Tensor`/`Matrix` の所有移行 9 関数の Copy 要素複製除去と `LastUses` X1 の loan 生存期間精密化） |
+| PM11 | [`--allocator small` のフリーリスト高速パスインライン化と TLS 参照オーバーヘッド削減](PM11-small-allocator-inline-fast-path.md) | P2 | M | PM05, F13 | todo |
 
 ### PB. ビルド速度
 
@@ -235,8 +238,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
 | [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) |
 | [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
-| [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11 |
-| [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05 |
+| [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、バッファ付き I/O は [E24](../_features/E24-buffered-io-reader-and-writer.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11、tzroutine ネットポーラーの Windows `IOCP`・Linux `io_uring` 化は PR21 |
+| [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05・PM11、スコープ付き線形バンプアロケータは [C17](../_features/C17-bump-arena-scoped-allocator.md) |
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
