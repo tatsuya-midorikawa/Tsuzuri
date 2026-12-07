@@ -468,6 +468,27 @@ const listAddRangeCapacity = (start, more) => {
   return next < start + more ? start + more : next;
 };
 
+// PR10 (bounds_checks): the counts of the bytes `(7 i) mod 256` for `i < count`, read at 0, 7 and 255.
+function byteCounts(count) {
+  const counts = new Array(256).fill(0n);
+  for (let i = 0n; i < count; i++) counts[Number((i * 7n) % 256n)] += 1n;
+  return counts[0] * 1000000n + counts[7] * 1000n + counts[255];
+}
+
+// PR10 (bounds_checks): `fill` of the fixture, run on 65536 slots, and the wrapping sum of the slots.
+function fieldTable(count) {
+  const slots = new Array(65536).fill(0n);
+  let used = 0n;
+  for (let i = 0n; i < count; i++) {
+    const mix = BigInt.asIntN(64, i * 40503n + (i >> 7n));
+    const slot = Number((mix & 0x7FFFn) << 1n);
+    slots[slot] = BigInt.asIntN(64, slots[slot] + i);
+    slots[slot + 1] = used;
+    used += 1n;
+  }
+  return slots.reduce((sum, value) => BigInt.asIntN(64, sum + value), 0n);
+}
+
 const suites = {
   range_forms: {
     cases: (() => {
@@ -3551,8 +3572,22 @@ const suites = {
       ["replaced", [0n], 0n], ["replaced", [1n], 0n],
       ...[0n, 5n].map((count) => ["while_sum", [count], 3n * count * (count - 1n) / 2n + count]),
       ...[-1n, 0n, 1n, 2n, 3n, 4n].map((start) => ["tail_walk", [start], start >= 0n && start < 3n ? [10n, 20n, 30n].slice(Number(start)).reduce((sum, value) => sum + value, 0n) : 0n]),
+      // PR10: masked reads after an `assert`, a byte histogram, an array field of a `ref mut` record and a guarded mask.
+      ...[0n, 1n, 65535n, 65536n, 0x12345678n, -1n, min, max].map((h) => ["masked", [h], 3n * (h & 0xFFFFn) + 3n * ((h >> 16n) & 0xFFFFn)]),
+      ...[0n, 1n, 300n, 2000n].map((count) => ["bytes", [count], byteCounts(count)]),
+      ...[0n, 254n, -2n].map((value) => ["bytes_short", [value], 1n]),
+      ...[0n, 1n, 1000n, 70000n].map((count) => ["field_table", [count], fieldTable(count)]),
+      ["field_shrunk", [0n], 0n], ["field_shrunk", [65536n], 0n],
+      ["reassigned", [0n], 5n], ["reassigned", [1n], 6n], ["reassigned", [65537n], 6n],
+      ...[0n, 1n, 511n, 512n, -1n, min, max].map((bits) => ["masked_guard", [bits], 2n * (BigInt.asUintN(64, bits) & 511n) + 1n]),
     ],
-    traps: [["replaced", [2n]], ["other", [1n]], ["past_end", [0n]], ["past_end", [3n]], ["literal_past", [0n]]],
+    traps: [
+      ["replaced", [2n]], ["other", [1n]], ["past_end", [0n]], ["past_end", [3n]], ["literal_past", [0n]],
+      // PR10: the checks that the proofs keep, and the `assert`s that the removed checks rely on.
+      ["bytes_short", [255n]], ["bytes_short", [-1n]], ["field_shrunk", [1n]], ["field_shrunk", [-1n]], ["reassigned", [2n]],
+      ["masked_short", [0n], "assertion failed"], ["masked_guard_wide", [0n], "assertion failed"],
+    ],
+    trapKind: "index out of bounds",
     // Range proofs remove checks and add no facts beside PR09's length facts; overflow flags (PR02) are written only in
     // proven mode.
     inspect(ir) { assert.doesNotMatch(withoutLengthFacts(ir), process.env.TSUZURI_RANGE_FLAGS === "proven" ? /llvm\.assume|!range/ : /llvm\.assume|!range| nsw | nuw /); },

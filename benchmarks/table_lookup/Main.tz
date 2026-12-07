@@ -1,0 +1,45 @@
+// PR10: table lookups in the shape of a DEFLATE compressor and decoder. `compress` counts each byte
+// in an array field and inserts a rolling hash of 15 bits into another, through a `ref mut` record
+// whose other fields change too; `decode` reads a table at the bits that a guarded mask keeps
+// (the `Inflate` shape: `table[(bits & mask) as i64]`).
+// Each lookup is proven by an `assert` before the loop, a mask or a byte, and the length of an
+// array field that only its elements change.
+record Hasher { heads: [i64], freqs: [i64], used: i64 }
+
+def compress :: ref [ubyte] -> ref mut Hasher -> i64
+fn compress data state =
+    assert (state.heads.length >= 32768 && state.freqs.length >= 256)
+    let mut hash = 0
+    let mut found = 0
+    for pos in 0 ..< data.length do
+        let b = data[pos] as i64
+        state.freqs[b] = state.freqs[b] + 1
+        let slot = ((hash <<< 5) ^^^ b) & 0x7FFF
+        let previous = state.heads[slot]
+        if previous >= 0 then
+            found = found + (pos - previous) % 7
+        state.heads[slot] = pos
+        hash = slot
+        state.used = state.used + 1
+    found + state.freqs[32]
+
+def decode :: ref [ubyte] -> ref [i64] -> i64 -> i64
+fn decode data table mask =
+    assert (mask >= 0 && mask < table.length)
+    let wide = mask as i64u
+    let mut bits = 0i64u
+    let mut total = 0
+    for pos in 0 ..< data.length do
+        bits = (bits <<< 8) ||| (data[pos] as i64u)
+        total = total + table[(bits & wide) as i64]
+    total
+
+/// The lookups of `compress` and `decode` over `data`, as one checksum; the table and the mask come
+/// from the host. Inlined into `run`, the state's fields stay in registers and LLVM proves the
+/// lookups itself; the measurement keeps `compress` and `decode` functions of their own
+/// (`noinline` in the IR), as the kernels of a compressor are, so that they read the state behind
+/// a pointer.
+export def run :: ref [ubyte] -> ref [i64] -> i64 -> i64
+fn run data table mask =
+    let mut state = Hasher { heads: new [i64](32768, \_ -> -1), freqs: new [i64](256, \_ -> 0), used: 0 }
+    compress data (ref mut state) + decode data table mask

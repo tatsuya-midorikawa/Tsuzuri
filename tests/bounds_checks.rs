@@ -2,6 +2,7 @@ use tsuzuri::llvm::{
     EmitOptions, EmitOutput, Entry, RangeFlags, emit_with_options, emit_with_range_flags,
     emit_with_trap_info,
 };
+use tsuzuri::syntax::Edition;
 use tsuzuri::trap::{TrapKind, TrapSource};
 
 const FORWARD: &str = r"export def shape :: i64 -> i64
@@ -168,9 +169,12 @@ const RETAINED: [(&str, &str); 6] = [
     ("literal past", LITERAL_PAST),
 ];
 
-fn emitted(source: &str, wasm: bool) -> EmitOutput {
-    let module = tsuzuri::analyze(source)
-        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+fn emitted(source: &str, wasm: bool, edition: Option<Edition>) -> EmitOutput {
+    let module = match edition {
+        None => tsuzuri::analyze(source),
+        Some(edition) => tsuzuri::analyze_with_edition(source, edition),
+    }
+    .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
     let sources = [TrapSource {
         path: "Main.tz",
         text: source,
@@ -193,8 +197,13 @@ fn emitted(source: &str, wasm: bool) -> EmitOutput {
 
 /// Source text of every `kind` trap site, sorted; native and WASM must agree.
 fn sites(source: &str, kind: TrapKind) -> Vec<String> {
+    sites_in(source, kind, None)
+}
+
+/// `sites` of `source` checked in `edition` (`tsuzuri::analyze`, edition 2026, when `None`).
+fn sites_in(source: &str, kind: TrapKind, edition: Option<Edition>) -> Vec<String> {
     let mut targets = [false, true].map(|wasm| {
-        let mut texts: Vec<_> = emitted(source, wasm)
+        let mut texts: Vec<_> = emitted(source, wasm, edition)
             .trap_sites
             .iter()
             .filter(|site| site.kind == kind)
@@ -624,4 +633,214 @@ fn llvm_removes_the_checks_that_a_guarded_length_covers() {
     assert_eq!(reads("slice4"), ["i64.load32_u"]);
     assert_eq!(reads("slice8"), ["i64.load"]);
     assert_eq!(reads("owned4"), ["i64.load32_u"]);
+}
+
+/// PR10: a hash table probe after `assert (table.length >= 65536)`, each read masked to 16 bits.
+const ASSERTED_MASK: &str = r"def lookup :: ref [i64] -> i64 -> i64
+fn lookup table h =
+    assert (table.length >= 65536)
+    table[h & 0xFFFF] + table[(h >>> 16) & 0xFFFF]
+
+export def shape :: i64 -> i64
+fn shape h =
+    let table = new [i64](65536, \i -> i * 3)
+    lookup table h
+";
+
+/// PR10: a byte histogram; the counts are written in place, which keeps their length.
+const BYTE_TABLE: &str = r"def histogram :: ref [ubyte] -> i64
+fn histogram data =
+    let mut counts = new [i64](256, \_ -> 0)
+    for i in 0 ..< data.length do
+        let b = data[i] as i64
+        counts[b] = counts[b] + 1
+    counts[0] + counts[255]
+
+export def shape :: i64 -> i64
+fn shape count =
+    let data = new [ubyte](count, \i -> (i * 7) as ubyte)
+    histogram data
+";
+
+/// PR10: the array field of a `ref mut` record, written in place across the calls of a loop that
+/// do not lend the record; the shifted mask and the slot after it stay below the asserted length.
+const FIELD_TABLE: &str = r"record Slots { slots: [i64], used: i64 }
+
+def mix :: i64 -> i64
+fn mix h = h * 40503 + (h >>> 7)
+
+def fill :: ref mut Slots -> i64 -> i64
+fn fill table count =
+    assert (table.slots.length >= 65536)
+    for i in 0 ..< count do
+        let slot = (mix i & 0x7FFF) <<< 1
+        table.slots[slot] = table.slots[slot] + i
+        table.slots[slot + 1] = table.used
+        table.used = table.used + 1
+    table.used
+
+export def shape :: i64 -> i64
+fn shape count =
+    let mut table = Slots { slots: new [i64](65536, \_ -> 0), used: 0 }
+    fill (ref mut table) count
+";
+
+/// PR10: the Huffman decode shape, a mask that a guard bounds by the table's length.
+const GUARDED_MASK: &str = r"def decode :: ref [i64] -> i64 -> i64u -> i64
+fn decode table mask bits =
+    assert (mask >= 0 && mask < table.length)
+    let wide = mask as i64u
+    table[(bits & wide) as i64]
+
+export def shape :: i64 -> i64
+fn shape bits =
+    let table = new [i64](512, \i -> i * 2 + 1)
+    decode table 511 (bits as i64u)
+";
+
+/// PR10, kept: the asserted length is one short of what the mask reaches.
+const SHORT_ASSERT: &str = r"def lookup :: ref [i64] -> i64 -> i64
+fn lookup table h =
+    assert (table.length >= 65535)
+    table[h & 0xFFFF]
+
+export def shape :: i64 -> i64
+fn shape h =
+    let table = new [i64](65536, \i -> i * 3)
+    lookup table h
+";
+
+/// PR10, kept: a byte indexes a table of 255 counts.
+const SHORT_BYTE_TABLE: &str = r"export def shape :: i64 -> i64
+fn shape value =
+    let mut counts = new [i64](255, \_ -> 0)
+    let b = (value as ubyte) as i64
+    counts[b] = counts[b] + 1
+    counts[b]
+";
+
+/// PR10, kept: a call that borrows the record mutably can replace its array field.
+const LENT_FIELD: &str = r"record Slots { slots: [i64], used: i64 }
+
+def shrink :: ref mut Slots -> unit
+fn shrink table = { table.slots = new [i64](1, \_ -> 0); }
+
+def refill :: ref mut Slots -> i64 -> i64
+fn refill table h =
+    assert (table.slots.length >= 65536)
+    shrink table
+    table.slots[h & 0xFFFF]
+
+export def shape :: i64 -> i64
+fn shape h =
+    let mut table = Slots { slots: new [i64](65536, \i -> i), used: 0 }
+    refill (ref mut table) h
+";
+
+/// PR10, kept: the field itself is replaced after the `assert`.
+const REPLACED_FIELD: &str = r"record Slots { slots: [i64], used: i64 }
+
+def refill :: ref mut Slots -> i64 -> i64
+fn refill table h =
+    assert (table.slots.length >= 65536)
+    table.slots = new [i64](1, \_ -> 0)
+    table.slots[h & 0xFFFF]
+
+export def shape :: i64 -> i64
+fn shape h =
+    let mut table = Slots { slots: new [i64](65536, \i -> i), used: 0 }
+    refill (ref mut table) h
+";
+
+/// PR10, kept: the array is replaced after the `assert`.
+const REPLACED_AFTER_ASSERT: &str = r"export def shape :: i64 -> i64
+fn shape h =
+    let mut values = new [i64](65536, \i -> i)
+    assert (values.length >= 65536)
+    values = new [i64](2, \i -> i + 5)
+    values[h & 0xFFFF]
+";
+
+/// PR10, kept: without `mask >= 0` a negative mask keeps any value of `bits`.
+const UNSIGNED_GUARD: &str = r"def decode :: ref [i64] -> i64 -> i64 -> i64
+fn decode table mask bits =
+    assert (mask < table.length)
+    table[bits & mask]
+
+export def shape :: i64 -> i64
+fn shape bits =
+    let table = new [i64](512, \i -> i)
+    decode table 511 bits
+";
+
+const PR10_PROVEN: [(&str, &str); 4] = [
+    ("asserted mask", ASSERTED_MASK),
+    ("byte table", BYTE_TABLE),
+    ("field table", FIELD_TABLE),
+    ("guarded mask", GUARDED_MASK),
+];
+
+const PR10_RETAINED: [(&str, &str, &str); 6] = [
+    ("short assert", SHORT_ASSERT, "table[h & 0xFFFF]"),
+    ("short byte table", SHORT_BYTE_TABLE, "counts[b]"),
+    ("lent field", LENT_FIELD, "table.slots[h & 0xFFFF]"),
+    ("replaced field", REPLACED_FIELD, "table.slots[h & 0xFFFF]"),
+    (
+        "replaced after assert",
+        REPLACED_AFTER_ASSERT,
+        "values[h & 0xFFFF]",
+    ),
+    ("unsigned guard", UNSIGNED_GUARD, "table[bits & mask]"),
+];
+
+#[test]
+fn asserts_masks_and_array_fields_prove_their_indices() {
+    for (name, source) in PR10_PROVEN {
+        assert_eq!(
+            sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028)),
+            Vec::<String>::new(),
+            "{name}"
+        );
+        // The `assert`s stay: each is a trap of its own, before the reads that it proves.
+        let asserts = sites_in(source, TrapKind::Assert, Some(Edition::E2028));
+        assert_eq!(
+            asserts.iter().any(|site| site.starts_with("assert (")),
+            source.contains("assert ("),
+            "{name}: {asserts:?}"
+        );
+    }
+}
+
+#[test]
+fn unproven_masks_and_replaced_arrays_keep_their_checks() {
+    for (name, source, read) in PR10_RETAINED {
+        let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+    }
+}
+
+#[test]
+fn pr10_proofs_add_no_llvm_facts() {
+    // As F12: the removed checks leave no `llvm.assume` or `!range` of their own behind.
+    for (name, source) in PR10_PROVEN {
+        let module = tsuzuri::analyze_with_edition(source, Edition::E2028).unwrap();
+        for flags in [RangeFlags::Off, RangeFlags::Proven] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: tsuzuri::llvm::Allocator::System,
+                f16: tsuzuri::llvm::F16Path::Soft,
+            };
+            let ir = emit_with_range_flags(&module, options, flags).unwrap();
+            assert!(!ir.contains("!range"), "{name} {flags:?}: !range");
+            assert_eq!(
+                assumes_beyond_lengths(&ir),
+                Vec::<String>::new(),
+                "{name} {flags:?}"
+            );
+        }
+    }
 }
