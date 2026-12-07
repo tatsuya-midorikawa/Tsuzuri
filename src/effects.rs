@@ -673,7 +673,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
         | VecPush | VecPushMut | VecReserve | VecClone | StringToCodeUnits
-        | StringFromCodeUnits | TensorCodecToBytes => {
+        | StringFromCodeUnits | TensorCodecToBytes
+        // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
+        | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
+        | BytesPushU64Be => {
             facts(None, true, false, false, false, false, None)
         }
         // NC11: the range of the bytes is checked, and the std module checks it first.
@@ -1094,10 +1097,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         DomainMessage => facts(None, true, false, false, false, false, None),
-        // B38: the growing `Vec` operations, which check their index or length.
-        VecSetCapacity | VecInsert | VecSplice | VecExtendSlice | VecInsertSlice => {
-            facts(None, true, true, false, false, false, None)
-        }
+        // B38: the growing `Vec` operations, which check their index or length (C16: the range that
+        // `extend_from_within` copies).
+        VecSetCapacity | VecInsert | VecSplice | VecExtendSlice | VecInsertSlice
+        | VecExtendFromWithin => facts(None, true, true, false, false, false, None),
     }
 }
 

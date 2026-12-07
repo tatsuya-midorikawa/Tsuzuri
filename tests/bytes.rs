@@ -1,7 +1,10 @@
 //! D18: `Bytes.load_u{16,32,64}_{le,be}` and `Bytes.store_*` read and write one unaligned word of a byte array.
 //! The bytes are the last argument (a shared borrow for a load, an exclusive slice for a store), and each call is
 //! one bounds check and one access. tests/features.mjs (`bytes`) runs them natively and on WebAssembly.
+//! C16: `Bytes.push_*` append one word to a `Vec<ubyte>`, the last argument; tests/features.mjs (`vec_extend_words`)
+//! runs them too.
 
+use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, llvm};
 
 const WORDS: [(&str, &str); 6] = [
@@ -180,6 +183,187 @@ fn words_lower_to_one_check_and_one_unaligned_access() {
                 swaps,
                 "{header}\n{text}"
             );
+        }
+    }
+}
+
+/// C16: every push takes the word first and the `Vec<ubyte>` last (a `let mut` lends itself exclusively), also in a
+/// pipeline; the word before the `Vec` may read it. A push may grow the buffer, so it is not `@no_alloc`, but it checks
+/// nothing else: `@no_trap`, `@no_copy` and `@terminates` hold.
+#[test]
+fn pushes_take_the_vec_last() {
+    for (name, word) in WORDS {
+        let source = format!(
+            "let mut out: Vec<ubyte> = Vec.empty()\n\
+             Bytes.push_{name} 1{word} (ref mut out)\n\
+             Bytes.push_{name} (Vec.length (ref out) as {word}) (ref mut out)\n\
+             ref mut out |> Bytes.push_{name} 2{word}\n\
+             Bytes.push_{name} 3{word} out\n\
+             (Bytes.load_{name} 2 (Vec.as_slice (ref out)) as i64) + Vec.length (ref out)"
+        );
+        analyze(&source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    }
+    let source = "@no_trap @no_copy @terminates\ndef put :: own i64u -> ref mut Vec<ubyte> -> unit\nfn put word out =\n    Bytes.push_u64_be word out\n    Bytes.push_u32_le (word as i32u) out\n    Bytes.push_u16_be (word as i16u) out\nlet mut out: Vec<ubyte> = Vec.with_capacity 14\nput 1i64u (ref mut out)\nVec.length (ref out)";
+    analyze(source).unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+}
+
+/// C16: the word has the unsigned type of its width and comes first; the bytes are a `Vec<ubyte>` that the push borrows
+/// exclusively. A pipeline lends the `Vec` first, so the word cannot read it; a live slice of the `Vec` keeps it from
+/// growing.
+#[test]
+fn pushes_reject_other_types_orders_and_borrows() {
+    for (source, code) in [
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nBytes.push_u16_le (ref mut out) 1i16u\n0",
+            "E1003",
+        ),
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nBytes.push_u16_le 1i32u (ref mut out)\n0",
+            "E1003",
+        ),
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nBytes.push_u32_be 1i32 (ref mut out)\n0",
+            "E1003",
+        ),
+        (
+            "let out: Vec<ubyte> = Vec.empty()\nBytes.push_u16_le 1i16u (ref out)\n0",
+            "E1003",
+        ),
+        (
+            "let mut out: Vec<i8> = Vec.empty()\nBytes.push_u16_le 1i16u (ref mut out)\n0",
+            "E1003",
+        ),
+        (
+            "let mut out: [ubyte] = [1, 2]\nBytes.push_u64_le 1i64u (ref mut out)\n0",
+            "E1003",
+        ),
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nref mut out |> Bytes.push_u16_be (Vec.length (ref out) as i16u)\n0",
+            "E1014",
+        ),
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nlet s = Vec.as_slice (ref out)\nBytes.push_u32_le 1i32u (ref mut out)\ns.length",
+            "E1014",
+        ),
+        (
+            "@no_alloc\ndef put :: own i64u -> ref mut Vec<ubyte> -> unit\nfn put word out = Bytes.push_u64_le word out\n0",
+            "E1031",
+        ),
+        (
+            "let mut out: Vec<ubyte> = Vec.empty()\nBytes.push_u24_le 1i32u (ref mut out)\n0",
+            "E1002",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+}
+
+/// C16: with room for the word (`length + W <= capacity`) a push is one comparison, then one unaligned store of the word
+/// and one store of the length; only the other branch grows the buffer, and the word goes into the buffer after that
+/// branch. Only the big-endian words call `llvm.bswap`. The IR is deterministic and the same natively and on
+/// WebAssembly.
+#[test]
+fn pushes_lower_to_one_comparison_and_two_stores() {
+    let mut source =
+        String::from("def all :: own i64u -> ref mut Vec<ubyte> -> i64\nfn all word out =\n");
+    for (name, ty) in WORDS {
+        source.push_str(&format!("    Bytes.push_{name} (word as {ty}) out\n"));
+    }
+    source.push_str("    Vec.length out\n");
+    let module =
+        analyze(&source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    let body = |ir: &str, header: &str| -> String {
+        let start = ir
+            .find(header)
+            .unwrap_or_else(|| panic!("no {header}\n{ir}"));
+        ir[start..start + ir[start..].find("\n}").unwrap()].to_owned()
+    };
+    for (name, word) in WORDS {
+        let bits = &word[1..word.len() - 1];
+        let width = bits.parse::<u32>().unwrap() / 8;
+        let swaps = usize::from(name.ends_with("be"));
+        let header =
+            format!("define internal i8 @tz.builtin.Bytes.push_{name}(i{bits} %arg0, ptr %arg1)");
+        let text = body(&native, &header);
+        assert_eq!(text, body(&wasm, &header), "{header}");
+        // The path with room: the length and the capacity, one comparison and the branch.
+        let entry = &text[..text.find("\nb0:").unwrap()];
+        for expected in [
+            "%v0 = load %tz.vec, ptr %arg1".to_owned(),
+            format!("%v4 = add i64 %v2, {width}"),
+            "%v5 = icmp ule i64 %v4, %v3".to_owned(),
+            "br i1 %v5, label %b1, label %b0".to_owned(),
+        ] {
+            assert!(entry.contains(&expected), "{header}: {expected}\n{text}");
+        }
+        assert_eq!(entry.matches(" icmp ").count(), 1, "{header}\n{text}");
+        // The growth stores the grown vector; the word and the length go into the buffer after the branch.
+        let join = text.find(" = phi ptr [ %v1, %entry ]").unwrap();
+        let (grow, append) = text.split_at(join);
+        assert_eq!(
+            grow.matches("call ptr @tz.realloc(").count(),
+            1,
+            "{header}\n{text}"
+        );
+        assert_eq!(append.matches("  store ").count(), 2, "{header}\n{text}");
+        let stored = if swaps == 1 { "%v31" } else { "%arg0" };
+        assert!(
+            append.contains(&format!("store i{bits} {stored}, ptr %v30, align 1")),
+            "{header}\n{text}"
+        );
+        let length = if swaps == 1 { "%v32" } else { "%v31" };
+        for expected in [
+            "%v30 = getelementptr inbounds i8, ptr %v29, i64 %v2".to_owned(),
+            format!("{length} = getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1"),
+            format!("store i64 %v4, ptr {length}"),
+        ] {
+            assert!(append.contains(&expected), "{header}: {expected}\n{text}");
+        }
+        assert_eq!(
+            text.matches(&format!("@llvm.bswap.i{bits}(")).count(),
+            swaps,
+            "{header}\n{text}"
+        );
+    }
+}
+
+/// C16: with room reserved, the pushes allocate nothing, and the words read back with the loads of the same order at
+/// their (unaligned) positions; one byte short of room grows the buffer once, on the last word, to twice the capacity.
+/// On native and WASM at -O0 and -O3.
+#[test]
+fn pushes_into_reserved_room_allocate_nothing() {
+    let source = "test \"pushes into reserved room allocate nothing\" =\n    let mut out: Vec<ubyte> = Vec.with_capacity 29\n    let start = Alloc.snapshot ()\n    Vec.push_mut 0xAA (ref mut out)\n    Bytes.push_u16_le 0x0102i16u (ref mut out)\n    Bytes.push_u16_be 0x0304i16u (ref mut out)\n    Bytes.push_u32_le 0x05060708i32u (ref mut out)\n    Bytes.push_u32_be 0x090A0B0Ci32u (ref mut out)\n    Bytes.push_u64_le 0x1112131415161718i64u (ref mut out)\n    Bytes.push_u64_be 0x2122232425262728i64u (ref mut out)\n    let used = Alloc.since start\n    let bytes = Vec.as_slice (ref out)\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref out) == 29 && Vec.capacity (ref out) == 29 && Bytes.load_u16_le 1 bytes == 0x0102i16u && Bytes.load_u16_be 3 bytes == 0x0304i16u && Bytes.load_u32_le 5 bytes == 0x05060708i32u && Bytes.load_u32_be 9 bytes == 0x090A0B0Ci32u && Bytes.load_u64_le 13 bytes == 0x1112131415161718i64u && Bytes.load_u64_be 21 bytes == 0x2122232425262728i64u && out[1] == 2 && out[2] == 1 && out[3] == 3 && out[28] == 0x28)\n\ntest \"one byte short grows once, on the last word\" =\n    let mut out: Vec<ubyte> = Vec.with_capacity 15\n    let start = Alloc.snapshot ()\n    Bytes.push_u64_le 1i64u (ref mut out)\n    let first = Alloc.since start\n    Bytes.push_u64_be 2i64u (ref mut out)\n    let used = Alloc.since start\n    Test.is_true (first.reallocs == 0 && used.allocs == 0 && used.reallocs == 1 && used.frees == 0 && Vec.capacity (ref out) == 30 && Vec.length (ref out) == 16 && out[0] == 1 && out[7] == 0 && out[8] == 0 && out[15] == 2)\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
         }
     }
 }

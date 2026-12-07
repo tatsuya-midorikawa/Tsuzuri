@@ -30,8 +30,9 @@ const BUILTINS: [&str; 17] = [
 
 /// Every public member of `List<T>` (.NET 10), with the functions of `Vec` that stand for it. An overload that is a
 /// separate function has its own row; the second name of a row is the form that borrows (`r`) or reads another source.
-/// The span helpers of `List<T>` in `CollectionExtensions` and `CollectionsMarshal` (C14) have rows of their own.
-const MEMBERS: [(&str, &[&str]); 62] = [
+/// The span helpers of `List<T>` in `CollectionExtensions` and `CollectionsMarshal` (C14) have rows of their own, and so
+/// has `extend_from_within` (C16), the `AddRange` of a `GetRange` of the same list without the temporary list.
+const MEMBERS: [(&str, &[&str]); 63] = [
     ("List<T>()", &["empty"]),
     ("List<T>(Int32)", &["with_capacity"]),
     (
@@ -51,6 +52,7 @@ const MEMBERS: [(&str, &[&str]); 62] = [
     ),
     ("CollectionsMarshal.AsSpan", &["as_slice", "as_mut_slice"]),
     ("ref CollectionsMarshal.AsSpan(list)[index]", &["at_mut"]),
+    ("AddRange(GetRange(Int32, Int32))", &["extend_from_within"]),
     ("BinarySearch(T)", &["binary_search", "binary_searchr"]),
     (
         "BinarySearch(T, IComparer<T>)",
@@ -505,7 +507,8 @@ fn updates_consume_the_vec_and_loans_block_them() {
         "let values = Vec.of_array [1]\nlet mut target = [0]\nVec.copy_to target values\ntarget[0]",
     );
     // The primitives of std/Vec.tz (the views of the elements, the capacity setter, the bulk moves and the copies from a
-    // slice) are private to that module: a user module reaches the same work through the public API.
+    // slice or from the vector itself) are private to that module: a user module reaches the same work through the
+    // public API.
     for call in [
         "Vec.__view (ref mut values)",
         "Vec.__set_capacity 4 values",
@@ -515,6 +518,7 @@ fn updates_consume_the_vec_and_loans_block_them() {
         "Vec.__insert_slice 0 (ref values) (ref mut values)",
         "Vec.__as_slice (ref values)",
         "Vec.__at_mut 0 (ref mut values)",
+        "Vec.__extend_from_within 0 0 (ref mut values)",
     ] {
         rejects(
             &format!("let values = Vec.of_array [2, 1]\nlet result = {call}\n0"),

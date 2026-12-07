@@ -338,3 +338,182 @@ fn vec_views_keep_the_effect_promises() {
         "E1031",
     );
 }
+
+/// C16: `Vec.extend_from_within` copies a range of the `Vec`'s own elements, so no slice borrows the `Vec` while it
+/// grows. The arguments before the `Vec` may read it (it is lent last), but a pipeline lends it first, and a live view
+/// or element reference keeps it from growing. The elements must be `Copy`. Elements that hold borrows (`Vec<ref i64>`)
+/// keep their loans with the `Vec`'s owner: the copy adds none and drops none. Growing and checking the range are the
+/// effects `alloc` and `trap`.
+#[test]
+fn extend_from_within_keeps_the_borrow_rules() {
+    let three = "let mut v = Vec.of_array [1, 2, 3]\n";
+    for body in [
+        "Vec.extend_from_within (Vec.length (ref v) - 2) 2 (ref mut v)\nv[4]",
+        "ref mut v |> Vec.extend_from_within 0 1\nv[3]",
+        "Vec.extend_from_within 3 0 (ref mut v)\nVec.length (ref v)",
+        "let n = Vec.length (ref v)\nVec.extend_from_within 0 n (ref mut v)\nVec.extend_from_within n n (ref mut v)\nv[8]",
+    ] {
+        accepts(&format!("{three}{body}"));
+    }
+    for (body, code) in [
+        (
+            "ref mut v |> Vec.extend_from_within (Vec.length (ref v) - 1) 1\nv[3]",
+            "E1014",
+        ),
+        (
+            "let s = Vec.as_slice (ref v)\nVec.extend_from_within 0 1 (ref mut v)\ns.length",
+            "E1014",
+        ),
+        (
+            "let e = Vec.at 0 (ref v)\nVec.extend_from_within 0 1 (ref mut v)\nderef e",
+            "E1014",
+        ),
+        ("Vec.extend_from_within 0i32 1 (ref mut v)\nv[3]", "E1003"),
+        ("Vec.extend_from_within 0 1 (ref v)\nv[3]", "E1003"),
+    ] {
+        rejects(&format!("{three}{body}"), code);
+    }
+    rejects(
+        "let mut v = Vec.of_array [\"a\"]\nVec.extend_from_within 0 1 (ref mut v)\n0",
+        "E1005",
+    );
+    // The copies read the same locals, and a function that gets the `Vec` stores no loan of its own.
+    accepts(
+        "def f :: unit -> i64\nfn f _u =\n    let x = 5\n    let mut v: Vec<ref i64> = Vec.of_array [ref x]\n    Vec.extend_from_within 0 1 (ref mut v)\n    deref (Vec.at 1 (ref v)) + 0\nf ()",
+    );
+    accepts(
+        "def dup :: ref mut Vec<ref i64> -> unit\nfn dup out = Vec.extend_from_within 0 1 out\n0",
+    );
+    // The `Vec` still borrows `x` after the copy: `x` cannot change while it lives, nor die first.
+    rejects(
+        "def f :: unit -> i64\nfn f _u =\n    let mut x = 5\n    let mut v: Vec<ref i64> = Vec.of_array [ref x]\n    Vec.extend_from_within 0 1 (ref mut v)\n    x = 6\n    deref (Vec.at 1 (ref v)) + 0\nf ()",
+        "E1014",
+    );
+    rejects(
+        "def f :: unit -> i64\nfn f _u =\n    let mut v: Vec<ref i64> = Vec.empty()\n    let r = { let x = 5; Vec.push_mut (ref x) (ref mut v); Vec.extend_from_within 0 1 (ref mut v); 0 }\n    deref (Vec.at 1 (ref v)) + r\nf ()",
+        "E1013",
+    );
+    accepts(
+        "@no_copy\n@terminates\ndef dup :: ref mut Vec<i64> -> unit\nfn dup values = Vec.extend_from_within 0 1 values\n0",
+    );
+    for attribute in ["no_alloc", "no_trap"] {
+        rejects(
+            &format!(
+                "@{attribute}\ndef dup :: ref mut Vec<i64> -> unit\nfn dup values = Vec.extend_from_within 0 1 values\n0"
+            ),
+            "E1031",
+        );
+    }
+}
+
+/// C16: the copy checks its range once, before anything changes (unsigned, so a negative start or count fails too),
+/// grows the buffer, and only then takes both ends from the grown buffer: `realloc` may have moved the elements. Elements
+/// that need no clone go with one `llvm.memcpy`; nothing else is allocated or freed. The same IR on every run.
+#[test]
+fn extend_from_within_lowers_to_one_check_and_a_memcpy_from_the_grown_buffer() {
+    let source = "export def copied :: i64\nfn copied =\n    let mut values: Vec<i64> = Vec.with_capacity 2\n    Vec.push_mut 7 (ref mut values)\n    Vec.extend_from_within 0 1 (ref mut values)\n    Vec.extend_from_within 0 2 (ref mut values)\n    Vec.length (ref values)\n";
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let body = function_body(&ir, "@tz.builtin.Vec.__extend_from_within.");
+        let lines: Vec<&str> = body.lines().map(str::trim).collect();
+        let first_branch = lines
+            .iter()
+            .position(|line| line.starts_with("br "))
+            .unwrap();
+        for check in [
+            "icmp ule i64 %arg0, %v1",
+            "sub i64 %v1, %arg0",
+            "icmp ule i64 %arg1, %v3",
+            "and i1 %v2, %v4",
+        ] {
+            assert!(
+                lines[..first_branch]
+                    .iter()
+                    .any(|line| line.ends_with(check)),
+                "{check}\n{body}"
+            );
+        }
+        assert_eq!(
+            lines[first_branch], "br i1 %v5, label %b0, label %b1",
+            "{body}"
+        );
+        let realloc = lines
+            .iter()
+            .position(|line| line.contains("call ptr @tz.realloc("))
+            .unwrap();
+        let grown = lines
+            .iter()
+            .position(|line| line.contains(" = phi %tz.vec "))
+            .unwrap();
+        let data = lines[grown + 1];
+        let name = lines[grown].split(" = ").next().unwrap();
+        assert!(
+            data.ends_with(&format!("extractvalue %tz.vec {name}, 0")),
+            "{body}"
+        );
+        let base = data.split(" = ").next().unwrap();
+        let source_slot = lines
+            .iter()
+            .position(|line| {
+                line.ends_with(&format!(
+                    "getelementptr inbounds i64, ptr {base}, i64 %arg0"
+                ))
+            })
+            .unwrap_or_else(|| panic!("the source is not in the grown buffer\n{body}"));
+        assert!(
+            first_branch < realloc && realloc < grown && grown < source_slot,
+            "{body}"
+        );
+        let width = if wasm { "i32" } else { "i64" };
+        assert_eq!(
+            body.matches(&format!("call void @llvm.memcpy.p0.p0.{width}("))
+                .count(),
+            1,
+            "{body}"
+        );
+        assert_eq!(body.matches("store %tz.vec ").count(), 1, "{body}");
+        for absent in ["@llvm.memmove", "@tz.alloc", "@tz.free"] {
+            assert!(!body.contains(absent), "{absent}\n{body}");
+        }
+        let wrapper = function_body(&ir, "@tz.fn.Vec.extend_from_within.");
+        assert!(wrapper.contains("Vec.__extend_from_within"), "{wrapper}");
+    }
+}
+
+/// C16: with room reserved, the copy allocates nothing; past the capacity it reallocates once, to twice the capacity or
+/// the new length; elements that need a clone allocate one block each. On native and WASM at -O0 and -O3.
+#[test]
+fn extend_from_within_allocates_only_to_grow() {
+    let source = "test \"a copy into reserved room allocates nothing\" =\n    let mut values: Vec<i64> = Vec.with_capacity 16\n    Vec.extend_slice (ref [1, 2, 3, 4]) (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    Vec.extend_from_within 0 7 (ref mut values)\n    Vec.extend_from_within 14 0 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 14 && Vec.capacity (ref values) == 16 && values[4] == 2 && values[6] == 4 && values[13] == 4)\n\ntest \"a copy past the capacity reallocates once\" =\n    let mut values = Vec.of_array [1, 2, 3, 4]\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    let middle = Alloc.since start\n    Vec.extend_from_within 0 7 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (middle.reallocs == 1 && used.allocs == 0 && used.reallocs == 2 && used.frees == 0 && Vec.capacity (ref values) == 16 && Vec.length (ref values) == 14 && values[6] == 4 && values[13] == 4)\n\ntest \"nested copies allocate one block per element\" =\n    let mut values: Vec<[i64]> = Vec.with_capacity 8\n    Vec.push_mut [1, 2] (ref mut values)\n    Vec.push_mut [3] (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 0 2 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 2 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 4 && (Vec.at 2 (ref values))[1] == 2 && (Vec.at 3 (ref values))[0] == 3)\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

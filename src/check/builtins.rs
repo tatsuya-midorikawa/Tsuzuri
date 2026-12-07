@@ -328,6 +328,7 @@ impl Builtin {
         Self::VecInsertSlice,
         Self::VecAsSlice,
         Self::VecAtMut,
+        Self::VecExtendFromWithin,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -396,6 +397,12 @@ impl Builtin {
         Self::BytesStoreU32Be,
         Self::BytesStoreU64Le,
         Self::BytesStoreU64Be,
+        Self::BytesPushU16Le,
+        Self::BytesPushU16Be,
+        Self::BytesPushU32Le,
+        Self::BytesPushU32Be,
+        Self::BytesPushU64Le,
+        Self::BytesPushU64Be,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -836,6 +843,7 @@ impl Builtin {
             Self::VecInsertSlice => "Vec.__insert_slice",
             Self::VecAsSlice => "Vec.__as_slice",
             Self::VecAtMut => "Vec.__at_mut",
+            Self::VecExtendFromWithin => "Vec.__extend_from_within",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -904,6 +912,12 @@ impl Builtin {
             Self::BytesStoreU32Be => "Bytes.store_u32_be",
             Self::BytesStoreU64Le => "Bytes.store_u64_le",
             Self::BytesStoreU64Be => "Bytes.store_u64_be",
+            Self::BytesPushU16Le => "Bytes.push_u16_le",
+            Self::BytesPushU16Be => "Bytes.push_u16_be",
+            Self::BytesPushU32Le => "Bytes.push_u32_le",
+            Self::BytesPushU32Be => "Bytes.push_u32_be",
+            Self::BytesPushU64Le => "Bytes.push_u64_le",
+            Self::BytesPushU64Be => "Bytes.push_u64_be",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -1522,7 +1536,8 @@ impl Builtin {
             | Self::VecExtendSlice
             | Self::VecInsertSlice
             | Self::VecAsSlice
-            | Self::VecAtMut => {
+            | Self::VecAtMut
+            | Self::VecExtendFromWithin => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -1560,14 +1575,18 @@ impl Builtin {
                     Self::VecInsertSlice => vec![Concrete(Type::I64), slice(), exclusive()],
                     Self::VecAsSlice => vec![borrowed()],
                     Self::VecAtMut => vec![Concrete(Type::I64), exclusive()],
+                    Self::VecExtendFromWithin => {
+                        vec![Concrete(Type::I64), Concrete(Type::I64), exclusive()]
+                    }
                     _ => vec![vector()],
                 };
                 let result = match self {
                     Self::VecLength | Self::VecCapacity => Concrete(Type::I64),
                     Self::VecIsEmpty => Concrete(Type::Bool),
-                    Self::VecPushMut | Self::VecExtendSlice | Self::VecInsertSlice => {
-                        Concrete(Type::Unit)
-                    }
+                    Self::VecPushMut
+                    | Self::VecExtendSlice
+                    | Self::VecInsertSlice
+                    | Self::VecExtendFromWithin => Concrete(Type::Unit),
                     Self::VecPop => BuiltinType::Tuple(vec![vector(), option()]),
                     Self::VecGet => option(),
                     Self::VecAt => Reference(Box::new(a()), false),
@@ -1581,7 +1600,11 @@ impl Builtin {
                 };
                 let constraints = if matches!(
                     self,
-                    Self::VecGet | Self::VecClone | Self::VecExtendSlice | Self::VecInsertSlice
+                    Self::VecGet
+                        | Self::VecClone
+                        | Self::VecExtendSlice
+                        | Self::VecInsertSlice
+                        | Self::VecExtendFromWithin
                 ) {
                     vec![BuiltinConstraint {
                         class: "Copy",
@@ -2216,6 +2239,24 @@ impl Builtin {
                         Vec::new(),
                     )
                 }
+            }
+            // C16: the word comes first and the vector that grows by its bytes last, as for `Vec.push_mut`.
+            Self::BytesPushU16Le
+            | Self::BytesPushU16Be
+            | Self::BytesPushU32Le
+            | Self::BytesPushU32Be
+            | Self::BytesPushU64Le
+            | Self::BytesPushU64Be => {
+                let (bits, _) = self.bytes_push().expect("a Bytes push builtin");
+                let bytes = BuiltinType::Vec(Box::new(Concrete(Type::Integer(8, false))));
+                (
+                    vec![
+                        Concrete(Type::Integer(bits, false)),
+                        Reference(Box::new(bytes), true),
+                    ],
+                    Concrete(Type::Unit),
+                    Vec::new(),
+                )
             }
             Self::MathSqrt
             | Self::MathFloor
@@ -3042,6 +3083,19 @@ impl Builtin {
             Self::BytesStoreU32Be => (32, true, true),
             Self::BytesStoreU64Le => (64, false, true),
             Self::BytesStoreU64Be => (64, true, true),
+            _ => return None,
+        })
+    }
+
+    /// The word of a `Bytes` push (C16): its width in bits and whether its bytes are in big-endian order.
+    pub(crate) fn bytes_push(self) -> Option<(u16, bool)> {
+        Some(match self {
+            Self::BytesPushU16Le => (16, false),
+            Self::BytesPushU16Be => (16, true),
+            Self::BytesPushU32Le => (32, false),
+            Self::BytesPushU32Be => (32, true),
+            Self::BytesPushU64Le => (64, false),
+            Self::BytesPushU64Be => (64, true),
             _ => return None,
         })
     }

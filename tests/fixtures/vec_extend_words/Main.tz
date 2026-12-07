@@ -1,0 +1,195 @@
+// C16: `Vec.extend_from_within` copies a range of a `Vec`'s own elements to its end in place, and `Bytes.push_*`
+// append one word of 2, 4 or 8 bytes to a `Vec<ubyte>`. tests/features.mjs computes every expected value in JavaScript
+// (the elements, the capacity by the growth rules of .NET's `List<T>`, the bytes of each word), natively and on
+// WebAssembly, at -O0 and -O3. A `Vec` of exactly its length grows on every copy, so under `TSUZURI_ASAN=1` the cases
+// show that the copy reads the buffer after the growth, never the one that the growth freed.
+//
+// A kind is the width and the order: 0 u16 le, 1 u16 be, 2 u32 le, 3 u32 be, 4 u64 le, 5 u64 be.
+
+// `length` numbers from 100 in a `Vec` of `capacity`; the pushes grow it as `Vec.push_mut` does.
+def numbers :: own i64 -> own i64 -> Vec<i64>
+fn numbers length capacity =
+    let mut values: Vec<i64> = Vec.with_capacity capacity
+    let mut index = 0
+    while index < length do
+        Vec.push_mut (100 + index) (ref mut values)
+        index = index + 1
+    values
+
+// The sum of `(index + 1) * element`, which tells the order of the elements.
+def weighted :: ref Vec<i64> -> i64
+fn weighted values =
+    let mut total = 0
+    let mut index = 0
+    while index < Vec.length values do
+        total = total + (index + 1) * values[index]
+        index = index + 1
+    total
+
+// The sum of `(index + 1) * byte` over the bytes: a byte at any position changes it.
+def checksum :: ref [ubyte] -> i64
+fn checksum bytes =
+    let mut total = 0
+    let mut index = 0
+    while index < bytes.length do
+        total = total + (index + 1) * (bytes[index] as i64)
+        index = index + 1
+    total
+
+// Copies `count` numbers from `start` of `length` numbers in a `Vec` of `capacity`.
+export def within :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn within start count length capacity =
+    let mut values = numbers length capacity
+    Vec.extend_from_within start count (ref mut values)
+    assert (Vec.length (ref values) == length + count)
+    weighted (ref values)
+
+// The capacity after that copy: kept when the copies fit, else twice the capacity (4 for none) or the new length.
+export def within_capacity :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn within_capacity start count length capacity =
+    let mut values = numbers length capacity
+    Vec.extend_from_within start count (ref mut values)
+    Vec.capacity (ref values)
+
+// Copies the whole `Vec` onto its end `rounds` times; it starts at its length, so the first copy grows it.
+export def doubling :: own i64 -> own i64 -> i64
+fn doubling length rounds =
+    let mut values = Vec.of_array (new [i64](length, \index -> index * 7 + 1))
+    let mut round = 0
+    while round < rounds do
+        Vec.extend_from_within 0 (Vec.length (ref values)) (ref mut values)
+        round = round + 1
+    weighted (ref values) * 1000 + Vec.capacity (ref values)
+
+// Row `index` of `length` rows holds `index + 1` numbers from `index * 10`.
+def rows :: own i64 -> Vec<[i64]>
+fn rows length =
+    let mut values: Vec<[i64]> = Vec.empty()
+    let mut index = 0
+    while index < length do
+        Vec.push_mut (new [i64](index + 1, \inner -> index * 10 + inner)) (ref mut values)
+        index = index + 1
+    values
+
+def mark_row :: own i64 -> ref mut Vec<[i64]> -> unit
+fn mark_row index values =
+    let row = Vec.at_mut index values
+    Array.write 0 (-1) (ref mut (deref row)[0..])
+
+// Arrays are `Copy` and cloned deeply: the copies own their buffers, so writing into the first copy (row `length`)
+// leaves its source alone, and nothing leaks.
+export def within_nested :: own i64 -> own i64 -> own i64 -> i64
+fn within_nested start count length =
+    let mut values = rows length
+    Vec.extend_from_within start count (ref mut values)
+    if count > 0 then mark_row length (ref mut values) else ()
+    let mut total = 0
+    let mut index = 0
+    while index < Vec.length (ref values) do
+        let row = Vec.at index (ref values)
+        let mut sum = 0
+        let mut inner = 0
+        while inner < row.length do
+            sum = sum + row[inner]
+            inner = inner + 1
+        total = total + (index + 1) * sum
+        index = index + 1
+    total
+
+// Elements that hold borrows (`Vec<ref i64>`) are copied as they are: the copies still read the same locals.
+export def within_refs :: own i64 -> own i64 -> i64
+fn within_refs start count =
+    let a = 3
+    let b = 5
+    let c = 7
+    let mut values: Vec<ref i64> = Vec.of_array [ref a, ref b, ref c]
+    Vec.extend_from_within start count (ref mut values)
+    let mut total = 0
+    let mut index = 0
+    while index < Vec.length (ref values) do
+        total = total + (index + 1) * values[index]
+        index = index + 1
+    total
+
+// An LZ77 expansion: `literals` bytes of a pattern, then `length` bytes that repeat the byte `distance` back. When the
+// match reaches past the end of what exists (`length > distance`), at most `distance` bytes are copied at a time.
+export def lz_expand :: own i64 -> own i64 -> own i64 -> i64
+fn lz_expand literals distance length =
+    let mut out: Vec<ubyte> = Vec.empty()
+    let mut index = 0
+    while index < literals do
+        Vec.push_mut ((index * 37 + 11) as ubyte) (ref mut out)
+        index = index + 1
+    let mut remaining = length
+    while remaining > 0 do
+        let chunk = if remaining < distance then remaining else distance
+        Vec.extend_from_within (Vec.length (ref out) - distance) chunk (ref mut out)
+        remaining = remaining - chunk
+    checksum (Vec.as_slice (ref out)) * 1000 + Vec.length (ref out)
+
+def width :: own i64 -> i64
+fn width kind = if kind < 2 then 2 elif kind < 4 then 4 else 8
+
+// The low bits of `value` as the word of the kind.
+def push_kind :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit
+fn push_kind kind value out =
+    if kind == 0 then Bytes.push_u16_le (value as i16u) out
+    elif kind == 1 then Bytes.push_u16_be (value as i16u) out
+    elif kind == 2 then Bytes.push_u32_le (value as i32u) out
+    elif kind == 3 then Bytes.push_u32_be (value as i32u) out
+    elif kind == 4 then Bytes.push_u64_le (value as i64u) out
+    else Bytes.push_u64_be (value as i64u) out
+
+def load_kind :: own i64 -> own i64 -> ref [ubyte] -> i64
+fn load_kind kind position bytes =
+    if kind == 0 then (Bytes.load_u16_le position bytes) as i64
+    elif kind == 1 then (Bytes.load_u16_be position bytes) as i64
+    elif kind == 2 then (Bytes.load_u32_le position bytes) as i64
+    elif kind == 3 then (Bytes.load_u32_be position bytes) as i64
+    elif kind == 4 then (Bytes.load_u64_le position bytes) as i64
+    else (Bytes.load_u64_be position bytes) as i64
+
+// `start` bytes of a pattern, then `count` words of the kind (`value`, `value + 31`, ...), in a `Vec` of `capacity`.
+def pushed :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> Vec<ubyte>
+fn pushed kind start count capacity value =
+    let mut out: Vec<ubyte> = Vec.with_capacity capacity
+    let mut index = 0
+    while index < start do
+        Vec.push_mut ((index * 37 + 11) as ubyte) (ref mut out)
+        index = index + 1
+    let mut word = 0
+    while word < count do
+        push_kind kind (value + word * 31) (ref mut out)
+        word = word + 1
+    out
+
+// The checksum of the bytes after the pushes.
+export def push_words :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn push_words kind start count capacity value =
+    let out = pushed kind start count capacity value
+    assert (Vec.length (ref out) == start + count * width kind)
+    checksum (Vec.as_slice (ref out))
+
+// The capacity after the pushes: room for every word keeps it, and one byte less grows it once, on the last word.
+export def push_capacity :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn push_capacity kind start count capacity value =
+    let out = pushed kind start count capacity value
+    Vec.capacity (ref out)
+
+// A word pushed after `start` bytes and read back at that position by the load of the same order: the low bits of
+// `value`.
+export def push_read :: own i64 -> own i64 -> own i64 -> i64
+fn push_read kind start value =
+    let out = pushed kind start 1 0 value
+    load_kind kind start (Vec.as_slice (ref out))
+
+// One byte, then a word of each kind: the pushes go on from any length, aligned or not.
+export def push_mixed :: own i64 -> i64
+fn push_mixed value =
+    let mut out: Vec<ubyte> = Vec.empty()
+    Vec.push_mut 0xAA (ref mut out)
+    let mut kind = 0
+    while kind < 6 do
+        push_kind kind (value + kind) (ref mut out)
+        kind = kind + 1
+    checksum (Vec.as_slice (ref out)) * 100 + Vec.length (ref out)
