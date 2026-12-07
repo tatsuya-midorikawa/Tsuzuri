@@ -177,6 +177,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR23 | [`Vec.push`・`Vec.push_mut` のホット／コールド分離（再確保スローパスの `cold noinline` アウトライン化と単一比較化）](PR23-vec-push-hot-cold-split-and-single-check.md) | P1 | M | C02, (PB15) | todo |
 | PR24 | [動的ビットマスク上界証明・`else` 枝否定条件接続・`Vec`／文字列添字への境界検査除去拡張](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) | P1 | M | F12, PR02, PR10, (PR15) | todo |
 | PR25 | [不変配列 `[T]`・文字列および `frozen` 共有参照配下の `!invariant.load` 付与（関数呼び出し越しの再ロード除去）](PR25-immutable-array-and-frozen-ref-invariant-loads.md) | P2 | M | PR01, (PR16), (PR23) | todo |
+| PR26 | [POSIX ネットポーラー（`kqueue`・`epoll`）の常設エッジトリガ化・バッチ起床・ソケット期限タイマーの大域ロック競合解消](PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) | P2 | L | TZ08, E09, (PR11) | todo |
+| PR27 | [高階組み込み関数（`Array.update`・`Mutex.with_lock`・`RwMutex.with_*`・`Anchor.*`・`OnceValue.get`・`Routine.with_locked_thread`・`Domain.run` 等）における非エスケープラムダの直接展開と捕捉環境スタック化](PR27-higher-order-builtin-direct-call-and-stack-env.md) | P1 | M | PR03, PM06, PM02 | todo |
+| PR28 | [文字列・バイト列リテラル群に対する `match` の「長さ `switch` ＋ 非整列 2/4/8B ワード比較決定木（Trie）」への自動下降](PR28-string-and-byte-literal-match-word-trie-lowering.md) | P2 | M | A03, C03, (A44), (D18) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -193,6 +196,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PM09 | [スタック使用量の削減と末尾呼び出しの保証](_completed/PM09-stack-and-tail-calls.md) | P3 | L | PX01 | done |
 | PM10 | [std の所有を移す関数の要素の複製の除去と、借用の根になる局所の最後の使用での移動（A17 の X1 の精密化）](_completed/PM10-std-consume-copies.md) | P1 | M | A17, PM07 | done（Phase 1–2: `Tensor`/`Matrix` の所有移行 9 関数の Copy 要素複製除去と `LastUses` X1 の loan 生存期間精密化） |
 | PM11 | [`--allocator small` のフリーリスト高速パスインライン化と TLS 参照オーバーヘッド削減](PM11-small-allocator-inline-fast-path.md) | P2 | M | PM05, F13 | todo |
+| PM12 | [非エスケープ小定数長配列（`new [T](N, ...)`・`Array.zero_create N`）の関数フレーム `alloca` 自動昇格（`PM06` 拡張）](PM12-non-escaping-small-array-stack-promotion.md) | P2 | M | PM06, PM09, (PR13) | todo |
+| PM13 | [コールグラフ静的スタック上限解析に基づく `tzroutine` のサイズクラス別小スタック割当（C10K〜C100K 省メモリ化）](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md) | P2 | L | TZ01, TZ02, PM09 | todo |
 
 ### PB. ビルド速度
 
@@ -242,7 +247,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
 | [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、残りマージン関係証明は PR15、動的ビットマスク・`else` 枝否定・`Vec`／文字列添字への拡張は PR24、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・`any`/`all` リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md)、`Simd.sum_lanes` の整数リダクション下降は PR22 |
 | [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、`Vec.push`・`Vec.push_mut` のホット／コールド分離は PR23、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
-| [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、バッファ付き I/O は [E24](../_features/E24-buffered-io-reader-and-writer.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11、tzroutine ネットポーラーの Windows `IOCP`・Linux `io_uring` 化は PR21 |
+| [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、バッファ付き I/O は [E24](../_features/E24-buffered-io-reader-and-writer.md)、リスナー構成・Keep-Alive・`Context` キャンセルは [E25](../_features/E25-net-listen-options-keepalive-and-context-cancel.md)、ゼロコピーファイル送信は [E26](../_features/E26-net-zero-copy-sendfile.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11、tzroutine ネットポーラーの Windows `IOCP`・Linux `io_uring` 化は PR21、POSIX `kqueue`・`epoll` の常設エッジトリガ・バッチ起床・局所タイマー化は PR26 |
 | [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05・PM11、スコープ付き線形バンプアロケータは [C17](../_features/C17-bump-arena-scoped-allocator.md) |
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
