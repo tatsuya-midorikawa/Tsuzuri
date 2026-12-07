@@ -2163,9 +2163,23 @@ pub enum Builtin {
     /// the new element there (`List<T>.Insert`). Private to the std `Vec` module.
     VecInsert,
     /// `Vec.__splice :: i64 -> i64 -> ['a] -> Vec<'a> -> Vec<'a>` drops `count` elements at the index, then moves the
-    /// elements of an owned array into their place (`RemoveRange` and `InsertRange` of .NET's `List<T>`). Private to
-    /// the std `Vec` module.
+    /// elements of an owned array into their place (`RemoveRange` of .NET's `List<T>`, `Vec.append` and
+    /// `Vec.insert_range_seq`). Private to the std `Vec` module.
     VecSplice,
+    /// `Vec.__extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit` (C14) copies the elements of a slice
+    /// to the end of the vector in place: one `llvm.memcpy` for elements that need no clone. Private to the std `Vec`
+    /// module (`Vec.extend_slice`, `Vec.add_range`).
+    VecExtendSlice,
+    /// `Vec.__insert_slice :: Copy<'a> => i64 -> ref ['a] -> ref mut Vec<'a> -> unit` (C14) moves the elements from the
+    /// index on up and copies the elements of a slice into the gap, without a temporary array. Private to the std `Vec`
+    /// module (`Vec.insert_range`).
+    VecInsertSlice,
+    /// `Vec.__as_slice :: ref Vec<'a> -> ref ['a]` (C14) borrows the initialized elements of a vector as a shared
+    /// slice. Private to the std `Vec` module (`Vec.as_slice`).
+    VecAsSlice,
+    /// `Vec.__at_mut :: i64 -> ref mut Vec<'a> -> ref mut 'a` (C14) borrows one element exclusively; an index outside
+    /// the vector traps. Private to the std `Vec` module (`Vec.at_mut`).
+    VecAtMut,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.

@@ -5,7 +5,9 @@
 // exception it traps. A `Vec` is an owned value: an operation that changes it takes the `Vec` and returns the changed
 // one, as `Vec.push` does (`remove` and `remove_all` return a tuple with their result). Callbacks that read an element
 // take it by value, so the element type must be `Copy`; the `r` forms (`existsr`, `findr`, `containsr`, ...) borrow
-// each element, or the item to look for, and work for any element type.
+// each element, or the item to look for, and work for any element type. The span helpers of .NET (C14) borrow the `Vec`
+// instead: `extend_slice` appends to a `ref mut Vec` in place, and `as_slice`, `as_mut_slice` and `at_mut` lend its
+// elements without a copy.
 
 private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a>
 fn rec iter_from values index = Seq.defer (\() ->
@@ -109,9 +111,10 @@ fn trim_excess values =
 def add :: own 'a -> own Vec<'a> -> Vec<'a>
 fn add item values = Vec.push_owned item values
 
-/// Adds copies of the elements of an array at the end.
+/// Adds copies of the elements of an array at the end, as `extend_slice` does, without a temporary array.
 ///
 /// @complexity amortized O(m), worst O(n + m)
+/// @see Vec.extend_slice
 ///
 /// ```tsuzuri run=[1,%202,%203,%204]
 /// let more = [3, 4]
@@ -119,8 +122,26 @@ fn add item values = Vec.push_owned item values
 /// ```
 def add_range :: Copy<'a> => ref ['a] -> own Vec<'a> -> Vec<'a>
 fn add_range items values =
-    let length = Vec.length (ref values)
-    Vec.__splice length 0 (deref items) values
+    let mut owned = values
+    Vec.__extend_slice items (ref mut owned)
+    owned
+
+/// Copies the elements of a slice to the end of the `Vec` in place: the capacity grows as for `add_range`, and
+/// elements that need no clone (numbers, and records and tuples of them) are copied with one `memcpy`. The slice
+/// cannot borrow the same `Vec` (`E1014`).
+///
+/// @complexity amortized O(m), worst O(n + m)
+/// @since 0.1.0
+/// @see Vec.add_range
+///
+/// ```tsuzuri run=[1,%202,%203,%204]
+/// let mut values = Vec.of_array [1, 2]
+/// let more = [3, 4]
+/// Vec.extend_slice (ref more) (ref mut values)
+/// Vec.to_array values
+/// ```
+def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit
+fn extend_slice items values = Vec.__extend_slice items values
 
 /// Adds the elements of a sequence at the end, which may be any type, as the sequence gives them up one by one.
 ///
@@ -158,7 +179,8 @@ fn append other values =
 def insert :: own i64 -> own 'a -> own Vec<'a> -> Vec<'a>
 fn insert index item values = Vec.__insert index item values
 
-/// Inserts copies of the elements of `items` at `index`, which may be the length, and moves the later elements up.
+/// Inserts copies of the elements of `items` at `index`, which may be the length, and moves the later elements up,
+/// without a temporary array.
 ///
 /// @complexity O(n + m)
 ///
@@ -167,7 +189,10 @@ fn insert index item values = Vec.__insert index item values
 /// Vec.of_array [1, 4] |> Vec.insert_range 1 middle |> Vec.to_array
 /// ```
 def insert_range :: Copy<'a> => own i64 -> ref ['a] -> own Vec<'a> -> Vec<'a>
-fn insert_range index items values = Vec.__splice index 0 (deref items) values
+fn insert_range index items values =
+    let mut owned = values
+    Vec.__insert_slice index items (ref mut owned)
+    owned
 
 /// Inserts the elements of a sequence at `index`. The capacity grows as for one insertion after another: it doubles
 /// until the elements fit, unlike `insert_range`, which grows by one step to the number that is needed.
@@ -1085,6 +1110,58 @@ fn convert_all converter values =
         converted = Vec.push_owned (converter values[index]) converted
         index = index + 1
     converted
+
+// ---- Views ----
+
+/// The elements as a shared slice, without a copy: the `ref ['a]` that `Array`, `Simd` and the other slice functions
+/// take. While the slice is used, the `Vec` cannot change or move (`E1014`).
+///
+/// @complexity O(1)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=6
+/// let values = Vec.of_array [1, 2, 3]
+/// Array.sum (Vec.as_slice (ref values))
+/// ```
+def as_slice :: ref Vec<'a> -> ref ['a]
+fn as_slice values = Vec.__as_slice values
+
+/// The elements as an exclusive slice, without a copy, for the functions that write in place (`Array.sort_in_place`,
+/// `Array.write`, `Array.fill`, `Simd.store`, ...). The length and the capacity stay; while the slice is used, nothing
+/// else can use the `Vec` (`E1014`).
+///
+/// @complexity O(1)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// let mut values = Vec.of_array [3, 1, 2]
+/// Array.sort_in_place (Vec.as_mut_slice (ref mut values))
+/// Vec.to_array values
+/// ```
+def as_mut_slice :: ref mut Vec<'a> -> ref mut ['a..]
+fn as_mut_slice values = Vec.__view values
+
+/// An exclusive reference to the element at `index`, which traps outside the `Vec` as `Vec.at` does. Write through it
+/// with `deref`, or pass it on (a nested `Vec` grows in place). While it is used, nothing else can use the `Vec`
+/// (`E1014`).
+///
+/// @complexity O(1)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=20
+/// let mut values = Vec.of_array [1, 2, 3]
+/// let middle = Vec.at_mut 1 (ref mut values)
+/// deref middle = deref middle * 10
+/// values[1]
+/// ```
+///
+/// ```tsuzuri run=2
+/// let mut stack = Vec.of_array [Vec.of_array [1], Vec.of_array [2]]
+/// Vec.push_mut 3 (Vec.at_mut 1 (ref mut stack))
+/// Vec.length (Vec.at 1 (ref stack))
+/// ```
+def at_mut :: own i64 -> ref mut Vec<'a> -> ref mut 'a
+fn at_mut index values = Vec.__at_mut index values
 
 // ---- Ranges and copies ----
 

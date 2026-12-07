@@ -370,7 +370,8 @@ impl FunctionEmitter<'_, '_> {
                     "insertvalue %tz.vec {vector}, i64 {next_length}, 1"
                 ))
             }
-            VecView => {
+            // An exclusive or a shared slice of the initialized elements: the same pointer and length.
+            VecView | VecAsSlice => {
                 let value = self.value("load %tz.vec, ptr %arg0");
                 let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
                 let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
@@ -378,6 +379,61 @@ impl FunctionEmitter<'_, '_> {
                     "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
                 ));
                 self.value(format!("insertvalue %tz.array {view}, i64 {length}, 1"))
+            }
+            // The element's slot itself: a `ref mut` is a pointer whatever the element type.
+            VecAtMut => {
+                let value = self.value("load %tz.vec, ptr %arg1");
+                let vector = Type::Vec(Box::new(element.clone()));
+                self.checked_element_pointer(&vector, &value, "%arg0")
+            }
+            VecExtendSlice | VecInsertSlice => {
+                // The slice comes before the vector, and the index of `__insert_slice` before both.
+                let (index, items, target) = if instance.builtin == VecInsertSlice {
+                    (Some("%arg0"), "%arg1", "%arg2")
+                } else {
+                    (None, "%arg0", "%arg1")
+                };
+                let value = self.value(format!("load %tz.vec, ptr {target}"));
+                let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+                if let Some(index) = index {
+                    let valid = self.value(format!("icmp ule i64 {index}, {length}"));
+                    self.guard(&valid, TrapKind::BoundsCheck);
+                }
+                let source = self.value(format!("extractvalue %tz.array {items}, 0"));
+                let count = self.value(format!("extractvalue %tz.array {items}, 1"));
+                let room = self.value(format!("sub i64 9223372036854775807, {length}"));
+                let fits = self.value(format!("icmp ule i64 {count}, {room}"));
+                self.guard(&fits, TrapKind::AllocationSize);
+                let next_length = self.value(format!("add i64 {length}, {count}"));
+                let grown = self.grow_vector(element, &value, &next_length);
+                let data = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+                let at = index.map_or_else(|| length.clone(), str::to_owned);
+                let slot = self.element_pointer(element, &data, &at);
+                if let Some(index) = index {
+                    let above = self.value(format!("add i64 {index}, {count}"));
+                    let moved = self.element_pointer(element, &data, &above);
+                    let tail = self.value(format!("sub i64 {length}, {index}"));
+                    self.vector_copy_slots(element, &moved, &slot, &tail, true);
+                }
+                // The borrow check keeps the slice out of the vector, so the two never overlap.
+                if element.needs_drop(&self.module.types()) {
+                    self.array_loop(&count, |emitter, offset| {
+                        let from = emitter.element_pointer(element, &source, offset);
+                        let item =
+                            emitter.value(format!("load {}, ptr {from}", emitter.ty(element)));
+                        let copy = emitter.clone_value(element, &item);
+                        let position = emitter.value(format!("add i64 {at}, {offset}"));
+                        let to = emitter.element_pointer(element, &data, &position);
+                        emitter
+                            .instruction(format!("store {} {copy}, ptr {to}", emitter.ty(element)));
+                    });
+                } else {
+                    self.vector_copy_slots(element, &slot, &source, &count, false);
+                }
+                let result =
+                    self.value(format!("insertvalue %tz.vec {grown}, i64 {next_length}, 1"));
+                self.instruction(format!("store %tz.vec {result}, ptr {target}"));
+                "0".into()
             }
             VecSetCapacity => {
                 let length = self.value("extractvalue %tz.vec %arg1, 1");
