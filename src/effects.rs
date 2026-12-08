@@ -527,6 +527,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecToArray
         | VecView
         | VecAsSlice
+        | ArrayTryAsFixed
+        | ArrayTryAsFixedMut
+        | ArraySubFixed
+        | ArraySubFixedMut
         // C17: BumpArena reset/drop require exclusive or owned access; shared-reference getters are stateful below.
         | BumpArenaDrop
         | BumpArenaReset

@@ -481,6 +481,7 @@ LLVM の射影 store は `frame_of_store_place` で field と indexed element �
 要素型から入れ子のフィールドや共有参照を辿って可変参照に到達できるような型定義も `validate_size` によって厳格に拒否され、単相化後のすべての具象型に対しても再検査が行われます（なお、関数シグネチャに含まれる可変参照はデータを格納する状態ではないため対象外であり、排他参照のクロージャ捕捉は既存の Capture 検査で拒否されます）。共有借用された要素の生存期間は通常の借用（loan）追跡によって安全に保護されます。
 可変変数（`let mut`）や `&mut` 参照を通じてコレクション全体を丸ごと新しいコレクションで置き換える操作は、従来どおり許可されます。
 名前付きの可変な固定長配列 `[T; N]`（`let mut` 束縛、`ref mut [T; N]`、および edition 2027 以降の A39 可変レコードフィールド経路）からも、明示的スライス `ref mut values[a..b]` および全体スライス変換により排他スライス `ref mut [T..]` をヒープ確保ゼロ（`{ gep(base, start), end - start }`）で作成できます（A41。要素にスタックリテラル領域や定数文字列フレームを含む場合のみ `own_heap_storage` が事前にヒープへ移送し、A31 の格納借用追跡も固定長配列の所有者へ記録します）。
+逆方向のスライスから固定長配列参照への切り出し（C21: `Array.try_as_fixed`・`Array.try_as_fixed_mut`・`Array.sub_fixed`・`Array.sub_fixed_mut`）は、`FamilyKind::FixedArrayElement` で文脈から静的長 `N` を決定し、`BuiltinInstance.types` に結果型を含めて長さごとに単相化します。LLVM 下降（`llvm_bulk::array_fixed_view`）は符号なし比較（`length <u N || start >u length - N`）でオーバーフローなく単一境界検査を行い、範囲内なら `getelementptr inbounds` ポインタを `Maybe.Some`（ネイティブでは `Niche::NullPointer` による単一 `ptr`、`N == 0` かつ空スライス `null` の場合は非 Null アライン済みダングリングポインタを選択して `None` と区別）として返却します。`Maybe<ref mut T>` は `std::Maybe` の直接排他参照ペイロードに限り許可され、非 `Copy` のアフィン値として元の排他 loan と A31 格納追跡を保持し、`match` の `None` 枝では一時借用を解放します。
 
 ### 値型反復子 `Iterator<Self, Item>` の単相化と借用分離（C19）
 

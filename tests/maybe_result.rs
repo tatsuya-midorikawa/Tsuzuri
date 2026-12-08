@@ -87,6 +87,7 @@ fn shared_union_payloads_preserve_owners_and_input_lifetimes() {
         "let number = 42\nlet value = Some (Some (ref number))\nlet copy = value\nmatch copy with | Some (Some borrowed) -> deref borrowed | _ -> 0",
         "def choose :: ref i64 -> ref i64 -> Maybe<ref i64>\nfn choose left right = Some left\nlet left = 20\nlet right = 22\nderef (Maybe.get (choose (ref left) (ref right)))",
         "record Stored { value: Maybe<ref i64> }\nlet owner = 42\nlet stored = Stored { value: Some (ref owner) }\nderef (Maybe.get stored.value)",
+        "let mut value = 42\nlet borrowed = Some (ref mut value)\nmatch borrowed with | Some p -> deref p = 99 | None -> ()\nvalue",
     ] {
         let module = accepts(source);
         for wasm in [false, true] {
@@ -100,7 +101,9 @@ fn shared_union_payloads_preserve_owners_and_input_lifetimes() {
         "let result: Result<i64, i64> = Ok 42\nlet borrowed: Result<&i64, i64> = Result.bind_ref (value -> Ok value) (&result)\n*(Result.get borrowed)",
         "let borrowed = { let value = 42; Some (ref value) }\n*(Maybe.get borrowed)",
         "let mut value = 42\nlet borrowed = Some (ref value)\nvalue = 1\n*(Maybe.get borrowed)",
-        "let mut value = 42\nlet borrowed = Some (ref mut value)\n()",
+        "let mut value = 42\nlet borrowed = Some (ref mut value)\nvalue = 1\nmatch borrowed with | Some p -> deref p | None -> 0",
+        "let mut value = 42\nlet borrowed: Result<ref mut i64, i64> = Ok (ref mut value)\n()",
+        "let mut value = 42\nlet borrowed = Some (Some (ref mut value))\n()",
         "record Stored { value: Maybe<ref mut i64> }",
         "let value = 42\nlet borrowed = Some (ref value)\ntzroutine { let _kept = borrowed }\n()",
         "def choose :: ref i64 -> ref i64 -> Maybe<ref i64>\nfn choose left right = Some left\nlet left = 20\nlet borrowed = { let right = 22; choose (ref left) (ref right) }\n*(Maybe.get borrowed)",

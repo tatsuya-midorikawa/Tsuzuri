@@ -188,6 +188,10 @@ impl Builtin {
         Self::ArrayCopyWithin,
         Self::ArraySwapIn,
         Self::ArraySplitAtMut,
+        Self::ArrayTryAsFixed,
+        Self::ArrayTryAsFixedMut,
+        Self::ArraySubFixed,
+        Self::ArraySubFixedMut,
         Self::ArrayPrefetchRead,
         Self::ArrayPrefetchWrite,
         Self::FixedArrayInit,
@@ -759,6 +763,10 @@ impl Builtin {
             Self::ArrayCopyWithin => "Array.__copy_within",
             Self::ArraySwapIn => "Array.swap_in",
             Self::ArraySplitAtMut => "Array.split_at_mut",
+            Self::ArrayTryAsFixed => "Array.try_as_fixed",
+            Self::ArrayTryAsFixedMut => "Array.try_as_fixed_mut",
+            Self::ArraySubFixed => "Array.sub_fixed",
+            Self::ArraySubFixedMut => "Array.sub_fixed_mut",
             Self::ArrayPrefetchRead => "Array.prefetch_read",
             Self::ArrayPrefetchWrite => "Array.prefetch_write",
             Self::FixedArrayInit => "FixedArray.init",
@@ -1961,6 +1969,35 @@ impl Builtin {
                         Vec::new(),
                     ),
                 }
+            }
+            // C21: zero-copy fixed-array borrow views of a shared or exclusive slice.
+            Self::ArrayTryAsFixed
+            | Self::ArrayTryAsFixedMut
+            | Self::ArraySubFixed
+            | Self::ArraySubFixedMut => {
+                let mutable = matches!(self, Self::ArrayTryAsFixedMut | Self::ArraySubFixedMut);
+                let slice = if mutable {
+                    Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true)
+                } else {
+                    Reference(Box::new(Array(Box::new(a()))), false)
+                };
+                let parameters = if matches!(self, Self::ArrayTryAsFixed | Self::ArrayTryAsFixedMut)
+                {
+                    vec![slice]
+                } else {
+                    vec![Concrete(Type::I64), slice]
+                };
+                let fixed_ref =
+                    Reference(Box::new(BuiltinType::FixedArrayOf(Box::new(a()))), mutable);
+                (
+                    parameters,
+                    BuiltinType::Std {
+                        module: "Maybe",
+                        name: "Maybe",
+                        args: vec![fixed_ref],
+                    },
+                    Vec::new(),
+                )
             }
             // C13: the bulk paths of the std `blit`, `fill` and `copy_within`, with the written slice
             // last. The value of a fill is borrowed, so the std loop that runs when the path declines

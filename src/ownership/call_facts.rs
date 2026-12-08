@@ -636,7 +636,8 @@ pub(in crate::ownership) struct JointFacts {
 ///   `Vec.__truncate_mut`, `Vec.__reserve_mut` and `Vec.__set_capacity_mut` (C23: shrink or resize the
 ///   buffer without inserting any external value), `Array.swap_in` (exchanges two
 ///   elements of the same view),
-///   `Array.split_at_mut`, `Vec.__view` and `Vec.__at_mut` (return views of what they get),
+///   `Array.split_at_mut`, `Array.try_as_fixed_mut`, `Array.sub_fixed_mut`, `Vec.__view` and
+///   `Vec.__at_mut` (return views of what they get),
 ///   `RwMutex.with_read` (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and
 ///   `Timer.__reset`,
 ///   `Ticker.__reset`,

@@ -740,6 +740,8 @@ fn the_old_order_of_the_functions_that_moved_the_array_is_rejected() {
         "Array.write (ref mut xs) 0 1",
         "Array.swap_in (ref mut xs) 0 1",
         "Array.split_at_mut (ref mut xs) 1",
+        "Array.sub_fixed (ref xs) 0",
+        "Array.sub_fixed_mut (ref mut xs) 0",
         "List.fold_back (\\x acc -> acc + x) (ref zs) 0",
         "List.foldr_back (\\x acc -> acc + deref x) (ref zs) 0",
         "List.fold_back2 (\\x y acc -> acc + x + y) (ref zs) (ref zs) 0",
@@ -793,6 +795,9 @@ fn the_new_order_type_checks() {
     }
     accepts("let result = Array.update 0 (\\x -> x + 1) [1, 2]\nresult[0]");
     accepts("let result = Array.swap 0 1 [1, 2]\nresult[0]");
+    accepts(
+        "let mut xs = [1, 2, 3]\nlet a: Maybe<ref [i64; 2]> = Array.sub_fixed 1 (ref xs)\nlet b: Maybe<ref [i64; 3]> = Array.try_as_fixed (ref xs)\nlet c: Maybe<ref mut [i64; 2]> = Array.sub_fixed_mut 0 (ref mut xs)\nlet d: Maybe<ref mut [i64; 3]> = Array.try_as_fixed_mut (ref mut xs)\n0",
+    );
 }
 
 /// The values that the calls below work on.

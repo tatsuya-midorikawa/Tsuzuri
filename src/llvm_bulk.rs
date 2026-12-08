@@ -1757,6 +1757,59 @@ impl FunctionEmitter<'_, '_> {
         "true".to_owned()
     }
 
+    /// C21: `Array.try_as_fixed`, `Array.try_as_fixed_mut`, `Array.sub_fixed`, and
+    /// `Array.sub_fixed_mut` — zero-copy fixed-array reference views of a slice.
+    pub(super) fn array_fixed_view(
+        &mut self,
+        builtin: Builtin,
+        element: &Type,
+        signature: &Type,
+    ) -> String {
+        let arity = builtin.scheme().parameters.len();
+        let result_type = signature.after_arguments(arity);
+        let Type::Union(_, args) = &result_type else {
+            unreachable!("fixed view returns Maybe<ref [mut] [T; N]>")
+        };
+        let [ref_type @ Type::Reference(fixed_ty, _)] = args.as_ref() else {
+            unreachable!("Maybe payload is a fixed-array reference")
+        };
+        let count = fixed_length(fixed_ty);
+        let (start, slice) = if arity == 1 {
+            (None, "%arg0")
+        } else {
+            (Some("%arg0"), "%arg1")
+        };
+        let length = self.value(format!("extractvalue %tz.array {slice}, 1"));
+        let invalid = match start {
+            None => self.value(format!("icmp ne i64 {length}, {count}")),
+            Some(start) => {
+                let too_short = self.value(format!("icmp ult i64 {length}, {count}"));
+                let room = self.value(format!("sub i64 {length}, {count}"));
+                let past_end = self.value(format!("icmp ugt i64 {start}, {room}"));
+                self.value(format!("or i1 {too_short}, {past_end}"))
+            }
+        };
+        self.integer_none_on(&result_type, &invalid);
+        let data = self.value(format!("extractvalue %tz.array {slice}, 0"));
+        let pointer = match start {
+            None => data,
+            Some(start) => self.element_pointer(element, &data, start),
+        };
+        // An empty array or slice (`[]`, `Vec.empty()`) may carry a null data pointer, while
+        // native `Maybe<ref [mut] [T; 0]>` uses `Niche::NullPointer` (`null` = `None`).
+        let pointer = if count == 0 {
+            let align = layout_bound(element, self.module, false).1.max(1);
+            let is_null = self.value(format!("icmp eq ptr {pointer}, null"));
+            let dangling = format!("inttoptr (i64 {align} to ptr)");
+            self.value(format!(
+                "select i1 {is_null}, ptr {dangling}, ptr {pointer}"
+            ))
+        } else {
+            pointer
+        };
+        self.integer_some(&result_type, ref_type, &pointer)
+    }
+
     pub(super) fn borrowed_element(&mut self, element: &Type, pointer: &str) -> String {
         if matches!(element, Type::Array(_)) {
             self.value(format!("load %tz.array, ptr {pointer}"))
