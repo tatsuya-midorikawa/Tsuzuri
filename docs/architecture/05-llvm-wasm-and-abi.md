@@ -56,6 +56,14 @@ PR01・PR16 の scoped alias は同一関数内の排他借用根に対するメ
 - `src/llvm_facts.rs` の `Metadata::trap_branch_weights`（および並列 IR 出力向けの `DeferredOp::TrapBranchWeights`、`emit_typed_builtin` のメタデータ引き継ぎ）により、モジュール全体でメタデータ定義は 1 行のみ生成され、IR サイズ増加は各ガードの `, !prof !N` に限定されます。
 - LLVM 17〜22+ で共通に受理される形式であり、`--profile-generate`／`--profile-use`（PR07）では同一の CFG ハッシュとカウンタ計測を維持したうえで実測プロファイルの分岐重みで上書きされます。PB07 のコード生成ユニット分割（`src/llvm_split.rs`）・PB15／PB32 の重複関数統合（`src/llvm_dedup.rs`）・`--backend fast`（`crates/tsuzuri-fast-backend`）・`-g` デバッグ情報（`, !dbg !M, !prof !N`）とそのまま共存します。
 
+#### 動的ビットマスク・`else` 枝・文字列および `Vec` の境界検査除去（PR24）
+
+`src/ranges.rs`・`src/ranges_flow.rs`・`src/llvm/emitter_expr.rs`・`src/llvm_frame.rs` は、F12・PR10・PR15・PR33 の境界検査証明を次の 3 軸へ拡張します。
+
+1. **非負ローカルマスクとアフィン上界合成**: 不変 `i64` ローカル `m` に対する上界表 `UpperBound` を線形不等式 `scale * m + extra <= target`（64-bit 符号付きオーバーフロー不在を `interval::arithmetic`／シフト範囲検査で確認した式のみ登録）へ一般化し、`0 <= m` の下で `x &&& m`、左シフト `(x &&& m) <<< K`、および下位 `K` ビット素な `|||`／`^^^`／`+` 合成（例: DFA 遷移表 `tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)]`）の上界 `< len(tab)` を証明します。
+2. **`if` の `else` 枝への否定条件事実の接続**: `emit_tail`・`emit_expression_mode`・`frame_inner`・`ranges_flow`・`kg::sites` のすべてで `else` 枝前後に `enter_else_condition`／`leave_condition` を適用し、De Morgan 則（`||` と `!`、整数の全順序比較反転。条件内で再代入されるローカルは除外）により早期ガード形式 `if i < 0 || i >= xs.length then default else xs[i]` の `else` 枝から境界検査を除去します（PR02 のオーバーフローフラグ区間は従来どおり `then` 枝のみを対象とします）。
+3. **`string`・`utf8string`・長さ不変 `Vec<T>` への拡張**: `target`・`length_root`（`.length`・`Array.length`・`String.length`・`Utf8String.length`・`Vec.length`）および `emitter_expr`（UTF-16／compact 両モードの文字列添字、`Vec` の `Index` と `Vec.at`）を共通の `RangeFacts` に統合し、再代入や排他借用を受けない `Vec<T>`・文字列で `@no_trap` と一致する境界検査除去を行います。
+
 ### 末尾再帰
 
 直接の自己末尾呼び出し（self tail call）は、実引数の評価が完了した後にループの先頭へと分岐し、すべての引数を phi ノードのバックエッジによって同時に更新します。

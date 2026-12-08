@@ -340,7 +340,9 @@ impl FunctionEmitter<'_, '_> {
                 self.temporaries.truncate(temporary_base);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                let facts = self.ranges.enter_else_condition(self.module, condition);
                 let (else_value, else_frames) = self.frame_inner(else_branch);
+                self.ranges.leave_condition(facts);
                 self.unmarked_frames -= 1;
                 let else_end = self.block.clone();
                 self.jump(&merge);

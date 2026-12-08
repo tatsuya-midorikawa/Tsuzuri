@@ -177,15 +177,34 @@ impl RangeFacts {
             if *operator == BinaryOp::And {
                 terms.push(right);
                 terms.push(left);
-            } else if let Some(ty) = integer(&left.ty).filter(|ty| integer(&right.ty) == Some(*ty))
-            {
-                comparisons.push((*operator, left.as_ref(), right.as_ref(), ty));
+            } else {
+                comparisons.push((*operator, left.as_ref(), right.as_ref()));
             }
         }
+        self.refine_comparisons(module, &comparisons, depth)
+    }
+
+    /// Narrows integer locals from extracted conjunction comparisons `(operator, left, right)`.
+    pub(super) fn refine_comparisons(
+        &mut self,
+        module: &CheckedModule,
+        comparisons: &[(BinaryOp, &TypedExpr, &TypedExpr)],
+        depth: u32,
+    ) -> usize {
+        if self.steps == 0 || comparisons.is_empty() {
+            return 0;
+        }
+        let typed: Vec<_> = comparisons
+            .iter()
+            .filter_map(|&(operator, left, right)| {
+                let ty = integer(&left.ty).filter(|ty| integer(&right.ty) == Some(*ty))?;
+                Some((operator, left, right, ty))
+            })
+            .collect();
         let mut refined = 0;
         for _ in 0..MAX_PASSES {
             let before = refined;
-            for &(operator, left, right, ty) in &comparisons {
+            for &(operator, left, right, ty) in &typed {
                 if let TypedExprKind::Local(id) = left.kind {
                     let other = self.value(module, right, ty, depth);
                     refined += self.narrow(id, ty, operator, other);
@@ -271,6 +290,10 @@ impl RangeFacts {
         match &expression.kind {
             TypedExprKind::Int(pattern) => literal(ty, *pattern),
             TypedExprKind::Local(id) => self.values.get(id).copied(),
+            TypedExprKind::Binary(BinaryOp::Pipe, _, callee) => {
+                is_collection_length_callee(module, callee)
+                    .then(|| self.collection_length_interval(module, expression))
+            }
             TypedExprKind::Binary(operator, left, right) => {
                 self.binary_value(module, *operator, left, right, ty, depth)
             }
@@ -290,15 +313,15 @@ impl RangeFacts {
                 let from = integer(&operand.ty)?;
                 Some(interval::cast(ty, self.value(module, operand, from, depth)))
             }
-            // A collection cannot have more elements than an `i64` counts.
+            // A collection cannot have more elements than an `i64` counts. Inside `flow::prove`,
+            // `min_length` / `literal_length` tighten the bounds from enclosing conditions,
+            // `assert`s and literals (PR24).
             TypedExprKind::Length(_) | TypedExprKind::StringLength(_) => {
-                Some(Interval::new(0, i128::from(i64::MAX)))
+                Some(self.collection_length_interval(module, expression))
             }
             TypedExprKind::Call(callee, arguments) if arguments.len() == 1 => {
-                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
-                    return None;
-                };
-                is_array_length(module, id).then(|| Interval::new(0, i128::from(i64::MAX)))
+                is_collection_length_callee(module, callee)
+                    .then(|| self.collection_length_interval(module, expression))
             }
             TypedExprKind::If {
                 condition,
@@ -327,6 +350,25 @@ impl RangeFacts {
             }
             _ => None,
         }
+    }
+
+    fn collection_length_interval(
+        &self,
+        module: &CheckedModule,
+        expression: &TypedExpr,
+    ) -> Interval {
+        if self.in_flow
+            && let Some(arr) = length_root(module, expression)
+            && self.length_stable(&arr)
+        {
+            let low = i128::from(self.min_length(&arr));
+            let high = self
+                .literal_length(&arr)
+                .map_or(i128::from(i64::MAX), i128::from)
+                .max(low);
+            return Interval::new(low, high);
+        }
+        Interval::new(0, i128::from(i64::MAX))
     }
 
     fn binary_value(
@@ -363,7 +405,7 @@ impl RangeFacts {
         }
         if !matches!(
             operator,
-            Add | Subtract | Multiply | BitAnd | Divide | Remainder
+            Add | Subtract | Multiply | BitAnd | BitOr | BitXor | Divide | Remainder
         ) {
             return None;
         }
@@ -374,6 +416,8 @@ impl RangeFacts {
                 interval::arithmetic(operation(operator)?, ty, left, right).result
             }
             BitAnd => interval::bit_and(ty, left, right),
+            BitOr => interval::bit_or(ty, left, right),
+            BitXor => interval::bit_xor(ty, left, right),
             Divide => interval::divide(ty, left, right),
             _ => interval::remainder(ty, left, right),
         })

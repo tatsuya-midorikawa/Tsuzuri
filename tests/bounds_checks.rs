@@ -605,9 +605,9 @@ fn optimized(ir: &str, wasm: bool, arguments: &[&str], name: &str) -> String {
 #[test]
 fn llvm_removes_the_checks_that_a_guarded_length_covers() {
     // Before PR09 each reader kept one check per read at `-O3` (slice8: 8), as a reader still does
-    // when its guard does not cover every read. WebAssembly keeps the checks of `vec4`: its
-    // descriptor has padding after the pointer, so Clang does not split the reload of the `Vec`
-    // that the reads make, and the length that the guard reads is a different load.
+    // when its guard does not cover every read. PR24 proves `else`-guarded `Vec` and string reads
+    // at the frontend too, so WebAssembly removes the checks of `vec4` and combines its four loads
+    // just like native.
     for wasm in [false, true] {
         let ir = optimized(
             &library_ir(LENGTH_GUARDED, wasm),
@@ -618,7 +618,7 @@ fn llvm_removes_the_checks_that_a_guarded_length_covers() {
         for (name, covered) in READERS {
             let body = function(&ir, &format!("@tz.fn.Main.{name}("));
             let checks = body.matches("call void @llvm.trap()").count();
-            if covered && !(wasm && name == "vec4") {
+            if covered {
                 assert_eq!(checks, 0, "{name} wasm={wasm}\n{body}");
             } else {
                 assert!(checks > 0, "{name} wasm={wasm}\n{body}");
@@ -639,6 +639,9 @@ fn llvm_removes_the_checks_that_a_guarded_length_covers() {
     assert_eq!(reads("slice4"), ["i64.load32_u"]);
     assert_eq!(reads("slice8"), ["i64.load"]);
     assert_eq!(reads("owned4"), ["i64.load32_u"]);
+    // `vec4` takes `ref Vec<ubyte>` (pointer to `%tz.vec`), so it loads the length (`i64.load`)
+    // and then LoadCombines the four unchecked byte reads into one `i64.load32_u`.
+    assert_eq!(reads("vec4"), ["i64.load", "i64.load32_u"]);
 }
 
 /// PR10: a hash table probe after `assert (table.length >= 65536)`, each read masked to 16 bits.
@@ -2117,6 +2120,394 @@ assert.throws(() => exp.tz_upward_trap(1n), WebAssembly.RuntimeError);
             assert!(
                 !run.status.success() && run.status.code() != Some(2),
                 "native trap {mode} {opt} did NOT trap (status={:?})",
+                run.status
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// PR24: dynamic bitmasks + scaled shift/or DFA transitions, `else`-branch negated guards, and
+// `string` / `utf8string` / length-stable `Vec` indexing.
+const PR24_PROVEN: [(&str, &str); 6] = [
+    (
+        "dynamic bitmask probe",
+        r"def probe :: ref [i64] -> i64 -> i64 -> i64
+fn probe tab mask hash =
+    assert (mask >= 0 && mask < tab.length)
+    tab[hash &&& mask]
+
+export def shape :: i64 -> i64
+fn shape hash =
+    let tab = [10, 20, 30, 40]
+    probe (ref tab) 3 hash
+",
+    ),
+    (
+        "dynamic dfa shift or transition",
+        r"def dfa_step :: ref [i16u] -> i64 -> ref [ubyte] -> i64
+fn dfa_step tab state_mask input =
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128)
+    let mut s = 0
+    for i in 0 ..< input.length do
+        let b = input[i]
+        s = tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+    s
+
+export def shape :: i64 -> i64
+fn shape n =
+    assert (n >= 128)
+    let tab = new [i16u](n, \k -> (k &&& 15) as i16u)
+    let input = [65ubyte, 66ubyte, 67ubyte]
+    dfa_step (ref tab) 0 (ref input)
+",
+    ),
+    (
+        "else branch guards on array string utf8string and vec",
+        r#"def at_arr :: ref [i64] -> i64 -> i64
+fn at_arr xs i = if i < 0 || i >= xs.length then -1 else xs[i]
+
+def at_str :: ref string -> i64 -> i64
+fn at_str s i = if i < 0 || i >= String.length s then -1 else s[i] as i64
+
+def at_u8 :: ref utf8string -> i64 -> i64
+fn at_u8 s i = if i < 0 || i >= Utf8String.length s then -1 else s[i] as i64
+
+def at_vec :: ref Vec<i64> -> i64 -> i64
+fn at_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i] + deref (Vec.at i v)
+
+export def shape :: i64 -> i64
+fn shape i =
+    let xs = [10, 20, 30]
+    let v = Vec.of_array [40, 50, 60]
+    let s = "abc"
+    let u = u8"xyz"
+    at_arr (ref xs) i + at_str (ref s) i + at_u8 (ref u) i + at_vec (ref v) i
+"#,
+    ),
+    (
+        "string and utf8string scan loops",
+        r#"def sum_units :: ref string -> ref utf8string -> i64
+fn sum_units text raw =
+    let mut total = 0
+    for i in 0 ..< text.length do
+        total = total + (text[i] as i64)
+    for j in 0 ..< raw.length do
+        total = total + (raw[j] as i64)
+    total
+
+export def shape :: i64 -> i64
+fn shape seed =
+    let s = "Tsuzuri"
+    let u = u8"Tsuzuri"
+    seed + sum_units (ref s) (ref u)
+"#,
+    ),
+    (
+        "vec for loop and literal length",
+        r"def sum_vec :: ref Vec<i64> -> i64
+fn sum_vec values =
+    let mut total = 0
+    for i in 0 ..< Vec.length values do
+        total = total + values[i] + deref (Vec.at i values)
+    total
+
+export def shape :: i64 -> i64
+fn shape seed =
+    let v = Vec.of_array [1, 2, 3, 4]
+    seed + v[0] + v[3] + sum_vec (ref v)
+",
+    ),
+    (
+        "else branch negated conjunction",
+        r"def read_unless_invalid :: ref [i64] -> i64 -> i64
+fn read_unless_invalid xs i =
+    if !(i >= 0 && i < xs.length) then 0 else xs[i]
+
+export def shape :: i64 -> i64
+fn shape i =
+    let xs = [7, 8, 9]
+    read_unless_invalid (ref xs) i
+",
+    ),
+];
+
+const PR24_RETAINED: [(&str, &str, &str); 6] = [
+    (
+        "dynamic mask without non-negative proof",
+        r"export def shape :: i64 -> i64 -> i64
+fn shape mask hash =
+    let tab = [10, 20, 30, 40]
+    assert (mask < tab.length)
+    tab[hash &&& mask]
+",
+        "tab[hash &&& mask]",
+    ),
+    (
+        "dfa table one element too short",
+        r"export def shape :: i64 -> i64 -> ubyte -> i64
+fn shape state_mask s b =
+    let tab = new [i16u](127, \_ -> 0i16u)
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128 - 1)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+",
+        "tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)]",
+    ),
+    (
+        "dfa table without overflow cap on state_mask",
+        r"export def shape :: i64 -> i64 -> ubyte -> i64
+fn shape state_mask s b =
+    let tab = [0i16u]
+    assert (state_mask >= 0 && tab.length >= (state_mask + 1) * 128)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+",
+        "tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)]",
+    ),
+    (
+        "else branch with wrong && operator",
+        r#"export def shape :: i64 -> i64
+fn shape i =
+    let s = "abc"
+    if i < 0 && i >= s.length then 0 else s[i] as i64
+"#,
+        "s[i]",
+    ),
+    (
+        "mutated vec via truncate",
+        r"export def shape :: i64 -> i64
+fn shape n =
+    let mut v = Vec.of_array [10, 20, 30]
+    let mut total = 0
+    for i in 0 ..< Vec.length (ref v) do
+        v = Vec.truncate n v
+        total = total + v[i]
+    total
+",
+        "v[i]",
+    ),
+    (
+        "condition mutates index in ||",
+        r#"export def shape :: i64 -> i64
+fn shape start =
+    let s = "abc"
+    let mut pos = start
+    if pos < 0 || pos >= s.length || { pos = pos + 100; false } then 0 else s[pos] as i64
+"#,
+        "s[pos]",
+    ),
+];
+
+#[test]
+fn pr24_dynamic_masks_else_branches_and_string_vec_emit_no_bounds_guard() {
+    for (name, source) in PR24_PROVEN {
+        let sites: Vec<String> = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028))
+            .into_iter()
+            .filter(|site| site != "shape")
+            .collect();
+        assert_eq!(sites, Vec::<String>::new(), "{name}");
+        for wasm in [false, true] {
+            let ir = emitted(source, wasm, Some(Edition::E2028)).ir;
+            assert_eq!(
+                checked_calls(&ir, &["$builtin.Vec.at"]),
+                0,
+                "{name} wasm={wasm}: Vec.at inlined without check"
+            );
+        }
+        let module = tsuzuri::analyze_with_edition(source, Edition::E2028).unwrap();
+        for flags in [RangeFlags::Off, RangeFlags::Proven] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: tsuzuri::llvm::Allocator::System,
+                f16: tsuzuri::llvm::F16Path::Soft,
+            };
+            let ir = emit_with_range_flags(&module, options, flags).unwrap();
+            assert!(!ir.contains("!range"), "{name} {flags:?}: !range");
+            assert_eq!(
+                assumes_beyond_lengths(&ir),
+                Vec::<String>::new(),
+                "{name} {flags:?}"
+            );
+        }
+    }
+
+    for (name, source, read) in PR24_RETAINED {
+        let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+    }
+
+    // `@no_trap` agrees with `RangeFacts` on all three PR24 extensions.
+    const NO_TRAP: &str = r#"@no_trap
+def dfa_lookup :: ref [i16u] -> i64 -> i64 -> ubyte -> i16u
+fn dfa_lookup tab state_mask s b =
+    if state_mask < 0 || state_mask > 4095 || tab.length < (state_mask + 1) * 128 then 0i16u
+    else tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)]
+
+@no_trap
+def else_str_u8_vec :: ref string -> ref utf8string -> ref Vec<i64> -> i64 -> i64
+fn else_str_u8_vec s u v i =
+    let a = if i < 0 || i >= String.length s then 0 else s[i] as i64
+    let b = if i < 0 || i >= Utf8String.length u then 0 else u[i] as i64
+    let c = if i < 0 || i >= Vec.length v then 0 else v[i]
+    a + b + c
+
+0
+"#;
+    tsuzuri::analyze_with_edition(NO_TRAP, Edition::E2028)
+        .unwrap_or_else(|error| panic!("@no_trap failed: {}: {}", error.code, error.message));
+}
+
+#[test]
+fn pr24_runtime_values_and_traps_agree_on_native_and_wasm_at_o0_and_o3() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const PROG: &str = r#"export def ok_all :: own i64 -> i64
+fn ok_all idx =
+    let tab = new [i16u](256, \k -> (k + 1) as i16u)
+    let state_mask = 1
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128)
+    let dfa = tab[((idx &&& state_mask) <<< 7) ||| ((65ubyte as i64) &&& 127)] as i64
+    let s_latin = "Abc"
+    let s_utf16 = "Abc😀"
+    let u = u8"XYZ"
+    let v = Vec.of_array [100, 200, 300]
+    let cs1 = if idx < 0 || idx >= s_latin.length then 3 else s_latin[idx] as i64
+    let cs2 = if idx < 0 || idx >= s_utf16.length then 4 else s_utf16[idx] as i64
+    let cu = if idx < 0 || idx >= u.length then 9 else u[idx] as i64
+    let cv = if idx < 0 || idx >= Vec.length (ref v) then 11 else v[idx] + deref (Vec.at idx (ref v))
+    dfa + cs1 + cs2 + cu + cv
+
+export def neg_mask_trap :: own i64 -> i64
+fn neg_mask_trap mask =
+    let tab = [10, 20, 30, 40]
+    assert (mask < tab.length)
+    tab[(-1) &&& mask]
+
+export def dfa_short_trap :: own i64 -> i64
+fn dfa_short_trap b =
+    let tab = new [i16u](127, \_ -> 1i16u)
+    let state_mask = 0
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128 - 1)
+    tab[((0 &&& state_mask) <<< 7) ||| (b &&& 127)] as i64
+
+export def bad_and_trap :: own i64 -> i64
+fn bad_and_trap i =
+    let s = "abc"
+    if i < 0 && i >= s.length then 0 else s[i] as i64
+
+export def vec_trunc_trap :: own i64 -> i64
+fn vec_trunc_trap n =
+    let mut v = Vec.of_array [10, 20, 30]
+    let mut total = 0
+    for i in 0 ..< Vec.length (ref v) do
+        v = Vec.truncate n v
+        total = total + v[i]
+    total
+"#;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("pr24-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let wasm_dir = root.join("wasm");
+    let native_dir = root.join("native");
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    std::fs::create_dir_all(&native_dir).unwrap();
+    let cache = root.join("cache");
+    let lib_src = wasm_dir.join("Main.tz");
+    std::fs::write(&lib_src, PROG).unwrap();
+
+    // 1. WebAssembly execution at -O0 and -O3 (both utf16 and compact strings) via Node.js.
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const exp = new WebAssembly.Instance(mod).exports;
+// idx = 1: dfa = 194, cs1 = 98, cs2 = 98, cu = 89, cv = 400 => 879
+assert.equal(exp.tz_ok_all(1n), 879n);
+// idx = -5: dfa = 194, cs1 = 3, cs2 = 4, cu = 9, cv = 11 => 221
+assert.equal(exp.tz_ok_all(-5n), 221n);
+assert.throws(() => exp.tz_neg_mask_trap(-1n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_dfa_short_trap(127n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_bad_and_trap(-1n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_bad_and_trap(3n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_vec_trunc_trap(1n), WebAssembly.RuntimeError);
+"#;
+    let runner_path = root.join("run_wasm.cjs");
+    std::fs::write(&runner_path, wasm_runner).unwrap();
+    for (opt, strings) in [
+        ("-O0", "utf16"),
+        ("-O3", "utf16"),
+        ("-O0", "compact"),
+        ("-O3", "compact"),
+    ] {
+        let wasm_out = root.join(format!("pr24{opt}-{strings}.wasm"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--target", "wasm32", opt, "-o"])
+            .arg(&wasm_out)
+            .arg(&lib_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .env("TSUZURI_STRINGS", strings)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} {strings} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("node")
+            .arg(&runner_path)
+            .arg(&wasm_out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm run {opt} {strings} failed:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+
+    // 2. Native executables at -O0 and -O3 (including compact strings).
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let native_prog = format!(
+        "{}\ndef main :: own [string] -> i32\nfn main args =\n    let k = args.length - 1\n    let out =\n        if args[k] == \"ok\" then ok_all 1 + ok_all (-5)\n        elif args[k] == \"neg_mask\" then neg_mask_trap (-1)\n        elif args[k] == \"dfa_short\" then dfa_short_trap 127\n        elif args[k] == \"bad_and\" then bad_and_trap (-1)\n        else vec_trunc_trap 1\n    if out == 1100 then 0i32 else 2i32\n",
+        PROG.replace("export def ", "def ")
+    );
+    let native_src = native_dir.join("Main.tz");
+    std::fs::write(&native_src, native_prog).unwrap();
+    for (opt, strings) in [("-O0", "utf16"), ("-O3", "compact")] {
+        let bin = root.join(format!("pr24{opt}-{strings}{exe_suffix}"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", opt, "-o"])
+            .arg(&bin)
+            .arg(&native_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .env("TSUZURI_STRINGS", strings)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "native build {opt} {strings} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin).arg("ok").output().unwrap();
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "native ok {opt} {strings} failed"
+        );
+        for mode in ["neg_mask", "dfa_short", "bad_and", "vec_trunc"] {
+            let run = Command::new(&bin).arg(mode).output().unwrap();
+            assert!(
+                !run.status.success() && run.status.code() != Some(2),
+                "native trap {mode} {opt} {strings} did NOT trap (status={:?})",
                 run.status
             );
         }
