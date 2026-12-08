@@ -508,6 +508,13 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | SimdAll
         | SimdAny
         | SimdToBitmask
+        | SimdSaturatingAdd
+        | SimdSaturatingSub
+        | SimdMin
+        | SimdMax
+        | SimdReduceMin
+        | SimdReduceMax
+        | SimdSwizzle
         | VecLength
         | VecCapacity
         | VecIsEmpty

@@ -675,3 +675,196 @@ fn integer_lane_sums_of_8_lanes_or_more_reduce_once_on_native_targets() {
         4
     ));
 }
+
+#[test]
+fn integer_saturating_minmax_and_swizzle_lower_deterministically_across_targets() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+    use tsuzuri::target::{NativeX86SimdScope, Platform, PlatformScope, Triple};
+    use tsuzuri::trap::TrapSource;
+
+    let vectors = [
+        ("i8x16", "i8", 16, "i8", "s"),
+        ("i8ux16", "ubyte", 16, "i8", "u"),
+        ("i8x32", "i8", 32, "i8", "s"),
+        ("i8ux32", "ubyte", 32, "i8", "u"),
+        ("i16x8", "i16", 8, "i16", "s"),
+        ("i16ux8", "i16u", 8, "i16", "u"),
+        ("i16x16", "i16", 16, "i16", "s"),
+        ("i16ux16", "i16u", 16, "i16", "u"),
+        ("i32x4", "i32", 4, "i32", "s"),
+        ("i32ux4", "i32u", 4, "i32", "u"),
+        ("i32x8", "i32", 8, "i32", "s"),
+        ("i32ux8", "i32u", 8, "i32", "u"),
+        ("i64x2", "i64", 2, "i64", "s"),
+        ("i64ux2", "i64u", 2, "i64", "u"),
+        ("i64x4", "i64", 4, "i64", "s"),
+        ("i64ux4", "i64u", 4, "i64", "u"),
+    ];
+    let mut source = String::from(
+        "@no_alloc\n@no_copy\n@no_trap\n@terminates\npure def poly_clamp :: SimdInt<'v> => 'v -> 'v -> 'v\nfn poly_clamp a b = Simd.min (Simd.saturating_add a b) (Simd.max a (Simd.saturating_sub a b))\n\
+         @no_alloc\n@no_copy\n@no_trap\n@terminates\npure def swz16 :: i8ux16 -> i8ux16 -> i8ux16\nfn swz16 table indices = Simd.swizzle table indices\n\
+         @cpu [\"sse4.2\", \"avx2\", \"avx512\"]\nexport def cpu_swz :: ref [ubyte] -> ref [ubyte] -> ubyte\nfn cpu_swz table indices =\n    let t: i8ux16 = Simd.load table 0\n    let i: i8ux16 = Simd.load indices 0\n    Simd.reduce_max (Simd.swizzle t i)\n",
+    );
+    for (vector, lane, ..) in vectors {
+        source.push_str(&format!(
+            "@no_alloc\n@no_copy\n@no_trap\n@terminates\npure def ops_{vector} :: {vector} -> {vector} -> ({vector} * {lane})\n\
+             fn ops_{vector} a b =\n    let v = poly_clamp a b\n    let lo = Simd.reduce_min v\n    let hi = Simd.reduce_max v\n    (v, Int.wrapping_add lo hi)\n"
+        ));
+    }
+    source.push('0');
+    let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+
+    for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
+        let ir = llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap()
+        );
+        for (vector, _, lanes, scalar, order) in vectors {
+            let ty = format!("<{lanes} x {scalar}>");
+            for (builtin, intrinsic_op) in [
+                ("saturating_add", "add.sat"),
+                ("saturating_sub", "sub.sat"),
+                ("min", "min"),
+                ("max", "max"),
+            ] {
+                let intrinsic = format!("@llvm.{order}{intrinsic_op}.v{lanes}{scalar}");
+                let declaration = format!("declare {ty} {intrinsic}({ty}, {ty})");
+                assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+                let body = function_body(&ir, &format!("@tz.builtin.Simd.{builtin}.{vector}"));
+                assert!(
+                    body.contains(&format!("call {ty} {intrinsic}({ty} %arg0, {ty} %arg1)")),
+                    "{body}"
+                );
+            }
+            for (builtin, intrinsic_op) in [("reduce_min", "min"), ("reduce_max", "max")] {
+                let intrinsic =
+                    format!("@llvm.vector.reduce.{order}{intrinsic_op}.v{lanes}{scalar}");
+                let declaration = format!("declare {scalar} {intrinsic}({ty})");
+                assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+                let body = function_body(&ir, &format!("@tz.builtin.Simd.{builtin}.{vector}"));
+                assert!(
+                    body.contains(&format!("call {scalar} {intrinsic}({ty} %arg0)")),
+                    "{body}"
+                );
+            }
+        }
+        if wasm && wasm_simd128 {
+            let swz = function_body(&ir, "@tz.builtin.Simd.swizzle");
+            assert!(
+                swz.contains("call <16 x i8> @llvm.wasm.swizzle(<16 x i8> %arg0, <16 x i8> %arg1)"),
+                "{swz}"
+            );
+            assert_eq!(
+                ir.matches("declare <16 x i8> @llvm.wasm.swizzle(<16 x i8>, <16 x i8>)")
+                    .count(),
+                1
+            );
+        } else if wasm {
+            let swz = function_body(&ir, "@tz.builtin.Simd.swizzle");
+            assert!(
+                swz.contains("icmp ult <16 x i8> %arg1") && swz.contains("select <16 x i1>"),
+                "{swz}"
+            );
+            assert!(!swz.contains("@llvm.wasm.swizzle"), "{swz}");
+        }
+    }
+
+    // Check AArch64 vs x86-64 (generic SSE2 vs --cpu native SSSE3 vs @cpu multiversioning).
+    {
+        let _arm = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+        let swz = function_body(&ir, "@tz.builtin.Simd.swizzle");
+        assert!(
+            swz.contains(
+                "call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %arg0, <16 x i8> %arg1)"
+            ),
+            "{swz}"
+        );
+        assert_eq!(
+            ir.matches("declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>)")
+                .count(),
+            1
+        );
+    }
+    {
+        let _x64 = PlatformScope::enter(Platform::new(Some(Triple::X86_64LinuxGnu)));
+        {
+            let _sse2 = NativeX86SimdScope::enter(0);
+            let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+            let swz = function_body(&ir, "@tz.builtin.Simd.swizzle");
+            assert!(
+                swz.contains("icmp ult <16 x i8> %arg1") && !swz.contains("@llvm.x86."),
+                "{swz}"
+            );
+            let trap_sources = [TrapSource {
+                path: "Main.tz",
+                text: &source,
+            }];
+            let mv = llvm::emit_native_build_for(
+                &module,
+                options(false, false),
+                &trap_sources,
+                None,
+                false,
+                0b1110,
+            )
+            .unwrap()
+            .ir;
+            for level in ["sse4.2", "avx2", "avx512"] {
+                let clone =
+                    function_body(&mv, &format!("@\"tz.builtin.Simd.swizzle.cpu.{level}\""));
+                assert!(
+                    clone.contains("@llvm.uadd.sat.v16i8")
+                        && clone.contains("@llvm.x86.ssse3.pshuf.b.128"),
+                    "{clone}"
+                );
+            }
+            assert_eq!(
+                mv.matches("declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                mv.matches("declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)")
+                    .count(),
+                1
+            );
+        }
+        {
+            let _ssse3 = NativeX86SimdScope::enter(1);
+            let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+            let swz = function_body(&ir, "@tz.builtin.Simd.swizzle");
+            assert!(
+                swz.contains("@llvm.uadd.sat.v16i8") && swz.contains("@llvm.x86.ssse3.pshuf.b.128"),
+                "{swz}"
+            );
+        }
+    }
+
+    // Float and mask vectors are rejected by `SimdInt`, and non-`i8ux16` vectors by `Simd.swizzle`.
+    for invalid in [
+        "let v: f32x4 = Simd.splat 1.0f32\nSimd.saturating_add v v",
+        "let v: f32x4 = Simd.splat 1.0f32\nSimd.min v v",
+        "let v: f16x8 = Simd.splat 1.0f16\nSimd.max v v",
+        "let v: f64x2 = Simd.splat 1.0\nSimd.reduce_min v",
+        "let m: mask32x4 = Simd.splat true\nSimd.min m m",
+    ] {
+        assert_eq!(analyze(invalid).unwrap_err().code, "E1005", "{invalid}");
+    }
+    for mismatch in [
+        "let v: i8x16 = Simd.splat 1i8\nSimd.swizzle v v",
+        "let v: i8ux32 = Simd.splat 1ubyte\nSimd.swizzle v v",
+    ] {
+        assert_eq!(analyze(mismatch).unwrap_err().code, "E1003", "{mismatch}");
+    }
+}

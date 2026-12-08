@@ -265,6 +265,14 @@ impl<'w, 'a> Lower<'w, 'a> {
                 return Ok(Val::S(folded));
             }
         }
+        if is(name, "aarch64.neon.tbl1") {
+            let (table, indices) = (arg(self, 0)?, arg(self, 1)?);
+            return self.byte_swizzle(table, indices, 16);
+        }
+        if is(name, "x86.ssse3.pshuf.b.128") || is(name, "x86.avx2.pshuf.b") {
+            let (table, indices) = (arg(self, 0)?, arg(self, 1)?);
+            return self.byte_swizzle(table, indices, 128);
+        }
         bail!("the intrinsic {full}")
     }
 

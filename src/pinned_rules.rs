@@ -313,6 +313,13 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::SimdAll
         | Builtin::SimdAny
         | Builtin::SimdToBitmask
+        | Builtin::SimdSaturatingAdd
+        | Builtin::SimdSaturatingSub
+        | Builtin::SimdMin
+        | Builtin::SimdMax
+        | Builtin::SimdReduceMin
+        | Builtin::SimdReduceMax
+        | Builtin::SimdSwizzle
         | Builtin::VecWithCapacity
         | Builtin::VecLength
         | Builtin::VecCapacity

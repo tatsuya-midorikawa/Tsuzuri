@@ -242,6 +242,19 @@ sum = next
 型変数を未確定のまま残した汎用ラッパー関数の定義はコンパイルエラー `E1015` として拒否されます。なお、通常の演算子による `+`、`-`、`*` のモジュロ折り返し、
 `/`、`%` のトラップ発生規則、および整数同士の `as` キャストにおける下位ビット保持セマンティクスは変更されません。
 
+### SIMD 整数飽和・最小最大・テーブル参照 API
+
+整数 SIMD ベクトル型（128-bit および 256-bit の符号付き `i8x16`〜`i64x4`、符号なし `i8ux16`〜`i64ux4` の全 16 型）を表す組み込みマーカー型クラス `SimdInt<'a>` と、16 バイト並列テーブル参照プリミティブが `Simd` モジュールに定義されています。これらはいずれもヒープ確保・複製・トラップ・非停止を伴わず、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure` 関数から呼び出せます。
+
+| 提供 API | 型シグネチャおよび仕様規則 |
+|---|---|
+| `Simd.saturating_add`／`Simd.saturating_sub` | `SimdInt<'a> => 'a -> 'a -> 'a`。各レーンの符号性に従い、`Int.saturating_add`／`Int.saturating_sub` と同一の最小値・最大値クランプをレーン単位で実行（LLVM `@llvm.{s,u}{add,sub}.sat` へ単一下降） |
+| `Simd.min`／`Simd.max` | `SimdInt<'a> => 'a -> 'a -> 'a`。各レーンの符号性に従い、`Int.min`／`Int.max` と同一のレーン単位最小値・最大値を選択（LLVM `@llvm.{s,u}{min,max}` へ単一下降。ターゲット間で NaN・`-0.0` 挙動が異なる浮動小数点ベクトルは `SimdInt` 対象外として `E1005` で拒否） |
+| `Simd.reduce_min`／`Simd.reduce_max` | `SimdInt<'a> => 'a -> Lane<'a>`。全レーンの最小値・最大値を水平縮約してスカラーレーン型で返却（LLVM `@llvm.vector.reduce.{s,u}{min,max}` へ単一下降） |
+| `Simd.swizzle` | `i8ux16 -> i8ux16 -> i8ux16`。`Simd.swizzle table indices` は各レーン $k \in [0, 16)$ について `idx = indices[k]` が $0 \le \text{idx} < 16$ なら `table[idx]`、$\text{idx} \ge 16$（`16..=255` の全範囲外値）なら決定論的に `0i8u` を返却 |
+
+`Simd.swizzle` の範囲外ゼロ化規則（`16..=255` をすべて `0i8u` とする）は全 5 ネイティブホストおよび WebAssembly（スカラー／`--wasm-feature simd128`、`-O0`／`-O3`）でビット単位で一致します。AArch64 では `@llvm.aarch64.neon.tbl1.v16i8`（NEON `tbl.16b` 1 命令）、WebAssembly `simd128` では `@llvm.wasm.swizzle`（`i8x16.swizzle` 1 命令）、x86-64 の `@cpu ["sse4.2" | "avx2" | "avx512"]` 版および `--cpu native`（SSSE3 対応機）では飽和加算 `@llvm.uadd.sat.v16i8(indices, splat(112))` により `16..=255` の最上位ビットをすべて `1` へ押し上げたうえで `@llvm.x86.ssse3.pshuf.b.128`（`pshufb`／`vpshufb`、計 2 命令）を実行し、SSSE3 を仮定しない汎用 x86-64 ベースライン（SSE2）およびスカラー WebAssembly では範囲マスク選択 IR へ下降します。
+
 ### bigint
 
 `bigint` 型は、メモリが許す限り無限の桁数を表現可能な任意精度多倍長整数型であり、標準ライブラリのオペークレコード `BigInt` として定義されています。リテラル表記には接尾辞 `I` を付与した `123I` や `0xFFI` を使用するほか、`bigint` が期待される文脈であれば接尾辞なしの整数リテラルも直接使用可能です（例: `let b: bigint = 2`）。

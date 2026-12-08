@@ -3356,6 +3356,7 @@ fn emit_program_in_sections(
         let template_specs = specializations.worker_clone();
         let caller_platform = crate::target::current_platform();
         let caller_fma = crate::target::hardware_fma_enabled();
+        let caller_x86_simd = crate::target::native_x86_simd();
         let mut budget_exhausted = false;
         let mut fn_buf = String::new();
         crate::parallel::ordered_for_each(
@@ -3367,6 +3368,7 @@ fn emit_program_in_sections(
                 let _target_scope = layout::target_scope(wasm);
                 let _platform_scope = crate::target::PlatformScope::enter(caller_platform);
                 let _fma_scope = crate::target::NativeFmaScope::enter(caller_fma);
+                let _x86_simd_scope = crate::target::NativeX86SimdScope::enter(caller_x86_simd);
                 let id = emittable[index];
                 emit_function_worker(module, wasm, id, &template_globals, &template_specs)
             },

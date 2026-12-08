@@ -492,3 +492,402 @@ fn wrapped_window start =
         Simd.sum_lanes lanes
     else
         -1
+
+// F20: integer saturating add/sub, lane-wise min/max, horizontal reduce_min/reduce_max across all 16 integer
+// SIMD types, and 16-byte table lookup `Simd.swizzle` across all 0..=255 index values.
+
+def verify_i8x16 :: unit -> unit
+fn verify_i8x16 _unit =
+    let vals: [i8] = [0i8, 1i8, 127i8, -128i8, 126i8, -127i8]
+    let lhs = Array.init 64 (\k -> vals[(k / 6) % 6])
+    let rhs = Array.init 64 (\k -> vals[k % 6])
+    let mut out = Array.init 16 (\_ -> 0i8)
+    let mut off = 0
+    while off + 16 <= 64 do
+        let a: i8x16 = Simd.load (ref lhs) off
+        let b: i8x16 = Simd.load (ref rhs) off
+        Simd.store (ref mut out) 0 (Simd.saturating_add a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.saturating_add lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.saturating_sub a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.saturating_sub lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.min a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.min lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.max a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.max lhs[off + l] rhs[off + l])
+        let mut smin = lhs[off]
+        let mut smax = lhs[off]
+        for l in 1 ..< 16 do
+            smin = Int.min smin lhs[off + l]
+            smax = Int.max smax lhs[off + l]
+        assert (Simd.reduce_min a == smin && Simd.reduce_max a == smax)
+        off = off + 16
+    let hi_base: i8x16 = Simd.splat 127i8
+    let lo_base: i8x16 = Simd.splat (-128i8)
+    for l in 0 ..< 16 do
+        let only_min = Simd.replace hi_base l (-128i8)
+        let only_max = Simd.replace lo_base l 127i8
+        assert (Simd.reduce_min only_min == -128i8 && Simd.reduce_max only_max == 127i8)
+
+def verify_i8ux16 :: unit -> unit
+fn verify_i8ux16 _unit =
+    let vals: [ubyte] = [0ubyte, 1ubyte, 255ubyte, 0ubyte, 254ubyte, 2ubyte]
+    let lhs = Array.init 64 (\k -> vals[(k / 6) % 6])
+    let rhs = Array.init 64 (\k -> vals[k % 6])
+    let mut out = Array.init 16 (\_ -> 0ubyte)
+    let mut off = 0
+    while off + 16 <= 64 do
+        let a: i8ux16 = Simd.load (ref lhs) off
+        let b: i8ux16 = Simd.load (ref rhs) off
+        Simd.store (ref mut out) 0 (Simd.saturating_add a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.saturating_add lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.saturating_sub a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.saturating_sub lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.min a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.min lhs[off + l] rhs[off + l])
+        Simd.store (ref mut out) 0 (Simd.max a b)
+        for l in 0 ..< 16 do assert (out[l] == Int.max lhs[off + l] rhs[off + l])
+        let mut smin = lhs[off]
+        let mut smax = lhs[off]
+        for l in 1 ..< 16 do
+            smin = Int.min smin lhs[off + l]
+            smax = Int.max smax lhs[off + l]
+        assert (Simd.reduce_min a == smin && Simd.reduce_max a == smax)
+        off = off + 16
+    let hi_base: i8ux16 = Simd.splat 255ubyte
+    let lo_base: i8ux16 = Simd.splat 0ubyte
+    for l in 0 ..< 16 do
+        let only_min = Simd.replace hi_base l 0ubyte
+        let only_max = Simd.replace lo_base l 255ubyte
+        assert (Simd.reduce_min only_min == 0ubyte && Simd.reduce_max only_max == 255ubyte)
+
+def verify_i8x32 :: unit -> unit
+fn verify_i8x32 _unit =
+    let vals: [i8] = [0i8, 1i8, 127i8, -128i8, 126i8, -127i8]
+    let lhs = Array.init 64 (\k -> vals[(k / 6) % 6])
+    let rhs = Array.init 64 (\k -> vals[k % 6])
+    let mut out = Array.init 32 (\_ -> 0i8)
+    for step in [0, 32] do
+        let a: i8x32 = Simd.load (ref lhs) step
+        let b: i8x32 = Simd.load (ref rhs) step
+        Simd.store (ref mut out) 0 (Simd.saturating_add a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.saturating_add lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.saturating_sub a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.saturating_sub lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.min a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.min lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.max a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.max lhs[step + l] rhs[step + l])
+        let mut smin = lhs[step]
+        let mut smax = lhs[step]
+        for l in 1 ..< 32 do
+            smin = Int.min smin lhs[step + l]
+            smax = Int.max smax lhs[step + l]
+        assert (Simd.reduce_min a == smin && Simd.reduce_max a == smax)
+    let hi_base: i8x32 = Simd.splat 127i8
+    let lo_base: i8x32 = Simd.splat (-128i8)
+    for l in 0 ..< 32 do
+        let only_min = Simd.replace hi_base l (-128i8)
+        let only_max = Simd.replace lo_base l 127i8
+        assert (Simd.reduce_min only_min == -128i8 && Simd.reduce_max only_max == 127i8)
+
+def verify_i8ux32 :: unit -> unit
+fn verify_i8ux32 _unit =
+    let vals: [ubyte] = [0ubyte, 1ubyte, 255ubyte, 128ubyte, 254ubyte, 127ubyte]
+    let lhs = Array.init 64 (\k -> vals[(k / 6) % 6])
+    let rhs = Array.init 64 (\k -> vals[k % 6])
+    let mut out = Array.init 32 (\_ -> 0ubyte)
+    for step in [0, 32] do
+        let a: i8ux32 = Simd.load (ref lhs) step
+        let b: i8ux32 = Simd.load (ref rhs) step
+        Simd.store (ref mut out) 0 (Simd.saturating_add a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.saturating_add lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.saturating_sub a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.saturating_sub lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.min a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.min lhs[step + l] rhs[step + l])
+        Simd.store (ref mut out) 0 (Simd.max a b)
+        for l in 0 ..< 32 do assert (out[l] == Int.max lhs[step + l] rhs[step + l])
+        let mut smin = lhs[step]
+        let mut smax = lhs[step]
+        for l in 1 ..< 32 do
+            smin = Int.min smin lhs[step + l]
+            smax = Int.max smax lhs[step + l]
+        assert (Simd.reduce_min a == smin && Simd.reduce_max a == smax)
+    let hi_base: i8ux32 = Simd.splat 255ubyte
+    let lo_base: i8ux32 = Simd.splat 0ubyte
+    for l in 0 ..< 32 do
+        let only_min = Simd.replace hi_base l 0ubyte
+        let only_max = Simd.replace lo_base l 255ubyte
+        assert (Simd.reduce_min only_min == 0ubyte && Simd.reduce_max only_max == 255ubyte)
+
+def verify_i16 :: unit -> unit
+fn verify_i16 _unit =
+    let svals: [i16] = [0i16, 1i16, 32767i16, -32768i16, 32766i16, -32767i16]
+    let uvals: [i16u] = [0i16u, 1i16u, 65535i16u, 32768i16u, 65534i16u, 32767i16u]
+    let sl = Array.init 48 (\k -> svals[(k / 6) % 6])
+    let sr = Array.init 48 (\k -> svals[k % 6])
+    let ul = Array.init 48 (\k -> uvals[(k / 6) % 6])
+    let ur = Array.init 48 (\k -> uvals[k % 6])
+    let mut sout8 = Array.init 8 (\_ -> 0i16)
+    let mut uout8 = Array.init 8 (\_ -> 0i16u)
+    for off in [0, 8, 16, 24, 32, 40] do
+        let sa: i16x8 = Simd.load (ref sl) off
+        let sb: i16x8 = Simd.load (ref sr) off
+        Simd.store (ref mut sout8) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.saturating_add sl[off + l] sr[off + l])
+        Simd.store (ref mut sout8) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.saturating_sub sl[off + l] sr[off + l])
+        Simd.store (ref mut sout8) 0 (Simd.min sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.min sl[off + l] sr[off + l])
+        Simd.store (ref mut sout8) 0 (Simd.max sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.max sl[off + l] sr[off + l])
+        let ua: i16ux8 = Simd.load (ref ul) off
+        let ub: i16ux8 = Simd.load (ref ur) off
+        Simd.store (ref mut uout8) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.saturating_add ul[off + l] ur[off + l])
+        Simd.store (ref mut uout8) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.saturating_sub ul[off + l] ur[off + l])
+        Simd.store (ref mut uout8) 0 (Simd.min ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.min ul[off + l] ur[off + l])
+        Simd.store (ref mut uout8) 0 (Simd.max ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.max ul[off + l] ur[off + l])
+    let mut sout16 = Array.init 16 (\_ -> 0i16)
+    let mut uout16 = Array.init 16 (\_ -> 0i16u)
+    for off in [0, 16, 32] do
+        let sa: i16x16 = Simd.load (ref sl) off
+        let sb: i16x16 = Simd.load (ref sr) off
+        Simd.store (ref mut sout16) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 16 do assert (sout16[l] == Int.saturating_add sl[off + l] sr[off + l])
+        Simd.store (ref mut sout16) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 16 do assert (sout16[l] == Int.saturating_sub sl[off + l] sr[off + l])
+        Simd.store (ref mut sout16) 0 (Simd.min sa sb)
+        for l in 0 ..< 16 do assert (sout16[l] == Int.min sl[off + l] sr[off + l])
+        Simd.store (ref mut sout16) 0 (Simd.max sa sb)
+        for l in 0 ..< 16 do assert (sout16[l] == Int.max sl[off + l] sr[off + l])
+        let ua: i16ux16 = Simd.load (ref ul) off
+        let ub: i16ux16 = Simd.load (ref ur) off
+        Simd.store (ref mut uout16) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 16 do assert (uout16[l] == Int.saturating_add ul[off + l] ur[off + l])
+        Simd.store (ref mut uout16) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 16 do assert (uout16[l] == Int.saturating_sub ul[off + l] ur[off + l])
+        Simd.store (ref mut uout16) 0 (Simd.min ua ub)
+        for l in 0 ..< 16 do assert (uout16[l] == Int.min ul[off + l] ur[off + l])
+        Simd.store (ref mut uout16) 0 (Simd.max ua ub)
+        for l in 0 ..< 16 do assert (uout16[l] == Int.max ul[off + l] ur[off + l])
+    let s8_hi: i16x8 = Simd.splat 32767i16
+    let s8_lo: i16x8 = Simd.splat (-32768i16)
+    let u8_hi: i16ux8 = Simd.splat 65535i16u
+    let u8_lo: i16ux8 = Simd.splat 0i16u
+    for l in 0 ..< 8 do
+        assert (Simd.reduce_min (Simd.replace s8_hi l (-32768i16)) == -32768i16)
+        assert (Simd.reduce_max (Simd.replace s8_lo l 32767i16) == 32767i16)
+        assert (Simd.reduce_min (Simd.replace u8_hi l 0i16u) == 0i16u)
+        assert (Simd.reduce_max (Simd.replace u8_lo l 65535i16u) == 65535i16u)
+    let s16_hi: i16x16 = Simd.splat 32767i16
+    let s16_lo: i16x16 = Simd.splat (-32768i16)
+    let u16_hi: i16ux16 = Simd.splat 65535i16u
+    let u16_lo: i16ux16 = Simd.splat 0i16u
+    for l in 0 ..< 16 do
+        assert (Simd.reduce_min (Simd.replace s16_hi l (-32768i16)) == -32768i16)
+        assert (Simd.reduce_max (Simd.replace s16_lo l 32767i16) == 32767i16)
+        assert (Simd.reduce_min (Simd.replace u16_hi l 0i16u) == 0i16u)
+        assert (Simd.reduce_max (Simd.replace u16_lo l 65535i16u) == 65535i16u)
+
+def verify_i32 :: unit -> unit
+fn verify_i32 _unit =
+    let svals: [i32] = [0i32, 1i32, 2147483647i32, -2147483648i32, 2147483646i32, -2147483647i32]
+    let uvals: [i32u] = [0i32u, 1i32u, 4294967295i32u, 2147483648i32u, 4294967294i32u, 2147483647i32u]
+    let sl = Array.init 40 (\k -> svals[(k / 6) % 6])
+    let sr = Array.init 40 (\k -> svals[k % 6])
+    let ul = Array.init 40 (\k -> uvals[(k / 6) % 6])
+    let ur = Array.init 40 (\k -> uvals[k % 6])
+    let mut sout4 = Array.init 4 (\_ -> 0i32)
+    let mut uout4 = Array.init 4 (\_ -> 0i32u)
+    let mut off = 0
+    while off + 4 <= 40 do
+        let sa: i32x4 = Simd.load (ref sl) off
+        let sb: i32x4 = Simd.load (ref sr) off
+        Simd.store (ref mut sout4) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.saturating_add sl[off + l] sr[off + l])
+        Simd.store (ref mut sout4) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.saturating_sub sl[off + l] sr[off + l])
+        Simd.store (ref mut sout4) 0 (Simd.min sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.min sl[off + l] sr[off + l])
+        Simd.store (ref mut sout4) 0 (Simd.max sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.max sl[off + l] sr[off + l])
+        let ua: i32ux4 = Simd.load (ref ul) off
+        let ub: i32ux4 = Simd.load (ref ur) off
+        Simd.store (ref mut uout4) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.saturating_add ul[off + l] ur[off + l])
+        Simd.store (ref mut uout4) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.saturating_sub ul[off + l] ur[off + l])
+        Simd.store (ref mut uout4) 0 (Simd.min ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.min ul[off + l] ur[off + l])
+        Simd.store (ref mut uout4) 0 (Simd.max ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.max ul[off + l] ur[off + l])
+        off = off + 4
+    let mut sout8 = Array.init 8 (\_ -> 0i32)
+    let mut uout8 = Array.init 8 (\_ -> 0i32u)
+    for step in [0, 8, 16, 24, 32] do
+        let sa: i32x8 = Simd.load (ref sl) step
+        let sb: i32x8 = Simd.load (ref sr) step
+        Simd.store (ref mut sout8) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.saturating_add sl[step + l] sr[step + l])
+        Simd.store (ref mut sout8) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.saturating_sub sl[step + l] sr[step + l])
+        Simd.store (ref mut sout8) 0 (Simd.min sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.min sl[step + l] sr[step + l])
+        Simd.store (ref mut sout8) 0 (Simd.max sa sb)
+        for l in 0 ..< 8 do assert (sout8[l] == Int.max sl[step + l] sr[step + l])
+        let ua: i32ux8 = Simd.load (ref ul) step
+        let ub: i32ux8 = Simd.load (ref ur) step
+        Simd.store (ref mut uout8) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.saturating_add ul[step + l] ur[step + l])
+        Simd.store (ref mut uout8) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.saturating_sub ul[step + l] ur[step + l])
+        Simd.store (ref mut uout8) 0 (Simd.min ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.min ul[step + l] ur[step + l])
+        Simd.store (ref mut uout8) 0 (Simd.max ua ub)
+        for l in 0 ..< 8 do assert (uout8[l] == Int.max ul[step + l] ur[step + l])
+    let s4_hi: i32x4 = Simd.splat 2147483647i32
+    let s4_lo: i32x4 = Simd.splat (-2147483648i32)
+    let u4_hi: i32ux4 = Simd.splat 4294967295i32u
+    let u4_lo: i32ux4 = Simd.splat 0i32u
+    for l in 0 ..< 4 do
+        assert (Simd.reduce_min (Simd.replace s4_hi l (-2147483648i32)) == -2147483648i32)
+        assert (Simd.reduce_max (Simd.replace s4_lo l 2147483647i32) == 2147483647i32)
+        assert (Simd.reduce_min (Simd.replace u4_hi l 0i32u) == 0i32u)
+        assert (Simd.reduce_max (Simd.replace u4_lo l 4294967295i32u) == 4294967295i32u)
+    let s8_hi: i32x8 = Simd.splat 2147483647i32
+    let s8_lo: i32x8 = Simd.splat (-2147483648i32)
+    let u8_hi: i32ux8 = Simd.splat 4294967295i32u
+    let u8_lo: i32ux8 = Simd.splat 0i32u
+    for l in 0 ..< 8 do
+        assert (Simd.reduce_min (Simd.replace s8_hi l (-2147483648i32)) == -2147483648i32)
+        assert (Simd.reduce_max (Simd.replace s8_lo l 2147483647i32) == 2147483647i32)
+        assert (Simd.reduce_min (Simd.replace u8_hi l 0i32u) == 0i32u)
+        assert (Simd.reduce_max (Simd.replace u8_lo l 4294967295i32u) == 4294967295i32u)
+
+def verify_i64 :: unit -> unit
+fn verify_i64 _unit =
+    let svals: [i64] = [0, 1, 9223372036854775807, -9223372036854775808, 9223372036854775806, -9223372036854775807]
+    let uvals: [i64u] = [0i64u, 1i64u, 18446744073709551615i64u, 9223372036854775808i64u, 18446744073709551614i64u, 9223372036854775807i64u]
+    let sl = Array.init 36 (\k -> svals[(k / 6) % 6])
+    let sr = Array.init 36 (\k -> svals[k % 6])
+    let ul = Array.init 36 (\k -> uvals[(k / 6) % 6])
+    let ur = Array.init 36 (\k -> uvals[k % 6])
+    let mut sout2 = Array.init 2 (\_ -> 0i64)
+    let mut uout2 = Array.init 2 (\_ -> 0i64u)
+    let mut off = 0
+    while off + 2 <= 36 do
+        let sa: i64x2 = Simd.load (ref sl) off
+        let sb: i64x2 = Simd.load (ref sr) off
+        Simd.store (ref mut sout2) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 2 do assert (sout2[l] == Int.saturating_add sl[off + l] sr[off + l])
+        Simd.store (ref mut sout2) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 2 do assert (sout2[l] == Int.saturating_sub sl[off + l] sr[off + l])
+        Simd.store (ref mut sout2) 0 (Simd.min sa sb)
+        for l in 0 ..< 2 do assert (sout2[l] == Int.min sl[off + l] sr[off + l])
+        Simd.store (ref mut sout2) 0 (Simd.max sa sb)
+        for l in 0 ..< 2 do assert (sout2[l] == Int.max sl[off + l] sr[off + l])
+        let ua: i64ux2 = Simd.load (ref ul) off
+        let ub: i64ux2 = Simd.load (ref ur) off
+        Simd.store (ref mut uout2) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 2 do assert (uout2[l] == Int.saturating_add ul[off + l] ur[off + l])
+        Simd.store (ref mut uout2) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 2 do assert (uout2[l] == Int.saturating_sub ul[off + l] ur[off + l])
+        Simd.store (ref mut uout2) 0 (Simd.min ua ub)
+        for l in 0 ..< 2 do assert (uout2[l] == Int.min ul[off + l] ur[off + l])
+        Simd.store (ref mut uout2) 0 (Simd.max ua ub)
+        for l in 0 ..< 2 do assert (uout2[l] == Int.max ul[off + l] ur[off + l])
+        off = off + 2
+    let mut sout4 = Array.init 4 (\_ -> 0i64)
+    let mut uout4 = Array.init 4 (\_ -> 0i64u)
+    let mut step = 0
+    while step + 4 <= 36 do
+        let sa: i64x4 = Simd.load (ref sl) step
+        let sb: i64x4 = Simd.load (ref sr) step
+        Simd.store (ref mut sout4) 0 (Simd.saturating_add sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.saturating_add sl[step + l] sr[step + l])
+        Simd.store (ref mut sout4) 0 (Simd.saturating_sub sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.saturating_sub sl[step + l] sr[step + l])
+        Simd.store (ref mut sout4) 0 (Simd.min sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.min sl[step + l] sr[step + l])
+        Simd.store (ref mut sout4) 0 (Simd.max sa sb)
+        for l in 0 ..< 4 do assert (sout4[l] == Int.max sl[step + l] sr[step + l])
+        let ua: i64ux4 = Simd.load (ref ul) step
+        let ub: i64ux4 = Simd.load (ref ur) step
+        Simd.store (ref mut uout4) 0 (Simd.saturating_add ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.saturating_add ul[step + l] ur[step + l])
+        Simd.store (ref mut uout4) 0 (Simd.saturating_sub ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.saturating_sub ul[step + l] ur[step + l])
+        Simd.store (ref mut uout4) 0 (Simd.min ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.min ul[step + l] ur[step + l])
+        Simd.store (ref mut uout4) 0 (Simd.max ua ub)
+        for l in 0 ..< 4 do assert (uout4[l] == Int.max ul[step + l] ur[step + l])
+        step = step + 4
+    let s2_hi: i64x2 = Simd.splat 9223372036854775807
+    let s2_lo: i64x2 = Simd.splat (-9223372036854775808)
+    let u2_hi: i64ux2 = Simd.splat 18446744073709551615i64u
+    let u2_lo: i64ux2 = Simd.splat 0i64u
+    for l in 0 ..< 2 do
+        assert (Simd.reduce_min (Simd.replace s2_hi l (-9223372036854775808)) == -9223372036854775808)
+        assert (Simd.reduce_max (Simd.replace s2_lo l 9223372036854775807) == 9223372036854775807)
+        assert (Simd.reduce_min (Simd.replace u2_hi l 0i64u) == 0i64u)
+        assert (Simd.reduce_max (Simd.replace u2_lo l 18446744073709551615i64u) == 18446744073709551615i64u)
+    let s4_hi: i64x4 = Simd.splat 9223372036854775807
+    let s4_lo: i64x4 = Simd.splat (-9223372036854775808)
+    let u4_hi: i64ux4 = Simd.splat 18446744073709551615i64u
+    let u4_lo: i64ux4 = Simd.splat 0i64u
+    for l in 0 ..< 4 do
+        assert (Simd.reduce_min (Simd.replace s4_hi l (-9223372036854775808)) == -9223372036854775808)
+        assert (Simd.reduce_max (Simd.replace s4_lo l 9223372036854775807) == 9223372036854775807)
+        assert (Simd.reduce_min (Simd.replace u4_hi l 0i64u) == 0i64u)
+        assert (Simd.reduce_max (Simd.replace u4_lo l 18446744073709551615i64u) == 18446744073709551615i64u)
+
+export def saturating_and_minmax_all :: bool
+fn saturating_and_minmax_all =
+    verify_i8x16 ()
+    verify_i8ux16 ()
+    verify_i8x32 ()
+    verify_i8ux32 ()
+    verify_i16 ()
+    verify_i32 ()
+    verify_i64 ()
+    // DEFLATE 32 KiB sliding-window unsigned rebase: offsets <= 32768 clamp to 0, larger subtract 32768.
+    let offsets: [i16u] = [0i16u, 1i16u, 32767i16u, 32768i16u, 32769i16u, 40000i16u, 65534i16u, 65535i16u]
+    let vec_off: i16ux8 = Simd.load (ref offsets) 0
+    let rebased = Simd.saturating_sub vec_off (Simd.splat 32768i16u)
+    let expected: i16ux8 = Simd.of_lanes8 0i16u 0i16u 0i16u 0i16u 1i16u 7232i16u 32766i16u 32767i16u
+    Simd.all (Simd.eq rebased expected)
+
+@cpu ["sse4.2", "avx2", "avx512"]
+def swizzle_chunk :: ref [ubyte] -> ref [ubyte] -> i64 -> i64
+fn swizzle_chunk table_bytes idx_bytes start =
+    let table: i8ux16 = Simd.load table_bytes 0
+    let indices: i8ux16 = Simd.load idx_bytes start
+    let actual = Simd.swizzle table indices
+    let mut out = Array.init 16 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 actual
+    let mut checksum = 0i64
+    for k in 0 ..< 16 do
+        let idx = idx_bytes[start + k] as i64
+        let want = if idx < 16 then table_bytes[idx] else 0ubyte
+        assert (out[k] == want)
+        checksum = checksum * 131 + (out[k] as i64)
+    checksum
+
+export def swizzle_all_bytes :: own i64 -> i64
+fn swizzle_all_bytes base =
+    // Every table byte is non-zero (`table[0] = 173`), so accidental wrap of `idx = 16` or `128` to `table[0]` fails immediately.
+    let table_bytes = Array.init 16 (\k -> ((173 + k * 15 + (base &&& 7)) % 251 + 1) as ubyte)
+    let all_indices = Array.init 256 (\i -> i as ubyte)
+    let mut total = 0i64
+    let mut pos = 0
+    while pos < 256 do
+        total = Int.wrapping_add total (swizzle_chunk (ref table_bytes) (ref all_indices) pos)
+        pos = pos + 16
+    // Explicit mixed boundary probe covering 0..15, 16..127 (x86 pshufb hazard zone), and 128..255.
+    let critical: [ubyte] = [0ubyte, 1ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 32ubyte, 63ubyte, 64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 254ubyte, 255ubyte]
+    Int.wrapping_add total (swizzle_chunk (ref table_bytes) (ref critical) 0)
+

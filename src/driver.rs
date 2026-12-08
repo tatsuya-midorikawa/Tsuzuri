@@ -2093,6 +2093,10 @@ pub(crate) struct CpuFeatures {
     pub avx512fp16: bool,
     /// x86-64 FMA3: `vfmadd*` computes single-rounding `Math.fma` on `f32` and `f64` (NC13 Phase 1).
     pub fma: bool,
+    /// x86-64 SSSE3: `pshufb` for 16-byte `Simd.swizzle` (F20).
+    pub ssse3: bool,
+    /// x86-64 AVX2: `vpshufb ymm` for 32-byte `Simd.swizzle_lanes16` (F23).
+    pub avx2: bool,
     /// AArch64 FEAT_FP16: binary16 arithmetic in single instructions.
     pub fp16: bool,
 }
@@ -2105,6 +2109,8 @@ impl CpuFeatures {
             f16c: std::arch::is_x86_feature_detected!("f16c"),
             avx512fp16: std::arch::is_x86_feature_detected!("avx512fp16"),
             fma: std::arch::is_x86_feature_detected!("fma"),
+            ssse3: std::arch::is_x86_feature_detected!("ssse3"),
+            avx2: std::arch::is_x86_feature_detected!("avx2"),
             fp16: false,
         }
     }
@@ -2232,6 +2238,33 @@ pub(crate) fn fma_for(backend: Backend, platform: Platform, target: Target, cpu:
         CpuFeatures::detect()
     };
     fma_with(target.is_wasm(), platform.arch_name(), cpu, host)
+}
+
+pub(crate) fn x86_simd_for(backend: Backend, platform: Platform, target: Target, cpu: Cpu) -> u8 {
+    if backend == Backend::Fast
+        || target.is_wasm()
+        || platform.arch_name() != "x86_64"
+        || cpu != Cpu::Native
+        || platform.cross()
+    {
+        return 0;
+    }
+    let host = CpuFeatures::detect();
+    if host.avx2 {
+        2
+    } else if host.ssse3 {
+        1
+    } else {
+        0
+    }
+}
+
+fn x86_simd_cpu_flags(level: u8) -> &'static [&'static str] {
+    match level {
+        2.. => &["-mavx2"],
+        1 => &["-mssse3"],
+        _ => &[],
+    }
 }
 
 /// The Clang options that give `path` its instructions in a `--cpu native` build. `-march=native`
@@ -3818,9 +3851,11 @@ fn build_complete_keyed(
     };
     let platform = options.platform();
     let fma = fma_for(options.backend, platform, options.target, options.cpu);
+    let x86_simd = x86_simd_for(options.backend, platform, options.target, options.cpu);
     // The IR of a native build follows the target, not the machine the compiler runs on.
     let _platform_scope = PlatformScope::enter(platform);
     let _fma_scope = crate::target::NativeFmaScope::enter(fma);
+    let _x86_simd_scope = crate::target::NativeX86SimdScope::enter(x86_simd);
     // A23: the overflow report instruments the emission below; the sites come back from the scope.
     let overflow = options
         .overflow_report
@@ -5044,6 +5079,7 @@ fn build_complete_keyed(
                     args.extend(
                         native_ir_cpu_args(platform.arch_name(), f16, fma)?
                             .into_iter()
+                            .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
                             .map(OsString::from),
                     );
                 }
@@ -5213,6 +5249,7 @@ fn build_complete_keyed(
                         args.extend(
                             native_ir_cpu_args(platform.arch_name(), f16, fma)?
                                 .into_iter()
+                                .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
                                 .map(OsString::from),
                         );
                     }
@@ -5832,6 +5869,7 @@ fn build_complete_keyed(
             clang.args(compile_args(platform, macos_choice));
             if options.cpu == Cpu::Native {
                 clang.args(native_ir_cpu_args(platform.arch_name(), f16, fma)?);
+                clang.args(x86_simd_cpu_flags(x86_simd));
             }
             if gc_sections && !platform.mach_o() {
                 clang.args(["-ffunction-sections", "-fdata-sections"]);
@@ -8404,9 +8442,11 @@ fn bitcode_ir(
         flags
     };
     if options.cpu == Cpu::Native {
+        let x86_simd = x86_simd_for(options.backend, platform, options.target, options.cpu);
         flags.extend(
             native_ir_cpu_args(platform.arch_name(), f16, fma)?
                 .into_iter()
+                .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
                 .map(OsString::from),
         );
     }

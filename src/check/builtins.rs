@@ -310,6 +310,13 @@ impl Builtin {
         Self::SimdAll,
         Self::SimdAny,
         Self::SimdToBitmask,
+        Self::SimdSaturatingAdd,
+        Self::SimdSaturatingSub,
+        Self::SimdMin,
+        Self::SimdMax,
+        Self::SimdReduceMin,
+        Self::SimdReduceMax,
+        Self::SimdSwizzle,
         Self::VecWithCapacity,
         Self::VecLength,
         Self::VecCapacity,
@@ -869,6 +876,13 @@ impl Builtin {
             Self::SimdAll => "Simd.all",
             Self::SimdAny => "Simd.any",
             Self::SimdToBitmask => "Simd.to_bitmask",
+            Self::SimdSaturatingAdd => "Simd.saturating_add",
+            Self::SimdSaturatingSub => "Simd.saturating_sub",
+            Self::SimdMin => "Simd.min",
+            Self::SimdMax => "Simd.max",
+            Self::SimdReduceMin => "Simd.reduce_min",
+            Self::SimdReduceMax => "Simd.reduce_max",
+            Self::SimdSwizzle => "Simd.swizzle",
             Self::VecWithCapacity => "Vec.with_capacity",
             Self::VecLength => "Vec.length",
             Self::VecCapacity => "Vec.capacity",
@@ -1428,6 +1442,16 @@ impl Builtin {
                 Concrete(Type::I64),
                 Vec::new(),
             ),
+            Self::SimdSwizzle => {
+                let byte_vec = || {
+                    Concrete(Type::Simd(crate::simd::SimdType {
+                        bits: 8,
+                        kind: crate::simd::SimdKind::Unsigned,
+                        width: 128,
+                    }))
+                };
+                (vec![byte_vec(), byte_vec()], byte_vec(), Vec::new())
+            }
             Self::SimdSplat
             | Self::SimdOfLanes2
             | Self::SimdOfLanes4
@@ -1448,7 +1472,13 @@ impl Builtin {
             | Self::SimdSelect
             | Self::SimdAll
             | Self::SimdAny
-            | Self::SimdToBitmask => {
+            | Self::SimdToBitmask
+            | Self::SimdSaturatingAdd
+            | Self::SimdSaturatingSub
+            | Self::SimdMin
+            | Self::SimdMax
+            | Self::SimdReduceMin
+            | Self::SimdReduceMax => {
                 let count = match self {
                     Self::SimdOfLanes2 => Some(2),
                     Self::SimdOfLanes4 => Some(4),
@@ -1472,7 +1502,12 @@ impl Builtin {
                         Concrete(Type::I64),
                         a(),
                     ],
-                    Self::SimdSum | Self::SimdAll | Self::SimdAny | Self::SimdToBitmask => {
+                    Self::SimdSum
+                    | Self::SimdReduceMin
+                    | Self::SimdReduceMax
+                    | Self::SimdAll
+                    | Self::SimdAny
+                    | Self::SimdToBitmask => {
                         vec![a()]
                     }
                     Self::SimdSelect => vec![mask(), a(), a()],
@@ -1480,7 +1515,10 @@ impl Builtin {
                     _ => vec![a(), a()],
                 };
                 let result = match self {
-                    Self::SimdExtract | Self::SimdSum => lane(),
+                    Self::SimdExtract
+                    | Self::SimdSum
+                    | Self::SimdReduceMin
+                    | Self::SimdReduceMax => lane(),
                     Self::SimdAll | Self::SimdAny => Concrete(Type::Bool),
                     Self::SimdToBitmask => Concrete(Type::Integer(32, false)),
                     Self::SimdStore => Concrete(Type::Unit),
@@ -1494,6 +1532,12 @@ impl Builtin {
                 };
                 let class = match self {
                     Self::SimdAll | Self::SimdAny | Self::SimdToBitmask => "SimdMask",
+                    Self::SimdSaturatingAdd
+                    | Self::SimdSaturatingSub
+                    | Self::SimdMin
+                    | Self::SimdMax
+                    | Self::SimdReduceMin
+                    | Self::SimdReduceMax => "SimdInt",
                     Self::SimdLoad
                     | Self::SimdStore
                     | Self::SimdSum
