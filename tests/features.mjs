@@ -4633,6 +4633,11 @@ const suites = {
       ["anon_and_computations", [0n], 42n + 0n + 13n],
       ["anon_and_computations", [1n], 30n + 0n + 13n],
       ["anon_and_computations", [3n], 30n + 8n + 13n],
+      // B17: `while let` drops inner + pattern + failed-guard temporaries in order, scans `Iter.next`, and runs in `const def`.
+      // limit = 3: step 0 ("alpha", len 5 >= 3) breaks -> drops inner (1000) + step 0 (1) = 1001; lengths = 5; parsed = (1*100+2)+(1*100+1) = 203; CONST_WHILE_LET = (12 -> 12*10+9 = 129 -> 129*10+6 = 1296).
+      ["while_let_drop_and_iter", [3n], 1001n + 5n + 203n + 1296n],
+      // limit = 100: step 0 (tag 1 + inner 1000), step 1 ("x" -> continue, tag 10), step 2 ("" fails `when`, tag 100) -> dropped = 1111; lengths = 5.
+      ["while_let_drop_and_iter", [100n], 1111n + 5n + 203n + 1296n],
     ],
   },
   // NC17 / NC18: edition 2028 inclusive range family, `^k`, and 1D Tensor slices against BigInt reference.

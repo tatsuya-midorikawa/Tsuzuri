@@ -140,6 +140,19 @@ pub(super) enum LiteralKey {
     Text(StringLiteral),
 }
 
+/// Candidate for the unchanged-local infinite-loop warning on `while let` (B17).
+pub(super) struct UnchangedWhileLet {
+    pub(super) name: String,
+    pub(super) span: Span,
+    pub(super) local_id: usize,
+    pub(super) local_ty: Type,
+    pub(super) direct_local_use: bool,
+    pub(super) mutated: BTreeSet<usize>,
+    pub(super) borrow_operands: Vec<(usize, Type)>,
+    pub(super) exclusive_bindings: Vec<usize>,
+    pub(super) guard_locals: Option<BTreeSet<usize>>,
+}
+
 /// The arms of one explicit match or function guard.
 pub(super) struct MatchCoverage {
     pub(super) span: Span,
@@ -153,6 +166,8 @@ pub(super) struct MatchCoverage {
     /// written; `None` for a function guard. The span of a parenthesized match includes the
     /// parentheses, so it does not end there.
     pub(super) append_at: Option<usize>,
+    /// B17: local condition of `while let` that may never change across iterations.
+    pub(super) unchanged_while_let: Option<UnchangedWhileLet>,
 }
 
 pub(super) struct CoverageArm {
@@ -281,6 +296,7 @@ impl Checker<'_> {
                 distinct: 0,
             };
             let mut rows: Vec<Row> = Vec::new();
+            let mut irrefutable_while_let = false;
             for arm in &coverage.arms {
                 let queries = search.normalize(&arm.pattern, Mode::Query)?;
                 // A pattern that matches no value by itself is not covered by
@@ -296,19 +312,29 @@ impl Checker<'_> {
                     }
                 }
                 if !useful && coverage.origin.binding_place_name().is_none() {
-                    let diagnostic = if coverage.origin == MatchOrigin::IfLet {
-                        Diagnostic::of(
+                    let diagnostic = match coverage.origin {
+                        MatchOrigin::IfLet => Diagnostic::of(
                             DiagnosticKind::UnreachableMatchArm,
                             "irrefutable 'if let' pattern; the 'else' branch is unreachable",
                             arm.span,
                         )
-                        .with_help("bind the pattern directly with 'let <pattern> = ...'")
-                    } else {
-                        Diagnostic::of(
+                        .with_help("bind the pattern directly with 'let <pattern> = ...'"),
+                        MatchOrigin::WhileLet => {
+                            irrefutable_while_let = true;
+                            Diagnostic::of(
+                                DiagnosticKind::UnreachableMatchArm,
+                                "irrefutable 'while let' pattern; the loop exit condition is unreachable",
+                                arm.span,
+                            )
+                            .with_help(
+                                "use 'while true do let <pattern> = ...' if an infinite loop is intended",
+                            )
+                        }
+                        _ => Diagnostic::of(
                             DiagnosticKind::UnreachableMatchArm,
                             "unreachable match arm; previous patterns already cover this arm",
                             arm.span,
-                        )
+                        ),
                     };
                     warnings.push(diagnostic);
                 }
@@ -316,6 +342,48 @@ impl Checker<'_> {
                     for pattern in search.normalize(&arm.pattern, Mode::Row)? {
                         rows.push(push(pattern, None));
                     }
+                }
+            }
+            if !irrefutable_while_let && let Some(info) = &coverage.unchanged_while_let {
+                let mut mutated = info.mutated.clone();
+                for (root, ty) in &info.borrow_operands {
+                    if matches!(self.inference.resolve(ty), Type::Reference(_, true)) {
+                        mutated.insert(*root);
+                    }
+                }
+                if info.direct_local_use
+                    && matches!(
+                        self.inference.resolve(&info.local_ty),
+                        Type::Reference(_, true)
+                    )
+                {
+                    mutated.insert(info.local_id);
+                }
+                if info
+                    .exclusive_bindings
+                    .iter()
+                    .any(|id| mutated.contains(id))
+                {
+                    mutated.insert(info.local_id);
+                }
+                let guard_changes = info
+                    .guard_locals
+                    .as_ref()
+                    .is_some_and(|locals| !locals.is_disjoint(&mutated));
+                if !mutated.contains(&info.local_id) && !guard_changes {
+                    warnings.push(
+                        Diagnostic::of(
+                            DiagnosticKind::UnreachableMatchArm,
+                            format!(
+                                "'while let' condition '{}' is never updated in the loop body; this loop will not terminate once entered",
+                                info.name
+                            ),
+                            info.span,
+                        )
+                        .with_help(
+                            "update the variable inside the loop, add 'break', or use 'if let' to match once",
+                        ),
+                    );
                 }
             }
             let wild = search.wild.clone();

@@ -368,6 +368,7 @@ unit_enum!(MatchOrigin {
     Internal,
     IfLet,
     MatchLambda,
+    WhileLet,
 });
 unit_enum!(Notation { Symbol, Keyword });
 unit_enum!(FormatAlign {
@@ -2398,6 +2399,19 @@ impl Wire for ExprKind {
                 target.put(out)?;
                 value.put(out)
             }
+            WhileLet(while_let) => {
+                out.tag("ExprKind", 53);
+                let WhileLetExpr {
+                    pattern,
+                    value,
+                    guard,
+                    body,
+                } = while_let.as_ref();
+                pattern.put(out)?;
+                value.put(out)?;
+                guard.put(out)?;
+                body.put(out)
+            }
         }
     }
 
@@ -2581,7 +2595,15 @@ impl Wire for ExprKind {
                     value: Box::get(input)?,
                 })
             }),
-            53..=u8::MAX => Err(Invalid),
+            53 => variant(input, |input| {
+                Ok(WhileLet(Box::new(WhileLetExpr {
+                    pattern: Pattern::get(input)?,
+                    value: Expr::get(input)?,
+                    guard: Option::get(input)?,
+                    body: Expr::get(input)?,
+                })))
+            }),
+            54..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3151,6 +3173,19 @@ impl Wire for ComputationStatementKind {
                 then_branch.put(out)?;
                 else_branch.put(out)
             }
+            WhileLet(while_let) => {
+                out.tag("ComputationStatementKind", 10);
+                let ComputationWhileLet {
+                    pattern,
+                    value,
+                    guard,
+                    body,
+                } = while_let.as_ref();
+                pattern.put(out)?;
+                value.put(out)?;
+                guard.put(out)?;
+                body.put(out)
+            }
         }
     }
 
@@ -3194,7 +3229,15 @@ impl Wire for ComputationStatementKind {
                     else_branch: Option::get(input)?,
                 })))
             }),
-            10..=u8::MAX => Err(Invalid),
+            10 => variant(input, |input| {
+                Ok(WhileLet(Box::new(ComputationWhileLet {
+                    pattern: Box::get(input)?,
+                    value: Expr::get(input)?,
+                    guard: Option::get(input)?,
+                    body: ComputationBlock::get(input)?,
+                })))
+            }),
+            11..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3492,7 +3535,7 @@ mod tests {
         );
         seen.extend(
             round_trips(
-                "def g :: Maybe<i64> -> Maybe<i64> = \\m ->\n    let a = if let Some n = m when n > 0 then n else 0\n    Maybe {\n        if let Some x = m when x > 0 then return a + x\n    }\n",
+                "def g :: Maybe<i64> -> Maybe<i64> = \\m ->\n    let a = if let Some n = m when n > 0 then n else 0\n    let mut cur = m\n    while let Some k = cur when k > 0 do cur = None\n    Maybe {\n        while let Some z = cur when z > 0 do return! Some ()\n        if let Some x = m when x > 0 then return a + x\n    }\n",
                 0,
             )
             .unwrap(),
@@ -3559,6 +3602,11 @@ mod tests {
             made(ExprKind::Match {
                 value: Box::new(body.clone()),
                 arms: Vec::new(),
+                origin: MatchOrigin::WhileLet,
+            }),
+            made(ExprKind::Match {
+                value: Box::new(body.clone()),
+                arms: Vec::new(),
                 origin: MatchOrigin::MatchLambda,
             }),
             made(ExprKind::FromEnd(Box::new(body.clone()))),
@@ -3593,11 +3641,11 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 19),
             ("StringLiteral", 2),
-            ("ExprKind", 52),
+            ("ExprKind", 54),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 15),
-            ("ComputationStatementKind", 10),
+            ("ComputationStatementKind", 11),
             ("SourceKind", 0),
             ("Provenance", 2),
             ("Visibility", 2),
@@ -3610,7 +3658,7 @@ mod tests {
             ("ContractKind", 2),
             ("UnaryOp", 4),
             ("BinaryOp", 21),
-            ("MatchOrigin", 9),
+            ("MatchOrigin", 10),
             ("Notation", 2),
             ("FormatAlign", 3),
             ("FormatKind", 6),
@@ -3856,6 +3904,10 @@ add_one 41
             edited(
                 "fn size point = point.x",
                 "fn size point = match point.x with\n        | :? i64 -> 1\n        | _ -> 0",
+            ),
+            edited(
+                "fn size point = point.x",
+                "fn size point = {\n    while let :? i64 = point.x do break\n    0\n}",
             ),
         ] {
             assert_ne!(interface(&text), base, "{text}");

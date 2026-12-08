@@ -1632,6 +1632,14 @@ impl Expr {
                 condition.visit_mut(visitor);
                 body.visit_mut(visitor);
             }
+            WhileLet(while_let) => {
+                while_let.pattern.visit_expressions_mut(visitor);
+                while_let.value.visit_mut(visitor);
+                if let Some(guard) = &mut while_let.guard {
+                    guard.visit_mut(visitor);
+                }
+                while_let.body.visit_mut(visitor);
+            }
             For {
                 pattern,
                 source,
@@ -1818,6 +1826,14 @@ impl Expr {
                 condition.visit(visitor);
                 body.visit(visitor);
             }
+            WhileLet(while_let) => {
+                while_let.pattern.visit_expressions(visitor);
+                while_let.value.visit(visitor);
+                if let Some(guard) = &while_let.guard {
+                    guard.visit(visitor);
+                }
+                while_let.body.visit(visitor);
+            }
             For {
                 pattern,
                 source,
@@ -1981,6 +1997,8 @@ pub enum ExprKind {
         condition: Box<Expr>,
         body: Box<Expr>,
     },
+    /// `while let <pattern> = <value> [when <guard>] do <body>` (B17).
+    WhileLet(Box<WhileLetExpr>),
     For {
         pattern: Box<Pattern>,
         source: Box<Expr>,
@@ -2085,6 +2103,15 @@ pub struct IfLetExpr {
     pub then_branch: Expr,
     pub else_branch: Expr,
     pub has_else: bool,
+}
+
+/// A `while let` conditional pattern binding loop (B17).
+#[derive(Clone, Debug)]
+pub struct WhileLetExpr {
+    pub pattern: Pattern,
+    pub value: Expr,
+    pub guard: Option<Expr>,
+    pub body: Expr,
 }
 
 #[derive(Clone, Debug)]
@@ -2377,6 +2404,8 @@ pub enum MatchOrigin {
     LetDestructuring,
     /// A conditional `if let <pattern> = ...` / `elif let <pattern> = ...` binding (NS06).
     IfLet,
+    /// A conditional `while let <pattern> = ...` loop (B17).
+    WhileLet,
     /// A shorthand match lambda `\match | pattern -> ...` (B16).
     MatchLambda,
     /// A compiler-synthesized match (`for` channel/seq step or `select` arm dispatch).
@@ -2399,6 +2428,7 @@ impl MatchOrigin {
             Self::Explicit
             | Self::FunctionGuard
             | Self::IfLet
+            | Self::WhileLet
             | Self::MatchLambda
             | Self::Internal => None,
         }
@@ -2530,6 +2560,7 @@ pub enum ComputationStatementKind {
     IfLet(Box<ComputationIfLet>),
     For(Box<Pattern>, Expr, ComputationBlock),
     While(Expr, ComputationBlock),
+    WhileLet(Box<ComputationWhileLet>),
     Expression(Expr),
 }
 
@@ -2541,6 +2572,15 @@ pub struct ComputationIfLet {
     pub guard: Option<Expr>,
     pub then_branch: ComputationBlock,
     pub else_branch: Option<ComputationBlock>,
+}
+
+/// A `while let` statement inside a computation block (B17).
+#[derive(Clone, Debug)]
+pub struct ComputationWhileLet {
+    pub pattern: Box<Pattern>,
+    pub value: Expr,
+    pub guard: Option<Expr>,
+    pub body: ComputationBlock,
 }
 
 #[derive(Clone, Debug)]
@@ -2608,6 +2648,14 @@ impl ComputationBlock {
                     condition.visit_mut(visitor);
                     body.visit_expressions_mut(visitor);
                 }
+                WhileLet(while_let) => {
+                    while_let.pattern.visit_expressions_mut(visitor);
+                    while_let.value.visit_mut(visitor);
+                    if let Some(guard) = &mut while_let.guard {
+                        guard.visit_mut(visitor);
+                    }
+                    while_let.body.visit_expressions_mut(visitor);
+                }
             }
         }
     }
@@ -2668,6 +2716,14 @@ impl ComputationBlock {
                     condition.visit(visitor);
                     body.visit_expressions(visitor);
                 }
+                WhileLet(while_let) => {
+                    while_let.pattern.visit_expressions(visitor);
+                    while_let.value.visit(visitor);
+                    if let Some(guard) = &while_let.guard {
+                        guard.visit(visitor);
+                    }
+                    while_let.body.visit_expressions(visitor);
+                }
             }
         }
     }
@@ -2718,6 +2774,12 @@ impl ComputationStatement {
                 .max(if_let.else_branch.as_ref().map_or(0, |branch| branch.depth)),
             For(pattern, source, body) => pattern.depth.max(source.depth).max(body.depth),
             While(source, body) => source.depth.max(body.depth),
+            WhileLet(while_let) => while_let
+                .pattern
+                .depth
+                .max(while_let.value.depth)
+                .max(while_let.guard.as_ref().map_or(0, |guard| guard.depth))
+                .max(while_let.body.depth),
         }
     }
 }

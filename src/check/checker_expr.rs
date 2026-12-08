@@ -584,6 +584,7 @@ impl<'a> Checker<'a> {
                 result
             }
             ExprKind::While { .. }
+            | ExprKind::WhileLet(..)
             | ExprKind::For { .. }
             | ExprKind::Match { .. }
             | ExprKind::IfLet(..) => self.control_expression(expression, expected, soft),
@@ -2229,6 +2230,7 @@ impl<'a> Checker<'a> {
                 ));
             }
             ExprKind::While { .. }
+            | ExprKind::WhileLet(..)
             | ExprKind::For { .. }
             | ExprKind::Match { .. }
             | ExprKind::IfLet(..) => unreachable!("control expressions use their own checker"),

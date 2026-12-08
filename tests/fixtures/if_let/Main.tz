@@ -64,3 +64,76 @@ fn anon_and_computations k =
 
 def x_or_zero :: own i64 -> i64
 fn x_or_zero k = if k > 0 then k else 0
+
+record DropLog {
+    events: Rc<Atomic<i64>>,
+    tag: i64
+}
+
+instance Drop<DropLog> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Rc.get (ref self.events)) self.tag
+        ()
+}
+
+def next_owned :: ref Rc<Atomic<i64>> -> ref mut i64 -> Maybe<(DropLog * string)>
+fn next_owned events cursor =
+    let step = deref cursor
+    deref cursor = step + 1
+    if step == 0 then
+        Some (DropLog { events: Rc.share events, tag: 1 }, "al" + "pha")
+    elif step == 1 then
+        // Fails the `when` guard below, yet its DropLog + string must still drop once!
+        Some (DropLog { events: Rc.share events, tag: 10 }, "x")
+    elif step == 2 then
+        // Stops the loop at `when`; its DropLog + string must also drop once before exit!
+        Some (DropLog { events: Rc.share events, tag: 100 }, "")
+    else
+        None
+
+const def const_step :: i64 -> Maybe<i64> = \k ->
+    if k >= 1 then Some (k * 3) else None
+
+const def const_while_let_pop :: own i64 -> i64 = \n ->
+    let mut cur = n
+    let mut acc = 0
+    while let Some x = const_step cur when x > 3 do
+        acc = acc * 10 + x
+        cur -= 1
+    acc
+
+const CONST_WHILE_LET: i64 = const_while_let_pop 4
+
+export def while_let_drop_and_iter :: own i64 -> i64
+fn while_let_drop_and_iter limit =
+    let events = Rc.new (Atomic.create 0i64)
+    let mut cursor = 0
+    let mut lengths = 0
+    while let Some (_guard_res, label) = next_owned (ref events) (ref mut cursor) when label.length > 0 do
+        if label.length == 1 then
+            cursor = 2
+            continue
+        let inner = DropLog { events: Rc.share (ref events), tag: 1000 }
+        lengths += label.length + inner.tag * 0
+        if lengths >= limit then break
+    let dropped = Atomic.load (Rc.get (ref events))
+    let raw: [ubyte] = [107i8u, 61i8u, 49i8u, 50i8u, 38i8u, 113i8u, 61i8u, 55i8u]
+    let mut it = Iter.split_byte 38i8u (ref raw)
+    let mut parsed = 0
+    while let Some part = Iter.next (ref mut it) do
+        let mut kv = Iter.split_byte 61i8u part
+        if let Some key = Iter.next (ref mut kv) then
+            let klen = key.length
+            if let Some val = Iter.next (ref mut kv) then
+                parsed += klen * 100 + val.length
+    let io_act = IO {
+        let mut v = Vec.of_array [2, 4, 0, 6]
+        let mut s = 0
+        while let Some x = Vec.pop_mut (ref mut v) when x > 0 do
+            let! step = IO.pure 1
+            s += x + step
+        return s
+    }
+    let _ = io_act
+    dropped + lengths + parsed + CONST_WHILE_LET
+

@@ -560,6 +560,11 @@ impl Parser<'_> {
     pub(super) fn while_expression(&mut self) -> Result<Expr, Diagnostic> {
         self.enter()?;
         let start = self.take().span;
+        if self.eat(&TokenKind::Let) {
+            let result = self.while_let(start)?;
+            self.nesting -= 1;
+            return Ok(result);
+        }
         let condition = self.expression(0, false)?;
         self.expect(&TokenKind::Do, "'do' after the while condition")?;
         let body = self.body_expression()?;
@@ -571,6 +576,44 @@ impl Parser<'_> {
                 condition: Box::new(condition),
                 body: Box::new(body),
             },
+            span,
+            depth,
+        )
+    }
+
+    fn while_let(&mut self, start: Span) -> Result<Expr, Diagnostic> {
+        let pattern = self.pattern(0)?;
+        self.expect(&TokenKind::Equal, "'=' after the 'while let' pattern")?;
+        let value = self.expression(0, false)?;
+        let guard = if self.eat(&TokenKind::When) {
+            Some(self.expression(0, false)?)
+        } else {
+            None
+        };
+        let body = if self.eat(&TokenKind::Do) {
+            self.body_expression()?
+        } else if self.at(&TokenKind::LeftBrace) {
+            self.block()?
+        } else {
+            return Err(self.error_of(
+                DiagnosticKind::ExpectedToken,
+                "expected 'do' or '{' after the 'while let' condition",
+            ));
+        };
+        let span = start.through(body.span);
+        let depth = pattern
+            .depth
+            .max(value.depth)
+            .max(guard.as_ref().map_or(0, |guard| guard.depth))
+            .max(body.depth)
+            + 1;
+        self.make(
+            ExprKind::WhileLet(Box::new(WhileLetExpr {
+                pattern,
+                value,
+                guard,
+                body,
+            })),
             span,
             depth,
         )

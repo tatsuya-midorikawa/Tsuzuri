@@ -1622,6 +1622,7 @@ fn type_tests<'e>(expression: &'e Expr, found: &mut Vec<&'e TypeExpr>) {
         }
         ExprKind::For { pattern, .. } => pattern_type_tests(pattern, found),
         ExprKind::IfLet(if_let) => pattern_type_tests(&if_let.pattern, found),
+        ExprKind::WhileLet(while_let) => pattern_type_tests(&while_let.pattern, found),
         ExprKind::Computation(_, block) => computation_type_tests(block, found),
         _ => {}
     }
@@ -1655,6 +1656,10 @@ fn computation_type_tests<'e>(block: &'e ComputationBlock, found: &mut Vec<&'e T
                 computation_type_tests(body, found);
             }
             While(_, body) => computation_type_tests(body, found),
+            WhileLet(while_let) => {
+                pattern_type_tests(&while_let.pattern, found);
+                computation_type_tests(&while_let.body, found);
+            }
             Let(..) | LetAnd(_) | Do(_) | Operation(..) | Expression(_) => {}
         }
     }
