@@ -95,7 +95,7 @@ report the work done; T3 is CI. Do not run the whole suite before you start: the
 | T0, every edit | `cargo fmt --all -- --check`, `cargo clippy --workspace --lib --bins -- -D warnings`, and the single targeted test of the modified area (README, 変更の種類別) | seconds |
 | T1, every step | Targeted integration test binary (`cargo nextest run --locked --test <suite>`) and targeted Node suite (`node tests/<suite>.mjs target/debug/tsuzuri`) | 10 to 60 s |
 | T2, before PR / done | `cargo clippy --workspace --all-targets -- -D warnings`, full `cargo nextest run --locked --workspace` (`cargo install --locked cargo-nextest`; without it `cargo test --locked --workspace`), the Node suites of the area on the dev binary (`cargo build`, then `node tests/<suite>.mjs target/debug/tsuzuri`), `node scripts/gen-docs.mjs --check`, `node scripts/check-cli-docs.mjs`, and `sh scripts/check-runtime-includes.sh` after a change in `src/runtime/` | 3 to 10 min |
-| T3, CI | the release build, every suite, every platform, fuzzers, sanitizers, benchmarks | CI |
+| T3, CI | `ci.yml` (`lint` including `tests/platforms.mjs` suite-coverage check, 8 `rust` nextest slices, and 4 `suites` slices running every `tests/features.mjs` shard, WebAssembly `simd128` via `TSUZURI_TEST_WASM_SIMD=1` and `wasm_simd.mjs`, `wasm64` via `TSUZURI_TEST_WASM_TARGET=wasm64` and `wasm_heap.mjs wasm64`, and core E2E suites on `linux-x64`); plus `targets.yml`, `windows.yml`, and `vscode.yml` (release builds, all five hosts, cross-targets, fuzzers, sanitizers, benchmarks, and VSIX bundles) | CI |
 
 The dev profile is `opt-level = 1` (`Cargo.toml`), so the Rust tests and the dev binary are fast enough: build
 `--release` for a performance claim or a suite that needs it, not before every suite. `cargo test <name>` succeeds when
@@ -105,13 +105,13 @@ it runs 0 tests: check `running N tests`.
 `origin/main` (`--base <ref>` for another base, `--list` to print the selection) and runs the static checks those files
 call for (`repo-kb` build with no warnings and `verify`, GUIDE-LITE references, links into every changed or moved
 Markdown file, and by area `cargo fmt`, `cargo clippy --all-targets`, the generated-docs and CLI-docs drift checks on a
-fresh dev binary, the `vsc` type check, lint and unit tests, `tests/platforms.mjs`, the suite of a changed script).
+fresh dev binary, the `vsc` type check, lint and unit tests, `tests/platforms.mjs` including `tests/features.mjs` CI coverage, the suite of a changed script).
 It exits 1 when one of them fails. It does not run the Rust tests or the end-to-end suites, so it adds to T2 and does
 not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building the dev binary.
 
 ## CI
 
-- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive, 8 parallel `rust` test slices, and 2 parallel `suites` groups reusing that dev binary) and `docs.yml` when it changes
+- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive, 8 parallel `rust` test slices, and 4 parallel `suites` slices reusing that dev binary across all `tests/features.mjs` shards, WebAssembly `simd128`, `wasm64`, and standalone E2E suites) and `docs.yml` when it changes
   `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
   on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts).
 - Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
