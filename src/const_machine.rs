@@ -3845,6 +3845,88 @@ impl<'a> Run<'a, '_> {
                     template,
                 ))
             }
+            StringFindFrom => {
+                let [start_val, needle_val, text_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(start_raw) = start_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf16(needle))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(text))),
+                ) = (
+                    needle_val.as_expr().map(|e| &e.kind),
+                    text_val.as_expr().map(|e| &e.kind),
+                )
+                else {
+                    return Err(unsupported(span));
+                };
+                let start = start_raw as i64;
+                if start < 0 || (start as usize) > text.len() {
+                    return self.maybe_value(template, None);
+                }
+                let start_usize = start as usize;
+                let found = if needle.is_empty() {
+                    Some(start_usize)
+                } else if needle.len() > text.len() - start_usize {
+                    None
+                } else {
+                    text[start_usize..]
+                        .windows(needle.len())
+                        .position(|window| window == needle.as_slice())
+                        .map(|offset| start_usize + offset)
+                };
+                match found {
+                    Some(at) => {
+                        let payload = EvalValue::leaf(
+                            TypedExprKind::Int((at as u64) as u128),
+                            &TypedExpr {
+                                kind: TypedExprKind::Int(0),
+                                ty: Type::I64,
+                                span,
+                            },
+                        );
+                        self.maybe_value(template, Some(payload))
+                    }
+                    None => self.maybe_value(template, None),
+                }
+            }
+            StringRfind => {
+                let [needle_val, text_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf16(needle))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(text))),
+                ) = (
+                    needle_val.as_expr().map(|e| &e.kind),
+                    text_val.as_expr().map(|e| &e.kind),
+                )
+                else {
+                    return Err(unsupported(span));
+                };
+                let found = if needle.is_empty() {
+                    Some(text.len())
+                } else if needle.len() > text.len() {
+                    None
+                } else {
+                    text.windows(needle.len())
+                        .rposition(|window| window == needle.as_slice())
+                };
+                match found {
+                    Some(at) => {
+                        let payload = EvalValue::leaf(
+                            TypedExprKind::Int((at as u64) as u128),
+                            &TypedExpr {
+                                kind: TypedExprKind::Int(0),
+                                ty: Type::I64,
+                                span,
+                            },
+                        );
+                        self.maybe_value(template, Some(payload))
+                    }
+                    None => self.maybe_value(template, None),
+                }
+            }
             Utf8StringCompare => {
                 let [a, b] =
                     <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;

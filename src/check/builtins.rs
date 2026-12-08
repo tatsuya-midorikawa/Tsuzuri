@@ -361,6 +361,8 @@ impl Builtin {
         Self::Utf8StringFromValidBytes,
         Self::Utf8StringDecodeAt,
         Self::StringCompare,
+        Self::StringFindFrom,
+        Self::StringRfind,
         Self::Utf8StringCompare,
         Self::IntMin,
         Self::IntMax,
@@ -918,6 +920,8 @@ impl Builtin {
             Self::Utf8StringFromValidBytes => "Utf8String.__from_valid_bytes",
             Self::Utf8StringDecodeAt => "Utf8String.decode_at",
             Self::StringCompare => "String.compare",
+            Self::StringFindFrom => "String.__find_from",
+            Self::StringRfind => "String.__rfind",
             Self::Utf8StringCompare => "Utf8String.compare",
             Self::IntMin => "Int.min",
             Self::IntMax => "Int.max",
@@ -1595,6 +1599,28 @@ impl Builtin {
                     Concrete(Type::I64),
                     Vec::new(),
                 )
+            }
+            Self::StringFindFrom => {
+                let text = || Reference(Box::new(Concrete(Type::String)), false);
+                let position = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Concrete(Type::I64)],
+                };
+                (
+                    vec![Concrete(Type::I64), text(), text()],
+                    position,
+                    Vec::new(),
+                )
+            }
+            Self::StringRfind => {
+                let text = || Reference(Box::new(Concrete(Type::String)), false);
+                let position = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Concrete(Type::I64)],
+                };
+                (vec![text(), text()], position, Vec::new())
             }
             Self::CharToU16 => (
                 vec![Concrete(Type::Char)],
@@ -3577,6 +3603,11 @@ impl Builtin {
                 | Self::BytesFindSlice
                 | Self::BytesRfindSlice
         )
+    }
+
+    /// Whether this builtin is one of the D27 private SIMD substring searches of `String`.
+    pub(crate) fn is_string_search(self) -> bool {
+        matches!(self, Self::StringFindFrom | Self::StringRfind)
     }
 
     /// Whether this builtin is one of the D20 private ASCII integer writers of `Bytes`.

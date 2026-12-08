@@ -28,7 +28,7 @@ fn matches_at needle text offset =
 
 /// The offset of the first occurrence of `needle` in `text`, or `None` when there is none.
 ///
-/// @complexity O(n * m)
+/// @complexity O(n + m)
 ///
 /// ```tsuzuri run=3%20-1
 /// let at = String.find "zu" "Tsuzuri" |> Maybe.default_value (-1)
@@ -36,44 +36,28 @@ fn matches_at needle text offset =
 /// $"{at} {missing}"
 /// ```
 def find :: ref string -> ref string -> Maybe<i64>
-fn find needle text =
-	let mut offset = 0
-	let mut result = Maybe.None
-	while offset <= text.length do
-		if matches_at needle text offset then
-			result = Maybe.Some offset
-			break
-		offset = offset + 1
-	result
+fn find needle text = String.__find_from 0 needle text
 
 /// The offset of the last occurrence of `needle` in `text`, or `None` when there is none.
 ///
-/// @complexity O(n * m)
+/// @complexity O(n + m)
 ///
 /// ```tsuzuri run=3
 /// String.rfind "an" "banana" |> Maybe.default_value (-1)
 /// ```
 def rfind :: ref string -> ref string -> Maybe<i64>
-fn rfind needle text =
-	let mut offset = text.length
-	let mut result = Maybe.None
-	while offset >= 0 do
-		if matches_at needle text offset then
-			result = Maybe.Some offset
-			break
-		offset = offset - 1
-	result
+fn rfind needle text = String.__rfind needle text
 
 /// Whether `needle` occurs in `text`.
 ///
-/// @complexity O(n * m)
+/// @complexity O(n + m)
 ///
 /// ```tsuzuri run=true%20false
 /// $"{String.contains "zu" "Tsuzuri"} {String.contains "Zu" "Tsuzuri"}"
 /// ```
 def contains :: ref string -> ref string -> bool
 fn contains needle text =
-	let result = find needle text
+	let result = String.__find_from 0 needle text
 	Maybe.is_some (ref result)
 
 /// Whether `text` begins with `prefix`.
@@ -190,7 +174,7 @@ fn concat parts =
 /// Splits `text` at each `separator`; matches at the ends or next to each other give empty elements, and an empty
 /// `separator` splits between code units.
 ///
-/// @complexity O(n * m)
+/// @complexity O(n + m)
 ///
 /// ```tsuzuri run=["a",%20"",%20"b"]
 /// String.split "," "a,,b"
@@ -203,19 +187,19 @@ fn split separator text =
 		let mut count = 1
 		let mut index = 0
 		while index <= text.length - separator.length do
-			if matches_at separator text index then
+			match String.__find_from index separator text with
+			| Maybe.Some at ->
 				count = count + 1
-				index = index + separator.length
-			else index = index + 1
+				index = at + separator.length
+			| Maybe.None -> break
 		let mut output: Vec<string> = Vec.with_capacity count
 		let mut start = 0
-		let mut offset = 0
-		while offset <= text.length - separator.length do
-			if matches_at separator text offset then
-				output = Vec.push_owned (Maybe.get (slice start offset text)) output
-				offset = offset + separator.length
-				start = offset
-			else offset = offset + 1
+		while start <= text.length - separator.length do
+			match String.__find_from start separator text with
+			| Maybe.Some at ->
+				output = Vec.push_owned (Maybe.get (slice start at text)) output
+				start = at + separator.length
+			| Maybe.None -> break
 		output = Vec.push_owned (Maybe.get (slice start text.length text)) output
 		Vec.to_array output
 
@@ -300,33 +284,49 @@ fn repeat count text =
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`.
 ///
-/// @complexity O(n * m + k)
+/// @complexity O(n + m + k)
 ///
 /// ```tsuzuri run=baNANA
 /// String.replace "na" "NA" "banana"
 /// ```
 def replace :: ref string -> ref string -> ref string -> string
 fn replace needle replacement text =
-	let mut occurrences = 0
-	let mut offset = 0
-	while offset <= text.length do
-		if matches_at needle text offset then
-			occurrences = occurrences + 1
-			offset = offset + (if needle.length == 0 then 1 else needle.length)
-		else offset = offset + 1
-	let removed = Maybe.get (Int.checked_mul occurrences needle.length)
-	let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
-	let size = add_length (text.length - removed) inserted
-	let mut output: Vec<i16u> = Vec.with_capacity size
-	let mut index = 0
-	while index <= text.length do
-		let matched = matches_at needle text index
-		if matched then output = append_range output replacement 0 replacement.length
-		if matched && needle.length > 0 then index = index + needle.length
-		else
+	if needle.length == 0 then
+		let occurrences = text.length + 1
+		let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+		let size = add_length text.length inserted
+		let mut output: Vec<i16u> = Vec.with_capacity size
+		let mut index = 0
+		while index <= text.length do
+			output = append_range output replacement 0 replacement.length
 			if index < text.length then output = Vec.push_owned text[index] output
 			index = index + 1
-	String.from_code_units (Vec.to_array output)
+		String.from_code_units (Vec.to_array output)
+	else
+		let mut occurrences = 0
+		let mut offset = 0
+		while offset <= text.length - needle.length do
+			match String.__find_from offset needle text with
+			| Maybe.Some at ->
+				occurrences = occurrences + 1
+				offset = at + needle.length
+			| Maybe.None -> break
+		if occurrences == 0 then clone_string text
+		else
+			let removed = Maybe.get (Int.checked_mul occurrences needle.length)
+			let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+			let size = add_length (text.length - removed) inserted
+			let mut output: Vec<i16u> = Vec.with_capacity size
+			let mut start = 0
+			while start <= text.length - needle.length do
+				match String.__find_from start needle text with
+				| Maybe.Some at ->
+					output = append_range output text start at
+					output = append_range output replacement 0 replacement.length
+					start = at + needle.length
+				| Maybe.None -> break
+			output = append_range output text start text.length
+			String.from_code_units (Vec.to_array output)
 
 // `string` is a `Text`: each method calls the function of the same name in `String` (`clone` calls `clone_string`).
 instance Text<string> {

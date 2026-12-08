@@ -741,11 +741,7 @@ mod tests {
         })
     }
 
-    fn mentions(source: &str, word: &str) -> bool {
-        mentions_as(source, word, false)
-    }
-
-    /// As `mentions`, but `ObjC.Object`, a type of the compiler's built-in module `ObjC` that every program has without
+    /// As `mentions_as`, but `ObjC.Object`, a type of the compiler's built-in module `ObjC` that every program has without
     /// std/ObjC.tz, needs no opt-in module (M12: `Gpu.surface` takes one).
     fn mentions_needing(source: &str, word: &str) -> bool {
         use crate::syntax::TokenKind;
@@ -883,7 +879,7 @@ mod tests {
                         .iter()
                         .find(|(path, _)| module_name(path) == Some(other.module))
                         .unwrap();
-                    let named = mentions(source, other.module)
+                    let named = mentions_needing(source, other.module)
                         || public_names(other_source).iter().any(|(_, name)| {
                             !crate::check::is_builtin_class(name)
                                 && mentions_as(source, name, true)

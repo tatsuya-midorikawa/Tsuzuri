@@ -1398,9 +1398,9 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 
 ### Regex
 
-`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を命令列にコンパイルし、Pike VM（捕捉付きの Thompson NFA の同時実行）が入力の Unicode スカラーを 1 個ずつ読みます。
-1 回の探索（`is_match`・`find`・`find_at`・`captures`）の時間は $O(\text{命令数} \times \text{入力のスカラー数})$ で、後戻りをしないので、信頼できないパターンや入力でも指数時間の照合は起きません。
-`find_all`・`replace_all`・`split` は一致ごとに探索を繰り返すので、最悪 $O(\text{命令数} \times n^2)$ です。作業領域は呼び出しの中で確保して解放し（`captures` は $2 \times \text{命令数} \times (\text{group 数} + 1)$ 個の `i64`、最大 4 MiB、それ以外は $O(\text{命令数})$）、照合の内側では確保しません。
+`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタおよび UTF-8 バイトレベル NFA／DFA（状態上限付き、超過時は Pike VM へ自動フォールバック）にコンパイルします。
+後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。
+`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定してから、その区間に対してのみアンカー付き Pike VM を実行します。
 
 ```text
 match Regex.compile (ref "(\\w+)@(\\w+)") with
@@ -1411,7 +1411,9 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - 構文は JavaScript の `u` フラグ付き正規表現の部分集合です。字義どおりの文字、`.`、class `[...]`（`-` は先頭か末尾だけ字義どおり、class 内の `[` と `&&` は未対応）、`\d`・`\w`・`\s` と否定、`\p{Name}`・`\P{Name}`（一般カテゴリーの短い名前 30 個、群 `L`・`LC`・`M`・`N`・`P`・`S`・`Z`・`C`、`Alphabetic`・`White_Space`・`Join_Control`）、`^`・`$`・`\A`・`\z`・`\b`・`\B`、`(...)`・`(?:...)`・`(?flags:...)`、パターン先頭の `(?flags)`、`*`・`+`・`?`・`{n}`・`{n,}`・`{n,m}`（`n`・`m` は 1000 以下）と lazy な `?`、制御文字と `\x41`・`\u0041`・`\u{1F600}` のエスケープを持ちます。字義どおりの `{`・`}`・`]` と未知のエスケープは誤りです。
 - フラグは `i`・`m`・`s`・`u`（既定で有効）です。`\d` は `Nd`、`\s` は `White_Space`、`\w` は `Alphabetic`・`M`・`Nd`・`Pc`・`Join_Control` の和（UTS #18 附属書 C）、`\b` は前後のスカラーの `\w` 判定が異なる位置です。`(?-u)` ではこれらと畳み込みが ASCII だけになります。`i` は `CaseFolding.txt` の状態 C と S の単純な畳み込みで比べ、否定の class は畳み込んでから補集合を取ります。表は Unicode 17.0.0 です。
 - `.` と class はスカラー 1 個に一致し、`string` の孤立サロゲートも 1 スカラーです。`.` は `s` なしで `\n` 以外、`^`・`$` は `m` なしで入力の先頭・末尾だけ（`$` は末尾の `\n` の前に一致しない）、`m` では `\n` の後・前にも一致します。
-- 一致は leftmost-first（RE2・Rust の `regex` と同じ）です。範囲 `(start, end)` は半開区間で、`string` は UTF-16 コード単位、`utf8string`（関数名に `_utf8`）は byte です。`find_at` は `start` より前の文字も `^`・`\b` の判定に使い、範囲外やスカラーの内部の `start` は `None` です。
+- 一致は leftmost-first（RE2・Rust の `regex` と同じ）です。範囲 `(start, end)` は半開区間で、`string` は UTF-16 コード単位、`utf8string`（`_utf8`）および `[ubyte]`（`_bytes`）は byte です。`find_at` は `start` より前の文字も `^`・`\b` の判定に使い、範囲外やスカラーの内部の `start` は `None` です。
+- ゼロコピーのバイト列 API（`is_match_bytes`・`find_bytes`・`find_at_bytes`・`find_all_bytes`・`captures_bytes`）は、`ref [ubyte]` を UTF-8 検証コピーなしで直接検索します。不正な UTF-8 バイト列を含む入力でも範囲外アクセスや無限ループを起こさず、不正バイトはいずれの文字・クラス・`.` にも一致しない決定的な 1 バイト単位として処理されます（空一致後は 1 バイト前進します）。
+- 出力バッファ再利用 API（`find_all_into`・`find_all_utf8_into`・`find_all_bytes_into`）は、すべての一致範囲 `(start, end)` を最後の引数 `output: ref mut Vec<(i64 * i64)>` に追記します（D-59 準拠：書き込み先バッファが最終引数）。呼び出し側が `Vec.clear` で再利用することで、事前構築済み DFA またはプレフィルタ高速パスにおいて検索中のヒープ確保をゼロにできます。
 - `captures` の要素 0 は全体、要素 k は k 番目の group で、参加しなかった group は `(-1, -1)`、繰り返しの中の group は最後に参加した繰り返しの値です。`find_all` の次の探索は、空でない一致の後はその終わり、空の一致の後は次のスカラーから始めます。`split` は一致の間の部分文字列です。`replace_all` の置換文字列は `${n}` と `$$` だけを展開します。
 - 後方参照、先読み・後読み、名前付き group、atomic group、所有的量指定子、`\G`・`\Z`・`\X`・`\R`・`\K` は `Unsupported` です。資源上限（パターン 65,536 コード単位、繰り返し回数 1,000、group の入れ子 64、命令 10,000、class の区間の合計 65,536（`[...]` は併合・畳み込み・否定の後の区間で数える）、命令数 × 2 ×（group 数 + 1）が 262,144）を超えると `TooLarge` で、どちらもトラップしません。
 - `is_match_text`・`find_text`・`find_at_text`・`find_all_text`・`captures_text`・`replace_all_text`・`split_text` は、テキストの型（`string` か `utf8string`）に応じて `is_match`・… か `is_match_utf8`・… を呼ぶ薄い関数です（型クラス `RegexText`。`std/RegexText.tt` の opt-in のモジュールなので、ユーザーのコードでは `RegexText.RegexText<'s>` と修飾します）。`replace_all_text` の置換文字列は本文と同じ型です。

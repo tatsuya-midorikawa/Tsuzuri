@@ -1,7 +1,8 @@
-// Linear-time regular expressions (D09). `compile` turns a pattern (a `string`) into an immutable `Regex`
-// program that a Pike VM runs over the Unicode scalars of a `string` (UTF-16) or a `utf8string`. One search
-// takes O(instructions × scalars) time, whatever the pattern and the input, so untrusted patterns and inputs
-// cannot cause catastrophic backtracking. Matching is leftmost-first, like Rust's `regex` and RE2.
+// Linear-time regular expressions (D09, D27). `compile` turns a pattern (a `string`) into an immutable `Regex`
+// carrying a Pike VM program together with AST-extracted SIMD prefilters and a UTF-8 byte-level NFA / eager-or-lazy
+// DFA. Non-capture operations use SIMD prefilters and the byte DFA (capped in state count with seamless fallback to
+// the linear-time Pike VM), while capture APIs narrow to the match span first before running Pike VM on the window.
+// Matching is leftmost-first, like Rust's `regex` and RE2.
 
 /// Why `compile` rejected a pattern.
 union ErrorKind = Syntax | Unsupported | TooLarge deriving (Eq, Display)
@@ -13,7 +14,58 @@ record Error { kind: ErrorKind, offset: i64, message: string }
 /// A compiled pattern. Matching never changes it, so one value serves any number of searches. Instruction
 /// `i` is `code[3i]` (the operation), `code[3i + 1]` and `code[3i + 2]`; class `k` is `classes[2k + 1]`
 /// closed ranges from `ranges[classes[2k]]`.
-record Regex { code: [i64], classes: [i64], ranges: [i64], groups: i64, anchored: bool }
+record Regex {
+	code: [i64],
+	classes: [i64],
+	ranges: [i64],
+	groups: i64,
+	anchored: bool,
+	fast_kind: i64,
+	fast_min: i64,
+	fast_word_class: i64,
+	fast_lit_utf8: [ubyte],
+	fast_lit_utf16: string,
+	fast_a1_off: i64,
+	fast_a1_byte: ubyte,
+	fast_a2_off: i64,
+	fast_a2_byte: ubyte,
+	mlit_bytes: [ubyte],
+	mlit_off: [i64],
+	mlit_len: [i64],
+	mlit_u16: [string],
+	mlit_anchor_off: i64,
+	mlit_min_len: i64,
+	mlit_anchors: [ubyte],
+	mlit_bucket_off: [i64],
+	mlit_bucket_len: [i64],
+	mlit_bucket_ids: [i64],
+	cls_table: [ubyte],
+	cls_simd_kind: i64,
+	cls_simd_count: i64,
+	cls_simd_p: [ubyte],
+	pre_kind: i64,
+	dfa_mode: i64,
+	dfa_quit_non_ascii: bool,
+	dfa_anchored: bool,
+	dfa_stride: i64,
+	dfa_byte_class: [i64],
+	dfa_class_rep: [i64],
+	fwd_bnfa: [i64],
+	fwd_bclasses: [i64],
+	rev_bnfa: [i64],
+	rev_bclasses: [i64],
+	dfa_eager: bool,
+	fwd_trans: [i64],
+	fwd_start_unanchored: [i64],
+	fwd_start_anchored: [i64],
+	fwd_start_match: [i64],
+	fwd_eoi_match: [i64],
+	rev_eager: bool,
+	rev_trans: [i64],
+	rev_start: [i64],
+	rev_start_match: [i64],
+	rev_eoi_match: [i64]
+}
 
 private const OpMatch: i64 = 0
 private const OpChar: i64 = 1
@@ -48,6 +100,54 @@ private const MaxSlots: i64 = 262144
 private const MaxNesting: i64 = 64
 private const MaxRepeat: i64 = 1000
 private const LastScalar: i64 = 1114111
+private const InvalidScalar: i64 = 2097152
+
+// D27 Tier 0 fast-path kinds.
+private const FastNone: i64 = 0
+private const FastLiteral: i64 = 1
+private const FastWordLiteral: i64 = 2
+private const FastMultiLiteral: i64 = 3
+private const FastAsciiClassPlus: i64 = 4
+private const FastClassRunLiteral: i64 = 5
+private const FastLineLiteral: i64 = 6
+
+// D27 prefilter kinds (used when fast_kind == FastNone).
+private const PreNone: i64 = 0
+private const PreLiteralPrefix: i64 = 1
+private const PreMultiLiteralPrefix: i64 = 2
+private const PreAsciiFirstClass: i64 = 3
+private const PreInnerLiteral: i64 = 4
+private const PreClassDisjointInner: i64 = 5
+
+// D27 ASCII class SIMD descriptor kinds.
+private const ClsSimdNone: i64 = 0
+private const ClsSimdByte1: i64 = 1
+private const ClsSimdByte2: i64 = 2
+private const ClsSimdByte3: i64 = 3
+private const ClsSimdRanges: i64 = 4
+private const ClsSimdBytes: i64 = 5
+
+// D27 Byte NFA instruction ops (4 words per instruction: op, a, b, c).
+private const BOpMatch: i64 = 0
+private const BOpByteRange: i64 = 1
+private const BOpByteClass: i64 = 2
+private const BOpSplit: i64 = 3
+private const BOpJump: i64 = 4
+private const BOpAssert: i64 = 5
+
+// D27 DFA limits and transition sentinels.
+private const MaxByteNfaSourceSize: i64 = 512
+private const MaxByteNfaStates: i64 = 1536
+private const CompileFwdDfaStates: i64 = 512
+private const CompileFwdDfaCells: i64 = 16384
+private const CompileRevDfaStates: i64 = 256
+private const CompileRevDfaCells: i64 = 8192
+private const LazyDfaMaxStates: i64 = 2048
+private const LazyDfaHashSize: i64 = 4096
+private const DfaUnknown: i64 = 0
+private const DfaDead: i64 = -1
+private const DfaQuit: i64 = -2
+private const DfaMatchDead: i64 = -3
 
 private def failure :: own ErrorKind -> own i64 -> own string -> Error
 fn failure kind offset message = Error { kind: kind, offset: offset, message: message }
@@ -71,11 +171,32 @@ fn scalar16 text index =
 	elif is_high high && is_low (unit text (index + 1)) then ((high - 55296) * 1024 + unit text (index + 1) - 56320 + 65536) * 8 + 2
 	else high * 8 + 1
 
-private def scalar8 :: ref utf8string -> own i64 -> i64
-fn scalar8 text index =
-	if index < 0 || index >= text.length then -1 else
-		match Utf8String.decode_at index text with
-		| (value, next) -> (Utf8Char.to_u32 value as i64) * 8 + next - index
+/// Decodes one UTF-8 scalar at `index` in `bytes` as `scalar * 8 + width`, `-1` outside `bytes`, or
+/// `InvalidScalar * 8 + 1` on an invalid UTF-8 byte sequence (deterministic, zero allocation).
+private def scalar_bytes :: ref [ubyte] -> own i64 -> i64
+fn scalar_bytes bytes index =
+	if index < 0 || index >= bytes.length then -1
+	else
+		let b0 = bytes[index] as i64
+		if b0 < 128 then b0 * 8 + 1
+		elif b0 >= 194 && b0 <= 223 && index + 1 < bytes.length then
+			let b1 = bytes[index + 1] as i64
+			if (b1 &&& 192) == 128 then ((b0 &&& 31) * 64 + (b1 &&& 63)) * 8 + 2
+			else InvalidScalar * 8 + 1
+		elif b0 >= 224 && b0 <= 239 && index + 2 < bytes.length then
+			let b1 = bytes[index + 1] as i64
+			let b2 = bytes[index + 2] as i64
+			if (b1 &&& 192) == 128 && (b2 &&& 192) == 128 && (b0 != 224 || b1 >= 160) && (b0 != 237 || b1 < 160) then
+				((b0 &&& 15) * 4096 + (b1 &&& 63) * 64 + (b2 &&& 63)) * 8 + 3
+			else InvalidScalar * 8 + 1
+		elif b0 >= 240 && b0 <= 244 && index + 3 < bytes.length then
+			let b1 = bytes[index + 1] as i64
+			let b2 = bytes[index + 2] as i64
+			let b3 = bytes[index + 3] as i64
+			if (b1 &&& 192) == 128 && (b2 &&& 192) == 128 && (b3 &&& 192) == 128 && (b0 != 240 || b1 >= 144) && (b0 != 244 || b1 < 144) then
+				((b0 &&& 7) * 262144 + (b1 &&& 63) * 4096 + (b2 &&& 63) * 64 + (b3 &&& 63)) * 8 + 4
+			else InvalidScalar * 8 + 1
+		else InvalidScalar * 8 + 1
 
 /// The scalar that ends at `index`, or -1 at the start.
 private def before16 :: ref string -> own i64 -> i64
@@ -85,12 +206,21 @@ fn before16 text index =
 	elif is_low low && is_high (unit text (index - 2)) then (unit text (index - 2) - 55296) * 1024 + low - 56320 + 65536
 	else low
 
-private def before8 :: ref utf8string -> own i64 -> i64
-fn before8 text index =
-	if index <= 0 || index > text.length then -1 else
-		let mut start = index - 1
-		while start > 0 && (text[start] &&& 192ubyte) == 128ubyte do start = start - 1
-		scalar8 text start / 8
+/// The UTF-8 scalar that ends at `index` in `bytes`, `-1` at the start, or `InvalidScalar` when the bytes
+/// immediately preceding `index` are not a valid UTF-8 scalar.
+private def before_bytes :: ref [ubyte] -> own i64 -> i64
+fn before_bytes bytes index =
+	if index <= 0 || index > bytes.length then -1
+	else
+		let mut result = InvalidScalar
+		let mut k = 1
+		while k <= 4 && k <= index do
+			let here = scalar_bytes bytes (index - k)
+			if here >= 0 && (here % 8) == k && (here / 8) <= LastScalar then
+				result = here / 8
+				break
+			k = k + 1
+		result
 
 private def is_digit :: own i64 -> bool
 fn is_digit code = code >= 48 && code <= 57
@@ -822,6 +952,1536 @@ fn rec emit tree code node pc =
 				count = count + 1
 			next
 
+// ---- D27: Tier 0 AST Fast-Path & Prefilter Compiler ----
+
+private def is_surrogate :: own i64 -> bool
+fn is_surrogate code = code >= 55296 && code <= 57343
+
+private def push_utf8_scalar :: own i64 -> ref mut Vec<ubyte> -> unit
+fn push_utf8_scalar code out =
+	if code < 128 then Vec.push_mut (code as ubyte) out
+	elif code < 2048 then
+		Vec.push_mut ((192 ||| (code >>> 6)) as ubyte) out
+		Vec.push_mut ((128 ||| (code &&& 63)) as ubyte) out
+	elif code < 65536 then
+		Vec.push_mut ((224 ||| (code >>> 12)) as ubyte) out
+		Vec.push_mut ((128 ||| ((code >>> 6) &&& 63)) as ubyte) out
+		Vec.push_mut ((128 ||| (code &&& 63)) as ubyte) out
+	else
+		Vec.push_mut ((240 ||| (code >>> 18)) as ubyte) out
+		Vec.push_mut ((128 ||| ((code >>> 12) &&& 63)) as ubyte) out
+		Vec.push_mut ((128 ||| ((code >>> 6) &&& 63)) as ubyte) out
+		Vec.push_mut ((128 ||| (code &&& 63)) as ubyte) out
+
+private def push_utf16_scalar :: own i64 -> ref mut Vec<i16u> -> unit
+fn push_utf16_scalar code out =
+	if code < 65536 then Vec.push_mut (code as i16u) out
+	else
+		let adj = code - 65536
+		Vec.push_mut ((55296 + (adj >>> 10)) as i16u) out
+		Vec.push_mut ((56320 + (adj &&& 1023)) as i16u) out
+
+/// Byte frequency heuristic for UTF-8 SIMD anchor selection (lower = rarer = better anchor).
+/// Common UTF-8 lead bytes (e.g. 0xE3 in Japanese) and common continuation/ASCII bytes get high scores;
+/// trailing continuation bytes and uncommon ASCII bytes get low scores.
+private def byte_freq_rank :: own i64 -> i64
+fn byte_freq_rank b =
+	if b == 227 then 250
+	elif b == 129 || b == 130 || b == 128 || b == 131 then 240
+	elif b == 32 then 235
+	elif b >= 228 && b <= 233 then 220
+	elif b == 194 || b == 195 || b == 208 || b == 209 || b == 226 || b == 240 then 210
+	elif b == 101 || b == 116 || b == 97 || b == 111 || b == 105 || b == 110 || b == 115 || b == 114 || b == 104 || b == 10 then 190
+	elif b == 152 || b == 159 then 155
+	elif (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 44 || b == 46 || b == 45 then 135
+	elif b >= 132 && b <= 191 then 35
+	elif (b >= 65 && b <= 90) || b == 64 || b == 58 || b == 47 then 55
+	else 25
+
+/// Chooses two anchor offsets `(a1_off, a1_byte, a2_off, a2_byte)` for a literal of length >= 2.
+/// Pure ASCII literals use `(0, len - 1)` to dispatch directly to LLVM `Bytes.find_slice`;
+/// non-ASCII UTF-8 literals select the two rarest (preferably distinct, trailing continuation) bytes.
+private def pick_literal_anchors :: ref [ubyte] -> (i64 * ubyte * i64 * ubyte)
+fn pick_literal_anchors lit =
+	let len = lit.length
+	if len == 0 then (-1, 0ubyte, -1, 0ubyte)
+	elif len == 1 then (0, lit[0], -1, 0ubyte)
+	else
+		let mut has_non_ascii = false
+		let mut i = 0
+		while i < len do
+			if lit[i] >= 128ubyte then
+				has_non_ascii = true
+				break
+			i = i + 1
+		if !has_non_ascii then (0, lit[0], len - 1, lit[len - 1])
+		else
+			let mut best1_off = 0
+			let mut best1_rank = 1000
+			i = 0
+			while i < len do
+				let b = lit[i] as i64
+				let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192ubyte) != 128ubyte)
+				let rank = byte_freq_rank b - (if is_last_cont then 15 else 0)
+				if rank < best1_rank then
+					best1_rank = rank
+					best1_off = i
+				i = i + 1
+			let b1 = lit[best1_off]
+			let mut best2_off = if best1_off == 0 then len - 1 else 0
+			let mut best2_rank = 1000
+			i = 0
+			while i < len do
+				if i != best1_off then
+					let b = lit[i] as i64
+					let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192ubyte) != 128ubyte)
+					let same_penalty = if lit[i] == b1 then 40 else 0
+					let rank = byte_freq_rank b - (if is_last_cont then 15 else 0) + same_penalty
+					if rank < best2_rank then
+						best2_rank = rank
+						best2_off = i
+				i = i + 1
+			(best1_off, b1, best2_off, lit[best2_off])
+
+private def unwrap_node :: ref [i64] -> own i64 -> i64
+fn unwrap_node nodes id =
+	let mut cur = id
+	while nodes[cur] == NodeGroup do cur = nodes[cur + 2]
+	cur
+
+private def rec flatten_concat :: ref [i64] -> own i64 -> ref mut Vec<i64> -> unit
+fn rec flatten_concat nodes id out =
+	let cur = unwrap_node nodes id
+	let kind = nodes[cur]
+	if kind == NodeEmpty then ()
+	elif kind == NodeConcat then
+		let count = nodes[cur + 1]
+		let mut i = 0
+		while i < count do
+			flatten_concat nodes nodes[cur + 6 + i] out
+			i = i + 1
+	else Vec.push_mut cur out
+
+/// Extracts a pure surrogate-free literal scalar list from `node`, returning `true` if `node` is a
+/// non-empty pure literal (unwrapping groups and concats).
+private def rec collect_literal_scalars :: ref [i64] -> own i64 -> ref mut Vec<i64> -> bool
+fn rec collect_literal_scalars nodes id out =
+	let cur = unwrap_node nodes id
+	let kind = nodes[cur]
+	if kind == NodeEmpty then true
+	elif kind == NodeChar then
+		let code = nodes[cur + 1]
+		if is_surrogate code then false
+		else
+			Vec.push_mut code out
+			true
+	elif kind == NodeConcat then
+		let count = nodes[cur + 1]
+		let mut ok = true
+		let mut i = 0
+		while ok && i < count do
+			ok = collect_literal_scalars nodes nodes[cur + 6 + i] out
+			i = i + 1
+		ok
+	else false
+
+private def encode_scalars :: ref Vec<i64> -> ([ubyte] * string)
+fn encode_scalars scalars =
+	let n = Vec.length scalars
+	let mut u8v: Vec<ubyte> = Vec.with_capacity n
+	let mut u16v: Vec<i16u> = Vec.with_capacity n
+	let mut i = 0
+	while i < n do
+		let c = scalars[i]
+		push_utf8_scalar c (ref mut u8v)
+		push_utf16_scalar c (ref mut u16v)
+		i = i + 1
+	(Vec.to_array u8v, String.from_code_units (Vec.to_array u16v))
+
+private record AsciiClassInfo {
+	ok: bool,
+	table: [ubyte],
+	simd_kind: i64,
+	simd_count: i64,
+	simd_p: [ubyte]
+}
+
+private def empty_ascii_class :: unit -> AsciiClassInfo
+fn empty_ascii_class _ = AsciiClassInfo { ok: false, table: [], simd_kind: ClsSimdNone, simd_count: 0, simd_p: [] }
+
+/// If `node` (unwrapping groups) is a non-empty pure-ASCII character or class (all scalars < 128),
+/// returns its 256-byte membership table and compact SIMD predicate.
+private def extract_ascii_class :: ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> AsciiClassInfo
+fn extract_ascii_class nodes classes ranges id =
+	let cur = unwrap_node nodes id
+	let kind = nodes[cur]
+	let mut table = new [ubyte](256, \_ -> 0ubyte)
+	let mut ok = false
+	if kind == NodeChar then
+		let c = nodes[cur + 1]
+		if c >= 0 && c < 128 then
+			table[c] = 1ubyte
+			ok = true
+	elif kind == NodeClass then
+		let cid = nodes[cur + 1]
+		let start = classes[2 * cid]
+		let count = classes[2 * cid + 1]
+		if count > 0 then
+			let mut all_ascii = true
+			let mut i = 0
+			while i < count do
+				let lo = ranges[start + 2 * i]
+				let hi = ranges[start + 2 * i + 1]
+				if lo < 0 || hi >= 128 then
+					all_ascii = false
+					break
+				let mut b = lo
+				while b <= hi do
+					table[b] = 1ubyte
+					b = b + 1
+				i = i + 1
+			ok = all_ascii
+	if !ok then empty_ascii_class ()
+	else
+		let mut total = 0
+		let mut bytes_v: Vec<ubyte> = Vec.empty()
+		let mut ranges_v: Vec<ubyte> = Vec.empty()
+		let mut b = 0
+		while b < 128 do
+			if table[b] != 0ubyte then
+				let lo = b
+				while b < 128 && table[b] != 0ubyte do
+					if total < 8 then Vec.push_mut (b as ubyte) (ref mut bytes_v)
+					total = total + 1
+					b = b + 1
+				let hi = b - 1
+				if Vec.length (ref ranges_v) < 8 then
+					Vec.push_mut (lo as ubyte) (ref mut ranges_v)
+					Vec.push_mut (hi as ubyte) (ref mut ranges_v)
+			else b = b + 1
+		let run_count = Vec.length (ref ranges_v) / 2
+		// Re-count total runs accurately in case > 4.
+		let mut total_runs = 0
+		b = 0
+		while b < 128 do
+			if table[b] != 0ubyte then
+				total_runs = total_runs + 1
+				while b < 128 && table[b] != 0ubyte do b = b + 1
+			else b = b + 1
+		if total == 1 then AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdByte1, simd_count: 1, simd_p: Vec.to_array bytes_v }
+		elif total == 2 then AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdByte2, simd_count: 2, simd_p: Vec.to_array bytes_v }
+		elif total == 3 then AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdByte3, simd_count: 3, simd_p: Vec.to_array bytes_v }
+		elif total_runs >= 1 && total_runs <= 4 then AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdRanges, simd_count: run_count, simd_p: Vec.to_array ranges_v }
+		elif total <= 8 then AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdBytes, simd_count: total, simd_p: Vec.to_array bytes_v }
+		else AsciiClassInfo { ok: true, table: table, simd_kind: ClsSimdNone, simd_count: 0, simd_p: [] }
+
+private record MultiLitInfo {
+	ok: bool,
+	bytes: [ubyte],
+	off: [i64],
+	len: [i64],
+	u16: [string],
+	anchor_off: i64,
+	min_len: i64,
+	anchors: [ubyte],
+	bucket_off: [i64],
+	bucket_len: [i64],
+	bucket_ids: [i64]
+}
+
+private def empty_multi_lit :: unit -> MultiLitInfo
+fn empty_multi_lit _ = MultiLitInfo {
+	ok: false, bytes: [], off: [], len: [], u16: [],
+	anchor_off: 0, min_len: 0, anchors: [],
+	bucket_off: [], bucket_len: [], bucket_ids: []
+}
+
+/// Extracts a 2..=32 non-empty pure-literal alternation with optimal SIMD anchor offset (<= 8 distinct anchor bytes)
+/// and a 256-entry bucket table preserving exact leftmost-first alternation order.
+private def extract_multi_literal :: ref [i64] -> own i64 -> MultiLitInfo
+fn extract_multi_literal nodes alt_id =
+	let cur = unwrap_node nodes alt_id
+	if nodes[cur] != NodeAlternate then empty_multi_lit ()
+	else
+		let count = nodes[cur + 1]
+		if count < 2 || count > 32 then empty_multi_lit ()
+		else
+			let mut all_bytes: Vec<ubyte> = Vec.empty()
+			let mut offs: Vec<i64> = Vec.with_capacity count
+			let mut lens: Vec<i64> = Vec.with_capacity count
+			let mut u16s: Vec<string> = Vec.with_capacity count
+			let mut min_len = 1000000
+			let mut ok = true
+			let mut i = 0
+			while ok && i < count do
+				let mut sc: Vec<i64> = Vec.empty()
+				if !collect_literal_scalars nodes nodes[cur + 6 + i] (ref mut sc) || Vec.length (ref sc) == 0 then
+					ok = false
+				else
+					match encode_scalars (ref sc) with
+					| (b8, s16) ->
+						let o = Vec.length (ref all_bytes)
+						Vec.push_mut o (ref mut offs)
+						Vec.push_mut b8.length (ref mut lens)
+						if b8.length < min_len then min_len = b8.length
+						Vec.extend_slice (ref b8) (ref mut all_bytes)
+						Vec.push_mut s16 (ref mut u16s)
+				i = i + 1
+			if !ok || min_len <= 0 then empty_multi_lit ()
+			else
+				let flat = Vec.to_array all_bytes
+				let off_arr = Vec.to_array offs
+				let len_arr = Vec.to_array lens
+				// Pick anchor offset in 0 ..< min(min_len, 16) with <= 8 distinct bytes and lowest combined frequency rank.
+				let max_off = if min_len < 16 then min_len else 16
+				let mut best_off = -1
+				let mut best_score = 1000000000
+				let mut d = 0
+				while d < max_off do
+					let mut seen = new [ubyte](256, \_ -> 0ubyte)
+					let mut distinct = 0
+					let mut score = 0
+					let mut k = 0
+					while k < count do
+						let b = flat[off_arr[k] + d] as i64
+						if seen[b] == 0ubyte then
+							seen[b] = 1ubyte
+							distinct = distinct + 1
+							score = score + byte_freq_rank b
+						k = k + 1
+					if distinct >= 1 && distinct <= 8 then
+						// Slight bias toward offset 0 when scores tie so ASCII prefixes scan from index 0.
+						let adj = score + (if d == 0 then 0 else 5)
+						if adj < best_score then
+							best_score = adj
+							best_off = d
+					d = d + 1
+				if best_off < 0 then empty_multi_lit ()
+				else
+					let mut seen = new [ubyte](256, \_ -> 0ubyte)
+					let mut anchors_v: Vec<ubyte> = Vec.empty()
+					let mut bcounts = new [i64](256, \_ -> 0)
+					let mut k = 0
+					while k < count do
+						let b = flat[off_arr[k] + best_off] as i64
+						if seen[b] == 0ubyte then
+							seen[b] = 1ubyte
+							Vec.push_mut (b as ubyte) (ref mut anchors_v)
+						bcounts[b] = bcounts[b] + 1
+						k = k + 1
+					let mut boff = new [i64](256, \_ -> 0)
+					let mut bcur = new [i64](256, \_ -> 0)
+					let mut total = 0
+					let mut b = 0
+					while b < 256 do
+						boff[b] = total
+						bcur[b] = total
+						total = total + bcounts[b]
+						b = b + 1
+					let mut bids = new [i64](total, \_ -> 0)
+					k = 0
+					while k < count do
+						let byte_val = flat[off_arr[k] + best_off] as i64
+						let slot = bcur[byte_val]
+						bids[slot] = k
+						bcur[byte_val] = slot + 1
+						k = k + 1
+					MultiLitInfo {
+						ok: true,
+						bytes: flat,
+						off: off_arr,
+						len: len_arr,
+						u16: Vec.to_array u16s,
+						anchor_off: best_off,
+						min_len: min_len,
+						anchors: Vec.to_array anchors_v,
+						bucket_off: boff,
+						bucket_len: bcounts,
+						bucket_ids: bids
+					}
+
+private record FastPlan {
+	fast_kind: i64,
+	fast_min: i64,
+	fast_word_class: i64,
+	lit_utf8: [ubyte],
+	lit_utf16: string,
+	a1_off: i64,
+	a1_byte: ubyte,
+	a2_off: i64,
+	a2_byte: ubyte,
+	mlit: MultiLitInfo,
+	cls: AsciiClassInfo,
+	pre_kind: i64
+}
+
+private def is_word_assert :: ref [i64] -> own i64 -> i64
+fn is_word_assert nodes id =
+	let cur = unwrap_node nodes id
+	if nodes[cur] == NodeAssert && nodes[cur + 1] == 4 then nodes[cur + 2] else -1
+
+private def in_raw_class :: ref [i64] -> ref [i64] -> own i64 -> own i64 -> bool
+fn in_raw_class classes ranges cid code =
+	let start = classes[2 * cid]
+	let count = classes[2 * cid + 1]
+	let mut low = 0
+	let mut high = count
+	while low < high do
+		let middle = (low + high) / 2
+		if ranges[start + 2 * middle + 1] < code then low = middle + 1 else high = middle
+	low < count && ranges[start + 2 * low] <= code
+
+/// Extracts the Tier 0 fast-path classification or Tier 0 prefilter from the parsed AST.
+private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> FastPlan
+fn build_fast_plan nodes root classes ranges =
+	let mut seq: Vec<i64> = Vec.empty()
+	flatten_concat nodes root (ref mut seq)
+	let slen = Vec.length (ref seq)
+	let mut plan = FastPlan {
+		fast_kind: FastNone,
+		fast_min: 0,
+		fast_word_class: -1,
+		lit_utf8: [],
+		lit_utf16: "",
+		a1_off: -1,
+		a1_byte: 0ubyte,
+		a2_off: -1,
+		a2_byte: 0ubyte,
+		mlit: empty_multi_lit (),
+		cls: empty_ascii_class (),
+		pre_kind: PreNone
+	}
+	if slen == 0 then plan
+	else
+		// 1. Exact single literal.
+		let mut all_sc: Vec<i64> = Vec.empty()
+		if collect_literal_scalars nodes root (ref mut all_sc) && Vec.length (ref all_sc) > 0 then
+			match encode_scalars (ref all_sc) with
+			| (b8, s16) ->
+				match pick_literal_anchors (ref b8) with
+				| (a1o, a1b, a2o, a2b) ->
+					plan = FastPlan {
+						fast_kind: FastLiteral, fast_min: 0, fast_word_class: -1,
+						lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+						mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreNone
+					}
+		// 2. Word-bounded literal: \b<literal>\b.
+		elif slen >= 3 && is_word_assert nodes seq[0] >= 0 && is_word_assert nodes seq[slen - 1] == is_word_assert nodes seq[0] then
+			let wcls = is_word_assert nodes seq[0]
+			let mut mid_sc: Vec<i64> = Vec.empty()
+			let mut ok_mid = true
+			let mut idx = 1
+			while ok_mid && idx < slen - 1 do
+				ok_mid = collect_literal_scalars nodes seq[idx] (ref mut mid_sc)
+				idx = idx + 1
+			if ok_mid && Vec.length (ref mid_sc) > 0 then
+				match encode_scalars (ref mid_sc) with
+				| (b8, s16) ->
+					match pick_literal_anchors (ref b8) with
+					| (a1o, a1b, a2o, a2b) ->
+						plan = FastPlan {
+							fast_kind: FastWordLiteral, fast_min: 0, fast_word_class: wcls,
+							lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+							mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreNone
+						}
+		// 3. Exact multi-literal alternation: L0|L1|...|Lk.
+		if plan.fast_kind == FastNone && slen == 1 then
+			let ml = extract_multi_literal nodes seq[0]
+			if ml.ok then
+				plan = FastPlan {
+					fast_kind: FastMultiLiteral, fast_min: 0, fast_word_class: -1,
+					lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+					mlit: ml, cls: empty_ascii_class (), pre_kind: PreNone
+				}
+		// 4. Pure ASCII class loop: C+ / C{min,} (greedy, min >= 1).
+		if plan.fast_kind == FastNone && slen == 1 then
+			let n0 = seq[0]
+			if nodes[n0] == NodeRepeat && nodes[n0 + 2] >= 1 && nodes[n0 + 3] < 0 && nodes[n0 + 4] == 1 then
+				let ci = extract_ascii_class nodes classes ranges nodes[n0 + 1]
+				if ci.ok then
+					plan = FastPlan {
+						fast_kind: FastAsciiClassPlus, fast_min: nodes[n0 + 2], fast_word_class: -1,
+						lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+						mlit: empty_multi_lit (), cls: ci, pre_kind: PreNone
+					}
+		// 5. Pure ASCII class loop + literal suffix: C{min,} + lit (greedy, min >= 0).
+		if plan.fast_kind == FastNone && slen >= 2 then
+			let n0 = seq[0]
+			if nodes[n0] == NodeRepeat && nodes[n0 + 2] >= 0 && nodes[n0 + 3] < 0 && nodes[n0 + 4] == 1 then
+				let ci = extract_ascii_class nodes classes ranges nodes[n0 + 1]
+				if ci.ok then
+					let mut suf_sc: Vec<i64> = Vec.empty()
+					let mut ok_suf = true
+					let mut idx = 1
+					while ok_suf && idx < slen do
+						ok_suf = collect_literal_scalars nodes seq[idx] (ref mut suf_sc)
+						idx = idx + 1
+					if ok_suf && Vec.length (ref suf_sc) > 0 then
+						match encode_scalars (ref suf_sc) with
+						| (b8, s16) ->
+							match pick_literal_anchors (ref b8) with
+							| (a1o, a1b, a2o, a2b) ->
+								plan = FastPlan {
+									fast_kind: FastClassRunLiteral, fast_min: nodes[n0 + 2], fast_word_class: -1,
+									lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+									mlit: empty_multi_lit (), cls: ci, pre_kind: PreNone
+								}
+		// 5b. Multiline line-start literal: (?m)^<literal>.
+		if plan.fast_kind == FastNone && slen >= 2 && nodes[seq[0]] == NodeAssert && nodes[seq[0] + 1] == 2 then
+			let mut line_sc: Vec<i64> = Vec.empty()
+			let mut ok_line = true
+			let mut idx = 1
+			while ok_line && idx < slen do
+				ok_line = collect_literal_scalars nodes seq[idx] (ref mut line_sc)
+				idx = idx + 1
+			if ok_line && Vec.length (ref line_sc) > 0 then
+				match encode_scalars (ref line_sc) with
+				| (b8, s16) ->
+					match pick_literal_anchors (ref b8) with
+					| (a1o, a1b, a2o, a2b) ->
+						plan = FastPlan {
+							fast_kind: FastLineLiteral, fast_min: 0, fast_word_class: -1,
+							lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+							mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreNone
+						}
+		// 6. General-pattern prefilters (skip if leading \A/^ anchor).
+		let is_start_anchored = nodes[seq[0]] == NodeAssert && nodes[seq[0] + 1] == 0
+		if plan.fast_kind == FastNone && !is_start_anchored then
+			// 6a. Leading literal prefix.
+			let mut pre_sc: Vec<i64> = Vec.empty()
+			let mut idx = 0
+			while idx < slen do
+				let mut one_sc: Vec<i64> = Vec.empty()
+				if collect_literal_scalars nodes seq[idx] (ref mut one_sc) then
+					let mut j = 0
+					while j < Vec.length (ref one_sc) do
+						Vec.push_mut one_sc[j] (ref mut pre_sc)
+						j = j + 1
+					idx = idx + 1
+				else break
+			if Vec.length (ref pre_sc) > 0 then
+				match encode_scalars (ref pre_sc) with
+				| (b8, s16) ->
+					match pick_literal_anchors (ref b8) with
+					| (a1o, a1b, a2o, a2b) ->
+						plan = FastPlan {
+							fast_kind: FastNone, fast_min: 0, fast_word_class: -1,
+							lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+							mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreLiteralPrefix
+						}
+			// 6b. Leading multi-literal prefix.
+			if plan.pre_kind == PreNone then
+				let ml = extract_multi_literal nodes seq[0]
+				if ml.ok then
+					plan = FastPlan {
+						fast_kind: FastNone, fast_min: 0, fast_word_class: -1,
+						lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+						mlit: ml, cls: empty_ascii_class (), pre_kind: PreMultiLiteralPrefix
+					}
+			// 6b2. Unbounded greedy class C{min,} followed immediately by a disjoint required literal (e.g. (\w+)@(\w+)).
+			if plan.pre_kind == PreNone && slen >= 2 then
+				let n0 = seq[0]
+				if nodes[n0] == NodeRepeat && nodes[n0 + 2] >= 1 && nodes[n0 + 3] < 0 && nodes[n0 + 4] == 1 then
+					let body0 = unwrap_node nodes nodes[n0 + 1]
+					if nodes[body0] == NodeClass then
+						let cid = nodes[body0 + 1]
+						let mut lit_sc: Vec<i64> = Vec.empty()
+						idx = 1
+						while idx < slen do
+							let mut one_sc: Vec<i64> = Vec.empty()
+							if collect_literal_scalars nodes seq[idx] (ref mut one_sc) && Vec.length (ref one_sc) > 0 then
+								let mut j = 0
+								while j < Vec.length (ref one_sc) do
+									Vec.push_mut one_sc[j] (ref mut lit_sc)
+									j = j + 1
+								idx = idx + 1
+							else break
+						if Vec.length (ref lit_sc) > 0 && !(in_raw_class classes ranges cid lit_sc[0]) then
+							match encode_scalars (ref lit_sc) with
+							| (b8, s16) ->
+								match pick_literal_anchors (ref b8) with
+								| (a1o, a1b, a2o, a2b) ->
+									plan = FastPlan {
+										fast_kind: FastNone, fast_min: nodes[n0 + 2], fast_word_class: cid,
+										lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+										mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreClassDisjointInner
+									}
+			// 6c. Required inner literal (longest contiguous pure literal in top-level concat, e.g. "@" or "://").
+			if plan.pre_kind == PreNone && slen >= 2 then
+				let mut best_sc: Vec<i64> = Vec.empty()
+				let mut cur_sc: Vec<i64> = Vec.empty()
+				idx = 0
+				while idx < slen do
+					let mut one_sc: Vec<i64> = Vec.empty()
+					if collect_literal_scalars nodes seq[idx] (ref mut one_sc) && Vec.length (ref one_sc) > 0 then
+						let mut j = 0
+						while j < Vec.length (ref one_sc) do
+							Vec.push_mut one_sc[j] (ref mut cur_sc)
+							j = j + 1
+					else
+						if Vec.length (ref cur_sc) > Vec.length (ref best_sc) then
+							best_sc = cur_sc
+							cur_sc = Vec.empty()
+						else cur_sc = Vec.clear cur_sc
+					idx = idx + 1
+				if Vec.length (ref cur_sc) > Vec.length (ref best_sc) then best_sc = cur_sc
+				if Vec.length (ref best_sc) > 0 then
+					match encode_scalars (ref best_sc) with
+					| (b8, s16) ->
+						match pick_literal_anchors (ref b8) with
+						| (a1o, a1b, a2o, a2b) ->
+							plan = FastPlan {
+								fast_kind: FastNone, fast_min: 0, fast_word_class: -1,
+								lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+								mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PreInnerLiteral
+							}
+			// 6d. Leading ASCII start class (single class or C{min >= 1, ...}).
+			if plan.pre_kind == PreNone then
+				let n0 = seq[0]
+				let target =
+					if nodes[n0] == NodeRepeat && nodes[n0 + 2] >= 1 then nodes[n0 + 1]
+					else n0
+				let ci = extract_ascii_class nodes classes ranges target
+				if ci.ok then
+					plan = FastPlan {
+						fast_kind: FastNone, fast_min: 0, fast_word_class: -1,
+						lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+						mlit: empty_multi_lit (), cls: ci, pre_kind: PreAsciiFirstClass
+					}
+		plan
+
+// ---- D27: Tier 1 UTF-8 Byte NFA & Eager/Lazy Byte DFA Compiler ----
+
+private def scalar_utf8_len :: own i64 -> i64
+fn scalar_utf8_len code =
+	if code < 128 then 1
+	elif code < 2048 then 2
+	elif code < 65536 then 3
+	else 4
+
+private def utf8_byte_at :: own i64 -> own i64 -> own i64 -> i64
+fn utf8_byte_at code len idx =
+	if len == 1 then code
+	elif len == 2 then (if idx == 0 then 192 ||| (code >>> 6) else 128 ||| (code &&& 63))
+	elif len == 3 then
+		if idx == 0 then 224 ||| (code >>> 12)
+		elif idx == 1 then 128 ||| ((code >>> 6) &&& 63)
+		else 128 ||| (code &&& 63)
+	else
+		if idx == 0 then 240 ||| (code >>> 18)
+		elif idx == 1 then 128 ||| ((code >>> 12) &&& 63)
+		elif idx == 2 then 128 ||| ((code >>> 6) &&& 63)
+		else 128 ||| (code &&& 63)
+
+/// Splits an equal-UTF-8-length scalar closed range `[lo, hi]` into rectangular sub-ranges `[a, b]`
+/// pushed as `a, b` pairs into `out` (Russ Cox UTF-8 range splitting).
+private def split_utf8_equal :: own i64 -> own i64 -> own i64 -> ref mut Vec<i64> -> unit
+fn split_utf8_equal lo hi len out =
+	let mut a = lo
+	let mut b = hi
+	let mut tails: Vec<i64> = Vec.empty()
+	let mut shift = 6
+	while shift < 6 * len do
+		let mask = (1 <<< shift) - 1
+		if (a &&& mask) != 0 && (a ||| mask) <= b then
+			Vec.push_mut a out
+			Vec.push_mut (a ||| mask) out
+			a = (a ||| mask) + 1
+		shift = shift + 6
+	shift = 6
+	while shift < 6 * len do
+		let mask = (1 <<< shift) - 1
+		let inv = ~~~mask
+		if (b &&& mask) != mask && (b &&& inv) >= a then
+			Vec.push_mut (b &&& inv) (ref mut tails)
+			Vec.push_mut b (ref mut tails)
+			b = (b &&& inv) - 1
+		shift = shift + 6
+	if a <= b then
+		Vec.push_mut a out
+		Vec.push_mut b out
+	let mut ti = Vec.length (ref tails) - 2
+	while ti >= 0 do
+		Vec.push_mut tails[ti] out
+		Vec.push_mut tails[ti + 1] out
+		ti = ti - 2
+
+/// Splits a Unicode scalar closed range `[lo, hi]` (excluding surrogates 0xD800..0xDFFF) into
+/// equal-byte-length rectangular UTF-8 sub-ranges pushed as `a, b` pairs into `out`.
+private def split_scalar_range_utf8 :: own i64 -> own i64 -> ref mut Vec<i64> -> unit
+fn split_scalar_range_utf8 lo hi out =
+	let mut cur = lo
+	while cur <= hi do
+		if cur >= 55296 && cur <= 57343 then cur = 57344
+		else
+			let top =
+				if cur < 128 then (if hi < 127 then hi else 127)
+				elif cur < 2048 then (if hi < 2047 then hi else 2047)
+				elif cur < 55296 then (if hi < 55295 then hi else 55295)
+				elif cur < 65536 then (if hi < 65535 then hi else 65535)
+				else hi
+			split_utf8_equal cur top (scalar_utf8_len cur) out
+			cur = top + 1
+
+private record BnfaBuilder {
+	code: Vec<i64>,
+	bclasses: Vec<i64>,
+	overflow: bool
+}
+
+private def bnfa_push :: ref mut BnfaBuilder -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn bnfa_push b op x y z =
+	let pc = Vec.length (ref b.code) / 4
+	if pc >= MaxByteNfaStates then
+		b.overflow = true
+		0
+	else
+		Vec.push_mut op (ref mut b.code)
+		Vec.push_mut x (ref mut b.code)
+		Vec.push_mut y (ref mut b.code)
+		Vec.push_mut z (ref mut b.code)
+		pc
+
+private def bnfa_patch :: ref mut BnfaBuilder -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit
+fn bnfa_patch b pc op x y z =
+	if !b.overflow then
+		let base = 4 * pc
+		let view = Vec.as_mut_slice (ref mut b.code)
+		Array.write base op view
+		Array.write (base + 1) x view
+		Array.write (base + 2) y view
+		Array.write (base + 3) z view
+
+private def bnfa_add_bclass :: ref mut BnfaBuilder -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn bnfa_add_bclass b w0 w1 w2 w3 =
+	let id = Vec.length (ref b.bclasses) / 4
+	Vec.push_mut w0 (ref mut b.bclasses)
+	Vec.push_mut w1 (ref mut b.bclasses)
+	Vec.push_mut w2 (ref mut b.bclasses)
+	Vec.push_mut w3 (ref mut b.bclasses)
+	id
+
+private def bnfa_emit_rect :: ref mut BnfaBuilder -> own i64 -> own i64 -> own i64 -> own bool -> own i64 -> own i64 -> own i64 -> i64
+fn bnfa_emit_rect b lo hi out_pc rev t1 t2 t3 =
+	let len = scalar_utf8_len lo
+	if !rev then
+		let l0 = utf8_byte_at lo len 0
+		let h0 = utf8_byte_at hi len 0
+		if len == 1 then bnfa_push b BOpByteRange l0 h0 out_pc
+		elif len == 2 then
+			let l1 = utf8_byte_at lo len 1
+			let h1 = utf8_byte_at hi len 1
+			let s1 = if l1 == 128 && h1 == 191 && t1 >= 0 then t1 else bnfa_push b BOpByteRange l1 h1 out_pc
+			bnfa_push b BOpByteRange l0 h0 s1
+		elif len == 3 then
+			let l1 = utf8_byte_at lo len 1
+			let h1 = utf8_byte_at hi len 1
+			let l2 = utf8_byte_at lo len 2
+			let h2 = utf8_byte_at hi len 2
+			let s1 =
+				if l1 == 128 && h1 == 191 && l2 == 128 && h2 == 191 && t2 >= 0 then t2
+				else
+					let s2 = if l2 == 128 && h2 == 191 && t1 >= 0 then t1 else bnfa_push b BOpByteRange l2 h2 out_pc
+					bnfa_push b BOpByteRange l1 h1 s2
+			bnfa_push b BOpByteRange l0 h0 s1
+		else
+			let l1 = utf8_byte_at lo len 1
+			let h1 = utf8_byte_at hi len 1
+			let l2 = utf8_byte_at lo len 2
+			let h2 = utf8_byte_at hi len 2
+			let l3 = utf8_byte_at lo len 3
+			let h3 = utf8_byte_at hi len 3
+			let s1 =
+				if l1 == 128 && h1 == 191 && l2 == 128 && h2 == 191 && l3 == 128 && h3 == 191 && t3 >= 0 then t3
+				else
+					let s2 =
+						if l2 == 128 && h2 == 191 && l3 == 128 && h3 == 191 && t2 >= 0 then t2
+						else
+							let s3 = if l3 == 128 && h3 == 191 && t1 >= 0 then t1 else bnfa_push b BOpByteRange l3 h3 out_pc
+							bnfa_push b BOpByteRange l2 h2 s3
+					bnfa_push b BOpByteRange l1 h1 s2
+			bnfa_push b BOpByteRange l0 h0 s1
+	else
+		let mut cur = out_pc
+		let mut idx = 0
+		while idx < len do
+			let lb = utf8_byte_at lo len idx
+			let hb = utf8_byte_at hi len idx
+			cur = bnfa_push b BOpByteRange lb hb cur
+			idx = idx + 1
+		cur
+
+/// Emits UTF-8 byte ranges for a slice of scalar ranges `[lo, hi, ...]` exiting to `out_pc`.
+/// All 1-byte ASCII ranges merge into one `BOpByteClass`; multi-byte ranges share `[0x80..0xBF]` tails.
+private def bnfa_emit_scalar_ranges :: ref mut BnfaBuilder -> ref [i64] -> own i64 -> own i64 -> own i64 -> own bool -> i64
+fn bnfa_emit_scalar_ranges b ranges start count out_pc rev =
+	let mut ascii_w0 = 0
+	let mut ascii_w1 = 0
+	let mut multi: Vec<i64> = Vec.empty()
+	let mut has_1 = false
+	let mut i = 0
+	while i < count do
+		let lo = ranges[start + 2 * i]
+		let hi = ranges[start + 2 * i + 1]
+		if lo < 128 then
+			let a_hi = if hi < 127 then hi else 127
+			let mut byte_val = lo
+			while byte_val <= a_hi do
+				if byte_val < 64 then ascii_w0 = ascii_w0 ||| (1 <<< byte_val)
+				else ascii_w1 = ascii_w1 ||| (1 <<< (byte_val - 64))
+				has_1 = true
+				byte_val = byte_val + 1
+		if hi >= 128 then
+			let m_lo = if lo < 128 then 128 else lo
+			split_scalar_range_utf8 m_lo hi (ref mut multi)
+		i = i + 1
+	let mcount = Vec.length (ref multi) / 2
+	let mut t1 = -1
+	let mut t2 = -1
+	let mut t3 = -1
+	if !rev && mcount > 0 then
+		let mut max_len = 0
+		i = 0
+		while i < mcount do
+			let ml = scalar_utf8_len multi[2 * i]
+			if ml > max_len then max_len = ml
+			i = i + 1
+		if max_len >= 2 then t1 = bnfa_push b BOpByteRange 128 191 out_pc
+		if max_len >= 3 then t2 = bnfa_push b BOpByteRange 128 191 t1
+		if max_len >= 4 then t3 = bnfa_push b BOpByteRange 128 191 t2
+	let mut branches: Vec<i64> = Vec.empty()
+	if has_1 then
+		let cid = bnfa_add_bclass b ascii_w0 ascii_w1 0 0
+		Vec.push_mut (bnfa_push b BOpByteClass cid 0 out_pc) (ref mut branches)
+	i = 0
+	while !b.overflow && i < mcount do
+		let entry = bnfa_emit_rect b multi[2 * i] multi[2 * i + 1] out_pc rev t1 t2 t3
+		Vec.push_mut entry (ref mut branches)
+		i = i + 1
+	let nb = Vec.length (ref branches)
+	if nb == 0 then
+		// Empty class (e.g. only surrogates): dead byte range (lo > hi).
+		bnfa_push b BOpByteRange 255 0 out_pc
+	else
+		let mut cur = branches[nb - 1]
+		let mut k = nb - 2
+		while !b.overflow && k >= 0 do
+			cur = bnfa_push b BOpSplit branches[k] cur 0
+			k = k - 1
+		cur
+
+private def flip_assert :: own i64 -> i64
+fn flip_assert kind =
+	if kind == 0 then 1
+	elif kind == 1 then 0
+	elif kind == 2 then 3
+	elif kind == 3 then 2
+	else kind
+
+/// Continuation-style UTF-8 Byte NFA compiler: emits `node` exiting to `out_pc` and returns its entry PC.
+private def rec emit_bnfa :: ref mut BnfaBuilder -> ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own bool -> i64
+fn rec emit_bnfa b nodes classes ranges id out_pc rev =
+	if b.overflow then out_pc
+	else
+		let kind = nodes[id]
+		let a = nodes[id + 1]
+		let bv = nodes[id + 2]
+		if kind == NodeEmpty then out_pc
+		elif kind == NodeGroup then emit_bnfa b nodes classes ranges bv out_pc rev
+		elif kind == NodeChar then
+			let len = scalar_utf8_len a
+			if !rev then
+				let mut cur = out_pc
+				let mut idx = len - 1
+				while idx >= 0 do
+					let byte_val = utf8_byte_at a len idx
+					cur = bnfa_push b BOpByteRange byte_val byte_val cur
+					idx = idx - 1
+				cur
+			else
+				let mut cur = out_pc
+				let mut idx = 0
+				while idx < len do
+					let byte_val = utf8_byte_at a len idx
+					cur = bnfa_push b BOpByteRange byte_val byte_val cur
+					idx = idx + 1
+				cur
+		elif kind == NodeClass then
+			bnfa_emit_scalar_ranges b ranges classes[2 * a] classes[2 * a + 1] out_pc rev
+		elif kind == NodeAny then
+			let any_ranges = if a == 1 then [0, LastScalar] else [0, 9, 11, LastScalar]
+			bnfa_emit_scalar_ranges b (ref any_ranges) 0 (any_ranges.length / 2) out_pc rev
+		elif kind == NodeAssert then
+			let ak = if rev then flip_assert a else a
+			bnfa_push b BOpAssert ak 0 out_pc
+		elif kind == NodeConcat then
+			let mut cur = out_pc
+			if !rev then
+				let mut idx = a - 1
+				while !b.overflow && idx >= 0 do
+					cur = emit_bnfa b nodes classes ranges nodes[id + 6 + idx] cur false
+					idx = idx - 1
+			else
+				let mut idx = 0
+				while !b.overflow && idx < a do
+					cur = emit_bnfa b nodes classes ranges nodes[id + 6 + idx] cur true
+					idx = idx + 1
+			cur
+		elif kind == NodeAlternate then
+			let mut cur = emit_bnfa b nodes classes ranges nodes[id + 6 + a - 1] out_pc rev
+			let mut idx = a - 2
+			while !b.overflow && idx >= 0 do
+				let left = emit_bnfa b nodes classes ranges nodes[id + 6 + idx] out_pc rev
+				cur = bnfa_push b BOpSplit left cur 0
+				idx = idx - 1
+			cur
+		else
+			let maximum = nodes[id + 3]
+			let greedy = nodes[id + 4] == 1
+			if maximum < 0 && bv == 0 then
+				let sp = bnfa_push b BOpSplit 0 0 0
+				let body = emit_bnfa b nodes classes ranges a sp rev
+				if greedy then bnfa_patch b sp BOpSplit body out_pc 0
+				else bnfa_patch b sp BOpSplit out_pc body 0
+				sp
+			elif maximum < 0 then
+				let sp = bnfa_push b BOpSplit 0 0 0
+				let loop_body = emit_bnfa b nodes classes ranges a sp rev
+				if greedy then bnfa_patch b sp BOpSplit loop_body out_pc 0
+				else bnfa_patch b sp BOpSplit out_pc loop_body 0
+				let mut cur = sp
+				let mut c = 0
+				while !b.overflow && c < bv do
+					cur = emit_bnfa b nodes classes ranges a cur rev
+					c = c + 1
+				cur
+			else
+				let mut cur = out_pc
+				let mut opt_c = bv
+				while !b.overflow && opt_c < maximum do
+					let body = emit_bnfa b nodes classes ranges a cur rev
+					cur = if greedy then bnfa_push b BOpSplit body out_pc 0 else bnfa_push b BOpSplit out_pc body 0
+					opt_c = opt_c + 1
+				let mut req_c = 0
+				while !b.overflow && req_c < bv do
+					cur = emit_bnfa b nodes classes ranges a cur rev
+					req_c = req_c + 1
+				cur
+
+private def build_bnfa_from_seq :: ref [i64] -> ref [i64] -> ref [i64] -> ref Vec<i64> -> own i64 -> own bool -> (bool * [i64] * [i64])
+fn build_bnfa_from_seq nodes classes ranges seq start_idx rev =
+	let mut b = BnfaBuilder { code: Vec.empty(), bclasses: Vec.empty(), overflow: false }
+	let _entry_slot = bnfa_push (ref mut b) BOpJump 1 0 0
+	let match_pc = bnfa_push (ref mut b) BOpMatch 0 0 0
+	let slen = Vec.length seq
+	let mut cur = match_pc
+	if !rev then
+		let mut i = slen - 1
+		while !b.overflow && i >= start_idx do
+			cur = emit_bnfa (ref mut b) nodes classes ranges seq[i] cur false
+			i = i - 1
+	else
+		let mut i = start_idx
+		while !b.overflow && i < slen do
+			cur = emit_bnfa (ref mut b) nodes classes ranges seq[i] cur true
+			i = i + 1
+	bnfa_patch (ref mut b) 0 BOpJump cur 0 0
+	if b.overflow then (false, [], [])
+	else (true, Vec.to_array b.code, Vec.to_array b.bclasses)
+
+/// Scans the AST for surrogates, assertions, and Unicode word boundaries.
+private def rec scan_ast_dfa :: ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> ref mut [i64..] -> unit
+fn rec scan_ast_dfa nodes classes ranges id flags =
+	// flags[0]: has_surrogate, flags[1]: assert_count, flags[2]: has_unicode_word
+	let kind = nodes[id]
+	let a = nodes[id + 1]
+	let b = nodes[id + 2]
+	if kind == NodeChar then
+		if is_surrogate a then Array.write 0 1 flags
+	elif kind == NodeAssert then
+		let prev_cnt = flags[1]
+		Array.write 1 (prev_cnt + 1) flags
+		// `\B` must quit on non-ASCII bytes even under `(?-u)` so mode-2 byte DFA never treats
+		// UTF-8 interior continuation bytes (`0x80..0xBF`) as scalar non-word boundaries.
+		if a == 5 then Array.write 2 1 flags
+		elif a >= 4 && b >= 0 then
+			let start = classes[2 * b]
+			let count = classes[2 * b + 1]
+			if count > 0 && ranges[start + 2 * (count - 1) + 1] >= 128 then Array.write 2 1 flags
+	elif kind == NodeGroup then scan_ast_dfa nodes classes ranges b flags
+	elif kind == NodeRepeat then scan_ast_dfa nodes classes ranges a flags
+	elif kind == NodeConcat || kind == NodeAlternate then
+		let mut i = 0
+		while i < a do
+			scan_ast_dfa nodes classes ranges nodes[id + 6 + i] flags
+			i = i + 1
+
+private def bclass_contains :: ref [i64] -> own i64 -> own i64 -> bool
+fn bclass_contains bclasses id byte_val =
+	let word = bclasses[4 * id + byte_val / 64]
+	(word &&& (1 <<< (byte_val % 64))) != 0
+
+/// Computes byte equivalence classes (`byte_class[0..255]`, `class_rep[0..stride-1]`) from the byte
+/// transitions of `fwd_bnfa` (and assertion boundaries when `dfa_mode == 2`).
+private def compute_byte_classes :: ref [i64] -> ref [i64] -> own i64 -> own bool -> (i64 * [i64] * [i64])
+fn compute_byte_classes bnfa bclasses dfa_mode quit_non_ascii =
+	// splits[b] == 1 means byte b starts a new equivalence class.
+	let mut splits = new [ubyte](257, \_ -> 0ubyte)
+	splits[0] = 1ubyte
+	let n = bnfa.length / 4
+	let mut pc = 0
+	while pc < n do
+		let op = bnfa[4 * pc]
+		if op == BOpByteRange then
+			let lo = bnfa[4 * pc + 1]
+			let hi = bnfa[4 * pc + 2]
+			if lo <= hi then
+				splits[lo] = 1ubyte
+				splits[hi + 1] = 1ubyte
+		elif op == BOpByteClass then
+			let cid = bnfa[4 * pc + 1]
+			let mut prev_in = false
+			let mut b = 0
+			while b < 256 do
+				let cur_in = bclass_contains bclasses cid b
+				if b > 0 && cur_in != prev_in then splits[b] = 1ubyte
+				prev_in = cur_in
+				b = b + 1
+		pc = pc + 1
+	if dfa_mode == 2 then
+		// Keep newline (10) and ASCII \w boundaries separated so every byte in a class has identical byte_kind.
+		splits[10] = 1ubyte
+		splits[11] = 1ubyte
+		splits[48] = 1ubyte
+		splits[58] = 1ubyte
+		splits[65] = 1ubyte
+		splits[91] = 1ubyte
+		splits[95] = 1ubyte
+		splits[96] = 1ubyte
+		splits[97] = 1ubyte
+		splits[123] = 1ubyte
+		if quit_non_ascii then splits[128] = 1ubyte
+	let mut byte_class = new [i64](256, \_ -> 0)
+	let mut reps: Vec<i64> = Vec.empty()
+	let mut cur_cls = -1
+	let mut b = 0
+	while b < 256 do
+		if splits[b] != 0ubyte then
+			cur_cls = cur_cls + 1
+			Vec.push_mut b (ref mut reps)
+		byte_class[b] = cur_cls
+		b = b + 1
+	(Vec.length (ref reps), byte_class, Vec.to_array reps)
+
+private def ascii_byte_kind :: own i64 -> i64
+fn ascii_byte_kind b =
+	if b < 0 then 0
+	elif b == 10 then 1
+	elif (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b == 95 || (b >= 97 && b <= 122) then 2
+	else 3
+
+private def bnfa_assert_holds :: own i64 -> own i64 -> own i64 -> bool
+fn bnfa_assert_holds kind prev_k next_k =
+	if kind == 0 then prev_k == 0
+	elif kind == 1 then next_k == 0
+	elif kind == 2 then prev_k == 0 || prev_k == 1
+	elif kind == 3 then next_k == 0 || next_k == 1
+	elif kind == 4 then (prev_k == 2) != (next_k == 2)
+	else (prev_k == 2) == (next_k == 2)
+
+/// Mutable Byte DFA table used both for compile-time eager small DFA compilation and runtime lazy DFA caching.
+private record LazyDfa {
+	mode: i64,
+	stride: i64,
+	is_rev: bool,
+	quit_non_ascii: bool,
+	num_states: i64,
+	max_states: i64,
+	max_cells: i64,
+	trans: Vec<i64>,
+	eoi_match: Vec<i64>,
+	state_off: Vec<i64>,
+	state_len: Vec<i64>,
+	state_keys: Vec<i64>,
+	hash_slots: [i64],
+	hash_mask: i64,
+	// Scratch buffers reused across transitions (zero per-transition allocation!).
+	seen_mark: [i64],
+	seen_gen: i64,
+	stack: [i64],
+	stack_top: i64,
+	closed: [i64],
+	closed_len: i64,
+	next_pcs: [i64],
+	next_pcs_len: i64,
+	// Start rows: unanchored (1 or 4 entries) and anchored (1 or 4 entries), plus mode-1 start_match flags.
+	start_unanchored: [i64],
+	start_anchored: [i64],
+	start_match: [i64]
+}
+
+private def lazy_dfa_new :: own i64 -> own i64 -> own bool -> own bool -> own i64 -> own i64 -> own i64 -> LazyDfa
+fn lazy_dfa_new mode stride is_rev quit_non_ascii bnfa_count max_states max_cells =
+	let hash_sz = if max_states <= 256 then 1024 else LazyDfaHashSize
+	let mut trans: Vec<i64> = Vec.with_capacity (stride * 16)
+	let mut i = 0
+	while i < stride do
+		Vec.push_mut DfaDead (ref mut trans)
+		i = i + 1
+	let mut eoi: Vec<i64> = Vec.with_capacity 16
+	Vec.push_mut 0 (ref mut eoi)
+	let mut soff: Vec<i64> = Vec.with_capacity 16
+	Vec.push_mut 0 (ref mut soff)
+	let mut slen: Vec<i64> = Vec.with_capacity 16
+	Vec.push_mut 0 (ref mut slen)
+	let starts_n = if mode == 2 then 4 else 1
+	LazyDfa {
+		mode: mode,
+		stride: stride,
+		is_rev: is_rev,
+		quit_non_ascii: quit_non_ascii,
+		num_states: 0,
+		max_states: max_states,
+		max_cells: max_cells,
+		trans: trans,
+		eoi_match: eoi,
+		state_off: soff,
+		state_len: slen,
+		state_keys: Vec.with_capacity 64,
+		hash_slots: new [i64](hash_sz, \_ -> 0),
+		hash_mask: hash_sz - 1,
+		seen_mark: new [i64](bnfa_count + 4, \_ -> 0),
+		seen_gen: 1,
+		stack: new [i64](2 * bnfa_count + 8, \_ -> 0),
+		stack_top: 0,
+		closed: new [i64](bnfa_count + 4, \_ -> 0),
+		closed_len: 0,
+		next_pcs: new [i64](bnfa_count + 4, \_ -> 0),
+		next_pcs_len: 0,
+		start_unanchored: new [i64](starts_n, \_ -> DfaDead),
+		start_anchored: new [i64](starts_n, \_ -> DfaDead),
+		start_match: new [i64](2, \_ -> 0)
+	}
+
+/// Explores Byte NFA epsilon-closure from `start_pc` into `dfa.closed` in priority order.
+/// Returns `true` if `BOpMatch` was reached. When `prune_on_match` is true (forward leftmost-first),
+/// stops exploring immediately upon hitting `BOpMatch`.
+private def bnfa_close_one :: ref [i64] -> ref mut LazyDfa -> own i64 -> own i64 -> own i64 -> own bool -> bool
+fn bnfa_close_one bnfa dfa start_pc prev_k next_k prune_on_match =
+	Array.write 0 start_pc (ref mut dfa.stack)
+	dfa.stack_top = 1
+	let gen = dfa.seen_gen
+	let mut hit_match = false
+	while dfa.stack_top > 0 do
+		let top = dfa.stack_top - 1
+		dfa.stack_top = top
+		let pc = dfa.stack[top]
+		if dfa.seen_mark[pc] != gen then
+			Array.write pc gen (ref mut dfa.seen_mark)
+			let op = bnfa[4 * pc]
+			if op == BOpMatch then
+				hit_match = true
+				if prune_on_match then
+					dfa.stack_top = 0
+					break
+			elif op == BOpJump then
+				let sp = dfa.stack_top
+				Array.write sp bnfa[4 * pc + 1] (ref mut dfa.stack)
+				dfa.stack_top = sp + 1
+			elif op == BOpSplit then
+				let sp = dfa.stack_top
+				Array.write sp bnfa[4 * pc + 2] (ref mut dfa.stack)
+				Array.write (sp + 1) bnfa[4 * pc + 1] (ref mut dfa.stack)
+				dfa.stack_top = sp + 2
+			elif op == BOpAssert then
+				if bnfa_assert_holds bnfa[4 * pc + 1] prev_k next_k then
+					let sp = dfa.stack_top
+					Array.write sp bnfa[4 * pc + 3] (ref mut dfa.stack)
+					dfa.stack_top = sp + 1
+			else
+				let cl = dfa.closed_len
+				Array.write cl pc (ref mut dfa.closed)
+				dfa.closed_len = cl + 1
+	hit_match
+
+/// Computes EOI match mask for a mode-2 state with key `[header, pc0, ...]`.
+/// Forward EOI checks `next_k = 0` (bit 0); reverse EOI checks `next_k` in `0..3` (bits 0..3).
+private def compute_eoi_mask :: ref [i64] -> ref mut LazyDfa -> own i64 -> own i64 -> own i64 -> i64
+fn compute_eoi_mask bnfa dfa header key_off key_len =
+	let prev_k = header / 4
+	let matched = (header / 2) % 2
+	let unanchored = header % 2
+	let max_k = if dfa.is_rev then 4 else 1
+	let prune = !dfa.is_rev
+	let mut mask = 0
+	let mut nk = 0
+	while nk < max_k do
+		dfa.seen_gen = dfa.seen_gen + 1
+		dfa.closed_len = 0
+		let mut hit = false
+		let mut i = 1
+		while i < key_len do
+			let pc = dfa.state_keys[key_off + i]
+			if bnfa_close_one bnfa dfa pc prev_k nk prune then
+				hit = true
+				if prune then break
+			i = i + 1
+		if (!hit || !prune) && matched == 0 && unanchored == 1 then
+			if bnfa_close_one bnfa dfa 0 prev_k nk prune then hit = true
+		if hit then mask = mask ||| (1 <<< nk)
+		nk = nk + 1
+	mask
+
+/// Interns the state `[header, dfa.next_pcs[0..next_pcs_len]]` and returns its premultiplied row (`id * stride`),
+/// or `DfaQuit` when the state/cell budget is exceeded.
+private def dfa_intern_state :: ref [i64] -> ref mut LazyDfa -> own i64 -> i64
+fn dfa_intern_state bnfa dfa header =
+	let n = dfa.next_pcs_len
+	let key_len = n + 1
+	let mut h = (header + 1) * 1099511628211
+	let mut i = 0
+	while i < n do
+		h = (h ^^^ (dfa.next_pcs[i] + 1)) * 1099511628211
+		i = i + 1
+	let mut slot = (h ^^^ (h >>> 32)) &&& dfa.hash_mask
+	let mut found_id = 0
+	while true do
+		let cand = dfa.hash_slots[slot]
+		if cand == 0 then break
+		if dfa.state_len[cand] == key_len then
+			let coff = dfa.state_off[cand]
+			if dfa.state_keys[coff] == header then
+				let mut eq = true
+				let mut j = 0
+				while j < n do
+					if dfa.state_keys[coff + 1 + j] != dfa.next_pcs[j] then
+						eq = false
+						break
+					j = j + 1
+				if eq then
+					found_id = cand
+					break
+		slot = (slot + 1) &&& dfa.hash_mask
+	if found_id > 0 then found_id * dfa.stride
+	else
+		let next_id = dfa.num_states + 1
+		if next_id > dfa.max_states || (next_id + 1) * dfa.stride > dfa.max_cells then DfaQuit
+		else
+			let new_off = Vec.length (ref dfa.state_keys)
+			Vec.push_mut header (ref mut dfa.state_keys)
+			i = 0
+			while i < n do
+				let pc_val = dfa.next_pcs[i]
+				Vec.push_mut pc_val (ref mut dfa.state_keys)
+				i = i + 1
+			Vec.push_mut new_off (ref mut dfa.state_off)
+			Vec.push_mut key_len (ref mut dfa.state_len)
+			let eoi_m = if dfa.mode == 2 then compute_eoi_mask bnfa dfa header new_off key_len else 0
+			Vec.push_mut eoi_m (ref mut dfa.eoi_match)
+			let mut c = 0
+			while c < dfa.stride do
+				Vec.push_mut DfaUnknown (ref mut dfa.trans)
+				c = c + 1
+			dfa.num_states = next_id
+			Array.write slot next_id (ref mut dfa.hash_slots)
+			next_id * dfa.stride
+
+/// Computes and caches transition `trans[state_row + cls]` for representative byte `byte_val`.
+private def dfa_compute_trans :: ref [i64] -> ref [i64] -> ref mut LazyDfa -> own i64 -> own i64 -> own i64 -> i64
+fn dfa_compute_trans bnfa bclasses dfa state_row cls byte_val =
+	let entry =
+		if dfa.quit_non_ascii && byte_val >= 128 then DfaQuit
+		else
+			let sid = state_row / dfa.stride
+			let koff = dfa.state_off[sid]
+			let klen = dfa.state_len[sid]
+			let header = dfa.state_keys[koff]
+			let prev_k = header / 4
+			let matched = (header / 2) % 2
+			let unanchored = header % 2
+			let prune = !dfa.is_rev
+			if dfa.mode == 1 then
+				// 0-delay pure byte DFA: state_keys[koff+1..] are ALREADY closed consuming PCs.
+				// Step them on `byte_val`, then epsilon-close the targets (plus unanchored start PC 0 if unmatched).
+				dfa.seen_gen = dfa.seen_gen + 1
+				dfa.closed_len = 0
+				let mut is_match = false
+				let mut i = 1
+				while i < klen do
+					let pc = dfa.state_keys[koff + i]
+					let op = bnfa[4 * pc]
+					let ok_b =
+						if op == BOpByteRange then byte_val >= bnfa[4 * pc + 1] && byte_val <= bnfa[4 * pc + 2]
+						elif op == BOpByteClass then bclass_contains bclasses bnfa[4 * pc + 1] byte_val
+						else false
+					if ok_b then
+						if bnfa_close_one bnfa dfa bnfa[4 * pc + 3] 0 0 prune then
+							is_match = true
+							if prune then break
+					i = i + 1
+				let next_matched = if matched == 1 || is_match then 1 else 0
+				let next_unanchored = if unanchored == 1 && next_matched == 0 then 1 else 0
+				if next_unanchored == 1 then
+					if bnfa_close_one bnfa dfa 0 0 0 prune then is_match = true
+				let final_matched = if next_matched == 1 || is_match then 1 else 0
+				let final_unanchored = if unanchored == 1 && final_matched == 0 then 1 else 0
+				let n_closed = dfa.closed_len
+				if n_closed == 0 then
+					if is_match then DfaMatchDead else DfaDead
+				else
+					let mut j = 0
+					while j < n_closed do
+						let pc_val = dfa.closed[j]
+						Array.write j pc_val (ref mut dfa.next_pcs)
+						j = j + 1
+					dfa.next_pcs_len = n_closed
+					let next_header = final_matched * 2 + final_unanchored
+					let next_row = dfa_intern_state bnfa dfa next_header
+					if next_row < 0 then DfaQuit
+					else (next_row <<< 1) ||| (if is_match then 1 else 0)
+			else
+				// 1-byte delayed assertion DFA: resolve assertions at current boundary `(prev_k, next_k)` FIRST,
+				// then step surviving consuming PCs on `byte_val`.
+				let next_k = ascii_byte_kind byte_val
+				dfa.seen_gen = dfa.seen_gen + 1
+				dfa.closed_len = 0
+				let mut is_match = false
+				let mut i = 1
+				while i < klen do
+					let pc = dfa.state_keys[koff + i]
+					if bnfa_close_one bnfa dfa pc prev_k next_k prune then
+						is_match = true
+						if prune then break
+					i = i + 1
+				if (!is_match || !prune) && matched == 0 && unanchored == 1 then
+					if bnfa_close_one bnfa dfa 0 prev_k next_k prune then is_match = true
+				let next_matched = if matched == 1 || is_match then 1 else 0
+				let next_unanchored = if unanchored == 1 && next_matched == 0 then 1 else 0
+				// Step all surviving consuming PCs on `byte_val`, deduplicating target PCs in priority order.
+				dfa.seen_gen = dfa.seen_gen + 1
+				let gen2 = dfa.seen_gen
+				dfa.next_pcs_len = 0
+				let n_closed = dfa.closed_len
+				let mut j = 0
+				while j < n_closed do
+					let pc = dfa.closed[j]
+					let op = bnfa[4 * pc]
+					let ok_b =
+						if op == BOpByteRange then byte_val >= bnfa[4 * pc + 1] && byte_val <= bnfa[4 * pc + 2]
+						elif op == BOpByteClass then bclass_contains bclasses bnfa[4 * pc + 1] byte_val
+						else false
+					if ok_b then
+						let tgt = bnfa[4 * pc + 3]
+						if dfa.seen_mark[tgt] != gen2 then
+							Array.write tgt gen2 (ref mut dfa.seen_mark)
+							let nl = dfa.next_pcs_len
+							Array.write nl tgt (ref mut dfa.next_pcs)
+							dfa.next_pcs_len = nl + 1
+					j = j + 1
+				if dfa.next_pcs_len == 0 && next_unanchored == 0 then
+					if is_match then DfaMatchDead else DfaDead
+				else
+					let next_header = next_k * 4 + next_matched * 2 + next_unanchored
+					let next_row = dfa_intern_state bnfa dfa next_header
+					if next_row < 0 then DfaQuit
+					else (next_row <<< 1) ||| (if is_match then 1 else 0)
+	Array.write (state_row + cls) entry (Vec.as_mut_slice (ref mut dfa.trans))
+	entry
+
+/// Initializes the start state(s) of a `LazyDfa`. Returns `false` only if state budget was exceeded.
+private def dfa_init_starts :: ref [i64] -> ref mut LazyDfa -> own bool -> own bool -> bool
+fn dfa_init_starts bnfa dfa need_unanchored need_anchored =
+	let prune = !dfa.is_rev
+	if dfa.mode == 1 then
+		dfa.seen_gen = dfa.seen_gen + 1
+		dfa.closed_len = 0
+		let hit = bnfa_close_one bnfa dfa 0 0 0 prune
+		let mval = if hit then 1 else 0
+		Array.write 0 mval (ref mut dfa.start_match)
+		Array.write 1 mval (ref mut dfa.start_match)
+		let n = dfa.closed_len
+		let mut ok = true
+		if n == 0 then
+			Array.write 0 DfaDead (ref mut dfa.start_unanchored)
+			Array.write 0 DfaDead (ref mut dfa.start_anchored)
+		else
+			if need_unanchored then
+				let mut i = 0
+				while i < n do
+					let pc_val = dfa.closed[i]
+					Array.write i pc_val (ref mut dfa.next_pcs)
+					i = i + 1
+				dfa.next_pcs_len = n
+				let hdr = if hit then 2 else 1
+				let row = dfa_intern_state bnfa dfa hdr
+				if row < 0 then ok = false else Array.write 0 row (ref mut dfa.start_unanchored)
+			if ok && need_anchored then
+				let mut i = 0
+				while i < n do
+					let pc_val = dfa.closed[i]
+					Array.write i pc_val (ref mut dfa.next_pcs)
+					i = i + 1
+				dfa.next_pcs_len = n
+				let hdr = if hit then 2 else 0
+				let row = dfa_intern_state bnfa dfa hdr
+				if row < 0 then ok = false else Array.write 0 row (ref mut dfa.start_anchored)
+		ok
+	else
+		let mut ok = true
+		let mut pk = 0
+		while ok && pk < 4 do
+			if need_unanchored then
+				dfa.next_pcs_len = 0
+				let row = dfa_intern_state bnfa dfa (pk * 4 + 1)
+				if row < 0 then ok = false else Array.write pk row (ref mut dfa.start_unanchored)
+			if ok && need_anchored then
+				Array.write 0 0 (ref mut dfa.next_pcs)
+				dfa.next_pcs_len = 1
+				let row = dfa_intern_state bnfa dfa (pk * 4)
+				if row < 0 then ok = false else Array.write pk row (ref mut dfa.start_anchored)
+			pk = pk + 1
+		ok
+
+/// Eagerly completes all reachable transitions of `dfa` within its state/cell budget.
+/// Returns `true` iff every reachable transition was computed without hitting the budget.
+private def dfa_build_eager :: ref [i64] -> ref [i64] -> ref [i64] -> ref mut LazyDfa -> bool
+fn dfa_build_eager bnfa bclasses class_rep dfa =
+	let mut sid = 1
+	let mut complete = true
+	while complete && sid <= dfa.num_states do
+		let row = sid * dfa.stride
+		let mut cls = 0
+		while complete && cls < dfa.stride do
+			if dfa.trans[row + cls] == DfaUnknown then
+				let byte_val = class_rep[cls]
+				let entry = dfa_compute_trans bnfa bclasses dfa row cls byte_val
+				if entry == DfaQuit && !(dfa.quit_non_ascii && byte_val >= 128) then complete = false
+			cls = cls + 1
+		sid = sid + 1
+	complete
+
+private record DfaPlan {
+	mode: i64,
+	quit_non_ascii: bool,
+	anchored: bool,
+	stride: i64,
+	byte_class: [i64],
+	class_rep: [i64],
+	fwd_bnfa: [i64],
+	fwd_bclasses: [i64],
+	rev_bnfa: [i64],
+	rev_bclasses: [i64],
+	fwd_eager: bool,
+	fwd_trans: [i64],
+	fwd_start_unanchored: [i64],
+	fwd_start_anchored: [i64],
+	fwd_start_match: [i64],
+	fwd_eoi_match: [i64],
+	rev_eager: bool,
+	rev_trans: [i64],
+	rev_start: [i64],
+	rev_start_match: [i64],
+	rev_eoi_match: [i64]
+}
+
+private def empty_dfa_plan :: unit -> DfaPlan
+fn empty_dfa_plan _ = DfaPlan {
+	mode: 0, quit_non_ascii: false, anchored: false, stride: 0,
+	byte_class: [], class_rep: [],
+	fwd_bnfa: [], fwd_bclasses: [], rev_bnfa: [], rev_bclasses: [],
+	fwd_eager: false, fwd_trans: [], fwd_start_unanchored: [], fwd_start_anchored: [], fwd_start_match: [], fwd_eoi_match: [],
+	rev_eager: false, rev_trans: [], rev_start: [], rev_start_match: [], rev_eoi_match: []
+}
+
+private def build_dfa_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> DfaPlan
+fn build_dfa_plan nodes root classes ranges fast_kind pre_kind =
+	if fast_kind != FastNone || nodes[root + 5] > MaxByteNfaSourceSize then empty_dfa_plan ()
+	else
+		let mut flags = new [i64](3, \_ -> 0)
+		scan_ast_dfa nodes classes ranges root (ref mut flags)
+		if flags[0] != 0 then empty_dfa_plan ()
+		else
+			let mut seq: Vec<i64> = Vec.empty()
+			flatten_concat nodes root (ref mut seq)
+			let slen = Vec.length (ref seq)
+			let has_lead_anchor = slen > 0 && nodes[seq[0]] == NodeAssert && nodes[seq[0] + 1] == 0
+			let pure_lead_only = has_lead_anchor && flags[1] == 1
+			let mode = if flags[1] == 0 || pure_lead_only then 1 else 2
+			let quit_non_ascii = mode == 2 && flags[2] != 0
+			let start_idx = if pure_lead_only then 1 else 0
+			match build_bnfa_from_seq nodes classes ranges (ref seq) start_idx false with
+			| (fwd_ok, fwd_bnfa, fwd_bclasses) ->
+				if !fwd_ok then empty_dfa_plan ()
+				else
+					let anchored_only_fwd = pure_lead_only || pre_kind == PreLiteralPrefix || pre_kind == PreClassDisjointInner
+					let need_rev = !anchored_only_fwd
+					let rev_built =
+						if need_rev then build_bnfa_from_seq nodes classes ranges (ref seq) start_idx true
+						else (true, [], [])
+					match rev_built with
+					| (rev_ok, rev_bnfa, rev_bclasses) ->
+						if !rev_ok then empty_dfa_plan ()
+						else
+							match compute_byte_classes (ref fwd_bnfa) (ref fwd_bclasses) mode quit_non_ascii with
+							| (stride, byte_class, class_rep) ->
+								let need_unanchored = !anchored_only_fwd
+								let need_anchored = anchored_only_fwd || pre_kind == PreMultiLiteralPrefix
+								let mut fdfa = lazy_dfa_new mode stride false quit_non_ascii (fwd_bnfa.length / 4) CompileFwdDfaStates CompileFwdDfaCells
+								let f_init_ok = dfa_init_starts (ref fwd_bnfa) (ref mut fdfa) need_unanchored need_anchored
+								let fwd_eager = f_init_ok && dfa_build_eager (ref fwd_bnfa) (ref fwd_bclasses) (ref class_rep) (ref mut fdfa)
+								let mut rev_eager = false
+								let mut rev_trans: [i64] = []
+								let mut rev_start: [i64] = []
+								let mut rev_start_match: [i64] = []
+								let mut rev_eoi_match: [i64] = []
+								if need_rev then
+									let mut rdfa = lazy_dfa_new mode stride true quit_non_ascii (rev_bnfa.length / 4) CompileRevDfaStates CompileRevDfaCells
+									let r_init_ok = dfa_init_starts (ref rev_bnfa) (ref mut rdfa) false true
+									if r_init_ok && dfa_build_eager (ref rev_bnfa) (ref rev_bclasses) (ref class_rep) (ref mut rdfa) then
+										rev_eager = true
+										match rdfa with
+										| LazyDfa { trans = rt, start_anchored = rs, start_match = rsm, eoi_match = reoi } ->
+											rev_trans = Vec.to_array rt
+											rev_start = rs
+											rev_start_match = rsm
+											rev_eoi_match = Vec.to_array reoi
+								let mut fwd_trans: [i64] = []
+								let mut fwd_su: [i64] = []
+								let mut fwd_sa: [i64] = []
+								let mut fwd_sm: [i64] = []
+								let mut fwd_eoi: [i64] = []
+								if fwd_eager then
+									match fdfa with
+									| LazyDfa { trans = ft, start_unanchored = fsu, start_anchored = fsa, start_match = fsm, eoi_match = feoi } ->
+										fwd_trans = Vec.to_array ft
+										fwd_su = fsu
+										fwd_sa = fsa
+										fwd_sm = fsm
+										fwd_eoi = Vec.to_array feoi
+								DfaPlan {
+									mode: mode,
+									quit_non_ascii: quit_non_ascii,
+									anchored: pure_lead_only,
+									stride: stride,
+									byte_class: byte_class,
+									class_rep: class_rep,
+									fwd_bnfa: fwd_bnfa,
+									fwd_bclasses: fwd_bclasses,
+									rev_bnfa: rev_bnfa,
+									rev_bclasses: rev_bclasses,
+									fwd_eager: fwd_eager,
+									fwd_trans: fwd_trans,
+									fwd_start_unanchored: fwd_su,
+									fwd_start_anchored: fwd_sa,
+									fwd_start_match: fwd_sm,
+									fwd_eoi_match: fwd_eoi,
+									rev_eager: rev_eager,
+									rev_trans: rev_trans,
+									rev_start: rev_start,
+									rev_start_match: rev_start_match,
+									rev_eoi_match: rev_eoi_match
+								}
+
 /// Compiles a pattern, or explains why it is rejected (the error tables are in the language reference).
 ///
 /// ```tsuzuri run=true%20Syntax
@@ -848,9 +2508,55 @@ fn compile pattern =
 				let _end = put (ref mut code) last OpMatch 0 0
 				let lead = if tree.nodes[tree.root] == NodeConcat then tree.nodes[tree.root + 6] else tree.root
 				let anchored = tree.nodes[lead] == NodeAssert && tree.nodes[lead + 1] == 0
+				let fplan = build_fast_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges)
+				let dplan = build_dfa_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) fplan.fast_kind fplan.pre_kind
 				match tree with
 				| Tree { classes = classes, ranges = ranges, groups = groups } ->
-					Result.Ok (Regex { code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored })
+					match fplan with
+					| FastPlan {
+						fast_kind = fast_kind, fast_min = fast_min, fast_word_class = fast_word_class,
+						lit_utf8 = lit_utf8, lit_utf16 = lit_utf16,
+						a1_off = a1_off, a1_byte = a1_byte, a2_off = a2_off, a2_byte = a2_byte,
+						mlit = mlit, cls = cls, pre_kind = pre_kind
+					} ->
+						match mlit with
+						| MultiLitInfo {
+							bytes = mlit_bytes, off = mlit_off, len = mlit_len, u16 = mlit_u16,
+							anchor_off = mlit_anchor_off, min_len = mlit_min_len, anchors = mlit_anchors,
+							bucket_off = mlit_bucket_off, bucket_len = mlit_bucket_len, bucket_ids = mlit_bucket_ids
+						} ->
+							match cls with
+							| AsciiClassInfo {
+								table = cls_table, simd_kind = cls_simd_kind, simd_count = cls_simd_count, simd_p = cls_simd_p
+							} ->
+								match dplan with
+								| DfaPlan {
+									mode = dfa_mode, quit_non_ascii = dfa_quit_non_ascii, anchored = dfa_anchored,
+									stride = dfa_stride, byte_class = dfa_byte_class, class_rep = dfa_class_rep,
+									fwd_bnfa = fwd_bnfa, fwd_bclasses = fwd_bclasses, rev_bnfa = rev_bnfa, rev_bclasses = rev_bclasses,
+									fwd_eager = dfa_eager, fwd_trans = fwd_trans, fwd_start_unanchored = fwd_start_unanchored,
+									fwd_start_anchored = fwd_start_anchored, fwd_start_match = fwd_start_match, fwd_eoi_match = fwd_eoi_match,
+									rev_eager = rev_eager, rev_trans = rev_trans, rev_start = rev_start,
+									rev_start_match = rev_start_match, rev_eoi_match = rev_eoi_match
+								} ->
+									Result.Ok (Regex {
+										code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
+										fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
+										fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,
+										fast_a1_off: a1_off, fast_a1_byte: a1_byte, fast_a2_off: a2_off, fast_a2_byte: a2_byte,
+										mlit_bytes: mlit_bytes, mlit_off: mlit_off, mlit_len: mlit_len, mlit_u16: mlit_u16,
+										mlit_anchor_off: mlit_anchor_off, mlit_min_len: mlit_min_len, mlit_anchors: mlit_anchors,
+										mlit_bucket_off: mlit_bucket_off, mlit_bucket_len: mlit_bucket_len, mlit_bucket_ids: mlit_bucket_ids,
+										cls_table: cls_table, cls_simd_kind: cls_simd_kind, cls_simd_count: cls_simd_count, cls_simd_p: cls_simd_p,
+										pre_kind: pre_kind,
+										dfa_mode: dfa_mode, dfa_quit_non_ascii: dfa_quit_non_ascii, dfa_anchored: dfa_anchored,
+										dfa_stride: dfa_stride, dfa_byte_class: dfa_byte_class, dfa_class_rep: dfa_class_rep,
+										fwd_bnfa: fwd_bnfa, fwd_bclasses: fwd_bclasses, rev_bnfa: rev_bnfa, rev_bclasses: rev_bclasses,
+										dfa_eager: dfa_eager, fwd_trans: fwd_trans, fwd_start_unanchored: fwd_start_unanchored,
+										fwd_start_anchored: fwd_start_anchored, fwd_start_match: fwd_start_match, fwd_eoi_match: fwd_eoi_match,
+										rev_eager: rev_eager, rev_trans: rev_trans, rev_start: rev_start,
+										rev_start_match: rev_start_match, rev_eoi_match: rev_eoi_match
+									})
 
 /// `text` with a `\` before each of the 14 syntax characters `^ $ \ . * + ? ( ) [ ] { } |`, so that the
 /// pattern matches `text` literally.
@@ -902,7 +2608,7 @@ fn holds re kind word prev next =
 
 private def consumes :: ref Regex -> own i64 -> own i64 -> own i64 -> bool
 fn consumes re op operand code =
-	code >= 0 && (if op == OpChar then code == operand elif op == OpClass then in_class re operand code elif op == OpAny then true else op == OpAnyNoNewline && code != 10)
+	code >= 0 && code <= LastScalar && (if op == OpChar then code == operand elif op == OpClass then in_class re operand code elif op == OpAny then true else op == OpAnyNoNewline && code != 10)
 
 // The workspace of a search with `slots` capture slots over n instructions: the step counter at 0, the
 // dense and sparse arrays of two thread lists, their slot tables, the working and best slots, and the stack
@@ -985,9 +2691,10 @@ fn add_thread re ws slots list length start pos prev next =
 	size
 
 /// Runs the Pike VM from `start` and returns whether a match was found; its slots are the best slots of
-/// the workspace, and the step counter at index 0 grows by the steps taken. `first` stops at any match.
-private def search :: ref Regex -> ref string -> ref utf8string -> own bool -> ref mut [i64..] -> own i64 -> own i64 -> own bool -> bool
-fn search re text bytes utf8 ws start slots first =
+/// the workspace, and the step counter at index 0 grows by the steps taken. `first` stops at any match;
+/// `anchored_only` only spawns a match attempt at `pos == start`.
+private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref mut [i64..] -> own i64 -> own i64 -> own bool -> own bool -> bool
+fn search re text bytes utf8 ws start slots first anchored_only =
 	let count = re.code.length / 3
 	let work = 1 + 4 * count + 2 * count * slots
 	let best = work + slots
@@ -996,17 +2703,17 @@ fn search re text bytes utf8 ws start slots first =
 	let mut matched = false
 	let mut running = true
 	let mut pos = start
-	let mut prev = if utf8 then before8 bytes start else before16 text start
-	let mut here = if utf8 then scalar8 bytes start else scalar16 text start
+	let mut prev = if utf8 then before_bytes bytes start else before16 text start
+	let mut here = if utf8 then scalar_bytes bytes start else scalar16 text start
 	while running do
 		let code = if here < 0 then -1 else here / 8
-		if !matched && (pos == start || !re.anchored) then
+		if !matched && (pos == start || (!re.anchored && !anchored_only)) then
 			for slot in 0 ..= slots - 1 do Array.write (work + slot) (-1) ws
 			length = add_thread re ws slots list length 0 pos prev code
 		if length == 0 then running = false
 		else
 			let next_pos = if here < 0 then pos else pos + here % 8
-			let after = if here < 0 then -1 elif utf8 then scalar8 bytes next_pos else scalar16 text next_pos
+			let after = if here < 0 then -1 elif utf8 then scalar_bytes bytes next_pos else scalar16 text next_pos
 			let following = if after < 0 then -1 else after / 8
 			let dense = 1 + list * count
 			let table = 1 + 4 * count + list * count * slots
@@ -1036,69 +2743,1586 @@ fn search re text bytes utf8 ws start slots first =
 				here = after
 	matched
 
-private def boundary :: ref string -> ref utf8string -> own bool -> own i64 -> bool
-fn boundary text bytes utf8 index =
-	if utf8 then index >= 0 && index <= bytes.length && (index == bytes.length || (bytes[index] &&& 192ubyte) != 128ubyte)
-	else index >= 0 && index <= text.length && !(index > 0 && is_low (unit text index) && is_high (unit text (index - 1)))
+private def boundary_utf16 :: ref string -> own i64 -> bool
+fn boundary_utf16 text index =
+	index >= 0 && index <= text.length && !(index > 0 && is_low (unit text index) && is_high (unit text (index - 1)))
 
-private def locate :: ref Regex -> ref string -> ref utf8string -> own bool -> own i64 -> Maybe<(i64 * i64)>
-fn locate re text bytes utf8 start =
-	if !(boundary text bytes utf8 start) then Maybe.None else
-		let mut ws = workspace re 2
-		if search re text bytes utf8 (ref mut ws) start 2 false then
-			let best = best_slots re 2
-			Maybe.Some (ws[best], ws[best + 1])
-		else Maybe.None
+private def boundary_utf8 :: ref [ubyte] -> own i64 -> bool
+fn boundary_utf8 bytes index =
+	index >= 0 && index <= bytes.length && (index == bytes.length || (bytes[index] &&& 192ubyte) != 128ubyte)
 
-private def spans_of :: ref Regex -> ref string -> ref utf8string -> own bool -> Maybe<[(i64 * i64)]>
-fn spans_of re text bytes utf8 =
-	let slots = 2 * (re.groups + 1)
-	let mut ws = workspace re slots
-	if search re text bytes utf8 (ref mut ws) 0 slots false then
-		let best = best_slots re slots
-		let mut spans: Vec<(i64 * i64)> = Vec.with_capacity (re.groups + 1)
-		let mut group = 0
-		while group <= re.groups do
-			let first = ws[best + 2 * group]
-			let last = ws[best + 2 * group + 1]
-			spans = Vec.push_owned (if first < 0 || last < 0 then (-1, -1) else (first, last)) spans
-			group = group + 1
-		Maybe.Some (Vec.to_array spans)
-	else Maybe.None
+/// Whether `index` is a valid search start offset in raw `[ubyte]`: in bounds and not inside a valid
+/// multi-byte UTF-8 sequence (lone/invalid continuation bytes are treated as 1-byte boundaries).
+private def boundary_bytes :: ref [ubyte] -> own i64 -> bool
+fn boundary_bytes bytes index =
+	if index < 0 || index > bytes.length then false
+	elif index == bytes.length || (bytes[index] &&& 192ubyte) != 128ubyte then true
+	else
+		let mut inside_valid = false
+		let mut back = 1
+		while back <= 3 && back <= index do
+			let s = scalar_bytes bytes (index - back)
+			if s >= 0 && (s / 8) <= LastScalar && (s % 8) > back then
+				inside_valid = true
+				break
+			back = back + 1
+		!inside_valid
 
-/// The `slots` slots of every match: the first match from 0, then each next match from the end of the
-/// previous one, or from the next scalar after an empty match (D5).
-private def all_matches :: ref Regex -> ref string -> ref utf8string -> own bool -> own i64 -> Vec<i64>
-fn all_matches re text bytes utf8 slots =
-	let length = if utf8 then bytes.length else text.length
-	let best = best_slots re slots
-	let mut ws = workspace re slots
-	let mut output: Vec<i64> = Vec.empty()
+// ---- D27: SIMD Prefilter Scanners ----
+
+private def bytes_match_at :: ref [ubyte] -> own i64 -> own i64 -> ref [ubyte] -> own i64 -> bool
+fn bytes_match_at needle n_off n_len bytes pos =
+	let mut i = 0
+	while i < n_len && needle[n_off + i] == bytes[pos + i] do i = i + 1
+	i == n_len
+
+/// Finds `lit` in `bytes[start..]` using LLVM `Bytes.find_byte_from` / `Bytes.find_slice` for ASCII
+/// literals, or 4x-unrolled `i8ux16` rare-byte packed-pair SIMD (with adaptive Two-Way fallback) for
+/// non-ASCII UTF-8 literals such as Japanese text. Returns absolute offset or -1.
+private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64 -> own ubyte -> ref [ubyte] -> own i64 -> i64
+fn find_literal_bytes lit a1_off a1_byte a2_off a2_byte bytes start =
+	let m = lit.length
+	let n = bytes.length
+	if m == 0 then (if start >= 0 && start <= n then start else -1)
+	elif start < 0 || m > n - start then -1
+	elif m == 1 then Maybe.default_value (-1) (Bytes.find_byte_from start lit[0] bytes)
+	elif a1_off == 0 && a2_off == m - 1 then
+		match Bytes.find_slice lit (ref bytes[start ..]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	else
+		let limit = n - m
+		let v1: i8ux16 = Simd.splat a1_byte
+		let v2: i8ux16 = Simd.splat a2_byte
+		let mut pos = start
+		let mut found = -1
+		let mut checks = 0
+		let mut fallback = false
+		while pos <= limit - 63 do
+			let p1 = pos + a1_off
+			let p2 = pos + a2_off
+			let m0: mask8x16 = Simd.eq (Simd.load bytes p1) v1 &&& Simd.eq (Simd.load bytes p2) v2
+			let m1: mask8x16 = Simd.eq (Simd.load bytes (p1 + 16)) v1 &&& Simd.eq (Simd.load bytes (p2 + 16)) v2
+			let m2: mask8x16 = Simd.eq (Simd.load bytes (p1 + 32)) v1 &&& Simd.eq (Simd.load bytes (p2 + 32)) v2
+			let m3: mask8x16 = Simd.eq (Simd.load bytes (p1 + 48)) v1 &&& Simd.eq (Simd.load bytes (p2 + 48)) v2
+			if Simd.any (m0 ||| m1 ||| m2 ||| m3) then
+				let mut lane_blk = 0
+				while lane_blk < 4 && found < 0 do
+					let mut bits: i32u =
+						if lane_blk == 0 then Simd.to_bitmask m0
+						elif lane_blk == 1 then Simd.to_bitmask m1
+						elif lane_blk == 2 then Simd.to_bitmask m2
+						else Simd.to_bitmask m3
+					let base = pos + lane_blk * 16
+					while bits != 0i32u do
+						let tz = Int.trailing_zeros bits
+						let cand = base + tz
+						if bytes_match_at lit 0 m bytes cand then
+							found = cand
+							break
+						checks = checks + 1
+						bits = bits &&& (bits - 1i32u)
+					lane_blk = lane_blk + 1
+				if found >= 0 then break
+				if checks >= 64 && (pos - start) < checks * 8 then
+					fallback = true
+					break
+			pos = pos + 64
+		if found >= 0 then found
+		elif fallback then
+			match Bytes.find_slice lit (ref bytes[pos ..]) with
+			| Maybe.Some rel -> pos + rel
+			| Maybe.None -> -1
+		else
+			while pos <= limit - 15 do
+				let mask: mask8x16 = Simd.eq (Simd.load bytes (pos + a1_off)) v1 &&& Simd.eq (Simd.load bytes (pos + a2_off)) v2
+				let mut bits: i32u = Simd.to_bitmask mask
+				while bits != 0i32u do
+					let tz = Int.trailing_zeros bits
+					let cand = pos + tz
+					if bytes_match_at lit 0 m bytes cand then
+						found = cand
+						break
+					bits = bits &&& (bits - 1i32u)
+				if found >= 0 then break
+				pos = pos + 16
+			if found >= 0 then found
+			else
+				while pos <= limit do
+					if bytes[pos + a1_off] == a1_byte && bytes[pos + a2_off] == a2_byte && bytes_match_at lit 0 m bytes pos then
+						found = pos
+						break
+					pos = pos + 1
+				found
+
+/// Scans `bytes[start ..< end_pos]` for the first byte equal to any of `anchors[0..count-1]` (1 <= count <= 8).
+/// Uses `Bytes.find_byte*` for 1..=3 bytes and 4x-unrolled `i8ux16` SIMD union for 4..=8 bytes.
+private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64 -> i64
+fn find_any_byte_in anchors bytes start end_pos =
+	let k = anchors.length
+	if start >= end_pos || k == 0 then -1
+	elif k == 1 then
+		match Bytes.find_byte anchors[0] (ref bytes[start ..< end_pos]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	elif k == 2 then
+		match Bytes.find_byte2 anchors[0] anchors[1] (ref bytes[start ..< end_pos]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	elif k == 3 then
+		match Bytes.find_byte3 anchors[0] anchors[1] anchors[2] (ref bytes[start ..< end_pos]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	else
+		let b0 = anchors[0]
+		let b1 = anchors[1]
+		let b2 = anchors[2]
+		let b3 = anchors[3]
+		let b4 = if k > 4 then anchors[4] else b0
+		let b5 = if k > 5 then anchors[5] else b0
+		let b6 = if k > 6 then anchors[6] else b0
+		let b7 = if k > 7 then anchors[7] else b0
+		let v0: i8ux16 = Simd.splat b0
+		let v1: i8ux16 = Simd.splat b1
+		let v2: i8ux16 = Simd.splat b2
+		let v3: i8ux16 = Simd.splat b3
+		let v4: i8ux16 = Simd.splat b4
+		let v5: i8ux16 = Simd.splat b5
+		let v6: i8ux16 = Simd.splat b6
+		let v7: i8ux16 = Simd.splat b7
+		let mut pos = start
+		let mut hit = -1
+		if k <= 5 then
+			while pos <= end_pos - 64 do
+				let c0: i8ux16 = Simd.load bytes pos
+				let c1: i8ux16 = Simd.load bytes (pos + 16)
+				let c2: i8ux16 = Simd.load bytes (pos + 32)
+				let c3: i8ux16 = Simd.load bytes (pos + 48)
+				let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4
+				let m1: mask8x16 = Simd.eq c1 v0 ||| Simd.eq c1 v1 ||| Simd.eq c1 v2 ||| Simd.eq c1 v3 ||| Simd.eq c1 v4
+				let m2: mask8x16 = Simd.eq c2 v0 ||| Simd.eq c2 v1 ||| Simd.eq c2 v2 ||| Simd.eq c2 v3 ||| Simd.eq c2 v4
+				let m3: mask8x16 = Simd.eq c3 v0 ||| Simd.eq c3 v1 ||| Simd.eq c3 v2 ||| Simd.eq c3 v3 ||| Simd.eq c3 v4
+				if Simd.any (m0 ||| m1 ||| m2 ||| m3) then
+					let bits0 = Simd.to_bitmask m0
+					if bits0 != 0i32u then hit = pos + Int.trailing_zeros bits0
+					else
+						let bits1 = Simd.to_bitmask m1
+						if bits1 != 0i32u then hit = pos + 16 + Int.trailing_zeros bits1
+						else
+							let bits2 = Simd.to_bitmask m2
+							if bits2 != 0i32u then hit = pos + 32 + Int.trailing_zeros bits2
+							else hit = pos + 48 + Int.trailing_zeros (Simd.to_bitmask m3)
+					break
+				pos = pos + 64
+			while hit < 0 && pos <= end_pos - 16 do
+				let c0: i8ux16 = Simd.load bytes pos
+				let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4
+				let bits = Simd.to_bitmask m0
+				if bits != 0i32u then
+					hit = pos + Int.trailing_zeros bits
+					break
+				pos = pos + 16
+		else
+			while pos <= end_pos - 32 do
+				let c0: i8ux16 = Simd.load bytes pos
+				let c1: i8ux16 = Simd.load bytes (pos + 16)
+				let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4 ||| Simd.eq c0 v5 ||| Simd.eq c0 v6 ||| Simd.eq c0 v7
+				let m1: mask8x16 = Simd.eq c1 v0 ||| Simd.eq c1 v1 ||| Simd.eq c1 v2 ||| Simd.eq c1 v3 ||| Simd.eq c1 v4 ||| Simd.eq c1 v5 ||| Simd.eq c1 v6 ||| Simd.eq c1 v7
+				if Simd.any (m0 ||| m1) then
+					let bits0 = Simd.to_bitmask m0
+					if bits0 != 0i32u then hit = pos + Int.trailing_zeros bits0
+					else hit = pos + 16 + Int.trailing_zeros (Simd.to_bitmask m1)
+					break
+				pos = pos + 32
+			while hit < 0 && pos <= end_pos - 16 do
+				let c0: i8ux16 = Simd.load bytes pos
+				let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4 ||| Simd.eq c0 v5 ||| Simd.eq c0 v6 ||| Simd.eq c0 v7
+				let bits = Simd.to_bitmask m0
+				if bits != 0i32u then
+					hit = pos + Int.trailing_zeros bits
+					break
+				pos = pos + 16
+		while hit < 0 && pos < end_pos do
+			let b = bytes[pos]
+			if b == b0 || b == b1 || b == b2 || b == b3 || b == b4 || b == b5 || b == b6 || b == b7 then
+				hit = pos
+				break
+			pos = pos + 1
+		hit
+
+/// Scans `bytes[start..]` for the first byte belonging to `re.cls_*` using SIMD range or byte-set checks.
+private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
+fn find_ascii_class_bytes re bytes start =
+	let n = bytes.length
+	if start >= n then -1
+	elif re.cls_simd_kind == ClsSimdByte1 then
+		Maybe.default_value (-1) (Bytes.find_byte_from start re.cls_simd_p[0] bytes)
+	elif re.cls_simd_kind == ClsSimdByte2 then
+		match Bytes.find_byte2 re.cls_simd_p[0] re.cls_simd_p[1] (ref bytes[start ..]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	elif re.cls_simd_kind == ClsSimdByte3 then
+		match Bytes.find_byte3 re.cls_simd_p[0] re.cls_simd_p[1] re.cls_simd_p[2] (ref bytes[start ..]) with
+		| Maybe.Some rel -> start + rel
+		| Maybe.None -> -1
+	elif re.cls_simd_kind == ClsSimdBytes then
+		find_any_byte_in (ref re.cls_simd_p) bytes start n
+	elif re.cls_simd_kind == ClsSimdRanges then
+		let rc = re.cls_simd_count
+		let lo0: i8ux16 = Simd.splat re.cls_simd_p[0]
+		let hi0: i8ux16 = Simd.splat re.cls_simd_p[1]
+		let lo1: i8ux16 = Simd.splat (if rc > 1 then re.cls_simd_p[2] else re.cls_simd_p[0])
+		let hi1: i8ux16 = Simd.splat (if rc > 1 then re.cls_simd_p[3] else re.cls_simd_p[1])
+		let lo2: i8ux16 = Simd.splat (if rc > 2 then re.cls_simd_p[4] else re.cls_simd_p[0])
+		let hi2: i8ux16 = Simd.splat (if rc > 2 then re.cls_simd_p[5] else re.cls_simd_p[1])
+		let lo3: i8ux16 = Simd.splat (if rc > 3 then re.cls_simd_p[6] else re.cls_simd_p[0])
+		let hi3: i8ux16 = Simd.splat (if rc > 3 then re.cls_simd_p[7] else re.cls_simd_p[1])
+		let mut pos = start
+		let mut hit = -1
+		if rc == 1 then
+			while pos <= n - 16 do
+				let c: i8ux16 = Simd.load bytes pos
+				let bits = Simd.to_bitmask (Simd.ge c lo0 &&& Simd.le c hi0)
+				if bits != 0i32u then
+					hit = pos + Int.trailing_zeros bits
+					break
+				pos = pos + 16
+		elif rc == 2 then
+			while pos <= n - 16 do
+				let c: i8ux16 = Simd.load bytes pos
+				let bits = Simd.to_bitmask ((Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1))
+				if bits != 0i32u then
+					hit = pos + Int.trailing_zeros bits
+					break
+				pos = pos + 16
+		else
+			while pos <= n - 16 do
+				let c: i8ux16 = Simd.load bytes pos
+				let m0 = (Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1)
+				let m1 = (Simd.ge c lo2 &&& Simd.le c hi2) ||| (Simd.ge c lo3 &&& Simd.le c hi3)
+				let bits = Simd.to_bitmask (m0 ||| m1)
+				if bits != 0i32u then
+					hit = pos + Int.trailing_zeros bits
+					break
+				pos = pos + 16
+		while hit < 0 && pos < n do
+			if re.cls_table[bytes[pos] as i64] != 0ubyte then
+				hit = pos
+				break
+			pos = pos + 1
+		hit
+	else
+		let mut pos = start
+		let mut hit = -1
+		while pos < n do
+			if re.cls_table[bytes[pos] as i64] != 0ubyte then
+				hit = pos
+				break
+			pos = pos + 1
+		hit
+
+/// Verifies multi-literal candidates in bucket `bytes[cand + anchor_off]` in exact alternation order.
+/// Returns matched byte length (`> 0`) or `-1`.
+private def match_multi_at_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
+fn match_multi_at_bytes re bytes cand =
+	let ab = bytes[cand + re.mlit_anchor_off] as i64
+	let boff = re.mlit_bucket_off[ab]
+	let blen = re.mlit_bucket_len[ab]
+	let n = bytes.length
+	let mut matched_len = -1
+	let mut idx = 0
+	while idx < blen do
+		let lid = re.mlit_bucket_ids[boff + idx]
+		let l = re.mlit_len[lid]
+		if cand + l <= n && bytes_match_at (ref re.mlit_bytes) re.mlit_off[lid] l bytes cand then
+			matched_len = l
+			break
+		idx = idx + 1
+	matched_len
+
+/// Finds the leftmost-first match of `re.mlit_*` in `bytes[start..]`, returning `(start, end)` or `(-1, -1)`.
+private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64)
+fn find_multi_lit_bytes re bytes start =
+	let n = bytes.length
+	if re.mlit_min_len <= 0 || start < 0 || re.mlit_min_len > n - start then (-1, -1)
+	else
+		let aoff = re.mlit_anchor_off
+		let scan_end = n - re.mlit_min_len + aoff + 1
+		let mut scan = start + aoff
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan < scan_end do
+			let hit = find_any_byte_in (ref re.mlit_anchors) bytes scan scan_end
+			if hit < 0 then break
+			let cand = hit - aoff
+			let mlen = match_multi_at_bytes re bytes cand
+			if mlen > 0 then
+				res_s = cand
+				res_e = cand + mlen
+				break
+			scan = hit + 1
+		(res_s, res_e)
+
+// ---- D27: Tier 1 Eager & Lazy Byte DFA Execution ----
+
+private def prev_kind_bytes :: ref [ubyte] -> own i64 -> own bool -> i64
+fn prev_kind_bytes bytes pos quit_non_ascii =
+	if pos <= 0 then 0
+	else
+		let b = bytes[pos - 1] as i64
+		if quit_non_ascii && b >= 128 then -1
+		else ascii_byte_kind b
+
+private def next_kind_bytes :: ref [ubyte] -> own i64 -> own bool -> i64
+fn next_kind_bytes bytes pos quit_non_ascii =
+	if pos >= bytes.length then 0
+	else
+		let b = bytes[pos] as i64
+		if quit_non_ascii && b >= 128 then -1
+		else ascii_byte_kind b
+
+/// Runs the pre-compiled eager forward Byte DFA on `bytes[start..]`.
+/// Returns `(match_end_or_status, bytes_scanned)` where status is `>= start`, `-1` (no match), or `DfaQuit`.
+private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -> own bool -> (i64 * i64)
+fn eager_fwd_bytes re bytes start anchored stop_first =
+	let n = bytes.length
+	if re.dfa_mode == 1 then
+		let start_row = if anchored then re.fwd_start_anchored[0] else re.fwd_start_unanchored[0]
+		let mut last_match = if re.fwd_start_match[0] == 1 then start else -1
+		if last_match >= 0 && (stop_first || start_row < 0) then (last_match, 0)
+		elif start_row < 0 then (-1, 0)
+		else
+			let mut state = start_row
+			let mut pos = start
+			let mut quit = false
+			let use_cls_pre = !anchored && re.pre_kind == PreAsciiFirstClass
+			while pos < n do
+				if use_cls_pre && state == start_row then
+					let skip = find_ascii_class_bytes re bytes pos
+					if skip < 0 then break
+					pos = skip
+				let cls = re.dfa_byte_class[bytes[pos] as i64]
+				let entry = re.fwd_trans[state + cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then
+						last_match = pos + 1
+						if stop_first then break
+					state = entry >>> 1
+					pos = pos + 1
+				elif entry == DfaMatchDead then
+					last_match = pos + 1
+					break
+				elif entry == DfaDead then break
+				else
+					quit = true
+					break
+			let scanned = pos - start
+			if quit then (DfaQuit, scanned) else (last_match, scanned)
+	else
+		let pk = prev_kind_bytes bytes start re.dfa_quit_non_ascii
+		if pk < 0 then (DfaQuit, 0)
+		else
+			let mut state = if anchored then re.fwd_start_anchored[pk] else re.fwd_start_unanchored[pk]
+			let mut last_match = -1
+			let mut pos = start
+			let mut alive = state > 0
+			let mut quit = false
+			while alive && pos < n do
+				let cls = re.dfa_byte_class[bytes[pos] as i64]
+				let entry = re.fwd_trans[state + cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then
+						last_match = pos
+						if stop_first then
+							alive = false
+							break
+					state = entry >>> 1
+					pos = pos + 1
+				elif entry == DfaMatchDead then
+					last_match = pos
+					alive = false
+					break
+				elif entry == DfaDead then
+					alive = false
+					break
+				else
+					quit = true
+					alive = false
+					break
+			let scanned = pos - start
+			if quit then (DfaQuit, scanned)
+			elif alive && pos == n then
+				if (re.fwd_eoi_match[state / re.dfa_stride] &&& 1) != 0 then last_match = n
+				(last_match, scanned)
+			else (last_match, scanned)
+
+/// Runs the pre-compiled eager reverse Byte DFA from `end_pos` down to `search_start`.
+/// Returns earliest match start (`search_start..=end_pos`), `-1`, or `DfaQuit`.
+private def eager_rev_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 -> i64
+fn eager_rev_bytes re bytes search_start end_pos =
+	if re.dfa_mode == 1 then
+		let start_row = re.rev_start[0]
+		let mut best = if re.rev_start_match[0] == 1 then end_pos else -1
+		if start_row < 0 then best
+		else
+			let mut state = start_row
+			let mut pos = end_pos
+			let mut quit = false
+			while pos > search_start do
+				pos = pos - 1
+				let cls = re.dfa_byte_class[bytes[pos] as i64]
+				let entry = re.rev_trans[state + cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then best = pos
+					state = entry >>> 1
+				elif entry == DfaMatchDead then
+					best = pos
+					break
+				elif entry == DfaDead then break
+				else
+					quit = true
+					break
+			if quit then DfaQuit else best
+	else
+		let nk = next_kind_bytes bytes end_pos re.dfa_quit_non_ascii
+		if nk < 0 then DfaQuit
+		else
+			let mut state = re.rev_start[nk]
+			let mut best = -1
+			let mut pos = end_pos
+			let mut alive = state > 0
+			let mut quit = false
+			while alive && pos > search_start do
+				let b = bytes[pos - 1] as i64
+				let cls = re.dfa_byte_class[b]
+				let entry = re.rev_trans[state + cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then best = pos
+					state = entry >>> 1
+					pos = pos - 1
+				elif entry == DfaMatchDead then
+					best = pos
+					alive = false
+					break
+				elif entry == DfaDead then
+					alive = false
+					break
+				else
+					quit = true
+					alive = false
+					break
+			if quit then DfaQuit
+			elif alive && pos == search_start then
+				let pk = prev_kind_bytes bytes search_start re.dfa_quit_non_ascii
+				if pk < 0 then DfaQuit
+				else
+					if (re.rev_eoi_match[state / re.dfa_stride] &&& (1 <<< pk)) != 0 then best = search_start
+					best
+			else best
+
+/// Runs a runtime lazy forward Byte DFA (computing transitions on demand up to `LazyDfaMaxStates`)
+/// on `bytes[start..]`. Returns match end, `-1`, or `DfaQuit` (cap reached / Unicode `\b` non-ASCII).
+private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own i64 -> own bool -> own bool -> (i64 * i64)
+fn lazy_fwd_bytes re dfa bytes start anchored stop_first =
+	let n = bytes.length
+	if dfa.mode == 1 then
+		let start_row = if anchored then dfa.start_anchored[0] else dfa.start_unanchored[0]
+		let mut last_match = if dfa.start_match[0] == 1 then start else -1
+		if last_match >= 0 && (stop_first || start_row < 0) then (last_match, 0)
+		elif start_row < 0 then (-1, 0)
+		else
+			let mut state = start_row
+			let mut pos = start
+			let mut quit = false
+			let use_cls_pre = !anchored && re.pre_kind == PreAsciiFirstClass
+			while pos < n do
+				if use_cls_pre && state == start_row then
+					let skip = find_ascii_class_bytes re bytes pos
+					if skip < 0 then break
+					pos = skip
+				let b = bytes[pos] as i64
+				let cls = re.dfa_byte_class[b]
+				let mut entry = dfa.trans[state + cls]
+				if entry == DfaUnknown then
+					entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) dfa state cls re.dfa_class_rep[cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then
+						last_match = pos + 1
+						if stop_first then break
+					state = entry >>> 1
+					pos = pos + 1
+				elif entry == DfaMatchDead then
+					last_match = pos + 1
+					break
+				elif entry == DfaDead then break
+				else
+					quit = true
+					break
+			let scanned = pos - start
+			if quit then (DfaQuit, scanned) else (last_match, scanned)
+	else
+		let pk = prev_kind_bytes bytes start re.dfa_quit_non_ascii
+		if pk < 0 then (DfaQuit, 0)
+		else
+			let mut state = if anchored then dfa.start_anchored[pk] else dfa.start_unanchored[pk]
+			let mut last_match = -1
+			let mut pos = start
+			let mut alive = state > 0
+			let mut quit = false
+			while alive && pos < n do
+				let b = bytes[pos] as i64
+				let cls = re.dfa_byte_class[b]
+				let mut entry = dfa.trans[state + cls]
+				if entry == DfaUnknown then
+					entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) dfa state cls re.dfa_class_rep[cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then
+						last_match = pos
+						if stop_first then
+							alive = false
+							break
+					state = entry >>> 1
+					pos = pos + 1
+				elif entry == DfaMatchDead then
+					last_match = pos
+					alive = false
+					break
+				elif entry == DfaDead then
+					alive = false
+					break
+				else
+					quit = true
+					alive = false
+					break
+			let scanned = pos - start
+			if quit then (DfaQuit, scanned)
+			elif alive && pos == n then
+				if (dfa.eoi_match[state / dfa.stride] &&& 1) != 0 then last_match = n
+				(last_match, scanned)
+			else (last_match, scanned)
+
+private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own i64 -> own i64 -> i64
+fn lazy_rev_bytes re dfa bytes search_start end_pos =
+	if dfa.mode == 1 then
+		let start_row = dfa.start_anchored[0]
+		let mut best = if dfa.start_match[0] == 1 then end_pos else -1
+		if start_row < 0 then best
+		else
+			let mut state = start_row
+			let mut pos = end_pos
+			let mut quit = false
+			while pos > search_start do
+				pos = pos - 1
+				let b = bytes[pos] as i64
+				let cls = re.dfa_byte_class[b]
+				let mut entry = dfa.trans[state + cls]
+				if entry == DfaUnknown then
+					entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) dfa state cls re.dfa_class_rep[cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then best = pos
+					state = entry >>> 1
+				elif entry == DfaMatchDead then
+					best = pos
+					break
+				elif entry == DfaDead then break
+				else
+					quit = true
+					break
+			if quit then DfaQuit else best
+	else
+		let nk = next_kind_bytes bytes end_pos re.dfa_quit_non_ascii
+		if nk < 0 then DfaQuit
+		else
+			let mut state = dfa.start_anchored[nk]
+			let mut best = -1
+			let mut pos = end_pos
+			let mut alive = state > 0
+			let mut quit = false
+			while alive && pos > search_start do
+				let b = bytes[pos - 1] as i64
+				let cls = re.dfa_byte_class[b]
+				let mut entry = dfa.trans[state + cls]
+				if entry == DfaUnknown then
+					entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) dfa state cls re.dfa_class_rep[cls]
+				if entry > 0 then
+					if (entry &&& 1) != 0 then best = pos
+					state = entry >>> 1
+					pos = pos - 1
+				elif entry == DfaMatchDead then
+					best = pos
+					alive = false
+					break
+				elif entry == DfaDead then
+					alive = false
+					break
+				else
+					quit = true
+					alive = false
+					break
+			if quit then DfaQuit
+			elif alive && pos == search_start then
+				let pk = prev_kind_bytes bytes search_start re.dfa_quit_non_ascii
+				if pk < 0 then DfaQuit
+				else
+					if (dfa.eoi_match[state / dfa.stride] &&& (1 <<< pk)) != 0 then best = search_start
+					best
+			else best
+
+/// Runtime cache bundle reused across all matches in `find_all` / `replace_all` / `split` when a pattern
+/// needs lazy DFA construction.
+private record SearchCache {
+	has_fwd: bool,
+	fwd: LazyDfa,
+	has_rev: bool,
+	rev: LazyDfa,
+	last_scanned: i64
+}
+
+private def empty_lazy_dfa :: unit -> LazyDfa
+fn empty_lazy_dfa _ = LazyDfa {
+	mode: 0, stride: 0, is_rev: false, quit_non_ascii: false,
+	num_states: 0, max_states: 0, max_cells: 0,
+	trans: Vec.empty(), eoi_match: Vec.empty(), state_off: Vec.empty(), state_len: Vec.empty(),
+	state_keys: Vec.empty(), hash_slots: [], hash_mask: 0,
+	seen_mark: [], seen_gen: 0,
+	stack: [], stack_top: 0, closed: [], closed_len: 0, next_pcs: [], next_pcs_len: 0,
+	start_unanchored: [], start_anchored: [], start_match: []
+}
+
+private def empty_search_cache :: unit -> SearchCache
+fn empty_search_cache _ = SearchCache {
+	has_fwd: false,
+	fwd: empty_lazy_dfa (),
+	has_rev: false,
+	rev: empty_lazy_dfa (),
+	last_scanned: 0
+}
+
+private def ensure_fwd_lazy :: ref Regex -> ref mut SearchCache -> own bool -> own bool -> bool
+fn ensure_fwd_lazy re cache need_unanchored need_anchored =
+	if cache.has_fwd then true
+	else
+		let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride false re.dfa_quit_non_ascii (re.fwd_bnfa.length / 4) LazyDfaMaxStates (LazyDfaMaxStates * re.dfa_stride + re.dfa_stride)
+		let ok = dfa_init_starts (ref re.fwd_bnfa) (ref mut d) need_unanchored need_anchored
+		cache.fwd = d
+		cache.has_fwd = ok
+		ok
+
+private def ensure_rev_lazy :: ref Regex -> ref mut SearchCache -> bool
+fn ensure_rev_lazy re cache =
+	if cache.has_rev then true
+	else
+		let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride true re.dfa_quit_non_ascii (re.rev_bnfa.length / 4) LazyDfaMaxStates (LazyDfaMaxStates * re.dfa_stride + re.dfa_stride)
+		let ok = dfa_init_starts (ref re.rev_bnfa) (ref mut d) false true
+		cache.rev = d
+		cache.has_rev = ok
+		ok
+
+private def run_fwd_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> own i64 -> own bool -> own bool -> i64
+fn run_fwd_bytes re cache bytes start anchored stop_first =
+	if re.dfa_eager then
+		match eager_fwd_bytes re bytes start anchored stop_first with
+		| (res, scanned) ->
+			cache.last_scanned = scanned
+			res
+	elif ensure_fwd_lazy re cache (!re.dfa_anchored) (re.dfa_anchored || anchored) then
+		match lazy_fwd_bytes re (ref mut cache.fwd) bytes start anchored stop_first with
+		| (res, scanned) ->
+			cache.last_scanned = scanned
+			res
+	else
+		cache.last_scanned = 0
+		DfaQuit
+
+private def run_rev_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> own i64 -> own i64 -> i64
+fn run_rev_bytes re cache bytes search_start end_pos =
+	if re.rev_eager then eager_rev_bytes re bytes search_start end_pos
+	elif ensure_rev_lazy re cache then lazy_rev_bytes re (ref mut cache.rev) bytes search_start end_pos
+	else DfaQuit
+
+// ---- D27: Unified Fast Engine for `[ubyte]` / `utf8string` ----
+
+private def pike_find_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64)
+fn pike_find_bytes re bytes start =
+	let empty_u16 = ""
+	let mut ws = workspace re 2
+	if search re (ref empty_u16) bytes true (ref mut ws) start 2 false false then
+		let best = best_slots re 2
+		(ws[best], ws[best + 1])
+	else (-1, -1)
+
+private def pike_is_match_bytes :: ref Regex -> ref [ubyte] -> bool
+fn pike_is_match_bytes re bytes =
+	let empty_u16 = ""
+	let mut ws = workspace re 0
+	search re (ref empty_u16) bytes true (ref mut ws) 0 0 true false
+
+/// Finds the leftmost-first match in `bytes[start..]` (assuming `start` is already a valid boundary).
+/// Returns `(match_start, match_end)` or `(-1, -1)`.
+private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> own i64 -> (i64 * i64)
+fn fast_find_bytes re cache bytes start =
+	let n = bytes.length
+	if re.fast_kind == FastLiteral then
+		let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+		if pos < 0 then (-1, -1) else (pos, pos + re.fast_lit_utf8.length)
+	elif re.fast_kind == FastWordLiteral then
+		let m = re.fast_lit_utf8.length
+		let wcls = re.fast_word_class
+		let first_sc = scalar_bytes (ref re.fast_lit_utf8) 0 / 8
+		let last_sc = before_bytes (ref re.fast_lit_utf8) m
+		let first_is_w = in_class re wcls first_sc
+		let last_is_w = in_class re wcls last_sc
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - m do
+			let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+			if pos < 0 then break
+			let prev_sc = before_bytes bytes pos
+			let next_h = scalar_bytes bytes (pos + m)
+			let next_sc = if next_h < 0 then -1 else next_h / 8
+			let left_ok = (prev_sc >= 0 && in_class re wcls prev_sc) != first_is_w
+			let right_ok = (next_sc >= 0 && in_class re wcls next_sc) != last_is_w
+			if left_ok && right_ok then
+				res_s = pos
+				res_e = pos + m
+				break
+			scan = pos + 1
+		(res_s, res_e)
+	elif re.fast_kind == FastMultiLiteral then find_multi_lit_bytes re bytes start
+	elif re.fast_kind == FastAsciiClassPlus then
+		let min_c = re.fast_min
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - min_c do
+			let hit = find_ascii_class_bytes re bytes scan
+			if hit < 0 then break
+			let mut end_p = hit + 1
+			while end_p < n && re.cls_table[bytes[end_p] as i64] != 0ubyte do end_p = end_p + 1
+			if end_p - hit >= min_c then
+				res_s = hit
+				res_e = end_p
+				break
+			scan = end_p
+		(res_s, res_e)
+	elif re.fast_kind == FastClassRunLiteral then
+		let m = re.fast_lit_utf8.length
+		let min_c = re.fast_min
+		let max_lit_start = n - m
+		let mut lit_scan = start + min_c
+		let mut res_s = -1
+		let mut res_e = -1
+		while lit_scan <= max_lit_start do
+			let lit_pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
+			if lit_pos < 0 then break
+			let mut run_start = lit_pos
+			while run_start > start && re.cls_table[bytes[run_start - 1] as i64] != 0ubyte do
+				run_start = run_start - 1
+			if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
+			else
+				// Greedy extension: find furthest occurrence of `lit` reachable through `C`.
+				let mut c_end = lit_pos
+				while c_end < max_lit_start && re.cls_table[bytes[c_end] as i64] != 0ubyte do
+					c_end = c_end + 1
+				let mut best_lit = lit_pos
+				let mut probe = c_end
+				while probe > lit_pos do
+					if bytes_match_at (ref re.fast_lit_utf8) 0 m bytes probe then
+						best_lit = probe
+						break
+					probe = probe - 1
+				res_s = run_start
+				res_e = best_lit + m
+				break
+		(res_s, res_e)
+	elif re.fast_kind == FastLineLiteral then
+		let m = re.fast_lit_utf8.length
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - m do
+			let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+			if pos < 0 then break
+			if pos == 0 || bytes[pos - 1] == 10ubyte then
+				res_s = pos
+				res_e = pos + m
+				break
+			scan = pos + 1
+		(res_s, res_e)
+	elif re.pre_kind == PreClassDisjointInner then
+		// Sound narrowing for C{min,} + disjoint_lit + rest (e.g. (\w+)@(\w+)): jump straight to lit,
+		// scan backward through C scalars to find the exact leftmost candidate start, then match anchored.
+		// Track cumulative anchored work and fall back to a single linear pass if it exceeds O(n).
+		let m = re.fast_lit_utf8.length
+		let min_c = re.fast_min
+		let cid = re.fast_word_class
+		let empty_u16 = ""
+		let mut ws: [i64] = []
+		let mut lit_scan = start + min_c
+		let mut res_s = -1
+		let mut res_e = -1
+		let mut scanned = 0
+		let mut need_pike = false
+		while lit_scan <= n - m do
+			let lit_pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
+			if lit_pos < 0 then break
+			let mut run_start = lit_pos
+			let mut run_count = 0
+			while run_start > start do
+				let sc = before_bytes bytes run_start
+				if sc >= 0 && sc <= LastScalar && in_class re cid sc then
+					run_start = run_start - scalar_utf8_len sc
+					run_count = run_count + 1
+				else break
+			if run_count >= min_c then
+				if re.dfa_mode != 0 then
+					let end_p = run_fwd_bytes re cache bytes run_start true false
+					if end_p >= 0 then
+						res_s = run_start
+						res_e = end_p
+						break
+					elif end_p == DfaQuit then
+						if ws.length == 0 then ws = workspace re 2
+						let prev_steps = ws[0]
+						if search re (ref empty_u16) bytes true (ref mut ws) run_start 2 false true then
+							let best = best_slots re 2
+							res_s = ws[best]
+							res_e = ws[best + 1]
+							break
+						scanned = scanned + (ws[0] - prev_steps) + 1
+					else scanned = scanned + cache.last_scanned + 1
+				else
+					if ws.length == 0 then ws = workspace re 2
+					let prev_steps = ws[0]
+					if search re (ref empty_u16) bytes true (ref mut ws) run_start 2 false true then
+						let best = best_slots re 2
+						res_s = ws[best]
+						res_e = ws[best + 1]
+						break
+					scanned = scanned + (ws[0] - prev_steps) + 1
+			let h = scalar_bytes bytes lit_pos
+			lit_scan = lit_pos + (if h < 0 then 1 else h % 8)
+			if scanned > (lit_pos - start) * 2 + 256 then
+				need_pike = true
+				break
+		if need_pike then pike_find_bytes re bytes lit_scan else (res_s, res_e)
+	elif re.dfa_mode == 0 then
+		// No Byte DFA: still apply PreInnerLiteral / PreLiteralPrefix quick rejection before PikeVM!
+		if re.pre_kind == PreInnerLiteral || re.pre_kind == PreLiteralPrefix then
+			let hit = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+			if hit < 0 then (-1, -1)
+			elif re.pre_kind == PreLiteralPrefix then pike_find_bytes re bytes hit
+			else pike_find_bytes re bytes start
+		else pike_find_bytes re bytes start
+	else
+		// Tier 1 Byte DFA (with Tier 0 prefilter acceleration!).
+		if re.dfa_anchored then
+			if start > 0 then (-1, -1)
+			else
+				let end_p = run_fwd_bytes re cache bytes 0 true false
+				if end_p == DfaQuit then pike_find_bytes re bytes 0
+				elif end_p < 0 then (-1, -1)
+				else (0, end_p)
+		elif re.pre_kind == PreLiteralPrefix then
+			let mut scan = start
+			let mut res_s = -1
+			let mut res_e = -1
+			let mut scanned = 0
+			let mut need_pike = false
+			while scan <= n - re.fast_lit_utf8.length do
+				let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+				if cand < 0 then break
+				let end_p = run_fwd_bytes re cache bytes cand true false
+				if end_p == DfaQuit then
+					scan = cand
+					need_pike = true
+					break
+				elif end_p >= 0 then
+					res_s = cand
+					res_e = end_p
+					break
+				let h = scalar_bytes bytes cand
+				scan = cand + (if h < 0 then 1 else h % 8)
+				scanned = scanned + cache.last_scanned + 1
+				if scanned > (cand - start) * 2 + 256 then
+					need_pike = true
+					break
+			if need_pike then pike_find_bytes re bytes scan else (res_s, res_e)
+		elif re.pre_kind == PreMultiLiteralPrefix then
+			let aoff = re.mlit_anchor_off
+			let scan_end = n - re.mlit_min_len + aoff + 1
+			let mut scan = start + aoff
+			let mut res_s = -1
+			let mut res_e = -1
+			let mut scanned = 0
+			let mut need_pike = false
+			let mut need_unanchored = false
+			let mut fallback_from = start
+			while scan < scan_end do
+				let hit = find_any_byte_in (ref re.mlit_anchors) bytes scan scan_end
+				if hit < 0 then break
+				let cand = hit - aoff
+				if match_multi_at_bytes re bytes cand > 0 then
+					let end_p = run_fwd_bytes re cache bytes cand true false
+					if end_p == DfaQuit then
+						need_pike = true
+						fallback_from = cand
+						break
+					elif end_p >= 0 then
+						res_s = cand
+						res_e = end_p
+						break
+					scanned = scanned + cache.last_scanned + 1
+					if scanned > (cand - start) * 2 + 256 then
+						let h = scalar_bytes bytes cand
+						fallback_from = cand + (if h < 0 then 1 else h % 8)
+						need_unanchored = true
+						break
+				scan = hit + 1
+			if need_pike then pike_find_bytes re bytes fallback_from
+			elif need_unanchored then
+				let end_p = run_fwd_bytes re cache bytes fallback_from false false
+				if end_p == DfaQuit then pike_find_bytes re bytes fallback_from
+				elif end_p < 0 then (-1, -1)
+				else
+					let st = run_rev_bytes re cache bytes fallback_from end_p
+					if st == DfaQuit then pike_find_bytes re bytes fallback_from
+					elif st < 0 then (-1, -1)
+					else (st, end_p)
+			else (res_s, res_e)
+		else
+			if re.pre_kind == PreInnerLiteral then
+				let check_hit = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+				if check_hit < 0 then (-1, -1)
+				else
+					let end_p = run_fwd_bytes re cache bytes start false false
+					if end_p == DfaQuit then pike_find_bytes re bytes start
+					elif end_p < 0 then (-1, -1)
+					else
+						let st = run_rev_bytes re cache bytes start end_p
+						if st == DfaQuit then pike_find_bytes re bytes start
+						elif st < 0 then (-1, -1)
+						else (st, end_p)
+			else
+				let end_p = run_fwd_bytes re cache bytes start false false
+				if end_p == DfaQuit then pike_find_bytes re bytes start
+				elif end_p < 0 then (-1, -1)
+				else
+					let st = run_rev_bytes re cache bytes start end_p
+					if st == DfaQuit then pike_find_bytes re bytes start
+					elif st < 0 then (-1, -1)
+					else (st, end_p)
+
+private def fast_is_match_bytes :: ref Regex -> ref [ubyte] -> bool
+fn fast_is_match_bytes re bytes =
+	if re.fast_kind == FastLiteral then
+		find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 >= 0
+	elif re.fast_kind == FastAsciiClassPlus && re.fast_min == 1 then
+		find_ascii_class_bytes re bytes 0 >= 0
+	elif re.fast_kind != FastNone || re.pre_kind == PreClassDisjointInner then
+		let mut cache = empty_search_cache ()
+		match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+	elif re.dfa_mode == 0 then
+		if re.pre_kind == PreInnerLiteral || re.pre_kind == PreLiteralPrefix then
+			if find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
+			else pike_is_match_bytes re bytes
+		else pike_is_match_bytes re bytes
+	else
+		if re.pre_kind == PreInnerLiteral then
+			if find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
+			else
+				let mut cache = empty_search_cache ()
+				let res = run_fwd_bytes re (ref mut cache) bytes 0 re.dfa_anchored true
+				if res == DfaQuit then pike_is_match_bytes re bytes else res >= 0
+		elif re.pre_kind == PreLiteralPrefix || re.pre_kind == PreMultiLiteralPrefix then
+			let mut cache = empty_search_cache ()
+			match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+		else
+			let mut cache = empty_search_cache ()
+			let res = run_fwd_bytes re (ref mut cache) bytes 0 re.dfa_anchored true
+			if res == DfaQuit then pike_is_match_bytes re bytes else res >= 0
+
+/// Appends every non-overlapping `(start, end)` byte span in `bytes` to `output`.
+private def fast_find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<(i64 * i64)> -> unit
+fn fast_find_all_bytes_into re bytes output =
+	let n = bytes.length
+	let mut cache = empty_search_cache ()
 	let mut start = 0
 	let mut more = true
 	while more do
-		if search re text bytes utf8 (ref mut ws) start slots false then
-			let mut slot = 0
-			while slot < slots do
-				output = Vec.push_owned ws[best + slot] output
-				slot = slot + 1
-			let first = ws[best]
-			let last = ws[best + 1]
-			if last > first then start = last
-			elif last >= length then more = false
-			else start = last + (if utf8 then scalar8 bytes last else scalar16 text last) % 8
-		else more = false
-	output
+		match fast_find_bytes re (ref mut cache) bytes start with
+		| (first, last) ->
+			if first < 0 then more = false
+			else
+				Vec.push_mut (first, last) output
+				if last > first then start = last
+				elif last >= n then more = false
+				else start = last + scalar_bytes bytes last % 8
 
-private def spans :: own Vec<i64> -> [(i64 * i64)]
-fn spans flat =
-	let count = Vec.length (ref flat) / 2
-	let mut output: Vec<(i64 * i64)> = Vec.with_capacity count
-	let mut index = 0
-	while index < count do
-		output = Vec.push_owned (flat[2 * index], flat[2 * index + 1]) output
-		index = index + 1
-	Vec.to_array output
+private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]>
+fn fast_captures_bytes re bytes =
+	let mut cache = empty_search_cache ()
+	match fast_find_bytes re (ref mut cache) bytes 0 with
+	| (first, last) ->
+		if first < 0 then Maybe.None
+		elif re.groups == 0 then Maybe.Some [(first, last)]
+		else
+			let empty_u16 = ""
+			let slots = 2 * (re.groups + 1)
+			let mut ws = workspace re slots
+			if search re (ref empty_u16) bytes true (ref mut ws) first slots false true then
+				let best = best_slots re slots
+				let mut out: Vec<(i64 * i64)> = Vec.with_capacity (re.groups + 1)
+				let mut g = 0
+				while g <= re.groups do
+					let a = ws[best + 2 * g]
+					let b = ws[best + 2 * g + 1]
+					Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
+					g = g + 1
+				Maybe.Some (Vec.to_array out)
+			else Maybe.None
+
+// ---- D27: Unified Fast Engine for UTF-16 `string` ----
+
+private def utf16_match_at :: ref string -> ref string -> own i64 -> bool
+fn utf16_match_at needle text pos =
+	if pos + needle.length > text.length then false
+	else
+		let mut i = 0
+		while i < needle.length && needle[i] == text[pos + i] do i = i + 1
+		i == needle.length
+
+private def prev_kind_utf16 :: ref string -> own i64 -> own bool -> i64
+fn prev_kind_utf16 text pos quit_non_ascii =
+	if pos <= 0 then 0
+	else
+		let u = text[pos - 1] as i64
+		if is_surrogate u then -1
+		elif quit_non_ascii && u >= 128 then -1
+		elif u < 128 then ascii_byte_kind u
+		else 3
+
+private def next_kind_utf16 :: ref string -> own i64 -> own bool -> i64
+fn next_kind_utf16 text pos quit_non_ascii =
+	if pos >= text.length then 0
+	else
+		let u = text[pos] as i64
+		if is_surrogate u then -1
+		elif quit_non_ascii && u >= 128 then -1
+		elif u < 128 then ascii_byte_kind u
+		else 3
+
+private def step_dfa_byte :: ref Regex -> ref mut SearchCache -> own bool -> own i64 -> own i64 -> i64
+fn step_dfa_byte re cache is_rev state b =
+	let cls = re.dfa_byte_class[b]
+	if !is_rev then
+		if re.dfa_eager then re.fwd_trans[state + cls]
+		else
+			let mut entry = cache.fwd.trans[state + cls]
+			if entry == DfaUnknown then
+				entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref mut cache.fwd) state cls re.dfa_class_rep[cls]
+			entry
+	else
+		if re.rev_eager then re.rev_trans[state + cls]
+		else
+			let mut entry = cache.rev.trans[state + cls]
+			if entry == DfaUnknown then
+				entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref mut cache.rev) state cls re.dfa_class_rep[cls]
+			entry
+
+/// Feeds UTF-16 scalars of `text[start..]` as UTF-8 bytes directly through the forward Byte DFA.
+/// Returns match end in UTF-16 code units, `-1`, or `DfaQuit` (lone surrogate / cap / Unicode `\b` non-ASCII).
+private def run_fwd_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> own bool -> own bool -> i64
+fn run_fwd_utf16 re cache text start anchored stop_first =
+	cache.last_scanned = 0
+	let ready = if re.dfa_eager then true else ensure_fwd_lazy re cache (!re.dfa_anchored) (re.dfa_anchored || anchored)
+	if !ready then DfaQuit
+	else
+		let n = text.length
+		let mode = re.dfa_mode
+		let start_row =
+			if mode == 1 then
+				if re.dfa_eager then (if anchored then re.fwd_start_anchored[0] else re.fwd_start_unanchored[0])
+				else (if anchored then cache.fwd.start_anchored[0] else cache.fwd.start_unanchored[0])
+			else
+				let pk = prev_kind_utf16 text start re.dfa_quit_non_ascii
+				if pk < 0 then DfaQuit
+				elif re.dfa_eager then (if anchored then re.fwd_start_anchored[pk] else re.fwd_start_unanchored[pk])
+				else (if anchored then cache.fwd.start_anchored[pk] else cache.fwd.start_unanchored[pk])
+		if start_row == DfaQuit then DfaQuit
+		else
+			let s_match =
+				if mode == 1 then (if re.dfa_eager then re.fwd_start_match[0] else cache.fwd.start_match[0])
+				else 0
+			let mut last_match = if s_match == 1 then start else -1
+			if last_match >= 0 && (stop_first || start_row < 0) then last_match
+			elif start_row < 0 then -1
+			else
+				let mut state = start_row
+				let mut pos = start
+				let mut alive = true
+				let mut quit = false
+				while alive && pos < n do
+					let u = text[pos] as i64
+					if u < 128 then
+						let entry = step_dfa_byte re cache false state u
+						if entry > 0 then
+							if (entry &&& 1) != 0 then
+								last_match = if mode == 1 then pos + 1 else pos
+								if stop_first then
+									alive = false
+									break
+							state = entry >>> 1
+							pos = pos + 1
+						elif entry == DfaMatchDead then
+							last_match = if mode == 1 then pos + 1 else pos
+							alive = false
+							break
+						elif entry == DfaDead then
+							alive = false
+							break
+						else
+							quit = true
+							alive = false
+							break
+					else
+						let mut cp = u
+						let mut width = 1
+						if is_high u && pos + 1 < n && is_low (text[pos + 1] as i64) then
+							cp = (u - 55296) * 1024 + (text[pos + 1] as i64) - 56320 + 65536
+							width = 2
+						elif is_surrogate u then
+							quit = true
+							alive = false
+							break
+						let blen = scalar_utf8_len cp
+						let mut bi = 0
+						while alive && bi < blen do
+							let b = utf8_byte_at cp blen bi
+							let entry = step_dfa_byte re cache false state b
+							if entry > 0 then
+								if (entry &&& 1) != 0 then
+									last_match = if mode == 1 then pos + width else pos
+									if stop_first then
+										alive = false
+										break
+								state = entry >>> 1
+							elif entry == DfaMatchDead then
+								last_match = if mode == 1 then pos + width else pos
+								alive = false
+								break
+							elif entry == DfaDead then
+								alive = false
+								break
+							else
+								quit = true
+								alive = false
+								break
+							bi = bi + 1
+						if alive then pos = pos + width
+				cache.last_scanned = pos - start
+				if quit then DfaQuit
+				elif mode == 2 && alive && pos == n then
+					let sid = state / re.dfa_stride
+					let eoi = if re.dfa_eager then re.fwd_eoi_match[sid] else cache.fwd.eoi_match[sid]
+					if (eoi &&& 1) != 0 then last_match = n
+					last_match
+				else last_match
+
+private def run_rev_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> own i64 -> i64
+fn run_rev_utf16 re cache text search_start end_pos =
+	let ready = if re.rev_eager then true else ensure_rev_lazy re cache
+	if !ready then DfaQuit
+	else
+		let mode = re.dfa_mode
+		let start_row =
+			if mode == 1 then (if re.rev_eager then re.rev_start[0] else cache.rev.start_anchored[0])
+			else
+				let nk = next_kind_utf16 text end_pos re.dfa_quit_non_ascii
+				if nk < 0 then DfaQuit
+				elif re.rev_eager then re.rev_start[nk]
+				else cache.rev.start_anchored[nk]
+		if start_row == DfaQuit then DfaQuit
+		else
+			let s_match =
+				if mode == 1 then (if re.rev_eager then re.rev_start_match[0] else cache.rev.start_match[0])
+				else 0
+			let mut best = if s_match == 1 then end_pos else -1
+			if start_row < 0 then best
+			else
+				let mut state = start_row
+				let mut pos = end_pos
+				let mut alive = true
+				let mut quit = false
+				while alive && pos > search_start do
+					let low = text[pos - 1] as i64
+					if low < 128 then
+						let entry = step_dfa_byte re cache true state low
+						if entry > 0 then
+							if (entry &&& 1) != 0 then best = if mode == 1 then pos - 1 else pos
+							state = entry >>> 1
+							pos = pos - 1
+						elif entry == DfaMatchDead then
+							best = if mode == 1 then pos - 1 else pos
+							alive = false
+							break
+						elif entry == DfaDead then
+							alive = false
+							break
+						else
+							quit = true
+							alive = false
+							break
+					else
+						let mut cp = low
+						let mut width = 1
+						if is_low low && pos - 2 >= search_start && is_high (text[pos - 2] as i64) then
+							cp = (text[pos - 2] as i64 - 55296) * 1024 + low - 56320 + 65536
+							width = 2
+						elif is_surrogate low then
+							quit = true
+							alive = false
+							break
+						let blen = scalar_utf8_len cp
+						let mut bi = blen - 1
+						while alive && bi >= 0 do
+							let b = utf8_byte_at cp blen bi
+							let entry = step_dfa_byte re cache true state b
+							if entry > 0 then
+								if (entry &&& 1) != 0 then best = if mode == 1 then pos - width else pos
+								state = entry >>> 1
+							elif entry == DfaMatchDead then
+								best = if mode == 1 then pos - width else pos
+								alive = false
+								break
+							elif entry == DfaDead then
+								alive = false
+								break
+							else
+								quit = true
+								alive = false
+								break
+							bi = bi - 1
+						if alive then pos = pos - width
+				if quit then DfaQuit
+				elif mode == 2 && alive && pos == search_start then
+					let pk = prev_kind_utf16 text search_start re.dfa_quit_non_ascii
+					if pk < 0 then DfaQuit
+					else
+						let sid = state / re.dfa_stride
+						let eoi = if re.rev_eager then re.rev_eoi_match[sid] else cache.rev.eoi_match[sid]
+						if (eoi &&& (1 <<< pk)) != 0 then best = search_start
+						best
+				else best
+
+private def pike_find_utf16 :: ref Regex -> ref string -> own i64 -> (i64 * i64)
+fn pike_find_utf16 re text start =
+	let empty_b: [ubyte] = []
+	let mut ws = workspace re 2
+	if search re text (ref empty_b) false (ref mut ws) start 2 false false then
+		let best = best_slots re 2
+		(ws[best], ws[best + 1])
+	else (-1, -1)
+
+private def pike_is_match_utf16 :: ref Regex -> ref string -> bool
+fn pike_is_match_utf16 re text =
+	let empty_b: [ubyte] = []
+	let mut ws = workspace re 0
+	search re text (ref empty_b) false (ref mut ws) 0 0 true false
+
+private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> (i64 * i64)
+fn fast_find_utf16 re cache text start =
+	let n = text.length
+	if re.fast_kind == FastLiteral then
+		match String.__find_from start (ref re.fast_lit_utf16) text with
+		| Maybe.Some pos -> (pos, pos + re.fast_lit_utf16.length)
+		| Maybe.None -> (-1, -1)
+	elif re.fast_kind == FastWordLiteral then
+		let m = re.fast_lit_utf16.length
+		let wcls = re.fast_word_class
+		let first_sc = scalar16 (ref re.fast_lit_utf16) 0 / 8
+		let last_sc = before16 (ref re.fast_lit_utf16) m
+		let first_is_w = in_class re wcls first_sc
+		let last_is_w = in_class re wcls last_sc
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - m do
+			match String.__find_from scan (ref re.fast_lit_utf16) text with
+			| Maybe.None -> break
+			| Maybe.Some pos ->
+				let prev_sc = before16 text pos
+				let next_h = scalar16 text (pos + m)
+				let next_sc = if next_h < 0 then -1 else next_h / 8
+				let left_ok = (prev_sc >= 0 && in_class re wcls prev_sc) != first_is_w
+				let right_ok = (next_sc >= 0 && in_class re wcls next_sc) != last_is_w
+				if left_ok && right_ok then
+					res_s = pos
+					res_e = pos + m
+					break
+				scan = pos + 1
+		(res_s, res_e)
+	elif re.fast_kind == FastMultiLiteral then
+		let count = re.mlit_u16.length
+		let mut pos = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while pos < n && res_s < 0 do
+			let u = text[pos] as i64
+			if is_low u && pos > 0 && is_high (text[pos - 1] as i64) then pos = pos + 1
+			else
+				let mut idx = 0
+				while idx < count do
+					if utf16_match_at (ref re.mlit_u16[idx]) text pos then
+						res_s = pos
+						res_e = pos + re.mlit_u16[idx].length
+						break
+					idx = idx + 1
+				if res_s < 0 then pos = pos + 1
+		(res_s, res_e)
+	elif re.fast_kind == FastAsciiClassPlus then
+		let min_c = re.fast_min
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - min_c do
+			let u = text[scan] as i64
+			if u < 128 && re.cls_table[u] != 0ubyte then
+				let mut end_p = scan + 1
+				while end_p < n && (text[end_p] as i64) < 128 && re.cls_table[text[end_p] as i64] != 0ubyte do
+					end_p = end_p + 1
+				if end_p - scan >= min_c then
+					res_s = scan
+					res_e = end_p
+					break
+				scan = end_p
+			else scan = scan + 1
+		(res_s, res_e)
+	elif re.fast_kind == FastClassRunLiteral then
+		let m = re.fast_lit_utf16.length
+		let min_c = re.fast_min
+		let max_lit_start = n - m
+		let mut lit_scan = start + min_c
+		let mut res_s = -1
+		let mut res_e = -1
+		while lit_scan <= max_lit_start do
+			match String.__find_from lit_scan (ref re.fast_lit_utf16) text with
+			| Maybe.None -> break
+			| Maybe.Some lit_pos ->
+				let mut run_start = lit_pos
+				while run_start > start && (text[run_start - 1] as i64) < 128 && re.cls_table[text[run_start - 1] as i64] != 0ubyte do
+					run_start = run_start - 1
+				if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
+				else
+					let mut c_end = lit_pos
+					while c_end < max_lit_start && (text[c_end] as i64) < 128 && re.cls_table[text[c_end] as i64] != 0ubyte do
+						c_end = c_end + 1
+					let mut best_lit = lit_pos
+					let mut probe = c_end
+					while probe > lit_pos do
+						if utf16_match_at (ref re.fast_lit_utf16) text probe then
+							best_lit = probe
+							break
+						probe = probe - 1
+					res_s = run_start
+					res_e = best_lit + m
+					break
+		(res_s, res_e)
+	elif re.fast_kind == FastLineLiteral then
+		let m = re.fast_lit_utf16.length
+		let mut scan = start
+		let mut res_s = -1
+		let mut res_e = -1
+		while scan <= n - m do
+			match String.__find_from scan (ref re.fast_lit_utf16) text with
+			| Maybe.None -> break
+			| Maybe.Some pos ->
+				if pos == 0 || text[pos - 1] == 10i16u then
+					res_s = pos
+					res_e = pos + m
+					break
+				scan = pos + 1
+		(res_s, res_e)
+	elif re.pre_kind == PreClassDisjointInner then
+		let m = re.fast_lit_utf16.length
+		let min_c = re.fast_min
+		let cid = re.fast_word_class
+		let empty_b: [ubyte] = []
+		let mut ws: [i64] = []
+		let mut lit_scan = start + min_c
+		let mut res_s = -1
+		let mut res_e = -1
+		let mut scanned = 0
+		let mut need_pike = false
+		while lit_scan <= n - m do
+			match String.__find_from lit_scan (ref re.fast_lit_utf16) text with
+			| Maybe.None -> break
+			| Maybe.Some lit_pos ->
+				let mut run_start = lit_pos
+				let mut run_count = 0
+				while run_start > start do
+					let sc = before16 text run_start
+					if sc >= 0 && sc <= LastScalar && in_class re cid sc then
+						run_start = run_start - (if sc >= 65536 then 2 else 1)
+						run_count = run_count + 1
+					else break
+				if run_count >= min_c then
+					if ws.length == 0 then ws = workspace re 2
+					let prev_steps = ws[0]
+					if search re text (ref empty_b) false (ref mut ws) run_start 2 false true then
+						let best = best_slots re 2
+						res_s = ws[best]
+						res_e = ws[best + 1]
+						break
+					scanned = scanned + (ws[0] - prev_steps) + 1
+				let h = scalar16 text lit_pos
+				lit_scan = lit_pos + (if h < 0 then 1 else h % 8)
+				if scanned > (lit_pos - start) * 2 + 256 then
+					need_pike = true
+					break
+		if need_pike then pike_find_utf16 re text lit_scan else (res_s, res_e)
+	elif re.dfa_mode == 0 then
+		if re.pre_kind == PreInnerLiteral || re.pre_kind == PreLiteralPrefix then
+			match String.__find_from start (ref re.fast_lit_utf16) text with
+			| Maybe.None -> (-1, -1)
+			| Maybe.Some hit ->
+				if re.pre_kind == PreLiteralPrefix then pike_find_utf16 re text hit
+				else pike_find_utf16 re text start
+		else pike_find_utf16 re text start
+	else
+		if re.dfa_anchored then
+			if start > 0 then (-1, -1)
+			else
+				let end_p = run_fwd_utf16 re cache text 0 true false
+				if end_p == DfaQuit then pike_find_utf16 re text 0
+				elif end_p < 0 then (-1, -1)
+				else (0, end_p)
+		elif re.pre_kind == PreLiteralPrefix then
+			let mut scan = start
+			let mut res_s = -1
+			let mut res_e = -1
+			let mut scanned = 0
+			let mut need_pike = false
+			while scan <= n - re.fast_lit_utf16.length do
+				match String.__find_from scan (ref re.fast_lit_utf16) text with
+				| Maybe.None -> break
+				| Maybe.Some cand ->
+					let end_p = run_fwd_utf16 re cache text cand true false
+					if end_p == DfaQuit then
+						scan = cand
+						need_pike = true
+						break
+					elif end_p >= 0 then
+						res_s = cand
+						res_e = end_p
+						break
+					let h = scalar16 text cand
+					scan = cand + (if h < 0 then 1 else h % 8)
+					scanned = scanned + cache.last_scanned + 1
+					if scanned > (cand - start) * 2 + 256 then
+						need_pike = true
+						break
+			if need_pike then pike_find_utf16 re text scan else (res_s, res_e)
+		else
+			if re.pre_kind == PreInnerLiteral then
+				match String.__find_from start (ref re.fast_lit_utf16) text with
+				| Maybe.None -> (-1, -1)
+				| Maybe.Some _ ->
+					let end_p = run_fwd_utf16 re cache text start false false
+					if end_p == DfaQuit then pike_find_utf16 re text start
+					elif end_p < 0 then (-1, -1)
+					else
+						let st = run_rev_utf16 re cache text start end_p
+						if st == DfaQuit then pike_find_utf16 re text start
+						elif st < 0 then (-1, -1)
+						else (st, end_p)
+			else
+				let end_p = run_fwd_utf16 re cache text start false false
+				if end_p == DfaQuit then pike_find_utf16 re text start
+				elif end_p < 0 then (-1, -1)
+				else
+					let st = run_rev_utf16 re cache text start end_p
+					if st == DfaQuit then pike_find_utf16 re text start
+					elif st < 0 then (-1, -1)
+					else (st, end_p)
+
+private def fast_is_match_utf16 :: ref Regex -> ref string -> bool
+fn fast_is_match_utf16 re text =
+	if re.fast_kind == FastLiteral then
+		Maybe.is_some (ref (String.__find_from 0 (ref re.fast_lit_utf16) text))
+	elif re.fast_kind != FastNone || re.pre_kind == PreClassDisjointInner then
+		let mut cache = empty_search_cache ()
+		match fast_find_utf16 re (ref mut cache) text 0 with | (s, _) -> s >= 0
+	elif re.dfa_mode == 0 then
+		if re.pre_kind == PreInnerLiteral || re.pre_kind == PreLiteralPrefix then
+			if Maybe.is_none (ref (String.__find_from 0 (ref re.fast_lit_utf16) text)) then false
+			else pike_is_match_utf16 re text
+		else pike_is_match_utf16 re text
+	else
+		if re.pre_kind == PreInnerLiteral then
+			if Maybe.is_none (ref (String.__find_from 0 (ref re.fast_lit_utf16) text)) then false
+			else
+				let mut cache = empty_search_cache ()
+				let res = run_fwd_utf16 re (ref mut cache) text 0 re.dfa_anchored true
+				if res == DfaQuit then pike_is_match_utf16 re text else res >= 0
+		elif re.pre_kind == PreLiteralPrefix then
+			let mut cache = empty_search_cache ()
+			match fast_find_utf16 re (ref mut cache) text 0 with | (s, _) -> s >= 0
+		else
+			let mut cache = empty_search_cache ()
+			let res = run_fwd_utf16 re (ref mut cache) text 0 re.dfa_anchored true
+			if res == DfaQuit then pike_is_match_utf16 re text else res >= 0
+
+private def fast_find_all_utf16_into :: ref Regex -> ref string -> ref mut Vec<(i64 * i64)> -> unit
+fn fast_find_all_utf16_into re text output =
+	let n = text.length
+	let mut cache = empty_search_cache ()
+	let mut start = 0
+	let mut more = true
+	while more do
+		match fast_find_utf16 re (ref mut cache) text start with
+		| (first, last) ->
+			if first < 0 then more = false
+			else
+				Vec.push_mut (first, last) output
+				if last > first then start = last
+				elif last >= n then more = false
+				else start = last + scalar16 text last % 8
+
+private def fast_captures_utf16 :: ref Regex -> ref string -> Maybe<[(i64 * i64)]>
+fn fast_captures_utf16 re text =
+	let mut cache = empty_search_cache ()
+	match fast_find_utf16 re (ref mut cache) text 0 with
+	| (first, last) ->
+		if first < 0 then Maybe.None
+		elif re.groups == 0 then Maybe.Some [(first, last)]
+		else
+			let empty_b: [ubyte] = []
+			let slots = 2 * (re.groups + 1)
+			let mut ws = workspace re slots
+			if search re text (ref empty_b) false (ref mut ws) first slots false true then
+				let best = best_slots re slots
+				let mut out: Vec<(i64 * i64)> = Vec.with_capacity (re.groups + 1)
+				let mut g = 0
+				while g <= re.groups do
+					let a = ws[best + 2 * g]
+					let b = ws[best + 2 * g + 1]
+					Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
+					g = g + 1
+				Maybe.Some (Vec.to_array out)
+			else Maybe.None
+
+private def template_needs_groups :: ref Vec<i64> -> own i64 -> bool
+fn template_needs_groups parts groups =
+	let mut needed = false
+	let mut i = 0
+	while i < Vec.length parts do
+		if parts[i] == 1 && parts[i + 1] >= 1 && parts[i + 1] <= groups then
+			needed = true
+			break
+		i = i + 3
+	needed
 
 private def code_at :: ref string -> ref utf8string -> own bool -> own i64 -> i64
 fn code_at text bytes utf8 index =
@@ -1144,23 +4368,6 @@ fn units output text first last =
 		index = index + 1
 	result
 
-private def bytes_of :: own Vec<ubyte> -> ref utf8string -> own i64 -> own i64 -> Vec<ubyte>
-fn bytes_of output text first last =
-	let mut result = output
-	let mut index = first
-	while index < last do
-		result = Vec.push_owned text[index] result
-		index = index + 1
-	result
-
-/// The start (`which` 0) or end of group `group` of the match whose slots begin at `base`, or -1 when the
-/// group took no part.
-private def group_span :: ref Vec<i64> -> own i64 -> own i64 -> own i64 -> i64
-fn group_span flat base group which =
-	let first = flat[base + 2 * group]
-	let last = flat[base + 2 * group + 1]
-	if first < 0 || last < 0 then -1 elif which == 0 then first else last
-
 /// True when `text` matches the pattern somewhere.
 ///
 /// ```tsuzuri run=true%20false
@@ -1168,10 +4375,7 @@ fn group_span flat base group which =
 /// $"{Regex.is_match re "2026"} {Regex.is_match re "20x6"}"
 /// ```
 def is_match :: ref Regex -> ref string -> bool
-fn is_match re text =
-	let bytes = u8""
-	let mut ws = workspace re 0
-	search re text (ref bytes) false (ref mut ws) 0 0 true
+fn is_match re text = fast_is_match_utf16 re text
 
 /// The range `(start, end)` in UTF-16 code units of the leftmost-first match, or `None`.
 ///
@@ -1181,8 +4385,9 @@ fn is_match re text =
 /// ```
 def find :: ref Regex -> ref string -> Maybe<(i64 * i64)>
 fn find re text =
-	let bytes = u8""
-	locate re text (ref bytes) false 0
+	let mut cache = empty_search_cache ()
+	match fast_find_utf16 re (ref mut cache) text 0 with
+	| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find` from `start`; the scalars before `start` still decide `^`, `\b` and `\B`. `None` when `start` is
 /// outside the text or between the units of a surrogate pair.
@@ -1193,8 +4398,11 @@ fn find re text =
 /// ```
 def find_at :: ref Regex -> own i64 -> ref string -> Maybe<(i64 * i64)>
 fn find_at re start text =
-	let bytes = u8""
-	locate re text (ref bytes) false start
+	if !(boundary_utf16 text start) then Maybe.None
+	else
+		let mut cache = empty_search_cache ()
+		match fast_find_utf16 re (ref mut cache) text start with
+		| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// The ranges of all successive matches. After an empty match the next search starts one scalar later.
 ///
@@ -1204,8 +4412,20 @@ fn find_at re start text =
 /// ```
 def find_all :: ref Regex -> ref string -> [(i64 * i64)]
 fn find_all re text =
-	let bytes = u8""
-	spans (all_matches re text (ref bytes) false 2)
+	let mut output: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_utf16_into re text (ref mut output)
+	Vec.to_array output
+
+/// Appends the UTF-16 code-unit ranges of all successive matches in `text` into `output`, reusing its capacity.
+///
+/// ```tsuzuri run=[(0,%201),%20(3,%205)]
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let mut out: Vec<(i64 * i64)> = Vec.with_capacity 4
+/// Regex.find_all_into re "1, 22" (ref mut out)
+/// Vec.to_array out
+/// ```
+def find_all_into :: ref Regex -> ref string -> ref mut Vec<(i64 * i64)> -> unit
+fn find_all_into re text output = fast_find_all_utf16_into re text output
 
 /// The ranges of the whole match (element 0) and of each group of the leftmost-first match; `(-1, -1)` for
 /// a group that took no part.
@@ -1215,9 +4435,7 @@ fn find_all re text =
 /// Regex.captures re "width 42" |> Maybe.default_value []
 /// ```
 def captures :: ref Regex -> ref string -> Maybe<[(i64 * i64)]>
-fn captures re text =
-	let bytes = u8""
-	spans_of re text (ref bytes) false
+fn captures re text = fast_captures_utf16 re text
 
 /// `text` with every match replaced by `replacement`, where `${n}` is the text of group n (empty when the
 /// group took no part or does not exist) and `$$` is `$`.
@@ -1229,24 +4447,47 @@ fn captures re text =
 def replace_all :: ref Regex -> ref string -> ref string -> string
 fn replace_all re replacement text =
 	let bytes = u8""
-	let slots = 2 * (re.groups + 1)
-	let flat = all_matches re text (ref bytes) false slots
 	let parts = template replacement (ref bytes) false re.groups
-	let mut output: Vec<i16u> = Vec.with_capacity text.length
-	let mut start = 0
-	let mut base = 0
-	while base < Vec.length (ref flat) do
-		output = units output text start flat[base]
-		let mut part = 0
-		while part < Vec.length (ref parts) do
-			if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
-			elif parts[part + 1] <= re.groups && group_span (ref flat) base parts[part + 1] 0 >= 0 then
-				output = units output text (group_span (ref flat) base parts[part + 1] 0) (group_span (ref flat) base parts[part + 1] 1)
-			part = part + 3
-		start = flat[base + 1]
-		base = base + slots
-	output = units output text start text.length
-	String.from_code_units (Vec.to_array output)
+	let mut matches: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_utf16_into re text (ref mut matches)
+	let mcount = Vec.length (ref matches)
+	if mcount == 0 then clone_string text
+	else
+		let needs_sub = template_needs_groups (ref parts) re.groups
+		let slots = if needs_sub then 2 * (re.groups + 1) else 0
+		let best = if needs_sub then best_slots re slots else 0
+		let mut ws = if needs_sub then workspace re slots else []
+		let empty_b: [ubyte] = []
+		let mut output: Vec<i16u> = Vec.with_capacity text.length
+		let mut start = 0
+		let mut mi = 0
+		while mi < mcount do
+			match matches[mi] with
+			| (m_first, m_last) ->
+				output = units output text start m_first
+				if needs_sub then
+					let _ok = search re text (ref empty_b) false (ref mut ws) m_first slots false true
+					let mut part = 0
+					while part < Vec.length (ref parts) do
+						if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
+						else
+							let g = parts[part + 1]
+							if g == 0 then output = units output text m_first m_last
+							elif g <= re.groups then
+								let gs = ws[best + 2 * g]
+								let ge = ws[best + 2 * g + 1]
+								if gs >= 0 && ge >= 0 then output = units output text gs ge
+						part = part + 3
+				else
+					let mut part = 0
+					while part < Vec.length (ref parts) do
+						if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
+						elif parts[part + 1] == 0 then output = units output text m_first m_last
+						part = part + 3
+				start = m_last
+			mi = mi + 1
+		output = units output text start text.length
+		String.from_code_units (Vec.to_array output)
 
 /// The pieces of `text` between the matches (`find_all`), including the pieces before the first match and
 /// after the last one.
@@ -1257,15 +4498,17 @@ fn replace_all re replacement text =
 /// ```
 def split :: ref Regex -> ref string -> [string]
 fn split re text =
-	let bytes = u8""
-	let flat = all_matches re text (ref bytes) false 2
-	let count = Vec.length (ref flat) / 2
+	let mut matches: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_utf16_into re text (ref mut matches)
+	let count = Vec.length (ref matches)
 	let mut output: Vec<string> = Vec.with_capacity (count + 1)
 	let mut start = 0
 	let mut index = 0
 	while index < count do
-		output = Vec.push_owned (Maybe.get (String.slice start flat[2 * index] text)) output
-		start = flat[2 * index + 1]
+		match matches[index] with
+		| (first, last) ->
+			output = Vec.push_owned (Maybe.get (String.slice start first text)) output
+			start = last
 		index = index + 1
 	output = Vec.push_owned (Maybe.get (String.slice start text.length text)) output
 	Vec.to_array output
@@ -1279,9 +4522,9 @@ fn split re text =
 /// ```
 def search_steps :: ref Regex -> ref string -> i64
 fn search_steps re text =
-	let bytes = u8""
+	let bytes: [ubyte] = []
 	let mut ws = workspace re 2
-	let _found = search re text (ref bytes) false (ref mut ws) 0 2 false
+	let _found = search re text (ref bytes) false (ref mut ws) 0 2 false false
 	ws[0]
 
 /// `is_match` on a `utf8string`.
@@ -1291,10 +4534,7 @@ fn search_steps re text =
 /// $"{Regex.is_match_utf8 re u8"2026"} {Regex.is_match_utf8 re u8"20x6"}"
 /// ```
 def is_match_utf8 :: ref Regex -> ref utf8string -> bool
-fn is_match_utf8 re text =
-	let units = ""
-	let mut ws = workspace re 0
-	search re (ref units) text true (ref mut ws) 0 0 true
+fn is_match_utf8 re text = fast_is_match_bytes re (Utf8String.as_bytes text)
 
 /// `find` on a `utf8string`; the range is in bytes.
 ///
@@ -1304,8 +4544,9 @@ fn is_match_utf8 re text =
 /// ```
 def find_utf8 :: ref Regex -> ref utf8string -> Maybe<(i64 * i64)>
 fn find_utf8 re text =
-	let units = ""
-	locate re (ref units) text true 0
+	let mut cache = empty_search_cache ()
+	match fast_find_bytes re (ref mut cache) (Utf8String.as_bytes text) 0 with
+	| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find_at` on a `utf8string`; `None` when `start` is outside the text or a continuation byte.
 ///
@@ -1317,8 +4558,12 @@ fn find_utf8 re text =
 /// ```
 def find_at_utf8 :: ref Regex -> own i64 -> ref utf8string -> Maybe<(i64 * i64)>
 fn find_at_utf8 re start text =
-	let units = ""
-	locate re (ref units) text true start
+	let bytes = Utf8String.as_bytes text
+	if !(boundary_utf8 bytes start) then Maybe.None
+	else
+		let mut cache = empty_search_cache ()
+		match fast_find_bytes re (ref mut cache) bytes start with
+		| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find_all` on a `utf8string`; the ranges are in bytes.
 ///
@@ -1328,8 +4573,20 @@ fn find_at_utf8 re start text =
 /// ```
 def find_all_utf8 :: ref Regex -> ref utf8string -> [(i64 * i64)]
 fn find_all_utf8 re text =
-	let units = ""
-	spans (all_matches re (ref units) text true 2)
+	let mut output: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_bytes_into re (Utf8String.as_bytes text) (ref mut output)
+	Vec.to_array output
+
+/// Appends the UTF-8 byte ranges of all successive matches in `text` into `output`, reusing its capacity.
+///
+/// ```tsuzuri run=[(2,%203),%20(4,%206)]
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let mut out: Vec<(i64 * i64)> = Vec.with_capacity 4
+/// Regex.find_all_utf8_into re u8"é1 22" (ref mut out)
+/// Vec.to_array out
+/// ```
+def find_all_utf8_into :: ref Regex -> ref utf8string -> ref mut Vec<(i64 * i64)> -> unit
+fn find_all_utf8_into re text output = fast_find_all_bytes_into re (Utf8String.as_bytes text) output
 
 /// `captures` on a `utf8string`; the ranges are in bytes.
 ///
@@ -1338,9 +4595,7 @@ fn find_all_utf8 re text =
 /// Regex.captures_utf8 re u8"größe x=42" |> Maybe.default_value []
 /// ```
 def captures_utf8 :: ref Regex -> ref utf8string -> Maybe<[(i64 * i64)]>
-fn captures_utf8 re text =
-	let units = ""
-	spans_of re (ref units) text true
+fn captures_utf8 re text = fast_captures_bytes re (Utf8String.as_bytes text)
 
 /// `replace_all` on a `utf8string`.
 ///
@@ -1350,25 +4605,54 @@ fn captures_utf8 re text =
 /// ```
 def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8string
 fn replace_all_utf8 re replacement text =
-	let units = ""
-	let slots = 2 * (re.groups + 1)
-	let flat = all_matches re (ref units) text true slots
-	let parts = template (ref units) replacement true re.groups
-	let mut output: Vec<ubyte> = Vec.with_capacity text.length
-	let mut start = 0
-	let mut base = 0
-	while base < Vec.length (ref flat) do
-		output = bytes_of output text start flat[base]
-		let mut part = 0
-		while part < Vec.length (ref parts) do
-			if parts[part] == 0 then output = bytes_of output replacement parts[part + 1] parts[part + 2]
-			elif parts[part + 1] <= re.groups && group_span (ref flat) base parts[part + 1] 0 >= 0 then
-				output = bytes_of output text (group_span (ref flat) base parts[part + 1] 0) (group_span (ref flat) base parts[part + 1] 1)
-			part = part + 3
-		start = flat[base + 1]
-		base = base + slots
-	output = bytes_of output text start text.length
-	Maybe.get (Utf8String.from_bytes (Vec.to_array output))
+	let empty_u16 = ""
+	let text_bytes = Utf8String.as_bytes text
+	let rep_bytes = Utf8String.as_bytes replacement
+	let parts = template (ref empty_u16) replacement true re.groups
+	let mut matches: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_bytes_into re text_bytes (ref mut matches)
+	let mcount = Vec.length (ref matches)
+	if mcount == 0 then Utf8String.clone text
+	else
+		let needs_sub = template_needs_groups (ref parts) re.groups
+		let slots = if needs_sub then 2 * (re.groups + 1) else 0
+		let best = if needs_sub then best_slots re slots else 0
+		let mut ws = if needs_sub then workspace re slots else []
+		let mut output: Vec<ubyte> = Vec.with_capacity text.length
+		let mut start = 0
+		let mut mi = 0
+		while mi < mcount do
+			match matches[mi] with
+			| (m_first, m_last) ->
+				Vec.extend_slice (ref text_bytes[start ..< m_first]) (ref mut output)
+				if needs_sub then
+					let _ok = search re (ref empty_u16) text_bytes true (ref mut ws) m_first slots false true
+					let mut part = 0
+					while part < Vec.length (ref parts) do
+						if parts[part] == 0 then
+							Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) (ref mut output)
+						else
+							let g = parts[part + 1]
+							if g == 0 then
+								Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
+							elif g <= re.groups then
+								let gs = ws[best + 2 * g]
+								let ge = ws[best + 2 * g + 1]
+								if gs >= 0 && ge >= 0 then
+									Vec.extend_slice (ref text_bytes[gs ..< ge]) (ref mut output)
+						part = part + 3
+				else
+					let mut part = 0
+					while part < Vec.length (ref parts) do
+						if parts[part] == 0 then
+							Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) (ref mut output)
+						elif parts[part + 1] == 0 then
+							Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
+						part = part + 3
+				start = m_last
+			mi = mi + 1
+		Vec.extend_slice (ref text_bytes[start ..< text_bytes.length]) (ref mut output)
+		Maybe.get (Utf8String.from_bytes (Vec.to_array output))
 
 /// `split` on a `utf8string`.
 ///
@@ -1378,18 +4662,97 @@ fn replace_all_utf8 re replacement text =
 /// ```
 def split_utf8 :: ref Regex -> ref utf8string -> [utf8string]
 fn split_utf8 re text =
-	let units = ""
-	let flat = all_matches re (ref units) text true 2
-	let count = Vec.length (ref flat) / 2
+	let mut matches: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_bytes_into re (Utf8String.as_bytes text) (ref mut matches)
+	let count = Vec.length (ref matches)
 	let mut output: Vec<utf8string> = Vec.with_capacity (count + 1)
 	let mut start = 0
 	let mut index = 0
 	while index < count do
-		output = Vec.push_owned (Maybe.get (Utf8String.slice start flat[2 * index] text)) output
-		start = flat[2 * index + 1]
+		match matches[index] with
+		| (first, last) ->
+			output = Vec.push_owned (Maybe.get (Utf8String.slice start first text)) output
+			start = last
 		index = index + 1
 	output = Vec.push_owned (Maybe.get (Utf8String.slice start text.length text)) output
 	Vec.to_array output
+
+/// Zero-copy `is_match` directly on a UTF-8 byte slice `[ubyte]` without validation copies;
+/// invalid UTF-8 bytes match no character or class and never trap or loop.
+///
+/// ```tsuzuri run=true%20false
+/// let re = Regex.compile "Holmes" |> Result.get
+/// let hit = u8"Sherlock Holmes"
+/// let miss = u8"Watson"
+/// $"{Regex.is_match_bytes re (Utf8String.as_bytes (ref hit))} {Regex.is_match_bytes re (Utf8String.as_bytes (ref miss))}"
+/// ```
+def is_match_bytes :: ref Regex -> ref [ubyte] -> bool
+fn is_match_bytes re bytes = fast_is_match_bytes re bytes
+
+/// Zero-copy `find` directly on a byte slice `[ubyte]`; the range is in byte offsets.
+///
+/// ```tsuzuri run=(7,%2010)
+/// let re = Regex.compile "[a-z]+" |> Result.get
+/// let raw = u8"日本 abc"
+/// Regex.find_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.default_value (-1, -1)
+/// ```
+def find_bytes :: ref Regex -> ref [ubyte] -> Maybe<(i64 * i64)>
+fn find_bytes re bytes =
+	let mut cache = empty_search_cache ()
+	match fast_find_bytes re (ref mut cache) bytes 0 with
+	| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
+
+/// Zero-copy `find_at` directly on a byte slice `[ubyte]`; `None` when `start` is outside `bytes` or
+/// inside a valid multi-byte UTF-8 character.
+///
+/// ```tsuzuri run=(7,%209)
+/// let re = Regex.compile "\\b\\d+" |> Result.get
+/// let raw = u8"66 and 77"
+/// Regex.find_at_bytes re 1 (Utf8String.as_bytes (ref raw)) |> Maybe.default_value (-1, -1)
+/// ```
+def find_at_bytes :: ref Regex -> own i64 -> ref [ubyte] -> Maybe<(i64 * i64)>
+fn find_at_bytes re start bytes =
+	if !(boundary_bytes bytes start) then Maybe.None
+	else
+		let mut cache = empty_search_cache ()
+		match fast_find_bytes re (ref mut cache) bytes start with
+		| (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
+
+/// Zero-copy `find_all` directly on a byte slice `[ubyte]`; the ranges are in byte offsets.
+///
+/// ```tsuzuri run=[(2,%203),%20(4,%206)]
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let raw = u8"é1 22"
+/// Regex.find_all_bytes re (Utf8String.as_bytes (ref raw))
+/// ```
+def find_all_bytes :: ref Regex -> ref [ubyte] -> [(i64 * i64)]
+fn find_all_bytes re bytes =
+	let mut output: Vec<(i64 * i64)> = Vec.empty()
+	fast_find_all_bytes_into re bytes (ref mut output)
+	Vec.to_array output
+
+/// Zero-copy `find_all` appending byte ranges of all successive matches in `bytes` into `output`,
+/// reusing `output`'s capacity across calls.
+///
+/// ```tsuzuri run=[(2,%203),%20(4,%206)]
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let raw = u8"é1 22"
+/// let mut out: Vec<(i64 * i64)> = Vec.with_capacity 4
+/// Regex.find_all_bytes_into re (Utf8String.as_bytes (ref raw)) (ref mut out)
+/// Vec.to_array out
+/// ```
+def find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<(i64 * i64)> -> unit
+fn find_all_bytes_into re bytes output = fast_find_all_bytes_into re bytes output
+
+/// Zero-copy `captures` directly on a byte slice `[ubyte]`; the ranges are in byte offsets.
+///
+/// ```tsuzuri run=[(8,%2012),%20(8,%209),%20(10,%2012)]
+/// let re = Regex.compile "(\\w+)=(\\d+)" |> Result.get
+/// let raw = u8"größe x=42"
+/// Regex.captures_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.default_value []
+/// ```
+def captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]>
+fn captures_bytes re bytes = fast_captures_bytes re bytes
 
 // `string` and `utf8string` are `RegexText`s: each method calls the function for that text type.
 instance RegexText<string> {

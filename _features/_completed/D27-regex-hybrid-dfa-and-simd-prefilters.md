@@ -5,12 +5,13 @@
 | ID | D27 |
 | 優先度 | P2（現行 `std/Regex.tz` の NFA 実行を **15 倍〜550 倍** 高速化し、Rust `regex` クレートと同等帯のスループットを標準ライブラリで提供する） |
 | 規模 | XL |
-| 依存 | [D25](_completed/D25-simd-byte-search-memchr-memmem.md), ([F23](F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](C19-zero-alloc-value-iterator-protocol.md)) |
+| 依存 | [D25](D25-simd-byte-search-memchr-memmem.md), ([F23](../F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](../C19-zero-alloc-value-iterator-protocol.md)) |
 | 後続 | – |
-| 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md), [PR22](../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](A47-two-phase-borrows-in-call-arguments.md), [A49](A49-const-generic-function-specialization.md) |
-| 状態 | todo |
+| 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](../A47-two-phase-borrows-in-call-arguments.md), [A49](../A49-const-generic-function-specialization.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした Tsuzuri 製 RE# 派生 DFA＋SIMD エンジン `tz-regex` と現行 `std/Regex.tz`・Rust `regex` 1.13.2 のローカル実測検証から起票） |
-| 承認 | 要確認（新規追加する `[ubyte]` 対象 API / 再利用バッファ API / `String` UTF-16 SIMD 検索の公開シグネチャと D-59 引数順の確認） |
+| 完了 | 2026-12-08 |
+| 承認 | 承認済み（`Regex` の `[ubyte]` 対象 API 5 関数・再利用バッファ `*_into` API 3 関数は D-59 準拠で `tests/std_argument_order.rs` 合格、`String.__find_from`・`String.__rfind` は `String`/`Regex` 専用非公開組み込み） |
 | 改善する劣位 | 現行 `std/Regex.tz` は毎回 UTF-8/UTF-16 を 1 スカラーずつデコードして PikeVM NFA 状態リストを更新するため、256 KB 検索で Rust `regex` や Tsuzuri 製 DFA+SIMD 試作版と比べて **15 倍〜550 倍遅い** |
 | 主な影響ファイル | `std/Regex.tz`（または `std/regex/*.part` 分割）, `std/String.tz`, `src/llvm_strings.rs`, `tests/std_argument_order.rs`, `tests/regex*.mjs` / `tests/stdlib*.rs`, `docs/language.md`, `docs/benchmarks.md` |
 
@@ -64,11 +65,47 @@
 
 ## 受け入れ条件
 
-- [ ] `std/Regex` の全既存 API が 100% 後方互換を保ったままハイブリッド DFA＋SIMD プレフィルタで高速化される（DFA 状態上限超過時は線形時間 NFA へ安全にフォールバック）。
-- [ ] 非 ASCII UTF-8 パターン（日本語等）でも低頻度バイトアンカーにより高速走査が効く。
-- [ ] `String.find` / `contains` / `rfind`（UTF-16 / compact ASCII）も SIMD 化される。
-- [ ] 新規公開関数がすべて D-59（`tests/std_argument_order.rs`）に合格し、全ホスト＋WASM で結果が一致する。
-- [ ] `docs/language.md`・`docs/benchmarks.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `std/Regex` の全既存 API が 100% 後方互換を保ったままハイブリッド DFA＋SIMD プレフィルタで高速化される（DFA 状態上限超過時は線形時間 NFA へ安全にフォールバック）。
+- [x] 非 ASCII UTF-8 パターン（日本語等）でも低頻度バイトアンカーにより高速走査が効く。
+- [x] `String.find` / `contains` / `rfind`（UTF-16 / compact ASCII）も SIMD 化される。
+- [x] 新規公開関数がすべて D-59（`tests/std_argument_order.rs`）に合格し、全ホスト＋WASM で結果が一致する。
+- [x] `docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` が更新されている（統合フェーズで `docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`Tsuzuri-Reference` へ反映）。
+
+## 実装結果と実測値（Apple M1 Max, `-O3`, 9 回中央値）
+
+### 実装概要
+
+1. **Tier 0 AST プレフィルタ＆高速パス (`std/Regex.tz`)**:
+   - 単一リテラル（ASCII は `Bytes.find_slice`、非 ASCII UTF-8 は頻度ランクに基づき継続バイト等の低頻度 2 バイトを選ぶ 4 倍展開 `i8ux16` packed-pair SIMD ＋適応型 Two-Way フォールバック）、`\b<lit>\b`、`(?m)^<lit>`、多肢リテラル選択（最適アンカー位置での `Bytes.find_byte*`／`i8ux16` 集合走査＋256 バケット順序検証）、ASCII クラス反復（`[ \t]+` 等）、ASCII クラス反復＋リテラル接尾辞（`[a-zA-Z]+ing` の貪欲拡張対応）、汎用パターン向け先頭リテラル／多肢プレフィックス／非交差クラス＋必須内部リテラル（`(\w+)@(\w+)` 等）／先頭 ASCII クラスプレフィルタ。
+2. **Tier 1 UTF-8 バイトレベル NFA／ハイブリッド DFA (`std/Regex.tz`)**:
+   - Russ Cox UTF-8 範囲分割＋`[0x80..0xBF]` 接尾辞共有によるバイト NFA（最大 1,536 状態）、バイト等価クラス圧縮、コンパイル時事前構築 DFA（前方 512 状態／16,384 セル・後方 256 状態／8,192 セル以内：検索時ヒープ確保ゼロ）＋検索時遅延構築 DFA キャッシュ（最大 2,048 状態）、状態上限超過時または Unicode `\b`/`\B` の非 ASCII 遭遇時・UTF-16 孤立サロゲート時の線形時間 Pike VM 自動フォールバック。
+   - `captures`／`captures_utf8`／`captures_bytes` およびグループ参照付き `replace_all` は高速経路で `[start, end)` を特定後、該当区間開始位置にアンカーして Pike VM を実行。
+3. **ゼロコピー `[ubyte]` API と再利用バッファ API (`std/Regex.tz`, D-59 準拠)**:
+   - `Regex.is_match_bytes` / `find_bytes` / `find_at_bytes` / `find_all_bytes` / `captures_bytes`
+   - `Regex.find_all_into` / `find_all_utf8_into` / `find_all_bytes_into`（書き込み先 `ref mut Vec<(i64 * i64)>` を最終引数に配置）
+4. **`String`（UTF-16 / compact Latin-1）SIMD Two-Way 部分文字列検索 (`src/llvm_bytes_search.rs`, `std/String.tz`)**:
+   - 非公開組み込み `String.__find_from`・`String.__rfind`（`String`・`Regex` 専用、`E1022` 保護）を追加し、`<8 x i16>`（UTF-16）、`<16 x i8>`（compact Latin-1）、混在形式、および非 SIMD WASM 用 `i64` SWAR による線形最悪時間 Two-Way＋packed-pair SIMD 検索を実装。`String.find` / `rfind` / `contains` / `split` / `replace` および `Regex` の UTF-16 リテラル高速パスで共通利用。
+
+### 計測結果（262,432 B 英文＋日本語混合 UTF-8 / 209,576 UTF-16 単位 / 241 B 短文, Apple M1 Max, `-O3`, 9 回中央値）
+
+| ワークロード | 結果（ヒット数 / 位置） | 中央値 | 備考 |
+| --- | ---: | ---: | --- |
+| `Regex.find_all_bytes_into` `Sherlock` (262 KB) | 16 hits | **8.0 µs** | ~32.8 GB/s（`Bytes.find_slice`） |
+| `Regex.find_all_bytes_into` `\bHolmes\b` (262 KB) | 16 hits | **9.0 µs** | ~29.2 GB/s（`FastWordLiteral`） |
+| `Regex.find_all_bytes_into` `(?m)^Sherlock` (262 KB) | 16 hits | **8.0 µs** | ~32.8 GB/s（`FastLineLiteral`） |
+| `Regex.find_all_bytes_into` `吾輩は猫である` (262 KB, 21 B UTF-8) | 16 hits | **11.0 µs** | ~23.9 GB/s（低頻度継続バイト packed-pair SIMD） |
+| `Regex.find_all_bytes_into` `Sherlock\|Holmes\|Watson\|Irene\|Adler` (262 KB) | 80 hits | **24.0 µs** | ~10.9 GB/s（5 アンカー 64 B SIMD） |
+| `Regex.find_all_bytes_into` `[a-zA-Z]+ing` (262 KB) | 3,108 hits | **93.0 µs** | ~2.8 GB/s（`FastClassRunLiteral`） |
+| `Regex.find_all_bytes_into` `[ \t]+` (262 KB) | 28,552 hits | **370–373 µs** | ~0.71 GB/s（`FastAsciiClassPlus`） |
+| `Regex.find_all_bytes_into` `(\w+)@(\w+)` (262 KB) | 16 hits | **18.0 µs** | `PreClassDisjointInner` |
+| `Regex.find_all_bytes_into` `Sherlock\s+\w+` (262 KB) | 16 hits | **18.0 µs** | `PreLiteralPrefix`＋1-pass 事前構築 DFA |
+| `Regex.find_all_bytes_into` `a[^a]{0,30}b` (262 KB) | 1,868 hits | **424.0 µs** | `PreLiteralPrefix`＋1-pass 事前構築 DFA（0 確保） |
+| `Regex.captures_bytes` `(\w+)@(\w+)` (262 KB) | 1 match (3 spans) | **4.0 µs** | 高速窓絞り込み＋アンカー Pike VM |
+| `Regex.find_all_into` `吾輩は猫である` (UTF-16, 209K units) | 16 hits | **13.0 µs** | `String.__find_from` `<8 x i16>` SIMD |
+| 241 B 短文ホットループ `[a-zA-Z]+ing`（`Vec` 再利用, 10,000 回） | 3 hits/call | **135 ns/call** | 0 確保（`Alloc.since` 検証済み） |
+| 241 B 短文ホットループ `a[^a]{0,30}b`（`Vec` 再利用, 10,000 回） | — | **415 ns/call** | 0 確保（`Alloc.since` 検証済み） |
+| `String.find` `"ZENDMARKER"` (UTF-16 209,586 units) | offset 209,576 | **11–12 µs** | `<8 x i16>` SIMD Two-Way |
+| `String.find` `"ZENDMARKER"` (compact Latin-1 151,562 units) | offset 151,552 | **4.0 µs** | `<16 x i8>` SIMD Two-Way |
 
 ## 対象外
 

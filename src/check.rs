@@ -2287,6 +2287,14 @@ pub enum Builtin {
     Utf8StringFromValidBytes,
     Utf8StringDecodeAt,
     StringCompare,
+    /// `String.__find_from :: i64 -> ref string -> ref string -> Maybe<i64>` (D27): SIMD + Two-Way
+    /// forward substring search on a `string` (UTF-16 or compact Latin-1) starting at `start`.
+    /// Private to the std `String` and `Regex` modules.
+    StringFindFrom,
+    /// `String.__rfind :: ref string -> ref string -> Maybe<i64>` (D27): SIMD + Two-Way reverse
+    /// substring search on a `string` (UTF-16 or compact Latin-1). Private to the std `String` and
+    /// `Regex` modules.
+    StringRfind,
     Utf8StringCompare,
     IntMin,
     IntMax,

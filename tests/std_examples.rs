@@ -84,7 +84,7 @@ const FLOORS: &[(&str, usize)] = &[
     // Operator extension instances only; `Rational.*` functions are compiler builtins.
     ("Rational", 0),
     ("ReceiveOnly", 0),
-    ("Regex", 25),
+    ("Regex", 33),
     ("RegexText", 0),
     ("Result", 14),
     ("RwMutex", 0),

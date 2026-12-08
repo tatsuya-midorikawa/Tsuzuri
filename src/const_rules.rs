@@ -216,6 +216,8 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::StringToCodeUnits
             | Builtin::StringFromCodeUnits
             | Builtin::StringCompare
+            | Builtin::StringFindFrom
+            | Builtin::StringRfind
             | Builtin::Utf8StringToBytes
             | Builtin::Utf8StringFromBytes
             | Builtin::Utf8StringAsBytes
@@ -261,11 +263,15 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
             VecLength | VecCapacity | VecIsEmpty | VecClone | VecAsSlice | VecExtendSlice
             | CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
             | StringIsWellFormed | StringToWellFormed | Utf8StringAsBytes | Utf8StringIsValid
-            | Utf8StringFromSlice | StringCompare | Utf8StringCompare,
+            | Utf8StringFromSlice | StringCompare | StringRfind | Utf8StringCompare,
             0,
         )
-        | (VecGet | VecInsertSlice | Utf8StringDecodeAt | StringCompare | Utf8StringCompare, 1)
-        | (Utf8StringFromValidSlice, 2) => Position::Place,
+        | (
+            VecGet | VecInsertSlice | Utf8StringDecodeAt | StringCompare | StringFindFrom
+            | StringRfind | Utf8StringCompare,
+            1,
+        )
+        | (Utf8StringFromValidSlice | StringFindFrom, 2) => Position::Place,
         _ => Position::Value,
     }
 }

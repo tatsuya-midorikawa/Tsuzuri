@@ -2519,6 +2519,16 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin.is_string_search()
+            && !(matches!(self.module, "String" | "Regex")
+                && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "string search primitives are private to the standard String and Regex modules; use String.find, String.rfind or String.contains instead",
+                span,
+            ));
+        }
         if builtin == Builtin::FixedScalarDiv
             && !(self.module == "Fixed" && self.names.origin(self.module) == ModuleOrigin::Std)
         {

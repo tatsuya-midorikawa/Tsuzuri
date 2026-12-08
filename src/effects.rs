@@ -532,6 +532,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringIsValid
         | Utf8StringFromValidBytes
         | StringCompare
+        | StringFindFrom
+        | StringRfind
         | Utf8StringCompare
         | IntMin
         | IntMax
