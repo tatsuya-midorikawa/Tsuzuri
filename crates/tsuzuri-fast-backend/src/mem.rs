@@ -592,6 +592,40 @@ impl<'w, 'a> Lower<'w, 'a> {
         Ok(slot)
     }
 
+    /// 16-byte block lookup for `aarch64.neon.tbl1` (`zero_from = 16`) and x86 `pshufb` / `vpshufb`
+    /// (`zero_from = 128`), where each 16-lane block indexes `table[block * 16 + (idx & 0x0F)]`.
+    pub(super) fn byte_swizzle(&mut self, table: Val, indices: Val, zero_from: u8) -> Res<Val> {
+        use cranelift_codegen::ir::condcodes::IntCC;
+        let t_lanes = self.leaves(table)?;
+        let i_lanes = self.leaves(indices)?;
+        if t_lanes.len() != i_lanes.len() || !matches!(t_lanes.len(), 16 | 32) {
+            bail!("a byte swizzle of {} lanes", t_lanes.len());
+        }
+        let slot = self.spill_lanes(&t_lanes, Ty::Int(8))?;
+        let base = self.b.ins().stack_addr(self.target.pointer, slot, 0);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        let mut out = Vec::with_capacity(i_lanes.len());
+        for (lane, &idx) in i_lanes.iter().enumerate() {
+            let block_base = (lane / 16) * 16;
+            let byte = self.b.ins().uextend(types::I32, idx);
+            let clean = self.b.ins().band_imm(byte, 0xFF);
+            let in_range =
+                self.b
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThan, clean, i64::from(zero_from));
+            let low4 = self.b.ins().band_imm(clean, 0x0F);
+            let offset = if self.target.pointer == types::I64 {
+                self.b.ins().uextend(types::I64, low4)
+            } else {
+                low4
+            };
+            let addr = self.b.ins().iadd(base, offset);
+            let loaded = self.load_leaf(Place::Base(addr, block_base as i64), 0, Ty::Int(8))?;
+            out.push(self.b.ins().select(in_range, loaded, zero));
+        }
+        Ok(self.multi(&out))
+    }
+
     /// The address of lane `index` of a vector spilled to `slot`; the index wraps like LLVM's does
     /// when it is in range, and an index out of range is poison.
     fn lane_address(

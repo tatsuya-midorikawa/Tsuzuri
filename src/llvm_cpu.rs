@@ -27,6 +27,9 @@ fn features(level: u8) -> &'static str {
 
 const SOFT_FMA_F32: &str = "@tz.builtin.Math.fma.f32";
 const SOFT_FMA_F64: &str = "@tz.builtin.Math.fma.f64";
+const PORTABLE_SWIZZLE_16: &str = "@tz.builtin.Simd.swizzle";
+/// Bitmask of x86-64 `@cpu` levels that guarantee SSSE3 `pshufb` (`sse4.2` = 1, `avx2` = 2, `avx512` = 3).
+const X86_SSSE3_LEVELS: u8 = (1 << 1) | (1 << 2) | (1 << 3);
 /// Bitmask of x86-64 `@cpu` levels that guarantee hardware FMA3 (`avx2` = 2, `avx512` = 3).
 const X86_FMA_LEVELS: u8 = (1 << 2) | (1 << 3);
 
@@ -119,7 +122,10 @@ pub(super) fn multiversion(
     // so x86-64 `+fma` clones (`avx2`/`avx512`) lower them to `@llvm.fma.f32`/`@llvm.fma.f64` while
     // baseline and `sse4.2` clones stay on `@tz_soft_fma` (NC13 Phase 1).
     let mut reaches_fma = BTreeSet::new();
-    if bodies.contains_key(SOFT_FMA_F32) || bodies.contains_key(SOFT_FMA_F64) {
+    let mut reaches_swizzle = BTreeSet::new();
+    let want_fma = bodies.contains_key(SOFT_FMA_F32) || bodies.contains_key(SOFT_FMA_F64);
+    let want_swizzle = (levels & X86_SSSE3_LEVELS) != 0 && bodies.contains_key(PORTABLE_SWIZZLE_16);
+    if want_fma || want_swizzle {
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (&caller, &text) in &bodies {
             if caller == SOFT_FMA_F32 || caller == SOFT_FMA_F64 {
@@ -131,21 +137,36 @@ pub(super) fn multiversion(
                 }
             }
         }
-        let mut queue = Vec::new();
-        for target in [SOFT_FMA_F32, SOFT_FMA_F64] {
-            if let Some(direct) = callers.get(target) {
-                for &caller in direct {
-                    if reaches_fma.insert(caller) {
-                        queue.push(caller);
+        if want_fma {
+            let mut queue = Vec::new();
+            for target in [SOFT_FMA_F32, SOFT_FMA_F64] {
+                if let Some(direct) = callers.get(target) {
+                    for &caller in direct {
+                        if reaches_fma.insert(caller) {
+                            queue.push(caller);
+                        }
+                    }
+                }
+            }
+            while let Some(callee) = queue.pop() {
+                if let Some(direct) = callers.get(callee) {
+                    for &caller in direct {
+                        if reaches_fma.insert(caller) {
+                            queue.push(caller);
+                        }
                     }
                 }
             }
         }
-        while let Some(callee) = queue.pop() {
-            if let Some(direct) = callers.get(callee) {
-                for &caller in direct {
-                    if reaches_fma.insert(caller) {
-                        queue.push(caller);
+        if want_swizzle {
+            reaches_swizzle.insert(PORTABLE_SWIZZLE_16);
+            let mut queue = vec![PORTABLE_SWIZZLE_16];
+            while let Some(callee) = queue.pop() {
+                if let Some(direct) = callers.get(callee) {
+                    for &caller in direct {
+                        if reaches_swizzle.insert(caller) {
+                            queue.push(caller);
+                        }
                     }
                 }
             }
@@ -170,7 +191,10 @@ pub(super) fn multiversion(
         if chosen == 0 {
             continue;
         }
-        let mut collect_for_mask = |mask: u8, follow_fma: bool| -> Result<(), Diagnostic> {
+        let mut collect_for_mask = |mask: u8,
+                                    follow_fma: bool,
+                                    follow_swizzle: bool|
+         -> Result<(), Diagnostic> {
             if mask == 0 {
                 return Ok(());
             }
@@ -196,7 +220,10 @@ pub(super) fn multiversion(
                     let fma_edge = follow_fma
                         && reaches_fma.contains(call.name)
                         && bodies.contains_key(call.name);
-                    if (wide_edge || fma_edge) && seen.insert(call.name) {
+                    let swizzle_edge = follow_swizzle
+                        && reaches_swizzle.contains(call.name)
+                        && bodies.contains_key(call.name);
+                    if (wide_edge || fma_edge || swizzle_edge) && seen.insert(call.name) {
                         pending.push(call.name);
                         if call.name != name {
                             *members.entry(call.name).or_default() |= mask;
@@ -206,8 +233,13 @@ pub(super) fn multiversion(
             }
             Ok(())
         };
-        collect_for_mask(chosen & !X86_FMA_LEVELS, false)?;
-        collect_for_mask(chosen & X86_FMA_LEVELS, !reaches_fma.is_empty())?;
+        collect_for_mask(chosen & !X86_SSSE3_LEVELS, false, false)?;
+        collect_for_mask(chosen & (1 << 1), false, !reaches_swizzle.is_empty())?;
+        collect_for_mask(
+            chosen & X86_FMA_LEVELS,
+            !reaches_fma.is_empty(),
+            !reaches_swizzle.is_empty(),
+        )?;
     }
     members.retain(|callee, _| !roots.contains_key(callee));
     // The version of each function at each level, for renaming calls in other versions.
@@ -219,6 +251,7 @@ pub(super) fn multiversion(
     };
     let mut used_fma32 = Cell::new(false);
     let mut used_fma64 = Cell::new(false);
+    let mut used_ssse3_swizzle = Cell::new(false);
     let mut output = String::with_capacity(ir.len() * 2);
     let mut choices = String::new();
     let mut metadata = String::new();
@@ -307,9 +340,11 @@ pub(super) fn multiversion(
                 f16,
                 &wide,
                 &reaches_fma,
+                &reaches_swizzle,
                 &has_version,
                 &used_fma32,
                 &used_fma64,
+                &used_ssse3_swizzle,
             ));
         }
     }
@@ -327,9 +362,11 @@ pub(super) fn multiversion(
                 f16,
                 &wide,
                 &reaches_fma,
+                &reaches_swizzle,
                 &has_version,
                 &used_fma32,
                 &used_fma64,
+                &used_ssse3_swizzle,
             ));
         }
     }
@@ -343,6 +380,17 @@ pub(super) fn multiversion(
     }
     if *used_fma64.get_mut() && !output.contains("declare double @llvm.fma.f64(") {
         output.push_str("declare double @llvm.fma.f64(double, double, double)\n");
+    }
+    if *used_ssse3_swizzle.get_mut() {
+        for decl in [
+            "declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)",
+            "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)",
+        ] {
+            if !output.contains(decl) {
+                output.push_str(decl);
+                output.push('\n');
+            }
+        }
     }
     Ok(output)
 }
@@ -358,18 +406,36 @@ fn version_at(
     f16: F16Path,
     wide: &BTreeSet<&str>,
     reaches_fma: &BTreeSet<&str>,
+    reaches_swizzle: &BTreeSet<&str>,
     has_version: &dyn Fn(&str, u8) -> bool,
     used_fma32: &Cell<bool>,
     used_fma64: &Cell<bool>,
+    used_ssse3_swizzle: &Cell<bool>,
 ) -> String {
     let suffix = format!(".{}", level_name(level));
     let f16 = if uses_half(text) { f16 } else { F16Path::Soft };
     let hw_fma = (X86_FMA_LEVELS & (1 << level)) != 0;
+    let x86_ssse3 = (X86_SSSE3_LEVELS & (1 << level)) != 0;
+    let target_features = format!("{}{}", features(level), f16_features(level, f16));
+    if x86_ssse3 && name == PORTABLE_SWIZZLE_16 {
+        used_ssse3_swizzle.set(true);
+        let rewritten = version(
+            text,
+            name,
+            &versioned(name, &suffix),
+            Some(&target_features),
+            &|_, _| None,
+        );
+        let define = rewritten.lines().next().unwrap_or_default();
+        return format!(
+            "{define}\nentry:\n  %m = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %arg1, <16 x i8> <i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112>)\n  %r = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %arg0, <16 x i8> %m)\n  ret <16 x i8> %r\n}}\n"
+        );
+    }
     version(
         text,
         name,
         &versioned(name, &suffix),
-        Some(&format!("{}{}", features(level), f16_features(level, f16))),
+        Some(&target_features),
         &|callee, line| {
             if hw_fma && callee == SOFT_FMA_F32 {
                 used_fma32.set(true);
@@ -381,7 +447,8 @@ fn version_at(
             }
             ((callee == name
                 || simd::holds_wide_vector(line, wide)
-                || (hw_fma && reaches_fma.contains(callee)))
+                || (hw_fma && reaches_fma.contains(callee))
+                || (x86_ssse3 && reaches_swizzle.contains(callee)))
                 && has_version(callee, level))
             .then(|| versioned(callee, &suffix))
         },

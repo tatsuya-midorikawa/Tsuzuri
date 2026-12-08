@@ -1376,6 +1376,25 @@ const suites = {
       }),
       ...[[0n, 10n], [4n, 26n], [5n, -1n], [-1n, -1n], [9223372036854775806n, -1n]].map(([start, expected]) => ["fixed_window", [start], expected]),
       ...[[0n, 10n], [4n, 26n], [5n, -1n], [-1n, -1n]].map(([start, expected]) => ["wrapped_window", [start], expected]),
+      ["saturating_and_minmax_all", [], 1],
+      ...[0n, 3n, 7n].map((base) => {
+        const table = Array.from({ length: 16 }, (_, k) => BigInt(((173 + k * 15 + Number(base & 7n)) % 251) + 1));
+        const chunkChecksum = (indices) => {
+          let acc = 0n;
+          for (const idx of indices) {
+            const val = idx < 16 ? table[idx] : 0n;
+            acc = BigInt.asIntN(64, acc * 131n + val);
+          }
+          return acc;
+        };
+        let total = 0n;
+        for (let pos = 0; pos < 256; pos += 16) {
+          total = BigInt.asIntN(64, total + chunkChecksum(Array.from({ length: 16 }, (_, k) => pos + k)));
+        }
+        const critical = [0, 1, 15, 16, 17, 31, 32, 63, 64, 111, 112, 127, 128, 129, 254, 255];
+        total = BigInt.asIntN(64, total + chunkChecksum(critical));
+        return ["swizzle_all_bytes", [base], total];
+      }),
     ],
     traps: [
       ["simd_extract_trap", [-1n]], ["simd_extract_trap", [4n]], ["simd_load", [-1n]], ["simd_load", [5n]], ["simd_load", [9223372036854775807n]],

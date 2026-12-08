@@ -34,6 +34,22 @@ try {
         for (let index = 0n; index < count; index++) expected += BigInt.asIntN(32, (index + BigInt(seed)) * 3n + 7n);
         assert.equal(instance.exports.tz_transform(count, seed), expected);
       }
+      for (const bias of [0n, 5n, 15n]) {
+        const table = Array.from({ length: 16 }, (_, k) => ((k * 13 + 19 + Number(bias & 15n)) % 251) + 1);
+        const indices = [0, 1, 14, 15, 16, 17, 31, 64, 111, 112, 127, 128, 129, 200, 254, 255];
+        const swz = indices.map((idx) => (idx < 16 ? table[idx] : 0));
+        const satHi = swz.map((v) => Math.min(255, v + 200));
+        const satLo = swz.map((v) => Math.max(0, v - 100));
+        const lo = Math.min(...swz.map((_, i) => Math.min(satHi[i], satLo[i])));
+        const hi = Math.max(...swz.map((_, i) => Math.max(satHi[i], satLo[i])));
+        let expected = BigInt(lo) * 1000n + BigInt(hi);
+        for (const v of swz) expected = BigInt.asIntN(64, expected * 33n + BigInt(v));
+        assert.equal(instance.exports.tz_swizzle_and_sat(bias), expected);
+      }
+      if (simd && optimization === "-O3") {
+        assert.match(disassembly, /\bi8x16\.swizzle\b/);
+        assert.match(disassembly, /\bi8x16\.(?:add_sat_u|sub_sat_u)\b/);
+      }
       artifacts.push(bytes);
       console.log(`wasm SIMD: ${optimization} enabled=${simd}, vector instructions=${vectorInstruction.test(disassembly)}`);
     }

@@ -531,6 +531,7 @@ impl Platform {
 thread_local! {
     static CURRENT: Cell<Platform> = const { Cell::new(Platform::HOST) };
     static NATIVE_FMA: Cell<bool> = const { Cell::new(false) };
+    static NATIVE_X86_SIMD: Cell<u8> = const { Cell::new(0) };
 }
 
 /// The platform whose native IR the current thread is emitting: [`Platform::HOST`] unless a
@@ -543,6 +544,16 @@ pub fn current_platform() -> Platform {
 /// AArch64, and on x86-64 `--cpu native` when [`NativeFmaScope`] enables host FMA3 (NC13 Phase 1).
 pub fn hardware_fma_enabled() -> bool {
     current_platform().hardware_fma() || NATIVE_FMA.with(Cell::get)
+}
+
+/// Host x86-64 SIMD shuffle level enabled by `--cpu native` on the current thread (`0` = baseline
+/// SSE2, `1` = SSSE3 `pshufb`, `2` = AVX2 `vpshufb`). Always `0` on non-x86-64 targets.
+pub fn native_x86_simd() -> u8 {
+    if current_platform().aarch64() {
+        0
+    } else {
+        NATIVE_X86_SIMD.with(Cell::get)
+    }
 }
 
 /// Enables or disables host FMA3 lowering for `--cpu native` builds on this thread until dropped.
@@ -562,6 +573,27 @@ impl NativeFmaScope {
 impl Drop for NativeFmaScope {
     fn drop(&mut self) {
         NATIVE_FMA.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Sets the host x86-64 SIMD shuffle level (`0` = SSE2, `1` = SSSE3, `2` = AVX2) for `--cpu native`
+/// builds on this thread until dropped.
+#[must_use = "the x86 SIMD setting applies only while the scope is alive"]
+pub struct NativeX86SimdScope {
+    previous: u8,
+}
+
+impl NativeX86SimdScope {
+    pub fn enter(level: u8) -> Self {
+        Self {
+            previous: NATIVE_X86_SIMD.with(|current| current.replace(level)),
+        }
+    }
+}
+
+impl Drop for NativeX86SimdScope {
+    fn drop(&mut self) {
+        NATIVE_X86_SIMD.with(|current| current.set(self.previous));
     }
 }
 
