@@ -4331,7 +4331,11 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// while it may point at what they reach (`Rc.get (ref n.kids[0])` returned by a function).
     pub(in crate::ownership) fn points_at(&self, expression: &TypedExpr) -> bool {
         match &expression.kind {
-            E::Borrow(place, _) => self.exact_place(place),
+            E::Borrow(place, _) => {
+                self.rvalue_temps
+                    .contains_key(&(std::ptr::from_ref(expression) as usize))
+                    || self.exact_place(place)
+            }
             // The subject of a `match` of such a local is that local (`alias_source`).
             E::Local(id) if self.state.aliases.contains_key(id) => {
                 match self.state.aliases[id].as_slice() {
@@ -7327,7 +7331,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             let mark = self.hidden_log.len();
             let site = self.drop_site.replace(local.span);
             self.bound_next = true;
+            self.stmt_temps.push(Vec::new());
             let value_result = self.eval(value, Use::Consume, &current);
+            let init_temps = self.stmt_temps.pop().unwrap_or_default();
             self.drop_site = site;
             if binding_guard.is_some() {
                 self.held.pop();
@@ -7353,6 +7359,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     future.remove(&id);
                 }
             }
+            let bound_escape = (local.provenance == crate::syntax::Provenance::User
+                && local.name != "_")
+                .then(|| value_result.clone());
             self.state
                 .locals
                 .insert(local.id, (self.declarations[&local.id], value_result));
@@ -7377,9 +7386,22 @@ impl<'a, 'run> Checker<'a, 'run> {
             keep.extend(future.keys().copied());
             self.keep_for_drop(&mut keep);
             self.retain_live_loans(&keep);
+            if self.reachable {
+                self.finish_stmt_temps(&init_temps, bound_escape.as_ref(), local.span)?;
+            } else {
+                self.discard_stmt_temps(&init_temps);
+            }
         }
         self.bound_next = tail_bound;
-        let result = self.eval(tail, Use::Consume, &live)?;
+        self.stmt_temps.push(Vec::new());
+        let result = self.eval(tail, Use::Consume, &live);
+        let tail_temps = self.stmt_temps.pop().unwrap_or_default();
+        let result = result?;
+        if self.reachable {
+            self.finish_stmt_temps(&tail_temps, Some(&result), tail.span)?;
+        } else {
+            self.discard_stmt_temps(&tail_temps);
+        }
         for id in &result.loans {
             if ids.contains(&self.loans[*id].place.root)
                 && !self.reported.contains(&self.loans[*id].place.root)
@@ -7486,6 +7508,146 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// here; one that only some path moved is (`State::moved_always`). A local that holds a
     /// borrow of a part of itself is checked too, against the drop order of its own parts
     /// (`self_borrow_dropped_first`), so one local is enough.
+    pub(in crate::ownership) fn eval_root(
+        &mut self,
+        body: &TypedExpr,
+    ) -> Result<Value, Diagnostic> {
+        self.eval_scoped(body, Use::Consume, &BTreeSet::new())
+    }
+
+    pub(in crate::ownership) fn eval_scoped(
+        &mut self,
+        expression: &TypedExpr,
+        usage: Use,
+        live: &BTreeSet<usize>,
+    ) -> Result<Value, Diagnostic> {
+        self.stmt_temps.push(Vec::new());
+        let result = self.eval(expression, usage, live);
+        let temps = self.stmt_temps.pop().unwrap_or_default();
+        let result = result?;
+        if self.reachable {
+            self.finish_stmt_temps(&temps, Some(&result), expression.span)?;
+        } else {
+            self.discard_stmt_temps(&temps);
+        }
+        Ok(result)
+    }
+
+    pub(in crate::ownership) fn discard_stmt_temps(&mut self, temps: &[usize]) {
+        if temps.is_empty() {
+            return;
+        }
+        let ids: BTreeSet<usize> = temps.iter().copied().collect();
+        for id in &ids {
+            self.state.locals.remove(id);
+            self.state.aliases.remove(id);
+        }
+        self.state
+            .moved
+            .retain(|place, _| !ids.contains(&place.root));
+        self.state.moved_always.retain(|id| !ids.contains(id));
+        self.state
+            .generic_moves
+            .retain(|place, _| !ids.contains(&place.root));
+    }
+
+    pub(in crate::ownership) fn finish_stmt_temps(
+        &mut self,
+        temps: &[usize],
+        escaping_value: Option<&Value>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if temps.is_empty() {
+            return Ok(());
+        }
+        let ids: BTreeSet<usize> = temps.iter().copied().collect();
+        if let Some(val) = escaping_value
+            && let Some(&loan) = val.loans.iter().find(|loan| {
+                ids.contains(&self.loans[**loan].place.root)
+                    && !self.reported.contains(&self.loans[**loan].place.root)
+            })
+        {
+            return Err(self
+                .escape(
+                    loan,
+                    span,
+                    "'{name}' is dropped at the end of this statement",
+                    Diagnostic::of(
+                        DiagnosticKind::BorrowOfTemporary,
+                        "temporary value borrowed with 'ref' does not live beyond this statement; bind it with 'let' first",
+                        span,
+                    ),
+                )
+                .with_help(
+                    "bind the temporary value with 'let' before borrowing it, or return an owned value instead",
+                ));
+        }
+        let groups = self.block_groups();
+        let mut block_parts: Vec<(usize, usize)> = Vec::new();
+        for (id, (_, value)) in &self.state.locals {
+            if ids.contains(id) {
+                continue;
+            }
+            for loan in &value.loans {
+                let root = self.loans[*loan].place.root;
+                if ids.contains(&root)
+                    && !self.reported.contains(&root)
+                    && self.same_block_loan(&groups, *loan, *id)
+                {
+                    block_parts.push((*id, *loan));
+                }
+            }
+        }
+        for (id, loan) in block_parts {
+            let Some((holder, _)) = self.state.locals.get(&id) else {
+                continue;
+            };
+            let holder: &'a Local = holder;
+            let ty = holder.ty.clone();
+            if self.loans[loan].share || !self.drop_reads_cached(&ty) {
+                continue;
+            }
+            let fields = self.loans[loan].place.fields.clone();
+            let proven = self.ordered_loans.contains(&loan);
+            let borrowed = Borrowed::Part {
+                fields: &fields,
+                proven,
+            };
+            if self.borrow_dropped_first(DropSlot::Unknown, Some(&ty), borrowed) {
+                return Err(self.self_borrow_error(holder, loan, span));
+            }
+        }
+        for (id, (_, value)) in &self.state.locals {
+            if !ids.contains(id)
+                && let Some(loan) = value.loans.iter().find(|loan| {
+                    ids.contains(&self.loans[**loan].place.root)
+                        && !self.reported.contains(&self.loans[**loan].place.root)
+                        && !self.same_block_loan(&groups, **loan, *id)
+                })
+            {
+                return Err(self
+                    .escape(
+                        *loan,
+                        span,
+                        "'{name}' is dropped at the end of this statement",
+                        error(
+                            DiagnosticKind::AssignmentExtendsBorrow,
+                            "assignment lets a reference to a temporary value outlive this statement",
+                            span,
+                        ),
+                    )
+                    .with_help(
+                        "bind the borrowed value with 'let' in a scope that outlives the variable keeping the reference",
+                    ));
+            }
+        }
+        if !self.module.user_drops.is_empty() {
+            self.check_drop_order_of(temps, span)?;
+        }
+        self.discard_stmt_temps(temps);
+        Ok(())
+    }
+
     pub(in crate::ownership) fn check_drop_order(
         &mut self,
         bindings: &[(Local, TypedExpr)],
@@ -9327,66 +9489,111 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.held.pop();
             }
             E::Borrow(value, mutable) => {
-                // A31: whether the places of this borrow are the parts that it borrows.
-                let exact = self.exact_place(value);
-                self.last_deref_all_through = false;
-                let places = if *mutable {
-                    self.shared_exclusive(value, expression.span)?;
-                    self.exclusive_places(value, &during)?
-                } else {
-                    self.place(value, &during)?
-                };
-                let reborrows_contents = self.checking_contents
-                    && !*mutable
-                    && matches!(value.kind, E::Dereference(_))
-                    && self.last_deref_all_through;
-                for (place, via) in places {
-                    self.access(
-                        &place,
-                        &via,
-                        if *mutable {
-                            Use::MutBorrow
-                        } else {
-                            Use::Borrow
-                        },
-                        expression.span,
-                    )?;
-                    self.borrow_event(&place, via.is_empty(), *mutable, expression.span);
-                    if reborrows_contents {
-                        for id in via {
-                            result.loans.insert(id);
-                            result.through.insert(id);
-                        }
-                        continue;
-                    }
-                    // The place of an exact borrow is of the borrowed value's type, as far as
-                    // `place_type` reads it (unwrapping `Rc`/`Arc`, A34 `rcgetpart`).
-                    let expected_ty = {
-                        let mut ty = value.ty.clone();
-                        while let Type::Shared(
-                            inner,
-                            crate::check::SharedKind::Rc | crate::check::SharedKind::Arc,
-                        ) = ty
-                        {
-                            ty = *inner;
-                        }
-                        without_views(&ty)
-                    };
-                    let typed = self.place_type(&place).is_none_or(|ty| ty == expected_ty);
-                    let loan = self.loan(place, *mutable, via, expression.span);
-                    if exact && typed {
-                        self.exact_loans.insert(loan);
-                    }
-                    result.loans.insert(loan);
-                }
                 let key = std::ptr::from_ref(expression) as usize;
-                if exact {
+                if !*mutable
+                    && let Some(&temp_id) = self.rvalue_temps.get(&key)
+                {
+                    let local = self.declarations[&temp_id];
+                    let mark = self.hidden_log.len();
+                    let site = self.drop_site.replace(expression.span);
+                    self.bound_next = true;
+                    let value_result = self.eval(value, Use::Consume, &during);
+                    self.drop_site = site;
+                    let mut value_result = value_result?;
+                    self.note_pointing(local, value, &value_result);
+                    self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
+                    self.drop_stores(&value_result, &local.ty, local.span, None, Some(value));
+                    if let Some(parts) = self.parameter_parts(value) {
+                        self.local_param_parts.insert(temp_id, parts);
+                    }
+                    if self.is_fresh_non_shared(value) {
+                        self.fresh_locals.insert(temp_id);
+                    }
+                    self.note_block_share(temp_id, value);
+                    self.state.locals.insert(temp_id, (local, value_result));
+                    self.note_binding(temp_id);
+                    self.drop_keeps_self(temp_id, &local.ty, local.span);
+                    if let Some(frame) = self.stmt_temps.last_mut() {
+                        frame.push(temp_id);
+                    }
+                    let place = Place {
+                        root: temp_id,
+                        fields: Vec::new(),
+                        through_drop: false,
+                        non_record_step: false,
+                        element_step: false,
+                    };
+                    let via = BTreeSet::new();
+                    self.access(&place, &via, Use::Borrow, expression.span)?;
+                    self.borrow_event(&place, true, false, expression.span);
+                    let loan = self.loan(place, false, via, expression.span);
+                    self.exact_loans.insert(loan);
+                    result.loans.insert(loan);
                     self.borrow_loans
                         .entry(key)
                         .or_default()
-                        .extend(result.loans.iter().copied());
+                        .insert(loan);
                 } else {
-                    self.inexact_borrows.insert(key);
+                    // A31: whether the places of this borrow are the parts that it borrows.
+                    let exact = self.exact_place(value);
+                    self.last_deref_all_through = false;
+                    let places = if *mutable {
+                        self.shared_exclusive(value, expression.span)?;
+                        self.exclusive_places(value, &during)?
+                    } else {
+                        self.place(value, &during)?
+                    };
+                    let reborrows_contents = self.checking_contents
+                        && !*mutable
+                        && matches!(value.kind, E::Dereference(_))
+                        && self.last_deref_all_through;
+                    for (place, via) in places {
+                        self.access(
+                            &place,
+                            &via,
+                            if *mutable {
+                                Use::MutBorrow
+                            } else {
+                                Use::Borrow
+                            },
+                            expression.span,
+                        )?;
+                        self.borrow_event(&place, via.is_empty(), *mutable, expression.span);
+                        if reborrows_contents {
+                            for id in via {
+                                result.loans.insert(id);
+                                result.through.insert(id);
+                            }
+                            continue;
+                        }
+                        // The place of an exact borrow is of the borrowed value's type, as far as
+                        // `place_type` reads it (unwrapping `Rc`/`Arc`, A34 `rcgetpart`).
+                        let expected_ty = {
+                            let mut ty = value.ty.clone();
+                            while let Type::Shared(
+                                inner,
+                                crate::check::SharedKind::Rc | crate::check::SharedKind::Arc,
+                            ) = ty
+                            {
+                                ty = *inner;
+                            }
+                            without_views(&ty)
+                        };
+                        let typed = self.place_type(&place).is_none_or(|ty| ty == expected_ty);
+                        let loan = self.loan(place, *mutable, via, expression.span);
+                        if exact && typed {
+                            self.exact_loans.insert(loan);
+                        }
+                        result.loans.insert(loan);
+                    }
+                    if exact {
+                        self.borrow_loans
+                            .entry(key)
+                            .or_default()
+                            .extend(result.loans.iter().copied());
+                    } else {
+                        self.inexact_borrows.insert(key);
+                    }
                 }
             }
             E::Assign(place, value) => {
@@ -9569,17 +9776,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                 else_branch,
             } => {
                 let tail_bound = self.tail_bound;
-                self.eval(condition, Use::Consume, &during)?;
+                self.eval_scoped(condition, Use::Consume, &during)?;
                 let before = self.state.clone();
                 let before_reachable = self.reachable;
                 self.bound_next = tail_bound;
-                let then_value = self.eval(then_branch, usage, live)?;
+                let then_value = self.eval_scoped(then_branch, usage, live)?;
                 let then_state = self.state.clone();
                 let then_reachable = self.reachable;
                 self.state = before;
                 self.reachable = before_reachable;
                 self.bound_next = tail_bound;
-                let else_value = self.eval(else_branch, usage, live)?;
+                let else_value = self.eval_scoped(else_branch, usage, live)?;
                 result.closed_result = std::array::from_fn(|index| {
                     then_value.closed_result[index] && else_value.closed_result[index]
                 });
@@ -9592,10 +9799,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             E::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
-                self.eval(left, Use::Consume, &during)?;
+                self.eval_scoped(left, Use::Consume, &during)?;
                 let before = self.state.clone();
                 let before_reachable = self.reachable;
-                self.eval(right, Use::Consume, &during)?;
+                self.eval_scoped(right, Use::Consume, &during)?;
                 self.merge_reachable(&before, before_reachable);
             }
             E::Closure(_, captures) => {
@@ -9637,7 +9844,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let mut lent = BTreeSet::new();
                 for arm in &wait.arms {
                     if let Some(guard) = &arm.guard {
-                        self.eval(guard, Use::Consume, &during)?;
+                        self.eval_scoped(guard, Use::Consume, &during)?;
                     }
                     let skipped = arm
                         .guard
@@ -9652,7 +9859,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         self.held.push(channel);
                     }
                     if let Some(value) = &arm.send {
-                        let sent = self.eval(value, Use::Consume, &during)?;
+                        let sent = self.eval_scoped(value, Use::Consume, &during)?;
                         if arm.item.carries_loans(&self.module.types()) && !sent.loans.is_empty() {
                             return Err(error(
                                 DiagnosticKind::ChannelItemHoldsBorrow,

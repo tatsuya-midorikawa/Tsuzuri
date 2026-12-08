@@ -760,13 +760,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // except a `staying_arrays` binding, which is proven never reassigned (PM12).
             let unmarked = usize::from(local.mutable && !stays_array);
             self.unmarked_frames += unmarked;
+            self.scopes.push(Vec::new());
             let (value, frames) = self.frame_value(expression);
+            let temp_scope = self.scopes.pop().unwrap();
             self.unmarked_frames -= unmarked;
             self.array_heap_initializer = previous_array;
             self.heap_initializer = previous;
             self.bind_local(local, &value);
             self.ranges.bind(self.module, local, expression);
             self.bind_frames(local, frames);
+            self.drop_scope(&temp_scope);
             if let Some(target) = target {
                 self.known_closures.insert(local.id, target);
             }
@@ -1228,18 +1231,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 then_branch,
                 else_branch,
             } => {
-                let test = self.expression(condition);
+                let test = self.with_temp_scope(|this| this.expression(condition));
                 let yes = self.label();
                 let no = self.label();
                 self.branch(&test, &yes, &no);
                 self.begin(&yes);
                 self.cover(crate::coverage::RegionKind::Then, then_branch.span);
                 let facts = self.ranges.enter_condition(self.module, condition);
+                self.scopes.push(Vec::new());
                 self.tail(then_branch);
+                self.scopes.pop();
                 self.ranges.leave_condition(facts);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                self.scopes.push(Vec::new());
                 self.tail(else_branch);
+                self.scopes.pop();
             }
             TypedExprKind::Call(callee, arguments)
                 if self.is_self(callee, arguments)
@@ -1614,6 +1621,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
             }
             TypedExprKind::Borrow(value, mutable) => {
+                if !*mutable && self.module.is_explicit_rvalue_borrow(expression, value) {
+                    let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+                    let (evaluated, frames) = self.frame_value(value);
+                    self.array_heap_initializer = previous_array;
+                    let slot = self.spill(&value.ty, &evaluated);
+                    if !frames.is_empty() {
+                        self.frame_slots.insert(slot.clone(), frames);
+                    }
+                    if value.ty.needs_drop(&self.module.types()) {
+                        self.scopes
+                            .last_mut()
+                            .unwrap()
+                            .push((slot.clone(), value.ty.clone()));
+                    }
+                    if matches!(value.ty, Type::Array(_)) {
+                        return evaluated;
+                    }
+                    return slot;
+                }
                 if !mutable && matches!(value.ty, Type::Array(_)) {
                     return self.expression_mode(value, false);
                 }
@@ -1804,7 +1830,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 then_branch,
                 else_branch,
             } => {
-                let test = self.expression(condition);
+                let test = self.with_temp_scope(|this| this.expression(condition));
                 let temporary_base = self.temporaries.len();
                 let yes = self.label();
                 let no = self.label();
@@ -1813,14 +1839,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.begin(&yes);
                 self.cover(crate::coverage::RegionKind::Then, then_branch.span);
                 let facts = self.ranges.enter_condition(self.module, condition);
-                let then_value = self.expression(then_branch);
+                let then_value = self.with_temp_scope(|this| this.expression(then_branch));
                 self.ranges.leave_condition(facts);
                 let then_end = self.block.clone();
                 self.jump(&merge);
                 self.temporaries.truncate(temporary_base);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
-                let else_value = self.expression(else_branch);
+                let else_value = self.with_temp_scope(|this| this.expression(else_branch));
                 let else_end = self.block.clone();
                 self.jump(&merge);
                 self.temporaries.truncate(temporary_base);
@@ -4055,6 +4081,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    pub(in crate::llvm) fn with_temp_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.scopes.push(Vec::new());
+        let out = f(self);
+        let scope = self.scopes.pop().unwrap();
+        self.drop_scope(&scope);
+        out
+    }
+
     pub(in crate::llvm) fn drop_scope(&mut self, scope: &[(String, Type)]) {
         for (slot, ty) in scope.iter().rev() {
             self.drop_slot(slot, ty);
@@ -4443,7 +4477,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         left: &TypedExpr,
         right: &TypedExpr,
     ) -> String {
-        let left = self.expression(left);
+        let left = self.with_temp_scope(|this| this.expression(left));
         let left_end = self.block.clone();
         let evaluate_right = self.label();
         let merge = self.label();
@@ -4456,7 +4490,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         self.begin(&evaluate_right);
         self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
-        let right = self.expression(right);
+        let right = self.with_temp_scope(|this| this.expression(right));
         let right_end = self.block.clone();
         self.jump(&merge);
         self.begin(&merge);

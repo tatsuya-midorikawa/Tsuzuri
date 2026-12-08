@@ -157,9 +157,13 @@ fn a_staged_instance_method_still_needs_a_let_for_a_temporary() {
         "E1013",
         borrow,
     );
-    // In a generic body the instance is not known yet, so a temporary needs a `let` for a method of two arguments.
+    // In a generic body the instance is not known yet, so an implicit temporary borrow still needs a
+    // `let` for a method of two arguments; an explicit `ref <rvalue>` promotes to a statement-lived
+    // temporary slot (A48).
+    let implicit_generic = "def has :: Text<'s> => 's -> 's -> ref 's -> bool\nfn has a b text = Text.contains (if true then a else b) text\n\n0\n";
+    rejects(implicit_generic, "E1013", borrow);
     let generic = "def has :: Text<'s> => ref 's -> ref 's -> bool\nfn has needle text = Text.contains (ref (Text.trim needle)) text\n\n0\n";
-    rejects(generic, "E1013", borrow);
+    checks(generic);
     checks(&generic.replace(
         "fn has needle text = Text.contains (ref (Text.trim needle)) text",
         "fn has needle text =\n    let trimmed = Text.trim needle\n    Text.contains trimmed text",

@@ -35,6 +35,7 @@ impl<'a> Checker<'a> {
             compound_blocks: Vec::new(),
             compound_element_helps: Vec::new(),
             chained_window_helps: Vec::new(),
+            explicit_rvalue_borrows: Vec::new(),
             symbolic_borrows: Vec::new(),
             reference_borrows: Vec::new(),
             format_specs: Vec::new(),
@@ -2625,6 +2626,16 @@ impl<'a> Checker<'a> {
                     Self::require_mutable_reference(&value)?;
                     Self::exclusive_borrow(value, expected)?
                 } else {
+                    if !value.is_place()
+                        && constants::constant_id(&value)
+                            .is_none_or(|id| !self.names.constants.contains(&id))
+                    {
+                        self.explicit_rvalue_borrows.push((
+                            expression.span.source,
+                            expression.span.start,
+                            expression.span.end,
+                        ));
+                    }
                     let ty = Type::Reference(Box::new(value.ty.clone()), false);
                     (TypedExprKind::Borrow(Box::new(value), false), ty)
                 }
@@ -2848,6 +2859,9 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .collect(),
             chained_window_helps: std::mem::take(&mut self.chained_window_helps)
+                .into_iter()
+                .collect(),
+            explicit_rvalue_borrows: std::mem::take(&mut self.explicit_rvalue_borrows)
                 .into_iter()
                 .collect(),
         }
@@ -7995,6 +8009,7 @@ impl<'a> Checker<'a> {
             compound_blocks_len: self.compound_blocks.len(),
             compound_element_helps_len: self.compound_element_helps.len(),
             chained_window_helps_len: self.chained_window_helps.len(),
+            explicit_rvalue_borrows_len: self.explicit_rvalue_borrows.len(),
             symbolic_borrows_len: self.symbolic_borrows.len(),
             reference_borrows_len: self.reference_borrows.len(),
             format_specs_len: self.format_specs.len(),
@@ -8056,6 +8071,8 @@ impl<'a> Checker<'a> {
             .truncate(mark.compound_element_helps_len);
         self.chained_window_helps
             .truncate(mark.chained_window_helps_len);
+        self.explicit_rvalue_borrows
+            .truncate(mark.explicit_rvalue_borrows_len);
         self.symbolic_borrows.truncate(mark.symbolic_borrows_len);
         self.reference_borrows.truncate(mark.reference_borrows_len);
         self.format_specs.truncate(mark.format_specs_len);

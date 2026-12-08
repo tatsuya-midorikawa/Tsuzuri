@@ -662,7 +662,7 @@ pub(super) fn fold_single_in_place(
     inline(&mut function.body, &saved.values, &mut remaining, 0).ok()
 }
 
-fn constant_id(expression: &TypedExpr) -> Option<usize> {
+pub(in crate::check) fn constant_id(expression: &TypedExpr) -> Option<usize> {
     if let TypedExprKind::Call(callee, arguments) = &expression.kind
         && arguments.is_empty()
         && let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
