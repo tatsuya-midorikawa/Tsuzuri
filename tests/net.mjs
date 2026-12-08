@@ -1336,7 +1336,120 @@ try {
       const text = outcome.stdout.replace(/\r\n/g, "\n");
       assert.ok(text === "pr11-chunks-ok\n" || text === "pr11-chunks-skipped\n", `pr11 portable ${optimization}: ${text}`);
     }
-    console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, and closing passed at -O0 and -O3");
+
+    // E24: BufIo.BufReader / BufIo.BufWriter over loopback TCP (split CRLF chunks, large line > cap,
+    // read_exact, coalesced 100-command write with 0 steady-state allocs, and TcpTimeout mid-frame
+    // timeout preserving buffered bytes before completing the frame).
+    const e24NetDir = join(root, "e24-net-bufio");
+    mkdirSync(e24NetDir, { recursive: true });
+    writeFileSync(join(e24NetDir, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    let! addr_line = IO.readln ()
+    let addr_text = Maybe.get addr_line
+    let addr = Maybe.get (Net.parse_address (ref addr_text))
+    let! connected = Net.connect addr (Maybe.Some 5000)
+    let stream = Result.get connected
+    let! _nd = Net.set_nodelay stream true
+
+    // Coalesce 100 6-byte commands in one 1024-byte BufWriter with zero steady-state allocations.
+    let mut bw = BufIo.writer_with_capacity 1024 stream
+    let cmd = Utf8String.to_bytes u8"PING\\r\\n"
+    let w_snap = Alloc.snapshot ()
+    for _i in 0 ..< 100 do
+        let _ = BufIo.write_bytes (ref cmd) (ref mut bw)
+    let _ = BufIo.flush (ref mut bw)
+    let w_delta = Alloc.since w_snap
+    let _ = Result.get (BufIo.writer_into_inner bw)
+
+    // Read trickled responses with a generous setup deadline, then switch to 30 ms for the deliberate timeout probe.
+    let mut br = BufIo.reader_with_capacity 16 (BufIo.tcp_with_timeout (Maybe.Some 5000) stream)
+    let mut line: Vec<ubyte> = Vec.with_capacity 128
+    assert (Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)) == true)
+    assert (Vec.to_array line == [43ubyte, 80ubyte, 79ubyte, 78ubyte, 71ubyte])
+    line = Vec.with_capacity 128
+    // Large line (90 bytes > 16-byte buffer capacity) with CRLF split across trickled chunks.
+    assert (Result.get (BufIo.read_line 128 (ref mut line) (ref mut br)) == true)
+    assert (Vec.length (ref line) == 90)
+
+    // Accumulate both "PA" bytes safely across possible short TCP reads before arming the 30 ms timeout.
+    while (BufIo.buffered (ref br)).length < 2 do
+        let got = Result.get (BufIo.fill_more (ref mut br))
+        assert (got > 0)
+    let peek1 = BufIo.buffered (ref br)
+    assert (peek1.length == 2 && peek1[0] == 80ubyte && peek1[1] == 65ubyte)
+    let raw_stream = BufIo.tcp_stream (deref (BufIo.reader_inner (ref br)))
+    deref (BufIo.reader_inner_mut (ref mut br)) = BufIo.tcp_with_timeout (Maybe.Some 30) raw_stream
+    let timed = BufIo.fill_more (ref mut br)
+    match timed with
+    | Result.Error err ->
+        let os_err = Maybe.get (BufIo.os_error (ref err))
+        assert (Net.error_kind os_err == Net.TimedOut)
+    | Result.Ok _ -> assert false
+    let peek2 = BufIo.buffered (ref br)
+    assert (peek2.length == 2 && peek2[0] == 80ubyte && peek2[1] == 65ubyte)
+
+    // Switch inner timeout back to 5000 ms, signal peer to send "RT\\r\\n" + 4 binary bytes, and finish cleanly.
+    let go_msg = u8"GO\\n"
+    let _ = Net.write_slice raw_stream (Utf8String.as_bytes (ref go_msg)) (Maybe.Some 5000)
+    let deref_inner = BufIo.reader_inner_mut (ref mut br)
+    deref deref_inner = BufIo.tcp_with_timeout (Maybe.Some 5000) raw_stream
+    Vec.clear_mut (ref mut line)
+    assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == true)
+    assert (Vec.to_array line == [80ubyte, 65ubyte, 82ubyte, 84ubyte])
+    line = Vec.with_capacity 32
+    let mut exact4 = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+    let ex_res = BufIo.read_exact (ref mut exact4[0 ..< 4]) (ref mut br)
+    assert (Result.is_ok (ref ex_res))
+    assert (exact4 == [1ubyte, 2ubyte, 3ubyte, 4ubyte])
+    assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == false)
+    let! _ = Net.close raw_stream
+    do! IO.writeln $"e24-net:{w_delta.allocs}:{w_delta.bytes}"
+    0
+`);
+    for (const optimization of optimizations) {
+      const e24Exe = build(e24NetDir, optimization, ["--allocator", "counting"]);
+      let inbound = Buffer.alloc(0);
+      let replied = false;
+      const server = await listen(socket => {
+        socket.setNoDelay(true);
+        socket.on("data", chunk => {
+          inbound = Buffer.concat([inbound, chunk]);
+          if (!replied && inbound.length >= 600) {
+            replied = true;
+            assert.equal(inbound.subarray(0, 600).toString("utf8"), "PING\r\n".repeat(100));
+            const payload = Buffer.from(`+PONG\r\n${"x".repeat(90)}\r\n`, "utf8");
+            let idx = 0;
+            const trickle = () => {
+              if (idx < payload.length) {
+                const step = idx % 3 === 0 ? 1 : 2;
+                const slice = payload.subarray(idx, Math.min(idx + step, payload.length));
+                idx += slice.length;
+                socket.write(slice, () => setTimeout(trickle, 1));
+              } else {
+                socket.write(Buffer.from("PA", "utf8"));
+              }
+            };
+            trickle();
+          } else if (replied && inbound.subarray(600).toString("utf8").includes("GO\n")) {
+            socket.end(Buffer.from([0x52, 0x54, 0x0d, 0x0a, 1, 2, 3, 4]));
+          }
+        });
+        socket.on("error", () => {});
+      });
+      const outcome = await new Promise((resolveRun, rejectRun) => {
+        const child = spawn(e24Exe, [], { stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", d => { stdout += d; });
+        child.stderr.on("data", d => { stderr += d; });
+        child.once("error", rejectRun);
+        child.once("close", status => resolveRun({ status, stdout, stderr }));
+        child.stdin.end(`127.0.0.1:${server.address().port}\n`);
+      });
+      await stop(server);
+      assert.equal(outcome.status, 0, outcome.stderr);
+      assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e24-net:0:0\n", `e24 net ${optimization}`);
+    }
+    console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, and E24 BufIo passed at -O0 and -O3");
   }
 
   if (wanted("alloc")) {

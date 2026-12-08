@@ -136,6 +136,21 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &["Bytes"],
     },
+    // E24: `BufIo` holds the standard instances of `ByteStream.ByteRead` and `ByteStream.ByteWrite`
+    // (`File.Handle`, `Net.TcpStream`, `Vec<ubyte>`...), so naming `ByteStream`, `ByteRead` or
+    // `ByteWrite` loads `BufIo` (which in turn loads `ByteStream` and `Net`).
+    OptIn {
+        module: "BufIo",
+        names: &["BufIo", "ByteStream", "ByteRead", "ByteWrite"],
+        aliases: &[],
+        uses: &["ByteStream", "Net"],
+    },
+    OptIn {
+        module: "ByteStream",
+        names: &["ByteStream"],
+        aliases: &[],
+        uses: &[],
+    },
     OptIn {
         module: "Checksum",
         names: &["Checksum"],

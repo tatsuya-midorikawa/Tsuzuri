@@ -69,7 +69,12 @@ const MODULES: &[(&str, Kind)] = &[
     ("Bench", Exempt(HARNESS)),
     ("BigInt", subject(&["BigInt"])),
     ("Blas", subject(&["Tensor.View"])),
+    (
+        "BufIo",
+        subject(&["BufReader", "BufWriter", "Cursor", "TcpTimeout", "Error"]),
+    ),
     ("BumpArena", subject(&["BumpArena"])),
+    ("ByteStream", subject(&["'r", "'w"])),
     ("ByteWriter", subject(&["Vec", "SliceWriter"])),
     ("Bytes", text(&["[]"], &["bytes"])),
     ("Cbor", SingleArgument),

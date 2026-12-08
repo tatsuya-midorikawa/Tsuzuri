@@ -13,6 +13,11 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Atomic.tz", include_str!("../../../std/Atomic.tz")),
     ("std/Bench.tz", include_str!("../../../std/Bench.tz")),
     ("std/BigInt.tz", include_str!("../../../std/BigInt.tz")),
+    ("std/BufIo.tz", include_str!("../../../std/BufIo.tz")),
+    (
+        "std/ByteStream.tt",
+        include_str!("../../../std/ByteStream.tt"),
+    ),
     (
         "std/ByteWriter.tz",
         include_str!("../../../std/ByteWriter.tz"),
@@ -186,6 +191,9 @@ pub const RESERVED_MODULES: &[&str] = &[
     "ByteWriter",
     // D21: hardware-accelerated and portable CRC-32, CRC-32C, and Adler-32 checksums.
     "Checksum",
+    // E24: reusable buffered stream reader/writer and byte-stream classes.
+    "BufIo",
+    "ByteStream",
     "Map",
     "Set",
     "HashMap",
@@ -353,6 +361,10 @@ pub fn opaque_record(name: &str) -> bool {
             | "Random.Pcg64"
             | "Random.SeedSequence"
             | "File.Handle"
+            | "BufIo.BufReader"
+            | "BufIo.BufWriter"
+            | "BufIo.Cursor"
+            | "BufIo.TcpTimeout"
             | "BigInt.BigInt"
             | "Arena.Arena"
             | "Arena.Handle"
