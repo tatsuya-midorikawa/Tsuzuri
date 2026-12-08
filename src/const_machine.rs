@@ -549,6 +549,31 @@ impl<'a> Run<'a, '_> {
                 self.stack
                     .push(EvalValue::leaf(expression.kind.clone(), expression));
             }
+            K::ByteString(bytes) => {
+                let total_size = 1usize.saturating_add(bytes.len());
+                if total_size > *self.machine.remaining {
+                    return Err(limit(span));
+                }
+                self.charge(total_size, span)?;
+                let byte_ty = Type::Integer(8, false);
+                let items = bytes
+                    .iter()
+                    .map(|byte| TypedExpr {
+                        kind: TypedExprKind::Int(u128::from(*byte)),
+                        ty: byte_ty.clone(),
+                        span,
+                    })
+                    .collect();
+                self.stack.push(EvalValue::expr(Value {
+                    expr: TypedExpr {
+                        kind: TypedExprKind::Array(items),
+                        ty: expression.ty.clone(),
+                        span,
+                    },
+                    size: total_size,
+                    depth: if bytes.is_empty() { 1 } else { 2 },
+                }));
+            }
             // A literal whose type inference settled; specialization would write it like this.
             K::GenericInteger(value, negative) => {
                 let (kind, _) = Checker::integer_literal(

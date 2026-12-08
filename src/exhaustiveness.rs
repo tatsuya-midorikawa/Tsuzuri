@@ -127,6 +127,13 @@ pub(super) enum Constructor {
     },
     /// An array of exactly this length; arrays have infinitely many lengths.
     ArrayLen(usize),
+    /// An array of length `>= min_len` (`min_len >= prefix + suffix`), testing its first `prefix`
+    /// and last `suffix` elements (`arity = prefix + suffix`, A44).
+    ArrayAtLeast {
+        prefix: usize,
+        suffix: usize,
+        min_len: usize,
+    },
     ListNil,
     ListCons,
     /// An integer, floating-point, or string literal of an infinite domain.
@@ -138,6 +145,7 @@ pub(super) enum Constructor {
 pub(super) enum LiteralKey {
     Number { ty: Type, bits: String },
     Text(StringLiteral),
+    Bytes(Box<[u8]>),
 }
 
 /// Candidate for the unchanged-local infinite-loop warning on `while let` (B17).
@@ -518,6 +526,7 @@ impl Checker<'_> {
             Witness::Ctor(
                 Constructor::Record { .. }
                 | Constructor::ArrayLen(_)
+                | Constructor::ArrayAtLeast { .. }
                 | Constructor::ListNil
                 | Constructor::ListCons
                 | Constructor::Literal(_),
@@ -603,9 +612,9 @@ impl Checker<'_> {
                 )
             }
             (
-                Constructor::ArrayLen(length),
+                Constructor::ArrayLen(_) | Constructor::ArrayAtLeast { .. },
                 Some(Type::Array(element) | Type::FixedArray(element, _)),
-            ) => Some(vec![(**element).clone(); *length]),
+            ) => Some(vec![(**element).clone(); count]),
             (Constructor::ListCons, Some(list @ Type::List(element))) => {
                 Some(vec![(**element).clone(), list.clone()])
             }
@@ -676,6 +685,24 @@ impl Checker<'_> {
                 }
             }
             Constructor::ArrayLen(_) => format!("[{}]", list(arguments)),
+            Constructor::ArrayAtLeast {
+                prefix,
+                suffix,
+                min_len,
+            } => {
+                let mut parts = Vec::new();
+                for (arg, ty) in arguments[..*prefix].iter().zip(&types[..*prefix]) {
+                    parts.push(self.witness(arg, ty.as_ref(), span));
+                }
+                for _ in 0..min_len.saturating_sub(prefix + suffix) {
+                    parts.push("_".into());
+                }
+                parts.push("..".into());
+                for (arg, ty) in arguments[*prefix..].iter().zip(&types[*prefix..]) {
+                    parts.push(self.witness(arg, ty.as_ref(), span));
+                }
+                format!("[{}]", parts.join(", "))
+            }
             Constructor::ListNil => "[||]".into(),
             Constructor::ListCons => format!(
                 "{} :: {}",
@@ -936,11 +963,46 @@ impl Search<'_, '_> {
                 let left = self.normalize(left, mode)?;
                 let right = self.normalize(right, mode)?;
                 self.limit(left.len().saturating_mul(right.len()))?;
-                left.iter()
-                    .flat_map(|left| right.iter().filter_map(|right| intersect(left, right)))
-                    .collect()
+                let wild = self.wild.clone();
+                let mut combined = Vec::new();
+                for left in &left {
+                    for right in &right {
+                        let Ok(parts) = intersect(left, right, &wild) else {
+                            self.limit(MAX_PATTERN_ALTERNATIVES + 1)?;
+                            unreachable!();
+                        };
+                        combined.extend(parts);
+                        self.limit(combined.len())?;
+                    }
+                }
+                combined
             }
             CoveragePat::Literal(literal) => {
+                if let TypedExprKind::ByteString(bytes) = &literal.kind {
+                    if bytes.len() <= MAX_NESTING {
+                        let byte_ty = Type::Integer(8, false);
+                        let args = bytes
+                            .iter()
+                            .map(|b| {
+                                Rc::new(Node::Ctor(
+                                    Constructor::Literal(LiteralKey::Number {
+                                        ty: byte_ty.clone(),
+                                        bits: b.to_string(),
+                                    }),
+                                    Vec::new(),
+                                ))
+                            })
+                            .collect();
+                        return Ok(vec![Rc::new(Node::Ctor(
+                            Constructor::ArrayLen(bytes.len()),
+                            args,
+                        ))]);
+                    }
+                    return Ok(vec![Rc::new(Node::Ctor(
+                        Constructor::Literal(LiteralKey::Bytes(bytes.clone())),
+                        Vec::new(),
+                    ))]);
+                }
                 match self.checker.literal(literal, &mut self.distinct) {
                     Literal::Constructor(constructor) => {
                         vec![Rc::new(Node::Ctor(constructor, Vec::new()))]
@@ -1009,6 +1071,88 @@ impl Search<'_, '_> {
                 }));
             };
             match &*cell.head {
+                Node::Ctor(
+                    Constructor::ArrayAtLeast {
+                        prefix: qp,
+                        suffix: qs,
+                        min_len: qmin,
+                    },
+                    q_args,
+                ) => {
+                    let mut max_p = *qp;
+                    let mut max_s = *qs;
+                    let mut split_len = (*qmin).max(qp + qs);
+                    for row in &rows {
+                        if let Node::Ctor(head, _) =
+                            &*row.as_ref().expect("rows are as wide as the query").head
+                        {
+                            match head {
+                                Constructor::ArrayLen(len) => split_len = split_len.max(len + 1),
+                                Constructor::ArrayAtLeast {
+                                    prefix,
+                                    suffix,
+                                    min_len,
+                                } => {
+                                    max_p = max_p.max(*prefix);
+                                    max_s = max_s.max(*suffix);
+                                    split_len = split_len.max(*min_len).max(prefix + suffix);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    split_len = split_len.max(max_p + max_s);
+                    if split_len > MAX_NESTING {
+                        let ctor = Constructor::ArrayAtLeast {
+                            prefix: *qp,
+                            suffix: *qs,
+                            min_len: *qmin,
+                        };
+                        let rows = self.specialize(&rows, &ctor, q_args.len())?;
+                        let query = q_args
+                            .iter()
+                            .rev()
+                            .fold(cell.tail.clone(), |tail, arg| push(arg.clone(), tail));
+                        let trace = self.step(describe, trace, Step::Apply(ctor, q_args.len()));
+                        tasks.push(Task { rows, query, trace });
+                    } else {
+                        let ge_ctor = Constructor::ArrayAtLeast {
+                            prefix: max_p,
+                            suffix: max_s,
+                            min_len: split_len,
+                        };
+                        let ge_arity = max_p + max_s;
+                        let ge_rows = self.specialize(&rows, &ge_ctor, ge_arity)?;
+                        let ge_args = pad_variadic(q_args, *qp, *qs, max_p, max_s, &self.wild);
+                        let ge_query = ge_args
+                            .into_iter()
+                            .rev()
+                            .fold(cell.tail.clone(), |tail, arg| push(arg, tail));
+                        let ge_trace = self.step(describe, trace, Step::Apply(ge_ctor, ge_arity));
+                        tasks.push(Task {
+                            rows: ge_rows,
+                            query: ge_query,
+                            trace: ge_trace,
+                        });
+                        for len in (*qmin..split_len).rev() {
+                            let exact_ctor = Constructor::ArrayLen(len);
+                            let exact_rows = self.specialize(&rows, &exact_ctor, len)?;
+                            let exact_args =
+                                expand_variadic_to_exact(q_args, *qp, *qs, len, &self.wild);
+                            let exact_query = exact_args
+                                .into_iter()
+                                .rev()
+                                .fold(cell.tail.clone(), |tail, arg| push(arg, tail));
+                            let exact_trace =
+                                self.step(describe, trace, Step::Apply(exact_ctor, len));
+                            tasks.push(Task {
+                                rows: exact_rows,
+                                query: exact_query,
+                                trace: exact_trace,
+                            });
+                        }
+                    }
+                }
                 Node::Ctor(constructor, arguments) => {
                     let rows = self.specialize(&rows, constructor, arguments.len())?;
                     let query = arguments
@@ -1097,11 +1241,70 @@ impl Search<'_, '_> {
             .iter()
             .filter_map(|row| {
                 let cell = row.as_ref().expect("rows are as wide as the query");
-                match &*cell.head {
-                    Node::Wild => Some(
+                match (&*cell.head, constructor) {
+                    (Node::Wild, _) => Some(
                         (0..arity).fold(cell.tail.clone(), |tail, _| push(self.wild.clone(), tail)),
                     ),
-                    Node::Ctor(head, arguments) if head == constructor => Some(
+                    (
+                        Node::Ctor(
+                            Constructor::ArrayAtLeast {
+                                prefix,
+                                suffix,
+                                min_len,
+                            },
+                            arguments,
+                        ),
+                        Constructor::ArrayLen(n),
+                    ) if *min_len <= *n && prefix + suffix <= *n => {
+                        let expanded =
+                            expand_variadic_to_exact(arguments, *prefix, *suffix, *n, &self.wild);
+                        Some(
+                            expanded
+                                .into_iter()
+                                .rev()
+                                .fold(cell.tail.clone(), |tail, arg| push(arg, tail)),
+                        )
+                    }
+                    (
+                        Node::Ctor(
+                            Constructor::ArrayAtLeast {
+                                prefix: p,
+                                suffix: s,
+                                min_len,
+                            },
+                            arguments,
+                        ),
+                        Constructor::ArrayAtLeast {
+                            prefix: qp,
+                            suffix: qs,
+                            min_len: qmin,
+                        },
+                    ) if *p <= *qp && *s <= *qs && *min_len <= *qmin => {
+                        let padded = pad_variadic(arguments, *p, *s, *qp, *qs, &self.wild);
+                        Some(
+                            padded
+                                .into_iter()
+                                .rev()
+                                .fold(cell.tail.clone(), |tail, arg| push(arg, tail)),
+                        )
+                    }
+                    (
+                        Node::Ctor(
+                            Constructor::ArrayAtLeast {
+                                prefix,
+                                suffix,
+                                min_len,
+                            },
+                            arguments,
+                        ),
+                        Constructor::Literal(LiteralKey::Bytes(bytes)),
+                    ) if *min_len <= bytes.len()
+                        && prefix + suffix <= bytes.len()
+                        && variadic_matches_bytes(arguments, *prefix, *suffix, bytes) =>
+                    {
+                        Some(cell.tail.clone())
+                    }
+                    (Node::Ctor(head, arguments), _) if head == constructor => Some(
                         arguments
                             .iter()
                             .rev()
@@ -1109,7 +1312,7 @@ impl Search<'_, '_> {
                                 push(argument.clone(), tail)
                             }),
                     ),
-                    Node::Ctor(..) => None,
+                    (Node::Ctor(..), _) => None,
                 }
             })
             .collect())
@@ -1123,6 +1326,7 @@ impl Search<'_, '_> {
                     .is_some(),
             ),
             Constructor::Tuple(count) | Constructor::ArrayLen(count) => *count,
+            Constructor::ArrayAtLeast { prefix, suffix, .. } => prefix + suffix,
             Constructor::Record { field_count, .. } => *field_count,
             Constructor::ListCons => 2,
             Constructor::Bool(_)
@@ -1160,7 +1364,40 @@ impl Search<'_, '_> {
             Constructor::Unit | Constructor::Tuple(_) | Constructor::Record { .. } => {
                 return Signature::Complete(vec![first.clone()]);
             }
-            Constructor::ArrayLen(_) | Constructor::Literal(_) => {
+            Constructor::ArrayLen(_) | Constructor::ArrayAtLeast { .. } => {
+                let mut has_variadic = matches!(first, Constructor::ArrayAtLeast { .. });
+                let mut max_p = 0usize;
+                let mut max_s = 0usize;
+                let mut split_len = 0usize;
+                for head in std::iter::once(first).chain(heads) {
+                    match head {
+                        Constructor::ArrayLen(len) => split_len = split_len.max(len + 1),
+                        Constructor::ArrayAtLeast {
+                            prefix,
+                            suffix,
+                            min_len,
+                        } => {
+                            has_variadic = true;
+                            max_p = max_p.max(*prefix);
+                            max_s = max_s.max(*suffix);
+                            split_len = split_len.max(*min_len).max(prefix + suffix);
+                        }
+                        _ => {}
+                    }
+                }
+                split_len = split_len.max(max_p + max_s);
+                if !has_variadic || split_len > MAX_NESTING {
+                    return Signature::Missing(Witness::Wild);
+                }
+                let mut all: Vec<Constructor> = (0..split_len).map(Constructor::ArrayLen).collect();
+                all.push(Constructor::ArrayAtLeast {
+                    prefix: max_p,
+                    suffix: max_s,
+                    min_len: split_len,
+                });
+                return Signature::Complete(all);
+            }
+            Constructor::Literal(_) => {
                 return Signature::Missing(Witness::Wild);
             }
         };
@@ -1188,19 +1425,214 @@ impl Search<'_, '_> {
     }
 }
 
-/// The values both patterns match, or `None` when they share none.
-fn intersect(left: &Pat, right: &Pat) -> Option<Pat> {
-    match (&**left, &**right) {
-        (Node::Wild, _) => Some(right.clone()),
-        (_, Node::Wild) => Some(left.clone()),
-        (Node::Ctor(a, left), Node::Ctor(b, right)) if a == b => {
-            let arguments = left
-                .iter()
-                .zip(right)
-                .map(|(left, right)| intersect(left, right))
-                .collect::<Option<Vec<_>>>()?;
-            Some(Rc::new(Node::Ctor(a.clone(), arguments)))
+fn expand_variadic_to_exact(
+    args: &[Pat],
+    prefix: usize,
+    suffix: usize,
+    exact_len: usize,
+    wild: &Pat,
+) -> Vec<Pat> {
+    let mut out = Vec::with_capacity(exact_len);
+    out.extend_from_slice(&args[..prefix]);
+    out.resize(exact_len - suffix, wild.clone());
+    out.extend_from_slice(&args[prefix..]);
+    out
+}
+
+fn pad_variadic(
+    args: &[Pat],
+    prefix: usize,
+    suffix: usize,
+    target_prefix: usize,
+    target_suffix: usize,
+    wild: &Pat,
+) -> Vec<Pat> {
+    let mut out = Vec::with_capacity(target_prefix + target_suffix);
+    out.extend_from_slice(&args[..prefix]);
+    out.resize(target_prefix, wild.clone());
+    out.resize(target_prefix + (target_suffix - suffix), wild.clone());
+    out.extend_from_slice(&args[prefix..]);
+    out
+}
+
+fn pat_matches_byte(pat: &Pat, byte: u8) -> bool {
+    match &**pat {
+        Node::Wild => true,
+        Node::Ctor(Constructor::Literal(LiteralKey::Number { bits, .. }), _) => {
+            bits.parse::<u8>() == Ok(byte)
         }
-        _ => None,
+        _ => false,
+    }
+}
+
+fn variadic_matches_bytes(args: &[Pat], prefix: usize, suffix: usize, bytes: &[u8]) -> bool {
+    args[..prefix]
+        .iter()
+        .enumerate()
+        .all(|(i, p)| pat_matches_byte(p, bytes[i]))
+        && args[prefix..]
+            .iter()
+            .enumerate()
+            .all(|(j, p)| pat_matches_byte(p, bytes[bytes.len() - suffix + j]))
+}
+
+fn intersect_slices(
+    ctor: Constructor,
+    left: &[Pat],
+    right: &[Pat],
+    wild: &Pat,
+) -> Result<Vec<Pat>, ()> {
+    let mut products = vec![Vec::with_capacity(left.len())];
+    for (l, r) in left.iter().zip(right) {
+        let parts = intersect(l, r, wild)?;
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let next_len = products.len().saturating_mul(parts.len());
+        if next_len > MAX_PATTERN_ALTERNATIVES {
+            return Err(());
+        }
+        let mut next = Vec::with_capacity(next_len);
+        for prefix in &products {
+            for part in &parts {
+                let mut row = prefix.clone();
+                row.push(part.clone());
+                next.push(row);
+            }
+        }
+        products = next;
+    }
+    Ok(products
+        .into_iter()
+        .map(|args| Rc::new(Node::Ctor(ctor.clone(), args)))
+        .collect())
+}
+
+/// The values both patterns match, or empty when they share none.
+fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
+    match (&**left, &**right) {
+        (Node::Wild, _) => Ok(vec![right.clone()]),
+        (_, Node::Wild) => Ok(vec![left.clone()]),
+        (
+            Node::Ctor(Constructor::ArrayLen(n), l_args),
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix,
+                    suffix,
+                    min_len,
+                },
+                r_args,
+            ),
+        ) if *n >= *min_len && *n >= prefix + suffix => {
+            let expanded = expand_variadic_to_exact(r_args, *prefix, *suffix, *n, wild);
+            intersect_slices(Constructor::ArrayLen(*n), l_args, &expanded, wild)
+        }
+        (
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix,
+                    suffix,
+                    min_len,
+                },
+                l_args,
+            ),
+            Node::Ctor(Constructor::ArrayLen(n), r_args),
+        ) if *n >= *min_len && *n >= prefix + suffix => {
+            let expanded = expand_variadic_to_exact(l_args, *prefix, *suffix, *n, wild);
+            intersect_slices(Constructor::ArrayLen(*n), &expanded, r_args, wild)
+        }
+        (
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix,
+                    suffix,
+                    min_len,
+                },
+                args,
+            ),
+            Node::Ctor(Constructor::Literal(LiteralKey::Bytes(bytes)), _),
+        )
+        | (
+            Node::Ctor(Constructor::Literal(LiteralKey::Bytes(bytes)), _),
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix,
+                    suffix,
+                    min_len,
+                },
+                args,
+            ),
+        ) => {
+            if bytes.len() >= (*min_len).max(prefix + suffix)
+                && variadic_matches_bytes(args, *prefix, *suffix, bytes)
+            {
+                Ok(vec![Rc::new(Node::Ctor(
+                    Constructor::Literal(LiteralKey::Bytes(bytes.clone())),
+                    Vec::new(),
+                ))])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        (
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix: p1,
+                    suffix: s1,
+                    min_len: m1,
+                },
+                l_args,
+            ),
+            Node::Ctor(
+                Constructor::ArrayAtLeast {
+                    prefix: p2,
+                    suffix: s2,
+                    min_len: m2,
+                },
+                r_args,
+            ),
+        ) => {
+            let max_p = (*p1).max(*p2);
+            let max_s = (*s1).max(*s2);
+            let lo = (*m1).max(*m2).max(p1 + s1).max(p2 + s2);
+            let hi = lo.max(max_p + max_s);
+            if hi > MAX_NESTING {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for n in lo..hi {
+                let l_exp = expand_variadic_to_exact(l_args, *p1, *s1, n, wild);
+                let r_exp = expand_variadic_to_exact(r_args, *p2, *s2, n, wild);
+                out.extend(intersect_slices(
+                    Constructor::ArrayLen(n),
+                    &l_exp,
+                    &r_exp,
+                    wild,
+                )?);
+                if out.len() > MAX_PATTERN_ALTERNATIVES {
+                    return Err(());
+                }
+            }
+            let l_pad = pad_variadic(l_args, *p1, *s1, max_p, max_s, wild);
+            let r_pad = pad_variadic(r_args, *p2, *s2, max_p, max_s, wild);
+            out.extend(intersect_slices(
+                Constructor::ArrayAtLeast {
+                    prefix: max_p,
+                    suffix: max_s,
+                    min_len: hi,
+                },
+                &l_pad,
+                &r_pad,
+                wild,
+            )?);
+            if out.len() > MAX_PATTERN_ALTERNATIVES {
+                return Err(());
+            }
+            Ok(out)
+        }
+        (Node::Ctor(a, left), Node::Ctor(b, right)) if a == b => {
+            intersect_slices(a.clone(), left, right, wild)
+        }
+        _ => Ok(Vec::new()),
     }
 }

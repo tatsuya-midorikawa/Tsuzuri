@@ -428,6 +428,7 @@ impl StdRemap {
             | TypedExprKind::Float(_)
             | TypedExprKind::Rational(_)
             | TypedExprKind::String(_)
+            | TypedExprKind::ByteString(_)
             | TypedExprKind::Bool(_)
             | TypedExprKind::Unit
             | TypedExprKind::Break

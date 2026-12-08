@@ -64,6 +64,7 @@ pub(crate) fn bears_facts(kind: &TypedExprKind) -> bool {
         | Int(_)
         | Float(_)
         | String(_)
+        | ByteString(_)
         | Bool(_)
         | Unit
         | Break

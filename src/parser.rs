@@ -7506,13 +7506,7 @@ impl Parser<'_> {
                 ExprKind::Float(value.to_owned(), suffix.map(str::to_owned))
             }
             TokenKind::String(text) => ExprKind::String(text.clone()),
-            TokenKind::ByteString(bytes) => {
-                let values = bytes
-                    .iter()
-                    .map(|byte| ExprKind::Integer(u128::from(*byte), Some("i8u".into())))
-                    .collect();
-                return self.literal_array(values, "byte", token.span);
-            }
+            TokenKind::ByteString(bytes) => ExprKind::ByteString(bytes.clone()),
             TokenKind::ScalarString(scalars) => {
                 let values = scalars
                     .iter()

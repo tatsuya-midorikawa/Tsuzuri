@@ -217,6 +217,7 @@ fn collect_locals<'a>(
         | Int(_)
         | Float(_)
         | String(_)
+        | ByteString(_)
         | Bool(_)
         | Unit
         | Break
@@ -815,6 +816,7 @@ impl TypeReferences<'_> {
             | BigInt(_)
             | Float(..)
             | String(_)
+            | ByteString(_)
             | Char(_)
             | Utf8Char(_)
             | Bool(_)
@@ -846,6 +848,11 @@ impl TypeReferences<'_> {
             }
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
+                    self.pattern(pattern);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                for pattern in rest_pat.prefix.iter().chain(&rest_pat.suffix) {
                     self.pattern(pattern);
                 }
             }

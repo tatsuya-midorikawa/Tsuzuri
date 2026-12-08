@@ -7226,6 +7226,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::Float(_)
             | E::Rational(_)
             | E::String(_)
+            | E::ByteString(_)
             | E::Bool(_)
             | E::Unit
             | E::Error
@@ -10923,6 +10924,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::Float(_)
             | E::Rational(_)
             | E::String(_)
+            | E::ByteString(_)
             | E::Bool(_)
             | E::Unit
             | E::Error

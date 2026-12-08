@@ -1608,6 +1608,7 @@ impl Checker<'_> {
                 | PatternKind::Tuple(_)
                 | PatternKind::Record(..)
                 | PatternKind::Array(_)
+                | PatternKind::ArrayRest(_)
                 | PatternKind::List(_)
                 | PatternKind::Cons(..)
         ) {
@@ -1855,6 +1856,134 @@ impl Checker<'_> {
                 } else {
                     CoveragePat::Constructor(Constructor::ArrayLen(patterns.len()), elements)
                 }
+            }
+            PatternKind::ArrayRest(rest_pat) => {
+                if matches!(self.inference.resolve(&matched.ty), Type::FixedArray(..)) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ArrayPatternOnFixedArray,
+                        "fixed-length arrays cannot be destructured by patterns; index the elements instead",
+                        pattern.span,
+                    ));
+                }
+                let element = self.inference.fresh();
+                let array_ty = Type::Array(Box::new(element.clone()));
+                self.same(&matched.ty, &array_ty, pattern.span)?;
+                matched.ty = self.inference.resolve(&matched.ty);
+                let element = self.inference.resolve(&element);
+                let prefix_len = rest_pat.prefix.len();
+                let suffix_len = rest_pat.suffix.len();
+                let min_len = prefix_len + suffix_len;
+                if min_len > 0 {
+                    alternatives[0]
+                        .steps
+                        .push(PatternStep::Test(Self::length_test(
+                            &matched,
+                            min_len,
+                            BinaryOp::GreaterEqual,
+                            pattern.span,
+                        )));
+                }
+                let mut elements = Vec::with_capacity(min_len);
+                for (index, sub) in rest_pat.prefix.iter().enumerate() {
+                    let idx = value(TypedExprKind::Int(index as u128), Type::I64, sub.span);
+                    let projection = value(
+                        TypedExprKind::Index(Box::new(matched.clone()), Box::new(idx)),
+                        element.clone(),
+                        sub.span,
+                    );
+                    let (next, cov) =
+                        self.pattern_alternatives(sub, projection, BindingMode::Shared)?;
+                    alternatives = combine(alternatives, next, sub.span)?;
+                    elements.push(cov);
+                }
+                if let Some(rest_ident) = &rest_pat.rest
+                    && rest_ident.text != "_"
+                {
+                    if rest_ident.text.contains(['.', ':']) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::QualifiedPatternBinding,
+                            "a pattern binding cannot be a qualified name",
+                            rest_ident.span,
+                        ));
+                    }
+                    let start = (prefix_len > 0).then(|| {
+                        Box::new(value(
+                            TypedExprKind::Int(prefix_len as u128),
+                            Type::I64,
+                            rest_pat.dotdot_span,
+                        ))
+                    });
+                    let end = (suffix_len > 0).then(|| {
+                        let len_expr = value(
+                            TypedExprKind::Length(Box::new(matched.clone())),
+                            Type::I64,
+                            rest_pat.dotdot_span,
+                        );
+                        let sub_amt = value(
+                            TypedExprKind::Int(suffix_len as u128),
+                            Type::I64,
+                            rest_pat.dotdot_span,
+                        );
+                        Box::new(value(
+                            TypedExprKind::Binary(
+                                BinaryOp::Subtract,
+                                Box::new(len_expr),
+                                Box::new(sub_amt),
+                            ),
+                            Type::I64,
+                            rest_pat.dotdot_span,
+                        ))
+                    });
+                    let slice_ty =
+                        Type::Reference(Box::new(Type::Array(Box::new(element.clone()))), false);
+                    let slice_proj = value(
+                        TypedExprKind::Slice {
+                            value: Box::new(matched.clone()),
+                            start,
+                            end,
+                        },
+                        slice_ty,
+                        rest_ident.span,
+                    );
+                    for alt in &mut alternatives {
+                        alt.bindings.push((rest_ident.clone(), slice_proj.clone()));
+                    }
+                }
+                for (offset, sub) in rest_pat.suffix.iter().enumerate() {
+                    let from_end = suffix_len - offset;
+                    let len_expr = value(
+                        TypedExprKind::Length(Box::new(matched.clone())),
+                        Type::I64,
+                        sub.span,
+                    );
+                    let sub_amt = value(TypedExprKind::Int(from_end as u128), Type::I64, sub.span);
+                    let idx = value(
+                        TypedExprKind::Binary(
+                            BinaryOp::Subtract,
+                            Box::new(len_expr),
+                            Box::new(sub_amt),
+                        ),
+                        Type::I64,
+                        sub.span,
+                    );
+                    let projection = value(
+                        TypedExprKind::Index(Box::new(matched.clone()), Box::new(idx)),
+                        element.clone(),
+                        sub.span,
+                    );
+                    let (next, cov) =
+                        self.pattern_alternatives(sub, projection, BindingMode::Shared)?;
+                    alternatives = combine(alternatives, next, sub.span)?;
+                    elements.push(cov);
+                }
+                CoveragePat::Constructor(
+                    Constructor::ArrayAtLeast {
+                        prefix: prefix_len,
+                        suffix: suffix_len,
+                        min_len,
+                    },
+                    elements,
+                )
             }
             PatternKind::Cons(head, tail) => {
                 let element = self.inference.fresh();
@@ -2408,6 +2537,20 @@ impl Checker<'_> {
             | PatternKind::Array(patterns)
             | PatternKind::List(patterns) => {
                 for pattern in patterns {
+                    self.payload_binders(pattern, binders);
+                }
+            }
+            PatternKind::ArrayRest(rest_pat) => {
+                for pattern in &rest_pat.prefix {
+                    self.payload_binders(pattern, binders);
+                }
+                if let Some(rest) = &rest_pat.rest
+                    && rest.text != "_"
+                    && !rest.text.contains(['.', ':'])
+                {
+                    binders.push(rest.clone());
+                }
+                for pattern in &rest_pat.suffix {
                     self.payload_binders(pattern, binders);
                 }
             }

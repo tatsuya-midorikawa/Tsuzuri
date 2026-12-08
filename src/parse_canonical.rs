@@ -306,6 +306,7 @@ impl Parser<'_> {
             | ExprKind::BigInt(_)
             | ExprKind::Float(..)
             | ExprKind::String(_)
+            | ExprKind::ByteString(_)
             | ExprKind::Char(_)
             | ExprKind::Utf8Char(_)
             | ExprKind::Bool(_)

@@ -5,12 +5,12 @@
 | ID | A44 |
 | 優先度 | P2（バイナリ／テキスト通信プロトコル・CLI 引数解析・字句解析の分岐記述と初期化効率を大きく改善する） |
 | 規模 | M |
-| 依存 | [A03](_completed/A03-match-exhaustiveness.md), [C03](_completed/C03-slices.md), ([D06](_completed/D06-compile-time-constants.md)) |
+| 依存 | [A03](A03-match-exhaustiveness.md), [C03](C03-slices.md), ([D06](D06-compile-time-constants.md)) |
 | 後続 | – |
-| 関連 | [PR12](../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) |
-| 状態 | todo |
+| 関連 | [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC・IR 比較検証から起票） |
-| 承認 | 要確認（スライス残りパターンの構文 `..rest` / `..` と束縛型 `ref ['a]`、および `"..."B` の借用文脈での静的スライス化の確定） |
+| 承認 | 承認済み（2026-12-09、`..` / `..ident` 残りスライスパターン・`ref ['a]` 共有スライス束縛・`"..."B` 静的バイト定数化および `\xHH` バイトエスケープを採用） |
 | 改善する劣位 | `"OK"B` 等のバイト列リテラルが `match` パターンに書けず（`E0002`）、式位置でも要素ごとの `store i8` 列に展開される。また配列／スライスパターンに可変長残り束縛 `[x, ..rest]` がなく、プロトコル接頭辞や CLI オプション列の分解に添字ループが要る |
 | 主な影響ファイル | `src/parse_control.rs`, `src/parser.rs`, `src/syntax.rs`, `src/formatter.rs`, `src/check/checker_expr.rs`, `src/control.rs`, `src/exhaustiveness.rs`, `src/llvm/emitter_expr.rs`, `tests/match_exhaustiveness.rs`, `tests/slices.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -35,7 +35,7 @@
     - 先頭一致: `[first, second, ..rest]`（長さ `>= 2` に一致し、`rest` は `[2 ..< len]`）
     - 末尾一致 / 両端一致: `[..init, last]`、`[head, ..middle, last]`（長さ `>= prefix + suffix` に一致）
   - `rest` の束縛型は**共有スライス `ref ['a]`**（ヒープ確保・要素コピーゼロ）とし、所有権検査では scrutinee の場所からの共有借用として追跡する（A37 / C03 のスライス借用と同一寿命規則。一時値を scrutinee にした場合は `match` 式の腕のスコープ内でのみ有効で、腕の外へ `rest` を返すと `E1013`）。
-  - **網羅性・到達不能検査（`src/exhaustiveness.rs`）**: 最小長条件（`>= k`）と固定長パターン（`== k`）の組み合わせを正確に扱い、例えば `| [] -> ... | [head, ..tail] -> ...` が完全網羅と判定されるようにする（[NS04](_completed/NS04-irrefutable-binding-patterns.md) により単一束縛の `let [x, ..xs] = arr` は長さ 0 が欠けるため `E1021` となる）。
+  - **網羅性・到達不能検査（`src/exhaustiveness.rs`）**: 最小長条件（`>= k`）と固定長パターン（`== k`）の組み合わせを正確に扱い、例えば `| [] -> ... | [head, ..tail] -> ...` が完全網羅と判定されるようにする（[NS04](NS04-irrefutable-binding-patterns.md) により単一束縛の `let [x, ..xs] = arr` は長さ 0 が欠けるため `E1021` となる）。
 
 ## 設計
 
@@ -53,12 +53,24 @@
 
 ## 受け入れ条件
 
-- [ ] `"..."B` が `match` / `if let` のパターン位置で使え、式位置でも静的定数ベースで効率よく下降する。
-- [ ] `[head, ..rest]`・`[..init, last]`・`[head, ..mid, last]` がヒープ確保ゼロの `ref ['a]` スライスとして束縛され、網羅性検査（`[]` + `[x, ..xs]` 等）と借用検査が正確に機能する。
-- [ ] `tsuzuri fmt`・フロントエンドキャッシュ・LSP・native / WASM（`-O0` / `-O3`）の全テストが通過する。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `"..."B` が `match` / `if let` のパターン位置で使え、式位置でも静的定数ベースで効率よく下降する。
+- [x] `[head, ..rest]`・`[..init, last]`・`[head, ..mid, last]` がヒープ確保ゼロの `ref ['a]` スライスとして束縛され、網羅性検査（`[]` + `[x, ..xs]` 等）と借用検査が正確に機能する。
+- [x] `tsuzuri fmt`・フロントエンドキャッシュ・LSP・native / WASM（`-O0` / `-O3`）の全テストが通過する。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（バッチトレイン規約に従い分割章ソース `docs/language/03-types-and-memory.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` を更新済み）。
+
+## 実装と検証（2026-12-09）
+
+- **実装概要**:
+  - 字句解析・構文解析・AST・キャッシュ・整形: `'...'B`・`"..."B` における 2 桁 16 進バイトエスケープ `\x00`〜`\xff` を `src/lexer.rs` に追加し、`ExprKind::ByteString(Box<[u8]>)`・`TypedExprKind::ByteString(Box<[u8]>)`・`PatternKind::ArrayRest(Box<ArrayRestPattern>)` を導入（`FRONTEND_FORMAT = 49`）。パターン位置での `"..."B` 照合および配列パターン内の単一残り要素 `..` / `..ident` の解析・バイナリキャッシュ符号化・`tsuzuri fmt` 往復一致に対応。
+  - 型検査・所有権・定数評価: `src/control.rs` で残り要素を `TypedExprKind::Slice` による共有スライス `ref ['a]` として検査対象から共有借用し、一時値からの脱出（`E1013`）や借用中の所有者変更（`E1014`）を正確に検出。`const` / `const def`・範囲解析・匿名共用体・全エディションの暗黙共有借用と統合。
+  - 網羅性・到達不能検査: `src/exhaustiveness.rs` に `Constructor::ArrayAtLeast { prefix, suffix, min_len }` を導入し、`ArrayLen` との直和分割および `And` パターン交差を実装して `[]` / `""B` + `[head, ..tail]` の完全網羅判定と `W1003` 到達不能警告を実現。
+  - LLVM コード生成: `src/llvm/emitter_expr.rs`・`src/llvm_frame.rs`・`src/llvm_control.rs` で `"..."B` を `private unnamed_addr constant [N x i8]` として出力し、共有借用文脈では `Frame::String` によりヒープ確保ゼロ、所有配列生成時は 1 回の確保＋`@llvm.memcpy`（排他変更時は動的ヒープ再配置）へ下降させ、PR28 の長さ `switch`＋ワード比較 Trie とも統合。
+- **検証結果**:
+  - `cargo fmt --all -- --check` および `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --lib syntax_codec`（19/19 PASS）、`--test suite_frontend`・`--test suite_ownership` 全件 PASS
+  - `node tests/features.mjs target/debug/tsuzuri slices`（Native / WASM × `-O0` / `-O3` 全 12 ケース PASS）および `tsuzuri test tests/fixtures/slices`（`Alloc.since` 確保 0 回検証 PASS）
 
 ## 対象外
 
 - 連結リスト `[| ... |]` パターンの変更（既に `h :: t` コンスパターンが存在するため対象外）。
-- スライス残りパターンでの排他スライス `ref mut ['a..]` 束縛（[A42](_completed/A42-mutable-union-match-binding.md) 完了後に別途必要なら検討）。
+- スライス残りパターンでの排他スライス `ref mut ['a..]` 束縛（[A42](A42-mutable-union-match-binding.md) 完了後に別途必要なら検討）。

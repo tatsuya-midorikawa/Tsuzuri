@@ -1517,6 +1517,7 @@ impl Parser<'_> {
                             | TokenKind::Integer(_)
                             | TokenKind::Float(_)
                             | TokenKind::String(_)
+                            | TokenKind::ByteString(_)
                             | TokenKind::InterpolationStart(_)
                             | TokenKind::Char(_)
                             | TokenKind::Utf8Char(_)
@@ -1771,6 +1772,7 @@ impl Parser<'_> {
             TokenKind::Integer(_)
             | TokenKind::Float(_)
             | TokenKind::String(_)
+            | TokenKind::ByteString(_)
             | TokenKind::Char(_)
             | TokenKind::Utf8Char(_) => (PatternKind::Literal(Box::new(self.literal()?)), 1),
             TokenKind::Colon if self.type_test_at(self.position) => {
@@ -1824,6 +1826,7 @@ impl Parser<'_> {
                         | TokenKind::Integer(_)
                         | TokenKind::Float(_)
                         | TokenKind::String(_)
+                        | TokenKind::ByteString(_)
                         | TokenKind::Char(_)
                         | TokenKind::Utf8Char(_)
                         | TokenKind::True
@@ -1977,19 +1980,71 @@ impl Parser<'_> {
         } else {
             TokenKind::RightBracket
         };
-        let mut values = Vec::new();
+        let mut prefix = Vec::new();
+        let mut suffix = Vec::new();
+        let mut rest: Option<(Option<Ident>, Span)> = None;
         while !self.at(&end) {
-            values.push(self.pattern(0)?);
+            if self.at(&TokenKind::DotDot) {
+                let dotdot_span = self.take().span;
+                if list {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedPattern,
+                        "'..' rest patterns are only supported in array patterns '[...]'; use 'head :: tail' for lists",
+                        dotdot_span,
+                    ));
+                }
+                if rest.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedPattern,
+                        "an array pattern can contain at most one '..' rest pattern",
+                        dotdot_span,
+                    ));
+                }
+                let binder = if !self.newline_before_current()
+                    && matches!(self.current().kind, TokenKind::Ident(_))
+                {
+                    let ident = self.ident()?;
+                    (ident.text != "_").then_some(ident)
+                } else if matches!(
+                    self.current().kind,
+                    TokenKind::Comma | TokenKind::Semicolon | TokenKind::RightBracket
+                ) {
+                    None
+                } else {
+                    return Err(self.error_of(
+                        DiagnosticKind::ExpectedIdentifier,
+                        "expected an identifier, ',', or ']' after '..' in an array pattern",
+                    ));
+                };
+                rest = Some((binder, dotdot_span));
+            } else if rest.is_some() {
+                suffix.push(self.pattern(0)?);
+            } else {
+                prefix.push(self.pattern(0)?);
+            }
             if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
                 break;
             }
         }
         let end = self.expect(&end, "the end of the collection pattern")?;
-        let depth = values.iter().map(|value| value.depth).max().unwrap_or(0) + 1;
+        let depth = prefix
+            .iter()
+            .chain(&suffix)
+            .map(|value| value.depth)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let kind = if list {
-            PatternKind::List(values)
+            PatternKind::List(prefix)
+        } else if let Some((rest, dotdot_span)) = rest {
+            PatternKind::ArrayRest(Box::new(ArrayRestPattern {
+                prefix,
+                rest,
+                dotdot_span,
+                suffix,
+            }))
         } else {
-            PatternKind::Array(values)
+            PatternKind::Array(prefix)
         };
         self.make_pattern(kind, start.span.through(end.span), depth)
     }

@@ -307,6 +307,15 @@ impl FunctionEmitter<'_, '_> {
                 let value = self.value(format!("insertvalue {ty} {value}, i64 {word}, 1"));
                 (value, vec![Frame::String { data, word }])
             }
+            TypedExprKind::ByteString(bytes) if !bytes.is_empty() => {
+                let data = self.byte_string_constant(bytes);
+                let word = bytes.len() as u64;
+                let value = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+                ));
+                let value = self.value(format!("insertvalue %tz.array {value}, i64 {word}, 1"));
+                (value, vec![Frame::String { data, word }])
+            }
             TypedExprKind::Record(fields) => {
                 let fields: Vec<_> = fields
                     .iter()
@@ -1174,6 +1183,12 @@ impl FunctionEmitter<'_, '_> {
                     &ty[1..]
                 ))
             }
+            (Type::Array(element), Frame::String { data, word }) => {
+                let length = word.to_string();
+                let (array, dst) = self.allocate_array(element, &length);
+                self.copy_static_bytes(&dst, data, *word as usize);
+                array
+            }
             (
                 Type::Array(element),
                 Frame::Array {
@@ -1313,7 +1328,10 @@ impl FunctionEmitter<'_, '_> {
 
     fn drop_frame_contents(&mut self, ty: &Type, frame: &Frame) {
         match (ty, frame) {
-            (Type::String | Type::Utf8String, Frame::String { .. } | Frame::Buffer { .. }) => {}
+            (
+                Type::String | Type::Utf8String | Type::Array(_),
+                Frame::String { .. } | Frame::Buffer { .. },
+            ) => {}
             (
                 Type::Function(..),
                 Frame::Environment {

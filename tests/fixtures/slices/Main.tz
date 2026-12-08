@@ -88,3 +88,57 @@ fn trap_slice_index =
     let values = [1, 2, 3]
     let slice = ref values[1..<2]
     slice[1]
+
+union Resp =
+    | SimpleString of [ubyte]
+    | ErrorReply of [ubyte]
+
+def decode_resp :: ref Resp -> i64
+fn decode_resp r =
+    match r with
+    | SimpleString "OK"B -> 10
+    | SimpleString "PONG"B -> 20
+    | SimpleString ""B -> 1
+    | SimpleString ['+'B, ..rest] -> 100 + rest.length
+    | SimpleString _ -> 2
+    | ErrorReply "\r\n\x00\xff"B -> 77
+    | ErrorReply [..init, '!'B] -> 300 + init.length
+    | ErrorReply _ -> 3
+
+def ends_sum :: ref [i64] -> i64
+fn ends_sum xs =
+    match xs with
+    | [] -> 0
+    | [only] -> only
+    | [a, b, ..mid, z] -> a * 1000 + b * 100 + mid.length * 10 + z
+    | [a, b] -> a * 100 + b
+
+@no_alloc
+def check_borrowed_ping :: ref [ubyte] -> i64
+fn check_borrowed_ping b = b.length
+
+@no_alloc
+def zero_alloc_ping :: unit -> i64
+fn zero_alloc_ping _unit = check_borrowed_ping "PING\r\n"B
+
+test "a44 borrowed byte string and slice rest allocate 0 times" =
+    let before = Alloc.snapshot ()
+    let n = check_borrowed_ping "PING\r\n"B
+    let e = ends_sum [2, 4, 5, 6, 9]
+    let delta = Alloc.since before
+    assert (n == 6 && e == 2429 && delta.allocs == 0 && delta.bytes == 0)
+
+export def a44_patterns_and_zero_alloc :: i64
+fn a44_patterns_and_zero_alloc =
+    let zero_borrowed = zero_alloc_ping ()
+    let r1 = decode_resp (ref (SimpleString "PONG"B))
+    let r2 = decode_resp (ref (SimpleString ""B))
+    let r3 = decode_resp (ref (ErrorReply "\r\n\x00\xff"B))
+    let r4 = decode_resp (ref (ErrorReply "ERR!"B))
+    // `mid` is empty at minimal length 3 (`[2, 4, 9]`), and length 2 at `[2, 4, 5, 6, 9]`.
+    let e1 = ends_sum [2, 4, 9]
+    let e2 = ends_sum [2, 4, 5, 6, 9]
+    let mut m = "OK"B
+    Array.write 0 'X'B (ref mut m[0..])
+    let mut_ok = if m == "XK"B && decode_resp (ref (SimpleString "OK"B)) == 10 then 50 else -999999
+    100000 + zero_borrowed + r1 + r2 + r3 + r4 + e1 + e2 + mut_ok

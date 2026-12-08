@@ -3727,6 +3727,7 @@ pub enum TypedExprKind {
     Float(String),
     Rational(Box<(i128, i128)>),
     String(StringLiteral),
+    ByteString(Box<[u8]>),
     Bool(bool),
     Unit,
     Break,
@@ -3946,6 +3947,7 @@ impl TypedExpr {
             | TypedExprKind::Float(_)
             | TypedExprKind::Rational(_)
             | TypedExprKind::String(_)
+            | TypedExprKind::ByteString(_)
             | TypedExprKind::Bool(_)
             | TypedExprKind::Unit
             | TypedExprKind::GenericInteger(_, _)

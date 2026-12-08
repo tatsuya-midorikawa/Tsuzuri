@@ -718,6 +718,13 @@ impl FunctionEmitter<'_, '_> {
                 Some(SeqLiteral::Bytes(text.as_bytes().to_vec()))
             }
             SeqKind::Bytes => {
+                if let [PatternStep::Test(condition)] = alternative.steps.as_slice()
+                    && let TypedExprKind::Binary(BinaryOp::Equal, left, right) = &condition.kind
+                    && Self::subject_derefs(left, subject) == Some(derefs)
+                    && let TypedExprKind::ByteString(bytes) = &right.kind
+                {
+                    return Some(SeqLiteral::Bytes(bytes.to_vec()));
+                }
                 let (first, rest) = alternative.steps.split_first()?;
                 let PatternStep::Test(len_cond) = first else {
                     return None;
@@ -1440,6 +1447,13 @@ impl FunctionEmitter<'_, '_> {
                 .filter(|(_, projection)| matches!(projection.kind, TypedExprKind::Borrow(_, true)))
                 .map(|(binding, _)| binding.id)
                 .collect();
+            let slice_bindings: BTreeSet<usize> = arm
+                .alternatives
+                .iter()
+                .flat_map(|alternative| &alternative.bindings)
+                .filter(|(_, projection)| matches!(projection.kind, TypedExprKind::Slice { .. }))
+                .map(|(binding, _)| binding.id)
+                .collect();
             let mut guard_array_refs: Vec<(&Local, String)> = Vec::new();
             if switch.is_none() && dispatched_by_seq.is_none() {
                 let ready = self.label();
@@ -1450,13 +1464,18 @@ impl FunctionEmitter<'_, '_> {
                 let single = arm.alternatives.len() == 1 && self.globals.debug.is_none();
                 let pointers: BTreeMap<_, _> = bindings
                     .iter()
-                    .filter(|_| !single)
+                    .filter(|(local, _)| !single && !slice_bindings.contains(&local.id))
                     .map(|(local, _)| {
                         (
                             local.id,
                             self.slot(&Type::Reference(Box::new(local.ty.clone()), false)),
                         )
                     })
+                    .collect();
+                let slice_slots: BTreeMap<_, _> = bindings
+                    .iter()
+                    .filter(|(local, _)| !single && slice_bindings.contains(&local.id))
+                    .map(|(local, _)| (local.id, self.slot(&local.ty)))
                     .collect();
                 for (index, alternative) in arm.alternatives.iter().enumerate() {
                     let no = if index + 1 == arm.alternatives.len() {
@@ -1488,6 +1507,18 @@ impl FunctionEmitter<'_, '_> {
                         }
                     }
                     for (binding, projection) in &alternative.bindings {
+                        if slice_bindings.contains(&binding.id) {
+                            let view = self.expression_mode(projection, false);
+                            if single {
+                                self.bind_local(binding, &view);
+                            } else {
+                                self.instruction(format!(
+                                    "store %tz.array {view}, ptr {}",
+                                    slice_slots[&binding.id]
+                                ));
+                            }
+                            continue;
+                        }
                         if ref_bindings.contains(&binding.id) {
                             let pointer = self.expression_mode(projection, false);
                             if single {
@@ -1527,6 +1558,12 @@ impl FunctionEmitter<'_, '_> {
                 }
                 self.begin(&ready);
                 for (binding, _) in bindings.iter().filter(|_| !single) {
+                    if slice_bindings.contains(&binding.id) {
+                        let view =
+                            self.value(format!("load %tz.array, ptr {}", slice_slots[&binding.id]));
+                        self.bind_local(binding, &view);
+                        continue;
+                    }
                     let pointer = self.value(format!("load ptr, ptr {}", pointers[&binding.id]));
                     if ref_bindings.contains(&binding.id) {
                         if arm.guard.is_some()
@@ -1551,7 +1588,7 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             for (binding, _) in bindings {
-                if ref_bindings.contains(&binding.id) {
+                if ref_bindings.contains(&binding.id) || slice_bindings.contains(&binding.id) {
                     continue;
                 }
                 self.borrowed_locals.insert(binding.id);
@@ -1603,7 +1640,10 @@ impl FunctionEmitter<'_, '_> {
                 .map(|(binding, _)| binding.id)
                 .collect();
             for (binding, _) in bindings {
-                if views.contains(&binding.id) || ref_bindings.contains(&binding.id) {
+                if views.contains(&binding.id)
+                    || ref_bindings.contains(&binding.id)
+                    || slice_bindings.contains(&binding.id)
+                {
                     // The body keeps reading the matched storage in place (or already holds its
                     // direct payload `ref mut` pointer).
                     continue;

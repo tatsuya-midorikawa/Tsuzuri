@@ -2889,6 +2889,7 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::Float(_)
                 | E::Rational(_)
                 | E::String(_)
+                | E::ByteString(_)
                 | E::Bool(_)
                 | E::Unit
                 | E::Break

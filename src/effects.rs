@@ -2224,6 +2224,12 @@ impl<'s, 'a> Scan<'s, 'a> {
                 }
                 false
             }
+            K::ByteString(bytes) => {
+                if !bytes.is_empty() {
+                    self.literal(expression, ctx, "byte-string-literal-moved");
+                }
+                false
+            }
             K::Function(FunctionRef::User(id)) => {
                 self.local.edges.push((*id, span, ctx.pinning_arg.carry()));
                 if !self.state.module.functions[*id].origin.asserts.is_empty() {

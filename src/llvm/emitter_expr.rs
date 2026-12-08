@@ -1448,7 +1448,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         )
     }
 
-    /// PR14: when `expression` directly names a top-level `const` static array (`Static(id)`),
+    pub(in crate::llvm) fn byte_string_constant(&mut self, bytes: &[u8]) -> String {
+        let escaped = bytes
+            .iter()
+            .map(|byte| format!("\\{byte:02X}"))
+            .collect::<String>();
+        let constant = format!("[{} x i8] c\"{escaped}\"", bytes.len());
+        self.globals.define_numbered(
+            "@tz.literal.",
+            format!("private unnamed_addr constant {constant}"),
+        )
+    }
+
+    pub(in crate::llvm) fn copy_static_bytes(&mut self, target: &str, source: &str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let width = if self.globals.wasm && !self.globals.memory64 {
+            "i32"
+        } else {
+            "i64"
+        };
+        self.intrinsics.insert(format!(
+            "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)"
+        ));
+        self.instruction(format!(
+            "call void @llvm.memcpy.p0.p0.{width}(ptr {target}, ptr {source}, {width} {count}, i1 false)"
+        ));
+    }
     /// records its use and returns `Some((Some("@tz.static.<serial>.data"), len))` (`None` data
     /// pointer for an empty constant array).
     pub(in crate::llvm) fn static_array_data(
@@ -1708,6 +1735,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &ty[1..]
                 ))
             }
+            TypedExprKind::ByteString(bytes) if bytes.is_empty() => "zeroinitializer".into(),
+            TypedExprKind::ByteString(bytes) => {
+                let source = self.byte_string_constant(bytes);
+                let length = bytes.len().to_string();
+                let (array, data) = self.allocate_array(&Type::Integer(8, false), &length);
+                self.copy_static_bytes(&data, &source, bytes.len());
+                array
+            }
             TypedExprKind::Local(_)
             | TypedExprKind::Dereference(_)
             | TypedExprKind::ReferenceOperand(_)
@@ -1773,6 +1808,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Assign(place, value) => {
                 let value = self.expression(value);
+                if let Some(root) = Self::indexed_place_root(place) {
+                    self.own_heap_storage(root);
+                }
                 let slot = self.place(place);
                 if matches!(
                     place.kind,
@@ -2850,6 +2888,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Array(elements) if matches!(expr.ty, Type::Array(_)) => {
                 elements.is_empty()
             }
+            TypedExprKind::ByteString(bytes) => bytes.is_empty(),
             TypedExprKind::List(elements) if matches!(expr.ty, Type::List(_)) => {
                 elements.is_empty()
             }
