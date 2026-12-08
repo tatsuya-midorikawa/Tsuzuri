@@ -1217,9 +1217,10 @@ fn borrowed_arithmetic_class(name: &str) -> bool {
 }
 
 /// Built-in class names; they share the type namespace with record types.
-pub(crate) const BUILTIN_CLASSES: [&str; 43] = [
+pub(crate) const BUILTIN_CLASSES: [&str; 44] = [
     "SimdVector",
     "SimdNumeric",
+    "SimdNumeric128",
     "SimdInt",
     "SimdMask",
     "Add",

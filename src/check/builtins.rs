@@ -317,6 +317,8 @@ impl Builtin {
         Self::SimdReduceMin,
         Self::SimdReduceMax,
         Self::SimdSwizzle,
+        Self::SimdAlignr,
+        Self::SimdSwizzleLanes16,
         Self::VecWithCapacity,
         Self::VecLength,
         Self::VecCapacity,
@@ -883,6 +885,8 @@ impl Builtin {
             Self::SimdReduceMin => "Simd.reduce_min",
             Self::SimdReduceMax => "Simd.reduce_max",
             Self::SimdSwizzle => "Simd.swizzle",
+            Self::SimdAlignr => "Simd.alignr",
+            Self::SimdSwizzleLanes16 => "Simd.swizzle_lanes16",
             Self::VecWithCapacity => "Vec.with_capacity",
             Self::VecLength => "Vec.length",
             Self::VecCapacity => "Vec.capacity",
@@ -1442,12 +1446,13 @@ impl Builtin {
                 Concrete(Type::I64),
                 Vec::new(),
             ),
-            Self::SimdSwizzle => {
+            Self::SimdSwizzle | Self::SimdSwizzleLanes16 => {
+                let width = if self == Self::SimdSwizzle { 128 } else { 256 };
                 let byte_vec = || {
                     Concrete(Type::Simd(crate::simd::SimdType {
                         bits: 8,
                         kind: crate::simd::SimdKind::Unsigned,
-                        width: 128,
+                        width,
                     }))
                 };
                 (vec![byte_vec(), byte_vec()], byte_vec(), Vec::new())
@@ -1478,7 +1483,8 @@ impl Builtin {
             | Self::SimdMin
             | Self::SimdMax
             | Self::SimdReduceMin
-            | Self::SimdReduceMax => {
+            | Self::SimdReduceMax
+            | Self::SimdAlignr => {
                 let count = match self {
                     Self::SimdOfLanes2 => Some(2),
                     Self::SimdOfLanes4 => Some(4),
@@ -1493,6 +1499,7 @@ impl Builtin {
                     Self::SimdSplat => vec![lane()],
                     Self::SimdExtract => vec![a(), Concrete(Type::I64)],
                     Self::SimdReplace => vec![a(), Concrete(Type::I64), lane()],
+                    Self::SimdAlignr => vec![a(), a(), Concrete(Type::I64)],
                     Self::SimdLoad => vec![
                         Reference(Box::new(Array(Box::new(lane()))), false),
                         Concrete(Type::I64),
@@ -1532,6 +1539,7 @@ impl Builtin {
                 };
                 let class = match self {
                     Self::SimdAll | Self::SimdAny | Self::SimdToBitmask => "SimdMask",
+                    Self::SimdAlignr => "SimdNumeric128",
                     Self::SimdSaturatingAdd
                     | Self::SimdSaturatingSub
                     | Self::SimdMin

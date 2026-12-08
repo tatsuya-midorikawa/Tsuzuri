@@ -599,10 +599,55 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
+    pub(super) fn simd_swizzle32_lanes16(&mut self, table: &str, indices: &str) -> String {
+        if !self.globals.wasm && crate::target::native_x86_simd() >= 2 {
+            let u8x32 = SimdType {
+                bits: 8,
+                kind: SimdKind::Unsigned,
+                width: 256,
+            };
+            let bias = self.vector_constant(u8x32, "112");
+            self.intrinsics
+                .insert("declare <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8>, <32 x i8>)".into());
+            self.intrinsics
+                .insert("declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)".into());
+            let shifted = self.value(format!(
+                "call <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8> {indices}, <32 x i8> {bias})"
+            ));
+            return self.value(format!(
+                "call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> {table}, <32 x i8> {shifted})"
+            ));
+        }
+        let halves = [0, 16].map(|first| {
+            let mask = (first..first + 16)
+                .map(|lane| format!("i32 {lane}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let t_half = self.value(format!(
+                "shufflevector <32 x i8> {table}, <32 x i8> poison, <16 x i32> <{mask}>"
+            ));
+            let i_half = self.value(format!(
+                "shufflevector <32 x i8> {indices}, <32 x i8> poison, <16 x i32> <{mask}>"
+            ));
+            self.simd_swizzle16(&t_half, &i_half)
+        });
+        let concat = (0..32)
+            .map(|lane| format!("i32 {lane}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.value(format!(
+            "shufflevector <16 x i8> {}, <16 x i8> {}, <32 x i32> <{concat}>",
+            halves[0], halves[1]
+        ))
+    }
+
     pub(super) fn simd_builtin(&mut self, instance: &BuiltinInstance) -> String {
         use Builtin::*;
         if instance.builtin == SimdSwizzle {
             return self.simd_swizzle16("%arg0", "%arg1");
+        }
+        if instance.builtin == SimdSwizzleLanes16 {
+            return self.simd_swizzle32_lanes16("%arg0", "%arg1");
         }
         let Type::Simd(vector) = instance.types[0] else {
             unreachable!("SIMD marker and family validated");
@@ -790,6 +835,25 @@ impl FunctionEmitter<'_, '_> {
                 self.intrinsics
                     .insert(format!("declare {scalar} {name}({ty})"));
                 self.value(format!("call {scalar} {name}({ty} %arg0)"))
+            }
+            SimdAlignr => {
+                let Some(Type::Length(offset)) = instance.types.get(1) else {
+                    unreachable!("Simd.alignr constant offset validated");
+                };
+                let offset = *offset as u16;
+                if offset == 0 {
+                    "%arg0".to_owned()
+                } else if offset == lanes {
+                    "%arg1".to_owned()
+                } else {
+                    let mask = (offset..offset + lanes)
+                        .map(|lane| format!("i32 {lane}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.value(format!(
+                        "shufflevector {ty} %arg0, {ty} %arg1, <{lanes} x i32> <{mask}>"
+                    ))
+                }
             }
             operation => self.simd_compare(operation, vector, "%arg0", "%arg1"),
         }

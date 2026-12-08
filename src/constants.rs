@@ -551,6 +551,7 @@ pub(super) fn fold_saving(
         } else {
             statics::mark_uses(&mut function.body, &eligible, &mut used);
             inline(&mut function.body, &values, &mut remaining, 0)?;
+            resolve_simd_alignr(&mut function.body)?;
         }
     }
     let out = statics::collect(&used, &values, types)
@@ -659,7 +660,176 @@ pub(super) fn fold_single_in_place(
         return None;
     }
     let mut remaining = 1 << 20;
-    inline(&mut function.body, &saved.values, &mut remaining, 0).ok()
+    inline(&mut function.body, &saved.values, &mut remaining, 0).ok()?;
+    resolve_simd_alignr(&mut function.body).ok()
+}
+
+fn eval_const_scalar(expr: &TypedExpr) -> Result<Option<TypedExpr>, Diagnostic> {
+    let kind = match &expr.kind {
+        TypedExprKind::Int(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::Float(_)
+        | TypedExprKind::Rational(_)
+        | TypedExprKind::Unit => expr.kind.clone(),
+        TypedExprKind::GenericInteger(mag, negative) => {
+            let Type::Integer(bits, _) = expr.ty else {
+                return Ok(None);
+            };
+            let raw = if *negative { mag.wrapping_neg() } else { *mag };
+            TypedExprKind::Int(raw & mask(bits))
+        }
+        TypedExprKind::Unary(op, inner) => {
+            let Some(val) = eval_const_scalar(inner)? else {
+                return Ok(None);
+            };
+            match unary(*op, &val, expr.span) {
+                Ok(kind) => kind,
+                Err(diag) if diag.kind == Some(DiagnosticKind::ConstEvaluationTrapped.id()) => {
+                    return Err(diag);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        TypedExprKind::Binary(op, left, right) => {
+            let Some(l) = eval_const_scalar(left)? else {
+                return Ok(None);
+            };
+            let Some(r) = eval_const_scalar(right)? else {
+                return Ok(None);
+            };
+            match binary(*op, &l, &r, expr.span) {
+                Ok(kind) => kind,
+                Err(diag) if diag.kind == Some(DiagnosticKind::ConstEvaluationTrapped.id()) => {
+                    return Err(diag);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        TypedExprKind::Cast(inner) => {
+            let Some(val) = eval_const_scalar(inner)? else {
+                return Ok(None);
+            };
+            match cast(&val, &expr.ty, expr.span) {
+                Ok(kind) => kind,
+                Err(diag) if diag.kind == Some(DiagnosticKind::ConstEvaluationTrapped.id()) => {
+                    return Err(diag);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let Some(c) = eval_const_scalar(condition)? else {
+                return Ok(None);
+            };
+            let TypedExprKind::Bool(flag) = c.kind else {
+                return Ok(None);
+            };
+            return eval_const_scalar(if flag { then_branch } else { else_branch });
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(TypedExpr {
+        kind,
+        ty: expr.ty.clone(),
+        span: expr.span,
+    }))
+}
+
+fn constant_i64_expr(expr: &TypedExpr) -> Result<Option<i64>, Diagnostic> {
+    Ok(match eval_const_scalar(expr)? {
+        Some(TypedExpr {
+            kind: TypedExprKind::Int(raw),
+            ..
+        }) => Some(signed(raw, 64) as i64),
+        _ => None,
+    })
+}
+
+/// F23: validates that every `Simd.alignr` occurrence is a direct 3-argument call with a
+/// compile-time constant `offset` in `0..=lanes`, and records `Type::Length(offset)` on the
+/// `BuiltinInstance` so each constant shift lowers to a constant `shufflevector`.
+fn resolve_simd_alignr(expr: &mut TypedExpr) -> Result<(), Diagnostic> {
+    if let TypedExprKind::Binary(BinaryOp::Pipe, _, right) = &expr.kind
+        && let TypedExprKind::Call(callee, pre_args) = &right.kind
+        && pre_args.len() == 2
+        && matches!(
+            &callee.kind,
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if instance.builtin == Builtin::SimdAlignr
+        )
+    {
+        let dummy = TypedExpr::error(expr.span);
+        let TypedExprKind::Binary(BinaryOp::Pipe, left, right) =
+            std::mem::replace(&mut expr.kind, dummy.kind)
+        else {
+            unreachable!();
+        };
+        let TypedExprKind::Call(callee, mut args) = right.kind else {
+            unreachable!();
+        };
+        args.push(*left);
+        expr.kind = TypedExprKind::Call(callee, args);
+    }
+    if let TypedExprKind::Call(callee, arguments) = &mut expr.kind
+        && let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &mut callee.kind
+        && instance.builtin == Builtin::SimdAlignr
+    {
+        if arguments.len() != 3 {
+            return Err(failure(
+                DiagnosticKind::InvalidLengthConstant,
+                expr.span,
+                "'Simd.alignr' must be called directly with three arguments (prev, curr, offset); it cannot be partially applied",
+            ));
+        }
+        for argument in arguments.iter_mut() {
+            resolve_simd_alignr(argument)?;
+        }
+        let offset_span = arguments[2].span;
+        let Some(offset) = constant_i64_expr(&arguments[2])? else {
+            return Err(failure(
+                DiagnosticKind::InvalidLengthConstant,
+                offset_span,
+                "'Simd.alignr' requires a compile-time constant integer offset in 0..=lanes",
+            ));
+        };
+        let max_lanes = match instance.types.first() {
+            Some(Type::Simd(vector)) => i64::from(vector.lanes()),
+            _ => 16,
+        };
+        if offset < 0 || offset > max_lanes {
+            let detail = match instance.types.first() {
+                Some(Type::Simd(vector)) => {
+                    format!("0..={} for {}", vector.lanes(), vector.name())
+                }
+                _ => "0..=16".to_owned(),
+            };
+            return Err(failure(
+                DiagnosticKind::SimdLaneCountMismatch,
+                offset_span,
+                format!("'Simd.alignr' offset {offset} is out of range {detail}"),
+            ));
+        }
+        arguments[2].kind = TypedExprKind::Int((offset as u64) as u128);
+        instance.types.truncate(1);
+        instance.types.push(Type::Length(offset as u64));
+        return Ok(());
+    }
+    if matches!(
+        &expr.kind,
+        TypedExprKind::Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::SimdAlignr
+    ) {
+        return Err(failure(
+            DiagnosticKind::InvalidLengthConstant,
+            expr.span,
+            "'Simd.alignr' must be called directly with three arguments (prev, curr, offset); it cannot be used as a function value",
+        ));
+    }
+    expr.try_for_each_child_mut(&mut resolve_simd_alignr)
 }
 
 fn constant_id(expression: &TypedExpr) -> Option<usize> {

@@ -5158,6 +5158,7 @@ impl Classes {
             return match self.declarations[class].name.as_str() {
                 "SimdVector" | "Copy" | "Capture" | "Send" | "Sync" => true,
                 "SimdNumeric" | "Add" | "Sub" | "Mul" => vector.kind != SimdKind::Mask,
+                "SimdNumeric128" => vector.width == 128 && vector.kind != SimdKind::Mask,
                 "SimdInt" => matches!(vector.kind, SimdKind::Signed | SimdKind::Unsigned),
                 "SimdMask" => vector.kind == SimdKind::Mask,
                 "Div" => vector.kind == SimdKind::Float,

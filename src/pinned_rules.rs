@@ -320,6 +320,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::SimdReduceMin
         | Builtin::SimdReduceMax
         | Builtin::SimdSwizzle
+        | Builtin::SimdAlignr
+        | Builtin::SimdSwizzleLanes16
         | Builtin::VecWithCapacity
         | Builtin::VecLength
         | Builtin::VecCapacity

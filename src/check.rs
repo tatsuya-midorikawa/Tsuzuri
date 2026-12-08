@@ -2190,6 +2190,8 @@ pub enum Builtin {
     SimdReduceMin,
     SimdReduceMax,
     SimdSwizzle,
+    SimdAlignr,
+    SimdSwizzleLanes16,
     VecWithCapacity,
     VecLength,
     VecCapacity,

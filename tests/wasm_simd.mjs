@@ -48,7 +48,21 @@ try {
       }
       if (simd && optimization === "-O3") {
         assert.match(disassembly, /\bi8x16\.swizzle\b/);
+        assert.match(disassembly, /\bi8x16\.shuffle\b/);
         assert.match(disassembly, /\bi8x16\.(?:add_sat_u|sub_sat_u)\b/);
+      }
+      for (const seed of [0n, 7n, 15n]) {
+        const s = Number(seed & 15n);
+        const raw = Array.from({ length: 32 }, (_, i) => ((i * 9 + 17 + s) % 251) + 1);
+        const out16 = raw.slice(15, 31);
+        const idxArr = Array.from({ length: 32 }, (_, i) =>
+          i < 16 ? (i % 3 === 0 ? 16 + i * 7 : i) : (i % 3 === 1 ? 120 + i : 31 - i)
+        );
+        const out32 = idxArr.map((idx, lane) => (idx < 16 ? raw[Math.floor(lane / 16) * 16 + idx] : 0));
+        let expected = 0n;
+        for (const v of out16) expected = BigInt.asIntN(64, expected * 31n + BigInt(v));
+        for (const v of out32) expected = BigInt.asIntN(64, expected * 37n + BigInt(v));
+        assert.equal(instance.exports.tz_alignr_and_swizzle32(seed), expected);
       }
       artifacts.push(bytes);
       console.log(`wasm SIMD: ${optimization} enabled=${simd}, vector instructions=${vectorInstruction.test(disassembly)}`);
