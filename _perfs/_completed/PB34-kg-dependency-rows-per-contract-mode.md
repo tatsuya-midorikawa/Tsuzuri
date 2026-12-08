@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（フロントエンド: 知識グラフを書く既定の `check`・`build`・`run` の縮小解析の適用範囲） |
 | 優先度 | P2（マニフェストのあるプロジェクトの既定の編集ループで、`check`・`run` と `build` を交互に実行すると、PB27・PB28・PB29 の縮小解析が切り替えのたびに外れる） |
 | 規模 | M |
-| 依存 | [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md), [PB28](_completed/PB28-dependency-body-skipping-in-builds.md), [PB29](_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
+| 依存 | [PB27](PB27-dependency-summary-for-kg-and-resident.md), [PB28](PB28-dependency-body-skipping-in-builds.md), [PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
 | 後続 | – |
-| 関連 | [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), [A21](../_features/_completed/A21-contracts-requires-ensures.md), [G27](../_features/_completed/G27-build-time-kb.md) |
-| 状態 | todo |
+| 関連 | [PB20](PB20-dependency-package-analysis-and-object-cache.md), [A21](../../_features/_completed/A21-contracts-requires-ensures.md), [G27](../../_features/_completed/G27-build-time-kb.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（Tsuzuri-Reference #21 の記述を確かめるためにコンパイラを実行し、知識グラフを書く `check` と `build` を交互に実行すると毎回完全解析になることを見つけて起票） |
 | 承認 | 不要（出力は変えず、frontend cache の記録の持ち方だけを変える） |
 | 改善する劣位 | `g-<project key>.tzg` は 1 つの契約のモードの記録しか持たない。既定のモードが違う `build`（`--contracts off`）と `check`・`run`（`--contracts check`）を交互に実行すると、知識グラフを書く実行は記録を使えず、切り替えのたびに完全解析をして記録を書き直す |
@@ -79,12 +79,79 @@
 
 ## 受け入れ条件
 
-- [ ] 知識グラフを書く `check`・`run` と `build` の交互の実行で、各モードの最初の 1 回を除く各回が縮小解析になる。
-- [ ] 出力（診断・警告・知識グラフのファイル・生成 IR・実行結果）が完全解析と byte 単位で一致する。
-- [ ] 計測を `docs/benchmarks.md` に記録し、`docs/architecture.md`・`docs/language.md` と Tsuzuri-Reference の `docs/compiler/cli.md` の「記録は 1 つのモードの分だけ」の記述を更新する。
+- [x] 知識グラフを書く `check`・`run` と `build` の交互の実行で、各モードの最初の 1 回を除く各回が縮小解析になる。
+- [x] 出力（診断・警告・知識グラフのファイル・生成 IR・実行結果）が完全解析と byte 単位で一致する。
+- [x] 計測を `docs/benchmarks.md` に記録し、`docs/architecture.md`・`docs/language.md` と Tsuzuri-Reference の `docs/compiler/cli.md` の「記録は 1 つのモードの分だけ」の記述を更新する（バッチトレイン構成のため、分割章 `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md` を更新し、合成ファイル・`docs/benchmarks.md`・`Tsuzuri-Reference` の反映内容を本節へ記録）。
 
 ## 対象外
 
 - `test`（project key が別で、記録も別）と `doc`（常に完全解析）。
 - `--contracts prove`・`--contracts test` の縮小解析（PB20 の対象外のまま）。
 - 言語サーバー（要約をプロセス内に持ち、契約のモードは `check` だけ）。
+
+## 実装と検証（2026-12-08）
+
+### 案選定前の事前確認（契約なしの依存パッケージにおける `off` と `check` の記録比較）
+
+1. **依存・root・std のいずれにも契約がない場合**: `src/check.rs` の `contracts::strip` は契約が空の関数に対して無操作であり、`std/` にも `@requires`・`@ensures` 定義はない。500 モジュール `sdk`＋3 モジュール `app` の `.tzg` ファイルを実測比較したところ、`check`（モードバイト `1`）と `build -O0`（モードバイト `0`）の本体ペイロード（先頭 109 バイト以降、末尾 32 バイトのチェックサムまで、計 `19,358,031` バイト）は完全に 1 バイト単位で一致した。
+2. **root のみに `@requires` があり依存パッケージには契約がない場合**: 同様に実測比較したところ、ペイロード先頭付近（オフセット 144: `check = 155` vs `off = 146`）が不一致となった。原因は `DependencyGraph.visited`（`[capture.visited, scanned[0], scanned[1]]`）が全プログラム走査（root 関数を含む `effects::scan`・`sites::sites`）の訪問ノード数を保持しており、`ContractMode::Off` で root 側の織り込み済み `$requires` を除去すると `scanned[0]`・`scanned[1]` が減少するためである。
+3. **依存パッケージに `@requires`・`@ensures` がある場合**: 依存関数の `InstanceFacts`（`contract_check` トラップ箇所、契約式内の除算・境界トラップ等）そのものが `off` と `check` で異なる。案 B では依存パッケージに 1 件でも契約があると交互実行時に毎回完全解析へ戻ってしまい、受け入れ条件を満たさない。
+4. **採用案**: 案 A（契約モード別ファイル `g-<project key>-<契約モード>.tzg`）を採用した。契約の有無（依存側・root 側・将来の `std/` 追加を含む）にかかわらず常に健全であり、`DependencyGraph::decode` の厳格な `contract_mode_byte` 検証も維持でき、バイナリ形式（`GRAPH_FORMAT = 3`・`FRONTEND_FORMAT = 41`）も変更不要である。
+
+### 実装概要
+
+- `src/frontend_cache.rs`:
+  - `FrontendCache::graph_path(&self, contracts: ContractMode)` および `read_graph(&self, contracts: ContractMode)` を導入し、`g-<64 hex>-<mode>.tzg`（`ContractMode::name()`: `off`・`check`・`test`・`prove`）を読み書きするように変更。
+  - `owned_name` がモード別 `g-<64 hex>-<mode>.tzg` と旧形式 `g-<64 hex>.tzg` の双方を受理するように拡張（不正なモード文字列や非小文字 16 進は除外）。
+  - `evict_in` を共通化し、`write_graph` 成功時にも 1 GiB／30 日上限の退避を実行するように変更。
+  - 単体テスト `evicts_per_mode_and_legacy_graph_files` を追加。
+- `src/lib.rs`:
+  - `analyze_inputs_unannotated`（`capture.record` 判定および `Ticket.path`）と `plan_reduced` で `cache.read_graph(contracts)`・`cache.graph_path(contracts)` を使用。
+- `tests/package_summary.rs`:
+  - `build_graph_cache_distinguishes_contract_modes` を拡張し、`@requires`・`@ensures` を持つ依存パッケージで `check` → `build -O0` → `build -O0` → `check` の交互実行が各モード初回以降すべて `Ran::Reduced` かつ知識グラフ 1 バイト一致となること、および `-check.tzg` へ `-off.tzg` のバイト列を上書きしても `DependencyGraph::decode` が拒否して完全解析で回復することを検証。
+  - `alternating_check_run_and_build_reuse_per_mode_dependency_graphs` を追加し、root 本体編集を挟んだ `check` → `run -O0` → `build -O0` → `check` → `build -O0` → `run -O0` → `build -O0 --contracts check` → `build -O0` の連続交互実行で全出力・全知識グラフファイルがキャッシュなしと 1 バイト一致し、各モード初回以降すべて `Ran::Reduced` かつ `.tzg` 数が 2 件（`check`・`off`）に収まることを検証。
+- `tests/frontend_cache.mjs`:
+  - PB34 セクション（第 12 節）を追加し、知識グラフ有効時の `check` と `build`（native `-O0`・`-O3`・`-g`、`wasm32` `-O0`・`-O3`）の交互実行で全回が縮小解析になり、生成 LLVM IR と知識グラフの全ファイルがキャッシュなし完全解析と 1 バイト一致することを検証。
+- 分割ドキュメント更新:
+  - `docs/language/01-overview-and-declarations.md`
+  - `docs/architecture/02-build-cache-and-platform.md`
+
+### 計測結果（`docs/benchmarks.md` 転記用データ）
+
+- **条件**: Apple M1 Max（10 コア）、macOS 27.2.1（arm64）、Apple Clang 21.0.0、rustc 1.98.1、Node.js v20.19.6、`cargo build --release --locked`（ベースラインコミット `e082bfff`）。500 モジュール依存パッケージ `sdk`＋3 モジュール参照 `app`（`benchmarks/build/generate.mjs` と同一構成）で知識グラフ有効のまま毎回 `app/Main.tz` の関数本体リテラルを編集し、ウォームアップ後 9 サンプルの中央値（`/usr/bin/time -l` および `TSUZURI_TIME_PASSES=1`、`benchmarks/metrics.mjs report` で集計）。
+- **解析モード**:
+  - 変更前: `alt-check` 全 9 回 `full`、`alt-build-o0` 全 9 回 `full`。
+  - 変更後: `alt-check` 全 9 回 `reduced`、`alt-build-o0` 全 9 回 `reduced`。
+- **`.tzg` キャッシュ容量（変更後 `cache-alt/frontend/`）**:
+  - `g-<key>-check.tzg`: `19,358,031` bytes（約 18.5 MiB）
+  - `g-<key>-off.tzg`: `19,358,031` bytes（約 18.5 MiB）
+  - 合計 `38,716,062` bytes（単一モードの 2.0 倍、1 GiB 上限・30 日退避対象内）。
+
+| variant | 指標 | before 中央値 | after 中央値 | after / before | 同一実行内の連続縮小（steady）中央値 | alt / steady |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `alt-check` | `wall_time` (ms) | 3,447.5 | **2,015.5** | **0.585** | 1,801.7 | 1.119（注: 共有機 I/O 変動含む。`phase_time[total]` は 1,882.9 vs 1,761.1 ms = 1.069 倍） |
+| `alt-check` | `cpu_time` (ms) | 5,370.0 | **2,430.0** | **0.453** | 2,370.0 | **1.025** |
+| `alt-check` | `user_time` (ms) | 3,660.0 | **940.0** | **0.257** | 940.0 | **1.000** |
+| `alt-check` | `peak_rss` (MB) | 718.5 | **392.9** | **0.547** | 393.9 | **0.997** |
+| `alt-check` | `phase_time[check]` (ms) | 814.9 | **109.9** | **0.135** | 92.5 | 1.188 |
+| `alt-check` | `phase_time[kg-model]` (ms) | 630.9 | **12.6** | **0.020** | 12.4 | 1.016 |
+| `alt-build-o0` | `wall_time` (ms) | 3,922.7 | **2,136.9** | **0.545** | 2,138.4 | **0.999** |
+| `alt-build-o0` | `cpu_time` (ms) | 5,860.0 | **2,710.0** | **0.462** | 2,610.0 | **1.038** |
+| `alt-build-o0` | `user_time` (ms) | 4,080.0 | **1,080.0** | **0.265** | 1,070.0 | **1.009** |
+| `alt-build-o0` | `peak_rss` (MB) | 755.9 | **392.3** | **0.519** | 391.5 | **1.002** |
+| `alt-build-o0` | `phase_time[check]` (ms) | 794.5 | **88.7** | **0.112** | 99.4 | 0.892 |
+| `alt-build-o0` | `phase_time[emit]` (ms) | 285.1 | **7.8** | **0.028** | 8.1 | 0.966 |
+| `alt-build-o0` | `phase_time[kg-model]` (ms) | 624.3 | **12.5** | **0.020** | 11.9 | 1.050 |
+
+- 主な内訳削減:
+  - `alt-check`: `parse`（14.4 ms）および `summary-record`（212.3 ms）が消滅、`check` 814.9 → 109.9 ms、`specialize` 83.2 → 10.5 ms、`ownership` 107.3 → 1.2 ms、`kg-capture` 246.6 → 19.7 ms、`kg-model` 630.9 → 12.6 ms、`kg-write` 103.6 → 1.9 ms。
+  - `alt-build-o0`: `parse`（14.4 ms）および `summary-record`（210.8 ms）が消滅、`check` 794.5 → 88.7 ms、`emit` 285.1 → 7.8 ms、`ownership` 109.8 → 1.3 ms、`kg-capture` 246.4 → 18.0 ms、`kg-model` 624.3 → 12.5 ms。
+
+### 検証コマンド
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --all-targets -- -D warnings`: 通過
+- `cargo nextest run --locked --lib frontend_cache`: 18/18 通過
+- `cargo nextest run --locked --test suite_tooling package_summary`: 20/20 通過
+- `node tests/frontend_cache.mjs target/debug/tsuzuri`: 通過（`frontend cache e2e: ok`）
+

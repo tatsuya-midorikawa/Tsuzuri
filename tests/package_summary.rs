@@ -191,19 +191,59 @@ impl Scratch {
     }
 
     /// The files of the rows that the graph of a full analysis recorded for the dependencies.
+    fn recorded_graph_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<_> = fs::read_dir(self.path("cache/frontend")).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| path.extension().is_some_and(|extension| extension == "tzg"))
+                    .collect()
+            },
+        );
+        files.sort();
+        files
+    }
+
     fn recorded_graphs(&self) -> usize {
-        fs::read_dir(self.path("cache/frontend")).map_or(0, |entries| {
-            entries
-                .filter(|entry| {
-                    entry
-                        .as_ref()
-                        .unwrap()
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension == "tzg")
-                })
-                .count()
-        })
+        self.recorded_graph_files().len()
+    }
+
+    /// Runs `arguments` writing the knowledge graph, without the cache and with it: requires
+    /// identical status, stdout, stderr (ignoring the uncached notice) and graph files, and
+    /// returns the cached outcome and which analysis ran.
+    #[track_caller]
+    fn graphs_for(&self, arguments: &[&str], tag: &str) -> (Outcome, Ran) {
+        let plain_dir = format!("kg-{tag}-plain");
+        let cached_dir = format!("kg-{tag}-cached");
+        let (mut reference, _) = self.run_with(arguments, false, Some(&plain_dir));
+        reference.stderr = reference.stderr.replace(
+            "build cache disabled: no cache directory is configured\n",
+            "",
+        );
+        let (cached, phases) = self.run_with(arguments, true, Some(&cached_dir));
+        assert_eq!(cached, reference, "{arguments:?}");
+        let (plain, kept) = (self.graph(&plain_dir), self.graph(&cached_dir));
+        assert!(!plain.is_empty());
+        let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+            files.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(names(&kept), names(&plain), "{arguments:?}");
+        for ((name, kept), (_, plain)) in kept.iter().zip(&plain) {
+            assert!(
+                kept == plain,
+                "{arguments:?} {name}:\n{}\n---\n{}",
+                String::from_utf8_lossy(kept),
+                String::from_utf8_lossy(plain)
+            );
+        }
+        let has = |name: &str| phases.iter().any(|phase| phase == name);
+        let ran = match (has("summary-plan"), has("parse")) {
+            (true, false) => Ran::Reduced,
+            (true, true) => Ran::FullAfterSummary,
+            (false, _) => Ran::Full,
+        };
+        (cached, ran)
     }
 
     /// `same` for `check .`, which must pass, twice: the analysis of each command.
@@ -1193,9 +1233,11 @@ fn build_falls_back_when_unreached_dependency_sets_program_build_flag() {
     );
 }
 
-/// PB28 review regression: the recorded dependency knowledge-graph rows (`g-<project>.tzg`) must
-/// include the contract mode so a `build` (`ContractMode::Off`) after `check` (`ContractMode::Check`)
-/// never splices `Check`-mode contract trap facts into an `Off`-mode graph.
+/// PB28 / PB34: the recorded dependency knowledge-graph rows (`g-<project>-<mode>.tzg`) are kept
+/// per contract mode so a `build` (`ContractMode::Off`) after `check` (`ContractMode::Check`)
+/// never splices `Check`-mode contract trap facts into an `Off`-mode graph, and alternating
+/// `check` and `build` with contract-bearing dependencies stays in reduced mode after each mode's
+/// first recording.
 #[test]
 fn build_graph_cache_distinguishes_contract_modes() {
     let scratch = project("pb28-kg-contracts");
@@ -1205,6 +1247,7 @@ fn build_graph_cache_distinguishes_contract_modes() {
         "\
 def guarded :: i64 -> i64 = \\x ->
     @requires 10 / x > 0
+    @ensures \\r -> r > x
     x + 1
 
 def unused :: i64 -> i64 = \\x -> x * 2
@@ -1223,6 +1266,7 @@ def main :: unit -> i32 = \\() ->
     // 1. `check` (ContractMode::Check) records both the summary and Check-mode dependency graph.
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
     assert_eq!(scratch.recorded_graphs(), 1);
+    let check_graph_1 = scratch.graph("kg-cached");
     // 2. Edit a root body and run default `build` (ContractMode::Off) with KG enabled.
     scratch.write("app/Main.tz", &make_main(5));
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
@@ -1242,10 +1286,15 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(cached_out.status, Some(0), "{}", cached_out.stderr);
     // Must fall back to full analysis to record Off-mode graph rows instead of reusing Check rows.
     assert!(phases.iter().any(|p| p == "parse"), "{phases:?}");
+    assert_eq!(scratch.recorded_graphs(), 2);
     let plain_graph = scratch.graph("kg-off-plain");
     let cached_graph = scratch.graph("kg-off-cached");
     assert_eq!(cached_graph, plain_graph);
-    // 3. A subsequent root body edit reuses the now-Off dependency graph rows in reduced mode.
+    assert_ne!(
+        cached_graph, check_graph_1,
+        "Off and Check dependency graphs must differ when a dependency has contracts"
+    );
+    // 3. A subsequent root body edit reuses the Off dependency graph rows in reduced mode.
     scratch.write("app/Main.tz", &make_main(7));
     let (plain2, _) = scratch.run_with(
         &["build", ".", "-O0", "-o", out_plain.to_str().unwrap()],
@@ -1267,6 +1316,123 @@ def main :: unit -> i32 = \\() ->
         scratch.graph("kg-off-cached-2"),
         scratch.graph("kg-off-plain-2")
     );
+    // 4. Switching back to `check` reuses the preserved Check-mode record in reduced mode.
+    scratch.write("app/Main.tz", &make_main(9));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    assert_eq!(scratch.recorded_graphs(), 2);
+    // 5. Overwriting the Check-mode file with Off-mode bytes is rejected by decode's mode check
+    // and never leaks Off rows into a Check graph.
+    let files = scratch.recorded_graph_files();
+    let check_file = files
+        .iter()
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-check.tzg")
+        })
+        .unwrap();
+    let off_file = files
+        .iter()
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-off.tzg")
+        })
+        .unwrap();
+    fs::write(check_file, fs::read(off_file).unwrap()).unwrap();
+    scratch.write("app/Main.tz", &make_main(11));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", &make_main(13));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+}
+
+/// PB34: alternating `check`, `run` (`ContractMode::Check`) and `build` (`ContractMode::Off`)
+/// with the knowledge graph enabled keeps each mode's dependency graph record separately, so
+/// every invocation after the first per mode runs reduced analysis with byte-identical KG output.
+#[test]
+fn alternating_check_run_and_build_reuse_per_mode_dependency_graphs() {
+    let scratch = project("pb34-alternating");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    let make_main = |seed: i64| {
+        format!(
+            "\
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {seed}, right: 2 }})
+    let handle = Sdk::Held.open (Sdk::Extra.old 1)
+    do! IO.writeln (to_string (Sdk::Shapes.twice pair.left + handle.id))
+    do! IO.writeln (Display.display pair)
+    0
+"
+        )
+    };
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let build_out = scratch.path(&format!("out-app{exe_suffix}"));
+    let build_args = ["build", ".", "-O0", "-o", build_out.to_str().unwrap()];
+    let build_check_args = [
+        "build",
+        ".",
+        "-O0",
+        "--contracts",
+        "check",
+        "-o",
+        build_out.to_str().unwrap(),
+    ];
+
+    // 1. Cold `check`: records summary and Check-mode `.tzg`.
+    scratch.write("app/Main.tz", &make_main(1));
+    let (out, ran) = scratch.graphs_for(&["check", "."], "step1-check");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::Full);
+    assert_eq!(scratch.recorded_graphs(), 1);
+
+    // 2. `run` shares ContractMode::Check with `check`, so it is immediately reduced.
+    scratch.write("app/Main.tz", &make_main(2));
+    let (out, ran) = scratch.graphs_for(&["run", ".", "-O0"], "step2-run");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "6\n2,2\n");
+    assert_eq!(ran, Ran::Reduced);
+    assert_eq!(scratch.recorded_graphs(), 1);
+
+    // 3. First `build -O0` (ContractMode::Off): records Off-mode `.tzg` alongside Check-mode `.tzg`.
+    scratch.write("app/Main.tz", &make_main(3));
+    let (out, ran) = scratch.graphs_for(&build_args, "step3-build");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::FullAfterSummary);
+    assert_eq!(scratch.recorded_graphs(), 2);
+
+    // 4-8. Every subsequent alternating `check`, `build`, `run`, `build --contracts check`, `build`
+    // after a root body edit hits reduced analysis and produces byte-identical KG output.
+    scratch.write("app/Main.tz", &make_main(4));
+    let (out, ran) = scratch.graphs_for(&["check", "."], "step4-check");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::Reduced);
+
+    scratch.write("app/Main.tz", &make_main(5));
+    let (out, ran) = scratch.graphs_for(&build_args, "step5-build");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::Reduced);
+    let exec = Command::new(&build_out).output().unwrap();
+    assert_eq!(exec.status.code(), Some(0));
+    assert_eq!(String::from_utf8(exec.stdout).unwrap(), "6\n2,5\n");
+
+    scratch.write("app/Main.tz", &make_main(6));
+    let (out, ran) = scratch.graphs_for(&["run", ".", "-O0"], "step6-run");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "6\n2,6\n");
+    assert_eq!(ran, Ran::Reduced);
+
+    scratch.write("app/Main.tz", &make_main(7));
+    let (out, ran) = scratch.graphs_for(&build_check_args, "step7-build-check");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::Reduced);
+
+    scratch.write("app/Main.tz", &make_main(8));
+    let (out, ran) = scratch.graphs_for(&build_args, "step8-build");
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert_eq!(ran, Ran::Reduced);
+    assert_eq!(scratch.recorded_graphs(), 2);
 }
 
 /// PB29 Phase 2: generic classes with default methods, generic unions, generic instances, generic
