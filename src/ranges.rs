@@ -22,11 +22,18 @@ const MINUS_ONE: u128 = u128::MAX >> 64;
 /// Integer literals below this are non-negative `i64` values.
 const SIGNED_LIMIT: u128 = 1 << 63;
 
-/// An array that an index reads: an array local, or an array field of the record that a local
-/// holds or references, named by the fields from the local to it (PR10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Root {
+    Local(usize),
+    Static(usize),
+}
+
+/// A collection that an index reads: a local or top-level `const` static (`Static`), or a
+/// collection field of the record that it holds or references, named by the fields from the root
+/// to it (PR10, PR14, PR24).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Target {
-    local: usize,
+    root: Root,
     fields: Vec<usize>,
 }
 
@@ -79,8 +86,9 @@ pub(crate) struct RangeFacts {
     below_length: BTreeMap<usize, Target>,
     /// Loop local -> inclusive constant interval (R3).
     constant: BTreeMap<usize, (u64, u64)>,
-    /// Array local -> statically known length (R4).
-    lengths: BTreeMap<usize, u64>,
+    /// Collection target (local, `const` static, or record field) -> statically known length
+    /// (R4, PR14, PR24).
+    lengths: BTreeMap<Target, u64>,
     /// Locals declared once and never assigned or mutably borrowed as a whole. A write into an
     /// element or a field leaves a local here (PR10): no array changes its length that way, and
     /// `replaced` names the fields that are written as a whole.
@@ -221,22 +229,34 @@ impl RangeFacts {
     }
 
     /// What the loop, literal and guard facts prove of `array[index]` here, where the index is
-    /// a local or a literal (F12).
+    /// a local or a literal (F12, PR14).
     fn local_proof(&self, array: &TypedExpr, index: &TypedExpr) -> bool {
-        let Some(array) = self.array_target(array) else {
+        if let Some(array) = self.array_target(array) {
+            let literal = self.literal_length(&array);
+            return match &index.kind {
+                TypedExprKind::Local(local) if index.ty == Type::I64 => {
+                    self.below_length.get(local) == Some(&array)
+                        || self.guarded(*local, &array)
+                        || matches!(
+                            (self.constant.get(local), literal),
+                            (Some((_, high)), Some(length)) if *high < length
+                        )
+                }
+                TypedExprKind::Int(value) => {
+                    literal.is_some_and(|length| *value < u128::from(length))
+                }
+                _ => false,
+            };
+        }
+        let Some(length) = direct_literal_length(array) else {
             return false;
         };
-        let literal = self.literal_length(&array);
         match &index.kind {
-            TypedExprKind::Local(local) if index.ty == Type::I64 => {
-                self.below_length.get(local) == Some(&array)
-                    || self.guarded(*local, &array)
-                    || matches!(
-                        (self.constant.get(local), literal),
-                        (Some((_, high)), Some(length)) if *high < length
-                    )
-            }
-            TypedExprKind::Int(value) => literal.is_some_and(|length| *value < u128::from(length)),
+            TypedExprKind::Local(local) if index.ty == Type::I64 => self
+                .constant
+                .get(local)
+                .is_some_and(|(_, high)| *high < length),
+            TypedExprKind::Int(value) => *value < u128::from(length),
             _ => false,
         }
     }
@@ -273,22 +293,22 @@ impl RangeFacts {
         target(argument).filter(|target| self.length_stable(target))
     }
 
-    /// Whether no assignment or mutable borrow of the function can replace the array `target`
-    /// or a record or reference that holds it (PR10).
+    /// Whether no assignment or mutable borrow of the function can replace the collection `target`
+    /// or a record or reference that holds it (PR10, PR14).
     fn length_stable(&self, target: &Target) -> bool {
-        self.stable.contains(&target.local)
-            && self
-                .replaced
-                .get(&target.local)
-                .is_none_or(|paths| !paths.iter().any(|path| target.fields.starts_with(path)))
+        match target.root {
+            Root::Static(_) => true,
+            Root::Local(local) => {
+                self.stable.contains(&local)
+                    && self.replaced.get(&local).is_none_or(|paths| {
+                        !paths.iter().any(|path| target.fields.starts_with(path))
+                    })
+            }
+        }
     }
 
     fn literal_length(&self, array: &Target) -> Option<u64> {
-        if array.fields.is_empty() {
-            self.lengths.get(&array.local).copied()
-        } else {
-            None
-        }
+        self.lengths.get(array).copied()
     }
 
     /// The length that `array` has at least, here: its literal length or what the enclosing
@@ -908,7 +928,8 @@ struct Scan {
     /// The fields of locals assigned or mutably borrowed as a whole (PR10).
     replaced: BTreeMap<usize, Vec<Vec<usize>>>,
     loops: Vec<(usize, Loop)>,
-    literals: Vec<(usize, u64)>,
+    literals: Vec<(Target, u64)>,
+    seen_statics: BTreeSet<usize>,
     /// Whether the function indexes an array, calls `Simd.load`/`Simd.store` or a `Bytes` word
     /// access, or slices an array between two bounds, the only cases where `flow` can prove
     /// anything.
@@ -978,6 +999,18 @@ impl Scan {
 
     fn visit(&mut self, module: &CheckedModule, expression: &TypedExpr) {
         match &expression.kind {
+            TypedExprKind::Static(id) => {
+                if self.seen_statics.insert(*id)
+                    && let Some(data) = module.statics.get(id)
+                {
+                    collect_value_lengths(
+                        &data.value,
+                        Root::Static(*id),
+                        &mut Vec::new(),
+                        &mut self.literals,
+                    );
+                }
+            }
             TypedExprKind::Assign(target, value) => {
                 self.mutate(target);
                 if let TypedExprKind::Local(id) = target.kind
@@ -1036,7 +1069,27 @@ impl Scan {
                 for (local, value) in bindings {
                     self.declare_local(local);
                     if let Some(length) = literal_length(module, value) {
-                        self.literals.push((local.id, length));
+                        self.literals.push((
+                            Target {
+                                root: Root::Local(local.id),
+                                fields: Vec::new(),
+                            },
+                            length,
+                        ));
+                    } else if let Some(resolved) = resolve_static_subexpr(module, value) {
+                        collect_value_lengths(
+                            resolved,
+                            Root::Local(local.id),
+                            &mut Vec::new(),
+                            &mut self.literals,
+                        );
+                    } else if matches!(value.ty, Type::Record(..)) {
+                        collect_value_lengths(
+                            value,
+                            Root::Local(local.id),
+                            &mut Vec::new(),
+                            &mut self.literals,
+                        );
                     }
                     if local.mutable && local.ty == Type::I64 && offset_literal(value).is_some() {
                         self.counter_starts.insert(local.id);
@@ -1132,13 +1185,104 @@ impl Scan {
                 Loop::BelowLength(_) => {}
             }
         }
-        for (array, length) in self.literals {
-            if facts.stable.contains(&array) {
-                facts.lengths.insert(array, length);
+        for (target, length) in self.literals {
+            if facts.length_stable(&target) {
+                facts.lengths.insert(target, length);
             }
         }
         facts
     }
+}
+
+/// Records known element counts of `value` (and any immutable record fields inside it) under
+/// `root` (PR14).
+fn collect_value_lengths(
+    value: &TypedExpr,
+    root: Root,
+    prefix: &mut Vec<usize>,
+    out: &mut Vec<(Target, u64)>,
+) {
+    match (&value.ty, &value.kind) {
+        (Type::Array(_), TypedExprKind::Array(elements)) => {
+            if let Ok(len) = u64::try_from(elements.len()) {
+                out.push((
+                    Target {
+                        root,
+                        fields: prefix.clone(),
+                    },
+                    len,
+                ));
+            }
+        }
+        (Type::Array(_), TypedExprKind::NewLiteral(literal)) => {
+            if let TypedExprKind::Array(elements) = &literal.kind
+                && let Ok(len) = u64::try_from(elements.len())
+            {
+                out.push((
+                    Target {
+                        root,
+                        fields: prefix.clone(),
+                    },
+                    len,
+                ));
+            }
+        }
+        (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
+            if let Ok(len) = u64::try_from(text.len()) {
+                out.push((
+                    Target {
+                        root,
+                        fields: prefix.clone(),
+                    },
+                    len,
+                ));
+            }
+        }
+        (Type::Record(..), TypedExprKind::Record(fields)) => {
+            for (field, inner) in fields {
+                prefix.push(*field);
+                collect_value_lengths(inner, root, prefix, out);
+                prefix.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolves a shared borrow / field projection of a `Static(id)` constant to its evaluated
+/// sub-expression in `module.statics` (PR14).
+fn resolve_static_subexpr<'a>(
+    module: &'a CheckedModule,
+    expression: &'a TypedExpr,
+) -> Option<&'a TypedExpr> {
+    let mut place = expression;
+    let mut fields = Vec::new();
+    let static_id = loop {
+        match &place.kind {
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                place = inner.as_ref();
+            }
+            TypedExprKind::Dereference(inner) if matches!(inner.ty, Type::Reference(..)) => {
+                place = inner.as_ref();
+            }
+            TypedExprKind::Field(record, field) if matches!(record.ty, Type::Record(..)) => {
+                fields.push(*field);
+                place = record.as_ref();
+            }
+            TypedExprKind::Static(id) => break *id,
+            _ => return None,
+        }
+    };
+    let mut current = &module.statics.get(&static_id)?.value;
+    for &field in fields.iter().rev() {
+        let TypedExprKind::Record(entries) = &current.kind else {
+            return None;
+        };
+        current = entries
+            .iter()
+            .find_map(|(idx, val)| (*idx == field).then_some(val))?;
+    }
+    Some(current)
 }
 
 /// Whether `ty` is a collection type whose length `ranges.rs` tracks (PR10, PR24).
@@ -1185,7 +1329,22 @@ fn target(collection: &TypedExpr) -> Option<Target> {
                     matches!(referent, Type::Record(..))
                 };
                 fields.reverse();
-                return named.then_some(Target { local: *id, fields });
+                return named.then_some(Target {
+                    root: Root::Local(*id),
+                    fields,
+                });
+            }
+            TypedExprKind::Static(id) => {
+                let named = if fields.is_empty() {
+                    is_tracked_collection(&place.ty)
+                } else {
+                    matches!(place.ty, Type::Record(..))
+                };
+                fields.reverse();
+                return named.then_some(Target {
+                    root: Root::Static(*id),
+                    fields,
+                });
             }
             _ => return None,
         }
@@ -1234,20 +1393,42 @@ fn last_index_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Tar
     length_root(module, length)
 }
 
-fn literal_length(module: &CheckedModule, value: &TypedExpr) -> Option<u64> {
+/// Known length of an inline array or string literal expression (including inlined `const` strings
+/// and non-plain `const` arrays, PR14).
+fn direct_literal_length(mut value: &TypedExpr) -> Option<u64> {
+    while let TypedExprKind::Borrow(inner, false)
+    | TypedExprKind::BorrowOperand(inner)
+    | TypedExprKind::Dereference(inner) = &value.kind
+    {
+        value = inner;
+    }
     match (&value.ty, &value.kind) {
         (Type::Array(_), TypedExprKind::Array(elements)) => u64::try_from(elements.len()).ok(),
         (Type::Array(_), TypedExprKind::NewLiteral(literal)) => match &literal.kind {
             TypedExprKind::Array(elements) => u64::try_from(elements.len()).ok(),
             _ => None,
         },
+        (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
+            u64::try_from(text.len()).ok()
+        }
+        _ => None,
+    }
+}
+
+fn literal_length(module: &CheckedModule, value: &TypedExpr) -> Option<u64> {
+    if let Some(len) = direct_literal_length(value) {
+        return Some(len);
+    }
+    if let Some(resolved) = resolve_static_subexpr(module, value)
+        && let Some(len) = direct_literal_length(resolved)
+    {
+        return Some(len);
+    }
+    match (&value.ty, &value.kind) {
         (Type::Array(_), TypedExprKind::NewArray(length, _)) => match length.kind {
             TypedExprKind::Int(count) if count < SIGNED_LIMIT => u64::try_from(count).ok(),
             _ => None,
         },
-        (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
-            u64::try_from(text.len()).ok()
-        }
         (Type::Vec(_), TypedExprKind::Call(callee, arguments)) => {
             match crate::kg::sites::called_builtin(module, callee) {
                 Some(Builtin::VecEmpty) if arguments.is_empty() => Some(0),

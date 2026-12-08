@@ -1057,23 +1057,25 @@ fn plain_constant_borrows_escape_without_a_copy() {
     }
 }
 
-/// The data of a static array is named only by the headers that lend it, and no instruction
-/// writes through the address of any static: so a borrow never stores into, frees, or reallocates it.
+/// The data of a static array is named only by the headers that lend it or by direct read-only
+/// `getelementptr inbounds` element addressing (PR14), and no instruction writes through or frees
+/// the address of any static: so a borrow never stores into, frees, or reallocates it.
 fn assert_static_data_is_only_read(ir: &str, source: &str) {
     let uses: String = ir
         .lines()
         .filter(|line| !line.starts_with("@tz.static."))
         .collect::<Vec<_>>()
         .join("\n");
-    for (index, _) in uses.match_indices("@tz.static.") {
-        let rest = &uses[index..];
-        let end = rest.find([',', ')', ' ']).unwrap_or(rest.len());
-        if rest[..end].ends_with(".data") {
-            assert!(
-                uses[..index].ends_with("{ ptr "),
-                "{source}\n{}",
-                &uses[index.saturating_sub(40)..(index + 40).min(uses.len())]
-            );
+    for line in uses.lines() {
+        for (index, _) in line.match_indices("@tz.static.") {
+            let rest = &line[index..];
+            let end = rest.find([',', ')', ' ']).unwrap_or(rest.len());
+            if rest[..end].ends_with(".data") {
+                let header = line[..index].ends_with("{ ptr ");
+                let direct_gep = line[..index].ends_with(", ptr ")
+                    && line.contains(" = getelementptr inbounds ");
+                assert!(header || direct_gep, "{source}\n{line}");
+            }
         }
     }
     for line in uses.lines() {
@@ -1707,4 +1709,109 @@ fn bool_likely_and_unlikely_evaluate_as_identity_in_const() {
         other => other,
     };
     assert!(matches!(result, TypedExprKind::Int(42)), "{result:?}");
+}
+
+#[test]
+fn pr14_cross_module_const_tables_prove_no_trap_and_emit_direct_static_gep() {
+    use tsuzuri::trap::{TrapKind, TrapSource};
+
+    let tables_src = "\
+record TablesCfg { weights: [i32u] }
+
+const def make_bytes :: [ubyte]
+fn make_bytes = new [ubyte](256, \\i -> ((i * 7 + 3) &&& 255) as ubyte)
+
+const def make_weights :: [i32u]
+fn make_weights = new [i32u](256, \\i -> (i * 11 + 1) as i32u)
+
+const ByteTable: [ubyte] = make_bytes()
+const Cfg: TablesCfg = TablesCfg { weights: make_weights() }
+const HexDigits: utf8string = u8\"0123456789abcdef\"
+";
+    let main_src = "\
+@no_trap
+def lookup_proven :: ubyte -> i64 -> i64
+fn lookup_proven b x =
+    let a = Tables.ByteTable[b as i64] as i64
+    let m = Tables.ByteTable[x &&& 255] as i64
+    let c = Tables.ByteTable[42] as i64
+    let w = Tables.Cfg.weights[x &&& 255] as i64
+    let h = Tables.HexDigits[(b as i64) &&& 15] as i64
+    let r = ref Tables.ByteTable
+    let mut sum = 0
+    for i in 0 ..< Tables.ByteTable.length do
+        sum = sum + (Tables.ByteTable[i] as i64)
+    a + m + c + w + h + (r[x &&& 255] as i64) + sum
+
+export def run_proven :: own ubyte -> own i64 -> i64
+fn run_proven b x = lookup_proven b x
+";
+
+    let module = analyze_modules(&[("Tables.tz", tables_src), ("Main.tz", main_src)])
+        .unwrap_or_else(|e| panic!("PR14 @no_trap failed: {}: {}", e.code, e.message));
+    let sources = [
+        TrapSource {
+            path: "Tables.tz",
+            text: tables_src,
+        },
+        TrapSource {
+            path: "Main.tz",
+            text: main_src,
+        },
+    ];
+    for wasm in [false, true] {
+        let options = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let out = llvm::emit_with_trap_info(&module, options, &sources).unwrap();
+        assert_eq!(
+            out.ir,
+            llvm::emit_with_trap_info(&module, options, &sources)
+                .unwrap()
+                .ir
+        );
+        let bounds: Vec<_> = out
+            .trap_sites
+            .iter()
+            .filter(|site| site.kind == TrapKind::BoundsCheck)
+            .collect();
+        assert!(bounds.is_empty(), "wasm={wasm}: {bounds:?}");
+        assert_static_data_is_only_read(&out.ir, main_src);
+
+        // `lookup_proven` indexes `Tables.ByteTable` directly through `@tz.static.N.data` without
+        // materializing `{ ptr @tz.static.N.data, i64 256 }` for the direct `Tables.ByteTable[...]`
+        // accesses (`let r = ref Tables.ByteTable` is the only header use).
+        let start = out
+            .ir
+            .find("define internal i64 @tz.fn.Main.lookup_proven(")
+            .unwrap();
+        let end = start + out.ir[start..].find("\n}\n").unwrap();
+        let body = &out.ir[start..end];
+        let idx_ty = if wasm { "i32" } else { "i64" };
+        let direct_geps = body
+            .lines()
+            .filter(|line| {
+                line.contains("getelementptr inbounds i8, ptr @tz.static.")
+                    && line.contains(&format!(".data, {idx_ty} "))
+            })
+            .count();
+        assert!(
+            direct_geps >= 4,
+            "expected >=4 direct @tz.static.*.data GEPs, got {direct_geps}:\n{body}"
+        );
+        assert!(
+            !body.contains("icmp ult i64"),
+            "no bounds check in lookup_proven, only loop exit:\n{}",
+            body.lines()
+                .filter(|l| l.contains("icmp ult") && !l.contains("256"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
 }
