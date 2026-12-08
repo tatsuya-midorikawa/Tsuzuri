@@ -5,28 +5,28 @@
 | ID | D32 |
 | 優先度 | P2（ネットワーク・ファイルチャンク読み込み・外部プロセス出力・バイナリ解析で必須となるエラー位置診断・ゼロコピー文字列借用・`U+FFFD` 修復を標準提供する） |
 | 規模 | M |
-| 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
+| 依存 | [D02](D02-string-library.md), [C03](C03-slices.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
-| 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](_completed/D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](_completed/A28-function-results-retain-ref-arguments.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
-| 状態 | todo |
+| 関連 | [E24](../E24-buffered-io-reader-and-writer.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](A28-function-results-retain-ref-arguments.md), [PR05](../../_perfs/_completed/PR05-utf-simd.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の `partial(s)` エラー回復特性の評価と `Utf8String` / `String` API の機能ギャップ調査から起票） |
-| 承認 | 要確認（公開関数・型名 `Utf8String.Error`・`valid_up_to`・`validate` / `try_borrow_slice`・`from_slice_lossy`・`String.from_utf8_lossy`・`StreamDecoder` の確定） |
-| 改善する劣位 | ① [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) でも `ref [ubyte]` からヒープ確保なしで `ref utf8string` を借りる逆方向ゼロコピー検証 API がない点、② UTF-8 検証失敗時に「不正位置」と「チャンク末尾の途中切断か不正バイト列か」を取得できない点、③ 不正バイト列を Unicode 標準通りに `U+FFFD` へ置換する Lossy 変換 API がない点 |
-| 主な影響ファイル | `std/Utf8String.tz`, `std/String.tz`, `src/check/builtins.rs`, `src/llvm_bulk.rs`, `src/ownership/call_facts.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/runtime/string_scalar.ll`, `src/runtime/string_v128.ll`, `src/runtime/cpu.c`, `tests/strings.rs`, `tests/strings.mjs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 承認 | 承認済み（`Utf8String.Error`・`valid_up_to`・`try_borrow`・`validate`・`from_slice_lossy`・`String.from_utf8_lossy`・`StreamDecoder`・`StreamStep`・`empty_decoder`・`decoder_has_pending`・`decode_step`・`push_lossy`・`finish_lossy` を実装） |
+| 改善する劣位 | ① [D19](D19-utf8string-zero-copy-bytes-and-validation.md) でも `ref [ubyte]` からヒープ確保なしで `ref utf8string` を借りる逆方向ゼロコピー検証 API がない点、② UTF-8 検証失敗時に「不正位置」と「チャンク末尾の途中切断か不正バイト列か」を取得できない点、③ 不正バイト列を Unicode 標準通りに `U+FFFD` へ置換する Lossy 変換 API がない点 |
+| 主な影響ファイル | `std/Utf8String.tz`, `src/check.rs`, `src/check/builtins.rs`, `src/llvm.rs`, `src/llvm_bulk.rs`, `src/llvm_strings.rs`, `src/llvm_layout.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/runtime/generate_utf.py`, `src/runtime/string_scalar.ll`, `src/runtime/string_v128.ll`, `src/runtime/string_cpu.ll`, `src/runtime/cpu.c`, `tests/strings.rs`, `tests/strings.mjs`, `tests/utf_simd.mjs`, `tests/std_argument_order.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md` |
 
 ## 目的
 
-[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
+[D19](D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
 
 1. **ゼロコピー借用検証（`ref [ubyte]` → `Result<ref utf8string, Utf8String.Error>`）**: 検証に成功したバイトスライスを**ヒープ確保 0 回・コピー 0 回**のまま `ref utf8string` として借用返却する（`as_bytes` の逆方向ゼロコピー変換）。
 2. **正確なエラー位置と途中切断の判別（`valid_up_to`・`Error`）**: Rust の `std::str::Utf8Error` と同様に、先頭からの有効プレフィックス長 `valid_up_to` と、不正部分長 `error_len: Maybe<i64>`（`None`＝入力末尾での 1〜3B 途中切断、`Some (1..=3)`＝確定した不正 maximal subpart 長）を返す。
 3. **Unicode / WHATWG 準拠の Lossy 置換変換（`from_slice_lossy`・`String.from_utf8_lossy`）**: 不正 UTF-8 シーケンスを Unicode Standard §3.9 D93b（WHATWG Encoding Standard）の maximal subpart 規則に従って `U+FFFD`（`EF BF BD` / `0xFFFD`）へ決定的に置換する。
-4. **ヒープ確保ゼロのチャンク跨ぎストリーミングデコーダ**: `File.read` や `Net.read` / [E24](E24-buffered-io-reader-and-writer.md) `BufReader` の任意バイト境界チャンク列を、最大 3 バイトのインライン保留状態のみで安全にテキスト化する。
+4. **ヒープ確保ゼロのチャンク跨ぎストリーミングデコーダ**: `File.read` や `Net.read` / [E24](../E24-buffered-io-reader-and-writer.md) `BufReader` の任意バイト境界チャンク列を、最大 3 バイトのインライン保留状態のみで安全にテキスト化する。
 
 ## 現状
 
 - **逆方向ゼロコピー借用の欠如**:
-  - `%tz.array`（`[ubyte]`）と `%tz.utf8string` はどちらも実行時表現が `{ ptr, i64 }` で完全に同一である。[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) は `as_bytes :: ref utf8string -> ref [ubyte]` で順方向のゼロコピー借用を導入するが、逆方向の `from_slice :: ref [ubyte] -> Maybe<utf8string>` は所有 `utf8string` を新規ヒープ確保して `memcpy` する。そのため、ソケット受信バッファやメモリマップ領域 `ref [ubyte]` を `Json.parse` や `Regex.find_utf8` 等の `ref utf8string` を取る API に渡すだけで毎回コピーが発生する。
+  - `%tz.array`（`[ubyte]`）と `%tz.utf8string` はどちらも実行時表現が `{ ptr, i64 }` で完全に同一である。[D19](D19-utf8string-zero-copy-bytes-and-validation.md) は `as_bytes :: ref utf8string -> ref [ubyte]` で順方向のゼロコピー借用を導入するが、逆方向の `from_slice :: ref [ubyte] -> Maybe<utf8string>` は所有 `utf8string` を新規ヒープ確保して `memcpy` する。そのため、ソケット受信バッファやメモリマップ領域 `ref [ubyte]` を `Json.parse` や `Regex.find_utf8` 等の `ref utf8string` を取る API に渡すだけで毎回コピーが発生する。
 - **エラー位置・途中切断情報の欠如**:
   - `is_valid` / `from_slice` / `from_bytes` はすべて `bool` または `Maybe` のみを返す。パーサの診断メッセージで不正 UTF-8 のバイトオフセットを報告したり、ストリーム読み込みで「チャンク末尾で 3 バイト文字の 2 バイト目まで届いているだけなので次の `read` を待つべき」なのか「その場で `InvalidEncoding` を返すべき」なのかを区別したりするには、利用者が自前で UTF-8 状態機械を書くしかない。
 - **Lossy 変換の欠如**:
@@ -53,7 +53,7 @@
    - `Utf8String.from_slice_lossy :: ref [ubyte] -> utf8string`
    - `String.from_utf8_lossy :: ref [ubyte] -> string`
    - アルゴリズムと意味論：
-     - 先頭から SIMD バリデータ（[PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）で有効区間を高速走査し、入力全体が有効な場合（通常ケース）は `from_slice` / `String.from_utf8` と同じく 1 回の確保と一括コピー／SIMD 変換で完了する。
+     - 先頭から SIMD バリデータ（[PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）で有効区間を高速走査し、入力全体が有効な場合（通常ケース）は `from_slice` / `String.from_utf8` と同じく 1 回の確保と一括コピー／SIMD 変換で完了する。
      - 不正区間を含む場合は 32-bit Shift-DFA で `t = step(s, b)` を進め、`is_error(t)` となった時点で `p = partial(s)`（`0..=3`）を読む：
        - `p == 0` のとき：`b` 自体が不正開始バイトなので 1 バイト消費して `U+FFFD` を出力し、`s = DFA_ACCEPT` で `i + 1` へ進む。
        - `p > 0` のとき：直前の `p` バイト（例: `0xE0` の後に `0x80` が来た場合の `0xE0` 1 バイト、または `0xE4 0xB8` の後に `'A'` が来た場合の 2 バイト）を 1 個の `U+FFFD` に置換し、現在のバイト `b` は消費せずに `s = DFA_ACCEPT` から再評価する。
@@ -65,8 +65,8 @@
 
 ## 設計
 
-1. [PR29](../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) の SIMD バリデータ＋32-bit Shift-DFA を共通利用し、「SIMD で最初の不正 16/32B 窓まで一気にスキップ → その窓の先頭から Shift-DFA の `step` / `is_error` / `partial` で正確な `valid_up_to` と `error_len` を算出」する共通ランタイム関数 `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を設ける。
-2. `src/ownership/call_facts.rs` に、`Utf8String.validate` / `try_borrow` が引数 `bytes` の共有借用を結果（`Result` / `Maybe` 内の `ref utf8string` — 必要に応じて [A46](A46-union-named-regions.md) の共用体 region または専用組み込み表現と連携）へ引き継ぐ規則を登録する。もし [A46](A46-union-named-regions.md) 着手前に先行実装する場合は、`Maybe<ref utf8string>`（niche 最適化済みポインタ／長さ表現、`Array.try_findr` と同じ既存の `Maybe<ref T>` 仕組み）を Phase 1 として先行提供し、`Result<ref utf8string, Error>` または `(Maybe<ref utf8string> * Maybe<Error>)` の形を選べるようにする。
+1. [PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) の SIMD バリデータ＋32-bit Shift-DFA を共通利用し、「SIMD で最初の不正 16/32B 窓まで一気にスキップ → その窓の先頭から Shift-DFA の `step` / `is_error` / `partial` で正確な `valid_up_to` と `error_len` を算出」する共通ランタイム関数 `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を設ける。
+2. `src/ownership/call_facts.rs` に、`Utf8String.validate` / `try_borrow` が引数 `bytes` の共有借用を結果（`Result` / `Maybe` 内の `ref utf8string` — 必要に応じて [A46](../A46-union-named-regions.md) の共用体 region または専用組み込み表現と連携）へ引き継ぐ規則を登録する。もし [A46](../A46-union-named-regions.md) 着手前に先行実装する場合は、`Maybe<ref utf8string>`（niche 最適化済みポインタ／長さ表現、`Array.try_findr` と同じ既存の `Maybe<ref T>` 仕組み）を Phase 1 として先行提供し、`Result<ref utf8string, Error>` または `(Maybe<ref utf8string> * Maybe<Error>)` の形を選べるようにする。
 3. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
 
 ## テスト計画
@@ -82,11 +82,25 @@
 
 ## 受け入れ条件
 
-- [ ] `valid_up_to`・`Error`（途中切断 `None` と確定不正 `Some (1..=3)` の区別）・ゼロコピー `ref utf8string` 借用検証が実装され、確保 0 回かつ借用安全（`E1013` / `E1014`）に動作する。
-- [ ] `from_slice_lossy` と `String.from_utf8_lossy` が全テストケースで WHATWG / `TextDecoder` の `U+FFFD` 置換結果と 100% 一致する。
-- [ ] チャンク分割ストリーミングデコードが任意のチャンク境界（1B 刻みを含む）で一括処理と同一結果を返す。
-- [ ] `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
+- [x] `valid_up_to`・`Error`（途中切断 `None` と確定不正 `Some (1..=3)` の区別）・ゼロコピー `ref utf8string` 借用検証が実装され、確保 0 回かつ借用安全（`E1013` / `E1014`）に動作する。
+- [x] `from_slice_lossy` と `String.from_utf8_lossy` が全テストケースで WHATWG / `TextDecoder` の `U+FFFD` 置換結果と 100% 一致する。
+- [x] チャンク分割ストリーミングデコードが任意のチャンク境界（1B 刻みを含む）で一括処理と同一結果を返す。
+- [x] `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
 
 ## 対象外
 
 - UTF-8 以外のレガシー文字コード（Shift_JIS・EUC-JP・ISO-8859-*・UTF-16LE/BE バイトストリーム）の変換テーブル同梱（標準ライブラリ肥大化を避けるため外部パッケージ領域とする）。
+
+## 実装と検証（2026-12-08）
+
+- **共有 `ref utf8string` の 16 バイト記述子値渡し化（`Type::is_descriptor_ref`）**:
+  - `ref [T]`（`C03`）と同様に共有借用 `ref utf8string` を `%tz.utf8string`（`{ ptr, i64 }`）の 16 バイト値記述子として引き渡し、`Maybe<ref utf8string>` に `Niche::NegativeLength`（`length == -1` が `None`）を適用した。これにより一時スロットへのポインタを経由せず、`ref [ubyte]` の部分スライスから `Result<ref utf8string, Utf8String.Error>` や `Maybe<ref utf8string>`、レコード `StreamStep { r }` を関数呼び出し境界を越えてヒープ確保 0 回・コピー 0 回で返却でき、`E1013`（一時配列からの逃避）および `E1014`（借用生存中の変更）も静的に検査される。
+- **SIMD＋Shift-DFA `partial(s)` による `@tz.utf8string.validate_detail` と Lossy 変換**:
+  - `src/runtime/string_scalar.ll`・`src/runtime/generate_utf.py`（`string_v128.ll`）・`src/runtime/cpu.c`（`tsuzuri_cpu_utf8_detail`: `baseline`/`sse42`/`avx2`/`avx512`）・`src/runtime/string_cpu.ll` に `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を実装した。SIMD 境界跨ぎ検査で最初の不正窓まで $O(n/W)$ でスキップし、Shift-DFA の `PARTIAL_PACKED = 0x2010114084044003`（`(PARTIAL_PACKED >> (2 * (s & 31))) & 3`）から $O(1)$ で `valid_up_to` と途中切断（`-1`）／確定不正 maximal subpart 長（`1..=3`）を決定する。
+  - `@tz.utf8string.from_slice_lossy` および `@tz.string.from_utf8_lossy`（UTF-16 モード・`TSUZURI_STRINGS=compact` モード双方）を実装し、整形式入力では単発確保・高速変換経路（`@tz.string.from_valid_utf8` / `llvm.memcpy`）をそのまま通り、不正区間のみ Unicode Standard §3.9 D93b（WHATWG Encoding Standard）に従って `U+FFFD`（`EF BF BD` / `0xFFFD`）へ置換する。
+- **`std/Utf8String.tz` の公開 API と 4 バイト `Copy` ストリーミングデコーダ**:
+  - `Error { valid_up_to: i64, error_len: Maybe<i64> }`、不透明 4 バイト値型 `StreamDecoder`（`E1022` で内部表現を保護）、`StreamStep { r }`、`valid_up_to`、`try_borrow`、`validate`、`empty_decoder`、`decoder_has_pending`、`decode_step`、`push_lossy`、`finish_lossy` を実装した（`valid_up_to`・`try_borrow`・`validate`・`empty_decoder`・`decoder_has_pending`・`decode_step` はすべて `@no_alloc @no_copy @no_trap @terminates` を満たす）。
+- **検証**:
+  - `tests/strings.rs`（`utf8_error_offset_zero_copy_borrow_lossy_and_streaming`）で Native/WASM（`-O0`/`-O3`）および `utf16`/`compact` の全組み合わせ、`Alloc.snapshot` による確保 0 回証明、`E1013`/`E1014`/`E1022` 負例、`1B`/`3B`/`7B`/`16B` チャンク分割一致を確認。
+  - `tests/strings.mjs` で Node.js `new TextDecoder("utf-8", { fatal: false })` との全件照合（Unicode 表 3-7 全不正パターン・チャンク分割ストリーミング含む）を `utf16`/`compact`・Native/WASM・`-O0`/`-O3` で確認。
+  - `tests/utf_simd.mjs --quick` でガードページ隣接バッファおよび CPU ディスパッチ（`baseline`/`auto`）・WASM（scalar/`simd128`）の全差分テスト通過を確認。

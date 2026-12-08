@@ -1,3 +1,23 @@
+/// Details of an ill-formed or incomplete UTF-8 byte sequence: `valid_up_to` is the byte offset of
+/// the longest well-formed UTF-8 prefix (`0 <= valid_up_to < bytes.length`), and `error_len` is
+/// `None` when `bytes[valid_up_to..]` is a valid 1-to-3-byte prefix truncated at the end of the
+/// input, or `Some (1..=3)` for the length of the ill-formed maximal subpart (Unicode Standard §3.9 D93b).
+record Error { valid_up_to: i64, error_len: Maybe<i64> } deriving (Eq, Display)
+
+/// A 4-byte `Copy` streaming UTF-8 decoder state that buffers at most 3 trailing incomplete lead
+/// bytes across arbitrary chunk boundaries with zero heap allocation.
+record StreamDecoder { packed: i32u } deriving (Eq)
+
+/// Zero-allocation result of feeding a byte chunk to `Utf8String.decode_step`:
+/// - `decoder`: updated `StreamDecoder` state after consuming `consumed` bytes of `chunk`.
+/// - `prefix`: `Some ch` when buffered bytes from the previous chunk completed scalar `ch` (or
+///   `u8'\u{FFFD}'` when an ill-formed maximal subpart or EOF truncation occurred at the start).
+/// - `valid`: zero-copy borrowed `ref utf8string` slice of well-formed UTF-8 inside `chunk`
+///   immediately following any bytes consumed into `prefix`.
+/// - `consumed`: number of bytes of `chunk` consumed in this step (`0 <= consumed <= chunk.length`).
+/// - `malformed`: `true` when `prefix` holds a `U+FFFD` replacement for an ill-formed or truncated sequence.
+record StreamStep { r } { decoder: StreamDecoder, prefix: Maybe<utf8char>, valid: ref { r } utf8string, consumed: i64, malformed: bool }
+
 /// The number of UTF-8 bytes in `text`.
 ///
 /// ```tsuzuri run=3%202
@@ -5,6 +25,283 @@
 /// ```
 def length :: ref utf8string -> i64
 fn length text = text.length
+
+/// The byte offset of the longest well-formed UTF-8 prefix of `bytes` (`bytes.length` when all of
+/// `bytes` is well-formed UTF-8).
+///
+/// ```tsuzuri run=5%202
+/// let ok = Utf8String.valid_up_to "hello"B
+/// let bad = [0x68ubyte, 0x69ubyte, 0xFFubyte, 0x61ubyte]
+/// $"{ok} {Utf8String.valid_up_to (ref bad)}"
+/// ```
+pure def valid_up_to :: ref [ubyte] -> i64
+fn valid_up_to bytes =
+	match Utf8String.__validate_detail 0 bytes.length bytes with
+	| (up_to, _) -> up_to
+
+/// Borrows `bytes` as a `ref utf8string` with zero allocation or copy when `bytes` is well-formed
+/// UTF-8, or returns `None` otherwise.
+///
+/// ```tsuzuri run=hé%20none
+/// let good = [0x68ubyte, 0xC3ubyte, 0xA9ubyte]
+/// let bad = [0xFFubyte]
+/// let a = match Utf8String.try_borrow (ref good) with | Maybe.Some s -> String.from_utf8 s | Maybe.None -> "none"
+/// let b = match Utf8String.try_borrow (ref bad) with | Maybe.Some s -> String.from_utf8 s | Maybe.None -> "none"
+/// $"{a} {b}"
+/// ```
+pure def try_borrow :: ref [ubyte] -> Maybe<ref utf8string>
+fn try_borrow bytes =
+	if Utf8String.is_valid bytes then Maybe.Some (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
+	else Maybe.None
+
+/// Validates `bytes` as UTF-8, returning a zero-copy `Ok (ref utf8string)` when well-formed, or
+/// `Error { valid_up_to, error_len }` where `error_len` is `None` for a valid multi-byte prefix
+/// truncated at the end of `bytes` and `Some (1..=3)` for an ill-formed maximal subpart.
+///
+/// ```tsuzuri run=ok:3%20cut:1:true%20bad:1:1
+/// let good = "abc"B
+/// let cut = [0x61ubyte, 0xE6ubyte, 0x97ubyte]
+/// let bad = [0x61ubyte, 0xE0ubyte, 0x80ubyte]
+/// let s1 = match Utf8String.validate (ref good) with | Result.Ok t -> $"ok:{t.length}" | Result.Error _ -> "err"
+/// let s2 = match Utf8String.validate (ref cut) with | Result.Ok _ -> "ok" | Result.Error e -> $"cut:{e.valid_up_to}:{Maybe.is_none (ref e.error_len)}"
+/// let s3 = match Utf8String.validate (ref bad) with | Result.Ok _ -> "ok" | Result.Error e -> $"bad:{e.valid_up_to}:{Maybe.default_value (-1) e.error_len}"
+/// $"{s1} {s2} {s3}"
+/// ```
+pure def validate :: ref [ubyte] -> Result<ref utf8string, Error>
+fn validate bytes =
+	match Utf8String.__validate_detail 0 bytes.length bytes with
+	| (_, 0) -> Result.Ok (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
+	| (up_to, code) ->
+		let err_len = if code < 0 then Maybe.None else Maybe.Some code
+		Result.Error (Error { valid_up_to: up_to, error_len: err_len })
+
+/// An empty streaming UTF-8 decoder with no buffered bytes.
+///
+/// ```tsuzuri run=false
+/// Utf8String.decoder_has_pending (Utf8String.empty_decoder ())
+/// ```
+pure def empty_decoder :: unit -> StreamDecoder
+fn empty_decoder _unit = StreamDecoder { packed: 0i32u }
+
+/// Whether `decoder` currently holds 1 to 3 incomplete trailing UTF-8 bytes from a previous chunk.
+///
+/// ```tsuzuri run=true
+/// let chunk = [0xE6ubyte, 0x97ubyte]
+/// let step = Utf8String.decode_step false (ref chunk) (Utf8String.empty_decoder ())
+/// Utf8String.decoder_has_pending step.decoder
+/// ```
+pure def decoder_has_pending :: own StreamDecoder -> bool
+fn decoder_has_pending decoder = decoder.packed != 0i32u
+
+private pure def pack_pending :: own i64 -> own ubyte -> own ubyte -> own ubyte -> StreamDecoder
+fn pack_pending len b0 b1 b2 =
+	let w = (len as i32u) ||| ((b0 as i32u) <<< 8i32u) ||| ((b1 as i32u) <<< 16i32u) ||| ((b2 as i32u) <<< 24i32u)
+	StreamDecoder { packed: w }
+
+private pure def pending_byte :: own StreamDecoder -> own i64 -> ubyte
+fn pending_byte decoder idx =
+	if idx == 0 then ((decoder.packed >>> 8i32u) &&& 0xFFi32u) as ubyte
+	elif idx == 1 then ((decoder.packed >>> 16i32u) &&& 0xFFi32u) as ubyte
+	else ((decoder.packed >>> 24i32u) &&& 0xFFi32u) as ubyte
+
+private pure def make_pending :: ref [ubyte] -> own i64 -> StreamDecoder
+fn make_pending src start =
+	let rem = src.length - start
+	let n = if rem <= 0 then 0 elif rem >= 3 then 3 else rem
+	let b0 = if n >= 1 then Maybe.default_value 0ubyte (Array.try_item start src) else 0ubyte
+	let b1 = if n >= 2 then Maybe.default_value 0ubyte (Array.try_item (start + 1) src) else 0ubyte
+	let b2 = if n >= 3 then Maybe.default_value 0ubyte (Array.try_item (start + 2) src) else 0ubyte
+	pack_pending n b0 b1 b2
+
+private pure def combined_byte :: own StreamDecoder -> own i64 -> ref [ubyte] -> own i64 -> own i64 -> ubyte
+fn combined_byte decoder p chunk take idx =
+	if idx < p then pending_byte decoder idx
+	else
+		let ci = idx - p
+		if ci >= 0 && ci < take then Maybe.default_value 0ubyte (Array.try_item ci chunk) else 0ubyte
+
+private pure def is_cont_byte :: own ubyte -> bool
+fn is_cont_byte b = (b &&& 0xC0ubyte) == 0x80ubyte
+
+private pure def valid_second_byte :: own ubyte -> own ubyte -> bool
+fn valid_second_byte b0 b1 =
+	if b0 < 0xE0ubyte then is_cont_byte b1
+	elif b0 == 0xE0ubyte then b1 >= 0xA0ubyte && b1 <= 0xBFubyte
+	elif b0 == 0xEDubyte then b1 >= 0x80ubyte && b1 <= 0x9Fubyte
+	elif b0 < 0xF0ubyte then is_cont_byte b1
+	elif b0 == 0xF0ubyte then b1 >= 0x90ubyte && b1 <= 0xBFubyte
+	elif b0 < 0xF4ubyte then is_cont_byte b1
+	else b1 >= 0x80ubyte && b1 <= 0x8Fubyte
+
+private pure def validate_combined :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> own i64 -> i64
+fn validate_combined b0 b1 b2 b3 expected_len total =
+	if !(valid_second_byte b0 b1) then 1
+	elif expected_len == 2 then 0
+	elif total == 2 then -1
+	elif !(is_cont_byte b2) then 2
+	elif expected_len == 3 then 0
+	elif total == 3 then -1
+	elif !(is_cont_byte b3) then 3
+	else 0
+
+private pure def decode_combined_scalar :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> utf8char
+fn decode_combined_scalar cb0 cb1 cb2 cb3 total =
+	let b0 = cb0 as i32u
+	let b1 = cb1 as i32u
+	let b2 = cb2 as i32u
+	let b3 = cb3 as i32u
+	let raw =
+		if total == 2 then ((b0 &&& 31i32u) <<< 6i32u) ||| (b1 &&& 63i32u)
+		elif total == 3 then ((b0 &&& 15i32u) <<< 12i32u) ||| ((b1 &&& 63i32u) <<< 6i32u) ||| (b2 &&& 63i32u)
+		else ((b0 &&& 7i32u) <<< 18i32u) ||| ((b1 &&& 63i32u) <<< 12i32u) ||| ((b2 &&& 63i32u) <<< 6i32u) ||| (b3 &&& 63i32u)
+	Maybe.default_value u8'\u{FFFD}' (Utf8Char.of_u32 raw)
+
+private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> own bool -> ref { r } [ubyte] -> own i64 -> StreamStep { r }
+fn finish_step_with_prefix ch malformed eof chunk start =
+	let empty = empty_decoder ()
+	if start >= 0 && start <= chunk.length then
+		match Utf8String.__validate_detail start chunk.length chunk with
+		| (_, 0) ->
+			StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start chunk.length chunk, consumed: chunk.length, malformed: malformed }
+		| (up_to, -1) ->
+			if !eof then
+				let next_dec = make_pending chunk (start + up_to)
+				StreamStep { decoder: next_dec, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: chunk.length, malformed: malformed }
+			elif up_to > 0 then
+				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
+			else
+				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+		| (up_to, _) ->
+			if up_to > 0 then
+				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
+			else
+				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+	else
+		StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+
+/// Advances `decoder` on `chunk` (`eof = true` on the final chunk) with zero heap allocation,
+/// resolving any split multi-byte character across the chunk boundary into `prefix` and borrowing
+/// the longest well-formed UTF-8 run of `chunk` in `valid`.
+///
+/// ```tsuzuri run=日本語
+/// let c1 = [0xE6ubyte, 0x97ubyte]
+/// let c2 = [0xA5ubyte, 0xE6ubyte, 0x9Cubyte, 0xACubyte, 0xE8ubyte, 0xAAubyte, 0x9Eubyte]
+/// let s1 = Utf8String.decode_step false (ref c1) (Utf8String.empty_decoder ())
+/// let s2 = Utf8String.decode_step true (ref c2) s1.decoder
+/// let head = match s2.prefix with | Maybe.Some ch -> to_string ch | Maybe.None -> ""
+/// head + String.from_utf8 s2.valid
+/// ```
+pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r }
+fn decode_step eof chunk decoder =
+	let empty = empty_decoder ()
+	let p = (decoder.packed &&& 0xFFi32u) as i64
+	if p > 0 then
+		if chunk.length == 0 then
+			if !eof then StreamStep { decoder: decoder, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: false }
+			else StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: true }
+		else
+			let b0 = pending_byte decoder 0
+			let expected_len = if b0 < 0xE0ubyte then 2 elif b0 < 0xF0ubyte then 3 else 4
+			let need = expected_len - p
+			let take = if chunk.length < need then chunk.length else need
+			let total = p + take
+			let cb0 = combined_byte decoder p chunk take 0
+			let cb1 = combined_byte decoder p chunk take 1
+			let cb2 = combined_byte decoder p chunk take 2
+			let cb3 = combined_byte decoder p chunk take 3
+			match validate_combined cb0 cb1 cb2 cb3 expected_len total with
+			| 0 ->
+				let ch = decode_combined_scalar cb0 cb1 cb2 cb3 total
+				finish_step_with_prefix ch false eof chunk take
+			| -1 ->
+				if !eof then
+					let next_dec = pack_pending total cb0 cb1 cb2
+					StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: false }
+				else
+					StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: true }
+			| code ->
+				let j = if code >= p then code - p else 0
+				finish_step_with_prefix u8'\u{FFFD}' true eof chunk j
+	else
+		match Utf8String.__validate_detail 0 chunk.length chunk with
+		| (_, 0) ->
+			StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 chunk.length chunk, consumed: chunk.length, malformed: false }
+		| (up_to, -1) ->
+			if !eof then
+				let next_dec = make_pending chunk up_to
+				StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: chunk.length, malformed: false }
+			elif up_to > 0 then
+				StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
+			else
+				StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: chunk.length, malformed: true }
+		| (up_to, code) ->
+			if up_to > 0 then
+				StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
+			else
+				finish_step_with_prefix u8'\u{FFFD}' true eof chunk code
+
+private def push_utf8_char :: own utf8char -> ref mut Vec<ubyte> -> unit
+fn push_utf8_char ch output =
+	let cp = Utf8Char.to_u32 ch
+	if cp < 0x80i32u then
+		Vec.push_mut (cp as ubyte) output
+	elif cp < 0x800i32u then
+		Vec.push_mut ((0xC0i32u ||| (cp >>> 6i32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+	elif cp < 0x10000i32u then
+		Vec.push_mut ((0xE0i32u ||| (cp >>> 12i32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+	else
+		Vec.push_mut ((0xF0i32u ||| (cp >>> 18i32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| ((cp >>> 12i32u) &&& 0x3Fi32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
+		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+
+/// Feeds a non-final byte `chunk` through `state`, appending valid UTF-8 and `U+FFFD` (`EF BF BD`)
+/// replacements to `output` while retaining any 1-to-3-byte incomplete trailing prefix in `state`.
+///
+/// ```tsuzuri run=true
+/// let mut dec = Utf8String.empty_decoder ()
+/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// Utf8String.push_lossy (ref mut dec) [0xE6ubyte, 0x97ubyte] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0xA5ubyte, 0xE4ubyte, 0xB8ubyte] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0x41ubyte] (ref mut out)
+/// Utf8String.finish_lossy dec (ref mut out)
+/// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"日\u{FFFD}A"
+/// ```
+def push_lossy :: ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> unit
+fn push_lossy state chunk output =
+	let mut pos = 0
+	let mut cur = deref state
+	while pos < chunk.length do
+		let rem = ref chunk[pos ..< chunk.length]
+		let step = decode_step false rem cur
+		cur = step.decoder
+		match step.prefix with
+		| Maybe.Some ch -> push_utf8_char ch output
+		| Maybe.None -> ()
+		if step.valid.length > 0 then
+			Vec.extend_slice (Utf8String.as_bytes step.valid) output
+		pos = pos + step.consumed
+	deref state = cur
+
+/// Flushes any remaining incomplete UTF-8 prefix in `decoder` at end-of-stream as `U+FFFD` (`EF BF BD`)
+/// into `output`.
+///
+/// ```tsuzuri run=true
+/// let mut dec = Utf8String.empty_decoder ()
+/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// Utf8String.push_lossy (ref mut dec) [0x61ubyte, 0xF0ubyte, 0x9Fubyte] (ref mut out)
+/// Utf8String.finish_lossy dec (ref mut out)
+/// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"a\u{FFFD}"
+/// ```
+def finish_lossy :: own StreamDecoder -> ref mut Vec<ubyte> -> unit
+fn finish_lossy decoder output =
+	if decoder.packed != 0i32u then
+		Vec.push_mut 0xEFubyte output
+		Vec.push_mut 0xBFubyte output
+		Vec.push_mut 0xBDubyte output
 
 // D19: the functions below build their results from whole characters of valid texts (or change ASCII bytes only), so
 // they copy byte ranges with `Vec.extend_slice` (one `llvm.memcpy`) and wrap the buffer with the private

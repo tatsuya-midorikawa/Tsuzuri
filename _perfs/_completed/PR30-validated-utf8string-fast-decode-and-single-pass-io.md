@@ -68,7 +68,7 @@
 
 ## 対象外
 
-- 利用者向けの公開 `[ubyte] -> Result<string, Utf8String.Error>` や Lossy 変換 API の新設（[D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) で扱う）。
+- 利用者向けの公開 `[ubyte] -> Result<string, Utf8String.Error>` や Lossy 変換 API の新設（[D32](../../_features/_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md) で扱う）。
 
 ## 実装と検証（2026-12-08）
 

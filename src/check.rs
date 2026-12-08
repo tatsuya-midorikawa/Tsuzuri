@@ -393,6 +393,13 @@ impl Type {
         }
     }
 
+    /// Whether `self` is lowered directly as a `{ ptr, i64 }` descriptor value rather than a `ptr`
+    /// to one: a slice (`ref [T]` / `ref mut [T..]`) or a shared UTF-8 view (`ref utf8string`, D32).
+    pub(crate) fn is_descriptor_ref(&self) -> bool {
+        self.slice_element().is_some()
+            || matches!(self, Self::Reference(inner, false) if **inner == Self::Utf8String)
+    }
+
     /// An exclusive slice `ref mut [T..]` (C08).
     pub(crate) fn is_view(&self) -> bool {
         matches!(self, Self::Reference(inner, true) if matches!(**inner, Self::ArrayView(_)))
@@ -2303,6 +2310,21 @@ pub enum Builtin {
     /// `Utf8String.from_slice :: ref [ubyte] -> Maybe<utf8string>` (D19) copies valid bytes into a new text with one
     /// allocation and `llvm.memcpy`; invalid bytes give `None` without allocating.
     Utf8StringFromSlice,
+    /// `Utf8String.from_slice_lossy :: ref [ubyte] -> utf8string` (D32) copies valid UTF-8 bytes directly or replaces
+    /// each ill-formed maximal subpart (Unicode Standard §3.9 D93b) with U+FFFD (`EF BF BD`).
+    Utf8StringFromSliceLossy,
+    /// `String.from_utf8_lossy :: ref [ubyte] -> string` (D32) decodes UTF-8 bytes into a `string`, replacing each
+    /// ill-formed maximal subpart (Unicode Standard §3.9 D93b) with U+FFFD (`0xFFFD`).
+    StringFromUtf8Lossy,
+    /// `Utf8String.__validate_detail :: i64 -> i64 -> ref [ubyte] -> (i64 * i64)` (D32): validates
+    /// `bytes[clamp(first)..clamp(last)]` and returns `(valid_up_to, code)` where `code == 0` is valid,
+    /// `code == -1` is an incomplete multi-byte prefix at the end, and `code in 1..=3` is the length of the
+    /// ill-formed maximal subpart starting at `valid_up_to`. Private to the std `Utf8String` module.
+    Utf8StringValidateDetail,
+    /// `Utf8String.__borrow_valid_bytes :: i64 -> i64 -> ref [ubyte] -> ref utf8string` (D32) lends the validated
+    /// subrange `bytes[clamp(first)..clamp(last)]` as a shared `ref utf8string` with zero allocation or copy,
+    /// retaining the loan of the slice. Private to the std `Utf8String` module.
+    Utf8StringBorrowValidBytes,
     /// `Utf8String.__from_valid_slice :: i64 -> i64 -> ref utf8string -> utf8string` (D19) copies the bytes of the text
     /// from `first` up to `last` without validating them: the caller checked that both are character boundaries. A
     /// range outside the text traps. Private to the std `Utf8String` module.
@@ -10629,7 +10651,7 @@ impl<'a> Layouts<'a> {
             }
             // The value lives in the shared block, which may hold the type being measured (C10).
             Type::Shared(..) => 8,
-            Type::Reference(..) if ty.slice_element().is_some() => 16,
+            Type::Reference(..) if ty.is_descriptor_ref() => 16,
             Type::Record(..) => self.record(ty, depth, span)?,
             Type::Union(..) => self.union(ty, depth, span)?,
             Type::Array(element) | Type::List(element) => {
@@ -11177,7 +11199,7 @@ impl Validation<'_> {
             }
             Type::Reference(value, _) => {
                 self.check(value, span)?;
-                if ty.slice_element().is_some() { 16 } else { 8 }
+                if ty.is_descriptor_ref() { 16 } else { 8 }
             }
             // The same sizes as `Layouts::size`, which fixed-length arrays multiply (A16).
             Type::Simd(vector) => vector.bytes().max(8),

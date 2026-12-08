@@ -7,7 +7,7 @@
 | 優先度 | P1（混在多言語テキストで 1 ブロック目から SIMD が脱落していた構造的ボトルネックと、既定 WASM・短入力のスカラー検証コストを同時に解消する） |
 | 規模 | M |
 | 依存 | [PR05](PR05-utf-simd.md), ([D19](../../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)) |
-| 後続 | ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)), ([D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md)) |
+| 後続 | ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)), ([D32](../../_features/_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md)) |
 | 関連 | [PM03](PM03-compact-strings.md), [F08](../../_features/_completed/F08-wide-simd-multiversioning.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の検討と `src/runtime/cpu.c`・`src/runtime/generate_utf.py`・`src/runtime/string_scalar.ll` の精査から起票） |
@@ -66,7 +66,7 @@ Orson Peters の 32-bit Shift-DFA（`uint32_t DFA[256]`、1,024 bytes）を採�
 ## 設計
 
 1. `src/runtime/generate_utf.py` を更新し、`src/runtime/string_scalar.ll` と `src/runtime/string_v128.ll` を決定的に再生成できるように保つ（手書きと生成物の乖離を作らない）。
-2. Shift-DFA の `[256 x i32]` 定数表は `internal unnamed_addr constant` として配置し、`validate_utf8`（および後続 [D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md)）が参照しないバイナリでは LLVM GlobalDCE により完全に消去されるようにする。
+2. Shift-DFA の `[256 x i32]` 定数表は `internal unnamed_addr constant` として配置し、`validate_utf8`（および後続 [D32](../../_features/_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md)）が参照しないバイナリでは LLVM GlobalDCE により完全に消去されるようにする。
 3. `src/runtime/cpu.c` の `TZ_CPU_UTF8`（`baseline` 16B / `sse42` 16B / `avx2` 32B / `avx512` 64B）に窓跨ぎ継続と Shift-DFA テール検証を反映する。
 
 ## テスト計画
@@ -87,7 +87,7 @@ Orson Peters の 32-bit Shift-DFA（`uint32_t DFA[256]`、1,024 bytes）を採�
 
 ## 対象外
 
-- エラー位置（`valid_up_to`）や `U+FFFD` 置換（Lossy 変換）の公開標準ライブラリ API 追加（[D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) で扱う）。
+- エラー位置（`valid_up_to`）や `U+FFFD` 置換（Lossy 変換）の公開標準ライブラリ API 追加（[D32](../../_features/_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md) で扱う）。
 - 既に整形式不変条件を持つ `utf8string` から `string` への無検証変換最適化と I/O 層の二重検証除去（[PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) で扱う）。
 
 ## 決定事項（実装時、委任で決定）

@@ -677,6 +677,73 @@ loop:
 """, 1)
 
 
+def validation_utf8_detail(_body):
+    # D32: SIMD carry-over skips valid 16B windows, backs up across any trailing 1..3B lead on
+    # boundary/error exit, and finishes with Shift-DFA + packed partial(s) to compute
+    # { valid_up_to, error_code } (0 = valid, -1 = incomplete EOF, 1..3 = invalid maximal subpart).
+    simd = utf8_simd_carry_body(False).replace("label %invalid", "label %block_scalar_start")
+    for old, new in [
+        ("block_read", "detail_block_read"),
+        ("block_scalar_start", "detail_scalar_start"),
+    ]:
+        simd = simd.replace(old, new)
+    return ("""define internal { i64, i64 } @tz.utf8string.validate_detail(ptr %source, i64 %byte_length) nounwind {
+entry:
+  br label %block_loop
+""" + simd + """  br label %dfa_loop
+dfa_loop:
+  %k = phi i64 [ %start_i, %tail_ready ], [ %k_next, %dfa_advance ]
+  %s = phi i32 [ 2, %tail_ready ], [ %t, %dfa_advance ]
+  %done = icmp eq i64 %k, %byte_length
+  br i1 %done, label %eof_check, label %dfa_step
+dfa_step:
+  %bp = getelementptr inbounds i8, ptr %source, i64 %k
+  %b = load i8, ptr %bp, align 1
+  %idx = zext i8 %b to i64
+  %ep = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx
+  %w = load i32, ptr %ep, align 4
+  %sh = and i32 %s, 31
+  %t = lshr i32 %w, %sh
+  %tm = and i32 %t, 31
+  %vm = lshr i32 1146724997, %tm
+  %vbit = and i32 %vm, 1
+  %ok = icmp ne i32 %vbit, 0
+  br i1 %ok, label %dfa_advance, label %dfa_err
+dfa_advance:
+  %k_next = add i64 %k, 1
+  br label %dfa_loop
+dfa_err:
+  %s64 = zext i32 %sh to i64
+  %psh = shl i64 %s64, 1
+  %p_raw = lshr i64 2310365577631514627, %psh
+  %plen = and i64 %p_raw, 3
+  %p_zero = icmp eq i64 %plen, 0
+  %k_back = sub i64 %k, %plen
+  %up_to = select i1 %p_zero, i64 %k, i64 %k_back
+  %elen = select i1 %p_zero, i64 1, i64 %plen
+  %r0 = insertvalue { i64, i64 } zeroinitializer, i64 %up_to, 0
+  %r1 = insertvalue { i64, i64 } %r0, i64 %elen, 1
+  ret { i64, i64 } %r1
+eof_check:
+  %s_end = and i32 %s, 31
+  %at_acc = icmp eq i32 %s_end, 2
+  br i1 %at_acc, label %valid_all, label %eof_inc
+valid_all:
+  %va0 = insertvalue { i64, i64 } zeroinitializer, i64 %byte_length, 0
+  ret { i64, i64 } %va0
+eof_inc:
+  %se64 = zext i32 %s_end to i64
+  %epsh = shl i64 %se64, 1
+  %ep_raw = lshr i64 2310365577631514627, %epsh
+  %ep_len = and i64 %ep_raw, 3
+  %eup_to = sub i64 %byte_length, %ep_len
+  %ei0 = insertvalue { i64, i64 } zeroinitializer, i64 %eup_to, 0
+  %ei1 = insertvalue { i64, i64 } %ei0, i64 -1, 1
+  ret { i64, i64 } %ei1
+}
+""")
+
+
 def validation_utf8(_body):
     return ("""define internal i1 @tz.string.validate_utf8(ptr %source, i64 %byte_length) nounwind {
 entry:
@@ -1617,6 +1684,8 @@ fail:
             body = validation_vector(body)
         elif name.endswith(".validate_utf8"):
             body = validation_utf8(body)
+        elif name == "tz.utf8string.validate_detail":
+            body = validation_utf8_detail(body)
         vector.append(body)
     for name in ["tz.string.from_ascii", "tz.utf8string.from_ascii",
                  "tz.string.from_utf8", "tz.string.from_valid_utf8",

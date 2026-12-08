@@ -4373,30 +4373,37 @@ go:\n\
             && (runtime_symbols.contains("tz.string.from_utf8")
                 || runtime_symbols.contains("tz.string.from_valid_utf8")
                 || runtime_symbols.contains("tz.string.try_from_utf8")
+                || runtime_symbols.contains("tz.string.from_utf8_lossy")
+                || runtime_symbols.contains("tz.utf8string.from_slice_lossy")
+                || runtime_symbols.contains("tz.utf8string.validate_detail")
                 || (cpu_utf16 && runtime_symbols.contains("tz.utf8string.from_string"))
                 || runtime_symbols.contains("tz.string.validate_utf8"))
         {
             let mut utf_runtime = include_str!("runtime/string_v128.ll")
                 .replace(
-                    "@tz.string.validate_utf8(ptr",
-                    "@tz.string.validate_utf8.portable(ptr",
+                    "define internal i1 @tz.string.validate_utf8(ptr",
+                    "define internal i1 @tz.string.validate_utf8.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.from_utf8(ptr",
-                    "@tz.string.from_utf8.portable(ptr",
+                    "define internal { i64, i64 } @tz.utf8string.validate_detail(ptr",
+                    "define internal { i64, i64 } @tz.utf8string.validate_detail.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.from_valid_utf8(ptr",
-                    "@tz.string.from_valid_utf8.portable(ptr",
+                    "define internal %tz.string @tz.string.from_utf8(ptr",
+                    "define internal %tz.string @tz.string.from_utf8.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.try_from_utf8(ptr",
-                    "@tz.string.try_from_utf8.portable(ptr",
+                    "define internal %tz.string @tz.string.from_valid_utf8(ptr",
+                    "define internal %tz.string @tz.string.from_valid_utf8.portable(ptr",
+                )
+                .replace(
+                    "define internal %tz.string @tz.string.try_from_utf8(ptr",
+                    "define internal %tz.string @tz.string.try_from_utf8.portable(ptr",
                 );
             if cpu_utf16 {
                 utf_runtime = utf_runtime.replace(
-                    "@tz.utf8string.from_string(ptr",
-                    "@tz.utf8string.from_string.portable(ptr",
+                    "define internal %tz.utf8string @tz.utf8string.from_string(ptr",
+                    "define internal %tz.utf8string @tz.utf8string.from_string.portable(ptr",
                 );
             }
             output.push_str(&utf_runtime);
@@ -6297,6 +6304,7 @@ fn llvm_type(ty: &Type, module: &CheckedModule) -> String {
         Type::Function(..) | Type::Once(_) => "%tz.closure".into(),
         Type::Dyn(_) => "%tz.dyn".into(),
         Type::Reference(..) if ty.slice_element().is_some() => "%tz.array".into(),
+        Type::Reference(inner, false) if **inner == Type::Utf8String => "%tz.utf8string".into(),
         Type::Reference(..) | Type::Handle(..) | Type::FnPtr(_) | Type::Shared(..) => "ptr".into(),
         Type::FixedArray(element, _) => {
             format!("[{} x {}]", fixed_length(ty), llvm_type(element, module))
@@ -6525,6 +6533,9 @@ fn dyn_adapter(
     let receiver = match receiver_type {
         Type::Reference(..) if receiver_type.slice_element().is_some() => {
             adapter.value("load %tz.array, ptr %data")
+        }
+        Type::Reference(inner, false) if **inner == Type::Utf8String => {
+            adapter.value("load %tz.utf8string, ptr %data")
         }
         Type::Reference(..) => "%data".to_owned(),
         ty => {
@@ -9115,6 +9126,10 @@ fn emit_builtin(
         | Builtin::Utf8StringAsBytes
         | Builtin::Utf8StringIsValid
         | Builtin::Utf8StringFromSlice
+        | Builtin::Utf8StringFromSliceLossy
+        | Builtin::StringFromUtf8Lossy
+        | Builtin::Utf8StringValidateDetail
+        | Builtin::Utf8StringBorrowValidBytes
         | Builtin::Utf8StringFromValidSlice
         | Builtin::Utf8StringFromValidBytes
         | Builtin::StringTryFromUtf8Slice
@@ -9241,12 +9256,20 @@ fn emit_builtin(
                 Builtin::StringToWellFormed => ("%tz.string", "tz.string.to_well_formed"),
                 _ => unreachable!(),
             };
-            format!(
-                "define internal {result} {symbol}(ptr %x) nounwind {{\n\
-                 entry:\n  %s = load {input}, ptr %x\n\
-                 %p = extractvalue {input} %s, 0\n  %n = extractvalue {input} %s, 1\n\
-                 %r = call {result} @{runtime}(ptr %p, i64 %n)\n  ret {result} %r\n}}\n\n"
-            )
+            if matches!(builtin, Builtin::CloneUtf8String | Builtin::StringFromUtf8) {
+                format!(
+                    "define internal {result} {symbol}({input} %s) nounwind {{\n\
+                     entry:\n  %p = extractvalue {input} %s, 0\n  %n = extractvalue {input} %s, 1\n\
+                     %r = call {result} @{runtime}(ptr %p, i64 %n)\n  ret {result} %r\n}}\n\n"
+                )
+            } else {
+                format!(
+                    "define internal {result} {symbol}(ptr %x) nounwind {{\n\
+                     entry:\n  %s = load {input}, ptr %x\n\
+                     %p = extractvalue {input} %s, 0\n  %n = extractvalue {input} %s, 1\n\
+                     %r = call {result} @{runtime}(ptr %p, i64 %n)\n  ret {result} %r\n}}\n\n"
+                )
+            }
         }
         Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
@@ -9493,6 +9516,10 @@ fn emit_typed_builtin(
             | Builtin::Utf8StringAsBytes
             | Builtin::Utf8StringIsValid
             | Builtin::Utf8StringFromSlice
+            | Builtin::Utf8StringFromSliceLossy
+            | Builtin::StringFromUtf8Lossy
+            | Builtin::Utf8StringValidateDetail
+            | Builtin::Utf8StringBorrowValidBytes
             | Builtin::Utf8StringFromValidSlice
             | Builtin::Utf8StringFromValidBytes
             | Builtin::StringTryFromUtf8Slice

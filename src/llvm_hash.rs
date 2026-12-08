@@ -160,7 +160,11 @@ impl FunctionEmitter<'_, '_> {
         if *ty == Type::Unit {
             return state;
         }
-        let mut value = self.value(format!("load {}, ptr %arg0", self.ty(ty)));
+        let mut value = if *ty == Type::Utf8String {
+            "%arg0".to_owned()
+        } else {
+            self.value(format!("load {}, ptr %arg0", self.ty(ty)))
+        };
         if ty.is_string() {
             let data = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
             let word = self.string_word(ty, &value);

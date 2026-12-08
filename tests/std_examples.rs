@@ -108,7 +108,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Timer", 4),
     ("Unicode", 24),
     ("Utf8Char", 6),
-    ("Utf8String", 20),
+    ("Utf8String", 28),
     ("Vec", 68),
     ("WaitGroup", 1),
     ("ZString", 2),

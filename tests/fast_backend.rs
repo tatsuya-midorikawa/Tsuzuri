@@ -1263,3 +1263,51 @@ fn coff_bigobj_emits_and_links_above_standard_section_limit() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn split_cpu_dispatch_runtime_translates_cleanly() {
+    let v128 = include_str!("../src/runtime/string_v128.ll")
+        .replace(
+            "define internal i1 @tz.string.validate_utf8(ptr",
+            "define internal i1 @tz.string.validate_utf8.portable(ptr",
+        )
+        .replace(
+            "define internal { i64, i64 } @tz.utf8string.validate_detail(ptr",
+            "define internal { i64, i64 } @tz.utf8string.validate_detail.portable(ptr",
+        )
+        .replace(
+            "define internal %tz.string @tz.string.from_utf8(ptr",
+            "define internal %tz.string @tz.string.from_utf8.portable(ptr",
+        )
+        .replace(
+            "define internal %tz.string @tz.string.from_valid_utf8(ptr",
+            "define internal %tz.string @tz.string.from_valid_utf8.portable(ptr",
+        )
+        .replace(
+            "define internal %tz.string @tz.string.try_from_utf8(ptr",
+            "define internal %tz.string @tz.string.try_from_utf8.portable(ptr",
+        );
+    let runtime = format!(
+        "%tz.string = type {{ ptr, i64 }}\n\
+         %tz.utf8string = type {{ ptr, i64 }}\n\
+         %tz.array = type {{ ptr, i64 }}\n\
+         declare void @llvm.trap()\n\
+         declare ptr @tz.alloc(i64)\n\
+         declare void @tz.free(ptr)\n\
+         declare ptr @tz.realloc(ptr, i64, i64)\n\
+         declare i16 @llvm.vector.reduce.add.v8i16(<8 x i16>)\n\
+         {}{}{}{}",
+        include_str!("../src/runtime/string.ll"),
+        include_str!("../src/runtime/utf8string.ll"),
+        v128,
+        include_str!("../src/runtime/string_cpu.ll"),
+    )
+    .replace("define internal ", "define hidden ")
+    .replace(" = internal ", " = hidden ");
+    backend::compile(&runtime, &options(1)).unwrap_or_else(|error| {
+        panic!(
+            "split cpu-dispatch runtime failed in fast-backend: {}",
+            error.message
+        )
+    });
+}

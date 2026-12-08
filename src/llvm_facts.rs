@@ -103,7 +103,7 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
             let Type::Reference(target, mutable) = ty else {
                 return String::new();
             };
-            if ty.slice_element().is_some() {
+            if ty.is_descriptor_ref() {
                 return String::new();
             }
             let (size, align) = layout_bound(target, module, true);
@@ -147,7 +147,7 @@ fn has_length_word(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::String | Type::Utf8String
-    ) || ty.slice_element().is_some()
+    ) || ty.is_descriptor_ref()
 }
 
 impl FunctionEmitter<'_, '_> {
@@ -772,11 +772,17 @@ fn frozen_view_call<'a>(
     let call = rhs.strip_prefix("call %tz.array @tz.fn.")?;
     let (symbol, arguments) = call.split_once('(')?;
     let kind = *frozen_views.get(symbol)?;
-    let pointer = operand(arguments.strip_prefix("ptr ")?);
-    Some((kind, pointer))
+    let argument = arguments
+        .strip_prefix("ptr ")
+        .or_else(|| arguments.strip_prefix("%tz.utf8string "))?;
+    Some((kind, operand(argument)))
 }
 
-fn extract_origin(extract: &str, values: &BTreeMap<String, Origin>) -> Option<Origin> {
+fn extract_origin(
+    extract: &str,
+    values: &BTreeMap<String, Origin>,
+    buffers: &BTreeMap<BufferSource, (usize, BufferKind)>,
+) -> Option<Origin> {
     let rest = extract.strip_suffix(", 0")?;
     if let Some(descriptor) = rest.strip_prefix("%tz.array ") {
         if descriptor.starts_with("{ ptr @tz.static.") {
@@ -803,6 +809,10 @@ fn extract_origin(extract: &str, values: &BTreeMap<String, Origin>) -> Option<Or
         }
         return match values.get(descriptor) {
             Some(Origin::StringDescriptor(root)) => Some(Origin::Buffer(*root)),
+            Some(Origin::Frozen(root)) => buffers
+                .get(&BufferSource::Param(*root))
+                .filter(|(_, kind)| *kind == BufferKind::Utf8String)
+                .map(|(key, _)| Origin::Buffer(*key)),
             Some(Origin::StaticDescriptor) => Some(Origin::StaticConstant),
             _ => None,
         };
@@ -1003,6 +1013,9 @@ fn provenance(
                             .get(&BufferSource::Param(root))
                             .filter(|(_, expected)| *expected == kind)
                             .map(|(key, _)| Origin::Descriptor(*key)),
+                        Some(&Origin::StringDescriptor(key)) if kind == BufferKind::Utf8String => {
+                            Some(Origin::Descriptor(key))
+                        }
                         Some(&Origin::Field(root, field)) => buffers
                             .get(&BufferSource::Field(root, field))
                             .filter(|(_, expected)| *expected == kind)
@@ -1039,7 +1052,7 @@ fn provenance(
                         }
                     })
                 } else if let Some(extract) = rhs.strip_prefix("extractvalue ") {
-                    extract_origin(extract, values)
+                    extract_origin(extract, values, buffers)
                 } else if let Some(insert) = rhs.strip_prefix("insertvalue %tz.array ") {
                     insert.split_once(", ").and_then(|(descriptor, field)| {
                         if let Some(data) = field.strip_prefix("ptr ")
@@ -1271,6 +1284,18 @@ fn provenance(
                 }
                 _ => {}
             }
+        } else if let Some(rest) = rhs
+            .strip_prefix("extractvalue %tz.utf8string ")
+            .and_then(|s| s.strip_suffix(", 0"))
+            && let Some(&Origin::Frozen(root)) = values.get(rest)
+            && let Some((BufferKind::Utf8String, storage)) = direct_buffers.get(&root)
+        {
+            record_kept(
+                BufferSource::Param(root),
+                root,
+                BufferKind::Utf8String,
+                storage.clone(),
+            );
         }
     }
     let mut buffers = BTreeMap::new();
@@ -1508,6 +1533,7 @@ pub(super) fn apply(
                         || parameter.ty.slice_element().is_some_and(|element| {
                             scalar(element) || (!*exclusive && frozen_isolated(element, module))
                         })
+                        || (!*exclusive && **target == Type::Utf8String)
                         || record_root(target, *exclusive, module)
                         || (!*exclusive
                             && frozen_isolated(target, module)

@@ -530,6 +530,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringFromBytes
         | Utf8StringAsBytes
         | Utf8StringIsValid
+        | Utf8StringValidateDetail
+        | Utf8StringBorrowValidBytes
         | Utf8StringFromValidBytes
         | StringCompare
         | StringFindFrom
@@ -696,7 +698,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
         // new buffer when the program's strings are compact; the rule does not depend on the form.
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
-        | Utf8StringFromSlice | StringTryFromUtf8Slice | StringToWellFormed | ToString | Display
+        | Utf8StringFromSlice | Utf8StringFromSliceLossy | StringFromUtf8Lossy
+        | StringTryFromUtf8Slice | StringToWellFormed | ToString | Display
         | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
         | VecPush | VecPushMut | VecPushMutStd | VecReserve | VecReserveMut | VecClone | StringToCodeUnits

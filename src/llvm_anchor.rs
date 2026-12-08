@@ -171,8 +171,9 @@ impl FunctionEmitter<'_, '_> {
 
         self.begin(&ok_bb);
         let box_ptr = self.value(format!("load ptr, ptr {box_slot}"));
+        let borrowed = self.borrowed_element(value_ty, &box_ptr);
         let borrow_ty = Type::Reference(Box::new(value_ty.clone()), false);
-        let produced = run(self, &borrow_ty, &box_ptr);
+        let produced = run(self, &borrow_ty, &borrowed);
         let _alive = self.value(format!(
             "call i32 @tsuzuri_tz_anchor_end(i64 {token}, i32 0)"
         ));

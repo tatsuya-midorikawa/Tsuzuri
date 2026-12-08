@@ -2522,13 +2522,16 @@ impl Checker<'_> {
         }
         if matches!(
             builtin,
-            Builtin::Utf8StringFromValidSlice | Builtin::Utf8StringFromValidBytes
+            Builtin::Utf8StringFromValidSlice
+                | Builtin::Utf8StringFromValidBytes
+                | Builtin::Utf8StringValidateDetail
+                | Builtin::Utf8StringBorrowValidBytes
         ) && !(self.module == "Utf8String"
             && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the unchecked UTF-8 primitives are private to the standard Utf8String module; use Utf8String.from_slice, Utf8String.from_bytes or Utf8String.slice instead",
+                "the unchecked UTF-8 primitives are private to the standard Utf8String module; use Utf8String.validate, Utf8String.try_borrow, Utf8String.from_slice, Utf8String.from_bytes or Utf8String.slice instead",
                 span,
             ));
         }

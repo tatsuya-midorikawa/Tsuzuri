@@ -556,6 +556,7 @@ impl FunctionEmitter<'_, '_> {
                     (Type::Array(_), false) | (Type::ArrayView(_), true) => {
                         (value, "%tz.array".to_owned())
                     }
+                    (Type::Utf8String, false) => (value, "%tz.utf8string".to_owned()),
                     (Type::Array(_), true) => (
                         self.value(format!("load %tz.array, ptr {value}")),
                         "%tz.array".to_owned(),

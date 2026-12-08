@@ -904,8 +904,8 @@ impl FunctionEmitter<'_, '_> {
         };
         let mut ty = &local.ty;
         while let Type::Reference(inner, _) = ty {
-            // A shared slice `ref [ubyte]` is already passed by value as `%tz.array`.
-            if ty.slice_element().is_none() {
+            // Shared slices `ref [T]` and borrowed `ref utf8string` are already passed as descriptors.
+            if !ty.is_descriptor_ref() {
                 value = self.value(format!("load {}, ptr {value}", self.ty(inner)));
             }
             ty = inner;
@@ -1495,7 +1495,7 @@ impl FunctionEmitter<'_, '_> {
                                     && matches!(
                                         &binding.ty,
                                         Type::Reference(inner, true)
-                                            if matches!(inner.as_ref(), Type::Array(_))
+                                            if matches!(inner.as_ref(), Type::Array(_) | Type::Utf8String)
                                     )
                                 {
                                     guard_array_refs.push((binding, pointer));
@@ -1533,7 +1533,7 @@ impl FunctionEmitter<'_, '_> {
                             && matches!(
                                 &binding.ty,
                                 Type::Reference(inner, true)
-                                    if matches!(inner.as_ref(), Type::Array(_))
+                                    if matches!(inner.as_ref(), Type::Array(_) | Type::Utf8String)
                             )
                         {
                             guard_array_refs.push((binding, pointer));
@@ -1568,17 +1568,19 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             if let Some(guard) = &arm.guard {
-                // A42: in `when` guards, exclusive array payload bindings (`ref mut [T]`) are typed
-                // as shared `ref [T]` (`%tz.array`), not `ptr`; bind a shared view for the guard
+                // A42 / D32: in `when` guards, exclusive descriptor-backed payload bindings
+                // (`ref mut [T]`, `ref mut utf8string`) are typed as shared descriptor refs
+                // (`%tz.array`, `%tz.utf8string`), not `ptr`; bind a shared view for the guard
                 // and rebind the exclusive `ptr` once the guard passes.
                 for (binding, pointer) in &guard_array_refs {
                     let Type::Reference(inner, true) = &binding.ty else {
                         unreachable!()
                     };
                     let shared_ty = Type::Reference(inner.clone(), false);
-                    let view = self.value(format!("load %tz.array, ptr {pointer}"));
+                    let desc_ty = self.ty(&shared_ty);
+                    let view = self.value(format!("load {desc_ty}, ptr {pointer}"));
                     let guard_slot = self.slot(&shared_ty);
-                    self.instruction(format!("store %tz.array {view}, ptr {guard_slot}"));
+                    self.instruction(format!("store {desc_ty} {view}, ptr {guard_slot}"));
                     self.bind_storage(binding.id, guard_slot);
                 }
                 let condition = self.with_temp_scope(|this| this.expression(guard));

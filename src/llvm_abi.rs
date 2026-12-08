@@ -1652,7 +1652,7 @@ pub(super) fn wrapper(
                 "insertvalue {} {descriptor}, i64 {length}, 1",
                 emitter.ty(inner)
             ));
-            let value = if matches!(inner, Type::Array(_)) {
+            let value = if matches!(inner, Type::Array(_) | Type::Utf8String) {
                 descriptor
             } else {
                 emitter.spill(inner, &descriptor)

@@ -458,7 +458,7 @@ impl DebugContext {
                 format!("!DIDerivedType(tag: DW_TAG_typedef, name: {name}, baseType: !{base})")
             }
         } else if let Type::Reference(inner, _) = ty
-            && ty.slice_element().is_none()
+            && !ty.is_descriptor_ref()
         {
             let base = self.ty(inner, module, next, definitions);
             let target = self.pointer_to(base, next, definitions);
@@ -1051,6 +1051,9 @@ fn fields(ty: &Type, module: &CheckedModule) -> Vec<(String, Type)> {
         Type::Reference(..) if ty.slice_element().is_some() => {
             sequence(ty.slice_element().unwrap().clone())
         }
+        Type::Reference(inner, false) if **inner == Type::Utf8String => {
+            sequence(Type::Integer(8, false))
+        }
         Type::Vec(element) => {
             let mut result = sequence((**element).clone());
             result.push(("capacity".into(), Type::I64));
@@ -1092,7 +1095,7 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
         Type::Utf8Char => (4, 4),
         Type::Array(_) | Type::List(_) | Type::String | Type::Utf8String => (16, 8),
         Type::Vec(_) => (24, 8),
-        Type::Reference(..) if ty.slice_element().is_some() => (16, 8),
+        Type::Reference(..) if ty.is_descriptor_ref() => (16, 8),
         Type::Reference(..) | Type::Handle(..) | Type::FnPtr(_) | Type::Shared(..) => {
             (pointer, pointer)
         }

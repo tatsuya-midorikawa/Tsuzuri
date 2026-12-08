@@ -358,7 +358,11 @@ impl FunctionEmitter<'_, '_> {
             .is_some_and(|spec| spec.plus || spec.precision.is_some() || spec.kind.is_some());
         let mut piece = if !formatted && *inner == text {
             let ty = self.ty(&text);
-            let value = self.value(format!("load {ty}, ptr {operand}"));
+            let value = if hole.operand.ty.is_descriptor_ref() {
+                operand
+            } else {
+                self.value(format!("load {ty}, ptr {operand}"))
+            };
             Piece {
                 data: self.value(format!("extractvalue {ty} {value}, 0")),
                 length: self.value(format!("extractvalue {ty} {value}, 1")),
@@ -635,7 +639,11 @@ impl FunctionEmitter<'_, '_> {
         let mut temporary = None;
         let (data, length, kind) = match ty {
             Type::String | Type::Utf8String => {
-                let text = self.value(format!("load {}, ptr %arg0", self.ty(ty)));
+                let text = if *ty == Type::Utf8String {
+                    "%arg0".to_owned()
+                } else {
+                    self.value(format!("load {}, ptr %arg0", self.ty(ty)))
+                };
                 let mut data = self.value(format!("extractvalue {} {text}, 0", self.ty(ty)));
                 let mut length = self.value(format!("extractvalue {} {text}, 1", self.ty(ty)));
                 if *ty == Type::Utf8String {

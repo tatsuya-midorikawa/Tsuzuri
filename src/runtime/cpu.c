@@ -804,9 +804,86 @@ static inline void tz_utf8_decode_one_valid(
         return 0; \
     }
 
+static inline int64_t tz_utf8_detail_dfa(
+    const uint8_t *source, uint64_t length, uint64_t start, int64_t *out_code
+) {
+    uint32_t s = 2u;
+    for (uint64_t k = start; k < length; ++k) {
+        uint32_t sh = s & 31u;
+        uint32_t t = tz_utf8_dfa[source[k]] >> sh;
+        if (((0x4459a285u >> (t & 31u)) & 1u) == 0u) {
+            uint64_t p = (UINT64_C(0x2010114084044003) >> (2u * sh)) & 3u;
+            *out_code = p == 0u ? 1 : (int64_t)p;
+            return (int64_t)(p == 0u ? k : k - p);
+        }
+        s = t;
+    }
+    uint32_t end_s = s & 31u;
+    if (end_s == 2u) {
+        *out_code = 0;
+        return (int64_t)length;
+    }
+    uint64_t p = (UINT64_C(0x2010114084044003) >> (2u * end_s)) & 3u;
+    *out_code = -1;
+    return (int64_t)(length - p);
+}
+
+#define TZ_CPU_UTF8_DETAIL(LEVEL, BYTES, ATTR) \
+    ATTR static int64_t tz_cpu_utf8_detail_##LEVEL( \
+        const uint8_t *source, uint64_t length, int64_t *out_code \
+    ) { \
+        typedef uint8_t vector __attribute__((ext_vector_type(BYTES))); \
+        typedef int8_t svector __attribute__((ext_vector_type(BYTES))); \
+        uint64_t i = 0; \
+        svector sprev = (svector)(-128); \
+        int may_inc = 0; \
+        while (length - i >= BYTES) { \
+            vector v; memcpy(&v, source + i, BYTES); \
+            if (!__builtin_reduce_or((vector)((svector)v < (svector)0))) { \
+                if (may_inc) { \
+                    uint8_t t1 = source[i - 1], t2 = source[i - 2], t3 = source[i - 3]; \
+                    if (t1 >= 194 || t2 >= 224 || t3 >= 240) break; \
+                    sprev = (svector)(-128); \
+                    may_inc = 0; \
+                } \
+                i += BYTES; \
+                continue; \
+            } \
+            svector sv = (svector)(v ^ (vector)0x80); \
+            svector sp1, sp2, sp3; \
+            sp1[0] = sprev[BYTES - 1]; \
+            for (unsigned j = 1; j < BYTES; ++j) sp1[j] = sv[j - 1]; \
+            sp2[0] = sprev[BYTES - 2]; sp2[1] = sprev[BYTES - 1]; \
+            for (unsigned j = 2; j < BYTES; ++j) sp2[j] = sv[j - 2]; \
+            sp3[0] = sprev[BYTES - 3]; sp3[1] = sprev[BYTES - 2]; sp3[2] = sprev[BYTES - 1]; \
+            for (unsigned j = 3; j < BYTES; ++j) sp3[j] = sv[j - 3]; \
+            svector expected = (svector)(sp1 > (svector)65) \
+                | (svector)(sp2 > (svector)95) \
+                | (svector)(sp3 > (svector)111); \
+            svector actual = (svector)((svector)v < (svector)(-64)); \
+            svector bad = expected ^ actual; \
+            bad |= (svector)((sv & (svector)(-2)) == (svector)64) | (svector)(sv > (svector)116); \
+            bad |= (svector)(sp1 == (svector)96) & (svector)(sv < (svector)32); \
+            bad |= (svector)(sp1 == (svector)109) & (svector)(sv > (svector)31); \
+            bad |= (svector)(sp1 == (svector)112) & (svector)(sv < (svector)16); \
+            bad |= (svector)(sp1 == (svector)116) & (svector)(sv > (svector)15); \
+            if (__builtin_reduce_or((vector)bad)) break; \
+            sprev = sv; \
+            may_inc = 1; \
+            i += BYTES; \
+        } \
+        if (may_inc) { \
+            uint8_t t1 = source[i - 1], t2 = source[i - 2], t3 = source[i - 3]; \
+            unsigned trim = t1 >= 194 ? 1 : t2 >= 224 ? 2 : t3 >= 240 ? 3 : 0; \
+            i -= trim; \
+        } \
+        return tz_utf8_detail_dfa(source, length, i, out_code); \
+    }
+
 #define TZ_CPU_UTF_LEVEL(LEVEL, BYTES, ATTR) \
     TZ_CPU_UTF8(tz_cpu_utf8_to_utf16_##LEVEL, BYTES, ATTR) \
     TZ_CPU_VALID_UTF8(LEVEL, BYTES, ATTR) \
+    TZ_CPU_UTF8_DETAIL(LEVEL, BYTES, ATTR) \
     TZ_CPU_UTF16(tz_cpu_utf16_to_utf8_##LEVEL, BYTES, ATTR) \
     ATTR static int tz_cpu_utf8_validate_##LEVEL(const uint8_t *source, uint64_t length) { \
         return tz_cpu_utf8_to_utf16_##LEVEL(source, length, NULL, 1) >= 0; \
@@ -835,6 +912,11 @@ TZ_CPU_API int64_t tsuzuri_cpu_utf16_to_utf8(const uint16_t *source, uint64_t le
 }
 TZ_CPU_API int tsuzuri_cpu_utf8_validate(const uint8_t *source, uint64_t length) {
     TZ_CPU_PICK(tz_cpu_utf8_validate, source, length);
+}
+TZ_CPU_API int64_t tsuzuri_cpu_utf8_detail(
+    const uint8_t *source, uint64_t length, int64_t *out_code
+) {
+    TZ_CPU_PICK(tz_cpu_utf8_detail, source, length, out_code);
 }
 
 /* The version of a multiversioned function to run (F08 Phase 3). Bit L of `clones` is set for

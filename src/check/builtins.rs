@@ -368,6 +368,10 @@ impl Builtin {
         Self::Utf8StringAsBytes,
         Self::Utf8StringIsValid,
         Self::Utf8StringFromSlice,
+        Self::Utf8StringFromSliceLossy,
+        Self::StringFromUtf8Lossy,
+        Self::Utf8StringValidateDetail,
+        Self::Utf8StringBorrowValidBytes,
         Self::Utf8StringFromValidSlice,
         Self::Utf8StringFromValidBytes,
         Self::StringTryFromUtf8Slice,
@@ -939,6 +943,10 @@ impl Builtin {
             Self::Utf8StringAsBytes => "Utf8String.as_bytes",
             Self::Utf8StringIsValid => "Utf8String.is_valid",
             Self::Utf8StringFromSlice => "Utf8String.from_slice",
+            Self::Utf8StringFromSliceLossy => "Utf8String.from_slice_lossy",
+            Self::StringFromUtf8Lossy => "String.from_utf8_lossy",
+            Self::Utf8StringValidateDetail => "Utf8String.__validate_detail",
+            Self::Utf8StringBorrowValidBytes => "Utf8String.__borrow_valid_bytes",
             Self::Utf8StringFromValidSlice => "Utf8String.__from_valid_slice",
             Self::Utf8StringFromValidBytes => "Utf8String.__from_valid_bytes",
             Self::StringTryFromUtf8Slice => "String.__try_from_utf8_slice",
@@ -1702,6 +1710,46 @@ impl Builtin {
                     name: "Maybe",
                     args: vec![Concrete(Type::Utf8String)],
                 },
+                Vec::new(),
+            ),
+            Self::Utf8StringFromSliceLossy => (
+                vec![Reference(
+                    Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                    false,
+                )],
+                Concrete(Type::Utf8String),
+                Vec::new(),
+            ),
+            Self::StringFromUtf8Lossy => (
+                vec![Reference(
+                    Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                    false,
+                )],
+                Concrete(Type::String),
+                Vec::new(),
+            ),
+            Self::Utf8StringValidateDetail => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                        false,
+                    ),
+                ],
+                BuiltinType::Tuple(vec![Concrete(Type::I64), Concrete(Type::I64)]),
+                Vec::new(),
+            ),
+            Self::Utf8StringBorrowValidBytes => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                        false,
+                    ),
+                ],
+                Reference(Box::new(Concrete(Type::Utf8String)), false),
                 Vec::new(),
             ),
             Self::Utf8StringFromValidSlice => (

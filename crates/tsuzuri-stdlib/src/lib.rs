@@ -328,6 +328,7 @@ pub fn opaque_record(name: &str) -> bool {
             | "Arena.Slot"
             | "BumpArena.BumpArena"
             | "Regex.Regex"
+            | "Utf8String.StreamDecoder"
             | "Json.Reader"
             | "Json.SliceReader"
             | "Json.Writer"

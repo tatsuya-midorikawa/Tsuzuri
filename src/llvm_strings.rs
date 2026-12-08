@@ -581,25 +581,29 @@ mod tests {
         let portable = |text: &str, from_string: bool| {
             let mut text = text
                 .replace(
-                    "@tz.string.validate_utf8(ptr",
-                    "@tz.string.validate_utf8.portable(ptr",
+                    "define internal i1 @tz.string.validate_utf8(ptr",
+                    "define internal i1 @tz.string.validate_utf8.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.from_utf8(ptr",
-                    "@tz.string.from_utf8.portable(ptr",
+                    "define internal { i64, i64 } @tz.utf8string.validate_detail(ptr",
+                    "define internal { i64, i64 } @tz.utf8string.validate_detail.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.from_valid_utf8(ptr",
-                    "@tz.string.from_valid_utf8.portable(ptr",
+                    "define internal %tz.string @tz.string.from_utf8(ptr",
+                    "define internal %tz.string @tz.string.from_utf8.portable(ptr",
                 )
                 .replace(
-                    "@tz.string.try_from_utf8(ptr",
-                    "@tz.string.try_from_utf8.portable(ptr",
+                    "define internal %tz.string @tz.string.from_valid_utf8(ptr",
+                    "define internal %tz.string @tz.string.from_valid_utf8.portable(ptr",
+                )
+                .replace(
+                    "define internal %tz.string @tz.string.try_from_utf8(ptr",
+                    "define internal %tz.string @tz.string.try_from_utf8.portable(ptr",
                 );
             if from_string {
                 text = text.replace(
-                    "@tz.utf8string.from_string(ptr",
-                    "@tz.utf8string.from_string.portable(ptr",
+                    "define internal %tz.utf8string @tz.utf8string.from_string(ptr",
+                    "define internal %tz.utf8string @tz.utf8string.from_string.portable(ptr",
                 );
             }
             text
@@ -626,6 +630,24 @@ mod tests {
         for (shape, utf16) in string_runtimes() {
             for vector in [false, true] {
                 for limited in [false, true] {
+                    if shape.starts_with("cpu") {
+                        assert_eq!(
+                            utf16
+                                .matches(
+                                    "call { i64, i64 } @tz.utf8string.validate_detail.portable("
+                                )
+                                .count(),
+                            1,
+                            "{shape}"
+                        );
+                        assert_eq!(
+                            utf16
+                                .matches("call { i64, i64 } @tz.utf8string.validate_detail(")
+                                .count(),
+                            2,
+                            "{shape}"
+                        );
+                    }
                     let compact = StringForm::Compact
                         .string_runtime(&utf16, vector, limited)
                         .unwrap();
