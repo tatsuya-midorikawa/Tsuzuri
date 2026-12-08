@@ -589,6 +589,99 @@ fail:
   ret { i64, i32 } { i64 -1, i32 0 }
 }
 
+define internal i64 @tz.string.valid_utf8_latin1_scan(ptr %source, i64 %byte_length) nounwind {
+entry:
+  br label %epoch
+epoch:
+  %ei = phi i64 [ 0, %entry ], [ %i, %reduce_done ]
+  %econts = phi i64 [ 0, %entry ], [ %econts_next, %reduce_done ]
+  br label %vector
+vector:
+  %i = phi i64 [ %ei, %epoch ], [ %i_next, %advance ]
+  %blocks = phi i64 [ 0, %epoch ], [ %blocks_next, %advance ]
+  %acc = phi <16 x i8> [ zeroinitializer, %epoch ], [ %acc_next, %advance ]
+  %remaining = sub i64 %byte_length, %i
+  %enough = icmp uge i64 %remaining, 16
+  %not_full = icmp ult i64 %blocks, 255
+  %keep_going = and i1 %enough, %not_full
+  br i1 %keep_going, label %read, label %reduce
+read:
+  %pointer = getelementptr inbounds i8, ptr %source, i64 %i
+  %v = load <16 x i8>, ptr %pointer, align 1
+  %high = icmp slt <16 x i8> %v, zeroinitializer
+  %high_mask = bitcast <16 x i1> %high to i16
+  %ascii_block = icmp eq i16 %high_mask, 0
+  br i1 %ascii_block, label %advance, label %classify
+classify:
+  %above = icmp uge <16 x i8> %v, <i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60, i8 -60>
+  %above_mask = bitcast <16 x i1> %above to i16
+  %all_latin1 = icmp eq i16 %above_mask, 0
+  br i1 %all_latin1, label %counted, label %fail
+counted:
+  %is_cont = icmp slt <16 x i8> %v, <i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64, i8 -64>
+  %cont_ext = sext <16 x i1> %is_cont to <16 x i8>
+  %acc_counted = sub <16 x i8> %acc, %cont_ext
+  %blocks_counted = add i64 %blocks, 1
+  br label %advance
+advance:
+  %blocks_next = phi i64 [ %blocks, %read ], [ %blocks_counted, %counted ]
+  %acc_next = phi <16 x i8> [ %acc, %read ], [ %acc_counted, %counted ]
+  %i_next = add i64 %i, 16
+  br label %vector
+reduce:
+  %has_conts = icmp ne i64 %blocks, 0
+  br i1 %has_conts, label %reduce_sum, label %reduce_done
+reduce_sum:
+  %lo8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %hi8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+  %lo16 = zext <8 x i8> %lo8 to <8 x i16>
+  %hi16 = zext <8 x i8> %hi8 to <8 x i16>
+  %pair16 = add <8 x i16> %lo16, %hi16
+  %s0 = extractelement <8 x i16> %pair16, i32 0
+  %s1 = extractelement <8 x i16> %pair16, i32 1
+  %s2 = extractelement <8 x i16> %pair16, i32 2
+  %s3 = extractelement <8 x i16> %pair16, i32 3
+  %s4 = extractelement <8 x i16> %pair16, i32 4
+  %s5 = extractelement <8 x i16> %pair16, i32 5
+  %s6 = extractelement <8 x i16> %pair16, i32 6
+  %s7 = extractelement <8 x i16> %pair16, i32 7
+  %s01 = add i16 %s0, %s1
+  %s23 = add i16 %s2, %s3
+  %s45 = add i16 %s4, %s5
+  %s67 = add i16 %s6, %s7
+  %s0123 = add i16 %s01, %s23
+  %s4567 = add i16 %s45, %s67
+  %sum16 = add i16 %s0123, %s4567
+  %sum64 = zext i16 %sum16 to i64
+  %econts_sum = add i64 %econts, %sum64
+  br label %reduce_done
+reduce_done:
+  %econts_next = phi i64 [ %econts, %reduce ], [ %econts_sum, %reduce_sum ]
+  %more_epochs = icmp uge i64 %remaining, 16
+  br i1 %more_epochs, label %epoch, label %tail_loop
+tail_loop:
+  %j = phi i64 [ %i, %reduce_done ], [ %j_next, %tail_step ]
+  %t_conts = phi i64 [ %econts_next, %reduce_done ], [ %t_conts_next, %tail_step ]
+  %t_done = icmp eq i64 %j, %byte_length
+  br i1 %t_done, label %success, label %t_read
+t_read:
+  %t_pointer = getelementptr inbounds i8, ptr %source, i64 %j
+  %t_byte = load i8, ptr %t_pointer
+  %t_latin1 = icmp ult i8 %t_byte, -60
+  br i1 %t_latin1, label %tail_step, label %fail
+tail_step:
+  %t_cont = icmp slt i8 %t_byte, -64
+  %t_inc = zext i1 %t_cont to i64
+  %t_conts_next = add i64 %t_conts, %t_inc
+  %j_next = add i64 %j, 1
+  br label %tail_loop
+success:
+  %units = sub i64 %byte_length, %t_conts
+  ret i64 %units
+fail:
+  ret i64 -1
+}
+
 define internal void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %data) nounwind {
 entry:
   br label %loop

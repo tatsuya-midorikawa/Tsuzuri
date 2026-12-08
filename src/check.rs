@@ -2285,6 +2285,10 @@ pub enum Builtin {
     /// valid UTF-8 (ASCII changes, copies of whole characters) without validating it. Private to the std
     /// `Utf8String` module.
     Utf8StringFromValidBytes,
+    /// `String.__try_from_utf8_slice :: ref [ubyte] -> Maybe<string>` (PR30) validates and counts a UTF-8 byte slice
+    /// in a single pass, returning `None` with zero allocations on invalid UTF-8 and allocating only the final
+    /// `string` on valid UTF-8. Private to the standard `String`, `Os`, `IO`, and `Cbor` modules.
+    StringTryFromUtf8Slice,
     Utf8StringDecodeAt,
     StringCompare,
     /// `String.__find_from :: i64 -> ref string -> ref string -> Maybe<i64>` (D27): SIMD + Two-Way

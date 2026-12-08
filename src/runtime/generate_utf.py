@@ -1190,6 +1190,185 @@ fail:
 """
 
 
+def valid_utf8_length_vector():
+    # PR30: Lane-independent UTF-16 unit counting for already-validated UTF-8:
+    # units = count(sbyte >= -64) + count(ubyte >= 240), accumulated across up to
+    # 127 x 16B blocks per epoch without shuffles, carries, or boundary fallback.
+    lo_mask = "<" + ", ".join(f"i32 {i}" for i in range(8)) + ">"
+    hi_mask = "<" + ", ".join(f"i32 {i}" for i in range(8, 16)) + ">"
+    return f"""define internal i64 @tz.string.valid_utf8_to_utf16_length(ptr %source, i64 %byte_length) nounwind {{
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %epoch_check, label %fail
+epoch_check:
+  %has_vec = icmp uge i64 %byte_length, 16
+  br i1 %has_vec, label %epoch_loop, label %tail_loop
+epoch_loop:
+  %ei = phi i64 [ 0, %epoch_check ], [ %vi_after, %epoch_reduce ]
+  %etotal = phi i64 [ 0, %epoch_check ], [ %etotal_next, %epoch_reduce ]
+  br label %vec_loop
+vec_loop:
+  %vi = phi i64 [ %ei, %epoch_loop ], [ %vi_next, %vec_step ]
+  %blocks = phi i64 [ 0, %epoch_loop ], [ %blocks_next, %vec_step ]
+  %acc = phi <16 x i8> [ zeroinitializer, %epoch_loop ], [ %acc_next, %vec_step ]
+  %vrem = sub i64 %byte_length, %vi
+  %venough = icmp uge i64 %vrem, 16
+  %not_full = icmp ult i64 %blocks, 127
+  %cont_vec = and i1 %venough, %not_full
+  br i1 %cont_vec, label %vec_step, label %epoch_reduce
+vec_step:
+  %vp = getelementptr inbounds i8, ptr %source, i64 %vi
+  %v = load <16 x i8>, ptr %vp, align 1
+  %nc_cmp = icmp sgt <16 x i8> %v, {constant(16, 8, -65)}
+  %f4_cmp = icmp uge <16 x i8> %v, {constant(16, 8, -16)}
+  %nc_ext = sext <16 x i1> %nc_cmp to <16 x i8>
+  %f4_ext = sext <16 x i1> %f4_cmp to <16 x i8>
+  %acc1 = sub <16 x i8> %acc, %nc_ext
+  %acc_next = sub <16 x i8> %acc1, %f4_ext
+  %vi_next = add i64 %vi, 16
+  %blocks_next = add i64 %blocks, 1
+  br label %vec_loop
+epoch_reduce:
+  %lo8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> {lo_mask}
+  %hi8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> {hi_mask}
+  %lo16 = zext <8 x i8> %lo8 to <8 x i16>
+  %hi16 = zext <8 x i8> %hi8 to <8 x i16>
+  %pair16 = add <8 x i16> %lo16, %hi16
+  %sum16 = call i16 @llvm.vector.reduce.add.v8i16(<8 x i16> %pair16)
+  %sum64 = zext i16 %sum16 to i64
+  %etotal_next = add i64 %etotal, %sum64
+  %vi_after = add i64 %vi, 0
+  %more_epochs = icmp uge i64 %vrem, 16
+  br i1 %more_epochs, label %epoch_loop, label %tail_loop
+tail_loop:
+  %ti = phi i64 [ 0, %epoch_check ], [ %vi_after, %epoch_reduce ], [ %ti_next, %tail_step ]
+  %ttotal = phi i64 [ 0, %epoch_check ], [ %etotal_next, %epoch_reduce ], [ %ttotal_next, %tail_step ]
+  %tdone = icmp eq i64 %ti, %byte_length
+  br i1 %tdone, label %check_units, label %tail_step
+tail_step:
+  %tp = getelementptr inbounds i8, ptr %source, i64 %ti
+  %tb = load i8, ptr %tp, align 1
+  %tnc = icmp sge i8 %tb, -64
+  %tf4 = icmp uge i8 %tb, -16
+  %tnc_i = zext i1 %tnc to i64
+  %tf4_i = zext i1 %tf4 to i64
+  %tu = add i64 %tnc_i, %tf4_i
+  %ttotal_next = add i64 %ttotal, %tu
+  %ti_next = add i64 %ti, 1
+  br label %tail_loop
+check_units:
+  %within = icmp ule i64 %ttotal, 9007199254740991
+  br i1 %within, label %done_ok, label %fail
+done_ok:
+  ret i64 %ttotal
+fail:
+  ret i64 -1
+}}
+"""
+
+
+def latin1_valid_utf8_scan():
+    # PR30: In well-formed UTF-8, every scalar is <= U+00FF iff every unsigned byte is < 0xC4 (-60 signed),
+    # and then units = byte_length - count(sbyte < -64). Single-latch loop lets LLVM unroll ASCII runs, and
+    # non-ASCII Latin-1 blocks accumulate continuation counts in <16 x i8> (up to 255 blocks = 4,080 B per epoch)
+    # without per-block bitmask extraction or scalar popcount.
+    lo_mask = "<" + ", ".join(f"i32 {i}" for i in range(8)) + ">"
+    hi_mask = "<" + ", ".join(f"i32 {i}" for i in range(8, 16)) + ">"
+    return f"""define internal i64 @tz.string.valid_utf8_latin1_scan(ptr %source, i64 %byte_length) nounwind {{
+entry:
+  br label %epoch
+epoch:
+  %ei = phi i64 [ 0, %entry ], [ %i, %reduce_done ]
+  %econts = phi i64 [ 0, %entry ], [ %econts_next, %reduce_done ]
+  br label %vector
+vector:
+  %i = phi i64 [ %ei, %epoch ], [ %i_next, %advance ]
+  %blocks = phi i64 [ 0, %epoch ], [ %blocks_next, %advance ]
+  %acc = phi <16 x i8> [ zeroinitializer, %epoch ], [ %acc_next, %advance ]
+  %remaining = sub i64 %byte_length, %i
+  %enough = icmp uge i64 %remaining, 16
+  %not_full = icmp ult i64 %blocks, 255
+  %keep_going = and i1 %enough, %not_full
+  br i1 %keep_going, label %read, label %reduce
+read:
+  %pointer = getelementptr inbounds i8, ptr %source, i64 %i
+  %v = load <16 x i8>, ptr %pointer, align 1
+  %high = icmp slt <16 x i8> %v, zeroinitializer
+  %high_mask = bitcast <16 x i1> %high to i16
+  %ascii_block = icmp eq i16 %high_mask, 0
+  br i1 %ascii_block, label %advance, label %classify
+classify:
+  %above = icmp uge <16 x i8> %v, {constant(16, 8, -60)}
+  %above_mask = bitcast <16 x i1> %above to i16
+  %all_latin1 = icmp eq i16 %above_mask, 0
+  br i1 %all_latin1, label %counted, label %fail
+counted:
+  %is_cont = icmp slt <16 x i8> %v, {constant(16, 8, -64)}
+  %cont_ext = sext <16 x i1> %is_cont to <16 x i8>
+  %acc_counted = sub <16 x i8> %acc, %cont_ext
+  %blocks_counted = add i64 %blocks, 1
+  br label %advance
+advance:
+  %blocks_next = phi i64 [ %blocks, %read ], [ %blocks_counted, %counted ]
+  %acc_next = phi <16 x i8> [ %acc, %read ], [ %acc_counted, %counted ]
+  %i_next = add i64 %i, 16
+  br label %vector
+reduce:
+  %has_conts = icmp ne i64 %blocks, 0
+  br i1 %has_conts, label %reduce_sum, label %reduce_done
+reduce_sum:
+  %lo8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> {lo_mask}
+  %hi8 = shufflevector <16 x i8> %acc, <16 x i8> zeroinitializer, <8 x i32> {hi_mask}
+  %lo16 = zext <8 x i8> %lo8 to <8 x i16>
+  %hi16 = zext <8 x i8> %hi8 to <8 x i16>
+  %pair16 = add <8 x i16> %lo16, %hi16
+  %s0 = extractelement <8 x i16> %pair16, i32 0
+  %s1 = extractelement <8 x i16> %pair16, i32 1
+  %s2 = extractelement <8 x i16> %pair16, i32 2
+  %s3 = extractelement <8 x i16> %pair16, i32 3
+  %s4 = extractelement <8 x i16> %pair16, i32 4
+  %s5 = extractelement <8 x i16> %pair16, i32 5
+  %s6 = extractelement <8 x i16> %pair16, i32 6
+  %s7 = extractelement <8 x i16> %pair16, i32 7
+  %s01 = add i16 %s0, %s1
+  %s23 = add i16 %s2, %s3
+  %s45 = add i16 %s4, %s5
+  %s67 = add i16 %s6, %s7
+  %s0123 = add i16 %s01, %s23
+  %s4567 = add i16 %s45, %s67
+  %sum16 = add i16 %s0123, %s4567
+  %sum64 = zext i16 %sum16 to i64
+  %econts_sum = add i64 %econts, %sum64
+  br label %reduce_done
+reduce_done:
+  %econts_next = phi i64 [ %econts, %reduce ], [ %econts_sum, %reduce_sum ]
+  %more_epochs = icmp uge i64 %remaining, 16
+  br i1 %more_epochs, label %epoch, label %tail_loop
+tail_loop:
+  %j = phi i64 [ %i, %reduce_done ], [ %j_next, %tail_step ]
+  %t_conts = phi i64 [ %econts_next, %reduce_done ], [ %t_conts_next, %tail_step ]
+  %t_done = icmp eq i64 %j, %byte_length
+  br i1 %t_done, label %success, label %t_read
+t_read:
+  %t_pointer = getelementptr inbounds i8, ptr %source, i64 %j
+  %t_byte = load i8, ptr %t_pointer
+  %t_latin1 = icmp ult i8 %t_byte, -60
+  br i1 %t_latin1, label %tail_step, label %fail
+tail_step:
+  %t_cont = icmp slt i8 %t_byte, -64
+  %t_inc = zext i1 %t_cont to i64
+  %t_conts_next = add i64 %t_conts, %t_inc
+  %j_next = add i64 %j, 1
+  br label %tail_loop
+success:
+  %units = sub i64 %byte_length, %t_conts
+  ret i64 %units
+fail:
+  ret i64 -1
+}}
+"""
+
+
 def latin1_decode_run():
     return """define internal { i64, i64 } @tz.string.utf8_to_latin1_run(ptr %source, ptr %data, i64 %limit) nounwind {
 entry:
@@ -1289,6 +1468,7 @@ LATIN1_VECTOR = {
     "tz.utf8string.from_latin1": (False, latin1_from_latin1),
     "tz.string.to_ascii_latin1": (True, latin1_to_ascii),
     "tz.string.utf8_scan": (False, latin1_utf8_scan),
+    "tz.string.valid_utf8_latin1_scan": (False, latin1_valid_utf8_scan),
     "tz.string.utf8_to_latin1": (False, latin1_utf8_to_latin1),
 }
 
@@ -1335,15 +1515,49 @@ def main(output=ROOT):
             body = compare_vector(body, 8 if "utf8string" in name else 16)
         elif name.endswith(".compare"):
             body = compare_dispatch(body, 8 if "utf8string" in name else 16)
+        elif name == "tz.string.valid_utf8_to_utf16_length":
+            body = valid_utf8_length_vector()
         elif name.endswith("_length"):
             body = vector_loop(body, name == "tz.string.utf8_to_utf16_length", True)
+        elif name in ("tz.string.from_valid_utf8", "tz.string.try_from_utf8"):
+            valid_only = name == "tz.string.from_valid_utf8"
+            length_name = "tz.string.valid_utf8_to_utf16_length" if valid_only else "tz.string.utf8_to_utf16_length"
+            fail_body = (
+                "fail:\n  call void @llvm.trap()\n  unreachable\n"
+                if valid_only
+                else "fail:\n  ret %tz.string { ptr null, i64 -1 }\n"
+            )
+            body = f"""define internal %tz.string @{name}(ptr %source, i64 %byte_length) nounwind {{
+entry:
+  %short = icmp ult i64 %byte_length, 16
+  br i1 %short, label %scalar_short, label %vector_entry
+scalar_short:
+  %short_result = call %tz.string @{name}.short(ptr %source, i64 %byte_length)
+  ret %tz.string %short_result
+vector_entry:
+  %length = call i64 @{length_name}(ptr %source, i64 %byte_length)
+  %valid = icmp sge i64 %length, 0
+  br i1 %valid, label %write_entry, label %fail
+write_entry:
+  %written = call %tz.string @tz.string.write_utf8(ptr %source, i64 %byte_length, i64 %length)
+  ret %tz.string %written
+{fail_body}}}
+"""
         elif name.endswith(".from_utf8") or name.endswith(".from_string"):
             utf8 = name.endswith(".from_utf8")
             length_name = "tz.string.utf8_to_utf16_length" if utf8 else "tz.utf8string.utf16_to_utf8_length"
             limit = "byte_length" if utf8 else "unit_length"
             body = body[:body.index("entry:")] + f"entry:\n  %length = call i64 @{length_name}(ptr %source, i64 %{limit})\n  %valid = icmp sge i64 %length, 0\n  br i1 %valid, label %allocate, label %fail\n" + body[body.index("allocate:"):]
             if utf8:
-                body = vector_loop(body, True, False)
+                write_utf8 = """define internal %tz.string @tz.string.write_utf8(ptr %source, i64 %byte_length, i64 %length) nounwind alwaysinline {
+entry:
+  br label %allocate
+""" + body[body.index("allocate:\n"):body.index("fail:\n")] + "}\n"
+                vector.append(vector_loop(write_utf8, True, False))
+                body = body[:body.index("allocate:\n")] + """allocate:
+  %result = call %tz.string @tz.string.write_utf8(ptr %source, i64 %byte_length, i64 %length)
+  ret %tz.string %result
+""" + body[body.index("fail:\n"):]
             else:
                 write = """define internal void @tz.utf8string.write_utf16(ptr %source, i64 %unit_length, ptr nonnull %data) nounwind alwaysinline {
 unicode:
@@ -1405,14 +1619,15 @@ fail:
             body = validation_utf8(body)
         vector.append(body)
     for name in ["tz.string.from_ascii", "tz.utf8string.from_ascii",
-                 "tz.string.from_utf8", "tz.utf8string.from_string"]:
-        if name != "tz.utf8string.from_string":
+                 "tz.string.from_utf8", "tz.string.from_valid_utf8",
+                 "tz.string.try_from_utf8", "tz.utf8string.from_string"]:
+        if name in ("tz.string.from_ascii", "tz.utf8string.from_ascii", "tz.string.from_utf8"):
             suffix = ".scalar_failure" if name == "tz.string.from_utf8" else ".scalar"
             body = functions[name].replace(f"@{name}(", f"@{name}{suffix}(", 1)
             for ascii_name in ["tz.string.from_ascii", "tz.utf8string.from_ascii"]:
                 body = body.replace(f"@{ascii_name}(", f"@{ascii_name}.scalar(")
             vector.append(body.replace(" nounwind {", " nounwind alwaysinline {"))
-        if name.endswith(".from_utf8") or name.endswith(".from_string"):
+        if not name.endswith(".from_ascii"):
             short = functions[name].replace(f"@{name}(", f"@{name}.short(", 1)
             for ascii_name in ["tz.string.from_ascii", "tz.utf8string.from_ascii"]:
                 short = short.replace(f"@{ascii_name}(", f"@{ascii_name}.short(")

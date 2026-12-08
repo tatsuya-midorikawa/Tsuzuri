@@ -464,6 +464,222 @@ fail:
   unreachable
 }
 
+define internal %tz.string @tz.string.from_valid_utf8(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %swar_loop, label %fail
+swar_loop:
+  %si = phi i64 [ 0, %entry ], [ %si_next, %swar_step ]
+  %slength = phi i64 [ 0, %entry ], [ %slength_next, %swar_step ]
+  %srem = sub i64 %byte_length, %si
+  %senough = icmp uge i64 %srem, 8
+  br i1 %senough, label %swar_step, label %count
+swar_step:
+  %sp = getelementptr inbounds i8, ptr %source, i64 %si
+  %sw = load i64, ptr %sp, align 1
+  %sw_sh1 = shl i64 %sw, 1
+  %sw_not = xor i64 %sw, -1
+  %not_cont_or = or i64 %sw_not, %sw_sh1
+  %not_cont = and i64 %not_cont_or, -9187201950435737472
+  %t0 = and i64 %sw, %sw_sh1
+  %t0_sh2 = shl i64 %t0, 2
+  %t1 = and i64 %t0, %t0_sh2
+  %fours = and i64 %t1, -9187201950435737472
+  %nc_low = lshr i64 %not_cont, 7
+  %f_low = lshr i64 %fours, 7
+  %byte_units = add i64 %nc_low, %f_low
+  %prod = mul i64 %byte_units, 72340172838076673
+  %chunk_units = lshr i64 %prod, 56
+  %slength_next = add i64 %slength, %chunk_units
+  %si_next = add i64 %si, 8
+  br label %swar_loop
+count:
+  %i = phi i64 [ %si, %swar_loop ], [ %next, %countbyte ]
+  %length = phi i64 [ %slength, %swar_loop ], [ %newlength, %countbyte ]
+  %done = icmp eq i64 %i, %byte_length
+  br i1 %done, label %check_units, label %countbyte
+countbyte:
+  %bp = getelementptr inbounds i8, ptr %source, i64 %i
+  %b = load i8, ptr %bp
+  %nc = icmp sge i8 %b, -64
+  %f4 = icmp uge i8 %b, -16
+  %nc_i = zext i1 %nc to i64
+  %f4_i = zext i1 %f4 to i64
+  %u = add i64 %nc_i, %f4_i
+  %newlength = add i64 %length, %u
+  %next = add i64 %i, 1
+  br label %count
+check_units:
+  %within = icmp ule i64 %length, 9007199254740991
+  br i1 %within, label %allocate, label %fail
+allocate:
+  %all_ascii = icmp eq i64 %length, %byte_length
+  br i1 %all_ascii, label %ascii_only, label %unicode
+ascii_only:
+  %ascii_result = call %tz.string @tz.string.from_ascii(ptr %source, i64 %length)
+  ret %tz.string %ascii_result
+unicode:
+  %result = call %tz.string @tz.string.allocate(i64 %length)
+  %data = extractvalue %tz.string %result, 0
+  br label %write
+write:
+  %input = phi i64 [ 0, %unicode ], [ %inputnext, %single ], [ %inputnext, %double ]
+  %output = phi i64 [ 0, %unicode ], [ %singlenext, %single ], [ %doublenext, %double ]
+  %finished = icmp eq i64 %input, %byte_length
+  br i1 %finished, label %exit, label %decode
+decode:
+  %item = call { i32, i64 } @tz.string.decode_utf8(ptr %source, i64 %byte_length, i64 %input, i1 true)
+  %value = extractvalue { i32, i64 } %item, 0
+  %inputnext = extractvalue { i32, i64 } %item, 1
+  %p = getelementptr inbounds i16, ptr %data, i64 %output
+  %singlenext = add i64 %output, 1
+  %supplementary = icmp uge i32 %value, 65536
+  br i1 %supplementary, label %double, label %single
+single:
+  %unit = trunc i32 %value to i16
+  store i16 %unit, ptr %p
+  br label %write
+double:
+  %offset = sub i32 %value, 65536
+  %highbits = lshr i32 %offset, 10
+  %lowbits = and i32 %offset, 1023
+  %high = add i32 %highbits, 55296
+  %low = add i32 %lowbits, 56320
+  %highunit = trunc i32 %high to i16
+  %lowunit = trunc i32 %low to i16
+  store i16 %highunit, ptr %p
+  %lowp = getelementptr inbounds i16, ptr %data, i64 %singlenext
+  store i16 %lowunit, ptr %lowp
+  %doublenext = add i64 %output, 2
+  br label %write
+exit:
+  ret %tz.string %result
+fail:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal %tz.string @tz.string.try_from_utf8(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %count, label %fail
+count:
+  %i = phi i64 [ 0, %entry ], [ %next, %countvalid ]
+  %length = phi i64 [ 0, %entry ], [ %newlength, %countvalid ]
+  %done = icmp eq i64 %i, %byte_length
+  br i1 %done, label %allocate, label %countscalar
+countscalar:
+  %decoded = call { i32, i64 } @tz.string.try_decode_utf8(ptr %source, i64 %byte_length, i64 %i, i1 false)
+  %scalar = extractvalue { i32, i64 } %decoded, 0
+  %next = extractvalue { i32, i64 } %decoded, 1
+  %valid = icmp sge i32 %scalar, 0
+  br i1 %valid, label %countvalid, label %fail
+countvalid:
+  %pair = icmp uge i32 %scalar, 65536
+  %width = select i1 %pair, i64 2, i64 1
+  %newlength = add i64 %length, %width
+  %within = icmp ule i64 %newlength, 9007199254740991
+  br i1 %within, label %count, label %fail
+allocate:
+  %all_ascii = icmp eq i64 %length, %byte_length
+  br i1 %all_ascii, label %ascii_only, label %unicode
+ascii_only:
+  %ascii_result = call %tz.string @tz.string.from_ascii(ptr %source, i64 %length)
+  ret %tz.string %ascii_result
+unicode:
+  %result = call %tz.string @tz.string.allocate(i64 %length)
+  %data = extractvalue %tz.string %result, 0
+  br label %write
+write:
+  %input = phi i64 [ 0, %unicode ], [ %inputnext, %single ], [ %inputnext, %double ]
+  %output = phi i64 [ 0, %unicode ], [ %singlenext, %single ], [ %doublenext, %double ]
+  %finished = icmp eq i64 %input, %byte_length
+  br i1 %finished, label %exit, label %decode
+decode:
+  %item = call { i32, i64 } @tz.string.decode_utf8(ptr %source, i64 %byte_length, i64 %input, i1 true)
+  %value = extractvalue { i32, i64 } %item, 0
+  %inputnext = extractvalue { i32, i64 } %item, 1
+  %p = getelementptr inbounds i16, ptr %data, i64 %output
+  %singlenext = add i64 %output, 1
+  %supplementary = icmp uge i32 %value, 65536
+  br i1 %supplementary, label %double, label %single
+single:
+  %unit = trunc i32 %value to i16
+  store i16 %unit, ptr %p
+  br label %write
+double:
+  %offset = sub i32 %value, 65536
+  %highbits = lshr i32 %offset, 10
+  %lowbits = and i32 %offset, 1023
+  %high = add i32 %highbits, 55296
+  %low = add i32 %lowbits, 56320
+  %highunit = trunc i32 %high to i16
+  %lowunit = trunc i32 %low to i16
+  store i16 %highunit, ptr %p
+  %lowp = getelementptr inbounds i16, ptr %data, i64 %singlenext
+  store i16 %lowunit, ptr %lowp
+  %doublenext = add i64 %output, 2
+  br label %write
+exit:
+  ret %tz.string %result
+fail:
+  ret %tz.string { ptr null, i64 -1 }
+}
+
+define internal i64 @tz.string.valid_utf8_to_utf16_length(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %swar_loop, label %fail
+swar_loop:
+  %si = phi i64 [ 0, %entry ], [ %si_next, %swar_step ]
+  %slength = phi i64 [ 0, %entry ], [ %slength_next, %swar_step ]
+  %srem = sub i64 %byte_length, %si
+  %senough = icmp uge i64 %srem, 8
+  br i1 %senough, label %swar_step, label %count
+swar_step:
+  %sp = getelementptr inbounds i8, ptr %source, i64 %si
+  %sw = load i64, ptr %sp, align 1
+  %sw_sh1 = shl i64 %sw, 1
+  %sw_not = xor i64 %sw, -1
+  %not_cont_or = or i64 %sw_not, %sw_sh1
+  %not_cont = and i64 %not_cont_or, -9187201950435737472
+  %t0 = and i64 %sw, %sw_sh1
+  %t0_sh2 = shl i64 %t0, 2
+  %t1 = and i64 %t0, %t0_sh2
+  %fours = and i64 %t1, -9187201950435737472
+  %nc_low = lshr i64 %not_cont, 7
+  %f_low = lshr i64 %fours, 7
+  %byte_units = add i64 %nc_low, %f_low
+  %prod = mul i64 %byte_units, 72340172838076673
+  %chunk_units = lshr i64 %prod, 56
+  %slength_next = add i64 %slength, %chunk_units
+  %si_next = add i64 %si, 8
+  br label %swar_loop
+count:
+  %i = phi i64 [ %si, %swar_loop ], [ %next, %countbyte ]
+  %length = phi i64 [ %slength, %swar_loop ], [ %newlength, %countbyte ]
+  %done = icmp eq i64 %i, %byte_length
+  br i1 %done, label %check_units, label %countbyte
+countbyte:
+  %bp = getelementptr inbounds i8, ptr %source, i64 %i
+  %b = load i8, ptr %bp
+  %nc = icmp sge i8 %b, -64
+  %f4 = icmp uge i8 %b, -16
+  %nc_i = zext i1 %nc to i64
+  %f4_i = zext i1 %f4 to i64
+  %u = add i64 %nc_i, %f4_i
+  %newlength = add i64 %length, %u
+  %next = add i64 %i, 1
+  br label %count
+check_units:
+  %within = icmp ule i64 %length, 9007199254740991
+  br i1 %within, label %done_ok, label %fail
+done_ok:
+  ret i64 %length
+fail:
+  ret i64 -1
+}
+
 define internal %tz.utf8string @tz.utf8string.from_string(ptr %source, i64 %unit_length) nounwind {
 entry:
   %fits = icmp ule i64 %unit_length, 9007199254740991

@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [E17](../../_features/_completed/E17-io-function-names.md), ([TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md)) |
 | 後続 | – |
-| 関連 | [PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [E24](../../_features/E24-buffered-io-reader-and-writer.md) |
+| 関連 | [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [E24](../../_features/E24-buffered-io-reader-and-writer.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 55 MiB・103.5 万行 CSV 読み込みにおける `IO.readln` 実測 `1,821.5 ms` vs Rust `stdin().lock().lines()` `246.1 ms` の原因解析から起票） |
 | 承認 | 不要（公開 API・EOF／空行／CRLF 除去／NUL バイト保持／エラー分類の意味論を 1 ビットも変えないランタイム内部実装の改善） |
@@ -20,7 +20,7 @@
 
 利用者が最も素朴に書く標準入力処理 `IO.readln ()` の C ランタイム実装（`src/runtime/io.c`）から「1 バイトごとの `FILE*` ロック取得・解放を伴う `fgetc(stdin)` 呼び出し」を廃止し、`docs/language.md` が定める厳密な契約（LF / CRLF 自動除去、**途中の NUL バイト `\0` の完全保持**、最終行改行なし受理、`EINTR` 再試行、`stdin` の読み取り位置を行末 `\n` 直後に正確に止める挙動）を 100% 保ったまま数倍高速化する。
 
-※ `IO.try_readln` の Tsuzuri 側における `Utf8String.from_bytes` → `String.from_utf8` の二重 UTF-8 検証除去は既存の [PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md) が担い、バイトスライス直接読み込み API は [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md) が担う。本チケットはそれらと直交する `src/runtime/io.c` の 1 バイト読み出しループ自体を高速化する。
+※ `IO.try_readln` の Tsuzuri 側における `Utf8String.from_bytes` → `String.from_utf8` の二重 UTF-8 検証除去は既存の [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) が担い、バイトスライス直接読み込み API は [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md) が担う。本チケットはそれらと直交する `src/runtime/io.c` の 1 バイト読み出しループ自体を高速化する。
 
 ## 現状
 

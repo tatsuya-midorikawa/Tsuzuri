@@ -640,7 +640,7 @@ impl FunctionEmitter<'_, '_> {
                 let mut length = self.value(format!("extractvalue {} {text}, 1", self.ty(ty)));
                 if *ty == Type::Utf8String {
                     let decoded = self.value(format!(
-                        "call %tz.string @tz.string.from_utf8(ptr {data}, i64 {length})"
+                        "call %tz.string @tz.string.from_valid_utf8(ptr {data}, i64 {length})"
                     ));
                     data = self.value(format!("extractvalue %tz.string {decoded}, 0"));
                     length = self.value(format!("extractvalue %tz.string {decoded}, 1"));

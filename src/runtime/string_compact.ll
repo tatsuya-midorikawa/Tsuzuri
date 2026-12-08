@@ -361,6 +361,63 @@ utf16:
   ret %tz.string %legacy
 }
 
+define internal %tz.string @tz.string.from_valid_utf8(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %scan, label %fail
+fail:
+  call void @llvm.trap()
+  unreachable
+scan:
+  %units = call i64 @tz.string.valid_utf8_latin1_scan(ptr %source, i64 %byte_length)
+  %latin1 = icmp sge i64 %units, 0
+  br i1 %latin1, label %make, label %utf16
+make:
+  %result = call %tz.string @tz.string.allocate_latin1(i64 %units)
+  %data = extractvalue %tz.string %result, 0
+  %ascii = icmp eq i64 %units, %byte_length
+  br i1 %ascii, label %copy, label %transcode
+copy:
+  call void @tz.string.copy_bytes(ptr %data, ptr %source, i64 %units)
+  ret %tz.string %result
+transcode:
+  call void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %data)
+  ret %tz.string %result
+utf16:
+  %legacy = call %tz.string @tz.string.from_valid_utf8.utf16(ptr %source, i64 %byte_length)
+  ret %tz.string %legacy
+}
+
+define internal %tz.string @tz.string.try_from_utf8(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %scan, label %invalid
+invalid:
+  ret %tz.string { ptr null, i64 -1 }
+scan:
+  %scanned = call { i64, i32 } @tz.string.utf8_scan(ptr %source, i64 %byte_length)
+  %units = extractvalue { i64, i32 } %scanned, 0
+  %latin1 = icmp sge i64 %units, 0
+  br i1 %latin1, label %check_units, label %utf16
+check_units:
+  %within = icmp ule i64 %units, 9007199254740991
+  br i1 %within, label %make, label %invalid
+make:
+  %result = call %tz.string @tz.string.allocate_latin1(i64 %units)
+  %data = extractvalue %tz.string %result, 0
+  %ascii = icmp eq i64 %units, %byte_length
+  br i1 %ascii, label %copy, label %transcode
+copy:
+  call void @tz.string.copy_bytes(ptr %data, ptr %source, i64 %units)
+  ret %tz.string %result
+transcode:
+  call void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %data)
+  ret %tz.string %result
+utf16:
+  %legacy = call %tz.string @tz.string.try_from_utf8.utf16(ptr %source, i64 %byte_length)
+  ret %tz.string %legacy
+}
+
 define internal %tz.utf8string @tz.utf8string.from_string(ptr %source, i64 %word) nounwind {
 entry:
   %marked = and i64 %word, 4611686018427387904
