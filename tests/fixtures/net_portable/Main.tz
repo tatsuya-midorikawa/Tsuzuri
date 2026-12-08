@@ -524,8 +524,127 @@ fn run_e25 _unit = IO {
 	do! say ("ctx: " + pre_c_k + " | " + pre_a_k + " | " + udp_pre_k + " | " + unit_text w1 + " " + to_string r1_len + " " + unit_text w2 + " " + count_text r2 + " " + count_text timed_r + " " + unit_text w3 + " " + to_string r3_len)
 }
 
-def run_case :: ref string -> own Net.Address -> IO<unit>
-fn run_case name address =
+/// E23: `write_vectored` / `write_vectored_ctx` and Unix domain stream sockets (`AF_UNIX`), exercising all
+/// new public std functions so corpus IR verification covers them too.
+def run_e23 :: ref string -> IO<unit>
+fn run_e23 sock_path = IO {
+	let! made = make_pair ()
+	match made with
+	| Maybe.None -> do! say "no pair"
+	| Maybe.Some (listener, client, server) ->
+		let root = Context.background ()
+		let active = Context.with_timeout root (5 * Time.second())
+		let empty: [ubyte] = []
+		let c1 = [10ubyte, 20ubyte]
+		let c2 = [30ubyte, 40ubyte, 50ubyte]
+		let no_chunks: [ref [ubyte]] = []
+		let wv0 = Net.write_vectored client (ref no_chunks) (Maybe.Some 1000)
+		let empty_chunks = [ref empty, ref empty]
+		let wv_e = Net.write_vectored client (ref empty_chunks) (Maybe.Some 1000)
+		let mixed = [ref empty, ref c1, ref empty, ref c2, ref empty]
+		let wv1 = Net.write_vectored client (ref mixed) (Maybe.Some 5000)
+		let wv2 = Net.write_vectored_ctx client (ref mixed) active
+		let mut got = 0
+		let mut rbuf = Array.init 10 (\_ -> 0ubyte)
+		while got < 10 do
+			match Net.read_into server (ref mut rbuf[got..<10]) (Maybe.Some 5000) with
+			| Result.Ok n -> if n <= 0 then got = 100 else got = got + n
+			| Result.Error _ -> got = 100
+		let! _ = Net.close client
+		let! _ = Net.close server
+		let! _ = Net.close_listener listener
+		do! say ("vec: " + unit_text wv0 + " " + unit_text wv_e + " " + unit_text wv1 + " " + unit_text wv2 + " " + to_string got + " " + to_string (sum_of (ref rbuf)))
+
+	// Path validation & NotFound before binding
+	let! bad_empty = Net.bind_unix ""
+	let! bad_nul = Net.bind_unix "a\u0000b"
+	let! bad_abs = Net.connect_unix "\u0000abstract" (Maybe.Some 100)
+	let too_long = String.repeat 110 (ref "x")
+	let! bad_long = Net.bind_unix too_long
+	let! bad_backlog = Net.bind_unix_with 0 $"{sock_path}"
+	let! missing = Net.connect_unix $"{sock_path}" (Maybe.Some 500)
+	let missing_ctx = Net.connect_unix_ctx sock_path (Context.with_timeout (Context.background ()) (2 * Time.second()))
+	do! say ("unix-err: "
+		+ (match bad_empty with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
+		+ (match bad_nul with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
+		+ (match bad_abs with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
+		+ (match bad_long with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
+		+ (match bad_backlog with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
+		+ (match missing with | Result.Error e -> to_string (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok") + " | "
+		+ (match missing_ctx with | Result.Error e -> to_string (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok"))
+
+	// Full Unix stream round-trip + brackets
+	let! ul_res = Net.bind_unix_with 64 $"{sock_path}"
+	let ul = Result.get ul_res
+	let! dup = Net.bind_unix $"{sock_path}"
+	let dup_kind = match dup with | Result.Error e -> to_string (Net.error_kind e) | Result.Ok _ -> "ok"
+	let root = Context.background ()
+	let pre_cancel = Context.with_cancel root
+	Context.cancel pre_cancel
+	let pre_au = Net.accept_unix_ctx ul pre_cancel
+	let active = Context.with_timeout root (5 * Time.second())
+	let uc = Result.get (Net.connect_unix_ctx sock_path active)
+	let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+	let us = Result.get us_res
+	let! wu1 = Net.write_unix uc [1ubyte, 2ubyte] (Maybe.Some 5000)
+	let mut ru1_got = 0
+	let mut ru1_acc = 0
+	let mut ru1_ok = true
+	while ru1_ok && ru1_got < 2 do
+		let! chunk = Net.read_unix us (2 - ru1_got) (Maybe.Some 5000)
+		match chunk with
+		| Result.Ok bs ->
+			if bs.length <= 0 then ru1_ok = false
+			else
+				ru1_acc = ru1_acc + sum_of (ref bs)
+				ru1_got = ru1_got + bs.length
+		| Result.Error _ -> ru1_ok = false
+	let wu2 = Net.write_unix_ctx uc [3ubyte] active
+	let ru2 = Net.read_unix_ctx us 1 active
+	let ru2_val = match ru2 with | Result.Ok bs -> if bs.length == 1 then bs[0] as i64 else -100 | Result.Error _ -> -100
+	let sl_b = [4ubyte, 5ubyte]
+	let wu3 = Net.write_slice_unix uc (ref sl_b) (Maybe.Some 5000)
+	let wu4 = Net.write_slice_unix_ctx uc (ref sl_b) active
+	let vp = [ref sl_b, ref sl_b]
+	let wu5 = Net.write_vectored_unix uc (ref vp) (Maybe.Some 5000)
+	let wu6 = Net.write_vectored_unix_ctx uc (ref vp) active
+	let mut ubuf = Array.init 12 (\_ -> 0ubyte)
+	let mut ugot = 0
+	while ugot < 6 do
+		match Net.read_into_unix us (ref mut ubuf[ugot..<6]) (Maybe.Some 5000) with
+		| Result.Ok n -> if n <= 0 then ugot = 100 else ugot = ugot + n
+		| Result.Error _ -> ugot = 100
+	while ugot < 12 do
+		match Net.read_into_unix_ctx us (ref mut ubuf[ugot..<12]) active with
+		| Result.Ok n -> if n <= 0 then ugot = 100 else ugot = ugot + n
+		| Result.Error _ -> ugot = 100
+	let! shu = Net.shutdown_unix uc Net.Write
+	let eof_u = Net.read_into_unix us (ref mut ubuf[0..]) (Maybe.Some 5000)
+	let! _ = Net.close_unix uc
+	let! _ = Net.close_unix us
+	let! _ = Net.close_unix_listener ul
+	let! _ = File.remove $"{sock_path}"
+
+	// Brackets: with_unix_listener + with_unix_connection + with_unix_accepted
+	let p_inner = $"{sock_path}"
+	let! br = Net.with_unix_listener $"{sock_path}" (\l ->
+		Net.with_unix_connection $"{p_inner}" (Maybe.Some 5000) (\c -> IO {
+			let! _ = Net.write_unix c [77ubyte] (Maybe.Some 5000)
+			let! got_b = Net.with_unix_accepted l (Maybe.Some 5000) (\s ->
+				IO.map (\r ->
+					match r with
+					| Result.Ok bs -> if bs.length == 1 then bs[0] as i64 else -1
+					| Result.Error _ -> -1) (Net.read_unix s 1 (Maybe.Some 5000)))
+			return Result.get got_b
+		}))
+	let! _ = File.remove $"{sock_path}"
+	let br_val = match Result.get br with | Result.Ok v -> v | Result.Error _ -> -1
+	let ru1_sum = if ru1_ok then ru1_acc + ru2_val else -1
+	do! say ("unix-ok: " + dup_kind + " " + (match pre_au with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " " + unit_text wu1 + " " + to_string ru1_sum + " " + unit_text wu2 + " " + unit_text wu3 + " " + unit_text wu4 + " " + unit_text wu5 + " " + unit_text wu6 + " " + to_string (sum_of (ref ubuf)) + " " + unit_text shu + " " + count_text eof_u + " " + to_string br_val)
+}
+
+def run_case :: ref string -> own Net.Address -> ref string -> IO<unit>
+fn run_case name address extra =
 	match deref name with
 	| "echo" -> run_echo address
 	| "server" -> run_server ()
@@ -541,16 +660,22 @@ fn run_case name address =
 	| "stale" -> run_stale address
 	| "buffer_io" -> run_buffer_io ()
 	| "e25" -> run_e25 ()
+	| "e23" -> run_e23 extra
 	| _ -> say "unknown case"
 
-/// The case name, the port of the peer, and the peer's host come on three lines of the standard input.
+/// The case name, the port of the peer, and the peer's host (or Unix socket path for "e23") come on three lines of stdin.
 def main :: own unit -> i32 = \() ->
 	let! name = IO.readln ()
 	let! port_text = IO.readln ()
 	let! host_text = IO.readln ()
 	let case = Maybe.default_value "" name
-	let port: Maybe<i64> = Parse.parse (ref (Maybe.default_value "0" port_text))
-	match Net.parse_ip (Maybe.default_value 0 port) (ref (Maybe.default_value "127.0.0.1" host_text)) with
-	| Maybe.None -> do! say "bad target"
-	| Maybe.Some address -> do! run_case (ref case) address
+	let extra = Maybe.default_value "127.0.0.1" host_text
+	if case == "e23" then
+		let dummy = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+		do! run_case (ref case) dummy (ref extra)
+	else
+		let port: Maybe<i64> = Parse.parse (ref (Maybe.default_value "0" port_text))
+		match Net.parse_ip (Maybe.default_value 0 port) (ref extra) with
+		| Maybe.None -> do! say "bad target"
+		| Maybe.Some address -> do! run_case (ref case) address (ref extra)
 	0

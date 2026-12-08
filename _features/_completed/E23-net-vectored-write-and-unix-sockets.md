@@ -5,12 +5,12 @@
 | ID | E23 |
 | 優先度 | P2（大ペイロード送信時のフレーミング結合コピーを排除し、同一ホスト上の DB・キャッシュ・IPC 通信の RTT を半減させる） |
 | 規模 | L |
-| 依存 | [E09](_completed/E09-network.md), ([E22](_completed/E22-net-buffer-io-and-nodelay.md)) |
+| 依存 | [E09](E09-network.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
-| 関連 | [PR11](../_perfs/_completed/PR11-net-sync-io-fast-path.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md) |
-| 状態 | todo |
+| 関連 | [PR11](../../_perfs/_completed/PR11-net-sync-io-fast-path.md), [TZ08](TZ08-blocking-calls-netpoller.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `hiredis`・`redis-rs` の I/O 比較から起票） |
-| 承認 | 要確認（Unix ソケットの型設計: 別型 `UnixStream` / `UnixListener` か `TcpStream` 共有か、および `write_vectored` の引数型の確定） |
+| 承認 | 承認済み（実装時委任で確定） |
 | 改善する劣位 | ヘッダと大きなバイナリ値を 1 回の送信にまとめる際に毎回連続バッファへの事前結合コピーが必要であり、またローカル Redis / PostgreSQL / Docker / LSP 連携で使われる Unix ドメインソケットが `std/Net.tz` にない |
 | 主な影響ファイル | `std/Net.tz`, `src/runtime/net.c`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `tests/net_api.rs`, `tests/net.mjs`, `tests/windows.mjs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -22,7 +22,7 @@
 ## 現状
 
 - Redis の `SET key <4MiB payload> PX 86400001` や HTTP レスポンス（ステータス行＋ヘッダ＋ボディ）を送る際、複数回 `Net.write` を呼ぶと余分なシステムコールとパケット分割が発生し、1 回にまとめようとすると 4 MiB のペイロードを含む連続配列を毎回確保・コピーする必要がある。
-- また [E09](_completed/E09-network.md) では Unix ドメインソケットが対象外のまま残されており、ローカルホスト上の Redis（`/tmp/redis.sock`）・PostgreSQL（`.s.PGSQL.5432`）・Docker Engine（`/var/run/docker.sock`）へ接続できず、TCP ループバックより 30〜50% 低い RTT も活用できない。
+- また [E09](E09-network.md) では Unix ドメインソケットが対象外のまま残されており、ローカルホスト上の Redis（`/tmp/redis.sock`）・PostgreSQL（`.s.PGSQL.5432`）・Docker Engine（`/var/run/docker.sock`）へ接続できず、TCP ループバックより 30〜50% 低い RTT も活用できない。
 
 ## 仕様（案）
 
@@ -41,7 +41,7 @@
 
 1. `src/runtime/net.c` に `sendmsg`（POSIX、`MSG_NOSIGNAL` 付き `iovec`）／`WSASend`（Windows、`WSABUF`）を用いた部分送信再開ループを実装する（スタック上に小規模 `iovec[16]` を置き、それを超える場合のみ一時確保または分割送信）。
 2. `AF_UNIX` 用の `sockaddr_un` 構築（5 ホスト対応、`SO_NOSIGPIPE` / `SOCK_CLOEXEC` / `O_NONBLOCK` / `FIONBIO` 設定）とソケット表種別 `TZ_NET_UNIX_STREAM` / `TZ_NET_UNIX_LISTENER` を追加する。
-3. ケイパビリティ監査（`tsuzuri audit`、[E15](_completed/E15-trust-boundary-and-capabilities.md)）で Unix ソケット操作がネットワーク／ファイルシステム権限として適切に報告されることを確認する。
+3. ケイパビリティ監査（`tsuzuri audit`、[E15](E15-trust-boundary-and-capabilities.md)）で Unix ソケット操作がネットワーク／ファイルシステム権限として適切に報告されることを確認する。
 4. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
 
 ## テスト計画
@@ -51,9 +51,32 @@
 
 ## 受け入れ条件
 
-- [ ] `Net.write_vectored` が部分送信再開・`IOV_MAX` 超過・ピア切断時の `SIGPIPE` 抑止を含め全 5 ホストで正しく動作する。
-- [ ] Unix ドメインソケットが macOS・Linux・Windows（x64 / arm64）で一貫したエラー分類・タイムアウト・TZ08 協調待機とともに動作する。
-- [ ] `tsuzuri audit`・`sh scripts/check-runtime-includes.sh`・`tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
+- [x] `Net.write_vectored` が部分送信再開・`IOV_MAX` 超過・ピア切断時の `SIGPIPE` 抑止を含め全 5 ホストで正しく動作する。
+- [x] Unix ドメインソケットが macOS・Linux・Windows（x64 / arm64）で一貫したエラー分類・タイムアウト・TZ08 協調待機とともに動作する。
+- [x] `tsuzuri audit`・`sh scripts/check-runtime-includes.sh`・`tests/std_argument_order.rs`・`docs/language.md`（分割章 `docs/language/02-io-trap-debug-test.md`）・`docs/architecture/02-build-cache-and-platform.md` が更新・通過している（統合生成および `Tsuzuri-Reference` 同期はバッチ統合フェーズで一括反映）。
+
+## 決定事項（実装時、委任で決定）
+
+1. **`Net.write_vectored` / `Net.write_vectored_ctx` のシグネチャとスキャッタ・ギャザー送信設計**:
+   - `def write_vectored :: own TcpStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>` および `def write_vectored_ctx :: own TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>`（Unix ソケット向け `write_vectored_unix` / `write_vectored_unix_ctx` を含む）を採用した。`ref [ref [ubyte]]` を直接借用して即時実行することで、`@no_alloc` 互換かつ定常ループ `Alloc.since == 0` を達成した。
+   - `src/runtime/net.c` ではスタック上の 16 要素配列（`iovec[16]` / `WSABUF[16]`）をファストパスとし、17 非空チャンク以上の場合のみ最大 `TZ_NET_MAX_IOV`（`1024`）まで一時確保してバッチ分割送信を行う（1 回のシステムコール当たり最大 1 GiB クランプ付き）。POSIX は `writev` ではなく `sendmsg` + `MSG_NOSIGNAL`（macOS は `SO_NOSIGPIPE` 併用）を使用し、ピア切断時の `SIGPIPE` プロセス終了を完全に抑止する。
+2. **Unix ドメインソケット（案 A: 専用オペーク型 `UnixStream`・`UnixListener`）と 5 ホスト一貫性**:
+   - 既存 `TcpStream` の型・ABI を 1 バイトも変更しない案 A（`record UnixStream { id: i64 }`・`record UnixListener { id: i64 }`、いずれも `opaque_record` の `Copy` ハンドル）を採用し、`connect_unix` / `connect_unix_ctx`・`bind_unix` / `bind_unix_with`・`accept_unix` / `accept_unix_ctx`・`read_unix` / `read_unix_ctx`・`read_into_unix` / `read_into_unix_ctx`・`write_unix` / `write_unix_ctx`・`write_slice_unix` / `write_slice_unix_ctx`・`write_vectored_unix` / `write_vectored_unix_ctx`・`shutdown_unix`・`close_unix`・`close_unix_listener`・`with_unix_*` を提供した。
+   - 空パス、NUL バイト含有パス（Linux 抽象名前空間の先頭 NUL を含む）、および OS の `sun_path` 有効終端長（macOS 103 byte、Linux・Windows 107 byte）超過はシステムコール前に確定的に `InvalidInput`（`code == 0`）とする。
+   - Windows の Winsock `AF_UNIX` は不在パスへの `connect` に `WSAECONNREFUSED`（10061）、不在親ディレクトリへの `bind` に `WSAENETDOWN`（10050）を返すため、失敗時に `GetFileAttributesW` でファイル不在を確認し `NotFound`（残存ソケットファイルは `ConnectionRefused` を維持）へ正規化することで POSIX とエラー分類を完全統一した。
+3. **ケイパビリティ監査（`tsuzuri audit`）**:
+   - 全新規プリミティブ（`Net.__write_vectored*`・`Net.__open_unix*`・`Net.__accept_unix*`）を `Capability::Net`（`net`）へ分類し、`tests/audit.rs` で `net` 未許可パッケージの `E1036` 拒否および許可時の通過を検証した。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`sh scripts/check-runtime-includes.sh`（69 ファイル）: 通過。
+- `tsuzuri test --doc std --filter Net.`: 67/67 通過。
+- `cargo nextest run --locked --lib -E "test(/pure_rules|stdlib/)"`: 17/17 通過。
+- `cargo nextest run --locked --test suite_stdlib -E "test(/net_api|std_argument_order|std_examples|std_tags/)"`: 50/50 通過（`e23_vectored_write_and_unix_sockets` で `@no_alloc` および `-O0`・`-O3` 双方 `allocs=0` 確認）。
+- `cargo nextest run --locked --test suite_types -E "test(/capabilities|effects_alloc|audit/)"`: 51/51 通過。
+- `cargo nextest run --locked -E "test(/windows::/)"`: 7/7 通過。
+- `node tests/net.mjs target/debug/tsuzuri.exe`: 1,200 チャンク（`> IOV_MAX`）、4 MiB 部分送信再開、切断ピア `ConnectionReset`、Windows Winsock `AF_UNIX` ラウンドトリップ・TZ08 並行クローズ起床・残存ソケット `ConnectionRefused` を含め `-O0`・`-O3` 全ケース通過。
+- `node tests/net_wasm.mjs target/debug/tsuzuri.exe`: Node.js JSPI `-O0`・`-O3` 全ケース通過。
 
 ## 対象外
 

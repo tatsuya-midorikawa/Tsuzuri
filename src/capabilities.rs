@@ -495,6 +495,12 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         | "Net.__read_ctx"
         | "Net.__read_into_ctx"
         | "Net.__write_ctx"
+        | "Net.__write_vectored"
+        | "Net.__write_vectored_ctx"
+        | "Net.__open_unix"
+        | "Net.__open_unix_ctx"
+        | "Net.__accept_unix"
+        | "Net.__accept_unix_ctx"
         | "Net.__close"
         | "Net.__option" => Net,
         "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"

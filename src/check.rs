@@ -1955,6 +1955,18 @@ pub enum Builtin {
     NetReadIntoCtx,
     /// `Net.__write_ctx :: i32 -> i64 -> ref [ubyte] -> i64 -> i64 -> i64 -> ref Context.Context -> i64` (E25).
     NetWriteCtx,
+    /// `Net.__write_vectored :: i32 -> i64 -> ref [ref [ubyte]] -> i64 -> i64` (E23).
+    NetWriteVectored,
+    /// `Net.__write_vectored_ctx :: i32 -> i64 -> ref [ref [ubyte]] -> ref Context.Context -> i64` (E23).
+    NetWriteVectoredCtx,
+    /// `Net.__open_unix :: i32 -> ref utf8string -> i64 -> i64` (E23).
+    NetOpenUnix,
+    /// `Net.__open_unix_ctx :: i32 -> ref utf8string -> ref Context.Context -> i64` (E23).
+    NetOpenUnixCtx,
+    /// `Net.__accept_unix :: i64 -> i64 -> i64` (E23).
+    NetAcceptUnix,
+    /// `Net.__accept_unix_ctx :: i64 -> ref Context.Context -> i64` (E23).
+    NetAcceptUnixCtx,
     /// `Net.__close :: i32 -> i64 -> i64`: closes a socket or shuts one direction down.
     NetClose,
     /// `Net.__option :: i32 -> i64 -> i64 -> i64` (E22): gets (0) or sets (1) `TCP_NODELAY` on a TCP stream;

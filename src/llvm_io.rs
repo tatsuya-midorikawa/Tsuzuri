@@ -276,6 +276,12 @@ impl FunctionEmitter<'_, '_> {
             Builtin::NetReadIntoCtx => ("read_into_ctx", "i64, ptr, i64, ptr"),
             Builtin::NetWrite => ("write", "i32, i64, ptr, i64, i64, i64, i64, i64"),
             Builtin::NetWriteCtx => ("write_ctx", "i32, i64, ptr, i64, i64, i64, i64, ptr"),
+            Builtin::NetWriteVectored => ("write_vectored", "i32, i64, ptr, i64, i64"),
+            Builtin::NetWriteVectoredCtx => ("write_vectored_ctx", "i32, i64, ptr, i64, ptr"),
+            Builtin::NetOpenUnix => ("open_unix", "i32, ptr, i64, i64"),
+            Builtin::NetOpenUnixCtx => ("open_unix_ctx", "i32, ptr, i64, ptr"),
+            Builtin::NetAcceptUnix => ("accept_unix", "i64, i64"),
+            Builtin::NetAcceptUnixCtx => ("accept_unix_ctx", "i64, ptr"),
             Builtin::NetClose => ("close", "i32, i64"),
             Builtin::NetOption => ("option", "i32, i64, i64"),
             Builtin::NetClassify => ("classify", "i32"),
@@ -290,6 +296,9 @@ impl FunctionEmitter<'_, '_> {
                 | Builtin::NetReadCtx
                 | Builtin::NetReadIntoCtx
                 | Builtin::NetWriteCtx
+                | Builtin::NetWriteVectoredCtx
+                | Builtin::NetOpenUnixCtx
+                | Builtin::NetAcceptUnixCtx
         );
         let ctx_ptr = is_ctx.then(|| {
             let last = parameter_types.len() - 1;
@@ -401,6 +410,45 @@ impl FunctionEmitter<'_, '_> {
                     ctx_ptr.as_ref().unwrap()
                 )
             }
+            Builtin::NetWriteVectored => {
+                let data = self.value("extractvalue %tz.array %arg2, 0");
+                let length = self.value("extractvalue %tz.array %arg2, 1");
+                format!(
+                    "call i64 @tsuzuri_net_write_vectored(i32 %arg0, i64 %arg1, ptr {data}, i64 {length}, i64 %arg3)"
+                )
+            }
+            Builtin::NetWriteVectoredCtx => {
+                let data = self.value("extractvalue %tz.array %arg2, 0");
+                let length = self.value("extractvalue %tz.array %arg2, 1");
+                format!(
+                    "call i64 @tsuzuri_net_write_vectored_ctx(i32 %arg0, i64 %arg1, ptr {data}, i64 {length}, ptr {})",
+                    ctx_ptr.as_ref().unwrap()
+                )
+            }
+            Builtin::NetOpenUnix => {
+                let text = self.value("load %tz.utf8string, ptr %arg1");
+                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                format!(
+                    "call i64 @tsuzuri_net_open_unix(i32 %arg0, ptr {pointer}, i64 {length}, i64 %arg2)"
+                )
+            }
+            Builtin::NetOpenUnixCtx => {
+                let text = self.value("load %tz.utf8string, ptr %arg1");
+                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                format!(
+                    "call i64 @tsuzuri_net_open_unix_ctx(i32 %arg0, ptr {pointer}, i64 {length}, ptr {})",
+                    ctx_ptr.as_ref().unwrap()
+                )
+            }
+            Builtin::NetAcceptUnix => {
+                "call i64 @tsuzuri_net_accept_unix(i64 %arg0, i64 %arg1)".to_owned()
+            }
+            Builtin::NetAcceptUnixCtx => format!(
+                "call i64 @tsuzuri_net_accept_unix_ctx(i64 %arg0, ptr {})",
+                ctx_ptr.as_ref().unwrap()
+            ),
             Builtin::NetClose => "call i64 @tsuzuri_net_close(i32 %arg0, i64 %arg1)".to_owned(),
             Builtin::NetOption => {
                 "call i64 @tsuzuri_net_option(i32 %arg0, i64 %arg1, i64 %arg2)".to_owned()
@@ -420,6 +468,10 @@ impl FunctionEmitter<'_, '_> {
                 | Builtin::NetOpenCtx
                 | Builtin::NetAccept
                 | Builtin::NetAcceptCtx
+                | Builtin::NetOpenUnix
+                | Builtin::NetOpenUnixCtx
+                | Builtin::NetAcceptUnix
+                | Builtin::NetAcceptUnixCtx
                 | Builtin::NetReadInto
                 | Builtin::NetReadIntoCtx
                 | Builtin::NetOption
@@ -436,6 +488,17 @@ impl FunctionEmitter<'_, '_> {
         let known = self.value(format!("icmp ult i64 {offset}, 7"));
         let valid = self.value(format!("or i1 {succeeded}, {known}"));
         self.guard(&valid, TrapKind::BoundsCheck);
+        if matches!(
+            builtin,
+            Builtin::NetOpenUnix
+                | Builtin::NetOpenUnixCtx
+                | Builtin::NetAcceptUnix
+                | Builtin::NetAcceptUnixCtx
+        ) {
+            let non_zero = self.value(format!("icmp ne i64 {result}, 0"));
+            self.guard(&non_zero, TrapKind::BoundsCheck);
+            return result;
+        }
         if let Some(length) = read_into_length {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let within = self.value(format!("icmp sle i64 {result}, {length}"));

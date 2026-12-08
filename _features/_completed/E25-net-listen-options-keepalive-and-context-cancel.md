@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E09](E09-network.md), [TZ07](TZ07-context-errgroup.md), [TZ08](TZ08-blocking-calls-netpoller.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
-| 関連 | [E23](../E23-net-vectored-write-and-unix-sockets.md), [PR21](../../_perfs/_completed/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
+| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [PR21](../../_perfs/_completed/PR21-netpoller-windows-iocp-and-linux-io-uring.md), [PR26](../../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の `Churn` 高並列接続ワークロード検証と `src/runtime/net.c`・`std/Context.tz` の連携調査から起票） |
 | 承認 | 承認済み（実装時委任で確定） |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[E22](E22-net-buffer-io-and-nodelay.md)（`read_into`・`write_slice`・`set_nodelay`）および [E23](../E23-net-vectored-write-and-unix-sockets.md)（`write_vectored`・`AF_UNIX`）と重ならないサーバー運用・制御面のミッシングリンクとして、以下 3 点を `std/Net.tz` に追加する：
+[E22](E22-net-buffer-io-and-nodelay.md)（`read_into`・`write_slice`・`set_nodelay`）および [E23](E23-net-vectored-write-and-unix-sockets.md)（`write_vectored`・`AF_UNIX`）と重ならないサーバー運用・制御面のミッシングリンクとして、以下 3 点を `std/Net.tz` に追加する：
 
 1. **リスナー構成オプション `Net.ListenOptions` と `Net.bind_with`**（`backlog` 指定と安全な `reuse_port`）。
 2. **TCP Keep-Alive 設定 `Net.set_keepalive`**（長寿命 SSE / HTTP/2 / コネクションプールの死活監視）。

@@ -695,6 +695,52 @@ fn run_e25_wasm _unused =
         assert.equal(await within(inst.exports.run_e25_wasm(0n), "run_e25_wasm to finish", callWait), 79n);
       }
     });
+
+    // E23 on wasm32 (`--wasm-feature jspi --wasm-feature net`): `write_vectored` & `write_vectored_ctx` + Unix path checks.
+    await check("e23_vectored_and_unix_wasm", async () => {
+      const e23Dir = join(root, "e23-wasm");
+      mkdirSync(e23Dir, { recursive: true });
+      writeFileSync(join(e23Dir, "Main.tz"), `export def run_e23_wasm :: i64 -> i64
+fn run_e23_wasm _unused =
+    let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let! bound = Net.bind loopback
+    let listener = Result.get bound
+    let root = Context.background ()
+    let active = Context.with_timeout root (5 * Time.second())
+    let client = Result.get (Net.connect_ctx (Net.local_addr listener) active)
+    let server = Result.get (Net.accept_ctx listener active)
+    let empty: [ubyte] = []
+    let a = [11ubyte, 22ubyte]
+    let b = [33ubyte]
+    let parts = [ref empty, ref a, ref empty, ref b]
+    assert (Result.is_ok (ref (Net.write_vectored client (ref parts) (Maybe.Some 5000))))
+    assert (Result.is_ok (ref (Net.write_vectored_ctx client (ref parts) active)))
+    let mut got = 0
+    let mut buf = Array.init 6 (\\_ -> 0ubyte)
+    while got < 6 do
+        match Net.read_into server (ref mut buf[got..<6]) (Maybe.Some 5000) with
+        | Result.Ok n ->
+            assert (n > 0)
+            got = got + n
+        | Result.Error _ -> assert false
+    let! bad_u1 = Net.bind_unix ""
+    let! bad_u2 = Net.bind_unix "a\\u0000b"
+    assert (Result.is_error (ref bad_u1) && Result.is_error (ref bad_u2))
+    let! _ = Net.close client
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    (buf[0] as i64) + (buf[1] as i64) + (buf[2] as i64) + (buf[3] as i64) + (buf[4] as i64) + (buf[5] as i64)
+`);
+      for (const optimization of ["-O0", "-O3"]) {
+        level = optimization;
+        const w = join(root, `e23${optimization}.wasm`);
+        const g = join(root, `e23${optimization}.mjs`);
+        execute(["build", e23Dir, "--target", "wasm32", ...features, optimization, "-o", w]);
+        execute(["build", e23Dir, "--target", "wasm32", ...features, optimization, "--emit", "bindings-js", "-o", g]);
+        const inst = await (await import(`${pathToFileURL(g).href}?e23${optimization}`)).load(readFileSync(w));
+        assert.equal(await within(inst.exports.run_e23_wasm(0n), "run_e23_wasm to finish", callWait), 132n);
+      }
+    });
     assert.deepEqual(failures, [], `Net wasm cases that failed: ${failures.join(", ")}`);
     console.log("Net wasm: sockets on Node.js through JSPI passed at -O0 and -O3");
   }
