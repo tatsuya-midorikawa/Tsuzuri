@@ -1269,6 +1269,14 @@ impl<'a> Renaming<'a> {
             ConstraintName::Function(name, _) => format!("#{}", name.text),
         };
         let ty = self.placed(|| format!("({label})"), |this| this.ty(&constraint.ty));
+        let extra_args = constraint
+            .extra_args
+            .iter()
+            .enumerate()
+            .map(|(index, extra)| {
+                self.placed(|| format!("({label}/{index})"), |this| this.ty(extra))
+            })
+            .collect();
         let name = match &constraint.name {
             ConstraintName::Class(class) => ConstraintName::Class(self.class_name(class)),
             ConstraintName::Function(name, annotation) => ConstraintName::Function(
@@ -1278,7 +1286,11 @@ impl<'a> Renaming<'a> {
                 }),
             ),
         };
-        ConstraintExpr { name, ty }
+        ConstraintExpr {
+            name,
+            ty,
+            extra_args,
+        }
     }
 
     /// The constraints with their names renamed. They are a set, so a canonical renaming puts
@@ -1298,7 +1310,12 @@ impl<'a> Renaming<'a> {
                         annotation.as_deref().map(type_text).unwrap_or_default()
                     ),
                 };
-                format!("{head}<{}>", type_text(&constraint.ty))
+                let args = std::iter::once(&constraint.ty)
+                    .chain(constraint.extra_args.iter())
+                    .map(type_text)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{head}<{args}>")
             };
             constraints.sort_by_cached_key(key);
             if self.resolved.is_some() {
@@ -1994,6 +2011,7 @@ fn add_items(
         // the checker rejects them), so no other class takes the census.
         let constraint_union = |constraint: &ConstraintExpr| {
             has_union(&constraint.ty)
+                || constraint.extra_args.iter().any(has_union)
                 || matches!(&constraint.name, ConstraintName::Function(_, Some(annotation)) if has_union(annotation))
         };
         let searching = canonical

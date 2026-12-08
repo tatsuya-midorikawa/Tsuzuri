@@ -10480,13 +10480,13 @@ impl<'a> Checker<'a> {
         if name.provenance == Provenance::Generated
             && let Some(info) = self.names.functions.get(&name.text)
         {
-            return Ok(self.function(info.id));
+            return Ok(self.function(info.id, name.span));
         }
         self.names.check_path(self.module, &name.text, name.span)?;
         if let Some(path) = self.names.canonical(self.module, &name.text)
             && let Some(id) = self.names.function(self.module, &path, name.span)?
         {
-            return Ok(self.function(id));
+            return Ok(self.function(id, name.span));
         }
         if let Some(builtin) = qualified_builtin(&name.text) {
             return self.builtin(builtin, name.span);
@@ -10523,7 +10523,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(id) = self.names.local_function(self.module, &name.text) {
-            return Ok(self.function(id));
+            return Ok(self.function(id, name.span));
         }
         if let Some(builtin) = Builtin::ALL
             .iter()
@@ -10702,7 +10702,7 @@ impl<'a> Checker<'a> {
                     .objc_super_sends
                     .get(&(export_class.clone(), member.to_owned()))
                 {
-                    return Ok(Some(self.function(id)));
+                    return Ok(Some(self.function(id, span)));
                 }
                 return Err(Diagnostic::of(
                     DiagnosticKind::ObjcSuperUnknownMember,
@@ -10769,13 +10769,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(&id) = self.names.objc_sends.get(&(owner, member.to_owned())) {
-                    return Ok(Some(self.function(id)));
+                    return Ok(Some(self.function(id, span)));
                 }
             }
             if let Some(owner) = self.names.com_interface(self.module, owner_part, span)
                 && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
             {
-                return Ok(Some(self.function(id)));
+                return Ok(Some(self.function(id, span)));
             }
         }
         self.names.check_path(self.module, &path, span)?;
@@ -10811,7 +10811,7 @@ impl<'a> Checker<'a> {
                 if let Some(read_name) = read_name {
                     let read =
                         if let Some(read_id) = self.names.function(self.module, read_name, span)? {
-                            Some(self.function(read_id))
+                            Some(self.function(read_id, span))
                         } else {
                             qualified_builtin(read_name)
                                 .map(|builtin| self.builtin(builtin, expression.span))
@@ -10822,7 +10822,7 @@ impl<'a> Checker<'a> {
                         return Ok(Some((kind, ty)));
                     }
                 }
-                return Ok(Some(self.function(id)));
+                return Ok(Some(self.function(id, span)));
             }
         }
         qualified_builtin(&path)

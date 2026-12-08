@@ -89,6 +89,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "Iter",
+        names: &["Iter"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "Regex",
         names: &["Regex", "RegexText"],
         aliases: &[],

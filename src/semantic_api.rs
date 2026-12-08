@@ -176,9 +176,20 @@ impl ResolvedApi {
     ) -> Result<(), Diagnostic> {
         let kinds = classes.constraint_kinds(expressions, module, names)?;
         for constraint in expressions {
-            let ty = classes.constraint_type(constraint, module, names, &kinds)?;
-            self.annotations
-                .insert(key(constraint.ty.span), expression(&ty, types));
+            if !constraint.extra_args.is_empty() {
+                let it_ty = resolve_type_with_kinds(&constraint.ty, module, names, &kinds)?;
+                self.annotations
+                    .insert(key(constraint.ty.span), expression(&it_ty, types));
+                for extra in &constraint.extra_args {
+                    let extra_ty = resolve_type_with_kinds(extra, module, names, &kinds)?;
+                    self.annotations
+                        .insert(key(extra.span), expression(&extra_ty, types));
+                }
+            } else {
+                let ty = classes.constraint_type(constraint, module, names, &kinds)?;
+                self.annotations
+                    .insert(key(constraint.ty.span), expression(&ty, types));
+            }
             match &constraint.name {
                 ConstraintName::Class(name) => {
                     self.classes.insert(
@@ -316,6 +327,7 @@ pub(in crate::check) fn collect(
                             .map(|ty| Box::new(expression(ty, types))),
                     ),
                     ty: expression(&member.receiver, types),
+                    extra_args: Vec::new(),
                 });
             }
             result
@@ -531,6 +543,7 @@ pub(in crate::check) fn collect(
             let head = ConstraintExpr {
                 name: ConstraintName::Class(declaration.class.clone()),
                 ty: declaration.ty.clone(),
+                extra_args: declaration.extra_args.clone(),
             };
             result.constraints(std::slice::from_ref(&head), name, names, classes, types)?;
             result.constraints(&declaration.constraints, name, names, classes, types)?;

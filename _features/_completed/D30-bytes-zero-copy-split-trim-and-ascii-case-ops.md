@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [C03](C03-slices.md), [D18](D18-unaligned-byte-word-load-store.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
 | 後続 | – |
-| 関連 | [D02](D02-string-library.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C19](../C19-zero-alloc-value-iterator-protocol.md) |
+| 関連 | [D02](D02-string-library.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の `Http.tz` リクエスト・ヘッダ・クエリ解析におけるバイト列操作ボイラープレートの分析から起票） |
 | 承認 | 自律決定（2026-12-08。`std/Bytes.tz` に 12 関数を追加し、`tests/std_argument_order.rs` で最終引数名 `bytes` を統一検証。`split_once`・`strip_prefix`・`strip_suffix` は名前付き領域 `{ r }` で最終引数のみからの借用を契約） |

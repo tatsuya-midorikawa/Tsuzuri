@@ -114,6 +114,13 @@ const MODULES: &[(&str, Kind)] = &[
     ("HashMap", subject(&["HashMap"])),
     ("HashSet", subject(&["HashSet"])),
     ("IO", subject(&["IO"])),
+    (
+        "Iter",
+        text(
+            &["'it", "[]", "utf8string", "string", "Vec"],
+            &["iter", "bytes", "text", "output"],
+        ),
+    ),
     ("Job", subject(&["Job"])),
     (
         "Json",

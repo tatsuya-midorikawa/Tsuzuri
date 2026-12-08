@@ -9404,9 +9404,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                 result = self.exclusive_slice(value, start, end, &during, expression.span)?;
             }
             E::Slice { value, start, end } => {
-                for (place, via) in self.place(value, &during)? {
+                self.last_deref_all_through = false;
+                let places = self.place(value, &during)?;
+                let reborrows_contents = self.checking_contents
+                    && matches!(value.kind, E::Dereference(_))
+                    && self.last_deref_all_through;
+                for (place, via) in places {
                     self.access(&place, &via, Use::Borrow, expression.span)?;
                     self.borrow_event(&place, via.is_empty(), false, expression.span);
+                    if reborrows_contents {
+                        for id in via {
+                            result.loans.insert(id);
+                            result.through.insert(id);
+                        }
+                        continue;
+                    }
                     result
                         .loans
                         .insert(self.loan(place, false, via, expression.span));

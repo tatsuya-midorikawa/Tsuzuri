@@ -64,18 +64,28 @@ impl Classes {
         let mut views: Vec<InstanceView<'_>> = self
             .instances
             .iter()
-            .map(|instance| InstanceView {
-                class: instance.class,
-                head: &instance.head,
-                extra_args: Vec::new(),
-                derived: instance.derived,
-                span: instance.span,
-                methods: instance
-                    .methods
-                    .iter()
-                    .zip(&self.declarations[instance.class].methods)
-                    .map(|((function, _), method)| (*function, method.name.as_str()))
-                    .collect(),
+            .map(|instance| {
+                let (head, extra_args) = if self.declarations[instance.class].name == "Iterator"
+                    && let Type::Tuple(parts) = &instance.head
+                    && let [it_ty, item_ty] = parts.as_slice()
+                {
+                    (it_ty, vec![item_ty])
+                } else {
+                    (&instance.head, Vec::new())
+                };
+                InstanceView {
+                    class: instance.class,
+                    head,
+                    extra_args,
+                    derived: instance.derived,
+                    span: instance.span,
+                    methods: instance
+                        .methods
+                        .iter()
+                        .zip(&self.declarations[instance.class].methods)
+                        .map(|((function, _), method)| (*function, method.name.as_str()))
+                        .collect(),
+                }
             })
             .collect();
         if let Some(&class) = self.names.get("Index") {
@@ -174,6 +184,7 @@ impl Classes {
             index_borrow_mut_instances: Vec::new(),
             assign_instances: Vec::new(),
             assign_heads: BTreeMap::new(),
+            iterator_instances: Vec::new(),
             operator_instances: Vec::new(),
             operator_heads: BTreeMap::new(),
             oei_classes: BTreeSet::new(),
@@ -485,6 +496,33 @@ impl Classes {
                 operation: None,
                 default: None,
             });
+        // C19: `Iterator.next :: ref mut Self -> Maybe<Item>` advances a stack-allocated iterator.
+        let iterator_next = names
+            .std_type(
+                "Maybe",
+                "Maybe",
+                vec![Type::Variable("$item".into())].into(),
+                Span::default(),
+            )
+            .map(|result| Signature {
+                parameters: vec![Type::Reference(Box::new(Type::Variable("a".into())), true)],
+                result,
+            })
+            .map_err(|_| {
+                Diagnostic::of(
+                    DiagnosticKind::StdItemMissing,
+                    "Iterator needs the standard module Maybe",
+                    Span::default(),
+                )
+            });
+        classes.declarations[classes.names["Iterator"]]
+            .methods
+            .push(Method {
+                name: "next".into(),
+                signature: iterator_next,
+                operation: None,
+                default: None,
+            });
         for &ModuleInput {
             name: module,
             program,
@@ -734,14 +772,13 @@ impl Classes {
     ) -> Result<BTreeMap<String, usize>, Diagnostic> {
         let mut kinds = BTreeMap::new();
         for expression in expressions {
-            if let (ConstraintName::Class(name), TypeExprKind::Variable(variable)) =
-                (&expression.name, &expression.ty.kind)
-            {
+            if let ConstraintName::Class(name) = &expression.name {
                 let class = self.resolve(names, module, name)?;
                 let arity = self.declarations[class].arity;
-                if kinds
-                    .insert(variable.clone(), arity)
-                    .is_some_and(|previous| previous != arity)
+                if let TypeExprKind::Variable(variable) = &expression.ty.kind
+                    && kinds
+                        .insert(variable.clone(), arity)
+                        .is_some_and(|previous| previous != arity)
                 {
                     return Err(Diagnostic::of(
                         DiagnosticKind::TypeVariableKindConflict,
@@ -749,9 +786,61 @@ impl Classes {
                         expression.ty.span,
                     ));
                 }
+                for extra in &expression.extra_args {
+                    if let TypeExprKind::Variable(variable) = &extra.kind
+                        && kinds
+                            .insert(variable.clone(), 0)
+                            .is_some_and(|previous| previous != 0)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::TypeVariableKindConflict,
+                            "type variable is constrained at incompatible kinds",
+                            extra.span,
+                        ));
+                    }
+                }
             }
         }
         Ok(kinds)
+    }
+
+    pub(in crate::check) fn extend_determined_variables(
+        &self,
+        determined: &mut Vec<String>,
+        expressions: &[ConstraintExpr],
+        module: &str,
+        names: &Names,
+        kinds: &BTreeMap<String, usize>,
+    ) -> Result<(), Diagnostic> {
+        let iterator_class = self.names["Iterator"];
+        for _ in 0..expressions.len() {
+            let mut added = false;
+            for expression in expressions {
+                let ConstraintName::Class(name) = &expression.name else {
+                    continue;
+                };
+                if self.resolve(names, module, name).ok() != Some(iterator_class)
+                    || expression.extra_args.len() != 1
+                {
+                    continue;
+                }
+                let it_ty = resolve_type_with_kinds(&expression.ty, module, names, kinds)?;
+                if variables(&it_ty).iter().all(|v| determined.contains(v)) {
+                    let item_ty =
+                        resolve_type_with_kinds(&expression.extra_args[0], module, names, kinds)?;
+                    for v in variables(&item_ty) {
+                        if !determined.contains(&v) {
+                            determined.push(v);
+                            added = true;
+                        }
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::check) fn constraint_type(
@@ -763,6 +852,19 @@ impl Classes {
     ) -> Result<Type, Diagnostic> {
         if let ConstraintName::Class(name) = &expression.name {
             let class = self.resolve(names, module, name)?;
+            if class == self.names["Iterator"] {
+                if expression.extra_args.len() != 1 {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedSingleTypeArgument,
+                        "Iterator constraints take two type arguments: Iterator<Self, Item>",
+                        name.span,
+                    ));
+                }
+                let it_ty = resolve_type_with_kinds(&expression.ty, module, names, kinds)?;
+                let item_ty =
+                    resolve_type_with_kinds(&expression.extra_args[0], module, names, kinds)?;
+                return Ok(Type::Tuple(vec![it_ty, item_ty]));
+            }
             if self.declarations[class].arity > 0 {
                 return higher_kinds::resolve_constructor(
                     &expression.ty,
@@ -788,6 +890,15 @@ impl Classes {
                 expressions[MAX_CONSTRAINTS].ty.span,
             ));
         }
+        let kinds = self
+            .constraint_kinds(expressions, module, names)
+            .map_err(|error| {
+                if error.code == "E1016" {
+                    error.recode(DiagnosticKind::UnknownClassInContext)
+                } else {
+                    error
+                }
+            })?;
         expressions
             .iter()
             .map(|expression| {
@@ -801,6 +912,25 @@ impl Classes {
                 let class = self
                     .resolve(names, module, name)
                     .map_err(|error| error.recode(DiagnosticKind::UnknownClassInContext))?;
+                if class == self.names["Iterator"] {
+                    if expression.extra_args.len() != 1 {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ExpectedSingleTypeArgument,
+                            "Iterator constraints take two type arguments: Iterator<Self, Item>",
+                            name.span,
+                        ));
+                    }
+                    let it_ty = resolve_type_with_kinds(&expression.ty, module, names, &kinds)?;
+                    bounded_type(&it_ty, expression.ty.span)?;
+                    let item_ty =
+                        resolve_type_with_kinds(&expression.extra_args[0], module, names, &kinds)?;
+                    bounded_type(&item_ty, expression.extra_args[0].span)?;
+                    return Ok(Constraint {
+                        class,
+                        ty: Type::Tuple(vec![it_ty, item_ty]),
+                        span: name.span,
+                    });
+                }
                 let ty = higher_kinds::resolve_constructor(
                     &expression.ty,
                     self.declarations[class].arity,
@@ -993,6 +1123,11 @@ impl Classes {
             }
             if class.builtin && class.name == "Drop" {
                 return Err("Drop runs by itself when a value is dropped".into());
+            }
+            if class.builtin && class.name == "Iterator" {
+                return Err(
+                    "Iterator has an associated item type and is dispatched statically".into(),
+                );
             }
             let variable = Type::Variable(class.variable.clone());
             if let Some(superclass) = class
@@ -1203,6 +1338,7 @@ impl Classes {
                             kind: TypeExprKind::Variable(class.variable.clone()),
                             span: definition.name.span,
                         },
+                        extra_args: Vec::new(),
                     });
                     let function = functions.len();
                     functions.push((
@@ -1297,6 +1433,7 @@ impl Classes {
                         kind: TypeExprKind::Variable(class.variable.clone()),
                         span,
                     },
+                    extra_args: Vec::new(),
                 }];
                 let function = functions.len();
                 functions.push((
@@ -1350,6 +1487,18 @@ impl Classes {
                 let collected = (|| {
                     let id = self.resolve(names, module, &instance.class)?;
                     let class = &self.declarations[id];
+                    if class.builtin && class.name == "Iterator" {
+                        return self.register_iterator_instance(
+                            id,
+                            module,
+                            instance,
+                            names,
+                            types,
+                            functions,
+                            &mut heads,
+                            &mut overlap_pairs,
+                        );
+                    }
                     if class.builtin && matches!(class.name.as_str(), "Index" | "IndexMut") {
                         return self.register_index_instance(
                             module,
@@ -2172,6 +2321,305 @@ impl Classes {
             origin: current_origin,
         });
         Ok(())
+    }
+
+    /// C19: registers a 2-argument `Iterator<Self, Item>` instance (`next :: ref mut Self -> Maybe<Item>`).
+    /// `Self` uniquely determines `Item`; overlapping `Self` heads and overrides of built-in `for`
+    /// sources are rejected with `E1016`.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn register_iterator_instance(
+        &mut self,
+        class_id: usize,
+        module: &str,
+        instance: &InstanceDecl,
+        names: &Names,
+        types: &TypeContext<'_>,
+        functions: &mut Vec<(String, FunctionDecl)>,
+        heads: &mut BTreeMap<(usize, Option<HeadKey>), Vec<usize>>,
+        overlap_pairs: &mut usize,
+    ) -> Result<(), Diagnostic> {
+        let class_name = "Iterator";
+        let method_name = "next";
+        let self_ty = resolve_type(&instance.ty, module, names)?;
+        bounded_type(&self_ty, instance.ty.span)?;
+        if instance.extra_args.len() != 1 {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExpectedSingleTypeArgument,
+                "Iterator instances take two type arguments: Iterator<Self, Item>",
+                instance.class.span,
+            ));
+        }
+        let item_ty = resolve_type(&instance.extra_args[0], module, names)?;
+        bounded_type(&item_ty, instance.extra_args[0].span)?;
+
+        if matches!(
+            self_ty,
+            Type::Variable(_)
+                | Type::Reference(..)
+                | Type::Array(_)
+                | Type::ArrayView(_)
+                | Type::List(_)
+                | Type::Vec(_)
+                | Type::FixedArray(..)
+                | Type::String
+                | Type::Utf8String
+        ) || Checker::is_any_builtin_type(&self_ty)
+            || self_ty.sequence_element(types).is_some()
+            || self_ty.channel_element(types).is_some()
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::BuiltinInstanceOverride,
+                "built-in instances and marker classes cannot be overridden",
+                instance.class.span,
+            ));
+        }
+        if let Type::Union(union, _) = &self_ty
+            && names.is_anonymous_union(*union)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AnonymousUnionInstance,
+                format!(
+                    "instances cannot be declared for the anonymous union {}; wrap it in a record, or declare a union with named cases",
+                    self_ty.display_with(names)
+                ),
+                instance.class.span,
+            ));
+        }
+        if let Type::Union(union, _) = &item_ty
+            && names.is_anonymous_union(*union)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AnonymousUnionInstance,
+                format!(
+                    "instances cannot be declared for the anonymous union {}; wrap it in a record, or declare a union with named cases",
+                    item_ty.display_with(names)
+                ),
+                instance.extra_args[0].span,
+            ));
+        }
+
+        let kinds = self.constraint_kinds(&instance.constraints, module, names)?;
+        let mut determined = variables(&self_ty);
+        self.extend_determined_variables(
+            &mut determined,
+            &instance.constraints,
+            module,
+            names,
+            &kinds,
+        )?;
+        if variables(&item_ty).iter().any(|v| !determined.contains(v)) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceContextVariable,
+                "Iterator item type may only mention type variables determined by its iterator type",
+                instance.extra_args[0].span,
+            ));
+        }
+        let context = self.resolve_constraints(&instance.constraints, module, names)?;
+        if context.iter().any(|constraint| {
+            variables(&constraint.ty)
+                .iter()
+                .any(|variable| !determined.contains(variable))
+        }) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceContextVariable,
+                "instance context mentions a type variable absent from its head",
+                instance.class.span,
+            ));
+        }
+
+        let current_origin = names.origin(module);
+        validate_orphan_instance(
+            class_name,
+            &[self_ty.clone(), item_ty.clone()],
+            types,
+            names,
+            current_origin,
+            instance.class.span,
+        )?;
+
+        for prev in &self.iterator_instances {
+            *overlap_pairs += 1;
+            if *overlap_pairs > 1024 {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InstanceOverlapLimit,
+                    "instance overlap checking exceeds 1024 pairs",
+                    instance.class.span,
+                ));
+            }
+            let mut inf = Inference::quiet();
+            let subs1: BTreeMap<String, Type> = prev
+                .variables
+                .iter()
+                .map(|v| (v.clone(), inf.fresh()))
+                .collect();
+            let subs2: BTreeMap<String, Type> = determined
+                .iter()
+                .map(|v| (v.clone(), inf.fresh()))
+                .collect();
+            let s1 = substitute(&prev.self_ty, &subs1);
+            let s2 = substitute(&self_ty, &subs2);
+            if inf.unify(&s1, &s2, types, instance.class.span).is_ok() {
+                return Err(overlapping_instance_diagnostic(
+                    class_name,
+                    std::slice::from_ref(&prev.self_ty),
+                    prev.origin,
+                    prev.span,
+                    std::slice::from_ref(&self_ty),
+                    current_origin,
+                    instance.class.span,
+                    types,
+                ));
+            }
+        }
+
+        let mut method_def = None;
+        for definition in &instance.methods {
+            if definition.name.text != method_name {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InstanceUnknownMethod,
+                    format!("unknown method '{}' for {class_name}", definition.name.text),
+                    definition.name.span,
+                ));
+            }
+            if method_def.replace(definition).is_some() {
+                return Err(duplicate(&definition.name));
+            }
+        }
+        let Some(definition) = method_def else {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceMissingMethod,
+                format!("missing method '{class_name}.{method_name}'"),
+                instance.class.span,
+            ));
+        };
+
+        let function_id = functions.len();
+        let fn_decl = iterator_instance_function(
+            &self_ty,
+            &item_ty,
+            definition,
+            format!("$instance.{function_id}.{method_name}"),
+            instance.constraints.clone(),
+            names,
+            types,
+        )?;
+        let maybe_item = names
+            .std_type(
+                "Maybe",
+                "Maybe",
+                vec![item_ty.clone()].into(),
+                definition.name.span,
+            )
+            .expect("validated above");
+        let sig_for_vars = Signature {
+            parameters: vec![Type::Reference(Box::new(self_ty.clone()), true)],
+            result: maybe_item,
+        };
+        let mut sig_vars = variables(&sig_for_vars.as_type());
+        self.extend_determined_variables(
+            &mut sig_vars,
+            &instance.constraints,
+            module,
+            names,
+            &kinds,
+        )?;
+        if definition.name.provenance == Provenance::User {
+            self.user_written_methods.insert(function_id);
+        }
+        functions.push((module.into(), fn_decl));
+
+        self.iterator_instances.push(IteratorInstanceTemplate {
+            self_ty: self_ty.clone(),
+            item_ty: item_ty.clone(),
+            variables: sig_vars.clone(),
+            constraints: context.clone(),
+            span: instance.class.span,
+            origin: current_origin,
+        });
+        let head = Type::Tuple(vec![self_ty, item_ty]);
+        let key = head_constructor(&head);
+        let lookup = key.filter(|_| !head.contains_error());
+        self.instances.push(InstanceTemplate {
+            class: class_id,
+            head,
+            variables: sig_vars.clone(),
+            constraints: context,
+            methods: vec![(
+                function_id,
+                sig_vars.into_iter().map(Type::Variable).collect(),
+            )],
+            span: instance.class.span,
+            origin: current_origin,
+            derived: false,
+        });
+        heads
+            .entry((class_id, key))
+            .or_default()
+            .push(self.instances.len() - 1);
+        self.lookup
+            .entry((class_id, lookup))
+            .or_default()
+            .push(self.instances.len() - 1);
+        Ok(())
+    }
+
+    /// C19: resolves the concrete `Item` type of a closed `Iterator` type `it_ty`.
+    pub(super) fn concrete_iterator_item(
+        &self,
+        it_ty: &Type,
+        types: &TypeContext<'_>,
+        depth: usize,
+    ) -> Option<Type> {
+        if depth >= 64 || is_unknown(it_ty) || !variables(it_ty).is_empty() {
+            return None;
+        }
+        let iterator_class = self.names["Iterator"];
+        for cand in &self.iterator_instances {
+            let mut inf = Inference::quiet();
+            let subs: BTreeMap<String, Type> = cand
+                .variables
+                .iter()
+                .map(|v| (v.clone(), inf.fresh()))
+                .collect();
+            let cand_self = substitute(&cand.self_ty, &subs);
+            if inf.unify(&cand_self, it_ty, types, cand.span).is_err() {
+                continue;
+            }
+            for _ in 0..cand.constraints.len() {
+                let mut progressed = false;
+                for constraint in &cand.constraints {
+                    if constraint.class != iterator_class {
+                        continue;
+                    }
+                    let Type::Tuple(parts) = &constraint.ty else {
+                        continue;
+                    };
+                    let [c_it, c_item] = parts.as_slice() else {
+                        continue;
+                    };
+                    let sub_it = inf.resolve(&substitute(c_it, &subs));
+                    let sub_item_target = inf.resolve(&substitute(c_item, &subs));
+                    if !is_unknown(&sub_item_target) {
+                        continue;
+                    }
+                    let sub_item = self.concrete_iterator_item(&sub_it, types, depth + 1)?;
+                    inf.unify(&sub_item_target, &sub_item, types, cand.span)
+                        .ok()?;
+                    progressed = true;
+                }
+                if !progressed {
+                    break;
+                }
+            }
+            let item = inf.resolve(&substitute(&cand.item_ty, &subs));
+            let mut has_infer = false;
+            map_type(&item, &mut |part| {
+                has_infer |= matches!(part, Type::Infer(_));
+                part.clone()
+            });
+            return (!has_infer).then_some(item);
+        }
+        None
     }
 
     /// NC20 (D1, D4): registers a 2-argument `AddAssign<Target, Rhs>`..`RemAssign<Target, Rhs>`
@@ -4501,11 +4949,49 @@ impl Classes {
                     instance.span,
                 )
                 .ok()?;
-            let substitutions = substitutions
+            if instance.class == self.names["Iterator"] {
+                for _ in 0..instance.constraints.len() {
+                    let mut progressed = false;
+                    for constraint in &instance.constraints {
+                        if constraint.class != instance.class {
+                            continue;
+                        }
+                        let Type::Tuple(parts) = &constraint.ty else {
+                            continue;
+                        };
+                        let [c_it, c_item] = parts.as_slice() else {
+                            continue;
+                        };
+                        let resolved_it = inference.resolve(&substitute(c_it, &substitutions));
+                        let resolved_item = inference.resolve(&substitute(c_item, &substitutions));
+                        if !is_unknown(&resolved_it)
+                            && variables(&resolved_it).is_empty()
+                            && is_unknown(&resolved_item)
+                            && let Some(item) = self.concrete_iterator_item(&resolved_it, types, 0)
+                        {
+                            inference
+                                .unify(&resolved_item, &item, types, instance.span)
+                                .ok()?;
+                            progressed = true;
+                        }
+                    }
+                    if !progressed {
+                        break;
+                    }
+                }
+            }
+            let substitutions: BTreeMap<String, Type> = substitutions
                 .into_iter()
                 .map(|(name, ty)| (name, inference.resolve(&ty)))
                 .collect();
-            Some(substitutions)
+            let mut has_infer = false;
+            for bound in substitutions.values() {
+                map_type(bound, &mut |part| {
+                    has_infer |= matches!(part, Type::Infer(_));
+                    part.clone()
+                });
+            }
+            (!has_infer).then_some(substitutions)
         };
         match indexed
             .then(|| self.instance_candidates(class, ty, types))
@@ -4574,13 +5060,28 @@ impl Classes {
         let mut expressions = Vec::new();
         for constraint in constraints {
             for required in self.normalize(constraint, types)? {
+                let (ty, extra_args) = if self.declarations[required.class].name == "Iterator"
+                    && let Type::Tuple(parts) = &required.ty
+                    && let [it_ty, item_ty] = parts.as_slice()
+                {
+                    (
+                        type_expression(it_ty, types, Span::default()),
+                        vec![type_expression(item_ty, types, Span::default())],
+                    )
+                } else {
+                    (
+                        type_expression(&required.ty, types, Span::default()),
+                        Vec::new(),
+                    )
+                };
                 expressions.push(ConstraintExpr {
                     name: ConstraintName::Class(Ident {
                         text: key_path(&self.declarations[required.class].name),
                         span: Span::default(),
                         provenance: Provenance::Generated,
                     }),
-                    ty: type_expression(&required.ty, types, Span::default()),
+                    ty,
+                    extra_args,
                 });
             }
         }
@@ -4988,6 +5489,20 @@ impl Classes {
                     .any(|(function, _)| *function == caller)
             {
                 return false;
+            }
+            if self.declarations[class].name == "Iterator"
+                && let (Type::Tuple(head_parts), Type::Tuple(ty_parts)) = (&instance.head, ty)
+                && let ([head_self, _], [ty_self, _]) = (head_parts.as_slice(), ty_parts.as_slice())
+            {
+                if head_self == ty_self {
+                    return false;
+                }
+                let mut contains = false;
+                map_type(head_self, &mut |part| {
+                    contains |= part == ty_self;
+                    part.clone()
+                });
+                return contains;
             }
             let mut contains = false;
             map_type(&instance.head, &mut |part| {
@@ -5436,6 +5951,20 @@ impl Classes {
                     format!(
                         "values that move to another tzroutine or thread must be owned; {} contains a reference",
                         constraint.ty.display(types)
+                    ),
+                    constraint.span,
+                ));
+            }
+            if self.declarations[constraint.class].name == "Iterator"
+                && let Type::Tuple(parts) = &constraint.ty
+                && let [it_ty, item_ty] = parts.as_slice()
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    format!(
+                        "no instance for Iterator<{}, {}>",
+                        it_ty.display(types),
+                        item_ty.display(types)
                     ),
                     constraint.span,
                 ));

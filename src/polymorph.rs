@@ -1091,6 +1091,9 @@ pub(super) struct Classes {
     /// keyed uniquely by `(class, Target, Rhs)`.
     assign_instances: Vec<AssignInstanceTemplate>,
     assign_heads: BTreeMap<(usize, Option<HeadKey>, Option<HeadKey>), Vec<usize>>,
+    /// C19: built-in 2-argument value-iterator instances (`Iterator<Self, Item>`),
+    /// keyed uniquely by `Self`.
+    iterator_instances: Vec<IteratorInstanceTemplate>,
     /// NC19: unified arithmetic operator table (`Add`..`Pow` and `Neg`), holding both multi-type
     /// operator extension instances (`Extension`) and non-intrinsic 1-argument instances (`SameType`).
     operator_instances: Vec<OperatorInstanceTemplate>,
@@ -1133,6 +1136,15 @@ pub(super) struct AssignInstanceTemplate {
     variables: Vec<String>,
     constraints: Vec<Constraint>,
     function: usize,
+    span: Span,
+    origin: ModuleOrigin,
+}
+
+pub(super) struct IteratorInstanceTemplate {
+    self_ty: Type,
+    item_ty: Type,
+    variables: Vec<String>,
+    constraints: Vec<Constraint>,
     span: Span,
     origin: ModuleOrigin,
 }
@@ -1217,7 +1229,7 @@ fn borrowed_arithmetic_class(name: &str) -> bool {
 }
 
 /// Built-in class names; they share the type namespace with record types.
-pub(crate) const BUILTIN_CLASSES: [&str; 44] = [
+pub(crate) const BUILTIN_CLASSES: [&str; 45] = [
     "SimdVector",
     "SimdNumeric",
     "SimdNumeric128",
@@ -1262,6 +1274,7 @@ pub(crate) const BUILTIN_CLASSES: [&str; 44] = [
     "MulAssign",
     "DivAssign",
     "RemAssign",
+    "Iterator",
 ];
 
 /// The qualified name of std's `Monoid` class (F15); a program cannot declare a module `Monoid`.
@@ -1459,6 +1472,7 @@ pub(super) fn assign_op_class(op: BinaryOp) -> Option<&'static str> {
 /// across `Index`/`IndexMut`, 1-argument arithmetic, and NC19/NC20 classes.
 pub(super) fn dispatch_positions(class_name: &str, arity: usize) -> &'static [usize] {
     match (class_name, arity) {
+        ("Iterator", 2) => &[0],
         ("Index" | "IndexMut", 3) => &[0, 1],
         ("Add" | "Sub" | "Mul" | "Div" | "Rem" | "Pow", 3) => &[0, 1],
         ("AddAssign" | "SubAssign" | "MulAssign" | "DivAssign" | "RemAssign", 2) => &[0, 1],
@@ -1500,7 +1514,9 @@ fn validate_orphan_instance(
     }
     let args: Vec<String> = header.iter().map(|ty| ty.display_with(names)).collect();
     let header_text = format!("{class_name}<{}>", args.join(", "));
-    let message = if matches!(class_name, "Index" | "IndexMut") {
+    let message = if class_name == "Iterator" {
+        format!("{header_text} needs a type declared in this program as its iterator type")
+    } else if matches!(class_name, "Index" | "IndexMut") {
         format!("{header_text} needs a type declared in this program as its self or key type")
     } else if assign_class_info(class_name).is_some() {
         format!(
@@ -1826,6 +1842,162 @@ fn assign_instance_function(
             span,
             kind: TypeExprKind::Named("unit".into()),
         },
+        constraints,
+        contracts: Default::default(),
+        body: definition.body,
+    })
+}
+
+fn type_supports_target_region(ty: &Type, types: &TypeContext<'_>) -> bool {
+    ty.contains_stored_reference(types)
+        && !ty.reaches_exclusive(types)
+        && match ty {
+            Type::Record(id, _) => types.records[*id].region_count <= 1,
+            Type::Union(id, _) => {
+                !types.unions[*id].is_anonymous() && types.unions[*id].region_count <= 1
+            }
+            _ => false,
+        }
+}
+
+fn annotate_single_region(
+    ty: &Type,
+    expr: TypeExpr,
+    region: &Ident,
+    types: &TypeContext<'_>,
+) -> Option<TypeExpr> {
+    if !ty.carries_loans(types) && polymorph::variables(ty).is_empty() {
+        return Some(expr);
+    }
+    if matches!(ty, Type::Reference(_, false)) || type_supports_target_region(ty, types) {
+        return Some(TypeExpr {
+            span: expr.span,
+            kind: TypeExprKind::Regions(Box::new(expr), vec![region.clone()].into_boxed_slice()),
+        });
+    }
+    if let (Type::Tuple(elem_tys), TypeExprKind::Tuple(elem_exprs)) = (ty, expr.kind) {
+        let mut annotated = Vec::with_capacity(elem_tys.len());
+        for (et, ee) in elem_tys.iter().zip(elem_exprs) {
+            annotated.push(annotate_single_region(et, ee, region, types)?);
+        }
+        return Some(TypeExpr {
+            span: expr.span,
+            kind: TypeExprKind::Tuple(annotated),
+        });
+    }
+    None
+}
+
+fn iterator_instance_function(
+    self_ty: &Type,
+    item_ty: &Type,
+    definition: &Definition,
+    name: String,
+    constraints: Vec<ConstraintExpr>,
+    names: &Names,
+    types: &TypeContext<'_>,
+) -> Result<FunctionDecl, Diagnostic> {
+    let pure = definition.pure;
+    let definition = crate::parser::normalize_definition(definition.clone(), pure, 1)?;
+    if definition.parameters.len() != 1 {
+        return Err(Diagnostic::of(
+            DiagnosticKind::InstanceMethodParameterCount,
+            format!("method '{}' expects 1 parameter", definition.name.text),
+            definition.name.span,
+        ));
+    }
+    let span = definition.name.span;
+    let (sname, smut) = &definition.parameters[0];
+    let a_ident = Ident {
+        text: "a".into(),
+        span,
+        provenance: Provenance::Generated,
+    };
+    let r_ident = Ident {
+        text: "r".into(),
+        span,
+        provenance: Provenance::Generated,
+    };
+    let with_region = |inner: TypeExpr, r: &Ident| TypeExpr {
+        span: inner.span,
+        kind: TypeExprKind::Regions(Box::new(inner), vec![r.clone()].into_boxed_slice()),
+    };
+    let raw_item_expr = type_expression(item_ty, types, span);
+    let annotated_item = if type_supports_target_region(self_ty, types) {
+        if !item_ty.carries_loans(types) {
+            Some((raw_item_expr.clone(), true))
+        } else {
+            annotate_single_region(item_ty, raw_item_expr.clone(), &r_ident, types)
+                .map(|expr| (expr, true))
+        }
+    } else {
+        None
+    };
+    let (regions, self_param_ty, item_expr) = match annotated_item {
+        Some((item_expr, true)) => {
+            let self_inner = with_region(type_expression(self_ty, types, sname.span), &r_ident);
+            let self_ref = with_region(
+                TypeExpr {
+                    span: sname.span,
+                    kind: TypeExprKind::Reference(Box::new(self_inner), true),
+                },
+                &a_ident,
+            );
+            (vec![a_ident, r_ident], self_ref, item_expr)
+        }
+        _ => (
+            Vec::new(),
+            TypeExpr {
+                span: sname.span,
+                kind: TypeExprKind::Reference(
+                    Box::new(type_expression(self_ty, types, sname.span)),
+                    true,
+                ),
+            },
+            raw_item_expr,
+        ),
+    };
+    let self_param = Parameter {
+        name: sname.clone(),
+        mutable: *smut,
+        ty: self_param_ty,
+        json: None,
+    };
+    let _ = names
+        .std_type("Maybe", "Maybe", vec![item_ty.clone()].into(), span)
+        .map_err(|_| {
+            Diagnostic::of(
+                DiagnosticKind::StdItemMissing,
+                "Iterator needs the standard module Maybe",
+                span,
+            )
+        })?;
+    let result = TypeExpr {
+        span,
+        kind: TypeExprKind::Apply(
+            Box::new(Ident {
+                text: "::Maybe.Maybe".into(),
+                span,
+                provenance: Provenance::Generated,
+            }),
+            vec![item_expr].into_boxed_slice(),
+        ),
+    };
+    Ok(FunctionDecl {
+        doc: None,
+        regions,
+        recursion: definition.recursion,
+        name: Ident {
+            text: name,
+            span,
+            provenance: Provenance::Generated,
+        },
+        visibility: Visibility::Public,
+        exported: false,
+        constant: false,
+        pure,
+        parameters: vec![self_param],
+        result,
         constraints,
         contracts: Default::default(),
         body: definition.body,
@@ -2255,6 +2427,8 @@ enum FamilyKind {
     FixedRaw,
     /// D16: `input` is `r64` / `r128` and `output` is `i64` / `i128`.
     RationalInt,
+    /// C19: `input` implements `Iterator<input, output>`.
+    IteratorItem,
 }
 
 impl Checker<'_> {
@@ -2523,7 +2697,7 @@ impl Checker<'_> {
             ));
         }
         if builtin.is_string_search()
-            && !(matches!(self.module, "String" | "Regex")
+            && !(matches!(self.module, "String" | "Regex" | "Iter")
                 && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(
@@ -2865,6 +3039,38 @@ impl Checker<'_> {
     /// phase 1 resolves them only at concrete call sites.
     pub(super) fn solve_families(&mut self, last: bool) -> Result<(), Diagnostic> {
         for family in std::mem::take(&mut self.families) {
+            if matches!(family.kind, FamilyKind::IteratorItem) {
+                let input = self.inference.resolve(&family.input);
+                if input.contains_error() {
+                    continue;
+                }
+                match self.resolve_iterator_item(&input, 0, family.span)? {
+                    Some(item_ty) => {
+                        self.same(&family.output, &item_ty, family.span)?;
+                    }
+                    None if !last && is_unknown(&input) => {
+                        self.families.push(family);
+                    }
+                    None if matches!(input, Type::Infer(_)) => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ConcreteTypeRequired,
+                            "cannot determine the iterator type; annotate a concrete iterator type",
+                            family.span,
+                        ));
+                    }
+                    None => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::NoInstance,
+                            format!(
+                                "no Iterator instance for {}",
+                                input.display_with(self.names)
+                            ),
+                            family.span,
+                        ));
+                    }
+                }
+                continue;
+            }
             if matches!(family.kind, FamilyKind::FixedRaw) {
                 let input = self.inference.resolve(&family.input);
                 match input {
@@ -3030,7 +3236,111 @@ impl Checker<'_> {
         Ok(())
     }
 
-    pub(super) fn function(&mut self, id: usize) -> (TypedExprKind, Type) {
+    /// C19: resolves the unique `Item` type for an `Iterator<it_ty, Item>` in the current
+    /// checker context, using `self.inference` so open inference variables inside `it_ty`
+    /// unify cleanly without variable-ID collisions.
+    pub(in crate::check) fn resolve_iterator_item(
+        &mut self,
+        it_ty: &Type,
+        depth: usize,
+        span: Span,
+    ) -> Result<Option<Type>, Diagnostic> {
+        if depth >= 64 {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceResolutionLimit,
+                "iterator item resolution exceeds depth 64",
+                span,
+            ));
+        }
+        let resolved = self.inference.resolve(it_ty);
+        if resolved.contains_error() {
+            return Ok(Some(Type::Error));
+        }
+        let iterator_class = self.classes.names["Iterator"];
+        let declared = self
+            .function
+            .map_or(&[][..], |id| self.signatures[id].constraints.as_slice());
+        for constraint in declared {
+            if constraint.class == iterator_class
+                && let Type::Tuple(parts) = &constraint.ty
+                && let [c_it, c_item] = parts.as_slice()
+                && self.inference.resolve(c_it) == resolved
+            {
+                return Ok(Some(self.inference.resolve(c_item)));
+            }
+        }
+        if matches!(resolved, Type::Infer(_) | Type::Variable(_)) {
+            return Ok(None);
+        }
+        let was_quiet = self.inference.quiet;
+        self.inference.quiet = true;
+        let mut matched_idx = None;
+        for (idx, cand) in self.classes.iterator_instances.iter().enumerate() {
+            let subs: BTreeMap<String, Type> = cand
+                .variables
+                .iter()
+                .map(|v| (v.clone(), self.inference.fresh()))
+                .collect();
+            let cand_self = substitute(&cand.self_ty, &subs);
+            if self
+                .inference
+                .unifies(&resolved, &cand_self, &self.types, |_| true)
+            {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+        self.inference.quiet = was_quiet;
+        let Some(cand_idx) = matched_idx else {
+            return Ok(None);
+        };
+        let cand_vars = self.classes.iterator_instances[cand_idx].variables.clone();
+        let cand_self_raw = self.classes.iterator_instances[cand_idx].self_ty.clone();
+        let cand_item_raw = self.classes.iterator_instances[cand_idx].item_ty.clone();
+        let cand_constraints = self.classes.iterator_instances[cand_idx]
+            .constraints
+            .clone();
+        let subs: BTreeMap<String, Type> = cand_vars
+            .iter()
+            .map(|v| (v.clone(), self.inference.fresh()))
+            .collect();
+        let cand_self = substitute(&cand_self_raw, &subs);
+        self.inference
+            .unify(&resolved, &cand_self, &self.types, span)?;
+        for _ in 0..cand_constraints.len() {
+            let mut progressed = false;
+            for constraint in &cand_constraints {
+                if constraint.class != iterator_class {
+                    continue;
+                }
+                let Type::Tuple(parts) = &constraint.ty else {
+                    continue;
+                };
+                let [c_it, c_item] = parts.as_slice() else {
+                    continue;
+                };
+                let sub_it = self.inference.resolve(&substitute(c_it, &subs));
+                let sub_item_target = self.inference.resolve(&substitute(c_item, &subs));
+                if !is_unknown(&sub_item_target) {
+                    continue;
+                }
+                let Some(sub_item) = self.resolve_iterator_item(&sub_it, depth + 1, span)? else {
+                    return Ok(None);
+                };
+                self.inference
+                    .unify(&sub_item_target, &sub_item, &self.types, span)?;
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        Ok(Some(
+            self.inference.resolve(&substitute(&cand_item_raw, &subs)),
+        ))
+    }
+
+    pub(super) fn function(&mut self, id: usize, span: Span) -> (TypedExprKind, Type) {
         let scheme = &self.signatures[id];
         if scheme.is_poisoned() {
             self.poisoned = true;
@@ -3043,7 +3353,7 @@ impl Checker<'_> {
                         Box::new(TypedExpr {
                             kind: TypedExprKind::Function(FunctionRef::User(id)),
                             ty: scheme.as_type(),
-                            span: Span::default(),
+                            span,
                         }),
                         Vec::new(),
                     ),
@@ -3066,10 +3376,27 @@ impl Checker<'_> {
             .cloned()
             .zip(types.clone())
             .collect();
+        let iterator_class = self.classes.names["Iterator"];
         // Specialization checks these; a typed hole reads them to keep its candidates sound.
         for constraint in &scheme.constraints {
-            self.call_constraints
-                .push((constraint.class, substitute(&constraint.ty, &substitutions)));
+            let sub_ty = substitute(&constraint.ty, &substitutions);
+            if constraint.class == iterator_class
+                && let Type::Tuple(parts) = &sub_ty
+                && let [c_it, c_item] = parts.as_slice()
+            {
+                self.families.push(Family {
+                    kind: FamilyKind::IteratorItem,
+                    input: c_it.clone(),
+                    output: c_item.clone(),
+                    span,
+                });
+                self.constraints.push(Constraint {
+                    class: iterator_class,
+                    ty: sub_ty.clone(),
+                    span,
+                });
+            }
+            self.call_constraints.push((constraint.class, sub_ty));
         }
         (
             TypedExprKind::GenericFunction(id, types),
@@ -3111,6 +3438,28 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         let declaration = &self.classes.declarations[class];
+        if declaration.builtin && declaration.name == "Iterator" {
+            let _ = declaration.methods[method].signature(span)?;
+            let it_ty = self.inference.fresh();
+            let item_ty = self.inference.fresh();
+            let pair_ty = Type::Tuple(vec![it_ty.clone(), item_ty.clone()]);
+            self.families.push(Family {
+                kind: FamilyKind::IteratorItem,
+                input: it_ty.clone(),
+                output: item_ty.clone(),
+                span,
+            });
+            self.constraints.push(Constraint {
+                class,
+                ty: pair_ty.clone(),
+                span,
+            });
+            let maybe_item = self
+                .names
+                .std_type("Maybe", "Maybe", vec![item_ty].into(), span)?;
+            let sig = Type::function(vec![Type::Reference(Box::new(it_ty), true)], maybe_item);
+            return Ok((TypedExprKind::Method(class, method, pair_ty), sig));
+        }
         let ty = self.inference.fresh();
         let signature = declaration.methods[method].signature(span)?;
         let conventions = declaration.conventions.get(method);
@@ -3567,7 +3916,7 @@ pub(super) fn solve_members(
                         member.span,
                     )?;
                     if let Some(signature) = &member.signature {
-                        let (kind, mut actual) = checker.function(callee);
+                        let (kind, mut actual) = checker.function(callee, member.span);
                         if actual.function_purity() == Some(true)
                             && signature.function_purity() == Some(false)
                         {

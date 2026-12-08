@@ -4754,6 +4754,100 @@ fn find_all_bytes_into re bytes output = fast_find_all_bytes_into re bytes outpu
 def captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]>
 fn captures_bytes re bytes = fast_captures_bytes re bytes
 
+/// Stack-value iterator over successive `(start, end)` UTF-16 code-unit matches in a `string` (C19).
+record Matches { r } {
+	re: ref { r } Regex,
+	text: ref { r } string,
+	start: i64,
+	done: bool,
+	cache: SearchCache
+}
+
+/// Stack-value iterator over successive `(start, end)` byte-offset matches in `[ubyte]` or `utf8string` (C19).
+record ByteMatches { r } {
+	re: ref { r } Regex,
+	bytes: ref { r } [ubyte],
+	start: i64,
+	done: bool,
+	cache: SearchCache
+}
+
+instance Iterator<Matches, (i64 * i64)> {
+	fn next self =
+		if self.done then Maybe.None
+		else
+			let re = self.re
+			let text = self.text
+			let start = self.start
+			match fast_find_utf16 re (ref mut self.cache) text start with
+			| (first, last) ->
+				if first < 0 then
+					self.done = true
+					Maybe.None
+				else
+					let n = text.length
+					if last > first then self.start = last
+					elif last >= n then self.done = true
+					else self.start = last + scalar16 text last % 8
+					Maybe.Some (first, last)
+}
+
+instance Iterator<ByteMatches, (i64 * i64)> {
+	fn next self =
+		if self.done then Maybe.None
+		else
+			let re = self.re
+			let bytes = self.bytes
+			let start = self.start
+			match fast_find_bytes re (ref mut self.cache) bytes start with
+			| (first, last) ->
+				if first < 0 then
+					self.done = true
+					Maybe.None
+				else
+					let n = bytes.length
+					if last > first then self.start = last
+					elif last >= n then self.done = true
+					else self.start = last + scalar_bytes bytes last % 8
+					Maybe.Some (first, last)
+}
+
+/// Stack-value iterator yielding `(start, end)` UTF-16 code-unit ranges of all successive matches in `text` without allocating a result `Vec` or closure per match.
+///
+/// ```tsuzuri run=6
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let text = "1, 22, 333"
+/// let mut width = 0
+/// for (a, b) in Regex.find_iter (ref re) (ref text) do width += b - a
+/// width
+/// ```
+def find_iter { r } :: ref { r } Regex -> ref { r } string -> Matches { r }
+fn find_iter re text = Matches { re, text, start: 0, done: false, cache: empty_search_cache () }
+
+/// Stack-value iterator yielding `(start, end)` UTF-8 byte ranges of all successive matches in `text` without allocating a result `Vec` or closure per match.
+///
+/// ```tsuzuri run=3
+/// let re = Regex.compile "\\d+" |> Result.get
+/// let text = u8"é1 22"
+/// let mut width = 0
+/// for (a, b) in Regex.find_utf8_iter (ref re) (ref text) do width += b - a
+/// width
+/// ```
+def find_utf8_iter { r } :: ref { r } Regex -> ref { r } utf8string -> ByteMatches { r }
+fn find_utf8_iter re text = ByteMatches { re, bytes: Utf8String.as_bytes text, start: 0, done: false, cache: empty_search_cache () }
+
+/// Zero-copy stack-value iterator yielding `(start, end)` byte ranges of all successive matches directly on `bytes`.
+///
+/// ```tsuzuri run=3
+/// let re = Regex.compile "\\bHolmes\\b" |> Result.get
+/// let hay = "Holmes met Holmes and Holmes"B
+/// let mut hits = 0
+/// for _ in Regex.find_bytes_iter (ref re) (ref hay) do hits += 1
+/// hits
+/// ```
+def find_bytes_iter { r } :: ref { r } Regex -> ref { r } [ubyte] -> ByteMatches { r }
+fn find_bytes_iter re bytes = ByteMatches { re, bytes, start: 0, done: false, cache: empty_search_cache () }
+
 // `string` and `utf8string` are `RegexText`s: each method calls the function for that text type.
 instance RegexText<string> {
 	fn is_match re text = Regex.is_match re text

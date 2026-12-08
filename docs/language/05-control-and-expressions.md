@@ -48,11 +48,11 @@ total
 ループ変数 `identifier` は、ループ本体ブロックの内部でのみ有効な不変のローカル変数として束縛されます。終点にその型の最小値（符号なし型の `0` を含む）や最大値が指定されていた場合であっても、
 最終要素を正しく処理した後にループは安全に終了し、整数カウンタのオーバーフロー折り返しによって無限ループに陥る事故は発生しません。
 
-`for pattern in source do body` 構文は、配列、連結リスト、文字列、および整数範囲の要素を走査します。
+`for pattern in source do body` 構文は、配列、連結リスト、`Vec`、文字列、整数範囲、および遅延列 `Seq<'a>`・スタック値反復子 `Iterator<Self, Item>`・チャネル `Channel<'a>`／`ReceiveOnly<'a>` の要素を走査します。
 コレクション式 `source` は最初に 1 回だけ評価され、配列やリストはメモリ格納順、`string` は **UTF-16 コード単位（i16u）** 順、
 `utf8string` は **UTF-8 バイト（ubyte）** 順に順次走査されます。
 これは文字型や Unicode スカラー値の列挙とは異なり、それぞれの型におけるプロパティ `.length` やインデックスアクセスの単位と完全に一致しています。
-なお、現時点で言語に汎用的な `IEnumerable`、シーケンス型 `seq`、`set`、`map`、またはユーザー定義イテレータプロトコルは導入されていません。
+ユーザー定義の反復は、遅延シーケンス `Seq<'a>` または組み込み型クラス `Iterator<Self, Item>`（ヒープ確保ゼロ・単相化直接呼び出し）によって明示的に定義します（[Seq と明示的な反復](#seq-と明示的な反復)・[値型 Iterator と Iter モジュール（C19）](#値型-iterator-と-iter-モジュールc19)を参照）。
 
 整数範囲の構文は `start ..= finish`（終端を含む）・`start ..< finish`（終端を含まない）、またはステップ幅を指定する `start .. step ..= finish`・`start .. step ..< finish` です（A22）。edition 2028 では、始端を含まない `start <.. finish`（終端を含む）と `start <..< finish`（両端を含まない）も書けます（`start` が型の最大値なら 0 回で、`start + 1` を計算しません。`<..`・`<..<` はステップを取りません）。最初の `..` はステップの区切り記号で、2 つ目の演算子が終端の扱いを決めます。演算子のないベアの `..`（`start .. finish`、`start .. step .. finish`）は `..=` と同じ閉区間で、edition 2026（`--warn canonical` で `W1007`）と edition 2028（正準形）が受理し、edition 2027 では `E0004`（`bare_range_in_for_rejected`）で拒否します。範囲の後に続く 2 つ目の範囲演算子が `..=`・`..<` なら `E0002`（`a range takes at most one step`）です。半開の範囲は、正のステップなら `v < finish`、負のステップなら `v > finish` の間だけ列挙し、空でなければ「`finish` の 1 つ手前」を終端とする閉区間のループとして生成します（`ForRange.exclusive`。`0 ..< xs.length` は `xs[i]` の境界検査を省けます）。
 8-bit から 128-bit までのすべての符号付き・符号なし整数型に対応しており、3 つの構成式はすべて同一の型である必要があります（評価順序は start → step → finish の順で 1 回ずつ行われます）。
@@ -786,6 +786,34 @@ let result = Seq.to_array selected
 Seq の内部データ構造は完全にオペークであり、ユーザーコードからのレコード構築、内部フィールドの参照、パターン分解、およびレコード更新構文の適用は禁止されています。シーケンスの `next` 呼び出しは、保持しているクロージャ環境をディープコピーすることなく効率的に呼び出します。
 なお、コンピュテーション式内の `For` 操作は従来どおりビルダーモジュールの API へと展開され、言語組み込みの Seq 反復へと勝手に書き換えられることはありません（展開後の構文木の入れ子に対しても、コンパイラの資源上限である深度 128 が適用されます）。
 
+### 値型 Iterator と Iter モジュール（C19）
+
+`Seq<'a>` が遅延クロージャによる型消去ストリームであるのに対し、組み込み型クラス `Iterator<Self, Item>`（メソッド `Iterator.next :: ref mut Self -> Maybe<Item>`）は、スタック上の状態レコードや共用体をヒープ確保ゼロでインプレース更新する値型反復プロトコルです。反復子型 `Self` が要素型 `Item` を一意に決定し（重複する `Self` ヘッダや組み込み反復対象型の上書きは `E1016`）、関数や条件付きインスタンスでは `Iterator<'it, 'a> => ...`（または `@'it : Iterator<'a>`）で制約できます。`dyn Iterator` による動的ディスパッチは行わず（`E1028`）、すべてコンパイル時に具体型の `next` 関数への直接呼び出しに単相化されます。
+
+```text
+record Counter { current: i64, finish: i64 }
+
+instance Iterator<Counter, i64> {
+    fn next self =
+        if self.current >= self.finish then Maybe.None
+        else
+            let v = self.current
+            self.current = v + 1
+            Maybe.Some v
+}
+
+def range_counter :: own i64 -> own i64 -> Counter
+fn range_counter current finish = Counter { current, finish }
+
+let mut total = 0
+for x in range_counter 0 10 do
+    total += x
+```
+
+- `for pattern in iter do body` は、配列・リスト・`Vec`・文字列・整数範囲・`Seq`・`Channel`／`ReceiveOnly` の既存下降パスを一切変えず、それ以外の型で `iter` が `Iterator<Self, Item>` を実装するとき（または `ref mut Self` が渡されたとき）、スタック局所変数 `$owner` に対する `Iterator.next (ref mut $owner)` の単相化ループへ展開します。値渡し `for x in iter` は非 `Copy` 反復子の所有権を消費してループ終了時（`break` を含む）に 1 回だけ `Drop` を実行し、`for x in ref mut iter` は呼び出し元の反復子状態をインプレースで進めるため `break` 後に残りの要素を引き続き読み進められます（共有参照 `ref Self` は `E1005` で拒否されます）。ユーザー定義 `Iterator` は無限列も表現できるため、`while` と同様に `diverge` 効果を持ちます（一方で確保を行わない反復子と本体は `@no_alloc` を満たします）。
+- 共有借用フィールドを持つ反復子（例: `record ByteLines { r } { bytes: ref { r } [ubyte], pos: i64, done: bool }` や、名前付き region 共用体 `union Token { r }` を返すゼロコピー字句解析器）では、各ステップの排他借用と内部に保持された元バッファの借用寿命が分離されるため、取り出したスライスやトークンを `Vec` 等に集約しても次ステップの `next` と競合せず、かつ元バッファのスコープ外への脱出（`E1013`）や生存中の書き換え（`E1014`）は静的に防止されます。反復子自身のインライン配列を貸し出す lending 反復子では、要素参照の寿命がその反復ステップ内に制限されます。
+- opt-in 標準モジュール `Iter`（`std/Iter.tz`、D-59 準拠で主語が最終引数）は、スタック値生成子（`empty`・`once`・`repeat_n`・`range`・`slice`・`drain_back`・`unfold`）、ゼロコピーのバイト列・文字列走査反復子（`lines_bytes`・`split_byte`・`split_bytes`・`lines_utf8`・`split_utf8`・`chars_utf8`・`chars`・`lines_ranges`・`split_ranges`）、ゼロ確保アダプタ（`take`・`skip`・`step_by`・`enumerate`・`map`・`filter`・`filter_map`・`chain`・`zip`）、および終端消費関数（`next`・`count`・`fold`・`for_each`・`any`・`all`・`find`・`nth`・`last`・`collect_into`・`to_vec`・`to_array`）を提供します。
+
 ### Map / Set
 
 `Map<'key, 'value>` および `Set<'key>` は、常に非 Copy 型として扱われる、所有権付きの順序付き連想配列および集合コンテナです。
@@ -1414,6 +1442,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - 一致は leftmost-first（RE2・Rust の `regex` と同じ）です。範囲 `(start, end)` は半開区間で、`string` は UTF-16 コード単位、`utf8string`（`_utf8`）および `[ubyte]`（`_bytes`）は byte です。`find_at` は `start` より前の文字も `^`・`\b` の判定に使い、範囲外やスカラーの内部の `start` は `None` です。
 - ゼロコピーのバイト列 API（`is_match_bytes`・`find_bytes`・`find_at_bytes`・`find_all_bytes`・`captures_bytes`）は、`ref [ubyte]` を UTF-8 検証コピーなしで直接検索します。不正な UTF-8 バイト列を含む入力でも範囲外アクセスや無限ループを起こさず、不正バイトはいずれの文字・クラス・`.` にも一致しない決定的な 1 バイト単位として処理されます（空一致後は 1 バイト前進します）。
 - 出力バッファ再利用 API（`find_all_into`・`find_all_utf8_into`・`find_all_bytes_into`）は、すべての一致範囲 `(start, end)` を最後の引数 `output: ref mut Vec<(i64 * i64)>` に追記します（D-59 準拠：書き込み先バッファが最終引数）。呼び出し側が `Vec.clear` で再利用することで、事前構築済み DFA またはプレフィルタ高速パスにおいて検索中のヒープ確保をゼロにできます。
+- スタック値反復子 API（`find_iter`・`find_utf8_iter`・`find_bytes_iter`、戻り値はオペークな `Regex.Matches { r }` および `Regex.ByteMatches { r }`）は `Iterator<Self, (i64 * i64)>` を実装し、`for (start, end) in Regex.find_bytes_iter (ref re) (ref bytes) do ...` のように出力 `Vec` や毎要素クロージャを確保せずに一致区間を順次走査できます（C19）。
 - `captures` の要素 0 は全体、要素 k は k 番目の group で、参加しなかった group は `(-1, -1)`、繰り返しの中の group は最後に参加した繰り返しの値です。`find_all` の次の探索は、空でない一致の後はその終わり、空の一致の後は次のスカラーから始めます。`split` は一致の間の部分文字列です。`replace_all` の置換文字列は `${n}` と `$$` だけを展開します。
 - 後方参照、先読み・後読み、名前付き group、atomic group、所有的量指定子、`\G`・`\Z`・`\X`・`\R`・`\K` は `Unsupported` です。資源上限（パターン 65,536 コード単位、繰り返し回数 1,000、group の入れ子 64、命令 10,000、class の区間の合計 65,536（`[...]` は併合・畳み込み・否定の後の区間で数える）、命令数 × 2 ×（group 数 + 1）が 262,144）を超えると `TooLarge` で、どちらもトラップしません。
 - `is_match_text`・`find_text`・`find_at_text`・`find_all_text`・`captures_text`・`replace_all_text`・`split_text` は、テキストの型（`string` か `utf8string`）に応じて `is_match`・… か `is_match_utf8`・… を呼ぶ薄い関数です（型クラス `RegexText`。`std/RegexText.tt` の opt-in のモジュールなので、ユーザーのコードでは `RegexText.RegexText<'s>` と修飾します）。`replace_all_text` の置換文字列は本文と同じ型です。
@@ -1433,7 +1462,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 ### 標準ライブラリの引数の順序
 
-標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Gen`）、`Bytes` のバイト列、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・ライタ・リーダです。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
+標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Iter`・`Gen`）、`Bytes` のバイト列、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・ライタ・リーダです。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
 
 - 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。
 - 対象を持たない関数（`empty`・`init`・`of_array`・`parse` など）は、この規則の外です。借用版の関数（`get_ref`・`foldr` など）は、値渡し版と同じ順序です。

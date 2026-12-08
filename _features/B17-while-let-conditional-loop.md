@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [NS06](_completed/NS06-if-let-conditional-binding.md), [B03](_completed/B03-break-continue.md), ([G03](_completed/G03-warnings.md)) |
 | 後続 | – |
-| 関連 | [B15](B15-let-else-diverging-guard-binding.md), [A42](_completed/A42-mutable-union-match-binding.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
+| 関連 | [B15](B15-let-else-diverging-guard-binding.md), [A42](_completed/A42-mutable-union-match-binding.md), [C19](_completed/C19-zero-alloc-value-iterator-protocol.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` との SLOC 比較と [NS06](_completed/NS06-if-let-conditional-binding.md) で別チケット送りとなっていた `while let` の需要確認から起票） |
 | 承認 | 要確認（`while let` 構文の採用と、[NS06](_completed/NS06-if-let-conditional-binding.md) D6 で懸念された「更新されない純粋変数の無限ループ」に対する警告の確定） |

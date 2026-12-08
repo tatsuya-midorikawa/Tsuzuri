@@ -617,6 +617,7 @@ impl Build<'_> {
             .map(|ty| ConstraintExpr {
                 name: ConstraintName::Class(self.ident(class.name())),
                 ty: polymorph::type_expression(&ty, types, self.span),
+                extra_args: Vec::new(),
             })
             .collect();
         InstanceDecl {

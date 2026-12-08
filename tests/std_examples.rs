@@ -54,6 +54,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("HashSet", 17),
     // E17 merged `write_line` and its alias `writeln` into `writeln`: 14 public functions became 13.
     ("IO", 13),
+    ("Iter", 37),
     ("Job", 4),
     ("Json", 32),
     ("Lapack", 5),
@@ -84,7 +85,7 @@ const FLOORS: &[(&str, usize)] = &[
     // Operator extension instances only; `Rational.*` functions are compiler builtins.
     ("Rational", 0),
     ("ReceiveOnly", 0),
-    ("Regex", 33),
+    ("Regex", 36),
     ("RegexText", 0),
     ("Result", 14),
     ("RwMutex", 0),

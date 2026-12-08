@@ -241,6 +241,7 @@ fn source_entries(module: &str, program: &Program, entries: &mut Entries) {
                 kind: TypeExprKind::Variable(class.variable.text.clone()),
                 span: class.variable.span,
             },
+            extra_args: Vec::new(),
         };
         for method in &class.methods {
             if listed(&method.name.text, method.visibility) {

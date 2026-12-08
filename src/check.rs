@@ -6787,7 +6787,14 @@ fn check_modules_collect(
                 ));
             }
             polymorph::bounded_type(&signature.as_type(), function.name.span)?;
-            let variables = polymorph::variables(&signature.as_type());
+            let mut variables = polymorph::variables(&signature.as_type());
+            classes.extend_determined_variables(
+                &mut variables,
+                &function.constraints,
+                module,
+                &names,
+                &kinds,
+            )?;
             if external_functions.contains_key(&id) {
                 if !variables.is_empty() {
                     return Err(Diagnostic::of(
@@ -7335,10 +7342,29 @@ fn check_modules_collect(
                     .iter()
                     .any(|variable| !variables.contains(variable))
                 {
+                    let span = constraint
+                        .extra_args
+                        .iter()
+                        .find(|extra| {
+                            resolve_type_with_kinds(extra, module, &names, &kinds).is_ok_and(|t| {
+                                polymorph::variables(&t)
+                                    .iter()
+                                    .any(|v| !variables.contains(v))
+                            })
+                        })
+                        .take_if(|_| {
+                            resolve_type_with_kinds(&constraint.ty, module, &names, &kinds)
+                                .is_ok_and(|t| {
+                                    polymorph::variables(&t)
+                                        .iter()
+                                        .all(|v| variables.contains(v))
+                                })
+                        })
+                        .map_or(constraint.ty.span, |extra| extra.span);
                     return Err(Diagnostic::of(
                         DiagnosticKind::TypeVariableAbsentFromSignature,
                         "constraint mentions a type variable absent from the signature",
-                        constraint.ty.span,
+                        span,
                     ));
                 }
                 match &constraint.name {
@@ -7649,8 +7675,29 @@ fn check_modules_collect(
         ) {
             Ok(Some(result)) => {
                 signatures[id].signature.result = result;
-                signatures[id].variables =
-                    polymorph::variables(&signatures[id].signature.as_type());
+                let mut vars = polymorph::variables(&signatures[id].signature.as_type());
+                let iterator_class = classes.names["Iterator"];
+                for _ in 0..signatures[id].constraints.len() {
+                    let mut added = false;
+                    for constraint in &signatures[id].constraints {
+                        if constraint.class == iterator_class
+                            && let Type::Tuple(parts) = &constraint.ty
+                            && let [c_it, c_item] = parts.as_slice()
+                            && polymorph::variables(c_it).iter().all(|v| vars.contains(v))
+                        {
+                            for v in polymorph::variables(c_item) {
+                                if !vars.contains(&v) {
+                                    vars.push(v);
+                                    added = true;
+                                }
+                            }
+                        }
+                    }
+                    if !added {
+                        break;
+                    }
+                }
+                signatures[id].variables = vars;
             }
             Ok(None) => {}
             Err(errors) => {
