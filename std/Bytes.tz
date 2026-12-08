@@ -1,6 +1,8 @@
-// Zero-allocation ASCII integer parsing and formatting directly on byte slices (D20), alongside
-// the compiler's `Bytes.load_*` / `Bytes.store_*` unaligned word builtins (D18). Every function
-// that reads or writes a byte slice takes that slice as its last parameter (D-59).
+// Zero-allocation ASCII integer parsing and formatting (D20) and zero-copy byte slice splitting,
+// prefix/suffix checks, ASCII trimming, and SIMD ASCII case-insensitive comparison (D30),
+// alongside the compiler's `Bytes.load_*` / `Bytes.store_*` unaligned word builtins (D18) and
+// `Bytes.find_*` / `Bytes.rfind_*` search builtins (D25). Every function that reads or writes a
+// byte slice takes that slice as its last parameter (D-59).
 
 private pure def hex_nibble :: own ubyte -> i64u
 fn hex_nibble byte =
@@ -251,3 +253,257 @@ fn write_u64_hex_lower_ascii position value bytes = Bytes.__write_u64_hex_ascii 
 /// ```
 def write_u64_hex_upper_ascii :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
 fn write_u64_hex_upper_ascii position value bytes = Bytes.__write_u64_hex_ascii position value true bytes
+
+private pure def is_ascii_whitespace :: own ubyte -> bool
+fn is_ascii_whitespace byte = byte == 32ubyte || (byte >= 9ubyte && byte <= 13ubyte)
+
+private pure def ascii_lower_byte :: own ubyte -> ubyte
+fn ascii_lower_byte byte = if byte >= 65ubyte && byte <= 90ubyte then byte + 32ubyte else byte
+
+/// Splits `bytes` at the first occurrence of `delimiter`, returning zero-copy slices before and
+/// after the delimiter (excluding `delimiter` itself), or `None` when `delimiter` does not appear.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=host|8080
+/// let addr = "host:8080"B
+/// match Bytes.split_once_byte ':'B (ref addr) with
+/// | Maybe.Some (host, port) ->
+///     $"{Maybe.get (Utf8String.from_slice host)}|{Maybe.get (Utf8String.from_slice port)}"
+/// | Maybe.None -> "none"
+/// ```
+pure def split_once_byte :: own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>
+fn split_once_byte delimiter bytes =
+	match Bytes.find_byte delimiter bytes with
+	| Maybe.Some index ->
+		if index >= 0 && index < bytes.length then
+			Maybe.Some (ref bytes[0 ..< index], ref bytes[index + 1 ..])
+		else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Splits `bytes` at the last occurrence of `delimiter`, returning zero-copy slices before and
+/// after the delimiter (excluding `delimiter` itself), or `None` when `delimiter` does not appear.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=a/b|c.tz
+/// let path = "a/b/c.tz"B
+/// match Bytes.rsplit_once_byte '/'B (ref path) with
+/// | Maybe.Some (dir, file) ->
+///     $"{Maybe.get (Utf8String.from_slice dir)}|{Maybe.get (Utf8String.from_slice file)}"
+/// | Maybe.None -> "none"
+/// ```
+pure def rsplit_once_byte :: own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>
+fn rsplit_once_byte delimiter bytes =
+	match Bytes.rfind_byte delimiter bytes with
+	| Maybe.Some index ->
+		if index >= 0 && index < bytes.length then
+			Maybe.Some (ref bytes[0 ..< index], ref bytes[index + 1 ..])
+		else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Splits `bytes` at the first occurrence of `delimiter`, returning zero-copy slices that borrow
+/// only `bytes` (not `delimiter`), or `None` when `delimiter` does not appear. An empty
+/// `delimiter` matches at offset 0 and returns `Some (ref bytes[0 ..< 0], ref bytes[0 ..])`.
+///
+/// @complexity O(n + m)
+///
+/// ```tsuzuri run=Host|example.com
+/// let header = "Host: example.com"B
+/// match Bytes.split_once ": "B (ref header) with
+/// | Maybe.Some (name, value) ->
+///     $"{Maybe.get (Utf8String.from_slice name)}|{Maybe.get (Utf8String.from_slice value)}"
+/// | Maybe.None -> "none"
+/// ```
+pure def split_once { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])> { r }
+fn split_once delimiter bytes =
+	match Bytes.find_slice delimiter bytes with
+	| Maybe.Some index ->
+		let after = index + delimiter.length
+		if index >= 0 && index <= bytes.length && after >= 0 && after <= bytes.length then
+			Maybe.Some (ref bytes[0 ..< index], ref bytes[after ..])
+		else Maybe.None
+	| Maybe.None -> Maybe.None
+
+/// Whether `bytes` begins with `prefix`. An empty `prefix` always matches.
+///
+/// @complexity O(m)
+///
+/// ```tsuzuri run=true%20false
+/// let line = "GET / HTTP/1.1"B
+/// $"{Bytes.starts_with "GET "B (ref line)} {Bytes.starts_with "POST "B (ref line)}"
+/// ```
+pure def starts_with :: ref [ubyte] -> ref [ubyte] -> bool
+fn starts_with prefix bytes =
+	let n = prefix.length
+	if n >= 0 && n <= bytes.length then ref bytes[0 ..< n] == prefix
+	else false
+
+/// Whether `bytes` ends with `suffix`. An empty `suffix` always matches.
+///
+/// @complexity O(m)
+///
+/// ```tsuzuri run=true%20false
+/// let line = "GET / HTTP/1.1"B
+/// $"{Bytes.ends_with "HTTP/1.1"B (ref line)} {Bytes.ends_with "HTTP/2"B (ref line)}"
+/// ```
+pure def ends_with :: ref [ubyte] -> ref [ubyte] -> bool
+fn ends_with suffix bytes =
+	let n = suffix.length
+	if n <= bytes.length then
+		let cut = bytes.length - n
+		if cut >= 0 && cut <= bytes.length then ref bytes[cut ..] == suffix
+		else false
+	else false
+
+/// Returns the remaining zero-copy subslice of `bytes` after removing leading `prefix`, borrowing
+/// only `bytes` (not `prefix`), or `None` when `bytes` does not start with `prefix`.
+///
+/// @complexity O(m)
+///
+/// ```tsuzuri run=/index
+/// let line = "GET /index"B
+/// match Bytes.strip_prefix "GET "B (ref line) with
+/// | Maybe.Some rest -> Maybe.get (Utf8String.from_slice rest)
+/// | Maybe.None -> u8"none"
+/// ```
+pure def strip_prefix { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }
+fn strip_prefix prefix bytes =
+	let n = prefix.length
+	if n >= 0 && n <= bytes.length then
+		if ref bytes[0 ..< n] == prefix then Maybe.Some (ref bytes[n ..])
+		else Maybe.None
+	else Maybe.None
+
+/// Returns the remaining zero-copy subslice of `bytes` after removing trailing `suffix`, borrowing
+/// only `bytes` (not `suffix`), or `None` when `bytes` does not end with `suffix`.
+///
+/// @complexity O(m)
+///
+/// ```tsuzuri run=GET%20/
+/// let line = "GET / HTTP/1.1"B
+/// match Bytes.strip_suffix " HTTP/1.1"B (ref line) with
+/// | Maybe.Some head -> Maybe.get (Utf8String.from_slice head)
+/// | Maybe.None -> u8"none"
+/// ```
+pure def strip_suffix { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }
+fn strip_suffix suffix bytes =
+	let n = suffix.length
+	if n <= bytes.length then
+		let cut = bytes.length - n
+		if cut >= 0 && cut <= bytes.length then
+			if ref bytes[cut ..] == suffix then Maybe.Some (ref bytes[0 ..< cut])
+			else Maybe.None
+		else Maybe.None
+	else Maybe.None
+
+/// Zero-copy subslice of `bytes` with leading ASCII whitespace (`0x09..=0x0D` and `0x20`) removed.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=[hi%20]
+/// let raw = " \t\r\nhi "B
+/// let trimmed = Bytes.trim_ascii_start (ref raw)
+/// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
+/// ```
+pure def trim_ascii_start :: ref [ubyte] -> ref [ubyte]
+fn trim_ascii_start bytes =
+	let mut start = bytes.length
+	for index in 0 ..< bytes.length do
+		if !(is_ascii_whitespace bytes[index]) then
+			start = index
+			break
+	let first = start
+	if first >= 0 && first <= bytes.length then ref bytes[first ..]
+	else ref bytes[0 ..< 0]
+
+/// Zero-copy subslice of `bytes` with trailing ASCII whitespace (`0x09..=0x0D` and `0x20`) removed.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=[%20hi]
+/// let raw = " hi\t\r\n"B
+/// let trimmed = Bytes.trim_ascii_end (ref raw)
+/// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
+/// ```
+pure def trim_ascii_end :: ref [ubyte] -> ref [ubyte]
+fn trim_ascii_end bytes =
+	let mut stop = 0
+	for index = bytes.length - 1 downto 0 do
+		if !(is_ascii_whitespace bytes[index]) then
+			stop = index + 1
+			break
+	let last = stop
+	if last >= 0 && last <= bytes.length then ref bytes[0 ..< last]
+	else ref bytes[0 ..< 0]
+
+/// Zero-copy subslice of `bytes` with leading and trailing ASCII whitespace (`0x09..=0x0D` and
+/// `0x20`) removed.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=[close]
+/// let raw = " \tclose\r\n"B
+/// let trimmed = Bytes.trim_ascii (ref raw)
+/// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
+/// ```
+pure def trim_ascii :: ref [ubyte] -> ref [ubyte]
+fn trim_ascii bytes = trim_ascii_end (trim_ascii_start bytes)
+
+/// Whether `other` and `bytes` are equal when ASCII letters `A`-`Z` (`0x41..=0x5A`) and `a`-`z`
+/// (`0x61..=0x7A`) are treated as equal. All other bytes (including symbols such as `@`/`\`` and
+/// `[`/`{`, and non-ASCII bytes `0x80..=0xFF`) are compared strictly by value. Compares 16 bytes
+/// per iteration using portable SIMD (`i8ux16`) with a scalar tail.
+///
+/// @complexity O(n)
+///
+/// ```tsuzuri run=true%20false
+/// let header = "Content-Length"B
+/// $"{Bytes.eq_ignore_ascii_case "content-length"B (ref header)} {Bytes.eq_ignore_ascii_case "content-type"B (ref header)}"
+/// ```
+pure def eq_ignore_ascii_case :: ref [ubyte] -> ref [ubyte] -> bool
+fn eq_ignore_ascii_case other bytes =
+	if other.length != bytes.length then false
+	else
+		let chunks = bytes.length >>> 4
+		let v_0: i8ux16 = Simd.splat 0ubyte
+		let v_32: i8ux16 = Simd.splat 32ubyte
+		let v_a: i8ux16 = Simd.splat 97ubyte
+		let v_25: i8ux16 = Simd.splat 25ubyte
+		let mut equal = true
+		for block in 0 ..< chunks do
+			let offset = block <<< 4
+			if offset >= 0 && offset <= other.length - 16 && offset <= bytes.length - 16 then
+				let a: i8ux16 = Simd.load other offset
+				let b: i8ux16 = Simd.load bytes offset
+				let diff = a ^^^ b
+				let same = Simd.eq diff v_0
+				let folded = (a ||| v_32) - v_a
+				let ascii_case = Simd.eq diff v_32 &&& Simd.le folded v_25
+				let ok: mask8x16 = same ||| ascii_case
+				if !(Simd.all ok) then
+					equal = false
+					break
+		if equal then
+			let tail = chunks <<< 4
+			for index in tail ..< bytes.length do
+				if index >= 0 && index < other.length && index < bytes.length then
+					if ascii_lower_byte other[index] != ascii_lower_byte bytes[index] then
+						equal = false
+						break
+		equal
+
+/// Whether `bytes` begins with `prefix` under ASCII case-insensitive comparison (`A`-`Z` folded to
+/// `a`-`z` only). An empty `prefix` always matches.
+///
+/// @complexity O(m)
+///
+/// ```tsuzuri run=true%20false
+/// let auth = "Bearer token123"B
+/// $"{Bytes.starts_with_ignore_ascii_case "bearer "B (ref auth)} {Bytes.starts_with_ignore_ascii_case "basic "B (ref auth)}"
+/// ```
+pure def starts_with_ignore_ascii_case :: ref [ubyte] -> ref [ubyte] -> bool
+fn starts_with_ignore_ascii_case prefix bytes =
+	let n = prefix.length
+	if n >= 0 && n <= bytes.length then eq_ignore_ascii_case prefix (ref bytes[0 ..< n])
+	else false

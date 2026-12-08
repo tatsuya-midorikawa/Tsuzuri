@@ -567,12 +567,8 @@ impl<'a> Walk<'a, '_> {
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
-            TypedExprKind::Slice {
-                value,
-                start: Some(start),
-                end: Some(end),
-            } => {
-                if let Some(counter) = self.slice_proof(value, start, end) {
+            TypedExprKind::Slice { value, start, end } if start.is_some() || end.is_some() => {
+                if let Some(counter) = self.slice_proof(value, start.as_deref(), end.as_deref()) {
                     self.accesses.push((address(expression), counter));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
@@ -606,22 +602,54 @@ impl<'a> Walk<'a, '_> {
         self.window(&target, base, start.checked_add(width))
     }
 
+    /// Whether `bound` is provably in `0..=len(array)` (not a `FromEnd` bound), and the counter
+    /// that the proof assumes; `None` when it is not proved.
+    fn bound_in_range(&self, array: &Target, bound: &TypedExpr) -> Option<Option<usize>> {
+        if let Some(value) = offset_literal(bound) {
+            return (value <= self.facts.min_length(array)).then_some(None);
+        }
+        if length_root(self.module, bound).as_ref() == Some(array) {
+            return Some(None);
+        }
+        let (base, offset) = based(bound)?;
+        if offset <= 1
+            && (self.facts.below_length.get(&base) == Some(array)
+                || self.facts.guarded(base, array))
+        {
+            return Some(None);
+        }
+        self.window(array, base, Some(offset))
+    }
+
     /// Whether `ref value[start .. end]` lies in its array, with the bounds as the typed IR holds
     /// them (an inclusive end `e` is `e + 1`): `b + c1` and `b + c2` with `c1 <= c2` and a window
-    /// of `b` with `k >= c2` (PR15); the counter that the proof assumes.
+    /// of `b` with `k >= c2` (PR15), a prefix `[0 .. end]` / `[.. end]` with `0 <= end <= len`,
+    /// or a suffix `[start ..]` / `[start .. len]` with `0 <= start <= len`; the counter that the
+    /// proof assumes.
     fn slice_proof(
         &self,
         value: &TypedExpr,
-        start: &TypedExpr,
-        end: &TypedExpr,
+        start: Option<&TypedExpr>,
+        end: Option<&TypedExpr>,
     ) -> Option<Option<usize>> {
         let target = self.facts.array_target(value)?;
-        let (base, first) = based(start)?;
-        let (other, last) = based(end)?;
-        if other != base || first > last {
-            return None;
+        let is_zero = |expr: &TypedExpr| offset_literal(expr) == Some(0);
+        let is_len = |expr: &TypedExpr| length_root(self.module, expr).as_ref() == Some(&target);
+        match (start, end) {
+            (None, Some(end)) => self.bound_in_range(&target, end),
+            (Some(start), None) => self.bound_in_range(&target, start),
+            (Some(start), Some(end)) if is_zero(start) => self.bound_in_range(&target, end),
+            (Some(start), Some(end)) if is_len(end) => self.bound_in_range(&target, start),
+            (Some(start), Some(end)) => {
+                let (base, first) = based(start)?;
+                let (other, last) = based(end)?;
+                if other != base || first > last {
+                    return None;
+                }
+                self.window(&target, base, Some(last))
+            }
+            (None, None) => None,
         }
-        self.window(&target, base, Some(last))
     }
 
     /// `Some(counter)` when a live window of `base` on `array` has a slack of `needed` or more,

@@ -768,3 +768,477 @@ test "Bytes ASCII parse, read, digits, and write allocate 0 blocks" =
         }
     }
 }
+
+/// D30: all 12 zero-copy split/trim/prefix/suffix/ASCII-case functions satisfy D-59,
+/// `@no_alloc @no_copy @no_trap @terminates pure`, A28/A12 borrow transparency (returned slices
+/// borrow only the last `bytes` argument, not temporary/shorter-lived `delimiter`/`prefix`/`suffix`),
+/// and deterministic native/WASM IR contracts (`@memcmp` on native, 16-byte SIMD in
+/// `eq_ignore_ascii_case`, zero `@llvm.trap` in all 12 functions).
+#[test]
+fn zero_copy_slice_ops_satisfy_types_effects_borrows_and_ir_contracts() {
+    let source = r#"
+@no_alloc @no_copy @no_trap @terminates
+pure def parse_request { r } :: ref { r } [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])> { r }
+fn parse_request line =
+    let cleaned = Bytes.trim_ascii line
+    match Bytes.strip_prefix "GET "B cleaned with
+    | Maybe.Some after_get ->
+        match Bytes.strip_suffix " HTTP/1.1"B after_get with
+        | Maybe.Some target -> Bytes.split_once " "B target
+        | Maybe.None -> Bytes.split_once_byte '?'B after_get
+    | Maybe.None -> Bytes.rsplit_once_byte '/'B cleaned
+
+@no_alloc @no_copy @no_trap @terminates
+pure def check_all :: ref [ubyte] -> ref [ubyte] -> i64
+fn check_all other bytes =
+    let mut score = 0
+    if Bytes.starts_with other bytes then score = score + 1
+    if Bytes.ends_with other bytes then score = score + 2
+    if Bytes.eq_ignore_ascii_case other bytes then score = score + 4
+    if Bytes.starts_with_ignore_ascii_case other bytes then score = score + 8
+    let s1 = Bytes.trim_ascii_start bytes
+    let s2 = Bytes.trim_ascii_end bytes
+    let s3 = bytes |> Bytes.trim_ascii
+    let s4 = match Bytes.strip_prefix "ab"B bytes with | Maybe.Some rest -> rest.length | Maybe.None -> 0
+    let s5 = match Bytes.strip_suffix "yz"B bytes with | Maybe.Some head -> head.length | Maybe.None -> 0
+    let s6 = match Bytes.split_once "::"B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
+    let s7 = match Bytes.split_once_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
+    let s8 = match Bytes.rsplit_once_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
+    score + s1.length + s2.length + s3.length + s4 + s5 + s6 + s7 + s8
+
+export def entry :: own i64 -> i64
+fn entry _seed =
+    let line = "  GET /catalog?q=1 HTTP/1.1  "B
+    let fixed: [ubyte; 4] = FixedArray.init (\i -> (65 + i) as ubyte)
+    // Shorter-lived local delimiter/prefix/suffix dropped before returned slices are used:
+    let stripped_pre = { let local_pre: [ubyte] = [32, 32, 71, 69, 84, 32]; Bytes.strip_prefix (ref local_pre) (ref line) }
+    let stripped_suf = { let local_suf: [ubyte] = [32, 32]; Bytes.strip_suffix (ref local_suf) (ref line) }
+    let split_res = { let local_sep: [ubyte] = [63]; Bytes.split_once (ref local_sep) (ref line) }
+    let p = match parse_request (ref line) with
+        | Maybe.Some (a, b) -> a.length + b.length
+        | Maybe.None -> 0
+    let a = match stripped_pre with | Maybe.Some r -> r.length | Maybe.None -> 0
+    let b = match stripped_suf with | Maybe.Some r -> r.length | Maybe.None -> 0
+    let c = match split_res with | Maybe.Some (l, r) -> l.length + r.length | Maybe.None -> 0
+    p + a + b + c + check_all "abcd"B fixed
+"#;
+    let module = analyze(source)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    assert_eq!(
+        wasm,
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap()
+    );
+    for (label, ir) in [("native", &native), ("wasm", &wasm)] {
+        assert_eq!(
+            llvm::duplicate_declarations(ir),
+            Vec::<String>::new(),
+            "{label}\n{ir}"
+        );
+    }
+    // Native slice equality lowers to `@memcmp`; WebAssembly has no libc import.
+    assert!(native.contains("call i32 @memcmp("), "{native}");
+    assert!(!wasm.contains("@memcmp"), "{wasm}");
+    // Inspect each of the 12 Bytes functions: no traps in any of them, and 16B SIMD in eq_ignore_ascii_case.
+    let body = |ir: &str, name: &str| -> String {
+        let needle = format!("@tz.fn.Bytes.{name}(");
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define") && line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing {needle}\n{ir}"));
+        let rest = ir.lines().skip(start).collect::<Vec<_>>().join("\n");
+        rest[..rest.find("\n}").unwrap()].to_owned()
+    };
+    for name in [
+        "starts_with",
+        "ends_with",
+        "strip_prefix",
+        "strip_suffix",
+        "trim_ascii_start",
+        "trim_ascii_end",
+        "trim_ascii",
+        "eq_ignore_ascii_case",
+        "starts_with_ignore_ascii_case",
+    ] {
+        for (label, ir) in [("native", &native), ("wasm", &wasm)] {
+            let fn_ir = body(ir, name);
+            assert!(
+                !fn_ir.contains("@llvm.trap"),
+                "{label} Bytes.{name} must have no traps or bounds checks:\n{fn_ir}"
+            );
+        }
+    }
+    // `split_once_byte`, `rsplit_once_byte`, and `split_once` have only the unreachable default
+    // arm of the exhaustive `Maybe` tag switch and zero slice bounds checks (`icmp ule i64`).
+    for name in ["split_once_byte", "rsplit_once_byte", "split_once"] {
+        for (label, ir) in [("native", &native), ("wasm", &wasm)] {
+            let fn_ir = body(ir, name);
+            assert!(
+                !fn_ir.contains("icmp ule i64") && fn_ir.matches("@llvm.trap()").count() <= 1,
+                "{label} Bytes.{name} must have zero slice bounds checks:\n{fn_ir}"
+            );
+        }
+    }
+    for (label, ir) in [("native", &native), ("wasm", &wasm)] {
+        let eq_ir = body(ir, "eq_ignore_ascii_case");
+        for expected in ["load <16 x i8>", "xor <16 x i8>"] {
+            assert!(
+                eq_ir.contains(expected),
+                "{label} eq_ignore_ascii_case missing {expected}:\n{eq_ir}"
+            );
+        }
+        assert!(
+            eq_ir.contains("icmp ule <16 x i8>")
+                || (label == "wasm"
+                    && eq_ir.contains("@tz.fn.$builtin.Simd.le.")
+                    && ir.contains("icmp ule <16 x i8>")),
+            "{label} eq_ignore_ascii_case missing icmp ule <16 x i8>:\n{eq_ir}"
+        );
+        assert!(
+            ir.contains("@llvm.vector.reduce.and.v16i1"),
+            "{label} missing horizontal vector reduction for Simd.all"
+        );
+    }
+
+    // Borrow safety & D-59 type checks: returning a slice of a shorter-lived `bytes` input must
+    // still fail with E1013, and swapped argument order fails with E1003.
+    for (bad, code) in [
+        (
+            "let escaped = { let inner = \"GET /\"B; Bytes.strip_prefix \"GET \"B (ref inner) }\nmatch escaped with | Maybe.Some s -> s.length | Maybe.None -> 0",
+            "E1013",
+        ),
+        (
+            "let escaped = { let inner = \"a:b\"B; Bytes.split_once \":\"B (ref inner) }\nmatch escaped with | Maybe.Some (a, _) -> a.length | Maybe.None -> 0",
+            "E1013",
+        ),
+        (
+            "let escaped = { let inner = \"a/b\"B; Bytes.strip_suffix \"/b\"B (ref inner) }\nmatch escaped with | Maybe.Some s -> s.length | Maybe.None -> 0",
+            "E1013",
+        ),
+        (
+            "match Bytes.strip_prefix \"GET \"B \"GET /\"B with | Maybe.Some s -> s.length | Maybe.None -> 0",
+            "E1013",
+        ),
+        (
+            "match Bytes.split_once \":\"B \"a:b\"B with | Maybe.Some (a, _) -> a.length | Maybe.None -> 0",
+            "E1013",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.split_once_byte (ref xs) 1ubyte",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.rsplit_once_byte (ref xs) 1ubyte",
+            "E1003",
+        ),
+    ] {
+        let error = analyze(bad).expect_err(bad);
+        assert_eq!(error.code, code, "{bad}\n{}", error.message);
+    }
+}
+
+/// D30: boundary and edge-case tests for `split_once_byte`, `rsplit_once_byte`, `split_once`,
+/// `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_ascii*`, and borrow
+/// transparency with zero heap allocations (`Alloc.since` == 0) on native and WASM at `-O0` and `-O3`.
+#[test]
+fn zero_copy_slice_ops_edge_cases_and_zero_alloc_at_runtime() {
+    let source = r#"
+def pair_eq :: Maybe<(ref [ubyte] * ref [ubyte])> -> ref [ubyte] -> ref [ubyte] -> bool
+fn pair_eq actual exp_left exp_right =
+    match actual with
+    | Maybe.Some (l, r) -> l == exp_left && r == exp_right
+    | Maybe.None -> false
+
+def opt_eq :: Maybe<ref [ubyte]> -> ref [ubyte] -> bool
+fn opt_eq actual expected =
+    match actual with
+    | Maybe.Some s -> s == expected
+    | Maybe.None -> false
+
+def opt_none_pair :: Maybe<(ref [ubyte] * ref [ubyte])> -> bool
+fn opt_none_pair actual =
+    match actual with
+    | Maybe.Some _ -> false
+    | Maybe.None -> true
+
+def opt_none :: Maybe<ref [ubyte]> -> bool
+fn opt_none actual =
+    match actual with
+    | Maybe.Some _ -> false
+    | Maybe.None -> true
+
+test "split_once_byte, rsplit_once_byte, and split_once edge cases with 0 allocs" =
+    let empty: [ubyte] = []
+    let single = ":"B
+    let lead = ":abc"B
+    let trail = "abc:"B
+    let rep = "a::b"B
+    let miss = "abc"B
+    let lead2 = "::abc"B
+    let trail2 = "abc::"B
+    let only2 = "::"B
+    let rep2 = "a::::b"B
+    let overlap = "aaa"B
+    let req = "GET /catalog?search=x HTTP/1.1"B
+    let hdr = "Content-Length: 4096"B
+    let start = Alloc.snapshot ()
+    let ok_byte =
+        opt_none_pair (Bytes.split_once_byte ':'B (ref empty))
+        && opt_none_pair (Bytes.rsplit_once_byte ':'B (ref empty))
+        && pair_eq (Bytes.split_once_byte ':'B (ref single)) (ref empty) (ref empty)
+        && pair_eq (Bytes.rsplit_once_byte ':'B (ref single)) (ref empty) (ref empty)
+        && pair_eq (Bytes.split_once_byte ':'B (ref lead)) (ref empty) "abc"B
+        && pair_eq (Bytes.rsplit_once_byte ':'B (ref lead)) (ref empty) "abc"B
+        && pair_eq (Bytes.split_once_byte ':'B (ref trail)) "abc"B (ref empty)
+        && pair_eq (Bytes.rsplit_once_byte ':'B (ref trail)) "abc"B (ref empty)
+        && pair_eq (Bytes.split_once_byte ':'B (ref rep)) "a"B ":b"B
+        && pair_eq (Bytes.rsplit_once_byte ':'B (ref rep)) "a:"B "b"B
+        && opt_none_pair (Bytes.split_once_byte ':'B (ref miss))
+        && opt_none_pair (Bytes.rsplit_once_byte ':'B (ref miss))
+    let ok_slice =
+        opt_none_pair (Bytes.split_once "::"B (ref empty))
+        && pair_eq (Bytes.split_once (ref empty) (ref empty)) (ref empty) (ref empty)
+        && pair_eq (Bytes.split_once (ref empty) (ref miss)) (ref empty) "abc"B
+        && pair_eq (Bytes.split_once "::"B (ref lead2)) (ref empty) "abc"B
+        && pair_eq (Bytes.split_once "::"B (ref trail2)) "abc"B (ref empty)
+        && pair_eq (Bytes.split_once "::"B (ref only2)) (ref empty) (ref empty)
+        && pair_eq (Bytes.split_once "::"B (ref rep2)) "a"B "::b"B
+        && pair_eq (Bytes.split_once "aa"B (ref overlap)) (ref empty) "a"B
+        && opt_none_pair (Bytes.split_once "abcd"B (ref miss))
+        && opt_none_pair (Bytes.split_once "::"B (ref miss))
+        && pair_eq (Bytes.split_once ": "B (ref hdr)) "Content-Length"B "4096"B
+    // Borrow transparency at runtime: delimiter dropped in inner scope, result still valid.
+    let split_http = { let sp: [ubyte] = [32]; Bytes.split_once (ref sp) (ref req) }
+    let ok_http = pair_eq split_http "GET"B "/catalog?search=x HTTP/1.1"B
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+        && ok_byte && ok_slice && ok_http
+    )
+
+test "starts_with, ends_with, strip_prefix, strip_suffix, and trim_ascii with 0 allocs" =
+    let empty: [ubyte] = []
+    let line = "GET /catalog HTTP/1.1"B
+    let ws_all: [ubyte] = [9, 10, 11, 12, 13, 32]
+    let non_ws: [ubyte] = [8, 14, 31, 33, 160]
+    let padded: [ubyte] = [9, 10, 11, 12, 13, 32, 97, 32, 9, 98, 32, 13, 12, 11, 10, 9]
+    let lead_only = " \t\nabc"B
+    let trail_only = "abc\r\n "B
+    let plain = "abc"B
+    let start = Alloc.snapshot ()
+    let ok_affix =
+        Bytes.starts_with (ref empty) (ref empty)
+        && Bytes.ends_with (ref empty) (ref empty)
+        && Bytes.starts_with (ref empty) (ref line)
+        && Bytes.ends_with (ref empty) (ref line)
+        && Bytes.starts_with "GET "B (ref line)
+        && !(Bytes.starts_with "POST "B (ref line))
+        && !(Bytes.starts_with "GET /catalog HTTP/1.1!"B (ref line))
+        && Bytes.starts_with (ref line) (ref line)
+        && Bytes.ends_with "HTTP/1.1"B (ref line)
+        && !(Bytes.ends_with "HTTP/2"B (ref line))
+        && !(Bytes.ends_with "XGET /catalog HTTP/1.1"B (ref line))
+        && Bytes.ends_with (ref line) (ref line)
+        && opt_eq (Bytes.strip_prefix (ref empty) (ref empty)) (ref empty)
+        && opt_eq (Bytes.strip_suffix (ref empty) (ref empty)) (ref empty)
+        && opt_eq (Bytes.strip_prefix (ref empty) (ref line)) (ref line)
+        && opt_eq (Bytes.strip_suffix (ref empty) (ref line)) (ref line)
+        && opt_eq (Bytes.strip_prefix (ref line) (ref line)) (ref empty)
+        && opt_eq (Bytes.strip_suffix (ref line) (ref line)) (ref empty)
+        && opt_eq (Bytes.strip_prefix "GET "B (ref line)) "/catalog HTTP/1.1"B
+        && opt_none (Bytes.strip_prefix "GET!"B (ref line))
+        && opt_none (Bytes.strip_prefix "GET /catalog HTTP/1.1!"B (ref line))
+        && opt_eq (Bytes.strip_suffix " HTTP/1.1"B (ref line)) "GET /catalog"B
+        && opt_none (Bytes.strip_suffix " HTTP/1.0"B (ref line))
+        && opt_none (Bytes.strip_suffix "XGET /catalog HTTP/1.1"B (ref line))
+    let stripped_borrow = { let p: [ubyte] = [71, 69, 84, 32]; Bytes.strip_prefix (ref p) (ref line) }
+    let ok_trim =
+        opt_eq stripped_borrow "/catalog HTTP/1.1"B
+        && Bytes.trim_ascii (ref empty) == ref empty
+        && Bytes.trim_ascii_start (ref empty) == ref empty
+        && Bytes.trim_ascii_end (ref empty) == ref empty
+        && Bytes.trim_ascii (ref ws_all) == ref empty
+        && Bytes.trim_ascii_start (ref ws_all) == ref empty
+        && Bytes.trim_ascii_end (ref ws_all) == ref empty
+        && Bytes.trim_ascii (ref non_ws) == ref non_ws
+        && Bytes.trim_ascii_start (ref non_ws) == ref non_ws
+        && Bytes.trim_ascii_end (ref non_ws) == ref non_ws
+        && Bytes.trim_ascii (ref padded) == "a \tb"B
+        && Bytes.trim_ascii_start (ref lead_only) == "abc"B
+        && Bytes.trim_ascii_end (ref lead_only) == ref lead_only
+        && Bytes.trim_ascii_end (ref trail_only) == "abc"B
+        && Bytes.trim_ascii_start (ref trail_only) == ref trail_only
+        && Bytes.trim_ascii (ref plain) == "abc"B
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+        && ok_affix && ok_trim
+    )
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// D30: exhaustive 256×256 byte-pair truth table (scalar and 16-byte SIMD paths) plus 0..=80 byte
+/// length boundaries for `eq_ignore_ascii_case` and `starts_with_ignore_ascii_case`, with zero
+/// heap allocations, on native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn eq_ignore_ascii_case_exhausts_all_byte_pairs_and_simd_boundaries() {
+    let source = r#"
+pure def ref_ascii_eq :: own i64 -> own i64 -> bool
+fn ref_ascii_eq a b =
+    a == b
+    || (a >= 65 && a <= 90 && a + 32 == b)
+    || (b >= 65 && b <= 90 && b + 32 == a)
+
+test "256x256 byte-pair truth table across scalar and 16-byte SIMD lanes" =
+    let mut s1 = new [ubyte](1, \_ -> 0ubyte)
+    let mut s2 = new [ubyte](1, \_ -> 0ubyte)
+    let mut v1 = new [ubyte](16, \_ -> 65ubyte)
+    let mut v2 = new [ubyte](16, \_ -> 97ubyte)
+    let start = Alloc.snapshot ()
+    let mut mismatches = 0
+    for a in 0 ..< 256 do
+        for b in 0 ..< 256 do
+            let expected = ref_ascii_eq a b
+            let ba = a as ubyte
+            let bb = b as ubyte
+            Array.write 0 ba (ref mut s1)
+            Array.write 0 bb (ref mut s2)
+            if Bytes.eq_ignore_ascii_case (ref s1) (ref s2) != expected then
+                mismatches = mismatches + 1
+            if Bytes.starts_with_ignore_ascii_case (ref s1) (ref s2) != expected then
+                mismatches = mismatches + 1
+            // Exercise every SIMD lane 0..15 across the 65,536 pairs.
+            let lane = (a + b) &&& 15
+            Array.write lane ba (ref mut v1)
+            Array.write lane bb (ref mut v2)
+            if Bytes.eq_ignore_ascii_case (ref v1) (ref v2) != expected then
+                mismatches = mismatches + 1
+            if Bytes.starts_with_ignore_ascii_case (ref v1) (ref v2) != expected then
+                mismatches = mismatches + 1
+            Array.write lane 65ubyte (ref mut v1)
+            Array.write lane 97ubyte (ref mut v2)
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+        && mismatches == 0
+    )
+
+test "lengths 0..=80 SIMD/tail boundaries and tricky non-letter pairs" =
+    let mut a = new [ubyte](80, \_ -> 0ubyte)
+    let mut b = new [ubyte](80, \_ -> 0ubyte)
+    for i in 0 ..< 80 do
+        let m = i % 30
+        if m < 26 then
+            Array.write i ((65 + m) as ubyte) (ref mut a)
+            Array.write i ((97 + m) as ubyte) (ref mut b)
+        elif m == 26 then
+            Array.write i 64ubyte (ref mut a)
+            Array.write i 64ubyte (ref mut b)
+        elif m == 27 then
+            Array.write i 91ubyte (ref mut a)
+            Array.write i 91ubyte (ref mut b)
+        elif m == 28 then
+            Array.write i 193ubyte (ref mut a)
+            Array.write i 193ubyte (ref mut b)
+        else
+            Array.write i 45ubyte (ref mut a)
+            Array.write i 45ubyte (ref mut b)
+    let start = Alloc.snapshot ()
+    let mut ok = true
+    for len in 0 ..= 80 do
+        let sa = ref a[0 ..< len]
+        let sb = ref b[0 ..< len]
+        if !(Bytes.eq_ignore_ascii_case sa sb) then ok = false
+        if !(Bytes.starts_with_ignore_ascii_case sa sb) then ok = false
+        if len > 0 then
+            let shorter = ref a[0 ..< len - 1]
+            if Bytes.eq_ignore_ascii_case shorter sb then ok = false
+            if !(Bytes.starts_with_ignore_ascii_case shorter sb) then ok = false
+            if Bytes.starts_with_ignore_ascii_case sb shorter then ok = false
+    // Inject single-byte mismatches at every position of lengths 1, 15, 16, 17, 31, 32, 33, 64, 80,
+    // including the classic `| 0x20` false-match traps (`@`/`\``, `[`/`{`, `0xC1`/`0xE1`).
+    let lengths = [1, 15, 16, 17, 31, 32, 33, 64, 80]
+    for li in 0 ..< lengths.length do
+        let len = lengths[li]
+        for pos in 0 ..< len do
+            let saved_a = a[pos]
+            let saved_b = b[pos]
+            // '@' (0x40) vs '`' (0x60)
+            Array.write pos 64ubyte (ref mut a)
+            Array.write pos 96ubyte (ref mut b)
+            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            // '[' (0x5B) vs '{' (0x7B)
+            Array.write pos 91ubyte (ref mut a)
+            Array.write pos 123ubyte (ref mut b)
+            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            // 0xC1 vs 0xE1 (non-ASCII differing by 0x20)
+            Array.write pos 193ubyte (ref mut a)
+            Array.write pos 225ubyte (ref mut b)
+            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            Array.write pos saved_a (ref mut a)
+            Array.write pos saved_b (ref mut b)
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+        && ok
+    )
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

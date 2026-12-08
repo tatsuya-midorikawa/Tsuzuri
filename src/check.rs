@@ -7324,6 +7324,49 @@ fn check_modules_collect(
             {
                 constraints.extend(classes.inline_constraints(ty, module, &names)?);
             }
+            let region_sources = if function.regions.is_empty() {
+                None
+            } else {
+                let normalized: Vec<Parameter> = function
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(index, parameter)| {
+                        let mut parameter = parameter.clone();
+                        if let TypeExprKind::Own(inner) = &parameter.ty.kind {
+                            parameter.ty = (**inner).clone();
+                        } else if let TypeExprKind::Mut(inner) = &parameter.ty.kind {
+                            parameter.ty = TypeExpr {
+                                kind: TypeExprKind::Reference(inner.clone(), true),
+                                span: parameter.ty.span,
+                            };
+                        } else if reads.get(index) == Some(&true) {
+                            parameter.ty = TypeExpr {
+                                kind: TypeExprKind::Reference(
+                                    Box::new(parameter.ty.clone()),
+                                    false,
+                                ),
+                                span: parameter.ty.span,
+                            };
+                        }
+                        parameter
+                    })
+                    .collect();
+                regions::contract_parts(
+                    &function.regions,
+                    &normalized,
+                    &function.result,
+                    module,
+                    &names,
+                    types,
+                )
+                .ok()
+                .filter(|contracts| {
+                    contracts.callbacks.is_empty()
+                        && contracts.slots.as_ref().is_none_or(|slots| !slots.writes)
+                })
+                .and_then(|contracts| contracts.result)
+            };
             default_reads.insert(id, reads.clone());
             Ok(Scheme {
                 pure: function.pure,
@@ -7341,6 +7384,7 @@ fn check_modules_collect(
                         }
                     })
                     .collect(),
+                region_sources,
                 variables,
                 constraints,
                 members,
