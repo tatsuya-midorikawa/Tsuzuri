@@ -761,22 +761,36 @@ impl Checker<'_> {
                 }),
             _ => arguments.len() == 1,
         };
-        if !single_stage || !self.loan_free(result) {
-            let constant = borrowed.iter().any(|index| {
+        let region_sources = match &callee.kind {
+            TypedExprKind::Function(FunctionRef::User(id))
+            | TypedExprKind::GenericFunction(id, _) => self.signatures[*id].region_sources.as_ref(),
+            _ => None,
+        };
+        let loan_free = self.loan_free(result);
+        let (safe, escaping): (Vec<_>, Vec<_>) = borrowed.into_iter().partition(|&index| {
+            single_stage
+                && (loan_free
+                    || region_sources.is_some_and(|sources| {
+                        !sources
+                            .iter()
+                            .any(|slot| slot.iter().any(|(param, _)| *param == index))
+                    }))
+        });
+        for index in safe {
+            make_operand(&mut arguments[index]);
+        }
+        if !escaping.is_empty() {
+            let constant = escaping.iter().any(|index| {
                 matches!(operand_kind(&mut arguments[*index]), TypedExprKind::Borrow(value, _)
                     if constant_id(value).is_some_and(|id| self.names.constants.contains(&id)))
             });
-            if !constant {
-                return Ok(());
+            if constant {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ConstTemporaryBorrowEscapes,
+                    "a temporary const borrow cannot escape or cross application stages; bind the constant with let first",
+                    span,
+                ));
             }
-            return Err(Diagnostic::of(
-                DiagnosticKind::ConstTemporaryBorrowEscapes,
-                "a temporary const borrow cannot escape or cross application stages; bind the constant with let first",
-                span,
-            ));
-        }
-        for index in borrowed {
-            make_operand(&mut arguments[index]);
         }
         Ok(())
     }

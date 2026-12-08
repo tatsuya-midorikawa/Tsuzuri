@@ -764,11 +764,7 @@ impl Scan {
             {
                 self.indexes = true;
             }
-            TypedExprKind::Slice {
-                start: Some(_),
-                end: Some(_),
-                ..
-            } => {
+            TypedExprKind::Slice { start, end, .. } if start.is_some() || end.is_some() => {
                 self.indexes = true;
             }
             TypedExprKind::Block { bindings, .. } => {
@@ -2255,5 +2251,28 @@ mod tests {
                 ("lent_mut", &[false]),
             ],
         );
+    }
+
+    #[test]
+    fn prefix_and_suffix_slices_are_proven_when_bounded() {
+        let source = "\
+@no_trap
+def bounded :: ref [ubyte] -> own i64 -> i64
+fn bounded xs n =
+    let a = if n >= 0 && n <= xs.length then (ref xs[0 ..< n]).length + (ref xs[n ..]).length else 0
+    let b = if n >= 0 && n < xs.length then (ref xs[0 ..< n]).length + (ref xs[n + 1 ..]).length else 0
+    let c = (ref xs[0 ..< 0]).length
+    a + b + c";
+        crate::analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for bad in [
+            "@no_trap\ndef f :: ref [ubyte] -> own i64 -> i64\nfn f xs n = if n >= 0 && n <= xs.length then (ref xs[n + 1 ..]).length else 0",
+            "@no_trap\ndef f :: ref [ubyte] -> own i64 -> i64\nfn f xs n = if n <= xs.length then (ref xs[0 ..< n]).length else 0",
+            "@no_trap\ndef f :: ref [ubyte] -> i64\nfn f xs = (ref xs[^1 ..]).length",
+            "@no_trap\ndef f :: ref [ubyte] -> i64\nfn f xs = (ref xs[1 ..]).length",
+        ] {
+            let err =
+                crate::analyze_with_edition(bad, crate::syntax::Edition::LATEST).expect_err(bad);
+            assert_eq!(err.code, "E1031", "{bad}\n{}", err.message);
+        }
     }
 }
