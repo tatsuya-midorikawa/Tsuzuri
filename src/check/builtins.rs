@@ -168,6 +168,11 @@ impl Builtin {
         Self::NetRead,
         Self::NetReadInto,
         Self::NetWrite,
+        Self::NetOpenCtx,
+        Self::NetAcceptCtx,
+        Self::NetReadCtx,
+        Self::NetReadIntoCtx,
+        Self::NetWriteCtx,
         Self::NetClose,
         Self::NetOption,
         Self::NetClassify,
@@ -728,6 +733,11 @@ impl Builtin {
             Self::NetRead => "Net.__read",
             Self::NetReadInto => "Net.__read_into",
             Self::NetWrite => "Net.__write",
+            Self::NetOpenCtx => "Net.__open_ctx",
+            Self::NetAcceptCtx => "Net.__accept_ctx",
+            Self::NetReadCtx => "Net.__read_ctx",
+            Self::NetReadIntoCtx => "Net.__read_into_ctx",
+            Self::NetWriteCtx => "Net.__write_ctx",
             Self::NetClose => "Net.__close",
             Self::NetOption => "Net.__option",
             Self::NetClassify => "Net.__classify",
@@ -1359,8 +1369,24 @@ impl Builtin {
                 Concrete(Type::I64),
                 Vec::new(),
             ),
-            Self::NetResolve | Self::NetOpen | Self::NetAccept | Self::NetRead => {
+            Self::NetResolve
+            | Self::NetOpen
+            | Self::NetAccept
+            | Self::NetRead
+            | Self::NetOpenCtx
+            | Self::NetAcceptCtx
+            | Self::NetReadCtx => {
                 let integers = |count: usize| vec![Concrete(Type::I64); count];
+                let context_ref = || {
+                    Reference(
+                        Box::new(BuiltinType::Std {
+                            module: "Context",
+                            name: "Context",
+                            args: Vec::new(),
+                        }),
+                        false,
+                    )
+                };
                 let parameters = match self {
                     Self::NetResolve => vec![
                         Reference(Box::new(Concrete(Type::Utf8String)), false),
@@ -1369,7 +1395,20 @@ impl Builtin {
                     Self::NetOpen => {
                         [vec![Concrete(Type::Integer(32, true))], integers(4)].concat()
                     }
+                    Self::NetOpenCtx => [
+                        vec![Concrete(Type::Integer(32, true))],
+                        integers(3),
+                        vec![context_ref()],
+                    ]
+                    .concat(),
                     Self::NetAccept => integers(2),
+                    Self::NetAcceptCtx => vec![Concrete(Type::I64), context_ref()],
+                    Self::NetReadCtx => [
+                        vec![Concrete(Type::Integer(32, true))],
+                        integers(2),
+                        vec![context_ref()],
+                    ]
+                    .concat(),
                     _ => [vec![Concrete(Type::Integer(32, true))], integers(3)].concat(),
                 };
                 (
@@ -1381,7 +1420,7 @@ impl Builtin {
                     Vec::new(),
                 )
             }
-            Self::NetReadInto => (
+            Self::NetReadInto | Self::NetReadIntoCtx => (
                 vec![
                     Concrete(Type::I64),
                     Reference(
@@ -1390,12 +1429,23 @@ impl Builtin {
                         ))))),
                         true,
                     ),
-                    Concrete(Type::I64),
+                    if self == Self::NetReadIntoCtx {
+                        Reference(
+                            Box::new(BuiltinType::Std {
+                                module: "Context",
+                                name: "Context",
+                                args: Vec::new(),
+                            }),
+                            false,
+                        )
+                    } else {
+                        Concrete(Type::I64)
+                    },
                 ],
                 Concrete(Type::I64),
                 Vec::new(),
             ),
-            Self::NetWrite => (
+            Self::NetWrite | Self::NetWriteCtx => (
                 vec![
                     Concrete(Type::Integer(32, true)),
                     Concrete(Type::I64),
@@ -1406,7 +1456,18 @@ impl Builtin {
                     Concrete(Type::I64),
                     Concrete(Type::I64),
                     Concrete(Type::I64),
-                    Concrete(Type::I64),
+                    if self == Self::NetWriteCtx {
+                        Reference(
+                            Box::new(BuiltinType::Std {
+                                module: "Context",
+                                name: "Context",
+                                args: Vec::new(),
+                            }),
+                            false,
+                        )
+                    } else {
+                        Concrete(Type::I64)
+                    },
                 ],
                 Concrete(Type::I64),
                 Vec::new(),

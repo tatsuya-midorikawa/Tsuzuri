@@ -26,6 +26,8 @@
       return named(code in errno ? code : CLOSED.has(code) ? "EPIPE" : code.startsWith("ERR_") ? "EINVAL" : "EIO");
     };
     const TIMED_OUT = named("ETIMEDOUT");
+    const INTERRUPTED = status(6, 0);
+    const UNSUPPORTED_OPT = status(4, errno.ENOPROTOOPT ?? errno.ENOTSUP ?? 0);
     const BAD_HANDLE = status(4, errno.EBADF);
     const INVALID = status(4, 0);
     const PENDING = status(7, 0);
@@ -111,6 +113,57 @@
       const wake = () => { clearTimeout(timer); entry.waiters.delete(wake); release(entry); resolve(true); };
       if (deadline !== Infinity) timer = setTimeout(() => { entry.waiters.delete(wake); release(entry); resolve(false); }, Math.max(0, Math.ceil(deadline - performance.now())));
       entry.waiters.add(wake);
+    });
+    const ctxWaiters = new Map();
+    let precheckCtx = 0;
+    let precheckWhy = 0;
+    function ctxWake(ctxPtr, why) {
+      ctxPtr >>>= 0;
+      precheckCtx = ctxPtr;
+      precheckWhy = why | 0;
+      if (precheckWhy === 0) return;
+      const set = ctxWaiters.get(ctxPtr);
+      if (set !== undefined) {
+        for (const wake of [...set]) wake(precheckWhy);
+      }
+    }
+    function takePrecheck(ctxPtr) {
+      const why = precheckCtx === ctxPtr ? precheckWhy : 0;
+      precheckCtx = 0;
+      precheckWhy = 0;
+      return why;
+    }
+    function addCtxWaiter(ctxPtr, wake) {
+      let set = ctxWaiters.get(ctxPtr);
+      if (set === undefined) {
+        set = new Set();
+        ctxWaiters.set(ctxPtr, set);
+      }
+      set.add(wake);
+    }
+    function removeCtxWaiter(ctxPtr, wake) {
+      const set = ctxWaiters.get(ctxPtr);
+      if (set !== undefined) {
+        set.delete(wake);
+        if (set.size === 0) ctxWaiters.delete(ctxPtr);
+      }
+    }
+    // Waits until the entry changes (0) or `ctxPtr` is cancelled (1) or expires (2).
+    const sleepCtx = (entry, ctxPtr) => new Promise((resolve) => {
+      retain(entry);
+      let settled = false;
+      const finish = (code) => {
+        if (settled) return;
+        settled = true;
+        entry.waiters.delete(onEntry);
+        removeCtxWaiter(ctxPtr, onCtx);
+        release(entry);
+        resolve(code);
+      };
+      const onEntry = () => finish(0);
+      const onCtx = (why) => finish(why === 1 ? 1 : 2);
+      entry.waiters.add(onEntry);
+      addCtxWaiter(ctxPtr, onCtx);
     });
     const deadlineOf = (timeout) => (timeout < 0n ? Infinity : performance.now() + Number(timeout));
     // Destroys every socket of the instance: what a discarded instance leaves would stay bound and keep Node alive.
@@ -215,15 +268,22 @@
     const streamNames = (socket, peer) => names(record(socket.localAddress ?? "", socket.localPort ?? 0), peer);
     // Connects a new socket: the entry once it is connected, or a status. The peer's half-close does not end our writing
     // (`allowHalfOpen`), as a received FIN does not natively.
-    function connectSocket(meta, high, low, timeout) {
+    function connectSocket(meta, high, low, timeout, ctxPtr = 0) {
       const socket = new net.Socket({ allowHalfOpen: true });
       const entry = streamEntry(socket, familyOf(meta));
       const host = hostOf(meta, high, low);
       const port = portOf(meta);
       making.add(entry);
       const settled = new Promise((resolve) => {
-        const done = (outcome) => { clearTimeout(timer); making.delete(entry); resolve(outcome); };
+        const onCtx = (why) => { socket.destroy(); done(why === 1 ? INTERRUPTED : TIMED_OUT); };
+        const done = (outcome) => {
+          clearTimeout(timer);
+          if (ctxPtr !== 0) removeCtxWaiter(ctxPtr, onCtx);
+          making.delete(entry);
+          resolve(outcome);
+        };
         const timer = timeout >= 0n ? setTimeout(() => { socket.destroy(); done(TIMED_OUT); }, Number(timeout)) : undefined;
+        if (ctxPtr !== 0) addCtxWaiter(ctxPtr, onCtx);
         socket.once("connect", () => { entry.names = streamNames(socket, record(host, port)); done(0n); });
         socket.once("error", (error) => done(failed(error)));
       });
@@ -324,17 +384,19 @@
       return -failed(error);
     }
 
-    // op 0 connects, 1 listens, 2 binds a UDP socket. A handle, or the negated status.
+    // op 0 connects, 1 listens, 2 binds a UDP socket, 3 listens with backlog, 4 listens with backlog + reuse_port.
     async function open(pointer, operation, meta, high, low, timeout) {
       pointer >>>= 0;
       deliver(pointer, undefined);
-      if (operation < 0 || operation > 2) return -INVALID;
+      if (operation < 0 || operation > 4) return -INVALID;
+      if ((operation === 3 || operation === 4) && timeout < 1n) return -INVALID;
+      if (operation === 4) return -UNSUPPORTED_OPT;
       const host = hostOf(meta, high, low);
       const port = portOf(meta);
       const family = familyOf(meta);
       if (operation === 0) {
         if (timeout === 0n) return -TIMED_OUT;
-        const { entry, settled } = connectSocket(meta, high, low, timeout);
+        const { entry, settled } = connectSocket(meta, high, low, timeout, 0);
         const outcome = await settled;
         if (outcome !== 0n) return -outcome;
         if (!owner.alive) {
@@ -346,14 +408,15 @@
         deliver(pointer, entry.names);
         return handle;
       }
-      if (operation === 1) {
+      if (operation === 1 || operation === 3) {
+        const maxQueue = operation === 1 ? ACCEPT_QUEUE : Number(timeout > 65535n ? 65535n : timeout);
         const server = net.createServer({ pauseOnConnect: true, allowHalfOpen: true });
         const entry = { kind: 2, server, family, holds: 1, waiters: new Set(), queue: [], error: undefined, names: undefined };
         making.add(entry);
         // A connection that is not taken yet is not read, but it may still fail, and that must not be an unhandled event.
         server.on("connection", (socket) => {
           socket.on("error", () => {});
-          if (entry.queue.length >= ACCEPT_QUEUE) {
+          if (entry.queue.length >= maxQueue) {
             socket.resetAndDestroy();
             return;
           }
@@ -366,7 +429,7 @@
           server.once("error", refused);
           server.once("listening", listening);
           try {
-            server.listen({ host, port, exclusive: true, ipv6Only: family === 6, backlog: ACCEPT_QUEUE });
+            server.listen({ host, port, exclusive: true, ipv6Only: family === 6, backlog: maxQueue });
           } catch (error) {
             refused(error);
           }
@@ -582,15 +645,138 @@
       return 0n;
     }
 
+    async function openCtx(pointer, operation, meta, high, low, ctxPtr) {
+      pointer >>>= 0;
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      deliver(pointer, undefined);
+      if (operation !== 0) return -INVALID;
+      if (initialWhy === 1) return -INTERRUPTED;
+      if (initialWhy === 2) return -TIMED_OUT;
+      const { entry, settled } = connectSocket(meta, high, low, -1n, ctxPtr);
+      const outcome = await settled;
+      if (outcome !== 0n) return -outcome;
+      if (!owner.alive) {
+        entry.socket.destroy();
+        return -INVALID;
+      }
+      release(entry);
+      const handle = register(entry);
+      deliver(pointer, entry.names);
+      return handle;
+    }
+
+    async function acceptCtx(pointer, handle, ctxPtr) {
+      pointer >>>= 0;
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      deliver(pointer, undefined);
+      const entry = find(handle, 2);
+      if (entry === undefined) return -BAD_HANDLE;
+      if (initialWhy === 1) return -INTERRUPTED;
+      if (initialWhy === 2) return -TIMED_OUT;
+      for (;;) {
+        const taken = takeConnection(pointer, entry);
+        if (taken !== undefined) return taken;
+        if (find(handle, 2) !== entry) return -BAD_HANDLE;
+        const waited = await sleepCtx(entry, ctxPtr);
+        if (waited === 1) return -INTERRUPTED;
+        if (waited === 2) return -TIMED_OUT;
+      }
+    }
+
+    async function readCtx(pointer, operation, handle, maximum, ctxPtr) {
+      pointer >>>= 0;
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      deliver(pointer, undefined);
+      if ((operation !== 0 && operation !== 1) || maximum < 1n || maximum > 16777216n) return INVALID;
+      const kind = operation === 0 ? 1 : 3;
+      const entry = find(handle, kind);
+      if (entry === undefined) return BAD_HANDLE;
+      if (initialWhy === 1) return INTERRUPTED;
+      if (initialWhy === 2) return TIMED_OUT;
+      for (;;) {
+        const result = readNow(pointer, operation, entry, maximum);
+        if (result !== undefined) return result;
+        if (find(handle, kind) !== entry) return BAD_HANDLE;
+        const waited = await sleepCtx(entry, ctxPtr);
+        if (waited === 1) return INTERRUPTED;
+        if (waited === 2) return TIMED_OUT;
+      }
+    }
+
+    async function readIntoCtx(handle, pointer, length, ctxPtr) {
+      pointer >>>= 0;
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      if (length < 0n) return -INVALID;
+      const entry = find(handle, 1);
+      if (entry === undefined) return -BAD_HANDLE;
+      if (initialWhy === 1) return -INTERRUPTED;
+      if (initialWhy === 2) return -TIMED_OUT;
+      if (length === 0n) return 0n;
+      if (pointer === 0) return -INVALID;
+      const maximum = length > 1073741824n ? 1073741824 : Number(length);
+      for (;;) {
+        if (find(handle, 1) !== entry) return -BAD_HANDLE;
+        if (!owner.alive) return -INVALID;
+        const memory = memoryOf(owner);
+        if (pointer > memory.byteLength || maximum > memory.byteLength - pointer) return -INVALID;
+        const destination = new Uint8Array(memory, pointer, maximum);
+        const result = takeStreamInto(entry, destination, maximum);
+        if (typeof result === "bigint") return -result;
+        if (result !== undefined) return BigInt(result);
+        const waited = await sleepCtx(entry, ctxPtr);
+        if (waited === 1) return -INTERRUPTED;
+        if (waited === 2) return -TIMED_OUT;
+      }
+    }
+
+    async function writeCtx(operation, handle, data, length, meta, high, low, ctxPtr) {
+      data >>>= 0;
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      if ((operation !== 0 && operation !== 1) || length < 0n) return INVALID;
+      const entry = find(handle, operation === 0 ? 1 : 3);
+      if (entry === undefined) return BAD_HANDLE;
+      if (initialWhy === 1) return INTERRUPTED;
+      if (initialWhy === 2) return TIMED_OUT;
+      const bytes = copyOf(data, length);
+      if (operation === 1) {
+        if (bytes.length > 65536) return named("EMSGSIZE");
+        return portOf(meta) === 0 ? ZERO_PORT : new Promise((resolve) => sendDatagram(entry, bytes, meta, high, low, resolve));
+      }
+      if (entry.error !== undefined) return failed(entry.error);
+      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
+      retain(entry);
+      let onCtx;
+      const cancelled = new Promise((resolve) => {
+        onCtx = (why) => resolve(why === 1 ? INTERRUPTED : TIMED_OUT);
+        addCtxWaiter(ctxPtr, onCtx);
+      });
+      const written = new Promise((resolve) => entry.socket.write(bytes, (error) => resolve(error ? failed(error) : 0n)));
+      return Promise.race([written, cancelled]).finally(() => {
+        removeCtxWaiter(ctxPtr, onCtx);
+        release(entry);
+      });
+    }
+
     function option(operation, handle, value) {
-      if (operation !== 0 && operation !== 1) return -INVALID;
+      if (operation < 0 || operation > 2) return -INVALID;
       if (operation === 1 && value !== 0n && value !== 1n) return -INVALID;
+      if (operation === 2 && value !== -1n && (value < 1n || value > 2147483647n)) return -INVALID;
       const entry = find(handle, 1);
       if (entry === undefined) return -BAD_HANDLE;
       if (operation === 0) return entry.noDelay ? 1n : 0n;
-      const enabled = value !== 0n;
-      entry.socket.setNoDelay(enabled);
-      entry.noDelay = enabled;
+      if (operation === 1) {
+        const enabled = value !== 0n;
+        entry.socket.setNoDelay(enabled);
+        entry.noDelay = enabled;
+        return 0n;
+      }
+      if (value < 0n) entry.socket.setKeepAlive(false);
+      else entry.socket.setKeepAlive(true, Number(value));
       return 0n;
     }
 
@@ -652,10 +838,16 @@
     return Object.assign(Object.create(null), {
       resolve: suspending(guardAsync(lookup, failed)),
       open: suspending(guardAsync(open, negated)),
+      open_ctx: suspending(guardAsync(openCtx, negated)),
       accept: suspending(guardAsync(accept, negated)),
+      accept_ctx: suspending(guardAsync(acceptCtx, negated)),
       read: suspending(guardAsync(read, failed)),
+      read_ctx: suspending(guardAsync(readCtx, failed)),
       read_into: suspending(guardAsync(readInto, negated)),
+      read_into_ctx: suspending(guardAsync(readIntoCtx, negated)),
       write: suspending(guardAsync(write, failed)),
+      write_ctx: suspending(guardAsync(writeCtx, failed)),
+      ctx_wake: ctxWake,
       try_accept: guard(tryAccept, negated),
       try_read: guard(tryRead, failed),
       close: guard(close, failed),

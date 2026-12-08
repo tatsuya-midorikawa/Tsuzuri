@@ -817,6 +817,38 @@ fn the_bundled_launcher_omits_default_zig_debug_info() {
 }
 
 #[test]
+fn bundled_launcher_recognizes_freestanding_wasm_c_compiles() {
+    use std::ffi::OsString;
+    let args = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+    assert!(shim::wasm_freestanding_compile(&args(&[
+        "-std=c11",
+        "-ffreestanding",
+        "-fno-stack-protector",
+        "-mbulk-memory",
+        "-DTZR_JSPI",
+        "-c",
+        "-O1",
+        "tzroutine-jspi.c",
+        "-o",
+        "tzroutine-jspi.o",
+    ])));
+    assert!(shim::wasm_freestanding_compile(&args(&["--version"])));
+    assert!(!shim::wasm_freestanding_compile(&args(&[
+        "-std=c11",
+        "-c",
+        "os-wasi.c",
+        "-o",
+        "os-wasi.o",
+    ])));
+    assert!(!shim::wasm_freestanding_compile(&args(&[
+        "-ffreestanding",
+        "tzroutine-jspi.o",
+        "-o",
+        "app.wasm",
+    ])));
+}
+
+#[test]
 fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     use std::ffi::OsString;
     let clang_bin = std::env::var_os("TSUZURI_CLANG")

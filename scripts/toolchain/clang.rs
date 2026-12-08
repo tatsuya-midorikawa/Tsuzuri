@@ -347,6 +347,19 @@ pub fn no_debug_info(arguments: &[OsString]) -> bool {
     flags.compile_c && !flags.compile_s && !flags.preprocess && !flags.has_debug
 }
 
+/// Whether a WebAssembly invocation of `tsuzuri-clang` needs only Clang's freestanding headers
+/// (`<stdint.h>`, `<stddef.h>`, `<stdatomic.h>`), allowing the Zig-less ARM64 Windows bundle to
+/// compile freestanding WebAssembly C runtime units (`tzroutine-jspi.c`, `task-wasm-threads.c`).
+pub fn wasm_freestanding_compile(arguments: &[OsString]) -> bool {
+    arguments.iter().any(|argument| argument == "--version")
+        || (arguments
+            .iter()
+            .any(|argument| argument == "-c" || argument == "-S" || argument == "-E")
+            && arguments
+                .iter()
+                .any(|argument| argument == "-ffreestanding"))
+}
+
 fn main() -> ExitCode {
     let executable = env::current_exe().expect("cannot locate the bundled Clang launcher");
     let root = executable.parent().unwrap().parent().unwrap();
@@ -526,38 +539,61 @@ fn main() -> ExitCode {
         }
     }
     // Zig 0.16.0 crashes while linking on ARM64 Windows hosts, so that bundle ships llvm-mingw.
-    let mut command = if cfg!(all(windows, target_arch = "aarch64")) && !request.wasm {
-        if !(request.llvm.starts_with("aarch64-") && request.llvm.ends_with("-windows-gnu")) {
-            if let Some(directory) = temporary {
-                let _ = fs::remove_dir_all(directory);
-            }
-            if let Some(directory) = thinlto_temp {
-                let _ = fs::remove_dir_all(directory);
-            }
-            eprintln!(
-                "the bundled ARM64 toolchain links ARM64 Windows only, not {}",
-                request.llvm
-            );
-            return ExitCode::FAILURE;
-        }
+    let mut command = if cfg!(all(windows, target_arch = "aarch64")) {
         let sysroot = root.join("mingw");
-        let mut command = Command::new(&clang);
-        command
-            .args(["-target", &request.llvm, "--sysroot"])
-            .arg(&sysroot)
-            .arg("-resource-dir")
-            .arg(sysroot.join("lib").join("clang").join("21"));
-        if !arguments
-            .iter()
-            .any(|argument| argument == "-c" || argument == "-S" || argument == "-E")
-        {
-            let mut linker = OsString::from("--ld-path=");
-            linker.push(root.join("bin").join("ld.lld.exe"));
+        if request.wasm {
+            if !wasm_freestanding_compile(&arguments) {
+                if let Some(directory) = temporary {
+                    let _ = fs::remove_dir_all(directory);
+                }
+                if let Some(directory) = thinlto_temp {
+                    let _ = fs::remove_dir_all(directory);
+                }
+                eprintln!(
+                    "the bundled ARM64 toolchain has no WASI C library for {}; set TSUZURI_CLANG to a Clang with wasi-libc",
+                    request.llvm
+                );
+                return ExitCode::FAILURE;
+            }
+            let mut command = Command::new(&clang);
             command
-                .args(["-fuse-ld=lld", "-rtlib=compiler-rt", "-unwindlib=none"])
-                .arg(linker);
+                .args(["-target", &request.llvm, "--sysroot"])
+                .arg(root)
+                .arg("-resource-dir")
+                .arg(sysroot.join("lib").join("clang").join("21"));
+            command
+        } else {
+            if !(request.llvm.starts_with("aarch64-") && request.llvm.ends_with("-windows-gnu")) {
+                if let Some(directory) = temporary {
+                    let _ = fs::remove_dir_all(directory);
+                }
+                if let Some(directory) = thinlto_temp {
+                    let _ = fs::remove_dir_all(directory);
+                }
+                eprintln!(
+                    "the bundled ARM64 toolchain links ARM64 Windows only, not {}",
+                    request.llvm
+                );
+                return ExitCode::FAILURE;
+            }
+            let mut command = Command::new(&clang);
+            command
+                .args(["-target", &request.llvm, "--sysroot"])
+                .arg(&sysroot)
+                .arg("-resource-dir")
+                .arg(sysroot.join("lib").join("clang").join("21"));
+            if !arguments
+                .iter()
+                .any(|argument| argument == "-c" || argument == "-S" || argument == "-E")
+            {
+                let mut linker = OsString::from("--ld-path=");
+                linker.push(root.join("bin").join("ld.lld.exe"));
+                command
+                    .args(["-fuse-ld=lld", "-rtlib=compiler-rt", "-unwindlib=none"])
+                    .arg(linker);
+            }
+            command
         }
-        command
     } else {
         let mut command = Command::new(zig);
         command.args(["cc", "-target", &zig_target]);

@@ -324,11 +324,28 @@ record TcpListener { id: i64, local: Address }
 /// A UDP socket bound to an address; close it with `close_udp` (or use `with_udp`).
 record UdpSocket { id: i64, local: Address }
 
+/// Options for `bind_with` and `with_listener_with`: the accept queue `backlog` (`>= 1`) and whether
+/// `SO_REUSEPORT` is enabled on platforms that provide safe kernel load-balancing (Linux and macOS;
+/// rejected with `InvalidInput` on Windows and WebAssembly, never falling back to `SO_REUSEADDR`).
+record ListenOptions { backlog: i64, reuse_port: bool } deriving (Eq)
+
+/// Default listener options (`{ backlog: 1024, reuse_port: false }`).
+///
+/// ```tsuzuri run=1024%20false
+/// let opts = Net.default_listen_options()
+/// to_string opts.backlog + " " + to_string opts.reuse_port
+/// ```
+pure def default_listen_options :: ListenOptions
+fn default_listen_options = ListenOptions { backlog: 1024, reuse_port: false }
+
 /// Which direction `shutdown` ends: reading, writing (the peer reads the end of the data), or both.
 union Shutdown = Read | Write | Both deriving (Eq)
 
 private def invalid :: own unit -> Os.Error
 fn invalid _unit = Os.Error { kind: Os.InvalidInput, code: 0i32 }
+
+private def interrupted :: own unit -> Os.Error
+fn interrupted _unit = Os.Error { kind: Os.Interrupted, code: 0i32 }
 
 /// A timeout as the runtime takes it: -1 for none, the milliseconds (1 to 2147483647), or -2 for a value that is out of range.
 private def wait_of :: own Maybe<i64> -> i64
@@ -385,11 +402,20 @@ fn connect_with address timeout =
 		| Result.Ok (handle, bytes) -> Result.Ok (stream_of handle (ref bytes))
 		| Result.Error error -> Result.Error error
 
-private def bind_with :: own Address -> Result<TcpListener, Os.Error>
-fn bind_with address =
+private def bind_at :: own Address -> Result<TcpListener, Os.Error>
+fn bind_at address =
 	match open_with 1i32 address (-1) with
 	| Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
 	| Result.Error error -> Result.Error error
+
+private def bind_options_at :: own ListenOptions -> own Address -> Result<TcpListener, Os.Error>
+fn bind_options_at options address =
+	if options.backlog < 1 then Result.Error (invalid ())
+	else
+		let op = if options.reuse_port then 4i32 else 3i32
+		match open_with op address options.backlog with
+		| Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
+		| Result.Error error -> Result.Error error
 
 private def bind_udp_with :: own Address -> Result<UdpSocket, Os.Error>
 fn bind_udp_with address =
@@ -431,6 +457,14 @@ private def nodelay_with :: own TcpStream -> Result<bool, Os.Error>
 fn nodelay_with stream =
 	let outcome = Net.__option 0i32 stream.id 0
 	if outcome >= 0 then Result.Ok (outcome != 0) else failed (0 - outcome)
+
+private def set_keepalive_with :: own TcpStream -> own Maybe<i64> -> Result<unit, Os.Error>
+fn set_keepalive_with stream idle =
+	let wait = wait_of idle
+	if wait == -2 then Result.Error (invalid ())
+	else
+		let outcome = Net.__option 2i32 stream.id wait
+		if outcome >= 0 then Result.Ok () else failed (0 - outcome)
 
 private def write_with :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
 fn write_with stream data timeout =
@@ -626,6 +660,22 @@ fn set_nodelay stream enabled = IO.map (\() -> set_nodelay_with stream enabled) 
 def nodelay :: own TcpStream -> IO<Result<bool, Os.Error>>
 fn nodelay stream = IO.map (\() -> nodelay_with stream) (IO.pure ())
 
+/// Configures TCP keep-alive probes on `stream`: `None` disables `SO_KEEPALIVE`; `Some idle_ms`
+/// (`1` to `2147483647` milliseconds; POSIX rounds sub-second values up to whole seconds) enables
+/// `SO_KEEPALIVE` with the idle interval via `TCP_KEEPIDLE` (Linux), `TCP_KEEPALIVE` (macOS), or
+/// `SIO_KEEPALIVE_VALS` (Windows). Out-of-range intervals and closed handles return `InvalidInput`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! updated = Net.set_keepalive stream (Maybe.Some 5000)
+/// match updated with
+/// | Result.Ok _ -> IO.writeln "keepalive enabled"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def set_keepalive :: own TcpStream -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
+fn set_keepalive stream idle = IO.map (\() -> set_keepalive_with stream idle) (IO.pure ())
+
 private def shutdown_number :: own Shutdown -> i32
 fn shutdown_number how =
 	match how with
@@ -690,7 +740,23 @@ fn peer_addr stream = stream.peer
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
 def bind :: own Address -> IO<Result<TcpListener, Os.Error>>
-fn bind address = IO.map (\() -> bind_with address) (IO.pure ())
+fn bind address = IO.map (\() -> bind_at address) (IO.pure ())
+
+/// Starts listening on an address with explicit `ListenOptions` (`backlog >= 1`, optional `SO_REUSEPORT`).
+/// `backlog <= 0` is `InvalidInput` (`code == 0`). When `reuse_port` is `true`, Linux and macOS enable
+/// `SO_REUSEPORT`, whereas Windows and WebAssembly deterministically return `InvalidInput` without
+/// falling back to `SO_REUSEADDR`.
+///
+/// ```tsuzuri
+/// let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
+/// let options = Net.ListenOptions { backlog: 2048, reuse_port: false }
+/// let! bound = Net.bind_with options loopback
+/// match bound with
+/// | Result.Ok listener -> IO.writeln ("listening on " + Net.address_text (Net.local_addr listener))
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def bind_with :: own ListenOptions -> own Address -> IO<Result<TcpListener, Os.Error>>
+fn bind_with options address = IO.map (\() -> bind_options_at options address) (IO.pure ())
 
 /// Waits for a connection and returns it. A timeout is as for `connect`.
 ///
@@ -842,6 +908,162 @@ fn with_listener address body =
 					match closed with
 					| Result.Ok _ -> Result.Ok value
 					| Result.Error error -> Result.Error error)))
+
+/// Binds a listener with `ListenOptions`, runs the action with it, and closes it, as `with_listener` does.
+///
+/// ```tsuzuri
+/// let address = Maybe.get (Net.parse_address "127.0.0.1:0")
+/// let options = Net.ListenOptions { backlog: 2048, reuse_port: false }
+/// let! served = Net.with_listener_with options address (\listener ->
+///     IO.pure (Net.port (Net.local_addr listener)))
+/// ```
+def with_listener_with :: Capture<'a> => own ListenOptions -> own Address -> own (TcpListener -> IO<'a>) -> IO<Result<'a, Os.Error>>
+fn with_listener_with options address body =
+	bind_with options address |> IO.bind (\opened ->
+		match opened with
+		| Result.Error error -> IO.pure (Result.Error error)
+		| Result.Ok listener ->
+			body listener |> IO.bind (\value ->
+				close_listener listener |> IO.map (\closed ->
+					match closed with
+					| Result.Ok _ -> Result.Ok value
+					| Result.Error error -> Result.Error error)))
+
+/// Connects to `address`, watching `context` for cancellation (`Os.Interrupted`) and deadlines (`TimedOut`).
+/// An already-cancelled or expired `context` returns immediately without issuing socket system calls.
+///
+/// ```tsuzuri
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let target = Maybe.get (Net.parse_address "127.0.0.1:8080")
+/// match Net.connect_ctx target ctx with
+/// | Result.Ok stream -> do! IO.map (\_ -> ()) (Net.close stream)
+/// | Result.Error error -> do! IO.writeln (Os.message error)
+/// ```
+def connect_ctx :: own Address -> ref Context -> Result<TcpStream, Os.Error>
+fn connect_ctx address context =
+	if Context.err context == Maybe.Some Context.Canceled then Result.Error (interrupted ())
+	else
+		match Net.__open_ctx 0i32 (meta_of address) (high_of address) (low_of address) context with
+		| (handle, bytes) -> if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
+
+/// Waits for a connection on `listener`, waking without closing `listener` when `context` is cancelled
+/// (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind (Maybe.get (Net.parse_address "127.0.0.1:0"))
+/// # let listener = Result.get bound
+/// let root = Context.background ()
+/// let ctx = Context.with_cancel root
+/// Context.cancel ctx
+/// match Net.accept_ctx listener ctx with
+/// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close stream)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def accept_ctx :: own TcpListener -> ref Context -> Result<TcpStream, Os.Error>
+fn accept_ctx listener context =
+	match Net.__accept_ctx listener.id context with
+	| (handle, bytes) ->
+		let _ = Context.is_done context
+		if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
+
+/// Reads at most `count` bytes (`1` to `16777216`) from `stream`, waking without closing `stream` when
+/// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.read_ctx stream 4096 ctx with
+/// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_ctx :: own TcpStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error>
+fn read_ctx stream count context =
+	let _ = Context.is_done context
+	if count < 1 || count > 16777216 then Result.Error (invalid ())
+	else
+		match Net.__read_ctx 0i32 stream.id count context with
+		| (0, bytes) -> Result.Ok bytes
+		| (status, _) -> failed status
+
+/// Reads directly into `buffer` with zero heap allocations, waking without closing `stream` when
+/// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let mut buffer = Array.init 4096 (\_ -> 0ubyte)
+/// match Net.read_into_ctx stream (ref mut buffer[0..]) ctx with
+/// | Result.Ok count -> IO.writeln (to_string count)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_into_ctx :: own TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>
+fn read_into_ctx stream buffer context =
+	let _ = Context.is_done context
+	let count = Net.__read_into_ctx stream.id buffer context
+	if count >= 0 then Result.Ok count else failed (0 - count)
+
+/// Writes all of `data` on `stream`, waking without closing `stream` when `context` is cancelled
+/// (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.write_ctx stream (Utf8String.to_bytes u8"ping") ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_ctx :: own TcpStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error>
+fn write_ctx stream data context =
+	let _ = Context.is_done context
+	let status = Net.__write_ctx 0i32 stream.id (ref data) 0 0 0 context
+	if status == 0 then Result.Ok () else failed status
+
+/// Writes all of `data` without consuming the slice and with zero Tsuzuri-heap allocations, waking
+/// without closing `stream` when `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let payload = Utf8String.to_bytes u8"ping"
+/// match Net.write_slice_ctx stream (ref payload) ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_slice_ctx :: own TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>
+fn write_slice_ctx stream data context =
+	let _ = Context.is_done context
+	let status = Net.__write_ctx 0i32 stream.id data 0 0 0 context
+	if status == 0 then Result.Ok () else failed status
+
+/// Receives one datagram of at most `count` bytes (`1` to `16777216`), waking without closing `socket`
+/// when `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind_udp (Maybe.get (Net.parse_address "127.0.0.1:0"))
+/// # let socket = Result.get bound
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.recv_from_ctx socket 1500 ctx with
+/// | Result.Ok (bytes, _) -> IO.writeln (to_string bytes.length)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def recv_from_ctx :: own UdpSocket -> own i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>
+fn recv_from_ctx socket count context =
+	let _ = Context.is_done context
+	if count < 1 || count > 16777216 then Result.Error (invalid ())
+	else
+		match Net.__read_ctx 1i32 socket.id count context with
+		| (0, bytes) -> Result.Ok (Array.sub 20 (bytes.length - 20) (ref bytes), address_at (ref bytes) 0)
+		| (status, _) -> failed status
 
 /// Binds a UDP socket, runs the action with it, and closes it, as `with_connection` does.
 ///
