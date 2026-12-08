@@ -264,13 +264,31 @@ static void tzr_fatal(const char *message);
 #define TZR_NOINLINE __attribute__((noinline))
 #define TZR_MAXPROCS 256
 #define TZR_RUNQ 256
+enum { TZR_CLASS_SMALL = 0, TZR_CLASS_MEDIUM = 1, TZR_CLASS_DEFAULT = 2, TZR_STACK_CLASSES = 3 };
 #define TZR_GUARD (128u * 1024u)
+#define TZR_SMALL_GUARD (16u * 1024u)
 #define TZR_DEFAULT_STACK (1024u * 1024u)
+#if defined(TZR_ASAN) || defined(TZR_TSAN)
+/* Sanitizer redzones and shadow spills expand stack frames after static IR analysis. */
+#define TZR_IS_SANITIZED 1
+#define TZR_CLASS0_USABLE (256u * 1024u)
+#define TZR_CLASS1_USABLE (512u * 1024u)
+#else
+#define TZR_IS_SANITIZED 0
+#define TZR_CLASS0_USABLE (48u * 1024u)
+#define TZR_CLASS1_USABLE (128u * 1024u)
+#endif
+#define TZR_SLAB_BYTES (2u * 1024u * 1024u)
+#define TZR_MAX_EMPTY_SLABS 2
 #if defined(_WIN32)
-/* A fiber's committed stack cannot be given back (tzr_stack_trim is a no-op), so the global cache of
- * finished Gs stays small there. */
+/* A fiber's committed stack cannot be given back (tzr_stack_trim is a no-op); small-class fibers
+ * start with 8-16 KiB committed, so their caches stay larger without holding GiBs of commit. */
+#define TZR_STACK_CACHE_C0 2048
+#define TZR_STACK_CACHE_C1 256
 #define TZR_STACK_CACHE 64
 #else
+#define TZR_STACK_CACHE_C0 8192
+#define TZR_STACK_CACHE_C1 2048
 #define TZR_STACK_CACHE 1024
 #endif
 #define TZR_P_GFREE 64
@@ -290,7 +308,7 @@ void objc_autoreleasePoolPop(void *pool);
 #else
 #define TZR_G0_STACK (256u * 1024u) /* g0 runs only the scheduler */
 #endif
-#define TZR_LOCAL_CACHE 256 /* finished Gs kept untrimmed in all the Ps' lists together */
+#define TZR_LOCAL_CACHE 256 /* finished default-class Gs kept untrimmed in all the Ps' lists together */
 #define TZR_RUNNEXT_TURNS 61 /* takes from runnext in a row before the local ring gets a turn */
 
 /* ---------------------------------------------------------------- failure */
@@ -709,12 +727,18 @@ typedef struct tzr_scope {
     tzr_timer *timers; /* the timers listed in this boundary (tzr_timers.lock) */
 } tzr_scope;
 
+#if !defined(_WIN32)
+typedef struct tzr_slab tzr_slab;
+#endif
+
 struct tzr_g {
     void *sp;
     void (*code)(void *);
     void *env;
-    char *stack;       /* mapping: guard + usable stack; NULL for a pseudo-G */
-    size_t stack_size; /* usable bytes above the guard */
+    char *stack;        /* mapping: guard + usable stack; NULL for a pseudo-G */
+    size_t stack_size;  /* usable bytes above the guard (Windows: fiber reservation) */
+    size_t guard_size;  /* guard bytes at `stack` (POSIX); 0 on Windows / pseudo-G */
+    uint8_t stack_class;
     _Atomic int status;
     int kind;
     tzr_g *link;        /* run queue, free list */
@@ -736,6 +760,10 @@ struct tzr_g {
     uint32_t held_count, held_capacity;
     tzr_m *lockedm;     /* the M that it stays on (TZ08: a callback, Routine.with_locked_thread) */
     uint32_t locks;     /* how many locks to its M it holds; the last unlock lets it move */
+#if !defined(_WIN32)
+    tzr_slab *slab;     /* 2 MiB slab owning this small/medium stack slot, or NULL */
+    uint32_t slab_slot;
+#endif
 #if defined(TZR_TSAN)
     void *tsan_fiber;
 #endif
@@ -762,8 +790,8 @@ struct tzr_p {
     tzr_p *link;
     _Atomic uint32_t schedtick;    /* one more at each G that the P starts (the owner writes, sysmon reads) */
     uint32_t runnext_streak; /* owner only: tzr_runqget's takes from runnext in a row */
-    tzr_g *gfree;
-    int gfree_count;
+    tzr_g *gfree[TZR_STACK_CLASSES];
+    int gfree_count[TZR_STACK_CLASSES];
     _Atomic int status;            /* TZR_P_* */
     _Atomic uint32_t syscall_tick; /* one more at each blocking call (TZ08) */
     uint32_t sysmon_tick;          /* sysmon only: syscall_tick when it last looked */
@@ -846,15 +874,29 @@ static struct {
     int npseudo_parked;
     _Atomic int64_t ntimers;      /* timers that will still fire */
     _Atomic int64_t nnetwait;     /* Gs waiting for a socket in the netpoller (TZ08) */
-    _Atomic int local_cached;     /* finished Gs in the Ps' lists (at most TZR_LOCAL_CACHE) */
+    _Atomic int local_cached[TZR_STACK_CLASSES]; /* finished Gs in the Ps' per-class lists (at most TZR_LOCAL_CACHE each) */
     _Atomic uint64_t next_id;
     tzr_g *allgs;                  /* every G with a stack, for the deadlock report */
     tzr_lock allgs_lock;
-    tzr_g *gfree;                  /* finished Gs with their stacks, at most TZR_STACK_CACHE */
-    int gfree_count;
-    tzr_lock gfree_lock;
+    tzr_g *gfree[TZR_STACK_CLASSES]; /* finished Gs per stack size class */
+    _Atomic int gfree_count[TZR_STACK_CLASSES];
+    tzr_lock gfree_lock[TZR_STACK_CLASSES];
+    size_t page_size;
     size_t stack_size;
+    size_t class_usable[TZR_STACK_CLASSES];
+    size_t class_guard[TZR_STACK_CLASSES];
+    int stack_overridden;          /* 1 when TSUZURI_TZROUTINE_STACK_KIB overrides class selection */
     int deadlocked;
+#if !defined(_WIN32)
+    tzr_slab *slabs_partial[TZR_STACK_CLASSES];
+    int empty_slabs[TZR_STACK_CLASSES];
+    tzr_lock slab_lock[TZR_STACK_CLASSES];
+#endif
+#if defined(TZR_TEST_INTROSPECTION)
+    _Atomic uint64_t spawns_by_class[TZR_STACK_CLASSES];
+    _Atomic uint64_t stack_maps[TZR_STACK_CLASSES];
+    _Atomic uint64_t stack_unmaps[TZR_STACK_CLASSES];
+#endif
 #if defined(TZR_ASYNC) || defined(TZR_TEST_INTROSPECTION)
     /* Every M (never freed), newest first. With TZR_ASYNC an M is listed once its thread is known
      * (TZ10 Phase 2). TZR_TEST_INTROSPECTION, which only tests/tzroutine_runtime.c defines, gives the
@@ -898,30 +940,181 @@ static TZR_NOINLINE tzr_g *tzr_current(void) {
 
 /* ---------------------------------------------------------------- stacks */
 
+static inline int tzr_global_cache_limit(int cls) {
+    if (cls == TZR_CLASS_SMALL) return TZR_STACK_CACHE_C0;
+    if (cls == TZR_CLASS_MEDIUM) return TZR_STACK_CACHE_C1;
+    return TZR_STACK_CACHE;
+}
+
+static inline int tzr_select_class(uint64_t min_stack_bytes) {
+    if (min_stack_bytes == 0 || tzr_sched.stack_overridden) return TZR_CLASS_DEFAULT;
+    if (min_stack_bytes <= tzr_sched.class_usable[TZR_CLASS_SMALL]) return TZR_CLASS_SMALL;
+    if (min_stack_bytes <= tzr_sched.class_usable[TZR_CLASS_MEDIUM]) return TZR_CLASS_MEDIUM;
+    return TZR_CLASS_DEFAULT;
+}
+
 #if !defined(_WIN32)
-/* A stack is one private mapping: TZR_GUARD bytes of PROT_NONE at the low end, then stack_size
+/* PM13: 2 MiB slabs carve multiple Class 0 (64 KiB slot: 16 KiB guard + 48 KiB usable -> 32 slots)
+ * and Class 1 (144 KiB slot: 16 KiB guard + 128 KiB usable -> 14 slots) stacks from a single
+ * anonymous mapping, setting each slot's PROT_NONE guard once on first use. */
+struct tzr_slab {
+    char *base;
+    size_t map_bytes;
+    size_t slot_bytes;
+    uint32_t total_slots;
+    uint32_t next_uninit;
+    uint32_t in_use;
+    int listed;
+    uint64_t free_mask;
+    uint64_t guarded_mask;
+    tzr_slab *prev;
+    tzr_slab *next;
+};
+
+static inline int tzr_use_slab(int cls) {
+    if (TZR_IS_SANITIZED || cls == TZR_CLASS_DEFAULT) return 0;
+    size_t slot_bytes = tzr_sched.class_guard[cls] + tzr_sched.class_usable[cls];
+    return slot_bytes > 0 && TZR_SLAB_BYTES / slot_bytes >= 8;
+}
+
+static void tzr_slab_link(int cls, tzr_slab *slab) {
+    if (slab->listed) return;
+    slab->prev = NULL;
+    slab->next = tzr_sched.slabs_partial[cls];
+    if (tzr_sched.slabs_partial[cls] != NULL) tzr_sched.slabs_partial[cls]->prev = slab;
+    tzr_sched.slabs_partial[cls] = slab;
+    slab->listed = 1;
+}
+
+static void tzr_slab_unlink(int cls, tzr_slab *slab) {
+    if (!slab->listed) return;
+    if (slab->prev != NULL) slab->prev->next = slab->next;
+    else tzr_sched.slabs_partial[cls] = slab->next;
+    if (slab->next != NULL) slab->next->prev = slab->prev;
+    slab->prev = slab->next = NULL;
+    slab->listed = 0;
+}
+
+static void tzr_slab_free(int cls, tzr_slab *slab, uint32_t slot) {
+    tzr_lock_acquire(&tzr_sched.slab_lock[cls]);
+    slab->free_mask |= 1ULL << slot;
+    if (--slab->in_use == 0) {
+        if (tzr_sched.empty_slabs[cls] >= TZR_MAX_EMPTY_SLABS) {
+            tzr_slab_unlink(cls, slab);
+            tzr_lock_release(&tzr_sched.slab_lock[cls]);
+            munmap(slab->base, slab->map_bytes);
+            free(slab);
+#if defined(TZR_TEST_INTROSPECTION)
+            atomic_fetch_add_explicit(&tzr_sched.stack_unmaps[cls], 1, memory_order_relaxed);
+#endif
+            return;
+        }
+        tzr_sched.empty_slabs[cls]++;
+    }
+    tzr_slab_link(cls, slab);
+    tzr_lock_release(&tzr_sched.slab_lock[cls]);
+}
+
+static char *tzr_slab_alloc(int cls, tzr_slab **out_slab, uint32_t *out_slot) {
+    size_t guard = tzr_sched.class_guard[cls];
+    tzr_lock_acquire(&tzr_sched.slab_lock[cls]);
+    tzr_slab *slab = tzr_sched.slabs_partial[cls];
+    if (slab != NULL) {
+        if (slab->in_use == 0) tzr_sched.empty_slabs[cls]--;
+        uint32_t slot;
+        int need_guard = 0;
+        if (slab->free_mask != 0) {
+            slot = (uint32_t)__builtin_ctzll(slab->free_mask);
+            slab->free_mask &= ~(1ULL << slot);
+            need_guard = (slab->guarded_mask & (1ULL << slot)) == 0;
+        } else {
+            slot = slab->next_uninit++;
+            need_guard = 1;
+        }
+        if (!need_guard) slab->guarded_mask |= 1ULL << slot;
+        slab->in_use++;
+        if (slab->free_mask == 0 && slab->next_uninit == slab->total_slots) tzr_slab_unlink(cls, slab);
+        char *addr = slab->base + (size_t)slot * slab->slot_bytes;
+        tzr_lock_release(&tzr_sched.slab_lock[cls]);
+        if (need_guard) {
+            if (mprotect(addr, guard, PROT_NONE) != 0) {
+                tzr_slab_free(cls, slab, slot);
+                return NULL;
+            }
+            tzr_lock_acquire(&tzr_sched.slab_lock[cls]);
+            slab->guarded_mask |= 1ULL << slot;
+            tzr_lock_release(&tzr_sched.slab_lock[cls]);
+        }
+        *out_slab = slab;
+        *out_slot = slot;
+        return addr;
+    }
+    tzr_lock_release(&tzr_sched.slab_lock[cls]);
+
+    size_t slot_bytes = guard + tzr_sched.class_usable[cls];
+    uint32_t total_slots = (uint32_t)(TZR_SLAB_BYTES / slot_bytes);
+    if (total_slots > 64) total_slots = 64;
+    size_t map_bytes = (size_t)total_slots * slot_bytes;
+    slab = calloc(1, sizeof *slab);
+    if (slab == NULL) return NULL;
+    void *map = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (map == MAP_FAILED) {
+        free(slab);
+        return NULL;
+    }
+    if (mprotect(map, guard, PROT_NONE) != 0) {
+        munmap(map, map_bytes);
+        free(slab);
+        return NULL;
+    }
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.stack_maps[cls], 1, memory_order_relaxed);
+#endif
+    slab->base = map;
+    slab->map_bytes = map_bytes;
+    slab->slot_bytes = slot_bytes;
+    slab->total_slots = total_slots;
+    slab->next_uninit = 1;
+    slab->in_use = 1;
+    slab->guarded_mask = 1ULL;
+    if (total_slots > 1) {
+        tzr_lock_acquire(&tzr_sched.slab_lock[cls]);
+        tzr_slab_link(cls, slab);
+        tzr_lock_release(&tzr_sched.slab_lock[cls]);
+    }
+    *out_slab = slab;
+    *out_slot = 0;
+    return slab->base;
+}
+
+/* A standalone stack is one private mapping: `guard` bytes of PROT_NONE at the low end, then `size`
  * usable bytes. The OS commits pages only when they are touched. A frame can be larger than the
  * guard, so the compiler builds the code of a program that spawns with stack probes (TZ02): a
  * frame touches the guard instead of jumping over it. */
-static char *tzr_stack_map(size_t size) {
-    size_t total = TZR_GUARD + size;
+static char *tzr_stack_map(int cls, size_t guard, size_t size) {
+    size_t total = guard + size;
     void *map = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (map == MAP_FAILED) return NULL;
-    if (mprotect(map, TZR_GUARD, PROT_NONE) != 0) {
+    if (mprotect(map, guard, PROT_NONE) != 0) {
         munmap(map, total);
         return NULL;
     }
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.stack_maps[cls], 1, memory_order_relaxed);
+#else
+    (void)cls;
+#endif
     return map;
 }
 
-/* Gives the touched pages of a cached stack back to the OS, except the top 16 KiB. */
+/* Gives the touched pages of a cached stack back to the OS, except the top 16 KiB (or one page). */
 static void tzr_stack_trim(tzr_g *g) {
-    size_t keep = 16 * 1024;
+    size_t keep = tzr_sched.page_size > 16 * 1024 ? tzr_sched.page_size : 16 * 1024;
     if (g->stack_size > keep) {
 #if defined(__APPLE__)
-        madvise(g->stack + TZR_GUARD, g->stack_size - keep, MADV_FREE);
+        madvise(g->stack + g->guard_size, g->stack_size - keep, MADV_FREE);
 #else
-        madvise(g->stack + TZR_GUARD, g->stack_size - keep, MADV_DONTNEED);
+        madvise(g->stack + g->guard_size, g->stack_size - keep, MADV_DONTNEED);
 #endif
     }
 }
@@ -938,7 +1131,7 @@ TZR_API int32_t tsuzuri_tz_stack_guard_hit(uintptr_t address) {
     tzr_g *g = m ? m->curg : NULL;
     if (g == NULL || g->stack == NULL) return 0;
     uintptr_t low = (uintptr_t)g->stack;
-    return address >= low && address < low + TZR_GUARD + 4096;
+    return address >= low && address < low + g->guard_size + 4096;
 }
 
 /* ---------------------------------------------------------------- run queues */
@@ -1314,7 +1507,7 @@ static int tzr_preempt_ask(tzr_p *p) {
  * the signal reads the stack (TZ10 Phase 2); both are published before the G runs. A pseudo-G and a
  * fiber (Windows) have no stack of the runtime's. */
 static void tzr_p_running(tzr_p *p, tzr_m *m, tzr_g *g) {
-    uintptr_t lo = g && g->stack ? (uintptr_t)g->stack + TZR_GUARD : 0;
+    uintptr_t lo = g && g->stack ? (uintptr_t)g->stack + g->guard_size : 0;
     atomic_store_explicit(&p->async_armed, 0, memory_order_relaxed);
     atomic_store_explicit(&p->run_lo, lo, memory_order_relaxed);
     atomic_store_explicit(&p->run_hi, lo ? lo + g->stack_size : 0, memory_order_relaxed);
@@ -1347,7 +1540,7 @@ static void tzr_execute(tzr_m *m, tzr_g *g) {
 #endif
 #if defined(TZR_ASAN)
     void *fake = NULL;
-    TZR_ASAN_START(&fake, g->stack + TZR_GUARD, g->stack_size);
+    TZR_ASAN_START(&fake, g->stack + g->guard_size, g->stack_size);
 #endif
     TZR_TO_G(m, g);
 #if defined(TZR_ASAN)
@@ -1579,8 +1772,19 @@ static void tzr_init(void) {
     int nprocs = cpus < 1 ? 1 : (cpus > TZR_MAXPROCS ? TZR_MAXPROCS : (int)cpus);
     nprocs = (int)tzr_env("TSUZURI_MAXPROCS", 1, TZR_MAXPROCS, nprocs);
     size_t page = tzr_page_size();
-    size_t stack = (size_t)tzr_env("TSUZURI_TZROUTINE_STACK_KIB", 64, 1048576, TZR_DEFAULT_STACK / 1024) * 1024;
+    long stack_kib = tzr_env("TSUZURI_TZROUTINE_STACK_KIB", 64, 1048576, -1);
+    tzr_sched.stack_overridden = stack_kib > 0;
+    size_t stack = (stack_kib > 0 ? (size_t)stack_kib : (size_t)(TZR_DEFAULT_STACK / 1024)) * 1024;
+    tzr_sched.page_size = page;
     tzr_sched.stack_size = (stack + page - 1) / page * page;
+    tzr_sched.class_usable[TZR_CLASS_SMALL] = ((size_t)TZR_CLASS0_USABLE + page - 1) / page * page;
+    tzr_sched.class_usable[TZR_CLASS_MEDIUM] = ((size_t)TZR_CLASS1_USABLE + page - 1) / page * page;
+    tzr_sched.class_usable[TZR_CLASS_DEFAULT] = tzr_sched.stack_size;
+    size_t small_guard = ((size_t)TZR_SMALL_GUARD + page - 1) / page * page;
+    size_t default_guard = ((size_t)TZR_GUARD + page - 1) / page * page;
+    tzr_sched.class_guard[TZR_CLASS_SMALL] = small_guard;
+    tzr_sched.class_guard[TZR_CLASS_MEDIUM] = small_guard;
+    tzr_sched.class_guard[TZR_CLASS_DEFAULT] = default_guard;
     tzr_sched.nprocs = nprocs;
 #if defined(_WIN32)
     tzr_fiber_guarantee_init();
@@ -2048,6 +2252,37 @@ TZR_API void tsuzuri_tz_yield(void) {
 
 /* ---------------------------------------------------------------- spawn and exit */
 
+static void tzr_gdestroy(int cls, tzr_g *g) {
+    tzr_lock_acquire(&tzr_sched.allgs_lock);
+    if (g->all_prev) g->all_prev->all_next = g->all_next;
+    else tzr_sched.allgs = g->all_next;
+    if (g->all_next) g->all_next->all_prev = g->all_prev;
+    tzr_lock_release(&tzr_sched.allgs_lock);
+#if defined(_WIN32)
+    DeleteFiber(g->fiber); /* not running: this is g0 */
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.stack_unmaps[cls], 1, memory_order_relaxed);
+#else
+    (void)cls;
+#endif
+#else
+    if (g->slab != NULL) {
+        tzr_slab_free(cls, g->slab, g->slab_slot);
+    } else {
+        munmap(g->stack, g->guard_size + g->stack_size);
+#if defined(TZR_TEST_INTROSPECTION)
+        atomic_fetch_add_explicit(&tzr_sched.stack_unmaps[cls], 1, memory_order_relaxed);
+#endif
+    }
+#endif
+#if defined(TZR_TSAN)
+    __tsan_destroy_fiber(g->tsan_fiber);
+#endif
+    if (g->note_ready) tzr_note_destroy(&g->note);
+    free(g->held);
+    free(g);
+}
+
 static void tzr_after_exit(tzr_m *m, tzr_g *g) {
     atomic_store(&g->status, TZR_G_DEAD);
     tzr_scope *scope = g->scope;
@@ -2057,45 +2292,34 @@ static void tzr_after_exit(tzr_m *m, tzr_g *g) {
     g->env = NULL;
     g->locks = 0;
     g->lockedm = NULL;
-    /* keep the G and its stack for the next spawn */
+    /* keep the G and its stack in its size-class pool for the next spawn */
+    int cls = (int)g->stack_class;
     tzr_p *p = m->p;
     int local = 0;
-    if (p->gfree_count < TZR_P_GFREE) { /* untrimmed: bounded for the whole process */
-        local = atomic_fetch_add(&tzr_sched.local_cached, 1) < TZR_LOCAL_CACHE;
-        if (!local) atomic_fetch_sub(&tzr_sched.local_cached, 1);
+    if (p->gfree_count[cls] < TZR_P_GFREE) { /* untrimmed: bounded per class across all Ps */
+        local = atomic_fetch_add_explicit(&tzr_sched.local_cached[cls], 1, memory_order_relaxed) < TZR_LOCAL_CACHE;
+        if (!local) atomic_fetch_sub_explicit(&tzr_sched.local_cached[cls], 1, memory_order_relaxed);
     }
     if (local) {
-        g->link = p->gfree;
-        p->gfree = g;
-        p->gfree_count++;
+        g->link = p->gfree[cls];
+        p->gfree[cls] = g;
+        p->gfree_count[cls]++;
     } else {
-        tzr_stack_trim(g);
-        tzr_lock_acquire(&tzr_sched.gfree_lock);
-        int keep = tzr_sched.gfree_count < TZR_STACK_CACHE;
+        if (cls != TZR_CLASS_SMALL
+            || atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed) >= 1024) {
+            tzr_stack_trim(g);
+        }
+        int limit = tzr_global_cache_limit(cls);
+        tzr_lock_acquire(&tzr_sched.gfree_lock[cls]);
+        int cur = atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed);
+        int keep = cur < limit;
         if (keep) {
-            g->link = tzr_sched.gfree;
-            tzr_sched.gfree = g;
-            tzr_sched.gfree_count++;
+            g->link = tzr_sched.gfree[cls];
+            tzr_sched.gfree[cls] = g;
+            atomic_store_explicit(&tzr_sched.gfree_count[cls], cur + 1, memory_order_relaxed);
         }
-        tzr_lock_release(&tzr_sched.gfree_lock);
-        if (!keep) {
-            tzr_lock_acquire(&tzr_sched.allgs_lock);
-            if (g->all_prev) g->all_prev->all_next = g->all_next;
-            else tzr_sched.allgs = g->all_next;
-            if (g->all_next) g->all_next->all_prev = g->all_prev;
-            tzr_lock_release(&tzr_sched.allgs_lock);
-#if defined(_WIN32)
-            DeleteFiber(g->fiber); /* not running: this is g0 */
-#else
-            munmap(g->stack, TZR_GUARD + g->stack_size);
-#endif
-#if defined(TZR_TSAN)
-            __tsan_destroy_fiber(g->tsan_fiber);
-#endif
-            if (g->note_ready) tzr_note_destroy(&g->note);
-            free(g->held);
-            free(g);
-        }
+        tzr_lock_release(&tzr_sched.gfree_lock[cls]);
+        if (!keep) tzr_gdestroy(cls, g);
     }
     tzr_g *waiter = NULL;
     tzr_lock_acquire(&scope->lock);
@@ -2149,40 +2373,59 @@ static void tzr_gstart(void) {
 
 static tzr_scope tzr_root_scope = {.boundary = &tzr_root_scope};
 
-static tzr_g *tzr_galloc(void) {
+static tzr_g *tzr_galloc(int cls) {
     tzr_m *m = tzr_this_m();
     tzr_g *g = NULL;
-    if (m && m->p && m->p->gfree) {
-        g = m->p->gfree;
-        m->p->gfree = g->link;
-        m->p->gfree_count--;
-        atomic_fetch_sub(&tzr_sched.local_cached, 1);
+    if (m && m->p && m->p->gfree[cls]) {
+        g = m->p->gfree[cls];
+        m->p->gfree[cls] = g->link;
+        m->p->gfree_count[cls]--;
+        atomic_fetch_sub_explicit(&tzr_sched.local_cached[cls], 1, memory_order_relaxed);
         return g;
     }
-    tzr_lock_acquire(&tzr_sched.gfree_lock);
-    if (tzr_sched.gfree) {
-        g = tzr_sched.gfree;
-        tzr_sched.gfree = g->link;
-        tzr_sched.gfree_count--;
+    if (atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed) > 0) {
+        tzr_lock_acquire(&tzr_sched.gfree_lock[cls]);
+        if (tzr_sched.gfree[cls]) {
+            g = tzr_sched.gfree[cls];
+            tzr_sched.gfree[cls] = g->link;
+            int cur = atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed);
+            atomic_store_explicit(&tzr_sched.gfree_count[cls], cur - 1, memory_order_relaxed);
+        }
+        tzr_lock_release(&tzr_sched.gfree_lock[cls]);
+        if (g) return g;
     }
-    tzr_lock_release(&tzr_sched.gfree_lock);
-    if (g) return g;
     g = calloc(1, sizeof *g);
     if (g == NULL) return NULL;
 #if defined(_WIN32)
-    g->fiber = tzr_fiber_create(tzr_sched.stack_size, tzr_fiber_start, g);
+    size_t reserve = cls == TZR_CLASS_DEFAULT
+        ? tzr_sched.stack_size
+        : tzr_win_stack_reserve(tzr_sched.class_usable[cls]);
+    g->fiber = tzr_fiber_create(reserve, tzr_fiber_start, g);
     if (g->fiber == NULL) {
         free(g);
         return NULL;
     }
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.stack_maps[cls], 1, memory_order_relaxed);
+#endif
+    g->stack_size = reserve;
+    g->guard_size = 0;
 #else
-    g->stack = tzr_stack_map(tzr_sched.stack_size);
+    size_t usable = cls == TZR_CLASS_DEFAULT ? tzr_sched.stack_size : tzr_sched.class_usable[cls];
+    size_t guard = tzr_sched.class_guard[cls];
+    if (tzr_use_slab(cls)) {
+        g->stack = tzr_slab_alloc(cls, &g->slab, &g->slab_slot);
+    } else {
+        g->stack = tzr_stack_map(cls, guard, usable);
+    }
     if (g->stack == NULL) {
         free(g);
         return NULL;
     }
+    g->stack_size = usable;
+    g->guard_size = guard;
 #endif
-    g->stack_size = tzr_sched.stack_size;
+    g->stack_class = (uint8_t)cls;
     g->kind = TZR_KIND_ROUTINE;
 #if defined(TZR_TSAN)
     g->tsan_fiber = __tsan_create_fiber(0);
@@ -2235,9 +2478,13 @@ static void tzr_scope_release(tzr_scope *scope) {
  * ask for the caller's G, so the timer thread spawns without becoming a pseudo-G. */
 static void tzr_sysmon_start(void);
 
-static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int reserved) {
+static void tzr_spawn_sized(tzr_scope *scope, void (*code)(void *), void *env, uint64_t min_stack_bytes, int reserved) {
     tzr_sysmon_start();
-    tzr_g *g = tzr_galloc();
+    int cls = tzr_select_class(min_stack_bytes);
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.spawns_by_class[cls], 1, memory_order_relaxed);
+#endif
+    tzr_g *g = tzr_galloc(cls);
     if (g == NULL) tzr_fatal("cannot allocate a tzroutine stack (out of memory or address space)");
     g->code = code;
     g->env = env;
@@ -2245,7 +2492,7 @@ static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int res
     g->id = atomic_fetch_add(&tzr_sched.next_id, 1) + 1;
     g->wait_reason = NULL;
 #if !defined(_WIN32)
-    g->sp = tzr_initial_frame(g->stack + TZR_GUARD + g->stack_size, tzr_gstart);
+    g->sp = tzr_initial_frame(g->stack + g->guard_size + g->stack_size, tzr_gstart);
 #endif
     if (!reserved) tzr_spawn_reserve(scope);
     atomic_store(&g->status, TZR_G_RUNNABLE);
@@ -2260,9 +2507,21 @@ static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int res
     tzr_wakep();
 }
 
-TZR_API void tsuzuri_tz_go(void (*code)(void *), void *env) {
+static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int reserved) {
+    tzr_spawn_sized(scope, code, env, 0, reserved);
+}
+
+TZR_API void tsuzuri_tz_spawn_sized(void (*code)(void *), void *env, uint64_t min_stack_bytes) {
     tzr_start();
-    tzr_spawn(tzr_spawn_scope(tzr_current()), code, env, 0);
+    tzr_spawn_sized(tzr_spawn_scope(tzr_current()), code, env, min_stack_bytes, 0);
+}
+
+TZR_API void tsuzuri_tz_spawn(void (*code)(void *), void *env) {
+    tsuzuri_tz_spawn_sized(code, env, 0);
+}
+
+TZR_API void tsuzuri_tz_go(void (*code)(void *), void *env) {
+    tsuzuri_tz_spawn_sized(code, env, 0);
 }
 
 static void tzr_host_enter(tzr_g *g) {
@@ -2568,7 +2827,7 @@ TZR_API void tsuzuri_tz_lock_thread(void) {
     if (m == NULL || m->curg == NULL) return;
 #if defined(_WIN32)
     if (m->curg->fiber != NULL && !m->curg->fiber_guaranteed) {
-        tzr_lock_stack_guarantee(tzr_sched.stack_size);
+        tzr_lock_stack_guarantee(m->curg->stack_size);
         m->curg->fiber_guaranteed = 1;
     }
 #endif
@@ -2649,8 +2908,8 @@ extern const char __stop_tz_text[] __attribute__((weak, visibility("hidden")));
 
 #define TZR_ASYNC_REDZONE 128            /* x86-64 System V, and Apple's arm64 */
 #define TZR_ASYNC_STATE (12 * 1024)       /* the most bytes of a saved context */
-#define TZR_ASYNC_BUDGET (32 * 1024)      /* the stack that tzr_async_entry may use below the frame */
-#define TZR_ASYNC_MARGIN (16 * 1024)      /* left above the guard */
+#define TZR_ASYNC_BUDGET (8 * 1024)       /* the stack that tzr_async_entry may use below the frame */
+#define TZR_ASYNC_MARGIN (8 * 1024)       /* left above the guard */
 #define TZR_ASYNC_MAGIC 0x545a313050726565ULL
 
 typedef struct tzr_async_frame {

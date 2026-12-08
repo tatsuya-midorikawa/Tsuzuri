@@ -327,9 +327,10 @@ static inline void tzr_fiber_switch(void *fiber) {
 #define TZR_TO_G0(m, g) ((void)(g), tzr_fiber_switch((m)->g0_fiber))
 
 /* A G's fiber: `reserve` bytes of address space, committed as the stack grows. A commit as large
- * as the reserve would make the OS round the reserve up to 1 MiB, so it stays below it. */
+ * as the reserve would make the OS round the reserve up to 1 MiB, so it stays below it; a 64 KiB
+ * small-class fiber starts with 8 KiB (two 4 KiB pages) committed so idle routines stay compact. */
 static void *tzr_fiber_create(size_t reserve, LPFIBER_START_ROUTINE start, void *g) {
-    size_t commit = reserve / 4 < 64 * 1024 ? reserve / 4 : 64 * 1024;
+    size_t commit = reserve <= 64 * 1024 ? 8 * 1024 : (reserve / 4 < 64 * 1024 ? reserve / 4 : 64 * 1024);
     return CreateFiberEx(commit, reserve, FIBER_FLAG_FLOAT_SWITCH, start, g);
 }
 
@@ -362,6 +363,14 @@ static void tzr_fiber_guarantee_init(void) {
 static inline void tzr_fiber_guarantee_set(void) {
     ULONG guarantee = tzr_fiber_guarantee;
     if (guarantee != 0) (void)SetThreadStackGuarantee(&guarantee);
+}
+
+/* Reservation for a tiered stack class (PM13): `usable` bytes plus 16 KiB OS guard headroom and
+ * `tzr_fiber_guarantee` (TZ16 AMX XState), rounded up to Windows's 64 KiB allocation granularity. */
+static inline size_t tzr_win_stack_reserve(size_t usable) {
+    const size_t gran = 64 * 1024;
+    size_t total = usable + 16 * 1024 + (size_t)tzr_fiber_guarantee;
+    return (total + gran - 1) / gran * gran;
 }
 
 /* W28: ensures a 64 KiB stack guarantee on a fiber pinned with `Routine.with_locked_thread` (when

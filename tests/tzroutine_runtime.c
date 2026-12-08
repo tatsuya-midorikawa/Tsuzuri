@@ -32,6 +32,7 @@ static void urgent_kick_pause(void) __attribute__((unused));
 #define TZR_TEST_INTROSPECTION 1
 #include "../src/runtime/tzroutine.c"
 
+#undef NDEBUG
 #include <assert.h>
 #include <fenv.h>
 #if !defined(_WIN32)
@@ -562,10 +563,20 @@ static void overflow_body(void) {
     tsuzuri_tz_go(overflow_routine, NULL);
     join(scope);
 }
+static void small_overflow_body(void) {
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_spawn_sized(overflow_routine, NULL, 36 * 1024);
+    join(scope);
+}
 /* 14. TSUZURI_TZROUTINE_STACK_KIB sizes the stacks (a child per setting) */
 static void stack_body(int64_t kib) {
     void *scope = tsuzuri_tz_scope_enter();
     tsuzuri_tz_go(deep_routine, (void *)(intptr_t)depth_for(kib * 1024));
+    join(scope);
+}
+static void small_override_body(int64_t kib) {
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_spawn_sized(deep_routine, (void *)(intptr_t)depth_for(kib * 1024), 36 * 1024);
     join(scope);
 }
 #if defined(_WIN32)
@@ -582,6 +593,13 @@ static void guarantee_body(int64_t kib) {
     tzr_fiber_guarantee = tzr_guarantee_for_context(11567); /* before the first fiber */
     void *scope = tsuzuri_tz_scope_enter();
     tsuzuri_tz_go(guarantee_routine, (void *)(intptr_t)depth_for(kib * 1024));
+    join(scope);
+}
+static void small_guarantee_body(int64_t kib) {
+    tzr_start();
+    tzr_fiber_guarantee = tzr_guarantee_for_context(11567); /* Class 0 adds guarantee to its reserve */
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_spawn_sized(guarantee_routine, (void *)(intptr_t)depth_for(kib * 1024), 36 * 1024);
     join(scope);
 }
 #endif
@@ -634,8 +652,151 @@ static void test_stack_size(void) {
     CHECK_EXITED(s, 0);
     s = run_child_with("child-guarantee-overflow", "64");
     CHECK_OVERFLOWED(s);
+    s = run_child_with("child-small-guarantee-fits", NULL);
+    CHECK_EXITED(s, 0);
+    s = run_child_with("child-small-guarantee-overflow", NULL);
+    CHECK_OVERFLOWED(s);
 #endif
+    /* PM13: Class 0 guard catches overflow, and TSUZURI_TZROUTINE_STACK_KIB overrides sized spawns. */
+    s = run_child_with("child-small-overflow", NULL);
+    CHECK_OVERFLOWED(s);
+    s = run_child_with("child-small-override-3500", "4096");
+    CHECK_EXITED(s, 0);
     printf("stack sizes: ok\n");
+}
+
+/* PM13: tiered stack size classes, 2 MiB POSIX slabs / per-class caches, zero steady-state
+ * mmap/munmap during 100k churn, 10,000 idle Class 0 routines, and 256 KiB frame on Class 2. */
+typedef struct {
+    tzr_chan *hold;
+    _Atomic int64_t *ready;
+    _Atomic int64_t *done;
+} tiered_idle_ctx;
+
+static void tiered_class_probe(void *env) {
+    int expected = (int)(intptr_t)env;
+    tzr_g *g = tzr_current();
+    CHECK((int)g->stack_class == expected);
+    if (expected == TZR_CLASS_SMALL) {
+#if defined(_WIN32)
+        if (!TZR_IS_SANITIZED) CHECK(g->stack_size <= 128 * 1024);
+#else
+        if (!TZR_IS_SANITIZED) CHECK(g->stack_size <= 64 * 1024);
+#endif
+    } else if (expected == TZR_CLASS_MEDIUM) {
+#if defined(_WIN32)
+        if (!TZR_IS_SANITIZED) CHECK(g->stack_size >= 128 * 1024 && g->stack_size <= 256 * 1024);
+#else
+        if (!TZR_IS_SANITIZED) CHECK(g->stack_size >= 128 * 1024 && g->stack_size <= 192 * 1024);
+#endif
+    } else {
+        CHECK(g->stack_size == tzr_sched.stack_size);
+    }
+}
+
+static void tiered_big_frame_256k(void *env) {
+    _Atomic int64_t *out = env;
+    volatile unsigned char buf[256 * 1024];
+    size_t skew = (size_t)((uintptr_t)out & 63u);
+    for (size_t page = 0; page < sizeof buf; page += 4096) {
+        buf[(page + skew) % sizeof buf] = (unsigned char)((page >> 12) + 1);
+    }
+    buf[0] = 17;
+    buf[sizeof buf / 2] = 29;
+    buf[sizeof buf - 1] = 43;
+    atomic_fetch_add(out, (int64_t)(buf[0] + buf[sizeof buf / 2] + buf[sizeof buf - 1]));
+}
+
+static void tiered_idle_waiter(void *env) {
+    tiered_idle_ctx *ctx = env;
+    tzr_g *g = tzr_current();
+    CHECK(g->stack_class == TZR_CLASS_SMALL);
+    atomic_fetch_add(ctx->ready, 1);
+    int64_t v = 0;
+    (void)tsuzuri_tz_chan_recv(ctx->hold, &v, 1);
+    atomic_fetch_add(ctx->done, 1);
+}
+
+static void test_tiered_stacks(void) {
+    tzr_start();
+    uint64_t c0_before = atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_SMALL]);
+    uint64_t c1_before = atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_MEDIUM]);
+    uint64_t c2_before = atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_DEFAULT]);
+
+    size_t req_small = tzr_sched.class_usable[TZR_CLASS_SMALL] / 2;
+    size_t req_med = tzr_sched.class_usable[TZR_CLASS_SMALL] + 16 * 1024;
+    size_t req_def = tzr_sched.class_usable[TZR_CLASS_MEDIUM] + 16 * 1024;
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_spawn_sized(tiered_class_probe, (void *)(intptr_t)TZR_CLASS_SMALL, req_small);
+    tsuzuri_tz_spawn_sized(tiered_class_probe, (void *)(intptr_t)TZR_CLASS_MEDIUM, req_med);
+    tsuzuri_tz_spawn_sized(tiered_class_probe, (void *)(intptr_t)TZR_CLASS_DEFAULT, req_def);
+    tsuzuri_tz_spawn(tiered_class_probe, (void *)(intptr_t)TZR_CLASS_DEFAULT);
+    join(scope);
+
+    CHECK(atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_SMALL]) == c0_before + 1);
+    CHECK(atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_MEDIUM]) == c1_before + 1);
+    CHECK(atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_DEFAULT]) >= c2_before + 2);
+
+    /* A routine with a 256 KiB C stack frame runs safely on `tsuzuri_tz_spawn` (1 MiB fallback). */
+    _Atomic int64_t big_sum = 0;
+    scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < 8; i++) tsuzuri_tz_spawn(tiered_big_frame_256k, &big_sum);
+    join(scope);
+    CHECK(atomic_load(&big_sum) == 8 * (17 + 29 + 43));
+
+    /* Churn: hold `warm_n` simultaneous Class 0 routines once so >= 500 Gs populate the global
+     * Class 0 pool beyond TZR_LOCAL_CACHE, then run 100,000 Class 0 spawns in 200 waves of 500
+     * with zero new stack mappings or unmappings in steady state. */
+    const int warm_n = 512 + TZR_LOCAL_CACHE;
+    tzr_chan *warm_ch = chan_make(8, 0);
+    _Atomic int64_t warm_ready = 0, warm_done = 0;
+    tiered_idle_ctx warm_ctx = {warm_ch, &warm_ready, &warm_done};
+    scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < warm_n; i++) tsuzuri_tz_spawn_sized(tiered_idle_waiter, &warm_ctx, 36 * 1024);
+    while (atomic_load(&warm_ready) < warm_n) tsuzuri_tz_yield();
+    CHECK(tsuzuri_tz_chan_close(warm_ch) == TZR_OK);
+    join(scope);
+    CHECK(atomic_load(&warm_done) == warm_n);
+    free(warm_ch);
+#if !defined(_WIN32)
+    if (!TZR_IS_SANITIZED && tzr_sched.page_size <= 16 * 1024) {
+        /* 32 Class 0 stacks per 2 MiB slab: warm_n routines need at most ceil(warm_n / 32) + 1 slabs. */
+        uint64_t max_slabs = (uint64_t)((warm_n + 31) / 32 + 1);
+        CHECK(atomic_load(&tzr_sched.stack_maps[TZR_CLASS_SMALL]) <= max_slabs);
+    }
+#endif
+    uint64_t maps_steady = atomic_load(&tzr_sched.stack_maps[TZR_CLASS_SMALL]);
+    uint64_t unmaps_steady = atomic_load(&tzr_sched.stack_unmaps[TZR_CLASS_SMALL]);
+    atomic_store(&counter, 0);
+    double churn_t0 = seconds();
+    for (int wave = 0; wave < 200; wave++) {
+        scope = tsuzuri_tz_scope_enter();
+        for (int i = 0; i < 500; i++) tsuzuri_tz_spawn_sized(incr, (void *)(intptr_t)1, 36 * 1024);
+        join(scope);
+    }
+    double churn_sec = seconds() - churn_t0;
+    CHECK(atomic_load(&counter) == 100000);
+    CHECK(atomic_load(&tzr_sched.stack_maps[TZR_CLASS_SMALL]) == maps_steady);
+    CHECK(atomic_load(&tzr_sched.stack_unmaps[TZR_CLASS_SMALL]) == unmaps_steady);
+
+    /* C10K: 10,000 concurrent Class 0 routines parked on a Channel (reduced under TSan for speed). */
+#if defined(TZR_TSAN)
+    const int idle_n = 1000;
+#else
+    const int idle_n = 10000;
+#endif
+    tzr_chan *hold = chan_make(8, 0);
+    _Atomic int64_t ready = 0, done = 0;
+    tiered_idle_ctx ctx = {hold, &ready, &done};
+    scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < idle_n; i++) tsuzuri_tz_spawn_sized(tiered_idle_waiter, &ctx, 36 * 1024);
+    while (atomic_load(&ready) < idle_n) tsuzuri_tz_yield();
+    CHECK(tsuzuri_tz_chan_close(hold) == TZR_OK);
+    join(scope);
+    CHECK(atomic_load(&done) == idle_n);
+    free(hold);
+
+    printf("tiered stacks: 100000 churn in %.3f s (0 maps/unmaps), %d idle routines: ok\n", churn_sec, idle_n);
 }
 
 static void test_failures(void) {
@@ -4273,6 +4434,17 @@ static void test_preempt_async(void) {
     join(scope);
     CHECK(wakes == 20);
     CHECK(atomic_load(&tzr_async.yielded) > before);
+    /* PM13: TZ10 Phase 2 asynchronous preemption (`SIGURG`) also stops and resumes Class 0 stacks. */
+    atomic_store(&async_stop, 0);
+    uint64_t before_tiered = atomic_load(&tzr_async.yielded);
+    wakes = 0;
+    scope = tsuzuri_tz_scope_enter();
+    for (int64_t i = 0; i < tsuzuri_tz_max_procs(); i++)
+        tsuzuri_tz_spawn_sized(async_spinner, NULL, 36 * 1024);
+    tsuzuri_tz_spawn_sized(async_ticker, &wakes, 36 * 1024);
+    join(scope);
+    CHECK(wakes == 20);
+    CHECK(atomic_load(&tzr_async.yielded) > before_tiered);
     printf("preempt async: %llu stops\n", (unsigned long long)(atomic_load(&tzr_async.yielded) - before));
 }
 
@@ -5268,6 +5440,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-deadlock") == 0) deadlock_body();
     if (only && strcmp(only, "child-deadlock-scope") == 0) deadlock_scope_body();
     if (only && strcmp(only, "child-overflow") == 0) overflow_body();
+    if (only && strcmp(only, "child-small-overflow") == 0) small_overflow_body();
     if (only && strcmp(only, "child-exit-deadlock") == 0) exit_deadlock_body();
     if (only && strcmp(only, "child-timer-deadlock") == 0) timer_deadlock_body();
     if (only && strcmp(only, "child-recover") == 0) recover_body();
@@ -5293,9 +5466,12 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-deep-100") == 0) { stack_body(100); return 0; }
     if (only && strcmp(only, "child-deep-900") == 0) { stack_body(900); return 0; }
     if (only && strcmp(only, "child-deep-3500") == 0) { stack_body(3500); return 0; }
+    if (only && strcmp(only, "child-small-override-3500") == 0) { small_override_body(3500); return 0; }
 #if defined(_WIN32)
     if (only && strcmp(only, "child-guarantee-fits") == 0) { guarantee_body(24); return 0; }
     if (only && strcmp(only, "child-guarantee-overflow") == 0) { guarantee_body(100); return 0; }
+    if (only && strcmp(only, "child-small-guarantee-fits") == 0) { small_guarantee_body(40); return 0; }
+    if (only && strcmp(only, "child-small-guarantee-overflow") == 0) { small_guarantee_body(200); return 0; }
 #endif
 #if defined(TZR_ASYNC)
     /* before the first spawn, whose sysmon installs the runtime's handler over this one */
@@ -5322,6 +5498,7 @@ int main(int argc, char **argv) {
     RUN("deep", test_deep());
     RUN("fp", test_fp());
     RUN("stack_size", test_stack_size());
+    RUN("tiered_stacks", test_tiered_stacks());
     RUN("failures", test_failures());
     RUN("fp_mode", test_fp_mode());
     RUN("wake_many", test_wake_many());

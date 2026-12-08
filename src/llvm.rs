@@ -1121,6 +1121,8 @@ mod strings;
 mod sync;
 #[path = "llvm_timer.rs"]
 mod timer;
+#[path = "llvm_tzroutine_stack.rs"]
+pub(crate) mod tzroutine_stack;
 #[path = "llvm_wait.rs"]
 mod wait;
 pub(crate) use gpu_host::{
@@ -2674,7 +2676,11 @@ fn emit_program_tracked(
     let output = if wasm {
         output
     } else if spawn {
-        preempt::with_preemption_checks(output, &preempt::opaque_functions(module, &function_names))
+        let output = preempt::with_preemption_checks(
+            output,
+            &preempt::opaque_functions(module, &function_names),
+        );
+        tzroutine_stack::with_sized_spawns(output)
     } else if spawning {
         preempt::with_thread_storage_noinline(output)
     } else {

@@ -328,7 +328,12 @@ static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int res
     tzr_jspi_spawned(g);
 }
 
-TZR_API void tsuzuri_tz_go(void (*code)(void *), void *env) { tzr_spawn(tzr_spawn_scope(tzr_current()), code, env, 0); }
+TZR_API void tsuzuri_tz_spawn_sized(void (*code)(void *), void *env, uint64_t min_stack_bytes) {
+    (void)min_stack_bytes;
+    tzr_spawn(tzr_spawn_scope(tzr_current()), code, env, 0);
+}
+TZR_API void tsuzuri_tz_spawn(void (*code)(void *), void *env) { tsuzuri_tz_spawn_sized(code, env, 0); }
+TZR_API void tsuzuri_tz_go(void (*code)(void *), void *env) { tsuzuri_tz_spawn_sized(code, env, 0); }
 
 /* The end of a G, on its own stack (tzroutine.c's tzr_after_exit runs on g0, which WebAssembly has
  * not): its scope counts it off, its stack is cached, or left as the zombie when the cache is full
