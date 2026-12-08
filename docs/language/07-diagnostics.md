@@ -37,10 +37,10 @@ Tsuzuri コンパイラは、コンパイル成功時には終了コード 0 を
 すべての診断は、5 つのキーの次に `kind`（原因を表す安定した識別子。`use_after_move`、`type_mismatch` など）を持ちます。直す手がかりのある診断は、その後ろに、値があるときだけ `related`（関連する位置の配列。要素は `role`・`message`・`path`・`span`）、`help`（1 行の直し方）、`expected`・`found`（型の不一致の期待と実際の型）、`scope`（見えるローカル変数の `name`・`type`）、`fixes`（修正案の配列。要素は `title`・`applicability`・`edits`）をこの順で足します（`candidates` のキーも同じ規則で予約されています）。
 kind は 1 つのコードに属し、診断のコードと重要度は kind から決まります。kind は足すことはあっても、消したり、改名したり、別のコードへ移したりしません。
 `tsuzuri explain <kind>` は原因と誤りの例・直した例を、`tsuzuri explain <コード>` はそのコードの kind の一覧と直し方を、`tsuzuri explain --catalog` は全 kind の一覧を出します（説明は英語。`--json` で 1 行の JSON。不明な対象は `E2000` で終了コード 2）。
-よくある誤りの形（`pair.0`、`(5: i64)`、`=>` の腕、`println!`、`Option`、`True` など 40 件）には、検査に失敗した利用者のソースに限り、コンパイラのヒントの表から `help` が付きます。位置の前後の字句で選んだヒントは発行箇所の一般的な `help` を置き換え、うち 7 件は字句を置き換える `likely` か `maybe` の修正案も持ちます（`certain` にはしません）。
+よくある誤りの形（`pair.0`、`(5: i64)`、`=>` のアーム、`println!`、`Option`、`True` など 40 件）には、検査に失敗した利用者のソースに限り、コンパイラのヒントの表から `help` が付きます。位置の前後の字句で選んだヒントは発行箇所の一般的な `help` を置き換え、うち 7 件は字句を置き換える `likely` か `maybe` の修正案も持ちます（`certain` にはしません）。
 テキスト出力は kind を表示しません。テキスト形式では、主の位置の引用に続けて、関連する位置ごとに `  note: <説明>`、`    --> パス:行:列` とその行の引用、次に `  help: <直し方>`、修正案ごとに `  fix (maybe): <題>` を出します（`applicability` は `certain`・`likely`・`maybe`）。
-関連する位置を持つのは、ムーブ後の使用（ムーブした位置）、借用の競合（借用した位置と、その借用を生かしている後の使用）、`let` で宣言した変数への可変アクセス（宣言）、所有者より長生きする借用（所有者の宣言と借用した位置）、型注釈・関数の結果の型・名前付き関数の引数の型が期待を決めた型の不一致（その宣言）、重複した定義（最初の定義）です。
-未知の値（`E1002`）は見えるローカル変数を、未知のフィールド（`E1007`）はレコードのフィールドを `help` に並べ、網羅していない `match ... with`（`E1021`）は、足りない腕 `| <パターン> -> unreachable ()` をすべて（8 個まで。どれも腕として書ける形のとき）最後の腕の末尾に足す `maybe` の修正案を持ちます。
+関連する位置を持つのは、ムーブ後の使用（ムーブした位置）、借用の競合（借用した位置と、その借用を生かしている後の使用）、`let` で宣言した変数への可変アクセス（宣言）、所有者より長く生存する（アウトライブする）借用（所有者の宣言と借用した位置）、型注釈・関数の結果の型・名前付き関数の引数の型が期待を決めた型の不一致（その宣言）、重複した定義（最初の定義）です。
+未知の値（`E1002`）は見えるローカル変数を、未知のフィールド（`E1007`）はレコードのフィールドを `help` に並べ、網羅していない `match ... with`（`E1021`）は、足りないアーム `| <パターン> -> unreachable ()` をすべて（8 個まで。どれもアームとして書ける形のとき）最後のアームの末尾に足す `maybe` の修正案を持ちます。
 `tsuzuri fix PATH` は、診断の修正案（既定は `certain` だけ。`--applicability likely` で `likely` も）をラウンドごとに適用して再検査し、エラーが増える・エラーのないプロジェクトで警告が増える・エラーが収集の上限に達するなら何も書かずに `E2008` で止まります。書くのはプロジェクト自身のソースだけです。修正案を持つのは、`W1001`（名前に `_` を付ける `certain`）、`W1005`（案内が同じシグネチャと `pure`／`const` の、型引数と名前付き region のない関数を名指しするときの置き換え。`likely`）、`E1021`（`maybe`）とヒントの 7 件（`likely`／`maybe`）です。
 `tsuzuri lsp` は利用者のファイルにある関連する位置を `relatedInformation` に、kind を `data.kind` に、修正案を `data.fixes` に入れ、診断の範囲の hover に kind と `tsuzuri explain` の案内を足し、適用後の再解析でその診断のコードの件数が減り、どのコードのエラーも増えない修正案だけをクイックフィックスとして返します（ほかのエラーが残っていてもよく、検査が通ることまでは保証しません）。
 
@@ -61,11 +61,11 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | エラー・警告コード | 分類および対象領域 |
 |---|---|
 | `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・マニフェストの `edition` が対応する値でないこと／ソースファイルサイズ制限超過 |
-| `E0004` | edition 2027 が拒否する表記（素の `..` の範囲、短い数値接尾辞、`&x`・`&mut x`・`*r`、型の `&T`、旧ラムダ `x -> e`）。kind は `*_rejected` の 6 種で、修正案はない |
+| `E0004` | edition 2027 が拒否する表記（ベアの `..` の範囲、短い数値接尾辞、`&x`・`&mut x`・`*r`、型の `&T`、旧ラムダ `x -> e`）。kind は `*_rejected` の 6 種で、修正案はない |
 | `E1001`–`E1010` | 識別子名（複数のビルダーが宣言する別名の曖昧さを含む）、型シグネチャ、演算子、引数構成、レコードフィールド、公開 ABI、リテラル、インラインレイアウト |
 | `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス |
 | `E1012` | 所有権 move 後の不正な再利用、不正な代入先（Drop 型からのフィールド・共用体ペイロードの部分 move および更新、`Owned.function` 本体でのキャプチャ値の不正 move を含む） |
-| `E1013` | 所有者の生存期間を超越した借用、サポートされていないライフタイム表現、tzroutine の境界を跨ぐ不正な借用（`Owned.function` によるラムダ内での参照キャプチャを含む。`values that move to another tzroutine or thread must be owned; ... contains a reference`）、`Owned.function` に渡した、借用を持つ関数値（`an owned function captures only owned values; this function value holds a borrow`。関数の引数の関数値を含む）、インラインのラムダ式が捕捉した、借用を持つ関数値（`... a captured value holds a borrow`）と、関数値として使った `Owned.function`（`must_apply_directly`）、tzroutine へ持ち込む `Rc`／`Rc.Weak`（`values that move to another tzroutine or thread must be Send; ... holds an Rc or Rc.Weak, ...`）、`Sync` でない値の `Arc`、`Routine.scope` で共有する `Sync` でない値（`tzroutines and threads can share only Sync values; ... is not Sync ...`）、`Mutex.with_lock` の結果に含まれる借用、`DataChannel.send` の要素が持つ借用（`a channel item cannot hold a borrow`）、`Send` でない型で使われた、`DataChannel.bounded`・`Mutex.create` などを包むジェネリック関数、匿名共用体の借用を含む要素（`anonymous_union_borrowed_member`） |
+| `E1013` | 所有者の生存期間を超越した借用、サポートされていないライフタイム表現、tzroutine の境界を跨ぐ不正な借用（`Owned.function` によるラムダ内での参照キャプチャを含む。`values that move to another tzroutine or thread must be owned; ... contains a reference`）、`Owned.function` に渡した、借用を持つ関数値（`an owned function captures only owned values; this function value holds a borrow`。関数の引数の関数値を含む）、インラインのラムダ式が捕捉した、借用を持つ関数値（`... a captured value holds a borrow`）と、関数値として使った `Owned.function`（`must_apply_directly`）、tzroutine へ持ち込む `Rc`／`Rc.Weak`（`values that move to another tzroutine or thread must be Send; ... holds an Rc or Rc.Weak, ...`）、`Sync` でない値の `Arc`、`Routine.scope` で共有する `Sync` でない値（`tzroutines and threads can share only Sync values; ... is not Sync ...`）、`Mutex.with_lock` の結果に含まれる借用、`DataChannel.send` の要素が持つ借用（`a channel item cannot hold a borrow`）、`Send` でない型で使われた、`DataChannel.bounded`・`Mutex.create` などをラップするジェネリック関数、匿名共用体の借用を含む要素（`anonymous_union_borrowed_member`） |
 | `E1014` | 借用の競合（共有借用中の排他アクセス）、不変な値に対する不正な可変アクセス |
 | `E1015` | 曖昧な型変数、無限型の検出、不適切な多相性、型検査時点で参照型か未確定な `ref` オペランド |
 | `E1016` | 型クラスまたはインスタンスの不正宣言や重複定義（`Drop` インスタンスおよび `Drop.drop` への直接参照を含む） |
@@ -74,27 +74,27 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1019` | 再帰関数に必要な `rec` 修飾子の欠落、宣言と実装の再帰契約の不一致、先行関数を持たない単独の `and` |
 | `E1020` | 不正なパターン構文、OR パターン間での束縛変数の不一致、未対応のアクティブパターン形式、共用体バリアントのペイロード不整合 |
 | `E1021` | 明示的な `match` 式、関数ガード、不変 `let` のパターン分解、および edition 2027 のラムダ引数・`for...in`・計算式束縛におけるパターンの網羅性不足（不足している具体的なケース例を提示） |
-| `E1022` | 他モジュールの private 識別子の不正参照、public 宣言からの private 型の露出、不正な `private` 修飾、不透明な標準ライブラリレコード（`HashMap`、`Random.Pcg`、`Random.Pcg64`、`Random.SeedSequence`、`File.Handle`、`BigInt`、`Arena`、`Arena.Handle`、`BumpArena`、`Net.Address`、`Atomic`、`Mutex` 等）の不正な直接構築・フィールドアクセス、内部 `Os.__*`・`Net.__*`・`Arena.__next_id`・`BumpArena.__*`・`Array.__blit`・`Array.__fill`・`Array.__copy_within` プリミティブの不正参照 |
+| `E1022` | 他モジュールの private 識別子の不正参照、public 宣言のシグネチャでの private 型の使用（リーク）、不正な `private` 修飾、オペークな標準ライブラリレコード（`HashMap`、`Random.Pcg`、`Random.Pcg64`、`Random.SeedSequence`、`File.Handle`、`BigInt`、`Arena`、`Arena.Handle`、`BumpArena`、`Net.Address`、`Atomic`、`Mutex` 等）の不正な直接構築・フィールドアクセス、内部 `Os.__*`・`Net.__*`・`Arena.__next_id`・`BumpArena.__*`・`Array.__blit`・`Array.__fill`・`Array.__copy_within` プリミティブの不正参照 |
 | `E1023` | ループ外での脱出、関数・tzroutine の本体・ビルダー境界を越える不正な `break`／`continue`、`finally` 節を持つ `try` 式から抜け出す不正なジャンプ |
 | `E1024` | 型宣言における型パラメータ・長さパラメーター（`const N: i64`）の重複・未使用・未宣言、union／case／型エイリアスの大文字始まり規則違反、同一 union 内でのバリアント名重複、型エイリアスの循環参照・型引数の個数不一致 |
 | `E1027` | 条件付きインスタンス、スーパークラス、デフォルトメソッドにおけるトレイト制約の不整合 |
-| `E1028` | `dyn` 型にできない型クラス（メソッドがない、第 1 引数以外にクラスの型が現れる、高階型クラス、印のない `Copy`／`Send` スーパークラスなど。理由をメッセージに示す） |
-| `E1029` | `pure def` の署名・到達する処理・`own` の平たいデータの規則に対する違反 |
-| `E1030` | 型つき穴 `?`・`?名前`（kind `typed_hole`）。穴ごとに 1 件で、期待される型（`expected`。決まらなければ `_`）・見える局所（`scope`）・候補（`candidates`。1 関数の先頭 16 個の穴だけ）を持ち、期待される型の局所が 1 つなら `maybe` の修正案を持つ。穴は誤りとして回復し、連鎖する誤りを出さず、コードを生成しない |
+| `E1028` | `dyn` 型にできない型クラス（メソッドがない、第 1 引数以外にクラスの型が現れる、高階型クラス、マーカー指定のない `Copy`／`Send` スーパークラスなど。理由をメッセージに示す） |
+| `E1029` | `pure def` のシグネチャ・到達する処理・`own` のプレーンデータ規則に対する違反 |
+| `E1030` | 型付きホール `?`・`?名前`（kind `typed_hole`）。ホールごとに 1 件で、期待される型（`expected`。決まらなければ `_`）・見える局所（`scope`）・候補（`candidates`。1 関数の先頭 16 個のホールだけ）を持ち、期待される型の局所が 1 つなら `maybe` の修正案を持つ。ホールは誤りとして回復し、連鎖する誤りを出さず、コードを生成しない |
 | `E1031` | 効果の属性（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`）の表明を推論した効果が破る |
-| `E1032` | 効果の属性の置き場の誤り（`def` 以外・重複・`extern`・式の位置） |
-| `E1033` | 契約の行（`@requires`・`@ensures`・`@old`）の置き場・型・純粋性・結果のラムダ・参照の結果の誤り、`const def` の契約 |
+| `E1032` | 効果属性の配置位置の誤り（`def` 以外・重複・`extern`・式の位置） |
+| `E1033` | 契約の行（`@requires`・`@ensures`・`@old`）の配置位置・型・純粋性・結果のラムダ・参照の結果の誤り、`const def` の契約 |
 | `E1034` | `tsuzuri prove`・`--contracts prove` の反例・非対応・時間切れ・ソルバーの失敗・ソルバーがない |
 | `E1036` | マニフェストの権限の宣言が許さない権限の使用 |
-| `E1037` | `@trusted` の置き場と性質の誤り |
-| `E1038` | `Domain.run` の使い方の誤り（直接呼んでいない・引数がラムダでも `pure def` の名前でもない・平たいデータでない捕捉・純粋でない本体・平たいデータでない結果・領域を持てないビルド） |
+| `E1037` | `@trusted` の配置位置と性質の誤り |
+| `E1038` | `Domain.run` の使い方の誤り（直接呼んでいない・引数がラムダでも `pure def` の名前でもない・プレーンデータでない捕捉・純粋でない本体・プレーンデータでない結果・領域を持てないビルド） |
 | `E1039` | 浮動小数点の数を含む型への `Monoid` の制約（`Parallel.fold` が `Array.fold_monoid` と違いうる） |
 | `E1040` | 消えた・改名された名前。書いたモジュールが std のモジュールに解決するとき（モジュールのなくなった `Task`・`Async` は、どのモジュールにも解決しないとき）だけで、`std::` を付けても同じ（メッセージと修正案も `std::` を保つ）。同じ名前のモジュールが見えるファイルでは、そのモジュールにない名前は、ほかのモジュールと同じ `E1002`・`E1004`（E18）。置き換えの名前（`DataChannel`・`Routine`）がプロジェクトのモジュール、同じ名前のローカルの束縛や自モジュールの共用体を指すか `using` で曖昧になるところでは、修正案が `std::` を付ける（どの書き方も std のモジュールを指さないときは修正案を出さない。`DataChannel` の端に使った `Channel.send`・`Channel.recv` の書き換えも同じ。E19）。確かな改名は今の名前で検査を続けるので、型の検査とムーブの検査のエラー（たとえば `E1015`、ムーブ後の使用の `E1012`）は一緒に出る（E18 D1）。借用と寿命の検査のエラー（`E1013` など）は型の検査のエラーがなくなってから出るので、改名がそれを見えるようにするときは `tsuzuri fix` が `E2008` で止まる。`renamed_to_data_channel`: 旧 `Channel.bounded` などは `DataChannel` の名前（確かな修正案を持つ）。`renamed_io_function`: `IO` の以前の関数名 8 つ（`IO.read_line`・`IO.try_read_line`・`IO.write_line`・`IO.try_write_line`・`IO.write_error`・`IO.try_write_error`・`IO.write_error_line`・`IO.try_write_error_line`）は、それぞれ `IO.readln`・`IO.try_readln`・`IO.writeln`・`IO.try_writeln`・`IO.write_err`・`IO.try_write_err`・`IO.write_errln`・`IO.try_write_errln` の名前（E17。確かな修正案は関数名だけを書き換え、`std::IO.` の修飾と空白を保つ。プログラムの名前空間のモジュール `IO` は対象外で、そこにない関数は `E1002`）。`removed_task_expression`: `task { … }`（`@alias task` の利用者のビルダーがないとき）。`removed_task_type`: 型 `Task<T>`。`removed_task_api`: `Task.run`・`Task.parallel`・`Task.parallel_results`・`Task.scope`（`Task.scope` だけが `Routine.scope` への確かな修正案を持つ）。`removed_async`: `Async { … }`・`async { … }`（`@alias async` の利用者のビルダーがないとき）・型 `Async<T>`・`Async.Operation`・`Async.run` などの関数（TZ13）。`removed_net_async`: `Net.connect_async` などの 12 関数（TZ13）。どれも利用者の定義に解決しないときだけ（[並列実行](#並列実行)、[非同期計算（Async）](#非同期計算async)） |
-| `E1041` | [匿名共用体](#匿名共用体)の誤り。型変数の要素（`anonymous_union_type_variable`）、型引数によっては同じ型になる要素と、関数型が純粋かどうかだけが違う要素（`anonymous_union_indistinct_members`）、重なる要素（`anonymous_union_duplicate_member`）、2 つ以上の要素になりうるリテラル（`anonymous_union_ambiguous_literal`）と値（配列のリテラルを含む値を含む。`anonymous_union_ambiguous_member`）、匿名共用体を head とする `instance`（`anonymous_union_instance`）、型テスト `:?` の対象の型が決まらない（`type_test_unknown_scrutinee`）・匿名共用体でない（`type_test_not_anonymous_union`）、`:?` の型（匿名共用体ならその各要素）が要素でない（`type_test_not_member`）、借用した値またはガードのある腕で、Copy でない要素を持つ匿名共用体へ `as` で絞る（`type_test_narrow_borrowed`）。kind `type_test_union` は出さなくなりました（`:?` の型に匿名共用体を書けます） |
-| `E1042` | 結果が土台を借りる `Index` の添字に `ref` が付いていない（`index_view_requires_ref`）、または読み取り専用の窓を返す `Index` に `ref mut` を付けた（`index_view_not_writable`） |
+| `E1041` | [匿名共用体](#匿名共用体)の誤り。型変数の要素（`anonymous_union_type_variable`）、型引数によっては同じ型になる要素と、関数型が純粋かどうかだけが違う要素（`anonymous_union_indistinct_members`）、重なる要素（`anonymous_union_duplicate_member`）、2 つ以上の要素になりうるリテラル（`anonymous_union_ambiguous_literal`）と値（配列のリテラルを含む値を含む。`anonymous_union_ambiguous_member`）、匿名共用体を head とする `instance`（`anonymous_union_instance`）、型テスト `:?` の対象の型が決まらない（`type_test_unknown_scrutinee`）・匿名共用体でない（`type_test_not_anonymous_union`）、`:?` の型（匿名共用体ならその各要素）が要素でない（`type_test_not_member`）、借用した値またはガードのあるアームで、Copy でない要素を持つ匿名共用体へ `as` で絞る（`type_test_narrow_borrowed`）。kind `type_test_union` は出さなくなりました（`:?` の型に匿名共用体を書けます） |
+| `E1042` | 結果が基底データを借用する `Index` の添字に `ref` が付いていない（`index_view_requires_ref`）、または読み取り専用のビューを返す `Index` に `ref mut` を付けた（`index_view_not_writable`） |
 | `E1043` | `Index`・`IndexMut` などのインスタンス解決で、型引数とリテラルの制約を満たす候補が 2 つ以上残り一意に決まらない（`ambiguous_instance_candidates`） |
 | `E1025` | 自動導出（deriving）がサポートされていない型クラスまたは要素型、停止しない再帰的 `Default` 定義。要素が読む JSON の種類が重なる[匿名共用体](#匿名共用体)の `Decode`（`anonymous_union_decode_overlap`） |
-| `E1026` | コンパイル時定数評価（`const` の初期化式と `const def` の本体）におけるトラップ発生、循環参照、計算ステップ上限超過、未対応の定数式、`const def` の署名・本体の規則違反、静的データの合計が 4 MiB を超える定数 |
+| `E1026` | コンパイル時定数評価（`const` の初期化式と `const def` の本体）におけるトラップ発生、循環参照、計算ステップ上限超過、未対応の定数式、`const def` のシグネチャ・本体の規則違反、静的データの合計が 4 MiB を超える定数 |
 | `W1001` | 未使用のローカル変数、引数、またはパターン束縛変数（警告） |
 | `W1002` | 公開 API から到達しないデッドコード（private な関数、レコード、union、型エイリアス）（警告） |
 | `W1003` | 前方のマッチ節によって完全に覆い隠された到達不能なマッチ節（警告） |
@@ -107,7 +107,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ） |
 | `W1011` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）における標準ライブラリの `Maybe.get`・`Result.get`・`Result.get_error` の使用（`--warn unwrap` 指定時のみ） |
 | `W1012` | edition 2026 におけるラムダ引数・`for...in`・計算式束縛の反駁可能パターン（edition 2027 以降では `E1021` エラー） |
-| `W1013` | editions 2026・2027 のルートのソースにおける終端ありの素の `..` のスライス（`legacy_bare_slice_range`、既定で有効、`..<` への `certain` 修正案）、およびマニフェストなしの最新 edition ソースの素の `..` のスライス（`bare_slice_range_meaning_changed`） |
+| `W1013` | editions 2026・2027 のルートのソースにおける終端ありのベアの `..` スライス（`legacy_bare_slice_range`、既定で有効、`..<` への `certain` 修正案）、およびマニフェストなしの最新 edition ソースのベアの `..` スライス（`bare_slice_range_meaning_changed`） |
 | `W1014` | スライスの境界・`^` のオフセット（`negative_literal_range_bound`）、または組み込みの 6 型の添字（`negative_literal_index`）に書かれた値が 0 でない負の整数リテラル（既定で有効） |
 | `W2001` | キャッシュや知識グラフを使えなかったときのツール警告（ソースの警告ではない。`--json` のときだけ、このコードの JSON オブジェクトになる） |
 | `W2002` | `tsuzuri bindgen` が変換できずに省いた C／Win32／Objective-C 宣言（警告。理由をメッセージに示し、出力にも `// skipped` 行を残す） |
@@ -117,9 +117,9 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E2006` | 言語内テストケースの実行失敗（アサーション不一致等） |
 | `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致） |
 | `E2008` | `tsuzuri fix` の中止（修正案を適用すると診断が増える、実行中にファイルが変わった、置き換えの失敗）と、`tsuzuri fix --edition` による edition の移行の失敗（`--from` とマニフェストの版の食い違い、古い版への移行、移行後のソースの大きさの上限、マニフェストの更新や置き換えの失敗） |
-| `E2010` | `tsuzuri mcp` の致命的な誤り（根がディレクトリでない `mcp_root_unusable`、入出力の失敗 `mcp_io_failed`、作業のスレッドを作れない `mcp_worker_failed`）。終了コード 1 |
-| `E2009` | 知識グラフ（`tsuzuri kg`）の欠落・古い・壊れた・置き場が知識グラフでない・型検査の通らないプロジェクトのもの（kind は `kg_missing`・`kg_stale`・`kg_broken`・`kg_not_ours`・`kg_incomplete`）。`check`・`build`・`run`・`test` が自動で書くときの失敗は `W2001` の警告 1 行で、終了コードは変わらない |
-| `E2011` | `tsuzuri test --doc` の doc の例の記法の誤り（`doc_example_invalid`。未知・重複・併用した印、`fails=` の値、`run=` の符号化、字下げ・閉じのない・空のフェンス） |
+| `E2010` | `tsuzuri mcp` の致命的な誤り（ルートがディレクトリでない `mcp_root_unusable`、入出力の失敗 `mcp_io_failed`、作業のスレッドを作れない `mcp_worker_failed`）。終了コード 1 |
+| `E2009` | 知識グラフ（`tsuzuri kg`）の欠落・古い・壊れた・格納先が知識グラフでない・型検査の通らないプロジェクトのもの（kind は `kg_missing`・`kg_stale`・`kg_broken`・`kg_not_ours`・`kg_incomplete`）。`check`・`build`・`run`・`test` が自動で書くときの失敗は `W2001` の警告 1 行で、終了コードは変わらない |
+| `E2011` | `tsuzuri test --doc` の doc の例の記法の誤り（`doc_example_invalid`。未知・重複・併用した属性、`fails=` の値、`run=` の符号化、インデント・閉じのない・空のフェンス） |
 
 ### コードごとの kind 一覧
 
