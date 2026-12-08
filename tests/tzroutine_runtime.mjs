@@ -20,7 +20,7 @@ const clang = process.env.TSUZURI_CLANG ?? "clang";
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tzroutine-"));
 const source = "tests/tzroutine_runtime.c";
 const cases = ["spawn", "tree", "pingpong", "mpmc", "select", "relay", "mutex", "waitgroup", "sleep",
-  "external", "deep", "fp", "stack_size", "failures", "fp_mode", "wake_many", "count_after_join", "detector",
+  "external", "deep", "fp", "stack_size", "tiered_stacks", "failures", "fp_mode", "wake_many", "count_after_join", "detector",
   "starvation", "select_same", "boundary", "report", "blocking", "donor", "timer_channel", "timer_stop", "timer_senders",
   "ticker", "ticker_drop", "after_func", "boundary_timers", "sleep_ms_hook", "timer_hires", "mutex32", "rwmutex", "rw_writers_first", "once", "cond",
   "semaphore", "context_tree", "context_deadline", "context_release", "context_deadline_race", "context_after",
@@ -99,6 +99,9 @@ try {
     const overflow = execute(guarded, ["child-overflow"], {}, false);
     assert.equal(overflow.signal, "SIGABRT", `${overflow.status} ${overflow.signal}\n${overflow.stderr}`);
     assert.match(overflow.stderr, /^trap: stack overflow$/m);
+    const smallOverflow = execute(guarded, ["child-small-overflow"], {}, false);
+    assert.equal(smallOverflow.signal, "SIGABRT", `${smallOverflow.status} ${smallOverflow.signal}\n${smallOverflow.stderr}`);
+    assert.match(smallOverflow.stderr, /^trap: stack overflow$/m);
     if (process.platform === "linux") {
       // With an unlimited stack the main thread's bounds are unknown, and the scheduler still installs
       // the handler that reports a tzroutine's overflow.

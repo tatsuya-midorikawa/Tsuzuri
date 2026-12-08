@@ -177,6 +177,17 @@ Windows の `lld-link` は同じシンボルの弱い定義を持つ 2 つのオ
 外部ライブラリのリンク入力はネイティブ実行ファイルのビルドでのみ有効です。`wasm-ld` の `--export-table` はコールバックラッパーが存在する場合にのみ渡され、変数を捕捉した関数値が ABI を越えて直接渡されることはありません。
 GUI、ユーザー入力イベント、ネットワーク通信、非同期 I/O、およびイベントループは、ホスト環境との境界で適切に取り扱われます。ファイル操作、環境変数、システム時刻、乱数生成、および子プロセス起動は標準ライブラリの OS API が安全に仲介し、ユーザー定義の `extern` や公開 ABI を無秩序に増やすことはありません。`src/runtime/net.c` のソケット表は再配置を行わない固定長チャンク配列（先頭 256 スロットは静的領域、以降は `tz_net_table_lock` 下で追加公開）で構成され、登録と解放のみ排他ロックを取り、`tz_net_find`／`tz_net_still_open` はスロットの世代・種別・ディスクリプタを acquire ロードでロックフリーに検証します。また期限時計（`tz_net_now`）は最初の非ブロッキング I/O が即完了する場合は取得されず、待機または部分送信・再試行による継続が発生した時点で初めて呼び出し全体の期限として確定・再利用されます（PR11）。
 
+#### `tzroutine` の静的コールグラフスタック上限解析とサイズクラス別スタックプール（PM13）
+
+ネイティブターゲットの `tzroutine { ... }` 生成地点は、`src/llvm_tzroutine_stack.rs` のモジュール全体 IR 解析パス（`with_sized_spawns`）によってエントリ関数 `@tz.tzroutine.start.*` から到達可能な同期コールグラフの最大スタック消費量をコンパイル時に算出します。
+
+- **100% 保守的な静的コールグラフ解析**: 特殊化・高階組み込みインライン展開・`Drop` ローワリング・`with_blocking_externs`・`with_preemption_checks` 完了後の LLVM IR 上で、各 `define` のプロローグ・仮引数退避枠・`entry:` ブロックの静的 `alloca`・全 SSA 値定義の保守的スピル上限・最大呼び出し実引数領域を合算し、反復型 Tarjan 強連結成分分解（SCC）とメモ化探索で最深経路を求めます（`IO.pure`／`IO.map` と直後の `IO.run` 対、およびゼロクリア済みムーブ元スロットに対する `@tz.closure.drop` も静的に解決します）。① 再帰 SCC（直接・相互・クロージャ環境解放経由を含む）、② 未解決の間接呼び出し（`Owned.call`・`dyn` ディスパッチ・関数ポインター・インライン `asm`・`invoke`）、③ 非エントリまたは動的要素数の `alloca`、④ 監査済み有界ランタイム補助関数表に含まれない外部シンボル呼び出し（ユーザー `extern` C 関数、`Net.resolve` の `getaddrinfo`、`Process`、`Gpu`、`Routine.with_locked_thread`、`Domain.run` 等）のいずれか 1 つでも到達可能な `tzroutine` は `Unbounded` と判定し、従来どおり `@tsuzuri_tz_go`（既定 1 MiB）へ自動フォールバックします。有界と証明された `tzroutine` には安全マージン `+32 KiB`（OS 例外／シグナル配送および TZ10 Phase 2 の `tzr_async_frame` + `ucontext` 保存領域を包含）を加算した要求バイト数を `@tsuzuri_tz_spawn_sized(ptr, ptr, i64)` に渡します（`Net.read_into`／`Net.write` 等のゼロコピー経路は Class 0、スタック上に 64 KiB バッファを確保する `Net.read` は +70 KiB 計上により Class 1 を自動選択します）。WebAssembly（JSPI）は既存の 64 KiB 線形メモリスタック経路（`@tsuzuri_tz_go`）を維持します。
+- **3 段階のサイズクラスと 2 MiB スラブ／プール（`src/runtime/tzroutine.c`, `src/runtime/tzroutine-windows.h`）**: ランタイムは `tsuzuri_tz_spawn_sized`（公開 ABI `tsuzuri_tz_spawn` および `tsuzuri_tz_go` は `min_stack_bytes = 0` で既定クラスへ委譲）を提供し、実行時 OS ページサイズ（`sysconf(_SC_PAGESIZE)` / `GetSystemInfo`、macOS arm64 の 16 KiB や Linux arm64 の 64 KiB ページを含む）の整数倍に切り上げた 3 クラスを管理します。
+  - **Class 0（小スタック）**: ユーザ領域 48 KiB（POSIX ガード 16 KiB、合計 64 KiB スロット；Windows Fiber は `48 KiB + 16 KiB + tzr_fiber_guarantee` を 64 KiB 粒度へ切り上げた 64 KiB 予約・初期コミット 8 KiB、Intel AMX XState 有効 VM では 128 KiB 予約）。
+  - **Class 1（中スタック）**: ユーザ領域 128 KiB（POSIX ガード 16 KiB、合計 144 KiB スロット；Windows Fiber は 192 KiB 予約）。
+  - **Class 2（既定スタック）**: `tzr_sched.stack_size`（既定 1 MiB、POSIX ガード 128 KiB）。環境変数 `TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576）が有効値で指定された場合は全クラス選択をオーバーライドし、すべての `tzroutine` に指定サイズを適用します。また AddressSanitizer / ThreadSanitizer 有効ビルドでは計装フレーム増大を吸収するため Class 0 / Class 1 を 256 KiB / 512 KiB へ自動拡張します。
+  - **定常 `mmap`/`munmap` ゼロ化**: POSIX では Class 0（1 スラブ 32 本）・Class 1（1 スラブ 14 本）を 2 MiB 匿名スラブから切り出し、各スロット下端のハードウェアガードページ（`PROT_NONE`）を初回切り出し時の 1 回だけ設定して `tsuzuri_tz_stack_guard_hit`（`E2005`）で保護します。各 `P` のクラス別ローカルキャッシュと拡大したクラス別グローバルキャッシュ（POSIX Class 0 最大 8,192 本・Windows Class 0 最大 2,048 本）により、短命 `tzroutine` が大量生成・終了を繰り返す `Churn` ワークロードでも定常状態の `mmap`/`munmap`/`mprotect` および `CreateFiberEx`/`DeleteFiber` 発行回数を 0 回に抑えます。
+
 ### 出力保護
 
 コンパイラは入力全体の型検査が正常に完了した後、出力先と同一のファイルシステム上に作成した専用の一時ディレクトリ内でビルド処理を行います。
