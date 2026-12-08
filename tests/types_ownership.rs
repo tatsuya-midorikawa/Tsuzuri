@@ -182,6 +182,16 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
         "record Holder {r} { stack: Vec<i64>, view: ref {r} string }\nlet escaped = { let local = \"short\" + \"!\"; let h = Holder { stack: Vec.empty(), view: ref local }; let _s = h.stack; { h with stack = Vec.empty() } }\nescaped.view.length",
         "E1013",
     );
+
+    // B14: tuple destructuring assignment enforces A31 stored-borrow lifetimes, exclusivity, and non-Copy moves.
+    accepts(
+        "let mut a = \"one\"\nlet mut b = Vec.of_array [1, 2]\n(a, _, b) = (\"two\", Vec.of_array [9], b)\na.length + Vec.length (ref b)",
+    );
+    rejects(
+        "let long = \"long\"\nlet mut out = ref long\n{ let short = \"short\" + \"!\"; (out, _) = (ref short, 1) }\nout.length",
+        "E1013",
+    );
+    rejects("let mut x = 1\n(x, x) = (2, 3)\nx", "E1014");
 }
 
 #[test]

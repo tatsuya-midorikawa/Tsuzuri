@@ -3170,6 +3170,8 @@ pub(crate) struct CompoundOwnershipMeta {
     pub(crate) scoped_exclusive_lambdas: BTreeSet<CompoundSpanKey>,
     /// A52: `(lambda_span, local_id)` pairs where an outer `let mut` local was promoted to a `ref mut` capture.
     pub(crate) exclusive_capture_borrows: BTreeSet<(CompoundSpanKey, usize)>,
+    /// B14: desugared tuple-assignment arm body span -> direct leaf `Assign` spans.
+    pub(crate) tuple_assign_arms: BTreeMap<CompoundSpanKey, BTreeSet<CompoundSpanKey>>,
 }
 
 impl CompoundOwnershipMeta {
@@ -3185,6 +3187,7 @@ impl CompoundOwnershipMeta {
             .extend(other.scoped_exclusive_lambdas);
         self.exclusive_capture_borrows
             .extend(other.exclusive_capture_borrows);
+        self.tuple_assign_arms.extend(other.tuple_assign_arms);
     }
 }
 
@@ -11644,6 +11647,7 @@ struct CheckerWatermark {
     scoped_exclusive_lambdas_len: usize,
     exclusive_capture_borrows_len: usize,
     scoped_callback_lambda: bool,
+    tuple_assign_arms_len: usize,
     symbolic_borrows_len: usize,
     reference_borrows_len: usize,
     format_specs_len: usize,
@@ -11740,6 +11744,8 @@ struct Checker<'a> {
     pub(super) exclusive_capture_borrows: Vec<(CompoundSpanKey, usize)>,
     /// A52: true when checking an `ExprKind::Lambda` directly in a scoped callback position.
     pub(super) scoped_callback_lambda: bool,
+    /// B14: recorded desugared tuple-assignment arm body spans and their leaf `Assign` spans.
+    tuple_assign_arms: Vec<(CompoundSpanKey, BTreeSet<CompoundSpanKey>)>,
     /// A22: each symbolic borrow `&x` with the type of `x`, until `finish` resolves it.
     symbolic_borrows: Vec<(Type, Span)>,
     /// A22: the symbolic borrows whose operand is a reference (`&r`), which `ref r` cannot say.

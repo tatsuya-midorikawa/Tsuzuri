@@ -4000,6 +4000,23 @@ fn count _it = 0
         assert_ne!(interface(source), interface(&changed));
     }
 
+    #[test]
+    fn round_trips_tuple_destructuring_assignment() {
+        let source = "\
+record Pair { x: i64, y: i64 }
+def step :: i64 -> i64 -> i64
+fn step a0 b0 =
+    let mut a = a0
+    let mut b = b0
+    let mut p = Pair { x: 0, y: 0 }
+    let mut xs = [1, 2]
+    (a, b) = (b, a)
+    (p.x, _, (p.y, xs[0])) = (a, 99, (b, a + b))
+    p.x + p.y + xs[0]
+";
+        assert!(round_trips(source, 0).is_some());
+    }
+
     const GOLDEN: &str = concat!(
         "00000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
         "036936341b1e01000000000100016626270100000000000000010178393a010000036936342b2e01",

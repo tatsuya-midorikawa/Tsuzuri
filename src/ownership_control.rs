@@ -1247,7 +1247,20 @@ impl<'a> Checker<'a, '_> {
                 uses(&arm.body, &mut arm_live);
                 self.keep_for_drop(&mut arm_live);
                 self.retain_live_loans(&arm_live);
-                let value = self.eval_scoped(&arm.body, Use::Consume, &live)?;
+                let arm_key = (arm.body.span.source, arm.body.span.start, arm.body.span.end);
+                let pushed_tuple_assign = if let Some(leaves) =
+                    self.module.compound_assigns.tuple_assign_arms.get(&arm_key)
+                {
+                    self.tuple_assign_stack.push((leaves.clone(), Vec::new()));
+                    true
+                } else {
+                    false
+                };
+                let value = self.eval_scoped(&arm.body, Use::Consume, &live);
+                if pushed_tuple_assign {
+                    self.tuple_assign_stack.pop();
+                }
+                let value = value?;
                 ids.extend(temporaries);
                 // A31: the pattern's variables and temporaries are dropped where the arm ends, in
                 // the reverse order of their bindings (`| (c, s) ->` drops `s` before `c`), as
