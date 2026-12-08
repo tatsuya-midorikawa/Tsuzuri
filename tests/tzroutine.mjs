@@ -879,6 +879,108 @@ def main :: unit -> i32 = \\() ->
   assert.match(wasm.stderr, /tzroutine on WebAssembly needs --wasm-feature jspi/);
   runs++;
 
+  // PM13: 10,000 concurrent bounded tzroutines run on Class 0 small stacks, while recursive,
+  // indirect-call, and 256 KiB-frame `extern "c"` tzroutines automatically fall back to 1 MiB.
+  {
+    const tenThousand = project(`let gate: Channel<unit> = Channel.make 0
+let ready = Arc.new (Atomic.create 0i64)
+let done = Arc.new (Atomic.create 0i64)
+for _i in 0 ..< 10000 do
+    let g = Channel.share gate
+    let r = Arc.share (ref ready)
+    let d = Arc.share (ref done)
+    tzroutine {
+        let _n = Atomic.fetch_add (Arc.get (ref r)) 1i64
+        let _w = Channel.recv g
+        let _m = Atomic.fetch_add (Arc.get (ref d)) 1i64
+    }
+while Atomic.load (Arc.get (ref ready)) < 10000i64 do
+    Routine.yield ()
+Channel.close gate
+while Atomic.load (Arc.get (ref done)) < 10000i64 do
+    Routine.yield ()
+$"c10k={Atomic.load (Arc.get (ref done))}"
+`);
+    for (const optimization of ["-O0", "-O3"]) {
+      const res = cli(["run", tenThousand, optimization], true, { TSUZURI_MAXPROCS: "4" });
+      assert.equal(lines(res.stdout), "c10k=10000\n", `PM13 C10K ${optimization}`);
+      runs++;
+    }
+
+    const fallbackDir = join(temporary, "pm13-fallback");
+    mkdirSync(fallbackDir);
+    const cSource = join(temporary, "pm13-extern.c");
+    const cObj = join(temporary, process.platform === "win32" ? "pm13-extern.obj" : "pm13-extern.o");
+    writeFileSync(cSource, `#include <stddef.h>
+#include <stdint.h>
+#if defined(__clang__)
+__attribute__((optnone))
+#endif
+int64_t pm13_big_c_frame(int64_t seed) {
+    volatile unsigned char buf[256 * 1024];
+    size_t skew = (size_t)(seed & 63);
+    for (size_t page = 0; page < sizeof buf; page += 4096) {
+        buf[(page + skew) % sizeof buf] = (unsigned char)((page >> 12) + 1);
+    }
+    buf[0] = (unsigned char)(seed & 0xff);
+    buf[sizeof buf / 2] = 29;
+    buf[sizeof buf - 1] = 43;
+    return (int64_t)buf[0] + (int64_t)buf[sizeof buf / 2] + (int64_t)buf[sizeof buf - 1];
+}
+`);
+    const clangCmd = process.env.TSUZURI_CLANG ?? "clang";
+    const cTarget = process.platform === "win32"
+      ? [`--target=${process.arch === "arm64" ? "aarch64" : "x86_64"}-pc-windows-msvc`]
+      : ["-fPIC"];
+    execute(clangCmd, ["-c", "-O0", ...cTarget, cSource, "-o", cObj]);
+
+    writeFileSync(join(fallbackDir, "Main.tz"), `extern "pm13_big_c_frame" def pm13_big_c_frame :: i64 -> i64
+
+def rec deep_sum :: i64 -> i64
+fn rec deep_sum n =
+    let pad: [i64; 64] = FixedArray.init (\\k -> k + n)
+    if n <= 0 then pad[0] else pad[(n % 64)] + deep_sum (n - 1)
+
+def run_indirect :: own Owned.Function<unit, i64> -> ref Channel<i64> -> unit
+fn run_indirect work out =
+    let ch = Channel.share out
+    tzroutine {
+        Channel.send ch (Owned.call (ref work) ())
+    }
+
+let out: Channel<i64> = Channel.make 4
+let c_small = Channel.share (ref out)
+tzroutine {
+    Channel.send c_small 10i64
+}
+let c_ext = Channel.share (ref out)
+tzroutine {
+    Channel.send c_ext (pm13_big_c_frame 5i64)
+}
+let c_rec = Channel.share (ref out)
+tzroutine {
+    let v = deep_sum 400
+    Channel.send c_rec (if v > 0 then 20i64 else 0i64)
+}
+run_indirect (Owned.function (\\() -> pm13_big_c_frame 6i64)) (ref out)
+
+let mut sum = 0i64
+for _ in 0 ..< 4 do
+    match Channel.recv out with
+    | Maybe.Some v -> sum = sum + v
+    | Maybe.None -> ()
+$"fallback={sum}"
+`);
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(temporary, `pm13-fallback${optimization}${process.platform === "win32" ? ".exe" : ""}`);
+      cli(["build", fallbackDir, optimization, "--link", cObj, "-o", exe]);
+      const res = execute(exe, [], true, { TSUZURI_MAXPROCS: "4" });
+      // 10 + (5+29+43=77) + 20 + (6+29+43=78) = 185
+      assert.equal(lines(res.stdout), "fallback=185\n", `PM13 fallback ${optimization}`);
+      runs++;
+    }
+  }
+
   console.log(`tzroutine: ${runs} runs passed`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

@@ -420,7 +420,7 @@ fn emits_a_spawn_and_declares_the_runtime_once() {
     for entry in [llvm::Entry::Library, llvm::Entry::Console] {
         let ir = llvm::emit(&module, entry).unwrap();
         assert!(
-            ir.contains("call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once."),
+            ir.contains("call void @tsuzuri_tz_spawn_sized(ptr @tz.tzroutine.start.$once."),
             "{ir}"
         );
         assert!(
@@ -432,6 +432,7 @@ fn emits_a_spawn_and_declares_the_runtime_once() {
             "{ir}"
         );
         for declaration in [
+            "declare void @tsuzuri_tz_spawn_sized(ptr, ptr, i64)",
             "declare void @tsuzuri_tz_go(ptr, ptr)",
             "declare void @tsuzuri_tz_yield()",
             "declare i64 @tsuzuri_tz_count()",
@@ -1132,4 +1133,152 @@ fn jspi_bindings_of_a_module_that_spawns_run_its_tzroutines() {
     let plain = accepts("export def f :: i64 -> i64\nfn f n = n + 1\n");
     let glue = tsuzuri::bindings::javascript_for(&plain, tsuzuri::bindings::JsFlavor::Jspi);
     assert!(!glue.contains("\"tzroutine\""));
+}
+
+#[test]
+fn sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern() {
+    // PM13: bounded non-recursive call graphs emit `@tsuzuri_tz_spawn_sized` in Class 0 (<= 48 KiB)
+    // or Class 1 (<= 128 KiB), whereas recursive SCCs, unresolved indirect calls and `extern` C
+    // calls keep `@tsuzuri_tz_go` (1 MiB Class 2).
+    let small_source = "\
+let ch: Channel<i64> = Channel.make 1
+let c = Channel.share (ref ch)
+tzroutine {
+    Channel.send c 42
+}
+match Channel.recv ch with
+| Maybe.Some v -> v
+| Maybe.None -> 0
+";
+    let small_module = accepts(small_source);
+    let small_ir = llvm::emit(&small_module, llvm::Entry::Console).unwrap();
+    let sized_line = small_ir
+        .lines()
+        .find(|line| line.contains("call void @tsuzuri_tz_spawn_sized("))
+        .unwrap_or_else(|| panic!("expected @tsuzuri_tz_spawn_sized in:\n{small_ir}"));
+    let small_bytes: u64 = sized_line
+        .rsplit_once("i64 ")
+        .unwrap()
+        .1
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    assert!(
+        small_bytes <= 48 * 1024,
+        "Channel worker should select Class 0 (<= 48 KiB), got {small_bytes}\n{sized_line}"
+    );
+    assert!(
+        !small_ir.contains("declare void @tsuzuri_tz_go(ptr, ptr)"),
+        "unused unsized declaration is omitted:\n{small_ir}"
+    );
+    // WebAssembly JSPI keeps `@tsuzuri_tz_go`.
+    let wasm_ir = llvm::emit_target(&small_module, llvm::Entry::Library, true).unwrap();
+    assert!(
+        wasm_ir.contains("call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.")
+            && !wasm_ir.contains("@tsuzuri_tz_spawn_sized"),
+        "{wasm_ir}"
+    );
+
+    // `Net.read_into` selects Class 0 (<= 48 KiB), `Net.read` (64 KiB runtime stack buffer) selects
+    // Class 1 (48..=128 KiB), and `Net.resolve` (`getaddrinfo`) falls back to 1 MiB `@tsuzuri_tz_go`.
+    let net_module = accepts(
+        "\
+export def f :: own Net.TcpStream -> own Net.TcpStream -> unit
+fn f s1 s2 =
+    tzroutine {
+        let mut buf: [ubyte] = Array.replicate 64 0ubyte
+        let _n = Net.read_into s1 (ref mut buf) Maybe.None
+        let! _c = Net.close s1
+        ()
+    }
+    tzroutine {
+        let! _chunk = Net.read s2 1024 Maybe.None
+        let! _c = Net.close s2
+        ()
+    }
+    tzroutine {
+        let! _addrs = Net.resolve \"localhost\" 80
+        ()
+    }
+0
+",
+    );
+    let net_ir = llvm::emit(&net_module, llvm::Entry::Library).unwrap();
+    let sized_bytes: Vec<u64> = net_ir
+        .lines()
+        .filter(|line| line.contains("call void @tsuzuri_tz_spawn_sized("))
+        .map(|line| {
+            line.rsplit_once("i64 ")
+                .unwrap()
+                .1
+                .trim_end_matches(')')
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        sized_bytes.len(),
+        2,
+        "expected 2 sized spawns in:\n{net_ir}"
+    );
+    assert!(
+        sized_bytes[0] <= 48 * 1024,
+        "Net.read_into handler should select Class 0 (<= 48 KiB), got {}",
+        sized_bytes[0]
+    );
+    assert!(
+        sized_bytes[1] > 48 * 1024 && sized_bytes[1] <= 128 * 1024,
+        "Net.read handler should select Class 1 (48..=128 KiB), got {}",
+        sized_bytes[1]
+    );
+    assert_eq!(
+        net_ir
+            .lines()
+            .filter(|line| line.contains("call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once."))
+            .count(),
+        1,
+        "Net.resolve handler must fall back to @tsuzuri_tz_go:\n{net_ir}"
+    );
+
+    // `do! IO.writeln` inside `tzroutine` also resolves through `IO.map` + `IO.run` into Class 0.
+    let io_module = accepts("tzroutine {\n    do! IO.writeln \"hello\"\n}\n0\n");
+    let io_ir = llvm::emit(&io_module, llvm::Entry::Console).unwrap();
+    let io_bytes: u64 = io_ir
+        .lines()
+        .find(|line| line.contains("call void @tsuzuri_tz_spawn_sized("))
+        .unwrap_or_else(|| panic!("expected @tsuzuri_tz_spawn_sized for IO.writeln:\n{io_ir}"))
+        .rsplit_once("i64 ")
+        .unwrap()
+        .1
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    assert!(
+        io_bytes <= 48 * 1024,
+        "IO.writeln routine should select Class 0 (<= 48 KiB), got {io_bytes}"
+    );
+
+    // Fallback cases: direct recursion, indirect function call, and `extern` C call all emit `@tsuzuri_tz_go`.
+    for (label, fallback_source) in [
+        (
+            "recursive",
+            "def rec fib :: i64 -> i64\nfn rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)\ntzroutine {\n    let _x = fib 10\n}\n0\n",
+        ),
+        (
+            "indirect_owned_call",
+            "def run_owned :: own Owned.Function<unit, i64> -> unit\nfn run_owned work =\n    tzroutine {\n        let _x = Owned.call (ref work) ()\n    }\nrun_owned (Owned.function (\\() -> 7))\n0\n",
+        ),
+        (
+            "extern_c",
+            "extern \"foreign_work\" def foreign_work :: i32 -> i32\ntzroutine {\n    let _rc = foreign_work (-5i32)\n}\n0\n",
+        ),
+    ] {
+        let module = accepts(fallback_source);
+        let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert!(
+            ir.contains("call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.")
+                && !ir.contains("@tsuzuri_tz_spawn_sized"),
+            "{label} must fall back to 1 MiB @tsuzuri_tz_go:\n{ir}"
+        );
+    }
 }
