@@ -121,7 +121,7 @@ fn receives_with_for_until_the_channel_is_closed() {
         "for_source_not_iterable",
     );
     assert!(
-        message.contains("Seq, Channel, or ReceiveOnly"),
+        message.contains("Seq, Iterator, Channel, or ReceiveOnly"),
         "{message}"
     );
     // DataChannel's ends are not for sources.

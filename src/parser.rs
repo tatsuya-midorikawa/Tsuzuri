@@ -1339,6 +1339,16 @@ impl Parser<'_> {
                 let class = self.qualified_ident()?;
                 let mut arguments = self.angle_list(Self::type_expr)?;
                 let (ty, extra_args) = match class.text.as_str() {
+                    "Iterator" => {
+                        if arguments.len() != 2 {
+                            return Err(self.error_of(
+                                DiagnosticKind::ExpectedSingleTypeArgument,
+                                "Iterator instances take two type arguments: Iterator<Self, Item>",
+                            ));
+                        }
+                        let ty = arguments.remove(0);
+                        (ty, arguments)
+                    }
                     "Index" | "IndexMut" => {
                         if arguments.len() != 3 {
                             return Err(self.error_of(
@@ -3030,25 +3040,39 @@ impl Parser<'_> {
             let grouped = self.eat(&TokenKind::LeftParen);
             loop {
                 let class = self.qualified_ident()?;
-                let ty = self.single_type_argument()?;
-                if matches!(
-                    class.text.as_str(),
-                    "AddAssign"
-                        | "SubAssign"
-                        | "MulAssign"
-                        | "DivAssign"
-                        | "RemAssign"
-                        | "IndexBorrowMut"
-                ) {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::ExpectedSingleTypeArgument,
-                        format!("{} cannot be used as a type class constraint", class.text),
-                        class.span,
-                    ));
-                }
+                let (ty, extra_args) = if class.text == "Iterator" {
+                    let mut arguments = self.angle_list(Self::type_expr)?;
+                    if arguments.len() != 2 {
+                        return Err(self.error_of(
+                            DiagnosticKind::ExpectedSingleTypeArgument,
+                            "Iterator constraints take two type arguments: Iterator<Self, Item>",
+                        ));
+                    }
+                    let ty = arguments.remove(0);
+                    (ty, arguments)
+                } else {
+                    let ty = self.single_type_argument()?;
+                    if matches!(
+                        class.text.as_str(),
+                        "AddAssign"
+                            | "SubAssign"
+                            | "MulAssign"
+                            | "DivAssign"
+                            | "RemAssign"
+                            | "IndexBorrowMut"
+                    ) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ExpectedSingleTypeArgument,
+                            format!("{} cannot be used as a type class constraint", class.text),
+                            class.span,
+                        ));
+                    }
+                    (ty, Vec::new())
+                };
                 constraints.push(ConstraintExpr {
                     name: ConstraintName::Class(class),
                     ty,
+                    extra_args,
                 });
                 if !self.eat(&TokenKind::Comma) {
                     break;
@@ -3159,9 +3183,29 @@ impl Parser<'_> {
                 } else {
                     ConstraintName::Class(self.qualified_ident()?)
                 };
+                let extra_args = if matches!(&name, ConstraintName::Class(class) if class.text == "Iterator")
+                {
+                    if !self.at(&TokenKind::Less) {
+                        return Err(self.error_of(
+                            DiagnosticKind::ExpectedSingleTypeArgument,
+                            "Iterator constraints take two type arguments: Iterator<Self, Item>",
+                        ));
+                    }
+                    let arguments = self.angle_list(Self::type_expr)?;
+                    if arguments.len() != 1 {
+                        return Err(self.error_of(
+                            DiagnosticKind::ExpectedSingleTypeArgument,
+                            "Iterator constraint lines take one item type argument: '@\'it : Iterator<Item>'",
+                        ));
+                    }
+                    arguments
+                } else {
+                    Vec::new()
+                };
                 constraints.push(ConstraintExpr {
                     name,
                     ty: ty.clone(),
+                    extra_args,
                 });
                 if self.newline_before_current() || !self.eat(&TokenKind::Comma) {
                     break;

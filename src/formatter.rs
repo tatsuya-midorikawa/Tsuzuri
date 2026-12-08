@@ -997,6 +997,9 @@ impl Canonical {
                 }
             }
             self.ty(&mut constraint.ty);
+            for arg in &mut constraint.extra_args {
+                self.ty(arg);
+            }
         }
     }
 

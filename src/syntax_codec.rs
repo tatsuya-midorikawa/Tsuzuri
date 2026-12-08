@@ -1679,15 +1679,21 @@ impl Wire for Definition {
 
 impl Wire for ConstraintExpr {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
-        let ConstraintExpr { name, ty } = self;
+        let ConstraintExpr {
+            name,
+            ty,
+            extra_args,
+        } = self;
         name.put(out)?;
-        ty.put(out)
+        ty.put(out)?;
+        extra_args.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(ConstraintExpr {
             name: ConstraintName::get(input)?,
             ty: TypeExpr::get(input)?,
+            extra_args: Vec::get(input)?,
         })
     }
 }
@@ -3858,6 +3864,17 @@ union RespView<'a> {r s} =
             .replace("ref {s} 'a", "ref {r} 'a");
         assert!(round_trips(source, 0).is_some());
         assert_ne!(interface(source), interface(&single));
+    }
+
+    #[test]
+    fn round_trips_iterator_constraints_and_interface_sees_them() {
+        let source = "\
+def count :: Iterator<'it, 'a> => own 'it -> i64
+fn count _it = 0
+";
+        let changed = source.replace("Iterator<'it, 'a>", "Iterator<'it, i64>");
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(interface(source), interface(&changed));
     }
 
     const GOLDEN: &str = concat!(

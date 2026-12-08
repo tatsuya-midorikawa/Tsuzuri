@@ -5,7 +5,7 @@
 | ID | D27 |
 | 優先度 | P2（現行 `std/Regex.tz` の NFA 実行を **15 倍〜550 倍** 高速化し、Rust `regex` クレートと同等帯のスループットを標準ライブラリで提供する） |
 | 規模 | XL |
-| 依存 | [D25](D25-simd-byte-search-memchr-memmem.md), ([F23](../F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](../C19-zero-alloc-value-iterator-protocol.md)) |
+| 依存 | [D25](D25-simd-byte-search-memchr-memmem.md), ([F23](../F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](C19-zero-alloc-value-iterator-protocol.md)) |
 | 後続 | – |
 | 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](A47-two-phase-borrows-in-call-arguments.md), [A49](../A49-const-generic-function-specialization.md) |
 | 状態 | done |

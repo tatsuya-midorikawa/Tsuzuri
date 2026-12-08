@@ -1,0 +1,872 @@
+// Stack-allocated zero-allocation value iterators and monomorphized combinators (C19).
+// Every iterator state record lives directly on the stack without heap closure allocation,
+// implements the built-in `Iterator<Self, Item>` protocol (`Iterator.next :: ref mut Self -> Maybe<Item>`),
+// and lowers `for pattern in iter do body` (or `for pattern in ref mut iter do body`) to a
+// direct-call loop. All functions follow D-59 with the subject last.
+
+record EmptyIter<'a> {
+    done: bool
+}
+
+record OnceIter<'a> {
+    value: 'a,
+    done: bool
+}
+
+record RepeatN<'a> {
+    remaining: i64,
+    value: 'a
+}
+
+record RangeIter {
+    current: i64,
+    finish: i64
+}
+
+record SliceIter<'a> { r } {
+    items: ref { r } ['a],
+    index: i64
+}
+
+record DrainBack<'a> { r } {
+    values: ref mut { r } Vec<'a>
+}
+
+record Unfold<'state, 'a> {
+    state: 'state,
+    step: ref mut 'state -> Maybe<'a>
+}
+
+record ByteLines { r } {
+    bytes: ref { r } [ubyte],
+    pos: i64,
+    done: bool
+}
+
+record ByteSplitByte { r } {
+    bytes: ref { r } [ubyte],
+    sep: ubyte,
+    pos: i64,
+    done: bool
+}
+
+record ByteSplit { r } {
+    sep: ref { r } [ubyte],
+    bytes: ref { r } [ubyte],
+    pos: i64,
+    done: bool
+}
+
+record Utf8Split { r } {
+    sep: ref { r } utf8string,
+    text: ref { r } utf8string,
+    pos: i64,
+    done: bool
+}
+
+record Utf8Chars { r } {
+    text: ref { r } utf8string,
+    pos: i64
+}
+
+record Chars { r } {
+    text: ref { r } string,
+    pos: i64
+}
+
+record LineRanges { r } {
+    text: ref { r } string,
+    pos: i64,
+    done: bool
+}
+
+record SplitRanges { r } {
+    sep: ref { r } string,
+    text: ref { r } string,
+    pos: i64,
+    done: bool
+}
+
+record Take<'it> {
+    inner: 'it,
+    remaining: i64
+}
+
+record Skip<'it> {
+    inner: 'it,
+    remaining: i64
+}
+
+record StepBy<'it> {
+    inner: 'it,
+    step: i64,
+    started: bool
+}
+
+record Enumerate<'it> {
+    inner: 'it,
+    index: i64
+}
+
+record MapIter<'it, 'a, 'b> {
+    inner: 'it,
+    transform: 'a -> 'b
+}
+
+record Filter<'it, 'a> {
+    inner: 'it,
+    predicate: ref 'a -> bool
+}
+
+record FilterMap<'it, 'a, 'b> {
+    inner: 'it,
+    transform: 'a -> Maybe<'b>
+}
+
+record Chain<'first, 'it> {
+    first: 'first,
+    second: 'it,
+    first_done: bool
+}
+
+record Zip<'first, 'it> {
+    first: 'first,
+    second: 'it
+}
+
+instance Iterator<EmptyIter<'a>, 'a> {
+    fn next _self = Maybe.None
+}
+
+instance Copy<'a> => Iterator<OnceIter<'a>, 'a> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            self.done = true
+            Maybe.Some self.value
+}
+
+instance Copy<'a> => Iterator<RepeatN<'a>, 'a> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            self.remaining -= 1
+            Maybe.Some self.value
+}
+
+instance Iterator<RangeIter, i64> {
+    fn next self =
+        if self.current >= self.finish then Maybe.None
+        else
+            let value = self.current
+            self.current = value + 1
+            Maybe.Some value
+}
+
+instance Iterator<SliceIter<'a>, ref 'a> {
+    fn next self =
+        let i = self.index
+        if i >= 0 && i < self.items.length then
+            self.index = i + 1
+            Maybe.Some (ref self.items[i])
+        else Maybe.None
+}
+
+instance Iterator<DrainBack<'a>, 'a> {
+    fn next self = Vec.pop_mut self.values
+}
+
+instance Iterator<Unfold<'state, 'a>, 'a> {
+    fn next self =
+        let f = self.step
+        f (ref mut self.state)
+}
+
+instance Iterator<ByteLines, ref [ubyte]> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let bytes = self.bytes
+            let n = bytes.length
+            let pos = self.pos
+            if pos < 0 || pos >= n then
+                self.done = true
+                Maybe.None
+            else
+                match Bytes.find_byte 10ubyte (ref bytes[pos ..]) with
+                | Maybe.Some rel ->
+                    let nl = pos + rel
+                    let line_end =
+                        if nl > pos && nl <= n && bytes[nl - 1] == 13ubyte then nl - 1
+                        else nl
+                    let next_pos = nl + 1
+                    self.pos = next_pos
+                    if next_pos >= n then self.done = true
+                    if pos >= 0 && line_end >= pos && line_end <= n then
+                        Maybe.Some (ref bytes[pos ..< line_end])
+                    else Maybe.None
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    let line_end =
+                        if n > pos && bytes[n - 1] == 13ubyte then n - 1
+                        else n
+                    Maybe.Some (ref bytes[pos ..< line_end])
+}
+
+instance Iterator<ByteSplitByte, ref [ubyte]> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let bytes = self.bytes
+            let n = bytes.length
+            let pos = self.pos
+            if pos < 0 || pos > n then
+                self.done = true
+                Maybe.None
+            else
+                match Bytes.find_byte self.sep (ref bytes[pos ..]) with
+                | Maybe.Some rel ->
+                    let cut = pos + rel
+                    self.pos = cut + 1
+                    if pos >= 0 && cut >= pos && cut <= n then
+                        Maybe.Some (ref bytes[pos ..< cut])
+                    else Maybe.None
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    Maybe.Some (ref bytes[pos ..< n])
+}
+
+instance Iterator<ByteSplit, ref [ubyte]> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let bytes = self.bytes
+            let sep = self.sep
+            let n = bytes.length
+            let pos = self.pos
+            if sep.length == 0 then
+                if pos >= 0 && pos < n then
+                    let next_pos = pos + 1
+                    self.pos = next_pos
+                    if next_pos >= n then self.done = true
+                    Maybe.Some (ref bytes[pos ..< next_pos])
+                else
+                    self.done = true
+                    Maybe.None
+            elif pos < 0 || pos > n then
+                self.done = true
+                Maybe.None
+            else
+                match Bytes.find_slice sep (ref bytes[pos ..]) with
+                | Maybe.Some rel ->
+                    let cut = pos + rel
+                    self.pos = cut + sep.length
+                    if pos >= 0 && cut >= pos && cut <= n then
+                        Maybe.Some (ref bytes[pos ..< cut])
+                    else Maybe.None
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    Maybe.Some (ref bytes[pos ..< n])
+}
+
+instance Iterator<Utf8Split, ref [ubyte]> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let bytes = Utf8String.as_bytes self.text
+            let sep = Utf8String.as_bytes self.sep
+            let n = bytes.length
+            let pos = self.pos
+            if sep.length == 0 then
+                if pos >= 0 && pos < n then
+                    let (_, next_pos) = Utf8String.decode_at pos self.text
+                    self.pos = next_pos
+                    if next_pos >= n then self.done = true
+                    if next_pos >= pos && next_pos <= n then
+                        Maybe.Some (ref bytes[pos ..< next_pos])
+                    else Maybe.None
+                else
+                    self.done = true
+                    Maybe.None
+            elif pos < 0 || pos > n then
+                self.done = true
+                Maybe.None
+            else
+                match Bytes.find_slice sep (ref bytes[pos ..]) with
+                | Maybe.Some rel ->
+                    let cut = pos + rel
+                    self.pos = cut + sep.length
+                    if pos >= 0 && cut >= pos && cut <= n then
+                        Maybe.Some (ref bytes[pos ..< cut])
+                    else Maybe.None
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    Maybe.Some (ref bytes[pos ..< n])
+}
+
+instance Iterator<Utf8Chars, utf8char> {
+    fn next self =
+        let pos = self.pos
+        if pos >= 0 && pos < self.text.length then
+            let (ch, next_pos) = Utf8String.decode_at pos self.text
+            self.pos = next_pos
+            Maybe.Some ch
+        else Maybe.None
+}
+
+instance Iterator<Chars, char> {
+    fn next self =
+        let pos = self.pos
+        if pos >= 0 && pos < self.text.length then
+            let (ch, next_pos) = String.decode_at pos self.text
+            self.pos = next_pos
+            Maybe.Some ch
+        else Maybe.None
+}
+
+instance Iterator<LineRanges, (i64 * i64)> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let text = self.text
+            let n = text.length
+            let pos = self.pos
+            if pos < 0 || pos >= n then
+                self.done = true
+                Maybe.None
+            else
+                match String.__find_from pos "\n" text with
+                | Maybe.Some nl ->
+                    let line_end =
+                        if nl > pos && nl <= n && text[nl - 1] == 13i16u then nl - 1
+                        else nl
+                    let next_pos = nl + 1
+                    self.pos = next_pos
+                    if next_pos >= n then self.done = true
+                    Maybe.Some (pos, line_end)
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    let line_end =
+                        if n > pos && text[n - 1] == 13i16u then n - 1
+                        else n
+                    Maybe.Some (pos, line_end)
+}
+
+instance Iterator<SplitRanges, (i64 * i64)> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            let text = self.text
+            let sep = self.sep
+            let n = text.length
+            let pos = self.pos
+            if sep.length == 0 then
+                if pos >= 0 && pos < n then
+                    let next_pos = pos + 1
+                    self.pos = next_pos
+                    if next_pos >= n then self.done = true
+                    Maybe.Some (pos, next_pos)
+                else
+                    self.done = true
+                    Maybe.None
+            elif pos < 0 || pos > n then
+                self.done = true
+                Maybe.None
+            else
+                match String.__find_from pos sep text with
+                | Maybe.Some cut ->
+                    self.pos = cut + sep.length
+                    Maybe.Some (pos, cut)
+                | Maybe.None ->
+                    self.pos = n
+                    self.done = true
+                    Maybe.Some (pos, n)
+}
+
+instance Iterator<'it, 'a> => Iterator<Take<'it>, 'a> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            self.remaining -= 1
+            Iterator.next (ref mut self.inner)
+}
+
+instance Iterator<'it, 'a> => Iterator<Skip<'it>, 'a> {
+    fn next self =
+        while self.remaining > 0 do
+            self.remaining -= 1
+            match Iterator.next (ref mut self.inner) with
+            | Maybe.Some _ -> ()
+            | Maybe.None -> self.remaining = 0
+        Iterator.next (ref mut self.inner)
+}
+
+instance Iterator<'it, 'a> => Iterator<StepBy<'it>, 'a> {
+    fn next self =
+        if !self.started then
+            self.started = true
+            Iterator.next (ref mut self.inner)
+        else
+            let mut skips = self.step - 1
+            let mut exhausted = false
+            while skips > 0 && !exhausted do
+                skips -= 1
+                match Iterator.next (ref mut self.inner) with
+                | Maybe.Some _ -> ()
+                | Maybe.None -> exhausted = true
+            if exhausted then Maybe.None
+            else Iterator.next (ref mut self.inner)
+}
+
+instance Iterator<'it, 'a> => Iterator<Enumerate<'it>, (i64 * 'a)> {
+    fn next self =
+        match Iterator.next (ref mut self.inner) with
+        | Maybe.Some item ->
+            let idx = self.index
+            self.index = idx + 1
+            Maybe.Some (idx, item)
+        | Maybe.None -> Maybe.None
+}
+
+instance Iterator<'it, 'a> => Iterator<MapIter<'it, 'a, 'b>, 'b> {
+    fn next self =
+        match Iterator.next (ref mut self.inner) with
+        | Maybe.Some item -> Maybe.Some (self.transform item)
+        | Maybe.None -> Maybe.None
+}
+
+instance Iterator<'it, 'a> => Iterator<Filter<'it, 'a>, 'a> {
+    fn next self =
+        let mut found: Maybe<'a> = Maybe.None
+        let mut searching = true
+        while searching do
+            match Iterator.next (ref mut self.inner) with
+            | Maybe.Some item ->
+                if self.predicate (ref item) then
+                    found = Maybe.Some item
+                    searching = false
+            | Maybe.None -> searching = false
+        found
+}
+
+instance Iterator<'it, 'a> => Iterator<FilterMap<'it, 'a, 'b>, 'b> {
+    fn next self =
+        let mut found: Maybe<'b> = Maybe.None
+        let mut searching = true
+        while searching do
+            match Iterator.next (ref mut self.inner) with
+            | Maybe.Some item ->
+                match self.transform item with
+                | Maybe.Some out ->
+                    found = Maybe.Some out
+                    searching = false
+                | Maybe.None -> ()
+            | Maybe.None -> searching = false
+        found
+}
+
+instance (Iterator<'first, 'a>, Iterator<'it, 'a>) => Iterator<Chain<'first, 'it>, 'a> {
+    fn next self =
+        if !self.first_done then
+            match Iterator.next (ref mut self.first) with
+            | Maybe.Some item -> Maybe.Some item
+            | Maybe.None ->
+                self.first_done = true
+                Iterator.next (ref mut self.second)
+        else Iterator.next (ref mut self.second)
+}
+
+instance (Iterator<'first, 'a>, Iterator<'it, 'b>) => Iterator<Zip<'first, 'it>, ('a * 'b)> {
+    fn next self =
+        match Iterator.next (ref mut self.first) with
+        | Maybe.Some left ->
+            match Iterator.next (ref mut self.second) with
+            | Maybe.Some right -> Maybe.Some (left, right)
+            | Maybe.None -> Maybe.None
+        | Maybe.None -> Maybe.None
+}
+
+/// A stack-value iterator with no elements.
+///
+/// ```tsuzuri run=[]
+/// let values: [i64] = Iter.to_array (Iter.empty())
+/// values
+/// ```
+def empty :: EmptyIter<'a>
+fn empty = EmptyIter { done: true }
+
+/// A stack-value iterator yielding the single `Copy` element `value`.
+///
+/// ```tsuzuri run=[42]
+/// Iter.to_array (Iter.once 42)
+/// ```
+def once :: Copy<'a> => own 'a -> OnceIter<'a>
+fn once value = OnceIter { value, done: false }
+
+/// A stack-value iterator yielding `value` `count` times (0 times when `count <= 0`).
+///
+/// ```tsuzuri run=[7,%207,%207]
+/// Iter.to_array (Iter.repeat_n 3 7)
+/// ```
+def repeat_n :: Copy<'a> => own i64 -> own 'a -> RepeatN<'a>
+fn repeat_n count value = RepeatN { remaining: if count > 0 then count else 0, value }
+
+/// A stack-value iterator over the half-open `i64` range `[start, finish)`.
+///
+/// ```tsuzuri run=[2,%203,%204]
+/// Iter.to_array (Iter.range 2 5)
+/// ```
+pure def range :: own i64 -> own i64 -> RangeIter
+fn range start finish = RangeIter { current: start, finish }
+
+/// A zero-allocation iterator borrowing each element of `items` in order.
+///
+/// ```tsuzuri run=6
+/// let xs = [1, 2, 3]
+/// let mut total = 0
+/// for x in Iter.slice (ref xs) do total += deref x
+/// total
+/// ```
+def slice { r } :: ref { r } ['a] -> SliceIter<'a> { r }
+fn slice items = SliceIter { items, index: 0 }
+
+/// A zero-allocation iterator popping owned elements from the back of `values` via `Vec.pop_mut`.
+///
+/// ```tsuzuri run=ba
+/// let mut v = Vec.of_array ["a", "b"]
+/// let mut out = ""
+/// for s in Iter.drain_back (ref mut v) do out = out + s
+/// out
+/// ```
+def drain_back { r } :: ref mut { r } Vec<'a> -> DrainBack<'a> { r }
+fn drain_back values = DrainBack { values }
+
+/// A stack-value iterator that mutates `state` in place on each step via `step`.
+///
+/// ```tsuzuri run=[1,%202,%204,%208]
+/// let it = Iter.unfold (\s -> if deref s > 8 then Maybe.None else { let v = deref s; deref s = v * 2; Maybe.Some v }) 1
+/// Iter.to_array it
+/// ```
+def unfold :: own (ref mut 'state -> Maybe<'a>) -> own 'state -> Unfold<'state, 'a>
+fn unfold step state = Unfold { state, step }
+
+/// A zero-copy iterator over the lines of `bytes` (`\n` or `\r\n`), excluding line terminators and ignoring a final trailing newline.
+///
+/// ```tsuzuri run=alpha|beta
+/// let raw = "alpha\r\nbeta\n"B
+/// let mut acc = u8""
+/// for line in Iter.lines_bytes (ref raw) do
+///     let s = Maybe.get (Utf8String.from_slice line)
+///     acc = if acc.length == 0 then s else acc + u8"|" + s
+/// acc
+/// ```
+pure def lines_bytes { r } :: ref { r } [ubyte] -> ByteLines { r }
+fn lines_bytes bytes = ByteLines { bytes, pos: 0, done: bytes.length == 0 }
+
+/// A zero-copy iterator over the sub-slices of `bytes` separated by `sep`.
+///
+/// ```tsuzuri run=3
+/// let raw = "a,b,"B
+/// Iter.count (Iter.split_byte ','B (ref raw))
+/// ```
+pure def split_byte { r } :: own ubyte -> ref { r } [ubyte] -> ByteSplitByte { r }
+fn split_byte sep bytes = ByteSplitByte { bytes, sep, pos: 0, done: false }
+
+/// A zero-copy iterator over the sub-slices of `bytes` separated by the byte slice `sep`.
+///
+/// ```tsuzuri run=Host|local
+/// let raw = "Host: local"B
+/// let sep = ": "B
+/// let mut acc = u8""
+/// for part in Iter.split_bytes (ref sep) (ref raw) do
+///     let s = Maybe.get (Utf8String.from_slice part)
+///     acc = if acc.length == 0 then s else acc + u8"|" + s
+/// acc
+/// ```
+pure def split_bytes { r } :: ref { r } [ubyte] -> ref { r } [ubyte] -> ByteSplit { r }
+fn split_bytes sep bytes = ByteSplit { sep, bytes, pos: 0, done: sep.length == 0 && bytes.length == 0 }
+
+/// A zero-copy iterator over the UTF-8 byte slices of each line in `text` (`\n` or `\r\n`).
+///
+/// ```tsuzuri run=2
+/// let text = u8"first\r\nsecond\n"
+/// Iter.count (Iter.lines_utf8 (ref text))
+/// ```
+pure def lines_utf8 { r } :: ref { r } utf8string -> ByteLines { r }
+fn lines_utf8 text =
+    let bytes = Utf8String.as_bytes text
+    ByteLines { bytes, pos: 0, done: bytes.length == 0 }
+
+/// A zero-copy iterator over the UTF-8 byte slices of `text` separated by `sep`.
+///
+/// ```tsuzuri run=3
+/// let sep = u8"::"
+/// let text = u8"std::Iter::next"
+/// Iter.count (Iter.split_utf8 (ref sep) (ref text))
+/// ```
+pure def split_utf8 { r } :: ref { r } utf8string -> ref { r } utf8string -> Utf8Split { r }
+fn split_utf8 sep text = Utf8Split { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
+
+/// A zero-allocation iterator over the Unicode scalars (`utf8char`) of `text`.
+///
+/// ```tsuzuri run=5
+/// let text = u8"héllo"
+/// Iter.count (Iter.chars_utf8 (ref text))
+/// ```
+pure def chars_utf8 { r } :: ref { r } utf8string -> Utf8Chars { r }
+fn chars_utf8 text = Utf8Chars { text, pos: 0 }
+
+/// A zero-allocation iterator over the UTF-16 code units (`char`) of `text`.
+///
+/// ```tsuzuri run=3
+/// let text = "😀!"
+/// Iter.count (Iter.chars (ref text))
+/// ```
+pure def chars { r } :: ref { r } string -> Chars { r }
+fn chars text = Chars { text, pos: 0 }
+
+/// A zero-allocation iterator yielding `(start, end)` UTF-16 code-unit spans for each line of `text`.
+///
+/// ```tsuzuri run=[(0,%202),%20(4,%207)]
+/// let text = "ab\r\ncde\n"
+/// Iter.to_array (Iter.lines_ranges (ref text))
+/// ```
+pure def lines_ranges { r } :: ref { r } string -> LineRanges { r }
+fn lines_ranges text = LineRanges { text, pos: 0, done: text.length == 0 }
+
+/// A zero-allocation iterator yielding `(start, end)` UTF-16 code-unit spans of `text` separated by `sep`.
+///
+/// ```tsuzuri run=[(0,%201),%20(3,%205)]
+/// let sep = ", "
+/// let text = "a, bc"
+/// Iter.to_array (Iter.split_ranges (ref sep) (ref text))
+/// ```
+pure def split_ranges { r } :: ref { r } string -> ref { r } string -> SplitRanges { r }
+fn split_ranges sep text = SplitRanges { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
+
+/// Advances `iter` by one step and returns the next element, or `None` when exhausted.
+///
+/// ```tsuzuri run=10
+/// let mut it = Iter.range 10 12
+/// Iter.next (ref mut it) |> Maybe.default_value 0
+/// ```
+def next :: Iterator<'it, 'a> => ref mut 'it -> Maybe<'a>
+fn next iter = Iterator.next iter
+
+/// Yields at most the first `count` elements of `iter`.
+///
+/// ```tsuzuri run=[0,%201,%202]
+/// Iter.range 0 100 |> Iter.take 3 |> Iter.to_array
+/// ```
+def take :: Iterator<'it, 'a> => own i64 -> own 'it -> Take<'it>
+fn take count iter = Take { inner: iter, remaining: if count > 0 then count else 0 }
+
+/// Skips the first `count` elements of `iter` and yields the remaining elements.
+///
+/// ```tsuzuri run=[3,%204]
+/// Iter.range 0 5 |> Iter.skip 3 |> Iter.to_array
+/// ```
+def skip :: Iterator<'it, 'a> => own i64 -> own 'it -> Skip<'it>
+fn skip count iter = Skip { inner: iter, remaining: if count > 0 then count else 0 }
+
+/// Yields the first element of `iter` and every `step`-th element thereafter; traps when `step <= 0`.
+///
+/// ```tsuzuri run=[0,%203,%206]
+/// Iter.range 0 8 |> Iter.step_by 3 |> Iter.to_array
+/// ```
+def step_by :: Iterator<'it, 'a> => own i64 -> own 'it -> StepBy<'it>
+fn step_by step iter =
+    assert (step > 0)
+    StepBy { inner: iter, step, started: false }
+
+/// Pairs each element of `iter` with its 0-based index `(index, element)`.
+///
+/// ```tsuzuri run=[(0,%2010),%20(1,%2011)]
+/// Iter.range 10 12 |> Iter.enumerate |> Iter.to_array
+/// ```
+def enumerate :: Iterator<'it, 'a> => own 'it -> Enumerate<'it>
+fn enumerate iter = Enumerate { inner: iter, index: 0 }
+
+/// Applies `transform` lazily to each element pulled from `iter`.
+///
+/// ```tsuzuri run=[0,%2010,%2020]
+/// Iter.range 0 3 |> Iter.map (\x -> x * 10) |> Iter.to_array
+/// ```
+def map :: Iterator<'it, 'a> => own ('a -> 'b) -> own 'it -> MapIter<'it, 'a, 'b>
+fn map transform iter = MapIter { inner: iter, transform }
+
+/// Keeps only the elements of `iter` for which `predicate` returns `true` (borrowing each candidate).
+///
+/// ```tsuzuri run=[0,%202,%204]
+/// Iter.range 0 6 |> Iter.filter (\x -> deref x % 2 == 0) |> Iter.to_array
+/// ```
+def filter :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Filter<'it, 'a>
+fn filter predicate iter = Filter { inner: iter, predicate }
+
+/// Applies `transform` to each element of `iter` and yields the unwrapped `Some` results.
+///
+/// ```tsuzuri run=[20,%2040]
+/// Iter.range 1 5 |> Iter.filter_map (\x -> if x % 2 == 0 then Maybe.Some (x * 10) else Maybe.None) |> Iter.to_array
+/// ```
+def filter_map :: Iterator<'it, 'a> => own ('a -> Maybe<'b>) -> own 'it -> FilterMap<'it, 'a, 'b>
+fn filter_map transform iter = FilterMap { inner: iter, transform }
+
+/// Yields all elements of `first` followed by all elements of `iter`.
+///
+/// ```tsuzuri run=[1,%202,%203,%204]
+/// Iter.chain (Iter.range 1 3) (Iter.range 3 5) |> Iter.to_array
+/// ```
+def chain :: (Iterator<'first, 'a>, Iterator<'it, 'a>) => own 'first -> own 'it -> Chain<'first, 'it>
+fn chain first iter = Chain { first, second: iter, first_done: false }
+
+/// Pairs elements of `first` and `iter` lockstep, stopping as soon as either iterator finishes.
+///
+/// ```tsuzuri run=[(1,%2010),%20(2,%2011)]
+/// Iter.zip (Iter.range 1 5) (Iter.range 10 12) |> Iter.to_array
+/// ```
+def zip :: (Iterator<'first, 'a>, Iterator<'it, 'b>) => own 'first -> own 'it -> Zip<'first, 'it>
+fn zip first iter = Zip { first, second: iter }
+
+/// Consumes `iter` and returns the number of elements yielded.
+///
+/// ```tsuzuri run=5
+/// Iter.range 0 5 |> Iter.count
+/// ```
+def count :: Iterator<'it, 'a> => own 'it -> i64
+fn count iter =
+    let mut total = 0
+    for _ in iter do total += 1
+    total
+
+/// Folds every element of `iter` left-to-right from initial accumulator `state` using `folder`.
+///
+/// ```tsuzuri run=10
+/// Iter.range 1 5 |> Iter.fold (\acc x -> acc + x) 0
+/// ```
+def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it -> 'acc
+fn fold folder state iter =
+    let mut acc = state
+    for item in iter do acc = folder acc item
+    acc
+
+/// Calls `action` on each element of `iter` in order.
+///
+/// ```tsuzuri run=ok
+/// Iter.range 1 4 |> Iter.for_each (\x -> assert (x > 0))
+/// "ok"
+/// ```
+def for_each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit
+fn for_each action iter =
+    for item in iter do action item
+
+/// True as soon as an element of `iter` satisfies `predicate`, short-circuiting remaining elements.
+///
+/// ```tsuzuri run=true%20false
+/// $"{Iter.range 1 5 |> Iter.any (\x -> deref x == 3)} {Iter.range 1 5 |> Iter.any (\x -> deref x > 9)}"
+/// ```
+def any :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool
+fn any predicate iter =
+    let mut matched = false
+    for item in iter do
+        if predicate (ref item) then
+            matched = true
+            break
+    matched
+
+/// True when every element of `iter` satisfies `predicate`, short-circuiting on the first `false`.
+///
+/// ```tsuzuri run=true%20false
+/// $"{Iter.range 2 5 |> Iter.all (\x -> deref x > 1)} {Iter.range 2 5 |> Iter.all (\x -> deref x < 4)}"
+/// ```
+def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool
+fn all predicate iter =
+    let mut ok = true
+    for item in iter do
+        if !(predicate (ref item)) then
+            ok = false
+            break
+    ok
+
+/// Returns the first element of `iter` satisfying `predicate`, or `None`.
+///
+/// ```tsuzuri run=4
+/// Iter.range 1 6 |> Iter.find (\x -> deref x > 3) |> Maybe.default_value (-1)
+/// ```
+def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a>
+fn find predicate iter =
+    let mut result: Maybe<'a> = Maybe.None
+    for item in iter do
+        if predicate (ref item) then
+            result = Maybe.Some item
+            break
+    result
+
+/// Returns the 0-based `index`-th element of `iter`, or `None` when `index < 0` or `iter` is shorter.
+///
+/// ```tsuzuri run=12%20-1
+/// let hit = Iter.range 10 15 |> Iter.nth 2 |> Maybe.default_value (-1)
+/// let miss = Iter.range 10 15 |> Iter.nth 9 |> Maybe.default_value (-1)
+/// $"{hit} {miss}"
+/// ```
+def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a>
+fn nth index iter =
+    if index < 0 then Maybe.None
+    else
+        let mut remaining = index
+        let mut result: Maybe<'a> = Maybe.None
+        for item in iter do
+            if remaining == 0 then
+                result = Maybe.Some item
+                break
+            remaining -= 1
+        result
+
+/// Consumes `iter` and returns its final element, or `None` when empty.
+///
+/// ```tsuzuri run=4%20-1
+/// let non_empty = Iter.range 0 5 |> Iter.last |> Maybe.default_value (-1)
+/// let empty_it: Iter.EmptyIter<i64> = Iter.empty()
+/// let none = Iter.last empty_it |> Maybe.default_value (-1)
+/// $"{non_empty} {none}"
+/// ```
+def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a>
+fn last iter =
+    let mut result: Maybe<'a> = Maybe.None
+    for item in iter do result = Maybe.Some item
+    result
+
+/// Appends every element of `iter` into `output`, reusing `output`'s existing capacity.
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// let mut out: Vec<i64> = Vec.with_capacity 4
+/// Iter.collect_into (Iter.range 1 4) (ref mut out)
+/// Vec.to_array out
+/// ```
+def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit
+fn collect_into iter output =
+    for item in iter do Vec.push_mut item output
+
+/// Collects every element of `iter` into a `Vec<'a>`.
+///
+/// ```tsuzuri run=3
+/// let v = Iter.range 0 3 |> Iter.to_vec
+/// Vec.length (ref v)
+/// ```
+def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a>
+fn to_vec iter =
+    let mut out: Vec<'a> = Vec.empty()
+    for item in iter do Vec.push_mut item (ref mut out)
+    out
+
+/// Collects every element of `iter` into an owned array `['a]`.
+///
+/// ```tsuzuri run=[10,%2020,%2030]
+/// Iter.range 1 4 |> Iter.map (\x -> x * 10) |> Iter.to_array
+/// ```
+def to_array :: Iterator<'it, 'a> => own 'it -> ['a]
+fn to_array iter = Vec.to_array (to_vec iter)

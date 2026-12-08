@@ -2361,3 +2361,134 @@ sync_ok + sum_resp (ref root) + eval_expr tree
         rejects_with(&source, code, fragment);
     }
 }
+
+#[test]
+fn c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending() {
+    // 1. Zero-copy slice & A46 borrowed-union iterators allow collecting borrowed items across iterations
+    //    (because `{a}` ends per step while `{r}` tracks the underlying buffer).
+    let collect_ok = r#"union Tok { r } = Word of ref { r } [ubyte] | Num of i64
+record TokIter { r } { bytes: ref { r } [ubyte], done: bool }
+instance Iterator<TokIter, Tok> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            self.done = true
+            let b = self.bytes
+            Maybe.Some (Tok.Word (ref b[0..]))
+}
+
+export def collect_all :: i64
+fn collect_all =
+    let hay = "a\nb\nc"B
+    let mut lines: Vec<ref [ubyte]> = Vec.empty()
+    for line in Iter.lines_bytes (ref hay) do
+        Vec.push_mut line (ref mut lines)
+    let mut toks: Vec<Tok> = Vec.empty()
+    for tok in (TokIter { bytes: ref hay, done: false }) do
+        Vec.push_mut tok (ref mut toks)
+    // Lending iterator (borrows its own inline buffer) works within each iteration.
+    let lend_ok = lending_sum ()
+    Vec.length (ref lines) + Vec.length (ref toks) + lend_ok
+
+record Lending { buf: [ubyte; 4], count: i64 }
+instance Iterator<Lending, ref [ubyte]> {
+    fn next self =
+        if self.count <= 0 then Maybe.None
+        else
+            self.count -= 1
+            Maybe.Some (ref self.buf[0 ..< 4])
+}
+def lending_sum :: unit -> i64 = \() ->
+    let mut s = 0
+    for chunk in (Lending { buf: [1ubyte, 2ubyte, 3ubyte, 4ubyte], count: 2 }) do
+        s += chunk.length
+    s
+"#;
+    let m = tsuzuri::analyze_with_edition(collect_ok, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    for wasm in [false, true] {
+        llvm::emit_target(&m, llvm::Entry::Library, wasm).unwrap();
+    }
+
+    // 2. Lifetime escapes (E1013), concurrent mutation of underlying buffer (E1014), lending escape (E1013/E1014),
+    //    tzroutine / Dyn escape (E1013), and move-after-consumption of non-Copy iterators (E1012).
+    for (source, code) in [
+        // Returning yielded slice of local buffer from function -> E1013.
+        (
+            "fn bad() -> ref [ubyte] { let hay = [1ubyte, 2ubyte]; let mut it = Iter.lines_bytes (ref hay); Maybe.get (Iterator.next (ref mut it)) }\n0",
+            "E1013",
+        ),
+        // Escaping yielded slice out of inner block scope -> E1013/E1014.
+        (
+            "let empty = \"\"B\nlet mut out: ref [ubyte] = ref empty\n{ let hay = [1ubyte, 2ubyte]; for line in Iter.lines_bytes (ref hay) do out = line }\nout.length",
+            "E1014",
+        ),
+        // Returning A46 borrowed union yielded by iterator beyond local buffer lifetime -> E1013.
+        (
+            "union Tok { r } = Word of ref { r } [ubyte] | End\n\
+             record Lex { r } { b: ref { r } [ubyte], done: bool }\n\
+             instance Iterator<Lex, Tok> { fn next s = if s.done then Maybe.None else { s.done = true; let b = s.b; Maybe.Some (Tok.Word (ref b[0..])) } }\n\
+             def escape :: unit -> Tok = \\() -> { let hay = [1ubyte]; let mut it = Lex { b: ref hay, done: false }; Maybe.default_value Tok.End (Iterator.next (ref mut it)) }\n0",
+            "E1013",
+        ),
+        // Mutating underlying buffer while iterator is live -> E1014.
+        (
+            "let mut hay = [65ubyte, 10ubyte, 66ubyte]\nlet mut it = Iter.lines_bytes (ref hay)\nhay = [67ubyte]\nlet _ = Iterator.next (ref mut it)\n0",
+            "E1014",
+        ),
+        // Mutating underlying buffer inside loop body while iterator borrows it -> E1014.
+        (
+            "let mut hay = [65ubyte, 10ubyte, 66ubyte]\nfor _line in Iter.lines_bytes (ref hay) do hay = [67ubyte]\n0",
+            "E1014",
+        ),
+        // Mutating underlying buffer after loop while a yielded slice is still live -> E1014.
+        (
+            "let empty = \"\"B\nlet mut hay = [65ubyte, 10ubyte, 66ubyte]\nlet mut kept: ref [ubyte] = ref empty\nfor line in Iter.lines_bytes (ref hay) do kept = line\nhay = [67ubyte]\nkept.length",
+            "E1014",
+        ),
+        // Capturing borrowed iterator into tzroutine -> E1013.
+        (
+            "let hay = [65ubyte]\nlet it = Iter.lines_bytes (ref hay)\ntzroutine { let mut c = 0; for _l in it do c += 1 }\n0",
+            "E1013",
+        ),
+        // Lending iterator slice cannot be stored across iterations -> E1014.
+        (
+            "record Lending { buf: [ubyte; 4], count: i64 }\n\
+             instance Iterator<Lending, ref [ubyte]> { fn next s = if s.count <= 0 then Maybe.None else { s.count -= 1; Maybe.Some (ref s.buf[0 ..< 4]) } }\n\
+             let mut out: Vec<ref [ubyte]> = Vec.empty()\n\
+             for chunk in (Lending { buf: [1ubyte, 2ubyte, 3ubyte, 4ubyte], count: 2 }) do Vec.push_mut chunk (ref mut out)\n0",
+            "E1014",
+        ),
+        // Lending iterator slice cannot be saved into an outer variable across loop steps -> E1014.
+        (
+            "record Lending { buf: [ubyte; 4], count: i64 }\n\
+             instance Iterator<Lending, ref [ubyte]> { fn next s = if s.count <= 0 then Maybe.None else { s.count -= 1; Maybe.Some (ref s.buf[0 ..< 4]) } }\n\
+             let empty = \"\"B\n\
+             let mut saved: ref [ubyte] = ref empty\n\
+             for chunk in (Lending { buf: [1ubyte, 2ubyte, 3ubyte, 4ubyte], count: 1 }) do saved = chunk\n\
+             saved.length",
+            "E1014",
+        ),
+        // Lending iterator slice cannot be returned from a function -> E1013.
+        (
+            "record Lending { buf: [ubyte; 4], count: i64 }\n\
+             instance Iterator<Lending, ref [ubyte]> { fn next s = if s.count <= 0 then Maybe.None else { s.count -= 1; Maybe.Some (ref s.buf[0 ..< 4]) } }\n\
+             fn bad() -> ref [ubyte] { let mut l = Lending { buf: [1ubyte, 2ubyte, 3ubyte, 4ubyte], count: 1 }; Maybe.get (Iterator.next (ref mut l)) }\n0",
+            "E1013",
+        ),
+        // Non-Copy iterator (DrainBack) is consumed by by-value `for` -> E1012 on reuse.
+        (
+            "let mut v = Vec.of_array [1, 2]\nlet it = Iter.drain_back (ref mut v)\nfor _x in it do ()\nfor _y in it do ()\n0",
+            "E1012",
+        ),
+        // Reading or mutating the iterator binding inside `for x in ref mut it` conflicts -> E1014.
+        (
+            "let mut it = Iter.range 0 4\nfor _x in ref mut it do { let _ = Iterator.next (ref mut it); () }\n0",
+            "E1014",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(source);
+        assert_eq!(err.code, code, "{source}\n{}: {}", err.code, err.message);
+    }
+}

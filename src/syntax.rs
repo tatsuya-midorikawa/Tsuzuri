@@ -1342,6 +1342,9 @@ pub struct Definition {
 pub struct ConstraintExpr {
     pub name: ConstraintName,
     pub ty: TypeExpr,
+    /// Extra type arguments for multi-parameter builtin class constraints (`Iterator<Self, Item>`);
+    /// empty for all single-parameter classes.
+    pub extra_args: Vec<TypeExpr>,
 }
 
 #[derive(Clone, Debug)]
@@ -1389,8 +1392,8 @@ impl Kind {
 pub struct InstanceDecl {
     pub class: Ident,
     pub ty: TypeExpr,
-    /// Extra type arguments for builtin 3-argument indexing classes (`Index<Self, Key, Output>`
-    /// and `IndexMut<Self, Key, Value>`); empty for all single-parameter classes.
+    /// Extra type arguments for multi-parameter builtin classes (`Index<Self, Key, Output>`,
+    /// `IndexMut<Self, Key, Value>`, `Iterator<Self, Item>`, etc.); empty for single-parameter classes.
     pub extra_args: Vec<TypeExpr>,
     pub constraints: Vec<ConstraintExpr>,
     pub methods: Vec<Definition>,

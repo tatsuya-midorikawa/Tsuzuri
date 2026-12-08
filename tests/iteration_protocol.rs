@@ -120,3 +120,494 @@ fn sequence_next_validates_custom_standard_library_layout() {
     ).unwrap_err();
     assert_eq!(error.code, "E1005");
 }
+
+#[test]
+fn c19_value_iterators_run_native_and_wasm_with_zero_allocations() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"record Counter {
+    current: i64,
+    finish: i64,
+    step: i64
+}
+
+instance Iterator<Counter, i64> {
+    fn next self =
+        if self.current >= self.finish then Maybe.None
+        else
+            let v = self.current
+            self.current = v + self.step
+            Maybe.Some v
+}
+
+union Token { r } =
+    | Word of ref { r } [ubyte]
+    | Number of i64
+    | Separator
+
+record Lexer { r } {
+    bytes: ref { r } [ubyte],
+    pos: i64
+}
+
+instance Iterator<Lexer, Token> {
+    fn next self =
+        let bytes = self.bytes
+        let n = bytes.length
+        let mut p = self.pos
+        while p < n && bytes[p] == 32ubyte do p += 1
+        if p >= n then
+            self.pos = n
+            Maybe.None
+        elif bytes[p] == 58ubyte then
+            self.pos = p + 1
+            Maybe.Some Token.Separator
+        elif bytes[p] >= 48ubyte && bytes[p] <= 57ubyte then
+            let mut v = 0
+            while p < n && bytes[p] >= 48ubyte && bytes[p] <= 57ubyte do
+                v = v * 10 + ((bytes[p] - 48ubyte) as i64)
+                p += 1
+            self.pos = p
+            Maybe.Some (Token.Number v)
+        else
+            let start = p
+            while p < n && bytes[p] != 32ubyte && bytes[p] != 58ubyte do p += 1
+            self.pos = p
+            if start >= 0 && p >= start && p <= n then
+                Maybe.Some (Token.Word (ref bytes[start ..< p]))
+            else Maybe.None
+}
+
+record DropCounter {
+    remaining: i64,
+    log: Arc<Atomic<i64>>
+}
+
+instance Drop<DropCounter> {
+    fn drop self =
+        let cell = Arc.get (ref self.log)
+        let _ = Atomic.fetch_add cell 1
+        ()
+}
+
+instance Iterator<DropCounter, i64> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            let v = self.remaining
+            self.remaining = v - 1
+            Maybe.Some v
+}
+
+@no_alloc
+def sum_counter :: own i64 -> own i64 -> i64
+fn sum_counter finish step =
+    let mut acc = 0
+    for x in (Counter { current: 0, finish, step }) do
+        acc = acc + x * (x + 1)
+    acc
+
+@no_alloc
+def sum_while_ref :: own i64 -> own i64 -> i64
+fn sum_while_ref finish step =
+    let mut acc = 0
+    let mut cur = 0
+    while cur < finish do
+        acc = acc + cur * (cur + 1)
+        cur += step
+    acc
+
+@no_alloc
+def scan_tokens_zero_alloc :: ref [ubyte] -> i64
+fn scan_tokens_zero_alloc input =
+    let mut word_bytes = 0
+    let mut num_sum = 0
+    let mut seps = 0
+    for tok in (Lexer { bytes: input, pos: 0 }) do
+        match tok with
+        | Token.Word slice -> word_bytes += slice.length
+        | Token.Number n -> num_sum += n
+        | Token.Separator -> seps += 1
+    word_bytes * 1000 + num_sum * 10 + seps
+
+def sum_generic :: Iterator<'it, i64> => own 'it -> i64
+fn sum_generic iter =
+    let mut total = 0
+    for v in iter do total += v
+    total
+
+test "1a: user Counter zero alloc" =
+    let mark = Alloc.snapshot ()
+    let got = sum_counter 250 3
+    let want = sum_while_ref 250 3
+    let used = Alloc.since mark
+    Test.is_true (got == want && used.allocs == 0 && used.bytes == 0)
+
+test "1b: A46 zero-copy Token Lexer zero alloc" =
+    let raw = "host: 8080 path: 42 end"B
+    let mark = Alloc.snapshot ()
+    let lex_score = scan_tokens_zero_alloc (ref raw)
+    let used = Alloc.since mark
+    Test.is_true (lex_score == 92222 && used.allocs == 0 && used.bytes == 0)
+
+@no_alloc
+def sum_value_pipeline :: own i64 -> i64
+fn sum_value_pipeline n =
+    let mut total = 0
+    let chained = Iter.chain (Iter.range 0 20) (Iter.range 20 n)
+    let skipped = Iter.skip 2 chained
+    let stepped = Iter.step_by 2 skipped
+    let taken = Iter.take 6 stepped
+    let zipped = Iter.zip (Iter.repeat_n 6 2) taken
+    for (scale, v) in zipped do
+        total += scale * v
+    total
+
+test "1c: value combinators pass @no_alloc and closure combinators allocate zero at runtime" =
+    let mark0 = Alloc.snapshot ()
+    let vp = sum_value_pipeline 40
+    let used0 = Alloc.since mark0
+
+    let mark1 = Alloc.snapshot ()
+    let filtered = Iter.filter (\x -> deref x % 3 != 0) (Iter.step_by 2 (Iter.skip 2 (Iter.range 0 40)))
+    let mapped = Iter.map (\x -> x * 5) filtered
+    let direct_fn_sum = sum_generic (Iter.take 6 mapped)
+    let used1 = Alloc.since mark1
+
+    Test.is_true (
+        vp == (2 + 4 + 6 + 8 + 10 + 12) * 2
+            && used0.allocs == 0
+            && used0.bytes == 0
+            && direct_fn_sum == (2 + 4 + 8 + 10 + 14 + 16) * 5
+            && used1.allocs == 0
+            && used1.bytes == 0
+    )
+
+test "1d: enumerate + lines_bytes zero alloc" =
+    let raw = "host: 8080 path: 42 end"B
+    let mark = Alloc.snapshot ()
+    let mut line_checksum = 0
+    for (idx, line) in Iter.enumerate (Iter.lines_bytes (ref raw)) do
+        line_checksum += (idx + 1) * line.length
+    let used = Alloc.since mark
+    Test.is_true (line_checksum == raw.length && used.allocs == 0 && used.bytes == 0)
+
+test "extracted non-borrowed A46 union case from iterator does not retain buffer borrow" =
+    let mut buf = [49ubyte, 50ubyte, 51ubyte]
+    let mut extracted = 0
+    for tok in (Lexer { bytes: ref buf, pos: 0 }) do
+        match tok with
+        | Token.Number n -> extracted = n
+        | _ -> ()
+    // Buffer can be mutated and replaced immediately after the loop ends.
+    buf = [0ubyte]
+    Test.is_true (extracted == 123 && buf.length == 1)
+
+test "ref mut iterator partial consumption, break, continue, and single Drop on exit" =
+    let http = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nbody-1\nbody-2\n"B
+    let mark = Alloc.snapshot ()
+    let mut lines = Iter.lines_bytes (ref http)
+    let mut header_count = 0
+    for line in ref mut lines do
+        if line.length == 0 then break
+        header_count += 1
+    let mut body_bytes = 0
+    for line in ref mut lines do
+        body_bytes += line.length
+    let used = Alloc.since mark
+
+    let log = Arc.new (Atomic.create 0)
+    let mut seen = 0
+    for v in (DropCounter { remaining: 5, log: Arc.share (ref log) }) do
+        if v == 4 then continue
+        seen += v
+        if v == 2 then break
+    let drops_after_break = Atomic.load (Arc.get (ref log))
+    for _ in (DropCounter { remaining: 2, log: Arc.share (ref log) }) do ()
+    let drops_after_full = Atomic.load (Arc.get (ref log))
+
+    // Non-Copy owned string elements with continue and break drop cleanly without leaks.
+    let mut words = Vec.of_array ["alpha", "skip", "beta", "stop", "unused"]
+    let mut joined = ""
+    for w in Iter.drain_back (ref mut words) do
+        if w == "unused" then continue
+        if w == "skip" then break
+        joined = joined + w
+
+    Test.is_true (
+        header_count == 2
+            && body_bytes == 12
+            && used.allocs == 0
+            && used.bytes == 0
+            && seen == 5 + 3 + 2
+            && drops_after_break == 1
+            && drops_after_full == 2
+            && joined == "stopbeta"
+            && Vec.length (ref words) == 1
+    )
+
+test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
+    let empty_b: [ubyte] = []
+    let lf_only = "\n"B
+    let crlf_multi = "a\r\n\r\nbc\r\n"B
+    let c0 = Iter.count (Iter.lines_bytes (ref empty_b))
+    let c1 = Iter.count (Iter.lines_bytes (ref lf_only))
+    let mut lens: Vec<i64> = Vec.with_capacity 4
+    for l in Iter.lines_bytes (ref crlf_multi) do Vec.push_mut l.length (ref mut lens)
+
+    let jp = u8"吾輩は猫である。名前はまだ無い。"
+    let scalar_count = Iter.count (Iter.chars_utf8 (ref jp))
+
+    let re = Regex.compile "\\bHolmes\\b" |> Result.get
+    let hay = "Sherlock Holmes met Mycroft Holmes and Holmes again."B
+    let expected = Regex.find_all_bytes (ref re) (ref hay)
+
+    let mark = Alloc.snapshot ()
+    let mut iter_count = 0
+    let mut span_checksum = 0
+    for (a, b) in Regex.find_bytes_iter (ref re) (ref hay) do
+        let (ea, eb) = expected[iter_count]
+        assert (a == ea && b == eb)
+        iter_count += 1
+        span_checksum += a * 100 + b
+    let used = Alloc.since mark
+
+    let re_jp = Regex.compile "猫|名前" |> Result.get
+    let jp_all = Regex.find_all_utf8 (ref re_jp) (ref jp)
+    let jp_iter = Iter.to_array (Regex.find_utf8_iter (ref re_jp) (ref jp))
+
+    let re_empty = Regex.compile "a*" |> Result.get
+    let s_empty = "aba"
+    let u16_all = Regex.find_all (ref re_empty) (ref s_empty)
+    let u16_iter = Iter.to_array (Regex.find_iter (ref re_empty) (ref s_empty))
+
+    Test.is_true (
+        c0 == 0
+            && c1 == 1
+            && Vec.to_array lens == [1, 0, 2]
+            && scalar_count == Utf8String.char_count (ref jp)
+            && iter_count == expected.length
+            && span_checksum > 0
+            && used.allocs == 0
+            && used.bytes == 0
+            && jp_all == jp_iter
+            && u16_all == u16_iter
+    )
+"#;
+
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 7);
+        for res in &report.results {
+            assert!(
+                res.failure.is_none(),
+                "{target:?} -O{optimization} '{}': {:?}\n{}",
+                res.case.name,
+                res.failure,
+                res.output
+            );
+        }
+    }
+}
+
+#[test]
+fn c19_direct_calls_ir_determinism_shadowing_and_unchanged_builtin_for_ir() {
+    // 1. Direct monomorphized instance call, zero closures, zero allocations, entry-only allocas, deterministic IR.
+    let iter_src = r#"record Counter { current: i64, finish: i64 }
+instance Iterator<Counter, i64> {
+    fn next self =
+        if self.current >= self.finish then Maybe.None
+        else
+            let v = self.current
+            deref self = Counter { current: v + 1, finish: self.finish }
+            Maybe.Some v
+}
+@no_alloc
+export def total :: i64 -> i64
+fn total n =
+    let mut s = 0
+    for x in (Counter { current: 0, finish: n }) do s += x
+    s
+"#;
+    let iter_mod = analyze(iter_src).unwrap_or_else(|error| panic!("{error:?}"));
+    for wasm in [false, true] {
+        let ir1 = llvm::emit_target(&iter_mod, llvm::Entry::Library, wasm).unwrap();
+        let ir2 = llvm::emit_target(&iter_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(ir1, ir2, "IR must be deterministic (wasm={wasm})");
+        assert!(
+            ir1.contains(".next("),
+            "expected direct monomorphized next call in IR:\n{ir1}"
+        );
+        assert!(
+            !ir1.contains("@tz.fn.Seq.next") && !ir1.contains("@tz.alloc"),
+            "value iterator loop must not call Seq.next or allocate:\n{ir1}"
+        );
+    }
+
+    // 2. Built-in array, list, string, range, and Seq `for` loops emit 100% identical IR even when Iterator instances exist.
+    let builtin_loops = r#"export def run :: ref [i64] -> ref string -> i64
+fn run xs s =
+    let mut acc = 0
+    let ls = [|1, 2, 3|]
+    for x in xs do acc += x
+    for y in ls do acc += y
+    for c in s do acc += c as i64
+    for i in 0 ..< 10 do acc += i
+    for z in Seq.once 5 do acc += z
+    acc
+"#;
+    let mod_plain = tsuzuri::analyze_modules(&[("Main.tz", builtin_loops)]).unwrap();
+    assert!(
+        tsuzuri::stdlib::sources_for([builtin_loops])
+            .iter()
+            .all(|(path, _)| *path != "std/Iter.tz")
+    );
+    for wasm in [false, true] {
+        let ir_plain = llvm::emit_target(&mod_plain, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir_plain,
+            llvm::emit_target(&mod_plain, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert!(!ir_plain.contains("$iterator_"));
+        assert!(!ir_plain.contains("Iter."));
+        assert!(ir_plain.contains("tz.record.Seq.Seq"));
+    }
+
+    // 3. Local shadowing of `Iterator` or `Maybe` does not interfere with `for ... in` expansion, and `@` constraint line syntax works.
+    for source in [
+        "record C { n: i64 }\ninstance Iterator<C, i64> { fn next self = if self.n <= 0 then Maybe.None else { deref self = C { n: self.n - 1 }; Maybe.Some self.n } }\nlet Iterator = 10\nlet mut s = Iterator\nfor v in (C { n: 3 }) do s += v\ns",
+        "union Maybe = Some of i64 | None\nlet mut s = 0\nfor v in Iter.range 0 4 do s += v\ns",
+        "record C { n: i64 }\ninstance Iterator<C, i64> { fn next self = if self.n <= 0 then Maybe.None else { deref self = C { n: self.n - 1 }; Maybe.Some self.n } }\ndef count_via_line :: 'it -> i64\n    @'it : Iterator<i64>\nfn count_via_line it = { let mut c = 0; for x in it do c += x; c }\ncount_via_line (C { n: 4 })",
+    ] {
+        let m = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        for wasm in [false, true] {
+            llvm::emit_target(&m, llvm::Entry::Library, wasm).unwrap();
+        }
+    }
+}
+
+#[test]
+fn c19_rejects_invalid_iterator_instances_constraints_and_effects() {
+    for (source, code) in [
+        // Built-in / collection / Seq / bare variable / reference overrides are E1016.
+        (
+            "instance Iterator<[i64], i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "instance Iterator<Vec<i64>, i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "instance Iterator<Seq<i64>, i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "instance Iterator<string, i16u> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "instance Iterator<i64, i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "instance Iterator<'a, 'a> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "record C { n: i64 }\ninstance Iterator<ref mut C, i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        // Overlapping `Self` heads with different `Item` types are E1016.
+        (
+            "record C { n: i64 }\ninstance Iterator<C, i64> { fn next _s = Maybe.None }\ninstance Iterator<C, bool> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        (
+            "record W<'a> { v: 'a }\ninstance Iterator<W<'a>, i64> { fn next _s = Maybe.None }\ninstance Iterator<W<i64>, bool> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        // Orphan instance on std type is E1016.
+        (
+            "instance Iterator<Maybe<i64>, i64> { fn next _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        // Missing or unknown method is E1016.
+        (
+            "record C { n: i64 }\ninstance Iterator<C, i64> {}\n0",
+            "E1016",
+        ),
+        (
+            "record C { n: i64 }\ninstance Iterator<C, i64> { fn step _s = Maybe.None }\n0",
+            "E1016",
+        ),
+        // Wrong type-argument count on instance or constraint is E0002 (parser syntax diagnostic).
+        (
+            "record C { n: i64 }\ninstance Iterator<C> { fn next _s = Maybe.None }\n0",
+            "E0002",
+        ),
+        (
+            "record C { n: i64 }\ninstance Iterator<C, i64, bool> { fn next _s = Maybe.None }\n0",
+            "E0002",
+        ),
+        (
+            "def f :: Iterator<'it> => 'it -> i64 = \\_ -> 0\n0",
+            "E0002",
+        ),
+        // Undetermined item variable in instance is E1027; absent iterator variable in function signature is E1015.
+        (
+            "record C { n: i64 }\ninstance Iterator<C, 'a> { fn next _s = Maybe.None }\n0",
+            "E1027",
+        ),
+        (
+            "def bad :: Iterator<'it, 'a> => i64 -> i64 = \\x -> x\n0",
+            "E1015",
+        ),
+        // `dyn Iterator` is rejected with E1028.
+        ("def bad :: dyn Iterator -> i64 = \\_ -> 0\n0", "E1028"),
+        // Shared reference `ref C` cannot be iterated in `for ... in` (E1005).
+        (
+            "record C { n: i64 }\ninstance Iterator<C, i64> { fn next _s = Maybe.None }\nlet c = C { n: 1 }\nfor _x in ref c do ()",
+            "E1005",
+        ),
+        // Unconstrained type variable in `for ... in` or `Iterator.next` is E1005.
+        (
+            "def bad :: own 'it -> i64\nfn bad it = { for _x in it do (); 0 }\n0",
+            "E1005",
+        ),
+        (
+            "def bad :: ref mut 'it -> i64\nfn bad it = { let _ = Iterator.next it; 0 }\n0",
+            "E1005",
+        ),
+    ] {
+        let err = analyze(source).expect_err(source);
+        assert_eq!(err.code, code, "{source}\n{}: {}", err.code, err.message);
+    }
+
+    // A20 `diverge` effect: an arbitrary user `Iterator` loop may be infinite, so `@terminates` rejects it.
+    let diverge_src = "record Inf { v: i64 }\ninstance Iterator<Inf, i64> { fn next s = Maybe.Some s.v }\n@terminates\ndef bad :: unit -> i64 = \\() -> { for _ in (Inf { v: 1 }) do (); 0 }\n0";
+    assert!(
+        analyze(diverge_src).is_err(),
+        "@terminates must reject unbounded Iterator loop"
+    );
+}

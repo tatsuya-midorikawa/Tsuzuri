@@ -283,7 +283,8 @@ impl Checker<'_> {
                         self.inference.resolve(&ty),
                     )
                 } else {
-                    let source = Self::autoderef(self.expression(source, None)?);
+                    let raw_source = self.expression(source, None)?;
+                    let source = Self::autoderef(raw_source.clone());
                     if source.ty.contains_error() {
                         return Ok(TypedExpr::error(expression.span));
                     }
@@ -313,9 +314,54 @@ impl Checker<'_> {
                             ));
                         }
                         _ => {
+                            let resolved_raw = self.inference.resolve(&raw_source.ty);
+                            if let Type::Reference(inner, mutable) = &resolved_raw {
+                                if self
+                                    .resolve_iterator_item(inner, 0, raw_source.span)?
+                                    .is_some()
+                                {
+                                    if !*mutable {
+                                        return Err(Diagnostic::of(
+                                            DiagnosticKind::ForSourceNotIterable,
+                                            format!(
+                                                "cannot iterate over shared reference '{}'; advancing an Iterator mutates its state",
+                                                resolved_raw.display_with(self.names)
+                                            ),
+                                            raw_source.span,
+                                        )
+                                        .with_help(
+                                            "pass the iterator by value, or write 'ref mut ...' to advance it in place",
+                                        ));
+                                    }
+                                    if let Some(expected) = expected {
+                                        self.same(&Type::Unit, expected, expression.span)?;
+                                    }
+                                    return self.iterator_loop(
+                                        raw_source,
+                                        true,
+                                        pattern,
+                                        body,
+                                        expression.span,
+                                    );
+                                }
+                            } else if self
+                                .resolve_iterator_item(&raw_source.ty, 0, raw_source.span)?
+                                .is_some()
+                            {
+                                if let Some(expected) = expected {
+                                    self.same(&Type::Unit, expected, expression.span)?;
+                                }
+                                return self.iterator_loop(
+                                    raw_source,
+                                    false,
+                                    pattern,
+                                    body,
+                                    expression.span,
+                                );
+                            }
                             return Err(Diagnostic::of(
                                 DiagnosticKind::ForSourceNotIterable,
-                                "for...in expects an array, list, string, utf8string, integer range, Seq, Channel, or ReceiveOnly; call Module.iter explicitly for user-defined types",
+                                "for...in expects an array, list, string, utf8string, integer range, Seq, Iterator, Channel, or ReceiveOnly",
                                 source.span,
                             ));
                         }
@@ -673,6 +719,117 @@ impl Checker<'_> {
         });
         self.scopes.push(BTreeMap::new());
         let owner = self.bind(&owner_name, source.ty.clone(), true);
+        let result = self.expression(&loop_expression, Some(&Type::Unit));
+        self.scopes.pop();
+        Ok(value(
+            TypedExprKind::Block {
+                bindings: vec![(owner, source)],
+                result: Box::new(result?),
+            },
+            Type::Unit,
+            span,
+        ))
+    }
+
+    /// C19: `for <pattern> in <iter> do <body>` over a value-type `Iterator` (or `ref mut` to one),
+    /// lowered to a stack-local mutable state loop calling `Iterator.next` directly without heap
+    /// closure allocation:
+    ///
+    /// ```text
+    /// let [mut] $iterator_owner = <source>
+    /// while true do
+    ///     match Iterator.next (ref mut $iterator_owner) with
+    ///     | Maybe.Some $item -> match $item with | <pattern> -> <body>
+    ///     | Maybe.None -> break
+    /// ```
+    fn iterator_loop(
+        &mut self,
+        source: TypedExpr,
+        by_mut_ref: bool,
+        pattern: &Pattern,
+        body: &Expr,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let depth = body.depth.max(pattern.depth) + 12 * (self.normal_loop_depth + 1);
+        if depth > MAX_NESTING {
+            return Err(Diagnostic::of(
+                DiagnosticKind::SequenceLoopDepthLimit,
+                "sequence loop expansion exceeds the compiler depth limit; extract the body into a function",
+                span,
+            ));
+        }
+        let ident = |name: &str| Ident {
+            text: format!("$iterator_{name}_{}", span.start),
+            span,
+            provenance: Provenance::Generated,
+        };
+        let named = |text: &str| Ident {
+            text: text.into(),
+            span,
+            provenance: Provenance::Generated,
+        };
+        let make = |kind| Expr { kind, span, depth };
+        let owner_name = ident("owner");
+        let item_name = ident("item");
+        let step_arg = make(ExprKind::Borrow(
+            Box::new(make(ExprKind::Name(owner_name.clone()))),
+            true,
+            Notation::Keyword,
+        ));
+        let next_method = make(ExprKind::Field(
+            Box::new(make(ExprKind::Name(named("$class.Iterator")))),
+            named("next"),
+        ));
+        let step = make(ExprKind::Call(Box::new(next_method), vec![step_arg]));
+        let item_body = make(ExprKind::Match {
+            value: Box::new(make(ExprKind::Name(item_name.clone()))),
+            arms: vec![MatchArm {
+                pattern: pattern.clone(),
+                guard: None,
+                body: body.clone(),
+                span: body.span,
+            }],
+            origin: MatchOrigin::ForDestructuring,
+        });
+        let arms = vec![
+            MatchArm {
+                pattern: Pattern {
+                    kind: PatternKind::Apply(
+                        named("::Maybe.Maybe.Some"),
+                        vec![Pattern {
+                            kind: PatternKind::Binding(item_name),
+                            span,
+                            depth: 1,
+                        }],
+                    ),
+                    span,
+                    depth: 2,
+                },
+                guard: None,
+                body: item_body,
+                span,
+            },
+            MatchArm {
+                pattern: Pattern {
+                    kind: PatternKind::Binding(named("::Maybe.Maybe.None")),
+                    span,
+                    depth: 1,
+                },
+                guard: None,
+                body: make(ExprKind::Break),
+                span,
+            },
+        ];
+        let loop_expression = make(ExprKind::While {
+            condition: Box::new(make(ExprKind::Bool(true))),
+            body: Box::new(make(ExprKind::Match {
+                value: Box::new(step),
+                arms,
+                origin: MatchOrigin::Internal,
+            })),
+        });
+        self.scopes.push(BTreeMap::new());
+        let owner = self.bind(&owner_name, source.ty.clone(), !by_mut_ref);
         let result = self.expression(&loop_expression, Some(&Type::Unit));
         self.scopes.pop();
         Ok(value(
@@ -2292,7 +2449,7 @@ impl Checker<'_> {
             );
             find::with_suggestions(unknown, &name.text, name.span, &self.pattern_pool())
         })?;
-        let (kind, ty) = self.function(id);
+        let (kind, ty) = self.function(id, name.span);
         if ty.contains_error() {
             // The recognizer's signature is poisoned, and its error is reported where it is
             // declared. The names of the payload pattern are still bound, as values of the error

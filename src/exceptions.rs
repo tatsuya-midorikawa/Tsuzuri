@@ -149,7 +149,7 @@ impl Checker<'_> {
                     span,
                 )
             })?;
-        let (kind, ty) = self.function(make);
+        let (kind, ty) = self.function(make, span);
         let callee = TypedExpr { kind, ty, span };
         let raised = TypedExpr {
             kind: TypedExprKind::RaisedException,
@@ -230,7 +230,7 @@ impl Checker<'_> {
         let ty = self
             .names
             .std_type("BigInt", "BigInt", Box::default(), span)?;
-        let (kind, callee_type) = self.function(make);
+        let (kind, callee_type) = self.function(make, span);
         let callee = TypedExpr {
             kind,
             ty: callee_type,
