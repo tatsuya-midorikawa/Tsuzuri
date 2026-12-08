@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](_completed/E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](_completed/D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
-| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
+| 関連 | [E23](_completed/E23-net-vectored-write-and-unix-sockets.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの分割チャンク処理 SLOC 分析と `redis-rs` のバッファ I/O 調査から起票） |
 | 承認 | 要確認（モジュール名 `BufIo` または `Net`/`File` 別・型クラス抽象の有無、および上限サイズ超過時のエラー型の確定） |
@@ -28,7 +28,7 @@
 ## 仕様（案）
 
 1. **対象の抽象化方針（着手前に確定）**:
-   - **案 A（具象ストリーム対応または軽量クラス `ByteRead` / `ByteWrite`）**: `Net.TcpStream`（および [E23](E23-net-vectored-write-and-unix-sockets.md) の `UnixStream`）・`File.Handle`・インメモリ `[ubyte]`（単体テスト用！）のいずれに対しても同じ `BufReader` / `BufWriter` でプロトコルコードを書けると、ソケットなしでプロトコル単体テストが書ける大きな利点がある。単相化で仮想呼び出しコストはゼロになる。
+   - **案 A（具象ストリーム対応または軽量クラス `ByteRead` / `ByteWrite`）**: `Net.TcpStream`（および [E23](_completed/E23-net-vectored-write-and-unix-sockets.md) の `UnixStream`）・`File.Handle`・インメモリ `[ubyte]`（単体テスト用！）のいずれに対しても同じ `BufReader` / `BufWriter` でプロトコルコードを書けると、ソケットなしでプロトコル単体テストが書ける大きな利点がある。単相化で仮想呼び出しコストはゼロになる。
 2. **`BufReader` の主な操作**:
    - `with_capacity :: own i64 -> own 'r -> BufReader<'r>`（既定 `new` は 8 KiB または 16 KiB）
    - `buffered :: ref BufReader<'r> -> ref [ubyte]`（現在バッファ内にある未消費スライス `[pos ..< filled]` をヒープ確保ゼロで覗き見る）
@@ -38,7 +38,7 @@
    - `read_until :: own ubyte -> own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> ...`（**セキュリティ上重要**: 悪意あるピアが区切り文字を送らずメモリ枯渇させるのを防ぐため、`max_bytes` 上限引数を必須または設定可能にし、[D25](_completed/D25-simd-byte-search-memchr-memmem.md) の `Bytes.find_byte` で高速スキャンする！）
 3. **`BufWriter` の主な操作**:
    - `with_capacity :: own i64 -> own 'w -> BufWriter<'w>`
-   - `write_bytes :: ref [ubyte] -> ref mut BufWriter<'w> -> ...`（バッファ空きに収まれば `memcpy` のみでシステムコール **0 回**。バッファ容量を超える大きな `data` が来た場合は、[E23](E23-net-vectored-write-and-unix-sockets.md) の `write_vectored` または flush＋直接送信でバッファコピーをバイパスする）
+   - `write_bytes :: ref [ubyte] -> ref mut BufWriter<'w> -> ...`（バッファ空きに収まれば `memcpy` のみでシステムコール **0 回**。バッファ容量を超える大きな `data` が来た場合は、[E23](_completed/E23-net-vectored-write-and-unix-sockets.md) の `write_vectored` または flush＋直接送信でバッファコピーをバイパスする）
    - `write_byte :: own ubyte -> ref mut BufWriter<'w> -> ...`
    - `flush :: ref mut BufWriter<'w> -> ...`
    - **注意（エラー安全性）**: `Drop` での暗黙 `flush` は書き込み失敗やタイムアウトを握り潰す原因になるため、明示的な `flush` / `into_inner` 契約を明確に文書化する。

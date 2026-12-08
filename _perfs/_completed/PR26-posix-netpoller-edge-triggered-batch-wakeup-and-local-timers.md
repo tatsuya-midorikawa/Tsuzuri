@@ -8,7 +8,7 @@
 | 規模 | L |
 | 依存 | [TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
-| 関連 | [PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../../_features/_completed/E22-net-buffer-io-and-nodelay.md), [E25](../../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
+| 関連 | [PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../../_features/_completed/E22-net-buffer-io-and-nodelay.md), [E25](../../_features/_completed/E25-net-listen-options-keepalive-and-context-cancel.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` / `fourneau-dragrace` ベンチマークにおける `std/Net` + `tzroutine` 実装と共有なし `kqueue` 実装の比較・プロファイルから起票） |
 | 承認 | 不要（公開 API・タイムアウト意味論・TZ08 並行クローズ契約を一切変えないランタイム内部実装の改善） |

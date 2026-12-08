@@ -168,12 +168,12 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
 | A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | todo |
 | A46 | [共用体（`union`）宣言への名前付き region 対応によるゼロコピー値表現](A46-union-named-regions.md) | P1 | L | A02, A09, A12, A31 | todo |
-| A47 | [関数呼び出し引数における 2 段階借用（Two-Phase Borrows）](A47-two-phase-borrows-in-call-arguments.md) | P2 | L | A13, A31, A38 | todo |
-| A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | todo |
+| A47 | [関数呼び出し引数における 2 段階借用（Two-Phase Borrows）](_completed/A47-two-phase-borrows-in-call-arguments.md) | P2 | L | A13, A31, A38 | done（2026-12-08。完全適用呼び出し実引数位置の `ref mut <place>` 予約→活性化 `OWN-035`、後続引数での一時共有読み取り解禁と生存競合・二重変更 `E1014` 拒否） |
+| A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | done（2026-12-08。非プレース `ref <rvalue>` の文末寿命一時スロット自動昇格 `OWN-034`、逆順 `Drop` 解放と脱出 `E1013` 拒否） |
 | A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | todo |
 | A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
 | A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | todo |
-| A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | todo |
+| A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](_completed/A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | done（2026-12-08。Phase 1 同期組み込み＋Phase 2 非エスケープ直列コールバック引数でのゼロ確保 `ref mut` / `let mut` 捕捉 `OWN-036`） |
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
 
 ### B. エラー処理・制御
@@ -250,7 +250,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](_completed/D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | done（2026-12-07。組み込みだけのモジュール `Bytes`。1 回の境界検査と `align 1` の 1 回の読み書き） |
 | D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | done（2026-12-07。`Utf8String.as_bytes`・`is_valid`・`from_slice`、検証器を PR05 の 1 つに統一） |
 | D20 | [バイトスライス直結のゼロ確保 ASCII 整数パース・フォーマット API（`[ubyte]` 版 `atoi` / `itoa`）](_completed/D20-ascii-integer-byte-parse-and-format.md) | P2 | M | D01, C08, (PR04) | done（2026-12-07。`std/Bytes.tz` のバイトスライス直結ゼロ確保 ASCII 整数パース・桁数取得・フォーマット 13 関数＋`integer.ll` 200B LUT） |
-| D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | todo |
+| D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](_completed/D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | done（2026-12-08。`std/Checksum.tz`（CRC-32・CRC-32C・Adler-32 ワンショット／ストリーミング／結合 9 関数）＋x86-64/ARM64/WASM SIMD ハードウェア加速と Slice-by-8 可搬経路） |
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | done（2026-12-07。`const def` 内の局所 `let mut` を根とする配列・固定長配列・レコードの要素／フィールド代入・複合代入、および `Int.*` 全 36 種・`not`・`FixedArray.init`・文字列スライス・共有スライス読み取り・`\|>` を解禁。6 経路差分等価性テストを追加） |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | done |
 | D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
@@ -261,7 +261,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D29 | [`deriving (Encode, Decode)` の中間 `Json.Value` AST 廃止（UTF-8 バイトバッファ直結シリアライズ／プルデシリアライズ）](_completed/D29-direct-streaming-utf8-json-derive.md) | P1 | L | D08, D28, (C14), (D20) | done |
 | D30 | [`Bytes` のゼロコピー分割・接頭辞／接尾辞・空白除去・SWAR/SIMD 大文字小文字無視 ASCII 比較 API](_completed/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) | P2 | S | C03, D18, D25 | done（2026-12-08。`std/Bytes.tz` にゼロコピー分割・接頭辞／接尾辞・ASCII 空白トリム・16B SIMD ASCII 大文字小文字無視比較の 12 関数を追加、全関数 `@no_alloc @no_copy @no_trap @terminates pure`＋一時リテラル借用透過） |
 | D31 | [ゼロ確保インメモリバイト書式ライタ（`ByteWriter`）と SIMD 高速エスケープ書き出し（HTML・JSON・URL）](_completed/D31-byte-writer-and-simd-escaping-primitives.md) | P2 | M | C08, C14, D20, (D25) | done（2026-12-07。`std/ByteWriter.tz`（`Vec<ubyte>` / `SliceWriter` 計 35 関数）＋128-bit SIMD HTML/JSON/URL 高速エスケープ） |
-| D32 | [UTF-8 エラー位置特定・ゼロコピー借用検証・Lossy 置換（`U+FFFD`）・チャンク跨ぎストリーミングデコード API](D32-utf8-error-offset-lossy-and-streaming-decoder.md) | P2 | M | D02, C03, D19, (PR29) | todo |
+| D32 | [UTF-8 エラー位置特定・ゼロコピー借用検証・Lossy 置換（`U+FFFD`）・チャンク跨ぎストリーミングデコード API](_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md) | P2 | M | D02, C03, D19, (PR29) | done（2026-12-08。`Utf8String.Error`・`valid_up_to`・ゼロコピー借用 `validate`/`try_borrow`・WHATWG 準拠 `from_slice_lossy`/`String.from_utf8_lossy`・値型 `StreamDecoder`） |
 
 ### E. モジュール・ホスト連携
 
@@ -289,9 +289,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E20 | [利用者の共用体と同じ名前の std の組み込みモジュールの関数を、`std::` を付けて書いても共用体のケースとして探す](_completed/E20-std-qualified-builtin-beside-user-union.md) | P3 | S〜M | E19 | done（`case_path` が参照元の同名の共用体へ戻るのを裸の名前だけにし、`std::M.f` は std の組み込み関数に解決する。裸の名前の `E1002` に `std::` の案内、E18 D2・E19 の修正案は自前の共用体の隣で `std::` を付ける） |
 | E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](_completed/E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | done（`case_path` が、無修飾の `Module.name` かどうかをモジュールのキーの形より先に判定する。キーに `.` を含むモジュール（サブディレクトリ、既定の外の名前空間）の隣でも、モジュールのケース、自分の同名の共用体のケースの順序で解決し、キーの先頭部分をモジュールとして読まない。自分の共用体にないケースの名前がモジュールのアクティブパターンなら、そのパターンに届く） |
 | E22 | [`Net` のバッファ再利用送受信（`Net.read_into`・`Net.write_slice`）と `TCP_NODELAY` 設定](_completed/E22-net-buffer-io-and-nodelay.md) | P1 | M | E09, C08 | done |
-| E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | todo |
+| E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](_completed/E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | done（2026-12-08。`Net.write_vectored`/`write_vectored_ctx`（POSIX `sendmsg(MSG_NOSIGNAL)`・Windows `WSASend`）と全 5 ホスト対応 `UnixStream`/`UnixListener`） |
 | E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | todo |
-| E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | todo |
+| E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
 | E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | todo |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
 
@@ -401,7 +401,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G71 | [`tests/gpu_spirv.rs` の `integer_kernels_match_the_reference_on_a_vulkan_device` が、G67 で増えた 32 bit のカーネル 3 件を数えずに失敗する](_completed/G71-gpu-spirv-integer-kernel-count-after-g67.md) | P2 | S | G67 | done（2026-12-07。`cases()` の整数カーネル期待件数を G67 追加の 32 bit カーネル 3 件を含む `12`／`8` 件へ更新） |
 | G72 | [レコードフィールド・メンバ名・関数名位置における文脈キーワード（`to`・`downto`）の識別子許可](_completed/G72-contextual-keywords-in-member-and-field-names.md) | P2 | S | A22, G05, G22 | done |
 | G73 | [WebAssembly simd128 の `mask8x32` の `Simd.any`・`Simd.all` が LLVM 21・22 の `-O1` 以上で誤った値を返す（F19）](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md) | P1 | S | F19 | done |
-| G74 | [CI が `tests/features.mjs` のスイートの約 7 割と WebAssembly simd128・wasm64 の実行を行わない](G74-features-suites-not-run-in-ci.md) | P2 | M | – | todo |
+| G74 | [CI が `tests/features.mjs` のスイートの約 7 割と WebAssembly simd128・wasm64 の実行を行わない](_completed/G74-features-suites-not-run-in-ci.md) | P2 | M | – | done（2026-12-08。`tests/features.mjs --shard K/N` による全スイート CI 4 分割網羅、WASM `simd128`・`wasm64` 実行、および `platforms.mjs` 未掲載自動検査） |
+| G75 | [Windows MSVC ホストで `tests/features.mjs` の `bytes` スイートが `@llvm.trap()` シンボル不一致で失敗する](G75-windows-features-bytes-trap-symbol-mismatch.md) | P2 | S | G74 | todo |
+| G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
