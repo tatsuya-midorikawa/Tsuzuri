@@ -5,7 +5,7 @@
 | ID | A51 |
 | 優先度 | P1（構造体配列の要素をインプレース更新するたびに 10 本の並列配列へ手動分解するボイラープレートを解消する） |
 | 規模 | M |
-| 依存 | [C08](_completed/C08-mutable-slices.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [A39](_completed/A39-field-exclusive-borrow.md), ([A41](A41-fixed-array-mutable-slice.md)) |
+| 依存 | [C08](_completed/C08-mutable-slices.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [A39](_completed/A39-field-exclusive-borrow.md), ([A41](_completed/A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
 | 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), [C20](C20-soa-multi-vec-container.md), [PR16](../_perfs/_completed/PR16-record-field-and-byte-slice-scoped-noalias.md) |
 | 状態 | todo |
@@ -30,7 +30,7 @@
 1. **標準ライブラリ関数（D-59 準拠：対象の排他スライスを最後の引数）**:
    - `Array.at_mut :: own i64 -> ref mut ['a..] -> ref mut 'a`（`@complexity O(1)`、`@no_alloc`・`@no_copy`）
      - `0 <= index < values.length` なら `values` の `index` 番目要素への排他参照 `ref mut 'a` を返す。範囲外は `Array.get` / `Array.write` と同一の `TrapKind::BoundsCheck` でトラップする。
-     - `[T]` や `[T; N]`（[A41](A41-fixed-array-mutable-slice.md) 完了後）からも既存の排他スライス引数変換により `Array.at_mut i (ref mut arr)` としてそのまま呼べる。
+     - `[T]` や `[T; N]`（[A41](_completed/A41-fixed-array-mutable-slice.md) 完了後）からも既存の排他スライス引数変換により `Array.at_mut i (ref mut arr)` としてそのまま呼べる。
    - `Array.try_at_mut :: own i64 -> ref mut ['a..] -> Maybe<ref mut 'a>`（`@complexity O(1)`、`@no_alloc`・`@no_copy`・`@no_trap`）
      - 範囲内なら `Some (ref mut elem)`、負数または `>= length` ならトラップせず `None` を返す（[B15](B15-let-else-diverging-guard-binding.md) の `let Some conn = Array.try_at_mut fd (ref mut conns) else return ()` と組み合わせると境界検査 1 回で安全に取り出せる！）。
 2. **場所の排他借用構文（edition 2027 以降、[A39](_completed/A39-field-exclusive-borrow.md) と統一）**:

@@ -3217,8 +3217,11 @@ const suites = {
       ["fixed_generic_length", [], 6n * 100n + 9n + 5n * 1000n],
       // first [12, 3456] = 12; Poly [1, 2, 3, 4] has 4 points ending in 4; Row [5, 6, 7] ends in 7.
       ["fixed_records_generic", [], 12n * 10000n + (4n * 100n + 4n) * 10n + 7n],
+      // v = [5, 9, 6, 8, 7] -> sort [1..<5]: [5, 6, 7, 8, 9] -> left[0]=15, right[1..3]=7: [15, 6, 7, 7, 7]
+      // texts = ["ab", "15", "efgh"] -> write [1..<3][0]="105": ["ab", "105", "efgh"] -> swap(0,1): ["105", "ab", "efgh"]
+      ["fixed_mut_slice", [5n], 15n * 1000n + 6n * 100n + 7n * 10n + 7n + 7n + 3n * 10000n + 2n * 100000n],
     ],
-    traps: [["trap_index", [-1n]], ["trap_index", [4n]], ["trap_index", [max]], ["trap_constant", []], ["trap_slice", []]],
+    traps: [["trap_index", [-1n]], ["trap_index", [4n]], ["trap_index", [max]], ["trap_constant", []], ["trap_slice", []], ["trap_mut_slice", [1n]], ["trap_mut_slice", [5n]], ["trap_mut_slice", [-1n]]],
     inspect(ir) {
       assert.match(ir, /getelementptr inbounds \[4 x i64\], ptr %[\w.]+, i64 0, i64/);
       assert.match(ir, /insertvalue \[3 x i64\]/);

@@ -5,12 +5,12 @@
 | ID | A41 |
 | 優先度 | P2（スタック固定長配列とヒープ配列でインプレース更新関数を共有でき、ゼロ確保コードの再利用性が上がる） |
 | 規模 | M |
-| 依存 | [A16](_completed/A16-fixed-arrays.md), [C08](_completed/C08-mutable-slices.md), [A39](_completed/A39-field-exclusive-borrow.md) |
+| 依存 | [A16](A16-fixed-arrays.md), [C08](C08-mutable-slices.md), [A39](A39-field-exclusive-borrow.md) |
 | 後続 | – |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md) |
-| 状態 | todo |
+| 関連 | [A31](A31-in-place-writes-keep-stored-borrows.md), [C13](C13-array-bulk-memcpy-and-copy-within.md) |
+| 状態 | done（2026-12-08） |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
-| 承認 | 要確認（[A16](_completed/A16-fixed-arrays.md) の「固定長配列の排他スライスは `E1005`」という既存仕様の改訂） |
+| 承認 | 委任で決定（2026-12-08。[A16](A16-fixed-arrays.md) の「固定長配列の排他スライスは `E1005`」を改訂し、`slice_of_fixed_array` を退役させて可変固定長配列からの排他スライスを受理） |
 | 改善する劣位 | 固定長配列 `[T; N]` から共有スライス `ref [T]` は作れるのに排他スライス `ref mut [T..]` が作れず、`Array.write`・`Array.fill`・`Array.sort_in_place`・`Simd.store` 等のインプレース関数をスタック配列へそのまま渡せない |
 | 主な影響ファイル | `src/check/checker_expr.rs`, `src/ownership/checker_body.rs`, `src/ownership/call_facts.rs`, `src/llvm/emitter_expr.rs`, `tests/fixed_arrays.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -50,12 +50,23 @@
 
 ## 受け入れ条件
 
-- [ ] 名前付きの可変な固定長配列 `[T; N]`（および `ref mut [T; N]`・A39 の可変フィールド）から `ref mut [T..]` 排他スライスを作成・変換でき、ヒープ確保なしで動作する。
-- [ ] `Copy`・非 `Copy`・ユーザー `Drop`・借用含有要素のすべてでメモリ安全性と A31 の借用規則が保たれる。
-- [ ] 不変値・一時値・重複借用が引き続き `E1013`／`E1014` で拒否される。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 名前付きの可変な固定長配列 `[T; N]`（および `ref mut [T; N]`・A39 の可変フィールド）から `ref mut [T..]` 排他スライスを作成・変換でき、ヒープ確保なしで動作する。
+- [x] `Copy`・非 `Copy`・ユーザー `Drop`・借用含有要素のすべてでメモリ安全性と A31 の借用規則が保たれる。
+- [x] 不変値・一時値・重複借用が引き続き `E1013`／`E1014` で拒否される。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（分割章ソース `docs/language/03-types-and-memory.md`・`docs/architecture/04-ownership-and-lowering.md` を更新。合成はバッチトレイン統合時に実施）。
 
 ## 対象外
 
 - 固定長配列の静的サイズ上限（`1024`、`E1010`）およびフレーム上限（`64 KiB`）の変更。
 - 固定長配列から配列全体置換を許す `ref mut [T]` への変換（長さが変わりうるため不可）。
+
+## 実装・検証結果
+
+- **実装内容**:
+  1. 型検査（`src/check/checker_expr.rs`）: `slice_expr_inner`・`whole_view`・`exclusive_borrow`・`coerce_slice_argument`・`apply_piped`・`argument_hint` および記号借用 `&mut` の期待型ヒントを `Type::FixedArray(element, _)` へ拡張し、明示的排他スライス（`ref mut arr[a..<b]`、edition 2028 の `..`・`<..`・`<..<`・`^k` を含む）・全体排他スライス変換（`ref mut arr`・`&mut arr`・実引数補完・パイプライン `|>`）・A39 可変レコードフィールド経路を受理するようにした。`DiagnosticKind::SliceOfFixedArray` はレジストリ互換性維持のため `RETIRED` へ移行し、全体置換を許す `ref mut [T]` への変換は従来どおり `E1003` で拒否した。
+  2. 所有権・借用検査（`src/ownership/checker_body.rs`, `src/ownership/call_facts.rs`）: 既存の `exclusive_slice`・A39 フィールド借用規則・A31 格納借用規則をそのまま適用し、`sink_type` の正規化にも `Type::FixedArray` を追加した。不変束縛・共有参照・一時値・`const` 定数・排他借用生存中の競合アクセス・A31 局所借用格納がすべて `E1014`／`E1013` で拒否されることを確認した。
+  3. LLVM 下降（`src/llvm/emitter_expr.rs`, `src/llvm_frame.rs`）: 固定長配列スロット先頭ポインタと静的長 `N` から境界検査を経て `{ gep(base, start), end - start }` の `%tz.array` 記述子をヒープ確保ゼロで構築し、定数文字列フレームや入れ子スタック配列を含む場合のみ `own_heap_storage` で安全に移送した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo nextest run --locked --test suite_stdlib --test suite_ownership --test suite_frontend` 全 1,301 件通過（`tests/fixed_arrays.rs` の Native / WASM `-O0`・`-O3` E2E・`Alloc.since` ヒープ確保 0 回・ユーザー `Drop` 解放順序・A31/借用拒否網羅テスト、および `tests/diagnostic_kinds.rs` 含む）。
+  - `node tests/features.mjs target/debug/tsuzuri fixed_arrays` 全 24 ケース＋境界外トラップ 8 件（Native / WASM `-O0`・`-O3`、`live == 0` リーク検査付き）通過。

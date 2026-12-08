@@ -135,3 +135,24 @@ export def trap_slice :: i64
 fn trap_slice =
     let v: [i64; 5] = [1, 2, 3, 4, 5]
     probe (ref v[3..<6])
+
+export def fixed_mut_slice :: own i64 -> i64
+fn fixed_mut_slice x =
+    let mut v: [i64; 5] = [x, x + 4, x + 1, x + 3, x + 2]
+    Array.sort_in_place (ref mut v[1..<5])
+    match Array.split_at_mut 2 (ref mut v) with
+    | (left, right) ->
+        Array.write 0 (left[0] + 10) left
+        Array.fill 1 2 7 right
+    let mut texts: [string; 3] = ["ab", to_string (x + 10), "efgh"]
+    Array.write 0 (to_string (x + 100)) (ref mut texts[1..<3])
+    Array.swap_in 0 1 (ref mut texts)
+    v[0] * 1000 + v[1] * 100 + v[2] * 10 + v[3] + v[4] + texts[0].length * 10000 + texts[1].length * 100000
+
+export def trap_mut_slice :: own i64 -> i64
+fn trap_mut_slice end =
+    let mut v: [i64; 4] = [1, 2, 3, 4]
+    let s = ref mut v[2..<end]
+    Array.write 0 9 s
+    v[2]
+

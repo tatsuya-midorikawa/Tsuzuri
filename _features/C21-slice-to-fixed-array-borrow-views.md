@@ -5,18 +5,18 @@
 | ID | C21 |
 | 優先度 | P2（1 回の境界検査でスライスから `ref [T; N]` / `ref mut [T; N]` を切り出し、後続 N 要素の境界検査全除去と LLVM 自動ベクトル化を引き出す） |
 | 規模 | M |
-| 依存 | [A16](_completed/A16-fixed-arrays.md), [C03](_completed/C03-slices.md), [C08](_completed/C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)) |
+| 依存 | [A16](_completed/A16-fixed-arrays.md), [C03](_completed/C03-slices.md), [C08](_completed/C08-mutable-slices.md), ([A41](_completed/A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
 | 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の h2c 9B フレームヘッダ解析・HTTP 定型ヘッダ書出し・バイナリ構造体読み書きの機械語分析から起票） |
 | 承認 | 要確認（関数名 `Array.sub_fixed` / `sub_fixed_mut` / `try_as_fixed` / `try_as_fixed_mut` と戻り値 `Maybe` 版／トラップ版の構成の確定） |
-| 改善する劣位 | [A16](_completed/A16-fixed-arrays.md) と [A41](A41-fixed-array-mutable-slice.md) で「固定長配列 `[T; N]` → スライス」方向の変換はあるが、逆方向の「スライス `ref [T]` / `ref mut [T..]` → 固定長配列参照 `ref [T; N]` / `ref mut [T; N]`」をゼロコピーで得る手段がない |
+| 改善する劣位 | [A16](_completed/A16-fixed-arrays.md) と [A41](_completed/A41-fixed-array-mutable-slice.md) で「固定長配列 `[T; N]` → スライス」方向の変換はあるが、逆方向の「スライス `ref [T]` / `ref mut [T..]` → 固定長配列参照 `ref [T; N]` / `ref mut [T; N]`」をゼロコピーで得る手段がない |
 | 主な影響ファイル | `std/Array.tz`, `src/check/builtins.rs`, `src/llvm_bulk.rs`, `src/ownership/call_facts.rs`, `src/ranges.rs`, `tests/fixed_arrays.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
-[A41](A41-fixed-array-mutable-slice.md) のちょうど逆方向（Rust の `slice::first_chunk::<N>` / `<&[T; N]>::try_from(slice)` に相当）として、共有スライス `ref ['a]` および排他スライス `ref mut ['a..]` の任意オフセットから **要素コピーゼロ・ヒープ確保ゼロ・境界検査 1 回のみ** で固定長配列参照 `ref ['a; N]` / `ref mut ['a; N]` を取得する組み込み API を提供する。
+[A41](_completed/A41-fixed-array-mutable-slice.md) のちょうど逆方向（Rust の `slice::first_chunk::<N>` / `<&[T; N]>::try_from(slice)` に相当）として、共有スライス `ref ['a]` および排他スライス `ref mut ['a..]` の任意オフセットから **要素コピーゼロ・ヒープ確保ゼロ・境界検査 1 回のみ** で固定長配列参照 `ref ['a; N]` / `ref mut ['a; N]` を取得する組み込み API を提供する。
 
 ## 現状
 
