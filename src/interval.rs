@@ -260,6 +260,34 @@ pub(crate) fn bit_and(ty: Int, left: Interval, right: Interval) -> Interval {
     wrap(ty, Interval::new(0, bound))
 }
 
+/// `left | right`: as unsigned bit patterns, no bit above the highest bit of `max(left, right)` can
+/// be set, and at least `max(left.low, right.low)` is produced (PR24).
+pub(crate) fn bit_or(ty: Int, left: Interval, right: Interval) -> Interval {
+    let lu = reading(ty, left, false);
+    let ru = reading(ty, right, false);
+    let top = (lu.high as u128) | (ru.high as u128);
+    let high = if top == 0 {
+        0
+    } else {
+        (u128::MAX >> top.leading_zeros()) as i128
+    };
+    wrap(ty, Interval::new(max(lu.low, ru.low), high))
+}
+
+/// `left ^ right`: as unsigned bit patterns, no bit above the highest bit of `max(left, right)` can
+/// be set (PR24).
+pub(crate) fn bit_xor(ty: Int, left: Interval, right: Interval) -> Interval {
+    let lu = reading(ty, left, false);
+    let ru = reading(ty, right, false);
+    let top = (lu.high as u128) | (ru.high as u128);
+    let high = if top == 0 {
+        0
+    } else {
+        (u128::MAX >> top.leading_zeros()) as i128
+    };
+    wrap(ty, Interval::new(0, high))
+}
+
 /// `left % right`, which has the sign of the dividend and is smaller than the divisor. A zero divisor
 /// traps, so only the other values of `right` matter.
 pub(crate) fn remainder(ty: Int, left: Interval, right: Interval) -> Interval {
@@ -746,6 +774,8 @@ mod tests {
                 for &left in &intervals {
                     for &right in &intervals {
                         let masked = bit_and(ty, left, right);
+                        let joined = bit_or(ty, left, right);
+                        let xored = bit_xor(ty, left, right);
                         let remainders = remainder(ty, left, right);
                         let quotients = divide(ty, left, right);
                         for l in left.low..=left.high {
@@ -753,6 +783,8 @@ mod tests {
                                 let context = format!("{ty:?} {l} {r} in {left:?} {right:?}");
                                 let (lp, rp) = (readings(ty, l).1, readings(ty, r).1);
                                 assert!(masked.contains(value_of(ty, lp & rp)), "& {context}");
+                                assert!(joined.contains(value_of(ty, lp | rp)), "| {context}");
+                                assert!(xored.contains(value_of(ty, lp ^ rp)), "^ {context}");
                                 let trap = r == 0 || (ty.signed && l == ty.min() && r == -1);
                                 if !trap {
                                     assert!(remainders.contains(l % r), "% {context}");

@@ -7,7 +7,7 @@ use crate::check::{
     TypedExpr, TypedExprKind,
 };
 use crate::interval::Interval;
-use crate::syntax::BinaryOp;
+use crate::syntax::{BinaryOp, UnaryOp};
 
 #[path = "ranges_flow.rs"]
 mod flow;
@@ -46,8 +46,9 @@ struct Window {
     counted: bool,
 }
 
-/// An upper bound of an immutable `i64` local (`fixed`): `local <= target` (`strict == false`) or
-/// `local < target` (`strict == true`) (PR33).
+/// An upper bound of an immutable `i64` local (`fixed`): `scale * local + extra <= target`
+/// (`scale >= 1`, `extra >= 0`, PR24, PR33). Ordinary `local <= target` has `(1, 0)` and
+/// `local < target` has `(1, 1)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BoundTarget {
     Length(Target),
@@ -58,7 +59,8 @@ enum BoundTarget {
 struct UpperBound {
     local: usize,
     target: BoundTarget,
-    strict: bool,
+    scale: u64,
+    extra: u64,
 }
 
 /// `base >= min`, from an enclosing condition or earlier `assert` (PR33). For a non-`fixed` tracked
@@ -128,6 +130,9 @@ pub(crate) struct RangeFacts {
     undo: Vec<(usize, Option<Interval>)>,
     /// How many expression nodes the interval proofs of this function may still visit.
     steps: usize,
+    /// Whether `flow::prove` is running (so `enter_else_condition` may also refine `values`
+    /// without altering PR02 overflow-flag intervals during emission).
+    in_flow: bool,
 }
 
 /// What `enter_condition` pushed, for `leave_condition` to remove again.
@@ -203,6 +208,7 @@ impl RangeFacts {
     /// cannot change here: a shared borrow of an array, a reference or an exclusive slice local, or
     /// the whole exclusive slice that `ref mut xs` makes of one (F19).
     fn view_target(&self, argument: &TypedExpr) -> Option<Target> {
+        argument.ty.slice_element()?;
         let place = match &argument.kind {
             TypedExprKind::Slice {
                 value,
@@ -235,12 +241,36 @@ impl RangeFacts {
         }
     }
 
-    /// The array that `array` names, when it is an array whose length cannot change here.
-    fn array_target(&self, array: &TypedExpr) -> Option<Target> {
+    /// The sliceable array that `array` names, when its length cannot change here.
+    fn slice_target(&self, array: &TypedExpr) -> Option<Target> {
         if !matches!(array.ty, Type::Array(_)) {
             return None;
         }
         target(array).filter(|target| self.length_stable(target))
+    }
+
+    /// The collection (`[T]`, `Vec<T>`, `string` or `utf8string`) that `array` names, when its
+    /// length cannot change here (F12, PR24).
+    fn array_target(&self, array: &TypedExpr) -> Option<Target> {
+        if !matches!(
+            array.ty,
+            Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String
+        ) {
+            return None;
+        }
+        target(array).filter(|target| self.length_stable(target))
+    }
+
+    /// The `Vec<T>` that a `ref Vec<T>` argument of `Vec.at` names, when its length cannot change
+    /// here (PR24).
+    fn vec_ref_target(&self, argument: &TypedExpr) -> Option<Target> {
+        if !matches!(
+            &argument.ty,
+            Type::Reference(inner, false) if matches!(inner.as_ref(), Type::Vec(_))
+        ) {
+            return None;
+        }
+        target(argument).filter(|target| self.length_stable(target))
     }
 
     /// Whether no assignment or mutable borrow of the function can replace the array `target`
@@ -328,10 +358,10 @@ impl RangeFacts {
                 }
             }
             for bound in &self.upper_bounds {
-                if bound.local != current {
+                if bound.local != current || bound.scale != 1 {
                     continue;
                 }
-                let next_strict = strict_so_far || bound.strict;
+                let next_strict = strict_so_far || bound.extra >= 1;
                 match &bound.target {
                     BoundTarget::Length(arr) => {
                         if !strict_required || next_strict {
@@ -361,32 +391,230 @@ impl RangeFacts {
             .contains(array)
     }
 
+    /// Whether `upper_bounds` (and `guards`/`below_length`) transitively prove
+    /// `needed_scale * start_local + needed_extra <= len(array)` for a non-negative `start_local`
+    /// (`start_local >= 0`, PR24).
+    fn has_scaled_upper_bound(
+        &self,
+        start_local: usize,
+        array: &Target,
+        needed_scale: u64,
+        needed_extra: u64,
+    ) -> bool {
+        if needed_scale == 0 {
+            return false;
+        }
+        let mut visited: Vec<(usize, u64, u64)> = vec![(start_local, 1, 0)];
+        let mut cursor = 0;
+        while cursor < visited.len() {
+            let (current, scale_so_far, extra_so_far) = visited[cursor];
+            cursor += 1;
+            let direct_guard = self.below_length.get(&current) == Some(array)
+                || self
+                    .guards
+                    .iter()
+                    .any(|(guarded, arr)| *guarded == current && arr == array);
+            if direct_guard
+                && scale_so_far >= needed_scale
+                && extra_so_far.saturating_add(1) >= needed_extra
+            {
+                return true;
+            }
+            for bound in &self.upper_bounds {
+                if bound.local != current {
+                    continue;
+                }
+                let Some(next_scale) = scale_so_far.checked_mul(bound.scale) else {
+                    continue;
+                };
+                let Some(scaled_extra) = extra_so_far.checked_mul(bound.scale) else {
+                    continue;
+                };
+                let Some(next_extra) = scaled_extra.checked_add(bound.extra) else {
+                    continue;
+                };
+                match &bound.target {
+                    BoundTarget::Length(arr) if arr == array => {
+                        if next_scale >= needed_scale && next_extra >= needed_extra {
+                            return true;
+                        }
+                    }
+                    BoundTarget::Length(_) => {}
+                    BoundTarget::Local(other) => {
+                        let dominated = visited
+                            .iter()
+                            .any(|&(id, s, e)| id == *other && s >= next_scale && e >= next_extra);
+                        if !dominated && visited.len() < 64 {
+                            visited.push((*other, next_scale, next_extra));
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Decomposes `expr` (`Type::I64`) into `(local, scale, offset)` representing the exact
+    /// mathematical integer `scale * local + offset` (`scale >= 1`, `local` in `fixed`), only when
+    /// every sub-operation is proved free of 64-bit signed overflow at the current point (PR24).
+    fn affine_local_form(
+        &mut self,
+        module: &CheckedModule,
+        expr: &TypedExpr,
+        depth: u32,
+    ) -> Option<(usize, u64, i128)> {
+        if depth >= 16 || expr.ty != Type::I64 {
+            return None;
+        }
+        let i64_ty = crate::interval::Int::new(64, true)?;
+        match &expr.kind {
+            TypedExprKind::Local(id) if self.fixed.contains(id) => Some((*id, 1, 0)),
+            TypedExprKind::Binary(BinaryOp::Add, left, right) => {
+                let l_iv = self.interval(module, left)?;
+                let r_iv = self.interval(module, right)?;
+                if !crate::interval::arithmetic(crate::interval::Operation::Add, i64_ty, l_iv, r_iv)
+                    .flags
+                    .nsw
+                {
+                    return None;
+                }
+                if r_iv.low == r_iv.high {
+                    let (id, scale, off) = self.affine_local_form(module, left, depth + 1)?;
+                    Some((id, scale, off.checked_add(r_iv.low)?))
+                } else if l_iv.low == l_iv.high {
+                    let (id, scale, off) = self.affine_local_form(module, right, depth + 1)?;
+                    Some((id, scale, off.checked_add(l_iv.low)?))
+                } else {
+                    None
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Subtract, left, right) => {
+                let l_iv = self.interval(module, left)?;
+                let r_iv = self.interval(module, right)?;
+                if !crate::interval::arithmetic(
+                    crate::interval::Operation::Subtract,
+                    i64_ty,
+                    l_iv,
+                    r_iv,
+                )
+                .flags
+                .nsw
+                {
+                    return None;
+                }
+                if r_iv.low == r_iv.high {
+                    let (id, scale, off) = self.affine_local_form(module, left, depth + 1)?;
+                    Some((id, scale, off.checked_sub(r_iv.low)?))
+                } else {
+                    None
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Multiply, left, right) => {
+                let l_iv = self.interval(module, left)?;
+                let r_iv = self.interval(module, right)?;
+                if !crate::interval::arithmetic(
+                    crate::interval::Operation::Multiply,
+                    i64_ty,
+                    l_iv,
+                    r_iv,
+                )
+                .flags
+                .nsw
+                {
+                    return None;
+                }
+                if r_iv.low == r_iv.high && r_iv.low >= 1 {
+                    let c = u64::try_from(r_iv.low).ok()?;
+                    let (id, scale, off) = self.affine_local_form(module, left, depth + 1)?;
+                    Some((id, scale.checked_mul(c)?, off.checked_mul(r_iv.low)?))
+                } else if l_iv.low == l_iv.high && l_iv.low >= 1 {
+                    let c = u64::try_from(l_iv.low).ok()?;
+                    let (id, scale, off) = self.affine_local_form(module, right, depth + 1)?;
+                    Some((id, scale.checked_mul(c)?, off.checked_mul(l_iv.low)?))
+                } else {
+                    None
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::ShiftLeft, left, right) => {
+                let TypedExprKind::Int(count) = right.kind else {
+                    return None;
+                };
+                let shift = (count & 63) as u32;
+                if shift >= 63 {
+                    return None;
+                }
+                let l_iv = self.interval(module, left)?;
+                let shifted_low = l_iv.low << shift;
+                let shifted_high = l_iv.high << shift;
+                if shifted_low < i128::from(i64::MIN) || shifted_high > i128::from(i64::MAX) {
+                    return None;
+                }
+                let factor = 1_u64 << shift;
+                let (id, scale, off) = self.affine_local_form(module, left, depth + 1)?;
+                Some((
+                    id,
+                    scale.checked_mul(factor)?,
+                    off.checked_mul(i128::from(factor))?,
+                ))
+            }
+            TypedExprKind::Binary(BinaryOp::BitOr | BinaryOp::BitXor, left, right) => {
+                if let TypedExprKind::Binary(BinaryOp::ShiftLeft, _, shift_rhs) = &left.kind
+                    && let TypedExprKind::Int(count) = shift_rhs.kind
+                {
+                    let shift = (count & 63) as u32;
+                    if (1..63).contains(&shift) {
+                        let r_iv = self.interval(module, right)?;
+                        if r_iv.low == r_iv.high && r_iv.low >= 0 && r_iv.high < (1_i128 << shift) {
+                            let (id, scale, off) =
+                                self.affine_local_form(module, left, depth + 1)?;
+                            return Some((id, scale, off.checked_add(r_iv.low)?));
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// Records what `condition` proves inside the `then` branch and returns what it pushed.
     pub(crate) fn enter_condition(
         &mut self,
         module: &CheckedModule,
         condition: &TypedExpr,
     ) -> Entered {
+        self.enter_condition_with(module, condition, true, true)
+    }
+
+    /// Records what the `else` branch of `if condition` knows: `not (a || b)` is `not a && not b`
+    /// (A20, PR24). Interval narrowing runs only inside `flow::prove` so PR02 overflow-flag
+    /// intervals in `else` branches remain unchanged.
+    pub(crate) fn enter_else_condition(
+        &mut self,
+        module: &CheckedModule,
+        condition: &TypedExpr,
+    ) -> Entered {
+        let refine_intervals = self.in_flow;
+        self.enter_condition_with(module, condition, false, refine_intervals)
+    }
+
+    fn enter_condition_with(
+        &mut self,
+        module: &CheckedModule,
+        condition: &TypedExpr,
+        positive: bool,
+        refine_intervals: bool,
+    ) -> Entered {
+        let comparisons = extract_condition_comparisons(condition, positive);
         let mut non_negative = BTreeSet::new();
         let mut below = Vec::new();
         let mut bounds = Vec::new();
         let mut windows = Vec::new();
-        let mut comparisons = Vec::new();
-        let mut terms = vec![condition];
-        while let Some(term) = terms.pop() {
-            let TypedExprKind::Binary(operator, left, right) = &term.kind else {
-                continue;
-            };
-            if *operator == BinaryOp::And {
-                terms.push(right);
-                terms.push(left);
-                continue;
-            }
-            non_negative.extend(lower_term(*operator, left, right));
-            below.extend(upper_term(module, *operator, left, right));
-            bounds.extend(length_term(module, *operator, left, right));
-            windows.extend(window_term(module, *operator, left, right));
-            comparisons.push((*operator, left.as_ref(), right.as_ref()));
+        for &(operator, left, right) in &comparisons {
+            non_negative.extend(lower_term(operator, left, right));
+            below.extend(upper_term(module, operator, left, right));
+            bounds.extend(length_term(module, operator, left, right));
+            windows.extend(window_term(module, operator, left, right));
         }
         // F19: `b + k` must not wrap, which the interval of `b` before this condition shows.
         let mut unwrapped = Vec::with_capacity(windows.len());
@@ -401,42 +629,56 @@ impl RangeFacts {
         }
         // The intervals first: an index that an earlier `assert` or this condition proves not
         // negative needs no `i >= 0` of its own (PR10).
-        let narrowed = self.refine(module, condition, 0);
+        let narrowed = if refine_intervals {
+            self.refine_comparisons(module, &comparisons, 0)
+        } else {
+            0
+        };
         let before = self.guards.len();
-        for (index, array) in below {
-            let positive = non_negative.contains(&index)
-                || self
-                    .values
-                    .get(&index)
-                    .is_some_and(|values| values.low >= 0);
-            if positive && self.stable.contains(&index) && self.length_stable(&array) {
-                self.guards.push((index, array));
-            }
-        }
         let lengths = self.min_lengths.len();
-        for (array, strict, other) in bounds {
-            if !self.length_stable(&array) {
-                continue;
-            }
-            let Some(values) = self.interval(module, other) else {
-                continue;
-            };
-            let least = values.low + i128::from(strict);
-            if let Ok(least @ 1..) = u64::try_from(least) {
-                self.min_lengths.push((array, least));
-            }
-        }
         let upper_before = self.upper_bounds.len();
         let floors_before = self.floors.len();
         let open = self.windows.len();
         // Each term compares a local when it runs, so a local that the condition itself assigns
         // can have another value where the condition ends: it gets no window or floor from it
-        // (PR15 D12, PR33).
+        // (PR15 D12, PR24, PR33).
         let assigned = if unwrapped.is_empty() && comparisons.is_empty() {
             BTreeSet::new()
         } else {
             assigned_locals(condition)
         };
+        for (index, array) in below {
+            let positive_idx = non_negative.contains(&index)
+                || self
+                    .values
+                    .get(&index)
+                    .is_some_and(|values| values.low >= 0);
+            if positive_idx && self.stable.contains(&index) && self.length_stable(&array) {
+                self.guards.push((index, array));
+            }
+        }
+        for (array, strict, other) in bounds {
+            if !self.length_stable(&array) {
+                continue;
+            }
+            if let Some(values) = self.interval(module, other) {
+                let least = values.low + i128::from(strict);
+                if let Ok(least @ 1..) = u64::try_from(least) {
+                    self.min_lengths.push((array.clone(), least));
+                }
+            }
+            if !matches!(other.kind, TypedExprKind::Local(_))
+                && let Some((local, scale, offset)) = self.affine_local_form(module, other, 0)
+                && let Ok(extra) = u64::try_from(offset + i128::from(strict))
+            {
+                self.upper_bounds.push(UpperBound {
+                    local,
+                    target: BoundTarget::Length(array),
+                    scale,
+                    extra,
+                });
+            }
+        }
         let mut nonzero = Vec::new();
         for &(operator, left, right) in &comparisons {
             if operator == BinaryOp::NotEqual {
@@ -470,7 +712,8 @@ impl RangeFacts {
                         self.upper_bounds.push(UpperBound {
                             local: x,
                             target: BoundTarget::Length(array),
-                            strict,
+                            scale: 1,
+                            extra: u64::from(strict),
                         });
                     } else if let Some(array) = last_index_root(module, large)
                         && self.length_stable(&array)
@@ -478,7 +721,8 @@ impl RangeFacts {
                         self.upper_bounds.push(UpperBound {
                             local: x,
                             target: BoundTarget::Length(array),
-                            strict: true,
+                            scale: 1,
+                            extra: 1,
                         });
                     } else if let Some(y) = index_local(large)
                         && self.fixed.contains(&y)
@@ -487,7 +731,8 @@ impl RangeFacts {
                         self.upper_bounds.push(UpperBound {
                             local: x,
                             target: BoundTarget::Local(y),
-                            strict,
+                            scale: 1,
+                            extra: u64::from(strict),
                         });
                     }
                 }
@@ -556,51 +801,6 @@ impl RangeFacts {
         }
     }
 
-    /// Records what the `else` branch of `if condition` knows: `not (a || b)` is `not a && not b`.
-    /// Only the effect summary calls it (A20); the emitter does not, so no emitted check changes.
-    pub(crate) fn enter_else_condition(
-        &mut self,
-        module: &CheckedModule,
-        condition: &TypedExpr,
-    ) -> Entered {
-        let mut non_negative = BTreeSet::new();
-        let mut below = Vec::new();
-        let mut terms = vec![condition];
-        while let Some(term) = terms.pop() {
-            let TypedExprKind::Binary(operator, left, right) = &term.kind else {
-                continue;
-            };
-            if *operator == BinaryOp::Or {
-                terms.push(right);
-                terms.push(left);
-                continue;
-            }
-            let Some(negated) = negate(*operator) else {
-                continue;
-            };
-            non_negative.extend(lower_term(negated, left, right));
-            below.extend(upper_term(module, negated, left, right));
-        }
-        let before = self.guards.len();
-        for (index, array) in below {
-            if non_negative.contains(&index)
-                && self.stable.contains(&index)
-                && self.length_stable(&array)
-            {
-                self.guards.push((index, array));
-            }
-        }
-        Entered {
-            guards: self.guards.len() - before,
-            narrowed: 0,
-            lengths: 0,
-            windows: 0,
-            upper_bounds: 0,
-            floors: 0,
-            bounded: 0,
-        }
-    }
-
     pub(crate) fn leave_condition(&mut self, entered: Entered) {
         self.guards.truncate(self.guards.len() - entered.guards);
         self.restore(self.undo.len() - entered.narrowed);
@@ -639,13 +839,54 @@ fn address(expression: &TypedExpr) -> usize {
     std::ptr::from_ref(expression).addr()
 }
 
-/// The comparison that holds when `operator` does not.
-fn negate(operator: BinaryOp) -> Option<BinaryOp> {
+/// Extracts conjunction comparisons `(operator, left, right)` that hold when `condition` is
+/// `positive` (`true` for `then`, `false` for `else`, applying De Morgan across `&&`, `||`, `!`).
+fn extract_condition_comparisons(
+    condition: &TypedExpr,
+    positive: bool,
+) -> Vec<(BinaryOp, &TypedExpr, &TypedExpr)> {
+    let mut comparisons = Vec::new();
+    let mut terms = vec![(condition, positive)];
+    while let Some((term, pos)) = terms.pop() {
+        match &term.kind {
+            TypedExprKind::Unary(UnaryOp::Not, inner) => {
+                terms.push((inner, !pos));
+            }
+            TypedExprKind::Binary(BinaryOp::And, left, right) if pos => {
+                terms.push((right, true));
+                terms.push((left, true));
+            }
+            TypedExprKind::Binary(BinaryOp::Or, left, right) if !pos => {
+                terms.push((right, false));
+                terms.push((left, false));
+            }
+            TypedExprKind::Binary(operator, left, right) if pos => {
+                comparisons.push((*operator, left.as_ref(), right.as_ref()));
+            }
+            TypedExprKind::Binary(operator, left, right) => {
+                if let Some(negated) = negate_comparison(*operator, &left.ty, &right.ty) {
+                    comparisons.push((negated, left.as_ref(), right.as_ref()));
+                }
+            }
+            _ => {}
+        }
+    }
+    comparisons
+}
+
+/// The integer comparison that holds when `operator` does not (total order on integers; never used
+/// on floating-point operands where `NaN` is unordered).
+fn negate_comparison(operator: BinaryOp, left_ty: &Type, right_ty: &Type) -> Option<BinaryOp> {
+    if !matches!(left_ty, Type::Integer(..)) || left_ty != right_ty {
+        return None;
+    }
     match operator {
         BinaryOp::Less => Some(BinaryOp::GreaterEqual),
         BinaryOp::LessEqual => Some(BinaryOp::Greater),
         BinaryOp::Greater => Some(BinaryOp::LessEqual),
         BinaryOp::GreaterEqual => Some(BinaryOp::Less),
+        BinaryOp::Equal => Some(BinaryOp::NotEqual),
+        BinaryOp::NotEqual => Some(BinaryOp::Equal),
         _ => None,
     }
 }
@@ -755,14 +996,38 @@ impl Scan {
                 self.mutate(target);
                 self.lend(target);
             }
-            TypedExprKind::Index(array, _) if matches!(array.ty, Type::Array(_)) => {
-                self.indexes = true;
-            }
-            TypedExprKind::Call(callee, arguments)
-                if simd_access(module, callee, arguments.len()).is_some()
-                    || bytes_access(module, callee, arguments.len()).is_some() =>
+            TypedExprKind::Index(collection, _)
+                if matches!(
+                    collection.ty,
+                    Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String
+                ) =>
             {
                 self.indexes = true;
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                if simd_access(module, callee, arguments.len()).is_some()
+                    || bytes_access(module, callee, arguments.len()).is_some()
+                    || vec_at_access(module, callee, arguments.len()).is_some()
+                {
+                    self.indexes = true;
+                }
+                for argument in arguments {
+                    if matches!(argument.kind, TypedExprKind::Local(_))
+                        && matches!(argument.ty, Type::Reference(_, true))
+                        && !argument.ty.is_view()
+                    {
+                        self.mutate(argument);
+                        self.lend(argument);
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, _)
+                if matches!(argument.kind, TypedExprKind::Local(_))
+                    && matches!(argument.ty, Type::Reference(_, true))
+                    && !argument.ty.is_view() =>
+            {
+                self.mutate(argument);
+                self.lend(argument);
             }
             TypedExprKind::Slice { start, end, .. } if start.is_some() || end.is_some() => {
                 self.indexes = true;
@@ -770,7 +1035,7 @@ impl Scan {
             TypedExprKind::Block { bindings, .. } => {
                 for (local, value) in bindings {
                     self.declare_local(local);
-                    if let Some(length) = literal_length(value) {
+                    if let Some(length) = literal_length(module, value) {
                         self.literals.push((local.id, length));
                     }
                     if local.mutable && local.ty == Type::I64 && offset_literal(value).is_some() {
@@ -876,11 +1141,26 @@ impl Scan {
     }
 }
 
-/// The array that an array expression names, looking through shared borrows and dereferences of
-/// references: an array local, a reference to an array, or the array field of a record that a
-/// local holds or references (PR10).
-fn target(array: &TypedExpr) -> Option<Target> {
-    let mut place = array;
+/// Whether `ty` is a collection type whose length `ranges.rs` tracks (PR10, PR24).
+fn is_tracked_collection(ty: &Type) -> bool {
+    let inner = match ty {
+        Type::Reference(inner, _) => inner.as_ref(),
+        other => other,
+    };
+    matches!(
+        inner,
+        Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String
+    ) || ty.slice_element().is_some()
+}
+
+/// The collection that `collection` names, looking through shared borrows and dereferences of
+/// references: a collection local, a reference to one, or a collection field of a record that a
+/// local holds or references (PR10, PR24).
+fn target(collection: &TypedExpr) -> Option<Target> {
+    if !is_tracked_collection(&collection.ty) {
+        return None;
+    }
+    let mut place = collection;
     let mut fields = Vec::new();
     loop {
         match &place.kind {
@@ -900,7 +1180,7 @@ fn target(array: &TypedExpr) -> Option<Target> {
                     ty => ty,
                 };
                 let named = if fields.is_empty() {
-                    matches!(referent, Type::Array(_)) || place.ty.slice_element().is_some()
+                    is_tracked_collection(&place.ty)
                 } else {
                     matches!(referent, Type::Record(..))
                 };
@@ -912,27 +1192,32 @@ fn target(array: &TypedExpr) -> Option<Target> {
     }
 }
 
-fn is_array_length(module: &CheckedModule, id: usize) -> bool {
+fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bool {
+    if crate::kg::sites::called_builtin(module, callee) == Some(Builtin::VecLength) {
+        return true;
+    }
+    let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+        return false;
+    };
     let function = &module.functions[id];
     function.origin.module == ModuleOrigin::Std
-        && function.module == "Array"
+        && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
         && function.parameters.len() == 1
         && function.name.split(".$mono.").next() == Some("length")
 }
 
-/// `array.length` or std `Array.length array`, returning the array.
+/// `.length` or `Array.length` / `String.length` / `Utf8String.length` / `Vec.length`, returning
+/// the collection target (F12, PR24).
 fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Target> {
     match &expression.kind {
-        TypedExprKind::Length(array) => target(array),
+        TypedExprKind::Length(collection) | TypedExprKind::StringLength(collection) => {
+            target(collection)
+        }
         TypedExprKind::Call(callee, arguments) if arguments.len() == 1 => {
-            let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
-                return None;
-            };
-            if is_array_length(module, id) {
-                target(&arguments[0])
-            } else {
-                None
-            }
+            is_collection_length_callee(module, callee).then(|| target(&arguments[0]))?
+        }
+        TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+            is_collection_length_callee(module, callee).then(|| target(argument))?
         }
         _ => None,
     }
@@ -949,20 +1234,46 @@ fn last_index_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Tar
     length_root(module, length)
 }
 
-fn literal_length(value: &TypedExpr) -> Option<u64> {
-    if !matches!(value.ty, Type::Array(_)) {
-        return None;
-    }
-    match &value.kind {
-        TypedExprKind::Array(elements) => u64::try_from(elements.len()).ok(),
-        TypedExprKind::NewLiteral(literal) => match &literal.kind {
+fn literal_length(module: &CheckedModule, value: &TypedExpr) -> Option<u64> {
+    match (&value.ty, &value.kind) {
+        (Type::Array(_), TypedExprKind::Array(elements)) => u64::try_from(elements.len()).ok(),
+        (Type::Array(_), TypedExprKind::NewLiteral(literal)) => match &literal.kind {
             TypedExprKind::Array(elements) => u64::try_from(elements.len()).ok(),
             _ => None,
         },
-        TypedExprKind::NewArray(length, _) => match length.kind {
+        (Type::Array(_), TypedExprKind::NewArray(length, _)) => match length.kind {
             TypedExprKind::Int(count) if count < SIGNED_LIMIT => u64::try_from(count).ok(),
             _ => None,
         },
+        (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
+            u64::try_from(text.len()).ok()
+        }
+        (Type::Vec(_), TypedExprKind::Call(callee, arguments)) => {
+            match crate::kg::sites::called_builtin(module, callee) {
+                Some(Builtin::VecEmpty) if arguments.is_empty() => Some(0),
+                Some(Builtin::VecOfArray) if arguments.len() == 1 => {
+                    let mut arg = &arguments[0];
+                    while let TypedExprKind::Borrow(inner, false)
+                    | TypedExprKind::BorrowOperand(inner) = &arg.kind
+                    {
+                        arg = inner;
+                    }
+                    literal_length(module, arg)
+                }
+                _ => None,
+            }
+        }
+        (Type::Vec(_), TypedExprKind::Binary(BinaryOp::Pipe, argument, callee))
+            if crate::kg::sites::called_builtin(module, callee) == Some(Builtin::VecOfArray) =>
+        {
+            let mut arg = argument.as_ref();
+            while let TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) =
+                &arg.kind
+            {
+                arg = inner;
+            }
+            literal_length(module, arg)
+        }
         _ => None,
     }
 }
@@ -1230,6 +1541,36 @@ pub(crate) fn bytes_access(
     (count == 2 + usize::from(store)).then_some((builtin, u64::from(bits / 8)))
 }
 
+/// The element type of a full call of `Vec.at` (2 arguments: index and `ref Vec<T>`), directly or
+/// through its generated `$builtin` wrapper (PR24).
+pub(crate) fn vec_at_access<'a>(
+    module: &'a CheckedModule,
+    callee: &'a TypedExpr,
+    count: usize,
+) -> Option<&'a Type> {
+    if count != 2 {
+        return None;
+    }
+    let instance = match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance,
+        TypedExprKind::Function(FunctionRef::User(id))
+            if module.functions.get(*id)?.module == "$builtin" =>
+        {
+            let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind else {
+                return None;
+            };
+            let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
+                return None;
+            };
+            instance
+        }
+        _ => return None,
+    };
+    (instance.builtin == Builtin::VecAt)
+        .then(|| instance.types.first())
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1262,7 +1603,9 @@ mod tests {
             let pushed = facts.enter_condition(module, condition);
             walk(module, facts, then_branch, verdicts);
             facts.leave_condition(pushed);
+            let pushed = facts.enter_else_condition(module, condition);
             walk(module, facts, else_branch, verdicts);
+            facts.leave_condition(pushed);
             return;
         }
         for child in expression.children() {
@@ -1621,8 +1964,9 @@ mod tests {
             fn flipped values i = if values.length <= i || 0 > i then 0 else values[i]";
         assert_eq!(else_verdicts(source, "guard"), [true]);
         assert_eq!(else_verdicts(source, "flipped"), [true]);
-        // The emitter does not use the `else` facts: its own walk keeps the check.
-        assert_eq!(verdicts(source, "guard"), [false]);
+        // PR24: both `flow::prove` and the emitter's walk apply `enter_else_condition`.
+        assert_eq!(verdicts(source, "guard"), [true]);
+        assert_eq!(verdicts(source, "flipped"), [true]);
     }
 
     #[test]
@@ -2274,5 +2618,93 @@ fn bounded xs n =
                 crate::analyze_with_edition(bad, crate::syntax::Edition::LATEST).expect_err(bad);
             assert_eq!(err.code, "E1031", "{bad}\n{}", err.message);
         }
+    }
+
+    #[test]
+    fn dynamic_scaled_masks_else_branches_and_string_vec_indices_are_proven() {
+        let source = "\
+def dfa_ok :: ref [i16u] -> i64 -> i64 -> ubyte -> i64
+fn dfa_ok tab state_mask s b =
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+
+def dfa_quotient :: ref [i16u] -> i64 -> ubyte -> i64
+fn dfa_quotient tab s b =
+    assert (tab.length >= 128)
+    let state_mask = (tab.length >>> 7) - 1
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+
+def dfa_short :: ref [i16u] -> i64 -> i64 -> ubyte -> i64
+fn dfa_short tab state_mask s b =
+    assert (state_mask >= 0 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128 - 1)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+
+def dfa_unbounded_wrap :: ref [i16u] -> i64 -> i64 -> ubyte -> i64
+fn dfa_unbounded_wrap tab state_mask s b =
+    assert (state_mask >= 0 && tab.length >= (state_mask + 1) * 128)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+
+def dfa_neg_mask :: ref [i16u] -> i64 -> i64 -> ubyte -> i64
+fn dfa_neg_mask tab state_mask s b =
+    assert (state_mask >= -1 && state_mask <= 4095 && tab.length >= (state_mask + 1) * 128)
+    tab[((s &&& state_mask) <<< 7) ||| ((b as i64) &&& 127)] as i64
+
+def else_str :: ref string -> i64 -> i16u
+fn else_str s i = if i < 0 || i >= s.length then 0i16u else s[i]
+
+def else_u8 :: ref utf8string -> i64 -> ubyte
+fn else_u8 s i = if i < 0 || i >= Utf8String.length s then 0ubyte else s[i]
+
+def else_vec :: ref Vec<i64> -> i64 -> i64
+fn else_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i]
+
+def else_bad_and :: ref string -> i64 -> i16u
+fn else_bad_and s i = if i < 0 && i >= s.length then 0i16u else s[i]
+
+def else_mut_cond :: ref string -> i64 -> i16u
+fn else_mut_cond s start =
+    let mut pos = start
+    if pos < 0 || pos >= s.length || { pos = pos + 100; false } then 0i16u else s[pos]
+
+def vec_loop :: ref Vec<i64> -> i64
+fn vec_loop v =
+    let mut total = 0
+    for i in 0 ..< Vec.length v do
+        total = total + v[i]
+    total
+
+def vec_truncated :: i64 -> i64
+fn vec_truncated n =
+    let mut v = Vec.of_array [10, 20, 30]
+    let mut total = 0
+    for i in 0 ..< Vec.length (ref v) do
+        v = Vec.truncate n v
+        total = total + v[i]
+    total
+
+def vec_clear_mut :: ref mut Vec<i64> -> i64 -> i64
+fn vec_clear_mut v i =
+    if i >= 0 && i < Vec.length v then
+        Vec.clear_mut v
+        v[i]
+    else 0";
+        expect_verdicts(
+            source,
+            &[
+                ("dfa_ok", &[true]),
+                ("dfa_quotient", &[true]),
+                ("dfa_short", &[false]),
+                ("dfa_unbounded_wrap", &[false]),
+                ("dfa_neg_mask", &[false]),
+                ("else_str", &[true]),
+                ("else_u8", &[true]),
+                ("else_vec", &[true]),
+                ("else_bad_and", &[false]),
+                ("else_mut_cond", &[false]),
+                ("vec_loop", &[true]),
+                ("vec_truncated", &[false]),
+                ("vec_clear_mut", &[false]),
+            ],
+        );
     }
 }

@@ -1244,9 +1244,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.ranges.leave_condition(facts);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                let facts = self.ranges.enter_else_condition(self.module, condition);
                 self.scopes.push(Vec::new());
                 self.tail(else_branch);
                 self.scopes.pop();
+                self.ranges.leave_condition(facts);
             }
             TypedExprKind::Call(callee, arguments)
                 if self.is_self(callee, arguments)
@@ -1848,7 +1850,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.temporaries.truncate(temporary_base);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                let facts = self.ranges.enter_else_condition(self.module, condition);
                 let else_value = self.with_temp_scope(|this| this.expression(else_branch));
+                self.ranges.leave_condition(facts);
                 let else_end = self.block.clone();
                 self.jump(&merge);
                 self.temporaries.truncate(temporary_base);
@@ -2024,7 +2028,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 field
             }
             TypedExprKind::Index(string, index) if string.ty.is_string() => {
+                let proven = self.ranges.index_in_bounds(string, index);
                 let (value, frames) = self.read_operand(string);
+                if proven && !matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                    let index = self.expression(index);
+                    let ty = self.ty(&string.ty);
+                    let element = self.ty(&expression.ty);
+                    let data = self.value(format!("extractvalue {ty} {value}, 0"));
+                    let unit = if self.marks_length(&string.ty) {
+                        let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        self.string_unit(&data, &word, &index)
+                    } else {
+                        let pointer = self.value(format!(
+                            "getelementptr inbounds {element}, ptr {data}, i64 {index}"
+                        ));
+                        self.value(format!("load {element}, ptr {pointer}"))
+                    };
+                    self.release_operand(string, &value, &frames);
+                    return unit;
+                }
                 let (element, data, word, length, index) =
                     if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                         let ty = self.ty(&string.ty);
@@ -3009,11 +3031,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if !proven {
             return self.checked_element_pointer(ty, collection, index);
         }
-        let Type::Array(element) = ty else {
-            unreachable!("range facts only prove arrays")
+        let (Type::Array(element) | Type::Vec(element)) = ty else {
+            unreachable!("range facts only prove arrays and vectors")
         };
         let data = self.value(format!("extractvalue {} {collection}, 0", self.ty(ty)));
         self.element_pointer(element, &data, index)
+    }
+
+    /// PR24: a `Vec.at` call whose index `ranges` proved in bounds.
+    pub(in crate::llvm) fn unchecked_vec_at(
+        &mut self,
+        element: &Type,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let temporary_base = self.temporaries.len();
+        let index = self.expression(&arguments[0]);
+        let vec_ptr = self.expression(&arguments[1]);
+        let value = self.value(format!("load %tz.vec, ptr {vec_ptr}"));
+        let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
+        let pointer = self.element_pointer(element, &data, &index);
+        let result = self.borrowed_element(element, &pointer);
+        self.temporaries.truncate(temporary_base);
+        result
     }
 
     pub(in crate::llvm) fn array_loop(&mut self, length: &str, body: impl FnOnce(&mut Self, &str)) {
@@ -3718,6 +3757,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && self.ranges.access_in_bounds(&arguments[0])
             {
                 let value = self.unchecked_bytes_access(builtin, arguments);
+                self.cover_call(id);
+                return value;
+            }
+            // PR24: so has `Vec.at` on a length-stable `ref Vec<T>`.
+            if let Some(element) =
+                crate::ranges::vec_at_access(self.module, callee, arguments.len())
+                && self.ranges.access_in_bounds(&arguments[0])
+            {
+                let value = self.unchecked_vec_at(element, arguments);
                 self.cover_call(id);
                 return value;
             }

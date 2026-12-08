@@ -7,7 +7,7 @@
 | 規模 | XL |
 | 依存 | [C09](_completed/C09-hash-map.md), [A07](_completed/A07-deriving.md), ([PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)) |
 | 後続 | – |
-| 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [A50](A50-bit-packed-integer-records.md), [PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
+| 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [A50](A50-bit-packed-integer-records.md), [PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` との比較で `NodeArena.tz` が 11 本の並列 `Vec` を手書き管理して膨張・複数回 `realloc` チェックしていた分析から起票） |
 | 承認 | 要確認（Zig `MultiArrayList(T)` 風の型駆動コンテナ `SoaVec<R>` / `@soa record` の API・スライス取得形式の確定） |
@@ -45,7 +45,7 @@ D-59（主語＝最後の引数）を守りつつ、以下のいずれかの最�
 
 1. 非 `Copy` 所有フィールド（`string` や入れ子 `Vec`）を含むレコードに対する `Drop` / `clear` / `pop` 時の要素解放の健全性（`0 .. length` の各列要素を確実に解放し、未初期化 `length .. capacity` 領域を決して読まないこと！）を設計の中心に据える。
 2. 単一チャンク確保（Zig `MultiArrayList` と同じく 1 回の `@tz.alloc` / `@tz.realloc` 内にアライメント順に全フィールド配列を配置する方式）を採用すれば、**`push` 時のアロケータ呼び出しも解放時の `@tz.free` もレコード全体のフィールド数に関わらず 1 回**で済む。
-3. `src/ranges.rs`（[PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)）と連携し、`idx < MultiVec.length mv` が証明済みのブロックでは全フィールドアクセスから境界検査を除去する。
+3. `src/ranges.rs`（[PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)）と連携し、`idx < MultiVec.length mv` が証明済みのブロックでは全フィールドアクセスから境界検査を除去する。
 4. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 
 ## テスト計画
