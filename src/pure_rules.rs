@@ -811,6 +811,7 @@ impl<'a> Scanner<'a> {
                     | K::Unit
                     | K::Break
                     | K::Continue
+                    | K::Return(_)
                     | K::Local(_)
                     | K::Static(_)
                     | K::Unary(..)

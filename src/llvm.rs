@@ -8752,6 +8752,15 @@ struct TryTarget {
     temporary_base: usize,
 }
 
+/// Merge target for early `return` inside the body of an `@ensures`-checked function (B11).
+#[derive(Clone)]
+struct EnsuresTarget {
+    slot: String,
+    exit: String,
+    scope_base: usize,
+    temporary_base: usize,
+}
+
 struct FunctionEmitter<'a, 'b> {
     module: &'a CheckedModule,
     function: &'a CheckedFunction,
@@ -8803,6 +8812,8 @@ struct FunctionEmitter<'a, 'b> {
     scopes: Vec<Vec<(String, Type)>>,
     loop_targets: Vec<LoopTargets>,
     try_targets: Vec<TryTarget>,
+    has_early_return: bool,
+    ensures_target: Option<EnsuresTarget>,
     /// The code slots of the exceptions that enclosing handlers are handling.
     caught: Vec<String>,
     temporaries: Vec<(Type, String, Vec<Frame>)>,

@@ -5,13 +5,13 @@
 | ID | B15 |
 | 優先度 | P1（`?` 演算子を導入しない D-10 方針を守ったまま、`Result`／`Maybe`／共用体アンラップの右下がりネストを完全に解消する） |
 | 規模 | M |
-| 依存 | [B11](B11-function-early-return.md), [NS04](_completed/NS04-irrefutable-binding-patterns.md), [NS06](_completed/NS06-if-let-conditional-binding.md) |
+| 依存 | [B11](_completed/B11-function-early-return.md), [NS04](_completed/NS04-irrefutable-binding-patterns.md), [NS06](_completed/NS06-if-let-conditional-binding.md) |
 | 後続 | – |
 | 関連 | [B02](_completed/B02-result-propagation.md), [B03](_completed/B03-break-continue.md), [B07](_completed/B07-user-drop.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の SLOC 分析と D-10 方針下でのエラー処理構文検討から起票） |
 | 承認 | 要確認（構文細部: 単一式／ブロック `else` に加えて不一致値を受け取る `else | pat -> ...` を許すかの確定） |
-| 改善する劣位 | D-10 により `?` 演算子がないため、[B11](B11-function-early-return.md)（早期 `return`）があっても `Ok x` や `Some x`、特定プロトコルケース `BulkString bs` を取り出してフラットに後続処理を書くには毎回 `match` ネストかダミー初期値が必要になる |
+| 改善する劣位 | D-10 により `?` 演算子がないため、[B11](_completed/B11-function-early-return.md)（早期 `return`）があっても `Ok x` や `Some x`、特定プロトコルケース `BulkString bs` を取り出してフラットに後続処理を書くには毎回 `match` ネストかダミー初期値が必要になる |
 | 主な影響ファイル | `src/parser.rs`, `src/parse_control.rs`, `src/syntax.rs`, `src/syntax_codec.rs`, `src/formatter.rs`, `src/control.rs`, `src/check/checker_expr.rs`, `src/ownership/checker_body.rs`, `tests/if_let.rs`, `tests/match_exhaustiveness.rs`, `tests/formatter.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
@@ -35,7 +35,7 @@
   - ブロック内の `let <pattern> = <expr>` に続けてキーワード `else` があるとき、ガード束縛として解析する（`let mut` は [NS04](_completed/NS04-irrefutable-binding-patterns.md) と揃えるか単一変数のみか着手時に整理。まずは不変束縛 `let <pattern> = <expr> else ...` を基本とする）。
   - （着手時に要否判断）`Result.Error e` の `e` を包んで早期リターンしたい頻出ケース（`match` を書くと 4 行になる箇所）のために、`let Ok size = pipeline_size cmds limit else | Error e -> return Error (RequestRejected e)` のような残りケース束縛アーム形式を認めるか、あるいは単一 `else <block>` のみに絞るかを確定する（`else | ...` を認めない場合でも `if let` / `match` と役割分担でき、認めれば `Result` のエラー型変換も 1 行で書ける）。
 - **2. 発散検査（Divergence Requirement）**:
-  - `else` 本体の型は必ずボトム（すべての実行経路が [B11](B11-function-early-return.md) の早期 `return`、ループ内の `break` / `continue`、または `unreachable ()` 等の `noreturn` 呼び出しで終わる）でなければならない。
+  - `else` 本体の型は必ずボトム（すべての実行経路が [B11](_completed/B11-function-early-return.md) の早期 `return`、ループ内の `break` / `continue`、または `unreachable ()` 等の `noreturn` 呼び出しで終わる）でなければならない。
   - `else` 本体が通常の値へフォールスルーしうる場合は、明確なコンパイルエラー（例: `'else' block of 'let ... else' must diverge ('return', 'break', or 'continue')`）で拒否する。
 - **3. 意味論・所有権・網羅性**:
   - 意味論・所有権移動・借用ビュー・Drop 解放順序は、後続文全体を `<rest>` とした次の `match` と **100% 同一** である：

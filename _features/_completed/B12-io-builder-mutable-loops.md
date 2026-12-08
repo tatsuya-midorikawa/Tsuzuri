@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [B05](B05-computation-expression-extensions.md), [A31](A31-in-place-writes-keep-stored-borrows.md) |
 | 後続 | – |
-| 関連 | [B03](B03-break-continue.md), [B11](../B11-function-early-return.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
+| 関連 | [B03](B03-break-continue.md), [B11](B11-function-early-return.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の `Execute.tz` 検証から起票） |
 | 承認 | 承認済（標準 `std::IO` ビルダーの直接サンク下降とカスタム `.tc` ビルダー境界） |

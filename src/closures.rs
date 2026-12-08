@@ -93,7 +93,10 @@ impl Checker<'_> {
             parameters.push(local);
         }
         let outer_loop_depth = std::mem::take(&mut self.normal_loop_depth);
+        let outer_return =
+            std::mem::replace(&mut self.return_scope, ReturnScope::Target(result.clone()));
         let body = self.expression(body, Some(&result));
+        self.return_scope = outer_return;
         self.normal_loop_depth = outer_loop_depth;
         let body = body?;
         self.scopes.pop();

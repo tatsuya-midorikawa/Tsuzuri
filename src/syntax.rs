@@ -1747,6 +1747,11 @@ impl Expr {
                 }
             }
             FromEnd(offset) => offset.visit_mut(visitor),
+            Return(value) => {
+                if let Some(value) = value {
+                    value.visit_mut(visitor);
+                }
+            }
             Computation(_, body) => body.visit_expressions_mut(visitor),
             Interpolated(interpolation) => {
                 for hole in &mut interpolation.holes {
@@ -1932,6 +1937,11 @@ impl Expr {
                 }
             }
             FromEnd(offset) => offset.visit(visitor),
+            Return(value) => {
+                if let Some(value) = value {
+                    value.visit(visitor);
+                }
+            }
             Computation(_, body) => body.visit_expressions(visitor),
             Interpolated(interpolation) => {
                 for hole in &interpolation.holes {
@@ -1973,6 +1983,8 @@ pub enum ExprKind {
     Unit,
     Break,
     Continue,
+    /// `return [expr]`: lexical early return from the innermost function or lambda (B11).
+    Return(Option<Box<Expr>>),
     /// `?` or `?name`: a typed hole (G25), always an error (`E1030`) that reports the type expected
     /// at its position. Not the hole of an interpolated string (`InterpolationHole`).
     Hole(Option<Ident>),

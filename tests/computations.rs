@@ -272,7 +272,8 @@ fn recognizes_optional_builder_operations_and_try_expressions() {
     // `try` is an expression of type `Result`, not a builder operation, and
     // it always has `with` arms.
     for (source, code) in [
-        ("Identity { try return 1 with | _ -> return 0 }", "E1003"),
+        ("Identity { try 1 with | _ -> 0 }", "E1003"),
+        ("Identity { try return 1 with | _ -> return 0 }", "E1023"),
         ("Identity { try return 1 finally () }", "E0002"),
     ] {
         assert_eq!(
@@ -822,10 +823,11 @@ fn implicit_bodies_do_not_relax_malformed_computation_syntax() {
         rejects(source, "E0002");
     }
     rejects("yield 1", "E1018");
+    for source in ["return 1", "Identity { let x = { return 1 }; return x }"] {
+        rejects(source, "E1023");
+    }
     for source in [
-        "return 1",
         "Identity { let f = n -> { return n }; return f 1 }",
-        "Identity { let x = { return 1 }; return x }",
         "Identity { do () }",
     ] {
         accepts(source);

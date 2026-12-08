@@ -243,6 +243,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         | ExprKind::FromEnd(value)
         | ExprKind::NewLiteral(value)
         | ExprKind::Cast(value, _) => vec![value],
+        ExprKind::Return(value) => value.iter_mut().map(Box::as_mut).collect(),
         ExprKind::Binary(_, left, right)
         | ExprKind::Index(left, right)
         | ExprKind::Assign(left, right)
@@ -617,11 +618,28 @@ fn io_direct_run(value: &Expr) -> Result<Expr, Diagnostic> {
     )
 }
 
+fn continuation_lambda(
+    parameters: Vec<(Ident, bool)>,
+    body: Expr,
+    span: Span,
+    depth: usize,
+) -> Result<Expr, Diagnostic> {
+    let body_span = body.span;
+    let body_depth = body.depth;
+    let wrapped = make(
+        ExprKind::ComputationBoundary(Box::new(body)),
+        body_span,
+        body_depth,
+    )?;
+    make(ExprKind::Lambda(parameters, Box::new(wrapped)), span, depth)
+}
+
 fn io_direct_thunk(span: Span, body: &ComputationBlock) -> Result<Expr, Diagnostic> {
     let direct = io_direct_block(body)?;
     let direct_depth = direct.depth;
-    let lambda = make(
-        ExprKind::Lambda(vec![(ident("_", span), false)], Box::new(direct)),
+    let lambda = continuation_lambda(
+        vec![(ident("_", span), false)],
+        direct,
         span,
         direct_depth + 1,
     )?;
@@ -1104,11 +1122,7 @@ impl Lowering<'_> {
                         name
                     };
                     let depth = body.depth + 1;
-                    let body = make(
-                        ExprKind::Lambda(vec![(name, false)], Box::new(body)),
-                        span,
-                        depth,
-                    )?;
+                    let body = continuation_lambda(vec![(name, false)], body, span, depth)?;
                     self.call("For", vec![source.clone(), body], span)?
                 }
                 ComputationStatementKind::While(condition, body) => {
@@ -1226,11 +1240,7 @@ impl Lowering<'_> {
     ) -> Result<Expr, Diagnostic> {
         let (name, matched) = self.match_body(arms, span)?;
         let depth = matched.depth + 1;
-        let continuation = make(
-            ExprKind::Lambda(vec![(name, false)], Box::new(matched)),
-            span,
-            depth,
-        )?;
+        let continuation = continuation_lambda(vec![(name, false)], matched, span, depth)?;
         self.call("Bind", vec![source.clone(), continuation], span)
     }
 
@@ -1316,7 +1326,7 @@ impl Lowering<'_> {
             }
             let body = block(annotations, tail, span)?;
             let depth = body.depth + 1;
-            let continuation = make(ExprKind::Lambda(parameters, Box::new(body)), span, depth)?;
+            let continuation = continuation_lambda(parameters, body, span, depth)?;
             let mut arguments = sources;
             arguments.push(continuation);
             self.call("Bind2", arguments, span)?
@@ -1369,11 +1379,7 @@ impl Lowering<'_> {
                 span,
                 depth,
             )?;
-            let continuation = make(
-                ExprKind::Lambda(vec![(name, false)], Box::new(matched)),
-                span,
-                depth + 1,
-            )?;
+            let continuation = continuation_lambda(vec![(name, false)], matched, span, depth + 1)?;
             self.call("Bind", vec![merged, continuation], span)?
         };
         block(staged, value, span)
@@ -1396,11 +1402,9 @@ impl Lowering<'_> {
     fn continuation(&self, binding: &Binding, body: Expr, span: Span) -> Result<Expr, Diagnostic> {
         if binding.annotation.is_none() && !binding.using && binding.pattern.is_none() {
             let depth = body.depth + 1;
-            return make(
-                ExprKind::Lambda(
-                    vec![(binding.name.clone(), binding.mutable)],
-                    Box::new(body),
-                ),
+            return continuation_lambda(
+                vec![(binding.name.clone(), binding.mutable)],
+                body,
                 span,
                 depth,
             );
@@ -1422,11 +1426,7 @@ impl Lowering<'_> {
             span,
         )?;
         let depth = body.depth + 1;
-        make(
-            ExprKind::Lambda(vec![(parameter, false)], Box::new(body)),
-            span,
-            depth,
-        )
+        continuation_lambda(vec![(parameter, false)], body, span, depth)
     }
 
     fn thunk(&self, body: Expr, span: Span) -> Result<Expr, Diagnostic> {
@@ -1753,8 +1753,12 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                 }
                 value
             }
-            ComputationStatementKind::Expression(value)
-            | ComputationStatementKind::Operation("Return", value) => value.clone(),
+            ComputationStatementKind::Expression(value) => value.clone(),
+            ComputationStatementKind::Operation("Return", value) => make(
+                ExprKind::Return(Some(Box::new(value.clone()))),
+                span,
+                value.depth + 1,
+            )?,
             ComputationStatementKind::Operation("ReturnFrom", value) => run(value)?,
             ComputationStatementKind::Operation(_, _) => return Err(unsupported(span, "yield")),
             ComputationStatementKind::LetAnd(_) => return Err(unsupported(span, "and!")),
@@ -1887,6 +1891,33 @@ fn is_plain_direct_block(body: &ComputationBlock) -> bool {
         })
 }
 
+fn has_only_plain_returns(body: &ComputationBlock) -> bool {
+    fn plain_or_return(body: &ComputationBlock) -> bool {
+        body.statements.iter().all(|statement| {
+            !statement.do_keyword
+                && match &statement.kind {
+                    ComputationStatementKind::Let(_, false)
+                    | ComputationStatementKind::Expression(_)
+                    | ComputationStatementKind::Operation("Return", _) => true,
+                    ComputationStatementKind::If(_, yes, no) => {
+                        plain_or_return(yes) && no.as_ref().is_none_or(plain_or_return)
+                    }
+                    ComputationStatementKind::IfLet(if_let) => {
+                        plain_or_return(&if_let.then_branch)
+                            && if_let.else_branch.as_ref().is_none_or(plain_or_return)
+                    }
+                    ComputationStatementKind::For(_, _, body)
+                    | ComputationStatementKind::While(_, body) => plain_or_return(body),
+                    ComputationStatementKind::WhileLet(while_let) => {
+                        plain_or_return(&while_let.body)
+                    }
+                    _ => false,
+                }
+        })
+    }
+    !is_plain_direct_block(body) && plain_or_return(body)
+}
+
 type StagedComputation = (Vec<(Local, TypedExpr)>, Expr);
 
 pub(super) fn check_implicit(
@@ -1901,6 +1932,32 @@ pub(super) fn check_implicit(
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
+        if forced.is_none()
+            && has_only_plain_returns(body)
+            && matches!(checker.return_scope, ReturnScope::Target(_))
+        {
+            let has_unique_builder =
+                expected.is_some_and(|ty| checker.implicit_candidates(ty, true).len() == 1);
+            if !has_unique_builder {
+                checker.scopes.push(BTreeMap::new());
+                let direct = checker.direct_root(Vec::new(), body, expected);
+                checker.scopes.pop();
+                checker.computation_depth -= 4;
+                return direct;
+            }
+            let mark = checker.begin_watermark();
+            checker.recovering = false;
+            checker.scopes.push(BTreeMap::new());
+            let trial = checker.direct_root(Vec::new(), body, expected);
+            checker.scopes.pop();
+            if let Ok(typed) = trial {
+                checker.recovering = mark.recovering;
+                checker.commit_watermark(mark);
+                checker.computation_depth -= 4;
+                return Ok(typed);
+            }
+            checker.rollback_watermark(mark);
+        }
         checker
             .keep_unit_context(forced, expected, body.span)
             .and_then(|()| {
@@ -1912,10 +1969,16 @@ pub(super) fn check_implicit(
                         && is_plain_direct_block(body)
                         && expected
                             .is_none_or(|ty| checker.implicit_candidates(ty, true).len() != 1));
-                let outer_loop = if preserve_loop {
-                    checker.normal_loop_depth
+                let (outer_loop, outer_return) = if preserve_loop {
+                    (checker.normal_loop_depth, None)
                 } else {
-                    std::mem::take(&mut checker.normal_loop_depth)
+                    (
+                        std::mem::take(&mut checker.normal_loop_depth),
+                        Some(std::mem::replace(
+                            &mut checker.return_scope,
+                            ReturnScope::ComputationBoundary,
+                        )),
+                    )
                 };
                 let outer = checker
                     .scopes
@@ -1926,6 +1989,9 @@ pub(super) fn check_implicit(
                 checker.scopes.push(BTreeMap::new());
                 let result = checker.implicit_root(forced, body, expected, &outer);
                 checker.scopes.pop();
+                if let Some(outer_return) = outer_return {
+                    checker.return_scope = outer_return;
+                }
                 checker.normal_loop_depth = outer_loop;
                 result
             })
@@ -2717,11 +2783,7 @@ impl Checker<'_> {
             };
             let handler = lower(&ident(&source_builder, first.span), &foreign, self.names)?;
             let depth = handler.depth + 1;
-            let handler = make(
-                ExprKind::Lambda(vec![(callback, false)], Box::new(handler)),
-                first.span,
-                depth,
-            )?;
+            let handler = continuation_lambda(vec![(callback, false)], handler, first.span, depth)?;
             let continuation = lowering.continuation(
                 &binding,
                 lowering.implicit_tail(first, tail)?,
@@ -2870,11 +2932,7 @@ impl Checker<'_> {
             };
             let handler = lower(&ident(&source_builder, body.span), &foreign, self.names)?;
             let depth = handler.depth + 1;
-            let handler = make(
-                ExprKind::Lambda(vec![(callback, false)], Box::new(handler)),
-                body.span,
-                depth,
-            )?;
+            let handler = continuation_lambda(vec![(callback, false)], handler, body.span, depth)?;
             let rest = block(
                 locals,
                 implicit_body(&lowering.builder.text, tail)?,
@@ -2899,11 +2957,8 @@ impl Checker<'_> {
                 body.span,
                 depth,
             )?;
-            let continuation = make(
-                ExprKind::Lambda(vec![(tuple, false)], Box::new(matched)),
-                body.span,
-                depth + 1,
-            )?;
+            let continuation =
+                continuation_lambda(vec![(tuple, false)], matched, body.span, depth + 1)?;
             lowering.call("Using", vec![handler, continuation], body.span)?
         } else {
             let mut foreign = body.clone();

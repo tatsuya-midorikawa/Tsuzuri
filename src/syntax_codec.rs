@@ -2416,6 +2416,10 @@ impl Wire for ExprKind {
                 out.tag("ExprKind", 54);
                 bytes.put(out)
             }
+            Return(value) => {
+                out.tag("ExprKind", 55);
+                value.put(out)
+            }
         }
     }
 
@@ -2608,7 +2612,8 @@ impl Wire for ExprKind {
                 })))
             }),
             54 => variant(input, |input| Ok(ByteString(Box::<[u8]>::get(input)?))),
-            55..=u8::MAX => Err(Invalid),
+            55 => variant(input, |input| Ok(Return(Option::get(input)?))),
+            56..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3496,7 +3501,8 @@ mod tests {
         let patterns = "def (|Above|_|) :: ref i64 -> i64 -> bool\nfn (|Above|_|) limit n = n > deref limit\n\
             def f :: i64 -> i64\nfn f n = { let limit = 3; match n with | Above (ref limit) -> 1 | _ -> 0 }\n\
             def g :: [i64] -> i64 = \\xs ->\n    match xs with\n    | [x; y] -> +x + y\n    | [h, ..t] -> h + t.length\n    | _ -> 0\n\
-            def b :: ref [ubyte] -> [ubyte] = \\bs ->\n    match bs with\n    | \"OK\"B -> \"PONG\"B\n    | _ -> \"\"B\n\
+            def b :: ref [ubyte] -> [ubyte] = \\bs ->\n    match bs with\n    | \"OK\"B -> \"PONG\"B\n    | _ -> { if bs.length == 0 then return \"\"B; \"\"B }\n\
+            def r_unit :: bool -> unit = \\c -> { if c then return; () }\n\
             def h :: i64 -> bool = \\n ->\n    let rec even = \\m -> if m == 0 then true else odd (m - 1)\n    and odd = \\m -> if m == 0 then false else even (m - 1)\n    even n\n";
         seen.extend(round_trips(patterns, 0).expect("the pattern sample parses"));
         // A22: the symbolic notation and the noncanonical records exist only in edition 2026.
@@ -3668,7 +3674,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 19),
             ("StringLiteral", 2),
-            ("ExprKind", 55),
+            ("ExprKind", 56),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),

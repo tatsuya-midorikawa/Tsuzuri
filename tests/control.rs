@@ -1369,3 +1369,129 @@ fn recursion_checks_include_class_methods_and_operators() {
         "class C<'a> { def f :: 'a -> i64 }\ninstance C<i64> { fn rec f n = if n == 0 then 0 else C.f (n - 1) }\nC.f 4l",
     );
 }
+
+#[test]
+fn b11_early_return_semantics_inference_boundaries_warnings_and_effects() {
+    // 1. Nested loops, diverging bottom type unification, lambda inference, bare `return`, `const def`, and effects.
+    let valid = r#"@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def scan_positive :: ref [i64] -> i64 = \xs ->
+    for x in xs do
+        if x > 10 then
+            return x
+    -1
+
+def unit_early :: bool -> ref mut i64 -> unit = \skip out ->
+    if skip then return
+    deref out = 99
+
+const def const_find :: [i64] -> i64 = \xs ->
+    let mut i = 0
+    while i < xs.length do
+        if xs[i] == 42 then
+            return i
+        i += 1
+    -1
+
+const FOUND_AT: i64 = const_find [10, 42, 99]
+
+def diverging_and_closures :: bool -> Maybe<string> -> i64 = \stop opt ->
+    let inner = \n ->
+        if n < 0 then return 100
+        n * 2
+    let text: string = if stop then return inner (-1) else "hello"
+    let unpacked: string = match opt with
+        | Maybe.Some s -> s
+        | Maybe.None -> return text.length
+    let fixed = Maybe.Some 7
+    while let Maybe.Some v = fixed do
+        return v + unpacked.length + FOUND_AT
+    0
+
+def rec tail_preserved :: i64 -> i64 -> i64 = \n acc ->
+    if n < 0 then return -1
+    if n == 0 then acc else tail_preserved (n - 1) (acc + n)
+
+let mut sink = 0
+unit_early true (ref mut sink)
+tzroutine {
+    if true then return
+    ()
+}
+scan_positive [1, 20, 3] + diverging_and_closures false (Maybe.Some "ab") + tail_preserved 10 0 + sink
+"#;
+    let module = analyze(valid).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(module.warnings.is_empty(), "{:?}", module.warnings);
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    let tail_fn = ir
+        .split("\n}\n")
+        .find(|text| text.contains("@tz.fn.Main.tail_preserved("))
+        .expect("tail_preserved emitted");
+    assert!(tail_fn.contains("br label %loop"), "{tail_fn}");
+
+    // 2. `@ensures` contract weaving routes early `return` through `$ensures`.
+    let contracted_src = "def bounded :: i64 -> i64 = \\x ->\n    @ensures \\r -> r >= 0\n    if x < 0 then return -x\n    x\ndef main :: unit -> i32 = \\() -> bounded (-5) as i32\n";
+    let checked_mod = tsuzuri::analyze_modules_with_contracts(
+        &[("Main.tz", contracted_src)],
+        tsuzuri::check::contracts::ContractMode::Check,
+    )
+    .unwrap();
+    let checked_ir = llvm::emit(&checked_mod, llvm::Entry::Console).unwrap();
+    let bounded_ir = checked_ir
+        .split("\n}\n")
+        .find(|text| text.contains("@tz.fn.Main.bounded("))
+        .expect("bounded emitted");
+    // Only 1 `ret i64` after `$ensures` check, because early `return -x` branches to the ensures join!
+    assert_eq!(bounded_ir.matches("ret i64 ").count(), 1, "{bounded_ir}");
+    assert!(bounded_ir.contains("builtin.$ensures"), "{bounded_ir}");
+
+    // 3. Invalid `return` diagnostics (`E1023` outside function / across boundary, `E0002` for `return!`, `E1003` mismatch, `@no_alloc` on escaped literal).
+    for (bad, code) in [
+        ("return 1\n", "E1023"),
+        ("let _x = return 1\n0\n", "E1023"),
+        ("const C: i64 = return 1\n0\n", "E1026"),
+        (
+            "def f :: i64 -> Maybe<i64> = \\x -> Maybe { let y = (if x < 0 then return Maybe.None else 1); return y }\n0\n",
+            "E1023",
+        ),
+        (
+            "def f :: i64 -> i64 = \\x -> { let _r = try { if x < 0 then return 0; 1 } with | _ -> 2 finally (); 3 }\n0\n",
+            "E1023",
+        ),
+        (
+            "def f :: i64 -> i64 = \\x ->\n    @requires (return true)\n    x\n0\n",
+            "E1023",
+        ),
+        (
+            "def f :: i64 -> i64 = \\x ->\n    @ensures \\r -> (return r > 0)\n    x\n0\n",
+            "E1023",
+        ),
+        ("def f :: i64 -> i64 = \\x -> (return! x)\n0\n", "E0002"),
+        ("def f :: i64 -> i64 = \\_x -> return\n0\n", "E1003"),
+        (
+            "let f = \\x -> { if x < 0 then return \"bad\"; x + 1 }\nf 1\n",
+            "E1003",
+        ),
+        (
+            "@no_alloc\ndef leak_lit :: bool -> string = \\c ->\n    let _n = String.length (if c then return \"allocated\" else \"borrowed\")\n    \"\"\nleak_lit true\n",
+            "E1031",
+        ),
+    ] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, code, "{bad}\n{}", err.message);
+    }
+
+    // 4. Unreachable statement warning (`W1003`) after `return`, and no false warning on `{ return; }`.
+    let ok_semi = analyze("def f :: unit -> unit = \\() -> { return; }\nf ()\n").unwrap();
+    assert!(ok_semi.warnings.is_empty(), "{:?}", ok_semi.warnings);
+    for warn_src in [
+        "def f :: i64 -> i64 = \\x ->\n    return x\n    x + 1\nf 1\n",
+        "def f :: bool -> i64 = \\c ->\n    if c then return 1 else return 2\n    let dead = 3\n    dead\nf true\n",
+    ] {
+        let m = analyze(warn_src).unwrap();
+        assert_eq!(m.warnings.len(), 1, "{warn_src}\n{:?}", m.warnings);
+        assert_eq!(m.warnings[0].code, "W1003");
+    }
+}

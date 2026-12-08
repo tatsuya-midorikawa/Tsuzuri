@@ -962,14 +962,13 @@ fn check_body_with_growth<'a>(
     );
     checker.drops_stop_reads = drops_stop;
     checker.growth_stats = growth_stats;
-    // The body's value goes to the caller, which applies the drop hook where it keeps it.
-    checker.bound_next = true;
-    let mut result = checker.eval_root(body)?;
+    let (result, early_returns) = checker.eval_function_body(body)?;
     if let Some(deferred) = checker.deferred.first() {
         return Err(deferred.clone());
     }
-    checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
-    checker.absorb_hidden(0, &mut result, &body.ty, Some(body));
+    if checker.reachable {
+        checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
+    }
     if checker.events.is_some() {
         let end = Span {
             start: body.span.end,
@@ -977,6 +976,20 @@ fn check_body_with_growth<'a>(
         };
         let ids: Vec<usize> = params.iter().map(|parameter| parameter.id).collect();
         checker.drop_events(&ids, end);
+    }
+    for (early_val, early_span) in &early_returns {
+        let early_site = TypedExpr {
+            kind: E::Unit,
+            ty: body.ty.clone(),
+            span: *early_span,
+        };
+        checker.check_result(
+            params.iter().copied(),
+            &early_site,
+            task,
+            contract,
+            early_val.clone(),
+        )?;
     }
     checker.check_result(params.iter().copied(), body, task, contract, result)?;
     if let Some(events) = checker.events.take() {
@@ -1005,6 +1018,7 @@ fn start_checker<'a, 'run>(
     copies: Option<&'run mut Vec<CopyRead>>,
     events: Option<&'run mut Vec<OwnershipEvent>>,
 ) -> Checker<'a, 'run> {
+    let param_ids: BTreeSet<usize> = parameters.clone().map(|local| local.id).collect();
     let mut declarations: BTreeMap<_, _> =
         parameters.clone().map(|local| (local.id, local)).collect();
     collect_declarations(body, &mut declarations);
@@ -1022,6 +1036,10 @@ fn start_checker<'a, 'run>(
         held: Vec::new(),
         loop_flows: Vec::new(),
         try_flows: Vec::new(),
+        return_flow: control::ReturnFlow {
+            locals: param_ids,
+            exits: Vec::new(),
+        },
         reachable: true,
         external: BTreeSet::new(),
         slots: BTreeMap::new(),
@@ -1294,12 +1312,45 @@ fn closed(
         _ => false,
     }
 }
+fn all_early_returns_closed(
+    expression: &TypedExpr,
+    module: &CheckedModule,
+    known: &[bool],
+    locals: &BTreeMap<usize, bool>,
+) -> bool {
+    match &expression.kind {
+        E::Lambda { .. } => true,
+        E::Return(value) => {
+            closed(value, module, known, locals)
+                && all_early_returns_closed(value, module, known, locals)
+        }
+        E::Block { bindings, result } => {
+            let mut locals = locals.clone();
+            for (local, value) in bindings {
+                if !all_early_returns_closed(value, module, known, &locals) {
+                    return false;
+                }
+                let ok = !local.mutable && closed(value, module, known, &locals);
+                locals.insert(local.id, ok);
+            }
+            all_early_returns_closed(result, module, known, &locals)
+        }
+        _ => expression
+            .children()
+            .into_iter()
+            .all(|child| all_early_returns_closed(child, module, known, locals)),
+    }
+}
+
 fn closed_returns(module: &CheckedModule) -> Vec<bool> {
     let mut known = vec![false; module.functions.len()];
     loop {
         let mut changed = false;
         for (id, function) in module.functions.iter().enumerate() {
-            if !known[id] && closed(&function.body, module, &known, &BTreeMap::new()) {
+            if !known[id]
+                && closed(&function.body, module, &known, &BTreeMap::new())
+                && all_early_returns_closed(&function.body, module, &known, &BTreeMap::new())
+            {
                 known[id] = true;
                 changed = true;
             }
@@ -1697,6 +1748,7 @@ struct Checker<'a, 'run> {
     held: Vec<Value>,
     loop_flows: Vec<control::LoopFlow<'a>>,
     try_flows: Vec<control::TryFlow<'a>>,
+    return_flow: control::ReturnFlow<'a>,
     reachable: bool,
     external: BTreeSet<usize>,
     /// A13 Phase 2: the region slots of the parameters, by external root and slot.
@@ -2408,6 +2460,7 @@ struct Targets {
     /// The head of the loop that `continue` repeats, and the loop.
     continue_to: Option<(usize, usize)>,
     handler: Option<usize>,
+    return_to: Option<usize>,
 }
 
 /// Takes `cost` from `budget`; `None` once it runs out.
@@ -2460,7 +2513,15 @@ impl Flow {
             loops: Vec::new(),
         };
         let (entry, exit) = (flow.node(body.span), flow.node(body.span));
-        let mut pending = vec![(body, entry, exit, Targets::default())];
+        let mut pending = vec![(
+            body,
+            entry,
+            exit,
+            Targets {
+                return_to: Some(exit),
+                ..Targets::default()
+            },
+        )];
         while let Some((expression, entry, exit, targets)) = pending.pop() {
             spend(budget, 1)?;
             let span = expression.span;
@@ -2524,6 +2585,14 @@ impl Flow {
                     if let Some(to) = targets.handler {
                         flow.edge(entry, to);
                     }
+                }
+                E::Return(value) => {
+                    let (v_entry, v_exit) = child(&mut flow, value);
+                    flow.edge(entry, v_entry);
+                    if let Some(to) = targets.return_to {
+                        flow.edge(v_exit, to);
+                    }
+                    items.push((&**value, v_entry, v_exit, targets));
                 }
                 E::Assign(place, value) => {
                     if let E::Local(stored) = place.kind
@@ -2657,6 +2726,7 @@ impl Flow {
                         break_to: Some(exit),
                         continue_to: Some((c_entry, repeated)),
                         handler: targets.handler,
+                        return_to: targets.return_to,
                     };
                     // A `break` or `continue` in the condition belongs to the loop around this one.
                     items.extend([
@@ -2687,6 +2757,7 @@ impl Flow {
                         break_to: Some(exit),
                         continue_to: Some((head, repeated)),
                         handler: targets.handler,
+                        return_to: targets.return_to,
                     };
                     items.push((&**body, b_entry, b_exit, inner));
                 }
@@ -2707,6 +2778,7 @@ impl Flow {
                         break_to: Some(exit),
                         continue_to: Some((head, repeated)),
                         handler: targets.handler,
+                        return_to: targets.return_to,
                     };
                     items.push((&**body, b_entry, b_exit, inner));
                 }
@@ -2768,7 +2840,17 @@ impl Flow {
                         if tracked.contains(&local.id) {
                             flow.stores[bind] = Some((local.id, copied(value, tracked)));
                         }
-                        items.push((value, v_entry, v_exit, targets));
+                        let val_targets = if local.name == "$contract.result"
+                            && local.provenance == crate::syntax::Provenance::Generated
+                        {
+                            Targets {
+                                return_to: Some(v_exit),
+                                ..targets
+                            }
+                        } else {
+                            targets
+                        };
+                        items.push((value, v_entry, v_exit, val_targets));
                         at = bind;
                     }
                     let (r_entry, r_exit) = child(&mut flow, result);

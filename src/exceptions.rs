@@ -92,20 +92,34 @@ impl Checker<'_> {
             }
             _ => (None, None),
         };
-        // `break` and `continue` cannot leave a `try` whose `finally` must run first.
-        let outer_loop = if handled.finally.is_some() {
-            std::mem::take(&mut self.normal_loop_depth)
+        // `break`, `continue`, and `return` cannot leave a `try` whose `finally` must run first.
+        let (outer_loop, outer_return) = if handled.finally.is_some() {
+            (
+                std::mem::take(&mut self.normal_loop_depth),
+                Some(std::mem::replace(
+                    &mut self.return_scope,
+                    ReturnScope::TryFinally,
+                )),
+            )
         } else {
-            self.normal_loop_depth
+            (self.normal_loop_depth, None)
         };
         let checked = self.try_parts(handled, ok_hint.as_ref(), error_hint.as_ref(), span);
+        let finally = if checked.is_ok() {
+            handled
+                .finally
+                .as_ref()
+                .map(|finally| self.expression(finally, Some(&Type::Unit)))
+                .transpose()
+        } else {
+            Ok(None)
+        };
         self.normal_loop_depth = outer_loop;
+        if let Some(outer_return) = outer_return {
+            self.return_scope = outer_return;
+        }
         let (body, handler) = checked?;
-        let finally = handled
-            .finally
-            .as_ref()
-            .map(|finally| self.expression(finally, Some(&Type::Unit)))
-            .transpose()?;
+        let finally = finally?;
         let error = self.inference.resolve(&handler.ty);
         self.require("Err", error.clone(), span)?;
         let ty = self.names.std_type(

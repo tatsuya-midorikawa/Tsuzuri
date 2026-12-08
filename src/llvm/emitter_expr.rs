@@ -1,5 +1,22 @@
 use super::*;
 
+fn body_has_early_return(body: &TypedExpr) -> bool {
+    let mut stack = vec![body];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Return(_) => return true,
+            TypedExprKind::Lambda { .. } => continue,
+            _ => {
+                let _ = expr.try_for_each_child(&mut |child| {
+                    stack.push(child);
+                    Ok(())
+                });
+            }
+        }
+    }
+    false
+}
+
 impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn new(
         module: &'a CheckedModule,
@@ -83,6 +100,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             scopes: vec![Vec::new()],
             loop_targets: Vec::new(),
             try_targets: Vec::new(),
+            has_early_return: body_has_early_return(&function.body),
+            ensures_target: None,
             caught: Vec::new(),
             temporaries: Vec::new(),
             frame_slots: BTreeMap::new(),
@@ -784,6 +803,44 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn bind(&mut self, bindings: &[(Local, TypedExpr)]) {
         for (local, expression) in bindings {
+            if self.function.contracts.ensures > 0
+                && local.name == "$contract.result"
+                && local.provenance == crate::syntax::Provenance::Generated
+            {
+                let result_slot = self.slot(&local.ty);
+                let ensures_exit = self.label();
+                let outer_target = self.ensures_target.replace(EnsuresTarget {
+                    slot: result_slot.clone(),
+                    exit: ensures_exit.clone(),
+                    scope_base: self.scopes.len(),
+                    temporary_base: self.temporaries.len(),
+                });
+                let value = self.expression(expression);
+                self.forget_temporary(&value);
+                self.ensures_target = outer_target;
+                self.instruction(format!(
+                    "store {} {value}, ptr {result_slot}",
+                    self.ty(&local.ty)
+                ));
+                self.jump(&ensures_exit);
+                self.begin(&ensures_exit);
+                if self.holds_value(local) {
+                    let loaded =
+                        self.value(format!("load {}, ptr {result_slot}", self.ty(&local.ty)));
+                    self.bind_local(local, &loaded);
+                } else {
+                    self.bind_storage(local.id, result_slot.clone());
+                    if local.ty.needs_drop(&self.module.types())
+                        && !self.borrowed_locals.contains(&local.id)
+                    {
+                        self.scopes
+                            .last_mut()
+                            .unwrap()
+                            .push((result_slot, local.ty.clone()));
+                    }
+                }
+                continue;
+            }
             let target = (!local.mutable)
                 .then(|| call_specialization::target(expression, &self.known_closures, self.module))
                 .flatten();
@@ -1569,11 +1626,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// True where a jump can leave an expression before it ends: in a loop (`break`, `continue`)
     /// or a `try` (a raise). What such an expression holds then has to be registered to be dropped.
     pub(in crate::llvm) fn can_jump_out(&self) -> bool {
-        !self.loop_targets.is_empty() || !self.try_targets.is_empty()
+        !self.loop_targets.is_empty() || !self.try_targets.is_empty() || self.has_early_return
     }
 
     pub(in crate::llvm) fn remember_temporary(&mut self, ty: &Type, value: &str, frames: &[Frame]) {
-        if self.can_jump_out() && ty.needs_drop(&self.module.types()) {
+        if value != "poison" && self.can_jump_out() && ty.needs_drop(&self.module.types()) {
             self.temporaries
                 .push((ty.clone(), value.to_owned(), frames.to_vec()));
         }
@@ -1688,6 +1745,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Break | TypedExprKind::Continue => {
                 self.emit_loop_jump(matches!(expression.kind, TypedExprKind::Break));
                 "0".into()
+            }
+            TypedExprKind::Return(value) => {
+                self.emit_return(value);
+                "poison".into()
             }
             TypedExprKind::While { condition, body } => {
                 self.while_loop(condition, body);
