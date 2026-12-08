@@ -687,8 +687,9 @@ fn holes_that_move_out_of_a_temporary_are_rejected() {
 #[test]
 fn explicit_borrows_of_temporaries_stay_rejected() {
     for holes in ["{ref (id n)}", "{ref s.length}", "{&s.length}"] {
-        rejects(&hole_source(holes), "E1013");
+        accepts(&hole_source(holes));
     }
+    rejects(&hole_source("{ref mut (id n)}"), "E1013");
     rejects(
         "def id :: i64 -> i64 = \\n -> n\nlet r = ref (id 1)\nderef r",
         "E1013",

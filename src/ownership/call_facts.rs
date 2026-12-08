@@ -2859,10 +2859,13 @@ pub(in crate::ownership) fn check_facts(
         growth.map(|stats| (id, stats)),
     );
     let mut recovered = Vec::new();
+    let rvalue_temps =
+        collect_rvalue_borrow_locals(module, function.parameters.iter(), &function.body);
     let mut checker = start_checker(
         module,
         function.parameters.iter(),
         &function.body,
+        &rvalue_temps,
         infer,
         facts,
         function.is_once,
@@ -2881,12 +2884,10 @@ pub(in crate::ownership) fn check_facts(
     }
     // The body's value goes to the caller, which applies the drop hook where it keeps it.
     checker.bound_next = true;
-    let evaluated = checker
-        .eval(&function.body, Use::Consume, &BTreeSet::new())
-        .map(|mut result| {
-            checker.absorb_hidden(0, &mut result, &function.body.ty, Some(&function.body));
-            result
-        });
+    let evaluated = checker.eval_root(&function.body).map(|mut result| {
+        checker.absorb_hidden(0, &mut result, &function.body.ty, Some(&function.body));
+        result
+    });
     let result = match evaluated {
         Ok(result) if checker.recovered.is_empty() && checker.deferred.is_empty() => result,
         _ => {
@@ -3799,6 +3800,50 @@ pub(in crate::ownership) fn hidden_parameters(
 
 /// Source declarations outlive every branch snapshot. Evaluation also visits synthetic
 /// capture expressions, so its expression borrows must remain shorter than these borrows.
+pub(in crate::ownership) fn collect_rvalue_borrow_locals<'a>(
+    module: &'a CheckedModule,
+    parameters: impl Iterator<Item = &'a Local>,
+    body: &'a TypedExpr,
+) -> Vec<(usize, Local)> {
+    if module.compound_assigns.explicit_rvalue_borrows.is_empty() {
+        return Vec::new();
+    }
+    let mut existing = BTreeMap::new();
+    for param in parameters {
+        existing.insert(param.id, param);
+    }
+    collect_declarations(body, &mut existing);
+    let mut next_id = existing.keys().next_back().map_or(0, |max| max + 1);
+    let mut out = Vec::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if matches!(expression.kind, E::Lambda { .. }) {
+            continue;
+        }
+        if let E::Borrow(operand, false) = &expression.kind
+            && module.is_explicit_rvalue_borrow(expression, operand)
+        {
+            let id = next_id;
+            next_id += 1;
+            out.push((
+                std::ptr::from_ref(expression) as usize,
+                Local {
+                    id,
+                    ty: operand.ty.clone(),
+                    name: format!("$tmp.{id}"),
+                    mutable: false,
+                    span: operand.span,
+                    provenance: crate::syntax::Provenance::Generated,
+                },
+            ));
+        }
+        let mut children = expression.children();
+        children.reverse();
+        pending.extend(children);
+    }
+    out
+}
+
 pub(in crate::ownership) fn collect_declarations<'a>(
     body: &'a TypedExpr,
     locals: &mut BTreeMap<usize, &'a Local>,

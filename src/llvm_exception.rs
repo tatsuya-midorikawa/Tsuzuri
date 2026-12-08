@@ -418,7 +418,7 @@ impl FunctionEmitter<'_, '_> {
             scope_base: self.scopes.len(),
             temporary_base: self.temporaries.len(),
         });
-        let value = self.expression(&handled.body);
+        let value = self.with_temp_scope(|this| this.expression(&handled.body));
         self.try_targets.pop();
         let body = self.ty(&handled.body.ty);
         let value = self.construct_value(ty, ok, Some((value, body)));
@@ -436,7 +436,7 @@ impl FunctionEmitter<'_, '_> {
                 temporary_base: self.temporaries.len(),
             });
         }
-        let caught = self.expression(&handled.handler);
+        let caught = self.with_temp_scope(|this| this.expression(&handled.handler));
         if escape.is_some() {
             self.try_targets.pop();
         }
@@ -456,7 +456,9 @@ impl FunctionEmitter<'_, '_> {
             // A raise in `finally` leaves this `try`, so it drops the pending result.
             let pending = self.value(format!("load {llvm}, ptr {result}"));
             self.remember_temporary(ty, &pending, &[]);
-            self.expression(finally);
+            self.with_temp_scope(|this| {
+                this.expression(finally);
+            });
             self.temporaries.truncate(temporary_base);
             let escaping = self.value(format!("load i1, ptr {flag}"));
             let rethrow = self.label();

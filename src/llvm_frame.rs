@@ -323,7 +323,7 @@ impl FunctionEmitter<'_, '_> {
                 then_branch,
                 else_branch,
             } => {
-                let test = self.expression(condition);
+                let test = self.with_temp_scope(|this| this.expression(condition));
                 let temporary_base = self.temporaries.len();
                 let yes = self.label();
                 let no = self.label();
@@ -333,14 +333,16 @@ impl FunctionEmitter<'_, '_> {
                 self.cover(crate::coverage::RegionKind::Then, then_branch.span);
                 let facts = self.ranges.enter_condition(self.module, condition);
                 self.unmarked_frames += 1;
-                let (then_value, mut frames) = self.frame_inner(then_branch);
+                let (then_value, mut frames) =
+                    self.with_temp_scope(|this| this.frame_inner(then_branch));
                 self.ranges.leave_condition(facts);
                 let then_end = self.block.clone();
                 self.jump(&merge);
                 self.temporaries.truncate(temporary_base);
                 self.begin(&no);
                 self.cover(crate::coverage::RegionKind::Else, else_branch.span);
-                let (else_value, else_frames) = self.frame_inner(else_branch);
+                let (else_value, else_frames) =
+                    self.with_temp_scope(|this| this.frame_inner(else_branch));
                 self.unmarked_frames -= 1;
                 let else_end = self.block.clone();
                 self.jump(&merge);

@@ -1,0 +1,6 @@
+let v: Vec<i64> = Vec.of_array [1]
+let r = ref (Vec.to_array v)
+r[0]
+
+// rule: OWN-034
+// expect: check-error E1013 line=2 kind=borrow_of_temporary

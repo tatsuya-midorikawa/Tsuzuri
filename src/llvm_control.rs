@@ -65,7 +65,9 @@ impl FunctionEmitter<'_, '_> {
             temporary_base: self.temporaries.len(),
         });
         self.cover(crate::coverage::RegionKind::Loop, body.span);
-        self.expression(body);
+        self.with_temp_scope(|this| {
+            this.expression(body);
+        });
         self.loop_targets.pop();
     }
 
@@ -101,7 +103,7 @@ impl FunctionEmitter<'_, '_> {
         let exit = self.label();
         self.jump(&test);
         self.begin(&test);
-        let condition = self.expression(condition);
+        let condition = self.with_temp_scope(|this| this.expression(condition));
         self.branch(&condition, &work, &exit);
         self.begin(&work);
         self.loop_body(body, &exit, &test);
@@ -121,10 +123,10 @@ impl FunctionEmitter<'_, '_> {
         exclusive: bool,
         start_open: bool,
     ) {
-        let first = self.expression(start);
-        let stride = self.expression(step);
+        let first = self.with_temp_scope(|this| this.expression(start));
+        let stride = self.with_temp_scope(|this| this.expression(step));
         // ranges.rs (R1, R2) relies on start, step and finish being evaluated once, before the loop.
-        let last = self.expression(finish);
+        let last = self.with_temp_scope(|this| this.expression(finish));
         // A half-open or start-open range keeps the closed range's facts: its bounds are inside
         // `[start, finish]`.
         self.ranges
@@ -600,7 +602,7 @@ impl FunctionEmitter<'_, '_> {
         for (key, arm) in cases {
             constants[(key - first) as usize] = Self::constant_result(&arms[*arm].body)?;
         }
-        let source = self.selector(&plan, matched);
+        let source = self.with_temp_scope(|this| this.selector(&plan, matched));
         let source_type = self.ty(&plan.selector);
         let offset = self.value(format!("sub {source_type} {source}, {first}"));
         let valid = self.value(format!("icmp ule {source_type} {offset}, {}", width - 1));
@@ -1579,7 +1581,7 @@ impl FunctionEmitter<'_, '_> {
                     self.instruction(format!("store %tz.array {view}, ptr {guard_slot}"));
                     self.bind_storage(binding.id, guard_slot);
                 }
-                let condition = self.expression(guard);
+                let condition = self.with_temp_scope(|this| this.expression(guard));
                 let success = self.label();
                 let failed = self.label();
                 self.branch(&condition, &success, &failed);

@@ -431,7 +431,7 @@ impl<'a> Checker<'a, '_> {
             locals: locals.clone(),
             raises: Vec::new(),
         });
-        let body = self.eval(&handled.body, Use::Consume, during);
+        let body = self.eval_scoped(&handled.body, Use::Consume, during);
         let raised = self.try_flows.pop().unwrap().raises;
         let body = body?;
         let after_body = self.state.clone();
@@ -451,7 +451,7 @@ impl<'a> Checker<'a, '_> {
                 raises: Vec::new(),
             });
         }
-        let handler = self.eval(&handled.handler, Use::Consume, during);
+        let handler = self.eval_scoped(&handled.handler, Use::Consume, during);
         let escapes = if finally.is_some() {
             self.try_flows.pop().unwrap().raises
         } else {
@@ -474,12 +474,12 @@ impl<'a> Checker<'a, '_> {
                 for edge in rest {
                     self.merge(edge);
                 }
-                self.eval(finally, Use::Consume, during)?;
+                self.eval_scoped(finally, Use::Consume, during)?;
                 self.raise_edge(span)?;
                 self.state = normal;
                 self.reachable = normal_reachable;
             }
-            self.eval(finally, Use::Consume, during)?;
+            self.eval_scoped(finally, Use::Consume, during)?;
             self.held.pop();
         }
         Ok(result)
@@ -784,7 +784,7 @@ impl<'a> Checker<'a, '_> {
             let made_before = self.loans.len();
             self.reachable = entry_reachable;
             if let Some(condition) = condition {
-                self.eval(condition, Use::Consume, &live)?;
+                self.eval_scoped(condition, Use::Consume, &live)?;
             }
             let exit = self.state.clone();
             let exit_reachable = self.reachable;
@@ -793,7 +793,7 @@ impl<'a> Checker<'a, '_> {
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
-            self.eval(body, Use::Consume, &live)?;
+            self.eval_scoped(body, Use::Consume, &live)?;
             let mut flow = self.loop_flows.pop().unwrap();
             if self.reachable {
                 self.state
@@ -863,9 +863,9 @@ impl<'a> Checker<'a, '_> {
                 body,
                 ..
             } => {
-                self.eval(start, Use::Consume, &during)?;
-                self.eval(step, Use::Consume, &during)?;
-                self.eval(finish, Use::Consume, &during)?;
+                self.eval_scoped(start, Use::Consume, &during)?;
+                self.eval_scoped(step, Use::Consume, &during)?;
+                self.eval_scoped(finish, Use::Consume, &during)?;
                 self.state
                     .locals
                     .insert(local.id, (self.declarations[&local.id], Value::default()));
@@ -944,7 +944,9 @@ impl<'a> Checker<'a, '_> {
             .filter(|id| self.state.locals.contains_key(id))
             .collect();
         let outer = self.matched_by.replace(span);
+        self.stmt_temps.push(Vec::new());
         let temporary = self.alias_source(subject, matched, during);
+        let scru_temps = self.stmt_temps.pop().unwrap_or_default();
         self.matched_by = outer;
         let temporary = temporary?;
         let mut pending = self.state.clone();
@@ -1034,7 +1036,7 @@ impl<'a> Checker<'a, '_> {
                     ids.insert(local.id);
                 }
                 if let Some(guard) = &arm.guard {
-                    self.eval(guard, Use::Consume, during)?;
+                    self.eval_scoped(guard, Use::Consume, during)?;
                 }
                 self.held.pop();
                 for id in &ids {
@@ -1106,7 +1108,7 @@ impl<'a> Checker<'a, '_> {
                 {
                     subject_value.clear_loans();
                 }
-                let value = self.eval(&arm.body, Use::Consume, &live)?;
+                let value = self.eval_scoped(&arm.body, Use::Consume, &live)?;
                 ids.extend(temporaries);
                 // A31: the pattern's variables and temporaries are dropped where the arm ends, in
                 // the reverse order of their bindings (`| (c, s) ->` drops `s` before `c`), as
@@ -1152,10 +1154,20 @@ impl<'a> Checker<'a, '_> {
         self.reachable = exits.is_some();
         self.state = exits.unwrap_or(pending);
         if temporary {
+            if !scru_temps.is_empty() && !self.module.user_drops.is_empty() && self.reachable {
+                let mut order = scru_temps.clone();
+                order.push(subject.id);
+                self.check_drop_order_of(&order, span)?;
+            }
             self.finish_control_scope(&BTreeSet::from([subject.id]), &result, span)?;
         } else {
             self.state.locals.remove(&subject.id);
             self.state.aliases.remove(&subject.id);
+        }
+        if self.reachable {
+            self.finish_stmt_temps(&scru_temps, Some(&result), span)?;
+        } else {
+            self.discard_stmt_temps(&scru_temps);
         }
         Ok(result)
     }

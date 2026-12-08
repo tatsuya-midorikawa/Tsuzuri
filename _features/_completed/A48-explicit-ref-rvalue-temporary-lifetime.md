@@ -5,12 +5,12 @@
 | ID | A48 |
 | 優先度 | P2（`Eq.eq (ref s) (ref "lit")` や `build (ref (Vec.to_array v))` で強制される使い捨て `let` 変数をなくし、SLOC と記述摩擦を減らす） |
 | 規模 | S |
-| 依存 | [A27](_completed/A27-call-argument-reference-hint.md), [D13](_completed/D13-interpolation-hole-temporaries.md), [A37](_completed/A37-index-base-place-borrow.md) |
+| 依存 | [A27](A27-call-argument-reference-hint.md), [D13](D13-interpolation-hole-temporaries.md), [A37](A37-index-base-place-borrow.md) |
 | 後続 | – |
-| 関連 | [A40](_completed/A40-reference-operands.md), [A44](A44-byte-string-and-slice-rest-patterns.md) |
-| 状態 | todo |
+| 関連 | [A40](A40-reference-operands.md), [A44](../A44-byte-string-and-slice-rest-patterns.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現実装 16 モジュール中で頻発した `E1013: borrow requires a local place` から起票） |
-| 承認 | 要確認（共有借用 `ref <rvalue>` の一時寿命範囲＝包含する最小の文／式の終端、および排他借用 `ref mut <rvalue>` は引き続き拒否する規則の確定） |
+| 承認 | 承認済み（実装時、委任で確定: 共有借用 `ref <rvalue>` の一時寿命範囲を包含する最小の文／分岐評価単位の終端とし、排他借用 `ref mut <rvalue>` は引き続き拒否） |
 | 改善する劣位 | 暗黙借用は一時値を受け取れる一方、明示的に `ref "std"` や `ref (Vec.to_array v)`・`ref [1, 2]` と書いた瞬間に `E1013`（`borrow requires a local place; bind the temporary with 'let' first`）で拒否され、1 回限りのダミー `let` が多発する |
 | 主な影響ファイル | `src/check.rs`, `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/llvm/emitter_expr.rs`, `tests/borrow_syntax.rs`, `spec/rules/OWN.md`, `docs/language.md`, `docs/architecture.md` |
 
@@ -20,7 +20,7 @@
 
 ## 現状
 
-- Tsuzuri では関数呼び出しの暗黙借用（`BorrowOperand`）や文字列補間の穴（[D13](_completed/D13-interpolation-hole-temporaries.md)）では一時値を借用して文末で破棄する機構がすでに稼働している。
+- Tsuzuri では関数呼び出しの暗黙借用（`BorrowOperand`）や文字列補間の穴（[D13](D13-interpolation-hole-temporaries.md)）では一時値を借用して文末で破棄する機構がすでに稼働している。
 - ところがユーザーが明示的に `ref` を書いた途端（Edition 2026 コードや、ジェネリック関数 `Eq.eq (ref suite) (ref "std")`、パイプラインやタプル／構造体コンストラクタ引数、スライス構築 `Bset.build (ref (Vec.to_array col_bytes))` 等）、`Checker` が「`ref` のオペランドは既存のローカル場所（place）でなければならない」として `E1013` を出す。
 - 今回の `tz-regex` 実装でも、`let s_std = "std"` や `let arr = Vec.to_array v; Bset.build (ref arr)` のような 1 回しか読まない一時 `let` を全モジュール合計で数十箇所書く必要があった。
 
@@ -55,11 +55,27 @@
 
 ## 受け入れ条件
 
-- [ ] 式の位置の `ref <rvalue>` が一時 `let` なしで受理され、一時値が文末で漏れなく解放される（リーク・二重解放ゼロ）。
-- [ ] 文外・関数外・外部コンテナへの借用脱出（A31 含む）および `ref mut <rvalue>` が確実に拒否される。
-- [ ] 既存のプレースに対する `ref place` の型・診断・生成 IR が 1 byte も変わらない。
-- [ ] `spec/rules/OWN.md`・`docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 式の位置の `ref <rvalue>` が一時 `let` なしで受理され、一時値が文末で漏れなく解放される（リーク・二重解放ゼロ）。
+- [x] 文外・関数外・外部コンテナへの借用脱出（A31 含む）および `ref mut <rvalue>` が確実に拒否される。
+- [x] 既存のプレースに対する `ref place` の型・診断・生成 IR が 1 byte も変わらない。
+- [x] `spec/rules/OWN.md`・`docs/language.md`・`Tsuzuri-Reference` が更新されている（本レーンで `spec/rules/OWN.md`・`tests/conformance/OWN/OWN-034-*`・分割章 `docs/language/03-types-and-memory.md`・`docs/architecture/04-ownership-and-lowering.md` を更新済み。統合ブランチで `node scripts/gen-docs.mjs` により `docs/language.md` を再合成する）。
 
 ## 対象外
 
 - `ref mut <rvalue>` の自動一時変数化（バグ防止のため対象外）。
+
+## 決定事項（実装時、委任で確定）
+
+- **D1（一時スロットの寿命境界と既存経路との整合）**: 明示的共有借用 `ref <rvalue>`（Edition 2026 の `&<rvalue>` を含む）は、`const_static`（静的 `.rodata`）および既存の単段階・非借用返却呼び出しの `temporary_borrows`（`BorrowOperand`）をそのまま維持しつつ、残る非プレース被演算子を `CompoundOwnershipMeta.explicit_rvalue_borrows` に記録する。プレースに対する `ref place` の型・診断・LLVM IR は 1 byte も変化しない。
+- **D2（文末寿命検査と逆順破棄）**: 所有権検査では合成不変ローカル `$tmp` を `let` 初期化式・ブロック末尾・分岐アーム・短絡論理演算・ループ反復・関数本体の各評価単位（`stmt_temps`）に登録し、境界終了時の参照脱出・A31 外部格納脱出・複数一時値間の逆順 `Drop` 整合性を `E1013` で検査する。文字列リテラルもヒープ所有値と同一の文末寿命規則に従わせ、静的昇格は行わない。LLVM 下降では対応する `scopes` フレームに一時スロットを登録し、通常終了・分岐・`break`／`continue`・例外送出の全経路で逆順に `drop_framed` する。
+- **D3（排他借用 `ref mut <rvalue>` の維持）**: `ref mut <rvalue>` は従来どおり `E1013`（`borrow_of_temporary`）で拒否する。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`: PASS
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: PASS
+- `node scripts/check-spec.mjs`: PASS（`OWN-034` 追加）
+- `node scripts/slot.mjs -- node scripts/conformance.mjs target/debug/tsuzuri.exe --rule OWN-034`: 2/2 PASS（native / wasm32 × `-O0` / `-O3`）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend -E "test(/borrow_syntax|constants/)"`: PASS（`Alloc` 統計によるリーク 0 件および利用者 `Drop` 逆順実行検証を含む）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --test suite_types -E "test(/text_class|user_drop|types_ownership|an_early_exit_before_the_call/)"`: PASS
+

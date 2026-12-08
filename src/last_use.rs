@@ -662,6 +662,9 @@ impl Analysis<'_> {
             BorrowOperand(value) if self.lent_union_match(value) => {
                 self.visit(value, live, depth + 1)
             }
+            Borrow(value, false) if !value.is_place() && self.lent_union_match(value) => {
+                self.visit(value, live, depth + 1)
+            }
             Binary(_, a, b) => {
                 self.visit(b, live, depth + 1);
                 self.visit(a, live, depth + 1);

@@ -3036,6 +3036,8 @@ pub(crate) struct CompoundOwnershipMeta {
     pub(crate) element_helps: BTreeMap<CompoundSpanKey, String>,
     /// D14 chained writable window inner expression span -> custom `E1013` help.
     pub(crate) chained_window_helps: BTreeMap<CompoundSpanKey, String>,
+    /// A48: explicit shared borrows `ref <rvalue>` (`&<rvalue>`) promoted to statement-lived temporaries.
+    pub(crate) explicit_rvalue_borrows: BTreeSet<CompoundSpanKey>,
 }
 
 impl CompoundOwnershipMeta {
@@ -3045,6 +3047,26 @@ impl CompoundOwnershipMeta {
         self.blocks.extend(other.blocks);
         self.element_helps.extend(other.element_helps);
         self.chained_window_helps.extend(other.chained_window_helps);
+        self.explicit_rvalue_borrows
+            .extend(other.explicit_rvalue_borrows);
+    }
+}
+
+impl CheckedModule {
+    pub(crate) fn is_explicit_rvalue_borrow(
+        &self,
+        expression: &TypedExpr,
+        operand: &TypedExpr,
+    ) -> bool {
+        !self.compound_assigns.explicit_rvalue_borrows.is_empty()
+            && !operand.is_place()
+            && !matches!(operand.kind, TypedExprKind::Static(_))
+            && expression.span != operand.span
+            && self.compound_assigns.explicit_rvalue_borrows.contains(&(
+                expression.span.source,
+                expression.span.start,
+                expression.span.end,
+            ))
     }
 }
 
@@ -3827,8 +3849,10 @@ impl TypedExpr {
                 local,
                 if *mutable {
                     LocalAccess::Write
-                } else {
+                } else if value.is_place() {
                     LocalAccess::Read
+                } else {
+                    LocalAccess::Consume
                 },
                 types,
                 exact,
@@ -11161,6 +11185,7 @@ struct CheckerWatermark {
     compound_blocks_len: usize,
     compound_element_helps_len: usize,
     chained_window_helps_len: usize,
+    explicit_rvalue_borrows_len: usize,
     symbolic_borrows_len: usize,
     reference_borrows_len: usize,
     format_specs_len: usize,
@@ -11247,6 +11272,8 @@ struct Checker<'a> {
     compound_element_helps: Vec<(CompoundSpanKey, String)>,
     /// NC20: recorded D14 chained writable window helps.
     chained_window_helps: Vec<(CompoundSpanKey, String)>,
+    /// A48: recorded explicit `ref <rvalue>` shared borrow sites.
+    explicit_rvalue_borrows: Vec<CompoundSpanKey>,
     /// A22: each symbolic borrow `&x` with the type of `x`, until `finish` resolves it.
     symbolic_borrows: Vec<(Type, Span)>,
     /// A22: the symbolic borrows whose operand is a reference (`&r`), which `ref r` cannot say.
