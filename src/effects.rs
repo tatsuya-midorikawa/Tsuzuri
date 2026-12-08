@@ -2054,7 +2054,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             if track_main && expression.ty.reaches_main_handle(&types) {
                 self.source(Effect::MainThread, expression.span, "main-handle");
             }
-            if user_drops {
+            if user_drops && !matches!(expression.kind, TypedExprKind::Return(_)) {
                 self.user_drop(&expression.ty, expression.span);
             }
             // M01: the result of a call is a value that this function owns; an Objective-C
@@ -2923,7 +2923,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                 self.source(Effect::Trap, span, "checked-arithmetic");
                 false
             }
-            K::Try(_) => false,
+            K::Return(_) | K::Try(_) => false,
             K::Reraise => {
                 self.source(Effect::Trap, span, "reraise");
                 false

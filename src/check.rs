@@ -3732,6 +3732,7 @@ pub enum TypedExprKind {
     Unit,
     Break,
     Continue,
+    Return(Box<TypedExpr>),
     Local(usize),
     /// The read-only static data `CheckedModule::statics[id]` (D11 Phase 2). It is only the
     /// operand of a shared `Borrow`, which `constants::fold` builds for a constant of plain data
@@ -4117,6 +4118,7 @@ impl TypedExpr {
             | NewLiteral(value)
             | UnionTag(value)
             | Checked(value)
+            | Return(value)
             | UnionPayload { value, .. }
             | Construct {
                 payload: Some(value),
@@ -4220,6 +4222,7 @@ impl TypedExpr {
             | NewLiteral(value)
             | UnionTag(value)
             | Checked(value)
+            | Return(value)
             | UnionPayload { value, .. }
             | Construct {
                 payload: Some(value),
@@ -4375,6 +4378,7 @@ impl TypedExpr {
             | NewLiteral(value)
             | UnionTag(value)
             | Checked(value)
+            | Return(value)
             | UnionPayload { value, .. }
             | Construct {
                 payload: Some(value),
@@ -8925,6 +8929,7 @@ impl<'a> BodyCheckContext<'a> {
                     span: function.name.span,
                 }
             } else {
+                checker.return_scope = ReturnScope::Target(signature.result.clone());
                 let from = checker.recovered.len();
                 let mut body = if function.contracts.is_empty() {
                     checker.expression(&function.body, Some(&signature.result))
@@ -9027,6 +9032,7 @@ impl<'a> BodyCheckContext<'a> {
             if function.origin.module == ModuleOrigin::User {
                 function_warnings.extend(coverage);
                 function_warnings.extend(warnings::unused_locals(&function, function_names));
+                function_warnings.extend(warnings::unreachable_statements(&function));
                 function_warnings.append(&mut checker.shadowing_warnings);
                 function_warnings.append(&mut checker.contract_warnings);
                 if self.names.root_user_modules.contains(&function.module) {
@@ -11607,6 +11613,14 @@ struct PendingHint {
     span: Span,
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum ReturnScope {
+    OutsideFunction,
+    ComputationBoundary,
+    TryFinally,
+    Target(Type),
+}
+
 struct CheckerWatermark {
     inference: polymorph::InferenceWatermark,
     constraints_len: usize,
@@ -11616,6 +11630,7 @@ struct CheckerWatermark {
     open_locals_len: usize,
     next_local: usize,
     normal_loop_depth: usize,
+    return_scope: ReturnScope,
     computation_depth: usize,
     undecided_borrows_len: usize,
     undecided_compound_targets_len: usize,
@@ -11653,10 +11668,11 @@ struct CheckerWatermark {
     soft_hint_class: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RecoveryMark {
     scopes: usize,
     normal_loop_depth: usize,
+    return_scope: ReturnScope,
     computation_depth: usize,
 }
 
@@ -11695,6 +11711,7 @@ struct Checker<'a> {
     kinds: BTreeMap<String, usize>,
     next_local: usize,
     normal_loop_depth: usize,
+    return_scope: ReturnScope,
     computation_depth: usize,
     /// W38, W43: the expected types of the last expressions that `last_value` is checking. An implicit
     /// body that takes one of them runs directly, as it does for the `unit` it stood for before.

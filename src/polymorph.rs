@@ -500,6 +500,8 @@ pub(super) fn require_concrete(ty: &Type, span: Span) -> Result<(), Diagnostic> 
 pub(super) struct Inference {
     solutions: Vec<Option<Type>>,
     defaults: BTreeMap<usize, Type>,
+    /// Open type variables produced for diverging `return` expressions, defaulted to `unit` if unconstrained (B11).
+    diverging_defaults: BTreeSet<usize>,
     /// While `Inference::unifies` runs, the variables that `unify` solved, which it opens again.
     trial: Option<Vec<usize>>,
     /// Whether a mismatch has no message: `matching_instance` tries the instances of a class and
@@ -898,6 +900,8 @@ impl Inference {
         }
         self.solutions.truncate(mark.solutions_len);
         self.defaults.retain(|&id, _| id < mark.solutions_len);
+        self.diverging_defaults
+            .retain(|&id| id < mark.solutions_len);
         // The variables after the mark give their numbers to the next ones.
         self.literal_roots.retain(|&id| id < mark.solutions_len);
         self.literal_sites.retain(|&id, _| id < mark.solutions_len);
@@ -1015,10 +1019,23 @@ impl Inference {
             .map(|(_, default)| default.clone())
     }
 
+    pub(super) fn fresh_diverging(&mut self) -> Type {
+        let ty = self.fresh();
+        if let Type::Infer(id) = ty {
+            self.diverging_defaults.insert(id);
+        }
+        ty
+    }
+
     fn apply_defaults(&mut self) {
         for (id, default) in self.defaults.clone() {
             if let Type::Infer(root) = self.resolve(&Type::Infer(id)) {
                 self.solutions[root] = Some(default);
+            }
+        }
+        for id in self.diverging_defaults.clone() {
+            if let Type::Infer(root) = self.resolve(&Type::Infer(id)) {
+                self.solutions[root] = Some(Type::Unit);
             }
         }
     }

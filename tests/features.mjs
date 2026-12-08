@@ -4640,6 +4640,10 @@ const suites = {
       ["while_let_drop_and_iter", [3n], 1001n + 5n + 203n + 1296n],
       // limit = 100: step 0 (tag 1 + inner 1000), step 1 ("x" -> continue, tag 10), step 2 ("" fails `when`, tag 100) -> dropped = 1111; lengths = 5.
       ["while_let_drop_and_iter", [100n], 1111n + 5n + 203n + 1296n],
+      // B11: stop_at=2 -> iter 1 drops 2; iter 2 drops 3, 2, 1 (before_kept_drop=2321), kept.tag=9, (77+23)/100=1 -> 232191.
+      ["early_return_drop_and_temps", [2n], 232191n],
+      // stop_at=99 -> 3 iters drop 2,2,2, outer drops 1 (before_kept_drop=2221), kept.tag=8 -> 222181.
+      ["early_return_drop_and_temps", [99n], 222181n],
     ],
   },
   // NC17 / NC18: edition 2028 inclusive range family, `^k`, and 1D Tensor slices against BigInt reference.

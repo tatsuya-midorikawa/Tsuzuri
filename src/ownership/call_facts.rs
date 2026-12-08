@@ -768,6 +768,26 @@ pub(in crate::ownership) fn returned_parameters(
     if function.region_slots.is_some() || !matches!(function.body.ty, Type::Reference(..)) {
         return None;
     }
+    let mut has_return = false;
+    let mut scan = vec![&function.body];
+    while let Some(node) = scan.pop() {
+        match &node.kind {
+            E::Lambda { .. } => continue,
+            E::Return(_) => {
+                has_return = true;
+                break;
+            }
+            _ => {
+                let _ = node.try_for_each_child(&mut |child| {
+                    scan.push(child);
+                    Ok(())
+                });
+            }
+        }
+    }
+    if has_return {
+        return None;
+    }
     let mut returned = BTreeSet::new();
     let mut pending = vec![&function.body];
     while let Some(expression) = pending.pop() {
@@ -2894,6 +2914,7 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::Unit
                 | E::Break
                 | E::Continue
+                | E::Return(_)
                 | E::Local(_)
                 | E::Static(_)
                 | E::Function(_)
@@ -3247,12 +3268,9 @@ pub(in crate::ownership) fn check_facts(
     if stores {
         checker.stores = Some(StoreFacts::default());
     }
-    // The body's value goes to the caller, which applies the drop hook where it keeps it.
-    checker.bound_next = true;
-    let evaluated = checker.eval_root(&function.body).map(|mut result| {
-        checker.absorb_hidden(0, &mut result, &function.body.ty, Some(&function.body));
-        result
-    });
+    let evaluated = checker
+        .eval_function_body(&function.body)
+        .map(|(result, _)| result);
     let result = match evaluated {
         Ok(result) if checker.recovered.is_empty() && checker.deferred.is_empty() => result,
         _ => {
@@ -4126,6 +4144,7 @@ pub(in crate::ownership) fn hidden_parameters(
                 }
                 escaping.push(value);
             }
+            E::Return(value) => escaping.push(value),
             E::Call(callee, arguments) if stores(callee) => {
                 for argument in arguments {
                     hiding.push(mentioned(argument));
@@ -4338,6 +4357,7 @@ pub(in crate::ownership) struct OwnerScan<'m, 'f> {
     /// lasts one question (`query`): a later expression may take the address of a dropped one.
     pub(in crate::ownership) lasting: Option<BTreeSet<usize>>,
     pub(in crate::ownership) scratch: BTreeMap<usize, Own>,
+    pub(in crate::ownership) returned: Own,
     /// How many expressions the scan has looked at (`own_uncached`), for the tests of its cost.
     pub(in crate::ownership) visits: usize,
 }
@@ -4357,6 +4377,7 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
             memo: BTreeMap::new(),
             lasting: None,
             scratch: BTreeMap::new(),
+            returned: Own::default(),
             visits: 0,
         }
     }
@@ -4649,6 +4670,11 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                 let parts: Vec<&TypedExpr> = bound.iter().chain([&**left]).collect();
                 self.call(callee, &parts)
             }
+            E::Return(value) => {
+                let r = self.own(value);
+                self.returned.join(r);
+                Own::default()
+            }
             _ => {
                 self.walk(expression);
                 Own::fresh()
@@ -4759,6 +4785,10 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                 self.walk(body);
             }
             E::Lambda { .. } => {}
+            E::Return(value) => {
+                let r = self.own(value);
+                self.returned.join(r);
+            }
             _ => {
                 for child in expression.children() {
                     self.walk(child);
@@ -4828,7 +4858,8 @@ pub(in crate::ownership) fn owner_facts_counted(module: &CheckedModule) -> (Vec<
                 .map(|(index, parameter)| (parameter.id, index));
             let mut scan = OwnerScan::new(module, &facts, parameters);
             scan.owner_types = std::mem::take(&mut owner_types);
-            let found = scan.own(&function.body);
+            let mut found = scan.own(&function.body);
+            found.join(scan.returned);
             owner_types = scan.owner_types;
             found
         };

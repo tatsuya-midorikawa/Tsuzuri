@@ -1,6 +1,27 @@
 use super::*;
 
 impl<'a, 'run> Checker<'a, 'run> {
+    pub(in crate::ownership) fn eval_function_body(
+        &mut self,
+        body: &TypedExpr,
+    ) -> Result<(Value, Vec<(Value, Span)>), Diagnostic> {
+        self.bound_next = true;
+        let mut result = self.eval_root(body)?;
+        if self.reachable {
+            self.absorb_hidden(0, &mut result, &body.ty, Some(body));
+        } else {
+            result = Value::default();
+        }
+        let exits = std::mem::take(&mut self.return_flow.exits);
+        let mut early = Vec::with_capacity(exits.len());
+        for (edge_state, edge_val, edge_span) in exits {
+            self.merge_reachable(&edge_state, true);
+            join(&mut result, edge_val.clone());
+            early.push((edge_val, edge_span));
+        }
+        Ok((result, early))
+    }
+
     pub(in crate::ownership) fn callback_returns_closed(
         &self,
         expression: &TypedExpr,
@@ -7581,16 +7602,41 @@ impl<'a, 'run> Checker<'a, 'run> {
             let loan_mark = self.loans.len();
             // A31: the drops of the temporaries of the bound value are reported at the binding.
             let mark = self.hidden_log.len();
+            let is_contract_result = local.name == "$contract.result"
+                && local.provenance == crate::syntax::Provenance::Generated;
+            let outer_return_flow = is_contract_result.then(|| {
+                let outer_locals = self.state.locals.keys().copied().collect();
+                std::mem::replace(
+                    &mut self.return_flow,
+                    control::ReturnFlow {
+                        locals: outer_locals,
+                        exits: Vec::new(),
+                    },
+                )
+            });
             let site = self.drop_site.replace(local.span);
             self.bound_next = true;
             self.stmt_temps.push(Vec::new());
             let value_result = self.eval(value, Use::Consume, &after);
             let init_temps = self.stmt_temps.pop().unwrap_or_default();
             self.drop_site = site;
+            let inner_exits = outer_return_flow
+                .map(|outer| std::mem::replace(&mut self.return_flow, outer).exits);
             if binding_guard.is_some() {
                 self.held.pop();
             }
             let mut value_result = value_result?;
+            if let Some(exits) = inner_exits {
+                if self.reachable {
+                    self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
+                } else {
+                    value_result = Value::default();
+                }
+                for (edge_state, edge_val, _) in exits {
+                    self.merge_reachable(&edge_state, true);
+                    join(&mut value_result, edge_val);
+                }
+            }
             if is_compound_rhs && let Some((_, _, _, Some(overlap_help))) = &compound_block_meta {
                 for lid in loan_mark..self.loans.len() {
                     self.compound_guard_help
@@ -7600,7 +7646,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             // A31: an immutable local bound to a reference that points at its loans' places.
             self.note_pointing(local, value, &value_result);
-            self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
+            if !is_contract_result {
+                self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
+            }
             self.drop_stores(&value_result, &local.ty, local.span, None, Some(value));
             let bound_escape = (local.provenance == crate::syntax::Provenance::User
                 && local.name != "_")
@@ -9879,6 +9927,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::Break | E::Continue => {
                 self.eval_loop_jump(matches!(expression.kind, E::Break), expression.span)?;
+            }
+            E::Return(value) => {
+                result = self.eval_return(value, &during, expression.span)?;
             }
             E::Checked(value) => {
                 result = self.eval(value, Use::Consume, &during)?;

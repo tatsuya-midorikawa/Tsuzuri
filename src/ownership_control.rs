@@ -332,6 +332,13 @@ pub(super) struct TryFlow<'a> {
     raises: Vec<State<'a>>,
 }
 
+/// The states and returned values at which control leaves a function body (or `$contract.result`)
+/// via early `return` (B11).
+pub(super) struct ReturnFlow<'a> {
+    pub locals: BTreeSet<usize>,
+    pub exits: Vec<(State<'a>, Value, Span)>,
+}
+
 /// The bindings of an alternative of a match arm whose guard and body were checked, the state
 /// after its pattern steps, and whether that state was reachable (`eval_match`).
 type Checked<'b, 'a> = (&'b [(Local, TypedExpr)], State<'a>, bool);
@@ -531,6 +538,131 @@ impl<'a> Checker<'a, '_> {
             flow.continues.push(edge);
         }
         self.reachable = false;
+        Ok(())
+    }
+
+    pub(super) fn eval_return(
+        &mut self,
+        value_expr: &TypedExpr,
+        during: &BTreeSet<usize>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mark = self.hidden_log.len();
+        self.bound_next = true;
+        let mut returned = self.eval_scoped(value_expr, Use::Consume, during)?;
+        self.absorb_hidden(mark, &mut returned, &value_expr.ty, Some(value_expr));
+        if !self.reachable {
+            return Ok(Value::default());
+        }
+        if self.return_flow.exits.len() >= 4096 {
+            return Err(error(
+                DiagnosticKind::TooManyLoopExits,
+                "too many return exit paths; split the function body",
+                span,
+            ));
+        }
+        let locals: BTreeSet<usize> = self
+            .state
+            .locals
+            .keys()
+            .copied()
+            .filter(|id| !self.return_flow.locals.contains(id))
+            .collect();
+        let saved = self.state.clone();
+        // A31: check drop order across all locals dropped at this return (including parameters
+        // when returning directly from the function, after all body locals).
+        let exiting_function = self.return_flow.locals.iter().all(|id| {
+            self.declarations
+                .get(id)
+                .is_some_and(|d| self.external.contains(&(usize::MAX - d.id)))
+        });
+        let all_dropped: BTreeSet<usize> = if exiting_function {
+            self.state.locals.keys().copied().collect()
+        } else {
+            locals.clone()
+        };
+        self.check_exit_drop_order(&all_dropped, span)?;
+        self.finish_return_scope(&locals, &returned, span)?;
+        let edge = std::mem::replace(&mut self.state, saved);
+        self.return_flow.exits.push((edge, returned, span));
+        self.reachable = false;
+        Ok(Value::default())
+    }
+
+    fn finish_return_scope(
+        &mut self,
+        ids: &BTreeSet<usize>,
+        returned: &Value,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if let Some(loan) = returned
+            .loans
+            .iter()
+            .find(|id| ids.contains(&self.loans[**id].place.root))
+        {
+            if !self.reported.contains(&self.loans[*loan].place.root) {
+                let diagnostic = error(
+                    DiagnosticKind::TaskResultRetainsBorrow,
+                    "cannot return a reference to a local value",
+                    span,
+                );
+                return Err(self
+                    .escape(
+                        *loan,
+                        span,
+                        "'{name}' is declared here and is dropped when the function returns",
+                        diagnostic,
+                    )
+                    .with_help(
+                        "return the value itself, or return a reference that comes from a reference parameter",
+                    ));
+            }
+        }
+        if let Some(loan) = self
+            .state
+            .locals
+            .iter()
+            .filter(|(id, _)| !ids.contains(id))
+            .flat_map(|(_, (_, value))| value.loans.iter())
+            .find(|loan| ids.contains(&self.loans[**loan].place.root))
+        {
+            if !self.reported.contains(&self.loans[*loan].place.root) {
+                return Err(self
+                    .escape(
+                        *loan,
+                        span,
+                        "'{name}' is declared here and dropped before the enclosing scope",
+                        error(
+                            DiagnosticKind::BorrowOutlivesBlock,
+                            "borrowed value does not live long enough to leave this scope",
+                            span,
+                        ),
+                    )
+                    .with_help(
+                        "move or copy the value instead of keeping a reference to it across 'return'",
+                    ));
+            }
+        }
+        if self.events.is_some() {
+            let mut order: Vec<(usize, usize)> = ids
+                .iter()
+                .filter_map(|id| self.binding_order.get(id).map(|at| (*at, *id)))
+                .collect();
+            order.sort_unstable();
+            let ordered: Vec<usize> = order.into_iter().map(|(_, id)| id).collect();
+            self.drop_events(&ordered, span);
+        }
+        for id in ids {
+            self.state.locals.remove(id);
+            self.state.aliases.remove(id);
+        }
+        self.state
+            .moved
+            .retain(|place, _| !ids.contains(&place.root));
+        self.state.moved_always.retain(|id| !ids.contains(id));
+        self.state
+            .generic_moves
+            .retain(|place, _| !ids.contains(&place.root));
         Ok(())
     }
 
@@ -779,7 +911,9 @@ impl<'a> Checker<'a, '_> {
             iteration_loans: self.growth_stats.is_some().then(Vec::new),
             ..LoanGrowth::default()
         };
+        let return_base = self.return_flow.exits.len();
         for iteration in 0..=crate::syntax::MAX_NESTING {
+            self.return_flow.exits.truncate(return_base);
             let before = self.loop_summary();
             let made_before = self.loans.len();
             self.reachable = entry_reachable;

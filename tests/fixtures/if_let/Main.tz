@@ -137,3 +137,47 @@ fn while_let_drop_and_iter limit =
     let _ = io_act
     dropped + lengths + parsed + CONST_WHILE_LET
 
+record OrderLog {
+    trace: Rc<Atomic<i64>>,
+    tag: i64
+}
+
+instance Drop<OrderLog> {
+    fn drop self =
+        let cell = Rc.get (ref self.trace)
+        let cur = Atomic.load cell
+        Atomic.store cell (cur * 10 + self.tag)
+}
+
+def make_order :: ref Rc<Atomic<i64>> -> own i64 -> OrderLog
+fn make_order trace tag = OrderLog { trace: Rc.share trace, tag: tag }
+
+def run_early_order :: ref Rc<Atomic<i64>> -> own i64 -> OrderLog
+fn run_early_order trace stop_at =
+    let _outer = make_order trace 1
+    for i in 1 ..= 3 do
+        let _iter = make_order trace 2
+        if i == stop_at then
+            let _inner = make_order trace 3
+            let kept = make_order trace 9
+            return kept
+    make_order trace 8
+
+def discard_temp :: own string -> own i64 -> i64
+fn discard_temp _s n = n
+
+export def early_return_drop_and_temps :: own i64 -> i64
+fn early_return_drop_and_temps stop_at =
+    let trace = Rc.new (Atomic.create 0i64)
+    let kept = run_early_order (ref trace) stop_at
+    let before_kept_drop = Atomic.load (Rc.get (ref trace))
+    let kept_tag = kept.tag
+    let mid_temp = (\k -> discard_temp ("ab" + "cd") (if k > 0 then return 77 else 0)) 1
+    let from_for = (\() ->
+        for s in new ["he" + "llo", "wo" + "rld"] do
+            if s.length == 5 then return 23
+        0
+    ) ()
+    before_kept_drop * 100 + kept_tag * 10 + (mid_temp + from_for) / 100
+
+

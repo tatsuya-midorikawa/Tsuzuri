@@ -878,3 +878,31 @@ fn requires_keeps_the_self_tail_call() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn b11_early_return_checks_ensures_and_runs_on_fast_backend() {
+    let broken_early = project(
+        "b11-ensures-fail",
+        "def bad_early :: i64 -> i64 = \\x ->\n    @ensures \\r -> r >= 0\n    if x < 0 then return x\n    x\ndef main :: unit -> i32 = \\() -> bad_early (-3) as i32\n",
+    );
+    let run = tsuzuri(&["run", "--contracts", "check"], &broken_early);
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("trap: contract ensures failed at"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(broken_early);
+
+    let valid_early = project(
+        "b11-ensures-fast",
+        "def abs_early :: i64 -> string -> i64 = \\x label ->\n    @ensures \\r -> r >= label.length\n    let local = label + \"!\"\n    if x < 0 then return (-x) + local.length\n    x + local.length\ndef main :: unit -> i32 = \\() -> (abs_early (-10) \"ok\" - 13) as i32\n",
+    );
+    let ok = tsuzuri(&["run", "--contracts", "check"], &valid_early);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let _ = std::fs::remove_dir_all(valid_early);
+}

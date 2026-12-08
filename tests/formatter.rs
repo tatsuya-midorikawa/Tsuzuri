@@ -1084,3 +1084,16 @@ fn a44_formats_byte_string_and_array_rest_patterns_idempotently() {
         );
     }
 }
+
+#[test]
+fn b11_formats_early_return_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "def guard_check :: bool -> i64 -> bool = \\flag n ->\n    if n < 0 then\n        return !flag\n    flag\n",
+            "def finish_early :: bool -> unit = \\stop ->\n    if stop then\n        return\n    ()\n",
+            "def in_comp :: Maybe<i64> -> Maybe<i64> = \\m ->\n    Maybe {\n        return! m\n    }\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+    }
+}

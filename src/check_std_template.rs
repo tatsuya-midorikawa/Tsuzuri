@@ -477,7 +477,8 @@ impl StdRemap {
             | TypedExprKind::FromEnd { offset: inner, .. }
             | TypedExprKind::UnionTag(inner)
             | TypedExprKind::UnionPayload { value: inner, .. }
-            | TypedExprKind::Checked(inner) => self.remap_expr(inner),
+            | TypedExprKind::Checked(inner)
+            | TypedExprKind::Return(inner) => self.remap_expr(inner),
             TypedExprKind::Binary(_, left, right)
             | TypedExprKind::NewArray(left, right)
             | TypedExprKind::NewList(left, right)

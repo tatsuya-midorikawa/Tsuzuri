@@ -69,6 +69,7 @@ pub(crate) fn bears_facts(kind: &TypedExprKind) -> bool {
         | Unit
         | Break
         | Continue
+        | Return(_)
         | Local(_)
         | Static(_)
         | GenericInteger(..)

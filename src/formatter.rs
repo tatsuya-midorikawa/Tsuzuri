@@ -928,6 +928,7 @@ fn spacing(
         return separated;
     }
     if current.kind == Bang
+        && !hints.prefixes.contains(&current.span.start)
         && (matches!(previous.kind, Let | Do | Return | Yield)
             || matches!(&previous.kind, Ident(name) if name == "use"))
     {
@@ -1265,6 +1266,11 @@ impl Canonical {
             | Borrow(value, ..)
             | Dereference(value, _)
             | FromEnd(value) => self.expression(value),
+            Return(value) => {
+                if let Some(value) = value {
+                    self.expression(value);
+                }
+            }
             Binary(_, left, right)
             | Index(left, right)
             | Assign(left, right)

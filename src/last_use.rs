@@ -35,6 +35,7 @@ impl LastUses {
             b3_roots: BTreeMap::new(),
             call_borrowed_roots: BTreeMap::new(),
             loops: Vec::new(),
+            return_live: Live::new(),
             recording: true,
             reads: BTreeMap::new(),
             bindings: BTreeMap::new(),
@@ -209,6 +210,7 @@ struct Analysis<'a> {
     b3_roots: BTreeMap<usize, Live>,
     call_borrowed_roots: BTreeMap<usize, Live>,
     loops: Vec<LoopContext>,
+    return_live: Live,
     recording: bool,
     reads: BTreeMap<ReadKey, bool>,
     bindings: BTreeMap<SpanKey, bool>,
@@ -587,6 +589,9 @@ impl Analysis<'_> {
                         live.extend(&context.head);
                     }
                 }
+                TypedExprKind::Return(_) => {
+                    live.extend(&self.return_live);
+                }
                 _ => {}
             }
             // An opaque match must veto colliding binding spans too.
@@ -701,7 +706,15 @@ impl Analysis<'_> {
                 self.visit(result, live, depth + 1);
                 for (local, value) in bindings.iter().rev() {
                     live.remove(&local.id);
-                    self.visit(value, live, depth + 1);
+                    if local.name == "$contract.result"
+                        && local.provenance == crate::syntax::Provenance::Generated
+                    {
+                        let saved = std::mem::replace(&mut self.return_live, live.clone());
+                        self.visit(value, live, depth + 1);
+                        self.return_live = saved;
+                    } else {
+                        self.visit(value, live, depth + 1);
+                    }
                 }
             }
             If {
@@ -749,6 +762,10 @@ impl Analysis<'_> {
                     }
                     .clone();
                 }
+            }
+            Return(value) => {
+                *live = self.return_live.clone();
+                self.visit(value, live, depth + 1);
             }
             Match { local, value, arms } => {
                 let exit = live.clone();

@@ -25,6 +25,7 @@ impl<'a> Checker<'a> {
             kinds: BTreeMap::new(),
             next_local: 0,
             normal_loop_depth: 0,
+            return_scope: ReturnScope::OutsideFunction,
             computation_depth: 0,
             last_value_hints: Vec::new(),
             undecided_borrows: Vec::new(),
@@ -563,6 +564,7 @@ impl<'a> Checker<'a> {
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
             normal_loop_depth: self.normal_loop_depth,
+            return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
         };
         // Continuations must not retain the large value-checking frame at every recursive step.
@@ -578,8 +580,11 @@ impl<'a> Checker<'a> {
             }
             ExprKind::ComputationBoundary(ref body) => {
                 let outer = std::mem::take(&mut self.normal_loop_depth);
+                let outer_return =
+                    std::mem::replace(&mut self.return_scope, ReturnScope::ComputationBoundary);
                 self.soft_hint_class = soft;
                 let result = self.expression(body, expected);
+                self.return_scope = outer_return;
                 self.normal_loop_depth = outer;
                 result
             }
@@ -628,6 +633,7 @@ impl<'a> Checker<'a> {
             Err(error) if self.recovering => {
                 self.scopes.truncate(mark.scopes);
                 self.normal_loop_depth = mark.normal_loop_depth;
+                self.return_scope = mark.return_scope;
                 self.computation_depth = mark.computation_depth;
                 self.recover_expression(error, span)
             }
@@ -2401,6 +2407,51 @@ impl<'a> Checker<'a> {
                     "'^' counts from the end only at the start of an index or a slice bound, as in 'xs[^0]' or 'ref xs[1..^1]'",
                     expression.span,
                 ));
+            }
+            ExprKind::Return(value) => {
+                let target = match &self.return_scope {
+                    ReturnScope::Target(ty) => ty.clone(),
+                    ReturnScope::OutsideFunction => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::JumpOutsideLoop,
+                            "return can only be used inside a function or lambda body",
+                            expression.span,
+                        ));
+                    }
+                    ReturnScope::ComputationBoundary => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::JumpOutsideLoop,
+                            "return cannot cross a computation expression boundary; use the builder's 'return' statement at computation level or wrap in a lambda",
+                            expression.span,
+                        ));
+                    }
+                    ReturnScope::TryFinally => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::JumpOutsideLoop,
+                            "return cannot leave a 'try' block that has a 'finally' clause; record the result and return after 'try'",
+                            expression.span,
+                        ));
+                    }
+                };
+                let returned = match value {
+                    Some(value) => self.expression(value, Some(&target))?,
+                    None => {
+                        self.same(&Type::Unit, &target, expression.span)?;
+                        TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Unit,
+                            span: expression.span,
+                        }
+                    }
+                };
+                let ty = self.inference.fresh_diverging();
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Return(Box::new(returned)),
+                    ty,
+                    expected,
+                    soft,
+                    expression.span,
+                );
             }
             ExprKind::Break | ExprKind::Continue => {
                 let breaking = matches!(expression.kind, ExprKind::Break);
@@ -5053,6 +5104,7 @@ impl<'a> Checker<'a> {
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
             normal_loop_depth: self.normal_loop_depth,
+            return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
         };
         let result = self.lambda(names, body, Some(expected), span, LambdaKind::Owned, &[]);
@@ -5067,6 +5119,7 @@ impl<'a> Checker<'a> {
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
             normal_loop_depth: self.normal_loop_depth,
+            return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
         };
         let result = match expression.kind {
@@ -8197,6 +8250,7 @@ impl<'a> Checker<'a> {
             open_locals_len: self.open_locals.len(),
             next_local: self.next_local,
             normal_loop_depth: self.normal_loop_depth,
+            return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
             undecided_borrows_len: self.undecided_borrows.len(),
             undecided_compound_targets_len: self.undecided_compound_targets.len(),
@@ -8258,6 +8312,7 @@ impl<'a> Checker<'a> {
             self.next_local = limit;
         }
         self.normal_loop_depth = mark.normal_loop_depth;
+        self.return_scope = mark.return_scope;
         self.computation_depth = mark.computation_depth;
         self.undecided_borrows.truncate(mark.undecided_borrows_len);
         self.undecided_compound_targets

@@ -90,6 +90,92 @@ pub(super) fn unused_locals(
         .collect()
 }
 
+/// `W1003` at the first unreachable statement after a `return` in a block (B11).
+pub(super) fn unreachable_statements(function: &CheckedFunction) -> Vec<Diagnostic> {
+    fn definitely_returns(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Return(_) => true,
+            TypedExprKind::Block { bindings, result } => {
+                bindings.iter().any(|(_, value)| definitely_returns(value))
+                    || definitely_returns(result)
+            }
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => definitely_returns(then_branch) && definitely_returns(else_branch),
+            TypedExprKind::Match { arms, .. } => {
+                !arms.is_empty()
+                    && arms
+                        .iter()
+                        .all(|arm| arm.guard.is_none() && definitely_returns(&arm.body))
+            }
+            _ => false,
+        }
+    }
+
+    fn walk(expr: &TypedExpr, out: &mut Vec<Diagnostic>) {
+        if let TypedExprKind::Block { bindings, result } = &expr.kind {
+            let mut returned_at: Option<Span> = None;
+            let mut warned = false;
+            for (local, value) in bindings {
+                walk(value, out);
+                if !warned && returned_at.is_some() {
+                    if local.provenance == Provenance::User {
+                        out.push(Diagnostic::of(
+                            DiagnosticKind::UnreachableMatchArm,
+                            "unreachable statement after 'return'; remove it or move it before 'return'",
+                            local.span.through(value.span),
+                        ));
+                        warned = true;
+                    } else if !local.name.starts_with('$') && value.span != Span::default() {
+                        out.push(Diagnostic::of(
+                            DiagnosticKind::UnreachableMatchArm,
+                            "unreachable statement after 'return'; remove it or move it before 'return'",
+                            value.span,
+                        ));
+                        warned = true;
+                    }
+                }
+                if returned_at.is_none()
+                    && local.name != "$contract.result"
+                    && definitely_returns(value)
+                {
+                    returned_at = Some(value.span);
+                }
+            }
+            walk(result, out);
+            if !warned && returned_at.is_some() {
+                let synthesized_unit = matches!(result.kind, TypedExprKind::Unit)
+                    && (result.span == expr.span
+                        || result.span.end.saturating_sub(result.span.start) < 2);
+                let synthesized_contract = matches!(result.kind, TypedExprKind::Local(_))
+                    && bindings.iter().any(|(l, _)| l.name == "$contract.result");
+                if !synthesized_unit && !synthesized_contract && result.span != Span::default() {
+                    out.push(Diagnostic::of(
+                        DiagnosticKind::UnreachableMatchArm,
+                        "unreachable statement after 'return'; remove it or move it before 'return'",
+                        result.span,
+                    ));
+                }
+            }
+            return;
+        }
+        for child in expr.children() {
+            walk(child, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    if function.origin.provenance == Provenance::User
+        || function.origin.test.is_some()
+        || function.origin.bench.is_some()
+    {
+        walk(&function.body, &mut out);
+    }
+    out
+}
+
 /// The locals that a body mentions. A `let rec` function that only its own group's bodies mention
 /// is unused unless a used function of the group calls it (B09), so those mentions are kept as
 /// calls between the functions.
@@ -222,6 +308,7 @@ fn collect_locals<'a>(
         | Unit
         | Break
         | Continue
+        | Return(_)
         | Function(_)
         | GenericFunction(..)
         | Method(..)
@@ -713,6 +800,11 @@ impl TypeReferences<'_> {
             | Borrow(value, ..)
             | Dereference(value, _)
             | FromEnd(value) => self.expression(value),
+            Return(value) => {
+                if let Some(value) = value {
+                    self.expression(value);
+                }
+            }
             Binary(_, left, right)
             | Index(left, right)
             | Assign(left, right)

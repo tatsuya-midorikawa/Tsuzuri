@@ -189,7 +189,11 @@ impl Checker<'_> {
             .iter()
             .filter(|clause| clause.kind == ContractKind::Requires)
         {
-            let condition = self.contract_condition(&clause.condition)?;
+            let outer_return =
+                std::mem::replace(&mut self.return_scope, ReturnScope::OutsideFunction);
+            let condition = self.contract_condition(&clause.condition);
+            self.return_scope = outer_return;
+            let condition = condition?;
             bindings.push(self.contract_call(Builtin::ContractRequires, condition, clause.span));
             shape.requires += 1;
         }
@@ -233,7 +237,11 @@ impl Checker<'_> {
                         operand.span,
                     ));
                 }
-                let value = self.expression(operand, None)?;
+                let outer_return =
+                    std::mem::replace(&mut self.return_scope, ReturnScope::OutsideFunction);
+                let value = self.expression(operand, None);
+                self.return_scope = outer_return;
+                let value = value?;
                 let ty = self.inference.resolve(&value.ty);
                 if !ty.is_copy(&self.types) || ty.needs_drop(&self.types) || ty.contains_reference()
                 {
@@ -310,7 +318,10 @@ impl Checker<'_> {
                         .insert(binder.text.clone(), result.clone());
                 }
                 let outer = std::mem::replace(&mut self.old_locals, old_locals.clone());
+                let outer_return =
+                    std::mem::replace(&mut self.return_scope, ReturnScope::OutsideFunction);
                 let checked = self.contract_condition(&clause.condition);
+                self.return_scope = outer_return;
                 self.old_locals = outer;
                 self.scopes.pop();
                 ensures.push(self.contract_call(Builtin::ContractEnsures, checked?, clause.span));

@@ -587,6 +587,7 @@ impl<'a> Translator<'a> {
             K::StructuralDisplay(_) | K::Interpolated(_) => {
                 Err(unsupported("a text conversion", span))
             }
+            K::Return(_) => Err(unsupported("an early return", span)),
             K::Break | K::Continue | K::While { .. } | K::ForRange { .. } | K::ForEach { .. } => {
                 Err(unsupported("a loop", span))
             }

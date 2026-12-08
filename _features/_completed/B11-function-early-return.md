@@ -5,12 +5,12 @@
 | ID | B11 |
 | 優先度 | P2（エラー判定や途中終了の多いパーサ・検索・状態機械のネストとフラグ変数を大幅に減らせる） |
 | 規模 | M |
-| 依存 | [B03](_completed/B03-break-continue.md), [B07](_completed/B07-user-drop.md) |
-| 後続 | – |
-| 関連 | [B02](_completed/B02-result-propagation.md), [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [A21](_completed/A21-contracts-requires-ensures.md) |
-| 状態 | todo |
+| 依存 | [B03](B03-break-continue.md), [B07](B07-user-drop.md) |
+| 後続 | [B15](../B15-let-else-diverging-guard-binding.md) |
+| 関連 | [B02](B02-result-propagation.md), [A31](A31-in-place-writes-keep-stored-borrows.md), [A21](A21-contracts-requires-ensures.md) |
+| 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
-| 承認 | 要確認（構文の選択: 通常関数での `return expr` 解禁とコンピュテーション式内 `return` の棲み分け、および D-10 との関係の確認） |
+| 承認 | 承認済み（2026-12-09、案 1 `return [expr]` の通常関数・ラムダ解禁、コンピュテーション式境界 `ComputationBoundary` での分離、および D-10 厳守を採用） |
 | 改善する劣位 | 現在 `return` がコンピュテーション式専用のため、通常関数内のループ・分岐からの早期脱出ができず、`done`・`err` の可変フラグと深い `if`/`while` ネストを強いられ、コード量増と不要な PHI ノードの原因になる |
 | 主な影響ファイル | `src/parser.rs`, `src/check/checker_expr.rs`, `src/ownership/checker_body.rs`, `src/llvm_control.rs`, `src/effects.rs`, `tests/control.rs`, `tests/ownership.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -21,9 +21,9 @@
 ## 現状
 
 - 現在 `return` キーワードはコンピュテーション式（`IO { ... }`, `Result { ... }` 等）の `B.Return` 展開専用であり、通常の関数内で `return expr` を書くと `E1003`（`help: write a choice in a computation expression as 'if c { return a } else { return b }'`）として拒否される。
-- `Result { let! ... }`（[B02](_completed/B02-result-propagation.md)）は `Result` 値同士の短絡合成には有効だが、`while` ループ内で可変ローカルを更新しながら途中でエラー・成功値を返す低レベルパーサや検索ループ（例: `Matchfinder.lz_extend` や `Inflate.inflate_block`）ではビルダー展開と相性が悪く使えない。
+- `Result { let! ... }`（[B02](B02-result-propagation.md)）は `Result` 値同士の短絡合成には有効だが、`while` ループ内で可変ローカルを更新しながら途中でエラー・成功値を返す低レベルパーサや検索ループ（例: `Matchfinder.lz_extend` や `Inflate.inflate_block`）ではビルダー展開と相性が悪く使えない。
 - 今回の DEFLATE 実装では、`Matchfinder.lz_extend`・`Inflate.build_decode_table`・`Inflate.read_dynamic_header`・`Inflate.inflate_block`・`Inflate.decompress_into` の全箇所で `let mut done = false`, `let mut err: Maybe<DeflateError> = Maybe.None`, `while !done && ...`, `if !done then ...` のフラグ変数と深いネストを強いられ、特に `Inflate.tz` だけで約 100 行の冗長化と余分な制御フロー分岐を生んだ。
-- なお、[B03](_completed/B03-break-continue.md)（`break`/`continue`）でループ脱出時の確定的なスコープ解放と到達不能警告・所有権追跡の基盤は既に `src/llvm_control.rs`・`src/ownership/` に実装されている。
+- なお、[B03](B03-break-continue.md)（`break`/`continue`）でループ脱出時の確定的なスコープ解放と到達不能警告・所有権追跡の基盤は既に `src/llvm_control.rs`・`src/ownership/` に実装されている。
 
 ## 仕様（案）
 
@@ -57,10 +57,21 @@
 
 ## 受け入れ条件
 
-- [ ] 通常関数・ラムダ内で早期リターンが書け、多重ループ・分岐の奥から直接値を返せる。
-- [ ] 早期リターン経路での所有値解放・ユーザー `Drop` 順序・借用検査（A31）・`@ensures` 契約がすべて正しく動作する。
-- [ ] コンピュテーション式内の既存 `return` 構文の意味・診断・生成 IR が変わらない。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 通常関数・ラムダ内で早期リターンが書け、多重ループ・分岐の奥から直接値を返せる。
+- [x] 早期リターン経路での所有値解放・ユーザー `Drop` 順序・借用検査（A31）・`@ensures` 契約がすべて正しく動作する。
+- [x] コンピュテーション式内の既存 `return` 構文の意味・診断・生成 IR が変わらない。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（バッチトレイン規約に従い分割章ソース `docs/language/04-computation-and-concurrency.md`・`docs/language/05-control-and-expressions.md`・`docs/language/06-numerics-recursion-abi.md`・`docs/architecture/03-frontend-and-types.md` を更新済み）。
+
+## 実装と検証（2026-12-09）
+
+- **実装概要**:
+  - 構文解析・AST・キャッシュ・整形: `ExprKind::Return(Option<Box<Expr>>)` および `TypedExprKind::Return(Box<TypedExpr>)` を導入（`FRONTEND_FORMAT = 50`）。明示的コンピュテーション式 `Builder { ... }` および `let!`・`do!`・`return!`・`yield` 等を含む暗黙コンピュテーション式の `return`（`B.Return`）を維持しつつ、通常関数・ラムダ・直接実行本体での `return <expr>` / 単独 `return`（`unit` 返却）の解析および `return !expr` と `return! expr` のトークン隣接区別・`tsuzuri fmt` 往復一致に対応。
+  - 型検査・スコープ境界・定数評価・効果解析・警告: `ReturnScope` により最内関数／ラムダの戻り値型と単一化しつつ、`return` 式自体には発散推論変数（`fresh_diverging`、未制約時は `unit` に既定化）を付与。ビルダー生成継続クロージャには `ComputationBoundary` を配置して関数外・コンピュテーション境界越え・`try ... finally` 越え・契約条件式内の不正 `return` を `E1023` で拒否。`const def` 早期リターン（`Task::EarlyReturn`）、効果解析（無効果追加・脱出リテラル確保追跡）、同一ブロック後続文への到達不能警告 `W1003`、および `while let`（B17）脱出判定と統合。
+  - 所有権・A31 破棄順序・LLVM 下降・`@ensures`: `ReturnFlow`・`call_facts`（`OwnerScan`・`closed_returns`・借用保持解析）・`last_use` 後方生存解析を早期リターン経路へ拡張し、一時値および全活性スコープの逆順 `Drop` 解放と `@ensures` 事後条件合流ブロック（`EnsuresTarget`）を実装。
+- **検証結果**:
+  - `cargo fmt --all -- --check` および `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --lib syntax_codec`（19/19 PASS）、`--test suite_frontend`・`--test suite_ownership`・`--test suite_types` 全件 PASS
+  - `node tests/features.mjs target/debug/tsuzuri if_let`（通常および `TSUZURI_ASAN=1`）: Native / WASM × `-O0` / `-O3` 全 18 ケース PASS（`live == 0`・逆順 `Drop` トレース `2321`・一時値解放検証済み）
 
 ## 対象外
 

@@ -2878,14 +2878,21 @@ fn root_local_of_place(mut expr: &TypedExpr) -> Option<usize> {
     }
 }
 
+fn exits_by_return(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Return(_) => true,
+        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+        _ => expr.children().into_iter().any(exits_by_return),
+    }
+}
+
 fn exits_while_let(expr: &TypedExpr) -> bool {
     match &expr.kind {
-        TypedExprKind::Break => true,
+        TypedExprKind::Break | TypedExprKind::Return(_) => true,
         TypedExprKind::While { .. }
         | TypedExprKind::ForRange { .. }
-        | TypedExprKind::ForEach { .. }
-        | TypedExprKind::Lambda { .. }
-        | TypedExprKind::RoutineGo(_) => false,
+        | TypedExprKind::ForEach { .. } => exits_by_return(expr),
+        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(exits_while_let),
     }
 }

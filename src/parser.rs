@@ -4088,16 +4088,27 @@ impl Parser<'_> {
                 }
                 depth = depth.max(binding.value.depth);
                 bindings.push(binding);
-            } else if checked && matches!(self.current().kind, TokenKind::Return | TokenKind::Do) {
+            } else if checked
+                && (self.at(&TokenKind::Do)
+                    || (self.at(&TokenKind::Return)
+                        && self.tokens.get(self.position + 1).is_some_and(|next| {
+                            next.kind == TokenKind::Bang
+                                && next.span.start == self.current().span.end
+                        })))
+            {
                 return Err(self.error_of(
                     DiagnosticKind::MisplacedCheckedAttribute,
                     "@checked applies to a let or expression statement in a block",
                 ));
-            } else if first.is_none() && self.at(&TokenKind::Return) {
-                // TZ12: the end of a `task { }` was the last place outside a computation expression.
+            } else if first.is_none()
+                && self.at(&TokenKind::Return)
+                && self.tokens.get(self.position + 1).is_some_and(|next| {
+                    next.kind == TokenKind::Bang && next.span.start == self.current().span.end
+                })
+            {
                 return Err(self.error_of(
                     DiagnosticKind::ReturnOutsideTaskEnd,
-                    "'return' is only allowed in a computation expression; a block's value is its last expression",
+                    "'return!' is only allowed in a computation expression",
                 ));
             } else if first.is_none() && self.at(&TokenKind::Do) {
                 return Err(self.error_of(
@@ -4545,6 +4556,8 @@ impl Parser<'_> {
     fn implicit_computation_ahead(&self, indent: Option<usize>) -> bool {
         let mut depth = 0usize;
         let mut statement = true;
+        let mut statements_seen = 0usize;
+        let mut trailing_return = false;
         let mut previous_end = self.previous_end;
         for (offset, token) in self.remaining_tokens().enumerate() {
             let newline = self.source[previous_end..token.span.start].contains(['\n', '\r']);
@@ -4573,18 +4586,33 @@ impl Parser<'_> {
                 {
                     break;
                 }
-                if statement
-                    && (matches!(
-                        token.kind,
-                        TokenKind::Do | TokenKind::Return | TokenKind::Yield
-                    ) || ((matches!(token.kind, TokenKind::Let | TokenKind::Match)
-                        || self.use_binding_at(self.position + offset))
-                        && self
-                            .tokens
-                            .get(self.position + offset + 1)
-                            .is_some_and(|next| next.kind == TokenKind::Bang)))
-                {
-                    return true;
+                if statement {
+                    if matches!(token.kind, TokenKind::Do | TokenKind::Yield)
+                        || (token.kind == TokenKind::Return
+                            && self
+                                .tokens
+                                .get(self.position + offset + 1)
+                                .is_some_and(|next| {
+                                    next.kind == TokenKind::Bang
+                                        && next.span.start == token.span.end
+                                }))
+                        || ((matches!(token.kind, TokenKind::Let | TokenKind::Match)
+                            || self.use_binding_at(self.position + offset))
+                            && self
+                                .tokens
+                                .get(self.position + offset + 1)
+                                .is_some_and(|next| next.kind == TokenKind::Bang))
+                    {
+                        return true;
+                    }
+                    if token.kind == TokenKind::Return {
+                        trailing_return = statements_seen > 0;
+                    } else if token.kind != TokenKind::Semicolon {
+                        trailing_return = false;
+                    }
+                    if token.kind != TokenKind::Semicolon {
+                        statements_seen += 1;
+                    }
                 }
                 statement = token.kind == TokenKind::Semicolon;
             }
@@ -4601,7 +4629,7 @@ impl Parser<'_> {
             }
             previous_end = token.span.end;
         }
-        false
+        trailing_return
     }
 
     fn implicit_computation(
@@ -6141,6 +6169,49 @@ impl Parser<'_> {
         self.make(ExprKind::Hole(name), question.through(end), 1)
     }
 
+    /// `return [expr]`: early return from the innermost function or lambda (B11).
+    fn return_expression(
+        &mut self,
+        allow_record: bool,
+        stop_at_newline: bool,
+    ) -> Result<Expr, Diagnostic> {
+        let start = self.take().span;
+        if self.at(&TokenKind::Bang) && self.current().span.start == start.end {
+            let bang = self.take().span;
+            return Err(Diagnostic::of(
+                DiagnosticKind::ReturnOutsideTaskEnd,
+                "'return!' is only allowed in a computation expression",
+                start.through(bang),
+            ));
+        }
+        let bare = self.newline_before_current()
+            || matches!(
+                self.current().kind,
+                TokenKind::End
+                    | TokenKind::Semicolon
+                    | TokenKind::RightBrace
+                    | TokenKind::RightParen
+                    | TokenKind::RightBracket
+                    | TokenKind::RightList
+                    | TokenKind::Comma
+                    | TokenKind::Else
+                    | TokenKind::Elif
+                    | TokenKind::Then
+                    | TokenKind::Do
+                    | TokenKind::With
+            )
+            || (self.stop_at_arm && self.at(&TokenKind::Pipe))
+            || (self.in_handler
+                && matches!(&self.current().kind, TokenKind::Ident(name) if name == "finally"));
+        if bare {
+            return self.make(ExprKind::Return(None), start, 1);
+        }
+        let value = self.expression_inner(0, allow_record, stop_at_newline)?;
+        let span = start.through(value.span);
+        let depth = value.depth + 1;
+        self.make(ExprKind::Return(Some(Box::new(value))), span, depth)
+    }
+
     fn primary(&mut self, allow_record: bool, stop_at_newline: bool) -> Result<Expr, Diagnostic> {
         let start = self.current().span;
         let kind = match &self.current().kind {
@@ -6193,6 +6264,9 @@ impl Parser<'_> {
             TokenKind::Continue => {
                 self.take();
                 ExprKind::Continue
+            }
+            TokenKind::Return => {
+                return self.return_expression(allow_record, stop_at_newline);
             }
             TokenKind::TypeVariable(_) => return self.type_function_expression(),
             TokenKind::Ident(name) if name == "tzroutine" && self.tzroutine_ahead() => {

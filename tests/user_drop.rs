@@ -586,3 +586,38 @@ fn owned_call_returning_function_requires_capture_on_bound_argument() {
          fn ok =\n    let shared = Arc.new (Atomic.create 10)\n    let w = Owned.function wr_arc\n    let g = Owned.call (ref w) (Arc.share (ref shared))\n    Owned.drop w\n    g (\\() -> 20) + g (\\() -> 12) + Atomic.load (Arc.get (ref shared))\n",
     );
 }
+
+#[test]
+fn b11_early_return_ownership_borrows_and_drop_order() {
+    let consume = "def consume :: own string -> unit = \\_s -> ()\n";
+    // Moving on an early-return branch leaves the variable live on the fallthrough branch.
+    accepts(&format!(
+        "{consume}export def ok :: own bool -> i64\nfn ok c =\n    let s = String.repeat 2 (ref \"abcd\")\n    if c then {{ consume s; return 99 }}\n    s.length\n"
+    ));
+
+    // Returning a reference to a local or violating region / call_facts loan retention via early `return` is rejected!
+    rejects(
+        "export def bad :: i64\nfn bad =\n    let f = \\() -> { let local = 42; return ref local }\n    deref (f ())\n",
+        "E1013",
+        "cannot return a reference to a local value",
+    );
+    rejects(
+        "def pick { r, s } :: ref { r } i64 -> ref { s } i64 -> bool -> ref { r } i64 = \\a b first ->\n    if !first then return b\n    a\nexport def bad :: i64\nfn bad = 0\n",
+        "E1013",
+        "returned borrow does not match the declared result region",
+    );
+    // `call_facts` tracks loans returned through early `return` in unannotated helper functions:
+    rejects(
+        "def choose :: ref string -> ref string -> bool -> ref string = \\a b take_a ->\n    if take_a then return a\n    b\n\
+         export def bad :: i64\nfn bad =\n    let mut s1 = String.repeat 2 (ref \"abcd\")\n    let s2 = String.repeat 2 (ref \"wxyz\")\n    let r = choose (ref s1) (ref s2) true\n    s1 = \"replaced\"\n    String.length r\n",
+        "E1014",
+        "conflicts with a live borrow",
+    );
+    // A31 drop-order violation on early `return` when an earlier user-Drop local holds a borrow of a later local:
+    rejects(
+        "record Holder { r: ref string }\ninstance Drop<Holder> {\n    fn drop h = ignore (String.length h.r)\n}\n\
+         export def bad :: i64\nfn bad =\n    let seed = String.repeat 2 (ref \"seed\")\n    let mut holder = Holder { r: ref seed }\n    if true then\n        let inner = String.repeat 2 (ref \"temp\")\n        holder = Holder { r: ref inner }\n        return 0\n    1\n",
+        "E1013",
+        "dropped",
+    );
+}

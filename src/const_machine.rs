@@ -289,6 +289,8 @@ enum Task<'a> {
     Discard,
     /// Ends a call: the result stays, the frame goes.
     Return,
+    /// Unwinds the current `const def` frame early with the value on top of the stack (B11).
+    EarlyReturn(Span),
     /// Starts the call of a `const def` whose arguments are on the stack.
     Invoke(&'a TypedExpr),
     /// Reads an element, field, or length of a local in place; its index operands are on the stack.
@@ -499,6 +501,18 @@ impl<'a> Run<'a, '_> {
                 self.stack.truncate(frame.stack);
                 self.stack.push(result);
                 Ok(())
+            }
+            Task::EarlyReturn(span) => {
+                let result = self.pop(span)?;
+                while let Some(task) = self.tasks.pop() {
+                    if matches!(task, Task::Return) {
+                        let frame = self.frames.pop().expect("a call has a frame");
+                        self.stack.truncate(frame.stack);
+                        self.stack.push(result);
+                        return Ok(());
+                    }
+                }
+                Err(unsupported(span))
             }
             Task::Invoke(expression) => self.invoke(expression),
             Task::Place(expression) => self.read_place(expression),
@@ -747,6 +761,10 @@ impl<'a> Run<'a, '_> {
             }
             K::Break | K::Continue => {
                 return self.jump(matches!(expression.kind, K::Break), expression);
+            }
+            K::Return(value) => {
+                self.tasks.push(Task::EarlyReturn(span));
+                self.tasks.push(Task::Eval(value));
             }
             K::Assign(target, value) => {
                 if let K::Local(id) = target.kind {

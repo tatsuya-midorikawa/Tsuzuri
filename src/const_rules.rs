@@ -648,6 +648,7 @@ pub(super) fn validate_expr(
             | K::Unit
             | K::Local(_) => {}
             K::Break | K::Continue => {}
+            K::Return(value) => pending.push((value, Position::Value)),
             K::NewLiteral(value)
             | K::Construct {
                 payload: Some(value),
