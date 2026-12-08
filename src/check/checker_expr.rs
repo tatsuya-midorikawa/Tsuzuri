@@ -2641,6 +2641,7 @@ impl<'a> Checker<'a> {
                 let value = match notation {
                     Notation::Symbol => {
                         let hint = match expected {
+                            Some(reference) if reference.is_view() => None,
                             Some(reference @ Type::Reference(_, expected_mutable))
                                 if mutable == expected_mutable =>
                             {
@@ -5291,10 +5292,10 @@ impl<'a> Checker<'a> {
                 && let Type::ArrayView(wanted) = *view
                 && let Some(element) = match self.inference.resolve(&piped) {
                     Type::Reference(inner, true) => match *inner {
-                        Type::Array(element) => Some(*element),
+                        Type::Array(element) | Type::FixedArray(element, _) => Some(*element),
                         _ => None,
                     },
-                    Type::Array(element) => Some(*element),
+                    Type::Array(element) | Type::FixedArray(element, _) => Some(*element),
                     _ => None,
                 }
             {
@@ -5330,15 +5331,26 @@ impl<'a> Checker<'a> {
         let expected = self.inference.resolve(expected);
         match (&actual, &expected) {
             (_, Type::Infer(_) | Type::Error) => expected,
-            // A16: a fixed-length array keeps its type; `coerce_argument` slices it.
+            // A16 / A41: a fixed-length array keeps its type; `coerce_argument` slices it.
             (Type::FixedArray(..), Type::Reference(inner, false))
                 if matches!(**inner, Type::Array(_)) =>
+            {
+                actual
+            }
+            (Type::FixedArray(..), Type::Reference(inner, true))
+                if matches!(**inner, Type::ArrayView(_)) =>
             {
                 actual
             }
             (Type::Reference(target, _), Type::Reference(inner, false))
                 if matches!(**target, Type::FixedArray(..))
                     && matches!(**inner, Type::Array(_)) =>
+            {
+                actual
+            }
+            (Type::Reference(target, _), Type::Reference(inner, true))
+                if matches!(**target, Type::FixedArray(..))
+                    && matches!(**inner, Type::ArrayView(_)) =>
             {
                 actual
             }
@@ -5568,6 +5580,7 @@ impl<'a> Checker<'a> {
     ) -> Result<(TypedExpr, bool), Diagnostic> {
         let built_in_hint = match notation {
             Notation::Symbol => match expected {
+                Some(reference) if reference.is_view() => None,
                 Some(reference @ Type::Reference(_, expected_mutable))
                     if mutable == *expected_mutable =>
                 {
@@ -9822,17 +9835,12 @@ impl<'a> Checker<'a> {
         }
         let element = match &source.ty {
             Type::Array(element) => element.clone(),
-            // A16: the shared slice of a fixed-length array borrows its storage in place.
-            Type::FixedArray(element, _) if !mutable => {
-                self.fixed_slice_source(&source)?;
+            // A16 / A41: a slice of a fixed-length array borrows its storage in place.
+            Type::FixedArray(element, _) => {
+                if !mutable {
+                    self.fixed_slice_source(&source)?;
+                }
                 element.clone()
-            }
-            Type::FixedArray(..) => {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::SliceOfFixedArray,
-                    "a fixed-length array has no exclusive slices; replace the whole value through 'let mut', or use '[T]'",
-                    span,
-                ));
             }
             Type::List(_) | Type::Vec(_) | Type::String | Type::Utf8String => {
                 return Err(Diagnostic::of(
@@ -10046,10 +10054,10 @@ impl<'a> Checker<'a> {
         Ok((TypedExprKind::Tuple(checked), ty))
     }
 
-    /// The exclusive slice of the whole array `source`, a place of type `[T]` (C08).
+    /// The exclusive slice of the whole array `source`, a place of type `[T]` or `[T; N]` (C08, A41).
     pub(in crate::check) fn whole_view(source: TypedExpr) -> (TypedExprKind, Type) {
         let element = match &source.ty {
-            Type::Array(element) => element.clone(),
+            Type::Array(element) | Type::FixedArray(element, _) => element.clone(),
             _ => unreachable!("a whole view slices an array place"),
         };
         (
@@ -10079,7 +10087,9 @@ impl<'a> Checker<'a> {
             }
             return Ok(Self::whole_view(value));
         }
-        if expected.is_some_and(Type::is_view) && matches!(value.ty, Type::Array(_)) {
+        if expected.is_some_and(Type::is_view)
+            && matches!(value.ty, Type::Array(_) | Type::FixedArray(..))
+        {
             Self::named_slice_source(&value, value.span)?;
             return Ok(Self::whole_view(value));
         }
@@ -10095,8 +10105,8 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// The call argument conversions of exclusive slices (C08 type rule 6); `Err` hands the value
-    /// back when no conversion applies.
+    /// The call argument conversions of exclusive slices (C08 type rule 6, A41); `Err` hands the
+    /// value back when no conversion applies.
     #[inline(never)]
     pub(in crate::check) fn coerce_slice_argument(
         &mut self,
@@ -10118,17 +10128,21 @@ impl<'a> Checker<'a> {
         let converted = if matches!(**target, Type::ArrayView(_)) {
             match &actual {
                 ty if ty.is_view() => Self::whole_view(Self::reborrow_operand(value)),
-                Type::Reference(inner, true) if matches!(**inner, Type::Array(_)) => {
+                Type::Reference(inner, true)
+                    if matches!(**inner, Type::Array(_) | Type::FixedArray(..)) =>
+                {
                     Self::whole_view(Self::reborrow_operand(value))
                 }
-                Type::Reference(inner, false) if matches!(**inner, Type::Array(_)) => {
+                Type::Reference(inner, false)
+                    if matches!(**inner, Type::Array(_) | Type::FixedArray(..)) =>
+                {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MutateThroughSharedReference,
                         "cannot mutate or exclusively reborrow through a shared reference",
                         span,
                     ));
                 }
-                Type::Array(_) => {
+                Type::Array(_) | Type::FixedArray(..) => {
                     Self::require_mutable_reference(&value)?;
                     Self::named_slice_source(&value, span)?;
                     Self::whole_view(value)

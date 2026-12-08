@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), [A31](A31-in-place-writes-keep-stored-borrows.md), ([C13](C13-array-bulk-memcpy-and-copy-within.md)) |
 | 後続 | – |
-| 関連 | [A41](../A41-fixed-array-mutable-slice.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [A53](A53-top-level-view-borrow-outlives-last-use.md) |
+| 関連 | [A41](A41-fixed-array-mutable-slice.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [A53](A53-top-level-view-borrow-outlives-last-use.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `redis-rs` 1.6.0 の比較・ARM64 逆アセンブルから起票） |
 | 承認 | 委任で決定（2026-12-07。API 名は案のとおり、引数の順序は D-59 のとおり対象の `Vec` を最後） |

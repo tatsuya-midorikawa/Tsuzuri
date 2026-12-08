@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PM06](PM06-allocation-elimination.md), [PM09](PM09-stack-and-tail-calls.md), ([PR13](PR13-zero-init-array-calloc-and-memset.md)) |
 | 後続 | – |
-| 関連 | [A16](../../_features/_completed/A16-fixed-arrays.md), [A41](../../_features/A41-fixed-array-mutable-slice.md), [C17](../../_features/_completed/C17-bump-arena-scoped-allocator.md) |
+| 関連 | [A16](../../_features/_completed/A16-fixed-arrays.md), [A41](../../_features/_completed/A41-fixed-array-mutable-slice.md), [C17](../../_features/_completed/C17-bump-arena-scoped-allocator.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の `Datastar.tz` SSE チャンク組み立てにおける一時 `Array.zero_create 160` のアロケーション分析から起票） |
 | 承認 | 不要（観測される意味・長さ・境界トラップ・Drop 順序を変えない `src/llvm_escape.rs` / `src/llvm_frame.rs` の最適化拡張） |
