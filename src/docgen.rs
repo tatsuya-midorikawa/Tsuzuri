@@ -96,7 +96,15 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
             format!("[{}; {}]", type_text(element), type_text(length))
         }
         TypeExprKind::Length(length) => length.to_string(),
-        TypeExprKind::ConstExpr(expr) => format!("({})", const_expr_text(expr, false)),
+        TypeExprKind::ConstExpr(expr) => match &expr.kind {
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Unary(UnaryOp::Negate, inner)
+                if matches!(inner.kind, ExprKind::Integer(_, None)) =>
+            {
+                const_expr_text(expr, false)
+            }
+            _ => format!("({})", const_expr_text(expr, false)),
+        },
         TypeExprKind::Dyn(dyn_type) => dyn_text(dyn_type),
         TypeExprKind::Quantified(names, inner) => {
             let regions = names
@@ -267,6 +275,26 @@ fn const_expr_text(expr: &Expr, nested: bool) -> String {
                 const_expr_text(then_branch, false),
                 const_expr_text(else_branch, false)
             );
+            if nested {
+                return format!("({body})");
+            }
+            body
+        }
+        ExprKind::Call(callee, args) if !args.is_empty() => {
+            let mut parts = Vec::with_capacity(args.len() + 1);
+            parts.push(const_expr_text(callee, true));
+            for arg in args {
+                parts.push(const_expr_text(arg, true));
+            }
+            let body = parts.join(" ");
+            if nested {
+                return format!("({body})");
+            }
+            body
+        }
+        ExprKind::Call(callee, _) => format!("{}()", const_expr_text(callee, true)),
+        ExprKind::Cast(inner, ty) => {
+            let body = format!("{} as {}", const_expr_text(inner, true), type_text(ty));
             if nested {
                 return format!("({body})");
             }
@@ -494,9 +522,10 @@ fn render_declarations(program: &Program) -> String {
                 kind: TypeExprKind::Variable("T".into()),
                 span: declaration.result.span,
             });
+        let name_with_params = format!("{name}{}", parameters_text(&declaration.type_parameters));
         let mut code = signature(
             &prefix,
-            &name,
+            &name_with_params,
             &declaration.regions,
             &declaration.constraints,
             declaration.parameters.iter().map(|parameter| &parameter.ty),

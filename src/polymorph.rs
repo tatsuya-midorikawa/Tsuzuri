@@ -105,7 +105,8 @@ fn wraps_own_parameters(parameters: &[String], arguments: &[Type]) -> bool {
     let edges: Vec<Vec<(usize, bool)>> = arguments
         .iter()
         .map(|argument| {
-            let bare = matches!(argument, Type::Variable(name) if index(name).is_some());
+            let bare = matches!(argument, Type::Variable(name) if index(name).is_some())
+                || const_type_expr::is_const_type(argument);
             variables(argument)
                 .iter()
                 .filter_map(|name| index(name))
@@ -210,6 +211,7 @@ pub(super) struct Scheme {
     pub computation_builder: bool,
     pub parameter_conventions: Vec<ParameterConvention>,
     pub region_sources: Option<RegionSources>,
+    pub explicit_parameters: usize,
     pub variables: Vec<String>,
     pub constraints: Vec<Constraint>,
     pub members: Vec<MemberConstraint>,
@@ -226,6 +228,7 @@ impl Scheme {
             region_sources: None,
             pure: false,
             computation_builder: false,
+            explicit_parameters: 0,
             variables: Vec::new(),
             constraints: Vec::new(),
             members: Vec::new(),
@@ -260,7 +263,14 @@ pub(super) fn variables(ty: &Type) -> Vec<String> {
 }
 
 pub(super) fn is_unknown(ty: &Type) -> bool {
-    matches!(ty, Type::Variable(_) | Type::Infer(_)) || const_type_expr::is_open_const_expr(ty)
+    match ty {
+        Type::Infer(_) => true,
+        Type::Variable(name) => {
+            !const_type_expr::is_const_app_head(name)
+                || name.starts_with(const_type_expr::TRAP_PREFIX)
+        }
+        _ => const_type_expr::is_open_const_expr(ty),
+    }
 }
 
 pub(super) fn map_type(ty: &Type, f: &mut impl FnMut(&Type) -> Type) -> Type {
@@ -442,6 +452,11 @@ fn type_size(ty: &Type) -> Option<usize> {
         *count += 1;
         if depth > MAX_NESTING || *count > MAX_TYPE_SIZE {
             return false;
+        }
+        if const_type_expr::concrete_i64(ty).is_some()
+            || const_type_expr::concrete_bool(ty).is_some()
+        {
+            return true;
         }
         match ty {
             Type::Partial(partial) => partial
@@ -1672,6 +1687,7 @@ fn operator_instance_function(
     }
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions: Vec::new(),
         recursion: definition.recursion,
         name: Ident {
@@ -1767,6 +1783,7 @@ fn index_borrow_mut_instance_function(
 
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions,
         recursion: definition.recursion,
         name: Ident {
@@ -1856,6 +1873,7 @@ fn assign_instance_function(
 
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions,
         recursion: definition.recursion,
         name: Ident {
@@ -2015,6 +2033,7 @@ fn iterator_instance_function(
     };
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions,
         recursion: definition.recursion,
         name: Ident {
@@ -2176,6 +2195,7 @@ fn index_instance_function(
 
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions,
         recursion: definition.recursion,
         name: Ident {
@@ -2248,6 +2268,7 @@ fn instance_function(
         .collect();
     Ok(FunctionDecl {
         doc: None,
+        type_parameters: Vec::new(),
         regions: Vec::new(),
         recursion: definition.recursion,
         name: Ident {
@@ -3432,15 +3453,42 @@ impl Checker<'_> {
         ))
     }
 
-    pub(super) fn function(&mut self, id: usize, span: Span) -> (TypedExprKind, Type) {
+    pub(super) fn function(
+        &mut self,
+        id: usize,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
         let scheme = &self.signatures[id];
         if scheme.is_poisoned() {
             self.poisoned = true;
-            return (TypedExprKind::Error, Type::Error);
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        if scheme.explicit_parameters > 0 {
+            let sig_vars = variables(&scheme.signature.as_type());
+            for var in &scheme.variables[..scheme.explicit_parameters] {
+                if var.starts_with('#') && !sig_vars.contains(var) {
+                    let param = var
+                        .strip_prefix("#?")
+                        .or_else(|| var.strip_prefix('#'))
+                        .unwrap_or(var);
+                    let fn_name = self
+                        .names
+                        .declared
+                        .get(id)
+                        .map_or("function", |d| d.name.as_str());
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::TypeArgumentCount,
+                        format!(
+                            "const parameter '{param}' of '{fn_name}' cannot be inferred from arguments; specify const arguments with '{fn_name}::<...>'"
+                        ),
+                        span,
+                    ));
+                }
+            }
         }
         if scheme.variables.is_empty() {
             if self.names.constants.contains(&id) {
-                return (
+                return Ok((
                     TypedExprKind::Call(
                         Box::new(TypedExpr {
                             kind: TypedExprKind::Function(FunctionRef::User(id)),
@@ -3450,12 +3498,12 @@ impl Checker<'_> {
                         Vec::new(),
                     ),
                     scheme.signature.result.clone(),
-                );
+                ));
             }
-            return (
+            return Ok((
                 TypedExprKind::Function(FunctionRef::User(id)),
                 scheme.as_type(),
-            );
+            ));
         }
         let types: Vec<_> = scheme
             .variables
@@ -3490,10 +3538,186 @@ impl Checker<'_> {
             }
             self.call_constraints.push((constraint.class, sub_ty));
         }
-        (
+        Ok((
             TypedExprKind::GenericFunction(id, types),
             substitute(&scheme.as_type(), &substitutions),
-        )
+        ))
+    }
+
+    pub(super) fn function_with_type_args(
+        &mut self,
+        id: usize,
+        type_args: &[TypeExpr],
+        callee_span: Span,
+        full_span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if self.signatures[id].is_poisoned() {
+            self.poisoned = true;
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let fn_name = self
+            .names
+            .declared
+            .get(id)
+            .map_or("function".to_owned(), |d| d.name.clone());
+        if self.names.constants.contains(&id) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeArgumentCount,
+                format!("constant '{fn_name}' takes no type or const arguments"),
+                full_span,
+            ));
+        }
+        let explicit_count = self.signatures[id].explicit_parameters;
+        let total_vars = self.signatures[id].variables.len();
+        let expected_count = if explicit_count > 0 {
+            explicit_count
+        } else if total_vars > 0 {
+            total_vars
+        } else {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeArgumentCount,
+                format!("function '{fn_name}' takes no type or const arguments"),
+                full_span,
+            ));
+        };
+        if type_args.len() != expected_count {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeArgumentCount,
+                format!(
+                    "function '{fn_name}' expects {expected_count} type/const argument{}, found {}",
+                    if expected_count == 1 { "" } else { "s" },
+                    type_args.len()
+                ),
+                full_span,
+            ));
+        }
+        let param_vars: Vec<String> = self.signatures[id].variables[..expected_count].to_vec();
+        let mut resolved_args = Vec::with_capacity(total_vars);
+        for (param_var, arg_expr) in param_vars.iter().zip(type_args) {
+            if param_var.starts_with('#') {
+                self.reject_runtime_local_in_const_arg(arg_expr)?;
+            }
+            let mut bound = arg_expr.clone();
+            const_type_expr::bind_scoped_const_params(&mut bound, &self.type_parameters, true);
+            let ty = if param_var.starts_with("#?") {
+                const_type_expr::resolve_const_arg(
+                    &bound,
+                    const_type_expr::ExpectedConstSort::Bool,
+                    self.module,
+                    self.names,
+                )?
+            } else if param_var.starts_with('#') {
+                const_type_expr::resolve_const_arg(
+                    &bound,
+                    const_type_expr::ExpectedConstSort::I64,
+                    self.module,
+                    self.names,
+                )?
+            } else {
+                let mut type_bound = arg_expr.clone();
+                const_type_expr::bind_scoped_const_params(
+                    &mut type_bound,
+                    &self.type_parameters,
+                    false,
+                );
+                let ty = self.annotation(&type_bound)?;
+                bounded_type(&ty, arg_expr.span)?;
+                validate_size(&ty, &self.types, arg_expr.span)?;
+                ty
+            };
+            resolved_args.push(ty);
+        }
+        for _ in expected_count..total_vars {
+            resolved_args.push(self.inference.fresh());
+        }
+        let scheme = &self.signatures[id];
+        let substitutions: BTreeMap<String, Type> = scheme
+            .variables
+            .iter()
+            .cloned()
+            .zip(resolved_args.clone())
+            .collect();
+        let iterator_class = self.classes.names["Iterator"];
+        let mut pending_constraints = Vec::new();
+        for constraint in &scheme.constraints {
+            let sub_ty = substitute(&constraint.ty, &substitutions);
+            pending_constraints.push((constraint.class, sub_ty));
+        }
+        for (class_id, sub_ty) in pending_constraints {
+            if class_id == iterator_class
+                && let Type::Tuple(parts) = &sub_ty
+                && let [c_it, c_item] = parts.as_slice()
+            {
+                self.families.push(Family {
+                    kind: FamilyKind::IteratorItem,
+                    input: c_it.clone(),
+                    output: c_item.clone(),
+                    span: callee_span,
+                });
+            }
+            self.constraints.push(Constraint {
+                class: class_id,
+                ty: sub_ty.clone(),
+                span: full_span,
+            });
+            self.call_constraints.push((class_id, sub_ty));
+        }
+        let instantiated = substitute(&self.signatures[id].as_type(), &substitutions);
+        bounded_type(&instantiated, full_span)?;
+        validate_size(&instantiated, &self.types, full_span)?;
+        Ok((
+            TypedExprKind::GenericFunction(id, resolved_args),
+            instantiated,
+        ))
+    }
+
+    fn reject_runtime_local_in_const_arg(&self, arg: &TypeExpr) -> Result<(), Diagnostic> {
+        let is_scoped_const = |name: &str| {
+            self.type_parameters
+                .iter()
+                .any(|p| p.strip_prefix("#?") == Some(name) || p.strip_prefix('#') == Some(name))
+        };
+        let check_name = |name: &str, span: Span| -> Result<(), Diagnostic> {
+            if !name.contains(['.', ':'])
+                && !is_scoped_const(name)
+                && self.names.const_scalar(self.module, name, span).is_none()
+                && self.local(name).is_some()
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidLengthConstant,
+                    format!(
+                        "runtime variable '{name}' cannot be passed as a compile-time const argument; pass a literal, a 'const' binding, or an outer const parameter"
+                    ),
+                    span,
+                ));
+            }
+            Ok(())
+        };
+        match &arg.kind {
+            TypeExprKind::Named(name) => check_name(name, arg.span),
+            TypeExprKind::ConstExpr(expr) => {
+                let mut found_err = None;
+                expr.visit(&mut |sub| {
+                    if found_err.is_none()
+                        && let ExprKind::Name(ident) = &sub.kind
+                        && let Err(e) = check_name(&ident.text, ident.span)
+                    {
+                        found_err = Some(e);
+                    }
+                });
+                match found_err {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
+            }
+            TypeExprKind::Tuple(factors) => {
+                for factor in factors {
+                    self.reject_runtime_local_in_const_arg(factor)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `Display.display` as a method value whose type waits for inference.
@@ -3668,12 +3892,24 @@ impl Checker<'_> {
 
     pub(super) fn annotation(&mut self, expression: &TypeExpr) -> Result<Type, Diagnostic> {
         regions::reject_local(expression)?;
+        let mut bound_expr;
+        let target = if self.type_parameters.iter().any(|p| p.starts_with('#')) {
+            bound_expr = expression.clone();
+            const_type_expr::bind_scoped_const_params(
+                &mut bound_expr,
+                &self.type_parameters,
+                false,
+            );
+            &bound_expr
+        } else {
+            expression
+        };
         self.constraints.extend(self.classes.inline_constraints(
-            expression,
+            target,
             self.module,
             self.names,
         )?);
-        let ty = resolve_type_with_kinds(expression, self.module, self.names, &self.kinds)?;
+        let ty = resolve_type_with_kinds(target, self.module, self.names, &self.kinds)?;
         if variables(&ty)
             .iter()
             .any(|name| !self.type_parameters.contains(name))
@@ -4012,7 +4248,7 @@ pub(super) fn solve_members(
                         member.span,
                     )?;
                     if let Some(signature) = &member.signature {
-                        let (kind, mut actual) = checker.function(callee, member.span);
+                        let (kind, mut actual) = checker.function(callee, member.span)?;
                         if actual.function_purity() == Some(true)
                             && signature.function_purity() == Some(false)
                         {
@@ -4237,9 +4473,9 @@ fn expression_types(
                     f(ty, expression.span)?;
                 }
             }
-            TypedExprKind::Method(_, _, ty) | TypedExprKind::TypeFunction { receiver: ty, .. } => {
-                f(ty, expression.span)?
-            }
+            TypedExprKind::Method(_, _, ty)
+            | TypedExprKind::TypeFunction { receiver: ty, .. }
+            | TypedExprKind::ConstParam(ty) => f(ty, expression.span)?,
             TypedExprKind::Block { bindings, .. } => {
                 for (local, _) in bindings {
                     f(&mut local.ty, local.span)?;

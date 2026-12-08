@@ -1132,6 +1132,35 @@ def keep :: 'a -> 'b -> 'a
 一方、関数内部の通常のローカル `let` で束縛された関数値は単相（monomorphic）として扱われます。例えば `let f: i32 -> i32 = identity;` は i32 専用の関数値として固定され、同一の `f` を後から f64 向けに再利用することはできません。具体的な型を確定できない値は `E1015` エラーとして拒否されます。
 関数を引数に取る高階関数においても、各呼び出し位置で単一の具体的な関数型が要求されます（ランク 1 多相）。
 
+#### 関数のコンパイル時定数パラメーターと明示特殊化
+
+トップレベル関数の `def` シグネチャでは、関数名の直後の山括弧 `<...>` 内に型変数 `'a` と並んで `const NAME: i64` および `const NAME: bool` のコンパイル時定数パラメーターを宣言できます（`const` パラメーターの型が `i64`・`bool` 以外の場合は `E0002`）。
+宣言された定数パラメーターは、同じ関数のシグネチャ・局所型注釈内の固定長配列長 `[T; NAME]` や定数式 `[T; (NAME * 2)]` として使用できるほか、関数本体の式中でも `i64` または `bool` の定数値として参照できます。
+
+呼び出し側（および関数値としての参照位置）では、比較演算子 `<`・`>` との構文的曖昧性を生じないターボフィッシュ記法 `関数名::<実引数, ...>`（空白を入れずに関数名へ直結）によって型実引数およびコンパイル時定数実引数（整数・真偽値リテラル、トップレベル `const` 定数、括弧付き定数式、外側の関数の `const` パラメーター）を渡します。シグネチャの引数型に現れないスタンドアロンの `const` パラメーターを持つ関数を `::<...>` なしで参照した場合は `E1004`、実行時変数を `const` 実引数に渡した場合は `E1005`、再帰呼び出し等で特殊化総数が上限（`MAX_SPECIALIZATIONS`）を超過した場合は `E1017` で拒否されます。
+
+```text
+private def scan_kernel<const KIND: i64, const STOPS: bool> :: ref [ubyte] -> own i64 -> i64
+fn scan_kernel hay start =
+    let mut found = -1
+    let mut i = start
+    while i < hay.length && found < 0 do
+        let b = hay[i]
+        let hit =
+            if KIND == 1 then b == 0x20ubyte
+            elif KIND == 2 then b >= 0x30ubyte && b <= 0x39ubyte
+            else b != 0ubyte
+        let matched = if STOPS then hit || b >= 0x80ubyte else hit
+        if matched then found = i
+        i = i + 1
+    found
+
+let pos_space = scan_kernel::<1, false> data 0
+let pos_digit_or_nonascii = scan_kernel::<2, true> data 0
+```
+
+単相化の際、`(型実引数, 定数実引数)` の組ごとに専用関数が生成され、`if KIND == 1` や `if STOPS`、`&&`・`||`、`while false` などのコンパイル時定数条件はフロントエンド段階で畳み込まれて到達不能枝が除去されます。その結果、不要枝の局所変数・クロージャ・レジスタ圧迫・条件分岐命令は生成 IR に一切残りません。`@no_alloc`・`@no_trap` などの効果属性検査も、枝刈り後の到達可能コードに対して実行されます。
+
 `.tt` ファイルには、複数の型クラスをまとめて宣言することができます。
 
 ```text

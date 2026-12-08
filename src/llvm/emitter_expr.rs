@@ -1768,6 +1768,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             | TypedExprKind::TypeFunction { .. }
             | TypedExprKind::GenericInteger(..)
             | TypedExprKind::GenericFloat(_)
+            | TypedExprKind::ConstParam(_)
             | TypedExprKind::Error
             | TypedExprKind::BorrowOperand(_)
             | TypedExprKind::Lambda { .. }

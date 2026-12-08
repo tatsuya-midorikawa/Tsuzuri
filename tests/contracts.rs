@@ -905,4 +905,32 @@ fn b11_early_return_checks_ensures_and_runs_on_fast_backend() {
         String::from_utf8_lossy(&ok.stderr)
     );
     let _ = std::fs::remove_dir_all(valid_early);
+
+    // `--contracts test` supports early `return` (passing and failing `@ensures`), and skips
+    // const-generic functions whose const parameters do not appear in the runtime signature (`W1009`).
+    let test_early = project(
+        "b11-contracts-test-pass",
+        "def clamp_nonneg :: i64 -> i64 = \\x ->\n    @ensures \\r -> r >= 0\n    if x < 0 then return 0\n    x\ndef add_const<const N: i64> :: i64 -> i64 = \\x ->\n    @ensures \\r -> r == x + N\n    x + N\n",
+    );
+    let test_ok = tsuzuri(&["test", "--contracts", "test"], &test_early);
+    assert!(
+        test_ok.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_ok.stdout),
+        String::from_utf8_lossy(&test_ok.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&test_ok.stderr).contains("W1009"),
+        "expected W1009 for add_const<const N: i64>, got:\n{}",
+        String::from_utf8_lossy(&test_ok.stderr)
+    );
+    let _ = std::fs::remove_dir_all(test_early);
+
+    let test_early_fail = project(
+        "b11-contracts-test-fail",
+        "def bad_clamp :: i64 -> i64 = \\x ->\n    @ensures \\r -> r >= 0\n    if x < 0 then return x\n    x\n",
+    );
+    let test_fail = tsuzuri(&["test", "--contracts", "test"], &test_early_fail);
+    assert!(!test_fail.status.success());
+    let _ = std::fs::remove_dir_all(test_early_fail);
 }

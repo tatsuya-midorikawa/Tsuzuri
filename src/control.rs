@@ -2647,7 +2647,7 @@ impl Checker<'_> {
             );
             find::with_suggestions(unknown, &name.text, name.span, &self.pattern_pool())
         })?;
-        let (kind, ty) = self.function(id, name.span);
+        let (kind, ty) = self.function(id, name.span)?;
         if ty.contains_error() {
             // The recognizer's signature is poisoned, and its error is reported where it is
             // declared. The names of the payload pattern are still bound, as values of the error

@@ -2923,6 +2923,7 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::TypeFunction { .. }
                 | E::GenericInteger(..)
                 | E::GenericFloat(_)
+                | E::ConstParam(_)
                 | E::Unary(..)
                 | E::Binary(..)
                 | E::Lambda { .. }

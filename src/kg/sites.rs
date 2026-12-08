@@ -74,6 +74,7 @@ pub(crate) fn bears_facts(kind: &TypedExprKind) -> bool {
         | Static(_)
         | GenericInteger(..)
         | GenericFloat(_)
+        | ConstParam(_)
         | Unary(..)
         | StructuralCompare(..)
         | StructuralHash(_)

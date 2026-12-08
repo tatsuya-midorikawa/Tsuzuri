@@ -768,9 +768,12 @@ impl<'a> Renaming<'a> {
 
     /// A declared type parameter, or a length parameter written `#N`.
     fn parameter(&mut self, parameter: &Ident) -> Ident {
-        let text = match parameter.text.strip_prefix('#') {
-            Some(name) => format!("#{}", self.length(name)),
-            None => self.variable(&parameter.text),
+        let text = if let Some(name) = parameter.text.strip_prefix("#?") {
+            format!("#?{}", self.length(name))
+        } else if let Some(name) = parameter.text.strip_prefix('#') {
+            format!("#{}", self.length(name))
+        } else {
+            self.variable(&parameter.text)
         };
         Ident {
             text,
@@ -1603,15 +1606,34 @@ fn add_items(
         let constraints = effective
             .and_then(|resolved| resolved.requirements.get(&api_key(declaration.name.span)))
             .map_or(declaration.constraints.as_slice(), Vec::as_slice);
-        let header = function_text(
-            "def",
-            &name,
-            &declaration.regions,
-            constraints,
-            &types,
-            implicit.as_ref().unwrap_or(result),
-            fresh(),
-        );
+        let header = if declaration.type_parameters.is_empty() {
+            function_text(
+                "def",
+                &name,
+                &declaration.regions,
+                constraints,
+                &types,
+                implicit.as_ref().unwrap_or(result),
+                fresh(),
+            )
+        } else {
+            let mut renaming = fresh();
+            let renamed: Vec<Ident> = declaration
+                .type_parameters
+                .iter()
+                .map(|p| renaming.parameter(p))
+                .collect();
+            let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
+            function_text(
+                "def",
+                &header_name,
+                &declaration.regions,
+                constraints,
+                &types,
+                implicit.as_ref().unwrap_or(result),
+                renaming,
+            )
+        };
         let mut item =
             Item::new("def", qualified(&name), header).documented(declaration.doc.as_ref());
         item.exported = declaration.exported;

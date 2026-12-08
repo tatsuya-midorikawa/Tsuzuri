@@ -735,7 +735,7 @@ impl Parser<'_> {
             aliases: Vec::new(),
             declaration_starts: Vec::new(),
         };
-        let mut signatures = BTreeMap::new();
+        let mut signatures: BTreeMap<String, (SignatureDecl, Vec<Ident>)> = BTreeMap::new();
         let mut definitions: Vec<Definition> = Vec::new();
         let mut contracts_by_function: BTreeMap<String, (Vec<ContractClause>, usize)> =
             BTreeMap::new();
@@ -1506,8 +1506,19 @@ impl Parser<'_> {
                 }
                 let recursive = !continuation && self.eat(&TokenKind::Rec);
                 let name = self.function_name()?;
-                let typed_continuation = !declaration && continuation && (self.at(&TokenKind::DoubleColon) || self.at(&TokenKind::Colon) || self.region_list_ahead());
+                let typed_continuation = !declaration
+                    && continuation
+                    && (self.at(&TokenKind::DoubleColon)
+                        || self.at(&TokenKind::Colon)
+                        || self.region_list_ahead()
+                        || self.at(&TokenKind::Less));
                 let declaration = declaration || typed_continuation;
+                if !declaration && self.at(&TokenKind::Less) {
+                    return Err(self.error_of(
+                        DiagnosticKind::SignatureUsesDef,
+                        "declare type and const parameters on 'def', as in 'def name<const N: i64> :: ...'",
+                    ));
+                }
                 if doc.is_some() && !declaration {
                     return Err(self.error_of(DiagnosticKind::MisplacedDocComment, "doc comments attach to typed declarations, not to implementations"));
                 }
@@ -1524,6 +1535,7 @@ impl Parser<'_> {
                 };
                 *group = recursion.clone();
                 if declaration {
+                    let type_parameters = self.function_type_parameters()?;
                     let regions = if self.at(&TokenKind::LeftBrace) { self.region_list()? } else { Vec::new() };
                     self.type_colon("'::' after the declaration name")?;
                     let mut signature = self.signature(name.clone(), exported, column, if continuation { pure_group } else { pure })?;
@@ -1537,8 +1549,8 @@ impl Parser<'_> {
                     if signatures.contains_key(&name.text) || program.externs.iter().any(|external| external.name.text == name.text) {
                         let first = signatures
                             .get(&name.text)
-                            .or_else(|| program.externs.iter().find(|external| external.name.text == name.text))
-                            .map(|signature| signature.name.span);
+                            .map(|(sig, _)| sig.name.span)
+                            .or_else(|| program.externs.iter().find(|external| external.name.text == name.text).map(|signature| signature.name.span));
                         return Err(duplicate_function(
                             DiagnosticKind::DuplicateFunctionSignature,
                             "duplicate function signature",
@@ -1583,7 +1595,7 @@ impl Parser<'_> {
                     for &(kind, span) in &effects {
                         program.effect_attributes.push(EffectAttribute { function: name.clone(), kind, span });
                     }
-                    signatures.insert(name.text.clone(), signature);
+                    signatures.insert(name.text.clone(), (signature, type_parameters));
                     self.eat(&TokenKind::Semicolon);
                     return Ok(());
                 }
@@ -1618,6 +1630,7 @@ impl Parser<'_> {
                 program.functions.push(FunctionDecl {
                     doc: None,
                     name,
+                    type_parameters: Vec::new(),
                     regions: Vec::new(),
                     recursion,
                     visibility: Visibility::Public,
@@ -1704,9 +1717,10 @@ impl Parser<'_> {
                         definition.name.span,
                     )
                 })
-                .and_then(|signature| {
+                .and_then(|(signature, type_parameters)| {
                     let lambdas = leading_lambdas(&definition.body);
-                    Self::define(signature, definition).map(|function| (function, lambdas))
+                    Self::define(signature, type_parameters, definition)
+                        .map(|function| (function, lambdas))
                 })
                 .and_then(|(mut function, lambdas)| {
                     let (contracts, depth) = contracts_by_function
@@ -1746,7 +1760,7 @@ impl Parser<'_> {
                 }
             }
         }
-        for signature in signatures.values() {
+        for (signature, _) in signatures.values() {
             if diagnostics.len() == MAX_UNIQUE_DIAGNOSTICS {
                 break;
             }
@@ -3043,6 +3057,48 @@ impl Parser<'_> {
         }
     }
 
+    fn function_type_parameters(&mut self) -> Result<Vec<Ident>, Diagnostic> {
+        if self.at(&TokenKind::Less)
+            && self.tokens.get(self.position + 1).is_some_and(|next| {
+                matches!(next.kind, TokenKind::Const | TokenKind::TypeVariable(_))
+            })
+        {
+            self.angle_list(Self::function_type_parameter)
+        } else if self.at(&TokenKind::TypeVariable(String::new())) {
+            Err(self.error_of(
+                DiagnosticKind::TypeParametersNeedAngleBrackets,
+                "enclose type parameters in '<...>', as in Name<'a, 'b>",
+            ))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn function_type_parameter(&mut self) -> Result<Ident, Diagnostic> {
+        if !self.eat(&TokenKind::Const) {
+            return self.type_variable();
+        }
+        let mut name = self.ident()?;
+        self.expect(
+            &TokenKind::Colon,
+            "':' and 'i64' or 'bool' after the const parameter",
+        )?;
+        let ty = self.ident()?;
+        if ty.text == "i64" {
+            name.text.insert(0, '#');
+            Ok(name)
+        } else if ty.text == "bool" {
+            name.text.insert_str(0, "#?");
+            Ok(name)
+        } else {
+            Err(Diagnostic::of(
+                DiagnosticKind::LengthParameterType,
+                "a const parameter has type 'i64' or 'bool', as in 'const N: i64' or 'const B: bool'",
+                ty.span,
+            ))
+        }
+    }
+
     /// A declared type parameter `'a`, or a length parameter `const N: i64` (A16 Phase 2). A
     /// length parameter keeps its name with a `#` prefix, so it never collides with a type
     /// variable; `Type::Variable("#N")` stands for the length until it is substituted.
@@ -3441,6 +3497,7 @@ impl Parser<'_> {
 
     pub(crate) fn define(
         signature: SignatureDecl,
+        type_parameters: Vec<Ident>,
         mut definition: Definition,
     ) -> Result<FunctionDecl, Diagnostic> {
         if signature.recursion != definition.recursion {
@@ -3482,6 +3539,7 @@ impl Parser<'_> {
         Ok(FunctionDecl {
             doc: signature.doc,
             name: definition.name,
+            type_parameters,
             regions: signature.regions,
             recursion: definition.recursion,
             visibility: signature.visibility,
@@ -5347,10 +5405,11 @@ impl Parser<'_> {
                 continue;
             }
             if self.at(&TokenKind::Dot)
+                || self.turbofish_ahead()
                 || (matches!(
                     self.current().kind,
                     TokenKind::LeftParen | TokenKind::LeftBracket
-                ) && self.tokens[self.position - 1].span.end == self.current().span.start)
+                ) && self.previous_end == self.current().span.start)
             {
                 left = self.postfix(left)?;
                 continue;
@@ -5566,11 +5625,11 @@ impl Parser<'_> {
                             argument.span = start.through(self.tokens[self.position - 1].span);
                             while !(stop_at_newline && self.newline_before_current())
                                 && (self.at(&TokenKind::Dot)
+                                    || self.turbofish_ahead()
                                     || (matches!(
                                         self.current().kind,
                                         TokenKind::LeftParen | TokenKind::LeftBracket
-                                    ) && self.tokens[self.position - 1].span.end
-                                        == self.current().span.start))
+                                    ) && self.previous_end == self.current().span.start))
                             {
                                 argument = self.postfix(argument)?;
                             }
@@ -5639,8 +5698,142 @@ impl Parser<'_> {
             }
     }
 
+    fn turbofish_ahead(&self) -> bool {
+        self.type_remainder.is_none()
+            && self.current().kind == TokenKind::DoubleColon
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|next| next.kind == TokenKind::Less)
+    }
+
+    fn turbofish_arguments(
+        &mut self,
+        colon_span: Span,
+    ) -> Result<(Vec<TypeExpr>, Span), Diagnostic> {
+        if colon_span.start != self.previous_end_before_colon(colon_span)
+            || self.current().span.start != colon_span.end
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AngleBracketSpacing,
+                "'::<' must immediately follow the function name without spaces",
+                colon_span.through(self.current().span),
+            ));
+        }
+        self.expect(
+            &TokenKind::Less,
+            "'<' after '::' in type or const arguments",
+        )?;
+        let mut elements = Vec::new();
+        loop {
+            if elements.len() >= MAX_NESTING {
+                return Err(self.error_of(
+                    DiagnosticKind::TooManyTypeArguments,
+                    "too many type parameters or arguments",
+                ));
+            }
+            let element = if let Some(length) = self.length_literal() {
+                length
+            } else if matches!(self.current().kind, TokenKind::True | TokenKind::False) {
+                let val = self.current().kind == TokenKind::True;
+                let span = self.take().span;
+                TypeExpr {
+                    kind: TypeExprKind::ConstExpr(Box::new(Expr {
+                        kind: ExprKind::Bool(val),
+                        span,
+                        depth: 1,
+                    })),
+                    span,
+                }
+            } else if self.at(&TokenKind::Minus)
+                && self
+                    .tokens
+                    .get(self.position + 1)
+                    .is_some_and(|next| {
+                        next.span.start == self.current().span.end
+                            && matches!(&next.kind, TokenKind::Integer(t) if t.bytes().all(|b| b.is_ascii_digit()))
+                    })
+            {
+                let minus_span = self.take().span;
+                let int_tok = self.take();
+                let TokenKind::Integer(text) = int_tok.kind else {
+                    unreachable!()
+                };
+                let mag = text.parse::<u128>().unwrap_or(u128::MAX);
+                let span = minus_span.through(int_tok.span);
+                TypeExpr {
+                    kind: TypeExprKind::ConstExpr(Box::new(Expr {
+                        kind: ExprKind::Unary(
+                            UnaryOp::Negate,
+                            Box::new(Expr {
+                                kind: ExprKind::Integer(mag, None),
+                                span: int_tok.span,
+                                depth: 1,
+                            }),
+                        ),
+                        span,
+                        depth: 2,
+                    })),
+                    span,
+                }
+            } else if self.at(&TokenKind::LeftParen) {
+                let mut probe = self.probe();
+                if probe.type_expr().is_ok()
+                    && (probe.at(&TokenKind::Comma) || probe.at_type_close())
+                {
+                    self.type_expr()?
+                } else {
+                    self.parenthesized_const_type_expr()?
+                }
+            } else {
+                let outer_offside = self.type_offside.take();
+                let ty = self.type_expr();
+                self.type_offside = outer_offside;
+                ty?
+            };
+            elements.push(element);
+            if !self.eat(&TokenKind::Comma) || self.at_type_close() {
+                break;
+            }
+        }
+        self.type_close()?;
+        let end = Span {
+            start: self.previous_end,
+            end: self.previous_end,
+            source: colon_span.source,
+        };
+        Ok((elements, end))
+    }
+
+    fn previous_end_before_colon(&self, colon_span: Span) -> usize {
+        if self.position >= 2 {
+            self.tokens[self.position - 2].span.end
+        } else {
+            colon_span.start
+        }
+    }
+
     fn postfix(&mut self, left: Expr) -> Result<Expr, Diagnostic> {
         match self.take().kind {
+            TokenKind::DoubleColon => {
+                let colon_span = self.tokens[self.position - 1].span;
+                if colon_span.start != left.span.end || self.current().span.start != colon_span.end
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::AngleBracketSpacing,
+                        "'::<' must immediately follow the function name without spaces",
+                        colon_span.through(self.current().span),
+                    ));
+                }
+                let (arguments, end) = self.turbofish_arguments(colon_span)?;
+                let span = left.span.through(end);
+                let depth = left.depth + 1;
+                self.make(
+                    ExprKind::TypeApply(Box::new(left), arguments.into_boxed_slice()),
+                    span,
+                    depth,
+                )
+            }
             TokenKind::LeftParen => {
                 let arguments = self.expressions(TokenKind::RightParen)?;
                 let end = self.tokens[self.position - 1].span;

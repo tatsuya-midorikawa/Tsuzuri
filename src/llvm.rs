@@ -6777,11 +6777,20 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
         | Type::Utf8Char
         | Type::String
         | Type::Utf8String => ty.display(&module.types()),
-        Type::Error
-        | Type::Variable(_)
-        | Type::Infer(_)
-        | Type::Partial(_)
-        | Type::Application(..) => {
+        Type::Application(..) => {
+            if let Some(val) = crate::check::const_type_expr::concrete_i64(ty) {
+                return val.to_string();
+            }
+            if let Some(b) = crate::check::const_type_expr::concrete_bool(ty) {
+                return if b {
+                    "const.true".to_owned()
+                } else {
+                    "const.false".to_owned()
+                };
+            }
+            unreachable!("erroneous and polymorphic types cannot reach LLVM")
+        }
+        Type::Error | Type::Variable(_) | Type::Infer(_) | Type::Partial(_) => {
             unreachable!("erroneous and polymorphic types cannot reach LLVM")
         }
     }

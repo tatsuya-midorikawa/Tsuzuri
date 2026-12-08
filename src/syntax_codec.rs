@@ -1213,6 +1213,7 @@ impl Wire for FunctionDecl {
         let FunctionDecl {
             doc,
             name,
+            type_parameters,
             regions,
             recursion,
             visibility,
@@ -1227,6 +1228,7 @@ impl Wire for FunctionDecl {
         } = self;
         put_doc(doc, out)?;
         name.put(out)?;
+        type_parameters.put(out)?;
         regions.put(out)?;
         recursion.put(out)?;
         visibility.put(out)?;
@@ -1265,6 +1267,7 @@ impl Wire for FunctionDecl {
         Ok(FunctionDecl {
             doc: Option::get(input)?,
             name: Ident::get(input)?,
+            type_parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
             recursion: Option::get(input)?,
             visibility: Visibility::get(input)?,
@@ -2425,6 +2428,11 @@ impl Wire for ExprKind {
                 out.tag("ExprKind", 55);
                 value.put(out)
             }
+            TypeApply(callee, arguments) => {
+                out.tag("ExprKind", 56);
+                callee.put(out)?;
+                arguments.put(out)
+            }
         }
     }
 
@@ -2618,7 +2626,10 @@ impl Wire for ExprKind {
             }),
             54 => variant(input, |input| Ok(ByteString(Box::<[u8]>::get(input)?))),
             55 => variant(input, |input| Ok(Return(Option::get(input)?))),
-            56..=u8::MAX => Err(Invalid),
+            56 => variant(input, |input| {
+                Ok(TypeApply(Box::get(input)?, Box::<[TypeExpr]>::get(input)?))
+            }),
+            57..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3600,6 +3611,14 @@ mod tests {
             )
             .unwrap(),
         );
+        // A49: const-generic function declarations (`i64` and `bool`) and turbofish `::<...>` calls.
+        seen.extend(
+            round_trips(
+                "def kern<const KIND: i64, const STOPS: bool> :: i64 -> i64 = \\x -> if STOPS then x + KIND else x\ndef run :: i64 -> i64 = \\x -> kern::<1, true> x + kern::<-2, false> x\n",
+                0,
+            )
+            .unwrap(),
+        );
         // Only the checker, the computation expansion and `Bits.ushr` make these variants.
         let mut program = parse_with_source_all("def f :: i64 = 1\n", 0).unwrap();
         let body = program.functions[0].body.clone();
@@ -3674,6 +3693,10 @@ mod tests {
                 .into_boxed_slice(),
                 borrow: Some(false),
             }),
+            made(ExprKind::TypeApply(
+                Box::new(body.clone()),
+                Vec::new().into_boxed_slice(),
+            )),
         ]);
         let mut out = Writer::new(Mode::Full, 0, MAX_DEPTH);
         program.put(&mut out).unwrap();
@@ -3687,7 +3710,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 20),
             ("StringLiteral", 2),
-            ("ExprKind", 56),
+            ("ExprKind", 57),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),
@@ -4032,7 +4055,7 @@ fn step a0 b0 =
 
     const GOLDEN: &str = concat!(
         "00000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
-        "036936341b1e01000000000100016626270100000000000000010178393a010000036936342b2e01",
+        "036936341b1e0100000000010001662627010000000000000000010178393a010000036936342b2e01",
         "00000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",

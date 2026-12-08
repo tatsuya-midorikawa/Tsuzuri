@@ -2994,6 +2994,8 @@ pub struct FunctionOrigin {
     pub(crate) user_written_body: bool,
     /// A52: whether this function is an operation declared in a `.tc` computation builder module.
     pub(crate) computation_builder: bool,
+    /// A49: whether this function declared `const` parameters or referenced one as a value.
+    pub(crate) const_generic: bool,
 }
 
 /// A set of effect attributes (`crate::syntax::EffectKind`), one bit each (A20).
@@ -3041,6 +3043,7 @@ impl FunctionOrigin {
             field_borrows: false,
             user_written_body: true,
             computation_builder: false,
+            const_generic: false,
         }
     }
 
@@ -3763,6 +3766,9 @@ pub enum TypedExprKind {
     },
     GenericInteger(u128, bool),
     GenericFloat(String),
+    /// A49: compile-time `i64` or `bool` parameter `#N` / `#?B` referenced in an expression body;
+    /// substituted to `Int` or `Bool` and folded/pruned during monomorphization.
+    ConstParam(Type),
     Unary(UnaryOp, Box<TypedExpr>),
     Binary(BinaryOp, Box<TypedExpr>, Box<TypedExpr>),
     Call(Box<TypedExpr>, Vec<TypedExpr>),
@@ -3968,6 +3974,7 @@ impl TypedExpr {
             | TypedExprKind::Unit
             | TypedExprKind::GenericInteger(_, _)
             | TypedExprKind::GenericFloat(_)
+            | TypedExprKind::ConstParam(_)
             | TypedExprKind::Static(_) => true,
             TypedExprKind::Unary(UnaryOp::Negate, inner) => matches!(
                 inner.kind,
@@ -4937,6 +4944,7 @@ fn bench_function(bench: &crate::syntax::BenchDecl, index: usize) -> FunctionDec
             span: bench.name_span,
             provenance: Provenance::Generated,
         },
+        type_parameters: Vec::new(),
         regions: Vec::new(),
         recursion: None,
         visibility: Visibility::Private,
@@ -5741,6 +5749,7 @@ fn check_modules_collect(
                 FunctionDecl {
                     doc: None,
                     name,
+                    type_parameters: Vec::new(),
                     regions: Vec::new(),
                     recursion: None,
                     visibility: constant.visibility,
@@ -5971,6 +5980,7 @@ fn check_modules_collect(
                 FunctionDecl {
                     doc: None,
                     name: external.name.clone(),
+                    type_parameters: Vec::new(),
                     regions: Vec::new(),
                     recursion: None,
                     visibility: external.visibility,
@@ -6035,6 +6045,7 @@ fn check_modules_collect(
                         span: test.name_span,
                         provenance: Provenance::Generated,
                     },
+                    type_parameters: Vec::new(),
                     regions: Vec::new(),
                     recursion: None,
                     visibility: Visibility::Private,
@@ -6813,6 +6824,8 @@ fn check_modules_collect(
                     function.name.span,
                 ));
             }
+            let declared_params =
+                declared_parameters("function", &function.name.text, &function.type_parameters)?;
             let mut parameter_names = BTreeSet::new();
             let mut parameters = Vec::new();
             let mut reads = Vec::new();
@@ -6849,11 +6862,12 @@ fn check_modules_collect(
                         parameter.ty.span,
                     ));
                 }
-                let expression = match &parameter.ty.kind {
-                    TypeExprKind::Own(inner) | TypeExprKind::Mut(inner) => inner.as_ref(),
-                    _ => &parameter.ty,
+                let mut expression = match &parameter.ty.kind {
+                    TypeExprKind::Own(inner) | TypeExprKind::Mut(inner) => (**inner).clone(),
+                    _ => parameter.ty.clone(),
                 };
-                let ty = resolve_type_with_kinds(expression, module, &names, &kinds)?;
+                const_type_expr::bind_scoped_const_params(&mut expression, &declared_params, false);
+                let ty = resolve_type_with_kinds(&expression, module, &names, &kinds)?;
                 validate_size(&ty, &types, parameter.ty.span)?;
                 let owned = matches!(parameter.ty.kind, TypeExprKind::Own(_));
                 if function.pure {
@@ -6876,7 +6890,9 @@ fn check_modules_collect(
                 parameters.push(ty);
                 reads.push(read || classes.reads_parameter(&function.name.text, reads.len()));
             }
-            let result = resolve_type_with_kinds(&function.result, module, &names, &kinds)?;
+            let mut result_expr = function.result.clone();
+            const_type_expr::bind_scoped_const_params(&mut result_expr, &declared_params, false);
+            let result = resolve_type_with_kinds(&result_expr, module, &names, &kinds)?;
             validate_size(&result, &types, function.result.span)?;
             let public_type = Type::function(parameters.clone(), result.clone());
             let Type::Function(public_parameters, public_result) = &public_type else {
@@ -6983,7 +6999,7 @@ fn check_modules_collect(
             if entry_module == Some(module.as_str())
                 && function.name.text == "main"
                 && !names.constants.contains(&id)
-                && !entry_signature(&signature)
+                && (!entry_signature(&signature) || !declared_params.is_empty())
             {
                 return Err(Diagnostic::of(
                     DiagnosticKind::InvalidMainSignature,
@@ -6992,7 +7008,13 @@ fn check_modules_collect(
                 ));
             }
             polymorph::bounded_type(&signature.as_type(), function.name.span)?;
-            let mut variables = polymorph::variables(&signature.as_type());
+            let explicit_parameters = declared_params.len();
+            let mut variables = declared_params;
+            for v in polymorph::variables(&signature.as_type()) {
+                if !variables.contains(&v) {
+                    variables.push(v);
+                }
+            }
             classes.extend_determined_variables(
                 &mut variables,
                 &function.constraints,
@@ -7000,6 +7022,13 @@ fn check_modules_collect(
                 &names,
                 &kinds,
             )?;
+            if function.exported && !variables.is_empty() {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::UnsupportedExportSignature,
+                    "exported functions must have a concrete signature without type or const parameters",
+                    function.name.span,
+                ));
+            }
             if external_functions.contains_key(&id) {
                 if !variables.is_empty() {
                     return Err(Diagnostic::of(
@@ -7678,6 +7707,7 @@ fn check_modules_collect(
                     })
                     .collect(),
                 region_sources,
+                explicit_parameters,
                 variables,
                 constraints,
                 members,
@@ -7882,7 +7912,13 @@ fn check_modules_collect(
         ) {
             Ok(Some(result)) => {
                 signatures[id].signature.result = result;
-                let mut vars = polymorph::variables(&signatures[id].signature.as_type());
+                let mut vars: Vec<String> =
+                    signatures[id].variables[..signatures[id].explicit_parameters].to_vec();
+                for v in polymorph::variables(&signatures[id].signature.as_type()) {
+                    if !vars.contains(&v) {
+                        vars.push(v);
+                    }
+                }
                 let iterator_class = classes.names["Iterator"];
                 for _ in 0..signatures[id].constraints.len() {
                     let mut added = false;
@@ -8987,6 +9023,11 @@ impl<'a> BodyCheckContext<'a> {
                 }
                 body?
             };
+            let const_generic = function
+                .type_parameters
+                .iter()
+                .any(|p| p.text.starts_with('#'))
+                || body_mentions_const_param(&body);
             Ok(CheckedFunction {
                 module: module.to_owned(),
                 read_by_default: reads,
@@ -9010,6 +9051,7 @@ impl<'a> BodyCheckContext<'a> {
                         || self.classes.has_user_written_body(id),
                     computation_builder: self.names.builders.contains_key(module)
                         && computation::is_builder_operation(&function.name.text),
+                    const_generic,
                     ..FunctionOrigin::source(self.names.origin(module))
                 },
                 name: function.name.text.clone(),
@@ -9538,6 +9580,20 @@ pub fn reserved_type_name(name: &str) -> bool {
 }
 
 /// Checks the type parameters that a record or union declares.
+fn body_mentions_const_param(expr: &TypedExpr) -> bool {
+    if matches!(expr.kind, TypedExprKind::ConstParam(_)) {
+        return true;
+    }
+    let mut found = false;
+    let _ = expr.try_for_each_child(&mut |child| {
+        if found || body_mentions_const_param(child) {
+            found = true;
+        }
+        Ok(())
+    });
+    found
+}
+
 fn declared_parameters(
     kind: &str,
     name: &str,
@@ -9545,14 +9601,27 @@ fn declared_parameters(
 ) -> Result<Vec<String>, Diagnostic> {
     let mut declared: Vec<String> = Vec::new();
     for parameter in parameters {
-        if parameter.text == "_" {
+        if matches!(parameter.text.as_str(), "_" | "#_" | "#?_") {
             return Err(Diagnostic::of(
                 DiagnosticKind::InvalidTypeParameterName,
                 format!("'_ cannot name a {kind} type parameter; use a variable such as 'a"),
                 parameter.span,
             ));
         }
-        if declared.contains(&parameter.text) {
+        let const_bare = parameter
+            .text
+            .strip_prefix("#?")
+            .or_else(|| parameter.text.strip_prefix('#'));
+        let duplicate = declared.contains(&parameter.text)
+            || const_bare.is_some_and(|bare| {
+                declared.iter().any(|existing| {
+                    existing
+                        .strip_prefix("#?")
+                        .or_else(|| existing.strip_prefix('#'))
+                        == Some(bare)
+                })
+            });
+        if duplicate {
             return Err(Diagnostic::of(
                 DiagnosticKind::DuplicateTypeParameter,
                 format!(
@@ -9567,11 +9636,14 @@ fn declared_parameters(
     Ok(declared)
 }
 
-/// A declared parameter in diagnostics: `type parameter 'a` or `length parameter N` (A16).
+/// A declared parameter in diagnostics: `type parameter 'a`, `length parameter N`, or `const parameter B`.
 fn parameter_name(text: &str) -> String {
-    match text.strip_prefix('#') {
-        Some(length) => format!("length parameter {length}"),
-        None => format!("type parameter '{text}"),
+    if let Some(flag) = text.strip_prefix("#?") {
+        format!("const parameter {flag}")
+    } else if let Some(length) = text.strip_prefix('#') {
+        format!("length parameter {length}")
+    } else {
+        format!("type parameter '{text}")
     }
 }
 

@@ -563,6 +563,17 @@ pub(super) fn resolve_expr_in_type(
     names: &Names,
     depth: usize,
 ) -> Result<Type, Diagnostic> {
+    resolve_expr_in_type_mode(expr, sort, module, names, depth, true)
+}
+
+pub(super) fn resolve_expr_in_type_mode(
+    expr: &Expr,
+    sort: ExpectedConstSort,
+    module: &str,
+    names: &Names,
+    depth: usize,
+    allow_implicit: bool,
+) -> Result<Type, Diagnostic> {
     if depth > MAX_NESTING {
         return Err(Diagnostic::of(
             DiagnosticKind::SyntaxNestingTooDeep,
@@ -572,7 +583,7 @@ pub(super) fn resolve_expr_in_type(
     }
     match &expr.kind {
         ExprKind::Block { bindings, result } if bindings.is_empty() => {
-            resolve_expr_in_type(result, sort, module, names, depth + 1)
+            resolve_expr_in_type_mode(result, sort, module, names, depth + 1, allow_implicit)
         }
         ExprKind::Integer(mag, suffix) => {
             if sort != ExpectedConstSort::I64 {
@@ -634,7 +645,14 @@ pub(super) fn resolve_expr_in_type(
             if out_sort != sort {
                 return Err(sort_mismatch(sort, expr.span));
             }
-            let inner_ty = resolve_expr_in_type(inner, inner_sort, module, names, depth + 1)?;
+            let inner_ty = resolve_expr_in_type_mode(
+                inner,
+                inner_sort,
+                module,
+                names,
+                depth + 1,
+                allow_implicit,
+            )?;
             let head = Type::Variable(format!("{UNARY_PREFIX}{}", unary_code(*op)));
             let applied = higher_kinds::apply(head, vec![inner_ty].into_boxed_slice());
             check_immediate_trap(&applied, expr.span)?;
@@ -647,8 +665,14 @@ pub(super) fn resolve_expr_in_type(
             if sort != ExpectedConstSort::Bool {
                 return Err(sort_mismatch(sort, expr.span));
             }
-            let inner_ty =
-                resolve_expr_in_type(&args[0], ExpectedConstSort::Bool, module, names, depth + 1)?;
+            let inner_ty = resolve_expr_in_type_mode(
+                &args[0],
+                ExpectedConstSort::Bool,
+                module,
+                names,
+                depth + 1,
+                allow_implicit,
+            )?;
             let head = Type::Variable(format!("{UNARY_PREFIX}not"));
             let applied = higher_kinds::apply(head, vec![inner_ty].into_boxed_slice());
             check_immediate_trap(&applied, expr.span)?;
@@ -663,7 +687,14 @@ pub(super) fn resolve_expr_in_type(
                     span: expr.span,
                     depth: expr.depth,
                 };
-                return resolve_expr_in_type(&call, sort, module, names, depth + 1);
+                return resolve_expr_in_type_mode(
+                    &call,
+                    sort,
+                    module,
+                    names,
+                    depth + 1,
+                    allow_implicit,
+                );
             }
             Err(Diagnostic::of(
                 DiagnosticKind::InvalidLengthConstant,
@@ -695,19 +726,21 @@ pub(super) fn resolve_expr_in_type(
                     if sort != ExpectedConstSort::I64 {
                         return Err(sort_mismatch(sort, expr.span));
                     }
-                    let l = resolve_expr_in_type(
+                    let l = resolve_expr_in_type_mode(
                         left,
                         ExpectedConstSort::I64,
                         module,
                         names,
                         depth + 1,
+                        allow_implicit,
                     )?;
-                    let r = resolve_expr_in_type(
+                    let r = resolve_expr_in_type_mode(
                         right,
                         ExpectedConstSort::I64,
                         module,
                         names,
                         depth + 1,
+                        allow_implicit,
                     )?;
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
                     let applied = higher_kinds::apply(head, vec![l, r].into_boxed_slice());
@@ -718,19 +751,21 @@ pub(super) fn resolve_expr_in_type(
                     if sort != ExpectedConstSort::Bool {
                         return Err(sort_mismatch(sort, expr.span));
                     }
-                    let l = resolve_expr_in_type(
+                    let l = resolve_expr_in_type_mode(
                         left,
                         ExpectedConstSort::Bool,
                         module,
                         names,
                         depth + 1,
+                        allow_implicit,
                     )?;
-                    let r = resolve_expr_in_type(
+                    let r = resolve_expr_in_type_mode(
                         right,
                         ExpectedConstSort::Bool,
                         module,
                         names,
                         depth + 1,
+                        allow_implicit,
                     )?;
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
                     let applied = higher_kinds::apply(head, vec![l, r].into_boxed_slice());
@@ -746,31 +781,39 @@ pub(super) fn resolve_expr_in_type(
                     if sort != ExpectedConstSort::Bool {
                         return Err(sort_mismatch(sort, expr.span));
                     }
-                    let (l, r) = if let Ok(l_int) =
-                        resolve_expr_in_type(left, ExpectedConstSort::I64, module, names, depth + 1)
-                    {
-                        let r_int = resolve_expr_in_type(
+                    let (l, r) = if let Ok(l_int) = resolve_expr_in_type_mode(
+                        left,
+                        ExpectedConstSort::I64,
+                        module,
+                        names,
+                        depth + 1,
+                        allow_implicit,
+                    ) {
+                        let r_int = resolve_expr_in_type_mode(
                             right,
                             ExpectedConstSort::I64,
                             module,
                             names,
                             depth + 1,
+                            allow_implicit,
                         )?;
                         (l_int, r_int)
                     } else {
-                        let l_bool = resolve_expr_in_type(
+                        let l_bool = resolve_expr_in_type_mode(
                             left,
                             ExpectedConstSort::Bool,
                             module,
                             names,
                             depth + 1,
+                            allow_implicit,
                         )?;
-                        let r_bool = resolve_expr_in_type(
+                        let r_bool = resolve_expr_in_type_mode(
                             right,
                             ExpectedConstSort::Bool,
                             module,
                             names,
                             depth + 1,
+                            allow_implicit,
                         )?;
                         (l_bool, r_bool)
                     };
@@ -787,10 +830,30 @@ pub(super) fn resolve_expr_in_type(
             then_branch,
             else_branch,
         } => {
-            let cond =
-                resolve_expr_in_type(condition, ExpectedConstSort::Bool, module, names, depth + 1)?;
-            let then_ty = resolve_expr_in_type(then_branch, sort, module, names, depth + 1)?;
-            let else_ty = resolve_expr_in_type(else_branch, sort, module, names, depth + 1)?;
+            let cond = resolve_expr_in_type_mode(
+                condition,
+                ExpectedConstSort::Bool,
+                module,
+                names,
+                depth + 1,
+                allow_implicit,
+            )?;
+            let then_ty = resolve_expr_in_type_mode(
+                then_branch,
+                sort,
+                module,
+                names,
+                depth + 1,
+                allow_implicit,
+            )?;
+            let else_ty = resolve_expr_in_type_mode(
+                else_branch,
+                sort,
+                module,
+                names,
+                depth + 1,
+                allow_implicit,
+            )?;
             let head = Type::Variable(IF_HEAD.into());
             let applied =
                 higher_kinds::apply(head, vec![cond, then_ty, else_ty].into_boxed_slice());
@@ -799,7 +862,14 @@ pub(super) fn resolve_expr_in_type(
         }
         _ => {
             if let Some((name, span)) = expr_qualified_name(expr) {
-                return resolve_named_const_or_param(&name, sort, module, names, span);
+                return resolve_named_const_or_param_mode(
+                    &name,
+                    sort,
+                    module,
+                    names,
+                    span,
+                    allow_implicit,
+                );
             }
             Err(Diagnostic::of(
                 DiagnosticKind::InvalidLengthConstant,
@@ -836,12 +906,13 @@ pub(crate) fn check_immediate_trap(ty: &Type, span: Span) -> Result<(), Diagnost
     Ok(())
 }
 
-pub(super) fn resolve_named_const_or_param(
+pub(super) fn resolve_named_const_or_param_mode(
     name: &str,
     sort: ExpectedConstSort,
     module: &str,
     names: &Names,
     span: Span,
+    allow_implicit: bool,
 ) -> Result<Type, Diagnostic> {
     if let Some(stripped) = name.strip_prefix("#?") {
         if sort != ExpectedConstSort::Bool {
@@ -910,7 +981,7 @@ pub(super) fn resolve_named_const_or_param(
                 span,
             ))
         }
-        None if !name.contains(['.', ':']) => match sort {
+        None if allow_implicit && !name.contains(['.', ':']) => match sort {
             ExpectedConstSort::I64 => Ok(Type::Variable(format!("#{name}"))),
             ExpectedConstSort::Bool => Ok(Type::Variable(format!("#?{name}"))),
         },
@@ -922,6 +993,143 @@ pub(super) fn resolve_named_const_or_param(
             span,
         )),
     }
+}
+
+/// Binds any declared `#N` / `#?B` parameters from `params` inside `ty` so scoped const parameters
+/// take precedence over module-level constants and resolve in both `i64` and `bool` positions.
+pub(crate) fn bind_scoped_const_params(ty: &mut TypeExpr, params: &[String], in_const_pos: bool) {
+    if !params.iter().any(|p| p.starts_with('#')) {
+        return;
+    }
+    match &mut ty.kind {
+        TypeExprKind::Named(name) if in_const_pos => {
+            if params
+                .iter()
+                .any(|p| p.strip_prefix("#?") == Some(name.as_str()))
+            {
+                ty.kind = TypeExprKind::Variable(format!("#?{name}"));
+            } else if params
+                .iter()
+                .any(|p| p.strip_prefix('#') == Some(name.as_str()))
+            {
+                ty.kind = TypeExprKind::Variable(format!("#{name}"));
+            }
+        }
+        TypeExprKind::ConstExpr(expr) => {
+            expr.visit_mut(&mut |sub| {
+                if let ExprKind::Name(ident) = &mut sub.kind {
+                    if params
+                        .iter()
+                        .any(|p| p.strip_prefix("#?") == Some(ident.text.as_str()))
+                    {
+                        ident.text = format!("#?{}", ident.text);
+                    } else if params
+                        .iter()
+                        .any(|p| p.strip_prefix('#') == Some(ident.text.as_str()))
+                    {
+                        ident.text = format!("#{}", ident.text);
+                    }
+                }
+                true
+            });
+        }
+        TypeExprKind::FixedArray(elem, len) => {
+            bind_scoped_const_params(elem, params, false);
+            bind_scoped_const_params(len, params, true);
+        }
+        TypeExprKind::Apply(_, args) => {
+            for arg in args.iter_mut() {
+                bind_scoped_const_params(arg, params, true);
+            }
+        }
+        TypeExprKind::Regions(inner, _)
+        | TypeExprKind::Quantified(_, inner)
+        | TypeExprKind::Array(inner)
+        | TypeExprKind::ArrayView(inner)
+        | TypeExprKind::List(inner)
+        | TypeExprKind::Reference(inner, _)
+        | TypeExprKind::Own(inner)
+        | TypeExprKind::Mut(inner)
+        | TypeExprKind::Pure(inner) => bind_scoped_const_params(inner, params, false),
+        TypeExprKind::Tuple(items) => {
+            for item in items.iter_mut() {
+                bind_scoped_const_params(item, params, in_const_pos);
+            }
+        }
+        TypeExprKind::AnonymousUnion(items) => {
+            for item in items.iter_mut() {
+                bind_scoped_const_params(item, params, false);
+            }
+        }
+        TypeExprKind::Function(ps, ret) => {
+            for p in ps.iter_mut() {
+                bind_scoped_const_params(p, params, false);
+            }
+            bind_scoped_const_params(ret, params, false);
+        }
+        _ => {}
+    }
+}
+
+/// Resolves an explicit `::<...>` const argument `arg` for `sort` (`I64` or `Bool`).
+pub(super) fn resolve_const_arg(
+    arg: &TypeExpr,
+    sort: ExpectedConstSort,
+    module: &str,
+    names: &Names,
+) -> Result<Type, Diagnostic> {
+    let resolved = match &arg.kind {
+        TypeExprKind::Length(bits) => {
+            if sort != ExpectedConstSort::I64 {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TypeMismatch,
+                    "expected a 'bool' const argument, found an integer literal",
+                    arg.span,
+                ));
+            }
+            let Ok(v) = i64::try_from(*bits) else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::IntegerLiteralOutOfRange,
+                    "integer literal is out of range for 'i64'",
+                    arg.span,
+                ));
+            };
+            encode_i64(v)
+        }
+        TypeExprKind::Variable(name) if name.starts_with('#') => {
+            resolve_named_const_or_param_mode(name, sort, module, names, arg.span, false)?
+        }
+        TypeExprKind::Named(name) => {
+            resolve_named_const_or_param_mode(name, sort, module, names, arg.span, false)?
+        }
+        TypeExprKind::ConstExpr(expr) => {
+            resolve_expr_in_type_mode(expr, sort, module, names, 0, false)?
+        }
+        TypeExprKind::Tuple(factors) if factors.len() >= 2 && sort == ExpectedConstSort::I64 => {
+            let mut acc = resolve_const_arg(&factors[0], sort, module, names)?;
+            for factor in &factors[1..] {
+                let rhs = resolve_const_arg(factor, sort, module, names)?;
+                acc = higher_kinds::apply(
+                    Type::Variable("#=b:mul".into()),
+                    vec![acc, rhs].into_boxed_slice(),
+                );
+            }
+            acc
+        }
+        _ => {
+            let expected_ty = match sort {
+                ExpectedConstSort::I64 => "i64",
+                ExpectedConstSort::Bool => "bool",
+            };
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidLengthConstant,
+                format!("expected a compile-time '{expected_ty}' constant expression"),
+                arg.span,
+            ));
+        }
+    };
+    check_immediate_trap(&resolved, arg.span)?;
+    Ok(resolved)
 }
 
 /// Validates any evaluated constant lengths / traps inside `ty`.
@@ -1555,41 +1763,46 @@ fn visit_computation_types(block: &ComputationBlock, on_type: &mut impl FnMut(&T
     }
 }
 
-fn visit_expr_types(expr: &Expr, on_type: &mut impl FnMut(&TypeExpr)) {
+fn visit_expr_types(expr: &Expr, on_type: &mut impl FnMut(&TypeExpr, bool)) {
     expr.visit(&mut |sub| match &sub.kind {
-        ExprKind::Cast(_, ty) => on_type(ty),
-        ExprKind::NewArray(ty, _, _) | ExprKind::NewList(ty, _, _) => on_type(ty),
+        ExprKind::Cast(_, ty) => on_type(ty, false),
+        ExprKind::NewArray(ty, _, _) | ExprKind::NewList(ty, _, _) => on_type(ty, false),
+        ExprKind::TypeApply(_, args) => {
+            for arg in args {
+                on_type(arg, true);
+            }
+        }
         ExprKind::Block { bindings, .. } => {
             for b in bindings {
                 if let Some(ty) = &b.annotation {
-                    on_type(ty);
+                    on_type(ty, false);
                 }
                 if let Some((pat, _)) = b.pattern.as_deref() {
-                    visit_pattern_types(pat, on_type);
+                    visit_pattern_types(pat, &mut |t| on_type(t, false));
                 }
             }
         }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
-                visit_pattern_types(&arm.pattern, on_type);
+                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, false));
             }
         }
         ExprKind::Try(handled) => {
             for arm in &handled.arms {
-                visit_pattern_types(&arm.pattern, on_type);
+                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, false));
             }
         }
         ExprKind::IfLet(if_let) => {
-            visit_pattern_types(&if_let.pattern, on_type);
+            visit_pattern_types(&if_let.pattern, &mut |t| on_type(t, false));
         }
         ExprKind::WhileLet(while_let) => {
             visit_pattern_types(&while_let.pattern, &mut |t| on_type(t, false));
         }
         ExprKind::For { pattern, .. } => {
-            visit_pattern_types(pattern, on_type);
+            visit_pattern_types(pattern, &mut |t| on_type(t, false));
         }
         ExprKind::Computation(_, block) => {
-            visit_computation_types(block, on_type);
+            visit_computation_types(block, &mut |t| on_type(t, false));
         }
         _ => {}
     });
@@ -1601,8 +1814,8 @@ fn collect_expr_type_const_refs(
     names: &Names,
     out: &mut Vec<(usize, Span)>,
 ) {
-    visit_expr_types(expr, &mut |ty| {
-        collect_type_const_refs(ty, module, names, false, out);
+    visit_expr_types(expr, &mut |ty, in_length_pos| {
+        collect_type_const_refs(ty, module, names, in_length_pos, out);
     });
 }
 
@@ -1831,8 +2044,8 @@ fn collect_expr_deps(
     names: &Names,
     out: &mut Vec<(PreDepNode, Span)>,
 ) {
-    visit_expr_types(expr, &mut |ty| {
-        collect_type_decl_deps(ty, module, modules, names, false, out);
+    visit_expr_types(expr, &mut |ty, in_length_pos| {
+        collect_type_decl_deps(ty, module, modules, names, in_length_pos, out);
     });
     expr.visit(&mut |sub| {
         if let Some((qname, span)) = expr_qualified_name(sub) {
