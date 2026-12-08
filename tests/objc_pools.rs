@@ -423,7 +423,7 @@ fn main_pool_only_in_programs_that_use_objc() {
     ));
     let enter = position(&lines, "@tsuzuri_tz_scope_enter()");
     let push = position(&lines, PUSH);
-    let call = position(&lines, "%code = call i32 @tz.fn.Main.main(");
+    let call = position(&lines, "%code = call fastcc i32 @tz.fn.Main.main(");
     let leave = position(&lines, "@tsuzuri_tz_boundary_leave(");
     let pop = position(&lines, POP);
     let done = position(&lines, "@tz.main.done");
@@ -441,7 +441,7 @@ fn main_pool_only_in_programs_that_use_objc() {
         "def main :: unit -> i32 = \\() ->\n    let _n = touch ()\n    0\n",
     ));
     let push = position(&lines, PUSH);
-    let call = position(&lines, "%code = call i32 @tz.fn.Main.main(");
+    let call = position(&lines, "%code = call fastcc i32 @tz.fn.Main.main(");
     let pop = position(&lines, POP);
     assert!(push + 1 == call && call < pop, "{}", lines.join("\n"));
     assert!(
@@ -462,7 +462,7 @@ fn main_pool_only_in_programs_that_use_objc() {
     // A top level that returns a value, which `@main` prints after the pop.
     let (_, lines) = console_main(&with_classes("touch ()\n"));
     let push = position(&lines, PUSH);
-    let call = position(&lines, "%result = call i64 @tz.fn.");
+    let call = position(&lines, "%result = call fastcc i64 @tz.fn.");
     let pop = position(&lines, POP);
     let print = position(&lines, "@tz.console.write(");
     assert!(

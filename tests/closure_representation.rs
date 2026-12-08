@@ -316,7 +316,7 @@ fn optional n =
         let body = ir
             .split("\n\n")
             .flat_map(|block| block.split("\n}\n"))
-            .find(|block| block.contains("define internal i64 @tz.fn.Main.optional("))
+            .find(|block| block.contains("define internal fastcc i64 @tz.fn.Main.optional("))
             .unwrap();
         assert!(
             body.contains("phi %tz.closure [") && body.contains("[ zeroinitializer, %"),

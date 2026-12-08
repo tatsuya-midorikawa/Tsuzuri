@@ -1187,13 +1187,13 @@ fn control_lowering_is_direct_and_tail_calls_stay_loops() {
         accepts("def rec f :: i64 -> i64\nfn rec f n = match n with | 0 -> 42 | _ -> f (n - 1)");
     assert!(ir.contains("switch i64"));
     let body = ir
-        .split("define internal i64 @tz.fn.Main.f(")
+        .split("define internal fastcc i64 @tz.fn.Main.f(")
         .nth(1)
         .unwrap()
         .split("\n}")
         .next()
         .unwrap();
-    assert!(!body.contains("call i64 @tz.fn.Main.f("));
+    assert!(!body.contains("call fastcc i64 @tz.fn.Main.f("));
     let ir =
         accepts("def f :: i64 -> i64\nfn f n = { let mut x = 0; while x < n do x = x + 1; x }");
     assert!(!ir.contains("@tz.alloc"));

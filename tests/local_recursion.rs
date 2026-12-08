@@ -324,14 +324,20 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
         loops(body) && body.contains("phi ptr [ %arg0, %entry ], [ "),
         "{body}"
     );
-    assert!(!body.contains(&format!("call i64 {symbol}(")), "{body}");
+    assert!(
+        !body.contains(&format!("call fastcc i64 {symbol}(")),
+        "{body}"
+    );
     // A reference that is a parameter of the function itself may point into the frame that the
     // jump reuses, as in a `def rec`, so the function calls itself.
     let ir = accepts(
         "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.length view else go view (i - 1)\n    go (ref text) 3\n",
     );
     let (symbol, body) = &lifted(&ir)[0];
-    assert!(body.contains(&format!("call i64 {symbol}(")), "{body}");
+    assert!(
+        body.contains(&format!("call fastcc i64 {symbol}(")),
+        "{body}"
+    );
     assert!(!loops(body), "{body}");
     // Non-tail recursion is a direct call too.
     let ir = accepts(
@@ -340,7 +346,7 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
     let functions = lifted(&ir);
     let (symbol, body) = &functions[0];
     assert_eq!(
-        body.matches(&format!("call i64 {symbol}(")).count(),
+        body.matches(&format!("call fastcc i64 {symbol}(")).count(),
         2,
         "{body}"
     );
@@ -399,7 +405,7 @@ fn local_let_rec_groups_share_captures_and_call_each_other_directly() {
     for (index, (symbol, body)) in functions.iter().enumerate() {
         let other = &functions[1 - index].0;
         assert!(
-            body.contains(&format!("call i1 {other}(")),
+            body.contains(&format!("call fastcc i1 {other}(")),
             "{symbol}\n{body}"
         );
         assert!(!body.contains("%tz.closure"), "{symbol}\n{body}");
@@ -425,7 +431,7 @@ fn local_let_rec_functions_call_earlier_and_enclosing_ones_directly() {
     assert!(
         functions[1]
             .1
-            .contains(&format!("call i64 {}(", functions[0].0)),
+            .contains(&format!("call fastcc i64 {}(", functions[0].0)),
         "{}",
         functions[1].1
     );
@@ -458,7 +464,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
         let functions = lifted(&ir);
         let (outer, inner) = (&functions[0], functions.last().unwrap());
         assert!(
-            !outer.1.contains(&format!("call i64 {}(", inner.0)),
+            !outer.1.contains(&format!("call fastcc i64 {}(", inner.0)),
             "the outer function calls the inner one through its closure:\n{}",
             outer.1
         );
@@ -480,7 +486,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
         assert!(
             !functions[1]
                 .1
-                .contains(&format!("call i64 {}(", functions[0].0)),
+                .contains(&format!("call fastcc i64 {}(", functions[0].0)),
             "the later function calls the earlier one through its closure:\n{}",
             functions[1].1
         );
@@ -494,7 +500,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     assert!(
         functions[1]
             .1
-            .contains(&format!("call i64 {}(", functions[0].0)),
+            .contains(&format!("call fastcc i64 {}(", functions[0].0)),
         "{}",
         functions[1].1
     );
@@ -508,7 +514,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     assert!(
         !functions[1]
             .1
-            .contains(&format!("call i64 {}(", functions[0].0)),
+            .contains(&format!("call fastcc i64 {}(", functions[0].0)),
         "{}",
         functions[1].1
     );
@@ -520,7 +526,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     assert!(
         functions[1]
             .1
-            .contains(&format!("call i64 {}(", functions[0].0)),
+            .contains(&format!("call fastcc i64 {}(", functions[0].0)),
         "{}",
         functions[1].1
     );

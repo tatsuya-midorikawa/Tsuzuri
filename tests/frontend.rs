@@ -9,7 +9,7 @@ fn all_semantics_fixture_functions_lower_deterministically() {
     let first = llvm::emit(&module, llvm::Entry::Library).unwrap();
     let second = llvm::emit(&module, llvm::Entry::Library).unwrap();
     assert_eq!(first, second);
-    assert!(first.contains("call %tz.closure @tz.fn.Main.select_function"));
+    assert!(first.contains("call fastcc %tz.closure @tz.fn.Main.select_function"));
     assert!(first.contains("@llvm.fptosi.sat.i64.f64"));
 }
 

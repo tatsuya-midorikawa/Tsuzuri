@@ -516,3 +516,98 @@ fn classifies_borrowed_buffers_owned_results_and_scalar_records() {
         assert_eq!(analyze(source).unwrap_err().code, "E1008", "{source}");
     }
 }
+
+#[test]
+fn exports_and_callbacks_preserve_c_abi_while_internal_calls_use_fastcc() {
+    let sources = &[
+        (
+            "Helper.tz",
+            "def step :: ref [i64] -> (i64 * i64 * i64)\n\
+             fn step xs = (xs.length, xs[0], xs[xs.length - 1])\n",
+        ),
+        (
+            "Main.tz",
+            "@trusted\n\
+             extern \"host_apply\" def host_apply :: FnPtr<i64 -> i64> -> i64 -> i64\n\
+             def cb :: i64 -> i64 = \\x -> x + 1\n\
+             export def compute :: ref [i64] -> i64\n\
+             fn compute xs = {\n\
+                 let (n, first, last) = Helper.step xs;\n\
+                 host_apply (FnPtr.of cb) (n + first + last)\n\
+             }\n",
+        ),
+    ];
+    let module = tsuzuri::analyze_modules(sources).unwrap();
+    let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, false).unwrap();
+    // Public export wrapper and C callback wrapper keep the platform C calling convention.
+    let export_def = ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz_compute("))
+        .unwrap();
+    assert!(!export_def.contains("fastcc"), "{export_def}");
+    let cb_def = ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.callback.Main.cb("))
+        .unwrap();
+    assert!(!cb_def.contains("fastcc"), "{cb_def}");
+    // Extern import declaration keeps `ccc`.
+    let ext_decl = ir
+        .lines()
+        .find(|line| line.starts_with("declare ") && line.contains("@host_apply("))
+        .unwrap();
+    assert!(!ext_decl.contains("fastcc"), "{ext_decl}");
+    // Internal functions and calls use `fastcc`.
+    assert!(
+        ir.contains("define internal fastcc { i64, i64, i64 } @tz.fn.Helper.step("),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("call fastcc { i64, i64, i64 } @tz.fn.Helper.step("),
+        "{ir}"
+    );
+    // WASM export wrapper also preserves `ccc` while calling internal `fastcc` helpers.
+    let wasm_module = tsuzuri::analyze_modules(&[
+        sources[0],
+        (
+            "Main.tz",
+            "export def compute :: ref [i64] -> i64\n\
+             fn compute xs = { let (n, first, last) = Helper.step xs; n + first + last }\n",
+        ),
+    ])
+    .unwrap();
+    let wasm_ir =
+        tsuzuri::llvm::emit_target(&wasm_module, tsuzuri::llvm::Entry::Library, true).unwrap();
+    assert!(
+        wasm_ir
+            .lines()
+            .find(|line| line.starts_with("define ") && line.contains("@tz_compute("))
+            .is_some_and(|line| !line.contains("fastcc")),
+        "{wasm_ir}"
+    );
+    assert!(
+        wasm_ir.contains("call fastcc { i64, i64, i64 } @tz.fn.Helper.step("),
+        "{wasm_ir}"
+    );
+    let ir = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Library).unwrap();
+    let units = tsuzuri::llvm::split::split(&tsuzuri::llvm::split::SplitInput {
+        ir: &ir,
+        modules: &["Helper", "Main"],
+    })
+    .unwrap();
+    let helper_unit = units.iter().find(|u| u.name == "m.Helper").unwrap();
+    let main_unit = units.iter().find(|u| u.name == "m.Main").unwrap();
+    assert!(
+        helper_unit
+            .text
+            .contains("define hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array %arg0)"),
+        "{}",
+        helper_unit.text
+    );
+    assert!(
+        main_unit
+            .text
+            .contains("declare hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array)"),
+        "{}",
+        main_unit.text
+    );
+}

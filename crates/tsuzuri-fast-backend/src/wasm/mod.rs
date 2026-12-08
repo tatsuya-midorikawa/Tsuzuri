@@ -648,4 +648,54 @@ mod tests {
             refused.message
         );
     }
+
+    #[test]
+    fn fastcc_internal_and_split_hidden_functions_lower_on_native_and_wasm() {
+        let ir = "%tz.array = type { ptr, i64 }\n\
+                  declare hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array, i64)\n\
+                  define internal fastcc i64 @tz.fn.Main.even(i64 noundef %n) {\n\
+                  entry:\n  %z = icmp eq i64 %n, 0\n  br i1 %z, label %done, label %go\n\
+                  done:\n  ret i64 1\n\
+                  go:\n  %m = sub i64 %n, 1\n  %r = musttail call fastcc i64 @tz.fn.Main.odd(i64 %m)\n  ret i64 %r\n\
+                  }\n\
+                  define internal fastcc i64 @tz.fn.Main.odd(i64 noundef %n) {\n\
+                  entry:\n  %z = icmp eq i64 %n, 0\n  br i1 %z, label %done, label %go\n\
+                  done:\n  ret i64 0\n\
+                  go:\n  %m = sub i64 %n, 1\n  %r = musttail call fastcc i64 @tz.fn.Main.even(i64 %m)\n  ret i64 %r\n\
+                  }\n\
+                  define hidden fastcc i64 @tz.fn.Main.use(%tz.array %s, i64 %k) {\n\
+                  entry:\n  %t = tail call fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array %s, i64 %k)\n\
+                    %a = extractvalue { i64, i64, i64 } %t, 0\n\
+                    %b = call fastcc i64 @tz.fn.Main.even(i64 %a)\n\
+                    ret i64 %b\n\
+                  }\n\
+                  define i64 @tz_entry(ptr %p, i64 %len) {\n\
+                  entry:\n  %s0 = insertvalue %tz.array zeroinitializer, ptr %p, 0\n\
+                    %s1 = insertvalue %tz.array %s0, i64 %len, 1\n\
+                    %r = call fastcc i64 @tz.fn.Main.use(%tz.array %s1, i64 3)\n\
+                    ret i64 %r\n\
+                  }\n";
+        assert!(translate(ir, Parallelism::fixed(1), false).is_ok());
+        assert!(translate(ir, Parallelism::fixed(1), true).is_ok());
+        use tsuzuri_diagnostics::target::{Platform, Triple};
+        for triple in [
+            Triple::Aarch64AppleDarwin,
+            Triple::X86_64LinuxGnu,
+            Triple::Aarch64LinuxGnu,
+            Triple::X86_64WindowsMsvc,
+        ] {
+            assert!(
+                crate::compile(
+                    ir,
+                    &crate::Options {
+                        platform: Platform::new(Some(triple)),
+                        threads: 1,
+                        verify: true,
+                    },
+                )
+                .is_ok(),
+                "{triple:?}"
+            );
+        }
+    }
 }

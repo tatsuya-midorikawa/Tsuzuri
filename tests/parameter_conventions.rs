@@ -478,7 +478,7 @@ fn pass_through_calls_keep_their_types() {
         .lines()
         .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.id."))
         .expect("id is specialized");
-    assert!(id.starts_with("define internal ptr "), "{id}");
+    assert!(id.starts_with("define internal fastcc ptr "), "{id}");
     // A `let` takes `id r` by value, which needs `Copy<string>`.
     let split = format!("{size}    let t = id r\n    size t\n");
     assert_eq!(check("2027", &split).unwrap_err().code, "E1005");

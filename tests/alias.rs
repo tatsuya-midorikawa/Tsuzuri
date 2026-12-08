@@ -142,7 +142,7 @@ fn a_user_builder_may_be_called_async() {
     );
     let named = ir(&[("Main.tz", &program("Async")), ("Async.tc", &builder(""))]);
     assert!(
-        named.contains("define internal noundef i64 @tz.fn.Async.Return"),
+        named.contains("define internal fastcc noundef i64 @tz.fn.Async.Return"),
         "{named}"
     );
 }
@@ -266,7 +266,10 @@ fn an_empty_lowercase_block_is_an_alias_unless_a_record_has_the_name() {
         ("Main.tz", &program("record widget {}\n\n")),
         ("Widget.tc", &widget),
     ]);
-    assert!(both.contains("call i8 @tz.fn.Widget.Zero()"), "{both}");
+    assert!(
+        both.contains("call fastcc i8 @tz.fn.Widget.Zero()"),
+        "{both}"
+    );
 }
 
 #[test]

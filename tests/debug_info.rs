@@ -119,7 +119,7 @@ fn debug_subprogram_names_are_readable() {
             assert!(ir.contains("!DISubprogram(name: \"Main.answer.lambda@4:15\","));
             assert!(ir.contains("!DISubprogram(name: \"Main.answer.tzroutine@6:5\","));
             // Glue such as the builtin wrapper of `Owned.call` has no source, so no subprogram.
-            assert!(ir.contains("define internal i64 @tz.fn.$builtin.Owned.call."));
+            assert!(ir.contains("define internal fastcc i64 @tz.fn.$builtin.Owned.call."));
             assert!(!ir.contains("!DISubprogram(name: \"$builtin."), "{ir}");
             // The export and entry wrappers take their symbol names and are artificial.
             let mut wrappers = vec!["tz_answer"];
@@ -668,7 +668,7 @@ fn debug_test_runner_dispatch_is_an_artificial_subprogram() {
             }
             let call = ir
                 .lines()
-                .find(|line| line.starts_with("  %result0 = call i8 @tz.fn.Main.$test.1()"))
+                .find(|line| line.starts_with("  %result0 = call fastcc i8 @tz.fn.Main.$test.1()"))
                 .unwrap_or_else(|| panic!("{ir}"));
             assert!(call.contains(", !dbg !"), "{call}");
         }

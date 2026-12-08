@@ -1945,7 +1945,7 @@ const suites = {
       assert.equal((uses.match(/@tz\.static\.\d+\.data/g) ?? []).length,
         headerUses + directGeps, "a static array is named only by its header or direct element GEP");
       // A table read in a loop is not rebuilt: the loop of the export holds no allocation.
-      const hot = ir.match(/^define internal i64 @tz\.fn\.Main\.hot_loop\([^\n]*\{([\s\S]*?)^\}/m);
+      const hot = ir.match(/^define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.hot_loop\([^\n]*\{([\s\S]*?)^\}/m);
       assert.ok(hot, "hot_loop is emitted");
       assert.doesNotMatch(hot[1], /@tz\.(?:alloc|realloc|free)\(|alloca \[/);
       // The strings and arrays of strings are not plain data: they keep their copies.
@@ -2202,7 +2202,7 @@ const suites = {
       ...[0n, 1n, 10n, 7n, 1000n].map((n) => ["task_group_after_bind", [n], n % 2n === 0n ? 1n : 0n]),
     ],
     inspect(ir) {
-      const lifted = ir.split("\ndefine ").filter((body) => /^internal \S+ @tz\.fn\.\$lambda\.\d+\(/.test(body));
+      const lifted = ir.split("\ndefine ").filter((body) => /^internal (?:fastcc )?\S+ @tz\.fn\.\$lambda\.\d+\(/.test(body));
       assert.ok(lifted.length >= 30, `the let rec functions are lifted: ${lifted.length}`);
       // A tail call jumps back: a parameter's phi has an incoming value from the back edge.
       const loops = lifted.filter((body) => /= phi [^\n]*\], \[/.test(body));
@@ -3587,8 +3587,8 @@ const suites = {
         assert.match(ir, /^%"tz\.union\.\$anonymous\.Union\$32\[i8u,i8,[^\n]*,fn\[[^\n]*\]\]" = type /m);
         // A26: the instances are functions of the specializer; the hash starts as a derived union's does (the offset,
         // then the tag 0x55), and the quoted text of a member inside a container has its own function.
-        assert.match(ir, /call i64 @"?tz\.fn\.\$builtin\.\$builtin\.hash_mix"?\(i64 14695981039346656037, i64 85\)/);
-        assert.match(ir, /^define internal %tz\.string @"?tz\.fn\.\$intrinsic\.Display\.display_quoted\.\d+"?\(/m);
+        assert.match(ir, /call fastcc i64 @"?tz\.fn\.\$builtin\.\$builtin\.hash_mix"?\(i64 14695981039346656037, i64 85\)/);
+        assert.match(ir, /^define internal fastcc %tz\.string @"?tz\.fn\.\$intrinsic\.Display\.display_quoted\.\d+"?\(/m);
         // Phase 2: Encode and Decode of an anonymous union are functions of the specializer too.
         assert.match(ir, /^define internal [^\n]* @"?tz\.fn\.\$intrinsic\.Encode\.encode\.\d+"?\(/m);
         assert.match(ir, /^define internal [^\n]* @"?tz\.fn\.\$intrinsic\.Decode\.decode\.\d+"?\(/m);
@@ -3760,7 +3760,7 @@ const suites = {
       assert.doesNotMatch(ir, /tz\.union\.Main\.Maybe = type/);
       assert.match(ir, /switch i32/);
       // First-class constructors become one hidden function per concrete instance.
-      const constructors = ir.match(/^define internal \S+ @tz\.fn\.\$case\.Main\.Maybe\.Some\.\$mono\.\d+\(/gm) ?? [];
+      const constructors = ir.match(/^define internal fastcc \S+ @tz\.fn\.\$case\.Main\.Maybe\.Some\.\$mono\.\d+\(/gm) ?? [];
       assert.equal(constructors.length, 2, "Maybe.Some has an i64 and a string constructor function");
     },
   },
@@ -3832,8 +3832,8 @@ const suites = {
       assert.match(header, /tz_answer/);
       assert.doesNotMatch(header, /Math|zero|identity/);
       for (const [pattern, definition] of [
-        [/^define internal (?:noundef )?double @tz\.fn\.Math\.zero\(/gm, "Math.zero"],
-        [/^define internal (?:noundef )?double @tz\.fn\.Math\.identity_f64\(/gm, "Math.identity_f64"],
+        [/^define internal fastcc (?:noundef )?double @tz\.fn\.Math\.zero\(/gm, "Math.zero"],
+        [/^define internal fastcc (?:noundef )?double @tz\.fn\.Math\.identity_f64\(/gm, "Math.identity_f64"],
         [/^define internal i64 @tz\.builtin\.unreachable\.i64\(i8 %unit\) noreturn nounwind(?: uwtable)? \{/gm, "unreachable"],
       ]) {
         assert.equal([...ir.matchAll(pattern)].length, 1, `${definition} is defined once`);
@@ -4469,13 +4469,13 @@ const suites = {
       ["check_div", [1n, min, -1n]],
     ],
     inspect(ir) {
-      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.hinted_mix\([^\n]*\) nounwind[^{]* inlinehint/);
-      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.hot_step\([^\n]*\) nounwind[^{]* alwaysinline/);
-      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.outline_step\([^\n]*\) nounwind[^{]* noinline/);
-      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.cold_branch\([^\n]*\) nounwind[^{]* noinline cold/);
-      assert.match(ir, /define internal (?:noundef )?i64 @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
-      assert.match(ir, /define internal (?:noundef )?double @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
-      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.tri_sum\([^\n]*\) nounwind[^{]* inlinehint/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.hinted_mix\([^\n]*\) nounwind[^{]* inlinehint/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.hot_step\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.outline_step\([^\n]*\) nounwind[^{]* noinline/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.cold_branch\([^\n]*\) nounwind[^{]* noinline cold/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal fastcc (?:noundef )?double @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal fastcc (?:noundef )?i64 @tz\.fn\.Main\.tri_sum\([^\n]*\) nounwind[^{]* inlinehint/);
       assert.doesNotMatch(ir, /define [^\n]*@tz_compute_all\([^\n]*\)[^{]*(alwaysinline|noinline|inlinehint| cold)/);
     },
   },

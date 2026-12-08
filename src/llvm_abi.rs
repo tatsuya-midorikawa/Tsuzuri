@@ -1700,7 +1700,7 @@ pub(super) fn wrapper(
         parameters.push("ptr %com_out".into());
     }
     let value = emitter.value(format!(
-        "call {} @tz.fn.{}({})",
+        "call fastcc {} @tz.fn.{}({})",
         emitter.ty(result),
         emitter.globals.function_name(emitter.function_id),
         values.join(", ")
@@ -2144,7 +2144,7 @@ fn objc_callable_body(
     }
 
     let value = emitter.value(format!(
-        "call {} @tz.fn.{}({})",
+        "call fastcc {} @tz.fn.{}({})",
         emitter.ty(callable_result),
         emitter.globals.function_name(emitter.function_id),
         values.join(", ")

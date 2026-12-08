@@ -94,7 +94,7 @@ text.length + bytes.length
              fn by_property text = text.length"
         ));
         let body = |name: &str| {
-            ir.split(&format!("define internal i64 @tz.fn.{name}("))
+            ir.split(&format!("define internal fastcc i64 @tz.fn.{name}("))
                 .nth(1)
                 .unwrap()
                 .split_once("{\n")

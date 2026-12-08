@@ -655,12 +655,12 @@ fn handles_lower_to_pointers_and_header_typedefs() {
         // on native, NS01 checks that %arg0 is non-null before spilling.
         if wasm {
             assert!(ir.contains(
-                "  %h0 = alloca ptr, align 8\n  store ptr %arg0, ptr %h0\n  %result = call i64 @tz.fn.Main.borrowed(ptr %h0)"
+                "  %h0 = alloca ptr, align 8\n  store ptr %arg0, ptr %h0\n  %result = call fastcc i64 @tz.fn.Main.borrowed(ptr %h0)"
             ));
         } else {
             assert!(
                 ir.contains("icmp ne ptr %arg0, null")
-                    && ir.contains("call i64 @tz.fn.Main.borrowed(ptr "),
+                    && ir.contains("call fastcc i64 @tz.fn.Main.borrowed(ptr "),
                 "{ir}"
             );
         }
@@ -1013,11 +1013,11 @@ const NAME: string = \"abcd\"
     for wasm in [false, true] {
         let emitted = ir(&module, wasm);
         assert!(
-            emitted.contains("call i64 @tz.fn.Main.text_len("),
+            emitted.contains("call fastcc i64 @tz.fn.Main.text_len("),
             "{emitted}"
         );
         assert!(
-            emitted.contains("define internal i64 @tz.fn.Main.text_len("),
+            emitted.contains("define internal fastcc i64 @tz.fn.Main.text_len("),
             "{emitted}"
         );
         assert!(emitted.contains("call i64 @e12_len("), "{emitted}");

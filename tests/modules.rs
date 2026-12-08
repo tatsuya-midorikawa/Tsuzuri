@@ -538,8 +538,8 @@ fn accepts_the_point_example_with_top_level_bindings() {
     assert_eq!(entry.signature.result, Type::Unit);
     assert_eq!(module.records[0].name, "Point.Point");
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
-    assert!(ir.contains("call double @tz.fn.Point.distance"));
-    assert!(ir.contains("call i8 @tz.fn.Main.$entry()"));
+    assert!(ir.contains("call fastcc double @tz.fn.Point.distance"));
+    assert!(ir.contains("call fastcc i8 @tz.fn.Main.$entry()"));
     assert!(ir.contains("define double @tz_hypotenuse"));
     assert!(!ir.contains("@tz_distance("));
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
@@ -652,17 +652,17 @@ fn resolves_cross_module_recursion_and_qualified_self_tail_calls() {
     ])
     .unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
-    assert!(ir.contains("call i1 @tz.fn.Odd.accepts"));
-    assert!(ir.contains("call i1 @tz.fn.Even.accepts"));
+    assert!(ir.contains("call fastcc i1 @tz.fn.Odd.accepts"));
+    assert!(ir.contains("call fastcc i1 @tz.fn.Even.accepts"));
     for name in ["sum", "down"] {
         let body = ir
-            .split(&format!("define internal i64 @tz.fn.Loop.{name}("))
+            .split(&format!("define internal fastcc i64 @tz.fn.Loop.{name}("))
             .nth(1)
             .unwrap()
             .split("\n}")
             .next()
             .unwrap();
-        assert!(!body.contains(&format!("call i64 @tz.fn.Loop.{name}")));
+        assert!(!body.contains(&format!("call fastcc i64 @tz.fn.Loop.{name}")));
     }
     let sum = ir.split("@tz.fn.Loop.sum(").nth(1).unwrap();
     assert!(sum.find("alloca").unwrap() < sum.find("br label %loop").unwrap());
@@ -776,7 +776,7 @@ fn uses_only_main_as_the_application_entry_point() {
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(ir.contains("define i32 @main() {"), "{ir}");
     assert!(
-        ir.contains("%code = call i32 @tz.fn.Main.main(i8 0)"),
+        ir.contains("%code = call fastcc i32 @tz.fn.Main.main(i8 0)"),
         "{ir}"
     );
     assert!(!ir.contains("@tz.console.write"), "{ir}");
@@ -790,7 +790,7 @@ fn uses_only_main_as_the_application_entry_point() {
         for line in [
             "define i32 @main(i32 %argc, ptr %argv) {",
             "call void @tsuzuri_arguments(i32 %argc, ptr %argv, ptr %slot)",
-            "%code = call i32 @tz.fn.Main.main(%tz.array %arguments)",
+            "%code = call fastcc i32 @tz.fn.Main.main(%tz.array %arguments)",
         ] {
             assert!(ir.contains(line), "{line}\n{ir}");
         }

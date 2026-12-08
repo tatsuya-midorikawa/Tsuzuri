@@ -493,7 +493,7 @@ fn resolves_module_function_constraints_and_infers_results() {
         Type::F64
     );
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-    assert!(ir.contains("call double @tz.fn.Point.distance"));
+    assert!(ir.contains("call fastcc double @tz.fn.Point.distance"));
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
 }
 
@@ -591,8 +591,8 @@ fn unwrap box = box.value",
     for sources in [sources.to_vec(), sources.into_iter().rev().collect()] {
         let module = analyze_modules(&sources).unwrap();
         let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-        assert!(ir.contains("call double @tz.fn.Left.distance"));
-        assert!(ir.contains("call i64 @tz.fn.Right.distance"));
+        assert!(ir.contains("call fastcc double @tz.fn.Left.distance"));
+        assert!(ir.contains("call fastcc i64 @tz.fn.Right.distance"));
         assert!(ir.contains("@tz.fn.Boxes.unwrap.$mono."));
         assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
     }
@@ -737,7 +737,7 @@ instance Traits.Distance<Point> { fn distance point = Main.func point }",
     ])
     .unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-    assert!(ir.contains("call i64 @tz.fn.Point.distance"));
+    assert!(ir.contains("call fastcc i64 @tz.fn.Point.distance"));
 }
 
 #[test]
@@ -833,7 +833,7 @@ fn resolves_polymorphism_across_modules_and_preserves_diagnostics() {
     ])
     .unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
-    assert!(ir.contains("call i32 @tz.fn.Add.add"));
+    assert!(ir.contains("call fastcc i32 @tz.fn.Add.add"));
 }
 
 #[test]

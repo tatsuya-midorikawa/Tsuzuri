@@ -106,7 +106,7 @@ fn checks_go_to_cycles_and_to_loops_that_call_and_never_to_leaves() {
             .lines()
             .nth(1)
             .unwrap()
-            .contains("call i64 @tz.fn.Main.fib("),
+            .contains("call fastcc i64 @tz.fn.Main.fib("),
         "{fib}"
     );
     assert!(

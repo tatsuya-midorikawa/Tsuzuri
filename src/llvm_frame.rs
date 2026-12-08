@@ -588,7 +588,8 @@ impl FunctionEmitter<'_, '_> {
                 if let Some(lambda_id) = zero_init_lambda {
                     let symbol = format!("@tz.fn.{}", self.globals.function_name(lambda_id));
                     self.array_loop(&count_text, |emitter, index| {
-                        let value = emitter.value(format!("call {ty} {symbol}(i64 {index})"));
+                        let value =
+                            emitter.value(format!("call fastcc {ty} {symbol}(i64 {index})"));
                         let pointer = emitter.element_pointer(element, &buffer, index);
                         emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
                     });

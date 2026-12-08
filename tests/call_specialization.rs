@@ -127,7 +127,9 @@ fn owned_captures_and_dynamic_effectful_cases_use_their_correct_paths() {
     let replaced = body(&ir, "tz.fn.Optimization.opt_callee_replaced");
     assert!(replaced.contains("@tz.closure.clone"));
     assert!(!replaced.contains("@tz.specialized."));
-    let count = ir.matches("define internal i64 @tz.specialized.").count();
+    let count = ir
+        .matches("define internal fastcc i64 @tz.specialized.")
+        .count();
     assert!(count > 0 && count < 100);
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
 }
@@ -735,7 +737,7 @@ fn objc_autorelease_pool_direct_call_drops_captures_before_pop() {
     assert!(
         lines[push + 1..drop]
             .iter()
-            .any(|line| line.contains("call i64 @tz.")),
+            .any(|line| line.contains("call fastcc i64 @tz.")),
         "{fn_ir}"
     );
     for line in &lines {

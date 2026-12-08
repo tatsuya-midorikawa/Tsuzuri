@@ -706,12 +706,12 @@ fn answer =
     assert!(
         constructors
             .iter()
-            .any(|line| line.starts_with("define internal %\"tz.union.Main.Maybe[i64]\""))
+            .any(|line| line.starts_with("define internal fastcc %\"tz.union.Main.Maybe[i64]\""))
     );
     assert!(
         constructors
             .iter()
-            .any(|line| line.starts_with("define internal %tz.string "))
+            .any(|line| line.starts_with("define internal fastcc %tz.string "))
     );
     // Recursion diagnostics run before hidden constructor functions exist.
     let error = rejects(

@@ -8,7 +8,7 @@ pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
     let payload = &arguments[0];
     let result_type = emitter.ty(&main.signature.result);
     let action = emitter.value(format!(
-        "call {result_type} @tz.fn.{}()",
+        "call fastcc {result_type} @tz.fn.{}()",
         emitter.globals.function_name(emitter.function_id)
     ));
     let work = emitter.value(format!("extractvalue {result_type} {action}, 0"));

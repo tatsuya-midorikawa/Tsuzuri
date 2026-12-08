@@ -769,7 +769,9 @@ fn frozen_view_call<'a>(
     if frozen_views.is_empty() {
         return None;
     }
-    let call = rhs.strip_prefix("call %tz.array @tz.fn.")?;
+    let call = rhs
+        .strip_prefix("call fastcc %tz.array @tz.fn.")
+        .or_else(|| rhs.strip_prefix("call %tz.array @tz.fn."))?;
     let (symbol, arguments) = call.split_once('(')?;
     let kind = *frozen_views.get(symbol)?;
     let argument = arguments
@@ -980,6 +982,7 @@ fn provenance(
         .filter(|(value, rhs)| {
             value.is_some()
                 && (rhs.starts_with("call ptr @tz.alloc(")
+                    || rhs.starts_with("call fastcc %tz.array @tz.fn.")
                     || rhs.starts_with("call %tz.array @tz.fn.")
                     || rhs.starts_with("getelementptr inbounds ")
                     || rhs.starts_with("extractvalue %tz.array ")

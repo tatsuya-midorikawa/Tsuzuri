@@ -24,12 +24,15 @@ fn emits_integer_argument_arithmetic_after_operand_evaluation() {
              fn rec f n state = match n with | 0 -> state | n -> f ({update}) (step state)"
         );
         let body = function_ir(&source, "f");
-        assert!(!body.contains("call i64 @tz.fn.Main.f("));
+        assert!(!body.contains("call fastcc i64 @tz.fn.Main.f("));
         assert!(
-            body.find("call i64 @tz.fn.Main.step(").unwrap() < body.find("sub i64").unwrap(),
+            body.find("call fastcc i64 @tz.fn.Main.step(").unwrap() < body.find("sub i64").unwrap(),
             "{update}\n{body}"
         );
-        assert!(!body.contains("call i64 @tz.fn.Main.subtract("), "{update}");
+        assert!(
+            !body.contains("call fastcc i64 @tz.fn.Main.subtract("),
+            "{update}"
+        );
         assert!(!body.contains("add nsw") && !body.contains("sub nsw"));
         assert!(!body.contains("nuw") && !body.contains("llvm.assume"));
         assert!(body.split("loop:").nth(1).unwrap().find("alloca").is_none());
@@ -45,7 +48,7 @@ fn exchanged_arguments_are_phis_that_read_each_other() {
         fn rec f n a b = if n == 0 then a * 1000 + b else f (n - 1) b a
     ";
     let body = function_ir(source, "f");
-    assert!(!body.contains("alloca") && !body.contains("call i64 @tz.fn.Main.f("));
+    assert!(!body.contains("alloca") && !body.contains("call fastcc i64 @tz.fn.Main.f("));
     let next = body
         .lines()
         .find(|line| line.contains("sub i64 %p0, 1"))
@@ -76,8 +79,10 @@ fn snapshots_both_operands_before_later_argument_effects() {
             f (n - 1) (mark (&mut state) 1 + mark (&mut state) 2) (last (&mut state))
     ";
     let body = function_ir(source, "f");
-    let marks: Vec<_> = body.match_indices("call i64 @tz.fn.Main.mark(").collect();
-    let last = body.find("call i64 @tz.fn.Main.last(").unwrap();
+    let marks: Vec<_> = body
+        .match_indices("call fastcc i64 @tz.fn.Main.mark(")
+        .collect();
+    let last = body.find("call fastcc i64 @tz.fn.Main.last(").unwrap();
     assert_eq!(marks.len(), 2);
     assert!(marks[0].0 < marks[1].0 && marks[1].0 < last);
     assert!(last < body.find("sub i64").unwrap());
@@ -92,7 +97,7 @@ fn preserves_trapping_operations_and_nontrivial_helpers() {
         (
             "def checked :: i64 -> i64 -> i64\nfn checked x y = { assert (x > 0); x - y }",
             "checked n 1",
-            "call i64 @tz.fn.Main.checked(",
+            "call fastcc i64 @tz.fn.Main.checked(",
         ),
     ] {
         let source = format!(
@@ -103,7 +108,7 @@ fn preserves_trapping_operations_and_nontrivial_helpers() {
         );
         let body = function_ir(&source, "f");
         assert!(
-            body.find(call).unwrap() < body.find("call i64 @tz.fn.Main.step(").unwrap(),
+            body.find(call).unwrap() < body.find("call fastcc i64 @tz.fn.Main.step(").unwrap(),
             "{body}"
         );
     }
@@ -117,22 +122,25 @@ fn preserves_floating_arithmetic_order_and_ordinary_call_fallbacks() {
          fn rec f state n = if n == 0 then state else f (state + 0.5) (step n)",
         "f",
     );
-    assert!(body.find("fadd double").unwrap() < body.find("call i64 @tz.fn.Main.step(").unwrap());
+    assert!(
+        body.find("fadd double").unwrap() < body.find("call fastcc i64 @tz.fn.Main.step(").unwrap()
+    );
     let borrowed = function_ir(
         "def rec f :: &i64 -> i64 -> i64
          fn rec f value n = if n == 0 then *value else f value (n - 1)",
         "f",
     );
-    assert!(borrowed.contains("call i64 @tz.fn.Main.f("));
+    assert!(borrowed.contains("call fastcc i64 @tz.fn.Main.f("));
     let ordinary = function_ir(
         "def step :: i64 -> i64\nfn step n = n ^ 13
          def rec f :: i64 -> i64 -> i64
          fn rec f n state = if n == 0 then state else f (n - 1) (step state) + 1",
         "f",
     );
-    assert!(ordinary.contains("call i64 @tz.fn.Main.f("));
+    assert!(ordinary.contains("call fastcc i64 @tz.fn.Main.f("));
     assert!(
-        ordinary.find("sub i64").unwrap() < ordinary.find("call i64 @tz.fn.Main.step(").unwrap()
+        ordinary.find("sub i64").unwrap()
+            < ordinary.find("call fastcc i64 @tz.fn.Main.step(").unwrap()
     );
 }
 
@@ -151,7 +159,7 @@ fn keeps_owned_temporaries_in_entry_and_drops_on_back_edges() {
                 .unwrap();
             assert!(body.contains("call void @tz.free") || body.contains("@tz.fn.Main.length"));
             assert!(!body.split("loop:").nth(1).unwrap().contains("alloca"));
-            assert!(!body.contains(&format!("call i64 @tz.fn.Main.{name}(")));
+            assert!(!body.contains(&format!("call fastcc i64 @tz.fn.Main.{name}(")));
         }
     }
 }
@@ -172,8 +180,10 @@ fn wasm_keeps_stack_machine_argument_scheduling() {
         .split("\n}")
         .next()
         .unwrap();
-    assert!(!body.contains("call i64 @tz.fn.Main.f("));
-    assert!(body.find("sub i64").unwrap() < body.find("call i64 @tz.fn.Main.step(").unwrap());
+    assert!(!body.contains("call fastcc i64 @tz.fn.Main.f("));
+    assert!(
+        body.find("sub i64").unwrap() < body.find("call fastcc i64 @tz.fn.Main.step(").unwrap()
+    );
 }
 
 // PM09: calls that the language guarantees to be tail calls are `musttail` calls.
@@ -254,7 +264,10 @@ fn marks_mutual_tail_calls_musttail() {
             let found = musttail_lines(&body);
             assert_eq!(found.len(), 1, "{body}");
             let (line, next) = &found[0];
-            assert!(line.contains(&format!("musttail call {call}")), "{body}");
+            assert!(
+                line.contains(&format!("musttail call fastcc {call}")),
+                "{body}"
+            );
             // The next line returns the value of the call, and nothing else comes between.
             assert_eq!(
                 next.trim(),
@@ -276,7 +289,7 @@ fn marks_mutual_tail_calls_musttail() {
         let module = analyze(source).unwrap();
         let ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
         assert!(!ir.contains("musttail"), "{ir}");
-        assert!(ir.contains("call i"), "{ir}");
+        assert!(ir.contains("call fastcc i"), "{ir}");
     }
 }
 
@@ -618,9 +631,9 @@ fn native_trap_context_and_debug_builds_keep_the_prototypes_equal() {
         let found = musttail_lines(&body);
         assert_eq!(found.len(), 1, "{body}");
         assert!(
-            found[0]
-                .0
-                .contains(&format!("musttail call i1 @tz.fn.Main.{other}(i64 %v")),
+            found[0].0.contains(&format!(
+                "musttail call fastcc i1 @tz.fn.Main.{other}(i64 %v"
+            )),
             "{body}"
         );
         assert!(

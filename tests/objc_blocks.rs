@@ -573,7 +573,7 @@ export def test_boundary_and_out :: i64 = \\() ->
     );
     let (_, canon_rest) = edge_ir
         .split_once(
-            "define internal %\"tz.record.ObjC.Block[fn[i64->i64]]\" @tz.fn.Main.c_canon_blk(",
+            "define internal fastcc %\"tz.record.ObjC.Block[fn[i64->i64]]\" @tz.fn.Main.c_canon_blk(",
         )
         .unwrap();
     let (canon_body, _) = canon_rest.split_once("\n}\n").unwrap();
@@ -593,7 +593,7 @@ export def test_boundary_and_out :: i64 = \\() ->
         .unwrap();
     let (wrap_imp_body, _) = wrap_imp_rest.split_once("\n}\n").unwrap();
     assert!(
-        wrap_imp_body.contains("call i64 @tz.fn.Main.unit_implicit(i64 "),
+        wrap_imp_body.contains("call fastcc i64 @tz.fn.Main.unit_implicit(i64 "),
         "{wrap_imp_body}"
     );
     let (_, wrap_exp_rest) = edge_ir

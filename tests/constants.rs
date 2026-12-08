@@ -1789,7 +1789,7 @@ fn run_proven b x = lookup_proven b x
         // accesses (`let r = ref Tables.ByteTable` is the only header use).
         let start = out
             .ir
-            .find("define internal i64 @tz.fn.Main.lookup_proven(")
+            .find("define internal fastcc i64 @tz.fn.Main.lookup_proven(")
             .unwrap();
         let end = start + out.ir[start..].find("\n}\n").unwrap();
         let body = &out.ir[start..end];

@@ -240,17 +240,17 @@ def rec self :: i64 -> i64 -> i64 = \n total ->
 "#;
     for wasm in [false, true] {
         let ir = emit(source, wasm);
-        assert!(header(&ir, "add").starts_with("define internal noundef i64"));
+        assert!(header(&ir, "add").starts_with("define internal fastcc noundef i64"));
         assert!(header(&ir, "add").contains("i64 noundef %arg0"));
         assert!(header(&ir, "add").contains("memory(none)"));
         assert!(header(&ir, "read").contains("memory(argmem: read)"));
         assert!(header(&ir, "write").contains("memory(argmem: write)"));
         assert!(header(&ir, "exchange").contains("memory(argmem: readwrite)"));
-        assert!(!header(&ir, "divide").starts_with("define internal noundef"));
+        assert!(!header(&ir, "divide").starts_with("define internal fastcc noundef"));
         assert!(!header(&ir, "host").contains("memory("));
         assert!(!header(&ir, "allocated").contains("memory("));
         assert!(function(&ir, "allocated").contains("call nonnull ptr @tz.alloc"));
-        assert!(!header(&ir, "union_result").starts_with("define internal noundef"));
+        assert!(!header(&ir, "union_result").starts_with("define internal fastcc noundef"));
         assert!(!header(&ir, "self").contains("memory("));
         assert!(function(&ir, "self").contains("phi i64"));
         assert!(!function(&ir, "self").contains("!alias.scope"));
@@ -696,7 +696,7 @@ fn call_big =
         // Caller passes stack slot pointer directly with no whole-struct reload or copy.
         let caller = function(&ir, "call_big");
         assert!(
-            caller.contains("call i64 @tz.fn.Main.big_rec(ptr %"),
+            caller.contains("call fastcc i64 @tz.fn.Main.big_rec(ptr %"),
             "{caller}"
         );
         assert!(
@@ -826,7 +826,7 @@ test "evaluation order, aliasing, heap UAF guard, closures, and tail calls" =
     let ir = emit(source, false);
     // Forwarding caller-owned promoted parameter keeps `musttail`.
     assert!(
-        function(&ir, "even_fwd").contains("musttail call i64 @tz.fn.Main.odd_fwd(ptr %p0,"),
+        function(&ir, "even_fwd").contains("musttail call fastcc i64 @tz.fn.Main.odd_fwd(ptr %p0,"),
         "{}",
         function(&ir, "even_fwd")
     );
@@ -891,14 +891,14 @@ fn promoted_byval_pb07_split_compilation_matches_across_units() {
     let main_unit = units.iter().find(|u| u.name == "m.Main").unwrap();
     assert!(
         helper_unit.text.contains(
-            "define hidden i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0, ptr readonly nocapture noundef nonnull align 8 dereferenceable(128) %arg1)"
+            "define hidden fastcc i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0, ptr readonly nocapture noundef nonnull align 8 dereferenceable(128) %arg1)"
         ),
         "{}",
         helper_unit.text
     );
     assert!(
         main_unit.text.contains(
-            "declare hidden i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48), ptr readonly nocapture noundef nonnull align 8 dereferenceable(128))"
+            "declare hidden fastcc i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48), ptr readonly nocapture noundef nonnull align 8 dereferenceable(128))"
         ),
         "{}",
         main_unit.text
@@ -1402,7 +1402,7 @@ fn main _unit =
         assert_eq!(noalias_direct, ["argument 0 buffer"]);
         let view_direct = function(&ir, "scan_vec_view")
             .lines()
-            .find(|line| line.contains("call %tz.array @tz.fn.Vec.as_slice"))
+            .find(|line| line.contains("call fastcc %tz.array @tz.fn.Vec.as_slice"))
             .unwrap();
         assert!(!view_direct.contains("!noalias"), "{view_direct}");
 

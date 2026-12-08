@@ -62,7 +62,7 @@ def main :: unit -> i32 = \() -> use_literals ()
     );
 
     let fn_start = ir
-        .find("define internal i32 @tz.fn.Main.use_literals(")
+        .find("define internal fastcc i32 @tz.fn.Main.use_literals(")
         .unwrap();
     let fn_end = ir[fn_start..].find("\n}\n").unwrap() + fn_start;
     let body = &ir[fn_start..fn_end];

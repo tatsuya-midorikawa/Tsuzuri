@@ -9,7 +9,8 @@ fn transform count seed =
 export def swizzle_and_sat :: own i64 -> i64
 fn swizzle_and_sat bias =
     let table_data = Array.init 16 (\k -> ((k * 13 + 19 + (bias &&& 15)) % 251 + 1) as ubyte)
-    let idx_data: [ubyte] = [0ubyte, 1ubyte, 14ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 200ubyte, 254ubyte, 255ubyte]
+    let dyn_zero = ((bias >>> 4) &&& 255) as ubyte
+    let idx_data: [ubyte] = [dyn_zero, 1ubyte, 14ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 200ubyte, 254ubyte, 255ubyte]
     let table: i8ux16 = Simd.load (ref table_data) 0
     let indices: i8ux16 = Simd.load (ref idx_data) 0
     let swz = Simd.swizzle table indices

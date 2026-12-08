@@ -253,34 +253,56 @@ pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
 /// read from its slot in both branches of an `if` keeps LLVM from merging the two closures into
 /// one select of aggregates, through which it no longer resolves the calls of their descriptors
 /// (`closure_churn` of `benchmarks/control` at `-O3`).
+fn place_root_local(mut place: &TypedExpr) -> Option<usize> {
+    while let TypedExprKind::Field(value, _)
+    | TypedExprKind::Index(value, _)
+    | TypedExprKind::UnionPayload { value, .. }
+    | TypedExprKind::ListTail(value, _) = &place.kind
+    {
+        place = value;
+    }
+    match place.kind {
+        TypedExprKind::Local(id) => Some(id),
+        _ => None,
+    }
+}
+
 pub(crate) fn addressed_locals(body: &TypedExpr) -> BTreeSet<usize> {
     let mut addressed = BTreeSet::new();
+    let mut match_aliases = Vec::new();
     let mut pending = vec![body];
     while let Some(expression) = pending.pop() {
         if let TypedExprKind::Closure(_, captures) = &expression.kind {
-            addressed.extend(captures.iter().filter_map(|capture| match capture.kind {
-                TypedExprKind::Local(id) => Some(id),
-                _ => None,
-            }));
+            addressed.extend(captures.iter().filter_map(place_root_local));
         }
         if let TypedExprKind::Borrow(place, _)
         | TypedExprKind::BorrowOperand(place)
         | TypedExprKind::Assign(place, _) = &expression.kind
+            && let Some(id) = place_root_local(place)
         {
-            let mut root = place.as_ref();
-            while let TypedExprKind::Field(value, _)
-            | TypedExprKind::Index(value, _)
-            | TypedExprKind::UnionPayload { value, .. }
-            | TypedExprKind::ListTail(value, _) = &root.kind
-            {
-                root = value;
+            addressed.insert(id);
+        }
+        if let TypedExprKind::Match { local, value, arms } = &expression.kind {
+            for arm in arms.iter().filter(|arm| arm.alternatives.len() > 1) {
+                for alt in &arm.alternatives {
+                    for (_, projection) in &alt.bindings {
+                        if !matches!(projection.kind, TypedExprKind::Slice { .. })
+                            && let Some(id) = place_root_local(projection)
+                        {
+                            addressed.insert(id);
+                        }
+                    }
+                }
             }
-            if let TypedExprKind::Local(id) = root.kind {
-                addressed.insert(id);
+            if let Some(root_id) = place_root_local(value) {
+                match_aliases.push((local.id, root_id));
             }
         }
         pending.extend(expression.children());
     }
+    while match_aliases.iter().fold(false, |changed, &(alias, root)| {
+        changed | (addressed.contains(&alias) && addressed.insert(root))
+    }) {}
     addressed
 }
 

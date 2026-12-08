@@ -121,7 +121,7 @@ fn bindings_that_need_an_address_keep_their_slot() {
     assert_eq!(slots(&body), ["i64"], "{body}");
     let slot = defined(&body, " = alloca i64");
     assert!(
-        body.contains(&format!("call i64 @tz.fn.Main.read(ptr {slot})")),
+        body.contains(&format!("call fastcc i64 @tz.fn.Main.read(ptr {slot})")),
         "{body}"
     );
     // Captured: each closure reads the capture from its slot, which keeps the two branches of the
@@ -231,11 +231,11 @@ fn bindings_keep_the_order_of_their_evaluation() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    let first = defined(&body, "call i64 @tz.fn.Main.effect(i64 %p0)");
+    let first = defined(&body, "call fastcc i64 @tz.fn.Main.effect(i64 %p0)");
     let doubled = defined(&body, "mul i64 %p0, 2");
     let second = defined(
         &body,
-        &format!("call i64 @tz.fn.Main.effect(i64 {doubled})"),
+        &format!("call fastcc i64 @tz.fn.Main.effect(i64 {doubled})"),
     );
     assert!(
         body.find(first).unwrap() < body.find(second).unwrap(),
@@ -300,4 +300,110 @@ fn debug_information_keeps_every_slot() {
     let body = body_of(&debugged.ir, "g");
     assert_eq!(slots(body).iter().filter(|ty| **ty == "ptr").count(), 2);
     assert_eq!(body.matches("store ptr ").count(), 2, "{body}");
+}
+
+#[test]
+fn small_flat_aggregates_and_slices_are_held_as_ssa_values() {
+    let source = "
+        record Span { offset: i64, len: i64 }
+        record Reordered { a: i8, b: i64, c: i8 }
+
+        def slice_step :: i64 -> ref [ubyte] -> (ref [ubyte] * i64)
+        fn slice_step delta data = {
+            let sub = ref data[delta ..< data.length];
+            (sub, sub.length)
+        }
+
+        def mut_slice_step :: ref mut [i64..] -> i64
+        fn mut_slice_step view = {
+            let sub = ref mut view[0 ..< view.length];
+            Array.write 0 (sub[0] + sub.length) sub;
+            sub[0]
+        }
+
+        def tuple3_step :: (i64 * i64 * i64) -> i64 -> (i64 * i64 * i64)
+        fn tuple3_step t d = {
+            let (a, b, c) = t;
+            (a + d, b - d, c + 1)
+        }
+
+        def record_step :: Span -> Reordered -> i64
+        fn record_step s r = {
+            let next = Span { offset: s.offset + 1, len: s.len - 1 };
+            next.offset + next.len + (r.a as i64) + r.b + (r.c as i64)
+        }
+
+        def lent_member :: &i64 -> i64
+        fn lent_member p = *p
+
+        def partial_borrow :: (i64 * i64) -> i64
+        fn partial_borrow pair = match pair with | (x, y) -> lent_member (&x) + y
+
+        def five_leaves :: (i32 * i32 * i32 * i32 * i32) -> i32
+        fn five_leaves t = { let (a, _, _, _, e) = t; a + e }
+    ";
+    for name in ["slice_step", "mut_slice_step", "tuple3_step", "record_step"] {
+        let body = function_ir(source, name);
+        assert!(slots(&body).is_empty(), "{name}\n{body}");
+    }
+    // Borrowing one destructured scalar field spills only that scalar, never the whole tuple.
+    let partial = function_ir(source, "partial_borrow");
+    assert!(
+        !partial.is_empty() && slots(&partial).iter().all(|&slot| slot == "i64"),
+        "{partial}"
+    );
+    // Aggregates exceeding 4 leaves (even within 32 bytes) keep their slot.
+    let five = function_ir(source, "five_leaves");
+    assert_eq!(slots(&five), ["{ i32, i32, i32, i32, i32 }"], "{five}");
+
+    // Cross-target `-O3` codegen check: `win32-x64` and `darwin-arm64` pass/return slices and
+    // 3-element tuples in registers under `fastcc` with zero stack spills in leaf helpers.
+    let ir = emit(source, false);
+    let pinned = ir
+        .replace(
+            "define internal fastcc { %tz.array, i64 } @tz.fn.Main.slice_step(",
+            "define hidden fastcc { %tz.array, i64 } @tz.fn.Main.slice_step(",
+        )
+        .replace(
+            "define internal fastcc { i64, i64, i64 } @tz.fn.Main.tuple3_step(",
+            "define hidden fastcc { i64, i64, i64 } @tz.fn.Main.tuple3_step(",
+        );
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("target/scratch/pr17-asm-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let in_ll = scratch.join("probe.ll");
+    std::fs::write(&in_ll, &pinned).unwrap();
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for target in ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"] {
+        let out = std::process::Command::new(&clang)
+            .args([
+                &format!("--target={target}"),
+                "-O3",
+                "-S",
+                "-Wno-override-module",
+            ])
+            .arg(&in_ll)
+            .arg("-o")
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let asm = String::from_utf8(out.stdout).unwrap();
+        let tuple_asm = asm
+            .split("tz.fn.Main.tuple3_step:")
+            .nth(1)
+            .unwrap()
+            .split("ret")
+            .next()
+            .unwrap();
+        assert!(
+            !tuple_asm.contains("sp") && !tuple_asm.contains("rsp"),
+            "{target} tuple3_step touched stack:\n{tuple_asm}"
+        );
+    }
+    std::fs::remove_dir_all(&scratch).unwrap();
 }
