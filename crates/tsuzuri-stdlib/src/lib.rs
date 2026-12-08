@@ -47,6 +47,7 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/HashMap.tz", include_str!("../../../std/HashMap.tz")),
     ("std/HashSet.tz", include_str!("../../../std/HashSet.tz")),
     ("std/IO.tc", include_str!("../../../std/IO.tc")),
+    ("std/Iter.tz", include_str!("../../../std/Iter.tz")),
     ("std/Json.tz", include_str!("../../../std/Json.tz")),
     ("std/List.tz", include_str!("../../../std/List.tz")),
     ("std/Map.tz", include_str!("../../../std/Map.tz")),
@@ -193,6 +194,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "SmallBytes",
     "SmallVec",
     "Seq",
+    "Iter",
     "Test",
     "Gpu",
     "IO",
@@ -316,6 +318,32 @@ pub fn opaque_record(name: &str) -> bool {
             | "SmallBytes.SmallBytes"
             | "SmallVec.SmallVec"
             | "Seq.Seq"
+            | "Iter.EmptyIter"
+            | "Iter.OnceIter"
+            | "Iter.RepeatN"
+            | "Iter.RangeIter"
+            | "Iter.SliceIter"
+            | "Iter.DrainBack"
+            | "Iter.Unfold"
+            | "Iter.ByteLines"
+            | "Iter.ByteSplitByte"
+            | "Iter.ByteSplit"
+            | "Iter.Utf8Split"
+            | "Iter.Utf8Chars"
+            | "Iter.Chars"
+            | "Iter.LineRanges"
+            | "Iter.SplitRanges"
+            | "Iter.Take"
+            | "Iter.Skip"
+            | "Iter.StepBy"
+            | "Iter.Enumerate"
+            | "Iter.MapIter"
+            | "Iter.Filter"
+            | "Iter.FilterMap"
+            | "Iter.Chain"
+            | "Iter.Zip"
+            | "Regex.Matches"
+            | "Regex.ByteMatches"
             | "Gpu.Device"
             | "Gpu.Buffer"
             | "Gpu.Surface"

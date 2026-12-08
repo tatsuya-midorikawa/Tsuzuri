@@ -200,7 +200,12 @@ pub(crate) fn constraints_text(constraints: &[ConstraintExpr]) -> String {
         .iter()
         .filter_map(|constraint| {
             if let ConstraintName::Class(name) = &constraint.name {
-                Some(format!("{}<{}>", name.text, type_text(&constraint.ty)))
+                let args = std::iter::once(&constraint.ty)
+                    .chain(constraint.extra_args.iter())
+                    .map(type_text)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some(format!("{}<{args}>", name.text))
             } else {
                 None
             }

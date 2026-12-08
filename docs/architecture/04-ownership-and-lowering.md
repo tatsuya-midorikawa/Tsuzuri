@@ -486,3 +486,8 @@ LLVM の射影 store は `frame_of_store_place` で field と indexed element �
 要素型から入れ子のフィールドや共有参照を辿って可変参照に到達できるような型定義も `validate_size` によって厳格に拒否され、単相化後のすべての具象型に対しても再検査が行われます（なお、関数シグネチャに含まれる可変参照はデータを格納する状態ではないため対象外であり、排他参照のクロージャ捕捉は既存の Capture 検査で拒否されます）。共有借用された要素の生存期間は通常の借用（loan）追跡によって安全に保護されます。
 可変変数（`let mut`）や `&mut` 参照を通じてコレクション全体を丸ごと新しいコレクションで置き換える操作は、従来どおり許可されます。
 
+### 値型反復子 `Iterator<Self, Item>` の単相化と借用分離（C19）
+
+組み込み型クラス `Iterator<Self, Item>`（`BUILTIN_CLASSES`、`dispatch_positions("Iterator", 2) == &[0]`）は、`Self` から `Item` への関数従属を `FamilyKind::IteratorItem` および `Classes::extend_determined_variables` で解決し、`Specializer` で各具体反復子型の `$instance.N.next` への直接静的呼び出しへ単相化します。`src/control.rs` の `iterator_loop` は、組み込み配列・リスト・`Vec`・文字列・整数範囲・`Seq`・`Channel` の既存下降を変更せず、`Iterator` 実装型（値渡しおよび `ref mut Self`）のみをスタック局所 `$iterator_owner` と `$class.Iterator.next`（`::Maybe.Maybe` 完全修飾照合）を用いた `while` ループへ展開します。共有借用フィールドを持つ単一 region 反復子では、生成メソッドに `{ a r }`（`ref mut { a } Self { r } -> Maybe<Item { r }>`）を付与し、さらに `ownership/checker_body.rs` の `E::Slice` で参照外し内容の `through` 伝播を行うことで、1 ステップごとの排他借用 `{ a }` と内部スライスの共有借用 `{ r }` を静的に分離します。
+
+
