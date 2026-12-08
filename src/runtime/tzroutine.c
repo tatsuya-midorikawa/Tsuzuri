@@ -387,10 +387,17 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_blocking_exit
 #if defined(_WIN32)
 __attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_wait_hook)(intptr_t descriptor, int32_t write, int64_t timeout,
                                                                      int32_t (*open)(int64_t, intptr_t), int64_t handle) = 0;
+__attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_wait_ctx_hook)(intptr_t descriptor, int32_t write, int64_t timeout,
+                                                                         int32_t (*open)(int64_t, intptr_t), int64_t handle,
+                                                                         void *ctx) = 0;
+__attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx) = 0;
 __attribute__((selectany)) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor) = 0;
 #else
 __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_hook)(
     intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle);
+__attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_ctx_hook)(
+    intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle, void *ctx);
+__attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx);
 __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor);
 #endif
 #endif
@@ -1761,9 +1768,12 @@ static int32_t tzr_sleep_if_routine(int64_t ns);
 TZR_API void tsuzuri_tz_blocking_enter(void);
 TZR_API void tsuzuri_tz_blocking_exit(void);
 static void tzr_abandon(void);
+static int32_t tzr_net_ctx_status(void *opaque);
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
 static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
                                 int64_t handle);
+static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
+                                    int64_t handle, void *ctx);
 static void tzr_netpoll_close(intptr_t fd);
 #endif
 
@@ -1801,8 +1811,10 @@ static void tzr_init(void) {
 #else
     atomic_store_explicit(&tsuzuri_sync_hooks.abandon, tzr_abandon, memory_order_release); /* trap.c, after a trap that a boundary caught */
 #endif
+    atomic_store_explicit(&tsuzuri_net_ctx_status_hook, tzr_net_ctx_status, memory_order_release);
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
     atomic_store_explicit(&tsuzuri_net_wait_hook, tzr_netpoll_wait, memory_order_release);
+    atomic_store_explicit(&tsuzuri_net_wait_ctx_hook, tzr_netpoll_wait_ctx, memory_order_release);
     atomic_store_explicit(&tsuzuri_net_close_hook, tzr_netpoll_close, memory_order_release);
 #endif
     for (int i = nprocs - 1; i >= 0; i--) {
@@ -4787,7 +4799,7 @@ static int64_t tzr_ptimers_run(void) {
 #endif /* !defined(_WIN32) || defined(TZ_NET_WINSOCK) */
 #endif
 static int tzr_netwait_post(tzr_netwait *w, int outcome);
-enum { TZR_NW_ARMED, TZR_NW_PARKED, TZR_NW_READY, TZR_NW_TIMEDOUT };
+enum { TZR_NW_ARMED, TZR_NW_PARKED, TZR_NW_READY, TZR_NW_TIMEDOUT, TZR_NW_CANCELED };
 
 /* Adds t to the heap as PENDING and wakes the thread when t is the earliest (tzr_timers.lock). */
 static void tzr_heap_push(tzr_timer *t) {
@@ -5281,6 +5293,19 @@ static void tzr_netwait_commit(void *arg) {
         tzr_ready(g); /* settled already */
     }
 }
+
+typedef struct tzr_ctx_netwait {
+    void *ctx;
+    void *pd;
+    tzr_netwait *w;
+    int dir;
+    int listed;
+    tzr_lock done;
+    struct tzr_ctx_netwait *next, *prev;
+} tzr_ctx_netwait;
+
+static int tzr_ctx_register_netwait(void *ctx, tzr_ctx_netwait *nw, void *pd, int dir, tzr_netwait *w);
+static void tzr_ctx_unregister_netwait(void *ctx, tzr_ctx_netwait *nw);
 #endif
 
 #if !defined(_WIN32) && !defined(TZR_JSPI)
@@ -5975,18 +6000,38 @@ static void tzr_netpoll_init(void) {
  * is ready at once: net.c then reports it. `open` is asked under the descriptor's lock, which net.c's
  * close takes after forgetting the handle, so a wait that starts is woken by a close that follows,
  * and none starts on a descriptor that another socket took after the close. */
-static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
-                                int64_t handle) {
+static void tzr_netpoll_wake_ctx(void *opaque, int dir, tzr_netwait *w, int outcome, tzr_g_list *list) {
+    tzr_pd *pd = opaque;
+    tzr_lock_acquire(&pd->lock);
+    if (pd->waiter[dir] == w) {
+        pd->waiter[dir] = NULL;
+        tzr_pd_cancel_timer_locked(pd, dir);
+    }
+    (void)tzr_netwait_post_collect(w, outcome, list);
+    tzr_lock_release(&pd->lock);
+}
+
+static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
+                                    int64_t handle, void *ctx) {
     tzr_m *m = tzr_this_m();
-    if (m == NULL || m->curg == NULL || m->syscall_depth > 0 || m->p == NULL) return -1;
+    tzr_g *curg = NULL;
+    tzr_p *owner_p = NULL;
+    if (m != NULL) {
+        if (m->curg == NULL || m->syscall_depth > 0 || (timeout >= 0 && m->p == NULL)) return -1;
+        curg = m->curg;
+        owner_p = m->p;
+    } else if (ctx != NULL && timeout < 0) {
+        curg = tzr_current();
+    } else {
+        return -1;
+    }
     if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) == 0)
         tzr_run_once(&tzr_netpoll_once, tzr_netpoll_init);
     if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return -1;
     tzr_pd *pd = tzr_pd_of(fd, 1);
     if (pd == NULL) return -1;
-    tzr_p *owner_p = m->p;
     int dir = write != 0;
-    tzr_netwait w = {.g = m->curg, .state = TZR_NW_ARMED};
+    tzr_netwait w = {.g = curg, .state = TZR_NW_ARMED};
     uint64_t tseq = 0;
     tzr_lock_acquire(&pd->lock);
     if (pd->waiter[dir] != NULL) {
@@ -6014,6 +6059,31 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
         pd->timer_p[dir] = owner_p;
     }
     tzr_lock_release(&pd->lock);
+
+    tzr_ctx_netwait cw;
+    if (ctx != NULL) {
+        int why = tzr_ctx_register_netwait(ctx, &cw, pd, dir, &w);
+        if (why != 0) {
+            tzr_lock_acquire(&pd->lock);
+            if (pd->waiter[dir] == &w) {
+                pd->waiter[dir] = NULL;
+                tzr_pd_cancel_timer_locked(pd, dir);
+            } else if (atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_READY) {
+                pd->ready[dir] = 1;
+            }
+#if defined(__linux__)
+            if (handle == 0 && tzr_linux_use_uring && (pd->registered & (1 << dir)) != 0
+                && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
+                tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
+                pd->seq[dir] = tzr_next_seq(pd->seq[dir]);
+                pd->registered &= ~(1 << dir);
+            }
+#endif
+            tzr_lock_release(&pd->lock);
+            return why == 1 ? 2 : 1;
+        }
+    }
+
     atomic_fetch_add(&tzr_sched.nnetwait, 1);
     if (timeout >= 0 && atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_ARMED) {
         int64_t when = tzr_deadline(tzr_nanotime(), timeout);
@@ -6023,11 +6093,13 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
         tzr_park(tzr_netwait_commit, &w, "Net wait");
     }
     atomic_fetch_sub(&tzr_sched.nnetwait, 1);
-    int timed_out = atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_TIMEDOUT;
+    if (ctx != NULL) tzr_ctx_unregister_netwait(ctx, &cw);
+    int settled = atomic_load_explicit(&w.state, memory_order_acquire);
+    int outcome = settled == TZR_NW_CANCELED ? 2 : (settled == TZR_NW_TIMEDOUT ? 1 : 0);
 #if defined(__linux__)
     /* On io_uring with handle == 0 (connect or direct tests without tzr_netpoll_close), cancel an
-     * expired oneshot POLL_ADD promptly so its kernel file reference drops before close(fd). */
-    if (timed_out && handle == 0 && tzr_linux_use_uring) {
+     * expired or cancelled oneshot POLL_ADD promptly so its kernel file reference drops before close(fd). */
+    if (outcome != 0 && handle == 0 && tzr_linux_use_uring) {
         tzr_lock_acquire(&pd->lock);
         if ((pd->registered & (1 << dir)) != 0 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
             tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
@@ -6037,7 +6109,12 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
         tzr_lock_release(&pd->lock);
     }
 #endif
-    return timed_out;
+    return outcome;
+}
+
+static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
+                                int64_t handle) {
+    return tzr_netpoll_wait_ctx(fd, write, timeout, open, handle, NULL);
 }
 
 /* A socket that net.c is about to close, after it forgot its handle: removes permanent kernel
@@ -6358,20 +6435,40 @@ static void tzr_netpoll_init(void) {
     atomic_store_explicit(&tzr_netpoll_state, 1, memory_order_release);
 }
 
-/* Waits on a tzroutine for socket readiness via Windows IOCP + IOCTL_AFD_POLL. `open` is checked
- * under the socket's shard bucket lock, synchronized with tzr_netpoll_close (TZ08). */
-static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
-                                int64_t handle) {
+static void tzr_netpoll_wake_ctx(void *opaque, int dir, tzr_netwait *w, int outcome, tzr_g_list *list) {
+    tzr_win_pd *pd = opaque;
+    tzr_lock_acquire(&pd->lock);
+    if (pd->waiter[dir] == w) {
+        pd->waiter[dir] = NULL;
+        tzr_pd_cancel_timer_locked(pd, dir);
+    }
+    (void)tzr_netwait_post_collect(w, outcome, list);
+    tzr_lock_release(&pd->lock);
+}
+
+/* Waits on a tzroutine (or host pseudo-G when `ctx != NULL`) for socket readiness via Windows IOCP +
+ * IOCTL_AFD_POLL. `open` is checked under the socket's shard bucket lock, synchronized with tzr_netpoll_close (TZ08). */
+static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
+                                    int64_t handle, void *ctx) {
     tzr_m *m = tzr_this_m();
-    if (m == NULL || m->curg == NULL || m->syscall_depth > 0 || m->p == NULL) return -1;
+    tzr_g *curg = NULL;
+    tzr_p *owner_p = NULL;
+    if (m != NULL) {
+        if (m->curg == NULL || m->syscall_depth > 0 || (timeout >= 0 && m->p == NULL)) return -1;
+        curg = m->curg;
+        owner_p = m->p;
+    } else if (ctx != NULL && timeout < 0) {
+        curg = tzr_current();
+    } else {
+        return -1;
+    }
     if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) == 0)
         tzr_run_once(&tzr_netpoll_once, tzr_netpoll_init);
     if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return -1;
 
     SOCKET sock = (SOCKET)fd;
-    tzr_p *owner_p = m->p;
     int dir = write != 0;
-    tzr_netwait w = {.g = m->curg, .state = TZR_NW_ARMED};
+    tzr_netwait w = {.g = curg, .state = TZR_NW_ARMED};
     uint64_t tseq = 0;
 
     tzr_win_bucket *b = &tzr_win_buckets[tzr_win_bucket_index(sock)];
@@ -6444,6 +6541,20 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
     }
     tzr_lock_release(&pd->lock);
 
+    tzr_ctx_netwait cw;
+    if (ctx != NULL) {
+        int why = tzr_ctx_register_netwait(ctx, &cw, pd, dir, &w);
+        if (why != 0) {
+            tzr_lock_acquire(&pd->lock);
+            if (pd->waiter[dir] == &w) {
+                pd->waiter[dir] = NULL;
+                tzr_pd_cancel_timer_locked(pd, dir);
+            }
+            tzr_lock_release(&pd->lock);
+            return why == 1 ? 2 : 1;
+        }
+    }
+
     atomic_fetch_add(&tzr_sched.nnetwait, 1);
     if (timeout >= 0 && atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_ARMED) {
         int64_t when = tzr_deadline(tzr_nanotime(), timeout);
@@ -6453,7 +6564,14 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
         tzr_park(tzr_netwait_commit, &w, "Net wait");
     }
     atomic_fetch_sub(&tzr_sched.nnetwait, 1);
-    return atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_TIMEDOUT;
+    if (ctx != NULL) tzr_ctx_unregister_netwait(ctx, &cw);
+    int settled = atomic_load_explicit(&w.state, memory_order_acquire);
+    return settled == TZR_NW_CANCELED ? 2 : (settled == TZR_NW_TIMEDOUT ? 1 : 0);
+}
+
+static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
+                                int64_t handle) {
+    return tzr_netpoll_wait_ctx(fd, write, timeout, open, handle, NULL);
 }
 
 /* Before closesocket, after net.c forgot the handle: detaches the socket's pd from its shard bucket,
@@ -6558,13 +6676,19 @@ struct tzr_ctx {
     tzr_ctx *children, *sibling, *prev_sibling; /* the live children (tzr_ctx_lock) */
     tzr_chan *done;              /* the context holds one reference */
     void (*release)(void *);     /* frees done's block */
-    int err;                     /* tzr_ctx_lock: 0 none, 1 canceled, 2 deadline exceeded */
+    _Atomic int err;             /* written under tzr_ctx_lock: 0 none, 1 canceled, 2 deadline exceeded */
     int armed;                   /* tzr_ctx_lock: the deadline timer may pend */
     int64_t deadline;            /* INT64_MAX: none; fixed at creation */
     tzr_timer timer;             /* CTX */
     tzr_ctx_after *afters;       /* tzr_ctx_lock */
+#if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
+    tzr_ctx_netwait *net_waiters; /* tzr_ctx_lock */
+#endif
 };
 static tzr_lock tzr_ctx_lock;
+#if defined(TZR_JSPI)
+static void (*tzr_jspi_net_ctx_wake)(void *, int32_t);
+#endif
 
 /* Closes a channel without asking for the caller's G (the timer thread cancels too). */
 static void tzr_chan_shut(tzr_chan *c) { (void)tzr_chan_close(c); }
@@ -6610,8 +6734,11 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
     size_t count = 0, capacity = 0, ndisarm = 0, nwake = 0, capdisarm = 0, capwake = 0;
     tzr_ctx **stack = NULL, **disarm = NULL;
     tzr_ctx_after **wake = NULL;
+#if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
+    tzr_ctx_netwait *net_head = NULL;
+#endif
     tzr_lock_acquire(&tzr_ctx_lock);
-    if (ctx->err) {
+    if (atomic_load_explicit(&ctx->err, memory_order_relaxed)) {
         tzr_lock_release(&tzr_ctx_lock);
         return;
     }
@@ -6629,9 +6756,24 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
     TZR_PUSH(stack, count, capacity, ctx);
     while (count > 0) {
         tzr_ctx *c = stack[--count];
-        if (c->err) continue;
-        c->err = why;
+        if (atomic_load_explicit(&c->err, memory_order_relaxed)) continue;
+        atomic_store_explicit(&c->err, why, memory_order_release);
         tzr_chan_shut(c->done);
+#if defined(TZR_JSPI)
+        if (tzr_jspi_net_ctx_wake != NULL) tzr_jspi_net_ctx_wake(c, why);
+#endif
+#if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
+        for (tzr_ctx_netwait *nw = c->net_waiters; nw != NULL; ) {
+            tzr_ctx_netwait *next = nw->next;
+            nw->listed = 0;
+            tzr_lock_acquire(&nw->done);
+            nw->prev = NULL;
+            nw->next = net_head;
+            net_head = nw;
+            nw = next;
+        }
+        c->net_waiters = NULL;
+#endif
         if (c->armed) {
             c->armed = 0;
             atomic_fetch_add(&c->refs, 1);
@@ -6647,6 +6789,19 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
     }
 #undef TZR_PUSH
     tzr_lock_release(&tzr_ctx_lock);
+#if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
+    if (net_head != NULL) {
+        tzr_g_list net_ready = {0};
+        int nw_outcome = why == 1 ? TZR_NW_CANCELED : TZR_NW_TIMEDOUT;
+        for (tzr_ctx_netwait *nw = net_head; nw != NULL; ) {
+            tzr_ctx_netwait *next = nw->next;
+            tzr_netpoll_wake_ctx(nw->pd, nw->dir, nw->w, nw_outcome, &net_ready);
+            tzr_lock_release(&nw->done);
+            nw = next;
+        }
+        if (net_ready.head != NULL) tzr_injectglist(&net_ready);
+    }
+#endif
     for (size_t i = 0; i < ndisarm; i++) {
         tzr_ctx_disarm(disarm[i]);
         tzr_ctx_unref(disarm[i]);
@@ -6659,6 +6814,81 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
     free(disarm);
     free(wake);
 }
+
+#if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
+static int tzr_ctx_register_netwait(void *opaque, tzr_ctx_netwait *nw, void *pd, int dir, tzr_netwait *w) {
+    tzr_ctx *ctx = opaque;
+    nw->ctx = ctx;
+    nw->pd = pd;
+    nw->w = w;
+    nw->dir = dir;
+    nw->listed = 0;
+    memset(&nw->done, 0, sizeof nw->done);
+    nw->next = NULL;
+    nw->prev = NULL;
+    int expired = 0;
+    tzr_lock_acquire(&tzr_ctx_lock);
+    int why = atomic_load_explicit(&ctx->err, memory_order_relaxed);
+    if (why == 0 && ctx->deadline != INT64_MAX && ctx->deadline <= tzr_nanotime()) {
+        expired = 1;
+        why = 2;
+    }
+    if (why == 0) {
+        nw->listed = 1;
+        nw->next = ctx->net_waiters;
+        if (ctx->net_waiters) ctx->net_waiters->prev = nw;
+        ctx->net_waiters = nw;
+    }
+    tzr_lock_release(&tzr_ctx_lock);
+    if (expired) {
+        tzr_ctx_cancel(ctx, 2);
+        why = atomic_load_explicit(&ctx->err, memory_order_acquire);
+    }
+    return why;
+}
+
+static void tzr_ctx_unregister_netwait(void *opaque, tzr_ctx_netwait *nw) {
+    tzr_ctx *ctx = opaque;
+    tzr_lock_acquire(&tzr_ctx_lock);
+    int was_listed = nw->listed;
+    if (was_listed) {
+        nw->listed = 0;
+        if (nw->prev) nw->prev->next = nw->next;
+        else ctx->net_waiters = nw->next;
+        if (nw->next) nw->next->prev = nw->prev;
+    }
+    tzr_lock_release(&tzr_ctx_lock);
+    if (!was_listed) {
+        tzr_lock_acquire(&nw->done);
+        tzr_lock_release(&nw->done);
+    }
+}
+#endif
+
+#if !defined(TZR_JSPI)
+static int32_t tzr_net_ctx_status(void *opaque) {
+    if (opaque == NULL) return 0;
+    tzr_ctx *ctx = opaque;
+    int32_t err = atomic_load_explicit(&ctx->err, memory_order_acquire);
+    if (err != 0) return err;
+    if (ctx->deadline != INT64_MAX && ctx->deadline <= tzr_nanotime()) {
+        tzr_ctx_cancel(ctx, 2);
+        return atomic_load_explicit(&ctx->err, memory_order_acquire);
+    }
+    return 0;
+}
+#else
+TZR_API void tsuzuri_tz_ctx_precheck(void *opaque, void (*wake)(void *, int32_t)) {
+    tzr_jspi_net_ctx_wake = wake;
+    tzr_ctx *ctx = opaque;
+    int32_t err = atomic_load_explicit(&ctx->err, memory_order_acquire);
+    if (err == 0 && ctx->deadline != INT64_MAX && ctx->deadline <= tzr_nanotime()) {
+        tzr_ctx_cancel(ctx, 2);
+        err = atomic_load_explicit(&ctx->err, memory_order_acquire);
+    }
+    wake(ctx, err);
+}
+#endif
 
 /* The deadline timer fired (on the timer thread, without the timers' lock): the timer's reference
  * keeps ctx alive until the end. */
@@ -6695,8 +6925,9 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
         ctx->parent = parent;
         if (parent->deadline < ctx->deadline) ctx->deadline = parent->deadline;
         tzr_lock_acquire(&tzr_ctx_lock);
-        if (parent->err) {
-            ctx->err = parent->err;
+        int parent_err = atomic_load_explicit(&parent->err, memory_order_relaxed);
+        if (parent_err) {
+            atomic_store_explicit(&ctx->err, parent_err, memory_order_release);
             tzr_chan_shut(ctx->done);
             inherited = 1;
         }
@@ -6715,7 +6946,7 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
     tzr_timer_arm(&ctx->timer, tzr_timer_scope(tzr_current()), 0);
     /* a cancel that came before `armed` did not see the timer: stop it here */
     tzr_lock_acquire(&tzr_ctx_lock);
-    int late = ctx->err != 0;
+    int late = atomic_load_explicit(&ctx->err, memory_order_relaxed) != 0;
     if (!late) ctx->armed = 1;
     tzr_lock_release(&tzr_ctx_lock);
     if (late) tzr_ctx_disarm(ctx);
@@ -6740,10 +6971,7 @@ TZR_API void tsuzuri_tz_ctx_cancel(void *ctx) {
 /* 0 none, 1 canceled, 2 deadline exceeded. */
 TZR_API int32_t tsuzuri_tz_ctx_err(void *opaque) {
     tzr_ctx *ctx = opaque;
-    tzr_lock_acquire(&tzr_ctx_lock);
-    int32_t err = ctx->err;
-    tzr_lock_release(&tzr_ctx_lock);
-    return err;
+    return atomic_load_explicit(&ctx->err, memory_order_acquire);
 }
 
 /* INT64_MAX: none. */
@@ -6789,7 +7017,7 @@ TZR_API void *tsuzuri_tz_ctx_after(void *opaque, void *block, void (*release)(vo
     atomic_fetch_add(&ctx->refs, 1);
     tzr_timer_arm(after->timer, tzr_timer_scope(tzr_current()), 1);
     tzr_lock_acquire(&tzr_ctx_lock);
-    int cancelled = ctx->err != 0;
+    int cancelled = atomic_load_explicit(&ctx->err, memory_order_relaxed) != 0;
     if (!cancelled) {
         after->listed = 1;
         after->next = ctx->afters;

@@ -795,8 +795,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B19 / E22
-        NetWrite | NetReadInto => facts(
+        // B19 / E22 / E25
+        NetWrite | NetReadInto | NetReadIntoCtx | NetWriteCtx => facts(
             Some(Effect::Net),
             false,
             false,
@@ -805,16 +805,18 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B21
-        NetResolve | NetOpen | NetAccept | NetRead => facts(
-            Some(Effect::Net),
-            true,
-            false,
-            true,
-            false,
-            false,
-            Some("host_status"),
-        ),
+        // B21 / E25
+        NetResolve | NetOpen | NetAccept | NetRead | NetOpenCtx | NetAcceptCtx | NetReadCtx => {
+            facts(
+                Some(Effect::Net),
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some("host_status"),
+            )
+        }
         // B23 / F22
         ParallelInit
         | ParallelInitWith

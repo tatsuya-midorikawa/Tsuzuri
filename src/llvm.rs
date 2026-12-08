@@ -837,6 +837,14 @@ pub(crate) fn with_switching_net_imports_in_place(
         let Some((result, name, parameters)) = declaration else {
             continue;
         };
+        if name == "ctx_wake" {
+            let line_len = body.len();
+            edits.push((
+                range.start + line_len..range.start + line_len,
+                format!(" \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"{name}\""),
+            ));
+            continue;
+        }
         edits.push((
             range,
             format!(
@@ -8285,6 +8293,11 @@ pub fn reaches_net(module: &CheckedModule) -> bool {
                         | Builtin::NetRead
                         | Builtin::NetReadInto
                         | Builtin::NetWrite
+                        | Builtin::NetOpenCtx
+                        | Builtin::NetAcceptCtx
+                        | Builtin::NetReadCtx
+                        | Builtin::NetReadIntoCtx
+                        | Builtin::NetWriteCtx
                         | Builtin::NetClose
                         | Builtin::NetOption
                         | Builtin::NetClassify
@@ -9011,6 +9024,11 @@ fn emit_builtin(
         | Builtin::NetRead
         | Builtin::NetReadInto
         | Builtin::NetWrite
+        | Builtin::NetOpenCtx
+        | Builtin::NetAcceptCtx
+        | Builtin::NetReadCtx
+        | Builtin::NetReadIntoCtx
+        | Builtin::NetWriteCtx
         | Builtin::NetClose
         | Builtin::NetOption
         | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
@@ -9430,6 +9448,11 @@ fn emit_typed_builtin(
             | Builtin::NetRead
             | Builtin::NetReadInto
             | Builtin::NetWrite
+            | Builtin::NetOpenCtx
+            | Builtin::NetAcceptCtx
+            | Builtin::NetReadCtx
+            | Builtin::NetReadIntoCtx
+            | Builtin::NetWriteCtx
             | Builtin::NetClose
             | Builtin::NetOption
             | Builtin::NetClassify

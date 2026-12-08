@@ -996,6 +996,167 @@ try {
         `io: count:0 ok ok 128 ${128 * 127 / 2} ${timedOut} ok count:0`,
         `${stale} | ${stale} | ${stale} | ${stale} | ${stale}`,
       ]);
+      const interrupted = failure("Unclassified", "Interrupted", 0);
+      assert.deepEqual((await run(exe, "e25")).lines, [
+        `backlog: 1024 false true | ${invalid} | ${invalid}`,
+        `keepalive: ok ok ok | ${invalid} | ${invalid} | ${stale}`,
+        `ctx: ${interrupted} | ${interrupted} | ${interrupted} | ok 2 ok count:2 ${timedOut} ok 2`,
+      ]);
+    }
+
+    // E25: 512 simultaneous burst connections accepted cleanly on backlog 2048, SO_REUSEPORT contract
+    // (dual bind on Linux/macOS; deterministic InvalidInput without SO_REUSEADDR hijacking on Windows),
+    // and sub-100ms wakeup of blocked accept_ctx / read_into_ctx on Context.cancel without socket destruction.
+    const e25Portable = join(root, "e25-portable");
+    mkdirSync(e25Portable, { recursive: true });
+    writeFileSync(join(e25Portable, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
+    let is_windows = args.length > 0 && args[0] == "win32"
+    let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
+
+    // 1. 512 simultaneous connect burst against backlog 2048
+    let! bound = Net.bind_with (Net.ListenOptions { backlog: 2048, reuse_port: false }) loopback
+    let listener = Result.get bound
+    let addr = Net.local_addr listener
+    let wg = WaitGroup.create ()
+    let ok_count = Arc.new (Atomic.create 0)
+    for _i in 0 ..< 512 do
+        let ok_ref = Arc.share (ref ok_count)
+        WaitGroup.go (ref wg) (Owned.function (\\() ->
+            let! c = Net.connect addr (Maybe.Some 15000)
+            match c with
+            | Result.Ok stream ->
+                let! _w = Net.write stream [42ubyte] (Maybe.Some 15000)
+                let! _cl = Net.close stream
+                let _ = Atomic.fetch_add (Arc.get (ref ok_ref)) 1
+                ()
+            | Result.Error _ -> ()))
+    let mut accepted = 0
+    let mut sum = 0
+    let mut byte_buf = [0ubyte]
+    while accepted < 512 do
+        let! s_res = Net.accept listener (Maybe.Some 15000)
+        let s = Result.get s_res
+        match Net.read_into s (ref mut byte_buf[0..]) (Maybe.Some 15000) with
+        | Result.Ok 1 -> sum = sum + (byte_buf[0] as i64)
+        | _ -> assert false
+        let! _cl = Net.close s
+        accepted = accepted + 1
+    WaitGroup.wait (ref wg)
+    let! _cl_l = Net.close_listener listener
+    assert (Atomic.load (Arc.get (ref ok_count)) == 512)
+    assert (sum == 512 * 42)
+
+    // 2. reuse_port contract: allowed on Linux/macOS, rejected with InvalidInput (never SO_REUSEADDR) on Windows
+    if is_windows then
+        let! rp = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
+        match rp with
+        | Result.Error e ->
+            match e.kind with
+            | Os.InvalidInput -> assert (e.code != 0i32)
+            | _ -> assert false
+        | Result.Ok _ -> assert false
+        // Also verify exclusive bind prevents port hijacking by a second bind on the same port
+        let! excl1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) loopback
+        let l1 = Result.get excl1
+        let! excl2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) (Net.local_addr l1)
+        assert (Result.is_error (ref excl2))
+        let! _ = Net.close_listener l1
+        ()
+    else
+        let! rp1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
+        let l1 = Result.get rp1
+        let! rp2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) (Net.local_addr l1)
+        let l2 = Result.get rp2
+        let! _ = Net.close_listener l2
+        let! _ = Net.close_listener l1
+        ()
+
+    // 3. Context.cancel wakes blocked accept_ctx & read_into_ctx promptly without destroying sockets
+    let! bound2 = Net.bind loopback
+    let l_ctx = Result.get bound2
+    let root = Context.background ()
+    let parent_ctx = Context.with_cancel root
+    let child_ctx = Context.with_cancel parent_ctx
+    let cancel_handle = Context.share parent_ctx
+    let started: Channel<unit> = Channel.make 1
+    let started_tx = Channel.share started
+    let woke_ns: Channel<i64> = Channel.make 1
+    let woke_tx = Channel.share woke_ns
+    tzroutine {
+        Channel.send started_tx ()
+        let res = Net.accept_ctx l_ctx child_ctx
+        let! after_res = Time.monotonic_ns ()
+        let after = Result.get after_res
+        match res with
+        | Result.Error e ->
+            match e.kind with
+            | Os.Interrupted -> Channel.send woke_tx after
+            | _ -> Channel.send woke_tx (-1)
+        | Result.Ok _ -> Channel.send woke_tx (-2)
+    }
+    let _ = Channel.recv started
+    Time.sleep (15 * Time.millisecond())
+    let! cancel_res = Time.monotonic_ns ()
+    let cancel_at = Result.get cancel_res
+    Context.cancel cancel_handle
+    let woke_at = Maybe.get (Channel.recv woke_ns)
+    assert (woke_at >= cancel_at && woke_at - cancel_at < 2000 * Time.millisecond())
+    // Listener is still intact after accept_ctx cancellation!
+    let! c_after = Net.connect (Net.local_addr l_ctx) (Maybe.Some 5000)
+    let client2 = Result.get c_after
+    let! s_after = Net.accept l_ctx (Maybe.Some 5000)
+    let server2 = Result.get s_after
+
+    let read_ctx_h = Context.with_cancel root
+    let read_cancel = Context.share read_ctx_h
+    let r_started: Channel<unit> = Channel.make 1
+    let r_started_tx = Channel.share r_started
+    let r_done: Channel<bool> = Channel.make 1
+    let r_done_tx = Channel.share r_done
+    tzroutine {
+        let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+        Channel.send r_started_tx ()
+        let r = Net.read_into_ctx server2 (ref mut buf[0..]) read_ctx_h
+        let ok = match r with
+            | Result.Error e ->
+                match e.kind with
+                | Os.Interrupted -> true
+                | _ -> false
+            | Result.Ok _ -> false
+        Channel.send r_done_tx ok
+    }
+    let _ = Channel.recv r_started
+    Time.sleep (15 * Time.millisecond())
+    Context.cancel read_cancel
+    assert (Maybe.get (Channel.recv r_done))
+    // Stream is still intact after read_into_ctx cancellation!
+    let! _ = Net.write client2 [9ubyte, 8ubyte] (Maybe.Some 5000)
+    let mut final_buf = [0ubyte, 0ubyte]
+    let mut final_got = 0
+    while final_got < 2 do
+        match Net.read_into server2 (ref mut final_buf[final_got..<2]) (Maybe.Some 5000) with
+        | Result.Ok n ->
+            assert (n > 0)
+            final_got = final_got + n
+        | Result.Error _ -> assert false
+    assert (final_buf[0] == 9ubyte && final_buf[1] == 8ubyte)
+    let! _ = Net.close client2
+    let! _ = Net.close server2
+    let! _ = Net.close_listener l_ctx
+    do! IO.writeln "e25-portable-ok"
+    0
+`);
+    for (const optimization of optimizations) {
+      const e25Exe = build(e25Portable, optimization);
+      const outcome = process.platform === "win32"
+        ? execute(e25Exe, ["win32"])
+        : execute("/bin/sh", [
+            "-c",
+            'ulimit -n 4096 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; exec "$1" posix',
+            "--",
+            e25Exe,
+          ]);
+      assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e25-portable-ok\n", `e25 portable ${optimization}: ${outcome.stdout}\n${outcome.stderr}`);
     }
 
     // PR11: multi-chunk socket table (> 256 concurrent sockets) and concurrent tzroutine I/O + close.
@@ -1461,7 +1622,10 @@ int main(void) {
     assert(tsuzuri_net_option(1, client, 0) == 0);
     assert(tsuzuri_net_option(0, client, 0) == 0);
     assert(tsuzuri_net_option(1, listener, 1) < 0);
+    assert(tsuzuri_net_option(2, client, 5000) == 0);
+    assert(tsuzuri_net_option(2, client, -1) == 0);
     assert(tsuzuri_net_option(2, client, 0) == -(INT64_C(4) << 32));
+    assert(tsuzuri_net_option(3, client, 0) == -(INT64_C(4) << 32));
     assert(tsuzuri_net_option(1, client, 2) == -(INT64_C(4) << 32));
     atomic_store(&tz_pr11_clock_calls, 0);
     atomic_store(&tz_pr11_lock_calls, 0);

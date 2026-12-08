@@ -37,6 +37,17 @@
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
+#ifndef SIO_KEEPALIVE_VALS
+#define SIO_KEEPALIVE_VALS _WSAIOW(IOC_VENDOR, 4)
+#endif
+#ifndef SOMAXCONN_HINT
+#define SOMAXCONN_HINT(b) (-(int)(b))
+#endif
+struct tz_net_tcp_keepalive {
+    u_long onoff;
+    u_long keepalivetime;
+    u_long keepaliveinterval;
+};
 // The MSVC target reads this request for the import library; a MinGW target takes it from the link line (-lws2_32).
 #if defined(_MSC_VER)
 #pragma comment(lib, "ws2_32.lib")
@@ -172,10 +183,17 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_blocking_exit
 #if defined(_WIN32)
 __attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_wait_hook)(intptr_t descriptor, int32_t write, int64_t timeout,
                                                                      int32_t (*open)(int64_t, intptr_t), int64_t handle) = 0;
+__attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_wait_ctx_hook)(intptr_t descriptor, int32_t write, int64_t timeout,
+                                                                         int32_t (*open)(int64_t, intptr_t), int64_t handle,
+                                                                         void *ctx) = 0;
+__attribute__((selectany)) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx) = 0;
 __attribute__((selectany)) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor) = 0;
 #else
 __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_hook)(
     intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle);
+__attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_ctx_hook)(
+    intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle, void *ctx);
+__attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx);
 __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor);
 #endif
 #endif
@@ -230,6 +248,8 @@ enum { TZ_NET_STREAM = 1, TZ_NET_LISTENER = 2, TZ_NET_DATAGRAM = 3 };
 // What tz_net_wait returns when the handle that it waited for was closed meanwhile (TZ08): the call
 // reports the closed handle, as the next call on it would.
 #define TZ_NET_E_CLOSED (-3)
+// What tz_net_wait returns when a Context was explicitly cancelled with Context.cancel (E25).
+#define TZ_NET_E_CANCELED (-4)
 
 #if defined(TZ_NET_E_WOULDBLOCK_ALSO)
 #define TZ_NET_WOULD_BLOCK(error) ((error) == TZ_NET_E_WOULDBLOCK || (error) == TZ_NET_E_WOULDBLOCK_ALSO)
@@ -321,6 +341,7 @@ static int64_t tz_net_error(int error) {
     int kind;
     if (error == TZ_NET_E_PENDING) return tz_net_status(TZ_NET_OTHER, 0);
     if (error == TZ_NET_E_CLOSED) return tz_net_status(TZ_NET_INVALID_INPUT, TZ_NET_E_BADF);
+    if (error == TZ_NET_E_CANCELED) return tz_net_status(TZ_NET_INTERRUPTED, 0);
     switch (error) {
     case TZ_NET_E_ACCES:
 #if !defined(_WIN32)
@@ -563,20 +584,46 @@ static int32_t tz_net_still_open(int64_t handle, intptr_t descriptor) {
 // instead, and only the tzroutine waits (TZ08); it leaves the wait to poll when it cannot take it. Such a wait
 // may end because another tzroutine closed the socket, or not start because it was closed already: when
 // `handle` (0 for none) is no longer open with this descriptor, the result is TZ_NET_E_CLOSED.
-static int tz_net_wait(tz_net_fd descriptor, short events, struct tz_net_timer *timer, int64_t handle) {
+static int tz_net_ctx_err(void *ctx) {
+    if (ctx == NULL) return 0;
+    int32_t (*check)(void *) = atomic_load_explicit(&tsuzuri_net_ctx_status_hook, memory_order_acquire);
+    if (check == NULL) return 0;
+    int32_t why = check(ctx);
+    if (why == 1) return TZ_NET_E_CANCELED;
+    if (why != 0) return TZ_NET_E_TIMEDOUT;
+    return 0;
+}
+
+static int tz_net_wait_ctx(tz_net_fd descriptor, short events, struct tz_net_timer *timer, int64_t handle, void *ctx) {
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return ctx_error;
     if (timer->timeout_ms == 0) return TZ_NET_E_PENDING;
     int32_t (*netpoll)(intptr_t, int32_t, int64_t, int32_t (*)(int64_t, intptr_t), int64_t) =
-        atomic_load_explicit(&tsuzuri_net_wait_hook, memory_order_acquire);
+        ctx == NULL ? atomic_load_explicit(&tsuzuri_net_wait_hook, memory_order_acquire) : NULL;
+    int32_t (*netpoll_ctx)(intptr_t, int32_t, int64_t, int32_t (*)(int64_t, intptr_t), int64_t, void *) =
+        ctx != NULL ? atomic_load_explicit(&tsuzuri_net_wait_ctx_hook, memory_order_acquire) : NULL;
     for (;;) {
-        int timeout = -1;
+        ctx_error = tz_net_ctx_err(ctx);
+        if (ctx_error != 0) return ctx_error;
+        int timeout = ctx != NULL ? 5 : -1;
         int64_t remaining = -1;
         if (timer->timeout_ms > 0) {
             remaining = tz_net_timer_remaining(timer);
             if (remaining <= 0) return TZ_NET_E_TIMEDOUT;
             int64_t milliseconds = remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
-            timeout = milliseconds > INT_MAX ? INT_MAX : (int)milliseconds;
+            int cap = milliseconds > INT_MAX ? INT_MAX : (int)milliseconds;
+            if (timeout < 0 || cap < timeout) timeout = cap;
         }
-        if (netpoll != NULL) {
+        if (netpoll_ctx != NULL) {
+            int32_t waited = netpoll_ctx((intptr_t)descriptor, events == TZ_NET_POLL_WRITE, remaining, tz_net_still_open, handle, ctx);
+            if (waited == 0) {
+                if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) return TZ_NET_E_CLOSED;
+                return 0;
+            }
+            if (waited == 1) return TZ_NET_E_TIMEDOUT;
+            if (waited == 2) return TZ_NET_E_CANCELED;
+            netpoll_ctx = NULL;
+        } else if (netpoll != NULL) {
             int32_t waited = netpoll((intptr_t)descriptor, events == TZ_NET_POLL_WRITE, remaining, tz_net_still_open, handle);
             if (waited == 0) {
                 if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) return TZ_NET_E_CLOSED;
@@ -765,12 +812,35 @@ static int64_t tz_net_publish(struct tz_net_buffer *output, tz_net_fd descriptor
 
 // ---- Opening, accepting, reading, writing, and closing ----
 
-// op 0 connects to the address, 1 listens on it, and 2 binds a UDP socket to it. A connect waits at most `timeout`
-// milliseconds (-1: for the system). A failure returns the negated status, a success a handle and the local and
-// peer address records (the peer of a listener and of a UDP socket is all zeros).
-TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operation, int64_t meta, int64_t high, int64_t low, int64_t timeout) {
+static int tz_net_listen_socket(tz_net_fd descriptor, int default_backlog, int64_t backlog) {
+#if defined(_WIN32)
+    if (default_backlog) return listen(descriptor, SOMAXCONN);
+    if (backlog <= 200) return listen(descriptor, (int)backlog);
+    int clamped = backlog > 65535 ? 65535 : (int)backlog;
+    if (listen(descriptor, SOMAXCONN_HINT(clamped)) == 0) return 0;
+    return listen(descriptor, SOMAXCONN);
+#else
+    if (default_backlog) return listen(descriptor, SOMAXCONN > 1024 ? SOMAXCONN : 1024);
+    int clamped = backlog > INT_MAX ? INT_MAX : (int)backlog;
+    return listen(descriptor, clamped);
+#endif
+}
+
+// op 0 connects to the address, 1 listens on it (default backlog, no reuse_port), 2 binds a UDP socket to it,
+// 3 listens with explicit `backlog` (`timeout` >= 1, no reuse_port), and 4 listens with explicit `backlog` and
+// `SO_REUSEPORT` (rejected on Windows where `SO_REUSEADDR` would permit port hijacking).
+static int64_t tz_net_open_impl(struct tz_net_buffer *output, int32_t operation, int64_t meta, int64_t high, int64_t low, int64_t timeout, void *ctx) {
     tz_net_clear(output);
-    if (operation < 0 || operation > 2) return -tz_net_invalid_input();
+    if (operation < 0 || operation > 4) return -tz_net_invalid_input();
+    int is_listen = operation == 1 || operation == 3 || operation == 4;
+    if ((operation == 3 || operation == 4) && timeout < 1) return -tz_net_invalid_input();
+#if defined(_WIN32)
+    if (operation == 4) return -tz_net_status(TZ_NET_INVALID_INPUT, WSAENOPROTOOPT);
+#elif !defined(SO_REUSEPORT)
+    if (operation == 4) return -tz_net_status(TZ_NET_INVALID_INPUT, ENOPROTOOPT);
+#endif
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return -tz_net_error(ctx_error);
     int error = tz_net_start();
     if (error != 0) return -tz_net_error(error);
     struct sockaddr_storage target;
@@ -786,7 +856,7 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
             if (TZ_NET_CONNECT_PENDING(error)) {
                 struct tz_net_timer timer = {timeout, -1};
                 waited_connect = 1;
-                error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, 0);
+                error = tz_net_wait_ctx(descriptor, TZ_NET_POLL_WRITE, &timer, 0, ctx);
                 if (error == 0) {
                     int pending = 0;
                     socklen_t size = sizeof pending;
@@ -799,19 +869,30 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
         // A listener can bind again at once after a restart, but not over a socket that still listens. Windows
         // lets SO_REUSEADDR share a port with a live socket, so it asks for the port exclusively instead.
 #if defined(_WIN32)
-        if (operation == 1 && setsockopt(descriptor, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&enable, sizeof enable) != 0) error = tz_net_errno();
+        if (is_listen && setsockopt(descriptor, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&enable, sizeof enable) != 0) error = tz_net_errno();
 #else
-        if (operation == 1 && setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof enable) != 0) error = tz_net_errno();
+        if (is_listen && setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof enable) != 0) error = tz_net_errno();
+#if defined(SO_REUSEPORT)
+        if (error == 0 && operation == 4 && setsockopt(descriptor, SOL_SOCKET, SO_REUSEPORT, &enable, sizeof enable) != 0) error = tz_net_errno();
+#endif
 #endif
         if (error == 0 && bind(descriptor, (struct sockaddr *)&target, length) != 0) error = tz_net_errno();
-        if (error == 0 && operation == 1 && listen(descriptor, SOMAXCONN) != 0) error = tz_net_errno();
+        if (error == 0 && is_listen && tz_net_listen_socket(descriptor, operation == 1, timeout) != 0) error = tz_net_errno();
     }
     if (error != 0) {
         if (waited_connect) tz_net_notify_close(descriptor);
         tz_net_close_fd(descriptor);
         return -tz_net_error(error);
     }
-    return tz_net_publish(output, descriptor, operation == 0 ? TZ_NET_STREAM : operation == 1 ? TZ_NET_LISTENER : TZ_NET_DATAGRAM, family, operation == 0 ? (const struct sockaddr *)&target : NULL);
+    return tz_net_publish(output, descriptor, operation == 0 ? TZ_NET_STREAM : is_listen ? TZ_NET_LISTENER : TZ_NET_DATAGRAM, family, operation == 0 ? (const struct sockaddr *)&target : NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operation, int64_t meta, int64_t high, int64_t low, int64_t timeout) {
+    return tz_net_open_impl(output, operation, meta, high, low, timeout, NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_open_ctx(struct tz_net_buffer *output, int32_t operation, int64_t meta, int64_t high, int64_t low, void *ctx) {
+    return tz_net_open_impl(output, operation, meta, high, low, -1, ctx);
 }
 
 // An error of accept that belongs to a connection that is gone, not to the listener: the peer gave it up before this call
@@ -823,12 +904,12 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
 #define TZ_NET_GONE_BEFORE_ACCEPT(error) ((error) == TZ_NET_E_CONNABORTED)
 #endif
 
-// Takes a connection from a listener, waiting at most `timeout` milliseconds (-1: for one; 0: not at all, and
-// -TZ_NET_PENDING when none is waiting). A handle and the local and peer address records, or the negated status.
-TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t handle, int64_t timeout) {
+static int64_t tz_net_accept_impl(struct tz_net_buffer *output, int64_t handle, int64_t timeout, void *ctx) {
     tz_net_clear(output);
     struct tz_net_socket listener;
     if (!tz_net_find(handle, TZ_NET_LISTENER, &listener)) return -tz_net_bad_handle();
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return -tz_net_error(ctx_error);
     struct tz_net_timer timer = {timeout, -1};
     struct sockaddr_storage peer;
     for (;;) {
@@ -847,19 +928,33 @@ TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t hand
             // macOS refuses a socket option (EINVAL) on a connection that the peer has already reset: like
             // ECONNABORTED (and WSAECONNRESET on Windows), that is a connection that is gone, and the next one is the answer.
             if (error != TZ_NET_E_INVAL && !TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
+            ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return -tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
         int error = tz_net_errno();
         // A connection that the peer gave up before this call is not an error for the next one.
         if (error == TZ_NET_E_INTR || TZ_NET_GONE_BEFORE_ACCEPT(error)) {
+            ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return -tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
         if (!TZ_NET_WOULD_BLOCK(error)) return -tz_net_error(error);
-        error = tz_net_wait(listener.descriptor, TZ_NET_POLL_READ, &timer, handle);
+        error = tz_net_wait_ctx(listener.descriptor, TZ_NET_POLL_READ, &timer, handle, ctx);
         if (error != 0) return -tz_net_error(error);
     }
+}
+
+// Takes a connection from a listener, waiting at most `timeout` milliseconds (-1: for one; 0: not at all, and
+// -TZ_NET_PENDING when none is waiting). A handle and the local and peer address records, or the negated status.
+TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t handle, int64_t timeout) {
+    return tz_net_accept_impl(output, handle, timeout, NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_accept_ctx(struct tz_net_buffer *output, int64_t handle, void *ctx) {
+    return tz_net_accept_impl(output, handle, -1, ctx);
 }
 
 // One receive on a stream into `buffer`: the count, or -1 and the error number.
@@ -919,7 +1014,7 @@ static int64_t tz_net_receive_from(tz_net_fd descriptor, unsigned char *buffer, 
 }
 
 // A datagram: its source address record, then its bytes. A datagram longer than `maximum` is consumed and EMSGSIZE.
-static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle) {
+static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle, void *ctx) {
     // No datagram is longer than 65,535 bytes, so a bigger buffer never fills.
     size_t capacity = maximum < TZ_NET_MAX_DATAGRAM ? (size_t)maximum : TZ_NET_MAX_DATAGRAM;
     unsigned char packet[TZ_NET_RECORD + TZ_NET_MAX_DATAGRAM];
@@ -935,6 +1030,8 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
         }
         int error = tz_net_errno();
         if (error == TZ_NET_E_INTR) {
+            int ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
@@ -942,19 +1039,21 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
         // The report of an earlier send to a closed port (see tz_net_create): it says nothing about this receive, so it is
         // skipped, and the datagram that is there, or the wait, comes next.
         if (error == TZ_NET_E_CONNRESET) {
+            int ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
 #endif
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-        error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
+        error = tz_net_wait_ctx(descriptor, TZ_NET_POLL_READ, &timer, handle, ctx);
         if (error != 0) return tz_net_error(error);
     }
 }
 
 // What has arrived on a stream, at most `maximum` bytes, none at the end of the stream. A small read lands on
 // the stack and is copied exactly; a big one lands in the memory it is delivered in.
-static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle) {
+static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle, void *ctx) {
     unsigned char stack[TZ_NET_STACK_READ];
     int owned = maximum > TZ_NET_STACK_READ;
     unsigned char *buffer = owned ? tsuzuri_alloc(maximum) : stack;
@@ -964,13 +1063,18 @@ static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd des
         if (count >= 0) return tz_net_finish_read(output, buffer, owned, maximum, (size_t)count);
         int error = tz_net_errno();
         if (error == TZ_NET_E_INTR) {
+            int ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) {
+                if (owned) tsuzuri_free(buffer);
+                return tz_net_error(ctx_error);
+            }
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
                 if (owned) tsuzuri_free(buffer);
                 return tz_net_error(TZ_NET_E_TIMEDOUT);
             }
             continue;
         }
-        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait_ctx(descriptor, TZ_NET_POLL_READ, &timer, handle, ctx);
         if (error != 0) {
             if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) error = TZ_NET_E_CLOSED;
             if (owned) tsuzuri_free(buffer);
@@ -979,25 +1083,34 @@ static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd des
     }
 }
 
-// op 0 receives from a stream: what has arrived, at most `maximum` bytes, none at the end of the stream. op 1
-// receives one datagram: its source address record, then the datagram. Waits at most `timeout` milliseconds
-// (-1: for data) for the whole call; 0 does not wait, and the status is TZ_NET_PENDING when nothing has arrived.
-TZ_NET_API int64_t tsuzuri_net_read(struct tz_net_buffer *output, int32_t operation, int64_t handle, int64_t maximum, int64_t timeout) {
+static int64_t tz_net_read_impl(struct tz_net_buffer *output, int32_t operation, int64_t handle, int64_t maximum, int64_t timeout, void *ctx) {
     tz_net_clear(output);
     if ((operation != 0 && operation != 1) || maximum < 1 || maximum > TZ_NET_MAX_READ) return tz_net_invalid_input();
     struct tz_net_socket socket_entry;
     if (!tz_net_find(handle, operation == 0 ? TZ_NET_STREAM : TZ_NET_DATAGRAM, &socket_entry)) return tz_net_bad_handle();
-    return operation == 1 ? tz_net_receive_datagram(output, socket_entry.descriptor, maximum, timeout, handle)
-                          : tz_net_receive_stream(output, socket_entry.descriptor, maximum, timeout, handle);
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return tz_net_error(ctx_error);
+    return operation == 1 ? tz_net_receive_datagram(output, socket_entry.descriptor, maximum, timeout, handle, ctx)
+                          : tz_net_receive_stream(output, socket_entry.descriptor, maximum, timeout, handle, ctx);
 }
 
-// Receives from a stream directly into caller-owned `buffer` (up to `length` bytes) with zero heap
-// allocations and zero intermediate copies (E22). Returns bytes read (>= 0; 0 on EOF or when
-// `length == 0` on an open stream) or the negated status (< 0) on failure.
-TZ_NET_API int64_t tsuzuri_net_read_into(int64_t handle, unsigned char *buffer, int64_t length, int64_t timeout) {
+// op 0 receives from a stream: what has arrived, at most `maximum` bytes, none at the end of the stream. op 1
+// receives one datagram: its source address record, then the datagram. Waits at most `timeout` milliseconds
+// (-1: for data) for the whole call; 0 does not wait, and the status is TZ_NET_PENDING when nothing has arrived.
+TZ_NET_API int64_t tsuzuri_net_read(struct tz_net_buffer *output, int32_t operation, int64_t handle, int64_t maximum, int64_t timeout) {
+    return tz_net_read_impl(output, operation, handle, maximum, timeout, NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_read_ctx(struct tz_net_buffer *output, int32_t operation, int64_t handle, int64_t maximum, void *ctx) {
+    return tz_net_read_impl(output, operation, handle, maximum, -1, ctx);
+}
+
+static int64_t tz_net_read_into_impl(int64_t handle, unsigned char *buffer, int64_t length, int64_t timeout, void *ctx) {
     if (length < 0) return -tz_net_invalid_input();
     struct tz_net_socket socket_entry;
     if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return -tz_net_error(ctx_error);
     if (length == 0) return 0;
     if (buffer == NULL) return -tz_net_invalid_input();
     size_t cap = length > TZ_NET_MAX_RECV ? (size_t)TZ_NET_MAX_RECV : (size_t)length;
@@ -1007,17 +1120,30 @@ TZ_NET_API int64_t tsuzuri_net_read_into(int64_t handle, unsigned char *buffer, 
         if (count >= 0) return count;
         int error = tz_net_errno();
         if (error == TZ_NET_E_INTR) {
+            ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return -tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
                 return -tz_net_error(TZ_NET_E_TIMEDOUT);
             }
             continue;
         }
-        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(socket_entry.descriptor, TZ_NET_POLL_READ, &timer, handle);
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait_ctx(socket_entry.descriptor, TZ_NET_POLL_READ, &timer, handle, ctx);
         if (error != 0) {
             if (handle != 0 && !tz_net_still_open(handle, (intptr_t)socket_entry.descriptor)) error = TZ_NET_E_CLOSED;
             return -tz_net_error(error);
         }
     }
+}
+
+// Receives from a stream directly into caller-owned `buffer` (up to `length` bytes) with zero heap
+// allocations and zero intermediate copies (E22). Returns bytes read (>= 0; 0 on EOF or when
+// `length == 0` on an open stream) or the negated status (< 0) on failure.
+TZ_NET_API int64_t tsuzuri_net_read_into(int64_t handle, unsigned char *buffer, int64_t length, int64_t timeout) {
+    return tz_net_read_into_impl(handle, buffer, length, timeout, NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_read_into_ctx(int64_t handle, unsigned char *buffer, int64_t length, void *ctx) {
+    return tz_net_read_into_impl(handle, buffer, length, -1, ctx);
 }
 
 // Sends `length` bytes of a stream once: the count, or -1 and the error number.
@@ -1039,12 +1165,12 @@ static int tz_net_send_datagram(tz_net_fd descriptor, const unsigned char *data,
 #endif
 }
 
-// op 0 sends all of `data` on a stream, however many sends that takes, within `timeout` milliseconds (-1: no
-// limit) for the whole call. op 1 sends `data` as one datagram to the address (the timeout does not apply).
-TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const unsigned char *data, int64_t length, int64_t meta, int64_t high, int64_t low, int64_t timeout) {
+static int64_t tz_net_write_impl(int32_t operation, int64_t handle, const unsigned char *data, int64_t length, int64_t meta, int64_t high, int64_t low, int64_t timeout, void *ctx) {
     if ((operation != 0 && operation != 1) || length < 0) return tz_net_invalid_input();
     struct tz_net_socket socket_entry;
     if (!tz_net_find(handle, operation == 0 ? TZ_NET_STREAM : TZ_NET_DATAGRAM, &socket_entry)) return tz_net_bad_handle();
+    int ctx_error = tz_net_ctx_err(ctx);
+    if (ctx_error != 0) return tz_net_error(ctx_error);
     tz_net_fd descriptor = socket_entry.descriptor;
     if (operation == 1) {
         if (length > TZ_NET_MAX_DATAGRAM) return tz_net_error(TZ_NET_E_MSGSIZE);
@@ -1054,9 +1180,13 @@ TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const un
         for (;;) {
             if (tz_net_send_datagram(descriptor, data, (size_t)length, (struct sockaddr *)&target, size) == 0) return 0;
             int error = tz_net_errno();
-            if (error == TZ_NET_E_INTR) continue;
+            if (error == TZ_NET_E_INTR) {
+                ctx_error = tz_net_ctx_err(ctx);
+                if (ctx_error != 0) return tz_net_error(ctx_error);
+                continue;
+            }
             if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-            error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, handle);
+            error = tz_net_wait_ctx(descriptor, TZ_NET_POLL_WRITE, &timer, handle, ctx);
             if (error != 0) return tz_net_error(error);
         }
     }
@@ -1067,23 +1197,39 @@ TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const un
         int64_t count = tz_net_send_stream(descriptor, data + sent, (size_t)chunk);
         if (count > 0) {
             sent += count;
-            if (sent < length && timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
-                return tz_net_error(TZ_NET_E_TIMEDOUT);
+            if (sent < length) {
+                ctx_error = tz_net_ctx_err(ctx);
+                if (ctx_error != 0) return tz_net_error(ctx_error);
+                if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                    return tz_net_error(TZ_NET_E_TIMEDOUT);
+                }
             }
             continue;
         }
         int error = count < 0 ? tz_net_errno() : TZ_NET_E_WOULDBLOCK;
         if (error == TZ_NET_E_INTR) {
+            ctx_error = tz_net_ctx_err(ctx);
+            if (ctx_error != 0) return tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
                 return tz_net_error(TZ_NET_E_TIMEDOUT);
             }
             continue;
         }
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-        error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, handle);
+        error = tz_net_wait_ctx(descriptor, TZ_NET_POLL_WRITE, &timer, handle, ctx);
         if (error != 0) return tz_net_error(error);
     }
     return 0;
+}
+
+// op 0 sends all of `data` on a stream, however many sends that takes, within `timeout` milliseconds (-1: no
+// limit) for the whole call. op 1 sends `data` as one datagram to the address (the timeout does not apply).
+TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const unsigned char *data, int64_t length, int64_t meta, int64_t high, int64_t low, int64_t timeout) {
+    return tz_net_write_impl(operation, handle, data, length, meta, high, low, timeout, NULL);
+}
+
+TZ_NET_API int64_t tsuzuri_net_write_ctx(int32_t operation, int64_t handle, const unsigned char *data, int64_t length, int64_t meta, int64_t high, int64_t low, void *ctx) {
+    return tz_net_write_impl(operation, handle, data, length, meta, high, low, -1, ctx);
 }
 
 // Closes a handle: the handle is dead afterwards even when the system reports a failure. Waits on the socket end
@@ -1115,11 +1261,14 @@ TZ_NET_API int64_t tsuzuri_net_close(int32_t operation, int64_t handle) {
     return shutdown(socket_entry.descriptor, how) == 0 ? 0 : tz_net_error(tz_net_errno());
 }
 
-// op 0 gets TCP_NODELAY on a stream (0 or 1); op 1 sets TCP_NODELAY (`value` 0 or 1, returns 0).
-// Returns the negated status (< 0) on failure (E22).
+// op 0 gets TCP_NODELAY on a stream (0 or 1); op 1 sets TCP_NODELAY (`value` 0 or 1, returns 0);
+// op 2 sets TCP keep-alive (`value == -1` disables SO_KEEPALIVE; `1 <= value <= INT_MAX` enables
+// SO_KEEPALIVE with idle time `value` milliseconds, returns 0).
+// Returns the negated status (< 0) on failure (E22, E25).
 TZ_NET_API int64_t tsuzuri_net_option(int32_t operation, int64_t handle, int64_t value) {
-    if (operation != 0 && operation != 1) return -tz_net_invalid_input();
+    if (operation < 0 || operation > 2) return -tz_net_invalid_input();
     if (operation == 1 && value != 0 && value != 1) return -tz_net_invalid_input();
+    if (operation == 2 && value != -1 && (value < 1 || value > INT_MAX)) return -tz_net_invalid_input();
     struct tz_net_socket socket_entry;
     if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
     if (operation == 0) {
@@ -1130,11 +1279,51 @@ TZ_NET_API int64_t tsuzuri_net_option(int32_t operation, int64_t handle, int64_t
         }
         return flag != 0 ? 1 : 0;
     }
-    int flag = value != 0 ? 1 : 0;
-    if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, (socklen_t)sizeof flag) != 0) {
+    if (operation == 1) {
+        int flag = value != 0 ? 1 : 0;
+        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, (socklen_t)sizeof flag) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+        return 0;
+    }
+#if defined(_WIN32)
+    int flag = value > 0 ? 1 : 0;
+    if (setsockopt(socket_entry.descriptor, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, (int)sizeof flag) != 0) {
         return -tz_net_error(tz_net_errno());
     }
+    if (value > 0) {
+        struct tz_net_tcp_keepalive keepalive;
+        keepalive.onoff = 1;
+        keepalive.keepalivetime = (u_long)value;
+        keepalive.keepaliveinterval = 1000;
+        DWORD returned = 0;
+        if (WSAIoctl(socket_entry.descriptor, SIO_KEEPALIVE_VALS, &keepalive, (DWORD)sizeof keepalive,
+                     NULL, 0, &returned, NULL, NULL) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+    }
     return 0;
+#else
+    int flag = value > 0 ? 1 : 0;
+    if (setsockopt(socket_entry.descriptor, SOL_SOCKET, SO_KEEPALIVE, &flag, (socklen_t)sizeof flag) != 0) {
+        return -tz_net_error(tz_net_errno());
+    }
+    if (value > 0) {
+        int secs = (int)((value + 999) / 1000);
+#if defined(__APPLE__)
+        if (secs > 2147483) secs = 2147483;
+        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_KEEPALIVE, &secs, (socklen_t)sizeof secs) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+#elif defined(TCP_KEEPIDLE)
+        if (secs > 32767) secs = 32767;
+        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_KEEPIDLE, &secs, (socklen_t)sizeof secs) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+#endif
+    }
+    return 0;
+#endif
 }
 
 // ---- Error classes and name resolution ----

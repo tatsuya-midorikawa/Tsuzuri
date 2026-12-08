@@ -447,7 +447,12 @@ static void test_read_into_and_nodelay(void) {
     assert(tsuzuri_net_option(1, client, 0) == 0);
     assert(tsuzuri_net_option(0, client, 0) == 0);
     assert(tsuzuri_net_option(1, listener, 1) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_option(2, client, 5000) == 0);
+    assert(tsuzuri_net_option(2, client, 250) == 0);
+    assert(tsuzuri_net_option(2, client, -1) == 0);
     assert(tsuzuri_net_option(2, client, 0) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_option(2, client, -2) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_option(3, client, 0) == -(INVALID_INPUT << 32));
     assert(tsuzuri_net_option(1, client, 2) == -(INVALID_INPUT << 32));
 
     unsigned char buf[16];
