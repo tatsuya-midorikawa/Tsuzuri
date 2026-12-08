@@ -1104,6 +1104,10 @@ fn start_checker<'a, 'run>(
         in_pattern_borrow: false,
         rvalue_temps: rvalue_temp_map,
         stmt_temps: Vec::new(),
+        reserved_loans: BTreeSet::new(),
+        reserving_mut_arg: false,
+        reserving_borrow: false,
+        just_reserved: Vec::new(),
         growth_stats: None,
     };
     if !infer && facts.seeded {
@@ -1903,6 +1907,14 @@ struct Checker<'a, 'run> {
     rvalue_temps: BTreeMap<usize, usize>,
     /// A48: stack of synthetic temporary local ids created within the active statement/branch frame.
     stmt_temps: Vec<Vec<usize>>,
+    /// A47: exclusive call-argument loan ids currently in the two-phase `Reserved` phase.
+    reserved_loans: BTreeSet<usize>,
+    /// A47: set before evaluating a direct call argument eligible for two-phase reservation.
+    reserving_mut_arg: bool,
+    /// A47: consumed by the outermost `E::Borrow(_, true)` of that argument.
+    reserving_borrow: bool,
+    /// A47: `(loan_id, via)` pairs created by that outermost reserved `E::Borrow(_, true)`.
+    just_reserved: Vec<(usize, BTreeSet<usize>)>,
     /// A35: collects settled loop growth statistics for `settled_loop_growth`, with the checked
     /// function's id; `None` during normal compilation.
     growth_stats: Option<(usize, &'run std::cell::RefCell<SettledLoopGrowth>)>,

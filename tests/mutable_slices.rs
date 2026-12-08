@@ -230,8 +230,13 @@ fn in_place_writes_check_bounds_before_drop_and_store() {
     accepts(
         "let mut values: [i64] = [1, 2, 3]\nlet tail = ref mut values[1..]\nArray.write 1 (tail[1] * 10) tail\ntail.length\n",
     );
-    rejects(
+    // Under A47 (OWN-035), direct exclusive-slice arguments are reserved until activation, so a
+    // later argument may read `tail` temporarily while mutating `tail` during reservation stays E1014.
+    accepts(
         "def put :: ref mut [i64..] -> i64 -> i64 -> unit = \\values index value -> Array.write index value values\n\nlet mut values: [i64] = [1, 2, 3]\nlet tail = ref mut values[1..]\nput tail 1 (tail[1] * 10)\ntail.length\n",
+    );
+    rejects(
+        "def put :: ref mut [i64..] -> i64 -> i64 -> unit = \\values index value -> Array.write index value values\ndef bump :: ref mut [i64..] -> i64 = \\values ->\n    Array.write 0 9 values\n    0\n\nlet mut values: [i64] = [1, 2, 3]\nlet tail = ref mut values[1..]\nput tail 1 (bump tail)\ntail.length\n",
         "E1014",
         CONFLICT,
     );

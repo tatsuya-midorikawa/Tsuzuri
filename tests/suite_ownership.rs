@@ -25,6 +25,8 @@ mod last_use;
 mod loop_growth;
 #[path = "mutable_slices.rs"]
 mod mutable_slices;
+#[path = "ownership.rs"]
+mod ownership;
 #[path = "param_facts.rs"]
 mod param_facts;
 #[path = "parameter_conventions.rs"]
