@@ -173,6 +173,12 @@ impl Builtin {
         Self::NetReadCtx,
         Self::NetReadIntoCtx,
         Self::NetWriteCtx,
+        Self::NetWriteVectored,
+        Self::NetWriteVectoredCtx,
+        Self::NetOpenUnix,
+        Self::NetOpenUnixCtx,
+        Self::NetAcceptUnix,
+        Self::NetAcceptUnixCtx,
         Self::NetClose,
         Self::NetOption,
         Self::NetClassify,
@@ -738,6 +744,12 @@ impl Builtin {
             Self::NetReadCtx => "Net.__read_ctx",
             Self::NetReadIntoCtx => "Net.__read_into_ctx",
             Self::NetWriteCtx => "Net.__write_ctx",
+            Self::NetWriteVectored => "Net.__write_vectored",
+            Self::NetWriteVectoredCtx => "Net.__write_vectored_ctx",
+            Self::NetOpenUnix => "Net.__open_unix",
+            Self::NetOpenUnixCtx => "Net.__open_unix_ctx",
+            Self::NetAcceptUnix => "Net.__accept_unix",
+            Self::NetAcceptUnixCtx => "Net.__accept_unix_ctx",
             Self::NetClose => "Net.__close",
             Self::NetOption => "Net.__option",
             Self::NetClassify => "Net.__classify",
@@ -1457,6 +1469,72 @@ impl Builtin {
                     Concrete(Type::I64),
                     Concrete(Type::I64),
                     if self == Self::NetWriteCtx {
+                        Reference(
+                            Box::new(BuiltinType::Std {
+                                module: "Context",
+                                name: "Context",
+                                args: Vec::new(),
+                            }),
+                            false,
+                        )
+                    } else {
+                        Concrete(Type::I64)
+                    },
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::NetWriteVectored | Self::NetWriteVectoredCtx => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(Array(Box::new(Reference(
+                            Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                            false,
+                        )))),
+                        false,
+                    ),
+                    if self == Self::NetWriteVectoredCtx {
+                        Reference(
+                            Box::new(BuiltinType::Std {
+                                module: "Context",
+                                name: "Context",
+                                args: Vec::new(),
+                            }),
+                            false,
+                        )
+                    } else {
+                        Concrete(Type::I64)
+                    },
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::NetOpenUnix | Self::NetOpenUnixCtx => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Reference(Box::new(Concrete(Type::Utf8String)), false),
+                    if self == Self::NetOpenUnixCtx {
+                        Reference(
+                            Box::new(BuiltinType::Std {
+                                module: "Context",
+                                name: "Context",
+                                args: Vec::new(),
+                            }),
+                            false,
+                        )
+                    } else {
+                        Concrete(Type::I64)
+                    },
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::NetAcceptUnix | Self::NetAcceptUnixCtx => (
+                vec![
+                    Concrete(Type::I64),
+                    if self == Self::NetAcceptUnixCtx {
                         Reference(
                             Box::new(BuiltinType::Std {
                                 module: "Context",

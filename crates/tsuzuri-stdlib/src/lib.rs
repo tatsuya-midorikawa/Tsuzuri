@@ -339,6 +339,8 @@ pub fn opaque_record(name: &str) -> bool {
             | "Net.TcpStream"
             | "Net.TcpListener"
             | "Net.UdpSocket"
+            | "Net.UnixStream"
+            | "Net.UnixListener"
             | "Atomic.Atomic"
             | "Mutex.Mutex"
             | "MatrixView.MatrixView"

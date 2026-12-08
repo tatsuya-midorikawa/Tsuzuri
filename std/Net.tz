@@ -324,6 +324,14 @@ record TcpListener { id: i64, local: Address }
 /// A UDP socket bound to an address; close it with `close_udp` (or use `with_udp`).
 record UdpSocket { id: i64, local: Address }
 
+/// A connected Unix domain stream socket (`AF_UNIX`); close it with `close_unix` (or use
+/// `with_unix_connection` or `with_unix_accepted`).
+record UnixStream { id: i64 }
+
+/// A listening Unix domain stream socket (`AF_UNIX`); close it with `close_unix_listener` (or use
+/// `with_unix_listener`). Closing the listener does not unlink the socket file on disk.
+record UnixListener { id: i64 }
+
 /// Options for `bind_with` and `with_listener_with`: the accept queue `backlog` (`>= 1`) and whether
 /// `SO_REUSEPORT` is enabled on platforms that provide safe kernel load-balancing (Linux and macOS;
 /// rejected with `InvalidInput` on Windows and WebAssembly, never falling back to `SO_REUSEADDR`).
@@ -632,6 +640,33 @@ fn read_into stream buffer timeout = read_into_with stream buffer timeout
 /// ```
 def write_slice :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
 fn write_slice stream data timeout = write_with stream data timeout
+
+private def write_vectored_on :: own i32 -> own i64 -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
+fn write_vectored_on op handle chunks timeout =
+	let wait = wait_of timeout
+	if wait == -2 then Result.Error (invalid ())
+	else
+		let status = Net.__write_vectored op handle chunks wait
+		if status == 0 then Result.Ok () else failed status
+
+/// Writes all bytes of every slice in `chunks` in order using scatter-gather I/O (`sendmsg` with
+/// `MSG_NOSIGNAL` on POSIX, `WSASend` on Windows) without pre-concatenating buffers, within the
+/// timeout of the whole call. Empty slices are skipped; an empty `chunks` array succeeds without
+/// issuing system calls, and batches exceeding `IOV_MAX` or partial sends automatically advance
+/// and continue.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let head = Utf8String.to_bytes u8"PING"
+/// let tail = Utf8String.to_bytes u8"\r\n"
+/// let parts = [ref head, ref tail]
+/// match Net.write_vectored stream (ref parts) (Maybe.Some 5000) with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_vectored :: own TcpStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
+fn write_vectored stream chunks timeout = write_vectored_on 0i32 stream.id chunks timeout
 
 /// Sets the `TCP_NODELAY` option on `stream` (`true` disables Nagle's algorithm for lower latency on small
 /// writes; `false` re-enables it). A closed handle is `InvalidInput`.
@@ -1044,6 +1079,27 @@ fn write_slice_ctx stream data context =
 	let status = Net.__write_ctx 0i32 stream.id data 0 0 0 context
 	if status == 0 then Result.Ok () else failed status
 
+/// Scatter-gather write of all slices in `chunks` on `stream`, waking without closing `stream` when
+/// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let head = Utf8String.to_bytes u8"PING"
+/// let tail = Utf8String.to_bytes u8"\r\n"
+/// let parts = [ref head, ref tail]
+/// match Net.write_vectored_ctx stream (ref parts) ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_vectored_ctx :: own TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>
+fn write_vectored_ctx stream chunks context =
+	let _ = Context.is_done context
+	let status = Net.__write_vectored_ctx 0i32 stream.id chunks context
+	if status == 0 then Result.Ok () else failed status
+
 /// Receives one datagram of at most `count` bytes (`1` to `16777216`), waking without closing `socket`
 /// when `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
 ///
@@ -1080,6 +1136,392 @@ fn with_udp address body =
 		| Result.Ok socket ->
 			body socket |> IO.bind (\value ->
 				close_udp socket |> IO.map (\closed ->
+					match closed with
+					| Result.Ok _ -> Result.Ok value
+					| Result.Error error -> Result.Error error)))
+
+private def connect_unix_at :: ref string -> own Maybe<i64> -> Result<UnixStream, Os.Error>
+fn connect_unix_at path timeout =
+	let wait = wait_of timeout
+	if wait == -2 then Result.Error (invalid ())
+	else
+		match Os.encode path with
+		| Result.Error error -> Result.Error error
+		| Result.Ok encoded ->
+			let handle = Net.__open_unix 0i32 (ref encoded) wait
+			if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+
+private def bind_unix_at :: own i32 -> ref string -> own i64 -> Result<UnixListener, Os.Error>
+fn bind_unix_at op path backlog =
+	if op == 2i32 && backlog < 1 then Result.Error (invalid ())
+	else
+		match Os.encode path with
+		| Result.Error error -> Result.Error error
+		| Result.Ok encoded ->
+			let handle = Net.__open_unix op (ref encoded) backlog
+			if handle > 0 then Result.Ok (UnixListener { id: handle }) else failed (0 - handle)
+
+/// Connects to a Unix domain stream socket (`AF_UNIX`) at `path` across macOS, Linux, and Windows.
+/// Empty paths, NUL bytes (including abstract-namespace leading NUL), and paths exceeding the host
+/// `sun_path` capacity (`103` UTF-8 bytes on macOS, `107` on Linux and Windows) return `InvalidInput`
+/// (`code == 0`) before any system call; a non-existent path returns `NotFound`.
+///
+/// ```tsuzuri
+/// let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// match connected with
+/// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def connect_unix :: own string -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>>
+fn connect_unix path timeout = IO.map (\() -> connect_unix_at (ref path) timeout) (IO.pure ())
+
+/// Connects to a Unix domain stream socket at `path`, watching `context` for cancellation
+/// (`Os.Interrupted`) and deadlines (`TimedOut`).
+///
+/// ```tsuzuri
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.connect_unix_ctx "service.sock" ctx with
+/// | Result.Ok stream -> do! IO.map (\_ -> ()) (Net.close_unix stream)
+/// | Result.Error error -> do! IO.writeln (Os.message error)
+/// ```
+def connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>
+fn connect_unix_ctx path context =
+	let _ = Context.is_done context
+	match Os.encode path with
+	| Result.Error error -> Result.Error error
+	| Result.Ok encoded ->
+		let handle = Net.__open_unix_ctx 0i32 (ref encoded) context
+		if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+
+/// Binds and listens on a Unix domain stream socket (`AF_UNIX`) at `path`. An existing file or socket
+/// at `path` fails with `AlreadyExists` (`AddressInUse`).
+///
+/// ```tsuzuri
+/// let! bound = Net.bind_unix "service.sock"
+/// match bound with
+/// | Result.Ok listener -> IO.map (\_ -> ()) (Net.close_unix_listener listener)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def bind_unix :: own string -> IO<Result<UnixListener, Os.Error>>
+fn bind_unix path = IO.map (\() -> bind_unix_at 1i32 (ref path) (-1)) (IO.pure ())
+
+/// Binds and listens on a Unix domain stream socket at `path` with explicit `backlog` (`>= 1`; `<= 0`
+/// returns `InvalidInput`).
+///
+/// ```tsuzuri
+/// let! bound = Net.bind_unix_with 1024 "service.sock"
+/// match bound with
+/// | Result.Ok listener -> IO.map (\_ -> ()) (Net.close_unix_listener listener)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def bind_unix_with :: own i64 -> own string -> IO<Result<UnixListener, Os.Error>>
+fn bind_unix_with backlog path = IO.map (\() -> bind_unix_at 2i32 (ref path) backlog) (IO.pure ())
+
+/// Accepts an incoming connection from `listener` within `timeout`.
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind_unix "service.sock"
+/// # let listener = Result.get bound
+/// let! accepted = Net.accept_unix listener (Maybe.Some 5000)
+/// match accepted with
+/// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def accept_unix :: own UnixListener -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>>
+fn accept_unix listener timeout =
+	IO.map (\() ->
+		let wait = wait_of timeout
+		if wait == -2 then Result.Error (invalid ())
+		else
+			let handle = Net.__accept_unix listener.id wait
+			if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)) (IO.pure ())
+
+/// Accepts an incoming connection from `listener`, waking without closing `listener` when `context`
+/// is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind_unix "service.sock"
+/// # let listener = Result.get bound
+/// let root = Context.background ()
+/// let ctx = Context.with_cancel root
+/// Context.cancel ctx
+/// match Net.accept_unix_ctx listener ctx with
+/// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def accept_unix_ctx :: own UnixListener -> ref Context -> Result<UnixStream, Os.Error>
+fn accept_unix_ctx listener context =
+	let _ = Context.is_done context
+	let handle = Net.__accept_unix_ctx listener.id context
+	if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+
+/// Closes a `UnixListener`. Does not unlink the socket file from the filesystem.
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind_unix "service.sock"
+/// # let listener = Result.get bound
+/// let! _closed = Net.close_unix_listener listener
+/// ```
+def close_unix_listener :: own UnixListener -> IO<Result<unit, Os.Error>>
+fn close_unix_listener listener = IO.map (\() -> no_value (Net.__close 0i32 listener.id)) (IO.pure ())
+
+/// Reads at most `count` bytes (`1` to `16777216`) from `stream` within `timeout`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! received = Net.read_unix stream 4096 (Maybe.Some 5000)
+/// match received with
+/// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_unix :: own UnixStream -> own i64 -> own Maybe<i64> -> IO<Result<[ubyte], Os.Error>>
+fn read_unix stream count timeout =
+	IO.map (\() ->
+		let wait = wait_of timeout
+		if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
+		else
+			match Net.__read 2i32 stream.id count wait with
+			| (0, bytes) -> Result.Ok bytes
+			| (status, _) -> failed status) (IO.pure ())
+
+/// Reads at most `count` bytes (`1` to `16777216`) from `stream`, watching `context`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.read_unix_ctx stream 4096 ctx with
+/// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_unix_ctx :: own UnixStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error>
+fn read_unix_ctx stream count context =
+	let _ = Context.is_done context
+	if count < 1 || count > 16777216 then Result.Error (invalid ())
+	else
+		match Net.__read_ctx 2i32 stream.id count context with
+		| (0, bytes) -> Result.Ok bytes
+		| (status, _) -> failed status
+
+/// Reads directly into `buffer` on `stream` with zero heap allocations.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let mut buffer = Array.init 1024 (\_ -> 0ubyte)
+/// match Net.read_into_unix stream (ref mut buffer[0..]) (Maybe.Some 5000) with
+/// | Result.Ok count -> IO.writeln (to_string count)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_into_unix :: own UnixStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
+fn read_into_unix stream buffer timeout =
+	let wait = wait_of timeout
+	if wait == -2 then Result.Error (invalid ())
+	else
+		let count = Net.__read_into stream.id buffer wait
+		if count >= 0 then Result.Ok count else failed (0 - count)
+
+/// Reads directly into `buffer` on `stream` with zero heap allocations, watching `context`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let mut buffer = Array.init 1024 (\_ -> 0ubyte)
+/// match Net.read_into_unix_ctx stream (ref mut buffer[0..]) ctx with
+/// | Result.Ok count -> IO.writeln (to_string count)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_into_unix_ctx :: own UnixStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>
+fn read_into_unix_ctx stream buffer context =
+	let _ = Context.is_done context
+	let count = Net.__read_into_ctx stream.id buffer context
+	if count >= 0 then Result.Ok count else failed (0 - count)
+
+/// Writes all of `data` on `stream` within `timeout`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! sent = Net.write_unix stream (Utf8String.to_bytes u8"ping") (Maybe.Some 5000)
+/// match sent with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_unix :: own UnixStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
+fn write_unix stream data timeout =
+	IO.map (\() ->
+		let wait = wait_of timeout
+		if wait == -2 then Result.Error (invalid ())
+		else
+			let status = Net.__write 2i32 stream.id (ref data) 0 0 0 wait
+			if status == 0 then Result.Ok () else failed status) (IO.pure ())
+
+/// Writes all of `data` on `stream`, watching `context`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// match Net.write_unix_ctx stream (Utf8String.to_bytes u8"ping") ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_unix_ctx :: own UnixStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error>
+fn write_unix_ctx stream data context =
+	let _ = Context.is_done context
+	let status = Net.__write_ctx 2i32 stream.id (ref data) 0 0 0 context
+	if status == 0 then Result.Ok () else failed status
+
+/// Writes all of `data` on `stream` without consuming the slice and with zero heap allocations.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let payload = Utf8String.to_bytes u8"ping"
+/// match Net.write_slice_unix stream (ref payload) (Maybe.Some 5000) with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_slice_unix :: own UnixStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
+fn write_slice_unix stream data timeout =
+	let wait = wait_of timeout
+	if wait == -2 then Result.Error (invalid ())
+	else
+		let status = Net.__write 2i32 stream.id data 0 0 0 wait
+		if status == 0 then Result.Ok () else failed status
+
+/// Writes all of `data` on `stream` without consuming the slice, watching `context`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let payload = Utf8String.to_bytes u8"ping"
+/// match Net.write_slice_unix_ctx stream (ref payload) ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_slice_unix_ctx :: own UnixStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>
+fn write_slice_unix_ctx stream data context =
+	let _ = Context.is_done context
+	let status = Net.__write_ctx 2i32 stream.id data 0 0 0 context
+	if status == 0 then Result.Ok () else failed status
+
+/// Scatter-gather write of all slices in `chunks` on a `UnixStream` within `timeout`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let head = Utf8String.to_bytes u8"PING"
+/// let tail = Utf8String.to_bytes u8"\r\n"
+/// let parts = [ref head, ref tail]
+/// match Net.write_vectored_unix stream (ref parts) (Maybe.Some 5000) with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_vectored_unix :: own UnixStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
+fn write_vectored_unix stream chunks timeout = write_vectored_on 1i32 stream.id chunks timeout
+
+/// Scatter-gather write of all slices in `chunks` on a `UnixStream`, watching `context`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let root = Context.background ()
+/// let ctx = Context.with_timeout root (5 * Time.second())
+/// let head = Utf8String.to_bytes u8"PING"
+/// let tail = Utf8String.to_bytes u8"\r\n"
+/// let parts = [ref head, ref tail]
+/// match Net.write_vectored_unix_ctx stream (ref parts) ctx with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_vectored_unix_ctx :: own UnixStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>
+fn write_vectored_unix_ctx stream chunks context =
+	let _ = Context.is_done context
+	let status = Net.__write_vectored_ctx 1i32 stream.id chunks context
+	if status == 0 then Result.Ok () else failed status
+
+/// Shuts down reading, writing, or both on a `UnixStream` without closing it.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! _ended = Net.shutdown_unix stream Net.Write
+/// ```
+def shutdown_unix :: own UnixStream -> own Shutdown -> IO<Result<unit, Os.Error>>
+fn shutdown_unix stream how = IO.map (\() -> no_value (Net.__close (shutdown_number how + 3i32) stream.id)) (IO.pure ())
+
+/// Closes a `UnixStream`; closing twice is `InvalidInput`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! _closed = Net.close_unix stream
+/// ```
+def close_unix :: own UnixStream -> IO<Result<unit, Os.Error>>
+fn close_unix stream = IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure ())
+
+/// Connects to a Unix domain stream socket, runs `body`, and closes the stream before returning.
+///
+/// ```tsuzuri
+/// let! reply = Net.with_unix_connection "service.sock" (Maybe.Some 5000) (\stream ->
+///     Net.read_unix stream 4096 (Maybe.Some 5000))
+/// ```
+def with_unix_connection :: Capture<'a> => own string -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
+fn with_unix_connection path timeout body =
+	connect_unix path timeout |> IO.bind (\opened ->
+		match opened with
+		| Result.Error error -> IO.pure (Result.Error error)
+		| Result.Ok stream ->
+			body stream |> IO.bind (\value ->
+				close_unix stream |> IO.map (\closed ->
+					match closed with
+					| Result.Ok _ -> Result.Ok value
+					| Result.Error error -> Result.Error error)))
+
+/// Accepts a Unix domain connection, runs `body`, and closes the stream before returning.
+///
+/// ```tsuzuri
+/// # let! bound = Net.bind_unix "service.sock"
+/// # let listener = Result.get bound
+/// let! served = Net.with_unix_accepted listener (Maybe.Some 5000) (\stream ->
+///     Net.write_unix stream (Utf8String.to_bytes u8"ok") (Maybe.Some 5000))
+/// ```
+def with_unix_accepted :: Capture<'a> => own UnixListener -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
+fn with_unix_accepted listener timeout body =
+	accept_unix listener timeout |> IO.bind (\accepted ->
+		match accepted with
+		| Result.Error error -> IO.pure (Result.Error error)
+		| Result.Ok stream ->
+			body stream |> IO.bind (\value ->
+				close_unix stream |> IO.map (\closed ->
+					match closed with
+					| Result.Ok _ -> Result.Ok value
+					| Result.Error error -> Result.Error error)))
+
+/// Binds a Unix domain listener, runs `body`, and closes the listener before returning.
+///
+/// ```tsuzuri
+/// let! served = Net.with_unix_listener "service.sock" (\listener ->
+///     Net.with_unix_accepted listener Maybe.None (\stream ->
+///         Net.write_unix stream (Utf8String.to_bytes u8"ok") (Maybe.Some 5000)))
+/// ```
+def with_unix_listener :: Capture<'a> => own string -> own (UnixListener -> IO<'a>) -> IO<Result<'a, Os.Error>>
+fn with_unix_listener path body =
+	bind_unix path |> IO.bind (\opened ->
+		match opened with
+		| Result.Error error -> IO.pure (Result.Error error)
+		| Result.Ok listener ->
+			body listener |> IO.bind (\value ->
+				close_unix_listener listener |> IO.map (\closed ->
 					match closed with
 					| Result.Ok _ -> Result.Ok value
 					| Result.Error error -> Result.Error error)))

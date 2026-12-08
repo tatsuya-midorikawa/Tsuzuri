@@ -6,7 +6,7 @@
 | 優先度 | P1（ソケット通信ごとの受信ヒープ確保と送信バッファ消費をなくし、小パケット低遅延通信の Nagle 遅延を解消する） |
 | 規模 | M |
 | 依存 | [E09](E09-network.md), [C08](C08-mutable-slices.md) |
-| 後続 | ([E23](../E23-net-vectored-write-and-unix-sockets.md)) |
+| 後続 | ([E23](E23-net-vectored-write-and-unix-sockets.md)) |
 | 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [PR11](../../_perfs/_completed/PR11-net-sync-io-fast-path.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `std/Net.tz`・`src/runtime/net.c` の検証から起票） |
@@ -98,4 +98,4 @@
 
 ## 対象外
 
-- スキャッタ・ギャザー送信 `write_vectored` と Unix ドメインソケット（[E23](../E23-net-vectored-write-and-unix-sockets.md) で扱う）。
+- スキャッタ・ギャザー送信 `write_vectored` と Unix ドメインソケット（[E23](E23-net-vectored-write-and-unix-sockets.md) で扱う）。

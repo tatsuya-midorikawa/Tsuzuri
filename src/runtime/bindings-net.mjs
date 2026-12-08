@@ -16,7 +16,7 @@
     for (const [number, [name]] of util.getSystemErrorMap()) if (number < 0 && !(name in errno)) errno[name] = -number;
     const codeNames = new Map(Object.entries(errno).map(([name, number]) => [number, name]));
     const status = (kind, code) => (BigInt(kind) << 32n) | BigInt(code >>> 0);
-    const KINDS = { EACCES: 2, EPERM: 2, EADDRINUSE: 3, EINVAL: 4, EAFNOSUPPORT: 4, EADDRNOTAVAIL: 4, EMSGSIZE: 4, EINTR: 6 };
+    const KINDS = { ENOENT: 1, ENOTDIR: 1, EACCES: 2, EPERM: 2, EROFS: 2, EADDRINUSE: 3, EEXIST: 3, EINVAL: 4, ENAMETOOLONG: 4, EAFNOSUPPORT: 4, EADDRNOTAVAIL: 4, EMSGSIZE: 4, EINTR: 6 };
     const named = (name) => status(KINDS[name] ?? 7, errno[name] ?? 0);
     // The status of an exception: the error number that Node names, EPIPE for a stream that Node says is closed, EINVAL for
     // an argument that Node's own checks refuse (the other `ERR_` codes), and EIO for the rest.
@@ -169,8 +169,8 @@
     // Destroys every socket of the instance: what a discarded instance leaves would stay bound and keep Node alive.
     function destroy(entry) {
       try {
-        if (entry.kind === 1) entry.socket.destroy();
-        else if (entry.kind === 2) {
+        if (entry.kind === 1 || entry.kind === 4) entry.socket.destroy();
+        else if (entry.kind === 2 || entry.kind === 5) {
           for (const pending of entry.queue) pending.socket.destroy();
           entry.queue.length = 0;
           entry.server.close();
@@ -513,7 +513,7 @@
 
     // What a read gives without waiting: the status, 0 with the bytes delivered, or undefined when it would have to wait.
     function readNow(pointer, operation, entry, maximum) {
-      const result = operation === 0 ? takeStream(entry, Number(maximum)) : takeDatagram(entry, Number(maximum));
+      const result = operation === 1 ? takeDatagram(entry, Number(maximum)) : takeStream(entry, Number(maximum));
       if (typeof result === "bigint") return result;
       if (result === undefined) return undefined;
       deliver(pointer, result);
@@ -523,8 +523,9 @@
     function tryRead(pointer, operation, handle, maximum) {
       pointer >>>= 0;
       deliver(pointer, undefined);
-      if ((operation !== 0 && operation !== 1) || maximum < 1n || maximum > 16777216n) return INVALID;
-      const entry = find(handle, operation === 0 ? 1 : 3);
+      if (operation < 0 || operation > 2 || maximum < 1n || maximum > 16777216n) return INVALID;
+      const kind = operation === 0 ? 1 : operation === 1 ? 3 : 4;
+      const entry = find(handle, kind);
       if (entry === undefined) return BAD_HANDLE;
       return readNow(pointer, operation, entry, maximum) ?? PENDING;
     }
@@ -532,8 +533,8 @@
     async function read(pointer, operation, handle, maximum, timeout) {
       pointer >>>= 0;
       deliver(pointer, undefined);
-      if ((operation !== 0 && operation !== 1) || maximum < 1n || maximum > 16777216n) return INVALID;
-      const kind = operation === 0 ? 1 : 3;
+      if (operation < 0 || operation > 2 || maximum < 1n || maximum > 16777216n) return INVALID;
+      const kind = operation === 0 ? 1 : operation === 1 ? 3 : 4;
       const entry = find(handle, kind);
       if (entry === undefined) return BAD_HANDLE;
       const deadline = deadlineOf(timeout);
@@ -546,17 +547,22 @@
       }
     }
 
+    const findAnyStream = (handle) => {
+      const entry = find(handle, 0);
+      return entry !== undefined && (entry.kind === 1 || entry.kind === 4) ? entry : undefined;
+    };
+
     async function readInto(handle, pointer, length, timeout) {
       pointer >>>= 0;
       if (length < 0n) return -INVALID;
-      const entry = find(handle, 1);
+      const entry = findAnyStream(handle);
       if (entry === undefined) return -BAD_HANDLE;
       if (length === 0n) return 0n;
       if (pointer === 0) return -INVALID;
       const maximum = length > 1073741824n ? 1073741824 : Number(length);
       const deadline = deadlineOf(timeout);
       for (;;) {
-        if (find(handle, 1) !== entry) return -BAD_HANDLE;
+        if (findAnyStream(handle) !== entry) return -BAD_HANDLE;
         if (!owner.alive) return -INVALID;
         const memory = memoryOf(owner);
         if (pointer > memory.byteLength || maximum > memory.byteLength - pointer) return -INVALID;
@@ -594,8 +600,8 @@
 
     async function write(operation, handle, data, length, meta, high, low, timeout) {
       data >>>= 0;
-      if ((operation !== 0 && operation !== 1) || length < 0n) return INVALID;
-      const entry = find(handle, operation === 0 ? 1 : 3);
+      if (operation < 0 || operation > 2 || length < 0n) return INVALID;
+      const entry = find(handle, operation === 0 ? 1 : operation === 1 ? 3 : 4);
       if (entry === undefined) return BAD_HANDLE;
       const bytes = copyOf(data, length);
       if (operation === 1) {
@@ -614,17 +620,17 @@
     }
 
     function close(operation, handle) {
-      if (operation < 0 || operation > 3) return INVALID;
+      if (operation < 0 || operation > 6) return INVALID;
       if (operation === 0) {
         const entry = find(handle, 0);
         if (entry === undefined) return BAD_HANDLE;
         forget(entry);
-        if (entry.kind === 1) {
+        if (entry.kind === 1 || entry.kind === 4) {
           // What the socket has accepted is still sent (a close of a descriptor does the same): the socket ends after it, and
           // what arrives meanwhile is dropped.
           entry.readShut = true;
           entry.socket.end(() => entry.socket.destroy());
-        } else if (entry.kind === 2) {
+        } else if (entry.kind === 2 || entry.kind === 5) {
           for (const pending of entry.queue) pending.socket.destroy();
           entry.server.close();
         } else if (entry.inflight > 0) {
@@ -634,10 +640,12 @@
         notify(entry);
         return 0n;
       }
-      const entry = find(handle, 1);
+      const kind = operation <= 3 ? 1 : 4;
+      const mode = operation <= 3 ? operation : operation - 3;
+      const entry = find(handle, kind);
       if (entry === undefined) return BAD_HANDLE;
-      if (operation !== 2) entry.readShut = true;
-      if (operation !== 1) {
+      if (mode !== 2) entry.readShut = true;
+      if (mode !== 1) {
         entry.writeShut = true;
         entry.socket.end();
       }
@@ -690,8 +698,8 @@
       ctxPtr >>>= 0;
       const initialWhy = takePrecheck(ctxPtr);
       deliver(pointer, undefined);
-      if ((operation !== 0 && operation !== 1) || maximum < 1n || maximum > 16777216n) return INVALID;
-      const kind = operation === 0 ? 1 : 3;
+      if (operation < 0 || operation > 2 || maximum < 1n || maximum > 16777216n) return INVALID;
+      const kind = operation === 0 ? 1 : operation === 1 ? 3 : 4;
       const entry = find(handle, kind);
       if (entry === undefined) return BAD_HANDLE;
       if (initialWhy === 1) return INTERRUPTED;
@@ -711,7 +719,7 @@
       ctxPtr >>>= 0;
       const initialWhy = takePrecheck(ctxPtr);
       if (length < 0n) return -INVALID;
-      const entry = find(handle, 1);
+      const entry = findAnyStream(handle);
       if (entry === undefined) return -BAD_HANDLE;
       if (initialWhy === 1) return -INTERRUPTED;
       if (initialWhy === 2) return -TIMED_OUT;
@@ -719,7 +727,7 @@
       if (pointer === 0) return -INVALID;
       const maximum = length > 1073741824n ? 1073741824 : Number(length);
       for (;;) {
-        if (find(handle, 1) !== entry) return -BAD_HANDLE;
+        if (findAnyStream(handle) !== entry) return -BAD_HANDLE;
         if (!owner.alive) return -INVALID;
         const memory = memoryOf(owner);
         if (pointer > memory.byteLength || maximum > memory.byteLength - pointer) return -INVALID;
@@ -737,8 +745,8 @@
       data >>>= 0;
       ctxPtr >>>= 0;
       const initialWhy = takePrecheck(ctxPtr);
-      if ((operation !== 0 && operation !== 1) || length < 0n) return INVALID;
-      const entry = find(handle, operation === 0 ? 1 : 3);
+      if (operation < 0 || operation > 2 || length < 0n) return INVALID;
+      const entry = find(handle, operation === 0 ? 1 : operation === 1 ? 3 : 4);
       if (entry === undefined) return BAD_HANDLE;
       if (initialWhy === 1) return INTERRUPTED;
       if (initialWhy === 2) return TIMED_OUT;
@@ -760,6 +768,215 @@
         removeCtxWaiter(ctxPtr, onCtx);
         release(entry);
       });
+    }
+
+    function snapshotChunks(chunksPtr, chunkCount) {
+      chunksPtr >>>= 0;
+      if (chunkCount === 0n) return Buffer.alloc(0);
+      if (chunksPtr === 0) return undefined;
+      const count = Number(chunkCount);
+      const memory = memoryOf(owner);
+      if (chunksPtr > memory.byteLength || count * 16 > memory.byteLength - chunksPtr) return undefined;
+      const view = new DataView(memory);
+      const parts = [];
+      for (let i = 0; i < count; i++) {
+        const ptr = view.getUint32(chunksPtr + i * 16, true);
+        const len = view.getBigInt64(chunksPtr + i * 16 + 8, true);
+        if (len < 0n) return undefined;
+        if (len === 0n) continue;
+        if (ptr === 0 || ptr > memory.byteLength || Number(len) > memory.byteLength - ptr) return undefined;
+        parts.push(Buffer.from(new Uint8Array(memory, ptr, Number(len))));
+      }
+      return parts.length === 0 ? Buffer.alloc(0) : Buffer.concat(parts);
+    }
+
+    async function writeVectored(operation, handle, chunksPtr, chunkCount, timeout) {
+      if ((operation !== 0 && operation !== 1) || chunkCount < 0n) return INVALID;
+      const entry = find(handle, operation === 0 ? 1 : 4);
+      if (entry === undefined) return BAD_HANDLE;
+      const combined = snapshotChunks(chunksPtr, chunkCount);
+      if (combined === undefined) return INVALID;
+      if (combined.length === 0) return 0n;
+      if (entry.error !== undefined) return failed(entry.error);
+      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
+      retain(entry);
+      const written = new Promise((resolve) => entry.socket.write(combined, (error) => resolve(error ? failed(error) : 0n)));
+      if (timeout < 0n) return written.finally(() => release(entry));
+      let timer;
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Number(timeout)); });
+      return Promise.race([written, late]).finally(() => { clearTimeout(timer); release(entry); });
+    }
+
+    async function writeVectoredCtx(operation, handle, chunksPtr, chunkCount, ctxPtr) {
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      if ((operation !== 0 && operation !== 1) || chunkCount < 0n) return INVALID;
+      const entry = find(handle, operation === 0 ? 1 : 4);
+      if (entry === undefined) return BAD_HANDLE;
+      if (initialWhy === 1) return INTERRUPTED;
+      if (initialWhy === 2) return TIMED_OUT;
+      const combined = snapshotChunks(chunksPtr, chunkCount);
+      if (combined === undefined) return INVALID;
+      if (combined.length === 0) return 0n;
+      if (entry.error !== undefined) return failed(entry.error);
+      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
+      retain(entry);
+      let onCtx;
+      const cancelled = new Promise((resolve) => {
+        onCtx = (why) => resolve(why === 1 ? INTERRUPTED : TIMED_OUT);
+        addCtxWaiter(ctxPtr, onCtx);
+      });
+      const written = new Promise((resolve) => entry.socket.write(combined, (error) => resolve(error ? failed(error) : 0n)));
+      return Promise.race([written, cancelled]).finally(() => {
+        removeCtxWaiter(ctxPtr, onCtx);
+        release(entry);
+      });
+    }
+
+    const maxSunPath = os.platform() === "darwin" ? 103n : 107n;
+    function readUnixPath(pathPtr, length) {
+      pathPtr >>>= 0;
+      if (length < 1n || length > maxSunPath || pathPtr === 0) return undefined;
+      const memory = memoryOf(owner);
+      if (pathPtr > memory.byteLength || Number(length) > memory.byteLength - pathPtr) return undefined;
+      const bytes = new Uint8Array(memory, pathPtr, Number(length)).slice();
+      if (bytes.includes(0)) return undefined;
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+
+    function unixStreamEntry(socket) {
+      const entry = streamEntry(socket, 1);
+      entry.kind = 4;
+      return entry;
+    }
+
+    function takeUnixConnection(entry) {
+      while (entry.queue.length > 0) {
+        const socket = entry.queue.shift();
+        if (socket.destroyed) continue;
+        const accepted = unixStreamEntry(socket);
+        socket.resume();
+        release(accepted);
+        return register(accepted);
+      }
+      if (entry.error === undefined) return undefined;
+      const error = entry.error;
+      entry.error = undefined;
+      return -failed(error);
+    }
+
+    async function openUnixImpl(operation, pathPtr, length, timeout, ctxPtr, initialWhy) {
+      if (operation < 0 || operation > 2) return -INVALID;
+      if (operation === 2 && timeout < 1n) return -INVALID;
+      const socketPath = readUnixPath(pathPtr, length);
+      if (socketPath === undefined) return -INVALID;
+      if (initialWhy === 1) return -INTERRUPTED;
+      if (initialWhy === 2) return -TIMED_OUT;
+      // Node.js `node:net` on Windows maps string paths to Named Pipes (`\\.\pipe\...`), not Winsock AF_UNIX.
+      if (os.platform() === "win32") return -named("EAFNOSUPPORT");
+      if (operation === 0) {
+        if (timeout === 0n) return -TIMED_OUT;
+        const socket = new net.Socket({ allowHalfOpen: true });
+        const entry = unixStreamEntry(socket);
+        making.add(entry);
+        const outcome = await new Promise((resolve) => {
+          const onCtx = (why) => { socket.destroy(); done(why === 1 ? INTERRUPTED : TIMED_OUT); };
+          const done = (st) => {
+            clearTimeout(timer);
+            if (ctxPtr !== 0) removeCtxWaiter(ctxPtr, onCtx);
+            making.delete(entry);
+            resolve(st);
+          };
+          const timer = timeout >= 0n ? setTimeout(() => { socket.destroy(); done(TIMED_OUT); }, Number(timeout)) : undefined;
+          if (ctxPtr !== 0) addCtxWaiter(ctxPtr, onCtx);
+          socket.once("connect", () => done(0n));
+          socket.once("error", (error) => done(failed(error)));
+          try {
+            socket.connect({ path: socketPath });
+          } catch (error) {
+            done(failed(error));
+          }
+        });
+        if (outcome !== 0n) return -outcome;
+        if (!owner.alive) {
+          entry.socket.destroy();
+          return -INVALID;
+        }
+        release(entry);
+        return register(entry);
+      }
+      const maxQueue = operation === 1 ? ACCEPT_QUEUE : Number(timeout > 65535n ? 65535n : timeout);
+      const server = net.createServer({ pauseOnConnect: true, allowHalfOpen: true });
+      const entry = { kind: 5, server, family: 1, holds: 1, waiters: new Set(), queue: [], error: undefined };
+      making.add(entry);
+      server.on("connection", (socket) => {
+        socket.on("error", () => {});
+        if (entry.queue.length >= maxQueue) {
+          socket.resetAndDestroy();
+          return;
+        }
+        entry.queue.push(socket);
+        notify(entry);
+      });
+      const outcome = await new Promise((resolve) => {
+        const listening = () => { server.off("error", refused); resolve(0n); };
+        const refused = (error) => { server.off("listening", listening); resolve(failed(error)); };
+        server.once("error", refused);
+        server.once("listening", listening);
+        try {
+          server.listen({ path: socketPath, backlog: maxQueue, exclusive: true });
+        } catch (error) {
+          refused(error);
+        }
+      });
+      if (outcome !== 0n) {
+        making.delete(entry);
+        return -outcome;
+      }
+      if (!owner.alive) return -INVALID;
+      server.on("error", (error) => { entry.error = error; notify(entry); });
+      release(entry);
+      return register(entry);
+    }
+
+    async function openUnix(operation, pathPtr, length, timeout) {
+      return openUnixImpl(operation, pathPtr, length, timeout, 0, 0);
+    }
+
+    async function openUnixCtx(operation, pathPtr, length, ctxPtr) {
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      return openUnixImpl(operation, pathPtr, length, -1n, ctxPtr, initialWhy);
+    }
+
+    async function acceptUnix(handle, timeout) {
+      const entry = find(handle, 5);
+      if (entry === undefined) return -BAD_HANDLE;
+      const deadline = deadlineOf(timeout);
+      for (;;) {
+        const taken = takeUnixConnection(entry);
+        if (taken !== undefined) return taken;
+        if (find(handle, 5) !== entry) return -BAD_HANDLE;
+        if (timeout === 0n) return -PENDING;
+        if (!(await sleep(entry, deadline))) return -TIMED_OUT;
+      }
+    }
+
+    async function acceptUnixCtx(handle, ctxPtr) {
+      ctxPtr >>>= 0;
+      const initialWhy = takePrecheck(ctxPtr);
+      const entry = find(handle, 5);
+      if (entry === undefined) return -BAD_HANDLE;
+      if (initialWhy === 1) return -INTERRUPTED;
+      if (initialWhy === 2) return -TIMED_OUT;
+      for (;;) {
+        const taken = takeUnixConnection(entry);
+        if (taken !== undefined) return taken;
+        if (find(handle, 5) !== entry) return -BAD_HANDLE;
+        const waited = await sleepCtx(entry, ctxPtr);
+        if (waited === 1) return -INTERRUPTED;
+        if (waited === 2) return -TIMED_OUT;
+      }
     }
 
     function option(operation, handle, value) {
@@ -839,14 +1056,20 @@
       resolve: suspending(guardAsync(lookup, failed)),
       open: suspending(guardAsync(open, negated)),
       open_ctx: suspending(guardAsync(openCtx, negated)),
+      open_unix: suspending(guardAsync(openUnix, negated)),
+      open_unix_ctx: suspending(guardAsync(openUnixCtx, negated)),
       accept: suspending(guardAsync(accept, negated)),
       accept_ctx: suspending(guardAsync(acceptCtx, negated)),
+      accept_unix: suspending(guardAsync(acceptUnix, negated)),
+      accept_unix_ctx: suspending(guardAsync(acceptUnixCtx, negated)),
       read: suspending(guardAsync(read, failed)),
       read_ctx: suspending(guardAsync(readCtx, failed)),
       read_into: suspending(guardAsync(readInto, negated)),
       read_into_ctx: suspending(guardAsync(readIntoCtx, negated)),
       write: suspending(guardAsync(write, failed)),
       write_ctx: suspending(guardAsync(writeCtx, failed)),
+      write_vectored: suspending(guardAsync(writeVectored, failed)),
+      write_vectored_ctx: suspending(guardAsync(writeVectoredCtx, failed)),
       ctx_wake: ctxWake,
       try_accept: guard(tryAccept, negated),
       try_read: guard(tryRead, failed),
