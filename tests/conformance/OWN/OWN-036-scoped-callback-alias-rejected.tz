@@ -1,0 +1,9 @@
+def cb_and_read :: own (unit -> unit) -> ref i64 -> i64 = \f r ->
+    f ()
+    deref r
+
+let mut x = 1
+cb_and_read (\() -> { x = x + 1 }) (ref x)
+
+// rule: OWN-036
+// expect: check-error E1014 line=6 kind=borrow_conflict

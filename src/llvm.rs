@@ -5921,7 +5921,7 @@ fn closure_slots(
         && !function.owned_captures
         && function.signature.parameters[..count]
             .iter()
-            .all(|ty| ty.can_capture(&module.types()))
+            .all(|ty| ty.can_capture_in_env(&module.types()))
     {
         (
             format!("@tz.env.clone.{name}.{count}"),
@@ -5969,7 +5969,7 @@ fn closure_wrappers(
                 && !function.owned_captures
                 && function.signature.parameters[..count]
                     .iter()
-                    .all(|ty| ty.can_capture(&module.types()))
+                    .all(|ty| ty.can_capture_in_env(&module.types()))
             {
                 let mut clone = FunctionEmitter::new(
                     module,
@@ -6084,7 +6084,7 @@ fn closure_wrappers(
             && count != 0
             && function.signature.parameters[..count]
                 .iter()
-                .all(|ty| ty.can_capture(&module.types()))
+                .all(|ty| ty.can_capture_in_env(&module.types()))
         {
             let target = ClosureTarget {
                 function: id,

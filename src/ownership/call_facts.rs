@@ -261,6 +261,9 @@ pub(in crate::ownership) struct CallFacts {
     /// A37: by function and parameter index, whether a complete call returns loans from a shared
     /// reference parameter only as contents read through its target (`Part::Contents`).
     pub(in crate::ownership) contents_returns: Vec<Option<Box<[bool]>>>,
+    /// A52: by function, parameter indices proven to be synchronous, non-escaping, serial
+    /// callbacks eligible to capture `ref mut` borrows at call sites.
+    pub(in crate::ownership) serial_callbacks: Vec<BTreeSet<usize>>,
 }
 
 impl CallFacts {
@@ -358,7 +361,361 @@ pub(in crate::ownership) fn call_facts_with_growth(
         self_borrow_any: joint.self_borrow_any,
         share_returns: joint.share_returns,
         contents_returns: joint.contents_returns,
+        serial_callbacks: joint.serial_callbacks,
     }
+}
+
+fn callback_function_arity(ty: &Type) -> Option<usize> {
+    if ty.function_purity() == Some(true) {
+        return None;
+    }
+    match ty {
+        Type::Function(params, _) => Some(params.len()),
+        Type::Reference(inner, false) if inner.function_purity() != Some(true) => {
+            match inner.as_ref() {
+                Type::Function(params, _) => Some(params.len()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn expr_mentions_local(expr: &TypedExpr, local_id: usize) -> bool {
+    let mut found = false;
+    let mut pending = vec![expr];
+    while let Some(cur) = pending.pop() {
+        match &cur.kind {
+            E::Local(id) if *id == local_id => return true,
+            E::Lambda { captures, .. } => {
+                if captures.iter().any(|c| c.id == local_id) {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let _ = cur.try_for_each_child(&mut |child| {
+            pending.push(child);
+            Ok(())
+        });
+        if found {
+            return true;
+        }
+    }
+    let _ = &mut found;
+    false
+}
+
+fn is_param_ref_expr(mut expr: &TypedExpr, local_id: usize) -> bool {
+    loop {
+        match &expr.kind {
+            E::Local(id) => return *id == local_id,
+            E::Dereference(inner)
+            | E::ReferenceOperand(inner)
+            | E::Borrow(inner, false)
+            | E::BorrowOperand(inner)
+            | E::Cast(inner) => expr = inner,
+            _ => return false,
+        }
+    }
+}
+
+fn is_serial_call_slot_under(
+    module: &CheckedModule,
+    serial: &[BTreeSet<usize>],
+    mut callee: &TypedExpr,
+    index: usize,
+    total_args: usize,
+) -> bool {
+    while let E::Cast(inner) = &callee.kind {
+        callee = inner;
+    }
+    match &callee.kind {
+        E::Function(crate::check::FunctionRef::User(cid)) | E::GenericFunction(cid, _) => {
+            module.functions.get(*cid).is_some_and(|target| {
+                let arity = target.parameters.len() - target.capture_count;
+                total_args == arity && serial[*cid].contains(&(target.capture_count + index))
+            })
+        }
+        E::Function(crate::check::FunctionRef::Builtin(instance)) => {
+            let arity = instance.builtin.scheme().parameters.len();
+            total_args == arity
+                && crate::check::scoped_serial_builtin_callback_params(instance.builtin)
+                    .contains(&index)
+        }
+        _ => false,
+    }
+}
+
+fn body_uses_callback_serially(
+    module: &CheckedModule,
+    serial: &[BTreeSet<usize>],
+    expr: &TypedExpr,
+    local_id: usize,
+    arity: usize,
+    approved_closure_slot: bool,
+) -> bool {
+    if !expr_mentions_local(expr, local_id) {
+        return true;
+    }
+    match &expr.kind {
+        E::Local(_)
+        | E::Dereference(_)
+        | E::ReferenceOperand(_)
+        | E::Borrow(_, false)
+        | E::BorrowOperand(_)
+            if is_param_ref_expr(expr, local_id) =>
+        {
+            approved_closure_slot
+        }
+        E::Cast(inner) | E::BorrowOperand(inner) => body_uses_callback_serially(
+            module,
+            serial,
+            inner,
+            local_id,
+            arity,
+            approved_closure_slot,
+        ),
+        E::Closure(cid, captures) => {
+            if !approved_closure_slot {
+                return false;
+            }
+            let matching: Vec<usize> = captures
+                .iter()
+                .enumerate()
+                .filter_map(|(i, cap)| expr_mentions_local(cap, local_id).then_some(i))
+                .collect();
+            matching.len() == 1 && {
+                let idx = matching[0];
+                is_param_ref_expr(&captures[idx], local_id) && serial[*cid].contains(&idx)
+            }
+        }
+        E::Lambda {
+            parameters,
+            captures,
+            body,
+            owned,
+            recursive,
+        } => {
+            if !approved_closure_slot
+                || *owned
+                || !recursive.is_empty()
+                || matches!(expr.ty, Type::Once(_))
+                || expr.ty.function_purity() == Some(true)
+            {
+                return false;
+            }
+            if parameters.iter().any(|p| p.id == local_id) {
+                return true;
+            }
+            !captures.iter().any(|c| c.id == local_id)
+                || body_uses_callback_serially(module, serial, body, local_id, arity, false)
+        }
+        E::Call(callee, arguments) => {
+            if let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
+                && inst.builtin.is_parallel()
+            {
+                return false;
+            }
+            if is_param_ref_expr(callee, local_id) {
+                return arguments.len() == arity
+                    && arguments
+                        .iter()
+                        .all(|arg| !expr_mentions_local(arg, local_id));
+            }
+            if expr_mentions_local(callee, local_id) {
+                return false;
+            }
+            let mentioning: Vec<usize> = arguments
+                .iter()
+                .enumerate()
+                .filter_map(|(i, arg)| expr_mentions_local(arg, local_id).then_some(i))
+                .collect();
+            if mentioning.is_empty() {
+                return true;
+            }
+            if mentioning.len() > 1 {
+                return false;
+            }
+            let idx = mentioning[0];
+            let slot_ok = is_serial_call_slot_under(module, serial, callee, idx, arguments.len());
+            body_uses_callback_serially(module, serial, &arguments[idx], local_id, arity, slot_ok)
+        }
+        E::Binary(crate::syntax::BinaryOp::Pipe, left, right) => {
+            let left_has = expr_mentions_local(left, local_id);
+            let right_has = expr_mentions_local(right, local_id);
+            if left_has && right_has {
+                return false;
+            }
+            let (callee, prefix) = super::piped_application(right);
+            if left_has {
+                let slot_ok = is_serial_call_slot_under(
+                    module,
+                    serial,
+                    callee,
+                    prefix.len(),
+                    prefix.len() + 1,
+                );
+                return body_uses_callback_serially(module, serial, left, local_id, arity, slot_ok);
+            }
+            if prefix.is_empty() {
+                return is_param_ref_expr(right, local_id) && arity == 1;
+            }
+            if expr_mentions_local(callee, local_id) {
+                return false;
+            }
+            let mentioning: Vec<usize> = prefix
+                .iter()
+                .enumerate()
+                .filter_map(|(i, arg)| expr_mentions_local(arg, local_id).then_some(i))
+                .collect();
+            if mentioning.len() > 1 {
+                return false;
+            }
+            let idx = mentioning[0];
+            let slot_ok = is_serial_call_slot_under(module, serial, callee, idx, prefix.len() + 1);
+            body_uses_callback_serially(module, serial, &prefix[idx], local_id, arity, slot_ok)
+        }
+        E::NewArray(length, init) | E::NewList(length, init) => {
+            if expr_mentions_local(length, local_id) && expr_mentions_local(init, local_id) {
+                return false;
+            }
+            body_uses_callback_serially(module, serial, length, local_id, arity, false)
+                && body_uses_callback_serially(module, serial, init, local_id, arity, true)
+        }
+        E::RoutineGo(_) | E::HostCall(..) | E::DynDispatch { .. } => false,
+        E::Block { bindings, result } => {
+            for (local, value) in bindings {
+                if !body_uses_callback_serially(module, serial, value, local_id, arity, false) {
+                    return false;
+                }
+                if local.id == local_id {
+                    return true;
+                }
+            }
+            body_uses_callback_serially(module, serial, result, local_id, arity, false)
+        }
+        E::Match { value, arms, .. } => {
+            body_uses_callback_serially(module, serial, value, local_id, arity, false)
+                && arms.iter().all(|arm| {
+                    let guard_ok = arm.guard.as_ref().is_none_or(|g| {
+                        body_uses_callback_serially(module, serial, g, local_id, arity, false)
+                    });
+                    guard_ok
+                        && body_uses_callback_serially(
+                            module, serial, &arm.body, local_id, arity, false,
+                        )
+                })
+        }
+        _ => {
+            let mut ok = true;
+            let _ = expr.try_for_each_child(&mut |child| {
+                if ok && !body_uses_callback_serially(module, serial, child, local_id, arity, false)
+                {
+                    ok = false;
+                }
+                Ok(())
+            });
+            ok
+        }
+    }
+}
+
+fn expr_has_exclusive_lambda_capture(expr: &TypedExpr) -> bool {
+    if let E::Lambda { captures, .. } = &expr.kind
+        && captures
+            .iter()
+            .any(|c| matches!(c.ty, Type::Reference(_, true)))
+    {
+        return true;
+    }
+    let mut found = false;
+    let _ = expr.try_for_each_child(&mut |child| {
+        if !found && expr_has_exclusive_lambda_capture(child) {
+            found = true;
+        }
+        Ok(())
+    });
+    found
+}
+
+/// A52: greatest fixed point over the call graph identifying synchronous, non-escaping, serial
+/// callback parameters (both lifted capture slots and explicit parameters).
+pub(in crate::ownership) fn compute_serial_callbacks(
+    module: &CheckedModule,
+) -> Vec<BTreeSet<usize>> {
+    let count = module.functions.len();
+    let has_exclusive_capture = module.functions.iter().any(|func| {
+        func.parameters[..func.capture_count]
+            .iter()
+            .any(|c| matches!(c.ty, Type::Reference(_, true)))
+            || (func.module != "$builtin" && expr_has_exclusive_lambda_capture(&func.body))
+    });
+    if !has_exclusive_capture {
+        return vec![BTreeSet::new(); count];
+    }
+    let mut serial: Vec<BTreeSet<usize>> = (0..count)
+        .map(|id| {
+            let func = &module.functions[id];
+            if func.module == "$builtin" {
+                if let E::Call(callee, _) = &func.body.kind
+                    && let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
+                {
+                    return crate::check::scoped_serial_builtin_callback_params(inst.builtin)
+                        .iter()
+                        .copied()
+                        .filter(|&idx| {
+                            func.parameters
+                                .get(idx)
+                                .and_then(|p| callback_function_arity(&p.ty))
+                                .is_some()
+                        })
+                        .collect();
+                }
+                return BTreeSet::new();
+            }
+            if func.is_once
+                || func.owned_captures
+                || func.origin.computation_builder
+                || (func.module == "IO" && func.name == "thunk")
+            {
+                return BTreeSet::new();
+            }
+            func.parameters
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, param)| callback_function_arity(&param.ty).map(|_| idx))
+                .collect()
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for id in 0..count {
+            let func = &module.functions[id];
+            if func.module == "$builtin" || serial[id].is_empty() {
+                continue;
+            }
+            let current: Vec<usize> = serial[id].iter().copied().collect();
+            for idx in current {
+                let param = &func.parameters[idx];
+                let Some(arity) = callback_function_arity(&param.ty) else {
+                    serial[id].remove(&idx);
+                    changed = true;
+                    continue;
+                };
+                if !body_uses_callback_serially(module, &serial, &func.body, param.id, arity, false)
+                {
+                    serial[id].remove(&idx);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    serial
 }
 
 /// Whether the facts of `parameter_retention` decide the loans of a call result of type `result`:
@@ -598,6 +955,7 @@ pub(in crate::ownership) struct JointFacts {
     pub(in crate::ownership) self_borrow_any: bool,
     pub(in crate::ownership) share_returns: Vec<Option<Box<[bool]>>>,
     pub(in crate::ownership) contents_returns: Vec<Option<Box<[bool]>>>,
+    pub(in crate::ownership) serial_callbacks: Vec<BTreeSet<usize>>,
 }
 
 /// A31: the builtins that store a value that they get where an exclusive reference that they get
@@ -1036,6 +1394,7 @@ pub(in crate::ownership) fn joint_facts(
         self_borrow_any: false,
         share_returns: vec![None; count],
         contents_returns: vec![None; count],
+        serial_callbacks: compute_serial_callbacks(module),
         revoked: vec![false; count],
         stores: (0..count)
             .map(|id| {
@@ -1446,6 +1805,7 @@ pub(in crate::ownership) fn joint_facts(
         self_borrow_any: facts.self_borrow_any,
         share_returns: facts.share_returns,
         contents_returns: facts.contents_returns,
+        serial_callbacks: facts.serial_callbacks,
     }
 }
 

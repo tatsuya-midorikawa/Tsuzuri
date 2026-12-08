@@ -207,6 +207,7 @@ impl MemberConstraint {
 pub(super) struct Scheme {
     pub signature: Signature,
     pub pure: bool,
+    pub computation_builder: bool,
     pub parameter_conventions: Vec<ParameterConvention>,
     pub region_sources: Option<RegionSources>,
     pub variables: Vec<String>,
@@ -224,6 +225,7 @@ impl Scheme {
             parameter_conventions: Vec::new(),
             region_sources: None,
             pure: false,
+            computation_builder: false,
             variables: Vec::new(),
             constraints: Vec::new(),
             members: Vec::new(),
@@ -3468,9 +3470,13 @@ impl Checker<'_> {
         walk(body, &mut |expression| {
             self.settle_temporary_borrows(expression)
         })?;
-        for (class, ty, span) in captures(body, self.classes, &self.types, |id| {
-            self.signatures[id].signature.parameters.len()
-        })? {
+        let scoped_exclusive: BTreeSet<CompoundSpanKey> =
+            self.scoped_exclusive_lambdas.iter().copied().collect();
+        for (class, ty, span) in
+            captures(body, self.classes, &self.types, &scoped_exclusive, |id| {
+                self.signatures[id].signature.parameters.len()
+            })?
+        {
             self.require(class, ty, span)?;
         }
         let mut constraints = std::mem::take(&mut self.constraints);
@@ -3655,6 +3661,7 @@ fn captures(
     body: &mut TypedExpr,
     classes: &Classes,
     types: &TypeContext<'_>,
+    scoped_exclusive: &BTreeSet<CompoundSpanKey>,
     parameters: impl Fn(usize) -> usize,
 ) -> Result<Vec<(&'static str, Type, Span)>, Diagnostic> {
     let arity = |callee: &TypedExpr| match &callee.kind {
@@ -3758,9 +3765,18 @@ fn captures(
                         expression.span,
                     ));
                 }
+                let is_scoped = class == "Capture"
+                    && scoped_exclusive.contains(&(
+                        expression.span.source,
+                        expression.span.start,
+                        expression.span.end,
+                    ));
                 result.extend(
                     captures
                         .iter()
+                        .filter(|capture| {
+                            !(is_scoped && matches!(capture.ty, Type::Reference(_, true)))
+                        })
                         .map(|capture| (class, capture.ty.clone(), expression.span)),
                 );
                 if task {

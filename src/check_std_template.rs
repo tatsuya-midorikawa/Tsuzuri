@@ -292,6 +292,16 @@ impl StdRemap {
                 .iter()
                 .map(|&k| self.remap_span_key(k))
                 .collect(),
+            scoped_exclusive_lambdas: meta
+                .scoped_exclusive_lambdas
+                .iter()
+                .map(|&k| self.remap_span_key(k))
+                .collect(),
+            exclusive_capture_borrows: meta
+                .exclusive_capture_borrows
+                .iter()
+                .map(|&(k, id)| (self.remap_span_key(k), id))
+                .collect(),
         }
     }
 

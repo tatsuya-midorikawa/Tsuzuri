@@ -202,3 +202,378 @@ fn two_phase_borrows_reject_aliasing_mutation_partial_and_store_escapes() {
         }
     }
 }
+
+#[test]
+fn scoped_callbacks_capture_exclusive_borrows_zero_alloc_native_and_wasm() {
+    let runtime_src = r#"record Counter { total: i64, steps: i64 }
+
+def bump_counter :: ref mut Counter -> i64 -> unit = \c delta ->
+    c.total = c.total + delta
+    c.steps = c.steps + 1
+
+def run_twice :: own (unit -> unit) -> unit = \f ->
+    f ()
+    f ()
+
+def run_twice_read :: (unit -> unit) -> unit = \f ->
+    f ()
+    f ()
+
+def apply_ref_cb :: ref (i64 -> unit) -> i64 -> unit = \f x ->
+    (deref f) x
+
+def rec repeat_serial :: own (unit -> unit) -> i64 -> unit = \f n ->
+    if n > 0 then
+        f ()
+        repeat_serial f (n - 1)
+    else
+        ()
+
+record DropToken { log: Arc<Mutex<i64>>, id: i64 }
+
+instance Drop<DropToken> {
+    fn drop tok =
+        let id = tok.id
+        Mutex.with_lock (Arc.get (ref tok.log)) (\n -> { deref n = deref n + id })
+}
+
+test "a52 phase 1 builtins and zero heap allocation" =
+    let m = Mutex.create [10i64, 20i64, 30i64]
+    let rw = RwMutex.create 7i64
+    let mut out_slice_backing = new [ubyte](4, \_ -> 0i8u)
+    let mut counter = Counter { total: 0, steps: 0 }
+    let mut direct_sum = 0i64
+
+    let before = Alloc.snapshot ()
+    let out_slice = ref mut out_slice_backing[0..<4]
+    let counter_ref = ref mut counter
+    Mutex.with_lock (ref m) (\xs ->
+        Array.write 0 (xs[0] as ubyte) out_slice
+        Array.write 1 (xs[1] as ubyte) out_slice
+        bump_counter counter_ref xs[2]
+        direct_sum = direct_sum + xs[0] + xs[1]
+    )
+    RwMutex.with_read (ref rw) (\v ->
+        Array.write 2 ((deref v) as ubyte) out_slice
+        bump_counter counter_ref (deref v)
+    )
+    RwMutex.with_write (ref rw) (\v ->
+        deref v = deref v + 5
+        Array.write 3 ((deref v) as ubyte) out_slice
+        direct_sum = direct_sum + deref v
+    )
+    Routine.with_locked_thread (\() ->
+        bump_counter counter_ref 100
+        direct_sum = direct_sum + 1
+    )
+    let delta = Alloc.since before
+    assert (delta.allocs == 0)
+    assert (counter.total == 137 && counter.steps == 3)
+    assert (direct_sum == 43)
+    assert (out_slice_backing == [10i8u, 20i8u, 7i8u, 12i8u])
+
+    let mut out_buf = [0i8u, 0i8u]
+    let byte_lock = Mutex.create 77i8u
+    Mutex.with_lock (ref byte_lock) (\b ->
+        Array.write 0 (deref b) (ref mut out_buf)
+        Array.write 1 (deref b + 1i8u) out_buf
+    )
+    assert (out_buf == [77i8u, 78i8u])
+
+    let mut updates = 0i64
+    let updated = Array.update 1 (\x -> { updates = updates + 1; x * 10 }) [3i64, 4i64, 5i64]
+    assert (updates == 1 && updated == [3i64, 40i64, 5i64])
+
+    let ov = OnceValue.create ()
+    let mut inits = 0i64
+    let v1 = OnceValue.get ov (\() -> { inits = inits + 1; 42i64 })
+    let v2 = OnceValue.get ov (\() -> { inits = inits + 1; 99i64 })
+    assert (v1 == 42 && v2 == 42 && inits == 1)
+
+    let anchor = Anchor.create 15i64
+    let anchor_key = Anchor.token (ref anchor)
+    let mut anchor_acc = 0i64
+    let _ = Anchor.read (\v -> { anchor_acc = anchor_acc + deref v }) anchor_key
+    let _ = Anchor.update (\v -> { anchor_acc = anchor_acc + v; v + 5 }) anchor_key
+    let _ = Anchor.read (\v -> { anchor_acc = anchor_acc + deref v }) anchor_key
+    assert (anchor_acc == 50)
+
+test "a52 phase 2 serial higher-order callbacks and nested captures" =
+    let mut out: Vec<i64> = Vec.with_capacity 8
+    let mut acc = 0i64
+    let xs = [2i64, 4i64, 6i64]
+
+    let before = Alloc.snapshot ()
+    let out_ref = ref mut out
+    Array.iter (\x ->
+        acc = acc + x
+        Vec.push_mut (x * 10) out_ref
+    ) (ref xs)
+    run_twice (\() -> { acc = acc + 1 })
+    let delta = Alloc.since before
+    assert (delta.allocs == 0)
+    run_twice_read (\() -> { acc = acc + 2 })
+    xs |> Array.iter (\x -> { acc = acc + x })
+    (\() -> { acc = acc + 10 }) |> run_twice
+    apply_ref_cb (\n -> { acc = acc + n }) 5
+    assert (acc == 55)
+    assert (Vec.to_array out == [20i64, 40i64, 60i64])
+
+    let mut mapped_steps = 0i64
+    let doubled = Array.map (\x -> { mapped_steps = mapped_steps + 1; x * 2 }) (ref xs)
+    assert (mapped_steps == 3 && doubled == [4i64, 8i64, 12i64])
+
+    let mut maybe_hits = 0i64
+    let none_m: Maybe<i64> = Maybe.None
+    let m1 = Maybe.map (\x -> { maybe_hits = maybe_hits + 1; x + 1 }) (Maybe.Some 9i64)
+    let m2 = Maybe.map (\x -> { maybe_hits = maybe_hits + 1; x + 1 }) none_m
+    assert (m1 == Maybe.Some 10 && m2 == Maybe.None && maybe_hits == 1)
+
+    let mut res_hits = 0i64
+    let r1: Result<i64, string> = Result.map (\x -> { res_hits = res_hits + 1; x * 3 }) (Result.Ok 5i64)
+    assert (r1 == Result.Ok 15 && res_hits == 1)
+
+    let once = Once.create ()
+    let mut once_count = 0i64
+    Once.call once (\() -> { once_count = once_count + 1 })
+    Once.call once (\() -> { once_count = once_count + 1 })
+    assert (once_count == 1)
+
+    let m = Mutex.create [1i64, 2i64, 3i64]
+    let mut nested_total = 0i64
+    let mut nested_vec: Vec<i64> = Vec.of_array []
+    Mutex.with_lock (ref m) (\arr ->
+        Array.iter (\v ->
+            nested_total = nested_total + v
+            Vec.push_mut (v + nested_total) (ref mut nested_vec)
+        ) arr
+    )
+    assert (nested_total == 6 && Vec.to_array nested_vec == [2i64, 5i64, 9i64])
+
+    let mut slots = [10i64, 20i64, 30i64]
+    let mut step_idx = 0i64
+    repeat_serial (\() ->
+        slots[step_idx] = slots[step_idx] + 100
+        step_idx += 1
+    ) 3
+    assert (slots == [110i64, 120i64, 130i64] && step_idx == 3)
+
+    let drop_log = Arc.new (Mutex.create 0i64)
+    if true then
+        let log_ref = ref drop_log
+        let mut holder = DropToken { log: Arc.share log_ref, id: 1 }
+        let mut next_id = 10i64
+        run_twice (\() ->
+            holder = DropToken { log: Arc.share log_ref, id: next_id }
+            next_id = next_id * 10
+        )
+    let dropped_sum = Mutex.with_lock (Arc.get (ref drop_log)) (\n -> deref n)
+    assert (dropped_sum == 111)
+
+    let mut outer_acc = 10i64
+    let mut outer_tag = "ok"
+    let m_arr = Mutex.create [1i64, 2i64, 3i64]
+    let nested_read = Mutex.with_lock (ref m_arr) (\xs ->
+        outer_acc = outer_acc + 5
+        outer_tag = "done"
+        let rec sum_down = \i ->
+            if i <= 0 then 0i64
+            else outer_acc + outer_tag.length + sum_down (i - 1)
+        let mapped = Array.map (\x -> x + outer_acc) xs
+        mapped[0] + mapped[2] + sum_down 2
+    )
+    assert (outer_acc == 15 && outer_tag == "done" && nested_read == 72)
+
+    let mut rc_box = Rc.new 40i64
+    let mut arc_box = Arc.new 40i64
+    let rc_sum = Routine.with_locked_thread (\() ->
+        rc_box = Rc.new 50i64
+        arc_box = Arc.new 50i64
+        let rec read_arc = \k ->
+            if k <= 0 then 0i64
+            else deref (Arc.get (ref arc_box)) + read_arc (k - 1)
+        let view = Rc.get (ref rc_box)
+        let mapped = Array.map (\d -> d + deref view) [1i64, 2i64]
+        mapped[0] + mapped[1] + read_arc 2
+    )
+    assert (deref (Rc.get (ref rc_box)) == 50 && deref (Arc.get (ref arc_box)) == 50 && rc_sum == 203)
+"#;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("a52-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("tsuzuri.toml"),
+        "[package]\nname = \"a52\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("Main.tz"), runtime_src).unwrap();
+    for target in ["native", "wasm32"] {
+        for opt in ["-O0", "-O3"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["test", root.to_str().unwrap(), "--target", target, opt])
+                .env("TSUZURI_CACHE_DIR", root.join("cache"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "target={target} opt={opt}\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
+    for edition in [Edition::E2026, Edition::E2027] {
+        for (source, expected_codes) in [
+            // 1. A31 lock-borrow escape through captured `ref mut` or outer `let mut` -> E1013.
+            (
+                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_arr = new [ref seed]\nlet slot_slice = ref mut outer_arr[0..1]\nMutex.with_lock (ref m) (\\inner -> { Array.write 0 (ref inner) slot_slice })\nString.length outer_arr[0]",
+                &["E1013"][..],
+            ),
+            (
+                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_slot = ref seed\nMutex.with_lock (ref m) (\\inner -> { outer_slot = ref inner })\nString.length outer_slot",
+                &["E1013"][..],
+            ),
+            (
+                "let seed = \"seed\"\nlet rw = RwMutex.create \"secret\"\nlet mut outer_slot = ref seed\nRwMutex.with_read (ref rw) (\\inner -> { outer_slot = inner })\nString.length outer_slot",
+                &["E1013"][..],
+            ),
+            // 2. A31 local-borrow escape into outer `let mut` inside callback -> E1013.
+            (
+                "let seed = \"seed\"\nlet mut outer_slot = ref seed\nArray.iter (\\_x -> { let local = \"tmp\"; outer_slot = ref local }) (ref [1])\nString.length outer_slot",
+                &["E1013"][..],
+            ),
+            // 2b. Returning or storing a borrow of an exclusive capture across multiple serial
+            // invocations (where invocation #2 replaces/frees the buffer from invocation #1) -> E1013.
+            (
+                "def twice_borrow :: own (unit -> ref utf8string) -> string\nfn twice_borrow f =\n    let first = f ()\n    let second = f ()\n    let _ = second\n    String.from_utf8 first\nlet mut text = u8\"init\"\ntwice_borrow (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; ref text })",
+                &["E1013"][..],
+            ),
+            (
+                "def twice_fn :: own (unit -> Maybe<unit -> i64>) -> i64\nfn twice_fn f =\n    match (f (), f ()) with\n    | (Maybe.Some first, Maybe.Some second) -> first () + second ()\n    | _ -> 0\nlet mut text = u8\"init\"\ntwice_fn (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; let view = ref text; Maybe.Some (\\() -> Utf8String.length view) })",
+                &["E1013"][..],
+            ),
+            (
+                "def run2 :: own (unit -> unit) -> unit\nfn run2 f = { f (); f () }\nlet seed = u8\"seed\"\nlet mut text = u8\"init\"\nlet mut out = new [ref seed]\nlet out_slice = ref mut out[0..<1]\nrun2 (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; Array.write 0 (ref text) out_slice })\nUtf8String.length out[0]",
+                &["E1013"][..],
+            ),
+            // 2c. Nested lambda inside `Routine.with_locked_thread` escaping a borrow of a mutated
+            // outer `Rc` (or attempting to move/capture promoted non-Copy `Arc`/`Rc`) -> rejected.
+            (
+                "let mut rc = Rc.new 42\nlet escaped = Routine.with_locked_thread (\\() -> { rc = Rc.new 99; let r = Rc.get (ref rc); \\() -> deref r })\nescaped ()",
+                &["E1013"][..],
+            ),
+            (
+                "let mut rc = Rc.new 42\nlet escaped = Routine.with_locked_thread (\\() -> { rc = Rc.new 99; \\() -> deref (Rc.get (ref rc)) })\nescaped ()",
+                &["E1005", "E1012", "E1013"][..],
+            ),
+            (
+                "let mut arc = Arc.new 42\nlet escaped = Routine.with_locked_thread (\\() -> { arc = Arc.new 99; \\() -> deref (Arc.get (ref arc)) })\nescaped ()",
+                &["E1012", "E1013"][..],
+            ),
+            // 3. Same-call argument aliasing with captured `ref mut` -> E1014.
+            (
+                "let mut arr = new [10, 20]\nlet updated = Array.update 0 (\\x -> { Array.write 0 99 (ref mut arr[0..<2]); x }) arr\nupdated[0]",
+                &["E1014"][..],
+            ),
+            (
+                "def cb_and_read :: own (unit -> unit) -> ref i64 -> i64\nfn cb_and_read f r = { f (); deref r }\nlet mut x = 1\ncb_and_read (\\() -> { x = x + 1 }) (ref x)",
+                &["E1014"][..],
+            ),
+            // 4. Two callbacks in the same call capturing the same mutable state -> E1014.
+            (
+                "def run_pair :: own (unit -> unit) -> own (unit -> unit) -> unit\nfn run_pair f g = { f (); g () }\nlet mut x = 1\nrun_pair (\\() -> { x = x + 1 }) (\\() -> { x = x + 2 })\nx",
+                &["E1014"][..],
+            ),
+            // 5. Binding a `ref mut`-capturing lambda to a variable -> E1005.
+            (
+                "let mut x = 1\nlet r = ref mut x\nlet f = \\() -> { deref r = 2 }\nf ()\nx",
+                &["E1005"][..],
+            ),
+            // 6. Escaping HOF that returns or stores its callback -> E1005.
+            (
+                "def keep_cb :: own (unit -> unit) -> (unit -> unit)\nfn keep_cb f = f\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            // 7. Lazy sequence HOF (`Seq.map`) stores callback in lazy step -> E1005.
+            (
+                "let mut sum = 0\nlet s = Seq.map (\\x -> { sum = sum + x; x }) (Seq.once 1)\nArray.length (Seq.to_array s) + sum",
+                &["E1005"][..],
+            ),
+            // 8. Re-entrant HOF `f (f 0)` and indirect `f (apply_one (\() -> f 0))` -> E1005.
+            (
+                "def reenter :: own (i64 -> i64) -> i64\nfn reenter f = f (f 0)\nlet mut x = 1\nreenter (\\n -> { x = x + n; x })",
+                &["E1005"][..],
+            ),
+            (
+                "def apply_one :: own (unit -> i64) -> i64\nfn apply_one g = g ()\ndef sneaky :: own (i64 -> i64) -> i64\nfn sneaky f = f (apply_one (\\() -> f 0))\nlet mut x = 1\nsneaky (\\n -> { x = x + n; x })",
+                &["E1005"][..],
+            ),
+            // 9. HOF duplicating callback into two arguments `both f f` -> E1005.
+            (
+                "def both :: own (unit -> unit) -> own (unit -> unit) -> unit\nfn both f g = { f (); g () }\ndef dup :: own (unit -> unit) -> unit\nfn dup f = both f f\nlet mut x = 1\ndup (\\() -> { x = x + 1 })\nx",
+                &["E1005"][..],
+            ),
+            // 10. Partial application of serial HOF -> E1005 / E1014.
+            (
+                "let mut sum = 0\nlet r = ref mut sum\nlet step = Array.iter (\\x -> { deref r = deref r + x })\nstep (ref [1, 2])\nsum",
+                &["E1005"][..],
+            ),
+            (
+                "let mut sum = 0\nlet step = Array.iter (\\x -> { sum = sum + x })\nstep (ref [1, 2])\nsum",
+                &["E1005", "E1014"][..],
+            ),
+            // 11. `Domain.run` must NOT allow exclusive-borrow capture -> E1005 / E1014 / E1038.
+            (
+                "let mut x = 1\nlet r = ref mut x\nlet _ = Domain.run (\\() -> { deref r = 2; 0 })\nx",
+                &["E1005", "E1038"][..],
+            ),
+            (
+                "let mut x = 1\nlet _ = Domain.run (\\() -> { x = 2; 0 })\nx",
+                &["E1005", "E1014", "E1038", "E1011"][..],
+            ),
+            // 12. `Owned.function`, `Parallel.map`, and `tzroutine` reject `ref mut` capture.
+            (
+                "let mut x = 1\nlet r = ref mut x\nlet _f = Owned.function (\\() -> { deref r = 2 })\nx",
+                &["E1005", "E1013"][..],
+            ),
+            (
+                "let mut sum = 0\nlet ys = Parallel.map (\\x -> { sum = sum + x; x }) [1, 2, 3]\nys[0] + sum",
+                &["E1005", "E1013", "E1014"][..],
+            ),
+            (
+                "let mut x = 1\nlet r = ref mut x\nlet _t = tzroutine { deref r = 2 }\n0",
+                &["E1013"][..],
+            ),
+            // 13. `pure` callback parameter cannot capture `ref mut` or mutate outer `let mut`.
+            (
+                "def apply_pure :: own (pure (i64 -> i64)) -> i64 -> i64\nfn apply_pure f x = f x\nlet mut acc = 0\napply_pure (\\n -> { acc = acc + n; n }) 5",
+                &["E1011", "E1005", "E1014", "E1029"][..],
+            ),
+            (
+                "def apply_pure :: own (pure (i64 -> i64)) -> i64 -> i64\nfn apply_pure f x = f x\nlet mut acc = 0\nlet r = ref mut acc\napply_pure (\\n -> { deref r = deref r + n; n }) 5",
+                &["E1005", "E1029"][..],
+            ),
+        ] {
+            let error = analyze_with_edition(source, edition).expect_err(source);
+            assert!(
+                expected_codes.contains(&error.code),
+                "edition={edition:?}\n{source}\ngot {}: {} (expected one of {expected_codes:?})",
+                error.code,
+                error.message
+            );
+        }
+        // Item 7: `Array.update` alias conflict via `ref mut arr` (whole-slice view) must report
+        // `E1014` (`borrow_conflict`), NOT `MutateImmutableValue`.
+        let alias_src = "let mut arr = new [10, 20]\nlet updated = Array.update 0 (\\x -> { Array.write 0 99 (ref mut arr); x }) arr\nupdated[0]";
+        let alias_err = analyze_with_edition(alias_src, edition).expect_err(alias_src);
+        assert_eq!(alias_err.code, "E1014", "{alias_err:?}");
+        assert_eq!(alias_err.kind, Some("borrow_conflict"), "{alias_err:?}");
+    }
+}

@@ -1,0 +1,19 @@
+def run_twice :: own (unit -> unit) -> unit = \f ->
+    f ()
+    f ()
+
+let m = Mutex.create [10, 20]
+let mut total = 0
+let mut out: Vec<i64> = Vec.of_array []
+let out_ref = ref mut out
+Mutex.with_lock (ref m) (\xs ->
+    Array.iter (\x ->
+        total = total + x
+        Vec.push_mut (x * 2) out_ref
+    ) xs
+)
+run_twice (\() -> { total = total + 1 })
+do! IO.writeln $"{total} {out[0]} {out[1]}"
+
+// rule: OWN-036
+// expect: stdout "32 20 40\n"

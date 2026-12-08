@@ -824,6 +824,7 @@ fn update_in_place(
             &snap.final_module.records,
             &snap.final_module.unions,
             &snap.final_module.user_drops,
+            &compound_assigns.scoped_exclusive_lambdas,
             &updates,
         )?;
         let types = TypeContext {
@@ -839,6 +840,7 @@ fn update_in_place(
                 spec_id,
                 &mut spec_fn,
                 &types,
+                &compound_assigns.exclusive_capture_borrows,
             )?;
             post_updates.push((spec_id, spec_fn));
             post_updates.extend(lifted);

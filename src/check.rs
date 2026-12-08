@@ -1310,6 +1310,10 @@ impl Type {
         }
     }
 
+    pub(crate) fn can_capture_in_env(&self, types: &TypeContext<'_>) -> bool {
+        self.can_capture(types) || matches!(self, Self::Reference(_, true))
+    }
+
     pub fn exportable(&self) -> bool {
         matches!(
             self,
@@ -2903,6 +2907,8 @@ pub struct FunctionOrigin {
     /// NS05: whether this function's body was handwritten by a user (including handwritten
     /// `instance` methods and `class` default methods, excluding `deriving` and `dyn` vtables).
     pub(crate) user_written_body: bool,
+    /// A52: whether this function is an operation declared in a `.tc` computation builder module.
+    pub(crate) computation_builder: bool,
 }
 
 /// A set of effect attributes (`crate::syntax::EffectKind`), one bit each (A20).
@@ -2947,6 +2953,7 @@ impl FunctionOrigin {
             index_method: None,
             field_borrows: false,
             user_written_body: true,
+            computation_builder: false,
         }
     }
 
@@ -3064,6 +3071,10 @@ pub(crate) struct CompoundOwnershipMeta {
     pub(crate) chained_window_helps: BTreeMap<CompoundSpanKey, String>,
     /// A48: explicit shared borrows `ref <rvalue>` (`&<rvalue>`) promoted to statement-lived temporaries.
     pub(crate) explicit_rvalue_borrows: BTreeSet<CompoundSpanKey>,
+    /// A52: lambdas directly in scoped callback positions that capture `ref mut` borrows.
+    pub(crate) scoped_exclusive_lambdas: BTreeSet<CompoundSpanKey>,
+    /// A52: `(lambda_span, local_id)` pairs where an outer `let mut` local was promoted to a `ref mut` capture.
+    pub(crate) exclusive_capture_borrows: BTreeSet<(CompoundSpanKey, usize)>,
 }
 
 impl CompoundOwnershipMeta {
@@ -3075,6 +3086,28 @@ impl CompoundOwnershipMeta {
         self.chained_window_helps.extend(other.chained_window_helps);
         self.explicit_rvalue_borrows
             .extend(other.explicit_rvalue_borrows);
+        self.scoped_exclusive_lambdas
+            .extend(other.scoped_exclusive_lambdas);
+        self.exclusive_capture_borrows
+            .extend(other.exclusive_capture_borrows);
+    }
+}
+
+pub(crate) fn scoped_serial_builtin_callback_params(builtin: Builtin) -> &'static [usize] {
+    match builtin {
+        Builtin::ArrayUpdate
+        | Builtin::MutexWith
+        | Builtin::RwMutexWithRead
+        | Builtin::RwMutexWithWrite
+        | Builtin::OnceValueGet => &[1],
+        Builtin::AnchorRead
+        | Builtin::AnchorReadShared
+        | Builtin::AnchorUpdate
+        | Builtin::RoutineWithLockedThread
+        | Builtin::ObjcWithAutoreleasePool
+        | Builtin::FixedArrayInit => &[0],
+        Builtin::CondWaitWith => &[2, 3],
+        _ => &[],
     }
 }
 
@@ -7428,6 +7461,8 @@ fn check_modules_collect(
             default_reads.insert(id, reads.clone());
             Ok(Scheme {
                 pure: function.pure,
+                computation_builder: names.builders.contains_key(module)
+                    && computation::is_builder_operation(&function.name.text),
                 signature,
                 parameter_conventions: reads
                     .into_iter()
@@ -8743,6 +8778,8 @@ impl<'a> BodyCheckContext<'a> {
                     field_borrows: checker.read_conventions,
                     user_written_body: function.name.provenance == Provenance::User
                         || self.classes.has_user_written_body(id),
+                    computation_builder: self.names.builders.contains_key(module)
+                        && computation::is_builder_operation(&function.name.text),
                     ..FunctionOrigin::source(self.names.origin(module))
                 },
                 name: function.name.text.clone(),
@@ -11212,6 +11249,9 @@ struct CheckerWatermark {
     compound_element_helps_len: usize,
     chained_window_helps_len: usize,
     explicit_rvalue_borrows_len: usize,
+    scoped_exclusive_lambdas_len: usize,
+    exclusive_capture_borrows_len: usize,
+    scoped_callback_lambda: bool,
     symbolic_borrows_len: usize,
     reference_borrows_len: usize,
     format_specs_len: usize,
@@ -11300,6 +11340,12 @@ struct Checker<'a> {
     chained_window_helps: Vec<(CompoundSpanKey, String)>,
     /// A48: recorded explicit `ref <rvalue>` shared borrow sites.
     explicit_rvalue_borrows: Vec<CompoundSpanKey>,
+    /// A52: recorded scoped callback lambdas that captured `ref mut`.
+    pub(super) scoped_exclusive_lambdas: Vec<CompoundSpanKey>,
+    /// A52: recorded `(lambda_span, local_id)` pairs promoted from `let mut` to `ref mut` captures.
+    pub(super) exclusive_capture_borrows: Vec<(CompoundSpanKey, usize)>,
+    /// A52: true when checking an `ExprKind::Lambda` directly in a scoped callback position.
+    pub(super) scoped_callback_lambda: bool,
     /// A22: each symbolic borrow `&x` with the type of `x`, until `finish` resolves it.
     symbolic_borrows: Vec<(Type, Span)>,
     /// A22: the symbolic borrows whose operand is a reference (`&r`), which `ref r` cannot say.

@@ -116,7 +116,7 @@ impl Specializations {
                 && target.bound <= function.parameters.len()
                 && !function.signature.result.carries_loans(&module.types())
                 && function.parameters[..target.bound].iter().all(|parameter| {
-                    parameter.ty.can_capture(&module.types())
+                    parameter.ty.can_capture_in_env(&module.types())
                         && (!parameter.ty.needs_drop(&module.types())
                             || function
                                 .body
