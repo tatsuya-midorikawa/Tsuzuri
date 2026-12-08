@@ -5,18 +5,18 @@
 | ID | C21 |
 | 優先度 | P2（1 回の境界検査でスライスから `ref [T; N]` / `ref mut [T; N]` を切り出し、後続 N 要素の境界検査全除去と LLVM 自動ベクトル化を引き出す） |
 | 規模 | M |
-| 依存 | [A16](_completed/A16-fixed-arrays.md), [C03](_completed/C03-slices.md), [C08](_completed/C08-mutable-slices.md), ([A41](_completed/A41-fixed-array-mutable-slice.md)) |
+| 依存 | [A16](A16-fixed-arrays.md), [C03](C03-slices.md), [C08](C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
-| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
-| 状態 | todo |
+| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](../A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](../A49-const-generic-function-specialization.md) |
+| 状態 | done（2026-12-08） |
 | 起票 | 2026-12-07（`roux-webserver` の h2c 9B フレームヘッダ解析・HTTP 定型ヘッダ書出し・バイナリ構造体読み書きの機械語分析から起票） |
-| 承認 | 要確認（関数名 `Array.sub_fixed` / `sub_fixed_mut` / `try_as_fixed` / `try_as_fixed_mut` と戻り値 `Maybe` 版／トラップ版の構成の確定） |
-| 改善する劣位 | [A16](_completed/A16-fixed-arrays.md) と [A41](_completed/A41-fixed-array-mutable-slice.md) で「固定長配列 `[T; N]` → スライス」方向の変換はあるが、逆方向の「スライス `ref [T]` / `ref mut [T..]` → 固定長配列参照 `ref [T; N]` / `ref mut [T; N]`」をゼロコピーで得る手段がない |
-| 主な影響ファイル | `std/Array.tz`, `src/check/builtins.rs`, `src/llvm_bulk.rs`, `src/ownership/call_facts.rs`, `src/ranges.rs`, `tests/fixed_arrays.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 承認 | 委任で決定（2026-12-08。公開組み込み 4 関数 `Array.try_as_fixed`・`Array.try_as_fixed_mut`・`Array.sub_fixed`・`Array.sub_fixed_mut` に統一し、`Array.write`／`Array.split_at_mut` と同じく `std/Array.tz` ラッパーなしの直接組み込みとして実装） |
+| 改善する劣位 | [A16](A16-fixed-arrays.md) と [A41](A41-fixed-array-mutable-slice.md) で「固定長配列 `[T; N]` → スライス」方向の変換はあるが、逆方向の「スライス `ref [T]` / `ref mut [T..]` → 固定長配列参照 `ref [T; N]` / `ref mut [T; N]`」をゼロコピーで得る手段がない |
+| 主な影響ファイル | `src/check.rs`, `src/check/builtins.rs`, `src/polymorph.rs`, `src/llvm.rs`, `src/llvm_bulk.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `src/ownership/call_facts.rs`, `tests/fixed_arrays.rs`, `tests/std_argument_order.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md` |
 
 ## 目的
 
-[A41](_completed/A41-fixed-array-mutable-slice.md) のちょうど逆方向（Rust の `slice::first_chunk::<N>` / `<&[T; N]>::try_from(slice)` に相当）として、共有スライス `ref ['a]` および排他スライス `ref mut ['a..]` の任意オフセットから **要素コピーゼロ・ヒープ確保ゼロ・境界検査 1 回のみ** で固定長配列参照 `ref ['a; N]` / `ref mut ['a; N]` を取得する組み込み API を提供する。
+[A41](A41-fixed-array-mutable-slice.md) のちょうど逆方向（Rust の `slice::first_chunk::<N>` / `<&[T; N]>::try_from(slice)` に相当）として、共有スライス `ref ['a]` および排他スライス `ref mut ['a..]` の任意オフセットから **要素コピーゼロ・ヒープ確保ゼロ・境界検査 1 回のみ** で固定長配列参照 `ref ['a; N]` / `ref mut ['a; N]` を取得する組み込み API を提供する。
 
 ## 現状
 
@@ -57,10 +57,22 @@
 
 ## 受け入れ条件
 
-- [ ] `try_as_fixed`・`try_as_fixed_mut`・`sub_fixed`・`sub_fixed_mut` がゼロコピー・確保ゼロ・単一境界検査で動作する。
-- [ ] 切り出した固定長配列参照への定数添字アクセスで境界検査が 0 回になり、A31 / C08 の借用安全性が完全に保たれる。
-- [ ] `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
+- [x] `try_as_fixed`・`try_as_fixed_mut`・`sub_fixed`・`sub_fixed_mut` がゼロコピー・確保ゼロ・単一境界検査で動作する。
+- [x] 切り出した固定長配列参照への定数添字アクセスで境界検査が 0 回になり、A31 / C08 の借用安全性が完全に保たれる。
+- [x] `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している（分割章ソース `docs/language/03-types-and-memory.md`・`docs/architecture/04-ownership-and-lowering.md` を更新。合成はバッチトレイン統合時に実施）。
 
 ## 対象外
 
-- アライメントの異なる別要素型へのトランスミュート（`[ubyte]` → `[i32u; 4]` のような型変換はエンディアンとアライメント安全性を損なうため行わず、マルチバイト整数読み書きは [D18](_completed/D18-unaligned-byte-word-load-store.md) の `Bytes.load_*` / `store_*` を使う）。
+- アライメントの異なる別要素型へのトランスミュート（`[ubyte]` → `[i32u; 4]` のような型変換はエンディアンとアライメント安全性を損なうため行わず、マルチバイト整数読み書きは [D18](D18-unaligned-byte-word-load-store.md) の `Bytes.load_*` / `store_*` を使う）。
+
+## 実装・検証結果
+
+- **設計判断**:
+  1. トラップ版（`fixed_at` / `fixed_at_mut`）は併設せず、`Maybe` 返却版 4 関数（`Array.try_as_fixed`・`Array.try_as_fixed_mut`・`Array.sub_fixed`・`Array.sub_fixed_mut`）に絞って API 面積を最小化した。ネイティブでは `PM01` の `Niche::NullPointer` により単一 `ptr` で返却されるためオーバーヘッドは 0 である。
+  2. `Array.write`・`Array.split_at_mut`・`FixedArray.init` と同じく公開コンパイラ組み込みとして実装し、`-O0` での余分なラッパー呼び出しを除くとともに `FamilyKind::FixedArrayElement` による戻り値長 `N` の自然な型推論と `BuiltinInstance.types` による長さ別の単相化を統一した。
+  3. `Maybe<ref mut T>` について、`Validation::check` で `std::Maybe` の直接排他参照ペイロード（参照先 `T` がさらに排他参照を含まないもの）を許可し、非 `Copy` アフィン値・A31 格納追跡・`match` の `None` 枝での一時借用即時解放を整えた（配列要素・レコードフィールド・`Result` 等への格納禁止は従来どおり維持）。
+  4. `N = 0` かつ空配列 `[]`（`{ ptr null, i64 0 }`）の境界ケースでネイティブの `Niche::NullPointer`（`null` = `None`）と衝突しないよう、`count == 0` のときのみ `null` ポインタを要素型アライメントの非 Null ダングリングポインタへ置換し、Native / WebAssembly 間の完全一致を保証した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `tests/fixed_arrays.rs`（`slice_to_fixed_array_borrow_views_zero_copy_ir_and_safety`）で HTTP/2 9B ヘッダ読み取り・8B 定数書き込み・`N = 0` を含む境界値・`Alloc.since == 0`・`-O0` 定数添字の境界検査 0 件・`clang -O3` での単一 `store <8 x i8>` ベクトルストア融合および `@llvm.trap` 0 件・A31 局所参照格納 `E1013`／競合変更 `E1014`／二重移動 `E1012` を Native / WASM `-O0`・`-O3` で検証通過。
+  - `tests/std_argument_order.rs` 全 13 件・`tests/borrowed_records.rs` 全 27 件・`node tests/features.mjs target/debug/tsuzuri fixed_arrays` 全 27 ケース＋トラップ 8 件通過。

@@ -2030,6 +2030,14 @@ pub enum Builtin {
     ArraySwapIn,
     /// `Array.split_at_mut :: i64 -> ref mut ['a..] -> (ref mut ['a..] * ref mut ['a..])`.
     ArraySplitAtMut,
+    /// `Array.try_as_fixed :: ref ['a] -> Maybe<ref ['a; N]>` (C21).
+    ArrayTryAsFixed,
+    /// `Array.try_as_fixed_mut :: ref mut ['a..] -> Maybe<ref mut ['a; N]>` (C21).
+    ArrayTryAsFixedMut,
+    /// `Array.sub_fixed :: i64 -> ref ['a] -> Maybe<ref ['a; N]>` (C21).
+    ArraySubFixed,
+    /// `Array.sub_fixed_mut :: i64 -> ref mut ['a..] -> Maybe<ref mut ['a; N]>` (C21).
+    ArraySubFixedMut,
     /// `Array.prefetch_read :: i64 -> ref ['a] -> unit` (F17): a cache prefetch hint for reading the
     /// element at the index; an index out of range does nothing.
     ArrayPrefetchRead,
@@ -11315,6 +11323,15 @@ fn instance_case_error(
         }
         (Type::Record(id, _), _) if types.records[*id].exclusive_regions != 0 => None,
         (Type::Union(id, _), _) if types.unions[*id].exclusive_regions != 0 => None,
+        _ if union.origin == ModuleOrigin::Std
+            && union.name == "Maybe.Maybe"
+            && matches!(
+                payload,
+                Type::Reference(target, true) if !target.reaches_exclusive(types)
+            ) =>
+        {
+            None
+        }
         _ if payload.contains_stored_mutable_reference(types)
             || payload.reaches_exclusive(types) =>
         {

@@ -266,6 +266,8 @@ edition 2027 の既定の読み取り引数も、シグネチャを解決した�
 | `ref mut [T..]` | 可変な配列 `values: [T]`、可変な固定長配列 `values: [T; N]`（`let mut` 束縛、edition 2027 以降の可変レコードフィールド、`ref mut` 参照外し）、`ref mut values`、または参照 `reference: ref mut [T]`／`ref mut [T; N]` | 配列全体の排他スライス（`ref mut values[0..]` と同じ）へのヒープ確保なしの変換（明示的排他スライス `ref mut values[a..b]` や `let s: ref mut [T..] = ref mut values` も同様。不変値・共有参照・`const` 定数・一時値は `E1014`／`E1013`、固定長配列から全体置換を許す `ref mut [T]` への変換は `E1003`） |
 | `ref [T]` | 固定長配列の名前付きの値 `values: [T; N]`（束縛・フィールド・参照外し）、または参照 `reference: ref [T; N]` | 配列全体の共有スライス `ref values[0..]` への変換（一時値は `E1005`） |
 
+逆方向に、共有スライス `ref ['a]` および排他スライス `ref mut ['a..]` から固定長配列参照 `ref ['a; N]`／`ref mut ['a; N]` を要素コピー・ヒープ確保ゼロかつ境界検査 1 回で切り出す組み込み関数 `Array.try_as_fixed :: ref ['a] -> Maybe<ref ['a; N]>`・`Array.try_as_fixed_mut :: ref mut ['a..] -> Maybe<ref mut ['a; N]>`（`slice.length == N` のときのみ `Some`）および `Array.sub_fixed :: own i64 -> ref ['a] -> Maybe<ref ['a; N]>`・`Array.sub_fixed_mut :: own i64 -> ref mut ['a..] -> Maybe<ref mut ['a; N]>`（`0 <= start` かつ `start + N <= slice.length` のとき `[start ..< start + N]` を指す `Some`、範囲外はトラップせず `None`）を提供します（`pure`・`@no_alloc`・`@no_copy`・`@no_trap`。長さ `N` は戻り値の型注釈や `Some (hdr: ref [ubyte; 9])` 等の束縛注釈から推論され、未確定時は `E1015`／`E1005`）。標準ライブラリの `Maybe` は直接の排他参照 `Maybe<ref mut T>`（参照先 `T` がさらに排他参照を含まないもの）を非 `Copy` の値として保持でき、元のスライス所有者の排他借用と A31 の格納借用追跡をそのまま引き継ぎます（他の共用体ペイロードやコレクション要素・レコードフィールド・`Rc`／`Arc` 内への `Maybe<ref mut T>` 格納は従来どおり拒否されます）。
+
 ```text
 let text = "😀"
 let len1 = String.length ref text

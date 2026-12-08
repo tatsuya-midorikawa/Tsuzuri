@@ -2423,8 +2423,8 @@ enum FamilyKind {
     Widen,
     SimdLane(Option<u16>),
     SimdMask,
-    /// `input` is the result of `FixedArray.init`, a fixed-length array of `output` (A16).
-    FixedArrayElement,
+    /// `input` is the fixed-length array of `output` built or borrowed by `Builtin` (A16, C21).
+    FixedArrayElement(Builtin),
     /// D15: `input` is `fix64<S>` / `fix128<S>` and `output` is `i64` / `i128`.
     FixedRaw,
     /// D16: `input` is `r64` / `r128` and `output` is `i64` / `i128`.
@@ -2870,9 +2870,9 @@ impl Checker<'_> {
         let parameters: Vec<Type> = scheme
             .parameters
             .iter()
-            .map(|ty| self.builtin_type(ty, &bindings, span))
+            .map(|ty| self.builtin_type(builtin, ty, &bindings, span))
             .collect::<Result<_, _>>()?;
-        let result = self.builtin_type(&scheme.result, &bindings, span)?;
+        let result = self.builtin_type(builtin, &scheme.result, &bindings, span)?;
         if builtin == Builtin::SeqNext {
             let Type::Record(id, arguments) = &parameters[0] else {
                 return Err(Diagnostic::of(
@@ -2936,7 +2936,7 @@ impl Checker<'_> {
             }
         }
         for constraint in &scheme.constraints {
-            let ty = self.builtin_type(&constraint.ty, &bindings, span)?;
+            let ty = self.builtin_type(builtin, &constraint.ty, &bindings, span)?;
             self.require(constraint.class, ty, span)?;
         }
         // Every `Fixed.*` builtin constrains its type parameters (`'a`, and `'b` for `rescale_*`)
@@ -2963,9 +2963,16 @@ impl Checker<'_> {
                 });
             }
         }
-        // The array type, and so its length, also tells `FixedArray.init` instances apart (A16).
+        // The array type, and so its length, also tells fixed-array builtin instances apart (A16, C21).
         let mut types = types;
-        if builtin == Builtin::FixedArrayInit {
+        if matches!(
+            builtin,
+            Builtin::FixedArrayInit
+                | Builtin::ArrayTryAsFixed
+                | Builtin::ArrayTryAsFixedMut
+                | Builtin::ArraySubFixed
+                | Builtin::ArraySubFixedMut
+        ) {
             types.push(result.clone());
         }
         Ok((
@@ -2976,11 +2983,13 @@ impl Checker<'_> {
 
     fn builtin_type(
         &mut self,
+        builtin: Builtin,
         ty: &BuiltinType,
         bindings: &BTreeMap<&str, Type>,
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        let mut element = |ty: &BuiltinType| self.builtin_type(ty, bindings, span).map(Box::new);
+        let mut element =
+            |ty: &BuiltinType| self.builtin_type(builtin, ty, bindings, span).map(Box::new);
         Ok(match ty {
             BuiltinType::Var(name) => bindings[name].clone(),
             BuiltinType::Concrete(ty) => ty.clone(),
@@ -2989,35 +2998,35 @@ impl Checker<'_> {
             BuiltinType::List(ty) => Type::List(element(ty)?),
             BuiltinType::Vec(ty) => Type::Vec(element(ty)?),
             BuiltinType::FnPtr(ty) => Type::FnPtr(Box::new(Type::normalize_fnptr_inner(
-                self.builtin_type(ty, bindings, span)?,
+                self.builtin_type(builtin, ty, bindings, span)?,
             ))),
             BuiltinType::Shared(ty, kind) => Type::Shared(element(ty)?, *kind),
             BuiltinType::Reference(ty, mutable) => Type::Reference(element(ty)?, *mutable),
             BuiltinType::Std { module, name, args } => {
                 let args = args
                     .iter()
-                    .map(|ty| self.builtin_type(ty, bindings, span))
+                    .map(|ty| self.builtin_type(builtin, ty, bindings, span))
                     .collect::<Result<_, _>>()?;
                 self.names.std_type(module, name, args, span)?
             }
             BuiltinType::Tuple(elements) => Type::Tuple(
                 elements
                     .iter()
-                    .map(|ty| self.builtin_type(ty, bindings, span))
+                    .map(|ty| self.builtin_type(builtin, ty, bindings, span))
                     .collect::<Result<_, _>>()?,
             ),
             BuiltinType::Function(parameters, result) => Type::function(
                 parameters
                     .iter()
-                    .map(|ty| self.builtin_type(ty, bindings, span))
+                    .map(|ty| self.builtin_type(builtin, ty, bindings, span))
                     .collect::<Result<_, _>>()?,
-                self.builtin_type(result, bindings, span)?,
+                self.builtin_type(builtin, result, bindings, span)?,
             ),
             BuiltinType::UnsignedOf(input)
             | BuiltinType::WidenOf(input)
             | BuiltinType::SimdLane(input, _)
             | BuiltinType::SimdMask(input) => {
-                let input = self.builtin_type(input, bindings, span)?;
+                let input = self.builtin_type(builtin, input, bindings, span)?;
                 let output = self.inference.fresh();
                 self.families.push(Family {
                     kind: match ty {
@@ -3033,7 +3042,7 @@ impl Checker<'_> {
                 output
             }
             BuiltinType::FixedRawOf(fixed) => {
-                let fixed = self.builtin_type(fixed, bindings, span)?;
+                let fixed = self.builtin_type(builtin, fixed, bindings, span)?;
                 let raw = self.inference.fresh();
                 self.families.push(Family {
                     kind: FamilyKind::FixedRaw,
@@ -3044,7 +3053,7 @@ impl Checker<'_> {
                 raw
             }
             BuiltinType::RationalIntOf(rat) => {
-                let rat = self.builtin_type(rat, bindings, span)?;
+                let rat = self.builtin_type(builtin, rat, bindings, span)?;
                 let int_ty = self.inference.fresh();
                 self.families.push(Family {
                     kind: FamilyKind::RationalInt,
@@ -3056,10 +3065,10 @@ impl Checker<'_> {
             }
             BuiltinType::FixedArrayOf(element) => {
                 // The expected type decides the array and so its length.
-                let element = self.builtin_type(element, bindings, span)?;
+                let element = self.builtin_type(builtin, element, bindings, span)?;
                 let array = self.inference.fresh();
                 self.families.push(Family {
-                    kind: FamilyKind::FixedArrayElement,
+                    kind: FamilyKind::FixedArrayElement(builtin),
                     input: array.clone(),
                     output: element,
                     span,
@@ -3168,7 +3177,7 @@ impl Checker<'_> {
                 }
                 continue;
             }
-            if matches!(family.kind, FamilyKind::FixedArrayElement) {
+            if let FamilyKind::FixedArrayElement(builtin) = family.kind {
                 let input = self.inference.resolve(&family.input);
                 match input {
                     Type::FixedArray(element, _) => {
@@ -3177,16 +3186,32 @@ impl Checker<'_> {
                     ty if ty.contains_error() => {}
                     Type::Infer(_) if !last => self.families.push(family),
                     Type::Infer(_) => {
+                        let message = if builtin == Builtin::FixedArrayInit {
+                            "cannot determine the length of 'FixedArray.init'; annotate the result type, for example '[i64; 4]'".to_owned()
+                        } else {
+                            format!(
+                                "cannot determine the fixed-array length of '{}'; annotate the target type, for example 'ref [ubyte; 4]'",
+                                builtin.name()
+                            )
+                        };
                         return Err(Diagnostic::of(
                             DiagnosticKind::FixedArrayLengthUnknown,
-                            "cannot determine the length of 'FixedArray.init'; annotate the result type, for example '[i64; 4]'",
+                            message,
                             family.span,
                         ));
                     }
                     _ => {
+                        let message = if builtin == Builtin::FixedArrayInit {
+                            "'FixedArray.init' creates a fixed-length array; annotate a type such as '[i64; 4]'".to_owned()
+                        } else {
+                            format!(
+                                "'{}' borrows a fixed-length array; annotate a type such as 'ref [ubyte; 4]'",
+                                builtin.name()
+                            )
+                        };
                         return Err(Diagnostic::of(
                             DiagnosticKind::FixedArrayInitAnnotation,
-                            "'FixedArray.init' creates a fixed-length array; annotate a type such as '[i64; 4]'",
+                            message,
                             family.span,
                         ));
                     }

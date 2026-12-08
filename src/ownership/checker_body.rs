@@ -598,7 +598,12 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             Type::Union(id, _) => {
                 let union = &self.module.unions[*id];
-                (union.exclusive_regions, union.region_targets.clone())
+                let exclusive = if union.exclusive_regions != 0 {
+                    union.exclusive_regions
+                } else {
+                    RegionMask::from(parameter.ty.reaches_exclusive(&self.module.types()))
+                };
+                (exclusive, union.region_targets.clone())
             }
             _ => (0, Vec::new()),
         };
@@ -2477,8 +2482,23 @@ impl<'a, 'run> Checker<'a, 'run> {
             return false;
         }
         if self.loans[loan].mutable {
+            let types = self.module.types();
             let place = match ty {
                 Type::Reference(target, _) if external => *target,
+                ref union_ty
+                    if external
+                        && matches!(
+                            crate::abi::std_maybe_payload(union_ty, &types),
+                            Some(Type::Reference(..))
+                        ) =>
+                {
+                    let Some(Type::Reference(target, _)) =
+                        crate::abi::std_maybe_payload(union_ty, &types)
+                    else {
+                        unreachable!()
+                    };
+                    (**target).clone()
+                }
                 ty => ty,
             };
             return self.hidden_type(&place).1;
