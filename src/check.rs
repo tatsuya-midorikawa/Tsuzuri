@@ -2038,6 +2038,10 @@ pub enum Builtin {
     ArraySubFixed,
     /// `Array.sub_fixed_mut :: i64 -> ref mut ['a..] -> Maybe<ref mut ['a; N]>` (C21).
     ArraySubFixedMut,
+    /// `Array.at_mut :: i64 -> ref mut ['a..] -> ref mut 'a` (A51).
+    ArrayAtMut,
+    /// `Array.try_at_mut :: i64 -> ref mut ['a..] -> Maybe<ref mut 'a>` (A51).
+    ArrayTryAtMut,
     /// `Array.prefetch_read :: i64 -> ref ['a] -> unit` (F17): a cache prefetch hint for reading the
     /// element at the index; an index out of range does nothing.
     ArrayPrefetchRead,

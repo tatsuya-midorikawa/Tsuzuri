@@ -1384,6 +1384,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 DiagnosticKind::DropReplaceWholeValue,
                 if place.fields.contains(&PAYLOAD) {
                     "cannot borrow a union payload exclusively inside Drop.drop; read it or borrow it with 'ref' instead"
+                } else if place.fields.contains(&ELEMENT) {
+                    "cannot borrow an array element exclusively inside Drop.drop; read it or borrow it with 'ref' instead"
                 } else {
                     "cannot borrow a field exclusively inside Drop.drop; read it or borrow it with 'ref' instead"
                 },
@@ -1472,9 +1474,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                     )) {
                         diagnostic.with_help(help.clone())
                     } else if mutable && !place.element_step {
-                        diagnostic.with_help(
-                            "record fields are immutable in edition 2026: copy the field into a 'let mut' local, change it, and rebuild the record with '{ b with f = ... }'; edition 2027 can borrow it with 'ref mut b.f'",
-                        )
+                        if place.fields.contains(&ELEMENT) {
+                            diagnostic.with_help(
+                                "array elements are immutable in edition 2026: use 'Array.at_mut' or 'Array.write' on an exclusive slice, or switch to edition 2027 to borrow with 'ref mut xs[i]'",
+                            )
+                        } else {
+                            diagnostic.with_help(
+                                "record fields are immutable in edition 2026: copy the field into a 'let mut' local, change it, and rebuild the record with '{ b with f = ... }'; edition 2027 can borrow it with 'ref mut b.f'",
+                            )
+                        }
                     } else {
                         diagnostic.with_help(
                             "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
@@ -1483,7 +1491,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else if place.element_step {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
-                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); array elements, list elements, union payloads, and tuple components cannot be borrowed exclusively",
+                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); list elements, Vec elements, union payloads, and tuple components cannot be borrowed exclusively",
                         span,
                     );
                     if let Some(help) = self.module.compound_assigns.element_helps.get(&(
@@ -1494,7 +1502,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         diagnostic.with_help(help.clone())
                     } else {
                         diagnostic.with_help(
-                            "write elements through an exclusive slice with 'Array.write', or keep the value in a 'let mut' local or a record field",
+                            "use 'Vec.at_mut' for a Vec element, or keep the value in a 'let mut' local, an array, or a record field",
                         )
                     }
                 } else {
@@ -1872,6 +1880,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
                 ) =>
             {
+                let array_element = matches!(value.ty, Type::Array(_) | Type::FixedArray(..));
                 let mut places = self.place(value, live)?;
                 let mut guard = Value::default();
                 for (place, via) in &places {
@@ -1886,8 +1895,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 for (place, _) in &mut places {
                     // Collection loans conservatively cover every element.
                     place.fields.push(ELEMENT);
-                    place.non_record_step = true;
-                    place.element_step = true;
+                    place.non_record_step |= !array_element;
+                    place.element_step |= !array_element;
                 }
                 Ok(places)
             }

@@ -2971,8 +2971,16 @@ const suites = {
       ["generic_writes", [], 9n * 10000000n + 105n * 10000n + 2n * 1000n + 4n * 100n + 2n * 10n + 5n],
       // write 20; fill base twice = 2000; copy [7, 8, 9, 6] gives 7 * 10 + 6; map + 1 gives 8 * 10 + 7; cells[1] = b.
       ["matrix_writes", [], 20n * 1000000000n + 2000n * 100000n + 76n * 1000n + 87n * 10n + 2n],
+      // A51: alloc_delta=0, conns[0].state=1, conns[0].rbuf[0]=11, conns[1].state=16, conns[2].rbuf[1]=44, fixed[0]=101, fixed[2]=203.
+      ["a51_conn_slab_zero_alloc", [], 1n * 10000n + 11n * 100n + 16n * 10n + 44n + 101n + 203n],
+      // A51: words=["replaced!" (9), "beta" (4), "end" (3)], fixed_words[1]="second" (6), nested[0][3]=12.
+      ["a51_literal_frames_relocate", [], 9n * 1000n + 4n * 100n + 3n * 10n + 6n + 12n],
     ],
-    traps: [["trap_write_index", []], ["trap_split_past", []], ["trap_split_negative", []], ["trap_swap_index", []], ["trap_slice_order", []], ["trap_chunk_size", []]],
+    traps: [
+      ["trap_write_index", []], ["trap_split_past", []], ["trap_split_negative", []],
+      ["trap_swap_index", []], ["trap_slice_order", []], ["trap_chunk_size", []],
+      ["trap_at_mut_negative", []], ["trap_at_mut_past", []], ["trap_elem_borrow_oob", []],
+    ],
     inspect(ir) {
       assert.match(ir, /@tz\.fn\.Main\.fill\(%tz\.array/);
       assert.match(ir, /icmp ult i64/);

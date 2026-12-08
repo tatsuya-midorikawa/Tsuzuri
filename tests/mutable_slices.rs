@@ -533,6 +533,363 @@ fn a_written_borrow_keeps_its_source_from_moving() {
     );
 }
 
+#[test]
+fn a51_array_at_mut_try_at_mut_and_element_exclusive_borrows() {
+    use tsuzuri::syntax::Edition;
+
+    let emit_ed = |source: &str, edition: Edition, wasm: bool| -> String {
+        let module = tsuzuri::analyze_with_edition(source, edition)
+            .unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+    };
+
+    // 1. `Array.at_mut` and `Array.try_at_mut` work across all editions, satisfy `@no_alloc` /
+    // `@no_copy` (and `@no_trap` / `pure` for `try_at_mut`), and use `Niche::NullPointer` on native
+    // (`ptr`) vs `{ i8, ptr }` on WASM.
+    let builtins_prog = "\
+@no_alloc
+@no_copy
+def bump_at :: own i64 -> ref mut [i64..] -> unit = \\idx slice ->
+    let elem = Array.at_mut idx slice
+    deref elem = deref elem + 10
+
+@no_alloc
+@no_copy
+@no_trap
+def try_bump_at :: own i64 -> ref mut [i64..] -> bool = \\idx slice ->
+    match Array.try_at_mut idx slice with
+    | Some elem ->
+        deref elem = deref elem + 100
+        true
+    | None -> false
+
+@no_trap
+pure def pure_local_try :: own i64 -> i64 = \\idx ->
+    let mut arr = [10, 20]
+    match Array.try_at_mut idx (ref mut arr) with
+    | Some elem ->
+        deref elem = deref elem + 5
+        arr[0] + arr[1]
+    | None -> 0
+
+def run_all :: i64
+fn run_all =
+    let mut arr = [1, 2, 3]
+    let mut fix: [i64; 3] = [10, 20, 30]
+    bump_at 1 (ref mut arr)
+    bump_at 2 (ref mut fix)
+    let ok1 = try_bump_at 0 (ref mut arr)
+    let ok2 = ref mut fix |> try_bump_at 1
+    let bad = try_bump_at (-1) (ref mut arr)
+    arr[0] + arr[1] + fix[1] + fix[2] + (if ok1 && ok2 && not bad then 1 else 0)
+";
+    let native_ir = emit_ed(builtins_prog, Edition::E2026, false);
+    let wasm_ir = emit_ed(builtins_prog, Edition::E2026, true);
+    assert!(llvm::duplicate_declarations(&native_ir).is_empty());
+    assert!(llvm::duplicate_declarations(&wasm_ir).is_empty());
+    assert!(
+        !native_ir.contains("tz.union.Maybe.Maybe[refmut[i64]]")
+            && native_ir.contains("define internal ptr @tz.builtin.Array.try_at_mut."),
+        "{native_ir}"
+    );
+    assert!(
+        wasm_ir.contains("%\"tz.union.Maybe.Maybe[refmut[i64]]\" = type { i8, ptr }")
+            && wasm_ir.contains(
+                "define internal %\"tz.union.Maybe.Maybe[refmut[i64]]\" @tz.builtin.Array.try_at_mut."
+            ),
+        "{wasm_ir}"
+    );
+
+    // `Array.at_mut` traps on out-of-bounds, so `@no_trap` rejects it.
+    let no_trap_err = tsuzuri::analyze(
+        "@no_trap\ndef bad :: ref mut [i64..] -> ref mut i64 = \\s -> Array.at_mut 0 s\n0",
+    )
+    .expect_err("Array.at_mut may trap");
+    assert_eq!(no_trap_err.code, "E1031");
+
+    // 2. Edition 2027+ place exclusive borrows (`ref mut arr[i]`, `&mut arr[i]`, `ref mut slice[i]`,
+    // `ref mut fix[i]`, `ref mut arr[i].field`, `ref mut arr[i].buf[0..]`, `ref mut arr[^1]`, and
+    // implicit argument / pipeline forms), while edition 2026 keeps rejecting `ref mut arr[i]`.
+    let place_2027 = "\
+record Conn { state: i64, rlen: i64, rbuf: [ubyte], peer: string }
+
+def handle_conn :: own ubyte -> ref mut Conn -> unit = \\byte c ->
+    c.state = c.state + 1
+    Array.write c.rlen byte c.rbuf
+    c.rlen = c.rlen + 1
+
+def bump :: ref mut i64 -> unit = \\p -> deref p = deref p + 1
+
+def run_slab :: ref mut [Conn..] -> ref mut [i64; 3] -> i64 = \\slab fix ->
+    let mut conns = [
+        Conn { state: 0, rlen: 0, rbuf: [0ubyte, 0ubyte], peer: \"a\" },
+        Conn { state: 10, rlen: 0, rbuf: [0ubyte, 0ubyte], peer: \"b\" }
+    ]
+    handle_conn 42ubyte (ref mut conns[0])
+    handle_conn 99ubyte (ref mut conns[1])
+    handle_conn 43ubyte conns[0]
+    conns[1] |> handle_conn 100ubyte
+    bump (ref mut conns[0].state)
+    Array.write 0 7ubyte (ref mut conns[1].rbuf[0..])
+    handle_conn 5ubyte (ref mut slab[0])
+    bump (ref mut fix[2])
+    conns[0].state + conns[1].state + (conns[0].rbuf[1] as i64) + fix[2]
+";
+    for wasm in [false, true] {
+        let ir = emit_ed(place_2027, Edition::E2027, wasm);
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+    }
+    let place_2028 = "\
+def run28 :: i64
+fn run28 =
+    let mut xs = [10, 20, 30]
+    let p = ref mut xs[^1]
+    deref p = deref p + 5
+    xs[2]
+";
+    for wasm in [false, true] {
+        let ir = emit_ed(place_2028, Edition::E2028, wasm);
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+    }
+
+    let err_2026 = tsuzuri::analyze("let mut arr = [1, 2]\nlet p = ref mut arr[0]\nderef p")
+        .expect_err("2026 rejects ref mut arr[0]");
+    assert_eq!(err_2026.code, "E1014");
+    assert_eq!(err_2026.kind, Some("mutate_immutable_value"));
+    assert!(
+        err_2026
+            .help
+            .as_deref()
+            .unwrap_or("")
+            .contains("edition 2027"),
+        "help={:?}",
+        err_2026.help
+    );
+
+    // 3. Soundness & aliasing rejections in edition 2027+:
+    for (bad, expected_code, expected_kind) in [
+        // Live element borrow blocks reading, writing, moving, or taking another element borrow.
+        (
+            "let mut arr = [1, 2, 3]\nlet e = ref mut arr[0]\nlet n = arr.length\nderef e = n\narr[0]",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2, 3]\nlet e = ref mut arr[0]\nlet x = arr[1]\nderef e = x\narr[0]",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2, 3]\nlet e = ref mut arr[0]\narr[1] = 9\nderef e = 5\narr[0]",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [\"a\", \"b\"]\nlet e = ref mut arr[0]\nlet moved = arr\nderef e = \"x\"\nmoved.length",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2, 3]\nlet e0 = ref mut arr[0]\nlet e1 = ref mut arr[1]\nderef e0 = deref e1\narr[0]",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2, 3]\nlet e0 = Array.at_mut 0 (ref mut arr)\nlet e1 = Array.at_mut 1 (ref mut arr)\nderef e0 = deref e1\narr[0]",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2, 3]\nmatch Array.try_at_mut 0 (ref mut arr) with\n| Some e ->\n    let x = arr[1]\n    deref e = x\n    0\n| None -> 0",
+            "E1014",
+            "borrow_conflict",
+        ),
+        // A38: mutating or exclusively borrowing base inside index expression -> E1014.
+        (
+            "def mutate :: ref mut [i64] -> i64 = \\xs -> { Array.write 0 9 xs; 0 }\nlet mut arr = [1, 2]\nlet e = ref mut arr[mutate (ref mut arr)]\nderef e",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "let mut arr = [1, 2]\nlet e = ref mut arr[{ arr = [3, 4]; 0 }]\nderef e",
+            "E1014",
+            "borrow_conflict",
+        ),
+        // Immutable binding, shared reference, const, temporary, list, Vec, and Drop.drop.
+        (
+            "let arr = [1, 2]\nlet e = ref mut arr[0]\nderef e",
+            "E1014",
+            "mutate_immutable_value",
+        ),
+        (
+            "def f :: ref [i64] -> i64 = \\arr -> { let e = ref mut arr[0]; deref e }\n0",
+            "E1014",
+            "mutate_immutable_value",
+        ),
+        (
+            "const C: [i64] = [1, 2]\nlet e = ref mut C[0]\nderef e",
+            "E1014",
+            "mutate_immutable_value",
+        ),
+        (
+            "def mk :: unit -> [i64] = \\() -> [1, 2]\nlet e = ref mut (mk ())[0]\nderef e",
+            "E1013",
+            "borrow_of_temporary",
+        ),
+        (
+            "let mut list = [|1, 2|]\nlet e = ref mut list[0]\nderef e",
+            "E1014",
+            "mutate_immutable_value",
+        ),
+        (
+            "let mut v = Vec.of_array [1, 2]\nlet e = ref mut v[0]\nderef e",
+            "E1014",
+            "mutate_immutable_value",
+        ),
+        (
+            "record Holder { xs: [i64] }\ninstance Drop<Holder> {\n    fn drop self =\n        let e = ref mut self.xs[0]\n        deref e = 0\n}\n0",
+            "E1012",
+            "drop_replace_whole_value",
+        ),
+        // Escaping local borrows and A31 stored-borrow tracking.
+        (
+            "def bad :: unit -> ref mut i64 = \\() -> { let mut arr = [1, 2]; ref mut arr[0] }\n0",
+            "E1013",
+            "borrow_outlives_block",
+        ),
+        (
+            "def bad :: unit -> ref mut i64 = \\() -> { let mut arr = [1, 2]; Array.at_mut 0 (ref mut arr) }\n0",
+            "E1013",
+            "borrow_outlives_block",
+        ),
+        (
+            "def bad :: unit -> Maybe<ref mut i64> = \\() -> { let mut arr = [1, 2]; Array.try_at_mut 0 (ref mut arr) }\n0",
+            "E1013",
+            "borrow_outlives_block",
+        ),
+        (
+            "def leak :: own i64 -> i64 = \\n ->\n    let outer = n\n    let mut slots: [ref i64] = [ref outer]\n    if n > 0 then\n        let local = n + 1\n        deref (Array.at_mut 0 (ref mut slots)) = ref local\n    deref slots[0]\nleak 1",
+            "E1013",
+            "assignment_extends_borrow",
+        ),
+        (
+            "def leak :: own i64 -> i64 = \\n ->\n    let outer = n\n    let mut slots: [ref i64] = [ref outer]\n    if n > 0 then\n        let local = n + 1\n        match Array.try_at_mut 0 (ref mut slots) with\n        | Some slot -> deref slot = ref local\n        | None -> ()\n    deref slots[0]\nleak 1",
+            "E1013",
+            "assignment_extends_borrow",
+        ),
+        (
+            "record RefSlot { r: ref i64 }\ndef leak :: own i64 -> i64 = \\n ->\n    let outer = n\n    let mut slots = [RefSlot { r: ref outer }]\n    if n > 0 then\n        let local = n + 1\n        deref (ref mut slots[0]) = RefSlot { r: ref local }\n    deref slots[0].r\nleak 1",
+            "E1013",
+            "assignment_extends_borrow",
+        ),
+        (
+            "let x = 1\nlet mut slots: [ref i64] = [ref x]\nlet p = ref mut slots[0]\nderef p",
+            "E1014",
+            "mutate_through_shared_reference",
+        ),
+        (
+            "let text = to_string 12345\nlet borrowed = ref text\nlet mut fns: [unit -> i64] = [\\() -> 0]\nderef (ref mut fns[0]) = (\\() -> String.length borrowed)\nlet moved = text\nfns[0] () + moved.length",
+            "E1014",
+            "borrow_conflict",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad, Edition::E2027).expect_err(bad);
+        assert_eq!(err.code, expected_code, "{bad}\n{}", err.message);
+        assert_eq!(err.kind, Some(expected_kind), "{bad}\n{}", err.message);
+    }
+
+    // `None` arm releases the temporary borrow of `Array.try_at_mut`, allowing mutation in `None`.
+    let none_releases = "\
+def fallback :: own i64 -> i64 = \\idx ->
+    let mut arr = [10, 20]
+    match Array.try_at_mut idx (ref mut arr) with
+    | Some elem ->
+        deref elem = 99
+        arr[0]
+    | None ->
+        arr[0] = 77
+        arr[0]
+";
+    for wasm in [false, true] {
+        let ir = emit_ed(none_releases, Edition::E2027, wasm);
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+    }
+}
+
+#[test]
+fn a51_element_exclusive_borrows_allocate_zero_bytes_native() {
+    run_a51_zero_alloc_e2e(tsuzuri::driver::Target::Native);
+}
+
+#[test]
+fn a51_element_exclusive_borrows_allocate_zero_bytes_wasm() {
+    run_a51_zero_alloc_e2e(tsuzuri::driver::Target::Wasm32);
+}
+
+fn run_a51_zero_alloc_e2e(target: tsuzuri::driver::Target) {
+    use tsuzuri::syntax::Edition;
+    // Native & WASM (-O0 / -O3) execution with `Alloc.snapshot` / `Alloc.since` verifying 0 heap
+    // allocations during in-place `Conn` slab mutations and exact `try_at_mut` boundary handling.
+    let e2e = r#"
+record Conn { state: i64, rlen: i64, rbuf: [ubyte], label: string }
+
+def advance :: own ubyte -> ref mut Conn -> unit
+fn advance b c =
+    c.state = c.state + 1
+    Array.write c.rlen b c.rbuf
+    c.rlen = c.rlen + 1
+
+test "A51 element exclusive borrows allocate zero bytes across native and WASM" =
+    let mut conns = Array.init 3 (\i -> Conn {
+        state: i * 10,
+        rlen: 0,
+        rbuf: Array.zero_create 4,
+        label: to_string (i + 100)
+    })
+    let mut fixed: [i64; 3] = [5, 6, 7]
+    let mut empty: [i64] = []
+    let before = Alloc.snapshot ()
+
+    advance 11ubyte (ref mut conns[0])
+    advance 22ubyte (Array.at_mut 1 (ref mut conns))
+    match Array.try_at_mut 2 (ref mut conns) with
+    | Some c -> advance 33ubyte c
+    | None -> Test.is_true false
+    Test.is_true (Maybe.is_none (ref (Array.try_at_mut (-1) (ref mut conns))))
+    Test.is_true (Maybe.is_none (ref (Array.try_at_mut 3 (ref mut conns))))
+    Test.is_true (Maybe.is_none (ref (Array.try_at_mut 9223372036854775807 (ref mut conns))))
+    Test.is_true (Maybe.is_none (ref (Array.try_at_mut 0 (ref mut empty))))
+    deref (ref mut fixed[1]) = 60
+    deref (Array.at_mut 2 (ref mut fixed)) = 70
+    deref (ref mut conns[^0].state) = 99
+
+    let used = Alloc.since before
+    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0)
+    Test.is_true (conns[0].state == 1 && conns[0].rbuf[0] == 11ubyte)
+    Test.is_true (conns[1].state == 11 && conns[1].rbuf[0] == 22ubyte)
+    Test.is_true (conns[2].state == 99 && conns[2].rbuf[0] == 33ubyte)
+    Test.is_true (fixed[1] == 60 && fixed[2] == 70)
+"#;
+    let e2e_mod = tsuzuri::analyze_with_edition(e2e, Edition::E2028).unwrap();
+    for optimization in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &e2e_mod,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+}
+
 /// A31: a function that writes a borrow of its own local into the target of its `ref mut`
 /// parameter hands the caller a borrow that dies when the function returns. No fact of the call
 /// can keep it alive, so the definition is rejected where it writes (main accepts it, and

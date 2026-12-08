@@ -1879,6 +1879,28 @@ impl FunctionEmitter<'_, '_> {
         self.integer_some(&result_type, ref_type, &pointer)
     }
 
+    /// A51: `Array.at_mut` and `Array.try_at_mut` — zero-copy exclusive element borrow of an
+    /// exclusive slice (`ref mut ['a..]`).
+    pub(super) fn array_element_mut(
+        &mut self,
+        builtin: Builtin,
+        element: &Type,
+        signature: &Type,
+    ) -> String {
+        if builtin == Builtin::ArrayAtMut {
+            let array = Type::Array(Box::new(element.clone()));
+            return self.checked_element_pointer(&array, "%arg1", "%arg0");
+        }
+        let result_type = signature.after_arguments(2);
+        let ref_type = Type::Reference(Box::new(element.clone()), true);
+        let length = self.value("extractvalue %tz.array %arg1, 1");
+        let invalid = self.value(format!("icmp uge i64 %arg0, {length}"));
+        self.integer_none_on(&result_type, &invalid);
+        let data = self.value("extractvalue %tz.array %arg1, 0");
+        let pointer = self.element_pointer(element, &data, "%arg0");
+        self.integer_some(&result_type, &ref_type, &pointer)
+    }
+
     pub(super) fn borrowed_element(&mut self, element: &Type, pointer: &str) -> String {
         if matches!(element, Type::Array(_) | Type::Utf8String) {
             self.value(format!("load {}, ptr {pointer}", self.ty(element)))

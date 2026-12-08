@@ -1720,6 +1720,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if !mutable && matches!(value.ty, Type::Array(_) | Type::Utf8String) {
                     return self.expression_mode(value, false);
                 }
+                if *mutable && let Some(root) = Self::indexed_place_root(value) {
+                    self.own_heap_storage(root);
+                }
                 let slot = self.place(value);
                 let frames = self.frame_of_place(value);
                 if *mutable && !frames.is_empty() {

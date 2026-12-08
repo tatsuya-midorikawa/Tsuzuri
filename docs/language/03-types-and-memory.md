@@ -182,8 +182,8 @@ callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy
 呼び出しでは可変な所有者か既存の排他参照を渡し、対象は D-59 に従い最後です。
 可変な所有者・排他参照からの record field と配列・リスト・Vec・固定長配列の要素への代入を許します。
 右辺、代入先（添字を含む）、古い値の drop、store の順で、添字は既存の範囲検査を通します。
-移動済みの field の再初期化、文字列の要素代入、要素単位の排他借用は許しません。
-固定プロトコルの `Drop.drop` 内では、自己の field・要素への代入も全版で `E1012` です。
+移動済みの field の再初期化、文字列の要素代入、およびリスト・`Vec` 添字要素に対する要素単位の排他借用は許しません（配列・排他スライス・固定長配列の要素は 2027 以降で `ref mut values[index]` が書けます）。
+固定プロトコルの `Drop.drop` 内では、自己の field・要素への代入および排他借用も全版で `E1012` です。
 格納によって兄弟の field の loan を消さず、新旧の loan を保守的に合わせます。
 `Vec.push value values` は 2027 では排他借用して unit を返し、従来の消費する操作は `Vec.push_owned` です。
 借用を含む要素の push は格納の region 契約を保つ直接の完全適用だけに限ります。
@@ -317,8 +317,8 @@ let len4 = text |> String.length
 代入式の評価結果型は `unit` であり、評価順序は常に「右辺の評価 → 代入先プレースの特定」（添字への代入 `b[k] = v` では、右辺の後にベース `b`、次にキー `k` の順）で確定します（なお、通常の `let` 束縛はデフォルトで厳格な不変です）。
 複合代入 `p += e`・`-=`・`*=`・`/=`・`%=`・`&=`（`&&&=`）・`|=`（`|||=`）・`^=`（`^^^=`）・`<<<=`・`>>>=`（全 edition、型は `unit`）は、組み込みの算術・ビット演算を持つ型（算術 5 種は整数・浮動小数点・SIMD 数値ベクトル・`string`・`utf8string`、ビット・シフト 5 種は `Bits` 組み込みインスタンスを持つ整数型および非浮動小数点 SIMD ベクトル型。`bool` は二項ビット演算と同様に `E1005`）では `p = p op e` と同じ意味に下がり、組み込みでない型では算術 5 種について組み込みクラス `AddAssign<Target, Rhs>`〜`RemAssign<Target, Rhs>`（メソッド `add_assign :: ref Rhs -> ref mut Target -> unit`）のインスタンスがあるときだけ in-place で更新し（確保する `p = p + e` へ黙って落ちない。ビット・シフト複合代入は組み込み `Bits` 型専用で、非組み込み型では `E1005`）、`IndexBorrowMut<Self, Key, Output>`（std 限定、`ref mut t[1..3, ..]`・`ref mut t[[…]]` で `Tensor.Mut<'a>` の書き込みビューを返す）と組んでビューや要素への `t[1..3, ..] += u`・`t[i, j] += 1.0`・`t[i, j] |= 1` も書けます。
 可変参照自身を保持する変数について、単に参照先のメモリを置換するだけであれば、参照変数自身を `mut` として再代入可能に宣言する必要はありません。
-edition 2026 ではレコードの特定フィールドへの代入も排他借用もできず、リストの特定要素や文字列の特定コード単位・バイトをその場で書き換えることも全 edition で禁止されています。edition 2027 以降では、可変なオーナー（`let mut`）または排他参照（`ref mut`）をルートとし、途中の段がすべてレコードのフィールドである場所への代入（`b.n = 5`）、複合代入（`b.n += 1`、`model.w += g`）、排他借用（`ref mut b.n`、`ref mut b.xs[0..]`、`ref mut model.w[[…]]`、`Array.write 0 9 b.xs`）が許されます（配列・リスト要素への要素単位の排他借用はどの edition にもありません。一方、名前付き共用体の `ref mut U` に対する `match`／`if let` では、全 edition でペイロードおよび入れ子のタプル・レコード成分を `ref mut` として束縛できます）。
-コレクションは共有されている間は不変であり、配列の要素は edition 2027 以降の可変なオーナー・排他参照をルートとする添字代入 `values[index] = value`（edition 2026 にはありません）と、全 edition の排他スライス `ref mut [T..]` を通した `Array.write`、`Array.swap_in`、`Array.sort_in_place` によってその場で置き換えられます（要素単位の排他借用 `ref mut values[index]` はありません）。
+edition 2026 ではレコードの特定フィールドへの代入も排他借用もできず、リストの特定要素や文字列の特定コード単位・バイトをその場で書き換えることも全 edition で禁止されています。edition 2027 以降では、可変なオーナー（`let mut`）または排他参照（`ref mut`）をルートとし、途中の段がレコードのフィールドまたは配列・排他スライス・固定長配列の要素である場所への代入（`b.n = 5`、`values[index] = value`）、複合代入（`b.n += 1`、`model.w += g`、`ts[i] += y`）、排他借用（`ref mut b.n`、`ref mut b.xs[0..]`、`ref mut values[index]`、`ref mut values[index].field`、`ref mut model.w[[…]]`、`Array.write 0 9 b.xs`）が許されます（添字の評価順序はベースを共有ガードした状態で添字を評価するため、`ref mut values[mutate (ref mut values)]` のような自己変更は `E1014` で拒否されます。リスト・`Vec` 添字要素・タプル成分への直接の排他借用はどの edition にもありません。一方、名前付き共用体の `ref mut U` に対する `match`／`if let` では、全 edition でペイロードおよび入れ子のタプル・レコード成分を `ref mut` として束縛できます）。
+コレクションは共有されている間は不変であり、配列・排他スライス・固定長配列の要素は、edition 2027 以降の添字代入 `values[index] = value` および場所の排他借用 `ref mut values[index]` に加え、全 edition の排他スライス `ref mut [T..]` を対象とする `Array.at_mut index slice :: ref mut T`（範囲外は `BoundsCheck` トラップ、`@no_alloc`・`@no_copy`）、`Array.try_at_mut index slice :: Maybe<ref mut T>`（範囲外はトラップせず `None`、`@no_alloc`・`@no_copy`・`@no_trap`）、`Array.write`、`Array.swap_in`、`Array.sort_in_place` によってヒープ確保ゼロでその場で参照・更新できます（同一配列の異なる 2 要素を同時に排他借用する場合は `Array.split_at_mut` を用います）。
 また配列やリストは、多次元や共有参照を経由する場合も含めて、要素型として排他借用参照 `ref mut T` を格納することはできません。
 共有参照を要素に持つコレクションを構築することは可能ですが、借用チェッカーにより、そのコレクションを経由した最終アクセスが完了するまで、参照先の実体を書き換える操作は安全に拒否されます。
 
