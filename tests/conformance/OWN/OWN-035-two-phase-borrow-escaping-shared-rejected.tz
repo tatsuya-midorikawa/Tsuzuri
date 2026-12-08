@@ -1,0 +1,9 @@
+def alias_both :: ref mut i64 -> ref i64 -> unit = \m r ->
+    deref m = deref r + 1
+
+let mut x = 10
+alias_both (ref mut x) (ref x)
+x
+
+// rule: OWN-035
+// expect: check-error E1014 line=5 kind=borrow_conflict

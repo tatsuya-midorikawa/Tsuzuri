@@ -1,0 +1,12 @@
+record State { count: i64 }
+
+def peek :: ref State -> i64 = \s -> s.count * 2
+def step :: ref mut State -> i64 -> i64 -> unit = \s a b ->
+    s.count = s.count + a + b
+
+let mut st = State { count: 5 }
+step (ref mut st) st.count (peek (ref st))
+do! IO.writeln $"{st.count}"
+
+// rule: OWN-035
+// expect: stdout "20\n"
