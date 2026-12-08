@@ -39,6 +39,15 @@ intrinsic の外部宣言は組み込み関数と通常の式で共通化され�
 
 `ref mut` のレコードのメモリ領域にあるディスクリプタの読み込みは、PR01 の `noalias` 属性だけで LLVM がループ外へ移動します（読み込んだポインターは、捕捉されない `noalias` 引数を指さないため）。PR16 が新しく伝えるのは、フィールドのバッファ同士、およびバッファとスライスとの非重複で、LLVM はループ内で不変なフィールドの要素の読み込みをループ外へ移動し、ベクトル化の実行時の重複検査を省略します。計測は [benchmarks](benchmarks.md) にあります（`benchmarks/record_fields`）。
 
+#### 不変共有参照と静的定数の呼び出し跨ぎ再ロード除去（PR25）
+
+PR01・PR16 の scoped alias は同一関数内の排他借用根に対するメモリアクセス対のみを対象としていたため、ループ内部に `Vec.push_mut`（`@tz.realloc`）やアウトライン補助関数呼び出し、`ref mut Vec`・`ref mut Union` への書き込みがあると、`frozen` な共有参照配下の配列・`Vec`・文字列要素が書き換わりうると保守的に判定され、呼び出し後の再ロードが残っていました。
+
+`src/llvm_facts.rs` は、借用や隠れた状態・内部可変性を持たない不変型（`!carries_loans && !reaches(hidden) && is_frozen`）の共有参照根を次の 2 層で LLVM に伝達します。
+
+1. **関数スコープ限定の frozen scoped `!alias.scope`／`!noalias`（呼び出し・非根ストア跨ぎ）**: 対象は `ref scalar`・`ref [T]`（スカラーおよび不変非スカラー要素）・`ref Record` とその所有フィールドバッファ（`[T]`・`Vec<T>`・`string`・`utf8string` およびネストされた `Origin::Inside` バッファ）・直接の `ref Vec<T>`／`ref string`／`ref utf8string`（`Utf8String.as_bytes`・`Vec.as_slice` ビューを含む）・PR20 の昇格済み不変値仮引数です。関数内にコールバック／隠れた状態がなく、少なくとも 1 つの不変根のロードと clobber になりうる呼び出し（純粋・メタデータ・`llvm.trap`・`musttail` 以外の `call`、および `llvm.memcpy`/`memmove`/`memset`）または非根の非プライベートスタック `store` が存在するときにのみ、`distinct` ドメインでスコープを宣言し、不変根からのロードに `!alias.scope`、clobber 呼び出しおよび非根ストアに全不変スコープの `!noalias` を付与します。不変共有レコードは補助関数へ `ref` 渡ししてもフィールド置換が起きないため、PR16 の `replaced` でフィールドスコープを失いません。インライン展開時は LLVM インライナが呼び出しごとにドメインを複製するため、呼び出し前後に呼び出し元が `let mut` レコード・配列・`Vec`・文字列（`@tz.string.append` のインプレース拡張を含む）を変更して再呼び出ししても 100% 健全です（なお LLVM 21–23 の LICM／EarlyCSE は `llvm.invariant.end` を伴う `llvm.invariant.start` を `!use_empty()` で無視するため、関数スコープ不変性には `noalias.scope.decl` + `!alias.scope`/`!noalias` を採用しています）。
+2. **静的定数 `@tz.static.*` ロードへの `!invariant.load !{}`**: `src/llvm/constants.rs` が `.rodata` に配置する `private unnamed_addr constant` の `@tz.static.*` グローバルおよびその `.data`／`.sub.*.data` バッファ（直接アドレス・GEP・記述子ロード経由の要素ロード）はプロセス終了まで永続不変であるため、すべてのロードに `!invariant.load !{}`（`!nonnull` と同一の空メタデータノードを共有）を付与します。ヒープバッファや借用パラメータには `!invariant.load` を付与しません。
+
 ### 末尾再帰
 
 直接の自己末尾呼び出し（self tail call）は、実引数の評価が完了した後にループの先頭へと分岐し、すべての引数を phi ノードのバックエッジによって同時に更新します。

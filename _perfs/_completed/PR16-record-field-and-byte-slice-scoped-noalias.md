@@ -7,7 +7,7 @@
 | 優先度 | P1（C の `uint8_t*` エイリアス制約を Tsuzuri の所有権証明で超え、状態構造体＋出力バッファのホットループを高速化する） |
 | 規模 | M |
 | 依存 | [PR01](PR01-ownership-facts.md), [A13](../../_features/_completed/A13-exclusive-borrow-fields.md), [A31](../../_features/_completed/A31-in-place-writes-keep-stored-borrows.md), [A39](../../_features/_completed/A39-field-exclusive-borrow.md) |
-| 後続 | [PR25](../PR25-immutable-array-and-frozen-ref-invariant-loads.md) |
+| 後続 | [PR25](PR25-immutable-array-and-frozen-ref-invariant-loads.md) |
 | 関連 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `CompressFast`・`Inflate` 逆アセンブルと `src/llvm_facts.rs` 精査から起票） |

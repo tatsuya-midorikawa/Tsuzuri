@@ -904,3 +904,519 @@ fn promoted_byval_pb07_split_compilation_matches_across_units() {
         main_unit.text
     );
 }
+
+#[test]
+fn frozen_shared_refs_and_static_constants_emit_scoped_noalias_and_invariant_load() {
+    let source = r#"
+record Point { x: i64, y: i64 }
+record Engine { table: [i64], tags: [ubyte], offset: i64 }
+record Nested { inner: Engine, scale: i64 }
+record StaticCfg { weights: [i64], bias: i64 }
+record Empty { }
+record Celled { cell: Atomic<i64>, table: [i64] }
+record Viewed {r} { ptr: ref {r} i64, table: [i64] }
+record Limits { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64 }
+union Out = A of i64 | B of f64
+
+const WEIGHTS: [i64] = [3, 5, 7, 11]
+const CFG: StaticCfg = StaticCfg { weights: [10, 20, 30, 40], bias: 7 }
+
+extern def host_sink :: i64 -> unit
+
+def scan_push :: ref Engine -> ref mut Vec<i64> -> i64 -> i64 -> i64
+fn scan_push eng out k n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let v = eng.table[k] + (eng.tags[0] as i64) + eng.offset
+        Vec.push_mut (v + i) out
+        acc = acc + eng.table[k] + (eng.tags[0] as i64)
+    acc
+
+def cold_helper :: ref Engine -> ref mut Vec<i64> -> i64 -> unit
+fn cold_helper eng out x = Vec.push_mut (eng.table[0] + x + eng.offset) out
+
+def scan_helper :: ref Engine -> ref mut Vec<i64> -> i64 -> i64 -> i64
+fn scan_helper eng out k n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let v = eng.table[k] + eng.offset
+        cold_helper eng out v
+        acc = acc + eng.table[k] + eng.offset
+    acc
+
+def scan_nested :: ref Nested -> ref mut Vec<i64> -> i64 -> i64
+fn scan_nested nest out n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let v = nest.inner.table[0] * nest.scale
+        Vec.push_mut (v + i) out
+        acc = acc + nest.inner.table[0]
+    acc
+
+def scan_slice_vec_str :: ref [i64] -> ref [Point] -> ref Vec<i64> -> ref string -> ref utf8string -> Limits -> i64 -> i64
+fn scan_slice_vec_str sl pts v s u lim n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let x = sl[0] + pts[0].x + v[0] + s.length + ((Utf8String.as_bytes u)[0] as i64) + lim.a
+        host_sink (x + i)
+        acc = acc + sl[0] + pts[0].y + v[0] + s.length + ((Utf8String.as_bytes u)[0] as i64) + lim.f
+    acc
+
+def write_union_from_frozen :: ref Engine -> ref mut Out -> i64 -> unit
+fn write_union_from_frozen eng out n =
+    for i in 0i64 ..< n do
+        deref out = Out.A (eng.table[0] + eng.offset + i)
+
+def read_static :: i64 -> i64 -> i64
+fn read_static k n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let w = WEIGHTS[k] + (ref CFG).weights[k] + (ref CFG).bias
+        host_sink (w + i)
+        acc = acc + WEIGHTS[k] + (ref CFG).weights[k]
+    acc
+
+// Negative cases: mutable-only, non-frozen, loan-carrying, zero-sized, pure leaf.
+def mut_scalar :: ref mut i64 -> i64 -> unit
+fn mut_scalar slot x = host_sink (deref slot + x)
+
+def mut_only :: ref mut Engine -> i64 -> unit
+fn mut_only eng x = host_sink (eng.table[0] + x)
+
+def non_frozen_atomic :: ref Celled -> i64 -> unit
+fn non_frozen_atomic c x = host_sink (Atomic.load (ref c.cell) + c.table[0] + x)
+
+def loan_carrying {r} :: ref Viewed {r} -> i64 -> unit
+fn loan_carrying v x = host_sink (deref v.ptr + v.table[0] + x)
+
+def empty_ref :: ref Empty -> i64 -> unit
+fn empty_ref _e x = host_sink x
+
+def zero_fixed :: ref [i64; 0] -> i64 -> unit
+fn zero_fixed z x = host_sink (z.length + x)
+
+def pure_leaf :: ref Engine -> i64 -> i64
+fn pure_leaf eng k = eng.table[k] + eng.offset
+
+def rec tail_even :: Limits -> i64 -> i64
+fn rec tail_even cfg n =
+    if n == 0 then cfg.a
+    else { host_sink cfg.f; tail_odd cfg (n - 1) }
+
+def rec tail_odd :: Limits -> i64 -> i64
+fn rec tail_odd cfg n =
+    if n == 0 then cfg.f
+    else { host_sink cfg.a; tail_even cfg (n - 1) }
+"#;
+    for wasm in [false, true] {
+        let ir = emit_2028(source, wasm);
+
+        // 1. Frozen `ref Engine` across `Vec.push_mut`: record + two array fields get scopes,
+        // `Vec.push_mut` carries `!noalias` for all three, and NO `!invariant.load` is emitted.
+        assert_eq!(
+            scope_names(&ir, "scan_push"),
+            ["argument 0", "argument 0 field 0", "argument 0 field 1"]
+        );
+        let push_fn = function(&ir, "scan_push");
+        assert!(!push_fn.contains("!invariant.load"), "{push_fn}");
+        let push_call = push_fn
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("Vec.push_mut"))
+            .unwrap();
+        let (_, push_noalias) = scopes_of(&ir, push_call);
+        assert_eq!(
+            push_noalias,
+            ["argument 0", "argument 0 field 0", "argument 0 field 1"]
+        );
+
+        // 2. Passing frozen `ref Engine` to a helper retains field scopes (unlike `ref mut`).
+        assert_eq!(
+            scope_names(&ir, "scan_helper"),
+            ["argument 0", "argument 0 field 0"]
+        );
+        let helper_call = function(&ir, "scan_helper")
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("cold_helper"))
+            .unwrap();
+        let (_, helper_noalias) = scopes_of(&ir, helper_call);
+        assert_eq!(helper_noalias, ["argument 0", "argument 0 field 0"]);
+
+        // 3. Nested frozen record field buffer (`nest.inner.table`) gets a nested buffer scope.
+        assert_eq!(
+            scope_names(&ir, "scan_nested"),
+            ["argument 0", "argument 0 nested buffer"]
+        );
+
+        // 4. Frozen slices (scalar & non-scalar), `ref Vec`, `ref string`, `ref utf8string` via
+        // `Utf8String.as_bytes`, and PR20 promoted `Limits` all get frozen scopes across calls.
+        let multi_scopes = scope_names(&ir, "scan_slice_vec_str");
+        assert_eq!(
+            multi_scopes,
+            [
+                "argument 0",
+                "argument 1",
+                "argument 2",
+                "argument 3",
+                "argument 5",
+                "argument 2 buffer",
+                "argument 4 buffer",
+            ]
+        );
+        let sink_call = function(&ir, "scan_slice_vec_str")
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("host_sink"))
+            .unwrap();
+        let (_, sink_noalias) = scopes_of(&ir, sink_call);
+        assert_eq!(sink_noalias, multi_scopes);
+        assert!(
+            !function(&ir, "scan_slice_vec_str").contains("!invariant.load"),
+            "{}",
+            function(&ir, "scan_slice_vec_str")
+        );
+
+        // 5. Store to non-root `ref mut Out` union carries `!noalias` against frozen `Engine`.
+        let union_fn = function(&ir, "write_union_from_frozen");
+        assert_eq!(
+            scope_names(&ir, "write_union_from_frozen"),
+            ["argument 0", "argument 0 field 0"]
+        );
+        assert!(
+            union_fn
+                .lines()
+                .any(|line| line.contains("store ") && line.contains("!noalias !")),
+            "{union_fn}"
+        );
+
+        // 6. `@tz.static.*` constant array & record loads receive `!invariant.load !N` (`!N = !{}`).
+        let static_fn = function(&ir, "read_static");
+        assert!(
+            static_fn.matches("!invariant.load !").count() >= 5,
+            "{static_fn}"
+        );
+        assert!(!static_fn.contains("noalias.scope.decl"), "{static_fn}");
+        let inv_id = static_fn
+            .split("!invariant.load !")
+            .nth(1)
+            .unwrap()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap();
+        assert_eq!(node(&ir, inv_id), "!{}");
+
+        // 7. Negative cases emit NO frozen scopes and NO `!invariant.load`.
+        for name in [
+            "mut_scalar",
+            "non_frozen_atomic",
+            "loan_carrying",
+            "empty_ref",
+            "zero_fixed",
+            "pure_leaf",
+        ] {
+            let body = function(&ir, name);
+            assert!(!body.contains("noalias.scope.decl"), "{name}:\n{body}");
+            assert!(!body.contains("!invariant.load"), "{name}:\n{body}");
+        }
+        // `mut_only` keeps PR16 exclusive record/field scopes, but NEVER tags `host_sink` with
+        // `!noalias` because `ref mut Engine` is mutable, not frozen.
+        let mut_only_fn = function(&ir, "mut_only");
+        let mut_sink = mut_only_fn
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("host_sink"))
+            .unwrap();
+        assert!(!mut_sink.contains("!noalias"), "{mut_only_fn}");
+        assert!(!mut_only_fn.contains("!invariant.load"), "{mut_only_fn}");
+
+        // 8. `musttail call` never receives `!noalias` while earlier calls in the same function do.
+        let tail_fn = function(&ir, "tail_even");
+        let tail_sink = tail_fn
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("host_sink"))
+            .unwrap();
+        assert!(tail_sink.contains("!noalias !"), "{tail_fn}");
+        if !wasm {
+            let musttail = tail_fn
+                .lines()
+                .find(|line| line.contains("musttail call "))
+                .unwrap();
+            assert!(!musttail.contains("!noalias"), "{tail_fn}");
+        }
+    }
+}
+
+#[test]
+fn frozen_ref_and_static_optimizations_are_sound_across_inlining_and_mutations() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    let source = r#"
+record State { table: [i64], tags: [ubyte], offset: i64 }
+record Nested { inner: State, scale: i64 }
+record StaticCfg { weights: [i64], bias: i64 }
+record Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64 }
+
+const WEIGHTS: [i64] = [3, 5, 7, 11]
+const CFG: StaticCfg = StaticCfg { weights: [10, 20, 30, 40], bias: 7 }
+
+def scan_with_push :: ref State -> ref mut Vec<i64> -> i64
+fn scan_with_push st out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 16 do
+        let v = st.table[0] + (st.tags[0] as i64) + st.offset
+        Vec.push_mut (v + i) out
+        acc = acc + st.table[0] + (st.tags[0] as i64) + st.offset
+    acc
+
+def scan_nested :: ref Nested -> ref mut Vec<i64> -> i64
+fn scan_nested n out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 8 do
+        let v = n.inner.table[0] * n.scale + n.inner.offset
+        Vec.push_mut (v + i) out
+        acc = acc + n.inner.table[0] * n.scale
+    acc
+
+def scan_slice_and_vec :: ref [i64] -> ref Vec<i64> -> ref mut Vec<i64> -> i64
+fn scan_slice_and_vec sl v out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 8 do
+        let x = sl[0] + v[0]
+        Vec.push_mut (x + i) out
+        acc = acc + sl[0] + v[0]
+    acc
+
+def scan_subslice :: ref [i64] -> ref mut [i64..] -> ref mut Vec<i64> -> i64
+fn scan_subslice left right out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 4 do
+        let lv = left[0] + left[1]
+        let prev = right[0]
+        Array.write 0 (prev + lv) right
+        Vec.push_mut (lv + i) out
+        acc = acc + left[0] + left[1]
+    acc
+
+def scan_strings :: ref string -> ref utf8string -> ref mut Vec<i64> -> i64
+fn scan_strings s u out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 4 do
+        let x = s.length + ((Utf8String.as_bytes u)[0] as i64)
+        Vec.push_mut (x + i) out
+        acc = acc + s.length + ((Utf8String.as_bytes u)[0] as i64)
+    acc
+
+def scan_static :: i64 -> ref mut Vec<i64> -> i64
+fn scan_static k out =
+    let mut acc = 0i64
+    for i in 0i64 ..< 8 do
+        let w = WEIGHTS[k] + (ref CFG).weights[k] + (ref CFG).bias
+        Vec.push_mut (w + i) out
+        acc = acc + WEIGHTS[k] + (ref CFG).weights[k]
+    acc
+
+def rec tail_even :: Big -> ref mut Vec<i64> -> i64 -> i64
+fn rec tail_even cfg out n =
+    if n == 0 then cfg.a
+    else
+        Vec.push_mut cfg.f out
+        tail_odd cfg out (n - 1)
+
+def rec tail_odd :: Big -> ref mut Vec<i64> -> i64 -> i64
+fn rec tail_odd cfg out n =
+    if n == 0 then cfg.f
+    else
+        Vec.push_mut cfg.a out
+        tail_even cfg out (n - 1)
+
+export def wasm_entry :: i64 -> i64
+fn wasm_entry k =
+    let mut st = State { table: [10, 20], tags: [3i8u, 4i8u], offset: 1 }
+    let mut out: Vec<i64> = Vec.empty()
+    let a = scan_with_push (ref st) (ref mut out)
+    let b = scan_static (k & 3) (ref mut out)
+    a + b + Vec.length (ref out)
+
+test "PR25 inline mutation soundness, split_at_mut siblings, string append, and static constants" =
+    // 1. Mutate record field and owned array buffers between two potentially inlined calls.
+    let mut st = State { table: [10, 20], tags: [3i8u, 4i8u], offset: 1 }
+    let mut out: Vec<i64> = Vec.empty()
+    let a = scan_with_push (ref st) (ref mut out)
+    st.offset = 2
+    Array.write 0 99 (ref mut st.table)
+    Array.write 0 7i8u (ref mut st.tags)
+    let b = scan_with_push (ref st) (ref mut out)
+    Test.is_true (a == 224)
+    Test.is_true (b == 1728)
+    Test.is_true (Vec.length (ref out) == 32)
+    Test.is_true (out[0] == 14)
+    Test.is_true (out[16] == 108)
+
+    // 2. Nested frozen record mutated between calls.
+    let mut nested = Nested { inner: State { table: [5, 6], tags: [1i8u], offset: 2 }, scale: 3 }
+    let n1 = scan_nested (ref nested) (ref mut out)
+    nested.scale = 10
+    Array.write 0 11 (ref mut nested.inner.table)
+    let n2 = scan_nested (ref nested) (ref mut out)
+    Test.is_true (n1 == 120)
+    Test.is_true (n2 == 880)
+
+    // 3. Slice and Vec mutated between calls.
+    let mut arr = [4i64, 8]
+    let mut src_v: Vec<i64> = Vec.empty()
+    Vec.push_mut 6 (ref mut src_v)
+    let sv1 = scan_slice_and_vec (ref arr) (ref src_v) (ref mut out)
+    Array.write 0 50 (ref mut arr)
+    src_v[0] = 70
+    let sv2 = scan_slice_and_vec (ref arr) (ref src_v) (ref mut out)
+    Test.is_true (sv1 == 80)
+    Test.is_true (sv2 == 960)
+
+    // 4. Frozen subslice alongside a mutable output slice and `Vec.push_mut`, mutated between calls.
+    let mut src_sub = [1i64, 2, 3, 4]
+    let mut dst_sub = [10i64, 20]
+    let sub1 = scan_subslice (ref src_sub[1..<3]) (ref mut dst_sub) (ref mut out)
+    Array.write 1 40 (ref mut src_sub)
+    Array.write 2 60 (ref mut src_sub)
+    let sub2 = scan_subslice (ref src_sub[1..<3]) (ref mut dst_sub) (ref mut out)
+    Test.is_true (sub1 == 20 && sub2 == 400)
+    Test.is_true (dst_sub[0] == 10 + 20 + 400 && dst_sub[1] == 20)
+
+    // 5. String and utf8string mutated in place via append between two calls.
+    let mut s = "ab" + "cd"
+    let mut u = u8"xy"
+    let s1 = scan_strings (ref s) (ref u) (ref mut out)
+    s = s + "efgh"
+    u = u8"Z" + u
+    let s2 = scan_strings (ref s) (ref u) (ref mut out)
+    Test.is_true (s1 == 4 * (4 + 120))
+    Test.is_true (s2 == 4 * (8 + 90))
+
+    // 6. Static constants and mutual tail recursion with promoted `Big`.
+    Test.is_true (scan_static 1 (ref mut out) == 200)
+    let mut cfg = Big { a: 3, b: 4, c: 5, d: 6, e: 7, f: 9 }
+    let t1 = tail_even cfg (ref mut out) 6
+    cfg = { cfg with a: 30, f: 90 }
+    let t2 = tail_even cfg (ref mut out) 5
+    Test.is_true (t1 == 3 && t2 == 90)
+"#;
+    let module = analyze_with_edition(source, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    backend: Backend::Llvm,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+        #[cfg(feature = "fast-backend")]
+        if target == Target::Native {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization: 0,
+                    backend: Backend::Fast,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} fast: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} fast: {:?}",
+                report.results[0]
+            );
+        } else {
+            let wasm_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+            assert!(wasm_ir.contains("!invariant.load !"));
+            assert!(wasm_ir.contains("noalias.scope.decl"));
+            let object = tsuzuri::backend::compile_wasm(&wasm_ir, 1, false)
+                .unwrap_or_else(|error| panic!("wasm fast: {}", error.message));
+            assert!(object.len() > 256);
+            assert_eq!(
+                object,
+                tsuzuri::backend::compile_wasm(&wasm_ir, 1, false).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn frozen_vec_as_slice_public_wrapper_gets_buffer_scope_in_pruned_executable() {
+    let source = r#"
+record Holder { items: Vec<i64> }
+
+def scan_vec_view :: ref Vec<i64> -> ref mut Vec<i64> -> i64 -> i64
+fn scan_vec_view src out n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let sl = Vec.as_slice src
+        let x = sl[0]
+        Vec.push_mut (x + i) out
+        acc = acc + sl[0]
+    acc
+
+def scan_field_vec_view :: ref Holder -> ref mut Vec<i64> -> i64 -> i64
+fn scan_field_vec_view holder out n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let sl = Vec.as_slice (ref holder.items)
+        let x = sl[0]
+        Vec.push_mut (x + i) out
+        acc = acc + sl[0]
+    acc
+
+def main :: unit -> i32
+fn main _unit =
+    let src = Vec.of_array [7i64, 11i64]
+    let holder = Holder { items: Vec.of_array [13i64, 17i64] }
+    let mut out: Vec<i64> = Vec.empty()
+    let a = scan_vec_view (ref src) (ref mut out) 4
+    let b = scan_field_vec_view (ref holder) (ref mut out) 4
+    (a + b) as i32
+"#;
+    let module = analyze_with_edition(source, Edition::E2028).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap();
+
+        assert_eq!(
+            scope_names(&ir, "scan_vec_view"),
+            ["argument 0 buffer"],
+            "{}",
+            function(&ir, "scan_vec_view")
+        );
+        let push_direct = function(&ir, "scan_vec_view")
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("Vec.push_mut"))
+            .unwrap();
+        let (_, noalias_direct) = scopes_of(&ir, push_direct);
+        assert_eq!(noalias_direct, ["argument 0 buffer"]);
+        let view_direct = function(&ir, "scan_vec_view")
+            .lines()
+            .find(|line| line.contains("call %tz.array @tz.fn.Vec.as_slice"))
+            .unwrap();
+        assert!(!view_direct.contains("!noalias"), "{view_direct}");
+
+        assert_eq!(
+            scope_names(&ir, "scan_field_vec_view"),
+            ["argument 0 field 0"],
+            "{}",
+            function(&ir, "scan_field_vec_view")
+        );
+        let push_field = function(&ir, "scan_field_vec_view")
+            .lines()
+            .find(|line| line.contains("call ") && line.contains("Vec.push_mut"))
+            .unwrap();
+        let (_, noalias_field) = scopes_of(&ir, push_field);
+        assert_eq!(noalias_field, ["argument 0 field 0"]);
+    }
+}
