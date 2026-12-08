@@ -932,6 +932,7 @@ mod retention_tests {
             &module,
             function.parameters.iter(),
             &function.body,
+            &[],
             false,
             &facts,
             function.is_once,

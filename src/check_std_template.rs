@@ -287,6 +287,11 @@ impl StdRemap {
                 .iter()
                 .map(|(&k, v)| (self.remap_span_key(k), v.clone()))
                 .collect(),
+            explicit_rvalue_borrows: meta
+                .explicit_rvalue_borrows
+                .iter()
+                .map(|&k| self.remap_span_key(k))
+                .collect(),
         }
     }
 

@@ -430,3 +430,191 @@ fn ref_and_deref_are_reserved_words() {
             .expect_err("keyword module name");
     assert_eq!(error.code, "E1011", "{}", error.message);
 }
+
+#[test]
+fn explicit_ref_rvalue_promotes_to_statement_temporary() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    // 1. Place borrows produce identical IR in both notations and across native/wasm.
+    same_ir(&[
+        "def read :: &string -> i64\nfn read s = s.length\ndef f :: i64\nfn f = { let s = \"place\"; read (&s) }",
+        "def read :: ref string -> i64\nfn read s = s.length\ndef f :: i64\nfn f = { let s = \"place\"; read (ref s) }",
+    ]);
+
+    // 2. Explicit `ref <rvalue>` (and `&<rvalue>` in edition 2026) works in multi-arg generic class
+    //    methods, slice/array builders, arithmetic rvalues, tuples, match scrutinees, and relay calls.
+    same_ir(&[
+        "def id :: &string -> &string\nfn id s = s\ndef f :: &string -> bool\nfn f suite = Eq.eq suite (&\"std\") && (id (&(\"a\" + \"b\"))).length == 2",
+        "def id :: ref string -> ref string\nfn id s = s\ndef f :: ref string -> bool\nfn f suite = Eq.eq suite (ref \"std\") && (id (ref (\"a\" + \"b\"))).length == 2",
+    ]);
+
+    // 3. Negative soundness cases: statement/block/branch/function escapes, A31 store escapes,
+    //    drop-order inversions, and `ref mut <rvalue>` must all be rejected.
+    for (source, code) in [
+        // Returning a borrow of `ref <rvalue>` from a function (direct or relayed).
+        (
+            "def bad :: Vec<i64> -> ref [i64]\nfn bad v = ref (Vec.to_array v)\n0",
+            "E1013",
+        ),
+        (
+            "def id :: ref [i64] -> ref [i64]\nfn id xs = xs\ndef bad :: Vec<i64> -> ref [i64]\nfn bad v = id (ref (Vec.to_array v))\n0",
+            "E1013",
+        ),
+        // Carrying `ref <rvalue>` across statements via `let`.
+        (
+            "let v = Vec.of_array [9]\nlet r = ref (Vec.to_array v)\nr[0]",
+            "E1013",
+        ),
+        ("let r = ref \"hello\"\nr.length", "E1013"),
+        // Escaping a block or conditional branch.
+        (
+            "let s = \"ok\"\nlet n = String.length (if true then ref (\"a\" + \"b\") else ref s)\nn",
+            "E1013",
+        ),
+        (
+            "let n = String.length ({ let p = \"a\"; ref (p + \"b\") })\nn",
+            "E1013",
+        ),
+        // A31 store escape into an outer local `Vec` or through a `ref mut` parameter.
+        (
+            "def mk :: unit -> string\nfn mk _ = \"x\" + \"y\"\nlet mut out: Vec<ref string> = Vec.of_array []\nVec.push_mut (ref (mk ())) (ref mut out)\n0",
+            "E1013",
+        ),
+        (
+            "def mk :: unit -> string\nfn mk _ = \"x\" + \"y\"\ndef bad :: ref mut Vec<ref string> -> unit\nfn bad out = Vec.push_mut (ref (mk ())) out\n0",
+            "E1013",
+        ),
+        // Select guard storing a `ref <rvalue>` temporary into an outer binding or container
+        // before the send expression, even when every arm overwrites that binding/container.
+        (
+            "let seed = \"seed\"\n\
+             let mut slot = ref seed\n\
+             let ch: Channel<i64> = Channel.make 1\n\
+             let out = select\n\
+                 | send (String.length slot) to ch when ({ slot = ref (\"a\" + \"b\"); true }) -> { slot = ref seed; 1 }\n\
+                 | default -> { slot = ref seed; 0 }\n\
+             out + String.length slot\n",
+            "E1013",
+        ),
+        (
+            "let mut bag: Vec<ref string> = Vec.of_array []\n\
+             let ch: Channel<i64> = Channel.make 1\n\
+             let out = select\n\
+                 | send (String.length bag[0]) to ch when ({ Vec.push_mut (ref (\"a\" + \"b\")) (ref mut bag); true }) -> { bag = Vec.of_array []; 1 }\n\
+                 | default -> { bag = Vec.of_array []; 0 }\n\
+             out + bag.length\n",
+            "E1013",
+        ),
+        // Reverse drop-order violation between two statement-lived temporaries (`Holder` made 1st
+        // drops 2nd, after `mk ()` made 2nd drops 1st).
+        (
+            "record Holder { cell: Mutex<[unit -> i64]> }\n\
+             instance Drop<Holder> { fn drop h = { let _ = Mutex.with_lock (ref h.cell) (\\s -> s[0] ()); () } }\n\
+             def id_h :: ref Holder -> ref Holder\nfn id_h h = h\n\
+             def id_s :: ref string -> ref string\nfn id_s s = s\n\
+             def tie :: ref Holder -> ref string -> i64\n\
+             fn tie h s = { Mutex.with_lock (ref h.cell) (\\slot -> Array.write 0 (\\() -> s.length) slot); 0 }\n\
+             tie (id_h (ref (Holder { cell: Mutex.create [\\() -> 0] }))) (id_s (ref (String.repeat 2 (ref \"abcd\"))))\n",
+            "E1013",
+        ),
+        // `ref mut <rvalue>` remains rejected.
+        (
+            "def mark :: ref mut [i64] -> unit\nfn mark xs = ()\nlet v = Vec.of_array [1]\nmark (ref mut (Vec.to_array v))\n0",
+            "E1013",
+        ),
+        (
+            "def bump :: ref mut i64 -> unit\nfn bump r = deref r = deref r + 1\nbump (ref mut (1 + 2))\n0",
+            "E1013",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(
+            error.code, code,
+            "{source}\n{}: {}",
+            error.code, error.message
+        );
+    }
+
+    // 4. End-to-end execution across native and wasm32 at -O0 and -O3 with zero leaks and exact
+    //    reverse drop order for user `Drop` temporaries.
+    let program = r#"record Droppable { id: i64, log: Arc<Mutex<i64>> }
+instance Drop<Droppable> {
+    fn drop d =
+        let id = d.id
+        Mutex.with_lock (Arc.get (ref d.log)) (\st -> { deref st = deref st * 10 + id; () })
+}
+
+def id_ref :: ref 'a -> ref 'a = \r -> r
+def pick_ch { r } :: ref string -> ref { r } Channel<i64> -> ref { r } Channel<i64> = \_ ch -> ch
+def sum_slice :: ref [i64] -> i64 = \xs -> Array.fold (\acc x -> acc + x) 0 xs
+def add_ref :: ref i64 -> i64 = \r -> deref r + 100
+def pair_ids :: (ref Droppable * ref Droppable) -> i64 = \(a, b) -> a.id * 10 + b.id
+
+test "a48 rvalue ref zero leaks and drop order" =
+    let mut v: Vec<i64> = Vec.of_array [10]
+    Vec.push_mut 20 (ref mut v)
+    Vec.push_mut 30 (ref mut v)
+    let suite = "std"
+    let ch: Channel<i64> = Channel.make 1
+    let start = Alloc.snapshot ()
+    let ok_eq = Eq.eq (ref suite) (ref "std") && !Eq.eq (ref suite) (ref "ext")
+    let built = sum_slice (id_ref (ref (Vec.to_array (Vec.clone (ref v)))))
+    let lit_sum = sum_slice (id_ref (ref [4i64, 5i64, 6i64]))
+    let arith = add_ref (ref (20 + 22))
+    let matched = match ref (Maybe.Some (suite + "!")) with
+        | Some s -> s.length
+        | None -> 0
+    let mut loop_acc = 0
+    let mut i = 0
+    while i < 3 && Eq.eq (ref "go") (ref ("g" + "o")) do
+        loop_acc = loop_acc + (id_ref (ref [i + 1, 10])).length
+        i = i + 1
+    let sel = select
+        | recv _ from pick_ch (ref ("skip" + "!")) (ref ch) when Eq.eq (ref "no") (ref ("y" + "es")) -> 99
+        | send 7 to ch when Eq.eq (ref "ok") (ref ("o" + "k")) -> 7
+        | default -> 0
+    let _ = Channel.recv ch
+    let used = Alloc.since start
+    assert (ok_eq && built == 60 && lit_sum == 15 && arith == 142 && matched == 4 && loop_acc == 6 && sel == 7)
+    assert (used.allocs == used.frees)
+
+    let log = Arc.new (Mutex.create 0)
+    let log_ref = ref log
+    let mk = \id -> Droppable { id: id, log: Arc.share log_ref }
+    let seen = pair_ids (ref (mk 1), ref (mk 2))
+    let order = Mutex.with_lock (Arc.get log_ref) (\st -> deref st)
+    assert (seen == 12 && order == 21)
+
+    let log2 = Arc.new (Mutex.create 0)
+    let log2_ref = ref log2
+    let mk2 = \id -> Droppable { id: id, log: Arc.share log2_ref }
+    let tag_of = \(d: ref Droppable) -> d.id
+    let tbl = (match tag_of (ref (mk2 1)) with | 0 -> 10 | 1 -> 20 | 2 -> 30 | 3 -> 40 | _ -> 50) + (mk2 2).id
+    let tbl_order = Mutex.with_lock (Arc.get log2_ref) (\st -> deref st)
+    assert (tbl == 22 && tbl_order == 12)
+"#;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("a48-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Main.tz"), program).unwrap();
+    for target in ["native", "wasm32"] {
+        for opt in ["-O0", "-O3"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["test", root.to_str().unwrap(), "--target", target, opt])
+                .env("TSUZURI_CACHE_DIR", root.join("cache"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "target={target} opt={opt}\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}

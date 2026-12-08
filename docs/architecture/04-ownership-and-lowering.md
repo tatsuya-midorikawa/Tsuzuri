@@ -413,6 +413,7 @@ A31 の書き込みの事実（`ownership::StoreFacts`）が、事実と読み�
 参照先へ入力を格納しうる関数（`RegionSlots.writes`）の呼び出しでは、呼び出し側が格納される入力の借用を参照先の所有者へ加え、この関数は直接の完全適用だけが許可されます。
 参照型を含む構文のパース処理は独立したヘルパー関数に分離されており、最大深度 128 の構文木においてもパーサーのスタック消費量が一定に保たれます。
 レコード、配列、リストにおける Copy 特性は構造的に判定され、文字列を含むデータ構造の値は常に所有権の移動（move）となります。
+明示的共有借用 `ref <rvalue>`（A48）は、被演算子がプレースでなく静的 `const` 名でもない場合に `CompoundOwnershipMeta.explicit_rvalue_borrows` に記録されます（既存の `temporary_borrows` や `const_static` が `BorrowOperand` または `Static` へ変換可能な呼び出し引数は従来経路を維持し、プレースに対する `ref place` の型付き木・LLVM IR は不変です）。残る `Borrow(rvalue, false)` に対しては、所有権検査（`collect_rvalue_borrow_locals`・`stmt_temps`）が合成不変ローカル `$tmp` と loan を割り当て、`let` 初期化式・ブロック末尾・分岐・短絡論理演算・ループ反復・関数本体の各評価境界（`finish_stmt_temps`）で文外脱出・A31 格納脱出・逆順 `Drop` 整合性を検証します。LLVM 下降（`emitter_expr.rs` の `with_temp_scope` と `Borrow` 分岐）は対応する `scopes` フレームへ一時スロットを登録し、通常終了・分岐合流・`break`／`continue`・例外送出のいずれの経路でも逆順に `drop_framed` して解放します。
 
 ### 配列
 

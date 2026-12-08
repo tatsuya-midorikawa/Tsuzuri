@@ -62,8 +62,8 @@ fn staying_locals_with(
         match &expression.kind {
             TypedExprKind::Length(value)
             | TypedExprKind::StringLength(value)
-            | TypedExprKind::Borrow(value, false)
             | TypedExprKind::ReferenceOperand(value) => pending.push((value, true)),
+            TypedExprKind::Borrow(value, false) => pending.push((value, value.is_place())),
             TypedExprKind::Index(value, index) => {
                 pending.push((value, true));
                 pending.push((index, false));

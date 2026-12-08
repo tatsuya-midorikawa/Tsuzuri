@@ -1,0 +1,11 @@
+def id_ref :: ref [i64] -> ref [i64] = \xs -> xs
+def sum_ref :: ref [i64] -> i64 = \xs -> xs[0] + xs[1]
+
+let mut v: Vec<i64> = Vec.of_array [17]
+Vec.push_mut 25 (ref mut v)
+let ok = Eq.eq (ref "std") (ref ("s" + "td"))
+let total = if ok then sum_ref (id_ref (ref (Vec.to_array v))) else 0
+do! IO.writeln $"{total}"
+
+// rule: OWN-034
+// expect: stdout "42\n"

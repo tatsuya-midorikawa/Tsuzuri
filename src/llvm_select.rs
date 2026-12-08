@@ -123,23 +123,38 @@ impl FunctionEmitter<'_, '_> {
             }
             slots.push(slot);
         }
+        let mut init_pos = self.lines.len();
         for (position, arm) in wait.arms.iter().enumerate() {
             let next = self.label();
             if let Some(guard) = &arm.guard {
-                let enabled = self.expression(guard);
+                let enabled = self.with_temp_scope(|this| this.expression(guard));
                 let on = self.label();
                 self.branch(&enabled, &on, &next);
                 self.begin(&on);
             }
             // A false guard skips the channel and the value (TSK-021).
             let temporaries = self.temporaries.len();
+            let chan_scope_mark = self.scopes.last().map_or(0, Vec::len);
             let channel = self.expression(&arm.channel);
+            if arm.guard.is_some()
+                && let Some(added) = self
+                    .scopes
+                    .last()
+                    .filter(|s| s.len() > chan_scope_mark)
+                    .map(|s| s[chan_scope_mark..].to_vec())
+            {
+                for (slot, ty) in added {
+                    let zero = format!("  store {} zeroinitializer, ptr {slot}", self.ty(&ty));
+                    self.lines.insert(init_pos, zero);
+                    init_pos += 1;
+                }
+            }
             let Type::Reference(record, false) = &arm.channel.ty else {
                 unreachable!("a select arm borrows its channel")
             };
             let (block, _) = self.channel_block(record, &channel);
             if let Some(value) = &arm.send {
-                let item = self.expression(value);
+                let item = self.with_temp_scope(|this| this.expression(value));
                 self.forget_temporary(&item);
                 self.instruction(format!(
                     "store {} {item}, ptr {}",

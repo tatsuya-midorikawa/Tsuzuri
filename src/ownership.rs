@@ -916,9 +916,10 @@ fn check_body_with_growth<'a>(
     events: Option<&mut Vec<OwnershipEvent>>,
     growth_stats: Option<(usize, &std::cell::RefCell<SettledLoopGrowth>)>,
 ) -> Result<BTreeSet<String>, Diagnostic> {
+    let params: Vec<&Local> = parameters.collect();
     let drops_stop = drops_stop_reads(
         module,
-        parameters.clone(),
+        params.iter().copied(),
         body,
         infer,
         facts,
@@ -927,10 +928,12 @@ fn check_body_with_growth<'a>(
         contract,
         growth_stats,
     );
+    let rvalue_temps = collect_rvalue_borrow_locals(module, params.iter().copied(), body);
     let mut checker = start_checker(
         module,
-        parameters.clone(),
+        params.iter().copied(),
         body,
+        &rvalue_temps,
         infer,
         facts,
         task,
@@ -944,21 +947,21 @@ fn check_body_with_growth<'a>(
     checker.growth_stats = growth_stats;
     // The body's value goes to the caller, which applies the drop hook where it keeps it.
     checker.bound_next = true;
-    let mut result = checker.eval(body, Use::Consume, &BTreeSet::new())?;
+    let mut result = checker.eval_root(body)?;
     if let Some(deferred) = checker.deferred.first() {
         return Err(deferred.clone());
     }
-    checker.check_parameter_drop_order(parameters.clone(), body.span)?;
+    checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
     checker.absorb_hidden(0, &mut result, &body.ty, Some(body));
     if checker.events.is_some() {
         let end = Span {
             start: body.span.end,
             ..body.span
         };
-        let ids: Vec<usize> = parameters.clone().map(|parameter| parameter.id).collect();
+        let ids: Vec<usize> = params.iter().map(|parameter| parameter.id).collect();
         checker.drop_events(&ids, end);
     }
-    checker.check_result(parameters, body, task, contract, result)?;
+    checker.check_result(params.iter().copied(), body, task, contract, result)?;
     if let Some(events) = checker.events.take() {
         // With the Copy variables that the whole body needs, a move of a type that is Copy (a type
         // variable, or an array, tuple, record or union of such) is a copy.
@@ -975,6 +978,7 @@ fn start_checker<'a, 'run>(
     module: &'a CheckedModule,
     parameters: impl Clone + Iterator<Item = &'a Local>,
     body: &'a TypedExpr,
+    rvalue_temps: &'a [(usize, Local)],
     infer: bool,
     facts: &'run CallFacts,
     task: bool,
@@ -987,6 +991,11 @@ fn start_checker<'a, 'run>(
     let mut declarations: BTreeMap<_, _> =
         parameters.clone().map(|local| (local.id, local)).collect();
     collect_declarations(body, &mut declarations);
+    let mut rvalue_temp_map = BTreeMap::new();
+    for (expr_ptr, local) in rvalue_temps {
+        declarations.insert(local.id, local);
+        rvalue_temp_map.insert(*expr_ptr, local.id);
+    }
     let mut checker = Checker {
         module,
         body,
@@ -1093,6 +1102,8 @@ fn start_checker<'a, 'run>(
         checking_contents: false,
         last_deref_all_through: false,
         in_pattern_borrow: false,
+        rvalue_temps: rvalue_temp_map,
+        stmt_temps: Vec::new(),
         growth_stats: None,
     };
     if !infer && facts.seeded {
@@ -1625,11 +1636,14 @@ fn drops_stop_reads<'a>(
     {
         return false;
     }
+    let params: Vec<&Local> = parameters.collect();
     let mut recovered = Vec::new();
+    let rvalue_temps = collect_rvalue_borrow_locals(module, params.iter().copied(), body);
     let mut checker = start_checker(
         module,
-        parameters,
+        params.iter().copied(),
         body,
+        &rvalue_temps,
         infer,
         facts,
         task,
@@ -1641,7 +1655,7 @@ fn drops_stop_reads<'a>(
     );
     checker.growth_stats = growth_stats;
     checker.collect_drops();
-    checker.eval(body, Use::Consume, &BTreeSet::new()).is_ok()
+    checker.eval_root(body).is_ok()
         && checker.read_through_used
         && checker
             .dropped
@@ -1885,6 +1899,10 @@ struct Checker<'a, 'run> {
     last_deref_all_through: bool,
     /// A42: true while materializing a `ref mut` pattern binding of a `ref mut` union `match`.
     in_pattern_borrow: bool,
+    /// A48: explicit `ref <rvalue>` borrow expressions (by address) -> synthetic temporary local id.
+    rvalue_temps: BTreeMap<usize, usize>,
+    /// A48: stack of synthetic temporary local ids created within the active statement/branch frame.
+    stmt_temps: Vec<Vec<usize>>,
     /// A35: collects settled loop growth statistics for `settled_loop_growth`, with the checked
     /// function's id; `None` during normal compilation.
     growth_stats: Option<(usize, &'run std::cell::RefCell<SettledLoopGrowth>)>,
