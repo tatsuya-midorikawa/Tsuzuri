@@ -550,12 +550,43 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    fn covered_by_overwritten(moved: &Place, place: &Place, overwritten: &BTreeSet<usize>) -> bool {
+        moved.root == place.root
+            && moved.fields.starts_with(&place.fields)
+            && moved
+                .fields
+                .get(place.fields.len())
+                .is_some_and(|field| overwritten.contains(field))
+    }
+
+    fn field_moved_whole(&self, place: &Place, field: usize) -> bool {
+        self.state.moved.keys().any(|moved| {
+            moved.root == place.root
+                && moved.fields.len() == place.fields.len() + 1
+                && moved.fields.starts_with(&place.fields)
+                && moved.fields[place.fields.len()] == field
+        })
+    }
+
     pub(in crate::ownership) fn revive_generic_moves(&mut self, place: &Place) {
+        self.revive_generic_moves_except(place, None);
+    }
+
+    fn revive_generic_moves_except(
+        &mut self,
+        place: &Place,
+        overwritten: Option<&BTreeSet<usize>>,
+    ) {
         let moved: Vec<_> = self
             .state
             .generic_moves
             .iter()
-            .filter(|(moved, _)| moved.overlaps(place))
+            .filter(|(moved, _)| {
+                moved.overlaps(place)
+                    && !overwritten.is_some_and(|overwritten| {
+                        Self::covered_by_overwritten(moved, place, overwritten)
+                    })
+            })
             .map(|(moved, ty)| (moved.clone(), ty.clone()))
             .collect();
         for (moved, ty) in moved {
@@ -1013,11 +1044,12 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
-    /// A record literal or update: every field's loans, kept per region slot (A12).
+    /// A record literal or update: every field's loans, kept per region slot (A12, A43).
     #[inline(never)]
     pub(in crate::ownership) fn record_value(
         &mut self,
         expression: &TypedExpr,
+        live: &BTreeSet<usize>,
         during: &BTreeSet<usize>,
     ) -> Result<Value, Diagnostic> {
         let module = self.module;
@@ -1036,6 +1068,59 @@ impl<'a, 'run> Checker<'a, 'run> {
             field_regions.map(|_| vec![BTreeSet::new(); self.region_count(&expression.ty)]);
         let mut result = Value::default();
         let start = self.held.len();
+        if let Some(base) = base.filter(|base| Self::is_place(base)) {
+            let overwritten: BTreeSet<usize> = fields.iter().map(|(index, _)| *index).collect();
+            let mut updates = Vec::with_capacity(fields.len());
+            for (pos, (index, field)) in fields.iter().enumerate() {
+                let mut field_live = live.clone();
+                uses(base, &mut field_live);
+                for (_, remaining) in &fields[pos..] {
+                    uses(remaining, &mut field_live);
+                }
+                let value = self.eval(field, Use::Consume, &field_live)?;
+                self.held.push(value.clone());
+                let mut keep = live.clone();
+                uses(base, &mut keep);
+                for (_, remaining) in &fields[pos + 1..] {
+                    uses(remaining, &mut keep);
+                }
+                self.keep_for_drop(&mut keep);
+                self.retain_live_loans(&keep);
+                updates.push((*index, field, value));
+            }
+            let mut after_fields = live.clone();
+            uses(base, &mut after_fields);
+            let base_value =
+                self.read_record_update_base(base, &expression.ty, &overwritten, &after_fields)?;
+            if let Some(slots) = slots.as_mut() {
+                for (slot, loans) in slots.iter_mut().enumerate() {
+                    loans.extend(self.slot_loans(&base_value, &expression.ty, 1 << slot));
+                }
+            }
+            result.absorb(&base_value);
+            for (index, field, value) in updates {
+                if let (Some(slots), Some(field_regions)) = (slots.as_mut(), field_regions) {
+                    let masks = &field_regions[index];
+                    if masks.len() >= 2 && masks.len() == self.region_count(&field.ty) {
+                        for (inner, mask) in masks.iter().enumerate() {
+                            let loans = self.slot_loans(&value, &field.ty, 1 << inner);
+                            for slot in mask_slots(*mask) {
+                                slots[slot].extend(&loans);
+                            }
+                        }
+                    } else {
+                        let mask = masks.iter().fold(0, |all, mask| all | mask);
+                        for slot in mask_slots(mask) {
+                            slots[slot].extend(&value.loans);
+                        }
+                    }
+                }
+                result.absorb(&value);
+            }
+            self.held.truncate(start);
+            result.regions = slots.map(Vec::into_boxed_slice);
+            return Ok(result);
+        }
         let parts = base
             .map(|base| (None, base))
             .into_iter()
@@ -1073,6 +1158,261 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.held.truncate(start);
         result.regions = slots.map(Vec::into_boxed_slice);
         Ok(result)
+    }
+
+    #[inline(never)]
+    fn read_record_update_base(
+        &mut self,
+        base: &TypedExpr,
+        record_ty: &Type,
+        overwritten: &BTreeSet<usize>,
+        live: &BTreeSet<usize>,
+    ) -> Result<Value, Diagnostic> {
+        let Type::Record(record_id, record_args) = record_ty else {
+            unreachable!("record update requires a record type")
+        };
+        let record_id = *record_id;
+        let field_types = self.module.types().record_fields(record_id, record_args);
+        let field_regions = (self.module.records[record_id].region_count >= 2)
+            .then_some(&self.module.records[record_id].field_regions);
+        let places = self.place(base, live)?;
+        self.note_copy(base, base.span, read_kind(base), true);
+        let mut moving = !self.is_copy(&base.ty);
+        if moving
+            && matches!(
+                base.kind,
+                E::Index(..) | E::ListTail(..) | E::Dereference(_)
+            )
+            && self.require_copy(&base.ty)
+        {
+            moving = false;
+        }
+        if moving && matches!(base.kind, E::Index(..)) {
+            return Err(error(
+                DiagnosticKind::MoveOutOfCollectionElement,
+                "cannot move a non-Copy element out of an array or list; borrow the element instead",
+                base.span,
+            ));
+        }
+        let mut value = Value {
+            closed_result: std::array::from_fn(|index| {
+                places.iter().all(|(place, _)| {
+                    place.fields.is_empty()
+                        && self
+                            .state
+                            .locals
+                            .get(&place.root)
+                            .is_some_and(|(_, value)| value.closed_result[index])
+                })
+            }),
+            ..Value::default()
+        };
+        let single = places.len() == 1;
+        for (place, via) in places {
+            self.revive_generic_moves_except(&place, Some(overwritten));
+            if moving
+                && (!via.is_empty()
+                    || place.fields.contains(&ELEMENT)
+                    || place.through_drop
+                    || self
+                        .active()
+                        .iter()
+                        .any(|id| self.loans[*id].place.overlaps(&place)))
+            {
+                self.require_copy(&base.ty);
+            }
+            moving = !self.is_copy(&base.ty);
+            if moving && place.fields.contains(&ELEMENT) {
+                return Err(error(
+                    DiagnosticKind::MoveOutOfCollectionElement,
+                    "cannot move a non-Copy value out of an array or list element; borrow it instead",
+                    base.span,
+                ));
+            }
+            if moving && !via.is_empty() {
+                return Err(error(
+                    DiagnosticKind::MoveOutOfReferenceBinding,
+                    if via.iter().any(|id| self.loans[*id].view.is_some()) {
+                        "cannot move a non-Copy pattern variable bound through a reference or a collection element; borrow it with 'ref' instead"
+                    } else {
+                        "cannot move a non-Copy value out of a reference"
+                    },
+                    base.span,
+                ));
+            }
+            if moving && place.through_drop {
+                return Err(error(
+                    DiagnosticKind::MoveOutOfDropType,
+                    MOVE_OUT_OF_DROP,
+                    base.span,
+                ));
+            }
+            self.access_except(
+                &place,
+                &via,
+                if moving { Use::Consume } else { Use::Read },
+                base.span,
+                Some(overwritten),
+            )?;
+            let unmoved_fields: Vec<usize> = (0..field_types.len())
+                .filter(|&field| !self.field_moved_whole(&place, field))
+                .collect();
+            let any_unmoved_carries = unmoved_fields
+                .iter()
+                .any(|&field| field_types[field].carries_loans(&self.module.types()));
+            let mut place_value = Value::default();
+            if base.ty.carries_loans(&self.module.types()) && any_unmoved_carries {
+                let whole_stored = if let Some(stored) =
+                    self.stored_value(base, &place, via.is_empty(), &base.ty, single)
+                {
+                    stored
+                } else if self.external.contains(&place.root) {
+                    match self
+                        .slots
+                        .get(&(place.root, place_slot(&place)))
+                        .filter(|slot| !slot.target.is_empty())
+                    {
+                        Some(slot) => {
+                            let mut v = Value::default();
+                            v.hold(slot.target.iter().copied());
+                            v
+                        }
+                        None => Value {
+                            loans: via.clone(),
+                            through: via.clone(),
+                            ..Value::default()
+                        },
+                    }
+                } else {
+                    return Err(error(
+                        DiagnosticKind::NestedBorrowUnsupported,
+                        "nested borrowed values require explicit lifetime parameters, which are not supported",
+                        base.span,
+                    ));
+                };
+                if unmoved_fields.len() == field_types.len() {
+                    place_value = whole_stored;
+                } else if let Some(field_regions) = field_regions {
+                    let mut slots = vec![BTreeSet::new(); self.region_count(&base.ty)];
+                    for &field in &unmoved_fields {
+                        let fty = &field_types[field];
+                        if !fty.carries_loans(&self.module.types()) {
+                            continue;
+                        }
+                        let projected = self.project(
+                            &whole_stored,
+                            &base.ty,
+                            &[ProjectionStep::Field(field)],
+                            fty,
+                        );
+                        let masks = &field_regions[field];
+                        if masks.len() >= 2 && masks.len() == self.region_count(fty) {
+                            for (inner, mask) in masks.iter().enumerate() {
+                                let loans = self.slot_loans(&projected, fty, 1 << inner);
+                                for slot in mask_slots(*mask) {
+                                    slots[slot].extend(&loans);
+                                }
+                            }
+                        } else {
+                            let mask = masks.iter().fold(0, |all, mask| all | mask);
+                            for slot in mask_slots(mask) {
+                                slots[slot].extend(&projected.loans);
+                            }
+                        }
+                        place_value.absorb(&projected);
+                    }
+                    place_value.regions = Some(slots.into_boxed_slice());
+                    place_value.closed_result = whole_stored.closed_result;
+                } else {
+                    place_value = whole_stored;
+                }
+                if moving
+                    && self
+                        .active()
+                        .iter()
+                        .any(|id| !self.loans[*id].parents.is_disjoint(&place_value.loans))
+                {
+                    return Err(error(
+                        DiagnosticKind::MoveReborrowedExclusiveReference,
+                        "cannot move an exclusive reference while it is reborrowed",
+                        base.span,
+                    ));
+                }
+            }
+            for &field in overwritten {
+                if !unmoved_fields.contains(&field) {
+                    continue;
+                }
+                let fty = &field_types[field];
+                let dropped_field = if self.region_count(&base.ty) >= 2 {
+                    self.project(&place_value, &base.ty, &[ProjectionStep::Field(field)], fty)
+                } else {
+                    Value {
+                        regions: None,
+                        ..place_value.clone()
+                    }
+                };
+                if self.dropped.is_some() && !dropped_field.loans.is_empty() && self.drop_runs(fty)
+                {
+                    self.dropped
+                        .as_mut()
+                        .expect("checked above")
+                        .extend(&dropped_field.loans);
+                }
+                if self.facts.drops_write
+                    && self.tracks_stores()
+                    && (!dropped_field.loans.is_empty()
+                        || (self.facts.owned_sinks
+                            && self.runs_drop_code(fty)
+                            && self.drop_hidden(fty).itself))
+                {
+                    let drop_span = self.drop_site.unwrap_or(base.span);
+                    self.drop_stores(&dropped_field, fty, drop_span, Some(base), Some(base));
+                }
+            }
+            join(&mut value, place_value.clone());
+            if moving {
+                self.state.moved.retain(|moved, _| {
+                    !(moved.root == place.root
+                        && moved.fields.len() > place.fields.len()
+                        && moved.fields.starts_with(&place.fields))
+                });
+                self.state.moved.insert(place.clone(), base.span);
+                if place.fields.is_empty() {
+                    self.state.moved_always.insert(place.root);
+                }
+                if !self.handed.is_empty() {
+                    let places: Vec<Place> = place_value
+                        .loans
+                        .iter()
+                        .map(|loan| self.loans[*loan].place.clone())
+                        .collect();
+                    for place in &places {
+                        self.overwrite_handed(place);
+                    }
+                }
+                self.event(place.root, EventKind::Move, base.span, Some(&base.ty));
+                if self.infer {
+                    self.state.generic_moves.retain(|moved, _| {
+                        !(moved.root == place.root
+                            && moved.fields.len() > place.fields.len()
+                            && moved.fields.starts_with(&place.fields))
+                    });
+                    self.state
+                        .generic_moves
+                        .insert(place.clone(), base.ty.clone());
+                }
+                if place.fields.is_empty() {
+                    self.state
+                        .locals
+                        .get_mut(&place.root)
+                        .unwrap()
+                        .1
+                        .clear_loans();
+                }
+            }
+        }
+        Ok(value)
     }
 
     /// Adds to a direct call's result the loans of `argument` that its named result regions select.
@@ -1224,8 +1564,19 @@ impl<'a, 'run> Checker<'a, 'run> {
         usage: Use,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        self.access_except(place, via, usage, span, None)
+    }
+
+    pub(in crate::ownership) fn access_except(
+        &mut self,
+        place: &Place,
+        via: &BTreeSet<usize>,
+        usage: Use,
+        span: Span,
+        overwritten: Option<&BTreeSet<usize>>,
+    ) -> Result<(), Diagnostic> {
         if usage != Use::Write {
-            self.revive_generic_moves(place);
+            self.revive_generic_moves_except(place, overwritten);
         }
         if matches!(usage, Use::MutBorrow | Use::Write) && !self.state.block_shares.is_empty() {
             self.forget_block_share(place.root);
@@ -1238,7 +1589,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .state
                 .moved
                 .iter()
-                .filter(|(moved, _)| moved.overlaps(place))
+                .filter(|(moved, _)| {
+                    moved.overlaps(place)
+                        && !overwritten.is_some_and(|overwritten| {
+                            Self::covered_by_overwritten(moved, place, overwritten)
+                        })
+                })
                 .max_by_key(|(_, origin)| (origin.start, origin.end))
                 .map(|(moved, origin)| (moved.clone(), *origin))
         {
@@ -10798,7 +11154,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         expression.span,
                     ));
                 }
-                result = self.record_value(expression, &during)?;
+                result = self.record_value(expression, live, &during)?;
             }
             E::Array(elements)
             | E::List(elements)
