@@ -173,6 +173,11 @@ fn net_primitives_are_private_to_std() {
         "Net.__read",
         "Net.__read_into",
         "Net.__write",
+        "Net.__open_ctx",
+        "Net.__accept_ctx",
+        "Net.__read_ctx",
+        "Net.__read_into_ctx",
+        "Net.__write_ctx",
         "Net.__close",
         "Net.__option",
         "Net.__classify",
@@ -408,6 +413,17 @@ fn types_the_phase_one_api() {
     let write_slice: Net.TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_slice
     let set_nodelay: Net.TcpStream -> bool -> IO<Result<unit, Os.Error>> = Net.set_nodelay
     let nodelay: Net.TcpStream -> IO<Result<bool, Os.Error>> = Net.nodelay
+    let set_keepalive: Net.TcpStream -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.set_keepalive
+    let def_listen: Net.ListenOptions = Net.default_listen_options()
+    let bind_with: Net.ListenOptions -> Net.Address -> IO<Result<Net.TcpListener, Os.Error>> = Net.bind_with
+    let connect_ctx: Net.Address -> ref Context -> Result<Net.TcpStream, Os.Error> = Net.connect_ctx
+    let accept_ctx: Net.TcpListener -> ref Context -> Result<Net.TcpStream, Os.Error> = Net.accept_ctx
+    let read_ctx: Net.TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error> = Net.read_ctx
+    let read_into_ctx: Net.TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error> = Net.read_into_ctx
+    let write_ctx: Net.TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_ctx
+    let write_slice_ctx: Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_slice_ctx
+    let recv_from_ctx: Net.UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Net.Address), Os.Error> = Net.recv_from_ctx
+    let _ = (def_listen, set_keepalive, bind_with, connect_ctx, accept_ctx, read_ctx, read_into_ctx, write_ctx, write_slice_ctx, recv_from_ctx)
     let shutdown: Net.TcpStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown
     let close: Net.TcpStream -> IO<Result<unit, Os.Error>> = Net.close
     let local: Net.TcpStream -> Net.Address = Net.stream_local_addr
@@ -1067,6 +1083,182 @@ def main :: unit -> i32 = \() ->
         assert_eq!(
             String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
             "e22-ok allocs=0 bytes=0\n",
+            "{opt}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn e25_listen_options_keepalive_and_context_cancel() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("tsuzuri-net-e25-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let main_source = r#"def is_invalid :: own Os.Error -> bool
+fn is_invalid err =
+    match err.kind with
+    | Os.InvalidInput -> true
+    | _ -> false
+
+def is_interrupted :: own Os.Error -> bool
+fn is_interrupted err =
+    match err.kind with
+    | Os.Interrupted -> true
+    | _ -> false
+
+def main :: Array<string> -> i32 = \args ->
+    let is_windows = args.length > 0 && args[0] == "win32"
+    let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    assert (Net.default_listen_options() == Net.ListenOptions { backlog: 1024, reuse_port: false })
+
+    // 1. ListenOptions validation and Windows port-hijacking protection
+    let! bad0 = Net.bind_with (Net.ListenOptions { backlog: 0, reuse_port: false }) loopback
+    match bad0 with
+    | Result.Error e -> assert (is_invalid e && e.code == 0i32)
+    | Result.Ok _ -> assert false
+
+    if is_windows then
+        let! rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+        match rp with
+        | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+        | Result.Ok _ -> assert false
+    else
+        let! rp1 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+        let l1 = Result.get rp1
+        let! rp2 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) (Net.local_addr l1)
+        let l2 = Result.get rp2
+        let! _ = Net.close_listener l2
+        let! _ = Net.close_listener l1
+        ()
+
+    // 2. Keep-Alive + zero-alloc read_into_ctx / write_slice_ctx + pre-cancelled Context leaves unread bytes intact
+    let! bound = Net.bind_with (Net.ListenOptions { backlog: 512, reuse_port: false }) loopback
+    let listener = Result.get bound
+    let root = Context.background ()
+    let active = Context.with_timeout root (10 * Time.second())
+    let client = Result.get (Net.connect_ctx (Net.local_addr listener) active)
+    let server = Result.get (Net.accept_ctx listener active)
+
+    let! ka_ok = Net.set_keepalive client (Maybe.Some 5000)
+    let! ka_sub = Net.set_keepalive client (Maybe.Some 100)
+    let! ka_off = Net.set_keepalive client Maybe.None
+    let! ka_bad0 = Net.set_keepalive client (Maybe.Some 0)
+    let! ka_badn = Net.set_keepalive client (Maybe.Some (-1))
+    assert (Result.is_ok (ref ka_ok) && Result.is_ok (ref ka_sub) && Result.is_ok (ref ka_off))
+    match ka_bad0 with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match ka_badn with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+
+    // Seed 2 bytes into server's kernel recv buffer; pre-cancelled Context must NOT consume them!
+    assert (Result.is_ok (ref (Net.write_ctx client [55ubyte, 66ubyte] active)))
+    let! _ = Time.sleep_ms 10
+    let canceled = Context.with_cancel root
+    Context.cancel canceled
+    let mut rbuf = Array.init 16 (\_ -> 0ubyte)
+    match Net.read_into_ctx server (ref mut rbuf[0..]) canceled with
+    | Result.Error e -> assert (is_interrupted e && e.code == 0i32)
+    | Result.Ok _ -> assert false
+    // Now active read_ctx reads both seeded bytes intact!
+    let mut seeded = [0ubyte, 0ubyte]
+    let mut seeded_got = 0
+    while seeded_got < 2 do
+        let chunk = Result.get (Net.read_ctx server (2 - seeded_got) active)
+        assert (chunk.length > 0)
+        for i in 0 ..< chunk.length do
+            Array.set (seeded_got + i) chunk[i] (ref mut seeded)
+        seeded_got = seeded_got + chunk.length
+    assert (seeded[0] == 55ubyte && seeded[1] == 66ubyte)
+
+    // Zero heap allocations across 200 round-trips of write_slice_ctx + read_into_ctx
+    let send_buf = Array.init 16 (\i -> (i + 1) as ubyte)
+    let snap = Alloc.snapshot ()
+    for _round in 0 ..< 200 do
+        assert (Result.is_ok (ref (Net.write_slice_ctx client (ref send_buf) active)))
+        let mut got = 0
+        while got < 16 do
+            match Net.read_into_ctx server (ref mut rbuf[got..<16]) active with
+            | Result.Ok n ->
+                assert (n > 0)
+                got = got + n
+            | Result.Error _ -> assert false
+    let used = Alloc.since snap
+    assert (used.allocs == 0 && used.bytes == 0)
+
+    // 3. Context.cancel from another tzroutine wakes blocked accept_ctx & read_into_ctx promptly without closing sockets
+    let c_ctx = Context.with_cancel root
+    let c_cancel = Context.share c_ctx
+    let ready: Channel<unit> = Channel.make 1
+    let ready_tx = Channel.share ready
+    let done: Channel<bool> = Channel.make 1
+    let done_tx = Channel.share done
+    tzroutine {
+        Channel.send ready_tx ()
+        match Net.accept_ctx listener c_ctx with
+        | Result.Error e -> Channel.send done_tx (is_interrupted e)
+        | Result.Ok _ -> Channel.send done_tx false
+    }
+    let _ = Channel.recv ready
+    Time.sleep (15 * Time.millisecond())
+    Context.cancel c_cancel
+    assert (Maybe.get (Channel.recv done))
+
+    // Listener still accepts after cancellation!
+    let c3 = Result.get (Net.connect_ctx (Net.local_addr listener) active)
+    let s3 = Result.get (Net.accept_ctx listener active)
+    let! _ = Net.close c3
+    let! _ = Net.close s3
+
+    // Expired deadline Context yields TimedOut
+    let expired = Context.with_deadline root 0
+    match Net.read_into_ctx server (ref mut rbuf[0..]) expired with
+    | Result.Error e -> assert (Net.error_kind e == Net.TimedOut)
+    | Result.Ok _ -> assert false
+
+    let! _ = Net.close client
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    do! IO.writeln $"e25-ok allocs={used.allocs}"
+    0
+"#;
+    let project = root.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Main.tz"), main_source).unwrap();
+    let arg = if cfg!(windows) { "win32" } else { "posix" };
+    for opt in ["-O0", "-O3"] {
+        let exe = root.join(format!("e25{opt}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                project.to_str().unwrap(),
+                opt,
+                "--allocator",
+                "counting",
+                "--no-cache",
+                "-o",
+            ])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = Command::new(&exe)
+            .arg(arg)
+            .env("TSUZURI_MAXPROCS", "4")
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
+            "e25-ok allocs=0\n",
             "{opt}"
         );
     }

@@ -177,6 +177,11 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
             "read",
             "read_into",
             "write",
+            "open_ctx",
+            "accept_ctx",
+            "read_ctx",
+            "read_into_ctx",
+            "write_ctx",
             "close",
             "option",
             "classify",
@@ -237,7 +242,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
             ("File.tz", 6),
             ("Gpu.tz", 9),
             ("IO.tc", 2),
-            ("Net.tz", 15),
+            ("Net.tz", 23),
             ("Process.tz", 1),
             ("Random.tz", 1),
             ("TensorIO.tz", 1),
@@ -250,7 +255,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
         "a std file reaches the host in a new place; update appendix A of E15, the table of \
          src/capabilities.rs and tests/fixtures/capabilities/std-table.txt"
     );
-    assert_eq!(found.values().sum::<usize>(), 50);
+    assert_eq!(found.values().sum::<usize>(), 58);
 }
 
 /// The projects of the corpus: every fixture and example with a `Main.tz`.
@@ -312,8 +317,11 @@ fn std_table_file_lists_the_88_functions() {
     // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file;
     // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares; M12 added
     // Gpu.surface, Gpu.resize and Gpu.present; E27 added File.stdin, File.stdout and File.stderr (stdio);
-    // E22 added `Net.read_into`, `Net.write_slice`, `Net.set_nodelay`, and `Net.nodelay`.
-    assert_eq!(lines.len(), 126);
+    // E22 added `Net.read_into`, `Net.write_slice`, `Net.set_nodelay`, and `Net.nodelay`;
+    // E25 added `Net.accept_ctx`, `Net.bind_with`, `Net.connect_ctx`, `Net.read_ctx`,
+    // `Net.read_into_ctx`, `Net.recv_from_ctx`, `Net.set_keepalive`, `Net.with_listener_with`,
+    // `Net.write_ctx`, and `Net.write_slice_ctx`.
+    assert_eq!(lines.len(), 136);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {

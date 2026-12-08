@@ -261,13 +261,21 @@ impl FunctionEmitter<'_, '_> {
     /// returns bytes read (`0..=buffer.length`) or the negated status, `Net.__option` returns `0`/`1` or
     /// the negated status, and `Net.__classify` an index below 7.
     pub(super) fn net_builtin(&mut self, builtin: Builtin, signature: &Type) -> String {
+        let Type::Function(parameter_types, _) = signature else {
+            unreachable!("a builtin has function type")
+        };
         let (name, parameters) = match builtin {
             Builtin::NetResolve => ("resolve", "ptr, ptr, i64, i64"),
             Builtin::NetOpen => ("open", "ptr, i32, i64, i64, i64, i64"),
+            Builtin::NetOpenCtx => ("open_ctx", "ptr, i32, i64, i64, i64, ptr"),
             Builtin::NetAccept => ("accept", "ptr, i64, i64"),
+            Builtin::NetAcceptCtx => ("accept_ctx", "ptr, i64, ptr"),
             Builtin::NetRead => ("read", "ptr, i32, i64, i64, i64"),
+            Builtin::NetReadCtx => ("read_ctx", "ptr, i32, i64, i64, ptr"),
             Builtin::NetReadInto => ("read_into", "i64, ptr, i64, i64"),
+            Builtin::NetReadIntoCtx => ("read_into_ctx", "i64, ptr, i64, ptr"),
             Builtin::NetWrite => ("write", "i32, i64, ptr, i64, i64, i64, i64, i64"),
+            Builtin::NetWriteCtx => ("write_ctx", "i32, i64, ptr, i64, i64, i64, i64, ptr"),
             Builtin::NetClose => ("close", "i32, i64"),
             Builtin::NetOption => ("option", "i32, i64, i64"),
             Builtin::NetClassify => ("classify", "i32"),
@@ -275,9 +283,43 @@ impl FunctionEmitter<'_, '_> {
         };
         self.intrinsics
             .insert(format!("declare i64 @tsuzuri_net_{name}({parameters})"));
+        let is_ctx = matches!(
+            builtin,
+            Builtin::NetOpenCtx
+                | Builtin::NetAcceptCtx
+                | Builtin::NetReadCtx
+                | Builtin::NetReadIntoCtx
+                | Builtin::NetWriteCtx
+        );
+        let ctx_ptr = is_ctx.then(|| {
+            let last = parameter_types.len() - 1;
+            let Type::Reference(record, false) = &parameter_types[last] else {
+                unreachable!("a Net *_ctx builtin takes ref Context last")
+            };
+            let ptr = self.channel_block(record, &format!("%arg{last}")).0;
+            if self.globals.wasm {
+                self.intrinsics
+                    .insert("declare void @tsuzuri_net_ctx_wake(ptr, i32)".into());
+                self.intrinsics.insert(
+                    "define internal void @tz.net.ctx_wake.thunk(ptr %ctx, i32 %why) {\nentry:\n  call void @tsuzuri_net_ctx_wake(ptr %ctx, i32 %why)\n  ret void\n}".into(),
+                );
+                self.intrinsics
+                    .insert("declare void @tsuzuri_tz_ctx_precheck(ptr, ptr)".into());
+                self.instruction(format!(
+                    "call void @tsuzuri_tz_ctx_precheck(ptr {ptr}, ptr @tz.net.ctx_wake.thunk)"
+                ));
+            }
+            ptr
+        });
         let owned = matches!(
             builtin,
-            Builtin::NetResolve | Builtin::NetOpen | Builtin::NetAccept | Builtin::NetRead
+            Builtin::NetResolve
+                | Builtin::NetOpen
+                | Builtin::NetOpenCtx
+                | Builtin::NetAccept
+                | Builtin::NetAcceptCtx
+                | Builtin::NetRead
+                | Builtin::NetReadCtx
         );
         let bytes = Type::Array(Box::new(Type::Integer(8, false)));
         let slot = owned.then(|| self.host_result_slot(&bytes));
@@ -296,6 +338,11 @@ impl FunctionEmitter<'_, '_> {
                 "call i64 @tsuzuri_net_open(ptr {}, i32 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4)",
                 slot.as_ref().unwrap()
             ),
+            Builtin::NetOpenCtx => format!(
+                "call i64 @tsuzuri_net_open_ctx(ptr {}, i32 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, ptr {})",
+                slot.as_ref().unwrap(),
+                ctx_ptr.as_ref().unwrap()
+            ),
             Builtin::NetAccept => self.waiting_call(
                 "accept",
                 slot.as_ref().unwrap(),
@@ -303,12 +350,22 @@ impl FunctionEmitter<'_, '_> {
                 "ptr, i64",
                 "%arg1",
             ),
+            Builtin::NetAcceptCtx => format!(
+                "call i64 @tsuzuri_net_accept_ctx(ptr {}, i64 %arg0, ptr {})",
+                slot.as_ref().unwrap(),
+                ctx_ptr.as_ref().unwrap()
+            ),
             Builtin::NetRead => self.waiting_call(
                 "read",
                 slot.as_ref().unwrap(),
                 "i32 %arg0, i64 %arg1, i64 %arg2",
                 "ptr, i32, i64, i64",
                 "%arg3",
+            ),
+            Builtin::NetReadCtx => format!(
+                "call i64 @tsuzuri_net_read_ctx(ptr {}, i32 %arg0, i64 %arg1, i64 %arg2, ptr {})",
+                slot.as_ref().unwrap(),
+                ctx_ptr.as_ref().unwrap()
             ),
             Builtin::NetReadInto => {
                 // An exclusive byte slice is passed by value as its `%tz.array` descriptor `{ ptr, i64 }`.
@@ -319,12 +376,29 @@ impl FunctionEmitter<'_, '_> {
                     "call i64 @tsuzuri_net_read_into(i64 %arg0, ptr {data}, i64 {length}, i64 %arg2)"
                 )
             }
+            Builtin::NetReadIntoCtx => {
+                let data = self.value("extractvalue %tz.array %arg1, 0");
+                let length = self.value("extractvalue %tz.array %arg1, 1");
+                read_into_length = Some(length.clone());
+                format!(
+                    "call i64 @tsuzuri_net_read_into_ctx(i64 %arg0, ptr {data}, i64 {length}, ptr {})",
+                    ctx_ptr.as_ref().unwrap()
+                )
+            }
             Builtin::NetWrite => {
                 // A shared array is passed as its descriptor, not as a pointer to it.
                 let data = self.value("extractvalue %tz.array %arg2, 0");
                 let length = self.value("extractvalue %tz.array %arg2, 1");
                 format!(
                     "call i64 @tsuzuri_net_{name}(i32 %arg0, i64 %arg1, ptr {data}, i64 {length}, i64 %arg3, i64 %arg4, i64 %arg5, i64 %arg6)"
+                )
+            }
+            Builtin::NetWriteCtx => {
+                let data = self.value("extractvalue %tz.array %arg2, 0");
+                let length = self.value("extractvalue %tz.array %arg2, 1");
+                format!(
+                    "call i64 @tsuzuri_net_write_ctx(i32 %arg0, i64 %arg1, ptr {data}, i64 {length}, i64 %arg3, i64 %arg4, i64 %arg5, ptr {})",
+                    ctx_ptr.as_ref().unwrap()
                 )
             }
             Builtin::NetClose => "call i64 @tsuzuri_net_close(i32 %arg0, i64 %arg1)".to_owned(),
@@ -342,7 +416,13 @@ impl FunctionEmitter<'_, '_> {
         // A handle, count, or option flag is not an error status; only the negated status of a failure is checked.
         let status = if matches!(
             builtin,
-            Builtin::NetOpen | Builtin::NetAccept | Builtin::NetReadInto | Builtin::NetOption
+            Builtin::NetOpen
+                | Builtin::NetOpenCtx
+                | Builtin::NetAccept
+                | Builtin::NetAcceptCtx
+                | Builtin::NetReadInto
+                | Builtin::NetReadIntoCtx
+                | Builtin::NetOption
         ) {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let negated = self.value(format!("sub i64 0, {result}"));
@@ -374,11 +454,7 @@ impl FunctionEmitter<'_, '_> {
             return result;
         };
         let value = self.read_host_result(&bytes, &slot);
-        let arguments = match builtin {
-            Builtin::NetResolve | Builtin::NetAccept => 2,
-            Builtin::NetOpen => 5,
-            _ => 4,
-        };
+        let arguments = parameter_types.len();
         let result_type = self.ty(&signature.after_arguments(arguments));
         let tuple = self.value(format!(
             "insertvalue {result_type} zeroinitializer, i64 {result}, 0"

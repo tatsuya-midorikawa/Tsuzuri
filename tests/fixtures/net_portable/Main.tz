@@ -449,6 +449,81 @@ fn run_buffer_io _unit = IO {
 		do! say (count_text dead_r + " | " + count_text dead_r0 + " | " + unit_text dead_w + " | " + unit_text dead_sn + " | " + bool_text dead_gn)
 }
 
+/// E25: `ListenOptions` / `bind_with` / `with_listener_with`, `set_keepalive`, and `Context`-aware I/O.
+def run_e25 :: own unit -> IO<unit>
+fn run_e25 _unit = IO {
+	let def_opts = Net.default_listen_options()
+	let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+	let! bad_backlog0 = Net.bind_with (Net.ListenOptions { backlog: 0, reuse_port: false }) loopback
+	let! bad_backlog_neg = Net.bind_with (Net.ListenOptions { backlog: -5, reuse_port: false }) loopback
+	let! with_port = Net.with_listener_with def_opts loopback (\l -> IO.pure (Net.port (Net.local_addr l)))
+	let with_ok = match with_port with | Result.Ok p -> p > 0 | Result.Error _ -> false
+	let! bound = Net.bind_with (Net.ListenOptions { backlog: 2048, reuse_port: false }) loopback
+	let listener = Result.get bound
+	let addr = Net.local_addr listener
+	let root = Context.background ()
+	let pre_cancel = Context.with_cancel root
+	Context.cancel pre_cancel
+	let pre_c = Net.connect_ctx addr pre_cancel
+	let pre_a = Net.accept_ctx listener pre_cancel
+	let active = Context.with_timeout root (5 * Time.second())
+	let c_res = Net.connect_ctx addr active
+	let client = Result.get c_res
+	let a_res = Net.accept_ctx listener active
+	let server = Result.get a_res
+	let! ka_on = Net.set_keepalive client (Maybe.Some 5000)
+	let! ka_sub = Net.set_keepalive client (Maybe.Some 250)
+	let! ka_off = Net.set_keepalive client Maybe.None
+	let! ka_bad0 = Net.set_keepalive client (Maybe.Some 0)
+	let! ka_bad_neg = Net.set_keepalive client (Maybe.Some (-1))
+	let w1 = Net.write_ctx client (Utf8String.to_bytes u8"ab") active
+	let mut r1_len = 0
+	let mut r1_ok = true
+	while r1_ok && r1_len < 2 do
+		match Net.read_ctx server (2 - r1_len) active with
+		| Result.Ok bs -> if bs.length <= 0 then r1_ok = false else r1_len = r1_len + bs.length
+		| Result.Error _ -> r1_ok = false
+	if !r1_ok then r1_len = -1
+	let slice_payload = Utf8String.to_bytes u8"cd"
+	let w2 = Net.write_slice_ctx client (ref slice_payload) active
+	let mut rbuf = [0ubyte, 0ubyte]
+	let mut r2_len = 0
+	let mut r2_err: Maybe<Os.Error> = Maybe.None
+	while Maybe.is_none (ref r2_err) && r2_len < 2 do
+		match Net.read_into_ctx server (ref mut rbuf[r2_len..<2]) active with
+		| Result.Ok n ->
+			if n <= 0 then r2_err = Maybe.Some (Os.Error { kind: Os.Other, code: 0i32 })
+			else r2_len = r2_len + n
+		| Result.Error e -> r2_err = Maybe.Some e
+	let r2: Result<i64, Os.Error> = match r2_err with | Maybe.Some e -> Result.Error e | Maybe.None -> Result.Ok r2_len
+	let short_ctx = Context.with_timeout root (25 * Time.millisecond())
+	let timed_r = Net.read_into_ctx server (ref mut rbuf[0..]) short_ctx
+	let w3 = Net.write_slice_ctx server (ref slice_payload) active
+	let mut r3_len = 0
+	let mut r3_ok = true
+	while r3_ok && r3_len < 2 do
+		match Net.read_ctx client (2 - r3_len) active with
+		| Result.Ok bs -> if bs.length <= 0 then r3_ok = false else r3_len = r3_len + bs.length
+		| Result.Error _ -> r3_ok = false
+	if !r3_ok then r3_len = -1
+	let! udp_bound = Net.bind_udp loopback
+	let udp = Result.get udp_bound
+	let udp_cancel = Context.with_cancel root
+	Context.cancel udp_cancel
+	let udp_pre = Net.recv_from_ctx udp 16 udp_cancel
+	let! _cl_u = Net.close_udp udp
+	let! _cl_c = Net.close client
+	let! _cl_s = Net.close server
+	let! _cl_l = Net.close_listener listener
+	let! ka_dead = Net.set_keepalive client (Maybe.Some 5000)
+	let pre_c_k = match pre_c with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
+	let pre_a_k = match pre_a with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
+	let udp_pre_k = match udp_pre with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
+	do! say ("backlog: " + to_string def_opts.backlog + " " + to_string def_opts.reuse_port + " " + to_string with_ok + " | " + (match bad_backlog0 with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | " + (match bad_backlog_neg with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"))
+	do! say ("keepalive: " + unit_text ka_on + " " + unit_text ka_sub + " " + unit_text ka_off + " | " + unit_text ka_bad0 + " | " + unit_text ka_bad_neg + " | " + unit_text ka_dead)
+	do! say ("ctx: " + pre_c_k + " | " + pre_a_k + " | " + udp_pre_k + " | " + unit_text w1 + " " + to_string r1_len + " " + unit_text w2 + " " + count_text r2 + " " + count_text timed_r + " " + unit_text w3 + " " + to_string r3_len)
+}
+
 def run_case :: ref string -> own Net.Address -> IO<unit>
 fn run_case name address =
 	match deref name with
@@ -465,6 +540,7 @@ fn run_case name address =
 	| "shutdown" -> run_shutdown ()
 	| "stale" -> run_stale address
 	| "buffer_io" -> run_buffer_io ()
+	| "e25" -> run_e25 ()
 	| _ -> say "unknown case"
 
 /// The case name, the port of the peer, and the peer's host come on three lines of the standard input.

@@ -607,6 +607,94 @@ console.log("leaked " + await loaded.exports.leak(0n));
       }
       await pause(20);
     }
+
+    // E25 on wasm32 (`--wasm-feature jspi --wasm-feature net`): `bind_with`, `set_keepalive`, and `Context` cancel
+    // waking suspended `accept_ctx` and `read_into_ctx` without destroying the sockets.
+    await check("e25_ctx_and_options", async () => {
+      const e25Dir = join(root, "e25-wasm");
+      mkdirSync(e25Dir, { recursive: true });
+      writeFileSync(join(e25Dir, "Main.tz"), `export def run_e25_wasm :: i64 -> i64
+fn run_e25_wasm _unused =
+    let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let! bad_rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+    assert (Result.is_error (ref bad_rp))
+    let! bound = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: false }) loopback
+    let listener = Result.get bound
+    let addr = Net.local_addr listener
+    let root = Context.background ()
+    let ctx = Context.with_cancel root
+    let canceller = Context.share ctx
+    let started: Channel<unit> = Channel.make 1
+    let started_tx = Channel.share started
+    let out: Channel<i64> = Channel.make 1
+    let out_tx = Channel.share out
+    tzroutine {
+        Channel.send started_tx ()
+        match Net.accept_ctx listener ctx with
+        | Result.Error e ->
+            match e.kind with
+            | Os.Interrupted -> Channel.send out_tx 1
+            | _ -> Channel.send out_tx (-1)
+        | Result.Ok _ -> Channel.send out_tx (-2)
+    }
+    let _ = Channel.recv started
+    Time.sleep (15 * Time.millisecond())
+    Context.cancel canceller
+    let step1 = Maybe.get (Channel.recv out)
+    assert (step1 == 1)
+    // Listener remains open after accept_ctx cancellation
+    let active = Context.with_timeout root (5 * Time.second())
+    let client = Result.get (Net.connect_ctx addr active)
+    let server = Result.get (Net.accept_ctx listener active)
+    let! ka1 = Net.set_keepalive client (Maybe.Some 5000)
+    let! ka2 = Net.set_keepalive client Maybe.None
+    assert (Result.is_ok (ref ka1) && Result.is_ok (ref ka2))
+    let rctx = Context.with_cancel root
+    let rcancel = Context.share rctx
+    let rstarted: Channel<unit> = Channel.make 1
+    let rstarted_tx = Channel.share rstarted
+    let rout: Channel<i64> = Channel.make 1
+    let rout_tx = Channel.share rout
+    tzroutine {
+        let mut buf = [0ubyte, 0ubyte]
+        Channel.send rstarted_tx ()
+        match Net.read_into_ctx server (ref mut buf[0..]) rctx with
+        | Result.Error e ->
+            match e.kind with
+            | Os.Interrupted -> Channel.send rout_tx 2
+            | _ -> Channel.send rout_tx (-3)
+        | Result.Ok _ -> Channel.send rout_tx (-4)
+    }
+    let _ = Channel.recv rstarted
+    Time.sleep (15 * Time.millisecond())
+    Context.cancel rcancel
+    assert (Maybe.get (Channel.recv rout) == 2)
+    // Stream remains open after read_into_ctx cancellation
+    let payload = [7ubyte, 9ubyte]
+    assert (Result.is_ok (ref (Net.write_slice_ctx client (ref payload) active)))
+    let mut got = [0ubyte, 0ubyte]
+    let mut got_len = 0
+    while got_len < 2 do
+        let chunk = Result.get (Net.read_ctx server (2 - got_len) active)
+        assert (chunk.length > 0)
+        for i in 0 ..< chunk.length do
+            Array.set (got_len + i) chunk[i] (ref mut got)
+        got_len = got_len + chunk.length
+    let! _ = Net.close client
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    (got[0] as i64) * 10 + (got[1] as i64)
+`);
+      for (const optimization of ["-O0", "-O3"]) {
+        level = optimization;
+        const w = join(root, `e25${optimization}.wasm`);
+        const g = join(root, `e25${optimization}.mjs`);
+        execute(["build", e25Dir, "--target", "wasm32", ...features, optimization, "-o", w]);
+        execute(["build", e25Dir, "--target", "wasm32", ...features, optimization, "--emit", "bindings-js", "-o", g]);
+        const inst = await (await import(`${pathToFileURL(g).href}?e25${optimization}`)).load(readFileSync(w));
+        assert.equal(await within(inst.exports.run_e25_wasm(0n), "run_e25_wasm to finish", callWait), 79n);
+      }
+    });
     assert.deepEqual(failures, [], `Net wasm cases that failed: ${failures.join(", ")}`);
     console.log("Net wasm: sockets on Node.js through JSPI passed at -O0 and -O3");
   }

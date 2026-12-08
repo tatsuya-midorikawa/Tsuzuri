@@ -2314,6 +2314,11 @@ impl Checker<'_> {
                 | Builtin::NetRead
                 | Builtin::NetReadInto
                 | Builtin::NetWrite
+                | Builtin::NetOpenCtx
+                | Builtin::NetAcceptCtx
+                | Builtin::NetReadCtx
+                | Builtin::NetReadIntoCtx
+                | Builtin::NetWriteCtx
                 | Builtin::NetClose
                 | Builtin::NetOption
                 | Builtin::NetClassify

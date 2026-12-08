@@ -152,7 +152,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Net",
         names: &["Net"],
         aliases: &[],
-        uses: &[],
+        uses: &["Context"],
     },
     OptIn {
         module: "Atomic",
@@ -986,7 +986,7 @@ mod tests {
         // TZ13: no std builder has an alias any more, so `async { }` loads nothing (it is E1040).
         assert_eq!(
             loaded("let _ = async { return 1 }\nlet x = Net.bind"),
-            ["Net"]
+            ["Channel", "Net", "Context"]
         );
         // The load order is the embedded order.
         let all = sources_for(OPT_IN.iter().map(|module| module.module));

@@ -343,30 +343,6 @@ try {
       wasiModule,
     ]);
     assert.equal(wasiRun.stdout, 'hi\n');
-    const channelDir = path.join(ubsanDir, 'wasm-channel-o0');
-    await mkdir(channelDir);
-    await writeFile(path.join(channelDir, 'Main.tz'), [
-      'export def answer :: i64 -> i64 = \\x ->',
-      '    let ch: Channel<i64> = Channel.make 1',
-      '    let _ = Channel.send ch x',
-      '    match Channel.recv ch with',
-      '    | Maybe.Some v -> v',
-      '    | Maybe.None -> -1',
-      '',
-      'test "channel" =',
-      '    assert (answer 3 == 3)',
-      '',
-    ].join('\n'));
-    let nodeBinDir = path.dirname(process.execPath);
-    if (process.platform !== 'win32') {
-      nodeBinDir = path.join(ubsanDir, 'node-only');
-      await mkdir(nodeBinDir);
-      await symlink(process.execPath, path.join(nodeBinDir, 'node'));
-    }
-    const channelTest = run(compiler, ['test', channelDir, '--target', 'wasm32', '--json'], {
-      env: { ...environment, PATH: `${environment.PATH}${path.delimiter}${nodeBinDir}` },
-    });
-    assert.match(channelTest.stdout, /"passed":1,"failed":0,"ignored":0/);
     if (process.platform === 'linux') {
       const linuxObjDir = path.join(ubsanDir, 'linux-obj-o0');
       await mkdir(linuxObjDir);
@@ -385,8 +361,33 @@ try {
       run(launcher, ['-O2', linuxHostC, linuxObj, '-o', linuxHostExe]);
       assert.equal(run(linuxHostExe, []).stdout, 'hi\n');
     }
-    console.log('Bundled Debug UBSan trap: C -O0/-O2 link, trap exit, -O2 parity, wasm32 -O0 WASI and Channel passed.');
+    console.log('Bundled Debug UBSan trap: C -O0/-O2 link, trap exit, -O2 parity, and wasm32 -O0 WASI passed.');
   }
+  const channelDir = path.join(ubsanDir, 'wasm-channel-o0');
+  await mkdir(channelDir);
+  await writeFile(path.join(channelDir, 'Main.tz'), [
+    'export def answer :: i64 -> i64 = \\x ->',
+    '    let ch: Channel<i64> = Channel.make 1',
+    '    let _ = Channel.send ch x',
+    '    match Channel.recv ch with',
+    '    | Maybe.Some v -> v',
+    '    | Maybe.None -> -1',
+    '',
+    'test "channel" =',
+    '    assert (answer 3 == 3)',
+    '',
+  ].join('\n'));
+  let nodeBinDir = path.dirname(process.execPath);
+  if (process.platform !== 'win32') {
+    nodeBinDir = path.join(ubsanDir, 'node-only');
+    await mkdir(nodeBinDir);
+    await symlink(process.execPath, path.join(nodeBinDir, 'node'));
+  }
+  const channelTest = run(compiler, ['test', channelDir, '--target', 'wasm32', '--json'], {
+    env: { ...environment, PATH: `${environment.PATH}${path.delimiter}${nodeBinDir}` },
+  });
+  assert.match(channelTest.stdout, /"passed":1,"failed":0,"ignored":0/);
+  console.log('Bundled wasm32 freestanding tzroutine (Channel) passed.');
   if (!discover) {
     // G51: building the prebuilt runtime objects twice in differently named staging directories with isolated Zig
     // caches must produce byte-identical objects and share/runtime/manifest.json on every supported host.
