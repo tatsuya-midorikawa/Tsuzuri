@@ -36,7 +36,9 @@ def main :: unit -> i32 = \() ->
     assert!(ir.contains("declare i32 @c_inflate(ptr)"), "{ir}");
     assert!(ir.contains("declare i32 @c_with_cb(ptr, ptr)"), "{ir}");
 
-    let fn_start = ir.find("define internal i32 @tz.fn.Main.inflate(").unwrap();
+    let fn_start = ir
+        .find("define internal fastcc i32 @tz.fn.Main.inflate(")
+        .unwrap();
     let fn_end = ir[fn_start..].find("\n}\n").unwrap() + fn_start;
     let body = &ir[fn_start..fn_end];
     let slot_alloca = body.find("alloca %tz_record_4Main_4Rect").unwrap();
@@ -102,8 +104,8 @@ def main :: unit -> i32 = \() ->
     assert!(ir.contains("declare i32 @c_fill_view(ptr, i64)"), "{ir}");
     assert!(ir.contains("declare i32 @c_fill_arr(ptr, i64)"), "{ir}");
     for fn_name in [
-        "define internal i32 @tz.fn.Main.fill_view(",
-        "define internal i32 @tz.fn.Main.fill_arr(",
+        "define internal fastcc i32 @tz.fn.Main.fill_view(",
+        "define internal fastcc i32 @tz.fn.Main.fill_arr(",
     ] {
         let s = ir.find(fn_name).unwrap();
         let e = ir[s..].find("\n}\n").unwrap() + s;

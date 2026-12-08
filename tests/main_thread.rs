@@ -373,7 +373,7 @@ fn the_ir_posts_through_one_trampoline_and_drops_at_the_end_of_a_boundary() {
     assert!(!console.contains("@tz.callback."), "{console}");
     // This program starts no tzroutine: no scope, and the drop is right after the body.
     let main = definition(&console, "main");
-    let body = main.find("call i32 @tz.fn.").unwrap();
+    let body = main.find("call fastcc i32 @tz.fn.").unwrap();
     let done = main
         .find("call void @tsuzuri_mainthread_boundary_done()")
         .unwrap();
@@ -402,7 +402,7 @@ def main :: unit -> i32 = \\() ->
     let module = accepts(source);
     let console = llvm::emit(&module, llvm::Entry::Console).unwrap();
     let main = definition(&console, "main");
-    let body = main.find("call i32 @tz.fn.").unwrap();
+    let body = main.find("call fastcc i32 @tz.fn.").unwrap();
     let done = main
         .find("call void @tsuzuri_mainthread_boundary_done()")
         .unwrap();
@@ -492,7 +492,7 @@ fn the_other_entries_drop_at_the_end_of_their_boundaries() {
         .find("call void @tsuzuri_mainthread_boundary_open()")
         .unwrap();
     assert!(open < sample.find("switch i32 %index").unwrap(), "{sample}");
-    let body = sample.find("call i64 @tz.fn.").unwrap();
+    let body = sample.find("call fastcc i64 @tz.fn.").unwrap();
     let done = sample
         .find("call void @tsuzuri_mainthread_boundary_done()")
         .unwrap();

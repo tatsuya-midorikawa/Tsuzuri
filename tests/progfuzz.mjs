@@ -1807,7 +1807,7 @@ async function selfTesting() {
     const built = await exec(compiler, ["build", join(outputRoot, "probe", folder), "--emit", "llvm", "-O0", "--no-cache", "-o", ll], { env: { TMPDIR: outputRoot } });
     assert.equal(built.status, 0, built.stderr);
     const text = readFileSync(ll, "utf8");
-    const start = text.indexOf("define internal i32 @tz.fn.Main.main(");
+    const start = text.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
     assert.ok(start >= 0, "no @tz.fn.Main.main in the IR");
     return text.slice(start, text.indexOf("\n}", start));
   };

@@ -299,7 +299,7 @@ fn generic_functions_instantiate_once_for_dyn() {
     dynamic.push_str("    total");
     direct.push_str("    total");
     let count = |ir: &str| {
-        ir.matches("define internal i64 @tz.fn.Main.area_of")
+        ir.matches("define internal fastcc i64 @tz.fn.Main.area_of")
             .count()
     };
     assert_eq!(count(&accepts(&dynamic)), 1);
@@ -605,7 +605,9 @@ fn several_classes_and_upcasts() {
     assert!(ir.contains("@\"tz.vtable.Main.Shape[Main.Square]\" = internal unnamed_addr constant { ptr, ptr, i64, i64, [3 x ptr], [1 x ptr] }"), "{ir}");
     assert!(ir.contains("@\"tz.vtable.Main.Named[Main.Square]\" = internal unnamed_addr constant { ptr, ptr, i64, i64, [1 x ptr] }"), "{ir}");
     // An upcast does not store the value again.
-    let upcast = &ir[ir.find("define internal i64 @tz.fn.Main.f(").unwrap()..];
+    let upcast = &ir[ir
+        .find("define internal fastcc i64 @tz.fn.Main.f(")
+        .unwrap()..];
     let upcast = &upcast[..upcast.find("\n}").unwrap()];
     assert_eq!(
         upcast.matches("@tz.fn.$builtin.Dyn.of").count(),

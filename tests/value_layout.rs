@@ -447,7 +447,7 @@ fn field_accesses_use_the_position_in_the_type_not_the_declared_one() {
         for (function, slot) in [("count_of", 0), ("flag_of", 2), ("tag_of", 3)] {
             let function = body(&ir, &format!("tz.fn.Main.{function}"));
             assert_eq!(
-                field_indices(function, "getelementptr inbounds %tz.record.Main.Mixed"),
+                field_indices(function, "extractvalue %tz.record.Main.Mixed"),
                 [slot],
                 "{function}"
             );

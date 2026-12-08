@@ -295,7 +295,7 @@ fn drop_glue_calls_user_drop_before_fields() {
     let body = function_body(&ir, "@tz.fn.Main.scopes(");
     let symbol = user_drop_symbol(&module, "Main.Resource");
     let call = body
-        .find(&format!("call i8 {symbol}(ptr "))
+        .find(&format!("call fastcc i8 {symbol}(ptr "))
         .expect("the drop glue calls the user drop");
     let free = body
         .rfind("call void @tz.free(")
@@ -314,7 +314,7 @@ fn recursive_drop_calls_user_drop_before_enqueue() {
     let body = function_body(&ir, "@\"tz.drop.rec.Main.Counted\"(");
     let symbol = user_drop_symbol(&module, "Main.Counted");
     let call = body
-        .find(&format!("call i8 {symbol}(ptr "))
+        .find(&format!("call fastcc i8 {symbol}(ptr "))
         .expect("the node helper calls the user drop");
     let enqueue = body
         .find("call void @tz.rec.enqueue(")
@@ -392,7 +392,10 @@ fn owned_drop_releases_values_early() {
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
     let symbol = user_drop_symbol(&module, "Main.Resource");
     let body = function_body(&ir, "tz.builtin.Owned.drop.");
-    assert!(body.contains(&format!("call i8 {symbol}(ptr ")), "{body}");
+    assert!(
+        body.contains(&format!("call fastcc i8 {symbol}(ptr ")),
+        "{body}"
+    );
     rejects(
         &format!(
             "{RESOURCE}{MAKE}export def twice :: i64\nfn twice =\n    let first = make 1\n    Owned.drop first\n    first.id\n"
@@ -412,7 +415,7 @@ fn owned_functions_keep_drop_captures_across_calls() {
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
     let apply = function_body(&ir, "@tz.apply.$lambda.");
     let call = apply
-        .find("call i64 @tz.fn.$lambda.")
+        .find("call fastcc i64 @tz.fn.$lambda.")
         .expect("the body is called");
     let branch = apply
         .find("br i1 %borrow")

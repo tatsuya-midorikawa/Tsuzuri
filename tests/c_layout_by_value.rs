@@ -955,10 +955,10 @@ export def run :: own i32 -> i32 = \\n ->
             .map(|(at, _)| at)
             .unwrap_or_else(|| panic!("no '{needle}' after line {from}\n{ir}"))
     };
-    let first = position("call i32 @tz.fn.Main.mark(i32 1)", 0);
-    let second = position("call i32 @tz.fn.Main.mark(i32 2)", first);
-    let third = position("call i32 @tz.fn.Main.mark(i32 3)", second);
-    position("call i32 @tz.fn.Main.two(", third);
+    let first = position("call fastcc i32 @tz.fn.Main.mark(i32 1)", 0);
+    let second = position("call fastcc i32 @tz.fn.Main.mark(i32 2)", first);
+    let third = position("call fastcc i32 @tz.fn.Main.mark(i32 3)", second);
+    position("call fastcc i32 @tz.fn.Main.two(", third);
     // The function of the extern, up to its closing brace.
     let begin = position("@tz.fn.Main.two(%tz.record.Main.Point %arg0", 0);
     let body: Vec<&str> = lines[begin..]

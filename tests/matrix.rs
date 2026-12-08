@@ -235,7 +235,7 @@ fn explicit_fma_and_parallel_products_are_separate_apis() {
         for (index, ir) in emits(&fused).into_iter().enumerate() {
             let bodies = definitions(&ir, "@tz.fn.Matrix.fma_rows.$mono.");
             assert_eq!(bodies.len(), 1, "{element}: {ir}");
-            let call = format!("call {scalar} @tz.fn.$builtin.Math.fma.");
+            let call = format!("call fastcc {scalar} @tz.fn.$builtin.Math.fma.");
             assert!(bodies[0].contains(&call), "{element}: {}", bodies[0]);
             assert!(
                 !bodies[0].contains("fmul") && !bodies[0].contains("fadd"),

@@ -296,7 +296,8 @@ fn without_flags(ir: &str) -> String {
             text = text.replace(&format!(" = {opcode} {flags} "), &format!(" = {opcode} "));
         }
     }
-    text.replace("define internal noundef ", "define internal ")
+    text.replace("define internal fastcc noundef ", "define internal fastcc ")
+        .replace("define internal noundef ", "define internal ")
 }
 
 #[test]
@@ -328,8 +329,8 @@ fn a_flagged_loop_costs_the_pure_function_its_noundef_result() {
         .unwrap();
     let off = emit_mode(source, false, RangeFlags::Off);
     let proven = emit_mode(source, false, RangeFlags::Proven);
-    assert!(off.contains("define internal noundef i64 @tz.fn.Main.ascending("));
-    assert!(proven.contains("define internal i64 @tz.fn.Main.ascending("));
+    assert!(off.contains("define internal fastcc noundef i64 @tz.fn.Main.ascending("));
+    assert!(proven.contains("define internal fastcc i64 @tz.fn.Main.ascending("));
 }
 
 #[test]
@@ -454,8 +455,8 @@ fn builtin_forms_evaluate_their_operands_left_to_right_like_the_operator() {
         let ir = emit(source, wasm);
         for name in ["operator", "builtin"] {
             let body = function_ir(&ir, name);
-            let first = body.find("call i64 @tz.fn.Main.f(").unwrap();
-            let second = body.find("call i64 @tz.fn.Main.g(").unwrap();
+            let first = body.find("call fastcc i64 @tz.fn.Main.f(").unwrap();
+            let second = body.find("call fastcc i64 @tz.fn.Main.g(").unwrap();
             assert!(first < second, "{name}\n{body}");
             assert_eq!(body.matches("call ").count(), 2, "{name}\n{body}");
         }
@@ -497,7 +498,7 @@ fn builtin_calls_that_are_not_two_number_operands_stay_calls() {
             for (name, callee) in [("answer", "Add.add"), ("shaped", "Add.minus")] {
                 let body = function_ir(&ir, name);
                 assert!(
-                    body.contains(&format!("call i64 @tz.fn.{callee}(i64 40, i64 2)"))
+                    body.contains(&format!("call fastcc i64 @tz.fn.{callee}(i64 40, i64 2)"))
                         && !body.contains("$intrinsic"),
                     "{flags:?} wasm={wasm}\n{body}"
                 );
@@ -1624,7 +1625,10 @@ fn the_arguments_of_a_self_tail_call_get_the_flags_of_their_operands() {
             ["add i64 %, 3", "sub nuw i64 %, 1"],
             "wasm={wasm}\n{body}"
         );
-        assert!(!body.contains("call i64 @tz.fn.Main.count"), "{body}");
+        assert!(
+            !body.contains("call fastcc i64 @tz.fn.Main.count"),
+            "{body}"
+        );
         let off = emit_mode(source, wasm, RangeFlags::Off);
         assert_eq!(without_flags(&proven), without_flags(&off));
         let audit = function_ir(&emit_mode(source, wasm, RangeFlags::Audit), "count");

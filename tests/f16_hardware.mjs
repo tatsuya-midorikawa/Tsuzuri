@@ -242,7 +242,7 @@ function callLines(entry, rawA, rawB, tag) {
     else lines.push(`${name} = bitcast i64 ${raw} to double`);
     return `${irType[type]} ${name}`;
   });
-  lines.push(`%r${tag} = call ${irType[entry.result]} @tz.fn.Main.op_${entry.name}(${arguments_.join(", ")})`);
+  lines.push(`%r${tag} = call fastcc ${irType[entry.result]} @tz.fn.Main.op_${entry.name}(${arguments_.join(", ")})`);
   if (entry.result === "f16") lines.push(`%w${tag} = zext i16 %r${tag} to i64`);
   else if (entry.result === "bool") lines.push(`%w${tag} = zext i1 %r${tag} to i64`);
   else if (entry.result === "f32") lines.push(`%b${tag} = bitcast float %r${tag} to i32`, `%w${tag} = zext i32 %b${tag} to i64`);

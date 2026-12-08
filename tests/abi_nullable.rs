@@ -280,7 +280,7 @@ fn round _ =
         "{native_ir}"
     );
     assert!(
-        native_ir.contains("define internal ptr @tz.fn.Main.opt_h(ptr %arg0)"),
+        native_ir.contains("define internal fastcc ptr @tz.fn.Main.opt_h(ptr %arg0)"),
         "{native_ir}"
     );
 

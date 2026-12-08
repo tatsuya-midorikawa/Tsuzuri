@@ -299,7 +299,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ""
         };
         let mut output = format!(
-            "define internal {}{} {}({parameters}) nounwind{}{inline}{cold}{cpu}{debug} {{\nentry:\n",
+            "define internal fastcc {}{} {}({parameters}) nounwind{}{inline}{cold}{cpu}{debug} {{\nentry:\n",
             facts.result,
             self.ty(&self.function.signature.result),
             self.symbol,
@@ -654,31 +654,89 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         slot
     }
 
-    /// Whether a binding of `local` is its SSA value, with no slot (PB16): the local is immutable,
-    /// the body never names its storage and no closure captures it (`escape::addressed_locals`),
-    /// and its type is one register that owns nothing, so no store, move or drop ever needs its
-    /// address.
+    /// Scalar/register leaf count for types kept directly as SSA values without stack slots
+    /// (PB16, PR17): single-register scalars/references/SIMD, plus non-dropping flat aggregates
+    /// (slices `ref [T]` / `ref mut [T..]`, `Rational`, and tuples/records of 1..=4 direct-SSA
+    /// leaves within the 32-byte `PROMOTED_BYVAL_THRESHOLD`).
+    pub(in crate::llvm) fn direct_ssa_leaves(ty: &Type, module: &CheckedModule) -> Option<usize> {
+        match ty {
+            Type::Integer(..)
+            | Type::Binary(_)
+            | Type::Decimal(_)
+            | Type::FixedPoint(..)
+            | Type::Simd(_)
+            | Type::Bool
+            | Type::Unit
+            | Type::Char
+            | Type::Utf8Char
+            | Type::FnPtr(_) => Some(1),
+            Type::Reference(..) => Some(if ty.is_descriptor_ref() { 2 } else { 1 }),
+            Type::Handle(..) => (!ty.needs_drop(&module.types())).then_some(1),
+            Type::Rational(_) => {
+                (storage_layout(ty, module).0 <= facts::PROMOTED_BYVAL_THRESHOLD).then_some(2)
+            }
+            Type::Tuple(elements)
+                if !elements.is_empty()
+                    && elements.len() <= 4
+                    && storage_layout(ty, module).0 <= facts::PROMOTED_BYVAL_THRESHOLD =>
+            {
+                let mut total = 0usize;
+                for element in elements {
+                    total += Self::direct_ssa_leaves(element, module)?;
+                    if total > 4 {
+                        return None;
+                    }
+                }
+                Some(total)
+            }
+            Type::Record(id, arguments)
+                if !module.records[*id].opaque()
+                    && module.records[*id].com_methods_for.is_none()
+                    && !ty.needs_drop(&module.types())
+                    && storage_layout(ty, module).0 <= facts::PROMOTED_BYVAL_THRESHOLD =>
+            {
+                let fields = module.types().record_fields(*id, arguments);
+                if fields.is_empty() || fields.len() > 4 {
+                    return None;
+                }
+                let mut total = 0usize;
+                for field in &fields {
+                    total += Self::direct_ssa_leaves(field, module)?;
+                    if total > 4 {
+                        return None;
+                    }
+                }
+                Some(total)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a binding of `local` is its SSA value, with no slot (PB16, PR17): the local is
+    /// immutable, the body never names its storage and no closure captures it
+    /// (`escape::addressed_locals`), and its type is a non-dropping scalar or small flat aggregate.
     pub(in crate::llvm) fn holds_value(&self, local: &Local) -> bool {
         !local.mutable
             && self
                 .addressed_locals
                 .as_ref()
                 .is_some_and(|addressed| !addressed.contains(&local.id))
-            && match &local.ty {
-                Type::Integer(..)
-                | Type::Binary(_)
-                | Type::Decimal(_)
-                | Type::FixedPoint(..)
-                | Type::Simd(_)
-                | Type::Bool
-                | Type::Unit
-                | Type::Char
-                | Type::Utf8Char
-                | Type::FnPtr(_) => true,
-                Type::Reference(..) => !local.ty.is_descriptor_ref(),
-                Type::Handle(..) => !local.ty.needs_drop(&self.module.types()),
-                _ => false,
+            && Self::direct_ssa_leaves(&local.ty, self.module).is_some()
+    }
+
+    pub(in crate::llvm) fn ssa_place_value(&mut self, expression: &TypedExpr) -> Option<String> {
+        match &expression.kind {
+            TypedExprKind::Local(id) => self.ssa_locals.get(id).cloned(),
+            TypedExprKind::Field(record, index) => {
+                let aggregate = self.ssa_place_value(record)?;
+                let slot = self.field_slot(&record.ty, *index);
+                Some(self.value(format!(
+                    "extractvalue {} {aggregate}, {slot}",
+                    self.ty(&record.ty)
+                )))
             }
+            _ => None,
+        }
     }
 
     /// Binds `local` to `value`: as the value itself (`holds_value`), or in a new slot.
@@ -787,14 +845,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.locals.insert(id, pointer);
     }
 
-    /// Makes the local `id` another name of `place`: of its value, if that is a local without a
-    /// slot, and of its storage otherwise.
+    /// Makes the local `id` another name of `place`: of its value, if that is a local or flat
+    /// field projection without a slot, and of its storage otherwise.
     pub(in crate::llvm) fn bind_alias(&mut self, id: usize, place: &TypedExpr) {
-        if let TypedExprKind::Local(source) = place.kind
-            && let Some(value) = self.ssa_locals.get(&source).cloned()
-        {
-            self.locals.remove(&id);
-            self.ssa_locals.insert(id, value);
+        if let Some(value) = self.ssa_place_value(place) {
+            if self
+                .addressed_locals
+                .as_ref()
+                .is_some_and(|addressed| !addressed.contains(&id))
+                && Self::direct_ssa_leaves(&place.ty, self.module).is_some()
+            {
+                self.locals.remove(&id);
+                self.ssa_locals.insert(id, value);
+            } else {
+                let slot = self.spill(&place.ty, &value);
+                self.bind_storage(id, slot);
+            }
         } else {
             let pointer = self.place(place);
             self.bind_storage(id, pointer);
@@ -1197,7 +1263,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .map(|(value, ty)| format!("{} {value}", facts::param_llvm_type(ty, self.module)))
             .collect();
         let call = self.value(format!(
-            "musttail call {result} @tz.fn.{}({})",
+            "musttail call fastcc {result} @tz.fn.{}({})",
             self.globals.function_name(id),
             passed.join(", ")
         ));
@@ -1399,10 +1465,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         take: bool,
         relocate: bool,
     ) -> String {
-        if let TypedExprKind::Local(id) = expression.kind
-            && let Some(value) = self.ssa_locals.get(&id)
-        {
-            return value.clone();
+        if let Some(value) = self.ssa_place_value(expression) {
+            return value;
         }
         let slot = self.place(expression);
         let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
@@ -1674,7 +1738,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> String {
         if let Some(reference) = Self::shared_array_deref(expression) {
             let view = self.expression_mode(reference, false);
-            return if take {
+            return if take && expression.ty.needs_drop(&self.module.types()) {
                 #[cfg(debug_assertions)]
                 self.note_copy(expression);
                 self.clone_value(&expression.ty, &view)
@@ -2701,7 +2765,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let function = &module.functions[id];
         let slot = self.spill(ty, value);
         self.instruction(format!(
-            "call {} @tz.fn.{}(ptr {slot})",
+            "call fastcc {} @tz.fn.{}(ptr {slot})",
             llvm_type(&function.signature.result, module),
             self.globals.function_name(id)
         ));
@@ -3664,13 +3728,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         }
                     } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                         self.operand_borrow(argument, operand, &mut operand_cleanup)
+                    } else if facts::promoted_byval_param(&signature.parameters[index], self.module)
+                        .is_some()
+                    {
+                        let ptr = self.eval_promoted_argument(argument, index, arguments);
+                        values.push(format!("ptr {ptr}"));
+                        continue;
                     } else {
                         self.expression(argument)
                     };
                     values.push(format!("{} {value}", self.ty(&argument.ty)));
                 }
                 let result = self.value(format!(
-                    "call {} {symbol}({})",
+                    "call fastcc {} {symbol}({})",
                     self.ty(&signature.result),
                     values.join(", ")
                 ));
@@ -4128,8 +4198,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
                 let values = values.join(", ");
+                let cc = if promote_params { "fastcc " } else { "" };
                 let value = self.value(format!(
-                    "call {} {symbol}({values})",
+                    "call {cc}{} {symbol}({values})",
                     self.ty(&signature.result)
                 ));
                 for (ty, value, frames) in cleanup.iter().rev() {
@@ -4257,7 +4328,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
         }
         let result = self.value(format!(
-            "call {} {}({})",
+            "call fastcc {} {}({})",
             self.ty(&self.module.functions[call.target.function].signature.result),
             call.symbol,
             passed.join(", ")
@@ -4346,7 +4417,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
         }
         self.value(format!(
-            "call {} {}({})",
+            "call fastcc {} {}({})",
             self.ty(&self.module.functions[call.target.function].signature.result),
             call.symbol,
             passed.join(", ")

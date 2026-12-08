@@ -819,17 +819,17 @@ entry:\n\
   switch i32 %mode, label %m3 [ i32 0, label %m0 i32 1, label %m1 i32 2, label %m2 ]\n\
 m0:\n\
   store %tz.vec {{ ptr null, i64 4611686018427387904, i64 4611686018427387904 }}, ptr %slot\n\
-  %r0 = call i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
+  %r0 = call fastcc i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
   ret void\n\
 m1:\n\
   store %tz.vec {{ ptr null, i64 1152921504606846976, i64 1152921504606846976 }}, ptr %slot\n\
-  %r1 = call i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
+  %r1 = call fastcc i8 {push_mut_sym}(i64 1, ptr %slot, i32 {push_mut_ctx})\n\
   ret void\n\
 m2:\n\
-  %r2 = call %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 4611686018427387904, i64 4611686018427387904 }}, i32 {push_ctx})\n\
+  %r2 = call fastcc %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 4611686018427387904, i64 4611686018427387904 }}, i32 {push_ctx})\n\
   ret void\n\
 m3:\n\
-  %r3 = call %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 1152921504606846976, i64 1152921504606846976 }}, i32 {push_ctx})\n\
+  %r3 = call fastcc %tz.vec {push_sym}(i64 1, %tz.vec {{ ptr null, i64 1152921504606846976, i64 1152921504606846976 }}, i32 {push_ctx})\n\
   ret void\n\
 }}\n"
         ));

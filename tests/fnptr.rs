@@ -61,7 +61,7 @@ def main :: unit -> i32 = \() ->
     );
     assert!(
         ir.contains("store ptr @tz.callback.Main.step,")
-            || ir.contains("call i8 @tz.fn.Main.host_ptr(ptr @tz.callback.Main.step)"),
+            || ir.contains("call fastcc i8 @tz.fn.Main.host_ptr(ptr @tz.callback.Main.step)"),
         "FnPtr.of must materialize @tz.callback.Main.step:\n{ir}"
     );
 }

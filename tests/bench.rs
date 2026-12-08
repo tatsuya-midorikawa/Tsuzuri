@@ -482,7 +482,7 @@ fn normal_and_test_emission_exclude_benches() {
     let runner = tsuzuri::llvm::emit_bench_runner(&benched, &[1]).unwrap();
     assert!(runner.contains("define i32 @tsuzuri_bench_count() {\nentry:\n  ret i32 1\n}"));
     assert!(runner.contains("define i64 @tsuzuri_bench_sample(i32 %index, i64 %iterations) {"));
-    assert!(runner.contains("call i64 @tz.fn.Main.$bench.1(i64 %iterations)"));
+    assert!(runner.contains("call fastcc i64 @tz.fn.Main.$bench.1(i64 %iterations)"));
     assert!(!runner.contains("$bench.0") && !runner.contains("@tsuzuri_test_"));
     assert!(runner.contains("declare i64 @tsuzuri_bench_now()"));
     assert_eq!(

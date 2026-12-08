@@ -6,11 +6,11 @@
 | 分類 | 実行速度・スタック効率（内部関数呼び出し時の大構造体・固定長配列の暗黙メモリコピー除去） |
 | 優先度 | P2（状態レコードや数 KiB の固定長配列 `[T; N]` を値で受け取る内部関数のスタックコピーをゼロにする） |
 | 規模 | M |
-| 依存 | [PR01](PR01-ownership-facts.md), [A16](../../_features/_completed/A16-fixed-arrays.md), ([PR17](../PR17-internal-fastcc-and-small-aggregate-ssa.md)), ([A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md)) |
+| 依存 | [PR01](PR01-ownership-facts.md), [A16](../../_features/_completed/A16-fixed-arrays.md), ([PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)), ([A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
 | 関連 | [PM07](PM07-copy-elision.md), [PM09](PM09-stack-and-tail-calls.md), [PB07](PB07-incremental-codegen.md) |
 | 状態 | done |
-| 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの 128B 状態レコード受け渡しと [PR17](../PR17-internal-fastcc-and-small-aggregate-ssa.md)・[A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md) の境界調査から起票） |
+| 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの 128B 状態レコード受け渡しと [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)・[A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md) の境界調査から起票） |
 | 承認 | 不要（言語の値渡し意味論・公開 ABI・評価順序を一切変えない内部 LLVM シグネチャ最適化） |
 | 改善する劣位 | `Copy` 型の大きなレコード（例: `Limits` 48B、`State` 128B）や固定長配列 `[T; N]`（最大 64 KiB）を値引数で取る内部関数が非インライン呼び出しされるたび、フレーム間で丸ごとバイトコピーが発生する |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_split.rs`, `src/backend/mod.rs`, `tests/param_facts.rs`, `tests/fixed_arrays.rs`, `docs/architecture.md`, `docs/benchmarks.md` |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PR17](../PR17-internal-fastcc-and-small-aggregate-ssa.md) が扱う「内部関数の `fastcc` 化と 32B 以下の小規模集成体のレジスタ展開」とは逆側のサイズ領域として、**レジスタに収まらない大サイズ（例: 32 bytes 超〜64 KiB）の読み取り専用・値渡し内部関数パラメータ**を、LLVM IR レベルでコピーなしの読み取り専用ポインタ（`ptr readonly nocapture nonnull align A dereferenceable(S)`）渡しへ自動昇格させる。
+[PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md) が扱う「内部関数の `fastcc` 化と 32B 以下の小規模集成体のレジスタ展開」とは逆側のサイズ領域として、**レジスタに収まらない大サイズ（例: 32 bytes 超〜64 KiB）の読み取り専用・値渡し内部関数パラメータ**を、LLVM IR レベルでコピーなしの読み取り専用ポインタ（`ptr readonly nocapture nonnull align A dereferenceable(S)`）渡しへ自動昇格させる。
 
 ## 現状
 
@@ -57,5 +57,5 @@
 
 ## 対象外
 
-- 内部関数の `fastcc` 化および 32B 以下の小規模集成体のレジスタ展開（[PR17](../PR17-internal-fastcc-and-small-aggregate-ssa.md) の範囲）。
+- 内部関数の `fastcc` 化および 32B 以下の小規模集成体のレジスタ展開（[PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md) の範囲）。
 - 公開 C ABI（`export` / `extern`）の変更。

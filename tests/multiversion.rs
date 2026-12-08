@@ -97,10 +97,10 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
     );
     for level in ["sse4.2", "avx2", "avx512"] {
         assert!(stub.contains(&format!(
-            "tail call double @\"tz.fn.Main.dot.cpu.{level}\"("
+            "tail call fastcc double @\"tz.fn.Main.dot.cpu.{level}\"("
         )));
     }
-    assert!(stub.contains("tail call double @\"tz.fn.Main.dot.cpu.baseline\"("));
+    assert!(stub.contains("tail call fastcc double @\"tz.fn.Main.dot.cpu.baseline\"("));
     assert!(ir.contains("@\"tz.fn.Main.dot.cpu\" = internal global i32 -1"));
     let sse42 = definition(&ir, "@\"tz.fn.Main.dot.cpu.sse4.2\"");
     assert!(
@@ -123,7 +123,7 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
     // The builtins that pass `<4 x double>` run with the same instruction set.
     assert!(avx2.contains(".cpu.avx2\"(%tz.array"), "{avx2}");
     assert!(ir.lines().any(|line| {
-        line.starts_with("define internal <4 x double> @\"tz.fn.$builtin.Simd.load.")
+        line.starts_with("define internal fastcc <4 x double> @\"tz.fn.$builtin.Simd.load.")
             && line.contains(".cpu.avx2\"(")
             && line.ends_with(&format!("\"target-features\"=\"{AVX2_FEATURES}\" {{"))
     }));
@@ -151,7 +151,7 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
             && !portable.contains(".cpu.")
             && !portable.contains("tz-cpu")
     );
-    assert!(portable.contains("define internal double @tz.fn.Main.dot("));
+    assert!(portable.contains("define internal fastcc double @tz.fn.Main.dot("));
     let module = analyze(DOT).unwrap();
     for wasm in [false, true] {
         assert!(
@@ -167,10 +167,10 @@ fn scalar_return_facts_do_not_become_ret_instruction_attributes() {
     let source = "@cpu [\"avx2\"]\nexport def next :: i64 -> i64 = \\value -> value + 1";
     let ir = build(source, None, false, X86);
     let stub = definition(&ir, "@tz.fn.Main.next");
-    assert!(stub.starts_with("define internal noundef i64 "));
-    assert!(stub.contains("tail call noundef i64 "));
+    assert!(stub.starts_with("define internal fastcc noundef i64 "));
+    assert!(stub.contains("tail call fastcc noundef i64 "));
     assert!(stub.contains("ret i64 %tz.result"));
-    assert!(!stub.contains("ret noundef "));
+    assert!(!stub.contains("ret noundef ") && !stub.contains("ret fastcc "));
 }
 
 #[test]

@@ -2745,11 +2745,21 @@ impl FunctionEmitter<'_, '_> {
                 let mut parts = Vec::with_capacity(captures.len() + 1);
                 for (ty, value) in captures {
                     self.forget_temporary(value);
-                    parts.push(format!("{} {value}", self.ty(ty)));
+                    if facts::promoted_byval_param(ty, self.module).is_some() {
+                        let slot = self.spill(ty, value);
+                        parts.push(format!("ptr {slot}"));
+                    } else {
+                        parts.push(format!("{} {value}", self.ty(ty)));
+                    }
                 }
-                parts.push(format!("{} {}", self.ty(argument.0), argument.1));
+                if facts::promoted_byval_param(argument.0, self.module).is_some() {
+                    let slot = self.spill(argument.0, argument.1);
+                    parts.push(format!("ptr {slot}"));
+                } else {
+                    parts.push(format!("{} {}", self.ty(argument.0), argument.1));
+                }
                 self.value(format!(
-                    "call {} {symbol}({})",
+                    "call fastcc {} {symbol}({})",
                     self.ty(&function.signature.result),
                     parts.join(", ")
                 ))
@@ -3063,7 +3073,7 @@ impl FunctionEmitter<'_, '_> {
             };
         let result_ty = &self.module.functions[id].signature.result;
         let result = self.value(format!(
-            "call {} {symbol}({} {closure})",
+            "call fastcc {} {symbol}({} {closure})",
             self.ty(result_ty),
             self.ty(&argument.ty),
         ));

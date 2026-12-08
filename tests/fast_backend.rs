@@ -676,8 +676,14 @@ fn a_mutual_recursion_of_a_program_keeps_the_stack_flat() {
     // 5,000,000 calls of each function add 5,000,000 and 2 * 5,000,000.
     let source = "def rec ping :: i64 -> i64 -> i64\n    def and pong :: i64 -> i64 -> i64\n    fn rec ping n acc = if n == 0 then acc else pong (n - 1) (acc + 1)\n    and pong n acc = if n == 0 then acc else ping (n - 1) (acc + 2)\ndef main :: unit -> i32 = \\() ->\n    if ping 10000000 0 == 15000000 then 0 else 1\n";
     let ir = program_ir(source);
-    assert!(ir.contains("musttail call i64 @tz.fn.Main.pong("), "{ir}");
-    assert!(ir.contains("musttail call i64 @tz.fn.Main.ping("), "{ir}");
+    assert!(
+        ir.contains("musttail call fastcc i64 @tz.fn.Main.pong("),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("musttail call fastcc i64 @tz.fn.Main.ping("),
+        "{ir}"
+    );
     let object = backend::compile(&ir, &options(2)).unwrap();
     if let Some(output) = link_and_run("program", &object, None) {
         assert_eq!(output, "");

@@ -240,7 +240,7 @@ fn emits_one_allocation_and_deterministic_ir() {
         for wasm in [false, true] {
             let ir = emit_utf16(&module, wasm);
             let start = ir
-                .find("define internal %tz.string @tz.fn.Main.f(")
+                .find("define internal fastcc %tz.string @tz.fn.Main.f(")
                 .expect("f is emitted");
             let body = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
             assert_eq!(body.matches("@tz.string.allocate(").count(), 1, "{body}");

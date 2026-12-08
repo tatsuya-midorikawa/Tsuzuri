@@ -3890,7 +3890,7 @@ entry:\n\
             };
             let _ = writeln!(
                 output,
-                "bench{index}:\n{check}  %result{index} = call i64 @tz.fn.{}(i64 %iterations)\n{posted}  ret i64 %result{index}",
+                "bench{index}:\n{check}  %result{index} = call fastcc i64 @tz.fn.{}(i64 %iterations)\n{posted}  ret i64 %result{index}",
                 globals.function_name(bench_fn)
             );
         }
@@ -3922,7 +3922,7 @@ entry:\n\
             };
             let _ = writeln!(
                 runner,
-                "test{index}:\n{check}  %result{index} = call i8 @tz.fn.{}()\n{posted}  ret i32 0",
+                "test{index}:\n{check}  %result{index} = call fastcc i8 @tz.fn.{}()\n{posted}  ret i32 0",
                 globals.function_name(test_fn)
             );
         }
@@ -6094,7 +6094,7 @@ fn closure_wrappers(
             }
             let arguments = passed.join(", ");
             let result = apply.ty(&function.signature.result);
-            let value = apply.value(format!("call {result} @tz.fn.{name}({arguments})"));
+            let value = apply.value(format!("call fastcc {result} @tz.fn.{name}({arguments})"));
             let release = apply.label();
             let done = apply.label();
             apply.branch("%borrow", &done, &release);
@@ -6183,7 +6183,10 @@ fn closure_wrappers(
                     }
                 }
                 let result = apply.ty(&function.signature.result);
-                let value = apply.value(format!("call {result} {worker}({})", values.join(", ")));
+                let value = apply.value(format!(
+                    "call fastcc {result} {worker}({})",
+                    values.join(", ")
+                ));
                 apply.instruction(format!("ret {result} {value}"));
                 apply.begin(&owned);
             } else if count + 1 < arity {
@@ -6232,7 +6235,7 @@ fn closure_wrappers(
             }
             let arguments = passed.join(", ");
             let value = apply.value(format!(
-                "call {} @tz.fn.{name}({arguments})",
+                "call fastcc {} @tz.fn.{name}({arguments})",
                 apply.ty(&function.signature.result)
             ));
             (value, function.signature.result.clone())
@@ -6603,7 +6606,7 @@ fn dyn_adapter(
     let emitted_name = adapter.globals.function_name(id).to_owned();
     let mut ty = function.signature.as_type().after_arguments(count);
     let mut value = adapter.value(format!(
-        "call {} @tz.fn.{emitted_name}({direct})",
+        "call fastcc {} @tz.fn.{emitted_name}({direct})",
         adapter.ty(&ty),
     ));
     for (argument_type, argument) in &values[count..] {
@@ -8914,7 +8917,7 @@ fn named_wrapper(
     }
     let _ = writeln!(
         output,
-        "  %result = call {} @tz.fn.{target_name}({})",
+        "  %result = call fastcc {} @tz.fn.{target_name}({})",
         llvm_type(result, module),
         arguments.join(", ")
     );
@@ -9914,7 +9917,7 @@ fn console_def_main(
     };
     let _ = write!(
         output,
-        "define i32 @main({parameters}) {{\nentry:\n{enter}{body}{push}  %code = call i32 @tz.fn.{entry_name}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
+        "define i32 @main({parameters}) {{\nentry:\n{enter}{body}{push}  %code = call fastcc i32 @tz.fn.{entry_name}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
     );
     if spawns {
         output.push_str(TZROUTINE_SCOPE_DECLARATIONS);
@@ -9963,7 +9966,7 @@ fn library_def_main(
     };
     let _ = write!(
         output,
-        "define i32 @tsuzuri_main() {{\nentry:\n{body}  %code = call i32 @tz.fn.{entry_name}({argument})\n  ret i32 %code\n}}\n",
+        "define i32 @tsuzuri_main() {{\nentry:\n{body}  %code = call fastcc i32 @tz.fn.{entry_name}({argument})\n  ret i32 %code\n}}\n",
     );
     output
 }
@@ -10034,7 +10037,7 @@ fn console_main(
     };
     let _ = writeln!(
         output,
-        "define i32 @main() {{\nentry:\n{enter}{push}  %result = call {} @tz.fn.{entry_name}()",
+        "define i32 @main() {{\nentry:\n{enter}{push}  %result = call fastcc {} @tz.fn.{entry_name}()",
         llvm_type(ty, module),
     );
     if main_thread_boundary {

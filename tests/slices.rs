@@ -111,7 +111,7 @@ fn value_dereference_of_a_slice_copies_plain_elements_with_memcpy() {
             );
             let body = ir
                 .split("\n}\n")
-                .find(|text| text.contains("define internal %tz.array @tz.fn.Main.copy("))
+                .find(|text| text.contains("define internal fastcc %tz.array @tz.fn.Main.copy("))
                 .unwrap_or_else(|| panic!("no copy\n{ir}"));
             let memcpy = format!("call void @llvm.memcpy.p0.p0.{width}(ptr ");
             assert_eq!(body.matches(&memcpy).count(), 1, "{element}\n{body}");

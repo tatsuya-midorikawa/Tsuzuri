@@ -624,10 +624,14 @@ fn stub(
     let define = text.lines().next().unwrap_or_default();
     let callable = traps::callable(define, true).expect("a define line names its function");
     let at = callable.name.as_ptr() as usize - define.as_ptr() as usize;
-    let result = define[..at]
+    let after_linkage = define[..at]
         .strip_prefix("define internal ")
         .unwrap_or(&define[..at])
         .trim();
+    let (cc, result) = match after_linkage.strip_prefix("fastcc ") {
+        Some(rest) => ("fastcc ", rest.trim_start()),
+        None => ("", after_linkage),
+    };
     let return_type = result.strip_prefix("noundef ").unwrap_or(result);
     let parameters = &define[callable.open + 1..callable.close];
     let (subprogram, location) = debug.map_or_else(
@@ -647,7 +651,7 @@ fn stub(
         }
     }
     let mut stub = format!(
-        "define internal {result} {name}({parameters}) nounwind{stub_hints}{subprogram} {{\n\
+        "define internal {cc}{result} {name}({parameters}) nounwind{stub_hints}{subprogram} {{\n\
          entry:\n  \
          %tz.choice = load atomic i32, ptr {choice} monotonic, align 4\n  \
          %tz.known = icmp sge i32 %tz.choice, 0\n  \
@@ -675,12 +679,12 @@ fn stub(
         if return_type == "void" {
             let _ = writeln!(
                 stub,
-                "  tail call void {callee}({parameters}){location}\n  ret void"
+                "  tail call {cc}void {callee}({parameters}){location}\n  ret void"
             );
         } else {
             let _ = writeln!(
                 stub,
-                "  %tz.result{level} = tail call {result} {callee}({parameters}){location}\n  ret {return_type} %tz.result{level}"
+                "  %tz.result{level} = tail call {cc}{result} {callee}({parameters}){location}\n  ret {return_type} %tz.result{level}"
             );
         }
     }

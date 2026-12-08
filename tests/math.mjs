@@ -218,7 +218,7 @@ for (const [formatIndex, format] of formats.entries()) {
     const returnType = predicate ? "i1" : lowered;
     const normalizedType = predicate ? "i1" : `i${bits}`;
     const resultBits = ["f32", "f64"].includes(type) && !predicate ? "%result_bits" : "%result";
-    wrappers.push(`case${id}:\n${argumentLines.map((line) => "  " + line).join("\n")}\n  %result = call ${returnType} @tz.fn.Main.operation_${id}(${args})\n${resultBits === "%result_bits" ? `  %result_bits = bitcast ${lowered} %result to i${bits}\n` : ""}  ${predicate || bits < 128 ? `%wide = zext ${normalizedType} ${resultBits} to i128` : `%wide = or i128 ${resultBits}, 0`}\n  store i128 %wide, ptr @math_result\n  ret void` .replaceAll(/%(?!low\d|high\d)([a-z_]+\d*)/g, `%$1_${id}`));
+    wrappers.push(`case${id}:\n${argumentLines.map((line) => "  " + line).join("\n")}\n  %result = call fastcc ${returnType} @tz.fn.Main.operation_${id}(${args})\n${resultBits === "%result_bits" ? `  %result_bits = bitcast ${lowered} %result to i${bits}\n` : ""}  ${predicate || bits < 128 ? `%wide = zext ${normalizedType} ${resultBits} to i128` : `%wide = or i128 ${resultBits}, 0`}\n  store i128 %wide, ptr @math_result\n  ret void` .replaceAll(/%(?!low\d|high\d)([a-z_]+\d*)/g, `%$1_${id}`));
     if (elementary.includes(name)) {
       const specialValues = [0, -0, 1, -1, 2, -2, 0.5, -0.5, 3, -3, Infinity, -Infinity, NaN, Number.MIN_VALUE, Number.MAX_VALUE, 2 ** -149, 2 ** -126, 2 ** -1022, 2 ** 127, Math.PI / 6, Math.PI / 2, Math.PI, 709.782712893384, -745.1332191019411, 88.72283905206835, -103.972084045410, 1024, -1075];
       const pairs = specialValues.flatMap((left) => (count === 2 ? specialValues : [0]).map((right) => [numberBits(left, bits), numberBits(right, bits)]));

@@ -184,7 +184,7 @@ fn check_all =
 "#,
     );
     assert_eq!(
-        ir.matches("define internal i64 @tz.fn.Main.sum_prices")
+        ir.matches("define internal fastcc i64 @tz.fn.Main.sum_prices")
             .count(),
         2,
         "{ir}"

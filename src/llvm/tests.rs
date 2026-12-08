@@ -373,13 +373,13 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         .unwrap();
         let ir = emit(&module, Entry::Console).unwrap();
         let body = ir
-            .split("define internal i64 @tz.fn.Main.sum(")
+            .split("define internal fastcc i64 @tz.fn.Main.sum(")
             .nth(1)
             .unwrap()
             .split("\n}")
             .next()
             .unwrap();
-        assert!(!body.contains("call i64 @tz.fn.Main.sum"));
+        assert!(!body.contains("call fastcc i64 @tz.fn.Main.sum"));
         assert!(ir.contains("phi i64"));
         assert!(ir.contains("call void @llvm.trap()"));
         assert!(ir.contains("define i64 @tz_run()"));
@@ -401,13 +401,13 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         let ir = emit(&module, Entry::Library).unwrap();
         assert!(ir.find("alloca").unwrap() < ir.find("br label %loop").unwrap());
         let body = ir
-            .split("define internal i64 @tz.fn.Main.f(")
+            .split("define internal fastcc i64 @tz.fn.Main.f(")
             .nth(1)
             .unwrap()
             .split("\n}")
             .next()
             .unwrap();
-        assert!(!body.contains("call i64 @tz.fn.Main.f"));
+        assert!(!body.contains("call fastcc i64 @tz.fn.Main.f"));
     }
 
     #[test]
@@ -498,7 +498,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(ir.contains("constant [3 x i16] [i16 65, i16 55357, i16 56832]"));
         assert!(ir.contains("constant [5 x i8] c\"\\41\\F0\\9F\\98\\80\""));
         for (function, element) in [("wide", "i16"), ("narrow", "i8")] {
-            let start = format!("define internal {element} @tz.fn.Main.{function}(");
+            let start = format!("define internal fastcc {element} @tz.fn.Main.{function}(");
             let body = ir
                 .split(&start)
                 .nth(1)

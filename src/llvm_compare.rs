@@ -35,7 +35,7 @@ impl FunctionEmitter<'_, '_> {
         }
         let arguments = passed.join(", ");
         let mut result = self.value(format!(
-            "call {} @tz.fn.{}({arguments})",
+            "call fastcc {} @tz.fn.{}({arguments})",
             self.ty(&target.signature.result),
             self.globals.function_name(id)
         ));

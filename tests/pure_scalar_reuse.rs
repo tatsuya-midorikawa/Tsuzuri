@@ -28,7 +28,7 @@ fn scalar_reuse_requires_both_explicit_purity_and_independent_memory_proof() {
         assert!(function(&ir, "f").contains("memory(none)"));
         assert_eq!(
             function(&ir, "sum")
-                .matches("call i64 @tz.fn.Main.f(")
+                .matches("call fastcc i64 @tz.fn.Main.f(")
                 .count(),
             count,
             "{ir}"
@@ -41,7 +41,7 @@ fn scalar_reuse_requires_both_explicit_purity_and_independent_memory_proof() {
     assert!(!function(&ir, "f").contains("memory(none)"));
     assert_eq!(
         function(&ir, "sum")
-            .matches("call i64 @tz.fn.Main.f(")
+            .matches("call fastcc i64 @tz.fn.Main.f(")
             .count(),
         2
     );
@@ -66,7 +66,7 @@ fn scalar_reuse_never_crosses_blocks_or_changes_arguments_or_discards_the_first_
         ));
         assert_eq!(
             function(&ir, "sum")
-                .matches("call i64 @tz.fn.Main.f(")
+                .matches("call fastcc i64 @tz.fn.Main.f(")
                 .count(),
             count,
             "{ir}"
