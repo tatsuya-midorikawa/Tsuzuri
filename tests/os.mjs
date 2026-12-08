@@ -660,7 +660,55 @@ def main :: unit -> i32 = \\() ->
       assert.equal(guarded.stderr, "E\n");
     }
   }
-  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, and E27 buffer/stdio at -O0 and -O3 passed");
+  // 23. E24: BufIo.BufReader / BufIo.BufWriter over File.Handle on Windows
+  const winE24Dir = join(root, "win-e24-bufio");
+  mkdirSync(winE24Dir, { recursive: true });
+  writeFileSync(join(winE24Dir, "Main.tz"), `
+def main :: unit -> i32 = \\() ->
+    let! opened_w = File.open "e24.bin" File.Write
+    let mut bw = BufIo.writer_with_capacity 64 (Result.get opened_w)
+    let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
+    let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
+    let w_snap = Alloc.snapshot ()
+    let _ = BufIo.write_bytes (ref hdr) (ref mut bw)
+    for i in 0 ..< 200 do
+        let _ = BufIo.write_byte ((65 + (i % 26)) as ubyte) (ref mut bw)
+    let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
+    let w_delta = Alloc.since w_snap
+    let wh = Result.get (BufIo.writer_into_inner bw)
+    let! _ = File.close wh
+
+    let! opened_r = File.open "e24.bin" File.Read
+    let mut br = BufIo.reader_with_capacity 32 (Result.get opened_r)
+    let mut line: Vec<ubyte> = Vec.with_capacity 256
+    let r_snap = Alloc.snapshot ()
+    let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l1 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok2 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l2 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok3 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l3 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok4 = Result.get (BufIo.read_line 256 (ref mut line) (ref mut br))
+    let l4 = Vec.length (ref line)
+    let mut tail = [0ubyte, 0ubyte]
+    let ex_res = BufIo.read_exact (ref mut tail[0 ..< 2]) (ref mut br)
+    let ex_ok = Result.is_ok (ref ex_res)
+    let r_delta = Alloc.since r_snap
+    let rh = BufIo.reader_into_inner br
+    let! _ = File.close rh
+    do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    0
+`);
+  for (const optimization of optimizations) {
+    const exe = join(winE24Dir, `e24${optimization}.exe`);
+    execute(compiler, ["build", winE24Dir, "--allocator", "counting", optimization, "-o", exe]);
+    const cwd = scratch("w-e24", optimization);
+    assert.deepEqual(lines(run(exe, cwd)), ["e24:true:5,4,0,200:90,88:0:0"]);
+  }
+  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, E27 buffer/stdio, and E24 BufIo at -O0 and -O3 passed");
 }
 
 try {
@@ -2165,6 +2213,60 @@ def main :: unit -> i32 = \\() ->
       `${ebadf}|${ebadf}|${ebadf}|read:2:120,121|ok|ok`,
     ]);
     assert.equal(nativeGuard.stderr, "E\n");
+
+    // E24: BufIo.BufReader / BufIo.BufWriter over File.Handle (native + WASI, zero steady-state allocations).
+    const e24FileDir = join(root, `project-e24-bufio${optimization}`);
+    mkdirSync(e24FileDir, { recursive: true });
+    writeFileSync(join(e24FileDir, "Main.tz"), `
+def main :: unit -> i32 = \\() ->
+    let! opened_w = File.open "e24.bin" File.Write
+    let mut bw = BufIo.writer_with_capacity 64 (Result.get opened_w)
+    let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
+    let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
+    let w_snap = Alloc.snapshot ()
+    let _ = BufIo.write_bytes (ref hdr) (ref mut bw)
+    for i in 0 ..< 200 do
+        let _ = BufIo.write_byte ((65 + (i % 26)) as ubyte) (ref mut bw)
+    let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
+    let w_delta = Alloc.since w_snap
+    let wh = Result.get (BufIo.writer_into_inner bw)
+    let! _ = File.close wh
+
+    let! opened_r = File.open "e24.bin" File.Read
+    let mut br = BufIo.reader_with_capacity 32 (Result.get opened_r)
+    let mut line: Vec<ubyte> = Vec.with_capacity 256
+    let r_snap = Alloc.snapshot ()
+    let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l1 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok2 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l2 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok3 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
+    let l3 = Vec.length (ref line)
+    Vec.clear_mut (ref mut line)
+    let ok4 = Result.get (BufIo.read_line 256 (ref mut line) (ref mut br))
+    let l4 = Vec.length (ref line)
+    let mut tail = [0ubyte, 0ubyte]
+    let ex_res = BufIo.read_exact (ref mut tail[0 ..< 2]) (ref mut br)
+    let ex_ok = Result.is_ok (ref ex_res)
+    let eof_ok = !(Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)))
+    let r_delta = Alloc.since r_snap
+    let rh = BufIo.reader_into_inner br
+    let! _ = File.close rh
+    do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    0
+`);
+    const e24NativeExe = join(e24FileDir, `e24-native${optimization}`);
+    execute(compiler, ["build", e24FileDir, "--allocator", "counting", optimization, "-o", e24NativeExe]);
+    assert.deepEqual(lines(run(e24NativeExe, nativeDir)), ["e24:true:5,4,0,200:90,88:0:0"]);
+
+    const e24WasiWasm = join(e24FileDir, `e24-wasi${optimization}.wasm`);
+    execute(compiler, ["build", e24FileDir, "--target", "wasm32", "--wasm-host", "wasi", "--allocator", "counting", optimization, "-o", e24WasiWasm]);
+    const e24WasiRun = execute(process.execPath, ["--no-warnings", wasiHost, e24WasiWasm, "/work", wasiDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}" },
+    });
+    assert.deepEqual(lines(e24WasiRun), ["e24:true:5,4,0,200:90,88:0:0"]);
 
     // E27 review regression: writing to a stdout pipe whose reader has exited must return
     // Result.Error (EPIPE) instead of terminating the process with SIGPIPE.

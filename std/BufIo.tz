@@ -1,0 +1,777 @@
+// Reusable fixed-capacity buffered byte reader and writer (`BufReader<'r>` and `BufWriter<'w>`, E24)
+// generic over `ByteStream.ByteRead` and `ByteStream.ByteWrite` (`File.Handle`, `Net.TcpStream`,
+// `TcpTimeout`, `Cursor`, `Vec<ubyte>`, and user implementations). Every operation that reads or
+// updates a `BufReader`, `BufWriter`, `Cursor`, `TcpTimeout`, or `Error` takes it as its last
+// parameter (D-59). Neither `BufReader` nor `BufWriter` implements `Drop`, so both can live across
+// `let!` continuations in `IO` blocks and never swallow flush errors implicitly.
+
+/// Failure returned by `BufIo` operations:
+/// - `IoError error`: the underlying stream returned an `Os.Error` (or an out-of-bounds byte count).
+/// - `UnexpectedEof`: `read_exact` hit end of stream before filling the destination slice.
+/// - `LimitExceeded`: `read_until` / `read_line` reached `max_bytes` without seeing the delimiter,
+///   or `fill_more` was called when the reader's fixed buffer was already completely full.
+/// - `WriteZero`: the underlying `ByteWrite` returned `Ok 0` for a non-empty slice.
+union Error = IoError of Os.Error | UnexpectedEof | LimitExceeded | WriteZero
+
+instance Display<Error> {
+    fn display error =
+        match error with
+        | IoError reason -> Os.message reason
+        | UnexpectedEof -> "unexpected end of stream"
+        | LimitExceeded -> "buffered read limit exceeded"
+        | WriteZero -> "failed to write whole buffer"
+}
+
+instance Err<Error> {
+    fn msg error = Display.display error
+}
+
+/// Extracts the underlying `Os.Error` when `error` is `IoError`, or `None` for protocol/EOF errors.
+///
+/// ```tsuzuri run=true%20false
+/// let io_err = BufIo.IoError (Os.Error { kind: Os.InvalidInput, code: 0i32 })
+/// let eof_err = BufIo.UnexpectedEof
+/// $"{Maybe.is_some (ref (BufIo.os_error (ref io_err)))} {Maybe.is_some (ref (BufIo.os_error (ref eof_err)))}"
+/// ```
+def os_error :: ref Error -> Maybe<Os.Error>
+fn os_error error =
+    match error with
+    | IoError reason -> Maybe.Some reason
+    | _ -> Maybe.None
+
+/// A `Net.TcpStream` paired with a per-call timeout in milliseconds (`None` waits without a
+/// deadline; `Some ms` applies `1..=2147483647` ms to each underlying `Net.read_into` / `Net.write_slice`).
+record TcpTimeout { stream: Net.TcpStream, timeout: Maybe<i64> }
+
+/// Wraps `stream` with `timeout` (`None` or `Some milliseconds`) for use with `BufReader` / `BufWriter`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let timed = BufIo.tcp_with_timeout (Maybe.Some 2000) stream
+/// let _ms = BufIo.tcp_timeout timed
+/// IO.pure ()
+/// ```
+def tcp_with_timeout :: own Maybe<i64> -> own Net.TcpStream -> TcpTimeout
+fn tcp_with_timeout timeout stream = TcpTimeout { stream: stream, timeout: timeout }
+
+/// The underlying `Net.TcpStream` of `wrapped`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let timed = BufIo.tcp_with_timeout (Maybe.Some 1000) stream
+/// IO.writeln (Net.address_text (Net.peer_addr (BufIo.tcp_stream timed)))
+/// ```
+def tcp_stream :: own TcpTimeout -> Net.TcpStream
+fn tcp_stream wrapped = wrapped.stream
+
+/// The per-call timeout configured on `wrapped`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let timed = BufIo.tcp_with_timeout (Maybe.Some 1500) stream
+/// IO.writeln (to_string (Maybe.default_value 0 (BufIo.tcp_timeout timed)))
+/// ```
+def tcp_timeout :: own TcpTimeout -> Maybe<i64>
+fn tcp_timeout wrapped = wrapped.timeout
+
+/// An in-memory byte stream over an owned `[ubyte]` array with an optional per-read chunk cap,
+/// enabling zero-socket unit testing of streaming protocol parsers across arbitrary chunk splits.
+record Cursor { data: [ubyte], pos: i64, max_chunk: i64 }
+
+/// Creates an in-memory `ByteRead` cursor over `data`.
+///
+/// ```tsuzuri run=0%204
+/// let cur = BufIo.cursor [10ubyte, 20ubyte, 30ubyte, 40ubyte]
+/// $"{BufIo.cursor_position (ref cur)} {(BufIo.cursor_remaining (ref cur)).length}"
+/// ```
+def cursor :: own [ubyte] -> Cursor
+fn cursor data =
+    let cap = if data.length > 0 then data.length else 1
+    Cursor { data: data, pos: 0, max_chunk: cap }
+
+/// Creates an in-memory `ByteRead` cursor over `data` whose `read_into` yields at most `max_chunk`
+/// bytes per call (`max_chunk < 1` traps), simulating fragmented socket reads in unit tests.
+///
+/// ```tsuzuri run=hello
+/// let cur = BufIo.chunked_cursor 1 (Utf8String.to_bytes u8"hello\r\n")
+/// let mut r = BufIo.reader_with_capacity 4 cur
+/// let mut line: Vec<ubyte> = Vec.empty()
+/// let _ = BufIo.read_line 64 (ref mut line) (ref mut r)
+/// Maybe.get (Utf8String.from_bytes (Vec.to_array line))
+/// ```
+def chunked_cursor :: own i64 -> own [ubyte] -> Cursor
+fn chunked_cursor max_chunk data =
+    assert (max_chunk >= 1)
+    Cursor { data: data, pos: 0, max_chunk: max_chunk }
+
+/// Current byte offset (`0 ..= length`) of `source`.
+///
+/// ```tsuzuri run=2
+/// let mut r = BufIo.reader_with_capacity 2 (BufIo.cursor [1ubyte, 2ubyte, 3ubyte])
+/// let _ = BufIo.read_byte (ref mut r)
+/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// ```
+def cursor_position :: ref Cursor -> i64
+fn cursor_position source = source.pos
+
+/// Unread tail slice of `source` without copying.
+///
+/// ```tsuzuri run=3
+/// let mut cur = BufIo.chunked_cursor 2 [10ubyte, 20ubyte, 30ubyte, 40ubyte, 50ubyte]
+/// let mut scratch = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+/// let _ = ByteStream.ByteRead.read_into (ref mut scratch[0 ..< 4]) (ref mut cur)
+/// (BufIo.cursor_remaining (ref cur)).length
+/// ```
+def cursor_remaining :: ref Cursor -> ref [ubyte]
+fn cursor_remaining source = ref source.data[source.pos ..< source.data.length]
+
+instance ByteRead<File.Handle> {
+    fn read_into buffer handle =
+        if buffer.length == 0 then Result.Ok 0
+        else File.read_into (deref handle) buffer
+}
+
+instance ByteWrite<File.Handle> {
+    fn write_some data handle =
+        match File.write_slice (deref handle) data with
+        | Result.Ok _ -> Result.Ok data.length
+        | Result.Error error -> Result.Error error
+}
+
+instance ByteRead<Net.TcpStream> {
+    fn read_into buffer stream = Net.read_into (deref stream) buffer Maybe.None
+}
+
+instance ByteWrite<Net.TcpStream> {
+    fn write_some data stream =
+        match Net.write_slice (deref stream) data Maybe.None with
+        | Result.Ok _ -> Result.Ok data.length
+        | Result.Error error -> Result.Error error
+}
+
+instance ByteRead<TcpTimeout> {
+    fn read_into buffer wrapped = Net.read_into wrapped.stream buffer wrapped.timeout
+}
+
+instance ByteWrite<TcpTimeout> {
+    fn write_some data wrapped =
+        match Net.write_slice wrapped.stream data wrapped.timeout with
+        | Result.Ok _ -> Result.Ok data.length
+        | Result.Error error -> Result.Error error
+}
+
+instance ByteRead<Cursor> {
+    fn read_into buffer source =
+        let avail = source.data.length - source.pos
+        if buffer.length == 0 || avail <= 0 then Result.Ok 0
+        else
+            let limit = if buffer.length < source.max_chunk then buffer.length else source.max_chunk
+            let count = if avail < limit then avail else limit
+            Array.blit source.pos 0 count (ref source.data) buffer
+            source.pos = source.pos + count
+            Result.Ok count
+}
+
+instance ByteWrite<Vec<ubyte>> {
+    fn write_some data target =
+        Vec.extend_slice data target
+        Result.Ok data.length
+}
+
+private pure def invalid_count_error :: own unit -> Error
+fn invalid_count_error _unit = IoError (Os.Error { kind: Os.InvalidInput, code: 0i32 })
+
+/// Buffered byte reader with a fixed-capacity reusable `[ubyte]` buffer.
+/// Invariant: `buf.length >= 1` and `0 <= pos <= filled <= buf.length`.
+record BufReader<'r> { inner: 'r, buf: [ubyte], pos: i64, filled: i64 }
+
+/// Buffered byte writer with a fixed-capacity reusable `[ubyte]` buffer.
+/// Invariant: `buf.length >= 1` and `0 <= filled <= buf.length`.
+/// Never flushes implicitly on scope exit; call `BufIo.flush` or `BufIo.writer_into_inner` explicitly.
+record BufWriter<'w> { inner: 'w, buf: [ubyte], filled: i64 }
+
+/// Wraps `inner` in a `BufReader` with the default 8 KiB (`8192`-byte) buffer.
+///
+/// ```tsuzuri run=8192
+/// let r = BufIo.reader (BufIo.cursor [])
+/// BufIo.reader_capacity (ref r)
+/// ```
+def reader :: own 'r -> BufReader<'r>
+fn reader inner = reader_with_capacity 8192 inner
+
+/// Wraps `inner` in a `BufReader` with a fixed buffer of `capacity` bytes (`capacity < 1` traps).
+///
+/// ```tsuzuri run=64
+/// let r = BufIo.reader_with_capacity 64 (BufIo.cursor [])
+/// BufIo.reader_capacity (ref r)
+/// ```
+def reader_with_capacity :: own i64 -> own 'r -> BufReader<'r>
+fn reader_with_capacity capacity inner =
+    assert (capacity >= 1)
+    BufReader { inner: inner, buf: Array.create capacity 0ubyte, pos: 0, filled: 0 }
+
+/// Fixed buffer capacity in bytes of `source`.
+///
+/// ```tsuzuri run=128
+/// let r = BufIo.reader_with_capacity 128 (BufIo.cursor [])
+/// BufIo.reader_capacity (ref r)
+/// ```
+def reader_capacity :: ref BufReader<'r> -> i64
+fn reader_capacity source = source.buf.length
+
+/// Zero-copy slice of currently buffered, unconsumed bytes (`[pos ..< filled]`).
+///
+/// ```tsuzuri run=3
+/// let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let _ = BufIo.fill_buf (ref mut r)
+/// (BufIo.buffered (ref r)).length
+/// ```
+def buffered :: ref BufReader<'r> -> ref [ubyte]
+fn buffered source = ref source.buf[source.pos ..< source.filled]
+
+/// Marks `count` leading bytes of `buffered` as consumed (`count < 0` or `count > buffered.length` traps).
+/// Resets internal offsets to `0` when all buffered bytes are consumed.
+///
+/// ```tsuzuri run=67
+/// let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let _ = BufIo.fill_buf (ref mut r)
+/// BufIo.consume 2 (ref mut r)
+/// (BufIo.buffered (ref r))[0] as i64
+/// ```
+def consume :: own i64 -> ref mut BufReader<'r> -> unit
+fn consume count source =
+    let avail = source.filled - source.pos
+    assert (count >= 0 && count <= avail)
+    if count == avail then
+        source.pos = 0
+        source.filled = 0
+    else
+        source.pos = source.pos + count
+
+/// Ensures buffered bytes are available if the stream is not at EOF: returns the current unconsumed
+/// byte count immediately when non-empty, or performs one read into the internal buffer (`Ok 0` at EOF).
+///
+/// ```tsuzuri run=4%204
+/// let mut r = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 4 (Utf8String.to_bytes u8"abcdefgh"))
+/// let first = BufIo.fill_buf (ref mut r) |> Result.default_value (-1)
+/// let again = BufIo.fill_buf (ref mut r) |> Result.default_value (-1)
+/// $"{first} {again}"
+/// ```
+def fill_buf :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>
+fn fill_buf source =
+    let avail = source.filled - source.pos
+    if avail > 0 then Result.Ok avail
+    else
+        source.pos = 0
+        source.filled = 0
+        let cap = source.buf.length
+        match ByteRead.read_into (ref mut source.buf[0 ..< cap]) (ref mut source.inner) with
+        | Result.Ok count ->
+            if count < 0 || count > cap then Result.Error (invalid_count_error ())
+            else
+                source.filled = count
+                Result.Ok count
+        | Result.Error error -> Result.Error (IoError error)
+
+/// Compacts any unconsumed bytes to the start of the internal buffer (`Array.copy_within`) and
+/// performs one additional read into the remaining spare capacity, returning the number of newly
+/// appended bytes (`Ok 0` on EOF, `Error LimitExceeded` when the buffer is already completely full
+/// of unconsumed bytes). On `IoError` or `LimitExceeded`, all previously buffered bytes remain intact.
+///
+/// ```tsuzuri run=2%205
+/// let mut r = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 3 (Utf8String.to_bytes u8"abcdef"))
+/// let _ = BufIo.fill_buf (ref mut r)
+/// BufIo.consume 1 (ref mut r)
+/// let added = BufIo.fill_more (ref mut r) |> Result.default_value (-1)
+/// $"{added - 1} {(BufIo.buffered (ref r)).length}"
+/// ```
+def fill_more :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>
+fn fill_more source =
+    let unconsumed = source.filled - source.pos
+    let cap = source.buf.length
+    if source.pos > 0 then
+        if unconsumed > 0 then
+            Array.copy_within source.pos 0 unconsumed (ref mut source.buf[0 ..< cap])
+        source.pos = 0
+        source.filled = unconsumed
+    let spare = cap - unconsumed
+    if spare <= 0 then Result.Error LimitExceeded
+    else
+        match ByteRead.read_into (ref mut source.buf[unconsumed ..< cap]) (ref mut source.inner) with
+        | Result.Ok added ->
+            if added < 0 || added > spare then Result.Error (invalid_count_error ())
+            else
+                source.filled = unconsumed + added
+                Result.Ok added
+        | Result.Error error -> Result.Error (IoError error)
+
+/// Reads up to `target.length` bytes into `target`, draining buffered bytes first and bypassing the
+/// internal buffer when `target` is at least `reader_capacity` and the buffer is empty.
+///
+/// ```tsuzuri run=3%2065%2067
+/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let mut dst = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+/// let n = BufIo.read_into (ref mut dst[0 ..< 4]) (ref mut r) |> Result.default_value (-1)
+/// $"{n} {dst[0]} {dst[2]}"
+/// ```
+def read_into :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> Result<i64, Error>
+fn read_into target source =
+    if target.length == 0 then Result.Ok 0
+    else
+        let avail = source.filled - source.pos
+        if avail > 0 then
+            let take = if avail < target.length then avail else target.length
+            Array.blit source.pos 0 take (ref source.buf) target
+            consume take source
+            Result.Ok take
+        elif target.length >= source.buf.length then
+            source.pos = 0
+            source.filled = 0
+            match ByteRead.read_into target (ref mut source.inner) with
+            | Result.Ok count ->
+                if count < 0 || count > target.length then Result.Error (invalid_count_error ())
+                else Result.Ok count
+            | Result.Error error -> Result.Error (IoError error)
+        else
+            match fill_buf source with
+            | Result.Error error -> Result.Error error
+            | Result.Ok 0 -> Result.Ok 0
+            | Result.Ok ready ->
+                let take = if ready < target.length then ready else target.length
+                Array.blit source.pos 0 take (ref source.buf) target
+                consume take source
+                Result.Ok take
+
+/// Reads one byte, returning `Ok None` at end of stream.
+///
+/// ```tsuzuri run=90%20true
+/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [90ubyte])
+/// let first = BufIo.read_byte (ref mut r) |> Result.get |> Maybe.default_value 0ubyte
+/// let second = BufIo.read_byte (ref mut r) |> Result.get
+/// $"{first} {Maybe.is_none (ref second)}"
+/// ```
+def read_byte :: ByteRead<'r> => ref mut BufReader<'r> -> Result<Maybe<ubyte>, Error>
+fn read_byte source =
+    if source.pos < source.filled then
+        let byte = source.buf[source.pos]
+        consume 1 source
+        Result.Ok (Maybe.Some byte)
+    else
+        match fill_buf source with
+        | Result.Error error -> Result.Error error
+        | Result.Ok 0 -> Result.Ok Maybe.None
+        | Result.Ok _ ->
+            let byte = source.buf[source.pos]
+            consume 1 source
+            Result.Ok (Maybe.Some byte)
+
+/// Reads exactly `target.length` bytes into `target`, looping across short reads and returning
+/// `Error UnexpectedEof` if the stream ends early.
+///
+/// ```tsuzuri run=PONG
+/// let cur = BufIo.chunked_cursor 1 (Utf8String.to_bytes u8"PONG!")
+/// let mut r = BufIo.reader_with_capacity 2 cur
+/// let mut frame = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+/// let _ = BufIo.read_exact (ref mut frame[0 ..< 4]) (ref mut r)
+/// Maybe.get (Utf8String.from_bytes frame)
+/// ```
+def read_exact :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> Result<unit, Error>
+fn read_exact target source =
+    let mut offset = 0
+    let mut failure: Maybe<Error> = Maybe.None
+    while offset < target.length && Maybe.is_none (ref failure) do
+        let need = target.length - offset
+        let avail = source.filled - source.pos
+        if avail > 0 then
+            let take = if avail < need then avail else need
+            Array.blit source.pos offset take (ref source.buf) target
+            consume take source
+            offset = offset + take
+        elif need >= source.buf.length then
+            source.pos = 0
+            source.filled = 0
+            match ByteRead.read_into (ref mut target[offset ..< target.length]) (ref mut source.inner) with
+            | Result.Ok 0 -> failure = Maybe.Some UnexpectedEof
+            | Result.Ok count ->
+                if count < 0 || count > need then failure = Maybe.Some (invalid_count_error ())
+                else offset = offset + count
+            | Result.Error error -> failure = Maybe.Some (IoError error)
+        else
+            match fill_buf source with
+            | Result.Ok 0 -> failure = Maybe.Some UnexpectedEof
+            | Result.Ok _ -> ()
+            | Result.Error error -> failure = Maybe.Some error
+    match failure with
+    | Maybe.Some error -> Result.Error error
+    | Maybe.None -> Result.Ok ()
+
+/// Scans with SIMD `Bytes.find_byte` and appends bytes up to and including `delimiter` (or EOF)
+/// onto `output`, capped at `max_bytes` appended bytes (`max_bytes < 0` returns `InvalidInput`).
+/// Returns `Ok 0` at immediate EOF, `Ok n` when `delimiter` or EOF is reached within `max_bytes`,
+/// or `Error LimitExceeded` after appending `max_bytes` bytes without seeing `delimiter` (leaving
+/// all subsequent bytes buffered in `source` without loss or duplication).
+///
+/// ```tsuzuri run=4%20ok:%0A
+/// let mut r = BufIo.reader_with_capacity 3 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok:\nrest"))
+/// let mut out: Vec<ubyte> = Vec.empty()
+/// let count = BufIo.read_until 10ubyte 16 (ref mut out) (ref mut r) |> Result.default_value (-1)
+/// $"{count} {Maybe.get (Utf8String.from_bytes (Vec.to_array out))}"
+/// ```
+def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<i64, Error>
+fn read_until delimiter max_bytes output source =
+    if max_bytes < 0 then Result.Error (invalid_count_error ())
+    else
+        let mut total = 0
+        let mut done = false
+        let mut failure: Maybe<Error> = Maybe.None
+        while !done && Maybe.is_none (ref failure) do
+            match fill_buf source with
+            | Result.Error error -> failure = Maybe.Some error
+            | Result.Ok 0 -> done = true
+            | Result.Ok avail ->
+                let budget = max_bytes - total
+                if budget <= 0 then
+                    failure = Maybe.Some LimitExceeded
+                else
+                    let scan_len = if avail < budget then avail else budget
+                    match Bytes.find_byte delimiter (ref source.buf[source.pos ..< source.pos + scan_len]) with
+                    | Maybe.Some rel ->
+                        let take = rel + 1
+                        Vec.extend_slice (ref source.buf[source.pos ..< source.pos + take]) output
+                        consume take source
+                        total = total + take
+                        done = true
+                    | Maybe.None ->
+                        Vec.extend_slice (ref source.buf[source.pos ..< source.pos + scan_len]) output
+                        consume scan_len source
+                        total = total + scan_len
+                        if avail >= budget then
+                            failure = Maybe.Some LimitExceeded
+        match failure with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> Result.Ok total
+
+/// Appends one line onto `output` with trailing `\n` or `\r\n` stripped (even when `\r` and `\n`
+/// arrive in separate chunks), scanning at most `max_bytes` raw bytes including the line ending.
+/// Returns `Ok true` when a line (including an empty line or a final unterminated line) was read,
+/// `Ok false` at immediate EOF, or `Error LimitExceeded` / `Error (IoError _)`.
+///
+/// ```tsuzuri run=alpha|beta||tail|false
+/// let raw = Utf8String.to_bytes u8"alpha\r\nbeta\n\r\ntail"
+/// let mut r = BufIo.reader_with_capacity 3 (BufIo.chunked_cursor 1 raw)
+/// let mut line: Vec<ubyte> = Vec.empty()
+/// let mut parts: Vec<string> = Vec.empty()
+/// while BufIo.read_line 64 (ref mut line) (ref mut r) |> Result.get do
+///     let u = Maybe.get (Utf8String.from_slice (Vec.as_slice (ref line)))
+///     Vec.push_mut (String.from_utf8 (ref u)) (ref mut parts)
+///     Vec.clear_mut (ref mut line)
+/// let eof = BufIo.read_line 64 (ref mut line) (ref mut r) |> Result.get
+/// let sep = "|"
+/// let joined = String.join (ref sep) (ref (Vec.to_array parts))
+/// $"{joined}|{eof}"
+/// ```
+def read_line :: ByteRead<'r> => own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<bool, Error>
+fn read_line max_bytes output source =
+    let start_len = Vec.length output
+    match read_until 10ubyte max_bytes output source with
+    | Result.Error error -> Result.Error error
+    | Result.Ok 0 -> Result.Ok false
+    | Result.Ok count ->
+        let end_index = start_len + count - 1
+        if (Vec.as_slice output)[end_index] == 10ubyte then
+            let trim =
+                if count >= 2 && (Vec.as_slice output)[end_index - 1] == 13ubyte then 2
+                else 1
+            Vec.truncate_mut (start_len + count - trim) output
+        Result.Ok true
+
+/// Shared reference to the underlying stream of `source`.
+///
+/// ```tsuzuri run=0
+/// let r = BufIo.reader (BufIo.cursor [1ubyte, 2ubyte])
+/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// ```
+def reader_inner :: ref BufReader<'r> -> ref 'r
+fn reader_inner source = ref source.inner
+
+/// Exclusive reference to the underlying stream of `source`. Reading directly from it bypasses any
+/// bytes already held in `BufIo.buffered`.
+///
+/// ```tsuzuri run=1
+/// let mut r = BufIo.reader (BufIo.cursor [10ubyte, 20ubyte])
+/// let mut one = [0ubyte]
+/// let _ = ByteStream.ByteRead.read_into (ref mut one[0 ..< 1]) (BufIo.reader_inner_mut (ref mut r))
+/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// ```
+def reader_inner_mut :: ref mut BufReader<'r> -> ref mut 'r
+fn reader_inner_mut source = ref mut source.inner
+
+/// Unwraps `source`, returning the underlying stream and discarding any unconsumed bytes still in
+/// `BufIo.buffered`.
+///
+/// ```tsuzuri run=1
+/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [10ubyte, 20ubyte, 30ubyte])
+/// let _ = BufIo.read_byte (ref mut r)
+/// let cur = BufIo.reader_into_inner r
+/// (BufIo.cursor_remaining (ref cur)).length + 1
+/// ```
+def reader_into_inner :: own BufReader<'r> -> 'r
+fn reader_into_inner source = source.inner
+
+/// Wraps `inner` in a `BufWriter` with the default 8 KiB (`8192`-byte) buffer.
+///
+/// ```tsuzuri run=8192
+/// let out: Vec<ubyte> = Vec.empty()
+/// let w = BufIo.writer out
+/// BufIo.writer_capacity (ref w)
+/// ```
+def writer :: own 'w -> BufWriter<'w>
+fn writer inner = writer_with_capacity 8192 inner
+
+/// Wraps `inner` in a `BufWriter` with a fixed buffer of `capacity` bytes (`capacity < 1` traps).
+///
+/// ```tsuzuri run=32
+/// let out: Vec<ubyte> = Vec.empty()
+/// let w = BufIo.writer_with_capacity 32 out
+/// BufIo.writer_capacity (ref w)
+/// ```
+def writer_with_capacity :: own i64 -> own 'w -> BufWriter<'w>
+fn writer_with_capacity capacity inner =
+    assert (capacity >= 1)
+    BufWriter { inner: inner, buf: Array.create capacity 0ubyte, filled: 0 }
+
+/// Fixed buffer capacity in bytes of `target`.
+///
+/// ```tsuzuri run=16
+/// let out: Vec<ubyte> = Vec.empty()
+/// let w = BufIo.writer_with_capacity 16 out
+/// BufIo.writer_capacity (ref w)
+/// ```
+def writer_capacity :: ref BufWriter<'w> -> i64
+fn writer_capacity target = target.buf.length
+
+/// Zero-copy slice of bytes currently buffered in `target` and not yet flushed to the underlying sink.
+///
+/// ```tsuzuri run=2
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let _ = BufIo.write_bytes (ref [65ubyte, 66ubyte]) (ref mut w)
+/// (BufIo.writer_buffered (ref w)).length
+/// ```
+def writer_buffered :: ref BufWriter<'w> -> ref [ubyte]
+fn writer_buffered target = ref target.buf[0 ..< target.filled]
+
+private def flush_buf :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error>
+fn flush_buf target =
+    let total = target.filled
+    let mut written = 0
+    let mut failure: Maybe<Error> = Maybe.None
+    while written < total && Maybe.is_none (ref failure) do
+        match ByteWrite.write_some (ref target.buf[written ..< total]) (ref mut target.inner) with
+        | Result.Ok 0 -> failure = Maybe.Some WriteZero
+        | Result.Ok count ->
+            if count < 0 || count > total - written then
+                failure = Maybe.Some (invalid_count_error ())
+            else
+                written = written + count
+        | Result.Error error -> failure = Maybe.Some (IoError error)
+    if written > 0 then
+        let remaining = total - written
+        if remaining > 0 then
+            Array.copy_within written 0 remaining (ref mut target.buf[0 ..< target.buf.length])
+        target.filled = remaining
+    match failure with
+    | Maybe.Some error -> Result.Error error
+    | Maybe.None -> Result.Ok ()
+
+/// Flushes all buffered bytes to the underlying sink and calls `ByteWrite.flush_stream`. If a
+/// `ByteWrite.write_some` call returns `Ok count` (`0 < count < remaining`) before a subsequent
+/// call returns `Ok 0` (`WriteZero`) or `Error`, the unwritten suffix is compacted to the front of
+/// the buffer; note that `File.Handle`, `Net.TcpStream`, and `TcpTimeout` wrap `write_slice`
+/// (`Result<unit, Os.Error>`), which does not report partial progress if an OS error or timeout
+/// occurs mid-call.
+///
+/// ```tsuzuri run=OK
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let _ = BufIo.write_byte 79ubyte (ref mut w)
+/// let _ = BufIo.write_byte 75ubyte (ref mut w)
+/// let _ = BufIo.flush (ref mut w)
+/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// Maybe.get (Utf8String.from_bytes (Vec.to_array vec_out))
+/// ```
+def flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error>
+fn flush target =
+    match flush_buf target with
+    | Result.Error error -> Result.Error error
+    | Result.Ok _ ->
+        match ByteWrite.flush_stream (ref mut target.inner) with
+        | Result.Ok _ -> Result.Ok ()
+        | Result.Error error -> Result.Error (IoError error)
+
+/// Appends one byte to `target`, flushing the buffer first only when full.
+///
+/// ```tsuzuri run=3
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 2 out
+/// let _ = BufIo.write_byte 1ubyte (ref mut w)
+/// let _ = BufIo.write_byte 2ubyte (ref mut w)
+/// let _ = BufIo.write_byte 3ubyte (ref mut w)
+/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// Vec.length (ref vec_out)
+/// ```
+def write_byte :: ByteWrite<'w> => own ubyte -> ref mut BufWriter<'w> -> Result<unit, Error>
+fn write_byte byte target =
+    let cap = target.buf.length
+    if target.filled < cap then
+        Array.write target.filled byte (ref mut target.buf[0 ..< cap])
+        target.filled = target.filled + 1
+        Result.Ok ()
+    else
+        match flush_buf target with
+        | Result.Error error -> Result.Error error
+        | Result.Ok _ ->
+            Array.write 0 byte (ref mut target.buf[0 ..< cap])
+            target.filled = 1
+            Result.Ok ()
+
+/// Performs a single buffered write of `data`, returning how many bytes of `data` were accepted
+/// (`data.length` when buffered, or the single `ByteWrite.write_some` count when `data.length >= writer_capacity`
+/// bypasses the buffer after flushing).
+///
+/// ```tsuzuri run=4%204
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let payload = [1ubyte, 2ubyte, 3ubyte, 4ubyte]
+/// let n = BufIo.write_some (ref payload) (ref mut w) |> Result.default_value (-1)
+/// $"{n} {(BufIo.writer_buffered (ref w)).length}"
+/// ```
+def write_some :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<i64, Error>
+fn write_some data target =
+    if data.length == 0 then Result.Ok 0
+    else
+        let cap = target.buf.length
+        let spare = cap - target.filled
+        if data.length <= spare then
+            Array.blit 0 target.filled data.length data (ref mut target.buf[0 ..< cap])
+            target.filled = target.filled + data.length
+            Result.Ok data.length
+        else
+            match flush_buf target with
+            | Result.Error error -> Result.Error error
+            | Result.Ok _ ->
+                if data.length < cap then
+                    Array.blit 0 0 data.length data (ref mut target.buf[0 ..< cap])
+                    target.filled = data.length
+                    Result.Ok data.length
+                else
+                    match ByteWrite.write_some data (ref mut target.inner) with
+                    | Result.Ok count ->
+                        if count < 0 || count > data.length then Result.Error (invalid_count_error ())
+                        else Result.Ok count
+                    | Result.Error error -> Result.Error (IoError error)
+
+/// Writes all of `data` through `target`: copies into spare buffer space with zero syscalls when it
+/// fits, or flushes buffered bytes first and writes chunks `>= writer_capacity` directly to the sink
+/// without an intermediate copy.
+///
+/// ```tsuzuri run=PING%0D%0A
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 4 out
+/// let cmd = Utf8String.to_bytes u8"PING\r\n"
+/// let _ = BufIo.write_bytes (ref cmd) (ref mut w)
+/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// Maybe.get (Utf8String.from_bytes (Vec.to_array vec_out))
+/// ```
+def write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<unit, Error>
+fn write_bytes data target =
+    if data.length == 0 then Result.Ok ()
+    else
+        let cap = target.buf.length
+        let spare = cap - target.filled
+        if data.length <= spare then
+            Array.blit 0 target.filled data.length data (ref mut target.buf[0 ..< cap])
+            target.filled = target.filled + data.length
+            Result.Ok ()
+        else
+            match flush_buf target with
+            | Result.Error error -> Result.Error error
+            | Result.Ok _ ->
+                if data.length < cap then
+                    Array.blit 0 0 data.length data (ref mut target.buf[0 ..< cap])
+                    target.filled = data.length
+                    Result.Ok ()
+                else
+                    let mut offset = 0
+                    let mut failure: Maybe<Error> = Maybe.None
+                    while offset < data.length && Maybe.is_none (ref failure) do
+                        match ByteWrite.write_some (ref data[offset ..< data.length]) (ref mut target.inner) with
+                        | Result.Ok 0 -> failure = Maybe.Some WriteZero
+                        | Result.Ok count ->
+                            if count < 0 || count > data.length - offset then
+                                failure = Maybe.Some (invalid_count_error ())
+                            else
+                                offset = offset + count
+                        | Result.Error error -> failure = Maybe.Some (IoError error)
+                    match failure with
+                    | Maybe.Some error -> Result.Error error
+                    | Maybe.None -> Result.Ok ()
+
+/// Shared reference to the underlying sink of `target`.
+///
+/// ```tsuzuri run=0
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let _ = BufIo.write_byte 1ubyte (ref mut w)
+/// Vec.length (BufIo.writer_inner (ref w))
+/// ```
+def writer_inner :: ref BufWriter<'w> -> ref 'w
+fn writer_inner target = ref target.inner
+
+/// Exclusive reference to the underlying sink of `target`. Writing directly to it precedes any
+/// unflushed bytes still held in `BufIo.writer_buffered`.
+///
+/// ```tsuzuri run=2
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// Vec.push_mut 9ubyte (BufIo.writer_inner_mut (ref mut w))
+/// let _ = BufIo.write_byte 10ubyte (ref mut w)
+/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// Vec.length (ref vec_out)
+/// ```
+def writer_inner_mut :: ref mut BufWriter<'w> -> ref mut 'w
+fn writer_inner_mut target = ref mut target.inner
+
+/// Flushes `target` and returns the underlying sink, or returns `Error (error, writer)` on failure
+/// with both the sink and any remaining unflushed bytes preserved for recovery or inspection.
+///
+/// ```tsuzuri run=3
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let _ = BufIo.write_bytes (ref [10ubyte, 20ubyte, 30ubyte]) (ref mut w)
+/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// Vec.length (ref vec_out)
+/// ```
+def writer_into_inner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)>
+fn writer_into_inner target =
+    let mut owned = target
+    match flush (ref mut owned) with
+    | Result.Ok _ -> Result.Ok owned.inner
+    | Result.Error error -> Result.Error (error, owned)
+
+/// Unwraps `target` without flushing, returning `(inner, buffered_unsent_bytes)`.
+///
+/// ```tsuzuri run=0%202
+/// let out: Vec<ubyte> = Vec.empty()
+/// let mut w = BufIo.writer_with_capacity 8 out
+/// let _ = BufIo.write_bytes (ref [7ubyte, 8ubyte]) (ref mut w)
+/// let (vec_out, pending) = BufIo.writer_into_parts w
+/// $"{Vec.length (ref vec_out)} {pending.length}"
+/// ```
+def writer_into_parts :: own BufWriter<'w> -> ('w * [ubyte])
+fn writer_into_parts target =
+    let pending = Array.sub 0 target.filled (ref target.buf)
+    (target.inner, pending)

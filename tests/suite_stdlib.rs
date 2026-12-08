@@ -5,6 +5,8 @@ mod array_bulk;
 mod array_fsharp;
 #[path = "arrays.rs"]
 mod arrays;
+#[path = "buf_io.rs"]
+mod buf_io;
 #[path = "byte_writer.rs"]
 mod byte_writer;
 #[path = "bytes.rs"]
