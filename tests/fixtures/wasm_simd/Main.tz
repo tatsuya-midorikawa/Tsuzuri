@@ -23,3 +23,24 @@ fn swizzle_and_sat bias =
     for k in 0 ..< 16 do acc = acc * 33 + (out[k] as i64)
     acc
 
+export def alignr_and_swizzle32 :: own i64 -> i64
+fn alignr_and_swizzle32 seed =
+    let s = seed &&& 15
+    let raw = Array.init 32 (\i -> ((i * 9 + 17 + s) % 251 + 1) as ubyte)
+    let p0: i8ux16 = Simd.load (ref raw) 0
+    let p1: i8ux16 = Simd.load (ref raw) 16
+    let shifted = Simd.alignr p0 p1 15
+    let mut out16 = Array.init 16 (\_ -> 0ubyte)
+    Simd.store (ref mut out16) 0 shifted
+    let table32: i8ux32 = Simd.load (ref raw) 0
+    let idx_arr = Array.init 32 (\i -> if i < 16 then (if i % 3 == 0 then (16 + i * 7) else i) as ubyte else (if i % 3 == 1 then (120 + i) else (31 - i)) as ubyte)
+    let idx32: i8ux32 = Simd.load (ref idx_arr) 0
+    let swz32 = Simd.swizzle_lanes16 table32 idx32
+    let mut out32 = Array.init 32 (\_ -> 0ubyte)
+    Simd.store (ref mut out32) 0 swz32
+    let mut acc = 0i64
+    for k in 0 ..< 16 do acc = Int.wrapping_add (Int.wrapping_mul acc 31) (out16[k] as i64)
+    for k in 0 ..< 32 do acc = Int.wrapping_add (Int.wrapping_mul acc 37) (out32[k] as i64)
+    acc
+
+

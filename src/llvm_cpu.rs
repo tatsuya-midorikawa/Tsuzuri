@@ -28,6 +28,7 @@ fn features(level: u8) -> &'static str {
 const SOFT_FMA_F32: &str = "@tz.builtin.Math.fma.f32";
 const SOFT_FMA_F64: &str = "@tz.builtin.Math.fma.f64";
 const PORTABLE_SWIZZLE_16: &str = "@tz.builtin.Simd.swizzle";
+const PORTABLE_SWIZZLE_32: &str = "@tz.builtin.Simd.swizzle_lanes16";
 /// Bitmask of x86-64 `@cpu` levels that guarantee SSSE3 `pshufb` (`sse4.2` = 1, `avx2` = 2, `avx512` = 3).
 const X86_SSSE3_LEVELS: u8 = (1 << 1) | (1 << 2) | (1 << 3);
 /// Bitmask of x86-64 `@cpu` levels that guarantee hardware FMA3 (`avx2` = 2, `avx512` = 3).
@@ -124,7 +125,8 @@ pub(super) fn multiversion(
     let mut reaches_fma = BTreeSet::new();
     let mut reaches_swizzle = BTreeSet::new();
     let want_fma = bodies.contains_key(SOFT_FMA_F32) || bodies.contains_key(SOFT_FMA_F64);
-    let want_swizzle = (levels & X86_SSSE3_LEVELS) != 0 && bodies.contains_key(PORTABLE_SWIZZLE_16);
+    let want_swizzle = (levels & X86_SSSE3_LEVELS) != 0
+        && (bodies.contains_key(PORTABLE_SWIZZLE_16) || bodies.contains_key(PORTABLE_SWIZZLE_32));
     if want_fma || want_swizzle {
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (&caller, &text) in &bodies {
@@ -159,8 +161,12 @@ pub(super) fn multiversion(
             }
         }
         if want_swizzle {
-            reaches_swizzle.insert(PORTABLE_SWIZZLE_16);
-            let mut queue = vec![PORTABLE_SWIZZLE_16];
+            let mut queue = Vec::new();
+            for target in [PORTABLE_SWIZZLE_16, PORTABLE_SWIZZLE_32] {
+                if bodies.contains_key(target) && reaches_swizzle.insert(target) {
+                    queue.push(target);
+                }
+            }
             while let Some(callee) = queue.pop() {
                 if let Some(direct) = callers.get(callee) {
                     for &caller in direct {
@@ -252,6 +258,7 @@ pub(super) fn multiversion(
     let mut used_fma32 = Cell::new(false);
     let mut used_fma64 = Cell::new(false);
     let mut used_ssse3_swizzle = Cell::new(false);
+    let mut used_avx2_swizzle = Cell::new(false);
     let mut output = String::with_capacity(ir.len() * 2);
     let mut choices = String::new();
     let mut metadata = String::new();
@@ -345,6 +352,7 @@ pub(super) fn multiversion(
                 &used_fma32,
                 &used_fma64,
                 &used_ssse3_swizzle,
+                &used_avx2_swizzle,
             ));
         }
     }
@@ -367,6 +375,7 @@ pub(super) fn multiversion(
                 &used_fma32,
                 &used_fma64,
                 &used_ssse3_swizzle,
+                &used_avx2_swizzle,
             ));
         }
     }
@@ -385,6 +394,17 @@ pub(super) fn multiversion(
         for decl in [
             "declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)",
             "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)",
+        ] {
+            if !output.contains(decl) {
+                output.push_str(decl);
+                output.push('\n');
+            }
+        }
+    }
+    if *used_avx2_swizzle.get_mut() {
+        for decl in [
+            "declare <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8>, <32 x i8>)",
+            "declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)",
         ] {
             if !output.contains(decl) {
                 output.push_str(decl);
@@ -411,6 +431,7 @@ fn version_at(
     used_fma32: &Cell<bool>,
     used_fma64: &Cell<bool>,
     used_ssse3_swizzle: &Cell<bool>,
+    used_avx2_swizzle: &Cell<bool>,
 ) -> String {
     let suffix = format!(".{}", level_name(level));
     let f16 = if uses_half(text) { f16 } else { F16Path::Soft };
@@ -429,6 +450,40 @@ fn version_at(
         let define = rewritten.lines().next().unwrap_or_default();
         return format!(
             "{define}\nentry:\n  %m = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %arg1, <16 x i8> <i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112, i8 112>)\n  %r = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %arg0, <16 x i8> %m)\n  ret <16 x i8> %r\n}}\n"
+        );
+    }
+    if x86_ssse3 && name == PORTABLE_SWIZZLE_32 {
+        let rewritten = version(
+            text,
+            name,
+            &versioned(name, &suffix),
+            Some(&target_features),
+            &|_, _| None,
+        );
+        let define = rewritten.lines().next().unwrap_or_default();
+        if hw_fma {
+            used_avx2_swizzle.set(true);
+            let bias32 = vec!["i8 112"; 32].join(", ");
+            return format!(
+                "{define}\nentry:\n  %m = call <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8> %arg1, <32 x i8> <{bias32}>)\n  %r = call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> %arg0, <32 x i8> %m)\n  ret <32 x i8> %r\n}}\n"
+            );
+        }
+        used_ssse3_swizzle.set(true);
+        let lo = (0..16)
+            .map(|i| format!("i32 {i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let hi = (16..32)
+            .map(|i| format!("i32 {i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cat = (0..32)
+            .map(|i| format!("i32 {i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let bias16 = vec!["i8 112"; 16].join(", ");
+        return format!(
+            "{define}\nentry:\n  %tl = shufflevector <32 x i8> %arg0, <32 x i8> poison, <16 x i32> <{lo}>\n  %th = shufflevector <32 x i8> %arg0, <32 x i8> poison, <16 x i32> <{hi}>\n  %il = shufflevector <32 x i8> %arg1, <32 x i8> poison, <16 x i32> <{lo}>\n  %ih = shufflevector <32 x i8> %arg1, <32 x i8> poison, <16 x i32> <{hi}>\n  %ml = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %il, <16 x i8> <{bias16}>)\n  %mh = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %ih, <16 x i8> <{bias16}>)\n  %rl = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %tl, <16 x i8> %ml)\n  %rh = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %th, <16 x i8> %mh)\n  %r = shufflevector <16 x i8> %rl, <16 x i8> %rh, <32 x i32> <{cat}>\n  ret <32 x i8> %r\n}}\n"
         );
     }
     version(
