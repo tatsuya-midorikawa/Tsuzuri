@@ -1062,7 +1062,7 @@ fn analyze_inputs_unannotated(
             .map(|(((name, _, _), program, _), _)| (name.as_str(), program));
         if let (Some(summary), Some(capture)) = (&summary, capture)
             && let Some(reaching) = summary.reaching_names(inputs, roots)
-            && !cache.read_graph().is_some_and(|bytes| {
+            && !cache.read_graph(contracts).is_some_and(|bytes| {
                 kg::dependency::DependencyGraph::decode(
                     &bytes,
                     cache.identity(),
@@ -1074,7 +1074,7 @@ fn analyze_inputs_unannotated(
             })
         {
             capture.record = Some(Box::new(kg::dependency::Ticket {
-                path: cache.graph_path(),
+                path: cache.graph_path(contracts),
                 identity: *cache.identity(),
                 key,
                 root_world: world,
@@ -1218,7 +1218,7 @@ fn plan_reduced<'p>(
         return Ok((plan, None));
     }
     let recorded = cache
-        .read_graph()
+        .read_graph(contracts)
         .and_then(|bytes| {
             kg::dependency::DependencyGraph::decode(
                 &bytes,

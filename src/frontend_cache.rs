@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::cache::{BuildCache, Sha256, read_regular};
 use crate::check::ModuleOrigin;
+use crate::check::contracts::ContractMode;
 use crate::diagnostic::Diagnostic;
 use crate::syntax::{Edition, Program, SourceKind};
 use crate::syntax_codec::{self, Invalid, Mode};
@@ -486,15 +487,23 @@ impl FrontendCache {
         }
     }
 
-    /// The file of the rows of the project's dependency sources in its knowledge graph (PB27).
-    pub(crate) fn graph_path(&self) -> PathBuf {
-        self.directory
-            .join(format!("g-{}.tzg", hex(&self.project.hash)))
+    /// The file of the rows of the project's dependency sources in its knowledge graph for
+    /// `contracts` (PB27, PB34).
+    pub(crate) fn graph_path(&self, contracts: ContractMode) -> PathBuf {
+        self.directory.join(format!(
+            "g-{}-{}.tzg",
+            hex(&self.project.hash),
+            contracts.name()
+        ))
     }
 
-    /// The file at `graph_path`, if there is one.
-    pub(crate) fn read_graph(&self) -> Option<Vec<u8>> {
-        read_regular(&self.graph_path(), crate::kg::dependency::MAX_GRAPH_BYTES).ok()
+    /// The file at `graph_path(contracts)`, if there is one.
+    pub(crate) fn read_graph(&self, contracts: ContractMode) -> Option<Vec<u8>> {
+        read_regular(
+            &self.graph_path(contracts),
+            crate::kg::dependency::MAX_GRAPH_BYTES,
+        )
+        .ok()
     }
 
     /// Parses `text` as source `source` of `edition`, or decodes its entry from the project's
@@ -720,53 +729,57 @@ impl FrontendCache {
         self.evict_with(MAX_TOTAL_BYTES, MAX_AGE_MS, now_ms())
     }
 
-    /// Removes the oldest packs, manifests and summaries (by modification time) while `frontend/` is over
-    /// `max_total` bytes or they are older than `max_age_ms`, and stale temporary files. Other
-    /// names are left alone.
+    /// Removes the oldest packs, manifests, summaries and dependency graph files (by modification
+    /// time) while `frontend/` is over `max_total` bytes or they are older than `max_age_ms`, and
+    /// stale temporary files. Other names are left alone.
     fn evict_with(&self, max_total: u64, max_age_ms: u64, now: u64) -> io::Result<()> {
-        let mut files = Vec::new();
-        let mut total = 0u64;
-        let mut removed = 0;
-        for entry in fs::read_dir(&self.directory)?.take(SCAN_LIMIT) {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let temporary = name.starts_with(".tmp-");
-            if !temporary && !owned_name(name) {
-                continue;
-            }
-            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if metadata.is_dir() {
-                continue;
-            }
-            let modified = metadata.modified().map_or(0, modified_ms);
-            if temporary {
-                if now.saturating_sub(modified) > TEMPORARY_AGE_MS && removed < REMOVE_LIMIT {
-                    remove(&entry.path())?;
-                    removed += 1;
-                }
-                continue;
-            }
-            total = total.saturating_add(metadata.len());
-            files.push((modified, name.to_owned(), metadata.len()));
-        }
-        files.sort();
-        for (modified, name, size) in files {
-            if removed == REMOVE_LIMIT
-                || (total <= max_total && now.saturating_sub(modified) <= max_age_ms)
-            {
-                break;
-            }
-            remove(&self.directory.join(name))?;
-            total = total.saturating_sub(size);
-            removed += 1;
-        }
-        Ok(())
+        evict_in(&self.directory, max_total, max_age_ms, now)
     }
+}
+
+fn evict_in(directory: &Path, max_total: u64, max_age_ms: u64, now: u64) -> io::Result<()> {
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut removed = 0;
+    for entry in fs::read_dir(directory)?.take(SCAN_LIMIT) {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let temporary = name.starts_with(".tmp-");
+        if !temporary && !owned_name(name) {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            continue;
+        }
+        let modified = metadata.modified().map_or(0, modified_ms);
+        if temporary {
+            if now.saturating_sub(modified) > TEMPORARY_AGE_MS && removed < REMOVE_LIMIT {
+                remove(&entry.path())?;
+                removed += 1;
+            }
+            continue;
+        }
+        total = total.saturating_add(metadata.len());
+        files.push((modified, name.to_owned(), metadata.len()));
+    }
+    files.sort();
+    for (modified, name, size) in files {
+        if removed == REMOVE_LIMIT
+            || (total <= max_total && now.saturating_sub(modified) <= max_age_ms)
+        {
+            break;
+        }
+        remove(&directory.join(name))?;
+        total = total.saturating_sub(size);
+        removed += 1;
+    }
+    Ok(())
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -800,32 +813,37 @@ fn write_in(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Replaces the file of a project's dependency graph at `path` (`FrontendCache::graph_path`,
-/// PB27), after the analysis that had the cache open. A file that cannot be written is one that
-/// the next analysis does not find; the next write of the cache counts it in its eviction.
+/// PB27, PB34), after the analysis that had the cache open, and evicts stale cache files. A file
+/// that cannot be written is one that the next analysis does not find.
 pub(crate) fn write_graph(path: &Path, bytes: &[u8]) {
     if bytes.len() as u64 <= crate::kg::dependency::MAX_GRAPH_BYTES
         && let Some(directory) = path.parent()
+        && write_in(directory, path, bytes).is_ok()
     {
-        let _ = write_in(directory, path, bytes);
+        let _ = evict_in(directory, MAX_TOTAL_BYTES, MAX_AGE_MS, now_ms());
     }
 }
 
-/// `p-<64 hex>.tzp`, `m-<64 hex>.json`, `s-<64 hex>.tzs` or `g-<64 hex>.tzg`.
+fn is_hex64(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// `p-<64 hex>.tzp`, `m-<64 hex>.json`, `s-<64 hex>.tzs`, `g-<64 hex>-<mode>.tzg`,
+/// or legacy `g-<64 hex>.tzg`.
 fn owned_name(name: &str) -> bool {
-    let key = [
-        ("p-", ".tzp"),
-        ("m-", ".json"),
-        ("s-", ".tzs"),
-        ("g-", ".tzg"),
-    ]
-    .into_iter()
-    .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix));
-    key.is_some_and(|key| {
-        key.len() == 64
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    if let Some(stem) = name.strip_prefix("g-").and_then(|s| s.strip_suffix(".tzg")) {
+        return is_hex64(stem)
+            || stem.split_once('-').is_some_and(|(key, mode)| {
+                is_hex64(key) && ContractMode::from_name(mode).is_some()
+            });
+    }
+    [("p-", ".tzp"), ("m-", ".json"), ("s-", ".tzs")]
+        .into_iter()
+        .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix))
+        .is_some_and(is_hex64)
 }
 
 fn le_u64(bytes: &[u8]) -> Option<u64> {
@@ -1647,5 +1665,59 @@ mod tests {
         // Old entries go even under the size budget.
         cache.evict_with(u64::MAX, hour, now).unwrap();
         assert_eq!(files(&cache.directory, ""), [".tmp-1-2", "keep.txt"]);
+    }
+
+    #[test]
+    fn evicts_per_mode_and_legacy_graph_files() {
+        let (_temporary, root) = root();
+        let cache = open(&root, IDENTITY);
+        let key_hex = hex(&cache.project.hash);
+        assert_eq!(
+            cache.graph_path(ContractMode::Off),
+            cache.directory.join(format!("g-{key_hex}-off.tzg"))
+        );
+        assert_eq!(
+            cache.graph_path(ContractMode::Check),
+            cache.directory.join(format!("g-{key_hex}-check.tzg"))
+        );
+        for mode in ContractMode::ALL {
+            assert!(owned_name(&format!("g-{key_hex}-{}.tzg", mode.name())));
+        }
+        assert!(owned_name(&format!("g-{key_hex}.tzg")));
+        assert!(!owned_name(&format!("g-{key_hex}-bogus.tzg")));
+        assert!(!owned_name(&format!("g-{key_hex}-off-extra.tzg")));
+        assert!(!owned_name(&format!("g-{}-off.tzg", &key_hex[..63])));
+        assert!(!owned_name(&format!(
+            "g-{}-off.tzg",
+            key_hex.to_ascii_uppercase()
+        )));
+
+        let now = now_ms();
+        let hour = 60 * 60 * 1000;
+        let place = |name: &str, bytes: usize, age_ms: u64| {
+            let path = cache.directory.join(name);
+            fs::write(&path, vec![0; bytes]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_millis(now - age_ms))
+                .unwrap();
+        };
+        let legacy = format!("g-{}.tzg", hex(&[1; 32]));
+        let off = format!("g-{}-off.tzg", hex(&[2; 32]));
+        let check = format!("g-{}-check.tzg", hex(&[2; 32]));
+        let foreign = format!("g-{}-unknown.tzg", hex(&[2; 32]));
+        place(&legacy, 100, 5 * hour);
+        place(&off, 100, 4 * hour);
+        place(&check, 100, 2 * hour);
+        place(&foreign, 1000, 100 * hour);
+        cache.evict_with(150, MAX_AGE_MS, now).unwrap();
+        assert_eq!(
+            files(&cache.directory, ""),
+            [check.clone(), foreign.clone()]
+        );
+        cache.evict_with(u64::MAX, hour, now).unwrap();
+        assert_eq!(files(&cache.directory, ""), [foreign]);
     }
 }
