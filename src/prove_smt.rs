@@ -598,6 +598,7 @@ impl<'a> Translator<'a> {
             K::HostCall(..) => Err(unsupported("an extern call", span)),
             K::Static(_) => Err(unsupported("a static value", span)),
             K::Array(_)
+            | K::ByteString(_)
             | K::List(_)
             | K::ListTail(..)
             | K::NewArray(..)

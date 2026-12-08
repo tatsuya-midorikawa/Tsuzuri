@@ -422,8 +422,7 @@ impl Lexer<'_> {
         } else if byte.is_ascii_digit() {
             self.number()?
         } else if byte == b'"' {
-            let kind = self.string(false)?;
-            self.byte_suffix(kind, start)?
+            self.string_or_byte_string(start)?
         } else {
             self.symbol()?
         };
@@ -573,6 +572,27 @@ impl Lexer<'_> {
                     'r' => 13,
                     't' => 9,
                     '0' => 0,
+                    'x' if !utf8 => {
+                        let hex = self.rest().as_bytes();
+                        if hex.len() < 2
+                            || !hex[0].is_ascii_hexdigit()
+                            || !hex[1].is_ascii_hexdigit()
+                        {
+                            return Err(error(self.position));
+                        }
+                        let byte =
+                            u8::from_str_radix(&self.rest()[..2], 16).expect("two hex digits");
+                        self.position += 2;
+                        if !self.rest().starts_with('\'') {
+                            return Err(error(self.position));
+                        }
+                        self.position += 1;
+                        if !self.at_byte_suffix() {
+                            return Err(error(self.position));
+                        }
+                        self.position += 1;
+                        return Ok(TokenKind::Integer(format!("{byte}i8u")));
+                    }
                     'u' if !utf8 || self.rest().starts_with('{') => {
                         let before = self.position;
                         let value = self.unicode_escape(utf8)?;
@@ -805,6 +825,76 @@ impl Lexer<'_> {
         } else {
             TokenKind::Integer(text)
         })
+    }
+
+    fn string_or_byte_string(&mut self, start: usize) -> Result<TokenKind, Diagnostic> {
+        self.position += 1;
+        let mut text = StringLiteral::Utf16(Vec::new());
+        let mut bytes = Vec::new();
+        let mut all_byte_valid = true;
+        let mut first_hex_escape: Option<Span> = None;
+        while self.position < self.source.len() {
+            let ch = self.rest().chars().next().unwrap();
+            self.position += ch.len_utf8();
+            if ch == '"' {
+                if self.at_byte_suffix() {
+                    self.position += 1;
+                    if all_byte_valid {
+                        return Ok(TokenKind::ByteString(bytes.into_boxed_slice()));
+                    }
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ByteLiteralNotAscii,
+                        "a 'B' literal holds only ASCII characters (U+0000 to U+007F)",
+                        Span::new(start, self.position),
+                    ));
+                }
+                if let Some(span) = first_hex_escape {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidStringEscape,
+                        "invalid string escape",
+                        span,
+                    ));
+                }
+                return Ok(TokenKind::String(text));
+            }
+            if ch == '\\' && self.rest().starts_with('x') {
+                let esc_start = self.position - 1;
+                self.position += 1;
+                let rest = self.rest().as_bytes();
+                if rest.len() < 2 || !rest[0].is_ascii_hexdigit() || !rest[1].is_ascii_hexdigit() {
+                    let take = rest
+                        .iter()
+                        .take(2)
+                        .take_while(|b| b.is_ascii_hexdigit())
+                        .count();
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidStringEscape,
+                        "invalid string escape",
+                        Span::new(esc_start, self.position + take),
+                    ));
+                }
+                let byte = u8::from_str_radix(&self.rest()[..2], 16).expect("two hex digits");
+                self.position += 2;
+                first_hex_escape.get_or_insert(Span::new(esc_start, self.position));
+                bytes.push(byte);
+                Self::push_codepoint(&mut text, u32::from(byte));
+                continue;
+            }
+            let Some(codepoint) = self.string_char(ch, false, start)? else {
+                break;
+            };
+            if codepoint < 0x80 {
+                bytes.push(codepoint as u8);
+            } else {
+                all_byte_valid = false;
+            }
+            Self::push_codepoint(&mut text, codepoint);
+        }
+        Err(Diagnostic::of(
+            DiagnosticKind::UnterminatedStringLiteral,
+            "unterminated string literal",
+            Span::new(start, self.position),
+        ))
     }
 
     fn string(&mut self, utf8: bool) -> Result<TokenKind, Diagnostic> {
@@ -1526,8 +1616,28 @@ mod tests {
         assert_eq!(tokens[16].kind, TokenKind::Integer("97i8u".into()));
         assert_eq!(tokens[17].kind, TokenKind::ByteString(Box::from(*b"ab")));
         assert_eq!(tokens[18].kind, TokenKind::ScalarString(Box::from([0xE9])));
+        assert_eq!(
+            lex(r#"'\xff'B "\r\n\x00\xff"B"#).unwrap()[0..2]
+                .iter()
+                .map(|t| t.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                TokenKind::Integer("255i8u".into()),
+                TokenKind::ByteString(Box::from([13, 10, 0, 255])),
+            ]
+        );
         for source in [
-            "0x10hf", "0b1hm", "1.5I", "'é'B", "\"é\"B", "$\"x\"B", "'ab'B",
+            "0x10hf",
+            "0b1hm",
+            "1.5I",
+            "'é'B",
+            "\"é\"B",
+            "$\"x\"B",
+            "'ab'B",
+            "\"\\xff\"",
+            "'\\xff'",
+            "\"\\x1\"B",
+            "\"\\xzz\"B",
         ] {
             assert!(lex(source).is_err(), "{source}");
         }

@@ -1674,6 +1674,11 @@ fn pattern_type_tests<'e>(pattern: &'e Pattern, found: &mut Vec<&'e TypeExpr>) {
                 pattern_type_tests(pattern, found);
             }
         }
+        ArrayRest(rest_pat) => {
+            for pattern in rest_pat.prefix.iter().chain(&rest_pat.suffix) {
+                pattern_type_tests(pattern, found);
+            }
+        }
         Record(_, fields) => {
             for field in fields {
                 pattern_type_tests(&field.pattern, found);

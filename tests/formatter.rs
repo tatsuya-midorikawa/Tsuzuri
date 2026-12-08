@@ -1068,3 +1068,19 @@ fn b17_formats_while_let_idempotently() {
         );
     }
 }
+
+#[test]
+fn a44_formats_byte_string_and_array_rest_patterns_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        let source = "def classify :: ref [ubyte] -> i64 = \\bs ->\n    match bs with\n    | \"\"B -> 0\n    | \"OK\"B -> 1\n    | ['+'B, ..rest, '\\r'B, '\\n'B] -> rest.length\n    | [..init, 0i8u] -> init.length\n    | [..] -> -1\n";
+        assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        assert_eq!(
+            formatted_in(
+                "def f::ref [i64]->i64=\\xs->match xs with |[a, .. rest, z]->a+rest.length+z|[ .. ]->0\n",
+                edition,
+            ),
+            "def f :: ref [i64] -> i64 = \\xs -> match xs with | [a, ..rest, z] -> a + rest.length + z | [..] -> 0\n",
+            "{edition:?}"
+        );
+    }
+}

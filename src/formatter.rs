@@ -913,6 +913,7 @@ fn spacing(
                 | Integer(_)
                 | Float(_)
                 | String(_)
+                | ByteString(_)
                 | InterpolationEnd(_)
                 | Char(_)
                 | Utf8Char(_)
@@ -930,6 +931,9 @@ fn spacing(
         && (matches!(previous.kind, Let | Do | Return | Yield)
             || matches!(&previous.kind, Ident(name) if name == "use"))
     {
+        return "";
+    }
+    if previous.kind == DotDot && hints.prefixes.contains(&previous.span.start) {
         return "";
     }
     if hints.prefixes.contains(&previous.span.start)
@@ -1372,6 +1376,7 @@ impl Canonical {
             | BigInt(_)
             | Float(..)
             | String(_)
+            | ByteString(_)
             | Char(_)
             | Utf8Char(_)
             | Bool(_)
@@ -1419,6 +1424,19 @@ impl Canonical {
             }
             Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
+                    self.pattern(pattern);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                self.hints.prefixes.insert(rest_pat.dotdot_span.start);
+                rest_pat.dotdot_span = Span::default();
+                for pattern in &mut rest_pat.prefix {
+                    self.pattern(pattern);
+                }
+                if let Some(rest) = &mut rest_pat.rest {
+                    self.ident(rest);
+                }
+                for pattern in &mut rest_pat.suffix {
                     self.pattern(pattern);
                 }
             }

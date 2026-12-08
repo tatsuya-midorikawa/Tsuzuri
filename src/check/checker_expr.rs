@@ -2183,6 +2183,26 @@ impl<'a> Checker<'a> {
                     StringLiteral::Utf8(_) => Type::Utf8String,
                 },
             ),
+            ExprKind::ByteString(bytes) => {
+                if let Some(Type::FixedArray(element, length)) =
+                    expected.map(|ty| self.inference.resolve(ty))
+                {
+                    let elements: Vec<Expr> = bytes
+                        .iter()
+                        .map(|byte| Expr {
+                            kind: ExprKind::Integer(u128::from(*byte), Some("i8u".into())),
+                            span: expression.span,
+                            depth: 1,
+                        })
+                        .collect();
+                    self.fixed_array_literal(&elements, *element, *length, expression.span)?
+                } else {
+                    (
+                        TypedExprKind::ByteString(bytes.clone()),
+                        Type::Array(Box::new(Type::Integer(8, false))),
+                    )
+                }
+            }
             ExprKind::Bool(value) => (TypedExprKind::Bool(*value), Type::Bool),
             ExprKind::Unit => (TypedExprKind::Unit, Type::Unit),
             // The body of a generated `dyn` instance method has the method's result type (A14).
@@ -5079,6 +5099,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Cast(..)
             | ExprKind::Checked(_)
             | ExprKind::String(_)
+            | ExprKind::ByteString(_)
             | ExprKind::Interpolated(_)
             | ExprKind::Array(_)
             | ExprKind::List(_)
@@ -8440,6 +8461,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Float(..)
             | ExprKind::BigInt(_)
             | ExprKind::String(_)
+            | ExprKind::ByteString(_)
             | ExprKind::Bool(_)
             | ExprKind::Char(_)
             | ExprKind::Utf8Char(_) => true,

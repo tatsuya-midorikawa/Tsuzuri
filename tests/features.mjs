@@ -2919,6 +2919,8 @@ const suites = {
       ["slice_aggregates", [], 6n],
       ["slice_reborrow", [], 4n],
       ["slice_borrowed_match", [], 8n],
+      // A44: alloc_ok=1 (100000) + zero_borrowed=6 + r1=20 + r2=1 + r3=77 + r4=303 + e1=2409 + e2=2429 + mut_ok=50 = 105295.
+      ["a44_patterns_and_zero_alloc", [], 105295n],
     ],
     traps: [["trap_slice_start", []], ["trap_slice_end", []], ["trap_slice_order", []], ["trap_slice_index", []]],
     inspect(ir) {

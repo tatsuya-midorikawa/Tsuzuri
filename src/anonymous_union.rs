@@ -730,6 +730,10 @@ impl Checker<'_> {
                 only(&|member| matches!(member, Type::Array(_) | Type::FixedArray(..)))
                     .or_else(|| only(&|member| self.takes_array_literal(member, values.len())))
             }
+            ExprKind::ByteString(bytes) => {
+                only(&|member| matches!(member, Type::Array(_) | Type::FixedArray(..)))
+                    .or_else(|| only(&|member| self.takes_array_literal(member, bytes.len())))
+            }
             ExprKind::List(_) => only(&|member| matches!(member, Type::List(_))),
             ExprKind::NewLiteral(literal) => match literal.kind {
                 ExprKind::Array(_) => only(&|member| matches!(member, Type::Array(_))),
@@ -1150,6 +1154,14 @@ impl Checker<'_> {
             (TypedExprKind::Array(elements), Type::Array(_), Type::FixedArray(element, _)) => {
                 self.takes_array_literal(member.as_ref(), elements.len()) && all(elements, element)
             }
+            (
+                TypedExprKind::ByteString(bytes),
+                Type::Array(found_elem),
+                Type::FixedArray(element, _),
+            ) => {
+                self.takes_array_literal(member.as_ref(), bytes.len())
+                    && self.member_fits_tied(found_elem, element, Fit::Same, false, ties, depth + 1)
+            }
             (TypedExprKind::Array(elements), Type::Array(_), Type::Array(element)) => {
                 all(elements, element)
             }
@@ -1188,6 +1200,14 @@ impl Checker<'_> {
                 self.takes_array_literal(member, elements.len())
                     && self.member_fits(element, expected, Fit::Same, false)
             }
+            (
+                TypedExprKind::ByteString(bytes),
+                Type::Array(element),
+                Type::FixedArray(expected, _),
+            ) => {
+                self.takes_array_literal(member, bytes.len())
+                    && self.member_fits(element, expected, Fit::Same, false)
+            }
             _ => false,
         }
     }
@@ -1202,10 +1222,20 @@ impl Checker<'_> {
         union: &Type,
         case: usize,
     ) -> Result<TypedExpr, Diagnostic> {
-        let (TypedExprKind::Array(elements), Type::Array(element), Type::Union(_, members)) =
-            (value.kind, found, union)
-        else {
+        let (Type::Array(element), Type::Union(_, members)) = (found, union) else {
             unreachable!("fixed_array_literal_member accepted an array literal")
+        };
+        let elements = match value.kind {
+            TypedExprKind::Array(elements) => elements,
+            TypedExprKind::ByteString(bytes) => bytes
+                .iter()
+                .map(|byte| TypedExpr {
+                    kind: TypedExprKind::Int(u128::from(*byte)),
+                    ty: (**element).clone(),
+                    span: value.span,
+                })
+                .collect(),
+            _ => unreachable!("fixed_array_literal_member accepted an array literal"),
         };
         let length = Type::Length(elements.len() as u64);
         let ty = Type::FixedArray(element.clone(), Box::new(length));
@@ -2457,7 +2487,7 @@ enum Fit {
 /// subexpressions. The literal that `new` allocates is always a dynamic array; its elements count.
 fn holds_array_literal(value: &TypedExpr) -> bool {
     match &value.kind {
-        TypedExprKind::Array(_) => true,
+        TypedExprKind::Array(_) | TypedExprKind::ByteString(_) => true,
         TypedExprKind::NewLiteral(literal) => {
             literal.children().into_iter().any(holds_array_literal)
         }

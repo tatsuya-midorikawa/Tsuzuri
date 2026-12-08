@@ -1238,6 +1238,17 @@ fn collect_value_lengths(
                 ));
             }
         }
+        (Type::Array(_), TypedExprKind::ByteString(bytes)) => {
+            if let Ok(len) = u64::try_from(bytes.len()) {
+                out.push((
+                    Target {
+                        root,
+                        fields: prefix.clone(),
+                    },
+                    len,
+                ));
+            }
+        }
         (Type::Record(..), TypedExprKind::Record(fields)) => {
             for (field, inner) in fields {
                 prefix.push(*field);
@@ -1411,6 +1422,7 @@ fn direct_literal_length(mut value: &TypedExpr) -> Option<u64> {
         (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
             u64::try_from(text.len()).ok()
         }
+        (Type::Array(_), TypedExprKind::ByteString(bytes)) => u64::try_from(bytes.len()).ok(),
         _ => None,
     }
 }

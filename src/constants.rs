@@ -205,6 +205,7 @@ pub(super) fn validate(
         Expr::Integer(..)
         | Expr::Float(..)
         | Expr::String(_)
+        | Expr::ByteString(_)
         | Expr::Char(_)
         | Expr::Utf8Char(_)
         | Expr::Bool(_)
@@ -1224,6 +1225,15 @@ fn binary(
         (Expr::Unit, Expr::Unit, _) if comparing => Ok(Expr::Bool(operator == Equal)),
         (Expr::String(left), Expr::String(right), _) if comparing => {
             Ok(Expr::Bool(comparison(operator, Some(left.cmp(right)))))
+        }
+        (Expr::Array(left), Expr::Array(right), Type::Array(elem))
+            if matches!(operator, Equal | NotEqual) && **elem == Type::Integer(8, false) =>
+        {
+            let equal = left.len() == right.len()
+                && left.iter().zip(right).all(
+                    |(a, b)| matches!((&a.kind, &b.kind), (Expr::Int(x), Expr::Int(y)) if x == y),
+                );
+            Ok(Expr::Bool(if operator == Equal { equal } else { !equal }))
         }
         (
             Expr::String(StringLiteral::Utf16(left)),

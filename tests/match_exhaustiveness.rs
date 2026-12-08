@@ -754,3 +754,84 @@ fn b16_shorthand_match_lambda_semantics_conventions_diagnostics_and_ir() {
     assert_eq!(e0004.code, "E0004", "{}", e0004.message);
     tsuzuri::analyze_with_edition(&fixed, Edition::E2027).unwrap();
 }
+
+#[test]
+fn a44_byte_string_and_array_rest_exhaustiveness_and_syntax() {
+    // 1. Exhaustive combinations with `[]` / `""B` and `[head, ..tail]` / `[..init, last]` / `[..]`
+    for ok in [
+        "def f :: ref [i64] -> i64 = \\xs ->\n    match xs with\n    | [] -> 0\n    | [h, ..t] -> h + t.length\nf [1, 2, 3]\n",
+        "def f :: ref [ubyte] -> i64 = \\bs ->\n    match bs with\n    | \"\"B -> 0\n    | [h, ..t] -> h as i64 + t.length\nf \"OK\"B\n",
+        "def f :: [i64] -> i64 = \\xs ->\n    match xs with\n    | [..rest] -> rest.length\nf [1, 2]\n",
+        "def f :: [bool] -> i64 = \\xs ->\n    match xs with\n    | [] -> 0\n    | [true] -> 1\n    | [false] -> 2\n    | [a, ..mid, z] -> (if a then 10 else 0) + mid.length + (if z then 1 else 0)\nf [true, false]\n",
+        // `[true, ..]` and `[.., false]` together cover length 1 (`[true]` and `[false]`), leaving length >= 2 `[false, .., true]` for arm 4!
+        "def f :: [bool] -> i64 = \\xs ->\n    match xs with\n    | [] -> 0\n    | [true, ..] -> 1\n    | [.., false] -> 2\n    | [false, .., true] -> 3\nf [false, true]\n",
+        "union Reply = SimpleString of [ubyte] | Bulk of [ubyte]\ndef f :: ref Reply -> i64 = \\r ->\n    match r with\n    | SimpleString \"OK\"B -> 1\n    | SimpleString \"PONG\"B -> 2\n    | SimpleString _ -> 3\n    | Bulk \"\\r\\n\\x00\\xff\"B -> 4\n    | Bulk [..] -> 5\nf (ref (SimpleString \"OK\"B))\n",
+    ] {
+        accepts(ok);
+    }
+
+    // 2. Non-exhaustive cases (`E1021`) with precise witnesses.
+    missing("match [1, 2] with\n| [h, ..t] -> h + t.length", "[]");
+    missing("match \"OK\"B with\n| \"OK\"B -> 1\n| \"ERR\"B -> 2", "_");
+    missing(
+        "match [true] with\n| [] -> 0\n| [true, ..] -> 1",
+        "[false, ..]",
+    );
+    missing(
+        "match [true] with\n| [] -> 0\n| [.., true] -> 1",
+        "[.., false]",
+    );
+    missing(
+        "match [true, false] with\n| [] -> 0\n| [_] -> 1\n| [true, .., true] -> 2\n| [false, ..] -> 3",
+        "[true, .., false]",
+    );
+    let let_err = analyze("let [x, ..xs] = [1, 2]\nx + xs.length\n").unwrap_err();
+    assert_eq!(let_err.code, "E1021");
+    assert!(
+        let_err.message.contains("missing: []"),
+        "{}",
+        let_err.message
+    );
+
+    // 3. Unreachable arms (`W1003`) across `"..."B`, fixed-length, and rest patterns.
+    assert_eq!(
+        unreachable("match \"OK\"B with\n| \"OK\"B -> 1\n| ['O'B, 'K'B] -> 2\n| _ -> 0"),
+        ["['O'B, 'K'B]"]
+    );
+    assert_eq!(
+        unreachable("match \"\"B with\n| [] -> 1\n| \"\"B -> 2\n| [_, ..] -> 3"),
+        ["\"\"B"]
+    );
+    assert_eq!(
+        unreachable("match \"OK\"B with\n| [_, ..] -> 1\n| \"OK\"B -> 2\n| [] -> 0"),
+        ["\"OK\"B"]
+    );
+    assert_eq!(
+        unreachable(
+            "match [1, 2] with\n| [x] -> x\n| [x, y, ..] -> x + y\n| [a, ..] -> a\n| [] -> 0"
+        ),
+        ["[a, ..]"]
+    );
+    let long_lit = format!("\"{}\"B", "a".repeat(129));
+    assert_eq!(
+        unreachable(&format!("match \"\"B with\n| [..] -> 0\n| {long_lit} -> 1")),
+        [long_lit]
+    );
+    // Exponential `&` + `..` Cartesian blowup stops cleanly with `E1017` instead of OOM.
+    let left_row = ["[_, _, _, _, _, _, _, _, ..]"; 10].join(", ");
+    let right_row = ["[.., _, _, _, _, _, _, _, _]"; 10].join(", ");
+    let blowup = format!(
+        "def boom :: [[i64]] -> i64 = \\xs ->\n    match xs with\n    | [{left_row}] & [{right_row}] -> 1\n    | _ -> 0\n0\n"
+    );
+    assert_eq!(analyze(&blowup).unwrap_err().code, "E1017");
+
+    // 4. Syntax rejections: multiple `..` in `[...]` and `..` in list `[|...|]`.
+    for bad_syntax in [
+        "match [1, 2, 3] with | [a, ..r1, ..r2] -> 0 | _ -> 1\n",
+        "match [1, 2, 3] with | [.., a, ..] -> a | _ -> 0\n",
+        "match [|1, 2|] with | [|a, ..rest|] -> a | _ -> 0\n",
+    ] {
+        let err = analyze(bad_syntax).unwrap_err();
+        assert_eq!(err.code, "E0002", "{bad_syntax}\n{}", err.message);
+    }
+}

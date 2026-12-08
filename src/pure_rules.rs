@@ -806,6 +806,7 @@ impl<'a> Scanner<'a> {
                     | K::GenericInteger(..)
                     | K::GenericFloat(_)
                     | K::String(_)
+                    | K::ByteString(_)
                     | K::Bool(_)
                     | K::Unit
                     | K::Break

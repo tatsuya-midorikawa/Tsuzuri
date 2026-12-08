@@ -643,6 +643,7 @@ pub(super) fn validate_expr(
             | K::GenericInteger(..)
             | K::GenericFloat(_)
             | K::String(_)
+            | K::ByteString(_)
             | K::Bool(_)
             | K::Unit
             | K::Local(_) => {}
@@ -746,7 +747,7 @@ pub(super) fn validate_expr(
                     pending.push((left, left_pos));
                 }
             }
-            K::Binary(_, left, right) => {
+            K::Binary(op, left, right) => {
                 match left.ty {
                     Type::Decimal(_) => {
                         return Err(failure(
@@ -765,6 +766,11 @@ pub(super) fn validate_expr(
                     | Type::Utf8Char
                     | Type::String
                     | Type::Utf8String => {}
+                    Type::Array(ref elem)
+                        if **elem == Type::Integer(8, false)
+                            && matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+                            && (matches!(left.kind, K::ByteString(_))
+                                || matches!(right.kind, K::ByteString(_))) => {}
                     _ => return Err(operator_on_aggregate(span)),
                 }
                 pending.push((right, Position::Value));

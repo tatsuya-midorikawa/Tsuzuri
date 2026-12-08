@@ -1757,6 +1757,7 @@ impl Expr {
             | BigInt(_)
             | Float(..)
             | String(_)
+            | ByteString(_)
             | Char(_)
             | Utf8Char(_)
             | Bool(_)
@@ -1941,6 +1942,7 @@ impl Expr {
             | BigInt(_)
             | Float(..)
             | String(_)
+            | ByteString(_)
             | Char(_)
             | Utf8Char(_)
             | Bool(_)
@@ -1963,6 +1965,8 @@ pub enum ExprKind {
     BigInt(Box<str>),
     Float(String, Option<String>),
     String(StringLiteral),
+    /// `"..."B` byte-array literal (`[ubyte]`, A44).
+    ByteString(Box<[u8]>),
     Char(u16),
     Utf8Char(u32),
     Bool(bool),
@@ -2287,6 +2291,8 @@ pub enum PatternKind {
     Tuple(Vec<Pattern>),
     Record(Option<Ident>, Vec<RecordPatternField>),
     Array(Vec<Pattern>),
+    /// `[prefix..., ..[rest], suffix...]`: an array/slice pattern with one variadic rest slice (A44).
+    ArrayRest(Box<ArrayRestPattern>),
     List(Vec<Pattern>),
     Cons(Box<Pattern>, Box<Pattern>),
     Or(Box<Pattern>, Box<Pattern>),
@@ -2301,6 +2307,15 @@ pub enum PatternKind {
     TypeTest(Box<TypeExpr>, Option<Ident>, Span),
 }
 
+/// An array or slice pattern containing a single `..` or `..ident` rest element (A44).
+#[derive(Clone, Debug)]
+pub struct ArrayRestPattern {
+    pub prefix: Vec<Pattern>,
+    pub rest: Option<Ident>,
+    pub dotdot_span: Span,
+    pub suffix: Vec<Pattern>,
+}
+
 impl Pattern {
     fn visit_expressions_mut(&mut self, visitor: &mut impl FnMut(&mut Expr) -> bool) {
         use PatternKind::*;
@@ -2308,6 +2323,11 @@ impl Pattern {
             Literal(value) | Argument(value) => value.visit_mut(visitor),
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
+                    pattern.visit_expressions_mut(visitor);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                for pattern in rest_pat.prefix.iter_mut().chain(&mut rest_pat.suffix) {
                     pattern.visit_expressions_mut(visitor);
                 }
             }
@@ -2331,6 +2351,11 @@ impl Pattern {
             Literal(value) | Argument(value) => value.visit(visitor),
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
+                    pattern.visit_expressions(visitor);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                for pattern in rest_pat.prefix.iter().chain(&rest_pat.suffix) {
                     pattern.visit_expressions(visitor);
                 }
             }
@@ -2360,6 +2385,20 @@ impl Pattern {
             }
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
+                    pattern.bound_names(out);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                for pattern in &rest_pat.prefix {
+                    pattern.bound_names(out);
+                }
+                if let Some(rest) = &rest_pat.rest
+                    && rest.text != "_"
+                    && !rest.text.contains(['.', ':'])
+                {
+                    out.push(rest.clone());
+                }
+                for pattern in &rest_pat.suffix {
                     pattern.bound_names(out);
                 }
             }

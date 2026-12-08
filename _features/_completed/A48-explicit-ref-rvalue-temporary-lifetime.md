@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [A27](A27-call-argument-reference-hint.md), [D13](D13-interpolation-hole-temporaries.md), [A37](A37-index-base-place-borrow.md) |
 | 後続 | – |
-| 関連 | [A40](A40-reference-operands.md), [A44](../A44-byte-string-and-slice-rest-patterns.md) |
+| 関連 | [A40](A40-reference-operands.md), [A44](A44-byte-string-and-slice-rest-patterns.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現実装 16 モジュール中で頻発した `E1013: borrow requires a local place` から起票） |
 | 承認 | 承認済み（実装時、委任で確定: 共有借用 `ref <rvalue>` の一時寿命範囲を包含する最小の文／分岐評価単位の終端とし、排他借用 `ref mut <rvalue>` は引き続き拒否） |

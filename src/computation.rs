@@ -360,6 +360,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         | ExprKind::BigInt(_)
         | ExprKind::Float(..)
         | ExprKind::String(_)
+        | ExprKind::ByteString(_)
         | ExprKind::Char(_)
         | ExprKind::Utf8Char(_)
         | ExprKind::Bool(_)
@@ -418,6 +419,11 @@ fn expand_pattern(pattern: &mut Pattern, names: &Names, module: &str) -> Result<
         | PatternKind::Array(values)
         | PatternKind::List(values)
         | PatternKind::Apply(_, values) => values.iter_mut().collect(),
+        PatternKind::ArrayRest(rest_pat) => rest_pat
+            .prefix
+            .iter_mut()
+            .chain(&mut rest_pat.suffix)
+            .collect(),
         PatternKind::Record(_, fields) => {
             fields.iter_mut().map(|field| &mut field.pattern).collect()
         }

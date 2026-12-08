@@ -617,6 +617,7 @@ impl Analysis<'_> {
             Int(_)
             | Float(_)
             | String(_)
+            | ByteString(_)
             | Bool(_)
             | Unit
             | Function(_)
