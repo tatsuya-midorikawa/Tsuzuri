@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [C02](../../_features/_completed/C02-growable-vec.md), ([PB15](PB15-deduplicate-identical-generated-functions.md)) |
 | 後続 | – |
-| 関連 | [C14](../../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../../_features/_completed/C16-vec-extend-from-within-and-word-push.md), [PR18](../PR18-trap-guard-and-cold-branch-weights.md) |
+| 関連 | [C14](../../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../../_features/_completed/C16-vec-extend-from-within-and-word-push.md), [PR18](PR18-trap-guard-and-cold-branch-weights.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現エンジンの密ヒット走査ループと `src/llvm_bulk.rs` 精査から起票） |
 | 承認 | 不要（公開 API・容量成長規則・`AllocationSize` トラップ条件を一切変えない内部下降構造の最適化） |
@@ -34,7 +34,7 @@ Rust 標準ライブラリの `Vec::push`（インラインの `len == cap` 1 �
 ## 仕様（案）
 
 - **1. ホットパスの最短化**:
-  - `VecPush` / `VecPushMut` ではまず `enough = icmp ult i64 %length, %capacity` の **1 比較のみ** を行う（[PR18](../PR18-trap-guard-and-cold-branch-weights.md) と整合する分岐重み、または `cold` 呼び出し先による LLVM 静推定で容量内側をフォールスルーにする）。
+  - `VecPush` / `VecPushMut` ではまず `enough = icmp ult i64 %length, %capacity` の **1 比較のみ** を行う（[PR18](PR18-trap-guard-and-cold-branch-weights.md) と整合する分岐重み、または `cold` 呼び出し先による LLVM 静推定で容量内側をフォールスルーにする）。
   - `length == capacity` のときのみ、アウトライン化された成長ヘルパーを呼んで新しい `%tz.vec`（または `{ ptr, i64 }` = 新 `data` と新 `capacity`）を受け取る。
   - 合流後に要素 `store` と `add i64 %length, 1` を行う。これによりホットパスは **「比較 1 回 → 分岐 1 回 → ポインタ計算・要素ストア → 長さ +1 ストア」の 4〜5 命令（`alloca` ゼロ、関数呼び出しゼロ）** になる。
 - **2. スローパス成長ヘルパーの `cold noinline` 共通化**:

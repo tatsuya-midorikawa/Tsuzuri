@@ -2118,9 +2118,9 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | 関数 | 計算量 |
 | --- | --- |
 | `String.length` | $O(1)$ |
-| `String.find` | $O(n \cdot m)$ |
-| `String.rfind` | $O(n \cdot m)$ |
-| `String.contains` | $O(n \cdot m)$ |
+| `String.find` | $O(n + m)$ |
+| `String.rfind` | $O(n + m)$ |
+| `String.contains` | $O(n + m)$ |
 | `String.starts_with` | $O(m)$ |
 | `String.ends_with` | $O(m)$ |
 | `String.slice` | $O(k)$ |
@@ -2130,14 +2130,14 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | `String.chars` | $O(n)$ |
 | `String.join` | $O(n + k)$ |
 | `String.concat` | $O(n + k)$ |
-| `String.split` | $O(n \cdot m)$ |
+| `String.split` | $O(n + m)$ |
 | `String.trim_start` | $O(n)$ |
 | `String.trim_end` | $O(n)$ |
 | `String.trim` | $O(n)$ |
 | `String.to_ascii_lower` | $O(n)$ |
 | `String.to_ascii_upper` | $O(n)$ |
 | `String.repeat` | $O(k)$ |
-| `String.replace` | $O(n \cdot m + k)$ |
+| `String.replace` | $O(n + m + k)$ |
 <!-- /generated:complexity:String -->
 
 ### 演算子

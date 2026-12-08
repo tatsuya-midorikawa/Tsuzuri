@@ -73,4 +73,4 @@ match path with
 
 ## 対象外
 
-- 大文字小文字を区別しないパターン照合（[D30](../../_features/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) の `Bytes.eq_ignore_ascii_case` で扱う）。
+- 大文字小文字を区別しないパターン照合（[D30](../../_features/_completed/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) の `Bytes.eq_ignore_ascii_case` で扱う）。

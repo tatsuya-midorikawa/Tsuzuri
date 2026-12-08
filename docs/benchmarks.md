@@ -6951,6 +6951,24 @@ PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時の�
 | 安定整列比較確保除去（PR34） | 1,000 要素 `Array.sort_with`（`i64`、native / WASM32） | 17,459 回 606.7 µs / 26,187 回 148.7 µs | **2 回 20.8 µs / 2 回 22.9 µs** | **29.1× / 6.5×** |
 | 安定整列比較確保除去（PR34） | 1,000 要素捕捉比較 `Array.sort_with`（native / WASM32） | 34,820 回 1,224.0 µs / 34,820 回 247.6 µs | **2 回 72.0 µs / 2 回 69.9 µs** | **17.0× / 3.5×** |
 
+## バッチトレイン 6（PB34・PR25・D27・PR18、2026-12-08）
+
+バッチトレイン 6 で完了したフロントエンドキャッシュ・LLVM 最適化・正規表現および文字列検索の代表実測値です（各チケット詳細: [PB34](../_perfs/_completed/PB34-kg-dependency-rows-per-contract-mode.md)・[PR25](../_perfs/_completed/PR25-immutable-array-and-frozen-ref-invariant-loads.md)・[D27](../_features/_completed/D27-regex-hybrid-dfa-and-simd-prefilters.md)・[PR18](../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md)）。
+
+- **条件**: Apple M1 Max（10 コア、macOS 27.2.1 `darwin-arm64`）、Apple Clang 21.0.0（WASM は LLVM 23 + Node.js v20.19.6）、`cargo build --release --locked`（PB34）および `-O3` 実行バイナリ。PB34・D27・PR25（WASM）は 9 サンプル中央値、PR25（Native）は 7 サンプル中央値、PR18 は 2 ラウンド交互計測値。Linux・Windows 上での時間実測は未実施であり、共有 CI ランナーに速度合否閾値は設定していません。
+
+| 対象（チケット） | ワークロード・指標 | 変更前 | 変更後 | 比率 / 削減率 |
+| --- | --- | ---: | ---: | ---: |
+| KG 契約モード別記録（PB34） | 500 モジュール `sdk`＋3 モジュール `app` `alt-check`（wall / user / peak RSS） | 3,447.5 ms / 3,660.0 ms / 718.5 MB | **2,015.5 ms / 940.0 ms / 392.9 MB** | **0.585× / 0.257× / 0.547×** |
+| KG 契約モード別記録（PB34） | 同 `alt-build-o0`（wall / user / peak RSS） | 3,922.7 ms / 4,080.0 ms / 755.9 MB | **2,136.9 ms / 1,080.0 ms / 392.3 MB** | **0.545× / 0.265× / 0.519×** |
+| frozen 参照 `!noalias`（PR25） | `emit_all`（`Vec.push_mut` 跨ぎ再ロード数: 3 → 0 件、ARM64 `ldr`/`ldrb` 30 → 23 命令）Native `-O3` | 35.89 ms | **29.82 ms** | **−16.9%（1.20×）** |
+| frozen 参照 `!noalias`（PR25） | 同 `emit_all` WASM `-O3`（`N = 500,000 × 2 × 20`） | 68.44 ms | **54.22 ms** | **−20.8%（1.26×）** |
+| 正規表現 DFA＋SIMD（D27） | 262 KB 英日混在 UTF-8 `Sherlock` / `\bHolmes\b` / `吾輩は猫である` | —（旧 Pike VM 1.7–7.2 ms 帯） | **8.0 µs / 9.0 µs / 11.0 µs** | — |
+| 正規表現 DFA＋SIMD（D27） | 同 5 肢選択 / `[a-zA-Z]+ing` / `[ \t]+` / `a[^a]{0,30}b` | —（旧 Pike VM 9.5–15.4 ms 帯） | **24.0 µs / 93.0 µs / 370 µs / 424 µs** | — |
+| `String` SIMD 検索（D27） | `String.find` `"ZENDMARKER"`（UTF-16 209K units / compact Latin-1 151K units） | — | **11–12 µs / 4.0 µs** | — |
+| トラップ分岐重み（PR18） | `benchmarks/bounds_shapes` `sum_all` / `sum_first` / `sum_checked` / `sum_while`（`-O3`） | 22.43 / 22.39 / 22.53 / 22.35 ms | **22.24 / 21.82 / 22.26 / 22.01 ms** | 退行なし（微改善） |
+| トラップ分岐重み（PR18） | `benchmarks/control` `--emit llvm -O3 --no-cache`（emit 中央値 / IR サイズ） | 102.39 ms / 121,823 B | **94.57 ms / 121,943 B** | **退行なし（+0.10%）** |
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

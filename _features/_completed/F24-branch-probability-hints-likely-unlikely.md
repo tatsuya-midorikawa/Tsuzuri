@@ -5,18 +5,18 @@
 | ID | F24 |
 | 優先度 | P3（DFA キャッシュミス・SIMD 偽陽性確認・UTF-8 非 ASCII 分岐など、トラップではないユーザー定義スローパスをホットループ外へ追い出す） |
 | 規模 | S |
-| 依存 | [D12](D12-intrinsic-declaration-duplicates.md), ([PR18](../../_perfs/PR18-trap-guard-and-cold-branch-weights.md)) |
+| 依存 | [D12](D12-intrinsic-declaration-duplicates.md), ([PR18](../../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md)) |
 | 後続 | – |
 | 関連 | [F18](../F18-inline-and-cold-attributes.md), [D24](../D24-branchless-select-and-periodic-repeat-copy.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` との DFA ホットループ比較で「未コンパイル遷移の遅延生成」「SIMD ヒット稀発分岐」の基本ブロック配置制御が必要になった分析から起票） |
 | 承認 | 確定（`Bool.likely :: bool -> bool` / `Bool.unlikely :: bool -> bool` を `std/Bool.tz` 不要の組み込みモジュール `Bool` として登録し、`@llvm.expect.i1` へ下降する方針を確定） |
-| 改善する劣位 | [PR18](../../_perfs/PR18-trap-guard-and-cold-branch-weights.md) はコンパイラ自動のトラップガードと `@cold` 関数呼び出し枝のみを対象としており、通常のインライン条件（例: `if Bool.unlikely (next == UNCOMPILED) then ...` や `if Bool.likely (b < 128ubyte) then ...`）の確率を LLVM に伝える手段がない |
+| 改善する劣位 | [PR18](../../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md) はコンパイラ自動のトラップガードと `@cold` 関数呼び出し枝のみを対象としており、通常のインライン条件（例: `if Bool.unlikely (next == UNCOMPILED) then ...` や `if Bool.likely (b < 128ubyte) then ...`）の確率を LLVM に伝える手段がない |
 | 主な影響ファイル | `src/check.rs`, `src/check/builtins.rs`, `crates/tsuzuri-stdlib/src/lib.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/constants.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/prove_smt.rs`, `src/call_specialization.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm.rs`, `tests/constants.rs`, `tests/integer_wrapping.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
 
 ## 目的
 
-[PR18](../../_perfs/PR18-trap-guard-and-cold-branch-weights.md) が「対象外: ユーザー向け `likely` / `unlikely` 組み込みの追加（言語表面を増やすため別チケットとする）」として切り出した言語機能として、**意味論（値・評価順序・短絡評価）を 1 bit も変えずに基本ブロック配置とジャンプ方向だけを誘導する `Bool.likely` / `Bool.unlikely`** を追加する。
+[PR18](../../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md) が「対象外: ユーザー向け `likely` / `unlikely` 組み込みの追加（言語表面を増やすため別チケットとする）」として切り出した言語機能として、**意味論（値・評価順序・短絡評価）を 1 bit も変えずに基本ブロック配置とジャンプ方向だけを誘導する `Bool.likely` / `Bool.unlikely`** を追加する。
 
 ※両辺を無条件評価して `select` 命令を作る [D24](../D24-branchless-select-and-periodic-repeat-copy.md)（`Int.select`）とは役割が正反対であり、**「スローパスの本体（遅延 DFA 状態構築・UTF-8 マルチバイトデコード・Teddy 候補検証）を絶対に投機実行したくない短絡 `if` / `while` 分岐」** でホットループの fallthrough 直線化を担う。
 
@@ -63,5 +63,5 @@
 
 ## 対象外
 
-- トラップガードや `@cold` 関数への自動重み付与（[PR18](../../_perfs/PR18-trap-guard-and-cold-branch-weights.md) の範囲）。
+- トラップガードや `@cold` 関数への自動重み付与（[PR18](../../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md) の範囲）。
 - 両辺を評価するブランチレス値選択（[D24](../D24-branchless-select-and-periodic-repeat-copy.md) の範囲）。

@@ -692,6 +692,27 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _sv_end = (SmallVec.to_array sv_d, sv0, sv1, sv2)
     let uc = Maybe.get (Utf8Char.of_u32 65i32u)
     let _u_new = (Unicode.is_alphabetic uc, Unicode.is_whitespace uc, Unicode.is_cased uc, Unicode.is_case_ignorable uc, Unicode.is_join_control uc, Unicode.simple_case_fold uc)
+    // D30: zero-copy byte slice operations and SIMD ASCII case-insensitive comparisons
+    let d30_buf = [32ubyte, 71ubyte, 69ubyte, 84ubyte, 32ubyte, 47ubyte, 32ubyte]
+    let d30_delim = [32ubyte]
+    let d30_pref = [71ubyte, 69ubyte, 84ubyte]
+    let d30_suf = [47ubyte]
+    let d30_lower = [103ubyte, 101ubyte, 116ubyte]
+    let _d30_a = (Bytes.split_once_byte 32ubyte (ref d30_buf), Bytes.rsplit_once_byte 32ubyte (ref d30_buf), Bytes.split_once (ref d30_delim) (ref d30_buf))
+    let _d30_b = (Bytes.starts_with (ref d30_pref) (ref d30_buf), Bytes.ends_with (ref d30_suf) (ref d30_buf), Bytes.strip_prefix (ref d30_pref) (ref d30_buf), Bytes.strip_suffix (ref d30_suf) (ref d30_buf))
+    let _d30_c = (Bytes.trim_ascii_start (ref d30_buf), Bytes.trim_ascii_end (ref d30_buf), Bytes.trim_ascii (ref d30_buf))
+    let _d30_d = (Bytes.eq_ignore_ascii_case (ref d30_lower) (ref d30_pref), Bytes.starts_with_ignore_ascii_case (ref d30_lower) (ref d30_buf))
+    // D27: zero-copy byte slice and reusable-buffer Regex APIs
+    match Regex.compile "GET" with
+    | Result.Ok d27_re ->
+        let mut d27_out: Vec<(i64 * i64)> = Vec.empty()
+        let d27_str = "GET /"
+        let d27_u8 = u8"GET /"
+        let _d27_a = (Regex.is_match_bytes (ref d27_re) (ref d30_buf), Regex.find_bytes (ref d27_re) (ref d30_buf), Regex.find_at_bytes (ref d27_re) 0 (ref d30_buf), Regex.find_all_bytes (ref d27_re) (ref d30_buf), Regex.captures_bytes (ref d27_re) (ref d30_buf))
+        Regex.find_all_into (ref d27_re) (ref d27_str) (ref mut d27_out)
+        Regex.find_all_utf8_into (ref d27_re) (ref d27_u8) (ref mut d27_out)
+        Regex.find_all_bytes_into (ref d27_re) (ref d30_buf) (ref mut d27_out)
+    | Result.Error _ -> ()
     _ba2 + _sw_len
 
 test "generators" =
