@@ -5,3 +5,21 @@ fn transform count seed =
     let mut total = 0
     for value in output do total = total + (value as i64)
     total
+
+export def swizzle_and_sat :: own i64 -> i64
+fn swizzle_and_sat bias =
+    let table_data = Array.init 16 (\k -> ((k * 13 + 19 + (bias &&& 15)) % 251 + 1) as ubyte)
+    let idx_data: [ubyte] = [0ubyte, 1ubyte, 14ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 200ubyte, 254ubyte, 255ubyte]
+    let table: i8ux16 = Simd.load (ref table_data) 0
+    let indices: i8ux16 = Simd.load (ref idx_data) 0
+    let swz = Simd.swizzle table indices
+    let sat_hi = Simd.saturating_add swz (Simd.splat 200ubyte)
+    let sat_lo = Simd.saturating_sub swz (Simd.splat 100ubyte)
+    let lo = Simd.reduce_min (Simd.min sat_hi sat_lo)
+    let hi = Simd.reduce_max (Simd.max sat_hi sat_lo)
+    let mut out = Array.init 16 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 swz
+    let mut acc = (lo as i64) * 1000 + (hi as i64)
+    for k in 0 ..< 16 do acc = acc * 33 + (out[k] as i64)
+    acc
+

@@ -546,8 +546,64 @@ impl FunctionEmitter<'_, '_> {
         result
     }
 
+    pub(super) fn simd_swizzle16(&mut self, table: &str, indices: &str) -> String {
+        if self.globals.wasm_simd128 {
+            self.intrinsics
+                .insert("declare <16 x i8> @llvm.wasm.swizzle(<16 x i8>, <16 x i8>)".into());
+            return self.value(format!(
+                "call <16 x i8> @llvm.wasm.swizzle(<16 x i8> {table}, <16 x i8> {indices})"
+            ));
+        }
+        if !self.globals.wasm && crate::target::current_platform().aarch64() {
+            self.intrinsics.insert(
+                "declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>)".into(),
+            );
+            return self.value(format!(
+                "call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> {table}, <16 x i8> {indices})"
+            ));
+        }
+        let u8x16 = SimdType {
+            bits: 8,
+            kind: SimdKind::Unsigned,
+            width: 128,
+        };
+        if !self.globals.wasm && crate::target::native_x86_simd() >= 1 {
+            let bias = self.vector_constant(u8x16, "112");
+            self.intrinsics
+                .insert("declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)".into());
+            self.intrinsics.insert(
+                "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)".into(),
+            );
+            let shifted = self.value(format!(
+                "call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> {indices}, <16 x i8> {bias})"
+            ));
+            return self.value(format!(
+                "call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> {table}, <16 x i8> {shifted})"
+            ));
+        }
+        let mask15 = self.vector_constant(u8x16, "15");
+        let limit16 = self.vector_constant(u8x16, "16");
+        let clamped = self.value(format!("and <16 x i8> {indices}, {mask15}"));
+        let in_range = self.value(format!("icmp ult <16 x i8> {indices}, {limit16}"));
+        let mut gathered = "poison".to_owned();
+        for lane in 0..16 {
+            let idx8 = self.value(format!("extractelement <16 x i8> {clamped}, i32 {lane}"));
+            let idx64 = self.value(format!("zext i8 {idx8} to i64"));
+            let picked = self.value(format!("extractelement <16 x i8> {table}, i64 {idx64}"));
+            gathered = self.value(format!(
+                "insertelement <16 x i8> {gathered}, i8 {picked}, i32 {lane}"
+            ));
+        }
+        self.value(format!(
+            "select <16 x i1> {in_range}, <16 x i8> {gathered}, <16 x i8> zeroinitializer"
+        ))
+    }
+
     pub(super) fn simd_builtin(&mut self, instance: &BuiltinInstance) -> String {
         use Builtin::*;
+        if instance.builtin == SimdSwizzle {
+            return self.simd_swizzle16("%arg0", "%arg1");
+        }
         let Type::Simd(vector) = instance.types[0] else {
             unreachable!("SIMD marker and family validated");
         };
@@ -697,6 +753,43 @@ impl FunctionEmitter<'_, '_> {
             SimdSelect => {
                 let mask = self.ty(&Type::Simd(vector.mask()));
                 self.value(format!("select {mask} %arg0, {ty} %arg1, {ty} %arg2"))
+            }
+            SimdSaturatingAdd | SimdSaturatingSub | SimdMin | SimdMax => {
+                let order = if vector.kind == SimdKind::Signed {
+                    "s"
+                } else {
+                    "u"
+                };
+                let operation = match instance.builtin {
+                    SimdSaturatingAdd => "add.sat",
+                    SimdSaturatingSub => "sub.sat",
+                    SimdMin => "min",
+                    SimdMax => "max",
+                    _ => unreachable!(),
+                };
+                let name = format!("@llvm.{order}{operation}.v{lanes}i{}", vector.bits);
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, {ty})"));
+                self.value(format!("call {ty} {name}({ty} %arg0, {ty} %arg1)"))
+            }
+            SimdReduceMin | SimdReduceMax => {
+                let order = if vector.kind == SimdKind::Signed {
+                    "s"
+                } else {
+                    "u"
+                };
+                let operation = if instance.builtin == SimdReduceMin {
+                    "min"
+                } else {
+                    "max"
+                };
+                let name = format!(
+                    "@llvm.vector.reduce.{order}{operation}.v{lanes}i{}",
+                    vector.bits
+                );
+                self.intrinsics
+                    .insert(format!("declare {scalar} {name}({ty})"));
+                self.value(format!("call {scalar} {name}({ty} %arg0)"))
             }
             operation => self.simd_compare(operation, vector, "%arg0", "%arg1"),
         }

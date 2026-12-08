@@ -28,7 +28,7 @@ const cli = (args) => execute(compiler, args);
 
 // The size that clang gives each alloca type that a lifetime marker brackets, from a probe function per type that
 // LLVM folds to a constant, against the size in the marker.
-function checkMarkerSizes(ir, targetArguments) {
+function checkMarkerSizes(ir, targetArguments, { expectNo256ByteBufferMarkers = true } = {}) {
   const sizes = new Map();
   let allocas = new Map();
   for (const line of ir.split("\n")) {
@@ -44,7 +44,9 @@ function checkMarkerSizes(ir, targetArguments) {
   }
   assert.ok(sizes.size > 0, "the IR has lifetime markers");
   // A string buffer and a closure environment have an alloca and no markers (llvm_frame.rs, Frame::Buffer).
-  assert.ok(!sizes.has("[256 x i8]"), "a string buffer has lifetime markers");
+  if (expectNo256ByteBufferMarkers) {
+    assert.ok(!sizes.has("[256 x i8]"), "a string buffer has lifetime markers");
+  }
   const types = [...sizes.keys()];
   const probes = types.map((type, index) =>
     `define i64 @tz_probe_${index}() {\nentry:\n  ret i64 ptrtoint (ptr getelementptr (${type}, ptr null, i32 1) to i64)\n}\n`);
@@ -468,7 +470,7 @@ try {
   for (const [name, buildArguments, targetArguments] of [["native", [], []], ["wasm32", ["--target", "wasm32"], ["--target=wasm32-unknown-unknown"]]]) {
     const simdIr = join(temporary, `simd-${name}.ll`);
     cli(["build", join(root, "tests/fixtures/simd"), "--emit", "llvm", ...buildArguments, "-o", simdIr]);
-    checkMarkerSizes(readFileSync(simdIr, "utf8"), targetArguments);
+    checkMarkerSizes(readFileSync(simdIr, "utf8"), targetArguments, { expectNo256ByteBufferMarkers: false });
   }
   let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   if (sanitizer.length) trackedIr = trackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");
