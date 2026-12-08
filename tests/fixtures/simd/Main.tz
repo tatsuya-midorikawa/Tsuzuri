@@ -891,3 +891,118 @@ fn swizzle_all_bytes base =
     let critical: [ubyte] = [0ubyte, 1ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 32ubyte, 63ubyte, 64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 254ubyte, 255ubyte]
     Int.wrapping_add total (swizzle_chunk (ref table_bytes) (ref critical) 0)
 
+// F23: `Simd.alignr` across all boundary offsets and 128-bit vector types, plus Teddy cross-chunk 3-byte window scan,
+// and `Simd.swizzle_lanes16` with distinct low/high 16B tables across all 0..=255 index values.
+
+const ALIGN_SEVEN: i64 = 7
+
+def check_alignr_u8 :: ref [ubyte] -> i8ux16 -> i64 -> unit
+fn check_alignr_u8 concat actual offset =
+    let mut out = Array.init 16 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 actual
+    for k in 0 ..< 16 do assert (out[k] == concat[offset + k])
+
+export def alignr_all_boundaries :: own i64 -> i64
+fn alignr_all_boundaries seed =
+    let raw = Array.init 32 (\i -> ((i * 17 + 31 + (seed &&& 63)) % 251 + 1) as ubyte)
+    let prev: i8ux16 = Simd.load (ref raw) 0
+    let curr: i8ux16 = Simd.load (ref raw) 16
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr 0) 0
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr 1) 1
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr 2) 2
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr ALIGN_SEVEN) 7
+    check_alignr_u8 (ref raw) (15 |> Simd.alignr prev curr) 15
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr 16) 16
+
+    let sraw = Array.init 32 (\i -> (i * 7 - 50) as i8)
+    let sprev: i8x16 = Simd.load (ref sraw) 0
+    let scurr: i8x16 = Simd.load (ref sraw) 16
+    let s7 = Simd.alignr sprev scurr 7
+    for k in 0 ..< 16 do assert (Simd.extract s7 k == sraw[7 + k])
+
+    let hprev: i16ux8 = Simd.of_lanes8 10i16u 20i16u 30i16u 40i16u 50i16u 60i16u 70i16u 80i16u
+    let hcurr: i16ux8 = Simd.of_lanes8 90i16u 100i16u 110i16u 120i16u 130i16u 140i16u 150i16u 160i16u
+    let h3 = Simd.alignr hprev hcurr 3
+    assert (Simd.extract h3 0 == 40i16u && Simd.extract h3 4 == 80i16u && Simd.extract h3 5 == 90i16u && Simd.extract h3 7 == 110i16u)
+
+    let nan = 0.0f32 / 0.0f32
+    let fprev: f32x4 = Simd.of_lanes4 1.0f32 (-0.0f32) nan 4.0f32
+    let fcurr: f32x4 = Simd.of_lanes4 5.0f32 6.0f32 7.0f32 8.0f32
+    let f1 = Simd.alignr fprev fcurr 1
+    assert (Math.signbit (Simd.extract f1 0) && Simd.extract f1 0 == 0.0f32 && Math.is_nan (Simd.extract f1 1) && Simd.extract f1 3 == 5.0f32)
+
+    // Teddy-style 3-byte sliding-window match ("XYZ") across 16-byte chunk boundaries (including starts at 14 and 15).
+    let target_at = seed % 45
+    let hay = Array.init 64 (\i -> if i == target_at then 88ubyte else (if i == target_at + 1 then 89ubyte else (if i == target_at + 2 then 90ubyte else 65ubyte)))
+    let x_vec: i8ux16 = Simd.splat 88ubyte
+    let y_vec: i8ux16 = Simd.splat 89ubyte
+    let z_vec: i8ux16 = Simd.splat 90ubyte
+    let mut prev_y: i8ux16 = Simd.splat 0ubyte
+    let mut prev_z: i8ux16 = Simd.splat 0ubyte
+    let mut prev_x: i8ux16 = Simd.splat 0ubyte
+    let mut found = -1
+    let mut pos = 0
+    while pos < 64 do
+        let c: i8ux16 = Simd.load (ref hay) pos
+        let mx = if Simd.eq c x_vec |> Simd.any then Simd.select (Simd.eq c x_vec) (Simd.splat 1ubyte) (Simd.splat 0ubyte) else Simd.splat 0ubyte
+        let my = Simd.select (Simd.eq c y_vec) (Simd.splat 1ubyte) (Simd.splat 0ubyte)
+        let mz = Simd.select (Simd.eq c z_vec) (Simd.splat 1ubyte) (Simd.splat 0ubyte)
+        if pos > 0 then
+            // At window ending in `c`: X is shifted by 2 from `(prev_x, mx)`, Y by 1 from `(prev_y, my)`, Z is `mz`.
+            let sx = Simd.alignr prev_x mx 14
+            let sy = Simd.alignr prev_y my 15
+            let hit = Simd.eq (sx &&& sy &&& mz) (Simd.splat 1ubyte)
+            let bits = Simd.to_bitmask hit
+            if bits != 0i32u && found < 0 then
+                found = pos + Int.trailing_zeros bits - 2
+        // Also check matches wholly inside chunk 0 (`pos == 0`, lanes `2..16`).
+        if pos == 0 then
+            let z0: i8ux16 = Simd.splat 0ubyte
+            let sx0 = Simd.alignr z0 mx 14
+            let sy0 = Simd.alignr z0 my 15
+            let bits0 = Simd.to_bitmask (Simd.eq (sx0 &&& sy0 &&& mz) (Simd.splat 1ubyte))
+            if bits0 != 0i32u then found = Int.trailing_zeros bits0 - 2
+        prev_x = mx
+        prev_y = my
+        prev_z = mz
+        ignore prev_z
+        pos = pos + 16
+    found
+
+@cpu ["sse4.2", "avx2", "avx512"]
+def swizzle_lanes16_chunk :: ref [ubyte] -> ref [ubyte] -> i64
+fn swizzle_lanes16_chunk table_bytes idx_bytes =
+    let table: i8ux32 = Simd.load table_bytes 0
+    let indices: i8ux32 = Simd.load idx_bytes 0
+    let actual = Simd.swizzle_lanes16 table indices
+    let mut out = Array.init 32 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 actual
+    let mut checksum = 0i64
+    for lane in 0 ..< 32 do
+        let base = (lane / 16) * 16
+        let idx = idx_bytes[lane] as i64
+        let want = if idx < 16 then table_bytes[base + idx] else 0ubyte
+        assert (out[lane] == want)
+        checksum = Int.wrapping_add (Int.wrapping_mul checksum 137) (out[lane] as i64)
+    checksum
+
+export def swizzle_lanes16_all :: own i64 -> i64
+fn swizzle_lanes16_all seed =
+    // Distinct non-zero low 16B and high 16B tables (`table[0] != table[16]`, none zero) so cross-lane leaks or wraps fail.
+    let table_bytes = Array.init 32 (\i -> if i < 16 then ((41 + i * 11 + (seed &&& 7)) % 251 + 1) as ubyte else ((197 + (i - 16) * 7 + (seed &&& 7)) % 251 + 1) as ubyte)
+    let mut total = 0i64
+    let mut step = 0
+    while step < 256 do
+        // Low 16 lanes sweep `step .. step+16`; high 16 lanes sweep `(step + 113) % 256` asymmetrically.
+        let idx_bytes = Array.init 32 (\lane -> if lane < 16 then (step + lane) as ubyte else ((step + 113 + (lane - 16) * 17) &&& 255) as ubyte)
+        total = Int.wrapping_add total (swizzle_lanes16_chunk (ref table_bytes) (ref idx_bytes))
+        step = step + 16
+    let critical32: [ubyte] = [
+        0ubyte, 1ubyte, 14ubyte, 15ubyte, 16ubyte, 17ubyte, 31ubyte, 63ubyte,
+        64ubyte, 111ubyte, 112ubyte, 127ubyte, 128ubyte, 129ubyte, 254ubyte, 255ubyte,
+        15ubyte, 0ubyte, 16ubyte, 127ubyte, 128ubyte, 255ubyte, 1ubyte, 2ubyte,
+        31ubyte, 32ubyte, 111ubyte, 112ubyte, 7ubyte, 8ubyte, 143ubyte, 144ubyte
+    ]
+    Int.wrapping_add total (swizzle_lanes16_chunk (ref table_bytes) (ref critical32))
+
+

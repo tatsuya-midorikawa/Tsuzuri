@@ -868,3 +868,229 @@ fn integer_saturating_minmax_and_swizzle_lower_deterministically_across_targets(
         assert_eq!(analyze(mismatch).unwrap_err().code, "E1003", "{mismatch}");
     }
 }
+
+#[test]
+fn alignr_and_swizzle_lanes16_lower_and_validate_across_targets() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+    use tsuzuri::target::{NativeX86SimdScope, Platform, PlatformScope, Triple};
+    use tsuzuri::trap::TrapSource;
+
+    let source = r#"
+const STEP_SEVEN: i64 = 3 + 4
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def align_all :: i8ux16 -> i8ux16 -> i8ux16
+fn align_all prev curr =
+    let a0 = Simd.alignr prev curr 0
+    let a1 = Simd.alignr prev curr (9223372036854775807 * 2 + 3)
+    let a2 = Simd.alignr prev curr ((8 / 2) - (5 % 3))
+    let a4 = Simd.alignr prev curr ((1 <<< 2) ||| (0i32 as i64))
+    let a7 = Simd.alignr prev curr STEP_SEVEN
+    let a15 = ((31 >>> 1) &&& 15) |> Simd.alignr prev curr
+    let a16 = Simd.alignr prev curr 16
+    a0 ^^^ a1 ^^^ a2 ^^^ a4 ^^^ a7 ^^^ a15 ^^^ a16
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def align_lanes :: i16x8 -> i32x4 -> f32x4 -> i64x2 -> i64
+fn align_lanes h w f d =
+    let h1 = Simd.alignr h h 3
+    let w1 = Simd.alignr w w 2
+    let f1 = Simd.alignr f f 1
+    let d1 = Simd.alignr d d 1
+    (Simd.sum_lanes h1 as i64) + (Simd.sum_lanes w1 as i64) + (if Simd.sum_lanes f1 > 0.0f32 then 1 else 0) + Simd.sum_lanes d1
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def swz32_pure :: i8ux32 -> i8ux32 -> i8ux32
+fn swz32_pure table indices = Simd.swizzle_lanes16 table indices
+
+def swz_helper :: ref [ubyte] -> ref [ubyte] -> ubyte
+fn swz_helper table indices =
+    let t: i8ux32 = Simd.load table 0
+    let i: i8ux32 = Simd.load indices 0
+    Simd.reduce_max (Simd.swizzle_lanes16 t i)
+
+@cpu ["sse4.2", "avx2", "avx512"]
+export def fat_swz :: ref [ubyte] -> ref [ubyte] -> ubyte
+fn fat_swz table indices = swz_helper table indices
+
+0
+"#;
+    let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+
+    for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
+        let ir = llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap()
+        );
+        let b0 = function_body(&ir, "@tz.builtin.Simd.alignr.i8ux16$C0");
+        assert!(
+            b0.contains("ret <16 x i8> %arg0") && !b0.contains("shufflevector"),
+            "{b0}"
+        );
+        let b16 = function_body(&ir, "@tz.builtin.Simd.alignr.i8ux16$C16");
+        assert!(
+            b16.contains("ret <16 x i8> %arg1") && !b16.contains("shufflevector"),
+            "{b16}"
+        );
+        for k in [1usize, 2, 7, 15] {
+            let body = function_body(&ir, &format!("@tz.builtin.Simd.alignr.i8ux16$C{k}"));
+            let mask = (k..k + 16)
+                .map(|lane| format!("i32 {lane}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            assert!(
+                body.contains(&format!(
+                    "shufflevector <16 x i8> %arg0, <16 x i8> %arg1, <16 x i32> <{mask}>"
+                )),
+                "{body}"
+            );
+        }
+        if wasm && wasm_simd128 {
+            let swz32 = function_body(&ir, "@tz.builtin.Simd.swizzle_lanes16");
+            assert_eq!(
+                swz32.matches("call <16 x i8> @llvm.wasm.swizzle(").count(),
+                2,
+                "{swz32}"
+            );
+            assert_eq!(
+                ir.matches("declare <16 x i8> @llvm.wasm.swizzle(<16 x i8>, <16 x i8>)")
+                    .count(),
+                1
+            );
+        } else if wasm {
+            let swz32 = function_body(&ir, "@tz.builtin.Simd.swizzle_lanes16");
+            assert_eq!(swz32.matches("select <16 x i1>").count(), 2, "{swz32}");
+            assert!(!swz32.contains("@llvm.wasm.swizzle"), "{swz32}");
+        }
+    }
+
+    // AArch64 uses two `tbl1` instructions; x86-64 AVX2 uses a single 256-bit `vpshufb`.
+    {
+        let _arm = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+        let swz32 = function_body(&ir, "@tz.builtin.Simd.swizzle_lanes16");
+        assert_eq!(
+            swz32
+                .matches("call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(")
+                .count(),
+            2,
+            "{swz32}"
+        );
+        assert_eq!(
+            ir.matches("declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>)")
+                .count(),
+            1
+        );
+    }
+    {
+        let _x64 = PlatformScope::enter(Platform::new(Some(Triple::X86_64LinuxGnu)));
+        {
+            let _sse2 = NativeX86SimdScope::enter(0);
+            let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+            let swz32 = function_body(&ir, "@tz.builtin.Simd.swizzle_lanes16");
+            assert!(!swz32.contains("@llvm.x86."), "{swz32}");
+
+            let trap_sources = [TrapSource {
+                path: "Main.tz",
+                text: source,
+            }];
+            let mv = llvm::emit_native_build_for(
+                &module,
+                options(false, false),
+                &trap_sources,
+                None,
+                false,
+                0b1110,
+            )
+            .unwrap()
+            .ir;
+            let sse42 = function_body(&mv, "@\"tz.builtin.Simd.swizzle_lanes16.cpu.sse4.2\"");
+            assert_eq!(
+                sse42
+                    .matches("call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(")
+                    .count(),
+                2,
+                "{sse42}"
+            );
+            for level in ["sse4.2", "avx2", "avx512"] {
+                assert!(
+                    mv.contains(&format!(
+                        ".swz_helper.cpu.{level}\"({{ ptr, i64 }} %arg0, {{ ptr, i64 }} %arg1)"
+                    )) || mv.contains(&format!("swz_helper.cpu.{level}\"")),
+                    "{mv}"
+                );
+            }
+            for level in ["avx2", "avx512"] {
+                let clone = function_body(
+                    &mv,
+                    &format!("@\"tz.builtin.Simd.swizzle_lanes16.cpu.{level}\""),
+                );
+                assert!(
+                    clone.contains("@llvm.uadd.sat.v32i8")
+                        && clone.contains("@llvm.x86.avx2.pshuf.b"),
+                    "{clone}"
+                );
+            }
+            assert_eq!(
+                mv.matches("declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                mv.matches("declare <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8>, <32 x i8>)")
+                    .count(),
+                1
+            );
+        }
+        {
+            let _avx2 = NativeX86SimdScope::enter(2);
+            let ir = llvm::emit_with_options(&module, options(false, false)).unwrap();
+            let swz32 = function_body(&ir, "@tz.builtin.Simd.swizzle_lanes16");
+            assert!(
+                swz32.contains("@llvm.uadd.sat.v32i8") && swz32.contains("@llvm.x86.avx2.pshuf.b"),
+                "{swz32}"
+            );
+        }
+    }
+
+    // Out-of-range offsets, non-constant offsets, partial applications, 256-bit vectors, and masks are rejected.
+    for invalid in [
+        "let v: i8ux16 = Simd.splat 1ubyte\nSimd.alignr v v (-1)",
+        "let v: i8ux16 = Simd.splat 1ubyte\nSimd.alignr v v 17",
+        "let v: i32x4 = Simd.splat 1i32\nSimd.alignr v v 5",
+        "def bad :: SimdNumeric128<'v> => 'v -> 'v -> 'v\nfn bad a b = Simd.alignr a b 17\n0",
+        "def bad5 :: SimdNumeric128<'v> => 'v -> 'v -> 'v\nfn bad5 a b = Simd.alignr a b 5\nlet v: i32x4 = Simd.splat 1i32\nbad5 v v",
+        "def dyn_off :: i8ux16 -> i8ux16 -> i64 -> i8ux16\nfn dyn_off a b k = Simd.alignr a b k\n0",
+        "let f: i8ux16 -> i8ux16 -> i64 -> i8ux16 = Simd.alignr\n0",
+        "let v: i8ux16 = Simd.splat 1ubyte\nlet f = Simd.alignr v v\n0",
+        "let v: i8ux32 = Simd.splat 1ubyte\nSimd.alignr v v 1",
+        "let m: mask8x16 = Simd.splat true\nSimd.alignr m m 1",
+    ] {
+        assert_eq!(analyze(invalid).unwrap_err().code, "E1005", "{invalid}");
+    }
+    for mismatch in [
+        "let v: i8ux16 = Simd.splat 1ubyte\nSimd.swizzle_lanes16 v v",
+        "let v: i8x32 = Simd.splat 1i8\nSimd.swizzle_lanes16 v v",
+    ] {
+        assert_eq!(analyze(mismatch).unwrap_err().code, "E1003", "{mismatch}");
+    }
+}

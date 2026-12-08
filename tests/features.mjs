@@ -1395,6 +1395,36 @@ const suites = {
         total = BigInt.asIntN(64, total + chunkChecksum(critical));
         return ["swizzle_all_bytes", [base], total];
       }),
+      ...[0n, 13n, 14n, 15n, 16n, 29n, 30n, 31n, 44n].map((seed) => ["alignr_all_boundaries", [seed], seed % 45n]),
+      ...[0n, 2n, 5n].map((seed) => {
+        const s = Number(seed & 7n);
+        const table = Array.from({ length: 32 }, (_, i) =>
+          BigInt(i < 16 ? ((41 + i * 11 + s) % 251) + 1 : ((197 + (i - 16) * 7 + s) % 251) + 1)
+        );
+        const chunkChecksum = (indices) => {
+          let acc = 0n;
+          for (let lane = 0; lane < 32; lane++) {
+            const base = Math.floor(lane / 16) * 16;
+            const idx = indices[lane];
+            const val = idx < 16 ? table[base + idx] : 0n;
+            acc = BigInt.asIntN(64, BigInt.asIntN(64, acc * 137n) + val);
+          }
+          return acc;
+        };
+        let total = 0n;
+        for (let step = 0; step < 256; step += 16) {
+          const indices = Array.from({ length: 32 }, (_, lane) =>
+            lane < 16 ? step + lane : (step + 113 + (lane - 16) * 17) & 255
+          );
+          total = BigInt.asIntN(64, total + chunkChecksum(indices));
+        }
+        const critical32 = [
+          0, 1, 14, 15, 16, 17, 31, 63, 64, 111, 112, 127, 128, 129, 254, 255,
+          15, 0, 16, 127, 128, 255, 1, 2, 31, 32, 111, 112, 7, 8, 143, 144,
+        ];
+        total = BigInt.asIntN(64, total + chunkChecksum(critical32));
+        return ["swizzle_lanes16_all", [seed], total];
+      }),
     ],
     traps: [
       ["simd_extract_trap", [-1n]], ["simd_extract_trap", [4n]], ["simd_load", [-1n]], ["simd_load", [5n]], ["simd_load", [9223372036854775807n]],

@@ -242,9 +242,9 @@ sum = next
 型変数を未確定のまま残した汎用ラッパー関数の定義はコンパイルエラー `E1015` として拒否されます。なお、通常の演算子による `+`、`-`、`*` のモジュロ折り返し、
 `/`、`%` のトラップ発生規則、および整数同士の `as` キャストにおける下位ビット保持セマンティクスは変更されません。
 
-### SIMD 整数飽和・最小最大・テーブル参照 API
+### SIMD 整数飽和・最小最大・連結シフト・テーブル参照 API
 
-整数 SIMD ベクトル型（128-bit および 256-bit の符号付き `i8x16`〜`i64x4`、符号なし `i8ux16`〜`i64ux4` の全 16 型）を表す組み込みマーカー型クラス `SimdInt<'a>` と、16 バイト並列テーブル参照プリミティブが `Simd` モジュールに定義されています。これらはいずれもヒープ確保・複製・トラップ・非停止を伴わず、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure` 関数から呼び出せます。
+整数 SIMD ベクトル型（128-bit および 256-bit の符号付き `i8x16`〜`i64x4`、符号なし `i8ux16`〜`i64ux4` の全 16 型）を表す組み込みマーカー型クラス `SimdInt<'a>`、128-bit 数値ベクトル型（`i8x16`〜`i64ux2`・`f16x8`・`f32x4`・`f64x2` の全 11 型）を表す `SimdNumeric128<'a>`、ならびに 128-bit／256-bit 並列バイトテーブル参照・レーン連結シフトプリミティブが `Simd` モジュールに定義されています。これらはいずれもヒープ確保・複製・トラップ・非停止を伴わず、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure` 関数から呼び出せます。
 
 | 提供 API | 型シグネチャおよび仕様規則 |
 |---|---|
@@ -252,8 +252,10 @@ sum = next
 | `Simd.min`／`Simd.max` | `SimdInt<'a> => 'a -> 'a -> 'a`。各レーンの符号性に従い、`Int.min`／`Int.max` と同一のレーン単位最小値・最大値を選択（LLVM `@llvm.{s,u}{min,max}` へ単一下降。ターゲット間で NaN・`-0.0` 挙動が異なる浮動小数点ベクトルは `SimdInt` 対象外として `E1005` で拒否） |
 | `Simd.reduce_min`／`Simd.reduce_max` | `SimdInt<'a> => 'a -> Lane<'a>`。全レーンの最小値・最大値を水平縮約してスカラーレーン型で返却（LLVM `@llvm.vector.reduce.{s,u}{min,max}` へ単一下降） |
 | `Simd.swizzle` | `i8ux16 -> i8ux16 -> i8ux16`。`Simd.swizzle table indices` は各レーン $k \in [0, 16)$ について `idx = indices[k]` が $0 \le \text{idx} < 16$ なら `table[idx]`、$\text{idx} \ge 16$（`16..=255` の全範囲外値）なら決定論的に `0i8u` を返却 |
+| `Simd.swizzle_lanes16` | `i8ux32 -> i8ux32 -> i8ux32`。256-bit バイトベクトルを上下 16 バイトの独立ブロック（$\text{base} = \lfloor i / 16 \rfloor \times 16$）として並列テーブル参照し、各レーン $i \in [0, 32)$ について `idx = indices[i]` が $0 \le \text{idx} < 16$ なら `table[base + idx]`、$\text{idx} \ge 16$ なら決定論的に `0i8u` を返却 |
+| `Simd.alignr` | `SimdNumeric128<'a> => 'a -> 'a -> i64 -> 'a`。`Simd.alignr prev curr offset` は 2 つの 128-bit 数値ベクトルを連結した $2L$ レーン列 `[prev[0..L], curr[0..L]]` からコンパイル時定数オフセット $k \in [0, L]$（`i8ux16`・`i8x16` では $0 \le k \le 16$）を起点とする連続 $L$ レーン `[concat[k .. k + L]]` を返却。非定数オフセット・範囲外オフセット・部分適用・関数値化はコンパイル時に `E1005` で拒否 |
 
-`Simd.swizzle` の範囲外ゼロ化規則（`16..=255` をすべて `0i8u` とする）は全 5 ネイティブホストおよび WebAssembly（スカラー／`--wasm-feature simd128`、`-O0`／`-O3`）でビット単位で一致します。AArch64 では `@llvm.aarch64.neon.tbl1.v16i8`（NEON `tbl.16b` 1 命令）、WebAssembly `simd128` では `@llvm.wasm.swizzle`（`i8x16.swizzle` 1 命令）、x86-64 の `@cpu ["sse4.2" | "avx2" | "avx512"]` 版および `--cpu native`（SSSE3 対応機）では飽和加算 `@llvm.uadd.sat.v16i8(indices, splat(112))` により `16..=255` の最上位ビットをすべて `1` へ押し上げたうえで `@llvm.x86.ssse3.pshuf.b.128`（`pshufb`／`vpshufb`、計 2 命令）を実行し、SSSE3 を仮定しない汎用 x86-64 ベースライン（SSE2）およびスカラー WebAssembly では範囲マスク選択 IR へ下降します。
+`Simd.swizzle` および `Simd.swizzle_lanes16` の範囲外ゼロ化規則（`16..=255` をすべて `0i8u` とする）は全 5 ネイティブホストおよび WebAssembly（スカラー／`--wasm-feature simd128`、`-O0`／`-O3`）でビット単位で一致します。`Simd.swizzle` は AArch64 で `@llvm.aarch64.neon.tbl1.v16i8`（NEON `tbl.16b` 1 命令）、WebAssembly `simd128` で `@llvm.wasm.swizzle`（`i8x16.swizzle` 1 命令）、x86-64 の `@cpu ["sse4.2" | "avx2" | "avx512"]` 版および `--cpu native`（SSSE3 対応機）で `@llvm.uadd.sat.v16i8(indices, splat(112))` + `@llvm.x86.ssse3.pshuf.b.128`（`pshufb`／`vpshufb xmm`、計 2 命令）へ下降します。`Simd.swizzle_lanes16` は x86-64 の `@cpu ["avx2" | "avx512"]` 版および `--cpu native`（AVX2 対応機）で `@llvm.uadd.sat.v32i8(indices, splat(112))` + `@llvm.x86.avx2.pshuf.b`（`vpaddusb ymm` + `vpshufb ymm`、計 2 命令）、AArch64 で上下 16 バイトごとの `tbl.16b` × 2 命令、WebAssembly `simd128` で `i8x16.swizzle` × 2 命令、x86-64 `@cpu ["sse4.2"]` 版で 128-bit `pshufb` × 2、汎用ベースライン（SSE2／スカラー WebAssembly）で範囲マスク選択 IR へ下降します。`Simd.alignr` は純粋な連続マスク `shufflevector` 1 命令へ下降し、AArch64 NEON `ext`・x86 SSSE3/AVX2 `palignr`/`vpalignr`・WebAssembly `simd128` `i8x16.shuffle` 単一命令が選択されます。
 
 ### bigint
 

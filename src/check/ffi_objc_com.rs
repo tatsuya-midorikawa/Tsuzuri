@@ -3305,6 +3305,23 @@ pub(in crate::check) fn validate_com_builtins(
                     expr.span,
                 ));
             }
+            if let TypedExprKind::Call(callee, arguments) = &expr.kind
+                && let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+                && instance.builtin == Builtin::SimdAlignr
+                && let [Type::Simd(vector), Type::Length(offset)] = instance.types.as_slice()
+                && *offset > u64::from(vector.lanes())
+            {
+                let span = arguments.get(2).map_or(expr.span, |arg| arg.span);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::SimdLaneCountMismatch,
+                    format!(
+                        "'Simd.alignr' offset {offset} is out of range 0..={} for {}",
+                        vector.lanes(),
+                        vector.name()
+                    ),
+                    span,
+                ));
+            }
             expr.try_for_each_child(&mut |child| {
                 pending.push(child);
                 Ok(())
