@@ -536,3 +536,60 @@ fn audit_classifies_file_standard_streams_as_stdio_and_allows_stdio_only_filter(
     assert!(fs_text.contains("  denied: none\n"), "{fs_text}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn e23_vectored_write_and_unix_sockets_require_net_capability() {
+    let root = scratch("e23-net-audit");
+    // A package granted only `fs` cannot use `Net.bind_unix`, `Net.connect_unix`, or `Net.write_vectored`.
+    write(
+        &root,
+        "denied-unix/Tsuzuri.toml",
+        "[package]\nname = \"denied-unix\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"fs\"]\n",
+    );
+    write(
+        &root,
+        "denied-unix/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n\
+         \x20   let! _ = Net.bind_unix \"app.sock\"\n\
+         \x20   let! _ = Net.connect_unix \"app.sock\" (Maybe.Some 100)\n\
+         \x20   0\n",
+    );
+    let denied = audit(&["denied-unix"], &root);
+    assert_eq!(denied.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("error[E1036]") && stderr.contains("capability 'net'"),
+        "{stderr}"
+    );
+
+    // A package granted `net` can use `Net.write_vectored` and Unix domain sockets without `fs`.
+    write(
+        &root,
+        "allowed-unix/Tsuzuri.toml",
+        "[package]\nname = \"allowed-unix\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"net\"]\n",
+    );
+    write(
+        &root,
+        "allowed-unix/Main.tz",
+        "def send_vec :: Net.TcpStream -> Result<unit, Os.Error>\n\
+         fn send_vec s =\n\
+         \x20   let a = [1ubyte]\n\
+         \x20   let parts = [ref a]\n\
+         \x20   Net.write_vectored s (ref parts) (Maybe.Some 100)\n\
+         def main :: unit -> i32 = \\() ->\n\
+         \x20   let! _ = Net.with_unix_listener \"app.sock\" (\\l ->\n\
+         \x20       Net.with_unix_accepted l (Maybe.Some 10) (\\s -> Net.close_unix s))\n\
+         \x20   0\n",
+    );
+    let allowed = audit(&["allowed-unix"], &root);
+    assert_eq!(
+        allowed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let text = stdout(&allowed);
+    assert!(text.contains("  used: net\n"), "{text}");
+    assert!(text.contains("  denied: none\n"), "{text}");
+    let _ = std::fs::remove_dir_all(root);
+}

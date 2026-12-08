@@ -182,6 +182,12 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::NetReadCtx
         | Builtin::NetReadIntoCtx
         | Builtin::NetWriteCtx
+        | Builtin::NetWriteVectored
+        | Builtin::NetWriteVectoredCtx
+        | Builtin::NetOpenUnix
+        | Builtin::NetOpenUnixCtx
+        | Builtin::NetAcceptUnix
+        | Builtin::NetAcceptUnixCtx
         | Builtin::NetClose
         | Builtin::NetOption
         | Builtin::NetClassify

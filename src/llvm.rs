@@ -8298,6 +8298,12 @@ pub fn reaches_net(module: &CheckedModule) -> bool {
                         | Builtin::NetReadCtx
                         | Builtin::NetReadIntoCtx
                         | Builtin::NetWriteCtx
+                        | Builtin::NetWriteVectored
+                        | Builtin::NetWriteVectoredCtx
+                        | Builtin::NetOpenUnix
+                        | Builtin::NetOpenUnixCtx
+                        | Builtin::NetAcceptUnix
+                        | Builtin::NetAcceptUnixCtx
                         | Builtin::NetClose
                         | Builtin::NetOption
                         | Builtin::NetClassify
@@ -9029,6 +9035,12 @@ fn emit_builtin(
         | Builtin::NetReadCtx
         | Builtin::NetReadIntoCtx
         | Builtin::NetWriteCtx
+        | Builtin::NetWriteVectored
+        | Builtin::NetWriteVectoredCtx
+        | Builtin::NetOpenUnix
+        | Builtin::NetOpenUnixCtx
+        | Builtin::NetAcceptUnix
+        | Builtin::NetAcceptUnixCtx
         | Builtin::NetClose
         | Builtin::NetOption
         | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
@@ -9453,6 +9465,12 @@ fn emit_typed_builtin(
             | Builtin::NetReadCtx
             | Builtin::NetReadIntoCtx
             | Builtin::NetWriteCtx
+            | Builtin::NetWriteVectored
+            | Builtin::NetWriteVectoredCtx
+            | Builtin::NetOpenUnix
+            | Builtin::NetOpenUnixCtx
+            | Builtin::NetAcceptUnix
+            | Builtin::NetAcceptUnixCtx
             | Builtin::NetClose
             | Builtin::NetOption
             | Builtin::NetClassify

@@ -126,6 +126,8 @@ fn addresses_and_handles_are_opaque_copies() {
         "Net.TcpStream { id: 1, local: Net.Address { v6: false, high: 0i64u, low: 1i64u, port: 1 }, peer: Net.Address { v6: false, high: 0i64u, low: 1i64u, port: 1 } }",
         "Net.TcpListener { id: 1 }",
         "Net.UdpSocket { id: 1 }",
+        "Net.UnixStream { id: 1 }",
+        "Net.UnixListener { id: 1 }",
     ] {
         assert_eq!(analyze(source).unwrap_err().code, "E1022", "{source}");
     }
@@ -178,6 +180,12 @@ fn net_primitives_are_private_to_std() {
         "Net.__read_ctx",
         "Net.__read_into_ctx",
         "Net.__write_ctx",
+        "Net.__write_vectored",
+        "Net.__write_vectored_ctx",
+        "Net.__open_unix",
+        "Net.__open_unix_ctx",
+        "Net.__accept_unix",
+        "Net.__accept_unix_ctx",
         "Net.__close",
         "Net.__option",
         "Net.__classify",
@@ -422,6 +430,23 @@ fn types_the_phase_one_api() {
     let read_into_ctx: Net.TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error> = Net.read_into_ctx
     let write_ctx: Net.TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_ctx
     let write_slice_ctx: Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_slice_ctx
+    let write_vectored: Net.TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_vectored
+    let write_vectored_ctx: Net.TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error> = Net.write_vectored_ctx
+    let connect_unix: string -> Maybe<i64> -> IO<Result<Net.UnixStream, Os.Error>> = Net.connect_unix
+    let connect_unix_ctx: ref string -> ref Context -> Result<Net.UnixStream, Os.Error> = Net.connect_unix_ctx
+    let bind_unix: string -> IO<Result<Net.UnixListener, Os.Error>> = Net.bind_unix
+    let bind_unix_with: i64 -> string -> IO<Result<Net.UnixListener, Os.Error>> = Net.bind_unix_with
+    let accept_unix: Net.UnixListener -> Maybe<i64> -> IO<Result<Net.UnixStream, Os.Error>> = Net.accept_unix
+    let accept_unix_ctx: Net.UnixListener -> ref Context -> Result<Net.UnixStream, Os.Error> = Net.accept_unix_ctx
+    let read_unix: Net.UnixStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = Net.read_unix
+    let read_into_unix: Net.UnixStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error> = Net.read_into_unix
+    let write_unix: Net.UnixStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.write_unix
+    let write_slice_unix: Net.UnixStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_slice_unix
+    let write_vectored_unix: Net.UnixStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_vectored_unix
+    let shutdown_unix: Net.UnixStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown_unix
+    let close_unix: Net.UnixStream -> IO<Result<unit, Os.Error>> = Net.close_unix
+    let close_unix_listener: Net.UnixListener -> IO<Result<unit, Os.Error>> = Net.close_unix_listener
+    let _ = (write_vectored, write_vectored_ctx, connect_unix, connect_unix_ctx, bind_unix, bind_unix_with, accept_unix, accept_unix_ctx, read_unix, read_into_unix, write_unix, write_slice_unix, write_vectored_unix, shutdown_unix, close_unix, close_unix_listener)
     let recv_from_ctx: Net.UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Net.Address), Os.Error> = Net.recv_from_ctx
     let _ = (def_listen, set_keepalive, bind_with, connect_ctx, accept_ctx, read_ctx, read_into_ctx, write_ctx, write_slice_ctx, recv_from_ctx)
     let shutdown: Net.TcpStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown
@@ -1259,6 +1284,147 @@ def main :: Array<string> -> i32 = \args ->
         assert_eq!(
             String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
             "e25-ok allocs=0\n",
+            "{opt}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn e23_vectored_write_and_unix_sockets() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("tz-e23-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Verify @no_alloc compatibility of write_vectored + read_into_unix + write_vectored_unix
+    let no_alloc_probe = module(
+        "@no_alloc
+def send_frame :: Net.TcpStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
+fn send_frame s hdr body =
+    let parts = [hdr, body]
+    Net.write_vectored s (ref parts) (Maybe.Some 5000)
+
+@no_alloc
+def send_unix_frame :: Net.UnixStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
+fn send_unix_frame s hdr body =
+    let parts = [hdr, body]
+    Net.write_vectored_unix s (ref parts) (Maybe.Some 5000)
+",
+    );
+    assert!(llvm::reaches_net(&no_alloc_probe));
+
+    let main_source = r#"def is_invalid :: own Os.Error -> bool
+fn is_invalid err =
+    match err.kind with
+    | Os.InvalidInput -> true
+    | _ -> false
+
+def is_not_found :: own Os.Error -> bool
+fn is_not_found err =
+    match err.kind with
+    | Os.NotFound -> true
+    | _ -> false
+
+def main :: Array<string> -> i32 = \args ->
+    let! _ = File.remove $"{args[0]}"
+
+    // 1. Path validation: empty, NUL, abstract-namespace leading NUL, sun_path overflow, missing path NotFound
+    let! b_empty = Net.bind_unix ""
+    let! b_nul = Net.bind_unix "x\u0000y"
+    let! c_abs = Net.connect_unix "\u0000abs" (Maybe.Some 100)
+    let! b_long = Net.bind_unix (String.repeat 108 (ref "a"))
+    match b_empty with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match b_nul with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match c_abs with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match b_long with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+
+    let! c_missing = Net.connect_unix $"{args[0]}" (Maybe.Some 500)
+    match c_missing with | Result.Error e -> assert (is_not_found e) | Result.Ok _ -> assert false
+
+    // 2. Unix domain stream socket + zero-alloc write_vectored_unix / read_into_unix (200 round-trips)
+    let! ul_res = Net.bind_unix $"{args[0]}"
+    let ul = Result.get ul_res
+    let! uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
+    let uc = Result.get uc_res
+    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us = Result.get us_res
+
+    let hdr = [65ubyte, 66ubyte, 67ubyte]
+    let mid: [ubyte] = []
+    let body = [1ubyte, 2ubyte, 3ubyte, 4ubyte, 5ubyte]
+    let mut recv = Array.init 8 (\_ -> 0ubyte)
+    let snap = Alloc.snapshot ()
+    for _round in 0 ..< 200 do
+        let parts = [ref hdr, ref mid, ref body]
+        assert (Result.is_ok (ref (Net.write_vectored_unix uc (ref parts) (Maybe.Some 5000))))
+        let mut got = 0
+        while got < 8 do
+            match Net.read_into_unix us (ref mut recv[got..<8]) (Maybe.Some 5000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                got = got + n
+            | Result.Error _ -> assert false
+        assert (recv[0] == 65ubyte && recv[2] == 67ubyte && recv[7] == 5ubyte)
+    let used = Alloc.since snap
+    assert (used.allocs == 0 && used.bytes == 0)
+
+    // Shutdown + EOF + close + cleanup
+    let! _ = Net.shutdown_unix uc Net.Write
+    match Net.read_into_unix us (ref mut recv[0..]) (Maybe.Some 5000) with
+    | Result.Ok n -> assert (n == 0)
+    | Result.Error _ -> assert false
+    let! _ = Net.close_unix uc
+    let! _ = Net.close_unix us
+    let! _ = Net.close_unix_listener ul
+    let! _ = File.remove $"{args[0]}"
+    do! IO.writeln $"e23-ok allocs={used.allocs}"
+    0
+"#;
+    let project = root.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Main.tz"), main_source).unwrap();
+    for (idx, opt) in ["-O0", "-O3"].into_iter().enumerate() {
+        let exe = root.join(format!("e23{opt}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                project.to_str().unwrap(),
+                opt,
+                "--allocator",
+                "counting",
+                "--no-cache",
+                "-o",
+            ])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let sock = root.join(format!("s{idx}"));
+        assert!(
+            sock.to_str().unwrap().len() < 100,
+            "temp socket path too long: {}",
+            sock.display()
+        );
+        let ran = Command::new(&exe)
+            .arg(&sock)
+            .env("TSUZURI_MAXPROCS", "4")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(&sock);
+        assert!(
+            ran.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
+            "e23-ok allocs=0\n",
             "{opt}"
         );
     }

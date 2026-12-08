@@ -1002,6 +1002,141 @@ try {
         `keepalive: ok ok ok | ${invalid} | ${invalid} | ${stale}`,
         `ctx: ${interrupted} | ${interrupted} | ${interrupted} | ok 2 ok count:2 ${timedOut} ok 2`,
       ]);
+      const unixSockPath = join(root, `u${optimization === "-O0" ? "0" : "3"}.s`);
+      rmSync(unixSockPath, { force: true });
+      assert.deepEqual((await run(exe, "e23", 0, unixSockPath)).lines, [
+        "vec: ok ok ok ok 10 300",
+        `unix-err: ${invalid} | ${invalid} | ${invalid} | ${invalid} | ${invalid} | true | true`,
+        `unix-ok: AddressInUse ${interrupted} ok 6 ok ok ok ok ok 54 ok count:0 77`,
+      ]);
+      rmSync(unixSockPath, { force: true });
+    }
+
+    // E23: scatter-gather `write_vectored` (> IOV_MAX = 1200 chunks, 4 MiB multi-chunk partial-write saturation,
+    // and peer-disconnect SIGPIPE suppression -> ConnectionReset) + AF_UNIX concurrent TZ08 wait/close.
+    let e23Portable = join(root, "e23-portable");
+    mkdirSync(e23Portable, { recursive: true });
+    writeFileSync(join(e23Portable, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
+    let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
+
+    // 1. > IOV_MAX (1200 chunks, mixed with empty slices)
+    let! bound = Net.bind loopback
+    let listener = Result.get bound
+    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let client = Result.get c_res
+    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let server = Result.get s_res
+    let unit_a = [3ubyte, 5ubyte]
+    let unit_empty: [ubyte] = []
+    let mut expected_bytes = 0
+    let mut many_vec: Vec<ref [ubyte]> = Vec.with_capacity 1200
+    for i in 0 ..< 1200 do
+        if i % 5 == 0 then Vec.push_mut (ref unit_empty) (ref mut many_vec)
+        else
+            Vec.push_mut (ref unit_a) (ref mut many_vec)
+            expected_bytes = expected_bytes + 2
+    let wg_many = WaitGroup.create ()
+    let many_sum = Arc.new (Atomic.create 0)
+    let sum_ref = Arc.share (ref many_sum)
+    WaitGroup.go (ref wg_many) (Owned.function (\\() ->
+        let mut buf = Array.init 512 (\\_ -> 0ubyte)
+        let mut total = 0
+        let mut acc = 0
+        while total < expected_bytes do
+            match Net.read_into server (ref mut buf[0..]) (Maybe.Some 10000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                for k in 0 ..< n do acc = acc + (buf[k] as i64)
+                total = total + n
+            | Result.Error _ -> assert false
+        Atomic.store (Arc.get (ref sum_ref)) acc))
+    assert (Result.is_ok (ref (Net.write_vectored client (Vec.as_slice (ref many_vec)) (Maybe.Some 10000))))
+    WaitGroup.wait (ref wg_many)
+    assert (Atomic.load (Arc.get (ref many_sum)) == (expected_bytes / 2) * 8)
+
+    // 2. 4 MiB across 8 * 512 KiB chunks with slow reader (forces kernel send-buffer saturation & partial resume)
+    let half_mib = Array.init 524288 (\\i -> ((i % 251) + 1) as ubyte)
+    let mut one_sum = 0
+    for i in 0 ..< 524288 do one_sum = one_sum + (half_mib[i] as i64)
+    let big_chunks = [ref half_mib, ref half_mib, ref half_mib, ref half_mib, ref half_mib, ref half_mib, ref half_mib, ref half_mib]
+    let wg_big = WaitGroup.create ()
+    let big_got = Arc.new (Atomic.create 0)
+    let big_ref = Arc.share (ref big_got)
+    WaitGroup.go (ref wg_big) (Owned.function (\\() ->
+        Time.sleep (30 * Time.millisecond())
+        let mut rbuf = Array.init 65536 (\\_ -> 0ubyte)
+        let mut rem = 4194304
+        let mut acc = 0
+        while rem > 0 do
+            match Net.read_into server (ref mut rbuf[0..]) (Maybe.Some 15000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                for k in 0 ..< n do acc = acc + (rbuf[k] as i64)
+                rem = rem - n
+            | Result.Error _ -> assert false
+        Atomic.store (Arc.get (ref big_ref)) acc))
+    assert (Result.is_ok (ref (Net.write_vectored client (ref big_chunks) (Maybe.Some 15000))))
+    WaitGroup.wait (ref wg_big)
+    assert (Atomic.load (Arc.get (ref big_got)) == one_sum * 8)
+
+    // 3. Disconnected peer: write_vectored must NEVER trigger SIGPIPE and must return ConnectionReset!
+    let! _ = Net.close server
+    let mut reset_seen = false
+    let mut tries = 0
+    while !reset_seen && tries < 64 do
+        match Net.write_vectored client (ref big_chunks) (Maybe.Some 5000) with
+        | Result.Error e ->
+            assert (Net.error_kind e == Net.ConnectionReset)
+            reset_seen = true
+        | Result.Ok _ -> tries = tries + 1
+    assert reset_seen
+    let! _ = Net.close client
+    let! _ = Net.close_listener listener
+
+    // 4. AF_UNIX TZ08 concurrent close wakeup + stale socket ConnectionRefused
+    let! _ = File.remove $"{args[0]}"
+    let! ul_res = Net.bind_unix $"{args[0]}"
+    let ul = Result.get ul_res
+    let! uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
+    let uc = Result.get uc_res
+    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us = Result.get us_res
+    let u_ready: Channel<unit> = Channel.make 1
+    let u_ready_tx = Channel.share u_ready
+    let u_closed: Channel<bool> = Channel.make 1
+    let u_closed_tx = Channel.share u_closed
+    tzroutine {
+        let mut b = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+        Channel.send u_ready_tx ()
+        match Net.read_into_unix us (ref mut b[0..]) (Maybe.Some 5000) with
+        | Result.Error e ->
+            match e.kind with
+            | Os.InvalidInput -> Channel.send u_closed_tx (e.code != 0i32)
+            | _ -> Channel.send u_closed_tx false
+        | Result.Ok _ -> Channel.send u_closed_tx false
+    }
+    let _ = Channel.recv u_ready
+    Time.sleep (15 * Time.millisecond())
+    let! _ = Net.close_unix us
+    assert (Maybe.get (Channel.recv u_closed))
+    let! _ = Net.close_unix uc
+    let! _ = Net.close_unix_listener ul
+    // Stale socket file still on disk -> ConnectionRefused!
+    let! stale_conn = Net.connect_unix $"{args[0]}" (Maybe.Some 1000)
+    match stale_conn with
+    | Result.Error e -> assert (Net.error_kind e == Net.ConnectionRefused)
+    | Result.Ok _ -> assert false
+    let! _ = File.remove $"{args[0]}"
+    do! IO.writeln "e23-portable-ok"
+    0
+`);
+    for (const optimization of optimizations) {
+      const e23Exe = build(e23Portable, optimization);
+      const sock = join(root, `p${optimization === "-O0" ? "0" : "3"}.s`);
+      rmSync(sock, { force: true });
+      const outcome = execute(e23Exe, [sock]);
+      rmSync(sock, { force: true });
+      assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e23-portable-ok\n", `e23 portable ${optimization}: ${outcome.stdout}\n${outcome.stderr}`);
     }
 
     // E25: 512 simultaneous burst connections accepted cleanly on backlog 2048, SO_REUSEPORT contract

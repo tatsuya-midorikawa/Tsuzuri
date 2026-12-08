@@ -35,6 +35,9 @@ extern int64_t tsuzuri_net_accept(struct tz_net_buffer *, int64_t, int64_t);
 extern int64_t tsuzuri_net_read(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_read_into(int64_t, unsigned char *, int64_t, int64_t);
 extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_write_vectored(int32_t, int64_t, const struct tz_net_buffer *, int64_t, int64_t);
+extern int64_t tsuzuri_net_open_unix(int32_t, const unsigned char *, int64_t, int64_t);
+extern int64_t tsuzuri_net_accept_unix(int64_t, int64_t);
 extern int64_t tsuzuri_net_close(int32_t, int64_t);
 extern int64_t tsuzuri_net_option(int32_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_resolve(struct tz_net_buffer *, const unsigned char *, int64_t, int64_t);
@@ -480,6 +483,55 @@ static void test_read_into_and_nodelay(void) {
     assert(tsuzuri_net_option(1, client, 1) == -((INVALID_INPUT << 32) | EBADF));
 }
 
+static void test_vectored_and_unix(void) {
+    char sock_path[96];
+    const char *tmp = getenv("TMPDIR");
+    if (tmp == NULL || strlen(tmp) == 0 || strlen(tmp) > 64) tmp = "/tmp";
+    snprintf(sock_path, sizeof sock_path, "%s/tz_rt_%ld.sock", tmp, (long)getpid());
+    unlink(sock_path);
+
+    // Invalid paths: empty, NUL, abstract-namespace leading NUL, sun_path overflow
+    assert(tsuzuri_net_open_unix(1, (const unsigned char *)"", 0, -1) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_open_unix(1, (const unsigned char *)"\0abs", 4, -1) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_open_unix(1, (const unsigned char *)"a\0b", 3, -1) == -(INVALID_INPUT << 32));
+    unsigned char long_path[110];
+    memset(long_path, 'x', sizeof long_path);
+    assert(tsuzuri_net_open_unix(1, long_path, 108, -1) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_open_unix(0, (const unsigned char *)sock_path, (int64_t)strlen(sock_path), 500) == -((INT64_C(1) << 32) | ENOENT));
+
+    int64_t ul = tsuzuri_net_open_unix(2, (const unsigned char *)sock_path, (int64_t)strlen(sock_path), 64);
+    assert(ul > 0);
+    int64_t uc = tsuzuri_net_open_unix(0, (const unsigned char *)sock_path, (int64_t)strlen(sock_path), 5000);
+    assert(uc > 0);
+    int64_t us = tsuzuri_net_accept_unix(ul, 5000);
+    assert(us > 0);
+
+    unsigned char a[2] = {'O', 'K'};
+    unsigned char b[2] = {'!', '\n'};
+    struct tz_net_buffer vecs[3] = {{a, 2}, {NULL, 0}, {b, 2}};
+    assert(tsuzuri_net_write_vectored(1, uc, NULL, 0, 5000) == 0);
+    assert(tsuzuri_net_write_vectored(1, uc, vecs, 3, 5000) == 0);
+    unsigned char out[4];
+    int64_t got = 0;
+    while (got < 4) {
+        int64_t n = tsuzuri_net_read_into(us, out + got, 4 - got, 5000);
+        assert(n > 0);
+        got += n;
+    }
+    assert(out[0] == 'O' && out[1] == 'K' && out[2] == '!' && out[3] == '\n');
+    // Peer disconnect must NOT raise SIGPIPE on sendmsg(MSG_NOSIGNAL)
+    assert(tsuzuri_net_close(0, us) == 0);
+    int saw_err = 0;
+    for (int i = 0; i < 32 && !saw_err; i++) {
+        int64_t st = tsuzuri_net_write_vectored(1, uc, vecs, 3, 1000);
+        if (st != 0) saw_err = 1;
+    }
+    assert(saw_err);
+    assert(tsuzuri_net_close(0, uc) == 0);
+    assert(tsuzuri_net_close(0, ul) == 0);
+    unlink(sock_path);
+}
+
 int main(void) {
     // The first socket may make the system or a sanitizer open something of its own, which is not a leak.
     int port;
@@ -500,6 +552,7 @@ int main(void) {
     test_timeout();
     test_stale();
     test_read_into_and_nodelay();
+    test_vectored_and_unix();
     test_accept_reset();
     test_datagram_after_closed_port();
     test_stress();
