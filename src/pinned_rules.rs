@@ -428,6 +428,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::IntCheckedLcm
         | Builtin::IntDivFloor
         | Builtin::IntRemFloor
+        | Builtin::IntSelect
         | Builtin::BytesLoadU16Le
         | Builtin::BytesLoadU16Be
         | Builtin::BytesLoadU32Le
@@ -446,6 +447,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BytesPushU32Be
         | Builtin::BytesPushU64Le
         | Builtin::BytesPushU64Be
+        | Builtin::BytesCopyWithinRepeat
+        | Builtin::BytesExtendRepeatWithin
         | Builtin::BytesFindByte
         | Builtin::BytesFindByteFrom
         | Builtin::BytesFindByte2

@@ -5,21 +5,21 @@
 | ID | D24 |
 | 優先度 | P2（Huffman／ビットリーダの分岐予測ミスを除去し、LZ77 伸長の短距離 RLE マッチを 16B SIMD 一括展開に引き上げる） |
 | 規模 | M |
-| 依存 | [D04](_completed/D04-integer-intrinsics.md), [C08](_completed/C08-mutable-slices.md), [D18](_completed/D18-unaligned-byte-word-load-store.md), ([C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
+| 依存 | [D04](D04-integer-intrinsics.md), [C08](C08-mutable-slices.md), [D18](D18-unaligned-byte-word-load-store.md), ([C13](C13-array-bulk-memcpy-and-copy-within.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
 | 後続 | – |
-| 関連 | [C16](_completed/C16-vec-extend-from-within-and-word-push.md) |
-| 状態 | todo |
+| 関連 | [C16](C16-vec-extend-from-within-and-word-push.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（DEFLATE 展開のさらなる高速化検討——Branchless Dual-Bitbuffer リフィルと短距離重複マッチ SIMD 展開——から起票） |
-| 承認 | 要確認（関数名 `Int.select`（または `Bool.select`）と `Bytes.copy_within_repeat`（および `Vec` 版）のシグネチャ確定） |
+| 承認 | 自律確定（2026-12-08。公開組み込み `Int.select :: Integer<'a> => bool -> 'a -> 'a -> 'a`、`Bytes.copy_within_repeat :: i64 -> i64 -> i64 -> ref mut [ubyte..] -> unit`、`Bytes.extend_repeat_within :: i64 -> i64 -> ref mut Vec<ubyte> -> unit` を採用） |
 | 改善する劣位 | `if cond then a else b` が基本ブロック分割で出力されるため予測困難なビットストリーム更新でも確実に `csel`/`cmov` にする手段がなく、また `memmove`（C13）とは異なる LZ77 の周期 `distance < count` 繰り返しコピーが 1 バイトずつのスカラー複写に落ちる |
-| 主な影響ファイル | `std/Bytes.tz`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm_bulk.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `tests/integers.rs`, `tests/array_bulk.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `std/Bytes.tz`, `src/check.rs`, `src/check/builtins.rs`, `src/call_specialization.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/prove_smt.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm.rs`, `src/llvm_bulk.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `tests/integers.rs`, `tests/bytes.rs`, `docs/language/06-numerics-recursion-abi.md` |
 
 ## 目的
 
 展開（`Inflate` / `LZ4` / `Zstd` / `Brotli`）および高速パーサにおいて、データ依存の分岐予測ミスと 1 バイト逐次コピーの 2 大ボトルネックを解消する以下のプリミティブを提供する。
 
 1. 両辺を正格評価して基本ブロックを割らずに直接 LLVM `select`（ARM64 `csel`、x86 `cmov`、WASM `select`）へ下降する **`Int.select`**（またはスカラー全般の分岐なし選択）。
-2. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md) の `Array.copy_within`（スナップショット `memmove`）では表現できない、**「すでに書き込んだ直前 `distance` バイト前のデータを `count` バイト分、重なりながら周期展開する」LZ77 重複一致コピー `Bytes.copy_within_repeat`**（SIMD `tbl` / `pshufb` 16B 一括展開付き）。
+2. [C13](C13-array-bulk-memcpy-and-copy-within.md) の `Array.copy_within`（スナップショット `memmove`）では表現できない、**「すでに書き込んだ直前 `distance` バイト前のデータを `count` バイト分、重なりながら周期展開する」LZ77 重複一致コピー `Bytes.copy_within_repeat`**（SIMD `tbl` / `pshufb` / `i8x16.swizzle` 16B 一括展開付き）。
 
 ## 現状
 
@@ -45,13 +45,13 @@
      - `distance == 1`: `buf[target - 1]` の 1 バイトで `@llvm.memset` へ直結。
      - `distance >= 16`: 16 バイト単位の非整列ベクトルロード＆ストア＋末尾端数処理。
      - `2 <= distance < 16`: 先頭 `distance` バイトから 16 バイト周期シャッフルテーブル（`tbl` / `pshufb` / `i8x16.swizzle`、スカラー環境は 8B 倍増シフト合成）で 16 バイトチャンクを構築し、16 バイト単位で高速ストア（**バッファ末尾 `buffer.length` を 1 バイトたりとも超えてオーバーライト（wild copy）しない安全なループ＋端数処理**とすることで、呼び出し側に余分なスロップ確保を要求せず 100% メモリ安全に保つ！）。
-   - （あわせて検討）[C16](_completed/C16-vec-extend-from-within-and-word-push.md) と連携する `Vec<ubyte>` 末尾追記版 `Bytes.extend_repeat_within :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit`（`distance`, `count`, `out`）。
+   - （あわせて検討）[C16](C16-vec-extend-from-within-and-word-push.md) と連携する `Vec<ubyte>` 末尾追記版 `Bytes.extend_repeat_within :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit`（`distance`, `count`, `out`）。
 
 ## 設計
 
 1. `src/check/builtins.rs`・`src/llvm/emitter_builtins.rs` に `IntSelect` を追加し、Cranelift / WASM 直接バックエンド（`--backend fast`）でも `select` 命令へ下ろす。
-2. `Bytes.copy_within_repeat` をランタイムまたは `std/Bytes.tz`（[D18](_completed/D18-unaligned-byte-word-load-store.md) + [F20](F20-simd-saturating-minmax-and-swizzle.md) `Simd.swizzle` 活用）で実装し、全距離 `1..=32` × 全長さ `0..=512` の網羅テストを組む。
-3. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
+2. `Bytes.copy_within_repeat`・`Bytes.extend_repeat_within` を `src/llvm_bulk.rs`（共有カーネル `@tz.bytes.repeat_copy`）で実装し、全距離 `1..=40` × 全長さ `0..=300` の網羅テストを組む。
+3. `docs/language/06-numerics-recursion-abi.md`・`tests/std_argument_order.rs` を更新・検証する。
 
 ## テスト計画
 
@@ -62,10 +62,24 @@
 
 ## 受け入れ条件
 
-- [ ] `Int.select` が分岐なしの単一 LLVM `select` に下降し、全整数型・全バックエンドで動作する。
-- [ ] `Bytes.copy_within_repeat` が全距離（特に `distance = 1` および `2..15` の周期重複）・全長さで逐次定義と 1 byte の差もなく一致し、末尾オーバーランを一切起こさない。
-- [ ] `tests/std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
+- [x] `Int.select` が分岐なしの単一 LLVM `select` に下降し、全整数型・全バックエンドで動作する。
+- [x] `Bytes.copy_within_repeat` が全距離（特に `distance = 1` および `2..15` の周期重複）・全長さで逐次定義と 1 byte の差もなく一致し、末尾オーバーランを一切起こさない。
+- [x] `tests/std_argument_order.rs`・`docs/language.md`（分割章ソース `docs/language/06-numerics-recursion-abi.md`、統合生成および `Tsuzuri-Reference` 同期はバッチトレイン統合時に実施）が更新・通過している。
 
 ## 対象外
 
 - 呼び出し側バッファ末尾を越えて書き込む `unsafe` な wild-copy API。
+
+## 実装と検証（2026-12-08）
+
+- **分岐なし条件選択 `Int.select`**:
+  - 全 10 整数型（`i8`〜`i128`・`i8u`〜`i128u`）対象の `Builtin::IntSelect`（`Integer<'a> => bool -> 'a -> 'a -> 'a`、`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`）を追加した。
+  - `call_specialization::wrapping_builtin` および `FunctionEmitter::wrapping_call` に登録し、直接呼び出しおよび `$builtin` 高階関数ラッパーの双方で 3 引数を左から右へ先行正格評価したのち、基本ブロック分割なしの単一 `select i1 %cond, <ty> %when_true, <ty> %when_false` 命令へ直接下降させた。あわせて `const`／`const def` 評価（`const_rules.rs`・`const_machine.rs`）、SMT 証明（`prove_smt.rs` の `ite`）、および `--backend fast`（Cranelift／WASM 直接翻訳器）に対応した。
+- **LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`・`Bytes.extend_repeat_within`**:
+  - D-59 規約に従い対象スライス／ベクタを最終引数とする公開組み込み `Bytes.copy_within_repeat :: i64 -> i64 -> i64 -> ref mut [ubyte..] -> unit`（効果: `trap`）および `Bytes.extend_repeat_within :: i64 -> i64 -> ref mut Vec<ubyte> -> unit`（効果: `alloc` + `trap`）を追加した。
+  - 単一の符号なし境界比較（`TrapKind::BoundsCheck`）で不正入力を書き込み・再確保前に拒絶したのち、共有カーネル `@tz.bytes.repeat_copy` において `count == 0` は無操作、`distance >= count` は `@llvm.memcpy`、`distance == 1` は `@llvm.memset`、`distance >= 16` は 16B 非整列ベクトル複写ループ＋重複末尾ストア、`2 <= distance < 16` は初期 `[dst - distance ..< dst)` のみを読み取る境界厳守シード構築＋256B 定数シャッフル表（`@tz.bytes.repeat_masks`・`@tz.bytes.repeat_rots`）を用いた 16B 周期レジスタ回転ストア（AArch64 `tbl.16b`・WASM `simd128` `i8x16.swizzle`・x86-64 `--cpu native` SSSE3 `pshufb`、および汎用 SSE2／スカラー WASM の `[48 x i8]` 倍増展開）＋厳密端数ストアを実装し、末尾超過の wild copy を完全に排除した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib -E 'test(/builtin|guide_std|every_private/)'`: 21/21 通過
+  - `cargo nextest run --locked --test suite_numeric --test suite_stdlib`: 全件通過（`Int.select` 全 10 整数型の単一 `select` IR・正格評価順序・トラップ順序、`Bytes.copy_within_repeat`・`Bytes.extend_repeat_within` の全 5 ネイティブトリプル＋WASM 2 プロファイル IR 検証、`distance = 1..=40` × `count = 0..=300` × 非整列オフセット・前後カナリア・末尾余裕ゼロ部分スライス・`Vec` 再確保・トラップ時メモリ不変性の Native／WASM スカラー／WASM `simd128` × `-O0`／`-O3` および `--features fast-backend` 網羅検証を含む）
+

@@ -3714,6 +3714,15 @@ entry:\n\
             &mut specializations,
         ));
     }
+    if globals.bytes_repeat_copy {
+        output.push_str(&bulk::emit_bytes_repeat_copy(
+            module,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        ));
+    }
     let io_wrapper = if matches!(entry, Entry::Library | Entry::Console) && io_entry(module) {
         Some(io::entry(FunctionEmitter::new(
             module,
@@ -5519,6 +5528,9 @@ struct Globals {
     /// PR23: whether `Vec.push` or `Vec.push_mut` was emitted and needs the shared `@tz.vec.grow_one`
     /// `cold noinline` slow-path helper.
     vec_grow_one: bool,
+    /// D24: whether `Bytes.copy_within_repeat` or `Bytes.extend_repeat_within` was emitted and needs
+    /// `@tz.bytes.repeat_copy`.
+    bytes_repeat_copy: bool,
     /// The user drop of each Drop type's `codegen_identity`, `identity_drops` (A29).
     user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
     /// User functions the program hands to the host as C function pointers.
@@ -5730,6 +5742,7 @@ impl Default for Globals {
             anchor_types: BTreeSet::new(),
             closure_wrappers: BTreeSet::new(),
             vec_grow_one: false,
+            bytes_repeat_copy: false,
             user_drops: std::sync::Arc::default(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),
@@ -9199,6 +9212,7 @@ fn emit_builtin(
         builtin
             if builtin.bytes_word().is_some()
                 || builtin.bytes_push().is_some()
+                || builtin.is_bytes_repeat()
                 || builtin.is_bytes_search()
                 || builtin.is_string_search()
                 || builtin.is_bytes_write_ascii()
@@ -9561,6 +9575,8 @@ fn emit_typed_builtin(
         emitter.bytes_word_access(instance.builtin)
     } else if instance.builtin.bytes_push().is_some() {
         emitter.bytes_push(instance.builtin)
+    } else if instance.builtin.is_bytes_repeat() {
+        emitter.bytes_repeat(instance.builtin)
     } else if instance.builtin.is_bytes_search() {
         emitter.bytes_search(instance.builtin, ty)
     } else if instance.builtin.is_string_search() {
@@ -9764,6 +9780,7 @@ fn emit_typed_builtin(
             .anchor_types
             .append(&mut local_globals.anchor_types);
         shared_globals.vec_grow_one |= local_globals.vec_grow_one;
+        shared_globals.bytes_repeat_copy |= local_globals.bytes_repeat_copy;
         shared_globals.objc = std::mem::take(&mut local_globals.objc);
         shared_globals
             .com
