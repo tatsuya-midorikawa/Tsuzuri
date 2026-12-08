@@ -47,6 +47,7 @@ pub(in crate::llvm) fn param_llvm_type(ty: &Type, module: &CheckedModule) -> Str
 pub(super) struct Metadata {
     tbaa: BTreeMap<String, usize>,
     nonnull: Option<usize>,
+    frozen_views: Option<std::sync::Arc<BTreeMap<String, BufferKind>>>,
 }
 
 pub(super) struct Facts {
@@ -180,28 +181,75 @@ impl FunctionEmitter<'_, '_> {
 enum Origin {
     Stack,
     Argument(usize),
-    ReadOnlyArgument,
+    /// PR20: promoted large frozen `Copy` aggregate parameter (`ptr readonly nocapture`).
+    ReadOnlyArgument(usize),
+    /// PR25: non-record, non-scalar frozen shared-borrow parameter (`ref Vec`, `ref string`,
+    /// `ref utf8string`, `ref Tuple`, `ref FixedArray`, `ref Union`, etc.).
+    Frozen(usize),
     Buffer(usize),
     Allocation,
     Descriptor(usize),
+    /// PR25: descriptor of a frozen `%tz.vec` (field 0 is data pointer).
+    VecDescriptor(usize),
+    /// PR25: descriptor of a frozen `%tz.string` or `%tz.utf8string` (field 0 is data pointer).
+    StringDescriptor(usize),
     /// PR16: the record that the parameter root borrows: the parameter or a reload of it.
     Record(usize),
     /// PR16: exactly the slot of the field at LLVM position `.1` of that record.
     Field(usize, usize),
     /// PR16: another place inside that record: a GEP whose first index is 0 from one of these.
     Inside(usize),
+    /// PR25: pointer into a `private unnamed_addr constant` `@tz.static.*` global or its `.data`.
+    StaticConstant,
+    /// PR25: `%tz.array` / `%tz.string` / `%tz.utf8string` descriptor loaded from `@tz.static.*`.
+    StaticDescriptor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum BufferKind {
+    Array,
+    Vec,
+    String,
+    Utf8String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum BufferSource {
+    /// PR16/PR25: an owned array/vec/string field of a borrowed record parameter.
+    Field(usize, usize),
+    /// PR25: the owned buffer of a direct frozen `ref Vec<T>` / `ref string` / `ref utf8string`.
+    Param(usize),
+    /// PR25: any owned array/vec/string buffer loaded from a nested place (`Origin::Inside`) of
+    /// an immutable frozen `ref Record`.
+    Nested(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootKind {
+    Parameter(usize),
+    FieldBuffer(usize, usize),
+    ParamBuffer(usize),
+    NestedBuffer(usize),
 }
 
 struct Root {
     storage: String,
     exclusive: bool,
-    /// PR16: the record parameter and the field position of the array whose buffer this is.
-    field: Option<(usize, usize)>,
+    kind: RootKind,
 }
 
 /// PR16: at most this many array fields get a scope of their own in one function, the first in
 /// the order of the parameters and the positions of the fields.
 const FIELD_SCOPES: usize = 16;
+
+/// PR25: a type whose storage and transitively owned buffers hold no borrows, no hidden/shared
+/// state, and no interior mutability (`Atomic`, `Mutex`, `RwMutex`, `SyncMap`, channels, etc.).
+fn frozen_isolated(ty: &Type, module: &CheckedModule) -> bool {
+    let types = module.types();
+    !ty.carries_loans(&types)
+        && !types.reaches(ty, |inner| hidden(inner, module))
+        && ty.is_frozen(&types)
+}
 
 /// PR16: a borrowed record whose storage, and the buffers of whose arrays, no other root reaches
 /// while the call runs: it holds no loan and no hidden or shared state, and under a shared borrow
@@ -212,6 +260,10 @@ fn record_root(target: &Type, exclusive: bool, module: &CheckedModule) -> bool {
         && !target.carries_loans(&types)
         && !types.reaches(target, |ty| hidden(ty, module))
         && (exclusive || target.is_frozen(&types))
+}
+
+fn is_static_constant(token: &str) -> bool {
+    token.starts_with("@tz.static.")
 }
 
 /// PR16: the origin of `getelementptr inbounds {ty}, ptr {base}{indices}` from a pointer into a
@@ -501,74 +553,308 @@ fn tbaa_scalar(storage: &str) -> bool {
     matches!(storage, "i16" | "i32" | "i64" | "i128" | "float" | "double")
 }
 
+struct Scopes {
+    by_root: BTreeMap<usize, (MetaId, Option<MetaId>)>,
+    /// PR25: list of all frozen (`!exclusive`) scopes in `by_root`, attached as `!noalias` to
+    /// clobbering calls and non-root stores so LLVM LICM/GVN can hoist frozen loads across calls
+    /// while remaining strictly function-scoped across inlining.
+    frozen_all: Option<MetaId>,
+}
+
 fn scopes(
     roots: &BTreeMap<usize, Root>,
+    loaded_frozen: &BTreeSet<usize>,
+    has_clobber: bool,
     globals: &mut Globals,
-) -> BTreeMap<usize, (MetaId, Option<MetaId>)> {
-    if roots.len() < 2 || !roots.values().any(|root| root.exclusive) {
-        return BTreeMap::new();
+) -> Scopes {
+    let has_exclusive_scopes = roots.len() >= 2 && roots.values().any(|root| root.exclusive);
+    let has_frozen_clobber = has_clobber && !loaded_frozen.is_empty();
+    if !has_exclusive_scopes && !has_frozen_clobber {
+        return Scopes {
+            by_root: BTreeMap::new(),
+            frozen_all: None,
+        };
     }
+    let active: Vec<usize> = if has_exclusive_scopes {
+        roots.keys().copied().collect()
+    } else {
+        loaded_frozen.iter().copied().collect()
+    };
     let domain = metadata_distinct(globals, |domain| {
         format!("distinct !{{!{domain}, !\"Tsuzuri loans\"}}")
     });
     let mut nodes = BTreeMap::new();
-    for (index, root) in roots {
-        let name = match root.field {
-            Some((parameter, field)) => format!("argument {parameter} field {field}"),
-            None => format!("argument {index}"),
+    for &index in &active {
+        let name = match roots[&index].kind {
+            RootKind::Parameter(parameter) => format!("argument {parameter}"),
+            RootKind::FieldBuffer(parameter, field) => {
+                format!("argument {parameter} field {field}")
+            }
+            RootKind::ParamBuffer(parameter) => format!("argument {parameter} buffer"),
+            RootKind::NestedBuffer(parameter) => format!("argument {parameter} nested buffer"),
         };
         let node = metadata_distinct(globals, |node| {
             format!("distinct !{{!{node}, !{domain}, !\"{name}\"}}")
         });
-        nodes.insert(*index, node);
+        nodes.insert(index, node);
     }
-    roots
+    let by_root: BTreeMap<usize, (MetaId, Option<MetaId>)> = active
         .iter()
-        .map(|(index, root)| {
-            let own = metadata(globals, format!("!{{!{}}}", nodes[index]));
-            let others = roots
+        .map(|&index| {
+            let root = &roots[&index];
+            let own = metadata(globals, format!("!{{!{}}}", nodes[&index]));
+            let others = active
                 .iter()
-                .filter(|(other, other_root)| {
-                    *other != index && (root.exclusive || other_root.exclusive)
-                })
-                .map(|(other, _)| format!("!{}", nodes[other]))
+                .filter(|&&other| other != index && (root.exclusive || roots[&other].exclusive))
+                .map(|other| format!("!{}", nodes[other]))
                 .collect::<Vec<_>>();
             let other = (!others.is_empty())
                 .then(|| metadata(globals, format!("!{{{}}}", others.join(", "))));
-            (*index, (own, other))
+            (index, (own, other))
         })
-        .collect()
+        .collect();
+    let frozen_all = if has_clobber {
+        let frozen_keys: Vec<usize> = active
+            .iter()
+            .copied()
+            .filter(|index| !roots[index].exclusive && loaded_frozen.contains(index))
+            .collect();
+        match frozen_keys.as_slice() {
+            [] => None,
+            [single] => Some(by_root[single].0),
+            many => {
+                let items = many
+                    .iter()
+                    .map(|index| format!("!{}", nodes[index]))
+                    .collect::<Vec<_>>();
+                Some(metadata(globals, format!("!{{{}}}", items.join(", "))))
+            }
+        }
+    } else {
+        None
+    };
+    Scopes {
+        by_root,
+        frozen_all,
+    }
+}
+
+fn origin_root(origin: Origin) -> Option<usize> {
+    match origin {
+        Origin::Argument(root)
+        | Origin::ReadOnlyArgument(root)
+        | Origin::Frozen(root)
+        | Origin::Buffer(root)
+        | Origin::Record(root)
+        | Origin::Field(root, _)
+        | Origin::Inside(root) => Some(root),
+        _ => None,
+    }
+}
+
+/// PR25: recognizes the lifted `Utf8String.as_bytes` / `Vec.__as_slice` builtins as well as public
+/// stdlib forwarding wrappers (`Vec.as_slice`), which return a `%tz.array` slice viewing the
+/// buffer of a borrowed `utf8string` or `Vec<T>` without writing.
+fn forwarded_param(expr: &TypedExpr, param_id: usize) -> bool {
+    match &expr.kind {
+        TypedExprKind::Local(id) => *id == param_id,
+        TypedExprKind::Borrow(inner, false) => matches!(
+            &inner.kind,
+            TypedExprKind::Dereference(base) if forwarded_param(base, param_id)
+        ),
+        TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
+            forwarded_param(result, param_id)
+        }
+        _ => false,
+    }
+}
+
+fn unwrap_empty_block(mut expr: &TypedExpr) -> &TypedExpr {
+    while let TypedExprKind::Block { bindings, result } = &expr.kind
+        && bindings.is_empty()
+    {
+        expr = result;
+    }
+    expr
+}
+
+fn frozen_view_kind(function: &CheckedFunction, module: &CheckedModule) -> Option<BufferKind> {
+    if function.parameters.len() != 1 {
+        return None;
+    }
+    let param_id = function.parameters[0].id;
+    let TypedExprKind::Call(callee, arguments) = &unwrap_empty_block(&function.body).kind else {
+        return None;
+    };
+    if arguments.len() != 1 || !forwarded_param(&arguments[0], param_id) {
+        return None;
+    }
+    match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => match instance.builtin {
+            Builtin::Utf8StringAsBytes => Some(BufferKind::Utf8String),
+            Builtin::VecAsSlice => Some(BufferKind::Vec),
+            _ => None,
+        },
+        TypedExprKind::Function(FunctionRef::User(inner_id)) => {
+            let inner = module.functions.get(*inner_id)?;
+            if inner.parameters.len() != 1 {
+                return None;
+            }
+            let inner_param = inner.parameters[0].id;
+            let TypedExprKind::Call(inner_callee, inner_args) =
+                &unwrap_empty_block(&inner.body).kind
+            else {
+                return None;
+            };
+            if inner_args.len() != 1 || !forwarded_param(&inner_args[0], inner_param) {
+                return None;
+            }
+            let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner_callee.kind else {
+                return None;
+            };
+            match instance.builtin {
+                Builtin::Utf8StringAsBytes => Some(BufferKind::Utf8String),
+                Builtin::VecAsSlice => Some(BufferKind::Vec),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn frozen_view_map(
+    module: &CheckedModule,
+    function_names: &[String],
+) -> std::sync::Arc<BTreeMap<String, BufferKind>> {
+    let mut map = BTreeMap::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        let Some(kind) = frozen_view_kind(function, module) else {
+            continue;
+        };
+        let symbol = function_names
+            .get(id)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| function.qualified_name());
+        map.insert(symbol, kind);
+    }
+    std::sync::Arc::new(map)
+}
+
+fn frozen_view_call<'a>(
+    rhs: &'a str,
+    frozen_views: &BTreeMap<String, BufferKind>,
+) -> Option<(BufferKind, &'a str)> {
+    if frozen_views.is_empty() {
+        return None;
+    }
+    let call = rhs.strip_prefix("call %tz.array @tz.fn.")?;
+    let (symbol, arguments) = call.split_once('(')?;
+    let kind = *frozen_views.get(symbol)?;
+    let pointer = operand(arguments.strip_prefix("ptr ")?);
+    Some((kind, pointer))
+}
+
+fn extract_origin(extract: &str, values: &BTreeMap<String, Origin>) -> Option<Origin> {
+    let rest = extract.strip_suffix(", 0")?;
+    if let Some(descriptor) = rest.strip_prefix("%tz.array ") {
+        if descriptor.starts_with("{ ptr @tz.static.") {
+            return Some(Origin::StaticConstant);
+        }
+        return match values.get(descriptor) {
+            Some(Origin::Descriptor(root)) => Some(Origin::Buffer(*root)),
+            Some(Origin::StaticDescriptor) => Some(Origin::StaticConstant),
+            _ => None,
+        };
+    }
+    if let Some(descriptor) = rest.strip_prefix("%tz.vec ") {
+        return match values.get(descriptor) {
+            Some(Origin::VecDescriptor(root)) => Some(Origin::Buffer(*root)),
+            _ => None,
+        };
+    }
+    if let Some(descriptor) = rest
+        .strip_prefix("%tz.string ")
+        .or_else(|| rest.strip_prefix("%tz.utf8string "))
+    {
+        if descriptor.starts_with("{ ptr @tz.static.") {
+            return Some(Origin::StaticConstant);
+        }
+        return match values.get(descriptor) {
+            Some(Origin::StringDescriptor(root)) => Some(Origin::Buffer(*root)),
+            Some(Origin::StaticDescriptor) => Some(Origin::StaticConstant),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn buffer_descriptor_origin(kind: BufferKind, key: usize) -> Origin {
+    match kind {
+        BufferKind::Array => Origin::Descriptor(key),
+        BufferKind::Vec => Origin::VecDescriptor(key),
+        BufferKind::String | BufferKind::Utf8String => Origin::StringDescriptor(key),
+    }
+}
+
+fn load_buffer_kind(ty: &str) -> Option<BufferKind> {
+    match ty {
+        "%tz.array" => Some(BufferKind::Array),
+        "%tz.vec" => Some(BufferKind::Vec),
+        "%tz.string" => Some(BufferKind::String),
+        "%tz.utf8string" => Some(BufferKind::Utf8String),
+        _ => None,
+    }
 }
 
 /// A small, closed SSA grammar over the emitter's own instructions. In particular a loaded
 /// pointer is NOT based on the pointer it was loaded through. Only a private single-store spill
-/// forwards an already-proven value; arbitrary loads, phi/select and pointer casts do not. The one
-/// other load that yields a root is that of the descriptor of an array that stays in a field of a
-/// borrowed record for the whole call (PR16).
+/// forwards an already-proven value; arbitrary loads, phi/select and pointer casts do not. The
+/// other loads that yield a root are descriptors of kept arrays/vecs/strings in borrowed records
+/// or frozen parameters (PR16, PR25) and constant `@tz.static.*` globals (PR25).
 fn provenance(
     function: &CheckedFunction,
     module: &CheckedModule,
+    frozen_views: &BTreeMap<String, BufferKind>,
     allocas: &[String],
     instructions: &[(Option<&str>, &str)],
-) -> (BTreeMap<String, Origin>, BTreeMap<usize, Root>) {
+) -> (
+    BTreeMap<String, Origin>,
+    BTreeMap<usize, Root>,
+    BTreeSet<String>,
+) {
     let mut values = BTreeMap::new();
     let mut roots = BTreeMap::new();
     // PR16: the LLVM type of each borrowed record, and the types of its fields in LLVM order.
     let mut records = BTreeMap::new();
+    // PR25: frozen direct `ref Vec<T>` / `ref string` / `ref utf8string` parameters whose
+    // owned buffer can be tracked alongside the parameter slot itself.
+    let mut direct_buffers = BTreeMap::new();
     for (index, parameter) in function.parameters.iter().enumerate() {
         let ty = &parameter.ty;
         if promoted_byval_param(ty, module).is_some() {
-            values.insert(format!("%p{index}"), Origin::ReadOnlyArgument);
+            roots.insert(
+                index,
+                Root {
+                    storage: String::new(),
+                    exclusive: false,
+                    kind: RootKind::Parameter(index),
+                },
+            );
+            values.insert(format!("%p{index}"), Origin::ReadOnlyArgument(index));
             continue;
         }
         let Type::Reference(target, exclusive) = ty else {
             continue;
         };
         let (storage, origin) = if let Some(element) = ty.slice_element() {
-            if !scalar(element) {
+            if scalar(element) {
+                (llvm_type(element, module), Origin::Descriptor(index))
+            } else if !*exclusive && frozen_isolated(element, module) {
+                (String::new(), Origin::Descriptor(index))
+            } else {
                 continue;
             }
-            (llvm_type(element, module), Origin::Descriptor(index))
         } else if scalar(target) {
             (llvm_type(target, module), Origin::Argument(index))
         } else if record_root(target, *exclusive, module) {
@@ -582,6 +868,28 @@ fn provenance(
             records.insert(index, (llvm_type(target, module), fields));
             // A record is no scalar storage, so its accesses get no TBAA tag.
             (String::new(), Origin::Record(index))
+        } else if !*exclusive
+            && frozen_isolated(target, module)
+            && layout_bound(target, module, true).0 > 0
+        {
+            match target.as_ref() {
+                Type::Vec(element) => {
+                    let storage = if scalar(element) {
+                        llvm_type(element, module)
+                    } else {
+                        String::new()
+                    };
+                    direct_buffers.insert(index, (BufferKind::Vec, storage));
+                }
+                Type::String => {
+                    direct_buffers.insert(index, (BufferKind::String, String::new()));
+                }
+                Type::Utf8String => {
+                    direct_buffers.insert(index, (BufferKind::Utf8String, String::new()));
+                }
+                _ => {}
+            }
+            (String::new(), Origin::Frozen(index))
         } else {
             continue;
         };
@@ -590,7 +898,7 @@ fn provenance(
             Root {
                 storage,
                 exclusive: *exclusive,
-                field: None,
+                kind: RootKind::Parameter(index),
             },
         );
         values.insert(format!("%p{index}"), origin);
@@ -641,17 +949,24 @@ fn provenance(
         .filter(|(value, rhs)| {
             value.is_some()
                 && (rhs.starts_with("call ptr @tz.alloc(")
+                    || rhs.starts_with("call %tz.array @tz.fn.")
                     || rhs.starts_with("getelementptr inbounds ")
                     || rhs.starts_with("extractvalue %tz.array ")
+                    || rhs.starts_with("extractvalue %tz.vec ")
+                    || rhs.starts_with("extractvalue %tz.string ")
+                    || rhs.starts_with("extractvalue %tz.utf8string ")
                     || rhs.starts_with("insertvalue %tz.array ")
                     || rhs.starts_with("load %tz.array, ptr ")
+                    || rhs.starts_with("load %tz.vec, ptr ")
+                    || rhs.starts_with("load %tz.string, ptr ")
+                    || rhs.starts_with("load %tz.utf8string, ptr ")
                     || access(rhs)
                         .is_some_and(|(_, address, store)| !store && stored.contains_key(address)))
         })
         .collect();
-    // `buffers` maps a field that keeps its array to the root of the array's buffer (PR16).
+    // `buffers` maps a field/param/nested buffer source to `(root_key, kind)` (PR16, PR25).
     let propagate = |values: &mut BTreeMap<String, Origin>,
-                     buffers: &BTreeMap<(usize, usize), usize>| {
+                     buffers: &BTreeMap<BufferSource, (usize, BufferKind)>| {
         for _ in 0..8 {
             let previous = values.len();
             for &(value, rhs) in &candidates {
@@ -661,11 +976,32 @@ fn provenance(
                 }
                 let origin = if rhs.starts_with("call ptr @tz.alloc(") {
                     Some(Origin::Allocation)
+                } else if let Some((kind, pointer)) = frozen_view_call(rhs, frozen_views) {
+                    match values.get(pointer) {
+                        Some(&Origin::Frozen(root)) => buffers
+                            .get(&BufferSource::Param(root))
+                            .filter(|(_, expected)| *expected == kind)
+                            .map(|(key, _)| Origin::Descriptor(*key)),
+                        Some(&Origin::Field(root, field)) => buffers
+                            .get(&BufferSource::Field(root, field))
+                            .filter(|(_, expected)| *expected == kind)
+                            .map(|(key, _)| Origin::Descriptor(*key)),
+                        Some(&Origin::Inside(root)) => buffers
+                            .get(&BufferSource::Nested(root))
+                            .map(|(key, _)| Origin::Descriptor(*key)),
+                        _ => None,
+                    }
                 } else if let Some(gep) = rhs.strip_prefix("getelementptr inbounds ") {
                     gep.split_once(", ptr ").and_then(|(ty, pointer)| {
                         let base = operand(pointer);
+                        if is_static_constant(base) {
+                            return Some(Origin::StaticConstant);
+                        }
                         match values.get(base).copied()? {
-                            Origin::Descriptor(_) => None,
+                            Origin::Descriptor(_)
+                            | Origin::VecDescriptor(_)
+                            | Origin::StringDescriptor(_)
+                            | Origin::StaticDescriptor => None,
                             origin @ (Origin::Record(root)
                             | Origin::Field(root, _)
                             | Origin::Inside(root)) => {
@@ -681,16 +1017,8 @@ fn provenance(
                             origin => Some(origin),
                         }
                     })
-                } else if let Some(extract) = rhs.strip_prefix("extractvalue %tz.array ") {
-                    extract.split_once(", ").and_then(|(descriptor, index)| {
-                        if index != "0" {
-                            return None;
-                        }
-                        match values.get(descriptor) {
-                            Some(Origin::Descriptor(root)) => Some(Origin::Buffer(*root)),
-                            _ => None,
-                        }
-                    })
+                } else if let Some(extract) = rhs.strip_prefix("extractvalue ") {
+                    extract_origin(extract, values)
                 } else if let Some(insert) = rhs.strip_prefix("insertvalue %tz.array ") {
                     insert.split_once(", ").and_then(|(descriptor, field)| {
                         if let Some(data) = field.strip_prefix("ptr ")
@@ -707,20 +1035,37 @@ fn provenance(
                         }
                         None
                     })
-                } else if let Some((_, address, false)) = access(rhs) {
-                    match (stored.get(address), values.get(address)) {
-                        (Some(source), _) => source
-                            .as_ref()
-                            .and_then(|source| values.get(source).copied()),
-                        (None, Some(Origin::Field(root, field)))
-                            if rhs.starts_with("load %tz.array, ptr ") =>
-                        {
-                            buffers
-                                .get(&(*root, *field))
-                                .copied()
-                                .map(Origin::Descriptor)
+                } else if let Some((ty, address, false)) = access(rhs) {
+                    if let Some(source) = stored.get(address) {
+                        source.as_deref().and_then(|source| {
+                            if is_static_constant(source) {
+                                Some(Origin::StaticConstant)
+                            } else {
+                                values.get(source).copied()
+                            }
+                        })
+                    } else if is_static_constant(address)
+                        || values.get(address) == Some(&Origin::StaticConstant)
+                    {
+                        matches!(ty, "%tz.array" | "%tz.string" | "%tz.utf8string")
+                            .then_some(Origin::StaticDescriptor)
+                    } else if let Some(kind) = load_buffer_kind(ty) {
+                        match values.get(address) {
+                            Some(&Origin::Field(root, field)) => buffers
+                                .get(&BufferSource::Field(root, field))
+                                .filter(|(_, expected)| *expected == kind)
+                                .map(|&(key, kind)| buffer_descriptor_origin(kind, key)),
+                            Some(&Origin::Frozen(root)) => buffers
+                                .get(&BufferSource::Param(root))
+                                .filter(|(_, expected)| *expected == kind)
+                                .map(|&(key, kind)| buffer_descriptor_origin(kind, key)),
+                            Some(&Origin::Inside(root)) => buffers
+                                .get(&BufferSource::Nested(root))
+                                .map(|&(key, _)| buffer_descriptor_origin(kind, key)),
+                            _ => None,
                         }
-                        _ => None,
+                    } else {
+                        None
                     }
                 } else {
                     None
@@ -735,8 +1080,8 @@ fn provenance(
         }
     };
     propagate(&mut values, &BTreeMap::new());
-    if records.is_empty() {
-        return (values, roots);
+    if records.is_empty() && direct_buffers.is_empty() {
+        return (values, roots, exposed);
     }
     // PR16: an array keeps the buffer that its field held at the call for the whole call when
     // nothing writes the field's slot: no store to the slot, no other store into the record (it
@@ -746,6 +1091,9 @@ fn provenance(
     // field K's array (there is no pointer arithmetic in the language). Otherwise the old and the
     // new buffer of a replaced array, or a buffer swapped in from another field, would share one
     // scope. `(root, None)` stands for every field of the record.
+    // PR25: an immutable frozen `ref Record` (`!exclusive`) can never have any field written or
+    // replaced by the function or any callee (when `!callbacks`), even if passed by `ref` to a
+    // helper.
     let mut replaced = BTreeSet::new();
     let inside = |token: &str| match values.get(token) {
         Some(Origin::Record(root) | Origin::Inside(root)) => Some((*root, None)),
@@ -768,6 +1116,14 @@ fn provenance(
             let Some((root, field)) = inside(token) else {
                 continue;
             };
+            if !roots[&root].exclusive {
+                if let Some((_, _, true)) = memory
+                    && allowed == Some(token)
+                {
+                    replaced.insert((root, None));
+                }
+                continue;
+            }
             if allowed == Some(token) {
                 allowed = None;
                 if let Some((ty, _, true)) = memory {
@@ -784,37 +1140,141 @@ fn provenance(
             }
         }
     }
-    let mut kept = BTreeMap::new();
+    let mut kept: BTreeMap<BufferSource, (usize, BufferKind, String)> = BTreeMap::new();
+    let mut record_kept =
+        |source: BufferSource, owner: usize, kind: BufferKind, storage: String| {
+            kept.entry(source).or_insert((owner, kind, storage));
+        };
     for &(_, rhs) in instructions {
-        if let Some(address) = rhs.strip_prefix("load %tz.array, ptr ")
-            && let Some(&Origin::Field(root, field)) = values.get(operand(address))
-            && !replaced.contains(&(root, None))
-            && !replaced.contains(&(root, Some(field)))
-            && let Type::Array(element) = &records[&root].1[field].0
-            && scalar(element)
+        if let Some((ty, address, false)) = access(rhs)
+            && let Some(kind) = load_buffer_kind(ty)
         {
-            kept.entry((root, field))
-                .or_insert_with(|| llvm_type(element, module));
+            match values.get(address) {
+                Some(&Origin::Field(root, field))
+                    if !replaced.contains(&(root, None))
+                        && !replaced.contains(&(root, Some(field))) =>
+                {
+                    let frozen = !roots[&root].exclusive;
+                    match (&records[&root].1[field].0, kind) {
+                        (Type::Array(element), BufferKind::Array)
+                            if scalar(element) || (frozen && frozen_isolated(element, module)) =>
+                        {
+                            let storage = if scalar(element) {
+                                llvm_type(element, module)
+                            } else {
+                                String::new()
+                            };
+                            record_kept(BufferSource::Field(root, field), root, kind, storage);
+                        }
+                        (Type::Vec(element), BufferKind::Vec)
+                            if frozen && frozen_isolated(element, module) =>
+                        {
+                            let storage = if scalar(element) {
+                                llvm_type(element, module)
+                            } else {
+                                String::new()
+                            };
+                            record_kept(BufferSource::Field(root, field), root, kind, storage);
+                        }
+                        (Type::String, BufferKind::String)
+                        | (Type::Utf8String, BufferKind::Utf8String)
+                            if frozen =>
+                        {
+                            // Compact `string` can store i8 or i16 bytes in the same buffer, so
+                            // string buffers carry a scope but never scalar TBAA.
+                            record_kept(
+                                BufferSource::Field(root, field),
+                                root,
+                                kind,
+                                String::new(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Some(&Origin::Frozen(root)) => {
+                    if let Some((expected, storage)) = direct_buffers.get(&root)
+                        && *expected == kind
+                    {
+                        record_kept(BufferSource::Param(root), root, kind, storage.clone());
+                    }
+                }
+                Some(&Origin::Inside(root))
+                    if !roots[&root].exclusive && !replaced.contains(&(root, None)) =>
+                {
+                    // All nested buffers of a frozen `ref Record` share one no-TBAA frozen scope.
+                    record_kept(BufferSource::Nested(root), root, kind, String::new());
+                }
+                _ => {}
+            }
+        } else if let Some((kind, pointer)) = frozen_view_call(rhs, frozen_views) {
+            match values.get(pointer) {
+                Some(&Origin::Frozen(root)) => {
+                    if let Some((expected, storage)) = direct_buffers.get(&root)
+                        && *expected == kind
+                    {
+                        record_kept(BufferSource::Param(root), root, kind, storage.clone());
+                    }
+                }
+                Some(&Origin::Field(root, field))
+                    if !roots[&root].exclusive
+                        && !replaced.contains(&(root, None))
+                        && !replaced.contains(&(root, Some(field))) =>
+                {
+                    match (&records[&root].1[field].0, kind) {
+                        (Type::Vec(element), BufferKind::Vec)
+                            if frozen_isolated(element, module) =>
+                        {
+                            let storage = if scalar(element) {
+                                llvm_type(element, module)
+                            } else {
+                                String::new()
+                            };
+                            record_kept(BufferSource::Field(root, field), root, kind, storage);
+                        }
+                        (Type::Utf8String, BufferKind::Utf8String) => {
+                            record_kept(
+                                BufferSource::Field(root, field),
+                                root,
+                                kind,
+                                String::new(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Some(&Origin::Inside(root))
+                    if !roots[&root].exclusive && !replaced.contains(&(root, None)) =>
+                {
+                    record_kept(BufferSource::Nested(root), root, kind, String::new());
+                }
+                _ => {}
+            }
         }
     }
     let mut buffers = BTreeMap::new();
-    for ((root, field), storage) in kept.into_iter().take(FIELD_SCOPES) {
+    for (source, (owner, kind, storage)) in kept.into_iter().take(FIELD_SCOPES) {
         let key = function.parameters.len() + buffers.len();
-        let exclusive = roots[&root].exclusive;
+        let exclusive = roots[&owner].exclusive;
+        let root_kind = match source {
+            BufferSource::Field(root, field) => RootKind::FieldBuffer(root, field),
+            BufferSource::Param(root) => RootKind::ParamBuffer(root),
+            BufferSource::Nested(root) => RootKind::NestedBuffer(root),
+        };
         roots.insert(
             key,
             Root {
                 storage,
                 exclusive,
-                field: Some((root, field)),
+                kind: root_kind,
             },
         );
-        buffers.insert((root, field), key);
+        buffers.insert(source, (key, kind));
     }
     if !buffers.is_empty() {
         propagate(&mut values, &buffers);
     }
-    (values, roots)
+    (values, roots, exposed)
 }
 
 fn memory_summarizable(instructions: &[(Option<&str>, &str)]) -> bool {
@@ -858,7 +1318,7 @@ fn memory_effects(
         if let Some((_, address, storing)) = access(rhs) {
             match values.get(address) {
                 Some(Origin::Stack) => {}
-                Some(Origin::Argument(_) | Origin::ReadOnlyArgument) => {
+                Some(Origin::Argument(_) | Origin::ReadOnlyArgument(_)) => {
                     read |= !storing;
                     write |= storing;
                 }
@@ -947,6 +1407,38 @@ fn scalar_slice_call(
     }
 }
 
+/// Whether a `call` instruction may write memory visible to LLVM (excluding pure intrinsics,
+/// metadata/lifetime/trap intrinsics, `musttail`, and inline assembly).
+fn clobbering_call(rhs: &str) -> bool {
+    if !rhs.starts_with("call ") || rhs.contains(" asm ") || memory_free_call(rhs) {
+        return false;
+    }
+    let head = rhs.split('(').next().unwrap_or("");
+    if let Some((_, name)) = head.split_once('@') {
+        let name = name.trim_end();
+        if name.starts_with("llvm.") {
+            return name.starts_with("llvm.memcpy.")
+                || name.starts_with("llvm.memmove.")
+                || name.starts_with("llvm.memset.");
+        }
+    }
+    true
+}
+
+/// Whether a plain `store` writes outside unexposed private stack slots and outside known roots
+/// (for example to a `ref mut Vec<T>`, `ref mut Union`, heap allocation, or escaped stack slot).
+fn clobbering_store(
+    address: &str,
+    values: &BTreeMap<String, Origin>,
+    exposed: &BTreeSet<String>,
+) -> bool {
+    match values.get(address) {
+        Some(Origin::Stack) => exposed.contains(address),
+        Some(origin) if origin_root(*origin).is_some() => false,
+        _ => true,
+    }
+}
+
 pub(super) fn apply(
     module: &CheckedModule,
     function: &CheckedFunction,
@@ -987,27 +1479,47 @@ pub(super) fn apply(
     }
     let summarize_memory = memory_summarizable(&instructions);
     let has_roots = function.parameters.iter().any(|parameter| {
-        matches!(&parameter.ty, Type::Reference(target, exclusive) if scalar(target)
-            || parameter.ty.slice_element().is_some_and(scalar)
-            || record_root(target, *exclusive, module))
+        promoted_byval_param(&parameter.ty, module).is_some()
+            || matches!(
+                &parameter.ty,
+                Type::Reference(target, exclusive)
+                    if scalar(target)
+                        || parameter.ty.slice_element().is_some_and(|element| {
+                            scalar(element) || (!*exclusive && frozen_isolated(element, module))
+                        })
+                        || record_root(target, *exclusive, module)
+                        || (!*exclusive
+                            && frozen_isolated(target, module)
+                            && layout_bound(target, module, true).0 > 0)
+            )
     });
+    let has_static = instructions
+        .iter()
+        .any(|&(_, rhs)| rhs.contains("@tz.static."));
     let metadata_needed = has_roots
+        || has_static
         || instructions
             .iter()
             .any(|&(_, rhs)| rhs.starts_with("call ptr @tz.alloc("));
-    // Without a loan root or allocation there is no access metadata to emit. A body
-    // already excluded from memory summaries needs no pointer/spill analysis either.
+    // Without a loan root, static constant, or allocation there is no access metadata to emit.
+    // A body already excluded from memory summaries needs no pointer/spill analysis either.
     if !metadata_needed && !summarize_memory {
         return facts;
     }
-    let (values, roots) = provenance(function, module, allocas, &instructions);
+    let frozen_views = std::sync::Arc::clone(
+        globals
+            .facts
+            .frozen_views
+            .get_or_insert_with(|| frozen_view_map(module, &globals.function_names)),
+    );
+    let (values, roots, exposed) =
+        provenance(function, module, &frozen_views, allocas, &instructions);
     if summarize_memory {
         facts.memory = memory_effects(&instructions, &values);
     }
     if !metadata_needed {
         return facts;
     }
-    drop(instructions);
     let callbacks = !roots.is_empty()
         && function.parameters.iter().any(|parameter| {
             !scalar(&parameter.ty)
@@ -1015,71 +1527,121 @@ pub(super) fn apply(
                     .types()
                     .reaches(&parameter.ty, |ty| hidden(ty, module))
         });
+    let mut loaded_frozen = BTreeSet::new();
+    let mut has_clobber = false;
+    if !callbacks && roots.values().any(|root| !root.exclusive) {
+        for &(_, rhs) in &instructions {
+            if let Some((_, address, store)) = access(rhs) {
+                if !store {
+                    if let Some(root) = values.get(address).copied().and_then(origin_root)
+                        && !roots[&root].exclusive
+                    {
+                        loaded_frozen.insert(root);
+                    }
+                } else if clobbering_store(address, &values, &exposed) {
+                    has_clobber = true;
+                }
+            } else if clobbering_call(rhs)
+                && scalar_slice_call(rhs, module, &values).is_none()
+                && frozen_view_call(rhs, &frozen_views).is_none()
+            {
+                has_clobber = true;
+            }
+        }
+    }
+    drop(instructions);
     let scope = if callbacks {
-        BTreeMap::new()
+        Scopes {
+            by_root: BTreeMap::new(),
+            frozen_all: None,
+        }
     } else {
-        scopes(&roots, globals)
+        scopes(&roots, &loaded_frozen, has_clobber, globals)
     };
     for line in lines.iter_mut() {
         let (value, rhs) = instruction(line);
         let mut suffix = String::new();
-        let call_root = (!scope.is_empty())
+        let call_root = (!scope.by_root.is_empty())
             .then(|| scalar_slice_call(rhs, module, &values))
             .flatten();
         let allocation = rhs.starts_with("call ptr @tz.alloc(");
         if let Some(root) = call_root
-            && let Some((own, other)) = scope.get(&root)
+            && let Some((own, other)) = scope.by_root.get(&root)
         {
             let _ = write!(suffix, ", !alias.scope !{own}");
             if let Some(other) = other {
                 let _ = write!(suffix, ", !noalias !{other}");
             }
-        }
-        if let Some((ty, address, store)) = access(rhs)
-            && let Some(origin) = values.get(address)
+        } else if let Some(frozen_all) = scope.frozen_all
+            && clobbering_call(rhs)
+            && frozen_view_call(rhs, &frozen_views).is_none()
         {
-            // The storage of a record root is empty: its accesses get a scope but no TBAA tag.
-            if let Origin::Argument(root)
-            | Origin::Buffer(root)
-            | Origin::Record(root)
-            | Origin::Field(root, _)
-            | Origin::Inside(root) = origin
-                && !callbacks
-            {
-                if let Some((own, other)) = scope.get(root) {
-                    let _ = write!(suffix, ", !alias.scope !{own}");
-                    if let Some(other) = other {
-                        let _ = write!(suffix, ", !noalias !{other}");
-                    }
-                }
-                if roots[root].storage == ty && tbaa_scalar(ty) {
-                    let tag = tbaa(globals, ty);
-                    let _ = write!(suffix, ", !tbaa !{tag}");
-                }
-            }
+            let _ = write!(suffix, ", !noalias !{frozen_all}");
+        }
+        if let Some((ty, address, store)) = access(rhs) {
             if !store
-                && ty == "ptr"
-                && let Some(value) = value
-                && matches!(
-                    values.get(value),
-                    Some(Origin::Allocation | Origin::Argument(_))
-                )
+                && (is_static_constant(address)
+                    || values.get(address) == Some(&Origin::StaticConstant))
             {
                 let id = nonnull_meta(globals);
-                let _ = write!(suffix, ", !nonnull !{id}");
+                let _ = write!(suffix, ", !invariant.load !{id}");
+            } else if let Some(origin) = values.get(address) {
+                // Non-scalar roots have empty storage: their accesses get a scope but no TBAA tag.
+                if let Some(root) = origin_root(*origin)
+                    && !callbacks
+                {
+                    if let Some((own, other)) = scope.by_root.get(&root) {
+                        let _ = write!(suffix, ", !alias.scope !{own}");
+                        if let Some(other) = other {
+                            let _ = write!(suffix, ", !noalias !{other}");
+                        }
+                    }
+                    if roots[&root].storage == ty && tbaa_scalar(ty) {
+                        let tag = tbaa(globals, ty);
+                        let _ = write!(suffix, ", !tbaa !{tag}");
+                    }
+                } else if store
+                    && let Some(frozen_all) = scope.frozen_all
+                    && clobbering_store(address, &values, &exposed)
+                {
+                    let _ = write!(suffix, ", !noalias !{frozen_all}");
+                }
+                if !store
+                    && ty == "ptr"
+                    && let Some(value) = value
+                    && matches!(
+                        values.get(value),
+                        Some(Origin::Allocation | Origin::Argument(_))
+                    )
+                {
+                    let id = nonnull_meta(globals);
+                    let _ = write!(suffix, ", !nonnull !{id}");
+                }
+            } else if store
+                && let Some(frozen_all) = scope.frozen_all
+                && clobbering_store(address, &values, &exposed)
+            {
+                let _ = write!(suffix, ", !noalias !{frozen_all}");
             }
         }
         if allocation {
             let at = line.find("call ptr @tz.alloc(").unwrap() + "call ".len();
             line.insert_str(at, "nonnull ");
         }
-        line.push_str(&suffix);
+        if !suffix.is_empty() {
+            // Keep `, !tz.site !N` last so `llvm_traps::marked` strips it cleanly.
+            if let Some(at) = line.rfind(", !tz.site !") {
+                line.insert_str(at, &suffix);
+            } else {
+                line.push_str(&suffix);
+            }
+        }
     }
-    if !scope.is_empty() {
+    if !scope.by_root.is_empty() {
         // The declaration models dynamic scope state, not ordinary argument memory.
         facts.memory.clear();
         intrinsics.insert("declare void @llvm.experimental.noalias.scope.decl(metadata)".into());
-        let declarations = scope.values().map(|(own, _)| {
+        let declarations = scope.by_root.values().map(|(own, _)| {
             format!("  call void @llvm.experimental.noalias.scope.decl(metadata !{own})")
         });
         lines.splice(0..0, declarations);
@@ -1854,5 +2416,62 @@ mod tests {
             assert!(globals.definitions.is_empty());
             assert!(intrinsics.is_empty());
         }
+    }
+
+    #[test]
+    fn frozen_shared_record_scopes_protect_loads_across_calls_and_skip_non_clobber_intrinsics() {
+        let source = "record Engine { tab: [i64], offset: i64 }\n\
+                      def f :: ref Engine -> i64 = \\e -> e.offset";
+        let instructions = [
+            "%a = getelementptr inbounds %tz.record.Main.Engine, ptr %p0, i32 0, i32 0",
+            "%da = load %tz.array, ptr %a",
+            "%ba = extractvalue %tz.array %da, 0",
+            "%ea = getelementptr inbounds i64, ptr %ba, i64 0",
+            "%v = load i64, ptr %ea",
+            "call void @llvm.trap()",
+            "call void @llvm.assume(i1 true)",
+            "%r = call i64 @external_sink(i64 %v)",
+            "%t = musttail call i64 @other(ptr %p0)",
+            "ret i64 %t",
+        ];
+        let lines = annotate(source, &[], &instructions);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("noalias.scope.decl"))
+                .count(),
+            2,
+            "{lines:?}"
+        );
+        let find = |prefix: &str| lines.iter().find(|line| line.starts_with(prefix)).unwrap();
+        assert!(find("%da = ").contains("!alias.scope"), "{lines:?}");
+        assert!(find("%v = ").contains("!alias.scope"), "{lines:?}");
+        assert!(find("%v = ").contains("!tbaa"), "{lines:?}");
+        assert!(find("%r = ").contains("!noalias"), "{lines:?}");
+        assert!(!find("call void @llvm.trap()").contains("!noalias"));
+        assert!(!find("call void @llvm.assume(").contains("!noalias"));
+        assert!(!find("%t = musttail call ").contains("!noalias"));
+        assert!(!lines.iter().any(|line| line.contains("!invariant.load")));
+    }
+
+    #[test]
+    fn static_constant_loads_receive_invariant_load_metadata() {
+        let source = "def f :: i64 -> i64 = \\i -> i";
+        let instructions = [
+            "%d = extractvalue %tz.array { ptr @tz.static.0.data, i64 4 }, 0",
+            "%e = getelementptr inbounds i64, ptr %d, i64 %p0",
+            "%v1 = load i64, ptr %e",
+            "%g = getelementptr inbounds %tz.record.Main.Cfg, ptr @tz.static.1, i32 0, i32 0",
+            "%arr = load %tz.array, ptr %g",
+            "%buf = extractvalue %tz.array %arr, 0",
+            "%v2 = load i64, ptr %buf",
+            "%v3 = load i64, ptr @tz.static.2",
+        ];
+        let lines = annotate(source, &[], &instructions);
+        for prefix in ["%v1 = ", "%arr = ", "%v2 = ", "%v3 = "] {
+            let line = lines.iter().find(|line| line.starts_with(prefix)).unwrap();
+            assert!(line.contains("!invariant.load !"), "{line}");
+        }
+        assert!(!lines.iter().any(|line| line.contains("noalias.scope.decl")));
     }
 }

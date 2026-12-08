@@ -337,7 +337,7 @@ export def run :: ref string -> i32u = \s ->
             .expect("borrow_utf16 before clear");
         let clear_pos = lines
             .iter()
-            .position(|l| *l == "call void @SetLastError(i32 0)")
+            .position(|l| l.starts_with("call void @SetLastError(i32 0)"))
             .expect("SetLastError(0)");
         let call_pos = lines
             .iter()
@@ -345,7 +345,7 @@ export def run :: ref string -> i32u = \s ->
             .expect("call @demo_open");
         let read_pos = lines
             .iter()
-            .position(|l| l.ends_with("= call i32 @GetLastError()"))
+            .position(|l| l.contains("= call i32 @GetLastError()"))
             .expect("call @GetLastError");
         let free_pos = lines
             .iter()
