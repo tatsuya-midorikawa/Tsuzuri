@@ -2295,6 +2295,15 @@ impl<'a> Checker<'a> {
             | ExprKind::IfLet(..) => unreachable!("control expressions use their own checker"),
             ExprKind::Name(name) => self.name(name)?,
             ExprKind::TypeFunction(variable, name) => self.type_function(variable, name)?,
+            ExprKind::TypeApply(callee, type_args) => {
+                return self.type_apply_expression(
+                    callee,
+                    type_args,
+                    expected,
+                    soft,
+                    expression.span,
+                );
+            }
             ExprKind::QualifiedFunction(name) => self.qualified_function(name)?,
             ExprKind::Computation(..) => unreachable!("computations expand before type checking"),
             ExprKind::BigInt(_)
@@ -5056,6 +5065,7 @@ impl<'a> Checker<'a> {
             ExprKind::Name(_)
             | ExprKind::QualifiedFunction(_)
             | ExprKind::TypeFunction(..)
+            | ExprKind::TypeApply(..)
             | ExprKind::Field(..)
             | ExprKind::Index(..)
             | ExprKind::Slice { .. }
@@ -5488,6 +5498,7 @@ impl<'a> Checker<'a> {
             ExprKind::Name(_)
                 | ExprKind::QualifiedFunction(_)
                 | ExprKind::TypeFunction(..)
+                | ExprKind::TypeApply(..)
                 | ExprKind::Field(..)
                 | ExprKind::Index(..)
                 | ExprKind::Slice { .. }
@@ -11274,13 +11285,13 @@ impl<'a> Checker<'a> {
         if name.provenance == Provenance::Generated
             && let Some(info) = self.names.functions.get(&name.text)
         {
-            return Ok(self.function(info.id, name.span));
+            return self.function(info.id, name.span);
         }
         self.names.check_path(self.module, &name.text, name.span)?;
         if let Some(path) = self.names.canonical(self.module, &name.text)
             && let Some(id) = self.names.function(self.module, &path, name.span)?
         {
-            return Ok(self.function(id, name.span));
+            return self.function(id, name.span);
         }
         if let Some(builtin) = qualified_builtin(&name.text) {
             return self.builtin(builtin, name.span);
@@ -11311,13 +11322,33 @@ impl<'a> Checker<'a> {
         if let Some(local) = self.local(&name.text) {
             return Ok((TypedExprKind::Local(local.id), local.ty.clone()));
         }
+        if self
+            .type_parameters
+            .iter()
+            .any(|p| p.strip_prefix("#?") == Some(name.text.as_str()))
+        {
+            return Ok((
+                TypedExprKind::ConstParam(Type::Variable(format!("#?{}", name.text))),
+                Type::Bool,
+            ));
+        }
+        if self
+            .type_parameters
+            .iter()
+            .any(|p| p.strip_prefix('#') == Some(name.text.as_str()))
+        {
+            return Ok((
+                TypedExprKind::ConstParam(Type::Variable(format!("#{}", name.text))),
+                Type::I64,
+            ));
+        }
         if let Some(active) = &self.active_result {
             if let Some(&case_id) = active.cases.get(&name.text) {
                 return Ok(self.case_value(active.union_id, case_id));
             }
         }
         if let Some(id) = self.names.local_function(self.module, &name.text) {
-            return Ok(self.function(id, name.span));
+            return self.function(id, name.span);
         }
         if let Some(builtin) = Builtin::ALL
             .iter()
@@ -11333,7 +11364,128 @@ impl<'a> Checker<'a> {
         Err(self.unknown_value(name))
     }
 
-    /// The `E1002` of an unknown value, with the locals in scope.
+    pub(in crate::check) fn type_apply_expression(
+        &mut self,
+        callee: &Expr,
+        type_args: &[TypeExpr],
+        expected: Option<&Type>,
+        soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let id = self.resolve_type_apply_callee(callee, span)?;
+        let (kind, ty) = self.function_with_type_args(id, type_args, callee.span, span)?;
+        let mut expr = self.finish_expression_with_soft(kind, ty, expected, soft, callee.span)?;
+        if !matches!(expr.kind, TypedExprKind::GenericFunction(..)) {
+            expr.span = span;
+        }
+        Ok(expr)
+    }
+
+    fn resolve_type_apply_callee(
+        &mut self,
+        callee: &Expr,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        match &callee.kind {
+            ExprKind::Name(ident) => {
+                if self.local(&ident.text).is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::CallNonFunction,
+                        format!(
+                            "local value '{}' cannot take '::<...>' type or const arguments; apply '::<...>' to a generic function",
+                            ident.text
+                        ),
+                        span,
+                    ));
+                }
+                if let Some(id) = self.names.local_function(self.module, &ident.text) {
+                    return Ok(id);
+                }
+                if Builtin::ALL.iter().any(|b| b.name() == ident.text) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::TypeArgumentCount,
+                        format!(
+                            "builtin '{}' takes no explicit '::<...>' arguments",
+                            ident.text
+                        ),
+                        span,
+                    ));
+                }
+                Err(self.unknown_value(ident))
+            }
+            ExprKind::QualifiedFunction(ident) => {
+                self.names
+                    .check_path(self.module, &ident.text, ident.span)?;
+                if let Some(path) = self.names.canonical(self.module, &ident.text)
+                    && let Some(id) = self.names.function(self.module, &path, ident.span)?
+                {
+                    return Ok(id);
+                }
+                if qualified_builtin(&ident.text).is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::TypeArgumentCount,
+                        format!(
+                            "builtin '{}' takes no explicit '::<...>' arguments",
+                            ident.text
+                        ),
+                        span,
+                    ));
+                }
+                Err(Diagnostic::of(
+                    DiagnosticKind::UnknownFunction,
+                    format!("unknown function '{}'", ident.text),
+                    ident.span,
+                ))
+            }
+            ExprKind::Field(..) => {
+                if let Some(path) = self.value_path(callee) {
+                    self.names.check_path(self.module, &path, callee.span)?;
+                    if let Some(canonical) = self.names.canonical(self.module, &path) {
+                        let standard = canonical.split_once('.').is_some_and(|(module, _)| {
+                            self.names.modules.get(module) == Some(&ModuleOrigin::Std)
+                        });
+                        let owning = standard
+                            .then(|| {
+                                BORROWING_APIS
+                                    .iter()
+                                    .find(|(_, _, owned)| *owned == canonical)
+                            })
+                            .flatten();
+                        let function_name =
+                            owning.map_or(canonical.as_ref(), |(value, _, _)| *value);
+                        if let Some(id) =
+                            self.names
+                                .function(self.module, function_name, callee.span)?
+                        {
+                            return Ok(id);
+                        }
+                    }
+                    if qualified_builtin(&path).is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::TypeArgumentCount,
+                            format!("builtin '{path}' takes no explicit '::<...>' arguments"),
+                            span,
+                        ));
+                    }
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::UnknownFunction,
+                        format!("unknown function '{path}'"),
+                        callee.span,
+                    ));
+                }
+                Err(Diagnostic::of(
+                    DiagnosticKind::CallNonFunction,
+                    "'::<...>' applies to a named generic function, as in 'f::<1, true>'",
+                    span,
+                ))
+            }
+            _ => Err(Diagnostic::of(
+                DiagnosticKind::CallNonFunction,
+                "'::<...>' applies to a named generic function, as in 'f::<1, true>'",
+                span,
+            )),
+        }
+    }
     #[cold]
     #[inline(never)]
     pub(in crate::check) fn unknown_value(&self, name: &Ident) -> Diagnostic {
@@ -11496,7 +11648,7 @@ impl<'a> Checker<'a> {
                     .objc_super_sends
                     .get(&(export_class.clone(), member.to_owned()))
                 {
-                    return Ok(Some(self.function(id, span)));
+                    return Ok(Some(self.function(id, span)?));
                 }
                 return Err(Diagnostic::of(
                     DiagnosticKind::ObjcSuperUnknownMember,
@@ -11563,13 +11715,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(&id) = self.names.objc_sends.get(&(owner, member.to_owned())) {
-                    return Ok(Some(self.function(id, span)));
+                    return Ok(Some(self.function(id, span)?));
                 }
             }
             if let Some(owner) = self.names.com_interface(self.module, owner_part, span)
                 && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
             {
-                return Ok(Some(self.function(id, span)));
+                return Ok(Some(self.function(id, span)?));
             }
         }
         self.names.check_path(self.module, &path, span)?;
@@ -11605,7 +11757,7 @@ impl<'a> Checker<'a> {
                 if let Some(read_name) = read_name {
                     let read =
                         if let Some(read_id) = self.names.function(self.module, read_name, span)? {
-                            Some(self.function(read_id, span))
+                            Some(self.function(read_id, span)?)
                         } else {
                             qualified_builtin(read_name)
                                 .map(|builtin| self.builtin(builtin, expression.span))
@@ -11616,7 +11768,7 @@ impl<'a> Checker<'a> {
                         return Ok(Some((kind, ty)));
                     }
                 }
-                return Ok(Some(self.function(id, span)));
+                return Ok(Some(self.function(id, span)?));
             }
         }
         qualified_builtin(&path)

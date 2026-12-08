@@ -7609,6 +7609,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::Error
             | E::GenericInteger(..)
             | E::GenericFloat(_)
+            | E::ConstParam(_)
             | E::Static(_)
             | E::CaseConstructor { .. } => true,
             E::Local(id) => {
@@ -11423,6 +11424,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::CaseConstructor { .. }
             | E::GenericInteger(..)
             | E::GenericFloat(_)
+            | E::ConstParam(_)
             // A dispatch passes its parameters on; `closed` keeps its result tied to them (A14).
             | E::DynDispatch { .. } => {}
             E::Local(_) | E::Dereference(_) | E::ReferenceOperand(_) | E::ListTail(..) => {

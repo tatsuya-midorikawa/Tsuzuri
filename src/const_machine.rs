@@ -942,6 +942,7 @@ impl<'a> Run<'a, '_> {
             K::Error
             | K::Function(_)
             | K::GenericFunction(..)
+            | K::ConstParam(_)
             | K::Method(..)
             | K::TypeFunction { .. }
             | K::HostCall(..)

@@ -642,6 +642,7 @@ pub(super) fn validate_expr(
             | K::Rational(_)
             | K::GenericInteger(..)
             | K::GenericFloat(_)
+            | K::ConstParam(_)
             | K::String(_)
             | K::ByteString(_)
             | K::Bool(_)

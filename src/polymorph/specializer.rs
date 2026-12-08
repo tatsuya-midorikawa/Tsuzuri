@@ -2781,6 +2781,7 @@ fn instantiate_body(
         // A20: an instance is checked against the attributes of its declaration.
         let asserts = function.origin.asserts;
         let index_method = function.origin.index_method;
+        let const_generic = function.origin.const_generic;
         function.origin = function.origin.generated(instance);
         function.origin.cpu = cpu;
         function.origin.inline = inline;
@@ -2788,6 +2789,7 @@ fn instantiate_body(
         function.origin.pure = pure;
         function.origin.asserts = asserts;
         function.origin.index_method = index_method;
+        function.origin.const_generic = const_generic;
     }
     for constraint in &function.constraints {
         sink.classes().validate(
@@ -2815,6 +2817,9 @@ fn instantiate_body(
     let types_ctx = *sink.types();
     bounded_type(&function.signature.as_type(), function.span)?;
     validate_size(&function.signature.as_type(), &types_ctx, function.span)?;
+    if function.origin.const_generic && !substitutions.is_empty() {
+        substitute_and_prune_const(&mut function.body, &substitutions, false);
+    }
     expression_types(&mut function.body, &mut |ty, span| {
         substitute_in_place(ty, &substitutions);
         bounded_type(ty, span)?;
@@ -2878,6 +2883,227 @@ fn instantiate_body(
     function.constraints.clear();
     function.members.clear();
     Ok((function, found_drops))
+}
+
+/// A49: Substitutes `ConstParam` values inside `expr`, folds compile-time `i64`/`bool` expressions
+/// (preserving wrapping `i64` arithmetic, shift masking, short-circuiting, and runtime traps), and
+/// prunes unreachable branches of `if`, `&&`, `||`, and `while false` before type-bound checks,
+/// monomorphization requests, closure lowering, ownership, effect checking, and LLVM emission.
+fn substitute_and_prune_const(
+    expr: &mut TypedExpr,
+    substitutions: &BTreeMap<String, Type>,
+    checked_arith: bool,
+) {
+    substitute_in_place(&mut expr.ty, substitutions);
+    match &mut expr.kind {
+        TypedExprKind::ConstParam(ty) => {
+            substitute_in_place(ty, substitutions);
+            if let Some(val) = const_type_expr::concrete_i64(ty) {
+                expr.kind = TypedExprKind::Int((val as u64) as u128);
+            } else if let Some(b) = const_type_expr::concrete_bool(ty) {
+                expr.kind = TypedExprKind::Bool(b);
+            }
+        }
+        TypedExprKind::Checked(inner) => {
+            substitute_and_prune_const(inner, substitutions, true);
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            substitute_and_prune_const(condition, substitutions, checked_arith);
+            if let TypedExprKind::Bool(cond_val) = condition.kind {
+                let chosen = if cond_val { then_branch } else { else_branch };
+                substitute_and_prune_const(chosen, substitutions, checked_arith);
+                let expected_ty = expr.ty.clone();
+                let mut taken =
+                    std::mem::replace(chosen.as_mut(), TypedExpr::error(Span::default()));
+                if taken.ty != expected_ty && expected_ty.function_purity().is_some() {
+                    taken = TypedExpr {
+                        span: expr.span,
+                        kind: TypedExprKind::Cast(Box::new(taken)),
+                        ty: expected_ty,
+                    };
+                } else {
+                    taken.ty = expected_ty;
+                }
+                *expr = taken;
+            } else {
+                substitute_and_prune_const(then_branch, substitutions, checked_arith);
+                substitute_and_prune_const(else_branch, substitutions, checked_arith);
+            }
+        }
+        TypedExprKind::While { condition, body } => {
+            substitute_and_prune_const(condition, substitutions, checked_arith);
+            if matches!(condition.kind, TypedExprKind::Bool(false)) {
+                expr.kind = TypedExprKind::Unit;
+                expr.ty = Type::Unit;
+            } else {
+                substitute_and_prune_const(body, substitutions, checked_arith);
+            }
+        }
+        TypedExprKind::Binary(BinaryOp::And, left, right) => {
+            substitute_and_prune_const(left, substitutions, checked_arith);
+            if matches!(left.kind, TypedExprKind::Bool(false)) {
+                expr.kind = TypedExprKind::Bool(false);
+                return;
+            }
+            if matches!(left.kind, TypedExprKind::Bool(true)) {
+                substitute_and_prune_const(right, substitutions, checked_arith);
+                *expr = std::mem::replace(right.as_mut(), TypedExpr::error(Span::default()));
+                return;
+            }
+            substitute_and_prune_const(right, substitutions, checked_arith);
+            if matches!(right.kind, TypedExprKind::Bool(true)) && expr.ty == Type::Bool {
+                *expr = std::mem::replace(left.as_mut(), TypedExpr::error(Span::default()));
+            }
+        }
+        TypedExprKind::Binary(BinaryOp::Or, left, right) => {
+            substitute_and_prune_const(left, substitutions, checked_arith);
+            if matches!(left.kind, TypedExprKind::Bool(true)) {
+                expr.kind = TypedExprKind::Bool(true);
+                return;
+            }
+            if matches!(left.kind, TypedExprKind::Bool(false)) {
+                substitute_and_prune_const(right, substitutions, checked_arith);
+                *expr = std::mem::replace(right.as_mut(), TypedExpr::error(Span::default()));
+                return;
+            }
+            substitute_and_prune_const(right, substitutions, checked_arith);
+            if matches!(right.kind, TypedExprKind::Bool(false)) && expr.ty == Type::Bool {
+                *expr = std::mem::replace(left.as_mut(), TypedExpr::error(Span::default()));
+            }
+        }
+        TypedExprKind::Unary(op, inner) => {
+            substitute_and_prune_const(inner, substitutions, checked_arith);
+            match (*op, &inner.kind) {
+                (UnaryOp::Not, TypedExprKind::Bool(b)) => {
+                    expr.kind = TypedExprKind::Bool(!*b);
+                }
+                (UnaryOp::Negate, TypedExprKind::Int(v))
+                    if !checked_arith && expr.ty == Type::I64 =>
+                {
+                    expr.kind = TypedExprKind::Int(((*v as i64).wrapping_neg() as u64) as u128);
+                }
+                (UnaryOp::Plus, TypedExprKind::Int(v)) if expr.ty == Type::I64 => {
+                    expr.kind = TypedExprKind::Int(*v);
+                }
+                (UnaryOp::BitNot, TypedExprKind::Int(v)) if expr.ty == Type::I64 => {
+                    expr.kind = TypedExprKind::Int((!(*v as i64) as u64) as u128);
+                }
+                _ => {}
+            }
+        }
+        TypedExprKind::Binary(op, left, right) => {
+            substitute_and_prune_const(left, substitutions, checked_arith);
+            substitute_and_prune_const(right, substitutions, checked_arith);
+            if let Some(folded) =
+                fold_typed_scalar_binary(*op, left, right, &expr.ty, checked_arith)
+            {
+                expr.kind = folded;
+            }
+        }
+        TypedExprKind::Length(array) => {
+            substitute_and_prune_const(array, substitutions, checked_arith);
+            if matches!(
+                array.kind,
+                TypedExprKind::Local(_) | TypedExprKind::Static(_)
+            ) && let Some(n) = array.ty.fixed_length()
+            {
+                expr.kind = TypedExprKind::Int(n as u128);
+            }
+        }
+        _ => {
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                substitute_and_prune_const(child, substitutions, checked_arith);
+                Ok(())
+            });
+        }
+    }
+}
+
+fn fold_typed_scalar_binary(
+    op: BinaryOp,
+    left: &TypedExpr,
+    right: &TypedExpr,
+    result_ty: &Type,
+    checked_arith: bool,
+) -> Option<TypedExprKind> {
+    if let (TypedExprKind::Bool(lb), TypedExprKind::Bool(rb)) = (&left.kind, &right.kind) {
+        let res = match op {
+            BinaryOp::Equal => *lb == *rb,
+            BinaryOp::NotEqual => *lb != *rb,
+            BinaryOp::Less => !*lb & *rb,
+            BinaryOp::LessEqual => *lb <= *rb,
+            BinaryOp::Greater => *lb & !*rb,
+            BinaryOp::GreaterEqual => *lb >= *rb,
+            _ => return None,
+        };
+        return Some(TypedExprKind::Bool(res));
+    }
+    if left.ty != Type::I64 || right.ty != Type::I64 {
+        return None;
+    }
+    let (TypedExprKind::Int(lr), TypedExprKind::Int(rr)) = (&left.kind, &right.kind) else {
+        return None;
+    };
+    let (l, r) = (*lr as i64, *rr as i64);
+    if checked_arith
+        && matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
+        )
+    {
+        return None;
+    }
+    Some(match op {
+        BinaryOp::Add if *result_ty == Type::I64 => {
+            TypedExprKind::Int((l.wrapping_add(r) as u64) as u128)
+        }
+        BinaryOp::Subtract if *result_ty == Type::I64 => {
+            TypedExprKind::Int((l.wrapping_sub(r) as u64) as u128)
+        }
+        BinaryOp::Multiply if *result_ty == Type::I64 => {
+            TypedExprKind::Int((l.wrapping_mul(r) as u64) as u128)
+        }
+        BinaryOp::Divide if *result_ty == Type::I64 && r != 0 && !(l == i64::MIN && r == -1) => {
+            TypedExprKind::Int(((l / r) as u64) as u128)
+        }
+        BinaryOp::Remainder if *result_ty == Type::I64 && r != 0 && !(l == i64::MIN && r == -1) => {
+            TypedExprKind::Int(((l % r) as u64) as u128)
+        }
+        BinaryOp::Power if *result_ty == Type::I64 && r >= 0 => {
+            let (mut base, mut exp, mut prod) = (l, r as u64, 1i64);
+            while exp != 0 {
+                if exp & 1 == 1 {
+                    prod = prod.wrapping_mul(base);
+                }
+                exp >>= 1;
+                base = base.wrapping_mul(base);
+            }
+            TypedExprKind::Int((prod as u64) as u128)
+        }
+        BinaryOp::BitAnd if *result_ty == Type::I64 => TypedExprKind::Int(((l & r) as u64) as u128),
+        BinaryOp::BitOr if *result_ty == Type::I64 => TypedExprKind::Int(((l | r) as u64) as u128),
+        BinaryOp::BitXor if *result_ty == Type::I64 => TypedExprKind::Int(((l ^ r) as u64) as u128),
+        BinaryOp::ShiftLeft if *result_ty == Type::I64 => {
+            TypedExprKind::Int((l.wrapping_shl((r as u32) & 63) as u64) as u128)
+        }
+        BinaryOp::ShiftRight if *result_ty == Type::I64 => {
+            TypedExprKind::Int((l.wrapping_shr((r as u32) & 63) as u64) as u128)
+        }
+        BinaryOp::ShiftRightUnsigned if *result_ty == Type::I64 => {
+            TypedExprKind::Int(((l as u64).wrapping_shr((r as u32) & 63)) as u128)
+        }
+        BinaryOp::Equal => TypedExprKind::Bool(l == r),
+        BinaryOp::NotEqual => TypedExprKind::Bool(l != r),
+        BinaryOp::Less => TypedExprKind::Bool(l < r),
+        BinaryOp::LessEqual => TypedExprKind::Bool(l <= r),
+        BinaryOp::Greater => TypedExprKind::Bool(l > r),
+        BinaryOp::GreaterEqual => TypedExprKind::Bool(l >= r),
+        _ => return None,
+    })
 }
 
 fn lower_tree_with_sink(

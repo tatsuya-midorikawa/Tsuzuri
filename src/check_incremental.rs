@@ -565,6 +565,7 @@ fn update_in_place(
                         span: test.name_span,
                         provenance: Provenance::Generated,
                     },
+                    type_parameters: Vec::new(),
                     regions: Vec::new(),
                     recursion: None,
                     visibility: Visibility::Private,

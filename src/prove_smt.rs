@@ -577,6 +577,7 @@ impl<'a> Translator<'a> {
             | K::TypeFunction { .. }
             | K::GenericInteger(..)
             | K::GenericFloat(_)
+            | K::ConstParam(_)
             | K::CaseConstructor { .. }
             | K::SaturatingIndex(_)
             | K::FromEnd { .. } => Err(unsupported("an unresolved expression", span)),

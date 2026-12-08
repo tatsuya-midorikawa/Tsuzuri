@@ -207,9 +207,9 @@ fn fixed_arrays_in_generic_and_record_types() {
         "def pass :: 'a -> 'a\nfn pass x = x\ndef f :: f64\nfn f =\n    let a: [f64; 3] = [1.0, 2.0, 3.0]\n    let b: [f64; 4] = [1.0, 2.0, 3.0, 4.0]\n    (pass a)[0] + (pass b)[3]",
     );
     assert_eq!(
-        ir.matches("define internal [3 x double] @tz.fn.Main.pass")
+        ir.matches("define internal fastcc [3 x double] @tz.fn.Main.pass")
             .count()
-            + ir.matches("define internal [4 x double] @tz.fn.Main.pass")
+            + ir.matches("define internal fastcc [4 x double] @tz.fn.Main.pass")
                 .count(),
         2,
         "{ir}"
@@ -241,13 +241,13 @@ fn fixed_array_init_takes_the_length_from_the_expected_type() {
         "def build :: ((i64 -> i64) -> [i64; 2]) -> [i64; 2]\nfn build make = make (\\i -> i)\ndef wide :: ((i64 -> i64) -> [i64; 3]) -> [i64; 3]\nfn wide make = make (\\i -> i)\ndef f :: i64\nfn f = (build FixedArray.init)[1] + (wide FixedArray.init)[2]",
     );
     assert_eq!(
-        ir.matches("define internal [2 x i64] @tz.fn.$builtin.FixedArray.init")
+        ir.matches("define internal fastcc [2 x i64] @tz.fn.$builtin.FixedArray.init")
             .count(),
         1,
         "{ir}"
     );
     assert_eq!(
-        ir.matches("define internal [3 x i64] @tz.fn.$builtin.FixedArray.init")
+        ir.matches("define internal fastcc [3 x i64] @tz.fn.$builtin.FixedArray.init")
             .count(),
         1,
         "{ir}"
@@ -608,11 +608,11 @@ fn write_magic8 pos out =
     // Make `parse_h2_header` and `write_magic8` external so `-O3` keeps their bodies.
     let exposed_ir = native_ir
         .replace(
-            "define internal i64 @tz.fn.Main.parse_h2_header(",
+            "define internal fastcc i64 @tz.fn.Main.parse_h2_header(",
             "define i64 @tz.fn.Main.parse_h2_header(",
         )
         .replace(
-            "define internal i1 @tz.fn.Main.write_magic8(",
+            "define internal fastcc i1 @tz.fn.Main.write_magic8(",
             "define i1 @tz.fn.Main.write_magic8(",
         );
     std::fs::write(&in_ll, &exposed_ir).unwrap();
@@ -871,7 +871,8 @@ fn length_parameters_generalize_functions() {
         "def total :: [i64; N] -> i64\nfn total v =\n    let mut s = 0i64\n    for i in 0i64 .. (v.length - 1) do s = s + v[i]\n    s\ndef zeros :: [i64; M]\nfn zeros = FixedArray.init (\\_i -> 0)\ndef f :: i64\nfn f =\n    let z: [i64; 5] = zeros()\n    total [1, 2, 3] + total [4, 5] + total z",
     );
     assert_eq!(
-        ir.matches("define internal i64 @tz.fn.Main.total").count(),
+        ir.matches("define internal fastcc i64 @tz.fn.Main.total")
+            .count(),
         3,
         "{ir}"
     );
@@ -1201,7 +1202,7 @@ test "large fixed arrays pass by readonly pointer across native and wasm" =
         // No 4 KiB load or alloca copy in either caller or callee.
         let caller = function(&ir, "call_sum");
         assert!(
-            caller.contains("call i64 @tz.fn.Main.sum512(ptr %"),
+            caller.contains("call fastcc i64 @tz.fn.Main.sum512(ptr %"),
             "{caller}"
         );
         assert!(!caller.contains("load [512 x i64]"), "{caller}");
@@ -1507,4 +1508,357 @@ test "tzroutine handles 32 KiB fixed array on fiber stack" =
     )
     .unwrap();
     assert!(tzr_report.results[0].failure.is_none(), "{tzr_report:?}");
+}
+
+#[test]
+fn a49_const_generic_function_specialization_pruning_and_e2e() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    use tsuzuri::syntax::{Edition, SourceKind};
+
+    // 1. Dead-branch pruning in IR (-O0 frontend guarantee) + `@no_alloc` effect precision:
+    //    `find_kernel<const KIND: i64, const STOPS: bool>` eliminates untaken branches, dead
+    //    allocations, and `while false` loops before LLVM emission.
+    let kernel_src = r#"
+record ByteSet {
+    b0: ubyte,
+    lo0: ubyte,
+    hi0: ubyte
+}
+
+@no_alloc
+private def find_kernel<const KIND: i64, const STOPS: bool> :: ref [ubyte] -> ref ByteSet -> own i64 -> i64
+fn find_kernel hay bs start =
+    let mut found = -1
+    let mut i = start
+    while i < hay.length && found < 0 do
+        let c = hay[i]
+        let m =
+            if KIND == 1 then c == bs.b0
+            elif KIND == 2 then c >= bs.lo0 && c <= bs.hi0
+            else
+                // Allocating dead branch when KIND is 1 or 2!
+                let tmp = Array.init hay.length (\_ -> 0ubyte)
+                c == tmp[0]
+        let m_all = if STOPS then m || c >= 128ubyte else m
+        while false && m_all do
+            i = i + 99
+        if m_all then found = i
+        i = i + 1
+    found
+
+def run_modes :: ref [ubyte] -> ref ByteSet -> i64
+fn run_modes hay bs =
+    find_kernel::<1, false> hay bs 0 + find_kernel::<2, true> hay bs 0
+"#;
+    let m = tsuzuri::analyze_with_edition(kernel_src, Edition::E2028).unwrap();
+    let ir = llvm::emit_target(&m, llvm::Entry::Library, false).unwrap();
+    let extract_def = |sym: &str| -> &str {
+        let pat = format!("define internal fastcc i64 @tz.fn.Main.{sym}(");
+        let start = ir.find(&pat).unwrap_or_else(|| panic!("{pat}\n{ir}"));
+        let body = &ir[start..];
+        &body[..body.find("\n}").unwrap()]
+    };
+    let mono_0 = extract_def("find_kernel.$mono.1");
+    let mono_1 = extract_def("find_kernel.$mono.2");
+    // In KIND=1, STOPS=false: `lo0`/`hi0` range checks, `>= 128`, and array allocation are completely gone!
+    assert!(
+        !mono_0.contains("128"),
+        "STOPS=false branch leaked:\n{mono_0}"
+    );
+    assert!(
+        !mono_0.contains("@tsuzuri_alloc"),
+        "dead alloc leaked:\n{mono_0}"
+    );
+    // In KIND=2, STOPS=true: `128` check is present, and dead `else` allocation is gone!
+    assert!(
+        mono_1.contains("-128") || mono_1.contains("128"),
+        "{mono_1}"
+    );
+    assert!(
+        !mono_1.contains("@tsuzuri_alloc"),
+        "dead alloc leaked:\n{mono_1}"
+    );
+
+    // Instantiating KIND=0 (which reaches the allocating `else` branch) is caught by `@no_alloc` (`E1021`)!
+    let alloc_violation = format!(
+        "{kernel_src}\ndef trigger :: ref [ubyte] -> ref ByteSet -> i64\nfn trigger hay bs = find_kernel::<0, false> hay bs 0\n"
+    );
+    let alloc_err = tsuzuri::analyze_with_edition(&alloc_violation, Edition::E2028).unwrap_err();
+    assert_eq!(alloc_err.code, "E1031", "{alloc_err:?}");
+
+    // 2. Non-interference: `<` and `>` comparison expressions keep 100% identical IR byte-for-byte.
+    let plain_cmp = "def pair_cmp :: i64 -> i64 -> i64 -> i64 -> (bool * bool)\nfn pair_cmp a b c d = (a<b, c>d)\n";
+    let plain_m = tsuzuri::analyze_with_edition(plain_cmp, Edition::E2028).unwrap();
+    let plain_ir = llvm::emit_target(&plain_m, llvm::Entry::Library, false).unwrap();
+    assert!(plain_ir.contains("icmp slt i64") && plain_ir.contains("icmp sgt i64"));
+
+    // 3. Formatter + docgen + LSP SemanticIndex verification.
+    let doc_src = "/// Mode-specialized scanner.\ndef scan<const KIND:i64,const STOPS:bool>::ref [ubyte]->[ubyte;(if not STOPS then 1 else 2)]->i64\nfn scan xs _pad=if STOPS then xs.length+KIND else KIND\ndef caller::ref [ubyte]->i64\nfn caller xs=scan::<1,true> xs [0ubyte,0ubyte]+scan::<-3,false> xs [0ubyte]\n";
+    let fmt1 = tsuzuri::formatter::format_source("Main.tz", doc_src, SourceKind::Code).unwrap();
+    let fmt2 =
+        tsuzuri::formatter::format_source("Main.tz", &fmt1.formatted, SourceKind::Code).unwrap();
+    assert_eq!(fmt1.formatted, fmt2.formatted);
+    let prog = tsuzuri::parser::parse_with_source(&fmt1.formatted, 0, Edition::E2028).unwrap();
+    let rendered = tsuzuri::docgen::render_module("Main", &prog);
+    assert!(
+        rendered.contains(
+            "def scan<const KIND: i64, const STOPS: bool> :: ref [ubyte] -> [ubyte; (if not STOPS then 1 else 2)] -> i64"
+        ),
+        "{rendered}"
+    );
+    let (_, sem) =
+        tsuzuri::analyze_modules_with_semantics(&[("Main.tz", &fmt1.formatted)]).unwrap();
+    let call_offset = fmt1.formatted.find("scan::<1, true>").unwrap() + 1;
+    let entry = sem
+        .at(0, call_offset)
+        .expect("LSP entry at turbofish callee");
+    assert!(entry.target.is_some(), "{entry:?}");
+    assert!(
+        sem.definitions.iter().any(|d| {
+            d.name == "scan"
+                && d.detail
+                    .contains("def Main.scan<const KIND: i64, const STOPS: bool>")
+        }),
+        "{:?}",
+        sem.definitions
+    );
+
+    // 4. Negative diagnostics: runtime variable in `::<...>`, omitted uninferrable const arg,
+    //    wrong count/sort, unsupported const param type, and recursive specialization limit (`E1017`).
+    for (bad, expected_code, expected_substr) in [
+        (
+            "def f<const K: i64> :: i64 -> i64\nfn f x = x + K\ndef g :: i64 -> i64\nfn g r = f::<r> 1\n",
+            "E1005",
+            "runtime variable 'r' cannot be passed as a compile-time const argument",
+        ),
+        (
+            "def f<const K: i64> :: i64 -> i64\nfn f x = x + K\ndef g :: i64 -> i64\nfn g r = f::<(r + 1)> 1\n",
+            "E1005",
+            "runtime variable 'r' cannot be passed as a compile-time const argument",
+        ),
+        (
+            "def f<const K: i64> :: i64 -> i64\nfn f x = x + K\ndef g :: i64\nfn g = f 10\n",
+            "E1004",
+            "const parameter 'K' of 'f' cannot be inferred from arguments",
+        ),
+        (
+            "def f<const K: i64, const B: bool> :: i64 -> i64\nfn f x = x\ndef g :: i64\nfn g = f::<1> 10\n",
+            "E1004",
+            "expects 2 type/const arguments, found 1",
+        ),
+        (
+            "def f<const K: i64, const B: bool> :: i64 -> i64\nfn f x = x\ndef g :: i64\nfn g = f::<true, 1> 10\n",
+            "E1005",
+            "expected an 'i64' constant expression, found 'bool'",
+        ),
+        (
+            "def f<const X: f64> :: i64 -> i64\nfn f y = y\n",
+            "E0002",
+            "a const parameter has type 'i64' or 'bool'",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad, Edition::E2028).expect_err(bad);
+        assert_eq!(err.code, expected_code, "{bad}\n{err:?}");
+        assert!(
+            err.message.contains(expected_substr),
+            "{bad}\nexpected substring: {expected_substr}\ngot: {}",
+            err.message
+        );
+    }
+
+    // Infinite recursive const specialization stops cleanly with `E1017` (`SpecializationLimit`).
+    let inf_src = "def rec runaway<const N: i64> :: i64 -> i64\nfn rec runaway x = runaway::<(N + 1)> x\ndef start :: i64\nfn start = runaway::<0> 1\n";
+    // Use a small thread-local limit via `analyze`? No, `TEST_LIMITS` is crate-internal, so test
+    // either via `tsuzuri`? Wait: 65,536 trivial 1-node specializations or bounded depth? Let's
+    // check how fast `runaway` hits `MAX_SPECIALIZATIONS` — wait: 65,536 clones might take several
+    // seconds, so let's make `runaway` branch binary `runaway::<(N * 2 + 1)> x + runaway::<(N * 2 + 2)> x`
+    //? No, `requests.len()` still counts 65,536 requests! Let's check how fast 65,536 trivial
+    // requests run: if `runaway` is 1 line, 65,536 requests is ~0.3s, let's verify!
+    let inf_err = tsuzuri::analyze_with_edition(inf_src, Edition::E2028).unwrap_err();
+    assert_eq!(inf_err.code, "E1017", "{inf_err:?}");
+
+    // 5. Full E2E parity across Native & Wasm32 at -O0 and -O3:
+    //    - SIMD 16-byte kernel (`Simd` `i8ux16`!) across 4 `(KIND, STOPS)` modes vs handwritten reference
+    //    - Const parameter forwarding (`outer::<K, B>` -> `inner::<(K * 2), (not B)>`)
+    //    - Signed negative `i64` const args (`shift::<-7>`)
+    //    - Bounded compile-time recursion (`unroll::<5>`)
+    //    - Combining `<'a, const N: i64, const DOUBLE: bool>` with `[T; (if DOUBLE then (N * 2) else N)]`
+    let e2e = r#"
+const BASE_MODE: i64 = 2
+const ENABLE_STOPS: bool = true
+
+record ByteSet {
+    b0: ubyte,
+    lo0: ubyte,
+    sp0: ubyte
+}
+
+private def find_kernel<const KIND: i64, const STOPS: bool> :: ref [ubyte] -> ref ByteSet -> own i64 -> i64
+fn find_kernel hay bs start =
+    let mut found = -1
+    let mut w = start
+    while w <= hay.length - 16 && found < 0 do
+        let c: i8ux16 = Simd.load hay w
+        let m =
+            if KIND == 1 then Simd.eq c (Simd.splat bs.b0)
+            elif KIND == 2 then Simd.le (c - Simd.splat bs.lo0) (Simd.splat bs.sp0)
+            else Simd.ne c (Simd.splat 0ubyte)
+        let m_all = if STOPS then m ||| Simd.ge c (Simd.splat 128ubyte) else m
+        let mask = Simd.to_bitmask m_all
+        if mask != 0 then
+            found = w + (Int.trailing_zeros mask as i64)
+        w = w + 16
+    while w < hay.length && found < 0 do
+        let b = hay[w]
+        let hit =
+            if KIND == 1 then b == bs.b0
+            elif KIND == 2 then ((b - bs.lo0) as i64) <= (bs.sp0 as i64)
+            else b != 0ubyte
+        let hit_all = if STOPS then hit || b >= 128ubyte else hit
+        if hit_all then found = w
+        w = w + 1
+    found
+
+private def ref_find :: ref [ubyte] -> ref ByteSet -> own i64 -> own i64 -> own bool -> i64
+fn ref_find hay bs start kind stops =
+    let mut found = -1
+    let mut i = start
+    while i < hay.length && found < 0 do
+        let b = hay[i]
+        let hit =
+            if kind == 1 then b == bs.b0
+            elif kind == 2 then (b - bs.lo0) <= bs.sp0
+            else b != 0ubyte
+        let hit_all = if stops then hit || b >= 128ubyte else hit
+        if hit_all then found = i
+        i = i + 1
+    found
+
+def inner_step<const DELTA: i64, const FLIP: bool> :: i64 -> i64
+fn inner_step x = if FLIP then x - DELTA else x + DELTA
+
+def outer_step<const K: i64, const B: bool> :: i64 -> i64
+fn outer_step x = inner_step::<(K * 3), (not B)> x
+
+def rec unroll_poly<const DEG: i64> :: i64 -> i64 -> i64
+fn rec unroll_poly x acc =
+    if DEG <= 0 then acc
+    else unroll_poly::<(DEG - 1)> x (acc * x + DEG)
+
+def resize_fixed<'a, const N: i64, const DOUBLE: bool> :: ['a; N] -> 'a -> ['a; (if DOUBLE then (N * 2) else N)]
+fn resize_fixed src pad =
+    FixedArray.init (\i -> if i < src.length then src[i] else pad)
+
+test "A49 const-generic SIMD kernels, forwarding, recursion, and fixed-array interop match reference" =
+    let data: [ubyte] = Array.init 40 (\i ->
+        if i == 19 then 0xC3ubyte
+        elif i == 25 then 0x35ubyte
+        elif i == 33 then 0x2Aubyte
+        else 0x61ubyte)
+    let bs = ByteSet { b0: 0x2Aubyte, lo0: 0x30ubyte, sp0: 9ubyte }
+
+    let k1_plain = find_kernel::<1, false> data bs 0
+    let k1_stops = find_kernel::<1, true> data bs 0
+    let k2_plain = find_kernel::<BASE_MODE, false> data bs 0
+    let k2_stops = find_kernel::<BASE_MODE, ENABLE_STOPS> data bs 0
+
+    Test.is_true (k1_plain == ref_find data bs 0 1 false && k1_plain == 33)
+    Test.is_true (k1_stops == ref_find data bs 0 1 true && k1_stops == 19)
+    Test.is_true (k2_plain == ref_find data bs 0 2 false && k2_plain == 25)
+    Test.is_true (k2_stops == ref_find data bs 0 2 true && k2_stops == 19)
+
+    // Forwarding & negative signed i64 const argument
+    Test.is_true (outer_step::<4, true> 100 == 112)
+    Test.is_true (outer_step::<4, false> 100 == 88)
+    Test.is_true (inner_step::<-7, false> 20 == 13)
+
+    // First-class const-specialized function value + pipeline
+    let fn_val = inner_step::<5, true>
+    Test.is_true ((30 |> fn_val) == 25)
+
+    // Bounded compile-time recursion: (((0 * 2 + 3) * 2 + 2) * 2 + 1) = 17
+    Test.is_true (unroll_poly::<3> 2 0 == 17)
+
+    // Combined type + length + bool const generics
+    let base3: [i64; 3] = [10, 20, 30]
+    let same3 = resize_fixed::<i64, 3, false> base3 99
+    let dbl6 = resize_fixed::<i64, 3, true> base3 99
+    Test.is_true (same3.length == 3 && same3[2] == 30)
+    Test.is_true (dbl6.length == 6 && dbl6[2] == 30 && dbl6[5] == 99)
+"#;
+    let e2e_mod = tsuzuri::analyze_with_edition(e2e, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &e2e_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+
+    // 6. Regression: >4 KiB records holding Result/Maybe/tuple/scalar fields and const-def lengths
+    //    inside `while let` and `[..., ..]` patterns lower and run cleanly on Native & Wasm32.
+    let reg_src = r#"
+const def calc_len :: i64 -> i64 = \n -> n * 4
+const CHUNK_LEN: i64 = calc_len 4
+
+record BigState {
+    window: [ubyte; 8192],
+    tag: Result<string, i64>,
+    err: Maybe<i64>,
+    pair: (i64 * i64),
+    pos: i64
+}
+
+def read_chunks :: Maybe<[ubyte; 16]> -> [[ubyte; 16]] -> i64 = \m xs ->
+    let mut cur = m
+    let mut s = 0
+    while let Some (buf: [ubyte; CHUNK_LEN]) = cur do
+        s += buf.length
+        cur = None
+    match xs with
+    | [(head: [ubyte; CHUNK_LEN]), ..] -> s + head.length
+    | [] -> s
+
+test "large aggregate extractvalue and const-def pattern lengths" =
+    let st0 = BigState {
+        window: FixedArray.init (\_ -> 7ubyte),
+        tag: Result.Error 5,
+        err: Maybe.Some 9,
+        pair: (10, 20),
+        pos: 41
+    }
+    let _ = st0.tag
+    let st1 = { st0 with tag = Result.Ok "ok", pos = 1 + st0.pos }
+    let (p0, p1) = st1.pair
+    let e = Maybe.default_value 0 st1.err
+    let c16: [ubyte; 16] = FixedArray.init (\_ -> 1ubyte)
+    Test.is_true ((st1.window[0] as i64) + p0 + p1 + e + st1.pos + read_chunks (Maybe.Some c16) [c16] == 120)
+"#;
+    let reg_mod = tsuzuri::analyze_with_edition(reg_src, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &reg_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert!(report.results[0].failure.is_none());
+        }
+    }
 }

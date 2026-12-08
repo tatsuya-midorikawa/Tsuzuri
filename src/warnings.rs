@@ -315,6 +315,7 @@ fn collect_locals<'a>(
         | TypeFunction { .. }
         | GenericInteger(..)
         | GenericFloat(_)
+        | ConstParam(_)
         | Unary(..)
         | Binary(..)
         | Call(..)
@@ -950,6 +951,12 @@ impl TypeReferences<'_> {
             Interpolated(interpolation) => {
                 for hole in &interpolation.holes {
                     self.expression(&hole.value);
+                }
+            }
+            TypeApply(callee, arguments) => {
+                self.expression(callee);
+                for argument in arguments {
+                    self.const_or_type_arg(argument);
                 }
             }
             Integer(..)

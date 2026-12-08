@@ -2110,6 +2110,7 @@ pub(in crate::check) fn declare_objc_sends(
                     span,
                     provenance: Provenance::Generated,
                 },
+                type_parameters: Vec::new(),
                 regions: Vec::new(),
                 recursion: None,
                 visibility: if public {
@@ -3843,6 +3844,7 @@ pub(in crate::check) fn declare_com_methods(
                     span,
                     provenance: Provenance::Generated,
                 },
+                type_parameters: Vec::new(),
                 regions: Vec::new(),
                 recursion: None,
                 visibility: Visibility::Public,

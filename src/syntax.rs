@@ -790,6 +790,7 @@ pub struct UnionCaseDecl {
 pub struct FunctionDecl {
     pub doc: Option<Documentation>,
     pub name: Ident,
+    pub type_parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
     pub recursion: Option<String>,
     pub visibility: Visibility,
@@ -1755,6 +1756,14 @@ impl Expr {
                     value.visit_mut(visitor);
                 }
             }
+            TypeApply(callee, arguments) => {
+                callee.visit_mut(visitor);
+                for argument in arguments.iter_mut() {
+                    if let TypeExprKind::ConstExpr(expr) = &mut argument.kind {
+                        expr.visit_mut(visitor);
+                    }
+                }
+            }
             Computation(_, body) => body.visit_expressions_mut(visitor),
             Interpolated(interpolation) => {
                 for hole in &mut interpolation.holes {
@@ -1945,6 +1954,14 @@ impl Expr {
                     value.visit(visitor);
                 }
             }
+            TypeApply(callee, arguments) => {
+                callee.visit(visitor);
+                for argument in arguments.iter() {
+                    if let TypeExprKind::ConstExpr(expr) = &argument.kind {
+                        expr.visit(visitor);
+                    }
+                }
+            }
             Computation(_, body) => body.visit_expressions(visitor),
             Interpolated(interpolation) => {
                 for hole in &interpolation.holes {
@@ -1994,6 +2011,9 @@ pub enum ExprKind {
     Name(Ident),
     QualifiedFunction(Ident),
     TypeFunction(Box<Ident>, Box<Ident>),
+    /// `f::<1, true>` or `Mod.f::<i64, (KIND + 1)>`: explicit type and compile-time constant
+    /// arguments applied to a generic function (A49).
+    TypeApply(Box<Expr>, Box<[TypeExpr]>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),

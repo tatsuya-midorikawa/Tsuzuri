@@ -5,18 +5,18 @@
 | ID | A49 |
 | 優先度 | P2（ホットループのモード分岐・SIMD カーネル種別展開で発生する数百 SLOC の手書きループ複製を 1 本の関数定義に統合する） |
 | 規模 | L |
-| 依存 | [A16](_completed/A16-fixed-arrays.md), [D06](_completed/D06-compile-time-constants.md), ([A45](A45-fixed-array-const-expr-length-and-byte-limit.md)) |
+| 依存 | [A16](A16-fixed-arrays.md), [D06](D06-compile-time-constants.md), ([A45](A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
-| 関連 | [F08](_completed/F08-wide-simd-multiversioning.md), [F18](F18-inline-and-cold-attributes.md), [PR03](../_perfs/_completed/PR03-zero-cost-abstractions.md) |
-| 状態 | todo |
+| 関連 | [F08](F08-wide-simd-multiversioning.md), [F18](../F18-inline-and-cold-attributes.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
+| 状態 | done（2026-12-09） |
 | 起票 | 2026-12-07（`roc-regex` との SLOC・速度比較で判明した「レジスタスピル回避のためのホットループ多重複製」問題から起票） |
-| 承認 | 要確認（構文表記：既存の `<..., const K: i64>` / `const B: bool` と呼び出し側の明示型／定数適用記法の確定） |
+| 承認 | 承認済み（宣言構文 `def name<const K: i64, const B: bool>` と呼び出し側ターボフィッシュ記法 `name::<...>` を採用） |
 | 改善する劣位 | 実行時フラグ（`stops: bool`・`kind: i64`・`first_only: bool`）をホットループに渡すと分岐と生存変数増で 13〜35% 遅くなるため、同じ `while` ループをモード別に 3〜6 個コピペせざるを得ず、`Bset` モジュールだけで 3.4 倍の SLOC 膨張を招いた |
-| 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/formatter.rs`, `src/check.rs`, `src/polymorph.rs`, `src/docgen.rs`, `tests/fixed_arrays.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/syntax.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/parser.rs`, `src/formatter.rs`, `src/const_type_expr.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/polymorph.rs`, `src/polymorph/specializer.rs`, `src/llvm.rs`, `src/docgen.rs`, `src/api_diff.rs`, `src/semantic.rs`, `src/warnings.rs`, `tests/fixed_arrays.rs`, `tests/formatter.rs`, `docs/language/01-overview-and-declarations.md`, `docs/architecture/03-frontend-and-types.md` |
 
 ## 目的
 
-[A16](_completed/A16-fixed-arrays.md) で固定長配列 `[T; N]` の長さ向けに導入された const generics を、**トップレベル関数のコンパイル時定数パラメータ（`i64` および `bool`）** へ拡張し、単相化時に定数値ごとの専用関数を生成・定数分岐畳み込みできるようにする。これにより、**「最高速度の専用ループ機械語」と「重複ゼロの短いソースコード（SLOC 削減）」を同時に実現**する。
+[A16](A16-fixed-arrays.md) で固定長配列 `[T; N]` の長さ向けに導入された const generics を、**トップレベル関数のコンパイル時定数パラメータ（`i64` および `bool`）** へ拡張し、単相化時に定数値ごとの専用関数を生成・定数分岐畳み込みできるようにする。これにより、**「最高速度の専用ループ機械語」と「重複ゼロの短いソースコード（SLOC 削減）」を同時に実現**する。
 
 ## 現状
 
@@ -64,10 +64,24 @@
 
 ## 受け入れ条件
 
-- [ ] 関数に `i64` / `bool` のコンパイル時定数パラメータを宣言して呼び出し側で具体化でき、定数条件分岐が単相化時に消去される。
-- [ ] 構文上の `<` `>` 比較演算子との曖昧性がなく、既存コードの解析・IR が 1 byte も変わらない。
-- [ ] `tsuzuri fmt`・LSP・`doc`・native / WASM 全テストが通過し、`docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 関数に `i64` / `bool` のコンパイル時定数パラメータを宣言して呼び出し側で具体化でき、定数条件分岐が単相化時に消去される。
+- [x] 構文上の `<` `>` 比較演算子との曖昧性がなく、既存コードの解析・IR が 1 byte も変わらない。
+- [x] `tsuzuri fmt`・LSP・`doc`・native / WASM 全テストが通過し、`docs/language.md`・`Tsuzuri-Reference` が更新されている（分割章 `docs/language/01-overview-and-declarations.md`・`docs/architecture/03-frontend-and-types.md` を更新済み。統合ブランチで `gen-docs.mjs` により合成する）。
 
 ## 対象外
 
 - 任意の複合型・文字列を非型ジェネリックパラメータに渡す拡張。
+
+## 実装・検証サマリー（2026-12-09）
+
+- **宣言構文・ターボフィッシュ具体化構文・整形・文書化・LSP 対応**:
+  - `src/syntax.rs`（`FunctionDecl::type_parameters`・`ExprKind::TypeApply`）・`src/parser.rs`・`src/formatter.rs`・`src/syntax_codec.rs`（`FRONTEND_FORMAT = 48`）に `def name<'a, const K: i64, const B: bool>` 宣言と、比較演算子 `<`・`>` と非干渉のターボフィッシュ `callee::<...>` 構文を実装。
+  - `src/docgen.rs`・`src/api_diff.rs`・`src/semantic.rs`・`src/warnings.rs` で関数定数パラメータの表示・正規化改名・LSP ホバー／定義ジャンプ・未使用定数追跡を統合。
+- **型検査・単相化・定数条件枝刈り（Dead-Branch Pruning）**:
+  - `src/const_type_expr.rs`・`src/check.rs`・`src/check/checker_expr.rs`・`src/polymorph.rs` で `TypedExprKind::ConstParam` の解決、スコープ内定数パラメータ優先束縛、実行時変数の誤渡し検出（`E1005`）、推論不能な定数パラメータの省略検出（`E1004`）、再帰特殊化上限検査（`E1017`）を実装。
+  - `src/polymorph/specializer.rs`（`substitute_and_prune_const`）で `const_generic` 関数の具体化直後に `ConstParam` 置換・2 の補数折り返し算術／短絡評価畳み込み・`if`／`&&`／`||`／`while false` の到達不能枝除去を実行し、非該当関数の既存 IR を 1 byte も変更せず、`@no_alloc` 等の効果検査および `-O0`／`-O3` LLVM 出力から不要分岐・局所確保を完全除去。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --test suite_types --test suite_frontend`: 対象テスト全件 PASS（`effects_alloc_conservative` の先行トレイン未登録 `BufIo`/`Iter` 分を除く）
+

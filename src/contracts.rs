@@ -819,7 +819,8 @@ fn mentions_variable(ty: &TypeExpr) -> bool {
 
 /// Why a function with contract lines gets no property test, or `None` when it gets one.
 fn skipped(function: &FunctionDecl, program: &Program) -> Option<String> {
-    if !function.constraints.is_empty()
+    if !function.type_parameters.is_empty()
+        || !function.constraints.is_empty()
         || mentions_variable(&function.result)
         || function
             .parameters
@@ -1048,8 +1049,63 @@ fn property_test(
             None => build.boolean(true)?,
         },
     )?;
-    let mut value = build.bind(held, function.body.clone());
-    value.annotation = Some(value_type(&function.result));
+    fn rewrite_early_returns(
+        expr: &mut Expr,
+        held: &str,
+        result_ty: &TypeExpr,
+        verdict: &Expr,
+        build: &deriving::Build<'_>,
+    ) -> Result<(), Diagnostic> {
+        match &mut expr.kind {
+            ExprKind::Lambda(..) | ExprKind::Computation(..) => Ok(()),
+            ExprKind::Return(inner) => {
+                let ret_span = expr.span;
+                let mut ret_val = inner.take().map_or_else(
+                    || Expr {
+                        kind: ExprKind::Unit,
+                        span: ret_span,
+                        depth: 1,
+                    },
+                    |boxed| *boxed,
+                );
+                rewrite_early_returns(&mut ret_val, held, result_ty, verdict, build)?;
+                let mut bind_ret = build.bind(held, ret_val);
+                bind_ret.annotation = Some(result_ty.clone());
+                let checked = build.block(vec![bind_ret], verdict.clone())?;
+                expr.kind = ExprKind::Return(Some(Box::new(checked)));
+                Ok(())
+            }
+            _ => {
+                let mut err = None;
+                expr.visit_mut(&mut |sub| {
+                    if err.is_some() {
+                        return false;
+                    }
+                    match &mut sub.kind {
+                        ExprKind::Lambda(..) | ExprKind::Computation(..) => false,
+                        ExprKind::Return(_) => {
+                            if let Err(e) =
+                                rewrite_early_returns(sub, held, result_ty, verdict, build)
+                            {
+                                err = Some(e);
+                            }
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+                match err {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+    let result_ty = value_type(&function.result);
+    let mut cloned_body = function.body.clone();
+    rewrite_early_returns(&mut cloned_body, held, &result_ty, &verdict, &build)?;
+    let mut value = build.bind(held, cloned_body);
+    value.annotation = Some(result_ty);
     bindings.push(value);
     let mut property = build.block(bindings, verdict)?;
     if let Some(requires) = function
@@ -1066,6 +1122,7 @@ fn property_test(
     let checker = FunctionDecl {
         doc: None,
         name: build.ident(name.as_str()),
+        type_parameters: function.type_parameters.clone(),
         regions: function.regions.clone(),
         recursion: None,
         visibility: Visibility::Private,

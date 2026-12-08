@@ -356,6 +356,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         ExprKind::Array(values) | ExprKind::List(values) | ExprKind::Tuple(values) => {
             values.iter_mut().collect()
         }
+        ExprKind::TypeApply(callee, _) => vec![callee.as_mut()],
         ExprKind::Interpolated(interpolation) => hole_values(interpolation),
         ExprKind::Integer(..)
         | ExprKind::BigInt(_)

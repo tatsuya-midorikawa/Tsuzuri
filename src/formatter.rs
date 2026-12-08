@@ -327,6 +327,12 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for function in &mut program.functions {
         Canonical::doc(&mut function.doc);
+        if let Some(first) = function.type_parameters.first() {
+            canonical.hints.first_type_params.insert(first.span.start);
+        }
+        for parameter in &mut function.type_parameters {
+            canonical.ident(parameter);
+        }
         for region in &mut function.regions {
             canonical.ident(region);
         }
@@ -460,6 +466,8 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
 struct Hints {
     prefixes: BTreeSet<usize>,
     type_headers: BTreeSet<usize>,
+    first_type_params: BTreeSet<usize>,
+    turbofish: BTreeSet<usize>,
     types: Vec<Span>,
     const_exprs: Vec<Span>,
     ends: BTreeMap<usize, usize>,
@@ -827,9 +835,22 @@ fn generic_tokens(tokens: &[crate::lexer::TokenWithTrivia], hints: &mut Hints) -
             } else if token.kind == TokenKind::Less
                 && (token.span.start < type_end
                     || index > 0
-                        && hints
+                        && (hints
                             .type_headers
-                            .contains(&tokens[index - 1].token.span.end))
+                            .contains(&tokens[index - 1].token.span.end)
+                            || tokens[index - 1].token.kind == TokenKind::DoubleColon
+                                && hints
+                                    .turbofish
+                                    .contains(&tokens[index - 1].token.span.start))
+                    || tokens
+                        .get(index + 1)
+                        .is_some_and(|t| hints.first_type_params.contains(&t.token.span.start))
+                    || (tokens
+                        .get(index + 1)
+                        .is_some_and(|t| t.token.kind == TokenKind::Const)
+                        && tokens.get(index + 2).is_some_and(|t| {
+                            hints.first_type_params.contains(&t.token.span.start)
+                        })))
             {
                 depth += 1;
                 true
@@ -866,6 +887,9 @@ fn spacing(
         return separated;
     }
     if matches!(current.kind, PathSep) || matches!(previous.kind, PathSep) {
+        return "";
+    }
+    if current.kind == DoubleColon && hints.turbofish.contains(&current.span.start) {
         return "";
     }
     // A type test `:? T` (A24): one space before its `:` except after an opening bracket or a
@@ -918,25 +942,26 @@ fn spacing(
         return if previous.kind == LeftBrace { "" } else { " " };
     }
     if matches!(current.kind, LeftParen | LeftBracket | LeftList)
-        && matches!(
-            previous.kind,
-            Ident(_)
-                | To
-                | Downto
-                | Integer(_)
-                | Float(_)
-                | String(_)
-                | ByteString(_)
-                | InterpolationEnd(_)
-                | Char(_)
-                | Utf8Char(_)
-                | True
-                | False
-                | RightParen
-                | RightBracket
-                | RightList
-                | RightBrace
-        )
+        && ((previous_generic && previous.kind == Greater)
+            || matches!(
+                previous.kind,
+                Ident(_)
+                    | To
+                    | Downto
+                    | Integer(_)
+                    | Float(_)
+                    | String(_)
+                    | ByteString(_)
+                    | InterpolationEnd(_)
+                    | Char(_)
+                    | Utf8Char(_)
+                    | True
+                    | False
+                    | RightParen
+                    | RightBracket
+                    | RightList
+                    | RightBrace
+            ))
     {
         return separated;
     }
@@ -1191,6 +1216,13 @@ impl Canonical {
             TypeFunction(receiver, member) => {
                 self.ident(receiver);
                 self.ident(member);
+            }
+            TypeApply(callee, arguments) => {
+                self.hints.turbofish.insert(callee.span.end);
+                self.expression(callee);
+                for argument in arguments.iter_mut() {
+                    self.ty(argument);
+                }
             }
             Block { bindings, result } => {
                 for binding in bindings {

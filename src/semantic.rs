@@ -744,7 +744,7 @@ fn define_declarations(
                 format!("extern def {shown}.{}", declared.text)
             } else {
                 format!(
-                    "{}{}def {shown}.{} :: {}",
+                    "{}{}def {shown}.{}{} :: {}",
                     function.origin.attribute_prefix(),
                     if constant {
                         "const "
@@ -754,6 +754,9 @@ fn define_declarations(
                         ""
                     },
                     declared.text,
+                    declaration.map_or_else(String::new, |d| {
+                        crate::docgen::parameters_text(&d.type_parameters)
+                    }),
                     declaration.map_or_else(
                         || function.signature.as_type().display(types),
                         |declaration| declaration_signature(declaration, function, types)
@@ -1044,7 +1047,7 @@ pub(super) fn collect(
                     12,
                     declaration.body.span,
                     format!(
-                        "{}{}def {shown}.{} :: {}",
+                        "{}{}def {shown}.{}{} :: {}",
                         function.origin.attribute_prefix(),
                         if declaration.constant {
                             "const "
@@ -1054,6 +1057,7 @@ pub(super) fn collect(
                             ""
                         },
                         function.name,
+                        crate::docgen::parameters_text(&declaration.type_parameters),
                         declaration_signature(declaration, function, &types)
                     ) + &crate::docgen::contract_lines(&declaration.contracts)
                         .into_iter()

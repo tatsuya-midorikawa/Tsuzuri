@@ -315,6 +315,7 @@ impl Parser<'_> {
             | ExprKind::List(_)
             | ExprKind::Interpolated(_) => true,
             ExprKind::Field(base, _)
+            | ExprKind::TypeApply(base, _)
             | ExprKind::Index(base, _)
             | ExprKind::Slice { value: base, .. }
             | ExprKind::MultiIndex {

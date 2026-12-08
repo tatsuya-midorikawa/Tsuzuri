@@ -447,6 +447,7 @@ impl StdRemap {
             | TypedExprKind::Static(_)
             | TypedExprKind::GenericInteger(..)
             | TypedExprKind::GenericFloat(_)
+            | TypedExprKind::ConstParam(_)
             | TypedExprKind::RaisedException
             | TypedExprKind::Reraise
             | TypedExprKind::DynDispatch { .. } => {}

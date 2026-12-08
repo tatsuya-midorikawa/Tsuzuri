@@ -2209,6 +2209,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             | K::Float(_)
             | K::Rational(_)
             | K::Bool(_)
+            | K::ConstParam(_)
             | K::Unit
             | K::Break
             | K::Continue
