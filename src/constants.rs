@@ -71,6 +71,7 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("String", "from_code_units") => Some("String.from_code_units"),
             ("String", "compare") => Some("String.compare"),
             ("String", "from_utf8") => Some("String.from_utf8"),
+            ("String", "from_utf8_lossy") => Some("String.from_utf8_lossy"),
             ("String", "is_well_formed") => Some("String.is_well_formed"),
             ("String", "to_well_formed") => Some("String.to_well_formed"),
             ("Utf8String", "length") => Some("Utf8String.length"),
@@ -82,7 +83,9 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("Utf8String", "from_bytes") => Some("Utf8String.from_bytes"),
             ("Utf8String", "as_bytes") => Some("Utf8String.as_bytes"),
             ("Utf8String", "is_valid") => Some("Utf8String.is_valid"),
+            ("Utf8String", "valid_up_to") => Some("Utf8String.valid_up_to"),
             ("Utf8String", "from_slice") => Some("Utf8String.from_slice"),
+            ("Utf8String", "from_slice_lossy") => Some("Utf8String.from_slice_lossy"),
             ("Utf8String", "decode_at") => Some("Utf8String.decode_at"),
             ("Utf8String", "compare") => Some("Utf8String.compare"),
             ("Utf8String", "from_string") => Some("Utf8String.from_string"),
@@ -132,6 +135,7 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
                 | "String.char_count"
                 | "String.chars"
                 | "String.from_utf8"
+                | "String.from_utf8_lossy"
                 | "String.is_well_formed"
                 | "String.to_well_formed"
                 | "clone_string"
@@ -140,7 +144,9 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
                 | "Utf8String.chars"
                 | "Utf8String.as_bytes"
                 | "Utf8String.is_valid"
+                | "Utf8String.valid_up_to"
                 | "Utf8String.from_slice"
+                | "Utf8String.from_slice_lossy"
                 | "Utf8String.from_string"
                 | "Utf8String.clone"
                 | "Unicode.property_ranges",

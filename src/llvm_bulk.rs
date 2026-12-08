@@ -66,8 +66,14 @@ impl FunctionEmitter<'_, '_> {
                 unreachable!()
             };
             let ty = self.ty(text);
-            let left = self.value(format!("load {ty}, ptr %arg0"));
-            let right = self.value(format!("load {ty}, ptr %arg1"));
+            let (left, right) = if instance.builtin == Utf8StringCompare {
+                ("%arg0".to_owned(), "%arg1".to_owned())
+            } else {
+                (
+                    self.value(format!("load {ty}, ptr %arg0")),
+                    self.value(format!("load {ty}, ptr %arg1")),
+                )
+            };
             let order = self.value(format!(
                 "call i32 @{}.compare({ty} {left}, {ty} {right})",
                 &ty[1..]
@@ -75,23 +81,62 @@ impl FunctionEmitter<'_, '_> {
             return self.value(format!("sext i32 {order} to i64"));
         }
         if instance.builtin == Utf8StringDecodeAt {
-            // (offset, text): the text comes last.
-            let text = self.value("load %tz.utf8string, ptr %arg1");
-            let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+            // (offset, text): the text comes last, passed directly as `%tz.utf8string`.
+            let length = self.value("extractvalue %tz.utf8string %arg1, 1");
             let valid = self.value(format!("icmp ult i64 %arg0, {length}"));
             self.guard(&valid, TrapKind::BoundsCheck);
-            let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+            let data = self.value("extractvalue %tz.utf8string %arg1, 0");
             return self.value(format!("call {{ i32, i64 }} @tz.string.decode_utf8(ptr {data}, i64 {length}, i64 %arg0, i1 false)"));
         }
         if instance.builtin == Utf8StringAsBytes {
             // The bytes of the text, lent as they are: the same pointer and length.
-            let text = self.value("load %tz.utf8string, ptr %arg0");
-            let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-            let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+            let data = self.value("extractvalue %tz.utf8string %arg0, 0");
+            let length = self.value("extractvalue %tz.utf8string %arg0, 1");
             let view = self.value(format!(
                 "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
             ));
             return self.value(format!("insertvalue %tz.array {view}, i64 {length}, 1"));
+        }
+        if matches!(
+            instance.builtin,
+            Utf8StringBorrowValidBytes | Utf8StringValidateDetail
+        ) {
+            // D32: clamp `[first, last]` into `0..=bytes.length` without trapping, then lend or validate.
+            let data = self.value("extractvalue %tz.array %arg2, 0");
+            let length = self.value("extractvalue %tz.array %arg2, 1");
+            let f_pos = self.value("icmp sgt i64 %arg0, 0");
+            let f0 = self.value(format!("select i1 {f_pos}, i64 %arg0, i64 0"));
+            let f_lt = self.value(format!("icmp slt i64 {f0}, {length}"));
+            let first = self.value(format!("select i1 {f_lt}, i64 {f0}, i64 {length}"));
+            let l_gt = self.value(format!("icmp sgt i64 %arg1, {first}"));
+            let l0 = self.value(format!("select i1 {l_gt}, i64 %arg1, i64 {first}"));
+            let l_lt = self.value(format!("icmp slt i64 {l0}, {length}"));
+            let last = self.value(format!("select i1 {l_lt}, i64 {l0}, i64 {length}"));
+            let ptr = self.value(format!("getelementptr i8, ptr {data}, i64 {first}"));
+            let span = self.value(format!("sub nsw i64 {last}, {first}"));
+            if instance.builtin == Utf8StringBorrowValidBytes {
+                let view = self.value(format!(
+                    "insertvalue %tz.utf8string zeroinitializer, ptr {ptr}, 0"
+                ));
+                return self.value(format!("insertvalue %tz.utf8string {view}, i64 {span}, 1"));
+            }
+            return self.value(format!(
+                "call {{ i64, i64 }} @tz.utf8string.validate_detail(ptr {ptr}, i64 {span})"
+            ));
+        }
+        if instance.builtin == Utf8StringFromSliceLossy {
+            let data = self.value("extractvalue %tz.array %arg0, 0");
+            let length = self.value("extractvalue %tz.array %arg0, 1");
+            return self.value(format!(
+                "call %tz.utf8string @tz.utf8string.from_slice_lossy(ptr {data}, i64 {length})"
+            ));
+        }
+        if instance.builtin == StringFromUtf8Lossy {
+            let data = self.value("extractvalue %tz.array %arg0, 0");
+            let length = self.value("extractvalue %tz.array %arg0, 1");
+            return self.value(format!(
+                "call %tz.string @tz.string.from_utf8_lossy(ptr {data}, i64 {length})"
+            ));
         }
         if instance.builtin == Utf8StringIsValid {
             let data = self.value("extractvalue %tz.array %arg0, 0");
@@ -137,14 +182,13 @@ impl FunctionEmitter<'_, '_> {
                 (data, length)
             } else {
                 // (first, last, text): the caller checked the character boundaries, and the range is checked here.
-                let text = self.value("load %tz.utf8string, ptr %arg2");
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let length = self.value("extractvalue %tz.utf8string %arg2, 1");
                 // Unsigned comparisons reject a negative position as well as one past the end.
                 let ordered = self.value("icmp ule i64 %arg0, %arg1");
                 let inside = self.value(format!("icmp ule i64 %arg1, {length}"));
                 let valid = self.value(format!("and i1 {ordered}, {inside}"));
                 self.guard(&valid, TrapKind::BoundsCheck);
-                let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+                let data = self.value("extractvalue %tz.utf8string %arg2, 0");
                 let from = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 %arg0"));
                 let count = self.value("sub i64 %arg1, %arg0");
                 (from, count)
@@ -1229,8 +1273,8 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn borrowed_element(&mut self, element: &Type, pointer: &str) -> String {
-        if matches!(element, Type::Array(_)) {
-            self.value(format!("load %tz.array, ptr {pointer}"))
+        if matches!(element, Type::Array(_) | Type::Utf8String) {
+            self.value(format!("load {}, ptr {pointer}", self.ty(element)))
         } else {
             pointer.to_owned()
         }

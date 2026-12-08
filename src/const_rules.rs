@@ -118,6 +118,7 @@ pub(super) enum ConstStdOp {
     Utf8StringSub,
     Utf8StringCharCount,
     Utf8StringChars,
+    Utf8StringValidUpTo,
     UnicodePropertyRanges,
 }
 
@@ -130,6 +131,7 @@ impl ConstStdOp {
             | Self::Utf8StringLength
             | Self::Utf8StringCharCount
             | Self::Utf8StringChars
+            | Self::Utf8StringValidUpTo
             | Self::UnicodePropertyRanges => 1,
             Self::StringDecodeAt => 2,
             Self::StringSlice | Self::StringSub | Self::Utf8StringSlice | Self::Utf8StringSub => 3,
@@ -153,6 +155,7 @@ pub(super) fn const_std_op(function: &CheckedFunction) -> Option<ConstStdOp> {
         ("Utf8String", "sub") => Some(ConstStdOp::Utf8StringSub),
         ("Utf8String", "char_count") => Some(ConstStdOp::Utf8StringCharCount),
         ("Utf8String", "chars") => Some(ConstStdOp::Utf8StringChars),
+        ("Utf8String", "valid_up_to") => Some(ConstStdOp::Utf8StringValidUpTo),
         ("Unicode", "property_ranges") => Some(ConstStdOp::UnicodePropertyRanges),
         _ => None,
     }
@@ -223,6 +226,9 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::Utf8StringAsBytes
             | Builtin::Utf8StringIsValid
             | Builtin::Utf8StringFromSlice
+            | Builtin::Utf8StringFromSliceLossy
+            | Builtin::StringFromUtf8Lossy
+            | Builtin::Utf8StringValidateDetail
             | Builtin::Utf8StringFromValidSlice
             | Builtin::Utf8StringFromValidBytes
             | Builtin::StringTryFromUtf8Slice
@@ -276,6 +282,8 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
             | Utf8StringAsBytes
             | Utf8StringIsValid
             | Utf8StringFromSlice
+            | Utf8StringFromSliceLossy
+            | StringFromUtf8Lossy
             | StringTryFromUtf8Slice
             | StringCompare
             | StringRfind
@@ -287,7 +295,9 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
             | StringRfind | Utf8StringCompare,
             1,
         )
-        | (Utf8StringFromValidSlice | StringFindFrom, 2) => Position::Place,
+        | (Utf8StringFromValidSlice | Utf8StringValidateDetail | StringFindFrom, 2) => {
+            Position::Place
+        }
         _ => Position::Value,
     }
 }
@@ -687,7 +697,7 @@ pub(super) fn validate_expr(
             | K::UnionPayload { value, .. }
             | K::BorrowOperand(value)
             | K::ReferenceOperand(value) => pending.push((value, Position::Place)),
-            K::Dereference(value) if value.ty.slice_element().is_some() && !value.ty.is_view() => {
+            K::Dereference(value) if value.ty.is_descriptor_ref() && !value.ty.is_view() => {
                 pending.push((value, Position::Place));
             }
             K::Borrow(value, false) | K::Dereference(value) => {
@@ -932,10 +942,14 @@ pub(super) fn validate_expr(
         // frozen before returning from the `const def`). A borrow of a place or a shared slice is
         // read through, so its reference type is not a standalone value.
         let shared_slice = !expression.ty.is_view()
-            && expression
+            && (expression
                 .ty
                 .slice_element()
-                .is_some_and(|element| value_type(element, types));
+                .is_some_and(|element| value_type(element, types))
+                || matches!(
+                    &expression.ty,
+                    Type::Reference(inner, false) if **inner == Type::Utf8String
+                ));
         let read_through = matches!(
             expression.kind,
             K::Borrow(..) | K::BorrowOperand(_) | K::Dereference(_) | K::ReferenceOperand(_)

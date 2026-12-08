@@ -207,7 +207,10 @@ const MODULES: &[(&str, Kind)] = &[
     ("Utf8Char", SingleArgument),
     (
         "Utf8String",
-        text(&["utf8string", "[utf8string]"], &["text", "parts"]),
+        text(
+            &["utf8string", "[utf8string]", "[]", "StreamDecoder", "Vec"],
+            &["text", "parts", "bytes", "decoder", "output"],
+        ),
     ),
     ("Vec", subject(&["Vec"])),
     ("WaitGroup", Exempt(BUILTIN_HANDLE)),

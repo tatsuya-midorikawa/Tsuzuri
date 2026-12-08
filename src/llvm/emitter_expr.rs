@@ -619,7 +619,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 | Type::Char
                 | Type::Utf8Char
                 | Type::FnPtr(_) => true,
-                Type::Reference(..) => local.ty.slice_element().is_none(),
+                Type::Reference(..) => !local.ty.is_descriptor_ref(),
                 Type::Handle(..) => !local.ty.needs_drop(&self.module.types()),
                 _ => false,
             }
@@ -1462,7 +1462,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn shared_array_deref(expression: &TypedExpr) -> Option<&TypedExpr> {
         match &expression.kind {
-            TypedExprKind::Dereference(reference) if reference.ty.slice_element().is_some() => {
+            TypedExprKind::Dereference(reference) | TypedExprKind::ReferenceOperand(reference)
+                if reference.ty.is_descriptor_ref() =>
+            {
                 Some(reference)
             }
             _ => None,
@@ -1635,12 +1637,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                             .unwrap()
                             .push((slot.clone(), value.ty.clone()));
                     }
-                    if matches!(value.ty, Type::Array(_)) {
+                    if expression.ty.is_descriptor_ref() {
                         return evaluated;
                     }
                     return slot;
                 }
-                if !mutable && matches!(value.ty, Type::Array(_)) {
+                if !mutable && matches!(value.ty, Type::Array(_) | Type::Utf8String) {
                     return self.expression_mode(value, false);
                 }
                 let slot = self.place(value);
@@ -2214,7 +2216,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
             }
             TypedExprKind::Dereference(value) | TypedExprKind::ReferenceOperand(value)
-                if value.ty.slice_element().is_some() =>
+                if value.ty.is_descriptor_ref() =>
             {
                 let view = self.expression_mode(value, false);
                 self.spill(&expression.ty, &view)
@@ -3447,7 +3449,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         operand: &TypedExpr,
         cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
     ) -> String {
-        if argument.ty.slice_element().is_some() {
+        if argument.ty.is_descriptor_ref() {
             if Self::is_place(operand) {
                 self.expression_mode(operand, false)
             } else {

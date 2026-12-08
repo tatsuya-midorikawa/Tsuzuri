@@ -16,11 +16,14 @@
 #define DECLARE(P) \
     extern int64_t P##_length8(const void *, uint64_t); \
     extern int64_t P##_valid_length8(const void *, uint64_t); \
+    extern int64_t P##_detail8(const void *, uint64_t, int64_t *); \
     extern int64_t P##_length16(const void *, uint64_t); \
     extern int P##_valid8(const void *, uint64_t); \
     extern uint64_t P##_decode(const void *, uint64_t, void **); \
     extern uint64_t P##_valid_decode(const void *, uint64_t, void **); \
     extern int64_t P##_try_decode(const void *, uint64_t, void **); \
+    extern uint64_t P##_lossy_decode16(const void *, uint64_t, void **); \
+    extern uint64_t P##_lossy_decode8(const void *, uint64_t, void **); \
     extern int64_t P##_latin1_valid_scan(const void *, uint64_t); \
     extern uint64_t P##_encode(const void *, uint64_t, void **); \
     extern uint64_t P##_repair(const void *, uint64_t, void **); \
@@ -48,6 +51,7 @@ extern int tsuzuri_cpu_valid_utf8_write(const uint8_t *, uint64_t, uint64_t, uin
 extern int64_t tsuzuri_cpu_utf16_to_utf8(const uint16_t *, uint64_t, uint8_t *);
 extern uint64_t tsuzuri_cpu_features(void);
 extern int tsuzuri_cpu_utf8_validate(const uint8_t *, uint64_t);
+extern int64_t tsuzuri_cpu_utf8_detail(const uint8_t *, uint64_t, int64_t *);
 extern uint64_t test_cpu8_probes(void), test_cpu8_starts(void), test_cpu8_width(void);
 extern uint64_t test_cpu16_probes(void), test_cpu16_starts(void), test_cpu16_width(void);
 extern uint64_t c_encode(const void *, uint64_t, void **);
@@ -70,10 +74,23 @@ static int check8(const uint8_t *p, uint64_t n, int convert) {
     int64_t expected = r_length8(p, n);
     if (v_length8(p, n) != expected) return 1;
     if (v_valid8(p, n) != (expected >= 0) || r_valid8(p, n) != (expected >= 0)) return 34;
+    int64_t v_code = 0, r_code = 0;
+    int64_t v_up = v_detail8(p, n, &v_code), r_up = r_detail8(p, n, &r_code);
+    if (v_up != r_up || v_code != r_code || (v_code == 0) != (expected >= 0)) return 101;
 #ifndef __wasm__
+    int64_t cpu_code = 0;
     if (tsuzuri_cpu_utf8_validate(p,n) != (expected >= 0)) return 40;
+    if (tsuzuri_cpu_utf8_detail(p, n, &cpu_code) != r_up || cpu_code != r_code) return 102;
     if (tsuzuri_cpu_utf8_to_utf16(p, n, 0) != expected) return 2;
 #endif
+    if (convert) {
+        void *l8v = 0, *l8r = 0, *l16v = 0, *l16r = 0;
+        uint64_t n8v = v_lossy_decode8(p, n, &l8v), n8r = r_lossy_decode8(p, n, &l8r);
+        uint64_t n16v = v_lossy_decode16(p, n, &l16v), n16r = r_lossy_decode16(p, n, &l16r);
+        int lossy_ok = n8v == n8r && n16v == n16r && equal_bytes(l8v, l8r, n8r) && equal_bytes(l16v, l16r, n16r * 2);
+        test_drop(l8v); test_drop(l8r); test_drop(l16v); test_drop(l16r);
+        if (!lossy_ok) return 103;
+    }
     if (expected < 0) {
         void *ta = 0, *tb = 0;
         uint64_t tcalls = test_calls(), tbytes = test_bytes();

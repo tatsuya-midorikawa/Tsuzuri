@@ -128,7 +128,7 @@ pub(super) fn stack_size(ty: &Type, module: &CheckedModule) -> usize {
         0
     };
     match ty {
-        Type::Reference(..) if ty.slice_element().is_some() => 16,
+        Type::Reference(..) if ty.is_descriptor_ref() => 16,
         Type::Record(id, arguments) => {
             fields(&mut module.types().record_fields(*id, arguments).iter()).saturating_add(flag)
         }

@@ -3328,6 +3328,19 @@ impl<'a> Run<'a, '_> {
                 self.charge(1 + items.len(), span)?;
                 self.aggregate_array(template, items)
             }
+            Op::Utf8StringValidUpTo => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                self.charge(1 + bytes.len(), span)?;
+                let up_to = match std::str::from_utf8(&bytes) {
+                    Ok(_) => bytes.len() as i64,
+                    Err(err) => err.valid_up_to() as i64,
+                };
+                Ok(EvalValue::leaf(TypedExprKind::Int(up_to as u128), template))
+            }
             Op::StringDecodeAt => {
                 let [offset_val, text_val] =
                     <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
@@ -3725,6 +3738,69 @@ impl<'a> Run<'a, '_> {
                     TypedExprKind::Bool(std::str::from_utf8(&bytes).is_ok()),
                     template,
                 ))
+            }
+            Utf8StringValidateDetail => {
+                let [first, last, v] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(TypedExprKind::Int(first_raw)), Some(TypedExprKind::Int(last_raw))) = (
+                    first.as_expr().map(|e| &e.kind),
+                    last.as_expr().map(|e| &e.kind),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                let len = bytes.len() as i64;
+                let f = ((*first_raw as i64).max(0)).min(len) as usize;
+                let l = ((*last_raw as i64).max(f as i64)).min(len) as usize;
+                let sub = &bytes[f..l];
+                self.charge(1 + sub.len(), span)?;
+                let (up_to, code) = match std::str::from_utf8(sub) {
+                    Ok(_) => (sub.len() as i64, 0i64),
+                    Err(err) => (
+                        err.valid_up_to() as i64,
+                        err.error_len().map_or(-1i64, |n| n as i64),
+                    ),
+                };
+                let i64_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::I64,
+                    span,
+                };
+                self.aggregate_tuple(
+                    template,
+                    vec![
+                        EvalValue::leaf(TypedExprKind::Int(up_to as u128), &i64_tpl),
+                        EvalValue::leaf(TypedExprKind::Int((code as i128) as u128), &i64_tpl),
+                    ],
+                )
+            }
+            Utf8StringFromSliceLossy | StringFromUtf8Lossy => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                let lossy = String::from_utf8_lossy(&bytes).into_owned();
+                if instance.builtin == Utf8StringFromSliceLossy {
+                    self.charge(1 + lossy.len(), span)?;
+                    Ok(EvalValue::leaf(
+                        TypedExprKind::String(StringLiteral::Utf8(lossy)),
+                        template,
+                    ))
+                } else {
+                    let units: Vec<u16> = lossy.encode_utf16().collect();
+                    if units.len() > 9_007_199_254_740_991 {
+                        return Err(trapped(span, "string length exceeds limit"));
+                    }
+                    self.charge(1 + units.len(), span)?;
+                    Ok(EvalValue::leaf(
+                        TypedExprKind::String(StringLiteral::Utf16(units)),
+                        template,
+                    ))
+                }
             }
             Utf8StringFromBytes | Utf8StringFromSlice | Utf8StringFromValidBytes => {
                 let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;

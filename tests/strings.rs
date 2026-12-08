@@ -1504,3 +1504,423 @@ test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid 
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// D32: `Utf8String.Error`, `valid_up_to`, zero-copy `try_borrow` and `validate`, WHATWG/Unicode D93b
+/// `from_slice_lossy` and `String.from_utf8_lossy`, and 4-byte `StreamDecoder` (`decode_step`, `push_lossy`,
+/// `finish_lossy`).
+#[test]
+fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+
+    for (bad, code) in [
+        // Private primitives rejected outside std Utf8String
+        (
+            "let b = \"hi\"B\nUtf8String.__validate_detail 0 2 (ref b)",
+            "E1022",
+        ),
+        (
+            "let b = \"hi\"B\nUtf8String.__borrow_valid_bytes 0 2 (ref b)",
+            "E1022",
+        ),
+        // StreamDecoder is opaque (E1022)
+        (
+            "let d = Utf8String.StreamDecoder { packed: 99i32u }\nd",
+            "E1022",
+        ),
+        ("let d = Utf8String.empty_decoder ()\nd.packed", "E1022"),
+        // E1013 borrow escape from local buffer via try_borrow, validate, and decode_step
+        (
+            "def f :: unit -> Maybe<ref utf8string>\nfn f _u =\n    let b: [ubyte] = [0x61, 0x62]\n    Utf8String.try_borrow (ref b)",
+            "E1013",
+        ),
+        (
+            "def f :: unit -> Result<ref utf8string, Utf8String.Error>\nfn f _u =\n    let b: [ubyte] = [0x61, 0x62]\n    Utf8String.validate (ref b)",
+            "E1013",
+        ),
+        (
+            "def f { r } :: ref { r } [ubyte] -> Utf8String.StreamStep { r }\nfn f _outer =\n    let b: [ubyte] = [0x61]\n    Utf8String.decode_step false (ref b) (Utf8String.empty_decoder ())",
+            "E1013",
+        ),
+        // E1014 mutation while borrowed view is live
+        (
+            "let mut b: [ubyte] = [0x61, 0x62]\nlet r = Utf8String.validate (ref b)\nb = [0x63]\nmatch r with | Result.Ok s -> s.length | Result.Error e -> e.valid_up_to",
+            "E1014",
+        ),
+        (
+            "let mut b: [ubyte] = [0x61, 0x62]\nlet m = Utf8String.try_borrow (ref b)\nArray.write 0 0x63ubyte (ref mut b)\nmatch m with | Maybe.Some s -> s.length | Maybe.None -> 0",
+            "E1014",
+        ),
+        (
+            "let mut b: [ubyte] = [0x61, 0x62]\nlet st = Utf8String.decode_step false (ref b) (Utf8String.empty_decoder ())\nb = [0x63]\nst.valid.length",
+            "E1014",
+        ),
+        // Lossy constructors allocate, so @no_alloc rejects them
+        (
+            "@no_alloc\ndef f :: ref [ubyte] -> utf8string\nfn f b = Utf8String.from_slice_lossy b\n0",
+            "E1031",
+        ),
+        (
+            "@no_alloc\ndef f :: ref [ubyte] -> string\nfn f b = String.from_utf8_lossy b\n0",
+            "E1031",
+        ),
+    ] {
+        rejects(bad, code);
+    }
+
+    // Zero-alloc / no-copy / no-trap / terminates / pure contracts hold on all non-allocating APIs!
+    accepts(
+        r#"
+@no_alloc @no_copy @no_trap @terminates
+pure def inspect_all :: ref [ubyte] -> i64
+fn inspect_all bytes =
+    let up = Utf8String.valid_up_to bytes
+    let n1 = match Utf8String.try_borrow bytes with | Maybe.Some s -> s.length | Maybe.None -> -1
+    let n2 = match Utf8String.validate bytes with | Result.Ok s -> s.length | Result.Error e -> e.valid_up_to
+    let dec = Utf8String.empty_decoder ()
+    let step = Utf8String.decode_step false bytes dec
+    let pend = if Utf8String.decoder_has_pending step.decoder then 1 else 0
+    up + n1 + n2 + step.valid.length + pend
+let sample = "hello"B
+inspect_all (ref sample)
+"#,
+    );
+
+    let source = r#"
+const CONST_UP_TO_DIRECT: i64 = Utf8String.valid_up_to [0x61ubyte, 0xFFubyte]
+const CONST_UP_TO_PIPED: i64 = [0x61ubyte, 0x62ubyte, 0xE6ubyte, 0x97ubyte] |> Utf8String.valid_up_to
+const CONST_U8_LOSSY: utf8string = Utf8String.from_slice_lossy [0xE4ubyte, 0xB8ubyte, 0x41ubyte]
+const CONST_STR_LOSSY: string = String.from_utf8_lossy [0xEDubyte, 0xA0ubyte, 0x80ubyte]
+
+const def const_fn_lossy :: [ubyte] -> (i64 * utf8string * string)
+fn const_fn_lossy bytes =
+    (Utf8String.valid_up_to (ref bytes), Utf8String.from_slice_lossy (ref bytes), String.from_utf8_lossy (ref bytes))
+
+const CONST_FN_RES: (i64 * utf8string * string) = const_fn_lossy [0xE0ubyte, 0x80ubyte, 0x7Aubyte]
+
+// Helper returning zero-copy Result<ref utf8string, Error> of a subslice across stack frames!
+def validate_subslice :: own i64 -> own i64 -> ref [ubyte] -> Result<ref utf8string, Utf8String.Error>
+fn validate_subslice first last packet =
+    Utf8String.validate (ref packet[first ..< last])
+
+def try_borrow_subslice :: own i64 -> own i64 -> ref [ubyte] -> Maybe<ref utf8string>
+fn try_borrow_subslice first last packet =
+    Utf8String.try_borrow (ref packet[first ..< last])
+
+def eq :: own i64 -> own i64 -> unit
+fn eq a b = Test.equal (ref a) (ref b)
+
+def stream_via_step :: ref [ubyte] -> own i64 -> (utf8string * bool * i64)
+fn stream_via_step data width =
+    let mut dec = Utf8String.empty_decoder ()
+    let mut had_err = false
+    let mut step_allocs = 0
+    let mut out: Vec<ubyte> = Vec.with_capacity 16
+    let mut offset = 0
+    let mut finished = false
+    while !finished do
+        let next = if offset + width < data.length then offset + width else data.length
+        let eof = next == data.length
+        let chunk = ref data[offset ..< next]
+        let mut pos = 0
+        while true do
+            let rem = ref chunk[pos ..< chunk.length]
+            if rem.length == 0 && (!eof || !(Utf8String.decoder_has_pending dec)) then
+                break
+            let snap = Alloc.snapshot ()
+            let step = Utf8String.decode_step eof rem dec
+            let used = Alloc.since snap
+            step_allocs = step_allocs + used.allocs
+            dec = step.decoder
+            if step.malformed then had_err = true
+            match step.prefix with
+            | Maybe.Some ch ->
+                let s = to_string ch
+                let u8s = Utf8String.from_string (ref s)
+                Vec.extend_slice (Utf8String.as_bytes (ref u8s)) (ref mut out)
+            | Maybe.None -> ()
+            if step.valid.length > 0 then
+                Vec.extend_slice (Utf8String.as_bytes step.valid) (ref mut out)
+            pos = pos + step.consumed
+            if pos == chunk.length && (!eof || !(Utf8String.decoder_has_pending dec)) then
+                break
+        offset = next
+        if eof then finished = true
+    (Maybe.get (Utf8String.from_bytes (Vec.to_array out)), had_err, step_allocs)
+
+test "const evaluation, valid_up_to, and error_len distinguish incomplete EOF from maximal subparts" =
+    eq 1 CONST_UP_TO_DIRECT
+    eq 2 CONST_UP_TO_PIPED
+    eq 1 (Utf8String.valid_up_to [0x61ubyte, 0xE4ubyte, 0xB8ubyte, 0x41ubyte])
+    Test.is_true (CONST_U8_LOSSY == u8"\u{FFFD}A")
+    Test.is_true (CONST_STR_LOSSY == "\u{FFFD}\u{FFFD}\u{FFFD}")
+    match CONST_FN_RES with
+    | (u, u8s, s16) ->
+        eq 0 u
+        Test.is_true (u8s == u8"\u{FFFD}\u{FFFD}z" && s16 == "\u{FFFD}\u{FFFD}z")
+
+    // Parallel.map_ref lending descriptor `ref utf8string` on both Native and WASM:
+    let words = [u8"hello", u8"日本語", u8""]
+    let mapped = Parallel.map_ref (\s -> s.length) (ref words)
+    eq 3 mapped.length
+    eq 5 mapped[0]
+    eq 9 mapped[1]
+    eq 0 mapped[2]
+
+    // UTF-8 interpolation `u8$"..."` with owned, borrowed, and padded `utf8string` holes:
+    let interp_owned = u8"日本語"
+    let raw_view_bytes = "view"B
+    let interp_borrowed = Maybe.get (Utf8String.try_borrow (ref raw_view_bytes))
+    let interp = u8$"[{interp_owned}|{interp_borrowed}|{interp_owned:*>5}]"
+    Test.is_true (interp == u8"[日本語|view|**日本語]")
+
+    // `match ref mut` with `when` guard on `utf8string` payload (single-arm and multi-alternative):
+    let mut m_hit: Maybe<utf8string> = Maybe.Some u8"hello"
+    match ref mut m_hit with
+    | Maybe.Some s when Utf8String.length s == 5 -> deref s = u8"updated"
+    | _ -> ()
+    Test.is_true (m_hit == Maybe.Some u8"updated")
+
+    let mut m_miss: Maybe<utf8string> = Maybe.Some u8"hi"
+    match ref mut m_miss with
+    | Maybe.Some s when s.length > 10 -> deref s = u8"bad"
+    | _ -> ()
+    Test.is_true (m_miss == Maybe.Some u8"hi")
+
+    let mut r_or: Result<utf8string, utf8string> = Result.Error u8"err!"
+    match ref mut r_or with
+    | (Result.Ok s | Result.Error s) when s.length == 4 -> deref s = u8"fixed"
+    | _ -> ()
+    Test.is_true (r_or == Result.Error u8"fixed")
+
+    // Multi-byte valid sequences cut at 1B, 2B, 3B across SIMD window boundaries (0, 15, 16, 31, 32, 64):
+    let emoji4: [ubyte] = [0xF0, 0x9F, 0x98, 0x80]
+    for pad in [0, 1, 15, 16, 31, 32, 33, 64] do
+        for cut in [1, 2, 3] do
+            let buf = new [ubyte](pad + cut, \i -> if i < pad then 0x61ubyte else emoji4[i - pad])
+            eq pad (Utf8String.valid_up_to (ref buf))
+            match Utf8String.validate (ref buf) with
+            | Result.Ok _ -> Test.is_true false
+            | Result.Error e ->
+                eq pad e.valid_up_to
+                Test.is_true (Maybe.is_none (ref e.error_len))
+        // Definite invalid maximal subparts of length 1, 2, 3 followed by 'Z':
+        let bad1 = new [ubyte](pad + 3, \i -> if i < pad then 0x61ubyte elif i == pad then 0xE0ubyte elif i == pad + 1 then 0x80ubyte else 0x5Aubyte)
+        let bad2 = new [ubyte](pad + 3, \i -> if i < pad then 0x61ubyte elif i == pad then 0xE4ubyte elif i == pad + 1 then 0xB8ubyte else 0x5Aubyte)
+        let bad3 = new [ubyte](pad + 4, \i -> if i < pad then 0x61ubyte elif i == pad then 0xF0ubyte elif i == pad + 1 then 0x9Fubyte elif i == pad + 2 then 0x98ubyte else 0x5Aubyte)
+        match Utf8String.validate (ref bad1) with
+        | Result.Error e ->
+            eq pad e.valid_up_to
+            eq 1 (Maybe.default_value (-1) e.error_len)
+        | _ -> Test.is_true false
+        match Utf8String.validate (ref bad2) with
+        | Result.Error e ->
+            eq pad e.valid_up_to
+            eq 2 (Maybe.default_value (-1) e.error_len)
+        | _ -> Test.is_true false
+        match Utf8String.validate (ref bad3) with
+        | Result.Error e ->
+            eq pad e.valid_up_to
+            eq 3 (Maybe.default_value (-1) e.error_len)
+        | _ -> Test.is_true false
+
+test "zero-copy validate and try_borrow allocate zero bytes and cross stack frames safely" =
+    let raw = "prefix:{\"k\":42}:suffix"B
+    let packet = Array.copy (ref raw)
+    let bad_pkt: [ubyte] = [0xFF, 0x61]
+    let snap = Alloc.snapshot ()
+    let v1 = validate_subslice 7 15 (ref packet)
+    let b1 = try_borrow_subslice 0 6 (ref packet)
+    let v_bad = validate_subslice 0 2 (ref bad_pkt)
+    let used = Alloc.since snap
+    eq 0 used.allocs
+    eq 0 used.frees
+    Test.is_true (Result.is_error (ref v_bad))
+    match (v1, b1) with
+    | (Result.Ok json_view, Maybe.Some head_view) ->
+        Test.is_true (head_view == u8"prefix" && json_view == u8"{\"k\":42}")
+        let parsed = Result.get (Json.parse json_view)
+        let dumped = Json.to_utf8string (ref parsed)
+        Test.is_true (String.from_utf8 (ref dumped) == "{\"k\":42}")
+    | _ -> Test.is_true false
+
+test "WHATWG D93b lossy replacement and chunked StreamDecoder agree at 1B, 3B, 7B, and 16B steps" =
+    let c1: [ubyte] = [0xE0, 0x80]
+    let c2: [ubyte] = [0xED, 0xA0, 0x80]
+    let c3: [ubyte] = [0xE4, 0xB8, 0x41]
+    let c4: [ubyte] = [0xF0, 0x9F, 0x98, 0x41]
+    let c5: [ubyte] = [0xF4, 0x90, 0x80, 0x80]
+    Test.is_true (String.from_utf8_lossy (ref c1) == "\u{FFFD}\u{FFFD}")
+    Test.is_true (String.from_utf8_lossy (ref c2) == "\u{FFFD}\u{FFFD}\u{FFFD}")
+    Test.is_true (String.from_utf8_lossy (ref c3) == "\u{FFFD}A")
+    Test.is_true (String.from_utf8_lossy (ref c4) == "\u{FFFD}A")
+    Test.is_true (String.from_utf8_lossy (ref c5) == "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}")
+    Test.is_true (Utf8String.from_slice_lossy (ref c2) == u8"\u{FFFD}\u{FFFD}\u{FFFD}")
+
+    // Mixed valid + invalid corpus and valid-only corpus across 1B, 3B, 7B, 16B chunk boundaries:
+    let pat = u8"abcé日本語😀!"
+    let valid_corpus = Utf8String.to_bytes (Utf8String.repeat 15 (ref pat))
+    let mixed_corpus: [ubyte] = [
+        0x61, 0xC3, 0xA9, 0xE6, 0x97, 0xA5, 0xF0, 0x9F, 0x98, 0x80,
+        0xE0, 0x80, 0xED, 0xA0, 0x80, 0xE4, 0xB8, 0x41, 0xF0, 0x9F, 0x98, 0x42,
+        0xC0, 0xAF, 0xFF, 0x6F, 0x6B, 0xF0, 0x9F
+    ]
+    for width in [1, 3, 7, 16] do
+        match stream_via_step (ref valid_corpus) width with
+        | (text, had_err, step_allocs) ->
+            eq 0 step_allocs
+            Test.is_true (!had_err && text == Utf8String.from_slice_lossy (ref valid_corpus))
+        match stream_via_step (ref mixed_corpus) width with
+        | (text, had_err, step_allocs) ->
+            eq 0 step_allocs
+            Test.is_true (had_err && text == Utf8String.from_slice_lossy (ref mixed_corpus))
+            Test.is_true (String.from_utf8 (ref text) == String.from_utf8_lossy (ref mixed_corpus))
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for form in [StringForm::Utf16, StringForm::Compact] {
+        for wasm in [false, true] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm,
+                wasm_simd128: wasm,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
+            assert!(llvm::duplicate_declarations(&ir).is_empty());
+            assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("d32-compact-utf8-lossy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for args in [
+        &["test", "-O0"][..],
+        &["test", "-O3"][..],
+        &[
+            "test",
+            "--target",
+            "wasm32",
+            "--wasm-max-memory",
+            "64MiB",
+            "-O3",
+        ][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn utf8string_anchor_read_and_parallel_map_ref_descriptor_regression() {
+    use std::path::Path;
+    use std::process::Command;
+
+    let source = r#"
+test "Anchor.read, Anchor.read_shared, RwMutex.with_read, and Parallel.map_ref lend ref utf8string descriptors" =
+    let owned = Anchor.create u8"日本語!"
+    let tok = Anchor.token (ref owned)
+    let r1 = Anchor.read (\(s: ref utf8string) -> s.length + ((Utf8String.as_bytes s)[0] as i64)) tok
+    Test.equal (ref (Result.Ok (10 + 0xE6))) (ref r1)
+
+    let shared = Anchor.create_shared u8"hello"
+    let stok = Anchor.shared_token (ref shared)
+    let r2 = Anchor.read_shared (\(s: ref utf8string) -> s.length + ((Utf8String.as_bytes s)[4] as i64)) stok
+    Test.equal (ref (Result.Ok (5 + 0x6F))) (ref r2)
+
+    let rw = RwMutex.create u8"abc"
+    let r3 = RwMutex.with_read (ref rw) (\s -> s.length)
+    Test.equal (ref 3) (ref r3)
+
+    let items = [u8"alpha", u8"β", u8"γδ"]
+    let lens = Parallel.map_ref (\s -> s.length) (ref items)
+    Test.equal (ref [5, 2, 4]) (ref lens)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "d32-anchor-parallel-compact-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["test", opt])
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {opt} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

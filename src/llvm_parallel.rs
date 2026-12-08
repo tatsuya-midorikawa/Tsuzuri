@@ -400,11 +400,7 @@ impl FunctionEmitter<'_, '_> {
                         loaded[2]
                     ));
                     if kernel.operation == Builtin::ParallelMapRef {
-                        let value = if matches!(kernel.input, Type::Array(_)) {
-                            emitter.value(format!("load %tz.array, ptr {pointer}"))
-                        } else {
-                            pointer
-                        };
+                        let value = emitter.borrowed_element(kernel.input, &pointer);
                         (
                             Type::Reference(Box::new(kernel.input.clone()), false),
                             value,

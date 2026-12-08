@@ -1003,7 +1003,11 @@ pub(in crate::llvm) fn emit_display(instance: &BuiltinInstance, module: &Checked
     let ty = &instance.types[0];
     let value_type = llvm_type(ty, module);
     let borrowed = instance.builtin == Builtin::Display;
-    let parameter = if borrowed { "ptr" } else { &value_type };
+    let parameter = if borrowed && *ty != Type::Utf8String {
+        "ptr"
+    } else {
+        &value_type
+    };
     let mut globals = String::new();
     let mut body = String::new();
     match ty {
@@ -1034,12 +1038,7 @@ pub(in crate::llvm) fn emit_display(instance: &BuiltinInstance, module: &Checked
                ret %tz.string %r\n",
         ),
         Type::Utf8String => {
-            let value = if borrowed {
-                body.push_str("  %s = load %tz.utf8string, ptr %x\n");
-                "%s"
-            } else {
-                "%x"
-            };
+            let value = "%x";
             let _ = writeln!(
                 body,
                 "  %data = extractvalue %tz.utf8string {value}, 0\n\

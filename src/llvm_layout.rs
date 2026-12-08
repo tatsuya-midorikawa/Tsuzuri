@@ -258,7 +258,7 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
                 (16, 8)
             }
         }
-        Type::Reference(..) if ty.slice_element().is_some() => (16, 8),
+        Type::Reference(..) if ty.is_descriptor_ref() => (16, 8),
         Type::Reference(..) | Type::Handle(..) | Type::FnPtr(_) | Type::Shared(..) => {
             if lower {
                 (4, 4)
@@ -377,10 +377,9 @@ fn niche_layout(
     };
     let niche = match payload {
         Type::String | Type::Utf8String | Type::Array(_) => Niche::NegativeLength,
+        Type::Reference(inner, false) if **inner == Type::Utf8String => Niche::NegativeLength,
         // A reference to a slice is a pointer and a length, which is not this niche.
-        Type::Reference(..) if payload.slice_element().is_none() && !webassembly() => {
-            Niche::NullPointer
-        }
+        Type::Reference(..) if !payload.is_descriptor_ref() && !webassembly() => Niche::NullPointer,
         // NS01: native extern handles are non-null, so Maybe<H> is a single ptr with null = None.
         Type::Handle(..) if !webassembly() => Niche::NullPointer,
         Type::Function(..) | Type::Once(_) => Niche::NullDescriptor,

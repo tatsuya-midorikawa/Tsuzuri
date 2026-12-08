@@ -123,6 +123,17 @@ const utf8Layouts = [
   [1, 8, 0], [1, 16, 17], [2, 5, 0], [2, 11, 40], [3, 4, 0], [3, 8, 17],
 ];
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+const lossyUtf8 = new TextDecoder("utf-8", { fatal: false });
+function fnv16(text) {
+  let h = 14695981039346656037n;
+  for (let i = 0; i < text.length; ++i) {
+    const u = BigInt(text.charCodeAt(i));
+    h = ((h ^ (u & 255n)) * 1099511628211n) & ((1n << 64n) - 1n);
+    h = ((h ^ (u >> 8n)) * 1099511628211n) & ((1n << 64n) - 1n);
+  }
+  const signed = BigInt.asIntN(64, h);
+  return signed === -1n ? -2n : signed;
+}
 const utf8Cases = [];
 for (const [fill, count, suffix] of utf8Layouts) {
   for (const vector of utf8Vectors) {
@@ -132,8 +143,9 @@ for (const [fill, count, suffix] of utf8Layouts) {
     let valid = true;
     try { strictUtf8.decode(bytes); } catch { valid = false; }
     const packed = vector.reduce((sum, byte, index) => sum | (BigInt(byte) << BigInt(8 * index)), 0n);
-    utf8Cases.push(["utf8_validity", [BigInt(fill), BigInt(count), packed, BigInt(vector.length), BigInt(suffix)],
-      valid ? 7n : 0n]);
+    const args = [BigInt(fill), BigInt(count), packed, BigInt(vector.length), BigInt(suffix)];
+    utf8Cases.push(["utf8_validity", args, valid ? 7n : 0n]);
+    utf8Cases.push(["utf8_lossy_hash", args, fnv16(lossyUtf8.decode(bytes))]);
   }
 }
 assert.ok(utf8Cases.some(([, , expected]) => expected === 7n) && utf8Cases.some(([, , expected]) => expected === 0n));

@@ -311,3 +311,50 @@ fn utf8_validity fill count packed length suffix =
         | Maybe.Some _ -> 4
         | Maybe.None -> 0
     valid + copied + owned
+
+def stream_lossy_chunked :: ref [ubyte] -> own i64 -> utf8string
+fn stream_lossy_chunked bytes step_size =
+    let mut dec = Utf8String.empty_decoder ()
+    let _was_pending = Utf8String.decoder_has_pending dec
+    let mut out: Vec<ubyte> = Vec.with_capacity bytes.length
+    let mut pos = 0
+    while pos < bytes.length do
+        let next = if pos + step_size < bytes.length then pos + step_size else bytes.length
+        Utf8String.push_lossy (ref mut dec) (ref bytes[pos ..< next]) (ref mut out)
+        pos = next
+    Utf8String.finish_lossy dec (ref mut out)
+    Maybe.get (Utf8String.from_bytes (Vec.to_array out))
+
+// D32: FNV-1a 64-bit hash of UTF-16 code units of `String.from_utf8_lossy`, returning -1 if any of
+// `from_slice_lossy`, `StreamDecoder` (1B and 7B chunks), `validate`, `try_borrow`, or `valid_up_to` disagrees.
+export def utf8_lossy_hash :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn utf8_lossy_hash fill count packed length suffix =
+    let bytes = utf8_input fill count packed length suffix
+    let u8_lossy = Utf8String.from_slice_lossy (ref bytes)
+    let u16_lossy = String.from_utf8_lossy (ref bytes)
+    let s1 = stream_lossy_chunked (ref bytes) 1
+    let s7 = stream_lossy_chunked (ref bytes) 7
+    let up_to = Utf8String.valid_up_to (ref bytes)
+    let is_ok = Utf8String.is_valid (ref bytes)
+    let val_ok =
+        match Utf8String.validate (ref bytes) with
+        | Result.Ok view -> is_ok && up_to == bytes.length && utf8_same view (ref bytes)
+        | Result.Error err ->
+            !is_ok && err.valid_up_to == up_to && up_to >= 0 && up_to < bytes.length
+                && Utf8String.is_valid (ref bytes[0 ..< up_to])
+    let bor_ok =
+        match Utf8String.try_borrow (ref bytes) with
+        | Maybe.Some view -> is_ok && utf8_same view (ref bytes)
+        | Maybe.None -> !is_ok
+    if !(val_ok && bor_ok && s1 == u8_lossy && s7 == u8_lossy && String.from_utf8 (ref u8_lossy) == u16_lossy && Utf8String.from_string (ref u16_lossy) == u8_lossy) then
+        -1
+    else
+        let mut h = 14695981039346656037i64u
+        let mut i = 0
+        while i < u16_lossy.length do
+            let u = u16_lossy[i] as i64u
+            h = ((h ^^^ (u &&& 255i64u)) * 1099511628211i64u)
+            h = ((h ^^^ (u >>> 8i64u)) * 1099511628211i64u)
+            i = i + 1
+        let signed = h as i64
+        if signed == -1 then -2 else signed

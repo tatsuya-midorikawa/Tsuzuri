@@ -792,3 +792,25 @@ fn main_len = TotalLen
         assert!(ir.contains("ret i64 12"), "wasm={wasm}\n{ir}");
     }
 }
+
+#[test]
+fn const_eval_utf8_valid_up_to_direct_piped_and_const_def() {
+    let source = r#"
+const Direct: i64 = Utf8String.valid_up_to [0x61ubyte, 0xFFubyte]
+const Piped: i64 = [0x61ubyte, 0x62ubyte, 0xE6ubyte, 0x97ubyte] |> Utf8String.valid_up_to
+const AllOk: i64 = "hello"B |> Utf8String.valid_up_to
+const def check_bytes :: [ubyte] -> i64
+fn check_bytes bs = Utf8String.valid_up_to (ref bs) + ((ref bs) |> Utf8String.valid_up_to)
+const ViaDef: i64 = check_bytes [0xC3ubyte, 0xA9ubyte, 0xE0ubyte, 0x80ubyte]
+const Total: i64 = Direct * 1000 + Piped * 100 + AllOk * 10 + ViaDef
+export def total_up_to :: i64
+fn total_up_to = Total
+"#;
+    let module = analyze_with_edition(source, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    // Direct = 1, Piped = 2, AllOk = 5, ViaDef = 2 + 2 = 4 -> 1254
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(ir.contains("ret i64 1254"), "wasm={wasm}\n{ir}");
+    }
+}

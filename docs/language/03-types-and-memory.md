@@ -590,19 +590,27 @@ UTF-8 バイト順序は Unicode スカラー値の昇順と完全に一致し�
 スタック上や静的バイナリ領域に配置されたデータに対して適用する場合は、事前に通常のヒープ昇格処理が行われます。なお、これらはデータ構造の表現を変換するのみであり、内部の文字エンコーディング変換を行うものではありません。
 ただし `TSUZURI_STRINGS=compact` で内部が Latin-1 の文字列を `String.to_code_units` へ渡す場合と、全要素が 0xFF 以下の配列を `String.from_code_units` へ渡す場合は、全単位を広げる（バッファを `realloc` で 2 倍にして、その場で広げる。伸ばせなければ新しいバッファへ移る）・狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になります（結果の値は変わりません）。
 
-`[ubyte]` を消費せずに検証・複製する API と、`utf8string` のバイト列を複製せずに借りる API もあります（D19）。
+`[ubyte]` を消費せずに検証・借用・複製・置換する API と、`utf8string` のバイト列を複製せずに借りる API、およびチャンク跨ぎストリーミングデコーダがあります（D19・D32）。
 
-| 借用・非消費検証 API | 型シグネチャおよび仕様契約 |
+| 借用・非消費検証・Lossy 置換・ストリーミング API | 型シグネチャおよび仕様契約 |
 |---|---|
 | `Utf8String.as_bytes` | `ref utf8string -> ref [ubyte]`。文字列と同じバッファ・同じ長さを指す共有スライスを返却。確保・複製・トラップなし |
 | `Utf8String.is_valid` | `ref [ubyte] -> bool`。整形式 UTF-8 なら `true`。確保・複製・トラップなし |
+| `Utf8String.valid_up_to` | `ref [ubyte] -> i64`。先頭からの最長整形式 UTF-8 境界オフセット（全体が整形式なら `bytes.length`）を返却。確保・複製・トラップなし・`pure` |
+| `Utf8String.try_borrow` | `ref [ubyte] -> Maybe<ref utf8string>`。整形式なら同一メモリ領域を指す共有借用 `Some (ref utf8string)` を返却し、不正なら `None` を返却。確保・複製・トラップなし・`pure` |
+| `Utf8String.validate` | `ref [ubyte] -> Result<ref utf8string, Utf8String.Error>`。整形式なら共有借用 `Ok (ref utf8string)`、不正または末尾切断なら `Error { valid_up_to: i64, error_len: Maybe<i64> }`（`error_len` が `None` は入力末尾での 1〜3 バイト有効プレフィックス途中切断、`Some (1..=3)` は Unicode 標準 §3.9 D93b の不正 maximal subpart 長）を返却。確保・複製・トラップなし・`pure` |
 | `Utf8String.from_slice` | `ref [ubyte] -> Maybe<utf8string>`。整形式なら 1 回の確保と一括複製で新しい独立所有値を `Some` で返却し、不正なら確保せずに `None` を返却 |
+| `Utf8String.from_slice_lossy` | `ref [ubyte] -> utf8string`。整形式なら一括複製し、不正シーケンスを含む場合は Unicode 標準 §3.9 D93b（WHATWG Encoding Standard）の maximal subpart 規則に従い各不正部分を `U+FFFD`（`EF BF BD`）へ決定的に置換した独立所有値を生成 |
+| `String.from_utf8_lossy` | `ref [ubyte] -> string`。`from_slice_lossy` と同一の Unicode D93b 規則で不正部分を `U+FFFD`（`0xFFFD`）へ置換し、`string` を生成 |
+| `Utf8String.empty_decoder` / `decoder_has_pending` | `unit -> StreamDecoder` / `own StreamDecoder -> bool`。最大 3 バイトの未完了先頭バイトのみを保持する 4 バイト `Copy` 値型デコーダ。確保・複製・トラップなし・`pure` |
+| `Utf8String.decode_step` | `own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r }`。チャンク境界で分断された先頭 1 文字を `prefix: Maybe<utf8char>` に解決し、続く整形式区間を `valid: ref { r } utf8string` としてゼロコピー借用返却する。確保・複製・トラップなし・`pure` |
+| `Utf8String.push_lossy` / `finish_lossy` | `ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> unit` / `own StreamDecoder -> ref mut Vec<ubyte> -> unit`。任意バイト境界チャンク列を `U+FFFD` 置換付きで `Vec<ubyte>` へ追記し、終端保留分を確定する |
 
-`as_bytes` の結果は元の `utf8string` の共有借用を保持します（配列のスライスと同じ規則）。結果を一時値の借用のまま関数やブロックの外へ返すと `E1013`、結果が生きている間に元の文字列を置き換える・移動する・排他的に借用すると `E1014` です。共有スライスなので、`Array.write` などで書き込むことはできません（`E1014`）。
-`from_slice` は結果へバイトを複製するので、結果は引数のスライスの借用を保持しません（結果を返した後は元の配列を置き換えられます）。
-`is_valid`・`from_slice`・`from_bytes` の判定は、どの入力・ターゲット・最適化レベルでも完全に一致します。整形式は Unicode 標準の表 3-7 のとおりで、先頭バイトのない継続バイト、過長符号（`0xC0 0x80`・`0xE0 0x80 0x80` など）、サロゲート符号位置 U+D800〜U+DFFF の符号（`0xED 0xA0 0x80` など）、U+10FFFF を超える符号（`0xF4 0x90 0x80 0x80`・`0xF5` 以上の先頭バイトなど）、末尾で途切れた列、継続バイトが続かない先頭バイトはすべて不正です。
-3 つは同じ UTF-8 バリデータ（native は 32 バイト以上で CPU の SIMD 経路、それ未満と `--wasm-feature simd128` の WebAssembly は 128-bit ベクトル IR、既定の WebAssembly はスカラー経路）を呼びます。
-`as_bytes` と `is_valid` は `@no_alloc`・`@no_copy`・`@no_trap` を表明した関数から呼べ、`from_slice` は確保するので `@no_alloc` の関数からは呼べません（`E1031`）。
+`as_bytes` の結果は元の `utf8string` の共有借用を保持し、逆に `try_borrow`・`validate`・`decode_step` の結果は元の `[ubyte]` スライスの共有借用を保持します（配列のスライスと同じ規則）。結果を一時値や局所配列の借用のまま関数やブロックの外へ返すと `E1013`、結果が生きている間に元の配列や文字列を置き換える・移動する・排他的に借用すると `E1014` です。共有スライスなので、`Array.write` などで書き込むことはできません（`E1014`）。
+`from_slice`・`from_slice_lossy`・`String.from_utf8_lossy` は結果へ複製・変換するため、引数のスライスの借用を保持しません（結果を返した後は元の配列を置き換えられます）。
+`is_valid`・`valid_up_to`・`try_borrow`・`validate`・`from_slice`・`from_bytes` の判定は、どの入力・ターゲット・最適化レベルでも完全に一致します。整形式は Unicode 標準の表 3-7 のとおりで、先頭バイトのない継続バイト、過長符号（`0xC0 0x80`・`0xE0 0x80 0x80` など）、サロゲート符号位置 U+D800〜U+DFFF の符号（`0xED 0xA0 0x80` など）、U+10FFFF を超える符号（`0xF4 0x90 0x80 0x80`・`0xF5` 以上の先頭バイトなど）、末尾で途切れた列、継続バイトが続かない先頭バイトはすべて不正です。
+これらは共通の SIMD UTF-8 バリデータ＋32-bit Shift-DFA（native は 32 バイト以上で CPU の SIMD 経路、それ未満と `--wasm-feature simd128` の WebAssembly は 128-bit ベクトル IR、既定の WebAssembly はスカラー SWAR＋Shift-DFA 経路）を呼びます。
+`as_bytes`・`is_valid`・`valid_up_to`・`try_borrow`・`validate`・`empty_decoder`・`decoder_has_pending`・`decode_step` は `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` を表明した関数から呼べ、`from_slice`・`from_slice_lossy`・`String.from_utf8_lossy` は確保するので `@no_alloc` の関数からは呼べません（`E1031`）。
 
 | エンコーディング相互変換・検証 API | 型シグネチャおよび仕様契約 |
 |---|---|

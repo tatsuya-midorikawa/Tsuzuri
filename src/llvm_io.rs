@@ -51,9 +51,8 @@ impl FunctionEmitter<'_, '_> {
             "declare i32 @tsuzuri_io_{name}({parameters}){attributes}"
         ));
         if builtin == Builtin::IOWrite {
-            let text = self.value("load %tz.utf8string, ptr %arg1");
-            let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-            let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+            let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
+            let length = self.value("extractvalue %tz.utf8string %arg1, 1");
             return self.value(format!(
                 "call i32 @tsuzuri_io_write(i32 %arg0, ptr {pointer}, i64 {length})"
             ));
@@ -115,9 +114,8 @@ impl FunctionEmitter<'_, '_> {
         let slot = owned.then(|| self.host_result_slot(&bytes));
         let call = match builtin {
             Builtin::OsRead | Builtin::OsOpen => {
-                let text = self.value("load %tz.utf8string, ptr %arg1");
-                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
+                let length = self.value("extractvalue %tz.utf8string %arg1, 1");
                 if builtin == Builtin::OsOpen {
                     format!("call i64 @tsuzuri_os_open(i32 %arg0, ptr {pointer}, i64 {length})")
                 } else {
@@ -128,9 +126,8 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             Builtin::OsMap => {
-                let text = self.value("load %tz.utf8string, ptr %arg0");
-                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let pointer = self.value("extractvalue %tz.utf8string %arg0, 0");
+                let length = self.value("extractvalue %tz.utf8string %arg0, 1");
                 format!(
                     "call i64 @tsuzuri_os_map(ptr {}, ptr {pointer}, i64 {length})",
                     slot.as_ref().unwrap()
@@ -172,9 +169,8 @@ impl FunctionEmitter<'_, '_> {
                         "call i64 @tsuzuri_os_handle(ptr {slot}, i32 %arg0, i64 %arg1, i64 %arg2, ptr {data_pointer}, i64 {data_length})"
                     )
                 } else {
-                    let text = self.value("load %tz.utf8string, ptr %arg1");
-                    let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                    let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                    let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
+                    let length = self.value("extractvalue %tz.utf8string %arg1, 1");
                     format!(
                         "call i64 @tsuzuri_os_write(i32 %arg0, ptr {pointer}, i64 {length}, ptr {data_pointer}, i64 {data_length})"
                     )
@@ -195,9 +191,8 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             Builtin::OsSpawn => {
-                let text = self.value("load %tz.utf8string, ptr %arg0");
-                let program = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let program_length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let program = self.value("extractvalue %tz.utf8string %arg0, 0");
+                let program_length = self.value("extractvalue %tz.utf8string %arg0, 1");
                 let arguments = self.value("extractvalue %tz.array %arg1, 0");
                 let arguments_length = self.value("extractvalue %tz.array %arg1, 1");
                 let input = self.value("extractvalue %tz.array %arg2, 0");
@@ -335,9 +330,8 @@ impl FunctionEmitter<'_, '_> {
         let mut read_into_length = None;
         let call = match builtin {
             Builtin::NetResolve => {
-                let text = self.value("load %tz.utf8string, ptr %arg0");
-                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let pointer = self.value("extractvalue %tz.utf8string %arg0, 0");
+                let length = self.value("extractvalue %tz.utf8string %arg0, 1");
                 format!(
                     "call i64 @tsuzuri_net_resolve(ptr {}, ptr {pointer}, i64 {length}, i64 %arg1)",
                     slot.as_ref().unwrap()
@@ -426,17 +420,15 @@ impl FunctionEmitter<'_, '_> {
                 )
             }
             Builtin::NetOpenUnix => {
-                let text = self.value("load %tz.utf8string, ptr %arg1");
-                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
+                let length = self.value("extractvalue %tz.utf8string %arg1, 1");
                 format!(
                     "call i64 @tsuzuri_net_open_unix(i32 %arg0, ptr {pointer}, i64 {length}, i64 %arg2)"
                 )
             }
             Builtin::NetOpenUnixCtx => {
-                let text = self.value("load %tz.utf8string, ptr %arg1");
-                let pointer = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
+                let length = self.value("extractvalue %tz.utf8string %arg1, 1");
                 format!(
                     "call i64 @tsuzuri_net_open_unix_ctx(i32 %arg0, ptr {pointer}, i64 {length}, ptr {})",
                     ctx_ptr.as_ref().unwrap()
