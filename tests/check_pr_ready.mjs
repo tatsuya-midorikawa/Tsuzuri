@@ -47,6 +47,7 @@ try {
         assert.deepEqual(names({ files: ['Cargo.toml'] }), [...ALWAYS, 'cargo fmt', 'cargo clippy', 'dev binary', 'generated docs', 'CLI docs']);
         assert.ok(names({ files: ['tests/suite_core.rs'] }).includes('cargo fmt'));
         assert.ok(!names({ files: ['tests/features.mjs'] }).includes('cargo fmt'));
+        assert.ok(names({ files: ['tests/features.mjs'] }).includes('platform contracts'));
     });
     test('an extension change runs the extension checks and the platform contracts where they apply', () => {
         assert.deepEqual(names({ files: ['vsc/src/testing.ts'] }), [...ALWAYS, 'vsc check-types', 'vsc lint', 'vsc test:unit']);

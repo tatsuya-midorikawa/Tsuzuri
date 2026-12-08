@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
 import { debuggerChecksums } from '../vsc/scripts/toolchain.mjs';
+import { parseFeatureArgs, parseShard, selectShard, suiteNames } from './features.mjs';
 
 const hosts = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
 assert.deepEqual([...Object.keys(platforms), ...Object.keys(mingwChecksums)].sort(), hosts);
@@ -120,4 +121,258 @@ for (const name of ['Development', 'Publishing']) {
   const documented = [...source.matchAll(/^\| `?((?:darwin|linux|win32)-[a-z0-9]+)`? \|/gm)].map(([, host]) => host).sort();
   assert.deepEqual(documented, hosts, name);
 }
-console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger');
+
+// G74: every suite of `tests/features.mjs`, WebAssembly `simd128` (`TSUZURI_TEST_WASM_SIMD=1` and `tests/wasm_simd.mjs`),
+// and `wasm64` (`TSUZURI_TEST_WASM_TARGET=wasm64` and `tests/wasm_heap.mjs wasm64`) must run in CI without name drift.
+function parseIntList(text) {
+  if (!text) return [];
+  return text.split(',').map(item => Number(item.trim())).filter(value => Number.isSafeInteger(value) && value > 0);
+}
+
+function activeSlicesForCondition(condition, slices) {
+  if (!condition || !condition.includes('matrix.slice')) return { ok: true, slices };
+  const equals = [...condition.matchAll(/matrix\.slice\s*==\s*(\d+)/g)].map(match => Number(match[1]));
+  if (equals.length > 0) return { ok: true, slices: slices.filter(value => equals.includes(value)) };
+  const notEquals = [...condition.matchAll(/matrix\.slice\s*!=\s*(\d+)/g)].map(match => Number(match[1]));
+  if (notEquals.length > 0) return { ok: true, slices: slices.filter(value => !notEquals.includes(value)) };
+  return { ok: false, slices: [] };
+}
+
+export function checkFeatureSuiteCoverage({ suites, workflows }) {
+  const errors = [];
+  const coveredDefault = new Set();
+  const simdSuites = new Set();
+  const wasm64Suites = new Set();
+  let hasWasmSimdScript = false;
+  let hasWasmHeap64 = false;
+
+  for (const [workflowName, rawSource] of Object.entries(workflows)) {
+    const source = rawSource.replaceAll('\r\n', '\n');
+    const jobsIndex = source.indexOf('\njobs:\n');
+    if (jobsIndex < 0) continue;
+    const jobsBody = source.slice(jobsIndex + '\njobs:\n'.length);
+    const jobMatches = [...jobsBody.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)];
+    for (let jobIndex = 0; jobIndex < jobMatches.length; jobIndex += 1) {
+      const jobName = jobMatches[jobIndex][1];
+      const start = jobMatches[jobIndex].index;
+      const end = jobIndex + 1 < jobMatches.length ? jobMatches[jobIndex + 1].index : jobsBody.length;
+      const jobText = jobsBody.slice(start, end);
+      const jobSlices = parseIntList(/^\s+slice:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
+      const jobSliceCounts = parseIntList(/^\s+slices:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
+      const stepsIndex = jobText.indexOf('\n    steps:\n');
+      if (stepsIndex < 0) continue;
+      const steps = jobText.slice(stepsIndex + '\n    steps:\n'.length).split(/^      - /m).slice(1);
+      for (const rawStep of steps) {
+        const step = `      - ${rawStep}`;
+        const stepIf = /^        if:\s*(.+)$/m.exec(step)?.[1]?.trim() ?? '';
+        const stepEnv = {};
+        const envBlock = /^        env:\n((?:          .*\n?)*)/m.exec(step)?.[1] ?? '';
+        for (const [, key, value] of envBlock.matchAll(/^          ([A-Za-z0-9_]+):\s*(.+)$/gm)) {
+          stepEnv[key] = value.trim().replace(/^['"]|['"]$/g, '');
+        }
+        const multiRun = /^        run:\s*\|\n((?:          .*\n?)*)/m.exec(step)?.[1];
+        const singleRun = multiRun === undefined ? /^        run:\s*(?!\|)(.+)$/m.exec(step)?.[1] : undefined;
+        const lines = multiRun !== undefined
+          ? multiRun.split('\n').map(line => line.replace(/^          /, ''))
+          : singleRun !== undefined ? [singleRun] : [];
+        const runEnv = {};
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          for (const segment of trimmed.split(/\s*(?:&&|;)\s*/)) {
+            const exported = /^export\s+(.+)$/.exec(segment)?.[1];
+            if (exported) {
+              for (const [, key, value] of exported.matchAll(/([A-Za-z0-9_]+)=([^\s]+)/g)) {
+                runEnv[key] = value.replace(/^['"]|['"]$/g, '');
+              }
+              continue;
+            }
+            const pwshEnv = /^\$env:([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(segment);
+            if (pwshEnv) {
+              runEnv[pwshEnv[1]] = pwshEnv[2].trim().replace(/^['"]|['"]$/g, '');
+              continue;
+            }
+            if (/^unset\s+/.test(segment)) {
+              for (const key of segment.replace(/^unset\s+/, '').trim().split(/\s+/)) delete runEnv[key];
+              continue;
+            }
+            if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_simd\.mjs(?:\s|$)/.test(segment)) hasWasmSimdScript = true;
+            if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_heap\.mjs\s+wasm64(?:\s|$)/.test(segment)) hasWasmHeap64 = true;
+            const invoke = /^((?:[A-Z0-9_]+=\S+\s+)*)node\s+tests\/features\.mjs(?:\s+(.*))?$/.exec(segment);
+            if (!invoke) continue;
+            const inlineEnv = {};
+            for (const [, key, value] of invoke[1].matchAll(/([A-Z0-9_]+)=(\S+)/g)) {
+              inlineEnv[key] = value.replace(/^['"]|['"]$/g, '');
+            }
+            const env = { ...stepEnv, ...runEnv, ...inlineEnv };
+            const rawArgs = (invoke[2] ?? '').trim();
+            const usesSlice = rawArgs.includes('${{ matrix.slice }}');
+            const usesSlices = rawArgs.includes('${{ matrix.slices }}');
+            if (usesSlice && jobSlices.length === 0) {
+              errors.push(`${workflowName}:${jobName}: features.mjs uses matrix.slice without a job matrix.slice list`);
+              continue;
+            }
+            if (usesSlices && jobSliceCounts.length !== 1) {
+              errors.push(`${workflowName}:${jobName}: features.mjs uses matrix.slices without a single job matrix.slices count`);
+              continue;
+            }
+            const conditionCheck = usesSlice ? activeSlicesForCondition(stepIf, jobSlices) : { ok: true, slices: [null] };
+            if (!conditionCheck.ok) {
+              errors.push(`${workflowName}:${jobName}: unsupported matrix.slice filter '${stepIf}'`);
+              continue;
+            }
+            for (const sliceValue of conditionCheck.slices) {
+              const expanded = rawArgs
+                .replaceAll('${{ matrix.slice }}', String(sliceValue ?? ''))
+                .replaceAll('${{ matrix.slices }}', String(jobSliceCounts[0] ?? ''));
+              if (expanded.includes('${{')) {
+                errors.push(`${workflowName}:${jobName}: unsupported expression in 'features.mjs ${rawArgs}'`);
+                continue;
+              }
+              const tokens = expanded.length > 0 ? expanded.split(/\s+/) : [];
+              let parsed;
+              try {
+                parsed = parseFeatureArgs(tokens, suites);
+              } catch (error) {
+                errors.push(`${workflowName}:${jobName}: ${error.message}`);
+                continue;
+              }
+              if (parsed.list) {
+                errors.push(`${workflowName}:${jobName}: features.mjs --list does not execute suites`);
+                continue;
+              }
+              const wasmSimd = env.TSUZURI_TEST_WASM_SIMD === '1';
+              const wasmTarget = env.TSUZURI_TEST_WASM_TARGET ?? 'wasm32';
+              const allocator = env.TSUZURI_TEST_ALLOCATOR ?? 'default';
+              if (wasmSimd && wasmTarget === 'wasm32') {
+                for (const suite of parsed.selected) simdSuites.add(suite);
+              }
+              if (wasmTarget === 'wasm64') {
+                for (const suite of parsed.selected) wasm64Suites.add(suite);
+              }
+              if (!wasmSimd && wasmTarget === 'wasm32' && allocator === 'default') {
+                for (const suite of parsed.selected) coveredDefault.add(suite);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const missing = suites.filter(suite => !coveredDefault.has(suite));
+  if (missing.length > 0) errors.push(`features.mjs suites not run in CI: ${missing.join(', ')}`);
+  if (!hasWasmSimdScript || simdSuites.size === 0) {
+    errors.push('CI workflows lack WebAssembly simd128 execution (tests/wasm_simd.mjs and TSUZURI_TEST_WASM_SIMD=1)');
+  }
+  if (!hasWasmHeap64 || wasm64Suites.size === 0) {
+    errors.push('CI workflows lack wasm64 execution (tests/wasm_heap.mjs wasm64 and TSUZURI_TEST_WASM_TARGET=wasm64)');
+  }
+  return {
+    ok: errors.length === 0,
+    errors,
+    coveredDefault: [...coveredDefault],
+    simdSuites: [...simdSuites],
+    wasm64Suites: [...wasm64Suites],
+  };
+}
+
+assert.ok(suiteNames.length >= 111, `expected at least 111 suites in tests/features.mjs, got ${suiteNames.length}`);
+assert.equal(new Set(suiteNames).size, suiteNames.length, 'duplicate suite names in tests/features.mjs');
+for (const count of [1, 2, 4]) {
+  const union = [];
+  for (let index = 1; index <= count; index += 1) {
+    const part = selectShard(suiteNames, index, count);
+    assert.ok(part.length > 0, `empty shard ${index}/${count}`);
+    union.push(...part);
+  }
+  assert.equal(union.length, suiteNames.length, `shard count ${count} must partition without duplicates`);
+  assert.deepEqual([...union].sort(), [...suiteNames].sort(), `shard count ${count} must cover every suite`);
+}
+for (const bad of ['0/4', '5/4', '1/0', '-1/2', '1', 'a/b']) {
+  assert.throws(() => parseShard(bad), /invalid --shard/);
+}
+assert.throws(() => parseFeatureArgs(['target/debug/tsuzuri', 'no_such_suite'], suiteNames), /unknown feature suite 'no_such_suite'/);
+assert.throws(() => parseFeatureArgs(['target/debug/tsuzuri', '--shard', '1/4', 'vec'], suiteNames), /cannot combine --shard/);
+
+const listed = spawnSync(process.execPath, [fileURLToPath(new URL('./features.mjs', import.meta.url)), '--list'], { encoding: 'utf8', timeout: 30_000 });
+assert.ifError(listed.error);
+assert.equal(listed.status, 0, listed.stderr);
+assert.deepEqual(listed.stdout.trim().split(/\r?\n/), [...suiteNames]);
+
+const listedShard = spawnSync(process.execPath, [fileURLToPath(new URL('./features.mjs', import.meta.url)), '--list', '--shard', '2/4'], { encoding: 'utf8', timeout: 30_000 });
+assert.ifError(listedShard.error);
+assert.equal(listedShard.status, 0, listedShard.stderr);
+assert.deepEqual(listedShard.stdout.trim().split(/\r?\n/), selectShard(suiteNames, 2, 4));
+
+const workflows = Object.fromEntries(['ci', 'targets', 'windows'].map(name => [
+  `${name}.yml`,
+  readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'),
+]));
+const coverage = checkFeatureSuiteCoverage({ suites: suiteNames, workflows });
+assert.ok(coverage.ok, coverage.errors.join('\n'));
+for (const required of ['bytes', 'bytes_search', 'string_library']) {
+  assert.ok(coverage.simdSuites.includes(required), `TSUZURI_TEST_WASM_SIMD=1 must cover ${required}`);
+}
+for (const required of ['vec', 'bytes', 'bytes_search', 'simd']) {
+  assert.ok(coverage.wasm64Suites.includes(required), `TSUZURI_TEST_WASM_TARGET=wasm64 must cover ${required}`);
+}
+
+// Regression checks for G74: an unlisted suite, an incomplete or gated shard, an unknown suite name, or missing simd128/wasm64 fails.
+const sampleSuites = ['alpha', 'beta', 'gamma', 'delta'];
+const validSampleCi = `name: sample
+jobs:
+  suites:
+    strategy:
+      matrix:
+        slice: [1, 2]
+        slices: [2]
+    steps:
+      - name: feature shards
+        run: node tests/features.mjs target/debug/tsuzuri --shard \${{ matrix.slice }}/\${{ matrix.slices }}
+      - name: simd and wasm64
+        if: matrix.slice == 1
+        run: |
+          node tests/wasm_simd.mjs target/debug/tsuzuri
+          TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri alpha
+          node tests/wasm_heap.mjs wasm64
+          TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri beta
+`;
+assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi } }).ok);
+
+const explicitOnlyCi = validSampleCi.replace(
+  'node tests/features.mjs target/debug/tsuzuri --shard ${{ matrix.slice }}/${{ matrix.slices }}',
+  'node tests/features.mjs target/debug/tsuzuri alpha beta gamma',
+);
+const missingSuiteResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': explicitOnlyCi } });
+assert.equal(missingSuiteResult.ok, false);
+assert.ok(missingSuiteResult.errors.some(error => error.includes('features.mjs suites not run in CI: delta')), missingSuiteResult.errors.join('\n'));
+
+const gatedShardCi = validSampleCi.replace(
+  '      - name: feature shards\n        run:',
+  '      - name: feature shards\n        if: matrix.slice == 1\n        run:',
+);
+const gatedShardResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': gatedShardCi } });
+assert.equal(gatedShardResult.ok, false);
+assert.ok(gatedShardResult.errors.some(error => error.includes('beta, delta')), gatedShardResult.errors.join('\n'));
+
+const incompleteMatrixCi = validSampleCi.replace('slice: [1, 2]', 'slice: [1]');
+const incompleteMatrixResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': incompleteMatrixCi } });
+assert.equal(incompleteMatrixResult.ok, false);
+assert.ok(incompleteMatrixResult.errors.some(error => error.includes('beta, delta')), incompleteMatrixResult.errors.join('\n'));
+
+const unknownSuiteCi = `${validSampleCi}      - name: typo\n        run: node tests/features.mjs target/debug/tsuzuri not_a_suite\n`;
+const unknownSuiteResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': unknownSuiteCi } });
+assert.equal(unknownSuiteResult.ok, false);
+assert.ok(unknownSuiteResult.errors.some(error => error.includes("unknown feature suite 'not_a_suite'")), unknownSuiteResult.errors.join('\n'));
+
+const noSimdCi = validSampleCi.replace('TSUZURI_TEST_WASM_SIMD=1 ', '');
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noSimdCi } }).ok, false);
+
+const noWasm64Ci = validSampleCi.replace('TSUZURI_TEST_WASM_TARGET=wasm64 ', '');
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noWasm64Ci } }).ok, false);
+
+const noWasmHeap64Ci = validSampleCi.replace('node tests/wasm_heap.mjs wasm64\n', '');
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noWasmHeap64Ci } }).ok, false);
+
+console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, and wasm64 are covered in CI');

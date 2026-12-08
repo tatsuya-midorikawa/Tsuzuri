@@ -5,8 +5,8 @@ name: Tsuzuri CI
 #   build-tests   compiles the dev compiler (`target/debug/tsuzuri`) and the consolidated Rust test binaries once into
 #                 a `cargo nextest` archive (.tar.zst);
 #   rust (1..8)   executes the eight slices of the archived Rust test binaries in parallel without recompiling;
-#   suites (1..2) executes the two balanced groups of core end-to-end suites in parallel on the dev binary from
-#                 `build-tests` without recompiling.
+#   suites (1..4) executes the four shards of `tests/features.mjs`, WebAssembly `simd128` and `wasm64`, and the
+#                 standalone end-to-end suites in parallel on the dev binary from `build-tests` without recompiling.
 # targets.yml, windows.yml and vscode.yml are the host matrices: they run after every merge to main and, on a pull request,
 # with their dedicated scope label (`ci:targets`, `ci:windows`, `ci:vscode`) or the umbrella label `ci:full`.
 
@@ -179,13 +179,14 @@ jobs:
         run: node tests/platforms.mjs
 
   suites:
-    name: suites (${{ matrix.slice }}/2)
+    name: suites (${{ matrix.slice }}/${{ matrix.slices }})
     needs: build-tests
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2]
+        slice: [1, 2, 3, 4]
+        slices: [4]
     timeout-minutes: 60
     env:
       TSUZURI_CLANG: /usr/lib/llvm-21/bin/clang
@@ -211,14 +212,13 @@ jobs:
       - name: Restore compiler executable permission
         id: build
         run: chmod +x target/debug/tsuzuri
+      # G74: every suite in tests/features.mjs runs across the four parallel shards without maintaining a separate list.
+      - name: Language and library feature suites (G74)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node tests/features.mjs target/debug/tsuzuri --shard ${{ matrix.slice }}/${{ matrix.slices }}
       - name: Slot script
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: node tests/slot.mjs
-      - name: SIMD and WebAssembly simd128 (F03, F19, G73)
-        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
-        run: |
-          node tests/simd.mjs target/debug/tsuzuri
-          node tests/wasm_simd.mjs target/debug/tsuzuri
       - name: LLDB collection views and stepping
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         env:
@@ -231,72 +231,50 @@ jobs:
           node tests/debugger.mjs target/debug/tsuzuri
       - name: Tensor files (NC11)
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
-        run: |
-          node tests/features.mjs target/debug/tsuzuri tensor_codec
-          node tests/tensor_io.mjs target/debug/tsuzuri
-      - name: Numeric libraries (NC09, NC10)
-        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
-        run: |
-          node tests/features.mjs target/debug/tsuzuri fft
-          node tests/features.mjs target/debug/tsuzuri polynomial
-          node tests/features.mjs target/debug/tsuzuri random
-          node tests/features.mjs target/debug/tsuzuri random_tensor
-      - name: Ordered containers
-        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
-        env:
-          TMPDIR: ${{ github.workspace }}/target/scratch/debugger/tmp
-          TSUZURI_CACHE_DIR: ${{ github.workspace }}/target/scratch/debugger/cache
-        run: |
-          mkdir -p "$TMPDIR"
-          node tests/features.mjs target/debug/tsuzuri map_set
-          node tests/features.mjs target/debug/tsuzuri map_set_chunks
-      # TZ02: tzroutine { } and Routine, end to end, and the exports of tests/fixtures/tzroutine with live == 0. TZ03: Channel
-      # between tzroutines and threads at 1 and 4 Ps (native), and the one-thread Channel of the default WebAssembly target.
-      # TZ04: select, the same two ways. TZ05: the timers (native). TZ06: the sync types, at 1 and 4 Ps and on the one
-      # thread of the default WebAssembly target. TZ07: Context and ErrGroup (native). TZ11: Parallel on the scheduler
-      # and Routine.scope (native). TZ12: the value cases of the removed Task, on Routine.scope (tzroutine_values). TZ09: the
-      # tzroutines of wasm32 with --wasm-feature jspi (the same fixtures through the generated glue, on Node.js 24). TZ10:
-      # tzroutine.mjs runs tests/fixtures/preemption with 1 and 4 Ps (the checks of Phase 1 and the SIGURG stops of Phase 2;
-      # counts, never times).
-      - name: tzroutine, Channel, select, timers, sync, Context and Parallel (TZ02 to TZ07, TZ09 to TZ11)
+        run: node tests/tensor_io.mjs target/debug/tsuzuri
+      # TZ02: tzroutine { } and Routine, end to end. TZ09: the tzroutines of wasm32 with --wasm-feature jspi (the same
+      # fixtures through the generated glue, on Node.js 24). TZ10: tzroutine.mjs runs tests/fixtures/preemption with 1 and 4 Ps
+      # (the checks of Phase 1 and the SIGURG stops of Phase 2; counts, never times). The tzroutine/Channel/select/timers/sync/
+      # Context/Job/Parallel suites in tests/features.mjs run in the sharded step above.
+      - name: tzroutine and WebAssembly JSPI (TZ02, TZ09, TZ10)
         if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: |
           node tests/tzroutine.mjs target/debug/tsuzuri
           node tests/tzroutine_wasm.mjs target/debug/tsuzuri
-          node tests/features.mjs target/debug/tsuzuri tzroutine
-          node tests/features.mjs target/debug/tsuzuri tzroutine_values
-          node tests/features.mjs target/debug/tsuzuri channel
-          node tests/features.mjs target/debug/tsuzuri channel_single
-          node tests/features.mjs target/debug/tsuzuri select
-          node tests/features.mjs target/debug/tsuzuri select_single
-          node tests/features.mjs target/debug/tsuzuri timers
-          node tests/features.mjs target/debug/tsuzuri sync_types
-          node tests/features.mjs target/debug/tsuzuri sync_single
-          node tests/features.mjs target/debug/tsuzuri context
-          node tests/features.mjs target/debug/tsuzuri job
-          node tests/features.mjs target/debug/tsuzuri parallel_scheduler
-      - name: End-to-end compiler tests (e2e)
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
-        run: node tests/e2e.mjs target/debug/tsuzuri
-      - name: Decimal BID fast path, fixed-point, and rational primitives (D15, D16, D17)
+      - name: SIMD and WebAssembly simd128 (F03, F19, D25, G73, G74)
         if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: |
+          node tests/simd.mjs target/debug/tsuzuri
+          node tests/wasm_simd.mjs target/debug/tsuzuri
+          TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri bytes bytes_search bytes_ascii byte_writer array_bytes vec_extend_words string_library text_class regex regex_text json cbor
+      - name: WebAssembly memory64 / wasm64 (G74)
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
+        run: |
+          node tests/wasm_heap.mjs wasm32
+          node tests/wasm_heap.mjs wasm64
+          node tests/wasm_memory.mjs target/debug/tsuzuri
+          TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri vec vec_views vec_extend_words bytes bytes_search bytes_ascii byte_writer string_library simd json
+          TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd bytes_search
+      - name: End-to-end compiler tests (e2e)
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
+        run: node tests/e2e.mjs target/debug/tsuzuri
+      - name: Decimal BID fast path, fixed-point, and rational primitives (D15, D16, D17)
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
+        run: |
           node tests/decimal_fast_path.mjs target/debug/tsuzuri
-          node tests/features.mjs target/debug/tsuzuri fixed_point
           node tests/fixed_point.mjs target/debug/tsuzuri
-          node tests/features.mjs target/debug/tsuzuri rational
           node tests/rational.mjs target/debug/tsuzuri
       - name: Primitive types
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
         run: node tests/primitives.mjs target/debug/tsuzuri
       - name: Examples
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
         run: node tests/examples.mjs target/debug/tsuzuri
       - name: Control flow and ownership cleanup
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: node tests/control.mjs target/debug/tsuzuri
       - name: FFI extensions
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: |
           node tests/ffi_extensions.mjs target/debug/tsuzuri
           node tests/blas_lapack.mjs target/debug/tsuzuri
@@ -306,8 +284,8 @@ jobs:
           node tests/com_interfaces.mjs target/debug/tsuzuri
           node tests/com_objects.mjs target/debug/tsuzuri
       - name: Computation expressions
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: node tests/computations.mjs target/debug/tsuzuri
       - name: JSON conformance
-        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: node tests/json.mjs target/debug/tsuzuri

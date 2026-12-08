@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { casesPath as regexCasesPath, casesSource as regexCasesSource, expectedCases as regexCases } from "./regex-cases.mjs";
 import { cases as regexV8 } from "./regex-v8.mjs";
@@ -21,8 +21,7 @@ import { createBoundary } from "../src/runtime/trap-boundary.mjs";
 import { steadyChurn as steadyChurnReference } from "../benchmarks/heap/reference.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const compiler = resolve(process.argv[2] ?? join(root, "target/debug/tsuzuri"));
-const only = process.argv[3];
+let compiler = join(root, "target/debug/tsuzuri");
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const nativeLibraries = process.platform === "win32" ? [] : ["-lm"];
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
@@ -5624,9 +5623,35 @@ function run(name, suite) {
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <errno.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void trap_exit_handler(int sig) {
+    _Exit(128 + (sig & 0x7f));
+}
+static void install_trap_exit_handlers(void) {
+#ifdef __linux__
+    /* Linux fs/coredump.c ignores RLIMIT_CORE=0 for piped core_pattern (apport), using 1 to skip it. */
+    struct rlimit rl = {1, 1};
+#else
+    struct rlimit rl = {0, 0};
+#endif
+    (void)setrlimit(RLIMIT_CORE, &rl);
+    (void)signal(SIGILL, trap_exit_handler);
+    (void)signal(SIGTRAP, trap_exit_handler);
+    (void)signal(SIGABRT, trap_exit_handler);
+    (void)signal(SIGFPE, trap_exit_handler);
+}
+#endif
 #include "tz-${name}.h"
 static _Atomic uint64_t live;
 ${smallAllocator && sourceIr.includes("@tz_small_stats(") ? `void tz_small_stats(uint64_t *out);
@@ -5680,11 +5705,48 @@ void *tsuzuri_host_realloc(void *value, uint64_t old_size, uint64_t new_size, ui
     assert(value && align == 16 && new_size >= 16 && ((uint64_t *)value)[-2] == old_size);
     return tracked_realloc(value, new_size);
 }` : ""}
+static void run_trap_case(int idx) {
+    switch (idx) {
+        ${nativeTraps.map(([trap, args], index) => `case ${index}: (void)tz_${trap}(${args.map(cValue).join(", ")}); break;`).join("\n")}
+        default: break;
+    }
+}
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#else
+    if (argc == 2 && strcmp(argv[1], "--all-traps") == 0) {
+        fflush(NULL);
+        for (int i = 0; i < ${nativeTraps.length}; i++) {
+            pid_t pid = fork();
+            assert(pid >= 0);
+            if (pid == 0) {
+                install_trap_exit_handlers();
+                run_trap_case(i);
+                _Exit(0);
+            }
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0) { assert(errno == EINTR); }
+            if (!(WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) != 0))) {
+                fprintf(stderr, "trap %d did not trap\\n", i);
+                return 1;
+            }
+        }
+        return 0;
+    }
+#endif
     if (argc == 2) {
-        switch (atoi(argv[1])) {
-            ${nativeTraps.map(([trap, args], index) => `case ${index}: (void)tz_${trap}(${args.map(cValue).join(", ")}); break;`).join("\n")}
+        int idx = atoi(argv[1]);
+        if (idx < ${nativeTraps.length}) {
+#ifndef _WIN32
+            install_trap_exit_handlers();
+#endif
+            run_trap_case(idx);
+            return 0;
+        }
+        switch (idx) {
             ${bounded.map(([exported, args, expected], index) => `case ${nativeTraps.length + index}: return tz_${exported}(${args.map(cValue).join(", ")}) == ${cValue(expected)} && NO_LEAK ? 0 : 1;`).join("\n")}
+            default: break;
         }
         return 0;
     }
@@ -5710,9 +5772,16 @@ int main(int argc, char **argv) {
       if ((name === "parallel" || name === "matrix") && optimization === "3") {
         for (const processors of ["1", "4"]) execute(native, [], true, { TSUZURI_MAXPROCS: processors });
       }
-      for (let index = 0; index < nativeTraps.length; index++) {
-        const result = execute(native, [String(index)], false);
-        assert.ok(result.status !== 0 || result.signal, `${name} native O${optimization}: ${nativeTraps[index][0]} must trap`);
+      const canBatchTraps = process.platform !== "win32"
+        && nativeTraps.length > 0
+        && !/@tsuzuri_(tz|channel)_/.test(sourceIr);
+      if (canBatchTraps) {
+        execute(native, ["--all-traps"], true);
+      } else {
+        for (let index = 0; index < nativeTraps.length; index++) {
+          const result = execute(native, [String(index)], false);
+          assert.ok(result.status !== 0 || result.signal, `${name} native O${optimization}: ${nativeTraps[index][0]} must trap`);
+        }
       }
       // A suite of tzroutines is native until WebAssembly has them (TZ09).
       if (suite.nativeOnly) continue;
@@ -6076,23 +6145,105 @@ async function matrixWasmThreadsChecks() {
   console.log("matrix: mul_parallel on WASM threads at O0/O3 passed");
 }
 
-let total = 0;
-for (const [name, suite] of Object.entries(suites)) {
-  if (only && only !== name) continue;
-  total += run(name, suite);
-  if (name === "rc") await rcWasmThreadsChecks();
-  if (name === "const_statics") await constStaticsWasmThreadsChecks();
-  if (name === "matrix") await matrixWasmThreadsChecks();
-  if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
-  if (name === "chars") characterConsoleChecks();
-  if (name === "bytes") bytesChecks();
-  if (name === "bytes_ascii") bytesAsciiChecks();
-  if (name === "debug_output") debugOutputChecks();
-  console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
+export const suiteNames = Object.freeze(Object.keys(suites));
+
+export function parseShard(spec) {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(String(spec));
+  if (!match) throw new Error(`invalid --shard '${spec}': expected K/N with 1 <= K <= N`);
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count) {
+    throw new Error(`invalid --shard '${spec}': expected K/N with 1 <= K <= N`);
+  }
+  return { index, count };
 }
-// The expensive references are computed only for the suites that run (PR #75 review).
-for (const name of ["monoid", "parallel_equivalence"]) {
-  if (only && only !== name) assert.equal(suites[name].computed, undefined, `${name} computed its cases for ${only}`);
+
+export function selectShard(names, index, count) {
+  parseShard(`${index}/${count}`);
+  return names.filter((_, position) => position % count === index - 1);
 }
-assert.ok(total > 0, "no feature suite ran");
-console.log(`features: ${total} cases passed`);
+
+export function parseFeatureArgs(argv, allNames = suiteNames, defaultCompiler = join(root, "target/debug/tsuzuri")) {
+  let list = false;
+  let shard = null;
+  const positionals = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--list") {
+      list = true;
+    } else if (arg === "--shard" || arg.startsWith("--shard=")) {
+      if (shard) throw new Error("duplicate --shard option");
+      const value = arg === "--shard" ? argv[++index] : arg.slice("--shard=".length);
+      if (!value) throw new Error("missing value for --shard");
+      shard = parseShard(value);
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option '${arg}'`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  const known = new Set(allNames);
+  if (list && positionals.length > 1) throw new Error("cannot pass suite names with --list");
+  const resolvedCompiler = resolve(positionals[0] ?? defaultCompiler);
+  const requested = list ? [] : positionals.slice(1);
+  if (shard && requested.length > 0) throw new Error("cannot combine --shard with explicit suite names");
+  for (const name of requested) {
+    if (!known.has(name)) throw new Error(`unknown feature suite '${name}'`);
+  }
+  const wanted = new Set(requested);
+  const selected = shard
+    ? selectShard(allNames, shard.index, shard.count)
+    : requested.length > 0
+      ? allNames.filter((name) => wanted.has(name))
+      : [...allNames];
+  return { list, shard, compiler: resolvedCompiler, selected };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let parsed;
+  try {
+    parsed = parseFeatureArgs(process.argv.slice(2), suiteNames);
+  } catch (error) {
+    console.error(`features.mjs: ${error.message}\nusage: node tests/features.mjs [compiler] [--list] [--shard K/N | suite ...]`);
+    process.exit(2);
+  }
+  if (parsed.list) {
+    for (const name of parsed.selected) console.log(name);
+    process.exit(0);
+  }
+  compiler = parsed.compiler;
+  if (parsed.selected.length > 1) {
+    const selfPath = fileURLToPath(import.meta.url);
+    for (const name of parsed.selected) {
+      const child = spawnSync(process.execPath, [selfPath, compiler, name], {
+        stdio: "inherit",
+        env: process.env,
+      });
+      assert.ifError(child.error);
+      assert.equal(child.status, 0, `${name} failed with status ${child.status}`);
+    }
+    console.log(`features: ${parsed.selected.length} suites passed`);
+    process.exit(0);
+  }
+  const selectedSet = new Set(parsed.selected);
+  let total = 0;
+  for (const [name, suite] of Object.entries(suites)) {
+    if (!selectedSet.has(name)) continue;
+    total += run(name, suite);
+    if (name === "rc") await rcWasmThreadsChecks();
+    if (name === "const_statics") await constStaticsWasmThreadsChecks();
+    if (name === "matrix") await matrixWasmThreadsChecks();
+    if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
+    if (name === "chars") characterConsoleChecks();
+    if (name === "bytes") bytesChecks();
+    if (name === "bytes_ascii") bytesAsciiChecks();
+    if (name === "debug_output") debugOutputChecks();
+    console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
+  }
+  // The expensive references are computed only for the suites that run (PR #75 review).
+  for (const name of ["monoid", "parallel_equivalence"]) {
+    if (!selectedSet.has(name)) assert.equal(suites[name].computed, undefined, `${name} computed its cases without running`);
+  }
+  assert.ok(total > 0, "no feature suite ran");
+  console.log(`features: ${total} cases passed`);
+}
