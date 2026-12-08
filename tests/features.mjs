@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { casesPath as regexCasesPath, casesSource as regexCasesSource, expectedCases as regexCases } from "./regex-cases.mjs";
 import { cases as regexV8 } from "./regex-v8.mjs";
@@ -21,8 +21,7 @@ import { createBoundary } from "../src/runtime/trap-boundary.mjs";
 import { steadyChurn as steadyChurnReference } from "../benchmarks/heap/reference.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const compiler = resolve(process.argv[2] ?? join(root, "target/debug/tsuzuri"));
-const only = process.argv[3];
+let compiler = join(root, "target/debug/tsuzuri");
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const nativeLibraries = process.platform === "win32" ? [] : ["-lm"];
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
@@ -6076,23 +6075,92 @@ async function matrixWasmThreadsChecks() {
   console.log("matrix: mul_parallel on WASM threads at O0/O3 passed");
 }
 
-let total = 0;
-for (const [name, suite] of Object.entries(suites)) {
-  if (only && only !== name) continue;
-  total += run(name, suite);
-  if (name === "rc") await rcWasmThreadsChecks();
-  if (name === "const_statics") await constStaticsWasmThreadsChecks();
-  if (name === "matrix") await matrixWasmThreadsChecks();
-  if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
-  if (name === "chars") characterConsoleChecks();
-  if (name === "bytes") bytesChecks();
-  if (name === "bytes_ascii") bytesAsciiChecks();
-  if (name === "debug_output") debugOutputChecks();
-  console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
+export const suiteNames = Object.freeze(Object.keys(suites));
+
+export function parseShard(spec) {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(String(spec));
+  if (!match) throw new Error(`invalid --shard '${spec}': expected K/N with 1 <= K <= N`);
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count) {
+    throw new Error(`invalid --shard '${spec}': expected K/N with 1 <= K <= N`);
+  }
+  return { index, count };
 }
-// The expensive references are computed only for the suites that run (PR #75 review).
-for (const name of ["monoid", "parallel_equivalence"]) {
-  if (only && only !== name) assert.equal(suites[name].computed, undefined, `${name} computed its cases for ${only}`);
+
+export function selectShard(names, index, count) {
+  parseShard(`${index}/${count}`);
+  return names.filter((_, position) => position % count === index - 1);
 }
-assert.ok(total > 0, "no feature suite ran");
-console.log(`features: ${total} cases passed`);
+
+export function parseFeatureArgs(argv, allNames = suiteNames, defaultCompiler = join(root, "target/debug/tsuzuri")) {
+  let list = false;
+  let shard = null;
+  const positionals = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--list") {
+      list = true;
+    } else if (arg === "--shard" || arg.startsWith("--shard=")) {
+      if (shard) throw new Error("duplicate --shard option");
+      const value = arg === "--shard" ? argv[++index] : arg.slice("--shard=".length);
+      if (!value) throw new Error("missing value for --shard");
+      shard = parseShard(value);
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option '${arg}'`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  const known = new Set(allNames);
+  if (list && positionals.length > 1) throw new Error("cannot pass suite names with --list");
+  const resolvedCompiler = resolve(positionals[0] ?? defaultCompiler);
+  const requested = list ? [] : positionals.slice(1);
+  if (shard && requested.length > 0) throw new Error("cannot combine --shard with explicit suite names");
+  for (const name of requested) {
+    if (!known.has(name)) throw new Error(`unknown feature suite '${name}'`);
+  }
+  const wanted = new Set(requested);
+  const selected = shard
+    ? selectShard(allNames, shard.index, shard.count)
+    : requested.length > 0
+      ? allNames.filter((name) => wanted.has(name))
+      : [...allNames];
+  return { list, shard, compiler: resolvedCompiler, selected };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let parsed;
+  try {
+    parsed = parseFeatureArgs(process.argv.slice(2), suiteNames);
+  } catch (error) {
+    console.error(`features.mjs: ${error.message}\nusage: node tests/features.mjs [compiler] [--list] [--shard K/N | suite ...]`);
+    process.exit(2);
+  }
+  if (parsed.list) {
+    for (const name of parsed.selected) console.log(name);
+    process.exit(0);
+  }
+  compiler = parsed.compiler;
+  const selectedSet = new Set(parsed.selected);
+  let total = 0;
+  for (const [name, suite] of Object.entries(suites)) {
+    if (!selectedSet.has(name)) continue;
+    total += run(name, suite);
+    if (name === "rc") await rcWasmThreadsChecks();
+    if (name === "const_statics") await constStaticsWasmThreadsChecks();
+    if (name === "matrix") await matrixWasmThreadsChecks();
+    if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
+    if (name === "chars") characterConsoleChecks();
+    if (name === "bytes") bytesChecks();
+    if (name === "bytes_ascii") bytesAsciiChecks();
+    if (name === "debug_output") debugOutputChecks();
+    console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
+  }
+  // The expensive references are computed only for the suites that run (PR #75 review).
+  for (const name of ["monoid", "parallel_equivalence"]) {
+    if (!selectedSet.has(name)) assert.equal(suites[name].computed, undefined, `${name} computed its cases without running`);
+  }
+  assert.ok(total > 0, "no feature suite ran");
+  console.log(`features: ${total} cases passed`);
+}

@@ -26,7 +26,7 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   the same change; `tests/platforms.mjs` checks the inputs it knows. Only the two binaries are cached: the handbook, the
   licenses, the prebuilt runtime, the bundle manifest, `--verify` and every test run each time, and a `vsc-v*` tag builds
   both from source with PGO. A pull request reads the cache of `main` (saved by the run after the merge) and its own.
-- Each host's checks are split into parallel jobs (`rust (1..8)` and `suites (1..2)` reusing `build-tests` artifacts in `ci.yml`; `matrix.group` in `targets.yml` and `windows.yml`), so a
+- Each host's checks are split into parallel jobs (`rust (1..8)` and `suites (1..4)` reusing `build-tests` artifacts in `ci.yml`; `matrix.group` in `targets.yml` and `windows.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
   `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. A merge to `main` starts about 30
   jobs (for multi-ticket sessions, batch-train PRs merged via `--rebase` or `--merge` amortize both PR CI and those ~30 post-merge jobs across the whole batch while keeping one commit per ticket; G70). The account runs at most 5 jobs at a time on macOS, and that is the limit that makes jobs wait: on 2026-12-05

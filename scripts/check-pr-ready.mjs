@@ -42,7 +42,7 @@ export function areas(files) {
         docs: any(/^(?:docs|std|src|crates|benchmarks)\/|^README\.md$|^Cargo\.|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
         // The unit tests of `vsc/` also compare its keyword and module lists with these two files.
         vsc: any(/^vsc\/|^src\/lexer\.rs$|^crates\/tsuzuri-stdlib\/src\/lib\.rs$/),
-        platforms: any(/^(?:\.github\/workflows|scripts\/toolchain|vsc\/scripts)\/|^vsc\/package\.json$|^tests\/platforms\.mjs$/),
+        platforms: any(/^(?:\.github\/workflows|scripts\/toolchain|vsc\/scripts)\/|^vsc\/package\.json$|^tests\/(?:platforms|features)\.mjs$/),
     };
 }
 

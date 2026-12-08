@@ -77,7 +77,7 @@
 
 - [x] `Vec.extend_from_within` が `realloc` 発生時を含め全境界で安全に動作し、平たい `Copy` 型で `@llvm.memcpy` に下降する。
 - [x] `Vec<ubyte>` への 16/32/64-bit LE/BE 追記が容量確保済みホットパスで確保 0 回・単一非整列ストアに下降する。
-- [x] 未初期化メモリが読み取られる経路が一切なく、ASan・`tests/std_argument_order.rs`・native / WASM 全テストが通過する（手元は macOS arm64 と wasm32。IR はどの native のターゲットでも同じで、ほかのホストの native と wasm32 の実行は CI の `cargo nextest`（`tests/vec.rs`・`tests/bytes.rs`）で確かめる。`features.mjs` の `vec_extend_words` と wasm64 はどのワークフローでも実行されない（[G74](../G74-features-suites-not-run-in-ci.md)）。ワークスペース全体の `cargo nextest` はバッチトレインの統合ブランチで実行した）。
+- [x] 未初期化メモリが読み取られる経路が一切なく、ASan・`tests/std_argument_order.rs`・native / WASM 全テストが通過する（手元は macOS arm64 と wasm32。IR はどの native のターゲットでも同じで、ほかのホストの native と wasm32 の実行は CI の `cargo nextest`（`tests/vec.rs`・`tests/bytes.rs`）で確かめる。`features.mjs` の `vec_extend_words` と wasm64 はどのワークフローでも実行されない（[G74](G74-features-suites-not-run-in-ci.md)）。ワークスペース全体の `cargo nextest` はバッチトレインの統合ブランチで実行した）。
 - [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（`docs/language.md` は章のファイルを直し、生成はバッチトレインの統合で行う）。
 
 ## 対象外
@@ -102,7 +102,7 @@
 - `node tests/features.mjs target/debug/tsuzuri vec_extend_words`（新しい suite と `tests/fixtures/vec_extend_words/Main.tz`）: 967 件と trap 33 件が native（macOS arm64）・WASM（wasm32）の `-O0`・`-O3` で通過し、確保の追跡（`live == 0`）と WASM のインポートなしも確かめた。期待値はすべて JavaScript の参照模型（要素の配列、`push_mut` と `AddRange` の容量の規則、語のバイト）から求めた。長さ 0・1・3・4・8 のすべての範囲 × 容量 0・長さちょうど・16、全体の倍化 6 回、`Vec<[i64]>`（複製への書き込みが元に影響しない）、`Vec<ref i64>`、LZ77 の展開（距離 1〜16 × 長さ 0〜258 を 1 バイトずつの参照定義と照合）、6 種の語 × 開始の長さ 0・1・2・3・5・7 × 1 語・3 語 × 容量ちょうど・1 バイト不足・0 のチェックサムと容量、`load_*` での読み戻し、6 種の混在。trap は負・長さ超え・和の超過・`i64` の両端（`[1, max]`・`[max, 1]`・`[min, 0]`・`[0, min]`・`[max, max]`）を容量 5 と 16 で、空の `Vec` で、入れ子・参照・LZ77 の手前への参照で確かめ、種類は `index out of bounds`。
 - ASan: 同じ suite を `TSUZURI_ASAN=1` で通した（967 件）。容量が長さちょうどの範囲はすべて再確保し、ASan の `realloc` は常に移動して旧ブロックを隔離する。対照として、複製元を再確保の前の記述子から取るように下降を壊したコンパイラでは、`AddressSanitizer: heap-use-after-free … in tz.builtin.Vec.__extend_from_within.i64` で異常終了することを確かめた（ASan なしでも期待値の不一致で失敗した）。
 - 既存の suite: `vec`（15 件）・`vec_views`（69 件）・`bytes`（392 件）通過。`TSUZURI_CLANG=$(brew --prefix llvm)/bin/clang target/debug/tsuzuri test --doc std --filter Vec`: `-O0`・`-O3` で 74 件通過。
-- wasm64（Node.js 24 が要る）と Linux・Windows・x86-64 macOS は手元で実行していない。IR はどの native のターゲットでも同じで、ほかのホストの native と wasm32 の実行は CI の `cargo nextest`（`tests/vec.rs`・`tests/bytes.rs`）が確かめる。`features.mjs` の `vec_extend_words` と wasm64 はどのワークフローでも実行されない（[G74](../G74-features-suites-not-run-in-ci.md)）。
+- wasm64（Node.js 24 が要る）と Linux・Windows・x86-64 macOS は手元で実行していない。IR はどの native のターゲットでも同じで、ほかのホストの native と wasm32 の実行は CI の `cargo nextest`（`tests/vec.rs`・`tests/bytes.rs`）が確かめる。`features.mjs` の `vec_extend_words` と wasm64 はどのワークフローでも実行されない（[G74](G74-features-suites-not-run-in-ci.md)）。
 
 ### 生成コード（`-O3`）
 
