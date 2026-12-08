@@ -1122,6 +1122,7 @@ impl Wire for UnionDecl {
             visibility,
             name,
             parameters,
+            regions,
             cases,
             derives,
         } = self;
@@ -1129,6 +1130,7 @@ impl Wire for UnionDecl {
         visibility.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
+        regions.put(out)?;
         cases.put(out)?;
         derives.put(out)
     }
@@ -1139,6 +1141,7 @@ impl Wire for UnionDecl {
             visibility: Visibility::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
+            regions: Vec::get(input)?,
             cases: Vec::get(input)?,
             derives: Vec::get(input)?,
         })
@@ -3839,6 +3842,22 @@ fn work x y =
     | Point { x, y = b } -> Point { x, y: b }
 ";
         assert!(round_trips(source, 0).is_some());
+    }
+
+    #[test]
+    fn round_trips_union_regions_and_interface_sees_them() {
+        let source = "\
+union RespView<'a> {r s} =
+    | Bulk of ref {r} [ubyte]
+    | Tag of ref {s} 'a
+    | Integer of i64
+    | Null
+";
+        let single = source
+            .replace("{r s}", "{r}")
+            .replace("ref {s} 'a", "ref {r} 'a");
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(interface(source), interface(&single));
     }
 
     const GOLDEN: &str = concat!(

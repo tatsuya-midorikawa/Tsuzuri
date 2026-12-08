@@ -1574,6 +1574,7 @@ fn overlapping_instance_diagnostic(
 fn type_has_single_region(ty: &Type, types: &TypeContext<'_>) -> bool {
     match ty {
         Type::Record(id, _) => types.records[*id].region_count == 1,
+        Type::Union(id, _) => types.unions[*id].region_count == 1,
         _ => false,
     }
 }

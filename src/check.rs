@@ -146,6 +146,16 @@ impl RegionSlots {
                     })
                     .collect()
             }
+            Type::Union(id, _) if types.unions[*id].region_count == regions.len() => {
+                let union = &types.unions[*id];
+                (0..regions.len())
+                    .filter(|slot| union.exclusive_regions & (1 << slot) != 0)
+                    .filter_map(|slot| {
+                        let targets = union.region_targets.get(slot).copied().unwrap_or(0);
+                        (targets != 0).then(|| (slot, declared(targets)))
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -1147,12 +1157,14 @@ impl Type {
         types.reaches(self, |ty| matches!(ty, Type::Reference(_, true)))
     }
 
-    /// A13: a record with exclusive regions is reachable through stored values or references.
+    /// A13 / A46: an exclusive reference or an aggregate with exclusive regions is reachable
+    /// through stored values or references.
     pub(crate) fn holds_exclusive_record(&self, types: &TypeContext<'_>) -> bool {
-        types.reaches(
-            self,
-            |ty| matches!(ty, Type::Record(id, _) if types.records[*id].exclusive_regions != 0),
-        )
+        types.reaches(self, |ty| {
+            matches!(ty, Type::Reference(_, true))
+                || matches!(ty, Type::Record(id, _) if types.records[*id].exclusive_regions != 0)
+                || matches!(ty, Type::Union(id, _) if types.unions[*id].exclusive_regions != 0)
+        })
     }
 
     /// A28: a std type whose contents a builtin writes through a shared reference to it, while
@@ -1220,7 +1232,8 @@ impl Type {
                 }
                 (exclusive
                     && (matches!(ty, Type::Reference(_, true))
-                        || matches!(ty, Type::Record(id, _) if types.records[*id].exclusive_regions != 0)))
+                        || matches!(ty, Type::Record(id, _) if types.records[*id].exclusive_regions != 0)
+                        || matches!(ty, Type::Union(id, _) if types.unions[*id].exclusive_regions != 0)))
                     || ty.is_mutable_cell(types)
             })
         };
@@ -1491,7 +1504,7 @@ impl Type {
     /// rarely thread-safe), a dyn value that is not Copy (it may hide one), a tzroutine body, an exclusive
     /// reference, an `Owned.Function`, a lazy sequence and the GPU handles.
     pub(crate) fn can_sync(&self, types: &TypeContext<'_>) -> bool {
-        types.stored_all_closed(self, |ty| ty.sync_here(types), |ty| ty.sync_closed(types))
+        !types.reaches_closed(self, |ty| !ty.sync_here(types), |ty| ty.is_mutex(types))
     }
 
     fn sync_here(&self, types: &TypeContext<'_>) -> bool {
@@ -1513,7 +1526,7 @@ impl Type {
                 | HandleKind::Interface,
             ) => false,
             Self::Handle(_, HandleKind::Copy | HandleKind::ObjcSync) => true,
-            Self::Reference(value, false) => value.can_sync(types),
+            Self::Reference(_, false) => true,
             // A Copy dyn value holds plain data; any other may hide a host handle.
             Self::Dyn(dyn_type) => dyn_type.copy && !dyn_type.borrowed,
             Self::Shared(_, kind) => kind.atomic(),
@@ -1543,11 +1556,6 @@ impl Type {
             | Self::FnPtr(_)
             | Self::Function(..) => true,
         }
-    }
-
-    /// The types whose contents `sync_here` has already judged, or that need no judgement.
-    fn sync_closed(&self, types: &TypeContext<'_>) -> bool {
-        matches!(self, Self::Reference(..)) || self.is_mutex(types)
     }
 
     /// Whether a shared borrow of a value of this type reaches memory that other threads change:
@@ -3165,6 +3173,20 @@ pub struct CheckedUnion {
     pub span: Span,
     /// Every instance of the union has a user `Drop` instance (B07).
     pub user_drop: bool,
+    /// Declared region count. 0 and 1 both mean one shared region (A46).
+    pub(crate) region_count: usize,
+    /// Only when `region_count >= 2`: per case in declaration order, the union-region mask of
+    /// each region slot of the case payload type (empty for payloadless cases).
+    pub(crate) case_regions: Vec<Vec<RegionMask>>,
+    /// A46: the regions that hold an exclusive borrow, a direct `ref mut {r} T` payload or a
+    /// nested record or union's exclusive region. Bit 0 stands for the only region of a union with one.
+    pub(crate) exclusive_regions: RegionMask,
+    /// Only when `region_count >= 2`: per case written `ref {r} T {s}`, the regions of the borrows
+    /// inside its target, and 0 for the other cases.
+    pub(crate) case_targets: Vec<RegionMask>,
+    /// Only when `region_count >= 2`: per region, the regions of the borrows inside the targets of
+    /// the references in that region, including those of nested records and unions.
+    pub(crate) region_targets: Vec<RegionMask>,
     /// Value layout size of a non-generic union, like `CheckedRecord::size`.
     size: Option<usize>,
     recursive: recursive::Cache,
@@ -6318,7 +6340,7 @@ fn check_modules_collect(
     }
     names.flush_renamed(diagnostics).check()?;
     synthesize_com_methods_records(&mut names, &mut records, &unions);
-    mark_exclusive_regions(&mut records);
+    mark_exclusive_regions(&mut records, &mut unions);
     // Generic declarations are measured with their own parameters as opaque
     // leaves, which rejects every recursive layout before any instance exists.
     let mut layouts = Layouts::new(TypeContext {
@@ -6392,8 +6414,20 @@ fn check_modules_collect(
             break;
         }
     }
-    for union in &unions {
-        for ty in union.cases.iter().filter_map(|(_, ty)| ty.as_ref()) {
+    for (union_id, (union, (_, declaration))) in unions.iter().zip(&union_declarations).enumerate()
+    {
+        for (index, (_, ty)) in union.cases.iter().enumerate() {
+            let Some(ty) = ty.as_ref() else {
+                continue;
+            };
+            let span = declaration.cases[index]
+                .payload
+                .as_ref()
+                .map_or(union.span, |payload| payload.span);
+            if let Err(error) = validate_exclusive_case(union_id, union, index, &types, span) {
+                diagnostics.push(error);
+                continue;
+            }
             if let Err(error) = validate_size(ty, &types, union.span) {
                 diagnostics.push(error);
             }
@@ -9428,6 +9462,11 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
     let name = &union.name.text;
     let qualified = format!("{module}.{name}");
     let parameters = declared_parameters("union", name, &union.parameters)?;
+    let regions::RecordRegions {
+        count: region_count,
+        fields: case_regions,
+        targets: case_targets,
+    } = regions::union_regions(union)?;
     let mut used = BTreeSet::new();
     let mut cases = Vec::new();
     for case in &union.cases {
@@ -9456,10 +9495,10 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
             }
             used.insert(variable);
         }
-        if ty.contains_reference() {
+        if union.regions.is_empty() && ty.contains_reference() {
             return Err(Diagnostic::of(
                 DiagnosticKind::BorrowedUnionPayload,
-                "union payloads are owned values; borrowed payloads require lifetime parameters, which are not supported",
+                "union payloads are owned values unless the union declares a named region, as in 'union Name {r} = ...'",
                 expression.span,
             ));
         }
@@ -9487,6 +9526,11 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
         cases,
         span: union.name.span,
         user_drop: false,
+        region_count,
+        case_regions,
+        exclusive_regions: 0,
+        case_targets,
+        region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
         size: None,
         recursive: Default::default(),
     })
@@ -10794,10 +10838,10 @@ fn validate_c_layout_records(
     }
 }
 
-/// A13: the regions of each record that hold an exclusive borrow and the regions of the borrows
-/// behind each region's references, to a fixed point over nested records. A pass only adds bits,
-/// so the loop ends even before layouts reject by-value cycles.
-fn mark_exclusive_regions(records: &mut [CheckedRecord]) {
+/// A13 / A46: the regions of each record and union that hold an exclusive borrow and the regions
+/// of the borrows behind each region's references, to a fixed point over nested records and unions.
+/// A pass only adds bits, so the loop ends even before layouts reject by-value cycles.
+fn mark_exclusive_regions(records: &mut [CheckedRecord], unions: &mut [CheckedUnion]) {
     let bits = |mask: RegionMask| (0..MAX_RECORD_REGIONS).filter(move |bit| mask & (1 << bit) != 0);
     loop {
         let mut changed = false;
@@ -10810,11 +10854,16 @@ fn mark_exclusive_regions(records: &mut [CheckedRecord]) {
                     Type::Reference(_, true) => (1, None),
                     Type::Record(inner, _) => (
                         records[*inner].exclusive_regions,
-                        Some(&records[*inner].region_targets),
+                        Some(records[*inner].region_targets.as_slice()),
+                    ),
+                    Type::Union(inner, _) => (
+                        unions[*inner].exclusive_regions,
+                        Some(unions[*inner].region_targets.as_slice()),
                     ),
                     _ => (0, None),
                 };
-                exclusive |= field_slot_regions(record, index, slots);
+                exclusive |=
+                    member_slot_regions(record.region_count, &record.field_regions, index, slots);
                 if record.region_count < 2 {
                     continue;
                 }
@@ -10841,20 +10890,76 @@ fn mark_exclusive_regions(records: &mut [CheckedRecord]) {
                 records[id].region_targets = targets;
             }
         }
+        for id in 0..unions.len() {
+            let union = &unions[id];
+            let mut exclusive = union.exclusive_regions;
+            let mut targets = union.region_targets.clone();
+            for (index, (_, ty)) in union.cases.iter().enumerate() {
+                let Some(ty) = ty else {
+                    continue;
+                };
+                let (slots, inner) = match ty {
+                    Type::Reference(_, true) => (1, None),
+                    Type::Record(inner, _) => (
+                        records[*inner].exclusive_regions,
+                        Some(records[*inner].region_targets.as_slice()),
+                    ),
+                    Type::Union(inner, _) => (
+                        unions[*inner].exclusive_regions,
+                        Some(unions[*inner].region_targets.as_slice()),
+                    ),
+                    _ => (0, None),
+                };
+                exclusive |=
+                    member_slot_regions(union.region_count, &union.case_regions, index, slots);
+                if union.region_count < 2 {
+                    continue;
+                }
+                let masks = &union.case_regions[index];
+                if let Some(&first) = masks.first() {
+                    for region in bits(first) {
+                        targets[region] |= union.case_targets[index];
+                    }
+                }
+                if let Some(inner) = inner
+                    && masks.len() >= 2
+                    && masks.len() == inner.len()
+                {
+                    for (slot, inner_targets) in inner.iter().enumerate() {
+                        let mapped =
+                            bits(*inner_targets).fold(0, |all, target| all | masks[target]);
+                        for region in bits(masks[slot]) {
+                            targets[region] |= mapped;
+                        }
+                    }
+                }
+            }
+            if exclusive != union.exclusive_regions || targets != union.region_targets {
+                changed = true;
+                unions[id].exclusive_regions = exclusive;
+                unions[id].region_targets = targets;
+            }
+        }
         if !changed {
             return;
         }
     }
 }
 
-/// The regions of `record` that hold the region slots `slots` of the value of its field `index`.
-fn field_slot_regions(record: &CheckedRecord, index: usize, slots: RegionMask) -> RegionMask {
-    match record.region_count {
+/// The regions of an aggregate (`region_count`, `member_regions`) that hold the region slots
+/// `slots` of the value of its field or case `index`.
+fn member_slot_regions(
+    region_count: usize,
+    member_regions: &[Vec<RegionMask>],
+    index: usize,
+    slots: RegionMask,
+) -> RegionMask {
+    match region_count {
         _ if slots == 0 => 0,
         0 => 0,
         1 => 1,
         _ => {
-            let masks = &record.field_regions[index];
+            let masks = &member_regions[index];
             masks
                 .iter()
                 .enumerate()
@@ -10864,8 +10969,8 @@ fn field_slot_regions(record: &CheckedRecord, index: usize, slots: RegionMask) -
     }
 }
 
-/// A13: a record field holds an exclusive borrow only as a direct `ref mut {r} T` to data without
-/// borrows or as a record with exclusive regions; `regions::validate_modules` checks the regions.
+/// A13 / A46: a record field holds an exclusive borrow only as a direct `ref mut {r} T` to data without
+/// borrows or as a record or union with exclusive regions; `regions::validate_modules` checks the regions.
 fn validate_exclusive_field(
     record: &CheckedRecord,
     index: usize,
@@ -10883,9 +10988,60 @@ fn validate_exclusive_field(
         ),
         Type::Reference(_, true) => return Ok(()),
         Type::Record(id, _) if types.records[*id].exclusive_regions != 0 => return Ok(()),
+        Type::Union(id, _) if types.unions[*id].exclusive_regions != 0 => return Ok(()),
         _ if ty.contains_stored_mutable_reference(types) || ty.reaches_exclusive(types) => {
-            "record fields can hold an exclusive reference only as a direct 'ref mut {r} T' field or inside a record field; arrays, lists, Vec, tuples, union payloads, and shared references cannot hold one".to_owned()
+            "record fields can hold an exclusive reference only as a direct 'ref mut {r} T' field or inside a record or union with named regions; arrays, lists, Vec, tuples, and shared references cannot hold one".to_owned()
         }
+        _ => return Ok(()),
+    };
+    Err(Diagnostic::of(
+        DiagnosticKind::ExclusiveBorrowFieldShape,
+        message,
+        span,
+    ))
+}
+
+/// A46: a non-recursive union case payload holds an exclusive borrow only as a direct `ref mut {r} T`
+/// to data without borrows or as a record or union with exclusive regions.
+fn validate_exclusive_case(
+    union_id: usize,
+    union: &CheckedUnion,
+    index: usize,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    let (name, Some(ty)) = &union.cases[index] else {
+        return Ok(());
+    };
+    if union.exclusive_regions != 0 {
+        let own_params = union
+            .parameters
+            .iter()
+            .cloned()
+            .map(Type::Variable)
+            .collect();
+        if types.recursive(&Type::Union(union_id, own_params)) {
+            let short = union.name.rsplit('.').next().unwrap_or(&union.name);
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExclusiveBorrowFieldShape,
+                format!(
+                    "recursive union '{short}' cannot hold exclusive borrows; use shared borrows or keep the exclusive borrow outside the recursive type"
+                ),
+                span,
+            ));
+        }
+    }
+    let named_target = union.case_targets.get(index).is_some_and(|mask| *mask != 0);
+    let message = match ty {
+        Type::Reference(target, true) if target.carries_loans(types) && !named_target => format!(
+            "exclusive borrow payload of case '{name}' must point to data without borrows; name the target's region as in 'ref mut {{r}} T {{s}}'"
+        ),
+        Type::Reference(_, true) => return Ok(()),
+        Type::Record(id, _) if types.records[*id].exclusive_regions != 0 => return Ok(()),
+        Type::Union(id, _) if types.unions[*id].exclusive_regions != 0 => return Ok(()),
+        _ if ty.contains_stored_mutable_reference(types) || ty.reaches_exclusive(types) => format!(
+            "union case '{name}' can hold an exclusive reference only as a direct 'ref mut {{r}} T' payload or inside a record or union with named regions; arrays, lists, Vec, tuples, and shared references cannot hold one"
+        ),
         _ => return Ok(()),
     };
     Err(Diagnostic::of(
@@ -10926,10 +11082,65 @@ fn instance_field_error(
             ))
         }
         (Type::Record(id, _), _) if types.records[*id].exclusive_regions != 0 => None,
+        (Type::Union(id, _), _) if types.unions[*id].exclusive_regions != 0 => None,
         _ if field.contains_stored_mutable_reference(types) || field.reaches_exclusive(types) => {
             Some(format!(
                 "{} would store a mutable reference in field '{name}'; use a shared borrow",
                 owner.display(types)
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// A46: why case `index` of the union instance `owner` cannot hold its substituted payload type
+/// `payload`, given the declared payload type.
+#[inline(never)]
+fn instance_case_error(
+    owner: &Type,
+    union: &CheckedUnion,
+    index: usize,
+    payload: &Type,
+    types: &TypeContext<'_>,
+) -> Option<(DiagnosticKind, String)> {
+    let (name, Some(declared)) = &union.cases[index] else {
+        return None;
+    };
+    let named_target = union.case_targets.get(index).is_some_and(|mask| *mask != 0);
+    match (declared, payload) {
+        (Type::Reference(_, true), Type::Reference(target, true))
+            if named_target && target.reaches_exclusive(types) =>
+        {
+            Some((
+                DiagnosticKind::ExclusiveBorrowFieldShape,
+                format!(
+                    "{} would store exclusive borrows behind the exclusive payload of case '{name}'; the target of a payload with a named target region holds shared borrows only",
+                    owner.display(types)
+                ),
+            ))
+        }
+        (Type::Reference(_, true), Type::Reference(target, true)) => {
+            (!named_target && target.carries_loans(types)).then(|| {
+                (
+                    DiagnosticKind::ExclusiveBorrowFieldShape,
+                    format!(
+                        "{} would store borrowed data behind the exclusive payload of case '{name}'; exclusive borrow payloads must point to data without borrows",
+                        owner.display(types)
+                    ),
+                )
+            })
+        }
+        (Type::Record(id, _), _) if types.records[*id].exclusive_regions != 0 => None,
+        (Type::Union(id, _), _) if types.unions[*id].exclusive_regions != 0 => None,
+        _ if payload.contains_stored_mutable_reference(types)
+            || payload.reaches_exclusive(types) =>
+        {
+            Some((
+                DiagnosticKind::UnionPayloadExclusiveBorrow,
+                format!(
+                    "union payloads cannot store mutable references; {} would store one in case '{name}'; use a shared borrow",
+                    owner.display(types)
+                ),
             ))
         }
         _ => None,
@@ -10965,22 +11176,16 @@ impl Validation<'_> {
                 if self.instances.insert(ty.clone()) {
                     let types = self.layouts.types;
                     let union = &types.unions[*id];
-                    for ((name, _), payload) in
-                        union.cases.iter().zip(types.union_payloads(*id, args))
+                    for (index, payload) in types.union_payloads(*id, args).into_iter().enumerate()
                     {
                         let Some(payload) = payload else {
                             continue;
                         };
                         polymorph::bounded_type(&payload, span)?;
-                        if payload.contains_stored_mutable_reference(&types) {
-                            return Err(Diagnostic::of(
-                                DiagnosticKind::UnionPayloadExclusiveBorrow,
-                                format!(
-                                    "union payloads cannot store mutable references; {} would store one in case '{name}'; use a shared borrow",
-                                    ty.display(&types)
-                                ),
-                                span,
-                            ));
+                        if let Some((kind, message)) =
+                            instance_case_error(ty, union, index, &payload, &types)
+                        {
+                            return Err(Diagnostic::of(kind, message, span));
                         }
                         self.check(&payload, span)?;
                     }

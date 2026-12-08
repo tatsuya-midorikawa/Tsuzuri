@@ -2481,6 +2481,16 @@ impl Parser<'_> {
     ) -> Result<UnionDecl, Diagnostic> {
         let name = self.ident()?;
         let parameters = self.type_parameters()?;
+        let empty_regions = self.at(&TokenKind::LeftBrace)
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|token| token.kind == TokenKind::RightBrace);
+        let regions = if self.region_list_ahead() || empty_regions {
+            self.region_list()?
+        } else {
+            Vec::new()
+        };
         self.expect(&TokenKind::Equal, "'=' after the union name")?;
         self.eat(&TokenKind::Pipe);
         let outer = self.type_offside.replace(column);
@@ -2519,6 +2529,7 @@ impl Parser<'_> {
             visibility,
             name,
             parameters,
+            regions,
             cases,
             derives,
         })

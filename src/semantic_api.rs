@@ -417,12 +417,22 @@ pub(in crate::check) fn collect(
                     declaration.name.span,
                 ));
             };
-            for (case, (_, ty)) in declaration.cases.iter().zip(&union.cases) {
+            for (position, (case, (_, ty))) in
+                declaration.cases.iter().zip(&union.cases).enumerate()
+            {
                 if let (Some(source), Some(ty)) = (&case.payload, ty) {
                     result
                         .annotations
                         .insert(key(source.span), expression(ty, types));
                 }
+                result.contracts.insert(
+                    key(case.name.span),
+                    format!(
+                        "{:?}:{:?}",
+                        union.case_regions.get(position),
+                        union.case_targets.get(position),
+                    ),
+                );
             }
         }
         for declaration in program

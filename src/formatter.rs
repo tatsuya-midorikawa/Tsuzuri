@@ -304,6 +304,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for union in &mut program.unions {
         Canonical::doc(&mut union.doc);
+        for region in &mut union.regions {
+            canonical.ident(region);
+        }
         for (_, span) in &mut union.derives {
             *span = Span::default();
         }

@@ -160,6 +160,7 @@ impl Parser<'_> {
             visibility: function.visibility,
             name: union_name,
             parameters,
+            regions: Vec::new(),
             cases,
             derives: Vec::new(),
         });

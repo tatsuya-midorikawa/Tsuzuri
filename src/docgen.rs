@@ -562,9 +562,10 @@ fn render_declarations(program: &Program) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         let code = format!(
-            "union {}{} =\n{cases}{}",
+            "union {}{}{} =\n{cases}{}",
             declaration.name.text,
             parameters_text(&declaration.parameters),
+            region_text(&declaration.regions),
             derives_text(&declaration.derives)
         );
         declarations.push((

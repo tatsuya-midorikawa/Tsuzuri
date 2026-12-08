@@ -679,7 +679,7 @@ fn region_quantified_types_only_type_named_function_parameters() {
         ),
         (
             format!("{trim}let f: {{s}} ref {{s}} string -> ref {{s}} string = trim\n0"),
-            "named regions belong in function signatures or record declarations; let local borrows be inferred",
+            "named regions belong in function signatures, record declarations, or union declarations; let local borrows be inferred",
         ),
     ] {
         let error = analyze(&source).unwrap_err();
@@ -1960,4 +1960,404 @@ def escape :: unit -> ref mut i64 = \() ->
     )
     .expect_err("must reject escaping ref mut payload of local union");
     assert_eq!(err_escape.code, "E1013", "{}", err_escape.message);
+}
+
+const RESP_VIEW: &str = "\
+union DecodeError = Truncated | BadPrefix of ubyte
+union RespView {r} =
+    | Simple of ref {r} [ubyte]
+    | Bulk of ref {r} [ubyte]
+    | ErrorReply of ref {r} [ubyte]
+    | Integer of i64
+    | Null
+def parse_one {r} :: ref {r} [ubyte] -> Maybe<(RespView {r} * i64)>
+fn parse_one input =
+    if input.length == 0 then
+        Maybe.None
+    elif input[0] == 43ubyte then
+        Maybe.Some (RespView.Simple (ref input[1..input.length]), input.length)
+    elif input[0] == 36ubyte then
+        Maybe.Some (RespView.Bulk (ref input[1..input.length]), input.length)
+    elif input[0] == 58ubyte then
+        Maybe.Some (RespView.Integer 42, input.length)
+    else
+        Maybe.Some (RespView.Null, 1)
+def decode_result {r} :: ref {r} [ubyte] -> Result<RespView {r}, DecodeError>
+fn decode_result input =
+    match parse_one input with
+    | Maybe.Some (resp, _) -> Result.Ok resp
+    | Maybe.None -> Result.Error DecodeError.Truncated
+";
+
+const EITHER_BORROW: &str = "\
+union EitherBorrow {r s} =
+    | Left of ref {r} string
+    | Right of ref {s} string
+    | Number of i64
+def make_left {r s} :: ref {r} string -> ref {s} string -> EitherBorrow {r s}
+fn make_left left _right = EitherBorrow.Left left
+def make_right {r s} :: ref {r} string -> ref {s} string -> EitherBorrow {r s}
+fn make_right _left right = EitherBorrow.Right right
+def flip_either {r s} :: EitherBorrow {r s} -> EitherBorrow {s r}
+fn flip_either eb =
+    match eb with
+    | EitherBorrow.Left s -> EitherBorrow.Right s
+    | EitherBorrow.Right s -> EitherBorrow.Left s
+    | EitherBorrow.Number n -> EitherBorrow.Number n
+";
+
+#[test]
+fn a46_union_named_regions_validate_declarations_and_contracts() {
+    let many_union_regions = |count: usize| {
+        let regions: Vec<_> = (0..count).map(|i| format!("r{i}")).collect();
+        let cases: Vec<_> = regions
+            .iter()
+            .enumerate()
+            .map(|(i, r)| format!("C{i} of ref {{{r}}} i64"))
+            .collect();
+        format!(
+            "union ManyU {{{}}} = {}\n0",
+            regions.join(" "),
+            cases.join(" | ")
+        )
+    };
+    accepts(&many_union_regions(16));
+    rejects_with(
+        &many_union_regions(17),
+        "E1017",
+        "too many regions in union",
+    );
+    assert_eq!(
+        tsuzuri::parser::parse("union Bad {} = A\n0")
+            .unwrap_err()
+            .code,
+        "E0002"
+    );
+
+    let full = format!("{RESP_VIEW}{EITHER_BORROW}0");
+    accepts(&full);
+    let formatted =
+        tsuzuri::formatter::format_source("Main.tz", &full, tsuzuri::syntax::SourceKind::Code)
+            .unwrap();
+    assert_eq!(
+        formatted.formatted,
+        tsuzuri::formatter::format_source(
+            "Main.tz",
+            &formatted.formatted,
+            tsuzuri::syntax::SourceKind::Code,
+        )
+        .unwrap()
+        .formatted
+    );
+    accepts(&formatted.formatted);
+    let docs = tsuzuri::docgen::render_module("Main", &tsuzuri::parser::parse(&full).unwrap());
+    assert!(docs.contains("union RespView {r} ="), "{docs}");
+    assert!(docs.contains("union EitherBorrow {r s} ="), "{docs}");
+
+    for (source, code, fragment) in [
+        (
+            "union Bad = Hold of ref i64\n0".to_owned(),
+            "E1013",
+            "owned values",
+        ),
+        (
+            "union Bad {r} = Hold of i64\n0".to_owned(),
+            "E1013",
+            "unused region 'r'",
+        ),
+        (
+            "union Bad {r} = Hold of ref {s} i64\n0".to_owned(),
+            "E1013",
+            "undeclared region 's'",
+        ),
+        (
+            "union Bad {r s} = Both of (ref {r} string * ref {s} string)\n0".to_owned(),
+            "E1013",
+            "one case cannot mix distinct named regions",
+        ),
+        (
+            "union Bad {r s} = Left of ref {r} string | Right of ref {s} string | Unmarked of ref string\n0"
+                .to_owned(),
+            "E1013",
+            "case 'Unmarked' stores a borrow without a region",
+        ),
+        (
+            format!("{EITHER_BORROW}def bad {{r}} :: EitherBorrow {{r}} -> i64 = \\_ -> 0\n0"),
+            "E1013",
+            "the union declares 2 regions; write exactly 2 region names in declaration order",
+        ),
+        (
+            format!(
+                "{RESP_VIEW}def bad {{r s}} :: ref {{r}} [ubyte] -> ref {{s}} string -> (RespView {{r}} * ref string) = \\b s -> (RespView.Bulk b, s)\n0"
+            ),
+            "E1013",
+            "annotate the whole borrowed result",
+        ),
+        (
+            format!(
+                "{RESP_VIEW}def bad {{r}} :: ref {{r}} [ubyte] -> 'e -> Result<RespView {{r}}, 'e> = \\b e -> Result.Error e\n0"
+            ),
+            "E1013",
+            "annotate the whole borrowed result",
+        ),
+    ] {
+        rejects_with(&source, code, fragment);
+    }
+}
+
+#[test]
+fn a46_union_named_regions_split_loans_and_prevent_escapes() {
+    let swapped_holder = format!(
+        "{EITHER_BORROW}record Holder {{a b}} {{ eb: EitherBorrow {{b a}} }}\n\
+         union WrapPair {{a b}} = Wrapped of Pair {{b a}} | Plain of i64\n{PAIR}"
+    );
+    for source in [
+        // `Integer` arm retains zero loans: buffer can be mutated inside arm and dropped before `n` escapes.
+        format!(
+            "{RESP_VIEW}let escaped = {{\n    let mut buf = [58ubyte, 52ubyte, 50ubyte];\n    let parsed = parse_one (ref buf);\n    match parsed with\n    | Maybe.Some (RespView.Integer n, _) -> {{ buf = [0ubyte]; n }}\n    | _ -> 0\n}}\nescaped"
+        ),
+        // `if let` decomposition of borrow-free case also releases buffer immediately.
+        format!(
+            "{RESP_VIEW}let mut buf = [58ubyte, 52ubyte]\nlet resp = match decode_result (ref buf) with | Result.Ok r -> r | Result.Error _ -> RespView.Null\nlet n = if let RespView.Integer v = resp then {{ buf = [1ubyte]; v }} else 0\nbuf[0] as i64 + n"
+        ),
+        // Unrelated region parameter on parser does not taint returned `Maybe` / `Result`.
+        format!(
+            "{RESP_VIEW}def parse_first {{r s}} :: ref {{r}} [ubyte] -> ref {{s}} [ubyte] -> Result<RespView {{r}}, DecodeError>\n\
+             fn parse_first a _b = decode_result a\n\
+             let long_buf = [36ubyte, 65ubyte, 66ubyte]\n\
+             let kept = {{ let short_buf = [43ubyte]; parse_first (ref long_buf) (ref short_buf) }}\n\
+             match kept with | Result.Ok (RespView.Bulk s) -> s.length | _ -> 0"
+        ),
+        // Independent two-region union: `Left` does not inherit `Right`'s shorter lifetime.
+        program(
+            EITHER_BORROW,
+            "let kept = {\n    let mut short = \"xy\";\n    let eb = if long.length > 0 then EitherBorrow.Left (ref long) else EitherBorrow.Right (ref short);\n    match eb with\n    | EitherBorrow.Left s -> { short = \"changed\"; s }\n    | _ -> ref long\n}\nkept.length",
+        ),
+        // Swapped regions across record <-> union nesting preserve slot independence.
+        program(
+            &swapped_holder,
+            "let kept = {\n    let short = \"xy\";\n    let h = Holder { eb: EitherBorrow.Right (ref long) };\n    let w = WrapPair.Wrapped (Pair { left: ref short, right: ref long });\n    let a = match h.eb with | EitherBorrow.Right s -> s | _ -> ref long;\n    let b = match w with | WrapPair.Wrapped (Pair { right = r }) -> r | _ -> ref long;\n    if a.length == b.length then a else b\n}\nkept.length",
+        ),
+        // Flipping region slots through a contracted function.
+        program(
+            EITHER_BORROW,
+            "let kept = {\n    let short = \"xy\";\n    let flipped = flip_either (make_right (ref short) (ref long));\n    match flipped with | EitherBorrow.Left s -> s | _ -> ref long\n}\nkept.length",
+        ),
+    ] {
+        let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        for wasm in [false, true] {
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        }
+    }
+
+    for (source, code, fragment) in [
+        // Dangling `Bulk` slice escaping buffer scope -> E1013.
+        (
+            format!(
+                "{RESP_VIEW}let bad = {{\n    let buf = [36ubyte, 65ubyte];\n    match parse_one (ref buf) with\n    | Maybe.Some (RespView.Bulk s, _) -> s\n    | _ -> ref [0ubyte][0..0]\n}}\nbad.length"
+            ),
+            "E1013",
+            "",
+        ),
+        // Mutating buffer while `RespView` is still live -> E1014.
+        (
+            format!(
+                "{RESP_VIEW}let mut buf = [36ubyte, 65ubyte]\nlet r = decode_result (ref buf)\nbuf = [0ubyte]\nmatch r with | Result.Ok (RespView.Bulk s) -> s.length | _ -> 0"
+            ),
+            "E1014",
+            "access conflicts with a live borrow",
+        ),
+        // `EitherBorrow.Right` carries short lifetime and cannot escape -> E1013.
+        (
+            program(
+                EITHER_BORROW,
+                "let bad = {\n    let short = \"xy\";\n    let eb = EitherBorrow.Right (ref short);\n    match eb with | EitherBorrow.Right s -> s | _ -> ref long\n}\nbad.length",
+            ),
+            "E1013",
+            "",
+        ),
+        // `Vec.push_mut` keeps slot-1 borrows of a multi-region union -> E1013.
+        (
+            program(
+                EITHER_BORROW,
+                "let mut items = Vec.empty()\nVec.push_mut (EitherBorrow.Left (ref long)) (ref mut items)\n{ let short = \"xy\"; Vec.push_mut (EitherBorrow.Right (ref short)) (ref mut items); }\nVec.length (ref items)",
+            ),
+            "E1013",
+            "",
+        ),
+        // Inexact dereference merges slots conservatively -> E1013.
+        (
+            program(
+                &format!(
+                    "{EITHER_BORROW}record Trick {{r s}} {{ first: ref {{r}} string, inner: EitherBorrow {{s r}} }}\n\
+                     def inner_ref :: ref Trick -> ref EitherBorrow = \\t -> ref t.inner\n"
+                ),
+                "let bad = {\n    let short = \"xy\";\n    let t = Trick { first: ref long, inner: EitherBorrow.Left (ref short) };\n    let p = inner_ref (ref t);\n    match deref p with | EitherBorrow.Left s -> s | _ -> ref long\n}\nbad.length",
+            ),
+            "E1013",
+            "",
+        ),
+        // `tzroutine` capture, channel send, and regionless `Dyn.of` rejected with E1013.
+        (
+            format!(
+                "{RESP_VIEW}let buf = [58ubyte, 49ubyte]\nlet r = RespView.Integer 1\ntzroutine {{ let _x = r }}\nbuf.length"
+            ),
+            "E1013",
+            "",
+        ),
+        (
+            format!("{RESP_VIEW}let ch = Channel.make 1\nChannel.send ch (RespView.Integer 1)\n0"),
+            "E1013",
+            "",
+        ),
+        (
+            format!(
+                "{RESP_VIEW}class Tag<'a> {{ def tag_id :: ref 'a -> i64 }}\ninstance Tag<RespView> {{ fn tag_id _ = 1 }}\nlet d: dyn Tag = Dyn.of (RespView.Integer 1)\nTag.tag_id (ref d)"
+            ),
+            "E1013",
+            "cannot hold borrowed data",
+        ),
+    ] {
+        rejects_with(&source, code, fragment);
+    }
+}
+
+#[test]
+fn a46_union_exclusive_borrows_and_nested_views() {
+    let exclusive_union = format!(
+        "{EXCLUSIVE}\
+         union Edit {{r}} = WriteInt of ref mut {{r}} i64 | WriteSlice of ref mut {{r}} [i64..] | Advance of Counter {{r}} | Skip\n\
+         record EditSession {{r}} {{ step: Edit {{r}}, count: i64 }}\n\
+         union EditorOp {{r s}} = Retarget of ref mut {{r}} View {{s}} | Noop\n{TARGETS}"
+    );
+    for body in [
+        // Exclusive union cases reborrow and mutate targets, and release on `Skip`.
+        "let mut x = 10\nlet mut arr = [1, 2, 3]\nlet e1 = Edit.WriteInt (ref mut x)\nmatch e1 with | Edit.WriteInt p -> add_to p 5 | _ -> ()\nlet e2 = Edit.WriteSlice (ref mut arr[0..])\nmatch e2 with | Edit.WriteSlice s -> Array.write 1 20 s | _ -> ()\nlet e3 = EditSession { step: Edit.Advance (Counter { value: ref mut x, step: 7 }), count: 1 }\nmatch e3.step with | Edit.Advance c -> add_to c.value c.step | _ -> ()\nx + arr[1]",
+        // Named target region on union case stores borrowed aggregate into caller's owner.
+        "def apply_op {r s} :: EditorOp {r s} -> ref {s} string -> unit = \\op text -> match op with | EditorOp.Retarget v -> deref v = View { text: text } | EditorOp.Noop -> ()\nlet long = \"abcdef\"\nlet mut v = View { text: ref long }\nlet next = \"xyz\"\napply_op (EditorOp.Retarget (ref mut v)) (ref next)\nv.text.length",
+    ] {
+        let source = format!("{exclusive_union}{body}");
+        let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        for wasm in [false, true] {
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        }
+    }
+
+    // Phase 2: self-referential slice union (`ArrayVal of ref {r} [RespNode {r}]`) including `Sync` check,
+    // plus heap-boxed recursive union with shared borrows (`Expr {r}`).
+    let nested_views = "\
+union RespNode {r} =
+    | Bulk of ref {r} [ubyte]
+    | Int of i64
+    | ArrayVal of ref {r} [RespNode {r}]
+union Expr {r} =
+    | Atom of ref {r} utf8string
+    | Num of i64
+    | Add of (Expr {r} * Expr {r})
+def rec sum_resp :: ref RespNode -> i64
+fn rec sum_resp node =
+    match node with
+    | RespNode.Bulk b -> b.length
+    | RespNode.Int n -> n
+    | RespNode.ArrayVal items ->
+        let mut acc = 0
+        for item in items do
+            acc = acc + sum_resp (ref item)
+        acc
+def rec eval_expr :: own Expr -> i64
+fn rec eval_expr e =
+    match e with
+    | Expr.Atom s -> s.length
+    | Expr.Num n -> n
+    | Expr.Add (l, r) -> eval_expr l + eval_expr r
+def check_sync :: Sync<'a> => ref 'a -> i64
+fn check_sync _ = 1
+let raw = [65ubyte, 66ubyte, 67ubyte]
+let children = [RespNode.Bulk (ref raw[0..2]), RespNode.Int 10]
+let root = RespNode.ArrayVal (ref children[0..])
+let sync_ok = check_sync (ref root)
+let src = u8\"hello\"
+let tree = Expr.Add (Expr.Atom (ref src), Expr.Num 7)
+sync_ok + sum_resp (ref root) + eval_expr tree
+";
+    let nested_mod = analyze(nested_views).unwrap_or_else(|e| panic!("{e:?}"));
+    for wasm in [false, true] {
+        llvm::emit_target(&nested_mod, llvm::Entry::Library, wasm).unwrap();
+    }
+
+    for (source, code, fragment) in [
+        (
+            "union Bad = Write of ref mut i64\n0".to_owned(),
+            "E1013",
+            "owned values",
+        ),
+        (
+            "union Bad {r} = Write of ref mut i64 | Other of ref {r} i64\n0".to_owned(),
+            "E1013",
+            "exclusive borrow payload of case 'Write' needs a named region",
+        ),
+        (
+            format!("{EXCLUSIVE}union Bad = Hold of Counter\n0"),
+            "E1013",
+            "case 'Hold' stores an exclusive borrow inside record 'Counter'",
+        ),
+        (
+            format!("{exclusive_union}record Bad {{ op: Edit }}\n0"),
+            "E1013",
+            "field 'op' stores an exclusive borrow inside union 'Edit'",
+        ),
+        (
+            format!(
+                "{EXCLUSIVE}record Link {{r}} {{ head: Counter {{r}}, tail: RecBad {{r}} }}\nunion RecBad {{r}} = End | Next of Link {{r}}\n0"
+            ),
+            "E1013",
+            "recursive union 'RecBad' cannot hold exclusive borrows",
+        ),
+        (
+            "record GenExcl<'a> {r} { target: ref mut {r} i64, extra: 'a }\nunion Bad {r} = Hold of GenExcl<ref {r} string> {r}\n0"
+                .to_owned(),
+            "E1013",
+            "only one position in case 'Hold' may use it",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet xs = [Edit.WriteInt (ref mut x)]\nxs.length"),
+            "E1005",
+            "array and list elements cannot contain mutable references",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet m = Maybe.Some (Edit.WriteInt (ref mut x))\n0"),
+            "E1013",
+            "union payloads cannot store mutable references",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet e = Edit.WriteInt (ref mut x)\nlet dup = e\nmatch e with | Edit.WriteInt p -> deref p | _ -> 0 + (match dup with | _ -> 0)"),
+            "E1012",
+            "use of moved or partially moved value 'e'",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet e = Edit.WriteInt (ref mut x)\nlet r = ref e\nmatch r with | Edit.WriteInt p -> deref p = 9 | _ -> ()\nx"),
+            "E1012",
+            "cannot move a non-Copy value out of a reference",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet e = Edit.WriteInt (ref mut x)\nlet r = ref e\nmatch ref mut (deref r) with | Edit.WriteInt p -> deref (deref p) = 9 | _ -> ()\nx"),
+            "E1014",
+            "cannot mutate or exclusively reborrow through a shared reference",
+        ),
+        (
+            format!("{exclusive_union}let mut x = 1\nlet e = Edit.WriteInt (ref mut x)\nlet f = \\() -> match ref e with | Edit.Skip -> 0 | _ -> 1\nf ()"),
+            "E1005",
+            "Edit in a reusable function",
+        ),
+        (
+            format!(
+                "{exclusive_union}def apply_op {{r s}} :: EditorOp {{r s}} -> ref {{s}} string -> unit = \\op text -> match op with | EditorOp.Retarget v -> deref v = View {{ text: text }} | EditorOp.Noop -> ()\n\
+                 let long = \"abcdef\"\nlet mut v = View {{ text: ref long }}\n{{ let short = \"xy\"; apply_op (EditorOp.Retarget (ref mut v)) (ref short) }}\nv.text.length"
+            ),
+            "E1013",
+            "assignment lets a reference outlive its owner",
+        ),
+    ] {
+        rejects_with(&source, code, fragment);
+    }
 }

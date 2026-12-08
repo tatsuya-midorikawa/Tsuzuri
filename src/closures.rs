@@ -809,6 +809,7 @@ fn lower_expression(
                 {
                     let count = match &signature.parameters[0] {
                         Type::Record(id, _) => types.records[*id].region_count.max(1),
+                        Type::Union(id, _) => types.unions[*id].region_count.max(1),
                         _ => 1,
                     };
                     Some(RegionSlots {
