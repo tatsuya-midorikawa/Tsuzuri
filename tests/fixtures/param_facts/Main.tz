@@ -274,3 +274,27 @@ fn shared_record count =
     let st = new_codec 9
     let total = score (ref input) (ref mut out) (ref st)
     codec_sum total (ref out) (ref st)
+
+// PR25: frozen shared record + Vec.push_mut mutated between calls, plus `@tz.static.*` constant loads.
+record ScanState { table: [i64], offset: i64 }
+
+const SCAN_WEIGHTS: [i64] = [3, 5, 7, 11]
+
+def scan_push :: ref ScanState -> ref mut Vec<i64> -> own i64 -> i64
+fn scan_push st out count =
+    let mut acc = 0i64
+    for index in 0i64 ..= (count - 1) do
+        let value = st.table[0] + st.offset + SCAN_WEIGHTS[index & 3]
+        Vec.push_mut value out
+        acc = acc + st.table[0] + st.offset + SCAN_WEIGHTS[index & 3]
+    acc
+
+export def frozen_inline_mutation :: own i64 -> i64
+fn frozen_inline_mutation count =
+    let mut st = ScanState { table: [10, 20], offset: 1 }
+    let mut out: Vec<i64> = Vec.empty()
+    let a = scan_push (ref st) (ref mut out) count
+    st.offset = 2
+    Array.write 0 99 (ref mut st.table)
+    let b = scan_push (ref st) (ref mut out) count
+    a + b + Vec.length (ref out)

@@ -1198,11 +1198,18 @@ const suites = {
       ["overlapping_slices", [], 23n], ["disjoint_siblings", [], 4534n], ["byte_buffer", [], 255n],
       ...[0n, 1n, 2n, 5n, 17n, 1000n].flatMap(count => [["record_fields", "record"], ["replaced_field", "replaced"],
         ["lent_record", "lent"], ["shared_record", "shared"]].map(([name, kind]) => [name, [count], codecReference(kind, count)])),
+      ...[0n, 1n, 4n, 17n].map(count => {
+        const weights = [3n, 5n, 7n, 11n];
+        let wsum = 0n;
+        for (let i = 0n; i < count; i++) wsum += weights[Number(i & 3n)];
+        return ["frozen_inline_mutation", [count], (11n * count + wsum) + (101n * count + wsum) + 2n * count];
+      }),
     ],
     inspect(ir) {
       assert.match(ir, /!alias\.scope !\d+/);
       assert.match(ir, /!noalias !\d+/);
       assert.match(ir, /!tbaa !\d+/);
+      assert.match(ir, /!invariant\.load !\d+/);
       assert.match(ir, /@tz\.fn\.Main\.accumulate\(ptr noalias nocapture noundef nonnull/);
       const body = name => ir.slice(ir.indexOf(`@tz.fn.Main.${name}(`)).split("\n}\n")[0];
       // A reference parameter is a value (PB16); only one that a `let mut` keeps in a slot is reloaded.
@@ -1220,6 +1227,11 @@ const suites = {
       assert.equal(scopes("replace_midway"), 4);
       assert.equal(scopes("lend_midway"), 3);
       assert.equal(scopes("score"), 4);
+      // PR25: frozen shared record + field array scopes protect loads across `Vec.push_mut`, and static table
+      // loads carry `!invariant.load`.
+      assert.equal(scopes("scan_push"), 2);
+      assert.match(body("scan_push"), /call .*Vec\.push_mut.*, !noalias !\d+/);
+      assert.match(body("scan_push"), /load i64, ptr %\w+, !invariant\.load !\d+/);
     },
   },
   higher_kinds: {
