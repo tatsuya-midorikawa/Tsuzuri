@@ -1494,9 +1494,9 @@ let texts = ["a", "bcd"]
 let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 ```
 
-### Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換）
+### Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換・ゼロコピー操作）
 
-予約モジュール `Bytes` は、D18 の非整列ワード読み書き組み込み（12 関数）、C16 の `Vec<ubyte>` 末尾ワード追記組み込み（6 関数）、D25 の SIMD バイト／部分列検索組み込み（7 関数。C の `memchr`・`memrchr`・`memmem` に相当）、および D20 のオプトイン標準ライブラリ `std/Bytes.tz` が提供するバイトスライス直結のゼロ確保 ASCII 整数パース・桁数取得・フォーマット API（13 関数）を併せ持ちます。圧縮・暗号・ハッシュ・バイナリ形式・RESP・HTTP・JSON・CSV 等のワイヤプロトコル処理で、UTF-16 `string` 経由のヒープ確保やバイト単位のシフト合成・探索・桁走査ループを手書きせずに済ませられます。
+予約モジュール `Bytes` は、D18 の非整列ワード読み書き組み込み（12 関数）、C16 の `Vec<ubyte>` 末尾ワード追記組み込み（6 関数）、D25 の SIMD バイト／部分列検索組み込み（7 関数。C の `memchr`・`memrchr`・`memmem` に相当）、D20 のオプトイン標準ライブラリ `std/Bytes.tz` が提供するバイトスライス直結のゼロ確保 ASCII 整数パース・桁数取得・フォーマット API（13 関数）、および D30 のゼロコピー分割・接頭辞／接尾辞判定・空白除去・SIMD 大文字小文字無視 ASCII 比較 API（12 関数）を併せ持ちます。圧縮・暗号・ハッシュ・バイナリ形式・RESP・HTTP・JSON・CSV 等のワイヤプロトコル処理で、UTF-16 `string` 経由のヒープ確保やバイト単位のシフト合成・探索・桁走査ループを手書きせずに済ませられます。
 
 #### 非整列ワード読み書き・追記・検索（D18・C16・D25）
 
@@ -1571,6 +1571,28 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 - **構文規則**: 空白（前後ともスキップしない）・アンダースコア `_`・基数接頭辞（`0x`・`0X`・`0b`・`0B`）はすべて受理しません。先頭ゼロは値が表現範囲内である限り受理し（20 桁超の先頭ゼロ列も可）、符号付き 10 進では `-0`・`+0` は `0`、`i64::MIN`（`-9223372036854775808`）もオーバーフローせず正確に読み取れます。符号のみ（`"-"`・`"+"`）、空スライス、範囲外オフセット（`start < 0` または `start >= bytes.length`）、桁列途中のオーバーフロー（後続に非数字がある場合を含む）はすべて `None` を返します。
 - **範囲検査と書出し**: `write_*_ascii` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`to_string`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
 - **効果保証**: 全 13 関数がヒープ確保 0 回・`@no_alloc`・`@no_copy`・`@terminates` を満たし、パース系 6 関数と桁数系 3 関数は `pure def` かつ `@no_trap` も満たします。書出し系 4 関数は `BoundsCheck` でトラップし得るため `@no_trap` の関数からは呼べません（`E1031`）。
+
+#### ゼロコピー分割・接頭辞／接尾辞・空白除去・SIMD 大文字小文字無視 ASCII 比較（D30）
+
+| 関数 | 型 | 用途 |
+| --- | --- | --- |
+| `Bytes.split_once_byte` | `own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>` | 最初に一致した区切りバイトの前後スライス対を返却（区切りバイト自身は除外、不在時は `None`） |
+| `Bytes.rsplit_once_byte` | `own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>` | 最後に一致した区切りバイトの前後スライス対を返却（不在時は `None`） |
+| `Bytes.split_once` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])> { r }` | 最初に一致した部分列 `delimiter` の前後スライス対を返却（空 `delimiter` は位置 0 で一致し `Some (ref bytes[0 ..< 0], ref bytes[0 ..])`） |
+| `Bytes.starts_with` | `ref [ubyte] -> ref [ubyte] -> bool` | `bytes` が `prefix` で開始するか判定（長さ比較＋スライス等値比較。ネイティブは `@memcmp`） |
+| `Bytes.ends_with` | `ref [ubyte] -> ref [ubyte] -> bool` | `bytes` が `suffix` で終了するか判定（長さ比較＋スライス等値比較。ネイティブは `@memcmp`） |
+| `Bytes.strip_prefix` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }` | 先頭 `prefix` が一致した場合に残余スライスを `Some` で返却、不一致時は `None` |
+| `Bytes.strip_suffix` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }` | 末尾 `suffix` が一致した場合に残余スライスを `Some` で返却、不一致時は `None` |
+| `Bytes.trim_ascii_start` | `ref [ubyte] -> ref [ubyte]` | 先頭の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.trim_ascii_end` | `ref [ubyte] -> ref [ubyte]` | 末尾の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.trim_ascii` | `ref [ubyte] -> ref [ubyte]` | 両端の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.eq_ignore_ascii_case` | `ref [ubyte] -> ref [ubyte] -> bool` | 16 バイト SIMD（`i8ux16`）＋末尾スカラー走査による大文字小文字無視 ASCII 等値比較 |
+| `Bytes.starts_with_ignore_ascii_case` | `ref [ubyte] -> ref [ubyte] -> bool` | 大文字小文字無視 ASCII 比較で `bytes` が `prefix` で開始するか判定 |
+
+- **引数の順序と借用透過性**: すべての関数が標準ライブラリ規約（D-59）に従い、対象のバイトスライス `bytes` を最終引数に取ります。`split_once`・`strip_prefix`・`strip_suffix` は名前付き領域 `{ r }` により返却スライスが最終引数 `bytes` のみから借用することを契約し、第 1 引数に一時リテラル（`"GET "B`・`": "B` 等）や短寿命ローカルを渡しても `E1013` になりません（第 2 引数 `bytes` に一時値や短寿命ローカルを渡した場合は従来どおり `E1013` で拒否します）。
+- **境界仕様**: `starts_with`・`ends_with`・`starts_with_ignore_ascii_case` は空の `prefix`／`suffix` に対し常に `true` を返却し、`strip_prefix`・`strip_suffix` は空の `prefix`／`suffix` に対し `bytes` 全体を `Some` で返却します。`split_once` の空 `delimiter` は `Bytes.find_slice` と同じく位置 0 で一致し `Some (ref bytes[0 ..< 0], ref bytes[0 ..])` を返却します。`trim_ascii*` は `0x09..=0x0D` と `0x20` のみを除去し、隣接する非空白バイト（`0x08`・`0x0E`・`0x1F`・`0x21`・`0xA0` 等）は保持します。
+- **厳密な ASCII ケースフォールディング**: `eq_ignore_ascii_case` および `starts_with_ignore_ascii_case` は `'A'..'Z'`（`0x41..=0x5A`）と `'a'..'z'`（`0x61..=0x7A`）のみを同一視し、`'@'`（`0x40`）と ``'`'``（`0x60`）、`'['`（`0x5B`）と `'{'`（`0x7B`）、および `0x80..=0xFF` の非 ASCII バイトを厳密に区別します。16 バイト単位のポータブル SIMD（`i8ux16`・`Simd.eq`・`Simd.le`・`Simd.all`）と 16 バイト未満末尾スカラー比較で構成され、全 5 ネイティブホストおよび WebAssembly の `-O0`・`-O3` で完全に同一の結果を返却します。
+- **効果保証**: 全 12 関数がヒープ確保 0 回・複製 0 回・トラップ 0 回・停止性保証を満たし、`pure def`・`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` の関数から呼び出せます。
 
 ### ByteWriter（ゼロ確保インメモリバイト書式ライタと SIMD 高速エスケープ）
 

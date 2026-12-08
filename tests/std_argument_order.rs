@@ -71,7 +71,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("Blas", subject(&["Tensor.View"])),
     ("BumpArena", subject(&["BumpArena"])),
     ("ByteWriter", subject(&["Vec", "SliceWriter"])),
-    ("Bytes", subject(&["[]"])),
+    ("Bytes", text(&["[]"], &["bytes"])),
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),

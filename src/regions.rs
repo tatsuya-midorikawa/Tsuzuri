@@ -519,15 +519,29 @@ pub(super) fn contract(
     names: &Names,
     types: TypeContext<'_>,
 ) -> Result<Contracts, Diagnostic> {
-    let declared: BTreeSet<_> = function
-        .regions
-        .iter()
-        .map(|region| region.text.clone())
-        .collect();
+    contract_parts(
+        &function.regions,
+        &function.parameters,
+        &function.result,
+        module,
+        names,
+        types,
+    )
+}
+
+pub(super) fn contract_parts(
+    regions: &[Ident],
+    parameters: &[Parameter],
+    result_expr: &TypeExpr,
+    module: &str,
+    names: &Names,
+    types: TypeContext<'_>,
+) -> Result<Contracts, Diagnostic> {
+    let declared: BTreeSet<_> = regions.iter().map(|region| region.text.clone()).collect();
     let mut used = BTreeSet::new();
     let mut inputs = Vec::new();
     let mut callbacks = Vec::new();
-    for (index, parameter) in function.parameters.iter().enumerate() {
+    for (index, parameter) in parameters.iter().enumerate() {
         if let TypeExprKind::Quantified(regions, inner) = &parameter.ty.kind {
             if parameter.mutable {
                 return Err(failure(
@@ -549,25 +563,27 @@ pub(super) fn contract(
         used.extend(input.iter().flatten().cloned());
         inputs.push(input);
     }
-    if has_quantifier(&function.result) {
-        return Err(misplaced_quantifier(function.result.span));
+    if has_quantifier(result_expr) {
+        return Err(misplaced_quantifier(result_expr.span));
     }
-    let result = slot_labels(
-        &function.result,
-        &declared,
-        module,
-        names,
-        types,
-        false,
-        true,
-    )?;
+    let result = slot_labels(result_expr, &declared, module, names, types, false, true)?;
     used.extend(result.iter().flatten().cloned());
-    check_used(&function.regions, &used)?;
-    let slots = (!function.regions.is_empty())
-        .then(|| region_slots(function, module, names, types, &inputs))
+    check_used(regions, &used)?;
+    let slots = (!regions.is_empty())
+        .then(|| {
+            region_slots(
+                regions,
+                parameters,
+                result_expr,
+                module,
+                names,
+                types,
+                &inputs,
+            )
+        })
         .transpose()?;
     Ok(Contracts {
-        result: result_sources(&function.result, &inputs, &result)?,
+        result: result_sources(result_expr, &inputs, &result)?,
         callbacks,
         slots,
     })
@@ -577,37 +593,35 @@ pub(super) fn contract(
 /// a named target region (A13 Phase 2).
 #[inline(never)]
 fn region_slots(
-    function: &FunctionDecl,
+    regions: &[Ident],
+    function_parameters: &[Parameter],
+    result_expr: &TypeExpr,
     module: &str,
     names: &Names,
     types: TypeContext<'_>,
     inputs: &[Vec<BTreeSet<String>>],
 ) -> Result<RegionSlots, Diagnostic> {
     let region = |labels: &BTreeSet<String>| {
-        labels.first().and_then(|name| {
-            function
-                .regions
-                .iter()
-                .position(|region| region.text == *name)
-        })
+        labels
+            .first()
+            .and_then(|name| regions.iter().position(|region| region.text == *name))
     };
     let parameters: Vec<Vec<Option<usize>>> = inputs
         .iter()
         .map(|slots| slots.iter().map(region).collect())
         .collect();
-    let targets: Vec<bool> = function
-        .parameters
+    let targets: Vec<bool> = function_parameters
         .iter()
         .map(|parameter| target_form(&parameter.ty).is_some())
         .collect();
     let mut slots = RegionSlots {
         parameters,
         targets,
-        result_target: target_form(&function.result).is_some(),
+        result_target: target_form(result_expr).is_some(),
         writes: false,
     };
     // A call may store any input with a written target's region in that target.
-    for (index, parameter) in function.parameters.iter().enumerate() {
+    for (index, parameter) in function_parameters.iter().enumerate() {
         if matches!(parameter.ty.kind, TypeExprKind::Quantified(..)) {
             continue;
         }
