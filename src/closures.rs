@@ -857,6 +857,31 @@ pub(super) fn relower_function_in_place(
                 expression.kind = Function(FunctionRef::User(id));
             }
             Call(callee, arguments)
+                if arguments.len() == 1
+                    && expression.ty.fixed_length().is_some_and(|n| n > 512)
+                    && matches!(
+                        peel_callable_cast(callee).kind,
+                        Function(FunctionRef::Builtin(ref instance))
+                            if instance.builtin == Builtin::FixedArrayInit
+                    ) =>
+            {
+                let inner = peel_callable_cast(callee).clone();
+                callee.kind = inner.kind;
+                for argument in arguments {
+                    walk_relower(
+                        argument,
+                        saved,
+                        expected_ids,
+                        cursor,
+                        lifted,
+                        types,
+                        origin,
+                        exclusive_borrows,
+                        frame_locals,
+                    )?;
+                }
+            }
+            Call(callee, arguments)
                 if matches!(
                     &callee.kind,
                     Function(FunctionRef::Builtin(instance))
@@ -960,6 +985,15 @@ fn local_value(local: &Local) -> TypedExpr {
         ty: local.ty.clone(),
         span: local.span,
     }
+}
+
+fn peel_callable_cast(mut expression: &TypedExpr) -> &TypedExpr {
+    while let TypedExprKind::Cast(inner) = &expression.kind
+        && inner.ty.function_purity().is_some()
+    {
+        expression = inner;
+    }
+    expression
 }
 
 /// Lowers lambdas, builtin values, and case constructor values in
@@ -1233,6 +1267,21 @@ fn lower_expression(
         // M01, M02, W25: `ObjC.sel`, `ObjC.literal` and COM built-ins lower inline at their call
         // sites (reading compile-time strings/IIDs), so the call keeps its callee instead of going
         // through a shared wrapper.
+        Call(callee, arguments)
+            if arguments.len() == 1
+                && expression.ty.fixed_length().is_some_and(|n| n > 512)
+                && matches!(
+                    peel_callable_cast(callee).kind,
+                    Function(FunctionRef::Builtin(ref instance))
+                        if instance.builtin == Builtin::FixedArrayInit
+                ) =>
+        {
+            let inner = peel_callable_cast(callee).clone();
+            callee.kind = inner.kind;
+            for argument in arguments {
+                lower_expression(argument, functions, types, generated, origin)?;
+            }
+        }
         Call(callee, arguments)
             if matches!(
                 &callee.kind,

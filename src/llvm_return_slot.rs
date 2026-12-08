@@ -79,6 +79,7 @@ impl FunctionEmitter<'_, '_> {
     /// some of the exits would leave several `ret`s, which is what the slot removes, so a function
     /// that has to keep one `ret` keeps them all.
     pub(super) fn apply_return_slot(&mut self) {
+        self.rewrite_large_aggregates();
         let exits = std::mem::take(&mut self.return_exits);
         if exits.keeps_ret || exits.count < 2 {
             return;
@@ -86,6 +87,425 @@ impl FunctionEmitter<'_, '_> {
         let ty = self.ty(&self.function.signature.result);
         rewrite(&mut self.lines, &mut self.allocas, exits.count, &ty);
     }
+
+    /// A45: Replaces first-class aggregate SSA `load`, `insertvalue`, `extractvalue`, and `store`
+    /// instructions on aggregates larger than 4 KiB (`> 4096` bytes) with slot-backed GEP,
+    /// `@llvm.memcpy`, and `@llvm.memset` operations so LLVM's unoptimized SelectionDAG never
+    /// scalarizes tens of thousands of aggregate leaves.
+    fn rewrite_large_aggregates(&mut self) {
+        const LARGE_AGGREGATE_BYTES: usize = 4096;
+
+        let mut large_tys = BTreeSet::new();
+        let mut field_tys: BTreeMap<(String, usize), String> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut record_type = |ty: &Type| {
+            let mut stack = vec![ty.clone()];
+            while let Some(cur) = stack.pop() {
+                if !seen.insert(cur.clone()) {
+                    continue;
+                }
+                if matches!(
+                    cur,
+                    Type::FixedArray(..) | Type::Record(..) | Type::Tuple(..) | Type::Union(..)
+                ) && layout_bound(&cur, self.module, false).0 > LARGE_AGGREGATE_BYTES
+                {
+                    let llvm_ty = llvm_type(&cur, self.module);
+                    if !self
+                        .lines
+                        .iter()
+                        .any(|l| l.contains(&format!(" = phi {llvm_ty} ")))
+                    {
+                        match &cur {
+                            Type::FixedArray(el, _) => {
+                                field_tys.insert(
+                                    (llvm_ty.clone(), usize::MAX),
+                                    llvm_type(el, self.module),
+                                );
+                            }
+                            Type::Tuple(els) => {
+                                for (i, el) in els.iter().enumerate() {
+                                    field_tys
+                                        .insert((llvm_ty.clone(), i), llvm_type(el, self.module));
+                                }
+                            }
+                            Type::Record(id, args) => {
+                                let rfields = self.module.types().record_fields(*id, args);
+                                for (i, fty) in rfields.iter().enumerate() {
+                                    let slot = self.field_slot(&cur, i);
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), slot),
+                                        llvm_type(fty, self.module),
+                                    );
+                                }
+                                field_tys.insert((llvm_ty.clone(), rfields.len()), "i8".into());
+                            }
+                            Type::Union(id, args) if !self.module.types().recursive(&cur) => {
+                                match union_layout(*id, args, self.module) {
+                                    UnionLayout::Common(payload) => {
+                                        field_tys.insert(
+                                            (llvm_ty.clone(), 0),
+                                            tag_type(&cur, self.module).into(),
+                                        );
+                                        field_tys.insert(
+                                            (llvm_ty.clone(), 1),
+                                            llvm_type(&payload, self.module),
+                                        );
+                                    }
+                                    UnionLayout::General { unit, units } => {
+                                        field_tys.insert(
+                                            (llvm_ty.clone(), 0),
+                                            tag_type(&cur, self.module).into(),
+                                        );
+                                        field_tys.insert(
+                                            (llvm_ty.clone(), 1),
+                                            format!("[{units} x i{}]", 8 * unit),
+                                        );
+                                    }
+                                    UnionLayout::Enum | UnionLayout::Niche { .. } => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                        large_tys.insert(llvm_ty);
+                    }
+                }
+                match cur {
+                    Type::FixedArray(el, _)
+                    | Type::Array(el)
+                    | Type::List(el)
+                    | Type::Vec(el)
+                    | Type::Reference(el, _)
+                    | Type::Shared(el, _)
+                    | Type::Once(el) => stack.push(*el),
+                    Type::Tuple(els) => stack.extend(els),
+                    Type::Record(id, args) => {
+                        stack.extend(self.module.types().record_fields(id, &args));
+                    }
+                    Type::Union(id, args) => {
+                        stack.extend(
+                            self.module
+                                .types()
+                                .union_payloads(id, &args)
+                                .into_iter()
+                                .flatten(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        };
+        for param in &self.function.parameters {
+            record_type(&param.ty);
+        }
+        record_type(&self.function.signature.result);
+        fn walk_expr_tys(expr: &TypedExpr, f: &mut impl FnMut(&Type)) {
+            f(&expr.ty);
+            if let TypedExprKind::Block { bindings, .. } = &expr.kind {
+                for (local, _) in bindings {
+                    f(&local.ty);
+                }
+            }
+            if let TypedExprKind::Match { local, arms, .. } = &expr.kind {
+                f(&local.ty);
+                for arm in arms {
+                    for alt in &arm.alternatives {
+                        for (b, _) in &alt.bindings {
+                            f(&b.ty);
+                        }
+                    }
+                }
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                walk_expr_tys(child, f);
+                Ok(())
+            });
+        }
+        walk_expr_tys(&self.function.body, &mut record_type);
+        if large_tys.is_empty() {
+            return;
+        }
+
+        let width = if self.globals.wasm && !self.globals.memory64 {
+            "i32"
+        } else {
+            "i64"
+        };
+        let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+        for line in &self.lines {
+            let body = line.trim_start();
+            let rhs = body.split_once(" = ").map_or(body, |(_, r)| r);
+            let bytes = rhs.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' {
+                    let start = i;
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        i += 1;
+                        while i < bytes.len() && bytes[i] != b'"' {
+                            i += 1;
+                        }
+                        if i < bytes.len() {
+                            i += 1;
+                        }
+                    } else {
+                        while i < bytes.len()
+                            && (bytes[i].is_ascii_alphanumeric()
+                                || matches!(bytes[i], b'.' | b'_' | b'$'))
+                        {
+                            i += 1;
+                        }
+                    }
+                    let token = &rhs[start..i];
+                    *uses.entry(token.to_owned()).or_insert(0) += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+        let mut next_id = 0usize;
+        let mut fresh = || {
+            let name = format!("%tz.lagg.{next_id}");
+            next_id += 1;
+            name
+        };
+        let mut used_memcpy = false;
+        let mut used_memset = false;
+        let emit_sizeof = |ty: &str, out: &mut Vec<String>, fresh: &mut dyn FnMut() -> String| {
+            let gep = fresh();
+            let sz = fresh();
+            out.push(format!("  {gep} = getelementptr {ty}, ptr null, i32 1"));
+            out.push(format!("  {sz} = ptrtoint ptr {gep} to {width}"));
+            sz
+        };
+
+        let old_lines = std::mem::take(&mut self.lines);
+        let mut out = Vec::with_capacity(old_lines.len());
+        let mut ptr_of: BTreeMap<String, (String, String)> = BTreeMap::new();
+
+        fn split_dbg(s: &str) -> (&str, String) {
+            if let Some((before, dbg)) = s.rsplit_once(", !dbg !") {
+                (before, format!(", !dbg !{dbg}"))
+            } else {
+                (s, String::new())
+            }
+        }
+
+        let is_adjacent_single_use = |idx: usize, ssa: &str| -> bool {
+            if uses.get(ssa).copied().unwrap_or(0) != 1 {
+                return false;
+            }
+            let Some(next_line) = old_lines.get(idx + 1) else {
+                return false;
+            };
+            let nb = next_line.trim_start();
+            nb.starts_with("store ") && mentions_ssa(nb, ssa)
+        };
+
+        for (idx, line) in old_lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let (core, dbg) = split_dbg(trimmed);
+
+            // 1. `%dst = load TY, ptr SRC[, !...]`
+            if let Some((lhs, rhs)) = core.split_once(" = load ")
+                && let Some((ty, rest)) = rhs.split_once(", ptr ")
+                && large_tys.contains(ty)
+            {
+                let src = rest.split(',').next().unwrap().trim();
+                if src.starts_with("@tz.static.") || is_adjacent_single_use(idx, lhs) {
+                    ptr_of.insert(lhs.to_owned(), (src.to_owned(), ty.to_owned()));
+                } else {
+                    let snap = fresh();
+                    self.allocas.push(format!("{snap} = alloca {ty}, align 16"));
+                    let sz = emit_sizeof(ty, &mut out, &mut fresh);
+                    used_memcpy = true;
+                    out.push(format!(
+                        "  call void @llvm.memcpy.p0.p0.{width}(ptr {snap}, ptr {src}, {width} {sz}, i1 false){dbg}"
+                    ));
+                    ptr_of.insert(lhs.to_owned(), (snap, ty.to_owned()));
+                }
+                continue;
+            }
+
+            // 2. `%dst = insertvalue REC BASE, FIELD_TY VAL, IDX`
+            if let Some((lhs, rhs)) = core.split_once(" = insertvalue ")
+                && let Some(ty) = large_tys
+                    .iter()
+                    .find(|t| rhs.starts_with(&format!("{t} ")))
+                    .cloned()
+            {
+                let after_ty = &rhs[ty.len() + 1..];
+                if let Some((base, field_part)) = after_ty.split_once(", ")
+                    && let Some((field_and_val, field_idx)) = field_part.rsplit_once(", ")
+                {
+                    let slot = if base == "zeroinitializer" {
+                        let s = fresh();
+                        self.allocas.push(format!("{s} = alloca {ty}, align 16"));
+                        let sz = emit_sizeof(&ty, &mut out, &mut fresh);
+                        used_memset = true;
+                        out.push(format!(
+                            "  call void @llvm.memset.p0.{width}(ptr {s}, i8 0, {width} {sz}, i1 false){dbg}"
+                        ));
+                        s
+                    } else if let Some((prev_slot, _)) = ptr_of.get(base).cloned() {
+                        if prev_slot.starts_with("%tz.lagg.")
+                            && uses.get(base).copied().unwrap_or(0) == 1
+                        {
+                            prev_slot
+                        } else {
+                            let s = fresh();
+                            self.allocas.push(format!("{s} = alloca {ty}, align 16"));
+                            let sz = emit_sizeof(&ty, &mut out, &mut fresh);
+                            used_memcpy = true;
+                            out.push(format!(
+                                "  call void @llvm.memcpy.p0.p0.{width}(ptr {s}, ptr {prev_slot}, {width} {sz}, i1 false){dbg}"
+                            ));
+                            s
+                        }
+                    } else {
+                        let s = fresh();
+                        self.allocas.push(format!("{s} = alloca {ty}, align 16"));
+                        out.push(format!("  store {ty} {base}, ptr {s}{dbg}"));
+                        s
+                    };
+
+                    if let Some((fty, fval)) = split_typed_operand(field_and_val) {
+                        let fptr = fresh();
+                        out.push(format!(
+                            "  {fptr} = getelementptr inbounds {ty}, ptr {slot}, i32 0, i32 {field_idx}"
+                        ));
+                        if fval == "zeroinitializer" && large_tys.contains(fty) {
+                            let fsz = emit_sizeof(fty, &mut out, &mut fresh);
+                            used_memset = true;
+                            out.push(format!(
+                                "  call void @llvm.memset.p0.{width}(ptr {fptr}, i8 0, {width} {fsz}, i1 false){dbg}"
+                            ));
+                        } else if let Some((vptr, _)) = ptr_of.get(fval).cloned() {
+                            let fsz = emit_sizeof(fty, &mut out, &mut fresh);
+                            used_memcpy = true;
+                            out.push(format!(
+                                "  call void @llvm.memcpy.p0.p0.{width}(ptr {fptr}, ptr {vptr}, {width} {fsz}, i1 false){dbg}"
+                            ));
+                        } else {
+                            out.push(format!("  store {fty} {fval}, ptr {fptr}{dbg}"));
+                        }
+                        ptr_of.insert(lhs.to_owned(), (slot, ty));
+                        continue;
+                    }
+                }
+            }
+
+            // 3. `%dst = extractvalue REC AGG, IDX` where `AGG` is in `ptr_of`
+            if let Some((lhs, rhs)) = core.split_once(" = extractvalue ")
+                && let Some(ty) = large_tys
+                    .iter()
+                    .find(|t| rhs.starts_with(&format!("{t} ")))
+                    .cloned()
+            {
+                let after_ty = &rhs[ty.len() + 1..];
+                if let Some((agg_val, field_idx)) = after_ty.rsplit_once(", ")
+                    && let Some((agg_ptr, _)) = ptr_of.get(agg_val.trim()).cloned()
+                    && let Ok(idx_num) = field_idx.trim().parse::<usize>()
+                    && let Some(fty) = field_tys
+                        .get(&(ty.clone(), idx_num))
+                        .or_else(|| field_tys.get(&(ty.clone(), usize::MAX)))
+                        .cloned()
+                {
+                    let fptr = fresh();
+                    out.push(format!(
+                        "  {fptr} = getelementptr inbounds {ty}, ptr {agg_ptr}, i32 0, i32 {field_idx}"
+                    ));
+                    if large_tys.contains(&fty) {
+                        let snap = fresh();
+                        self.allocas
+                            .push(format!("{snap} = alloca {fty}, align 16"));
+                        let fsz = emit_sizeof(&fty, &mut out, &mut fresh);
+                        used_memcpy = true;
+                        out.push(format!(
+                            "  call void @llvm.memcpy.p0.p0.{width}(ptr {snap}, ptr {fptr}, {width} {fsz}, i1 false){dbg}"
+                        ));
+                        ptr_of.insert(lhs.to_owned(), (snap, fty));
+                    } else if uses.get(lhs).copied().unwrap_or(0) > 0 {
+                        out.push(format!("  {lhs} = load {fty}, ptr {fptr}{dbg}"));
+                    }
+                    continue;
+                }
+            }
+
+            // 4. `store TY VAL, ptr DST`
+            if let Some(rest) = core.strip_prefix("store ")
+                && let Some((typed_val, dst_part)) = rest.rsplit_once(", ptr ")
+                && let Some(ty) = large_tys
+                    .iter()
+                    .find(|t| typed_val.starts_with(&format!("{t} ")))
+                    .cloned()
+            {
+                let val = typed_val[ty.len() + 1..].trim();
+                let dst = dst_part.split(',').next().unwrap().trim();
+                if val == "zeroinitializer" {
+                    let sz = emit_sizeof(&ty, &mut out, &mut fresh);
+                    used_memset = true;
+                    out.push(format!(
+                        "  call void @llvm.memset.p0.{width}(ptr {dst}, i8 0, {width} {sz}, i1 false){dbg}"
+                    ));
+                    continue;
+                }
+                if let Some((src_ptr, _)) = ptr_of.get(val).cloned() {
+                    if src_ptr != dst {
+                        let sz = emit_sizeof(&ty, &mut out, &mut fresh);
+                        used_memcpy = true;
+                        out.push(format!(
+                            "  call void @llvm.memcpy.p0.p0.{width}(ptr {dst}, ptr {src_ptr}, {width} {sz}, i1 false){dbg}"
+                        ));
+                    }
+                    continue;
+                }
+            }
+
+            // 5. Fallback: materialize any `ptr_of` SSA value referenced by an unhandled instruction.
+            for (ssa, (src_ptr, ty)) in &ptr_of {
+                if mentions_ssa(line, ssa) && !line.trim_start().starts_with(&format!("{ssa} = ")) {
+                    out.push(format!("  {ssa} = load {ty}, ptr {src_ptr}"));
+                }
+            }
+            out.push(line.clone());
+        }
+
+        if used_memcpy {
+            self.intrinsics.insert(format!(
+                "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)"
+            ));
+        }
+        if used_memset {
+            self.intrinsics.insert(format!(
+                "declare void @llvm.memset.p0.{width}(ptr writeonly, i8, {width}, i1 immarg)"
+            ));
+        }
+        self.lines = out;
+    }
+}
+
+fn mentions_ssa(text: &str, needle: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let boundary = after
+            .bytes()
+            .next()
+            .is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'.' | b'_' | b'$' | b'"'));
+        if boundary {
+            return true;
+        }
+        rest = &rest[pos + 1..];
+    }
+    false
+}
+
+fn split_typed_operand(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim();
+    let idx = s.rfind(' ')?;
+    Some((s[..idx].trim(), s[idx + 1..].trim()))
 }
 
 /// Moves each `ret` of `lines` into `%tz.return.slot` and adds the shared `tz.return` block. The

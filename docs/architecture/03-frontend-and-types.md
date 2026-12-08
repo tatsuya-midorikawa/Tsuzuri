@@ -574,9 +574,9 @@ std の `Array.blit`・`Array.fill`・`Array.copy_within`（C13）は、非公�
 
 ### 固定長配列
 
-`[T; N]` は型検査器の中では `Type::FixedArray(element, length)` で、長さは `Type::Length(n)` または長さパラメーター `Type::Variable("#N")` です。長さを型として持つので、型置換・単一化・単相化・別名展開は型変数と同じ経路を通ります（`Type` の大きさは 4 ワードのままです）。構文木では `TypeExprKind::FixedArray` と `TypeExprKind::Length` で、`const N: i64` は型パラメーター名 `#N` として登録されます。
-長さの解決は `src/check.rs` の `resolve_length` に集約されています。名前の長さは、整数リテラルを初期化式に持つ `i64` 定数（`Names::length_constants`）、型宣言の長さパラメーター、関数の暗黙の長さパラメーターの順に解決し、1024（`MAX_FIXED_ARRAY_LENGTH`）を超える長さは `E1010` です。
-LLVM では `[N x T]` の値として表現し、タプルと同じくフレーム上へ直接置きます。`llvm_frame::stack_size` と `Layouts::size` は要素サイズの `N` 倍で見積もり、単相化のシンボルでは `fixed[N,T]` と正規化されます。
+`[T; N]` は型検査器の中では `Type::FixedArray(element, length)` で、長さは `Type::Length(n)`、長さパラメーター `Type::Variable("#N")`、または未確定の長さパラメーターを含む定数式 `Type::Application`（`const_type_expr.rs`、A45）です。長さを型として持つので、型置換・単一化・単相化・別名展開は型変数と同じ経路を通り、単相化時に具体値へ評価・正規化されて同一長さの特殊化へ統合されます（`Type` の大きさは 4 ワードのままです）。構文木では `TypeExprKind::FixedArray`・`TypeExprKind::Length`・`TypeExprKind::ConstExpr` で、`const N: i64` は型パラメーター名 `#N` として登録されます。
+長さの解決は `src/check.rs` の `resolve_length` および `src/const_type_expr.rs` に集約されています。型内で参照される `i64` 定数は型エイリアス・レコード・共用体・関数署名の解決前に先行評価され（`const def` 署名中の `[T; N]` を介した循環参照も閉路検査で `E1026` として検出します）、名前の長さは評価済み `i64` 定数（`Names::const_scalars`）、型宣言の長さパラメーター、関数の暗黙の長さパラメーターの順に解決します。要素数上限 `MAX_FIXED_ARRAY_LENGTH` は 65,536（64 KiB の 1 バイト要素配列相当）で、要素ごとの実寸ストライドに基づく `MAX_VALUE_BYTES`（64 KiB）および `MAX_FRAME_BYTES`（64 KiB）検査と組み合わせて過大なレイアウトを `E1010` で拒否します。
+LLVM では `[N x T]` の値として表現し、タプルと同じくフレーム上へ直接置きます。32 バイト超のフラットな `Copy` 定数配列は値使用時も `.rodata`（`TypedExprKind::Static`）を直接参照・ロードして `insertvalue` 展開を防ぎ、1,024 要素超の DWARF デバッグ型は `DW_TAG_array_type`（`!DISubrange`）として O(1) メタデータで出力します。`llvm_frame::stack_size` と `Layouts::size` は要素ストライドの `N` 倍で見積もり、単相化のシンボルでは `fixed[N,T]` と正規化されます。
 添字は `fixed_element_pointer` が GEP で要素のアドレスを求め、`N` 未満の整数リテラルの添字では境界検査の分岐を出力しません。clone と drop は非 Copy 要素のときだけ要素ループ（`array_loop`）を生成し、名前付きの値から `ref [T]` への変換（`fixed_array_view`）は `%tz.array` ディスクリプタを作るだけで要素を複製しません。
 `FixedArray.init` の長さは `src/polymorph.rs` の `FamilyKind::FixedArrayElement` が期待型から決めます。直接の呼び出しは `fill_fixed_array` がフレーム上の値へ初期化関数を昇順に適用するインライン展開になり、関数値として使う場合は結果の配列型ごとの組み込みラッパーが同じ展開を行います。
 公開 ABI では、スカラー型の固定長配列フィールドを C 構造体の配列メンバー `T name[N]`（LLVM では `[N x abi]`）へ正規化します。ISO C に長さ 0 の配列はないので、`[T; 0]` のフィールドを持つレコードは公開できません（E1008）。

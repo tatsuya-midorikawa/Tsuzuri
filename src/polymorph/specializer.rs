@@ -895,6 +895,7 @@ fn may_hold_drop_component(ty: &Type) -> bool {
         Type::Record(..)
         | Type::Union(..)
         | Type::Tuple(..)
+        | Type::FixedArray(..)
         | Type::Array(..)
         | Type::List(..)
         | Type::Vec(..)
@@ -929,7 +930,8 @@ pub(in crate::check) fn drop_components(
                 pending.extend(types.union_payloads(*id, arguments).into_iter().flatten())
             }
             Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
-            Type::Array(element)
+            Type::FixedArray(element, _)
+            | Type::Array(element)
             | Type::List(element)
             | Type::Vec(element)
             | Type::Once(element) => pending.push((**element).clone()),
@@ -978,6 +980,7 @@ impl Specializer<'_> {
         span: Span,
     ) -> Result<usize, Diagnostic> {
         for ty in &types {
+            bounded_type(ty, span)?;
             require_concrete(ty, span)?;
         }
         let template = &self.templates[id];
@@ -2201,6 +2204,7 @@ impl SpecializeSink for ParallelSink<'_, '_> {
 
     fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic> {
         for ty in &types {
+            bounded_type(ty, span)?;
             require_concrete(ty, span)?;
         }
         let key = (id, types);
@@ -2544,7 +2548,11 @@ fn owned_drop_children(ty: &Type, types: &TypeContext<'_>) -> Vec<Type> {
                 }
             }
         }
-        Type::Array(element) | Type::List(element) | Type::Vec(element) | Type::Once(element)
+        Type::FixedArray(element, _)
+        | Type::Array(element)
+        | Type::List(element)
+        | Type::Vec(element)
+        | Type::Once(element)
             if may_hold_drop_component(element) =>
         {
             out.push((**element).clone());
@@ -2805,9 +2813,11 @@ fn instantiate_body(
         substitute_in_place(&mut function.signature.result, &substitutions);
     }
     let types_ctx = *sink.types();
+    bounded_type(&function.signature.as_type(), function.span)?;
     validate_size(&function.signature.as_type(), &types_ctx, function.span)?;
     expression_types(&mut function.body, &mut |ty, span| {
         substitute_in_place(ty, &substitutions);
+        bounded_type(ty, span)?;
         require_concrete(ty, span)?;
         validate_size(ty, &types_ctx, span)?;
         Ok(())

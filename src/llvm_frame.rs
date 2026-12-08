@@ -133,9 +133,11 @@ pub(super) fn stack_size(ty: &Type, module: &CheckedModule) -> usize {
             fields(&mut module.types().record_fields(*id, arguments).iter()).saturating_add(flag)
         }
         Type::Tuple(elements) => fields(&mut elements.iter()),
-        // Inline elements at their own stride, as in `Layouts::size` (A16).
+        // Inline elements at their own stride, as in `Layouts::size` (A16, A45).
         Type::FixedArray(element, _) => {
-            stack_size(element, module).saturating_mul(fixed_length(ty))
+            let elem_bytes = crate::check::const_type_expr::fixed_scalar_stride(element)
+                .unwrap_or_else(|| stack_size(element, module));
+            elem_bytes.saturating_mul(fixed_length(ty))
         }
         Type::Union(id, arguments) => {
             let payload = module

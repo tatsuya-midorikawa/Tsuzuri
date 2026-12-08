@@ -788,7 +788,10 @@ fn mentions_variable(ty: &TypeExpr) -> bool {
     while let Some(ty) = pending.pop() {
         match &ty.kind {
             TypeExprKind::Variable(_) => found = true,
-            TypeExprKind::Named(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => {}
+            TypeExprKind::Named(_)
+            | TypeExprKind::Length(_)
+            | TypeExprKind::ConstExpr(_)
+            | TypeExprKind::Dyn(_) => {}
             TypeExprKind::Apply(_, arguments) => pending.extend(arguments.iter()),
             TypeExprKind::Regions(inner, _)
             | TypeExprKind::Quantified(_, inner)

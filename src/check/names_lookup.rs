@@ -1513,14 +1513,14 @@ impl Names {
         Ok(Some(info.id))
     }
 
-    /// The constant that a length name `N` or `Module.N` refers to (A16 Phase 2), with its value
-    /// when it is an `i64` constant with an integer literal value.
-    pub(crate) fn length_constant(
+    /// The constant that `N` or `Module.N` refers to (A16, A45, A49), with its evaluated scalar
+    /// value when it is an `i64` or `bool` compile-time constant.
+    pub(crate) fn const_scalar(
         &self,
         module: &str,
         name: &str,
         span: Span,
-    ) -> Option<(usize, Option<u64>)> {
+    ) -> Option<(usize, Option<const_type_expr::ConstScalarValue>)> {
         let qualified = if name.contains(['.', ':']) {
             self.canonical(module, name)?
         } else {
@@ -1538,7 +1538,7 @@ impl Names {
             })?;
         self.constants
             .contains(&id)
-            .then(|| (id, self.length_constants.get(&id).copied()))
+            .then(|| (id, self.const_scalars.get(&id).copied()))
     }
 
     /// Whether each parameter of a record, union, or alias is a length parameter (A16 Phase 2).

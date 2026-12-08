@@ -1786,7 +1786,10 @@ fn qualify_objc_type_from(
                 qualify_objc_type_from(arg, from_module, to_module, names);
             }
         }
-        TypeExprKind::Variable(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => {}
+        TypeExprKind::Variable(_)
+        | TypeExprKind::Length(_)
+        | TypeExprKind::ConstExpr(_)
+        | TypeExprKind::Dyn(_) => {}
         TypeExprKind::Regions(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)

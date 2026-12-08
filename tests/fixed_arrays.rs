@@ -63,13 +63,13 @@ fn fixed_array_types_resolve_and_display() {
 fn fixed_array_lengths_are_bounded_literals() {
     accepts("def f :: [i64; 0] -> i64\nfn f v = v.length");
     accepts("def f :: [i64; 1024] -> i64\nfn f v = v[1023]");
-    let length =
-        "a fixed array length must be an integer literal without a suffix, for example '[f64; 3]'";
+    accepts("def f :: [i64; (4)] -> i64\nfn f v = v[3]");
+    accepts("def f :: [ubyte; 65536] -> i64\nfn f v = v.length");
+    let length = "a fixed array length must be an integer literal without a suffix, a constant name, or a parenthesized constant expression, for example '[f64; 3]'";
     for source in [
         "def f :: [i64; -1] -> i64\nfn f v = 0",
         "def f :: [i64; 4i64] -> i64\nfn f v = 0",
         "def f :: [i64; 0x4] -> i64\nfn f v = 0",
-        "def f :: [i64; (4)] -> i64\nfn f v = 0",
     ] {
         rejects_with(source, "E0002", length);
     }
@@ -79,9 +79,14 @@ fn fixed_array_lengths_are_bounded_literals() {
         "list types use '[|T|]', without a length; use '[T; N]' for a fixed-length array",
     );
     rejects_with(
-        "def f :: [i64; 1025] -> i64\nfn f v = 0",
+        "def f :: [ubyte; 65537] -> i64\nfn f v = 0",
         "E1010",
-        "fixed array length 1025 exceeds 1024 elements; use '[T]' for larger arrays",
+        "fixed array length 65537 exceeds 65536 elements; use '[T]' for larger arrays",
+    );
+    rejects_with(
+        "def f :: [i64; 10000] -> i64\nfn f v = 0",
+        "E1010",
+        "value layout exceeds 65536 bytes; use smaller value types",
     );
 }
 
@@ -918,8 +923,15 @@ fn length_parameters_on_records_unions_and_aliases() {
         "E0002",
         "a length parameter has type 'i64', as in 'const N: i64'",
     );
+    accepts(
+        "record Grid<'a, const N: i64> { cells: ['a; N] }\ndef f :: Grid<f64, 2000> -> i64\nfn f g = g.cells.length",
+    );
     rejects(
-        "record Grid<'a, const N: i64> { cells: ['a; N] }\ndef f :: Grid<f64, 2000> -> i64\nfn f g = 0",
+        "record Grid<'a, const N: i64> { cells: ['a; N] }\ndef f :: Grid<f64, 10000> -> i64\nfn f g = 0",
+        "E1010",
+    );
+    rejects(
+        "record Grid<'a, const N: i64> { cells: ['a; N] }\ndef f :: Grid<ubyte, 70000> -> i64\nfn f g = 0",
         "E1010",
     );
 }
@@ -927,19 +939,34 @@ fn length_parameters_on_records_unions_and_aliases() {
 #[test]
 fn integer_constants_name_lengths() {
     accepts("const SIZE: i64 = 3\ndef f :: [f64; SIZE] -> f64\nfn f v = v[2]\nf [1.0, 2.0, 3.0]");
+    accepts(
+        "const SUM: i64 = 1 + 2\nconst LITLEN: i64 = (1 <<< 11) + 294\ndef f :: [i32u; LITLEN] -> [f64; SUM] -> i64\nfn f t v = t.length + (v[2] as i64)",
+    );
     rejects_with(
-        "const BIG: i64 = 5000\ndef f :: [f64; BIG] -> i64\nfn f v = 0",
+        "const BIG: i64 = 70000\ndef f :: [ubyte; BIG] -> i64\nfn f v = 0",
         "E1010",
-        "fixed array length 5000 exceeds 1024 elements; use '[T]' for larger arrays",
+        "fixed array length 70000 exceeds 65536 elements; use '[T]' for larger arrays",
     );
     rejects_with(
-        "const SUM: i64 = 1 + 2\ndef f :: [f64; SUM] -> i64\nfn f v = 0",
-        "E1005",
-        "constant 'SUM' cannot be a length; a length constant has type 'i64' and an integer literal value",
+        "const BIG_BYTES: i64 = 10000\ndef f :: [f64; BIG_BYTES] -> i64\nfn f v = 0",
+        "E1010",
+        "value layout exceeds 65536 bytes; use smaller value types",
     );
-    // A private constant used only as a length is used.
-    let module =
-        analyze("private const SIZE: i64 = 2\ndef f :: [i64; SIZE] -> i64\nfn f v = v[1]").unwrap();
+    rejects_with(
+        "const NEG: i64 = 10 - 20\ndef f :: [f64; NEG] -> i64\nfn f v = 0",
+        "E1005",
+        "constant 'NEG' evaluates to -10, which is negative; a fixed array length must be at least 0",
+    );
+    rejects_with(
+        "const PI: f64 = 3.0\ndef f :: [f64; PI] -> i64\nfn f v = 0",
+        "E1005",
+        "constant 'PI' cannot be a length; a length constant must have type 'i64'",
+    );
+    // A private constant (and its expression operands) used only as a length is used.
+    let module = analyze(
+        "private const A: i64 = 1\nprivate const B: i64 = 2\nprivate const SIZE: i64 = A + B\ndef f :: [i64; SIZE] -> [i64; (A + B)] -> i64\nfn f v w = v[1] + w[2]",
+    )
+    .unwrap();
     assert!(
         module
             .warnings
@@ -1201,4 +1228,283 @@ test "large fixed arrays pass by readonly pointer across native and wasm" =
             );
         }
     }
+}
+
+#[test]
+fn a45_const_expr_lengths_byte_limits_and_e2e() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    use tsuzuri::syntax::{Edition, SourceKind};
+
+    // 1. Const-def-computed lengths, multi-stage const lengths, open length expressions,
+    //    specialization deduplication, IR compactness on 32 KiB windows, and DWARF array type.
+    let ir_source = r#"
+const def calc_table_len :: i64 -> i64 -> i64
+fn calc_table_len bits extra =
+    let mut base = 1
+    let mut i = 0
+    while i < bits do
+        base = base * 2
+        i = i + 1
+    base + extra
+
+const HEADER_LEN: i64 = 16
+const TABLE_LEN: i64 = calc_table_len 11 294
+const WINDOW_LEN: i64 = 1 <<< 15
+const ZERO_LEN: i64 = HEADER_LEN - 16
+const PRESET_WIN: [ubyte; WINDOW_LEN] = FixedArray.init (\i -> (i &&& 255) as ubyte)
+
+type Padded<const N: i64> = [ubyte; (N + 4)]
+
+def sink_len :: [ubyte; M] -> i64
+fn sink_len xs = xs.length
+
+def pad4 :: [ubyte; N] -> [ubyte; (N + 4)]
+fn pad4 src = FixedArray.init (\i -> if i < src.length then src[i] else 99ubyte)
+
+def safe_chunk :: [ubyte; N] -> [ubyte; (if N == 0 then 0 else (16 / N))]
+fn safe_chunk _src = FixedArray.init (\_ -> 7ubyte)
+
+def check_dedup :: i64
+fn check_dedup =
+    let b8: [ubyte; 8] = FixedArray.init (\i -> i as ubyte)
+    let p12 = pad4 b8
+    let d12: Padded<8> = FixedArray.init (\i -> i as ubyte)
+    let z0: [ubyte; ZERO_LEN] = []
+    let c0 = safe_chunk z0
+    let c4 = safe_chunk b8
+    sink_len p12 + sink_len d12 + c0.length + c4.length
+
+def touch_window :: i64 -> i64
+fn touch_window idx =
+    let mut local_win = PRESET_WIN
+    let init_win: [ubyte; WINDOW_LEN] = FixedArray.init (\i -> ((i * 3) &&& 255) as ubyte)
+    local_win[0] = init_win[idx]
+    (local_win[0] as i64) + (local_win[32767] as i64) + TABLE_LEN
+"#;
+    let m = tsuzuri::analyze_with_edition(ir_source, Edition::E2028).unwrap();
+    let ir = llvm::emit_target(&m, llvm::Entry::Library, false).unwrap();
+    // Both `[ubyte; (8 + 4)]` and `Padded<8>` (`[ubyte; 12]`) share a single `sink_len` specialization.
+    let sink_12_defs = ir
+        .lines()
+        .filter(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.sink_len.$mono."))
+        .count();
+    // 3 distinct M values: 12 (shared by p12 and d12!) — only 1 specialization of sink_len!
+    assert_eq!(sink_12_defs, 1, "{ir}");
+    // 32 KiB window manipulation emits compact loop/static IR, never 32,768 `insertvalue` lines.
+    let win_fn = function(&ir, "touch_window");
+    assert!(!win_fn.contains("insertvalue [32768 x i8]"), "{win_fn}");
+    assert!(win_fn.lines().count() < 80, "IR bloated:\n{win_fn}");
+
+    // DWARF debug info for >1024-element fixed array uses `DW_TAG_array_type` (`!DISubrange(count: 32768)`).
+    let sources = [tsuzuri::trap::TrapSource {
+        path: "Main.tz",
+        text: ir_source,
+    }];
+    let dbg_out = llvm::emit_with_debug_info(
+        &m,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+        &sources,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(
+        dbg_out.ir.contains("DW_TAG_array_type")
+            && dbg_out.ir.contains("!DISubrange(count: 32768)"),
+        "{}",
+        dbg_out.ir
+    );
+
+    // 2. Formatter + docgen roundtrip consistency.
+    let unformatted = "const H:i64=16\nrecord Boxed<const N:i64>{buf:[ubyte;(N+H)]}\ndef grow::Boxed<(H*2)>->i64=\\b->b.buf.length\n";
+    let fmt1 = tsuzuri::formatter::format_source("Main.tz", unformatted, SourceKind::Code).unwrap();
+    let fmt2 =
+        tsuzuri::formatter::format_source("Main.tz", &fmt1.formatted, SourceKind::Code).unwrap();
+    assert_eq!(fmt1.formatted, fmt2.formatted);
+    let doc_prog = tsuzuri::parser::parse_with_source(&fmt1.formatted, 0, Edition::E2028).unwrap();
+    let doc_md = tsuzuri::docgen::render_module("Main", &doc_prog);
+    assert!(doc_md.contains("record Boxed<const N: i64>"), "{doc_md}");
+    assert!(doc_md.contains("buf: [ubyte; (N + H)]"), "{doc_md}");
+    assert!(doc_md.contains("Boxed<(H * 2)>"), "{doc_md}");
+
+    // 3. Exact boundary & error checks: wrapping i64 overflow, negative lengths, traps, cycles, 64 KiB limit.
+    accepts("def f :: [ubyte; ((1 <<< 62) >>> 61)] -> i64\nfn f x = x.length");
+    accepts("def f :: [ubyte; (1 <<< 64)] -> i64\nfn f x = x.length");
+    accepts("def f :: [i32u; 16384] -> i64\nfn f x = x.length");
+    accepts("def f :: [i64; 8192] -> i64\nfn f x = x.length");
+    for (bad, code) in [
+        // Negative constant & parenthesized negative
+        (
+            "const BAD: i64 = 10 - 20\ndef f :: [ubyte; BAD] -> i64\nfn f _ = 0",
+            "E1005",
+        ),
+        ("def f :: [ubyte; (-1)] -> i64\nfn f _ = 0", "E1005"),
+        ("def f :: [ubyte; (10 - 20)] -> i64\nfn f _ = 0", "E1005"),
+        // i64 two's-complement wrapping into negative
+        (
+            "const WRAP: i64 = 9223372036854775807 + 1\ndef f :: [ubyte; WRAP] -> i64\nfn f _ = 0",
+            "E1005",
+        ),
+        (
+            "def f :: [ubyte; (9223372036854775807 + 1)] -> i64\nfn f _ = 0",
+            "E1005",
+        ),
+        (
+            "def f :: [ubyte; (-(-9223372036854775808))] -> i64\nfn f _ = 0",
+            "E1005",
+        ),
+        ("def f :: [ubyte; (1 <<< 63)] -> i64\nfn f _ = 0", "E1005"),
+        // Open expression evaluating to negative or exceeding limit during instantiation
+        (
+            "def shrink :: [ubyte; N] -> [ubyte; (N - 10)]\nfn shrink _ = FixedArray.init (\\_ -> 0ubyte)\ndef caller :: i64\nfn caller = { let a: [ubyte; 4] = [1ubyte, 2ubyte, 3ubyte, 4ubyte]; (shrink a).length }",
+            "E1005",
+        ),
+        (
+            "def blow :: [ubyte; N] -> [ubyte; (N * 2)]\nfn blow _ = FixedArray.init (\\_ -> 0ubyte)\ndef caller :: i64\nfn caller = { let a: [ubyte; 40000] = FixedArray.init (\\_ -> 0ubyte); (blow a).length }",
+            "E1010",
+        ),
+        // Division by zero / signed overflow / negative power traps
+        ("def f :: [ubyte; (10 / 0)] -> i64\nfn f _ = 0", "E1026"),
+        (
+            "def f :: [ubyte; (-9223372036854775808 / -1)] -> i64\nfn f _ = 0",
+            "E1026",
+        ),
+        ("def f :: [ubyte; (2 ** -1)] -> i64\nfn f _ = 0", "E1026"),
+        (
+            "def bad_div :: [ubyte; N] -> [ubyte; (16 / N)]\nfn bad_div _ = FixedArray.init (\\_ -> 0ubyte)\ndef caller :: i64\nfn caller = { let z: [ubyte; 0] = []; (bad_div z).length }",
+            "E1026",
+        ),
+        // Cycles: direct const cycle & cycle through `const def` signature `[i64; N]`
+        (
+            "const A: i64 = B + 1\nconst B: i64 = A + 1\ndef f :: [i64; A] -> i64\nfn f _ = 0",
+            "E1026",
+        ),
+        (
+            "const N: i64 = bad [1, 2]\nconst def bad :: [i64; N] -> i64\nfn bad xs = xs.length",
+            "E1026",
+        ),
+        // Byte limit boundaries (> 64 KiB)
+        ("def f :: [i32u; 16385] -> i64\nfn f _ = 0", "E1010"),
+        ("def f :: [i64; 8193] -> i64\nfn f _ = 0", "E1010"),
+        (
+            "record TooBig { a: [ubyte; 32768], b: [ubyte; 32768], extra: i64 }",
+            "E1010",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad, Edition::E2028).expect_err(bad);
+        assert_eq!(err.code, code, "{bad}\n{}: {}", err.code, err.message);
+    }
+
+    // 4. Native & Wasm32 at -O0 and -O3 E2E execution (including C21 `Array.sub_fixed*` and A41 `ref mut`).
+    let e2e = r#"
+const HEADER_LEN: i64 = 16
+const LITLEN_TABLE_SIZE: i64 = (1 <<< 11) + 294
+const DIST_SYMS: i64 = 288 + 32
+const WINDOW_SIZE: i64 = 1 <<< 15
+
+record Inflate {
+    window: [ubyte; WINDOW_SIZE],
+    litlen: [i32u; LITLEN_TABLE_SIZE],
+    dist: [i32u; DIST_SYMS]
+}
+
+const ZERO_INFLATE: Inflate = Inflate {
+    window: FixedArray.init (\_ -> 7ubyte),
+    litlen: FixedArray.init (\_ -> 0i32u),
+    dist: FixedArray.init (\_ -> 1i32u)
+}
+
+test "A45 const-expr fixed arrays, 32 KiB inline window, and C21 views execute with zero allocs" =
+    let before = Alloc.snapshot ()
+    let from_const = { ZERO_INFLATE with dist = FixedArray.init (\i -> (i + 5) as i32u) }
+    Test.is_true (from_const.window[0] == 7ubyte && from_const.dist[0] == 5i32u && ZERO_INFLATE.dist[0] == 1i32u)
+    let mut dec = Inflate {
+        window: FixedArray.init (\i -> (i &&& 255) as ubyte),
+        litlen: FixedArray.init (\i -> i as i32u),
+        dist: FixedArray.init (\i -> (i * 2) as i32u)
+    }
+    let copied_dec = { dec with dist = FixedArray.init (\_ -> 9i32u) }
+    Test.is_true (copied_dec.dist[0] == 9i32u && dec.dist[1] == 2i32u)
+    Test.is_true (dec.window.length == 32768)
+    Test.is_true (dec.litlen.length == 2342)
+    Test.is_true (dec.dist.length == 320)
+    Test.is_true (dec.litlen[2341] == 2341i32u)
+
+    // Mutate 32 KiB window via A41 exclusive slice and C21 `Array.sub_fixed_mut` with `(HEADER_LEN + 8)`!
+    match Array.sub_fixed_mut 30000 (ref mut dec.window) with
+    | Some (chunk: ref mut [ubyte; (HEADER_LEN + 8)]) ->
+        chunk[0] = 0xAAi8u
+        chunk[23] = 0x55i8u
+    | None -> Test.is_true false
+
+    // Read 2048-byte fixed view via C21 `Array.sub_fixed`!
+    let win_ref: ref [ubyte; WINDOW_SIZE] = ref dec.window
+    match Array.sub_fixed 30000 dec.window with
+    | Some (view2k: ref [ubyte; 2048]) ->
+        Test.is_true (view2k[0] == 0xAAi8u && view2k[23] == 0x55i8u && view2k.length == 2048)
+    | None -> Test.is_true false
+    match Array.sub_fixed 30000 win_ref with
+    | Some (view_hdr: ref [ubyte; (HEADER_LEN * 2)]) ->
+        Test.is_true (view_hdr[0] == 0xAAi8u && view_hdr[23] == 0x55i8u && view_hdr.length == 32)
+    | None -> Test.is_true false
+
+    let used = Alloc.since before
+    Test.is_true (used.allocs == 0 && used.bytes == 0)
+"#;
+    // 5. Native tzroutine stack compatibility with 32 KiB `[ubyte; 32768]` local window.
+    let e2e_mod = tsuzuri::analyze_with_edition(e2e, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &e2e_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+
+    let tzr = r#"
+const WIN: i64 = 1 <<< 15
+
+test "tzroutine handles 32 KiB fixed array on fiber stack" =
+    let ch: Channel<i64> = Channel.make 1
+    let tx = Channel.share (ref ch)
+    tzroutine {
+        let mut buf: [ubyte; WIN] = FixedArray.init (\i -> (i &&& 127) as ubyte)
+        buf[0] = 42i8u
+        buf[32767] = 99i8u
+        Channel.send (ref tx) ((buf[0] as i64) + (buf[32767] as i64))
+    }
+    let got = Maybe.default_value 0 (Channel.recv (ref ch))
+    Test.is_true (got == 141)
+"#;
+    let tzr_mod = tsuzuri::analyze_with_edition(tzr, Edition::E2028).unwrap();
+    let tzr_report = run_tests(
+        &tzr_mod,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(tzr_report.results[0].failure.is_none(), "{tzr_report:?}");
 }

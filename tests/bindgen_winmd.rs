@@ -639,11 +639,17 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
         skipped.get("PACK32_STRUCT").copied(),
         Some("unsupported struct packing size")
     );
+    // A45 raised the fixed-array limit to 64 KiB, so `ushort items[1025]` (2,050 B) is emitted.
     assert!(
-        skipped
-            .get("HUGE_ARRAY_STRUCT")
-            .is_some_and(|r| r.contains("1024")),
-        "expected HUGE_ARRAY_STRUCT to be skipped, got {skipped:?}"
+        !skipped.contains_key("HUGE_ARRAY_STRUCT"),
+        "expected HUGE_ARRAY_STRUCT (2,050 B <= 64 KiB) to be emitted under A45, got {skipped:?}"
+    );
+    assert!(
+        generated
+            .files
+            .values()
+            .any(|text| text.contains("items: [i16u; 1025]")),
+        "expected items: [i16u; 1025] in generated output"
     );
     assert!(
         skipped
@@ -682,7 +688,6 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
         assert!(!text.contains("def fixed_count_array_api"));
         assert!(!text.contains("record EXPLICITSIZESTRUCT"));
         assert!(!text.contains("record PACK32STRUCT"));
-        assert!(!text.contains("record HUGEARRAYSTRUCT"));
         assert!(!text.contains("extern interface IArrayMethod"));
         assert!(!text.contains("extern interface IArchMethod"));
         assert!(!text.contains("extern interface IInOutMethod"));

@@ -2003,6 +2003,10 @@ impl Wire for TypeExprKind {
                 out.tag("TypeExprKind", 18);
                 members.put(out)
             }
+            ConstExpr(expr) => {
+                out.tag("TypeExprKind", 19);
+                expr.put(out)
+            }
         }
     }
 
@@ -2043,7 +2047,8 @@ impl Wire for TypeExprKind {
             18 => variant(input, |input| {
                 Ok(AnonymousUnion(Box::<[TypeExpr]>::get(input)?))
             }),
-            19..=u8::MAX => Err(Invalid),
+            19 => variant(input, |input| Ok(ConstExpr(Box::get(input)?))),
+            20..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3587,6 +3592,14 @@ mod tests {
             )
             .unwrap(),
         );
+        // A45: parenthesized constant expressions in fixed-array lengths and type arguments.
+        seen.extend(
+            round_trips(
+                "const H: i64 = 16\nrecord Grid<const N: i64> { cells: [ubyte; (N + H)] }\ndef f :: Grid<(H * 2)> -> i64 = \\g -> g.cells.length\n",
+                0,
+            )
+            .unwrap(),
+        );
         // Only the checker, the computation expansion and `Bits.ushr` make these variants.
         let mut program = parse_with_source_all("def f :: i64 = 1\n", 0).unwrap();
         let body = program.functions[0].body.clone();
@@ -3672,7 +3685,7 @@ mod tests {
         for (name, count) in [
             ("ConstraintName", 2),
             ("Kind", 2),
-            ("TypeExprKind", 19),
+            ("TypeExprKind", 20),
             ("StringLiteral", 2),
             ("ExprKind", 56),
             ("IndexComponent", 3),

@@ -96,6 +96,7 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
             format!("[{}; {}]", type_text(element), type_text(length))
         }
         TypeExprKind::Length(length) => length.to_string(),
+        TypeExprKind::ConstExpr(expr) => format!("({})", const_expr_text(expr, false)),
         TypeExprKind::Dyn(dyn_type) => dyn_text(dyn_type),
         TypeExprKind::Quantified(names, inner) => {
             let regions = names
@@ -188,10 +189,93 @@ pub(crate) fn parameters_text(parameters: &[Ident]) -> String {
             "<{}>",
             parameters
                 .iter()
-                .map(|name| format!("'{}", name.text))
+                .map(|name| {
+                    if let Some(param) = name.text.strip_prefix("#?") {
+                        format!("const {param}: bool")
+                    } else if let Some(param) = name.text.strip_prefix('#') {
+                        format!("const {param}: i64")
+                    } else {
+                        format!("'{}", name.text)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+}
+
+fn const_expr_text(expr: &Expr, nested: bool) -> String {
+    match &expr.kind {
+        ExprKind::Integer(n, Some(suffix)) => format!("{n}{suffix}"),
+        ExprKind::Integer(n, None) => n.to_string(),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Name(id) | ExprKind::QualifiedFunction(id) => id.text.clone(),
+        ExprKind::Field(base, member) => {
+            format!("{}.{}", const_expr_text(base, true), member.text)
+        }
+        ExprKind::Unary(op, inner) => {
+            let p = match op {
+                UnaryOp::Negate => "-",
+                UnaryOp::Plus => "+",
+                UnaryOp::BitNot => "~~~",
+                UnaryOp::Not => "!",
+            };
+            format!("{p}{}", const_expr_text(inner, true))
+        }
+        ExprKind::Binary(op, left, right) => {
+            let sym = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Subtract => "-",
+                BinaryOp::Multiply => "*",
+                BinaryOp::Divide => "/",
+                BinaryOp::Remainder => "%",
+                BinaryOp::Power => "**",
+                BinaryOp::BitAnd => "&&&",
+                BinaryOp::BitOr => "|||",
+                BinaryOp::BitXor => "^^^",
+                BinaryOp::ShiftLeft => "<<<",
+                BinaryOp::ShiftRight => ">>>",
+                BinaryOp::ShiftRightUnsigned => ">>>>",
+                BinaryOp::Equal => "==",
+                BinaryOp::NotEqual => "!=",
+                BinaryOp::Less => "<",
+                BinaryOp::LessEqual => "<=",
+                BinaryOp::Greater => ">",
+                BinaryOp::GreaterEqual => ">=",
+                BinaryOp::And => "&&",
+                BinaryOp::Or => "||",
+                BinaryOp::Pipe => "|>",
+            };
+            let body = format!(
+                "{} {sym} {}",
+                const_expr_text(left, true),
+                const_expr_text(right, true)
+            );
+            if nested {
+                return format!("({body})");
+            }
+            body
+        }
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let body = format!(
+                "if {} then {} else {}",
+                const_expr_text(condition, false),
+                const_expr_text(then_branch, false),
+                const_expr_text(else_branch, false)
+            );
+            if nested {
+                return format!("({body})");
+            }
+            body
+        }
+        ExprKind::Block { bindings, result } if bindings.is_empty() => {
+            const_expr_text(result, nested)
+        }
+        _ => "_".to_owned(),
     }
 }
 

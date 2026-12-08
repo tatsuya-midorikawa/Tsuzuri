@@ -55,6 +55,8 @@ pub(crate) fn specialization_limit() -> usize {
 pub(crate) fn static_data_limit() -> usize {
     constants::MAX_STATIC_BYTES
 }
+#[path = "const_type_expr.rs"]
+pub(crate) mod const_type_expr;
 #[path = "contracts.rs"]
 pub mod contracts;
 #[path = "effects.rs"]
@@ -84,9 +86,9 @@ pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 /// string buffers and its closure environments, by the same conservative estimates as the limit of
 /// one literal. What comes after the limit in emission order goes to the heap.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
-/// The longest fixed-length array `[T; N]` (A16): LLVM's translation time grows with large
-/// first-class aggregates passed by value.
-pub const MAX_FIXED_ARRAY_LENGTH: u64 = 1024;
+/// The longest fixed-length array `[T; N]` (A16, A45): matches `MAX_VALUE_BYTES` for 1-byte
+/// elements (`[ubyte; 65536]`); multi-byte elements are bounded by `MAX_VALUE_BYTES` (64 KiB).
+pub const MAX_FIXED_ARRAY_LENGTH: u64 = 65_536;
 
 /// A12: one bit per declared region of a record; bit i is the i-th declared region.
 pub(crate) type RegionMask = u16;
@@ -523,22 +525,32 @@ impl Type {
     pub(crate) fn display_with(&self, names: &dyn DeclarationNames) -> String {
         match self {
             Self::Error => "an erroneous type".into(),
-            // A length parameter `#N` (A16) reads as its declared name.
-            Self::Variable(name) => match name.strip_prefix('#') {
-                Some(length) => length.into(),
-                None => format!("'{name}"),
-            },
+            // A length/const parameter `#N` / `#?B` reads as its declared name.
+            Self::Variable(name) => {
+                if let Some(bool_param) = name.strip_prefix("#?") {
+                    bool_param.into()
+                } else if let Some(length) = name.strip_prefix('#') {
+                    length.into()
+                } else {
+                    format!("'{name}")
+                }
+            }
             Self::Infer(_) => "an undetermined type".into(),
             Self::Partial(partial) => partial.display_with(names),
-            Self::Application(head, arguments) => format!(
-                "{}<{}>",
-                head.display_with(names),
-                arguments
-                    .iter()
-                    .map(|ty| ty.display_with(names))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Self::Application(head, arguments) => {
+                if let Some(text) = const_type_expr::display_const_app(head, arguments, names) {
+                    return text;
+                }
+                format!(
+                    "{}<{}>",
+                    head.display_with(names),
+                    arguments
+                        .iter()
+                        .map(|ty| ty.display_with(names))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
             Self::Integer(bits, signed) => format!("i{bits}{}", if *signed { "" } else { "u" }),
             Self::Binary(bits) => format!("f{bits}"),
             Self::Decimal(bits) => format!("d{bits}"),
@@ -4649,8 +4661,8 @@ struct Names {
     /// The functions declared `const def` (D11), by function id.
     const_functions: BTreeSet<usize>,
     pure_functions: BTreeSet<usize>,
-    /// The values of the `i64` constants with an integer literal value, which can be lengths (A16).
-    length_constants: BTreeMap<usize, u64>,
+    /// Evaluated scalar `const` values (`i64` / `bool`) usable in type-level positions (A16, A45, A49).
+    const_scalars: BTreeMap<usize, const_type_expr::ConstScalarValue>,
     constant_names: BTreeMap<String, NameInfo>,
     active_patterns: BTreeMap<String, (NameInfo, ActiveCase)>,
     active_aliases: BTreeMap<String, Vec<String>>,
@@ -5148,7 +5160,10 @@ fn validate_public_type(
                 .try_for_each(|(_, arg)| validate_public_type(arg, module, owner, names))
         }
         // Classes have no visibility, so a dyn type leaks nothing (A14).
-        TypeExprKind::Variable(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => Ok(()),
+        TypeExprKind::Variable(_)
+        | TypeExprKind::Length(_)
+        | TypeExprKind::ConstExpr(_)
+        | TypeExprKind::Dyn(_) => Ok(()),
         TypeExprKind::Regions(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
@@ -5686,21 +5701,30 @@ fn check_modules_collect(
             functions.chain(cases)
         })
         .collect();
+    let mut const_by_id: BTreeMap<usize, (String, ConstDecl)> = BTreeMap::new();
     for module in modules {
         for constant in &module.program.constants {
             constants::validate(&constant.value, &const_names)?;
-            // An `i64` constant with an integer literal value can name a length (A16 Phase 2).
+            let const_id = function_declarations.len();
             if let (TypeExprKind::Named(ty), ExprKind::Integer(value, suffix)) =
                 (&constant.ty.kind, &constant.value.kind)
                 && ty == "i64"
                 && suffix.as_deref().is_none_or(|suffix| suffix == "i64")
+                && let Ok(v) = i64::try_from(*value)
             {
-                names.length_constants.insert(
-                    function_declarations.len(),
-                    u64::try_from(*value).unwrap_or(u64::MAX),
-                );
+                names
+                    .const_scalars
+                    .insert(const_id, const_type_expr::ConstScalarValue::I64(v));
+            } else if let (TypeExprKind::Named(ty), ExprKind::Bool(b)) =
+                (&constant.ty.kind, &constant.value.kind)
+                && ty == "bool"
+            {
+                names
+                    .const_scalars
+                    .insert(const_id, const_type_expr::ConstScalarValue::Bool(*b));
             }
-            names.constants.insert(function_declarations.len());
+            const_by_id.insert(const_id, (module.name.to_owned(), constant.clone()));
+            names.constants.insert(const_id);
             names.constant_names.insert(
                 format!("{}.{}", module.name, constant.name.text),
                 NameInfo {
@@ -6332,6 +6356,7 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    const_type_expr::pre_evaluate_type_constants(modules, &const_by_id, &mut names)?;
     for (info, alias) in names.type_aliases.values() {
         if diagnostics.is_full() {
             break;
@@ -10112,6 +10137,13 @@ fn resolve_type_with_kinds(
                 expression.span,
             ));
         }
+        TypeExprKind::ConstExpr(_) => {
+            return Err(Diagnostic::of(
+                DiagnosticKind::LengthUsedAsType,
+                "expected a type, found a constant expression; a constant expression belongs in '[T; (N + 1)]' or a 'const' parameter",
+                expression.span,
+            ));
+        }
         TypeExprKind::List(element) => Type::List(Box::new(resolve(element)?)),
         TypeExprKind::Tuple(elements) => {
             Type::Tuple(elements.iter().map(resolve).collect::<Result<_, _>>()?)
@@ -10177,32 +10209,72 @@ fn resolve_argument(
     resolve_type_with_kinds(argument, module, names, kinds)
 }
 
-/// The length of `[T; N]` or a length argument (A16): a literal, an `i64` constant with an
-/// integer literal value, or a length parameter, which stays `Variable("#N")` until it is
-/// substituted. `span` locates the limit error.
+/// The length of `[T; N]` or a length argument (A16, A45): a literal, any compile-time `i64`
+/// `const` binding, a parenthesized constant integer expression, or a length parameter `#N`.
 fn resolve_length(
     expression: &TypeExpr,
     module: &str,
     names: &Names,
     span: Span,
 ) -> Result<Type, Diagnostic> {
-    let length = match &expression.kind {
-        TypeExprKind::Length(length) => *length,
+    let resolved = match &expression.kind {
+        TypeExprKind::Length(length) => {
+            if *length > MAX_FIXED_ARRAY_LENGTH {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FixedArrayTooLong,
+                    format!(
+                        "fixed array length {length} exceeds {MAX_FIXED_ARRAY_LENGTH} elements; use '[T]' for larger arrays"
+                    ),
+                    span,
+                ));
+            }
+            return Ok(Type::Length(*length));
+        }
+        TypeExprKind::Variable(name) if name.starts_with("#?") => {
+            let stripped = &name[2..];
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidLengthConstant,
+                format!("const parameter '{stripped}' has type 'bool', expected 'i64'"),
+                expression.span,
+            ));
+        }
         TypeExprKind::Variable(name) if name.starts_with('#') => {
             return Ok(Type::Variable(name.clone()));
         }
-        TypeExprKind::Named(name) => match names.length_constant(module, name, expression.span) {
-            Some((_, Some(length))) => length,
-            Some((_, None)) => {
+        TypeExprKind::Named(name) => match names.const_scalar(module, name, expression.span) {
+            Some((_, Some(const_type_expr::ConstScalarValue::I64(val)))) => {
+                if val < 0 {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidLengthConstant,
+                        format!(
+                            "constant '{name}' evaluates to {val}, which is negative; a fixed array length must be at least 0"
+                        ),
+                        expression.span,
+                    ));
+                }
+                let length = val as u64;
+                if length > MAX_FIXED_ARRAY_LENGTH {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FixedArrayTooLong,
+                        format!(
+                            "fixed array length {length} exceeds {MAX_FIXED_ARRAY_LENGTH} elements; use '[T]' for larger arrays"
+                        ),
+                        span,
+                    ));
+                }
+                return Ok(Type::Length(length));
+            }
+            Some((_, Some(const_type_expr::ConstScalarValue::Bool(_)) | None)) => {
                 return Err(Diagnostic::of(
                     DiagnosticKind::InvalidLengthConstant,
                     format!(
-                        "constant '{name}' cannot be a length; a length constant has type 'i64' and an integer literal value"
+                        "constant '{name}' cannot be a length; a length constant must have type 'i64'"
                     ),
                     expression.span,
                 ));
             }
             None if crate::numeric::primitive(name).is_some()
+                || crate::numeric::fixed_point_bits(name).is_some()
                 || name == "bigint"
                 || names.named_type(module, name, expression.span).is_ok() =>
             {
@@ -10225,24 +10297,58 @@ fn resolve_length(
                 ));
             }
         },
+        TypeExprKind::ConstExpr(expr) => const_type_expr::resolve_expr_in_type(
+            expr,
+            const_type_expr::ExpectedConstSort::I64,
+            module,
+            names,
+            0,
+        )?,
+        // In `<...>`, `(A * B)` parses through `type_expr()` as `Tuple([A, B])`; treat `*` as
+        // multiplication when in a length parameter position.
+        TypeExprKind::Tuple(factors) if factors.len() >= 2 => {
+            let mut acc = resolve_length(&factors[0], module, names, span)?;
+            for factor in &factors[1..] {
+                let rhs = resolve_length(factor, module, names, span)?;
+                acc = higher_kinds::apply(
+                    Type::Variable("#=b:mul".into()),
+                    vec![acc, rhs].into_boxed_slice(),
+                );
+            }
+            acc
+        }
         _ => {
             return Err(Diagnostic::of(
                 DiagnosticKind::ExpectedLength,
-                "expected a length, such as '3', an 'i64' constant, or a length parameter 'N'",
+                "expected a length, such as '3', an 'i64' constant, '(N + 1)', or a length parameter 'N'",
                 expression.span,
             ));
         }
     };
-    if length > MAX_FIXED_ARRAY_LENGTH {
-        return Err(Diagnostic::of(
-            DiagnosticKind::FixedArrayTooLong,
-            format!(
-                "fixed array length {length} exceeds {MAX_FIXED_ARRAY_LENGTH} elements; use '[T]' for larger arrays"
-            ),
-            span,
-        ));
+    const_type_expr::check_immediate_trap(&resolved, expression.span)?;
+    if let Some(val) = const_type_expr::concrete_i64(&resolved) {
+        if val < 0 {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidLengthConstant,
+                format!(
+                    "fixed array length evaluates to {val}, which is negative; a fixed array length must be at least 0"
+                ),
+                expression.span,
+            ));
+        }
+        let length = val as u64;
+        if length > MAX_FIXED_ARRAY_LENGTH {
+            return Err(Diagnostic::of(
+                DiagnosticKind::FixedArrayTooLong,
+                format!(
+                    "fixed array length {length} exceeds {MAX_FIXED_ARRAY_LENGTH} elements; use '[T]' for larger arrays"
+                ),
+                span,
+            ));
+        }
+        return Ok(Type::Length(length));
     }
-    Ok(Type::Length(length))
+    Ok(resolved)
 }
 
 /// D15: resolves the scale argument `S` of `fix64<S>` (`0..=18`) or `fix128<S>` (`0..=38`).
@@ -10254,18 +10360,48 @@ fn resolve_fixed_scale(
     span: Span,
 ) -> Result<Type, Diagnostic> {
     let max_s = crate::numeric::fixed_point_max_scale(bits);
-    let scale = match &expression.kind {
-        TypeExprKind::Length(s) => *s,
+    let resolved = match &expression.kind {
+        TypeExprKind::Length(s) => {
+            if *s > max_s {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FixedPointScaleOutOfRange,
+                    format!(
+                        "scale {s} is out of range for fix{bits}<S>; expected S in 0..={max_s}"
+                    ),
+                    span,
+                ));
+            }
+            return Ok(Type::Length(*s));
+        }
+        TypeExprKind::Variable(name) if name.starts_with("#?") => {
+            let stripped = &name[2..];
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidLengthConstant,
+                format!("const parameter '{stripped}' has type 'bool', expected 'i64'"),
+                expression.span,
+            ));
+        }
         TypeExprKind::Variable(name) if name.starts_with('#') => {
             return Ok(Type::Variable(name.clone()));
         }
-        TypeExprKind::Named(name) => match names.length_constant(module, name, expression.span) {
-            Some((_, Some(s))) => s,
-            Some((_, None)) => {
+        TypeExprKind::Named(name) => match names.const_scalar(module, name, expression.span) {
+            Some((_, Some(const_type_expr::ConstScalarValue::I64(val)))) => {
+                if val < 0 || (val as u64) > max_s {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FixedPointScaleOutOfRange,
+                        format!(
+                            "scale {val} is out of range for fix{bits}<S>; expected S in 0..={max_s}"
+                        ),
+                        span,
+                    ));
+                }
+                return Ok(Type::Length(val as u64));
+            }
+            Some((_, Some(const_type_expr::ConstScalarValue::Bool(_)) | None)) => {
                 return Err(Diagnostic::of(
                     DiagnosticKind::InvalidLengthConstant,
                     format!(
-                        "constant '{name}' cannot be a scale; a scale constant has type 'i64' and a non-negative integer literal value"
+                        "constant '{name}' cannot be a scale; a scale constant must have type 'i64'"
                     ),
                     expression.span,
                 ));
@@ -10294,6 +10430,24 @@ fn resolve_fixed_scale(
                 ));
             }
         },
+        TypeExprKind::ConstExpr(expr) => const_type_expr::resolve_expr_in_type(
+            expr,
+            const_type_expr::ExpectedConstSort::I64,
+            module,
+            names,
+            0,
+        )?,
+        TypeExprKind::Tuple(factors) if factors.len() >= 2 => {
+            let mut acc = resolve_fixed_scale(&factors[0], bits, module, names, span)?;
+            for factor in &factors[1..] {
+                let rhs = resolve_fixed_scale(factor, bits, module, names, span)?;
+                acc = higher_kinds::apply(
+                    Type::Variable("#=b:mul".into()),
+                    vec![acc, rhs].into_boxed_slice(),
+                );
+            }
+            acc
+        }
         _ => {
             return Err(Diagnostic::of(
                 DiagnosticKind::FixedPointScaleOutOfRange,
@@ -10304,14 +10458,18 @@ fn resolve_fixed_scale(
             ));
         }
     };
-    if scale > max_s {
-        return Err(Diagnostic::of(
-            DiagnosticKind::FixedPointScaleOutOfRange,
-            format!("scale {scale} is out of range for fix{bits}<S>; expected S in 0..={max_s}"),
-            span,
-        ));
+    const_type_expr::check_immediate_trap(&resolved, expression.span)?;
+    if let Some(val) = const_type_expr::concrete_i64(&resolved) {
+        if val < 0 || (val as u64) > max_s {
+            return Err(Diagnostic::of(
+                DiagnosticKind::FixedPointScaleOutOfRange,
+                format!("scale {val} is out of range for fix{bits}<S>; expected S in 0..={max_s}"),
+                span,
+            ));
+        }
+        return Ok(Type::Length(val as u64));
     }
-    Ok(Type::Length(scale))
+    Ok(resolved)
 }
 
 fn record_arity(
@@ -10593,6 +10751,9 @@ impl TypeAliasExpansion<'_> {
             // The alias's length parameter `const N: i64` is written `N` (A16).
             *expression = argument.clone();
             &empty
+        } else if let TypeExprKind::ConstExpr(expr) = &mut expression.kind {
+            const_type_expr::substitute_alias_in_expr(expr, substitutions);
+            &empty
         } else {
             substitutions
         };
@@ -10617,6 +10778,7 @@ impl TypeAliasExpansion<'_> {
             TypeExprKind::Named(_)
             | TypeExprKind::Variable(_)
             | TypeExprKind::Length(_)
+            | TypeExprKind::ConstExpr(_)
             | TypeExprKind::Dyn(_) => Vec::new(),
         };
         for child in children {
@@ -10689,6 +10851,7 @@ fn reject_expanded_field_constraints(
         TypeExprKind::Named(_)
         | TypeExprKind::Variable(_)
         | TypeExprKind::Length(_)
+        | TypeExprKind::ConstExpr(_)
         | TypeExprKind::Dyn(_) => Vec::new(),
     };
     children
@@ -10852,11 +11015,16 @@ impl<'a> Layouts<'a> {
                 self.size(element, depth, span)?;
                 16
             }
-            // Elements are inline at their own stride, so no per-element rounding (A16); a
+            // Elements are inline at their own stride, so no per-element rounding (A16, A45); a
             // length parameter counts as empty until specialization substitutes it.
             Type::FixedArray(element, _) => {
+                const_type_expr::validate_evaluated_lengths(ty, span)?;
                 let length = usize::try_from(ty.fixed_length().unwrap_or(0)).unwrap_or(usize::MAX);
-                let size = self.size(element, depth + 1, span)?.saturating_mul(length);
+                let elem_bytes = match const_type_expr::fixed_scalar_stride(element) {
+                    Some(stride) => stride,
+                    None => self.size(element, depth + 1, span)?,
+                };
+                let size = elem_bytes.saturating_mul(length);
                 if size > MAX_VALUE_BYTES {
                     return Err(size_error(span));
                 }
@@ -11483,9 +11651,12 @@ impl Validation<'_> {
                 match ty {
                     Type::Vec(_) => 32,
                     Type::FixedArray(..) => {
+                        const_type_expr::validate_evaluated_lengths(ty, span)?;
                         let length =
                             usize::try_from(ty.fixed_length().unwrap_or(0)).unwrap_or(usize::MAX);
-                        let size = element_size.saturating_mul(length);
+                        let elem_bytes =
+                            const_type_expr::fixed_scalar_stride(element).unwrap_or(element_size);
+                        let size = elem_bytes.saturating_mul(length);
                         if size > MAX_VALUE_BYTES {
                             return Err(size_error(span));
                         }
