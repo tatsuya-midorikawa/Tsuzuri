@@ -616,5 +616,17 @@ test "a48 rvalue ref zero leaks and drop order" =
             );
         }
     }
-    let _ = fs::remove_dir_all(&root);
+    // Two-phase borrows (A47): implicit, keyword `ref mut`, and symbolic `&mut` produce identical IR.
+    let two_phase_decls = "record Env { n: i64 }\ndef read_env :: &Env -> i64\nfn read_env e = e.n\ndef step :: &mut Env -> i64 -> unit\nfn step e v = *e = Env { n: v + 1 }\n";
+    same_ir(&[
+        &format!(
+            "{two_phase_decls}def f :: i64\nfn f = {{ let mut e = Env {{ n: 5 }}; step (&mut e) (read_env (&e)); step (&mut e) e.n; e.n }}"
+        ),
+        &format!(
+            "{two_phase_decls}def f :: i64\nfn f = {{ let mut e = Env {{ n: 5 }}; step (ref mut e) (read_env (ref e)); step (ref mut e) e.n; e.n }}"
+        ),
+        &format!(
+            "{two_phase_decls}def f :: i64\nfn f = {{ let mut e = Env {{ n: 5 }}; step e (read_env e); step e e.n; e.n }}"
+        ),
+    ]);
 }

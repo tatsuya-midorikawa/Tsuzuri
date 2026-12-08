@@ -414,6 +414,7 @@ A31 の書き込みの事実（`ownership::StoreFacts`）が、事実と読み�
 参照型を含む構文のパース処理は独立したヘルパー関数に分離されており、最大深度 128 の構文木においてもパーサーのスタック消費量が一定に保たれます。
 レコード、配列、リストにおける Copy 特性は構造的に判定され、文字列を含むデータ構造の値は常に所有権の移動（move）となります。
 明示的共有借用 `ref <rvalue>`（A48）は、被演算子がプレースでなく静的 `const` 名でもない場合に `CompoundOwnershipMeta.explicit_rvalue_borrows` に記録されます（既存の `temporary_borrows` や `const_static` が `BorrowOperand` または `Static` へ変換可能な呼び出し引数は従来経路を維持し、プレースに対する `ref place` の型付き木・LLVM IR は不変です）。残る `Borrow(rvalue, false)` に対しては、所有権検査（`collect_rvalue_borrow_locals`・`stmt_temps`）が合成不変ローカル `$tmp` と loan を割り当て、`let` 初期化式・ブロック末尾・分岐・短絡論理演算・ループ反復・関数本体の各評価境界（`finish_stmt_temps`）で文外脱出・A31 格納脱出・逆順 `Drop` 整合性を検証します。LLVM 下降（`emitter_expr.rs` の `with_temp_scope` と `Borrow` 分岐）は対応する `scopes` フレームへ一時スロットを登録し、通常終了・分岐合流・`break`／`continue`・例外送出のいずれの経路でも逆順に `drop_framed` して解放します。
+また、直接の完全適用呼び出し（名前付き関数および組み込み関数の全仮引数が一度に評価される呼び出し）における 2 段階借用（A47）は、`eval_call` が最終引数より前の直接の `Borrow(p, true)` 実引数に対して loan を `Checker::reserved_loans` に登録し、後続引数の評価中は `Checker::access` で共有読み取り（`Use::Read`・`Use::Borrow`）のみを許可しつつ書き込み・move・排他借用を `E1014` で遮断します。全直接引数の評価完了直後（`store_arguments` および `apply_facts` の実行前）に `reserved_loans` を解除して活性化し、`overwrite_handed`・`forget_block_share` を反映したうえで `active()` 上に重なる他の生存 loan が残存していれば `E1014` で拒否します。部分適用・クロージャ値の間接適用・タプル／レコード構築内の `ref mut` は予約せず即座に Active になるため、左から右の評価順序・生成 LLVM IR・`noalias` メタデータは従来と同一です。
 
 ### 配列
 

@@ -1443,7 +1443,8 @@ impl<'a, 'run> Checker<'a, 'run> {
             if via.contains(&id) || !loan.place.overlaps(place) {
                 continue;
             }
-            if loan.mutable || matches!(usage, Use::Consume | Use::MutBorrow | Use::Write) {
+            let write_or_move = matches!(usage, Use::Consume | Use::MutBorrow | Use::Write);
+            if (loan.mutable && !self.reserved_loans.contains(&id)) || write_or_move {
                 if let Some(ty) = loan.view.clone() {
                     self.require_copy(&ty);
                     if self.is_copy(&ty) {
@@ -1903,6 +1904,8 @@ impl<'a, 'run> Checker<'a, 'run> {
         during: &BTreeSet<usize>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
+        let reserve_this =
+            std::mem::take(&mut self.reserving_borrow) && start.is_none() && end.is_none();
         self.shared_exclusive(source, span)?;
         let places = self.exclusive_places(source, during)?;
         let mut guard = Value::default();
@@ -1921,7 +1924,13 @@ impl<'a, 'run> Checker<'a, 'run> {
         for (place, via) in places {
             self.access(&place, &via, Use::MutBorrow, span)?;
             self.borrow_event(&place, via.is_empty(), true, span);
-            result.loans.insert(self.loan(place, true, via, span));
+            let saved_via = reserve_this.then(|| via.clone());
+            let loan = self.loan(place, true, via, span);
+            if let Some(saved_via) = saved_via {
+                self.reserved_loans.insert(loan);
+                self.just_reserved.push((loan, saved_via));
+            }
+            result.loans.insert(loan);
         }
         Ok(result)
     }
@@ -6535,16 +6544,29 @@ impl<'a, 'run> Checker<'a, 'run> {
         // block and an `if` pass that on to their results (`tail_bound`).
         let bound = std::mem::take(&mut self.bound_next);
         self.tail_bound = bound;
+        let reserve_mut = std::mem::take(&mut self.reserving_mut_arg);
+        self.reserving_borrow = reserve_mut;
         let value = match expression.kind {
             E::While { .. } | E::ForRange { .. } | E::ForEach { .. } | E::Match { .. } => {
+                self.reserving_borrow = false;
                 self.eval_control(expression, live)
             }
-            E::Block { .. } => self.eval_block(expression, live),
-            E::Call(..) => self.eval_call(expression, live),
-            E::Lambda { .. } => self.eval_lambda(expression, live),
+            E::Block { .. } => {
+                self.reserving_borrow = false;
+                self.eval_block(expression, live)
+            }
+            E::Call(..) => {
+                self.reserving_borrow = false;
+                self.eval_call(expression, live)
+            }
+            E::Lambda { .. } => {
+                self.reserving_borrow = false;
+                self.eval_lambda(expression, live)
+            }
             _ => self.eval_value(expression, usage, live),
         }?;
         self.bound_next = false;
+        self.reserving_borrow = false;
         if self.dropped.is_some() && !value.loans.is_empty() && self.drop_runs(&expression.ty) {
             let dropped = self.dropped.as_mut().expect("checked above");
             dropped.extend(&value.loans);
@@ -8888,6 +8910,24 @@ impl<'a, 'run> Checker<'a, 'run> {
         let boundary = known
             .map(|id| self.module.functions[id].parameters.len())
             .filter(|count| *count <= arguments.len());
+        // A47: direct full calls evaluate all `direct_arity` arguments left-to-right before
+        // invoking the callee, so a direct `E::Borrow(p, true)` argument at `index + 1 < count`
+        // stays `Reserved` during `index + 1 .. count` and activates right before invocation.
+        let direct_arity = boundary
+            .or_else(|| match &callee.kind {
+                E::Function(crate::check::FunctionRef::Builtin(instance)) => {
+                    let count = instance.builtin.scheme().parameters.len();
+                    (count <= arguments.len()).then_some(count)
+                }
+                E::Method(..) if self.infer => match &callee.ty {
+                    Type::Function(params, _) if params.len() <= arguments.len() => {
+                        Some(params.len())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .filter(|&count| count >= 2);
         // A28: the arguments of a complete call whose result holds borrows only through function
         // environments, which the callee's facts select.
         let retention = boundary.filter(|boundary| {
@@ -8916,315 +8956,401 @@ impl<'a, 'run> Checker<'a, 'run> {
                 expression.span.end,
             ))
             .cloned();
-        for (index, argument) in arguments.iter().enumerate() {
-            // A38 / NC20: while evaluating the key / RHS (`index == 0`) of an `Index`, `IndexMut`,
-            // `IndexBorrowMut`, or `AddAssign`..`RemAssign` call, hold a shared guard on the base
-            // place so it may be read but cannot be assigned, moved, or exclusively borrowed (`E1014`).
-            let index_guard = if index == 0
-                && let Some(id) = known
-                && let Some(index_method) = self.module.functions[id].origin.index_method
-                && arguments.len() > index_method.base_param_index()
-            {
-                self.index_base_guard(
-                    index_method,
-                    arguments,
-                    &during,
-                    compound_call_meta.as_ref(),
-                )?
-            } else {
-                None
-            };
-            if let Some(guard) = &index_guard {
-                self.held.push(guard.clone());
-            }
-            let rhs_loan_mark = self.loans.len();
-            // A37/A38: a base-borrowing `Index` rejects a temporary base (`BorrowOperand` of a
-            // non-place, or a `$index.temp_base` local bound for evaluation order) unless the
-            // instance body is proven to return only contents behind `self` (`returns_contents(id, 1)`).
-            if index == 1
-                && let Some(id) = known
-                && self.module.functions[id]
-                    .origin
-                    .index_method
-                    .is_some_and(crate::check::IndexMethodKind::is_view)
-                && let E::BorrowOperand(inner) = &argument.kind
-                && (!Self::is_place(inner)
-                    || matches!(inner.kind, E::Local(lid) if self.declarations.get(&lid).is_some_and(|l| l.is_temp_index_base())))
-                && !self.facts.returns_contents(id, 1)
-            {
-                return Err(self.borrow_of_temporary(inner).with_help(
-                    "the result of 'x[k]' borrows 'x'; bind the value with 'let' first, as in 'let base = ...', and index 'base'",
-                ));
-            }
-            let mark = self.events.as_ref().map_or(0, |events| events.len());
-            // A31: an argument that the callee may drop, and the temporaries of the argument,
-            // are reported at the call.
-            let site = self.drop_site.replace(expression.span);
-            let value = self.eval(argument, Use::Consume, &during);
-            self.drop_site = site;
-            if index_guard.is_some() {
-                self.held.pop();
-            }
-            let value = value?;
-            if index == 0
-                && let Some((_, _, _, ref overlap_help)) = compound_call_meta
-            {
-                for lid in rhs_loan_mark..self.loans.len() {
-                    self.compound_guard_help
-                        .entry(lid)
-                        .or_insert_with(|| overlap_help.clone());
-                }
-            }
-            self.event_targets(mark, argument.span, callee);
-            // A34 (`sharetype`): passing a fresh local's `Rc`/`Arc` (or `dyn`) to a callee other
-            // than `Rc.get`/`Arc.get` may clone/share its block internally, so it is no longer
-            // guaranteed to be unshared.
-            if !self.fresh_locals.is_empty()
-                && !matches!(
-                    self.builtin_called(callee),
-                    Some(
-                        crate::check::Builtin::RcGet
-                            | crate::check::Builtin::ArcGet
-                            | crate::check::Builtin::RcNew
-                            | crate::check::Builtin::ArcNew
-                    )
-                )
-            {
-                let types = self.module.types();
-                let arg_reaches_shared = types.reaches(&argument.ty, |part| {
-                    matches!(
-                        part,
-                        Type::Shared(
-                            _,
-                            crate::check::SharedKind::Rc | crate::check::SharedKind::Arc
-                        ) | Type::Dyn(_)
-                    )
-                });
-                if arg_reaches_shared {
-                    let mut pending: Vec<usize> = value.loans.iter().copied().collect();
-                    let mut seen = BTreeSet::new();
-                    while let Some(cur) = pending.pop() {
-                        if !seen.insert(cur) {
-                            continue;
-                        }
-                        self.fresh_locals.remove(&self.loans[cur].place.root);
-                        pending.extend(self.loans[cur].parents.iter().copied());
-                    }
-                    if let E::Local(id) = argument.kind {
-                        self.fresh_locals.remove(&id);
-                    }
-                }
-            }
-            // The callback runs under the lock, so a result that holds a borrow of the locked value
-            // would use it after the lock is released: the value may be replaced and freed, or be
-            // written by another tzroutine, by then. Only a result that is proven free of borrows made
-            // inside the callback may hold borrows at all (F10). The generated function that
-            // applies the builtin to its own parameters proves nothing: its callers are checked.
-            // `OnceValue.get` keeps the value in the cell, which outlives any borrow: its
-            // initializer may hold none, from outside either (TZ06).
-            let kept = matches!(
-                self.builtin_called(callee),
-                Some(crate::check::Builtin::OnceValueGet | crate::check::Builtin::AnchorUpdate)
-            );
-            if let Some((returned, callback)) = &locked
-                && index == *callback
-                && returned.carries_loans(&self.module.types())
-                && (!value.closed_result[0] || (kept && !value.loans.is_empty()))
-                && !self.is_generated_parameter(argument)
-            {
-                let builtin = self.builtin_called(callee);
-                let name = builtin.map_or("Mutex.with_lock", |b| b.name());
-                let (kind, message) = match builtin {
-                    Some(crate::check::Builtin::OnceValueGet) => (
-                        DiagnosticKind::MutexResultRetainsBorrow,
-                        format!(
-                            "{name} initializers must return values proven free of borrowed environments: the cell keeps the value after the borrowed data is gone; return an owned value, or a function that captures a copy"
-                        ),
-                    ),
-                    Some(crate::check::Builtin::AnchorUpdate) => (
-                        DiagnosticKind::AnchorValueRetainsBorrow,
-                        format!(
-                            "{name} callbacks must return values proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; return an owned value, or a function that captures a copy"
-                        ),
-                    ),
-                    Some(
-                        crate::check::Builtin::AnchorRead | crate::check::Builtin::AnchorReadShared,
-                    ) => (
-                        DiagnosticKind::AnchorResultRetainsBorrow,
-                        format!(
-                            "{name} results must be proven free of borrowed environments: a reference or function borrowing the anchored value would use it after the read ends; return an owned value, or a function that captures a copy"
-                        ),
-                    ),
-                    _ => (
-                        DiagnosticKind::MutexResultRetainsBorrow,
-                        format!(
-                            "{name} results must be proven free of borrowed environments: a function or other value that holds a borrow of the locked value would use it after the lock is released; return an owned value, or a function that captures a copy"
-                        ),
-                    ),
+        type ReservedGroup = (Vec<(usize, BTreeSet<usize>)>, BTreeSet<usize>, Span);
+        let mut reserved_groups: Vec<ReservedGroup> = Vec::new();
+        let eval_args_res: Result<(), Diagnostic> = (|| {
+            for (index, argument) in arguments.iter().enumerate() {
+                // A38 / NC20: while evaluating the key / RHS (`index == 0`) of an `Index`, `IndexMut`,
+                // `IndexBorrowMut`, or `AddAssign`..`RemAssign` call, hold a shared guard on the base
+                // place so it may be read but cannot be assigned, moved, or exclusively borrowed (`E1014`).
+                let index_guard = if index == 0
+                    && let Some(id) = known
+                    && let Some(index_method) = self.module.functions[id].origin.index_method
+                    && arguments.len() > index_method.base_param_index()
+                {
+                    self.index_base_guard(
+                        index_method,
+                        arguments,
+                        &during,
+                        compound_call_meta.as_ref(),
+                    )?
+                } else {
+                    None
                 };
-                return Err(error(kind, message, argument.span));
-            }
-            if index == 0
-                && let Some(item) = &anchored
-                && item.carries_loans(&self.module.types())
-                && !value.loans.is_empty()
-                && !self.is_generated_parameter(argument)
-            {
-                return Err(error(
-                    DiagnosticKind::AnchorValueRetainsBorrow,
-                    "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
-                    argument.span,
-                ));
-            }
-            // A30: an `Owned.Function` owns what it captures, and `Routine.go`, `WaitGroup.go`,
-            // `ErrGroup.go`, `Time.after_func` and `Context.after_func` run it later, perhaps after
-            // the data it borrows is gone, without looking at its loans (D1: the check is where it
-            // is made). A named function holds no loan. A lambda written here whose captures are
-            // references is reported by `src/closures.rs` before this check runs; one that gets
-            // here holds a loan only through a captured value, such as a function value that
-            // captured a reference. A parameter of the generated function that applies the builtin
-            // passes on what its callers gave it, and `eval_value` rejects those callers.
-            if owned_function
-                && index == 0
-                && !value.loans.is_empty()
-                && !self.is_builtin_wrapper_parameter(argument)
-            {
-                return Err(self.owned_function_holds_borrow(argument, &value, &expression.ty));
-            }
-            if !value.loans.is_empty() && owned_dyn_of(callee) {
-                return Err(error(
-                    DiagnosticKind::DynHoldsBorrowWithoutRegion,
-                    "a dyn value without a region cannot hold borrowed data; pass an owned value to Dyn.of, or name a region, as in 'dyn Shapes.Shape {r}'",
-                    argument.span,
-                ));
-            }
-            // The item stays in the channel and is received later, perhaps on another thread and
-            // after the data it borrows is gone. The type of the channel's end does not show the
-            // item type (`Sender<T>` stores one integer), so no later check can see the borrow; a
-            // parameter of a generated function passes on what its callers gave it, and they are
-            // checked (F10).
-            if index == 1
-                && let Some(item) = &sent
-                && item.carries_loans(&self.module.types())
-                && !value.loans.is_empty()
-                && !self.is_generated_parameter(argument)
-            {
-                return Err(error(
-                    DiagnosticKind::ChannelItemHoldsBorrow,
-                    "a channel item cannot hold a borrow, including a borrowed function environment: it is received later, perhaps after the borrowed data is gone; send an owned value, or a function that captures a copy, or an Owned.Function built where it is sent",
-                    argument.span,
-                ));
-            }
-            match region_sources {
-                _ if owned_call && index == 0 => {}
-                Some(sources) => self.argument_regions(
-                    known,
-                    sources,
-                    slots,
-                    index,
-                    argument,
-                    &value,
-                    &mut current,
-                ),
-                // The reference of `OnceValue.get` points into the cell, never into what its
-                // initializer borrowed: that was checked above to stay out of the cell.
-                None if kept && index == 1 => {}
-                None if self.builtin_called(callee)
-                    == Some(crate::check::Builtin::AnchorUpdate)
-                    && index == 0 => {}
-                // C17: `BumpArena.__copy_slice` and `BumpArena.__init_slice` copy or construct flat
-                // values (checked to hold no borrows), so the returned slice borrows only the arena.
-                None if self.builtin_called(callee)
-                    == Some(crate::check::Builtin::BumpArenaCopySlice)
-                    && index == 0 => {}
-                None if self.builtin_called(callee)
-                    == Some(crate::check::Builtin::BumpArenaInitSlice)
-                    && index == 1 => {}
-                // A28: `Rc.share` and its kin hold what the borrowed owner holds, when that is
-                // the body's own (`read_through`).
-                None if index == 0 && read_through => {
-                    // A borrowed temporary's value already has only what the temporary holds.
-                    let loans = if matches!(argument.kind, E::BorrowOperand(_)) {
-                        value.loans.clone()
-                    } else {
-                        self.read_through(&value.loans)
-                    };
-                    current.hold(loans);
+                if let Some(guard) = &index_guard {
+                    self.held.push(guard.clone());
                 }
-                // A28: the callee's body never puts this argument in its result. The argument
-                // stays lent until the call returns (it is on `held`).
-                None if retention.is_some_and(|boundary| index < boundary)
-                    && known.is_some_and(|id| self.facts.temporary(id, index)) => {}
-                // A31/A34 (`shareparam`): without the read-through, the result of `Rc.share`,
-                // `Arc.share`, or a helper that returns only a `Loan::share` of this parameter
-                // holds a share loan of the owner in place of what the block holds.
-                None if (index == 0 && self.reads_through(callee))
-                    || (boundary.is_some_and(|b| index < b)
-                        && known.is_some_and(|id| self.facts.returns_share(id, index))) =>
+                let rhs_loan_mark = self.loans.len();
+                // A37/A38: a base-borrowing `Index` rejects a temporary base (`BorrowOperand` of a
+                // non-place, or a `$index.temp_base` local bound for evaluation order) unless the
+                // instance body is proven to return only contents behind `self` (`returns_contents(id, 1)`).
+                if index == 1
+                    && let Some(id) = known
+                    && self.module.functions[id]
+                        .origin
+                        .index_method
+                        .is_some_and(crate::check::IndexMethodKind::is_view)
+                    && let E::BorrowOperand(inner) = &argument.kind
+                    && (!Self::is_place(inner)
+                        || matches!(inner.kind, E::Local(lid) if self.declarations.get(&lid).is_some_and(|l| l.is_temp_index_base())))
+                    && !self.facts.returns_contents(id, 1)
                 {
-                    let shares = self.share_loans(&value.loans);
-                    current.hold(shares);
+                    return Err(self.borrow_of_temporary(inner).with_help(
+                        "the result of 'x[k]' borrows 'x'; bind the value with 'let' first, as in 'let base = ...', and index 'base'",
+                    ));
                 }
-                // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
-                // element out of the vector without dropping anything, returning only the loans
-                // stored in the vector's contents rather than borrowing the vector.
-                None if index == 0 && self.is_vec_pop_mut(callee) => {
-                    let popped = self.pop_contents_value(&value);
-                    current.absorb(&popped);
+                let mark = self.events.as_ref().map_or(0, |events| events.len());
+                let try_reserve = direct_arity.is_some_and(|count| index + 1 < count)
+                    && (matches!(argument.kind, E::Borrow(_, true))
+                        || (matches!(
+                            argument.kind,
+                            E::Slice {
+                                start: None,
+                                end: None,
+                                ..
+                            }
+                        ) && argument.ty.is_view()));
+                if try_reserve {
+                    self.just_reserved.clear();
+                    self.reserving_mut_arg = true;
                 }
-                // C23: a function proven to return only contents behind a `ref mut` parameter
-                // (`Vec.pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`, ...) reads the
-                // target's stored loans right after `apply_facts` so stores made by the same call
-                // are included.
-                None if boundary.is_some_and(|b| index < b)
-                    && known.is_some_and(|id| {
-                        self.facts.returns_contents(id, index)
-                            && matches!(
-                                self.module.functions[id].parameters[index].ty,
-                                Type::Reference(_, true)
-                            )
-                    }) =>
+                // A31: an argument that the callee may drop, and the temporaries of the argument,
+                // are reported at the call.
+                let site = self.drop_site.replace(expression.span);
+                let value = self.eval(argument, Use::Consume, &during);
+                self.drop_site = site;
+                self.reserving_mut_arg = false;
+                let newly_reserved = if try_reserve {
+                    std::mem::take(&mut self.just_reserved)
+                } else {
+                    Vec::new()
+                };
+                if index_guard.is_some() {
+                    self.held.pop();
+                }
+                let value = value?;
+                if !newly_reserved.is_empty() {
+                    let group_ids: BTreeSet<usize> =
+                        newly_reserved.iter().map(|(id, _)| *id).collect();
+                    reserved_groups.push((newly_reserved, group_ids, argument.span));
+                }
+                if index == 0
+                    && let Some((_, _, _, ref overlap_help)) = compound_call_meta
                 {
-                    deferred_contents.push(index);
-                }
-                None => current.absorb(&value),
-            }
-            self.held.push(value);
-            if boundary == Some(index + 1) {
-                let id = known.unwrap();
-                self.store_arguments(id, arguments, start, expression.span)?;
-                // A31: what the callee's body stores where its arguments reach, before a closed
-                // result drops the arguments' loans.
-                if self.tracks_stores()
-                    && self
-                        .facts
-                        .stores
-                        .get(id)
-                        .is_some_and(|facts| !facts.is_empty())
-                {
-                    let mut held: Vec<Arg<'_>> = Vec::with_capacity(index + 1);
-                    for (at, argument) in arguments[..=index].iter().enumerate() {
-                        let value = self.held[start + 1 + at].clone();
-                        held.push(self.argument(argument, value, &during));
+                    for lid in rhs_loan_mark..self.loans.len() {
+                        self.compound_guard_help
+                            .entry(lid)
+                            .or_insert_with(|| overlap_help.clone());
                     }
-                    self.apply_facts(id, &held, expression.span, 0);
                 }
-                for &arg_index in &deferred_contents {
-                    let popped = self.pop_contents_value(&self.held[start + 1 + arg_index]);
-                    current.absorb(&popped);
-                }
-                if self.facts.closed[id]
-                    || !callee
-                        .ty
-                        .after_arguments(index + 1)
-                        .carries_loans(&self.module.types())
+                self.event_targets(mark, argument.span, callee);
+                // A34 (`sharetype`): passing a fresh local's `Rc`/`Arc` (or `dyn`) to a callee other
+                // than `Rc.get`/`Arc.get` may clone/share its block internally, so it is no longer
+                // guaranteed to be unshared.
+                if !self.fresh_locals.is_empty()
+                    && !matches!(
+                        self.builtin_called(callee),
+                        Some(
+                            crate::check::Builtin::RcGet
+                                | crate::check::Builtin::ArcGet
+                                | crate::check::Builtin::RcNew
+                                | crate::check::Builtin::ArcNew
+                        )
+                    )
                 {
-                    current = Value::default();
+                    let types = self.module.types();
+                    let arg_reaches_shared = types.reaches(&argument.ty, |part| {
+                        matches!(
+                            part,
+                            Type::Shared(
+                                _,
+                                crate::check::SharedKind::Rc | crate::check::SharedKind::Arc
+                            ) | Type::Dyn(_)
+                        )
+                    });
+                    if arg_reaches_shared {
+                        let mut pending: Vec<usize> = value.loans.iter().copied().collect();
+                        let mut seen = BTreeSet::new();
+                        while let Some(cur) = pending.pop() {
+                            if !seen.insert(cur) {
+                                continue;
+                            }
+                            self.fresh_locals.remove(&self.loans[cur].place.root);
+                            pending.extend(self.loans[cur].parents.iter().copied());
+                        }
+                        if let E::Local(id) = argument.kind {
+                            self.fresh_locals.remove(&id);
+                        }
+                    }
                 }
-                self.held.truncate(start);
-                self.held.push(current.clone());
+                // The callback runs under the lock, so a result that holds a borrow of the locked value
+                // would use it after the lock is released: the value may be replaced and freed, or be
+                // written by another tzroutine, by then. Only a result that is proven free of borrows made
+                // inside the callback may hold borrows at all (F10). The generated function that
+                // applies the builtin to its own parameters proves nothing: its callers are checked.
+                // `OnceValue.get` keeps the value in the cell, which outlives any borrow: its
+                // initializer may hold none, from outside either (TZ06).
+                let kept = matches!(
+                    self.builtin_called(callee),
+                    Some(crate::check::Builtin::OnceValueGet | crate::check::Builtin::AnchorUpdate)
+                );
+                if let Some((returned, callback)) = &locked
+                    && index == *callback
+                    && returned.carries_loans(&self.module.types())
+                    && (!value.closed_result[0] || (kept && !value.loans.is_empty()))
+                    && !self.is_generated_parameter(argument)
+                {
+                    let builtin = self.builtin_called(callee);
+                    let name = builtin.map_or("Mutex.with_lock", |b| b.name());
+                    let (kind, message) = match builtin {
+                        Some(crate::check::Builtin::OnceValueGet) => (
+                            DiagnosticKind::MutexResultRetainsBorrow,
+                            format!(
+                                "{name} initializers must return values proven free of borrowed environments: the cell keeps the value after the borrowed data is gone; return an owned value, or a function that captures a copy"
+                            ),
+                        ),
+                        Some(crate::check::Builtin::AnchorUpdate) => (
+                            DiagnosticKind::AnchorValueRetainsBorrow,
+                            format!(
+                                "{name} callbacks must return values proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; return an owned value, or a function that captures a copy"
+                            ),
+                        ),
+                        Some(
+                            crate::check::Builtin::AnchorRead
+                            | crate::check::Builtin::AnchorReadShared,
+                        ) => (
+                            DiagnosticKind::AnchorResultRetainsBorrow,
+                            format!(
+                                "{name} results must be proven free of borrowed environments: a reference or function borrowing the anchored value would use it after the read ends; return an owned value, or a function that captures a copy"
+                            ),
+                        ),
+                        _ => (
+                            DiagnosticKind::MutexResultRetainsBorrow,
+                            format!(
+                                "{name} results must be proven free of borrowed environments: a function or other value that holds a borrow of the locked value would use it after the lock is released; return an owned value, or a function that captures a copy"
+                            ),
+                        ),
+                    };
+                    return Err(error(kind, message, argument.span));
+                }
+                if index == 0
+                    && let Some(item) = &anchored
+                    && item.carries_loans(&self.module.types())
+                    && !value.loans.is_empty()
+                    && !self.is_generated_parameter(argument)
+                {
+                    return Err(error(
+                        DiagnosticKind::AnchorValueRetainsBorrow,
+                        "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
+                        argument.span,
+                    ));
+                }
+                // A30: an `Owned.Function` owns what it captures, and `Routine.go`, `WaitGroup.go`,
+                // `ErrGroup.go`, `Time.after_func` and `Context.after_func` run it later, perhaps after
+                // the data it borrows is gone, without looking at its loans (D1: the check is where it
+                // is made). A named function holds no loan. A lambda written here whose captures are
+                // references is reported by `src/closures.rs` before this check runs; one that gets
+                // here holds a loan only through a captured value, such as a function value that
+                // captured a reference. A parameter of the generated function that applies the builtin
+                // passes on what its callers gave it, and `eval_value` rejects those callers.
+                if owned_function
+                    && index == 0
+                    && !value.loans.is_empty()
+                    && !self.is_builtin_wrapper_parameter(argument)
+                {
+                    return Err(self.owned_function_holds_borrow(argument, &value, &expression.ty));
+                }
+                if !value.loans.is_empty() && owned_dyn_of(callee) {
+                    return Err(error(
+                        DiagnosticKind::DynHoldsBorrowWithoutRegion,
+                        "a dyn value without a region cannot hold borrowed data; pass an owned value to Dyn.of, or name a region, as in 'dyn Shapes.Shape {r}'",
+                        argument.span,
+                    ));
+                }
+                // The item stays in the channel and is received later, perhaps on another thread and
+                // after the data it borrows is gone. The type of the channel's end does not show the
+                // item type (`Sender<T>` stores one integer), so no later check can see the borrow; a
+                // parameter of a generated function passes on what its callers gave it, and they are
+                // checked (F10).
+                if index == 1
+                    && let Some(item) = &sent
+                    && item.carries_loans(&self.module.types())
+                    && !value.loans.is_empty()
+                    && !self.is_generated_parameter(argument)
+                {
+                    return Err(error(
+                        DiagnosticKind::ChannelItemHoldsBorrow,
+                        "a channel item cannot hold a borrow, including a borrowed function environment: it is received later, perhaps after the borrowed data is gone; send an owned value, or a function that captures a copy, or an Owned.Function built where it is sent",
+                        argument.span,
+                    ));
+                }
+                match region_sources {
+                    _ if owned_call && index == 0 => {}
+                    Some(sources) => self.argument_regions(
+                        known,
+                        sources,
+                        slots,
+                        index,
+                        argument,
+                        &value,
+                        &mut current,
+                    ),
+                    // The reference of `OnceValue.get` points into the cell, never into what its
+                    // initializer borrowed: that was checked above to stay out of the cell.
+                    None if kept && index == 1 => {}
+                    None if self.builtin_called(callee)
+                        == Some(crate::check::Builtin::AnchorUpdate)
+                        && index == 0 => {}
+                    // C17: `BumpArena.__copy_slice` and `BumpArena.__init_slice` copy or construct flat
+                    // values (checked to hold no borrows), so the returned slice borrows only the arena.
+                    None if self.builtin_called(callee)
+                        == Some(crate::check::Builtin::BumpArenaCopySlice)
+                        && index == 0 => {}
+                    None if self.builtin_called(callee)
+                        == Some(crate::check::Builtin::BumpArenaInitSlice)
+                        && index == 1 => {}
+                    // A28: `Rc.share` and its kin hold what the borrowed owner holds, when that is
+                    // the body's own (`read_through`).
+                    None if index == 0 && read_through => {
+                        // A borrowed temporary's value already has only what the temporary holds.
+                        let loans = if matches!(argument.kind, E::BorrowOperand(_)) {
+                            value.loans.clone()
+                        } else {
+                            self.read_through(&value.loans)
+                        };
+                        current.hold(loans);
+                    }
+                    // A28: the callee's body never puts this argument in its result. The argument
+                    // stays lent until the call returns (it is on `held`).
+                    None if retention.is_some_and(|boundary| index < boundary)
+                        && known.is_some_and(|id| self.facts.temporary(id, index)) => {}
+                    // A31/A34 (`shareparam`): without the read-through, the result of `Rc.share`,
+                    // `Arc.share`, or a helper that returns only a `Loan::share` of this parameter
+                    // holds a share loan of the owner in place of what the block holds.
+                    None if (index == 0 && self.reads_through(callee))
+                        || (boundary.is_some_and(|b| index < b)
+                            && known.is_some_and(|id| self.facts.returns_share(id, index))) =>
+                    {
+                        let shares = self.share_loans(&value.loans);
+                        current.hold(shares);
+                    }
+                    // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
+                    // element out of the vector without dropping anything, returning only the loans
+                    // stored in the vector's contents rather than borrowing the vector.
+                    None if index == 0 && self.is_vec_pop_mut(callee) => {
+                        let popped = self.pop_contents_value(&value);
+                        current.absorb(&popped);
+                    }
+                    // C23: a function proven to return only contents behind a `ref mut` parameter
+                    // (`Vec.pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`, ...) reads the
+                    // target's stored loans right after `apply_facts` so stores made by the same call
+                    // are included.
+                    None if boundary.is_some_and(|b| index < b)
+                        && known.is_some_and(|id| {
+                            self.facts.returns_contents(id, index)
+                                && matches!(
+                                    self.module.functions[id].parameters[index].ty,
+                                    Type::Reference(_, true)
+                                )
+                        }) =>
+                    {
+                        deferred_contents.push(index);
+                    }
+                    None => current.absorb(&value),
+                }
+                self.held.push(value);
+                // A47: activate all reserved exclusive borrows once all direct arguments have
+                // been evaluated, before executing the call's store/body effects.
+                if direct_arity == Some(index + 1) && !reserved_groups.is_empty() {
+                    for (group, _, _) in &reserved_groups {
+                        for (loan_id, _) in group {
+                            self.reserved_loans.remove(loan_id);
+                        }
+                    }
+                    let active = self.active();
+                    for (group, group_ids, arg_span) in &reserved_groups {
+                        for (res_loan, via) in group {
+                            let place = self.loans[*res_loan].place.clone();
+                            if !self.state.block_shares.is_empty() {
+                                self.forget_block_share(place.root);
+                            }
+                            if !self.handed.is_empty() {
+                                self.overwrite_handed(&place);
+                            }
+                            for &id in &active {
+                                if id == *res_loan || group_ids.contains(&id) || via.contains(&id) {
+                                    continue;
+                                }
+                                let other = &self.loans[id];
+                                if !other.place.overlaps(&place) {
+                                    continue;
+                                }
+                                let other_span = other.span;
+                                if let Some(ty) = other.view.clone() {
+                                    self.require_copy(&ty);
+                                    if self.is_copy(&ty) {
+                                        continue;
+                                    }
+                                }
+                                if !self.reported.contains(&place.root) {
+                                    let use_other =
+                                        id > *res_loan && other_span.end > other_span.start;
+                                    let (primary_loan, span) = if use_other {
+                                        (*res_loan, other_span)
+                                    } else {
+                                        (id, *arg_span)
+                                    };
+                                    let diagnostic = self.conflict(primary_loan, span);
+                                    self.report(&place, diagnostic)?;
+                                }
+                            }
+                        }
+                    }
+                    reserved_groups.clear();
+                }
+                if boundary == Some(index + 1) {
+                    let id = known.unwrap();
+                    self.store_arguments(id, arguments, start, expression.span)?;
+                    // A31: what the callee's body stores where its arguments reach, before a closed
+                    // result drops the arguments' loans.
+                    if self.tracks_stores()
+                        && self
+                            .facts
+                            .stores
+                            .get(id)
+                            .is_some_and(|facts| !facts.is_empty())
+                    {
+                        let mut held: Vec<Arg<'_>> = Vec::with_capacity(index + 1);
+                        for (at, argument) in arguments[..=index].iter().enumerate() {
+                            let value = self.held[start + 1 + at].clone();
+                            held.push(self.argument(argument, value, &during));
+                        }
+                        self.apply_facts(id, &held, expression.span, 0);
+                    }
+                    for &arg_index in &deferred_contents {
+                        let popped = self.pop_contents_value(&self.held[start + 1 + arg_index]);
+                        current.absorb(&popped);
+                    }
+                    if self.facts.closed[id]
+                        || !callee
+                            .ty
+                            .after_arguments(index + 1)
+                            .carries_loans(&self.module.types())
+                    {
+                        current = Value::default();
+                    }
+                    self.held.truncate(start);
+                    self.held.push(current.clone());
+                }
+            }
+            Ok(())
+        })();
+        for (group, _, _) in &reserved_groups {
+            for (loan_id, _) in group {
+                self.reserved_loans.remove(loan_id);
             }
         }
+        eval_args_res?;
         if self.tracks_stores() {
             self.call_stores(
                 callee,
@@ -9489,6 +9615,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.held.pop();
             }
             E::Borrow(value, mutable) => {
+                let reserve_this = std::mem::take(&mut self.reserving_borrow) && *mutable;
                 let key = std::ptr::from_ref(expression) as usize;
                 if !*mutable
                     && let Some(&temp_id) = self.rvalue_temps.get(&key)
@@ -9580,7 +9707,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                             without_views(&ty)
                         };
                         let typed = self.place_type(&place).is_none_or(|ty| ty == expected_ty);
+                        let saved_via = reserve_this.then(|| via.clone());
                         let loan = self.loan(place, *mutable, via, expression.span);
+                        if let Some(saved_via) = saved_via {
+                            self.reserved_loans.insert(loan);
+                            self.just_reserved.push((loan, saved_via));
+                        }
                         if exact && typed {
                             self.exact_loans.insert(loan);
                         }
