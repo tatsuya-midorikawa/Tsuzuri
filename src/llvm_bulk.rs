@@ -100,6 +100,31 @@ impl FunctionEmitter<'_, '_> {
                 "call i1 @tz.string.validate_utf8(ptr {data}, i64 {length})"
             ));
         }
+        if instance.builtin == StringTryFromUtf8Slice {
+            let data = self.value("extractvalue %tz.array %arg0, 0");
+            let length = self.value("extractvalue %tz.array %arg0, 1");
+            let decoded = self.value(format!(
+                "call %tz.string @tz.string.try_from_utf8(ptr {data}, i64 {length})"
+            ));
+            let word = self.value(format!("extractvalue %tz.string {decoded}, 1"));
+            let valid = self.value(format!("icmp sge i64 {word}, 0"));
+            let ok = self.label();
+            let invalid = self.label();
+            self.branch(&valid, &ok, &invalid);
+            self.begin(&invalid);
+            let Type::Union(id, _) = &result else {
+                unreachable!()
+            };
+            let none = self.module.unions[*id]
+                .cases
+                .iter()
+                .position(|(name, _)| name == "None")
+                .unwrap();
+            let empty = self.construct_value(&result, none, None);
+            self.instruction(format!("ret {} {empty}", self.ty(&result)));
+            self.begin(&ok);
+            return self.integer_some(&result, &Type::String, &decoded);
+        }
         if matches!(
             instance.builtin,
             Utf8StringFromSlice | Utf8StringFromValidSlice

@@ -334,10 +334,8 @@ fn rec value_at bytes start depth =
 				elif major == 3 then
 					if count > (remaining as i64u) then Result.Error (failure Json.UnexpectedEnd bytes.length) else
 						let length = count as i64
-						let mut copy = Vec.with_capacity length
-						for index in next ..= (next + length - 1) do copy = Vec.push_owned bytes[index] copy
-						match Utf8String.from_bytes (Vec.to_array copy) with
-						| Maybe.Some text -> Result.Ok (Json.Text (String.from_utf8 (ref text)), next + length)
+						match String.__try_from_utf8_slice (ref bytes[next ..< next + length]) with
+						| Maybe.Some text -> Result.Ok (Json.Text text, next + length)
 						| Maybe.None -> Result.Error (failure Json.InvalidUtf8 start)
 				elif major == 4 || major == 5 then
 					if depth >= 128 then Result.Error (failure Json.TooDeep start)

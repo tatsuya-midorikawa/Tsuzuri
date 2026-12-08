@@ -15,9 +15,13 @@
 
 #define DECLARE(P) \
     extern int64_t P##_length8(const void *, uint64_t); \
+    extern int64_t P##_valid_length8(const void *, uint64_t); \
     extern int64_t P##_length16(const void *, uint64_t); \
     extern int P##_valid8(const void *, uint64_t); \
     extern uint64_t P##_decode(const void *, uint64_t, void **); \
+    extern uint64_t P##_valid_decode(const void *, uint64_t, void **); \
+    extern int64_t P##_try_decode(const void *, uint64_t, void **); \
+    extern int64_t P##_latin1_valid_scan(const void *, uint64_t); \
     extern uint64_t P##_encode(const void *, uint64_t, void **); \
     extern uint64_t P##_repair(const void *, uint64_t, void **); \
     extern int P##_well(const void *, uint64_t); \
@@ -39,6 +43,8 @@ extern uint64_t p_encode(const void *, uint64_t, void **);
 extern int p_valid8(const void *, uint64_t);
 #ifndef __wasm__
 extern int64_t tsuzuri_cpu_utf8_to_utf16(const uint8_t *, uint64_t, uint16_t *);
+extern int64_t tsuzuri_cpu_valid_utf8_count(const uint8_t *, uint64_t);
+extern int tsuzuri_cpu_valid_utf8_write(const uint8_t *, uint64_t, uint64_t, uint16_t *);
 extern int64_t tsuzuri_cpu_utf16_to_utf8(const uint16_t *, uint64_t, uint8_t *);
 extern uint64_t tsuzuri_cpu_features(void);
 extern int tsuzuri_cpu_utf8_validate(const uint8_t *, uint64_t);
@@ -68,21 +74,48 @@ static int check8(const uint8_t *p, uint64_t n, int convert) {
     if (tsuzuri_cpu_utf8_validate(p,n) != (expected >= 0)) return 40;
     if (tsuzuri_cpu_utf8_to_utf16(p, n, 0) != expected) return 2;
 #endif
-    if (expected < 0 || !convert) return 0;
-    void *a, *b;
+    if (expected < 0) {
+        void *ta = 0, *tb = 0;
+        uint64_t tcalls = test_calls(), tbytes = test_bytes();
+        if (v_try_decode(p, n, &ta) != -1 || ta != 0) return 91;
+        if (r_try_decode(p, n, &tb) != -1 || tb != 0) return 92;
+        if (test_calls() != tcalls || test_bytes() != tbytes) return 93;
+        return 0;
+    }
+    if (v_valid_length8(p, n) != expected || r_valid_length8(p, n) != expected) return 94;
+    if (v_latin1_valid_scan(p, n) != r_latin1_valid_scan(p, n)) return 95;
+#ifndef __wasm__
+    if (tsuzuri_cpu_valid_utf8_count(p, n) != expected) return 96;
+#endif
+    if (!convert) return 0;
+    void *a, *b, *va, *vb, *ta, *tb;
     uint64_t calls = test_calls(), bytes = test_bytes();
     if (v_decode(p, n, &a) != (uint64_t)expected) return 3;
     uint64_t vcalls = test_calls() - calls, vbytes = test_bytes() - bytes;
     calls = test_calls(); bytes = test_bytes();
     if (r_decode(p, n, &b) != (uint64_t)expected) return 4;
     if (test_calls()-calls != vcalls || test_bytes()-bytes != vbytes) return 30;
-    int equal = equal_bytes(a, b, (uint64_t)expected * 2);
+    calls = test_calls(); bytes = test_bytes();
+    if (v_valid_decode(p, n, &va) != (uint64_t)expected || test_calls() - calls != vcalls || test_bytes() - bytes != vbytes) return 97;
+    calls = test_calls(); bytes = test_bytes();
+    if (r_valid_decode(p, n, &vb) != (uint64_t)expected || test_calls() - calls != vcalls || test_bytes() - bytes != vbytes) return 98;
+    calls = test_calls(); bytes = test_bytes();
+    if (v_try_decode(p, n, &ta) != expected || test_calls() - calls != vcalls || test_bytes() - bytes != vbytes) return 99;
+    calls = test_calls(); bytes = test_bytes();
+    if (r_try_decode(p, n, &tb) != expected || test_calls() - calls != vcalls || test_bytes() - bytes != vbytes) return 100;
+    int equal = equal_bytes(a, b, (uint64_t)expected * 2)
+        && equal_bytes(va, b, (uint64_t)expected * 2)
+        && equal_bytes(vb, b, (uint64_t)expected * 2)
+        && equal_bytes(ta, b, (uint64_t)expected * 2)
+        && equal_bytes(tb, b, (uint64_t)expected * 2);
 #ifndef __wasm__
-    uint16_t output[600];
+    uint16_t output[600], valid_output[600];
     if (tsuzuri_cpu_utf8_to_utf16(p, n, output) != expected ||
         !equal_bytes(output, b, (uint64_t)expected * 2)) equal = 0;
+    tsuzuri_cpu_valid_utf8_write(p, n, (uint64_t)expected, valid_output);
+    if (!equal_bytes(valid_output, b, (uint64_t)expected * 2)) equal = 0;
 #endif
-    test_drop(a); test_drop(b);
+    test_drop(a); test_drop(b); test_drop(va); test_drop(vb); test_drop(ta); test_drop(tb);
     return equal ? 0 : 5;
 }
 

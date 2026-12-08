@@ -680,8 +680,133 @@ static inline int tz_utf8_decode_one(
         return (int64_t)count; \
     }
 
+static inline void tz_utf8_decode_one_valid(
+    const uint8_t *s, uint64_t *index, uint16_t *output, uint64_t *count
+) {
+    uint64_t i = *index;
+    uint32_t b0 = s[i];
+    if (b0 < 128u) {
+        output[(*count)++] = (uint16_t)b0;
+        *index = i + 1;
+        return;
+    }
+    if (b0 < 224u) {
+        output[(*count)++] = (uint16_t)(((b0 & 31u) << 6) | (s[i + 1] & 63u));
+        *index = i + 2;
+        return;
+    }
+    if (b0 < 240u) {
+        output[(*count)++] = (uint16_t)(((b0 & 15u) << 12) | ((s[i + 1] & 63u) << 6) | (s[i + 2] & 63u));
+        *index = i + 3;
+        return;
+    }
+    uint32_t off = (((b0 & 7u) << 18) | ((s[i + 1] & 63u) << 12)
+        | ((s[i + 2] & 63u) << 6) | (s[i + 3] & 63u)) - 65536u;
+    output[*count] = (uint16_t)(0xd800u + (off >> 10));
+    output[*count + 1] = (uint16_t)(0xdc00u + (off & 1023u));
+    *count += 2;
+    *index = i + 4;
+}
+
+#define TZ_CPU_VALID_UTF8(LEVEL, BYTES, ATTR) \
+    ATTR static int64_t tz_cpu_valid_utf8_count_##LEVEL(const uint8_t *source, uint64_t length) { \
+        typedef uint8_t vector __attribute__((ext_vector_type(BYTES))); \
+        typedef int8_t svector __attribute__((ext_vector_type(BYTES))); \
+        typedef uint16_t u16vec __attribute__((ext_vector_type(BYTES))); \
+        if (length > UINT64_C(27021597764222973)) return -1; \
+        uint64_t i = 0, count = 0; \
+        while (length - i >= BYTES) { \
+            vector acc = (vector)0; \
+            unsigned blocks = 0; \
+            do { \
+                vector v; memcpy(&v, source + i, BYTES); \
+                acc -= (vector)((svector)v > (svector)(-65)); \
+                acc -= (vector)(v >= (vector)240); \
+                i += BYTES; \
+            } while (++blocks < 127u && length - i >= BYTES); \
+            count += __builtin_reduce_add(__builtin_convertvector(acc, u16vec)); \
+        } \
+        while (i < length) { \
+            uint8_t b = source[i++]; \
+            count += (uint64_t)((int8_t)b >= -64) + (uint64_t)(b >= 240u); \
+        } \
+        return count > UINT64_C(9007199254740991) ? -1 : (int64_t)count; \
+    } \
+    ATTR static int tz_cpu_valid_utf8_write_##LEVEL( \
+        const uint8_t *source, uint64_t length, uint64_t units, uint16_t *output \
+    ) { \
+        typedef uint8_t vector __attribute__((ext_vector_type(BYTES))); \
+        typedef int8_t svector __attribute__((ext_vector_type(BYTES))); \
+        typedef uint16_t wide __attribute__((ext_vector_type(BYTES))); \
+        uint64_t i = 0; \
+        if (units == length) { \
+            while (length - i >= BYTES) { \
+                vector v; memcpy(&v, source + i, BYTES); \
+                wide w = __builtin_convertvector(v, wide); \
+                memcpy(output + i, &w, 2 * BYTES); \
+                i += BYTES; \
+            } \
+            while (i < length) { output[i] = source[i]; ++i; } \
+            return 0; \
+        } \
+        uint64_t count = 0; \
+        while (length - i >= BYTES) { \
+            vector v; memcpy(&v, source + i, BYTES); \
+            if (!__builtin_reduce_or((vector)((svector)v < (svector)0))) { \
+                wide w = __builtin_convertvector(v, wide); \
+                memcpy(output + count, &w, 2 * BYTES); \
+                i += BYTES; count += BYTES; continue; \
+            } \
+            uint8_t first = source[i]; \
+            if (first >= 194u && first <= 223u) { \
+                typedef uint16_t pairs __attribute__((ext_vector_type(BYTES / 2))); \
+                pairs lead, tail; \
+                for (unsigned j = 0; j < BYTES / 2; ++j) { lead[j] = v[2*j]; tail[j] = v[2*j+1]; } \
+                if (__builtin_reduce_and((lead >= (pairs)194) & (lead <= (pairs)223))) { \
+                    pairs u = ((lead & (pairs)31) << 6) | (tail & (pairs)63); \
+                    memcpy(output + count, &u, BYTES); \
+                    i += BYTES; count += BYTES / 2; continue; \
+                } \
+            } else if (first >= 224u && first <= 239u) { \
+                typedef uint32_t triples __attribute__((ext_vector_type(BYTES / 4))); \
+                triples a, b, c; \
+                for (unsigned j = 0; j < BYTES / 4; ++j) { a[j] = v[3*j]; b[j] = v[3*j+1]; c[j] = v[3*j+2]; } \
+                if (__builtin_reduce_and((a >= (triples)224) & (a <= (triples)239))) { \
+                    triples scalars = ((a & (triples)15) << 12) | ((b & (triples)63) << 6) | (c & (triples)63); \
+                    typedef uint16_t uvec __attribute__((ext_vector_type(BYTES / 4))); \
+                    uvec converted = __builtin_convertvector(scalars, uvec); \
+                    memcpy(output + count, &converted, BYTES / 2); \
+                    i += 3 * BYTES / 4; count += BYTES / 4; continue; \
+                } \
+            } else if (first >= 240u) { \
+                typedef uint32_t quads __attribute__((ext_vector_type(BYTES / 4))); \
+                quads a, b, c, d; \
+                for (unsigned j = 0; j < BYTES / 4; ++j) { \
+                    a[j] = v[4*j]; b[j] = v[4*j+1]; c[j] = v[4*j+2]; d[j] = v[4*j+3]; \
+                } \
+                if (__builtin_reduce_and(a >= (quads)240)) { \
+                    quads off = (((a & (quads)7) << 18) | ((b & (quads)63) << 12) \
+                        | ((c & (quads)63) << 6) | (d & (quads)63)) - (quads)65536; \
+                    typedef uint16_t qwide __attribute__((ext_vector_type(BYTES / 2))); \
+                    qwide out_units; \
+                    for (unsigned j = 0; j < BYTES / 4; ++j) { \
+                        out_units[2*j] = (uint16_t)(0xd800u + (off[j] >> 10)); \
+                        out_units[2*j+1] = (uint16_t)(0xdc00u + (off[j] & 1023u)); \
+                    } \
+                    memcpy(output + count, &out_units, BYTES); \
+                    i += BYTES; count += BYTES / 2; continue; \
+                } \
+            } \
+            uint64_t end = i + BYTES; \
+            while (i < end) tz_utf8_decode_one_valid(source, &i, output, &count); \
+        } \
+        while (i < length) tz_utf8_decode_one_valid(source, &i, output, &count); \
+        return 0; \
+    }
+
 #define TZ_CPU_UTF_LEVEL(LEVEL, BYTES, ATTR) \
     TZ_CPU_UTF8(tz_cpu_utf8_to_utf16_##LEVEL, BYTES, ATTR) \
+    TZ_CPU_VALID_UTF8(LEVEL, BYTES, ATTR) \
     TZ_CPU_UTF16(tz_cpu_utf16_to_utf8_##LEVEL, BYTES, ATTR) \
     ATTR static int tz_cpu_utf8_validate_##LEVEL(const uint8_t *source, uint64_t length) { \
         return tz_cpu_utf8_to_utf16_##LEVEL(source, length, NULL, 1) >= 0; \
@@ -696,6 +821,14 @@ TZ_CPU_UTF_LEVEL(avx512, 64, TZ_CPU_TARGET_AVX512)
 
 TZ_CPU_API int64_t tsuzuri_cpu_utf8_to_utf16(const uint8_t *source, uint64_t length, uint16_t *output) {
     TZ_CPU_PICK(tz_cpu_utf8_to_utf16, source, length, output, 0);
+}
+TZ_CPU_API int64_t tsuzuri_cpu_valid_utf8_count(const uint8_t *source, uint64_t length) {
+    TZ_CPU_PICK(tz_cpu_valid_utf8_count, source, length);
+}
+TZ_CPU_API int tsuzuri_cpu_valid_utf8_write(
+    const uint8_t *source, uint64_t length, uint64_t units, uint16_t *output
+) {
+    TZ_CPU_PICK(tz_cpu_valid_utf8_write, source, length, units, output);
 }
 TZ_CPU_API int64_t tsuzuri_cpu_utf16_to_utf8(const uint16_t *source, uint64_t length, uint8_t *output) {
     TZ_CPU_PICK(tz_cpu_utf16_to_utf8, source, length, output);

@@ -494,7 +494,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 95] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 96] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -513,9 +513,10 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 95] = [
     "Rational.__scalar_op",
     "Unicode.__table_length",
     "Unicode.__table_entry",
-    // D19: the unchecked UTF-8 constructors copy or take over bytes in memory.
+    // D19 / PR30: internal UTF-8 constructors and single-pass decoders touch only memory.
     "Utf8String.__from_valid_slice",
     "Utf8String.__from_valid_bytes",
+    "String.__try_from_utf8_slice",
     // D20: the ASCII integer writers write bytes directly into an exclusive byte slice in memory.
     "Bytes.__write_i64_ascii",
     "Bytes.__write_u64_ascii",

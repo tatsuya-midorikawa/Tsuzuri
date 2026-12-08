@@ -536,7 +536,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
                 .split("\n}")
                 .next()
                 .unwrap();
-            assert!(body.contains("call %tz.string @tz.string.from_utf8("));
+            assert!(body.contains("call %tz.string @tz.string.from_valid_utf8("));
             assert_eq!(body.contains("call void @tz.free(ptr %data)"), consumed);
         }
         // An integer is shown by the integer formatter, which writes into a stack buffer whose

@@ -123,14 +123,18 @@ define void @${prefix}_latin1_decode(ptr %p, i64 %n, ptr %data) {
   call void @${namespace}.string.utf8_to_latin1(ptr %p, i64 %n, ptr %data)
   ret void
 }
+define i64 @${prefix}_latin1_valid_scan(ptr %p, i64 %n) {
+  %u = call i64 @${namespace}.string.valid_utf8_latin1_scan(ptr %p, i64 %n)
+  ret i64 %u
+}
 `;
 const bridges = (prefix, namespace) => {
   let ir = "";
   ir += `define i32 @${prefix}_valid8(ptr %p, i64 %n) {\n %value = call i1 @${namespace}.string.validate_utf8(ptr %p, i64 %n)\n %result = zext i1 %value to i32\n ret i32 %result\n}\n`;
-  for (const [name, implementation] of [["length8", "string.utf8_to_utf16_length"], ["length16", "utf8string.utf16_to_utf8_length"]]) {
+  for (const [name, implementation] of [["length8", "string.utf8_to_utf16_length"], ["valid_length8", "string.valid_utf8_to_utf16_length"], ["length16", "utf8string.utf16_to_utf8_length"]]) {
     ir += `define i64 @${prefix}_${name}(ptr %p, i64 %n) {\n %result = call i64 @${namespace}.${implementation}(ptr %p, i64 %n)\n ret i64 %result\n}\n`;
   }
-  for (const [name, type, implementation] of [["decode", "string", "string.from_utf8"], ["encode", "utf8string", "utf8string.from_string"], ["repair", "string", "string.to_well_formed"]]) {
+  for (const [name, type, implementation] of [["decode", "string", "string.from_utf8"], ["valid_decode", "string", "string.from_valid_utf8"], ["try_decode", "string", "string.try_from_utf8"], ["encode", "utf8string", "utf8string.from_string"], ["repair", "string", "string.to_well_formed"]]) {
     ir += `define i64 @${prefix}_${name}(ptr %p, i64 %n, ptr %out) {\n %value = call %tz.${type} @${namespace}.${implementation}(ptr %p, i64 %n)\n %data = extractvalue %tz.${type} %value, 0\n %size = extractvalue %tz.${type} %value, 1\n store ptr %data, ptr %out\n ret i64 %size\n}\n`;
   }
   ir += `define i32 @${prefix}_well(ptr %p, i64 %n) {\n %value = call i1 @${namespace}.string.is_well_formed(ptr %p, i64 %n)\n %result = zext i1 %value to i32\n ret i32 %result\n}\n`;
@@ -160,7 +164,7 @@ try {
 `);
     }
     if (!wasm) {
-      const cpuNames = ["tz.string.validate_utf8", "tz.string.from_utf8"];
+      const cpuNames = ["tz.string.validate_utf8", "tz.string.from_utf8", "tz.string.from_valid_utf8", "tz.string.try_from_utf8"];
       if (process.arch === "x64" || process.arch === "ia32") cpuNames.push("tz.utf8string.from_string");
       for (const name of cpuNames)
         selected = selected.replaceAll(`@${name}(ptr`, `@${name}.portable(ptr`);

@@ -696,7 +696,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
         // new buffer when the program's strings are compact; the rule does not depend on the form.
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
-        | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
+        | Utf8StringFromSlice | StringTryFromUtf8Slice | StringToWellFormed | ToString | Display
+        | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
         | VecPush | VecPushMut | VecPushMutStd | VecReserve | VecReserveMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes

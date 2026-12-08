@@ -99,8 +99,8 @@ def try_readln :: own unit -> IO<Result<Maybe<string>, Error>>
 fn try_readln _unit = IO { work: \() ->
     match IO.__read_line () with
     | (0, bytes) ->
-        match Utf8String.from_bytes bytes with
-        | Maybe.Some text -> Result.Ok (Maybe.Some (String.from_utf8 (ref text)))
+        match String.__try_from_utf8_slice (ref bytes) with
+        | Maybe.Some text -> Result.Ok (Maybe.Some text)
         | Maybe.None -> Result.Error InvalidEncoding
     | (1, _) -> Result.Ok Maybe.None
     | (3, _) -> Result.Error Unavailable

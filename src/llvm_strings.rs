@@ -43,6 +43,8 @@ const STRING_TAKEN: &[&str] = &[
     "tz.string.equal",
     "tz.string.compare",
     "tz.string.from_utf8",
+    "tz.string.from_valid_utf8",
+    "tz.string.try_from_utf8",
     "tz.utf8string.from_string",
     "tz.string.is_well_formed",
     "tz.string.to_well_formed",
@@ -585,6 +587,14 @@ mod tests {
                 .replace(
                     "@tz.string.from_utf8(ptr",
                     "@tz.string.from_utf8.portable(ptr",
+                )
+                .replace(
+                    "@tz.string.from_valid_utf8(ptr",
+                    "@tz.string.from_valid_utf8.portable(ptr",
+                )
+                .replace(
+                    "@tz.string.try_from_utf8(ptr",
+                    "@tz.string.try_from_utf8.portable(ptr",
                 );
             if from_string {
                 text = text.replace(

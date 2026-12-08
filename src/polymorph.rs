@@ -2519,6 +2519,16 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::StringTryFromUtf8Slice
+            && !(matches!(self.module, "String" | "Os" | "IO" | "Cbor")
+                && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "String.__try_from_utf8_slice is private to the standard library; use Utf8String.from_slice and String.from_utf8 instead",
+                span,
+            ));
+        }
         if builtin.is_string_search()
             && !(matches!(self.module, "String" | "Regex")
                 && self.names.origin(self.module) == ModuleOrigin::Std)

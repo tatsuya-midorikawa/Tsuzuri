@@ -225,6 +225,7 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::Utf8StringFromSlice
             | Builtin::Utf8StringFromValidSlice
             | Builtin::Utf8StringFromValidBytes
+            | Builtin::StringTryFromUtf8Slice
             | Builtin::Utf8StringDecodeAt
             | Builtin::Utf8StringCompare
             | Builtin::UnicodeTableLength
@@ -260,10 +261,25 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
     match (builtin, index) {
         (VecPushMut, 1) | (VecExtendSlice, 1) | (VecInsertSlice, 2) => Position::MutPlace,
         (
-            VecLength | VecCapacity | VecIsEmpty | VecClone | VecAsSlice | VecExtendSlice
-            | CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
-            | StringIsWellFormed | StringToWellFormed | Utf8StringAsBytes | Utf8StringIsValid
-            | Utf8StringFromSlice | StringCompare | StringRfind | Utf8StringCompare,
+            VecLength
+            | VecCapacity
+            | VecIsEmpty
+            | VecClone
+            | VecAsSlice
+            | VecExtendSlice
+            | CloneString
+            | CloneUtf8String
+            | StringFromUtf8
+            | Utf8StringFromString
+            | StringIsWellFormed
+            | StringToWellFormed
+            | Utf8StringAsBytes
+            | Utf8StringIsValid
+            | Utf8StringFromSlice
+            | StringTryFromUtf8Slice
+            | StringCompare
+            | StringRfind
+            | Utf8StringCompare,
             0,
         )
         | (
