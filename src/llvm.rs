@@ -5009,6 +5009,7 @@ impl Drop for NoUnrollHints {
 enum DeferredOp {
     Placeholder,
     TrapSite(Span, Option<TrapKind>),
+    TrapBranchWeights,
     LoopUnroll,
     DefNamed { prefix: &'static str, rhs: String },
     Static(usize),
@@ -5024,6 +5025,7 @@ struct DeferredGlobals {
     local_statics: BTreeSet<usize>,
     local_tbaa: BTreeMap<String, u32>,
     local_nonnull: Option<u32>,
+    local_trap_branch_weights: Option<u32>,
 }
 
 impl DeferredGlobals {
@@ -5341,6 +5343,9 @@ fn merge_worker_chunk(
                 globals.definitions.push(format!("!{meta_id} = !{{i32 0}}"));
                 resolved[slot] = meta_id;
             }
+            DeferredOp::TrapBranchWeights => {
+                resolved[slot] = facts::concrete_trap_branch_weights(globals);
+            }
             DeferredOp::LoopUnroll => {
                 let meta_id = globals.next_metadata;
                 globals.next_metadata += 2;
@@ -5596,6 +5601,18 @@ impl Globals {
         marks.instructions.insert(id, (span, kind));
         self.definitions.push(format!("!{id} = !{{i32 0}}"));
         Some(facts::MetaId::Concrete(id))
+    }
+
+    pub(super) fn trap_branch_weights(&mut self) -> facts::MetaId {
+        if let Some(deferred) = &mut self.deferred {
+            if let Some(slot) = deferred.local_trap_branch_weights {
+                return facts::MetaId::Deferred(slot);
+            }
+            let slot = deferred.push(DeferredOp::TrapBranchWeights);
+            deferred.local_trap_branch_weights = Some(slot);
+            return facts::MetaId::Deferred(slot);
+        }
+        facts::MetaId::Concrete(facts::concrete_trap_branch_weights(self))
     }
 
     pub(super) fn loop_unroll_metadata(&mut self) -> facts::MetaId {
@@ -9007,15 +9024,18 @@ fn emit_builtin(
             "define internal i64 {symbol}() nounwind {{\nentry:\n  ret i64 {}\n}}\n\n",
             globals.seed.unwrap_or(DEFAULT_PROPERTY_SEED) as i64
         ),
-        Builtin::ArenaNextId => format!(
-            "@tz.arena.next_id = internal global i64 0, align 8\n\n\
-             define internal i64 {symbol}() nounwind {{\n\
-             entry:\n  %previous = atomicrmw add ptr @tz.arena.next_id, i64 1 monotonic, align 8\n  \
-             %id = add i64 %previous, 1\n  %valid = icmp sgt i64 %id, 0\n  \
-             br i1 %valid, label %done, label %exhausted\n\
-             exhausted:\n  call void @llvm.trap()\n  unreachable\n\
-             done:\n  ret i64 %id\n}}\n\n"
-        ),
+        Builtin::ArenaNextId => {
+            let weights = globals.trap_branch_weights();
+            format!(
+                "@tz.arena.next_id = internal global i64 0, align 8\n\n\
+                 define internal i64 {symbol}() nounwind {{\n\
+                 entry:\n  %previous = atomicrmw add ptr @tz.arena.next_id, i64 1 monotonic, align 8\n  \
+                 %id = add i64 %previous, 1\n  %valid = icmp sgt i64 %id, 0\n  \
+                 br i1 %valid, label %done, label %exhausted, !prof !{weights}\n\
+                 exhausted:\n  call void @llvm.trap()\n  unreachable\n\
+                 done:\n  ret i64 %id\n}}\n\n"
+            )
+        }
         // The generated tables live in `unicode.ll`, which `emit_target` appends on use (D09).
         Builtin::UnicodeTableLength => format!(
             "define internal i64 {symbol}(i64 %table) nounwind alwaysinline {{\nentry:\n  %r = call i64 @tz.unicode.length(i64 %table)\n  ret i64 %r\n}}\n\n"
@@ -9150,12 +9170,15 @@ fn emit_builtin(
                  entry:\n  %r = call i64 @{intrinsic}(double %x)\n  ret i64 %r\n}}\n\n"
             )
         }
-        Builtin::Assert | Builtin::ContractRequires | Builtin::ContractEnsures => format!(
-            "define internal i8 @tz.builtin.{name}(i1 %x) nounwind {{\n\
-             entry:\n  br i1 %x, label %ok, label %fail\n\
-             fail:\n  call void @llvm.trap()\n  unreachable\n\
-             ok:\n  ret i8 0\n}}\n\n"
-        ),
+        Builtin::Assert | Builtin::ContractRequires | Builtin::ContractEnsures => {
+            let weights = globals.trap_branch_weights();
+            format!(
+                "define internal i8 @tz.builtin.{name}(i1 %x) nounwind {{\n\
+                 entry:\n  br i1 %x, label %ok, label %fail, !prof !{weights}\n\
+                 fail:\n  call void @llvm.trap()\n  unreachable\n\
+                 ok:\n  ret i8 0\n}}\n\n"
+            )
+        }
         Builtin::CloneString
         | Builtin::CloneUtf8String
         | Builtin::StringFromUtf8
@@ -9209,6 +9232,21 @@ fn emit_typed_builtin(
     let mut builtins = Builtins::new();
     let separate = shared_globals.traps.is_none();
     let mut local_globals = Globals {
+        definitions: if separate {
+            std::mem::take(&mut shared_globals.definitions)
+        } else {
+            Vec::new()
+        },
+        next_metadata: if separate {
+            shared_globals.next_metadata
+        } else {
+            0
+        },
+        facts: if separate {
+            std::mem::take(&mut shared_globals.facts)
+        } else {
+            facts::Metadata::default()
+        },
         wasm: shared_globals.wasm,
         wasm_simd128: shared_globals.wasm_simd128,
         memory64: shared_globals.memory64,
@@ -9598,6 +9636,9 @@ fn emit_typed_builtin(
     ));
     // A builtin body that drops recursive values or deferred shared blocks needs their helpers.
     if separate {
+        shared_globals.definitions = std::mem::take(&mut local_globals.definitions);
+        shared_globals.next_metadata = local_globals.next_metadata;
+        shared_globals.facts = std::mem::take(&mut local_globals.facts);
         shared_globals
             .recursive_types
             .append(&mut local_globals.recursive_types);

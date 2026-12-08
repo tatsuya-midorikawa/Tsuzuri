@@ -48,6 +48,14 @@ PR01・PR16 の scoped alias は同一関数内の排他借用根に対するメ
 1. **関数スコープ限定の frozen scoped `!alias.scope`／`!noalias`（呼び出し・非根ストア跨ぎ）**: 対象は `ref scalar`・`ref [T]`（スカラーおよび不変非スカラー要素）・`ref Record` とその所有フィールドバッファ（`[T]`・`Vec<T>`・`string`・`utf8string` およびネストされた `Origin::Inside` バッファ）・直接の `ref Vec<T>`／`ref string`／`ref utf8string`（`Utf8String.as_bytes`・`Vec.as_slice` ビューを含む）・PR20 の昇格済み不変値仮引数です。関数内にコールバック／隠れた状態がなく、少なくとも 1 つの不変根のロードと clobber になりうる呼び出し（純粋・メタデータ・`llvm.trap`・`musttail` 以外の `call`、および `llvm.memcpy`/`memmove`/`memset`）または非根の非プライベートスタック `store` が存在するときにのみ、`distinct` ドメインでスコープを宣言し、不変根からのロードに `!alias.scope`、clobber 呼び出しおよび非根ストアに全不変スコープの `!noalias` を付与します。不変共有レコードは補助関数へ `ref` 渡ししてもフィールド置換が起きないため、PR16 の `replaced` でフィールドスコープを失いません。インライン展開時は LLVM インライナが呼び出しごとにドメインを複製するため、呼び出し前後に呼び出し元が `let mut` レコード・配列・`Vec`・文字列（`@tz.string.append` のインプレース拡張を含む）を変更して再呼び出ししても 100% 健全です（なお LLVM 21–23 の LICM／EarlyCSE は `llvm.invariant.end` を伴う `llvm.invariant.start` を `!use_empty()` で無視するため、関数スコープ不変性には `noalias.scope.decl` + `!alias.scope`/`!noalias` を採用しています）。
 2. **静的定数 `@tz.static.*` ロードへの `!invariant.load !{}`**: `src/llvm/constants.rs` が `.rodata` に配置する `private unnamed_addr constant` の `@tz.static.*` グローバルおよびその `.data`／`.sub.*.data` バッファ（直接アドレス・GEP・記述子ロード経由の要素ロード）はプロセス終了まで永続不変であるため、すべてのロードに `!invariant.load !{}`（`!nonnull` と同一の空メタデータノードを共有）を付与します。ヒープバッファや借用パラメータには `!invariant.load` を付与しません。
 
+#### トラップガード分岐の静的分岐重み（PR18）
+
+`FunctionEmitter::guard`（`src/llvm/emitter_expr.rs`）および `assert`／`@requires`／`@ensures`・`Arena.next_id` の組み込みトラップ分岐（`src/llvm.rs`）が出力する条件分岐 `br i1 %valid, label %success, label %failure` には、モジュール内で単一定義を共有する静的分岐重みメタデータ `, !prof !N`（`!N = !{!"branch_weights", i32 1048575, i32 1}`）を付与します。
+
+- 重み比率 `1048575 : 1`（分母 `2^20`）は LLVM の `BranchProbabilityInfo` が `unreachable` 終端ブロックに対して算出する既定確率（`0x7ffff800 / 0x80000000`）と一致し、通常の `unreachable` トラップのループ頻度推定（`BlockFrequencyInfo`）を弱めることなく、`--trap-mode return`・失敗ドメイン（B10）・`SimplifyCFG` によるガード合成後にも失敗パスをコールド扱いとして関数末尾へ退避させます。
+- `src/llvm_facts.rs` の `Metadata::trap_branch_weights`（および並列 IR 出力向けの `DeferredOp::TrapBranchWeights`、`emit_typed_builtin` のメタデータ引き継ぎ）により、モジュール全体でメタデータ定義は 1 行のみ生成され、IR サイズ増加は各ガードの `, !prof !N` に限定されます。
+- LLVM 17〜22+ で共通に受理される形式であり、`--profile-generate`／`--profile-use`（PR07）では同一の CFG ハッシュとカウンタ計測を維持したうえで実測プロファイルの分岐重みで上書きされます。PB07 のコード生成ユニット分割（`src/llvm_split.rs`）・PB15／PB32 の重複関数統合（`src/llvm_dedup.rs`）・`--backend fast`（`crates/tsuzuri-fast-backend`）・`-g` デバッグ情報（`, !dbg !M, !prof !N`）とそのまま共存します。
+
 ### 末尾再帰
 
 直接の自己末尾呼び出し（self tail call）は、実引数の評価が完了した後にループの先頭へと分岐し、すべての引数を phi ノードのバックエッジによって同時に更新します。

@@ -575,6 +575,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let success = self.label();
         let failure = self.label();
         self.branch(valid, &success, &failure);
+        let weights = self.globals.trap_branch_weights();
+        let branch = self.lines.last_mut().expect("guard branch");
+        debug_assert!(branch.trim_start().starts_with("br "));
+        let _ = write!(branch, ", !prof !{weights}");
         self.begin(&failure);
         self.emit_trap(kind);
         self.instruction("unreachable");

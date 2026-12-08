@@ -1420,3 +1420,316 @@ fn main _unit =
         assert_eq!(noalias_field, ["argument 0 field 0"]);
     }
 }
+
+#[test]
+fn trap_guard_branches_share_single_branch_weights_metadata() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, RangeFlags};
+    use tsuzuri::trap::TrapSource;
+
+    let source = r#"
+export def bounds_guard :: ref [i64] -> i64 -> i64
+fn bounds_guard xs i = xs[i]
+
+def write_guard :: ref mut [i64..] -> i64 -> i64 -> unit
+fn write_guard xs i v = Array.write i v xs
+
+export def div_guard :: i64 -> i64 -> i64
+fn div_guard a b = a / b
+
+export def alloc_guard :: i64 -> i64
+fn alloc_guard n =
+    let xs = new [i64](n, \i -> i + 1)
+    xs.length
+
+export def assert_guard :: i64 -> i64
+fn assert_guard x =
+    assert (x > 0)
+    x
+
+export def checked_overflow_guard :: i64 -> i64
+fn checked_overflow_guard x =
+    let clamped = if x >= 0 && x <= 100 then x else 0
+    clamped + 1
+"#;
+    let module = analyze(source).unwrap();
+    let expected_weights = "!{!\"branch_weights\", i32 1048575, i32 1}";
+
+    let weights_id = |ir: &str| -> String {
+        let defs: Vec<_> = ir
+            .lines()
+            .filter(|line| line.ends_with(expected_weights))
+            .collect();
+        assert_eq!(
+            defs.len(),
+            1,
+            "expected exactly one shared trap branch_weights metadata node, got {defs:?}"
+        );
+        defs[0]
+            .strip_prefix('!')
+            .unwrap()
+            .split_once(" = ")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let id = weights_id(&ir);
+        let tag = format!(", !prof !{id}");
+
+        // Every guard-bearing user function and builtin shares the exact same `!prof !{id}` node.
+        for name in ["bounds_guard", "div_guard", "alloc_guard"] {
+            let body = function(&ir, name);
+            assert!(
+                body.lines()
+                    .any(|line| line.trim_start().starts_with("br i1 ") && line.contains(&tag)),
+                "{name} (wasm={wasm}) missing {tag}:\n{body}"
+            );
+        }
+        // `assert` builtin (`@tz.builtin.assert`) and `Array.write` typed builtin (`separate == true`)
+        // share the same module-level metadata node with no dangling IDs.
+        let assert_start = ir.find("define internal i8 @tz.builtin.assert(").unwrap();
+        let assert_body =
+            &ir[assert_start..assert_start + ir[assert_start..].find("\n}\n").unwrap() + 3];
+        assert!(
+            assert_body.contains(&format!("br i1 %x, label %ok, label %fail{tag}")),
+            "wasm={wasm}\n{assert_body}"
+        );
+        let write_start = ir
+            .find("define internal i8 @tz.builtin.Array.write.")
+            .unwrap();
+        let write_body =
+            &ir[write_start..write_start + ir[write_start..].find("\n}\n").unwrap() + 3];
+        assert!(
+            write_body
+                .lines()
+                .any(|line| line.trim_start().starts_with("br i1 ") && line.contains(&tag)),
+            "wasm={wasm}\n{write_body}"
+        );
+
+        // `TrapKind::Overflow` guards (emitted under `RangeFlags::Audit`) share the same node.
+        let audit_options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let checked_ir =
+            llvm::emit_with_range_flags(&module, audit_options, RangeFlags::Audit).unwrap();
+        let checked_id = weights_id(&checked_ir);
+        let checked_body = function(&checked_ir, "checked_overflow_guard");
+        assert!(
+            checked_body.lines().any(|line| {
+                line.trim_start().starts_with("br i1 ")
+                    && line.contains(&format!(", !prof !{checked_id}"))
+            }),
+            "wasm={wasm}\n{checked_body}"
+        );
+    }
+
+    // `--trap-mode return` preserves `!prof !{id}` on guard branches and defines one shared node.
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let options = EmitOptions {
+        entry: Entry::Library,
+        wasm: false,
+        debug_output: false,
+        runtime_objects: false,
+        wasm_simd128: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+    let trap_ret = llvm::emit_trap_return(&module, options, &sources, None, false).unwrap();
+    let ret_id = weights_id(&trap_ret.ir);
+    assert!(
+        function(&trap_ret.ir, "bounds_guard").contains(&format!(", !prof !{ret_id}")),
+        "{}",
+        function(&trap_ret.ir, "bounds_guard")
+    );
+    assert!(
+        function(&trap_ret.ir, "div_guard").contains(&format!(", !prof !{ret_id}")),
+        "{}",
+        function(&trap_ret.ir, "div_guard")
+    );
+
+    // Debug builds (`-g`) attach both `!dbg` and `!prof` on guard branches cleanly.
+    let debug_out = llvm::emit_with_debug_info(&module, options, &sources, false, false).unwrap();
+    let dbg_id = weights_id(&debug_out.ir);
+    let dbg_body = function(&debug_out.ir, "bounds_guard");
+    assert!(
+        dbg_body.lines().any(|line| {
+            line.trim_start().starts_with("br i1 ")
+                && line.contains(", !dbg !")
+                && line.contains(&format!(", !prof !{dbg_id}"))
+        }),
+        "{dbg_body}"
+    );
+
+    // Parallel worker emission (>= 64 functions) resolves `DeferredOp::TrapBranchWeights`
+    // into a single shared module-level metadata node with zero unresolved placeholders.
+    let mut wide_source = String::new();
+    for i in 0..72 {
+        wide_source.push_str(&format!(
+            "def g{i} :: ref [i64] -> i64 -> i64 -> i64\nfn g{i} xs k d = xs[k] + (k / d)\n"
+        ));
+    }
+    let wide_ir = emit(&wide_source, false);
+    assert!(!wide_ir.contains('\x1f'), "unresolved deferred placeholder");
+    let wide_id = weights_id(&wide_ir);
+    assert_eq!(
+        wide_ir.matches(&format!(", !prof !{wide_id}")).count(),
+        72 * 2,
+        "expected exactly 2 guard !prof references per function across 72 functions"
+    );
+}
+
+#[test]
+fn trap_guard_branch_weights_compatible_with_split_dedup_trap_return_and_fast_backend() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    // 1. PB07 split codegen units: guarded units copy & renumber `branch_weights`,
+    // while pure guard-free units omit it.
+    let split_sources = &[
+        (
+            "Guarded.tz",
+            "def pick :: ref [i64] -> i64 -> i64\nfn pick xs i = xs[i]\n",
+        ),
+        ("Pure.tz", "def inc :: i64 -> i64\nfn inc x = x + 1\n"),
+        (
+            "Main.tz",
+            "def run :: ref [i64] -> i64 -> i64\nfn run xs i = Pure.inc (Guarded.pick xs i)\n",
+        ),
+    ];
+    let split_module = tsuzuri::analyze_modules(split_sources).unwrap();
+    let split_ir = llvm::emit(&split_module, llvm::Entry::Library).unwrap();
+    let units = llvm::split::split(&llvm::split::SplitInput {
+        ir: &split_ir,
+        modules: &["Guarded", "Pure", "Main"],
+    })
+    .unwrap();
+    let guarded_unit = units.iter().find(|u| u.name == "m.Guarded").unwrap();
+    let pure_unit = units.iter().find(|u| u.name == "m.Pure").unwrap();
+    assert!(
+        guarded_unit
+            .text
+            .contains("!{!\"branch_weights\", i32 1048575, i32 1}"),
+        "{}",
+        guarded_unit.text
+    );
+    assert!(
+        guarded_unit.text.contains(", !prof !"),
+        "{}",
+        guarded_unit.text
+    );
+    assert!(
+        !pure_unit.text.contains("branch_weights"),
+        "guard-free unit should not carry unused branch_weights:\n{}",
+        pure_unit.text
+    );
+
+    // 2. PB15/PB32 dedup: identical generated lambdas with trap guards still deduplicate.
+    let dedup_source = r#"
+def apply :: (ref [i64] -> i64 -> i64) -> ref [i64] -> i64 -> i64
+fn apply f xs i = f xs i
+
+export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    let a = apply (\arr idx -> arr[idx] + 1) xs i
+    let b = apply (\arr idx -> arr[idx] + 1) xs i
+    a + b
+"#;
+    let dedup_module = analyze(dedup_source).unwrap();
+    let dedup_ir = llvm::emit(&dedup_module, llvm::Entry::Library).unwrap();
+    let deduped = llvm::split::deduplicate_generated_functions(&dedup_ir)
+        .expect("identical guarded lambdas should deduplicate cleanly");
+    assert_eq!(
+        deduped
+            .lines()
+            .filter(|line| line.starts_with("define internal ") && line.contains("@tz.fn.$lambda."))
+            .count(),
+        1,
+        "{deduped}"
+    );
+    assert!(
+        deduped.contains("!{!\"branch_weights\", i32 1048575, i32 1}"),
+        "{deduped}"
+    );
+
+    // 3. End-to-end runtime verification across Native/WASM (-O0, -O3) and fast backend.
+    let runtime_source = r#"
+def step :: ref [i64] -> ref [i64] -> i64 -> i64
+fn step xs ds n =
+    let mut acc = 0i64
+    for i in 0i64 ..< n do
+        let v = xs[i & 3]
+        let d = ds[i & 3]
+        assert (d != 0)
+        acc = acc + (v / d)
+    acc
+
+export def wasm_step :: ref [i64] -> ref [i64] -> i64 -> i64
+fn wasm_step xs ds n = step xs ds n
+
+test "trap guard branch weights preserve runtime behavior" =
+    let mut xs = [100i64, 200, 300, 400]
+    let ds = [2i64, 4, 5, 8]
+    Array.write 0 120 (ref mut xs)
+    Test.is_true (step (ref xs) (ref ds) 8 == 440)
+"#;
+    let runtime_module = analyze_with_edition(runtime_source, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &runtime_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    backend: Backend::Llvm,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+        #[cfg(feature = "fast-backend")]
+        if target == Target::Native {
+            let report = run_tests(
+                &runtime_module,
+                &TestOptions {
+                    target,
+                    optimization: 0,
+                    backend: Backend::Fast,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("native fast: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "native fast: {:?}",
+                report.results[0]
+            );
+        } else {
+            let wasm_ir = llvm::emit_target(&runtime_module, llvm::Entry::Library, true).unwrap();
+            assert!(wasm_ir.contains("!{!\"branch_weights\", i32 1048575, i32 1}"));
+            let object = tsuzuri::backend::compile_wasm(&wasm_ir, 1, false)
+                .unwrap_or_else(|error| panic!("wasm fast: {}", error.message));
+            assert!(object.len() > 256);
+            assert_eq!(
+                object,
+                tsuzuri::backend::compile_wasm(&wasm_ir, 1, false).unwrap()
+            );
+        }
+    }
+}
