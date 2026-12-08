@@ -337,6 +337,9 @@ pub struct Program {
     pub uses_anonymous_unions: bool,
     /// The `@cpu [...]` attributes of this module's functions (F08 Phase 3).
     pub cpu_attributes: Vec<CpuAttribute>,
+    /// The `@inline` / `@inline(always)` / `@inline(never)` / `@cold` hints of this module's
+    /// functions, in source order (F18).
+    pub codegen_attributes: Vec<CodegenAttribute>,
     /// The effect attributes (`@no_alloc` ...) of this module's functions, in source order (A20).
     pub effect_attributes: Vec<EffectAttribute>,
     /// The `@trusted` marks of this module's extern declarations, in source order (E15).
@@ -396,6 +399,48 @@ pub struct CpuAttribute {
     pub function: Ident,
     /// Bit `L` is set for each named level `L` of `CPU_TARGETS`.
     pub levels: u8,
+}
+
+/// Function inlining control hint before a `def` signature (`F18`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InlineHint {
+    Hint,
+    Always,
+    Never,
+}
+
+impl InlineHint {
+    pub fn display(self) -> &'static str {
+        match self {
+            InlineHint::Hint => "@inline",
+            InlineHint::Always => "@inline(always)",
+            InlineHint::Never => "@inline(never)",
+        }
+    }
+}
+
+/// Optimization hint kind (`@inline`, `@inline(always)`, `@inline(never)`, `@cold`) before a
+/// top-level `def` signature (`F18`). Changes no language semantics or ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CodegenHintKind {
+    Inline(InlineHint),
+    Cold,
+}
+
+impl CodegenHintKind {
+    pub fn display(self) -> &'static str {
+        match self {
+            CodegenHintKind::Inline(hint) => hint.display(),
+            CodegenHintKind::Cold => "@cold",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CodegenAttribute {
+    pub function: Ident,
+    pub kind: CodegenHintKind,
+    pub span: Span,
 }
 
 /// An effect attribute before a `def` signature (A20): a promise that the function's inferred

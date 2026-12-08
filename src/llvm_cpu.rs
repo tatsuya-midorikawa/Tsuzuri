@@ -297,7 +297,7 @@ pub(super) fn multiversion(
         };
         let baseline = versioned(name, ".baseline");
         if chosen == 0 {
-            output.push_str(&version(&text, name, name, None, &|_, _| None));
+            output.push_str(&version(&text, name, name, None, false, &|_, _| None));
             continue;
         }
         let choice = versioned(name, "");
@@ -336,14 +336,20 @@ pub(super) fn multiversion(
                 ids
             });
         output.push_str(&stub(&text, name, &choice, chosen, &baseline, debug));
-        output.push_str(&version(&text, name, &baseline, None, &|callee, _| {
-            (callee == name).then(|| baseline.clone())
-        }));
+        output.push_str(&version(
+            &text,
+            name,
+            &baseline,
+            None,
+            false,
+            &|callee, _| (callee == name).then(|| baseline.clone()),
+        ));
         for level in (1..8).filter(|level| chosen & (1 << level) != 0) {
             output.push_str(&version_at(
                 &text,
                 name,
                 level,
+                true,
                 f16,
                 &wide,
                 &reaches_fma,
@@ -367,6 +373,7 @@ pub(super) fn multiversion(
                 bodies[name],
                 name,
                 level,
+                false,
                 f16,
                 &wide,
                 &reaches_fma,
@@ -423,6 +430,7 @@ fn version_at(
     text: &str,
     name: &str,
     level: u8,
+    dispatched_root: bool,
     f16: F16Path,
     wide: &BTreeSet<&str>,
     reaches_fma: &BTreeSet<&str>,
@@ -445,6 +453,7 @@ fn version_at(
             name,
             &versioned(name, &suffix),
             Some(&target_features),
+            false,
             &|_, _| None,
         );
         let define = rewritten.lines().next().unwrap_or_default();
@@ -458,6 +467,7 @@ fn version_at(
             name,
             &versioned(name, &suffix),
             Some(&target_features),
+            false,
             &|_, _| None,
         );
         let define = rewritten.lines().next().unwrap_or_default();
@@ -491,6 +501,7 @@ fn version_at(
         name,
         &versioned(name, &suffix),
         Some(&target_features),
+        dispatched_root,
         &|callee, line| {
             if hw_fma && callee == SOFT_FMA_F32 {
                 used_fma32.set(true);
@@ -518,6 +529,7 @@ fn version(
     name: &str,
     renamed: &str,
     features: Option<&str>,
+    dispatched_root: bool,
     rename: &dyn Fn(&str, &str) -> Option<String>,
 ) -> String {
     let mut output = String::with_capacity(text.len());
@@ -532,6 +544,9 @@ fn version(
         define = format!("{head}{tail}");
     }
     if let Some(features) = features {
+        if dispatched_root {
+            define = define.replace(" alwaysinline", " inlinehint");
+        }
         define = without_debug(&define, " !dbg !");
         let body = define
             .trim_end()
@@ -624,8 +639,15 @@ fn stub(
             )
         },
     );
+    let mut stub_hints = String::new();
+    let post_params = &define[callable.close + 1..];
+    for attr in [" alwaysinline", " inlinehint", " noinline", " cold"] {
+        if post_params.contains(attr) {
+            stub_hints.push_str(attr);
+        }
+    }
     let mut stub = format!(
-        "define internal {result} {name}({parameters}) nounwind{subprogram} {{\n\
+        "define internal {result} {name}({parameters}) nounwind{stub_hints}{subprogram} {{\n\
          entry:\n  \
          %tz.choice = load atomic i32, ptr {choice} monotonic, align 4\n  \
          %tz.known = icmp sge i32 %tz.choice, 0\n  \

@@ -33,6 +33,7 @@ pub(super) const EDITION_2028_RANGE_HELP: &str = "set edition = \"2028\" in Tsuz
 #[derive(Default)]
 struct Attributes {
     cpu: Option<u8>,
+    codegen: Vec<(CodegenHintKind, Span)>,
     effects: Vec<EffectMark>,
     trusted: Option<TrustedMark>,
     counts: Vec<CountMark>,
@@ -718,6 +719,7 @@ impl Parser<'_> {
             dyn_types: Vec::new(),
             uses_anonymous_unions: false,
             cpu_attributes: Vec::new(),
+            codegen_attributes: Vec::new(),
             effect_attributes: Vec::new(),
             trusted: Vec::new(),
             extern_counts: Vec::new(),
@@ -788,6 +790,7 @@ impl Parser<'_> {
                 }
                 let Attributes {
                     cpu,
+                    codegen,
                     effects,
                     trusted,
                     counts,
@@ -861,6 +864,35 @@ impl Parser<'_> {
                         "'@count' applies to an 'extern' function declaration",
                         count.span,
                     ));
+                }
+                if let Some(&(kind, span)) = codegen.first() {
+                    let after_export = self.position + usize::from(self.at(&TokenKind::Export));
+                    let modifier = self.tokens.get(after_export).is_some_and(|token| {
+                        token.kind == TokenKind::Const
+                            || matches!(&token.kind, TokenKind::Ident(name) if name == "pure")
+                    });
+                    if self
+                        .tokens
+                        .get(after_export)
+                        .is_some_and(|token| token.kind == TokenKind::Extern)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ExpectedToken,
+                            format!(
+                                "an extern function has no body; remove '{}'",
+                                kind.display()
+                            ),
+                            span,
+                        ));
+                    }
+                    if self.literal_attribute_ahead()
+                        || !self
+                            .tokens
+                            .get(after_export + usize::from(modifier))
+                            .is_some_and(|token| token.kind == TokenKind::Def)
+                    {
+                        return Err(Self::misplaced_codegen_attribute(kind, span));
+                    }
                 }
                 if let Some(&(kind, span)) = effects.first() {
                     let after_export = self.position + usize::from(self.at(&TokenKind::Export));
@@ -1303,6 +1335,9 @@ impl Parser<'_> {
                 let mut methods = Vec::new();
                 let mut defaults = Vec::new();
                 while !self.eat(&TokenKind::RightBrace) {
+                    if let Some((kind, span)) = self.codegen_attribute()? {
+                        return Err(Self::misplaced_codegen_attribute(kind, span));
+                    }
                     let method_doc = self.take_doc();
                     let column = self.column(self.current().span);
                     let pure = self.pure_function_ahead();
@@ -1412,6 +1447,9 @@ impl Parser<'_> {
                 self.expect(&TokenKind::LeftBrace, "'{' after the instance type")?;
                 let mut methods = Vec::new();
                 while !self.eat(&TokenKind::RightBrace) {
+                    if let Some((kind, span)) = self.codegen_attribute()? {
+                        return Err(Self::misplaced_codegen_attribute(kind, span));
+                    }
                     methods.push(self.instance_method()?);
                     self.eat(&TokenKind::Semicolon);
                 }
@@ -1535,6 +1573,9 @@ impl Parser<'_> {
                     }
                     if let Some(levels) = cpu {
                         program.cpu_attributes.push(CpuAttribute { function: name.clone(), levels });
+                    }
+                    for &(kind, span) in &codegen {
+                        program.codegen_attributes.push(CodegenAttribute { function: name.clone(), kind, span });
                     }
                     for &(kind, span) in &effects {
                         program.effect_attributes.push(EffectAttribute { function: name.clone(), kind, span });
@@ -1899,6 +1940,46 @@ impl Parser<'_> {
                 self.take();
                 self.take();
                 attributes.effects.push((kind, span));
+            } else if let Some((kind, span)) = self.codegen_attribute()? {
+                match kind {
+                    CodegenHintKind::Inline(hint) => {
+                        if let Some((seen, _)) =
+                            attributes.codegen.iter().find_map(|(k, s)| match k {
+                                CodegenHintKind::Inline(prev) => Some((*prev, *s)),
+                                CodegenHintKind::Cold => None,
+                            })
+                        {
+                            let message = if seen == hint {
+                                format!("'{}' is written twice; remove one", hint.display())
+                            } else {
+                                format!(
+                                    "'{}' conflicts with '{}'; a function takes at most one '@inline' attribute",
+                                    hint.display(),
+                                    seen.display()
+                                )
+                            };
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ExpectedToken,
+                                message,
+                                span,
+                            ));
+                        }
+                    }
+                    CodegenHintKind::Cold => {
+                        if attributes
+                            .codegen
+                            .iter()
+                            .any(|(k, _)| *k == CodegenHintKind::Cold)
+                        {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ExpectedToken,
+                                "'@cold' is written twice; remove one",
+                                span,
+                            ));
+                        }
+                    }
+                }
+                attributes.codegen.push((kind, span));
             } else if let Some(trusted) = self.trusted_attribute()? {
                 if attributes.trusted.is_some() {
                     return Err(Diagnostic::of(
@@ -2280,6 +2361,76 @@ impl Parser<'_> {
     /// Whether the current token is a range operator: `..`, `..=` or `..<` (A22).
     pub(super) fn range_operator_ahead(&self) -> bool {
         range_op(&self.current().kind).is_some()
+    }
+
+    pub(super) fn misplaced_codegen_attribute(kind: CodegenHintKind, span: Span) -> Diagnostic {
+        Diagnostic::of(
+            DiagnosticKind::ExpectedToken,
+            format!(
+                "'{}' applies to the 'def' signature of a top-level function",
+                kind.display()
+            ),
+            span,
+        )
+    }
+
+    /// `@inline`, `@inline(always)`, `@inline(never)` or `@cold` (`F18`).
+    pub(super) fn codegen_attribute(
+        &mut self,
+    ) -> Result<Option<(CodegenHintKind, Span)>, Diagnostic> {
+        if !self.at(&TokenKind::At) {
+            return Ok(None);
+        }
+        match self.tokens.get(self.position + 1).map(|token| &token.kind) {
+            Some(TokenKind::Ident(name)) if name == "inline" => {
+                let at = self.take().span;
+                let mut span = at.through(self.take().span);
+                let hint = if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+                    span = span.through(self.take().span);
+                    let mode_err = |span: Span| {
+                        Diagnostic::of(
+                            DiagnosticKind::ExpectedToken,
+                            "'@inline' takes no arguments, '(always)', or '(never)'",
+                            span,
+                        )
+                    };
+                    let mode = match &self.current().kind {
+                        TokenKind::Ident(word) if word == "always" => InlineHint::Always,
+                        TokenKind::Ident(word) if word == "never" => InlineHint::Never,
+                        _ => return Err(mode_err(span.through(self.current().span))),
+                    };
+                    span = span.through(self.take().span);
+                    if !self.at(&TokenKind::RightParen) {
+                        return Err(mode_err(span.through(self.current().span)));
+                    }
+                    span = span.through(self.take().span);
+                    mode
+                } else {
+                    InlineHint::Hint
+                };
+                Ok(Some((CodegenHintKind::Inline(hint), span)))
+            }
+            Some(TokenKind::Ident(name)) if name == "cold" => {
+                let at = self.take().span;
+                let mut span = at.through(self.take().span);
+                if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+                    span = span.through(self.take().span);
+                    while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                        span = span.through(self.take().span);
+                    }
+                    if self.at(&TokenKind::RightParen) {
+                        span = span.through(self.take().span);
+                    }
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@cold' takes no arguments",
+                        span,
+                    ));
+                }
+                Ok(Some((CodegenHintKind::Cold, span)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The effect attribute that starts at the current token, with the span of `@` and its name.
@@ -6702,6 +6853,9 @@ impl Parser<'_> {
                 continue;
             }
             let attributes = self.attributes()?;
+            if let Some(&(kind, span)) = attributes.codegen.first() {
+                return Err(Self::misplaced_codegen_attribute(kind, span));
+            }
             if let Some(mark) = attributes.trusted {
                 return Err(Diagnostic::of(
                     DiagnosticKind::TrustedWrongTarget,
@@ -6831,6 +6985,9 @@ impl Parser<'_> {
             let Some(mark) = self.returns_retained_attribute() else {
                 // Every other attribute keeps its own diagnostic for a wrong target.
                 let attributes = self.attributes()?;
+                if let Some(&(kind, span)) = attributes.codegen.first() {
+                    return Err(Self::misplaced_codegen_attribute(kind, span));
+                }
                 if let Some(count) = attributes.counts.first() {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MisplacedCountAttribute,
