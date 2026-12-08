@@ -17,6 +17,7 @@ enum Frame<'a> {
     /// An expression, and whether it projects a pattern's value (no bounds site there).
     Visit(&'a TypedExpr, bool),
     Enter(&'a TypedExpr),
+    EnterElse(&'a TypedExpr),
     Leave,
 }
 
@@ -165,6 +166,10 @@ pub(crate) fn sites(
                 entered.push(facts.enter_condition(module, condition));
                 continue;
             }
+            Frame::EnterElse(condition) => {
+                entered.push(facts.enter_else_condition(module, condition));
+                continue;
+            }
             Frame::Leave => {
                 if let Some(facts_entered) = entered.pop() {
                     facts.leave_condition(facts_entered);
@@ -261,7 +266,9 @@ pub(crate) fn sites(
             } => {
                 // Evaluation order: the condition, then the branch it proves facts for, then the
                 // other branch (as `llvm.rs` emits them).
+                stack.push(Frame::Leave);
                 stack.push(Frame::Visit(else_branch, projection));
+                stack.push(Frame::EnterElse(condition));
                 stack.push(Frame::Leave);
                 stack.push(Frame::Visit(then_branch, projection));
                 stack.push(Frame::Enter(condition));

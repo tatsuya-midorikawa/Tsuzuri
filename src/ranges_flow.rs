@@ -44,9 +44,13 @@ enum Step<'a> {
     Visit(&'a TypedExpr),
     /// Check an array index after both the array and index expressions have been visited (PR33).
     CheckIndex(&'a TypedExpr, &'a TypedExpr),
+    /// Check a `Vec.at index vec` call after both arguments have been visited (PR24).
+    CheckVecAt(&'a TypedExpr, &'a TypedExpr),
     /// The `then` branch of this condition begins.
     Enter(&'a TypedExpr),
-    /// The innermost `then` branch ends.
+    /// The `else` branch of this condition begins (PR24).
+    EnterElse(&'a TypedExpr),
+    /// The innermost `then` or `else` branch ends.
     Leave,
     /// A block begins: what its `assert`s prove lasts until its `Close`.
     Open,
@@ -122,6 +126,7 @@ struct Walk<'a, 'f> {
 /// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
 pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeFacts) {
     let steps = std::mem::replace(&mut facts.steps, intervals::STEP_BUDGET);
+    facts.in_flow = true;
     let mut refuted: BTreeSet<(usize, Target)> = BTreeSet::new();
     let mut allow_inductive = true;
     for pass in 0..=MAX_INDUCTIVE_PASSES {
@@ -180,6 +185,7 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
     facts.bounded.clear();
     facts.guards.clear();
     facts.min_lengths.clear();
+    facts.in_flow = false;
     facts.steps = steps;
 }
 
@@ -199,8 +205,23 @@ impl<'a> Walk<'a, '_> {
                         self.accesses.push((address(index), counter));
                     }
                 }
+                Step::CheckVecAt(vec_arg, index) => {
+                    if let Some(target) = self.facts.vec_ref_target(vec_arg) {
+                        if self.proves_target(&target, index) {
+                            self.facts.proven.insert(address(index));
+                        } else if let Some((base, start)) = based(index)
+                            && let Some(counter) = self.window(&target, base, start.checked_add(1))
+                        {
+                            self.accesses.push((address(index), counter));
+                        }
+                    }
+                }
                 Step::Enter(condition) => {
-                    let entered = self.enter_condition_facts(condition);
+                    let entered = self.enter_condition_facts(condition, true);
+                    self.entered.push(entered);
+                }
+                Step::EnterElse(condition) => {
+                    let entered = self.enter_condition_facts(condition, false);
                     self.entered.push(entered);
                 }
                 Step::Leave => {
@@ -334,26 +355,19 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// Enters `condition` facts and, when inductive proofs are enabled, activates `bounded` scopes
-    /// for mutable tracked locals proven `0 <= m < len(arr)` by `condition` (PR33).
-    fn enter_condition_facts(&mut self, condition: &TypedExpr) -> Entered {
-        let mut entered = self.facts.enter_condition(self.module, condition);
+    /// Enters `condition` (`positive == true`) or its negation (`positive == false`), and, when
+    /// inductive proofs are enabled, activates `bounded` scopes for mutable tracked locals proven
+    /// `0 <= m < len(arr)` by the entered condition (PR24, PR33).
+    fn enter_condition_facts(&mut self, condition: &TypedExpr, positive: bool) -> Entered {
+        let mut entered = if positive {
+            self.facts.enter_condition(self.module, condition)
+        } else {
+            self.facts.enter_else_condition(self.module, condition)
+        };
         if !self.allow_inductive {
             return entered;
         }
-        let mut comparisons = Vec::new();
-        let mut terms = vec![condition];
-        while let Some(term) = terms.pop() {
-            let TypedExprKind::Binary(operator, left, right) = &term.kind else {
-                continue;
-            };
-            if *operator == BinaryOp::And {
-                terms.push(right);
-                terms.push(left);
-            } else {
-                comparisons.push((*operator, left.as_ref(), right.as_ref()));
-            }
-        }
+        let comparisons = extract_condition_comparisons(condition, positive);
         if comparisons.is_empty() {
             return entered;
         }
@@ -434,7 +448,8 @@ impl<'a> Walk<'a, '_> {
                     self.facts.upper_bounds.push(UpperBound {
                         local: local.id,
                         target: BoundTarget::Length(array),
-                        strict: true,
+                        scale: 1,
+                        extra: 1,
                     });
                 }
             }
@@ -449,7 +464,8 @@ impl<'a> Walk<'a, '_> {
                         self.facts.upper_bounds.push(UpperBound {
                             local: local.id,
                             target: BoundTarget::Length(array),
-                            strict: true,
+                            scale: 1,
+                            extra: 1,
                         });
                     }
                 }
@@ -470,7 +486,9 @@ impl<'a> Walk<'a, '_> {
                 else_branch,
             } => {
                 stack.push(Step::Join);
+                stack.push(Step::Leave);
                 stack.push(Step::Visit(else_branch));
+                stack.push(Step::EnterElse(condition));
                 stack.push(Step::Next);
                 stack.push(Step::Leave);
                 stack.push(Step::Visit(then_branch));
@@ -564,6 +582,8 @@ impl<'a> Walk<'a, '_> {
                         self.access_proof(&arguments[arguments.len() - 1], &arguments[0], width)
                 {
                     self.accesses.push((address(&arguments[0]), counter));
+                } else if vec_at_access(self.module, callee, arguments.len()).is_some() {
+                    stack.push(Step::CheckVecAt(&arguments[1], &arguments[0]));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
@@ -632,7 +652,7 @@ impl<'a> Walk<'a, '_> {
         start: Option<&TypedExpr>,
         end: Option<&TypedExpr>,
     ) -> Option<Option<usize>> {
-        let target = self.facts.array_target(value)?;
+        let target = self.facts.slice_target(value)?;
         let is_zero = |expr: &TypedExpr| offset_literal(expr) == Some(0);
         let is_len = |expr: &TypedExpr| length_root(self.module, expr).as_ref() == Some(&target);
         match (start, end) {
@@ -710,16 +730,17 @@ impl<'a> Walk<'a, '_> {
         arrays.into_iter().collect()
     }
 
-    /// Records relational upper bounds (`<= other` / `<= len(arr)` / `min` idiom) for a newly
-    /// bound `fixed` `i64` local `local_id = value` (PR33).
+    /// Records relational upper bounds (`<= other` / `<= len(arr)` / `min` idiom / scaled length
+    /// quotients, PR24, PR33) for a newly bound `fixed` `i64` local `local_id = value`.
     fn record_value_upper_bounds(&mut self, local_id: usize, value: &TypedExpr) {
         let mut targets = Vec::new();
         self.collect_direct_upper_bounds(value, &mut targets, 0);
-        for (target, strict) in targets {
+        for (target, scale, extra) in targets {
             self.facts.upper_bounds.push(UpperBound {
                 local: local_id,
                 target,
-                strict,
+                scale,
+                extra,
             });
         }
     }
@@ -727,7 +748,7 @@ impl<'a> Walk<'a, '_> {
     fn collect_direct_upper_bounds(
         &mut self,
         expr: &TypedExpr,
-        out: &mut Vec<(BoundTarget, bool)>,
+        out: &mut Vec<(BoundTarget, u64, u64)>,
         depth: u32,
     ) {
         if depth >= MAX_DEPTH || expr.ty != Type::I64 {
@@ -736,26 +757,57 @@ impl<'a> Walk<'a, '_> {
         if let Some(array) = length_root(self.module, expr)
             && self.facts.length_stable(&array)
         {
-            out.push((BoundTarget::Length(array), false));
+            out.push((BoundTarget::Length(array), 1, 0));
             return;
         }
         if let Some(array) = last_index_root(self.module, expr)
             && self.facts.length_stable(&array)
         {
-            out.push((BoundTarget::Length(array), true));
+            out.push((BoundTarget::Length(array), 1, 1));
             return;
         }
         match &expr.kind {
             TypedExprKind::Local(id) if self.facts.fixed.contains(id) => {
-                out.push((BoundTarget::Local(*id), false));
+                out.push((BoundTarget::Local(*id), 1, 0));
             }
-            TypedExprKind::Binary(BinaryOp::Subtract, lhs, rhs)
-                if offset_literal(rhs).is_some_and(|c| c >= 1) =>
-            {
-                if let Some(array) = length_root(self.module, lhs)
+            TypedExprKind::Binary(BinaryOp::Subtract, lhs, rhs) => {
+                if let Some(c) = offset_literal(rhs)
+                    && c >= 1
+                    && self.expr_ge(lhs, 0)
+                {
+                    let mut inner = Vec::new();
+                    self.collect_direct_upper_bounds(lhs, &mut inner, depth + 1);
+                    for (target, scale, extra) in inner {
+                        if let Some(added) =
+                            scale.checked_mul(c).and_then(|sc| extra.checked_add(sc))
+                        {
+                            out.push((target, scale, added));
+                        }
+                    }
+                }
+            }
+            TypedExprKind::Binary(
+                BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned,
+                lhs,
+                rhs,
+            ) => {
+                if let TypedExprKind::Int(count) = rhs.kind {
+                    let shift = (count & 63) as u32;
+                    if shift < 63
+                        && let Some(array) = length_root(self.module, lhs)
+                        && self.facts.length_stable(&array)
+                    {
+                        out.push((BoundTarget::Length(array), 1_u64 << shift, 0));
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Divide, lhs, rhs) => {
+                if let Some(divisor) = offset_literal(rhs)
+                    && divisor >= 1
+                    && let Some(array) = length_root(self.module, lhs)
                     && self.facts.length_stable(&array)
                 {
-                    out.push((BoundTarget::Length(array), true));
+                    out.push((BoundTarget::Length(array), divisor, 0));
                 }
             }
             TypedExprKind::If {
@@ -785,7 +837,7 @@ impl<'a> Walk<'a, '_> {
                         .collect();
                     for array in then_le.intersection(&else_le) {
                         let strict = then_lt.contains(array) && else_lt.contains(array);
-                        out.push((BoundTarget::Length(array.clone()), strict));
+                        out.push((BoundTarget::Length(array.clone()), 1, u64::from(strict)));
                     }
                 }
             }
@@ -991,6 +1043,12 @@ impl<'a> Walk<'a, '_> {
         {
             return true;
         }
+        if let Some(arr) = length_root(self.module, expr)
+            && self.facts.length_stable(&arr)
+            && i128::from(self.facts.min_length(&arr)) >= i128::from(min)
+        {
+            return true;
+        }
         if let TypedExprKind::Local(id) = expr.kind {
             if self.facts.floor_at(id, min) {
                 return true;
@@ -1002,9 +1060,144 @@ impl<'a> Walk<'a, '_> {
         false
     }
 
+    /// Guaranteed number of zero low bits (`0..=64`) of `expr` (PR24).
+    fn trailing_zero_bits(&self, expr: &TypedExpr, depth: u32) -> u32 {
+        if depth >= MAX_DEPTH {
+            return 0;
+        }
+        match &expr.kind {
+            TypedExprKind::Int(0) => 64,
+            TypedExprKind::Int(v) => v.trailing_zeros().min(64),
+            TypedExprKind::Local(id) => self
+                .definitions
+                .get(id)
+                .map_or(0, |def| self.trailing_zero_bits(def, depth + 1)),
+            TypedExprKind::Binary(BinaryOp::ShiftLeft, left, right)
+                if matches!(expr.ty, Type::Integer(64, _)) =>
+            {
+                let TypedExprKind::Int(count) = right.kind else {
+                    return 0;
+                };
+                let shift = (count & 63) as u32;
+                (self.trailing_zero_bits(left, depth + 1) + shift).min(64)
+            }
+            TypedExprKind::Binary(BinaryOp::BitAnd, left, right) => self
+                .trailing_zero_bits(left, depth + 1)
+                .max(self.trailing_zero_bits(right, depth + 1)),
+            TypedExprKind::Binary(BinaryOp::BitOr | BinaryOp::BitXor, left, right) => self
+                .trailing_zero_bits(left, depth + 1)
+                .min(self.trailing_zero_bits(right, depth + 1)),
+            TypedExprKind::Cast(inner)
+                if matches!(expr.ty, Type::Integer(64, _))
+                    && matches!(inner.ty, Type::Integer(64, _)) =>
+            {
+                self.trailing_zero_bits(inner, depth + 1)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Non-negative affine upper bounds `(local, scale, rem)` such that over mathematical integers
+    /// `0 <= expr <= scale * local + rem` holds whenever `scale * local + rem <= i64::MAX` (PR24).
+    fn nonneg_scaled_bounds(&mut self, expr: &TypedExpr, depth: u32) -> Vec<(usize, u64, u64)> {
+        if depth >= MAX_DEPTH || !matches!(expr.ty, Type::Integer(64, _)) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        match &expr.kind {
+            TypedExprKind::Local(id) => {
+                if expr.ty == Type::I64
+                    && self.facts.fixed.contains(id)
+                    && self.facts.non_negative_local(*id)
+                {
+                    out.push((*id, 1, 0));
+                }
+                if let Some(def) = self.definitions.get(id).copied() {
+                    out.extend(self.nonneg_scaled_bounds(def, depth + 1));
+                }
+            }
+            TypedExprKind::Cast(operand) if matches!(operand.ty, Type::Integer(64, _)) => {
+                out.extend(self.nonneg_scaled_bounds(operand, depth + 1));
+            }
+            TypedExprKind::Binary(BinaryOp::BitAnd, left, right) => {
+                out.extend(self.nonneg_scaled_bounds(left, depth + 1));
+                out.extend(self.nonneg_scaled_bounds(right, depth + 1));
+            }
+            TypedExprKind::Binary(BinaryOp::ShiftLeft, left, right) if expr.ty == Type::I64 => {
+                if let TypedExprKind::Int(count) = right.kind {
+                    let shift = (count & 63) as u32;
+                    if shift < 63 {
+                        let factor = 1_u64 << shift;
+                        for (m, scale, rem) in self.nonneg_scaled_bounds(left, depth + 1) {
+                            if let (Some(ns), Some(nr)) =
+                                (scale.checked_mul(factor), rem.checked_mul(factor))
+                            {
+                                out.push((m, ns, nr));
+                            }
+                        }
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Add, left, right) if expr.ty == Type::I64 => {
+                if let Some(r_iv) = self.facts.interval(self.module, right)
+                    && r_iv.low >= 0
+                    && let Ok(r_max) = u64::try_from(r_iv.high)
+                {
+                    for (m, scale, rem) in self.nonneg_scaled_bounds(left, depth + 1) {
+                        if let Some(nr) = rem.checked_add(r_max) {
+                            out.push((m, scale, nr));
+                        }
+                    }
+                }
+                if let Some(l_iv) = self.facts.interval(self.module, left)
+                    && l_iv.low >= 0
+                    && let Ok(l_max) = u64::try_from(l_iv.high)
+                {
+                    for (m, scale, rem) in self.nonneg_scaled_bounds(right, depth + 1) {
+                        if let Some(nr) = rem.checked_add(l_max) {
+                            out.push((m, scale, nr));
+                        }
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::BitOr | BinaryOp::BitXor, left, right)
+                if expr.ty == Type::I64 =>
+            {
+                let tz_left = self.trailing_zero_bits(left, depth + 1);
+                if (1..63).contains(&tz_left)
+                    && let Some(r_iv) = self.facts.interval(self.module, right)
+                    && r_iv.low >= 0
+                    && r_iv.high < (1_i128 << tz_left)
+                    && let Ok(r_max) = u64::try_from(r_iv.high)
+                {
+                    for (m, scale, rem) in self.nonneg_scaled_bounds(left, depth + 1) {
+                        if let Some(nr) = rem.checked_add(r_max) {
+                            out.push((m, scale, nr));
+                        }
+                    }
+                }
+                let tz_right = self.trailing_zero_bits(right, depth + 1);
+                if (1..63).contains(&tz_right)
+                    && let Some(l_iv) = self.facts.interval(self.module, left)
+                    && l_iv.low >= 0
+                    && l_iv.high < (1_i128 << tz_right)
+                    && let Ok(l_max) = u64::try_from(l_iv.high)
+                {
+                    for (m, scale, rem) in self.nonneg_scaled_bounds(right, depth + 1) {
+                        if let Some(nr) = rem.checked_add(l_max) {
+                            out.push((m, scale, nr));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// Whether `0 <= expr < len(array)` is provable at the current program point, including
-    /// transitive upper bounds, inductive mutable locals, and monotone shrinking expressions
-    /// (PR33).
+    /// transitive upper bounds, dynamic scaled bitmasks, inductive mutable locals, and monotone
+    /// shrinking expressions (PR24, PR33).
     fn expr_in_bounds(&mut self, expr: &TypedExpr, array: &Target, depth: u32) -> bool {
         if depth >= MAX_DEPTH || expr.ty != Type::I64 || !self.facts.length_stable(array) {
             return false;
@@ -1020,6 +1213,15 @@ impl<'a> Walk<'a, '_> {
         }
         if self.masked(expr, array, depth) {
             return true;
+        }
+        for (m, scale, rem) in self.nonneg_scaled_bounds(expr, depth) {
+            if let Some(needed_extra) = rem.checked_add(1)
+                && self
+                    .facts
+                    .has_scaled_upper_bound(m, array, scale, needed_extra)
+            {
+                return true;
+            }
         }
         match &expr.kind {
             TypedExprKind::Local(id) => {
@@ -1062,10 +1264,22 @@ impl<'a> Walk<'a, '_> {
             // For `0 <= left < len(array)` and `left >= c >= 1`, `left - c` cannot underflow and
             // lies in `[0, left - 1]`, hence `< len(array)`.
             TypedExprKind::Binary(BinaryOp::Subtract, left, right) => {
-                let Some(c) = offset_literal(right).and_then(|c| i64::try_from(c).ok()) else {
+                let Some(c) = offset_literal(right) else {
                     return false;
                 };
-                (c == 0 || self.expr_ge(left, c)) && self.expr_in_bounds(left, array, depth + 1)
+                if c == 0 {
+                    return self.expr_in_bounds(left, array, depth + 1);
+                }
+                let Ok(c_i64) = i64::try_from(c) else {
+                    return false;
+                };
+                if let Some(lhs_arr) = length_root(self.module, left)
+                    && &lhs_arr == array
+                    && self.expr_ge(left, c_i64)
+                {
+                    return true;
+                }
+                self.expr_ge(left, c_i64) && self.expr_in_bounds(left, array, depth + 1)
             }
             // For `0 <= side < len(array)` (sign bit clear), `left & right` clears bits only, so
             // it lies in `[0, side]`, hence `< len(array)`.
@@ -1078,7 +1292,8 @@ impl<'a> Walk<'a, '_> {
                 then_branch,
                 else_branch,
             } => {
-                let then_ok = if assigned_locals(condition).is_empty() {
+                let clean = assigned_locals(condition).is_empty();
+                let then_ok = if clean {
                     let entered = self.facts.enter_condition(self.module, condition);
                     let ok = self.expr_in_bounds(then_branch, array, depth + 1);
                     self.facts.leave_condition(entered);
@@ -1086,7 +1301,17 @@ impl<'a> Walk<'a, '_> {
                 } else {
                     self.expr_in_bounds(then_branch, array, depth + 1)
                 };
-                then_ok && self.expr_in_bounds(else_branch, array, depth + 1)
+                if !then_ok {
+                    return false;
+                }
+                if clean {
+                    let entered = self.facts.enter_else_condition(self.module, condition);
+                    let ok = self.expr_in_bounds(else_branch, array, depth + 1);
+                    self.facts.leave_condition(entered);
+                    ok
+                } else {
+                    self.expr_in_bounds(else_branch, array, depth + 1)
+                }
             }
             _ => false,
         }
@@ -1107,7 +1332,8 @@ impl<'a> Walk<'a, '_> {
                         self.facts.upper_bounds.push(UpperBound {
                             local: local.id,
                             target: BoundTarget::Length(array),
-                            strict: true,
+                            scale: 1,
+                            extra: 1,
                         });
                         bounded_any = true;
                     }
@@ -1136,7 +1362,7 @@ impl<'a> Walk<'a, '_> {
         }
         // The rest of the block runs only where the condition held; `Close` ends its facts.
         if let Some(condition) = asserted(self.module, value) {
-            let _ = self.enter_condition_facts(condition);
+            let _ = self.enter_condition_facts(condition, true);
         }
     }
 
@@ -1147,10 +1373,14 @@ impl<'a> Walk<'a, '_> {
         let Some(target) = self.facts.array_target(array) else {
             return false;
         };
-        if self.masked(index, &target, 0) {
+        self.proves_target(&target, index)
+    }
+
+    fn proves_target(&mut self, target: &Target, index: &TypedExpr) -> bool {
+        if self.masked(index, target, 0) {
             return true;
         }
-        let length = self.facts.min_length(&target);
+        let length = self.facts.min_length(target);
         if length > 0
             && self
                 .facts
@@ -1159,7 +1389,7 @@ impl<'a> Walk<'a, '_> {
         {
             return true;
         }
-        self.expr_in_bounds(index, &target, 0)
+        self.expr_in_bounds(index, target, 0)
     }
 
     /// Whether `0 <= expression < len(array)` follows from a guard of an immutable local that
