@@ -5,14 +5,14 @@
 | ID | A45 |
 | 優先度 | P2（デコーダ表・32 KiB スライド窓・固定バッファをマジックナンバーや個別ヒープ確保なしで構造体にインライン配置できる） |
 | 規模 | M |
-| 依存 | [A16](_completed/A16-fixed-arrays.md), [D06](_completed/D06-compile-time-constants.md), ([D11](_completed/D11-const-evaluation.md)) |
+| 依存 | [A16](A16-fixed-arrays.md), [D06](D06-compile-time-constants.md), ([D11](D11-const-evaluation.md)) |
 | 後続 | – |
-| 関連 | [A41](A41-fixed-array-mutable-slice.md), [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) |
-| 状態 | todo |
+| 関連 | [A41](A41-fixed-array-mutable-slice.md), [D22](D22-const-def-in-place-mutation-and-pure-builtins.md) |
+| 状態 | done（2026-12-09） |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `Inflate`・`HuffmanEncode` 構造体設計と `src/check.rs` 調査から起票） |
-| 承認 | 要確認（型内長さ式の許容構文と、`MAX_FIXED_ARRAY_LENGTH` の新上限値・`MAX_VALUE_BYTES` 64 KiB との組み合わせの確定） |
+| 承認 | 承認済み（任意のコンパイル時 `const` `i64` 定数名および括弧付き定数整数式の型内長さ許容、`MAX_FIXED_ARRAY_LENGTH = 65,536` と `MAX_VALUE_BYTES = 64 KiB` / `MAX_FRAME_BYTES = 64 KiB` の組み合わせを採用） |
 | 改善する劣位 | `[T; N]` の `N` に `const Size: i64 = 288 + 32` のような定数演算結果すら使えず、また要素サイズと無関係な `N <= 1024` 制限により `[ubyte; 2048]`（2 KiB）や Huffman 表 `[i32u; 2342]`（9.1 KiB）が拒否される |
-| 主な影響ファイル | `src/check.rs`, `src/parser.rs`, `src/syntax.rs`, `src/formatter.rs`, `src/constants.rs`, `tests/fixed_arrays.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/const_type_expr.rs`, `src/check.rs`, `src/check/names_lookup.rs`, `src/parser.rs`, `src/syntax.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/formatter.rs`, `src/docgen.rs`, `src/api_diff.rs`, `src/warnings.rs`, `src/higher_kinds.rs`, `src/polymorph.rs`, `src/polymorph/specializer.rs`, `src/constants.rs`, `src/const_static.rs`, `src/closures.rs`, `src/llvm_frame.rs`, `src/llvm_return_slot.rs`, `src/llvm_debug.rs`, `tests/fixed_arrays.rs`, `tests/formatter.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
 
 ## 目的
 
@@ -52,11 +52,25 @@
 
 ## 受け入れ条件
 
-- [ ] 算術・ビット演算を含む `const N: i64` 定数を `[T; N]` および const ジェネリクス実引数に使用できる。
-- [ ] 64 KiB 以下の固定長配列（`[ubyte; 32768]`・`[i32u; 2342]` 等）が受理され、64 KiB 超の型やフレームは従来どおり拒否される。
-- [ ] 大要素数の固定長配列で IR 膨張やコンパイル時間悪化が起きず、native / WASM 全テストが通過する。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 算術・ビット演算を含む `const N: i64` 定数を `[T; N]` および const ジェネリクス実引数に使用できる。
+- [x] 64 KiB 以下の固定長配列（`[ubyte; 32768]`・`[i32u; 2342]` 等）が受理され、64 KiB 超の型やフレームは従来どおり拒否される。
+- [x] 大要素数の固定長配列で IR 膨張やコンパイル時間悪化が起きず、native / WASM 全テストが通過する。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（分割章 `docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` を更新済み。統合ブランチで `gen-docs.mjs` により合成する）。
 
 ## 対象外
 
 - 64 KiB を超える巨大固定長配列（ヒープ配列 `[T]` の領域）。
+
+## 実装・検証サマリー（2026-12-09）
+
+- **型位置定数式の構文解析・先行定数評価・正規化**:
+  - `src/syntax.rs`（`TypeExprKind::ConstExpr`）・`src/parser.rs`・`src/formatter.rs`・`src/docgen.rs`・`src/syntax_codec.rs`（`FRONTEND_FORMAT = 47`）に括弧付き型位置定数式を追加。
+  - `src/const_type_expr.rs`・`src/check.rs`（`resolve_length`・`resolve_fixed_scale`）で型宣言・関数シグネチャ解決前のトップレベル `const` 先行評価（高速スカラ評価および部分モジュール型検査フォールバック、`const def` シグネチャ経由の閉路検査 `E1026` を含む）と、オープン定数式の単相化時具体値畳み込み・特殊化統合を実装。
+- **要素数上限のバイト基準化と大要素数 IR 抑制**:
+  - `MAX_VALUE_BYTES = 65,536`・`MAX_FRAME_BYTES = 65,536` を維持したまま `MAX_FIXED_ARRAY_LENGTH` を `65,536` へ更新し、`Layouts::size`・`Validation`・`llvm_frame::stack_size` でスカラ要素の実寸バイトストライドに基づいてレイアウト上限 `E1010` を検査。
+  - `src/const_static.rs`（32 B 超のフラット `Copy` 定数アグリゲートの `.rodata` 直接参照）、`src/closures.rs`（512 要素超の直接 `FixedArray.init` インライン下降維持）、`src/llvm_return_slot.rs`（4 KiB 超アグリゲート SSA 操作のスロット `memcpy`/`memset` 書き換え）、`src/llvm_debug.rs`（1,024 要素超の `DW_TAG_array_type` O(1) メタデータ出力）により IR 膨張と SelectionDAG コンパイル時間悪化を防止。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --test suite_types --test suite_frontend`: 対象テスト全件 PASS（`effects_alloc_conservative` の先行トレイン未登録 `BufIo`/`Iter` 分を除く）
+

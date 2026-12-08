@@ -461,6 +461,7 @@ struct Hints {
     prefixes: BTreeSet<usize>,
     type_headers: BTreeSet<usize>,
     types: Vec<Span>,
+    const_exprs: Vec<Span>,
     ends: BTreeMap<usize, usize>,
     heads: BTreeMap<usize, usize>,
     else_owners: BTreeMap<usize, (usize, usize)>,
@@ -794,8 +795,11 @@ fn type_test_colons(
 
 fn generic_tokens(tokens: &[crate::lexer::TokenWithTrivia], hints: &mut Hints) -> Vec<bool> {
     hints.types.sort_by_key(|span| span.start);
+    hints.const_exprs.sort_by_key(|span| span.start);
     let mut types = hints.types.iter().peekable();
+    let mut const_exprs = hints.const_exprs.iter().peekable();
     let mut type_end = 0;
+    let mut const_end = 0;
     let mut depth = 0usize;
     tokens
         .iter()
@@ -807,6 +811,15 @@ fn generic_tokens(tokens: &[crate::lexer::TokenWithTrivia], hints: &mut Hints) -
                 .is_some_and(|span| span.start <= token.span.start)
             {
                 type_end = type_end.max(types.next().unwrap().end);
+            }
+            while const_exprs
+                .peek()
+                .is_some_and(|span| span.start <= token.span.start)
+            {
+                const_end = const_end.max(const_exprs.next().unwrap().end);
+            }
+            if token.span.start < const_end {
+                return false;
             }
             if token.kind == TokenKind::DotDot && token.span.start < type_end {
                 // `[T..]` keeps its range marker next to the element type.
@@ -1013,6 +1026,12 @@ impl Canonical {
     }
 
     fn ty(&mut self, ty: &mut TypeExpr) {
+        if let TypeExprKind::ConstExpr(expr) = &mut ty.kind {
+            self.hints.const_exprs.push(ty.span);
+            ty.span = Span::default();
+            self.expression(expr);
+            return;
+        }
         self.hints.types.push(ty.span);
         if matches!(
             ty.kind,
@@ -1075,7 +1094,10 @@ impl Canonical {
                     self.ident(class);
                 }
             }
-            TypeExprKind::Named(_) | TypeExprKind::Variable(_) | TypeExprKind::Length(_) => {}
+            TypeExprKind::Named(_)
+            | TypeExprKind::Variable(_)
+            | TypeExprKind::Length(_)
+            | TypeExprKind::ConstExpr(_) => {}
         }
     }
 

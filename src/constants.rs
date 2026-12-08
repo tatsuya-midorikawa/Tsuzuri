@@ -467,6 +467,7 @@ pub(super) fn const_def_uses(
 pub(super) struct SavedConstants {
     values: BTreeMap<usize, Value>,
     eligible: BTreeSet<usize>,
+    large_byval: BTreeSet<usize>,
 }
 
 pub(super) fn fold_saving(
@@ -548,6 +549,14 @@ pub(super) fn fold_saving(
         .copied()
         .filter(|&id| statics::eligible(&functions[id].signature.result, types))
         .collect();
+    let large_byval: BTreeSet<usize> = eligible
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let ty = &functions[id].signature.result;
+            !ty.needs_drop(types) && statics::value_bytes(ty, types) > 32
+        })
+        .collect();
     let mut used = BTreeSet::new();
     for (id, function) in functions.iter_mut().enumerate() {
         let mut remaining = 1 << 20;
@@ -556,7 +565,7 @@ pub(super) fn fold_saving(
             function.body = values[&id].expr.clone();
             function.visibility = Visibility::Private;
         } else {
-            statics::mark_uses(&mut function.body, &eligible, &mut used);
+            statics::mark_uses(&mut function.body, &eligible, &large_byval, &mut used);
             inline(&mut function.body, &values, &mut remaining, 0)?;
             resolve_simd_alignr(&mut function.body)?;
         }
@@ -569,7 +578,11 @@ pub(super) fn fold_saving(
         statics::total_static_bytes(&out, types),
     );
     if let Some(slot) = save {
-        *slot = Some(SavedConstants { values, eligible });
+        *slot = Some(SavedConstants {
+            values,
+            eligible,
+            large_byval,
+        });
     }
     Ok(out)
 }
@@ -662,7 +675,12 @@ pub(super) fn fold_single_in_place(
     existing_statics: &BTreeMap<usize, StaticData>,
 ) -> Option<()> {
     let mut used = BTreeSet::new();
-    statics::mark_uses(&mut function.body, &saved.eligible, &mut used);
+    statics::mark_uses(
+        &mut function.body,
+        &saved.eligible,
+        &saved.large_byval,
+        &mut used,
+    );
     if used.iter().any(|id| !existing_statics.contains_key(id)) {
         return None;
     }

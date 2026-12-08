@@ -1501,6 +1501,9 @@ pub enum TypeExprKind {
     /// `(A | B | ...)`: an anonymous union of two or more member types, in the order written
     /// (A24). The checker flattens, checks and orders the members. Boxed so `TypeExpr` does not grow.
     AnonymousUnion(Box<[TypeExpr]>),
+    /// A parenthesized compile-time constant expression in a length or const-generic position,
+    /// such as `[ubyte; (HeaderLen + 16)]` or `Grid<f64, (N * 2)>` (A45, A49).
+    ConstExpr(Box<Expr>),
 }
 
 /// The classes of a `dyn` type as written, and whether a region follows it (A14).

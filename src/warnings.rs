@@ -608,6 +608,37 @@ impl TypeReferences<'_> {
         }
     }
 
+    fn const_or_type_arg(&mut self, argument: &TypeExpr) {
+        match &argument.kind {
+            TypeExprKind::Named(const_name) => {
+                if let Some((id, _)) =
+                    self.names
+                        .const_scalar(self.module, const_name, argument.span)
+                {
+                    self.references.insert(Dependency::Function(id));
+                } else {
+                    self.ty(argument);
+                }
+            }
+            TypeExprKind::ConstExpr(expr) => {
+                const_type_expr::visit_referenced_consts(
+                    expr,
+                    self.module,
+                    self.names,
+                    &mut |id| {
+                        self.references.insert(Dependency::Function(id));
+                    },
+                );
+            }
+            TypeExprKind::Tuple(factors) => {
+                for factor in factors {
+                    self.const_or_type_arg(factor);
+                }
+            }
+            _ => self.ty(argument),
+        }
+    }
+
     fn ty(&mut self, ty: &TypeExpr) {
         match &ty.kind {
             TypeExprKind::Named(name) => self.named(name, ty.span),
@@ -615,19 +646,13 @@ impl TypeReferences<'_> {
                 if crate::numeric::fixed_point_bits(&name.text).is_some() =>
             {
                 for argument in arguments {
-                    if let TypeExprKind::Named(const_name) = &argument.kind
-                        && let Some((id, _)) =
-                            self.names
-                                .length_constant(self.module, const_name, argument.span)
-                    {
-                        self.references.insert(Dependency::Function(id));
-                    }
+                    self.const_or_type_arg(argument);
                 }
             }
             TypeExprKind::Apply(name, arguments) => {
                 self.named(&name.text, name.span);
                 for argument in arguments {
-                    self.ty(argument);
+                    self.const_or_type_arg(argument);
                 }
             }
             TypeExprKind::Array(inner)
@@ -651,14 +676,37 @@ impl TypeReferences<'_> {
             }
             TypeExprKind::FixedArray(element, length) => {
                 self.ty(element);
-                // A named length may be an integer constant, which this type then uses.
-                if let TypeExprKind::Named(name) = &length.kind {
-                    if let Some((id, _)) =
-                        self.names.length_constant(self.module, name, length.span)
-                    {
-                        self.references.insert(Dependency::Function(id));
+                // A named length or parenthesized expression may reference integer constants.
+                match &length.kind {
+                    TypeExprKind::Named(name) => {
+                        if let Some((id, _)) =
+                            self.names.const_scalar(self.module, name, length.span)
+                        {
+                            self.references.insert(Dependency::Function(id));
+                        }
                     }
+                    TypeExprKind::ConstExpr(expr) => {
+                        const_type_expr::visit_referenced_consts(
+                            expr,
+                            self.module,
+                            self.names,
+                            &mut |id| {
+                                self.references.insert(Dependency::Function(id));
+                            },
+                        );
+                    }
+                    _ => {}
                 }
+            }
+            TypeExprKind::ConstExpr(expr) => {
+                const_type_expr::visit_referenced_consts(
+                    expr,
+                    self.module,
+                    self.names,
+                    &mut |id| {
+                        self.references.insert(Dependency::Function(id));
+                    },
+                );
             }
             TypeExprKind::Function(parameters, result) => {
                 for parameter in parameters.iter() {

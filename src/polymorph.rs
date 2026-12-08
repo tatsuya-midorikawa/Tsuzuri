@@ -249,7 +249,9 @@ impl Scheme {
 pub(super) fn variables(ty: &Type) -> Vec<String> {
     let mut variables = BTreeSet::new();
     map_type(ty, &mut |ty| {
-        if let Type::Variable(name) = ty {
+        if let Type::Variable(name) = ty
+            && !const_type_expr::is_const_app_head(name)
+        {
             variables.insert(name.clone());
         }
         ty.clone()
@@ -258,7 +260,7 @@ pub(super) fn variables(ty: &Type) -> Vec<String> {
 }
 
 pub(super) fn is_unknown(ty: &Type) -> bool {
-    matches!(ty, Type::Variable(_) | Type::Infer(_))
+    matches!(ty, Type::Variable(_) | Type::Infer(_)) || const_type_expr::is_open_const_expr(ty)
 }
 
 pub(super) fn map_type(ty: &Type, f: &mut impl FnMut(&Type) -> Type) -> Type {
@@ -367,6 +369,7 @@ pub(super) fn bounded_type(ty: &Type, span: Span) -> Result<(), Diagnostic> {
     if ty.contains_error() {
         return Ok(());
     }
+    const_type_expr::validate_evaluated_lengths(ty, span)?;
     validate_fixed_scales(ty, span)?;
     if type_size(ty).is_some() {
         Ok(())
@@ -685,6 +688,14 @@ impl Inference {
             | (concrete, Type::Application(head, arguments))
                 if !matches!(concrete, Type::Infer(_)) =>
             {
+                if matches!(&**head, Type::Variable(name) if const_type_expr::is_const_app_head(name))
+                {
+                    return Err(self.type_mismatch(
+                        span,
+                        || self.resolve(&expected).display(types),
+                        || self.resolve(&actual).display(types),
+                    ));
+                }
                 // An anonymous union is not a type constructor (A24): applying a part of it would
                 // build a union out of canonical order or with a repeated member.
                 if let Some((constructor, complete)) = higher_kinds::decompose(concrete)
@@ -2283,6 +2294,10 @@ pub(super) fn type_expression(ty: &Type, types: &TypeContext<'_>, span: Span) ->
             Box::new(type_expression(length, types, span)),
         ),
         Type::Length(length) => TypeExprKind::Length(*length),
+        Type::Application(head, args) if matches!(&**head, Type::Variable(name) if const_type_expr::is_const_app_head(name)) => {
+            const_type_expr::to_type_expr(head, args, types, span)
+                .unwrap_or(TypeExprKind::Length(0))
+        }
         Type::List(ty) => TypeExprKind::List(Box::new(type_expression(ty, types, span))),
         Type::Vec(ty) => TypeExprKind::Apply(
             Box::new(Ident {

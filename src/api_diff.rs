@@ -804,8 +804,52 @@ impl<'a> Renaming<'a> {
                 kind: TypeExprKind::Named(self.lengths[name].clone()),
                 span: argument.span,
             },
+            TypeExprKind::ConstExpr(expr) => {
+                let mut renamed = (**expr).clone();
+                Self::rename_lengths_in_expr(&mut renamed, &self.lengths);
+                TypeExpr {
+                    kind: TypeExprKind::ConstExpr(Box::new(renamed)),
+                    span: argument.span,
+                }
+            }
             TypeExprKind::Length(_) | TypeExprKind::Named(_) => argument.clone(),
             _ => self.ty(argument),
+        }
+    }
+
+    fn rename_lengths_in_expr(expr: &mut Expr, lengths: &BTreeMap<String, String>) {
+        match &mut expr.kind {
+            ExprKind::Name(ident) => {
+                if let Some(mapped) = lengths.get(&ident.text) {
+                    ident.text = mapped.clone();
+                }
+            }
+            ExprKind::Unary(_, inner) | ExprKind::Field(inner, _) | ExprKind::Cast(inner, _) => {
+                Self::rename_lengths_in_expr(inner, lengths);
+            }
+            ExprKind::Binary(_, left, right) => {
+                Self::rename_lengths_in_expr(left, lengths);
+                Self::rename_lengths_in_expr(right, lengths);
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                Self::rename_lengths_in_expr(condition, lengths);
+                Self::rename_lengths_in_expr(then_branch, lengths);
+                Self::rename_lengths_in_expr(else_branch, lengths);
+            }
+            ExprKind::Call(callee, args) => {
+                Self::rename_lengths_in_expr(callee, lengths);
+                for arg in args {
+                    Self::rename_lengths_in_expr(arg, lengths);
+                }
+            }
+            ExprKind::Block { bindings, result } if bindings.is_empty() => {
+                Self::rename_lengths_in_expr(result, lengths);
+            }
+            _ => {}
         }
     }
 
@@ -923,6 +967,7 @@ impl<'a> Renaming<'a> {
                 Box::new(self.placed(|| "[;]#".to_owned(), |this| this.length_argument(length))),
             ),
             Length(length) => Length(*length),
+            ConstExpr(_) => self.length_argument(ty).kind,
             List(inner) => List(Box::new(
                 self.placed(|| "[||]".to_owned(), |this| this.ty(inner)),
             )),
@@ -1355,7 +1400,7 @@ fn has_union(ty: &TypeExpr) -> bool {
     use TypeExprKind::*;
     match &ty.kind {
         AnonymousUnion(_) => true,
-        Named(_) | Variable(_) | Length(_) | Dyn(_) => false,
+        Named(_) | Variable(_) | Length(_) | ConstExpr(_) | Dyn(_) => false,
         Apply(_, types) => types.iter().any(has_union),
         Tuple(types) => types.iter().any(has_union),
         Regions(inner, _)
@@ -2627,7 +2672,7 @@ fn may_carry_functions(ty: &TypeExpr) -> bool {
     ];
     match &ty.kind {
         TypeExprKind::Variable(_) => true,
-        TypeExprKind::Length(_) => false,
+        TypeExprKind::Length(_) | TypeExprKind::ConstExpr(_) => false,
         TypeExprKind::Named(name) => !CLOSED.contains(&name.as_str()),
         TypeExprKind::Apply(head, _) if crate::numeric::fixed_point_bits(&head.text).is_some() => {
             false
@@ -2696,6 +2741,35 @@ impl<'p> Lengths<'p> {
             TypeExprKind::Named(name) => {
                 !name.contains(['.', ':']) && !self.constants.contains(name.as_str())
             }
+            TypeExprKind::ConstExpr(expr) => self.expr_has_parameter(expr),
+            _ => false,
+        }
+    }
+
+    fn expr_has_parameter(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                !ident.text.contains(['.', ':']) && !self.constants.contains(ident.text.as_str())
+            }
+            ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => self.expr_has_parameter(inner),
+            ExprKind::Binary(_, left, right) => {
+                self.expr_has_parameter(left) || self.expr_has_parameter(right)
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr_has_parameter(condition)
+                    || self.expr_has_parameter(then_branch)
+                    || self.expr_has_parameter(else_branch)
+            }
+            ExprKind::Call(callee, args) => {
+                self.expr_has_parameter(callee) || args.iter().any(|a| self.expr_has_parameter(a))
+            }
+            ExprKind::Block { bindings, result } if bindings.is_empty() => {
+                self.expr_has_parameter(result)
+            }
             _ => false,
         }
     }
@@ -2707,6 +2781,7 @@ impl<'p> Lengths<'p> {
 fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
     match &ty.kind {
         TypeExprKind::Variable(_) => true,
+        TypeExprKind::ConstExpr(_) => lengths.parameter(ty),
         TypeExprKind::Named(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => false,
         TypeExprKind::Apply(head, arguments) => {
             if crate::numeric::fixed_point_bits(&head.text).is_some() {

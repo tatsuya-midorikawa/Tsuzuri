@@ -57,6 +57,9 @@ impl Partial {
 }
 
 pub(super) fn apply(head: Type, arguments: Box<[Type]>) -> Type {
+    if let Some(evaluated) = const_type_expr::eval_apply(&head, &arguments) {
+        return evaluated;
+    }
     if let Type::Partial(partial) = &head
         && arguments.len() + partial.trailing.len() == partial.constructor.arity()
     {
@@ -75,12 +78,7 @@ pub(super) fn apply(head: Type, arguments: Box<[Type]>) -> Type {
 
 pub(super) fn decompose(ty: &Type) -> Option<(Constructor, Box<[Type]>)> {
     // A type with a length argument (A16) is not a constructor over value types.
-    let length = |arguments: &[Type]| {
-        arguments.iter().any(|argument| {
-            matches!(argument, Type::Length(_))
-                || matches!(argument, Type::Variable(name) if name.starts_with('#'))
-        })
-    };
+    let length = |arguments: &[Type]| arguments.iter().any(const_type_expr::is_const_type);
     match ty {
         Type::Record(_, arguments) | Type::Union(_, arguments) if length(arguments) => None,
         Type::Record(id, arguments) => {

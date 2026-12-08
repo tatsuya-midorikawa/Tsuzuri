@@ -469,6 +469,21 @@ impl DebugContext {
             format!("!DIDerivedType(tag: DW_TAG_typedef, name: {name}, baseType: !{target})")
         } else if let Type::Union(union, arguments) = ty {
             self.union_type((*union, arguments), ty, &display, module, next, definitions)
+        } else if let Type::FixedArray(element, _) = ty
+            && fixed_length(ty) > 1024
+        {
+            let value = self.ty(element, module, next, definitions);
+            let range = metadata(
+                next,
+                definitions,
+                format!("!DISubrange(count: {})", fixed_length(ty)),
+            );
+            let ranges = list(&[range], next, definitions);
+            format!(
+                "distinct !DICompositeType(tag: DW_TAG_array_type, name: {name}, baseType: !{value}, size: {}, align: {}, elements: !{ranges})",
+                size * 8,
+                alignment * 8
+            )
         } else {
             let members = match ty {
                 Type::List(element) => {

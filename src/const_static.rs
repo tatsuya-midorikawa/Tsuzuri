@@ -68,6 +68,11 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
     }
 }
 
+/// Conservative byte size of `ty` in its LLVM layout.
+pub(super) fn value_bytes(ty: &Type, types: &TypeContext<'_>) -> usize {
+    layout(ty, types).0
+}
+
 /// Conservative element byte-size bound for virtual `Vec` memory accounting in `const_machine`.
 pub(super) fn element_size_bound(ty: &Type, types: &TypeContext<'_>) -> usize {
     layout(ty, types).0.max(1)
@@ -236,6 +241,7 @@ fn is_eligible_constant_part(expression: &TypedExpr, eligible: &BTreeSet<usize>)
 pub(super) fn mark_uses(
     body: &mut TypedExpr,
     eligible: &BTreeSet<usize>,
+    large_byval: &BTreeSet<usize>,
     used: &mut BTreeSet<usize>,
 ) {
     use TypedExprKind as K;
@@ -267,6 +273,12 @@ pub(super) fn mark_uses(
             expression.kind = K::Borrow(operand, false);
         }
         let shared = !expression.ty.is_view();
+        if let K::Slice { .. } = &expression.kind
+            && !shared
+        {
+            // Keep exclusive-slice sources untouched so ownership reports `exclusive_slice_source`.
+            continue;
+        }
         let base = match &mut expression.kind {
             K::Index(base, _) | K::Length(base) | K::Field(base, _) => Some(base),
             K::ForEach { source, .. } => Some(source),
@@ -289,6 +301,12 @@ pub(super) fn mark_uses(
                 span,
             };
             base.kind = K::Dereference(Box::new(reference));
+        } else if let Some(id) = plain_constant(expression, large_byval) {
+            // A45: a large flat `Copy` aggregate constant (`> 32` bytes, no heap drop) loads or
+            // passes its `.rodata` symbol directly instead of emitting thousands of `insertvalue`s.
+            used.insert(id);
+            expression.kind = K::Static(id);
+            continue;
         }
         expression
             .try_for_each_child_mut(&mut |child| {

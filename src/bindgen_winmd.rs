@@ -370,6 +370,15 @@ fn scalar_from_sig(ty: &SigType) -> Option<&'static str> {
     }
 }
 
+fn scalar_byte_size(scalar: &str) -> u64 {
+    match scalar {
+        "i8" | "i8u" => 1,
+        "i16" | "i16u" => 2,
+        "i32" | "i32u" | "f32" => 4,
+        _ => 8,
+    }
+}
+
 fn scalar_from_clr_type_name(name: &str) -> Option<&'static str> {
     let short = name.split(',').next().unwrap_or(name).trim();
     match short {
@@ -2155,14 +2164,18 @@ fn map_struct_fields(
             match (elem_name.and_then(scalar_from_clr_type_name), len) {
                 (Some(scalar), Some(n))
                     if n > 0
-                        && u64::try_from(n).ok() <= Some(crate::check::MAX_FIXED_ARRAY_LENGTH) =>
+                        && u64::try_from(n).ok().is_some_and(|count| {
+                            count <= crate::check::MAX_FIXED_ARRAY_LENGTH
+                                && count.saturating_mul(scalar_byte_size(scalar))
+                                    <= crate::check::MAX_VALUE_BYTES as u64
+                        }) =>
                 {
                     format!("[{scalar}; {n}]")
                 }
                 (Some(_), Some(n)) if n > 0 => {
                     return Ok(Err(format!(
-                        "fixed-length array exceeds {} elements",
-                        crate::check::MAX_FIXED_ARRAY_LENGTH
+                        "fixed-length array exceeds {} bytes",
+                        crate::check::MAX_VALUE_BYTES
                     )));
                 }
                 _ => return Ok(Err("unsupported fixed buffer field".to_owned())),
@@ -2231,17 +2244,21 @@ fn map_struct_field_type(
                     "unsupported multi-dimensional or empty array field".to_owned()
                 ));
             }
-            if u64::from(sizes[0]) > crate::check::MAX_FIXED_ARRAY_LENGTH {
-                return Ok(Err(format!(
-                    "fixed-length array exceeds {} elements",
-                    crate::check::MAX_FIXED_ARRAY_LENGTH
-                )));
-            }
             let Some(elem_scalar) = scalar_from_sig(element) else {
                 return Ok(Err(
                     "fixed-length array field requires numeric element type".to_owned(),
                 ));
             };
+            let count = u64::from(sizes[0]);
+            if count > crate::check::MAX_FIXED_ARRAY_LENGTH
+                || count.saturating_mul(scalar_byte_size(elem_scalar))
+                    > crate::check::MAX_VALUE_BYTES as u64
+            {
+                return Ok(Err(format!(
+                    "fixed-length array exceeds {} bytes",
+                    crate::check::MAX_VALUE_BYTES
+                )));
+            }
             Ok(Ok((format!("[{elem_scalar}; {}]", sizes[0]), false)))
         }
         SigType::ValueType(tdr) | SigType::Class(tdr) => {

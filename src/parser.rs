@@ -124,7 +124,10 @@ fn objc_self_free(ty: &TypeExpr) -> Result<(), Diagnostic> {
                     ty.span,
                 ));
             }
-            TypeExprKind::Named(_) | TypeExprKind::Variable(_) | TypeExprKind::Length(_) => {}
+            TypeExprKind::Named(_)
+            | TypeExprKind::Variable(_)
+            | TypeExprKind::Length(_)
+            | TypeExprKind::ConstExpr(_) => {}
             TypeExprKind::Apply(head, arguments) => {
                 if head.text == "Self" {
                     return Err(Diagnostic::of(
@@ -3849,22 +3852,47 @@ impl Parser<'_> {
         }
     }
 
-    /// The length of `[T; N]` (A16): a decimal integer literal without a suffix, or the name of a
-    /// length parameter or an integer constant.
+    /// The length of `[T; N]` (A16, A45): a decimal integer literal without a suffix, a
+    /// parenthesized constant expression `(A + B)`, or the name of a length parameter or constant.
     #[inline(never)]
     fn fixed_array_length(&mut self) -> Result<TypeExpr, Diagnostic> {
         if let Some(length) = self.length_literal() {
             return Ok(length);
         }
+        if self.at(&TokenKind::LeftParen) {
+            return self.parenthesized_const_type_expr();
+        }
         if !matches!(self.current().kind, TokenKind::Ident(_)) {
-            return Err(self.error_of(DiagnosticKind::InvalidFixedArrayLength,
-                "a fixed array length must be an integer literal without a suffix, for example '[f64; 3]'",
+            return Err(self.error_of(
+                DiagnosticKind::InvalidFixedArrayLength,
+                "a fixed array length must be an integer literal without a suffix, a constant name, or a parenthesized constant expression, for example '[f64; 3]'",
             ));
         }
         let name = self.qualified_ident()?;
         Ok(TypeExpr {
             kind: TypeExprKind::Named(name.text),
             span: name.span,
+        })
+    }
+
+    #[inline(never)]
+    fn parenthesized_const_type_expr(&mut self) -> Result<TypeExpr, Diagnostic> {
+        self.enter()?;
+        let outer_offside = self.type_offside.take();
+        let outer_pattern_arrow = std::mem::replace(&mut self.pattern_type_arrow, false);
+        let outer_slice = self.slice_context.take();
+        let outer_stop_dotdot = std::mem::replace(&mut self.stop_at_slice_dotdot, false);
+        let result = self.grouped_expression();
+        self.type_offside = outer_offside;
+        self.pattern_type_arrow = outer_pattern_arrow;
+        self.slice_context = outer_slice;
+        self.stop_at_slice_dotdot = outer_stop_dotdot;
+        self.nesting -= 1;
+        let expr = result?;
+        let span = expr.span;
+        Ok(TypeExpr {
+            kind: TypeExprKind::ConstExpr(Box::new(expr)),
+            span,
         })
     }
 
@@ -3882,8 +3910,8 @@ impl Parser<'_> {
         Some(TypeExpr { kind, span })
     }
 
-    /// Type arguments in `<...>`: types, or lengths such as the `3` of `Grid<f64, 3>` (A16). The
-    /// loop of `angle_list` without another frame between `type_primary` and `type_expr`.
+    /// Type arguments in `<...>`: types, or lengths / parenthesized constant expressions such as
+    /// the `3` of `Grid<f64, 3>` or `(N + 1)` of `Grid<f64, (N + 1)>` (A16, A45).
     fn type_arguments(&mut self) -> Result<Vec<TypeExpr>, Diagnostic> {
         if self.at(&TokenKind::Less) && self.current().span.start != self.previous_end {
             return Err(self.error_of(
@@ -3900,9 +3928,19 @@ impl Parser<'_> {
                     "too many type parameters or arguments",
                 ));
             }
-            let element = match self.length_literal() {
-                Some(length) => length,
-                None => self.type_expr()?,
+            let element = if let Some(length) = self.length_literal() {
+                length
+            } else if self.at(&TokenKind::LeftParen) {
+                let mut probe = self.probe();
+                if probe.type_expr().is_ok()
+                    && (probe.at(&TokenKind::Comma) || probe.at_type_close())
+                {
+                    self.type_expr()?
+                } else {
+                    self.parenthesized_const_type_expr()?
+                }
+            } else {
+                self.type_expr()?
             };
             elements.push(element);
             if !self.eat(&TokenKind::Comma) || self.at_type_close() {

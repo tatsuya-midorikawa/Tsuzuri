@@ -166,24 +166,26 @@ fn formats_exclusive_slices() {
 
 #[test]
 fn formats_fixed_arrays_and_length_parameters() {
-    let source = "record Grid<'a,const N:i64>{cells:['a;N]}\ndef total::[i64;N]->i64=\\v->v.length\ndef first::Grid<f64,3>->f64=\\g->g.cells[0]\nlet v:[i64;3]=[1,2,3]\nlet mut sum=0i64\nfor index in 0i64 ..= 2 do sum=sum+v[index]\nsum+total v\n";
+    let source = "record Grid<'a,const N:i64>{cells:['a;(N+1)]}\ndef total::[i64;((1<<<3)+4)]->i64=\\v->v.length\ndef first::Grid<f64,(1>>>0)>->f64=\\g->g.cells[0]\nlet v:[i64;3]=[1,2,3]\nlet mut sum=0i64\nfor index in 0i64 ..= 2 do sum=sum+v[index]\nsum\n";
     let first = format_source("Main.tz", source, SourceKind::Code).unwrap();
     let second = format_source("Main.tz", &first.formatted, SourceKind::Code).unwrap();
     assert_eq!(first.formatted, second.formatted);
     assert!(
         first
             .formatted
-            .contains("record Grid<'a, const N: i64> { cells: ['a; N] }"),
+            .contains("record Grid<'a, const N: i64> { cells: ['a; (N + 1)] }"),
         "{}",
         first.formatted
     );
     assert!(
-        first.formatted.contains("def total :: [i64; N] -> i64"),
+        first
+            .formatted
+            .contains("def total :: [i64; ((1 <<< 3) + 4)] -> i64"),
         "{}",
         first.formatted
     );
     assert!(
-        first.formatted.contains("Grid<f64, 3> -> f64"),
+        first.formatted.contains("Grid<f64, (1 >>> 0)> -> f64"),
         "{}",
         first.formatted
     );
