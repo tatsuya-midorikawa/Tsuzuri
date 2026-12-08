@@ -30,7 +30,7 @@
 | `i32 -> i32` など | 名前付き関数、型クラスメソッド、または組み込み関数への静的参照・関数ポインタ |
 | `Rc<T>` / `Arc<T>` | 参照カウントで値を共有する非 Copy の所有ポインタ。`Rc.Weak<T>` / `Arc.Weak<T>` は値の寿命を延ばさない弱参照（[Rc / Arc](#rc--arc)） |
 | `ref T` / `ref mut T` | 共有借用および排他借用参照。所有者の生存期間を超えて保持することは不可能（Rust 互換の `&T` / `&mut T` も同一型） |
-| `ref mut [i32..]` など | 配列の一部を排他的に借用する排他スライス。長さは固定で、`Array.write` などで要素をその場で置き換えられる（`[T..]` は `ref mut` の直後にだけ書ける） |
+| `ref mut [i32..]` など | 配列 `[T]` や固定長配列 `[T; N]` の一部（または全体）を排他的に借用する排他スライス。長さは固定で、`Array.write` などで要素をその場で置き換えられる（`[T..]` は `ref mut` の直後にだけ書ける） |
 
 なお、旧仕様に存在した大文字始まりの型名 `Int`、`Float`、`Bool`、`Unit` は組み込み型ではありません。
 Tsuzuri はガベージコレクション（GC）とプログラマによる手動の解放操作を使用せず、アフィン所有権システムと借用検証によってメモリを安全に自動管理します。
@@ -263,7 +263,7 @@ edition 2027 の既定の読み取り引数も、シグネチャを解決した�
 | `ref T` | 参照 `reference: ref T` または `ref mut T` | `ref reference`（または `&*reference`）による安全な共有再借用 |
 | `ref mut T` | 排他参照 `reference: ref mut T` | `ref mut reference`（または `&mut *reference`）による排他再借用 |
 | 非参照の値型 `T` | 参照 `reference: ref T` または `ref mut T` | `deref reference`（または `*reference`）による自動逆参照（Copy 型のみ） |
-| `ref mut [T..]` | 可変な配列 `values: [T]`、`ref mut values`、または参照 `reference: ref mut [T]` | 配列全体の排他スライス（`ref mut values[0..]` と同じ）への変換 |
+| `ref mut [T..]` | 可変な配列 `values: [T]`、可変な固定長配列 `values: [T; N]`（`let mut` 束縛、edition 2027 以降の可変レコードフィールド、`ref mut` 参照外し）、`ref mut values`、または参照 `reference: ref mut [T]`／`ref mut [T; N]` | 配列全体の排他スライス（`ref mut values[0..]` と同じ）へのヒープ確保なしの変換（明示的排他スライス `ref mut values[a..b]` や `let s: ref mut [T..] = ref mut values` も同様。不変値・共有参照・`const` 定数・一時値は `E1014`／`E1013`、固定長配列から全体置換を許す `ref mut [T]` への変換は `E1003`） |
 | `ref [T]` | 固定長配列の名前付きの値 `values: [T; N]`（束縛・フィールド・参照外し）、または参照 `reference: ref [T; N]` | 配列全体の共有スライス `ref values[0..]` への変換（一時値は `E1005`） |
 
 ```text

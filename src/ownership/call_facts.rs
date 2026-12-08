@@ -3112,6 +3112,9 @@ pub(in crate::ownership) fn sink_type(ty: &Type) -> Type {
         Type::Array(element) | Type::ArrayView(element) => {
             Type::Array(Box::new(sink_type(element)))
         }
+        Type::FixedArray(element, length) => {
+            Type::FixedArray(Box::new(sink_type(element)), length.clone())
+        }
         Type::List(element) => Type::List(Box::new(sink_type(element))),
         Type::Vec(element) => Type::Vec(Box::new(sink_type(element))),
         Type::Shared(element, kind) => Type::Shared(Box::new(sink_type(element)), *kind),
