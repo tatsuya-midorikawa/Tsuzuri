@@ -9109,6 +9109,8 @@ fn emit_builtin(
         | Builtin::ArrayTryAsFixedMut
         | Builtin::ArraySubFixed
         | Builtin::ArraySubFixedMut
+        | Builtin::ArrayAtMut
+        | Builtin::ArrayTryAtMut
         | Builtin::ArrayPrefetchRead
         | Builtin::ArrayPrefetchWrite
         | Builtin::FixedArrayInit
@@ -9576,6 +9578,9 @@ fn emit_typed_builtin(
             | Builtin::ArrayTryAsFixedMut
             | Builtin::ArraySubFixed
             | Builtin::ArraySubFixedMut => emitter.array_fixed_view(instance.builtin, element, ty),
+            Builtin::ArrayAtMut | Builtin::ArrayTryAtMut => {
+                emitter.array_element_mut(instance.builtin, element, ty)
+            }
             Builtin::ArraySplitAtMut => {
                 // (index, slice)
                 let length = emitter.value("extractvalue %tz.array %arg1, 1");

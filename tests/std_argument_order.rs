@@ -796,7 +796,7 @@ fn the_new_order_type_checks() {
     accepts("let result = Array.update 0 (\\x -> x + 1) [1, 2]\nresult[0]");
     accepts("let result = Array.swap 0 1 [1, 2]\nresult[0]");
     accepts(
-        "let mut xs = [1, 2, 3]\nlet a: Maybe<ref [i64; 2]> = Array.sub_fixed 1 (ref xs)\nlet b: Maybe<ref [i64; 3]> = Array.try_as_fixed (ref xs)\nlet c: Maybe<ref mut [i64; 2]> = Array.sub_fixed_mut 0 (ref mut xs)\nlet d: Maybe<ref mut [i64; 3]> = Array.try_as_fixed_mut (ref mut xs)\n0",
+        "let mut xs = [1, 2, 3]\nlet a: Maybe<ref [i64; 2]> = Array.sub_fixed 1 (ref xs)\nlet b: Maybe<ref [i64; 3]> = Array.try_as_fixed (ref xs)\nlet c: Maybe<ref mut [i64; 2]> = Array.sub_fixed_mut 0 (ref mut xs)\nlet d: Maybe<ref mut [i64; 3]> = Array.try_as_fixed_mut (ref mut xs)\nlet e: ref mut i64 = ref mut xs |> Array.at_mut 1\nderef e = 9\nlet f: Maybe<ref mut i64> = ref mut xs |> Array.try_at_mut 2\n0",
     );
 }
 

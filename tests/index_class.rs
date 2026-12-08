@@ -1295,10 +1295,15 @@ def main :: unit -> i32 = \\() ->
         "E1014",
     );
     check_err(
-        "def main :: unit -> i32 = \\() ->\n    let mut ts: [Tensor<f64>] = [Tensor.zeros [4]]\n    let _w = ref mut ts[0][1..2]\n    0i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut ts: [|Tensor<f64>|] = [|Tensor.zeros [4]|]\n    let _w = ref mut ts[0][1..2]\n    0i32\n",
         Edition::E2028,
         "E1014",
     );
+    analyze_with_edition(
+        "def main :: unit -> i32 = \\() ->\n    let mut ts: [Tensor<f64>] = [Tensor.zeros [4]]\n    let _w = ref mut ts[0][1..2]\n    0i32\n",
+        Edition::E2028,
+    )
+    .expect("A51 allows exclusive window on array element");
     check_err(
         "record Holder { t: Tensor<f64> }\ninstance Drop<Holder> {\n    fn drop self =\n        let _w = ref mut self.t[[Slice.Sel.Whole]]\n        ()\n}\n0",
         Edition::E2027,
@@ -1398,11 +1403,16 @@ def main :: unit -> i32 = \\() ->
     );
 
     let builtin_elem_base = check_err(
-        "def main :: unit -> i32 = \\() ->\n    let mut ts: [Tensor<f64>] = [Tensor.zeros [4, 4]]\n    ts[0][[1, 2]] += 1.0\n    0i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut ts: [|Tensor<f64>|] = [|Tensor.zeros [4, 4]|]\n    ts[0][[1, 2]] += 1.0\n    0i32\n",
         Edition::E2027,
         "E1014",
     );
     assert_eq!(builtin_elem_base.kind, Some("mutate_immutable_value"));
+    analyze_with_edition(
+        "def main :: unit -> i32 = \\() ->\n    let mut ts: [Tensor<f64>] = [Tensor.zeros [4, 4]]\n    ts[0][[1, 2]] += 1.0\n    0i32\n",
+        Edition::E2027,
+    )
+    .expect("A51 allows indexed compound assignment on array element");
 
     let chain_axis_inner = check_err(
         "def main :: unit -> i32 = \\() ->\n    let mut t: Tensor<f64> = Tensor.zeros [4, 4]\n    let b = [Slice.Sel.Whole]\n    t[[Slice.range 1 3]][b] += 1.0\n    0i32\n",

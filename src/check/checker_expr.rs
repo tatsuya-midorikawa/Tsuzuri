@@ -2969,15 +2969,15 @@ impl<'a> Checker<'a> {
         false
     }
 
-    pub(in crate::check) fn has_builtin_element_projection(place: &TypedExpr) -> bool {
+    pub(in crate::check) fn has_builtin_element_projection(&self, place: &TypedExpr) -> bool {
         let mut cur = place;
         loop {
             match &cur.kind {
                 TypedExprKind::Index(base, _) => {
-                    if matches!(
-                        base.ty,
-                        Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
-                    ) {
+                    if matches!(base.ty, Type::List(_) | Type::Vec(_))
+                        || (!self.read_conventions
+                            && matches!(base.ty, Type::Array(_) | Type::FixedArray(..)))
+                    {
                         return true;
                     }
                     cur = base;
@@ -3582,7 +3582,7 @@ impl<'a> Checker<'a> {
             };
         self.constraints.extend(resolved.constraints);
 
-        let has_elem_step = Self::has_builtin_element_projection(&place);
+        let has_elem_step = self.has_builtin_element_projection(&place);
         let mut bindings = Vec::new();
         let target_arg = if let TypedExprKind::Dereference(inner) = &place.kind
             && matches!(inner.ty, Type::Reference(_, true))
@@ -3766,7 +3766,7 @@ impl<'a> Checker<'a> {
                 }
                 let h_span = hoisted.span;
                 let h_ty = self.inference.resolve(&hoisted.ty);
-                if Self::has_builtin_element_projection(&hoisted) {
+                if self.has_builtin_element_projection(&hoisted) {
                     let shown = h_ty.display_with(self.names);
                     self.compound_element_helps.push((
                         (h_span.source, h_span.start, h_span.end),
@@ -4157,7 +4157,7 @@ impl<'a> Checker<'a> {
             }
             let h_span = hoisted.span;
             let h_ty = self.inference.resolve(&hoisted.ty);
-            if Self::has_builtin_element_projection(&hoisted) {
+            if self.has_builtin_element_projection(&hoisted) {
                 let shown = h_ty.display_with(self.names);
                 self.compound_element_helps.push((
                     (h_span.source, h_span.start, h_span.end),
@@ -7505,6 +7505,54 @@ impl<'a> Checker<'a> {
                 let hoisted = self.hoist_index_mut_place(*inner, bindings);
                 TypedExpr {
                     kind: TypedExprKind::Field(Box::new(hoisted), field),
+                    ty: place.ty,
+                    span: place.span,
+                }
+            }
+            TypedExprKind::Index(inner, idx) => {
+                let hoisted_inner = self.hoist_index_mut_place(*inner, bindings);
+                let hoisted_idx = match *idx {
+                    TypedExpr {
+                        kind: TypedExprKind::FromEnd { offset, after },
+                        ty,
+                        span,
+                    } if !offset.is_index_const() => {
+                        let off_ty = self.inference.resolve(&offset.ty);
+                        let off_span = offset.span;
+                        let off_local =
+                            self.index_generated_local("$index.key.", off_ty.clone(), off_span);
+                        let off_id = off_local.id;
+                        bindings.push((off_local, *offset));
+                        TypedExpr {
+                            kind: TypedExprKind::FromEnd {
+                                offset: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Local(off_id),
+                                    ty: off_ty,
+                                    span: off_span,
+                                }),
+                                after,
+                            },
+                            ty,
+                            span,
+                        }
+                    }
+                    idx if idx.is_index_const() => idx,
+                    idx => {
+                        let idx_ty = self.inference.resolve(&idx.ty);
+                        let idx_span = idx.span;
+                        let idx_local =
+                            self.index_generated_local("$index.key.", idx_ty.clone(), idx_span);
+                        let idx_id = idx_local.id;
+                        bindings.push((idx_local, idx));
+                        TypedExpr {
+                            kind: TypedExprKind::Local(idx_id),
+                            ty: idx_ty,
+                            span: idx_span,
+                        }
+                    }
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Index(Box::new(hoisted_inner), Box::new(hoisted_idx)),
                     ty: place.ty,
                     span: place.span,
                 }

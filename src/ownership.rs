@@ -64,11 +64,13 @@ struct Place {
     /// A field or payload step starts at a value whose type implements Drop. The types along
     /// `root` and `fields` decide it, so equal places always agree.
     through_drop: bool,
-    /// A39: whether any step after any leading region-slot marker is not a `Type::Record` field
-    /// (i.e. `ELEMENT`, `PAYLOAD`, or a `Type::Tuple` component).
+    /// A39 / A51: whether any step after any leading region-slot marker is neither a
+    /// `Type::Record` field nor an array/slice/fixed-array element (`PAYLOAD`, list/Vec element,
+    /// `ListTail`, or a `Type::Tuple` component).
     non_record_step: bool,
-    /// A42: whether any step after any leading region-slot marker is an array/list element or
-    /// list tail (`ELEMENT`), which can never be borrowed exclusively.
+    /// A42 / A51: whether any step after any leading region-slot marker is a list/Vec element,
+    /// `for` iteration view, or list tail (`ELEMENT` on a non-array source), which can never be
+    /// borrowed exclusively.
     element_step: bool,
 }
 

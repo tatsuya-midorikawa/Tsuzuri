@@ -192,6 +192,8 @@ impl Builtin {
         Self::ArrayTryAsFixedMut,
         Self::ArraySubFixed,
         Self::ArraySubFixedMut,
+        Self::ArrayAtMut,
+        Self::ArrayTryAtMut,
         Self::ArrayPrefetchRead,
         Self::ArrayPrefetchWrite,
         Self::FixedArrayInit,
@@ -767,6 +769,8 @@ impl Builtin {
             Self::ArrayTryAsFixedMut => "Array.try_as_fixed_mut",
             Self::ArraySubFixed => "Array.sub_fixed",
             Self::ArraySubFixedMut => "Array.sub_fixed_mut",
+            Self::ArrayAtMut => "Array.at_mut",
+            Self::ArrayTryAtMut => "Array.try_at_mut",
             Self::ArrayPrefetchRead => "Array.prefetch_read",
             Self::ArrayPrefetchWrite => "Array.prefetch_write",
             Self::FixedArrayInit => "FixedArray.init",
@@ -1950,7 +1954,11 @@ impl Builtin {
                     Vec::new(),
                 )
             }
-            Self::ArrayWrite | Self::ArraySwapIn | Self::ArraySplitAtMut => {
+            Self::ArrayWrite
+            | Self::ArraySwapIn
+            | Self::ArraySplitAtMut
+            | Self::ArrayAtMut
+            | Self::ArrayTryAtMut => {
                 let view = || Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true);
                 match self {
                     Self::ArrayWrite => (
@@ -1961,6 +1969,20 @@ impl Builtin {
                     Self::ArraySwapIn => (
                         vec![Concrete(Type::I64), Concrete(Type::I64), view()],
                         Concrete(Type::Unit),
+                        Vec::new(),
+                    ),
+                    Self::ArrayAtMut => (
+                        vec![Concrete(Type::I64), view()],
+                        Reference(Box::new(a()), true),
+                        Vec::new(),
+                    ),
+                    Self::ArrayTryAtMut => (
+                        vec![Concrete(Type::I64), view()],
+                        BuiltinType::Std {
+                            module: "Maybe",
+                            name: "Maybe",
+                            args: vec![Reference(Box::new(a()), true)],
+                        },
                         Vec::new(),
                     ),
                     _ => (

@@ -531,6 +531,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ArrayTryAsFixedMut
         | ArraySubFixed
         | ArraySubFixedMut
+        | ArrayTryAtMut
         // C17: BumpArena reset/drop require exclusive or owned access; shared-reference getters are stateful below.
         | BumpArenaDrop
         | BumpArenaReset
@@ -661,6 +662,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ArrayCopyWithin
         | ArraySwapIn
         | ArraySplitAtMut
+        | ArrayAtMut
         | ListTail
         | SimdExtract
         | SimdReplace

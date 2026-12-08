@@ -1066,11 +1066,30 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("and i1 {same}, {whole}"))
     }
 
-    /// Moves the stack parts of the array place `value` to the heap before an exclusive slice of
-    /// it lets callees drop and replace its elements, which may own stack storage too (C08).
-    /// When no element holds nested stack storage (`elements.is_empty()`), an exclusive slice can
-    /// safely overwrite and drop elements in place without relocating the backing `alloca` (PM12).
+    /// For a place containing one or more `Index` projections (A51), returns the base place of
+    /// the outermost `Index` so nested stack/literal frames inside the indexed array or fixed
+    /// array are relocated to heap storage before the element pointer is computed.
+    pub(super) fn indexed_place_root(mut expression: &TypedExpr) -> Option<&TypedExpr> {
+        let mut root = None;
+        loop {
+            match &expression.kind {
+                TypedExprKind::Field(value, _) => expression = value,
+                TypedExprKind::Index(value, _) => {
+                    root = Some(value.as_ref());
+                    expression = value;
+                }
+                _ => return root,
+            }
+        }
+    }
+
+    /// Moves the stack parts of the array place `value` to the heap before an exclusive slice or
+    /// element borrow of it lets callees drop and replace its elements, which may own stack
+    /// storage too (C08, A51). When no element holds nested stack storage (`elements.is_empty()`),
+    /// an exclusive slice or element borrow can safely overwrite and drop elements in place
+    /// without relocating the backing `alloca` (PM12).
     pub(super) fn own_heap_storage(&mut self, value: &TypedExpr) {
+        let value = Self::indexed_place_root(value).unwrap_or(value);
         let frames = self.frame_of_place(value);
         if frames.is_empty()
             || frames

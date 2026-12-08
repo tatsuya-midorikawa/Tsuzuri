@@ -201,6 +201,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ArrayTryAsFixedMut
         | Builtin::ArraySubFixed
         | Builtin::ArraySubFixedMut
+        | Builtin::ArrayAtMut
+        | Builtin::ArrayTryAtMut
         | Builtin::ArrayPrefetchRead
         | Builtin::ArrayPrefetchWrite
         | Builtin::FixedArrayInit

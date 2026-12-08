@@ -430,3 +430,26 @@ fn ref_and_deref_are_reserved_words() {
             .expect_err("keyword module name");
     assert_eq!(error.code, "E1011", "{}", error.message);
 }
+
+#[test]
+fn element_exclusive_borrows_lower_identically_across_notations_in_2027() {
+    use tsuzuri::syntax::Edition;
+    let decls = "record Item { count: i64 }\ndef bump :: ref mut i64 -> unit = \\r -> deref r = deref r + 1\ndef touch :: ref mut Item -> unit = \\it -> it.count = it.count + 10\n";
+    let variants = [
+        format!(
+            "{decls}def f :: ref mut [Item..] -> [i64; 2] -> i64 = \\items fix_in -> {{ let mut xs = [1, 2]; let mut fix = fix_in; bump (ref mut xs[0]); bump (ref mut fix[1]); touch (ref mut items[0]); bump (ref mut items[0].count); xs[0] + fix[1] + items[0].count }}"
+        ),
+        format!(
+            "{decls}def f :: ref mut [Item..] -> [i64; 2] -> i64 = \\items fix_in -> {{ let mut xs = [1, 2]; let mut fix = fix_in; bump xs[0]; bump fix[1]; touch items[0]; bump items[0].count; xs[0] + fix[1] + items[0].count }}"
+        ),
+    ];
+    for wasm in [false, true] {
+        let expected_mod = tsuzuri::analyze_with_edition(&variants[0], Edition::E2027).unwrap();
+        let expected = llvm::emit_target(&expected_mod, llvm::Entry::Library, wasm).unwrap();
+        for variant in &variants[1..] {
+            let module = tsuzuri::analyze_with_edition(variant, Edition::E2027).unwrap();
+            let actual = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(expected, actual, "wasm={wasm}\n{variant}");
+        }
+    }
+}
