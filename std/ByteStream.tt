@@ -1,0 +1,46 @@
+/// A synchronous byte source that reads directly into an exclusive byte slice without heap
+/// allocation (`E24`). Standard instances in `BufIo` cover `File.Handle`, `Net.TcpStream`,
+/// `BufIo.TcpTimeout`, and in-memory `BufIo.Cursor`; user types may also implement `ByteRead`
+/// (user code names the class `ByteStream.ByteRead`).
+///
+/// ```tsuzuri run=5
+/// def pull_len :: ByteStream.ByteRead<'r> => ref mut 'r -> i64
+/// fn pull_len source =
+///     let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
+///     ByteStream.ByteRead.read_into (ref mut buf[0 ..< buf.length]) source |> Result.default_value (-1)
+///
+/// let mut cur = BufIo.cursor (Utf8String.to_bytes u8"hello")
+/// pull_len (ref mut cur)
+/// ```
+class ByteRead<'r> {
+    /// Reads up to `buffer.length` bytes into `buffer[0 ..< n]` and returns `Ok n`
+    /// (`0 <= n <= buffer.length`). `Ok 0` marks end of stream (or `buffer.length == 0`);
+    /// `1 <= n < buffer.length` is a normal short read, not end of stream.
+    def read_into :: ref mut [ubyte..] -> ref mut 'r -> Result<i64, Os.Error>
+}
+
+/// A synchronous byte sink that writes from a borrowed byte slice without consuming it (`E24`).
+/// Standard instances in `BufIo` cover `File.Handle`, `Net.TcpStream`, `BufIo.TcpTimeout`, and
+/// `Vec<ubyte>`; user types may also implement `ByteWrite` (user code names the class
+/// `ByteStream.ByteWrite`).
+///
+/// ```tsuzuri run=2
+/// def emit_ok :: ByteStream.ByteWrite<'w> => ref mut 'w -> i64
+/// fn emit_ok sink =
+///     let data = [79ubyte, 75ubyte]
+///     ByteStream.ByteWrite.write_some (ref data) sink |> Result.default_value (-1)
+///
+/// let mut out: Vec<ubyte> = Vec.empty()
+/// emit_ok (ref mut out)
+/// ```
+class ByteWrite<'w> {
+    /// Writes up to `data.length` bytes from the start of `data` and returns `Ok n`
+    /// (`0 <= n <= data.length`). Returns `Ok 0` when `data.length == 0`; returning `Ok 0` for a
+    /// non-empty slice indicates that the sink cannot accept further bytes (`BufIo.WriteZero`).
+    /// Short writes (`1 <= n < data.length`) are normal and `BufIo.BufWriter` loops until complete.
+    def write_some :: ref [ubyte] -> ref mut 'w -> Result<i64, Os.Error>
+
+    /// Flushes any underlying sink buffer. Unbuffered kernel handles (`File.Handle`,
+    /// `Net.TcpStream`) and in-memory `Vec<ubyte>` use the default `Ok ()`.
+    def flush_stream :: ref mut 'w -> Result<unit, Os.Error> = \_stream -> Result.Ok ()
+}
