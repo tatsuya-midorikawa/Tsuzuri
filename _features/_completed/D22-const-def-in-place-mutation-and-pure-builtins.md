@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D06](D06-compile-time-constants.md), [D11](D11-const-evaluation.md), [D04](D04-integer-intrinsics.md), ([A16](A16-fixed-arrays.md)) |
 | 後続 | – |
-| 関連 | [A45](../A45-fixed-array-const-expr-length-and-byte-limit.md), [PR14](../../_perfs/PR14-const-array-length-facts-and-static-indexing.md), [G36](G36-language-differential-fuzz.md) |
+| 関連 | [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [PR14](../../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md), [G36](G36-language-differential-fuzz.md) |
 | 状態 | done（2026-12-07） |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `DeflateTables`・`Inflate` 静的テーブル構築と `src/const_rules.rs` 調査から起票） |
 | 承認 | 要確認（`const def` 内で解禁する純粋組み込み関数のホワイトリスト範囲の確定） |

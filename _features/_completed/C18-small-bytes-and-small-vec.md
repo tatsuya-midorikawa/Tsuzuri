@@ -5,7 +5,7 @@
 | ID | C18 |
 | 優先度 | P2（`"+OK"`・キー名・短いヘッダや小要素リストでヒープ確保を完全にゼロにしつつ超過時は自動でヒープへ移行する） |
 | 規模 | M |
-| 依存 | [A16](A16-fixed-arrays.md), [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)), ([A45](../A45-fixed-array-const-expr-length-and-byte-limit.md)) |
+| 依存 | [A16](A16-fixed-arrays.md), [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)), ([A45](A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
 | 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [PM03](../../_perfs/_completed/PM03-compact-strings.md), [PM11](../../_perfs/_completed/PM11-small-allocator-inline-fast-path.md) |
 | 状態 | done |
@@ -21,7 +21,7 @@
 ## 現状
 
 - Redis・HTTP・JSON・LSP などの実ワークロードでは、ステータスリプライ（`"OK"`, `"PONG"`, `"QUEUED"`）、キー名（`"user:1001:profile"`）、小バルク値、4〜8 個のコマンド引数配列など、データの大多数が 24〜32 bytes 以内に収まる。
-- しかし現行の `[ubyte]`・`utf8string`・`Vec<T>` は空でない限り必ずヒープ確保を行うため、[A46](../A46-union-named-regions.md) のゼロコピー借用が使えない「呼び出し元が所有して持ち回る値（キャッシュエントリ、チャネル経由で別 tzroutine へ `Send` するメッセージ等）」では毎回 `malloc`/`free` とキャッシュミスが発生する。
+- しかし現行の `[ubyte]`・`utf8string`・`Vec<T>` は空でない限り必ずヒープ確保を行うため、[A46](A46-union-named-regions.md) のゼロコピー借用が使えない「呼び出し元が所有して持ち回る値（キャッシュエントリ、チャネル経由で別 tzroutine へ `Send` するメッセージ等）」では毎回 `malloc`/`free` とキャッシュミスが発生する。
 - [A41](A41-fixed-array-mutable-slice.md)（固定長配列 `[T; N]` からの排他スライス `ref mut [T..]`）と [C14](C14-vec-bulk-extend-and-slice-views.md)（`Vec.as_slice` / `as_mut_slice`）が揃うと、インライン時は `[T; N]` の部分スライス、スピル時は `Vec<T>` のスライスを返す安全な実装が `unsafe` なしで綺麗に構築できる！
 
 ## 仕様（案）

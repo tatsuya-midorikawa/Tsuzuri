@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D02](D02-string-library.md), [C03](C03-slices.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
-| 関連 | [E24](../E24-buffered-io-reader-and-writer.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](A28-function-results-retain-ref-arguments.md), [PR05](../../_perfs/_completed/PR05-utf-simd.md) |
+| 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](A28-function-results-retain-ref-arguments.md), [PR05](../../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の `partial(s)` エラー回復特性の評価と `Utf8String` / `String` API の機能ギャップ調査から起票） |
 | 承認 | 承認済み（`Utf8String.Error`・`valid_up_to`・`try_borrow`・`validate`・`from_slice_lossy`・`String.from_utf8_lossy`・`StreamDecoder`・`StreamStep`・`empty_decoder`・`decoder_has_pending`・`decode_step`・`push_lossy`・`finish_lossy` を実装） |
@@ -21,7 +21,7 @@
 1. **ゼロコピー借用検証（`ref [ubyte]` → `Result<ref utf8string, Utf8String.Error>`）**: 検証に成功したバイトスライスを**ヒープ確保 0 回・コピー 0 回**のまま `ref utf8string` として借用返却する（`as_bytes` の逆方向ゼロコピー変換）。
 2. **正確なエラー位置と途中切断の判別（`valid_up_to`・`Error`）**: Rust の `std::str::Utf8Error` と同様に、先頭からの有効プレフィックス長 `valid_up_to` と、不正部分長 `error_len: Maybe<i64>`（`None`＝入力末尾での 1〜3B 途中切断、`Some (1..=3)`＝確定した不正 maximal subpart 長）を返す。
 3. **Unicode / WHATWG 準拠の Lossy 置換変換（`from_slice_lossy`・`String.from_utf8_lossy`）**: 不正 UTF-8 シーケンスを Unicode Standard §3.9 D93b（WHATWG Encoding Standard）の maximal subpart 規則に従って `U+FFFD`（`EF BF BD` / `0xFFFD`）へ決定的に置換する。
-4. **ヒープ確保ゼロのチャンク跨ぎストリーミングデコーダ**: `File.read` や `Net.read` / [E24](../E24-buffered-io-reader-and-writer.md) `BufReader` の任意バイト境界チャンク列を、最大 3 バイトのインライン保留状態のみで安全にテキスト化する。
+4. **ヒープ確保ゼロのチャンク跨ぎストリーミングデコーダ**: `File.read` や `Net.read` / [E24](E24-buffered-io-reader-and-writer.md) `BufReader` の任意バイト境界チャンク列を、最大 3 バイトのインライン保留状態のみで安全にテキスト化する。
 
 ## 現状
 

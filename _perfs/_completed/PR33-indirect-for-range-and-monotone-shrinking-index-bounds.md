@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [F12](../../_features/_completed/F12-bounds-check-elimination.md), [PR02](PR02-integer-ranges.md), [PR09](PR09-collection-length-nonnegative-facts.md), [PR10](PR10-bounds-check-assert-mask-and-field-length.md) |
 | 後続 | – |
-| 関連 | [PR15](PR15-loop-slack-margin-bounds-proofs.md), [PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
+| 関連 | [PR15](PR15-loop-slack-margin-bounds-proofs.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 最速 CSR＋4 分ヒープ実装の `-O3` LLVM IR 精査と `src/ranges.rs`・`src/ranges_flow.rs` の未証明パターン特定から起票） |
 | 承認 | 不要（トラップの有無・種類・評価順序を一切変えない健全な範囲証明規則の追加） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-既存の境界検査除去チケット群（[PR10](PR10-bounds-check-assert-mask-and-field-length.md) の定数マスクと `assert`、[PR15](PR15-loop-slack-margin-bounds-proofs.md) の `pos + K <= xs.length` 前進スラック証明、[PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の動的ビットマスク `x & mask`・`else` 枝・`Vec` 対応）がいずれも対象としていない、**グラフ・数値線形代数・木／ヒープデータ構造の 2 大頻出ループパターン**を静的に範囲内証明し、`unsafe` を導入せずに Safe Rust 同等以上のコード生成を達成する。
+既存の境界検査除去チケット群（[PR10](PR10-bounds-check-assert-mask-and-field-length.md) の定数マスクと `assert`、[PR15](PR15-loop-slack-margin-bounds-proofs.md) の `pos + K <= xs.length` 前進スラック証明、[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の動的ビットマスク `x & mask`・`else` 枝・`Vec` 対応）がいずれも対象としていない、**グラフ・数値線形代数・木／ヒープデータ構造の 2 大頻出ループパターン**を静的に範囲内証明し、`unsafe` を導入せずに Safe Rust 同等以上のコード生成を達成する。
 
 ## 現状
 
@@ -105,7 +105,7 @@
 
 ## 対象外
 
-- `pos + K <= xs.length` の前進スラック証明（[PR15](PR15-loop-slack-margin-bounds-proofs.md) の範囲）および動的ビットマスク `x & mask`・`Vec` 対応（[PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の範囲 — PR24 完了後は本チケットの規則も自動的に `Vec` へ波及する）。
+- `pos + K <= xs.length` の前進スラック証明（[PR15](PR15-loop-slack-margin-bounds-proofs.md) の範囲）および動的ビットマスク `x & mask`・`Vec` 対応（[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の範囲 — PR24 完了後は本チケットの規則も自動的に `Vec` へ波及する）。
 
 ## 決定事項（実装時、委任で決定）
 

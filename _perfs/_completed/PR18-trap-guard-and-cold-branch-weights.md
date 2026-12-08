@@ -6,7 +6,7 @@
 | 分類 | 実行速度（基本ブロック直線配置・命令キャッシュ効率・分岐予測ヒント） |
 | 優先度 | P2（PGO なしの通常 `-O3` ビルドでも、残存する全境界検査・オーバーフロー検査・`@cold` 分岐でホット経路の直線配置を保証する） |
 | 規模 | S |
-| 依存 | [G04](../../_features/_completed/G04-trap-locations.md), ([PR07](PR07-pgo.md)), ([F18](../../_features/F18-inline-and-cold-attributes.md)) |
+| 依存 | [G04](../../_features/_completed/G04-trap-locations.md), ([PR07](PR07-pgo.md)), ([F18](../../_features/_completed/F18-inline-and-cold-attributes.md)) |
 | 後続 | – |
 | 関連 | [PB22](PB22-single-pass-ir-emission-without-post-scans.md) |
 | 状態 | done（2026-12-08） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-コンパイラが生成するトラップガード分岐（`TrapKind::BoundsCheck`・`DivisionByZero`・`Overflow`・`AssertionFailed` 等）および [F18](../../_features/F18-inline-and-cold-attributes.md) の `@cold` 関数呼び出しへ向かう分岐に対し、LLVM の `!prof !{!"branch_weights", ...}` メタデータを決定的に付与し、PGO を使わない通常のリリースビルド（`-O2` / `-O3`）でもホットパスが常に連続した L1 命令キャッシュラインに直線配置（fall-through）されるようにする。
+コンパイラが生成するトラップガード分岐（`TrapKind::BoundsCheck`・`DivisionByZero`・`Overflow`・`AssertionFailed` 等）および [F18](../../_features/_completed/F18-inline-and-cold-attributes.md) の `@cold` 関数呼び出しへ向かう分岐に対し、LLVM の `!prof !{!"branch_weights", ...}` メタデータを決定的に付与し、PGO を使わない通常のリリースビルド（`-O2` / `-O3`）でもホットパスが常に連続した L1 命令キャッシュラインに直線配置（fall-through）されるようにする。
 
 ## 現状
 
@@ -32,7 +32,7 @@
   - `FunctionEmitter::guard` が出力する `br i1 %valid, label %success, label %failure` に、共通の 1 つのメタデータノード `!prof !<id>`（`!{!"branch_weights", i32 1048575, i32 1}`、LLVM の `unreachable` 分岐重み比率 `1048575 : 1`・分母 `2^20`）を付与する。
   - メタデータ定義自体はモジュールあたり **1 行だけ**生成して全ガードで共有するため、IR サイズ増加はガード 1 箇所あたり `, !prof !N` の十数バイトのみに収まる。
 - **2. `@cold` 関数呼び出し枝への伝播**:
-  - [F18](../../_features/F18-inline-and-cold-attributes.md)（未着手 `todo`）が将来導入された際に `@cold` 関数呼び出し側の枝へも LLVM 静推定／分岐重みが適用できるよう、共通の `branch_weights` スロット基盤を整備する。本チケットでは現行のトラップガードおよび組み込みアサーション分岐を対象とする。
+  - [F18](../../_features/_completed/F18-inline-and-cold-attributes.md)（未着手 `todo`）が将来導入された際に `@cold` 関数呼び出し側の枝へも LLVM 静推定／分岐重みが適用できるよう、共通の `branch_weights` スロット基盤を整備する。本チケットでは現行のトラップガードおよび組み込みアサーション分岐を対象とする。
 - **3. `--profile-use`（PGO）および `--backend fast` との共存（重要）**:
   - **PGO との整合**: `--profile-generate` / `--profile-use`（[PR07](PR07-pgo.md)）有効時に、ソース IR 上の静的 `!prof` が実測プロファイルの重み上書きやプロファイルハッシュ計算を妨げないかを必ず確認する。
   - **`--backend fast` / `-O0` との整合**: `crates/tsuzuri-fast-backend` の IR パーサが末尾 `, !prof !N` を既存の `, !tbaa !N` と同様に無視することを確認する。

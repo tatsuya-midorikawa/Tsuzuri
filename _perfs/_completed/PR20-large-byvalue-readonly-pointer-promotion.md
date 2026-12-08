@@ -6,11 +6,11 @@
 | 分類 | 実行速度・スタック効率（内部関数呼び出し時の大構造体・固定長配列の暗黙メモリコピー除去） |
 | 優先度 | P2（状態レコードや数 KiB の固定長配列 `[T; N]` を値で受け取る内部関数のスタックコピーをゼロにする） |
 | 規模 | M |
-| 依存 | [PR01](PR01-ownership-facts.md), [A16](../../_features/_completed/A16-fixed-arrays.md), ([PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)), ([A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md)) |
+| 依存 | [PR01](PR01-ownership-facts.md), [A16](../../_features/_completed/A16-fixed-arrays.md), ([PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)), ([A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
 | 関連 | [PM07](PM07-copy-elision.md), [PM09](PM09-stack-and-tail-calls.md), [PB07](PB07-incremental-codegen.md) |
 | 状態 | done |
-| 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの 128B 状態レコード受け渡しと [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)・[A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md) の境界調査から起票） |
+| 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの 128B 状態レコード受け渡しと [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)・[A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md) の境界調査から起票） |
 | 承認 | 不要（言語の値渡し意味論・公開 ABI・評価順序を一切変えない内部 LLVM シグネチャ最適化） |
 | 改善する劣位 | `Copy` 型の大きなレコード（例: `Limits` 48B、`State` 128B）や固定長配列 `[T; N]`（最大 64 KiB）を値引数で取る内部関数が非インライン呼び出しされるたび、フレーム間で丸ごとバイトコピーが発生する |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_split.rs`, `src/backend/mod.rs`, `tests/param_facts.rs`, `tests/fixed_arrays.rs`, `docs/architecture.md`, `docs/benchmarks.md` |
@@ -23,7 +23,7 @@
 ## 現状
 
 - Edition 2027 以降でも、`Copy` 型（スカラーのみからなる `record`・タプル・固定長配列 `[T; N]`）の仮引数や `own` 指定された仮引数は LLVM IR 上で値型 `%tz.record.*` / `[N x T]` としてシグネチャに出力される。
-- Redis クライアント実装では `Decoder.Limits`（6 × `i64` = **48 bytes**）を含む状態構造体（約 **128 bytes**）を `step_byte`・`fast_value`・`complete_value` 間で受け渡しており、さらに [A45](../../_features/A45-fixed-array-const-expr-length-and-byte-limit.md) により最大 **64 KiB** の `[T; N]` 固定長配列も扱われるようになる。
+- Redis クライアント実装では `Decoder.Limits`（6 × `i64` = **48 bytes**）を含む状態構造体（約 **128 bytes**）を `step_byte`・`fast_value`・`complete_value` 間で受け渡しており、さらに [A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md) により最大 **64 KiB** の `[T; N]` 固定長配列も扱われるようになる。
 - これらがインライン展開されない内部関数へ渡されるたび、呼び出し側と被呼び出し側の間で数十バイト〜数十 KiB のスタックコピーと `alloca` が発生する。
 
 ## 仕様（案）

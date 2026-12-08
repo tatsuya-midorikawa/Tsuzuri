@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A16](A16-fixed-arrays.md), [C03](C03-slices.md), [C08](C08-mutable-slices.md), ([A41](A41-fixed-array-mutable-slice.md)) |
 | 後続 | – |
-| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](../A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](../A49-const-generic-function-specialization.md) |
+| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
 | 状態 | done（2026-12-08） |
 | 起票 | 2026-12-07（`roux-webserver` の h2c 9B フレームヘッダ解析・HTTP 定型ヘッダ書出し・バイナリ構造体読み書きの機械語分析から起票） |
 | 承認 | 委任で決定（2026-12-08。公開組み込み 4 関数 `Array.try_as_fixed`・`Array.try_as_fixed_mut`・`Array.sub_fixed`・`Array.sub_fixed_mut` に統一し、`Array.write`／`Array.split_at_mut` と同じく `std/Array.tz` ラッパーなしの直接組み込みとして実装） |

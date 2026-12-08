@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [A01](A01-generic-records.md), [C05](C05-record-update-syntax.md), ([NS04](NS04-irrefutable-binding-patterns.md)) |
 | 後続 | – |
-| 関連 | [A43](../A43-partial-move-record-update.md), [G05](G05-formatter.md), [G07](G07-lsp.md), [G72](G72-contextual-keywords-in-member-and-field-names.md) |
+| 関連 | [A43](A43-partial-move-record-update.md), [G05](G05-formatter.md), [G07](G07-lsp.md), [G72](G72-contextual-keywords-in-member-and-field-names.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC 比較検証から起票） |
 | 承認 | 要確認（生成式・更新式・パターンの全位置で省略記法を認めるかと、`tsuzuri fmt` の正規化方針の確定） |

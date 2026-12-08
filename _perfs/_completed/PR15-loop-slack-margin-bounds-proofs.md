@@ -7,7 +7,7 @@
 | 優先度 | P1（圧縮・伸長・字句解析・バイナリプロトコルの高速内側ループから残存境界検査を一括消去する） |
 | 規模 | M |
 | 依存 | [F12](../../_features/_completed/F12-bounds-check-elimination.md), [PR02](PR02-integer-ranges.md), ([PR09](PR09-collection-length-nonnegative-facts.md)), ([PR10](PR10-bounds-check-assert-mask-and-field-length.md)) |
-| 後続 | [PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
+| 後続 | [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
 | 関連 | [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md), [F19](../../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の高速ループ逆アセンブルと `src/ranges.rs` の条件認識調査から起票） |

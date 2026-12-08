@@ -162,17 +162,17 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A38 | [添字の評価順を組み込みの添字にそろえる（土台、キーの成分を左から右。`IndexMut` の `=` は右辺が先）](_completed/A38-index-evaluation-order.md) | P0 | M | A37 | done（全 `Index` の評価順を「土台 → キー左から右」に統一し、キー評価中は土台に共有ガード（競合は `E1014`）、`IndexMut` の `=` は右辺先行に統一） |
 | A39 | [レコードのフィールドの経路の排他借用（`ref mut b.f`・`ref mut b.data[a..b]`。edition 2027 以降）](_completed/A39-field-exclusive-borrow.md) | P1 | M | – | done（edition 2027+ で `Drop` 境界や共有参照を跨がない可変レコードのフィールド経路の排他借用・排他スライス・`IndexMut` を解禁） |
 | A40 | [演算子の被演算子に参照 `ref T`・`ref mut T`（edition 2027 の読み取り引数を含む）を直接書けるようにする](_completed/A40-reference-operands.md) | P1 | M | – | done（参照先の頭が既知で既存経路が `E1003`/`E1005` のとき 1 段だけ参照を外し、借用演算子は再借用・値演算子は `deref`（`string` の `+` はゼロ追加確保のフレームスライス）で解決） |
-| A41 | [固定長配列 `[T; N]` から排他スライス `ref mut [T..]` への変換](A41-fixed-array-mutable-slice.md) | P2 | M | A16, C08, A39 | todo |
+| A41 | [固定長配列 `[T; N]` から排他スライス `ref mut [T..]` への変換](_completed/A41-fixed-array-mutable-slice.md) | P2 | M | A16, C08, A39 | done（2026-12-08。`let mut` / `ref mut` 固定長配列 `[T; N]` に対する `ref mut arr[a..b]` 範囲スライスおよび `ref mut [T..]` 引数位置での暗黙・明示スライス変換） |
 | A42 | [`ref mut` 共用体（`union`）の `match` における可変ペイロード束縛](_completed/A42-mutable-union-match-binding.md) | P2 | M | A02, A13, A39 | done |
-| A43 | [部分ムーブ済みレコードに対するレコード更新構文 `{ r with f = v }` の受理](A43-partial-move-record-update.md) | P2 | S | C05, A17, (B07) | todo |
-| A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
-| A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | todo |
-| A46 | [共用体（`union`）宣言への名前付き region 対応によるゼロコピー値表現](A46-union-named-regions.md) | P1 | L | A02, A09, A12, A31 | todo |
+| A43 | [部分ムーブ済みレコードに対するレコード更新構文 `{ r with f = v }` の受理](_completed/A43-partial-move-record-update.md) | P2 | S | C05, A17, (B07) | done（2026-12-09。部分ムーブ済みフィールドをすべて上書きする `{ r with ... }` を受理し、未ムーブの上書き対象フィールドのみ旧値を解放） |
+| A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](_completed/A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | done（2026-12-09。`"..."B` バイト列リテラル（式・パターン・`.rodata` 静的定数化）および配列・スライスの残りパターン `[head, ..rest, tail]`・網羅性検査） |
+| A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | done（2026-12-09。`[T; <const-expr>]` のコンパイル時定数式評価と固定長配列上限のバイト基準化（65,536 B / 65,536 要素）） |
+| A46 | [共用体（`union`）宣言への名前付き region 対応によるゼロコピー値表現](_completed/A46-union-named-regions.md) | P1 | L | A02, A09, A12, A31 | done（2026-12-08。`union Name<'a, { r, s }>` の名前付きリージョン・排他リージョン・対象リージョン分割とゼロ確保・PM01 niche レイアウト維持） |
 | A47 | [関数呼び出し引数における 2 段階借用（Two-Phase Borrows）](_completed/A47-two-phase-borrows-in-call-arguments.md) | P2 | L | A13, A31, A38 | done（2026-12-08。完全適用呼び出し実引数位置の `ref mut <place>` 予約→活性化 `OWN-035`、後続引数での一時共有読み取り解禁と生存競合・二重変更 `E1014` 拒否） |
 | A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | done（2026-12-08。非プレース `ref <rvalue>` の文末寿命一時スロット自動昇格 `OWN-034`、逆順 `Drop` 解放と脱出 `E1013` 拒否） |
-| A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | todo |
+| A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](_completed/A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | done（2026-12-09。`def f<const N: i64, const B: bool>`・ターボフィッシュ `f::<4, true>`・単相化での定数置換と定数分岐刈り込み） |
 | A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
-| A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | todo |
+| A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](_completed/A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | done（2026-12-09。`Array.at_mut`・`Array.try_at_mut` および配列・排他スライス・固定長配列に対する `ref mut arr[i]` 要素単位排他借用） |
 | A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](_completed/A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | done（2026-12-08。Phase 1 同期組み込み＋Phase 2 非エスケープ直列コールバック引数でのゼロ確保 `ref mut` / `let mut` 捕捉 `OWN-036`） |
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
 
@@ -190,13 +190,13 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B08 | [非同期計算（Async）とホスト駆動の実行](_completed/B08-async.md) | P3 | XL | B05, B07, (E08), (E13) | done |
 | B09 | [ローカルな再帰関数（let rec）](_completed/B09-local-let-rec.md) | P2 | L | – | done |
 | B10 | [トラップのバックトレースとクラッシュレポート、純粋関数の失敗の閉じ込め（`Domain`）](_completed/B10-trap-backtrace-and-domains.md) | P2 | XL | E14, (A19) | done（全 Phase） |
-| B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
+| B11 | [通常関数での早期リターン（構造的な早期脱出）](_completed/B11-function-early-return.md) | P2 | M | B03, B07 | done（2026-12-09。通常関数・ラムダ内の語彙的早期リターン `return [expr]`、発散型推論・逆順 `Drop` 解放・`@ensures` 合流・コンピュテーション式境界分離） |
 | B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](_completed/B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | done（2026-12-07。標準 `std::IO` に一意解決される明示 `IO { ... }`／`std::IO { ... }` を単一サンク `IO.thunk (\_ -> ...)` 内の直接制御フローへ下降し、内部 `let mut` ローカルの `while`／`for` 更新・`ref mut` 借用・`break`／`continue` を解禁。複数回実行の独立フレーム状態と外側捕捉規則を保持） |
 | B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](_completed/B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | done（2026-12-07。std の `deriving` で `Eq`・`Ord`・`Display`・`Hash` と `Maybe` の `Default` を提供） |
-| B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
+| B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](_completed/B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | done（2026-12-09。可変ローカル・フィールド・`deref`・`IndexMut`・ワイルドカード・ネストタプルへの一括代入 `(a, b) = expr`、右辺先行評価と重複プレース排他検査） |
 | B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |
 | B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](_completed/B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | done |
-| B17 | [条件付きパターン束縛ループ `while let <pattern> = <expr> [when <guard>] do <body>`](B17-while-let-conditional-loop.md) | P2 | M | NS06, B03, (G03) | todo |
+| B17 | [条件付きパターン束縛ループ `while let <pattern> = <expr> [when <guard>] do <body>`](_completed/B17-while-let-conditional-loop.md) | P2 | M | NS06, B03, (G03) | done（2026-12-09。式・コンピュテーション式双方の `while let ... [when ...] do ...` と反駁不可能パターン・未更新条件 `W1003` 警告） |
 
 ### C. コレクション・データ
 
@@ -220,9 +220,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](_completed/C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | done（2026-12-07。`Vec.extend_from_within`（範囲の検査 1 回、再確保の後の番地から `memcpy`）と `Bytes.push_u{16,32,64}_{le,be}`（容量の比較 1 回＋非整列のストア＋長さのストア）） |
 | C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](_completed/C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | done（2026-12-07。スコープ付き線形バンプアロケータ `BumpArena`（O(1) インライン加算確保・O(1) `reset`・チャンク非移動・Send/!Sync・共有状態効果分類）） |
 | C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](_completed/C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | done（2026-12-07。30 B インライン `SmallBytes` と汎用 `SmallVec<'a, const N: i64>`、閾値以下ゼロ確保・超過時自動ヒープ移行） |
-| C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | todo |
+| C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](_completed/C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | done（2026-12-09。値型クラス `Iterator<'it, 'a>`・`for ... in` 単相化展開・`std/Iter.tz`（37 関数）・`Regex.*_iter`（3 関数）、ヒープ確保 0 回） |
 | C20 | [Structure-of-Arrays（SoA）コンテナの言語／コンパイラサポート（`@soa` / `MultiVec`）](C20-soa-multi-vec-container.md) | P3 | XL | C09, A07, (PR23) | todo |
-| C21 | [スライスからの固定長配列参照のゼロコピー切り出し（`Array.sub_fixed`・`Array.sub_fixed_mut`・`try_as_fixed`）](C21-slice-to-fixed-array-borrow-views.md) | P2 | M | A16, C03, C08, (A41) | todo |
+| C21 | [スライスからの固定長配列参照のゼロコピー切り出し（`Array.sub_fixed`・`Array.sub_fixed_mut`・`try_as_fixed`）](_completed/C21-slice-to-fixed-array-borrow-views.md) | P2 | M | A16, C03, C08, (A41) | done（2026-12-08。`Array.try_as_fixed`・`try_as_fixed_mut`・`sub_fixed`・`sub_fixed_mut`、ゼロコピー・トラップなし `Maybe<ref [mut] ['a; N]>`） |
 | C22 | [4 分ヒープ（hole sifting）に基づく標準優先度付きキュー（`PriorityQueue`）](_completed/C22-priority-queue-four-ary-heap.md) | P2 | M | C02, C08, A11, B01, (C14) | done（2026-12-07。4 分 min-heap・hole sifting の `PriorityQueue<'element, 'priority>`、所有版/`ref mut` 版・Floyd O(n) 構築・単一 sift `dequeue_enqueue`/`enqueue_dequeue`） |
 | C23 | [`Vec` の `ref mut` 変更操作の完結（`pop_mut`・`clear_mut`・`truncate_mut`・`reserve_mut`）と `HashMap`／`HashSet` の `ref mut` 更新・単一プローブ `get_or_insert` API](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md) | P1 | M | C02, C09, C14, A13, A31 | done |
 
@@ -253,7 +253,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](_completed/D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | done（2026-12-08。`std/Checksum.tz`（CRC-32・CRC-32C・Adler-32 ワンショット／ストリーミング／結合 9 関数）＋x86-64/ARM64/WASM SIMD ハードウェア加速と Slice-by-8 可搬経路） |
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | done（2026-12-07。`const def` 内の局所 `let mut` を根とする配列・固定長配列・レコードの要素／フィールド代入・複合代入、および `Int.*` 全 36 種・`not`・`FixedArray.init`・文字列スライス・共有スライス読み取り・`\|>` を解禁。6 経路差分等価性テストを追加） |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | done |
-| D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
+| D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](_completed/D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | done（2026-12-08。分岐なし LLVM `select` 下降の `Int.select` と 16B 倍増周期コピー `Bytes.copy_within_repeat`・`Bytes.extend_repeat_within`） |
 | D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](_completed/D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | done（2026-12-07。`Bytes.find_byte`・`find_byte_from`・`find_byte2`・`find_byte3`・`rfind_byte`・`find_slice`・`rfind_slice`（16 バイトのベクトルの走査、Two-Way 法で最悪 O(n + m)）。`Utf8String.find`・`rfind`・`split`・`replace` の内部の検索も置き換え） |
 | D26 | [`const def` における一時 `Vec` 構築・文字列走査・`Unicode` 参照と静的 `.rodata` オートマトン／表の生成](_completed/D26-const-def-vec-string-and-static-automata.md) | P2 | L | D11, D22 | done（2026-12-07。`const def` 内の局所仮想 `Vec`・文字列走査・`Unicode`/`Utf8Char` 分類と静的 `.rodata` 不変定数昇格） |
 | D27 | [`std/Regex` のハイブリッド派生 DFA＋SIMD プレフィルタ刷新・バイトスライス API・`String` UTF-16 SIMD 検索](_completed/D27-regex-hybrid-dfa-and-simd-prefilters.md) | P2 | XL | D25, (F23), (C19) | done（2026-12-08。`std/Regex.tz` に Tier 0 AST プレフィルタ＋Tier 1 UTF-8 バイト NFA/DFA＋`*_bytes` / `*_into` API を導入し、`String` UTF-16/compact SIMD 検索 `String.__find_from`・`__rfind` を実装） |
@@ -290,7 +290,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](_completed/E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | done（`case_path` が、無修飾の `Module.name` かどうかをモジュールのキーの形より先に判定する。キーに `.` を含むモジュール（サブディレクトリ、既定の外の名前空間）の隣でも、モジュールのケース、自分の同名の共用体のケースの順序で解決し、キーの先頭部分をモジュールとして読まない。自分の共用体にないケースの名前がモジュールのアクティブパターンなら、そのパターンに届く） |
 | E22 | [`Net` のバッファ再利用送受信（`Net.read_into`・`Net.write_slice`）と `TCP_NODELAY` 設定](_completed/E22-net-buffer-io-and-nodelay.md) | P1 | M | E09, C08 | done |
 | E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](_completed/E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | done（2026-12-08。`Net.write_vectored`/`write_vectored_ctx`（POSIX `sendmsg(MSG_NOSIGNAL)`・Windows `WSASend`）と全 5 ホスト対応 `UnixStream`/`UnixListener`） |
-| E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | todo |
+| E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](_completed/E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | done（2026-12-08。`std/ByteStream.tt`（`ByteRead`/`ByteWrite`）と `std/BufIo.tz`（`BufReader`・`BufWriter`・`Cursor`・`TcpTimeout` 計 35 関数）、定常状態追加確保 0 回） |
 | E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
 | E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | todo |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
@@ -316,12 +316,12 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F15 | [逐次と同一の結果を保証するデータ並列（`Monoid` の還元・純粋性・提案だけの自動化）](_completed/F15-sequential-equivalent-data-parallel.md) | P3 | L | (A19), (G22), (G26) | done（全 Phase。`--report parallel` と KG の facts の `parallel`） |
 | F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | done（計測の結果、ヒントを表引きの整数リダクションの `for` にだけ残した（D1 の (b)）。`while`・自己末尾呼び出し・配列を読む本体・算術だけのリダクションには付けない。LLVM が展開しない構成（`--overflow-report`、PGO、`--lto thin`、bitcode）でも付けず、インライン化の後にしか分からない残りにだけ Clang の `-Wno-pass-failed` を渡す。`match_dispatch` の時間は変わらない） |
 | F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](_completed/F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | done（2026-12-07。範囲内のときだけ `llvm.prefetch`。WASM と `--backend fast` では何も出力しない） |
-| F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
+| F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](_completed/F18-inline-and-cold-attributes.md) | P2 | S | A20 | done（2026-12-09。トップレベル `def` の `@inline`・`@inline(always)`・`@inline(never)`・`@cold` 属性、再帰・`@cpu`・`-g`・`--backend fast` 整合） |
 | F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](_completed/F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | done（2026-12-07。`Simd.to_bitmask`、`any`/`all` の `vector.reduce`、PR10 の解析による `Simd.load`/`store` の境界検査の除去） |
-| F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | todo |
+| F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](_completed/F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | done（2026-12-08。`Simd.saturating_add`/`saturating_sub`/`min`/`max`/`reduce_min`/`reduce_max` と 16B テーブル参照 `Simd.swizzle`） |
 | F21 | [x86-64 `@cpu` マルチバージョニングへの `BMI1/BMI2/LZCNT/POPCNT` 追加と `win32-x64` ディスパッチ解禁](_completed/F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md) | P1 | M | F05, F08, G10 | done |
 | F22 | [共有コンテキスト付きゼロコピー並列構築 `Parallel.init_with` とワーカー単位状態再利用 `Parallel.init_with_worker`](_completed/F22-parallel-init-with-shared-and-worker-state.md) | P2 | M | F01, F02, C03, A31 | done（2026-12-07。ゼロコピー共有参照並列構築 `Parallel.init_with` とワーカー単位状態再利用 `Parallel.init_with_worker`（5 ホスト＋WASM threads）） |
-| F23 | [SIMD レーン連結バイトシフト `Simd.alignr` と 256-bit 16B 単位シャッフル `Simd.swizzle_lanes16`](F23-simd-alignr-and-256bit-lane-swizzle.md) | P2 | M | F08, D12, (F19), (F20) | todo |
+| F23 | [SIMD レーン連結バイトシフト `Simd.alignr` と 256-bit 16B 単位シャッフル `Simd.swizzle_lanes16`](_completed/F23-simd-alignr-and-256bit-lane-swizzle.md) | P2 | M | F08, D12, (F19), (F20) | done（2026-12-08。128-bit 連結シフト `Simd.alignr` と 256-bit 16B 独立シャッフル `Simd.swizzle_lanes16`） |
 | F24 | [分岐予測ヒント組み込み `Bool.likely` / `Bool.unlikely`（`@llvm.expect.i1` 下降）](_completed/F24-branch-probability-hints-likely-unlikely.md) | P3 | S | D12, (PR18) | done（2026-12-07。分岐予測ヒント組み込み `Bool.likely` / `Bool.unlikely`（`@llvm.expect.i1` 下降・`const def`・高階位置対応）） |
 
 ### G. ツール・開発体験

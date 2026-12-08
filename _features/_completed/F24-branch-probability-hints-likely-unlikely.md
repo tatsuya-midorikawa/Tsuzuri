@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [D12](D12-intrinsic-declaration-duplicates.md), ([PR18](../../_perfs/_completed/PR18-trap-guard-and-cold-branch-weights.md)) |
 | 後続 | – |
-| 関連 | [F18](../F18-inline-and-cold-attributes.md), [D24](D24-branchless-select-and-periodic-repeat-copy.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md) |
+| 関連 | [F18](F18-inline-and-cold-attributes.md), [D24](D24-branchless-select-and-periodic-repeat-copy.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` との DFA ホットループ比較で「未コンパイル遷移の遅延生成」「SIMD ヒット稀発分岐」の基本ブロック配置制御が必要になった分析から起票） |
 | 承認 | 確定（`Bool.likely :: bool -> bool` / `Bool.unlikely :: bool -> bool` を `std/Bool.tz` 不要の組み込みモジュール `Bool` として登録し、`@llvm.expect.i1` へ下降する方針を確定） |

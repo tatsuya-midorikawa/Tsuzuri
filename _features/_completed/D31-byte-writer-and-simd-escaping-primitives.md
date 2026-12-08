@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C08](C08-mutable-slices.md), [C14](C14-vec-bulk-extend-and-slice-views.md), [D20](D20-ascii-integer-byte-parse-and-format.md), ([D25](../D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
-| 関連 | [D01](D01-display-parse-format.md), [D07](D07-string-interpolation.md), [E24](../E24-buffered-io-reader-and-writer.md), [F20](../F20-simd-saturating-minmax-and-swizzle.md) |
+| 関連 | [D01](D01-display-parse-format.md), [D07](D07-string-interpolation.md), [E24](E24-buffered-io-reader-and-writer.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の `/catalog` 8.7 KB HTML レンダリングで Rust `askama` の 4.77 倍速を達成した際のエスケープ・書式出力コード分析から起票） |
 | 承認 | 自律決定（2026-12-07。独立オプトインモジュール `std/ByteWriter.tz` を採用し、`ref mut Vec<ubyte>` 向け 18 関数＋固定容量 `SliceWriter { r }` 向け 17 関数・計 35 関数を D-59 準拠で実装。詳細は末尾「実装と検証」に記録） |
@@ -18,7 +18,7 @@
 
 ネットワーク送信バッファやファイル出力用メモリバッファ（伸長可能な `ref mut Vec<ubyte>` および固定容量の `ref mut [ubyte..]` カーソル）に対し、**中間 UTF-16 `string` を一切確保せずにリテラル・整数・小数・文字列・エスケープ済みテキストを高速追記する標準インメモリライタと SIMD エスケーププリミティブ** を提供する。
 
-※ [E24](../E24-buffered-io-reader-and-writer.md) の `BufWriter` は OS ソケット／ファイルへの I/O フラッシュ層であるのに対し、本チケットは純粋・同期・`@no_alloc`（容量確保済み時）な**インメモリ UTF-8 書式構築＆エスケープ基盤**であり、`BufWriter` の内部バッファ構築や HTTP `Content-Length` 確定用レンダリングの両方で使われる。
+※ [E24](E24-buffered-io-reader-and-writer.md) の `BufWriter` は OS ソケット／ファイルへの I/O フラッシュ層であるのに対し、本チケットは純粋・同期・`@no_alloc`（容量確保済み時）な**インメモリ UTF-8 書式構築＆エスケープ基盤**であり、`BufWriter` の内部バッファ構築や HTTP `Content-Length` 確定用レンダリングの両方で使われる。
 
 ## 現状と計測（Apple M1 Max, `/catalog` 24 商品 HTML レンダリング単一コア計測）
 
@@ -31,7 +31,7 @@
 
 Tsuzuri 版が C の 4.4 µs に対して 8.6 µs かかっていた残り 4.2 µs の内訳と、コード記述上の課題は以下の 2 点にあった：
 
-1. **1 バイトずつの HTML エスケープループ**: `write_escaped` を素朴な `while i < s.length` の 5 分岐（`&`, `<`, `>`, `"`, `'`）で書いたため、実際にはエスケープ不要な通常の商品名・説明文でも 1 バイトごとに複数回の条件分岐と 1 バイトストアが走っていた。SIMD（`Simd.eq` または [F20](../F20-simd-saturating-minmax-and-swizzle.md) の `Simd.swizzle` ニブル分類 LUT）で 16〜32 バイト単位に要エスケープ文字の有無を一括判定し、安全区間を `@llvm.memcpy` で一括コピーするだけで C と同じ 4 µs 台に到達する！
+1. **1 バイトずつの HTML エスケープループ**: `write_escaped` を素朴な `while i < s.length` の 5 分岐（`&`, `<`, `>`, `"`, `'`）で書いたため、実際にはエスケープ不要な通常の商品名・説明文でも 1 バイトごとに複数回の条件分岐と 1 バイトストアが走っていた。SIMD（`Simd.eq` または [F20](F20-simd-saturating-minmax-and-swizzle.md) の `Simd.swizzle` ニブル分類 LUT）で 16〜32 バイト単位に要エスケープ文字の有無を一括判定し、安全区間を `@llvm.memcpy` で一括コピーするだけで C と同じ 4 µs 台に到達する！
 2. **手動オフセット引き回しの SLOC 膨張**: `pos = put_bytes LIT_TD pos buf`、`pos = put_i64 item.id pos buf`、`pos = put_escaped item.name pos buf` のようにオフセット整数 `pos` を数十行引き回す必要があり、書式指定・小数点出力（`f64` / 固定小数点の小数第 N 位書出し）も含め約 120 SLOC のボイラープレートになっていた。
 
 ## 仕様（案）

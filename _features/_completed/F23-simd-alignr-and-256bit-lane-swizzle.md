@@ -40,7 +40,7 @@
 D-59 で `Simd` は数値・演算式モジュールとして免除されているため、既存の `Simd.*` と統一したシグネチャとする：
 
 - **1. `Simd.alignr`（コンパイル時定数シフト量、または `0..=LANES`）**:
-  - `i8ux16`（および `i8x16`、または全 128-bit ベクトル型）に対し、2 つのベクトル `(prev, curr)` を連結した 32B 列 `[prev[0], ..., prev[15], curr[0], ..., curr[15]]` からオフセット `k`（`0 <= k <= 16`、コンパイル時定数リテラルまたは [A49](../A49-const-generic-function-specialization.md) 定数）を起点とする 16B `[concat[k .. k + 16]]` を返す。
+  - `i8ux16`（および `i8x16`、または全 128-bit ベクトル型）に対し、2 つのベクトル `(prev, curr)` を連結した 32B 列 `[prev[0], ..., prev[15], curr[0], ..., curr[15]]` からオフセット `k`（`0 <= k <= 16`、コンパイル時定数リテラルまたは [A49](A49-const-generic-function-specialization.md) 定数）を起点とする 16B `[concat[k .. k + 16]]` を返す。
     - 注意: x86 `PALIGNR(curr, prev, imm)` と ARM `EXT(prev, curr, #imm)` は第 1・第 2 オペランドの順序が逆であるため、Tsuzuri の仕様では **`Simd.alignr prev curr offset`**（左が時間的に前＝低位アドレス `prev`、右が後＝高位アドレス `curr`、`offset = 1` なら `[prev[1], ..., prev[15], curr[0]]`、`offset = 15` なら `[prev[15], curr[0], ..., curr[14]]`）として直感的に定義し、LLVM の `shufflevector <16 x i8> %prev, <16 x i8> %curr, <16 x i32> <i32 k, ..., i32 k+15>` に下降させる！
     - LLVM のバックエンドは連続マスクの `shufflevector` を x86 SSSE3 では `palignr` 1 命令、ARM64 では `ext v0.16b, v0.16b, v1.16b, #k` 1 命令、WASM SIMD128 では `i8x16.shuffle` 1 命令、ポータブルスカラ環境でも正確な抽出へ自動選択する！
     - `offset < 0` または `offset > 16`（および非定数の場合）はコンパイル時に明確な診断で拒否する。
