@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](C02-growable-vec.md), [C14](C14-vec-bulk-extend-and-slice-views.md), [D18](D18-unaligned-byte-word-load-store.md) |
 | 後続 | – |
-| 関連 | [C13](C13-array-bulk-memcpy-and-copy-within.md), [PR13](../../_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md), [D24](../D24-branchless-select-and-periodic-repeat-copy.md) |
+| 関連 | [C13](C13-array-bulk-memcpy-and-copy-within.md), [PR13](../../_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md), [D24](D24-branchless-select-and-periodic-repeat-copy.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の出力バッファ設計と [C14](C14-vec-bulk-extend-and-slice-views.md)・[D18](D18-unaligned-byte-word-load-store.md) の境界分析から起票） |
 | 承認 | 委任で決定（公開 API 名と配置先は下の「決定事項」の D1・D2。`Vec.resize` は D8 で対象外） |
@@ -53,7 +53,7 @@
 - D5: **`memcpy` の条件は `needs_drop` でないこと**（`__extend_slice` と同じ）。借用を持つが破棄の要らない要素（`ref i64` など）もビットの複製で正しいので `memcpy`、破棄の要る `Copy` 要素（`[i64]` など）は要素ごとの `clone_value`。
 - D6: **A31 の種は追加しない**。`__extend_from_within` は同じ `Vec` の要素を複製するだけで持ち主の借用の集合は変わらず、`push_*` は整数しか格納しない。`store_seed` の監査のコメントに両方を記録した。
 - D7: **効果**: `__extend_from_within` は B38（`alloc`＋範囲の `trap`）、`push_*` は `Vec.push_mut` と同じ B6（`alloc` だけ。確保の大きさのトラップは資源の枯渇で `trap` に数えない）。`push_*` は `@no_trap`・`@no_copy`・`@terminates` の関数から呼べ、`@no_alloc` は `E1031`。
-- D8: **`Vec.resize` と `Bytes.extend_lz_match` は追加しない**。どちらも受け入れ条件にない。`resize` の値埋めは、このチケットが避けたい事前の初期化そのもので、2 つの壁のどちらも解かない。重複する LZ77 の一致（`distance < length`）は、[D24](../D24-branchless-select-and-periodic-repeat-copy.md) が `Bytes.copy_within_repeat`（と `Vec` 版の `Bytes.extend_repeat_within`）として SIMD の周期展開つきで計画している。それまでは `extend_from_within` を最大 `distance` 個ずつ繰り返して呼べば正しい（文書と `tests/fixtures/vec_extend_words` の `lz_expand` に書いた）。
+- D8: **`Vec.resize` と `Bytes.extend_lz_match` は追加しない**。どちらも受け入れ条件にない。`resize` の値埋めは、このチケットが避けたい事前の初期化そのもので、2 つの壁のどちらも解かない。重複する LZ77 の一致（`distance < length`）は、[D24](D24-branchless-select-and-periodic-repeat-copy.md) が `Bytes.copy_within_repeat`（と `Vec` 版の `Bytes.extend_repeat_within`）として SIMD の周期展開つきで計画している。それまでは `extend_from_within` を最大 `distance` 個ずつ繰り返して呼べば正しい（文書と `tests/fixtures/vec_extend_words` の `lz_expand` に書いた）。
 - D9: **.NET との対応**: `tests/vec_dotnet.rs` の `MEMBERS` に `AddRange(GetRange(Int32, Int32))` の行（`extend_from_within`）を追加した（一時の `List<T>` を作らない同じ操作）。
 
 ## 設計
@@ -83,7 +83,7 @@
 ## 対象外
 
 - 利用者に未初期化スライスを生のまま渡す API や `unsafe set_len`。
-- `Vec.resize` と、重複する LZ77 の一致を 1 回で展開する関数（D8。[D24](../D24-branchless-select-and-periodic-repeat-copy.md)）。
+- `Vec.resize` と、重複する LZ77 の一致を 1 回で展開する関数（D8。[D24](D24-branchless-select-and-periodic-repeat-copy.md)）。
 
 ## 実装と検証（2026-12-07）
 

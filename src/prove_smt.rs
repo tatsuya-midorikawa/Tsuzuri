@@ -805,6 +805,16 @@ impl<'a> Translator<'a> {
                         Ok(Value::Bool(value.clone()))
                     }
                     (
+                        Builtin::IntSelect,
+                        [Value::Bool(cond), Value::Bits(a, width), Value::Bits(b, _)],
+                    ) => {
+                        let width = *width;
+                        Ok(Value::Bits(
+                            self.define(&sort(width), format!("(ite {cond} {a} {b})"), span)?,
+                            width,
+                        ))
+                    }
+                    (
                         Builtin::IntMin | Builtin::IntMax,
                         [Value::Bits(a, width), Value::Bits(b, _)],
                     ) => {

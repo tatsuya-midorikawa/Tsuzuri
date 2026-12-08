@@ -409,6 +409,7 @@ impl Builtin {
         Self::IntCheckedLcm,
         Self::IntDivFloor,
         Self::IntRemFloor,
+        Self::IntSelect,
         Self::BytesLoadU16Le,
         Self::BytesLoadU16Be,
         Self::BytesLoadU32Le,
@@ -427,6 +428,8 @@ impl Builtin {
         Self::BytesPushU32Be,
         Self::BytesPushU64Le,
         Self::BytesPushU64Be,
+        Self::BytesCopyWithinRepeat,
+        Self::BytesExtendRepeatWithin,
         Self::BytesFindByte,
         Self::BytesFindByteFrom,
         Self::BytesFindByte2,
@@ -977,6 +980,7 @@ impl Builtin {
             Self::IntCheckedLcm => "Int.checked_lcm",
             Self::IntDivFloor => "Int.div_floor",
             Self::IntRemFloor => "Int.rem_floor",
+            Self::IntSelect => "Int.select",
             Self::BytesLoadU16Le => "Bytes.load_u16_le",
             Self::BytesLoadU16Be => "Bytes.load_u16_be",
             Self::BytesLoadU32Le => "Bytes.load_u32_le",
@@ -995,6 +999,8 @@ impl Builtin {
             Self::BytesPushU32Be => "Bytes.push_u32_be",
             Self::BytesPushU64Le => "Bytes.push_u64_le",
             Self::BytesPushU64Be => "Bytes.push_u64_be",
+            Self::BytesCopyWithinRepeat => "Bytes.copy_within_repeat",
+            Self::BytesExtendRepeatWithin => "Bytes.extend_repeat_within",
             Self::BytesFindByte => "Bytes.find_byte",
             Self::BytesFindByteFrom => "Bytes.find_byte_from",
             Self::BytesFindByte2 => "Bytes.find_byte2",
@@ -2381,7 +2387,8 @@ impl Builtin {
             | Self::IntCheckedGcd
             | Self::IntCheckedLcm
             | Self::IntDivFloor
-            | Self::IntRemFloor => {
+            | Self::IntRemFloor
+            | Self::IntSelect => {
                 let parameters = match self {
                     Self::IntAbs
                     | Self::IntUnsignedAbs
@@ -2398,6 +2405,7 @@ impl Builtin {
                     | Self::IntWrappingPow
                     | Self::IntCheckedPow => vec![a(), Concrete(Type::I64)],
                     Self::IntClamp => vec![a(), a(), a()],
+                    Self::IntSelect => vec![Concrete(Type::Bool), a(), a()],
                     _ => vec![a(), a()],
                 };
                 let result = match self {
@@ -2493,6 +2501,37 @@ impl Builtin {
                     Vec::new(),
                 )
             }
+            // D24: LZ77 periodic overlapping repeat copy on an exclusive byte slice or appending onto `Vec<ubyte>`,
+            // with the written slice / vector last (D-59).
+            Self::BytesCopyWithinRepeat => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::BytesExtendRepeatWithin => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
             // D25: the bytes that are searched come last, after the start, the bytes or the needle that they look for.
             Self::BytesFindByte
             | Self::BytesFindByteFrom
@@ -3641,6 +3680,14 @@ impl Builtin {
             Self::BytesPushU64Be => (64, true),
             _ => return None,
         })
+    }
+
+    /// Whether this builtin is one of the D24 LZ77 periodic repeat-copy operations of `Bytes`.
+    pub(crate) fn is_bytes_repeat(self) -> bool {
+        matches!(
+            self,
+            Self::BytesCopyWithinRepeat | Self::BytesExtendRepeatWithin
+        )
     }
 
     /// Whether this builtin is one of the byte searches of `Bytes` (D25), which `src/llvm_bytes_search.rs` lowers.

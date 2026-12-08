@@ -120,6 +120,7 @@ impl FunctionEmitter<'_, '_> {
                 let high = self.value(format!("icmp {order}gt {ty} {value}, %arg2"));
                 self.value(format!("select i1 {high}, {ty} %arg2, {ty} {value}"))
             }
+            IntSelect => self.value(format!("select i1 %arg0, {ty} %arg1, {ty} %arg2")),
             IntAbs | IntUnsignedAbs => {
                 let negative = self.value(format!("icmp slt {ty} %arg0, 0"));
                 let negated = self.value(format!("sub {ty} 0, %arg0"));
@@ -432,6 +433,15 @@ impl FunctionEmitter<'_, '_> {
                 let ty = self.ty(&operand.ty);
                 let operand = self.expression(operand);
                 Some(self.value(format!("sub {ty} 0, {operand}")))
+            }
+            (Builtin::IntSelect, [cond, when_true, when_false]) => {
+                let ty = self.ty(&when_true.ty);
+                let cond = self.expression(cond);
+                let when_true = self.expression(when_true);
+                let when_false = self.expression(when_false);
+                Some(self.value(format!(
+                    "select i1 {cond}, {ty} {when_true}, {ty} {when_false}"
+                )))
             }
             (Builtin::BoolLikely | Builtin::BoolUnlikely, [operand]) => {
                 let operand = self.expression(operand);

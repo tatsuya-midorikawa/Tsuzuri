@@ -50,6 +50,497 @@ pub(super) fn emit_vec_grow_one(
     )
 }
 
+/// D24: Shared LZ77 periodic overlapping repeat-copy kernel `@tz.bytes.repeat_copy(ptr %dst, i64 %distance, i64 %count)`.
+/// Assumes `distance >= 1`, `count >= 0`, `[dst - distance, dst)` is readable/initialized, and `[dst, dst + count)` is
+/// writable; never reads outside `[dst - distance, dst + count)` and never overwrites past `dst + count`.
+pub(super) fn emit_bytes_repeat_copy(
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    use std::fmt::Write as _;
+    let swizzle_fn = if globals.wasm_simd128 {
+        Some("@llvm.wasm.swizzle")
+    } else if !globals.wasm && crate::target::current_platform().aarch64() {
+        Some("@llvm.aarch64.neon.tbl1.v16i8")
+    } else if !globals.wasm && crate::target::native_x86_simd() >= 1 {
+        Some("@llvm.x86.ssse3.pshuf.b.128")
+    } else {
+        None
+    };
+    let vector16 = !globals.wasm || globals.wasm_simd128;
+    let copy16 = |emitter: &mut FunctionEmitter<'_, '_>, dst: &str, src: &str| {
+        if vector16 {
+            let v = emitter.value(format!("load <16 x i8>, ptr {src}, align 1"));
+            emitter.instruction(format!("store <16 x i8> {v}, ptr {dst}, align 1"));
+        } else {
+            let lo = emitter.value(format!("load i64, ptr {src}, align 1"));
+            let src_hi = emitter.value(format!("getelementptr inbounds i8, ptr {src}, i64 8"));
+            let hi = emitter.value(format!("load i64, ptr {src_hi}, align 1"));
+            emitter.instruction(format!("store i64 {lo}, ptr {dst}, align 1"));
+            let dst_hi = emitter.value(format!("getelementptr inbounds i8, ptr {dst}, i64 8"));
+            emitter.instruction(format!("store i64 {hi}, ptr {dst_hi}, align 1"));
+        }
+    };
+    let write_small_from_buf =
+        |emitter: &mut FunctionEmitter<'_, '_>, buf: &str, dst: &str, rem: &str, done: &str| {
+            let b_8_15 = emitter.label();
+            let b_1_7 = emitter.label();
+            let b_4_7 = emitter.label();
+            let b_1_3 = emitter.label();
+            let b_2_3 = emitter.label();
+            let b_1 = emitter.label();
+            let ge8 = emitter.value(format!("icmp uge i64 {rem}, 8"));
+            emitter.branch(&ge8, &b_8_15, &b_1_7);
+            emitter.begin(&b_8_15);
+            let w0 = emitter.value(format!("load i64, ptr {buf}, align 16"));
+            let off = emitter.value(format!("sub i64 {rem}, 8"));
+            let s1 = emitter.value(format!("getelementptr inbounds i8, ptr {buf}, i64 {off}"));
+            let w1 = emitter.value(format!("load i64, ptr {s1}, align 1"));
+            emitter.instruction(format!("store i64 {w0}, ptr {dst}, align 1"));
+            let d1 = emitter.value(format!("getelementptr inbounds i8, ptr {dst}, i64 {off}"));
+            emitter.instruction(format!("store i64 {w1}, ptr {d1}, align 1"));
+            emitter.jump(done);
+            emitter.begin(&b_1_7);
+            let ge4 = emitter.value(format!("icmp uge i64 {rem}, 4"));
+            emitter.branch(&ge4, &b_4_7, &b_1_3);
+            emitter.begin(&b_4_7);
+            let w0 = emitter.value(format!("load i32, ptr {buf}, align 16"));
+            let off = emitter.value(format!("sub i64 {rem}, 4"));
+            let s1 = emitter.value(format!("getelementptr inbounds i8, ptr {buf}, i64 {off}"));
+            let w1 = emitter.value(format!("load i32, ptr {s1}, align 1"));
+            emitter.instruction(format!("store i32 {w0}, ptr {dst}, align 1"));
+            let d1 = emitter.value(format!("getelementptr inbounds i8, ptr {dst}, i64 {off}"));
+            emitter.instruction(format!("store i32 {w1}, ptr {d1}, align 1"));
+            emitter.jump(done);
+            emitter.begin(&b_1_3);
+            let ge2 = emitter.value(format!("icmp uge i64 {rem}, 2"));
+            emitter.branch(&ge2, &b_2_3, &b_1);
+            emitter.begin(&b_2_3);
+            let w0 = emitter.value(format!("load i16, ptr {buf}, align 16"));
+            let off = emitter.value(format!("sub i64 {rem}, 2"));
+            let s1 = emitter.value(format!("getelementptr inbounds i8, ptr {buf}, i64 {off}"));
+            let w1 = emitter.value(format!("load i16, ptr {s1}, align 1"));
+            emitter.instruction(format!("store i16 {w0}, ptr {dst}, align 1"));
+            let d1 = emitter.value(format!("getelementptr inbounds i8, ptr {dst}, i64 {off}"));
+            emitter.instruction(format!("store i16 {w1}, ptr {d1}, align 1"));
+            emitter.jump(done);
+            emitter.begin(&b_1);
+            let b0 = emitter.value(format!("load i8, ptr {buf}, align 16"));
+            emitter.instruction(format!("store i8 {b0}, ptr {dst}, align 1"));
+            emitter.jump(done);
+        };
+
+    let function = &module.functions[0];
+    let mut emitter = FunctionEmitter::new(
+        module,
+        function,
+        0,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    let ret_done = emitter.label();
+    let non_zero = emitter.label();
+    let non_overlap = emitter.label();
+    let overlap = emitter.label();
+    let rle_one = emitter.label();
+    let dist_gt1 = emitter.label();
+    let dist_ge16 = emitter.label();
+    let dist_2_15 = emitter.label();
+    let ge16_entry = emitter.label();
+
+    let is_zero = emitter.value("icmp eq i64 %arg2, 0");
+    emitter.branch(&is_zero, &ret_done, &non_zero);
+
+    emitter.begin(&non_zero);
+    let disjoint = emitter.value("icmp uge i64 %arg1, %arg2");
+    emitter.branch(&disjoint, &non_overlap, &overlap);
+
+    emitter.begin(&non_overlap);
+    let neg_d0 = emitter.value("sub i64 0, %arg1");
+    let src0 = emitter.value(format!(
+        "getelementptr inbounds i8, ptr %arg0, i64 {neg_d0}"
+    ));
+    let (width, bytes) = if emitter.globals.wasm && !emitter.globals.memory64 {
+        ("i32", emitter.value("trunc i64 %arg2 to i32"))
+    } else {
+        ("i64", "%arg2".to_owned())
+    };
+    emitter.intrinsics.insert(format!(
+        "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)"
+    ));
+    emitter.instruction(format!(
+        "call void @llvm.memcpy.p0.p0.{width}(ptr %arg0, ptr {src0}, {width} {bytes}, i1 false)"
+    ));
+    emitter.jump(&ret_done);
+
+    emitter.begin(&overlap);
+    let is_one = emitter.value("icmp eq i64 %arg1, 1");
+    emitter.branch(&is_one, &rle_one, &dist_gt1);
+
+    emitter.begin(&rle_one);
+    let prev = emitter.value("getelementptr inbounds i8, ptr %arg0, i64 -1");
+    let fill_byte = emitter.value(format!("load i8, ptr {prev}, align 1"));
+    emitter.memset_bytes("%arg0", &fill_byte, "%arg2");
+    emitter.jump(&ret_done);
+
+    emitter.begin(&dist_gt1);
+    let ge16 = emitter.value("icmp uge i64 %arg1, 16");
+    emitter.branch(&ge16, &dist_ge16, &dist_2_15);
+
+    emitter.begin(&dist_ge16);
+    let pred_dist_ge16 = emitter.block.clone();
+    emitter.jump(&ge16_entry);
+
+    emitter.begin(&dist_2_15);
+    let neg_d = emitter.value("sub i64 0, %arg1");
+    let src = emitter.value(format!("getelementptr inbounds i8, ptr %arg0, i64 {neg_d}"));
+    let seed_8_15 = emitter.label();
+    let seed_2_7 = emitter.label();
+    let seed_4_7 = emitter.label();
+    let seed_2_3 = emitter.label();
+    let seed_done = emitter.label();
+    let d_ge8 = emitter.value("icmp uge i64 %arg1, 8");
+    emitter.branch(&d_ge8, &seed_8_15, &seed_2_7);
+
+    emitter.begin(&seed_8_15);
+    let lo8 = emitter.value(format!("load i64, ptr {src}, align 1"));
+    let off8 = emitter.value("sub i64 %arg1, 8");
+    let p_hi8 = emitter.value(format!("getelementptr inbounds i8, ptr {src}, i64 {off8}"));
+    let raw_hi8 = emitter.value(format!("load i64, ptr {p_hi8}, align 1"));
+    let is8 = emitter.value("icmp eq i64 %arg1, 8");
+    let rem8 = emitter.value("sub i64 16, %arg1");
+    let safe8 = emitter.value(format!("select i1 {is8}, i64 0, i64 {rem8}"));
+    let sh8 = emitter.value(format!("shl i64 {safe8}, 3"));
+    let shr_hi8 = emitter.value(format!("lshr i64 {raw_hi8}, {sh8}"));
+    let hi8 = emitter.value(format!("select i1 {is8}, i64 0, i64 {shr_hi8}"));
+    let pred_8_15 = emitter.block.clone();
+    emitter.jump(&seed_done);
+
+    emitter.begin(&seed_2_7);
+    let d_ge4 = emitter.value("icmp uge i64 %arg1, 4");
+    emitter.branch(&d_ge4, &seed_4_7, &seed_2_3);
+
+    emitter.begin(&seed_4_7);
+    let lo4 = emitter.value(format!("load i32, ptr {src}, align 1"));
+    let off4 = emitter.value("sub i64 %arg1, 4");
+    let p_hi4 = emitter.value(format!("getelementptr inbounds i8, ptr {src}, i64 {off4}"));
+    let raw_hi4 = emitter.value(format!("load i32, ptr {p_hi4}, align 1"));
+    let is4 = emitter.value("icmp eq i64 %arg1, 4");
+    let rem4 = emitter.value("sub i64 8, %arg1");
+    let safe4 = emitter.value(format!("select i1 {is4}, i64 0, i64 {rem4}"));
+    let sh4_64 = emitter.value(format!("shl i64 {safe4}, 3"));
+    let sh4 = emitter.value(format!("trunc i64 {sh4_64} to i32"));
+    let shr_hi4 = emitter.value(format!("lshr i32 {raw_hi4}, {sh4}"));
+    let hi4 = emitter.value(format!("select i1 {is4}, i32 0, i32 {shr_hi4}"));
+    let lo4_64 = emitter.value(format!("zext i32 {lo4} to i64"));
+    let hi4_64 = emitter.value(format!("zext i32 {hi4} to i64"));
+    let hi4_up = emitter.value(format!("shl i64 {hi4_64}, 32"));
+    let w4_7 = emitter.value(format!("or i64 {lo4_64}, {hi4_up}"));
+    let pred_4_7 = emitter.block.clone();
+    emitter.jump(&seed_done);
+
+    emitter.begin(&seed_2_3);
+    let lo2 = emitter.value(format!("load i16, ptr {src}, align 1"));
+    let off2 = emitter.value("sub i64 %arg1, 1");
+    let p_last = emitter.value(format!("getelementptr inbounds i8, ptr {src}, i64 {off2}"));
+    let last_b = emitter.value(format!("load i8, ptr {p_last}, align 1"));
+    let lo2_64 = emitter.value(format!("zext i16 {lo2} to i64"));
+    let last_64 = emitter.value(format!("zext i8 {last_b} to i64"));
+    let last_up = emitter.value(format!("shl i64 {last_64}, 16"));
+    let w2_3 = emitter.value(format!("or i64 {lo2_64}, {last_up}"));
+    let pred_2_3 = emitter.block.clone();
+    emitter.jump(&seed_done);
+
+    emitter.begin(&seed_done);
+    let lo64 = emitter.value(format!(
+        "phi i64 [ {lo8}, %{pred_8_15} ], [ {w4_7}, %{pred_4_7} ], [ {w2_3}, %{pred_2_3} ]"
+    ));
+    let hi64 = emitter.value(format!(
+        "phi i64 [ {hi8}, %{pred_8_15} ], [ 0, %{pred_4_7} ], [ 0, %{pred_2_3} ]"
+    ));
+
+    let extra_ge16_pred: Option<(String, String, String, String)> = if let Some(swizzle) =
+        swizzle_fn
+    {
+        emitter
+            .intrinsics
+            .insert(format!("declare <16 x i8> {swizzle}(<16 x i8>, <16 x i8>)"));
+        let tbuf = emitter.fresh();
+        emitter
+            .allocas
+            .push(format!("{tbuf} = alloca [16 x i8], align 16"));
+        let v0 = emitter.value(format!("insertelement <2 x i64> poison, i64 {lo64}, i32 0"));
+        let v1 = emitter.value(format!("insertelement <2 x i64> {v0}, i64 {hi64}, i32 1"));
+        let seed_vec = emitter.value(format!("bitcast <2 x i64> {v1} to <16 x i8>"));
+        let mask_off = emitter.value("shl i64 %arg1, 4");
+        let mask_ptr = emitter.value(format!(
+            "getelementptr inbounds i8, ptr @tz.bytes.repeat_masks, i64 {mask_off}"
+        ));
+        let mask = emitter.value(format!("load <16 x i8>, ptr {mask_ptr}, align 16"));
+        let chunk0 = emitter.value(format!(
+            "call <16 x i8> {swizzle}(<16 x i8> {seed_vec}, <16 x i8> {mask})"
+        ));
+        let swiz_pre = emitter.label();
+        let swiz_loop = emitter.label();
+        let swiz_after = emitter.label();
+        let tail_write = emitter.label();
+        let short = emitter.value("icmp ult i64 %arg2, 16");
+        let pred_short = emitter.block.clone();
+        emitter.branch(&short, &tail_write, &swiz_pre);
+
+        emitter.begin(&swiz_pre);
+        let rot_ptr = emitter.value(format!(
+            "getelementptr inbounds i8, ptr @tz.bytes.repeat_rots, i64 {mask_off}"
+        ));
+        let rot = emitter.value(format!("load <16 x i8>, ptr {rot_ptr}, align 16"));
+        let pred_swiz_pre = emitter.block.clone();
+        emitter.jump(&swiz_loop);
+
+        emitter.begin(&swiz_loop);
+        let p_cur = emitter.fresh();
+        let rem_cur = emitter.fresh();
+        let chunk_cur = emitter.fresh();
+        let p_next = emitter.fresh();
+        let rem_next = emitter.fresh();
+        let chunk_next = emitter.fresh();
+        emitter.instruction(format!(
+            "{p_cur} = phi ptr [ %arg0, %{pred_swiz_pre} ], [ {p_next}, %{swiz_loop} ]"
+        ));
+        emitter.instruction(format!(
+            "{rem_cur} = phi i64 [ %arg2, %{pred_swiz_pre} ], [ {rem_next}, %{swiz_loop} ]"
+        ));
+        emitter.instruction(format!(
+            "{chunk_cur} = phi <16 x i8> [ {chunk0}, %{pred_swiz_pre} ], [ {chunk_next}, %{swiz_loop} ]"
+        ));
+        emitter.instruction(format!("store <16 x i8> {chunk_cur}, ptr {p_cur}, align 1"));
+        emitter.instruction(format!(
+            "{chunk_next} = call <16 x i8> {swizzle}(<16 x i8> {chunk_cur}, <16 x i8> {rot})"
+        ));
+        emitter.instruction(format!(
+            "{p_next} = getelementptr inbounds i8, ptr {p_cur}, i64 16"
+        ));
+        emitter.instruction(format!("{rem_next} = sub i64 {rem_cur}, 16"));
+        let more = emitter.value(format!("icmp uge i64 {rem_next}, 16"));
+        emitter.branch(&more, &swiz_loop, &swiz_after);
+
+        emitter.begin(&swiz_after);
+        let nz = emitter.value(format!("icmp ne i64 {rem_next}, 0"));
+        let pred_after = emitter.block.clone();
+        emitter.branch(&nz, &tail_write, &ret_done);
+
+        emitter.begin(&tail_write);
+        let tail_chunk = emitter.value(format!(
+            "phi <16 x i8> [ {chunk0}, %{pred_short} ], [ {chunk_next}, %{pred_after} ]"
+        ));
+        let tail_ptr = emitter.value(format!(
+            "phi ptr [ %arg0, %{pred_short} ], [ {p_next}, %{pred_after} ]"
+        ));
+        let tail_rem = emitter.value(format!(
+            "phi i64 [ %arg2, %{pred_short} ], [ {rem_next}, %{pred_after} ]"
+        ));
+        emitter.instruction(format!(
+            "store <16 x i8> {tail_chunk}, ptr {tbuf}, align 16"
+        ));
+        write_small_from_buf(&mut emitter, &tbuf, &tail_ptr, &tail_rem, &ret_done);
+        None
+    } else {
+        let pat = emitter.fresh();
+        emitter
+            .allocas
+            .push(format!("{pat} = alloca [48 x i8], align 16"));
+        emitter.instruction(format!("store i64 {lo64}, ptr {pat}, align 16"));
+        let pat8 = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 8"));
+        emitter.instruction(format!("store i64 {hi64}, ptr {pat8}, align 8"));
+
+        let dbl4 = emitter.label();
+        let after4 = emitter.label();
+        let lt4 = emitter.value("icmp ult i64 %arg1, 4");
+        let pred_a0 = emitter.block.clone();
+        emitter.branch(&lt4, &dbl4, &after4);
+        emitter.begin(&dbl4);
+        let v4 = emitter.value(format!("load i32, ptr {pat}, align 16"));
+        let pd1 = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 %arg1"));
+        emitter.instruction(format!("store i32 {v4}, ptr {pd1}, align 1"));
+        let d_a = emitter.value("shl i64 %arg1, 1");
+        let pred_a1 = emitter.block.clone();
+        emitter.jump(&after4);
+        emitter.begin(&after4);
+        let d1 = emitter.value(format!(
+            "phi i64 [ %arg1, %{pred_a0} ], [ {d_a}, %{pred_a1} ]"
+        ));
+
+        let dbl8 = emitter.label();
+        let after8 = emitter.label();
+        let lt8 = emitter.value(format!("icmp ult i64 {d1}, 8"));
+        let pred_b0 = emitter.block.clone();
+        emitter.branch(&lt8, &dbl8, &after8);
+        emitter.begin(&dbl8);
+        let v8 = emitter.value(format!("load i64, ptr {pat}, align 16"));
+        let pd2 = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 {d1}"));
+        emitter.instruction(format!("store i64 {v8}, ptr {pd2}, align 1"));
+        let d_b = emitter.value(format!("shl i64 {d1}, 1"));
+        let pred_b1 = emitter.block.clone();
+        emitter.jump(&after8);
+        emitter.begin(&after8);
+        let d2 = emitter.value(format!(
+            "phi i64 [ {d1}, %{pred_b0} ], [ {d_b}, %{pred_b1} ]"
+        ));
+
+        let pd3 = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 {d2}"));
+        copy16(&mut emitter, &pd3, &pat);
+        let period = emitter.value(format!("shl i64 {d2}, 1"));
+        let pext = emitter.value(format!(
+            "getelementptr inbounds i8, ptr {pat}, i64 {period}"
+        ));
+        copy16(&mut emitter, &pext, &pat);
+
+        let pat_small = emitter.label();
+        let pat_ge16 = emitter.label();
+        let pat_mid = emitter.label();
+        let pat_mid32 = emitter.label();
+        let pat_mid_tail = emitter.label();
+        let pat_mid_last = emitter.label();
+        let pat_long = emitter.label();
+        let short = emitter.value("icmp ult i64 %arg2, 16");
+        emitter.branch(&short, &pat_small, &pat_ge16);
+
+        emitter.begin(&pat_small);
+        write_small_from_buf(&mut emitter, &pat, "%arg0", "%arg2", &ret_done);
+
+        emitter.begin(&pat_ge16);
+        let lim = emitter.value(format!("add i64 {period}, 16"));
+        let mid = emitter.value(format!("icmp ule i64 %arg2, {lim}"));
+        emitter.branch(&mid, &pat_mid, &pat_long);
+
+        emitter.begin(&pat_mid);
+        copy16(&mut emitter, "%arg0", &pat);
+        let gt32 = emitter.value("icmp ugt i64 %arg2, 32");
+        emitter.branch(&gt32, &pat_mid32, &pat_mid_tail);
+
+        emitter.begin(&pat_mid32);
+        let pat16 = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 16"));
+        let dst16 = emitter.value("getelementptr inbounds i8, ptr %arg0, i64 16");
+        copy16(&mut emitter, &dst16, &pat16);
+        emitter.jump(&pat_mid_tail);
+
+        emitter.begin(&pat_mid_tail);
+        let gt16 = emitter.value("icmp ugt i64 %arg2, 16");
+        emitter.branch(&gt16, &pat_mid_last, &ret_done);
+
+        emitter.begin(&pat_mid_last);
+        let toff = emitter.value("sub i64 %arg2, 16");
+        let psrc = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 {toff}"));
+        let pdst = emitter.value(format!("getelementptr inbounds i8, ptr %arg0, i64 {toff}"));
+        copy16(&mut emitter, &pdst, &psrc);
+        emitter.jump(&ret_done);
+
+        emitter.begin(&pat_long);
+        copy16(&mut emitter, "%arg0", &pat);
+        let poff = emitter.value(format!("sub i64 {period}, 16"));
+        let psrc_p = emitter.value(format!("getelementptr inbounds i8, ptr {pat}, i64 {poff}"));
+        let pdst_p = emitter.value(format!("getelementptr inbounds i8, ptr %arg0, i64 {poff}"));
+        copy16(&mut emitter, &pdst_p, &psrc_p);
+        let start_p = emitter.value(format!(
+            "getelementptr inbounds i8, ptr %arg0, i64 {period}"
+        ));
+        let rem0 = emitter.value(format!("sub i64 %arg2, {period}"));
+        let pred_pat_long = emitter.block.clone();
+        emitter.jump(&ge16_entry);
+        Some((pred_pat_long, start_p, period, rem0))
+    };
+
+    emitter.begin(&ge16_entry);
+    let (init_p, step_dist, init_rem) =
+        if let Some((pred_long, start_p, period, rem0)) = extra_ge16_pred {
+            (
+                emitter.value(format!(
+                    "phi ptr [ %arg0, %{pred_dist_ge16} ], [ {start_p}, %{pred_long} ]"
+                )),
+                emitter.value(format!(
+                    "phi i64 [ %arg1, %{pred_dist_ge16} ], [ {period}, %{pred_long} ]"
+                )),
+                emitter.value(format!(
+                    "phi i64 [ %arg2, %{pred_dist_ge16} ], [ {rem0}, %{pred_long} ]"
+                )),
+            )
+        } else {
+            ("%arg0".to_owned(), "%arg1".to_owned(), "%arg2".to_owned())
+        };
+    let neg_step = emitter.value(format!("sub i64 0, {step_dist}"));
+    let ge16_loop = emitter.label();
+    let ge16_after = emitter.label();
+    let ge16_tail = emitter.label();
+    let pred_ge16_pre = emitter.block.clone();
+    emitter.jump(&ge16_loop);
+
+    emitter.begin(&ge16_loop);
+    let gp = emitter.fresh();
+    let grem = emitter.fresh();
+    let gp_next = emitter.fresh();
+    let grem_next = emitter.fresh();
+    emitter.instruction(format!(
+        "{gp} = phi ptr [ {init_p}, %{pred_ge16_pre} ], [ {gp_next}, %{ge16_loop} ]"
+    ));
+    emitter.instruction(format!(
+        "{grem} = phi i64 [ {init_rem}, %{pred_ge16_pre} ], [ {grem_next}, %{ge16_loop} ]"
+    ));
+    let gfrom = emitter.value(format!(
+        "getelementptr inbounds i8, ptr {gp}, i64 {neg_step}"
+    ));
+    copy16(&mut emitter, &gp, &gfrom);
+    emitter.instruction(format!(
+        "{gp_next} = getelementptr inbounds i8, ptr {gp}, i64 16"
+    ));
+    emitter.instruction(format!("{grem_next} = sub i64 {grem}, 16"));
+    let gmore = emitter.value(format!("icmp uge i64 {grem_next}, 16"));
+    emitter.branch(&gmore, &ge16_loop, &ge16_after);
+
+    emitter.begin(&ge16_after);
+    let gnz = emitter.value(format!("icmp ne i64 {grem_next}, 0"));
+    emitter.branch(&gnz, &ge16_tail, &ret_done);
+
+    emitter.begin(&ge16_tail);
+    let end = emitter.value("getelementptr inbounds i8, ptr %arg0, i64 %arg2");
+    let tdst = emitter.value(format!("getelementptr inbounds i8, ptr {end}, i64 -16"));
+    let tsrc = emitter.value(format!(
+        "getelementptr inbounds i8, ptr {tdst}, i64 {neg_step}"
+    ));
+    copy16(&mut emitter, &tdst, &tsrc);
+    emitter.jump(&ret_done);
+
+    emitter.begin(&ret_done);
+    emitter.instruction("ret void");
+
+    let mut out = String::new();
+    if swizzle_fn.is_some() {
+        let mut masks = String::with_capacity(256 * 3);
+        let mut rots = String::with_capacity(256 * 3);
+        for d in 0u8..16 {
+            for k in 0u8..16 {
+                let m = if d == 0 { 0 } else { k % d };
+                let r = if d == 0 { 0 } else { (16 + k) % d };
+                let _ = write!(masks, "\\{m:02X}");
+                let _ = write!(rots, "\\{r:02X}");
+            }
+        }
+        let _ = writeln!(
+            out,
+            "@tz.bytes.repeat_masks = private unnamed_addr constant [256 x i8] c\"{masks}\", align 16"
+        );
+        let _ = writeln!(
+            out,
+            "@tz.bytes.repeat_rots = private unnamed_addr constant [256 x i8] c\"{rots}\", align 16\n"
+        );
+    }
+    out.push_str(&emitter.auxiliary("void @tz.bytes.repeat_copy(ptr %arg0, i64 %arg1, i64 %arg2)"));
+    out
+}
+
 impl FunctionEmitter<'_, '_> {
     pub(super) fn string_buffer_builtin(
         &mut self,
@@ -1037,6 +1528,69 @@ impl FunctionEmitter<'_, '_> {
         let field = self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
         self.instruction(format!("store i64 {required}, ptr {field}"));
         "0".into()
+    }
+
+    /// `Bytes.copy_within_repeat` and `Bytes.extend_repeat_within` (D24): validates bounds once (`TrapKind::BoundsCheck`)
+    /// before modifying or reallocating anything, then invokes `@tz.bytes.repeat_copy`.
+    pub(super) fn bytes_repeat(&mut self, builtin: Builtin) -> String {
+        self.globals.bytes_repeat_copy = true;
+        match builtin {
+            Builtin::BytesCopyWithinRepeat => {
+                // (target_index, distance, count, bytes)
+                let length = self.value("extractvalue %tz.array %arg3, 1");
+                let dist_ok = self.value("icmp sge i64 %arg1, 1");
+                let count_fits = self.value(format!("icmp ule i64 %arg2, {length}"));
+                let room = self.value(format!("sub i64 {length}, %arg2"));
+                let target_fits = self.value(format!("icmp ule i64 %arg0, {room}"));
+                let target_after = self.value("icmp uge i64 %arg0, %arg1");
+                let ok1 = self.value(format!("and i1 {dist_ok}, {count_fits}"));
+                let ok2 = self.value(format!("and i1 {target_fits}, {target_after}"));
+                let valid = self.value(format!("and i1 {ok1}, {ok2}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let data = self.value("extractvalue %tz.array %arg3, 0");
+                let dst = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 %arg0"));
+                self.instruction(format!(
+                    "call void @tz.bytes.repeat_copy(ptr {dst}, i64 %arg1, i64 %arg2)"
+                ));
+                "0".into()
+            }
+            Builtin::BytesExtendRepeatWithin => {
+                // (distance, count, vec)
+                let value = self.value("load %tz.vec, ptr %arg2");
+                let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+                let dist_ok = self.value("icmp sge i64 %arg0, 1");
+                let dist_in = self.value(format!("icmp ule i64 %arg0, {length}"));
+                let count_ok = self.value("icmp sge i64 %arg1, 0");
+                let ok1 = self.value(format!("and i1 {dist_ok}, {dist_in}"));
+                let valid = self.value(format!("and i1 {ok1}, {count_ok}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let some = self.value("icmp ne i64 %arg1, 0");
+                let write = self.label();
+                let done = self.label();
+                self.branch(&some, &write, &done);
+                self.begin(&write);
+                let room = self.value(format!("sub i64 9223372036854775807, {length}"));
+                let fits = self.value(format!("icmp ule i64 %arg1, {room}"));
+                self.guard(&fits, TrapKind::AllocationSize);
+                let next_length = self.value(format!("add i64 {length}, %arg1"));
+                let byte = Type::Integer(8, false);
+                let grown = self.grow_vector(&byte, &value, &next_length);
+                let data = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+                let dst = self.value(format!(
+                    "getelementptr inbounds i8, ptr {data}, i64 {length}"
+                ));
+                self.instruction(format!(
+                    "call void @tz.bytes.repeat_copy(ptr {dst}, i64 %arg0, i64 %arg1)"
+                ));
+                let updated =
+                    self.value(format!("insertvalue %tz.vec {grown}, i64 {next_length}, 1"));
+                self.instruction(format!("store %tz.vec {updated}, ptr %arg2"));
+                self.jump(&done);
+                self.begin(&done);
+                "0".into()
+            }
+            _ => unreachable!("a Bytes repeat builtin"),
+        }
     }
 
     /// Copies `count` slots of `element` from `source` to `target` as bytes: with `llvm.memmove` when the two may

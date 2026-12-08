@@ -2349,6 +2349,9 @@ pub enum Builtin {
     IntCheckedLcm,
     IntDivFloor,
     IntRemFloor,
+    /// `Int.select :: Integer<'a> => bool -> 'a -> 'a -> 'a` (D24) eagerly evaluates `(cond, when_true, when_false)`
+    /// left-to-right and lowers directly to a single branchless LLVM `select` instruction.
+    IntSelect,
     /// `Bytes.load_u16_le :: i64 -> ref [ubyte] -> i16u` (D18) and the other loads read the `W` bytes from the
     /// position as an unsigned integer, in little-endian (`_le`) or big-endian (`_be`) order: one unaligned load
     /// after one check `W <= length && 0 <= position <= length - W` (`BoundsCheck`).
@@ -2375,6 +2378,12 @@ pub enum Builtin {
     BytesPushU32Be,
     BytesPushU64Le,
     BytesPushU64Be,
+    /// `Bytes.copy_within_repeat :: i64 -> i64 -> i64 -> ref mut [ubyte..] -> unit` and
+    /// `Bytes.extend_repeat_within :: i64 -> i64 -> ref mut Vec<ubyte> -> unit` (D24): LZ77 periodic overlapping
+    /// repeat copy with `memset` (`distance == 1`), `memcpy` (`distance >= count`), 16B SIMD table swizzle
+    /// (`2 <= distance < 16`), and 16B unaligned vector copy (`distance >= 16`) without wild-copy overrun.
+    BytesCopyWithinRepeat,
+    BytesExtendRepeatWithin,
     /// `Bytes.find_byte :: ubyte -> ref [ubyte] -> Maybe<i64>` (D25) and the other searches return the first (or,
     /// `rfind_*`, the last) position of the byte (`find_byte2`, `find_byte3`: of any of the bytes) or of the needle
     /// (`find_slice needle bytes`; an empty needle is at 0, or at the length for `rfind_slice`). Each scans the bytes

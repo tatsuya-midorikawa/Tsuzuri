@@ -4352,6 +4352,21 @@ impl<'a> Run<'a, '_> {
             });
             this.maybe_value(template, payload)
         };
+        if instance.builtin == IntSelect {
+            let [cond, when_true, when_false] =
+                <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let Some(TypedExprKind::Bool(flag)) = cond.as_expr().map(|e| &e.kind) else {
+                return Err(unsupported(span));
+            };
+            let Some(t) = when_true.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let Some(f) = when_false.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let chosen = if *flag { t } else { f };
+            return Ok(EvalValue::leaf(TypedExprKind::Int(chosen & m), template));
+        }
         let ints: Vec<u128> = arguments
             .iter()
             .map(|arg| arg.as_expr().and_then(integer))
