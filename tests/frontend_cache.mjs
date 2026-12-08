@@ -358,6 +358,102 @@ process.exitCode = result.status ?? 1;
       assert.equal(redRun.stdout, refRun.stdout);
     }
   }
+
+  // 12. PB34: alternating `check` (ContractMode::Check) and `build` (ContractMode::Off) with KG
+  // enabled keeps both mode-scoped `.tzg` records, stays in reduced analysis across native
+  // (-O0, -O3, -g) and wasm32 (-O0, -O3), and produces byte-identical IR and KG output.
+  const pb34Cache = join(pb28Root, "cache-pb34");
+  const readKg = (dir) => {
+    const entries = [];
+    const walk = (current, rel) => {
+      for (const name of readdirSync(current).sort()) {
+        if (name === ".tsuzuri-kg") continue;
+        const full = join(current, name);
+        const childRel = rel ? `${rel}/${name}` : name;
+        if (statSync(full).isDirectory()) walk(full, childRel);
+        else entries.push([childRel, readFileSync(full)]);
+      }
+    };
+    walk(dir, "");
+    return entries;
+  };
+  let pb34Seed = 10;
+  writePb28Main(pb34Seed++);
+  cli(["check", pb28App], {
+    overrides: { TSUZURI_CACHE_DIR: pb34Cache, TSUZURI_KG: "1", TSUZURI_KG_DIR: join(pb28Root, "kg-pb34-warm-check") },
+  });
+  writePb28Main(pb34Seed++);
+  cli(["build", pb28App, "-O0", "-o", join(pb28Root, `pb34-warm${exeSuffix}`)], {
+    overrides: { TSUZURI_CACHE_DIR: pb34Cache, TSUZURI_KG: "1", TSUZURI_KG_DIR: join(pb28Root, "kg-pb34-warm-build") },
+  });
+  const pb34Graphs = readdirSync(join(pb34Cache, "frontend")).filter(name => name.endsWith(".tzg")).sort();
+  assert.equal(pb34Graphs.length, 2, pb34Graphs.join(", "));
+  assert.ok(pb34Graphs.some(name => name.endsWith("-check.tzg")), pb34Graphs.join(", "));
+  assert.ok(pb34Graphs.some(name => name.endsWith("-off.tzg")), pb34Graphs.join(", "));
+
+  const pb34Cases = [
+    ["native-o0", ["-O0"], `pb34-native-o0${exeSuffix}`],
+    ["native-o3", ["-O3"], `pb34-native-o3${exeSuffix}`],
+    ["native-debug", ["-O0", "-g"], `pb34-native-debug${exeSuffix}`],
+    ["wasm32-o0", ["--target", "wasm32", "-O0"], "pb34-wasm32-o0.wasm"],
+    ["wasm32-o3", ["--target", "wasm32", "-O3"], "pb34-wasm32-o3.wasm"],
+  ];
+  for (const [label, extraArgs, artifactName] of pb34Cases) {
+    // Alternate to `check` with KG enabled.
+    writePb28Main(pb34Seed++);
+    const chkRefKg = join(pb28Root, `kg-pb34-${label}-chk-ref`);
+    const chkRedKg = join(pb28Root, `kg-pb34-${label}-chk-red`);
+    cli(["check", pb28App], {
+      overrides: { TSUZURI_CACHE_DIR: "", TSUZURI_KG: "1", TSUZURI_KG_DIR: chkRefKg },
+    });
+    const chkRed = cli(["check", pb28App], {
+      overrides: {
+        TSUZURI_CACHE_DIR: pb34Cache,
+        TSUZURI_KG: "1",
+        TSUZURI_KG_DIR: chkRedKg,
+        TSUZURI_TIME_PASSES: "1",
+      },
+    });
+    assert.match(chkRed.stderr, /"name":"summary-plan"/, `pb34 check before ${label}: expected reduced analysis`);
+    assert.doesNotMatch(chkRed.stderr, /"name":"parse"/, `pb34 check before ${label}: unexpected full parse`);
+    assert.deepEqual(readKg(chkRedKg), readKg(chkRefKg), `pb34 check KG before ${label}`);
+
+    // Alternate to `build` with KG enabled and verify both IR and KG match full uncached build.
+    writePb28Main(pb34Seed++);
+    const refIr = join(pb28Root, `pb34-${label}-ref.ll`);
+    const redIr = join(pb28Root, `pb34-${label}-red.ll`);
+    const refOut = join(pb28Root, `ref-${artifactName}`);
+    const redOut = join(pb28Root, `red-${artifactName}`);
+    const bldRefKg = join(pb28Root, `kg-pb34-${label}-bld-ref`);
+    const bldRedKg = join(pb28Root, `kg-pb34-${label}-bld-red`);
+    cli(["build", pb28App, ...extraArgs, "-o", refOut], {
+      overrides: {
+        TSUZURI_CACHE_DIR: "",
+        TSUZURI_KG: "1",
+        TSUZURI_KG_DIR: bldRefKg,
+        TSUZURI_CODEGEN_UNITS: "single",
+        TSUZURI_CLANG: spyClang,
+        PB28_REAL_CLANG: realClang,
+        PB28_IR_OUT: refIr,
+      },
+    });
+    const bldRed = cli(["build", pb28App, ...extraArgs, "-o", redOut], {
+      overrides: {
+        TSUZURI_CACHE_DIR: pb34Cache,
+        TSUZURI_KG: "1",
+        TSUZURI_KG_DIR: bldRedKg,
+        TSUZURI_CODEGEN_UNITS: "single",
+        TSUZURI_CLANG: spyClang,
+        PB28_REAL_CLANG: realClang,
+        PB28_IR_OUT: redIr,
+        TSUZURI_TIME_PASSES: "1",
+      },
+    });
+    assert.match(bldRed.stderr, /"name":"summary-plan"/, `pb34 build ${label}: expected reduced analysis`);
+    assert.doesNotMatch(bldRed.stderr, /"name":"parse"/, `pb34 build ${label}: unexpected full parse`);
+    same(refIr, redIr);
+    assert.deepEqual(readKg(bldRedKg), readKg(bldRefKg), `pb34 build KG ${label}`);
+  }
   console.log("frontend cache e2e: ok");
 } finally {
   rmSync(directory, { recursive: true, force: true });
