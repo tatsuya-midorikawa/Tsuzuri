@@ -1036,3 +1036,242 @@ test "utf16 and compact strings match exact units including mixed form" =
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// D27: `String.find`, `rfind`, `contains`, `split` and `replace` use SIMD packed-pair + Two-Way
+/// (`<8 x i16>` for UTF-16, `<16 x i8>` for compact Latin-1, `i64` SWAR on scalar WASM) with
+/// linear worst-case time, exact boundary behavior across lane widths, mixed UTF-16/Latin-1 forms,
+/// surrogate pairs, and `const def` evaluation.
+#[test]
+fn utf16_and_compact_simd_string_search_boundaries() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+
+    // Private primitives are restricted to std String and Regex.
+    rejects(
+        "let a = \"a\"\nlet b = \"ba\"\nString.__find_from 0 (ref a) (ref b)",
+        "E1022",
+    );
+    rejects(
+        "let a = \"a\"\nlet b = \"ba\"\nString.__rfind (ref a) (ref b)",
+        "E1022",
+    );
+    // Effect promises and `pure` hold on `String.find`, `rfind`, `contains`.
+    accepts(
+        "@no_alloc @no_copy @no_trap @terminates\n\
+         pure def has_both :: ref string -> ref string -> bool\n\
+         fn has_both needle text = String.contains needle text && Maybe.is_some (ref (String.rfind needle text))\n\
+         let text = \"Tsuzuri\"\nlet needle = \"zu\"\n\
+         if has_both (ref needle) (ref text) then 1 else 0",
+    );
+
+    let source = r#"
+def at :: Maybe<i64> -> i64
+fn at result = Maybe.default_value (-1) result
+
+export def probe_find :: ref string -> ref string -> i64
+fn probe_find needle text = at (String.find needle text) + at (String.rfind needle text)
+
+def naive_find :: ref string -> ref string -> i64
+fn naive_find needle text =
+    let mut i = 0
+    let mut res = -1
+    while i <= text.length - needle.length && res < 0 do
+        let mut j = 0
+        while j < needle.length && needle[j] == text[i + j] do j = j + 1
+        if j == needle.length then res = i
+        i = i + 1
+    res
+
+def naive_rfind :: ref string -> ref string -> i64
+fn naive_rfind needle text =
+    let mut i = text.length - needle.length
+    let mut res = -1
+    while i >= 0 && res < 0 do
+        let mut j = 0
+        while j < needle.length && needle[j] == text[i + j] do j = j + 1
+        if j == needle.length then res = i
+        i = i - 1
+    res
+
+test "SIMD lane boundaries 0..64 for ASCII, Japanese, and surrogate pairs" =
+    let mut ok = true
+    for len in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] do
+        let base_ascii = String.repeat len (ref "a")
+        let base_jp = String.repeat len (ref "あ")
+        let mut pos = 0
+        while pos <= len do
+            let left_a = Maybe.get (String.slice 0 pos (ref base_ascii))
+            let right_a = Maybe.get (String.slice pos len (ref base_ascii))
+            for needle in ["", "X", "XY", "XYZ", "XaaY"] do
+                let hay = clone_string (ref left_a) + clone_string (ref needle) + clone_string (ref right_a)
+                let ef = naive_find (ref needle) (ref hay)
+                let er = naive_rfind (ref needle) (ref hay)
+                if at (String.find (ref needle) (ref hay)) != ef then ok = false
+                if at (String.rfind (ref needle) (ref hay)) != er then ok = false
+                if String.contains (ref needle) (ref hay) != (ef >= 0) then ok = false
+            let left_j = Maybe.get (String.slice 0 pos (ref base_jp))
+            let right_j = Maybe.get (String.slice pos len (ref base_jp))
+            for needle in ["", "猫", "吾輩", "😀", "猫あ😀"] do
+                let hay = clone_string (ref left_j) + clone_string (ref needle) + clone_string (ref right_j)
+                let ef = naive_find (ref needle) (ref hay)
+                let er = naive_rfind (ref needle) (ref hay)
+                if at (String.find (ref needle) (ref hay)) != ef then ok = false
+                if at (String.rfind (ref needle) (ref hay)) != er then ok = false
+                if String.contains (ref needle) (ref hay) != (ef >= 0) then ok = false
+            pos = pos + (if len > 17 then 7 else 1)
+    Test.is_true ok
+
+test "mixed UTF-16 and compact Latin-1 forms, overlapping needles, and replace/split" =
+    let wide_src = "あ0123456789abcdef0123456789abcdefneedle0123456789abcdefあ"
+    let utf16_ascii_hay = Maybe.get (String.slice 1 (wide_src.length - 1) (ref wide_src))
+    let latin1_hay = "0123456789abcdef0123456789abcdefneedle0123456789abcdef"
+    let wide_needle_src = "あneedleあ"
+    let utf16_ascii_needle = Maybe.get (String.slice 1 7 (ref wide_needle_src))
+    let latin1_needle = "needle"
+    let wide_needle = "吾輩"
+    let single_wide_src = "あnあ"
+    let utf16_single_n = Maybe.get (String.slice 1 2 (ref single_wide_src))
+    let latin1_single_n = "n"
+    let mut ok = true
+    // All 4 combinations of (needle form, haystack form) agree.
+    ok = ok && at (String.find (ref latin1_needle) (ref latin1_hay)) == 32
+    ok = ok && at (String.find (ref utf16_ascii_needle) (ref latin1_hay)) == 32
+    ok = ok && at (String.find (ref latin1_needle) (ref utf16_ascii_hay)) == 32
+    ok = ok && at (String.find (ref utf16_ascii_needle) (ref utf16_ascii_hay)) == 32
+    ok = ok && at (String.rfind (ref latin1_needle) (ref latin1_hay)) == 32
+    ok = ok && at (String.rfind (ref utf16_ascii_needle) (ref latin1_hay)) == 32
+    ok = ok && at (String.rfind (ref latin1_needle) (ref utf16_ascii_hay)) == 32
+    ok = ok && at (String.rfind (ref utf16_ascii_needle) (ref utf16_ascii_hay)) == 32
+    ok = ok && at (String.find (ref utf16_single_n) (ref latin1_hay)) == 32
+    ok = ok && at (String.find (ref latin1_single_n) (ref utf16_ascii_hay)) == 32
+    ok = ok && at (String.rfind (ref utf16_single_n) (ref latin1_hay)) == 32
+    ok = ok && at (String.rfind (ref latin1_single_n) (ref utf16_ascii_hay)) == 32
+    // Non-Latin-1 needle cannot occur in Latin-1 haystack.
+    ok = ok && at (String.find (ref wide_needle) (ref latin1_hay)) == -1
+    ok = ok && at (String.rfind (ref wide_needle) (ref latin1_hay)) == -1
+    ok = ok && !String.contains (ref wide_needle) (ref latin1_hay)
+    // Overlapping needles, empty needle, needle longer than haystack.
+    let five = "aaaaa"
+    let two = "aa"
+    let aba = "aba"
+    let abababa = "abababa"
+    let long_needle = "aaaaaaaa"
+    ok = ok && at (String.find (ref two) (ref five)) == 0
+    ok = ok && at (String.rfind (ref two) (ref five)) == 3
+    ok = ok && at (String.find (ref aba) (ref abababa)) == 0
+    ok = ok && at (String.rfind (ref aba) (ref abababa)) == 4
+    ok = ok && at (String.find (ref long_needle) (ref five)) == -1
+    ok = ok && at (String.rfind (ref long_needle) (ref five)) == -1
+    ok = ok && String.replace (ref two) (ref "X") (ref five) == "XXa"
+    ok = ok && String.replace (ref "") (ref "-") (ref "ab") == "-a-b-"
+    ok = ok && String.replace (ref "missing") (ref "X") (ref five) == "aaaaa"
+    let parts = String.split (ref two) (ref five)
+    ok = ok && parts.length == 3 && parts[0] == "" && parts[1] == "" && parts[2] == "a"
+    Test.is_true ok
+
+test "periodic UTF-16 input takes linear time" =
+    let n = 1048576
+    let m = 131072
+    let hay = String.from_code_units (new [i16u](n, \index -> if index == n - 1 then 0x3044i16u else 0x3042i16u))
+    let needle = String.from_code_units (new [i16u](m, \index -> if index == m - 1 then 0x3044i16u else 0x3042i16u))
+    let missing = String.from_code_units (new [i16u](m, \index -> if index == m / 2 then 0x3044i16u else 0x3042i16u))
+    Test.is_true (at (String.find (ref needle) (ref hay)) == n - m && at (String.rfind (ref needle) (ref hay)) == n - m && at (String.find (ref missing) (ref hay)) == -1 && at (String.rfind (ref missing) (ref hay)) == -1)
+"#;
+
+    let module = analyze(source).unwrap();
+    // Verify vector IR emission (<8 x i16> in UTF-16, both <8 x i16> & <16 x i8> in compact, i64 SWAR on scalar WASM).
+    for (form, wasm, simd, has_v8i16, has_v16i8) in [
+        (StringForm::Utf16, false, false, true, false),
+        (StringForm::Utf16, true, false, false, false),
+        (StringForm::Utf16, true, true, true, false),
+        (StringForm::Compact, false, false, true, true),
+        (StringForm::Compact, true, false, false, false),
+        (StringForm::Compact, true, true, true, true),
+    ] {
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            wasm_simd128: simd,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = llvm::emit_with_strings(&module, options, form).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
+        let find_ir = function_body(&ir, "@tz.builtin.String.__find_from(");
+        assert_eq!(
+            find_ir.contains("<8 x i16>"),
+            has_v8i16,
+            "{form:?} wasm={wasm} simd={simd}"
+        );
+        assert_eq!(
+            find_ir.contains("<16 x i8>"),
+            has_v16i8,
+            "{form:?} wasm={wasm} simd={simd}"
+        );
+    }
+
+    // Run on native and WASM at -O0 and -O3 in default (UTF-16) mode.
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Run in TSUZURI_STRINGS=compact mode (native -O0/-O3 and WASM -O3).
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("d27-compact-string-search-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for args in [
+        &["test", "-O0"][..],
+        &["test", "-O3"][..],
+        &[
+            "test",
+            "--target",
+            "wasm32",
+            "--wasm-max-memory",
+            "64MiB",
+            "-O3",
+        ][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

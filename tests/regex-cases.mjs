@@ -153,6 +153,18 @@ export const matchCases = [
   { pattern: "[\\W\\d]+", js: `(?:${NW}|${D})+`, input: "ab1,2cd" },
   { pattern: "[^\\W]+", js: `${W}+`, input: "ab,cd" },
   { pattern: "\\D\\S\\W", js: `\\P{Nd}\\P{White_Space}${NW}`, input: "ab!1 c" },
+  // D27: Tier 0 prefilter, Japanese rare-byte anchor, greedy suffix run, multiline, and DFA-cap fallback cases.
+  { pattern: "Sherlock", input: "Mr. Sherlock Holmes and Sherlock" },
+  { pattern: "\\bHolmes\\b", js: `${B}Holmes${B}`, input: "Holmesian Holmes éHolmes Holmes", starts: [0, 1, 10, 17] },
+  { pattern: "Sherlock|Holmes|Watson|Irene|Adler", input: "Irene Adler met Sherlock Holmes and Watson" },
+  { pattern: "[ \\t]+", input: "a \t  b\tc  " },
+  { pattern: "[a-zA-Z]+ing", input: "ing bringing walking sing-along" },
+  { pattern: "吾輩は猫である", input: "夏目漱石の吾輩は猫であるを読む。吾輩は猫である" },
+  { pattern: "吾輩|猫|東京|大阪", input: "東京の猫と大阪の吾輩" },
+  { pattern: "a[^a]{0,30}b", input: "xxa12345b aaaaaab a" + "x".repeat(31) + "b" },
+  { pattern: "(?m)^Sherlock", js: `${BOL}Sherlock`, input: "xSherlock\nSherlock\r\nSherlock", starts: [0, 9, 10, 20] },
+  { pattern: "(\\w+)@(\\w+)", js: `(${W}+)@(${W}+)`, input: "@bad alice@example ! é@日本 bob@test", replacement: "${2}:${1}" },
+  { pattern: "[01]*1[01]{12}", input: "0000101010101010100" },
 ];
 
 // Rejected and accepted patterns: [pattern, kind or null, offset, message]. `repeat` builds a pattern from

@@ -9092,6 +9092,7 @@ fn emit_builtin(
             if builtin.bytes_word().is_some()
                 || builtin.bytes_push().is_some()
                 || builtin.is_bytes_search()
+                || builtin.is_string_search()
                 || builtin.is_bytes_write_ascii()
                 || builtin.is_byte_writer() =>
         {
@@ -9411,6 +9412,8 @@ fn emit_typed_builtin(
         emitter.bytes_push(instance.builtin)
     } else if instance.builtin.is_bytes_search() {
         emitter.bytes_search(instance.builtin, ty)
+    } else if instance.builtin.is_string_search() {
+        emitter.string_search(instance.builtin, ty)
     } else if instance.builtin.is_bytes_write_ascii() {
         emitter.bytes_write_ascii(instance.builtin)
     } else if instance.builtin.is_byte_writer() {

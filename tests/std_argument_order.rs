@@ -167,8 +167,14 @@ const MODULES: &[(&str, Kind)] = &[
     // Only operator extension instances; all `Rational.*` functions are compiler builtins.
     ("Rational", SingleArgument),
     ("ReceiveOnly", Exempt(BUILTIN_HANDLE)),
-    // `'s` is the text of the `*_text` functions, a `string` or a `utf8string` chosen by `RegexText`.
-    ("Regex", text(&["string", "utf8string", "'s"], &["text"])),
+    // `'s` is the text of the `*_text` functions (`string` or `utf8string`), `[]` is `[ubyte]` of `*_bytes`, and `Vec` is `output` of `*_into`.
+    (
+        "Regex",
+        text(
+            &["string", "utf8string", "'s", "[]", "Vec"],
+            &["text", "bytes", "output"],
+        ),
+    ),
     ("RegexText", text(&["'s"], &["text"])),
     ("Result", subject(&["Result"])),
     ("RwMutex", Exempt(BUILTIN_HANDLE)),
