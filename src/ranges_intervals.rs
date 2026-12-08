@@ -357,16 +357,36 @@ impl RangeFacts {
         module: &CheckedModule,
         expression: &TypedExpr,
     ) -> Interval {
-        if self.in_flow
-            && let Some(arr) = length_root(module, expression)
-            && self.length_stable(&arr)
-        {
-            let low = i128::from(self.min_length(&arr));
-            let high = self
-                .literal_length(&arr)
-                .map_or(i128::from(i64::MAX), i128::from)
-                .max(low);
-            return Interval::new(low, high);
+        if self.in_flow {
+            if let Some(arr) = length_root(module, expression)
+                && self.length_stable(&arr)
+            {
+                let low = i128::from(self.min_length(&arr));
+                let high = self
+                    .literal_length(&arr)
+                    .map_or(i128::from(i64::MAX), i128::from)
+                    .max(low);
+                return Interval::new(low, high);
+            }
+            let direct = match &expression.kind {
+                TypedExprKind::Length(inner) | TypedExprKind::StringLength(inner) => {
+                    direct_literal_length(inner)
+                }
+                TypedExprKind::Call(callee, arguments) if arguments.len() == 1 => {
+                    is_collection_length_callee(module, callee)
+                        .then(|| direct_literal_length(&arguments[0]))
+                        .flatten()
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                    is_collection_length_callee(module, callee)
+                        .then(|| direct_literal_length(argument))
+                        .flatten()
+                }
+                _ => None,
+            };
+            if let Some(len) = direct {
+                return Interval::point(i128::from(len));
+            }
         }
         Interval::new(0, i128::from(i64::MAX))
     }

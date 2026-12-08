@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [F12](../../_features/_completed/F12-bounds-check-elimination.md), [PR02](PR02-integer-ranges.md), [PR10](PR10-bounds-check-assert-mask-and-field-length.md), ([PR15](PR15-loop-slack-margin-bounds-proofs.md)) |
 | 後続 | – |
-| 関連 | [PR09](PR09-collection-length-nonnegative-facts.md), [PR14](../PR14-const-array-length-facts-and-static-indexing.md), [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
+| 関連 | [PR09](PR09-collection-length-nonnegative-facts.md), [PR14](PR14-const-array-length-facts-and-static-indexing.md), [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
 | 状態 | done（2026-12-08） |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現 DFA ループの境界検査分析と `src/ranges.rs`・`src/llvm/emitter_expr.rs` 精査から起票） |
 | 承認 | 不要（トラップの有無・種類・位置を一切変えない健全な証明規則と対象コレクションの拡張） |

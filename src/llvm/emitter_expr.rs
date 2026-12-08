@@ -1404,6 +1404,79 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         )
     }
 
+    /// PR14: when `expression` directly names a top-level `const` static array (`Static(id)`),
+    /// records its use and returns `Some((Some("@tz.static.<serial>.data"), len))` (`None` data
+    /// pointer for an empty constant array).
+    pub(in crate::llvm) fn static_array_data(
+        &mut self,
+        mut expression: &TypedExpr,
+    ) -> Option<(Option<String>, u64)> {
+        loop {
+            match &expression.kind {
+                TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner) => expression = inner,
+                TypedExprKind::Static(id) => {
+                    let value = &self.module.statics.get(id)?.value;
+                    let (Type::Array(_), TypedExprKind::Array(elements)) = (&value.ty, &value.kind)
+                    else {
+                        return None;
+                    };
+                    let len = u64::try_from(elements.len()).ok()?;
+                    self.globals.record_static(*id, self.module);
+                    let serial = self.globals.static_serial(*id);
+                    let data = (!elements.is_empty()).then(|| format!("@tz.static.{serial}.data"));
+                    return Some((data, len));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// PR14: addresses an element of a top-level `const` static array directly through its
+    /// `@tz.static.<serial>.data` global without building or `extractvalue`-ing `%tz.array`.
+    pub(in crate::llvm) fn static_indexed_pointer(
+        &mut self,
+        proven: bool,
+        ty: &Type,
+        data: Option<&str>,
+        len: u64,
+        index: &TypedExpr,
+    ) -> String {
+        let Type::Array(element) = ty else {
+            unreachable!("static array indexing requires an array type")
+        };
+        let len_str = len.to_string();
+        let position = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+            self.bound_value(index, &len_str)
+        } else {
+            self.expression(index)
+        };
+        if !proven {
+            let valid = self.value(format!("icmp ult i64 {position}, {len_str}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        }
+        match data {
+            Some(data) if self.globals.wasm && !self.globals.memory64 => {
+                // On 32-bit wasm32, LLVM 21's WebAssemblyFastISel (-O0) folds `@tz.static.*.data`
+                // into the load's memarg and requires a 32-bit pointer-width GEP index (`MAX_STATIC_BYTES`
+                // is 4 MiB, so every in-bounds index fits `i32`).
+                let idx32 = if position.parse::<u32>().is_ok_and(|v| v <= i32::MAX as u32) {
+                    position
+                } else {
+                    self.value(format!("trunc i64 {position} to i32"))
+                };
+                self.value(format!(
+                    "getelementptr inbounds {}, ptr {data}, i32 {idx32}",
+                    self.ty(element)
+                ))
+            }
+            Some(data) => self.element_pointer(element, data, &position),
+            None => "null".to_owned(),
+        }
+    }
+
     /// The operand for the static data of a constant, which it defines at its first use (D11
     /// Phase 2). A heap array's operand is its header, `{ ptr data, length }`, a constant that the
     /// code reads in place; any other value's is the address of its global.
@@ -2077,6 +2150,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Index(array, index) => {
                 let proven = self.ranges.index_in_bounds(array, index);
+                if let Some((data, len)) = self.static_array_data(array) {
+                    let Type::Array(element) = &array.ty else {
+                        unreachable!()
+                    };
+                    let pointer =
+                        self.static_indexed_pointer(proven, &array.ty, data.as_deref(), len, index);
+                    let extracted = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                    #[cfg(debug_assertions)]
+                    if element.is_copy(&self.module.types())
+                        && element.needs_drop(&self.module.types())
+                    {
+                        self.note_copy(expression);
+                    }
+                    return self.clone_value(element, &extracted);
+                }
                 let (value, frames) = self.read_operand(array);
                 let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                     let length =
@@ -2257,6 +2345,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Index(value, index) => {
                 let proven = self.ranges.index_in_bounds(value, index);
+                if let Some((data, len)) = self.static_array_data(value) {
+                    return self.static_indexed_pointer(
+                        proven,
+                        &value.ty,
+                        data.as_deref(),
+                        len,
+                        index,
+                    );
+                }
                 if let Some(reference) = Self::shared_array_deref(value) {
                     let array = self.expression_mode(reference, false);
                     let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {

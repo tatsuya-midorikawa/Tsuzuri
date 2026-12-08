@@ -2514,3 +2514,182 @@ assert.throws(() => exp.tz_vec_trunc_trap(1n), WebAssembly.RuntimeError);
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn pr14_const_array_bounds_traps_and_pb07_incremental_cache_stay_sound() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    // 1. Retained negative cases on a 256-element `const` table (`Table[256]`, `Table[x &&& 511]`)
+    // keep `TrapKind::BoundsCheck` sites and emit direct `icmp ult i64 %idx, 256` without
+    // `%tz.array` `extractvalue`.
+    const OOB_CONST: &str = r"const def make256 :: [ubyte]
+fn make256 = new [ubyte](256, \i -> (i &&& 255) as ubyte)
+
+const Table: [ubyte] = make256()
+
+export def at_256 :: own i64 -> i64
+fn at_256 seed = seed + (Table[256] as i64)
+
+export def mask_511 :: own i64 -> i64
+fn mask_511 x = Table[x &&& 511] as i64
+
+export def mask_255 :: own i64 -> i64
+fn mask_255 x = Table[x &&& 255] as i64
+";
+
+    let sites = sites_in(OOB_CONST, TrapKind::BoundsCheck, Some(Edition::E2028));
+    assert!(sites.iter().any(|s| s == "Table[256]"), "{sites:?}");
+    assert!(sites.iter().any(|s| s == "Table[x &&& 511]"), "{sites:?}");
+    assert!(!sites.iter().any(|s| s == "Table[x &&& 255]"), "{sites:?}");
+
+    for wasm in [false, true] {
+        let ir = emitted(OOB_CONST, wasm, Some(Edition::E2028)).ir;
+        let f_ok = function(&ir, "@tz.fn.Main.mask_255(");
+        assert!(!f_ok.contains("extractvalue %tz.array"), "{f_ok}");
+        assert!(!f_ok.contains("icmp ult i64"), "{f_ok}");
+        let f_bad = function(&ir, "@tz.fn.Main.mask_511(");
+        assert!(!f_bad.contains("extractvalue %tz.array"), "{f_bad}");
+        assert!(f_bad.contains("icmp ult i64 "), "{f_bad}");
+    }
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("pr14-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let wasm_dir = root.join("wasm");
+    let pb07_dir = root.join("pb07");
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    std::fs::create_dir_all(&pb07_dir).unwrap();
+    let cache = root.join("cache");
+
+    // 2. WASM -O0 / -O3 execution & trap verification.
+    let wasm_src = wasm_dir.join("Main.tz");
+    std::fs::write(&wasm_src, OOB_CONST).unwrap();
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const exp = new WebAssembly.Instance(mod).exports;
+assert.equal(exp.tz_mask_255(300n), 44n);
+assert.equal(exp.tz_mask_511(200n), 200n);
+assert.throws(() => exp.tz_at_256(0n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_mask_511(256n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_mask_511(511n), WebAssembly.RuntimeError);
+"#;
+    let runner_path = root.join("run_wasm.cjs");
+    std::fs::write(&runner_path, wasm_runner).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let wasm_out = root.join(format!("pr14{opt}.wasm"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--target", "wasm32", opt, "-o"])
+            .arg(&wasm_out)
+            .arg(&wasm_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("node")
+            .arg(&runner_path)
+            .arg(&wasm_out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 3. PB07 split codegen units (`-O0` native executable with shared `TSUZURI_CACHE_DIR`):
+    // shrinking `Tables.SlotTab` from 256 to 128 elements recompiles `Main` so `Tables.SlotTab[x &&& 255]`
+    // regains its bounds check and traps on `x = 200` without stale cached object reuse.
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let tables_256 = "const def build :: [ubyte]\nfn build = new [ubyte](256, \\i -> ((i + 10) &&& 255) as ubyte)\nconst SlotTab: [ubyte] = build()\n";
+    let tables_128 = "const def build :: [ubyte]\nfn build = new [ubyte](128, \\i -> ((i + 20) &&& 255) as ubyte)\nconst SlotTab: [ubyte] = build()\n";
+    let helper_mod = "def bonus :: i64 -> i64\nfn bonus x = x + 1\n";
+    let main_mod = "\
+def lookup :: i64 -> i64
+fn lookup x = (Tables.SlotTab[x &&& 255] as i64) + Helper.bonus 0
+
+def main :: own [string] -> i32
+fn main args =
+    let k = args.length - 1
+    let idx = if args[k] == \"high\" then 200 else 44
+    (lookup idx) as i32
+";
+    std::fs::write(pb07_dir.join("Tables.tz"), tables_256).unwrap();
+    std::fs::write(pb07_dir.join("Helper.tz"), helper_mod).unwrap();
+    std::fs::write(pb07_dir.join("Main.tz"), main_mod).unwrap();
+
+    let exe = root.join(format!("pb07_app{exe_suffix}"));
+    let build1 = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-O0", "-o"])
+        .arg(&exe)
+        .arg(pb07_dir.join("Main.tz"))
+        .env("TSUZURI_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        build1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build1.stderr)
+    );
+    assert_eq!(
+        Command::new(&exe)
+            .arg("high")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(211)
+    );
+    assert_eq!(
+        Command::new(&exe)
+            .arg("low")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(55)
+    );
+
+    // Shrink `Tables.SlotTab` to 128 elements and rebuild with the same warm PB07 cache.
+    std::fs::write(pb07_dir.join("Tables.tz"), tables_128).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let build2 = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", opt, "-o"])
+            .arg(&exe)
+            .arg(pb07_dir.join("Main.tz"))
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build2.status.success(),
+            "{opt}: {}",
+            String::from_utf8_lossy(&build2.stderr)
+        );
+        assert_eq!(
+            Command::new(&exe)
+                .arg("low")
+                .output()
+                .unwrap()
+                .status
+                .code(),
+            Some(65),
+            "{opt} updated element value"
+        );
+        let high = Command::new(&exe).arg("high").output().unwrap();
+        assert!(
+            !high.status.success() && high.status.code() != Some(211),
+            "{opt} must trap on index 200 >= 128 after shrinking const table: {:?}",
+            high.status
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
