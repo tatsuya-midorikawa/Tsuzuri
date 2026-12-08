@@ -276,6 +276,13 @@ impl State<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionStep {
+    Field(usize),
+    Case(usize),
+    Other,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     Consume,

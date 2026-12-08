@@ -66,7 +66,7 @@
 ## 設計
 
 1. [PR29](../../_perfs/_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) の SIMD バリデータ＋32-bit Shift-DFA を共通利用し、「SIMD で最初の不正 16/32B 窓まで一気にスキップ → その窓の先頭から Shift-DFA の `step` / `is_error` / `partial` で正確な `valid_up_to` と `error_len` を算出」する共通ランタイム関数 `@tz.utf8string.validate_detail(ptr, i64) -> { i64, i64 }` を設ける。
-2. `src/ownership/call_facts.rs` に、`Utf8String.validate` / `try_borrow` が引数 `bytes` の共有借用を結果（`Result` / `Maybe` 内の `ref utf8string` — 必要に応じて [A46](../A46-union-named-regions.md) の共用体 region または専用組み込み表現と連携）へ引き継ぐ規則を登録する。もし [A46](../A46-union-named-regions.md) 着手前に先行実装する場合は、`Maybe<ref utf8string>`（niche 最適化済みポインタ／長さ表現、`Array.try_findr` と同じ既存の `Maybe<ref T>` 仕組み）を Phase 1 として先行提供し、`Result<ref utf8string, Error>` または `(Maybe<ref utf8string> * Maybe<Error>)` の形を選べるようにする。
+2. `src/ownership/call_facts.rs` に、`Utf8String.validate` / `try_borrow` が引数 `bytes` の共有借用を結果（`Result` / `Maybe` 内の `ref utf8string` — 必要に応じて [A46](A46-union-named-regions.md) の共用体 region または専用組み込み表現と連携）へ引き継ぐ規則を登録する。もし [A46](A46-union-named-regions.md) 着手前に先行実装する場合は、`Maybe<ref utf8string>`（niche 最適化済みポインタ／長さ表現、`Array.try_findr` と同じ既存の `Maybe<ref T>` 仕組み）を Phase 1 として先行提供し、`Result<ref utf8string, Error>` または `(Maybe<ref utf8string> * Maybe<Error>)` の形を選べるようにする。
 3. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
 
 ## テスト計画

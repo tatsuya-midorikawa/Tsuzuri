@@ -1883,7 +1883,13 @@ fn add_items(
         }
         let (header, payloads) = fresh().least(|renaming| {
             let names = parameters(&declaration.parameters, renaming);
-            let header = format!("union {}{}", declaration.name.text, parameters_text(&names));
+            let regions = renaming.regions(&declaration.regions);
+            let header = format!(
+                "union {}{}{}",
+                declaration.name.text,
+                parameters_text(&names),
+                region_text(&regions)
+            );
             let payloads: Vec<String> = declaration
                 .cases
                 .iter()
@@ -1900,7 +1906,7 @@ fn add_items(
         let mut item = Item::new("union", qualified(&declaration.name.text), header)
             .documented(declaration.doc.as_ref());
         for (case, payload) in declaration.cases.iter().zip(payloads) {
-            item.members.push(Member::new(
+            let mut member = Member::new(
                 "case",
                 case.name.text.clone(),
                 format!(
@@ -1908,7 +1914,11 @@ fn add_items(
                     json_text(case.json.as_ref()),
                     case.name.text
                 ),
-            ));
+            );
+            member.contract = effective
+                .and_then(|resolved| resolved.contracts.get(&api_key(case.name.span)))
+                .cloned();
+            item.members.push(member);
         }
         item.derives = derives(&declaration.derives);
         add(item);
