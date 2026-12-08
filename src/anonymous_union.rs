@@ -57,6 +57,7 @@ pub(super) fn declarations() -> Vec<UnionDecl> {
                 parameters: (0..members)
                     .map(|parameter| generated(format!("$t{parameter}")))
                     .collect(),
+                regions: Vec::new(),
                 cases,
                 derives: Vec::new(),
             }

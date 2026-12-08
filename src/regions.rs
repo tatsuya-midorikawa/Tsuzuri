@@ -60,12 +60,19 @@ fn misplaced_quantifier(span: Span) -> Diagnostic {
     )
 }
 
+#[derive(Clone, Copy)]
+enum RegionSite {
+    Signature,
+    Field,
+    Case,
+}
+
 pub(super) fn reject_local(expression: &TypeExpr) -> Result<(), Diagnostic> {
     if has_regions(expression) {
         Err(failure(
             DiagnosticKind::NamedRegionInLocal,
             expression.span,
-            "named regions belong in function signatures or record declarations; let local borrows be inferred",
+            "named regions belong in function signatures, record declarations, or union declarations; let local borrows be inferred",
         ))
     } else {
         Ok(())
@@ -78,7 +85,7 @@ fn labels(
     module: &str,
     names: &Names,
     types: TypeContext<'_>,
-    field: bool,
+    site: RegionSite,
 ) -> Result<BTreeSet<String>, Diagnostic> {
     let mut labels = BTreeSet::new();
     let mut pending = vec![expression];
@@ -91,13 +98,14 @@ fn labels(
             ));
         }
         if let TypeExprKind::Regions(inner, regions) = &expression.kind {
-            // `slot_labels` takes a whole record with several regions; nested ones would mix regions.
-            let count = record_regions(inner, module, names, types);
-            if count >= 2 {
+            // `slot_labels` takes a whole record or union with several regions; nested ones would mix regions.
+            if let Some((kind, count)) = aggregate_regions(inner, module, names, types)
+                && count >= 2
+            {
                 return Err(if regions.len() == count {
-                    mixing(expression.span, field)
+                    mixing(expression.span, site)
                 } else {
-                    region_count_mismatch(expression.span, count)
+                    region_count_mismatch(expression.span, kind, count)
                 });
             }
             if regions.len() != 1 {
@@ -125,7 +133,7 @@ fn labels(
         pending.extend(children(expression));
     }
     if labels.len() > 1 {
-        return Err(mixing(expression.span, field));
+        return Err(mixing(expression.span, site));
     }
     Ok(labels)
 }
@@ -141,38 +149,47 @@ fn undeclared(region: &Ident) -> Diagnostic {
     )
 }
 
-fn mixing(span: Span, field: bool) -> Diagnostic {
+fn mixing(span: Span, site: RegionSite) -> Diagnostic {
     failure(
         DiagnosticKind::FieldMixesRegions,
         span,
-        if field {
-            "one field cannot mix distinct named regions; give each field one region or use a record type with several regions"
-        } else {
-            "one parameter or result cannot mix distinct named regions; use separate parameters"
+        match site {
+            RegionSite::Field => {
+                "one field cannot mix distinct named regions; give each field one region or use a record type with several regions"
+            }
+            RegionSite::Case => {
+                "one case cannot mix distinct named regions; give each case one region or use a record or union type with several regions"
+            }
+            RegionSite::Signature => {
+                "one parameter or result cannot mix distinct named regions; use separate parameters"
+            }
         },
     )
 }
 
-fn region_count_mismatch(span: Span, count: usize) -> Diagnostic {
+fn region_count_mismatch(span: Span, kind: &str, count: usize) -> Diagnostic {
     failure(
         DiagnosticKind::RegionCountMismatch,
         span,
         format!(
-            "the record declares {count} regions; write exactly {count} region names in declaration order"
+            "the {kind} declares {count} regions; write exactly {count} region names in declaration order"
         ),
     )
 }
 
-/// The region count of the record that `expression` names, or 0 when it names no record.
-fn record_regions(
+/// The kind and region count of the record or named union that `expression` names, if any.
+fn aggregate_regions(
     expression: &TypeExpr,
     module: &str,
     names: &Names,
     types: TypeContext<'_>,
-) -> usize {
+) -> Option<(&'static str, usize)> {
     match resolve_type(expression, module, names) {
-        Ok(Type::Record(id, _)) => types.records[id].region_count,
-        _ => 0,
+        Ok(Type::Record(id, _)) => Some(("record", types.records[id].region_count)),
+        Ok(Type::Union(id, _)) if !types.unions[id].is_anonymous() => {
+            Some(("union", types.unions[id].region_count))
+        }
+        _ => None,
     }
 }
 
@@ -198,7 +215,7 @@ fn target_form(expression: &TypeExpr) -> Option<(&Ident, &TypeExpr)> {
 }
 
 /// The region names of each region slot of a value of the type: one slot per region of a
-/// record with several regions applied directly, otherwise one slot. With `targets`, a
+/// record or union with several regions applied directly, otherwise one slot. With `targets`, a
 /// reference with a named target region has a second slot for the target's borrows (A13).
 fn slot_labels(
     expression: &TypeExpr,
@@ -206,15 +223,16 @@ fn slot_labels(
     module: &str,
     names: &Names,
     types: TypeContext<'_>,
-    field: bool,
+    site: RegionSite,
     targets: bool,
 ) -> Result<Vec<BTreeSet<String>>, Diagnostic> {
     if let TypeExprKind::Regions(inner, regions) = &expression.kind
         && regions.len() >= 2
-        && regions.len() == record_regions(inner, module, names, types)
+        && aggregate_regions(inner, module, names, types)
+            .is_some_and(|(_, count)| regions.len() == count)
     {
         if has_regions(inner) {
-            return Err(mixing(expression.span, field));
+            return Err(mixing(expression.span, site));
         }
         return regions
             .iter()
@@ -228,10 +246,10 @@ fn slot_labels(
             .collect();
     }
     if targets && let Some((region, target)) = target_form(expression) {
-        return target_labels(region, target, declared, module, names, types, field);
+        return target_labels(region, target, declared, module, names, types, site);
     }
     Ok(vec![labels(
-        expression, declared, module, names, types, field,
+        expression, declared, module, names, types, site,
     )?])
 }
 
@@ -244,12 +262,12 @@ fn target_labels(
     module: &str,
     names: &Names,
     types: TypeContext<'_>,
-    field: bool,
+    site: RegionSite,
 ) -> Result<Vec<BTreeSet<String>>, Diagnostic> {
     if !declared.contains(&region.text) {
         return Err(undeclared(region));
     }
-    let inner = labels(target, declared, module, names, types, field)?;
+    let inner = labels(target, declared, module, names, types, site)?;
     if resolve_type(target, module, names)?.reaches_exclusive(&types) {
         return Err(failure(
             DiagnosticKind::ExclusiveBorrowBehindRegion,
@@ -260,14 +278,42 @@ fn target_labels(
     Ok(vec![BTreeSet::from([region.text.clone()]), inner])
 }
 
-/// The region layout of a record declaration (A12, A13).
+/// The region layout of a record or union declaration (A12, A13, A46).
 pub(super) struct RecordRegions {
     pub count: usize,
-    /// With several regions, the region mask of each slot of each field.
+    /// With several regions, the region mask of each slot of each field or case.
     pub fields: Vec<Vec<RegionMask>>,
-    /// With several regions, the region of the target's borrows of each field written
-    /// `ref {r} T {s}`, and 0 for the other fields.
+    /// With several regions, the region of the target's borrows of each field or case written
+    /// `ref {r} T {s}`, and 0 for the others.
     pub targets: Vec<RegionMask>,
+}
+
+fn member_region_masks(
+    ty: &TypeExpr,
+    all: RegionMask,
+    bit: impl Fn(&str) -> RegionMask,
+    target: &mut RegionMask,
+) -> Vec<RegionMask> {
+    if let TypeExprKind::Regions(_, names) = &ty.kind
+        && names.len() >= 2
+    {
+        return names.iter().map(|name| bit(&name.text)).collect();
+    }
+    if let Some((region, inner)) = target_form(ty) {
+        if let TypeExprKind::Regions(_, names) = &inner.kind {
+            *target = names.iter().fold(0, |mask, name| mask | bit(&name.text));
+        }
+        return vec![bit(&region.text)];
+    }
+    let mut mask = 0;
+    let mut pending = vec![ty];
+    while let Some(expression) = pending.pop() {
+        if let TypeExprKind::Regions(_, names) = &expression.kind {
+            mask = names.iter().fold(mask, |mask, name| mask | bit(&name.text));
+        }
+        pending.extend(children(expression));
+    }
+    vec![if mask == 0 { all } else { mask }]
 }
 
 /// The region count of a record and, with several regions, the region mask of each slot of
@@ -305,27 +351,52 @@ pub(super) fn field_regions(record: &RecordDecl) -> Result<RecordRegions, Diagno
         .fields
         .iter()
         .zip(&mut targets)
-        .map(|(field, target)| {
-            if let TypeExprKind::Regions(_, names) = &field.ty.kind
-                && names.len() >= 2
-            {
-                return names.iter().map(|name| bit(&name.text)).collect();
-            }
-            if let Some((region, inner)) = target_form(&field.ty) {
-                if let TypeExprKind::Regions(_, names) = &inner.kind {
-                    *target = names.iter().fold(0, |mask, name| mask | bit(&name.text));
-                }
-                return vec![bit(&region.text)];
-            }
-            let mut mask = 0;
-            let mut pending = vec![&field.ty];
-            while let Some(expression) = pending.pop() {
-                if let TypeExprKind::Regions(_, names) = &expression.kind {
-                    mask = names.iter().fold(mask, |mask, name| mask | bit(&name.text));
-                }
-                pending.extend(children(expression));
-            }
-            vec![if mask == 0 { all } else { mask }]
+        .map(|(field, target)| member_region_masks(&field.ty, all, bit, target))
+        .collect();
+    Ok(RecordRegions {
+        count,
+        fields,
+        targets,
+    })
+}
+
+/// The region count of a union and, with several regions, the region mask of each slot of
+/// each case payload (A46). Payloadless cases have an empty mask list.
+pub(super) fn union_regions(union: &UnionDecl) -> Result<RecordRegions, Diagnostic> {
+    let count = union.regions.len();
+    if count > MAX_RECORD_REGIONS {
+        return Err(Diagnostic::of(
+            DiagnosticKind::TooManyRecordRegions,
+            format!(
+                "too many regions in union '{}'; declare at most {MAX_RECORD_REGIONS} and share one region among borrows with the same lifetime",
+                union.name.text
+            ),
+            union.regions[MAX_RECORD_REGIONS].span,
+        ));
+    }
+    if count < 2 {
+        return Ok(RecordRegions {
+            count,
+            fields: Vec::new(),
+            targets: Vec::new(),
+        });
+    }
+    let all = ((1u32 << count) - 1) as RegionMask;
+    let bit = |name: &str| {
+        union
+            .regions
+            .iter()
+            .position(|region| region.text == name)
+            .map_or(all, |index| 1 << index)
+    };
+    let mut targets = vec![0; union.cases.len()];
+    let fields = union
+        .cases
+        .iter()
+        .zip(&mut targets)
+        .map(|(case, target)| match &case.payload {
+            Some(ty) => member_region_masks(ty, all, bit, target),
+            None => Vec::new(),
         })
         .collect();
     Ok(RecordRegions {
@@ -349,7 +420,11 @@ fn check_used(regions: &[Ident], used: &BTreeSet<String>) -> Result<(), Diagnost
     Ok(())
 }
 
-/// A13: an exclusive borrow field and a field of a record with exclusive regions name their regions.
+const EXAMPLE_REGION_NAMES: [&str; MAX_RECORD_REGIONS] = [
+    "r", "s", "t", "u", "v", "w", "x", "y", "z", "a", "b", "c", "d", "e", "f", "g",
+];
+
+/// A13 / A46: an exclusive borrow field and a field of a record or union with exclusive regions name their regions.
 fn exclusive_field_regions(
     field: &Parameter,
     ty: &Type,
@@ -368,9 +443,6 @@ fn exclusive_field_regions(
             ),
         )),
         Type::Record(id, _) if types.records[*id].exclusive_regions != 0 => {
-            const NAMES: [&str; MAX_RECORD_REGIONS] = [
-                "r", "s", "t", "u", "v", "w", "x", "y", "z", "a", "b", "c", "d", "e", "f", "g",
-            ];
             let inner = &types.records[*id];
             let record = inner.name.rsplit('.').next().unwrap_or(&inner.name);
             Err(failure(
@@ -378,7 +450,66 @@ fn exclusive_field_regions(
                 field.ty.span,
                 format!(
                     "field '{name}' stores an exclusive borrow inside record '{record}'; apply its regions, for example '{record} {{{}}}'",
-                    NAMES[..inner.region_count.max(1)].join(" ")
+                    EXAMPLE_REGION_NAMES[..inner.region_count.max(1)].join(" ")
+                ),
+            ))
+        }
+        Type::Union(id, _) if types.unions[*id].exclusive_regions != 0 => {
+            let inner = &types.unions[*id];
+            let union = inner.name.rsplit('.').next().unwrap_or(&inner.name);
+            Err(failure(
+                DiagnosticKind::ExclusiveFieldRegionsMissing,
+                field.ty.span,
+                format!(
+                    "field '{name}' stores an exclusive borrow inside union '{union}'; apply its regions, for example '{union} {{{}}}'",
+                    EXAMPLE_REGION_NAMES[..inner.region_count.max(1)].join(" ")
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A46: an exclusive borrow case payload and a payload of a record or union with exclusive regions name their regions.
+fn exclusive_case_regions(
+    case: &UnionCaseDecl,
+    payload: &TypeExpr,
+    ty: &Type,
+    types: TypeContext<'_>,
+) -> Result<(), Diagnostic> {
+    if matches!(payload.kind, TypeExprKind::Regions(..)) {
+        return Ok(());
+    }
+    let name = &case.name.text;
+    match ty {
+        Type::Reference(_, true) => Err(failure(
+            DiagnosticKind::ExclusiveFieldWithoutRegion,
+            payload.span,
+            format!(
+                "exclusive borrow payload of case '{name}' needs a named region; declare one after the union name and write 'ref mut {{r}} T'"
+            ),
+        )),
+        Type::Record(id, _) if types.records[*id].exclusive_regions != 0 => {
+            let inner = &types.records[*id];
+            let record = inner.name.rsplit('.').next().unwrap_or(&inner.name);
+            Err(failure(
+                DiagnosticKind::ExclusiveFieldRegionsMissing,
+                payload.span,
+                format!(
+                    "case '{name}' stores an exclusive borrow inside record '{record}'; apply its regions, for example '{record} {{{}}}'",
+                    EXAMPLE_REGION_NAMES[..inner.region_count.max(1)].join(" ")
+                ),
+            ))
+        }
+        Type::Union(id, _) if types.unions[*id].exclusive_regions != 0 => {
+            let inner = &types.unions[*id];
+            let union = inner.name.rsplit('.').next().unwrap_or(&inner.name);
+            Err(failure(
+                DiagnosticKind::ExclusiveFieldRegionsMissing,
+                payload.span,
+                format!(
+                    "case '{name}' stores an exclusive borrow inside union '{union}'; apply its regions, for example '{union} {{{}}}'",
+                    EXAMPLE_REGION_NAMES[..inner.region_count.max(1)].join(" ")
                 ),
             ))
         }
@@ -435,13 +566,59 @@ fn exclusive_positions(
     Ok(())
 }
 
+/// A46: within any single union case, each exclusive region of the union may appear at most once;
+/// distinct cases are mutually exclusive alternatives and may share an exclusive region.
+fn exclusive_case_positions(union: &UnionDecl, checked: &CheckedUnion) -> Result<(), Diagnostic> {
+    if checked.exclusive_regions == 0 {
+        return Ok(());
+    }
+    for case in &union.cases {
+        let Some(payload) = &case.payload else {
+            continue;
+        };
+        let mut seen: RegionMask = 0;
+        let mut regions = Vec::new();
+        let mut pending = vec![payload];
+        while let Some(expression) = pending.pop() {
+            if let TypeExprKind::Regions(_, names) = &expression.kind {
+                regions.extend(names.iter().filter_map(|name| {
+                    union
+                        .regions
+                        .iter()
+                        .position(|region| region.text == name.text)
+                }));
+            }
+            pending.extend(children(expression));
+        }
+        for region in regions {
+            let bit: RegionMask = 1 << region;
+            if checked.exclusive_regions & bit == 0 {
+                continue;
+            }
+            if seen & bit != 0 {
+                return Err(failure(
+                    DiagnosticKind::ExclusiveRegionReused,
+                    payload.span,
+                    format!(
+                        "region '{}' belongs to an exclusive borrow, so only one position in case '{}' may use it; declare a separate region",
+                        union.regions[region].text, case.name.text
+                    ),
+                ));
+            }
+            seen |= bit;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_modules(
     modules: &[ModuleInput<'_>],
     names: &Names,
     types: TypeContext<'_>,
 ) -> Result<(), Diagnostic> {
-    // Records follow the declaration order of `modules`, as `check_modules_collect` built them.
+    // Records and user unions follow the declaration order of `modules`, as `check_modules_collect` built them.
     let mut checked = types.records.iter();
+    let mut checked_unions = types.unions.iter();
     for module in modules {
         for record in &module.program.records {
             let checked = checked.next().expect("one checked record per declaration");
@@ -456,11 +633,18 @@ pub(super) fn validate_modules(
                 if has_quantifier(&field.ty) {
                     return Err(misplaced_quantifier(field.ty.span));
                 }
-                let found: BTreeSet<_> =
-                    slot_labels(&field.ty, &declared, module.name, names, types, true, true)?
-                        .into_iter()
-                        .flatten()
-                        .collect();
+                let found: BTreeSet<_> = slot_labels(
+                    &field.ty,
+                    &declared,
+                    module.name,
+                    names,
+                    types,
+                    RegionSite::Field,
+                    true,
+                )?
+                .into_iter()
+                .flatten()
+                .collect();
                 if record.regions.len() >= 2
                     && found.is_empty()
                     && resolve_type(&field.ty, module.name, names)?
@@ -487,11 +671,53 @@ pub(super) fn validate_modules(
             reject_local(&constant.ty)?;
         }
         for union in &module.program.unions {
-            for case in &union.cases {
-                if let Some(payload) = &case.payload {
-                    reject_local(payload)?;
+            let checked = checked_unions
+                .next()
+                .expect("one checked union per declaration");
+            let declared = union
+                .regions
+                .iter()
+                .map(|region| region.text.clone())
+                .collect();
+            let mut used = BTreeSet::new();
+            for (case, (_, ty)) in union.cases.iter().zip(&checked.cases) {
+                let Some(payload) = &case.payload else {
+                    continue;
+                };
+                let ty = ty.as_ref().expect("case with payload has a type");
+                exclusive_case_regions(case, payload, ty, types)?;
+                if has_quantifier(payload) {
+                    return Err(misplaced_quantifier(payload.span));
                 }
+                let found: BTreeSet<_> = slot_labels(
+                    payload,
+                    &declared,
+                    module.name,
+                    names,
+                    types,
+                    RegionSite::Case,
+                    true,
+                )?
+                .into_iter()
+                .flatten()
+                .collect();
+                if union.regions.len() >= 2
+                    && found.is_empty()
+                    && resolve_type(payload, module.name, names)?.contains_stored_reference(&types)
+                {
+                    return Err(failure(
+                        DiagnosticKind::BorrowFieldWithoutRegion,
+                        payload.span,
+                        format!(
+                            "case '{}' stores a borrow without a region; name one of the union's regions in its payload type, for example 'ref {{r}} T'",
+                            case.name.text
+                        ),
+                    ));
+                }
+                used.extend(found);
             }
+            check_used(&union.regions, &used)?;
+            exclusive_case_positions(union, checked)?;
         }
         for class in &module.program.classes {
             for method in &class.methods {
@@ -559,14 +785,30 @@ pub(super) fn contract_parts(
         if has_quantifier(&parameter.ty) {
             return Err(misplaced_quantifier(parameter.ty.span));
         }
-        let input = slot_labels(&parameter.ty, &declared, module, names, types, false, true)?;
+        let input = slot_labels(
+            &parameter.ty,
+            &declared,
+            module,
+            names,
+            types,
+            RegionSite::Signature,
+            true,
+        )?;
         used.extend(input.iter().flatten().cloned());
         inputs.push(input);
     }
     if has_quantifier(result_expr) {
         return Err(misplaced_quantifier(result_expr.span));
     }
-    let result = slot_labels(result_expr, &declared, module, names, types, false, true)?;
+    let result = slot_labels(
+        result_expr,
+        &declared,
+        module,
+        names,
+        types,
+        RegionSite::Signature,
+        true,
+    )?;
     used.extend(result.iter().flatten().cloned());
     check_used(regions, &used)?;
     let slots = (!regions.is_empty())
@@ -583,7 +825,7 @@ pub(super) fn contract_parts(
         })
         .transpose()?;
     Ok(Contracts {
-        result: result_sources(result_expr, &inputs, &result)?,
+        result: result_sources(result_expr, module, names, types, &inputs, &result)?,
         callbacks,
         slots,
     })
@@ -638,16 +880,83 @@ fn region_slots(
     Ok(slots)
 }
 
+/// Whether every borrow-capable part of `expression` is covered by an explicit `Regions`
+/// annotation, allowing composite result types such as `Maybe<(RespView {r} * i64)>` or
+/// `Result<RespView {r}, DecodeError>` when every non-annotated leaf is borrow-free and concrete.
+fn wholly_annotated(
+    expression: &TypeExpr,
+    module: &str,
+    names: &Names,
+    types: TypeContext<'_>,
+) -> Result<bool, Diagnostic> {
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
+        match &expression.kind {
+            TypeExprKind::Regions(..) => continue,
+            TypeExprKind::Tuple(elements) => pending.extend(elements),
+            TypeExprKind::Array(inner)
+            | TypeExprKind::List(inner)
+            | TypeExprKind::FixedArray(inner, _) => pending.push(inner),
+            TypeExprKind::Apply(_, arguments) => {
+                let ty = resolve_type(expression, module, names)?;
+                let direct = |resolved: &[Type]| {
+                    resolved.len() == arguments.len()
+                        && arguments
+                            .iter()
+                            .zip(resolved)
+                            .all(|(arg, res)| resolve_type(arg, module, names).as_ref() == Ok(res))
+                };
+                let shell_clean = match &ty {
+                    Type::Vec(inner) | Type::Shared(inner, _) => {
+                        arguments.len() == 1
+                            && resolve_type(&arguments[0], module, names).as_ref()
+                                == Ok(inner.as_ref())
+                    }
+                    Type::Record(id, resolved) => {
+                        let count = types.records[*id].parameters.len();
+                        count == arguments.len()
+                            && direct(resolved)
+                            && !Type::Record(*id, vec![Type::Unit; count].into())
+                                .carries_loans(&types)
+                    }
+                    Type::Union(id, resolved) if !types.unions[*id].is_anonymous() => {
+                        let count = types.unions[*id].parameters.len();
+                        count == arguments.len()
+                            && direct(resolved)
+                            && !Type::Union(*id, vec![Type::Unit; count].into())
+                                .carries_loans(&types)
+                    }
+                    _ => false,
+                };
+                if !shell_clean {
+                    return Ok(false);
+                }
+                pending.extend(arguments);
+            }
+            _ => {
+                let ty = resolve_type(expression, module, names)?;
+                if ty.carries_loans(&types) || !polymorph::variables(&ty).is_empty() {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The input slots that each slot of a wholly annotated borrowed result may borrow from.
 fn result_sources(
     expression: &TypeExpr,
+    module: &str,
+    names: &Names,
+    types: TypeContext<'_>,
     inputs: &[Vec<BTreeSet<String>>],
     result: &[BTreeSet<String>],
 ) -> Result<Option<RegionSources>, Diagnostic> {
     if result.iter().all(BTreeSet::is_empty) {
         return Ok(None);
     }
-    if !matches!(expression.kind, TypeExprKind::Regions(..)) {
+    if !wholly_annotated(expression, module, names, types)? {
         return Err(failure(
             DiagnosticKind::ResultRegionMissing,
             expression.span,
@@ -736,14 +1045,30 @@ fn callback_contract(
         }
     }
     for input in parameters {
-        let labels = slot_labels(input, &declared, module, names, types, false, false)?;
+        let labels = slot_labels(
+            input,
+            &declared,
+            module,
+            names,
+            types,
+            RegionSite::Signature,
+            false,
+        )?;
         used.extend(labels.iter().flatten().cloned());
         inputs.push(labels);
     }
-    let output = slot_labels(result, &declared, module, names, types, false, false)?;
+    let output = slot_labels(
+        result,
+        &declared,
+        module,
+        names,
+        types,
+        RegionSite::Signature,
+        false,
+    )?;
     used.extend(output.iter().flatten().cloned());
     check_used(regions, &used)?;
-    let sources = match result_sources(result, &inputs, &output)? {
+    let sources = match result_sources(result, module, names, types, &inputs, &output)? {
         Some(sources) => sources,
         None if resolve_type(result, module, names)?.carries_loans(&types) => {
             return Err(failure(

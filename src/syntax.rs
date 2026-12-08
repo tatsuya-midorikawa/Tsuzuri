@@ -700,6 +700,7 @@ pub struct UnionDecl {
     pub visibility: Visibility,
     pub name: Ident,
     pub parameters: Vec<Ident>,
+    pub regions: Vec<Ident>,
     pub cases: Vec<UnionCaseDecl>,
     pub derives: Vec<(DeriveClass, Span)>,
 }

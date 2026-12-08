@@ -1098,16 +1098,21 @@ impl<'a> Checker<'a, '_> {
                         .retain(|place, _| place.root != local.id);
                     self.note_binding(local.id);
                 }
-                // A42: once pattern bindings have been materialized, the generated `$match`
-                // subject local is never referenced by `arm.body`. Clearing a reference subject's
-                // loans lets arms with no live payload binding (e.g. `| None -> u = Some 1` on
-                // `match ref mut u`) release the temporary borrow, while live payload bindings
-                // keep their own loans (and parent loans) active.
-                if matches!(subject.ty, Type::Reference(..))
+                // A42 / A46: once pattern bindings have been materialized, the generated `$match`
+                // subject local is never referenced by `arm.body`, and any outer scrutinee local
+                // whose last use was `matched` has ended unless `arm.body`, `live`, or drop glue
+                // still needs it. Releasing dead loans here lets borrow-free arms (`Integer n`,
+                // `None`) and disjoint-region arms (`EitherBorrow.Left s`) stop borrowing unused
+                // sources inside `arm.body`.
+                if !(temporary && self.drop_reads_cached(&subject.ty))
                     && let Some((_, subject_value)) = self.state.locals.get_mut(&subject.id)
                 {
                     subject_value.clear_loans();
                 }
+                let mut arm_live = live.clone();
+                uses(&arm.body, &mut arm_live);
+                self.keep_for_drop(&mut arm_live);
+                self.retain_live_loans(&arm_live);
                 let value = self.eval_scoped(&arm.body, Use::Consume, &live)?;
                 ids.extend(temporaries);
                 // A31: the pattern's variables and temporaries are dropped where the arm ends, in

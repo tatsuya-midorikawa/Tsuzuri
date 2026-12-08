@@ -5,7 +5,7 @@
 | ID | C19 |
 | 優先度 | P2（`Seq.defer` の毎要素ヒープクロージャ確保をなくし、`Regex.find_iter`・`split`・トークナイザを Rust `Iterator` と同じく確保ゼロ・インラインループ化する） |
 | 規模 | XL |
-| 依存 | [C07](_completed/C07-iteration-protocol.md), [A06](_completed/A06-typeclass-extensions.md), [A13](_completed/A13-exclusive-borrow-fields.md), ([A46](A46-union-named-regions.md)) |
+| 依存 | [C07](_completed/C07-iteration-protocol.md), [A06](_completed/A06-typeclass-extensions.md), [A13](_completed/A13-exclusive-borrow-fields.md), ([A46](_completed/A46-union-named-regions.md)) |
 | 後続 | – |
 | 関連 | [B17](B17-while-let-conditional-loop.md), [PR03](../_perfs/_completed/PR03-zero-cost-abstractions.md) |
 | 状態 | todo |
@@ -48,7 +48,7 @@
     }
     ```
     ただし関数値フィールド経由だと間接呼び出しが残るケースがあるため、`for x in expr do body` がコンパイル時に具象イテレータ型の `next :: ref mut IterState -> Maybe<Elem>` を**直接呼び出しに単相化**してインライン展開できる案 A（または組み込み認識型クラス `Iterator`）が性能面で最も優れる。
-- **2. `for pattern in iter do body` の下降と所有権（[A46](A46-union-named-regions.md) 連携）**:
+- **2. `for pattern in iter do body` の下降と所有権（[A46](_completed/A46-union-named-regions.md) 連携）**:
   - 配列・スライス・リスト・文字列・整数範囲・`Channel`・`Seq` に対する既存の直接 `for` 下降は **1 byte も変えない**。
   - それ以外の型 `I` が `Iterator` を実装するとき、以下と等価な単相化ループに展開する：
     ```tsuzuri
@@ -56,7 +56,7 @@
     while let Maybe.Some pattern = Iterator.next (ref mut $it) do
         body
     ```
-  - 入力スライスを借用するイテレータ（例: `record Matches {r} { re: ref {r} Regex, hay: ref {r} [ubyte], pos: i64 }`）も既存の借用レコード（A09 / A12）および [A46](A46-union-named-regions.md) の規則でそのまま型安全に表現でき、ループ終了時に借用が自動で解放される！
+  - 入力スライスを借用するイテレータ（例: `record Matches {r} { re: ref {r} Regex, hay: ref {r} [ubyte], pos: i64 }`）も既存の借用レコード（A09 / A12）および [A46](_completed/A46-union-named-regions.md) の規則でそのまま型安全に表現でき、ループ終了時に借用が自動で解放される！
 
 ## 設計
 

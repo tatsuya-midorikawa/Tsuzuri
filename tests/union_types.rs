@@ -1047,3 +1047,188 @@ test "single-arm and OR-pattern guards read shared array view before exclusive b
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn a46_zero_copy_union_runs_native_and_wasm_with_zero_allocations_and_niche_layout() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. PM01 null-pointer niche applies to 2-case named-region union on native and falls back cleanly on WASM,
+    // and region annotations on union signatures erase completely in both Native and Wasm32 IR.
+    let annotated_sig = "union SliceOrInt {r} = Slice of ref {r} [ubyte] | Int of i64\n\
+        def head_or {r s} :: SliceOrInt {r} -> ref {r} [ubyte] -> ref {s} [ubyte] -> ref {r} [ubyte]\n\
+        fn head_or v fallback _other = match v with | SliceOrInt.Slice s -> s | SliceOrInt.Int _ -> fallback\n\
+        export def check_ir :: i64\n\
+        fn check_ir = { let a = [1ubyte, 2ubyte]; (head_or (SliceOrInt.Slice (ref a[0..])) (ref a[0..]) (ref a[0..])).length }\n";
+    let single_input_elided = "union SliceOrInt {r} = Slice of ref {r} [ubyte] | Int of i64\n\
+        def head_or :: SliceOrInt -> ref [ubyte] -> ref [ubyte] -> ref [ubyte]\n\
+        fn head_or v fallback _other = match v with | SliceOrInt.Slice s -> s | SliceOrInt.Int _ -> fallback\n\
+        export def check_ir :: i64\n\
+        fn check_ir = { let a = [1ubyte, 2ubyte]; (head_or (SliceOrInt.Slice (ref a[0..])) (ref a[0..]) (ref a[0..])).length }\n";
+    let annotated_mod = accepts(annotated_sig);
+    let elided_mod = accepts(single_input_elided);
+    for wasm in [false, true] {
+        assert_eq!(
+            llvm::emit_target(&annotated_mod, llvm::Entry::Library, wasm).unwrap(),
+            llvm::emit_target(&elided_mod, llvm::Entry::Library, wasm).unwrap(),
+            "named regions must erase completely in LLVM IR (wasm={wasm})"
+        );
+    }
+
+    let niche_source = r#"union RefOpt<'a> {r} = Empty | Present of ref {r} 'a
+def unwrap_ref_or {r} :: 'a -> RefOpt<'a> {r} -> 'a
+fn unwrap_ref_or fallback opt =
+    match opt with
+    | RefOpt.Present p -> deref p
+    | RefOpt.Empty -> fallback
+export def check_niche :: i64
+fn check_niche =
+    let n = 42
+    unwrap_ref_or 0 (RefOpt.Present (ref n)) + unwrap_ref_or 5 RefOpt.Empty
+"#;
+    let niche_mod = accepts(niche_source);
+    let native_niche_ir = llvm::emit_target(&niche_mod, llvm::Entry::Library, false).unwrap();
+    let wasm_niche_ir = llvm::emit_target(&niche_mod, llvm::Entry::Library, true).unwrap();
+    assert!(
+        !native_niche_ir.contains("tz.union.Main.RefOpt"),
+        "expected PM01 null-pointer niche on native:\n{native_niche_ir}"
+    );
+    assert!(
+        wasm_niche_ir.contains("tz.union.Main.RefOpt"),
+        "expected tagged layout on wasm32:\n{wasm_niche_ir}"
+    );
+
+    // 2. End-to-end zero-allocation execution on Native & Wasm32 at -O0 and -O3.
+    let zero_copy_suite = r#"union DecodeError = Truncated | BadByte of ubyte
+
+union RespView {r} =
+    | Simple of ref {r} [ubyte]
+    | Bulk of ref {r} [ubyte]
+    | ErrorReply of ref {r} [ubyte]
+    | Integer of i64
+    | Null
+    | ArrayVal of ref {r} [RespView {r}]
+
+union EitherBorrow {r s} =
+    | Left of ref {r} string
+    | Right of ref {s} string
+
+union MutStep {r} =
+    | Bump of ref mut {r} i64
+    | Patch of ref mut {r} [i64..]
+    | Done
+
+def parse_one {r} :: ref {r} [ubyte] -> Maybe<(RespView {r} * i64)>
+fn parse_one input =
+    if input.length == 0 then
+        Maybe.None
+    elif input[0] == 43ubyte then
+        Maybe.Some (RespView.Simple (ref input[1..input.length]), input.length)
+    elif input[0] == 36ubyte then
+        Maybe.Some (RespView.Bulk (ref input[1..input.length]), input.length)
+    elif input[0] == 45ubyte then
+        Maybe.Some (RespView.ErrorReply (ref input[1..input.length]), input.length)
+    elif input[0] == 58ubyte then
+        let mut acc = 0
+        let mut idx = 1
+        while idx < input.length do
+            acc = acc * 10 + (input[idx] as i64 - 48)
+            idx = idx + 1
+        Maybe.Some (RespView.Integer acc, input.length)
+    else
+        Maybe.Some (RespView.Null, 1)
+
+def parse_checked {r} :: ref {r} [ubyte] -> Result<RespView {r}, DecodeError>
+fn parse_checked input =
+    match parse_one input with
+    | Maybe.Some (view, _) -> Result.Ok view
+    | Maybe.None -> Result.Error DecodeError.Truncated
+
+def pick_left {r s} :: EitherBorrow {r s} -> ref {r} string -> ref {r} string
+fn pick_left eb fallback =
+    match eb with
+    | EitherBorrow.Left s -> s
+    | EitherBorrow.Right _ -> fallback
+
+def run_step {r} :: MutStep {r} -> i64 -> unit
+fn run_step step delta =
+    match step with
+    | MutStep.Bump p -> deref p = deref p + delta
+    | MutStep.Patch xs -> Array.write 0 delta xs
+    | MutStep.Done -> ()
+
+test "zero-copy union decoding allocates 0 bytes and preserves region lifetimes" =
+    let mut wire_bulk = new [ubyte](5, \i -> if i == 0 then 36ubyte else (64 + i) as ubyte)
+    let mut wire_int = new [ubyte](4, \i -> if i == 0 then 58ubyte else (48 + i) as ubyte)
+    let start = Alloc.snapshot ()
+    let bulk_sum = match parse_one (ref wire_bulk) with
+        | Maybe.Some (RespView.Bulk s, consumed) -> (s[0] as i64) + (s[3] as i64) + consumed
+        | _ -> -1
+    let parsed_int = {
+        let res = parse_checked (ref wire_int);
+        match res with
+        | Result.Ok (RespView.Integer n) ->
+            Array.write 1 57ubyte (ref mut wire_int[0..])
+            n
+        | _ -> -1
+    }
+    let items = [RespView.Simple (ref wire_bulk[1..3]), RespView.Integer 7, RespView.Null]
+    let nested = RespView.ArrayVal (ref items[0..])
+    let nested_score = match nested with
+        | RespView.ArrayVal arr ->
+            let a = match arr[0] with | RespView.Simple s -> s.length | _ -> 0
+            let b = match arr[1] with | RespView.Integer n -> n | _ -> 0
+            let c = match arr[2] with | RespView.Null -> 1 | _ -> 0
+            a * 100 + b * 10 + c
+        | _ -> 0
+    let used = Alloc.since start
+    let long_s = "hello"
+    let chosen = {
+        let mut short_s = "tmp";
+        let eb = EitherBorrow.Left (ref long_s);
+        let out = pick_left eb (ref long_s);
+        short_s = "gone";
+        let _ = short_s.length;
+        out
+    }
+    let mut total = 10
+    let mut slots = [1, 2]
+    run_step (MutStep.Bump (ref mut total)) 5
+    run_step (MutStep.Patch (ref mut slots[0..])) 99
+    run_step MutStep.Done 0
+    Test.is_true (
+        used.allocs == 0
+            && used.bytes == 0
+            && bulk_sum == 65 + 68 + 5
+            && parsed_int == 123
+            && wire_int[1] == 57ubyte
+            && nested_score == 271
+            && chosen.length == 5
+            && total == 15
+            && slots[0] == 99
+    )
+"#;
+    let module = accepts(zero_copy_suite);
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}

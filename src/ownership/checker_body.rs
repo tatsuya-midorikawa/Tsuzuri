@@ -596,6 +596,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let record = &self.module.records[*id];
                 (record.exclusive_regions, record.region_targets.clone())
             }
+            Type::Union(id, _) => {
+                let union = &self.module.unions[*id];
+                (union.exclusive_regions, union.region_targets.clone())
+            }
             _ => (0, Vec::new()),
         };
         let mut loans = Vec::new();
@@ -745,11 +749,14 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(())
     }
 
-    /// The region slots of a value of `ty`: the regions of a record with several, otherwise 1.
+    /// The region slots of a value of `ty`: the regions of a record or union with several, otherwise 1.
     pub(in crate::ownership) fn region_count(&self, ty: &Type) -> usize {
         match ty {
             Type::Record(id, _) if self.module.records[*id].region_count >= 2 => {
                 self.module.records[*id].region_count
+            }
+            Type::Union(id, _) if self.module.unions[*id].region_count >= 2 => {
+                self.module.unions[*id].region_count
             }
             _ => 1,
         }
@@ -786,14 +793,14 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
-    /// The value of the field path `path` of `value`, a value of type `root`, with type `ty`:
+    /// The value of the field/case path `path` of `value`, a value of type `root`, with type `ty`:
     /// only the loans of the slots that the path reaches, and their slots when `ty` has several.
     #[inline(never)]
     pub(in crate::ownership) fn project(
         &self,
         value: &Value,
         root: &Type,
-        path: &[usize],
+        path: &[ProjectionStep],
         ty: &Type,
     ) -> Value {
         let Some(slots) = self.slots(value, root) else {
@@ -805,32 +812,39 @@ impl<'a, 'run> Checker<'a, 'run> {
             };
         };
         let records = &self.module.records;
+        let unions = &self.module.unions;
         let types = self.module.types();
         // For each slot of the current type, the root slots it may hold.
         let mut maps: Vec<RegionMask> = (0..slots.len()).map(|slot| 1 << slot).collect();
         let mut current = root.clone();
-        for &field in path {
-            let next = match &current {
-                Type::Record(id, arguments)
+        for &step in path {
+            let step_result = match (&current, step) {
+                (Type::Record(id, arguments), ProjectionStep::Field(field))
                     if records[*id].region_count >= 2 && field < records[*id].fields.len() =>
                 {
                     let next = types.record_fields(*id, arguments).swap_remove(field);
-                    let masks = &records[*id].field_regions[field];
-                    let via = |mask: RegionMask| {
-                        mask_slots(mask)
-                            .fold(0, |all, slot| all | maps.get(slot).copied().unwrap_or(0))
-                    };
-                    maps = if masks.len() >= 2 && masks.len() == self.region_count(&next) {
-                        masks.iter().map(|mask| via(*mask)).collect()
-                    } else {
-                        vec![masks.iter().fold(0, |all, mask| all | via(*mask))]
-                    };
-                    next
+                    Some((next, &records[*id].field_regions[field]))
                 }
-                _ => {
-                    maps = vec![maps.iter().fold(0, |all, mask| all | mask)];
-                    break;
+                (Type::Union(id, arguments), ProjectionStep::Case(case_id))
+                    if unions[*id].region_count >= 2 && case_id < unions[*id].cases.len() =>
+                {
+                    types
+                        .union_payload(*id, arguments, case_id)
+                        .map(|next| (next, &unions[*id].case_regions[case_id]))
                 }
+                _ => None,
+            };
+            let Some((next, masks)) = step_result else {
+                maps = vec![maps.iter().fold(0, |all, mask| all | mask)];
+                break;
+            };
+            let via = |mask: RegionMask| {
+                mask_slots(mask).fold(0, |all, slot| all | maps.get(slot).copied().unwrap_or(0))
+            };
+            maps = if masks.len() >= 2 && masks.len() == self.region_count(&next) {
+                masks.iter().map(|mask| via(*mask)).collect()
+            } else {
+                vec![masks.iter().fold(0, |all, mask| all | via(*mask))]
             };
             current = next;
         }
@@ -865,19 +879,78 @@ impl<'a, 'run> Checker<'a, 'run> {
         projected
     }
 
+    pub(in crate::ownership) fn projection_steps(
+        &self,
+        expression: &TypedExpr,
+        place: &Place,
+        direct: bool,
+    ) -> Vec<ProjectionStep> {
+        let field_step = |field: usize| {
+            if field < REGION_SLOT + 1 - MAX_RECORD_REGIONS {
+                ProjectionStep::Field(field)
+            } else {
+                ProjectionStep::Other
+            }
+        };
+        let allow_case = direct || self.exact_place(expression);
+        let mut tail = Vec::new();
+        let mut cur = expression;
+        loop {
+            match &cur.kind {
+                E::Field(inner, field) => {
+                    tail.push(ProjectionStep::Field(*field));
+                    cur = inner;
+                }
+                E::UnionPayload {
+                    value: inner,
+                    case_id,
+                } => {
+                    tail.push(if allow_case {
+                        ProjectionStep::Case(*case_id)
+                    } else {
+                        ProjectionStep::Other
+                    });
+                    cur = inner;
+                }
+                E::Index(inner, _) | E::ListTail(inner, _) => {
+                    tail.push(ProjectionStep::Other);
+                    cur = inner;
+                }
+                E::Local(id) if *id == place.root && !self.state.aliases.contains_key(id) => {
+                    tail.reverse();
+                    return tail;
+                }
+                _ => {
+                    let prefix_len = place.fields.len().saturating_sub(tail.len());
+                    let mut steps: Vec<_> = place.fields[..prefix_len]
+                        .iter()
+                        .copied()
+                        .map(field_step)
+                        .collect();
+                    tail.reverse();
+                    steps.extend(tail);
+                    return steps;
+                }
+            }
+        }
+    }
+
     /// The value that reading `place` yields from its owner's stored value: only the reached
-    /// region slots of an immutable local with several regions (A12 D6).
+    /// region slots of an immutable local with several regions (A12 D6, A46).
     #[inline(never)]
     pub(in crate::ownership) fn stored_value(
         &self,
+        expression: &TypedExpr,
         place: &Place,
+        direct: bool,
         ty: &Type,
         single: bool,
     ) -> Option<Value> {
         let (local, stored) = self.state.locals.get(&place.root)?;
         Some(
             if single && !local.mutable && self.region_count(&local.ty) >= 2 {
-                self.project(stored, &local.ty, &place.fields, ty)
+                let steps = self.projection_steps(expression, place, direct);
+                self.project(stored, &local.ty, &steps, ty)
             } else {
                 Value {
                     loans: stored.loans.clone(),
@@ -888,13 +961,25 @@ impl<'a, 'run> Checker<'a, 'run> {
         )
     }
 
-    /// The value of a field read from the temporary record `record`.
+    /// The value of a field or case payload read from the temporary aggregate `record`.
     #[inline(never)]
     pub(in crate::ownership) fn field_value(&self, expression: &TypedExpr, record: Value) -> Value {
         match &expression.kind {
-            E::Field(inner, index) if self.region_count(&inner.ty) >= 2 => {
-                self.project(&record, &inner.ty, &[*index], &expression.ty)
-            }
+            E::Field(inner, index) if self.region_count(&inner.ty) >= 2 => self.project(
+                &record,
+                &inner.ty,
+                &[ProjectionStep::Field(*index)],
+                &expression.ty,
+            ),
+            E::UnionPayload {
+                value: inner,
+                case_id,
+            } if self.region_count(&inner.ty) >= 2 => self.project(
+                &record,
+                &inner.ty,
+                &[ProjectionStep::Case(*case_id)],
+                &expression.ty,
+            ),
             _ => Value {
                 regions: None,
                 ..record
@@ -2133,13 +2218,15 @@ impl<'a, 'run> Checker<'a, 'run> {
             };
         }
         let mut loans = self.slot_loans(value, &argument.ty, 1 << slot);
-        if let Type::Record(id, _) = &argument.ty {
-            for (references, targets) in self.module.records[*id].region_targets.iter().enumerate()
-            {
-                if targets & (1 << slot) != 0 {
-                    let references = self.slot_loans(value, &argument.ty, 1 << references);
-                    loans.extend(self.target_loans(&references));
-                }
+        let region_targets = match &argument.ty {
+            Type::Record(id, _) => self.module.records[*id].region_targets.as_slice(),
+            Type::Union(id, _) => self.module.unions[*id].region_targets.as_slice(),
+            _ => &[],
+        };
+        for (references, targets) in region_targets.iter().enumerate() {
+            if targets & (1 << slot) != 0 {
+                let references = self.slot_loans(value, &argument.ty, 1 << references);
+                loans.extend(self.target_loans(&references));
             }
         }
         loans
@@ -6486,7 +6573,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 expression.span,
             )?;
             if expression.ty.carries_loans(&self.module.types()) {
-                if let Some(stored) = self.stored_value(&place, &expression.ty, single) {
+                if let Some(stored) =
+                    self.stored_value(expression, &place, via.is_empty(), &expression.ty, single)
+                {
                     value.absorb(&stored);
                     value.regions = stored.regions;
                 } else if self.external.contains(&place.root) {
@@ -7448,13 +7537,24 @@ impl<'a, 'run> Checker<'a, 'run> {
             if let Some(guard) = &binding_guard {
                 self.held.push(guard.clone());
             }
+            let mut consumed = BTreeMap::new();
+            count_uses(value, &mut consumed);
+            for (id, count) in consumed {
+                let remaining = future.get_mut(&id).unwrap();
+                *remaining -= count;
+                if *remaining == 0 {
+                    future.remove(&id);
+                }
+            }
+            let mut after = live.clone();
+            after.extend(future.keys().copied());
             let loan_mark = self.loans.len();
             // A31: the drops of the temporaries of the bound value are reported at the binding.
             let mark = self.hidden_log.len();
             let site = self.drop_site.replace(local.span);
             self.bound_next = true;
             self.stmt_temps.push(Vec::new());
-            let value_result = self.eval(value, Use::Consume, &current);
+            let value_result = self.eval(value, Use::Consume, &after);
             let init_temps = self.stmt_temps.pop().unwrap_or_default();
             self.drop_site = site;
             if binding_guard.is_some() {
@@ -7472,15 +7572,6 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.note_pointing(local, value, &value_result);
             self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
             self.drop_stores(&value_result, &local.ty, local.span, None, Some(value));
-            let mut consumed = BTreeMap::new();
-            count_uses(value, &mut consumed);
-            for (id, count) in consumed {
-                let remaining = future.get_mut(&id).unwrap();
-                *remaining -= count;
-                if *remaining == 0 {
-                    future.remove(&id);
-                }
-            }
             let bound_escape = (local.provenance == crate::syntax::Provenance::User
                 && local.name != "_")
                 .then(|| value_result.clone());
@@ -10696,8 +10787,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 result = self.eval(literal, Use::Consume, &during)?;
             }
             E::Construct {
-                union_id, payload, ..
+                union_id,
+                case_id,
+                payload,
             } => {
+                let count = self.module.unions[*union_id].region_count;
+                let mut slots = (count >= 2).then(|| vec![BTreeSet::new(); count]);
                 if let Some(payload) = payload {
                     // An injection has the span of its value: no source names an anonymous
                     // union's case.
@@ -10707,10 +10802,26 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let span = payload.span;
                         self.injections.insert((span.source, span.start, span.end));
                     }
-                    result = self.eval(payload, Use::Consume, &during)?;
-                    // A union payload keeps every region of its value together (A12 D6).
-                    result.regions = None;
+                    let value = self.eval(payload, Use::Consume, &during)?;
+                    if let Some(slots) = slots.as_mut() {
+                        let masks = &self.module.unions[*union_id].case_regions[*case_id];
+                        if masks.len() >= 2 && masks.len() == self.region_count(&payload.ty) {
+                            for (inner, mask) in masks.iter().enumerate() {
+                                let loans = self.slot_loans(&value, &payload.ty, 1 << inner);
+                                for slot in mask_slots(*mask) {
+                                    slots[slot].extend(&loans);
+                                }
+                            }
+                        } else {
+                            let mask = masks.iter().fold(0, |all, mask| all | mask);
+                            for slot in mask_slots(mask) {
+                                slots[slot].extend(&value.loans);
+                            }
+                        }
+                    }
+                    result.absorb(&value);
                 }
+                result.regions = slots.map(Vec::into_boxed_slice);
             }
             E::Length(value) | E::StringLength(value) | E::UnionTag(value) => {
                 self.eval(value, Use::Read, &during)?;
