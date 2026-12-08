@@ -3755,6 +3755,33 @@ impl<'a> Run<'a, '_> {
                 });
                 self.maybe_value(template, payload)
             }
+            StringTryFromUtf8Slice => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                self.charge(1 + bytes.len(), span)?;
+                let payload = match String::from_utf8(bytes) {
+                    Ok(s) => {
+                        let units: Vec<u16> = s.encode_utf16().collect();
+                        if units.len() > 9_007_199_254_740_991 {
+                            None
+                        } else {
+                            Some(EvalValue::leaf(
+                                TypedExprKind::String(StringLiteral::Utf16(units)),
+                                &TypedExpr {
+                                    kind: TypedExprKind::Unit,
+                                    ty: Type::String,
+                                    span,
+                                },
+                            ))
+                        }
+                    }
+                    Err(_) => None,
+                };
+                self.maybe_value(template, payload)
+            }
             Utf8StringFromValidSlice => {
                 let [first_val, last_val, text_val] =
                     <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;

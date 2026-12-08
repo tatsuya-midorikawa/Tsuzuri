@@ -7,7 +7,7 @@
 | 優先度 | P1（混在多言語テキストで 1 ブロック目から SIMD が脱落していた構造的ボトルネックと、既定 WASM・短入力のスカラー検証コストを同時に解消する） |
 | 規模 | M |
 | 依存 | [PR05](PR05-utf-simd.md), ([D19](../../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)) |
-| 後続 | ([PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md)), ([D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md)) |
+| 後続 | ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)), ([D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md)) |
 | 関連 | [PM03](PM03-compact-strings.md), [F08](../../_features/_completed/F08-wide-simd-multiversioning.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の検討と `src/runtime/cpu.c`・`src/runtime/generate_utf.py`・`src/runtime/string_scalar.ll` の精査から起票） |
@@ -88,7 +88,7 @@ Orson Peters の 32-bit Shift-DFA（`uint32_t DFA[256]`、1,024 bytes）を採�
 ## 対象外
 
 - エラー位置（`valid_up_to`）や `U+FFFD` 置換（Lossy 変換）の公開標準ライブラリ API 追加（[D32](../../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) で扱う）。
-- 既に整形式不変条件を持つ `utf8string` から `string` への無検証変換最適化と I/O 層の二重検証除去（[PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md) で扱う）。
+- 既に整形式不変条件を持つ `utf8string` から `string` への無検証変換最適化と I/O 層の二重検証除去（[PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) で扱う）。
 
 ## 決定事項（実装時、委任で決定）
 

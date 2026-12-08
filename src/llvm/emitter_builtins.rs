@@ -1044,7 +1044,7 @@ pub(in crate::llvm) fn emit_display(instance: &BuiltinInstance, module: &Checked
                 body,
                 "  %data = extractvalue %tz.utf8string {value}, 0\n\
                    %length = extractvalue %tz.utf8string {value}, 1\n\
-                   %r = call %tz.string @tz.string.from_utf8(ptr %data, i64 %length)"
+                   %r = call %tz.string @tz.string.from_valid_utf8(ptr %data, i64 %length)"
             );
             if !borrowed {
                 body.push_str("  call void @tz.free(ptr %data)\n");

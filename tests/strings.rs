@@ -1275,3 +1275,232 @@ test "periodic UTF-16 input takes linear time" =
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// PR30: converting `utf8string` to `string` (`String.from_utf8`, `to_string`, `Display.display`, `Display.quoted`)
+/// calls `@tz.string.from_valid_utf8` without re-validating UTF-8 structure, and `Os.decode`, `Os.split_names`,
+/// `IO.try_readln`, and `Cbor.decode` use `String.__try_from_utf8_slice` (`@tz.string.try_from_utf8`) with zero
+/// intermediate `[ubyte]` / `utf8string` allocations and a single UTF-8 pass.
+#[test]
+fn validated_utf8_fast_decode_and_single_pass_std_boundaries() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+
+    rejects(
+        "let b: [ubyte] = [97]\nString.__try_from_utf8_slice (ref b)",
+        "E1022",
+    );
+
+    let ir_probe = accepts(
+        r#"
+export def convert_all :: ref utf8string -> ref [ubyte] -> i64
+fn convert_all text raw =
+    let a = String.from_utf8 text
+    let b = Display.display text
+    let q = Display.display (ref [Utf8String.clone text])
+    let c = to_string (Utf8String.clone text)
+    let d = match Os.decode (Array.copy raw) with
+        | Result.Ok s -> s.length
+        | Result.Error _ -> -1
+    let e = match Os.split_names raw with
+        | Result.Ok items -> items.length
+        | Result.Error _ -> -1
+    let f = match Cbor.decode raw with
+        | Result.Ok _ -> 1
+        | Result.Error err -> err.offset
+    a.length + b.length + q.length + c.length + d + e + f
+"#,
+    );
+    for helper in [
+        "@tz.builtin.String.from_utf8(",
+        "@tz.builtin.display.utf8string(",
+        "@tz.builtin.to_string.utf8string(",
+        "@tz.builtin.display_quoted.utf8string(",
+    ] {
+        let body = function_body(&ir_probe, helper);
+        assert!(
+            body.contains("@tz.string.from_valid_utf8("),
+            "{helper}\n{body}"
+        );
+        assert!(
+            !body.contains("@tz.string.from_utf8("),
+            "{helper} should not re-validate:\n{body}"
+        );
+    }
+    for std_fn in [
+        "@tz.fn.Os.decode(",
+        "@tz.fn.Os.split_names(",
+        "@tz.fn.Cbor.value_at(",
+    ] {
+        let body = function_body(&ir_probe, std_fn);
+        assert!(
+            body.contains(".String.__try_from_utf8_slice("),
+            "{std_fn}\n{body}"
+        );
+        assert!(
+            !body.contains("Utf8String.from_bytes"),
+            "{std_fn} should not build intermediate utf8string:\n{body}"
+        );
+    }
+
+    let source = r#"
+def eq :: own i64 -> own i64 -> unit
+fn eq a b = Test.equal (ref a) (ref b)
+
+test "from_valid_utf8 handles multi-epoch ASCII, Latin-1, CJK, emoji, and mixed strings" =
+    let cbor_ok =
+        match Cbor.decode (ref [0x65ubyte, 0x63ubyte, 0x61ubyte, 0x66ubyte, 0xC3ubyte, 0xA9ubyte]) with
+        | Result.Ok (Json.Text s) -> s
+        | _ -> ""
+    let ascii = Utf8String.repeat 300 (ref u8"0123456789abcdef")
+    let latin1 = Utf8String.repeat 250 (ref u8"café_äöüß")
+    let cjk = Utf8String.repeat 200 (ref u8"日本語テキスト")
+    let emoji = Utf8String.repeat 200 (ref u8"😀🎉🚀🔥")
+    let mixed = Utf8String.repeat 220 (ref u8"A\0Ω😀中z\n")
+    let empty = u8""
+    let mut ok = cbor_ok == "café"
+    ok = ok && String.from_utf8 (ref empty) == ""
+    ok = ok && String.from_utf8 (ref ascii) == String.repeat 300 (ref "0123456789abcdef")
+    ok = ok && String.from_utf8 (ref latin1) == String.repeat 250 (ref "café_äöüß")
+    ok = ok && String.from_utf8 (ref cjk) == String.repeat 200 (ref "日本語テキスト")
+    ok = ok && String.from_utf8 (ref emoji) == String.repeat 200 (ref "😀🎉🚀🔥")
+    ok = ok && String.from_utf8 (ref mixed) == String.repeat 220 (ref "A\0Ω😀中z\n")
+    ok = ok && Display.display (ref mixed) == String.from_utf8 (ref mixed)
+    ok = ok && to_string (Utf8String.clone (ref latin1)) == String.from_utf8 (ref latin1)
+    Test.is_true ok
+
+test "Os.decode and Os.split_names eliminate intermediate allocations and preserve errors" =
+    let bad_src: [ubyte] = [0x68, 0xED, 0xA0, 0x80]
+    let bad = Array.copy (ref bad_src)
+    let s0 = Alloc.snapshot ()
+    let bad_res = Os.decode bad
+    let bad_stats = Alloc.since s0
+    eq 0 bad_stats.allocs
+    eq 1 bad_stats.frees
+    Test.is_true (match bad_res with | Result.Error e -> e.code == 0i32 && (match e.kind with | Os.InvalidEncoding -> true | _ -> false) | _ -> false)
+
+    let good_src: [ubyte] = [0x63, 0x61, 0x66, 0xC3, 0xA9]
+    let good = Array.copy (ref good_src)
+    let s1 = Alloc.snapshot ()
+    let good_res = Os.decode good
+    let good_stats = Alloc.since s1
+    eq 1 good_stats.allocs
+    eq 1 good_stats.frees
+    Test.is_true (match good_res with | Result.Ok s -> s == "café" | _ -> false)
+
+    let names_raw: [ubyte] = [0x61, 0x00, 0x00, 0xE6, 0x97, 0xA5, 0x00]
+    let s2 = Alloc.snapshot ()
+    let split_ok = Os.split_names (ref names_raw)
+    let split_stats = Alloc.since s2
+    // 1 Vec/Array backing buffer + 2 non-empty strings ("a" and "日"); "" allocates 0 bytes.
+    eq 3 split_stats.allocs
+    eq 0 split_stats.reallocs
+    Test.is_true (match split_ok with | Result.Ok arr -> arr.length == 3 && arr[0] == "a" && arr[1] == "" && arr[2] == "日" | _ -> false)
+
+    let bad_names: [ubyte] = [0x61, 0x00, 0xC0, 0xAF, 0x00]
+    let split_err = Os.split_names (ref bad_names)
+    Test.is_true (match split_err with | Result.Error e -> (match e.kind with | Os.InvalidEncoding -> true | _ -> false) | _ -> false)
+
+test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid UTF-8 with exact start offset" =
+    // Top-level invalid 4-byte text (0x64 "a" + surrogate) at offset 0 allocates 0!
+    let top_bad: [ubyte] = [0x64, 0x61, 0xED, 0xA0, 0x80]
+    let s_top = Alloc.snapshot ()
+    let top_res = Cbor.decode (ref top_bad)
+    let top_stats = Alloc.since s_top
+    eq 0 top_stats.allocs
+    Test.is_true (match top_res with | Result.Error e -> e.offset == 0 && (match e.kind with | Json.InvalidUtf8 -> true | _ -> false) | _ -> false)
+
+    // Array of 2 elements: empty text (0x60) at offset 1, invalid 3-byte surrogate (0x63 ED A0 80) at offset 2.
+    // Allocates only the outer array Vec + boxed Json.Text "" (2), and 0 for the invalid text string!
+    let bad_cbor: [ubyte] = [0x82, 0x60, 0x63, 0xED, 0xA0, 0x80]
+    let s0 = Alloc.snapshot ()
+    let bad_res = Cbor.decode (ref bad_cbor)
+    let bad_stats = Alloc.since s0
+    eq 2 bad_stats.allocs
+    Test.is_true (match bad_res with | Result.Error e -> e.offset == 2 && (match e.kind with | Json.InvalidUtf8 -> true | _ -> false) | _ -> false)
+
+    // Single valid text string: 0x66 "aé日" (1 + 2 + 3 = 6 bytes): 1 final string + 1 Json.Value box, 0 intermediate buffers.
+    let good_cbor: [ubyte] = [0x66, 0x61, 0xC3, 0xA9, 0xE6, 0x97, 0xA5]
+    let s1 = Alloc.snapshot ()
+    let good_res = Cbor.decode (ref good_cbor)
+    let good_stats = Alloc.since s1
+    eq 2 good_stats.allocs
+    eq 0 good_stats.reallocs
+    Test.is_true (match good_res with | Result.Ok (Json.Text s) -> s == "aé日" | _ -> false)
+"#;
+
+    let module = analyze(source).unwrap();
+    for form in [StringForm::Utf16, StringForm::Compact] {
+        for wasm in [false, true] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm,
+                wasm_simd128: wasm,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
+            assert!(llvm::duplicate_declarations(&ir).is_empty());
+            assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("pr30-compact-fast-utf8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for args in [
+        &["test", "-O0"][..],
+        &["test", "-O3"][..],
+        &[
+            "test",
+            "--target",
+            "wasm32",
+            "--wasm-max-memory",
+            "64MiB",
+            "-O3",
+        ][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -4363,6 +4363,8 @@ go:\n\
         if !wasm
             && instrumentation.cpu_dispatch
             && (runtime_symbols.contains("tz.string.from_utf8")
+                || runtime_symbols.contains("tz.string.from_valid_utf8")
+                || runtime_symbols.contains("tz.string.try_from_utf8")
                 || (cpu_utf16 && runtime_symbols.contains("tz.utf8string.from_string"))
                 || runtime_symbols.contains("tz.string.validate_utf8"))
         {
@@ -4374,6 +4376,14 @@ go:\n\
                 .replace(
                     "@tz.string.from_utf8(ptr",
                     "@tz.string.from_utf8.portable(ptr",
+                )
+                .replace(
+                    "@tz.string.from_valid_utf8(ptr",
+                    "@tz.string.from_valid_utf8.portable(ptr",
+                )
+                .replace(
+                    "@tz.string.try_from_utf8(ptr",
+                    "@tz.string.try_from_utf8.portable(ptr",
                 );
             if cpu_utf16 {
                 utf_runtime = utf_runtime.replace(
@@ -9077,6 +9087,7 @@ fn emit_builtin(
         | Builtin::Utf8StringFromSlice
         | Builtin::Utf8StringFromValidSlice
         | Builtin::Utf8StringFromValidBytes
+        | Builtin::StringTryFromUtf8Slice
         | Builtin::Utf8StringDecodeAt
         | Builtin::StringCompare
         | Builtin::Utf8StringCompare => {
@@ -9194,7 +9205,7 @@ fn emit_builtin(
             let (input, runtime) = match builtin {
                 Builtin::CloneString => ("%tz.string", "tz.string.new"),
                 Builtin::CloneUtf8String => ("%tz.utf8string", "tz.utf8string.new"),
-                Builtin::StringFromUtf8 => ("%tz.utf8string", "tz.string.from_utf8"),
+                Builtin::StringFromUtf8 => ("%tz.utf8string", "tz.string.from_valid_utf8"),
                 Builtin::Utf8StringFromString => ("%tz.string", "tz.utf8string.from_string"),
                 Builtin::StringIsWellFormed => ("%tz.string", "tz.string.is_well_formed"),
                 Builtin::StringToWellFormed => ("%tz.string", "tz.string.to_well_formed"),
@@ -9443,6 +9454,7 @@ fn emit_typed_builtin(
             | Builtin::Utf8StringFromSlice
             | Builtin::Utf8StringFromValidSlice
             | Builtin::Utf8StringFromValidBytes
+            | Builtin::StringTryFromUtf8Slice
             | Builtin::Utf8StringDecodeAt
             | Builtin::StringCompare
             | Builtin::Utf8StringCompare

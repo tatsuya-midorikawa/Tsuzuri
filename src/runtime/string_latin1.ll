@@ -352,6 +352,33 @@ fail:
   ret { i64, i32 } { i64 -1, i32 0 }
 }
 
+; Counts the Latin-1 units of `%byte_length` bytes of already-validated UTF-8 when every scalar is at
+; most U+00FF (every unsigned byte < 0xC4), or returns -1 at the first byte >= 0xC4 (PR30).
+define internal i64 @tz.string.valid_utf8_latin1_scan(ptr %source, i64 %byte_length) nounwind {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %step ]
+  %units = phi i64 [ 0, %entry ], [ %units_next, %step ]
+  %done = icmp eq i64 %i, %byte_length
+  br i1 %done, label %success, label %read
+read:
+  %pointer = getelementptr inbounds i8, ptr %source, i64 %i
+  %byte = load i8, ptr %pointer
+  %latin1 = icmp ult i8 %byte, -60
+  br i1 %latin1, label %step, label %fail
+step:
+  %is_start = icmp sge i8 %byte, -64
+  %inc = zext i1 %is_start to i64
+  %units_next = add i64 %units, %inc
+  %next = add i64 %i, 1
+  br label %loop
+success:
+  ret i64 %units
+fail:
+  ret i64 -1
+}
+
 ; Writes the Latin-1 bytes of `%byte_length` bytes of UTF-8 that @tz.string.utf8_scan accepted. The
 ; buffer holds the number of bytes that the scan counted.
 define internal void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %data) nounwind {

@@ -77,10 +77,8 @@ fn split_names bytes =
 	index = 0
 	while index < bytes.length && !failed do
 		if bytes[index] == 0ubyte then
-			let from = start
-			let name = new [ubyte](index - from, \offset -> bytes[from + offset])
-			match Utf8String.from_bytes name with
-			| Maybe.Some text -> names = Vec.push_owned (String.from_utf8 (ref text)) names
+			match String.__try_from_utf8_slice (ref bytes[start ..< index]) with
+			| Maybe.Some text -> names = Vec.push_owned text names
 			| Maybe.None -> failed = true
 			start = index + 1
 		index = index + 1
@@ -96,8 +94,8 @@ fn split_names bytes =
 /// ```
 def decode :: own [ubyte] -> Result<string, Error>
 fn decode bytes =
-	match Utf8String.from_bytes bytes with
-	| Maybe.Some text -> Result.Ok (String.from_utf8 (ref text))
+	match String.__try_from_utf8_slice (ref bytes) with
+	| Maybe.Some text -> Result.Ok text
 	| Maybe.None -> Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
 
 /// Reads eight little-endian bytes at `offset` as a number, as the runtime lays out sizes, times, and codes.
