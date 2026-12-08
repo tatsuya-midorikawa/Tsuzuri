@@ -4,8 +4,8 @@
 
 `scripts/repo-kb.mjs` は Node 20 以降と git だけで、チケット・決定・責務表・診断の発行箇所・テスト・文書を
 `target/repo-kb/` に索引化します。Rust 側の Facts／KG とは別の開発用ツールです。
-診断の発行箇所は、コードの文字列と `DiagnosticKind::<名前>` の参照です（kind は `src/diagnostic_kinds.rs` の登録簿から引き、
-登録簿の宣言は発行箇所に数えません）。
+診断の発行箇所は、コードの文字列と `DiagnosticKind::<名前>` の参照です（kind は `src/diagnostic_kinds.rs` のレジストリから引き、
+レジストリの宣言は発行箇所に数えません）。
 入力ハッシュで鮮度を確認し、照会の前に古い索引を作り直します。出力の隣のロックで構築・鮮度検査・読み取りを直列化し、
 全索引と manifest が同じ入力の世代になるように公開します。ロック自身と出力は入力ハッシュに含めません。
 `brief <ID>` は指定した Phase の文脈を
@@ -33,13 +33,13 @@ node scripts/repo-kb.mjs build
 - `load`: CLI のプロジェクト読み込み。`parse`: ソースの構文解析と frontend cache からの復号。
 - `summary-plan`・`summary-record`（PB20・PB27・PB28）: 依存パッケージを持つ project の `check`・`build`（実行ファイル・スタンドアロン WASM）・`run`・`test` の段です。`summary-plan` は、要約が見つかった実行の key の計算・要約の読み込みと復号・検証、除く関数の計画、縮小解析の構文解析（`parse` の代わり）で、縮小解析が成立しなかった実行ではその後に `parse` が続きます。`summary-record` は完全解析の後の要約の作成と保存、および知識グラフの依存パッケージの行の保存です（PB27）。
 - `check`: 展開、名前・型の検査、抽象の所有権と Copy の推論。`specialize`・`closures`・`ownership`: 単相化、
-  閉包の lowering、具体化後の所有権検査。
+  クロージャの lowering、具体化後の所有権検査。
 - `emit`: LLVM IR、header、GPU カーネルの生成と target ごとの IR 変換。Windows ABI・CodeView・no-red-zone、
   WASM の heap／host／runtime の処理と freestanding header の IR の検査までを含み、外部ツールの前に閉じる。
-  `cache`: frontend cache の準備・保存と whole-build cache の鍵・読み込み・復元・保存・掃除。
+  `cache`: frontend cache の準備・保存と whole-build cache のキー・読み込み・復元・保存・掃除。
 - `tool.<実行ファイルの stem>`: `run_tool` が待ち合わせる Clang・リンカーなど。stem の空白・日本語も保持し、
   性能レコードで同じ名前を使います。cache の内部での版の照会は `cache` に含みます。
-- `split`・`units`（PB07）: codegen unit に分けるビルドだけの段です。`split` は IR の分割、`units` は unit の鍵の計算・unit cache の読み書き・
+- `split`・`units`（PB07）: codegen unit に分けるビルドだけの段です。`split` は IR の分割、`units` は unit のキーの計算・unit cache の読み書き・
   ファイルの書き出しで、並列の worker が走る間も呼び出しスレッドだけが開閉します。unit のコンパイルの待ちは `tool.<clang の stem>` です。
 - 引数解析、生成後の GPU 検査、成果物の書き出し、`run` の子プロセスは `total_ms` にだけ含みます。
 
@@ -73,7 +73,7 @@ Node.js による E2E テストスイートは、本物の Clang／LLD ツール
 カリー化のテストでは `tests/currying.rs` が型、捕捉、生存期間を検証し、`tests/fixtures/currying` を `tests/primitives.mjs` から C および WASM の双方で実行します。匿名関数、途中段階での副作用、関数を含む集約値、入れ子の所有文字列、ならびに 40,000 回に及ぶ環境の生成・複製・解放を追跡し、公開関数の各呼び出し完了後にネイティブメモリの未解放バイト数が完全に 0 に復帰することを確認します。
 配列のテストでは `tests/arrays.rs` と `tests/fixtures/arrays` を用い、型情報から配列長が独立していること、実行時の動的生成、異なる長さを持つ入れ子配列、空配列、不変性、および借用参照の生存期間を検証します。`tests/primitives.mjs` では 1024 要素を超える生成、確保サイズ計算時のオーバーフロー検出、所有要素や関数要素の複製と解放、100,000 回の末尾再帰、ならびにトラップ挙動を確認します。
 連結リストのテストでは `tests/lists.rs` と `tests/fixtures/lists` を用い、配列と同様の検証項目に加え、区切り記号と演算子の共存、型クラスの適用、配列との混在、可変参照による不変性の迂回防止、chunk の型と `List.cons` の容量の定数、一括で作るリストの確保が 1 回であることを検証します。`tests/fixtures/list_chunks` の E2E suite は、`List.cons` で伸ばしたリストの chunk の境界（要素 1 個の最初の chunk から 4,093 slot の上限まで。16 bytes の slot と、大きさのない要素も）とその前後の長さで、走査・添字・`List.tail`・比較・複製・変換・パターン・表示と hash・スタックのリテラルを native と WASM の `-O0`・`-O3` で検証し、native では 100 万要素の clone・比較・`List.tail` も行います。`tests/primitives.mjs` は、chunk の確保数（100,000 要素のリストの確保が 1 回）、複製および所有要素・クロージャ環境の解放、100,000 回の末尾再帰、ならびに WASM のヒープ再利用と、100 万要素のリストが既定の 16 MiB のヒープに収まることを検証します。
-記憶域のテストでは `tests/storage.rs` が `new` 構文のパース、束縛変数や一時値リテラルのエントリーブロック `alloca` 配置、`new` やメモリ移動・`&mut` に伴うヒープ確保の位置、64 KiB 上限の境界判定、および末尾ループのエントリー配置を LLVM IR レベルで検査します。`tests/fixtures/storage` は `tests/primitives.mjs` からネイティブおよび WASM の `-O0`／`-O3` で実行され、ネイティブでは各呼び出しにおけるヒープ確保回数（スタックに束縛されたリテラルは 0 回、`new` やスコープ外への移動・Copy による複製は各 1 回以上）とメモリリーク 0 を厳密に照合します。
+メモリ領域のテストでは `tests/storage.rs` が `new` 構文のパース、束縛変数や一時値リテラルのエントリーブロック `alloca` 配置、`new` やメモリ移動・`&mut` に伴うヒープ確保の位置、64 KiB 上限の境界判定、および末尾ループのエントリー配置を LLVM IR レベルで検査します。`tests/fixtures/storage` は `tests/primitives.mjs` からネイティブおよび WASM の `-O0`／`-O3` で実行され、ネイティブでは各呼び出しにおけるヒープ確保回数（スタックに束縛されたリテラルは 0 回、`new` やスコープ外への移動・Copy による複製は各 1 回以上）とメモリリーク 0 を厳密に照合します。
 
 数値ランタイムを変更する際は、`src/runtime/numeric.c` を編集した後に `python3 src/runtime/generate.py` を実行して `numeric.ll` を再生成します。
 続けて `python3 src/runtime/generate_math.py` を実行して `math.ll` も再生成し、メタデータおよび attribute ID が `numeric.ll` の最大値より後方へ割り振られるようにします。
@@ -89,7 +89,7 @@ math 生成スクリプトは、必要な musl 1.2.5 のソースコードを個
 通常の乗算や加算に対して `contract` や fast-math 属性を付与することはなく、libm の `fma` インポートを無用に生成することもありません。
 ソフトウェア FMA は、係数の積と加数を符号付き多倍長整数として正確に合成し、既存の `pack` 処理によって 1 回だけ丸め込みます。指数差が $3p + 8$ 桁を超える極小の非ゼロ項については、丸めの中点（tie）の判定方向のみを保存する sticky digit へと縮約します。
 これにより、固定長の `LIMBS` 領域を無駄に拡大することなく、f128 や decimal128 の極端な指数差を持つ演算も正確に取り扱うことができます。特殊値（NaN、無限大など）は事前に処理され、decimal 型は十進表記のまま厳密に計算されます。
-`Array` の `pairwise`、`Neumaier`、`dot`、`dot_fma` は通常の標準ライブラリ関数として実装されています。`pairwise` は 1 回の所有コピーを `Array.__set` でインプレース更新し、各段の隣接ペア木構造を維持します。従来の `sum` や通常の内積計算は左結合の順序と個別の丸め処理を維持します。
+`Array` の `pairwise`、`Neumaier`、`dot`、`dot_fma` は通常の標準ライブラリ関数として実装されています。`pairwise` は 1 回の所有コピーを `Array.__set` でインプレース更新し、各段の隣接ペアツリー構造を維持します。従来の `sum` や通常の内積計算は左結合の順序と個別の丸め処理を維持します。
 ソフトウェア平方根 `soft sqrt` は目標の量子指数を算出した後、整数二乗比較によって仮数部を探索し、2 つの丸め候補の中点の二乗と比較して 1 回だけ正確に丸めます（decimal から binary への変換は行いません）。最小値・最大値関数（min/max）は NaN の伝播と符号付きゼロを厳格に扱い、クランプ関数（clamp）は引数の順序関係の検査を維持します。
 初等超越関数（Elementary）は f32／f64 のみに提供されます。musl の標準的な f64 `atan2` 実装において 1 ulp（Unit in the Last Place）を超える誤差が確認されたため、有限の通常比の範囲については double-double 精度による範囲縮小と 31 次の多項式近似級数へと置き換えられました。
 縮小後の変数値は 1/8 以下に収められ、多項式係数は 256-bit 精度から上位・下位に分割して保持されます（特殊値や極端な比率の処理はアップストリームの堅牢なロジックを維持しています）。
@@ -123,9 +123,9 @@ B08 の `Async` を検証した `tests/async.rs`・`tests/async.mjs`・`tests/fe
 ネイティブ環境では全関数呼び出し後の未解放メモリバイト数が 0 であることを検証し、WASM 環境ではデフォルトの 16 MiB を超える累積確保の反復耐性を検査します。また、型注釈のない配列 bind と手書きのループ処理においてメモリ確保量が完全に一致することを確認します。
 `.tt` および `.tc` におけるエラー診断の正確な位置特定、ファイル出力保護、ならびに決定論的な IR および WASM 生成も確認されます。
 `tests/call_specialization.rs` と `tests/fixtures/computations/Optimization.tz` は、静的に既知の関数値、動的関数値、スコープ外へエスケープする関数値、可変引数の評価順序、所有権を持つ捕捉値および戻り値、相互再帰、ならびに特殊化予算上限に達した際の安全な通常経路へのフォールバックを網羅的に検査します。
-同じファイルの `standard_let_chain_workers_are_direct_and_allocation_free` は、`let!` が 2 つの標準 Maybe／Result の連鎖から到達する worker が確保・閉包の複製・間接呼び出し・apply wrapper を持たないこと（native と wasm32、IR の決定性を含む）を、`known_local_function_values_call_directly` は、let で束縛した関数値（捕捉付き lambda・捕捉なし lambda・部分適用）の呼び出しが直接であることを固定します。
+同じファイルの `standard_let_chain_workers_are_direct_and_allocation_free` は、`let!` が 2 つの標準 Maybe／Result の連鎖から到達する worker が確保・クロージャの複製・間接呼び出し・apply wrapper を持たないこと（native と wasm32、IR の決定性を含む）を、`known_local_function_values_call_directly` は、let で束縛した関数値（捕捉付き lambda・捕捉なし lambda・部分適用）の呼び出しが直接であることを固定します。
 `exhausted_worker_budget_completes_chains_instead_of_cutting_all_of_them` は、600 個の連鎖が予算を使い切るとき、worker の定義が 1,024 個のまま、先頭の連鎖から到達する worker がすべて直接呼び出しで、最後の連鎖が通常の経路を使うことを、`workers_within_the_budget_are_emitted_in_request_order` は、予算内の program の worker が連続した id で要求順に出力されることを固定します。
-`union_results_return_through_one_slot` は戻り値 slot を使う関数（constructor・引数を返す exit、`facts::apply` が本体の前に scope の宣言を足す参照引数を含む）と使わない関数を、`tail_forwarding_to_a_cycle_keeps_every_ret` は、相互再帰・局所を経由する再帰・引数の閉包を経由する再帰を含む、呼び出しを返しうる exit が平文の `ret` のままであること、`no_call_result_leaves_through_a_slot_in_real_programs` は、ベンチマークと fixture の IR で呼び出しの結果が slot に入らないことを固定します。`tests/computations.mjs` は、この 5 つの再帰の 1e8 段が native `-O2`・`-O3` で通ることを実行して確かめます。
+`union_results_return_through_one_slot` は戻り値 slot を使う関数（constructor・引数を返す exit、`facts::apply` が本体の前に scope の宣言を足す参照引数を含む）と使わない関数を、`tail_forwarding_to_a_cycle_keeps_every_ret` は、相互再帰・局所を経由する再帰・引数のクロージャを経由する再帰を含む、呼び出しを返しうる exit が通常の `ret` のままであること、`no_call_result_leaves_through_a_slot_in_real_programs` は、ベンチマークと fixture の IR で呼び出しの結果が slot に入らないことを固定します。`tests/computations.mjs` は、この 5 つの再帰の 1e8 段が native `-O2`・`-O3` で通ることを実行して確かめます。
 コンピュテーション式の実行テストには、520 個の異なる継続によって予算を超過する大規模ケースや、300 個の `let!` の連鎖（約 2,400 個の worker を要求）で予算を使い切って結果が変わらないことの確認、`-O3` 最適化下で 262,144 回のコールバックを実行するストレステストが含まれ、ネイティブおよび WASM の双方でメモリ解放、スタック消費量、および演算結果の正確性が確認されています。
 `benchmarks/run-computations.mjs` は、最適化後 IR におけるメモリ確保回数と、手書きの Tsuzuri および C++ 実装との実行時間を分離して測定し、共有 CI 上では `--quick` による意味論の正しさの検査のみを実行します。
 Clang の AddressSanitizer（ASan）が利用可能な環境では、
@@ -162,8 +162,8 @@ TSUZURI_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
 ## 初版の次に必要な設計
 
 共有可変キャプチャ（shared mutable capture）、外部パッケージレジストリからの自動依存解決、およびエフェクトシステムによる効果の型付けは現時点で未実装です。
-例外処理は関数本体の内部における字句的な大域脱出のみに対応しており、関数の境界やラムダ式の境界を越えてスタックを巻き戻しながら伝播する機構は未対応です。
-共有・排他の借用フィールドを含むレコード、複数 region の名前付き契約、再帰的なヒープ型、およびユーザー定義の `Drop` は実装済みですが、region 間の outlives 制約、`let mut` やループで合流する値の region ごとの追跡、トラップ発生時における安全なスタック巻き戻しと確実なリソース解放、ならびに汎用ホスト環境を跨いだ完全な所有権移転モデルは今後の課題です。
+例外処理は関数本体の内部における字句的な大域脱出のみに対応しており、関数の境界やラムダ式の境界を越えてスタックをアンワインドしながら伝播する機構は未対応です。
+共有・排他の借用フィールドを含むレコード、複数 region の名前付き契約、再帰的なヒープ型、およびユーザー定義の `Drop` は実装済みですが、region 間の outlives 制約、`let mut` やループで合流する値の region ごとの追跡、トラップ発生時における安全なスタックアンワインドと確実なリソース解放、ならびに汎用ホスト環境を跨いだ完全な所有権移転モデルは今後の課題です。
 これらの新機能を追加設計する際にも、生存期間モデル、ホスト境界プロトコル、およびエラーハンドリングの失敗モデルを、型システムおよび静的検査と完全に統合して設計する必要があります。
 
 標準 OS API（Windows は W11）、ハッシュコンテナ、文字列補間、およびネットワークソケット API（E09）は実装済みですが、WASI preview2 および WebAssembly コンポーネントモデルへの対応（E13 の対象外で、計画チケットはありません）、ハッシュコンテナにおける SIMD を活用した群探査アルゴリズム（F08）、ならびに書式指定における Unicode 書記素クラスタ（grapheme cluster）幅の考慮（D09）は今後の実装課題として計画されています。
