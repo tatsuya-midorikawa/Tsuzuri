@@ -12,7 +12,7 @@
 ## 主な特徴
 
 - **所有権と借用による安全なメモリ管理**: ガベージコレクション（GC）に頼らず、Rust と同様の所有権移動と借用検査（`ref` / `ref mut`）によってコンパイル時にメモリ安全性を保証します。参照カウントは標準ライブラリの `Rc` / `Arc` を明示的に使ったときだけです。
-- **引数規約（edition 2027）**: 通常の所有する引数・裸の型変数・関数引数は既定で読み取り、`own T` は値渡し、`mut T` は排他更新です。可変な所有者・排他参照からの field／要素の代入も検査します。既存 manifest の省略時は 2026 のままで、`fix --edition 2027 --from 2026` が旧契約を保って移行します。
+- **引数規約（edition 2027）**: 通常の所有する引数・無修飾の型変数・関数引数は既定で読み取り、`own T` は値渡し、`mut T` は排他更新です。可変な所有者・排他参照からの field／要素の代入も検査します。既存 manifest の省略時は 2026 のままで、`fix --edition 2027 --from 2026` が旧契約を保って移行します。
 - **直感的で表現力豊かな関数型構文**: カリー化、強力な型推論、代数的データ型（`union`）、網羅性を検証するパターンマッチ、パイプライン演算子（`|>`）、関数合成（`>>` / `<<`）をサポートしています。
 - **ゼロコストの型クラス**: 型クラスはコンパイル時に静的に単相化（モノモーフィゼーション）され、動的ディスパッチやランタイム辞書のオーバーヘッドを生じさせません。異なる型の値を一つのコレクションへ入れるときだけ、`dyn` 型で実行時のディスパッチを明示できます。
 - **拡張可能なコンピュテーション式**: `.tc` ファイルでビルダーを定義することで、`Result` や `Maybe`、`IO` などのモナディックな制御フローを言語本来の構文のように扱えます。
@@ -96,12 +96,12 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | 多相性 | `'a` によるパラメトリック多相、ジェネリックなレコード・union、透過的な型エイリアス（`type`）、型クラスおよび具体型インスタンスによるアドホック多相。制約推論と静的単相化。ランク1高階型（HKT）。`dyn C` と `Dyn.of` による vtable を使った動的ディスパッチ。 |
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
 | 並行処理と並列処理 | `tzroutine { ... }` と `Routine`（M:N のスケジューラー、P の数は `TSUZURI_MAXPROCS`）、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、`Channel`・`select`・`WaitGroup`・`ErrGroup`・`Context`・`Mutex`・`Atomic`。macOS では、処理をメインスレッドへ戻す `MainThread.post`・`after` と、メインスレッド専用のハンドル（`extern type main`・`extern class main`）。旧 `task { ... }`・`Task<T>`・`Task.*` は削除済み（`E1040`）。 |
-| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。言語版（`Tsuzuri.toml` の `edition`）、非推奨の印（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
+| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。言語版（`Tsuzuri.toml` の `edition`）、非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
 | メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
 | 最適化 | 既定で LLVM `-O3`、自動 SIMD 化、基本数値変換の直接 lowering。所有権・借用から証明した内部参照属性、scoped alias、限定した scalar TBAA・値・memory effects の情報を付与（public wrapper・slice ABI は維持）。`--cpu native` によるビルド機向け最適化。直接の自己末尾再帰は `-O0` でもループ化し、同じ再帰グループへの末尾呼び出しは native で保証された末尾呼び出し（`musttail`）。 |
 | 安全性 | ゼロ除算や配列・リスト境界アクセスの実行時検査。LLVM の未定義動作に依存しない数値仕様。`@checked` による整数オーバーフローは `try` で `Result` に変換可能。 |
-| ホスト連携 | スカラー・バッファ・レコードの C ABI 連携および WebAssembly（WASM）のエクスポート／インポート。`extern` のリンク名指定・不透明ハンドル・静的コールバック、`@c_layout` レコードの C 構造体としての値渡し、ネイティブのホストリンク。macOS では Objective-C のクラスの型と型付きのメッセージ送信。標準入出力と OS API は `IO`、I/O を待ちながら別の計算を進めるのは tzroutine、UI のイベントループはホスト側に委譲。 |
-| 開発・AI 支援 | 明示的な関数シグネチャ、暗黙の型変換の排除、位置情報付き JSON 診断（原因の識別子 kind、関連する位置・直し方・修正案を含む）、型つき穴 `?` と型での検索（`tsuzuri find`）、診断の説明（`tsuzuri explain`）とよくある誤りのヒント、決定的な IR 出力。公式 LSP、フォーマッター、テストランナー、REPL（`tsuzuri repl`）、スクリプト実行（`tsuzuri script`、shebang 行）。 |
+| ホスト連携 | スカラー・バッファ・レコードの C ABI 連携および WebAssembly（WASM）のエクスポート／インポート。`extern` のリンク名指定・オペークハンドル・静的コールバック、`@c_layout` レコードの C 構造体としての値渡し、ネイティブのホストリンク。macOS では Objective-C のクラスの型と型付きのメッセージ送信。標準入出力と OS API は `IO`、I/O を待ちながら別の計算を進めるのは tzroutine、UI のイベントループはホスト側に委譲。 |
+| 開発・AI 支援 | 明示的な関数シグネチャ、暗黙の型変換の排除、位置情報付き JSON 診断（原因の識別子 kind、関連する位置・直し方・修正案を含む）、型付きホール `?` と型での検索（`tsuzuri find`）、診断の説明（`tsuzuri explain`）とよくある誤りのヒント、決定的な IR 出力。公式 LSP、フォーマッター、テストランナー、REPL（`tsuzuri repl`）、スクリプト実行（`tsuzuri script`、shebang 行）。 |
 
 ---
 
@@ -126,16 +126,16 @@ def main :: string = {
 
 - **借用と参照外し**: 共有借用は `ref x`、排他借用は `ref mut x`、参照先へのアクセスは `deref r` と記述します。Rust との互換性のため、`&x`／`&mut x`／`*r` や `&T`／`&mut T` という表記も同等に解釈されます。参照に対して再度 `ref` や `ref mut` を適用した場合は一段だけ再借用するため、所有値か参照かによって書き分ける必要はありません。
 - **Copy と Move**: 数値、真偽値（`bool`）、`unit`、共有参照、関数値は自動的に Copy となります（関数値のコピーには捕捉環境の複製が伴う場合があります）。レコードや配列も、全要素が Copy であれば Copy、非 Copy の要素を含む場合は所有権が移動（move）します。
-- **スタックとヒープの記憶域**: `new` を使って生成した値はヒープ、`new` なしで生成して束縛した値はスタック（関数のスタックフレーム）に配置されます。スタック上の値を戻り値やクロージャの捕捉などで関数外へ移動させる際は、その時点で自動的に要素がヒープへ昇格されるため、安全性や意味論が変わることはありません。関数外へ返すことが確定している値は、最初から `new` で生成することでこのコピーを省けます。
-  文字列リテラルの連結と長さだけを使う連結の確保は省き、外へ逃げない小さな連結・局所の捕捉環境は上限付きのスタック領域を使います。ただし native Windows では、束縛の初期化に使うこの追加領域を安全性のためヒープへ確保します。
+- **スタックとヒープのメモリ領域**: `new` を使って生成した値はヒープ、`new` なしで生成して束縛した値はスタック（関数のスタックフレーム）に配置されます。スタック上の値を戻り値やクロージャの捕捉などで関数外へ移動させる際は、その時点で自動的に要素がヒープへ昇格されるため、安全性や意味論が変わることはありません。関数外へ返すことが確定している値は、最初から `new` で生成することでこのコピーを省けます。
+  文字列リテラルの連結と長さだけを使う連結の確保は省き、エスケープしない小さな連結・局所の捕捉環境は上限付きのスタック領域を使います。ただし native Windows では、束縛の初期化に使うこの追加領域を安全性のためヒープへ確保します。
   ヒープの所有文字列は連結で左辺のバッファを再利用します。詳細と fallback は [スタックとヒープ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/ownership/memory-layout.md) を参照してください。
 - **フロントエンドの確保削減**: 不要な本体・Local の複製と子 Vec 確保を除き、型述語には private TypeId arena を使います。公開 AST・型・診断順・構文と資源上限は維持します。改善率は [性能測定](docs/benchmarks.md) の同条件の記録で確認してください。
 - **ランタイムの再利用**: 通常の native／wasm32 ビルドでは numeric／math と native C runtime の object を再利用します。同梱 object → 内容とツールが一致する runtime cache → 埋め込みソースからのコンパイルの順で選び、破損や未対応の組は source fallback になります。`--no-cache` は同梱 object と cache の両方を使わず、自己完結した LLVM／object 出力や debug／trap 計装の契約は維持します。
 - **数値表示・解析**: f32／f64 の最短表示は整数 Schubfach、通常の十進解析は Eisel–Lemire（符号を除き最大 25 ASCII 文字・19 有効桁）と正確な fallback を使い、最短往復・ties-to-even・NaN・符号付きゼロ・文法を維持します。詳細な検証と比較条件は [性能測定](docs/benchmarks.md) を参照してください。
 - **UTF 処理**: UTF 変換・検証・比較は scalar 参照と SIMD 経路を持ち、所有権・文字列表現・符号なしコード単位の比較順序・置換・trap の意味を維持します。
   - native の CPU 経路は能力を検査して fallback し（Windows の CPU runtime は portable baseline）、WASM は `--wasm-feature simd128` の明示指定時だけ SIMD を要求します。UTF-8 復号は 16 bytes 未満なら inline scalar、native の 16–31 bytes は portable LLVM、32 bytes 以上は CPU 経路です。順序比較は UTF-16 の 16 単位未満／UTF-8 の 32 bytes 未満で従来の 64-bit/scalar 経路を使います。
-  - UTF-16 符号化は AArch64 など non-x86 では portable LLVM、native x86 の 32 単位以上では CPU による検証・計数と LLVM writer を組み合わせます。portable 符号化は 16 単位未満や初窓にサロゲートがある入力では元の scalar 変換を使い、長い一括経路は別の内部関数へ分離しています。計数は 1／2／3-byte 幅の BMP が混在する窓も扱いますが、writer は均一幅の prefix だけを一括処理します。
-  - SIMD 経路の UTF-16 の検証・修復はサロゲートを含まない prefix の後、残りを一度だけ scalar へ渡します。変換・計数・UTF-8 検証も一括経路が使えない窓からは scalar のまま進み、失敗した probe を繰り返しません。新しい import は不要です。詳細は [String の UTF 処理の実装](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/text/string.md) を参照してください。
+  - UTF-16 符号化は AArch64 など non-x86 では portable LLVM、native x86 の 32 単位以上では CPU による検証・計数と LLVM writer を組み合わせます。portable 符号化は 16 単位未満や最初のウィンドウにサロゲートがある入力では元の scalar 変換を使い、長い一括経路は別の内部関数へ分離しています。計数は 1／2／3-byte 幅の BMP が混在するウィンドウも扱いますが、writer は均一幅の prefix だけを一括処理します。
+  - SIMD 経路の UTF-16 の検証・修復はサロゲートを含まない prefix の後、残りを一度だけ scalar へ渡します。変換・計数・UTF-8 検証も一括経路が使えないウィンドウからは scalar のまま進み、失敗した probe を繰り返しません。新しい import は不要です。詳細は [String の UTF 処理の実装](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/text/string.md) を参照してください。
 
 ```text
 let local = [1, 2, 3]            // 要素はスタック（関数のフレーム）に配置
@@ -144,7 +144,7 @@ let heap = new [1, 2, 3]         // 最初からヒープに確保
 let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープに確保
 ```
 
-- **ライフタイムとリソース解放 (RAII)**: 所有者より長生きする参照や、借用中の移動、共有借用と排他借用の競合はコンパイル時に拒否されます。レコードには region を付けた共有・排他の借用フィールド（`ref {r} T`／`ref mut {r} T`）を置けます。レコードや共用体に `instance Drop<T> { fn drop value = ... }` を実装すると、値がスコープを抜ける際や再代入時に自動的に `drop` が一度だけ呼び出されます。ファイルやホストハンドルの確実なクローズに活用できます。`use` 束縛は、対象の値が `Drop` を実装していることを静的に検査します。
+- **ライフタイムとリソース解放 (RAII)**: 所有者より長く生存する（アウトライブする）参照や、借用中の移動、共有借用と排他借用の競合はコンパイル時に拒否されます。レコードには region を付けた共有・排他の借用フィールド（`ref {r} T`／`ref mut {r} T`）を置けます。レコードや共用体に `instance Drop<T> { fn drop value = ... }` を実装すると、値がスコープを抜ける際や再代入時に自動的に `drop` が一度だけ呼び出されます。ファイルやホストハンドルの確実なクローズに活用できます。`use` 束縛は、対象の値が `Drop` を実装していることを静的に検査します。
 - **一時値の借用**: 関数呼び出しの中間結果など、呼び出し後に借用が残らない一時値は、安全に共有借用として渡せます（例: `Array.sum (Array.map f (ref xs))`）。型クラスのメソッド（`Text.find "a" text`）も同じです。
 
 ### 基本データ型とコレクション
@@ -173,13 +173,13 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 - **ベクター (`Vec<T>`)**: 伸縮可能な所有バッファです。.NET の `List<T>` のメンバーの関数が、同じ名前（snake_case）で使えます。引数は .NET の順で、`Vec` は最後に渡すので、`values |> Vec.add 3 |> Vec.sort` のようにパイプでつなげられます。容量の増え方と、範囲外などでのトラップ、`-1` と二分探索の補数の戻り値も .NET と同じです。詳細は [Vec](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/vec.md) を参照してください。
 - **順序付きマップ・セット (`Map<K, V>` / `Set<K>`)**: キーの昇順に並べたエントリを、1〜512 エントリのチャンクの列で持つ、所有権を消費して更新するコレクションです（木ではありません）。検索は $O(\log n)$ 回の比較、挿入および削除は $O(\log n)$ 回の比較と 1 チャンク内の移動（最大 511 エントリ）で動作し、チャンクの分割と併合はチャンクの個数に比例する移動を伴います。詳細は [Map](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/map.md) / [Set](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/set.md) を参照してください。
 - **ハッシュマップ・ハッシュセット (`HashMap<K, V>` / `HashSet<K>`)**: 平均 $O(1)$ で検索・挿入・削除が可能なコレクションです。挿入順序が保持されます。詳細は [HashMap](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/hashmap.md) / [HashSet](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/hashset.md) を参照してください。
-- **JSON (`Json`)**: RFC 8259 に厳密な `Json.parse`、決定的な `Json.to_utf8string`、字句を保つ数値 `Json.Numeral`、組み込み型クラス `Encode` / `Decode` と `Json.serialize` / `Json.deserialize` を提供します。入力 64 MiB・入れ子 128 段の上限を超える入力も `Result` のエラーで返します。`@json "名前"` による名前の変更、字下げした出力、木を作らないプル型の解析器と逐次の出力器、同じ値の CBOR（[Cbor](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/encoding/cbor.md)）も提供します。詳細は [Json](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/encoding/json.md) を参照してください。
+- **JSON (`Json`)**: RFC 8259 に厳密な `Json.parse`、決定的な `Json.to_utf8string`、字句を保つ数値 `Json.Numeral`、組み込み型クラス `Encode` / `Decode` と `Json.serialize` / `Json.deserialize` を提供します。入力 64 MiB・入れ子 128 段の上限を超える入力も `Result` のエラーで返します。`@json "名前"` による名前の変更、インデントした出力、AST（DOM ツリー）を構築しないプル型パーサと逐次シリアライザ（ライタ）、同じ値の CBOR（[Cbor](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/encoding/cbor.md)）も提供します。詳細は [Json](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/encoding/json.md) を参照してください。
 - **シーケンス (`Seq<T>`)**: 一度だけ消費可能な遅延反復ストリームです。`Seq.unfold`、`Seq.map`、`Seq.filter`、`Seq.to_array` などを提供します。
 - **共有ポインタ (`Rc<T>` / `Arc<T>` / `Rc.Weak<T>` / `Arc.Weak<T>`)**: 参照カウントで値を共有します。所有者は `Rc.share` で明示的に増やし、`Arc` は atomic な計数で、`Send` かつ `Sync` な値を複数のタスクで共有できます。共有した値を書き換えるときは `Atomic` か `Mutex` を入れます（`Arc` と `Mutex` では循環を作れるので、一方は `Arc.Weak` で持ちます）。詳細は [Rc と Arc](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/memory/rc.md)、[Atomic](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sync/atomic.md)、[Mutex](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sync/mutex.md) を参照してください。
 - **Arena (`Arena<T>` / `Arena.Handle<T>`)**: 値をまとめて所有し、Copy の世代付きハンドルで指すコンテナです。グラフや循環する構造を GC や参照カウントなしで表し、削除済み・別の arena のハンドルを実行時に検出します。詳細は [Arena](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/memory/arena.md) を参照してください。
-- **行列と N 次元配列 (`Matrix<T>`・`MatrixView<T>`・`Tensor<T>`)**: `Matrix` は行優先の 1 本の連続バッファに持つ行列です。構築・要素の参照と置き換え・行の借用・転置・要素ごとの変換と集計・加算・行列積を提供します。行列積の各出力要素は `+0` から `k` の昇順に、積と和を別々に丸めて足すので、native と WASM、`-O0` と `-O3` で同じビットを返します。実装は行ごとに更新する形で、ベクトル化できます。FMA を使う `mul_fma` と、行を形だけで決まるチャンクに分けて並列に計算する `mul_parallel`・`mul_fma_parallel` は別名の API です。`Math.fma` がハードウェアの命令になるのは AArch64 向けにビルドしたコンパイラの native だけで、それ以外の native と wasm32 では積和ごとにソフトウェアのルーチンを呼ぶので、`mul_fma` は大幅に遅くなります（ビットは同じです）。常に非 Copy で、内部は不透明です。`MatrixView` は行列を複製せずに転置・部分行列・行・列として見る借用の窓（排他スライスで書き込める窓もあります）、`Tensor` は形と行優先のバッファを持つ N 次元の配列と、軸の並べ替えなどをする窓です。行列積の GPU カーネルはありません。詳細は [Matrix](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/matrix.md)・[MatrixView](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/matrix-view.md)・[Tensor](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/tensor.md) を参照してください。
+- **行列と N 次元配列 (`Matrix<T>`・`MatrixView<T>`・`Tensor<T>`)**: `Matrix` は行優先の 1 本の連続バッファに持つ行列です。構築・要素の参照と置き換え・行の借用・転置・要素ごとの変換と集計・加算・行列積を提供します。行列積の各出力要素は `+0` から `k` の昇順に、積と和を別々に丸めて足すので、native と WASM、`-O0` と `-O3` で同じビットを返します。実装は行ごとに更新する形で、ベクトル化できます。FMA を使う `mul_fma` と、行を形だけで決まるチャンクに分けて並列に計算する `mul_parallel`・`mul_fma_parallel` は別名の API です。`Math.fma` がハードウェアの命令になるのは AArch64 向けにビルドしたコンパイラの native だけで、それ以外の native と wasm32 では積和ごとにソフトウェアのルーチンを呼ぶので、`mul_fma` は大幅に遅くなります（ビットは同じです）。常に非 Copy で、内部はオペークです。`MatrixView` は行列を複製せずに転置・部分行列・行・列として見る借用ビュー（排他スライスで書き込めるビューもあります）、`Tensor` は形と行優先のバッファを持つ N 次元の配列と、軸の並べ替えなどをするビューです。行列積の GPU カーネルはありません。詳細は [Matrix](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/matrix.md)・[MatrixView](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/matrix-view.md)・[Tensor](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/tensor.md) を参照してください。
 - **フーリエ変換と多項式 (`Fft`・`Polynomial`)**: `Fft` は任意の長さの高速フーリエ変換です（複素・実数・エルミート対称の 1 次元、2 次元・N 次元、`fftfreq`・`fftshift`、繰り返し用の不変の計画 `Fft.Plan`、CPU のコアで線を分け合う並列版）。素因数が 2・3・5 だけの長さは混合基数、それ以外は Bluestein のアルゴリズムで、どの長さも $O(n \log n)$ です。`Polynomial` は昇べきの係数の配列の上の評価・四則・微積分・最小二乗フィッティング（べき・Chebyshev・Legendre）・求根です。どちらも外部ライブラリを使わない opt-in の std モジュールで、native と WASM、`-O0` と `-O3` で同じビットの結果を返します。
-- **外部の BLAS・LAPACK の明示バックエンド (`Blas`・`Lapack`)**: プログラムがリンクするライブラリ（macOS は `--framework Accelerate`、ほかは `-l openblas` など）の `gemm`・`gesv`・`potrf`・`gesdd`・`syevd` を呼ぶ opt-in の std モジュールです。`Blas.matmul`（`f32`・`f64`・`Complex<f32>`・`Complex<f64>`）は、行優先の窓とその転置を写さずに渡します。移植可能でビットが再現する `Linalg` とは名前で分かれていて、自動では切り替わりません。ライブラリをリンクしないと、シンボルの名前とリンクの方法を示す `E2002` になります（WebAssembly は `E1008`）。ツールチェーンはライブラリを同梱せず、`Blas`・`Lapack` を呼ばないプログラムに依存は入りません。
+- **外部の BLAS・LAPACK の明示バックエンド (`Blas`・`Lapack`)**: プログラムがリンクするライブラリ（macOS は `--framework Accelerate`、ほかは `-l openblas` など）の `gemm`・`gesv`・`potrf`・`gesdd`・`syevd` を呼ぶ opt-in の std モジュールです。`Blas.matmul`（`f32`・`f64`・`Complex<f32>`・`Complex<f64>`）は、行優先のビューとその転置をコピーせずに渡します。移植可能でビットが再現する `Linalg` とは名前で分かれていて、自動では切り替わりません。ライブラリをリンクしないと、シンボルの名前とリンクの方法を示す `E2002` になります（WebAssembly は `E1008`）。ツールチェーンはライブラリを同梱せず、`Blas`・`Lapack` を呼ばないプログラムに依存は入りません。
 - **SIMD ベクトル**: 128-bit 幅の `f32x4`、`f64x2` と 256-bit 幅の `f32x8`、`f64x4`、整数ベクトル型をサポートします。`Simd.splat`、`Simd.load`、`Simd.store`、`Simd.extract`、`Simd.sum_lanes` などの高効率な組み込み演算を提供します。関数に `@cpu ["avx2", "sve"]` を付けると、native の成果物が実行時に CPU の命令セットごとの版を選びます。
 
 ### 関数と型クラス
@@ -218,10 +218,10 @@ def distance_of :: 'T -> 'U
 
 #### カリー化・演算子・クロージャ
 
-- **純粋性の契約**: `pure def` と関数型 `pure (T -> U)` は、観測できる副作用がないことをコンパイラが検査する契約です。引数は共有借用か平たいデータの `own` で、generic・純粋 callback・class／instance・`@cpu` にも対応します。停止・トラップしないこと・割り当てがないことは保証しません（[純粋関数](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/functions.md)）。
+- **純粋性の契約**: `pure def` と関数型 `pure (T -> U)` は、観測できる副作用がないことをコンパイラが検査する契約です。引数は共有借用かプレーンデータの `own` で、generic・純粋 callback・class／instance・`@cpu` にも対応します。停止・トラップしないこと・割り当てがないことは保証しません（[純粋関数](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/functions.md)）。
 - **契約**: 関数の本体の先頭に `@requires 条件`・`@ensures \r -> 条件` を書くと、`run`・`test` は入口と出口で検査し（`build` の既定は検査コードなし）、`tsuzuri test --contracts test` は性質テストを生成し、`tsuzuri prove` は z3 などの SMT ソルバーで証明します（[契約](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
 - **正準形（edition 2027）**: 範囲は `a ..= b`（終端を含む）と `a ..< b`（含まない）、接尾辞は型名（`86i8u`・`1.5f32`）、借用はキーワード（`ref x`・`deref r`・`ref T`）、ラムダは `\x y -> e` の 1 つの書き方です。edition 2027 は別の書き方を `E0004` で拒否し、edition 2026 では `--warn canonical`（`W1007`）と `tsuzuri fix --edition 2027` が書き換えます（[for...in](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/loops.md)）。
-- **信頼境界と権限**: `extern` の宣言に `@trusted [pure no_alloc ...]` を付けて、人が確かめた外部関数を記録します（印のない使用は `--warn untrusted-extern` と `tsuzuri audit` の `W1010`）。マニフェストの `[capabilities]` と依存の `capabilities = [...]` で、パッケージごとに `fs`・`net`・`env`・`time` など 9 個の権限を許すと、許可の外の静的な使用を `E1036` で拒否します。`tsuzuri audit` はパッケージごとの使用・許可・`extern` の信頼をテキストと JSON Lines（`tz-audit/1`）で報告します。実行時のサンドボックスではありません（[パッケージ: 権限](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
+- **信頼境界と権限**: `extern` の宣言に `@trusted [pure no_alloc ...]` を付けて、人が確かめた外部関数を記録します（`@trusted` のない使用は `--warn untrusted-extern` と `tsuzuri audit` の `W1010`）。マニフェストの `[capabilities]` と依存の `capabilities = [...]` で、パッケージごとに `fs`・`net`・`env`・`time` など 9 個の権限を許すと、許可の外の静的な使用を `E1036` で拒否します。`tsuzuri audit` はパッケージごとの使用・許可・`extern` の信頼をテキストと JSON Lines（`tz-audit/1`）で報告します。実行時のサンドボックスではありません（[パッケージ: 権限](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
 - **効果の表明**: `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` を `def` に付けると、コンパイラが関数の効果（確保・暗黙の複製・論理のトラップ・停止しない可能性）を型付き IR から推論し、表明を破れば `E1031` で拒否します。属性は検査だけで、生成コードは変わりません（[属性: 効果の表明](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
 - **カリー化と静的単相化**: すべての関数は自動的にカリー化されており、部分適用を自然に行えます。型クラスによるメソッド解決はコンパイル時に完全に完了し、動的ディスパッチやランタイム辞書渡しのコストを一切発生させません（明示した [`dyn` 型](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/type-classes.md) を除きます）。呼び出しに使われた具体的な型の組み合わせごとに最適化されたコードを生成します。
 - **演算子**: パイプライン演算子 `|>`、関数合成演算子 `>>`（順方向: `\x -> g (f x)`）および `<<`（逆方向: `\x -> f (g x)`）、累乗演算子 `**`（右結合）、組み込みの `not` や `ignore` を提供します。ビット演算には F# と同様の `&&&`、`|||`、`^^^`、`~~~`、`<<<`、`>>>` を使用します（`>>>` は符号付き整数なら算術シフト、符号なし整数なら論理シフト）。詳細は [演算子と式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/operators.md) を参照してください。
@@ -271,7 +271,7 @@ let pair: Pair<string, i64> = swap (Pair { first: 42, second: "answer" })
 pair.second
 ```
 
-- **代数的データ型 (`union`)**: 各ケース（variant）は 0 個または 1 個のペイロードを持ちます。ペイロードを持つケースは 1 引数のコンストラクタ関数値としても扱えます。値はタグ（ケースの数に応じて 1・2・4 バイト）と、最大のペイロードのアライメントに揃えた共有領域で、たとえば下の `Shape` は 24 バイトです。`Maybe<string>` のように、ペイロードなしのケースと文字列・配列のペイロードだけを持つ共用体はタグを持たず、ペイロードそのもの（16 バイト）です。ネイティブのターゲットでは、`ref` のペイロードも null ポインターを `None` にして 8 バイトです。関数値のペイロードも、どのターゲットでも null の記述子を `None` にして、関数値と同じ大きさ（ネイティブは 16 バイト）です。詳細は [メモリ上の大きさ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/unions.md) を参照してください。
+- **代数的データ型 (`union`)**: 各ケース（variant）は 0 個または 1 個のペイロードを持ちます。ペイロードを持つケースは 1 引数のコンストラクタ関数値としても扱えます。値はタグ（ケースの数に応じて 1・2・4 バイト）と、最大のペイロードのアライメントに揃えた共有領域で、たとえば下の `Shape` は 24 バイトです。`Maybe<string>` のように、ペイロードなしのケースと文字列・配列のペイロードだけを持つ共用体はタグを持たず、ペイロードそのもの（16 バイト）です。ネイティブのターゲットでは、`ref` のペイロードも null ポインターを `None` にして 8 バイトです。関数値のペイロードも、どのターゲットでも null のディスクリプタを `None` にして、関数値と同じ大きさ（ネイティブは 16 バイト）です。詳細は [メモリ上の大きさ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/unions.md) を参照してください。
 
 ```text
 union Shape =
@@ -367,12 +367,12 @@ total
 // 出力: 42
 ```
 
-- **tzroutine (`tzroutine { ... }`)**: ブロックを Go の goroutine に相当する軽量な実行単位として起動し、`()` を返します。捕捉は所有値のムーブか Copy の複製で、`Send` でなければなりません（借用と `Rc` の捕捉は `E1013`）。`main`・`export` の呼び出し・`test`・`bench` は、その中で起動した tzroutine（孫を含む）がすべて終わるまで戻りません。`Routine.go`・`yield`・`count`・`max_procs`・`cpu_count`・`with_locked_thread` を持つ組み込みの `Routine` モジュールがあり、P の数は `TSUZURI_MAXPROCS` で決めます。`extern` 関数・ファイル・標準入出力の呼び出しの間は P をほかの OS スレッドへ渡し、ソケットの待ちは tzroutine だけが待ちます（netpoller）。ネイティブでは、待たずに計算し続ける tzroutine も 10 ms ほどで P を譲ります（再帰とループの検査、macOS と Linux の実行ファイルでは呼び出しのないループも `SIGURG` で横取り）。ネイティブの macOS・Linux・Windows と、`--wasm-feature jspi` の wasm32 で動きます。wasm32 では生成した JavaScript のグルーが、JSPI で 1 本のスレッドの上を交代に走らせます（[tzroutine 式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/tzroutine.md)）。
+- **tzroutine (`tzroutine { ... }`)**: ブロックを Go の goroutine に相当する軽量な実行単位として起動し、`()` を返します。捕捉は所有値のムーブか Copy の複製で、`Send` でなければなりません（借用と `Rc` の捕捉は `E1013`）。`main`・`export` の呼び出し・`test`・`bench` は、その中で起動した tzroutine（孫を含む）がすべて終わるまで戻りません。`Routine.go`・`yield`・`count`・`max_procs`・`cpu_count`・`with_locked_thread` を持つ組み込みの `Routine` モジュールがあり、P の数は `TSUZURI_MAXPROCS` で決めます。`extern` 関数・ファイル・標準入出力の呼び出しの間は P をほかの OS スレッドへ渡し、ソケットの待ちは tzroutine だけが待ちます（netpoller）。ネイティブでは、待たずに計算し続ける tzroutine も 10 ms ほどで P を譲ります（再帰とループの検査、macOS と Linux の実行ファイルでは呼び出しのないループも `SIGURG` でプリエンプト）。ネイティブの macOS・Linux・Windows と、`--wasm-feature jspi` の wasm32 で動きます。wasm32 では生成した JavaScript のグルーが、JSPI で 1 本のスレッドの上を交代に走らせます（[tzroutine 式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/tzroutine.md)）。
 - **安全なスレッド分離**: tzroutine の捕捉と `Parallel.*` のコールバックは借用した環境を持てず、`Rc` の持ち込みはコンパイル時に拒否されます。これにより、共有可変状態によるデータ競合の発生を根本から防ぎます。共有して書き換える状態は、`Atomic`（整数と `bool`）と `Mutex`（ほかの値）に限られ、`Arc<Atomic<T>>`、`Arc<Mutex<T>>`、または次の `Routine.scope` の共有借用で渡します。ネイティブの `Mutex.with_lock` は tzroutine のランタイムのロックで、ロックを持ったまま待てます（同じ `Mutex` をもう一度取るとトラップ）。容量付きの `DataChannel`（最後の `Sender` の drop で閉じる）も、待つのはその tzroutine（tzroutine でないスレッドではそのスレッド）だけで、誰も起こせない待ちはデッドロックの報告で終わります。`DataChannel` の要素は借用を持てず（関数値は、環境が借用を持たないものだけ）、`Send` の検査は、ジェネリック関数を通しても、使う型ごとに行われます。`Sync` でない値（`Rc`、ホストのハンドルなど）は共有できません。
 - **借用を共有する子 (`Routine.scope`)**: `Routine.scope (ref shared) count callback` は、`Sync` な値の共有借用を `count` 個の子に貸し、子ごとに 1 つの tzroutine で `callback shared index` を呼んで、結果を添字順に返します。すべての子が終わってから戻るので、外の値を持ち込まずに共有できます。子は互いを待てます。
 - **データ並列 API**: 配列の要素ごとの大量の処理には、`Parallel.init`、`Parallel.map`、`Parallel.map_ref`、`Parallel.reduce`、`Parallel.sum`、`Parallel.fold` を使用します。配列を固定チャンクに分割し、ネイティブでは tzroutine のスケジューラーの上で、呼び出し元と最大 `min(チャンク数, P) - 1` 個の補助の tzroutine が処理します（P は `TSUZURI_MAXPROCS`）。結合的な還元を `Monoid`（`Monoids.Sum`・`Monoids.MaxOf`）で書くと、`Parallel.fold` は逐次の `Array.fold_monoid` とビットまで同じ値を返します（浮動小数点を含む型は `E1039` で拒否されます）。`tsuzuri check PATH --report parallel` は、`Parallel` に置き換えられる `Array` の呼び出しを提案として一覧にします（自動では書き換えません）。詳細は [データ並列 API](docs/language.md#データ並列-api) を参照してください。実行例は `tsuzuri run examples/tzroutines` で確認できます。
-- **Channel (`Channel<T>`)**: tzroutine の間で値を受け渡す Go と同じ双方向のチャンネルです。`Channel.make n`（0 はバッファなし）・`send`・`recv`（`Maybe`）・`try_send`・`try_recv`・`close`・`length`・`capacity`・`share` と `for x in ch` があり、閉じるのは `close` だけ、閉じた後の `send` はトラップです。待つのは tzroutine だけで、誰も起こせない待ちはその場所でトラップします。tzroutine を起動しないプログラムは、既定の WebAssembly でも 1 本の実行として使えます。旧 `Channel`（送り手と受け手の端が分かれたもの）は `DataChannel` に改名し、旧の名前は `E1040` と `tsuzuri fix` で直せます（[Channel](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sync/channel.md)）。
-- **select 式**: `select | recv x from ch -> … | send v to ch -> … | default -> …` で複数のチャンネルの送受信を同時に待ち、すぐにできる腕を一様乱数で 1 つ選びます。`when` で腕を止め（Go の nil チャンネルの代わり）、`default` で待たずに試します。選ばれなかった送る値は drop されます（[select 式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/select.md)）。
+- **Channel (`Channel<T>`)**: tzroutine の間で値を受け渡す Go と同じ双方向のチャンネルです。`Channel.make n`（0 はバッファなし）・`send`・`recv`（`Maybe`）・`try_send`・`try_recv`・`close`・`length`・`capacity`・`share` と `for x in ch` があり、閉じるのは `close` だけ、閉じた後の `send` はトラップです。待つのは tzroutine だけで、誰も起こせない待ちはその場所でトラップします。tzroutine を起動しないプログラムは、既定の WebAssembly でも 1 本の実行として使えます。旧 `Channel`（送信側と受信側の端が分かれたもの）は `DataChannel` に改名し、旧の名前は `E1040` と `tsuzuri fix` で直せます（[Channel](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sync/channel.md)）。
+- **select 式**: `select | recv x from ch -> … | send v to ch -> … | default -> …` で複数のチャンネルの送受信を同時に待ち、すぐにできるアームを一様乱数で 1 つ選びます。`when` でアームを止め（Go の nil チャンネルの代わり）、`default` で待たずに試します。選ばれなかった送る値は drop されます（[select 式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/select.md)）。
 - **タイマー**: 長さはナノ秒の `i64`（`50 * Time.millisecond()`）です。`Time.sleep` は tzroutine だけを待たせ（`Time.sleep_ms` も tzroutine の中では同じ）、`Time.after` は `select` のタイムアウト、`Time.tick` と `Ticker` は周期、`Time.after_func` は遅らせた呼び出し、`Timer` は止められる 1 回のタイマーです。境界はまだ発火していないタイマーを待たずに止めます（[Time](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/time.md)）。
 - **最初の誤りで止める (`ErrGroup`)**: `ErrGroup.go` で関数ごとに tzroutine を起動し、`ErrGroup.wait` で全員の終わりを待って最初の誤り（完了の時刻の順）を返します。最初の誤りはグループの `Context` を取り消すので、ほかの関数はそれを見て早く止まれます。
 
@@ -388,7 +388,7 @@ match ErrGroup.wait group with
 ```
 
 - **削除した Task**: 以前の `task { ... }`、`Task<T>`、`Task.run`・`Task.parallel`・`Task.parallel_results`・`Task.scope` は削除しました。書くと `E1040` で、`tsuzuri fix` は `Task.scope` を `Routine.scope` に書き換えます。書き換え方は [Task からの移行](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/tzroutine.md) にあります。
-- **削除した Async**: 以前の `Async { ... }`・`async { ... }`、`Async<T>`、`Async.run`・`Async.block_on`・`Async.all`・`Async.all_results`・`Async.sleep`・`Async.start` などと、`Net` の `_async` の 12 関数（`connect_async` など）は削除しました（TZ13）。書くと `E1040` で、`tsuzuri fix` の自動の書き換えはありません。I/O を待ちながら別の計算を進めるには tzroutine を起動し（`Net` の同期の関数は、その tzroutine だけを待たせます）、終わりは `WaitGroup` か `ErrGroup`、タイムアウトは `select` と `Time.after`、待ちは `Time.sleep` で書きます。ホストのイベントループが計算を進める実行器（`Async.start`）と `Async.run` の仮想時刻には後継がありません。書き換え方は [Async からの移行](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/tzroutine.md) にあります。
+- **削除した Async**: 以前の `Async { ... }`・`async { ... }`、`Async<T>`、`Async.run`・`Async.block_on`・`Async.all`・`Async.all_results`・`Async.sleep`・`Async.start` などと、`Net` の `_async` の 12 関数（`connect_async` など）は削除しました（TZ13）。書くと `E1040` で、`tsuzuri fix` の自動の書き換えはありません。I/O を待ちながら別の計算を進めるには tzroutine を起動し（`Net` の同期の関数は、その tzroutine だけを待たせます）、終わりは `WaitGroup` か `ErrGroup`、タイムアウトは `select` と `Time.after`、待ちは `Time.sleep` で書きます。ホストのイベントループが計算を進めるエグゼキュータ（`Async.start`）と `Async.run` の仮想時刻には後継がありません。書き換え方は [Async からの移行](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/concurrency/tzroutine.md) にあります。
 
 ### 入出力・OS 連携・定数
 
@@ -412,12 +412,12 @@ def main :: unit -> i32 = \() ->
 #### OS API
 
 ファイルシステム、プロセス、環境変数、時刻などの OS 機能は、標準モジュール `File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Process`、`Os` で提供されます（macOS・Linux・Windows 対応）。
-すべての OS 操作は `IO<Result<T, Os.Error>>` などの一貫した遅延アクションとして抽象化されています（`Path` および種を明示する擬似乱数 `Random.Pcg`・`Random.Pcg64` とその確率分布は純粋関数です）。WASM 環境では `--wasm-host wasi` を指定することで WASI preview1 に接続可能です。
+すべての OS 操作は `IO<Result<T, Os.Error>>` などの一貫した遅延アクションとして抽象化されています（`Path` およびシードを明示する擬似乱数 `Random.Pcg`・`Random.Pcg64` とその確率分布は純粋関数です）。WASM 環境では `--wasm-host wasi` を指定することで WASI preview1 に接続可能です。
 
 #### ネットワーク API
 
 TCP と UDP のソケット、IP アドレスの解析と表示、名前解決は、opt-in の標準モジュール `Net` で提供されます（ソケットは macOS・Linux・Windows の native と、`--wasm-feature jspi --wasm-feature net` を付けた Node.js 向けの wasm32。アドレスの解析と表示はどの target でも import なしで動きます）。
-操作は `IO<Result<T, Os.Error>>` です。tzroutine の中の待つ操作（`Net.accept`・`Net.read` など）は、その tzroutine だけを待たせ、ほかの tzroutine は走り続けます（[tzroutine の中の Net](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/net.md)）。ハンドルは `Copy` の不透明な値です（`close` か `with_connection` などで閉じます）。通信は暗号化されません。API と例は [Net](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/net.md) を参照してください。
+操作は `IO<Result<T, Os.Error>>` です。tzroutine の中の待つ操作（`Net.accept`・`Net.read` など）は、その tzroutine だけを待たせ、ほかの tzroutine は走り続けます（[tzroutine の中の Net](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/net.md)）。ハンドルは `Copy` のオペークな値です（`close` か `with_connection` などで閉じます）。通信は暗号化されません。API と例は [Net](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/net.md) を参照してください。
 
 #### エントリーポイント (`Main.tz`)
 
@@ -430,7 +430,7 @@ TCP と UDP のソケット、IP アドレスの解析と表示、名前解決�
 `const Answer: i64 = 40 + 2` のように、型注釈付きのコンパイル時定数を宣言できます。
 整数および浮動小数点の演算、文字列、配列、タプル、レコードリテラルを扱うことができ、モジュールを超えた修飾参照や前方参照にも対応しています。
 `const def` を付けた関数は、`const` の初期化式から呼べます。ループや再帰を含む計算（表の生成やチェックサムなど）をコンパイル時に評価し、評価した値は他の定数と同じく値として使う箇所へ展開されます。`const def` は通常の関数でもあり、実行時にも呼べます。
-値が平たいデータ（数値、タプル、レコード、固定長配列、配列など）だけの定数は、`Table[i]`・`ref Table` のような読み出しと借用で、バイナリに置いた読み取り専用の 1 つの表を直接指します（ループのたびに作り直しません）。その借用は関数から返したり、レコードへ格納したりできます。
+値がプレーンデータ（数値、タプル、レコード、固定長配列、配列など）だけの定数は、`Table[i]`・`ref Table` のような読み出しと借用で、バイナリに置いた読み取り専用の 1 つの表を直接指します（ループのたびに作り直しません）。その借用は関数から返したり、レコードへ格納したりできます。
 
 ```text
 const def square :: i64 -> i64
@@ -505,7 +505,7 @@ def main :: unit -> i32 = \() ->
 | `Blas`, `Lapack` | プログラムがリンクする外部の BLAS・LAPACK を呼ぶ明示バックエンド（opt-in。ネイティブだけ） |
 | `Rc`, `Arc` | 参照カウントによる共有所有 |
 | `Atomic`, `Mutex` | 共有借用から更新できる整数・`bool` のセルと、ロックで守る値（`Routine.scope`、`Arc` と組み合わせる） |
-| `Domain` | 純粋な計算のトラップを `Result.Error` にする失敗の領域（macOS・Linux のネイティブ） |
+| `Domain` | 純粋な計算のトラップを `Result.Error` にするトラップ隔離ドメイン（macOS・Linux のネイティブ） |
 | `Channel` | Go の双方向のチャンネル。`make`（0 はバッファなし）・`send`・`recv`・`try_send`・`try_recv`・`close`・`length`・`capacity`・`share`、`for x in ch`。向きのあるハンドル `send_only`・`receive_only` |
 | `SendOnly`・`ReceiveOnly` | `Channel` の送るだけ・受け取るだけのハンドル（Go の `chan<- T`・`<-chan T`）と、その操作 |
 | `Timer`・`Ticker` | 1 回送るタイマーと周期のティッカー（Go の `time.Timer`・`time.Ticker`）。`create`・`channel`・`stop`・`reset` |
@@ -548,7 +548,7 @@ index = "https://example.org/tsuzuri-index.git"
 
 依存パッケージのモジュールは `GeometryCore::Point`（依存先が `namespace` を持てばその名前空間）のように完全修飾名で参照します。git 依存は commit を固定し、registry 依存（`version`）は `[registry]` の git の index から最小版選択で版を決めます。`tsuzuri fetch app` が `git` で取得して内容の SHA-256 と選んだ版を `Tsuzuri.lock` に記録します。index は利用者や組織が置き（Tsuzuri は公開の registry を運営しません）、`tsuzuri publish` が index に足す項目を出力します。ネットワークに触れるのは `fetch` と `publish` だけで、`check`・`build`・`run` などは `Tsuzuri.lock` とキャッシュ内のストアだけを読み、内容の一致を検証します。詳細は [ローカルパッケージの仕様](docs/language.md#ローカルパッケージ) と [パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md) を参照してください。
 
-`edition` は、そのパッケージのソースを読むときの言語版です。対応する値は `"2026"`・`"2027"`・`"2028"` で、既存 manifest の省略時は互換性のため `2026` のままです。新規パッケージ・manifest のない CLI 入力・script・REPL・std は最新の `2028` を使います。依存パッケージは自分の `Tsuzuri.toml` の版で読まれ、異なる edition を 1 つのプログラムにまとめられます。2027 以降は A18 の明示的な例外として、通常の引数を読み取り既定にし、`own T` と `mut T` で所有・更新を表します。2028 は D-66c の例外として、終端を含むスライスの素の `..`、`<..`・`<..<`、末尾からの位置 `^k` などの範囲の構文の族を導入します。旧契約やスライスの意味を保存して移行するには `tsuzuri fix --edition 2027 --from 2026 app/` や `tsuzuri fix --edition 2028 --from 2027 app/` を使います。保証と例外は [安定性と互換性の方針](docs/stability.md) にあります。
+`edition` は、そのパッケージのソースを読むときの言語版です。対応する値は `"2026"`・`"2027"`・`"2028"` で、既存 manifest の省略時は互換性のため `2026` のままです。新規パッケージ・manifest のない CLI 入力・script・REPL・std は最新の `2028` を使います。依存パッケージは自分の `Tsuzuri.toml` の版で読まれ、異なる edition を 1 つのプログラムにまとめられます。2027 以降は A18 の明示的な例外として、通常の引数を読み取り既定にし、`own T` と `mut T` で所有・更新を表します。2028 は D-66c の例外として、終端を含むスライスのベアの `..`、`<..`・`<..<`、末尾からの位置 `^k` などの範囲構文群を導入します。旧契約やスライスの意味を保存して移行するには `tsuzuri fix --edition 2027 --from 2026 app/` や `tsuzuri fix --edition 2028 --from 2027 app/` を使います。保証と例外は [安定性と互換性の方針](docs/stability.md) にあります。
 
 ---
 
@@ -569,9 +569,9 @@ clang -O3 examples/native/main.c target/examples/physics.o -I target/examples -l
 ```
 
 - **ホスト関数の宣言 (`extern`)**: `extern def now :: unit -> i64` のように宣言することで同期ホスト関数を呼び出せます。ネイティブ環境では `tsuzuri_host_Main_now`、WASM 環境では `tsuzuri` モジュールの `Main.now` に自動接続されます。既存の C 関数と直接接続したい場合は `extern "sqrt" def c_sqrt :: f64 -> f64` のようにリンク名を明示します。
-- **C ヘッダーからの生成 (`tsuzuri bindgen`)**: `tsuzuri bindgen zlib.h -o Zlib.tz` は、C ヘッダー自身の宣言と整数の `#define` のうち ABI が一致すると確かめられるものを、リンク名付きの `extern`・`const`・`record`・`extern type`（不透明な struct）・型エイリアスとして書き出します（64-bit の Linux と macOS）。関数ポインターの引数はコールバックに、`--buffer` で指定したポインターと長さの組は `ref [T]` になります。変換できない宣言は推測せず、理由付きの `// skipped` 行と警告 `W2002` にします。macOS では `tsuzuri bindgen --objc --framework AppKit --api api.txt -o Apple` が、手元の SDK の framework のヘッダーから、一覧に書いた API とその閉包を framework ごとのモジュールの `extern class`・`extern category`・`extern protocol`・C の関数・データシンボル・定数・`@c_layout` の record として書き出します（SDK もその宣言も同梱しません）。
-- **不透明ハンドルとコールバック**: `extern type Counter` でホストが所有するポインタをムーブ専用の不透明ハンドルとして、`extern type copy Hwnd` でホストが所有権を渡さない識別子を `Copy`・捕捉可能なハンドルとして、`extern type local Hdc` で OS スレッドに結び付くハンドルを `pinned` 効果で静的に閉じ込めて扱えます。トップレベル関数は `FnPtr.of` で関数ポインタの値（`FnPtr<F>`）にでき、コールバックからアプリケーション状態へは世代つきトークン `Anchor<T>` で安全に到達できます。NUL 終端 UTF-16 文字列は `ZString`、C の入出力バッファ・レコードは `ref mut` と `@count` で受け渡せます。数値の配列（8〜64 bit の整数型、`f32`・`f64`、`Complex<f32>`・`Complex<f64>`）は `ref [T]`・`ref mut [T..]` で写さずに渡るので、CBLAS・LAPACK・FFTW の関数を `extern` として直接呼べます。C の構造体と同じ配置のレコードは `@c_layout` で宣言し、`extern def` に `ref` なしで書くと C の値渡し・値返し（`POINT`・`NSRect` など。9 つのネイティブターゲットのすべて。WebAssembly は `E1008`）になります。
-- **Objective-C のクラスとメッセージ送信（macOS Arm64）**: `extern class NSWindow : NSResponder { ... }` で Objective-C のクラスを型として宣言すると、値は強い参照を 1 つ所有し（drop で release、nil は `Maybe`）、メンバーは `NSWindow.set_title (ref window) (ref title)` のように宣言どおりの C の型で `objc_msgSend` を呼びます（`BOOL`・`f32`・`f64`、`@c_layout` の構造体の値渡しと値返し、Cocoa の族による所有、instancetype の `Self`、`extern category`）。組み込みのモジュール `ObjC` が `retain`・`upcast`・`downcast`・`sel`・定数の NSString `literal`・autorelease pool `with_autorelease_pool`・弱い参照 `ObjC.Weak<C>`（`weak`・`load_weak`・`copy_weak`）を提供し、`NSError **` の出力引数は `ref mut Maybe<NSError>` で受けます（ARC と同じ pass-by-writeback）。`-lobjc` は driver が足します。結果を `Result<R, ObjC.Exception>` と宣言した呼び出しは、ホストが投げた NSException をその地点で `Error` として受けます（Tsuzuri のフレームは巻き戻しません。M05）。生ポインターや `unsafe` はなく、宣言の正しさは `@trusted` と `tsuzuri audit` の対象です。
+- **C ヘッダーからの生成 (`tsuzuri bindgen`)**: `tsuzuri bindgen zlib.h -o Zlib.tz` は、C ヘッダー自身の宣言と整数の `#define` のうち ABI が一致すると確かめられるものを、リンク名付きの `extern`・`const`・`record`・`extern type`（オペークな struct）・型エイリアスとして書き出します（64-bit の Linux と macOS）。関数ポインターの引数はコールバックに、`--buffer` で指定したポインターと長さの組は `ref [T]` になります。変換できない宣言は推測せず、理由付きの `// skipped` 行と警告 `W2002` にします。macOS では `tsuzuri bindgen --objc --framework AppKit --api api.txt -o Apple` が、手元の SDK の framework のヘッダーから、一覧に書いた API とその依存クロージャを framework ごとのモジュールの `extern class`・`extern category`・`extern protocol`・C の関数・データシンボル・定数・`@c_layout` の record として書き出します（SDK もその宣言も同梱しません）。
+- **オペークハンドルとコールバック**: `extern type Counter` でホストが所有するポインタをムーブ専用のオペークハンドルとして、`extern type copy Hwnd` でホストが所有権を渡さない識別子を `Copy`・捕捉可能なハンドルとして、`extern type local Hdc` で OS スレッドに結び付くハンドルを `pinned` 効果で静的に隔離して扱えます。トップレベル関数は `FnPtr.of` で関数ポインタの値（`FnPtr<F>`）にでき、コールバックからアプリケーション状態へは世代つきトークン `Anchor<T>` で安全に到達できます。NUL 終端 UTF-16 文字列は `ZString`、C の入出力バッファ・レコードは `ref mut` と `@count` で受け渡せます。数値の配列（8〜64 bit の整数型、`f32`・`f64`、`Complex<f32>`・`Complex<f64>`）は `ref [T]`・`ref mut [T..]` でコピーせずに渡るので、CBLAS・LAPACK・FFTW の関数を `extern` として直接呼べます。C の構造体と同じ配置のレコードは `@c_layout` で宣言し、`extern def` に `ref` なしで書くと C の値渡し・値返し（`POINT`・`NSRect` など。9 つのネイティブターゲットのすべて。WebAssembly は `E1008`）になります。
+- **Objective-C のクラスとメッセージ送信（macOS Arm64）**: `extern class NSWindow : NSResponder { ... }` で Objective-C のクラスを型として宣言すると、値は強い参照を 1 つ所有し（drop で release、nil は `Maybe`）、メンバーは `NSWindow.set_title (ref window) (ref title)` のように宣言どおりの C の型で `objc_msgSend` を呼びます（`BOOL`・`f32`・`f64`、`@c_layout` の構造体の値渡しと値返し、Cocoa のメソッドファミリーによる所有、instancetype の `Self`、`extern category`）。組み込みのモジュール `ObjC` が `retain`・`upcast`・`downcast`・`sel`・定数の NSString `literal`・autorelease pool `with_autorelease_pool`・弱参照 `ObjC.Weak<C>`（`weak`・`load_weak`・`copy_weak`）を提供し、`NSError **` の出力引数は `ref mut Maybe<NSError>` で受けます（ARC と同じ pass-by-writeback）。`-lobjc` は driver が足します。結果を `Result<R, ObjC.Exception>` と宣言した呼び出しは、ホストが投げた NSException をその地点で `Error` として受けます（Tsuzuri のフレームはアンワインドしません。M05）。生ポインターや `unsafe` はなく、宣言の正しさは `@trusted` と `tsuzuri audit` の対象です。
 - **COM インターフェースと vtable 呼び出し（Windows / ネイティブ連携）**: `extern interface IFileOpenDialog : IFileDialog "d57c7288-..." { ... }` で COM の単一継承インターフェースを型として宣言すると、値は非 null インターフェースポインターと参照カウント 1 個を所有し（スコープ終了時に `Release`、`Maybe<I>` は null ポインター表現、STA 規則は `pinned` 効果で静的に検査）、メソッドは宣言順の vtable スロットを間接呼び出しします（`@c_layout` 構造体の値渡し・MSVC C++ メンバー規約の構造体値返し・`@count` スライス引数に対応）。`Com.clone`（`AddRef`）・`Com.cast`（`QueryInterface`）・`Com.create`（`CoCreateInstance`）・IID 定数 `Com.Iid<I>` / `Com.iid` を提供し、`Result<J, i32>`・`Result<Maybe<J>, i32>`・`Result<ZString, i32>`（`CoTaskMemFree` 自動解放）の戻り値は末尾の `[out]` ポインターと `HRESULT` から安全に構築されます（Windows では `-lole32` を自動リンク）。宣言の監査は `@trusted` と `tsuzuri audit` の対象です。
 - **macOS のアプリケーションバンドル（macOS Arm64）**: `tsuzuri build . --emit app -o Probe.app` は、`Probe.app/Contents/MacOS/Probe`・`Info.plist`・`PkgInfo`・資源・埋め込みライブラリを組み立て、内側から ad-hoc で署名したバンドルを出します（`codesign --verify --deep --strict` を通り、署名の Identifier は `Tsuzuri.toml` の `[macos] bundle_id`）。`[macos]` の `name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element` が `Info.plist` と中身を決め、`-g` は lldb が自動で読む `Probe.app.dSYM` を作ります。Finder から起動したアプリの作業ディレクトリは `/` なので、資源は `Env.executable_path ()`（実行ファイルの絶対パス。macOS・Linux・Windows）から探します。
 - **Developer ID の署名・hardened runtime・公証（macOS Arm64）**: `[macos]` に `sign_identity = "Developer ID Application: …"`・`hardened_runtime = true`・`timestamp = true`・`entitlements = "app.entitlements"` を書くと、`--emit app` はその identity で内側から署名し（entitlements は本体だけ。省略時は今までどおり ad-hoc）、`tsuzuri notarize Probe.app --keychain-profile <名前>` は署名を検査してから `notarytool submit --wait` で公証し、ticket をステープルします。秘密は受け取らず、`xcrun notarytool store-credentials` で作った keychain の profile の名前だけを渡します。ad-hoc の hardened runtime と `embed` したコードの組み合わせ（dyld が Team ID の違いで拒む）はビルドの時点で `macos_signing_conflict` です。macOS の実行ファイルが PIE で、書き込みと実行を同時に許すセグメント・実行できるスタック・JIT を持たず、hardened runtime の下で同じに動くことは `tests/macos_hardening.mjs` で固定しています（本物の Developer ID での署名と公証は未確認。[macOS のアプリケーションバンドル](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/macos-app-bundle.md)）。
@@ -601,7 +601,7 @@ const { instance } = await WebAssembly.instantiate(wasmBytes);
 console.log(instance.exports.tz_transform(1n, 2n, 3n, 4n)); // 42n
 ```
 
-- **型付きのグルー生成**: `tsuzuri build examples/web/Physics.tz --target wasm32 --emit bindings-js -o physics.mjs` は、`.wasm` を型付きの関数として呼ぶ JavaScript モジュール `physics.mjs` と TypeScript 宣言 `physics.d.mts` を出します。引数の検査、バッファの複製と `tsuzuri_free`、記述子の読み書き、型付きの import、トラップを `TsuzuriTrap` にしてインスタンスを作り直す処理を行います。`--wasm-feature threads` を足すと、COOP / COEP 付きのページで Web Worker のスレッドプールを作るグルーになります（満たさないページでは `Error` で、逐次実行には切り替えません）。
+- **型付きのグルー生成**: `tsuzuri build examples/web/Physics.tz --target wasm32 --emit bindings-js -o physics.mjs` は、`.wasm` を型付きの関数として呼ぶ JavaScript モジュール `physics.mjs` と TypeScript 宣言 `physics.d.mts` を出します。引数の検査、バッファの複製と `tsuzuri_free`、ディスクリプタの読み書き、型付きの import、トラップを `TsuzuriTrap` にしてインスタンスを作り直す処理を行います。`--wasm-feature threads` を足すと、COOP / COEP 付きのページで Web Worker のスレッドプールを作るグルーになります（満たさないページでは `Error` で、逐次実行には切り替えません）。
 
   ```javascript
   import { load } from "./physics.mjs";
@@ -654,7 +654,7 @@ tsuzuri fix app/ --dry-run
 tsuzuri fix app/
 ```
 
-値渡しの署名と標準 API を `own`・`_owned` で保存し、対象版で全体を再検査してから atomic に書き換えます。
+値渡しのシグネチャと標準 API を `own`・`_owned` で保存し、対象版で全体を再検査してから atomic に書き換えます。
 依存パッケージは変更せず、manifest の edition は最後に更新します（[詳細](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
 
 ```sh
@@ -664,7 +664,7 @@ tsuzuri fix --edition 2027 --from 2026 app/
 
 ### MCP サーバー (`tsuzuri mcp`)
 
-Claude Code・VS Code・Copilot CLI・Cursor などの AI エージェントから使える、標準入出力の Model Context Protocol サーバーです。型検査の診断（`tz_check`）、言語の案内、診断の説明、知識グラフの照会（宣言・呼び出し元・最短の鎖・型での検索）、版の比較、修正の計画、図を、読み取り専用の 12 の型付きツールで返します。ファイルを書かず、子プロセスもネットワークも使いません（[MCP サーバー](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/mcp.md)）。
+Claude Code・VS Code・Copilot CLI・Cursor などの AI エージェントから使える、標準入出力の Model Context Protocol サーバーです。型検査の診断（`tz_check`）、言語の案内、診断の説明、知識グラフの照会（宣言・呼び出し元・最短チェーン・型での検索）、版の比較、修正の計画、図を、読み取り専用の 12 の型付きツールで返します。ファイルを書かず、子プロセスもネットワークも使いません（[MCP サーバー](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/mcp.md)）。
 
 ```sh
 claude mcp add --transport stdio tsuzuri -- tsuzuri mcp
@@ -674,7 +674,7 @@ claude mcp add --transport stdio tsuzuri -- tsuzuri mcp
 
 VS Code や Neovim など、LSP 対応のエディタから利用可能な標準入出力（stdio）言語サーバーです。
 
-- **主要機能**: 未保存バッファのリアルタイム全量同期、複数診断、型ホバー表示、定義ジャンプ、シンボル検索、参照検索、リネーム、補完、シグネチャヘルプ、セマンティックハイライト、関連する位置の表示、診断の修正案（未使用ローカル変数の `_`、`E1021` の足りない腕、ヒントの字句の置き換えなど）のクイックフィックスと、文書の `certain` の修正案をまとめて適用する `source.fixAll.tsuzuri`、診断の範囲の hover での kind と `tsuzuri explain` の案内。
+- **主要機能**: 未保存バッファのリアルタイム全量同期、複数診断、型ホバー表示、定義ジャンプ、シンボル検索、参照検索、リネーム、補完、シグネチャヘルプ、セマンティックハイライト、関連する位置の表示、診断の修正案（未使用ローカル変数の `_`、`E1021` の足りないアーム、ヒントの字句の置き換えなど）のクイックフィックスと、文書の `certain` の修正案をまとめて適用する `source.fixAll.tsuzuri`、診断の範囲の hover での kind と `tsuzuri explain` の案内。
 - **高精度なリファクタリング**: リネームやクイックフィックスは編集後のコードを内部で再解析し、安全性が確認された差分のみを適用します。診断の修正案は、適用するとその診断のコードの件数が減り、どのコードのエラーも増えないものだけを出します（ほかのエラーは残っていてもかまいません）。詳細は [コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) を参照してください。
 
 ### 変更の監視 (`tsuzuri watch`)
@@ -763,11 +763,11 @@ test "加算は可換" = Gen.for_all (Gen.pair (Gen.i64()) (Gen.i64())) (\pair -
 
 `tsuzuri test` は既定で、テストの中で折り返した整数の演算を `integer overflow wrapped at ./Main.tz:2:50 (i32 mul)` のように報告し、そのテストを失敗にします。乱数の整数どうしの足し算のように折り返すことが正しい計算は、`Int.wrapping_add` などで書きます（`--allow-overflow` は報告だけにします）。
 
-テストコードは型検査されますが、通常の実行可能バイナリには含まれません。また、テスト実行時は別プロセスで隔離されるため、安全に並行テストを行えます。`tsuzuri test tests/ --index 1 -g -o runner` は 1 件のテストをデバッグ情報付きのランナーとしてビルドし、デバッガーで `runner 0` として起動できます（VS Code の Testing ビューの **Debug** も同じ仕組みです）。`--coverage PATH` はコンパイラ自身の計装で、関数・`if` の枝・`match` の節・ループの本体ごとのカウンターを数え、lcov のファイルとテスト要約の後の 1 行の要約を出します。
+テストコードは型検査されますが、通常の実行可能バイナリには含まれません。また、テスト実行時は別プロセスで隔離されるため、安全に並行テストを行えます。`tsuzuri test tests/ --index 1 -g -o runner` は 1 件のテストをデバッグ情報付きのランナーとしてビルドし、デバッガーで `runner 0` として起動できます（VS Code の Testing ビューの **Debug** も同じ仕組みです）。`--coverage PATH` はコンパイラ自身の計装で、関数・`if` のブランチ・`match` の節・ループの本体ごとのカウンターを数え、lcov のファイルとテスト要約の後の 1 行の要約を出します。
 
 ### ベンチマーク (`tsuzuri bench`)
 
-`bench "名前" = 本体` は、反復回数を受け取って準備を除いた経過ナノ秒を返す `i64 -> i64` の宣言です。標準モジュール `Bench` の `Bench.of` と `Bench.with_input` で書くのが普通で、計算結果は最適化で消えないよう `Bench.consume` の障壁を通ります。
+`bench "名前" = 本体` は、反復回数を受け取って準備を除いた経過ナノ秒を返す `i64 -> i64` の宣言です。標準モジュール `Bench` の `Bench.of` と `Bench.with_input` で書くのが普通で、計算結果は最適化で消えないよう `Bench.consume` の最適化バリアを通ります。
 
 ```text
 bench "合計" = Bench.with_input (\_ -> new [i64](1000000, \i -> i)) (\values -> Array.sum values)
@@ -786,7 +786,7 @@ tsuzuri bench benches/ --allocs --json
 
 各ベンチは別プロセスで 1 件ずつ計測されます（ネイティブのみ）。速さの合否の閾値はありません。
 `--allocs` は成功行の末尾に `alloc_calls`（確保と再確保の合計）・`alloc_bytes` を加えます。
-計数は 2 反復の増分から 1 反復の増分を引くので準備と解放を相殺し、時間の実行器を変えません。
+計数は 2 反復の増分から 1 反復の増分を引くので準備と解放を相殺し、計測用ランナーを変えません。
 トラップ・時間切れ・負の時間・負の計数の差分は失敗です。`bench` は予約語です。
 
 ### ドキュメント生成 (`tsuzuri doc`)
@@ -800,7 +800,7 @@ tsuzuri doc src/ -o docs/api
 
 説明の中の ```` ```tsuzuri ```` のフェンスは例で、`tsuzuri test --doc` が確かめます。
 
-- ```` ```tsuzuri run=3 ```` は実行して標準出力が `3` であること（空白や改行は `%20`・`%0A`）、```` ```tsuzuri test ```` は中の `test` が通ること、```` ```tsuzuri fails=E1003 ```` は型検査が `E1003` で拒否すること、印なしは型検査が通ることを確かめます（`ignore` は確かめません）。
+- ```` ```tsuzuri run=3 ```` は実行して標準出力が `3` であること（空白や改行は `%20`・`%0A`）、```` ```tsuzuri test ```` は中の `test` が通ること、```` ```tsuzuri fails=E1003 ```` は型検査が `E1003` で拒否すること、属性なしは型検査が通ることを確かめます（`ignore` は確かめません）。
 - `# ` で始まる行は隠し行で、例を動かすときだけ使い、`tsuzuri doc` とホバーには出しません。生成する文書は `run=` の出力を `Output:` として添えます。
 - 標準ライブラリの公開関数にはすべて例があり、`tsuzuri test --doc std` で確かめられます。
 
@@ -808,7 +808,7 @@ tsuzuri doc src/ -o docs/api
 
 ### 公開 API の差分 (`tsuzuri api-diff`)
 
-パッケージやプロジェクトの 2 つの版の公開 API を比べ、互換性のない変更（公開宣言の削除、署名の変更、record の field や union の case の追加など）と、互換性を保つ変更（宣言の追加、説明の変更、`@deprecated` の追加）を 1 行ずつ出します。互換性のない変更があると終了コードは 1 です。既定では型検査をせず、宣言の署名だけを比べます。`--effective` は両方を依存込みで検査し、alias の解決後の型・実際の引数規約・`pure` の呼び出し段階・region の契約を比べます。検査や依存の読み込みが失敗した場合は診断で止まり、構文だけの比較へ戻しません。
+パッケージやプロジェクトの 2 つの版の公開 API を比べ、互換性のない変更（公開宣言の削除、シグネチャの変更、record の field や union の case の追加など）と、互換性を保つ変更（宣言の追加、説明の変更、`@deprecated` の追加）を 1 行ずつ出します。互換性のない変更があると終了コードは 1 です。既定では型検査をせず、宣言のシグネチャだけを比べます。`--effective` は両方を依存込みで検査し、alias の解決後の型・実際の引数規約・`pure` の呼び出し段階・region の契約を比べます。検査や依存の読み込みが失敗した場合は診断で止まり、構文だけの比較へ戻しません。
 
 ```sh
 # 前の版のチェックアウトと、今のパッケージを比べる
@@ -830,7 +830,7 @@ summary: 2 breaking, 1 non-breaking
 
 ### 信頼境界と権限 (`tsuzuri audit`)
 
-`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` の印を報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
+`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` アノテーションを報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
 
 ```sh
 tsuzuri audit app
@@ -839,11 +839,11 @@ tsuzuri audit app --json --deny-warnings
 
 ### 知識グラフ (`target/tz/kg`、`tsuzuri kg`)
 
-`check`・`build`・`run`・`test` は、プロジェクトの知識グラフ（宣言をノード、呼び出し・型の使用・テストなどの関係を辺にした JSON Lines、関数ごとの効果・トラップ・所有権の事実、型のレイアウト、短い英語の要約カード）を `target/tz/kg/` に書きます。ソースが変わっていなければ書き直さず、`--no-kg` か `TSUZURI_KG=0` で止められます。`tsuzuri kg build|verify|clean|export` で明示的に作る・確かめる・消す・出力でき、`tsuzuri kg show|callers|callees|uses|tests-for|search|find|path|brief` でソースを読まずに宣言・呼び出し・テスト・型での検索・最短の関係の鎖を引けます。`tsuzuri kg impact --git REV` は前の版との差（公開 API・効果・警告）とその差に届くテストを出し、`tsuzuri test --affected REV` はそのテストだけを実行します。`tsuzuri kg diagram module|types|calls|ownership|concurrency|layout|transitions` は、その知識グラフからモジュールの依存・型・呼び出し・所有権の流れ・並行・メモリの配置・状態遷移の図を Mermaid・DOT・Markdown で出し、ID の要らない図は `views/*.mmd` として知識グラフに入ります（[図表の生成](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagrams.md)、[知識グラフ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph.md)、[形式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph-format.md)）。
+`check`・`build`・`run`・`test` は、プロジェクトの知識グラフ（宣言をノード、呼び出し・型の使用・テストなどの関係を辺にした JSON Lines、関数ごとの効果・トラップ・所有権の事実、型のレイアウト、短い英語の要約カード）を `target/tz/kg/` に書きます。ソースが変わっていなければ書き直さず、`--no-kg` か `TSUZURI_KG=0` で止められます。`tsuzuri kg build|verify|clean|export` で明示的に作る・確かめる・消す・出力でき、`tsuzuri kg show|callers|callees|uses|tests-for|search|find|path|brief` でソースを読まずに宣言・呼び出し・テスト・型での検索・最短の関係チェーンを引けます。`tsuzuri kg impact --git REV` は前の版との差（公開 API・効果・警告）とその差に届くテストを出し、`tsuzuri test --affected REV` はそのテストだけを実行します。`tsuzuri kg diagram module|types|calls|ownership|concurrency|layout|transitions` は、その知識グラフからモジュールの依存・型・呼び出し・所有権の流れ・並行・メモリの配置・状態遷移の図を Mermaid・DOT・Markdown で出し、ID の要らない図は `views/*.mmd` として知識グラフに入ります（[図表の生成](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagrams.md)、[知識グラフ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph.md)、[形式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph-format.md)）。
 
-### 型つき穴と型での検索 (`?`、`tsuzuri find`)
+### 型付きホールと型での検索 (`?`、`tsuzuri find`)
 
-まだ書いていない式の位置に `?`（`?名前`）を置くと、`check` はその位置で期待される型・見える局所・その型の値を作れる候補（局所、`Array.length (ref xs)` のような呼び出し、共用体のケースなど）を `E1030` で出します。穴は誤りなので、プログラムは生成しません。期待される型の局所が 1 つだけなら、その名前に置き換える `maybe` の修正案も付きます（[型つき穴](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/type-inference.md)）。未知の名前（`E1002`・`E1004`・`E1007`・`E1020`）には、近い名前と、モジュールを付ければ解決する名前（`length` に `Array.length`）が候補として付きます。
+まだ書いていない式の位置に `?`（`?名前`）を置くと、`check` はその位置で期待される型・見える局所・その型の値を作れる候補（局所、`Array.length (ref xs)` のような呼び出し、共用体のケースなど）を `E1030` で出します。ホールは誤りなので、プログラムは生成しません。期待される型の局所が 1 つだけなら、その名前に置き換える `maybe` の修正案も付きます（[型付きホール](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/type-inference.md)）。未知の名前（`E1002`・`E1004`・`E1007`・`E1020`）には、近い名前と、モジュールを付ければ解決する名前（`length` に `Array.length`）が候補として付きます。
 
 `tsuzuri find` は、型から std と（`--project DIR` で）プロジェクトの宣言を探します。照合は `tsuzuri kg find` と同じです（[find](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
 
@@ -863,17 +863,17 @@ tsuzuri explain E1012 --json
 tsuzuri explain --catalog
 ```
 
-よくある誤りの形（`pair.0`、`(5: i64)`、`=>` の腕、`println!`、`Option` など 40 件）には、診断にヒントの `help` が付き、7 件は `likely`／`maybe` の修正案も持ちます。詳細は [診断メッセージとエラーコード](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagnostics.md) にあります。
+よくある誤りの形（`pair.0`、`(5: i64)`、`=>` のアーム、`println!`、`Option` など 40 件）には、診断にヒントの `help` が付き、7 件は `likely`／`maybe` の修正案も持ちます。詳細は [診断メッセージとエラーコード](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagnostics.md) にあります。
 
 ### C ヘッダーからの extern 生成 (`tsuzuri bindgen`)
 
-C のヘッダーを Clang で解析し、ヘッダー自身の関数・enum の定数・整数の `#define`・struct・typedef から、リンク名付きの `extern "symbol" def`・`const`・`record`・`extern type`・`type` を持つモジュールを生成します。不透明な struct のポインターはハンドル、関数ポインターの引数は静的コールバックになり、非 Null の注釈（`_Nonnull`・`__attribute__((nonnull))`・`returns_nonnull`・`--nonnull 関数:対象`）がないハンドル／`const struct *` ポインターは既定で安全な `Maybe<...>` になります。`--buffer 関数:ポインター:長さ` で指定した組は `ref [T]`、`--consume 関数:引数` で指定したハンドルはムーブになります。ABI の一致を確かめられない宣言（可変長引数、対応外のポインター、値渡しの struct、大域変数など）は、理由付きの `// skipped` 行と警告 `W2002` になります。出力は決定的で、`// Generated by tsuzuri bindgen. Do not edit.` で始まるファイルだけを上書きします。
+C のヘッダーを Clang で解析し、ヘッダー自身の関数・enum の定数・整数の `#define`・struct・typedef から、リンク名付きの `extern "symbol" def`・`const`・`record`・`extern type`・`type` を持つモジュールを生成します。オペークな struct のポインターはハンドル、関数ポインターの引数は静的コールバックになり、非 Null の注釈（`_Nonnull`・`__attribute__((nonnull))`・`returns_nonnull`・`--nonnull 関数:対象`）がないハンドル／`const struct *` ポインターは既定で安全な `Maybe<...>` になります。`--buffer 関数:ポインター:長さ` で指定した組は `ref [T]`、`--consume 関数:引数` で指定したハンドルはムーブになります。ABI の一致を確かめられない宣言（可変長引数、対応外のポインター、値渡しの struct、大域変数など）は、理由付きの `// skipped` 行と警告 `W2002` になります。出力は決定的で、`// Generated by tsuzuri bindgen. Do not edit.` で始まるファイルだけを上書きします。
 
 ```sh
 tsuzuri bindgen vendor/sample.h -o Sample.tz --include-dir vendor --buffer sample_sum:values:count
 ```
 
-macOS では `--objc` で Apple の SDK のヘッダーから Objective-C の型付きの宣言を生成します（M07）。`api.txt` に `NSWindow`・`-[NSWindow setTitle:]`・`@protocol NSWindowDelegate`・`NSWindowStyleMask*` のように API を列挙すると、その API と、署名が参照するクラス・プロトコル（本体のない宣言）・enum・struct を、`Apple/AppKit.tz`・`Apple/Foundation.tz` のように framework ごとに書き出します。クラスを使うプログラムは framework を `--framework AppKit` か `[native] frameworks` でリンクします。生成した宣言に `@trusted` は付きません。
+macOS では `--objc` で Apple の SDK のヘッダーから Objective-C の型付きの宣言を生成します（M07）。`api.txt` に `NSWindow`・`-[NSWindow setTitle:]`・`@protocol NSWindowDelegate`・`NSWindowStyleMask*` のように API を列挙すると、その API と、シグネチャが参照するクラス・プロトコル（本体のない宣言）・enum・struct を、`Apple/AppKit.tz`・`Apple/Foundation.tz` のように framework ごとに書き出します。クラスを使うプログラムは framework を `--framework AppKit` か `[native] frameworks` でリンクします。生成した宣言に `@trusted` は付きません。
 
 ```sh
 tsuzuri bindgen --objc --framework AppKit --api api.txt -o Apple
@@ -881,9 +881,9 @@ tsuzuri bindgen --objc --framework AppKit --api api.txt -o Apple
 
 ### デバッグ情報と出力仕様
 
-- **DWARF デバッグ情報**: `build` や `run` に `-g`（`--debug-info`）を付与することで、関数・行番号・変数・型の DWARF 情報を埋め込めます。macOS では `.dwarf` ファイルが生成され（`--emit app` では、lldb が自動で読む `Name.app.dSYM`）、LLDB などのデバッガでシンボルを解決可能です。`build` の `--debug-map`（opt-in。PB23）は、`-O0 -g` の実行ファイルを codegen unit から作り、DWARF をビルドキャッシュの unit の object に残して `dsymutil` と `.dwarf` を省きます（LLDB は実行ファイルの debug map から object を読みます。ビルドした機械でのデバッグ用で、実行ファイルは自己完結しません）。VS Code 拡張は macOS のデバッグの起動にこの旗を使い、macOS の `run -g -O0` は同じ形でビルドして、`dsymutil` をトラップの呼び出し履歴を解決するときにだけ実行します（PB26）。呼び出し履歴の関数名は `Main.show` のような Tsuzuri の名前で、ステップ実行はランタイムとコンパイラーが生成した補助関数に入りません。LLDB に `scripts/lldb/tsuzuri_lldb.py`（配布物では `share/lldb/tsuzuri_lldb.py`）を `command script import` で読み込むと、文字列・配列・リスト・union・`Map` などを Tsuzuri の値として表示します。VS Code 拡張は自動で読み込みます。Windows で MSVC のリンカーを使う場合は CodeView も出し、実行ファイルの隣に PDB を書いて natvis の表示を埋め込みます（[デバッグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/debugging.md)）。
+- **DWARF デバッグ情報**: `build` や `run` に `-g`（`--debug-info`）を付与することで、関数・行番号・変数・型の DWARF 情報を埋め込めます。macOS では `.dwarf` ファイルが生成され（`--emit app` では、lldb が自動で読む `Name.app.dSYM`）、LLDB などのデバッガでシンボルを解決可能です。`build` の `--debug-map`（opt-in。PB23）は、`-O0 -g` の実行ファイルを codegen unit から作り、DWARF をビルドキャッシュの unit の object に残して `dsymutil` と `.dwarf` を省きます（LLDB は実行ファイルの debug map から object を読みます。ビルドした機械でのデバッグ用で、実行ファイルは自己完結しません）。VS Code 拡張は macOS のデバッグの起動にこのフラグを使い、macOS の `run -g -O0` は同じ形でビルドして、`dsymutil` をトラップの呼び出し履歴を解決するときにだけ実行します（PB26）。呼び出し履歴の関数名は `Main.show` のような Tsuzuri の名前で、ステップ実行はランタイムとコンパイラーが生成した補助関数に入りません。LLDB に `scripts/lldb/tsuzuri_lldb.py`（配布物では `share/lldb/tsuzuri_lldb.py`）を `command script import` で読み込むと、文字列・配列・リスト・union・`Map` などを Tsuzuri の値として表示します。VS Code 拡張は自動で読み込みます。Windows で MSVC のリンカーを使う場合は CodeView も出し、実行ファイルの隣に PDB を書いて natvis の表示を埋め込みます（[デバッグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/debugging.md)）。
 - **実行時トラップ報告**: 配布ビルドでは `--trap-info` を指定することで、トラップ発生時の正確なソース位置情報を出力に含めることができます。WASM では `.trap.json` 表との連動に対応しています。`tsuzuri run` のトラップは、`E2005` の下にトラップした関数から入口までの呼び出しの連鎖（`  at Main.level2` の行、`--json` では `trap`）を出します。`--trap-info` の macOS・Linux の実行ファイルは、環境変数 `TSUZURI_TRAP_REPORT` が指すファイルへ同じ連鎖を書き、関数名は `llvm-symbolizer`（`TSUZURI_LLVM_SYMBOLIZER`）で引きます（[デバッグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/debugging.md)）。
-- **失敗の閉じ込め（`Domain`）**: 純粋な計算を `Domain.run (\() -> ...)` に包むと、中のトラップ（範囲外・ゼロ除算・`assert` など）が `Result.Error` になり、確保した値は解放されてプロセスが続きます。本体の純粋性と、捕捉・結果が平たいデータであることを `E1038` で検査します。macOS・Linux のネイティブだけです（[Domain](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/core/domain.md)）。
+- **トラップ隔離（`Domain`）**: 純粋な計算を `Domain.run (\() -> ...)` でラップすると、中のトラップ（範囲外・ゼロ除算・`assert` など）が `Result.Error` になり、確保した値は解放されてプロセスが続きます。本体の純粋性と、捕捉・結果がプレーンデータであることを `E1038` で検査します。macOS・Linux のネイティブだけです（[Domain](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/core/domain.md)）。
 - **コンソールの出力とフォーマット**: トップレベルの結果式が評価された場合、その型が `Display` を実装していれば文字列表現が標準出力に表示されます。浮動小数点数は最短で往復可能な十進表現で出力され、ネイティブと WASM で完全に一致します。
 
 ---
@@ -937,7 +937,7 @@ Windows は、CI（`.github/workflows/windows.yml`。x64 は `windows-2022`、Ar
 
 #### クロスコンパイル
 
-`--target TRIPLE` で、対応する 5 環境の別 OS や CPU 向けのオブジェクト・実行ファイルを作れます。実行ファイルのリンクには、その target の C ヘッダー・C ライブラリ・リンカーが要ります。同梱ツールチェーン（Zig）は Linux（glibc・musl）の x64/Arm64、MinGW の Windows x64/Arm64、macOS Arm64 の 7 個をクロスリンクできます。MSVC のリンクは Windows SDK と CRT を使います。システムの Clang には `TSUZURI_SYSROOT` で SDK か sysroot を渡せます。ビルド機で動かせない target の `run`・`test` は、`TSUZURI_RUNNER` に実行器（qemu-user など）を指定したときだけ動きます。何かを取得したり導入したりはしません。
+`--target TRIPLE` で、対応する 5 環境の別 OS や CPU 向けのオブジェクト・実行ファイルを作れます。実行ファイルのリンクには、その target の C ヘッダー・C ライブラリ・リンカーが要ります。同梱ツールチェーン（Zig）は Linux（glibc・musl）の x64/Arm64、MinGW の Windows x64/Arm64、macOS Arm64 の 7 個をクロスリンクできます。MSVC のリンクは Windows SDK と CRT を使います。システムの Clang には `TSUZURI_SYSROOT` で SDK か sysroot を渡せます。ビルド機で動かせない target の `run`・`test` は、`TSUZURI_RUNNER` にランナー（qemu-user など）を指定したときだけ動きます。何かを取得したり導入したりはしません。
 
 ```sh
 tsuzuri build app --target aarch64-unknown-linux-musl -o app-linux-arm64
@@ -1006,7 +1006,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | オプション | 説明 |
 | --- | --- |
 | `-o`, `--output PATH` | 出力先パスを指定します（親ディレクトリは自動作成されます）。 |
-| `--target native\|wasm32\|wasm64\|TRIPLE` | ターゲット環境を指定します（既定: `native`。`wasm64` は 64-bit 線形メモリ。`TRIPLE` は対応する 5 環境の 9 個の native の名前で、`tsuzuri --help` に一覧が出ます）。ビルド機で動かせない `TRIPLE` の `run`・`test` は、`TSUZURI_RUNNER` に実行器を指定したときだけ動きます。 |
+| `--target native\|wasm32\|wasm64\|TRIPLE` | ターゲット環境を指定します（既定: `native`。`wasm64` は 64-bit 線形メモリ。`TRIPLE` は対応する 5 環境の 9 個の native の名前で、`tsuzuri --help` に一覧が出ます）。ビルド機で動かせない `TRIPLE` の `run`・`test` は、`TSUZURI_RUNNER` にランナーを指定したときだけ動きます。 |
 | `--emit exe\|object\|llvm\|header\|wasm\|wgsl\|wgsl-relaxed\|spirv\|spirv-relaxed\|shared\|bitcode\|bindings-js\|bindings-cs\|bindings-py\|bindings-cpp\|bindings-swift\|app` | 出力成果物の種類（既定: native は `exe`、WASM は `wasm`）。`wgsl` は厳密な `i32`／`i32u` の GPU カーネル、`wgsl-relaxed` は緩い `f32` を含むカーネルの WGSL、`spirv` は Vulkan 用の厳密なカーネル（`i32`・`i32u`・`i64`・`i64u`・`f32`）、`spirv-relaxed` は緩い `f32` のカーネルの SPIR-V で、どれも `-O`・`--target`・`--cpu` と併用できません。`bindings-js` は `--target wasm32` で JavaScript のグルー `<name>.mjs` と TypeScript 宣言 `<name>.d.mts` を出します（`--wasm-feature threads` でスレッドプール版）。`shared` は native の共有ライブラリ、`bitcode` は C・C++ のホストが `-flto=thin` で小さな公開関数を inline できる ThinLTO の LLVM bitcode（native と wasm32。同じ Clang でリンクする。C ランタイムを使うプログラムには `llvm-link` が要る）、`bindings-cs`／`bindings-py`／`bindings-cpp`／`bindings-swift` はそれを呼ぶ C#／Python／C++／Swift のバインディングです。`app` は macOS のアプリケーションバンドル `Name.app`（macOS のホストと Apple のターゲットだけ。`[macos] bundle_id` が必要で、ad-hoc か `[macos] sign_identity` で署名し、`-g` は `Name.app.dSYM` を作ります）です。 |
 | `-O0` ～ `-O3` | 最適化レベル（既定: `-O3`。高速化のために精度を損なう fast-math などは使用しません）。 |
 | `-Os`, `-Oz` | サイズ重視の最適化（`build` と `run` だけ。`test`・`bench`・`repl`・`script` は `-O0`〜`-O3` だけ）。生成する LLVM IR は `-O3` と同じで（native の関数値の inline 属性 `alwaysinline` だけは、`-O0`・`-Os`・`-Oz` で外れます）、Clang に渡すレベルだけが変わります。意味・トラップ・`-g` は変わりません。 |
@@ -1014,7 +1014,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--deny-warnings` | 警告が存在する場合にコンパイルを失敗させ、コード生成や実行を行わずに停止します。 |
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
 | `--version` | コンパイラの版（`tsuzuri 0.1.0` の形）を出して終了します。 |
-| `--warn canonical` | edition 2026 のソースの、edition 2027 が拒否する表記（素の `..` の範囲、`86uy` のような短い接尾辞、`&x`・`*r`・`&T`、旧ラムダ `x -> e`）に `W1007` を出し、正準形への書き換えを修正案として示します。 |
+| `--warn canonical` | edition 2026 のソースの、edition 2027 が拒否する表記（ベアの `..` の範囲、`86uy` のような短い接尾辞、`&x`・`*r`・`&T`、旧ラムダ `x -> e`）に `W1007` を出し、正準形への書き換えを修正案として示します。 |
 | `--edition 2026\|2027\|2028` | `Tsuzuri.toml` のないプロジェクトのソースを読む edition（既定は 2028。マニフェストがあると `E2000`）。`check`・`build`・`run`・`test`・`script` と `tsuzuri new` で使えます。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.get_error` を参照している箇所に `W1011` を出します。 |
@@ -1027,7 +1027,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--wasm-stack-size SIZE` | WASM のスタックサイズ（既定: 1MiB、例: `4MiB`）。 |
 | `--coverage PATH` | `tsuzuri test` で、成功したテストの行と関数のカバレッジを lcov 形式で `PATH` に書きます（ネイティブだけ）。 |
 | `--samples N` | `tsuzuri bench` の標本数（1〜1000、既定 11）。 |
-| `--allocs` | `tsuzuri bench` の時間測定後、別の counting 実行器で `alloc_calls`・`alloc_bytes` を報告します。指定しない出力は変わりません。 |
+| `--allocs` | `tsuzuri bench` の時間測定後、別の counting ランナーで `alloc_calls`・`alloc_bytes` を報告します。指定しない出力は変わりません。 |
 | `--seed N` | `tsuzuri test` のプロパティテスト（`Gen.for_all`）の seed（既定は固定の `11400714819323198485`）。 |
 | `--doc` | `tsuzuri test` で、テストの代わりに `///` の中の ```` ```tsuzuri ```` の例を確かめます（`run=`・`test`・`fails=`・`ignore`。記法の誤りは `E2011`）。 |
 | `--contracts off\|check\|test\|prove` | 契約の行（`@requires`・`@ensures`）の使い方（既定: `build` は `off`、`run`・`test` は `check`）。`test` は `tsuzuri test` で性質テストを作り、`prove` は SMT ソルバーで証明してから `check` として続けます。 |
@@ -1042,7 +1042,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--strip` | native の実行ファイルのリンクでローカルシンボルを除きます（`build` の `--emit exe` だけ。`-g`・WASM とは組み合わせられず、Windows のリンクは変わりません）。 |
 | `--subsystem console\|windows` | Windows ターゲットの実行ファイル（`--emit exe` と `run`）の PE サブシステムを指定します（既定: `Tsuzuri.toml` の `[windows] subsystem`、省略時は `console`）。ルート `Tsuzuri.toml` の `[windows]` では `manifest`・`icon`・`version`・`resources`（`.rc`／`.res`）によるリソース埋め込みも設定できます。Windows 以外のターゲットや `exe` 以外の `--emit` で `--subsystem` を指定すると `E2000` です（`Tsuzuri.toml` の `[windows]` は非 Windows ターゲットや非 `exe` 出力では無視されます）。 |
 | `--cet-compat on\|off` | Windows x64 MSVC の実行ファイル・共有ライブラリ（`build`・`run`・`test`・`bench`）におけるハードウェア CET シャドウスタック互換フラグ（`/CETCOMPAT`、`IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT`）を制御します（既定: 対応する Windows x64 MSVC リンカーでは `on`、ARM64・同梱 MinGW・非 Windows 等では省略）。適用不可能なターゲットや出力形式で `on` を明示すると `E2000`（`windows_hardening_unavailable`）です。独自スタック切替を行う C オブジェクトを `--link` する場合は `off` を指定します。 |
-| `--cf-guard off\|tables\|checks` | Windows MSVC ターゲット（`build`・`run`・`test`・`bench`）における Control Flow Guard を制御します（既定: Windows MSVC の実行ファイル・共有ライブラリ・オブジェクト・LLVM IR で `tables`、同梱 MinGW・非 Windows 等では省略）。`tables` は生成コードの間接呼び出し検査を挿入せず有効なアドレス取得済み関数表（`!{i32 2, !"cfguard", i32 1}`、`.gfids$y`、およびランタイム C の `.gljmp$y`）とリンク時の `/guard:cf` を付与し、`checks` は生成コード内の関数値・COM vtable 間接呼び出しの前にも検査（旗 `2`）を挿入します。適用不可能なターゲットや出力形式で `tables`／`checks` を明示すると `E2000`（`windows_hardening_unavailable`）です。 |
+| `--cf-guard off\|tables\|checks` | Windows MSVC ターゲット（`build`・`run`・`test`・`bench`）における Control Flow Guard を制御します（既定: Windows MSVC の実行ファイル・共有ライブラリ・オブジェクト・LLVM IR で `tables`、同梱 MinGW・非 Windows 等では省略）。`tables` は生成コードの間接呼び出し検査を挿入せず有効なアドレス取得済み関数表（`!{i32 2, !"cfguard", i32 1}`、`.gfids$y`、およびランタイム C の `.gljmp$y`）とリンク時の `/guard:cf` を付与し、`checks` は生成コード内の関数値・COM vtable 間接呼び出しの前にも検査（フラグ `2`）を挿入します。適用不可能なターゲットや出力形式で `tables`／`checks` を明示すると `E2000`（`windows_hardening_unavailable`）です。 |
 | `--wasm-opt` | wasm32 の `.wasm` のリンク後に Binaryen の `wasm-opt -Oz` を実行します（`build` の `--emit wasm` だけ。`-g`・threads・wasm64 とは組み合わせられません）。Binaryen は同梱せず、`--wasm-opt` を付けたときだけ使います。見つからない・失敗したときは `E2002` です。場所は環境変数 `TSUZURI_WASM_OPT`（この変数だけでは何も実行しません）。 |
 | `--profile-generate DIR` / `--profile-use PATH` | プロファイル誘導最適化（`build` と `run`）。`--profile-generate` は、native の実行ファイルとオブジェクトを計装し、正常に終了したときに LLVM の raw profile（`.profraw`）を `DIR` に書きます。`--profile-use` は、merge 済みの `.profdata` か `.profraw` のディレクトリ（`llvm-profdata` で merge）で最適化します。wasm32 の module も使え、その host は module の隣の `app.wasm.profile.mjs` の `writeProfile(instance)` で書きます。LLVM の Clang が要り（同梱の `tsuzuri-clang` は `E2002`）、Windows と別の機械の `--target` は `E2000` です。速くなる種目も遅くなる種目もあります（[詳細](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。 |
 | `--no-cache` | `build`・`run`・`script` で、ビルド成果物キャッシュと構文解析の結果のキャッシュ（frontend cache）の読み書きをやめます。`repl` ではビルド成果物キャッシュをやめます。 |
@@ -1052,22 +1052,22 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 
 - **入力の解決**: ファイルまたはディレクトリを 1 つ指定します。ディレクトリを指定した場合は、直下の `Main.tz` が自動的にエントリーポイントとして選ばれます。ファイル指定時はその親ディレクトリをルートとし、配下の全 `.tz`・`.tt`・`.tc` を相対パス順に再帰的に探索して読み込みます。
 - **一括エラー報告**: コンパイラは独立した複数の型エラーや構文エラーを収集し、ファイル名およびソース位置順にまとめて報告します（最大 50 件まで表示、残りは件数のみ通知）。二次エラーは抑制され、エラーが存在する限りコード生成や実行は行われません。
-- **ビルドキャッシュ**: ビルドおよび実行時のアーティファクトキャッシュは既定で有効です。ソース、コンパイラ、ツールチェイン、設定内容の SHA-256 ハッシュをキーとして管理し、変更のないモジュールの再コンパイルを回避します。キャッシュ保存先は環境変数 `TSUZURI_CACHE_DIR` でカスタマイズでき、`--no-cache` で無効化できます。同じ保存先の `packages/` には `tsuzuri fetch` が取得した git と registry のパッケージが置かれ、キャッシュの掃除の対象外です。同梱ツールチェーンの識別（配布物の全ファイルの SHA-256 など）は最初のビルドで計算して `bundle/` に控え、配布物の署名が変わるまで読み直しません（信頼の範囲は `_tsuzuri/language-reference/compiler/usage.md` の「ランタイム object」）。
+- **ビルドキャッシュ**: ビルドおよび実行時のアーティファクトキャッシュは既定で有効です。ソース、コンパイラ、ツールチェイン、設定内容の SHA-256 ハッシュをキーとして管理し、変更のないモジュールの再コンパイルを回避します。キャッシュ保存先は環境変数 `TSUZURI_CACHE_DIR` でカスタマイズでき、`--no-cache` で無効化できます。同じ保存先の `packages/` には `tsuzuri fetch` が取得した git と registry のパッケージが置かれ、キャッシュのクリーンアップの対象外です。同梱ツールチェーンの識別（配布物の全ファイルの SHA-256 など）は最初のビルドで計算して `bundle/` に控え、配布物の署名が変わるまで読み直しません（信頼の範囲は `_tsuzuri/language-reference/compiler/usage.md` の「ランタイム object」）。
 - **frontend cache**: `check`・`build`・`run`・`script`・`test`・`bench`・`doc` は、構文解析の結果を同じ保存先の `frontend/` にプロジェクトごとに保存し、内容の変わらないソースを構文解析し直しません。出力（IR、診断とその順序、警告、終了コード）はキャッシュの有無で変わりません。依存パッケージを持つプロジェクトの `check`・`build`（実行ファイル・スタンドアロン WASM）・`run`・`test` は、依存パッケージの要約と、知識グラフの依存パッケージの行も同じ場所に保存し、root のソースから名前で参照できない依存パッケージの関数の検査を省きます（診断・知識グラフ・生成 IR・実行結果は変わりません。`docs/architecture.md` の「依存パッケージの要約（PB20・PB27・PB28・PB29）」）。`--no-cache` は `build`・`run`・`script`・`repl` だけで受け付け、ほかのコマンドでは `TSUZURI_CACHE_DIR=`（空）にすると両方のキャッシュを使いません。
 - **codegen unit（PB07・PB13・PB24、opt-in）**: 環境変数 `TSUZURI_CODEGEN_UNITS=auto|split` を指定すると、`-O0` の native 実行ファイル（macOS・Linux・Windows）と Unix の `--emit object`、wasm32 の `--emit wasm`（`--trap-info`・`-g`・`--wasm-feature tail-call`・`--backend fast`・`test` ランナーを含む）は、生成した IR を決定論的な unit に分割し、unit ごとの object を `<cache>/units/` に内容ハッシュで保存し、変更された unit のみを並列コンパイルして 1 回でリンクします。既定は `single`（未設定・空と同一で非分割）、`auto` は IR が 16 MB 以上の対象ビルドのみ、`split` は対象ビルドを常時分割します。macOS の `build -g --debug-map`（PB23）は、変数によらず unit に分割し、`<cache>/units/` の object から直接リンクして `dsymutil` を省きます。また `-O1`〜`-O3`・`-Os`・`-Oz` の native 実行ファイルおよび wasm32 `--emit wasm` では、`--lto thin`（PB13）により最大 64 バケットの ThinLTO bitcode unit 並列生成と `<cache>/thinlto/` 増分リンクを利用できます（[言語仕様](./docs/language.md)、[測定](./docs/benchmarks.md#pb07-codegen-unit-による増分ビルド)）。
-- **整数の範囲証明の旗**: 整数の `+ - *` は常に型の幅で折り返します。`TSUZURI_RANGE_FLAGS` は、コンパイラが範囲を証明できた演算に LLVM の `nsw`／`nuw` を書くかを選びます。`off`（既定）は何も書かず、`proven` は証明のある命令に書き、`audit` は旗の代わりに、証明が誤っていれば trap する検査を書く試験用です。ほかの値は `E2000`、結果の値は変わりません（[変数の表](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
-- **コンパクト文字列（opt-in）**: `TSUZURI_STRINGS=compact` は、全コード単位が 0xFF 以下（ASCII と Latin-1）の `string` を 1 単位 1 byte で保存し、そうでない文字列は UTF-16 のままにします（長さの語の bit 62 が印で、`Maybe<string>` の niche は変わりません）。ASCII・Latin-1 の文字列の確保量は約半分になり、native と `--wasm-feature simd128` の WebAssembly では Latin-1 の走査・比較・変換に 128-bit vector の kernel を使います。長さ・添字・順序・hash・表示・host との ABI（常に UTF-16）は変わりません。既定の `utf16` は PM03 より前と byte 単位で同じ IR を出し、ほかの値は `E2000` です。runtime の IR・小さな WebAssembly・ビルド時間が増え、host へ短い文字列を返す呼び出しが遅くなるので、既定は `utf16` のままです（[測定と判断](./docs/benchmarks.md#pm03-コンパクト文字列)、[使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
+- **整数の範囲証明のフラグ**: 整数の `+ - *` は常に型の幅で折り返します。`TSUZURI_RANGE_FLAGS` は、コンパイラが範囲を証明できた演算に LLVM の `nsw`／`nuw` を書くかを選びます。`off`（既定）は何も書かず、`proven` は証明のある命令に書き、`audit` はフラグの代わりに、証明が誤っていれば trap する検査を書く試験用です。ほかの値は `E2000`、結果の値は変わりません（[変数の表](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
+- **コンパクト文字列（opt-in）**: `TSUZURI_STRINGS=compact` は、全コード単位が 0xFF 以下（ASCII と Latin-1）の `string` を 1 単位 1 byte で保存し、そうでない文字列は UTF-16 のままにします（長さの語の bit 62 がフラグで、`Maybe<string>` の niche は変わりません）。ASCII・Latin-1 の文字列の確保量は約半分になり、native と `--wasm-feature simd128` の WebAssembly では Latin-1 の走査・比較・変換に 128-bit vector の kernel を使います。長さ・添字・順序・hash・表示・host との ABI（常に UTF-16）は変わりません。既定の `utf16` は PM03 より前と byte 単位で同じ IR を出し、ほかの値は `E2000` です。runtime の IR・小さな WebAssembly・ビルド時間が増え、host へ短い文字列を返す呼び出しが遅くなるので、既定は `utf16` のままです（[測定と判断](./docs/benchmarks.md#pm03-コンパクト文字列)、[使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
 - **スレッド数**: コンパイラ自身が使用するスレッド数の上限は環境変数 `TSUZURI_THREADS`（1 から 32 の整数）で制御します。未設定または空のとき、CLI は利用可能コア数（フロントエンド・IR 出力は最大 8）、ライブラリ API は 1 です。`1` は呼び出しスレッドのみで直列実行し、範囲外や非整数値は `E2000`（終了コード 2）です。並列実行する段階は、ソースファイル読み込みと UTF-8 検証（`load`、PB19）、構文解析（`parse`、frontend cache 照合を含む）、関数本体の型検査と仕上げ・所有権検査（`check`・`ownership`）、LLVM IR の関数単位テキスト生成と構造化 codegen unit 分割（`emit`・`split`、PB10）、および unit 単位コンパイル（`units`、PB07・PB09・PB13）です。診断（順序・重複除去・上限）、生成 IR、終了コードはスレッド数に依存せず、キャッシュキーにもスレッド数は含まれません（[詳細](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
 - **デバッグ用のツール**: macOS で、タスクを含むデバッグ用オブジェクトを作る `llvm-link` は環境変数 `TSUZURI_LLVM_LINK`（既定 `llvm-link`）、デバッグ実行ファイルを作る `dsymutil` は `TSUZURI_DSYMUTIL`（既定 `dsymutil`）、`run` のトラップの呼び出しの連鎖に名前を付ける `llvm-symbolizer` は `TSUZURI_LLVM_SYMBOLIZER`（既定 `llvm-symbolizer`。なければアドレスだけ）で指定できます。空の値も「設定済み」で、配布物や `PATH` を探しません（[option.md](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
-- **署名と公証の道具**: `--emit app` の署名と `tsuzuri notarize` の検査の `codesign` は `TSUZURI_CODESIGN`（既定 `codesign`。配布物の `bin/`、`PATH` の順）、`tsuzuri notarize` の `notarytool` は `TSUZURI_NOTARYTOOL`（既定 `xcrun notarytool`。`PATH` に `notarytool` はありません）で指定できます。`stapler` は常に `xcrun stapler` です。
-- **知識グラフと証明の道具**: 知識グラフの置き場は `--kg-dir`、なければ環境変数 `TSUZURI_KG_DIR`（未設定は `<根>/target/tz/kg`。`tsuzuri mcp` は読みません）です。`tsuzuri prove` と `--contracts prove` の SMT ソルバーは `TSUZURI_SMT`（名前か経路。未設定なら PATH の `z3`、なければ `cvc5`。同梱しません）です。
+- **署名と公証のツール**: `--emit app` の署名と `tsuzuri notarize` の検査の `codesign` は `TSUZURI_CODESIGN`（既定 `codesign`。配布物の `bin/`、`PATH` の順）、`tsuzuri notarize` の `notarytool` は `TSUZURI_NOTARYTOOL`（既定 `xcrun notarytool`。`PATH` に `notarytool` はありません）で指定できます。`stapler` は常に `xcrun stapler` です。
+- **知識グラフと証明のツール**: 知識グラフの格納先は `--kg-dir`、なければ環境変数 `TSUZURI_KG_DIR`（未設定は `<根>/target/tz/kg`。`tsuzuri mcp` は読みません）です。`tsuzuri prove` と `--contracts prove` の SMT ソルバーは `TSUZURI_SMT`（名前か経路。未設定なら PATH の `z3`、なければ `cvc5`。同梱しません）です。
 - **段階別時間**: `TSUZURI_TIME_PASSES=1` のときだけ、終了時に stderr の最後へ時間の JSON を 1 行出します（`watch` は 1 回ごと、`serve` が引き受けた要求は 1 要求ごとに、その回の分だけです）。`emit` は target ごとの ABI・WASM host／runtime の IR 処理も含み、Clang・リンカーは `tool.*` に分けます。成果物・診断・終了コードは変わりません（[段の範囲](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
 
 ---
 
 ## 検証と性能測定
 
-G31 の着手時検証（基準 `41f80bc7`）: 旧付録の shop 全文を未変更のコンパイラで `check`・`test --list` に通し、無診断・16 テストと 5183 字（941/460/770/1394/662/956 字）を再現しました。D-59 の対象最後の順序を確認したところ、既存の `Array.map callback subject` はそのまま適合し、shop と診断コーパスの行・文字を変更する必要はありません。タスク D-02 だけは旧 `Array.get`（`Maybe` を返す）から同じ問いに答える現在の `Array.try_item` に改名します（`get` は現在トラップする取得）。shop の独立したシェル計算による golden は変更せず使います。std・文書の量は現 HEAD から測り直し、ハーネスの実出力を golden に写しません。
+G31 の着手時検証（基準 `41f80bc7`）: 旧付録の shop 全文を未変更のコンパイラで `check`・`test --list` に通し、無診断・16 テストと 5183 字（941/460/770/1394/662/956 字）を再現しました。D-59 の対象最後の順序を確認したところ、既存の `Array.map callback subject` はそのまま適合し、shop と診断コーパスの行・文字を変更する必要はありません。タスク D-02 だけは旧 `Array.get`（`Maybe` を返す）から同じ問いに答える現在の `Array.try_item` に改名します（`get` は現在トラップする取得）。shop の独立したシェル計算による golden は変更せず使います。std・文書の量は現 HEAD から測り直し、ハーネスの実出力を golden にコピーしません。
 同じ基準で B-04 の `Array.swap_in` 呼び出し元は、旧 4 関数に Array の reverse/shuffle/sample と Vec の 6 関数が加わった 15 関数です。ソースの `fn` と参照行を独立した `awk` で照合し、問いは変えず `expect` を更新しました。残る B/F の 11 タスクは旧一覧と一致します。
 
 ### C12 の実装前の整合確認
@@ -1126,8 +1126,8 @@ Markdown の節は「次の同じ以下のレベルの見出しの直前まで�
 セルの原文も索引に残すため、Phase ごとの条件は `deps_raw` で確認できます。
 `section <ID> commands` は関連する検証コマンドを、`section <ID> symbols` は関連ファイルから選んだ公開宣言を省略せず表示します。
 検証コマンドは T2 と同じ dev バイナリ（`target/debug/tsuzuri`。先に `cargo build`）で示します。
-診断の索引は G23 の kind の登録簿（`src/diagnostic_kinds.rs`）を読み、行ごとに `kinds` を持ちます。
-`DiagnosticKind::<名前>` の参照も発行箇所として kind つきで数え、登録簿の宣言そのものは発行箇所に数えません。
+診断の索引は G23 の kind のレジストリ（`src/diagnostic_kinds.rs`）を読み、行ごとに `kinds` を持ちます。
+`DiagnosticKind::<名前>` の参照も発行箇所として kind つきで数え、レジストリの宣言そのものは発行箇所に数えません。
 `diag` はコード（`E1012`）と kind（`use_after_move`）のどちらも受け付けます。
 意味の列は `compiler/diagnostics.md` で各コードが最初に現れる表の行から取り、生成ブロック（kind の一覧）は使いません。
 子プロセス専用のヘルパーと、比較対象の旧ランタイムや明示的なワークロードを必要とする手動比較ランナーには、自動実行コマンドを生成しません。
@@ -1169,7 +1169,7 @@ cargo test --locked --test suite_frontend computations::bounds_nested_builder_ex
 cargo test --locked --lib honors_the_exact_specialization_limit
 ```
 
-| 変更の種類 | Rust テスト（手本のファイル） | E2E（`node tests/<名前>.mjs target/debug/tsuzuri`） |
+| 変更の種類 | Rust テスト（代表ファイル） | E2E（`node tests/<名前>.mjs target/debug/tsuzuri`） |
 | --- | --- | --- |
 | 字句・構文・予約語 | `tests/frontend.rs`、`tests/diagnostics.rs`、`src/parser.rs` の test module、`tests/formatter.rs`、`tests/editions.rs`（edition ごとの予約語・manifest の `edition`） | `examples.mjs`、`features.mjs`（関係する suite） |
 | 型・型クラス・多相 | `tests/polymorphism.rs`、`tests/higher_kinds.rs`、`tests/deriving.rs`、`tests/union_types.rs` | `features.mjs typeclasses`・`deriving`・`higher_kinds` |
@@ -1181,8 +1181,8 @@ cargo test --locked --lib honors_the_exact_specialization_limit
 | 文字列・文字・表示と解析 | `tests/strings.rs`、`tests/chars.rs`、`tests/display_parse.rs` | `strings.mjs`、`display_parse.mjs` |
 | 数値・数学 | `tests/integers.rs`、`tests/integer_wrapping.rs`、`tests/overflow_report.rs`、`tests/math.rs`、`tests/f16_hardware.rs`（f16 の `half` 経路。D10） | `numeric_casts.mjs`、`integer_intrinsics.mjs`、`overflow_report.mjs`、`math.mjs`（重い。Node 24）、`f16_hardware.mjs`（`TSUZURI_F16_EXPECT` でホストが通る経路を固定） |
 | コンパイル時評価（`const`・`const def`・静的データ） | `tests/constants.rs` | `features.mjs constants`・`const_functions`・`const_statics`、`progfuzz.mjs`（const と実行時の一致） |
-| 生成 IR・ランタイム・閉包 | 変更した機能の Rust テスト、IR の決定性の確認 | `primitives.mjs`、`e2e.mjs`、`features.mjs`（全 suite）、`codegen_units.mjs`（codegen unit への分割。PB07。`TSUZURI_CODEGEN_UNITS=split` で、ほかの suite も分けたビルドで確かめられます）、`progfuzz.mjs`（言語全体の差分ファズ。G36） |
-| スタックのフレーム・末尾呼び出し（PM09） | `tests/stack_frames.rs`（寿命の印と関数ごとの上限）、`tests/tail_recursion.rs`（`musttail`・drop の順序・対象外の形）、`tests/fast_backend.rs`・`tests/fast_backend_ops.rs`（`return_call` への翻訳） | `stack.mjs`（深さ 10,000,000 の相互再帰。native・`--backend fast`・`--wasm-feature tail-call`）、`control.mjs`（`TSUZURI_ASAN=1` も）、`user_drop.mjs` |
+| 生成 IR・ランタイム・クロージャ | 変更した機能の Rust テスト、IR の決定性の確認 | `primitives.mjs`、`e2e.mjs`、`features.mjs`（全 suite）、`codegen_units.mjs`（codegen unit への分割。PB07。`TSUZURI_CODEGEN_UNITS=split` で、ほかの suite も分けたビルドで確かめられます）、`progfuzz.mjs`（言語全体の差分ファズ。G36） |
+| スタックのフレーム・末尾呼び出し（PM09） | `tests/stack_frames.rs`（ライフタイムマーカーと関数ごとの上限）、`tests/tail_recursion.rs`（`musttail`・drop の順序・対象外の形）、`tests/fast_backend.rs`・`tests/fast_backend_ops.rs`（`return_call` への翻訳） | `stack.mjs`（深さ 10,000,000 の相互再帰。native・`--backend fast`・`--wasm-feature tail-call`）、`control.mjs`（`TSUZURI_ASAN=1` も）、`user_drop.mjs` |
 | 並列・WASM threads・同期 | `tests/parallel.rs`、`tests/concurrency.rs`（`Atomic`・`Mutex`・`DataChannel`）、`tests/removed_features.rs`（削除した `task { }`・`Task<T>`・`Task.*`、`Async { }`・`Async<T>`・`Async.*`・`Net.*_async` の `E1040`） | `wasm_threads.mjs`、`wasm_threads_stress.mjs`、`trap_return_sync.mjs`、`features.mjs concurrency`・`data_channel`、`TSUZURI_TSAN=1` の実行。`tests/tasks.mjs`・`tests/tasks.rs` は TZ12 で Task と一緒に削除し、その値の場合は `features.mjs tzroutine_values`（native、P 1・4）へ移しました。ネイティブの `Parallel`・`Mutex`・`DataChannel` は tzroutine のランタイムで動くので、下の tzroutine・`Channel`・同期の型・`Parallel`（TZ11）の行の suite が確かめます |
 | tzroutine のランタイム（TZ01） | —（C だけ） | `tzroutine_runtime.mjs`（`src/runtime/tzroutine.c` の C の単体テスト。`TSUZURI_TSAN=1`・`TSUZURI_ASAN=1` で sanitizer も） |
 | tzroutine 式・`Routine`（TZ02） | `tests/tzroutine.rs` | `tzroutine.mjs`、`features.mjs tzroutine`（native だけ）、`tzroutine_runtime.mjs` |
@@ -1208,13 +1208,13 @@ cargo test --locked --lib honors_the_exact_specialization_limit
 | `MainThread`・`extern type main`・共有の `Anchor`（M09） | `tests/main_thread.rs`、`tests/main_thread_handles.rs`、`tests/shared_anchor.rs` | `main_thread.mjs`（arm64 の macOS だけ。CFRunLoop の上の場面、C のホスト `tests/main_thread_host.c` の pthread、ランタイムを C から直接動かす `tests/main_thread_runtime.c`（順序・境界の終わり・投入ごとのメモリが残らないこと。ASan・UBSan のビルドでも）。ほかのホストでは理由を出して飛ばす）、`features.mjs anchor`（共有の `Anchor`。native と既定の WebAssembly）、`tzroutine_runtime.mjs anchor_shared`（読み取り中の共有の `Anchor` を別のスレッドが退かせる） |
 | Objective-C（`extern class`・`ObjC`・メッセージ送信。M01・M02） | `tests/objc_classes.rs`、`tests/objc_send.rs`（clang の参照から手で書いた IR の形） | `objc_classes.mjs`、`objc_send.mjs`（arm64 の macOS だけ。ARC のホスト `tests/objc_*_host.m` と、`tests/objc_send_reference.m` を clang で下げた呼び出しの型との突き合わせ。ほかのホストでは理由を出して飛ばす） |
 | Objective-C の宣言の生成（`bindgen --objc`。M07） | `tests/bindgen_objc.rs`（手で書いた JSON の AST と symbol graph。Clang を起動しない） | `bindgen_objc.mjs`（macOS と SDK があるときだけ。`Fixture.h` と AppKit の一覧） |
-| autorelease pool（`ObjC.with_autorelease_pool`・`@main` の pool・tzroutine の実行区間の pool。M10） | `tests/objc_pools.rs`（push・関数・drop・pop の順、固定の有無、`@main` の 3 つの形、包みの中の retain） | `objc_pools.mjs`（arm64 の macOS だけ。ARC なしのホスト `tests/objc_pools_host.m` が数える物体の数と、200 万個を autorelease したときの最大常駐サイズ）、`tzroutine_runtime.mjs`（macOS で `-DTZR_OBJC_POOLS` の build と `objc_pools`） |
-| Objective-C の例外の境界（`Result<R, ObjC.Exception>`・`ObjC.exception_name`・`ObjC.exception_reason`。M05） | `tests/objc_exceptions.rs`（受理と拒否、personality を持つのが補助関数だけであること、宣言の 1 行、target、ブロッキングの包み、見出しの後工程）、`tests/fast_backend.rs`（`fast-backend` の feature） | `objc_exceptions.mjs`（arm64 の macOS だけ。投げるホスト `tests/objc_exceptions_host.m` と C++ の `tests/objc_exceptions_cxx.cpp`、`--allocator counting` の `-O0`・`-O3`・コンパクト文字列・同梱のツールチェーン、`-O3` のアセンブリ） |
-| 物体の出力引数と弱い参照（`ref mut Maybe<C>`・`ObjC.Weak<C>`。M23） | `tests/objc_out_params.rs`（clang の ARC の pass-by-writeback から手で書いた IR の形、書き戻しと retain の順、包みの中の書き戻し、診断）、`tests/objc_weak.rs`（箱と libobjc の 4 つの関数、スレッドの性質、診断、効果と権限） | `objc_out_params.mjs`（arm64 の macOS だけ。ARC のホスト `tests/objc_out_params_host.m` が数える物体の数、Foundation の `NSError`、`NSZombieEnabled=YES`）、`objc_weak.mjs`（arm64 の macOS だけ。ARC なしのホスト `tests/objc_weak_host.m` の数と `--allocator counting` の確保の数、弱い参照を許さないクラスの異常終了） |
+| autorelease pool（`ObjC.with_autorelease_pool`・`@main` の pool・tzroutine の実行区間の pool。M10） | `tests/objc_pools.rs`（push・関数・drop・pop の順、固定の有無、`@main` の 3 つの形、ラッパー内の retain） | `objc_pools.mjs`（arm64 の macOS だけ。ARC なしのホスト `tests/objc_pools_host.m` が数えるオブジェクトの数と、200 万個を autorelease したときの最大常駐サイズ）、`tzroutine_runtime.mjs`（macOS で `-DTZR_OBJC_POOLS` の build と `objc_pools`） |
+| Objective-C の例外の境界（`Result<R, ObjC.Exception>`・`ObjC.exception_name`・`ObjC.exception_reason`。M05） | `tests/objc_exceptions.rs`（受理と拒否、personality を持つのが補助関数だけであること、宣言の 1 行、target、ブロッキングのラッパー、見出しの後工程）、`tests/fast_backend.rs`（`fast-backend` の feature） | `objc_exceptions.mjs`（arm64 の macOS だけ。投げるホスト `tests/objc_exceptions_host.m` と C++ の `tests/objc_exceptions_cxx.cpp`、`--allocator counting` の `-O0`・`-O3`・コンパクト文字列・同梱のツールチェーン、`-O3` のアセンブリ） |
+| オブジェクトの出力引数と弱参照（`ref mut Maybe<C>`・`ObjC.Weak<C>`。M23） | `tests/objc_out_params.rs`（clang の ARC の pass-by-writeback から手で書いた IR の形、書き戻しと retain の順、ラッパー内の書き戻し、診断）、`tests/objc_weak.rs`（ボックスと libobjc の 4 つの関数、スレッドの性質、診断、効果と権限） | `objc_out_params.mjs`（arm64 の macOS だけ。ARC のホスト `tests/objc_out_params_host.m` が数えるオブジェクトの数、Foundation の `NSError`、`NSZombieEnabled=YES`）、`objc_weak.mjs`（arm64 の macOS だけ。ARC なしのホスト `tests/objc_weak_host.m` の数と `--allocator counting` の確保の数、弱参照を許さないクラスの異常終了） |
 | macOS のアプリケーションバンドル（`--emit app`・`[macos]` のバンドルのキー・`Env.executable_path`。M15） | `tests/macos_bundle.rs`（`plutil` の正準形の golden、Mach-O の `minos`、icns、オプションの検査。どのホストでも走る）、`tests/packages.rs` の `manifest_macos_bundle_keys_parse`、`tests/capabilities.rs` | `macos_bundle.mjs`（macOS だけ。`codesign`・`plutil`・`dwarfdump`・`lldb`・`xattr`・`open` と突き合わせる。`--stage bundle\|cache\|open\|signing`。ほかのホストでは理由を出して飛ばす）、`os.mjs`（`Env.executable_path`） |
-| 署名・公証・硬化（`[macos]` の署名のキー・`tsuzuri notarize`・`TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`。M16） | `tests/macos_signing.rs`（キーの解析、`codesign` の引数の列、ad-hoc と hardened runtime の衝突、`codesign -dv` と `notarytool` の JSON の読み方、ランタイムの C に実行できる写像がないこと。どのホストでも走る。macOS では偽の `notarytool`・`stapler` で送信とステープルの道も） | `macos_bundle.mjs --stage signing`（hardened runtime と entitlements の ad-hoc の署名、`embed` の衝突、偽の `codesign` の引数、`notarize` の事前の検査）、`macos_hardening.mjs`（macOS だけ。`-O0`・`-O3` の PIE・W+X・実行できるスタック・JIT・hardened runtime の下の実行・ライブラリの検証・`ssp`） |
-| driver・CLI・cache | `src/main.rs` の test module、`tests/modules.rs`、`tests/targets.rs`（`--target TRIPLE`・クロスの引数・実行器。G15）、`tests/api_diff.rs`（`tsuzuri api-diff`。G19）、`tests/find.rs`（`tsuzuri find`。G25） | `cache.mjs`、`examples.mjs`、`targets.mjs`（triple ごとに executed／linked／object を表示。`TSUZURI_CROSS_LINK=1`、`TSUZURI_CROSS_EXECUTE=1`） |
-| 診断・警告 | `tests/diagnostics.rs`、`tests/warnings.rs`（W1005 を含む）、`tests/typed_holes.rs`・`tests/name_suggestions.rs`（型つき穴と未解決名の候補。G25） | — |
+| 署名・公証・硬化（`[macos]` の署名のキー・`tsuzuri notarize`・`TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`。M16） | `tests/macos_signing.rs`（キーの解析、`codesign` の引数の列、ad-hoc と hardened runtime の衝突、`codesign -dv` と `notarytool` の JSON の読み方、ランタイムの C に実行可能なメモリマッピングがないこと。どのホストでも走る。macOS ではモックの `notarytool`・`stapler` で送信とステープルの道も） | `macos_bundle.mjs --stage signing`（hardened runtime と entitlements の ad-hoc の署名、`embed` の衝突、モックの `codesign` の引数、`notarize` の事前の検査）、`macos_hardening.mjs`（macOS だけ。`-O0`・`-O3` の PIE・W+X・実行できるスタック・JIT・hardened runtime の下の実行・ライブラリの検証・`ssp`） |
+| driver・CLI・cache | `src/main.rs` の test module、`tests/modules.rs`、`tests/targets.rs`（`--target TRIPLE`・クロスの引数・ランナー。G15）、`tests/api_diff.rs`（`tsuzuri api-diff`。G19）、`tests/find.rs`（`tsuzuri find`。G25） | `cache.mjs`、`examples.mjs`、`targets.mjs`（triple ごとに executed／linked／object を表示。`TSUZURI_CROSS_LINK=1`、`TSUZURI_CROSS_EXECUTE=1`） |
+| 診断・警告 | `tests/diagnostics.rs`、`tests/warnings.rs`（W1005 を含む）、`tests/typed_holes.rs`・`tests/name_suggestions.rs`（型付きホールと未解決名の候補。G25） | — |
 | LSP・docgen・debug | `tests/lsp.rs`、`tests/docs.rs`、`tests/doctest.rs`（`tsuzuri test --doc`。G34）、`tests/std_examples.rs`（std の公開関数の例の数と記法）、`tests/debug_info.rs` | `lsp_sessions.mjs`、`docgen.mjs`、`debug_info.mjs` |
 | 言語内テスト | `tests/test_runner.rs` | `tsuzuri test` を使う E2E |
 | `_tsuzuri/` の文書 | — | `node scripts/check-docs.mjs <変更したページ>`（引数なしで全体） |
@@ -1426,9 +1426,9 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
   保証のない呼び出し消去や結果共有は実装せず、必要な追加条件と未実装の範囲を区別します。
 - A19 の後続項目のうち診断の強化は A18 と同じ補完マスクを共有します。
   明示の `ref` の診断は変えず、`pure def` の補完による拒否にだけ `own` の案内を付けます。
-- A19 の明示した `Parallel` の許可は、入力から不透明な関数・dyn を受け取らない
-  閉じた根に限定し、生成・参照するコールバックをすべて検査します。外部の問い合わせもこの根の条件を検査します。
-  実行器の内部状態だけを例外とし、利用者の Atomic／Rc や非同期の時計・入出力は引き続き拒否します。
+- A19 の明示した `Parallel` の許可は、入力からオペーク関数・dyn を受け取らない
+  閉じたルートに限定し、生成・参照するコールバックをすべて検査します。外部の問い合わせもこのルート条件を検査します。
+  ランタイム（スケジューラ）の内部状態だけを例外とし、利用者の Atomic／Rc や非同期の時計・入出力は引き続き拒否します。
   通常の Array 呼び出しを並列化する変更ではありません。明示した並行 API の既存のトラップ・待機の意味を保ち、
   逐次との失敗順の同一性や停止は保証しません。純粋性だけで呼び出しを消す・並べ替える最適化は行いません。
 - 利用者は A18 の D1〜D4 と、両チケットの全 Phase（設計だけの項目も含む）への着手を承認しました。
@@ -1445,12 +1445,12 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
   所有結果の共有は許可しません。全 Phase の追加実装では、独立した既存のメモリ効果の証明もある整数呼び出しだけを局所的に再利用します。
 - 新しい crate、stack・解析上限の引き上げは行いません。未実装の Phase を完了とは記録しません。
 - A18 の review で明示 region を持つ record 引数の補完が既存の複数 lifetime 契約と衝突したため、
-  明示 region の引数は固定署名として補完しません。region 推論や所有権規則は変えません。
-  class method の whole-parameter `own` は、固定署名を変えずに印だけを除いて受理します。
+  明示 region の引数は固定シグネチャとして補完しません。region 推論や所有権規則は変えません。
+  class method の whole-parameter `own` は、固定シグネチャを変えずに所有権マーカーだけを除いて受理します。
 - api-diff の既定は構文比較のまま保ち、edition による引数の既定の差を保守的な breaking change として報告します。
   明示した `--effective` では両方を依存込みで検査し、alias 解決後の型と実際の引数規約、純粋性の呼び出し段階、region の対応を比べます。
   editor は `own` と補完前の引数表記を保ち、無関係な型不一致には所有権の修正を勧めません。
-- A18 Phase 2 の移行は、本体から所有権を推測せず、旧署名の値渡しを `own` で保存します。
+- A18 Phase 2 の移行は、本体から所有権を推測せず、旧シグネチャの値渡しを `own` で保存します。
   型変数・callback も明示し、後続の規約変更から旧 API を守ります。変更後を対象 edition で解析してから、
   通常ファイル・内容一致の保護付きでソースを書き、manifest は最後に更新します。
   単一ファイル入力では他のモジュールを無断で edition 移行しないため manifest を変更しません。
@@ -1458,7 +1458,7 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
   std は埋め込みソースと一致する開発用ツリーだけを移行対象にし、依存パッケージは書き換えません。
 - 後から main に統合された G31 の固定コーパスは 2026 の測定契約を保ちます。
   コピーした検証用 project にだけ明示 edition の manifest を置き、元の 6 ファイル・行番号・手計算の
-  golden は変更しません。現在の std を探すタスクは実際の `own` 署名へ追従させます。
+  golden は変更しません。現在の std を探すタスクは実際の `own` シグネチャへ追従させます。
   edition 移行だけの `fix` を G31 の一般の診断修正能力として数えません。
 - A18 Phase 3 は型変数そのものを参照型に単一化せず、宣言ごとの読み取り規約を保持して
   引数 ABI にだけ共有借用を補います。generic／関数引数の本体は読み取り view を使い、
@@ -1500,11 +1500,11 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
   通常の可変な所有者の Drop field の置換と、置換後の destructor／field 解放は検証します。
 - 既存の型名 `own` は型エイリアスと union payload でも保持します。凍結した 2026 の
   compiler で、これらの宣言と entry 式を同じ行に書く形も有効だと確認しました。
-  whole-parameter の所有印を許可しないこの文脈では `own` を型名として読み、
-  次の式を印の引数として取り込みません。新しい予約語や 2026 の文の区切りを追加しません。
+  whole-parameter の所有権マーカーを許可しないこの文脈では `own` を型名として読み、
+  次の式をマーカーの引数として取り込みません。新しい予約語や 2026 の文の区切りを追加しません。
 - extern の返却型 `own` と後続の呼び出しも、2026 では改行の有無によらず有効でした。
-  所有印の先読みは token の種類だけで決めず、既存の型 parser で候補の終端まで試し読みします。
-  entry 式が続けられる宣言では、矢印などで引数と判定できる候補だけを印として扱います。
+  所有権マーカーの先読み（ルックアヘッド）は token の種類だけで決めず、既存の型 parser で候補の終端まで試し読みします。
+  entry 式が続けられる宣言では、矢印などで引数と判定できる候補だけをマーカーとして扱います。
   parser の試し読みは token 列を共有し、再字句解析や token 列全体の複製をしません。
 - Phase 3 の一時 callback の借用も、既存の「一段で完全適用し、結果が借用を持たない」という条件を保ちます。
   callback を受け取って関数値として返す旧 identity のような消費する契約には `own` を明示します。
@@ -1530,16 +1530,16 @@ CI **14 項目 green**。Copilot は未解決の指摘なしで、人による r
   generic、純粋 callback、明示の閉じた並行処理、`@cpu`、class／instance を実装対象とします。
   `const pure` は別の契約なので引き続き拒否します。D-53 の不明な呼び先を拒否する規則と解析上限は変えません。
 - `pure (T -> U)` は既存の矢印型に呼び出し時の効果の保証だけを加えます。矢印型の物理的な引数規約は変えません。
-  したがって無印の `pure def size :: string -> i64` の実効型は `pure (ref string -> i64)` です。
+  したがって無修飾の `pure def size :: string -> i64` の実効型は `pure (ref string -> i64)` です。
   通常の矢印型と同様、型の中に `own` は導入しません。純粋な関数値は通常の関数値に弱められますが、
   逆向きは閉じた関数／lambda の本体を検証できる場合だけです。未知の通常 callback の格上げは拒否します。
   関数を返す段階と返された関数を呼ぶ段階の保証を混ぜないため、純粋な戻り値の境界では矢印を平坦化しません。
 - generic の型変数はテンプレートの保留条件として扱います。未使用の本体でも既知の外部効果を拒否し、
-  実際の特殊化では `own` の plain-data 条件と全呼び先を再検証します。特殊化は元の純粋性の証明根を保持します。
+  実際の特殊化では `own` の plain-data 条件と全呼び先を再検証します。特殊化は元の純粋性の証明ルートを保持します。
   明示した純粋関数値の本体・捕捉も、未使用の generic template が捨てられる前に検査します。
   外側の通常 factory の効果を禁止したり、純粋性を付けていない戻り関数の実行まで純粋と要求したりはしません。
   未解決の型クラス呼び出しをそのままコード生成することや、未知の実行時呼び先を純粋と仮定することはしません。
-- `IO` の構築だけは標準 `IO` の不透明な遅延アクションとして扱い、closure の本体を実行効果と混ぜません。
+- `IO` の構築だけは標準 `IO` のオペークな遅延アクションとして扱い、closure の本体を実行効果と混ぜません。
   捕捉値の評価・所有・解放は通常どおり検査します。`IO.Run` や取り出した未知の thunk の実行は許可しません。
   利用者の同名 record、通常の callback の実行までこの例外を広げません。
 - 2026-10-24 のレビュー照合: 純粋な宣言の呼び出し段階と実装の引数数を一致させます。
@@ -1561,8 +1561,8 @@ CI **14 項目 green**。Copilot は未解決の指摘なしで、人による r
   `--effective` は doc と同じ依存解決を使って両側を完全に解析し、解析・依存のエラーを構文比較で隠しません。
   純粋性の追加が実効 ABI も変えるときは互換な追加と報告しません。ABI が同じでも、generic template に
   純粋性の特殊化証明を新しく課す追加は保守的に破壊的とします。所有引数の plain-data 条件だけでなく、
-  共有入力の不透明な callback や、結果・呼び先を含む特殊化の効果検査もあるためです。
-  特殊化義務のない、解決済みの共有入力や平たい所有型だけの追加とは区別します。
+  共有入力のオペークな callback や、結果・呼び先を含む特殊化の効果検査もあるためです。
+  特殊化義務のない、解決済みの共有入力やプレーン所有型だけの追加とは区別します。
   非公開 helper を経由する保留義務も型引数の対応に沿って公開関数・class の既定実装・instance へ伝播し、再帰でも固定点まで求めます。
   通常の generic 関数内の明示的な純粋 callback についても、値の型・capture・実行する本体の型に由来する保留義務を同じ伝播へ含めます。
   具体型の呼び出しは、途中の通常 helper も含め既存の特殊化・効果検査で証明してから充足とし、不正な場合は解析エラーを返します。
@@ -1571,7 +1571,7 @@ CI **14 項目 green**。Copilot は未解決の指摘なしで、人による r
   明示した領域、制約、型変数の対応と class メソッドの純粋契約を保ち、内部の package 識別子を公開しません。
   制約はソースの明示節だけでなく、型検査済みの inline／alias 経由の class 要求を解決し、
   呼び出し側に残る要求を集合として比較します。表記・順序・重複や、すでに満たされた本体内の具体型の要求では差分を出しません。
-  モジュール関数の要求は推論・伝播された署名も含め、公開 alias 自体の制約も、ローカルな使用箇所の有無にかかわらず比較します。
+  モジュール関数の要求は推論・伝播されたシグネチャも含め、公開 alias 自体の制約も、ローカルな使用箇所の有無にかかわらず比較します。
   snapshot は所有権による Copy 推論と class 要求の固定点伝播が完了した後、generic 特殊化の直前に保存します。
   A18 の診断・移行・2026 の固定契約は保存します。
   全 Phase の実装とローカル受入を完了しました。初回は Rust 1,816 件（2 skipped）＋targets 12 件、
