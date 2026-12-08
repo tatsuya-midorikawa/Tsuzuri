@@ -2456,6 +2456,15 @@ pub enum Builtin {
     /// `ByteWriter.__write_vec_f64_fixed :: i64 -> f64 -> ref mut Vec<ubyte> -> unit` (D31) appends
     /// fixed-point ASCII `f64` text (`0..=4096` fractional digits) directly into a `Vec<ubyte>`.
     ByteWriterWriteVecF64Fixed,
+    /// `Checksum.__crc32_update :: i32u -> ref [ubyte] -> i32u` (D21): IEEE 802.3 CRC-32 (`0xEDB88320`)
+    /// streaming update. Private to the std `Checksum` module.
+    ChecksumCrc32Update,
+    /// `Checksum.__crc32c_update :: i32u -> ref [ubyte] -> i32u` (D21): Castagnoli CRC-32C (`0x82F63B78`)
+    /// streaming update. Private to the std `Checksum` module.
+    ChecksumCrc32cUpdate,
+    /// `Checksum.__adler32_update :: i32u -> ref [ubyte] -> i32u` (D21): RFC 1950 Adler-32
+    /// streaming update. Private to the std `Checksum` module.
+    ChecksumAdler32Update,
     /// `Owned.drop :: 'a -> unit` drops its argument now (B07).
     OwnedDrop,
     /// `Owned.function :: ('a -> 'b) -> Owned.Function<'a, 'b>` (B07).

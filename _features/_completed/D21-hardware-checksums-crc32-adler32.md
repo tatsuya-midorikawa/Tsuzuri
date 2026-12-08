@@ -5,14 +5,14 @@
 | ID | D21 |
 | 優先度 | P2（gzip・zlib・PNG・ZIP・Parquet・ストレージ／通信フレームで、1〜3 GB/s の圧縮伸長よりチェックサムが律速になる問題を防ぐ） |
 | 規模 | M |
-| 依存 | [C03](_completed/C03-slices.md), [D04](_completed/D04-integer-intrinsics.md), [F05](_completed/F05-runtime-cpu-dispatch.md) |
+| 依存 | [C03](C03-slices.md), [D04](D04-integer-intrinsics.md), [F05](F05-runtime-cpu-dispatch.md) |
 | 後続 | – |
-| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [F04](_completed/F04-portable-simd-types.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
-| 状態 | todo |
+| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [F04](F04-portable-simd-types.md), [F20](../F20-simd-saturating-minmax-and-swizzle.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` の gzip/zlib 構成調査・`std/` 全モジュール照合から起票） |
-| 承認 | 要確認（モジュール配置 `Checksum` / `Crc32` / `Bytes`、ストリーミング更新 API 名、および多項式なし乗算 `clmul` 組み込み公開の有無の確定） |
+| 承認 | 承認済み（予約モジュール `std/Checksum.tz` の `crc32`・`crc32_update`・`crc32_combine`・`crc32c`・`crc32c_update`・`adler32`・`adler32_update` を実装） |
 | 改善する劣位 | `std` に CRC-32・CRC-32C・Adler-32 がなく、純 Tsuzuri のスカラー表引き実装（~1 GB/s）では ARM64 `+crc`/`pmull` や x86 `pclmulqdq`/`crc32q`（15〜40 GB/s）に対して 10〜25 倍遅れ、gzip/zlib 全体の速度が半減する |
-| 主な影響ファイル | `std/Checksum.tz`（新規、または `std/Bytes.tz`）, `src/runtime/cpu.c`, `src/runtime/checksum.c`（または `.ll`）, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `std/Checksum.tz`, `src/runtime/cpu.c`, `src/runtime/generate_checksum.py`, `src/runtime/checksum_scalar.ll`, `src/runtime/checksum_v128.ll`, `src/runtime/checksum_cpu.ll`, `src/check/builtins.rs`, `src/llvm.rs`, `src/llvm/emitter_builtins.rs`, `vsc/src/core.ts`, `tests/checksum.rs`, `tests/std_argument_order.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
 
 ## 目的
 
@@ -52,10 +52,27 @@
 
 ## 受け入れ条件
 
-- [ ] CRC-32・CRC-32C・Adler-32（ワンショットおよびストリーミング更新）が全 5 ホスト＋WASM でビット単位で同一の結果を返す。
-- [ ] ARM64 / x86-64 の対応 CPU でハードウェア命令経路が選択され、非対応環境・WASM でポータブル経路が動作する。
-- [ ] 全関数が `@no_alloc`・`@no_trap`・`pure` を満たし、`check-runtime-includes.sh`・`std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が通過する。
+- [x] CRC-32・CRC-32C・Adler-32（ワンショットおよびストリーミング更新）が全 5 ホスト＋WASM でビット単位で同一の結果を返す。
+- [x] ARM64 / x86-64 の対応 CPU でハードウェア命令経路が選択され、非対応環境・WASM でポータブル経路が動作する。
+- [x] 全関数が `@no_alloc`・`@no_trap`・`pure` を満たし、`check-runtime-includes.sh`・`std_argument_order.rs`・`docs/language.md`・`Tsuzuri-Reference` が通過する。
 
 ## 対象外
 
 - SHA-256 や暗号学的 MAC／AEAD（暗号プリミティブは別領域として分離）。
+
+## 実装と検証（2026-12-08）
+
+- **公開モジュール `std/Checksum.tz` と非公開プリミティブ**:
+  - D-59（対象スライス `data: ref [ubyte]` を最後の引数）に準拠し、`crc32`・`crc32_update`・`crc32_combine`・`crc32c`・`crc32c_update`・`adler32`・`adler32_update` の 7 関数（すべて `pure` かつ `@no_alloc @no_copy @no_trap @terminates`）を提供した。
+  - `crc32_combine` は $\mathbb{F}_2[x]/(P(x))$ 上のレジスタ多項式べき乗（有界 `for` ループ）で実装し、ヒープ確保・スタック配列索引を一切伴わない。
+- **ハードウェア加速経路と可搬フォールバック（`src/runtime/cpu.c`・`src/runtime/generate_checksum.py`）**:
+  - `x86_64`: CPUID により `pclmulqdq` / AVX2 VEX `vpclmulqdq` 4 レーン 64 バイト折りたたみ（IEEE 定数 `0x154442bd4` / `0x1c6e41596`、Castagnoli 定数 `0x0740eef02` / `0x09e4addf8`）、SSE4.2 `crc32q` / `crc32b`（CRC-32C 端数および 128B 未満）、および SSE4.2/AVX2/AVX-512 ベクトル積和 Adler-32 を実行時選択する。
+  - `aarch64`: Apple Silicon 標準・Linux `getauxval(AT_HWCAP)`・Windows `IsProcessorFeaturePresent` により ARMv8 `pmull` 64 バイト折りたたみ＋`crc32x` / `crc32cx` および NEON 16 バイトベクトル Adler-32 を選択する。
+  - 可搬経路・WebAssembly: `TSUZURI_CPU_FORCE=baseline`・非対応 CPU・`--emit object`・WASM では Slice-by-8 テーブル実装（`checksum_scalar.ll` / `checksum_v128.ll`）および WASM `simd128` 16 バイトベクトル Adler-32／`5552` バイト剰余スカラー Adler-32 を使用し、全経路で 1 ビットの差もない同一 `i32u` を返す。
+- **1 MiB（`1,048,576` バイト）スループット計測（Windows x86-64, `-O3`, 9 サンプル中央値）**:
+
+| 対象（1 MiB） | 純 Tsuzuri 256 要素表引き | Native 可搬経路（`baseline`） | Native ハードウェア経路（`auto`: AVX2+VPCLMULQDQ / SSE4.2） | WASM32 scalar | WASM32 `simd128` |
+| --- | --- | --- | --- | --- | --- |
+| `Checksum.crc32` | 1,676.5 µs（0.63 GB/s） | 372.0 µs（2.82 GB/s, **4.51x**） | **52.75 µs（19.88 GB/s, 31.8x）** | 410.0 µs（2.56 GB/s） | 411.9 µs（2.55 GB/s） |
+| `Checksum.crc32c` | — | 397.9 µs（2.64 GB/s） | **52.82 µs（19.85 GB/s, 31.7x）** | 423.0 µs（2.48 GB/s） | 412.4 µs（2.54 GB/s） |
+| `Checksum.adler32` | — | 212.8 µs（4.93 GB/s） | **27.87 µs（37.62 GB/s, 7.63x vs scalar）** | 252.4 µs（4.15 GB/s） | **44.92 µs（23.34 GB/s, 5.62x）** |

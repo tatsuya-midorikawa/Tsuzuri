@@ -65,6 +65,9 @@ target
 !src/runtime/numeric.ll
 !src/runtime/math.ll
 !src/runtime/unicode.ll
+!src/runtime/checksum_scalar.ll
+!src/runtime/checksum_v128.ll
+!src/runtime/checksum_cpu.ll
 *.dylib
 *.so
 *.dll

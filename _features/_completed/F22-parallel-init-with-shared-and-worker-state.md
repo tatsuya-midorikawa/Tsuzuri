@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [F01](F01-worker-pool.md), [F02](F02-data-parallel-api.md), [C03](C03-slices.md), [A31](A31-in-place-writes-keep-stored-borrows.md) |
 | 後続 | – |
-| 関連 | [D21](../D21-hardware-checksums-crc32-adler32.md), [C14](C14-vec-bulk-extend-and-slice-views.md) |
+| 関連 | [D21](D21-hardware-checksums-crc32-adler32.md), [C14](C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（DEFLATE チャンク並列圧縮（`pigz` 型）の設計と `src/check/builtins.rs` の `Parallel` 組み込み調査から起票） |
 | 承認 | 確定（2026-12-07: 公開組み込み名 `Parallel.init_with`・`Parallel.init_with_worker` および D-59 引数順・`tzroutine.c` ランタイム配置を自律確定） |

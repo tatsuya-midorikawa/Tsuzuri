@@ -451,6 +451,9 @@ impl Builtin {
         Self::ByteWriterWriteVecHex,
         Self::ByteWriterWriteVecF64,
         Self::ByteWriterWriteVecF64Fixed,
+        Self::ChecksumCrc32Update,
+        Self::ChecksumCrc32cUpdate,
+        Self::ChecksumAdler32Update,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -1026,6 +1029,9 @@ impl Builtin {
             Self::ByteWriterWriteVecHex => "ByteWriter.__write_vec_hex",
             Self::ByteWriterWriteVecF64 => "ByteWriter.__write_vec_f64",
             Self::ByteWriterWriteVecF64Fixed => "ByteWriter.__write_vec_f64_fixed",
+            Self::ChecksumCrc32Update => "Checksum.__crc32_update",
+            Self::ChecksumCrc32cUpdate => "Checksum.__crc32c_update",
+            Self::ChecksumAdler32Update => "Checksum.__adler32_update",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -2805,6 +2811,19 @@ impl Builtin {
                 Concrete(Type::Unit),
                 Vec::new(),
             ),
+            Self::ChecksumCrc32Update
+            | Self::ChecksumCrc32cUpdate
+            | Self::ChecksumAdler32Update => (
+                vec![
+                    Concrete(Type::Integer(32, false)),
+                    Reference(
+                        Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                        false,
+                    ),
+                ],
+                Concrete(Type::Integer(32, false)),
+                Vec::new(),
+            ),
             Self::MathSqrt
             | Self::MathFloor
             | Self::MathCeil
@@ -3830,6 +3849,14 @@ impl Builtin {
                 | Self::ByteWriterWriteVecHex
                 | Self::ByteWriterWriteVecF64
                 | Self::ByteWriterWriteVecF64Fixed
+        )
+    }
+
+    /// Whether this builtin is one of the D21 private checksum primitives of `Checksum`.
+    pub(crate) fn is_checksum(self) -> bool {
+        matches!(
+            self,
+            Self::ChecksumCrc32Update | Self::ChecksumCrc32cUpdate | Self::ChecksumAdler32Update
         )
     }
 

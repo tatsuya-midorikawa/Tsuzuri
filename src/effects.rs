@@ -626,7 +626,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | RationalCheckedMul
         | RationalCheckedDiv
         // D31: stack-only f64 shortest-representation formatter; returns -1 when slice is short.
-        | ByteWriterFormatF64 => facts(None, false, false, false, false, false, None),
+        | ByteWriterFormatF64
+        // D21: hardware-accelerated / portable CRC-32, CRC-32C, and Adler-32 updates: pure, no-alloc, no-trap.
+        | ChecksumCrc32Update
+        | ChecksumCrc32cUpdate
+        | ChecksumAdler32Update => facts(None, false, false, false, false, false, None),
         #[cfg(test)]
         TestAdd | TestUnsigned | TestWiden => facts(None, false, false, false, false, false, None),
         // B2: the index is checked before the bounds guard, which never fails.

@@ -1537,6 +1537,9 @@ pub(crate) fn emit_native_sections_with_inlining(
     let trusted_array = sources.iter().any(|source| {
         source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
     });
+    let trusted_checksum = sources.iter().any(|source| {
+        source.path == "std/Checksum.tz" && source.text == include_str!("../std/Checksum.tz")
+    });
     let mut exhausted = false;
     emit_program_sections_direct(
         module,
@@ -1546,6 +1549,7 @@ pub(crate) fn emit_native_sections_with_inlining(
         options.debug_output,
         Instrumentation {
             cpu_dispatch: trusted_array,
+            checksum_cpu_dispatch: trusted_checksum,
             allocator: options.allocator,
             f16: options.f16,
             multiversion: true,
@@ -1654,6 +1658,9 @@ fn emit_native_inner(
     let trusted_array = sources.iter().any(|source| {
         source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
     });
+    let trusted_checksum = sources.iter().any(|source| {
+        source.path == "std/Checksum.tz" && source.text == include_str!("../std/Checksum.tz")
+    });
     let (ir, marks, symbols) = emit_program_tracked(
         module,
         options.entry,
@@ -1664,6 +1671,7 @@ fn emit_native_inner(
             traps: trap_info,
             debug: debug.map(|optimized| (sources, optimized)),
             cpu_dispatch: trusted_array,
+            checksum_cpu_dispatch: trusted_checksum,
             allocator: options.allocator,
             f16: options.f16,
             multiversion: true,
@@ -1773,6 +1781,10 @@ fn emit_trap_mode(
         && sources.iter().any(|source| {
             source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
         });
+    let trusted_checksum = cpu_dispatch
+        && sources.iter().any(|source| {
+            source.path == "std/Checksum.tz" && source.text == include_str!("../std/Checksum.tz")
+        });
     let (ir, marks) = emit_program(
         module,
         options.entry,
@@ -1783,6 +1795,7 @@ fn emit_trap_mode(
             traps: true,
             debug: debug.map(|optimized| (sources, optimized)),
             cpu_dispatch: trusted_array,
+            checksum_cpu_dispatch: trusted_checksum,
             trap_return: true,
             runtime_objects: options.runtime_objects,
             wasm_simd128: false,
@@ -2124,6 +2137,7 @@ pub(crate) fn emit_wasm_build(
             traps: trap_info,
             debug: debug.map(|optimized| (sources, optimized)),
             cpu_dispatch: false,
+            checksum_cpu_dispatch: false,
             runtime_objects: options.runtime_objects,
             wasm_simd128: options.wasm_simd128,
             wasm_tail_call: tail_call,
@@ -2442,6 +2456,7 @@ struct Instrumentation<'a> {
     traps: bool,
     debug: Option<(&'a [TrapSource<'a>], bool)>,
     cpu_dispatch: bool,
+    checksum_cpu_dispatch: bool,
     wasm_threads: bool,
     memory64: bool,
     /// Native `--trap-mode return`: a tracked heap, so a trap can free everything a call allocated.
@@ -4346,6 +4361,15 @@ go:\n\
     }
     if runtime_symbols.prefix("tz.unicode.") {
         runtime_symbols.append(&mut output, include_str!("runtime/unicode.ll"));
+    }
+    if runtime_symbols.prefix("tz.checksum.") {
+        if !wasm && (instrumentation.cpu_dispatch || instrumentation.checksum_cpu_dispatch) {
+            runtime_symbols.append(&mut output, include_str!("runtime/checksum_cpu.ll"));
+        } else if !wasm || instrumentation.wasm_simd128 {
+            runtime_symbols.append(&mut output, include_str!("runtime/checksum_v128.ll"));
+        } else {
+            runtime_symbols.append(&mut output, include_str!("runtime/checksum_scalar.ll"));
+        }
     }
     if instrumentation.wasm_threads {
         let threads = include_str!("runtime/heap-wasm-threads.ll");
@@ -9176,7 +9200,8 @@ fn emit_builtin(
                 || builtin.is_bytes_search()
                 || builtin.is_string_search()
                 || builtin.is_bytes_write_ascii()
-                || builtin.is_byte_writer() =>
+                || builtin.is_byte_writer()
+                || builtin.is_checksum() =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9542,6 +9567,8 @@ fn emit_typed_builtin(
         emitter.bytes_write_ascii(instance.builtin)
     } else if instance.builtin.is_byte_writer() {
         emitter.byte_writer_builtin(instance.builtin)
+    } else if instance.builtin.is_checksum() {
+        emitter.checksum_builtin(instance.builtin)
     } else if instance.builtin.name().starts_with("Fixed.") {
         emitter.fixed_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Rational.") {

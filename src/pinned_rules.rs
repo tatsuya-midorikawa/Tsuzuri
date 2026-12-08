@@ -454,6 +454,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ByteWriterWriteVecHex
         | Builtin::ByteWriterWriteVecF64
         | Builtin::ByteWriterWriteVecF64Fixed
+        | Builtin::ChecksumCrc32Update
+        | Builtin::ChecksumCrc32cUpdate
+        | Builtin::ChecksumAdler32Update
         | Builtin::OwnedDrop
         | Builtin::OwnedFunction
         | Builtin::OwnedCall
