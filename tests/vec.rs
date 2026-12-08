@@ -441,8 +441,8 @@ fn extend_from_within_lowers_to_one_check_and_a_memcpy_from_the_grown_buffer() {
                 "{check}\n{body}"
             );
         }
-        assert_eq!(
-            lines[first_branch], "br i1 %v5, label %b0, label %b1",
+        assert!(
+            lines[first_branch].starts_with("br i1 %v5, label %b0, label %b1"),
             "{body}"
         );
         let realloc = lines

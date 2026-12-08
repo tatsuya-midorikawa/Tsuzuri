@@ -48,6 +48,7 @@ pub(super) struct Metadata {
     tbaa: BTreeMap<String, usize>,
     nonnull: Option<usize>,
     frozen_views: Option<std::sync::Arc<BTreeMap<String, BufferKind>>>,
+    trap_branch_weights: Option<usize>,
 }
 
 pub(super) struct Facts {
@@ -518,6 +519,26 @@ pub(super) fn concrete_nonnull(globals: &mut Globals) -> usize {
                 unreachable!("concrete_nonnull requires concrete globals");
             };
             globals.facts.nonnull = Some(id);
+            id
+        }
+    }
+}
+
+/// PR18: shared module-level `!prof` metadata node for trap-guard branches
+/// (`br i1 %valid, label %success, label %failure, !prof !N`), using LLVM's exact
+/// unreachable-branch ratio (`1048575 : 1`, denominator `2^20`) so `MachineBlockPlacement`
+/// keeps failure pads out-of-line even under `--trap-mode return`, failure domains, or
+/// `SimplifyCFG` guard merging without diluting loop `BlockFrequencyInfo` estimates.
+pub(super) fn concrete_trap_branch_weights(globals: &mut Globals) -> usize {
+    match globals.facts.trap_branch_weights {
+        Some(id) => id,
+        None => {
+            let MetaId::Concrete(id) =
+                metadata(globals, "!{!\"branch_weights\", i32 1048575, i32 1}")
+            else {
+                unreachable!("concrete_trap_branch_weights requires concrete globals");
+            };
+            globals.facts.trap_branch_weights = Some(id);
             id
         }
     }
