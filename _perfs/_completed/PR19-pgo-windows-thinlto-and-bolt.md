@@ -8,7 +8,7 @@
 | 規模 | L |
 | 依存 | [PR07](PR07-pgo.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB25](PB25-compiler-binary-pgo-and-bolt.md), [G10](../../_features/_completed/G10-windows.md) |
 | 後続 | – |
-| 関連 | [G14](../../_features/_completed/G14-toolchain-distribution.md), [PR18](../PR18-trap-guard-and-cold-branch-weights.md) |
+| 関連 | [G14](../../_features/_completed/G14-toolchain-distribution.md), [PR18](PR18-trap-guard-and-cold-branch-weights.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（DEFLATE 展開・最適圧縮のさらなる高速化検討と [PR07](PR07-pgo.md)・[PB25](PB25-compiler-binary-pgo-and-bolt.md) の未対応範囲確認から起票） |
 | 承認 | 実装完了（Phase 1・Phase 2 の CLI オプション名 `--emit-relocs`／`--bolt-use <profile.fdata>` および環境変数 `TSUZURI_LLVM_BOLT` を確定） |

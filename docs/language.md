@@ -89,7 +89,7 @@ codegen unit に分けた `-g` のビルド（`--debug-map`、`run -g -O0`、`TS
 エラーは、すべてが root パッケージのソースにあり、未解決の名前（`E1002` の値・関数・モジュールのメンバー）と型付きホール（`E1030`）を含まないときに、省いた解析のものをそのまま報告します（PB27）。未解決の名前と型付きホールは、候補をプログラム全体の関数から探すので、全体を解析して報告します。
 依存パッケージの本文が root パッケージの宣言名（モジュール名、型名、ケース名など）を書いている場合は、その名前を書く関数と、その関数を名前で参照できる関数を残して、ほかの関数の検査を省きます（PB27）。関数の外の宣言（型、定数、instance のメソッドなど）がその名前を書いているか、残した関数を参照できる場合は、全体を解析します。
 省略が働くのは、`check`、`build`（ネイティブ実行ファイルおよびスタンドアロン WASM 出力で `--trap-mode return` を含まないもの）、`run`（`--trap-mode return` を含まないもの）、および `test`（`--doc`・`--coverage` を除く）です（PB20・PB28）。ライブラリ系の出力（`--emit llvm`・`object`・`shared`・`bitcode`・`header`・バインディング・GPU カーネル）と `--emit app`、`--trap-mode return`、`test --doc`、`test --coverage`、`bench`、`doc`、`audit`、`--contracts prove|test`、`--warn` の各種、`--report parallel`、権限検査が有効なプロジェクト（root のマニフェストの `[capabilities]`、または依存の項目の `capabilities = [...]` があるもの）は、常に全体を解析します。`--no-cache` または `TSUZURI_CACHE_DIR=`（空）は要約も使いません。ここまでは CLI の実行の条件で、言語サーバーは下の段落の条件で省略を使います（PB29）。
-知識グラフを書く `check`・`build`・`run`・`test`（マニフェストのあるプロジェクトの既定）でも省略が働きます（PB27・PB28・PB29）。知識グラフのうち依存パッケージのソースの行（test と bench の行を除く。その番号はプログラム全体の順序で決まるので、毎回の解析から作ります）は、直前の完全な解析が同じ `frontend/` に記録したものを使います。依存パッケージが総称関数・総称型・総称 instance・既定メソッドを持つ class や、名前を書かずに呼べる総称関数（計算式の builder の演算、演算子、active pattern）を宣言している場合も、依存パッケージの側だけから届く具体化の集計を記録し、省いた解析の具体化と併合するので、省略が働きます（PB29）。root パッケージの宣言名を書くために残した依存パッケージの関数（上の段落）の行は、省いた解析が作ります。記録がない場合と、記録したときと契約のモード（`--contracts`）が違う場合は、全体を解析して記録し直します。記録は 1 つのモードの分だけなので、既定のモードが違う `build`（`off`）と `check`・`run`（`check`）を交互に実行すると、切り替えた後の最初の実行は全体を解析します。グラフ全体で予算を共有する走査（宣言の呼び出し、効果、箇所）は、記録と省いた解析の訪問数の和が予算に届く場合も全体を解析し直します。
+知識グラフを書く `check`・`build`・`run`・`test`（マニフェストのあるプロジェクトの既定）でも省略が働きます（PB27・PB28・PB29・PB34）。知識グラフのうち依存パッケージのソースの行（test と bench の行を除く。その番号はプログラム全体の順序で決まるので、毎回の解析から作ります）は、直前の完全な解析が同じ `frontend/` に記録したものを使います。依存パッケージが総称関数・総称型・総称 instance・既定メソッドを持つ class や、名前を書かずに呼べる総称関数（計算式の builder の演算、演算子、active pattern）を宣言している場合も、依存パッケージの側だけから届く具体化の集計を記録し、省いた解析の具体化と併合するので、省略が働きます（PB29）。root パッケージの宣言名を書くために残した依存パッケージの関数（上の段落）の行は、省いた解析が作ります。依存パッケージの記録は契約モード（`--contracts`）ごとに独立したファイルへ保持されます（PB34）。現在の契約モードに対応する記録がない場合は完全解析を実行してそのモードの記録を作成するため、既定の契約モードが異なる `build`（`off`）と `check`・`run`（`check`）を交互に実行しても、各モードの初回以降は縮小解析が継続します。グラフ全体で予算を共有する走査（宣言の呼び出し、効果、箇所）は、記録と省いた解析の訪問数の和が予算に届く場合も全体を解析し直します。
 `watch check` と `serve`（`check`・`build`）は、プロセスが保持している解析（省いた解析を含みます）で答えられる編集（関数本体だけの編集）にはそれを使い、答えられない編集のときに省略を使います（PB27・PB28・PB29）。
 言語サーバー（`tsuzuri lsp`）は、完全な解析が成功したときに、要約と、依存パッケージのソースの定義・参照・semantic token の索引をプロセス内に保持し（`frontend/` には記録しません）、依存パッケージのファイルをエディターで開いていないときは同じ省略を使います（PB29）。補完・ワークスペースのシンボル・定義・参照の検索・名前の変更・semantic token・診断は、完全な解析のときと同じです。依存パッケージのファイルを開いているときと、要約が使えないときは全体を解析します。
 
@@ -399,7 +399,7 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 
 `Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Bytes`、`Bool`、`ByteWriter`、`Map`、`Set`、`HashMap`、`HashSet`、`PriorityQueue`、`SmallBytes`、`SmallVec`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`BumpArena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Job`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`、`Com`
 
-`Arena`、`Rc`、`Arc` は C10 で追加した予約モジュール名です。`Rc` と `Arc` は組み込みの型名でもあるため、`Vec` と同じく、この 2 つの名前のレコード、union、型エイリアス、extern type、型クラス、union の case は `E1001` です。`Atomic` と `Mutex` は F10 で、`Channel` は F10 Phase 2 で（TZ03 で `DataChannel` に改名し、`Channel` は Go の双方向のチャンネルの名前になりました）、`DataChannel` は TZ03 で、`Alloc` は F14 で、`Text` と `RegexText` は D14 で、`Domain` は B10 で、`Monoid`（常時ロードの型クラス）と `Monoids`（opt-in）は F15 で追加した予約モジュール名です。`Routine`（std のファイルを持たない組み込みのモジュール）は TZ02 で、`SendOnly` と `ReceiveOnly`（`Channel` の向きのあるハンドル）は TZ03 で、`Timer` と `Ticker` は TZ05 で、`WaitGroup`・`Once`・`OnceValue`・`RwMutex`・`Cond`・`Semaphore`・`SyncMap` は TZ06 で、`Context`・`ErrGroup` は TZ07 で、`ZString` は W20 で、`FnPtr`（std のファイルを持たない組み込みのモジュール。組み込みの型名でもあるので、`Rc` と同じく同名の宣言は `E1001`）は W22 で、`Anchor` は W23 で、`Complex` は NC01 で、`Slice` は NC04 で、`ZUtf8String` は M06 で、`Linalg` は NC08 で、`RandomTensor` は NC10 で、`ObjC`（std のファイルを持たない組み込みのモジュール。型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数を持ちます。[Objective-C のクラスとメッセージ送信](#objective-c-のクラスとメッセージ送信)）は M01 で追加した予約モジュール名です。`Arena` や `Map` と同じく、同名のレコードや型エイリアスは宣言でき、std の型は `std::Atomic<T>`・`DataChannel.Sender<T>` のように書いて区別します。`TensorCodec`・`TensorElement`（opt-in の型クラス）・`TensorIO` は NC11 で追加した予約モジュール名です（[TensorCodec / TensorIO](#tensorcodec--tensorio)）。`Bytes`（D18・C16・D25 の組み込みと D20 の opt-in `std/Bytes.tz` を併せ持つ予約モジュール。[Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換）](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換)）は D18 で、`ByteWriter`（opt-in の std モジュール。[ByteWriter（ゼロ確保インメモリバイト書式ライタと SIMD 高速エスケープ）](#bytewriterゼロ確保インメモリバイト書式ライタと-simd-高速エスケープ)）は D31 で追加した予約モジュール名です。ほかの予約モジュール名と同じく、`Bytes` という名前の定数を `Bytes.length` のように読むことはできません（モジュールの関数の名前と解釈されます）。`Async` は TZ13 で std から削除し、予約も外しました。利用者のモジュール `Async.tz` は普通のモジュールです（[非同期計算（Async）](#非同期計算async)）。
+`Arena`、`Rc`、`Arc` は C10 で追加した予約モジュール名です。`Rc` と `Arc` は組み込みの型名でもあるため、`Vec` と同じく、この 2 つの名前のレコード、union、型エイリアス、extern type、型クラス、union の case は `E1001` です。`Atomic` と `Mutex` は F10 で、`Channel` は F10 Phase 2 で（TZ03 で `DataChannel` に改名し、`Channel` は Go の双方向のチャンネルの名前になりました）、`DataChannel` は TZ03 で、`Alloc` は F14 で、`Text` と `RegexText` は D14 で、`Domain` は B10 で、`Monoid`（常時ロードの型クラス）と `Monoids`（opt-in）は F15 で追加した予約モジュール名です。`Routine`（std のファイルを持たない組み込みのモジュール）は TZ02 で、`SendOnly` と `ReceiveOnly`（`Channel` の向きのあるハンドル）は TZ03 で、`Timer` と `Ticker` は TZ05 で、`WaitGroup`・`Once`・`OnceValue`・`RwMutex`・`Cond`・`Semaphore`・`SyncMap` は TZ06 で、`Context`・`ErrGroup` は TZ07 で、`ZString` は W20 で、`FnPtr`（std のファイルを持たない組み込みのモジュール。組み込みの型名でもあるので、`Rc` と同じく同名の宣言は `E1001`）は W22 で、`Anchor` は W23 で、`Complex` は NC01 で、`Slice` は NC04 で、`ZUtf8String` は M06 で、`Linalg` は NC08 で、`RandomTensor` は NC10 で、`ObjC`（std のファイルを持たない組み込みのモジュール。型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数を持ちます。[Objective-C のクラスとメッセージ送信](#objective-c-のクラスとメッセージ送信)）は M01 で追加した予約モジュール名です。`Arena` や `Map` と同じく、同名のレコードや型エイリアスは宣言でき、std の型は `std::Atomic<T>`・`DataChannel.Sender<T>` のように書いて区別します。`TensorCodec`・`TensorElement`（opt-in の型クラス）・`TensorIO` は NC11 で追加した予約モジュール名です（[TensorCodec / TensorIO](#tensorcodec--tensorio)）。`Bytes`（D18・C16・D25 の組み込みと D20・D30 の opt-in `std/Bytes.tz` を併せ持つ予約モジュール。[Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換・ゼロコピー操作）](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換ゼロコピー操作)）は D18 で、`ByteWriter`（opt-in の std モジュール。[ByteWriter（ゼロ確保インメモリバイト書式ライタと SIMD 高速エスケープ）](#bytewriterゼロ確保インメモリバイト書式ライタと-simd-高速エスケープ)）は D31 で追加した予約モジュール名です。ほかの予約モジュール名と同じく、`Bytes` という名前の定数を `Bytes.length` のように読むことはできません（モジュールの関数の名前と解釈されます）。`Async` は TZ13 で std から削除し、予約も外しました。利用者のモジュール `Async.tz` は普通のモジュールです（[非同期計算（Async）](#非同期計算async)）。
 
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
 `Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
@@ -2605,7 +2605,7 @@ Tsuzuri におけるインデックスアクセスは境界検査を伴う厳格
 `split` は両端に不要な空要素を付加せず、空文字列を分割した結果は空配列となります。`replace` は両端の位置にも正しく挿入を行い、空文字列に対しても 1 回の挿入が行われます。
 例えば `String.chars "😀"` は 2 要素の配列を返しますが、`Utf8String.chars u8"😀"` は 1 要素の配列を返します。
 UTF-8 バイト順序は Unicode スカラー値の昇順と完全に一致しますが、UTF-16 コード単位の昇順とはサロゲートペア等の補助平面文字において順序が異なる場合がある点に留意してください。
-部分文字列の検索処理は、追加のアロケーションを伴いません。`String` の `find`・`rfind`・`contains`・`split`・`replace` はコード単位ごとの直接走査で、最悪計算量は $O(\text{text.length} \times \text{needle.length})$ です（SIMD や並列処理による自動高速化はありません）。`Utf8String` の同じ 5 つの関数は、文字列のバイト列を `Bytes.find_slice`・`Bytes.rfind_slice`（[Bytes](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換)、D25）で検索し、最悪でも $O(\text{text.length} + \text{needle.length})$ 時間です（`needle` の先頭と末尾のバイトをベクトルで走査し、Two-Way 法で照合します）。`split` と `replace` は、前の一致の終わりから次の一致を検索します。整形式の UTF-8 では整形式の `needle` の一致は必ず文字の境界で始まって境界で終わるので、結果は 1 バイトずつ比較する従来の探索と同じです。`Utf8String` の `find`・`rfind`・`contains` は確保・複製・トラップをしないので、`@no_alloc`・`@no_copy`・`@no_trap` の関数と `pure def` から呼べます。
+部分文字列の検索処理は、追加のアロケーションを伴いません。`String` の `find`・`rfind`・`contains`・`split`・`replace` は、UTF-16 コード単位列に対する 128-bit SIMD（`<8 x i16>`、`TSUZURI_STRINGS=compact` の Latin-1 経路では `<16 x i8>`、非 SIMD WASM では `i64` SWAR）の packed-pair 前段走査と Two-Way 法で照合し、最悪計算量は $O(\text{text.length} + \text{needle.length})$ です（D27）。`Utf8String` の同じ 5 つの関数は、文字列のバイト列を `Bytes.find_slice`・`Bytes.rfind_slice`（[Bytes](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換ゼロコピー操作)、D25）で検索し、最悪でも $O(\text{text.length} + \text{needle.length})$ 時間です（`needle` の先頭と末尾のバイトをベクトルで走査し、Two-Way 法で照合します）。`split` と `replace` は、前の一致の終わりから次の一致を検索します。整形式の UTF-8 では整形式の `needle` の一致は必ず文字の境界で始まって境界で終わるので、結果は 1 バイトずつ比較する従来の探索と同じです。`String` および `Utf8String` の `find`・`rfind`・`contains` は確保・複製・トラップをしないので、`@no_alloc`・`@no_copy`・`@no_trap` の関数と `pure def` から呼べます。
 パターンによる検索・置換・分割は [Regex](#regex)、Unicode の文字データ（一般カテゴリーと大文字小文字の畳み込み）は [Unicode](#unicode) です。
 連結、`join`、`replace`、および `repeat` は、結果全体の長さを事前に厳密に検証したうえで、非空の結果バッファを 1 回だけまとめてヒープ確保します（メモリ制限超過時は安全にトラップします）。
 `Utf8String` の `slice`・`sub`・`split`・`trim`・`trim_start`・`trim_end`・`join`・`concat`・`replace`・`repeat`・`to_ascii_lower`・`to_ascii_upper` は、入力が整形式であることと文字境界の確認から結果も整形式と分かるので、文字単位の範囲を一括複製（`llvm.memcpy`）して結果を作り、UTF-8 を再検証しません（D19）。
@@ -4616,9 +4616,9 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 
 ### Regex
 
-`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を命令列にコンパイルし、Pike VM（捕捉付きの Thompson NFA の同時実行）が入力の Unicode スカラーを 1 個ずつ読みます。
-1 回の探索（`is_match`・`find`・`find_at`・`captures`）の時間は $O(\text{命令数} \times \text{入力のスカラー数})$ で、後戻りをしないので、信頼できないパターンや入力でも指数時間の照合は起きません。
-`find_all`・`replace_all`・`split` は一致ごとに探索を繰り返すので、最悪 $O(\text{命令数} \times n^2)$ です。作業領域は呼び出しの中で確保して解放し（`captures` は $2 \times \text{命令数} \times (\text{group 数} + 1)$ 個の `i64`、最大 4 MiB、それ以外は $O(\text{命令数})$）、照合の内側では確保しません。
+`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタおよび UTF-8 バイトレベル NFA／DFA（状態上限付き、超過時は Pike VM へ自動フォールバック）にコンパイルします。
+後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。
+`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定してから、その区間に対してのみアンカー付き Pike VM を実行します。
 
 ```text
 match Regex.compile (ref "(\\w+)@(\\w+)") with
@@ -4629,7 +4629,9 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - 構文は JavaScript の `u` フラグ付き正規表現の部分集合です。字義どおりの文字、`.`、class `[...]`（`-` は先頭か末尾だけ字義どおり、class 内の `[` と `&&` は未対応）、`\d`・`\w`・`\s` と否定、`\p{Name}`・`\P{Name}`（一般カテゴリーの短い名前 30 個、群 `L`・`LC`・`M`・`N`・`P`・`S`・`Z`・`C`、`Alphabetic`・`White_Space`・`Join_Control`）、`^`・`$`・`\A`・`\z`・`\b`・`\B`、`(...)`・`(?:...)`・`(?flags:...)`、パターン先頭の `(?flags)`、`*`・`+`・`?`・`{n}`・`{n,}`・`{n,m}`（`n`・`m` は 1000 以下）と lazy な `?`、制御文字と `\x41`・`\u0041`・`\u{1F600}` のエスケープを持ちます。字義どおりの `{`・`}`・`]` と未知のエスケープは誤りです。
 - フラグは `i`・`m`・`s`・`u`（既定で有効）です。`\d` は `Nd`、`\s` は `White_Space`、`\w` は `Alphabetic`・`M`・`Nd`・`Pc`・`Join_Control` の和（UTS #18 附属書 C）、`\b` は前後のスカラーの `\w` 判定が異なる位置です。`(?-u)` ではこれらと畳み込みが ASCII だけになります。`i` は `CaseFolding.txt` の状態 C と S の単純な畳み込みで比べ、否定の class は畳み込んでから補集合を取ります。表は Unicode 17.0.0 です。
 - `.` と class はスカラー 1 個に一致し、`string` の孤立サロゲートも 1 スカラーです。`.` は `s` なしで `\n` 以外、`^`・`$` は `m` なしで入力の先頭・末尾だけ（`$` は末尾の `\n` の前に一致しない）、`m` では `\n` の後・前にも一致します。
-- 一致は leftmost-first（RE2・Rust の `regex` と同じ）です。範囲 `(start, end)` は半開区間で、`string` は UTF-16 コード単位、`utf8string`（関数名に `_utf8`）は byte です。`find_at` は `start` より前の文字も `^`・`\b` の判定に使い、範囲外やスカラーの内部の `start` は `None` です。
+- 一致は leftmost-first（RE2・Rust の `regex` と同じ）です。範囲 `(start, end)` は半開区間で、`string` は UTF-16 コード単位、`utf8string`（`_utf8`）および `[ubyte]`（`_bytes`）は byte です。`find_at` は `start` より前の文字も `^`・`\b` の判定に使い、範囲外やスカラーの内部の `start` は `None` です。
+- ゼロコピーのバイト列 API（`is_match_bytes`・`find_bytes`・`find_at_bytes`・`find_all_bytes`・`captures_bytes`）は、`ref [ubyte]` を UTF-8 検証コピーなしで直接検索します。不正な UTF-8 バイト列を含む入力でも範囲外アクセスや無限ループを起こさず、不正バイトはいずれの文字・クラス・`.` にも一致しない決定的な 1 バイト単位として処理されます（空一致後は 1 バイト前進します）。
+- 出力バッファ再利用 API（`find_all_into`・`find_all_utf8_into`・`find_all_bytes_into`）は、すべての一致範囲 `(start, end)` を最後の引数 `output: ref mut Vec<(i64 * i64)>` に追記します（D-59 準拠：書き込み先バッファが最終引数）。呼び出し側が `Vec.clear` で再利用することで、事前構築済み DFA またはプレフィルタ高速パスにおいて検索中のヒープ確保をゼロにできます。
 - `captures` の要素 0 は全体、要素 k は k 番目の group で、参加しなかった group は `(-1, -1)`、繰り返しの中の group は最後に参加した繰り返しの値です。`find_all` の次の探索は、空でない一致の後はその終わり、空の一致の後は次のスカラーから始めます。`split` は一致の間の部分文字列です。`replace_all` の置換文字列は `${n}` と `$$` だけを展開します。
 - 後方参照、先読み・後読み、名前付き group、atomic group、所有的量指定子、`\G`・`\Z`・`\X`・`\R`・`\K` は `Unsupported` です。資源上限（パターン 65,536 コード単位、繰り返し回数 1,000、group の入れ子 64、命令 10,000、class の区間の合計 65,536（`[...]` は併合・畳み込み・否定の後の区間で数える）、命令数 × 2 ×（group 数 + 1）が 262,144）を超えると `TooLarge` で、どちらもトラップしません。
 - `is_match_text`・`find_text`・`find_at_text`・`find_all_text`・`captures_text`・`replace_all_text`・`split_text` は、テキストの型（`string` か `utf8string`）に応じて `is_match`・… か `is_match_utf8`・… を呼ぶ薄い関数です（型クラス `RegexText`。`std/RegexText.tt` の opt-in のモジュールなので、ユーザーのコードでは `RegexText.RegexText<'s>` と修飾します）。`replace_all_text` の置換文字列は本文と同じ型です。
@@ -4712,9 +4714,9 @@ let texts = ["a", "bcd"]
 let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 ```
 
-### Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換）
+### Bytes（バイト列のワード読み書き・検索・ゼロ確保 ASCII 整数変換・ゼロコピー操作）
 
-予約モジュール `Bytes` は、D18 の非整列ワード読み書き組み込み（12 関数）、C16 の `Vec<ubyte>` 末尾ワード追記組み込み（6 関数）、D25 の SIMD バイト／部分列検索組み込み（7 関数。C の `memchr`・`memrchr`・`memmem` に相当）、および D20 のオプトイン標準ライブラリ `std/Bytes.tz` が提供するバイトスライス直結のゼロ確保 ASCII 整数パース・桁数取得・フォーマット API（13 関数）を併せ持ちます。圧縮・暗号・ハッシュ・バイナリ形式・RESP・HTTP・JSON・CSV 等のワイヤプロトコル処理で、UTF-16 `string` 経由のヒープ確保やバイト単位のシフト合成・探索・桁走査ループを手書きせずに済ませられます。
+予約モジュール `Bytes` は、D18 の非整列ワード読み書き組み込み（12 関数）、C16 の `Vec<ubyte>` 末尾ワード追記組み込み（6 関数）、D25 の SIMD バイト／部分列検索組み込み（7 関数。C の `memchr`・`memrchr`・`memmem` に相当）、D20 のオプトイン標準ライブラリ `std/Bytes.tz` が提供するバイトスライス直結のゼロ確保 ASCII 整数パース・桁数取得・フォーマット API（13 関数）、および D30 のゼロコピー分割・接頭辞／接尾辞判定・空白除去・SIMD 大文字小文字無視 ASCII 比較 API（12 関数）を併せ持ちます。圧縮・暗号・ハッシュ・バイナリ形式・RESP・HTTP・JSON・CSV 等のワイヤプロトコル処理で、UTF-16 `string` 経由のヒープ確保やバイト単位のシフト合成・探索・桁走査ループを手書きせずに済ませられます。
 
 #### 非整列ワード読み書き・追記・検索（D18・C16・D25）
 
@@ -4789,6 +4791,28 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 - **構文規則**: 空白（前後ともスキップしない）・アンダースコア `_`・基数接頭辞（`0x`・`0X`・`0b`・`0B`）はすべて受理しません。先頭ゼロは値が表現範囲内である限り受理し（20 桁超の先頭ゼロ列も可）、符号付き 10 進では `-0`・`+0` は `0`、`i64::MIN`（`-9223372036854775808`）もオーバーフローせず正確に読み取れます。符号のみ（`"-"`・`"+"`）、空スライス、範囲外オフセット（`start < 0` または `start >= bytes.length`）、桁列途中のオーバーフロー（後続に非数字がある場合を含む）はすべて `None` を返します。
 - **範囲検査と書出し**: `write_*_ascii` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`to_string`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
 - **効果保証**: 全 13 関数がヒープ確保 0 回・`@no_alloc`・`@no_copy`・`@terminates` を満たし、パース系 6 関数と桁数系 3 関数は `pure def` かつ `@no_trap` も満たします。書出し系 4 関数は `BoundsCheck` でトラップし得るため `@no_trap` の関数からは呼べません（`E1031`）。
+
+#### ゼロコピー分割・接頭辞／接尾辞・空白除去・SIMD 大文字小文字無視 ASCII 比較（D30）
+
+| 関数 | 型 | 用途 |
+| --- | --- | --- |
+| `Bytes.split_once_byte` | `own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>` | 最初に一致した区切りバイトの前後スライス対を返却（区切りバイト自身は除外、不在時は `None`） |
+| `Bytes.rsplit_once_byte` | `own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])>` | 最後に一致した区切りバイトの前後スライス対を返却（不在時は `None`） |
+| `Bytes.split_once` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])> { r }` | 最初に一致した部分列 `delimiter` の前後スライス対を返却（空 `delimiter` は位置 0 で一致し `Some (ref bytes[0 ..< 0], ref bytes[0 ..])`） |
+| `Bytes.starts_with` | `ref [ubyte] -> ref [ubyte] -> bool` | `bytes` が `prefix` で開始するか判定（長さ比較＋スライス等値比較。ネイティブは `@memcmp`） |
+| `Bytes.ends_with` | `ref [ubyte] -> ref [ubyte] -> bool` | `bytes` が `suffix` で終了するか判定（長さ比較＋スライス等値比較。ネイティブは `@memcmp`） |
+| `Bytes.strip_prefix` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }` | 先頭 `prefix` が一致した場合に残余スライスを `Some` で返却、不一致時は `None` |
+| `Bytes.strip_suffix` | `{ r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ubyte]> { r }` | 末尾 `suffix` が一致した場合に残余スライスを `Some` で返却、不一致時は `None` |
+| `Bytes.trim_ascii_start` | `ref [ubyte] -> ref [ubyte]` | 先頭の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.trim_ascii_end` | `ref [ubyte] -> ref [ubyte]` | 末尾の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.trim_ascii` | `ref [ubyte] -> ref [ubyte]` | 両端の ASCII 空白（`0x09..=0x0D`・`0x20`）を除去したゼロコピー部分スライスを返却 |
+| `Bytes.eq_ignore_ascii_case` | `ref [ubyte] -> ref [ubyte] -> bool` | 16 バイト SIMD（`i8ux16`）＋末尾スカラー走査による大文字小文字無視 ASCII 等値比較 |
+| `Bytes.starts_with_ignore_ascii_case` | `ref [ubyte] -> ref [ubyte] -> bool` | 大文字小文字無視 ASCII 比較で `bytes` が `prefix` で開始するか判定 |
+
+- **引数の順序と借用透過性**: すべての関数が標準ライブラリ規約（D-59）に従い、対象のバイトスライス `bytes` を最終引数に取ります。`split_once`・`strip_prefix`・`strip_suffix` は名前付き領域 `{ r }` により返却スライスが最終引数 `bytes` のみから借用することを契約し、第 1 引数に一時リテラル（`"GET "B`・`": "B` 等）や短寿命ローカルを渡しても `E1013` になりません（第 2 引数 `bytes` に一時値や短寿命ローカルを渡した場合は従来どおり `E1013` で拒否します）。
+- **境界仕様**: `starts_with`・`ends_with`・`starts_with_ignore_ascii_case` は空の `prefix`／`suffix` に対し常に `true` を返却し、`strip_prefix`・`strip_suffix` は空の `prefix`／`suffix` に対し `bytes` 全体を `Some` で返却します。`split_once` の空 `delimiter` は `Bytes.find_slice` と同じく位置 0 で一致し `Some (ref bytes[0 ..< 0], ref bytes[0 ..])` を返却します。`trim_ascii*` は `0x09..=0x0D` と `0x20` のみを除去し、隣接する非空白バイト（`0x08`・`0x0E`・`0x1F`・`0x21`・`0xA0` 等）は保持します。
+- **厳密な ASCII ケースフォールディング**: `eq_ignore_ascii_case` および `starts_with_ignore_ascii_case` は `'A'..'Z'`（`0x41..=0x5A`）と `'a'..'z'`（`0x61..=0x7A`）のみを同一視し、`'@'`（`0x40`）と ``'`'``（`0x60`）、`'['`（`0x5B`）と `'{'`（`0x7B`）、および `0x80..=0xFF` の非 ASCII バイトを厳密に区別します。16 バイト単位のポータブル SIMD（`i8ux16`・`Simd.eq`・`Simd.le`・`Simd.all`）と 16 バイト未満末尾スカラー比較で構成され、全 5 ネイティブホストおよび WebAssembly の `-O0`・`-O3` で完全に同一の結果を返却します。
+- **効果保証**: 全 12 関数がヒープ確保 0 回・複製 0 回・トラップ 0 回・停止性保証を満たし、`pure def`・`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` の関数から呼び出せます。
 
 ### ByteWriter（ゼロ確保インメモリバイト書式ライタと SIMD 高速エスケープ）
 
@@ -5312,9 +5336,9 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | 関数 | 計算量 |
 | --- | --- |
 | `String.length` | $O(1)$ |
-| `String.find` | $O(n \cdot m)$ |
-| `String.rfind` | $O(n \cdot m)$ |
-| `String.contains` | $O(n \cdot m)$ |
+| `String.find` | $O(n + m)$ |
+| `String.rfind` | $O(n + m)$ |
+| `String.contains` | $O(n + m)$ |
 | `String.starts_with` | $O(m)$ |
 | `String.ends_with` | $O(m)$ |
 | `String.slice` | $O(k)$ |
@@ -5324,14 +5348,14 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 | `String.chars` | $O(n)$ |
 | `String.join` | $O(n + k)$ |
 | `String.concat` | $O(n + k)$ |
-| `String.split` | $O(n \cdot m)$ |
+| `String.split` | $O(n + m)$ |
 | `String.trim_start` | $O(n)$ |
 | `String.trim_end` | $O(n)$ |
 | `String.trim` | $O(n)$ |
 | `String.to_ascii_lower` | $O(n)$ |
 | `String.to_ascii_upper` | $O(n)$ |
 | `String.repeat` | $O(k)$ |
-| `String.replace` | $O(n \cdot m + k)$ |
+| `String.replace` | $O(n + m + k)$ |
 <!-- /generated:complexity:String -->
 
 ### 演算子
