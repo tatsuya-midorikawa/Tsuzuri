@@ -6882,6 +6882,7 @@ fn wasm_mega_caller_noinline(
                 && function.module != "$builtin"
                 && function.module != "$lambda"
                 && function.origin.cpu == 0
+                && function.origin.inline.is_none()
                 && (group_sizes.is_empty() || group_sizes[tail_groups[callee]] <= 1)
             {
                 noinline[callee] = true;

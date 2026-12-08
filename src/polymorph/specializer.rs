@@ -2767,12 +2767,16 @@ fn instantiate_body(
         function.name = format!("{}.$mono.{instance}", function.name);
         // The instances of a generic `@cpu` function keep its CPU levels (F08 Phase 3).
         let cpu = function.origin.cpu;
+        let inline = function.origin.inline;
+        let cold = function.origin.cold;
         let pure = function.origin.pure;
         // A20: an instance is checked against the attributes of its declaration.
         let asserts = function.origin.asserts;
         let index_method = function.origin.index_method;
         function.origin = function.origin.generated(instance);
         function.origin.cpu = cpu;
+        function.origin.inline = inline;
+        function.origin.cold = cold;
         function.origin.pure = pure;
         function.origin.asserts = asserts;
         function.origin.index_method = index_method;

@@ -1496,6 +1496,7 @@ fn add_items(
         // A24: the synthesized declarations behind anonymous unions are no API of the module.
         uses_anonymous_unions: _,
         cpu_attributes: _,
+        codegen_attributes: _,
         effect_attributes,
         // E15: `@trusted` is a reviewer's mark, not part of the API.
         trusted: _,

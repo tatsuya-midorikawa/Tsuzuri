@@ -600,6 +600,7 @@ impl Wire for Program {
             dyn_types,
             uses_anonymous_unions,
             cpu_attributes,
+            codegen_attributes,
             effect_attributes,
             trusted,
             extern_counts,
@@ -639,6 +640,7 @@ impl Wire for Program {
         // declarations for the whole program (A24), so the interface hash must see it.
         uses_anonymous_unions.put(out)?;
         cpu_attributes.put(out)?;
+        codegen_attributes.put(out)?;
         effect_attributes.put(out)?;
         trusted.put(out)?;
         extern_counts.put(out)?;
@@ -681,6 +683,7 @@ impl Wire for Program {
             dyn_types: Vec::get(input)?,
             uses_anonymous_unions: bool::get(input)?,
             cpu_attributes: Vec::get(input)?,
+            codegen_attributes: Vec::get(input)?,
             effect_attributes: Vec::get(input)?,
             trusted: Vec::get(input)?,
             extern_counts: Vec::get(input)?,
@@ -895,6 +898,41 @@ impl Wire for LastErrorAttribute {
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(LastErrorAttribute {
             target: Ident::get(input)?,
+            span: Span::get(input)?,
+        })
+    }
+}
+
+impl Wire for CodegenAttribute {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let CodegenAttribute {
+            function,
+            kind,
+            span,
+        } = self;
+        function.put(out)?;
+        let tag = match kind {
+            CodegenHintKind::Inline(InlineHint::Hint) => 0,
+            CodegenHintKind::Inline(InlineHint::Always) => 1,
+            CodegenHintKind::Inline(InlineHint::Never) => 2,
+            CodegenHintKind::Cold => 3,
+        };
+        out.byte(tag);
+        span.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        let function = Ident::get(input)?;
+        let kind = match input.byte()? {
+            0 => CodegenHintKind::Inline(InlineHint::Hint),
+            1 => CodegenHintKind::Inline(InlineHint::Always),
+            2 => CodegenHintKind::Inline(InlineHint::Never),
+            3 => CodegenHintKind::Cold,
+            4..=u8::MAX => return Err(Invalid),
+        };
+        Ok(CodegenAttribute {
+            function,
+            kind,
             span: Span::get(input)?,
         })
     }
@@ -3883,6 +3921,6 @@ fn count _it = 0
         "00000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
-        "0000000000000000000300224500",
+        "000000000000000000000300224500",
     );
 }

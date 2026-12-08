@@ -2962,6 +2962,10 @@ pub struct FunctionOrigin {
     /// The CPU levels that `@cpu` also compiles the function for, bit `L` for level `L` of
     /// `syntax::CPU_TARGETS` (F08 Phase 3). Generated helpers have none.
     pub cpu: u8,
+    /// F18: `@inline` / `@inline(always)` / `@inline(never)` hint on the declaration.
+    pub inline: Option<crate::syntax::InlineHint>,
+    /// F18: `@cold` hint on the declaration.
+    pub cold: bool,
     pub pure: bool,
     pub pure_values: bool,
     /// The effect attributes of the declaration (A20). Generated helpers have none.
@@ -3015,6 +3019,8 @@ impl FunctionOrigin {
             test: None,
             bench: None,
             cpu: 0,
+            inline: None,
+            cold: false,
             pure: false,
             pure_values: false,
             asserts: Asserts(0),
@@ -3032,12 +3038,32 @@ impl FunctionOrigin {
             provenance: Provenance::Generated,
             parent: Some(parent),
             cpu: 0,
+            inline: None,
+            cold: false,
             pure: false,
             asserts: Asserts(0),
             trusted: None,
             index_method: None,
             ..self
         }
+    }
+
+    /// Prefix of user-facing function attributes (`@inline... `, `@cold `, `@no_alloc `, ...) for hover.
+    pub fn attribute_prefix(self) -> String {
+        let mut out = String::new();
+        if let Some(inline) = self.inline {
+            out.push_str(inline.display());
+            out.push(' ');
+        }
+        if self.cold {
+            out.push_str("@cold ");
+        }
+        for kind in self.asserts.kinds() {
+            out.push('@');
+            out.push_str(kind.name());
+            out.push(' ');
+        }
+        out
     }
 }
 
@@ -5581,6 +5607,25 @@ fn check_modules_collect(
             }
         }
     }
+    // F18: the `@inline` / `@cold` hints of each function declaration.
+    let mut inline_by_decl = BTreeMap::new();
+    let mut cold_by_decl = BTreeSet::new();
+    for module in modules {
+        for attribute in &module.program.codegen_attributes {
+            if let Some(id) = function_declarations.iter().position(|(owner, function)| {
+                owner == module.name && function.name.text == attribute.function.text
+            }) {
+                match attribute.kind {
+                    crate::syntax::CodegenHintKind::Inline(hint) => {
+                        inline_by_decl.insert(id, hint);
+                    }
+                    crate::syntax::CodegenHintKind::Cold => {
+                        cold_by_decl.insert(id);
+                    }
+                }
+            }
+        }
+    }
     // A20: the effect attributes of each function declaration.
     let mut asserts_by_decl: BTreeMap<usize, Asserts> = BTreeMap::new();
     for module in modules {
@@ -7886,6 +7931,8 @@ fn check_modules_collect(
         test_functions: &test_functions,
         bench_functions: &bench_functions,
         cpu_levels: &cpu_levels,
+        inline_by_decl: &inline_by_decl,
+        cold_by_decl: &cold_by_decl,
         asserts_by_decl: &asserts_by_decl,
         trusted_by_id: &trusted_by_id,
     };
@@ -8732,6 +8779,8 @@ fn check_modules_collect(
                     test_functions,
                     bench_functions,
                     cpu_levels,
+                    inline_by_decl,
+                    cold_by_decl,
                     asserts_by_decl,
                     trusted_by_id,
                     abstract_fns: snap_abstract_fns,
@@ -8784,6 +8833,8 @@ struct BodyCheckContext<'a> {
     test_functions: &'a BTreeMap<usize, usize>,
     bench_functions: &'a BTreeMap<usize, usize>,
     cpu_levels: &'a BTreeMap<usize, u8>,
+    inline_by_decl: &'a BTreeMap<usize, crate::syntax::InlineHint>,
+    cold_by_decl: &'a BTreeSet<usize>,
     asserts_by_decl: &'a BTreeMap<usize, Asserts>,
     trusted_by_id: &'a BTreeMap<usize, u8>,
 }
@@ -8912,6 +8963,8 @@ impl<'a> BodyCheckContext<'a> {
                     test: self.test_functions.get(&id).copied(),
                     bench: self.bench_functions.get(&id).copied(),
                     cpu: self.cpu_levels.get(&id).copied().unwrap_or(0),
+                    inline: self.inline_by_decl.get(&id).copied(),
+                    cold: self.cold_by_decl.contains(&id),
                     asserts: self.asserts_by_decl.get(&id).copied().unwrap_or_default(),
                     trusted: self.trusted_by_id.get(&id).copied(),
                     pure: function.pure,
