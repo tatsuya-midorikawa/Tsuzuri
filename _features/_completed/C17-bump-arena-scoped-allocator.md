@@ -5,7 +5,7 @@
 | ID | C17 |
 | 優先度 | P1（1 リクエスト／1 パイプラインバッチ内の異種バイト列・スライス群を個別 `malloc`/`free` ゼロで高速確保・一括再利用できる） |
 | 規模 | L |
-| 依存 | [A09](A09-named-lifetimes.md), [C08](C08-mutable-slices.md), [A31](A31-in-place-writes-keep-stored-borrows.md), ([A46](../A46-union-named-regions.md)) |
+| 依存 | [A09](A09-named-lifetimes.md), [C08](C08-mutable-slices.md), [A31](A31-in-place-writes-keep-stored-borrows.md), ([A46](A46-union-named-regions.md)) |
 | 後続 | – |
 | 関連 | [C10](C10-shared-ownership.md), [F13](F13-custom-allocators.md), [PM05](../../_perfs/_completed/PM05-small-allocator.md) |
 | 状態 | done |
@@ -31,7 +31,7 @@
    - **問題**: Rust の `bumpalo` は `&Bump`（共有参照＋内部可変性）から `&mut [T]` を切り出すため、`reset(&mut bump)` との排他性は守れるものの、内部チャンク管理に `unsafe` を使っている。Tsuzuri でも同じ外見契約を安全に実現できる：
      - `BumpArena` を不透明ハンドル／組み込み型とし、切り出し操作 `alloc_bytes :: own i64 -> ref BumpArena -> ref [ubyte]`（または書き込み付き `alloc_slice_copy :: Copy<'a> => ref ['a] -> ref BumpArena -> ref ['a]`、初期化関数付き `alloc_init`）は **`BumpArena` の共有借用 `ref BumpArena` を受け取り、その loan を結果スライス `ref ['a]` に引き継ぐ**！
      - 既存のチャンクに収まらないときは、古いチャンクを **絶対に `realloc` 移動せず**（移動すると既に返した `ref ['a]` がダングリングになるため！）、新しいチャンクをチャンク連結リストに追加する。これにより既存の全 `ref ['a]` ポインタは `BumpArena` がリセットまたは破棄されるまで不動・有効であり続ける！
-     - そして **`BumpArena.reset :: ref mut BumpArena -> unit`**（および `BumpArena` 自体の破棄）は **排他参照 `ref mut BumpArena`** を要求するため、切り出したスライス（や [A46](../A46-union-named-regions.md) の `RespView {r}`）が 1 つでも生存している間は、Tsuzuri の標準借用検査が **`reset` 呼び出しを `E1014` でコンパイル時に 100% 阻止**する！
+     - そして **`BumpArena.reset :: ref mut BumpArena -> unit`**（および `BumpArena` 自体の破棄）は **排他参照 `ref mut BumpArena`** を要求するため、切り出したスライス（や [A46](A46-union-named-regions.md) の `RespView {r}`）が 1 つでも生存している間は、Tsuzuri の標準借用検査が **`reset` 呼び出しを `E1014` でコンパイル時に 100% 阻止**する！
 2. **対象要素型（Phase 1）**:
    - 個別のデストラクタ走査を不要にして真の $O(1)$ `reset` を保証するため、Phase 1 では **`Copy` かつ平たい型（または `Copy` 型で内部ヒープ所有を持たない型：`ubyte`・数値・タプル・借用ビュー `[RespView {r}]` 等）** に限定する。
 3. **主な API 候補**（D-59: 対象 `BumpArena` が資源ハンドルかコレクションかを明確化し、`tests/std_argument_order.rs` に登録）：

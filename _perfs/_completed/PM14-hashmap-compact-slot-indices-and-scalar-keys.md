@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [C09](../../_features/_completed/C09-hash-map.md), [PM01](PM01-value-layout.md) |
 | 後続 | – |
-| 関連 | [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PM05](PM05-small-allocator.md) |
+| 関連 | [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PM05](PM05-small-allocator.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 35.4 万頂点 `HashMap<i32, i32>` のメモリ内訳 32 B/要素・16 MiB と、フラット表 8 B/slot・4 MiB の速度・RSS 比較から起票） |
 | 承認 | 不要（公開 API・挿入順反復・`with_seed` の SipHash-1-3 防御・JSON エンコード順を一切変えない内部表現の最適化） |
@@ -46,7 +46,7 @@ record HashMap<'key, 'value> { entries: Vec<Entry<'key, 'value>>, slots: Vec<i64
 - `slots` フィールドを要素数（テーブルサイズ `size`）に応じた共用体（例: `private union Slots = Empty | B1 of [i8] | B2 of [i16] | B4 of [i32] | B8 of [i64]`、または単一の `[ubyte]` バッファ＋幅シフト `width_log2: ubyte` 上で [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md) / 型付き読み書きを行う表現）へ置き換える：
   - **重要（分岐オーバーヘッドの比較）**:
     - 検索ごとの `match slots` はテーブルあたり **1 回だけ**（内側プローブループの外！）で行い、各幅専用のプローブ関数 `probe_i8` / `probe_i16` / `probe_i32` / `probe_i64` へ入るため、プローブループ内にはタグ分岐が **0 回** しか入らない！
-    - かつ `[i8]` / `[i16]` / `[i32]` / `[i64]` はそのまま不変長配列 `[T]`（要素書き換えのみ、リサイズ時は `rebuild` で新配列を作る設計が既に現行 `HashMap.tz` にある！）なので、`Vec` ラッパーの余分な `capacity` ワード（8 B）すら不要になり、[PR10](PR10-bounds-check-assert-mask-and-field-length.md) / [PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の `pos & mask` 境界検査除去も直接効く！
+    - かつ `[i8]` / `[i16]` / `[i32]` / `[i64]` はそのまま不変長配列 `[T]`（要素書き換えのみ、リサイズ時は `rebuild` で新配列を作る設計が既に現行 `HashMap.tz` にある！）なので、`Vec` ラッパーの余分な `capacity` ワード（8 B）すら不要になり、[PR10](PR10-bounds-check-assert-mask-and-field-length.md) / [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の `pos & mask` 境界検査除去も直接効く！
   - 幅の閾値（`-1` を空センチネルとする符号付き整数）：
     - `size == 0`: `Empty`（ヒープ確保 **0 回**！）
     - `size <= 128`（要素数 $\le 64$）: `B1`（`[i8]`、添字 `0..=63` と空 `-1` が収まる。`slots` 87.5% 削減）
@@ -62,7 +62,7 @@ record HashMap<'key, 'value> { entries: Vec<Entry<'key, 'value>>, slots: Vec<i64
 ## 設計
 
 1. `std/HashMap.tz` の `slots: Vec<i64>` を `Slots`（`Empty | B1 of [i8] | B2 of [i16] | B4 of [i32] | B8 of [i64]`）へ変更し（`HashMap` レコードのフィールドは `private` 相当の不透明利用が原則だが、既存テストでフィールド直接参照がないことを `grep` で確認する。`E1022` で標準ライブラリの `HashMap` 構築・分解は既に外部非公開として保護されている）、`HashSet.tz` も同じ恩恵を受けることを確認する。
-2. 各幅のプローブループ先頭に `assert (mask >= 0 && mask < slots.length)`（[PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) 連携、定数サイズテスト等も含む）を置き、キャッシュ効率と命令数を逆アセンブルで確認する。
+2. 各幅のプローブループ先頭に `assert (mask >= 0 && mask < slots.length)`（[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) 連携、定数サイズテスト等も含む）を置き、キャッシュ効率と命令数を逆アセンブルで確認する。
 3. [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)（`insert_mut` / `get_or_insert_with_mut`）と競合しないよう内部ヘルパーを整理する。
 
 ## テスト計画

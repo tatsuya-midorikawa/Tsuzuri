@@ -6,7 +6,7 @@
 | 優先度 | P1（ファイル・標準入出力のチャンク処理から毎回のヒープ確保＋`memcpy` をなくし、`"/dev/stdin"` のような POSIX 依存ハックなしに全 5 ホスト＋WASI で高速バイナリ標準入出力を実現する） |
 | 規模 | M |
 | 依存 | [E08](E08-os-api.md), [C08](C08-mutable-slices.md), ([TZ08](TZ08-blocking-calls-netpoller.md)) |
-| 後続 | ([E24](../E24-buffered-io-reader-and-writer.md)) |
+| 後続 | ([E24](E24-buffered-io-reader-and-writer.md)) |
 | 関連 | [E22](E22-net-buffer-io-and-nodelay.md), [E17](E17-io-function-names.md), [PR32](../../_perfs/_completed/PR32-io-readln-buffered-unlocked-scan.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` の 55 MiB 標準入力 CSV 読み込み検証における `File.read` の二重確保と `"/dev/stdin"` の非移植性分析から起票） |
@@ -22,7 +22,7 @@
 2. 共有スライス `ref [ubyte]` を消費・複製せずに書き出す **`File.write_slice`**。
 3. 全 5 ホスト（macOS・Linux・Windows x64/Arm64）および `--wasm-host wasi` で統一的に標準入力・標準出力・標準エラー出力をバイトストリームとして扱える **`File.stdin`・`File.stdout`・`File.stderr`**。
 
-これにより、[E24](../E24-buffered-io-reader-and-writer.md) の `BufReader` / `BufWriter` をファイルおよび標準入出力の双方で完全にゼロ確保で動作させる基盤を完成させる。
+これにより、[E24](E24-buffered-io-reader-and-writer.md) の `BufReader` / `BufWriter` をファイルおよび標準入出力の双方で完全にゼロ確保で動作させる基盤を完成させる。
 
 ## 現状
 
@@ -76,5 +76,5 @@
 
 ## 対象外
 
-- ストリーム上の行分割・先読みバッファ層 `BufReader` / `BufWriter`（本チケットの `File.read_into` / `write_slice` と [E22](E22-net-buffer-io-and-nodelay.md) の上に [E24](../E24-buffered-io-reader-and-writer.md) が構築する）。
+- ストリーム上の行分割・先読みバッファ層 `BufReader` / `BufWriter`（本チケットの `File.read_into` / `write_slice` と [E22](E22-net-buffer-io-and-nodelay.md) の上に [E24](E24-buffered-io-reader-and-writer.md) が構築する）。
 - `IO.readln` の C ランタイム内部バッファ走査化（[PR32](../../_perfs/_completed/PR32-io-readln-buffered-unlocked-scan.md) で扱う）。

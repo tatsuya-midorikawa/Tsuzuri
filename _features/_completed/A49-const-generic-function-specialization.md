@@ -7,7 +7,7 @@
 | 規模 | L |
 | 依存 | [A16](A16-fixed-arrays.md), [D06](D06-compile-time-constants.md), ([A45](A45-fixed-array-const-expr-length-and-byte-limit.md)) |
 | 後続 | – |
-| 関連 | [F08](F08-wide-simd-multiversioning.md), [F18](../F18-inline-and-cold-attributes.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
+| 関連 | [F08](F08-wide-simd-multiversioning.md), [F18](F18-inline-and-cold-attributes.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
 | 状態 | done（2026-12-09） |
 | 起票 | 2026-12-07（`roc-regex` との SLOC・速度比較で判明した「レジスタスピル回避のためのホットループ多重複製」問題から起票） |
 | 承認 | 承認済み（宣言構文 `def name<const K: i64, const B: bool>` と呼び出し側ターボフィッシュ記法 `name::<...>` を採用） |

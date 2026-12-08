@@ -83,7 +83,7 @@
 ## 対象外
 
 - `HashMap` の `slots` 配列の 1/2/4/8 バイト幅適応圧縮や整数キーの `hash` フィールド省略（[PM14](../../_perfs/_completed/PM14-hashmap-compact-slot-indices-and-scalar-keys.md) で扱う）。
-- Rust の `Entry` enum のような排他借用ビュー共用体の返却（[A46](../A46-union-named-regions.md) 完了後に必要であれば別途検討でき、実用上の大半は `get_or_insert_with_mut` でより簡潔に書ける）。
+- Rust の `Entry` enum のような排他借用ビュー共用体の返却（[A46](A46-union-named-regions.md) 完了後に必要であれば別途検討でき、実用上の大半は `get_or_insert_with_mut` でより簡潔に書ける）。
 
 ## 決定事項（実装時、委任で決定）
 

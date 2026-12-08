@@ -233,7 +233,11 @@ export def json_values :: i64 -> i64 = \_n ->
 export def sockets :: i64 -> i64 = \_n ->
     match Net.parse_address "127.0.0.1:0" with
     | Maybe.Some address ->
-        let _c = Net.with_listener address (\listener -> Net.with_accepted listener Maybe.None (\_stream -> IO.Return 1))
+        let _c = Net.with_listener address (\listener -> Net.with_accepted listener Maybe.None (\stream ->
+            let wrapped = BufIo.tcp_with_timeout (Maybe.Some 100) stream
+            let _t = BufIo.tcp_timeout wrapped
+            let _s = BufIo.tcp_stream wrapped
+            IO.Return 1))
         1
     | Maybe.None -> 0
 
@@ -712,7 +716,66 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
         Regex.find_all_into (ref d27_re) (ref d27_str) (ref mut d27_out)
         Regex.find_all_utf8_into (ref d27_re) (ref d27_u8) (ref mut d27_out)
         Regex.find_all_bytes_into (ref d27_re) (ref d30_buf) (ref mut d27_out)
+        let _c19_re = (Iter.count (Regex.find_iter (ref d27_re) (ref d27_str)), Iter.count (Regex.find_utf8_iter (ref d27_re) (ref d27_u8)), Iter.count (Regex.find_bytes_iter (ref d27_re) (ref d30_buf)))
     | Result.Error _ -> ()
+    // C19: value Iterator protocol & std/Iter.tz
+    let it_empty: Iter.EmptyIter<i64> = Iter.empty()
+    let it_chain = Iter.chain it_empty (Iter.chain (Iter.once 1i64) (Iter.repeat_n 2 3i64))
+    let it_pipe = Iter.range 0 6 |> Iter.skip 1 |> Iter.take 4 |> Iter.step_by 1 |> Iter.map (\x -> x + 1) |> Iter.filter (\r -> deref r > 0) |> Iter.filter_map (\x -> if x > 0 then Maybe.Some x else Maybe.None)
+    let _it_enum = Iter.count (Iter.enumerate it_pipe)
+    let _it_zip = Iter.count (Iter.zip it_chain (Iter.range 0 3))
+    let it_arr = [10, 20, 30]
+    let _it_sl = Iter.fold (\acc x -> acc + deref x) 0 (Iter.slice (ref it_arr))
+    let mut it_vec: Vec<i64> = Vec.of_array [1, 2]
+    Iter.for_each (\_x -> ()) (Iter.drain_back (ref mut it_vec))
+    let _it_unf = Iter.to_array (Iter.unfold (\st -> if deref st < 2 then { deref st = deref st + 1; Maybe.Some (deref st) } else Maybe.None) 0)
+    let _it_q = (Iter.any (\r -> deref r == 1) (Iter.range 0 3), Iter.all (\r -> deref r >= 0) (Iter.range 0 3), Iter.find (\r -> deref r == 2) (Iter.range 0 3), Iter.nth 1 (Iter.range 0 3), Iter.last (Iter.range 0 3))
+    Iter.collect_into (Iter.range 0 2) (ref mut it_vec)
+    let _it_tv = Iter.to_vec (Iter.range 0 2)
+    let it_u8 = u8"a\nb,c"
+    let it_u8_sep = u8","
+    let it_str = "a\nb,c"
+    let it_str_sep = ","
+    let _it_txt = (Iter.count (Iter.lines_bytes (ref d30_buf)), Iter.count (Iter.split_bytes (ref d30_delim) (ref d30_buf)), Iter.count (Iter.lines_utf8 (ref it_u8)), Iter.count (Iter.split_utf8 (ref it_u8_sep) (ref it_u8)), Iter.count (Iter.chars_utf8 (ref it_u8)), Iter.count (Iter.chars (ref it_str)), Iter.count (Iter.lines_ranges (ref it_str)), Iter.count (Iter.split_ranges (ref it_str_sep) (ref it_str)))
+    // E24: BufIo
+    let cur0 = BufIo.cursor [65ubyte, 10ubyte, 66ubyte, 67ubyte]
+    let _cur_meta = (BufIo.cursor_position (ref cur0), BufIo.cursor_remaining (ref cur0))
+    let mut br0 = BufIo.reader cur0
+    let _br_cap0 = BufIo.reader_capacity (ref br0)
+    let _br_in0 = BufIo.reader_into_inner br0
+    let mut br1 = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 2 [65ubyte, 10ubyte, 66ubyte, 67ubyte, 68ubyte])
+    let _br_fb = BufIo.fill_buf (ref mut br1)
+    let _br_fm = BufIo.fill_more (ref mut br1)
+    let _br_pk = BufIo.buffered (ref br1)
+    BufIo.consume 0 (ref mut br1)
+    let _br_rb = BufIo.read_byte (ref mut br1)
+    let mut br_dst = [0ubyte, 0ubyte]
+    let _br_ri = BufIo.read_into (ref mut br_dst[0 ..< 1]) (ref mut br1)
+    let _br_re = BufIo.read_exact (ref mut br_dst[0 ..< 1]) (ref mut br1)
+    let mut br_line: Vec<ubyte> = Vec.empty()
+    let _br_ru = BufIo.read_until 10ubyte 16 (ref mut br_line) (ref mut br1)
+    let _br_rl = BufIo.read_line 16 (ref mut br_line) (ref mut br1)
+    let _br_ir = BufIo.reader_inner (ref br1)
+    let _br_irm = BufIo.reader_inner_mut (ref mut br1)
+    match _br_re with
+    | Result.Error b_err ->
+        let _os_e = BufIo.os_error (ref b_err)
+        ()
+    | Result.Ok () -> ()
+    let bw_sink0: Vec<ubyte> = Vec.empty()
+    let bw0 = BufIo.writer bw_sink0
+    let _bw_cap0 = BufIo.writer_capacity (ref bw0)
+    let _bw_parts = BufIo.writer_into_parts bw0
+    let bw_sink1: Vec<ubyte> = Vec.empty()
+    let mut bw1 = BufIo.writer_with_capacity 8 bw_sink1
+    let _bw_wb = BufIo.write_byte 65ubyte (ref mut bw1)
+    let _bw_ws = BufIo.write_some (ref d30_pref) (ref mut bw1)
+    let _bw_wbs = BufIo.write_bytes (ref d30_pref) (ref mut bw1)
+    let _bw_buf = BufIo.writer_buffered (ref bw1)
+    let _bw_ir = BufIo.writer_inner (ref bw1)
+    let _bw_irm = BufIo.writer_inner_mut (ref mut bw1)
+    let _bw_fl = BufIo.flush (ref mut bw1)
+    let _bw_fin = BufIo.writer_into_inner bw1
     _ba2 + _sw_len
 
 test "generators" =
