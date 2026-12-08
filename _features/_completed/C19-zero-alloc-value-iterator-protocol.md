@@ -7,7 +7,7 @@
 | 規模 | XL |
 | 依存 | [C07](C07-iteration-protocol.md), [A06](A06-typeclass-extensions.md), [A13](A13-exclusive-borrow-fields.md), ([A46](A46-union-named-regions.md)) |
 | 後続 | – |
-| 関連 | [B17](../B17-while-let-conditional-loop.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
+| 関連 | [B17](B17-while-let-conditional-loop.md), [PR03](../../_perfs/_completed/PR03-zero-cost-abstractions.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` / Rust `regex::Regex::find_iter` との短文 256B ベンチマーク比較と `std/Seq.tz` の確保構造分析から起票） |
 | 承認 | 承認済み（2026-12-08、組み込み 2 引数型クラス `Iterator<Self, Item>`＋関数従属解決、オプトイン `std/Iter.tz` および `Regex.*_iter` を実装） |

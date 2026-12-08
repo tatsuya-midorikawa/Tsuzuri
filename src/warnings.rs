@@ -751,6 +751,14 @@ impl TypeReferences<'_> {
                 self.expression(&if_let.then_branch);
                 self.expression(&if_let.else_branch);
             }
+            WhileLet(while_let) => {
+                self.pattern(&while_let.pattern);
+                self.expression(&while_let.value);
+                if let Some(guard) = &while_let.guard {
+                    self.expression(guard);
+                }
+                self.expression(&while_let.body);
+            }
             Range {
                 start,
                 step,
@@ -913,6 +921,14 @@ impl TypeReferences<'_> {
                 While(condition, body) => {
                     self.expression(condition);
                     self.computation(body);
+                }
+                WhileLet(while_let) => {
+                    self.pattern(&while_let.pattern);
+                    self.expression(&while_let.value);
+                    if let Some(guard) = &while_let.guard {
+                        self.expression(guard);
+                    }
+                    self.computation(&while_let.body);
                 }
             }
         }

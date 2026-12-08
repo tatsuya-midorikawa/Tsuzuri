@@ -1,4 +1,6 @@
-use super::exhaustiveness::{Constructor, CoverageArm, CoveragePat, MatchCoverage};
+use super::exhaustiveness::{
+    Constructor, CoverageArm, CoveragePat, MatchCoverage, UnchangedWhileLet,
+};
 use super::*;
 
 pub(super) const MAX_PATTERN_ALTERNATIVES: usize = 1024;
@@ -240,6 +242,58 @@ impl Checker<'_> {
                 TypedExprKind::While {
                     condition: Box::new(condition),
                     body: Box::new(body?),
+                }
+            }
+            ExprKind::WhileLet(while_let) => {
+                let condition = value(TypedExprKind::Bool(true), Type::Bool, expression.span);
+                self.normal_loop_depth += 1;
+                let slot = self.coverage.len();
+                let matched = (|| -> Result<TypedExpr, Diagnostic> {
+                    let scrutinee = self.expression(&while_let.value, None)?;
+                    let fallback_span = while_let.pattern.span;
+                    let arms = [
+                        MatchArm {
+                            pattern: while_let.pattern.clone(),
+                            guard: while_let.guard.clone(),
+                            body: while_let.body.clone(),
+                            span: while_let.pattern.span.through(while_let.body.span),
+                        },
+                        MatchArm {
+                            pattern: Pattern {
+                                kind: PatternKind::Wildcard,
+                                span: fallback_span,
+                                depth: 1,
+                            },
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::Break,
+                                span: fallback_span,
+                                depth: 1,
+                            },
+                            span: fallback_span,
+                        },
+                    ];
+                    self.match_value(
+                        scrutinee,
+                        &arms,
+                        Some(&Type::Unit),
+                        expression.span,
+                        Some(MatchOrigin::WhileLet),
+                    )
+                })();
+                self.normal_loop_depth -= 1;
+                let matched = matched?;
+                if let Some(coverage) = self
+                    .coverage
+                    .get_mut(slot)
+                    .filter(|coverage| coverage.origin == MatchOrigin::WhileLet)
+                {
+                    coverage.unchanged_while_let =
+                        unchanged_while_let_candidate(while_let, &matched, &coverage.arms);
+                }
+                TypedExprKind::While {
+                    condition: Box::new(condition),
+                    body: Box::new(matched),
                 }
             }
             ExprKind::For {
@@ -1091,6 +1145,7 @@ impl Checker<'_> {
                     .last()
                     .filter(|_| matches!(origin, MatchOrigin::Explicit | MatchOrigin::MatchLambda))
                     .map(|arm| arm.body.span.end),
+                unchanged_while_let: None,
             });
             self.coverage.len() - 1
         });
@@ -2650,4 +2705,207 @@ impl Checker<'_> {
             span,
         )
     }
+}
+
+fn coverage_pat_has_active(pat: &CoveragePat) -> bool {
+    match pat {
+        CoveragePat::Wildcard | CoveragePat::Literal(_) => false,
+        CoveragePat::Constructor(_, args) => args.iter().any(coverage_pat_has_active),
+        CoveragePat::Or(a, b) | CoveragePat::And(a, b) => {
+            coverage_pat_has_active(a) || coverage_pat_has_active(b)
+        }
+        CoveragePat::Total(_) | CoveragePat::ActiveCase { .. } | CoveragePat::Opaque => true,
+    }
+}
+
+fn root_local_of_place(mut expr: &TypedExpr) -> Option<usize> {
+    loop {
+        match &expr.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ListTail(inner, _)
+            | TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::UnionPayload { value: inner, .. } => expr = inner,
+            _ => return None,
+        }
+    }
+}
+
+fn exits_while_let(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Break => true,
+        TypedExprKind::While { .. }
+        | TypedExprKind::ForRange { .. }
+        | TypedExprKind::ForEach { .. }
+        | TypedExprKind::Lambda { .. }
+        | TypedExprKind::RoutineGo(_) => false,
+        _ => expr.children().into_iter().any(exits_while_let),
+    }
+}
+
+fn guard_has_call_or_wait(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Call(..)
+        | TypedExprKind::HostCall(..)
+        | TypedExprKind::Method(..)
+        | TypedExprKind::TypeFunction { .. }
+        | TypedExprKind::SelectWait(_)
+        | TypedExprKind::RoutineGo(_)
+        | TypedExprKind::DynDispatch { .. } => true,
+        TypedExprKind::Lambda { .. } => false,
+        _ => expr.children().into_iter().any(guard_has_call_or_wait),
+    }
+}
+
+fn collect_mentioned_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    match &expr.kind {
+        TypedExprKind::Local(id) => {
+            out.insert(*id);
+        }
+        TypedExprKind::Lambda { captures, .. } => {
+            out.extend(captures.iter().map(|c| c.id));
+            return;
+        }
+        _ => {}
+    }
+    for child in expr.children() {
+        collect_mentioned_locals(child, out);
+    }
+}
+
+fn collect_while_let_mutations(
+    expr: &TypedExpr,
+    local_id: usize,
+    mutated: &mut BTreeSet<usize>,
+    borrow_operands: &mut Vec<(usize, Type)>,
+    direct_local_use: &mut bool,
+) {
+    match &expr.kind {
+        TypedExprKind::Assign(target, _) | TypedExprKind::Borrow(target, true) => {
+            if let Some(root) = root_local_of_place(target) {
+                mutated.insert(root);
+            }
+        }
+        TypedExprKind::BorrowOperand(target) => {
+            if let Some(root) = root_local_of_place(target) {
+                borrow_operands.push((root, expr.ty.clone()));
+            }
+        }
+        TypedExprKind::Dereference(inner) if matches!(inner.kind, TypedExprKind::Local(id) if id == local_id) =>
+        {
+            return;
+        }
+        TypedExprKind::Local(id) if *id == local_id => {
+            *direct_local_use = true;
+            return;
+        }
+        TypedExprKind::Local(id) => {
+            borrow_operands.push((*id, expr.ty.clone()));
+            return;
+        }
+        _ => {}
+    }
+    for child in expr.children() {
+        collect_while_let_mutations(child, local_id, mutated, borrow_operands, direct_local_use);
+    }
+}
+
+fn unchanged_while_let_candidate(
+    while_let: &WhileLetExpr,
+    matched: &TypedExpr,
+    coverage_arms: &[CoverageArm],
+) -> Option<UnchangedWhileLet> {
+    let ident = match &while_let.value.kind {
+        ExprKind::Name(ident) => ident,
+        ExprKind::Borrow(inner, false, _) | ExprKind::Dereference(inner, _) => match &inner.kind {
+            ExprKind::Name(ident) => ident,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if ident.provenance != Provenance::User {
+        return None;
+    }
+    let first_cov = coverage_arms.first()?;
+    if coverage_pat_has_active(&first_cov.pattern) {
+        return None;
+    }
+    let TypedExprKind::Match {
+        value: matched_value,
+        arms: typed_arms,
+        ..
+    } = &matched.kind
+    else {
+        return None;
+    };
+    let mut cursor = matched_value.as_ref();
+    let (local_id, local_ty) = loop {
+        match &cursor.kind {
+            TypedExprKind::Local(id) => break (*id, cursor.ty.clone()),
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Dereference(inner) => cursor = inner,
+            _ => return None,
+        }
+    };
+    let arm0 = typed_arms.first()?;
+    if arm0.guard.as_ref().is_some_and(exits_while_let) || exits_while_let(&arm0.body) {
+        return None;
+    }
+    let guard_locals = if let Some(guard) = &arm0.guard {
+        if guard_has_call_or_wait(guard) {
+            return None;
+        }
+        let mut locals = BTreeSet::new();
+        collect_mentioned_locals(guard, &mut locals);
+        Some(locals)
+    } else {
+        None
+    };
+    let mut mutated = BTreeSet::new();
+    let mut borrow_operands = Vec::new();
+    let mut direct_local_use = false;
+    if let Some(guard) = &arm0.guard {
+        collect_while_let_mutations(
+            guard,
+            local_id,
+            &mut mutated,
+            &mut borrow_operands,
+            &mut direct_local_use,
+        );
+    }
+    collect_while_let_mutations(
+        &arm0.body,
+        local_id,
+        &mut mutated,
+        &mut borrow_operands,
+        &mut direct_local_use,
+    );
+    let mut exclusive_bindings = Vec::new();
+    for alt in &arm0.alternatives {
+        for (local, proj) in &alt.bindings {
+            if matches!(proj.kind, TypedExprKind::Borrow(_, true)) {
+                if mutated.contains(&local.id) {
+                    return None;
+                }
+                exclusive_bindings.push(local.id);
+            }
+        }
+    }
+    Some(UnchangedWhileLet {
+        name: ident.text.clone(),
+        span: while_let.value.span,
+        local_id,
+        local_ty,
+        direct_local_use,
+        mutated,
+        borrow_operands,
+        exclusive_bindings,
+        guard_locals,
+    })
 }

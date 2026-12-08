@@ -4944,13 +4944,17 @@ impl Parser<'_> {
             };
             ComputationStatementKind::For(pattern, source, body)
         } else if self.eat(&TokenKind::While) {
-            let condition = self.expression(0, false)?;
-            let body = if self.eat(&TokenKind::Do) {
-                self.computation_body()?
+            if self.eat(&TokenKind::Let) {
+                self.computation_while_let()?
             } else {
-                self.computation_block()?
-            };
-            ComputationStatementKind::While(condition, body)
+                let condition = self.expression(0, false)?;
+                let body = if self.eat(&TokenKind::Do) {
+                    self.computation_body()?
+                } else {
+                    self.computation_block()?
+                };
+                ComputationStatementKind::While(condition, body)
+            }
         } else {
             ComputationStatementKind::Expression(self.expression_inner(0, true, true)?)
         };
@@ -5167,6 +5171,30 @@ impl Parser<'_> {
             })),
             do_keyword: false,
         })
+    }
+
+    fn computation_while_let(&mut self) -> Result<ComputationStatementKind, Diagnostic> {
+        let pattern = Box::new(self.pattern(0)?);
+        self.expect(&TokenKind::Equal, "'=' after the 'while let' pattern")?;
+        let value = self.expression(0, false)?;
+        let guard = if self.eat(&TokenKind::When) {
+            Some(self.expression(0, false)?)
+        } else {
+            None
+        };
+        let body = if self.eat(&TokenKind::Do) {
+            self.computation_body()?
+        } else {
+            self.computation_block()?
+        };
+        Ok(ComputationStatementKind::WhileLet(Box::new(
+            ComputationWhileLet {
+                pattern,
+                value,
+                guard,
+                body,
+            },
+        )))
     }
 
     fn computation_else(

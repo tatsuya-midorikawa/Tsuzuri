@@ -271,6 +271,14 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
             values
         }
         ExprKind::While { condition, body } => vec![condition, body],
+        ExprKind::WhileLet(while_let) => {
+            expand_pattern(&mut while_let.pattern, names, module)?;
+            pattern_depth = while_let.pattern.depth;
+            let mut values = vec![&mut while_let.value];
+            values.extend(while_let.guard.iter_mut());
+            values.push(&mut while_let.body);
+            values
+        }
         ExprKind::For {
             pattern,
             source,
@@ -489,6 +497,14 @@ fn expand_block(
             ComputationStatementKind::While(source, body) => {
                 expand_block(body, names, module)?;
                 source
+            }
+            ComputationStatementKind::WhileLet(while_let) => {
+                expand_pattern(&mut while_let.pattern, names, module)?;
+                if let Some(guard) = &mut while_let.guard {
+                    expand(guard, names, module)?;
+                }
+                expand_block(&mut while_let.body, names, module)?;
+                &mut while_let.value
             }
         };
         expand(value, names, module)?;
@@ -786,6 +802,26 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                         condition: Box::new(condition.clone()),
                         body: Box::new(lowered_body),
                     },
+                    span,
+                    depth,
+                )?
+            }
+            ComputationStatementKind::WhileLet(while_let) => {
+                let lowered_body = io_direct_block(&while_let.body)?;
+                let depth = while_let
+                    .pattern
+                    .depth
+                    .max(while_let.value.depth)
+                    .max(while_let.guard.as_ref().map_or(0, |guard| guard.depth))
+                    .max(lowered_body.depth)
+                    + 1;
+                make(
+                    ExprKind::WhileLet(Box::new(WhileLetExpr {
+                        pattern: (*while_let.pattern).clone(),
+                        value: while_let.value.clone(),
+                        guard: while_let.guard.clone(),
+                        body: lowered_body,
+                    })),
                     span,
                     depth,
                 )?
@@ -1088,6 +1124,80 @@ impl Lowering<'_> {
                     let body = self.thunk(self.nested_block(body)?, body.span)?;
                     let body = self.call("Delay", vec![body], span)?;
                     self.call("While", vec![guard, body], span)?
+                }
+                ComputationStatementKind::WhileLet(while_let) => {
+                    if !self.methods.contains("While") {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::BuilderMissingOperation,
+                            format!(
+                                "computation builder '{}' does not define 'While'",
+                                self.builder.text
+                            ),
+                            span,
+                        ));
+                    }
+                    let loop_name = ident(&format!("$computation_while_let_{}", span.start), span);
+                    let yes = self.nested_block(&while_let.body)?;
+                    let step_call = make(
+                        ExprKind::Call(
+                            Box::new(make(ExprKind::Name(loop_name.clone()), span, 1)?),
+                            vec![make(ExprKind::Unit, span, 1)?],
+                        ),
+                        span,
+                        2,
+                    )?;
+                    let next = self.delay(step_call.clone(), span)?;
+                    let combined = self.call("Combine", vec![yes, next], span)?;
+                    let zero = self.call("Zero", Vec::new(), span)?;
+                    let fallback_span = while_let.pattern.span;
+                    let match_depth = while_let
+                        .pattern
+                        .depth
+                        .max(while_let.value.depth)
+                        .max(while_let.guard.as_ref().map_or(0, |guard| guard.depth))
+                        .max(combined.depth)
+                        .max(zero.depth)
+                        + 1;
+                    let matched = make(
+                        ExprKind::Match {
+                            value: Box::new(while_let.value.clone()),
+                            arms: vec![
+                                MatchArm {
+                                    pattern: (*while_let.pattern).clone(),
+                                    guard: while_let.guard.clone(),
+                                    body: combined,
+                                    span: while_let.pattern.span.through(while_let.body.span),
+                                },
+                                MatchArm {
+                                    pattern: Pattern {
+                                        kind: PatternKind::Wildcard,
+                                        span: fallback_span,
+                                        depth: 1,
+                                    },
+                                    guard: None,
+                                    body: zero,
+                                    span: fallback_span,
+                                },
+                            ],
+                            origin: MatchOrigin::WhileLet,
+                        },
+                        span,
+                        match_depth,
+                    )?;
+                    let loop_fn = self.thunk(matched, span)?;
+                    block(
+                        vec![Binding {
+                            name: loop_name,
+                            pattern: None,
+                            mutable: false,
+                            using: false,
+                            recursion: Recursion::Rec,
+                            annotation: None,
+                            value: loop_fn,
+                        }],
+                        step_call,
+                        span,
+                    )?
                 }
             };
             result = Some(if result.is_some() || !bindings.is_empty() {
@@ -1548,6 +1658,26 @@ fn direct_control(statement: &ComputationStatement) -> Result<Option<Expr>, Diag
             span,
             statement.depth() + 2,
         )?)),
+        ComputationStatementKind::WhileLet(while_let) => {
+            let lowered_body = direct_computation(&while_let.body)?;
+            let depth = while_let
+                .pattern
+                .depth
+                .max(while_let.value.depth)
+                .max(while_let.guard.as_ref().map_or(0, |guard| guard.depth))
+                .max(lowered_body.depth)
+                + 1;
+            Ok(Some(make(
+                ExprKind::WhileLet(Box::new(WhileLetExpr {
+                    pattern: (*while_let.pattern).clone(),
+                    value: while_let.value.clone(),
+                    guard: while_let.guard.clone(),
+                    body: lowered_body,
+                })),
+                span,
+                depth,
+            )?))
+        }
         _ => Ok(None),
     }
 }
@@ -1625,7 +1755,8 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
             ComputationStatementKind::If(..)
             | ComputationStatementKind::IfLet(..)
             | ComputationStatementKind::For(..)
-            | ComputationStatementKind::While(..) => direct_control(statement)?.unwrap(),
+            | ComputationStatementKind::While(..)
+            | ComputationStatementKind::WhileLet(..) => direct_control(statement)?.unwrap(),
             ComputationStatementKind::Match(value, arms) => {
                 let value = run(value)?;
                 let arms = arms
@@ -1741,6 +1872,7 @@ fn is_plain_direct_block(body: &ComputationBlock) -> bool {
             }
             ComputationStatementKind::For(_, _, body)
             | ComputationStatementKind::While(_, body) => is_plain_direct_block(body),
+            ComputationStatementKind::WhileLet(while_let) => is_plain_direct_block(&while_let.body),
             ComputationStatementKind::Let(_, true)
             | ComputationStatementKind::LetAnd(_)
             | ComputationStatementKind::Do(_)
@@ -2034,7 +2166,8 @@ impl Checker<'_> {
                 ComputationStatementKind::If(..)
                 | ComputationStatementKind::IfLet(..)
                 | ComputationStatementKind::For(..)
-                | ComputationStatementKind::While(..) => Binding {
+                | ComputationStatementKind::While(..)
+                | ComputationStatementKind::WhileLet(..) => Binding {
                     name: ident("_", span),
                     pattern: None,
                     mutable: false,
@@ -2245,6 +2378,7 @@ impl Checker<'_> {
                             | ComputationStatementKind::IfLet(..)
                             | ComputationStatementKind::For(..)
                             | ComputationStatementKind::While(..)
+                            | ComputationStatementKind::WhileLet(..)
                     )
                 });
             if assumed_direct {

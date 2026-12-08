@@ -1047,3 +1047,24 @@ fn d23_formats_bitwise_shift_compound_assign_idempotently() {
         );
     }
 }
+
+#[test]
+fn b17_formats_while_let_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "def drain :: [i64] -> i64 = \\xs ->\n    let mut v = Vec.of_array xs\n    let mut acc = 0\n    while let Some x = Vec.pop_mut (ref mut v) when x > 0 do\n        acc += x\n    acc\n",
+            "let mut m = Some 2\nlet mut s = 0\nwhile let Some x = m { s += x; m = None }\ns\n",
+            "def run :: [i64] -> IO<i64> = \\xs ->\n    IO {\n        let mut v = Vec.of_array xs\n        let mut s = 0\n        while let Some x = Vec.pop_mut (ref mut v) when x > 0 do\n            let! d = IO.pure 1\n            s += x + d\n        return s\n    }\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "let mut m=Some 3\nlet mut s=0\nwhile  let Some x=m  when x>0  do s+=x;m=None\ns\n",
+                edition,
+            ),
+            "let mut m = Some 3\nlet mut s = 0\nwhile let Some x = m when x > 0 do s += x; m = None\ns\n",
+            "{edition:?}"
+        );
+    }
+}

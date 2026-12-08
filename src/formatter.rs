@@ -1305,6 +1305,14 @@ impl Canonical {
                 self.expression(&mut if_let.then_branch);
                 self.expression(&mut if_let.else_branch);
             }
+            WhileLet(while_let) => {
+                self.pattern(&mut while_let.pattern);
+                self.expression(&mut while_let.value);
+                if let Some(guard) = &mut while_let.guard {
+                    self.expression(guard);
+                }
+                self.expression(&mut while_let.body);
+            }
             Range {
                 start,
                 step,
@@ -1539,6 +1547,14 @@ impl Canonical {
                 While(condition, body) => {
                     self.expression(condition);
                     self.computation(body);
+                }
+                WhileLet(while_let) => {
+                    self.pattern(&mut while_let.pattern);
+                    self.expression(&mut while_let.value);
+                    if let Some(guard) = &mut while_let.guard {
+                        self.expression(guard);
+                    }
+                    self.computation(&mut while_let.body);
                 }
             }
         }
