@@ -1098,10 +1098,10 @@ impl<'a> Checker<'a, '_> {
                         .retain(|place, _| place.root != local.id);
                     self.note_binding(local.id);
                 }
-                // A42 / A46: once pattern bindings have been materialized, the generated `$match`
-                // subject local is never referenced by `arm.body`, and any outer scrutinee local
-                // whose last use was `matched` has ended unless `arm.body`, `live`, or drop glue
-                // still needs it. Releasing dead loans here lets borrow-free arms (`Integer n`,
+                // A42 / A46 / C21: once pattern bindings have been materialized, the generated
+                // `$match` subject local is never referenced by `arm.body`, and any outer scrutinee
+                // local whose last use was `matched` has ended unless `arm.body`, `live`, or drop
+                // glue still needs it. Releasing dead loans here lets borrow-free arms (`Integer n`,
                 // `None`) and disjoint-region arms (`EitherBorrow.Left s`) stop borrowing unused
                 // sources inside `arm.body`.
                 if !(temporary && self.drop_reads_cached(&subject.ty))

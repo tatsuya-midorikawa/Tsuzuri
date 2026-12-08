@@ -519,6 +519,312 @@ test "fixed-array exclusive slices execute with zero allocations and exact drops
 }
 
 #[test]
+fn slice_to_fixed_array_borrow_views_zero_copy_ir_and_safety() {
+    use std::process::Command;
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    use tsuzuri::syntax::Edition;
+
+    // 1. Purity, @no_alloc/@no_copy/@no_trap, niche layout (`ptr` on native), and -O3 vectorization:
+    //    `hdr[0]..hdr[8]` has 0 bounds-check traps and 8 constant byte writes fuse into one `store i64`.
+    let ir_src = r#"
+@no_alloc
+@no_copy
+@no_trap
+pure def parse_h2_header :: own i64 -> ref [ubyte] -> i64
+fn parse_h2_header pos buf =
+    match Array.sub_fixed pos buf with
+    | Some (hdr: ref [ubyte; 9]) ->
+        let len = ((hdr[0] as i64) <<< 16) ||| ((hdr[1] as i64) <<< 8) ||| (hdr[2] as i64)
+        let ftype = hdr[3] as i64
+        let flags = hdr[4] as i64
+        let sid = ((hdr[5] as i64) <<< 24) ||| ((hdr[6] as i64) <<< 16) ||| ((hdr[7] as i64) <<< 8) ||| (hdr[8] as i64)
+        len + ftype + flags + sid
+    | None -> -1
+
+@no_alloc
+@no_copy
+@no_trap
+def write_magic8 :: own i64 -> ref mut [ubyte..] -> bool
+fn write_magic8 pos out =
+    match Array.sub_fixed_mut pos out with
+    | Some (dst: ref mut [ubyte; 8]) ->
+        dst[0] = 0x01i8u
+        dst[1] = 0x02i8u
+        dst[2] = 0x03i8u
+        dst[3] = 0x04i8u
+        dst[4] = 0x05i8u
+        dst[5] = 0x06i8u
+        dst[6] = 0x07i8u
+        dst[7] = 0x08i8u
+        true
+    | None -> false
+"#;
+    let ir_mod = tsuzuri::analyze_with_edition(ir_src, Edition::E2028).unwrap();
+    let native_ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native_ir,
+        llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap()
+    );
+    // Native PM01 NullPointer niche: `@tz.builtin.Array.sub_fixed*` returns bare `ptr`!
+    assert!(
+        native_ir.contains("define internal ptr @tz.builtin.Array.sub_fixed."),
+        "{native_ir}"
+    );
+    assert!(
+        native_ir.contains("define internal ptr @tz.builtin.Array.sub_fixed_mut."),
+        "{native_ir}"
+    );
+    // Neither reader nor writer contains any subscript bounds check (`icmp ult`), even at -O0!
+    assert!(
+        !function(&native_ir, "parse_h2_header").contains("icmp ult"),
+        "{}",
+        function(&native_ir, "parse_h2_header")
+    );
+    assert!(
+        !function(&native_ir, "write_magic8").contains("icmp ult"),
+        "{}",
+        function(&native_ir, "write_magic8")
+    );
+
+    // Run clang -O3 -S -emit-llvm to confirm LLVM fuses the 8 constant byte stores into one `store i64`
+    // and leaves zero `@llvm.trap` in the optimized module.
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let scratch_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/scratch/c21-ir-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&scratch_dir).unwrap();
+    let in_ll = scratch_dir.join("in.ll");
+    let out_ll = scratch_dir.join("out.ll");
+    // Make `parse_h2_header` and `write_magic8` external so `-O3` keeps their bodies.
+    let exposed_ir = native_ir
+        .replace(
+            "define internal i64 @tz.fn.Main.parse_h2_header(",
+            "define i64 @tz.fn.Main.parse_h2_header(",
+        )
+        .replace(
+            "define internal i1 @tz.fn.Main.write_magic8(",
+            "define i1 @tz.fn.Main.write_magic8(",
+        );
+    std::fs::write(&in_ll, &exposed_ir).unwrap();
+    let status = Command::new(&clang)
+        .args(["-O3", "-S", "-emit-llvm", "-Wno-override-module"])
+        .arg(&in_ll)
+        .arg("-o")
+        .arg(&out_ll)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let opt_ir = std::fs::read_to_string(&out_ll).unwrap();
+    std::fs::remove_dir_all(&scratch_dir).unwrap();
+    assert!(!opt_ir.contains("@llvm.trap"), "{opt_ir}");
+    let opt_writer = &opt_ir[opt_ir.find("@tz.fn.Main.write_magic8(").unwrap()..];
+    let opt_writer = &opt_writer[..opt_writer.find("\n}").unwrap()];
+    assert!(
+        (opt_writer.contains("store <8 x i8>") || opt_writer.contains("store i64 "))
+            && !opt_writer.contains("store i8 "),
+        "expected single fused 8-byte store in -O3 IR:\n{opt_writer}"
+    );
+
+    // 2. Ownership, borrowing, A31 stored-borrow tracking, and type-inference rejections.
+    for (bad, expected_code, expected_kind) in [
+        // Missing length annotation -> E1015
+        (
+            "def f :: ref [ubyte] -> i64\nfn f buf =\n    let m = Array.sub_fixed 0 buf\n    0\n",
+            "E1015",
+            "fixed_array_length_unknown",
+        ),
+        (
+            "def f :: ref mut [ubyte..] -> i64\nfn f buf =\n    let m = Array.try_as_fixed_mut buf\n    0\n",
+            "E1015",
+            "fixed_array_length_unknown",
+        ),
+        // Non-fixed-array annotation -> E1005
+        (
+            "def f :: ref [ubyte] -> Maybe<ref [ubyte]>\nfn f buf = Array.try_as_fixed buf\n",
+            "E1005",
+            "fixed_array_init_annotation",
+        ),
+        // Mutating or reading underlying array while `sub_fixed` / `sub_fixed_mut` view is live -> E1014
+        (
+            "def f :: i64\nfn f =\n    let mut arr = [1, 2, 3, 4]\n    match Array.sub_fixed 1 (ref arr) with\n    | Some (v: ref [i64; 2]) ->\n        Array.write 0 9 (ref mut arr)\n        v[0]\n    | None -> 0\n",
+            "E1014",
+            "borrow_conflict",
+        ),
+        (
+            "def f :: i64\nfn f =\n    let mut arr = [1, 2, 3, 4]\n    match Array.sub_fixed_mut 1 (ref mut arr) with\n    | Some (v: ref mut [i64; 2]) ->\n        let x = arr[0]\n        Array.write 0 x (ref mut v)\n        0\n    | None -> 0\n",
+            "E1014",
+            "borrow_conflict",
+        ),
+        // Using `Maybe<ref mut [i64; 2]>` twice -> E1012 (move-only!)
+        (
+            "def f :: i64\nfn f =\n    let mut arr = [1, 2, 3]\n    let m: Maybe<ref mut [i64; 2]> = Array.sub_fixed_mut 0 (ref mut arr)\n    let a = m\n    let b = m\n    0\n",
+            "E1012",
+            "use_after_move",
+        ),
+        // Matching `ref Maybe<ref mut [i64; 2]>` to extract `ref mut` twice -> E1012
+        (
+            "def f :: i64\nfn f =\n    let mut arr = [1, 2, 3]\n    let m: Maybe<ref mut [i64; 2]> = Array.sub_fixed_mut 0 (ref mut arr)\n    match ref m with\n    | Some v -> v[0]\n    | None -> 0\n",
+            "E1012",
+            "move_out_of_reference_binding",
+        ),
+        // Storing `Maybe<ref mut [i64; 2]>` in an array or `Result` stays forbidden
+        (
+            "def f :: i64\nfn f =\n    let mut arr = [1, 2]\n    let m: Maybe<ref mut [i64; 2]> = Array.try_as_fixed_mut (ref mut arr)\n    let xs = [m]\n    0\n",
+            "E1005",
+            "collection_element_exclusive_borrow",
+        ),
+        (
+            "def f :: ref mut [i64..] -> Result<Maybe<ref mut [i64; 2]>, i64>\nfn f s = Ok (Array.try_as_fixed_mut s)\n",
+            "E1013",
+            "union_payload_exclusive_borrow",
+        ),
+        // Escaping `sub_fixed` / `sub_fixed_mut` borrow of a local array -> E1013
+        (
+            "def f :: unit -> Maybe<ref [i64; 2]>\nfn f _u =\n    let arr = [1, 2, 3]\n    Array.sub_fixed 0 (ref arr)\n",
+            "E1013",
+            "borrow_outlives_block",
+        ),
+        (
+            "def f :: unit -> Maybe<ref mut [i64; 2]>\nfn f _u =\n    let mut arr = [1, 2, 3]\n    Array.sub_fixed_mut 0 (ref mut arr)\n",
+            "E1013",
+            "borrow_outlives_block",
+        ),
+        // A31: storing a short-lived local reference through `sub_fixed_mut` (`ref mut [ref i64; 2]`) -> E1013
+        (
+            "def f :: own i64 -> i64\nfn f n =\n    let outer = n\n    let mut slots: [ref i64] = [ref outer, ref outer, ref outer]\n    if n > 0 then\n        let local = n + 10\n        match Array.sub_fixed_mut 1 (ref mut slots) with\n        | Some (dst: ref mut [ref i64; 2]) -> Array.write 0 (ref local) (ref mut dst)\n        | None -> ()\n    deref slots[1]\n",
+            "E1013",
+            "assignment_extends_borrow",
+        ),
+        // A31: moving source after storing borrow through `sub_fixed_mut` -> E1014
+        (
+            "def f :: own i64 -> i64\nfn f n =\n    let text = to_string n\n    let fallback = to_string 0\n    let mut slots: [ref string] = [ref fallback, ref fallback]\n    match Array.try_as_fixed_mut (ref mut slots) with\n    | Some (dst: ref mut [ref string; 2]) -> Array.write 1 (ref text) (ref mut dst)\n    | None -> ()\n    let moved = text\n    slots[1].length + moved.length\n",
+            "E1014",
+            "borrow_conflict",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad, Edition::E2028).expect_err(bad);
+        assert_eq!(err.code, expected_code, "{bad}\n{}", err.message);
+        assert_eq!(err.kind, Some(expected_kind), "{bad}\n{}", err.message);
+    }
+
+    // 3. Native and Wasm32 at -O0 and -O3: HTTP/2 9B header, 8B constant write, try_as_fixed / try_as_fixed_mut,
+    //    boundary values (N=0 on empty & non-empty, start=-1, len-N, len-N+1, i64::MAX, i64::MIN),
+    //    NLL None-branch release, and Alloc.since == 0.
+    let e2e = r#"
+def parse_h2 :: own i64 -> ref [ubyte] -> i64
+fn parse_h2 pos buf =
+    match Array.sub_fixed pos buf with
+    | Some (hdr: ref [ubyte; 9]) ->
+        let len = ((hdr[0] as i64) <<< 16) ||| ((hdr[1] as i64) <<< 8) ||| (hdr[2] as i64)
+        let ftype = hdr[3] as i64
+        let flags = hdr[4] as i64
+        let sid = ((hdr[5] as i64) <<< 24) ||| ((hdr[6] as i64) <<< 16) ||| ((hdr[7] as i64) <<< 8) ||| (hdr[8] as i64)
+        len * 1000 + ftype * 100 + flags * 10 + sid
+    | None -> -1
+
+def write_u64_be_bytes :: own i64 -> ref mut [ubyte..] -> bool
+fn write_u64_be_bytes pos out =
+    match Array.sub_fixed_mut pos out with
+    | Some (dst: ref mut [ubyte; 8]) ->
+        dst[0] = 10i8u
+        dst[1] = 20i8u
+        dst[2] = 30i8u
+        dst[3] = 40i8u
+        dst[4] = 50i8u
+        dst[5] = 60i8u
+        dst[6] = 70i8u
+        dst[7] = 80i8u
+        true
+    | None ->
+        if out.length > 0 then out[0] = 99i8u
+        false
+
+test "slice to fixed-array views execute with zero allocations and exact boundaries" =
+    let mut buf: [ubyte] = [0i8u, 0i8u, 0i8u, 16i8u, 1i8u, 5i8u, 0i8u, 0i8u, 0i8u, 3i8u, 255i8u]
+    let empty: [ubyte] = []
+    let mut empty_mut: [ubyte] = []
+    let before = Alloc.snapshot ()
+
+    // HTTP/2 9-byte header at offset 1 (len=16, type=1, flags=5, sid=3) and offset 2 (len=4097, type=5, flags=0, sid=1023)
+    Test.is_true (parse_h2 1 (ref buf) == 16153)
+    Test.is_true (parse_h2 2 (ref buf) == 4098523)
+    Test.is_true (parse_h2 3 (ref buf) == -1)
+    Test.is_true (parse_h2 (-1) (ref buf) == -1)
+    Test.is_true (parse_h2 9223372036854775807 (ref buf) == -1)
+    Test.is_true (parse_h2 (-9223372036854775807 - 1) (ref buf) == -1)
+    Test.is_true (parse_h2 0 (ref empty) == -1)
+
+    // 8-byte write at exact end `len - 8 = 3` and out-of-bounds fallback (`None` branch mutates `buf[0]`)
+    Test.is_true (write_u64_be_bytes 3 (ref mut buf))
+    Test.is_true (buf[3] == 10i8u && buf[10] == 80i8u)
+    Test.is_true (!(write_u64_be_bytes 4 (ref mut buf)))
+    Test.is_true (buf[0] == 99i8u)
+    Test.is_true (!(write_u64_be_bytes (-1) (ref mut buf)))
+    Test.is_true (!(write_u64_be_bytes 9223372036854775807 (ref mut buf)))
+
+    // `try_as_fixed` and `try_as_fixed_mut` exact-length matching
+    let exact4: Maybe<ref [ubyte; 4]> = Array.try_as_fixed (ref buf[3..<7])
+    let wrong4: Maybe<ref [ubyte; 4]> = Array.try_as_fixed (ref buf[3..<8])
+    Test.is_true (Maybe.is_some (ref exact4) && Maybe.is_none (ref wrong4))
+    match exact4 with
+    | Some h -> Test.is_true (h[0] == 10i8u && h[3] == 40i8u)
+    | None -> Test.is_true false
+
+    match Array.try_as_fixed_mut (ref mut buf[3..<7]) with
+    | Some (m4: ref mut [ubyte; 4]) ->
+        m4[0] = 11i8u
+        m4[3] = 44i8u
+    | None -> Test.is_true false
+    Test.is_true (buf[3] == 11i8u && buf[6] == 44i8u)
+    let bad_mut: Maybe<ref mut [ubyte; 4]> = Array.try_as_fixed_mut (ref mut buf[3..<8])
+    Test.is_true (Maybe.is_none (ref bad_mut))
+
+    // N = 0 boundary on both empty (`{ null, 0 }`) and non-empty slices!
+    let z_empty: Maybe<ref [ubyte; 0]> = Array.try_as_fixed (ref empty)
+    let z_nonempty: Maybe<ref [ubyte; 0]> = Array.try_as_fixed (ref buf)
+    let z_sub0: Maybe<ref [ubyte; 0]> = Array.sub_fixed 0 (ref empty)
+    let z_sub_end: Maybe<ref [ubyte; 0]> = Array.sub_fixed 11 (ref buf)
+    let z_sub_past: Maybe<ref [ubyte; 0]> = Array.sub_fixed 12 (ref buf)
+    let z_sub_neg: Maybe<ref [ubyte; 0]> = Array.sub_fixed (-1) (ref empty)
+    let z_mut_empty: Maybe<ref mut [ubyte; 0]> = Array.try_as_fixed_mut (ref mut empty_mut)
+    Test.is_true (Maybe.is_some (ref z_mut_empty))
+    let z_mut_sub: Maybe<ref mut [ubyte; 0]> = Array.sub_fixed_mut 0 (ref mut empty_mut)
+    Test.is_true (Maybe.is_some (ref z_mut_sub))
+    Test.is_true (Maybe.is_some (ref z_empty) && Maybe.is_none (ref z_nonempty))
+    Test.is_true (Maybe.is_some (ref z_sub0) && Maybe.is_some (ref z_sub_end))
+    Test.is_true (Maybe.is_none (ref z_sub_past) && Maybe.is_none (ref z_sub_neg))
+
+    let used = Alloc.since before
+    Test.is_true (used.allocs == 0 && used.bytes == 0)
+"#;
+    let e2e_mod = tsuzuri::analyze_with_edition(e2e, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &e2e_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+}
+
+#[test]
 fn fixed_arrays_reject_patterns_iteration_and_exports() {
     rejects_with(
         "def f :: [i64; 2] -> i64\nfn f v = match v with\n    | [a, b] -> a + b",

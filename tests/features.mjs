@@ -3219,6 +3219,11 @@ const suites = {
       // v = [5, 9, 6, 8, 7] -> sort [1..<5]: [5, 6, 7, 8, 9] -> left[0]=15, right[1..3]=7: [15, 6, 7, 7, 7]
       // texts = ["ab", "15", "efgh"] -> write [1..<3][0]="105": ["ab", "105", "efgh"] -> swap(0,1): ["105", "ab", "efgh"]
       ["fixed_mut_slice", [5n], 15n * 1000n + 6n * 100n + 7n * 10n + 7n + 7n + 3n * 10000n + 2n * 100000n],
+      // pos = 2: dst=[30, 40] -> [31, 42], read_val = 3142, exact5 = 50 -> 100000 + 31420 + 50 = 131470
+      ["slice_fixed_views", [2n], 131470n],
+      // pos = 4 (out of range for N=2 on len=5): wrote=0, read_val=-1, exact5=50 -> -10 + 50 = 40
+      ["slice_fixed_views", [4n], 40n],
+      ["slice_fixed_views", [-1n], 40n],
     ],
     traps: [["trap_index", [-1n]], ["trap_index", [4n]], ["trap_index", [max]], ["trap_constant", []], ["trap_slice", []], ["trap_mut_slice", [1n]], ["trap_mut_slice", [5n]], ["trap_mut_slice", [-1n]]],
     inspect(ir) {

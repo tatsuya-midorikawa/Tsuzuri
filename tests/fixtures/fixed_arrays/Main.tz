@@ -156,3 +156,21 @@ fn trap_mut_slice end =
     Array.write 0 9 s
     v[2]
 
+export def slice_fixed_views :: own i64 -> i64
+fn slice_fixed_views pos =
+    let mut buf: [i64] = [10, 20, 30, 40, 50]
+    let wrote = match Array.sub_fixed_mut pos (ref mut buf) with
+        | Some (dst: ref mut [i64; 2]) ->
+            Array.write 0 (dst[0] + 1) (ref mut dst)
+            Array.write 1 (dst[1] + 2) (ref mut dst)
+            1i64
+        | None -> 0i64
+    let read_val = match Array.sub_fixed pos (ref buf) with
+        | Some (src: ref [i64; 2]) -> src[0] * 100 + src[1]
+        | None -> -1i64
+    let exact5 = match Array.try_as_fixed (ref buf) with
+        | Some (all: ref [i64; 5]) -> all[4]
+        | None -> 0i64
+    wrote * 100000 + read_val * 10 + exact5
+
+
