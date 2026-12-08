@@ -68,6 +68,8 @@ mod range_forms;
 mod removed_features;
 #[path = "string_interpolation.rs"]
 mod string_interpolation;
+#[path = "tuples.rs"]
+mod tuples;
 #[path = "typed_holes.rs"]
 mod typed_holes;
 #[path = "visibility.rs"]

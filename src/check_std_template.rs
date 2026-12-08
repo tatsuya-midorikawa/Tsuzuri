@@ -302,6 +302,16 @@ impl StdRemap {
                 .iter()
                 .map(|&(k, id)| (self.remap_span_key(k), id))
                 .collect(),
+            tuple_assign_arms: meta
+                .tuple_assign_arms
+                .iter()
+                .map(|(&k, leaves)| {
+                    (
+                        self.remap_span_key(k),
+                        leaves.iter().map(|&lk| self.remap_span_key(lk)).collect(),
+                    )
+                })
+                .collect(),
         }
     }
 

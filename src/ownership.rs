@@ -1064,6 +1064,7 @@ fn start_checker<'a, 'run>(
         drop_root: user_drop.then(|| usize::MAX - parameters.clone().next().unwrap().id),
         later_use_budget: LATER_USE_NODES,
         compound_guard_help: BTreeMap::new(),
+        tuple_assign_stack: Vec::new(),
         builtin_wrapper: contract.builtin_wrapper,
         field_borrows: contract.field_borrows,
         lends_mutable: contract.lends_mutable,
@@ -1738,6 +1739,8 @@ fn drops_stop_reads<'a>(
             .is_some_and(|dropped| !dropped.is_empty())
 }
 
+type TupleAssignScope = (BTreeSet<crate::check::CompoundSpanKey>, Vec<(Place, Span)>);
+
 struct Checker<'a, 'run> {
     module: &'a CheckedModule,
     /// The body that is checked, searched for the later uses of a borrow when a diagnostic names them.
@@ -1772,6 +1775,8 @@ struct Checker<'a, 'run> {
     later_use_budget: usize,
     /// NC20: custom help text for guard loans protecting a compound-assignment target during RHS evaluation.
     compound_guard_help: BTreeMap<usize, String>,
+    /// B14: active tuple-assignment leaf spans and already-assigned places in the arm.
+    tuple_assign_stack: Vec<TupleAssignScope>,
     /// The body is a generated function that applies a builtin to its own parameters (A30).
     builtin_wrapper: bool,
     /// A39: whether edition 2027+ record-field exclusive borrows are enabled for this body.

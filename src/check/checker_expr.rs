@@ -1,5 +1,37 @@
 use super::*;
 
+struct CheckedIndexMutTarget {
+    span: Span,
+    raw_target: TypedExpr,
+    raw_is_mut_ref: bool,
+    key: TypedExpr,
+    resolved: polymorph::ResolvedIndex,
+}
+
+enum CheckedAssignTarget {
+    Place(Box<TypedExpr>),
+    IndexMut(Box<CheckedIndexMutTarget>),
+}
+
+enum TupleAssignItem {
+    Tuple(Vec<TupleAssignItem>),
+    Wildcard,
+    Target(Box<CheckedAssignTarget>, Span),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum StaticAssignStep {
+    Deref,
+    Field(usize),
+    ConstIndex(u128, bool),
+    LocalIndex(usize),
+    FromEndConst(u128, bool),
+    FromEndLocal(usize),
+    Construct(usize, usize, Option<Box<StaticAssignStep>>),
+    TupleIndex(Vec<StaticAssignStep>),
+    DynamicIndex(usize),
+}
+
 impl<'a> Checker<'a> {
     pub(in crate::check) fn new(
         module: &'a str,
@@ -40,6 +72,7 @@ impl<'a> Checker<'a> {
             scoped_exclusive_lambdas: Vec::new(),
             exclusive_capture_borrows: Vec::new(),
             scoped_callback_lambda: false,
+            tuple_assign_arms: Vec::new(),
             symbolic_borrows: Vec::new(),
             reference_borrows: Vec::new(),
             format_specs: Vec::new(),
@@ -2778,154 +2811,38 @@ impl<'a> Checker<'a> {
                 (TypedExprKind::Dereference(Box::new(value)), ty)
             }
             ExprKind::Assign(place, value) => {
-                // NC04 Phase 2: `target[key] = rhs` dispatches to `IndexMut` for non-builtin
-                // containers while leaving built-in array/list/Vec/FixedArray assignment unchanged.
-                if let ExprKind::Index(target, key_expr) = &place.kind {
-                    let raw_target = self.expression(target, None)?;
-                    if raw_target.ty.contains_error() {
-                        return Ok(TypedExpr::error(expression.span));
+                if let ExprKind::Tuple(elements) = &place.kind {
+                    return self.tuple_assign(elements, value, expression.span, expected, soft);
+                }
+                let Some(target) = self.check_assign_target(place, expression.span)? else {
+                    return Ok(TypedExpr::error(expression.span));
+                };
+                match target {
+                    CheckedAssignTarget::Place(place) => {
+                        let value = self.expression(value, Some(&place.ty))?;
+                        (TypedExprKind::Assign(place, Box::new(value)), Type::Unit)
                     }
-                    let inner_ty = self.inference.resolve(
-                        &raw_target
-                            .ty
-                            .dereferenced()
-                            .unwrap_or_else(|| raw_target.ty.clone()),
-                    );
-                    let built_in_index = matches!(
-                        inner_ty,
-                        Type::Array(_)
-                            | Type::List(_)
-                            | Type::Vec(_)
-                            | Type::FixedArray(..)
-                            | Type::String
-                            | Type::Utf8String
-                    );
-                    if !built_in_index {
-                        let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
-                        if !raw_is_mut_ref {
-                            Self::require_mutable_reference(&raw_target)?;
-                        }
-                        if let ExprKind::FromEnd(offset) = &key_expr.kind {
-                            if let Some(key) = self.one_component_from_end_key(
-                                &inner_ty,
-                                true,
-                                offset,
-                                key_expr.span,
-                            )? {
-                                return self.assign_index_mut_typed(
-                                    expression.span,
-                                    raw_target,
-                                    raw_is_mut_ref,
-                                    inner_ty,
-                                    key,
-                                    value,
-                                    expected,
-                                );
-                            }
-                            return Err(Diagnostic::of(
-                                DiagnosticKind::FromEndNeedsLength,
-                                format!(
-                                    "'^' counts from the end of an array, a list, a Vec, a string, a utf8string or a fixed-length array, not of {}",
-                                    inner_ty.display_with(self.names)
-                                ),
-                                key_expr.span,
-                            ));
-                        }
-                        let hint = self.classes.index_key_hint(
-                            &inner_ty,
-                            true,
-                            &mut self.inference,
-                            &self.types,
-                        );
-                        let key = self.expression(key_expr, hint.as_ref())?;
-                        if key.ty.contains_error() {
-                            return Ok(TypedExpr::error(expression.span));
-                        }
-                        return self.assign_index_mut_typed(
-                            expression.span,
+                    CheckedAssignTarget::IndexMut(target) => {
+                        let CheckedIndexMutTarget {
+                            span,
                             raw_target,
                             raw_is_mut_ref,
-                            inner_ty,
                             key,
-                            value,
+                            resolved,
+                        } = *target;
+                        self.constraints.extend(resolved.constraints.clone());
+                        let rhs = self.expression(value, Some(&resolved.output_ty))?;
+                        return self.finish_assign_index_mut(
+                            span,
+                            raw_target,
+                            raw_is_mut_ref,
+                            key,
+                            resolved,
+                            rhs,
                             expected,
                         );
                     }
-                } else if let ExprKind::MultiIndex {
-                    value: target,
-                    keys,
-                    borrow: None,
-                } = &place.kind
-                {
-                    let raw_target = self.expression(target, None)?;
-                    if raw_target.ty.contains_error() {
-                        return Ok(TypedExpr::error(expression.span));
-                    }
-                    let inner_ty = self.inference.resolve(
-                        &raw_target
-                            .ty
-                            .dereferenced()
-                            .unwrap_or_else(|| raw_target.ty.clone()),
-                    );
-                    if Self::is_builtin_six_indexable(&inner_ty) {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::BuiltinIndexOneComponent,
-                            "arrays, lists, Vec, and strings take one index; write 'xs[i][j]' for an element of a nested array",
-                            place.span,
-                        ));
-                    }
-                    let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
-                    if !raw_is_mut_ref {
-                        Self::require_mutable_reference(&raw_target)?;
-                    }
-                    let Some(key) = self.multi_index_assign_key(place.span, &inner_ty, keys)?
-                    else {
-                        return Ok(TypedExpr::error(expression.span));
-                    };
-                    return self.assign_index_mut_typed(
-                        expression.span,
-                        raw_target,
-                        raw_is_mut_ref,
-                        inner_ty,
-                        key,
-                        value,
-                        expected,
-                    );
                 }
-                let place = self.expression(place, None)?;
-                if place.ty.contains_error() {
-                    return Ok(TypedExpr::error(expression.span));
-                }
-                Self::require_mutable_reference(&place)?;
-                if matches!(&place.kind, TypedExprKind::Dereference(reference) if reference.ty.is_view())
-                {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::ReplaceExclusiveSlice,
-                        "cannot replace an exclusive slice as a whole because its length is fixed; write elements with 'Array.write' or replace the array through its owner ('ref mut [T]')",
-                        expression.span,
-                    ));
-                }
-                let projection = matches!(place.kind, TypedExprKind::Field(..))
-                    || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
-                        base.ty,
-                        Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
-                    ));
-                if !matches!(
-                    place.kind,
-                    TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
-                ) && !(self.read_conventions && projection)
-                {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::AssignToImmutablePlace,
-                        "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
-                        place.span,
-                    ));
-                }
-                let value = self.expression(value, Some(&place.ty))?;
-                (
-                    TypedExprKind::Assign(Box::new(place), Box::new(value)),
-                    Type::Unit,
-                )
             }
             ExprKind::CompoundAssign {
                 op,
@@ -2988,6 +2905,9 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .collect(),
             exclusive_capture_borrows: std::mem::take(&mut self.exclusive_capture_borrows)
+                .into_iter()
+                .collect(),
+            tuple_assign_arms: std::mem::take(&mut self.tuple_assign_arms)
                 .into_iter()
                 .collect(),
         }
@@ -6555,19 +6475,14 @@ impl<'a> Checker<'a> {
         Ok((finished, ret_chain))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::check) fn assign_index_mut_typed(
+    fn resolve_index_mut_target(
         &mut self,
         span: Span,
-        raw_target: TypedExpr,
-        raw_is_mut_ref: bool,
-        inner_ty: Type,
-        key: TypedExpr,
-        value_expr: &Expr,
-        expected: Option<&Type>,
-    ) -> Result<TypedExpr, Diagnostic> {
+        inner_ty: &Type,
+        key: &TypedExpr,
+    ) -> Result<polymorph::ResolvedIndex, Diagnostic> {
         let Some(resolved) = self.classes.resolve_index(
-            &inner_ty,
+            inner_ty,
             &key.ty,
             true,
             &mut self.inference,
@@ -6589,8 +6504,20 @@ impl<'a> Checker<'a> {
                 span,
             ));
         };
-        self.constraints.extend(resolved.constraints);
-        let rhs = self.expression(value_expr, Some(&resolved.output_ty))?;
+        Ok(resolved)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_assign_index_mut(
+        &mut self,
+        span: Span,
+        raw_target: TypedExpr,
+        raw_is_mut_ref: bool,
+        key: TypedExpr,
+        resolved: polymorph::ResolvedIndex,
+        rhs: TypedExpr,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
         let mut bindings = Vec::new();
         let base_needs_hoist = !key.is_index_const()
             && if raw_is_mut_ref {
@@ -6682,6 +6609,592 @@ impl<'a> Checker<'a> {
             }
         };
         self.finish_expression(kind, Type::Unit, expected, span)
+    }
+
+    fn check_assign_target(
+        &mut self,
+        place: &Expr,
+        assign_span: Span,
+    ) -> Result<Option<CheckedAssignTarget>, Diagnostic> {
+        if let ExprKind::Index(target, key_expr) = &place.kind {
+            let raw_target = self.expression(target, None)?;
+            if raw_target.ty.contains_error() {
+                return Ok(None);
+            }
+            let inner_ty = self.inference.resolve(
+                &raw_target
+                    .ty
+                    .dereferenced()
+                    .unwrap_or_else(|| raw_target.ty.clone()),
+            );
+            let built_in_index = matches!(
+                inner_ty,
+                Type::Array(_)
+                    | Type::List(_)
+                    | Type::Vec(_)
+                    | Type::FixedArray(..)
+                    | Type::String
+                    | Type::Utf8String
+            );
+            if !built_in_index {
+                let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
+                if !raw_is_mut_ref {
+                    Self::require_mutable_reference(&raw_target)?;
+                }
+                let key = if let ExprKind::FromEnd(offset) = &key_expr.kind {
+                    if let Some(key) =
+                        self.one_component_from_end_key(&inner_ty, true, offset, key_expr.span)?
+                    {
+                        key
+                    } else {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::FromEndNeedsLength,
+                            format!(
+                                "'^' counts from the end of an array, a list, a Vec, a string, a utf8string or a fixed-length array, not of {}",
+                                inner_ty.display_with(self.names)
+                            ),
+                            key_expr.span,
+                        ));
+                    }
+                } else {
+                    let hint = self.classes.index_key_hint(
+                        &inner_ty,
+                        true,
+                        &mut self.inference,
+                        &self.types,
+                    );
+                    let key = self.expression(key_expr, hint.as_ref())?;
+                    if key.ty.contains_error() {
+                        return Ok(None);
+                    }
+                    key
+                };
+                let resolved = self.resolve_index_mut_target(place.span, &inner_ty, &key)?;
+                return Ok(Some(CheckedAssignTarget::IndexMut(Box::new(
+                    CheckedIndexMutTarget {
+                        span: place.span,
+                        raw_target,
+                        raw_is_mut_ref,
+                        key,
+                        resolved,
+                    },
+                ))));
+            }
+        } else if let ExprKind::MultiIndex {
+            value: target,
+            keys,
+            borrow: None,
+        } = &place.kind
+        {
+            let raw_target = self.expression(target, None)?;
+            if raw_target.ty.contains_error() {
+                return Ok(None);
+            }
+            let inner_ty = self.inference.resolve(
+                &raw_target
+                    .ty
+                    .dereferenced()
+                    .unwrap_or_else(|| raw_target.ty.clone()),
+            );
+            if Self::is_builtin_six_indexable(&inner_ty) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::BuiltinIndexOneComponent,
+                    "arrays, lists, Vec, and strings take one index; write 'xs[i][j]' for an element of a nested array",
+                    place.span,
+                ));
+            }
+            let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
+            if !raw_is_mut_ref {
+                Self::require_mutable_reference(&raw_target)?;
+            }
+            let Some(key) = self.multi_index_assign_key(place.span, &inner_ty, keys)? else {
+                return Ok(None);
+            };
+            let resolved = self.resolve_index_mut_target(place.span, &inner_ty, &key)?;
+            return Ok(Some(CheckedAssignTarget::IndexMut(Box::new(
+                CheckedIndexMutTarget {
+                    span: place.span,
+                    raw_target,
+                    raw_is_mut_ref,
+                    key,
+                    resolved,
+                },
+            ))));
+        }
+        let place_span = place.span;
+        let place = self.expression(place, None)?;
+        if place.ty.contains_error() {
+            return Ok(None);
+        }
+        Self::require_mutable_reference(&place)?;
+        if matches!(&place.kind, TypedExprKind::Dereference(reference) if reference.ty.is_view()) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ReplaceExclusiveSlice,
+                "cannot replace an exclusive slice as a whole because its length is fixed; write elements with 'Array.write' or replace the array through its owner ('ref mut [T]')",
+                assign_span,
+            ));
+        }
+        let projection = matches!(place.kind, TypedExprKind::Field(..))
+            || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
+                base.ty,
+                Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+            ));
+        if !matches!(
+            place.kind,
+            TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
+        ) && !(self.read_conventions && projection)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AssignToImmutablePlace,
+                "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
+                place_span,
+            ));
+        }
+        Ok(Some(CheckedAssignTarget::Place(Box::new(place))))
+    }
+
+    fn prepare_tuple_assign_items(
+        &mut self,
+        elements: &[Expr],
+        assign_span: Span,
+    ) -> Result<Option<(Vec<TupleAssignItem>, Type)>, Diagnostic> {
+        let mut items = Vec::with_capacity(elements.len());
+        let mut types = Vec::with_capacity(elements.len());
+        for element in elements {
+            match &element.kind {
+                ExprKind::Tuple(sub) => {
+                    let Some((sub_items, sub_ty)) =
+                        self.prepare_tuple_assign_items(sub, assign_span)?
+                    else {
+                        return Ok(None);
+                    };
+                    items.push(TupleAssignItem::Tuple(sub_items));
+                    types.push(sub_ty);
+                }
+                ExprKind::Name(ident) if ident.text == "_" => {
+                    let ty = self.inference.fresh();
+                    items.push(TupleAssignItem::Wildcard);
+                    types.push(ty);
+                }
+                _ => {
+                    let Some(target) = self.check_assign_target(element, assign_span)? else {
+                        return Ok(None);
+                    };
+                    let ty = match &target {
+                        CheckedAssignTarget::Place(place) => place.ty.clone(),
+                        CheckedAssignTarget::IndexMut(idx) => idx.resolved.output_ty.clone(),
+                    };
+                    items.push(TupleAssignItem::Target(Box::new(target), element.span));
+                    types.push(ty);
+                }
+            }
+        }
+        Ok(Some((items, Type::Tuple(types))))
+    }
+
+    fn static_index_step(
+        key: &TypedExpr,
+        assigned_locals: &BTreeSet<usize>,
+        next_dyn: &mut usize,
+    ) -> StaticAssignStep {
+        let mut cur = key;
+        while let TypedExprKind::Cast(inner) | TypedExprKind::SaturatingIndex(inner) = &cur.kind {
+            cur = inner;
+        }
+        match &cur.kind {
+            TypedExprKind::Int(v) => StaticAssignStep::ConstIndex(*v, false),
+            TypedExprKind::GenericInteger(v, neg) => StaticAssignStep::ConstIndex(*v, *neg),
+            TypedExprKind::Local(id) if !assigned_locals.contains(id) => {
+                StaticAssignStep::LocalIndex(*id)
+            }
+            TypedExprKind::FromEnd { offset, .. } => {
+                let mut inner = offset.as_ref();
+                while let TypedExprKind::Cast(sub) | TypedExprKind::SaturatingIndex(sub) =
+                    &inner.kind
+                {
+                    inner = sub;
+                }
+                match &inner.kind {
+                    TypedExprKind::Int(v) => StaticAssignStep::FromEndConst(*v, false),
+                    TypedExprKind::GenericInteger(v, neg) => {
+                        StaticAssignStep::FromEndConst(*v, *neg)
+                    }
+                    TypedExprKind::Local(id) if !assigned_locals.contains(id) => {
+                        StaticAssignStep::FromEndLocal(*id)
+                    }
+                    _ => {
+                        let d = *next_dyn;
+                        *next_dyn += 1;
+                        StaticAssignStep::DynamicIndex(d)
+                    }
+                }
+            }
+            TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload,
+            } => StaticAssignStep::Construct(
+                *union_id,
+                *case_id,
+                payload
+                    .as_ref()
+                    .map(|p| Box::new(Self::static_index_step(p, assigned_locals, next_dyn))),
+            ),
+            TypedExprKind::Tuple(elems) => StaticAssignStep::TupleIndex(
+                elems
+                    .iter()
+                    .map(|elem| Self::static_index_step(elem, assigned_locals, next_dyn))
+                    .collect(),
+            ),
+            _ => {
+                let d = *next_dyn;
+                *next_dyn += 1;
+                StaticAssignStep::DynamicIndex(d)
+            }
+        }
+    }
+
+    fn extract_static_assign_path(
+        expr: &TypedExpr,
+        assigned_locals: &BTreeSet<usize>,
+        next_dyn: &mut usize,
+    ) -> Option<(usize, Vec<StaticAssignStep>)> {
+        let mut tail = Vec::new();
+        let mut lifted: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Local(id) => {
+                    if let Some(bound) = lifted.remove(id) {
+                        cur = bound;
+                        continue;
+                    }
+                    tail.reverse();
+                    return Some((*id, tail));
+                }
+                TypedExprKind::Block { bindings, result } => {
+                    for (local, rhs) in bindings {
+                        if local.provenance == Provenance::Generated {
+                            lifted.insert(local.id, rhs);
+                        }
+                    }
+                    cur = result;
+                }
+                TypedExprKind::Dereference(inner) | TypedExprKind::ReferenceOperand(inner) => {
+                    tail.push(StaticAssignStep::Deref);
+                    cur = inner;
+                }
+                TypedExprKind::Field(inner, field) => {
+                    tail.push(StaticAssignStep::Field(*field));
+                    cur = inner;
+                }
+                TypedExprKind::Index(inner, key) => {
+                    let key_expr = match &key.kind {
+                        TypedExprKind::Local(id) => lifted.get(id).copied().unwrap_or(key),
+                        _ => key,
+                    };
+                    tail.push(Self::static_index_step(key_expr, assigned_locals, next_dyn));
+                    cur = inner;
+                }
+                TypedExprKind::Borrow(inner, true)
+                | TypedExprKind::Cast(inner)
+                | TypedExprKind::Slice {
+                    value: inner,
+                    start: None,
+                    end: None,
+                } => {
+                    cur = inner;
+                }
+                TypedExprKind::Call(callee, args)
+                    if args.len() == 2
+                        && matches!(
+                            &callee.kind,
+                            TypedExprKind::Function(FunctionRef::Builtin(inst))
+                                if inst.builtin == Builtin::ArrayAtMut
+                        ) =>
+                {
+                    if let Some(last) = tail.last()
+                        && *last == StaticAssignStep::Deref
+                    {
+                        tail.pop();
+                    }
+                    let key_expr = match &args[0].kind {
+                        TypedExprKind::Local(id) => lifted.get(id).copied().unwrap_or(&args[0]),
+                        _ => &args[0],
+                    };
+                    tail.push(Self::static_index_step(key_expr, assigned_locals, next_dyn));
+                    cur = &args[1];
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn check_tuple_assign_static_overlaps(items: &[TupleAssignItem]) -> Result<(), Diagnostic> {
+        fn visit(
+            items: &[TupleAssignItem],
+            seen: &mut Vec<(usize, Vec<StaticAssignStep>, Span)>,
+            assigned_locals: &mut BTreeSet<usize>,
+            next_dyn: &mut usize,
+        ) -> Result<(), Diagnostic> {
+            for item in items {
+                match item {
+                    TupleAssignItem::Tuple(sub) => visit(sub, seen, assigned_locals, next_dyn)?,
+                    TupleAssignItem::Wildcard => {}
+                    TupleAssignItem::Target(target, span) => {
+                        let path = match target.as_ref() {
+                            CheckedAssignTarget::Place(place) => {
+                                Checker::extract_static_assign_path(
+                                    place,
+                                    assigned_locals,
+                                    next_dyn,
+                                )
+                            }
+                            CheckedAssignTarget::IndexMut(idx) => {
+                                Checker::extract_static_assign_path(
+                                    &idx.raw_target,
+                                    assigned_locals,
+                                    next_dyn,
+                                )
+                                .map(|(root, mut steps)| {
+                                    if idx.raw_is_mut_ref {
+                                        steps.push(StaticAssignStep::Deref);
+                                    }
+                                    steps.push(Checker::static_index_step(
+                                        &idx.key,
+                                        assigned_locals,
+                                        next_dyn,
+                                    ));
+                                    (root, steps)
+                                })
+                            }
+                        };
+                        if let Some((root, steps)) = path {
+                            if let Some((_, _, prev_span)) =
+                                seen.iter().find(|(prev_root, prev_steps, _)| {
+                                    *prev_root == root
+                                        && prev_steps.iter().zip(&steps).all(|(a, b)| a == b)
+                                })
+                            {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::BorrowConflict,
+                                    "cannot assign to duplicate or overlapping places in the same tuple assignment",
+                                    *span,
+                                )
+                                .related(
+                                    crate::diagnostic::RelatedRole::Note,
+                                    "first assigned here in the same tuple assignment",
+                                    *prev_span,
+                                ));
+                            }
+                            if steps.is_empty() {
+                                assigned_locals.insert(root);
+                            }
+                            seen.push((root, steps, *span));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut seen = Vec::new();
+        let mut assigned_locals = BTreeSet::new();
+        let mut next_dyn = 0;
+        visit(items, &mut seen, &mut assigned_locals, &mut next_dyn)
+    }
+
+    fn emit_tuple_assign_items(
+        &mut self,
+        items: Vec<TupleAssignItem>,
+        subject: &Local,
+        path: &mut Vec<usize>,
+        alt_bindings: &mut Vec<(Local, TypedExpr)>,
+        assign_exprs: &mut Vec<TypedExpr>,
+        leaf_spans: &mut BTreeSet<CompoundSpanKey>,
+    ) -> Result<(), Diagnostic> {
+        for (index, item) in items.into_iter().enumerate() {
+            path.push(index);
+            match item {
+                TupleAssignItem::Tuple(sub) => {
+                    self.emit_tuple_assign_items(
+                        sub,
+                        subject,
+                        path,
+                        alt_bindings,
+                        assign_exprs,
+                        leaf_spans,
+                    )?;
+                }
+                TupleAssignItem::Wildcard => {}
+                TupleAssignItem::Target(target, leaf_span) => {
+                    let mut projection = TypedExpr {
+                        kind: TypedExprKind::Local(subject.id),
+                        ty: subject.ty.clone(),
+                        span: Span::default(),
+                    };
+                    for &step in path.iter() {
+                        let resolved = self.inference.resolve(&projection.ty);
+                        let Type::Tuple(elements) = resolved else {
+                            unreachable!("tuple assignment projection expects a tuple type")
+                        };
+                        let next_ty = self.inference.resolve(&elements[step]);
+                        projection = TypedExpr {
+                            kind: TypedExprKind::Field(Box::new(projection), step),
+                            ty: next_ty,
+                            span: Span::default(),
+                        };
+                    }
+                    let leaf_ty = projection.ty.clone();
+                    let temp =
+                        self.index_generated_local("$tuple.elem.", leaf_ty.clone(), leaf_span);
+                    let rhs_expr = TypedExpr {
+                        kind: TypedExprKind::Local(temp.id),
+                        ty: leaf_ty,
+                        span: Span::default(),
+                    };
+                    alt_bindings.push((temp, projection));
+                    let assign_expr = match *target {
+                        CheckedAssignTarget::Place(mut place) => {
+                            place.ty = self.inference.resolve(&place.ty);
+                            leaf_spans.insert((leaf_span.source, leaf_span.start, leaf_span.end));
+                            TypedExpr {
+                                kind: TypedExprKind::Assign(place, Box::new(rhs_expr)),
+                                ty: Type::Unit,
+                                span: leaf_span,
+                            }
+                        }
+                        CheckedAssignTarget::IndexMut(idx) => {
+                            let CheckedIndexMutTarget {
+                                span: leaf_assign_span,
+                                raw_target,
+                                raw_is_mut_ref,
+                                key,
+                                resolved,
+                            } = *idx;
+                            self.constraints.extend(resolved.constraints.clone());
+                            leaf_spans.insert((leaf_span.source, leaf_span.start, leaf_span.end));
+                            let mut borrow_place = if raw_is_mut_ref {
+                                let ref_ty = self.inference.resolve(&raw_target.ty);
+                                let inner_ty = ref_ty.dereferenced().unwrap_or(Type::Error);
+                                TypedExpr {
+                                    kind: TypedExprKind::Dereference(Box::new(raw_target)),
+                                    ty: inner_ty,
+                                    span: leaf_span,
+                                }
+                            } else {
+                                raw_target
+                            };
+                            borrow_place.span = leaf_span;
+                            self.finish_assign_index_mut(
+                                leaf_assign_span,
+                                borrow_place,
+                                false,
+                                key,
+                                resolved,
+                                rhs_expr,
+                                None,
+                            )?
+                        }
+                    };
+                    assign_exprs.push(assign_expr);
+                }
+            }
+            path.pop();
+        }
+        Ok(())
+    }
+
+    fn tuple_assign(
+        &mut self,
+        elements: &[Expr],
+        right: &Expr,
+        span: Span,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Some((items, expected_rhs_ty)) = self.prepare_tuple_assign_items(elements, span)?
+        else {
+            return Ok(TypedExpr::error(span));
+        };
+        let mut checked_right = self.expression(right, Some(&expected_rhs_ty))?;
+        if checked_right.ty.contains_error() {
+            return Ok(TypedExpr::error(span));
+        }
+        self.same(&checked_right.ty, &expected_rhs_ty, right.span)?;
+        checked_right.ty = self.inference.resolve(&checked_right.ty);
+        validate_size(&checked_right.ty, &self.types, span)?;
+        Self::check_tuple_assign_static_overlaps(&items)?;
+
+        let subject =
+            self.index_generated_local("$match.", checked_right.ty.clone(), Span::default());
+        let mut path = Vec::new();
+        let mut alt_bindings = Vec::new();
+        let mut assign_exprs = Vec::new();
+        let mut leaf_spans = BTreeSet::new();
+        self.emit_tuple_assign_items(
+            items,
+            &subject,
+            &mut path,
+            &mut alt_bindings,
+            &mut assign_exprs,
+            &mut leaf_spans,
+        )?;
+
+        let arm_body = match assign_exprs.len() {
+            0 => TypedExpr {
+                kind: TypedExprKind::Unit,
+                ty: Type::Unit,
+                span,
+            },
+            1 => assign_exprs.pop().unwrap(),
+            _ => {
+                if leaf_spans.len() >= 2 {
+                    self.tuple_assign_arms
+                        .push(((span.source, span.start, span.end), leaf_spans));
+                }
+                let last = assign_exprs.pop().unwrap();
+                let bindings = assign_exprs
+                    .into_iter()
+                    .map(|stmt| {
+                        let stmt_span = stmt.span;
+                        let id = self.next_local;
+                        self.next_local += 1;
+                        let local = Local {
+                            id,
+                            ty: Type::Unit,
+                            name: "_".into(),
+                            mutable: false,
+                            span: stmt_span,
+                            provenance: Provenance::Generated,
+                        };
+                        (local, stmt)
+                    })
+                    .collect();
+                TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings,
+                        result: Box::new(last),
+                    },
+                    ty: Type::Unit,
+                    span,
+                }
+            }
+        };
+
+        let kind = TypedExprKind::Match {
+            local: subject,
+            value: Box::new(checked_right),
+            arms: vec![TypedMatchArm {
+                alternatives: vec![PatternAlternative {
+                    steps: Vec::new(),
+                    bindings: alt_bindings,
+                }],
+                guard: None,
+                body: arm_body,
+                borrowed: BTreeSet::new(),
+            }],
+        };
+        self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
     }
 
     pub(in crate::check) fn component_hints(
@@ -8264,6 +8777,7 @@ impl<'a> Checker<'a> {
             scoped_exclusive_lambdas_len: self.scoped_exclusive_lambdas.len(),
             exclusive_capture_borrows_len: self.exclusive_capture_borrows.len(),
             scoped_callback_lambda: self.scoped_callback_lambda,
+            tuple_assign_arms_len: self.tuple_assign_arms.len(),
             symbolic_borrows_len: self.symbolic_borrows.len(),
             reference_borrows_len: self.reference_borrows.len(),
             format_specs_len: self.format_specs.len(),
@@ -8333,6 +8847,7 @@ impl<'a> Checker<'a> {
         self.exclusive_capture_borrows
             .truncate(mark.exclusive_capture_borrows_len);
         self.scoped_callback_lambda = mark.scoped_callback_lambda;
+        self.tuple_assign_arms.truncate(mark.tuple_assign_arms_len);
         self.symbolic_borrows.truncate(mark.symbolic_borrows_len);
         self.reference_borrows.truncate(mark.reference_borrows_len);
         self.format_specs.truncate(mark.format_specs_len);

@@ -10391,7 +10391,40 @@ impl<'a, 'run> Checker<'a, 'run> {
                         && !*mutable
                         && matches!(value.kind, E::Dereference(_))
                         && self.last_deref_all_through;
+                    let borrow_key = (
+                        expression.span.source,
+                        expression.span.start,
+                        expression.span.end,
+                    );
                     for (place, via) in places {
+                        if *mutable
+                            && let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
+                            && leaves.contains(&borrow_key)
+                        {
+                            let mut tracked = place.clone();
+                            if !tracked.fields.contains(&ELEMENT) {
+                                tracked.fields.push(ELEMENT);
+                            }
+                            if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
+                                prev.overlaps(&tracked)
+                                    && (!prev.fields.contains(&ELEMENT)
+                                        || !tracked.fields.contains(&ELEMENT))
+                            }) {
+                                let diagnostic = Diagnostic::of(
+                                    DiagnosticKind::BorrowConflict,
+                                    "cannot assign to duplicate or overlapping places in the same tuple assignment",
+                                    expression.span,
+                                )
+                                .related(
+                                    RelatedRole::Note,
+                                    "first assigned here in the same tuple assignment",
+                                    *prev_span,
+                                );
+                                self.report(&place, diagnostic)?;
+                                continue;
+                            }
+                            seen.push((tracked, expression.span));
+                        }
                         self.access(
                             &place,
                             &via,
@@ -10526,7 +10559,57 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.eval(value, Use::Consume, &during)?
                 };
                 self.held.push(value.clone());
+                let target_span = place.span;
+                let assign_key = (
+                    expression.span.source,
+                    expression.span.start,
+                    expression.span.end,
+                );
+                let is_array_at_mut = {
+                    let mut cur = place;
+                    loop {
+                        match &cur.kind {
+                            E::Field(inner, _)
+                            | E::Dereference(inner)
+                            | E::ReferenceOperand(inner)
+                            | E::Borrow(inner, true)
+                            | E::Block { result: inner, .. } => cur = inner,
+                            E::Call(callee, _) => {
+                                break builtin_called(self.module, callee)
+                                    == Some(crate::check::Builtin::ArrayAtMut);
+                            }
+                            _ => break false,
+                        }
+                    }
+                };
                 for (place, via) in self.exclusive_places(place, &during)? {
+                    if let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
+                        && leaves.contains(&assign_key)
+                    {
+                        let mut tracked = place.clone();
+                        if is_array_at_mut && !tracked.fields.contains(&ELEMENT) {
+                            tracked.fields.push(ELEMENT);
+                        }
+                        if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
+                            prev.overlaps(&tracked)
+                                && (!prev.fields.contains(&ELEMENT)
+                                    || !tracked.fields.contains(&ELEMENT))
+                        }) {
+                            let diagnostic = Diagnostic::of(
+                                DiagnosticKind::BorrowConflict,
+                                "cannot assign to duplicate or overlapping places in the same tuple assignment",
+                                target_span,
+                            )
+                            .related(
+                                RelatedRole::Note,
+                                "first assigned here in the same tuple assignment",
+                                *prev_span,
+                            );
+                            self.report(&place, diagnostic)?;
+                            continue;
+                        }
+                        seen.push((tracked, target_span));
+                    }
                     if !unmarked_fields(&place).is_empty() {
                         self.access(&place, &via, Use::Borrow, expression.span)?;
                     }
