@@ -225,6 +225,7 @@ sum = next
 | 提供 API | 返却結果および仕様規則 |
 |---|---|
 | `min`／`max`／`clamp` | 入力型の符号性に従った最小値・最大値の選択（`clamp value low high` は `low > high` の場合に安全にトラップ） |
+| `select` | `Integer<'a> => bool -> 'a -> 'a -> 'a`。`Int.select cond when_true when_false` は 3 引数をすべて左から右へ先行正格評価したのち、基本ブロック分割を伴わず単一の LLVM `select` 命令（AArch64 `csel`・x86-64 `cmov`・WebAssembly `select`）へ下降し、`cond == true` なら `when_true`、`false` なら `when_false` を返却（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`・`const def`・`tsuzuri prove` 対応） |
 | `abs`／`unsigned_abs` | 符号付き整数専用。最小値（MIN）に対する `abs` は MIN（折り返し）、`unsigned_abs` は同ビット幅の符号なし絶対値を安全に返却 |
 | `abs_diff` | 同ビット幅の符号なし整数型による絶対差分を返却 |
 | `count_ones`／`leading_zeros`／`trailing_zeros` | ビットカウント結果を `i64` で返却。値 0 に対する leading/trailing ゼロ数はその型の全ビット幅と等しくなる |
@@ -256,6 +257,17 @@ sum = next
 | `Simd.alignr` | `SimdNumeric128<'a> => 'a -> 'a -> i64 -> 'a`。`Simd.alignr prev curr offset` は 2 つの 128-bit 数値ベクトルを連結した $2L$ レーン列 `[prev[0..L], curr[0..L]]` からコンパイル時定数オフセット $k \in [0, L]$（`i8ux16`・`i8x16` では $0 \le k \le 16$）を起点とする連続 $L$ レーン `[concat[k .. k + L]]` を返却。非定数オフセット・範囲外オフセット・部分適用・関数値化はコンパイル時に `E1005` で拒否 |
 
 `Simd.swizzle` および `Simd.swizzle_lanes16` の範囲外ゼロ化規則（`16..=255` をすべて `0i8u` とする）は全 5 ネイティブホストおよび WebAssembly（スカラー／`--wasm-feature simd128`、`-O0`／`-O3`）でビット単位で一致します。`Simd.swizzle` は AArch64 で `@llvm.aarch64.neon.tbl1.v16i8`（NEON `tbl.16b` 1 命令）、WebAssembly `simd128` で `@llvm.wasm.swizzle`（`i8x16.swizzle` 1 命令）、x86-64 の `@cpu ["sse4.2" | "avx2" | "avx512"]` 版および `--cpu native`（SSSE3 対応機）で `@llvm.uadd.sat.v16i8(indices, splat(112))` + `@llvm.x86.ssse3.pshuf.b.128`（`pshufb`／`vpshufb xmm`、計 2 命令）へ下降します。`Simd.swizzle_lanes16` は x86-64 の `@cpu ["avx2" | "avx512"]` 版および `--cpu native`（AVX2 対応機）で `@llvm.uadd.sat.v32i8(indices, splat(112))` + `@llvm.x86.avx2.pshuf.b`（`vpaddusb ymm` + `vpshufb ymm`、計 2 命令）、AArch64 で上下 16 バイトごとの `tbl.16b` × 2 命令、WebAssembly `simd128` で `i8x16.swizzle` × 2 命令、x86-64 `@cpu ["sse4.2"]` 版で 128-bit `pshufb` × 2、汎用ベースライン（SSE2／スカラー WebAssembly）で範囲マスク選択 IR へ下降します。`Simd.alignr` は純粋な連続マスク `shufflevector` 1 命令へ下降し、AArch64 NEON `ext`・x86 SSSE3/AVX2 `palignr`/`vpalignr`・WebAssembly `simd128` `i8x16.shuffle` 単一命令が選択されます。
+
+### LZ77 短距離周期重複コピー API（`Bytes.copy_within_repeat`・`Bytes.extend_repeat_within`）
+
+DEFLATE・LZ4・Zstd・Brotli 等の LZ77 伸長で高頻度に出現する「直前 `distance` バイト前の履歴を `count` バイト分、書き込み済みの出力自身を後続参照しながら周期反復複写する操作」（`Array.copy_within` のスナップショット `memmove` とは意味論が異なる前方逐次複写）として、`Bytes` モジュールに以下の組み込み関数が定義されています（D-59 に従い書き込み対象が最終引数）。
+
+| 提供 API | 型シグネチャおよび仕様規則 |
+|---|---|
+| `Bytes.copy_within_repeat` | `i64 -> i64 -> i64 -> ref mut [ubyte..] -> unit`。引数 `(target_index, distance, count, bytes)` に対し、`distance >= 1 && count >= 0 && target_index >= distance && target_index + count <= bytes.length` を単一の符号なし境界比較で検査し、違反時は 1 バイトも書き換えずに `BoundsCheck`（`index out of bounds`）でトラップ。正常時は `for i in 0 ..< count do bytes[target_index + i] = bytes[target_index - distance + i]` と 1 バイトの差異もなく同一の結果を書き込み（`count == 0` は境界検査通過後に無操作）。効果は `trap` のみ（`@no_alloc`・`@no_copy`・`@terminates` 適合） |
+| `Bytes.extend_repeat_within` | `i64 -> i64 -> ref mut Vec<ubyte> -> unit`。引数 `(distance, count, bytes)` に対し、`distance >= 1 && count >= 0 && distance <= Vec.length (ref bytes)` を検査し（違反時は再確保も書き込みも一切行わずに `BoundsCheck` トラップ）、必要時のみ `Vec.extend_slice` と同一規則で容量を拡張したのち、未初期化スペア容量 `[length ..< length + count]` へ直前 `distance` バイトの周期反復列を直接追記して長さを更新（`count == 0` は容量不変の無操作）。効果は `alloc` と `trap`（`@no_copy`・`@terminates` 適合） |
+
+内部実装は `distance >= count`（非重複）で `@llvm.memcpy`、`distance == 1`（RLE）で単一バイト `@llvm.memset`、`distance >= 16` で 16 バイト非整列一括複写ループ＋重複末尾ストア、`2 <= distance < 16` で初期 `distance` バイトのみを読み取った 16 バイト周期シャッフル表（AArch64 NEON `tbl.16b`・WebAssembly `simd128` `i8x16.swizzle`・x86-64 `--cpu native` SSSE3 `pshufb`、および汎用 SSE2／スカラー WebAssembly での倍増展開）へ下降します。いずれの経路も `[target_index - distance ..< target_index + count]` の外を 1 バイトたりとも読み書きせず（末尾超過の wild copy なし）、全 5 ネイティブホストおよび WebAssembly（`-O0`／`-O3`、`--backend fast` を含む）で同一の観測結果を保証します。
 
 ### bigint
 

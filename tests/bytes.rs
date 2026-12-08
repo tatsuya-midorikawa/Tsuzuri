@@ -1242,3 +1242,582 @@ test "lengths 0..=80 SIMD/tail boundaries and tricky non-letter pairs" =
         }
     }
 }
+
+/// D24: type, D-59 subject-last borrow order, effect attributes, and multi-target LLVM IR
+/// verification across all 5 target profiles (AArch64 NEON `tbl1`, x86-64 SSSE3 `pshufb`, x86-64
+/// SSE2 baseline, WASM `simd128` `swizzle`, and WASM scalar) for `Bytes.copy_within_repeat` and
+/// `Bytes.extend_repeat_within`.
+#[test]
+fn d24_bytes_repeat_types_effects_and_multi_target_ir() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+    use tsuzuri::target::{NativeX86SimdScope, Platform, PlatformScope, Triple};
+
+    for ok in [
+        r#"@no_alloc @no_copy @terminates
+def rep_slice :: own i64 -> own i64 -> own i64 -> ref mut [ubyte..] -> unit
+fn rep_slice t d c buf = Bytes.copy_within_repeat t d c buf
+let mut xs: [ubyte] = [1, 2, 3, 0, 0, 0, 0, 0]
+rep_slice 3 3 5 (ref mut xs)
+ref mut xs |> Bytes.copy_within_repeat 2 2 4
+Bytes.copy_within_repeat (xs[0] as i64) 1 2 (ref mut xs[0..6])
+xs[7] as i64"#,
+        r#"@no_copy @terminates
+def rep_vec :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit
+fn rep_vec d c out = Bytes.extend_repeat_within d c out
+let mut v: Vec<ubyte> = Vec.with_capacity 16
+Vec.push_mut 65ubyte (ref mut v)
+Vec.push_mut 66ubyte (ref mut v)
+rep_vec (Vec.length (ref v)) 5 (ref mut v)
+ref mut v |> Bytes.extend_repeat_within 2 3
+Vec.length (ref v)"#,
+        r#"pure def pure_lz :: ref [ubyte] -> [ubyte]
+fn pure_lz seed =
+    let mut v: Vec<ubyte> = Vec.with_capacity 32
+    Vec.extend_slice seed (ref mut v)
+    Bytes.extend_repeat_within seed.length 12 (ref mut v)
+    let mut arr = Vec.to_array v
+    Bytes.copy_within_repeat 4 2 8 (ref mut arr)
+    arr
+let s = "abc"B
+(pure_lz (ref s)).length"#,
+    ] {
+        analyze(ok).unwrap_or_else(|e| panic!("{ok}\n{}: {}", e.code, e.message));
+    }
+
+    for (bad, code) in [
+        (
+            "let mut xs: [ubyte] = [1, 2, 3]\nBytes.copy_within_repeat (ref mut xs) 1 1 1",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2, 3]\nBytes.copy_within_repeat 1 1 1 (ref xs)",
+            "E1003",
+        ),
+        (
+            "let xs: [ubyte] = [1, 2, 3]\nBytes.copy_within_repeat 1 1 1 xs",
+            "E1014",
+        ),
+        (
+            "let mut xs: [ubyte] = [1, 2, 3, 4]\nref mut xs |> Bytes.copy_within_repeat (xs[0] as i64) 1 1",
+            "E1014",
+        ),
+        (
+            "let mut xs: [i8] = [1, 2, 3]\nBytes.copy_within_repeat 1 1 1 (ref mut xs)",
+            "E1003",
+        ),
+        (
+            "let mut xs: [ubyte] = [1, 2, 3]\nBytes.copy_within_repeat 1i32 1 1 (ref mut xs)",
+            "E1003",
+        ),
+        (
+            "@no_trap\ndef f :: ref mut [ubyte..] -> unit = \\b -> Bytes.copy_within_repeat 1 1 1 b\n0",
+            "E1031",
+        ),
+        (
+            "@no_alloc\ndef f :: ref mut Vec<ubyte> -> unit = \\v -> Bytes.extend_repeat_within 1 1 v\n0",
+            "E1031",
+        ),
+        (
+            "@no_trap\ndef f :: ref mut Vec<ubyte> -> unit = \\v -> Bytes.extend_repeat_within 1 1 v\n0",
+            "E1031",
+        ),
+        (
+            "let mut v: Vec<i8> = Vec.empty()\nBytes.extend_repeat_within 1 1 (ref mut v)",
+            "E1003",
+        ),
+        (
+            "let mut v: Vec<ubyte> = Vec.empty()\nref mut v |> Bytes.extend_repeat_within (Vec.length (ref v)) 1",
+            "E1014",
+        ),
+    ] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, code, "{bad}\n{}", err.message);
+    }
+
+    // Unused code must not emit `@tz.bytes.repeat_*`.
+    let unused = analyze("let xs: [ubyte] = [1, 2, 3]\nxs.length").unwrap();
+    let unused_ir = llvm::emit_target(&unused, Entry::Library, false).unwrap();
+    assert!(!unused_ir.contains("@tz.bytes.repeat"), "{unused_ir}");
+
+    // Coexistence with Simd.swizzle, Array.copy_within, Array.fill, and float formatting (`numeric.ll`).
+    let mix_src = r#"
+def mix :: ref mut [ubyte..] -> ref mut Vec<ubyte> -> i8ux16 -> i8ux16 -> f64 -> string
+fn mix buf out tbl idx num =
+    Bytes.copy_within_repeat 4 3 19 buf
+    Array.copy_within 0 2 4 buf
+    Array.fill 0 2 7ubyte buf
+    Bytes.extend_repeat_within 2 17 out
+    let v = Simd.swizzle tbl idx
+    let b = Simd.extract v 0
+    $"{b}:{num}"
+
+export def run_mix :: f64 -> i64 = \num ->
+    let mut buf = new [ubyte](32, \_ -> 1ubyte)
+    let mut out: Vec<ubyte> = Vec.with_capacity 32
+    Vec.push_mut 1ubyte (ref mut out)
+    Vec.push_mut 2ubyte (ref mut out)
+    let tbl: i8ux16 = Simd.splat 3ubyte
+    let idx: i8ux16 = Simd.splat 0ubyte
+    (mix (ref mut buf) (ref mut out) tbl idx num).length
+"#;
+    let mix_mod = analyze(mix_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let opts = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+
+    // 1 & 2. All 5 native triples: AArch64 (`tbl1`) vs x86-64 generic SSE2 (`x86_simd == 0`) vs SSSE3 (`x86_simd == 1`).
+    for triple in Triple::ALL {
+        let platform = Platform::new(Some(triple));
+        let _p = PlatformScope::enter(platform);
+        if platform.aarch64() {
+            let ir = llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap()
+            );
+            assert!(llvm::duplicate_declarations(&ir).is_empty(), "{ir}");
+            assert!(ir.contains("@llvm.aarch64.neon.tbl1.v16i8("), "{ir}");
+            assert!(ir.contains("@tz.bytes.repeat_masks ="), "{ir}");
+            assert!(ir.contains("@tz.bytes.repeat_rots ="), "{ir}");
+            assert!(
+                ir.contains("define internal void @tz.bytes.repeat_copy("),
+                "{ir}"
+            );
+        } else {
+            {
+                let _s = NativeX86SimdScope::enter(0);
+                let ir = llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap();
+                assert_eq!(
+                    ir,
+                    llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap()
+                );
+                assert!(llvm::duplicate_declarations(&ir).is_empty(), "{ir}");
+                assert!(!ir.contains("@tz.bytes.repeat_masks"), "{ir}");
+                assert!(ir.contains("alloca [48 x i8], align 16"), "{ir}");
+                assert!(ir.contains("load <16 x i8>"), "{ir}");
+            }
+            {
+                let _s = NativeX86SimdScope::enter(1);
+                let ir = llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap();
+                assert_eq!(
+                    ir,
+                    llvm::emit_with_options(&mix_mod, opts(false, false)).unwrap()
+                );
+                assert!(llvm::duplicate_declarations(&ir).is_empty(), "{ir}");
+                assert!(ir.contains("@llvm.x86.ssse3.pshuf.b.128("), "{ir}");
+                assert!(ir.contains("@tz.bytes.repeat_masks ="), "{ir}");
+                assert!(ir.contains("@tz.bytes.repeat_rots ="), "{ir}");
+            }
+        }
+    }
+
+    // 3. WebAssembly scalar vs `simd128`
+    let wasm_scalar = llvm::emit_with_options(&mix_mod, opts(true, false)).unwrap();
+    assert_eq!(
+        wasm_scalar,
+        llvm::emit_with_options(&mix_mod, opts(true, false)).unwrap()
+    );
+    assert!(
+        llvm::duplicate_declarations(&wasm_scalar).is_empty(),
+        "{wasm_scalar}"
+    );
+    assert!(
+        wasm_scalar.contains("alloca [48 x i8], align 16"),
+        "{wasm_scalar}"
+    );
+    assert!(
+        wasm_scalar.contains("@llvm.memcpy.p0.p0.i32("),
+        "{wasm_scalar}"
+    );
+    assert!(
+        wasm_scalar.contains("@llvm.memset.p0.i32("),
+        "{wasm_scalar}"
+    );
+
+    let wasm_simd = llvm::emit_with_options(&mix_mod, opts(true, true)).unwrap();
+    assert_eq!(
+        wasm_simd,
+        llvm::emit_with_options(&mix_mod, opts(true, true)).unwrap()
+    );
+    assert!(
+        llvm::duplicate_declarations(&wasm_simd).is_empty(),
+        "{wasm_simd}"
+    );
+    assert!(wasm_simd.contains("@llvm.wasm.swizzle("), "{wasm_simd}");
+    assert!(
+        wasm_simd.contains("@tz.bytes.repeat_masks ="),
+        "{wasm_simd}"
+    );
+    assert!(wasm_simd.contains("@tz.bytes.repeat_rots ="), "{wasm_simd}");
+}
+
+/// D24: Exhaustive sweep over all `distance = 1 ..= 40` × all `count = 0 ..= 300` × unaligned
+/// `target_index` (including exact-end slices with zero trailing room AND front/back canary bytes
+/// verifying zero wild-copy overrun), `Bytes.extend_repeat_within` (both 0-alloc pre-reserved and
+/// `@tz.realloc`-relocating growth), and out-of-bounds `BoundsCheck` traps leaving buffers
+/// untouched, across Native, WASM scalar, and WASM `simd128` at `-O0` and `-O3`.
+#[test]
+fn d24_bytes_repeat_exhaustive_distances_counts_canaries_and_traps() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::driver::{self, BuildOptions, Emit, OptLevel, Project};
+
+    let source = r#"
+@no_alloc @no_copy @terminates
+def run_sweep_inner :: ref mut [ubyte..] -> ref mut [ubyte..] -> bool
+fn run_sweep_inner actual expect =
+    let mut ok = true
+    for dist in 1 ..= 40 do
+        for cnt in 0 ..= 300 do
+            // Vary alignment (`0, 1, 3, 5` mod 8) and test both padded buffer with front/back canaries
+            // and an exact-length subslice `[0 ..< target + cnt]` with zero trailing room.
+            let pad = ((dist * 3 + cnt) &&& 3) + 3
+            let target = pad + dist
+            let exact_end = target + cnt
+            let total = exact_end + 17
+            for i in 0 ..< total do
+                let b = (((i * 73 + dist * 19 + cnt * 7 + 0x5A) &&& 255) as ubyte)
+                Array.write i b actual
+                Array.write i b expect
+            for k in 0 ..< cnt do
+                let v = expect[target - dist + k]
+                Array.write (target + k) v expect
+            if ((dist + cnt) &&& 1) == 0 then
+                // Padded slice: front `[0 ..< target]` and back `[exact_end ..< total]` act as canaries.
+                Bytes.copy_within_repeat target dist cnt (ref mut actual[0 ..< total])
+            else
+                // Exact-end subslice: `[0 ..< exact_end]` has 0 slack bytes after `target + cnt`,
+                // while `[exact_end ..< total]` in `actual` still catches any wild-copy overrun!
+                Bytes.copy_within_repeat target dist cnt (ref mut actual[0 ..< exact_end])
+            if ref actual[0 ..< total] != ref expect[0 ..< total] then
+                ok = false
+                break
+        if !ok then break
+    ok
+
+def verify_repeat_sweep :: unit -> bool
+fn verify_repeat_sweep _unit =
+    // Max needed buffer: canary_front(7) + distance(40) + unaligned_pad(5) + count(300) + canary_back(19) = 371.
+    let cap = 384
+    let mut actual = new [ubyte](cap, \_ -> 0ubyte)
+    let mut expect = new [ubyte](cap, \_ -> 0ubyte)
+    let start = Alloc.snapshot ()
+    let ok = run_sweep_inner (ref mut actual) (ref mut expect)
+    let used = Alloc.since start
+    ok && used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
+
+def verify_vec_repeat :: unit -> bool
+fn verify_vec_repeat _unit =
+    let mut ok = true
+    // 1. Pre-reserved Vec<ubyte>: 0 allocations across all distances 1..=40 and counts 0..=300.
+    let mut pre: Vec<ubyte> = Vec.with_capacity 400
+    let mut ref_buf = new [ubyte](400, \_ -> 0ubyte)
+    let counts = [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 129, 300]
+    let start = Alloc.snapshot ()
+    for dist in 1 ..= 40 do
+        for ci in 0 ..< counts.length do
+            let cnt = counts[ci]
+            Vec.clear_mut (ref mut pre)
+            for i in 0 ..< dist do
+                let b = (((i * 41 + dist * 13 + cnt) &&& 255) as ubyte)
+                Vec.push_mut b (ref mut pre)
+                Array.write i b (ref mut ref_buf)
+            for k in 0 ..< cnt do
+                let v = ref_buf[k]
+                Array.write (dist + k) v (ref mut ref_buf)
+            Bytes.extend_repeat_within dist cnt (ref mut pre)
+            if Vec.as_slice (ref pre) != ref ref_buf[0 ..< dist + cnt] then
+                ok = false
+    let used = Alloc.since start
+    if used.allocs != 0 || used.reallocs != 0 then ok = false
+
+    // 2. Dynamic reallocation path (`capacity == 0` / tight capacity forcing `@tz.realloc` move)
+    // across all distances 1..=40 and tricky counts.
+    let dyn_counts = [1, 3, 15, 16, 17, 47, 130]
+    for dist in 1 ..= 40 do
+        for ci in 0 ..< dyn_counts.length do
+            let cnt = dyn_counts[ci]
+            let mut dyn_v: Vec<ubyte> = Vec.empty()
+            for i in 0 ..< dist do
+                let b = (((i * 97 + dist * 5 + 11) &&& 255) as ubyte)
+                Vec.push_mut b (ref mut dyn_v)
+                Array.write i b (ref mut ref_buf)
+            for k in 0 ..< cnt do
+                let v = ref_buf[k]
+                Array.write (dist + k) v (ref mut ref_buf)
+            Bytes.extend_repeat_within dist cnt (ref mut dyn_v)
+            if Vec.as_slice (ref dyn_v) != ref ref_buf[0 ..< dist + cnt] then
+                ok = false
+        // `count == 0` after passing bounds check must not grow capacity.
+        let mut zero_cap: Vec<ubyte> = Vec.with_capacity dist
+        for i in 0 ..< dist do
+            Vec.push_mut (i as ubyte) (ref mut zero_cap)
+        let cap_before = Vec.capacity (ref zero_cap)
+        Bytes.extend_repeat_within dist 0 (ref mut zero_cap)
+        if Vec.capacity (ref zero_cap) != cap_before || Vec.length (ref zero_cap) != dist then
+            ok = false
+    ok
+
+export def run_all_checks :: own i64 -> i64
+fn run_all_checks _seed =
+    if verify_repeat_sweep () && verify_vec_repeat () then 1 else 0
+
+// Exported probe for WASM linear-memory inspection on out-of-bounds traps: allocates a 16-byte
+// sentinel pattern `[0xA1, 0xA2, ..., 0xB0]` and attempts an invalid write; memory must stay intact.
+export def wasm_trap_probe :: own i64 -> own i64 -> own i64 -> i64
+fn wasm_trap_probe target dist cnt =
+    let mut buf = new [ubyte](16, \i -> (0xA1 + i) as ubyte)
+    Bytes.copy_within_repeat target dist cnt (ref mut buf)
+    buf[0] as i64
+
+export def wasm_vec_trap_probe :: own i64 -> own i64 -> i64
+fn wasm_vec_trap_probe dist cnt =
+    let mut v: Vec<ubyte> = Vec.with_capacity 16
+    for i in 0 ..< 16 do
+        Vec.push_mut ((0xC1 + i) as ubyte) (ref mut v)
+    Bytes.extend_repeat_within dist cnt (ref mut v)
+    Vec.length (ref v)
+
+test "exhaustive distance 1..=40 x count 0..=300 repeat copy and canary check" =
+    Test.is_true (verify_repeat_sweep ())
+
+test "Vec extend_repeat_within 0-alloc and realloc safety" =
+    Test.is_true (verify_vec_repeat ())
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: tsuzuri::driver::Backend::Fast,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("fast-backend Native: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "fast-backend Native {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Out-of-bounds `BoundsCheck` traps across Native and WASM (`-O0` / `-O3`).
+    let traps = r#"
+test "empty slice traps even with count 0" =
+    let mut b: [ubyte] = []
+    Bytes.copy_within_repeat 0 1 0 (ref mut b)
+
+test "distance == 0 traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 0 1 (ref mut b)
+
+test "negative distance traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 (-1) 1 (ref mut b)
+
+test "i64::MIN distance traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 (-9223372036854775808) 1 (ref mut b)
+
+test "negative count traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 1 (-1) (ref mut b)
+
+test "target_index < distance traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 1 2 1 (ref mut b)
+
+test "target_index + count > len traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 1 3 (ref mut b)
+
+test "i64::MAX target_index wraparound traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 9223372036854775807 1 1 (ref mut b)
+
+test "i64::MAX count wraparound traps" =
+    let mut b: [ubyte] = [1, 2, 3, 4]
+    Bytes.copy_within_repeat 2 1 9223372036854775807 (ref mut b)
+
+test "Vec empty extend_repeat_within traps" =
+    let mut v: Vec<ubyte> = Vec.empty()
+    Bytes.extend_repeat_within 1 0 (ref mut v)
+
+test "Vec distance == 0 extend_repeat_within traps" =
+    let mut v = Vec.of_array [1ubyte, 2ubyte]
+    Bytes.extend_repeat_within 0 1 (ref mut v)
+
+test "Vec distance > len extend_repeat_within traps" =
+    let mut v = Vec.of_array [1ubyte, 2ubyte]
+    Bytes.extend_repeat_within 3 0 (ref mut v)
+
+test "Vec negative count extend_repeat_within traps" =
+    let mut v = Vec.of_array [1ubyte, 2ubyte]
+    Bytes.extend_repeat_within 1 (-1) (ref mut v)
+"#;
+    let trap_mod = analyze(traps).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [(Target::Native, 0), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &trap_mod,
+            &TestOptions {
+                target,
+                optimization,
+                trap_sources: vec![("Main".into(), traps.into())],
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 13);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "{target:?} -O{optimization} {} did not trap",
+                result.case.name
+            );
+            if target == Target::Native {
+                let combined = format!(
+                    "{} {}",
+                    result.failure.as_deref().unwrap_or_default(),
+                    result.output
+                );
+                assert!(
+                    combined.contains("index out of bounds"),
+                    "{}: {combined:?}",
+                    result.case.name
+                );
+            }
+        }
+    }
+
+    // Also run the full sweep AND post-trap linear-memory immutability check on WASM `simd128`
+    // (`@llvm.wasm.swizzle`) at both `-O0` and `-O3`!
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/d24_bytes_repeat");
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let main_path = scratch.join("Main.tz");
+    fs::write(&main_path, format!("{source}\n0\n")).unwrap();
+    let project = Project::load(&main_path).unwrap();
+    let project_mod = project.analyze().unwrap();
+    let wasm_configs = [
+        ("simd_o0", OptLevel::O0, true, driver::Backend::Llvm),
+        ("simd_o3", OptLevel::O3, true, driver::Backend::Llvm),
+        #[cfg(feature = "fast-backend")]
+        ("fast_wasm", OptLevel::O0, false, driver::Backend::Fast),
+    ];
+    for (tag, opt, simd, backend) in wasm_configs {
+        let wasm_path = scratch.join(format!("repeat_{tag}.wasm"));
+        driver::build(
+            &project_mod,
+            &project,
+            &wasm_path,
+            BuildOptions {
+                emit: Emit::Wasm,
+                target: Target::Wasm32,
+                wasm_simd: simd,
+                optimization: opt,
+                backend,
+                allocator: llvm::Allocator::Counting,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("wasm {tag}: {}", e.message));
+
+        let js = r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const bytes = fs.readFileSync(process.argv[1]);
+const mod = new WebAssembly.Module(bytes);
+const inst = new WebAssembly.Instance(mod);
+assert.equal(inst.exports.tz_run_all_checks(0n), 1n, "simd128 sweep failed");
+
+function hasSentinel(mem, base) {
+  const u8 = new Uint8Array(mem.buffer);
+  for (let i = 0; i + 16 <= u8.length; i++) {
+    let match = true;
+    for (let k = 0; k < 16; k++) {
+      if (u8[i + k] !== base + k) { match = false; break; }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+for (const [t, d, c] of [
+  [0n, 1n, 0n],
+  [2n, 0n, 4n],
+  [2n, -1n, 4n],
+  [1n, 2n, 4n],
+  [14n, 2n, 3n],
+  [2n, 1n, -1n],
+  [9223372036854775807n, 1n, 2n],
+]) {
+  const sub = new WebAssembly.Instance(mod);
+  assert.throws(() => sub.exports.tz_wasm_trap_probe(t, d, c), WebAssembly.RuntimeError);
+  assert.ok(hasSentinel(sub.exports.memory, 0xA1), `slice sentinel mutated on trap (${t}, ${d}, ${c})`);
+}
+
+for (const [d, c] of [
+  [0n, 4n],
+  [-1n, 4n],
+  [17n, 0n],
+  [2n, -1n],
+  [9223372036854775807n, 1n],
+]) {
+  const sub = new WebAssembly.Instance(mod);
+  assert.throws(() => sub.exports.tz_wasm_vec_trap_probe(d, c), WebAssembly.RuntimeError);
+  assert.ok(hasSentinel(sub.exports.memory, 0xC1), `vec sentinel mutated on trap (${d}, ${c})`);
+}
+"#;
+        let out = Command::new("node")
+            .args(["-e", js, wasm_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "node wasm {tag} failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&scratch);
+}

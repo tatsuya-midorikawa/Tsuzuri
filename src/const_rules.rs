@@ -171,6 +171,7 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::IntMin
             | Builtin::IntMax
             | Builtin::IntClamp
+            | Builtin::IntSelect
             | Builtin::IntAbs
             | Builtin::IntUnsignedAbs
             | Builtin::IntAbsDiff

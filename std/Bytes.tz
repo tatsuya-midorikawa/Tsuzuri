@@ -1,8 +1,9 @@
 // Zero-allocation ASCII integer parsing and formatting (D20) and zero-copy byte slice splitting,
 // prefix/suffix checks, ASCII trimming, and SIMD ASCII case-insensitive comparison (D30),
-// alongside the compiler's `Bytes.load_*` / `Bytes.store_*` unaligned word builtins (D18) and
-// `Bytes.find_*` / `Bytes.rfind_*` search builtins (D25). Every function that reads or writes a
-// byte slice takes that slice as its last parameter (D-59).
+// alongside the compiler's `Bytes.load_*` / `Bytes.store_*` / `Bytes.push_*` unaligned word builtins
+// (D18, C16), `Bytes.copy_within_repeat` / `Bytes.extend_repeat_within` LZ77 periodic repeat-copy
+// builtins (D24), and `Bytes.find_*` / `Bytes.rfind_*` search builtins (D25). Every function that
+// reads or writes a byte slice or vector takes that subject as its last parameter (D-59).
 
 private pure def hex_nibble :: own ubyte -> i64u
 fn hex_nibble byte =

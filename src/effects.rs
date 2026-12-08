@@ -578,6 +578,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntLcm
         | IntCheckedGcd
         | IntCheckedLcm
+        | IntSelect
         // D25: a search reads only inside the bytes and returns `None` where nothing matches.
         | BytesFindByte
         | BytesFindByteFrom
@@ -692,6 +693,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | BytesStoreU32Be
         | BytesStoreU64Le
         | BytesStoreU64Be
+        | BytesCopyWithinRepeat
         // D20: the position and digit count are checked once against the slice length.
         | BytesWriteI64Ascii
         | BytesWriteU64Ascii
@@ -1190,6 +1192,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecExtendSlice
         | VecInsertSlice
         | VecExtendFromWithin
+        | BytesExtendRepeatWithin
         | ByteWriterWriteVecI64
         | ByteWriterWriteVecU64
         | ByteWriterWriteVecHex
