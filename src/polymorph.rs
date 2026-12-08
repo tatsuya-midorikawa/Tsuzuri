@@ -2661,6 +2661,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin.is_checksum()
+            && !(self.module == "Checksum" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the checksum primitives are private to the standard Checksum module; use Checksum.crc32, Checksum.crc32_update, Checksum.crc32c, Checksum.crc32c_update, Checksum.adler32, or Checksum.adler32_update instead",
+                span,
+            ));
+        }
         // A dyn value is built only where its type is known, so `Dyn.of` is never a value (A14 D9).
         if builtin == Builtin::DynOf && !std::mem::take(&mut self.dyn_callee) {
             return Err(Diagnostic::of(

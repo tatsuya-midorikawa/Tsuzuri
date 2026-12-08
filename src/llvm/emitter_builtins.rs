@@ -864,6 +864,20 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    pub(super) fn checksum_builtin(&mut self, builtin: Builtin) -> String {
+        let symbol = match builtin {
+            Builtin::ChecksumCrc32Update => "@tz.checksum.crc32",
+            Builtin::ChecksumCrc32cUpdate => "@tz.checksum.crc32c",
+            Builtin::ChecksumAdler32Update => "@tz.checksum.adler32",
+            _ => unreachable!("a Checksum builtin"),
+        };
+        let data = self.value("extractvalue %tz.array %arg1, 0");
+        let length = self.value("extractvalue %tz.array %arg1, 1");
+        self.value(format!(
+            "call i32 {symbol}(i32 %arg0, ptr {data}, i64 {length})"
+        ))
+    }
+
     fn append_byte_vec_tail(&mut self, target_ptr: &str, count: &str) -> (String, String) {
         let byte_ty = Type::Integer(8, false);
         let value = self.value(format!("load %tz.vec, ptr {target_ptr}"));

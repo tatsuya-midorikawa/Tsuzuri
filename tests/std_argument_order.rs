@@ -75,6 +75,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),
+    ("Checksum", subject(&["[]"])),
     // W25 Phase 2: only the opaque record `Iid`; the functions of `Com` are compiler built-ins.
     ("Com", SingleArgument),
     ("Complex", subject(&["Complex"])),

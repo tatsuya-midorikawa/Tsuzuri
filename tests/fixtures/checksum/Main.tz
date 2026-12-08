@@ -1,0 +1,17 @@
+// D21: Exercises every public function of `std/Checksum.tz` for IR / effect corpus coverage.
+
+@no_alloc @no_copy @no_trap @terminates
+pure def run_all :: ref [ubyte] -> ref [ubyte] -> i32u
+fn run_all a b =
+	let c1 = Checksum.crc32 a
+	let c2 = Checksum.crc32_update c1 b
+	let c_comb = Checksum.crc32_combine c1 (Checksum.crc32 b) b.length
+	let cc1 = Checksum.crc32c a
+	let cc2 = Checksum.crc32c_update cc1 b
+	let ad1 = Checksum.adler32 a
+	let ad2 = Checksum.adler32_update ad1 b
+	c2 ^^^ c_comb ^^^ cc2 ^^^ ad2
+
+let part1 = "1234"B
+let part2 = "56789"B
+run_all (ref part1) (ref part2)

@@ -11,6 +11,8 @@ mod byte_writer;
 mod bytes;
 #[path = "chars.rs"]
 mod chars;
+#[path = "checksum.rs"]
+mod checksum;
 pub(crate) mod common;
 #[path = "compact_strings.rs"]
 mod compact_strings;

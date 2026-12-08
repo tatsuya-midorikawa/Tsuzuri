@@ -2177,6 +2177,9 @@ mod tests {
             include_str!("runtime/sync.ll"),
             include_str!("runtime/task-wasm.ll"),
             include_str!("runtime/unicode.ll"),
+            include_str!("runtime/checksum_scalar.ll"),
+            include_str!("runtime/checksum_v128.ll"),
+            include_str!("runtime/checksum_cpu.ll"),
             include_str!("runtime/utf8string.ll"),
             include_str!("runtime/wasm.ll"),
         ];

@@ -29,6 +29,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Cbor", 4),
     ("Channel", 0),
     ("Char", 6),
+    ("Checksum", 7),
     // W25 Phase 2: only the opaque record `Iid`; the functions of `Com` are compiler built-ins.
     ("Com", 0),
     ("Complex", 32),

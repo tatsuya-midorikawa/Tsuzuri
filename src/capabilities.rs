@@ -511,7 +511,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 98] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 101] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -548,6 +548,10 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 98] = [
     "ByteWriter.__write_vec_hex",
     "ByteWriter.__write_vec_f64",
     "ByteWriter.__write_vec_f64_fixed",
+    // D21: checksum update primitives read only the borrowed byte slice they receive.
+    "Checksum.__crc32_update",
+    "Checksum.__crc32c_update",
+    "Checksum.__adler32_update",
     // D27: SIMD substring search reads only the borrowed strings it receives.
     "String.__find_from",
     "String.__rfind",

@@ -1613,6 +1613,22 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
   - 容量不足時はトラップせず `Result.Error BufferFull` を返し、`pos` を呼び出し前の位置へ復元します（ヒープ確保 0 回）。
 - **移植性**: SIMD スキャンは現行のポータブル 128-bit `Simd` 組み込み（`i8ux16`・`mask8x16`・`Simd.to_bitmask`・`Int.trailing_zeros`）と 16 バイト未満末尾スカラー処理で構成され、全 5 ネイティブホストおよび WebAssembly（`-O0`/`-O3`）で完全に同一の出力を生成します。
 
+### Checksum（ハードウェア加速チェックサム：CRC-32・CRC-32C・Adler-32）
+
+オプトインの予約モジュール `Checksum`（`std/Checksum.tz`、D21）は、アーカイブ・画像・通信・ストレージ形式で使用される IEEE 802.3 CRC-32（gzip・PNG・ZIP・Ethernet）、Castagnoli CRC-32C（iSCSI・RocksDB・Parquet・ext4）、および RFC 1950 Adler-32（zlib）を、ハードウェア命令による高速経路と全ターゲット共通の決定的なポータブル経路で提供します。バイト列を読むすべての関数は D-59 に従い `data: ref [ubyte]` を最後の引数に取ります。
+
+- **IEEE 802.3 CRC-32（反射多項式 `0xEDB88320`、初期値 `0i32u`、前後ビット反転込み）**:
+  - `Checksum.crc32 :: ref [ubyte] -> i32u`（空入力 `""B` は `0i32u`、`"123456789"B` は `0xCBF43926i32u`）。
+  - `Checksum.crc32_update :: own i32u -> ref [ubyte] -> i32u`（任意チャンク境界での逐次更新）。
+  - `Checksum.crc32_combine :: own i32u -> own i32u -> own i64 -> i32u`（`crc1 = crc32 a`・`crc2 = crc32 b`・`len2 = b.length` から元データ再走査なしに $O(\log \text{len2})$ で `crc32 (a ++ b)` を算出、`len2 <= 0` では `crc1`）。
+- **Castagnoli CRC-32C（反射多項式 `0x82F63B78`、初期値 `0i32u`、前後ビット反転込み）**:
+  - `Checksum.crc32c :: ref [ubyte] -> i32u`（空入力 `""B` は `0i32u`、`"123456789"B` は `0xE3069283i32u`）。
+  - `Checksum.crc32c_update :: own i32u -> ref [ubyte] -> i32u`。
+- **RFC 1950 Adler-32（法 `65521`、初期値 `1i32u`）**:
+  - `Checksum.adler32 :: ref [ubyte] -> i32u`（空入力 `""B` は `1i32u`、`"123456789"B` は `0x091E01DEi32u`）。
+  - `Checksum.adler32_update :: own i32u -> ref [ubyte] -> i32u`。
+- **効果と決定性**: 7 関数すべてが `pure` かつ `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` を満たします。`x86_64`（`pclmulqdq` / `vpclmulqdq` 64 バイト折りたたみ＋SSE4.2 `crc32q`＋AVX2/SSE4.2 ベクトル Adler-32）、`aarch64`（ARMv8 `pmull` 64 バイト折りたたみ＋`crc32x`/`crc32cx`＋NEON ベクトル Adler-32）、および非対応環境・WebAssembly（Slice-by-8 テーブルおよび `simd128`/スカラー Adler-32）のいずれの経路・最適化段階（`-O0`/`-O3`）・チャンク分割でもビット単位で 100% 同一の `i32u` を返します。
+
 ### 標準コレクションの計算量
 
 計算量は 1 回の呼び出しの最悪の時間で、コールバックの呼び出し・`Eq.eq`・`Ord.lt`・`Hash.hash`・要素 1 つの `Copy` の複製をそれぞれ $O(1)$ と数えます（入れ子のコレクションを持つ要素の複製は、その大きさの分かかります）。`n` は主な入力の要素数、`m` はもう 1 つの入力の要素数、`k` は結果の要素数です（結果が入れ子のコレクションなら入れ子の要素もすべて数え、`with_capacity` などの容量を指定する関数では確保する容量、`longest_probe` では表の大きさです）。`Seq` を返す関数は `Seq` を返すまでの時間で、取り出しは 1 要素ごとに $O(1)$ です。規則は [構造化タグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/doc-comments.md) にあります。表は `std/` の `@complexity` から `node scripts/gen-docs.mjs` が作ります。平均・償却の値は、キーのハッシュが一様に分散するときのものです。`Hash.hash` や `Eq.eq` のコスト（例えば長い文字列キーの比較）は含みません。組み込みの操作（`Vec.push`・`Array.write`・`List.cons` など）は、各モジュールのページの手書きの表にあります。`String` の `n` は `text` のコード単位数、`m` は `needle`・`separator`・`prefix`・`suffix` のコード単位数です。

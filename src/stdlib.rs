@@ -131,6 +131,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &["Bytes"],
     },
     OptIn {
+        module: "Checksum",
+        names: &["Checksum"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "Gen",
         names: &["Gen", "Arbitrary"],
         aliases: &[],

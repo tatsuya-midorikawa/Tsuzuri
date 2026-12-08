@@ -19,6 +19,7 @@ pub static SOURCES: &[(&str, &str)] = &[
     ),
     ("std/Bytes.tz", include_str!("../../../std/Bytes.tz")),
     ("std/Cbor.tz", include_str!("../../../std/Cbor.tz")),
+    ("std/Checksum.tz", include_str!("../../../std/Checksum.tz")),
     (
         "std/DataChannel.tz",
         include_str!("../../../std/DataChannel.tz"),
@@ -182,6 +183,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Bool",
     // D31: zero-allocation in-memory byte writer and SIMD HTML/JSON/URL escaping.
     "ByteWriter",
+    // D21: hardware-accelerated and portable CRC-32, CRC-32C, and Adler-32 checksums.
+    "Checksum",
     "Map",
     "Set",
     "HashMap",
