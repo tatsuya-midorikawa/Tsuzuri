@@ -718,13 +718,9 @@ impl<'a> Walk<'a, '_> {
         for (array, _) in &self.facts.min_lengths {
             arrays.insert(array.clone());
         }
-        for &local in self.facts.lengths.keys() {
-            let target = Target {
-                local,
-                fields: Vec::new(),
-            };
-            if self.facts.length_stable(&target) {
-                arrays.insert(target);
+        for target in self.facts.lengths.keys() {
+            if self.facts.length_stable(target) {
+                arrays.insert(target.clone());
             }
         }
         arrays.into_iter().collect()
@@ -1370,10 +1366,18 @@ impl<'a> Walk<'a, '_> {
         if self.facts.local_proof(array, index) {
             return true;
         }
-        let Some(target) = self.facts.array_target(array) else {
-            return false;
-        };
-        self.proves_target(&target, index)
+        if let Some(target) = self.facts.array_target(array) {
+            return self.proves_target(&target, index);
+        }
+        if let Some(length) = direct_literal_length(array)
+            && length > 0
+        {
+            return self
+                .facts
+                .interval(self.module, index)
+                .is_some_and(|values| values.low >= 0 && values.high < i128::from(length));
+        }
+        false
     }
 
     fn proves_target(&mut self, target: &Target, index: &TypedExpr) -> bool {
