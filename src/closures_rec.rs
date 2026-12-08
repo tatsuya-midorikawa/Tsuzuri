@@ -50,11 +50,26 @@ impl Captured {
 
     /// What a closure's environment takes where the group is bound: the value, or a borrow of the
     /// local.
-    fn at_binding(&self, span: Span) -> TypedExpr {
-        let value = TypedExpr {
-            kind: TypedExprKind::Local(self.local.id),
-            ty: self.local.ty.clone(),
-            span,
+    fn at_binding(&self, span: Span, frame_locals: &BTreeMap<usize, Type>) -> TypedExpr {
+        let value = if let Some(frame_ty @ Type::Reference(inner, true)) =
+            frame_locals.get(&self.local.id)
+            && inner.as_ref() == &self.local.ty
+        {
+            TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(self.local.id),
+                    ty: frame_ty.clone(),
+                    span,
+                })),
+                ty: self.local.ty.clone(),
+                span,
+            }
+        } else {
+            TypedExpr {
+                kind: TypedExprKind::Local(self.local.id),
+                ty: self.local.ty.clone(),
+                span,
+            }
         };
         if !self.borrowed {
             return value;
@@ -406,10 +421,17 @@ fn lower_group(
             continue;
         };
         let mut body = std::mem::replace(&mut **body, TypedExpr::error(span));
+        let inner_frame: BTreeMap<usize, Type> = functions[first + position]
+            .parameters
+            .iter()
+            .map(|p| (p.id, p.ty.clone()))
+            .collect();
+        let outer_frame = std::mem::replace(&mut generated.frame_locals, inner_frame);
         let frame = generated.recursive.new_frame(direct.clone());
         let outer = std::mem::replace(&mut generated.recursive.frame, frame);
         let lowered = lower_expression(&mut body, functions, types, generated, origin);
         generated.recursive.frame = outer;
+        generated.frame_locals = outer_frame;
         lowered?;
         for capture in captured.iter().filter(|capture| capture.borrowed) {
             if capture.local.ty.is_copy(types) {
@@ -442,7 +464,7 @@ fn lower_group(
             first + position,
             captured
                 .iter()
-                .map(|capture| capture.at_binding(span))
+                .map(|capture| capture.at_binding(span, &generated.frame_locals))
                 .collect(),
         );
     }

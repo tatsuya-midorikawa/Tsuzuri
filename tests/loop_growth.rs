@@ -594,11 +594,15 @@ fn the_margins_fail_at_their_fractions() {
     );
 }
 
-#[test]
-fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops() {
+fn check_settling_loops_corpus_shard(shard: usize, shard_count: usize) {
     type CorpusOutcome = (usize, Option<SettledLoopGrowth>, Option<String>);
     let started = Instant::now();
-    let items = collect_corpus();
+    let all_items = collect_corpus();
+    let items: Vec<_> = all_items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, item)| (i % shard_count == shard).then_some(item))
+        .collect();
     let total = items.len();
     let results: std::sync::Mutex<Vec<CorpusOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(total));
@@ -674,7 +678,8 @@ fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops() {
         None => format!("{} (<none>)", metric.value),
     };
     eprintln!(
-        "A35 corpus ({analyzed}/{total} accepted in {:.2}s): faster={} / {}, growing={} / {}, growing_large={} / {} (>{} loans), state={} / {}, iterations={}",
+        "A35 corpus {}/{shard_count} ({analyzed}/{total} accepted in {:.2}s): faster={} / {}, growing={} / {}, growing_large={} / {} (>{} loans), state={} / {}, iterations={}",
+        shard + 1,
         started.elapsed().as_secs_f64(),
         describe(&merged.faster),
         limits.faster,
@@ -691,4 +696,24 @@ fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops() {
     if let Err(message) = check_margins(&merged, limits) {
         panic!("{message}");
     }
+}
+
+#[test]
+fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_1_of_4() {
+    check_settling_loops_corpus_shard(0, 4);
+}
+
+#[test]
+fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_2_of_4() {
+    check_settling_loops_corpus_shard(1, 4);
+}
+
+#[test]
+fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_3_of_4() {
+    check_settling_loops_corpus_shard(2, 4);
+}
+
+#[test]
+fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_4_of_4() {
+    check_settling_loops_corpus_shard(3, 4);
 }

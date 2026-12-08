@@ -1,0 +1,9 @@
+def keep_cb :: own (unit -> unit) -> (unit -> unit) = \f -> f
+
+let mut x = 1
+let g = keep_cb (\() -> { x = x + 1 })
+g ()
+x
+
+// rule: OWN-036
+// expect: check-error E1005 line=4 kind=capture_exclusive_in_reusable_function

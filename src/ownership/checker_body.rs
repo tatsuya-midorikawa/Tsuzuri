@@ -98,7 +98,13 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.held.push(result.clone());
         for (index, argument) in arguments.iter().enumerate() {
             let mark = self.events.as_ref().map_or(0, |events| events.len());
+            if self.facts.serial_callbacks[id]
+                .contains(&(self.module.functions[id].capture_count + index))
+            {
+                self.approved_exclusive_callback = true;
+            }
             let value = self.eval(argument, Use::Consume, &during)?;
+            self.approved_exclusive_callback = false;
             self.event_targets(mark, argument.span, callee);
             if !self.facts.temporary(id, index) {
                 result.absorb(&value);
@@ -652,10 +658,26 @@ impl<'a, 'run> Checker<'a, 'run> {
         let region_sources = contract.result;
         let result_target = contract.slots.is_some_and(|slots| slots.result_target);
         let slots = self.slots(&result, &body.ty);
+        let exclusive_capture_roots: BTreeSet<usize> = parameters
+            .clone()
+            .take(contract.captures)
+            .filter(|parameter| matches!(parameter.ty, Type::Reference(_, true)))
+            .map(|parameter| usize::MAX - parameter.id)
+            .collect();
         for id in &result.loans {
             let place = &self.loans[*id].place;
             if self.reported.contains(&place.root) {
                 continue;
+            }
+            if exclusive_capture_roots.contains(&place.root) {
+                return Err(error(
+                    DiagnosticKind::BorrowOutlivesBlock,
+                    "a callback that captures an exclusive borrow cannot return a value that borrows from that exclusive capture; a later invocation could replace or mutate the target while the returned borrow is still live",
+                    body.span,
+                )
+                .with_help(
+                    "clone or copy the value inside the callback before returning it, or return a borrow from a callback parameter instead",
+                ));
             }
             // Static data lives for the whole run, so a result may borrow it (D11 Phase 2); a
             // task's result still holds no borrow.
@@ -704,6 +726,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                         DiagnosticKind::ResultRegionMismatch,
                         "returned borrow does not match the declared result region; return a borrow from an input with that region",
                         body.span,
+                    ));
+                }
+            }
+        }
+        if !exclusive_capture_roots.is_empty() {
+            for id in &self.state.kept_elsewhere {
+                let root = self.loans[*id].place.root;
+                if !self.reported.contains(&root) && exclusive_capture_roots.contains(&root) {
+                    return Err(error(
+                        DiagnosticKind::BorrowOutlivesBlock,
+                        "a callback that captures an exclusive borrow cannot store a borrow of that exclusive capture outside the callback; a later invocation could replace or mutate the target while the stored borrow is still live",
+                        self.loans[*id].span,
                     ));
                 }
             }
@@ -6534,6 +6568,45 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(value)
     }
 
+    pub(in crate::ownership) fn is_serial_callback_slot(
+        &self,
+        mut callee: &TypedExpr,
+        index: usize,
+        total_args: usize,
+    ) -> bool {
+        while let E::Cast(inner) = &callee.kind {
+            callee = inner;
+        }
+        match &callee.kind {
+            E::Function(crate::check::FunctionRef::User(cid)) | E::GenericFunction(cid, _) => {
+                self.module.functions.get(*cid).is_some_and(|target| {
+                    let arity = target.parameters.len() - target.capture_count;
+                    total_args == arity
+                        && self.facts.serial_callbacks[*cid]
+                            .contains(&(target.capture_count + index))
+                })
+            }
+            E::Function(crate::check::FunctionRef::Builtin(instance)) => {
+                let arity = instance.builtin.scheme().parameters.len();
+                total_args == arity
+                    && crate::check::scoped_serial_builtin_callback_params(instance.builtin)
+                        .contains(&index)
+            }
+            _ => false,
+        }
+    }
+
+    fn reject_exclusive_capture(&self, ty: &Type, span: Span) -> Diagnostic {
+        Diagnostic::of(
+            DiagnosticKind::CaptureExclusiveInReusableFunction,
+            format!(
+                "cannot capture {} in a reusable function; exclusive borrows can only be captured by synchronous, non-escaping, serial callbacks",
+                ty.display(&self.module.types())
+            ),
+            span,
+        )
+    }
+
     pub(in crate::ownership) fn eval(
         &mut self,
         expression: &TypedExpr,
@@ -6546,7 +6619,9 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.tail_bound = bound;
         let reserve_mut = std::mem::take(&mut self.reserving_mut_arg);
         self.reserving_borrow = reserve_mut;
-        let value = match expression.kind {
+        let approved_callback = std::mem::take(&mut self.approved_exclusive_callback);
+        let piped_call = std::mem::take(&mut self.piped_call_arg);
+        let value = match &expression.kind {
             E::While { .. } | E::ForRange { .. } | E::ForEach { .. } | E::Match { .. } => {
                 self.reserving_borrow = false;
                 self.eval_control(expression, live)
@@ -6557,16 +6632,41 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::Call(..) => {
                 self.reserving_borrow = false;
+                self.call_has_piped = piped_call;
                 self.eval_call(expression, live)
             }
-            E::Lambda { .. } => {
+            E::Lambda { captures, .. } => {
                 self.reserving_borrow = false;
+                if !approved_callback
+                    && let Some(cap) = captures
+                        .iter()
+                        .find(|c| matches!(c.ty, Type::Reference(_, true)))
+                {
+                    return Err(self.reject_exclusive_capture(&cap.ty, expression.span));
+                }
                 self.eval_lambda(expression, live)
+            }
+            E::Closure(cid, _) => {
+                if !approved_callback
+                    && let Some(func) = self.module.functions.get(*cid)
+                    && let Some(cap) = func.parameters[..func.capture_count]
+                        .iter()
+                        .find(|c| matches!(c.ty, Type::Reference(_, true)))
+                {
+                    return Err(self.reject_exclusive_capture(&cap.ty, expression.span));
+                }
+                self.eval_value(expression, usage, live)
+            }
+            E::BorrowOperand(_) | E::Cast(_) => {
+                self.approved_exclusive_callback = approved_callback;
+                self.eval_value(expression, usage, live)
             }
             _ => self.eval_value(expression, usage, live),
         }?;
         self.bound_next = false;
         self.reserving_borrow = false;
+        self.approved_exclusive_callback = false;
+        self.piped_call_arg = false;
         if self.dropped.is_some() && !value.loans.is_empty() && self.drop_runs(&expression.ty) {
             let dropped = self.dropped.as_mut().expect("checked above");
             dropped.extend(&value.loans);
@@ -8852,9 +8952,11 @@ impl<'a, 'run> Checker<'a, 'run> {
         expression: &TypedExpr,
         live: &BTreeSet<usize>,
     ) -> Result<Value, Diagnostic> {
+        let has_piped = std::mem::take(&mut self.call_has_piped);
         let E::Call(callee, arguments) = &expression.kind else {
             unreachable!("eval dispatches calls here")
         };
+        let total_call_args = arguments.len() + usize::from(has_piped);
         let mut during = live.clone();
         uses(expression, &mut during);
         let mut result = Value::default();
@@ -9014,10 +9116,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.just_reserved.clear();
                     self.reserving_mut_arg = true;
                 }
+                if self.is_serial_callback_slot(callee, index, total_call_args) {
+                    self.approved_exclusive_callback = true;
+                }
                 // A31: an argument that the callee may drop, and the temporaries of the argument,
                 // are reported at the call.
                 let site = self.drop_site.replace(expression.span);
                 let value = self.eval(argument, Use::Consume, &during);
+                self.approved_exclusive_callback = false;
                 self.drop_site = site;
                 self.reserving_mut_arg = false;
                 let newly_reserved = if try_reserve {
@@ -9468,25 +9574,96 @@ impl<'a, 'run> Checker<'a, 'run> {
             unreachable!("eval dispatches lambdas here")
         };
         let types = self.module.types();
+        let span_key = (
+            expression.span.source,
+            expression.span.start,
+            expression.span.end,
+        );
         for capture in captures {
-            let value = TypedExpr {
-                kind: E::Local(capture.id),
-                ty: capture.ty.clone(),
-                span: expression.span,
-            };
-            // A `let rec` function holds a shared borrow of what it captures, unless the capture
-            // copies for free or is a function value, which the lowering expands (B09). So the
-            // functions of a group can capture one value, and none of them moves it.
-            let value = if recursive.is_empty()
-                || matches!(capture.ty, Type::Function(..))
-                || (capture.ty.is_copy(&types) && !capture.ty.needs_drop(&types))
-            {
-                value
+            let value = if let Type::Reference(inner, true) = &capture.ty {
+                if let Type::ArrayView(element) = inner.as_ref() {
+                    let deref_place = TypedExpr {
+                        kind: E::Dereference(Box::new(TypedExpr {
+                            kind: E::Local(capture.id),
+                            ty: capture.ty.clone(),
+                            span: expression.span,
+                        })),
+                        ty: Type::Array(element.clone()),
+                        span: expression.span,
+                    };
+                    TypedExpr {
+                        ty: capture.ty.clone(),
+                        kind: E::Slice {
+                            value: Box::new(deref_place),
+                            start: None,
+                            end: None,
+                        },
+                        span: expression.span,
+                    }
+                } else {
+                    let place = if self
+                        .module
+                        .compound_assigns
+                        .exclusive_capture_borrows
+                        .contains(&(span_key, capture.id))
+                    {
+                        TypedExpr {
+                            kind: E::Local(capture.id),
+                            ty: (**inner).clone(),
+                            span: expression.span,
+                        }
+                    } else {
+                        TypedExpr {
+                            kind: E::Dereference(Box::new(TypedExpr {
+                                kind: E::Local(capture.id),
+                                ty: capture.ty.clone(),
+                                span: expression.span,
+                            })),
+                            ty: (**inner).clone(),
+                            span: expression.span,
+                        }
+                    };
+                    TypedExpr {
+                        ty: capture.ty.clone(),
+                        kind: E::Borrow(Box::new(place), true),
+                        span: expression.span,
+                    }
+                }
             } else {
-                TypedExpr {
-                    ty: Type::Reference(Box::new(capture.ty.clone()), false),
-                    kind: E::Borrow(Box::new(value), false),
-                    span: expression.span,
+                let local_expr = if let Some(decl) = self.declarations.get(&capture.id)
+                    && let Type::Reference(inner, true) = &decl.ty
+                    && inner.as_ref() == &capture.ty
+                {
+                    TypedExpr {
+                        kind: E::Dereference(Box::new(TypedExpr {
+                            kind: E::Local(capture.id),
+                            ty: decl.ty.clone(),
+                            span: expression.span,
+                        })),
+                        ty: capture.ty.clone(),
+                        span: expression.span,
+                    }
+                } else {
+                    TypedExpr {
+                        kind: E::Local(capture.id),
+                        ty: capture.ty.clone(),
+                        span: expression.span,
+                    }
+                };
+                // A `let rec` function holds a shared borrow of what it captures, unless the capture
+                // copies for free or is a function value, which the lowering expands (B09). So the
+                // functions of a group can capture one value, and none of them moves it.
+                if recursive.is_empty()
+                    || matches!(capture.ty, Type::Function(..))
+                    || (capture.ty.is_copy(&types) && !capture.ty.needs_drop(&types))
+                {
+                    local_expr
+                } else {
+                    TypedExpr {
+                        ty: Type::Reference(Box::new(capture.ty.clone()), false),
+                        kind: E::Borrow(Box::new(local_expr), false),
+                        span: expression.span,
+                    }
                 }
             };
             let value = self.eval(&value, Use::Consume, during)?;
@@ -10284,7 +10461,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                     usage
                 };
                 let mark = self.events.as_ref().map_or(0, |events| events.len());
+                if *operator == BinaryOp::Pipe {
+                    let (pipe_callee, pipe_args) = piped_application(right);
+                    if self.is_serial_callback_slot(
+                        pipe_callee,
+                        pipe_args.len(),
+                        pipe_args.len() + 1,
+                    ) {
+                        self.approved_exclusive_callback = true;
+                    }
+                }
                 let value = self.eval(left, left_usage, &during)?;
+                self.approved_exclusive_callback = false;
                 if *operator == BinaryOp::Pipe {
                     // `text |> consume` gives its argument to `consume`, as `consume text` does.
                     self.event_targets(mark, left.span, right);
@@ -10334,7 +10522,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else {
                     // A31: a function value read from a place is called where it is.
                     self.bound_next = Self::is_place(right);
-                    self.eval(right, right_usage, &during)?
+                    if *operator == BinaryOp::Pipe && matches!(right.kind, E::Call(..)) {
+                        self.piped_call_arg = true;
+                    }
+                    let res = self.eval(right, right_usage, &during);
+                    self.piped_call_arg = false;
+                    res?
                 };
                 self.held.pop();
                 if *operator == BinaryOp::Pipe && !owned_function && self.tracks_stores() {
@@ -10481,7 +10674,10 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::NewArray(length, initializer) | E::NewList(length, initializer) => {
                 self.eval(length, Use::Consume, &during)?;
-                let value = self.eval(initializer, Use::Consume, &during)?;
+                self.approved_exclusive_callback = true;
+                let value_res = self.eval(initializer, Use::Consume, &during);
+                self.approved_exclusive_callback = false;
+                let value = value_res?;
                 // A31: the initializer runs with each index.
                 if self.tracks_stores() {
                     let function = Arg::of(Some(initializer), value.clone());

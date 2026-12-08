@@ -28,6 +28,8 @@ impl Checker<'_> {
         kind: LambdaKind,
         recursive: &[Local],
     ) -> Result<TypedExpr, Diagnostic> {
+        let scoped =
+            std::mem::take(&mut self.scoped_callback_lambda) && kind == LambdaKind::Function;
         if kind == LambdaKind::Owned && names.len() != 1 {
             return Err(Diagnostic::of(
                 DiagnosticKind::OwnedFunctionParameterCount,
@@ -95,7 +97,9 @@ impl Checker<'_> {
         self.normal_loop_depth = outer_loop_depth;
         let body = body?;
         self.scopes.pop();
-        self.group_lambda(parameters, body, &outer, expected, span, kind, recursive)
+        self.group_lambda(
+            parameters, body, &outer, expected, span, kind, recursive, scoped,
+        )
     }
 
     /// Whether a parameter of type `ref inner` (`parameter`) that a convention would read through
@@ -233,7 +237,7 @@ impl Checker<'_> {
         span: Span,
         kind: LambdaKind,
     ) -> Result<TypedExpr, Diagnostic> {
-        self.group_lambda(parameters, body, outer, expected, span, kind, &[])
+        self.group_lambda(parameters, body, outer, expected, span, kind, &[], false)
     }
 
     /// The lambda of the function `parameters -> body`, with the captures it takes from `outer`;
@@ -242,24 +246,63 @@ impl Checker<'_> {
     fn group_lambda(
         &mut self,
         parameters: Vec<Local>,
-        body: TypedExpr,
+        mut body: TypedExpr,
         outer: &BTreeMap<usize, Local>,
         expected: Option<&Type>,
         span: Span,
         kind: LambdaKind,
         recursive: &[Local],
+        scoped: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let task = kind == LambdaKind::Once;
+        let pure = !task && expected.is_some_and(|ty| ty.function_purity() == Some(true));
+        let scoped = scoped && !pure && recursive.is_empty();
+        let mut mut_borrowed: BTreeMap<usize, Type> = BTreeMap::new();
+        if scoped {
+            let mut candidates = BTreeMap::new();
+            for (&id, local) in outer {
+                if local.mutable {
+                    let resolved = self.inference.resolve(&local.ty);
+                    if !matches!(resolved, Type::Reference(_, true)) {
+                        candidates.insert(id, resolved);
+                    }
+                }
+            }
+            if !candidates.is_empty() {
+                mut_borrowed = mutated_outer_locals(&body, &candidates);
+                if !mut_borrowed.is_empty() {
+                    let nested_spans = nested_lambda_spans(&body);
+                    if !nested_spans.is_empty() {
+                        self.exclusive_capture_borrows.retain(|(k, lid)| {
+                            !(mut_borrowed.contains_key(lid) && nested_spans.contains(k))
+                        });
+                    }
+                    rewrite_mut_borrowed_locals(&mut body, &mut_borrowed);
+                }
+            }
+        }
         let mut used = Vec::new();
         free_locals(&body, &mut used);
         let mut captures = Vec::new();
+        let mut has_exclusive_capture = false;
+        let span_key = (span.source, span.start, span.end);
         for id in used.iter().enumerate().flat_map(|(word, &bits)| {
             (0..64).filter_map(move |bit| (bits & (1u64 << bit) != 0).then_some(word * 64 + bit))
         }) {
             if let Some(local) = outer.get(&id) {
                 let mut capture = local.clone();
-                capture.ty = self.inference.resolve(&capture.ty);
+                if let Some(orig_ty) = mut_borrowed.get(&id) {
+                    capture.ty = Type::Reference(Box::new(orig_ty.clone()), true);
+                    self.exclusive_capture_borrows.push((span_key, id));
+                } else {
+                    capture.ty = self.inference.resolve(&capture.ty);
+                }
                 capture.mutable = false;
+                if scoped && matches!(capture.ty, Type::Reference(_, true)) {
+                    has_exclusive_capture = true;
+                    captures.push(capture);
+                    continue;
+                }
                 let class = if kind == LambdaKind::Function {
                     "Capture"
                 } else {
@@ -285,11 +328,13 @@ impl Checker<'_> {
                 captures.push(capture);
             }
         }
+        if has_exclusive_capture {
+            self.scoped_exclusive_lambdas.push(span_key);
+        }
         let ty = if task {
             self.require("Send", body.ty.clone(), body.span)?;
             Type::Once(Box::new(body.ty.clone()))
         } else {
-            let pure = expected.is_some_and(|ty| ty.function_purity() == Some(true));
             self.pure_values |= pure;
             Type::function_with_conventions(
                 parameters
@@ -386,6 +431,175 @@ struct Generated {
     cases: BTreeMap<(usize, usize, Box<[Type]>), usize>,
     /// The `let rec` functions of the function being lowered (B09).
     recursive: letrec::State,
+    exclusive_capture_borrows: BTreeSet<(CompoundSpanKey, usize)>,
+    /// Parameter `id -> ty` map of the function or lifted lambda currently being lowered, so
+    /// nested lambdas / `let rec` groups reading a `let mut` promoted to `ref mut T` dereference it.
+    frame_locals: BTreeMap<usize, Type>,
+}
+
+fn mutated_outer_locals(
+    body: &TypedExpr,
+    candidates: &BTreeMap<usize, Type>,
+) -> BTreeMap<usize, Type> {
+    fn direct_root(mut place: &TypedExpr) -> Option<usize> {
+        loop {
+            match &place.kind {
+                TypedExprKind::Local(id) => return Some(*id),
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::Index(inner, _)
+                | TypedExprKind::ListTail(inner, _)
+                | TypedExprKind::UnionPayload { value: inner, .. } => place = inner,
+                TypedExprKind::Dereference(inner) => match &inner.kind {
+                    TypedExprKind::Borrow(target, true) => place = target,
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        match &expr.kind {
+            TypedExprKind::Assign(place, _) | TypedExprKind::Borrow(place, true) => {
+                if let Some(id) = direct_root(place)
+                    && let Some(ty) = candidates.get(&id)
+                {
+                    found.insert(id, ty.clone());
+                }
+            }
+            TypedExprKind::Slice { value: place, .. } if expr.ty.is_view() => {
+                if let Some(id) = direct_root(place)
+                    && let Some(ty) = candidates.get(&id)
+                {
+                    found.insert(id, ty.clone());
+                }
+            }
+            TypedExprKind::BorrowOperand(place) if matches!(expr.ty, Type::Reference(_, true)) => {
+                if let Some(id) = direct_root(place)
+                    && let Some(ty) = candidates.get(&id)
+                {
+                    found.insert(id, ty.clone());
+                }
+            }
+            TypedExprKind::Lambda { captures, .. } => {
+                for cap in captures {
+                    if matches!(cap.ty, Type::Reference(_, true))
+                        && let Some(ty) = candidates.get(&cap.id)
+                    {
+                        found.insert(cap.id, ty.clone());
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        pending.extend(expr.children());
+    }
+    found
+}
+
+fn nested_lambda_spans(body: &TypedExpr) -> BTreeSet<CompoundSpanKey> {
+    let mut spans = BTreeSet::new();
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        if matches!(expr.kind, TypedExprKind::Lambda { .. }) {
+            spans.insert((expr.span.source, expr.span.start, expr.span.end));
+        }
+        pending.extend(expr.children());
+    }
+    spans
+}
+
+fn rewrite_mut_borrowed_locals(body: &mut TypedExpr, borrowed: &BTreeMap<usize, Type>) {
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        if matches!(expr.kind, TypedExprKind::Lambda { .. }) {
+            continue;
+        }
+        if let TypedExprKind::Local(id) = expr.kind
+            && let Some(orig_ty) = borrowed.get(&id)
+        {
+            let span = expr.span;
+            expr.kind = TypedExprKind::Dereference(Box::new(TypedExpr {
+                kind: TypedExprKind::Local(id),
+                ty: Type::Reference(Box::new(orig_ty.clone()), true),
+                span,
+            }));
+            continue;
+        }
+        let _ = expr.try_for_each_child_mut(&mut |child| {
+            pending.push(child);
+            Ok(())
+        });
+    }
+}
+
+fn capture_argument(
+    local: &Local,
+    lambda_span: Span,
+    exclusive_borrows: &BTreeSet<(CompoundSpanKey, usize)>,
+    frame_locals: &BTreeMap<usize, Type>,
+) -> TypedExpr {
+    if let Type::Reference(inner, true) = &local.ty {
+        if let Type::ArrayView(element) = inner.as_ref() {
+            let deref_place = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(local.id),
+                    ty: local.ty.clone(),
+                    span: lambda_span,
+                })),
+                ty: Type::Array(element.clone()),
+                span: lambda_span,
+            };
+            return TypedExpr {
+                ty: local.ty.clone(),
+                kind: TypedExprKind::Slice {
+                    value: Box::new(deref_place),
+                    start: None,
+                    end: None,
+                },
+                span: lambda_span,
+            };
+        }
+        let span_key = (lambda_span.source, lambda_span.start, lambda_span.end);
+        let place = if exclusive_borrows.contains(&(span_key, local.id)) {
+            TypedExpr {
+                kind: TypedExprKind::Local(local.id),
+                ty: (**inner).clone(),
+                span: lambda_span,
+            }
+        } else {
+            TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(local.id),
+                    ty: local.ty.clone(),
+                    span: lambda_span,
+                })),
+                ty: (**inner).clone(),
+                span: lambda_span,
+            }
+        };
+        return TypedExpr {
+            ty: local.ty.clone(),
+            kind: TypedExprKind::Borrow(Box::new(place), true),
+            span: lambda_span,
+        };
+    }
+    if let Some(frame_ty @ Type::Reference(inner, true)) = frame_locals.get(&local.id)
+        && inner.as_ref() == &local.ty
+    {
+        return TypedExpr {
+            ty: local.ty.clone(),
+            kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                kind: TypedExprKind::Local(local.id),
+                ty: frame_ty.clone(),
+                span: lambda_span,
+            })),
+            span: lambda_span,
+        };
+    }
+    local_value(local)
 }
 
 pub(super) struct SavedClosures {
@@ -401,7 +615,10 @@ pub(super) fn lower_saving(
     mut module: CheckedModule,
     save: Option<&mut Option<SavedClosures>>,
 ) -> Result<CheckedModule, Diagnostic> {
-    let mut generated = Generated::default();
+    let mut generated = Generated {
+        exclusive_capture_borrows: module.compound_assigns.exclusive_capture_borrows.clone(),
+        ..Generated::default()
+    };
     let original_count = module.functions.len();
     let mut lambda_ids = if save.is_some() {
         Vec::with_capacity(original_count)
@@ -417,6 +634,11 @@ pub(super) fn lower_saving(
             records: &module.records,
             unions: &module.unions,
         };
+        generated.frame_locals = module.functions[id]
+            .parameters
+            .iter()
+            .map(|p| (p.id, p.ty.clone()))
+            .collect();
         generated.recursive.start(&body);
         lower_expression(
             &mut body,
@@ -511,6 +733,7 @@ pub(super) fn relower_function_in_place(
     spec_id: usize,
     function: &mut CheckedFunction,
     types: &TypeContext<'_>,
+    exclusive_borrows: &BTreeSet<(CompoundSpanKey, usize)>,
 ) -> Option<Vec<(usize, CheckedFunction)>> {
     if saved.has_export_bridges
         || (function.exported && matches!(function.signature.result, Type::Function(..)))
@@ -521,6 +744,7 @@ pub(super) fn relower_function_in_place(
     let mut cursor = 0usize;
     let mut lifted = Vec::with_capacity(expected_ids.len());
     let origin = function.origin.generated(spec_id);
+    #[allow(clippy::too_many_arguments)]
     fn walk_relower(
         expression: &mut TypedExpr,
         saved: &SavedClosures,
@@ -529,6 +753,8 @@ pub(super) fn relower_function_in_place(
         lifted: &mut Vec<(usize, CheckedFunction)>,
         types: &TypeContext<'_>,
         origin: FunctionOrigin,
+        exclusive_borrows: &BTreeSet<(CompoundSpanKey, usize)>,
+        frame_locals: &BTreeMap<usize, Type>,
     ) -> Option<()> {
         use TypedExprKind::*;
         if letrec::involves(expression) {
@@ -542,7 +768,22 @@ pub(super) fn relower_function_in_place(
                 owned,
                 ..
             } => {
-                walk_relower(body, saved, expected_ids, cursor, lifted, types, origin)?;
+                let inner_frame: BTreeMap<usize, Type> = captures
+                    .iter()
+                    .chain(parameters.iter())
+                    .map(|l| (l.id, l.ty.clone()))
+                    .collect();
+                walk_relower(
+                    body,
+                    saved,
+                    expected_ids,
+                    cursor,
+                    lifted,
+                    types,
+                    origin,
+                    exclusive_borrows,
+                    &inner_frame,
+                )?;
                 if *owned {
                     for capture in captures.iter() {
                         if !capture.ty.is_copy(types)
@@ -589,7 +830,14 @@ pub(super) fn relower_function_in_place(
                         contracts: Default::default(),
                     },
                 ));
-                expression.kind = Closure(id, captures.iter().map(local_value).collect());
+                let span = expression.span;
+                expression.kind = Closure(
+                    id,
+                    captures
+                        .iter()
+                        .map(|c| capture_argument(c, span, exclusive_borrows, frame_locals))
+                        .collect(),
+                );
             }
             Function(FunctionRef::Builtin(instance)) => {
                 let &id = saved
@@ -616,7 +864,17 @@ pub(super) fn relower_function_in_place(
                 ) =>
             {
                 for argument in arguments {
-                    walk_relower(argument, saved, expected_ids, cursor, lifted, types, origin)?;
+                    walk_relower(
+                        argument,
+                        saved,
+                        expected_ids,
+                        cursor,
+                        lifted,
+                        types,
+                        origin,
+                        exclusive_borrows,
+                        frame_locals,
+                    )?;
                 }
             }
             Call(callee, arguments)
@@ -632,7 +890,17 @@ pub(super) fn relower_function_in_place(
                         inner = sub;
                     }
                     if !matches!(inner.kind, Function(FunctionRef::User(_))) {
-                        walk_relower(argument, saved, expected_ids, cursor, lifted, types, origin)?;
+                        walk_relower(
+                            argument,
+                            saved,
+                            expected_ids,
+                            cursor,
+                            lifted,
+                            types,
+                            origin,
+                            exclusive_borrows,
+                            frame_locals,
+                        )?;
                     }
                 }
             }
@@ -640,8 +908,18 @@ pub(super) fn relower_function_in_place(
                 let mut ok = true;
                 let _ = expression.try_for_each_child_mut(&mut |child| {
                     if ok
-                        && walk_relower(child, saved, expected_ids, cursor, lifted, types, origin)
-                            .is_none()
+                        && walk_relower(
+                            child,
+                            saved,
+                            expected_ids,
+                            cursor,
+                            lifted,
+                            types,
+                            origin,
+                            exclusive_borrows,
+                            frame_locals,
+                        )
+                        .is_none()
                     {
                         ok = false;
                     }
@@ -654,6 +932,11 @@ pub(super) fn relower_function_in_place(
         }
         Some(())
     }
+    let root_frame: BTreeMap<usize, Type> = function
+        .parameters
+        .iter()
+        .map(|p| (p.id, p.ty.clone()))
+        .collect();
     walk_relower(
         &mut function.body,
         saved,
@@ -662,6 +945,8 @@ pub(super) fn relower_function_in_place(
         &mut lifted,
         types,
         origin,
+        exclusive_borrows,
+        &root_frame,
     )?;
     (cursor == expected_ids.len()).then_some(lifted)
 }
@@ -698,7 +983,15 @@ fn lower_expression(
             owned,
             ..
         } => {
-            letrec::lower_body(body, functions, types, generated, origin)?;
+            let inner_frame: BTreeMap<usize, Type> = captures
+                .iter()
+                .chain(parameters.iter())
+                .map(|l| (l.id, l.ty.clone()))
+                .collect();
+            let outer_frame = std::mem::replace(&mut generated.frame_locals, inner_frame);
+            let lowered = letrec::lower_body(body, functions, types, generated, origin);
+            generated.frame_locals = outer_frame;
+            lowered?;
             if *owned {
                 // The environment outlives each call, so the body must not move captures.
                 for capture in captures.iter() {
@@ -753,7 +1046,21 @@ fn lower_expression(
                 owned_captures: *owned,
                 contracts: Default::default(),
             });
-            expression.kind = Closure(id, captures.iter().map(local_value).collect());
+            let span = expression.span;
+            expression.kind = Closure(
+                id,
+                captures
+                    .iter()
+                    .map(|c| {
+                        capture_argument(
+                            c,
+                            span,
+                            &generated.exclusive_capture_borrows,
+                            &generated.frame_locals,
+                        )
+                    })
+                    .collect(),
+            );
         }
         Function(FunctionRef::Builtin(instance)) => {
             let key = (instance.clone(), expression.ty.clone());

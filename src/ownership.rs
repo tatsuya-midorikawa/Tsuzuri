@@ -343,6 +343,14 @@ pub(crate) fn is_fact_neutral_pair(
         && opaque_calls(&old_fn.body, module, &mut cache)
             == opaque_calls(&new_fn.body, module, &mut cache)
         && closure_targets(&old_fn.body) == closure_targets(&new_fn.body)
+        && old_fn
+            .parameters
+            .iter()
+            .all(|p| !matches!(p.ty, Type::Function(..) | Type::Reference(_, false)))
+        && new_fn
+            .parameters
+            .iter()
+            .all(|p| !matches!(p.ty, Type::Function(..) | Type::Reference(_, false)))
         && !has_loan_seed_or_retention_call(module, &old_fn.body, &types)
         && !has_loan_seed_or_retention_call(module, &new_fn.body, &types)
 }
@@ -1108,6 +1116,9 @@ fn start_checker<'a, 'run>(
         reserving_mut_arg: false,
         reserving_borrow: false,
         just_reserved: Vec::new(),
+        approved_exclusive_callback: false,
+        piped_call_arg: false,
+        call_has_piped: false,
         growth_stats: None,
     };
     if !infer && facts.seeded {
@@ -1915,6 +1926,12 @@ struct Checker<'a, 'run> {
     reserving_borrow: bool,
     /// A47: `(loan_id, via)` pairs created by that outermost reserved `E::Borrow(_, true)`.
     just_reserved: Vec<(usize, BTreeSet<usize>)>,
+    /// A52: set right before evaluating an argument in a proven synchronous serial callback slot.
+    approved_exclusive_callback: bool,
+    /// A52: set right before evaluating `right` of `left |> right` when `right` is a `Call`.
+    piped_call_arg: bool,
+    /// A52: consumed by `eval_call` when evaluating `right` of `left |> right`.
+    call_has_piped: bool,
     /// A35: collects settled loop growth statistics for `settled_loop_growth`, with the checked
     /// function's id; `None` during normal compilation.
     growth_stats: Option<(usize, &'run std::cell::RefCell<SettledLoopGrowth>)>,

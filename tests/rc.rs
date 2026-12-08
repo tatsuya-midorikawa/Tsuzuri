@@ -563,12 +563,20 @@ fn a_lock_callback_lends_a_way_to_write() {
             "task_capture_retains_borrow",
             (16, 5),
         ),
-        // closure_capture_refmut
+        // closure_capture_refmut (inline serial callback captures `slot` under A52, then A31 catches
+        // `text`'s borrow escaping through `arr`)
         (
             "def run :: own (unit -> unit) -> unit\nfn run g = g ()\ndef stash :: ref string -> ref string -> (unit -> i64)\nfn stash text other =\n    let mut arr = [\\() -> 0]\n    let slot = ref mut arr\n    run (\\() -> Array.write 0 (\\() -> String.length text) slot)\n    let f = arr[0]\n    \\() -> f () + String.length other\ndef leak :: ref string -> own i64 -> (unit -> i64)\nfn leak keep n =\n    let text = to_string n\n    stash (ref text) keep\nlet k = \"ab\"\nlet f = leak (ref k) 123456789\nf ()",
+            "E1013",
+            "borrow_outlives_block",
+            (13, 5),
+        ),
+        // closure_capture_refmut_reusable (variable-bound lambda still rejected with E1005)
+        (
+            "def run :: own (unit -> unit) -> unit\nfn run g = g ()\ndef stash :: ref string -> ref string -> (unit -> i64)\nfn stash text other =\n    let mut arr = [\\() -> 0]\n    let slot = ref mut arr\n    let cb = \\() -> Array.write 0 (\\() -> String.length text) slot\n    run cb\n    let f = arr[0]\n    \\() -> f () + String.length other\ndef leak :: ref string -> own i64 -> (unit -> i64)\nfn leak keep n =\n    let text = to_string n\n    stash (ref text) keep\nlet k = \"ab\"\nlet f = leak (ref k) 123456789\nf ()",
             "E1005",
             "capture_exclusive_in_reusable_function",
-            (7, 9),
+            (7, 14),
         ),
     ] {
         let error = analyze(source).expect_err(source);

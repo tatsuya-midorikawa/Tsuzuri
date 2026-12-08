@@ -18,6 +18,10 @@ const OPERATIONS: &[&str] = &[
     "Using",
 ];
 
+pub(super) fn is_builder_operation(name: &str) -> bool {
+    OPERATIONS.contains(&name)
+}
+
 /// The computation builders of `modules`: their public operations by module key, and the keys of
 /// the builders that declare each `@alias` name.
 pub(super) fn collect_all(

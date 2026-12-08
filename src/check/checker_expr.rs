@@ -36,6 +36,9 @@ impl<'a> Checker<'a> {
             compound_element_helps: Vec::new(),
             chained_window_helps: Vec::new(),
             explicit_rvalue_borrows: Vec::new(),
+            scoped_exclusive_lambdas: Vec::new(),
+            exclusive_capture_borrows: Vec::new(),
+            scoped_callback_lambda: false,
             symbolic_borrows: Vec::new(),
             reference_borrows: Vec::new(),
             format_specs: Vec::new(),
@@ -1177,6 +1180,7 @@ impl<'a> Checker<'a> {
         // `xs |> f a` passes `xs` last; its type fixes `f`'s next parameter before
         // the arguments, such as a lambda, are checked.
         let piped = self.piped.take();
+        let synthetic_callee = matches!(callee.kind, ExprKind::QualifiedFunction(_));
         self.dyn_callee = arguments.len() == 1 && piped.is_none() && self.names_dyn_of(callee);
         let callee = self.expression(callee, None);
         self.dyn_callee = false;
@@ -1244,9 +1248,11 @@ impl<'a> Checker<'a> {
         if self.recovering && expected.is_some_and(|ty| matches!(ty, Type::Error)) {
             self.unknown_parameters(&mut parameters);
         }
+        let has_piped = piped.is_some();
         if piped.is_some() {
             self.apply_piped(piped, &result, expression.span)?;
         }
+        let total_call_args = arguments.len() + usize::from(has_piped);
         let owned = matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::OwnedFunction);
         let mut arguments: Vec<_> = if parallel {
             self.parallel_arguments(arguments, &parameters)?
@@ -1286,7 +1292,20 @@ impl<'a> Checker<'a> {
                     }
                     _ => {
                         let from = self.recovered.len();
-                        let checked = match self.argument(argument, parameter) {
+                        if !synthetic_callee
+                            && matches!(argument.kind, ExprKind::Lambda(..))
+                            && self.can_pass_scoped_callback(
+                                &callee,
+                                index,
+                                total_call_args,
+                                parameter,
+                            )
+                        {
+                            self.scoped_callback_lambda = true;
+                        }
+                        let arg_res = self.argument(argument, parameter);
+                        self.scoped_callback_lambda = false;
+                        let checked = match arg_res {
                             Ok(checked) => checked,
                             Err(mut error) => {
                                 self.argument_because(
@@ -1314,8 +1333,21 @@ impl<'a> Checker<'a> {
                     &result,
                     Some((&parameters[index], &arguments[index])),
                 )?;
-                checked[index] =
-                    self.noted_argument(&callee, index, &arguments[index], &parameters[index])?;
+                let allow_scoped = !synthetic_callee
+                    && matches!(arguments[index].kind, ExprKind::Lambda(..))
+                    && self.can_pass_scoped_callback(
+                        &callee,
+                        index,
+                        total_call_args,
+                        &parameters[index],
+                    );
+                if allow_scoped {
+                    self.scoped_callback_lambda = true;
+                }
+                let res =
+                    self.noted_argument(&callee, index, &arguments[index], &parameters[index]);
+                self.scoped_callback_lambda = false;
+                checked[index] = res?;
             }
             if deferred {
                 self.lambda_arguments(
@@ -1324,6 +1356,8 @@ impl<'a> Checker<'a> {
                     &parameters,
                     &mut checked,
                     (&mut pending, &result),
+                    total_call_args,
+                    synthetic_callee,
                 )?;
             }
             checked
@@ -1732,7 +1766,14 @@ impl<'a> Checker<'a> {
         let (left, right) = if *operator == BinaryOp::Pipe {
             // The piped value is checked first, as it runs first.
             let open = self.inference.fresh();
-            let left = self.argument(left, &open)?;
+            if matches!(left.kind, ExprKind::Lambda(..))
+                && !self.names_excluded_scoped_pipe_target(right)
+            {
+                self.scoped_callback_lambda = true;
+            }
+            let left_res = self.argument(left, &open);
+            self.scoped_callback_lambda = false;
+            let left = left_res?;
             if matches!(right.kind, ExprKind::Call(..)) {
                 self.piped = Some(left.ty.clone());
             }
@@ -2417,7 +2458,12 @@ impl<'a> Checker<'a> {
                 };
                 let length = self.index_operand(length)?;
                 let initializer_type = Type::function(vec![Type::I64], (**element).clone());
-                let initializer = self.expression(initializer, Some(&initializer_type))?;
+                if matches!(initializer.kind, ExprKind::Lambda(..)) {
+                    self.scoped_callback_lambda = true;
+                }
+                let init_res = self.expression(initializer, Some(&initializer_type));
+                self.scoped_callback_lambda = false;
+                let initializer = init_res?;
                 let kind = if matches!(ty, Type::List(_)) {
                     TypedExprKind::NewList(Box::new(length), Box::new(initializer))
                 } else {
@@ -2862,6 +2908,12 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .collect(),
             explicit_rvalue_borrows: std::mem::take(&mut self.explicit_rvalue_borrows)
+                .into_iter()
+                .collect(),
+            scoped_exclusive_lambdas: std::mem::take(&mut self.scoped_exclusive_lambdas)
+                .into_iter()
+                .collect(),
+            exclusive_capture_borrows: std::mem::take(&mut self.exclusive_capture_borrows)
                 .into_iter()
                 .collect(),
         }
@@ -5112,7 +5164,59 @@ impl<'a> Checker<'a> {
     /// The deferred lambda arguments of a call; `checked` holds placeholders at
     /// their positions. An owned lambda comes first only in `Owned.function`,
     /// which takes one argument, so it is never deferred.
+    pub(in crate::check) fn names_excluded_scoped_pipe_target(&self, mut expr: &Expr) -> bool {
+        if let ExprKind::Call(callee, _) = &expr.kind {
+            expr = callee;
+        }
+        match &expr.kind {
+            ExprKind::QualifiedFunction(_) => true,
+            ExprKind::Field(base, field) => {
+                if let ExprKind::Name(m) = &base.kind {
+                    return (m.text == "Owned" && field.text == "function")
+                        || (m.text == "Domain" && field.text == "run")
+                        || (m.text == "IO" && field.text == "thunk")
+                        || (self.names.builders.contains_key(&m.text)
+                            && computation::is_builder_operation(&field.text));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn can_pass_scoped_callback(
+        &self,
+        callee: &TypedExpr,
+        index: usize,
+        total_args: usize,
+        parameter: &Type,
+    ) -> bool {
+        let resolved = self.inference.resolve(parameter);
+        let fn_ty = match &resolved {
+            Type::Reference(inner, false) => inner.as_ref(),
+            other => other,
+        };
+        if fn_ty.function_purity() == Some(true) {
+            return false;
+        }
+        match &callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                total_args == instance.builtin.scheme().parameters.len()
+                    && scoped_serial_builtin_callback_params(instance.builtin).contains(&index)
+            }
+            TypedExprKind::Function(FunctionRef::User(id))
+            | TypedExprKind::GenericFunction(id, _) => {
+                total_args == self.signatures[*id].signature.parameters.len()
+                    && !self.signatures[*id].computation_builder
+                    && self.names.functions.get("Domain.run").map(|f| f.id) != Some(*id)
+                    && self.names.functions.get("IO.thunk").map(|f| f.id) != Some(*id)
+            }
+            _ => false,
+        }
+    }
+
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn lambda_arguments(
         &mut self,
         callee: &TypedExpr,
@@ -5120,11 +5224,20 @@ impl<'a> Checker<'a> {
         parameters: &[Type],
         checked: &mut [TypedExpr],
         (pending, result): (&mut Option<PendingHint>, &Type),
+        total_call_args: usize,
+        synthetic_callee: bool,
     ) -> Result<(), Diagnostic> {
         for (index, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
             if Self::deferred_lambda(arguments, index) {
                 self.settle_argument_hint(pending, callee, result, Some((parameter, argument)))?;
-                checked[index] = self.noted_argument(callee, index, argument, parameter)?;
+                if !synthetic_callee
+                    && self.can_pass_scoped_callback(callee, index, total_call_args, parameter)
+                {
+                    self.scoped_callback_lambda = true;
+                }
+                let res = self.noted_argument(callee, index, argument, parameter);
+                self.scoped_callback_lambda = false;
+                checked[index] = res?;
             }
         }
         Ok(())
@@ -8010,6 +8123,9 @@ impl<'a> Checker<'a> {
             compound_element_helps_len: self.compound_element_helps.len(),
             chained_window_helps_len: self.chained_window_helps.len(),
             explicit_rvalue_borrows_len: self.explicit_rvalue_borrows.len(),
+            scoped_exclusive_lambdas_len: self.scoped_exclusive_lambdas.len(),
+            exclusive_capture_borrows_len: self.exclusive_capture_borrows.len(),
+            scoped_callback_lambda: self.scoped_callback_lambda,
             symbolic_borrows_len: self.symbolic_borrows.len(),
             reference_borrows_len: self.reference_borrows.len(),
             format_specs_len: self.format_specs.len(),
@@ -8073,6 +8189,11 @@ impl<'a> Checker<'a> {
             .truncate(mark.chained_window_helps_len);
         self.explicit_rvalue_borrows
             .truncate(mark.explicit_rvalue_borrows_len);
+        self.scoped_exclusive_lambdas
+            .truncate(mark.scoped_exclusive_lambdas_len);
+        self.exclusive_capture_borrows
+            .truncate(mark.exclusive_capture_borrows_len);
+        self.scoped_callback_lambda = mark.scoped_callback_lambda;
         self.symbolic_borrows.truncate(mark.symbolic_borrows_len);
         self.reference_borrows.truncate(mark.reference_borrows_len);
         self.format_specs.truncate(mark.format_specs_len);

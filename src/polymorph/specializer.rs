@@ -352,6 +352,7 @@ pub(in crate::check) fn specialize_saving(
         classes,
         names,
         types: module.types(),
+        scoped_exclusive: &module.compound_assigns.scoped_exclusive_lambdas,
         keys: BTreeMap::new(),
         requests: Vec::with_capacity(base_count),
         functions: Vec::with_capacity(base_count),
@@ -700,6 +701,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
     records: &[CheckedRecord],
     unions: &[CheckedUnion],
     known_user_drops: &BTreeMap<Type, usize>,
+    scoped_exclusive: &BTreeSet<crate::check::CompoundSpanKey>,
     updates: &[(usize, CheckedFunction, Vec<usize>)],
 ) -> Option<Vec<(usize, CheckedFunction)>> {
     let types = TypeContext { records, unions };
@@ -723,6 +725,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
         classes,
         names,
         types,
+        scoped_exclusive,
         keys: std::mem::take(&mut saved.keys),
         requests: std::mem::take(&mut saved.requests),
         functions: Vec::new(),
@@ -942,6 +945,7 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) classes: &'a Classes,
     pub(in crate::check) names: &'a Names,
     pub(in crate::check) types: TypeContext<'a>,
+    pub(in crate::check) scoped_exclusive: &'a BTreeSet<crate::check::CompoundSpanKey>,
     pub(in crate::check) keys: BTreeMap<(usize, Vec<Type>), usize>,
     pub(in crate::check) requests: Vec<(usize, Vec<Type>)>,
     pub(in crate::check) functions: Vec<CheckedFunction>,
@@ -1869,6 +1873,7 @@ trait SpecializeSink {
     fn classes(&self) -> &Classes;
     fn names(&self) -> &Names;
     fn types(&self) -> &TypeContext<'_>;
+    fn scoped_exclusive(&self) -> &BTreeSet<crate::check::CompoundSpanKey>;
     fn drop_cache(&self) -> &DropCache;
     fn set_current(&mut self, origin: FunctionOrigin);
     fn record_callee(&mut self, callee: usize);
@@ -1914,6 +1919,10 @@ impl SpecializeSink for SeqSink<'_, '_> {
 
     fn types(&self) -> &TypeContext<'_> {
         &self.specializer.types
+    }
+
+    fn scoped_exclusive(&self) -> &BTreeSet<crate::check::CompoundSpanKey> {
+        self.specializer.scoped_exclusive
     }
 
     fn drop_cache(&self) -> &DropCache {
@@ -2172,6 +2181,10 @@ impl SpecializeSink for ParallelSink<'_, '_> {
 
     fn types(&self) -> &TypeContext<'_> {
         &self.snapshot.types
+    }
+
+    fn scoped_exclusive(&self) -> &BTreeSet<crate::check::CompoundSpanKey> {
+        self.snapshot.scoped_exclusive
     }
 
     fn drop_cache(&self) -> &DropCache {
@@ -2816,9 +2829,13 @@ fn instantiate_body(
         }
         Ok(())
     })?;
-    for (class, ty, span) in captures(&mut function.body, sink.classes(), &types_ctx, |id| {
-        sink.templates()[id].parameters.len()
-    })? {
+    for (class, ty, span) in captures(
+        &mut function.body,
+        sink.classes(),
+        &types_ctx,
+        sink.scoped_exclusive(),
+        |id| sink.templates()[id].parameters.len(),
+    )? {
         sink.classes().validate(
             &Constraint {
                 class: sink.classes().names[class],
