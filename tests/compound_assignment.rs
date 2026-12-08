@@ -559,11 +559,13 @@ def main :: unit -> i32 = \\() ->
     .into_data();
     assert_eq!(ambig.kind, Some("ambiguous_instance_candidates"));
 
-    // 7. Element projection on non-builtin target (`ts[i] += y`) -> E1014 with custom help.
+    // 7. Non-array element projection on non-builtin target (`ts[i] += y` on list) -> E1014 with
+    // custom help, while array element projection (`[Tensor<f64>]`, A51) succeeds in edition 2027
+    // and stays E1014 in edition 2026.
     let elem_proj = rejects_in(
         "\
 def main :: unit -> i32 = \\() ->
-    let mut ts: [Tensor<f64>] = [Tensor.zeros [2], Tensor.ones [2]]
+    let mut ts: [|Tensor<f64>|] = [|Tensor.zeros [2], Tensor.ones [2]|]
     let y: Tensor<f64> = Tensor.ones [2]
     ts[0] += y
     0i32
@@ -579,6 +581,17 @@ def main :: unit -> i32 = \\() ->
             "'+=' on Tensor<f64> borrows its target exclusively, which an element cannot be; keep the value in a 'let mut' local or a record field"
         )
     );
+    let arr_compound = "\
+def main :: unit -> i32 = \\() ->
+    let mut ts: [Tensor<f64>] = [Tensor.zeros [2], Tensor.ones [2]]
+    let y: Tensor<f64> = Tensor.ones [2]
+    ts[0] += y
+    0i32
+";
+    analyze_with_edition(arr_compound, Edition::E2027)
+        .expect("A51 allows += on array element in edition 2027");
+    let arr_compound_2026 = rejects_in(arr_compound, Edition::E2026, "E1012").into_data();
+    assert_eq!(arr_compound_2026.kind, Some("assign_to_immutable_place"));
 
     // 8. Self-overlap (`x += x` and `model.w += model.w`) -> E1014 with snapshot help,
     // while disjoint fields (`model.w += model.g`) succeed!

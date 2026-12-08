@@ -332,3 +332,77 @@ fn matrix_writes =
     let mut row = MatrixView.of_array_mut 1 2 (ref mut cells)
     ref mut row |> MatrixView.write 0 1 (ref b)
     written * 1000000000 + filled * 100000 + copied * 1000 + mapped * 10 + deref cells[1]
+
+// A51: zero-allocation element exclusive borrows (`Array.at_mut`, `Array.try_at_mut`, and
+// `ref mut p[i]` / `ref mut p[i].field`) across `[T]`, `ref mut [T..]`, and `[T; N]`.
+record Conn { state: i64, rlen: i64, rbuf: [ubyte], label: string }
+
+def advance_conn :: ref mut Conn -> own ubyte -> unit
+fn advance_conn c b =
+    c.state = c.state + 1
+    Array.write c.rlen b c.rbuf
+    c.rlen = c.rlen + 1
+
+def bump_i64 :: ref mut i64 -> own i64 -> unit
+fn bump_i64 p delta = deref p = deref p + delta
+
+@no_alloc
+@no_copy
+def update_conn_slab :: ref mut [Conn..] -> ref mut [i64; 3] -> unit
+fn update_conn_slab conns fixed_counts =
+    advance_conn (ref mut conns[0]) 11ubyte
+    advance_conn (Array.at_mut 1 conns) 22ubyte
+    match Array.try_at_mut 2 conns with
+    | Some c -> advance_conn c 33ubyte
+    | None -> ()
+    match Array.try_at_mut (-1) conns with
+    | Some c -> advance_conn c 99ubyte
+    | None -> bump_i64 (ref mut fixed_counts[0]) 100
+    match Array.try_at_mut 3 conns with
+    | Some c -> advance_conn c 99ubyte
+    | None -> bump_i64 (Array.at_mut 2 (ref mut fixed_counts)) 200
+    let sub = ref mut conns[1..]
+    bump_i64 (ref mut sub[0].state) 5
+    Array.write 1 44ubyte (ref mut sub[1].rbuf[0..])
+
+export def a51_conn_slab_zero_alloc :: i64
+fn a51_conn_slab_zero_alloc =
+    let mut conns = Array.init 3 (\i -> Conn {
+        state: i * 10,
+        rlen: 0,
+        rbuf: Array.zero_create 4,
+        label: to_string (i + 100)
+    })
+    let mut fixed_counts: [i64; 3] = [1, 2, 3]
+    update_conn_slab (ref mut conns) (ref mut fixed_counts)
+    conns[0].state * 10000 + (conns[0].rbuf[0] as i64) * 100 + conns[1].state * 10 + (conns[2].rbuf[1] as i64) + fixed_counts[0] + fixed_counts[2]
+
+export def a51_literal_frames_relocate :: i64
+fn a51_literal_frames_relocate =
+    let mut words: [string] = ["alpha", "beta", "gamma"]
+    deref (ref mut words[0]) = "replaced" + "!"
+    deref (Array.at_mut 2 (ref mut words)) = "end"
+    let mut fixed_words: [string; 2] = ["one", "two"]
+    deref (ref mut fixed_words[1]) = "second"
+    let mut nested: [[i64]] = [[1, 2], [3, 4, 5]]
+    deref (ref mut nested[0]) = [9, 10, 11, 12]
+    words[0].length * 1000 + words[1].length * 100 + words[2].length * 10 + fixed_words[1].length + nested[0][3]
+
+export def trap_at_mut_negative :: i64
+fn trap_at_mut_negative =
+    let mut xs = [1, 2, 3]
+    let p = Array.at_mut (-1) (ref mut xs)
+    deref p
+
+export def trap_at_mut_past :: i64
+fn trap_at_mut_past =
+    let mut xs = [1, 2, 3]
+    let p = Array.at_mut 3 (ref mut xs)
+    deref p
+
+export def trap_elem_borrow_oob :: i64
+fn trap_elem_borrow_oob =
+    let mut xs = [1, 2, 3]
+    let p = ref mut xs[3]
+    deref p
+

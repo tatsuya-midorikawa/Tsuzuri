@@ -3,8 +3,8 @@ record Item { n: i64 }
 def bump :: ref mut i64 -> unit = \p ->
     deref p = deref p + 1
 
-let mut arr = [Item { n: 1 }]
-bump (ref mut arr[0].n)
+let mut list = [|Item { n: 1 }|]
+bump (ref mut list[0].n)
 0
 
 // rule: OWN-032

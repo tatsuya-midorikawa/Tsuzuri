@@ -1368,12 +1368,19 @@ h.g.data[1]";
 
 #[test]
 fn field_exclusive_borrows_keep_rejections() {
-    // 1. Element step `ref mut arr[0].n`.
+    // 1. Non-array element steps (`ref mut list[0].n` and `ref mut vec[0].n`) stay rejected, while
+    // array element steps (`ref mut arr[0].n`, A51) succeed in edition 2027 and stay E1014 in 2026.
     rejects_2027(
-        &format!("{A39_PRELUDE}let mut arr = [B {{ n: 1, xs: [2] }}]\nbump (ref mut arr[0].n)\n0"),
+        &format!(
+            "{A39_PRELUDE}let mut list = [|B {{ n: 1, xs: [2] }}|]\nbump (ref mut list[0].n)\n0"
+        ),
         "E1014",
         "mutate_immutable_value",
     );
+    let arr_elem =
+        format!("{A39_PRELUDE}let mut arr = [B {{ n: 1, xs: [2] }}]\nbump (ref mut arr[0].n)\n0");
+    emits_2027(&arr_elem);
+    assert_eq!(analyze(&arr_elem).expect_err(&arr_elem).code, "E1014");
 
     // 2. Immutable `let b` has `DeclaredHere` related note.
     let let_err = rejects_2027(
@@ -1832,7 +1839,8 @@ def bad :: ref mut U -> i64 = \u ->
         "borrow_conflict",
     );
 
-    // 6. Array elements inside `ref mut U` stay non-exclusively-borrowable -> E1014.
+    // 6. Array pattern destructuring and list elements inside `ref mut U` stay non-exclusively-borrowable
+    // -> E1014, while array element paths on `xs: ref mut [i64]` follow the A51 edition-2027 gate.
     rejects_2027(
         r#"union U = Items of [i64]
 def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
@@ -1845,14 +1853,22 @@ match ref mut u with
         "mutate_immutable_value",
     );
     rejects_2027(
-        r#"union U = Items of [i64]
+        r#"union U = Items of [|i64|]
 def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
-let mut u = Items [1, 2]
+let mut u = Items [|1, 2|]
 match ref mut u with
 | Items xs -> bump (ref mut xs[0])
 0"#,
         "E1014",
         "mutate_immutable_value",
+    );
+    let array_elem_on_payload = "union U = Items of [i64]\ndef bump :: ref mut i64 -> unit = \\p -> deref p = deref p + 1\nlet mut u = Items [1, 2]\nmatch ref mut u with\n| Items xs -> bump (ref mut xs[0])\n0";
+    emits_2027(array_elem_on_payload);
+    assert_eq!(
+        analyze(array_elem_on_payload)
+            .expect_err(array_elem_on_payload)
+            .code,
+        "E1014"
     );
 
     // 7. Record field exclusive borrow on payload (`ref mut st.n`) follows A39 edition gate.
