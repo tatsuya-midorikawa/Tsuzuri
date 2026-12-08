@@ -230,20 +230,57 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && !self.globals.debug_unoptimized()
         {
             " alwaysinline"
-        } else if self
-            .globals
-            .wasm_noinline
-            .get(self.function_id)
-            .copied()
-            .unwrap_or(false)
-            && self.symbol.starts_with("@tz.fn.")
+        } else if self.symbol.starts_with("@tz.fn.") || self.symbol.starts_with("@tz.specialized.")
         {
-            " noinline"
+            match self.function.origin.inline {
+                Some(crate::syntax::InlineHint::Always) => {
+                    if self.globals.debug_unoptimized() || !self.globals.closure_inlining {
+                        ""
+                    } else if self
+                        .globals
+                        .recursive_functions
+                        .get(self.function_id)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        " inlinehint"
+                    } else {
+                        " alwaysinline"
+                    }
+                }
+                Some(crate::syntax::InlineHint::Hint) => {
+                    if self.globals.debug_unoptimized() {
+                        ""
+                    } else {
+                        " inlinehint"
+                    }
+                }
+                Some(crate::syntax::InlineHint::Never) => " noinline",
+                None if self
+                    .globals
+                    .wasm_noinline
+                    .get(self.function_id)
+                    .copied()
+                    .unwrap_or(false)
+                    && self.symbol.starts_with("@tz.fn.") =>
+                {
+                    " noinline"
+                }
+                None => "",
+            }
+        } else {
+            ""
+        };
+        let cold = if self.function.origin.cold
+            && !self.globals.debug_unoptimized()
+            && (self.symbol.starts_with("@tz.fn.") || self.symbol.starts_with("@tz.specialized."))
+        {
+            " cold"
         } else {
             ""
         };
         let mut output = format!(
-            "define internal {}{} {}({parameters}) nounwind{}{inline}{cpu}{debug} {{\nentry:\n",
+            "define internal {}{} {}({parameters}) nounwind{}{inline}{cold}{cpu}{debug} {{\nentry:\n",
             facts.result,
             self.ty(&self.function.signature.result),
             self.symbol,

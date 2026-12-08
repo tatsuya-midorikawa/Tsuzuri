@@ -1,0 +1,63 @@
+@inline
+def hinted_mix :: i64 -> i64 -> i64
+fn hinted_mix a b = (a * 7) + (b * 3)
+
+@inline(always)
+@no_alloc
+pure def hot_step :: i64 -> i64
+fn hot_step x = Int.wrapping_add (Int.wrapping_mul x 13) 5
+
+@inline(never)
+def outline_step :: i64 -> i64
+fn outline_step x = Int.wrapping_sub (Int.wrapping_mul x 11) 9
+
+@cold
+@inline(never)
+private def cold_branch :: i64 -> i64
+fn cold_branch code = Int.wrapping_sub 0 (code * 100 + 7)
+
+@inline(always)
+def generic_twice :: Numeric<'a> => 'a -> 'a
+fn generic_twice v = v + v
+
+@inline(always)
+def rec tri_sum :: i64 -> i64
+fn rec tri_sum n =
+    if n <= 0 then 0
+    else n + tri_sum (n - 1)
+
+@inline(always)
+def rec parity_even :: i64 -> i64
+@inline(never)
+def and parity_odd :: i64 -> i64
+fn rec parity_even n = if n <= 0 then 1 else parity_odd (n - 1)
+and parity_odd n = if n <= 0 then 0 else parity_even (n - 1)
+
+@inline(always)
+const def const_scale :: i64 -> i64 = \x -> x * 4 + 1
+
+const ScaledSeed: i64 = const_scale 10
+
+@inline(always)
+export def compute_all :: i64 -> i64
+fn compute_all x =
+    if x < 0 then cold_branch (0 - x)
+    else
+        let fn_val = hot_step
+        let a = hinted_mix x 2
+        let b = hot_step x + fn_val 3
+        let c = outline_step x
+        let d = generic_twice x + (generic_twice (x as f64) as i64)
+        let e = tri_sum (x % 8) + parity_even (x % 16) + const_scale x + ScaledSeed
+        a + b + c + d + e
+
+@inline(always)
+def inline_div :: i64 -> i64 -> i64 = \a b -> a / b
+
+@cold
+@inline(never)
+def cold_div :: i64 -> i64 -> i64 = \a b -> a / b
+
+export def check_div :: i64 -> i64 -> i64 -> i64
+fn check_div mode a b =
+    if mode == 0 then inline_div a b else cold_div a b

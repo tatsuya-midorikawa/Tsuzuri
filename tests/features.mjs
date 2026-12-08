@@ -4441,6 +4441,42 @@ const suites = {
       ],
     };
   })(),
+  // F18: @inline, @inline(always), @inline(never), and @cold across generics, recursion, function
+  // values, const def, and traps at -O0 and -O3 on native and WebAssembly.
+  inline_attributes: {
+    cases: [
+      ...[-7n, -1n, 0n, 1n, 5n, 12n, 31n].map((x) => {
+        if (x < 0n) return ["compute_all", [x], -((-x) * 100n + 7n)];
+        const a = x * 7n + 6n;
+        const b = (x * 13n + 5n) + (3n * 13n + 5n);
+        const c = x * 11n - 9n;
+        const d = (x + x) + (x + x);
+        const m = x % 8n;
+        const tri = (m * (m + 1n)) / 2n;
+        const par = (x % 16n) % 2n === 0n ? 1n : 0n;
+        const e = tri + par + (x * 4n + 1n) + 41n;
+        return ["compute_all", [x], a + b + c + d + e];
+      }),
+      ["check_div", [0n, 42n, 6n], 7n],
+      ["check_div", [1n, 42n, 6n], 7n],
+    ],
+    traps: [
+      ["check_div", [0n, 42n, 0n]],
+      ["check_div", [1n, 42n, 0n]],
+      ["check_div", [0n, min, -1n]],
+      ["check_div", [1n, min, -1n]],
+    ],
+    inspect(ir) {
+      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.hinted_mix\([^\n]*\) nounwind[^{]* inlinehint/);
+      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.hot_step\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.outline_step\([^\n]*\) nounwind[^{]* noinline/);
+      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.cold_branch\([^\n]*\) nounwind[^{]* noinline cold/);
+      assert.match(ir, /define internal (?:noundef )?i64 @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal (?:noundef )?double @"?tz\.fn\.Main\.generic_twice\.\$mono\.\d+"?\([^\n]*\) nounwind[^{]* alwaysinline/);
+      assert.match(ir, /define internal (?:noundef )?i64 @tz\.fn\.Main\.tri_sum\([^\n]*\) nounwind[^{]* inlinehint/);
+      assert.doesNotMatch(ir, /define [^\n]*@tz_compute_all\([^\n]*\)[^{]*(alwaysinline|noinline|inlinehint| cold)/);
+    },
+  },
   display_parse: {
     cases: [
       ["displays", [], 1],

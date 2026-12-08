@@ -45,6 +45,8 @@ pub(super) struct ResidentSnapshot {
     pub(super) test_functions: BTreeMap<usize, usize>,
     pub(super) bench_functions: BTreeMap<usize, usize>,
     pub(super) cpu_levels: BTreeMap<usize, u8>,
+    pub(super) inline_by_decl: BTreeMap<usize, crate::syntax::InlineHint>,
+    pub(super) cold_by_decl: BTreeSet<usize>,
     pub(super) asserts_by_decl: BTreeMap<usize, Asserts>,
     pub(super) trusted_by_id: BTreeMap<usize, u8>,
     pub(super) abstract_fns: Vec<CheckedFunction>,
@@ -262,6 +264,12 @@ fn module_body_only_eligible(new_prog: &Program, old_prog: &Program, source: usi
         && encoded_eq(
             &new_prog.cpu_attributes,
             &old_prog.cpu_attributes,
+            source,
+            Mode::Full,
+        )
+        && encoded_eq(
+            &new_prog.codegen_attributes,
+            &old_prog.codegen_attributes,
             source,
             Mode::Full,
         )
@@ -626,6 +634,8 @@ fn update_in_place(
         test_functions: &snap.test_functions,
         bench_functions: &snap.bench_functions,
         cpu_levels: &snap.cpu_levels,
+        inline_by_decl: &snap.inline_by_decl,
+        cold_by_decl: &snap.cold_by_decl,
         asserts_by_decl: &snap.asserts_by_decl,
         trusted_by_id: &snap.trusted_by_id,
     };

@@ -70,6 +70,13 @@ PR01・PR16 の scoped alias は同一関数内の排他借用根に対するメ
 
 さらに `src/llvm/emitter_expr.rs`（`static_array_data`／`static_indexed_pointer`）は、添字アクセスの基底が直接トップレベル `const` 配列を指す場合に `%tz.array` 構造体の構築と `extractvalue` を省略し、範囲未証明時は定数長 `N` との直接 `icmp ult i64 %pos, N`、範囲証明済み時は検査なしで `@tz.static.<serial>.data` への直接 `getelementptr inbounds` と `!invariant.load` 付き `load` のみを出力します。PB07 の分割コード生成（`src/llvm_split.rs`）では参照ユニットに `private unnamed_addr constant` の複製が `@tz.unit.<k>` として含まれるため、`const` 配列の要素数や内容の変更時に参照ユニットのハッシュが自動的に無効化されキャッシュ整合性が保たれます。
 
+#### インライン・コールド属性のコード生成（F18）
+
+トップレベル `def` の `@inline`・`@inline(always)`・`@inline(never)`・`@cold` 属性は、`Program.codegen_attributes` から `FunctionOrigin`（`inline: Option<InlineHint>`・`cold: bool`）へ格納され、単相化（`src/polymorph/specializer.rs`）では全具体化関数へ引き継がれる一方、内部合成ヘルパー（`FunctionOrigin::generated`：ラムダ・組み込みアダプタ・共用体コンストラクタ等）や公開 ABI ラッパー（`@tz_*`）には伝播しません。
+- `FunctionEmitter::emit`（`src/llvm/emitter_expr.rs`）は、`@tz.fn.*` および借用特化ワーカー `@tz.specialized.*` のヘッダーに対して `@inline` → `inlinehint`、`@inline(always)` → `alwaysinline`、`@inline(never)` → `noinline`、`@cold` → `cold` を出力します。属性を持たないプログラムの生成 IR は 1 バイトも変化しません。
+- `Globals.recursive_functions`（Kosaraju 強連結成分）に含まれる直接・相互再帰関数では、`@inline(always)` を `inlinehint` へ安全に降格し、無限展開および PM09 の `musttail` 保証末尾呼び出しとの衝突を防止します。また WebAssembly の `wasm_mega_caller_noinline`（PB14）は明示的な `@inline`／`@inline(always)` 指定を上書きしません。
+- `@cpu` マルチバージョニング（`src/llvm_cpu.rs`）では、実行時ディスパッチスタブと `.cpu.baseline` に属性を維持し、拡張ターゲット機能を持つルート版（`.cpu.avx2` 等）の `alwaysinline` のみを `inlinehint` へ降格してベースラインスタブへの拡張命令インライン漏出を防ぎます。未最適化デバッグ出力（`debug_unoptimized`）およびネイティブ `-O0`／`-Os`／`-Oz`（`!closure_inlining`）では `alwaysinline` を抑止し、`--backend fast`（`crates/tsuzuri-fast-backend`）はこれらの属性をスキップして同一意味論でコード生成します。
+
 ### 末尾再帰
 
 直接の自己末尾呼び出し（self tail call）は、実引数の評価が完了した後にループの先頭へと分岐し、すべての引数を phi ノードのバックエッジによって同時に更新します。

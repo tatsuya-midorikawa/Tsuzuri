@@ -745,12 +745,7 @@ fn define_declarations(
             } else {
                 format!(
                     "{}{}def {shown}.{} :: {}",
-                    function
-                        .origin
-                        .asserts
-                        .kinds()
-                        .map(|kind| format!("@{} ", kind.name()))
-                        .collect::<String>(),
+                    function.origin.attribute_prefix(),
                     if constant {
                         "const "
                     } else if pure {
@@ -1050,12 +1045,7 @@ pub(super) fn collect(
                     declaration.body.span,
                     format!(
                         "{}{}def {shown}.{} :: {}",
-                        function
-                            .origin
-                            .asserts
-                            .kinds()
-                            .map(|kind| format!("@{} ", kind.name()))
-                            .collect::<String>(),
+                        function.origin.attribute_prefix(),
                         if declaration.constant {
                             "const "
                         } else if declaration.pure {

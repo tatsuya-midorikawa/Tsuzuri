@@ -48,6 +48,8 @@ mod frontend;
 mod hints;
 #[path = "if_let.rs"]
 mod if_let;
+#[path = "inline_attributes.rs"]
+mod inline_attributes;
 #[path = "local_recursion.rs"]
 mod local_recursion;
 #[path = "match_exhaustiveness.rs"]

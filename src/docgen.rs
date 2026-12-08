@@ -349,12 +349,28 @@ fn render_declarations(program: &Program) -> String {
         if declaration.visibility == Visibility::Private {
             continue;
         }
-        let attributes: String = program
-            .effect_attributes
+        let mut attrs: Vec<(usize, String)> = program
+            .codegen_attributes
             .iter()
             .filter(|attribute| attribute.function.text == declaration.name.text)
-            .map(|attribute| format!("@{} ", attribute.kind.name()))
+            .map(|attribute| {
+                (
+                    attribute.span.start,
+                    format!("{} ", attribute.kind.display()),
+                )
+            })
+            .chain(
+                program
+                    .effect_attributes
+                    .iter()
+                    .filter(|attribute| attribute.function.text == declaration.name.text)
+                    .map(|attribute| {
+                        (attribute.span.start, format!("@{} ", attribute.kind.name()))
+                    }),
+            )
             .collect();
+        attrs.sort_by_key(|(start, _)| *start);
+        let attributes: String = attrs.into_iter().map(|(_, text)| text).collect();
         let prefix = format!(
             "{attributes}{}{}def{}",
             if declaration.exported { "export " } else { "" },

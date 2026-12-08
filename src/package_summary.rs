@@ -326,6 +326,7 @@ fn removable(
         .cpu_attributes
         .iter()
         .map(|attribute| &attribute.function)
+        .chain(program.codegen_attributes.iter().map(|a| &a.function))
         .chain(program.effect_attributes.iter().map(|a| &a.function))
         .chain(program.trusted.iter().map(|a| &a.target))
         .chain(program.extern_counts.iter().map(|a| &a.target))

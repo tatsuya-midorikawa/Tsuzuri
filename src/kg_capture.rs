@@ -407,6 +407,7 @@ fn declare_module(
         dyn_types: _,
         uses_anonymous_unions: _,
         cpu_attributes: _,
+        codegen_attributes: _,
         effect_attributes: _,
         trusted: _,
         extern_counts: _,

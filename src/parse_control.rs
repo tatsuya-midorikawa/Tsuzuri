@@ -990,6 +990,16 @@ impl Parser<'_> {
         {
             return self.old_expression();
         }
+        if let Some((kind, span)) = self.codegen_attribute()? {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExpectedExpressionAfterAttribute,
+                format!(
+                    "'{}' applies to the 'def' signature of a top-level function; '@checked' is the only attribute of an expression",
+                    kind.display()
+                ),
+                span,
+            ));
+        }
         if let Some((kind, span)) = self.effect_attribute_ahead() {
             return Err(Diagnostic::of(
                 DiagnosticKind::EffectAttributeMisplaced,
