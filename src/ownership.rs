@@ -2858,6 +2858,14 @@ impl Flow {
                     flow.edge(r_exit, exit);
                     items.push((&**result, r_entry, r_exit, targets));
                 }
+                E::RecordUpdate { base, fields } if base.is_place() => {
+                    let mut parts: Vec<&TypedExpr> =
+                        fields.iter().map(|(_, value)| value).collect();
+                    parts.push(base);
+                    for (part, part_entry, part_exit) in sequence(&mut flow, parts, entry, exit) {
+                        items.push((part, part_entry, part_exit, targets));
+                    }
+                }
                 _ => {
                     let mut parts = Vec::new();
                     expression

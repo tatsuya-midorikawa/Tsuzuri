@@ -1522,11 +1522,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         base: &TypedExpr,
         fields: &[(usize, TypedExpr)],
     ) -> String {
-        let mut record = self.expression(base);
-        let values: Vec<_> = fields
-            .iter()
-            .map(|(index, field)| (*index, field, self.expression(field)))
-            .collect();
+        let (mut record, values) = if Self::is_place(base) {
+            let values: Vec<_> = fields
+                .iter()
+                .map(|(index, field)| (*index, field, self.expression(field)))
+                .collect();
+            (self.expression(base), values)
+        } else {
+            let record = self.expression(base);
+            let values: Vec<_> = fields
+                .iter()
+                .map(|(index, field)| (*index, field, self.expression(field)))
+                .collect();
+            (record, values)
+        };
         for (index, field, value) in values {
             let slot = self.field_slot(&expression.ty, index);
             if field.ty.needs_drop(&self.module.types()) {

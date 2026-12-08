@@ -66,9 +66,121 @@ fn record_updates_reject_invalid_fields_and_ownership() {
         "record Owned { text: string, count: i64 }\ndef update :: ref Owned -> Owned\nfn update borrowed = { deref borrowed with count = 2 }",
         "E1012",
     );
+    accepts(
+        "record Owned { text: string, count: i64 }\nlet value = Owned { text: \"text\", count: 1 }\n{ value with count = value.text.length }.count",
+    );
     rejects(
-        "record Owned { text: string, count: i64 }\nlet value = Owned { text: \"text\", count: 1 }\n{ value with count = value.text.length }",
+        "record Owned { text: string, count: i64 }\nlet value = Owned { text: \"text\", count: 1 }\n{ value with count = { let moved = value.text; moved.length } }",
         "E1012",
+    );
+    rejects(
+        "record Owned { text: string, count: i64 }\nlet value = Owned { text: \"text\", count: 1 }\n{ { let moved = value; moved } with count = value.text.length }",
+        "E1012",
+    );
+}
+
+#[test]
+fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
+    for source in [
+        // Moving one or multiple non-Copy fields before overwriting all of them in `with`.
+        "record State { stack: Vec<i64>, label: string, offset: i64 }\n\
+         let state = State { stack: Vec.with_capacity 4, label: \"init\", offset: 10 }\n\
+         let stack = Vec.push 42 state.stack\n\
+         let next = { state with stack, offset = state.offset + 1 }\n\
+         Vec.length (ref next.stack) + next.label.length + next.offset",
+        // Multiple moved fields overwritten, mixed with an unmoved owned field that gets dropped.
+        "record Bundle { a: Vec<i64>, b: string, c: string, d: i64 }\n\
+         let bundle = Bundle { a: Vec.empty(), b: \"one\", c: \"two\", d: 7 }\n\
+         let moved_a = bundle.a\n\
+         let moved_b = bundle.b\n\
+         let next = { bundle with a = moved_a, b = moved_b + \"!\", c = \"three\", d = bundle.d + 1 }\n\
+         next.b.length + next.c.length + next.d",
+        // Inline move inside an update expression for an overwritten field + nested partial move.
+        "record Inner { left: string, right: string }\n\
+         record Outer { inner: Inner, count: i64 }\n\
+         let outer = Outer { inner: Inner { left: \"a\", right: \"b\" }, count: 3 }\n\
+         let taken = outer.inner.left\n\
+         let next = { outer with inner = Inner { left: taken + \"!\", right: \"c\" }, count = outer.count + 1 }\n\
+         next.inner.left.length + next.count",
+        // Generic record: moving an overwritten field does not infer Copy<'a>.
+        "record Pair<'a, 'b> { first: 'a, second: 'b }\ndef replace_first :: Pair<'a, 'b> -> 'a -> ('a * Pair<'a, 'b>)\nfn replace_first pair replacement = { let previous = pair.first; (previous, { pair with first = replacement }) }\nlet (old_vec, updated) = replace_first (Pair { first: Vec.of_array [1, 2], second: \"kept\" }) (Vec.of_array [3])\nVec.length (ref old_vec) + Vec.length (ref updated.first) + updated.second.length",
+        // Exclusive borrow in a moved-out field releases its target once dead before record update.
+        "record MutView {r} { stack: Vec<i64>, view: ref mut {r} i64 }\n\
+         let mut x = 1\n\
+         let mut y = 2\n\
+         let state = MutView { stack: Vec.empty(), view: ref mut x }\n\
+         let taken = state.view\n\
+         deref taken = 10\n\
+         let next = { state with view = ref mut y }\n\
+         x = 20\n\
+         deref next.view + x + Vec.length (ref next.stack)",
+    ] {
+        accepts(source);
+    }
+
+    // Kept field already moved -> E1012 naming the moved binding.
+    let kept_moved = "record State { stack: Vec<i64>, label: string, offset: i64 }\n\
+        let state = State { stack: Vec.empty(), label: \"hi\", offset: 0 }\n\
+        let _taken = state.label\n\
+        { state with stack = Vec.empty(), offset = 1 }";
+    let err = analyze(kept_moved).expect_err(kept_moved);
+    assert_eq!(err.code, "E1012", "{kept_moved}\n{}", err.message);
+    assert!(err.message.contains("state"), "{}", err.message);
+
+    // Whole record already moved -> E1012 even if all fields are listed in `with`.
+    rejects(
+        "record Pair { a: string, b: i64 }\n\
+         let p = Pair { a: \"x\", b: 1 }\n\
+         let _moved = p\n\
+         { p with a = \"y\", b = 2 }",
+        "E1012",
+    );
+
+    // Using any field of a non-Copy record after `{ r with ... }` -> E1012.
+    rejects(
+        "record State { stack: Vec<i64>, items: [i64] }\n\
+         let state = State { stack: Vec.empty(), items: [10, 20] }\n\
+         let _moved = state.stack\n\
+         let next = { state with stack = Vec.empty() }\n\
+         state.items[0] + next.items[0]",
+        "E1012",
+    );
+
+    // User Drop record itself rejects partial move and record update -> E1012.
+    rejects(
+        "extern def drop_log :: i64 -> unit\n\
+         record Guard { name: string, count: i64 }\n\
+         instance Drop<Guard> { fn drop g = drop_log g.count }\n\
+         let g = Guard { name: \"a\", count: 1 }\n\
+         { g with count = 2 }",
+        "E1012",
+    );
+
+    // Exclusive borrow of a kept field alive across `{ r with ... }` (edition 2027) -> E1014.
+    let borrow_conflict = "record State { stack: Vec<i64>, count: i64 }\n\
+        let mut r = State { stack: Vec.empty(), count: 1 }\n\
+        let _s = r.stack\n\
+        let m = ref mut r.count\n\
+        let next = { r with stack = Vec.empty() }\n\
+        deref m = 9\n\
+        next.count";
+    let err_2027 = tsuzuri::analyze_with_edition(borrow_conflict, tsuzuri::syntax::Edition::E2027)
+        .expect_err(borrow_conflict);
+    assert_eq!(err_2027.code, "E1014", "{}", err_2027.message);
+
+    // Borrowing an overwritten unmoved field into the updated record's own view -> E1014.
+    rejects(
+        "record SelfView {r} { text: string, view: ref {r} string }\n\
+         let outer = \"outer\"\n\
+         let r = SelfView { text: \"inner\", view: ref outer }\n\
+         { r with view = ref r.text, text = \"replaced\" }",
+        "E1014",
+    );
+
+    // A31: local borrow stored in a kept field still cannot escape its owner's block -> E1013.
+    rejects(
+        "record Holder {r} { stack: Vec<i64>, view: ref {r} string }\nlet escaped = { let local = \"short\" + \"!\"; let h = Holder { stack: Vec.empty(), view: ref local }; let _s = h.stack; { h with stack = Vec.empty() } }\nescaped.view.length",
+        "E1013",
     );
 }
 

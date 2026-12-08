@@ -921,10 +921,17 @@ impl<'a> Run<'a, '_> {
             }
             K::RecordUpdate { base, fields } => {
                 self.tasks.push(Task::Finish(expression));
-                for (_, value) in fields.iter().rev() {
-                    self.tasks.push(Task::Eval(value));
+                if base.is_place() {
+                    self.tasks.push(Task::Eval(base));
+                    for (_, value) in fields.iter().rev() {
+                        self.tasks.push(Task::Eval(value));
+                    }
+                } else {
+                    for (_, value) in fields.iter().rev() {
+                        self.tasks.push(Task::Eval(value));
+                    }
+                    self.tasks.push(Task::Eval(base));
                 }
-                self.tasks.push(Task::Eval(base));
             }
             K::Construct { payload, .. } => {
                 self.tasks.push(Task::Finish(expression));
@@ -1035,9 +1042,16 @@ impl<'a> Run<'a, '_> {
                 let value = self.aggregate_record(expression, indices, items)?;
                 self.stack.push(value);
             }
-            K::RecordUpdate { fields, .. } => {
-                let updates = self.take(fields.len());
-                let base = self.pop(span)?;
+            K::RecordUpdate { base, fields } => {
+                let (base, updates) = if base.is_place() {
+                    let base = self.pop(span)?;
+                    let updates = self.take(fields.len());
+                    (base, updates)
+                } else {
+                    let updates = self.take(fields.len());
+                    let base = self.pop(span)?;
+                    (base, updates)
+                };
                 let mut updates: BTreeMap<usize, EvalValue> = fields
                     .iter()
                     .map(|(index, _)| *index)

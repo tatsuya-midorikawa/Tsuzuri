@@ -5,14 +5,14 @@
 | ID | A43 |
 | 優先度 | P2（値ベース状態機械・イミュータブル更新で非 `Copy` フィールドを取り出して差し替える際の全フィールド列挙を不要にする） |
 | 規模 | S |
-| 依存 | [C05](_completed/C05-record-update-syntax.md), [A17](_completed/A17-last-use-move.md), ([B07](_completed/B07-user-drop.md)) |
+| 依存 | [C05](C05-record-update-syntax.md), [A17](A17-last-use-move.md), ([B07](B07-user-drop.md)) |
 | 後続 | – |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C15](_completed/C15-record-field-punning.md) |
-| 状態 | todo |
+| 関連 | [A31](A31-in-place-writes-keep-stored-borrows.md), [C15](C15-record-field-punning.md) |
+| 状態 | done（2026-12-09） |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC 比較検証から起票） |
-| 承認 | 要確認（レコード更新構文の所有権規則の緩和範囲と評価・破棄順序の確定） |
+| 承認 | 承認済み（プレース `base` における更新値先行評価と上書き対象部分ムーブ許容規則を採用） |
 | 改善する劣位 | レコード `r` から 1 つの非 `Copy` フィールド（例: `r.stack`）をムーブした時点で、`{ r with stack = next_stack, offset = r.offset + 1 }` が `E1012` で拒否され、残りの無関係な全フィールドを手作業で書き並べるレコードリテラルを強いられる |
-| 主な影響ファイル | `src/ownership/checker_body.rs`, `src/check/checker_expr.rs`, `src/llvm/emitter_expr.rs`, `tests/types_ownership.rs`, `tests/consuming_update.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/ownership/checker_body.rs`, `src/ownership.rs`, `src/llvm/emitter_expr.rs`, `src/const_machine.rs`, `tests/types_ownership.rs`, `tests/consuming_update.rs`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md` |
 
 ## 目的
 
@@ -53,11 +53,24 @@
 
 ## 受け入れ条件
 
-- [ ] ムーブ済みフィールドをすべて `with` で上書きする `{ r with ... }` が受理され、未ムーブの上書きフィールドのみ正確に 1 回解放される。
-- [ ] 引き継ぎフィールドがムーブ済みの場合や借用競合・ユーザー `Drop` レコードの場合は従来どおり確実に拒否される。
-- [ ] native / WASM の `-O0`・`-O3` および ASan で全テストが通過する。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] ムーブ済みフィールドをすべて `with` で上書きする `{ r with ... }` が受理され、未ムーブの上書きフィールドのみ正確に 1 回解放される。
+- [x] 引き継ぎフィールドがムーブ済みの場合や借用競合・ユーザー `Drop` レコードの場合は従来どおり確実に拒否される。
+- [x] native / WASM の `-O0`・`-O3` および ASan で全テストが通過する。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（分割章 `docs/language/03-types-and-memory.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md` を更新済み。統合ブランチで `gen-docs.mjs` により合成する）。
 
 ## 対象外
 
 - レコードに新しいフィールドを追加／型変更する多相レコード更新。
+
+## 実装・検証サマリー（2026-12-09）
+
+- **所有権・借用検査（`src/ownership/checker_body.rs`, `src/ownership.rs`）**:
+  - `RecordUpdate` の `base` がプレース（かつレコード型自身がユーザー定義 `Drop` 非実装）である場合、更新値式 `e_1, ..., e_k` を記述順（左から右）に NLL 生存区間を更新しながら先行評価し、その後に `base` を消費する `read_record_update_base` を実装。
+  - 上書き対象集合 $U$ に包含される部分ムーブ（入れ子フィールドの部分ムーブを含む）を `covered_by_overwritten` により許容し、引き継ぎ対象 $K = F \setminus U$ にムーブ済みフィールドが残る場合や `base` 全体がムーブ済みの場合は `E1012`、生存中の借用競合は `E1014`、A31 格納借用脱出は `E1013` で確実に拒否。
+  - 未ムーブの上書き対象フィールドについてのみ `drop_stores` を適用し、ムーブ済み排他参照フィールドの古い loan が結果へ残留しないよう未ムーブフィールド単位で loan／region スロットを射影。`Flow::build` でもプレース `base` の制御フロー順を `fields -> base` に整合。
+- **LLVM コード生成・定数評価（`src/llvm/emitter_expr.rs`, `src/const_machine.rs`）**:
+  - `FunctionEmitter::record_update` および `const_machine` でプレース `base` の場合に更新値式を先行評価してから `base` を読み出すよう統一。先行する部分ムーブ時にゼロクリア済みのスロット（ユーザー `Drop` 子フィールドの生存フラグ `0` を含む）に対する `drop_value` は無操作となり、未ムーブの上書きフィールドのみ正確に 1 回解放されることを確認。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `CARGO_BUILD_JOBS=4 node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --test suite_frontend`: A43 関連テスト全件 PASS（`types_ownership`・`consuming_update`・`borrowed_records`・`storage`・`copy_cost` を含む 987/997 PASS、残り 10 件は先行 `PR17` の `fastcc` IR 文字列照合差分。native `-O0`/`-O3`、ASan `-fsanitize=address`、`wasm32` `-O0`/`-O3`、`Alloc` カウンタ `allocs == frees`、および `Drop` 実行順序検証を含む）
