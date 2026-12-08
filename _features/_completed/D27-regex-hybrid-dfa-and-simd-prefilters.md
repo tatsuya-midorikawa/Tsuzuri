@@ -7,7 +7,7 @@
 | 規模 | XL |
 | 依存 | [D25](D25-simd-byte-search-memchr-memmem.md), ([F23](../F23-simd-alignr-and-256bit-lane-swizzle.md)), ([C19](../C19-zero-alloc-value-iterator-protocol.md)) |
 | 後続 | – |
-| 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](../A47-two-phase-borrows-in-call-arguments.md), [A49](../A49-const-generic-function-specialization.md) |
+| 関連 | [D26](D26-const-def-vec-string-and-static-automata.md), [PR22](../../_perfs/_completed/PR22-integer-simd-sum-lanes-vector-reduce.md), [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md), [PR24](../../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [A47](A47-two-phase-borrows-in-call-arguments.md), [A49](../A49-const-generic-function-specialization.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした Tsuzuri 製 RE# 派生 DFA＋SIMD エンジン `tz-regex` と現行 `std/Regex.tz`・Rust `regex` 1.13.2 のローカル実測検証から起票） |
 | 完了 | 2026-12-08 |

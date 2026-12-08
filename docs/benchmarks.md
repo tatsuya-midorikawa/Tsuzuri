@@ -6969,6 +6969,24 @@ PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時の�
 | トラップ分岐重み（PR18） | `benchmarks/bounds_shapes` `sum_all` / `sum_first` / `sum_checked` / `sum_while`（`-O3`） | 22.43 / 22.39 / 22.53 / 22.35 ms | **22.24 / 21.82 / 22.26 / 22.01 ms** | 退行なし（微改善） |
 | トラップ分岐重み（PR18） | `benchmarks/control` `--emit llvm -O3 --no-cache`（emit 中央値 / IR サイズ） | 102.39 ms / 121,823 B | **94.57 ms / 121,943 B** | **退行なし（+0.10%）** |
 
+## バッチトレイン 7（PM13・PR30・D21、2026-12-08）
+
+バッチトレイン 7 で完了した `tzroutine` サイズクラス別スタック割当、検証済み `utf8string` 高速変換・単一パス I/O/CBOR、およびハードウェア加速チェックサムの代表実測値です（各チケット詳細: [PM13](../_perfs/_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PR30](../_perfs/_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)・[D21](../_features/_completed/D21-hardware-checksums-crc32-adler32.md)）。
+
+- **条件**: 16 論理コア `win32-x64`（Windows x64）、Clang `-O3`（WASM は `wasm32` / `wasm32+simd128` + Node.js v26.13.0）。PR30・D21 は 9 サンプル中央値（交互または連続計測）、PM13 は 10,000 本同時保持および 100,000 回生成・合流実測値。macOS・Linux 実機での時間計測は未実施であり、共有 CI ランナーに速度合否閾値は設定していません。
+
+| 対象（チケット） | ワークロード・指標 | 変更前 | 変更後 | 比率 / 削減率 |
+| --- | --- | ---: | ---: | ---: |
+| `tzroutine` 小スタック割当（PM13） | 10,000 本待機 `tzroutine` 仮想メモリ増加量（Windows / POSIX 設計値） | 10,031.81 MiB（POSIX 11,250 MiB） | **657.06 MiB（POSIX 625 MiB）** | **−93.5%（1/15.3、POSIX 1/18.0）** |
+| `tzroutine` 小スタック割当（PM13） | 10,000 本待機 `tzroutine` Private Bytes 増加量（Windows） | 778.30 MiB | **213.11 MiB** | **−72.6%（1/3.65）** |
+| `tzroutine` 階層プール（PM13） | 100,000 回バースト `Churn`（同時 1,000 本 × 100 波、定常解放回数） | 805.06 ms（93,600 回） | **80.37 ms（0 回）** | **10.02×** |
+| 検証済み `utf8string` 変換（PR30） | `utf_from_utf8` 64 KB `cjk` / `emoji` / `mixed`（`utf16`、ns/unit） | 4.78 / 4.40 / 5.08 | **3.21 / 3.00 / 3.73** | **1.49× / 1.47× / 1.36×** |
+| 検証済み `utf8string` 変換（PR30） | 同 `TSUZURI_STRINGS=compact`（ns/unit） | 2.25 / 2.94 / 2.38 | **1.46 / 1.94 / 1.72** | **1.54× / 1.51× / 1.38×** |
+| 単一パス UTF-8 I/O・CBOR（PR30） | `cpp/utf8_roundtrip`（256 KB） / `Os.decode`（52 KB `compact`） / `Cbor.decode`（500 件 `compact`） | 6.03 ms / 246.8 µs / 194.2 µs | **4.40 ms / 131.7 µs / 114.1 µs** | **1.37× / 1.87× / 1.70×** |
+| ハードウェア CRC-32（D21） | `Checksum.crc32` 1 MiB（256 表基準 → Slice-by-8 → AVX2+`vpclmulqdq`） | 1,676.5 µs → 372.0 µs | **52.75 µs（19.88 GB/s）** | **31.8×（対可搬 7.05×）** |
+| ハードウェア CRC-32C（D21） | `Checksum.crc32c` 1 MiB（Slice-by-8 → AVX2+`vpclmulqdq`+`crc32q`） | 397.9 µs（2.64 GB/s） | **52.82 µs（19.85 GB/s）** | **7.53×** |
+| ハードウェア Adler-32（D21） | `Checksum.adler32` 1 MiB（可搬スカラー → AVX2 / WASM32 `simd128`） | 212.8 µs / 252.4 µs | **27.87 µs（37.62 GB/s） / 44.92 µs（23.34 GB/s）** | **7.63× / 5.62×** |
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

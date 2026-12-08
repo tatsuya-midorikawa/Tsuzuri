@@ -7,7 +7,7 @@
 | 優先度 | P1（ホットパスで `Array.update` や `Mutex.with_lock` に捕捉付きラムダを渡すとスループットが半減する性能の罠を解消する） |
 | 規模 | M |
 | 依存 | [PR03](PR03-zero-cost-abstractions.md), [PM06](PM06-allocation-elimination.md), [PM02](PM02-closure-representation.md) |
-| 後続 | ([A52](../../_features/A52-scoped-callback-exclusive-borrow-capture.md)) |
+| 後続 | ([A52](../../_features/_completed/A52-scoped-callback-exclusive-borrow-capture.md)) |
 | 関連 | [PB33](PB33-on-demand-closure-adapters.md), [C01](../../_features/_completed/C01-consuming-update.md), [TZ06](../../_features/_completed/TZ06-sync.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` 検証の `tsuzuri-kqueue` v1 における `Array.update` ヒープクロージャ確保ボトルネックの実測から起票） |
@@ -78,4 +78,4 @@
 
 ## 対象外
 
-- ラムダ内での `ref mut` 排他借用変数の捕捉解禁（型・所有権検査の拡張であり、[A52](../../_features/A52-scoped-callback-exclusive-borrow-capture.md) で扱う）。
+- ラムダ内での `ref mut` 排他借用変数の捕捉解禁（型・所有権検査の拡張であり、[A52](../../_features/_completed/A52-scoped-callback-exclusive-borrow-capture.md) で扱う）。
