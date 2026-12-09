@@ -1416,6 +1416,16 @@ fn validate_drop_instance(
     let (origin, name, arguments) = match head {
         Type::Record(id, arguments) => {
             let record = &types.records[*id];
+            if record.packed.is_some() {
+                let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DropInstanceTarget,
+                    format!(
+                        "'@packed' record '{short}' is a Copy integer value and cannot implement 'Drop'; remove the Drop instance or '@packed'"
+                    ),
+                    span,
+                ));
+            }
             (record.origin, record.name.as_str(), arguments.as_ref())
         }
         Type::Union(id, arguments) => {
@@ -1680,6 +1690,7 @@ fn operator_instance_function(
             ),
         },
         json: None,
+        bits: None,
     };
     let mut parameters = vec![make_ref_param(&definition.parameters[0], left_ty)];
     if let Some(r_ty) = right_ty {
@@ -1755,6 +1766,7 @@ fn index_borrow_mut_instance_function(
                 kind: TypeExprKind::Reference(Box::new(inner), false),
             },
             json: None,
+            bits: None,
         }
     };
 
@@ -1775,6 +1787,7 @@ fn index_borrow_mut_instance_function(
         mutable: *smut,
         ty: self_param_ty,
         json: None,
+        bits: None,
     };
     let mut res_ty = type_expression(output_ty, types, span);
     if output_needs_region(output_ty, types) {
@@ -1848,6 +1861,7 @@ fn assign_instance_function(
             kind: TypeExprKind::Reference(Box::new(rhs_inner), false),
         },
         json: None,
+        bits: None,
     };
 
     let (tname, tmut) = &definition.parameters[1];
@@ -1869,6 +1883,7 @@ fn assign_instance_function(
             kind: TypeExprKind::Reference(Box::new(target_inner), true),
         },
         json: None,
+        bits: None,
     };
 
     Ok(FunctionDecl {
@@ -2010,6 +2025,7 @@ fn iterator_instance_function(
         mutable: *smut,
         ty: self_param_ty,
         json: None,
+        bits: None,
     };
     let _ = names
         .std_type("Maybe", "Maybe", vec![item_ty.clone()].into(), span)
@@ -2110,6 +2126,7 @@ fn index_instance_function(
                 kind: TypeExprKind::Reference(Box::new(inner), false),
             },
             json: None,
+            bits: None,
         }
     };
 
@@ -2132,6 +2149,7 @@ fn index_instance_function(
             mutable: *vmut,
             ty: val_ty,
             json: None,
+            bits: None,
         };
         let (sname, smut) = &definition.parameters[2];
         let mut self_inner = type_expression(self_ty, types, sname.span);
@@ -2146,6 +2164,7 @@ fn index_instance_function(
                 kind: TypeExprKind::Reference(Box::new(self_inner), true),
             },
             json: None,
+            bits: None,
         };
         (
             vec![key_param, val_param, self_param],
@@ -2185,6 +2204,7 @@ fn index_instance_function(
             mutable: *smut,
             ty: self_param_ty,
             json: None,
+            bits: None,
         };
         let mut res_ty = type_expression(output_ty, types, span);
         if needs_region {
@@ -2263,6 +2283,7 @@ fn instance_function(
                 mutable: *mutable,
                 ty,
                 json: None,
+                bits: None,
             }
         })
         .collect();

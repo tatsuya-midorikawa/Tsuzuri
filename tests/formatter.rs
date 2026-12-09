@@ -1137,3 +1137,23 @@ fn b15_formats_let_else_idempotently() {
         );
     }
 }
+
+#[test]
+fn a50_formats_packed_records_and_bit_widths_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "@packed(i16u)\nrecord TransEntry {\n    state: 12,\n    null_kind: i8u @bits(2),\n    @json \"skip\" mut skip_mode: 2,\n    flag: bool,\n} deriving (Eq, Ord, Hash, Display, Default)\n",
+            "@packed(i128u) private record Wide { lo: i64u, hi: i64 @bits(60) }\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "@packed( i32u )\nrecord Entry{state:12,delta:i16 @bits( 10 ),mut flag:bool @bits(1)}\n",
+                edition,
+            ),
+            "@packed(i32u)\nrecord Entry { state: 12, delta: i16 @bits(10), mut flag: bool @bits(1) }\n",
+            "{edition:?}"
+        );
+    }
+}

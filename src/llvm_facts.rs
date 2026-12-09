@@ -57,7 +57,7 @@ pub(super) struct Facts {
     pub memory: String,
 }
 
-fn scalar(ty: &Type) -> bool {
+fn scalar(ty: &Type, module: &CheckedModule) -> bool {
     matches!(
         ty,
         Type::Integer(..)
@@ -69,7 +69,7 @@ fn scalar(ty: &Type) -> bool {
             | Type::Unit
             | Type::Char
             | Type::Utf8Char
-    )
+    ) || matches!(ty, Type::Record(id, _) if module.records[*id].packed.is_some())
 }
 
 fn hidden(ty: &Type, module: &CheckedModule) -> bool {
@@ -92,7 +92,7 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
         .iter()
         .map(|parameter| {
             let ty = &parameter.ty;
-            if scalar(ty) {
+            if scalar(ty, module) {
                 return " noundef".into();
             }
             if let Some((size, align)) = promoted_byval_param(ty, module) {
@@ -121,7 +121,7 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
             if !*captures.get_or_insert_with(|| {
                 function.signature.result.carries_loans(&types)
                     || function.parameters.iter().any(|parameter| {
-                        !scalar(&parameter.ty)
+                        !scalar(&parameter.ty, module)
                             && types.reaches(&parameter.ty, |ty| {
                                 hidden(ty, module)
                                     || matches!(ty, Type::Reference(target, true) if target.carries_loans(&types))
@@ -263,7 +263,7 @@ fn frozen_isolated(ty: &Type, module: &CheckedModule) -> bool {
 /// nothing in it changes (the condition of `noalias` in `parameter_facts`).
 fn record_root(target: &Type, exclusive: bool, module: &CheckedModule) -> bool {
     let types = module.types();
-    matches!(target, Type::Record(..))
+    matches!(target, Type::Record(id, _) if module.records[*id].packed.is_none())
         && !target.carries_loans(&types)
         && !types.reaches(target, |ty| hidden(ty, module))
         && (exclusive || target.is_frozen(&types))
@@ -909,14 +909,14 @@ fn provenance(
             continue;
         };
         let (storage, origin) = if let Some(element) = ty.slice_element() {
-            if scalar(element) {
+            if scalar(element, module) {
                 (llvm_type(element, module), Origin::Descriptor(index))
             } else if !*exclusive && frozen_isolated(element, module) {
                 (String::new(), Origin::Descriptor(index))
             } else {
                 continue;
             }
-        } else if scalar(target) {
+        } else if scalar(target, module) {
             (llvm_type(target, module), Origin::Argument(index))
         } else if record_root(target, *exclusive, module) {
             let fields: Vec<_> = layout::physical_fields(target, module)
@@ -935,7 +935,7 @@ fn provenance(
         {
             match target.as_ref() {
                 Type::Vec(element) => {
-                    let storage = if scalar(element) {
+                    let storage = if scalar(element, module) {
                         llvm_type(element, module)
                     } else {
                         String::new()
@@ -1248,9 +1248,10 @@ fn provenance(
                     let frozen = !roots[&root].exclusive;
                     match (&records[&root].1[field].0, kind) {
                         (Type::Array(element), BufferKind::Array)
-                            if scalar(element) || (frozen && frozen_isolated(element, module)) =>
+                            if scalar(element, module)
+                                || (frozen && frozen_isolated(element, module)) =>
                         {
-                            let storage = if scalar(element) {
+                            let storage = if scalar(element, module) {
                                 llvm_type(element, module)
                             } else {
                                 String::new()
@@ -1260,7 +1261,7 @@ fn provenance(
                         (Type::Vec(element), BufferKind::Vec)
                             if frozen && frozen_isolated(element, module) =>
                         {
-                            let storage = if scalar(element) {
+                            let storage = if scalar(element, module) {
                                 llvm_type(element, module)
                             } else {
                                 String::new()
@@ -1319,7 +1320,7 @@ fn provenance(
                         && frozen
                         && frozen_isolated(element, module)
                     {
-                        let storage = if scalar(element) {
+                        let storage = if scalar(element, module) {
                             llvm_type(element, module)
                         } else {
                             String::new()
@@ -1362,7 +1363,7 @@ fn provenance(
                         (Type::Vec(element), BufferKind::Vec)
                             if frozen_isolated(element, module) =>
                         {
-                            let storage = if scalar(element) {
+                            let storage = if scalar(element, module) {
                                 llvm_type(element, module)
                             } else {
                                 String::new()
@@ -1484,11 +1485,15 @@ fn memory_effects(
     .into()
 }
 
-fn defined_result(function: &CheckedFunction, instructions: &[(Option<&str>, &str)]) -> bool {
-    scalar(&function.signature.result)
+fn defined_result(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    instructions: &[(Option<&str>, &str)],
+) -> bool {
+    scalar(&function.signature.result, module)
         && function.parameters.iter().all(|parameter| {
-            scalar(&parameter.ty)
-                || matches!(&parameter.ty, Type::Reference(target, _) if scalar(target))
+            scalar(&parameter.ty, module)
+                || matches!(&parameter.ty, Type::Reference(target, _) if scalar(target, module))
         })
         && instructions.iter().all(|&(_, rhs)| {
             (access(rhs).is_some() || nonmemory_instruction(rhs) || memory_free_call(rhs))
@@ -1544,7 +1549,7 @@ fn scalar_slice_call(
             .parameters
             .last()?
             .slice_element()
-            .is_some_and(scalar)
+            .is_some_and(|element| scalar(element, module))
     {
         return None;
     }
@@ -1623,7 +1628,7 @@ pub(super) fn apply(
         return facts;
     }
     let instructions: Vec<_> = lines.iter().map(|line| instruction(line)).collect();
-    if defined_result(function, &instructions) {
+    if defined_result(function, module, &instructions) {
         facts.result = "noundef ";
     }
     let summarize_memory = memory_summarizable(&instructions);
@@ -1632,9 +1637,10 @@ pub(super) fn apply(
             || matches!(
                 &parameter.ty,
                 Type::Reference(target, exclusive)
-                    if scalar(target)
+                    if scalar(target, module)
                         || parameter.ty.slice_element().is_some_and(|element| {
-                            scalar(element) || (!*exclusive && frozen_isolated(element, module))
+                            scalar(element, module)
+                                || (!*exclusive && frozen_isolated(element, module))
                         })
                         || (!*exclusive && **target == Type::Utf8String)
                         || record_root(target, *exclusive, module)
@@ -1672,7 +1678,7 @@ pub(super) fn apply(
     }
     let callbacks = !roots.is_empty()
         && function.parameters.iter().any(|parameter| {
-            !scalar(&parameter.ty)
+            !scalar(&parameter.ty, module)
                 && module
                     .types()
                     .reaches(&parameter.ty, |ty| hidden(ty, module))

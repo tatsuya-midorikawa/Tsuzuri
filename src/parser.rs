@@ -38,11 +38,18 @@ struct Attributes {
     trusted: Option<TrustedMark>,
     counts: Vec<CountMark>,
     c_layout: Option<CLayoutMark>,
+    packed: Option<PackedMark>,
     link: Option<LinkMark>,
     weak: Option<Span>,
     last_error: Option<Span>,
     /// `@returns_retained` (`true`) or `@returns_not_retained` (`false`) and its span (M01).
     returns: Option<(bool, Span)>,
+}
+
+struct PackedMark {
+    width: PackedWidth,
+    span: Span,
+    at: Span,
 }
 
 struct LinkMark {
@@ -812,6 +819,7 @@ impl Parser<'_> {
                     trusted,
                     counts,
                     c_layout,
+                    packed,
                     link,
                     weak,
                     last_error,
@@ -835,6 +843,27 @@ impl Parser<'_> {
                         DiagnosticKind::MisplacedCLayoutAttribute,
                         "'@c_layout' applies to a record declaration",
                         mark.span,
+                    ));
+                }
+                if let Some(mark) = &packed
+                    && !self.at(&TokenKind::Record)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@packed' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
+                if let (Some(packed_mark), Some(c_mark)) = (&packed, &c_layout) {
+                    let span = if packed_mark.at.start >= c_mark.at.start {
+                        packed_mark.span
+                    } else {
+                        c_mark.span
+                    };
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "a record cannot combine '@packed' and '@c_layout'; choose one layout",
+                        span,
                     ));
                 }
                 if let Some(mark) = &link
@@ -1322,7 +1351,7 @@ impl Parser<'_> {
                 let parameters = self.type_parameters()?;
                 let regions = if self.region_list_ahead() { self.region_list()? } else { Vec::new() };
                 self.expect(&TokenKind::LeftBrace, "'{' after the record name")?;
-                let fields = self.record_fields()?;
+                let fields = self.record_fields(packed.is_some())?;
                 let derives = self.derives()?;
                 if let Some(mark) = c_layout {
                     program.c_layouts.push(CLayoutAttribute {
@@ -1334,6 +1363,7 @@ impl Parser<'_> {
                 program.records.push(RecordDecl {
                     doc,
                     visibility,
+                    packed: packed.map(|mark| (mark.width, mark.span)),
                     name,
                     parameters,
                     regions,
@@ -2032,6 +2062,15 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.c_layout = Some(c_layout);
+            } else if let Some(packed) = self.packed_attribute()? {
+                if attributes.packed.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@packed' is written twice; remove one",
+                        packed.at,
+                    ));
+                }
+                attributes.packed = Some(packed);
             } else if let Some(link) = self.link_attribute()? {
                 if attributes.link.is_some() {
                     return Err(Diagnostic::of(
@@ -2184,6 +2223,44 @@ impl Parser<'_> {
             None
         };
         Ok(Some(CLayoutMark { pack, span, at }))
+    }
+
+    /// `@packed(i8u | i16u | i32u | i64u | i128u)` before a record declaration (A50).
+    fn packed_attribute(&mut self) -> Result<Option<PackedMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "packed"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.current().span;
+        self.take();
+        let mut span = at.through(self.take().span);
+        let arg_err = |span: Span| {
+            Diagnostic::of(
+                DiagnosticKind::ExpectedToken,
+                "'@packed' takes an unsigned integer backing type: '@packed(i8u)', '@packed(i16u)', '@packed(i32u)', '@packed(i64u)', or '@packed(i128u)'",
+                span,
+            )
+        };
+        if !self.eat(&TokenKind::LeftParen) {
+            return Err(arg_err(span));
+        }
+        let ty_span = self.current().span;
+        let width = match &self.current().kind {
+            TokenKind::Ident(name) => {
+                PackedWidth::from_name(name).ok_or_else(|| arg_err(ty_span))?
+            }
+            _ => return Err(arg_err(ty_span)),
+        };
+        self.take();
+        if !self.at(&TokenKind::RightParen) {
+            return Err(arg_err(self.current().span));
+        }
+        span = span.through(self.take().span);
+        Ok(Some(PackedMark { width, span, at }))
     }
 
     /// `@link("name")` before an `extern` declaration with a link name (W17).
@@ -3570,6 +3647,7 @@ impl Parser<'_> {
                     mutable,
                     ty,
                     json: None,
+                    bits: None,
                 })
                 .collect(),
             result,
@@ -3579,8 +3657,8 @@ impl Parser<'_> {
         })
     }
 
-    /// The fields of a record declaration. A field may start with `@json "name"`.
-    fn record_fields(&mut self) -> Result<Vec<Parameter>, Diagnostic> {
+    /// The fields of a record declaration. A field may start with `@json "name"` and end with `@bits(W)`.
+    fn record_fields(&mut self, is_packed: bool) -> Result<Vec<Parameter>, Diagnostic> {
         let mut fields = Vec::new();
         if !self.at(&TokenKind::RightBrace) {
             loop {
@@ -3588,12 +3666,33 @@ impl Parser<'_> {
                 let mutable = self.eat(&TokenKind::Mut);
                 let name = self.field_ident()?;
                 self.expect(&TokenKind::Colon, "':' and a type")?;
-                let ty = self.type_expr()?;
+                let (ty, shorthand_bits) = if is_packed && let Some(length) = self.length_literal()
+                {
+                    (length, true)
+                } else {
+                    (self.type_expr()?, false)
+                };
+                let bits = self.bits_attribute()?;
+                if shorthand_bits && let Some((_, bits_span)) = bits {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "shorthand bit-width field already gives its width; write 'field: 12' or 'field: i16u @bits(12)'",
+                        bits_span,
+                    ));
+                }
+                if let Some((_, repeat_span)) = self.bits_attribute()? {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@bits' is written twice on one field; remove one",
+                        repeat_span,
+                    ));
+                }
                 fields.push(Parameter {
                     name,
                     ty,
                     mutable,
                     json,
+                    bits,
                 });
                 if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::RightBrace) {
                     break;
@@ -3602,6 +3701,44 @@ impl Parser<'_> {
         }
         self.expect(&TokenKind::RightBrace, "the closing delimiter")?;
         Ok(fields)
+    }
+
+    /// `@bits(W)` after a record field's type (A50).
+    fn bits_attribute(&mut self) -> Result<Option<(u64, Span)>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "bits"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.current().span;
+        self.take();
+        let mut span = at.through(self.take().span);
+        let arg_err = |span: Span| {
+            Diagnostic::of(
+                DiagnosticKind::ExpectedToken,
+                "'@bits' takes a decimal integer bit width, as in '@bits(12)'",
+                span,
+            )
+        };
+        if !self.eat(&TokenKind::LeftParen) {
+            return Err(arg_err(span));
+        }
+        let val_span = self.current().span;
+        let width = match &self.current().kind {
+            TokenKind::Integer(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
+                text.parse::<u64>().unwrap_or(u64::MAX)
+            }
+            _ => return Err(arg_err(val_span)),
+        };
+        self.take();
+        if !self.at(&TokenKind::RightParen) {
+            return Err(arg_err(self.current().span));
+        }
+        span = span.through(self.take().span);
+        Ok(Some((width, span)))
     }
 
     /// `@json "name"` before a record field or a union case (D08): the key or tag that derived
@@ -3656,6 +3793,7 @@ impl Parser<'_> {
                     ty,
                     mutable,
                     json: None,
+                    bits: None,
                 });
                 if !self.eat(&TokenKind::Comma) || self.at(&end) {
                     break;
@@ -7429,6 +7567,13 @@ impl Parser<'_> {
                     mark.span,
                 ));
             }
+            if let Some(mark) = attributes.packed {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ExpectedToken,
+                    "'@packed' applies to a record declaration",
+                    mark.span,
+                ));
+            }
             return Err(syntax(
                 "a method of an extern interface takes only '@count(position, length)'",
                 self.current().span,
@@ -7551,6 +7696,13 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MisplacedCLayoutAttribute,
                         "'@c_layout' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = attributes.packed {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@packed' applies to a record declaration",
                         mark.span,
                     ));
                 }

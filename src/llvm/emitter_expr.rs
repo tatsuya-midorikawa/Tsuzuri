@@ -689,6 +689,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 Some(total)
             }
+            Type::Record(id, _) if module.records[*id].packed.is_some() => Some(1),
             Type::Record(id, arguments)
                 if !module.records[*id].opaque()
                     && module.records[*id].com_methods_for.is_none()
@@ -729,6 +730,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Local(id) => self.ssa_locals.get(id).cloned(),
             TypedExprKind::Field(record, index) => {
                 let aggregate = self.ssa_place_value(record)?;
+                if self.packed_layout(&record.ty).is_some() {
+                    return Some(self.extract_packed_field(
+                        &record.ty,
+                        *index,
+                        &aggregate,
+                        &expression.ty,
+                    ));
+                }
                 let slot = self.field_slot(&record.ty, *index);
                 Some(self.value(format!(
                     "extractvalue {} {aggregate}, {slot}",
@@ -1064,7 +1073,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         index: usize,
         arguments: &[TypedExpr],
     ) -> String {
-        if Self::is_place(argument) {
+        if self.is_place(argument) {
             let safe_direct = if self.is_frozen_stack_place(argument) {
                 true
             } else {
@@ -1522,7 +1531,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         base: &TypedExpr,
         fields: &[(usize, TypedExpr)],
     ) -> String {
-        let (mut record, values) = if Self::is_place(base) {
+        let (mut record, values) = if self.is_place(base) {
             let values: Vec<_> = fields
                 .iter()
                 .map(|(index, field)| (*index, field, self.expression(field)))
@@ -1536,6 +1545,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 .collect();
             (record, values)
         };
+        if self.packed_layout(&expression.ty).is_some() {
+            for (index, field, value) in values {
+                record =
+                    self.insert_packed_field(&expression.ty, index, &record, &field.ty, &value);
+            }
+            return record;
+        }
         for (index, field, value) in values {
             let slot = self.field_slot(&expression.ty, index);
             if field.ty.needs_drop(&self.module.types()) {
@@ -1755,7 +1771,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 view
             };
         }
-        if Self::is_place(expression) {
+        if self.is_place(expression) {
             return self.read_place(expression, take, true);
         }
         match &expression.kind {
@@ -1905,7 +1921,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
             }
             TypedExprKind::Borrow(value, mutable) => {
-                if !*mutable && self.module.is_explicit_rvalue_borrow(expression, value) {
+                if !*mutable
+                    && !matches!(value.kind, TypedExprKind::Static(_))
+                    && (self.module.is_explicit_rvalue_borrow(expression, value)
+                        || !self.is_place(value))
+                {
                     let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
                     let (evaluated, frames) = self.frame_value(value);
                     self.array_heap_initializer = previous_array;
@@ -1942,6 +1962,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 slot
             }
             TypedExprKind::Assign(place, value) => {
+                if let TypedExprKind::Field(record_place, field_index) = &place.kind
+                    && self.packed_layout(&record_place.ty).is_some()
+                {
+                    let value = self.expression(value);
+                    if let Some(root) = Self::indexed_place_root(record_place) {
+                        self.own_heap_storage(root);
+                    }
+                    let slot = self.place(record_place);
+                    let raw_ty = self.ty(&record_place.ty);
+                    let old_raw = self.value(format!("load {raw_ty}, ptr {slot}"));
+                    let new_raw = self.insert_packed_field(
+                        &record_place.ty,
+                        *field_index,
+                        &old_raw,
+                        &place.ty,
+                        &value,
+                    );
+                    self.instruction(format!("store {raw_ty} {new_raw}, ptr {slot}"));
+                    return "0".into();
+                }
                 let value = self.expression(value);
                 if let Some(root) = Self::indexed_place_root(place) {
                     self.own_heap_storage(root);
@@ -2060,7 +2100,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     // `temp |> f` borrows the temporary until `f` returns.
                     let mut cleanup = Vec::new();
                     let value = self.operand_borrow(argument, operand, &mut cleanup);
-                    let borrowed = Self::is_place(callee);
+                    let borrowed = self.is_place(callee);
                     let function = self.expression_mode(callee, !borrowed);
                     let result = self
                         .apply_value(
@@ -2079,7 +2119,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.finish_borrowed_call(&call);
                     return result;
                 }
-                let borrowed = Self::is_place(callee);
+                let borrowed = self.is_place(callee);
                 let function = self.expression_mode(callee, !borrowed);
                 self.apply_value(
                     &function,
@@ -2182,6 +2222,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.array_slice(source, start.as_deref(), end.as_deref(), proven)
             }
             TypedExprKind::Record(fields) => {
+                if let Some(packed) = self.packed_layout(&expression.ty) {
+                    let u_bits = packed.backing.bits();
+                    let mut acc: Option<String> = None;
+                    for (index, field) in fields {
+                        let value = self.expression(field);
+                        let pf = packed.fields[*index];
+                        let masked =
+                            self.field_to_masked_backing(u_bits, pf.width, &field.ty, &value);
+                        let shifted = if pf.offset == 0 {
+                            masked
+                        } else {
+                            self.value(format!("shl i{u_bits} {masked}, {}", pf.offset))
+                        };
+                        acc = Some(match acc {
+                            None => shifted,
+                            Some(prev) => self.value(format!("or i{u_bits} {prev}, {shifted}")),
+                        });
+                    }
+                    return acc.unwrap_or_else(|| "0".into());
+                }
                 let mut record = "zeroinitializer".into();
                 for (index, field) in fields {
                     let value = self.expression(field);
@@ -2286,6 +2346,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Field(record, index) => {
                 let value = self.expression(record);
+                if self.packed_layout(&record.ty).is_some() {
+                    return self.extract_packed_field(&record.ty, *index, &value, &expression.ty);
+                }
                 let slot = self.field_slot(&record.ty, *index);
                 let field = self.value(format!(
                     "extractvalue {} {value}, {slot}",
@@ -2407,7 +2470,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return self.clone_value(element, &extracted);
                 }
                 if let Type::Vec(element) = &array.ty
-                    && Self::is_place(array)
+                    && self.is_place(array)
                     && self.ssa_place_value(array).is_none()
                 {
                     let slot = self.operand_place(array);
@@ -2454,7 +2517,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Length(array) => {
                 if matches!(array.ty, Type::Vec(_))
-                    && Self::is_place(array)
+                    && self.is_place(array)
                     && self.ssa_place_value(array).is_none()
                 {
                     let slot = self.operand_place(array);
@@ -2538,7 +2601,150 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    pub(in crate::llvm) fn is_place(expression: &TypedExpr) -> bool {
+    pub(in crate::llvm) fn packed_layout(&self, ty: &Type) -> Option<crate::check::PackedLayout> {
+        match ty {
+            Type::Record(id, _) => self.module.records[*id].packed.clone(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::llvm) fn is_packed_field(&self, expression: &TypedExpr) -> bool {
+        matches!(
+            &expression.kind,
+            TypedExprKind::Field(base, _) if self.packed_layout(&base.ty).is_some()
+        )
+    }
+
+    pub(in crate::llvm) fn field_to_masked_backing(
+        &mut self,
+        u_bits: u16,
+        width: u16,
+        field_ty: &Type,
+        val: &str,
+    ) -> String {
+        if *field_ty == Type::Bool {
+            return self.value(format!("zext i1 {val} to i{u_bits}"));
+        }
+        let Type::Integer(ft_bits, _) = *field_ty else {
+            unreachable!("packed fields hold integers or bool")
+        };
+        let in_u = if ft_bits == u_bits {
+            val.to_owned()
+        } else if ft_bits < u_bits {
+            self.value(format!("zext i{ft_bits} {val} to i{u_bits}"))
+        } else {
+            self.value(format!("trunc i{ft_bits} {val} to i{u_bits}"))
+        };
+        if width == u_bits || (width == ft_bits && ft_bits <= u_bits) {
+            in_u
+        } else {
+            let mask = crate::check::low_mask(width);
+            self.value(format!("and i{u_bits} {in_u}, {mask}"))
+        }
+    }
+
+    pub(in crate::llvm) fn extract_packed_field(
+        &mut self,
+        record_ty: &Type,
+        index: usize,
+        raw: &str,
+        field_ty: &Type,
+    ) -> String {
+        let packed = self.packed_layout(record_ty).expect("packed record");
+        let u_bits = packed.backing.bits();
+        let pf = packed.fields[index];
+        if *field_ty == Type::Bool {
+            let shifted = if pf.offset == 0 {
+                raw.to_owned()
+            } else {
+                self.value(format!("lshr i{u_bits} {raw}, {}", pf.offset))
+            };
+            return self.value(format!("trunc i{u_bits} {shifted} to i1"));
+        }
+        let Type::Integer(ft_bits, signed) = *field_ty else {
+            unreachable!("packed fields hold integers or bool")
+        };
+        if signed {
+            let left_shift = u_bits - (pf.offset + pf.width);
+            let right_shift = u_bits - pf.width;
+            let hi = if left_shift == 0 {
+                raw.to_owned()
+            } else {
+                self.value(format!("shl i{u_bits} {raw}, {left_shift}"))
+            };
+            let signed_u = if right_shift == 0 {
+                hi
+            } else {
+                self.value(format!("ashr i{u_bits} {hi}, {right_shift}"))
+            };
+            if u_bits == ft_bits {
+                signed_u
+            } else if u_bits > ft_bits {
+                self.value(format!("trunc i{u_bits} {signed_u} to i{ft_bits}"))
+            } else {
+                self.value(format!("sext i{u_bits} {signed_u} to i{ft_bits}"))
+            }
+        } else {
+            let shifted = if pf.offset == 0 {
+                raw.to_owned()
+            } else {
+                self.value(format!("lshr i{u_bits} {raw}, {}", pf.offset))
+            };
+            let needs_mask = pf.width < ft_bits && pf.offset + pf.width < u_bits;
+            if u_bits > ft_bits {
+                let narrowed = self.value(format!("trunc i{u_bits} {shifted} to i{ft_bits}"));
+                if needs_mask {
+                    let mask = crate::check::low_mask(pf.width);
+                    self.value(format!("and i{ft_bits} {narrowed}, {mask}"))
+                } else {
+                    narrowed
+                }
+            } else {
+                let masked = if needs_mask {
+                    let mask = crate::check::low_mask(pf.width);
+                    self.value(format!("and i{u_bits} {shifted}, {mask}"))
+                } else {
+                    shifted
+                };
+                if u_bits < ft_bits {
+                    self.value(format!("zext i{u_bits} {masked} to i{ft_bits}"))
+                } else {
+                    masked
+                }
+            }
+        }
+    }
+
+    pub(in crate::llvm) fn insert_packed_field(
+        &mut self,
+        record_ty: &Type,
+        index: usize,
+        raw: &str,
+        field_ty: &Type,
+        val: &str,
+    ) -> String {
+        let packed = self.packed_layout(record_ty).expect("packed record");
+        let u_bits = packed.backing.bits();
+        let pf = packed.fields[index];
+        let masked = self.field_to_masked_backing(u_bits, pf.width, field_ty, val);
+        if pf.width == u_bits {
+            return masked;
+        }
+        let shifted = if pf.offset == 0 {
+            masked
+        } else {
+            self.value(format!("shl i{u_bits} {masked}, {}", pf.offset))
+        };
+        let clear_mask =
+            (!(crate::check::low_mask(pf.width) << pf.offset)) & crate::check::low_mask(u_bits);
+        let cleared = self.value(format!("and i{u_bits} {raw}, {clear_mask}"));
+        self.value(format!("or i{u_bits} {cleared}, {shifted}"))
+    }
+
+    pub(in crate::llvm) fn is_place(&self, expression: &TypedExpr) -> bool {
+        if self.is_packed_field(expression) {
+            return false;
+        }
         expression.is_place()
     }
 
@@ -3089,6 +3295,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     Type::Integer(..) | Type::Char | Type::Utf8Char | Type::Binary(..),
                 )
                 | (Type::Binary(..), Type::Binary(..)) => self.is_zero_constant(inner, depth - 1),
+                (Type::Integer(..), Type::Record(id, _))
+                | (Type::Record(id, _), Type::Integer(..))
+                    if self.module.records[*id].packed.is_some() =>
+                {
+                    self.is_zero_constant(inner, depth - 1)
+                }
                 _ if inner.ty == expr.ty => self.is_zero_constant(inner, depth - 1),
                 _ => false,
             },
@@ -3318,7 +3530,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         &mut self,
         array: &TypedExpr,
     ) -> (String, Option<(String, Vec<Frame>)>) {
-        if Self::is_place(array) {
+        if self.is_place(array) {
             return (self.place(array), None);
         }
         let (value, frames) = self.read_operand(array);
@@ -3813,7 +4025,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         callbacks.iter().find(|(slot, _)| *slot == index)
                     {
                         let argument = self.skip_identity_calls(argument);
-                        if Self::is_place(argument) {
+                        if self.is_place(argument) {
                             self.expression_mode(argument, false)
                         } else {
                             let captures = self.capture_values(argument);
@@ -3849,7 +4061,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return result;
             }
         }
-        let borrowed = Self::is_place(callee) && self.closure_unaffected_by(callee, arguments);
+        let borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
         let mut function = direct
             .is_none()
             .then(|| self.expression_mode(callee, !borrowed));
@@ -3892,7 +4104,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
     ) -> String {
         if argument.ty.is_descriptor_ref() {
-            if Self::is_place(operand) {
+            if self.is_place(operand) {
                 self.expression_mode(operand, false)
             } else {
                 let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
@@ -3902,7 +4114,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 cleanup.push((operand.ty.clone(), slot, value.clone(), frames));
                 value
             }
-        } else if Self::is_place(operand) {
+        } else if self.is_place(operand) {
             self.place(operand)
         } else {
             let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
@@ -4302,7 +4514,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 for (index, argument) in direct_args.iter().enumerate() {
                     if let Some((_, target)) = callbacks.iter().find(|(slot, _)| *slot == index) {
                         let argument = self.skip_identity_calls(argument);
-                        let value = if Self::is_place(argument) {
+                        let value = if self.is_place(argument) {
                             self.expression_mode(argument, false)
                         } else {
                             let captures = self.capture_values(argument);
@@ -4336,7 +4548,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.remember_temporary(&signature.result, &value, &[]);
                 (value, signature.result, count)
             } else {
-                borrowed = Self::is_place(callee) && self.closure_unaffected_by(callee, arguments);
+                borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
                 let value = self.expression_mode(callee, !borrowed);
                 if arguments.is_empty() {
                     return self.apply_value(&value, &callee.ty, None, borrowed).0;
@@ -4383,7 +4595,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Closure(..)
             | TypedExprKind::Function(FunctionRef::User(_))
             | TypedExprKind::Call(..)
-                if !Self::is_place(expression) =>
+                if !self.is_place(expression) =>
             {
                 true
             }
@@ -4498,7 +4710,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // After the last early return: a caller without this call evaluates `callee` itself.
         let callee = self.skip_identity_calls(callee);
         let mut cleanup = Vec::new();
-        let captures = if Self::is_place(callee) {
+        let captures = if self.is_place(callee) {
             let value = self.expression_mode(callee, false);
             let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
             let mut values = Vec::new();
@@ -4630,6 +4842,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let value = self.expression(expression);
         if expression.ty == *to {
             return value;
+        }
+        if self.packed_layout(&expression.ty).is_some() {
+            return value;
+        }
+        if let Some(packed) = self.packed_layout(to) {
+            return if packed.total_bits == packed.backing.bits() {
+                value
+            } else {
+                let mask = packed.total_mask();
+                self.value(format!("and {} {value}, {mask}", self.ty(to)))
+            };
         }
         if expression.ty.function_purity().is_some() && to.function_purity().is_some() {
             return value;

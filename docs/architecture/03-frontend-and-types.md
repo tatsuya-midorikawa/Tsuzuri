@@ -273,6 +273,10 @@ LLVM では、配列の添字アクセス、リストの走査（左右の現在
 インスタンスの重複判定（`Classes::instances`）は、ヘッドをクラスと最外の型構築子（スカラーの種類と幅、record／union の id、配列・リスト・`Vec`・tzroutine の本体（`Type::Once`）、タプルの長さ。型変数や高階のヘッドは `None`）で索引し、同じ構築子か `None` のヘッドとだけ単一化します。1024 組の上限は単一化した組だけを数えるので、std の `Json` が多数のインスタンスを持っても、別々の record に導出したインスタンスが何百あっても予算を消費しません。
 Hash の canonical stream 仕様および文字型ごとの引用規則の詳細は言語仕様を参照してください。なお、`numeric.ll` は生成スクリプトから自動生成されるため、手動で直接編集してはなりません。
 
+### 整数基底ビットパックレコード（`@packed`、A50）
+
+`@packed(U)`（`PackedWidth`: `i8u`..`i128u`）を付与した `RecordDecl` は、`check::build_packed_records` がフィールド型（整数・`bool`）とビット幅（`TypeExprKind::Length(W)` 短縮記法・`Parameter::bits` の `@bits(W)`・無注釈の全幅）を検証し、LSB 起点の `(offset, width, mutable)` 配列と `total_bits` を `CheckedRecord::packed`（`PackedLayout`）に記録します。`Type::Record(id, [])` の LLVM 型（`llvm_type`）・レイアウト境界（`layout_bound`・`const_static::layout`）・DWARF 基本型（`DW_ATE_unsigned`）・内部関数スカラー事実（`llvm_facts::scalar`）はすべて基底整数 `i8`〜`i128` そのものとなり、`%tz.record.*` 構造体定義を生成しません。`emitter_expr.rs` と `const_machine.rs` は共通の算術シフト＆マスク定義（符号付きフィールドは左シフト＋算術右シフトによる `W` ビット符号拡張、`as PackedRecord` は `total_mask` による未使用上位ビットのゼロ化）で下降し、ビット単位で完全に一致します。フィールド射影はメモリアドレスを持たないため排他借用 `ref mut r.f` を `E1005` で拒否し、共有借用 `ref r.f` は抽出値を一時スタックスロットへスピルし、可変フィールド代入 `r.f = v` は外側プレースの基底整数をロード・ビット挿入・ストアします。`derive.rs` では `Eq`・`Hash`・`Default` を `deref x as U`／`0 as Packed` の単一整数演算として合成します。
+
 ### 文字列補間と書式指定
 
 `$"a{x}b"` および `u8$"..."` 形式のリテラルは、字句解析器によって `InterpolationStart`、`InterpolationMiddle`、`InterpolationEnd` の各トークンに分割され、構文解析器によって `ExprKind::Interpolated`（固定文字列片と `InterpolationHole { value, spec }` の列）へと変換されます。字句解析器は開かれたプレースホルダを `holes` スタック（`OpenHole { utf8, depth, start }`）で管理し、括弧のネスト深度が 0 の位置にある `}` または `:` によってプレースホルダを閉じます。プレースホルダは同一行内に収める必要があり、プレースホルダの内部にコメントを記述することはできません。プレースホルダを含まない文字列リテラルは通常の文字列トークンとして維持されます。リソース制限として、1 つのリテラルあたり最大 1024 個のプレースホルダ、幅と精度は最大 4096、ネスト深度はパーサーの標準上限が適用されます。

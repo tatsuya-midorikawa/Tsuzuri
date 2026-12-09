@@ -272,6 +272,21 @@ fn reads_the_first_line_of_the_solver() {
     let proved = fake("unsat", "unsat\\n(error \"model is not available\")\\n");
     let (code, stdout, _) = prove(&["--function", "Main.clamp"], &root, Some(&proved));
     assert_eq!((code, stdout.as_str()), (0, "proved Main.clamp\n"));
+    let packed_root = project(
+        "packed-unsupported",
+        "@packed(i8u)\nrecord P { x: 4 }\ndef truncates :: i8u -> i8u = \\n ->\n    @ensures \\r -> r == n\n    let p = P { x: n }\n    p.x\ndef main :: unit -> i32 = \\() -> 0\n",
+    );
+    let (code, stdout, stderr) = prove(
+        &["--function", "Main.truncates"],
+        &packed_root,
+        Some(&proved),
+    );
+    let _ = std::fs::remove_dir_all(&packed_root);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        stdout, "unsupported Main.truncates (a packed record)\n",
+        "{stderr}"
+    );
     let broken = fake("broken", "nonsense\\n");
     let (code, stdout, stderr) = prove(&["--function", "Main.clamp"], &root, Some(&broken));
     assert_eq!((code, stdout.as_str()), (1, "error Main.clamp (solver)\n"));

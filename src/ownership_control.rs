@@ -672,7 +672,15 @@ impl<'a> Checker<'a, '_> {
         source: &TypedExpr,
         live: &BTreeSet<usize>,
     ) -> Result<bool, Diagnostic> {
-        let temporary = !Self::is_place(source);
+        let temporary = !Self::is_place(source)
+            || matches!(
+                &source.kind,
+                E::Field(base, _)
+                    if matches!(
+                        &base.ty,
+                        Type::Record(id, _) if self.module.records[*id].packed.is_some()
+                    )
+            );
         if temporary {
             // A31: the temporary lives in the local until the match or loop ends, where it is
             // dropped: the binding applies the drop hook, as a `let` does.

@@ -1390,7 +1390,7 @@ impl FunctionEmitter<'_, '_> {
         // `LastUses` decides once for the function and every worker of it.
         let lent =
             matches!(matched.kind, TypedExprKind::Local(id) if self.borrowed_locals.contains(&id));
-        if Self::is_place(matched) {
+        if self.is_place(matched) {
             self.bind_alias(local.id, matched);
             self.borrowed_locals.insert(local.id);
             let frames = self.frame_of_place(matched);
@@ -1488,7 +1488,10 @@ impl FunctionEmitter<'_, '_> {
                 .alternatives
                 .iter()
                 .flat_map(|alternative| &alternative.bindings)
-                .filter(|(_, projection)| matches!(projection.kind, TypedExprKind::Slice { .. }))
+                .filter(|(_, projection)| {
+                    matches!(projection.kind, TypedExprKind::Slice { .. })
+                        || self.is_packed_field(projection)
+                })
                 .map(|(binding, _)| binding.id)
                 .collect();
             let mut guard_array_refs: Vec<(&Local, String)> = Vec::new();
@@ -1550,7 +1553,8 @@ impl FunctionEmitter<'_, '_> {
                                 self.bind_local(binding, &view);
                             } else {
                                 self.instruction(format!(
-                                    "store %tz.array {view}, ptr {}",
+                                    "store {} {view}, ptr {}",
+                                    self.ty(&binding.ty),
                                     slice_slots[&binding.id]
                                 ));
                             }
@@ -1596,8 +1600,11 @@ impl FunctionEmitter<'_, '_> {
                 self.begin(&ready);
                 for (binding, _) in bindings.iter().filter(|_| !single) {
                     if slice_bindings.contains(&binding.id) {
-                        let view =
-                            self.value(format!("load %tz.array, ptr {}", slice_slots[&binding.id]));
+                        let view = self.value(format!(
+                            "load {}, ptr {}",
+                            self.ty(&binding.ty),
+                            slice_slots[&binding.id]
+                        ));
                         self.bind_local(binding, &view);
                         continue;
                     }
@@ -1621,7 +1628,12 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 // Every alternative of a switched arm binds the subject or its payload storage.
                 for (binding, projection) in bindings {
-                    self.bind_alias(binding.id, projection);
+                    if slice_bindings.contains(&binding.id) {
+                        let view = self.expression_mode(projection, false);
+                        self.bind_local(binding, &view);
+                    } else {
+                        self.bind_alias(binding.id, projection);
+                    }
                 }
             }
             for (binding, _) in bindings {

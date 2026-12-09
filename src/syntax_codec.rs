@@ -1122,11 +1122,37 @@ impl Wire for ConstDecl {
     }
 }
 
+impl Wire for PackedWidth {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let tag = match self {
+            PackedWidth::I8U => 0,
+            PackedWidth::I16U => 1,
+            PackedWidth::I32U => 2,
+            PackedWidth::I64U => 3,
+            PackedWidth::I128U => 4,
+        };
+        out.tag("PackedWidth", tag);
+        Ok(())
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        match input.byte()? {
+            0 => Ok(PackedWidth::I8U),
+            1 => Ok(PackedWidth::I16U),
+            2 => Ok(PackedWidth::I32U),
+            3 => Ok(PackedWidth::I64U),
+            4 => Ok(PackedWidth::I128U),
+            5..=u8::MAX => Err(Invalid),
+        }
+    }
+}
+
 impl Wire for RecordDecl {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         let RecordDecl {
             doc,
             visibility,
+            packed,
             name,
             parameters,
             regions,
@@ -1135,6 +1161,7 @@ impl Wire for RecordDecl {
         } = self;
         put_doc(doc, out)?;
         visibility.put(out)?;
+        packed.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1146,6 +1173,7 @@ impl Wire for RecordDecl {
         Ok(RecordDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
+            packed: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -1878,11 +1906,13 @@ impl Wire for Parameter {
             ty,
             mutable,
             json,
+            bits,
         } = self;
         name.put(out)?;
         ty.put(out)?;
         mutable.put(out)?;
-        json.put(out)
+        json.put(out)?;
+        bits.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
@@ -1891,6 +1921,7 @@ impl Wire for Parameter {
             ty: TypeExpr::get(input)?,
             mutable: bool::get(input)?,
             json: Option::get(input)?,
+            bits: Option::get(input)?,
         })
     }
 }
@@ -3646,6 +3677,18 @@ mod tests {
             )
             .unwrap(),
         );
+        // A50: `@packed(U)` records across all five unsigned backing integer widths and `@bits(W)`.
+        seen.extend(
+            round_trips(
+                "@packed(i8u) record P8 { a: 4, b: i8 @bits(4) }\n\
+                 @packed(i16u) record P16 { state: 12, mut skip_mode: 2, flag: bool }\n\
+                 @packed(i32u) record P32 { lo: i16u, hi: 16 }\n\
+                 @packed(i64u) record P64 { x: i64u @bits(40), y: 24 }\n\
+                 @packed(i128u) record P128 { lo: i64u, hi: i64 }\n",
+                0,
+            )
+            .unwrap(),
+        );
         // Only the checker, the computation expansion and `Bits.ushr` make these variants.
         let mut program = parse_with_source_all("def f :: i64 = 1\n", 0).unwrap();
         let body = program.functions[0].body.clone();
@@ -3745,6 +3788,7 @@ mod tests {
             ("SourceKind", 0),
             ("Provenance", 2),
             ("Visibility", 2),
+            ("PackedWidth", 5),
             // `ObjcLocal`, `ObjcSync` and `ObjcMain` (tags 4 to 6) are the kinds of the checker's
             // handle types; an `extern class` declaration writes `sync` and `main` as spans, not a
             // `HandleKind` (M01, M09).
@@ -3973,6 +4017,14 @@ add_one 41
                 "record Point { x: i64, y: i64 }",
                 "record Point { x: i64, z: i64 }",
             ),
+            edited(
+                "record Point { x: i64, y: i64 }",
+                "@packed(i128u) record Point { x: i64, y: i64 }",
+            ),
+            edited(
+                "record Point { x: i64, y: i64 }",
+                "@packed(i128u) record Point { x: i64 @bits(32), y: i64 }",
+            ),
             edited("Dot | Circle of i64", "Dot | Circle of i64 | Square of i64"),
             edited("Size.size value * 2", "Size.size value * 3"),
             edited("const Limit: i64 = 10", "const Limit: i64 = 11"),
@@ -4084,10 +4136,35 @@ fn step a0 b0 =
         assert!(round_trips(source, 0).is_some());
     }
 
+    #[test]
+    fn round_trips_packed_records_and_interface_sees_them() {
+        let source = "\
+@packed(i16u)
+record TransEntry {
+    state: 12,
+    null_kind: i8u @bits(2),
+    @json \"skip\" mut skip_mode: 2,
+} deriving (Eq, Ord, Hash, Display, Default)
+";
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("@packed(i16u)", "@packed(i32u)"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("state: 12", "state: 11"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("@bits(2)", "@bits(1)"))
+        );
+    }
+
     const GOLDEN: &str = concat!(
-        "00000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
-        "036936341b1e0100000000010001662627010000000000000000010178393a010000036936342b2e01",
-        "00000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
+        "00000000000000000000000101084120706f696e742e000c01000001501415010000000101781819010000",
+        "036936341b1e010000000000010001662627010000000000000000010178393a010000036936342b2e01",
+        "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
         "000000000000000000000300224500",

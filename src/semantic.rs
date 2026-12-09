@@ -249,6 +249,25 @@ impl SemanticIndex {
     }
 }
 
+fn packed_field_suffix(pf: crate::check::PackedField) -> String {
+    if pf.width == 1 {
+        format!(" (bit {}, 1 bit)", pf.offset)
+    } else {
+        format!(
+            " (bits {}..{}, {} bits)",
+            pf.offset,
+            pf.offset + pf.width - 1,
+            pf.width
+        )
+    }
+}
+
+fn record_header_detail(record: &RecordDecl, typed_name: &str) -> String {
+    match record.packed {
+        Some((backing, _)) => format!("@packed({}) record {typed_name}", backing.name()),
+        None => format!("record {typed_name}"),
+    }
+}
 /// Checker ids linked to the definitions of their declarations.
 struct Links {
     records: Vec<Option<usize>>,
@@ -417,7 +436,7 @@ fn define_declarations(
                 &record.name,
                 SymbolKind::Record,
                 name,
-                format!("record {}", typed(&record.name.text)),
+                record_header_detail(record, &typed(&record.name.text)),
                 record.visibility,
             ));
             if let Some(id) = id {
@@ -425,11 +444,22 @@ fn define_declarations(
             }
             for (position, field) in record.fields.iter().enumerate() {
                 let detail = id
-                    .and_then(|id| types.records[id].fields.get(position))
-                    .map_or_else(
-                        || field.name.text.clone(),
-                        |(field, ty)| format!("{field}: {}", ty.display(types)),
-                    );
+                    .and_then(|id| {
+                        let checked = &types.records[id];
+                        let (fname, ty) = checked.fields.get(position)?;
+                        let suffix = checked
+                            .packed
+                            .as_ref()
+                            .and_then(|p| p.fields.get(position).copied())
+                            .map(packed_field_suffix)
+                            .unwrap_or_default();
+                        let mut_prefix = if field.mutable { "mut " } else { "" };
+                        Some(format!(
+                            "{mut_prefix}{fname}: {}{suffix}",
+                            ty.display(types)
+                        ))
+                    })
+                    .unwrap_or_else(|| field.name.text.clone());
                 index.define(Definition {
                     container: Some(container),
                     ..plain(
@@ -868,6 +898,9 @@ pub(super) fn collect(
         }
         for record in &program.records {
             index.document(&record.name, record.doc.as_ref());
+            let record_id = names
+                .record(module.name, &record.name.text, record.name.span)
+                .ok();
             index.symbol(
                 &record.name,
                 23,
@@ -875,18 +908,31 @@ pub(super) fn collect(
                     .fields
                     .last()
                     .map_or(record.name.span, |field| field.ty.span),
-                format!("record {}", typed(&record.name.text)),
+                record_header_detail(record, &typed(&record.name.text)),
             );
-            for field in &record.fields {
-                type_entry(
-                    &mut index,
-                    &field.ty,
-                    module.name,
-                    names,
-                    &types,
-                    links,
-                    true,
-                );
+            for (position, field) in record.fields.iter().enumerate() {
+                if let Some(id) = record_id
+                    && types.records[id].packed.is_some()
+                    && let Some(def_id) = links.records[id].map(|base| base + 1 + position)
+                {
+                    index.entries.push(SemanticEntry {
+                        span: field.name.span,
+                        detail: index.definitions[def_id].detail.clone(),
+                        target: Some(field.name.span),
+                        priority: 2,
+                    });
+                }
+                if !matches!(field.ty.kind, TypeExprKind::Length(_)) {
+                    type_entry(
+                        &mut index,
+                        &field.ty,
+                        module.name,
+                        names,
+                        &types,
+                        links,
+                        true,
+                    );
+                }
             }
         }
         for union in &program.unions {
@@ -1587,6 +1633,15 @@ fn index_function(
                     index
                         .shorthand_fields
                         .insert((span.source, span.start, span.end));
+                } else if types.records[id].packed.is_some()
+                    && let Some(def_id) = links.records[id].map(|record| record + 1 + field)
+                {
+                    index.entries.push(SemanticEntry {
+                        span,
+                        detail: index.definitions[def_id].detail.clone(),
+                        target: Some(index.definitions[def_id].span),
+                        priority: 0,
+                    });
                 }
                 (
                     links.records[id].map(|record| record + 1 + field),
