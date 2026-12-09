@@ -1,8 +1,10 @@
 /// A slot of an arena. In use, `position` is the dense index of its value and `generation` the
-/// generation of its handle, which is never negative. Free, `position` is the next free slot (-1
-/// ends the list) and `generation` is `-1 - next` for the generation `next` of the slot's next
-/// value. Retired, `generation` is -1 and the slot is never reused. A handle therefore matches
-/// only a slot in use, even a handle made in another copy of the same arena.
+/// generation of its handle, which is never negative. Reserved (`reserve` before `put`), `position`
+/// is -2 and `generation` is the generation of the reserved handle, while `values` and `owners` hold
+/// no entry yet. Free, `position` is the next free slot (-1 ends the list) and `generation` is
+/// `-1 - next` for the generation `next` of the slot's next value. Retired, `generation` is -1 and
+/// the slot is never reused. A handle therefore matches only an initialized slot in use, even a
+/// handle made in another copy of the same arena.
 private record Slot { position: i64, generation: i64 }
 
 /// An owned collection whose values are named by generational handles. It keeps the values dense
@@ -10,8 +12,9 @@ private record Slot { position: i64, generation: i64 }
 /// walked, and dropped without reference counting.
 record Arena<'a> { id: i64, values: Vec<'a>, owners: Vec<i64>, slots: Vec<Slot>, free: i64 }
 
-/// A Copy name of a value in an arena. It is valid in the arena that made it, from `insert` until
-/// `remove`; `update` keeps it valid. It never keeps a value alive.
+/// A Copy name of a value in an arena. It is valid in the arena that made it, from `insert` (or
+/// `put` on a handle from `reserve`) until `remove`; `update` keeps it valid. It never keeps a
+/// value alive.
 record Handle<'a> { arena: i64, index: i64, generation: i64 }
 
 instance Eq<Handle<'a>> {
@@ -53,14 +56,15 @@ fn with_capacity count = Arena { id: Arena.__next_id(), values: Vec.with_capacit
 /// The number of values in the arena.
 ///
 /// ```tsuzuri run=1
-/// let empty: Arena<string> = Arena.empty()
-/// match Arena.insert "a" empty with
-/// | (arena, _) -> Arena.length arena
+/// let mut arena: Arena<string> = Arena.empty()
+/// let _handle = Arena.insert "a" (ref mut arena)
+/// Arena.length arena
 /// ```
 def length :: ref Arena<'a> -> i64
 fn length arena = Vec.length (ref arena.values)
 
-/// The dense position of the value that `handle` names, or -1 when the handle is not valid here.
+/// The dense position of the value that `handle` names, -2 when `handle` is reserved here, or -1
+/// when the handle is not valid here.
 private def position :: ref Arena<'a> -> own Handle<'a> -> i64
 fn position arena handle =
 	if handle.arena == arena.id then
@@ -69,40 +73,57 @@ fn position arena handle =
 		| Maybe.None -> -1
 	else -1
 
-/// Whether `handle` names a value of this arena.
+/// Whether `handle` names an initialized value of this arena.
 ///
 /// ```tsuzuri run=true%20false
-/// let empty: Arena<i64> = Arena.empty()
-/// match Arena.insert 7 empty with
-/// | (arena, handle) ->
-///     let before = Arena.contains handle arena
-///     match Arena.remove handle arena with
-///     | (emptied, _) -> $"{before} {Arena.contains handle emptied}"
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.insert 7 (ref mut arena)
+/// let before = Arena.contains handle arena
+/// let _removed = Arena.remove handle (ref mut arena)
+/// $"{before} {Arena.contains handle arena}"
 /// ```
 def contains :: own Handle<'a> -> ref Arena<'a> -> bool
 fn contains handle arena = position arena handle >= 0
 
-/// The value that `handle` names, or `None` when the handle is removed or from another arena.
+/// The value that `handle` names, or `None` when the handle is removed, reserved, or from another arena.
 ///
 /// ```tsuzuri run=found%20node
-/// let empty: Arena<string> = Arena.empty()
-/// match Arena.insert "node" empty with
-/// | (arena, handle) ->
-///     match Arena.get handle arena with
-///     | Maybe.Some text -> $"found {text}"
-///     | Maybe.None -> "missing"
+/// let mut arena: Arena<string> = Arena.empty()
+/// let handle = Arena.insert "node" (ref mut arena)
+/// match Arena.get handle arena with
+/// | Maybe.Some text -> $"found {text}"
+/// | Maybe.None -> "missing"
 /// ```
 def get :: own Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>
 fn get handle arena =
 	let index = position arena handle
 	if index >= 0 then Maybe.Some (ref arena.values[index]) else Maybe.None
 
-/// The value that `handle` names; traps when the handle is removed or from another arena.
+/// An exclusive reference to the value that `handle` names, or `None` when the handle is removed,
+/// reserved, or from another arena.
+///
+/// ```tsuzuri run=15%20none
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.insert 10 (ref mut arena)
+/// match Arena.get_mut handle (ref mut arena) with
+/// | Maybe.Some cell -> deref cell = deref cell + 5
+/// | Maybe.None -> ()
+/// let now = arena[handle]
+/// let _removed = Arena.remove handle (ref mut arena)
+/// let after = match Arena.get_mut handle (ref mut arena) with | Maybe.Some _ -> "some" | Maybe.None -> "none"
+/// $"{now} {after}"
+/// ```
+def get_mut :: own Handle<'a> -> ref mut Arena<'a> -> Maybe<ref mut 'a>
+fn get_mut handle arena =
+	let index = position arena handle
+	if index >= 0 then Maybe.Some (Vec.at_mut index (ref mut arena.values)) else Maybe.None
+
+/// The value that `handle` names; traps when the handle is removed, reserved, or from another arena.
 ///
 /// ```tsuzuri run=42
-/// let empty: Arena<i64> = Arena.empty()
-/// match Arena.insert 42 empty with
-/// | (arena, handle) -> deref (Arena.at handle arena)
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.insert 42 (ref mut arena)
+/// deref (Arena.at handle arena)
 /// ```
 def at :: own Handle<'a> -> ref Arena<'a> -> ref 'a
 fn at handle arena =
@@ -110,15 +131,108 @@ fn at handle arena =
 	assert (index >= 0)
 	ref arena.values[index]
 
-/// Moves `value` into the arena and returns the arena with a handle that names it.
+/// An exclusive reference to the value that `handle` names; traps when the handle is removed,
+/// reserved, or from another arena.
+///
+/// ```tsuzuri run=42
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.insert 40 (ref mut arena)
+/// deref (Arena.at_mut handle (ref mut arena)) += 2
+/// arena[handle]
+/// ```
+def at_mut :: own Handle<'a> -> ref mut Arena<'a> -> ref mut 'a
+fn at_mut handle arena =
+	let index = position arena handle
+	assert (index >= 0)
+	Vec.at_mut index (ref mut arena.values)
+
+/// Reserves a slot and generation in `arena` without storing a value yet, returning its handle so
+/// cyclic edges can name it before `put` populates the slot.
+///
+/// ```tsuzuri run=false%20true
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.reserve (ref mut arena)
+/// let before = Arena.contains handle arena
+/// Arena.put handle 99 (ref mut arena)
+/// $"{before} {Arena.contains handle arena}"
+/// ```
+def reserve :: ref mut Arena<'a> -> Handle<'a>
+fn reserve arena =
+	let id = arena.id
+	let free = arena.free
+	if free < 0 then
+		let index = Vec.length (ref arena.slots)
+		Vec.__push_mut (Slot { position: -2, generation: 0 }) (ref mut arena.slots)
+		Handle { arena: id, index: index, generation: 0 }
+	else
+		let slot = arena.slots[free]
+		let generation = -1 - slot.generation
+		Array.write free (Slot { position: -2, generation: generation }) (Vec.as_mut_slice (ref mut arena.slots))
+		arena.free = slot.position
+		Handle { arena: id, index: free, generation: generation }
+
+/// Moves `value` into the slot previously reserved for `handle` in `arena`; traps when `handle` is
+/// not currently reserved in `arena`.
+///
+/// ```tsuzuri run=30
+/// record Node { value: i64, peer: Arena.Handle<Node> }
+/// let mut graph: Arena<Node> = Arena.empty()
+/// let a = Arena.reserve (ref mut graph)
+/// let b = Arena.reserve (ref mut graph)
+/// Arena.put a (Node { value: 10, peer: b }) (ref mut graph)
+/// Arena.put b (Node { value: 20, peer: a }) (ref mut graph)
+/// graph[a].value + graph[graph[a].peer].value
+/// ```
+def put :: own Handle<'a> -> own 'a -> ref mut Arena<'a> -> unit
+fn put handle value arena =
+	assert (handle.arena == arena.id)
+	let valid_slot =
+		match Vec.get handle.index (ref arena.slots) with
+		| Maybe.Some slot -> slot.position == -2 && slot.generation == handle.generation
+		| Maybe.None -> false
+	assert valid_slot
+	let next_position = Vec.length (ref arena.values)
+	Vec.__push_mut value (ref mut arena.values)
+	Vec.__push_mut handle.index (ref mut arena.owners)
+	Array.write handle.index (Slot { position: next_position, generation: handle.generation }) (Vec.as_mut_slice (ref mut arena.slots))
+
+/// Moves `value` into `arena` in place and returns a handle that names it.
+///
+/// ```tsuzuri run=1%20first
+/// let mut arena: Arena<string> = Arena.empty()
+/// let handle = Arena.insert "first" (ref mut arena)
+/// $"{Arena.length arena} {Arena.at handle arena}"
+/// ```
+def insert :: own 'a -> ref mut Arena<'a> -> Handle<'a>
+fn insert value arena =
+	let id = arena.id
+	let next_position = Vec.length (ref arena.values)
+	let free = arena.free
+	if free < 0 then
+		let index = Vec.length (ref arena.slots)
+		Vec.__push_mut value (ref mut arena.values)
+		Vec.__push_mut index (ref mut arena.owners)
+		Vec.__push_mut (Slot { position: next_position, generation: 0 }) (ref mut arena.slots)
+		Handle { arena: id, index: index, generation: 0 }
+	else
+		let slot = arena.slots[free]
+		let generation = -1 - slot.generation
+		Vec.__push_mut value (ref mut arena.values)
+		Vec.__push_mut free (ref mut arena.owners)
+		Array.write free (Slot { position: next_position, generation: generation }) (Vec.as_mut_slice (ref mut arena.slots))
+		arena.free = slot.position
+		Handle { arena: id, index: free, generation: generation }
+
+/// Consuming pipeline twin of `insert`: moves `value` into `arena` and returns the updated arena
+/// with a handle that names it.
 ///
 /// ```tsuzuri run=1%20first
 /// let empty: Arena<string> = Arena.empty()
-/// match Arena.insert "first" empty with
+/// match Arena.insert_owned "first" empty with
 /// | (arena, handle) -> $"{Arena.length arena} {Arena.at handle arena}"
 /// ```
-def insert :: own 'a -> own Arena<'a> -> (Arena<'a> * Handle<'a>)
-fn insert value arena =
+def insert_owned :: own 'a -> own Arena<'a> -> (Arena<'a> * Handle<'a>)
+fn insert_owned value arena =
 	match arena with
 	| Arena { id = id, values = values, owners = owners, slots = slots, free = free } ->
 		let next_position = Vec.length (ref values)
@@ -132,19 +246,49 @@ fn insert value arena =
 			let result = Arena { id: id, values: Vec.push_owned value values, owners: Vec.push_owned free owners, slots: Vec.set free (Slot { position: next_position, generation: generation }) slots, free: slot.position }
 			(result, Handle { arena: id, index: free, generation: generation })
 
-/// Moves the value that `handle` names out of the arena. The last value takes its position, and
-/// its slot is reused last-in first-out with the next generation. An invalid handle returns the
-/// arena unchanged with `None`.
+/// Moves the value that `handle` names out of `arena` in place. The last value takes its position,
+/// and its slot is reused last-in first-out with the next generation. An invalid or reserved
+/// handle leaves `arena` unchanged and returns `None`.
+///
+/// ```tsuzuri run=0%20gone
+/// let mut arena: Arena<string> = Arena.empty()
+/// let handle = Arena.insert "gone" (ref mut arena)
+/// let removed = Arena.remove handle (ref mut arena)
+/// $"{Arena.length arena} {Maybe.get removed}"
+/// ```
+def remove :: own Handle<'a> -> ref mut Arena<'a> -> Maybe<'a>
+fn remove handle arena =
+	let target = position arena handle
+	if target < 0 then Maybe.None
+	else
+		let last = Vec.length (ref arena.values) - 1
+		let moved = arena.owners[last]
+		let retired = handle.generation == 9223372036854775807
+		let moved_gen = arena.slots[moved].generation
+		let free = arena.free
+		let slots_slice = Vec.as_mut_slice (ref mut arena.slots)
+		// Relink the moved value's slot before vacating, which also covers removing the last value.
+		Array.write moved (Slot { position: target, generation: moved_gen }) slots_slice
+		Array.write handle.index (Slot { position: (if retired then -1 else free), generation: (if retired then -1 else -2 - handle.generation) }) slots_slice
+		arena.free = if retired then free else handle.index
+		if target != last then
+			Array.swap_in target last (Vec.as_mut_slice (ref mut arena.values))
+			Array.swap_in target last (Vec.as_mut_slice (ref mut arena.owners))
+		let _owner = Vec.pop_mut (ref mut arena.owners)
+		Vec.pop_mut (ref mut arena.values)
+
+/// Consuming pipeline twin of `remove`: moves the value that `handle` names out of `arena` and
+/// returns the updated arena with `Some value`, or the arena unchanged with `None`.
 ///
 /// ```tsuzuri run=0%20gone
 /// let empty: Arena<string> = Arena.empty()
-/// match Arena.insert "gone" empty with
+/// match Arena.insert_owned "gone" empty with
 /// | (arena, handle) ->
-///     match Arena.remove handle arena with
+///     match Arena.remove_owned handle arena with
 ///     | (rest, removed) -> $"{Arena.length rest} {Maybe.get removed}"
 /// ```
-def remove :: own Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)
-fn remove handle arena =
+def remove_owned :: own Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)
+fn remove_owned handle arena =
 	let target = position (ref arena) handle
 	if target < 0 then (arena, Maybe.None)
 	else
@@ -163,18 +307,39 @@ fn remove handle arena =
 				| (remaining_owners, _) -> (Arena { id: id, values: remaining, owners: remaining_owners, slots: vacated, free: (if retired then free else handle.index) }, Maybe.Some value)
 			| (_, Maybe.None) -> unreachable ()
 
-/// Replaces the value that `handle` names with `change value`, keeping the handle valid; traps
-/// without calling `change` when the handle is removed or from another arena.
+/// Replaces the value that `handle` names in place with `change value`, keeping the handle valid;
+/// traps without calling `change` when the handle is removed, reserved, or from another arena.
+///
+/// ```tsuzuri run=42
+/// let mut arena: Arena<i64> = Arena.empty()
+/// let handle = Arena.insert 40 (ref mut arena)
+/// Arena.update handle (\value -> value + 2) (ref mut arena)
+/// arena[handle]
+/// ```
+def update :: own Handle<'a> -> own ('a -> 'a) -> ref mut Arena<'a> -> unit
+fn update handle change arena =
+	let target = position arena handle
+	assert (target >= 0)
+	let last = Vec.length (ref arena.values) - 1
+	if target != last then Array.swap_in target last (Vec.as_mut_slice (ref mut arena.values))
+	match Vec.pop_mut (ref mut arena.values) with
+	| Maybe.Some value ->
+		Vec.__push_mut (change value) (ref mut arena.values)
+		if target != last then Array.swap_in target last (Vec.as_mut_slice (ref mut arena.values))
+	| Maybe.None -> unreachable ()
+
+/// Consuming pipeline twin of `update`: replaces the value that `handle` names with `change value`
+/// and returns the updated arena; traps without calling `change` when the handle is invalid or reserved.
 ///
 /// ```tsuzuri run=42
 /// let empty: Arena<i64> = Arena.empty()
-/// match Arena.insert 40 empty with
+/// match Arena.insert_owned 40 empty with
 /// | (arena, handle) ->
-///     let updated = Arena.update handle (\value -> value + 2) arena
+///     let updated = Arena.update_owned handle (\value -> value + 2) arena
 ///     deref (Arena.at handle updated)
 /// ```
-def update :: own Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>
-fn update handle change arena =
+def update_owned :: own Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>
+fn update_owned handle change arena =
 	let target = position (ref arena) handle
 	assert (target >= 0)
 	match arena with
@@ -183,6 +348,130 @@ fn update handle change arena =
 		match Vec.pop (Vec.swap target last values) with
 		| (remaining, Maybe.Some value) -> Arena { id: id, values: Vec.swap target last (Vec.push_owned (change value) remaining), owners: owners, slots: slots, free: free }
 		| (_, Maybe.None) -> unreachable ()
+
+private def split2_slice_mut :: own i64 -> own i64 -> ref mut ['a..] -> (ref mut 'a * ref mut 'a)
+fn split2_slice_mut p0 p1 slice =
+	if p0 < p1 then
+		match Array.split_at_mut p1 (if true then slice else slice) with
+		| (prefix, tail) -> (Array.at_mut p0 (if true then prefix else prefix), Array.at_mut 0 (if true then tail else tail))
+	else
+		match Array.split_at_mut p0 (if true then slice else slice) with
+		| (prefix, tail) -> (Array.at_mut 0 (if true then tail else tail), Array.at_mut p1 (if true then prefix else prefix))
+
+private def split3_slice_mut :: own i64 -> own i64 -> own i64 -> ref mut ['a..] -> (ref mut 'a * ref mut 'a * ref mut 'a)
+fn split3_slice_mut p0 p1 p2 slice =
+	if p2 > p0 && p2 > p1 then
+		match Array.split_at_mut p2 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split2_slice_mut p0 p1 (if true then prefix else prefix) with
+			| (r0, r1) -> (r0, r1, Array.at_mut 0 (if true then tail else tail))
+	elif p1 > p0 && p1 > p2 then
+		match Array.split_at_mut p1 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split2_slice_mut p0 p2 (if true then prefix else prefix) with
+			| (r0, r2) -> (r0, Array.at_mut 0 (if true then tail else tail), r2)
+	else
+		match Array.split_at_mut p0 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split2_slice_mut p1 p2 (if true then prefix else prefix) with
+			| (r1, r2) -> (Array.at_mut 0 (if true then tail else tail), r1, r2)
+
+private def split4_slice_mut :: own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> (ref mut 'a * ref mut 'a * ref mut 'a * ref mut 'a)
+fn split4_slice_mut p0 p1 p2 p3 slice =
+	if p3 > p0 && p3 > p1 && p3 > p2 then
+		match Array.split_at_mut p3 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split3_slice_mut p0 p1 p2 (if true then prefix else prefix) with
+			| (r0, r1, r2) -> (r0, r1, r2, Array.at_mut 0 (if true then tail else tail))
+	elif p2 > p0 && p2 > p1 && p2 > p3 then
+		match Array.split_at_mut p2 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split3_slice_mut p0 p1 p3 (if true then prefix else prefix) with
+			| (r0, r1, r3) -> (r0, r1, Array.at_mut 0 (if true then tail else tail), r3)
+	elif p1 > p0 && p1 > p2 && p1 > p3 then
+		match Array.split_at_mut p1 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split3_slice_mut p0 p2 p3 (if true then prefix else prefix) with
+			| (r0, r2, r3) -> (r0, Array.at_mut 0 (if true then tail else tail), r2, r3)
+	else
+		match Array.split_at_mut p0 (if true then slice else slice) with
+		| (prefix, tail) ->
+			match split3_slice_mut p1 p2 p3 (if true then prefix else prefix) with
+			| (r1, r2, r3) -> (Array.at_mut 0 (if true then tail else tail), r1, r2, r3)
+
+instance Index<Arena<'a>, Handle<'a>, ref 'a> {
+	fn index handle self = at (deref handle) self
+}
+
+instance IndexBorrowMut<Arena<'a>, Handle<'a>, ref mut 'a> {
+	fn index_borrow_mut handle self = at_mut (deref handle) self
+}
+
+instance Index<Arena<'a>, (Handle<'a> * Handle<'a>), (ref 'a * ref 'a)> {
+	fn index handles self =
+		match handles with
+		| (h0, h1) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			assert (p0 >= 0 && p1 >= 0 && p0 != p1)
+			(ref self.values[p0], ref self.values[p1])
+}
+
+instance IndexBorrowMut<Arena<'a>, (Handle<'a> * Handle<'a>), (ref mut 'a * ref mut 'a)> {
+	fn index_borrow_mut handles self =
+		match handles with
+		| (h0, h1) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			assert (p0 >= 0 && p1 >= 0 && p0 != p1)
+			split2_slice_mut p0 p1 (Vec.as_mut_slice (ref mut self.values))
+}
+
+instance Index<Arena<'a>, (Handle<'a> * Handle<'a> * Handle<'a>), (ref 'a * ref 'a * ref 'a)> {
+	fn index handles self =
+		match handles with
+		| (h0, h1, h2) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			let p2 = position self h2
+			assert (p0 >= 0 && p1 >= 0 && p2 >= 0 && p0 != p1 && p0 != p2 && p1 != p2)
+			(ref self.values[p0], ref self.values[p1], ref self.values[p2])
+}
+
+instance IndexBorrowMut<Arena<'a>, (Handle<'a> * Handle<'a> * Handle<'a>), (ref mut 'a * ref mut 'a * ref mut 'a)> {
+	fn index_borrow_mut handles self =
+		match handles with
+		| (h0, h1, h2) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			let p2 = position self h2
+			assert (p0 >= 0 && p1 >= 0 && p2 >= 0 && p0 != p1 && p0 != p2 && p1 != p2)
+			split3_slice_mut p0 p1 p2 (Vec.as_mut_slice (ref mut self.values))
+}
+
+instance Index<Arena<'a>, (Handle<'a> * Handle<'a> * Handle<'a> * Handle<'a>), (ref 'a * ref 'a * ref 'a * ref 'a)> {
+	fn index handles self =
+		match handles with
+		| (h0, h1, h2, h3) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			let p2 = position self h2
+			let p3 = position self h3
+			assert (p0 >= 0 && p1 >= 0 && p2 >= 0 && p3 >= 0 && p0 != p1 && p0 != p2 && p0 != p3 && p1 != p2 && p1 != p3 && p2 != p3)
+			(ref self.values[p0], ref self.values[p1], ref self.values[p2], ref self.values[p3])
+}
+
+instance IndexBorrowMut<Arena<'a>, (Handle<'a> * Handle<'a> * Handle<'a> * Handle<'a>), (ref mut 'a * ref mut 'a * ref mut 'a * ref mut 'a)> {
+	fn index_borrow_mut handles self =
+		match handles with
+		| (h0, h1, h2, h3) ->
+			let p0 = position self h0
+			let p1 = position self h1
+			let p2 = position self h2
+			let p3 = position self h3
+			assert (p0 >= 0 && p1 >= 0 && p2 >= 0 && p3 >= 0 && p0 != p1 && p0 != p2 && p0 != p3 && p1 != p2 && p1 != p3 && p2 != p3)
+			split4_slice_mut p0 p1 p2 p3 (Vec.as_mut_slice (ref mut self.values))
+}
 
 private def handle_at :: ref Arena<'a> -> own i64 -> Handle<'a>
 fn handle_at arena dense =
@@ -200,7 +489,7 @@ fn rec iter_from arena index = Seq.defer (\() ->
 /// ```tsuzuri run=123
 /// let mut arena: Arena<i64> = Arena.empty()
 /// for value in 1i64 ..= 3 do
-///     match Arena.insert value arena with | (next, _) -> arena = next
+///     let _handle = Arena.insert value (ref mut arena)
 /// let mut text = ""
 /// for (_handle, value) in Arena.iter arena do text = text + to_string (deref value)
 /// text

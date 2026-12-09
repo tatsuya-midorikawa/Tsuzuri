@@ -10583,8 +10583,22 @@ impl<'a, 'run> Checker<'a, 'run> {
                             | E::Borrow(inner, true)
                             | E::Block { result: inner, .. } => cur = inner,
                             E::Call(callee, _) => {
-                                break builtin_called(self.module, callee)
-                                    == Some(crate::check::Builtin::ArrayAtMut);
+                                if builtin_called(self.module, callee)
+                                    == Some(crate::check::Builtin::ArrayAtMut)
+                                {
+                                    break true;
+                                }
+                                break match &callee.kind {
+                                    E::Function(crate::check::FunctionRef::User(id))
+                                    | E::GenericFunction(id, _) => {
+                                        let func = &self.module.functions[*id];
+                                        func.origin.module == crate::ModuleOrigin::Std
+                                            && func.module == "Arena"
+                                            && (func.name == "at_mut"
+                                                || func.name.starts_with("at_mut.$mono."))
+                                    }
+                                    _ => false,
+                                };
                             }
                             _ => break false,
                         }
