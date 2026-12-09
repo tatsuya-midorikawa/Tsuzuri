@@ -770,6 +770,14 @@ def bad_for_each :: Maybe<i64> -> i64 = \m ->
     x
 bad_for_each (Maybe.Some 1)
 "#,
+        r#"
+def bad_guarded_select :: ref Channel<i64> -> Maybe<i64> -> i64 = \ch m ->
+    let Maybe.Some x = m else
+        select
+        | send { return -1; 0 } to ch when false -> ()
+        | default -> ()
+    x
+"#,
     ] {
         let err = analyze_with_edition(nested_header_break, Edition::E2027).unwrap_err();
         assert_eq!(err.code, "E1003", "{err:?}");

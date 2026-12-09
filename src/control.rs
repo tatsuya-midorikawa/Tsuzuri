@@ -2970,6 +2970,24 @@ impl Checker<'_> {
                     || self.expr_diverges(callee)
                     || self.is_noreturn_call(callee, 1)
             }
+            TypedExprKind::SelectWait(wait) => wait.arms.iter().any(|arm| match &arm.guard {
+                None => {
+                    self.expr_diverges(&arm.channel)
+                        || arm
+                            .send
+                            .as_ref()
+                            .is_some_and(|send| self.expr_diverges(send))
+                }
+                Some(guard) => {
+                    self.expr_diverges(guard)
+                        || (matches!(guard.kind, TypedExprKind::Bool(true))
+                            && (self.expr_diverges(&arm.channel)
+                                || arm
+                                    .send
+                                    .as_ref()
+                                    .is_some_and(|send| self.expr_diverges(send))))
+                }
+            }),
             TypedExprKind::Try(typed_try) => {
                 (self.expr_diverges(&typed_try.body) && self.expr_diverges(&typed_try.handler))
                     || typed_try
