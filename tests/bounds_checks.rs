@@ -313,9 +313,20 @@ fn assumes_beyond_lengths(ir: &str) -> Vec<String> {
             .strip_prefix("call void @llvm.assume(i1 ")
             .and_then(|fact| definitions.get(fact.strip_suffix(')')?))
             .and_then(|compare| compare.strip_prefix("icmp sge i64 ")?.strip_suffix(", 0"))
-            .and_then(|word| definitions.get(word)?.strip_prefix("extractvalue "))
-            .is_some_and(|extract| {
-                extract.ends_with(", 1") && DESCRIPTORS.iter().any(|ty| extract.starts_with(ty))
+            .and_then(|word| definitions.get(word).copied())
+            .is_some_and(|word_def| {
+                if let Some(extract) = word_def.strip_prefix("extractvalue ") {
+                    return extract.ends_with(", 1")
+                        && DESCRIPTORS.iter().any(|ty| extract.starts_with(ty));
+                }
+                word_def
+                    .strip_prefix("load i64, ptr ")
+                    .map(|address| address.split(',').next().unwrap_or(""))
+                    .and_then(|address| definitions.get(address))
+                    .is_some_and(|gep| {
+                        gep.starts_with("getelementptr inbounds %tz.vec, ptr ")
+                            && gep.ends_with(", i32 0, i32 1")
+                    })
             });
         if !length {
             foreign.push(line.to_owned());
@@ -533,13 +544,23 @@ fn lengths_are_assumed_not_negative_after_the_public_checks() {
                 format!("call void @llvm.assume(i1 {fact})")
             );
         }
-        // A reference to a string or a `Vec` is a pointer: the read of its length has the fact.
-        for symbol in ["@tz.fn.Main.text2(", "@tz.builtin.Vec.length."] {
+        // A reference to a string or a `Vec` is a pointer: the read of its length has the fact,
+        // both when `Vec.length` lowers inline (`vec4`) and when lifted as a function value.
+        for symbol in ["@tz.fn.Main.text2(", "@tz.fn.Main.vec4("] {
             assert!(
                 function(&ir, symbol).contains("call void @llvm.assume("),
                 "{symbol}"
             );
         }
+        let lifted = library_ir(
+            "export def apply_len :: i64\nfn apply_len =\n    let v: Vec<i64> = Vec.empty()\n    let f = Vec.length\n    f (ref v)\n",
+            wasm,
+        );
+        assert_eq!(assumes_beyond_lengths(&lifted), Vec::<String>::new());
+        assert!(
+            function(&lifted, "@tz.builtin.Vec.length.").contains("call void @llvm.assume("),
+            "{lifted}"
+        );
         // The public wrapper has no fact: its unsigned check rejects a negative host length.
         let wrapper = function(&ir, "@tz_total(");
         assert!(!wrapper.contains("llvm.assume"), "{wrapper}");
@@ -547,16 +568,22 @@ fn lengths_are_assumed_not_negative_after_the_public_checks() {
     }
 }
 
-/// `ir` compiled by Clang at `-O3` with `arguments`, after each reader of `READERS` became
-/// `noinline` so that no caller's facts reach it.
-fn optimized(ir: &str, wasm: bool, arguments: &[&str], name: &str) -> String {
+/// `ir` compiled by Clang at `-O3` with `arguments`, after each function in `symbols` became
+/// `noinline` external so that no caller's facts or argument promotion reach it.
+fn optimized_symbols(
+    ir: &str,
+    wasm: bool,
+    symbols: &[&str],
+    arguments: &[&str],
+    name: &str,
+) -> String {
     let isolated: String = ir
         .lines()
         .map(|line| {
             let reader = line.starts_with("define internal ")
-                && READERS
+                && symbols
                     .iter()
-                    .any(|(reader, _)| line.contains(&format!("@tz.fn.Main.{reader}(")));
+                    .any(|symbol| line.contains(&format!("@tz.fn.Main.{symbol}(")));
             if reader {
                 format!(
                     "{}\n",
@@ -602,6 +629,11 @@ fn optimized(ir: &str, wasm: bool, arguments: &[&str], name: &str) -> String {
     text
 }
 
+fn optimized(ir: &str, wasm: bool, arguments: &[&str], name: &str) -> String {
+    let symbols: Vec<&str> = READERS.iter().map(|(reader, _)| *reader).collect();
+    optimized_symbols(ir, wasm, &symbols, arguments, name)
+}
+
 #[test]
 fn llvm_removes_the_checks_that_a_guarded_length_covers() {
     // Before PR09 each reader kept one check per read at `-O3` (slice8: 8), as a reader still does
@@ -642,6 +674,199 @@ fn llvm_removes_the_checks_that_a_guarded_length_covers() {
     // `vec4` takes `ref Vec<ubyte>` (pointer to `%tz.vec`), so it loads the length (`i64.load`)
     // and then LoadCombines the four unchecked byte reads into one `i64.load32_u`.
     assert_eq!(reads("vec4"), ["i64.load", "i64.load32_u"]);
+}
+
+/// PR31: `ref Vec<ubyte>`, `ref mut Vec<ubyte>`, and `ref Packet` (`Vec<ubyte>` and `[ubyte]`
+/// fields) whose length guard goes through a local binding or mutable reference so `ranges.rs`
+/// keeps all four bounds checks in frontend IR; LLVM `-O3` must unify the descriptor length loads
+/// on both native and `wasm32` (where `%tz.vec` and `%tz.array` carry 4 bytes of pointer padding)
+/// and LoadCombine the four byte reads into a single 32-bit load.
+const PR31_UNPROVEN_VEC_AND_RECORD: &str = r#"record Packet { bytes: [ubyte], buf: Vec<ubyte> }
+
+def vec_let4 :: ref Vec<ubyte> -> i64 -> i64
+fn vec_let4 data pos =
+    if pos >= 0 then
+        let count = Vec.length data
+        if pos <= count - 4 then
+            (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+def vec_prop4 :: ref Vec<ubyte> -> i64 -> i64
+fn vec_prop4 data pos =
+    if pos >= 0 then
+        let count = data.length
+        if pos <= count - 4 then
+            (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+def vec_mut4 :: ref mut Vec<ubyte> -> i64 -> i64
+fn vec_mut4 data pos =
+    if pos >= 0 then
+        let count = Vec.length (ref data)
+        if pos <= count - 4 then
+            (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+def record_vec4 :: ref Packet -> i64 -> i64
+fn record_vec4 pkt pos =
+    if pos >= 0 then
+        let count = Vec.length (ref pkt.buf)
+        if pos <= count - 4 then
+            (pkt.buf[pos] as i64) ||| ((pkt.buf[pos + 1] as i64) <<< 8) ||| ((pkt.buf[pos + 2] as i64) <<< 16) ||| ((pkt.buf[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+def record_arr4 :: ref Packet -> i64 -> i64
+fn record_arr4 pkt pos =
+    if pos >= 0 then
+        let count = Array.length (ref pkt.bytes)
+        if pos <= count - 4 then
+            (pkt.bytes[pos] as i64) ||| ((pkt.bytes[pos + 1] as i64) <<< 8) ||| ((pkt.bytes[pos + 2] as i64) <<< 16) ||| ((pkt.bytes[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+def vec_short4 :: ref Vec<ubyte> -> i64 -> i64
+fn vec_short4 data pos =
+    if pos >= 0 then
+        let count = Vec.length data
+        if pos <= count - 3 then
+            (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
+        else
+            -1
+    else
+        -1
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count >= 0)
+    let bytes = new [ubyte](count, \i -> (i & 255) as ubyte)
+    let mut vector = Vec.of_array (Array.copy (ref bytes))
+    let pkt = Packet { bytes: bytes, buf: Vec.clone (ref vector) }
+    let a = vec_let4 (ref vector) count + vec_prop4 (ref vector) count + vec_mut4 (ref mut vector) count
+    a + record_vec4 (ref pkt) count + record_arr4 (ref pkt) count + vec_short4 (ref vector) count
+
+test "PR31 scalar Vec and record-field descriptor loads agree across boundaries" =
+    let empty: Vec<ubyte> = Vec.empty()
+    let empty_pkt = Packet { bytes: [], buf: Vec.empty() }
+    Test.is_true (vec_let4 (ref empty) 0 == -1 && vec_prop4 (ref empty) 0 == -1)
+    Test.is_true (record_vec4 (ref empty_pkt) 0 == -1 && record_arr4 (ref empty_pkt) 0 == -1)
+
+    let raw: [ubyte] = [0x11, 0x22, 0x33, 0x44, 0x55]
+    let mut vec = Vec.of_array (Array.copy (ref raw))
+    let pkt = Packet { bytes: raw, buf: Vec.clone (ref vec) }
+    let w0 = 0x44332211
+    let w1 = 0x55443322
+    Test.is_true (vec_let4 (ref vec) (-1) == -1 && vec_let4 (ref vec) 0 == w0 && vec_let4 (ref vec) 1 == w1 && vec_let4 (ref vec) 2 == -1)
+    Test.is_true (vec_prop4 (ref vec) 0 == w0 && vec_prop4 (ref vec) 1 == w1 && vec_prop4 (ref vec) 2 == -1)
+    Test.is_true (vec_mut4 (ref mut vec) 0 == w0 && vec_mut4 (ref mut vec) 1 == w1 && vec_mut4 (ref mut vec) 2 == -1)
+    Test.is_true (record_vec4 (ref pkt) 0 == w0 && record_vec4 (ref pkt) 1 == w1 && record_vec4 (ref pkt) 2 == -1)
+    Test.is_true (record_arr4 (ref pkt) 0 == w0 && record_arr4 (ref pkt) 1 == w1 && record_arr4 (ref pkt) 2 == -1)
+"#;
+
+#[test]
+fn wasm32_unifies_scalar_vec_and_record_field_descriptor_loads() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    const COVERED: &[(&str, bool)] = &[
+        ("vec_let4", true),
+        ("vec_prop4", true),
+        ("vec_mut4", true),
+        ("record_vec4", true),
+        ("record_arr4", true),
+        ("vec_short4", false),
+    ];
+    let symbols: Vec<&str> = COVERED.iter().map(|(name, _)| *name).collect();
+
+    for wasm in [false, true] {
+        let raw_ir = library_ir(PR31_UNPROVEN_VEC_AND_RECORD, wasm);
+        assert_eq!(assumes_beyond_lengths(&raw_ir), Vec::<String>::new());
+        // None of these six shapes is proven at the frontend: each keeps all four bounds traps in
+        // unoptimized IR, and none emits a padded aggregate `load %tz.vec, ptr` reload.
+        for &(name, _) in COVERED {
+            let body = function(&raw_ir, &format!("@tz.fn.Main.{name}("));
+            assert_eq!(
+                body.matches("call void @llvm.trap()").count(),
+                4,
+                "frontend IR must retain 4 checks in {name} wasm={wasm}\n{body}"
+            );
+            assert!(
+                !body.contains("load %tz.vec, ptr"),
+                "{name} wasm={wasm} still emits aggregate `%tz.vec` load:\n{body}"
+            );
+        }
+
+        let opt_ir = optimized_symbols(&raw_ir, wasm, &symbols, &["-emit-llvm"], "pr31-ir");
+        for &(name, covered) in COVERED {
+            let body = function(&opt_ir, &format!("@tz.fn.Main.{name}("));
+            let checks = body.matches("call void @llvm.trap()").count();
+            if covered {
+                assert_eq!(checks, 0, "{name} wasm={wasm}\n{body}");
+            } else {
+                assert!(checks > 0, "{name} wasm={wasm}\n{body}");
+            }
+        }
+    }
+
+    let assembly = optimized_symbols(
+        &library_ir(PR31_UNPROVEN_VEC_AND_RECORD, true),
+        true,
+        &symbols,
+        &[],
+        "pr31-asm",
+    );
+    let reads = |name: &str| {
+        let start = assembly.find(&format!("\ntz.fn.Main.{name}:")).unwrap();
+        let end = start + assembly[start..].find("end_function").unwrap();
+        assembly[start..end]
+            .split_whitespace()
+            .filter(|word| word.starts_with("i64.load"))
+            .collect::<Vec<_>>()
+    };
+    for name in [
+        "vec_let4",
+        "vec_prop4",
+        "vec_mut4",
+        "record_vec4",
+        "record_arr4",
+    ] {
+        assert_eq!(reads(name), ["i64.load", "i64.load32_u"], "{name}");
+    }
+
+    let module =
+        tsuzuri::analyze_with_edition(PR31_UNPROVEN_VEC_AND_RECORD, Edition::E2028).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    backend: Backend::Llvm,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
 }
 
 /// PR10: a hash table probe after `assert (table.length >= 65536)`, each read masked to 16 bits.

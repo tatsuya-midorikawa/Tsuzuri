@@ -187,6 +187,8 @@ enum Origin {
     /// PR25: non-record, non-scalar frozen shared-borrow parameter (`ref Vec`, `ref string`,
     /// `ref utf8string`, `ref Tuple`, `ref FixedArray`, `ref Union`, etc.).
     Frozen(usize),
+    /// PR31: slot of field 0 (`data` pointer) of a direct frozen `ref Vec<T>` parameter.
+    VecParamData(usize),
     Buffer(usize),
     Allocation,
     Descriptor(usize),
@@ -198,8 +200,12 @@ enum Origin {
     Record(usize),
     /// PR16: exactly the slot of the field at LLVM position `.1` of that record.
     Field(usize, usize),
+    /// PR31: slot of field 0 (`data` pointer) of a `%tz.vec` field `.1` of borrowed record `.0`.
+    VecFieldData(usize, usize),
     /// PR16: another place inside that record: a GEP whose first index is 0 from one of these.
     Inside(usize),
+    /// PR31: slot of field 0 (`data` pointer) of a nested `%tz.vec` inside borrowed record `.0`.
+    VecNestedData(usize),
     /// PR25: pointer into a `private unnamed_addr constant` `@tz.static.*` global or its `.data`.
     StaticConstant,
     /// PR25: `%tz.array` / `%tz.string` / `%tz.utf8string` descriptor loaded from `@tz.static.*`.
@@ -267,6 +273,12 @@ fn is_static_constant(token: &str) -> bool {
     token.starts_with("@tz.static.")
 }
 
+/// PR31: whether `getelementptr inbounds {ty}, ptr {base}{indices}` addresses field 0 (`data`
+/// pointer) of a `%tz.vec` descriptor.
+fn is_vec_data_gep(ty: &str, indices: &str) -> bool {
+    ty == "%tz.vec" && indices == ", i32 0, i32 0"
+}
+
 /// PR16: the origin of `getelementptr inbounds {ty}, ptr {base}{indices}` from a pointer into a
 /// borrowed record. A first index of 0 keeps the address inside the object at the base (the
 /// emitter types each step by the value that it is in); `{record}, ptr %pN, i32 0, i32 K` is the
@@ -277,26 +289,39 @@ fn record_step(
     indices: &str,
     base: Origin,
     record: &str,
-    fields: usize,
+    fields: &[(Type, String)],
 ) -> Option<Origin> {
     let (Origin::Record(root) | Origin::Field(root, _) | Origin::Inside(root)) = base else {
         return None;
     };
-    let mut indices = indices.split(", ").skip(1);
-    if !matches!(indices.next(), Some("i32 0" | "i64 0")) {
+    let mut parts = indices.split(", ").skip(1);
+    if !matches!(parts.next(), Some("i32 0" | "i64 0")) {
         return None;
     }
-    if base != Origin::Record(root) {
-        return Some(Origin::Inside(root));
+    match base {
+        Origin::Field(root, field) => {
+            if matches!(fields[field].0, Type::Vec(_)) && is_vec_data_gep(ty, indices) {
+                return Some(Origin::VecFieldData(root, field));
+            }
+            return Some(Origin::Inside(root));
+        }
+        Origin::Inside(root) => {
+            if is_vec_data_gep(ty, indices) {
+                return Some(Origin::VecNestedData(root));
+            }
+            return Some(Origin::Inside(root));
+        }
+        Origin::Record(_) => {}
+        _ => unreachable!(),
     }
     if ty != record {
         return None;
     }
-    let field = indices
+    let field = parts
         .next()
         .and_then(|index| index.strip_prefix("i32 ")?.parse::<usize>().ok())
-        .filter(|field| *field < fields);
-    Some(match (field, indices.next()) {
+        .filter(|field| *field < fields.len());
+    Some(match (field, parts.next()) {
         (Some(field), None) => Origin::Field(root, field),
         _ => Origin::Inside(root),
     })
@@ -665,10 +690,13 @@ fn origin_root(origin: Origin) -> Option<usize> {
         Origin::Argument(root)
         | Origin::ReadOnlyArgument(root)
         | Origin::Frozen(root)
+        | Origin::VecParamData(root)
         | Origin::Buffer(root)
         | Origin::Record(root)
         | Origin::Field(root, _)
-        | Origin::Inside(root) => Some(root),
+        | Origin::VecFieldData(root, _)
+        | Origin::Inside(root)
+        | Origin::VecNestedData(root) => Some(root),
         _ => None,
     }
 }
@@ -994,6 +1022,7 @@ fn provenance(
                     || rhs.starts_with("load %tz.vec, ptr ")
                     || rhs.starts_with("load %tz.string, ptr ")
                     || rhs.starts_with("load %tz.utf8string, ptr ")
+                    || rhs.starts_with("load ptr, ptr ")
                     || access(rhs)
                         .is_some_and(|(_, address, store)| !store && stored.contains_key(address)))
         })
@@ -1034,22 +1063,28 @@ fn provenance(
                         if is_static_constant(base) {
                             return Some(Origin::StaticConstant);
                         }
+                        let indices = &pointer[base.len()..];
                         match values.get(base).copied()? {
                             Origin::Descriptor(_)
                             | Origin::VecDescriptor(_)
                             | Origin::StringDescriptor(_)
-                            | Origin::StaticDescriptor => None,
+                            | Origin::StaticDescriptor
+                            | Origin::VecParamData(_)
+                            | Origin::VecFieldData(..)
+                            | Origin::VecNestedData(_) => None,
+                            Origin::Frozen(root)
+                                if is_vec_data_gep(ty, indices)
+                                    && direct_buffers
+                                        .get(&root)
+                                        .is_some_and(|(kind, _)| *kind == BufferKind::Vec) =>
+                            {
+                                Some(Origin::VecParamData(root))
+                            }
                             origin @ (Origin::Record(root)
                             | Origin::Field(root, _)
                             | Origin::Inside(root)) => {
                                 let (record, fields) = &records[&root];
-                                record_step(
-                                    ty,
-                                    &pointer[base.len()..],
-                                    origin,
-                                    record,
-                                    fields.len(),
-                                )
+                                record_step(ty, indices, origin, record, fields)
                             }
                             origin => Some(origin),
                         }
@@ -1086,6 +1121,21 @@ fn provenance(
                     {
                         matches!(ty, "%tz.array" | "%tz.string" | "%tz.utf8string")
                             .then_some(Origin::StaticDescriptor)
+                    } else if ty == "ptr" {
+                        match values.get(address) {
+                            Some(&Origin::VecParamData(root)) => buffers
+                                .get(&BufferSource::Param(root))
+                                .filter(|(_, expected)| *expected == BufferKind::Vec)
+                                .map(|&(key, _)| Origin::Buffer(key)),
+                            Some(&Origin::VecFieldData(root, field)) => buffers
+                                .get(&BufferSource::Field(root, field))
+                                .filter(|(_, expected)| *expected == BufferKind::Vec)
+                                .map(|&(key, _)| Origin::Buffer(key)),
+                            Some(&Origin::VecNestedData(root)) => buffers
+                                .get(&BufferSource::Nested(root))
+                                .map(|&(key, _)| Origin::Buffer(key)),
+                            _ => None,
+                        }
                     } else if let Some(kind) = load_buffer_kind(ty) {
                         match values.get(address) {
                             Some(&Origin::Field(root, field)) => buffers
@@ -1133,8 +1183,12 @@ fn provenance(
     // helper.
     let mut replaced = BTreeSet::new();
     let inside = |token: &str| match values.get(token) {
-        Some(Origin::Record(root) | Origin::Inside(root)) => Some((*root, None)),
-        Some(Origin::Field(root, field)) => Some((*root, Some(*field))),
+        Some(Origin::Record(root) | Origin::Inside(root) | Origin::VecNestedData(root)) => {
+            Some((*root, None))
+        }
+        Some(Origin::Field(root, field) | Origin::VecFieldData(root, field)) => {
+            Some((*root, Some(*field)))
+        }
         _ => None,
     };
     for &(value, rhs) in instructions {
@@ -1241,6 +1295,52 @@ fn provenance(
                 {
                     // All nested buffers of a frozen `ref Record` share one no-TBAA frozen scope.
                     record_kept(BufferSource::Nested(root), root, kind, String::new());
+                }
+                _ => {}
+            }
+        } else if let Some(("ptr", address, false)) = access(rhs) {
+            match values.get(address) {
+                Some(&Origin::VecParamData(root)) => {
+                    if let Some((BufferKind::Vec, storage)) = direct_buffers.get(&root) {
+                        record_kept(
+                            BufferSource::Param(root),
+                            root,
+                            BufferKind::Vec,
+                            storage.clone(),
+                        );
+                    }
+                }
+                Some(&Origin::VecFieldData(root, field))
+                    if !replaced.contains(&(root, None))
+                        && !replaced.contains(&(root, Some(field))) =>
+                {
+                    let frozen = !roots[&root].exclusive;
+                    if let Type::Vec(element) = &records[&root].1[field].0
+                        && frozen
+                        && frozen_isolated(element, module)
+                    {
+                        let storage = if scalar(element) {
+                            llvm_type(element, module)
+                        } else {
+                            String::new()
+                        };
+                        record_kept(
+                            BufferSource::Field(root, field),
+                            root,
+                            BufferKind::Vec,
+                            storage,
+                        );
+                    }
+                }
+                Some(&Origin::VecNestedData(root))
+                    if !roots[&root].exclusive && !replaced.contains(&(root, None)) =>
+                {
+                    record_kept(
+                        BufferSource::Nested(root),
+                        root,
+                        BufferKind::Vec,
+                        String::new(),
+                    );
                 }
                 _ => {}
             }
@@ -2523,5 +2623,61 @@ mod tests {
             assert!(line.contains("!invariant.load !"), "{line}");
         }
         assert!(!lines.iter().any(|line| line.contains("noalias.scope.decl")));
+    }
+
+    #[test]
+    fn scalar_vec_field_loads_preserve_scopes_tbaa_and_skip_nonnull() {
+        let source = "record Inner { nested: Vec<i64> }\n\
+                      record Holder { items: Vec<i64>, inner: Inner }\n\
+                      def f :: ref Vec<i64> -> ref Holder -> i64 = \\_v _h -> 0";
+        let instructions = [
+            "%vp = getelementptr inbounds %tz.vec, ptr %p0, i32 0, i32 0",
+            "%vd = load ptr, ptr %vp",
+            "%vl = getelementptr inbounds %tz.vec, ptr %p0, i32 0, i32 1",
+            "%vn = load i64, ptr %vl",
+            "%ve = getelementptr inbounds i64, ptr %vd, i64 0",
+            "%vx = load i64, ptr %ve",
+            "%hf = getelementptr inbounds %tz.record.Main.Holder, ptr %p1, i32 0, i32 0",
+            "%hp = getelementptr inbounds %tz.vec, ptr %hf, i32 0, i32 0",
+            "%hd = load ptr, ptr %hp",
+            "%he = getelementptr inbounds i64, ptr %hd, i64 0",
+            "%hx = load i64, ptr %he",
+            "%hi = getelementptr inbounds %tz.record.Main.Holder, ptr %p1, i32 0, i32 1",
+            "%hn = getelementptr inbounds %tz.record.Main.Inner, ptr %hi, i32 0, i32 0",
+            "%np = getelementptr inbounds %tz.vec, ptr %hn, i32 0, i32 0",
+            "%nd = load ptr, ptr %np",
+            "%ne = getelementptr inbounds i64, ptr %nd, i64 0",
+            "%nx = load i64, ptr %ne",
+            "%sink = call i64 @external_sink(i64 %vn)",
+            "ret i64 %sink",
+        ];
+        let lines = annotate(source, &[], &instructions);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("noalias.scope.decl"))
+                .count(),
+            5,
+            "{lines:?}"
+        );
+        let find = |prefix: &str| lines.iter().find(|line| line.starts_with(prefix)).unwrap();
+        // Descriptor field loads carry the parameter/record scope, never scalar TBAA or `!nonnull`
+        // (an empty `Vec` holds a null `data` pointer).
+        for prefix in ["%vd = ", "%vn = ", "%hd = ", "%nd = "] {
+            let line = find(prefix);
+            assert!(line.contains("!alias.scope"), "{line}");
+            assert!(!line.contains("!tbaa"), "{line}");
+            assert!(!line.contains("!nonnull"), "{line}");
+        }
+        // Direct and record-field `Vec<i64>` buffers get their own scopes and `i64` TBAA; nested
+        // frozen buffers get the shared nested scope without scalar TBAA.
+        for prefix in ["%vx = ", "%hx = "] {
+            let line = find(prefix);
+            assert!(line.contains("!alias.scope"), "{line}");
+            assert!(line.contains("!tbaa"), "{line}");
+        }
+        assert!(find("%nx = ").contains("!alias.scope"));
+        assert!(!find("%nx = ").contains("!tbaa"));
+        assert!(find("%sink = ").contains("!noalias"));
     }
 }
