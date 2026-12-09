@@ -629,6 +629,9 @@ impl<'a> Checker<'a> {
             | ExprKind::Match { .. }
             | ExprKind::IfLet(..) => self.control_expression(expression, expected, soft),
             ExprKind::Binary(..) => self.binary_expression_with_soft(expression, expected, soft),
+            ExprKind::ArenaCyclic(ref cyclic) => {
+                self.arena_cyclic_expression(cyclic, expression.span, expected, soft)
+            }
             ExprKind::Lambda(..)
             | ExprKind::Routine(_)
             | ExprKind::Select(_)
@@ -2772,6 +2775,12 @@ impl<'a> Checker<'a> {
             ExprKind::Field(value, field) => {
                 self.field_access(value, field, mut_spine, expression.span)?
             }
+            ExprKind::OptionalField(value, field) => {
+                self.optional_field_expression(value, field, expression.span)?
+            }
+            ExprKind::OptionalIndex(value, index) => {
+                self.optional_index_expression(value, index, expression.span)?
+            }
             ExprKind::Index(value, index) => {
                 let inner_exp = if soft.is_some() { None } else { expected };
                 let (expr, _absorbed) = self.index_access_with_spine(
@@ -2993,6 +3002,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Select(_)
             | ExprKind::Call(..)
             | ExprKind::ComputationBoundary(_)
+            | ExprKind::ArenaCyclic(_)
             | ExprKind::Block { .. } => unreachable!("composed expressions use their own checker"),
         };
         self.finish_expression_with_soft(kind, ty, expected, soft, expression.span)
@@ -5240,6 +5250,9 @@ impl<'a> Checker<'a> {
             | ExprKind::Match { .. }
             | ExprKind::Try(_)
             | ExprKind::Block { .. }
+            | ExprKind::OptionalField(..)
+            | ExprKind::OptionalIndex(..)
+            | ExprKind::ArenaCyclic(_)
                 if self.shared_reference(expected) =>
             {
                 self.place_argument(expression, expected)
@@ -9183,6 +9196,125 @@ impl<'a> Checker<'a> {
         value
     }
 
+    fn peels_to_maybe(&mut self, ty: &Type, maybe_uid: usize) -> bool {
+        let mut cur = self.inference.resolve(ty);
+        loop {
+            if matches!(&cur, Type::Union(id, args) if *id == maybe_uid && args.len() == 1) {
+                return true;
+            }
+            if let Some(inner) = cur.dereferenced() {
+                cur = self.inference.resolve(&inner);
+                continue;
+            }
+            if let Type::Shared(inner, SharedKind::Rc | SharedKind::Arc) = &cur {
+                cur = self.inference.resolve(inner);
+                continue;
+            }
+            return false;
+        }
+    }
+
+    fn autoderef_optional_key(
+        &mut self,
+        mut value: TypedExpr,
+        target: Option<&Type>,
+        maybe_uid: Option<usize>,
+        outer_span: Span,
+    ) -> TypedExpr {
+        let resolved_target = target.map(|t| self.inference.resolve(t));
+        let peel_for_maybe = maybe_uid.is_some_and(|uid| {
+            let target_is_maybe = resolved_target.as_ref().is_some_and(
+                |t| matches!(t, Type::Union(id, args) if *id == uid && args.len() == 1),
+            );
+            !target_is_maybe && self.peels_to_maybe(&value.ty, uid)
+        });
+        loop {
+            let resolved = self.inference.resolve(&value.ty);
+            value.ty = resolved;
+            if let Some(uid) = maybe_uid
+                && matches!(&value.ty, Type::Union(id, args) if *id == uid && args.len() == 1)
+            {
+                break;
+            }
+            if !peel_for_maybe
+                && let Some(ref want) = resolved_target
+                && &value.ty == want
+            {
+                break;
+            }
+            if let Some(ty) = value.ty.dereferenced() {
+                let span = value.span;
+                value = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(value)),
+                    ty,
+                    span,
+                };
+                continue;
+            }
+            if let Type::Shared(inner, kind @ (SharedKind::Rc | SharedKind::Arc)) = &value.ty {
+                let elem_ty = self.inference.resolve(inner);
+                let shared_ty = value.ty.clone();
+                let val_span = value.span;
+                let builtin = match kind {
+                    SharedKind::Rc => Builtin::RcGet,
+                    SharedKind::Arc => Builtin::ArcGet,
+                    SharedKind::RcWeak | SharedKind::ArcWeak => unreachable!(),
+                };
+                let borrow_span = if !value.is_place() {
+                    if constants::constant_id(&value)
+                        .is_none_or(|id| !self.names.constants.contains(&id))
+                    {
+                        self.explicit_rvalue_borrows.push((
+                            outer_span.source,
+                            outer_span.start,
+                            outer_span.end,
+                        ));
+                    }
+                    outer_span
+                } else {
+                    val_span
+                };
+                let ref_shared_ty = Type::Reference(Box::new(shared_ty), false);
+                let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
+                let callee_ty = Type::function(vec![ref_shared_ty.clone()], ref_elem_ty.clone());
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                                builtin,
+                                types: vec![elem_ty.clone()],
+                            })),
+                            ty: callee_ty,
+                            span: val_span,
+                        }),
+                        vec![TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(value), false),
+                            ty: ref_shared_ty,
+                            span: borrow_span,
+                        }],
+                    ),
+                    ty: ref_elem_ty,
+                    span: val_span,
+                };
+                if !peel_for_maybe
+                    && let Some(ref want) = resolved_target
+                    && &call.ty == want
+                {
+                    value = call;
+                    break;
+                }
+                value = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(call)),
+                    ty: elem_ty,
+                    span: val_span,
+                };
+                continue;
+            }
+            break;
+        }
+        value
+    }
+
     /// Types `$"a{x}b"`: every hole is borrowed, never consumed, and shown
     /// by `Display.display`; the pieces are joined into one string at run time.
     #[inline(never)]
@@ -11513,6 +11645,14 @@ impl<'a> Checker<'a> {
         } else {
             self.autoderef_read(value, outer_span)
         };
+        self.project_typed_field(value, field)
+    }
+
+    pub(in crate::check) fn project_typed_field(
+        &mut self,
+        value: TypedExpr,
+        field: &Ident,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
         match &value.ty {
             Type::Error => Ok((TypedExprKind::Error, Type::Error)),
             Type::Record(id, args) => {
@@ -11553,6 +11693,990 @@ impl<'a> Checker<'a> {
                 field.span,
             )),
         }
+    }
+
+    fn std_maybe_union(&self) -> usize {
+        self.types
+            .unions
+            .iter()
+            .position(|u| u.origin == ModuleOrigin::Std && u.name == "Maybe.Maybe")
+            .expect("std Maybe union is always loaded")
+    }
+
+    fn is_known_copy(&self, ty: &Type) -> bool {
+        let ty = self.inference.resolve(ty);
+        if self.inference.is_numeric_literal(&ty) {
+            return true;
+        }
+        if self.types.recursive(&ty) || ty.is_noncopy_record(&self.types) {
+            return false;
+        }
+        match &ty {
+            Type::Variable(_) => {
+                let Some(copy_class) = self.classes.class_id("Copy") else {
+                    return false;
+                };
+                let Some(fn_id) = self.function else {
+                    return false;
+                };
+                self.signatures[fn_id].constraints.iter().any(|c| {
+                    (c.class == copy_class && c.ty == ty)
+                        || self.classes.superclasses(c).is_ok_and(|sups| {
+                            sups.iter().any(|s| s.class == copy_class && s.ty == ty)
+                        })
+                })
+            }
+            Type::Record(id, args) => self
+                .types
+                .record_fields_all(*id, args, |field_ty| self.is_known_copy(field_ty)),
+            Type::Union(id, args) => self
+                .types
+                .union_payloads_all(*id, args, |payload_ty| self.is_known_copy(payload_ty)),
+            Type::Array(elem) | Type::List(elem) | Type::FixedArray(elem, _) => {
+                self.is_known_copy(elem)
+            }
+            Type::Tuple(elements) => elements.iter().all(|elem| self.is_known_copy(elem)),
+            _ => ty.is_copy(&self.types),
+        }
+    }
+
+    fn build_maybe_match(
+        &mut self,
+        maybe_uid: usize,
+        maybe_expr: TypedExpr,
+        inner_ty: Type,
+        span: Span,
+        build_some: impl FnOnce(&mut Self, TypedExpr, bool) -> Result<(TypedExpr, Type), Diagnostic>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let subject_is_place = maybe_expr.is_place();
+        let inner_is_copy = inner_ty.is_copy(&self.types);
+        let subject_ty = self.inference.resolve(&maybe_expr.ty);
+        let tag_ty = Type::Integer(32, true);
+
+        if subject_is_place || inner_is_copy {
+            let (bind_local, bind_init, matched_union) = if subject_is_place {
+                let m_span = maybe_expr.span;
+                let ref_m_ty = Type::Reference(Box::new(subject_ty.clone()), false);
+                let r_local = self.index_generated_local("$opt.ref.", ref_m_ty.clone(), span);
+                let r_id = r_local.id;
+                let borrow_expr = TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(maybe_expr), false),
+                    ty: ref_m_ty.clone(),
+                    span: m_span,
+                };
+                let deref_union = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(r_id),
+                        ty: ref_m_ty,
+                        span,
+                    })),
+                    ty: subject_ty,
+                    span,
+                };
+                (r_local, borrow_expr, deref_union)
+            } else {
+                let v_local = self.index_generated_local("$opt.val.", subject_ty.clone(), span);
+                let v_id = v_local.id;
+                let read_union = TypedExpr {
+                    kind: TypedExprKind::Local(v_id),
+                    ty: subject_ty,
+                    span,
+                };
+                (v_local, maybe_expr, read_union)
+            };
+            let is_none = TypedExpr {
+                kind: TypedExprKind::Binary(
+                    BinaryOp::Equal,
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::UnionTag(Box::new(matched_union.clone())),
+                        ty: tag_ty.clone(),
+                        span,
+                    }),
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Int(0),
+                        ty: tag_ty,
+                        span,
+                    }),
+                ),
+                ty: Type::Bool,
+                span,
+            };
+            let payload_place = TypedExpr {
+                kind: TypedExprKind::UnionPayload {
+                    value: Box::new(matched_union),
+                    case_id: 1,
+                },
+                ty: inner_ty,
+                span,
+            };
+            let (some_body, out_maybe_ty) = build_some(self, payload_place, subject_is_place)?;
+            let out_maybe_ty = self.inference.resolve(&out_maybe_ty);
+            let none_body = Self::construct_union_unit(maybe_uid, 0, out_maybe_ty.clone(), span);
+            let branch = TypedExpr {
+                kind: TypedExprKind::If {
+                    condition: Box::new(is_none),
+                    then_branch: Box::new(none_body),
+                    else_branch: Box::new(some_body),
+                },
+                ty: out_maybe_ty.clone(),
+                span,
+            };
+            return Ok((
+                TypedExprKind::Block {
+                    bindings: vec![(bind_local, bind_init)],
+                    result: Box::new(branch),
+                },
+                out_maybe_ty,
+            ));
+        }
+
+        let subject = self.index_generated_local("$opt.", subject_ty.clone(), span);
+        let matched_union = TypedExpr {
+            kind: TypedExprKind::Local(subject.id),
+            ty: subject_ty,
+            span,
+        };
+        let is_none = TypedExpr {
+            kind: TypedExprKind::Binary(
+                BinaryOp::Equal,
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::UnionTag(Box::new(matched_union.clone())),
+                    ty: tag_ty.clone(),
+                    span,
+                }),
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Int(0),
+                    ty: tag_ty,
+                    span,
+                }),
+            ),
+            ty: Type::Bool,
+            span,
+        };
+        let raw_payload = TypedExpr {
+            kind: TypedExprKind::UnionPayload {
+                value: Box::new(matched_union),
+                case_id: 1,
+            },
+            ty: inner_ty.clone(),
+            span,
+        };
+        let item_local = self.index_generated_local("$opt.item.", inner_ty.clone(), span);
+        let item_id = item_local.id;
+        let payload_place = TypedExpr {
+            kind: TypedExprKind::Local(item_id),
+            ty: inner_ty,
+            span,
+        };
+        let (some_body, out_maybe_ty) = build_some(self, payload_place, false)?;
+        let out_maybe_ty = self.inference.resolve(&out_maybe_ty);
+        let none_body = Self::construct_union_unit(maybe_uid, 0, out_maybe_ty.clone(), span);
+        Ok((
+            TypedExprKind::Match {
+                local: subject,
+                value: Box::new(maybe_expr),
+                arms: vec![
+                    TypedMatchArm {
+                        alternatives: vec![PatternAlternative {
+                            steps: vec![PatternStep::Test(is_none)],
+                            bindings: Vec::new(),
+                        }],
+                        guard: None,
+                        body: none_body,
+                        borrowed: BTreeSet::new(),
+                    },
+                    TypedMatchArm {
+                        alternatives: vec![PatternAlternative {
+                            steps: Vec::new(),
+                            bindings: vec![(item_local, raw_payload)],
+                        }],
+                        guard: None,
+                        body: some_body,
+                        borrowed: BTreeSet::new(),
+                    },
+                ],
+            },
+            out_maybe_ty,
+        ))
+    }
+
+    pub(in crate::check) fn optional_field_expression(
+        &mut self,
+        base_expr: &Expr,
+        field: &Ident,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let raw_base = self.expression(base_expr, None)?;
+        if raw_base.ty.contains_error() {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let base = self.autoderef_read(raw_base, span);
+        let maybe_uid = self.std_maybe_union();
+        let inner_var = self.inference.fresh();
+        let expected_maybe = Type::Union(maybe_uid, Box::new([inner_var.clone()]));
+        if self
+            .same(&base.ty, &expected_maybe, base_expr.span)
+            .is_err()
+        {
+            let found = self.inference.resolve(&base.ty).display_with(self.names);
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeMismatch,
+                format!("expected Maybe<'a> before '?.', found {found}"),
+                base_expr.span,
+            ));
+        }
+        let inner_ty = self.inference.resolve(&inner_var);
+        self.build_maybe_match(
+            maybe_uid,
+            base,
+            inner_ty.clone(),
+            span,
+            |checker, payload_place, borrowed_subject| {
+                let through_borrow = borrowed_subject
+                    || matches!(
+                        inner_ty,
+                        Type::Reference(..) | Type::Shared(_, SharedKind::Rc | SharedKind::Arc)
+                    );
+                let deref_val = checker.autoderef_read(payload_place, field.span);
+                let (proj_kind, proj_ty) = checker.project_typed_field(deref_val, field)?;
+                let proj_ty = checker.inference.resolve(&proj_ty);
+                let proj = TypedExpr {
+                    kind: proj_kind,
+                    ty: proj_ty.clone(),
+                    span: field.span,
+                };
+                let proj_is_copy = checker.is_known_copy(&proj_ty);
+                if let Type::Union(uid, ref m_args) = proj_ty
+                    && uid == maybe_uid
+                    && m_args.len() == 1
+                {
+                    if !through_borrow || proj_is_copy {
+                        return Ok((proj, proj_ty));
+                    }
+                    let u_ty = checker.inference.resolve(&m_args[0]);
+                    let ref_u_ty = Type::Reference(Box::new(u_ty.clone()), false);
+                    let out_ty = Type::Union(maybe_uid, Box::new([ref_u_ty.clone()]));
+                    let (match_kind, _) = checker.build_maybe_match(
+                        maybe_uid,
+                        proj,
+                        u_ty,
+                        span,
+                        |_c, u_place, _| {
+                            let u_ref = TypedExpr {
+                                kind: TypedExprKind::Borrow(Box::new(u_place), false),
+                                ty: ref_u_ty.clone(),
+                                span: field.span,
+                            };
+                            Ok((
+                                Self::construct_union_payload(
+                                    maybe_uid,
+                                    1,
+                                    out_ty.clone(),
+                                    u_ref,
+                                    span,
+                                ),
+                                out_ty.clone(),
+                            ))
+                        },
+                    )?;
+                    return Ok((
+                        TypedExpr {
+                            kind: match_kind,
+                            ty: out_ty.clone(),
+                            span,
+                        },
+                        out_ty,
+                    ));
+                }
+                if !through_borrow || proj_is_copy {
+                    let out_ty = Type::Union(maybe_uid, Box::new([proj_ty]));
+                    Ok((
+                        Self::construct_union_payload(maybe_uid, 1, out_ty.clone(), proj, span),
+                        out_ty,
+                    ))
+                } else {
+                    let ref_f_ty = Type::Reference(Box::new(proj_ty), false);
+                    let out_ty = Type::Union(maybe_uid, Box::new([ref_f_ty.clone()]));
+                    let borrowed = TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(proj), false),
+                        ty: ref_f_ty,
+                        span: field.span,
+                    };
+                    Ok((
+                        Self::construct_union_payload(maybe_uid, 1, out_ty.clone(), borrowed, span),
+                        out_ty,
+                    ))
+                }
+            },
+        )
+    }
+
+    fn coerce_typed_index_operand(&mut self, index: TypedExpr) -> Result<TypedExpr, Diagnostic> {
+        let span = index.span;
+        match self.inference.resolve(&index.ty) {
+            ty if ty.contains_error() => Ok(TypedExpr::error(span)),
+            Type::I64 => Ok(index),
+            Type::Integer(bits, _) if bits <= 64 => Ok(TypedExpr {
+                kind: TypedExprKind::Cast(Box::new(index)),
+                ty: Type::I64,
+                span,
+            }),
+            ty @ Type::Infer(_) => {
+                self.same(&ty, &Type::I64, span)?;
+                Ok(index)
+            }
+            ty @ (Type::Integer(..) | Type::Variable(_)) => {
+                self.require("Integer", ty, span)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::SaturatingIndex(Box::new(index)),
+                    ty: Type::I64,
+                    span,
+                })
+            }
+            ty => Err(Diagnostic::of(
+                DiagnosticKind::IndexNotInteger,
+                format!(
+                    "an index must have an integer type (i8 to i128 or i8u to i128u), found {}",
+                    ty.display(&self.types)
+                ),
+                span,
+            )),
+        }
+    }
+
+    fn optional_index_concrete_pair(
+        &mut self,
+        maybe_uid: usize,
+        base_ref: TypedExpr,
+        base_ty: Type,
+        key: TypedExpr,
+        span: Span,
+    ) -> Result<(TypedExpr, Type), Diagnostic> {
+        let base_ty = self.inference.resolve(&base_ty);
+        if let Some(elem_ty) = self.is_std_arena(&base_ty) {
+            let handle_ty = self
+                .std_arena_handle_type(elem_ty.clone())
+                .expect("Arena loaded implies Arena.Handle loaded");
+            self.same(&key.ty, &handle_ty, key.span)?;
+            let elem_ty = self.inference.resolve(&elem_ty);
+            let fn_id = self.names.functions["Arena.get"].id;
+            let (callee_kind, callee_ty) = self.function(fn_id, span)?;
+            if let TypedExprKind::GenericFunction(_, ref targs) = callee_kind
+                && let Some(first) = targs.first()
+            {
+                self.same(first, &elem_ty, span)?;
+            }
+            let callee_ty = self.inference.resolve(&callee_ty);
+            let out_ty = Type::Union(
+                maybe_uid,
+                Box::new([Type::Reference(Box::new(elem_ty), false)]),
+            );
+            let call = TypedExpr {
+                kind: TypedExprKind::Call(
+                    Box::new(TypedExpr {
+                        kind: callee_kind,
+                        ty: callee_ty,
+                        span,
+                    }),
+                    vec![key, base_ref],
+                ),
+                ty: out_ty.clone(),
+                span,
+            };
+            return Ok((call, out_ty));
+        }
+
+        match &base_ty {
+            Type::Array(elem) | Type::FixedArray(elem, _) | Type::Vec(elem) => {
+                let elem_ty = self.inference.resolve(elem);
+                let idx_expr = self.coerce_typed_index_operand(key)?;
+                let idx_local = self.index_generated_local("$opt.idx.", Type::I64, idx_expr.span);
+                let idx_id = idx_local.id;
+                let deref_base = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(base_ref)),
+                    ty: base_ty.clone(),
+                    span,
+                };
+                let len_expr = TypedExpr {
+                    kind: TypedExprKind::Length(Box::new(deref_base.clone())),
+                    ty: Type::I64,
+                    span,
+                };
+                let idx_read = TypedExpr {
+                    kind: TypedExprKind::Local(idx_id),
+                    ty: Type::I64,
+                    span,
+                };
+                let non_neg = TypedExpr {
+                    kind: TypedExprKind::Binary(
+                        BinaryOp::LessEqual,
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Int(0),
+                            ty: Type::I64,
+                            span,
+                        }),
+                        Box::new(idx_read.clone()),
+                    ),
+                    ty: Type::Bool,
+                    span,
+                };
+                let below_len = TypedExpr {
+                    kind: TypedExprKind::Binary(
+                        BinaryOp::Less,
+                        Box::new(idx_read.clone()),
+                        Box::new(len_expr),
+                    ),
+                    ty: Type::Bool,
+                    span,
+                };
+                let in_bounds = TypedExpr {
+                    kind: TypedExprKind::Binary(
+                        BinaryOp::And,
+                        Box::new(non_neg),
+                        Box::new(below_len),
+                    ),
+                    ty: Type::Bool,
+                    span,
+                };
+                let indexed = TypedExpr {
+                    kind: TypedExprKind::Index(Box::new(deref_base), Box::new(idx_read)),
+                    ty: elem_ty.clone(),
+                    span,
+                };
+                let elem_is_copy = self.is_known_copy(&elem_ty);
+                let (some_payload, out_elem) = if elem_is_copy {
+                    (indexed, elem_ty)
+                } else {
+                    let r_ty = Type::Reference(Box::new(elem_ty), false);
+                    (
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(indexed), false),
+                            ty: r_ty.clone(),
+                            span,
+                        },
+                        r_ty,
+                    )
+                };
+                let out_ty = Type::Union(maybe_uid, Box::new([out_elem]));
+                let branch = TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: Box::new(in_bounds),
+                        then_branch: Box::new(Self::construct_union_payload(
+                            maybe_uid,
+                            1,
+                            out_ty.clone(),
+                            some_payload,
+                            span,
+                        )),
+                        else_branch: Box::new(Self::construct_union_unit(
+                            maybe_uid,
+                            0,
+                            out_ty.clone(),
+                            span,
+                        )),
+                    },
+                    ty: out_ty.clone(),
+                    span,
+                };
+                let block = TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: vec![(idx_local, idx_expr)],
+                        result: Box::new(branch),
+                    },
+                    ty: out_ty.clone(),
+                    span,
+                };
+                return Ok((block, out_ty));
+            }
+            Type::List(elem) => {
+                let elem_ty = self.inference.resolve(elem);
+                let idx_expr = self.coerce_typed_index_operand(key)?;
+                self.require("Copy", elem_ty.clone(), span)?;
+                let fn_id = self.names.functions["List.try_item"].id;
+                let (callee_kind, callee_ty) = self.function(fn_id, span)?;
+                if let TypedExprKind::GenericFunction(_, ref targs) = callee_kind
+                    && let Some(first) = targs.first()
+                {
+                    self.same(first, &elem_ty, span)?;
+                }
+                let callee_ty = self.inference.resolve(&callee_ty);
+                let out_ty = Type::Union(maybe_uid, Box::new([elem_ty]));
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: callee_kind,
+                            ty: callee_ty,
+                            span,
+                        }),
+                        vec![idx_expr, base_ref],
+                    ),
+                    ty: out_ty.clone(),
+                    span,
+                };
+                return Ok((call, out_ty));
+            }
+            Type::Record(rec_id, args)
+                if self.types.records[*rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[*rec_id].name.as_str(),
+                        "Map.Map" | "HashMap.HashMap"
+                    )
+                    && args.len() == 2 =>
+            {
+                let is_hash = self.types.records[*rec_id].name == "HashMap.HashMap";
+                let k_ty = self.inference.resolve(&args[0]);
+                let v_ty = self.inference.resolve(&args[1]);
+                self.same(&key.ty, &k_ty, key.span)?;
+                let k_ty = self.inference.resolve(&k_ty);
+                if is_hash {
+                    self.require("Hash", k_ty.clone(), key.span)?;
+                    self.require("Eq", k_ty.clone(), key.span)?;
+                } else {
+                    self.require("Ord", k_ty.clone(), key.span)?;
+                }
+                let helper = if is_hash {
+                    "HashMap.__try_at"
+                } else {
+                    "Map.__try_at"
+                };
+                let fn_id = self.names.functions[helper].id;
+                let (callee_kind, callee_ty) = self.function(fn_id, span)?;
+                if let TypedExprKind::GenericFunction(_, ref targs) = callee_kind
+                    && targs.len() == 2
+                {
+                    self.same(&targs[0], &k_ty, span)?;
+                    self.same(&targs[1], &v_ty, span)?;
+                }
+                let callee_ty = self.inference.resolve(&callee_ty);
+                let key_span = key.span;
+                let key_arg = TypedExpr {
+                    kind: TypedExprKind::BorrowOperand(Box::new(key)),
+                    ty: Type::Reference(Box::new(k_ty), false),
+                    span: key_span,
+                };
+                let out_ty = Type::Union(
+                    maybe_uid,
+                    Box::new([Type::Reference(Box::new(v_ty), false)]),
+                );
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: callee_kind,
+                            ty: callee_ty,
+                            span,
+                        }),
+                        vec![key_arg, base_ref],
+                    ),
+                    ty: out_ty.clone(),
+                    span,
+                };
+                return Ok((call, out_ty));
+            }
+            _ => {}
+        }
+
+        Err(Diagnostic::of(
+            DiagnosticKind::IndexNonIndexable,
+            format!(
+                "optional indexing '?[...]' requires an Arena, an array, a fixed-length array, a Vec, a list, a Map, or a HashMap, found {}",
+                base_ty.display_with(self.names)
+            ),
+            span,
+        ))
+    }
+
+    fn optional_index_with_base(
+        &mut self,
+        maybe_uid: usize,
+        base: TypedExpr,
+        key_expr: &Expr,
+        span: Span,
+    ) -> Result<(TypedExpr, Type), Diagnostic> {
+        let base_ty = self.inference.resolve(&base.ty);
+        let borrow_span = if !base.is_place() {
+            if constants::constant_id(&base).is_none_or(|id| !self.names.constants.contains(&id)) {
+                self.explicit_rvalue_borrows
+                    .push((span.source, span.start, span.end));
+            }
+            span
+        } else {
+            base.span
+        };
+        let ref_base_ty = Type::Reference(Box::new(base_ty.clone()), false);
+        let base_ref_local =
+            self.index_generated_local("$opt.base.", ref_base_ty.clone(), base.span);
+        let base_ref_id = base_ref_local.id;
+        let base_borrow = TypedExpr {
+            kind: TypedExprKind::Borrow(Box::new(base), false),
+            ty: ref_base_ty.clone(),
+            span: borrow_span,
+        };
+
+        let map_key_ty = match &base_ty {
+            Type::Record(rec_id, args)
+                if self.types.records[*rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[*rec_id].name.as_str(),
+                        "Map.Map" | "HashMap.HashMap"
+                    )
+                    && args.len() == 2 =>
+            {
+                Some(self.inference.resolve(&args[0]))
+            }
+            _ => None,
+        };
+        let key_hint = map_key_ty
+            .as_ref()
+            .filter(|_| Self::untyped_number(key_expr));
+        let raw_key = self.expression(key_expr, key_hint)?;
+        if raw_key.ty.contains_error() {
+            return Ok((TypedExpr::error(span), Type::Error));
+        }
+        let key_deref = self.autoderef_optional_key(
+            raw_key,
+            map_key_ty.as_ref(),
+            Some(maybe_uid),
+            key_expr.span,
+        );
+        let key_ty = self.inference.resolve(&key_deref.ty);
+        let base_ref_use = TypedExpr {
+            kind: TypedExprKind::Local(base_ref_id),
+            ty: ref_base_ty,
+            span: borrow_span,
+        };
+
+        let (body, out_ty) = if let Type::Union(uid, ref k_args) = key_ty
+            && uid == maybe_uid
+            && k_args.len() == 1
+        {
+            let inner_k_ty = self.inference.resolve(&k_args[0]);
+            let (match_kind, out_ty) = self.build_maybe_match(
+                maybe_uid,
+                key_deref,
+                inner_k_ty,
+                span,
+                |checker, k_place, _| {
+                    let k_val = checker.autoderef_optional_key(
+                        k_place,
+                        map_key_ty.as_ref(),
+                        None,
+                        key_expr.span,
+                    );
+                    checker.optional_index_concrete_pair(
+                        maybe_uid,
+                        base_ref_use,
+                        base_ty.clone(),
+                        k_val,
+                        span,
+                    )
+                },
+            )?;
+            (
+                TypedExpr {
+                    kind: match_kind,
+                    ty: out_ty.clone(),
+                    span,
+                },
+                out_ty,
+            )
+        } else {
+            self.optional_index_concrete_pair(maybe_uid, base_ref_use, base_ty, key_deref, span)?
+        };
+
+        Ok((
+            TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(base_ref_local, base_borrow)],
+                    result: Box::new(body),
+                },
+                ty: out_ty.clone(),
+                span,
+            },
+            out_ty,
+        ))
+    }
+
+    pub(in crate::check) fn optional_index_expression(
+        &mut self,
+        base_expr: &Expr,
+        key_expr: &Expr,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let raw_base = self.expression(base_expr, None)?;
+        if raw_base.ty.contains_error() {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let base = self.autoderef_read(raw_base, span);
+        let base_ty = self.inference.resolve(&base.ty);
+        let maybe_uid = self.std_maybe_union();
+        if let Type::Union(uid, ref b_args) = base_ty
+            && uid == maybe_uid
+            && b_args.len() == 1
+        {
+            let inner_b_ty = self.inference.resolve(&b_args[0]);
+            return self.build_maybe_match(
+                maybe_uid,
+                base,
+                inner_b_ty,
+                span,
+                |checker, b_place, _| {
+                    let b_val = checker.autoderef_read(b_place, base_expr.span);
+                    checker.optional_index_with_base(maybe_uid, b_val, key_expr, span)
+                },
+            );
+        }
+        let (expr, out_ty) = self.optional_index_with_base(maybe_uid, base, key_expr, span)?;
+        Ok((expr.kind, out_ty))
+    }
+
+    pub(in crate::check) fn arena_cyclic_expression(
+        &mut self,
+        cyclic: &ArenaCyclicExpr,
+        span: Span,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Some(arena_rec_id) = self
+            .types
+            .records
+            .iter()
+            .position(|r| r.origin == ModuleOrigin::Std && r.name == "Arena.Arena")
+        else {
+            return Err(Diagnostic::of(
+                DiagnosticKind::UnknownModuleMember,
+                "Arena module is not loaded",
+                span,
+            ));
+        };
+        let handle_rec_id = self
+            .types
+            .records
+            .iter()
+            .position(|r| r.origin == ModuleOrigin::Std && r.name == "Arena.Handle")
+            .expect("Arena loaded implies Arena.Handle loaded");
+
+        let elem_ty = self.inference.fresh();
+        let arena_ty = Type::Record(arena_rec_id, Box::new([elem_ty.clone()]));
+        let mut_arena_ty = Type::Reference(Box::new(arena_ty.clone()), true);
+
+        self.in_mut_place_spine = self.read_conventions;
+        let raw_arena = self.expression(&cyclic.arena, None)?;
+        if raw_arena.ty.contains_error() {
+            return Ok(TypedExpr::error(span));
+        }
+        let raw_arena_ty = self.inference.resolve(&raw_arena.ty);
+        let arena_ref_expr = if matches!(raw_arena_ty, Type::Reference(_, true)) {
+            self.same(&raw_arena_ty, &mut_arena_ty, cyclic.arena.span)?;
+            if matches!(raw_arena.kind, TypedExprKind::Local(_)) {
+                let a_span = raw_arena.span;
+                let resolved_a = self.inference.resolve(&arena_ty);
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Dereference(Box::new(raw_arena)),
+                            ty: resolved_a.clone(),
+                            span: a_span,
+                        }),
+                        true,
+                    ),
+                    ty: Type::Reference(Box::new(resolved_a), true),
+                    span: a_span,
+                }
+            } else {
+                raw_arena
+            }
+        } else {
+            let derefed = Self::autoderef(raw_arena);
+            Self::require_mutable_reference(&derefed)?;
+            self.same(&derefed.ty, &arena_ty, cyclic.arena.span)?;
+            let a_span = derefed.span;
+            let resolved_a = self.inference.resolve(&arena_ty);
+            TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(derefed), true),
+                ty: Type::Reference(Box::new(resolved_a), true),
+                span: a_span,
+            }
+        };
+
+        let resolved_mut_arena_ty = self.inference.resolve(&mut_arena_ty);
+        let arena_local = self.index_generated_local(
+            "$arena.cyclic.",
+            resolved_mut_arena_ty.clone(),
+            cyclic.arena.span,
+        );
+        let arena_local_id = arena_local.id;
+        let mut block_bindings = vec![(arena_local, arena_ref_expr)];
+
+        self.scopes.push(BTreeMap::new());
+        let step_res = (|| -> Result<TypedExpr, Diagnostic> {
+            let reserve_fn_id = self.names.functions["Arena.reserve"].id;
+            let put_fn_id = self.names.functions["Arena.put"].id;
+            let mut handle_locals = Vec::with_capacity(cyclic.bindings.len());
+
+            for (ident, ann_opt, _) in &cyclic.bindings {
+                if let Some(ty_expr) = ann_opt {
+                    let ann_ty = self.annotation(ty_expr)?;
+                    if let Some(inner_h) = self.is_std_arena_handle(&ann_ty) {
+                        self.same(&inner_h, &elem_ty, ty_expr.span)?;
+                    } else {
+                        self.same(&ann_ty, &elem_ty, ty_expr.span)?;
+                    }
+                }
+                let cur_elem_ty = self.inference.resolve(&elem_ty);
+                let cur_arena_ty = Type::Record(arena_rec_id, Box::new([cur_elem_ty.clone()]));
+                let cur_mut_arena_ty = Type::Reference(Box::new(cur_arena_ty.clone()), true);
+                let handle_ty = Type::Record(handle_rec_id, Box::new([cur_elem_ty.clone()]));
+
+                let (res_callee_kind, res_callee_ty) = self.function(reserve_fn_id, ident.span)?;
+                if let TypedExprKind::GenericFunction(_, ref targs) = res_callee_kind
+                    && let Some(first) = targs.first()
+                {
+                    self.same(first, &cur_elem_ty, ident.span)?;
+                }
+                let res_callee_ty = self.inference.resolve(&res_callee_ty);
+                let reborrow_arena = TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(arena_local_id),
+                                ty: cur_mut_arena_ty.clone(),
+                                span: ident.span,
+                            })),
+                            ty: cur_arena_ty,
+                            span: ident.span,
+                        }),
+                        true,
+                    ),
+                    ty: cur_mut_arena_ty,
+                    span: ident.span,
+                };
+                let reserve_call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: res_callee_kind,
+                            ty: res_callee_ty,
+                            span: ident.span,
+                        }),
+                        vec![reborrow_arena],
+                    ),
+                    ty: handle_ty.clone(),
+                    span: ident.span,
+                };
+                let local = self.bind(ident, handle_ty, false);
+                handle_locals.push(local.clone());
+                block_bindings.push((local, reserve_call));
+            }
+
+            let mut val_locals = Vec::with_capacity(cyclic.bindings.len());
+            for (_, _, node_expr) in &cyclic.bindings {
+                let expected_node = self.inference.resolve(&elem_ty);
+                let val_expr = self.expression(node_expr, Some(&expected_node))?;
+                self.same(&val_expr.ty, &elem_ty, node_expr.span)?;
+                let resolved_elem = self.inference.resolve(&elem_ty);
+                let val_local =
+                    self.index_generated_local("$cyclic.val.", resolved_elem, node_expr.span);
+                val_locals.push(val_local.clone());
+                block_bindings.push((val_local, val_expr));
+            }
+
+            let resolved_elem = self.inference.resolve(&elem_ty);
+            validate_size(&resolved_elem, &self.types, span)?;
+            let final_arena_ty = Type::Record(arena_rec_id, Box::new([resolved_elem.clone()]));
+            let final_mut_arena_ty = Type::Reference(Box::new(final_arena_ty.clone()), true);
+            let final_handle_ty = Type::Record(handle_rec_id, Box::new([resolved_elem.clone()]));
+
+            for (h_local, v_local) in handle_locals.into_iter().zip(val_locals) {
+                let put_span = v_local.span;
+                let (put_callee_kind, put_callee_ty) = self.function(put_fn_id, put_span)?;
+                if let TypedExprKind::GenericFunction(_, ref targs) = put_callee_kind
+                    && let Some(first) = targs.first()
+                {
+                    self.same(first, &resolved_elem, put_span)?;
+                }
+                let put_callee_ty = self.inference.resolve(&put_callee_ty);
+                let reborrow_arena = TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(arena_local_id),
+                                ty: final_mut_arena_ty.clone(),
+                                span: put_span,
+                            })),
+                            ty: final_arena_ty.clone(),
+                            span: put_span,
+                        }),
+                        true,
+                    ),
+                    ty: final_mut_arena_ty.clone(),
+                    span: put_span,
+                };
+                let put_call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: put_callee_kind,
+                            ty: put_callee_ty,
+                            span: put_span,
+                        }),
+                        vec![
+                            TypedExpr {
+                                kind: TypedExprKind::Local(h_local.id),
+                                ty: final_handle_ty.clone(),
+                                span: h_local.span,
+                            },
+                            TypedExpr {
+                                kind: TypedExprKind::Local(v_local.id),
+                                ty: resolved_elem.clone(),
+                                span: put_span,
+                            },
+                            reborrow_arena,
+                        ],
+                    ),
+                    ty: Type::Unit,
+                    span: put_span,
+                };
+                let unit_local = Local {
+                    id: {
+                        let id = self.next_local;
+                        self.next_local += 1;
+                        id
+                    },
+                    ty: Type::Unit,
+                    name: "_".into(),
+                    mutable: false,
+                    span: put_span,
+                    provenance: Provenance::Generated,
+                };
+                block_bindings.push((unit_local, put_call));
+            }
+
+            match &cyclic.result {
+                Some(res_expr) => {
+                    self.soft_hint_class = soft;
+                    self.expression(res_expr, expected)
+                }
+                None => self.finish_expression_with_soft(
+                    TypedExprKind::Unit,
+                    Type::Unit,
+                    expected,
+                    soft,
+                    span,
+                ),
+            }
+        })();
+        self.scopes.pop();
+        let result_expr = step_res?;
+        let res_ty = self.inference.resolve(&result_expr.ty);
+        for (loc, _) in &mut block_bindings {
+            loc.ty = self.inference.resolve(&loc.ty);
+        }
+        Ok(TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: block_bindings,
+                result: Box::new(result_expr),
+            },
+            ty: res_ty,
+            span,
+        })
     }
 
     pub(in crate::check) fn record_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {

@@ -872,6 +872,7 @@ impl TypeReferences<'_> {
             | Checked(value)
             | NewLiteral(value)
             | Field(value, _)
+            | OptionalField(value, _)
             | Borrow(value, ..)
             | Dereference(value, _)
             | FromEnd(value) => self.expression(value),
@@ -882,6 +883,7 @@ impl TypeReferences<'_> {
             }
             Binary(_, left, right)
             | Index(left, right)
+            | OptionalIndex(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -967,6 +969,18 @@ impl TypeReferences<'_> {
                         }
                         crate::syntax::IndexComponent::Whole(_) => {}
                     }
+                }
+            }
+            ArenaCyclic(cyclic) => {
+                self.expression(&cyclic.arena);
+                for (_, ann, val) in &cyclic.bindings {
+                    if let Some(ty) = ann {
+                        self.ty(ty);
+                    }
+                    self.expression(val);
+                }
+                if let Some(res) = &cyclic.result {
+                    self.expression(res);
                 }
             }
             Array(values) | List(values) | Tuple(values) => {

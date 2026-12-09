@@ -450,3 +450,24 @@ fn arc_autoderef_and_cyclic =
     let worker_share = Arc.share (ref node)
     let results = Parallel.init 4 (\_i -> read_arc_cyclic (Arc.share (ref worker_share)))
     during * 10000 + Array.sum (ref results) + Arc.weak_count (ref node)
+
+record TaggedCyclic { value: i64, self_ref: Rc.Weak<TaggedCyclic>, tag: string }
+
+export def rc_arc_optional_chain :: i64
+fn rc_arc_optional_chain =
+    let strong_rc = Rc.new_cyclic (\weak -> TaggedCyclic { value: 42, self_ref: weak, tag: "ok!" })
+    let weak_alive = Rc.downgrade (ref strong_rc)
+    let alive_val = Maybe.default_value (-1) ((Rc.upgrade (ref weak_alive))?.value)
+    let upgraded_rc = Rc.upgrade (ref weak_alive)
+    let alive_len = Maybe.default_value (-1) (upgraded_rc?.tag?.length)
+    Owned.drop upgraded_rc
+    Owned.drop strong_rc
+    let dead_val = Maybe.default_value 9 ((Rc.upgrade (ref weak_alive))?.value)
+    let strong_arc = Arc.new_cyclic (\weak -> ArcCyclicNode { value: 70, self_ref: weak, items: [5, 15, 25] })
+    let arc_weak = Arc.downgrade (ref strong_arc)
+    let arc_hit = Maybe.default_value (-1) ((Arc.upgrade (ref arc_weak))?.items?[2])
+    let arc_oob = Maybe.default_value 6 ((Arc.upgrade (ref arc_weak))?.items?[9])
+    Owned.drop strong_arc
+    let arc_dead = Maybe.default_value 8 ((Arc.upgrade (ref arc_weak))?.items?[0])
+    alive_val + alive_len + dead_val + arc_hit + arc_oob + arc_dead
+

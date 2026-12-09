@@ -546,7 +546,7 @@ fn passes_expected_down(expression: &Expr) -> bool {
             | ExprKind::Checked(_)
             | ExprKind::Hole(_)
             | ExprKind::DynDispatch { .. }
-    )
+    ) || matches!(&expression.kind, ExprKind::ArenaCyclic(c) if c.result.is_some())
 }
 
 /// The injection of values into anonymous unions (D1, D4, D5). Every entry point first checks
@@ -604,6 +604,9 @@ impl Checker<'_> {
                 ExprKind::Block { result, .. }
                 | ExprKind::ComputationBoundary(result)
                 | ExprKind::Checked(result) => pending.push(result),
+                ExprKind::ArenaCyclic(cyclic) if cyclic.result.is_some() => {
+                    pending.push(cyclic.result.as_ref().unwrap());
+                }
                 _ => {
                     // A hole and a dyn dispatch pass the type down, but to no value of theirs.
                     debug_assert!(

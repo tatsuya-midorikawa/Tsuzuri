@@ -5820,6 +5820,7 @@ impl Parser<'_> {
             }
             if self.at(&TokenKind::Dot)
                 || self.turbofish_ahead()
+                || self.optional_chain_ahead(left.span.end)
                 || (matches!(
                     self.current().kind,
                     TokenKind::LeftParen | TokenKind::LeftBracket
@@ -6041,6 +6042,7 @@ impl Parser<'_> {
                             while !(stop_at_newline && self.newline_before_current())
                                 && (self.at(&TokenKind::Dot)
                                     || self.turbofish_ahead()
+                                    || self.optional_chain_ahead(argument.span.end)
                                     || (matches!(
                                         self.current().kind,
                                         TokenKind::LeftParen | TokenKind::LeftBracket
@@ -6228,8 +6230,77 @@ impl Parser<'_> {
         }
     }
 
+    fn is_dot_member(kind: &TokenKind) -> bool {
+        matches!(
+            kind,
+            TokenKind::Ident(_)
+                | TokenKind::New
+                | TokenKind::Union
+                | TokenKind::Yield
+                | TokenKind::To
+                | TokenKind::Downto
+        )
+    }
+
+    fn optional_chain_ahead(&self, left_end: usize) -> bool {
+        let q = self.current();
+        if q.kind != TokenKind::Question || q.span.start != left_end {
+            return false;
+        }
+        let Some(next) = self.tokens.get(self.position + 1) else {
+            return false;
+        };
+        if next.span.start != q.span.end {
+            return false;
+        }
+        match next.kind {
+            TokenKind::LeftBracket => true,
+            TokenKind::Dot => self.tokens.get(self.position + 2).is_some_and(|member| {
+                member.span.start == next.span.end && Self::is_dot_member(&member.kind)
+            }),
+            _ => false,
+        }
+    }
+
     fn postfix(&mut self, left: Expr) -> Result<Expr, Diagnostic> {
         match self.take().kind {
+            TokenKind::Question => {
+                if self.eat(&TokenKind::Dot) {
+                    let field = self.dot_member()?;
+                    let span = left.span.through(field.span);
+                    let depth = left.depth + 1;
+                    return self.make(ExprKind::OptionalField(Box::new(left), field), span, depth);
+                }
+                let open = self
+                    .expect(&TokenKind::LeftBracket, "'[' or '.' after '?'")?
+                    .span;
+                let outer = self.enter_delimited();
+                let items = self.expressions(TokenKind::RightBracket);
+                self.leave_delimited(outer);
+                let mut items = items?;
+                let end = self.tokens[self.position - 1].span;
+                let key = match items.len() {
+                    0 => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ExpectedExpression,
+                            "expected an index expression inside '?[...]'",
+                            open.through(end),
+                        ));
+                    }
+                    1 => items.pop().unwrap(),
+                    _ => {
+                        let k_depth = items.iter().map(|e| e.depth).max().unwrap_or(0) + 1;
+                        self.make(ExprKind::Tuple(items), open.through(end), k_depth)?
+                    }
+                };
+                let span = left.span.through(end);
+                let depth = left.depth.max(key.depth) + 1;
+                self.make(
+                    ExprKind::OptionalIndex(Box::new(left), Box::new(key)),
+                    span,
+                    depth,
+                )
+            }
             TokenKind::DoubleColon => {
                 let colon_span = self.tokens[self.position - 1].span;
                 if colon_span.start != left.span.end || self.current().span.start != colon_span.end
@@ -8126,6 +8197,15 @@ impl Parser<'_> {
             let arrow = self.take().span;
             return self.lambda(name, arrow, stop_at_newline);
         }
+        if (name.text == "Arena" || name.text == "std::Arena")
+            && self.at(&TokenKind::Dot)
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|tok| matches!(&tok.kind, TokenKind::Ident(m) if m == "cyclic"))
+        {
+            return self.arena_cyclic_expression(name);
+        }
         if allow_record {
             let mut end = self.position;
             while self
@@ -8184,6 +8264,118 @@ impl Parser<'_> {
         }
         let span = name.span;
         self.make(ExprKind::Name(name), span, 1)
+    }
+
+    fn arena_cyclic_expression(&mut self, module_name: Ident) -> Result<Expr, Diagnostic> {
+        self.take();
+        let cyclic_ident = self.ident()?;
+        let head_span = module_name.span.through(cyclic_ident.span);
+        self.enter()?;
+        let res = (|| -> Result<Expr, Diagnostic> {
+            let arena = self.term(false, true)?;
+            let brace_start = self
+                .expect(
+                    &TokenKind::LeftBrace,
+                    "'{' after the arena expression in 'Arena.cyclic'",
+                )?
+                .span;
+            let outer = self.enter_delimited();
+            let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+            let inner_res: Result<_, Diagnostic> = (|| {
+                if !self.eat(&TokenKind::Let) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedExpression,
+                        "'Arena.cyclic' block requires at least one 'let <handle> = <node>' binding",
+                        brace_start,
+                    ));
+                }
+                let mut bindings = Vec::new();
+                loop {
+                    if self.at(&TokenKind::Rec) || self.at(&TokenKind::Mut) {
+                        return Err(self.error_of(
+                            DiagnosticKind::ExpectedExpression,
+                            "'Arena.cyclic' bindings name immutable handles; write 'let <name> = <node>'",
+                        ));
+                    }
+                    let ident = self.ident()?;
+                    let annotation = if self.eat(&TokenKind::Colon) {
+                        Some(self.type_expr()?)
+                    } else {
+                        None
+                    };
+                    self.expect(&TokenKind::Equal, "'=' in 'Arena.cyclic' binding")?;
+                    let value = if self.newline_before_current() {
+                        self.body_expression()?
+                    } else {
+                        self.expression_inner(0, true, true)?
+                    };
+                    self.binding_end(true)?;
+                    bindings.push((ident, annotation, value));
+                    if !self.eat(&TokenKind::Let) {
+                        break;
+                    }
+                }
+                let result = if self.at(&TokenKind::RightBrace) {
+                    None
+                } else {
+                    let expr = self.expression_inner(0, true, false)?;
+                    if self.eat(&TokenKind::Semicolon) {
+                        let unit = self.make(ExprKind::Unit, self.current().span, 1)?;
+                        let blk_span = expr.span.through(unit.span);
+                        let blk_depth = expr.depth.max(unit.depth) + 1;
+                        let discard = Binding {
+                            name: Ident {
+                                text: "_".into(),
+                                span: expr.span,
+                                provenance: Provenance::Generated,
+                            },
+                            pattern: None,
+                            mutable: false,
+                            using: false,
+                            recursion: Recursion::None,
+                            annotation: None,
+                            value: expr,
+                            else_branch: None,
+                        };
+                        Some(self.make(
+                            ExprKind::Block {
+                                bindings: vec![discard],
+                                result: Box::new(unit),
+                            },
+                            blk_span,
+                            blk_depth,
+                        )?)
+                    } else {
+                        Some(expr)
+                    }
+                };
+                let end = self
+                    .expect(&TokenKind::RightBrace, "'}' after 'Arena.cyclic' block")?
+                    .span;
+                Ok((bindings, result, end))
+            })();
+            self.in_entry_root = outer_entry;
+            self.leave_delimited(outer);
+            let (bindings, result, end) = inner_res?;
+            let mut depth = arena.depth;
+            for (_, _, val) in &bindings {
+                depth = depth.max(val.depth);
+            }
+            if let Some(res) = &result {
+                depth = depth.max(res.depth);
+            }
+            self.make(
+                ExprKind::ArenaCyclic(Box::new(ArenaCyclicExpr {
+                    arena,
+                    bindings,
+                    result,
+                })),
+                head_span.through(end),
+                depth + 1,
+            )
+        })();
+        self.nesting -= 1;
+        res
     }
 
     fn type_function_expression(&mut self) -> Result<Expr, Diagnostic> {

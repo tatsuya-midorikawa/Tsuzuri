@@ -1650,6 +1650,9 @@ const suites = {
         }
         return ["arena_strings", [count], live * 1000n + removed];
       }),
+      // cycle_sum=(30+10)=40, chain_hit=20, chain_end=7, label_len=3, stale_miss=13, short_circuit=5, eval_once=30, side=1 (*1000),
+      // arr_part=22+4+6=32, words_part=2+8=10, vec_part=44+9=53, lst_part=66+3=69, mp_part=5+2=7, hm_part=6+1=7.
+      ["arena_cyclic_and_optional_chain", [], 40n + 20n + 7n + 3n + 13n + 5n + 30n + 1000n + 32n + 10n + 53n + 69n + 7n + 7n],
     ],
     traps: [
       ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],
@@ -1685,6 +1688,8 @@ const suites = {
       ...[0n, 1n, 100n].map((r) => ["rc_autoderef_and_cyclic", [r], r * (r + 1n) / 2n + 3n * 10000n + 7n * 1000n + 7n * 100n + 2n * 10n + 5n]),
       // during=4, each of 4 workers computes (100 + 1 + 4) + 20 + 30 = 155 -> 4*155 = 620, weak_count = 1.
       ["arc_autoderef_and_cyclic", [], 4n * 10000n + 4n * 155n + 1n],
+      // alive_val=42, alive_len=3, dead_val=9, arc_hit=25, arc_oob=6, arc_dead=8 -> 93.
+      ["rc_arc_optional_chain", [], 42n + 3n + 9n + 25n + 6n + 8n],
       ...[0n, 1n, 2n, 100000n].map((n) => ["rc_chain", [n], n * (n - 1n) / 2n]),
       ...[0n, 1n, 100000n].map((n) => ["rc_long_drop", [n], n]),
       ...[0n, 1n, 100000n].map((n) => ["arc_chain", [n], n * (n - 1n) / 2n]),

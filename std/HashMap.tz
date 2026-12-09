@@ -441,6 +441,11 @@ fn try_at_ref key map =
 	let index = find map key
 	if index >= 0 then Maybe.Some (ref map.entries[index].value) else Maybe.None
 
+private def __try_at {r s} :: (Hash<'key>, Eq<'key>) => ref {s} 'key -> ref {r} HashMap<'key, 'value> -> Maybe<ref {r} 'value>
+fn __try_at key map =
+	let index = find map key
+	if index >= 0 then Maybe.Some (ref map.entries[index].value) else Maybe.None
+
 /// A reference to the value for `key`; traps when no entry has it.
 ///
 /// @complexity expected O(1), worst O(n)
