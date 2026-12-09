@@ -175,6 +175,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](_completed/A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | done（2026-12-09。`Array.at_mut`・`Array.try_at_mut` および配列・排他スライス・固定長配列に対する `ref mut arr[i]` 要素単位排他借用） |
 | A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](_completed/A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | done（2026-12-08。Phase 1 同期組み込み＋Phase 2 非エスケープ直列コールバック引数でのゼロ確保 `ref mut` / `let mut` 捕捉 `OWN-036`） |
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
+| A54 | [`Rc` / `Arc` の後置読み取り自動参照外し（`autoderef`）と循環弱参照構築 `new_cyclic`](_completed/A54-rc-arc-autoderef-and-new-cyclic.md) | P1 | M | C10, C24 | done（2026-12-10。読み取り後置射影 `.field`・`.length`・`[index]`・共有スライスでの `Rc` / `Arc` ゼロ確保自動参照外し、および `Rc.new_cyclic`・`Arc.new_cyclic` を実装） |
+| A55 | [`Maybe` オプショナル連鎖（`?.`・`?[`）と `Arena` 宣言的循環構築ブロック（`Arena.cyclic`）](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md) | P1 | L | C24, A54 | done（2026-12-10。空白ゼロ隣接の後置オプショナル射影 `?.field`・オプショナル添字 `?[key]` および排他借用付き一括先行予約・格納の `Arena.cyclic` 構文糖衣を実装） |
 
 ### B. エラー処理・制御
 
@@ -225,6 +227,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C21 | [スライスからの固定長配列参照のゼロコピー切り出し（`Array.sub_fixed`・`Array.sub_fixed_mut`・`try_as_fixed`）](_completed/C21-slice-to-fixed-array-borrow-views.md) | P2 | M | A16, C03, C08, (A41) | done（2026-12-08。`Array.try_as_fixed`・`try_as_fixed_mut`・`sub_fixed`・`sub_fixed_mut`、ゼロコピー・トラップなし `Maybe<ref [mut] ['a; N]>`） |
 | C22 | [4 分ヒープ（hole sifting）に基づく標準優先度付きキュー（`PriorityQueue`）](_completed/C22-priority-queue-four-ary-heap.md) | P2 | M | C02, C08, A11, B01, (C14) | done（2026-12-07。4 分 min-heap・hole sifting の `PriorityQueue<'element, 'priority>`、所有版/`ref mut` 版・Floyd O(n) 構築・単一 sift `dequeue_enqueue`/`enqueue_dequeue`） |
 | C23 | [`Vec` の `ref mut` 変更操作の完結（`pop_mut`・`clear_mut`・`truncate_mut`・`reserve_mut`）と `HashMap`／`HashSet` の `ref mut` 更新・単一プローブ `get_or_insert` API](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md) | P1 | M | C02, C09, C14, A13, A31 | done |
+| C24 | [`Arena` のインプレース更新・スロット先行予約循環構築・プレース添字と多成分排他借用添字](_completed/C24-arena-inplace-cyclic-and-place-indexing.md) | P1 | L | C10, NC18, NC20 | done（2026-12-10。正準 `Arena.insert`・`remove`・`update` の `ref mut` インプレース化と `*_owned` 併設、`at_mut`・`get_mut`・`reserve`・`put`、単一ハンドルプレース添字 `g[h]` および 1〜4 要素ハンドル組の `Index`・`IndexBorrowMut` を実装） |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -408,6 +411,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G78 | [`tests/net.mjs` の `portable` の `e25-portable`（512 接続のバースト）が、手元の darwin-arm64 で signal による終了になる](G78-net-e25-portable-connect-burst-traps-on-macos.md) | P3 | S | E25 | todo |
 | G79 | [`File.read`・`write`・`read_into`・`write_slice` が、並行する `File.close` と別の `File.open` の間に入ると、別のファイルを読み書きしうる](G79-file-handle-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E08 | todo |
 | G80 | [`Net` の送受信が、待機を挟まないシステムコールの合間の `Net.close` と別の接続のオープンで、無関係な接続に送受信しうる](G80-net-socket-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E09, TZ08, PR11 | todo |
+| G81 | [Edition 制の廃止と日付バージョン（CalVer）管理への統一](_completed/G81-abolish-editions-and-calver.md) | P0 | L | NC17 | done（2026-12-10。`Tsuzuri.toml` の `edition` キー・CLI `--edition`／`--from`／`--warn canonical`・移行モジュールを廃止して単一言語仕様へ統一し、全クレートと仕様文書を日付バージョン `2026.12.10` に更新） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

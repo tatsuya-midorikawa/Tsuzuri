@@ -1,6 +1,6 @@
-# Tsuzuri 0.1 言語仕様
+# Tsuzuri 2026.12.10 言語仕様
 
-Tsuzuri 初版は、**ファイル単位のモジュール構成、ランク 1 の多相性、先行評価（正格評価）、ならびに所有権と借用モデルを備えた静的型付けの式指向言語** です。
+Tsuzuri は、**ファイル単位のモジュール構成、ランク 1 の多相性、先行評価（正格評価）、ならびに所有権と借用モデルを備えた静的型付けの式指向言語** です。
 値の純粋な計算および所有権に基づくローカル可変状態の管理を核とし、IO モナドによる安全な標準入出力、および標準の OS API（ファイル、ディレクトリ、パス、環境変数、時刻、乱数、プロセス制御。[OS API](#os-api) 参照）を直接サポートします。GUI、DOM、ネットワーク通信、および標準 OS API の管轄外となる高度なホスト機能は、ホスト環境との境界（外部インターフェイス）側に隔離して配置するアーキテクチャをとります。
 可変状態へのアクセスには排他借用（`ref mut`）が要求されます。tzroutine やスレッドの間で共有して書き換える状態は、共有借用から更新できる `Atomic` と `Mutex`（と同期の型）の中に限られ、それ以外の安全性を損なうデータ共有可変状態は言語レベルで導入されません。
 非停止ループ、スタックオーバーフローによる枯渇、および契約違反時のトラップは発生し得るため、全関数の停止性を数学的に保証するものではありません。
@@ -75,7 +75,7 @@ codegen unit に分けた `-g` のビルド（`--debug-map`、`run -g -O0`、`TS
 
 ## ソースと宣言
 
-<!-- rule: CTL-029 --> <!-- rule: EDN-006 --> <!-- rule: LEX-001 --> <!-- rule: LEX-005 --> <!-- rule: LEX-006 --> <!-- rule: LEX-007 --> <!-- rule: MOD-005 --> <!-- rule: MOD-006 --> <!-- rule: MOD-007 --> <!-- rule: MOD-008 --> <!-- rule: OWN-011 --> <!-- rule: SYN-003 --> <!-- rule: SYN-007 --> <!-- rule: TYP-013 --> <!-- rule: TYP-019 -->
+<!-- rule: CTL-029 --> <!-- rule: EDN-013 --> <!-- rule: LEX-001 --> <!-- rule: LEX-005 --> <!-- rule: LEX-006 --> <!-- rule: LEX-007 --> <!-- rule: MOD-005 --> <!-- rule: MOD-006 --> <!-- rule: MOD-007 --> <!-- rule: MOD-008 --> <!-- rule: OWN-011 --> <!-- rule: SYN-003 --> <!-- rule: SYN-007 --> <!-- rule: TYP-013 --> <!-- rule: TYP-019 -->
 
 フロントエンドは不要な本体・局所値の複製と子列の確保を省き、型述語に private TypeId arena を使います。
 公開 AST と型の契約、宣言・子・診断・捕捉の順序、所有権規則、構文・CLI・資源上限は変わりません。
@@ -144,7 +144,7 @@ native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比�
   `true` `false` `dyn`
   これらは関数、変数、フィールド、モジュールの識別子名として使用することはできません（ただし `refs` や `ref_count` などの部分一致名は使用可能です）。
   `bench` は G18 で追加された予約語です。以前に識別子 `bench` を使っていたコードは `E0002` となるため、`benchmark` などへの改名が必要です（互換性を破る変更点です）。
-  予約語の集合は、ソースを読む言語版（edition）で決まります。edition `2026`・`2027`・`2028` の予約語はすべて上の一覧です。`Tsuzuri.toml` の `[package]` の `edition` でパッケージごとに選び、省略すると `2026`、マニフェストのないプロジェクトと標準ライブラリは最新の edition です（[安定性と互換性の方針](stability.md#edition)）。
+  予約語の集合はすべての入力（マニフェスト付きパッケージ、単一ファイル、スクリプト、REPL、標準ライブラリ）で同一の上記一覧です（[安定性と互換性の方針](stability.md#バージョンと互換性)）。
   `of` は `union` の case 宣言の内部でのみ予約される文脈キーワードであり、それ以外の場所では通常の識別子として扱われます。
   `where` も関数ガードの後置束縛を開始する位置でのみ認識される文脈キーワードです。`namespace` および `using` はファイル先頭の宣言位置でのみ認識される文脈キーワードです。`tzroutine` は直後が同じ行の `{` のときだけ式を始める文脈キーワードです（[tzroutine](#tzroutine)）。`select` は直後が `|` で、その次が `recv`・`send`・`default` のときだけ式を始める文脈キーワードで、`recv`・`send`・`default`・`from` はそのアームの先頭の中だけの語です（[select](#select)）。
   `pure` は `def` の直前、`own` は引数型全体の前でだけ修飾マーカーとして読み、それ以外では識別子に使えます。
@@ -319,8 +319,8 @@ def main :: unit -> i32 = \() ->
 アプリケーションのエントリーポイントは、名前空間の宣言内容にかかわらず、ルートパッケージ直下の `Main.tz` として一意に定まります。
 コンパイラ内部および LLVM IR 上のシンボル名には、デフォルト名前空間を除去したドット区切りの名前（例: `Main.main`、`Geometry.Point.distance`）が用いられるため、デフォルト名前空間を明示的に宣言した場合であっても既存のシンボル名やリンク互換性に影響を与えることはありません。
 
-`tsuzuri new <directory> [--namespace NAME] [--no-agent-files]` コマンドは、空のディレクトリに対して `Tsuzuri.toml`、`Main.tz`、`.gitignore` と、AI エージェント向けの `AGENTS.md`・`llms.txt`（`--no-agent-files` のときは作らない）を自動生成してプロジェクトを初期化します。`tsuzuri guide` は、コンパイラに埋め込んだ AI エージェント向けの英語のガイド（level 0 のカード、`--level 1` の 4 章、`std [MODULE]` の std の索引）を出します。ガイドは全 edition で通る書き方を教え、edition で違う規則は edition ごとに書き分けます（`--edition YEAR`。既定は作業ディレクトリの `Tsuzuri.toml` の edition、なければ最新）。
-生成される `Tsuzuri.toml` には必ず `namespace` と `edition = "2026"` が定義され、`Main.tz` にも同一の名前空間宣言が自動付与されます。`--namespace` オプションを省略した場合は、ディレクトリ名からパッケージ名および名前空間が自動決定されます。VS Code 拡張機能の新規プロジェクト作成機能もこのコマンドを基盤としています。
+`tsuzuri new <directory> [--namespace NAME] [--no-agent-files]` コマンドは、空のディレクトリに対して `Tsuzuri.toml`、`Main.tz`、`.gitignore` と、AI エージェント向けの `AGENTS.md`・`llms.txt`（`--no-agent-files` 指定時は生成しない）を自動生成してプロジェクトを初期化します。`tsuzuri guide` は、コンパイラに埋め込んだ AI エージェント向けの英語ガイド（level 0 のカード、`--level 1` の 4 章、`std [MODULE]` の標準ライブラリ索引）を出力します。
+生成される `Tsuzuri.toml` には `name`・`version`・`namespace` が定義され、`Main.tz` にも同一の名前空間宣言が自動付与されます。`--namespace` オプションを省略した場合は、ディレクトリ名からパッケージ名および名前空間が自動決定されます。VS Code 拡張機能の新規プロジェクト作成機能もこのコマンドを基盤としています。
 
 #### ローカルパッケージ
 
@@ -330,7 +330,6 @@ def main :: unit -> i32 = \() ->
 [package]
 name = "app"
 version = "0.1.0"
-edition = "2026"
 namespace = "Acme::App"
 
 [dependencies]
@@ -341,18 +340,7 @@ geometry-core = { path = "../geometry-core" }
 
 依存先パッケージにも、`name` と `version` を記述した有効な `Tsuzuri.toml` マニフェストが必須であり、依存関係テーブルのキー名は依存先マニフェストの実際の `name` と完全に一致させる必要があります。`version` には空でない任意のバージョン文字列を指定しますが、ローカルパス依存においてはバージョン解決（セマンティックバージョニングによる自動選択など）には使用されません。
 パッケージ名 `name` は小文字の ASCII kebab-case（各構成要素は英字で始まり、全体で最大 255 バイト）で記述します。例えば `geometry-core` のデフォルト名前空間は `GeometryCore` となります。
-マニフェスト内の `edition` キーは任意指定で、そのパッケージのソースを読む言語版を年の文字列で指定します。対応する値は `"2026"`、`"2027"`、`"2028"` で、省略した場合は `2026` です（新しい edition ができても、この既定は変わりません）。ほかの値は `E0002`（`unsupported edition '2030'; supported editions: 2026, 2027, 2028`）です。
-ソースの edition は次で決まります。依存パッケージ（path、git、registry）は自分のマニフェストの `edition` で読まれ、edition の違うパッケージは 1 つのプログラムへ結合されます。2027 以降は、予約語や警告の既定に加え、後述する読み取り・可変引数規約、Array／List の callback の入口、`Vec.push` の排他更新を採用します。2028 はさらに角括弧内の範囲構文群（終端のあるベアの `..` スライスが終端を含み、`for` のベアの `..` が正準形になり、`<..`・`<..<`・`^k`・刻みが使える）を導入します。これらの承認済みの例外については、両版で受理する同じソースでも所有権・型・ベアの `..` スライスの範囲が変わり得ます。旧版の契約とスライスの意味を保存した移行には `tsuzuri fix --edition 2027 --from 2026` や `tsuzuri fix --edition 2028 --from 2027` を使います。
-
-| ソース | edition |
-|---|---|
-| `edition` を書いたマニフェストのパッケージ | その値 |
-| `edition` のないマニフェストのパッケージ | `2026` |
-| マニフェストのないプロジェクト、単独のファイル、`script`、`repl` | 最新の edition（現在は `2028`） |
-| 標準ライブラリ | 最新の edition（全 edition で 1 つのコピーを共有する） |
-| `tsuzuri fmt` の入力 | 入力のディレクトリ（ファイルなら親）の `Tsuzuri.toml` の `edition`。上位は探さず、なければ最新の edition |
-
-モジュール名の要素が予約語かどうかの検査（`E1011`）も、そのモジュールの edition で行います。新しい edition が予約語を足すときの手順と、edition が保証すること・保証しないことは [安定性と互換性の方針](stability.md) にあります。
+`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみであり、旧 `edition` キーを含む未知のキーは `E0002`（`unknown package key; expected name, version, or namespace`）で拒否されます。すべてのパッケージ（ルートおよび path・git・registry 依存）、マニフェストを持たない入力、`script`、`repl`、`fmt`、および標準ライブラリは単一の現行言語仕様で解析されます。バージョン管理と互換性の原則は [安定性と互換性の方針](stability.md) に記載しています。
 マニフェスト内の `namespace` キーは任意指定であり、パッケージのデフォルト名前空間を明示したい場合に `Acme::Tools` のように識別子を `::` で結合して指定します（最大 16 階層・255 バイト、先頭要素として `std` および標準ライブラリの予約名を使用することは禁止）。`Acme.Tools` のようにドット `.` で区切った不正な形式は `E1011` エラーとなります。
 依存パッケージ内の `Point.tz` は `GeometryCore::Point`（`namespace = "Acme::Tools"` の場合は `Acme::Tools::Point`）となり、依存パッケージの内部コードからであっても完全修飾して安全に参照されます。ルートパッケージには不要なプレフィックスは付与されず、依存パッケージ側に `Main.tz` が存在していてもルートプロジェクトのエントリーポイントとして誤認されることはありません。
 正規化されたルートパスが同一であるパッケージは共有され、循環依存、同一名を持つ別パスのパッケージの重複、ルートパッケージとの名前空間の衝突、予約名前空間の使用、およびシンボリックリンクは `E1011` エラーとして厳格に拒否されます。
@@ -1041,12 +1029,12 @@ def answer :: i32 = {
 }
 ```
 
-匿名関数（ラムダ式）は、Haskell と同様のバックスラッシュを用いた `\引数 -> 本体` の構文で記述します。`\x y -> 式` のように複数の引数を並べることも、`\x -> \y -> 式` のようにネストして記述することも可能です。edition 2026 はバックスラッシュのない旧ラムダ `x -> e` も受理し、`x -> y -> e`・`x -> \y -> e` を 1 つの 2 引数ラムダ `\x y -> e` にします（`\x -> \y -> e` とは生成コードが違います）。edition 2027 では `E0004`（`legacy_lambda_rejected`）です。
+匿名関数（ラムダ式）は、Haskell と同様のバックスラッシュを用いた `\引数 -> 本体` の構文で記述します。`\x y -> 式` のように複数の引数を並べることも、`\x -> \y -> 式` のようにネストして記述することも可能です。バックスラッシュを伴わない旧ラムダ `x -> e` は `E0004`（`legacy_lambda_rejected`）で拒否されます。
 例えば `let f = \x -> \y -> \z -> x + y + z` に対して `f 2 3 4` を評価すると、計算結果は `9` となります。
 引数の型は、明示的な型注釈、呼び出し元の文脈、および関数本体の処理から自動的に双方向推論されます。関数呼び出しの実引数として渡されたラムダ式は他の引数よりも後回しで型検査され、パイプライン演算子 `xs |> f` では左辺の `xs` が先行して検査されるため、`texts |> Array.mapr (\t -> t.length)` のようなコードでもラムダ式の引数 `t` の型がスムーズに推論されます（式の評価順序自体は変わりません）。
 `let f: i32 -> i32 = \x -> x + 1;` のように束縛側に型注釈を付与することも可能です。
 また、`\(x: i32) y -> x + y`、`\(f: i64 -> i64) x -> f x`、`\(x, y) -> x + y`、`\() -> 42` のように、引数位置での型注釈、パターンの構造分解、および unit パターンの指定にも柔軟に対応しています。
-旧構文の `fx x -> 式` は廃止され、`fx` は通常の識別子名として解放されました（従来の `x -> y -> 式` は互換性のために引き続き受理されます）。
+旧構文の `fx x -> 式` は廃止され、`fx` は通常の識別子名として解放されています。
 引数パターンの網羅性は静的には検査されず、適用時にパターンが不一致となった場合は実行時トラップが発生します。`\x when x > 0 -> x * 2` のように引数の直後に `when` ガード条件を記述した場合、条件が false となった適用もパターン不一致として安全にトラップします。
 なお、`f ()` は `unit` 型の値を 1 つ渡す呼び出しであり、引数なしの呼び出し `f()` とは厳密に区別されます。
 `f (x, y)` はタプル値を 1 つ渡す呼び出しです。互換用のカリー化関数が複数の非タプル引数を要求している文脈に限り、従来のカンマ区切り適用としても解釈されますが、構文の曖昧さを避けるため、タプルを事前に変数束縛するか、空白適用の `f x y` を使用することを推奨します。
@@ -2258,12 +2246,12 @@ Copy 型の要素で構成されたコレクションを値として明示的に
 
 ### Ownership / Borrowing
 
-<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-032 -->
+<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-037 -->
 
-edition 2027 の通常の `def` は、無修飾のヒープを所有する具体的な引数（`string`、
+通常の `def` は、無修飾のヒープを所有する具体的な引数（`string`、
 配列・リスト・`Vec`、解放が必要な record・union・tuple など）、無修飾の型変数、関数型を `ref T` として受け取ります。
-複製も移動もせず、呼び出し後も実引数を使えます。全 edition で `own T` を
-シグネチャの引数型の前に書くと、2026 の無修飾と同じ値渡しになります。
+複製も移動もせず、呼び出し後も実引数を使用できます。`own T` を
+シグネチャの引数型の前に記述すると、所有権を移動する値渡しになります。
 `own T` の所有権マーカーは返却型・フィールド・型引数・入れ子の関数型・局所の注釈では `E1005` です。
 `own` 自体は予約語ではなく、レコードの型名にも使えます。`def` の返却型が型名 `own` の場合も、
 次の行の `fn` による実装と混同しません。型エイリアスと union payload では型名として読み、
@@ -2271,11 +2259,9 @@ edition 2027 の通常の `def` は、無修飾のヒープを所有する具体
 extern の結果型が `own` の場合も後続の entry 呼び出しを取り込みません。
 数値などの drop が不要な小さな具体型、`dyn`、SIMD は補完しません。
 `mut` の束縛引数、明示の `ref`／`ref mut`／region、`const def`、入口の `main`、
-`extern`、instance のメソッドも補完しません。結果の型とコールバックの型は変わりません。
-manifest のない CLI 入力、script、REPL、新規パッケージと std の既定は 2027 です。
-既存 manifest の edition 省略時は 2026 のままで、明示する場合は `[package]` に `edition = "2027"` と書きます。
-std は `own` と `_owned` 入口で旧契約を保存した単一コピーです。2026 の利用者の規約は変わりません。
-型変数・関数引数の本体は参照先の値 view を使うため、読み取りのたびに参照外しを要求しません。
+`extern`、instance のメソッドも補完しません。結果の型とコールバックの型は変化しません。
+標準ライブラリは `own` と `_owned` 入口で消費契約も提供する単一実装です。
+型変数・関数引数の本体は参照先の値 view を使用するため、読み取りのたびに参照外しを要求しません。
 型変数の値を所有値として返すときは Copy が必要で、消費する場合は `own 'a` とします。
 ラムダの引数のパターンが最上位に参照の型の注釈（`\(text: ref string) -> …`、`\(counter: ref mut Counter) -> …`、
 参照の型の別名）を持つときは、`Read`・`Mut` の関数型が期待される位置でも `def` の右辺でも、その引数を値 view にせず、
@@ -2319,16 +2305,16 @@ A31 の第8回〜第12回の規則（ロックがコールバックへ貸す中�
 callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。
 `get`／`get_ref` のように返す所有権が違う API は別契約のままです。
 
-2027 の引数型全体の `mut T` は、有効な値型 `T` の排他参照と本体の値 view を表します。
-呼び出しでは可変な所有者か既存の排他参照を渡し、対象は D-59 に従い最後です。
-可変な所有者・排他参照からの record field と配列・リスト・Vec・固定長配列の要素への代入を許します。
-右辺、代入先（添字を含む）、古い値の drop、store の順で、添字は既存の範囲検査を通します。
-移動済みの field の再初期化、文字列の要素代入、およびリスト・`Vec` 添字要素に対する要素単位の排他借用は許しません（配列・排他スライス・固定長配列の要素は 2027 以降で `ref mut values[index]` が書けます）。
-固定プロトコルの `Drop.drop` 内では、自己の field・要素への代入および排他借用も全版で `E1012` です。
-格納によって兄弟の field の loan を消さず、新旧の loan を保守的に合わせます。
-`Vec.push value values` は 2027 では排他借用して unit を返し、従来の消費する操作は `Vec.push_owned` です。
-借用を含む要素の push は格納の region 契約を保つ直接の完全適用だけに限ります。
-以下の値渡し・移動の説明は、2026 の無修飾と全 edition の `own` に適用します。
+引数型全体の `mut T` は、有効な値型 `T` の排他参照と本体の値 view を表します。
+呼び出しでは可変な所有者か既存の排他参照を渡し、対象は D-59 に従い末尾引数です。
+可変な所有者・排他参照からの record field と配列・リスト・Vec・固定長配列の要素への代入を許可します。
+右辺、代入先（添字を含む）、旧値の drop、store の順で評価され、添字は範囲検査を通過します。
+移動済みの field の再初期化、文字列の要素代入、およびリスト・`Vec` 添字要素に対する要素単位の排他借用は許可しません（配列・排他スライス・固定長配列の要素は `ref mut values[index]` が記述できます）。
+固定プロトコルの `Drop.drop` 内では、自己の field・要素への代入および排他借用は `E1012` です。
+格納によって兄弟の field の loan を消去せず、新旧の loan を保守的に統合します。
+`Vec.push value values` は排他借用して `unit` を返却し、消費する操作は `Vec.push_owned` です。
+借用を含む要素の push は格納の region 契約を維持する直接の完全適用に限定されます。
+以下の値渡し・移動の説明は、`own T` 引数および固定シグネチャの値渡しに適用されます。
 
 <!-- rule: OWN-003 --> <!-- rule: OWN-009 -->
 Tsuzuri において、すべての所有値（owned value）に対する所有者は常に単一です。`string`、`utf8string`、およびヒープリソースを所有する複合型（コレクションやレコード）は、変数への再束縛、関数引数への受け渡し、および関数の戻り値として返却される際に、その所有権が呼び出し先へと **move（移動）** します。すでに所有権を他者へ移動させた後の変数を再度読み取ろうとするコードは、コンパイル時に `E1012` エラーとして厳密に拒否されます。
@@ -2368,9 +2354,9 @@ def example :: string = {
 }
 ```
 
-借用操作の記述には、以下の明示的なキーワード形式（正準形）を使用します。edition 2026 は Rust との構文親和性のために記号形式も受理します（再借用を除いて同じ意味）。edition 2027 は記号形式の式（`&x`・`&mut x`・`*r`）と型（`&T`・`&&T`）を `E0004`（`symbolic_borrow_rejected`・`symbolic_deref_rejected`・`symbolic_reference_type_rejected`）で拒否します。参照 `r` の `&r`（参照の参照）は `ref r`（再借用）とは型が違うので、書き換えがありません。
+借用操作の記述には、以下の明示的なキーワード形式（正準形）を使用します。記号形式の式（`&x`・`&mut x`・`*r`）および型（`&T`・`&&T`）は `E0004`（`symbolic_borrow_rejected`・`symbolic_deref_rejected`・`symbolic_reference_type_rejected`）で拒否されます。
 
-| 借用操作 | キーワード形式（正準形） | 記号形式（edition 2026 だけ） |
+| 借用操作 | キーワード形式（正準形） | 拒否される記号形式（`E0004`） |
 |---|---|---|
 | 共有借用（イミュータブル参照） | `ref place` | `&place` |
 | 排他借用（ミュータブル参照） | `ref mut place` | `&mut place` |
@@ -3101,13 +3087,13 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 
 ビルダー操作の関数名は大文字と小文字が厳格に区別されます。以下の説明において `B` は解決されたビルダーモジュール、
 `C` は同一ビルダーの構文木として再帰的に脱糖（展開）される後続部分を表します。
-また `delay(C)` は、ビルダー内に `Delay` 操作が定義されている場合は `B.Delay (u -> C)` へとラップし、定義されていない場合は `C` そのものとして扱われます（ここで `u` はコンパイラが自動生成する未使用の `unit` 引数です）。
+また `delay(C)` は、ビルダー内に `Delay` 操作が定義されている場合は `B.Delay (\u -> C)` へとラップし、定義されていない場合は `C` そのものとして扱われます（ここで `u` はコンパイラが自動生成する未使用の `unit` 引数です）。
 
 | 記述構文 | 脱糖（展開）先の関数呼び出し |
 |---|---|
 | `let x [: T] = value; C` | 通常のローカル変数束縛の後に後続式 `C` を評価 |
-| `let! x [: T] = value; C` | `B.Bind value (x -> C)`（型注釈 `T` は抽出された値に対して適用） |
-| `do! value; C` | `B.Bind value (u -> C)`（継続クロージャの入力型は `unit`） |
+| `let! x [: T] = value; C` | `B.Bind value (\x -> C)`（型注釈 `T` は抽出された値に対して適用） |
+| `do! value; C` | `B.Bind value (\u -> C)`（継続クロージャの入力型は `unit`） |
 | `return value` / `return! value` | `B.Return value` / `B.ReturnFrom value` |
 | `yield value` / `yield! value` | `B.Yield value` / `B.YieldFrom value` |
 | 空の本体、末尾の通常束縛や通常式 | `B.Zero()`（通常式は `unit` 型に限定） |
@@ -3115,7 +3101,7 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 | `if condition { C }` | 省略された `else` 節として `else { B.Zero() }` を自動補完 |
 | `C1; C2` | `B.Combine C1 (delay(C2))`（通常の束縛や通常式、bind は上記ルールに準拠） |
 | `for pattern in values do C` | `B.For values (\element -> pattern をマッチ分解して C)` |
-| `while condition do C` | `B.While (u -> condition) (B.Delay (u -> C))` |
+| `while condition do C` | `B.While (\u -> condition) (B.Delay (\u -> C))` |
 
 コンピュテーション式全体は外側から `delay(C)` でラップされ、ビルダーに `Run` 操作が定義されている場合はさらに `B.Run (delay(C))` として実行されます。
 `Delay` と `Run` はそれぞれ個別に定義を省略することが可能です。ただし、`while` ループ構文を使用する場合は、ビルダー内に `While` と `Delay` の双方が定義されていることが必須となります。
@@ -3366,7 +3352,7 @@ if enabled then { counter = counter + 1; }
 
 ### for / while
 
-<!-- rule: CTL-004 --> <!-- rule: CTL-005 --> <!-- rule: CTL-006 --> <!-- rule: CTL-007 --> <!-- rule: CTL-008 --> <!-- rule: CTL-009 --> <!-- rule: CTL-011 --> <!-- rule: CTL-012 --> <!-- rule: CTL-027 --> <!-- rule: CTL-028 --> <!-- rule: CTL-031 --> <!-- rule: CTL-032 --> <!-- rule: EVL-013 --> <!-- rule: EVL-014 --> <!-- rule: OWN-015 --> <!-- rule: OWN-022 --> <!-- rule: STD-010 -->
+<!-- rule: CTL-004 --> <!-- rule: CTL-005 --> <!-- rule: CTL-006 --> <!-- rule: CTL-007 --> <!-- rule: CTL-008 --> <!-- rule: CTL-009 --> <!-- rule: CTL-011 --> <!-- rule: CTL-012 --> <!-- rule: CTL-032 --> <!-- rule: CTL-038 --> <!-- rule: CTL-039 --> <!-- rule: CTL-041 --> <!-- rule: EVL-013 --> <!-- rule: EVL-014 --> <!-- rule: OWN-015 --> <!-- rule: OWN-022 --> <!-- rule: STD-010 -->
 
 ```text
 let mut total = 0
@@ -3820,6 +3806,17 @@ first_list ref values
 フィールド名の重複指定は `E1001`、未定義フィールドの指定は `E1007`、型の不整合は `E1003`、レコード以外の型に対する更新構文の適用は `E1005` エラーとなります。
 代入記号には等号 `=` のほかにコロン `:` も使用可能であり、フィールドの区切りにはカンマ `,` も使用できます（なお、空の更新 `{ point with }` やフィールド名のみを記述する省略記法はサポートされていません）。
 レコード、配列、リスト、および関数ポインタに対する等価比較演算子 `==` は組み込みでは提供されていません。これらを比較したい場合は、対象の具象型に対して明示的に `Eq` 型クラスのインスタンスを定義してください。
+
+#### オプショナルチェイニング（`?.`・`?[`、A55）
+
+後置構文 `expr?.field` および `expr?[key]` は、`Maybe` を返す間接参照・弱参照昇格・境界検査付き添字・連想検索を短絡評価で連鎖させます。`?` は直前の式の終端および直後の `.` または `[` と空白なしで隣接している場合のみオプショナルチェイニングとして構文解析され、単独の `?`・`?name`・関数実引数の `f ?`・配列要素の `[?]`・括弧付きの `(?)` などの型付きホール（`E1030`）とは競合しません。
+
+- **`expr?.field`（オプショナルフィールド射影）**: `expr`（読み取り専用の自動参照外し適用後）は `Maybe<T>` 型を要求します（非 `Maybe` 型は `E1003`）。`expr` は最大 1 回評価され、`None` なら即座に `None` を返します。`Some v` の場合、`v` に対して共有参照および `Rc` / `Arc` の自動参照外し（A54）を行ったうえでレコードフィールドまたは `.length` を射影します。射影結果の型が既に `Maybe<U>` であれば二重包みを避けて平坦化し（非 `Copy` な借用経由では `Maybe<ref U>`）、それ以外はフィールド型 `F` が `Copy`（または非参照の一時所有値からの移動）なら `Maybe<F>`、借用または `Rc` / `Arc` 経由の非 `Copy` 型なら受け手の借用を保持する `Maybe<ref F>` を返します（一時 `Rc` / `Arc` からの非 `Copy` 借用エスケープは `E1013` で拒否されます）。
+- **`expr?[key]`（オプショナル添字参照）**: 左から右の短絡評価に従い、まず `expr` を 1 回評価します。`expr` が `Maybe<B>` 型で `None` の場合は `key` を評価せずに `None` を返し、`Some b` の場合は `b` を取り出します（`expr` が非 `Maybe` 型ならそのまま対象コレクションとします）。続いて `key` を評価し、`key` が `Maybe<K>` 型で `None` の場合も `None` に短絡します。具象型 `(b, k)` ごとに次の安全な検索へ脱糖されます（非対応型は `E1005`）:
+  - `Arena<'a>` と `Arena.Handle<'a>`（または `Maybe<Arena.Handle<'a>>`）: `Arena.get k (ref b)` により `Maybe<ref 'a>` を返します（`g?[g?[h1]?.next]?.value` のような多段走査が記述可能です）。
+  - `[T]`・`[T; N]`・`Vec<T>` と整数型 `k`: `0 <= k < length` の範囲検査を行い、範囲外ではトラップせず `None`、範囲内では `T: Copy` なら `Maybe<T>`、非 `Copy` なら `Maybe<ref T>` を返します。
+  - `[|T|]`（`T: Copy`）と整数型 `k`: `List.try_item k (ref b)` により `Maybe<T>` を返します。
+  - `Map<K, V>`（`Ord<K>`）および `HashMap<K, V>`（`Hash<K>, Eq<K>`）と `K`: キーを移動させずに共有借用検索し、`Maybe<ref V>` を返します。
 
 #### 固定長配列 `[T; N]`
 
@@ -4552,37 +4549,50 @@ def main :: unit -> i32 = \() ->
 `Arena.Handle<'a>` は arena ID・slot の添字・世代の 3 つの `i64` からなるオペークな Copy 値です。フィールドが整数だけなので、`'a` が参照型や非 Copy 型でも借用を保持せず、常に `Send` で捕捉できます。要素型は型引数で静的に照合し（異なる要素型の arena に渡すと `E1003`）、arena の同一性は実行時の arena ID で照合します。
 
 ```text
-record Node { value: i64, edges: Vec<Arena.Handle<Node>> }
-match Arena.insert (Node { value: 1, edges: Vec.empty() }) graph with   // (Arena<Node> * Arena.Handle<Node>)
-| (filled, a) ->
-    let linked = Arena.update a (link a) filled                         // 後から辺を足して循環を作る
-    (Arena.at a (ref linked)).value                                     // 無効なハンドルはトラップ
+record Node { value: i64, next: Arena.Handle<Node> }
+let mut graph: Arena<Node> = Arena.empty()
+let a = Arena.reserve (ref mut graph)                                   // スロットと世代のみ先行予約
+let b = Arena.reserve (ref mut graph)
+Arena.put a (Node { value: 1, next: b }) (ref mut graph)                // 相互参照・循環辺を直接格納
+Arena.put b (Node { value: 2, next: a }) (ref mut graph)
+graph[a].value = graph[b].value + 10                                    // プレース添字でインプレース更新
+let (na, nb) = ref mut graph[a, b]                                      // 互いに素な複数要素の同時排他借用
+na.value + nb.value
 ```
 
-| API | 型 | 計算量 | 無効なハンドル |
+| API | 型 | 計算量 | 無効・予約中ハンドル |
 |---|---|---|---|
 | `Arena.empty()` | `Arena<'a>` | $O(1)$、確保なし | – |
-| `Arena.with_capacity count` | `i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
+| `Arena.with_capacity count` | `own i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
 | `Arena.length arena` | `ref Arena<'a> -> i64` | $O(1)$ | – |
-| `Arena.contains handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> bool` | $O(1)$ | `false` |
-| `Arena.get handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>` | $O(1)$ | `None` |
-| `Arena.at handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> ref 'a` | $O(1)$ | トラップ |
-| `Arena.insert value arena` | `'a -> Arena<'a> -> (Arena<'a> * Arena.Handle<'a>)` | 償却 $O(1)$ | – |
-| `Arena.remove handle arena` | `Arena.Handle<'a> -> Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 変更しない arena と `None` |
-| `Arena.update handle change arena` | `Arena.Handle<'a> -> ('a -> 'a) -> Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` は呼ばない） |
+| `Arena.contains handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> bool` | $O(1)$ | `false` |
+| `Arena.get handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>` | $O(1)$ | `None` |
+| `Arena.get_mut handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> Maybe<ref mut 'a>` | $O(1)$ | `None` |
+| `Arena.at handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> ref 'a` | $O(1)$ | トラップ |
+| `Arena.at_mut handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> ref mut 'a` | $O(1)$ | トラップ |
+| `Arena.reserve arena` | `ref mut Arena<'a> -> Arena.Handle<'a>` | 償却 $O(1)$ | – |
+| `Arena.put handle value arena` | `own Arena.Handle<'a> -> own 'a -> ref mut Arena<'a> -> unit` | 償却 $O(1)$ | 予約中でない・別アリーナ・世代不一致はトラップ |
+| `Arena.insert value arena` | `own 'a -> ref mut Arena<'a> -> Arena.Handle<'a>` | 償却 $O(1)$ | – |
+| `Arena.insert_owned value arena` | `own 'a -> own Arena<'a> -> (Arena<'a> * Arena.Handle<'a>)` | 償却 $O(1)$ | – |
+| `Arena.remove handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> Maybe<'a>` | $O(1)$ | 無変更で `None` |
+| `Arena.remove_owned handle arena` | `own Arena.Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 無変更の arena と `None` |
+| `Arena.update handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> ref mut Arena<'a> -> unit` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
+| `Arena.update_owned handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
 | `Arena.iter arena` | `ref Arena<'a> -> Seq<(Arena.Handle<'a> * ref 'a)>` | 全体で $O(n)$ | – |
 
-ハンドルが有効なのは、同じ arena の中で、`insert` が返してから `remove` されるまでの間だけです。`update` は同じハンドルを有効なまま保ちます。
-無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。
+ハンドルが有効なのは、同じ arena の中で、`insert`（または `reserve` したハンドルへの `put`）完了後から `remove` されるまでの間だけです。`update`・`update_owned` は同じハンドルを有効なまま保ちます。
+無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。`reserve` 直後で `put` 未完了の予約中 slot（内部表現 `position == -2`）は `values`・`owners` に要素を持たず、`contains` は `false`、`get`・`get_mut`・`remove`・`remove_owned` は無変更で `None`、`at`・`at_mut`・`update`・`update_owned` は未初期化メモリを参照せず即座にトラップします。予約したまま `put` せずに `Arena` が解放された場合も、`values` には初期化済み要素のみが密に格納されているため安全に解放されます。
 世代は slot ごとの `i64` で 0 から始まり、`remove` のたびに 1 増えます。削除時の世代が `i64` の最大値なら slot を退役させ（以後は再利用しない）、トラップにはしません。
-内部は値を詰めて並べた `Vec<'a>`、各位置の slot を記録する `Vec<i64>`、slot の表、空き slot の列の先頭からなります。`remove` は末尾の値を削除位置へ移し（swap-remove）、空き slot は後入れ先出しで再利用します。`iter` は詰めた位置の順です。
-`insert`・`remove`・`update` は arena を消費して返します。`remove` は値の所有権を呼び出し元へ返し、`update` は値を取り出して `change` を一度だけ呼び、結果を同じ位置へ戻します（`Vec.set` のように旧値を解放しません）。`get`・`at`・`iter` の結果は arena の共有借用を持ち、その間の消費は `E1014` です。
+内部は値を詰めて並べた `Vec<'a>`、各位置の slot を記録する `Vec<i64>`、slot の表、空き slot の列の先頭からなります。`remove`・`remove_owned` は末尾の値を削除位置へ移し（swap-remove）、空き slot は後入れ先出しで再利用します。`iter` は初期化済み要素の密インデックス順です。
+正準の `insert`・`remove`・`update` は `ref mut Arena<'a>` をインプレース更新し、所有値パイプライン用の `insert_owned`・`remove_owned`・`update_owned` は `Arena<'a>` を消費して返します（D-59 に従い対象 `Arena` は常に最終引数）。`get`・`at`・`iter` の結果は arena の共有借用を、`get_mut`・`at_mut` の結果は排他借用を保持し、生存中の競合アクセスは `E1014` です。
+単一ハンドルによる添字 `g[h]`（C24）はプレースとして動作します。読み取りでは `'a: Copy` のとき値を返し、`g[h].field` のようなフィールド射影や実引数暗黙借用では非 `Copy` の `'a` でもコピー・ヒープ確保 0 回で要素を参照します（非 `Copy` 要素自体のムーブは `E1012`）。`ref g[h]` は `ref 'a`、`ref mut g[h]` は `ref mut 'a` を返し、Edition 2027 以降では左辺プレース代入（`g[h] = val`・`g[h].field = val`・`g[h].count += 1`・タプル代入左辺）も右辺先行評価（`g[h1].value = g[h2].value + 1` が競合なしで成立）として受理します。さらに 2〜4 個のハンドル組に対する `Index`・`IndexBorrowMut` インスタンスにより、`let (a, b) = ref g[h1, h2]` および `let (a, b) = ref mut g[h1, h2]` として複数要素を同時共有・排他借用でき（`ref` / `ref mut` なしの `g[h1, h2]` は `E1042`）、無効・予約中・重複ハンドルはトラップします。
+相互参照・自己参照ノード群を一括構築する構文糖衣 `Arena.cyclic <arena> { let h1 [: T] = e1; let h2 = e2; ... [result] }`（A55、改行オフサイドまたは `;` 区切り、少なくとも 1 個の `let` 束縛が必須）は、`<arena>`（可変プレースまたは `ref mut Arena<'a>`、不変プレースは `E1014`）を排他借用したうえで、(1) すべての束縛名に宣言順で `Arena.reserve` による `Arena.Handle<'a>` を束縛して全初期化式 `e1, e2, ...` のスコープに同時公開し、(2) `<arena>` の排他借用を保持したまま各ノード式 `e1, e2, ...` を宣言順に評価し（ノード式の内部から `<arena>` を直接参照・変更すると排他借用競合 `E1014` でコンパイル時に拒否され、予約中未初期化ハンドルの誤参照を静的に遮断します）、(3) 宣言順で `Arena.put` を実行して全スロットを確定させた直後に `<arena>` の排他借用を終了し、(4) 末尾の結果式 `result`（省略時は `()`）を評価します（`result` 内では `g[h1]` 等が直ちに利用可能です）。
 arena の drop は値を詰めた位置の昇順に既存の drop glue で解放し、続いて整数のバッファを解放します。循環するグラフも再帰なしで解放されます。arena を捕捉した関数値の複製は独立した複製を作りますが、arena ID も複製されるため、同じハンドルが両方で有効です。
 空き slot は次の世代 `g`（1 以上）を `-1 - g` として、退役した slot は `-1` として持ち、ハンドルの世代は負になりません。そのため、複製の後に一方で作ったハンドルは、もう一方では使用中で世代の等しい slot の値だけを指し、空き slot・退役 slot には一致せず、どちらの複製の空き slot の列や詰めた位置も壊しません。
 ハンドルの `Eq`・`Ord`・`Hash` は添字と世代だけを使い、arena ID を含みません（`Ord` は添字、次に世代の辞書順）。arena ID は並列の実行（tzroutine や `Parallel.*`）では実行順に依存するため、観測できる結果を API の呼び出し列だけで決めるためです（`Eq` だけに含めると `Ord` と食い違います）。別の arena で同じ slot・同じ世代のハンドルは等しく比較されるので（Rust の `slotmap` のキーと同じ）、ハンドルをキーにする `Map`・`HashMap`・`Set` には 1 つの arena のハンドルだけを入れ、複数の arena を扱うときは利用者が決めた arena の区別をキーに含めます。`Display`／`Debug` の instance はありません。
 arena ID は std 専用の組み込み関数 `Arena.__next_id`（std の `Arena` モジュール以外からの呼び出しは `E1022`）が、プロセス全体のカウンターを原子的に増やして 1 から採番します。native と `--wasm-feature threads` では atomic 命令、既定の wasm32 では通常の加算で、WASM の import は増えません。$2^{63} - 1$ 個を超えて作るとトラップします。
 std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで使わない（phantom な）宣言を許すのは、コンパイラが登録したオペークな標準レコードだけです。利用者のレコードの未使用の型引数は従来どおり `E1024` です。
-要素の排他借用、複数要素の同時借用、複数の tzroutine による共有読み取り、`clear`・`retain` などは提供しません。
+複数の tzroutine による同時書き込み、`clear`・`retain` などは提供しません。
 
 ### BumpArena
 
@@ -4611,19 +4621,20 @@ std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで
 ### Rc / Arc
 
 `Rc<'a>` と `Arc<'a>` は、1 つの値を複数の所有者で共有する参照カウントのポインタです（C10 Phase 2）。`Rc.Weak<'a>` と `Arc.Weak<'a>` は値の寿命を延ばさない弱参照です。型は組み込みで、std のソースはなく、関数は組み込み関数です（予約モジュール `Rc`・`Arc`）。
-4 つの型はいずれも非 Copy の所有値です。所有者を増やすのは `Rc.share (ref rc)` だけで、代入・引数渡し・戻り値はムーブです。中の値は共有借用 `Rc.get (ref rc)` で読みます。共有した値を書き換えられるのは、中に `Atomic` か `Mutex` を入れたときだけです（[Atomic / Mutex](#atomic--mutex)）。
+4 つの型はいずれも非 Copy の所有値です。所有者を増やすのは `Rc.share (ref rc)` だけで、代入・引数渡し・戻り値はムーブです。中の値は共有借用 `Rc.get (ref rc)` で読むほか、読み取り専用の後置射影（`.field`・`.length`・読み取り `[index]`・共有スライス `ref rc_arr[a..b]`）では `Rc<'a>`・`Arc<'a>` およびそれらへの参照が参照カウントの増減・ヒープ確保・トラップなしに自動参照外しされます（A54。`Rc.Weak`・`Arc.Weak` は対象外であり、`Rc`／`Arc` 経由のフィールド代入・要素代入・`ref mut` スライスは不変性により拒否されます）。共有した値を書き換えられるのは、中に `Atomic` か `Mutex` を入れたときだけです（[Atomic / Mutex](#atomic--mutex)）。
 `Rc` と `Arc` の関数は同じ名前と型を持ち、`Arc` 版はモジュール名を `Arc` に置き換えたものです。
 
 | API | 型 | 意味 |
 |---|---|---|
 | `Rc.new value` | `'a -> Rc<'a>` | 値をヒープのブロックへ移す |
+| `Rc.new_cyclic init` | `(Rc.Weak<'a> -> 'a) -> Rc<'a>` | 自身の未初期化ブロックへの弱参照を `init` に渡して値を構築し、強い数 `1` で公開する |
 | `Rc.share rc` | `ref Rc<'a> -> Rc<'a>` | 強い所有者を 1 増やす |
 | `Rc.get rc` | `ref Rc<'a> -> ref 'a` | 値の共有借用。結果は `rc` の借用を持つ |
 | `Rc.strong_count rc` / `Rc.weak_count rc` | `ref Rc<'a> -> i64` | 強い所有者の数 / `Rc.Weak` の数 |
 | `Rc.ptr_eq left right` | `ref Rc<'a> -> ref Rc<'a> -> bool` | 同じブロックを指すか |
 | `Rc.try_unwrap rc` | `Rc<'a> -> Result<'a, Rc<'a>>` | 唯一の強い所有者なら値を `Ok` で取り出し、そうでなければ `Error rc` |
 | `Rc.downgrade rc` | `ref Rc<'a> -> Rc.Weak<'a>` | 弱参照を作る |
-| `Rc.upgrade weak` | `ref Rc.Weak<'a> -> Maybe<Rc<'a>>` | 値が生きていれば新しい強い所有者を `Some` で返し、解放済みなら `None` |
+| `Rc.upgrade weak` | `ref Rc.Weak<'a> -> Maybe<Rc<'a>>` | 値が生きていれば新しい強い所有者を `Some` で返し、解放済みまたは `new_cyclic` 初期化中なら `None` |
 
 - 表現: 値は 1 つのポインタで、ヒープのブロック `{ 強い数, 弱い数, 値 }` を指します。強い所有者全体で弱い数を 1 つ持ちます。最後の強い所有者がスコープを抜けると値を drop し、続いてこの 1 つを減らし、弱い数が 0 になったブロックを解放します。ムーブ済みの領域（ヌル）の drop は何もしません。
 - `Arc` の計数: 増加は `atomicrmw add ... monotonic`、減少は `atomicrmw sub ... release` で、0 にした所有者は `fence acquire` の後で値とブロックを解放します。`Arc.try_unwrap` は強い数を `cmpxchg` で 1 から 0 にしたときだけ値を取り出し、`Arc.upgrade` は 0 でない強い数を `cmpxchg`（成功は `acquire`）で増やすまで繰り返します。`Rc` は通常のロード・ストアだけを使います。既定の wasm32 では atomic 命令が通常の命令に下がり、`--wasm-feature threads` では WASM の atomic 命令になります。WASM の import は増えません。
@@ -4632,7 +4643,7 @@ std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで
 - 捕捉: 関数値の型は捕捉した値を表さず、どの関数値も tzroutine へ渡せるので、`Rc`／`Rc.Weak` とそれを持つ値は関数値（ラムダ、部分適用、`Owned.function`）に捕捉できません（`E1005`）。`Arc` は値が `Sync` のときだけ捕捉でき（そうでなければ `E1005`）、関数値の複製は所有者を 1 増やします。
 - 中身の制約: 排他参照を含む値は入れられません（`E1005`）。共有参照を含む値（`Rc<ref string>`）は参照先より長く生きられず、`share` や `upgrade` の結果も同じ借用を持ちます。
 - 結果の借用（A28）: `share`・`downgrade`・`upgrade` の結果はブロックの新しい所有者（弱参照）で、引数の `ref rc` の借用は持ちません（`rc` の値が呼び出し元の loan を持つとき（借用を持ちうる型の引数、ラムダの捕捉、それを受け取った局所値）と、本文が借用を持ちうる値の `Mutex` などのセル（それを引数に取る関数値を含む）をほかのコードへ渡す関数の中と、Copy 制約の推論の段で、排他借用かそうしたセルを渡し、借用を持ちうる値を書き込みうる関数の中と、借用を持ちうる値を本文の見えないコード（名前付き関数でない関数値の呼び出し、dyn のメソッド、`Owned.call`、コールバックを実行する組み込み関数）へ渡す関数の中と、書き込みをしうる `Drop.drop` があるプログラムで、破棄でコードを実行しうる型の、借用を持つ値を破棄する関数の中を除きます。[関数の結果が持つ借用](#関数の結果が持つ借用)）。持つのは、引数の借用が指す値が持っていた借用（借用を捕捉した関数の環境など）だけです。そのため結果を持ったまま `rc` をムーブ・解放でき、結果を関数から返せ、`Arc` の結果は tzroutine へ捕捉できます（`Rc` は `Send` でないので捕捉できません。中身が借用を持てば、それは `E1013`・`E1014` のままです）。`get` の結果は `rc` の借用です。
-- 循環: 値ができる前にその値を指す `Rc` は作れず、`Rc`／`Arc` の値は共有されている間は変更できないので、`Rc`／`Arc` だけでは循環を作れません。`Mutex` は共有された値を書き換えられ、`Arc` は `Mutex` の中に入れられる（`Rc` は `Send` ではないので入れられません）ので、`Arc<Node>` の中の `Mutex` が別の `Arc<Node>` を指すと循環を作れ、その循環のブロックは所有者がいなくなっても解放されません。サイクルコレクターはなく、循環の一方は `Arc.Weak` で持ちます。循環するグラフは [Arena](#arena) でも表せます。
+- 循環と `new_cyclic`（A54）: `Rc.new_cyclic`・`Arc.new_cyclic` は強い数 `0`・弱い数 `2`（強い所有者グループの基準カウント `1` ＋ `init` へ渡す `Weak` の `1`）でブロックを 1 回確保して `init` を呼び、返却値を格納した後に強い数を `1` に設定します（`Arc` は `store atomic ... release`）。`init` 実行中は強い数が `0` であるため `upgrade` は常に `None` を返し、未初期化の値領域は参照されません。一方、強い参照どうしの循環（`Arc<Node>` の内部の `Mutex` が別の `Arc<Node>` を保持する構造）にはサイクルコレクターがないため解放されず、逆辺には `Rc.Weak`／`Arc.Weak` または [Arena](#arena) を用います。
 - 再帰型: 型の循環は `Rc`／`Arc` を経由できます（[再帰的なデータ型](#再帰的なデータ型) の節）。自分自身を含みうる値（再帰型を格納する値）を持つブロックは先頭に `%tz.rec.header` の 2 語を持ち、最後の強い所有者はその解放を再帰型の解放と同じワークリストに積むので、100 万要素のチェーンも native のスタックを溢れさせずに解放します。共有ポインタを経由する循環の中の union も再帰型のノードになるので、`union List = Nil | Cons of (i64 * Rc<List>)` は要素ごとに 2 回確保します。
 - 型の比較・表示・ハッシュ（`Eq`・`Ord`・`Hash`・`Display`）の instance はありません。`Rc.get` で取り出した値を比べます。公開 ABI（`export def`・`extern def`）には使えず（`E1008`）、const にもできません（`E1026`）。高カインドの型構築子としては使えません。
 ### Atomic / Mutex
@@ -4847,7 +4858,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 ### 配列・リスト API
 
-<!-- rule: CTL-030 --> <!-- rule: STD-001 --> <!-- rule: STD-002 --> <!-- rule: STD-003 --> <!-- rule: STD-004 --> <!-- rule: STD-007 --> <!-- rule: STD-008 -->
+<!-- rule: CTL-040 --> <!-- rule: STD-001 --> <!-- rule: STD-002 --> <!-- rule: STD-003 --> <!-- rule: STD-004 --> <!-- rule: STD-007 --> <!-- rule: STD-008 -->
 
 `Array` モジュールが提供する逐次集計関数群と、前述の [データ並列 API](#データ並列-api) は、演算順序や並列化の有無が異なる独立した API です。コンパイラが逐次集計をデータ並列処理へ自動的に切り替えることはありません。
 
@@ -5611,7 +5622,7 @@ let logical = Bits.ushr (-8) 28           // 15
 
 <!-- rule: LEX-002 --> <!-- rule: LEX-003 --> <!-- rule: LEX-009 --> <!-- rule: NUM-017 --> <!-- rule: NUM-018 --> <!-- rule: NUM-019 --> <!-- rule: NUM-020 --> <!-- rule: NUM-021 --> <!-- rule: NUM-022 --> <!-- rule: NUM-023 --> <!-- rule: NUM-027 --> <!-- rule: STD-009 --> <!-- rule: TYP-016 --> <!-- rule: TYP-027 -->
 
-<!-- rule: NUM-030 -->
+<!-- rule: NUM-037 -->
 整数リテラルは、通常の 10 進表記のほか、`0x` プレフィックスによる 16 進表記、`0b` プレフィックスによる 2 進表記に対応しており、桁の区切り文字としてアンダースコア `_` を自由に挿入できます。
 浮動小数点リテラルは `1.5`、`1e3`、`1.2e-3` などの一般的な表記に対応しています。
 数値型の決定は、型注釈、関数の引数・戻り値型、および演算相手の型情報から自動推論されます。リテラルの末尾に `127i8`、
@@ -6350,7 +6361,7 @@ void tsuzuri_alloc_stats(tsuzuri_allocation_stats *stats);
 
 ## 診断
 
-<!-- rule: DIA-001 --> <!-- rule: DIA-002 --> <!-- rule: DIA-003 --> <!-- rule: DIA-004 --> <!-- rule: DIA-005 --> <!-- rule: DIA-006 --> <!-- rule: DIA-007 --> <!-- rule: DIA-010 --> <!-- rule: DIA-011 --> <!-- rule: DIA-012 --> <!-- rule: LEX-008 -->
+<!-- rule: DIA-001 --> <!-- rule: DIA-002 --> <!-- rule: DIA-003 --> <!-- rule: DIA-004 --> <!-- rule: DIA-005 --> <!-- rule: DIA-006 --> <!-- rule: DIA-007 --> <!-- rule: DIA-010 --> <!-- rule: DIA-012 --> <!-- rule: DIA-013 --> <!-- rule: LEX-008 -->
 
 <!-- rule: DIA-009 -->
 Tsuzuri コンパイラは、コンパイル成功時には終了コード 0 を返却し、ソースコードの記述エラー、外部ツールの実行失敗、I/O エラー、および実行時エラーが発生した場合は終了コード 1、CLI コマンドライン引数の指定不備が発生した場合は終了コード 2 を返却します。
