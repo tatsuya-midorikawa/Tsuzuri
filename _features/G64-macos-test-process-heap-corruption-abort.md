@@ -97,6 +97,7 @@ nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --
 - 原因は確定しないので、手順 3 の修正と回帰テストには進めない。状態を blocked にして、手順 1 の次の発生の crash report か、手順 4 の 150 回を待つ。手順 4 の回数は、G57 の手順が入った run 47522490691（2026-12-05 12:58 UTC）から数え、2026-12-06 の時点で 7 回である。
 - 手元の調査のために CI の設定は変えない。`MallocScribble` などを `targets (darwin-arm64, tests-1)` に常設すると、macOS の 5 つの runner の時間を毎回増やす（手元で `MallocScribble=1` と `MallocGuardEdges=1` を設定すると、capabilities の検査が 6.5 秒から 7.6 秒に、約 16% 遅くなった。G65）。G57 の crash report は、異常終了したスレッドのバックトレースをすでに残す。
 - 次に発生したときに読む手順は、手順 1 と `.github/instructions/ci.instructions.md` の G57 の項のとおりである。
+- 2026-12-09 の再集計: run 47522490691 から 2026-12-09 12:21 UTC の run 48300689964 までの `targets.yml` の 72 個の run（再実行の回を含む）で、`targets (darwin-arm64, tests-1)` の完了は 47 回（成功 42、失敗 5）、signal による終了は 0 回である。失敗の 5 回は、どれも PR の branch（`train/batch-2-all` が 2 回、`train/batch-7-all`、`train/batch-8-all`、`perf/pb28-dependency-body-skipping-in-builds`）の検査の panic（nextest の終了コード 100）で、crash report は無い。150 回に達していないので、状態は blocked のままにする。
 
 ## 受け入れ条件
 
