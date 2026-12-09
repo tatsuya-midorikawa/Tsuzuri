@@ -166,9 +166,11 @@ pub(super) fn analyze(
         match ty {
             Type::Record(..) | Type::Union(..) => known.contains(ty),
             Type::Tuple(elements) => elements.iter().all(|element| finite(element, known)),
-            // Elements are inline (A16), unlike the heap elements of `[T]`. A shared block always
-            // holds a value (C10).
-            Type::FixedArray(element, _) | Type::Shared(element, _) => finite(element, known),
+            // Elements are inline (A16), unlike the heap elements of `[T]`. A strong shared block
+            // always holds an initialized value (C10), while `Weak` can be obtained before the
+            // value exists via `Rc.new_cyclic` / `Arc.new_cyclic` (A54).
+            Type::FixedArray(element, _)
+            | Type::Shared(element, SharedKind::Rc | SharedKind::Arc) => finite(element, known),
             _ => true,
         }
     }

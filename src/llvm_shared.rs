@@ -236,7 +236,10 @@ impl FunctionEmitter<'_, '_> {
         let operation = instance.builtin.shared_operation();
         let result = signature.after_arguments(instance.builtin.scheme().parameters.len());
         // Every operation but `new` and `try_unwrap` borrows its pointer.
-        let block = if matches!(operation, SharedOperation::New | SharedOperation::TryUnwrap) {
+        let block = if matches!(
+            operation,
+            SharedOperation::New | SharedOperation::NewCyclic | SharedOperation::TryUnwrap
+        ) {
             "%arg0".to_owned()
         } else {
             self.value("load ptr, ptr %arg0")
@@ -254,6 +257,40 @@ impl FunctionEmitter<'_, '_> {
                 }
                 let pointer = self.shared_field(&layout, &block, layout.value);
                 self.instruction(format!("store {} %arg0, ptr {pointer}", self.ty(value)));
+                block
+            }
+            SharedOperation::NewCyclic => {
+                let Type::Function(parameters, _) = signature else {
+                    unreachable!("new_cyclic has a function signature");
+                };
+                let init_ty = &parameters[0];
+                let weak_ty = Type::Shared(Box::new(value.clone()), kind.weakened());
+                let block = self.value(format!(
+                    "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64))",
+                    layout.ty
+                ));
+                let strong_ptr = self.shared_field(&layout, &block, layout.strong);
+                let weak_ptr = self.shared_field(&layout, &block, layout.weak);
+                // `strong == 0` keeps `upgrade` returning `None` until the value is initialized;
+                // `weak == 2` accounts for the strong group's base weak count plus the `Weak`
+                // passed to `init`.
+                self.instruction(format!("store i64 0, ptr {strong_ptr}, align 8"));
+                self.instruction(format!("store i64 2, ptr {weak_ptr}, align 8"));
+                let initialized = self
+                    .apply_value("%arg0", init_ty, Some((&weak_ty, &block)), false)
+                    .0;
+                let pointer = self.shared_field(&layout, &block, layout.value);
+                self.instruction(format!(
+                    "store {} {initialized}, ptr {pointer}",
+                    self.ty(value)
+                ));
+                if atomic {
+                    self.instruction(format!(
+                        "store atomic i64 1, ptr {strong_ptr} release, align 8"
+                    ));
+                } else {
+                    self.instruction(format!("store i64 1, ptr {strong_ptr}, align 8"));
+                }
                 block
             }
             SharedOperation::Share => {

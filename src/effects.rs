@@ -1172,6 +1172,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         ),
         // B33
         RcNew | ArcNew => facts(Some(Effect::Rc), true, false, false, false, false, None),
+        RcNewCyclic | ArcNewCyclic => {
+            facts(Some(Effect::Rc), true, false, false, true, false, None)
+        }
         // B34
         BenchConsume | AllocCounter => {
             facts(Some(Effect::Debug), false, false, false, false, false, None)

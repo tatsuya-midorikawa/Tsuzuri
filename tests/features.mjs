@@ -1681,6 +1681,10 @@ const suites = {
       // A28: the share (41), two owners (the share and the moved original), the upgrade (1001).
       ["rc_share_function", [], 41n + 2n * 100n + 1001n * 10n],
       ["arc_share_function_return", [], (37n + 5n) + 1n * 100n],
+      // during_init=3, from_self=7, from_child_alive=7, weak_before=2, after_drop=5, plus rounds*(rounds+1)/2.
+      ...[0n, 1n, 100n].map((r) => ["rc_autoderef_and_cyclic", [r], r * (r + 1n) / 2n + 3n * 10000n + 7n * 1000n + 7n * 100n + 2n * 10n + 5n]),
+      // during=4, each of 4 workers computes (100 + 1 + 4) + 20 + 30 = 155 -> 4*155 = 620, weak_count = 1.
+      ["arc_autoderef_and_cyclic", [], 4n * 10000n + 4n * 155n + 1n],
       ...[0n, 1n, 2n, 100000n].map((n) => ["rc_chain", [n], n * (n - 1n) / 2n]),
       ...[0n, 1n, 100000n].map((n) => ["rc_long_drop", [n], n]),
       ...[0n, 1n, 100000n].map((n) => ["arc_chain", [n], n * (n - 1n) / 2n]),
