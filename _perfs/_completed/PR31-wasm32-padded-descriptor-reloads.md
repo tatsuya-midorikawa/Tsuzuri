@@ -6,10 +6,10 @@
 | 分類 | 実行速度（WebAssembly の境界検査除去・ロード統合） |
 | 優先度 | P3（wasm32 で `ref Vec`・`ref` の record の欄の配列を読むホットループに効く。native は影響なし） |
 | 規模 | S |
-| 依存 | [PR09](_completed/PR09-collection-length-nonnegative-facts.md) |
+| 依存 | [PR09](PR09-collection-length-nonnegative-facts.md) |
 | 後続 | – |
-| 関連 | [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR03](_completed/PR03-zero-cost-abstractions.md) |
-| 状態 | todo |
+| 関連 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md), [PR03](PR03-zero-cost-abstractions.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（PR09 の検証で、wasm32 の `ref Vec<ubyte>` の読み出しだけ `-O3` で境界検査が残ることから起票） |
 | 承認 | 不要（意味論・トラップ・ABI を変えない内部 LLVM IR の形の変更） |
 | 改善する劣位 | wasm32 では `%tz.array`・`%tz.vec`・`%tz.string` がポインター（4 バイト）の後に 4 バイトの詰め物を持つため、LLVM の `InstCombine` が `load %tz.vec, ptr %p` を欄ごとの読み出しに分割しない。`Vec.length` の組み込みが（引数の昇格の後に）読む `load i64` と、添字の経路が読む集成体の再読み込みが別の値のままになり、`pos <= Vec.length v - 4` の内側の `v[pos]`〜`v[pos + 3]` の境界検査が残る |
@@ -31,6 +31,17 @@
 
 ## 受け入れ条件
 
-- [ ] wasm32 `-O3` で `vec4` の境界検査が消え、`tests/bounds_checks.rs` の wasm32 の例外を外せる。
-- [ ] native と WASM（`-O0`／`-O3`）の既存テストが通り、IR が決定的である。
-- [ ] native の `benchmarks/length_facts`・`benchmarks/bounds_shapes` に退行がない。
+- [x] wasm32 `-O3` で `vec4` の境界検査が消え、`tests/bounds_checks.rs` の wasm32 の例外を外せる。
+- [x] native と WASM（`-O0`／`-O3`）の既存テストが通り、IR が決定的である。
+- [x] native の `benchmarks/length_facts`・`benchmarks/bounds_shapes` に退行がない。
+
+## 実装サマリー
+
+- **フロントエンド外 `Vec` 記述子ロードのフィールド単位スカラー化**:
+  - `src/llvm/emitter_expr.rs`: メモリ常駐 `%tz.vec` プレース（`ref Vec<T>`・`ref mut Vec<T>`・レコード内 `Vec<T>` フィールド・`alloca` スロット）に対する添字参照（`emit_expression_mode`・`emit_place` の `indexed_vec_slot`）、`.length`（`TypedExprKind::Length`）、`unchecked_vec_at`、および直接呼び出しの `Vec.length`・`Vec.capacity`・`Vec.is_empty` を、パディングを含む 24 バイト集成体 `load %tz.vec` ではなく `getelementptr inbounds %tz.vec, ptr ..., i32 0, i32 0/1/2` ＋ スカラー `load ptr`／`load i64` として生成するよう統一。`Vec.length` と `.length` が同一の 2 命令スカラー GEP ロードを生成するため、CGSCC 前段の `EarlyCSE`／`ConstraintElimination` でもレコード内 `Vec` フィールドのロード統合が成立する。
+  - `src/llvm_bulk.rs`: `VecLength`・`VecCapacity`・`VecIsEmpty`・`VecClone`・`VecPushMut`・`VecAt`・`VecGet`・`VecView`・`VecAsSlice`・`VecAtMut` のメモリ常駐 `%tz.vec` 読み取りをフィールド単位の GEP ＋ スカラーロードへ統一。
+- **エイリアス・プロヴェナンス解析の拡張（`src/llvm_facts.rs`）**:
+  - `Origin` に `VecParamData`・`VecFieldData`・`VecNestedData` を追加し、`%tz.vec` のフィールド 0（`data` ポインタ）GEP 経由の `load ptr` に対して、既存の集成体ロード経路と同等のスコープ付き `!alias.scope`・`!noalias`・スカラー要素 `!tbaa` を保持しつつ、空 `Vec` の `null` データポインタに誤って `!nonnull` を付与しない閉じた文法を維持。
+- **検証・計測**:
+  - `tests/bounds_checks.rs`: フロントエンドの範囲証明が意図的に残す `ref Vec<ubyte>`・`ref mut Vec<ubyte>`・`ref Packet`（`Vec<ubyte>` および `[ubyte]` フィールド）の 4 バイト合成カーネルについて、Clang `-O3`（native および `wasm32`）で全 4 件の `@llvm.trap()` が消去され、WebAssembly アセンブリで単一の `i64.load` ＋ `i64.load32_u` へ LoadCombine 結合されること、および `-O0`／`-O3` 実行値の一致を検証する `wasm32_unifies_scalar_vec_and_record_field_descriptor_loads` を追加。
+  - 64 KiB × 200 反復の `ref Vec<ubyte>` ＋ `ref Packet` 4 バイト合成カーネル（`wasm32 -O3`、Node.js V8 交互 11 回計測）で中央値 **67.28 ms → 36.64 ms（−45.5%、1.84×）**、最小値 **66.59 ms → 36.28 ms**（`.wasm` サイズ 4,484 → 4,171 B）を確認。`benchmarks/length_facts`・`benchmarks/bounds_shapes` の native `-O3` 生成オブジェクトおよび実行時間に退行なし。

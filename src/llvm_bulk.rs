@@ -837,22 +837,9 @@ impl FunctionEmitter<'_, '_> {
     /// A copy of the vector with the capacity of `source`: the implicit copy that a closure environment makes of a vector
     /// it captured, which has to behave as the original does, spare capacity included.
     pub(super) fn clone_vector(&mut self, element: &Type, source: &str) -> String {
-        self.copy_vector(element, source, false)
-    }
-
-    /// A copy of the vector whose capacity is its length, as `new List<T>(list)` of .NET makes one: `Vec.clone`.
-    fn clone_vector_exactly(&mut self, element: &Type, source: &str) -> String {
-        self.copy_vector(element, source, true)
-    }
-
-    fn copy_vector(&mut self, element: &Type, source: &str, exactly: bool) -> String {
         let data = self.value(format!("extractvalue %tz.vec {source}, 0"));
         let length = self.value(format!("extractvalue %tz.vec {source}, 1"));
-        let capacity = if exactly {
-            length.clone()
-        } else {
-            self.value(format!("extractvalue %tz.vec {source}, 2"))
-        };
+        let capacity = self.value(format!("extractvalue %tz.vec {source}, 2"));
         let output = self.vector_buffer(element, &capacity);
         self.clone_slots(element, &output, &data, &length);
         self.make_vector(&output, &length, &capacity)
@@ -894,13 +881,15 @@ impl FunctionEmitter<'_, '_> {
                 self.make_vector(&data, "0", "%arg0")
             }
             VecLength | VecCapacity | VecIsEmpty => {
-                let value = self.value("load %tz.vec, ptr %arg0");
                 let part = if instance.builtin == VecCapacity {
                     2
                 } else {
                     1
                 };
-                let size = self.value(format!("extractvalue %tz.vec {value}, {part}"));
+                let field = self.value(format!(
+                    "getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 {part}"
+                ));
+                let size = self.value(format!("load i64, ptr {field}"));
                 if instance.builtin == VecLength {
                     self.assume_length(&size);
                 }
@@ -911,8 +900,15 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             VecClone => {
-                let value = self.value("load %tz.vec, ptr %arg0");
-                self.clone_vector_exactly(element, &value)
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let output = self.vector_buffer(element, &length);
+                self.clone_slots(element, &output, &data, &length);
+                self.make_vector(&output, &length, &length)
             }
             VecReserve => self.reserve_vector(element, "%arg1", "%arg0"),
             VecPush | VecPushMut | VecPushMutStd => {
@@ -926,10 +922,15 @@ impl FunctionEmitter<'_, '_> {
                 let elem_size =
                     format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
                 if matches!(instance.builtin, VecPushMut | VecPushMutStd) {
-                    let vector = self.value("load %tz.vec, ptr %arg1");
-                    let data = self.value(format!("extractvalue %tz.vec {vector}, 0"));
-                    let length = self.value(format!("extractvalue %tz.vec {vector}, 1"));
-                    let capacity = self.value(format!("extractvalue %tz.vec {vector}, 2"));
+                    let data_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                    let data = self.value(format!("load ptr, ptr {data_field}"));
+                    let len_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                    let length = self.value(format!("load i64, ptr {len_field}"));
+                    let cap_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 2");
+                    let capacity = self.value(format!("load i64, ptr {cap_field}"));
                     let room = self.value(format!("icmp ult i64 {length}, {capacity}"));
                     let ready = self.block.clone();
                     let grow = self.label();
@@ -942,11 +943,7 @@ impl FunctionEmitter<'_, '_> {
                     let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
                     let next_capacity =
                         self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 1"));
-                    let data_field =
-                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
                     self.instruction(format!("store ptr {moved}, ptr {data_field}"));
-                    let cap_field =
-                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 2");
                     self.instruction(format!("store i64 {next_capacity}, ptr {cap_field}"));
                     let grown_block = self.block.clone();
                     self.jump(&append);
@@ -957,8 +954,6 @@ impl FunctionEmitter<'_, '_> {
                     let pointer = self.element_pointer(element, &buffer, &length);
                     self.instruction(format!("store {elem_ty} %arg0, ptr {pointer}"));
                     let next_length = self.value(format!("add i64 {length}, 1"));
-                    let len_field =
-                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
                     self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
                     "0".into()
                 } else {
@@ -1018,30 +1013,41 @@ impl FunctionEmitter<'_, '_> {
                     "phi %tz.vec [ zeroinitializer, %{empty} ], [ {value}, %{nonempty} ]"
                 ))
             }
-            VecSet | VecSwap | VecAt | VecGet => {
-                // The index (and for `Swap` the second index, for `Set` the item) come first, the vector last.
-                let value = match instance.builtin {
-                    VecAt | VecGet => self.value("load %tz.vec, ptr %arg1"),
-                    _ => "%arg2".into(),
-                };
-                let vector = Type::Vec(Box::new(element.clone()));
+            VecAt => {
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let valid = self.value(format!("icmp ult i64 %arg0, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                self.borrowed_element(element, &pointer)
+            }
+            VecGet => {
                 let result_type =
                     signature.after_arguments(instance.builtin.scheme().parameters.len());
-                if instance.builtin == VecGet {
-                    let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
-                    let invalid = self.value(format!("icmp uge i64 %arg0, {length}"));
-                    self.integer_none_on(&result_type, &invalid);
-                }
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let invalid = self.value(format!("icmp uge i64 %arg0, {length}"));
+                self.integer_none_on(&result_type, &invalid);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                let previous = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                let cloned = self.clone_value(element, &previous);
+                self.integer_some(&result_type, element, &cloned)
+            }
+            VecSet | VecSwap => {
+                // The index (and for `Swap` the second index, for `Set` the item) come first, the vector last.
+                let value = "%arg2".to_owned();
+                let vector = Type::Vec(Box::new(element.clone()));
                 let pointer = self.checked_element_pointer(&vector, &value, "%arg0");
-                if instance.builtin == VecAt {
-                    return self.borrowed_element(element, &pointer);
-                }
                 let previous = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
                 match instance.builtin {
-                    VecGet => {
-                        let cloned = self.clone_value(element, &previous);
-                        self.integer_some(&result_type, element, &cloned)
-                    }
                     VecSet => {
                         self.drop_value(element, &previous);
                         self.instruction(format!(
@@ -1100,9 +1106,12 @@ impl FunctionEmitter<'_, '_> {
             }
             // An exclusive or a shared slice of the initialized elements: the same pointer and length.
             VecView | VecAsSlice => {
-                let value = self.value("load %tz.vec, ptr %arg0");
-                let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
-                let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
                 let view = self.value(format!(
                     "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
                 ));
@@ -1110,9 +1119,15 @@ impl FunctionEmitter<'_, '_> {
             }
             // The element's slot itself: a `ref mut` is a pointer whatever the element type.
             VecAtMut => {
-                let value = self.value("load %tz.vec, ptr %arg1");
-                let vector = Type::Vec(Box::new(element.clone()));
-                self.checked_element_pointer(&vector, &value, "%arg0")
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let valid = self.value(format!("icmp ult i64 %arg0, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                self.element_pointer(element, &data, "%arg0")
             }
             VecExtendFromWithin => {
                 // (start, count, vector): one check that [start, start + count) lies inside the elements, before
