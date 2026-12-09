@@ -1462,6 +1462,89 @@ impl FunctionEmitter<'_, '_> {
                 self.begin(&done);
                 "0".into()
             }
+            VecGrowOneMut => {
+                self.globals.vec_grow_one = true;
+                let elem_ty = self.ty(element);
+                let elem_size =
+                    format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let cap_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 2");
+                let capacity = self.value(format!("load i64, ptr {cap_field}"));
+                let grown = self.value(format!(
+                    "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+                ));
+                let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
+                let next_capacity = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 1"));
+                self.instruction(format!("store ptr {moved}, ptr {data_field}"));
+                self.instruction(format!("store i64 {next_capacity}, ptr {cap_field}"));
+                next_capacity
+            }
+            VecPushUnchecked => {
+                let elem_ty = self.ty(element);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg2, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg2, i32 0, i32 1");
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                self.instruction(format!("store {elem_ty} %arg1, ptr {pointer}"));
+                let next_length = self.value("add i64 %arg0, 1");
+                self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
+                "0".into()
+            }
+            VecAtUnchecked => {
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                let previous = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                self.clone_value(element, &previous)
+            }
+            VecSetUnchecked => {
+                let elem_ty = self.ty(element);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg2, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                if element.needs_drop(&self.module.types()) {
+                    let previous = self.value(format!("load {elem_ty}, ptr {pointer}"));
+                    self.instruction(format!("store {elem_ty} %arg1, ptr {pointer}"));
+                    self.drop_value(element, &previous);
+                } else {
+                    self.instruction(format!("store {elem_ty} %arg1, ptr {pointer}"));
+                }
+                "0".into()
+            }
+            VecPopUnchecked => {
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, "%arg0");
+                let value = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                if element.needs_drop(&self.module.types()) {
+                    self.instruction(format!(
+                        "store {} zeroinitializer, ptr {pointer}",
+                        self.ty(element)
+                    ));
+                }
+                self.instruction(format!("store i64 %arg0, ptr {len_field}"));
+                value
+            }
+            VecSliceWithLen | VecMutSliceWithLen => {
+                self.assume_length("%arg0");
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
+            }
             _ => unreachable!("vector builtins only"),
         }
     }

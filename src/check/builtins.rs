@@ -368,6 +368,13 @@ impl Builtin {
         Self::VecReserveMut,
         Self::VecSetCapacityMut,
         Self::VecPushMutStd,
+        Self::VecGrowOneMut,
+        Self::VecPushUnchecked,
+        Self::VecAtUnchecked,
+        Self::VecSetUnchecked,
+        Self::VecPopUnchecked,
+        Self::VecSliceWithLen,
+        Self::VecMutSliceWithLen,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -964,6 +971,13 @@ impl Builtin {
             Self::VecReserveMut => "Vec.__reserve_mut",
             Self::VecSetCapacityMut => "Vec.__set_capacity_mut",
             Self::VecPushMutStd => "Vec.__push_mut",
+            Self::VecGrowOneMut => "Vec.__grow_one_mut",
+            Self::VecPushUnchecked => "Vec.__push_unchecked",
+            Self::VecAtUnchecked => "Vec.__at_unchecked",
+            Self::VecSetUnchecked => "Vec.__set_unchecked",
+            Self::VecPopUnchecked => "Vec.__pop_unchecked",
+            Self::VecSliceWithLen => "Vec.__slice_with_len",
+            Self::VecMutSliceWithLen => "Vec.__mut_slice_with_len",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -1977,7 +1991,14 @@ impl Builtin {
             | Self::VecTruncateMut
             | Self::VecReserveMut
             | Self::VecSetCapacityMut
-            | Self::VecPushMutStd => {
+            | Self::VecPushMutStd
+            | Self::VecGrowOneMut
+            | Self::VecPushUnchecked
+            | Self::VecAtUnchecked
+            | Self::VecSetUnchecked
+            | Self::VecPopUnchecked
+            | Self::VecSliceWithLen
+            | Self::VecMutSliceWithLen => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -1993,7 +2014,9 @@ impl Builtin {
                     Self::VecLength | Self::VecCapacity | Self::VecIsEmpty | Self::VecClone => {
                         vec![borrowed()]
                     }
-                    Self::VecGet | Self::VecAt => vec![Concrete(Type::I64), borrowed()],
+                    Self::VecGet | Self::VecAt | Self::VecAtUnchecked | Self::VecSliceWithLen => {
+                        vec![Concrete(Type::I64), borrowed()]
+                    }
                     Self::VecPush => vec![a(), vector()],
                     Self::VecPushMut | Self::VecPushMutStd => {
                         vec![a(), Reference(Box::new(vector()), true)]
@@ -2003,6 +2026,9 @@ impl Builtin {
                     }
                     Self::VecSet | Self::VecInsert => {
                         vec![Concrete(Type::I64), a(), vector()]
+                    }
+                    Self::VecPushUnchecked | Self::VecSetUnchecked => {
+                        vec![Concrete(Type::I64), a(), exclusive()]
                     }
                     Self::VecSwap => vec![Concrete(Type::I64), Concrete(Type::I64), vector()],
                     Self::VecSplice => vec![
@@ -2016,21 +2042,29 @@ impl Builtin {
                     Self::VecExtendSlice => vec![slice(), exclusive()],
                     Self::VecInsertSlice => vec![Concrete(Type::I64), slice(), exclusive()],
                     Self::VecAsSlice => vec![borrowed()],
-                    Self::VecAtMut => vec![Concrete(Type::I64), exclusive()],
+                    Self::VecAtMut | Self::VecPopUnchecked | Self::VecMutSliceWithLen => {
+                        vec![Concrete(Type::I64), exclusive()]
+                    }
                     Self::VecExtendFromWithin => {
                         vec![Concrete(Type::I64), Concrete(Type::I64), exclusive()]
                     }
-                    Self::VecPopMut | Self::VecClearMut => vec![exclusive()],
+                    Self::VecPopMut | Self::VecClearMut | Self::VecGrowOneMut => {
+                        vec![exclusive()]
+                    }
                     Self::VecTruncateMut | Self::VecReserveMut | Self::VecSetCapacityMut => {
                         vec![Concrete(Type::I64), exclusive()]
                     }
                     _ => vec![vector()],
                 };
                 let result = match self {
-                    Self::VecLength | Self::VecCapacity => Concrete(Type::I64),
+                    Self::VecLength | Self::VecCapacity | Self::VecGrowOneMut => {
+                        Concrete(Type::I64)
+                    }
                     Self::VecIsEmpty => Concrete(Type::Bool),
                     Self::VecPushMut
                     | Self::VecPushMutStd
+                    | Self::VecPushUnchecked
+                    | Self::VecSetUnchecked
                     | Self::VecExtendSlice
                     | Self::VecInsertSlice
                     | Self::VecExtendFromWithin
@@ -2040,18 +2074,20 @@ impl Builtin {
                     | Self::VecSetCapacityMut => Concrete(Type::Unit),
                     Self::VecPop => BuiltinType::Tuple(vec![vector(), option()]),
                     Self::VecGet | Self::VecPopMut => option(),
+                    Self::VecAtUnchecked | Self::VecPopUnchecked => a(),
                     Self::VecAt => Reference(Box::new(a()), false),
                     Self::VecToArray => Array(Box::new(a())),
-                    Self::VecView => {
+                    Self::VecView | Self::VecMutSliceWithLen => {
                         Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true)
                     }
-                    Self::VecAsSlice => slice(),
+                    Self::VecAsSlice | Self::VecSliceWithLen => slice(),
                     Self::VecAtMut => Reference(Box::new(a()), true),
                     _ => vector(),
                 };
                 let constraints = if matches!(
                     self,
                     Self::VecGet
+                        | Self::VecAtUnchecked
                         | Self::VecClone
                         | Self::VecExtendSlice
                         | Self::VecInsertSlice

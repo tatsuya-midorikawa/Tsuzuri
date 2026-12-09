@@ -3408,6 +3408,8 @@ pub(in crate::check) fn synthesize_com_methods_records(
             user_drop: false,
             c_layout: None,
             packed: None,
+            has_soa: false,
+            soa_for: None,
             com_methods_for: Some(qualified.clone()),
             region_count: 0,
             field_regions: Vec::new(),

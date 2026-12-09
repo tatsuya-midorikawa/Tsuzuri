@@ -26,6 +26,8 @@ mod deriving;
 mod domain_rules;
 #[path = "pinned_rules.rs"]
 mod pinned_rules;
+#[path = "soa.rs"]
+mod soa;
 pub(crate) use pinned_rules::main_thread_functions;
 #[path = "select.rs"]
 mod select;
@@ -2321,6 +2323,14 @@ pub enum Builtin {
     /// without `Vec.push_mut`'s direct-call `region_slots` restriction, for polymorphic std container writers such as
     /// `HashMap.insert_mut`. Private to std `Vec` and `HashMap`.
     VecPushMutStd,
+    /// C20 internal `Vec` primitives restricted to compiler-synthesized `<Name>Soa` methods.
+    VecGrowOneMut,
+    VecPushUnchecked,
+    VecAtUnchecked,
+    VecSetUnchecked,
+    VecPopUnchecked,
+    VecSliceWithLen,
+    VecMutSliceWithLen,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.
@@ -3419,6 +3429,10 @@ pub struct CheckedRecord {
     pub c_layout: Option<crate::syntax::CLayout>,
     /// Integer-backed bit-packed value layout from `@packed(U)` (A50).
     pub packed: Option<PackedLayout>,
+    /// C20: declared with `@soa`.
+    pub has_soa: bool,
+    /// C20: when this record is a synthesized `<Name>Soa` companion container, holds the base record id.
+    pub soa_for: Option<usize>,
     /// W26: when this record is the compiler-synthesized `I.Methods` table for an `extern interface`,
     /// holds the qualified interface name `Module.I`.
     pub com_methods_for: Option<String>,
@@ -4738,6 +4752,18 @@ struct Names {
     com_iunknown_used: std::sync::atomic::AtomicBool,
     /// W25: synthetic function id for `(owner_interface, method_name)`.
     com_calls: BTreeMap<(String, String), usize>,
+    /// C20: qualified names of synthesized `<Name>Soa` companion records.
+    soa_containers: BTreeSet<String>,
+    /// C20: synthetic function id for `(qualified_soa_record, member_name)`.
+    soa_calls: BTreeMap<(String, String), usize>,
+    /// C20: field index of the base `@soa` record for column-slice accessors `(qualified_soa_record, member_name)`.
+    soa_field_calls: BTreeMap<(String, String), usize>,
+    /// C20: non-`Copy` `(field_name, field_type_display)` blocking `<Name>Soa.get`.
+    soa_noncopy_get: BTreeMap<String, (String, String)>,
+    /// C20: function declaration ids synthesized for `@soa` companion containers.
+    soa_generated_fns: BTreeSet<usize>,
+    /// C20: `<Name>Soa.empty` function ids (`unit -> <Name>Soa`), accepting both `empty ()` and `empty()`.
+    soa_empty_fns: BTreeSet<usize>,
     /// Number of type parameters of each record declaration, by record id.
     record_arities: Vec<usize>,
     /// The qualified name of each record declaration, by record id: the canonical order of anonymous
@@ -5199,6 +5225,13 @@ pub(crate) fn spec_text(spec: &FormatSpec) -> String {
 }
 
 fn display_function_name(module: &str, name: &str) -> String {
+    if let Some((soa_name, member)) = name
+        .strip_prefix("$soa$")
+        .and_then(|rest| rest.split_once('$'))
+    {
+        let member = member.rsplit('$').next().unwrap_or(member);
+        return format!("{module}.{soa_name}.{member}");
+    }
     match name
         .strip_prefix("$active.")
         .and_then(|name| name.rsplit_once('.'))
@@ -6232,6 +6265,7 @@ fn check_modules_collect(
                 .collect(),
         );
     }
+    let soa_registrations = soa::register_soa_names(&record_declarations, &mut names, diagnostics);
     for module in modules {
         for handle in &module.program.extern_types {
             if diagnostics.is_full() {
@@ -6548,7 +6582,7 @@ fn check_modules_collect(
         }
     }
     resolve_com_interfaces(modules, &mut names, diagnostics);
-    register_com_methods_names(record_declarations.len(), &mut names);
+    register_com_methods_names(names.record_names.len(), &mut names);
     names.flush_renamed(diagnostics).check()?;
     let mut c_layout_by_name: BTreeMap<String, crate::syntax::CLayout> = BTreeMap::new();
     for module in modules {
@@ -6582,6 +6616,35 @@ fn check_modules_collect(
                             record.name.text
                         ),
                         packed_span,
+                    ));
+                }
+            }
+            if let Some(soa_span) = record.soa {
+                if c_layout_by_name.contains_key(&qualified) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "a record cannot combine '@soa' and '@c_layout'; choose one layout",
+                        soa_span,
+                    ));
+                }
+                if record.fields.is_empty() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        format!(
+                            "'@soa' record '{}' must declare at least one field",
+                            record.name.text
+                        ),
+                        soa_span,
+                    ));
+                }
+                if !record.regions.is_empty() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        format!(
+                            "'@soa' record '{}' cannot declare region parameters; 'Vec' columns cannot hold region-borrowed references",
+                            record.name.text
+                        ),
+                        record.regions[0].span,
                     ));
                 }
             }
@@ -6686,6 +6749,8 @@ fn check_modules_collect(
             Ok(CheckedRecord {
                 c_layout: c_layout_by_name.get(&qualified).copied(),
                 packed: None,
+                has_soa: record.soa.is_some(),
+                soa_for: None,
                 com_methods_for: None,
                 name: qualified,
                 visibility: record.visibility,
@@ -6719,9 +6784,10 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    soa::synthesize_soa_records(&soa_registrations, &mut records);
+    synthesize_com_methods_records(&mut names, &mut records, &unions);
     build_packed_records(&record_declarations, &mut records, &unions, diagnostics);
     diagnostics.check()?;
-    synthesize_com_methods_records(&mut names, &mut records, &unions);
     mark_exclusive_regions(&mut records, &mut unions);
     // Generic declarations are measured with their own parameters as opaque
     // leaves, which rejects every recursive layout before any instance exists.
@@ -6819,6 +6885,14 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    soa::validate_soa_records(
+        &soa_registrations,
+        &record_declarations,
+        &records,
+        &unions,
+        diagnostics,
+    );
+    diagnostics.check()?;
     let mut export_names = BTreeSet::new();
     // W14: first lowered C signature, canonical signature, mixed flag, WASM module, and first span per explicit symbol.
     let mut explicit_symbols: BTreeMap<
@@ -6868,6 +6942,17 @@ fn check_modules_collect(
         records: &records,
         unions: &unions,
     };
+    soa::declare_soa_methods(
+        &soa_registrations,
+        &record_declarations,
+        &mut names,
+        types,
+        &mut function_declarations,
+        &mut inline_by_decl,
+        &mut cold_by_decl,
+        &mut asserts_by_decl,
+        diagnostics,
+    );
     validate_c_layout_records(&record_declarations, &records, &types, diagnostics);
     diagnostics.check()?;
     classes.check_superclasses(&types, diagnostics)?;
@@ -9086,6 +9171,9 @@ impl<'a> BodyCheckContext<'a> {
         );
         checker.indexing = self.indexing;
         checker.function = Some(id);
+        if self.names.soa_generated_fns.contains(&id) {
+            checker.read_conventions = true;
+        }
         if let Some(active) = self.active_results.get(&id) {
             checker.use_active_result(&signature.result, active);
         }
@@ -11950,6 +12038,18 @@ impl Validation<'_> {
                             ));
                         }
                         self.check(&field, span)?;
+                        if (record.has_soa || record.soa_for.is_some())
+                            && field.contains_stored_reference(&types)
+                        {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ExpectedToken,
+                                format!(
+                                    "type '{}' instantiates '@soa' record with a borrowed reference; 'Vec' columns require owned elements",
+                                    ty.display(&types)
+                                ),
+                                span,
+                            ));
+                        }
                     }
                 }
                 self.layouts.record(ty, 0, span)?

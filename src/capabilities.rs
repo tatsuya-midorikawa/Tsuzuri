@@ -511,7 +511,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 101] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 108] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -581,6 +581,13 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 101] = [
     "Vec.__reserve_mut",
     "Vec.__set_capacity_mut",
     "Vec.__push_mut",
+    "Vec.__grow_one_mut",
+    "Vec.__push_unchecked",
+    "Vec.__at_unchecked",
+    "Vec.__set_unchecked",
+    "Vec.__pop_unchecked",
+    "Vec.__slice_with_len",
+    "Vec.__mut_slice_with_len",
     "Arena.__next_id",
     // C17: BumpArena allocates and reuses heap chunks in memory only.
     "BumpArena.__new",

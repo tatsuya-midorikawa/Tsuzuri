@@ -232,6 +232,8 @@ struct Item {
     c_layout: Option<Option<u8>>,
     /// `@packed(U)` on a `record` (A50).
     packed: Option<PackedWidth>,
+    /// `@soa` on a `record` (C20).
+    soa: bool,
     /// A `const def`, which a `const` initializer of another module may call.
     constant: bool,
     /// Conservative until API comparison resolves parameter types and aliases.
@@ -285,6 +287,7 @@ impl Item {
             extern_counts: BTreeMap::new(),
             c_layout: None,
             packed: None,
+            soa: false,
             constant: false,
             borrowing_defaults: Vec::new(),
             pure: None,
@@ -325,6 +328,9 @@ impl Item {
         }
         if let Some(backing) = self.packed {
             text.push_str(&format!("@packed({}) ", backing.name()));
+        }
+        if self.soa {
+            text.push_str("@soa ");
         }
         if self.exported {
             text.push_str("export ");
@@ -1948,6 +1954,7 @@ fn add_items(
             item.c_layout = Some(attribute.pack);
         }
         item.packed = declaration.packed.map(|(backing, _)| backing);
+        item.soa = declaration.soa.is_some();
         for (field, ty) in declaration.fields.iter().zip(types) {
             let field_spec = match (declaration.packed, &field.ty.kind, field.bits) {
                 (Some((backing, _)), TypeExprKind::Length(w), _) => {
@@ -2869,6 +2876,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.extern_counts != new.extern_counts
         || old.c_layout != new.c_layout
         || old.packed != new.packed
+        || old.soa != new.soa
         || old.constant != new.constant
         || old.borrowing_defaults != new.borrowing_defaults
         || old.pure != new.pure
@@ -2896,6 +2904,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && old.extern_counts == new.extern_counts
             && old.c_layout == new.c_layout
             && old.packed == new.packed
+            && old.soa == new.soa
             && old.constant <= new.constant
             && old.borrowing_defaults == new.borrowing_defaults
             && (old.pure.is_none() || old.pure == new.pure)
@@ -2917,6 +2926,10 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "C struct layout of the record changes"
             } else if old.packed != new.packed {
                 "packed integer layout of the record changes"
+            } else if old.soa && !new.soa {
+                "companion SoA container of the record was removed"
+            } else if !old.soa && new.soa {
+                "record now enforces '@soa' instantiation and Drop restrictions"
             } else if added_obligation {
                 "callers must pass functions (or instantiate it with types) that keep the new effect attribute"
             } else if new.main_handle && confined_more {

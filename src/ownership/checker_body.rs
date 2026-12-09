@@ -9873,6 +9873,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let popped = self.pop_contents_value(&value);
                         current.absorb(&popped);
                     }
+                    None if index == 1
+                        && self.builtin_called(callee)
+                            == Some(crate::check::Builtin::VecPopUnchecked) =>
+                    {
+                        let popped = self.pop_contents_value(&value);
+                        current.absorb(&popped);
+                    }
                     // C23: a function proven to return only contents behind a `ref mut` parameter
                     // (`Vec.pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`, ...) reads the
                     // target's stored loans right after `apply_facts` so stores made by the same call

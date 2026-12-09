@@ -1221,6 +1221,14 @@ fn record_fields() {
             vec!["breaking changed record Main.P"],
         ),
         (
+            "@soa\nrecord P { x: i64, y: i64 }",
+            vec!["breaking changed record Main.P"],
+        ),
+        (
+            "@packed(i128u)\nrecord P { x: i64, y: i64 }",
+            vec!["breaking changed record Main.P"],
+        ),
+        (
             "union P = A | B",
             vec![
                 "breaking removed record Main.P",

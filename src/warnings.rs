@@ -476,7 +476,20 @@ pub(super) fn unused_private_subset<'a>(
                     ),
                 );
             } else {
-                roots.insert(node);
+                let private_soa_helper = (function.name.starts_with("$soa$")
+                    && function.visibility == Visibility::Private
+                    && function.origin.provenance == Provenance::Generated
+                    && function.origin.test.is_none())
+                    || (function.name.starts_with("$instance.")
+                        && matches!(
+                            &function.signature.result,
+                            Type::Record(id, _)
+                                if types.records[*id].soa_for.is_some()
+                                    && types.records[*id].visibility == Visibility::Private
+                        ));
+                if !private_soa_helper {
+                    roots.insert(node);
+                }
             }
         }
     }
@@ -606,6 +619,12 @@ impl TypeReferences<'_> {
         if let Some(ty) = self.names.quiet_named_type(self.module, name, span) {
             self.references
                 .insert(Dependency::Type(ty.info().name.clone()));
+            if let NamedType::Record(info) = ty
+                && let Some(base_id) = self.types.records.get(info.id).and_then(|r| r.soa_for)
+            {
+                self.references
+                    .insert(Dependency::Type(self.types.records[base_id].name.clone()));
+            }
         }
     }
 
@@ -724,6 +743,10 @@ impl TypeReferences<'_> {
         match ty {
             Type::Record(id, arguments) | Type::Union(id, arguments) => {
                 let name = if matches!(ty, Type::Record(..)) {
+                    if let Some(base_id) = self.types.records[*id].soa_for {
+                        self.references
+                            .insert(Dependency::Type(self.types.records[base_id].name.clone()));
+                    }
                     &self.types.records[*id].name
                 } else {
                     &self.types.unions[*id].name

@@ -1269,7 +1269,20 @@ impl<'a> Checker<'a> {
         let callee = self.expression(callee, None);
         self.dyn_callee = false;
         let callee = callee?;
-        let arguments = if let [
+        let soa_unit_arg = (arguments.is_empty()
+            && matches!(
+                &callee.kind,
+                TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _)
+                    if self.names.soa_empty_fns.contains(id)
+            ))
+        .then_some([Expr {
+            kind: ExprKind::Unit,
+            span: expression.span,
+            depth: 1,
+        }]);
+        let arguments = if let Some(unit_arg) = &soa_unit_arg {
+            unit_arg.as_slice()
+        } else if let [
             Expr {
                 kind: ExprKind::Tuple(values),
                 ..
@@ -11115,6 +11128,20 @@ impl<'a> Checker<'a> {
 
     pub(in crate::check) fn record_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {
         let record = &self.types.records[id];
+        if record.soa_for.is_some()
+            && !self
+                .function
+                .is_some_and(|fn_id| self.names.soa_generated_fns.contains(&fn_id))
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OpaqueTypeRepresentation,
+                format!(
+                    "the representation of '{}' is opaque; use its companion methods",
+                    type_display(&record.name)
+                ),
+                span,
+            ));
+        }
         // M12: the drop of `Gpu.Surface` is in the opt-in std module `GpuSurface` (see
         // `polymorph::validate_drop_instance`), and reads the surface's number.
         let surface_drop = self.module == "GpuSurface" && record.name == "Gpu.Surface";
@@ -11430,10 +11457,13 @@ impl<'a> Checker<'a> {
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         // Compiler-generated calls (such as `IO.run` for a directly run `let!`) may name
         // private std functions that user source cannot.
-        if name.provenance == Provenance::Generated
-            && let Some(info) = self.names.functions.get(&name.text)
-        {
-            return self.function(info.id, name.span);
+        if name.provenance == Provenance::Generated {
+            if let Some(info) = self.names.functions.get(&name.text) {
+                return self.function(info.id, name.span);
+            }
+            if let Some(builtin) = qualified_builtin(&name.text) {
+                return self.builtin(builtin, name.span);
+            }
         }
         self.names.check_path(self.module, &name.text, name.span)?;
         if let Some(path) = self.names.canonical(self.module, &name.text)
@@ -11870,6 +11900,35 @@ impl<'a> Checker<'a> {
                 && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
             {
                 return Ok(Some(self.function(id, span)?));
+            }
+            if let Some(owner) = self.names.soa_container(self.module, owner_part, span) {
+                if self.indexing
+                    && let ExprKind::Field(receiver, _) = &expression.kind
+                    && let Some(rec_info) = self.names.records.get(&owner)
+                {
+                    self.name_uses
+                        .push((receiver.span, NameTarget::Record(rec_info.id)));
+                }
+                if let Some(&id) = self
+                    .names
+                    .soa_calls
+                    .get(&(owner.clone(), member.to_owned()))
+                {
+                    return Ok(Some(self.function(id, span)?));
+                }
+                if member == "get"
+                    && let Some((fname, fty)) = self.names.soa_noncopy_get.get(&owner)
+                {
+                    let short = type_display(&owner);
+                    let base_short = short.strip_suffix("Soa").unwrap_or(&short);
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::NoInstance,
+                        format!(
+                            "'{short}.get' requires '{base_short}' to be 'Copy', but field '{fname}' has non-Copy type '{fty}'; borrow the column slice '{short}.{fname}' or use '{short}.pop_mut'"
+                        ),
+                        span,
+                    ));
+                }
             }
         }
         self.names.check_path(self.module, &path, span)?;

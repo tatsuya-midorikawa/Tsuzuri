@@ -1037,9 +1037,10 @@ pub(in crate::ownership) fn store_seed(
 ) -> Option<(usize, Part, usize)> {
     use crate::check::Builtin::{
         ArrayWrite, SyncMapReplace, VecExtendSlice, VecInsertSlice, VecPushMut, VecPushMutStd,
+        VecPushUnchecked, VecSetUnchecked,
     };
     match builtin {
-        ArrayWrite => Some((1, Part::Value, 2)),
+        ArrayWrite | VecPushUnchecked | VecSetUnchecked => Some((1, Part::Value, 2)),
         SyncMapReplace | VecPushMut | VecPushMutStd => Some((0, Part::Value, 1)),
         VecExtendSlice => Some((0, Part::Contents, 1)),
         VecInsertSlice => Some((1, Part::Contents, 2)),

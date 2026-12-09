@@ -42,6 +42,26 @@ pub(super) fn instances(
                     ),
                 ));
             }
+            if let Some(soa_span) = record.soa
+                && names.classes.contains("Default")
+                && let Some(soa_info) = names
+                    .records
+                    .get(&format!("{}.{}Soa", input.name, record.name.text))
+            {
+                let soa_ty = Type::Record(soa_info.id, arguments.clone());
+                let build = Build {
+                    span: soa_span,
+                    nodes: Cell::new(0),
+                    module: input.name,
+                };
+                let empty_fn = format!("{}.$soa${}Soa$empty", input.name, record.name.text);
+                let body = build.apply(&empty_fn, vec![build.make(ExprKind::Unit)?])?;
+                let methods = vec![build.definition("default", &[], body)];
+                output.push((
+                    input.name.to_owned(),
+                    build.instance(DeriveClass::Default, &soa_ty, Vec::new(), methods, types),
+                ));
+            }
         }
         for union in &input.program.unions {
             json_names(

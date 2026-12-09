@@ -790,6 +790,7 @@ pub struct RecordDecl {
     pub doc: Option<Documentation>,
     pub visibility: Visibility,
     pub packed: Option<(PackedWidth, Span)>,
+    pub soa: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,

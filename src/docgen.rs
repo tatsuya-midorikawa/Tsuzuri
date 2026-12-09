@@ -642,6 +642,8 @@ fn render_declarations(program: &Program) -> String {
         }
         let layout_prefix = if let Some((backing, _)) = declaration.packed {
             format!("@packed({})\n", backing.name())
+        } else if declaration.soa.is_some() {
+            "@soa\n".to_owned()
         } else {
             program
                 .c_layouts
