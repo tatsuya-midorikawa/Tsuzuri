@@ -1,5 +1,6 @@
 record Node { value: i64, edges: Vec<Arena.Handle<Node>> }
 record Link { value: i64, next: Maybe<Arena.Handle<Link>> }
+record CyclicNode { value: i64, next: Arena.Handle<CyclicNode>, label: string }
 
 def link :: own Arena.Handle<Node> -> own Node -> Node
 fn link target node =
@@ -8,20 +9,18 @@ fn link target node =
 
 export def arena_cycle :: i64
 fn arena_cycle =
-    let empty: Arena<Node> = Arena.empty()
-    match Arena.insert (Node { value: 1, edges: Vec.empty() }) empty with
-    | (with_a, a) ->
-        match Arena.insert (Node { value: 20, edges: Vec.push_owned a (Vec.empty()) }) with_a with
-        | (with_b, b) ->
-            let graph = Arena.update a (link b) with_b
-            let first = Arena.at a (ref graph)
-            let second = Arena.at first.edges[0] (ref graph)
-            let back = Arena.at second.edges[0] (ref graph)
-            let mut total = 0
-            for (handle, node) in Arena.iter (ref graph) do
-                total = total + node.value
-                if handle == a then total = total + 100
-            first.value + second.value + back.value + total
+    let mut graph: Arena<Node> = Arena.empty()
+    let a = Arena.insert (Node { value: 1, edges: Vec.empty() }) (ref mut graph)
+    let b = Arena.insert (Node { value: 20, edges: Vec.push_owned a (Vec.empty()) }) (ref mut graph)
+    Arena.update a (link b) (ref mut graph)
+    let first = ref graph[a]
+    let second = ref graph[first.edges[0]]
+    let back = ref graph[second.edges[0]]
+    let mut total = 0
+    for (handle, node) in Arena.iter (ref graph) do
+        total = total + node.value
+        if handle == a then total = total + 100
+    first.value + second.value + back.value + total
 
 export def arena_ring :: own i64 -> i64
 fn arena_ring count =
@@ -29,21 +28,19 @@ fn arena_ring count =
     let mut handles: Vec<Arena.Handle<Node>> = Vec.with_capacity count
     let mut index = 0
     while index < count do
-        match Arena.insert (Node { value: index, edges: Vec.empty() }) graph with
-        | (next, handle) ->
-            graph = next
-            handles = Vec.push_owned handle handles
+        let handle = Arena.insert (Node { value: index, edges: Vec.empty() }) (ref mut graph)
+        Vec.push handle (ref mut handles)
         index = index + 1
     index = 0
     while index < count do
-        graph = Arena.update handles[index] (link handles[(index + 1) % count]) graph
+        Vec.push handles[(index + 1) % count] (ref mut graph[handles[index]].edges)
         index = index + 1
     let start = handles[0]
     let mut cursor = start
     let mut total = 0
     let mut step = 0
     while step < count do
-        let node = Arena.at cursor (ref graph)
+        let node = ref graph[cursor]
         total = total + node.value * (step + 1)
         cursor = node.edges[0]
         step = step + 1
@@ -56,10 +53,8 @@ fn arena_chain count =
     let mut previous: Maybe<Arena.Handle<Link>> = Maybe.None
     let mut index = 0
     while index < count do
-        match Arena.insert (Link { value: index, next: previous }) chain with
-        | (next, handle) ->
-            chain = next
-            previous = Maybe.Some handle
+        let handle = Arena.insert (Link { value: index, next: previous }) (ref mut chain)
+        previous = Maybe.Some handle
         index = index + 1
     let mut cursor = previous
     let mut total = 0
@@ -67,9 +62,8 @@ fn arena_chain count =
     while walking do
         match cursor with
         | Maybe.Some handle ->
-            let node = Arena.at handle (ref chain)
-            total = total + node.value
-            cursor = node.next
+            total = total + chain[handle].value
+            cursor = chain[handle].next
         | Maybe.None -> walking = false
     total
 
@@ -79,29 +73,23 @@ fn arena_churn count =
     let mut handles: Vec<Arena.Handle<i64>> = Vec.empty()
     let mut index = 0
     while index < count do
-        match Arena.insert (index * 3) arena with
-        | (next, handle) ->
-            arena = next
-            handles = Vec.push_owned handle handles
+        let handle = Arena.insert (index * 3) (ref mut arena)
+        Vec.push handle (ref mut handles)
         index = index + 1
     let mut removed = 0
     let mut removals = 0
     index = 0
     while index < count do
         if index % 3 == 0 then
-            match Arena.remove handles[index] arena with
-            | (next, Maybe.Some value) ->
-                arena = next
+            match Arena.remove handles[index] (ref mut arena) with
+            | Maybe.Some value ->
                 removed = removed + value
                 removals = removals + 1
-            | (next, Maybe.None) ->
-                arena = next
-                assert false
+            | Maybe.None -> assert false
         index = index + 1
     let mut added = 0
     while added < removals do
-        match Arena.insert (1000000 + added) arena with
-        | (next, _handle) -> arena = next
+        let _handle = Arena.insert (1000000 + added) (ref mut arena)
         added = added + 1
     let mut stale = 0
     index = 0
@@ -118,19 +106,15 @@ fn arena_order =
     let mut handles: Vec<Arena.Handle<i64>> = Vec.empty()
     let mut index = 0
     while index < 5 do
-        match Arena.insert index arena with
-        | (next, handle) ->
-            arena = next
-            handles = Vec.push_owned handle handles
+        let handle = Arena.insert index (ref mut arena)
+        Vec.push handle (ref mut handles)
         index = index + 1
-    match Arena.remove handles[1] arena with
-    | (without, removed) ->
-        assert (Maybe.get removed == 1)
-        match Arena.insert 5 without with
-        | (filled, fifth) ->
-            let mut digits = 0
-            for (_handle, value) in Arena.iter (ref filled) do digits = digits * 10 + deref value
-            digits * 10 + (if handles[1] < fifth && fifth < handles[2] then 1 else 0)
+    let removed = Arena.remove handles[1] (ref mut arena)
+    assert (Maybe.get removed == 1)
+    let fifth = Arena.insert 5 (ref mut arena)
+    let mut digits = 0
+    for (_handle, value) in Arena.iter (ref arena) do digits = digits * 10 + deref value
+    digits * 10 + (if handles[1] < fifth && fifth < handles[2] then 1 else 0)
 
 export def arena_strings :: own i64 -> i64
 fn arena_strings count =
@@ -138,26 +122,20 @@ fn arena_strings count =
     let mut handles: Vec<Arena.Handle<string>> = Vec.empty()
     let mut index = 0
     while index < count do
-        match Arena.insert (to_string index) arena with
-        | (next, handle) ->
-            arena = next
-            handles = Vec.push_owned handle handles
+        let handle = Arena.insert (to_string index) (ref mut arena)
+        Vec.push handle (ref mut handles)
         index = index + 1
     let mut removed = 0
     index = 0
     while index < count do
         if index % 4 == 1 then
-            match Arena.remove handles[index] arena with
-            | (next, Maybe.Some text) ->
-                arena = next
-                removed = removed + text.length
-            | (next, Maybe.None) ->
-                arena = next
-                assert false
+            match Arena.remove handles[index] (ref mut arena) with
+            | Maybe.Some text -> removed = removed + text.length
+            | Maybe.None -> assert false
         index = index + 1
     index = 0
     while index < count do
-        if index % 4 == 2 then arena = Arena.update handles[index] (\text -> text + "!") arena
+        if index % 4 == 2 then arena[handles[index]] += "!"
         index = index + 1
     let mut live = 0
     for (_handle, text) in Arena.iter (ref arena) do live = live + text.length
@@ -165,32 +143,29 @@ fn arena_strings count =
 
 export def arena_foreign :: i64
 fn arena_foreign =
-    let first: Arena<i64> = Arena.empty()
-    let second: Arena<i64> = Arena.empty()
-    match Arena.insert 1 first with
-    | (a, ha) ->
-        match Arena.insert 2 second with
-        | (b, hb) ->
-            let mut total = 0
-            if Arena.contains ha (ref b) then total = total + 1
-            if ha == hb then total = total + 10
-            match Arena.get ha (ref b) with
-            | Maybe.Some _value -> total = total + 1000
-            | Maybe.None -> total = total + 100
-            assert (Arena.length (ref a) == 1)
-            total
+    let mut a: Arena<i64> = Arena.empty()
+    let mut b: Arena<i64> = Arena.empty()
+    let ha = Arena.insert 1 (ref mut a)
+    let hb = Arena.insert 2 (ref mut b)
+    let mut total = 0
+    if Arena.contains ha (ref b) then total = total + 1
+    if ha == hb then total = total + 10
+    match Arena.get ha (ref b) with
+    | Maybe.Some _value -> total = total + 1000
+    | Maybe.None -> total = total + 100
+    assert (Arena.length (ref a) == 1)
+    total
 
 export def arena_capture :: i64
 fn arena_capture =
-    let empty: Arena<i64> = Arena.empty()
-    match Arena.insert 42 empty with
-    | (arena, handle) ->
-        let read = \() -> deref (Arena.at handle (ref arena))
-        read () + read ()
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.insert 42 (ref mut arena)
+    let read = \() -> arena[handle]
+    read () + read ()
 
 def without :: own Arena<i64> -> own Arena.Handle<i64> -> Arena<i64>
 fn without arena handle =
-    match Arena.remove handle arena with
+    match Arena.remove_owned handle arena with
     | (next, _value) -> next
 
 // Copying a function value copies the arena it captured, id included. A handle made in one copy
@@ -201,32 +176,29 @@ fn arena_snapshot =
     let mut handles: Vec<Arena.Handle<i64>> = Vec.empty()
     let mut index = 0
     while index < 5 do
-        match Arena.insert ((index + 1) * 10) base with
-        | (next, handle) ->
-            base = next
-            handles = Vec.push_owned handle handles
+        let handle = Arena.insert ((index + 1) * 10) (ref mut base)
+        Vec.push handle (ref mut handles)
         index = index + 1
     let frozen = base
     let snapshot = \() -> frozen
     let first = without (without (snapshot ()) handles[1]) handles[0]
-    match Arena.insert 99 (without (snapshot ()) handles[0]) with
+    match Arena.insert_owned 99 (without (snapshot ()) handles[0]) with
     | (second, key) ->
         let mut flags = 0
         if Arena.contains key (ref first) then flags = flags + 1000
         match Arena.get key (ref first) with
         | Maybe.Some _value -> flags = flags + 200
         | Maybe.None -> flags = flags + 100
-        match Arena.remove key first with
+        match Arena.remove_owned key first with
         | (kept, removed) ->
             match removed with
             | Maybe.Some _value -> flags = flags + 20
             | Maybe.None -> flags = flags + 10
-            if !(Arena.contains handles[0] (ref second)) && deref (Arena.at key (ref second)) == 99 then flags = flags + 1
+            if !(Arena.contains handles[0] (ref second)) && second[key] == 99 then flags = flags + 1
             let mut refilled = kept
             let mut value = 7
             while value < 10 do
-                match Arena.insert value refilled with
-                | (next, _handle) -> refilled = next
+                let _handle = Arena.insert value (ref mut refilled)
                 value = value + 1
             let mut digits = 0
             for (_handle, item) in Arena.iter (ref refilled) do digits = digits * 100 + deref item
@@ -234,19 +206,17 @@ fn arena_snapshot =
 
 export def arena_task :: i64
 fn arena_task =
-    let empty: Arena<i64> = Arena.empty()
-    match Arena.insert 42 empty with
-    | (arena, handle) ->
-        let work = Owned.function (\() -> deref (Arena.at handle (ref arena)))
-        Owned.call (ref work) ()
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.insert 42 (ref mut arena)
+    let work = Owned.function (\() -> arena[handle])
+    Owned.call (ref work) ()
 
 def fill_sum :: own i64 -> own i64 -> i64
 fn fill_sum offset count =
     let mut arena: Arena<i64> = Arena.with_capacity count
     let mut index = 0
     while index < count do
-        match Arena.insert (offset * count + index) arena with
-        | (next, _handle) -> arena = next
+        let _handle = Arena.insert (offset * count + index) (ref mut arena)
         index = index + 1
     let mut total = 0
     for (_handle, value) in Arena.iter (ref arena) do total = total + deref value
@@ -260,40 +230,138 @@ fn arena_parallel count =
 export def arena_borrowed_values :: i64
 fn arena_borrowed_values =
     let text = "borrowed"
-    let empty: Arena<ref string> = Arena.empty()
-    match Arena.insert (ref text) empty with
-    | (arena, handle) ->
-        let value = Arena.at handle (ref arena)
-        value.length
+    let mut arena: Arena<ref string> = Arena.empty()
+    let handle = Arena.insert (ref text) (ref mut arena)
+    let value = ref arena[handle]
+    value.length
+
+export def arena_reserve_cycle :: i64
+fn arena_reserve_cycle =
+    let mut graph: Arena<CyclicNode> = Arena.empty()
+    let seed = Arena.insert (CyclicNode { value: 0, next: Arena.reserve (ref mut graph), label: "tmp" }) (ref mut graph)
+    let _dropped = Arena.remove seed (ref mut graph)
+    let a = Arena.reserve (ref mut graph)
+    let b = Arena.reserve (ref mut graph)
+    let c = Arena.reserve (ref mut graph)
+    let _unpopulated = Arena.reserve (ref mut graph)
+    let flags =
+        (if !(Arena.contains a (ref graph)) then 1i64 else 0) +
+        (match Arena.get a (ref graph) with | Maybe.None -> 2 | Maybe.Some _ -> 0) +
+        (match Arena.get_mut a (ref mut graph) with | Maybe.None -> 4 | Maybe.Some _ -> 0) +
+        (match Arena.remove a (ref mut graph) with | Maybe.None -> 8 | Maybe.Some _ -> 0)
+    Arena.put a (CyclicNode { value: 10, next: b, label: "alpha" }) (ref mut graph)
+    Arena.put b (CyclicNode { value: 20, next: c, label: "beta" }) (ref mut graph)
+    Arena.put c (CyclicNode { value: 30, next: a, label: "gamma" }) (ref mut graph)
+    graph[a].value = graph[b].value + 5
+    graph[c].value += 7
+    let (na, nb, nc) = ref mut graph[a, b, c]
+    na.value += 100
+    nb.value += 200
+    nc.value += 300
+    let (ra, rb) = ref graph[a, b]
+    let label_sum = ra.label.length + rb.label.length
+    graph[a].value + graph[graph[a].next].value + graph[graph[b].next].value + label_sum + flags
+
+export def arena_split4 :: i64
+fn arena_split4 =
+    let mut arena: Arena<i64> = Arena.empty()
+    let h0 = Arena.insert 1 (ref mut arena)
+    let h1 = Arena.insert 2 (ref mut arena)
+    let h2 = Arena.insert 3 (ref mut arena)
+    let h3 = Arena.insert 4 (ref mut arena)
+    let (r3, r1, r2, r0) = ref mut arena[h3, h1, h2, h0]
+    deref r0 = 1000
+    deref r1 = 200
+    deref r2 = 30
+    deref r3 = 4
+    (arena[h0], arena[h2]) = (arena[h0] + 5000, arena[h2] + 60)
+    let (s0, s1, s2, s3) = ref arena[h0, h1, h2, h3]
+    deref s0 + deref s1 + deref s2 + deref s3
 
 export def arena_at_removed :: i64
 fn arena_at_removed =
-    let empty: Arena<i64> = Arena.empty()
-    match Arena.insert 42 empty with
-    | (arena, handle) ->
-        match Arena.remove handle arena with
-        | (removed, _value) -> deref (Arena.at handle (ref removed))
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.insert 42 (ref mut arena)
+    let _removed = Arena.remove handle (ref mut arena)
+    arena[handle]
 
 export def arena_at_foreign :: i64
 fn arena_at_foreign =
-    let first: Arena<i64> = Arena.empty()
-    let second: Arena<i64> = Arena.empty()
-    match Arena.insert 1 first with
-    | (_a, ha) ->
-        match Arena.insert 2 second with
-        | (b, _hb) -> deref (Arena.at ha (ref b))
+    let mut a: Arena<i64> = Arena.empty()
+    let mut b: Arena<i64> = Arena.empty()
+    let ha = Arena.insert 1 (ref mut a)
+    let _hb = Arena.insert 2 (ref mut b)
+    b[ha]
 
 export def arena_update_stale :: i64
 fn arena_update_stale =
-    let empty: Arena<i64> = Arena.empty()
-    match Arena.insert 42 empty with
-    | (arena, handle) ->
-        match Arena.remove handle arena with
-        | (removed, _value) ->
-            let updated = Arena.update handle (\value -> value + 1) removed
-            Arena.length (ref updated)
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.insert 42 (ref mut arena)
+    let _removed = Arena.remove handle (ref mut arena)
+    Arena.update handle (\value -> value + 1) (ref mut arena)
+    Arena.length (ref arena)
 
 export def arena_negative_capacity :: i64
 fn arena_negative_capacity =
     let arena: Arena<i64> = Arena.with_capacity (-1)
     Arena.length (ref arena)
+
+export def arena_at_reserved :: i64
+fn arena_at_reserved =
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.reserve (ref mut arena)
+    arena[handle]
+
+export def arena_at_mut_reserved :: i64
+fn arena_at_mut_reserved =
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.reserve (ref mut arena)
+    arena[handle] = 99
+    0
+
+export def arena_update_reserved :: i64
+fn arena_update_reserved =
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.reserve (ref mut arena)
+    Arena.update handle (\x -> x + 1) (ref mut arena)
+    0
+
+export def arena_put_twice :: i64
+fn arena_put_twice =
+    let mut arena: Arena<i64> = Arena.empty()
+    let handle = Arena.reserve (ref mut arena)
+    Arena.put handle 1 (ref mut arena)
+    Arena.put handle 2 (ref mut arena)
+    0
+
+export def arena_put_foreign :: i64
+fn arena_put_foreign =
+    let mut a: Arena<i64> = Arena.empty()
+    let mut b: Arena<i64> = Arena.empty()
+    let ha = Arena.reserve (ref mut a)
+    Arena.put ha 1 (ref mut b)
+    0
+
+export def arena_dup2_mut :: i64
+fn arena_dup2_mut =
+    let mut arena: Arena<i64> = Arena.empty()
+    let h = Arena.insert 1 (ref mut arena)
+    let (x, y) = ref mut arena[h, h]
+    deref x + deref y
+
+export def arena_dup3_mut :: i64
+fn arena_dup3_mut =
+    let mut arena: Arena<i64> = Arena.empty()
+    let h0 = Arena.insert 1 (ref mut arena)
+    let h1 = Arena.insert 2 (ref mut arena)
+    let (x, y, z) = ref mut arena[h0, h1, h0]
+    deref x + deref y + deref z
+
+export def arena_dup4_mut :: i64
+fn arena_dup4_mut =
+    let mut arena: Arena<i64> = Arena.empty()
+    let h0 = Arena.insert 1 (ref mut arena)
+    let h1 = Arena.insert 2 (ref mut arena)
+    let h2 = Arena.insert 3 (ref mut arena)
+    let (w, x, y, z) = ref mut arena[h0, h1, h2, h1]
+    deref w + deref x + deref y + deref z

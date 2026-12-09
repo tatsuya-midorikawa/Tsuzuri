@@ -1673,7 +1673,13 @@ fn type_has_single_region(ty: &Type, types: &TypeContext<'_>) -> bool {
 }
 
 fn output_needs_region(ty: &Type, types: &TypeContext<'_>) -> bool {
-    matches!(ty, Type::Reference(_, false)) || type_has_single_region(ty, types)
+    match ty {
+        Type::Reference(..) => true,
+        Type::Tuple(elements) => {
+            !elements.is_empty() && elements.iter().all(|elem| output_needs_region(elem, types))
+        }
+        _ => type_has_single_region(ty, types),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2879,7 +2885,7 @@ impl Checker<'_> {
             ));
         }
         if builtin == Builtin::VecPushMutStd
-            && !(matches!(self.module, "Vec" | "HashMap")
+            && !(matches!(self.module, "Vec" | "HashMap" | "Arena")
                 && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(

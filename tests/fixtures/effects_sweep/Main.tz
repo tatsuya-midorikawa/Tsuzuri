@@ -776,6 +776,8 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _bw_irm = BufIo.writer_inner_mut (ref mut bw1)
     let _bw_fl = BufIo.flush (ref mut bw1)
     let _bw_fin = BufIo.writer_into_inner bw1
+    let (ar0, ar_h0) = Arena.insert_owned 10i64 (Arena.empty())
+    let _ar1 = Arena.update_owned ar_h0 (\x -> x + 1) ar0
     _ba2 + _sw_len
 
 test "generators" =

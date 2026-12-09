@@ -12290,6 +12290,7 @@ struct CheckerWatermark {
     holes_searched: usize,
     call_constraints_len: usize,
     soft_hint_class: Option<usize>,
+    in_mut_place_spine: bool,
 }
 
 #[derive(Clone)]
@@ -12422,6 +12423,9 @@ struct Checker<'a> {
     /// NC19: when `Some(class_id)`, the expected type passed into the next `expression` call is a
     /// soft operator hint for arithmetic class `class_id` (Specification §3.1).
     pub(super) soft_hint_class: Option<usize>,
+    /// C24: true along the place spine of a mutable assignment target, compound-assignment target,
+    /// or exclusive borrow in editions with parameter/field borrows.
+    pub(super) in_mut_place_spine: bool,
     /// G69: AST-exact sibling statement spans for non-final function-valued block statements that
     /// failed `expected unit`.
     multiline_candidates: Vec<crate::hints::MultilineCallCandidate>,

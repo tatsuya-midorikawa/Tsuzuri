@@ -1628,6 +1628,7 @@ const suites = {
     cases: [
       ["arena_cycle", [], 143n], ["arena_order", [], 42351n], ["arena_foreign", [], 110n],
       ["arena_capture", [], 84n], ["arena_task", [], 42n], ["arena_borrowed_values", [], 8n],
+      ["arena_reserve_cycle", [], 706n], ["arena_split4", [], 6294n],
       // Swap-removing 20 and 10 leaves 40, 50, 30 in the first copy, which then takes 7, 8, 9; the
       // second copy's handle is not found there (flags 100 + 10 + 1).
       ["arena_snapshot", [], [40n, 50n, 30n, 7n, 8n, 9n].reduce((digits, value) => digits * 100n + value, 0n) * 10000n + 111n],
@@ -1650,7 +1651,12 @@ const suites = {
         return ["arena_strings", [count], live * 1000n + removed];
       }),
     ],
-    traps: [["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []]],
+    traps: [
+      ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],
+      ["arena_at_reserved", []], ["arena_at_mut_reserved", []], ["arena_update_reserved", []],
+      ["arena_put_twice", []], ["arena_put_foreign", []],
+      ["arena_dup2_mut", []], ["arena_dup3_mut", []], ["arena_dup4_mut", []],
+    ],
     inspect(ir) {
       const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Arena\.(?:position|contains|get|at)[^\n]*\{([\s\S]*?)^\}/gm)];
       assert.ok(lookups.length > 0);

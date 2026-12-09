@@ -814,7 +814,7 @@ const PRELUDE: &str = "let map = HashMap.insert 1 10 (HashMap.empty())\n\
                        let ordered = Map.insert 1 10 (Map.empty())\n\
                        let hashed = HashSet.insert 1 (HashSet.empty())\n\
                        let sorted = Set.insert 1 (Set.empty())\n\
-                       let arena: Arena<i64> = Arena.empty()\n\
+                       let mut arena: Arena<i64> = Arena.empty()\n\
                        let text = \"hello\"\n\
                        let bytes = u8\"hello\"\n\
                        let matrix = Matrix.of_array 2 2 [1, 2, 3, 4]\n\
@@ -846,7 +846,8 @@ fn the_old_order_of_the_other_modules_is_rejected() {
         "Set.contains (ref sorted) 1",
         "Set.insert sorted 2",
         "Set.remove sorted 1",
-        "Arena.insert arena 5",
+        "Arena.insert (ref mut arena) 5",
+        "Arena.insert_owned arena 5",
         "String.slice (ref text) 1 3",
         "String.sub (ref text) 1 2",
         "String.decode_at (ref text) 0",
@@ -901,7 +902,8 @@ fn the_new_order_of_the_other_modules_type_checks() {
         "Set.contains 1 (ref sorted)",
         "Set.insert 2 sorted",
         "Set.remove 1 sorted",
-        "Arena.insert 5 arena",
+        "Arena.insert 5 (ref mut arena)",
+        "Arena.insert_owned 5 arena",
         "String.slice 1 3 (ref text)",
         "String.sub 1 2 (ref text)",
         "String.decode_at 0 (ref text)",
@@ -957,7 +959,8 @@ fn pipelines_pass_the_other_subjects_on() {
         "let set = Set.empty() |> Set.insert 3 |> Set.insert 1 |> Set.remove 3\nSet.length (ref set)",
         "let set = HashSet.empty() |> HashSet.insert 3 |> HashSet.insert 1 |> HashSet.remove 3\nHashSet.length (ref set)",
         "let map = HashMap.insert 1 10 (HashMap.empty())\nmap |> HashMap.get 1",
-        "let pair = Arena.empty() |> Arena.insert 7\nmatch pair with\n| (arena, handle) ->\n    let bumped = arena |> Arena.update handle (\\x -> x + 1)\n    Arena.length (ref bumped)",
+        "let pair = Arena.empty() |> Arena.insert_owned 7\nmatch pair with\n| (arena, handle) ->\n    let bumped = arena |> Arena.update_owned handle (\\x -> x + 1)\n    Arena.length (ref bumped)",
+        "let mut arena: Arena<i64> = Arena.empty()\nlet handle = ref mut arena |> Arena.insert 7\nref mut arena |> Arena.update handle (\\x -> x + 1)\nArena.length (ref arena)",
         "let text = \"hello world\"\nlet word = text |> String.sub 6 5\nMaybe.get word",
         "let text = \"ab\"\ntext |> String.repeat 3",
         "let bytes = u8\"hello\"\nlet part = bytes |> Utf8String.slice 1 3\nMaybe.get part",
