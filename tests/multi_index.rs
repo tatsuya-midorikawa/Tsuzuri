@@ -410,7 +410,7 @@ fn allocation_counts_and_resolve_sel_edge_cases_run_cleanly() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"alloc-and-sel\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"alloc-and-sel\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(

@@ -3,7 +3,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tsuzuri::guide;
-use tsuzuri::syntax::Edition;
 
 const CHAPTERS: [&str; 4] = ["language", "ownership", "pitfalls", "workflow"];
 
@@ -65,57 +64,9 @@ fn tsuzuri(arguments: &[&str]) -> (i32, String, String) {
     tsuzuri_in(arguments, None)
 }
 
-fn editions() -> Vec<String> {
-    Edition::SUPPORTED.iter().map(ToString::to_string).collect()
-}
-
-fn matches_edition_spec(spec: &str, edition: &str) -> bool {
-    if let Some(min) = spec.strip_prefix(">=") {
-        edition.parse::<u16>().unwrap() >= min.parse::<u16>().unwrap()
-    } else {
-        spec == edition
-    }
-}
-
-fn matching_editions(spec: Option<String>) -> Vec<String> {
-    match spec {
-        None => editions(),
-        Some(spec) => editions()
-            .into_iter()
-            .filter(|edition| matches_edition_spec(&spec, edition))
-            .collect(),
-    }
-}
-
-/// `text` as `edition` shows it: the blocks of other editions and the marker lines removed. A
-/// small reimplementation, so that the expected text does not come from the compiler.
-fn shown(text: &str, edition: &str) -> String {
-    let mut keep = true;
-    let mut output = String::new();
-    for line in text.replace("\r\n", "\n").split_inclusive('\n') {
-        let bare = line.trim_end();
-        if let Some(spec) = bare
-            .strip_prefix("<!--if edition>=")
-            .and_then(|rest| rest.strip_suffix("-->"))
-        {
-            keep = edition.parse::<u16>().unwrap() >= spec.parse::<u16>().unwrap();
-        } else if let Some(year) = bare
-            .strip_prefix("<!--if edition=")
-            .and_then(|rest| rest.strip_suffix("-->"))
-        {
-            keep = year == edition;
-        } else if bare == "<!--endif-->" {
-            keep = true;
-        } else if keep {
-            output.push_str(line);
-        }
-    }
-    output
-}
-
 /// The pitfalls chapter: its generated section is the hint table, one line per hint.
-fn expected_chapter(name: &str, edition: &str) -> String {
-    let text = shown(&repo_text(&repo(&format!("guide/{name}.md"))), edition);
+fn expected_chapter(name: &str) -> String {
+    let text = repo_text(&repo(&format!("guide/{name}.md")));
     let Some(start) = text.find("<!-- generated:pitfalls -->\n") else {
         return text;
     };
@@ -134,15 +85,11 @@ fn expected_chapter(name: &str, edition: &str) -> String {
     )
 }
 
-fn latest() -> String {
-    Edition::LATEST.to_string()
-}
-
 #[test]
 fn the_guide_prints_level_zero_by_default() {
     let (status, stdout, stderr) = tsuzuri(&["guide"]);
     assert_eq!((status, stderr.as_str()), (0, ""));
-    assert_eq!(stdout, shown(&repo_text(&repo("guide/card.md")), &latest()));
+    assert_eq!(stdout, repo_text(&repo("guide/card.md")));
 }
 
 #[test]
@@ -154,10 +101,7 @@ fn level_zero_and_the_card_topic_are_the_same() {
 
 #[test]
 fn level_one_joins_the_chapters() {
-    let expected: Vec<String> = CHAPTERS
-        .iter()
-        .map(|name| expected_chapter(name, &latest()))
-        .collect();
+    let expected: Vec<String> = CHAPTERS.iter().map(|name| expected_chapter(name)).collect();
     let (status, stdout, _) = tsuzuri(&["guide", "--level", "1"]);
     assert_eq!(status, 0);
     assert_eq!(stdout, expected.join("\n"));
@@ -165,12 +109,10 @@ fn level_one_joins_the_chapters() {
 
 #[test]
 fn every_topic_prints_its_file() {
-    for edition in editions() {
-        for name in CHAPTERS {
-            let (status, stdout, _) = tsuzuri(&["guide", "--topic", name, "--edition", &edition]);
-            assert_eq!(status, 0, "{name}");
-            assert_eq!(stdout, expected_chapter(name, &edition), "{name} {edition}");
-        }
+    for name in CHAPTERS {
+        let (status, stdout, _) = tsuzuri(&["guide", "--topic", name]);
+        assert_eq!(status, 0, "{name}");
+        assert_eq!(stdout, expected_chapter(name), "{name}");
     }
 }
 
@@ -198,9 +140,9 @@ fn list_names_every_topic() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let name = fields[0];
         let text = if name == "card" {
-            shown(&repo_text(&repo("guide/card.md")), &latest())
+            repo_text(&repo("guide/card.md"))
         } else {
-            expected_chapter(name, &latest())
+            expected_chapter(name)
         };
         assert_eq!(
             fields[1],
@@ -225,15 +167,15 @@ fn json_output_has_the_documented_keys() {
     assert_eq!(stdout.lines().count(), 1);
     assert!(
         stdout.starts_with(&format!(
-            "{{\"schema\":\"tz-guide/1\",\"compiler\":\"{}\",\"edition\":\"{}\",\"level\":0,\"topic\":\"card\",\"title\":\"",
-            env!("CARGO_PKG_VERSION"),
-            latest()
+            "{{\"schema\":\"tz-guide/1\",\"compiler\":\"{}\",\"level\":0,\"topic\":\"card\",\"title\":\"",
+            env!("CARGO_PKG_VERSION")
         )),
         "{stdout}"
     );
     let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(value.get("edition").is_none(), "{stdout}");
     let text = value["text"].as_str().unwrap();
-    assert_eq!(text, shown(&repo_text(&repo("guide/card.md")), &latest()));
+    assert_eq!(text, repo_text(&repo("guide/card.md")));
     assert_eq!(value["chars"], text.chars().count());
     let (_, level_one, _) = tsuzuri(&["guide", "--level", "1", "--json"]);
     assert!(
@@ -267,8 +209,8 @@ fn bad_arguments_are_rejected_with_e2000() {
             "--level specified more than once",
         ),
         (
-            &["guide", "--edition", "2030"],
-            "unsupported edition '2030'",
+            &["guide", "--edition", "2028"],
+            "unknown option '--edition' for guide",
         ),
         (&["guide", "std", "Nope"], "unknown std module 'Nope'"),
     ];
@@ -297,18 +239,14 @@ fn bad_arguments_are_rejected_with_e2000() {
 
 #[test]
 fn guide_sizes_stay_within_the_limits() {
-    for edition in editions() {
-        let card = shown(&repo_text(&repo("guide/card.md")), &edition);
-        assert!(card.chars().count() <= guide::LIMIT_L0, "card in {edition}");
-        for (name, limit) in guide::CHAPTER_LIMITS {
-            let text = expected_chapter(name, &edition);
-            assert!(text.chars().count() <= *limit, "{name} in {edition}");
-        }
-        let level_one = guide::render(&guide::Action::Level(1), Edition::parse(&edition).unwrap())
-            .unwrap()
-            .text;
-        assert!(level_one.chars().count() <= guide::LIMIT_L1, "{edition}");
+    let card = repo_text(&repo("guide/card.md"));
+    assert!(card.chars().count() <= guide::LIMIT_L0, "card");
+    for (name, limit) in guide::CHAPTER_LIMITS {
+        let text = expected_chapter(name);
+        assert!(text.chars().count() <= *limit, "{name}");
     }
+    let level_one = guide::render(&guide::Action::Level(1)).unwrap().text;
+    assert!(level_one.chars().count() <= guide::LIMIT_L1);
     for entry in std::fs::read_dir(repo("guide")).unwrap() {
         let path = entry.unwrap().path();
         let text = repo_text(&path);
@@ -320,33 +258,20 @@ fn guide_sizes_stay_within_the_limits() {
     }
 }
 
-/// The files of one example project, by (edition, project).
-type Projects = std::collections::BTreeMap<(Option<String>, String), Vec<(String, String)>>;
+/// The files of one example project, by project name.
+type Projects = std::collections::BTreeMap<String, Vec<(String, String)>>;
 
-/// One entry of the pitfall table: (id, snippet, codes, edition, source).
-type Pitfall = (String, String, Vec<String>, Option<String>, String);
+/// One entry of the pitfall table: (id, snippet, codes, source).
+type Pitfall = (String, String, Vec<String>, String);
 
-/// The ```tsuzuri fences of a guide file as (project, file, text), with the edition each is in.
-fn examples(text: &str) -> Vec<(Option<String>, String, String, String)> {
+/// The ```tsuzuri fences of a guide file as (project, file, text).
+fn examples(text: &str) -> Vec<(String, String, String)> {
     let mut found = Vec::new();
-    let mut edition = None;
     let mut open: Option<(String, String, String)> = None;
     let mut block = 0;
     for line in text.lines() {
         if open.is_none() {
-            if let Some(year) = line
-                .strip_prefix("<!--if edition>=")
-                .and_then(|rest| rest.strip_suffix("-->"))
-            {
-                edition = Some(format!(">={year}"));
-            } else if let Some(year) = line
-                .strip_prefix("<!--if edition=")
-                .and_then(|rest| rest.strip_suffix("-->"))
-            {
-                edition = Some(year.to_owned());
-            } else if line == "<!--endif-->" {
-                edition = None;
-            } else if let Some(options) = line.strip_prefix("```tsuzuri") {
+            if let Some(options) = line.strip_prefix("```tsuzuri") {
                 block += 1;
                 let (mut project, mut file) = (format!("block-{block}"), "Main.tz".to_owned());
                 for option in options.split_whitespace() {
@@ -362,7 +287,7 @@ fn examples(text: &str) -> Vec<(Option<String>, String, String, String)> {
             }
         } else if line == "```" {
             let (project, file, body) = open.take().unwrap();
-            found.push((edition.clone(), project, file, body));
+            found.push((project, file, body));
         } else if let Some((_, _, body)) = &mut open {
             body.push_str(line);
             body.push('\n');
@@ -371,9 +296,7 @@ fn examples(text: &str) -> Vec<(Option<String>, String, String, String)> {
     found
 }
 
-fn manifest(edition: &str) -> String {
-    format!("[package]\nname = \"g\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n")
-}
+const MANIFEST: &str = "[package]\nname = \"g\"\nversion = \"0.1.0\"\n";
 
 #[test]
 fn the_guide_examples_type_check() {
@@ -382,27 +305,21 @@ fn the_guide_examples_type_check() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let mut projects = Projects::new();
-        for (edition, project, file, body) in examples(&repo_text(&path)) {
-            projects
-                .entry((edition, project))
-                .or_default()
-                .push((file, body));
+        for (project, file, body) in examples(&repo_text(&path)) {
+            projects.entry(project).or_default().push((file, body));
         }
         if name == "card.md" {
             card_examples = projects.len();
         }
-        for ((edition, project), files) in projects {
-            for edition in matching_editions(edition) {
-                let mut all: Vec<(&str, &str)> = files
-                    .iter()
-                    .map(|(file, body)| (file.as_str(), body.as_str()))
-                    .collect();
-                let manifest = manifest(&edition);
-                all.push(("Tsuzuri.toml", &manifest));
-                let directory = root("example", &all);
-                let (status, _, stderr) = tsuzuri_in(&["check", directory.to_str().unwrap()], None);
-                assert_eq!(status, 0, "{name} {project} {edition}: {stderr}");
-            }
+        for (project, files) in projects {
+            let mut all: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(file, body)| (file.as_str(), body.as_str()))
+                .collect();
+            all.push(("Tsuzuri.toml", MANIFEST));
+            let directory = root("example", &all);
+            let (status, _, stderr) = tsuzuri_in(&["check", directory.to_str().unwrap()], None);
+            assert_eq!(status, 0, "{name} {project}: {stderr}");
         }
     }
     assert!(card_examples >= 2);
@@ -440,23 +357,18 @@ fn the_guide_names_only_existing_subcommands() {
     }
 }
 
-/// The entries of the pitfall table: (id, snippet, codes, edition, source).
+/// The entries of the pitfall table: (id, snippet, codes, source).
 fn pitfalls() -> Vec<Pitfall> {
     let text = repo_text(&repo("tests/fixtures/guide/pitfalls.txt"));
     let mut entries = Vec::new();
     for part in text.split("\n## ").skip(1) {
         let (header, source) = part.split_once('\n').unwrap();
-        let (left, right) = header.split_once(" => ").unwrap();
+        let (left, codes) = header.split_once(" => ").unwrap();
         let (id, snippet) = left.split_once(' ').unwrap();
-        let (codes, edition) = match right.split_once(" @") {
-            Some((codes, edition)) => (codes, Some(edition.to_owned())),
-            None => (right, None),
-        };
         entries.push((
             id.to_owned(),
             snippet.to_owned(),
             codes.split(',').map(str::to_owned).collect(),
-            edition,
             source.to_owned(),
         ));
     }
@@ -466,45 +378,42 @@ fn pitfalls() -> Vec<Pitfall> {
 #[test]
 fn pitfall_claims_hold_and_appear_in_the_card() {
     let entries = pitfalls();
-    assert!(entries.len() >= 25);
-    for (id, snippet, codes, edition, source) in entries {
-        for edition in matching_editions(edition) {
-            let sources: Vec<String> = if source.contains("{word}") {
-                snippet
-                    .split(' ')
-                    .map(|word| source.replace("{word}", word))
-                    .collect()
-            } else {
-                vec![source.clone()]
-            };
-            for source in sources {
-                let manifest = manifest(&edition);
-                let directory = root(
-                    "pitfall",
-                    &[("Main.tz", &source), ("Tsuzuri.toml", &manifest)],
-                );
-                let (_, _, stderr) =
-                    tsuzuri_in(&["check", directory.to_str().unwrap(), "--json"], None);
-                let first = stderr
-                    .lines()
-                    .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .unwrap_or_else(|| panic!("{id} {edition}: no diagnostic"));
-                assert!(
-                    codes.iter().any(|code| first["code"] == code.as_str()),
-                    "{id} in {edition}: {first}"
-                );
-            }
-            let texts = [
-                shown(&repo_text(&repo("guide/card.md")), &edition),
-                shown(&repo_text(&repo("guide/pitfalls.md")), &edition),
-            ];
+    assert!(entries.len() >= 23);
+    let texts = [
+        repo_text(&repo("guide/card.md")),
+        repo_text(&repo("guide/pitfalls.md")),
+    ];
+    for (id, snippet, codes, source) in entries {
+        let sources: Vec<String> = if source.contains("{word}") {
+            snippet
+                .split(' ')
+                .map(|word| source.replace("{word}", word))
+                .collect()
+        } else {
+            vec![source]
+        };
+        for source in sources {
+            let directory = root(
+                "pitfall",
+                &[("Main.tz", &source), ("Tsuzuri.toml", MANIFEST)],
+            );
+            let (_, _, stderr) =
+                tsuzuri_in(&["check", directory.to_str().unwrap(), "--json"], None);
+            let first = stderr
+                .lines()
+                .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .unwrap_or_else(|| panic!("{id}: no diagnostic"));
             assert!(
-                texts.iter().flat_map(|text| text.lines()).any(|line| {
-                    line.contains(&snippet) && codes.iter().all(|code| line.contains(code.as_str()))
-                }),
-                "{id}: no line of the guide in {edition} holds '{snippet}' and {codes:?}"
+                codes.iter().any(|code| first["code"] == code.as_str()),
+                "{id}: {first}"
             );
         }
+        assert!(
+            texts.iter().flat_map(|text| text.lines()).any(|line| {
+                line.contains(&snippet) && codes.iter().all(|code| line.contains(code.as_str()))
+            }),
+            "{id}: no line of the guide holds '{snippet}' and {codes:?}"
+        );
     }
 }
 
@@ -550,19 +459,16 @@ fn the_checker_rejects_a_broken_example() {
 }
 
 #[test]
-fn the_checker_checks_the_project_of_each_edition_block() {
-    let fixture = repo_text(&repo("tests/fixtures/guide_editions/card.md"));
-    // A Windows checkout with core.autocrlf has CRLF line endings.
-    let crlf = root("crlf", &[("card.md", &fixture.replace('\n', "\r\n"))]);
-    for directory in [repo("tests/fixtures/guide_editions"), crlf] {
-        let Some(output) = check_guide(&directory) else {
-            return;
-        };
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(output.status.success(), "{stderr}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains("Guide: 3 checked examples"), "{stdout}");
-    }
+fn the_checker_rejects_edition_blocks() {
+    let Some(output) = check_guide(&repo("tests/fixtures/guide_editions")) else {
+        return;
+    };
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("edition blocks are no longer supported"),
+        "{stderr}"
+    );
 }
 
 const MAIN_TZ: &str = "namespace Acme::Try\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n";
@@ -592,12 +498,11 @@ fn new_writes_the_agent_files() {
     let values = guide::Values {
         name: "try",
         namespace: "Acme::Try",
-        edition: Edition::LATEST,
         version: env!("CARGO_PKG_VERSION"),
     };
     assert_eq!(agents, guide::agents_md(&values));
     assert_eq!(read(&directory.join("llms.txt")), guide::llms_txt(&values));
-    assert!(agents.contains("Acme::Try") && agents.contains(&latest()) && !agents.contains("{{"));
+    assert!(agents.contains("Acme::Try") && !agents.contains("{{"));
 }
 
 #[test]
@@ -614,10 +519,7 @@ fn new_without_agent_files_keeps_the_old_output() {
     assert_eq!(read(&directory.join(".gitignore")), ".tsuzuri/\ntarget/\n");
     assert_eq!(
         read(&directory.join("Tsuzuri.toml")),
-        format!(
-            "[package]\nname = \"try\"\nversion = \"0.1.0\"\nedition = \"{}\"\nnamespace = \"Acme::Try\"\n",
-            latest()
-        )
+        "[package]\nname = \"try\"\nversion = \"0.1.0\"\nnamespace = \"Acme::Try\"\n"
     );
     assert!(!directory.join("AGENTS.md").exists() && !directory.join("llms.txt").exists());
     let (status, _, stderr) = tsuzuri_in(
@@ -630,20 +532,17 @@ fn new_without_agent_files_keeps_the_old_output() {
 
 #[test]
 fn rendered_templates_stay_within_the_limits() {
-    for edition in Edition::SUPPORTED {
-        let values = guide::Values {
-            name: "hello-world",
-            namespace: "HelloWorld",
-            edition: *edition,
-            version: "0.1.0",
-        };
-        let agents = guide::agents_md(&values);
-        let llms = guide::llms_txt(&values);
-        assert!(agents.chars().count() <= guide::LIMIT_AGENTS, "{edition}");
-        assert!(llms.chars().count() <= guide::LIMIT_LLMS, "{edition}");
-        for text in [&agents, &llms] {
-            assert!(!text.contains("{{") && text.is_ascii() && !text.contains("<!--"));
-        }
+    let values = guide::Values {
+        name: "hello-world",
+        namespace: "HelloWorld",
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let agents = guide::agents_md(&values);
+    let llms = guide::llms_txt(&values);
+    assert!(agents.chars().count() <= guide::LIMIT_AGENTS);
+    assert!(llms.chars().count() <= guide::LIMIT_LLMS);
+    for text in [&agents, &llms] {
+        assert!(!text.contains("{{") && text.is_ascii() && !text.contains("<!--"));
     }
     assert!(guide::AGENTS_TEMPLATE.chars().count() <= guide::LIMIT_AGENTS);
     assert!(guide::LLMS_TEMPLATE.chars().count() <= guide::LIMIT_LLMS);
@@ -794,57 +693,26 @@ fn guide_std_is_deterministic_and_unknown_modules_fail() {
 }
 
 #[test]
-fn guide_std_follows_the_edition() {
+fn guide_std_shows_borrowing_and_owned_entries() {
     let line = |text: &str, name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(&format!("{name} :: ")))
             .unwrap_or_else(|| panic!("{name} is missing"))
             .to_owned()
     };
-    let (_, old, _) = tsuzuri(&["guide", "std", "Vec", "--edition", "2026"]);
-    let (_, new, _) = tsuzuri(&["guide", "std", "Vec", "--edition", "2027"]);
-    // The owning name keeps the legacy contract in every edition; in 2027 the plain name is the
-    // borrowing entry point.
-    assert_eq!(line(&old, "Vec.push"), line(&old, "Vec.push_owned"));
-    assert_eq!(line(&new, "Vec.push_owned"), line(&old, "Vec.push"));
-    assert_eq!(line(&new, "Vec.push"), line(&new, "Vec.push_mut"));
-    assert!(line(&new, "Vec.push").ends_with("-> unit"));
+    let (_, vec_page, _) = tsuzuri(&["guide", "std", "Vec"]);
+    assert_eq!(line(&vec_page, "Vec.push"), line(&vec_page, "Vec.push_mut"));
+    assert!(line(&vec_page, "Vec.push").ends_with("-> unit"));
+    assert!(line(&vec_page, "Vec.push_owned").ends_with("-> Vec<'a>"));
 }
 
 #[test]
-fn guide_edition_flag_selects_the_edition() {
-    assert_eq!(
-        tsuzuri(&["guide", "--edition", &latest()]).1,
-        tsuzuri(&["guide"]).1
-    );
-    for edition in editions() {
-        let (status, stdout, _) = tsuzuri(&["guide", "--edition", &edition]);
-        assert_eq!(status, 0);
-        assert_eq!(stdout, shown(&repo_text(&repo("guide/card.md")), &edition));
-    }
-    // The edition of the project in the working directory.
-    let project = root("edition", &[("Tsuzuri.toml", &manifest("2026"))]);
-    assert_eq!(
-        tsuzuri_in(&["guide"], Some(&project)).1,
-        shown(&repo_text(&repo("guide/card.md")), "2026")
-    );
-    let (status, _, stderr) = tsuzuri(&["guide", "--edition", "2030"]);
-    assert_eq!(status, 2);
-    assert!(stderr.contains(&format!(
-        "supported editions: {}",
-        Edition::supported_names()
-    )));
-}
-
-#[test]
-fn every_guide_file_filters_for_every_supported_edition() {
+fn every_guide_file_expands_without_html_comments() {
     for entry in std::fs::read_dir(repo("guide")).unwrap() {
         let path = entry.unwrap().path();
         let text = repo_text(&path);
-        for edition in Edition::SUPPORTED {
-            let prepared = guide::prepare(&text, *edition)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            assert!(!prepared.contains("<!--"), "{}", path.display());
-        }
+        let prepared =
+            guide::prepare(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert!(!prepared.contains("<!--"), "{}", path.display());
     }
 }

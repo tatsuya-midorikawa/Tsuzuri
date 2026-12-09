@@ -2918,34 +2918,10 @@ fn read_open_source(path: &Path) -> Result<String, Diagnostic> {
     Ok(source)
 }
 
-/// The edition that `tsuzuri fmt` reads `input` with: the `edition` of the `Tsuzuri.toml` in
-/// the input directory, or in the parent directory of an input file, and the latest edition
-/// without one. It does not search upward, as the root of a file input is its parent.
-fn format_edition(input: &Path, directory_input: bool) -> Result<Edition, SourceError> {
-    let directory = if directory_input {
-        input
-    } else {
-        input
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-    };
-    let manifest = directory.join("Tsuzuri.toml");
-    match fs::symlink_metadata(&manifest) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Edition::LATEST),
-        Err(error) => Err(SourceError::new(
-            &manifest,
-            io_error("inspect package manifest", &manifest, error),
-        )),
-        Ok(_) => read_manifest(&manifest).map(|(_, manifest)| manifest.edition),
-    }
-}
-
 pub fn format_sources(input: &Path, check_only: bool) -> Result<Vec<PathBuf>, SourceError> {
     let metadata = fs::symlink_metadata(input).map_err(|error| {
         SourceError::new(input, io_error("inspect formatting input", input, error))
     })?;
-    let edition = format_edition(input, metadata.is_dir())?;
     let mut paths = if metadata.is_dir() {
         fs::read_dir(input)
             .map_err(|error| {
@@ -2979,7 +2955,7 @@ pub fn format_sources(input: &Path, check_only: bool) -> Result<Vec<PathBuf>, So
                 &path.to_string_lossy(),
                 &source,
                 kind,
-                edition,
+                Edition::LATEST,
             )?;
             Ok::<_, Diagnostic>((source, result))
         })()

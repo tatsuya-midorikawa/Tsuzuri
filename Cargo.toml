@@ -15,7 +15,7 @@ all = "warn"
 
 [package]
 name = "tsuzuri"
-version = "0.1.0"
+version = "2026.12.10"
 edition = "2024"
 rust-version = "1.85"
 autotests = false

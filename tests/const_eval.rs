@@ -418,7 +418,7 @@ fn native_and_wasm_dfa_zero_alloc_drop_safety_and_concurrency() {
     let wasm_dir = dir.join("wasm");
     std::fs::create_dir_all(&native_dir).unwrap();
     std::fs::create_dir_all(&wasm_dir).unwrap();
-    let manifest = "[package]\nname = \"d26-e2e\"\nversion = \"0.1.0\"\nedition = \"2028\"\n";
+    let manifest = "[package]\nname = \"d26-e2e\"\nversion = \"0.1.0\"\n";
     std::fs::write(native_dir.join("Tsuzuri.toml"), manifest).unwrap();
     std::fs::write(wasm_dir.join("Tsuzuri.toml"), manifest).unwrap();
 

@@ -197,13 +197,7 @@ pub fn project_identity(project: &Project) -> (String, Option<String>, String) {
             })
             .unwrap_or_else(|| "project".to_owned()),
     };
-    let edition = match &manifest {
-        Some(manifest) => manifest.edition.to_string(),
-        None => project.sources.get(project.root).map_or_else(
-            || crate::syntax::Edition::LATEST.to_string(),
-            |source| source.edition.to_string(),
-        ),
-    };
+    let edition = crate::syntax::Edition::LATEST.to_string();
     (name, manifest.map(|manifest| manifest.version), edition)
 }
 

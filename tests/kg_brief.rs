@@ -103,7 +103,7 @@ fn data(
 ) -> KgData {
     let manifest = Manifest {
         schema: "tz-kg/1".into(),
-        compiler: "tsuzuri 0.1.0".into(),
+        compiler: format!("tsuzuri {}", env!("CARGO_PKG_VERSION")),
         edition: edition.into(),
         project: project.into(),
         version: version.map(str::to_owned),
@@ -459,7 +459,7 @@ fn kg_build_verify_clean_export_round_trip() {
     let output = tsuzuri(&root, &["kg", "verify"]);
     assert_eq!(
         stdout(&output),
-        "kg: ok (14 nodes, 19 files, source 865aacef0120)\n",
+        "kg: ok (14 nodes, 19 files, source e6ca80fbf1eb)\n",
         "{}",
         stderr(&output)
     );

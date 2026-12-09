@@ -54,12 +54,12 @@ function mutation(name, mutate) {
 // These numbers are the independent shell totals in appendix D, not harness output. A22 wrote the
 // shop corpus's `for` range as `0 ..= n` (one character more), which adds 1 to A-05, F-02 and F-03.
 const GOLD = {
-  "A-05": [[1049, 2, 263], [107, 1, 27]],
+  "A-05": [[1053, 2, 264], [107, 1, 27]],
   "B-05": [[2567, 3, 642], [2567, 3, 642]],
   "B-06": [[1248, 2, 312], [478, 1, 120]],
   "F-01": [[3611, 8, 903], [2381, 6, 596]],
-  "F-02": [[8883, 16, 2221], [7653, 14, 1914]],
-  "F-03": [[6363, 12, 1591], [5903, 11, 1476]],
+  "F-02": [[8887, 16, 2222], [7657, 14, 1915]],
+  "F-03": [[6367, 12, 1592], [5907, 11, 1477]],
   "F-04": [[4320, 7, 1080], [3860, 6, 965]],
   "F-05": [[2708, 3, 677], [358, 1, 90]],
   "F-06": [[4772, 9, 1193], [4312, 8, 1078]],
@@ -343,7 +343,7 @@ test("report_publish_updates_the_document", () => {
 test("diag_corpus_reports_the_expected_first_diagnostic", () => {
   for (const t of tasks.filter((t) => t.type === "diagnostic")) {
     const project = copyProject(tree.physical(t.project), join(scratch, `original-${t.id}`));
-    assert.match(readFileSync(join(project, "Tsuzuri.toml"), "utf8"), /edition = "2026"/);
+    assert.doesNotMatch(readFileSync(join(project, "Tsuzuri.toml"), "utf8"), /edition\s*=/);
     const d = firstError(new Agent(new Tree(project),compiler).check(project));
     assert.equal(d.path, "./Main.tz");
     assert.deepEqual([d.code,d.span.line],[t.expect.code,t.expect.line]);

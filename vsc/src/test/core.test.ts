@@ -648,9 +648,10 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 	assert.ok(affectsRoot('/w/app', '/w/app/x\\.scratch/Main.tz', 'linux'));
 	assert.ok(affectsPackage('/w/app', '/w/app/x\\.scratch/Main.tz', dir => packages.has(dir), 'linux'));
 	assert.deepEqual(
-		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0-dev"\nedition = "2028"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", native = true, capabilities = ["stdio", "fs"] } # comment\ngitdep = { git = "https://example.com/r.git", rev = "0123456789abcdef0123456789abcdef01234567" }\n\n[wasm]\nstack-size = "0"\nmax-memory = "64MiB"\n\n[windows]\nsubsystem = "windows"\n\n[macos]\nmin_version = "12.000000"\n'),
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0-dev"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", native = true, capabilities = ["stdio", "fs"] } # comment\ngitdep = { git = "https://example.com/r.git", rev = "0123456789abcdef0123456789abcdef01234567" }\n\n[wasm]\nstack-size = "0"\nmax-memory = "64MiB"\n\n[windows]\nsubsystem = "windows"\n\n[macos]\nmin_version = "12.000000"\n'),
 		['../.deps/lib', '.deps/nested'],
 	);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\nedition = "2028"\n[dependencies]\nlib = { path = ".scratch/lib" }\n'), []);
 	// Invalid dependency declarations (`typo = true`, invalid `rev`, missing `version`, invalid `subsystem`, rooted paths, unknown sections) are rejected.
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib", typo = true }\n'), []);
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n'), []);

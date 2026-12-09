@@ -141,14 +141,37 @@ fn a_guard_that_can_fail_is_a_trap() {
         println!("skipped: z3 not found");
         return;
     }
-    let source = "def positive :: i64 -> i64 = \\x when x > 0 -> x\n\
-                  def f :: i64 -> i64 = \\x ->\n    @ensures \\r -> r == x\n    positive x\n\
+    let legacy_source = "def positive :: i64 -> i64 = \\x when x > 0 -> x\n\
+                         def f :: i64 -> i64 = \\x ->\n    @ensures \\r -> r == x\n    positive x\n";
+    let legacy_module = tsuzuri::analyze(legacy_source).unwrap();
+    let clauses = std::collections::BTreeMap::from([(
+        "Main.f".to_owned(),
+        vec!["@ensures \\r -> r == x".to_owned()],
+    )]);
+    let outcome = tsuzuri::prove::run(
+        &legacy_module,
+        &tsuzuri::prove::ProveOptions {
+            functions: vec!["Main.f".to_owned()],
+            ..Default::default()
+        },
+        &clauses,
+    );
+    assert!(!outcome.proved());
+    assert_eq!(outcome.text(), "counterexample Main.f\n");
+    let diag_msg = &outcome.reports[0].diagnostics[0].message;
+    assert!(
+        diag_msg.contains("'the body' of 'Main.f' can fail: Main.f ")
+            && diag_msg.contains(" traps: pattern mismatch"),
+        "{diag_msg}"
+    );
+
+    let source = "def f :: i64 -> i64 = \\x ->\n    @ensures \\r -> r == x\n    assert (x > 0)\n    x\n\
                   def sign :: bool -> i64 -> i64 = \\b x ->\n    @ensures \\r -> r == 0 || r == x\n    match b with\n    | true -> x\n    | false -> 0\n\
                   def main :: unit -> i32 = \\() -> (f 0) as i32\n";
     let root = project("guard", source);
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"guard\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        "[package]\nname = \"guard\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let (code, stdout, stderr) = prove(&["--function", "Main.f"], &root, None);
@@ -156,7 +179,7 @@ fn a_guard_that_can_fail_is_a_trap() {
     assert_eq!(stdout, "counterexample Main.f\n", "{stderr}");
     assert!(
         stderr.contains("'the body' of 'Main.f' can fail: Main.f ")
-            && stderr.contains(" traps: pattern mismatch"),
+            && stderr.contains(" traps: assertion failed"),
         "{stderr}"
     );
     let (code, stdout, stderr) = prove(&["--function", "Main.sign"], &root, None);
@@ -171,7 +194,7 @@ fn a_guard_that_can_fail_is_a_trap() {
         .output()
         .unwrap();
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains("trap: pattern mismatch"),
+        String::from_utf8_lossy(&run.stderr).contains("trap: assertion failed"),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );

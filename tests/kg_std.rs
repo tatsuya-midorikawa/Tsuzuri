@@ -147,8 +147,8 @@ fn memory_mode_writes_nothing_and_the_project_comes_first() {
     files.put("diag.jsonl", Vec::new());
     let manifest = tsuzuri::kg::manifest::Manifest {
         schema: "tz-kg/1".into(),
-        compiler: "tsuzuri 0.1.0".into(),
-        edition: "2027".into(),
+        compiler: format!("tsuzuri {}", env!("CARGO_PKG_VERSION")),
+        edition: "2028".into(),
         project: "app".into(),
         version: None,
         complete: true,

@@ -44,34 +44,23 @@ impl Parser<'_> {
     }
 
     /// A bare `..` in a slice with an end bound (`ref xs[a..b]`, `ref xs[..b]`): `LegacyBareSliceRange`
-    /// in editions 2026/2027 (fix `..<`), or `BareSliceRangeMeaningChanged` in edition 2028+ (NC17).
+    /// in legacy editions 2026/2027 (fix `..<`).
     #[inline(never)]
     pub(super) fn record_slice_range(&mut self, span: Span, range: &RangeKey) {
-        if range.end.is_none() {
+        if range.end.is_none() || self.edition.range_family() {
             return;
         }
-        if self.edition.range_family() {
-            self.push_noncanonical(Noncanonical {
-                kind: NoncanonicalKind::BareSliceRangeMeaningChanged,
+        self.push_noncanonical(Noncanonical {
+            kind: NoncanonicalKind::LegacyBareSliceRange,
+            span,
+            spelling: "..".into(),
+            canonical: "..<".into(),
+            level: FixLevel::Certain,
+            edits: vec![TextEdit {
                 span,
-                spelling: "..".into(),
-                canonical: "..=".into(),
-                level: FixLevel::Unavailable,
-                edits: Vec::new(),
-            });
-        } else {
-            self.push_noncanonical(Noncanonical {
-                kind: NoncanonicalKind::LegacyBareSliceRange,
-                span,
-                spelling: "..".into(),
-                canonical: "..<".into(),
-                level: FixLevel::Certain,
-                edits: vec![TextEdit {
-                    span,
-                    text: "..<".into(),
-                }],
-            });
-        }
+                text: "..<".into(),
+            }],
+        });
     }
 
     /// A numeric literal with a short suffix (`86uy`): the type name says the same.

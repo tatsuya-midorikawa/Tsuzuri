@@ -116,7 +116,6 @@ pub struct Options {
 pub struct Warnings {
     pub deny: bool,
     pub implicit_copy: bool,
-    pub canonical: bool,
     pub untrusted_extern: bool,
     pub unwrap: bool,
 }
@@ -676,19 +675,6 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
         .sources
         .iter()
         .any(|source| source.origin == ModuleOrigin::User);
-    // A project without a manifest reads its sources in the edition that `--edition` chose (A22);
-    // the example's project is loaded again, so it gets the same edition.
-    let edition = project
-        .root_package
-        .is_none()
-        .then(|| {
-            project
-                .sources
-                .iter()
-                .find(|source| source.origin == ModuleOrigin::User)
-                .map(|source| source.edition)
-        })
-        .flatten();
     let workers = crate::parallel::Parallelism::command_line().workers(runnable.len(), 1);
     let mut notices = std::collections::BTreeSet::new();
     crate::parallel::ordered_for_each(
@@ -696,7 +682,7 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
         workers,
         1,
         None,
-        |item| run_one(input, runnable[item], options, std_mode, edition),
+        |item| run_one(input, runnable[item], options, std_mode),
         |_, item| {
             let (result, messages) = item.get();
             notices.extend(messages);
@@ -717,25 +703,14 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
 
 /// The project that runs one example: the package with `Main.tz` replaced, or `Main.tz` alone
 /// with the std modules that it names.
-fn example_project(
-    input: &Path,
-    program: &str,
-    std_mode: bool,
-    edition: Option<Edition>,
-) -> Result<Project, Diagnostic> {
+fn example_project(input: &Path, program: &str, std_mode: bool) -> Result<Project, Diagnostic> {
     if std_mode {
         Ok(Project::single_main(
             PathBuf::from("<doctest>").join("Main.tz"),
             program.to_owned(),
         ))
     } else {
-        let project = Project::for_doc_example(input, program).map_err(|error| error.diagnostic)?;
-        match edition {
-            Some(edition) => project
-                .with_edition(edition)
-                .map_err(|error| error.diagnostic),
-            None => Ok(project),
-        }
+        Project::for_doc_example(input, program).map_err(|error| error.diagnostic)
     }
 }
 
@@ -748,9 +723,6 @@ fn example_warnings(
     let mut warnings = module.warnings.clone();
     if settings.implicit_copy {
         warnings.extend(crate::copies::warnings(module));
-    }
-    if settings.canonical {
-        warnings.extend(crate::canonical::warnings(module));
     }
     if settings.untrusted_extern {
         warnings.extend(built.untrusted_extern_warnings(module)?);
@@ -766,14 +738,13 @@ fn run_one(
     example: &Example,
     options: &Options,
     std_mode: bool,
-    edition: Option<Edition>,
 ) -> (ExampleResult, Vec<String>) {
     let started = Instant::now();
     let mut messages = Vec::new();
     let mut output = String::new();
     let mut overflow = Vec::new();
     let failure = (|| -> Option<String> {
-        let built = match example_project(input, &example.program, std_mode, edition) {
+        let built = match example_project(input, &example.program, std_mode) {
             Ok(built) => built,
             Err(error) => return Some(format!("{}: {}", error.code, error.message)),
         };

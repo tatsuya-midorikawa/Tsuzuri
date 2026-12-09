@@ -65,7 +65,7 @@ Usage:
                     [--profile-generate DIR|--profile-use PATH] [--emit-relocs] [--bolt-use PATH] [--json]
   tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
   tsuzuri script [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--json] FILE [arguments...]
-  tsuzuri new directory [--namespace NAME] [--edition 2026|2027|2028] [--no-agent-files]
+  tsuzuri new directory [--namespace NAME] [--no-agent-files]
   tsuzuri fetch directory [--json]
   tsuzuri publish directory --git URL --rev COMMIT [--json]
   tsuzuri api-diff old new [--effective] [--json]
@@ -92,13 +92,12 @@ Usage:
   tsuzuri kg impact (--git REV | --from PATH [--to PATH]) [--path PATH] [--kg-dir DIR] [--no-refresh] [--json]
   tsuzuri kg diagram module|types|calls|ownership|concurrency|layout|transitions [ID] [--format mermaid|dot]
                              [--max-nodes N] [--depth N] [--path PATH] [--kg-dir DIR] [--no-refresh] [--json]
-  tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json] [--edition YEAR]
+  tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]
   tsuzuri guide std [MODULE] [--json]
   tsuzuri guide --agents [DIR] | --llms-txt [DIR]
   tsuzuri explain TARGET [--json]
   tsuzuri explain --catalog [--json]
   tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] source.tz|source.tt|source.tc|directory
-  tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] input
   tsuzuri bindgen header.h -o Module.tz [--include-dir DIR]... [--buffer F:P:L]...
                     [--consume F:P]... [--nonnull F:T]... [--json]
   tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
@@ -321,9 +320,6 @@ Build options:
                          not cut into units) writes OUTPUT.dwarf as it does without the option
     --deny-warnings        Fail check/build/run before code generation on warnings
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
-    --warn canonical       Report W1007 at spellings that have a canonical form, with their rewrites
-    --edition 2026|2027|2028
-                         Read the sources of a project without a Tsuzuri.toml with this edition
     --warn untrusted-extern
                          Report W1010 at extern functions that are used but not marked '@trusted'
     --warn unwrap          Report W1011 at Maybe.get, Result.get, and Result.get_error in root code
@@ -477,8 +473,6 @@ struct Arguments {
     json: bool,
     deny_warnings: bool,
     warn_implicit_copy: bool,
-    /// A22: report W1007 at the root package's noncanonical spellings.
-    warn_canonical: bool,
     /// E15: report W1010 at the root package's used extern functions without `@trusted`.
     warn_untrusted_extern: bool,
     /// NS05: report W1011 at root-package uses of `Maybe.get`, `Result.get`, and `Result.get_error`.
@@ -499,8 +493,6 @@ struct Arguments {
     test_seed: Option<u64>,
     /// `--contracts off|check|test|prove` (A21); `None` takes the command's default.
     contracts: Option<ContractMode>,
-    /// A22 `--edition`: the edition of the root sources of a project without a manifest.
-    edition: Option<tsuzuri::syntax::Edition>,
     /// `--prove-timeout` and `--function` of `--contracts prove` (A21 Phase 5).
     prove: tsuzuri::prove::ProveOptions,
     /// `--no-server`: `check` and `build` run in this process even where a build server runs.
@@ -542,7 +534,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             json: false,
             deny_warnings: false,
             warn_implicit_copy: false,
-            warn_canonical: false,
             warn_untrusted_extern: false,
             warn_unwrap: false,
             report_parallel: false,
@@ -555,7 +546,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             bench_allocs: false,
             test_seed: None,
             contracts: None,
-            edition: None,
             prove: Default::default(),
             no_server: false,
             kg: Default::default(),
@@ -609,7 +599,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut deny_warnings = false;
     let mut warn_implicit_copy = false;
     let mut warn_untrusted_extern = false;
-    let mut warn_canonical = false;
     let mut warn_unwrap = false;
     let mut report_parallel = false;
     let mut format_check = false;
@@ -621,7 +610,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut bench_allocs = false;
     let mut test_seed = None;
     let mut contracts: Option<ContractMode> = None;
-    let mut edition = None;
     let mut prove = tsuzuri::prove::ProveOptions::default();
     let mut prove_timeout_given = false;
     let mut debug_output = false;
@@ -763,7 +751,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     position += 1;
                     let flag = match name.to_str() {
                         Some("implicit-copy") => &mut warn_implicit_copy,
-                        Some("canonical") => &mut warn_canonical,
                         Some("untrusted-extern") => &mut warn_untrusted_extern,
                         Some("unwrap") => &mut warn_unwrap,
                         _ => {
@@ -922,12 +909,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                 Some("--function") => {
                     let value = next_value(arguments, &mut position, "--function")?;
                     prove.functions.push(value.to_string_lossy().into_owned());
-                    continue;
-                }
-                Some("--edition") => {
-                    let value = arguments.get(position);
-                    position += usize::from(value.is_some());
-                    edition = Some(parse_edition_value(value, edition.is_some())?);
                     continue;
                 }
                 Some("--contracts") => {
@@ -1815,7 +1796,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             || cpu.is_some()
             || deny_warnings
             || warn_implicit_copy
-            || warn_canonical
             || warn_untrusted_extern
             || warn_unwrap)
     {
@@ -1905,17 +1885,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         return Err(command_line_error(
             DiagnosticKind::OptionRequiresOption,
             "--prove-timeout and --function need --contracts prove or the prove command",
-        ));
-    }
-    if edition.is_some()
-        && !matches!(
-            action,
-            Action::Build | Action::Run | Action::Test | Action::Check
-        )
-    {
-        return Err(command_line_error(
-            DiagnosticKind::OptionInvalidForCommand,
-            "--edition is only valid with check, build, run, test, script, or new",
         ));
     }
     if let Some(mode) = contracts {
@@ -2129,7 +2098,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         json,
         deny_warnings,
         warn_implicit_copy,
-        warn_canonical,
         warn_untrusted_extern,
         warn_unwrap,
         report_parallel,
@@ -2142,7 +2110,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         bench_allocs,
         test_seed,
         contracts,
-        edition,
         prove,
         no_server,
         kg,
@@ -2181,7 +2148,6 @@ impl Arguments {
             json: _,
             deny_warnings: _,
             warn_implicit_copy,
-            warn_canonical,
             warn_untrusted_extern,
             warn_unwrap,
             report_parallel: _,
@@ -2194,7 +2160,6 @@ impl Arguments {
             bench_allocs: _,
             test_seed: _,
             contracts: _,
-            edition,
             prove: _,
             no_server: _,
             kg: _,
@@ -2204,9 +2169,7 @@ impl Arguments {
         } = self;
         tsuzuri::cache::InputFrontendSettings {
             contract_mode: self.contract_mode(),
-            edition: *edition,
             warn_implicit_copy: *warn_implicit_copy,
-            warn_canonical: *warn_canonical,
             warn_untrusted_extern: *warn_untrusted_extern,
             warn_unwrap: *warn_unwrap,
             is_script,
@@ -2763,7 +2726,6 @@ fn run_doctest_action(arguments: &Arguments, project: &Project) -> u8 {
         warnings: doctest::Warnings {
             deny: arguments.deny_warnings,
             implicit_copy: arguments.warn_implicit_copy,
-            canonical: arguments.warn_canonical,
             untrusted_extern: arguments.warn_untrusted_extern,
             unwrap: arguments.warn_unwrap,
         },
@@ -3286,26 +3248,17 @@ fn version_line(tool: &Path) -> String {
         .map_or_else(|| "unavailable".into(), |line| (*line).to_owned())
 }
 
-/// `tsuzuri new directory [--namespace NAME]`: creates a package whose
+/// `tsuzuri new directory [--namespace NAME] [--no-agent-files]`: creates a package whose
 /// manifest and Main.tz declare its namespace.
 fn new_project(arguments: &[OsString]) -> ExitCode {
     let mut directory = None;
     let mut namespace = None;
-    let mut edition = None;
     let mut agent_files = true;
     let mut rest = arguments.iter();
     let mut valid = true;
     while let Some(argument) = rest.next() {
         if argument == "--no-agent-files" && agent_files {
             agent_files = false;
-        } else if argument == "--edition" {
-            match parse_edition_value(rest.next(), edition.is_some()) {
-                Ok(value) => edition = Some(value),
-                Err(error) => {
-                    print_diagnostic(&error, Path::new("<command line>"), "", false);
-                    return ExitCode::from(2);
-                }
-            }
         } else if argument == "--namespace" && namespace.is_none() {
             namespace = rest
                 .next()
@@ -3322,7 +3275,7 @@ fn new_project(arguments: &[OsString]) -> ExitCode {
         print_diagnostic(
             &Diagnostic::of(
                 DiagnosticKind::UsageError,
-                "usage: tsuzuri new directory [--namespace NAME] [--edition 2026|2027|2028] [--no-agent-files]",
+                "usage: tsuzuri new directory [--namespace NAME] [--no-agent-files]",
                 Span::default(),
             ),
             Path::new("<command line>"),
@@ -3331,12 +3284,7 @@ fn new_project(arguments: &[OsString]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    match tsuzuri::package::create_project_with(
-        &directory,
-        namespace.as_deref(),
-        agent_files,
-        edition.unwrap_or(tsuzuri::syntax::Edition::NEW_PROJECT),
-    ) {
+    match tsuzuri::package::create_project(&directory, namespace.as_deref(), agent_files) {
         Ok(files) => {
             for file in files {
                 println!("Created {}", file.display());
@@ -3635,38 +3583,6 @@ fn prove_command(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// The edition after `--edition` (A22): `again` when the option was already given.
-fn parse_edition_value(
-    value: Option<&OsString>,
-    again: bool,
-) -> Result<tsuzuri::syntax::Edition, Diagnostic> {
-    let supported = tsuzuri::syntax::Edition::supported_names();
-    if again {
-        return Err(command_line_error(
-            DiagnosticKind::DuplicateOption,
-            "edition specified more than once",
-        ));
-    }
-    let Some(value) = value else {
-        return Err(command_line_error(
-            DiagnosticKind::OptionMissingValue,
-            format!("--edition requires an edition year; supported editions: {supported}"),
-        ));
-    };
-    value
-        .to_str()
-        .and_then(tsuzuri::syntax::Edition::parse)
-        .ok_or_else(|| {
-            command_line_error(
-                DiagnosticKind::OptionInvalidValue,
-                format!(
-                    "unsupported edition '{}' for --edition; supported editions: {supported}",
-                    value.to_string_lossy()
-                ),
-            )
-        })
-}
-
 /// The arguments of `tsuzuri audit` (E15).
 #[derive(Debug, PartialEq, Eq)]
 struct AuditArguments {
@@ -3675,9 +3591,9 @@ struct AuditArguments {
     deny_warnings: bool,
 }
 
-/// The names that `--warn` takes, in the fixed order of D-55: `implicit-copy`, `canonical` (A22),
+/// The names that `--warn` takes, in the fixed order of D-55: `implicit-copy`,
 /// `untrusted-extern` (E15), `unwrap` (NS05).
-const WARNINGS: [&str; 4] = ["implicit-copy", "canonical", "untrusted-extern", "unwrap"];
+const WARNINGS: [&str; 3] = ["implicit-copy", "untrusted-extern", "unwrap"];
 
 const AUDIT_USAGE: &str = "usage: tsuzuri audit [PATH] [--json] [--deny-warnings]";
 
@@ -3995,23 +3911,17 @@ fn guide_command(arguments: &[OsString]) -> ExitCode {
         Ok(invocation) => invocation,
         Err(diagnostic) => return error(&diagnostic, 2),
     };
-    // The edition of the project in the working directory, else the latest.
-    let edition = invocation.edition.unwrap_or_else(|| {
-        guide::project_values(Path::new("."))
-            .map_or(tsuzuri::syntax::Edition::LATEST, |values| values.2)
-    });
     let text = match &invocation.action {
-        Action::List if json => guide::list_json(edition),
-        Action::List => guide::list_text(edition),
+        Action::List if json => guide::list_json(),
+        Action::List => guide::list_text(),
         Action::Agents(directory) | Action::LlmsTxt(directory) => {
-            let (name, namespace, edition) = match guide::project_values(Path::new(directory)) {
+            let (name, namespace) = match guide::project_values(Path::new(directory)) {
                 Ok(values) => values,
                 Err(diagnostic) => return error(&diagnostic, 1),
             };
             let values = Values {
                 name: &name,
                 namespace: &namespace,
-                edition,
                 version: env!("CARGO_PKG_VERSION"),
             };
             if matches!(invocation.action, Action::Agents(_)) {
@@ -4020,8 +3930,8 @@ fn guide_command(arguments: &[OsString]) -> ExitCode {
                 guide::llms_txt(&values)
             }
         }
-        action => match guide::render(action, edition) {
-            Ok(rendered) if json => guide::json_text(&rendered, edition),
+        action => match guide::render(action) {
+            Ok(rendered) if json => guide::json_text(&rendered),
             Ok(rendered) => rendered.text,
             Err(diagnostic) => return error(&diagnostic, 2),
         },
@@ -4097,8 +4007,7 @@ fn explain_command(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] PATH` applies the fixes
-/// of the diagnostics (G24); `tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] PATH`
-/// migrates the input to an edition (A18). The exit status is 2 for a usage error.
+/// of the diagnostics (G24). The exit status is 2 for a usage error.
 fn fix_command(arguments: &[OsString]) -> ExitCode {
     let json = arguments
         .iter()
@@ -4113,15 +4022,6 @@ fn fix_command(arguments: &[OsString]) -> ExitCode {
     };
     if let Some(code) = invalid_thread_setting(&mut io::stderr(), json) {
         return ExitCode::from(code);
-    }
-    if let Some(target) = arguments.edition {
-        return fix_edition_command(
-            &arguments.input,
-            target,
-            arguments.from,
-            arguments.dry_run,
-            json,
-        );
     }
     let mut project = match Project::load_with_parallelism(
         &arguments.input,
@@ -4151,75 +4051,6 @@ fn fix_command(arguments: &[OsString]) -> ExitCode {
             } else {
                 1
             })
-        }
-    }
-}
-
-/// `tsuzuri fix --edition YEAR`: rewrites the input so that it keeps its meaning in `target`,
-/// then updates the package's edition.
-fn fix_edition_command(
-    path: &Path,
-    target: tsuzuri::syntax::Edition,
-    from: Option<tsuzuri::syntax::Edition>,
-    dry_run: bool,
-    json: bool,
-) -> ExitCode {
-    let result = tsuzuri::edition_migration::prepare(path, target, from).and_then(|migration| {
-        if !dry_run {
-            tsuzuri::edition_migration::apply(&migration)?;
-        }
-        Ok(migration)
-    });
-    match result {
-        Err(error) => {
-            print_source_error(&error, json);
-            ExitCode::FAILURE
-        }
-        Ok(migration) => {
-            for change in &migration.changes {
-                if json {
-                    println!(
-                        "{{\"type\":\"edition_edit\",\"path\":{},\"dry_run\":{},\"before\":{},\"after\":{}}}",
-                        json_string(&change.path.to_string_lossy()),
-                        dry_run,
-                        json_string(&change.before),
-                        json_string(&change.after)
-                    );
-                } else if dry_run {
-                    println!(
-                        "--- {}\n+++ {}\n@@ -1,{} +1,{} @@",
-                        change.path.display(),
-                        change.path.display(),
-                        change.before.lines().count(),
-                        change.after.lines().count()
-                    );
-                    for line in change.before.lines() {
-                        println!("-{line}");
-                    }
-                    for line in change.after.lines() {
-                        println!("+{line}");
-                    }
-                } else {
-                    println!("migrated {}", change.path.display());
-                }
-            }
-            if json {
-                println!(
-                    "{{\"type\":\"edition_summary\",\"from\":{},\"target\":{},\"files\":{},\"manifest\":{},\"dry_run\":{}}}",
-                    json_string(&migration.source_edition.to_string()),
-                    json_string(&migration.target.to_string()),
-                    migration.changes.len(),
-                    migration.manifest,
-                    dry_run
-                );
-            } else if migration.source_edition == migration.target {
-                println!("edition is already {target}; nothing to migrate");
-            } else if !migration.manifest {
-                println!(
-                    "edition: source prepared for {target}; no manifest changed; migrate the project directory to update its edition"
-                );
-            }
-            ExitCode::SUCCESS
         }
     }
 }
@@ -4408,7 +4239,7 @@ fn repl_command(arguments: &[OsString]) -> ExitCode {
 
 const SCRIPT_FILE: &str =
     "script needs a source file: tsuzuri script [options] FILE [arguments...]";
-const SCRIPT_OPTIONS: &str = "script accepts -O0 to -O3, --cpu, --no-cache, --json, --deny-warnings, --warn, --contracts, --edition, --link, -l, -L, --framework, -F, and --rpath before the file";
+const SCRIPT_OPTIONS: &str = "script accepts -O0 to -O3, --cpu, --no-cache, --json, --deny-warnings, --warn, --contracts, --link, -l, -L, --framework, -F, and --rpath before the file";
 
 /// Splits `tsuzuri script [options] FILE [arguments...]` into the arguments of
 /// `tsuzuri run [options] -- FILE` and the program's arguments: everything after FILE,
@@ -4429,7 +4260,7 @@ fn script_arguments(arguments: &[OsString]) -> Result<(Vec<OsString>, Vec<OsStri
             }
             Some(
                 option @ ("--cpu" | "--warn" | "--link" | "-l" | "-L" | "--framework" | "-F"
-                | "--rpath" | "--contracts" | "--edition"),
+                | "--rpath" | "--contracts"),
             ) => {
                 run.push(argument.clone());
                 run.push(
@@ -4473,7 +4304,7 @@ fn script_json(arguments: &[OsString]) -> bool {
             Some("--json") => return true,
             Some(
                 "--cpu" | "--warn" | "--link" | "-l" | "-L" | "--framework" | "-F" | "--rpath"
-                | "--contracts" | "--edition",
+                | "--contracts",
             ) => {
                 rest.next();
             }
@@ -4711,23 +4542,13 @@ fn cli(
         Project::load_with_parallelism(&arguments.input, cli_par)
     };
     drop(load_time);
-    let mut project = match loaded {
+    let project = match loaded {
         Ok(project) => project,
         Err(error) => {
             write_source_error(err, &error, arguments.json);
             return EXIT_FAILURE;
         }
     };
-    // A22: `--edition` chooses the edition of a project without a manifest.
-    if let Some(edition) = arguments.edition {
-        project = match project.with_edition(edition) {
-            Ok(project) => project,
-            Err(error) => {
-                write_source_error(err, &error, arguments.json);
-                return EXIT_FAILURE;
-            }
-        };
-    }
     let mut project = tsuzuri::resident::DeferDrop::new(project);
     let mut arguments = arguments;
     arguments.options = arguments
@@ -4907,7 +4728,6 @@ fn cli(
         arguments.contract_mode(),
         ContractMode::Check | ContractMode::Off
     ) && !arguments.warn_implicit_copy
-        && !arguments.warn_canonical
         && !arguments.warn_untrusted_extern
         && !arguments.warn_unwrap
         && !arguments.report_parallel
@@ -5007,25 +4827,6 @@ fn cli(
     } else {
         Vec::new()
     };
-    let canonical = if arguments.warn_canonical {
-        tsuzuri::canonical::warnings(&module)
-    } else {
-        Vec::new()
-    };
-    let meaning_changed = if matches!(
-        arguments.action,
-        Action::Check | Action::Build | Action::Run | Action::Test
-    ) && !arguments.test_doc
-        && project.manifests.is_empty()
-        && arguments.edition.is_none()
-    {
-        tsuzuri::canonical::meaning_changed_notes(
-            &module.noncanonical,
-            tsuzuri::syntax::Edition::LATEST,
-        )
-    } else {
-        Vec::new()
-    };
     let untrusted = if arguments.warn_untrusted_extern {
         match project.untrusted_extern_warnings(&module) {
             Ok(warnings) => warnings,
@@ -5043,18 +4844,12 @@ fn cli(
     } else {
         Vec::new()
     };
-    let mut all_warnings: Vec<_> = module
-        .warnings
-        .iter()
-        .cloned()
-        .chain(meaning_changed)
-        .collect();
+    let mut all_warnings: Vec<_> = module.warnings.clone();
     all_warnings.sort_by_key(|warning| (warning.span.source, warning.span.start));
     let warnings = tsuzuri::diagnostic::DiagnosticSet::from_diagnostics(
         all_warnings
             .into_iter()
             .chain(copies)
-            .chain(canonical)
             .chain(untrusted)
             .chain(unwraps),
         0,
@@ -7587,46 +7382,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_edition_and_warn_canonical() {
-        use tsuzuri::syntax::Edition;
-        for action in ["check", "build", "run", "test"] {
-            let arguments = parse(&[action, "Main.tz", "--edition", "2026"]).unwrap();
-            assert_eq!(arguments.edition, Some(Edition::E2026), "{action}");
-            assert_eq!(parse(&[action, "Main.tz"]).unwrap().edition, None);
-            let arguments = parse(&[action, "Main.tz", "--warn", "canonical"]).unwrap();
-            assert!(arguments.warn_canonical, "{action}");
-        }
+    fn rejects_removed_edition_and_warn_canonical_flags() {
         for (values, message) in [
             (
-                vec!["check", "Main.tz", "--edition"],
-                "--edition requires an edition year; supported editions: 2026, 2027, 2028",
+                vec!["check", "Main.tz", "--edition", "2028"],
+                "unknown option '--edition'",
             ),
             (
-                vec!["check", "Main.tz", "--edition", "2030"],
-                "unsupported edition '2030' for --edition; supported editions: 2026, 2027, 2028",
-            ),
-            (
-                vec!["check", "Main.tz", "--edition", "2026", "--edition", "2027"],
-                "edition specified more than once",
-            ),
-            (
-                vec!["fmt", "Main.tz", "--edition", "2026"],
-                "--edition is only valid with check, build, run, test, script, or new",
-            ),
-            (
-                vec![
-                    "check",
-                    "Main.tz",
-                    "--warn",
-                    "canonical",
-                    "--warn",
-                    "canonical",
-                ],
-                "warn canonical specified more than once",
-            ),
-            (
-                vec!["fmt", "Main.tz", "--warn", "canonical"],
-                "fmt does not use optimization, CPU tuning, or compiler warning options",
+                vec!["check", "Main.tz", "--warn", "canonical"],
+                "unknown warning 'canonical' for --warn; supported: implicit-copy, untrusted-extern, unwrap",
             ),
         ] {
             assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
@@ -7835,11 +7599,11 @@ mod tests {
         for (values, message) in [
             (
                 vec!["check", "Main.tz", "--warn"],
-                "--warn requires a warning name; supported: implicit-copy, canonical, untrusted-extern, unwrap",
+                "--warn requires a warning name; supported: implicit-copy, untrusted-extern, unwrap",
             ),
             (
                 vec!["check", "Main.tz", "--warn", "shadowing"],
-                "unknown warning 'shadowing' for --warn; supported: implicit-copy, canonical, untrusted-extern, unwrap",
+                "unknown warning 'shadowing' for --warn; supported: implicit-copy, untrusted-extern, unwrap",
             ),
             (
                 vec![
@@ -8159,9 +7923,7 @@ mod tests {
         assert!(help.contains(
             "tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] source.tz|source.tt|source.tc|directory"
         ));
-        assert!(
-            help.contains("tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] input")
-        );
+        assert!(!help.contains("tsuzuri fix --edition"));
         assert!(help.contains("`tsuzuri fix PATH` applies the fixes that diagnostics carry"));
     }
 
@@ -10204,7 +9966,6 @@ mod tests {
             "debug_test",
             "explain_command",
             "fix_command",
-            "fix_edition_command",
             "guide_command",
             "main",
             "mcp_command",

@@ -1685,6 +1685,7 @@ fn add_items(
                     (edition.borrows_parameters() || declaration.pure)
                         && !declaration.constant
                         && !declaration.parameters.get(index).is_some_and(|p| p.mutable)
+                        && !crate::check::has_explicit_parameter_regions(parameter)
                         && match &parameter.kind {
                             TypeExprKind::Own(_)
                             | TypeExprKind::Mut(_)

@@ -166,13 +166,13 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 
 ビルダー操作の関数名は大文字と小文字が厳格に区別されます。以下の説明において `B` は解決されたビルダーモジュール、
 `C` は同一ビルダーの構文木として再帰的に脱糖（展開）される後続部分を表します。
-また `delay(C)` は、ビルダー内に `Delay` 操作が定義されている場合は `B.Delay (u -> C)` へとラップし、定義されていない場合は `C` そのものとして扱われます（ここで `u` はコンパイラが自動生成する未使用の `unit` 引数です）。
+また `delay(C)` は、ビルダー内に `Delay` 操作が定義されている場合は `B.Delay (\u -> C)` へとラップし、定義されていない場合は `C` そのものとして扱われます（ここで `u` はコンパイラが自動生成する未使用の `unit` 引数です）。
 
 | 記述構文 | 脱糖（展開）先の関数呼び出し |
 |---|---|
 | `let x [: T] = value; C` | 通常のローカル変数束縛の後に後続式 `C` を評価 |
-| `let! x [: T] = value; C` | `B.Bind value (x -> C)`（型注釈 `T` は抽出された値に対して適用） |
-| `do! value; C` | `B.Bind value (u -> C)`（継続クロージャの入力型は `unit`） |
+| `let! x [: T] = value; C` | `B.Bind value (\x -> C)`（型注釈 `T` は抽出された値に対して適用） |
+| `do! value; C` | `B.Bind value (\u -> C)`（継続クロージャの入力型は `unit`） |
 | `return value` / `return! value` | `B.Return value` / `B.ReturnFrom value` |
 | `yield value` / `yield! value` | `B.Yield value` / `B.YieldFrom value` |
 | 空の本体、末尾の通常束縛や通常式 | `B.Zero()`（通常式は `unit` 型に限定） |
@@ -180,7 +180,7 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 | `if condition { C }` | 省略された `else` 節として `else { B.Zero() }` を自動補完 |
 | `C1; C2` | `B.Combine C1 (delay(C2))`（通常の束縛や通常式、bind は上記ルールに準拠） |
 | `for pattern in values do C` | `B.For values (\element -> pattern をマッチ分解して C)` |
-| `while condition do C` | `B.While (u -> condition) (B.Delay (u -> C))` |
+| `while condition do C` | `B.While (\u -> condition) (B.Delay (\u -> C))` |
 
 コンピュテーション式全体は外側から `delay(C)` でラップされ、ビルダーに `Run` 操作が定義されている場合はさらに `B.Run (delay(C))` として実行されます。
 `Delay` と `Run` はそれぞれ個別に定義を省略することが可能です。ただし、`while` ループ構文を使用する場合は、ビルダー内に `While` と `Delay` の双方が定義されていることが必須となります。

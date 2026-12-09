@@ -18,7 +18,7 @@ fn inclusive_slice_end_of_i64u_max_traps() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"u64-end\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"u64-end\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -317,7 +317,7 @@ fn start_open_for_loops() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"start-open-for\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"start-open-for\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -404,7 +404,7 @@ fn checked_slice_bounds_do_not_raise_overflow_exception() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"checked-slice\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"checked-slice\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     // Valid `@checked` slice with `^k` and `<..` succeeds; `b = i64.max` traps with BoundsCheck
@@ -452,17 +452,17 @@ fn checked_slice_bounds_do_not_raise_overflow_exception() {
 }
 
 #[test]
-fn cross_edition_packages_preserve_each_modules_slice_meaning() {
-    let root = scratch_dir("cross-edition");
+fn multi_package_projects_use_unified_inclusive_slice_meaning() {
+    let root = scratch_dir("multi-package-slice");
     std::fs::create_dir_all(root.join("dep")).unwrap();
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::write(
         root.join("dep/Tsuzuri.toml"),
-        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2027\"\nnamespace = \"Dep\"\n",
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nnamespace = \"Dep\"\n",
     )
     .unwrap();
     std::fs::write(
-        root.join("dep/Slice27.tz"),
+        root.join("dep/Slice.tz"),
         "namespace Dep\n\
          def concrete_len :: [i64] -> i64 = \\xs -> (ref xs[0..2]).length\n\
          def generic_len :: ['a] -> i64 = \\xs -> (ref xs[0..2]).length\n",
@@ -470,17 +470,17 @@ fn cross_edition_packages_preserve_each_modules_slice_meaning() {
     .unwrap();
     std::fs::write(
         root.join("app/Tsuzuri.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2028\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
     )
     .unwrap();
     std::fs::write(
         root.join("app/Main.tz"),
-        "test \"dep_2027_stays_half_open_while_root_2028_is_closed\" =\n\
+        "test \"dep_and_root_both_use_inclusive_bare_slice\" =\n\
          \x20   let xs = [10, 20, 30, 40]\n\
-         \x20   let dep_c = Dep::Slice27.concrete_len xs\n\
-         \x20   let dep_g = Dep::Slice27.generic_len xs\n\
+         \x20   let dep_c = Dep::Slice.concrete_len xs\n\
+         \x20   let dep_g = Dep::Slice.generic_len xs\n\
          \x20   let own_s = (ref xs[0..2]).length\n\
-         \x20   assert (dep_c == 2 && dep_g == 2 && own_s == 3)\n",
+         \x20   assert (dep_c == 3 && dep_g == 3 && own_s == 3)\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))

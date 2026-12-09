@@ -1,0 +1,6 @@
+for (_x, 0) in [(1, 0), (2, 1)] do
+    ()
+0
+
+// rule: CTL-039
+// expect: check-error E1021 line=1 kind=refutable_binding_pattern

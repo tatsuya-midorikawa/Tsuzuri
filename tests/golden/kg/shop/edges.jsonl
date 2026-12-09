@@ -31,6 +31,6 @@
 {"rel":"uses_type","from":"Acme::Shop::Main.main","to":"Acme::Shop::Cart.Line","span":{"path":"Main.tz","start":72,"end":76,"line":4,"column":18}}
 {"rel":"uses_type","from":"Acme::Shop::Report.print_total","to":"Acme::Shop::Cart.Line","span":{"path":"Report.tz","start":64,"end":68,"line":5,"column":25}}
 {"rel":"uses_type","from":"test:Acme::Shop::Cart.empty cart","to":"Acme::Shop::Cart.Line","span":{"path":"Cart.tz","start":634,"end":638,"line":19,"column":45}}
-{"rel":"uses_type","from":"test:Acme::Shop::Cart.empty cart","to":"Acme::Shop::Cart.Line","span":{"path":"Cart.tz","start":648,"end":652,"line":19,"column":59}}
+{"rel":"uses_type","from":"test:Acme::Shop::Cart.empty cart","to":"Acme::Shop::Cart.Line","span":{"path":"Cart.tz","start":649,"end":653,"line":19,"column":60}}
 {"rel":"uses_type","from":"test:Acme::Shop::Cart.line total","to":"Acme::Shop::Cart.Line","span":{"path":"Cart.tz","start":531,"end":535,"line":18,"column":45}}
 {"rel":"uses_type","from":"test:Acme::Shop::Main.main runs","to":"Acme::Shop::Cart.Line","span":{"path":"Main.tz","start":209,"end":213,"line":8,"column":45}}

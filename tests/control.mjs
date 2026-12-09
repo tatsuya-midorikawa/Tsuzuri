@@ -433,7 +433,7 @@ for (const n of [0n, 1n, 2n, 3n, 4n, 5n, 7n, 100n, 999n, 1000n]) {
   cases.push(["tail_pipe", [n], n % 2n === 0n ? 1 : 0]);
   for (const value of [0n, 21n, -7n]) cases.push(["tail_lend", [value, n], n % 2n === 0n ? value : value * 2n]);
 }
-const traps = ["trap_step", "trap_pattern", "trap_lambda", "trap_for_active", "trap_fx_active", "recursion_trap_checked", "break_traps_without_jump",
+const traps = ["trap_step", "recursion_trap_checked", "break_traps_without_jump",
   // An index that `i64` cannot hold traps instead of wrapping onto an element (IndexTypes.tz).
   "trap_index_i8_negative", "trap_index_u64_high", "trap_index_u64_max", "trap_index_i128_wrap",
   "trap_index_i128_negative_wrap", "trap_list_u128_wrap", "trap_vec_u128_sign", "trap_string_i128_wrap",

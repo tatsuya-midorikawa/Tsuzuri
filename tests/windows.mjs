@@ -343,7 +343,7 @@ function runGuiStage(compiler, clang, directory) {
   // Manifest `[windows] subsystem = "windows"`, CLI override `--subsystem console`, `run`, `test`, and build cache.
   const manifestGuiDir = join(directory, "manifest-gui");
   mkdirSync(manifestGuiDir, { recursive: true });
-  writeFileSync(join(manifestGuiDir, "Tsuzuri.toml"), '[package]\nname = "gui-app"\nversion = "0.1.0"\nedition = "2027"\n\n[windows]\nsubsystem = "windows"\n');
+  writeFileSync(join(manifestGuiDir, "Tsuzuri.toml"), '[package]\nname = "gui-app"\nversion = "0.1.0"\n\n[windows]\nsubsystem = "windows"\n');
   writeFileSync(join(manifestGuiDir, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! res = IO.try_writeln "hi"\n    match res with\n    | Result.Ok () -> 0\n    | Result.Error IO.Unavailable -> 13\n    | Result.Error _ -> 11\n\ntest "runner stays console" = assert (1 + 1 == 2)\n');
   const subsysCacheDir = join(directory, "subsys-cache");
   mkdirSync(subsysCacheDir, { recursive: true });
@@ -395,7 +395,7 @@ function runGuiStage(compiler, clang, directory) {
   writeFileSync(join(w10AppDir, "app.ico"), baseIcoBytes);
   writeFileSync(
     join(w10AppDir, "Tsuzuri.toml"),
-    '[package]\nname = "w10-app"\nversion = "0.1.0"\nedition = "2027"\n\n[windows]\nsubsystem = "windows"\nmanifest = "app.manifest"\nicon = "app.ico"\nversion = "1.2.3.4"\n',
+    '[package]\nname = "w10-app"\nversion = "0.1.0"\n\n[windows]\nsubsystem = "windows"\nmanifest = "app.manifest"\nicon = "app.ico"\nversion = "1.2.3.4"\n',
   );
   writeFileSync(
     join(w10AppDir, "Main.tz"),
@@ -445,7 +445,7 @@ function runGuiStage(compiler, clang, directory) {
   writeFileSync(join(w10RcDir, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
   writeFileSync(
     join(w10RcDir, "Tsuzuri.toml"),
-    '[package]\nname = "w10-rc"\nversion = "0.1.0"\nedition = "2027"\n\n[windows]\nicon = "app.ico"\nresources = ["dialog.rc"]\n',
+    '[package]\nname = "w10-rc"\nversion = "0.1.0"\n\n[windows]\nicon = "app.ico"\nresources = ["dialog.rc"]\n',
   );
   const parseLastDiag = (res) => JSON.parse(res.stderr.trim().split("\n").filter((l) => l.startsWith("{")).pop());
   const missingRc = execute(compiler, ["build", w10RcDir, "--no-cache", "--json", "-o", join(directory, "w10-no-rc.exe")], false, { TSUZURI_RC: "" });
@@ -479,7 +479,7 @@ function runGuiStage(compiler, clang, directory) {
 
     writeFileSync(
       join(w10RcDir, "Tsuzuri.toml"),
-      '[package]\nname = "w10-rc"\nversion = "0.1.0"\nedition = "2027"\n\n[windows]\nversion = "1.2.3.4"\nresources = ["version.rc"]\n',
+      '[package]\nname = "w10-rc"\nversion = "0.1.0"\n\n[windows]\nversion = "1.2.3.4"\nresources = ["version.rc"]\n',
     );
     const conflictRes = execute(compiler, ["build", w10RcDir, "--no-cache", "--json", "-o", join(directory, "w10-conflict.exe")], false, rcBuildEnv);
     const conflictDiag = parseLastDiag(conflictRes);

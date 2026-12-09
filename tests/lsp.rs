@@ -1447,7 +1447,7 @@ fn own_and_inferred_read_signatures_keep_the_source_convention() {
     let source = "def take :: own string -> string = \\text -> text\n\
         def size :: string -> i64 = \\text -> text.length\n\
         def value :: i64 = { let text = take \"abc\"; size text }\n";
-    let manifest = "[package]\nname = \"conventions\"\nversion = \"0.1.0\"\nedition = \"2027\"\n";
+    let manifest = "[package]\nname = \"conventions\"\nversion = \"0.1.0\"\n";
     let responses = scripted(
         &[("Main.tz", source), ("Tsuzuri.toml", manifest)],
         "utf-16",
@@ -2991,7 +2991,7 @@ fn a_load_error_clears_the_other_files_and_reaches_closed_documents() {
     server.open(&main, broken);
     server.settle();
     assert_eq!(server.codes(&main), ["E1003"]);
-    let manifest = format!("{APP_MANIFEST}edition = \"2027\"\nbogus\n");
+    let manifest = format!("{APP_MANIFEST}namespace = \"App\"\nbogus\n");
     fixture.write("Tsuzuri.toml", &manifest);
     server.change(&main, 2, fixed);
     server.settle();

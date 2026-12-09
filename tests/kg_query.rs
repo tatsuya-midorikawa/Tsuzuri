@@ -34,6 +34,7 @@ fn tsuzuri(cwd: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .current_dir(cwd)
         .args(arguments)
+        .env("TSUZURI_CACHE_DIR", cwd.join(".cache"))
         .env_remove("TSUZURI_KG")
         .env_remove("TSUZURI_KG_DIR")
         .output()

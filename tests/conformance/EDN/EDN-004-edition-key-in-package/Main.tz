@@ -1,0 +1,4 @@
+1
+
+// rule: EDN-004
+// expect: check-error E0002 file=Tsuzuri.toml kind=unknown_manifest_key message "unknown package key; expected name, version, or namespace"

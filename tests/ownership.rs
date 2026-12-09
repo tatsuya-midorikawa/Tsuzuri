@@ -405,7 +405,7 @@ test "a52 phase 2 serial higher-order callbacks and nested captures" =
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("tsuzuri.toml"),
-        "[package]\nname = \"a52\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"a52\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     fs::write(root.join("Main.tz"), runtime_src).unwrap();

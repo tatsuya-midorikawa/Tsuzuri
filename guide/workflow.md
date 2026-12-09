@@ -1,7 +1,7 @@
 # Tsuzuri guide: workflow
 
 ## Project and commands
-- `tsuzuri new app --namespace Acme::App` writes `Tsuzuri.toml` (`edition = "2028"`), `Main.tz`, `.gitignore`, `AGENTS.md`, `llms.txt`. Pass the project directory: `Main.tz` is the entry and every source below it is loaded.
+- `tsuzuri new app --namespace Acme::App` writes `Tsuzuri.toml`, `Main.tz`, `.gitignore`, `AGENTS.md`, `llms.txt`. Pass the project directory: `Main.tz` is the entry and every source below it is loaded.
 - `check` type-checks; `run` builds and runs (`-O3`); `build -o out` keeps the executable; `test`; `bench`; `fmt` (`--check` in CI); `doc -o dir`; `fetch` gets git and registry dependencies into `Tsuzuri.lock`. `script FILE args` runs one file; `repl`; `watch check .` reruns on save.
 - Exit codes: 0 success (warnings too, unless `--deny-warnings`), 1 diagnostics or failure, 2 bad arguments.
 
@@ -30,6 +30,3 @@ test "even" = Gen.for_all (Gen.range (-1000) 1000) (\n -> double n % 2 == 0)
 ## When stuck
 - `tsuzuri guide --list`, `tsuzuri guide --topic ownership`, `tsuzuri guide std Array`, `tsuzuri explain E1014`.
 - Reduce the failing code to a small `Main.tz` and check it alone.
-<!--if edition=2026-->
-- Edition 2026: `tsuzuri fix --edition 2027 --from 2026 .` migrates the project (`--dry-run` first).
-<!--endif-->

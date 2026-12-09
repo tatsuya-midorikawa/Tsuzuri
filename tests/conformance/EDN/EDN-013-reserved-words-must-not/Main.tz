@@ -1,5 +1,5 @@
 let match = 1
 match
 
-// rule: EDN-006
+// rule: EDN-013
 // expect: check-error E0002 line=1

@@ -352,7 +352,7 @@ fn audit_rows() {
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     fs::write(

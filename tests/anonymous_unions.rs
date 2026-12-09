@@ -2574,7 +2574,7 @@ fn find_searches_anonymous_unions_in_any_order() {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("Tsuzuri.toml"),
-        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Finder\"\n",
+        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nnamespace = \"Finder\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -2629,7 +2629,7 @@ fn find_pairs_members_of_the_same_name() {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("Tsuzuri.toml"),
-        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Finder\"\n",
+        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nnamespace = \"Finder\"\n",
     )
     .unwrap();
     std::fs::write(project.join("Shapes.tz"), "record Point { x: i64 }\n").unwrap();
@@ -2702,7 +2702,7 @@ fn find_in_project(label: &str, main: &str) -> (std::path::PathBuf, impl Fn(&[&s
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("Tsuzuri.toml"),
-        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Finder\"\n",
+        "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nnamespace = \"Finder\"\n",
     )
     .unwrap();
     std::fs::write(project.join("Main.tz"), main).unwrap();
@@ -2734,12 +2734,12 @@ fn find_in_project(label: &str, main: &str) -> (std::path::PathBuf, impl Fn(&[&s
 fn find_reads_products_tighter_than_arrows() {
     let (root, find) = find_in_project(
         "products",
-        "def f :: (bool | i64 -> i64 * i64) -> unit = \\_u -> ()\n\
-         def g :: (bool | (i64 -> i64) * i64) -> unit = \\_u -> ()\n\
-         def h :: (i64 -> i64 * i64) -> unit = \\_u -> ()\n\
-         def k :: (i64 * i64 -> i64 | string) -> unit = \\_u -> ()\n\
+        "def f :: own (bool | i64 -> i64 * i64) -> unit = \\_u -> ()\n\
+         def g :: own (bool | (i64 -> i64) * i64) -> unit = \\_u -> ()\n\
+         def h :: own (i64 -> i64 * i64) -> unit = \\_u -> ()\n\
+         def k :: own (i64 * i64 -> i64 | string) -> unit = \\_u -> ()\n\
          def m :: i64 * i64 -> i64 = \\_p -> 0\n\
-         def z :: (fn() -> i64 -> i64) -> unit = \\_u -> ()\n\
+         def z :: own (fn() -> i64 -> i64) -> unit = \\_u -> ()\n\
          0\n",
     );
     let exact = |text: &str, name: &str| text.contains(&format!("exact   Finder::Main.{name} ::"));
@@ -2780,15 +2780,15 @@ fn find_reads_products_tighter_than_arrows() {
 fn find_reconsiders_member_pairings_for_later_parameters() {
     let (root, find) = find_in_project(
         "pairings",
-        "def pick :: (Maybe<i64> | Maybe<string>) -> string -> i64 = \\_u _s -> 0\n\
+        "def pick :: own (Maybe<i64> | Maybe<string>) -> own string -> i64 = \\_u _s -> 0\n\
          def peek :: ref (Maybe<i64> | Maybe<string>) -> ref string -> i64 = \\_u _s -> 0\n\
-         def more :: (Maybe<i64> | Maybe<string>) -> string -> bool -> i64 = \\_u _s _b -> 0\n\
+         def more :: own (Maybe<i64> | Maybe<string>) -> own string -> bool -> i64 = \\_u _s _b -> 0\n\
          0\n",
     );
     let text = find(&["(Maybe<'a> | Maybe<'b>) -> 'a -> i64"]);
     assert!(
         text.contains(
-            "exact   Finder::Main.pick :: (Maybe<i64> | Maybe<string>) -> string -> i64\n"
+            "exact   Finder::Main.pick :: own (Maybe<i64> | Maybe<string>) -> own string -> i64\n"
         ),
         "{text}"
     );
@@ -2799,7 +2799,7 @@ fn find_reconsiders_member_pairings_for_later_parameters() {
         "{text}"
     );
     assert!(
-        text.contains("partial Finder::Main.more :: (Maybe<i64> | Maybe<string>) -> string -> bool -> i64  (+1)\n"),
+        text.contains("partial Finder::Main.more :: own (Maybe<i64> | Maybe<string>) -> own string -> bool -> i64  (+1)\n"),
         "{text}"
     );
     // The pairing by position matches, as before.
@@ -2835,19 +2835,21 @@ fn find_reconsiders_member_pairings_for_later_parameters() {
 fn find_assigns_parameters_under_each_pairing() {
     let (root, find) = find_in_project(
         "assign",
-        "def e :: string -> i64 -> (Maybe<i64> | Maybe<string>) = \\_s _n -> Some 0\n\
-         def e3 :: string -> i64 -> bool -> (Maybe<i64> | Maybe<string>) = \\_s _n _b -> Some 0\n\
-         def g :: string -> i64 -> unit = \\_s _n -> ()\n\
+        "def e :: own string -> i64 -> (Maybe<i64> | Maybe<string>) = \\_s _n -> Some 0\n\
+         def e3 :: own string -> i64 -> bool -> (Maybe<i64> | Maybe<string>) = \\_s _n _b -> Some 0\n\
+         def g :: own string -> i64 -> unit = \\_s _n -> ()\n\
          0\n",
     );
     let text = find(&["'a -> string -> (Maybe<'a> | Maybe<'b>)"]);
     assert!(
-        text.contains("partial Finder::Main.e :: string -> i64 -> (Maybe<i64> | Maybe<string>)\n"),
+        text.contains(
+            "partial Finder::Main.e :: own string -> i64 -> (Maybe<i64> | Maybe<string>)\n"
+        ),
         "{text}"
     );
     assert!(
         text.contains(
-            "partial Finder::Main.e3 :: string -> i64 -> bool -> (Maybe<i64> | Maybe<string>)  (+1)\n"
+            "partial Finder::Main.e3 :: own string -> i64 -> bool -> (Maybe<i64> | Maybe<string>)  (+1)\n"
         ),
         "{text}"
     );
@@ -2860,8 +2862,8 @@ fn find_assigns_parameters_under_each_pairing() {
         "(Maybe<'a> | Maybe<'b>)",
     ]);
     for line in [
-        "exact   Finder::Main.e :: string -> i64 -> (Maybe<i64> | Maybe<string>)\n",
-        "exact   Finder::Main.e3 :: string -> i64 -> bool -> (Maybe<i64> | Maybe<string>)\n",
+        "exact   Finder::Main.e :: own string -> i64 -> (Maybe<i64> | Maybe<string>)\n",
+        "exact   Finder::Main.e3 :: own string -> i64 -> bool -> (Maybe<i64> | Maybe<string>)\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
@@ -2882,10 +2884,9 @@ fn find_assigns_parameters_under_each_pairing() {
 fn find_keeps_the_matches_of_the_earlier_matcher() {
     let seven = "(i64 | string | bool | f64 | char | i8 | i32)";
     let n = format!(
-        "(Result<{seven}, Maybe<i64>> | Result<{seven}, Result<{seven}, Maybe<i64>>>) -> {seven}"
+        "own (Result<{seven}, Maybe<i64>> | Result<{seven}, Result<{seven}, Maybe<i64>>>) -> {seven}"
     );
-    let m =
-        "((Maybe<i64> | Maybe<string>) * string) -> ((Maybe<bool> | Maybe<i64>) * bool) -> unit";
+    let m = "own ((Maybe<i64> | Maybe<string>) * string) -> own ((Maybe<bool> | Maybe<i64>) * bool) -> unit";
     let main = format!("def n :: {n} = \\_u -> true\ndef m :: {m} = \\_a _b -> ()\n0\n");
     let (root, find) = find_in_project("earlier", &main);
     let names = "('p | 'q | 'r | 's | 't | 'u | 'v)";
@@ -2915,7 +2916,7 @@ fn find_keeps_pairings_that_nothing_else_reads() {
     let six = "(i64 | string | bool | f64 | char | i8)";
     let signature = |inner: &str| {
         format!(
-            "(Result<{inner}, Maybe<i64>> | Result<{inner}, Result<{inner}, Maybe<i64>>>) -> unit"
+            "own (Result<{inner}, Maybe<i64>> | Result<{inner}, Result<{inner}, Maybe<i64>>>) -> unit"
         )
     };
     let main = format!(

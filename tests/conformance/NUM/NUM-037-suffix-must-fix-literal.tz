@@ -1,0 +1,8 @@
+def big :: i64 -> i64 = \a -> a
+
+test "i64" = Test.equal (ref 3000000000) (ref (big 3000000000i64))
+test "i8 wraps" = Test.equal (ref (-128)) (ref (127i8 + 1i8))
+test "i32u is unsigned" = Test.equal (ref 4294967295i32u) (ref (0i32u - 1i32u))
+
+// rule: NUM-037
+// expect: tests-pass 3

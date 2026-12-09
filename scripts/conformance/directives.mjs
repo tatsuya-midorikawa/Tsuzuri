@@ -33,8 +33,8 @@ export const TARGETS = ['native-O0', 'native-O3', 'wasm-O0', 'wasm-O3'];
 
 export const RULE_ID = new RegExp(`^(${AREAS.join('|')})-(?!000)[0-9]{3}$`);
 
-const KEYS = ['rule', 'expect', 'edition', 'targets', 'cli', 'note'];
-const SINGLE = ['edition', 'targets', 'cli'];
+const KEYS = ['rule', 'expect', 'targets', 'cli', 'note'];
+const SINGLE = ['targets', 'cli'];
 const DIRECTIVE = /^\/\/ ([a-z][a-z-]*): ?(.*)$/;
 const FOOTER = /^\/\/ [a-z][a-z-]*: ?/;
 
@@ -221,7 +221,6 @@ export function parseTest(text) {
     const expectLines = [];
     const seen = new Set();
     let cli = null;
-    let edition = null;
     let targets = null;
     let targetsLine = 0;
     for (const directive of directives) {
@@ -245,9 +244,6 @@ export function parseTest(text) {
             else error(line, 'rule_format', `'${value}' is not a rule ID`);
         } else if (key === 'expect') {
             expectLines.push(directive);
-        } else if (key === 'edition') {
-            if (/^20[0-9]{2}$/.test(value)) edition = value;
-            else error(line, 'bad_argument', `edition must be 20NN, got '${value}'`);
         } else if (key === 'targets') {
             const list = value.split(' ').filter(Boolean);
             if (!list.length || list.some(target => !TARGETS.includes(target)) || new Set(list).size !== list.length) {
@@ -304,5 +300,5 @@ export function parseTest(text) {
         }
     }
     errors.sort((a, b) => a.line - b.line || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    return { rules, ruleLines, expects, cli, edition, targets, mode, bodyLines: start, errors };
+    return { rules, ruleLines, expects, cli, targets, mode, bodyLines: start, errors };
 }

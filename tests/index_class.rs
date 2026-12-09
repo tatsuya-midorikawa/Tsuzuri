@@ -1498,7 +1498,7 @@ def main :: unit -> i32 = \\() ->
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("Tsuzuri.toml"),
-        "[package]\nname = \"step0\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"step0\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(

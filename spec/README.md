@@ -1,11 +1,11 @@
 # Language rules (G33)
 
-`spec/rules/<AREA>.md` holds the rules of the language and its tools that the conformance suite checks, one English sentence each. A rule has a stable ID `AREA-NNN` (D-58): `LEX` lexical, `SYN` syntax, `TYP` types, `OWN` ownership, `EVL` evaluation order, `NUM` numerics, `STR` strings, `CTL` control, `MOD` modules, `TSK` tasks, `DIA` diagnostics, `CLI` commands, `ABI` exported functions, `STD` standard library, `EDN` editions.
+`spec/rules/<AREA>.md` holds the rules of the language and its tools that the conformance suite checks, one English sentence each. A rule has a stable ID `AREA-NNN` (D-58): `LEX` lexical, `SYN` syntax, `TYP` types, `OWN` ownership, `EVL` evaluation order, `NUM` numerics, `STR` strings, `CTL` control, `MOD` modules, `TSK` tasks, `DIA` diagnostics, `CLI` commands, `ABI` exported functions, `STD` standard library, `EDN` manifests and language identity.
 
 Each table has the columns `| ID | Rule | Doc | Tests | Status |`:
 
 - **ID**: numbered from 001 in each area, in order. A number is never reused; a rule whose meaning changes becomes `retired` and the new meaning gets the next number.
-- **Rule**: one sentence that says `MUST`, `MUST NOT` or `MAY` (never `SHOULD`), at most 240 characters, ending with a period. A rule of one edition starts with `In edition 2026, `, `In edition 2027, `, or `In edition 2028, `.
+- **Rule**: one sentence that says `MUST`, `MUST NOT` or `MAY` (never `SHOULD`), at most 240 characters, ending with a period.
 - **Doc**: the one link to the document that states the rule (`docs/*.md`, `README.md`). `node scripts/check-spec.mjs --link PAGE "HEADING"` prints it.
 - **Tests**: the stems of the tests under `tests/conformance/<AREA>/` that name the rule. `check-spec --write` fills it; do not edit it by hand.
 - **Status**: `active` or `retired`.
@@ -21,7 +21,7 @@ first.length
 // expect: check-error E1012 line=3
 ```
 
-The expectations are `check-ok`, `check-error CODE [line=N [column=N]] [file=NAME] [kind=K] [message "TEXT"]` (the first error must match; `message` matches a part of the message and comes last), `check-warning CODE …` (any warning may match), `stdout "TEXT"`, `trap kind=K [line=N] [stdout "TEXT"]` and `tests-pass N`; `// cli: ARGS` runs the compiler with `ARGS` instead (`exit`, `stdout`, `stdout-has`, `stderr-has`, `stderr-lacks`, `stdout-empty`, `stderr-empty`, `stderr-lines`, `file-has`, `file-lacks`, `deterministic`). `// edition: 2026` checks a single-file test in that edition; `// targets:` narrows the compiler runs.
+The expectations are `check-ok`, `check-error CODE [line=N [column=N]] [file=NAME] [kind=K] [message "TEXT"]` (the first error must match; `message` matches a part of the message and comes last), `check-warning CODE …` (any warning may match), `stdout "TEXT"`, `trap kind=K [line=N] [stdout "TEXT"]` and `tests-pass N`; `// cli: ARGS` runs the compiler with `ARGS` instead (`exit`, `stdout`, `stdout-has`, `stderr-has`, `stderr-lacks`, `stdout-empty`, `stderr-empty`, `stderr-lines`, `file-has`, `file-lacks`, `deterministic`). `// targets:` narrows the compiler runs.
 
 To add a rule:
 
@@ -40,17 +40,17 @@ To add a rule:
 | LEX | 10 | 0 | 10 | 10 | 10 |
 | SYN | 10 | 0 | 10 | 10 | 10 |
 | TYP | 27 | 0 | 27 | 28 | 27 |
-| OWN | 36 | 0 | 36 | 41 | 36 |
+| OWN | 36 | 1 | 36 | 41 | 35 |
 | EVL | 22 | 0 | 22 | 22 | 22 |
-| NUM | 36 | 0 | 36 | 36 | 36 |
+| NUM | 36 | 1 | 36 | 36 | 35 |
 | STR | 10 | 0 | 10 | 10 | 10 |
-| CTL | 36 | 1 | 36 | 37 | 36 |
+| CTL | 36 | 5 | 36 | 37 | 32 |
 | MOD | 10 | 0 | 10 | 10 | 10 |
 | TSK | 23 | 10 | 23 | 23 | 23 |
-| DIA | 12 | 0 | 12 | 12 | 12 |
+| DIA | 12 | 1 | 12 | 12 | 11 |
 | CLI | 10 | 0 | 10 | 11 | 10 |
 | ABI | 18 | 0 | 18 | 19 | 18 |
 | STD | 10 | 0 | 10 | 10 | 10 |
-| EDN | 11 | 1 | 11 | 11 | 11 |
-| Total | 281 | 12 | 281 | 290 | 281 |
+| EDN | 3 | 10 | 3 | 4 | 2 |
+| Total | 273 | 28 | 273 | 283 | 265 |
 <!-- /generated:spec-coverage -->

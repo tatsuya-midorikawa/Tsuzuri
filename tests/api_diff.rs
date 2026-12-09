@@ -602,17 +602,18 @@ fn effective_aliases_and_copy_records_do_not_turn_pure_additions_into_breaks() {
 }
 
 #[test]
-fn effective_parameter_modes_distinguish_real_edition_changes_from_copy_values() {
-    let manifest = "[package]\nname = \"api\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
-    let new_manifest = manifest.replace("2026", "2027").replace("0.1.0", "0.2.0");
-    let source = "record Point { x: i64 }\ndef point :: Point -> i64 = \\p -> p.x\ndef size :: string -> i64 = \\text -> text.length\n";
+fn effective_parameter_modes_distinguish_real_ownership_changes_from_copy_values() {
+    let manifest = "[package]\nname = \"api\"\nversion = \"0.1.0\"\n";
+    let new_manifest = manifest.replace("0.1.0", "0.2.0");
+    let old_source = "record Point { x: i64 }\ndef point :: own Point -> i64 = \\p -> p.x\ndef size :: own string -> i64 = \\text -> text.length\n";
+    let new_source = "record Point { x: i64 }\ndef point :: Point -> i64 = \\p -> p.x\ndef size :: string -> i64 = \\text -> text.length\n";
     let old = root(
-        "effective-edition-old",
-        &[("Main.tz", source), ("Tsuzuri.toml", manifest)],
+        "effective-own-old",
+        &[("Main.tz", old_source), ("Tsuzuri.toml", manifest)],
     );
     let new = root(
-        "effective-edition-new",
-        &[("Main.tz", source), ("Tsuzuri.toml", &new_manifest)],
+        "effective-own-new",
+        &[("Main.tz", new_source), ("Tsuzuri.toml", &new_manifest)],
     );
     let changes = report_mode(&old, &new, true);
     assert_eq!(changes.changes.len(), 1, "{:?}", changes.changes);
@@ -928,31 +929,6 @@ fn effective_command_is_opt_in_validates_flags_and_reports_analysis_errors() {
         String::from_utf8_lossy(&literal.stderr)
     );
     std::fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn edition_only_changes_warn_about_implicit_parameter_conventions() {
-    let old_manifest = "[package]\nname = \"api\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
-    let new_manifest = old_manifest.replace("2026", "2027");
-    let source = "def size :: string -> i64 = \\text -> text.length\n\
-        def explicit :: ref string -> i64 = \\text -> text.length\n\
-        def owned :: own string -> i64 = \\text -> text.length\n\
-        const def constant :: string -> i64 = \\text -> text.length\n";
-    let old = root(
-        "edition-old",
-        &[("Main.tz", source), ("Tsuzuri.toml", old_manifest)],
-    );
-    let new = root(
-        "edition-new",
-        &[("Main.tz", source), ("Tsuzuri.toml", &new_manifest)],
-    );
-    let changes = report(&old, &new);
-    assert_eq!(changes.breaking(), 1, "{:?}", changes.changes);
-    let change = &changes.changes[0];
-    assert!(change.name.ends_with(".size"));
-    assert!(change.note.contains("default parameter convention"));
-    std::fs::remove_dir_all(old).unwrap();
-    std::fs::remove_dir_all(new).unwrap();
 }
 
 #[test]

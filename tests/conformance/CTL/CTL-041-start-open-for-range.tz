@@ -5,6 +5,5 @@ for _j in 127i8 <.. 127i8 do
     total = total + 1000
 total
 
-// rule: CTL-031
-// edition: 2028
+// rule: CTL-041
 // expect: stdout "123\n"

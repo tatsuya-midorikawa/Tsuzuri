@@ -461,17 +461,7 @@ fn corpus_is_idempotent_and_semantically_unchanged() {
                 .and_then(SourceKind::from_extension)
             {
                 let source = fs::read_to_string(&path).unwrap();
-                // A package reads its sources with its manifest's edition (2026 without one).
-                let edition = path
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|directory| fs::read_to_string(directory.join("Tsuzuri.toml")).ok())
-                    .map_or(tsuzuri::syntax::Edition::LATEST, |manifest| {
-                        tsuzuri::package::parse_manifest(&manifest, 0)
-                            .map_or(tsuzuri::syntax::Edition::MANIFEST_DEFAULT, |manifest| {
-                                manifest.edition
-                            })
-                    });
+                let edition = tsuzuri::syntax::Edition::LATEST;
                 let format = |text: &str| {
                     tsuzuri::formatter::format_source_with_edition(
                         &path.to_string_lossy(),

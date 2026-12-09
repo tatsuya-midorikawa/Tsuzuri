@@ -171,7 +171,7 @@ const spec = [
 
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tensor-bench-"));
 try {
-  writeFileSync(join(temporary, "Tsuzuri.toml"), '[package]\nname = "tensor-bench"\nversion = "0.1.0"\nedition = "2028"\n');
+  writeFileSync(join(temporary, "Tsuzuri.toml"), '[package]\nname = "tensor-bench"\nversion = "0.1.0"\n');
   writeFileSync(join(temporary, "Main.tz"), tzMain);
   const exe = join(temporary, `tensor-bench${exeSuffix}`);
   execute(compiler, ["build", temporary, "-O3", "-o", exe]);

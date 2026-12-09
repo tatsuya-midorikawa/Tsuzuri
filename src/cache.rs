@@ -1123,9 +1123,7 @@ pub(crate) fn build_key_chunks(
 #[derive(Clone, Copy, Debug)]
 pub struct InputFrontendSettings {
     pub contract_mode: crate::check::contracts::ContractMode,
-    pub edition: Option<crate::syntax::Edition>,
     pub warn_implicit_copy: bool,
-    pub warn_canonical: bool,
     pub warn_untrusted_extern: bool,
     pub warn_unwrap: bool,
     pub is_script: bool,

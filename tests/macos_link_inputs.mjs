@@ -74,7 +74,7 @@ try {
   mkdirSync(manifestProj, { recursive: true });
   writeFileSync(
     join(manifestProj, "Tsuzuri.toml"),
-    '[package]\nname = "fwmanifest"\nversion = "0.1.0"\nedition = "2028"\n[native]\nframeworks = ["AppKit"]\n',
+    '[package]\nname = "fwmanifest"\nversion = "0.1.0"\n[native]\nframeworks = ["AppKit"]\n',
   );
   writeFileSync(
     join(manifestProj, "Main.tz"),

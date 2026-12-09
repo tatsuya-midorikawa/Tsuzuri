@@ -1,15 +1,15 @@
 record Row { label: string, value: i64 }
 
-def make_row :: string -> i64 -> Row = \label value -> Row { label: label, value: value }
+def make_row :: own string -> i64 -> Row = \label value -> Row { label: label, value: value }
 
-def pad_left :: string -> i64 -> string = \text width ->
+def pad_left :: own string -> i64 -> string = \text width ->
     let mut out = text
     while out.length < width do
         out = " " + out
     out
 
 def format_row :: string -> i64 -> string = \label value ->
-    $"{pad_left label 8}: {value}"
+    $"{pad_left (clone_string label) 8}: {value}"
 
 def render :: ref Row -> string = \row -> format_row (clone_string row.label) row.value
 

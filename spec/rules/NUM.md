@@ -33,11 +33,12 @@ The rules of this area, one sentence each, with the document that states them an
 | NUM-027 | Integer to float `as` MUST round to nearest, ties to even. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-027-integer-to-float-as | active |
 | NUM-028 | `f32` arithmetic MUST round to `f32` after each operation, without an `f64` intermediate. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-028-f32-arithmetic-must-round | active |
 | NUM-029 | An integer `+` inside `@checked` MUST raise `OverflowException` on overflow instead of wrapping. | [language.md § 検査付き算術と例外](../../docs/language.md#検査付き算術と例外) | NUM-029-integer-inside-checked-must | active |
-| NUM-030 | In edition 2026, a short suffix MUST fix the literal type: `l` is `i64`, `y` is `i8`, and `u` is `i32u`. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-030-suffix-must-fix-literal | active |
+| NUM-030 | In edition 2026, a short suffix MUST fix the literal type: `l` is `i64`, `y` is `i8`, and `u` is `i32u`. | - | - | retired |
 | NUM-031 | A decimal fixed-point literal with nonzero digits finer than `10^-S` MUST be rejected at compile time. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-031-fixed-point-inexact-literal | active |
 | NUM-032 | Decimal fixed-point `+` and `-` MUST compute exact scaled sums and differences without binary floating-point rounding. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-032-fixed-point-exact-add-sub | active |
 | NUM-033 | Decimal fixed-point `*` and `/` MUST round to nearest with ties to even over a double-width intermediate, and `Fixed.mul_exact` and `Fixed.div_exact` MUST return `None` when inexact. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-033-fixed-point-wide-mul-div | active |
 | NUM-034 | Fixed-width rational `r64` and `r128` arithmetic MUST represent finite decimal literals and repeating-decimal quotients without rounding error. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-034-rational-exact-repeating-fractions | active |
 | NUM-035 | Lazy reduction on `r64` and `r128` MUST NOT affect equality, ordering, hashing, formatting, or canonical `Rational.num` and `Rational.den` results. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-035-rational-lazy-reduction-transparency | active |
 | NUM-036 | Rational literals outside the symmetric bound `2^(W-1) - 1` MUST be rejected at compile time, and `@checked` rational overflow MUST raise `OverflowException`. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-036-rational-symmetric-range-and-checked | active |
+| NUM-037 | A canonical type suffix MUST fix the literal type: `i64`, `i8`, and `i32u`. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-037-suffix-must-fix-literal | active |
 

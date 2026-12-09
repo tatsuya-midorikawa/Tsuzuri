@@ -375,17 +375,8 @@ test('run_deterministic', () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
-test('run_edition_manifest', () => {
-    let result = runTree({
-        'EDN/EDN-001-edition-2026.tz': 'let x = 1\nx\n\n// rule: EDN-001\n// edition: 2026\n// expect: check-ok\n',
-        'EDN/EDN-001-edition-2030.tz': 'let x = 1\nx\n\n// rule: EDN-001\n// edition: 2030\n// expect: check-error E0002\n',
-    });
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    const dir = tree({ 'EDN/EDN-001-conflict/Main.tz': 'let x = 1\nx\n\n// rule: EDN-001\n// edition: 2026\n// expect: check-ok\n' });
-    writeFileSync(join(dir, 'tests/conformance/EDN/EDN-001-conflict/Tsuzuri.toml'), '[package]\nname = "x"\nversion = "0.1.0"\n');
-    result = conformance(['--root', dir, '--targets', 'native']);
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /edition_conflict/);
+test('reject_removed_edition_directive', () => {
+    assert.deepEqual(errorNames(['rule: OWN-001', 'edition: 2026', 'expect: check-ok']), ['unknown_directive']);
 });
 
 test('cli_selection_and_exit_codes', () => {

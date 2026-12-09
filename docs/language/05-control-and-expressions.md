@@ -23,7 +23,7 @@ if enabled then { counter = counter + 1; }
 
 ### for / while
 
-<!-- rule: CTL-004 --> <!-- rule: CTL-005 --> <!-- rule: CTL-006 --> <!-- rule: CTL-007 --> <!-- rule: CTL-008 --> <!-- rule: CTL-009 --> <!-- rule: CTL-011 --> <!-- rule: CTL-012 --> <!-- rule: CTL-027 --> <!-- rule: CTL-028 --> <!-- rule: CTL-031 --> <!-- rule: CTL-032 --> <!-- rule: EVL-013 --> <!-- rule: EVL-014 --> <!-- rule: OWN-015 --> <!-- rule: OWN-022 --> <!-- rule: STD-010 -->
+<!-- rule: CTL-004 --> <!-- rule: CTL-005 --> <!-- rule: CTL-006 --> <!-- rule: CTL-007 --> <!-- rule: CTL-008 --> <!-- rule: CTL-009 --> <!-- rule: CTL-011 --> <!-- rule: CTL-012 --> <!-- rule: CTL-032 --> <!-- rule: CTL-038 --> <!-- rule: CTL-039 --> <!-- rule: CTL-041 --> <!-- rule: EVL-013 --> <!-- rule: EVL-014 --> <!-- rule: OWN-015 --> <!-- rule: OWN-022 --> <!-- rule: STD-010 -->
 
 ```text
 let mut total = 0
@@ -1504,7 +1504,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 ### 配列・リスト API
 
-<!-- rule: CTL-030 --> <!-- rule: STD-001 --> <!-- rule: STD-002 --> <!-- rule: STD-003 --> <!-- rule: STD-004 --> <!-- rule: STD-007 --> <!-- rule: STD-008 -->
+<!-- rule: CTL-040 --> <!-- rule: STD-001 --> <!-- rule: STD-002 --> <!-- rule: STD-003 --> <!-- rule: STD-004 --> <!-- rule: STD-007 --> <!-- rule: STD-008 -->
 
 `Array` モジュールが提供する逐次集計関数群と、前述の [データ並列 API](#データ並列-api) は、演算順序や並列化の有無が異なる独立した API です。コンパイラが逐次集計をデータ並列処理へ自動的に切り替えることはありません。
 

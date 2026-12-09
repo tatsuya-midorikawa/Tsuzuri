@@ -1,14 +1,12 @@
 //! `tsuzuri guide` (G21): a short English guide for AI agents that ships with the compiler, so
 //! that it matches the compiler's behavior. The chapters are files of `guide/` embedded with
 //! `include_str!`; their examples and the error codes that they name are checked by
-//! `scripts/check-guide.mjs` and `tests/guide.rs`. The guide teaches the forms that every
-//! supported edition accepts; what differs between editions is in edition blocks.
+//! `scripts/check-guide.mjs` and `tests/guide.rs`.
 
 use std::fmt::Write;
 use std::path::Path;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span, json_string};
-use crate::syntax::Edition;
 
 /// One chapter of the guide; `level` 0 is the card that `tsuzuri guide` prints.
 pub struct Chapter {
@@ -87,8 +85,6 @@ pub enum Action {
 pub struct Invocation {
     pub action: Action,
     pub json: bool,
-    /// `--edition`: the edition whose blocks the guide shows.
-    pub edition: Option<Edition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +99,6 @@ pub struct Rendered {
 pub struct Values<'a> {
     pub name: &'a str,
     pub namespace: &'a str,
-    pub edition: Edition,
     pub version: &'a str,
 }
 
@@ -123,7 +118,7 @@ fn bad_arguments(message: impl Into<String>) -> Diagnostic {
 /// Parses the arguments after `guide`; every error is an `E2000`.
 pub fn parse_arguments(arguments: &[String]) -> Result<Invocation, Diagnostic> {
     let mut flags: Vec<&str> = Vec::new();
-    let (mut level, mut topic, mut edition, mut directory) = (None, None, None, None);
+    let (mut level, mut topic, mut directory) = (None, None, None);
     let mut std = None;
     let mut words = arguments.iter().peekable();
     while let Some(word) = words.next() {
@@ -135,15 +130,16 @@ pub fn parse_arguments(arguments: &[String]) -> Result<Invocation, Diagnostic> {
                 continue;
             }
             return Err(bad_arguments(format!(
-                "unexpected argument '{word}'; usage: tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json] [--edition YEAR]"
+                "unexpected argument '{word}'; usage: tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]"
             )));
         }
         let flag = match word.as_str() {
-            flag @ ("--json" | "--list" | "--level" | "--topic" | "--edition" | "--agents"
-            | "--llms-txt") => flag,
+            flag @ ("--json" | "--list" | "--level" | "--topic" | "--agents" | "--llms-txt") => {
+                flag
+            }
             _ => {
                 return Err(bad_arguments(format!(
-                    "unknown option '{word}' for guide; supported: --level, --topic, --list, --json, --edition, --agents, --llms-txt"
+                    "unknown option '{word}' for guide; supported: --level, --topic, --list, --json, --agents, --llms-txt"
                 )));
             }
         };
@@ -162,20 +158,6 @@ pub fn parse_arguments(arguments: &[String]) -> Result<Invocation, Diagnostic> {
             "--topic" => {
                 topic = Some(words.next().cloned().ok_or_else(|| {
                     bad_arguments("--topic needs a name; run 'tsuzuri guide --list' for the names")
-                })?);
-            }
-            "--edition" => {
-                let value = words
-                    .next()
-                    .ok_or_else(|| bad_arguments("--edition needs a year such as 2027"))?;
-                edition = Some(Edition::parse(value).ok_or_else(|| {
-                    bad(
-                        DiagnosticKind::GuideEditionUnsupported,
-                        format!(
-                            "unsupported edition '{value}'; supported editions: {}",
-                            Edition::supported_names()
-                        ),
-                    )
                 })?);
             }
             "--agents" | "--llms-txt" => {
@@ -237,63 +219,13 @@ pub fn parse_arguments(arguments: &[String]) -> Result<Invocation, Diagnostic> {
     Ok(Invocation {
         action,
         json: flags.contains(&"--json"),
-        edition,
     })
 }
 
-/// The text of a guide file as the given edition shows it: CRLF as LF, the edition blocks of
-/// other editions removed, and the generated sections filled in.
-pub fn prepare(text: &str, edition: Edition) -> Result<String, String> {
+/// The text of a guide file: CRLF as LF, and the generated sections filled in.
+pub fn prepare(text: &str) -> Result<String, String> {
     let text = text.replace("\r\n", "\n");
-    let text = filter_edition(&text, edition)?;
     expand_generated(&text, &generator)
-}
-
-/// Keeps the lines between `<!--if edition=YYYY-->` (or `<!--if edition>=YYYY-->`) and
-/// `<!--endif-->` when `edition` matches the condition, and removes the other blocks; the marker
-/// lines are removed. Blocks do not nest.
-pub fn filter_edition(text: &str, edition: Edition) -> Result<String, String> {
-    let mut output = String::with_capacity(text.len());
-    let mut block: Option<bool> = None;
-    for (number, line) in text.split_inclusive('\n').enumerate() {
-        let trimmed = line.trim_end_matches('\n');
-        if let Some((at_least, year)) = trimmed
-            .strip_prefix("<!--if edition>=")
-            .and_then(|rest| rest.strip_suffix("-->"))
-            .map(|year| (true, year))
-            .or_else(|| {
-                trimmed
-                    .strip_prefix("<!--if edition=")
-                    .and_then(|rest| rest.strip_suffix("-->"))
-                    .map(|year| (false, year))
-            })
-        {
-            if block.is_some() {
-                return Err(format!("line {}: nested edition block", number + 1));
-            }
-            let year = Edition::parse(year)
-                .ok_or_else(|| format!("line {}: unsupported edition '{year}'", number + 1))?;
-            block = Some(if at_least {
-                edition >= year
-            } else {
-                edition == year
-            });
-            continue;
-        }
-        if trimmed == "<!--endif-->" {
-            if block.take().is_none() {
-                return Err(format!("line {}: endif without a block", number + 1));
-            }
-            continue;
-        }
-        if block != Some(false) {
-            output.push_str(line);
-        }
-    }
-    if block.is_some() {
-        return Err("an edition block is not closed".to_owned());
-    }
-    Ok(output)
 }
 
 /// Replaces the body between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->` with
@@ -360,11 +292,10 @@ fn chapter(name: &str) -> Option<&'static Chapter> {
     CHAPTERS.iter().find(|chapter| chapter.name == name)
 }
 
-/// The text of a chapter for `edition`. The files are checked by the tests, so a malformed
-/// edition block or generated section only shows up during development.
-fn chapter_text(chapter: &Chapter, edition: Edition) -> String {
-    prepare(chapter.text, edition)
-        .unwrap_or_else(|error| format!("guide/{}.md: {error}\n", chapter.name))
+/// The text of a chapter. The files are checked by the tests, so a malformed
+/// generated section only shows up during development.
+fn chapter_text(chapter: &Chapter) -> String {
+    prepare(chapter.text).unwrap_or_else(|error| format!("guide/{}.md: {error}\n", chapter.name))
 }
 
 fn unknown_topic(name: &str) -> Diagnostic {
@@ -375,7 +306,7 @@ fn unknown_topic(name: &str) -> Diagnostic {
 }
 
 /// The text of `--level`, `--topic`, and `std`.
-pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic> {
+pub fn render(action: &Action) -> Result<Rendered, Diagnostic> {
     let rendered = |level, topic: Option<&str>, title: &str, text: String| Rendered {
         level,
         topic: topic.map(str::to_owned),
@@ -383,12 +314,12 @@ pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic>
         text,
     };
     match action {
-        Action::Level(0) => render(&Action::Topic("card".to_owned()), edition),
+        Action::Level(0) => render(&Action::Topic("card".to_owned())),
         Action::Level(_) => {
             let texts: Vec<String> = CHAPTERS
                 .iter()
                 .filter(|chapter| chapter.level == 1)
-                .map(|chapter| chapter_text(chapter, edition))
+                .map(chapter_text)
                 .collect();
             if texts.is_empty() {
                 return Err(bad(
@@ -399,12 +330,12 @@ pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic>
             Ok(rendered(1, None, LEVEL_ONE_TITLE, texts.join("\n")))
         }
         Action::Topic(name) => match name.as_str() {
-            "std" => render(&Action::Std(None), edition),
+            "std" => render(&Action::Std(None)),
             "std-all" => Ok(rendered(
                 1,
                 Some("std-all"),
                 STD_ALL_TITLE,
-                crate::guide_std::render_all(edition),
+                crate::guide_std::render_all(),
             )),
             _ => {
                 let chapter = chapter(name).ok_or_else(|| unknown_topic(name))?;
@@ -412,7 +343,7 @@ pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic>
                     chapter.level,
                     Some(chapter.name),
                     chapter.title,
-                    chapter_text(chapter, edition),
+                    chapter_text(chapter),
                 ))
             }
         },
@@ -420,10 +351,10 @@ pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic>
             1,
             Some("std"),
             STD_TITLE,
-            crate::guide_std::render_modules(edition),
+            crate::guide_std::render_modules(),
         )),
         Action::Std(Some(module)) => {
-            let text = crate::guide_std::render_module(module, edition).ok_or_else(|| {
+            let text = crate::guide_std::render_module(module).ok_or_else(|| {
                 bad(
                     DiagnosticKind::GuideUnknownStdModule,
                     format!("unknown std module '{module}'; run 'tsuzuri guide std' for the list"),
@@ -442,15 +373,15 @@ pub fn render(action: &Action, edition: Edition) -> Result<Rendered, Diagnostic>
     }
 }
 
-/// Every topic as (name, level, chars, title) for `edition`.
-fn topics(edition: Edition) -> Vec<(&'static str, u8, usize, &'static str)> {
+/// Every topic as (name, level, chars, title).
+fn topics() -> Vec<(&'static str, u8, usize, &'static str)> {
     let mut topics: Vec<_> = CHAPTERS
         .iter()
         .map(|chapter| {
             (
                 chapter.name,
                 chapter.level,
-                chars(&chapter_text(chapter, edition)),
+                chars(&chapter_text(chapter)),
                 chapter.title,
             )
         })
@@ -458,30 +389,30 @@ fn topics(edition: Edition) -> Vec<(&'static str, u8, usize, &'static str)> {
     topics.push((
         "std",
         1,
-        chars(&crate::guide_std::render_modules(edition)),
+        chars(&crate::guide_std::render_modules()),
         STD_TITLE,
     ));
     topics.push((
         "std-all",
         1,
-        chars(&crate::guide_std::render_all(edition)),
+        chars(&crate::guide_std::render_all()),
         STD_ALL_TITLE,
     ));
     topics
 }
 
 /// `tsuzuri guide --list`.
-pub fn list_text(edition: Edition) -> String {
+pub fn list_text() -> String {
     let mut text = String::new();
-    for (name, level, chars, title) in topics(edition) {
+    for (name, level, chars, title) in topics() {
         let _ = writeln!(text, "{name:<10} L{level} {chars:>6}  {title}");
     }
     text
 }
 
 /// `tsuzuri guide --list --json`.
-pub fn list_json(edition: Edition) -> String {
-    let topics: Vec<String> = topics(edition)
+pub fn list_json() -> String {
+    let topics: Vec<String> = topics()
         .into_iter()
         .map(|(name, level, chars, title)| {
             format!(
@@ -500,12 +431,11 @@ pub fn list_json(edition: Edition) -> String {
 }
 
 /// A rendered text as the one line of `--json`.
-pub fn json_text(rendered: &Rendered, edition: Edition) -> String {
+pub fn json_text(rendered: &Rendered) -> String {
     format!(
-        "{{\"schema\":{},\"compiler\":{},\"edition\":{},\"level\":{},\"topic\":{},\"title\":{},\"chars\":{},\"text\":{}}}\n",
+        "{{\"schema\":{},\"compiler\":{},\"level\":{},\"topic\":{},\"title\":{},\"chars\":{},\"text\":{}}}\n",
         json_string(SCHEMA),
         json_string(env!("CARGO_PKG_VERSION")),
-        json_string(&edition.to_string()),
         rendered.level,
         rendered
             .topic
@@ -517,14 +447,12 @@ pub fn json_text(rendered: &Rendered, edition: Edition) -> String {
     )
 }
 
-/// The template as the project's edition shows it, with its four words replaced, in this order,
-/// once each.
+/// The template with its placeholders replaced in order.
 pub fn render_template(template: &str, values: &Values<'_>) -> String {
-    prepare(template, values.edition)
+    prepare(template)
         .unwrap_or_else(|error| format!("template: {error}\n"))
         .replace("{{name}}", values.name)
         .replace("{{namespace}}", values.namespace)
-        .replace("{{edition}}", &values.edition.to_string())
         .replace("{{version}}", values.version)
 }
 
@@ -536,8 +464,8 @@ pub fn llms_txt(values: &Values<'_>) -> String {
     render_template(LLMS_TEMPLATE, values)
 }
 
-/// The name, namespace, and edition of the manifest `Tsuzuri.toml` of `directory`.
-pub fn project_values(directory: &Path) -> Result<(String, String, Edition), Diagnostic> {
+/// The name and namespace of the manifest `Tsuzuri.toml` of `directory`.
+pub fn project_values(directory: &Path) -> Result<(String, String), Diagnostic> {
     let missing = || {
         bad(
             DiagnosticKind::GuideManifestMissing,
@@ -551,11 +479,7 @@ pub fn project_values(directory: &Path) -> Result<(String, String, Edition), Dia
     let (_, manifest) =
         crate::driver::read_manifest(&directory.join("Tsuzuri.toml")).map_err(|_| missing())?;
     // The compiler keeps namespaces dotted; a manifest and a source write them with `::`.
-    Ok((
-        manifest.name,
-        manifest.namespace.replace('.', "::"),
-        manifest.edition,
-    ))
+    Ok((manifest.name, manifest.namespace.replace('.', "::")))
 }
 
 #[cfg(test)]
@@ -592,28 +516,15 @@ mod tests {
         );
         assert_eq!(action(&["std"]), Action::Std(None));
         assert_eq!(action(&["std", "Array"]), Action::Std(Some("Array".into())));
-        for words in [
-            &["--json", "std", "Array"][..],
-            &["std", "Array", "--json"],
-            &["--edition", "2026", "std", "Vec"],
-            &["std", "Vec", "--edition", "2026"],
-        ] {
+        for words in [&["--json", "std", "Array"][..], &["std", "Array", "--json"]] {
             let invocation = parse(words).unwrap();
             assert!(
                 matches!(invocation.action, Action::Std(Some(_))),
                 "{words:?}"
             );
-            assert_eq!(
-                (invocation.json, invocation.edition.is_some()),
-                (words.contains(&"--json"), words.contains(&"--edition")),
-                "{words:?}"
-            );
+            assert_eq!(invocation.json, words.contains(&"--json"), "{words:?}");
         }
         assert!(parse(&["--json"]).unwrap().json);
-        assert_eq!(
-            parse(&["--edition", "2026"]).unwrap().edition,
-            Edition::parse("2026")
-        );
     }
 
     #[test]
@@ -624,6 +535,7 @@ mod tests {
             &["--topic"],
             &["--json", "--json"],
             &["--nope"],
+            &["--edition", "2028"],
             &["--level", "0", "--topic", "card"],
             &["--list", "--level", "1"],
             &["--agents", "--json"],
@@ -637,33 +549,10 @@ mod tests {
         ] {
             assert_eq!(kind(words), "guide_bad_arguments", "{words:?}");
         }
-        assert_eq!(kind(&["--edition", "2030"]), "guide_edition_unsupported");
         assert_eq!(
-            render(&Action::Topic("nope".into()), Edition::LATEST)
-                .unwrap_err()
-                .kind,
+            render(&Action::Topic("nope".into())).unwrap_err().kind,
             Some("guide_unknown_topic")
         );
-    }
-
-    #[test]
-    fn edition_blocks_keep_only_the_chosen_edition() {
-        let text = "a\n<!--if edition=2026-->\nb\n<!--endif-->\n<!--if edition=2027-->\nc\n<!--endif-->\nd\n";
-        assert_eq!(
-            filter_edition(text, Edition::parse("2026").unwrap()).unwrap(),
-            "a\nb\nd\n"
-        );
-        assert_eq!(
-            filter_edition(text, Edition::parse("2027").unwrap()).unwrap(),
-            "a\nc\nd\n"
-        );
-        let latest = Edition::LATEST;
-        assert!(
-            filter_edition("<!--if edition=2026-->\n<!--if edition=2027-->\n", latest).is_err()
-        );
-        assert!(filter_edition("<!--endif-->\n", latest).is_err());
-        assert!(filter_edition("<!--if edition=2026-->\nx\n", latest).is_err());
-        assert!(filter_edition("<!--if edition=1999-->\n<!--endif-->\n", latest).is_err());
     }
 
     #[test]
@@ -685,11 +574,10 @@ mod tests {
     }
 
     #[test]
-    fn templates_replace_their_four_words() {
+    fn templates_replace_their_words() {
         let values = Values {
             name: "demo",
             namespace: "Acme::Demo",
-            edition: Edition::LATEST,
             version: "9.9.9",
         };
         for text in [agents_md(&values), llms_txt(&values)] {
@@ -697,6 +585,5 @@ mod tests {
             assert!(text.contains("demo"));
         }
         assert!(agents_md(&values).contains("compiler 9.9.9"));
-        assert!(agents_md(&values).contains(&format!("edition {}", Edition::LATEST)));
     }
 }

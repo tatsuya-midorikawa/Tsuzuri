@@ -1,7 +1,5 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use tsuzuri::check::CheckedModule;
 use tsuzuri::diagnostic::Diagnostic;
-use tsuzuri::driver::Project;
 use tsuzuri::syntax::SourceKind;
 use tsuzuri::{formatter, llvm};
 
@@ -14,29 +12,10 @@ fn check_with_files(
     source: &str,
     extra: &[(&str, &str)],
 ) -> Result<CheckedModule, Diagnostic> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/scratch/parameter-conventions")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("Main.tz"), source).unwrap();
-    for (name, text) in extra {
-        std::fs::write(root.join(name), text).unwrap();
-    }
-    std::fs::write(
-        root.join("Tsuzuri.toml"),
-        format!(
-            "[package]\nname = \"conventions\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n"
-        ),
-    )
-    .unwrap();
-    let result = Project::load(&root).unwrap().analyze();
-    std::fs::remove_dir_all(root).unwrap();
-    result
+    let edition = tsuzuri::syntax::Edition::parse(edition).unwrap();
+    let mut files: Vec<(&str, &str)> = extra.to_vec();
+    files.push(("Main.tz", source));
+    tsuzuri::analyze_modules_with_edition(&files, edition)
 }
 
 fn ir(edition: &str, source: &str) -> String {

@@ -1,9 +1,9 @@
 record Note { title: string, text: string, stars: i64 }
 
-def make_note :: string -> string -> Note = \title text ->
+def make_note :: own string -> own string -> Note = \title text ->
     Note { title: title, text: text, stars: 0 }
 
-def star :: Note -> Note = \note ->
+def star :: own Note -> Note = \note ->
     let next = note.stars + 1
     { note with stars = next }
 

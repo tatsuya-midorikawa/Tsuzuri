@@ -461,11 +461,11 @@ fn manifest_and_lock_errors_name_their_line_and_column() {
             8,
         ),
         (
-            format!("{package}edition = \"2030\"\n"),
+            format!("{package}edition = \"2028\"\n"),
             "app/Tsuzuri.toml",
             "E0002",
             4,
-            11,
+            1,
         ),
         (
             "# app\n[wasm]\n".to_owned(),
@@ -548,20 +548,6 @@ fn manifest_and_lock_errors_name_their_line_and_column() {
         &format!("{helper}[wasm]\nmax-memory = \"64MB\"\n"),
     );
     check("helper/Tsuzuri.toml", "E0002", 5, 14);
-    // `fmt` reads the manifest for its edition.
-    scratch.write(
-        "app/Tsuzuri.toml",
-        &format!("{package}\nedition = \"2030\"\n"),
-    );
-    let result = scratch.tsuzuri(&["fmt", app]);
-    assert!(
-        stderr(&result).contains(&format!(
-            "{}:5:11: error[E0002]",
-            native("app/Tsuzuri.toml")
-        )),
-        "{}",
-        stderr(&result)
-    );
     // A lockfile error points at the key or value it is about.
     scratch.write("app/Tsuzuri.toml", package);
     scratch.write(
