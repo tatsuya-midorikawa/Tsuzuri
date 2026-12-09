@@ -507,6 +507,18 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
     }
 }
 
+impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        self.0.put(out)?;
+        self.1.put(out)?;
+        self.2.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok((A::get(input)?, B::get(input)?, C::get(input)?))
+    }
+}
+
 impl Wire for Span {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         let Span { start, end, source } = *self;
@@ -2468,6 +2480,27 @@ impl Wire for ExprKind {
                 callee.put(out)?;
                 arguments.put(out)
             }
+            OptionalField(value, field) => {
+                out.tag("ExprKind", 57);
+                value.put(out)?;
+                field.put(out)
+            }
+            OptionalIndex(value, key) => {
+                out.tag("ExprKind", 58);
+                value.put(out)?;
+                key.put(out)
+            }
+            ArenaCyclic(cyclic) => {
+                out.tag("ExprKind", 59);
+                let ArenaCyclicExpr {
+                    arena,
+                    bindings,
+                    result,
+                } = cyclic.as_ref();
+                arena.put(out)?;
+                bindings.put(out)?;
+                result.put(out)
+            }
         }
     }
 
@@ -2664,7 +2697,20 @@ impl Wire for ExprKind {
             56 => variant(input, |input| {
                 Ok(TypeApply(Box::get(input)?, Box::<[TypeExpr]>::get(input)?))
             }),
-            57..=u8::MAX => Err(Invalid),
+            57 => variant(input, |input| {
+                Ok(OptionalField(Box::get(input)?, Ident::get(input)?))
+            }),
+            58 => variant(input, |input| {
+                Ok(OptionalIndex(Box::get(input)?, Box::get(input)?))
+            }),
+            59 => variant(input, |input| {
+                Ok(ArenaCyclic(Box::new(ArenaCyclicExpr {
+                    arena: Expr::get(input)?,
+                    bindings: Vec::get(input)?,
+                    result: Option::get(input)?,
+                })))
+            }),
+            60..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3672,7 +3718,14 @@ mod tests {
             )
             .unwrap(),
         );
-        // B15: diverging guard binding `let <pattern> = <expr> else <diverging_expr>`.
+        // A55: optional chaining (`?.field`, `?[key]`) and `Arena.cyclic` blocks.
+        seen.extend(
+            round_trips(
+                "def step :: Arena.Arena<i64> -> Arena.Handle<i64> -> Maybe<ref i64> = \\g h -> g?[h]\ndef make :: unit -> i64 = \\() ->\n    let mut g = Arena.empty ()\n    let (h1, h2) = Arena.cyclic g {\n        let a: i64 = 10\n        let b = 20\n        (a, b)\n    }\n    (Maybe.Some g)?[h1]?.length + g[h2]\n",
+                0,
+            )
+            .unwrap(),
+        );
         seen.extend(
             round_trips(
                 "def unwrap :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else return 0\n    x\n",
@@ -3770,6 +3823,31 @@ mod tests {
                 Box::new(body.clone()),
                 Vec::new().into_boxed_slice(),
             )),
+            made(ExprKind::OptionalField(
+                Box::new(body.clone()),
+                Ident {
+                    text: "next".into(),
+                    span: Span::default(),
+                    provenance: Provenance::User,
+                },
+            )),
+            made(ExprKind::OptionalIndex(
+                Box::new(body.clone()),
+                Box::new(body.clone()),
+            )),
+            made(ExprKind::ArenaCyclic(Box::new(ArenaCyclicExpr {
+                arena: body.clone(),
+                bindings: vec![(
+                    Ident {
+                        text: "h".into(),
+                        span: Span::default(),
+                        provenance: Provenance::User,
+                    },
+                    None,
+                    body.clone(),
+                )],
+                result: Some(body.clone()),
+            }))),
         ]);
         let mut out = Writer::new(Mode::Full, 0, MAX_DEPTH);
         program.put(&mut out).unwrap();
@@ -3783,7 +3861,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 20),
             ("StringLiteral", 2),
-            ("ExprKind", 57),
+            ("ExprKind", 60),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),

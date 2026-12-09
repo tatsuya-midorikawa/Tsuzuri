@@ -238,6 +238,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         | ExprKind::Routine(value)
         | ExprKind::Checked(value)
         | ExprKind::Field(value, _)
+        | ExprKind::OptionalField(value, _)
         | ExprKind::Borrow(value, _, _)
         | ExprKind::Dereference(value, _)
         | ExprKind::FromEnd(value)
@@ -246,6 +247,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         ExprKind::Return(value) => value.iter_mut().map(Box::as_mut).collect(),
         ExprKind::Binary(_, left, right)
         | ExprKind::Index(left, right)
+        | ExprKind::OptionalIndex(left, right)
         | ExprKind::Assign(left, right)
         | ExprKind::CompoundAssign {
             target: left,
@@ -360,6 +362,17 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
             values.iter_mut().collect()
         }
         ExprKind::TypeApply(callee, _) => vec![callee.as_mut()],
+        ExprKind::ArenaCyclic(cyclic) => {
+            let mut values = Vec::with_capacity(cyclic.bindings.len() + 2);
+            values.push(&mut cyclic.arena);
+            for (_, _, val) in &mut cyclic.bindings {
+                values.push(val);
+            }
+            if let Some(res) = &mut cyclic.result {
+                values.push(res);
+            }
+            values
+        }
         ExprKind::Interpolated(interpolation) => hole_values(interpolation),
         ExprKind::Integer(..)
         | ExprKind::BigInt(_)

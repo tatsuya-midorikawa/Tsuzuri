@@ -365,3 +365,48 @@ fn arena_dup4_mut =
     let h2 = Arena.insert 3 (ref mut arena)
     let (w, x, y, z) = ref mut arena[h0, h1, h2, h1]
     deref w + deref x + deref y + deref z
+
+record CyclicStep {
+    weight: i64,
+    label: string,
+    direct: Arena.Handle<CyclicStep>,
+    opt_next: Maybe<Arena.Handle<CyclicStep>>,
+}
+
+export def arena_cyclic_and_optional_chain :: i64
+fn arena_cyclic_and_optional_chain =
+    let mut g: Arena<CyclicStep> = Arena.empty()
+    let (h0, h1, h2) = Arena.cyclic g {
+        let a: CyclicStep = CyclicStep { weight: 10, label: "ab", direct: b, opt_next: Maybe.Some b }
+        let b = CyclicStep { weight: 20, label: "cde", direct: c, opt_next: Maybe.Some c }
+        let c = CyclicStep { weight: 30, label: "fghi", direct: a, opt_next: Maybe.None }
+        (a, b, c)
+    }
+    let cycle_sum = g[g[g[h0].direct].direct].weight + g[g[h2].direct].weight
+    let chain_hit = Maybe.default_value (-1) (g?[g?[h0]?.opt_next]?.weight)
+    let chain_end = Maybe.default_value 7 (g?[g?[g?[h1]?.opt_next]?.opt_next]?.weight)
+    let label_len = Maybe.default_value (-1) (g?[h1]?.label?.length)
+    let mut foreign_g: Arena<CyclicStep> = Arena.empty()
+    let foreign_h = Arena.reserve (ref mut foreign_g)
+    let stale_miss = Maybe.default_value 13 (g?[foreign_h]?.weight)
+    let mut side = 0
+    let none_arena = if side > 10 then Maybe.Some (ref g) else Maybe.None
+    let short_circuit = Maybe.default_value 5 (none_arena?[{ side = side + 100; h0 }]?.weight)
+    let some_arena: Maybe<ref Arena<CyclicStep>> = Maybe.Some (ref g)
+    let eval_once = Maybe.default_value (-1) (some_arena?[{ side = side + 1; h2 }]?.weight)
+    let arr = [11, 22, 33]
+    let arr_part = Maybe.default_value 0 arr?[1] + Maybe.default_value 4 arr?[-1] + Maybe.default_value 6 arr?[3]
+    let words = ["xy", "z"]
+    let words_part = Maybe.default_value 0 (words?[0]?.length) + Maybe.default_value 8 (words?[5]?.length)
+    let mut vec: Vec<i64> = Vec.empty()
+    Vec.push 44 (ref mut vec)
+    let vec_part = Maybe.default_value 0 vec?[0] + Maybe.default_value 9 vec?[1]
+    let lst = [|55, 66|]
+    let lst_part = Maybe.default_value 0 lst?[1] + Maybe.default_value 3 lst?[2]
+    let mp = Map.insert "k" "hello" (Map.empty())
+    let mp_part = Maybe.default_value 0 (mp?["k"]?.length) + Maybe.default_value 2 (mp?["none"]?.length)
+    let mut hm: HashMap<string, string> = HashMap.empty()
+    let _prev = HashMap.insert_mut "k" "world!" (ref mut hm)
+    let hm_part = Maybe.default_value 0 (hm?["k"]?.length) + Maybe.default_value 1 (hm?["none"]?.length)
+    cycle_sum + chain_hit + chain_end + label_len + stale_miss + short_circuit + eval_once + side * 1000 + arr_part + words_part + vec_part + lst_part + mp_part + hm_part
+

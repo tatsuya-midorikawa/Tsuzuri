@@ -1653,11 +1653,13 @@ impl Expr {
             | Checked(value)
             | NewLiteral(value)
             | Field(value, _)
+            | OptionalField(value, _)
             | Borrow(value, ..)
             | Dereference(value, _)
             | Cast(value, _) => value.visit_mut(visitor),
             Binary(_, left, right)
             | Index(left, right)
+            | OptionalIndex(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -1828,6 +1830,15 @@ impl Expr {
                     }
                 }
             }
+            ArenaCyclic(cyclic) => {
+                cyclic.arena.visit_mut(visitor);
+                for (_, _, value) in &mut cyclic.bindings {
+                    value.visit_mut(visitor);
+                }
+                if let Some(result) = &mut cyclic.result {
+                    result.visit_mut(visitor);
+                }
+            }
             Computation(_, body) => body.visit_expressions_mut(visitor),
             Interpolated(interpolation) => {
                 for hole in &mut interpolation.holes {
@@ -1864,11 +1875,13 @@ impl Expr {
             | Checked(value)
             | NewLiteral(value)
             | Field(value, _)
+            | OptionalField(value, _)
             | Borrow(value, ..)
             | Dereference(value, _)
             | Cast(value, _) => value.visit(visitor),
             Binary(_, left, right)
             | Index(left, right)
+            | OptionalIndex(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -2029,6 +2042,15 @@ impl Expr {
                     }
                 }
             }
+            ArenaCyclic(cyclic) => {
+                cyclic.arena.visit(visitor);
+                for (_, _, value) in &cyclic.bindings {
+                    value.visit(visitor);
+                }
+                if let Some(result) = &cyclic.result {
+                    result.visit(visitor);
+                }
+            }
             Computation(_, body) => body.visit_expressions(visitor),
             Interpolated(interpolation) => {
                 for hole in &interpolation.holes {
@@ -2148,7 +2170,11 @@ pub enum ExprKind {
     /// `new [a, b]` / `new [|a, b|]`: an array or list literal allocated on the heap.
     NewLiteral(Box<Expr>),
     Field(Box<Expr>, Ident),
+    OptionalField(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
+    OptionalIndex(Box<Expr>, Box<Expr>),
+    /// `Arena.cyclic <arena> { let h1 = e1; ... [result] }` (A55).
+    ArenaCyclic(Box<ArenaCyclicExpr>),
     /// `ref xs[a..b]`, `ref mut xs[a..b]`, or an unborrowed window target `t[a..b] += u` (C08 / NC17 / NC20).
     Slice {
         value: Box<Expr>,
@@ -2209,6 +2235,14 @@ pub struct IfLetExpr {
     pub then_branch: Expr,
     pub else_branch: Expr,
     pub has_else: bool,
+}
+
+/// Declarative cyclic node construction block `Arena.cyclic <arena> { let h1 = ...; ... }` (A55).
+#[derive(Clone, Debug)]
+pub struct ArenaCyclicExpr {
+    pub arena: Expr,
+    pub bindings: Vec<(Ident, Option<TypeExpr>, Expr)>,
+    pub result: Option<Expr>,
 }
 
 /// A `while let` conditional pattern binding loop (B17).

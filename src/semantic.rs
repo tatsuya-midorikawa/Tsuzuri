@@ -1288,7 +1288,9 @@ pub(super) fn collect(
             .chain(program.entry.as_ref());
         for body in bodies {
             body.visit(&mut |expression| {
-                if let ExprKind::Name(name) | ExprKind::Field(_, name) = &expression.kind
+                if let ExprKind::Name(name)
+                | ExprKind::Field(_, name)
+                | ExprKind::OptionalField(_, name) = &expression.kind
                     && name.span.end != expression.span.end
                 {
                     let span = expression.span;
@@ -1298,6 +1300,11 @@ pub(super) fn collect(
                     ExprKind::Block { bindings, .. } => bindings
                         .iter()
                         .filter_map(|binding| binding.annotation.as_ref())
+                        .collect(),
+                    ExprKind::ArenaCyclic(cyclic) => cyclic
+                        .bindings
+                        .iter()
+                        .filter_map(|(_, ann, _)| ann.as_ref())
                         .collect(),
                     ExprKind::Cast(_, ty) => vec![ty],
                     ExprKind::NewArray(ty, ..) | ExprKind::NewList(ty, ..) => vec![&**ty],

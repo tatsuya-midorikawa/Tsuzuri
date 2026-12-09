@@ -474,6 +474,7 @@ struct Hints {
     type_headers: BTreeSet<usize>,
     first_type_params: BTreeSet<usize>,
     turbofish: BTreeSet<usize>,
+    optional_chains: BTreeSet<usize>,
     types: Vec<Span>,
     const_exprs: Vec<Span>,
     ends: BTreeMap<usize, usize>,
@@ -904,6 +905,11 @@ fn spacing(
     if current.kind == DoubleColon && hints.turbofish.contains(&current.span.start) {
         return "";
     }
+    if (current.kind == Question && hints.optional_chains.contains(&current.span.start))
+        || (previous.kind == Question && hints.optional_chains.contains(&previous.span.start))
+    {
+        return "";
+    }
     // A type test `:? T` (A24): one space before its `:` except after an opening bracket or a
     // lambda's `\`, none between `:` and `?`, and one after the `?`.
     if current.kind == Colon && hints.type_tests.contains(&current.span.start) {
@@ -1326,6 +1332,29 @@ impl Canonical {
             Field(value, name) => {
                 self.expression(value);
                 self.ident(name);
+            }
+            OptionalField(value, name) => {
+                self.hints.optional_chains.insert(value.span.end);
+                self.expression(value);
+                self.ident(name);
+            }
+            OptionalIndex(value, key) => {
+                self.hints.optional_chains.insert(value.span.end);
+                self.expression(value);
+                self.expression(key);
+            }
+            ArenaCyclic(cyclic) => {
+                self.expression(&mut cyclic.arena);
+                for (name, ann, value) in &mut cyclic.bindings {
+                    self.ident(name);
+                    if let Some(ty) = ann {
+                        self.ty(ty);
+                    }
+                    self.expression(value);
+                }
+                if let Some(result) = &mut cyclic.result {
+                    self.expression(result);
+                }
             }
             Unary(_, value)
             | Routine(value)

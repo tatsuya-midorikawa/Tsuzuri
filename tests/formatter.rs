@@ -1164,3 +1164,25 @@ fn c20_formats_soa_records_idempotently() {
         );
     }
 }
+
+#[test]
+fn a55_formats_optional_chaining_and_arena_cyclic_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "record Node { value: i64, next: Maybe<Arena.Handle<Node>> }\ndef step :: ref Arena.Arena<Node> -> Arena.Handle<Node> -> Maybe<i64> = \\g h -> g?[g?[h]?.next]?.value\n",
+            "record Item { id: i64 }\ndef weak_id :: ref Arc.Weak<Item> -> Maybe<i64> = \\w -> (Arc.upgrade w)?.id\n",
+            "record Edge { peer: Arena.Handle<Edge>, weight: i64 }\ndef ring :: unit -> i64 = \\() ->\n    let mut g = Arena.empty ()\n    let (h1, h2) = Arena.cyclic g {\n        let a: Edge = Edge { peer: b, weight: 10 }\n        let b = Edge { peer: a, weight: 20 }\n        (a, b)\n    }\n    (Arena.at h1 (ref g)).weight + (Arena.at h2 (ref g)).weight\n",
+            "record Edge { peer: Arena.Handle<Edge> }\ndef build :: ref mut Arena.Arena<Edge> -> unit = \\g -> Arena.cyclic g { let a = Edge { peer: b }; let b = Edge { peer: a }; 42i64; }\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "def f::Maybe<[i64]>->i64=\\xs->Maybe.default 0 xs?[ 0 ]\n",
+                edition,
+            ),
+            "def f :: Maybe<[i64]> -> i64 = \\xs -> Maybe.default 0 xs?[0]\n",
+            "{edition:?}"
+        );
+    }
+}

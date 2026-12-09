@@ -217,6 +217,15 @@ fn at key map =
 		let entries = chunk_of map chunk
 		ref entries[offset].value
 
+private def __try_at {r s} :: Ord<'key> => ref {s} 'key -> ref {r} Map<'key, 'value> -> Maybe<ref {r} 'value>
+fn __try_at key map =
+	match locate map key with
+	| (chunk, offset) ->
+		if offset >= 0 then
+			let entries = chunk_of map chunk
+			Maybe.Some (ref entries[offset].value)
+		else Maybe.None
+
 /// Takes chunk `index` out of the map. The map that comes back has a hole at `index`; `put_chunk` fills it.
 private def take_chunk :: own Map<'key, 'value> -> i64 -> (Map<'key, 'value> * Vec<Entry<'key, 'value>>)
 fn take_chunk map index =

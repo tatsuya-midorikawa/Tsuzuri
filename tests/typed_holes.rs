@@ -632,3 +632,31 @@ fn an_argument_keeps_the_classes_of_its_local() {
         "{names:?}"
     );
 }
+
+#[test]
+fn a55_typed_holes_coexist_with_optional_chaining() {
+    let bare = one("def f :: i64 -> i64 = \\x -> ?\nf 1\n");
+    assert_eq!(bare.code, "E1030");
+
+    let named = one("def f :: i64 -> i64 = \\x -> ?pick\nf 1\n");
+    assert_eq!(named.code, "E1030");
+    assert!(named.message.contains("'?pick'"), "{}", named.message);
+
+    let call_arg = one("def id :: i64 -> i64 = \\x -> x\ndef f :: i64 = id ?\nf\n");
+    assert_eq!(call_arg.code, "E1030");
+
+    let call_named = one("def id :: i64 -> i64 = \\x -> x\ndef f :: i64 = id ?arg\nf\n");
+    assert_eq!(call_named.code, "E1030");
+    assert!(
+        call_named.message.contains("'?arg'"),
+        "{}",
+        call_named.message
+    );
+
+    let in_array = one("let xs: [i64] = [?]\nxs.length\n");
+    assert_eq!(in_array.code, "E1030");
+
+    let parens_field =
+        one("record Boxed { v: i64 }\ndef f :: Boxed -> i64 = \\b -> (?).v\nf (Boxed { v: 7 })\n");
+    assert_eq!(parens_field.code, "E1030");
+}

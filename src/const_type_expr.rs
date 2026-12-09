@@ -1782,6 +1782,13 @@ fn visit_expr_types(expr: &Expr, on_type: &mut impl FnMut(&TypeExpr, bool)) {
                 }
             }
         }
+        ExprKind::ArenaCyclic(cyclic) => {
+            for (_, ann, _) in &cyclic.bindings {
+                if let Some(ty) = ann {
+                    on_type(ty, false);
+                }
+            }
+        }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
                 visit_pattern_types(&arm.pattern, &mut |t| on_type(t, false));

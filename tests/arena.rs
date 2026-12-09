@@ -335,6 +335,153 @@ fn build =
     );
 }
 
+#[test]
+fn a55_optional_chaining_and_arena_cyclic_diagnostics() {
+    // Touching the arena inside an `Arena.cyclic` node initializer conflicts with the block's
+    // exclusive borrow of the arena (`E1014`).
+    rejects_2028(
+        "record Node { peer: Arena.Handle<Node>, seen: i64 }\n\
+         let mut g: Arena<Node> = Arena.empty()\n\
+         let h = Arena.cyclic g {\n\
+             let a = Node { peer: a, seen: Arena.length (ref g) }\n\
+             a\n\
+         }\n\
+         g[h].seen",
+        "E1014",
+    );
+    rejects_2028(
+        "record Node { peer: Arena.Handle<Node> }\n\
+         let mut g: Arena<Node> = Arena.empty()\n\
+         Arena.cyclic g {\n\
+             let a = { let _extra = Arena.insert (Node { peer: a }) (ref mut g); Node { peer: a } }\n\
+         }\n\
+         0",
+        "E1014",
+    );
+
+    // `Arena.cyclic` requires a mutable arena place (`E1014`).
+    rejects_2028(
+        "record Node { peer: Arena.Handle<Node> }\n\
+         let g: Arena<Node> = Arena.empty()\n\
+         Arena.cyclic g {\n\
+             let a = Node { peer: a }\n\
+         }\n\
+         0",
+        "E1014",
+    );
+
+    // `?.field` requires `Maybe<_>` on the receiver (`E1003`).
+    rejects_2028(
+        "record Node { v: i64 }\n\
+         let n = Node { v: 1 }\n\
+         match n?.v with | Maybe.Some x -> x | Maybe.None -> 0",
+        "E1003",
+    );
+
+    // `?[key]` on a non-indexable type reports `E1005`.
+    rejects_2028(
+        "let x: i64 = 42\n\
+         match x?[0] with | Maybe.Some v -> v | Maybe.None -> 0",
+        "E1005",
+    );
+
+    // Borrowing a non-Copy field or element via `?.` / `?[` keeps the receiver borrowed (`E1014`).
+    rejects_2028(
+        "record Labeled { text: string }\n\
+         let mut opt = Maybe.Some (Labeled { text: \"alpha\" })\n\
+         let held = opt?.text\n\
+         opt = Maybe.None\n\
+         match held with | Maybe.Some s -> s.length | Maybe.None -> 0",
+        "E1014",
+    );
+    rejects_2028(
+        "let mut words = [\"hello\", \"world\"]\n\
+         let held = words?[0]\n\
+         words[0] = \"changed\"\n\
+         match held with | Maybe.Some s -> s.length | Maybe.None -> 0",
+        "E1014",
+    );
+
+    // Borrowing a non-Copy field out of a temporary `Arc.upgrade` cannot escape (`E1013`).
+    rejects_2028(
+        "record Bag { label: string }\n\
+         def leak :: ref Arc.Weak<Bag> -> i64 = \\w ->\n    \
+             let dangling = (Arc.upgrade w)?.label\n    \
+             match dangling with | Maybe.Some s -> s.length | Maybe.None -> 0\n\
+         let strong = Arc.new (Bag { label: \"hi\" })\n\
+         let weak = Arc.downgrade (ref strong)\n\
+         leak (ref weak)",
+        "E1013",
+    );
+
+    // Generic `Copy<'a>` bounds produce value `Maybe<'a>` in `?[...]`, `?.field`, and flattened
+    // `Maybe<'a>` projection, while unconstrained `'a` preserves borrowed `Maybe<ref 'a>`, and
+    // `Arena.cyclic` accepts indexed mutable arena places such as `worlds[w]`.
+    let generic_and_nested = "\
+record Boxed<'a> { item: 'a, opt: Maybe<'a> }
+record Cell { value: i64, next: Arena.Handle<Cell> }
+def first_copy :: Copy<'a> => ref ['a] -> Maybe<'a> = \\xs -> xs?[0]
+def first_ref :: ref ['a] -> Maybe<ref 'a> = \\xs -> xs?[0]
+def proj_copy :: Copy<'a> => ref Maybe<Boxed<'a>> -> Maybe<'a> = \\m -> m?.item
+def proj_ref :: ref Maybe<Boxed<'a>> -> Maybe<ref 'a> = \\m -> m?.item
+def flat_copy :: Copy<'a> => ref Maybe<Boxed<'a>> -> Maybe<'a> = \\m -> m?.opt
+def flat_ref :: ref Maybe<Boxed<'a>> -> Maybe<ref 'a> = \\m -> m?.opt
+
+let mut worlds: Arena<Arena<Cell>> = Arena.empty()
+let w = Arena.insert (Arena.empty()) worlds
+let c = Arena.cyclic worlds[w] {
+    let a = Cell { value: 7, next: b }
+    let b = Cell { value: 8, next: a }
+    a
+}
+let nums = [5i64]
+let words = [\"ab\"]
+let b1 = Maybe.Some (Boxed { item: 10i64, opt: Maybe.Some 20i64 })
+let b2 = Maybe.Some (Boxed { item: \"ok\", opt: Maybe.Some \"yes\" })
+let s1 = Maybe.default_value 0 (first_copy nums) + Maybe.default_value 0 (proj_copy b1) + Maybe.default_value 0 (flat_copy b1)
+let f1 = match first_ref words with | Maybe.Some r -> r.length | Maybe.None -> 0
+let f2 = match proj_ref b2 with | Maybe.Some r -> r.length | Maybe.None -> 0
+let f3 = match flat_ref b2 with | Maybe.Some r -> r.length | Maybe.None -> 0
+worlds[w][c].value + worlds[w][worlds[w][c].next].value + s1 + f1 + f2 + f3
+";
+    for ir in emits_2028(generic_and_nested) {
+        assert!(!ir.is_empty());
+    }
+
+    let ref_keys_and_semicolon = "\
+record Key { id: i64 }
+instance Eq<ref Key> {
+    fn eq a b = (deref (deref a)).id == (deref (deref b)).id
+    fn ne a b = (deref (deref a)).id != (deref (deref b)).id
+}
+instance Ord<ref Key> {
+    fn lt a b = (deref (deref a)).id < (deref (deref b)).id
+    fn le a b = (deref (deref a)).id <= (deref (deref b)).id
+    fn gt a b = (deref (deref a)).id > (deref (deref b)).id
+    fn ge a b = (deref (deref a)).id >= (deref (deref b)).id
+}
+instance Hash<ref Key> { fn hash k = Hash.hash (ref (deref (deref k)).id) }
+record Node { value: i64, next: Arena.Handle<Node> }
+def lookup_map :: ref Map<ref Key, i64> -> ref Key -> Maybe<ref i64> = \\m k -> m?[k]
+def lookup_map_opt :: ref Map<ref Key, i64> -> Maybe<ref Key> -> Maybe<ref i64> = \\m mk -> m?[mk]
+def lookup_hm :: ref HashMap<ref Key, i64> -> ref Key -> Maybe<ref i64> = \\m k -> m?[k]
+
+let s = Key { id: 10 }
+let m = Map.insert (ref s) 42i64 (Map.empty())
+let hm = HashMap.insert (ref s) 7i64 (HashMap.empty())
+let mut g: Arena<Node> = Arena.empty()
+let u: unit = Arena.cyclic g { let a = Node { value: 1, next: b }; let b = Node { value: 2, next: a }; 42i64; }
+let () = u
+let a1 = match lookup_map m (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let a2 = match lookup_map_opt m (Maybe.Some (ref s)) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let a3 = match lookup_hm hm (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
+a1 + a2 + a3 + Arena.length g
+";
+    for ir in emits_2028(ref_keys_and_semicolon) {
+        assert!(!ir.is_empty());
+    }
+}
+
 /// Two copies of one arena, made by copying a function value that captured it, keep its id.
 const SNAPSHOTS: &str = "def without :: own Arena<i64> -> Arena.Handle<i64> -> Arena<i64>
 fn without arena handle =
