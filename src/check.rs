@@ -2000,6 +2000,9 @@ pub enum Builtin {
     NetAcceptUnix,
     /// `Net.__accept_unix_ctx :: i64 -> ref Context.Context -> i64` (E23).
     NetAcceptUnixCtx,
+    /// `Net.__send_file :: i32 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64` (E26): sends `count` bytes of an open
+    /// file from `offset` on a TCP (0) or Unix (1) stream; the bytes sent or the negated status.
+    NetSendFile,
     /// `Net.__close :: i32 -> i64 -> i64`: closes a socket or shuts one direction down.
     NetClose,
     /// `Net.__option :: i32 -> i64 -> i64 -> i64` (E22): gets (0) or sets (1) `TCP_NODELAY` on a TCP stream;

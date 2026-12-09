@@ -2598,6 +2598,7 @@ impl Checker<'_> {
                 | Builtin::NetOpenUnixCtx
                 | Builtin::NetAcceptUnix
                 | Builtin::NetAcceptUnixCtx
+                | Builtin::NetSendFile
                 | Builtin::NetClose
                 | Builtin::NetOption
                 | Builtin::NetClassify

@@ -7,7 +7,7 @@
 | 規模 | S（失敗の原因の特定と、検査の前提の修正） |
 | 依存 | [E25](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) |
 | 後続 | – |
-| 関連 | [E26](E26-net-zero-copy-sendfile.md)（実装中に発見）, [G77](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) |
+| 関連 | [E26](_completed/E26-net-zero-copy-sendfile.md)（実装中に発見）, [G77](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) |
 | 状態 | todo |
 | 起票 | 2026-12-10（E26 の検証で `node tests/net.mjs target/debug/tsuzuri portable` が、E26 の検査の後の既存の `e25-portable` で失敗した。E26 を含まない `main` の `ecdb1cb9` の checkout でも再現したので、分離して起票） |
 | 承認 | 不要（原因がテストの前提にある場合。ランタイムの不具合と分かった場合は、その内容で判断する） |

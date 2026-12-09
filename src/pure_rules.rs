@@ -1350,7 +1350,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            229
+            230
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));
@@ -1374,6 +1374,7 @@ mod tests {
         assert!(builtin_impure(Builtin::NetOpenUnixCtx));
         assert!(builtin_impure(Builtin::NetAcceptUnix));
         assert!(builtin_impure(Builtin::NetAcceptUnixCtx));
+        assert!(builtin_impure(Builtin::NetSendFile));
         assert!(!builtin_impure(Builtin::BoolLikely));
         assert!(!builtin_impure(Builtin::BoolUnlikely));
         assert!(builtin_impure(Builtin::BumpArenaAllocBytes));

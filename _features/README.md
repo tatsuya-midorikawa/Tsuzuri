@@ -292,7 +292,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](_completed/E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | done（2026-12-08。`Net.write_vectored`/`write_vectored_ctx`（POSIX `sendmsg(MSG_NOSIGNAL)`・Windows `WSASend`）と全 5 ホスト対応 `UnixStream`/`UnixListener`） |
 | E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](_completed/E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | done（2026-12-08。`std/ByteStream.tt`（`ByteRead`/`ByteWrite`）と `std/BufIo.tz`（`BufReader`・`BufWriter`・`Cursor`・`TcpTimeout` 計 35 関数）、定常状態追加確保 0 回） |
 | E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
-| E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | todo |
+| E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](_completed/E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | done（2026-12-09。`Net.send_file`・`send_file_unix`。`File.Handle` の位置を動かさない `offset` 明示、ヒープ確保 0 回、Linux・macOS は `sendfile`、Windows は `ReOpenFile` と `TransmitFile`、直接送れないファイルは `pread` と `send` へ自動で切り替え。wasm32 は `E2000`） |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
 
 ### F. 並列・性能バックエンド
@@ -406,6 +406,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | done（2026-12-09。`wasm64` 時 `@tsuzuri_overflow_hit` GEP インデックス `i64` 拡張および `ci.yml` への `tests/wasm64.mjs` 追加） |
 | G77 | [`tests/net.mjs` の `runtime` の PR11 計装ハーネスが、手元の darwin-arm64 で `tz_pr11_clock_calls == 0` の assert に不安定に失敗する](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) | P3 | S | PR11 | todo |
 | G78 | [`tests/net.mjs` の `portable` の `e25-portable`（512 接続のバースト）が、手元の darwin-arm64 で signal による終了になる](G78-net-e25-portable-connect-burst-traps-on-macos.md) | P3 | S | E25 | todo |
+| G79 | [`File.read`・`write`・`read_into`・`write_slice` が、並行する `File.close` と別の `File.open` の間に入ると、別のファイルを読み書きしうる](G79-file-handle-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E08 | todo |
+| G80 | [`Net` の送受信が、待機を挟まないシステムコールの合間の `Net.close` と別の接続のオープンで、無関係な接続に送受信しうる](G80-net-socket-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E09, TZ08, PR11 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

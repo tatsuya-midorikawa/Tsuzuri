@@ -8376,6 +8376,7 @@ pub fn reaches_net(module: &CheckedModule) -> bool {
                         | Builtin::NetOpenUnixCtx
                         | Builtin::NetAcceptUnix
                         | Builtin::NetAcceptUnixCtx
+                        | Builtin::NetSendFile
                         | Builtin::NetClose
                         | Builtin::NetOption
                         | Builtin::NetClassify
@@ -9124,6 +9125,7 @@ fn emit_builtin(
         | Builtin::NetOpenUnixCtx
         | Builtin::NetAcceptUnix
         | Builtin::NetAcceptUnixCtx
+        | Builtin::NetSendFile
         | Builtin::NetClose
         | Builtin::NetOption
         | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
@@ -9574,6 +9576,7 @@ fn emit_typed_builtin(
             | Builtin::NetOpenUnixCtx
             | Builtin::NetAcceptUnix
             | Builtin::NetAcceptUnixCtx
+            | Builtin::NetSendFile
             | Builtin::NetClose
             | Builtin::NetOption
             | Builtin::NetClassify

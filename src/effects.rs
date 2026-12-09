@@ -825,7 +825,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B19 / E22 / E25 / E23
+        // B19 / E22 / E25 / E23 / E26
         NetWrite
         | NetReadInto
         | NetReadIntoCtx
@@ -835,7 +835,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | NetOpenUnix
         | NetOpenUnixCtx
         | NetAcceptUnix
-        | NetAcceptUnixCtx => facts(
+        | NetAcceptUnixCtx
+        | NetSendFile => facts(
             Some(Effect::Net),
             false,
             false,

@@ -501,6 +501,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         | "Net.__open_unix_ctx"
         | "Net.__accept_unix"
         | "Net.__accept_unix_ctx"
+        | "Net.__send_file"
         | "Net.__close"
         | "Net.__option" => Net,
         "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"

@@ -668,6 +668,37 @@ fn write_vectored_on op handle chunks timeout =
 def write_vectored :: own TcpStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
 fn write_vectored stream chunks timeout = write_vectored_on 0i32 stream.id chunks timeout
 
+private def send_file_on :: own i32 -> own i64 -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
+fn send_file_on op handle file offset count timeout =
+	let wait = wait_of timeout
+	if wait == -2 || offset < 0 || count < 0 then Result.Error (invalid ())
+	else
+		let sent = Net.__send_file op handle file.id offset count wait
+		if sent >= 0 then Result.Ok sent else failed (0 - sent)
+
+/// Sends up to `count` bytes of an open file, starting at byte `offset`, and returns how many were sent: fewer
+/// than `count` only when the file ends first (`0` at or past its end). The system moves the bytes from its file
+/// cache to the socket (`sendfile` on Linux and macOS, `TransmitFile` on Windows), so they never enter the
+/// program and the Tsuzuri heap is not used; a file that the system cannot send that way is read in small
+/// pieces and sent, with the same result. The file is read at `offset` whatever the position of `file` is, and
+/// that position does not move, so several tzroutines can send parts of one handle at the same time. A negative
+/// `offset` or `count` is `InvalidInput`, and so is a handle that is closed or was not opened with `Read`. The
+/// timeout is for the whole call as in `write` (it ends a wait for the socket, not a read of the file), and a
+/// failure part way does not say how much was sent: close the stream after a timeout (on Windows the cancelled
+/// request has aborted the connection, and a later send is an error). Runs directly like `write_slice`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// # let! opened = File.open "site/index.html" File.Read
+/// # let file = Result.get opened
+/// match Net.send_file stream file 0 65536 (Maybe.Some 5000) with
+/// | Result.Ok sent -> IO.writeln (to_string sent + " bytes")
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def send_file :: own TcpStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
+fn send_file stream file offset count timeout = send_file_on 0i32 stream.id file offset count timeout
+
 /// Sets the `TCP_NODELAY` option on `stream` (`true` disables Nagle's algorithm for lower latency on small
 /// writes; `false` re-enables it). A closed handle is `InvalidInput`.
 ///
@@ -1448,6 +1479,20 @@ fn write_vectored_unix_ctx stream chunks context =
 	let _ = Context.is_done context
 	let status = Net.__write_vectored_ctx 1i32 stream.id chunks context
 	if status == 0 then Result.Ok () else failed status
+
+/// Sends up to `count` bytes of an open file from byte `offset` on a `UnixStream`, like `send_file`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// # let! opened = File.open "site/index.html" File.Read
+/// # let file = Result.get opened
+/// match Net.send_file_unix stream file 0 65536 (Maybe.Some 5000) with
+/// | Result.Ok sent -> IO.writeln (to_string sent + " bytes")
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def send_file_unix :: own UnixStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
+fn send_file_unix stream file offset count timeout = send_file_on 1i32 stream.id file offset count timeout
 
 /// Shuts down reading, writing, or both on a `UnixStream` without closing it.
 ///

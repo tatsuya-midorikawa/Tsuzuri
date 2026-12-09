@@ -277,6 +277,7 @@ impl FunctionEmitter<'_, '_> {
             Builtin::NetOpenUnixCtx => ("open_unix_ctx", "i32, ptr, i64, ptr"),
             Builtin::NetAcceptUnix => ("accept_unix", "i64, i64"),
             Builtin::NetAcceptUnixCtx => ("accept_unix_ctx", "i64, ptr"),
+            Builtin::NetSendFile => ("send_file", "i32, i64, i64, i64, i64, i64"),
             Builtin::NetClose => ("close", "i32, i64"),
             Builtin::NetOption => ("option", "i32, i64, i64"),
             Builtin::NetClassify => ("classify", "i32"),
@@ -328,6 +329,7 @@ impl FunctionEmitter<'_, '_> {
         let bytes = Type::Array(Box::new(Type::Integer(8, false)));
         let slot = owned.then(|| self.host_result_slot(&bytes));
         let mut read_into_length = None;
+        let mut sent_file = None;
         let call = match builtin {
             Builtin::NetResolve => {
                 let pointer = self.value("extractvalue %tz.utf8string %arg0, 0");
@@ -441,6 +443,22 @@ impl FunctionEmitter<'_, '_> {
                 "call i64 @tsuzuri_net_accept_unix_ctx(i64 %arg0, ptr {})",
                 ctx_ptr.as_ref().unwrap()
             ),
+            Builtin::NetSendFile => {
+                // The file table is os.c's: under its lock it finds the handle and takes a file of this call's
+                // own (or gives the negated status, which net.c returns as it is), net.c sends it, and os.c
+                // closes it after the send, which is the only way out of the call. The IR names both parts of
+                // the runtime (E26).
+                self.intrinsics
+                    .insert("declare i64 @tsuzuri_os_file_acquire(i64)".into());
+                self.intrinsics
+                    .insert("declare void @tsuzuri_os_file_release(i64)".into());
+                let file = self.value("call i64 @tsuzuri_os_file_acquire(i64 %arg2)");
+                let call = format!(
+                    "call i64 @tsuzuri_net_send_file(i32 %arg0, i64 %arg1, i64 {file}, i64 %arg3, i64 %arg4, i64 %arg5)"
+                );
+                sent_file = Some(file);
+                call
+            }
             Builtin::NetClose => "call i64 @tsuzuri_net_close(i32 %arg0, i64 %arg1)".to_owned(),
             Builtin::NetOption => {
                 "call i64 @tsuzuri_net_option(i32 %arg0, i64 %arg1, i64 %arg2)".to_owned()
@@ -448,6 +466,9 @@ impl FunctionEmitter<'_, '_> {
             _ => "call i64 @tsuzuri_net_classify(i32 %arg0)".to_owned(),
         };
         let result = self.value(call);
+        if let Some(file) = sent_file {
+            self.instruction(format!("call void @tsuzuri_os_file_release(i64 {file})"));
+        }
         if builtin == Builtin::NetClassify {
             let valid = self.value(format!("icmp ult i64 {result}, 7"));
             self.guard(&valid, TrapKind::BoundsCheck);
@@ -467,6 +488,7 @@ impl FunctionEmitter<'_, '_> {
                 | Builtin::NetReadInto
                 | Builtin::NetReadIntoCtx
                 | Builtin::NetOption
+                | Builtin::NetSendFile
         ) {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let negated = self.value(format!("sub i64 0, {result}"));
@@ -494,6 +516,14 @@ impl FunctionEmitter<'_, '_> {
         if let Some(length) = read_into_length {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let within = self.value(format!("icmp sle i64 {result}, {length}"));
+            let ok = self.value(format!("or i1 {failed}, {within}"));
+            self.guard(&ok, TrapKind::BoundsCheck);
+            return result;
+        }
+        if builtin == Builtin::NetSendFile {
+            // The bytes sent are at most the `count` asked for.
+            let failed = self.value(format!("icmp slt i64 {result}, 0"));
+            let within = self.value(format!("icmp sle i64 {result}, %arg4"));
             let ok = self.value(format!("or i1 {failed}, {within}"));
             self.guard(&ok, TrapKind::BoundsCheck);
             return result;

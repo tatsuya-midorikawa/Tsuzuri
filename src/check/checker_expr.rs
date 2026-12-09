@@ -11145,8 +11145,11 @@ impl<'a> Checker<'a> {
         // M12: the drop of `Gpu.Surface` is in the opt-in std module `GpuSurface` (see
         // `polymorph::validate_drop_instance`), and reads the surface's number.
         let surface_drop = self.module == "GpuSurface" && record.name == "Gpu.Surface";
+        // E26: `Net.send_file` of the std module `Net` gives the number of a `File.Handle` to the runtime.
+        let file_send = self.module == "Net" && record.name == "File.Handle";
         if record.opaque()
             && !surface_drop
+            && !file_send
             && record
                 .name
                 .rsplit_once('.')

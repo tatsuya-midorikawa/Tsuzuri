@@ -188,6 +188,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::NetOpenUnixCtx
         | Builtin::NetAcceptUnix
         | Builtin::NetAcceptUnixCtx
+        | Builtin::NetSendFile
         | Builtin::NetClose
         | Builtin::NetOption
         | Builtin::NetClassify

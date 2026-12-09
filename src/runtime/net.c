@@ -67,11 +67,16 @@ struct tz_net_sockaddr_un {
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/sendfile.h>
+#endif
 #endif
 #include <errno.h>
 #include <limits.h>
@@ -106,6 +111,7 @@ typedef WSAPOLLFD tz_net_pollfd;
 #define TZ_NET_E_CONNREFUSED WSAECONNREFUSED
 #define TZ_NET_E_CONNRESET WSAECONNRESET
 #define TZ_NET_E_PIPE WSAESHUTDOWN
+#define TZ_NET_E_NOTCONN WSAENOTCONN
 #define TZ_NET_E_NETUNREACH WSAENETUNREACH
 #define TZ_NET_E_HOSTUNREACH WSAEHOSTUNREACH
 #define TZ_NET_E_NETDOWN WSAENETDOWN
@@ -136,6 +142,7 @@ typedef struct pollfd tz_net_pollfd;
 #define TZ_NET_E_CONNREFUSED ECONNREFUSED
 #define TZ_NET_E_CONNRESET ECONNRESET
 #define TZ_NET_E_PIPE EPIPE
+#define TZ_NET_E_NOTCONN ENOTCONN
 #define TZ_NET_E_NETUNREACH ENETUNREACH
 #define TZ_NET_E_HOSTUNREACH EHOSTUNREACH
 #define TZ_NET_E_NETDOWN ENETDOWN
@@ -254,6 +261,8 @@ enum {
 #define TZ_NET_MAX_SEND (INT64_C(1) << 30)
 #define TZ_NET_MAX_RECV (INT64_C(1) << 30)
 #define TZ_NET_STACK_IOV 16
+// What the fallback of tsuzuri_net_send_file reads of the file at once, on the stack (E26).
+#define TZ_NET_SEND_FILE_BUFFER 16384
 #if !defined(_WIN32) && defined(IOV_MAX) && IOV_MAX > 0 && IOV_MAX < 1024
 #define TZ_NET_MAX_IOV IOV_MAX
 #else
@@ -1575,6 +1584,299 @@ TZ_NET_API int64_t tsuzuri_net_write_vectored(int32_t operation, int64_t handle,
 
 TZ_NET_API int64_t tsuzuri_net_write_vectored_ctx(int32_t operation, int64_t handle, const struct tz_net_buffer *chunks, int64_t chunk_count, void *ctx) {
     return tz_net_write_vectored_impl(operation, handle, chunks, chunk_count, -1, ctx);
+}
+
+// ---- Sending a file (E26) ----
+
+#if defined(_WIN32)
+// TransmitFile is an extension of the socket's provider, asked for with WSAID_TRANSMITFILE: no import of mswsock.
+typedef BOOL(WINAPI *tz_net_transmit_file)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, void *, DWORD);
+typedef HANDLE tz_net_file;
+#else
+typedef int tz_net_file;
+#endif
+
+struct tz_net_file_send {
+    tz_net_fd descriptor;
+    int64_t handle;
+    tz_net_file file;
+    struct tz_net_timer timer;
+#if defined(_WIN32)
+    tz_net_transmit_file transmit;
+    HANDLE done;
+#endif
+};
+
+// Reads up to `room` bytes of the file at `position` into `buffer`, wherever the file's own position is: 0 and
+// the count (0 at the end of the file), or the error number.
+static int tz_net_file_read_at(tz_net_file file, unsigned char *buffer, size_t room, int64_t position, size_t *count) {
+#if defined(_WIN32)
+    OVERLAPPED at;
+    memset(&at, 0, sizeof at);
+    at.Offset = (DWORD)((uint64_t)position & UINT64_C(0xffffffff));
+    at.OffsetHigh = (DWORD)((uint64_t)position >> 32);
+    DWORD received = 0;
+    TZ_BLOCKING_ENTER();
+    BOOL read = ReadFile(file, buffer, (DWORD)room, &received, &at);
+    int error = read ? 0 : (int)GetLastError();
+    TZ_BLOCKING_EXIT();
+    if (error == ERROR_HANDLE_EOF) {
+        error = 0;
+        received = 0;
+    }
+    *count = (size_t)received;
+    return error;
+#else
+    TZ_BLOCKING_ENTER();
+    ssize_t received = pread(file, buffer, room, (off_t)position);
+    int error = received < 0 ? errno : 0;
+    TZ_BLOCKING_EXIT();
+    *count = received < 0 ? 0 : (size_t)received;
+    return error;
+#endif
+}
+
+#if defined(__linux__)
+// sendfile takes no MSG_NOSIGNAL, so a peer that is gone would raise SIGPIPE: the signal is blocked on this thread
+// for the call and, when the call raised it, taken off again, as os.c does for a write to a closed pipe. The
+// disposition of the process stays as it is. The call also raises it when it returns a count: it sends in pieces,
+// and a piece that finds the peer gone after an earlier one went out ends the call with what was sent. So every
+// call that did not send all of `count` may have raised it.
+static ssize_t tz_net_sendfile_quiet(int descriptor, int file, off_t *position, size_t count) {
+    sigset_t pipe_mask, previous_mask, pending;
+    sigemptyset(&pipe_mask);
+    sigaddset(&pipe_mask, SIGPIPE);
+    int blocked = pthread_sigmask(SIG_BLOCK, &pipe_mask, &previous_mask) == 0;
+    int had_pending = 0;
+    if (blocked) {
+        sigemptyset(&pending);
+        had_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+    }
+    ssize_t moved = sendfile(descriptor, file, position, count);
+    int error = errno;
+    if (blocked) {
+        if ((moved < 0 ? error == EPIPE : (size_t)moved < count) && !had_pending) {
+            struct timespec zero = {0, 0};
+            while (sigtimedwait(&pipe_mask, NULL, &zero) < 0 && errno == EINTR) {}
+        }
+        pthread_sigmask(SIG_SETMASK, &previous_mask, NULL);
+    }
+    errno = error;
+    return moved;
+}
+#endif
+
+// Whether the system said that it cannot send this file on this socket by itself: the bytes then go through
+// tz_net_file_read_at and send, with the same result.
+static int tz_net_file_send_unsupported(int error) {
+#if defined(_WIN32)
+    return error == WSAEINVAL || error == WSAEOPNOTSUPP || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION;
+#else
+    return error == EINVAL || error == ENOSYS || error == EOPNOTSUPP || error == ENOTSUP;
+#endif
+}
+
+// One step of the system's own file send (Linux and macOS sendfile, Windows TransmitFile) of up to `want` bytes
+// from `position`: the error number or 0, and in `*moved` what was sent (macOS sends a part and then reports
+// EAGAIN). No error and nothing sent is the end of the file.
+static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position, int64_t want, int64_t *moved) {
+    *moved = 0;
+#if defined(_WIN32)
+    OVERLAPPED at;
+    memset(&at, 0, sizeof at);
+    at.Offset = (DWORD)((uint64_t)position & UINT64_C(0xffffffff));
+    at.OffsetHigh = (DWORD)((uint64_t)position >> 32);
+    at.hEvent = send->done;
+    // The file may have been cut since the call began: a request past its end fails, and one for 0 bytes sends
+    // to the end, so each request stays inside the file as it is now.
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(send->file, &size)) return (int)GetLastError();
+    if (position >= size.QuadPart) return 0;
+    if (want > size.QuadPart - position) want = size.QuadPart - position;
+    if (!ResetEvent(send->done)) return (int)GetLastError();
+    // The call ends when the bytes are with the system, whatever the socket's non-blocking mode says, so a
+    // tzroutine lets its P go for it (TZ08) and the deadline cancels it.
+    TZ_BLOCKING_ENTER();
+    int error = 0;
+    int expired = 0;
+    if (!send->transmit(send->descriptor, send->file, (DWORD)want, 0, &at, NULL, 0)) {
+        error = WSAGetLastError();
+        if (error == WSA_IO_PENDING) {
+            error = 0;
+            DWORD milliseconds = INFINITE;
+            if (send->timer.timeout_ms >= 0) {
+                int64_t remaining = send->timer.timeout_ms == 0 ? 0 : tz_net_timer_remaining(&send->timer);
+                int64_t rounded = remaining <= 0 ? 0 : remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
+                milliseconds = rounded > INT_MAX ? (DWORD)INT_MAX : (DWORD)rounded;
+            }
+            if (WaitForSingleObject(send->done, milliseconds) != WAIT_OBJECT_0) {
+                // The request must be over before `at` goes away: cancelled, or finished after all. The system
+                // aborts the connection of a send that it cancels (a later send reports WSAECONNABORTED): what
+                // went out is unknown, and the stream is one to close on every host after a timeout.
+                expired = 1;
+                CancelIoEx((HANDLE)send->descriptor, &at);
+                WaitForSingleObject(send->done, INFINITE);
+            }
+        }
+    }
+    TZ_BLOCKING_EXIT();
+    if (error != 0) return error;
+    DWORD transferred = 0, flags = 0;
+    if (!WSAGetOverlappedResult(send->descriptor, &at, &transferred, FALSE, &flags)) {
+        error = WSAGetLastError();
+        if (expired && error == WSA_OPERATION_ABORTED) error = send->timer.timeout_ms == 0 ? TZ_NET_E_PENDING : TZ_NET_E_TIMEDOUT;
+        return error;
+    }
+    *moved = (int64_t)transferred;
+    return 0;
+#elif defined(__APPLE__)
+    off_t length = (off_t)want;
+    TZ_BLOCKING_ENTER();
+    int failed = sendfile(send->file, send->descriptor, (off_t)position, &length, NULL, 0);
+    int error = failed != 0 ? errno : 0;
+    TZ_BLOCKING_EXIT();
+    *moved = (int64_t)length;
+    // A socket that is full is reported before the end of the file is, and at the end there is nothing to wait for.
+    if (error == EAGAIN && length == 0) {
+        struct stat information;
+        if (fstat(send->file, &information) == 0 && S_ISREG(information.st_mode) && position >= (int64_t)information.st_size) error = 0;
+    }
+    return error;
+#elif defined(__linux__)
+    off_t from = (off_t)position;
+    TZ_BLOCKING_ENTER();
+    ssize_t count = tz_net_sendfile_quiet(send->descriptor, send->file, &from, (size_t)want);
+    int error = count < 0 ? errno : 0;
+    TZ_BLOCKING_EXIT();
+    if (count > 0) *moved = (int64_t)count;
+    // An offset at or past the largest file that the file system can hold (16 TiB on ext4) is past the end of this one.
+    return error == EOVERFLOW ? 0 : error;
+#else
+    (void)send;
+    (void)position;
+    (void)want;
+    return ENOSYS;
+#endif
+}
+
+// Sends up to `count` bytes of the file from `offset`: the bytes sent, which are fewer only when the file ends
+// first, or the negated status. The system moves the bytes from its file cache to the socket while it can; a file
+// that it cannot send that way goes through a buffer on the stack instead (`kernel` 0). A socket that is full is
+// waited for like a write, on a tzroutine in the netpoller.
+static int64_t tz_net_file_send(struct tz_net_file_send *send, int kernel, int64_t offset, int64_t count) {
+    unsigned char buffer[TZ_NET_SEND_FILE_BUFFER];
+    size_t held = 0, held_at = 0; // the bytes of `buffer` that are read and not sent yet
+    int64_t sent = 0;
+    while (sent < count) {
+        int64_t moved = 0;
+        int error = 0;
+        int end = 0;
+        if (kernel) {
+            int64_t want = count - sent < TZ_NET_MAX_SEND ? count - sent : TZ_NET_MAX_SEND;
+            error = tz_net_file_send_step(send, offset + sent, want, &moved);
+            // A stream has its handle because it is connected, so "not connected" (macOS, part way) is a peer
+            // that is gone: what a send reports as a broken pipe.
+            if (error == TZ_NET_E_NOTCONN) error = TZ_NET_E_PIPE;
+            if (moved == 0 && tz_net_file_send_unsupported(error)) {
+                // Not when another tzroutine closed the socket meanwhile: its number may be another socket's by now.
+                if (!tz_net_still_open(send->handle, (intptr_t)send->descriptor)) return -tz_net_error(TZ_NET_E_CLOSED);
+                kernel = 0;
+                continue;
+            }
+            end = error == 0 && moved == 0;
+        } else {
+            if (held == 0) {
+                size_t room = count - sent < (int64_t)sizeof buffer ? (size_t)(count - sent) : sizeof buffer;
+                held_at = 0;
+                error = tz_net_file_read_at(send->file, buffer, room, offset + sent, &held);
+                // The read can take long. A stream that another tzroutine closed meanwhile does not get the bytes,
+                // and neither does the socket that has the number of its descriptor by now.
+                if (!tz_net_still_open(send->handle, (intptr_t)send->descriptor)) return -tz_net_error(TZ_NET_E_CLOSED);
+                end = error == 0 && held == 0;
+            }
+            if (held > 0) {
+                int64_t accepted = tz_net_send_stream(send->descriptor, buffer + held_at, held);
+                if (accepted > 0) {
+                    moved = accepted;
+                    held_at += (size_t)accepted;
+                    held -= (size_t)accepted;
+                } else {
+                    error = accepted < 0 ? tz_net_errno() : TZ_NET_E_WOULDBLOCK;
+                }
+            }
+        }
+        sent += moved;
+        if (end || sent >= count) break;
+        if (error == 0 || error == TZ_NET_E_INTR) {
+            if (send->timer.timeout_ms > 0 && tz_net_timer_remaining(&send->timer) <= 0) {
+                return -tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
+            continue;
+        }
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait_ctx(send->descriptor, TZ_NET_POLL_WRITE, &send->timer, send->handle, NULL);
+        if (error != 0) {
+            // A close of the socket by another tzroutine ends the call like a read: it reports the closed handle.
+            if (!tz_net_still_open(send->handle, (intptr_t)send->descriptor)) error = TZ_NET_E_CLOSED;
+            return -tz_net_error(error);
+        }
+    }
+    return sent;
+}
+
+// Sends `count` bytes of an open file from `offset` on a stream (`operation` 0: TCP, 1: Unix) within `timeout`
+// milliseconds (-1: no limit) for the whole call: the bytes sent or the negated status. `file` is what
+// tsuzuri_os_file_acquire (os.c) said of the File.Handle: a descriptor (Windows: a file object) that is this
+// call's own until the caller gives it to tsuzuri_os_file_release, so nothing that another thread closes or opens
+// meanwhile changes what is sent; or the negated status of a handle that is closed or not readable. This file
+// neither opens nor closes it. The file is read at `offset`, and no position is read or moved (on Windows the
+// file object is not the File.Handle's), so several calls can send parts of one handle at once.
+TZ_NET_API int64_t tsuzuri_net_send_file(int32_t operation, int64_t handle, int64_t file, int64_t offset, int64_t count, int64_t timeout) {
+    if ((operation != 0 && operation != 1) || offset < 0 || count < 0) return -tz_net_invalid_input();
+    struct tz_net_socket socket_entry;
+    if (!tz_net_find(handle, operation == 0 ? TZ_NET_STREAM : TZ_NET_UNIX_STREAM, &socket_entry)) return -tz_net_bad_handle();
+    if (file < 0) return file;
+    if (count == 0) return 0;
+    if (count > INT64_MAX - offset) count = INT64_MAX - offset;
+    struct tz_net_file_send send;
+    send.descriptor = socket_entry.descriptor;
+    send.handle = handle;
+    send.timer.timeout_ms = timeout;
+    send.timer.deadline = -1;
+#if defined(_WIN32)
+    send.file = (HANDLE)(intptr_t)file;
+    // TransmitFile sends to the end of the file when it is asked for 0 bytes and fails past it, so the count
+    // stays inside the file.
+    LARGE_INTEGER size;
+    int64_t result = 0;
+    int ready = 0;
+    if (!GetFileSizeEx(send.file, &size)) {
+        result = -tz_net_error((int)GetLastError());
+    } else if (offset < size.QuadPart) {
+        if (count > size.QuadPart - offset) count = size.QuadPart - offset;
+        send.done = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (send.done == NULL) {
+            result = -tz_net_error((int)GetLastError());
+        } else {
+            ready = 1;
+        }
+    }
+    if (ready) {
+        GUID extension = {0xb5367df0, 0xcbac, 0x11cf, {0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92}}; // WSAID_TRANSMITFILE
+        DWORD returned = 0;
+        send.transmit = NULL;
+        // A Unix socket goes through the buffer: nothing says that its provider takes TransmitFile.
+        int kernel = operation == 0
+            && WSAIoctl(send.descriptor, SIO_GET_EXTENSION_FUNCTION_POINTER, &extension, (DWORD)sizeof extension,
+                        &send.transmit, (DWORD)sizeof send.transmit, &returned, NULL, NULL) == 0
+            && send.transmit != NULL;
+        result = tz_net_file_send(&send, kernel, offset, count);
+        CloseHandle(send.done);
+    }
+    return result;
+#else
+    send.file = (tz_net_file)file;
+    return tz_net_file_send(&send, 1, offset, count);
+#endif
 }
 
 // Closes a handle: the handle is dead afterwards even when the system reports a failure. Waits on the socket end
