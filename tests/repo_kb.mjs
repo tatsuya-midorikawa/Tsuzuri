@@ -137,6 +137,20 @@ test('ticket_in_progress_and_blocked_states', () => scratch(async dir => {
         assert.ok(!ctx.warnings.some(w => w === 'ticket_field_invalid A01: state'));
     }
 }));
+test('ticket_rejected_state_belongs_under_completed', () => scratch(async dir => {
+    cpSync(mini, dir, { recursive: true });
+    const closed = '_features/_completed/C03-gamma.md';
+    writeFileSync(resolve(dir, closed), readFileSync(resolve(dir, closed), 'utf8').replace('| 状態 | done（Phase 1・2） |', '| 状態 | rejected（詳細） |'));
+    const open = '_features/A01-alpha.md';
+    writeFileSync(resolve(dir, open), readFileSync(resolve(dir, open), 'utf8').replace('| 状態 | todo |', '| 状態 | rejected（詳細） |'));
+    const ctx = { ...context(), root: dir };
+    const rejected = parseTicket(ctx, closed, true);
+    assert.equal(rejected.state, 'rejected');
+    assert.equal(rejected.state_cell, 'rejected');
+    assert.deepEqual(ctx.warnings, []);
+    assert.equal(parseTicket(ctx, open, false).state, 'rejected');
+    assert.deepEqual(ctx.warnings, ["state_conflict A01: cell 'rejected', but the file is not under _completed/"]);
+}));
 test('deps_table_forms', () => {
     const known = new Set(['A01', 'A03', 'E01', 'E02', 'B01', 'G02', 'A15', 'G19', 'A17', 'G22', 'G23', 'F02', 'E05']);
     for (const [s, expected] of [
@@ -870,6 +884,8 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
             mk('X02', { size: 'S', files: ['src/in_flight.rs', 'src/other.rs'] }),
             mk('Y01', { size: 'S', files: ['src/pr_locked.rs'] }),
             mk('Z01', { size: 'S', deps: [{ id: 'A01', weak: false }], files: ['src/unmet.rs'] }),
+            mk('R01', { completed: true, state: 'rejected', files: ['src/rejected.rs'] }),
+            mk('Z02', { size: 'S', deps: [{ id: 'R01', weak: false }], files: ['src/unmet_rejected.rs'] }),
         ],
         tests: [
             { kind: 'rust_test', path: 'tests/arrays.rs', command: 'cargo test --locked --test suite_stdlib arrays::' },
@@ -899,6 +915,7 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
     assert.ok(plan.excluded.skipped.some(s => s.id === 'X02' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Y01' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Z01' && s.reason === 'unmet_deps:A01'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'Z02' && s.reason === 'unmet_deps:R01'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'W01' && s.reason === 'windows'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'G02' && s.reason === 'windows'));
     assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'M01')), true);

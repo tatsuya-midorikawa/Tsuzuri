@@ -6,7 +6,7 @@
 | 優先度 | P2 |
 | 規模 | L（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
 | 依存 | [M01](M01-objc-class-types.md), ([M02](M02-objc-typed-message-send.md)), ([M03](M03-objc-classes-defined-in-tsuzuri.md)), ([M09](M09-main-thread-dispatch-and-handles.md))（M02 はメンバーの引数、M03 は型の符号化器を共有） |
-| 後続 | [M14](../M14-tls-http-packages.md)（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md), [M13](../M13-desktop-os-services-package.md)） |
+| 後続 | [M14](M14-tls-http-packages.md)（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md), [M13](M13-desktop-os-services-package.md)） |
 | 状態 | done（2026-11-30。Phase 1・2） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1（Block は calloc・FnPtr の @c_layout・memcpy・dlsym で手作りし、解放もできない）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-30。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の「委任による決定（2026-11-30、M03・M04・G47）」）。D5・D6・D-55 登録・AGENTS.md の D-59 ハンドル例外登録、および M14 D10 の入れ子借用 Block 引数を承認 |
@@ -416,9 +416,9 @@ entry:
 
 ## 他チケットへ提供するインターフェース
 
-- [M14](../M14-tls-http-packages.md): `ObjC.Block<F>` と `ObjC.block`（Network.framework の `nw_connection_set_state_changed_handler`・`nw_connection_receive` のハンドラー）。M14 の信頼を足す形（verify の Block）は、さらに Phase 2 の `ObjC.call_block`（D5）と、`F` の引数に `ref ObjC.Block<G>` を置く拡張を求める（M14 の D10・S2）。後者は仕様 5 の表にも Phase 2 にもなく、決まっていない（D5 の承認の議題に含める）。
+- [M14](M14-tls-http-packages.md): `ObjC.Block<F>` と `ObjC.block`（Network.framework の `nw_connection_set_state_changed_handler`・`nw_connection_receive` のハンドラー）。M14 の信頼を足す形（verify の Block）は、さらに Phase 2 の `ObjC.call_block`（D5）と、`F` の引数に `ref ObjC.Block<G>` を置く拡張を求める（M14 の D10・S2）。後者は仕様 5 の表にも Phase 2 にもなく、決まっていない（D5 の承認の議題に含める）。
 - [M07](M07-apple-sdk-bindgen-and-package.md): Block の型の写し方（`void (^)(id, NSUInteger, BOOL *)` は `ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)>`）。仕様 5 の外の Block の型は生成器が飛ばす。
-- [M13](../M13-desktop-os-services-package.md): M13 の Phase 2 の通知の完了ハンドラー（`requestAuthorizationWithOptions:completionHandler:` の `(bool -> Maybe<ref NSError> -> unit)`）。ファイルダイアログの `beginWithCompletionHandler:` は M13 の対象外。
+- [M13](M13-desktop-os-services-package.md): M13 の Phase 2 の通知の完了ハンドラー（`requestAuthorizationWithOptions:completionHandler:` の `(bool -> Maybe<ref NSError> -> unit)`）。ファイルダイアログの `beginWithCompletionHandler:` は M13 の対象外。
 - [M03](M03-objc-classes-defined-in-tsuzuri.md)（Phase 2）: IMP の引数の `ref ObjC.Block<F>`。
 
 ## 実装手順

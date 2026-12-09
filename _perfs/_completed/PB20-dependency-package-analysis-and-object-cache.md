@@ -8,7 +8,7 @@
 | 規模 | XL（Phase 1 は依存パッケージ単位のフロントエンド署名・型要約キャッシュ、Phase 2 は依存パッケージ内の非ジェネリック関数のオブジェクト事前ビルド共有） |
 | 依存 | [E04](../../_features/_completed/E04-packages.md), [G17](../../_features/_completed/G17-incremental-compilation.md), [PB07](PB07-incremental-codegen.md), (PB11) |
 | 後続 | [PB27](PB27-dependency-summary-for-kg-and-resident.md), [PB28](PB28-dependency-body-skipping-in-builds.md) |
-| 関連 | [M07](../../_features/_completed/M07-apple-sdk-bindgen-and-package.md), [M13](../../_features/M13-desktop-os-services-package.md), [M14](../../_features/M14-tls-http-packages.md), [W27](../../_features/_completed/W27-win32-package-from-winmd.md), [PB09](PB09-fast-backend-unit-cache.md) |
+| 関連 | [M07](../../_features/_completed/M07-apple-sdk-bindgen-and-package.md), [M13](../../_features/_completed/M13-desktop-os-services-package.md), [M14](../../_features/_completed/M14-tls-http-packages.md), [W27](../../_features/_completed/W27-win32-package-from-winmd.md), [PB09](PB09-fast-backend-unit-cache.md) |
 | 状態 | done（Phase 1: `check` の縮小解析と要約 `<cache>/frontend/s-<project key>.tzs`。Phase 2: unit の object の project 横断の共有は PB07 の鍵で成立済みで、検査 C20 を追加。build・run・test の解析の省略は [PB28](PB28-dependency-body-skipping-in-builds.md)、知識グラフを構築する `check`・常駐プロセス・言語サーバーは [PB27](PB27-dependency-summary-for-kg-and-resident.md) へ分離） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | D1 は 2026-12-03 の依頼（全フェーズの実装と設計判断の委任）で承認済み。起票時の内容: D1（`<cache>/packages/` のキャッシュ形式と、依存パッケージの非公開・内部検査の再実行省略規則。ルートパッケージから見える診断・警告 `W1005`・権限検査 `E1036`・生成コードの意味論は一切変えない） |

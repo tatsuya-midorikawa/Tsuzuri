@@ -81,19 +81,20 @@ export function parseTicket(ctx, path, completed) {
     const sizeRaw = meta.get('規模') ?? '';
     const size = /(?<![A-Za-z])(XL|S|M|L)(?![A-Za-z])/.exec(sizeRaw)?.[1] ?? null;
     const stateRaw = meta.get('状態') ?? '';
-    const stateCell = /^(todo|doing|done|blocked)/.exec(stateRaw)?.[1] ?? 'unknown';
+    const stateCell = /^(todo|doing|done|blocked|rejected)/.exec(stateRaw)?.[1] ?? 'unknown';
     if (table) {
         if (!priority) warn(`ticket_field_invalid ${id}: priority`);
         if (!size) warn(`ticket_field_invalid ${id}: size`);
         if (stateCell === 'unknown') warn(`ticket_field_invalid ${id}: state`);
-        if ((completed && stateCell !== 'done') || (!completed && stateCell === 'done')) {
+        // `done` and `rejected` (closed without an implementation) are the states of a ticket under _completed/.
+        if (completed !== (stateCell === 'done' || stateCell === 'rejected')) {
             warn(`state_conflict ${id}: cell '${stateCell}', but the file is ${completed ? 'under _completed/' : 'not under _completed/'}`);
         }
     }
     const depsRaw = meta.get('依存') ?? '';
     return {
         id, title: md.lines[0].replace(/^# /, ''), path, completed, priority, size,
-        size_note: sizeRaw === size ? '' : take(sizeRaw, 200), state: completed ? 'done' : stateCell,
+        size_note: sizeRaw === size ? '' : take(sizeRaw, 200), state: completed && stateCell !== 'rejected' ? 'done' : stateCell,
         state_cell: stateCell, state_raw: take(stateRaw, 160),
         deps: parseDeps(depsRaw, ctx.ticketIds, dep => warn(`dep_unknown ${id}: ${dep}`)),
         deps_raw: take(depsRaw, 600), followers_raw: take(meta.get('後続') ?? '', 600),
