@@ -85,6 +85,12 @@ fn static_constant(
             let Type::Record(record_id, arguments) = &value.ty else {
                 unreachable!("a record literal has a record type")
             };
+            if let Some(packed) = &module.records[*record_id].packed {
+                return packed
+                    .pack_fields(fields.iter().map(|(idx, field)| (*idx, field)))
+                    .expect("static packed record holds scalar constants")
+                    .to_string();
+            }
             // The fields stand in the order of the LLVM type of the record.
             let mut ordered: Vec<_> = fields.iter().collect();
             ordered.sort_by_key(|(index, _)| {

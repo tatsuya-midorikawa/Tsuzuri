@@ -256,7 +256,11 @@ impl Build<'_> {
             Name(_) | QualifiedFunction(_) | Integer(..) | Bool(_) | String(_) | Unit => 0,
             Lambda(_, body) => body.depth,
             Array(values) => values.iter().map(|value| value.depth).max().unwrap_or(0),
-            Field(value, _) | Borrow(value, ..) | Unary(_, value) => value.depth,
+            Field(value, _)
+            | Borrow(value, ..)
+            | Dereference(value, _)
+            | Cast(value, _)
+            | Unary(_, value) => value.depth,
             Binary(_, left, right) => left.depth.max(right.depth),
             Call(callee, arguments) => arguments
                 .iter()
@@ -656,11 +660,62 @@ impl Build<'_> {
             Box::new(self.call("Eq", "eq", vec![self.name("$left")?, self.name("$right")?])?),
         ))
     }
+    fn packed_raw(&self, owner: &str, backing: PackedWidth) -> Result<Expr, Diagnostic> {
+        let deref = self.make(ExprKind::Dereference(
+            Box::new(self.name(owner)?),
+            Notation::Keyword,
+        ))?;
+        self.make(ExprKind::Cast(
+            Box::new(deref),
+            TypeExpr {
+                kind: TypeExprKind::Named(backing.name().into()),
+                span: self.span,
+            },
+        ))
+    }
     fn record(
         &self,
         record: &RecordDecl,
         class: DeriveClass,
     ) -> Result<Vec<Definition>, Diagnostic> {
+        if let Some((backing, _)) = record.packed {
+            match class {
+                DeriveClass::Eq => {
+                    let eq_body = self.binary(
+                        BinaryOp::Equal,
+                        self.packed_raw("$left", backing)?,
+                        self.packed_raw("$right", backing)?,
+                    )?;
+                    let ne_body = self.binary(
+                        BinaryOp::NotEqual,
+                        self.packed_raw("$left", backing)?,
+                        self.packed_raw("$right", backing)?,
+                    )?;
+                    return Ok(vec![
+                        self.definition("eq", &["$left", "$right"], eq_body),
+                        self.definition("ne", &["$left", "$right"], ne_body),
+                    ]);
+                }
+                DeriveClass::Hash => {
+                    let raw = self.packed_raw("$value", backing)?;
+                    let body = self.call("Hash", "hash", vec![self.borrow_expr(raw, false)?])?;
+                    return Ok(vec![self.definition("hash", &["$value"], body)]);
+                }
+                DeriveClass::Default => {
+                    let zero = self.make(ExprKind::Integer(0, Some(backing.name().into())))?;
+                    let target = TypeExpr {
+                        kind: TypeExprKind::Named(key_path(&format!(
+                            "{}.{}",
+                            self.module, record.name.text
+                        ))),
+                        span: self.span,
+                    };
+                    let body = self.make(ExprKind::Cast(Box::new(zero), target))?;
+                    return Ok(vec![self.definition("default", &[], body)]);
+                }
+                _ => {}
+            }
+        }
         if class == DeriveClass::Encode {
             // Method 0: `encode` (Value AST, backward-compatible).
             let mut bindings = vec![self.bind(

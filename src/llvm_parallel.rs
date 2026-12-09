@@ -892,7 +892,12 @@ impl FunctionEmitter<'_, '_> {
         let mut make_direct = None;
         let mut make_materialized = None;
         if make_target.is_some_and(|target| {
-            target.bound == 0 || !Self::is_place(self.skip_identity_calls(&arguments[2]))
+            if target.bound == 0 {
+                true
+            } else {
+                let inner = self.skip_identity_calls(&arguments[2]);
+                !self.is_place(inner)
+            }
         }) {
             make_direct = self.prepare_known_call(&arguments[2], 1);
         } else {

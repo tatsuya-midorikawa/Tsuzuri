@@ -129,6 +129,13 @@ pub(super) fn stack_size(ty: &Type, module: &CheckedModule) -> usize {
     };
     match ty {
         Type::Reference(..) if ty.is_descriptor_ref() => 16,
+        Type::Record(id, _) if module.records[*id].packed.is_some() => module.records[*id]
+            .packed
+            .as_ref()
+            .unwrap()
+            .backing
+            .bytes()
+            .max(8),
         Type::Record(id, arguments) => {
             fields(&mut module.types().record_fields(*id, arguments).iter()).saturating_add(flag)
         }
@@ -317,6 +324,9 @@ impl FunctionEmitter<'_, '_> {
                 ));
                 let value = self.value(format!("insertvalue %tz.array {value}, i64 {word}, 1"));
                 (value, vec![Frame::String { data, word }])
+            }
+            TypedExprKind::Record(_) if self.packed_layout(&expression.ty).is_some() => {
+                (self.expression(expression), Vec::new())
             }
             TypedExprKind::Record(fields) => {
                 let fields: Vec<_> = fields
@@ -974,7 +984,7 @@ impl FunctionEmitter<'_, '_> {
         if let Some(reference) = Self::shared_array_deref(expression) {
             return (self.expression_mode(reference, false), Vec::new());
         }
-        if Self::is_place(expression) {
+        if self.is_place(expression) {
             (self.read_place(expression, false, false), Vec::new())
         } else {
             self.frame_value(expression)
@@ -992,7 +1002,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     fn take_frame_operand(&mut self, expression: &TypedExpr) -> (String, Vec<Frame>) {
-        if Self::is_place(expression) {
+        if self.is_place(expression) {
             let frames = if self.clones_on_take(expression) {
                 Vec::new()
             } else {
@@ -1013,7 +1023,7 @@ impl FunctionEmitter<'_, '_> {
         value: &str,
         frames: &[Frame],
     ) {
-        if !Self::is_place(expression) {
+        if !self.is_place(expression) {
             self.drop_framed(&expression.ty, value, frames);
         }
     }

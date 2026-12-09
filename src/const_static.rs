@@ -112,6 +112,10 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
             (size.saturating_mul(length), align)
         }
         Type::Tuple(elements) => aggregate(elements.iter().map(|ty| layout(ty, types)).collect()),
+        Type::Record(id, _) if types.records[*id].packed.is_some() => {
+            let bytes = types.records[*id].packed.as_ref().unwrap().backing.bytes();
+            (bytes, bytes)
+        }
         Type::Record(id, arguments) => aggregate(
             types
                 .record_fields(*id, arguments)

@@ -1810,6 +1810,7 @@ impl Checker<'_> {
                 if let Some(name) = name {
                     self.note_name(name, NameTarget::Record(id));
                 }
+                let is_packed = self.types.records[id].packed.is_some();
                 let mut seen = BTreeSet::new();
                 let field_count = self.types.records[id].fields.len();
                 let mut coverage = vec![CoveragePat::Wildcard; field_count];
@@ -1828,6 +1829,19 @@ impl Checker<'_> {
                                 field.name.span,
                             )
                         })?;
+                    if is_packed
+                        && mode == BindingMode::Exclusive
+                        && !matches!(field.pattern.kind, PatternKind::Wildcard)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::CollectionElementExclusiveBorrow,
+                            format!(
+                                "cannot borrow packed record field '{}' as mutable; match the packed record by value",
+                                field.name.text
+                            ),
+                            field.pattern.span,
+                        ));
+                    }
                     self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
                     let ty = self
                         .inference

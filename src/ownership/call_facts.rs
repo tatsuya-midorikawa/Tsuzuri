@@ -4190,7 +4190,9 @@ pub(in crate::ownership) fn collect_rvalue_borrow_locals<'a>(
     parameters: impl Iterator<Item = &'a Local>,
     body: &'a TypedExpr,
 ) -> Vec<(usize, Local)> {
-    if module.compound_assigns.explicit_rvalue_borrows.is_empty() {
+    if module.compound_assigns.explicit_rvalue_borrows.is_empty()
+        && !module.records.iter().any(|record| record.packed.is_some())
+    {
         return Vec::new();
     }
     let mut existing = BTreeMap::new();

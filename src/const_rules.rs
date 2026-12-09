@@ -680,7 +680,15 @@ pub(super) fn validate_expr(
                         Type::Integer(..) | Type::FixedPoint(..) | Type::Rational(_)
                     )
                 };
+                let packed_cast = match (&value.ty, &expression.ty) {
+                    (Type::Record(id, _), u) | (u, Type::Record(id, _)) => types.records[*id]
+                        .packed
+                        .as_ref()
+                        .is_some_and(|packed| packed.backing_type() == *u),
+                    _ => false,
+                };
                 if value.ty != expression.ty
+                    && !packed_cast
                     && !((float_or_int(&value.ty) && float_or_int(&expression.ty))
                         || (fixed_or_int(&value.ty) && fixed_or_int(&expression.ty))
                         || (rat_or_int(&value.ty) && rat_or_int(&expression.ty)))
