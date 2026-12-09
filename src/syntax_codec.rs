@@ -369,6 +369,7 @@ unit_enum!(MatchOrigin {
     IfLet,
     MatchLambda,
     WhileLet,
+    LetElse,
 });
 unit_enum!(Notation { Symbol, Keyword });
 unit_enum!(FormatAlign {
@@ -2868,6 +2869,21 @@ impl Wire for SelectHead {
     }
 }
 
+impl Wire for LetElse {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let LetElse { let_span, body } = self;
+        let_span.put(out)?;
+        body.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(LetElse {
+            let_span: Span::get(input)?,
+            body: Expr::get(input)?,
+        })
+    }
+}
+
 impl Wire for Binding {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         let Binding {
@@ -2878,6 +2894,7 @@ impl Wire for Binding {
             recursion,
             annotation,
             value,
+            else_branch,
         } = self;
         name.put(out)?;
         pattern.put(out)?;
@@ -2885,7 +2902,8 @@ impl Wire for Binding {
         using.put(out)?;
         recursion.put(out)?;
         annotation.put(out)?;
-        value.put(out)
+        value.put(out)?;
+        else_branch.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
@@ -2897,6 +2915,7 @@ impl Wire for Binding {
             recursion: Recursion::get(input)?,
             annotation: Option::get(input)?,
             value: Expr::get(input)?,
+            else_branch: Option::get(input)?,
         })
     }
 }
@@ -3619,6 +3638,14 @@ mod tests {
             )
             .unwrap(),
         );
+        // B15: diverging guard binding `let <pattern> = <expr> else <diverging_expr>`.
+        seen.extend(
+            round_trips(
+                "def unwrap :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else return 0\n    x\n",
+                0,
+            )
+            .unwrap(),
+        );
         // Only the checker, the computation expansion and `Bits.ushr` make these variants.
         let mut program = parse_with_source_all("def f :: i64 = 1\n", 0).unwrap();
         let body = program.functions[0].body.clone();
@@ -3727,7 +3754,7 @@ mod tests {
             ("ContractKind", 2),
             ("UnaryOp", 4),
             ("BinaryOp", 21),
-            ("MatchOrigin", 10),
+            ("MatchOrigin", 11),
             ("Notation", 2),
             ("FormatAlign", 3),
             ("FormatKind", 6),
@@ -3977,6 +4004,10 @@ add_one 41
             edited(
                 "fn size point = point.x",
                 "fn size point = {\n    while let :? i64 = point.x do break\n    0\n}",
+            ),
+            edited(
+                "fn size point = point.x",
+                "fn size point = {\n    let :? i64 = point.x else return 0;\n    0\n}",
             ),
         ] {
             assert_ne!(interface(&text), base, "{text}");

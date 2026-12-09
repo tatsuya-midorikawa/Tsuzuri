@@ -719,6 +719,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: None,
                     value: advance.clone(),
+                    else_branch: None,
                 }],
                 result: Box::new(result),
             })
@@ -1135,6 +1136,7 @@ impl Checker<'_> {
         } else {
             BindingMode::Value
         };
+        let match_origin = coverage;
         let slot = coverage.map(|origin| {
             self.coverage.push(MatchCoverage {
                 span,
@@ -1335,10 +1337,44 @@ impl Checker<'_> {
             if arm_index == 0 {
                 self.soft_hint_class = soft;
             }
-            let mut body = self.expression(&arm.body, result.as_ref())?;
-            if !result.as_ref().is_some_and(Type::contains_error) {
-                result = self.sibling_hint(&body.ty, result.as_ref()).cloned();
-            }
+            let is_let_else_fallback = match_origin == Some(MatchOrigin::LetElse) && arm_index == 1;
+            let mut body = if is_let_else_fallback {
+                let checked_else = self.expression(&arm.body, None)?;
+                if !self.expr_diverges(&checked_else) {
+                    let resolved = self.inference.resolve(&checked_else.ty);
+                    let shown_ty = self
+                        .inference
+                        .numeric_default(&resolved)
+                        .unwrap_or(resolved);
+                    let shown = if matches!(shown_ty, Type::Infer(_)) {
+                        Type::Unit.display(&self.types)
+                    } else {
+                        shown_ty.display(&self.types)
+                    };
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::TypeMismatch,
+                        format!(
+                            "'else' branch of 'let ... else' must diverge, found '{shown}'"
+                        ),
+                        arm.body.span,
+                    )
+                    .with_help(
+                        "end every path of the 'else' branch with 'return', 'break', 'continue', or 'unreachable ()'",
+                    ));
+                }
+                if matches!(self.inference.resolve(&checked_else.ty), Type::Infer(_))
+                    && let Some(expected_ty) = result.as_ref().filter(|ty| !ty.contains_error())
+                {
+                    self.same(&checked_else.ty, expected_ty, arm.body.span)?;
+                }
+                checked_else
+            } else {
+                let body = self.expression(&arm.body, result.as_ref())?;
+                if !result.as_ref().is_some_and(Type::contains_error) {
+                    result = self.sibling_hint(&body.ty, result.as_ref()).cloned();
+                }
+                body
+            };
             // A view of a union that is not Copy keeps the matched storage shared for the whole
             // arm. A body that reaches that storage, which it may move or replace, gets the
             // narrowed value from a step of the pattern instead, which copies the payload as the
@@ -2878,6 +2914,154 @@ fn root_local_of_place(mut expr: &TypedExpr) -> Option<usize> {
     }
 }
 
+impl Checker<'_> {
+    /// Whether every execution path of `expr` diverges out of the enclosing scope (B15).
+    /// Loop bodies (`While`, `ForRange`, `ForEach`) are not traversed by `expr_diverges` because a
+    /// loop may run zero iterations unless it is `while true` without `break`, so `Break` and
+    /// `Continue` here always target a loop enclosing `expr`.
+    fn expr_diverges(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Error | TypedExprKind::Return(_) | TypedExprKind::Reraise => true,
+            TypedExprKind::Break | TypedExprKind::Continue => true,
+            TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+            TypedExprKind::Call(callee, args) => {
+                self.expr_diverges(callee)
+                    || args.iter().any(|arg| self.expr_diverges(arg))
+                    || self.is_noreturn_call(callee, args.len())
+            }
+            TypedExprKind::HostCall(_, args) | TypedExprKind::Parallel(_, args) => {
+                args.iter().any(|arg| self.expr_diverges(arg))
+            }
+            TypedExprKind::Block { bindings, result } => {
+                bindings.iter().any(|(_, value)| self.expr_diverges(value))
+                    || self.expr_diverges(result)
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr_diverges(condition)
+                    || (self.expr_diverges(then_branch) && self.expr_diverges(else_branch))
+            }
+            TypedExprKind::Match { value, arms, .. } => {
+                self.expr_diverges(value)
+                    || (!arms.is_empty() && arms.iter().all(|arm| self.expr_diverges(&arm.body)))
+            }
+            TypedExprKind::While { condition, body } => {
+                self.expr_diverges(condition)
+                    || (matches!(condition.kind, TypedExprKind::Bool(true))
+                        && !contains_loop_break(body))
+            }
+            TypedExprKind::ForRange {
+                start,
+                step,
+                finish,
+                ..
+            } => {
+                self.expr_diverges(start) || self.expr_diverges(step) || self.expr_diverges(finish)
+            }
+            TypedExprKind::ForEach { source, .. } => self.expr_diverges(source),
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, _) => {
+                self.expr_diverges(left)
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                self.expr_diverges(argument)
+                    || self.expr_diverges(callee)
+                    || self.is_noreturn_call(callee, 1)
+            }
+            TypedExprKind::SelectWait(wait) => wait.arms.iter().any(|arm| match &arm.guard {
+                None => {
+                    self.expr_diverges(&arm.channel)
+                        || arm
+                            .send
+                            .as_ref()
+                            .is_some_and(|send| self.expr_diverges(send))
+                }
+                Some(guard) => {
+                    self.expr_diverges(guard)
+                        || (matches!(guard.kind, TypedExprKind::Bool(true))
+                            && (self.expr_diverges(&arm.channel)
+                                || arm
+                                    .send
+                                    .as_ref()
+                                    .is_some_and(|send| self.expr_diverges(send))))
+                }
+            }),
+            TypedExprKind::Try(typed_try) => {
+                (self.expr_diverges(&typed_try.body) && self.expr_diverges(&typed_try.handler))
+                    || typed_try
+                        .finally
+                        .as_ref()
+                        .is_some_and(|finally| self.expr_diverges(finally))
+            }
+            _ => expr
+                .children()
+                .into_iter()
+                .any(|child| self.expr_diverges(child)),
+        }
+    }
+
+    fn is_noreturn_call(&self, callee: &TypedExpr, args_len: usize) -> bool {
+        let mut total_args = args_len;
+        let mut head = callee;
+        while let TypedExprKind::Call(inner, more) = &head.kind {
+            total_args += more.len();
+            head = inner;
+        }
+        match &head.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                instance.builtin == Builtin::Unreachable && total_args == 1
+            }
+            TypedExprKind::Function(FunctionRef::User(id))
+            | TypedExprKind::GenericFunction(id, _) => {
+                let Some(scheme) = self.signatures.get(*id) else {
+                    return false;
+                };
+                if scheme.is_poisoned() || scheme.signature.parameters.len() != total_args {
+                    return false;
+                }
+                let Type::Variable(ret_var) = &scheme.signature.result else {
+                    return false;
+                };
+                scheme.variables.contains(ret_var)
+                    && !scheme
+                        .signature
+                        .parameters
+                        .iter()
+                        .any(|param| polymorph::variables(param).contains(ret_var))
+                    && !scheme
+                        .constraints
+                        .iter()
+                        .any(|c| polymorph::variables(&c.ty).contains(ret_var))
+                    && !scheme.members.iter().any(|m| {
+                        polymorph::variables(&m.receiver).contains(ret_var)
+                            || m.signature
+                                .as_ref()
+                                .is_some_and(|sig| polymorph::variables(sig).contains(ret_var))
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+fn contains_loop_break(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Break => true,
+        TypedExprKind::While { condition, .. } => contains_loop_break(condition),
+        TypedExprKind::ForRange {
+            start,
+            step,
+            finish,
+            ..
+        } => contains_loop_break(start) || contains_loop_break(step) || contains_loop_break(finish),
+        TypedExprKind::ForEach { source, .. } => contains_loop_break(source),
+        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+        _ => expr.children().into_iter().any(contains_loop_break),
+    }
+}
+
 fn exits_by_return(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Return(_) => true,
@@ -2889,9 +3073,23 @@ fn exits_by_return(expr: &TypedExpr) -> bool {
 fn exits_while_let(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Break | TypedExprKind::Return(_) => true,
-        TypedExprKind::While { .. }
-        | TypedExprKind::ForRange { .. }
-        | TypedExprKind::ForEach { .. } => exits_by_return(expr),
+        TypedExprKind::While { condition, .. } => {
+            contains_loop_break(condition) || exits_by_return(expr)
+        }
+        TypedExprKind::ForRange {
+            start,
+            step,
+            finish,
+            ..
+        } => {
+            contains_loop_break(start)
+                || contains_loop_break(step)
+                || contains_loop_break(finish)
+                || exits_by_return(expr)
+        }
+        TypedExprKind::ForEach { source, .. } => {
+            contains_loop_break(source) || exits_by_return(expr)
+        }
         TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(exits_while_let),
     }

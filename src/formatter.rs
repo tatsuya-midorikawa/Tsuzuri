@@ -744,10 +744,16 @@ impl Layout {
     ) {
         if matches!(
             token.kind,
-            TokenKind::If | TokenKind::Elif | TokenKind::Match | TokenKind::Backslash
+            TokenKind::If
+                | TokenKind::Elif
+                | TokenKind::Match
+                | TokenKind::Backslash
+                | TokenKind::Let
         ) {
             if let Some((start, end)) = hints.heads.range(..=token.span.start).next_back() {
-                if token.span.start < *end {
+                if (token.kind != TokenKind::Let || *start == token.span.start)
+                    && token.span.start < *end
+                {
                     self.anchors
                         .insert(*start, (formatted_column, column(source, token.span.start)));
                 }
@@ -1524,6 +1530,28 @@ impl Canonical {
         if binding.recursion == Recursion::And {
             self.hints.group_names.insert(binding.name.span.start);
         }
+        if let Some(let_else) = &binding.else_branch {
+            let pattern_start = binding
+                .pattern
+                .as_deref()
+                .map_or(binding.name.span.start, |(pattern, _)| pattern.span.start);
+            let end = let_else.body.span.end;
+            self.hints
+                .ends
+                .entry(let_else.let_span.start)
+                .and_modify(|existing| *existing = (*existing).max(end))
+                .or_insert(end);
+            self.hints
+                .heads
+                .insert(let_else.let_span.start, pattern_start);
+            self.hints.else_owners.insert(
+                binding.value.span.end,
+                (let_else.body.span.start, let_else.let_span.start),
+            );
+            self.hints
+                .body_owners
+                .insert(let_else.body.span.start, let_else.let_span.start);
+        }
         if let Some((pattern, _)) = binding.pattern.as_deref_mut() {
             binding.name.span = Span::default();
             binding.name.text.clear();
@@ -1542,6 +1570,10 @@ impl Canonical {
             }
         }
         self.expression(&mut binding.value);
+        if let Some(let_else) = &mut binding.else_branch {
+            let_else.let_span = Span::default();
+            self.expression(&mut let_else.body);
+        }
     }
 
     fn computation(&mut self, block: &mut ComputationBlock) {

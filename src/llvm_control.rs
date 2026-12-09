@@ -1700,8 +1700,11 @@ impl FunctionEmitter<'_, '_> {
                 self.bind_local(binding, &value);
             }
             self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
-            if tail {
+            if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);
+            } else if tail {
+                let _ = self.expression(&arm.body);
+                self.instruction("unreachable");
             } else {
                 let value = match delivered.as_deref_mut() {
                     Some(frames) => {
@@ -1718,7 +1721,12 @@ impl FunctionEmitter<'_, '_> {
                 let scope = self.scopes.last().unwrap().clone();
                 self.drop_scope(&scope);
                 self.drop_scope(&temporaries);
-                incoming.push(format!("[ {value}, %{} ]", self.block));
+                let incoming_value = if self.ty(&arm.body.ty) == self.ty(result_type) {
+                    value.as_str()
+                } else {
+                    "poison"
+                };
+                incoming.push(format!("[ {incoming_value}, %{} ]", self.block));
                 self.jump(&done);
             }
             for id in &views {

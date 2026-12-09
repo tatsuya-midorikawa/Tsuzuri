@@ -180,4 +180,66 @@ fn early_return_drop_and_temps stop_at =
     ) ()
     before_kept_drop * 100 + kept_tag * 10 + (mid_temp + from_for) / 100
 
+union RespFrame = RespBulk of [ubyte] | RespInt of i64 | RespNil
 
+const def const_let_else_step :: i64 -> i64 = \mode ->
+    let m = if mode == 0 then None elif mode == 1 then Some 12 else Some 5
+    let r: Result<i64, string> = if mode == 2 then Error "no" else Ok 7
+    let Some a = m else return -3
+    let Ok b = r else
+        return -9
+    a * 10 + b
+
+const CONST_LET_ELSE: i64 = const_let_else_step 1 + const_let_else_step 0 + const_let_else_step 2
+
+def run_let_else_order :: ref Rc<Atomic<i64>> -> own i64 -> Result<OrderLog, i64>
+fn run_let_else_order trace mode =
+    let _first = make_order trace 1
+    let _second = make_order trace 2
+    let input: Result<(OrderLog * OrderLog), OrderLog> =
+        if mode == 0 then
+            Error (make_order trace 4)
+        else
+            Ok (make_order trace 8, make_order trace 5)
+    let Ok (kept, _) = input else
+        let _in_else = make_order trace 3
+        return Error (- 7)
+    let _after = make_order trace 6
+    Ok kept
+
+def bump_cell :: ref mut Maybe<string> -> i64
+fn bump_cell slot =
+    let Some s = slot else return 0
+    deref s = $"{s}de"
+    s.length
+
+def flat_protocol_decode :: own i64 -> i64
+fn flat_protocol_decode selector =
+    let raw: Maybe<RespFrame> =
+        if selector == 0 then
+            None
+        elif selector == 1 then
+            Some (RespInt 99)
+        else
+            Some (RespBulk (Array.append "+OK:"B "data"B))
+    let Some (RespBulk [43i8u, 79i8u, 75i8u, 58i8u, ..payload]) = raw else
+        return -5
+    let mut sum = 0
+    for item in [Some 2, None, Some 4, Some 100, Some 9] do
+        let Some v = item else continue
+        let true = v < 50 else break
+        sum += v
+    let mut cell: Maybe<string> = Some ("ab" + "c")
+    let bumped = bump_cell (ref mut cell)
+    payload.length * 100 + sum * 10 + bumped
+
+export def let_else_drop_and_flat :: own i64 -> i64
+fn let_else_drop_and_flat mode =
+    let trace = Rc.new (Atomic.create 0i64)
+    let outcome = run_let_else_order (ref trace) mode
+    let trace_before = Atomic.load (Rc.get (ref trace))
+    let tag_val = match outcome with
+        | Ok kept -> kept.tag
+        | Error code -> -code
+    let proto = flat_protocol_decode 2 + flat_protocol_decode 0 + flat_protocol_decode 1
+    trace_before * 1000 + tag_val * 100 + proto - CONST_LET_ELSE

@@ -32,7 +32,7 @@
      - `0 <= index < values.length` なら `values` の `index` 番目要素への排他参照 `ref mut 'a` を返す。範囲外は `Array.get` / `Array.write` と同一の `TrapKind::BoundsCheck` でトラップする。
      - `[T]` や `[T; N]`（[A41](A41-fixed-array-mutable-slice.md) 完了後）からも既存の排他スライス引数変換により `Array.at_mut i (ref mut arr)` としてそのまま呼べる。
    - `Array.try_at_mut :: own i64 -> ref mut ['a..] -> Maybe<ref mut 'a>`（`@complexity O(1)`、`@no_alloc`・`@no_copy`・`@no_trap`）
-     - 範囲内なら `Some (ref mut elem)`、負数または `>= length` ならトラップせず `None` を返す（[B15](../B15-let-else-diverging-guard-binding.md) の `let Some conn = Array.try_at_mut fd (ref mut conns) else return ()` と組み合わせると境界検査 1 回で安全に取り出せる！）。
+     - 範囲内なら `Some (ref mut elem)`、負数または `>= length` ならトラップせず `None` を返す（[B15](B15-let-else-diverging-guard-binding.md) の `let Some conn = Array.try_at_mut fd (ref mut conns) else return ()` と組み合わせると境界検査 1 回で安全に取り出せる！）。
 2. **場所の排他借用構文（edition 2027 以降、[A39](A39-field-exclusive-borrow.md) と統一）**:
    - 可変な配列 `[T]`・排他スライス `ref mut [T..]`・固定長配列 `[T; N]` の場所 `p` に対し、`ref mut p[i]`（およびそれに続くフィールド経路 `ref mut p[i].field`）を受理する。
    - 評価順序は [A38](A38-index-evaluation-order.md) と完全に揃え、土台 `p` を共有ガードした状態で添字 `i` を評価し（`p[bump (ref mut p)]` のような添字内での競合変更は `E1014`！）、境界検査の後に要素ポインタ `gep(data, i)` を `ref mut` として貸し出す。

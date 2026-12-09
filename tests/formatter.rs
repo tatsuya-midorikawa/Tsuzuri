@@ -1113,3 +1113,27 @@ fn b11_formats_early_return_idempotently() {
         }
     }
 }
+
+#[test]
+fn b15_formats_let_else_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "def parse_port :: Maybe<i64> -> Result<string, i64> -> Result<i64, i64> = \\m r ->\n    let Some p = m else return Error 1\n    let Ok host = r else\n        return Error 2\n    Ok (p + host.length)\n",
+            "def with_braces :: Maybe<i64> -> i64 = \\m -> {\n    let Some x = m else { return 0 };\n    x + 1\n}\n",
+            "def own_line_else :: bool -> Maybe<i64> -> i64 = \\flag m ->\n    if flag then\n        let Some x = m\n        else\n            return -1\n        x + 1\n    else\n        0\n",
+            "def loop_guards :: [Maybe<i64>] -> i64 = \\xs ->\n    let mut acc = 0\n    for item in xs do\n        let Some v = item else continue\n        let true = v < 100 else\n            acc += 1\n            break\n        acc += v\n    acc\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+
+        // Sloppy spacing and indentation normalize while keeping statements after `let ... else` flat.
+        assert_eq!(
+            formatted_in(
+                "def f::Maybe<i64>->Result<i64,string>->i64=\\m r->\n  let Some a=m  else  return 0\n  let Ok b=r else\n      let fallback = -1\n      return fallback\n  a+b\n",
+                edition,
+            ),
+            "def f :: Maybe<i64> -> Result<i64, string> -> i64 = \\m r ->\n    let Some a = m else return 0\n    let Ok b = r else\n        let fallback = -1\n        return fallback\n    a + b\n",
+            "{edition:?}"
+        );
+    }
+}

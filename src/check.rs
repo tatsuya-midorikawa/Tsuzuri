@@ -4972,6 +4972,7 @@ fn bench_function(bench: &crate::syntax::BenchDecl, index: usize) -> FunctionDec
                         span,
                     }),
                     value: bench.body.clone(),
+                    else_branch: None,
                 }],
                 result: Box::new(call),
             },

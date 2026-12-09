@@ -346,6 +346,7 @@ impl Build<'_> {
             recursion: Recursion::None,
             annotation: None,
             value,
+            else_branch: None,
         }
     }
     fn stmt(&self, value: Expr) -> Binding {
@@ -531,6 +532,7 @@ impl Build<'_> {
             recursion: Recursion::None,
             annotation: None,
             value,
+            else_branch: None,
         }
     }
     pub(super) fn block(&self, bindings: Vec<Binding>, result: Expr) -> Result<Expr, Diagnostic> {
@@ -985,6 +987,7 @@ impl Build<'_> {
                     recursion: Recursion::None,
                     annotation: None,
                     value,
+                    else_branch: None,
                 });
                 text = self.name(&name)?;
             }
@@ -1016,6 +1019,7 @@ impl Build<'_> {
                     recursion: Recursion::None,
                     annotation: None,
                     value,
+                    else_branch: None,
                 });
                 state = self.name(&name)?;
             }
@@ -1503,6 +1507,7 @@ impl Build<'_> {
                                 recursion: Recursion::None,
                                 annotation: None,
                                 value: self.tag(union, name)?,
+                                else_branch: None,
                             })
                         })
                         .collect::<Result<_, Diagnostic>>()?;
