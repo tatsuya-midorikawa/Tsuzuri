@@ -4298,3 +4298,54 @@ def run :: [Maybe<i64>] -> i64 = \\items ->
         "unexpected signatureHelp: {sig_text}"
     );
 }
+
+#[test]
+fn a50_packed_record_and_field_hovers_show_backing_and_bit_ranges() {
+    use serde_json::json;
+    let source = "\
+@packed(i16u)
+record TransEntry {
+    state: 12,
+    delta: i8 @bits(3),
+    mut flag: bool,
+}
+def step :: TransEntry -> i16u
+fn step e =
+    let next = { e with flag = false }
+    next.state
+";
+    let needles = [
+        ("TransEntry {", "@packed(i16u) record Main.TransEntry"),
+        ("state: 12", "state: i16u (bits 0..11, 12 bits)"),
+        ("delta: i8", "delta: i8 (bits 12..14, 3 bits)"),
+        ("flag: bool", "mut flag: bool (bit 15, 1 bit)"),
+        ("flag = false", "mut flag: bool (bit 15, 1 bit)"),
+        ("state\n", "state: i16u (bits 0..11, 12 bits)"),
+    ];
+    let responses = scripted(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        needles
+            .iter()
+            .enumerate()
+            .map(|(idx, (needle, _))| {
+                json!({
+                    "id": idx + 1,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": {"uri": main},
+                        "position": position(source, needle, "utf-16"),
+                    }
+                })
+            })
+            .collect()
+    });
+    for (response, (needle, expected)) in responses.iter().zip(&needles) {
+        let hover = response["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{needle}: {response}"));
+        assert!(
+            hover.starts_with(&format!("```tsuzuri\n{expected}\n```")),
+            "{needle}: expected '{expected}', got:\n{hover}"
+        );
+    }
+}

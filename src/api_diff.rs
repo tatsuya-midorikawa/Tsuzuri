@@ -230,6 +230,8 @@ struct Item {
     extern_counts: BTreeMap<u32, CountLength>,
     /// `@c_layout` / `@c_layout(pack = N)` on a `record` (W21): `None` = plain, `Some(pack)` = C layout.
     c_layout: Option<Option<u8>>,
+    /// `@packed(U)` on a `record` (A50).
+    packed: Option<PackedWidth>,
     /// A `const def`, which a `const` initializer of another module may call.
     constant: bool,
     /// Conservative until API comparison resolves parameter types and aliases.
@@ -282,6 +284,7 @@ impl Item {
             main_handle: false,
             extern_counts: BTreeMap::new(),
             c_layout: None,
+            packed: None,
             constant: false,
             borrowing_defaults: Vec::new(),
             pure: None,
@@ -319,6 +322,9 @@ impl Item {
                 Some(n) => text.push_str(&format!("@c_layout(pack = {n}) ")),
                 None => text.push_str("@c_layout "),
             }
+        }
+        if let Some(backing) = self.packed {
+            text.push_str(&format!("@packed({}) ", backing.name()));
         }
         if self.exported {
             text.push_str("export ");
@@ -1941,12 +1947,20 @@ fn add_items(
         {
             item.c_layout = Some(attribute.pack);
         }
+        item.packed = declaration.packed.map(|(backing, _)| backing);
         for (field, ty) in declaration.fields.iter().zip(types) {
+            let field_spec = match (declaration.packed, &field.ty.kind, field.bits) {
+                (Some((backing, _)), TypeExprKind::Length(w), _) => {
+                    format!("{} @bits({w})", backing.name())
+                }
+                (_, _, Some((w, _))) => format!("{ty} @bits({w})"),
+                _ => ty,
+            };
             let mut member = Member::new(
                 "field",
                 field.name.text.clone(),
                 format!(
-                    "{}{}{}: {ty}",
+                    "{}{}{}: {field_spec}",
                     json_text(field.json.as_ref()),
                     if field.mutable { "mut " } else { "" },
                     field.name.text,
@@ -2854,6 +2868,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.main_handle != new.main_handle
         || old.extern_counts != new.extern_counts
         || old.c_layout != new.c_layout
+        || old.packed != new.packed
         || old.constant != new.constant
         || old.borrowing_defaults != new.borrowing_defaults
         || old.pure != new.pure
@@ -2880,6 +2895,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && !confined_more
             && old.extern_counts == new.extern_counts
             && old.c_layout == new.c_layout
+            && old.packed == new.packed
             && old.constant <= new.constant
             && old.borrowing_defaults == new.borrowing_defaults
             && (old.pure.is_none() || old.pure == new.pure)
@@ -2899,6 +2915,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "lowered C buffer count signature changes"
             } else if old.c_layout != new.c_layout {
                 "C struct layout of the record changes"
+            } else if old.packed != new.packed {
+                "packed integer layout of the record changes"
             } else if added_obligation {
                 "callers must pass functions (or instantiate it with types) that keep the new effect attribute"
             } else if new.main_handle && confined_more {

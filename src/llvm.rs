@@ -3200,7 +3200,9 @@ fn emit_program_in_sections(
         .collect();
     generic_records.sort_by(|a, b| cmp_type_stable(a, b, module));
     let record_types = (0..module.records.len())
-        .filter(|id| module.records[*id].parameters.is_empty())
+        .filter(|id| {
+            module.records[*id].parameters.is_empty() && module.records[*id].packed.is_none()
+        })
         .map(|id| Type::Record(id, Box::default()))
         .filter(|ty| {
             let Type::Record(id, _) = ty else {
@@ -6322,6 +6324,13 @@ fn llvm_type(ty: &Type, module: &CheckedModule) -> String {
         Type::Unit => "i8".into(),
         Type::String => "%tz.string".into(),
         Type::Utf8String => "%tz.utf8string".into(),
+        Type::Record(id, _) if module.records[*id].packed.is_some() => module.records[*id]
+            .packed
+            .as_ref()
+            .unwrap()
+            .backing
+            .llvm_type()
+            .into(),
         Type::Record(id, arguments) if arguments.is_empty() => {
             format!("%tz.record.{}", module.records[*id].name)
         }

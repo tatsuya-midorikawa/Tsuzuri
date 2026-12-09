@@ -609,6 +609,7 @@ impl Classes {
                                             mutable: false,
                                             ty: ty.clone(),
                                             json: None,
+                                            bits: None,
                                         }, &resolved, owned, types)?;
                                     }
                                     let read = method.pure && pure_rules::borrow_parameter(&resolved, owned, types);

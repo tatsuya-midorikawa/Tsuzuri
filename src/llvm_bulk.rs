@@ -2599,7 +2599,7 @@ impl FunctionEmitter<'_, '_> {
         later_mutates: bool,
         drop_before_end: bool,
     ) -> CallbackArg {
-        let is_place = Self::is_place(argument);
+        let is_place = self.is_place(argument);
         if (!is_place || !later_mutates)
             && let Some(target) =
                 call_specialization::target(argument, &self.known_closures, self.module)
@@ -2639,7 +2639,7 @@ impl FunctionEmitter<'_, '_> {
         }
         if single_shot {
             let inner = self.skip_identity_calls(argument);
-            if !Self::is_place(inner)
+            if !self.is_place(inner)
                 && let Some(target) =
                     call_specialization::target(inner, &self.known_closures, self.module)
             {
@@ -3047,7 +3047,7 @@ impl FunctionEmitter<'_, '_> {
             Builtin::DomainRun => {
                 let arg = &arguments[0];
                 let borrowed_param = matches!(arg.kind, TypedExprKind::Local(id) if self.borrowed_locals.contains(&id));
-                if borrowed_param || (Self::is_place(arg) && arg.ty.is_copy(&self.module.types())) {
+                if borrowed_param || (self.is_place(arg) && arg.ty.is_copy(&self.module.types())) {
                     let closure = self.expression_mode(arg, false);
                     self.domain_run_borrowed(instance, callee_ty, &closure)
                 } else {
@@ -3080,7 +3080,7 @@ impl FunctionEmitter<'_, '_> {
         )?;
         let temporary_base = self.temporaries.len();
         let (closure, frames, drop_after) =
-            if Self::is_place(argument) && argument.ty.is_copy(&self.module.types()) {
+            if self.is_place(argument) && argument.ty.is_copy(&self.module.types()) {
                 (self.expression_mode(argument, false), Vec::new(), false)
             } else {
                 let (value, frames) = self.take_operand(argument);

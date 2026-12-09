@@ -287,6 +287,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for record in &mut program.records {
         Canonical::doc(&mut record.doc);
+        if let Some((_, span)) = &mut record.packed {
+            *span = Span::default();
+        }
         for region in &mut record.regions {
             canonical.ident(region);
         }
@@ -1034,6 +1037,9 @@ impl Canonical {
         self.ty(&mut parameter.ty);
         if let Some(json) = &mut parameter.json {
             json.span = Span::default();
+        }
+        if let Some((_, span)) = &mut parameter.bits {
+            *span = Span::default();
         }
     }
 

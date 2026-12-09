@@ -340,6 +340,7 @@ enum PlaceTarget<'v> {
     Eval(&'v EvalValue),
     Expr(&'v TypedExpr),
     Scalar(u128),
+    Bool(bool),
 }
 
 pub(super) struct Machine<'a> {
@@ -998,7 +999,25 @@ impl<'a> Run<'a, '_> {
             }
             K::Cast(_) => {
                 let operand = self.pop(span)?.into_frozen(span)?;
-                let kind = cast(&operand.expr, &expression.ty, span)?;
+                let kind = if operand.expr.ty == expression.ty {
+                    operand.expr.kind
+                } else if let Type::Record(id, _) = &expression.ty
+                    && let Some(packed) = &self.machine.types.records[*id].packed
+                {
+                    let TypedExprKind::Int(raw) = operand.expr.kind else {
+                        return Err(unsupported(span));
+                    };
+                    TypedExprKind::Int(raw & packed.total_mask())
+                } else if let Type::Record(id, _) = &operand.expr.ty
+                    && self.machine.types.records[*id].packed.is_some()
+                {
+                    let TypedExprKind::Int(raw) = operand.expr.kind else {
+                        return Err(unsupported(span));
+                    };
+                    TypedExprKind::Int(raw)
+                } else {
+                    cast(&operand.expr, &expression.ty, span)?
+                };
                 self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::SaturatingIndex(_) => {
@@ -1039,9 +1058,23 @@ impl<'a> Run<'a, '_> {
             }
             K::Record(fields) => {
                 let items = self.take(fields.len());
-                let indices: Vec<usize> = fields.iter().map(|(index, _)| *index).collect();
-                let value = self.aggregate_record(expression, indices, items)?;
-                self.stack.push(value);
+                if let Type::Record(id, _) = &expression.ty
+                    && let Some(packed) = &self.machine.types.records[*id].packed
+                {
+                    let mut frozen = Vec::with_capacity(items.len());
+                    for ((index, _), item) in fields.iter().zip(items) {
+                        frozen.push((*index, item.into_frozen(span)?.expr));
+                    }
+                    let raw = packed
+                        .pack_fields(frozen.iter().map(|(idx, ex)| (*idx, ex)))
+                        .ok_or_else(|| unsupported(span))?;
+                    self.stack
+                        .push(EvalValue::leaf(TypedExprKind::Int(raw), expression));
+                } else {
+                    let indices: Vec<usize> = fields.iter().map(|(index, _)| *index).collect();
+                    let value = self.aggregate_record(expression, indices, items)?;
+                    self.stack.push(value);
+                }
             }
             K::RecordUpdate { base, fields } => {
                 let (base, updates) = if base.is_place() {
@@ -1053,37 +1086,54 @@ impl<'a> Run<'a, '_> {
                     let base = self.pop(span)?;
                     (base, updates)
                 };
-                let mut updates: BTreeMap<usize, EvalValue> = fields
-                    .iter()
-                    .map(|(index, _)| *index)
-                    .zip(updates)
-                    .collect();
-                let (indices, items): (Vec<usize>, Vec<EvalValue>) = match base {
-                    EvalValue::Expr(v) => {
-                        let TypedExprKind::Record(existing) = v.expr.kind else {
-                            return Err(unsupported(span));
-                        };
-                        existing
+                if let Type::Record(id, _) = &expression.ty
+                    && let Some(packed) = &self.machine.types.records[*id].packed
+                {
+                    let base_val = base.into_frozen(span)?;
+                    let TypedExprKind::Int(mut raw) = base_val.expr.kind else {
+                        return Err(unsupported(span));
+                    };
+                    for ((index, _), update) in fields.iter().zip(updates) {
+                        let upd = update.into_frozen(span)?;
+                        raw = packed
+                            .insert_field(*index, raw, &upd.expr)
+                            .ok_or_else(|| unsupported(span))?;
+                    }
+                    self.stack
+                        .push(EvalValue::leaf(TypedExprKind::Int(raw), expression));
+                } else {
+                    let mut updates: BTreeMap<usize, EvalValue> = fields
+                        .iter()
+                        .map(|(index, _)| *index)
+                        .zip(updates)
+                        .collect();
+                    let (indices, items): (Vec<usize>, Vec<EvalValue>) = match base {
+                        EvalValue::Expr(v) => {
+                            let TypedExprKind::Record(existing) = v.expr.kind else {
+                                return Err(unsupported(span));
+                            };
+                            existing
+                                .into_iter()
+                                .map(|(index, value)| match updates.remove(&index) {
+                                    Some(update) => (index, update),
+                                    None => (index, EvalValue::expr(Value::measured(value))),
+                                })
+                                .unzip()
+                        }
+                        EvalValue::Record {
+                            fields: existing, ..
+                        } => existing
                             .into_iter()
                             .map(|(index, value)| match updates.remove(&index) {
                                 Some(update) => (index, update),
-                                None => (index, EvalValue::expr(Value::measured(value))),
+                                None => (index, value),
                             })
-                            .unzip()
-                    }
-                    EvalValue::Record {
-                        fields: existing, ..
-                    } => existing
-                        .into_iter()
-                        .map(|(index, value)| match updates.remove(&index) {
-                            Some(update) => (index, update),
-                            None => (index, value),
-                        })
-                        .unzip(),
-                    _ => return Err(unsupported(span)),
-                };
-                let value = self.aggregate_record(expression, indices, items)?;
-                self.stack.push(value);
+                            .unzip(),
+                        _ => return Err(unsupported(span)),
+                    };
+                    let value = self.aggregate_record(expression, indices, items)?;
+                    self.stack.push(value);
+                }
             }
             K::Construct {
                 union_id,
@@ -2026,11 +2076,17 @@ impl<'a> Run<'a, '_> {
         };
         for step in steps {
             match current {
-                PlaceTarget::Scalar(_) => return Err(unsupported(span)),
+                PlaceTarget::Scalar(_) | PlaceTarget::Bool(_) => return Err(unsupported(span)),
                 PlaceTarget::Eval(eval) => match (step, eval) {
                     (_, EvalValue::Moved) => return Err(self.moved_error(span)),
                     (step, EvalValue::Expr(v)) => {
-                        current = Self::step_expr(&v.expr, step, &mut indices, span)?;
+                        current = Self::step_expr(
+                            &v.expr,
+                            step,
+                            &mut indices,
+                            &self.machine.types,
+                            span,
+                        )?;
                     }
                     (Step::Field(index), EvalValue::Record { fields, .. }) => {
                         let Some((_, field)) = fields.iter().find(|(field, _)| field == index)
@@ -2084,7 +2140,7 @@ impl<'a> Run<'a, '_> {
                     _ => return Err(unsupported(span)),
                 },
                 PlaceTarget::Expr(expr) => {
-                    current = Self::step_expr(expr, step, &mut indices, span)?;
+                    current = Self::step_expr(expr, step, &mut indices, &self.machine.types, span)?;
                 }
             }
         }
@@ -2095,9 +2151,27 @@ impl<'a> Run<'a, '_> {
         expr: &'v TypedExpr,
         step: &Step<'a>,
         indices: &mut std::vec::IntoIter<EvalValue>,
+        types: &TypeContext<'_>,
         span: Span,
     ) -> Result<PlaceTarget<'v>, Diagnostic> {
         match (step, &expr.kind) {
+            (Step::Field(index), TypedExprKind::Int(raw)) if matches!(expr.ty, Type::Record(id, _) if types.records[id].packed.is_some()) =>
+            {
+                let Type::Record(id, _) = expr.ty else {
+                    unreachable!()
+                };
+                let record = &types.records[id];
+                let kind = record
+                    .packed
+                    .as_ref()
+                    .and_then(|packed| packed.extract_field(&record.fields, *index, *raw))
+                    .ok_or_else(|| unsupported(span))?;
+                match kind {
+                    TypedExprKind::Int(v) => Ok(PlaceTarget::Scalar(v)),
+                    TypedExprKind::Bool(b) => Ok(PlaceTarget::Bool(b)),
+                    _ => Err(unsupported(span)),
+                }
+            }
             (Step::Field(index), TypedExprKind::Record(fields)) => {
                 let Some((_, field)) = fields.iter().find(|(field, _)| field == index) else {
                     return Err(unsupported(span));
@@ -2165,7 +2239,12 @@ impl<'a> Run<'a, '_> {
                 (PlaceTarget::Scalar(unit), Read::Value) => {
                     (EvalValue::leaf(TypedExprKind::Int(unit), expression), 0)
                 }
-                (PlaceTarget::Scalar(_), _) => return Err(unsupported(span)),
+                (PlaceTarget::Bool(flag), Read::Value) => {
+                    (EvalValue::leaf(TypedExprKind::Bool(flag), expression), 0)
+                }
+                (PlaceTarget::Scalar(_) | PlaceTarget::Bool(_), _) => {
+                    return Err(unsupported(span));
+                }
                 (PlaceTarget::Expr(current), read) => match (read, &current.kind) {
                     (Read::Value, _) => {
                         let (size, depth) = measure(current);
@@ -2322,18 +2401,28 @@ impl<'a> Run<'a, '_> {
                 let base = self.pop(span)?;
                 match base {
                     EvalValue::Expr(v) => {
-                        let child = match v.expr.kind {
-                            K::Record(fields) => fields
-                                .into_iter()
-                                .find(|(field, _)| field == index)
-                                .map(|(_, field)| field),
-                            K::Tuple(items) => items.into_iter().nth(*index),
-                            _ => None,
-                        };
-                        let Some(child) = child else {
-                            return Err(unsupported(span));
-                        };
-                        EvalValue::expr(Value::measured(child).relabel(expression))
+                        if let Type::Record(id, _) = v.expr.ty
+                            && let Some(packed) = &self.machine.types.records[id].packed
+                            && let K::Int(raw) = v.expr.kind
+                        {
+                            let kind = packed
+                                .extract_field(&self.machine.types.records[id].fields, *index, raw)
+                                .ok_or_else(|| unsupported(span))?;
+                            EvalValue::leaf(kind, expression)
+                        } else {
+                            let child = match v.expr.kind {
+                                K::Record(fields) => fields
+                                    .into_iter()
+                                    .find(|(field, _)| field == index)
+                                    .map(|(_, field)| field),
+                                K::Tuple(items) => items.into_iter().nth(*index),
+                                _ => None,
+                            };
+                            let Some(child) = child else {
+                                return Err(unsupported(span));
+                            };
+                            EvalValue::expr(Value::measured(child).relabel(expression))
+                        }
                     }
                     EvalValue::Record { fields, .. } => {
                         let Some((_, field)) = fields.into_iter().find(|(field, _)| field == index)
@@ -2477,6 +2566,7 @@ impl<'a> Run<'a, '_> {
             &steps,
             &mut indices.into_iter(),
             rhs,
+            &self.machine.types,
             target.span,
             budget,
             &mut extra_cost,
@@ -2486,11 +2576,13 @@ impl<'a> Run<'a, '_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assign_into_eval(
         slot: &mut EvalValue,
         steps: &[Step<'a>],
         indices: &mut std::vec::IntoIter<EvalValue>,
         rhs: EvalValue,
+        types: &TypeContext<'_>,
         target_span: Span,
         budget: usize,
         extra_cost: &mut usize,
@@ -2503,7 +2595,20 @@ impl<'a> Run<'a, '_> {
             EvalValue::Expr(local) => {
                 let rhs = rhs.into_frozen(target_span)?;
                 let mut current = &mut local.expr;
-                for step in steps {
+                for (step_idx, step) in steps.iter().enumerate() {
+                    if step_idx + 1 == steps.len()
+                        && let Step::Field(index) = step
+                        && let Type::Record(id, _) = current.ty
+                        && let Some(packed) = &types.records[id].packed
+                    {
+                        let TypedExprKind::Int(raw) = &mut current.kind else {
+                            return Err(unsupported(target_span));
+                        };
+                        *raw = packed
+                            .insert_field(*index, *raw, &rhs.expr)
+                            .ok_or_else(|| unsupported(target_span))?;
+                        return Ok(());
+                    }
                     match (step, &mut current.kind) {
                         (Step::Field(index), TypedExprKind::Record(fields)) => {
                             let Some((_, field)) =
@@ -2573,6 +2678,7 @@ impl<'a> Run<'a, '_> {
                     rest,
                     indices,
                     rhs,
+                    types,
                     target_span,
                     budget,
                     extra_cost,
@@ -2590,7 +2696,16 @@ impl<'a> Run<'a, '_> {
                 let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index) else {
                     return Err(unsupported(target_span));
                 };
-                Self::assign_into_eval(field, rest, indices, rhs, target_span, budget, extra_cost)?;
+                Self::assign_into_eval(
+                    field,
+                    rest,
+                    indices,
+                    rhs,
+                    types,
+                    target_span,
+                    budget,
+                    extra_cost,
+                )?;
                 *depth = 1 + fields.iter().map(|(_, v)| v.depth()).max().unwrap_or(0);
                 Ok(())
             }
@@ -2614,7 +2729,16 @@ impl<'a> Run<'a, '_> {
                 let Some(item) = items.get_mut(idx) else {
                     return Err(unsupported(target_span));
                 };
-                Self::assign_into_eval(item, rest, indices, rhs, target_span, budget, extra_cost)?;
+                Self::assign_into_eval(
+                    item,
+                    rest,
+                    indices,
+                    rhs,
+                    types,
+                    target_span,
+                    budget,
+                    extra_cost,
+                )?;
                 *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
                 Ok(())
             }
@@ -2629,7 +2753,16 @@ impl<'a> Run<'a, '_> {
                 let Some(item) = usize::try_from(pos).ok().and_then(|i| items.get_mut(i)) else {
                     return Err(out_of_bounds(target_span));
                 };
-                Self::assign_into_eval(item, rest, indices, rhs, target_span, budget, extra_cost)?;
+                Self::assign_into_eval(
+                    item,
+                    rest,
+                    indices,
+                    rhs,
+                    types,
+                    target_span,
+                    budget,
+                    extra_cost,
+                )?;
                 *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
                 Ok(())
             }

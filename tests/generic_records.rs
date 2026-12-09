@@ -923,3 +923,582 @@ answer 3
         assert_called_functions_are_defined(&ir);
     }
 }
+
+#[test]
+fn a50_packed_records_ir_layout_and_all_widths() {
+    let source = "\
+@packed(i8u)
+record P8 {
+    lo: 3,
+    delta: i8 @bits(4),
+    flag: bool,
+} deriving (Eq, Hash, Display, Default)
+
+@packed(i16u)
+record TransEntry {
+    state: 12,
+    null_kind: 2,
+    mut skip_mode: 2,
+} deriving (Eq, Ord, Hash, Display, Default)
+
+@packed(i16u)
+record Partial16 {
+    code: 10,
+    tag: i8u @bits(2),
+    active: bool @bits(1),
+} deriving (Eq, Default)
+
+@packed(i32u)
+record P32 {
+    sym: i16u @bits(12),
+    bits_len: i8u @bits(5),
+    offset: i16 @bits(14),
+    leaf: bool,
+} deriving (Eq, Default)
+
+@packed(i64u)
+record P64 {
+    head: 40,
+    tail_signed: i32 @bits(20),
+} deriving (Eq, Default)
+
+@packed(i128u)
+record P128 {
+    lo: i64u,
+    hi: i64,
+} deriving (Eq, Default)
+
+def round_partial :: i16u -> i16u = \\raw -> (raw as Partial16) as i16u
+def round_full :: i16u -> i16u = \\raw -> (raw as TransEntry) as i16u
+def fixed_pack :: TransEntry -> [TransEntry; 4] = \\e -> [e, e, e, e]
+def same_entry :: TransEntry -> TransEntry -> bool = \\a b -> a == b
+def zero_entry :: unit -> TransEntry = \\() -> Default.default()
+";
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        for packed_name in [
+            "%tz.record.Main.P8",
+            "%tz.record.Main.TransEntry",
+            "%tz.record.Main.Partial16",
+            "%tz.record.Main.P32",
+            "%tz.record.Main.P64",
+            "%tz.record.Main.P128",
+        ] {
+            assert!(
+                !ir.contains(packed_name),
+                "unexpected struct definition {packed_name} in IR:\n{ir}"
+            );
+        }
+        assert!(
+            ir.contains("[4 x i16]"),
+            "expected dense [4 x i16] for [TransEntry; 4]:\n{ir}"
+        );
+        // `raw as Partial16` masks unused upper bits 13..15 (`8191`), while `raw as TransEntry` (16/16 bits) emits zero `and`.
+        assert!(
+            ir.contains("and i16 ") && ir.contains(", 8191"),
+            "expected partial-width upper-bit mask 8191:\n{ir}"
+        );
+        assert_called_functions_are_defined(&ir);
+    }
+}
+
+#[test]
+fn a50_packed_records_e2e_native_wasm_debug_fast_and_const_parity() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::driver::{self, Backend, BuildOptions, Emit, OptLevel, Project, Target};
+
+    let source = "\
+@packed(i8u)
+record BytePack {
+    a: 3,
+    b: i8 @bits(4),
+    c: bool,
+} deriving (Eq, Hash, Display, Default)
+
+@packed(i16u)
+record TransEntry {
+    state: 12,
+    null_kind: 2,
+    skip_mode: 2,
+} deriving (Eq, Ord, Hash, Display, Default)
+
+@packed(i16u)
+record Partial13 {
+    code: 10,
+    delta: i8 @bits(2),
+    flag: bool @bits(1),
+} deriving (Eq, Hash, Display, Default)
+
+@packed(i32u)
+record HuffEntry {
+    symbol: i16u @bits(10),
+    len: i8u @bits(5),
+    bias: i16 @bits(12),
+    subtable: bool,
+} deriving (Eq, Hash, Default)
+
+@packed(i64u)
+record Span64 {
+    start: 28,
+    len: 20,
+    rel: i16 @bits(12),
+} deriving (Eq, Default)
+
+@packed(i128u)
+record Wide128 {
+    lo: i64u,
+    mid: i64 @bits(60),
+    mark: 4,
+} deriving (Eq, Default)
+
+record Outer {
+    tag: i64,
+    entry: TransEntry,
+}
+
+const STATIC_TABLE: [TransEntry] = [
+    TransEntry { state: 0xABC, null_kind: 2, skip_mode: 1 },
+    TransEntry { state: 4095, null_kind: 0, skip_mode: 3 },
+]
+
+const def eval_suite :: i32 -> i64 = \\seed ->
+    let s = seed as i16u
+    // 1. 8-bit signed two's-complement + bool
+    let b0 = BytePack { a: 5, b: -5, c: true }
+    let b1 = { b0 with b = 7, c = false }
+    if b0.a != 5 || b0.b != -5 || !b0.c then return 101
+    if (b0 as i8u) != ((5 ||| ((11 <<< 3) as i8u) ||| 128) as i8u) then return 102
+    if b1.a != 5 || b1.b != 7 || b1.c then return 103
+
+    // 2. 16-bit full & partial width, masking over-wide field inputs and unused upper bits
+    let mut e = TransEntry { skip_mode: 2, state: 0xF123, null_kind: 1 }
+    if e.state != 0x123 || e.null_kind != 1 || e.skip_mode != 2 then return 201
+    if (e as i16u) != (0x123 ||| (1 <<< 12) ||| (2 <<< 14)) then return 202
+    e.skip_mode = 3
+    if e.state != 0x123 || e.null_kind != 1 || e.skip_mode != 3 then return 203
+    e.state += (s + 5)
+    if e.null_kind != 1 || e.skip_mode != 3 || e.state != (0x123 + s + 5) then return 204
+    let p_masked = 0xFFFF as Partial13
+    if (p_masked as i16u) != 0x1FFF then return 205
+    if p_masked.code != 1023 || p_masked.delta != -1 || !p_masked.flag then return 206
+    let p_min = { p_masked with delta = -2, flag = false }
+    if p_min.delta != -2 || p_min.flag || p_min.code != 1023 then return 207
+
+    // 3. 32-bit, 64-bit, and 128-bit signed + unsigned + unused-upper-bit masking
+    let mut h = HuffEntry { symbol: 513, len: 19, bias: -1024, subtable: true }
+    if h.symbol != 513 || h.len != 19 || h.bias != -1024 || !h.subtable then return 301
+    if ((0xFFFF_FFFF as HuffEntry) as i32u) != 0x0FFF_FFFF then return 302
+    h.bias += 300
+    if h.symbol != 513 || h.len != 19 || h.bias != -724 || !h.subtable then return 303
+
+    let sp = Span64 { start: 0x0ABC_DEF, len: 0xDEAD_B, rel: -2048 }
+    let sp2 = (0xFFFF_FFFF_FFFF_FFFF as Span64)
+    if sp.start != 0x0ABC_DEF || sp.len != 0xDEAD_B || sp.rel != -2048 then return 401
+    if (sp2 as i64u) != 0x0FFF_FFFF_FFFF_FFFF then return 402
+
+    let w = Wide128 { lo: 0xDEAD_BEEF_CAFE_BABE, mid: -123456789012345, mark: 9 }
+    let w2 = { w with mid = 123456789012345, mark = 6 }
+    if w.lo != 0xDEAD_BEEF_CAFE_BABE || w.mid != -123456789012345 || w.mark != 9 then return 501
+    if w2.lo != 0xDEAD_BEEF_CAFE_BABE || w2.mid != 123456789012345 || w2.mark != 6 then return 502
+
+    // 4. Pattern destructuring (single, OR-pattern, nested union)
+    let matched = match Some e with
+        | Some (TransEntry { state, null_kind: 1, skip_mode: 3 }) -> state as i64
+        | _ -> -1
+    if matched != (e.state as i64) then return 601
+    let or_val = match e with
+        | TransEntry { null_kind: 0, state: v } | TransEntry { null_kind: 1, state: v } -> v as i64
+        | _ -> -1
+    if or_val != (e.state as i64) then return 602
+
+    ((e as i16u) as i64) + (h.bias as i64) + (w.mark as i64)
+
+const CONST_RESULT: i64 = eval_suite 7
+
+def record_step :: ref mut i64 -> i64 -> i16u -> i16u = \\log_ref tag val ->
+    deref log_ref = deref log_ref * 10 + tag
+    val
+
+export def check_all :: i32 -> i32 = \\seed ->
+    let rt = eval_suite seed
+    if rt != 52836 || CONST_RESULT != 52836 then return 11
+
+    // Evaluation order of record literal & record update side effects
+    let mut log = 0
+    let built = TransEntry {
+        skip_mode: record_step (ref mut log) 1 2,
+        state: record_step (ref mut log) 2 300,
+        null_kind: record_step (ref mut log) 3 1,
+    }
+    if log != 123 || built.state != 300 || built.null_kind != 1 || built.skip_mode != 2 then return 12
+    let updated = { built with null_kind = record_step (ref mut log) 4 3, state = record_step (ref mut log) 5 400 }
+    if log != 12345 || updated.state != 400 || updated.null_kind != 3 || updated.skip_mode != 2 then return 13
+
+    // Nested outer record, dense heap array `[TransEntry]`, fixed array `[TransEntry; 4]`, tuple assign
+    let mut outer = Outer { tag: 99, entry: updated }
+    outer.entry.skip_mode = 1
+    if outer.tag != 99 || outer.entry.state != 400 || outer.entry.null_kind != 3 || outer.entry.skip_mode != 1 then return 14
+
+    let mut arr = [built, updated, Default.default()]
+    arr[2].state = 777
+    arr[2].skip_mode = 2
+    if arr[0] != built || arr[1] != updated || arr[2].state != 777 || arr[2].null_kind != 0 || arr[2].skip_mode != 2 then return 15
+
+    let mut fixed: [TransEntry; 4] = [Default.default(), built, updated, arr[2]]
+    (fixed[0].state, fixed[0].null_kind) = (55, 2)
+    if fixed[0].state != 55 || fixed[0].null_kind != 2 || fixed[0].skip_mode != 0 || fixed[1] != built then return 16
+
+    // Static `.rodata` array + deriving (Eq, Ord, Hash, Display, Default) + shared field borrow
+    if STATIC_TABLE[0].state != 0xABC || STATIC_TABLE[0].null_kind != 2 || STATIC_TABLE[0].skip_mode != 1 then return 17
+    if STATIC_TABLE[1].state != 4095 || STATIC_TABLE[1].skip_mode != 3 then return 18
+    if !(STATIC_TABLE[0] < STATIC_TABLE[1]) then return 19
+    if Hash.hash (ref STATIC_TABLE[0]) != Hash.hash (ref (STATIC_TABLE[0] as i16u)) then return 20
+    let shown = Display.display (ref STATIC_TABLE[0])
+    let interp = $\"{STATIC_TABLE[0].state}:{STATIC_TABLE[0].skip_mode}\"
+    if interp != \"2748:1\" || shown.length == 0 then return 21
+
+    0
+
+def main :: unit -> i32 = \\() -> check_all 7
+";
+
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/a50_packed_records");
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let main_path = scratch.join("Main.tz");
+    fs::write(&main_path, source).unwrap();
+    let project = Project::load(&main_path).unwrap();
+    let module = project
+        .analyze()
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    let native_configs = [
+        ("o0", OptLevel::O0, false, Backend::Llvm),
+        ("o3", OptLevel::O3, false, Backend::Llvm),
+        ("debug_o0", OptLevel::O0, true, Backend::Llvm),
+        ("debug_o3", OptLevel::O3, true, Backend::Llvm),
+        #[cfg(all(
+            feature = "fast-backend",
+            any(unix, all(target_os = "windows", target_arch = "x86_64"))
+        ))]
+        ("fast_o0", OptLevel::O0, false, Backend::Fast),
+        #[cfg(all(
+            feature = "fast-backend",
+            any(unix, all(target_os = "windows", target_arch = "x86_64"))
+        ))]
+        ("fast_debug", OptLevel::O0, true, Backend::Fast),
+    ];
+    for (tag, opt, debug, backend) in native_configs {
+        let exe = scratch.join(format!("packed_{tag}{}", std::env::consts::EXE_SUFFIX));
+        driver::build(
+            &module,
+            &project,
+            &exe,
+            BuildOptions {
+                emit: Emit::Executable,
+                optimization: opt,
+                debug_info: debug,
+                backend,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("native {tag}: {}", e.message));
+        let out = Command::new(&exe).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "native {tag} failed (code {:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let wasm_configs = [
+        ("wasm_o0", OptLevel::O0, Backend::Llvm),
+        ("wasm_o3", OptLevel::O3, Backend::Llvm),
+        #[cfg(feature = "fast-backend")]
+        ("wasm_fast", OptLevel::O0, Backend::Fast),
+    ];
+    for (tag, opt, backend) in wasm_configs {
+        let wasm_path = scratch.join(format!("{tag}.wasm"));
+        driver::build(
+            &module,
+            &project,
+            &wasm_path,
+            BuildOptions {
+                emit: Emit::Wasm,
+                target: Target::Wasm32,
+                optimization: opt,
+                backend,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{tag}: {}", e.message));
+        let js = "\
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const bytes = fs.readFileSync(process.argv[1]);
+const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+assert.equal(inst.exports.tz_check_all(7), 0);
+";
+        let out = Command::new("node")
+            .arg("-e")
+            .arg(js)
+            .arg(&wasm_path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{tag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a50_packed_records_arm64_o3_assembly_uses_ubfx_sbfx_and_bfi() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::driver::{self, BuildOptions, Emit, OptLevel, Project};
+
+    let source = "\
+@packed(i32u)
+record Entry32 {
+    lo: 6,
+    mid_unsigned: 10,
+    mid_signed: i32 @bits(10),
+    top: 6,
+}
+
+@packed(i16u)
+record Trans16 {
+    state: 12,
+    null_kind: 2,
+    skip_mode: 2,
+}
+
+export def read_unsigned_field :: i32u -> i32u = \\raw ->
+    (raw as Entry32).mid_unsigned
+
+export def read_signed_field :: i32u -> i32 = \\raw ->
+    (raw as Entry32).mid_signed
+
+export def update_single_field :: i32u -> i32u -> i32u = \\raw v ->
+    ({ (raw as Entry32) with mid_unsigned = v }) as i32u
+
+@inline(never)
+def read_dense_stride :: [Trans16] -> i64 -> i32u = \\table idx ->
+    ((table[idx]) as i16u) as i32u
+
+export def call_dense_stride :: i64 -> i32u = \\idx ->
+    read_dense_stride [0x1111 as Trans16, 0x2222 as Trans16, 0x3333 as Trans16] idx
+";
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/a50_arm64_asm");
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let main_path = scratch.join("Main.tz");
+    fs::write(&main_path, source).unwrap();
+    let project = Project::load(&main_path).unwrap();
+    let module = project.analyze().unwrap();
+    let obj_path = scratch.join("Main.o");
+    driver::build(
+        &module,
+        &project,
+        &obj_path,
+        BuildOptions {
+            emit: Emit::Object,
+            optimization: OptLevel::O3,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let out = Command::new("otool")
+        .args(["-tvV", obj_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let asm = String::from_utf8(out.stdout).unwrap();
+    let section = |symbol: &str| -> &str {
+        let header = format!("{symbol}:");
+        let start = asm
+            .find(&header)
+            .unwrap_or_else(|| panic!("missing {header} in:\n{asm}"));
+        let rest = &asm[start + header.len()..];
+        let end = rest.find("\n_").unwrap_or(rest.len());
+        &rest[..end]
+    };
+    let unsigned_asm = section("_tz_read_unsigned_field");
+    assert!(
+        unsigned_asm.contains("ubfx"),
+        "expected ubfx in _tz_read_unsigned_field:\n{unsigned_asm}"
+    );
+    let signed_asm = section("_tz_read_signed_field");
+    assert!(
+        signed_asm.contains("sbfx"),
+        "expected sbfx in _tz_read_signed_field:\n{signed_asm}"
+    );
+    let update_asm = section("_tz_update_single_field");
+    assert!(
+        update_asm.contains("bfi"),
+        "expected bfi in _tz_update_single_field:\n{update_asm}"
+    );
+    let stride_asm = section("_tz.fn.Main.read_dense_stride");
+    assert!(
+        stride_asm.contains("ldrh") && stride_asm.contains("#1"),
+        "expected 2-byte halfword indexed load (ldrh ... #1) for [Trans16]:\n{stride_asm}"
+    );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn a50_packed_records_reject_invalid_declarations_borrows_and_ffi() {
+    let rejects_latest = |source: &str, code: &str, needle: &str| {
+        let error = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+        assert!(
+            error.message.contains(needle),
+            "expected '{needle}' in '{}' for:\n{source}",
+            error.message
+        );
+    };
+    // Total bit width > U.bits
+    rejects_latest(
+        "@packed(i16u)\nrecord TooWide { a: 12, b: 5 }\n",
+        "E1010",
+        "17 bits",
+    );
+    // Field width 0
+    rejects_latest(
+        "@packed(i16u)\nrecord ZeroWidth { a: 0 }\n",
+        "E1010",
+        "0-bit width",
+    );
+    rejects_latest(
+        "@packed(i16u)\nrecord ZeroBitsAttr { a: i8u @bits(0) }\n",
+        "E1010",
+        "0-bit width",
+    );
+    // Field width > field_type.bits
+    rejects_latest(
+        "@packed(i16u)\nrecord ExceedsField { a: i8u @bits(9) }\n",
+        "E1010",
+        "exceeding the 8-bit width",
+    );
+    rejects_latest(
+        "@packed(i16u)\nrecord BoolTwoBits { a: bool @bits(2) }\n",
+        "E1010",
+        "exceeding the 1-bit width",
+    );
+    // Non-integer / non-bool field types
+    rejects_latest(
+        "@packed(i64u)\nrecord FloatField { x: f32 }\n",
+        "E1003",
+        "must be an integer type",
+    );
+    rejects_latest(
+        "@packed(i64u)\nrecord StringField { s: string }\n",
+        "E1003",
+        "must be an integer type",
+    );
+    rejects_latest(
+        "@packed(i64u)\nrecord RefField { r: ref i32 }\n",
+        "E1003",
+        "must be an integer type",
+    );
+    // `@bits` on non-`@packed` record
+    rejects_latest(
+        "record Plain { x: i16u @bits(4) }\n",
+        "E0002",
+        "'@bits' applies only to fields of a '@packed' record",
+    );
+    // `@packed` + `@c_layout`, repeated `@packed`, invalid backing type, non-record target, generics, regions
+    rejects_latest(
+        "@packed(i16u)\n@c_layout\nrecord Both { x: i16u }\n",
+        "E0002",
+        "cannot combine '@packed' and '@c_layout'",
+    );
+    rejects_latest(
+        "@packed(i16u)\n@packed(i16u)\nrecord Twice { x: 8 }\n",
+        "E0002",
+        "'@packed' is written twice",
+    );
+    rejects_latest(
+        "@packed(i32)\nrecord SignedBacking { x: 8 }\n",
+        "E0002",
+        "'@packed' takes an unsigned integer backing type",
+    );
+    rejects_latest(
+        "@packed(i16u)\ndef f :: i64 -> i64 = \\x -> x\n",
+        "E0002",
+        "'@packed' applies to a record declaration",
+    );
+    rejects_latest(
+        "@packed(i16u)\nrecord Gen<'a> { x: 'a }\n",
+        "E0002",
+        "cannot declare type parameters or regions",
+    );
+    // `Drop` instance rejected
+    rejects_latest(
+        "@packed(i16u)\nrecord P { x: 8 }\ninstance Drop<P> {\n    fn drop _p = ()\n}\n",
+        "E1016",
+        "cannot implement 'Drop'",
+    );
+    // Exclusive borrow `ref mut r.field` rejected
+    rejects_latest(
+        "@packed(i16u)\nrecord P { mut x: 8, y: 8 }\ndef f :: i64 = { let mut p = P { x: 1, y: 2 }; let r = ref mut p.x; deref r as i64 }\n",
+        "E1005",
+        "cannot borrow packed record field 'x' as mutable",
+    );
+    // Escaping shared borrow `ref p.x` from borrowed parameter rejected
+    rejects_latest(
+        "@packed(i16u)\nrecord P { x: 8, y: 8 }\ndef leak {a} :: ref {a} P -> ref {a} i16u = \\p -> ref p.x\n",
+        "E1013",
+        "",
+    );
+    // Escaping guard borrow `ref x` on a packed field pattern binding rejected
+    rejects_latest(
+        "@packed(i8u)\nrecord P { x: 4, y: 4 }\ndef leak_guard {a} :: ref {a} P -> ref {a} i8u -> ref {a} i8u = \\p fallback ->\n    let mut saved = fallback\n    match p with\n    | P { x } when { saved = ref x; true } -> ()\n    | _ -> ()\n    saved\n",
+        "E1013",
+        "",
+    );
+    // Literal-only tests on packed fields inside `ref mut U` are accepted, while variable bindings are rejected
+    let literal_mut_union = tsuzuri::analyze_with_edition(
+        "@packed(i8u)\nrecord P { flag: bool, code: 3 }\nunion U = Wrapped of P | Empty\ndef check :: ref mut U -> i64 = \\u ->\n    match u with\n    | Wrapped (P { flag: true, code: 5 | 6 }) -> 1\n    | _ -> 0\nlet mut v = Wrapped (P { flag: true, code: 5 })\ncheck (ref mut v)\n",
+        tsuzuri::syntax::Edition::LATEST,
+    )
+    .unwrap();
+    assert!(tsuzuri::llvm::emit(&literal_mut_union, tsuzuri::llvm::Entry::Console).is_ok());
+    rejects_latest(
+        "@packed(i8u)\nrecord P { flag: bool, code: 3 }\nunion U = Wrapped of P | Empty\ndef bad :: ref mut U -> i64 = \\u ->\n    match u with\n    | Wrapped (P { flag: true, code }) -> deref code as i64\n    | _ -> 0\n",
+        "E1005",
+        "cannot borrow packed record field 'code' as mutable",
+    );
+    // Selective `mut` field on `@packed` record rejects assigning non-`mut` field
+    rejects_latest(
+        "@packed(i16u)\nrecord P { id: 12, mut flags: 4 }\ndef f :: unit = { let mut p = P { id: 1, flags: 0 }; p.id = 2 }\n",
+        "E1012",
+        "not declared 'mut'",
+    );
+    // Host FFI (`extern def`) rejects `@packed` record directly without `as U`
+    rejects_latest(
+        "@packed(i16u)\nrecord P { x: 16 }\nextern \"c_fn\" def c_fn :: P -> i32\n",
+        "E1008",
+        "extern",
+    );
+}

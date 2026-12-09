@@ -640,21 +640,30 @@ fn render_declarations(program: &Program) -> String {
         if declaration.visibility == Visibility::Private {
             continue;
         }
-        let layout_prefix = program
-            .c_layouts
-            .iter()
-            .find(|attribute| attribute.target.text == declaration.name.text)
-            .map(|attribute| match attribute.pack {
-                Some(pack) => format!("@c_layout(pack = {pack})\n"),
-                None => "@c_layout\n".to_owned(),
-            })
-            .unwrap_or_default();
+        let layout_prefix = if let Some((backing, _)) = declaration.packed {
+            format!("@packed({})\n", backing.name())
+        } else {
+            program
+                .c_layouts
+                .iter()
+                .find(|attribute| attribute.target.text == declaration.name.text)
+                .map(|attribute| match attribute.pack {
+                    Some(pack) => format!("@c_layout(pack = {pack})\n"),
+                    None => "@c_layout\n".to_owned(),
+                })
+                .unwrap_or_default()
+        };
         let fields = declaration
             .fields
             .iter()
             .map(|field| {
+                let mut_prefix = if field.mutable { "mut " } else { "" };
+                let bits_suffix = match field.bits {
+                    Some((width, _)) => format!(" @bits({width})"),
+                    None => String::new(),
+                };
                 format!(
-                    "  {}{}: {}",
+                    "  {}{mut_prefix}{}: {}{bits_suffix}",
                     json_text(field.json.as_ref()),
                     field.name.text,
                     type_text(&field.ty)

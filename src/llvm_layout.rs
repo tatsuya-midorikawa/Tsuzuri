@@ -276,6 +276,10 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
         Type::Tuple(elements) => {
             aggregate(&mut elements.iter().map(|ty| layout_bound(ty, module, lower)))
         }
+        Type::Record(id, _) if module.records[*id].packed.is_some() => {
+            let bits = module.records[*id].packed.as_ref().unwrap().backing.bits();
+            layout_bound(&Type::Integer(bits, false), module, lower)
+        }
         Type::Record(..) => aggregate(
             &mut physical_fields(ty, module)
                 .iter()
@@ -727,7 +731,7 @@ impl FunctionEmitter<'_, '_> {
             self.release_operand(value, &union, &frames);
             return tag;
         }
-        if Self::is_place(value) {
+        if self.is_place(value) {
             let slot = self.place(value);
             return self.load_tag(&value.ty, &slot);
         }

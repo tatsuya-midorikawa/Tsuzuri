@@ -589,6 +589,63 @@ pub struct CLayout {
     pub pack: Option<u8>,
 }
 
+/// Unsigned backing integer width of `@packed(U)` before a record declaration (A50).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PackedWidth {
+    I8U,
+    I16U,
+    I32U,
+    I64U,
+    I128U,
+}
+
+impl PackedWidth {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "i8u" => Some(Self::I8U),
+            "i16u" => Some(Self::I16U),
+            "i32u" => Some(Self::I32U),
+            "i64u" => Some(Self::I64U),
+            "i128u" => Some(Self::I128U),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::I8U => "i8u",
+            Self::I16U => "i16u",
+            Self::I32U => "i32u",
+            Self::I64U => "i64u",
+            Self::I128U => "i128u",
+        }
+    }
+
+    pub const fn bits(self) -> u16 {
+        match self {
+            Self::I8U => 8,
+            Self::I16U => 16,
+            Self::I32U => 32,
+            Self::I64U => 64,
+            Self::I128U => 128,
+        }
+    }
+
+    pub const fn bytes(self) -> usize {
+        (self.bits() / 8) as usize
+    }
+
+    pub const fn llvm_type(self) -> &'static str {
+        match self {
+            Self::I8U => "i8",
+            Self::I16U => "i16",
+            Self::I32U => "i32",
+            Self::I64U => "i64",
+            Self::I128U => "i128",
+        }
+    }
+}
+
 /// `@c_layout` / `@c_layout(pack = N)` before a record declaration (W21).
 #[derive(Clone, Debug)]
 pub struct CLayoutAttribute {
@@ -732,6 +789,7 @@ pub struct ConstDecl {
 pub struct RecordDecl {
     pub doc: Option<Documentation>,
     pub visibility: Visibility,
+    pub packed: Option<(PackedWidth, Span)>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
@@ -1452,6 +1510,8 @@ pub struct Parameter {
     pub mutable: bool,
     /// `@json "name"` on a record field: the key of derived `Encode`/`Decode` (D08).
     pub json: Option<JsonName>,
+    /// `@bits(W)` on a `@packed` record field: explicit bit width (A50).
+    pub bits: Option<(u64, Span)>,
 }
 
 /// The JSON name that `@json "name"` gives a record field or a union case, as UTF-16 code units.

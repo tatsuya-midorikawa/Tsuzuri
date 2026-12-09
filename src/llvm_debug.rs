@@ -33,10 +33,11 @@ struct Member {
 }
 
 /// The DWARF encoding of a scalar type.
-fn encoding(ty: &Type) -> Option<&'static str> {
+fn encoding(ty: &Type, module: &CheckedModule) -> Option<&'static str> {
     Some(match ty {
         Type::Integer(_, true) | Type::FixedPoint(..) => "DW_ATE_signed",
         Type::Integer(_, false) | Type::Decimal(_) | Type::Unit => "DW_ATE_unsigned",
+        Type::Record(id, _) if module.records[*id].packed.is_some() => "DW_ATE_unsigned",
         Type::Char | Type::Utf8Char => "DW_ATE_UTF",
         Type::Binary(_) => "DW_ATE_float",
         Type::Bool => "DW_ATE_boolean",
@@ -444,7 +445,7 @@ impl DebugContext {
         let name = quote(&display);
         let (size, alignment) = layout(ty, module, self.wasm);
         let pointer = self.pointer();
-        let definition = if let Some(encoding) = encoding(ty) {
+        let definition = if let Some(encoding) = encoding(ty, module) {
             let base = format!(
                 "!DIBasicType(name: {name}, size: {}, encoding: {encoding})",
                 size * 8
@@ -1116,6 +1117,10 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
         }
         Type::Function(..) | Type::Once(_) => (2 * pointer, pointer),
         Type::Dyn(_) => (2 * pointer, pointer),
+        Type::Record(id, _) if module.records[*id].packed.is_some() => {
+            let bytes = module.records[*id].packed.as_ref().unwrap().backing.bytes();
+            (bytes, bytes)
+        }
         Type::Record(..) => aggregate(
             super::layout::physical_fields(ty, module)
                 .into_iter()

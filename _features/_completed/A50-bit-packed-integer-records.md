@@ -5,14 +5,14 @@
 | ID | A50 |
 | 優先度 | P3（DFA 遷移表のタグ埋め込み・Huffman エントリ・Unicode 表・プロトコルヘッダでの手書きシフト＆マスクとビット幅バグを一掃する） |
 | 規模 | M |
-| 依存 | [D04](_completed/D04-integer-intrinsics.md), [A07](_completed/A07-deriving.md), ([D23](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md)) |
+| 依存 | [D04](D04-integer-intrinsics.md), [A07](A07-deriving.md), ([D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md)) |
 | 後続 | – |
-| 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [D11](_completed/D11-const-evaluation.md) |
-| 状態 | todo |
+| 関連 | [PM01](../../_perfs/_completed/PM01-value-layout.md), [D11](D11-const-evaluation.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`std/Regex.tz`・`std/Unicode.tz`・試作 `tz-regex` における手動ビットパッキングの SLOC・可読性分析から起票） |
-| 承認 | 要確認（宣言構文 `@packed(i32u) record ...` または `packed record Name : i32u { ... }` と、フィールド範囲超過時の検査規則の確定） |
+| 承認 | 自律確定（`@packed(U)` 属性とフィールド記法 `field: W`／`field: IntType @bits(W)`／無注釈型全幅、下位 `W` ビットマスク構築、および `as U`／`as Packed` 相互変換を採用） |
 | 改善する劣位 | 1 レジスタ・1 メモリロードに複数フィールドを詰める最適化のたびに `(s <<< 16) \|\|\| (e &&& 65535)` や `scalar * 8 + width` のようなマジックナンバー演算と補助関数群を手書きする必要があり、SLOC 増とビットシフトバグの原因になっている |
-| 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/formatter.rs`, `src/check.rs`, `src/llvm/emitter_expr.rs`, `src/derive.rs`, `tests/records.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/formatter.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/control.rs`, `src/polymorph.rs`, `src/abi.rs`, `src/derive.rs`, `src/const_machine.rs`, `src/const_rules.rs`, `src/const_static.rs`, `src/llvm.rs`, `src/llvm_layout.rs`, `src/llvm/emitter_expr.rs`, `src/llvm/constants.rs`, `src/llvm_control.rs`, `src/llvm_debug.rs`, `src/llvm_facts.rs`, `src/llvm_frame.rs`, `src/semantic.rs`, `src/docgen.rs`, `src/api_diff.rs`, `tests/generic_records.rs`, `tests/formatter.rs`, `tests/lsp.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/architecture/03-frontend-and-types.md` |
 
 ## 目的
 
@@ -64,9 +64,21 @@ Tsuzuri の標準ライブラリや高性能カーネルでは、キャッシュ
 
 ## 受け入れ条件
 
-- [ ] `@packed` レコードが基底整数と同一のレジスタ／配列レイアウトで動作し、全ホスト・WASM・`const def` で 1 bit 単位で同一結果を返す。
-- [ ] フィールド読み出し・部分更新が隣接フィールドを汚染せず、`Eq` / `Hash` / `tsuzuri fmt` / LSP hover（ビット位置・幅の表示）が正しく動作する。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `@packed` レコードが基底整数と同一のレジスタ／配列レイアウトで動作し、全ホスト・WASM・`const def` で 1 bit 単位で同一結果を返す。
+- [x] フィールド読み出し・部分更新が隣接フィールドを汚染せず、`Eq` / `Hash` / `tsuzuri fmt` / LSP hover（ビット位置・幅の表示）が正しく動作する。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（バッチトレイン規約に従い分割章ソース `docs/language/01-overview-and-declarations.md`・`docs/language/03-types-and-memory.md`・`docs/architecture/03-frontend-and-types.md` を更新済み；`docs/language.md`・`docs/architecture.md`・`Tsuzuri-Reference` 合成は統合ブランチで一括実施）。
+
+## 実装サマリー
+
+- **構文解析・AST・フロントエンドキャッシュ・フォーマッタ**:
+  - `src/syntax.rs` に基底符号なし整数幅 `PackedWidth`（`i8u`..`i128u`）・`RecordDecl.packed`・`Parameter.bits`（`@bits(W)`）を追加し、`src/parser.rs` で `@packed(U)` 属性および 3 形式のフィールド記法（`field: IntType @bits(W)`・短縮記法 `field: W`・無注釈 `field: IntType`／`bool`、任意の `mut`・`@json` 併用）を実装。`src/syntax_codec.rs`（`FRONTEND_FORMAT = 54`）と `src/formatter.rs` で往復符号化・インターフェースハッシュ反映・整形べき等性を実装。
+- **型検査・ビット配置検証・借用規則・自動導出**:
+  - `src/check.rs`（`PackedLayout`・`PackedField`・`build_packed_records`）で LSB 起点の決定的ビット配置・フィールド型制約（符号なし／2 の補数符号付き整数・`bool` 以外を `E1003`）・ビット幅境界（幅 `0`、フィールド型ビット幅超過、合計ビット幅 `U` 超過を `E1010`）・`Drop` 実装拒否（`E1016`）・FFI 直接境界拒否（`E1008`）を実装。
+  - `src/check/checker_expr.rs`・`src/control.rs`・`src/ownership/call_facts.rs` で基底整数とのゼロコスト変換 `as U`／未使用上位ビットをゼロマスクする `as Packed`、排他借用 `ref mut r.field` の拒否（`E1005`）、共有借用 `ref r.field` の一時スロットスピル（借用脱出 `E1013` 検査維持）、および可変束縛上の `r.field = v`・`r.field += v`・タプル分割代入を実装。`src/derive.rs` で `Eq`・`Hash`・`Default` を単一基底整数比較・ハッシュ・ゼロ初期化へ下降。
+- **定数評価・LLVM／DWARF／内部関数事実・LSP／Docgen／API Diff**:
+  - `src/const_machine.rs`・`src/const_rules.rs`・`src/const_static.rs` と `src/llvm*.rs` で 8〜128 bit 全幅の構築・符号なし／符号付き抽出・部分ビット更新・パターン分解・静的 `.rodata` 定数を共通の算術シフト＆マスク定義で統一し、DWARF 基本型（`DW_ATE_unsigned`）および `llvm_facts` スカラー TBAA／`noundef` に対応。`src/semantic.rs`・`src/docgen.rs`・`src/api_diff.rs` で `@packed(U)` ヘッダとビット範囲（`bits 0..11, 12 bits` 等）の LSP ホバー・ドキュメント出力・公開 API 差分検出を実装。
+- **検証**:
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`syntax_codec` 単体テスト、`suite_types`（Native `-O0`/`-O3`・`-g`・WASM `-O0`/`-O3`・`--backend fast`・`const def` 完全一致、および ARM64 `-O3` 逆アセンブルでの `ubfx`・`sbfx`・`bfi`・2 バイトストライド `ldrh` 確認）、`suite_frontend`（`formatter`）、`suite_tooling`（`lsp`）、`fast_backend` 全件 PASS。
 
 ## 対象外
 

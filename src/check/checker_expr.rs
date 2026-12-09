@@ -2830,6 +2830,7 @@ impl<'a> Checker<'a> {
                 };
                 if *mutable {
                     Self::require_mutable_reference(&value)?;
+                    Self::reject_packed_mutable_borrow(&value, &self.types)?;
                     Self::exclusive_borrow(value, expected)?
                 } else {
                     if !value.is_place()
@@ -2914,14 +2915,50 @@ impl<'a> Checker<'a> {
                 );
             }
             ExprKind::Cast(value, ty) => {
-                let value = self.expression(value, None)?;
-                if value.ty.contains_error() {
+                let target_ty = self.annotation(ty)?;
+                let literal_hint = match &target_ty {
+                    Type::Record(id, _)
+                        if matches!(
+                            value.kind,
+                            ExprKind::Integer(_, None)
+                                | ExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus, _)
+                        ) =>
+                    {
+                        self.types.records[*id]
+                            .packed
+                            .as_ref()
+                            .map(PackedLayout::backing_type)
+                    }
+                    _ => None,
+                };
+                let mut value = self.expression(value, literal_hint.as_ref())?;
+                if value.ty.contains_error() || target_ty.contains_error() {
                     return Ok(TypedExpr::error(expression.span));
                 }
-                let ty = self.annotation(ty)?;
-                self.require("Numeric", value.ty.clone(), expression.span)?;
-                self.require("Numeric", ty.clone(), expression.span)?;
-                (TypedExprKind::Cast(Box::new(value)), ty)
+                value.ty = self.inference.resolve(&value.ty);
+                let target_ty = self.inference.resolve(&target_ty);
+                if let Type::Record(id, _) = &target_ty
+                    && let Some(packed) = &self.types.records[*id].packed
+                {
+                    if value.ty != target_ty {
+                        let backing = packed.backing_type();
+                        self.same(&value.ty, &backing, value.span)?;
+                        value.ty = self.inference.resolve(&value.ty);
+                    }
+                    (TypedExprKind::Cast(Box::new(value)), target_ty)
+                } else if let Type::Record(id, _) = &value.ty
+                    && let Some(packed) = &self.types.records[*id].packed
+                {
+                    if target_ty != value.ty {
+                        let backing = packed.backing_type();
+                        self.same(&target_ty, &backing, expression.span)?;
+                    }
+                    (TypedExprKind::Cast(Box::new(value)), target_ty)
+                } else {
+                    self.require("Numeric", value.ty.clone(), expression.span)?;
+                    self.require("Numeric", target_ty.clone(), expression.span)?;
+                    (TypedExprKind::Cast(Box::new(value)), target_ty)
+                }
             }
             ExprKind::Binary(..)
             | ExprKind::Lambda(..)
@@ -4942,6 +4979,7 @@ impl<'a> Checker<'a> {
                 span,
             ));
         }
+        let packed_ok = self.check_packed_field_assign(&place, target.span)?;
         let projection = matches!(place.kind, TypedExprKind::Field(..))
             || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
                 base.ty,
@@ -4950,7 +4988,8 @@ impl<'a> Checker<'a> {
         if !matches!(
             place.kind,
             TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
-        ) && !(self.read_conventions && projection)
+        ) && !packed_ok
+            && !(self.read_conventions && projection)
         {
             let mut diag = Diagnostic::of(
                 DiagnosticKind::AssignToImmutablePlace,
@@ -5591,6 +5630,7 @@ impl<'a> Checker<'a> {
                     }
                     if *mutable {
                         Self::require_mutable_reference(&value)?;
+                        Self::reject_packed_mutable_borrow(&value, &self.types)?;
                     }
                     let ty = Type::Reference(Box::new(value.ty.clone()), *mutable);
                     value = TypedExpr {
@@ -5689,6 +5729,7 @@ impl<'a> Checker<'a> {
         };
         let (kind, ty) = if mutable {
             Self::require_mutable_reference(&value)?;
+            Self::reject_packed_mutable_borrow(&value, &self.types)?;
             Self::exclusive_borrow(value, expected)?
         } else {
             let ty = Type::Reference(Box::new(value.ty.clone()), false);
@@ -6789,6 +6830,7 @@ impl<'a> Checker<'a> {
                 assign_span,
             ));
         }
+        let packed_ok = self.check_packed_field_assign(&place, place_span)?;
         let projection = matches!(place.kind, TypedExprKind::Field(..))
             || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
                 base.ty,
@@ -6797,7 +6839,8 @@ impl<'a> Checker<'a> {
         if !matches!(
             place.kind,
             TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
-        ) && !(self.read_conventions && projection)
+        ) && !packed_ok
+            && !(self.read_conventions && projection)
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::AssignToImmutablePlace,
@@ -8629,6 +8672,61 @@ impl<'a> Checker<'a> {
             .is_ok()
     }
 
+    pub(in crate::check) fn reject_packed_mutable_borrow(
+        value: &TypedExpr,
+        types: &TypeContext<'_>,
+    ) -> Result<(), Diagnostic> {
+        let mut cur = value;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Field(base, index) => {
+                    if let Type::Record(id, _) = &base.ty
+                        && types.records[*id].packed.is_some()
+                    {
+                        let fname = &types.records[*id].fields[*index].0;
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::CollectionElementExclusiveBorrow,
+                            format!(
+                                "cannot borrow packed record field '{fname}' as mutable; assign '{fname}' directly or update the record"
+                            ),
+                            value.span,
+                        ));
+                    }
+                    cur = base;
+                }
+                TypedExprKind::Index(base, _) => cur = base,
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    pub(in crate::check) fn check_packed_field_assign(
+        &self,
+        place: &TypedExpr,
+        span: Span,
+    ) -> Result<bool, Diagnostic> {
+        if let TypedExprKind::Field(base, field_index) = &place.kind
+            && let Type::Record(id, _) = &base.ty
+            && let Some(packed) = &self.types.records[*id].packed
+        {
+            if packed.has_explicit_mut {
+                if !packed.fields[*field_index].mutable {
+                    let fname = &self.types.records[*id].fields[*field_index].0;
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::AssignToImmutablePlace,
+                        format!(
+                            "field '{fname}' of '@packed' record is not declared 'mut'; add 'mut {fname}' or update with '{{ r with {fname} = ... }}'"
+                        ),
+                        span,
+                    ));
+                }
+                return Ok(true);
+            }
+            return Ok(self.read_conventions);
+        }
+        Ok(false)
+    }
+
     pub(in crate::check) fn require_mutable_reference(place: &TypedExpr) -> Result<(), Diagnostic> {
         let mut cur = place;
         while let TypedExprKind::Dereference(reference) = &cur.kind {
@@ -10132,6 +10230,12 @@ impl<'a> Checker<'a> {
     /// Keep parts of plain constants borrowed: folding turns them into static places.
     #[inline(never)]
     pub(in crate::check) fn hole_place(&self, value: &TypedExpr) -> bool {
+        if let TypedExprKind::Field(base, _) = &value.kind
+            && let Type::Record(id, _) = &base.ty
+            && self.types.records[*id].packed.is_some()
+        {
+            return false;
+        }
         value.is_place() || self.constant_part(value)
     }
 

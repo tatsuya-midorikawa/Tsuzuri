@@ -128,7 +128,7 @@ impl FunctionEmitter<'_, '_> {
                                         .insert((llvm_ty.clone(), i), llvm_type(el, self.module));
                                 }
                             }
-                            Type::Record(id, args) => {
+                            Type::Record(id, args) if self.module.records[*id].packed.is_none() => {
                                 let rfields = self.module.types().record_fields(*id, args);
                                 for (i, fty) in rfields.iter().enumerate() {
                                     let slot = self.field_slot(&cur, i);

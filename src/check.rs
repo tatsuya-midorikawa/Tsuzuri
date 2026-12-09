@@ -3230,6 +3230,12 @@ impl CheckedModule {
         expression: &TypedExpr,
         operand: &TypedExpr,
     ) -> bool {
+        if let TypedExprKind::Field(base, _) = &operand.kind
+            && let Type::Record(id, _) = &base.ty
+            && self.records[*id].packed.is_some()
+        {
+            return true;
+        }
         !self.compound_assigns.explicit_rvalue_borrows.is_empty()
             && !operand.is_place()
             && !matches!(operand.kind, TypedExprKind::Static(_))
@@ -3306,6 +3312,99 @@ impl CheckedModule {
     }
 }
 
+/// Low `bits`-bit unsigned mask (`0 ..= 128`), without shift overflow at 128 bits.
+pub(crate) const fn low_mask(bits: u16) -> u128 {
+    match bits {
+        0 => 0,
+        128.. => u128::MAX,
+        n => (1u128 << n) - 1,
+    }
+}
+
+/// Bit-level layout of one field inside a `@packed(U)` record (A50).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedField {
+    /// Bit offset from LSB (`0 ..< U.bits`).
+    pub offset: u16,
+    /// Bit width (`1 ..= field_type.bits`).
+    pub width: u16,
+    /// Whether `mut` was written on this field declaration.
+    pub mutable: bool,
+}
+
+/// Verified `@packed(U)` integer-backed layout of a `CheckedRecord` (A50).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackedLayout {
+    /// Backing unsigned integer width (`i8u`, `i16u`, `i32u`, `i64u`, `i128u`).
+    pub backing: crate::syntax::PackedWidth,
+    /// Total bits occupied by all fields (`0 ..= backing.bits()`).
+    pub total_bits: u16,
+    /// Whether any field in the declaration was explicitly marked `mut`.
+    pub has_explicit_mut: bool,
+    /// Per-field `(offset, width, mutable)` in declared field order.
+    pub fields: Box<[PackedField]>,
+}
+
+impl PackedLayout {
+    pub fn backing_type(&self) -> Type {
+        Type::Integer(self.backing.bits(), false)
+    }
+
+    pub const fn total_mask(&self) -> u128 {
+        low_mask(self.total_bits)
+    }
+
+    pub(crate) fn pack_fields<'a>(
+        &self,
+        values: impl IntoIterator<Item = (usize, &'a TypedExpr)>,
+    ) -> Option<u128> {
+        let mut raw = 0u128;
+        for (index, expr) in values {
+            let pf = *self.fields.get(index)?;
+            let bits = match expr.kind {
+                TypedExprKind::Bool(flag) => u128::from(flag),
+                TypedExprKind::Int(v) => v,
+                _ => return None,
+            };
+            raw |= (bits & low_mask(pf.width)) << pf.offset;
+        }
+        Some(raw)
+    }
+
+    pub(crate) fn extract_field(
+        &self,
+        field_types: &[(String, Type)],
+        index: usize,
+        raw: u128,
+    ) -> Option<TypedExprKind> {
+        let pf = *self.fields.get(index)?;
+        let shifted = (raw >> pf.offset) & low_mask(pf.width);
+        match field_types.get(index)?.1 {
+            Type::Bool => Some(TypedExprKind::Bool(shifted != 0)),
+            Type::Integer(ft_bits, false) => Some(TypedExprKind::Int(shifted & low_mask(ft_bits))),
+            Type::Integer(ft_bits, true) => {
+                let shift = 128 - pf.width;
+                let sign_extended = ((shifted << shift) as i128) >> shift;
+                Some(TypedExprKind::Int(
+                    (sign_extended as u128) & low_mask(ft_bits),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn insert_field(&self, index: usize, raw: u128, expr: &TypedExpr) -> Option<u128> {
+        let pf = *self.fields.get(index)?;
+        let bits = match expr.kind {
+            TypedExprKind::Bool(flag) => u128::from(flag),
+            TypedExprKind::Int(v) => v,
+            _ => return None,
+        };
+        let field_mask = low_mask(pf.width) << pf.offset;
+        Some(((raw & !field_mask) | ((bits & low_mask(pf.width)) << pf.offset)) & self.total_mask())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckedRecord {
     pub name: String,
@@ -3318,6 +3417,8 @@ pub struct CheckedRecord {
     pub user_drop: bool,
     /// Explicit C struct layout from `@c_layout` / `@c_layout(pack = N)` (W21).
     pub c_layout: Option<crate::syntax::CLayout>,
+    /// Integer-backed bit-packed value layout from `@packed(U)` (A50).
+    pub packed: Option<PackedLayout>,
     /// W26: when this record is the compiler-synthesized `I.Methods` table for an `extern interface`,
     /// holds the qualified interface name `Module.I`.
     pub com_methods_for: Option<String>,
@@ -4956,6 +5057,7 @@ fn bench_function(bench: &crate::syntax::BenchDecl, index: usize) -> FunctionDec
             ty: i64_type(),
             mutable: false,
             json: None,
+            bits: None,
         }],
         result: i64_type(),
         constraints: Vec::new(),
@@ -6001,6 +6103,7 @@ fn check_modules_collect(
                             mutable: false,
                             ty: ty.clone(),
                             json: None,
+                            bits: None,
                         })
                         .collect(),
                     result: external.result.clone(),
@@ -6463,6 +6566,25 @@ fn check_modules_collect(
         }
         let checked = (|| {
             let qualified = format!("{module}.{}", record.name.text);
+            if let Some((_, packed_span)) = record.packed {
+                if c_layout_by_name.contains_key(&qualified) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "a record cannot combine '@packed' and '@c_layout'; choose one layout",
+                        packed_span,
+                    ));
+                }
+                if !record.parameters.is_empty() || !record.regions.is_empty() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        format!(
+                            "'@packed' record '{}' cannot declare type parameters or regions; remove them to give it a fixed integer layout",
+                            record.name.text
+                        ),
+                        packed_span,
+                    ));
+                }
+            }
             // Opaque std records may carry phantom type parameters, as `Arena.Handle<'a>` does (C10).
             let opaque = names.origin(module) == ModuleOrigin::Std
                 && crate::stdlib::opaque_record(&qualified);
@@ -6489,11 +6611,33 @@ fn check_modules_collect(
                         first.map(|other| other.name.span),
                     ));
                 }
-                reject_field_constraints(&field.ty, module, &names, "record")?;
-                let ty = resolve_type(&field.ty, module, &names)?;
-                if record.visibility == Visibility::Public && !opaque {
-                    validate_public_type(&field.ty, module, ("record", &qualified), &names)?;
+                if record.packed.is_none()
+                    && let Some((_, bits_span)) = field.bits
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@bits' applies only to fields of a '@packed' record",
+                        bits_span,
+                    ));
                 }
+                let ty = match (record.packed, &field.ty.kind) {
+                    (Some((backing, _)), TypeExprKind::Length(_)) => {
+                        Type::Integer(backing.bits(), false)
+                    }
+                    _ => {
+                        reject_field_constraints(&field.ty, module, &names, "record")?;
+                        let ty = resolve_type(&field.ty, module, &names)?;
+                        if record.visibility == Visibility::Public && !opaque {
+                            validate_public_type(
+                                &field.ty,
+                                module,
+                                ("record", &qualified),
+                                &names,
+                            )?;
+                        }
+                        ty
+                    }
+                };
                 polymorph::bounded_type(&ty, field.ty.span)?;
                 for variable in polymorph::variables(&ty) {
                     if !parameters.contains(&variable) {
@@ -6516,7 +6660,7 @@ fn check_modules_collect(
                     }
                     used.insert(variable);
                 }
-                if field.mutable {
+                if field.mutable && record.packed.is_none() {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MutableRecordField,
                         "record fields are immutable; use an owned update instead of a mutable field",
@@ -6541,6 +6685,7 @@ fn check_modules_collect(
             }
             Ok(CheckedRecord {
                 c_layout: c_layout_by_name.get(&qualified).copied(),
+                packed: None,
                 com_methods_for: None,
                 name: qualified,
                 visibility: record.visibility,
@@ -6574,6 +6719,8 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    build_packed_records(&record_declarations, &mut records, &unions, diagnostics);
+    diagnostics.check()?;
     synthesize_com_methods_records(&mut names, &mut records, &unions);
     mark_exclusive_regions(&mut records, &mut unions);
     // Generic declarations are measured with their own parameters as opaque
@@ -10977,6 +11124,11 @@ impl<'a> Layouts<'a> {
             unreachable!()
         };
         let record = &self.types.records[*id];
+        if let Some(packed) = &record.packed {
+            let size = packed.backing.bytes();
+            self.sizes.insert(ty.clone(), size);
+            return Ok(size);
+        }
         if args.is_empty() {
             if let Some(size) = record.size {
                 return Ok(size);
@@ -11166,6 +11318,127 @@ fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize
 struct Validation<'a> {
     layouts: Layouts<'a>,
     instances: BTreeSet<Type>,
+}
+
+/// A50: validates every `@packed(U)` record declaration and computes field bit offsets/widths.
+fn build_packed_records(
+    declarations: &[(&str, &RecordDecl)],
+    records: &mut [CheckedRecord],
+    unions: &[CheckedUnion],
+    diagnostics: &mut Diagnostics,
+) {
+    let decl_by_name: BTreeMap<String, &RecordDecl> = declarations
+        .iter()
+        .map(|(module, decl)| (format!("{module}.{}", decl.name.text), *decl))
+        .collect();
+    let mut built = Vec::new();
+    {
+        let types = TypeContext { records, unions };
+        for (rec_idx, record) in records.iter().enumerate() {
+            if diagnostics.is_full() {
+                break;
+            }
+            let Some(decl) = decl_by_name.get(&record.name).copied() else {
+                continue;
+            };
+            let Some((backing, packed_span)) = decl.packed else {
+                continue;
+            };
+            let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+            let mut offset = 0u16;
+            let mut valid = true;
+            let mut has_explicit_mut = false;
+            let mut packed_fields = Vec::with_capacity(record.fields.len());
+            for (index, (field_name, field_ty)) in record.fields.iter().enumerate() {
+                let decl_field = &decl.fields[index];
+                if decl_field.mutable {
+                    has_explicit_mut = true;
+                }
+                let max_bits = match field_ty {
+                    Type::Integer(bits, _) => *bits,
+                    Type::Bool => 1,
+                    _ => {
+                        let shown = field_ty.display(&types);
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::TypeMismatch,
+                            format!(
+                                "field '{field_name}' of '@packed({})' record '{short}' has type '{shown}'; '@packed' fields must be an integer type (i8..i128 or i8u..i128u) or bool",
+                                backing.name()
+                            ),
+                            decl_field.ty.span,
+                        ));
+                        valid = false;
+                        continue;
+                    }
+                };
+                let (raw_width, width_span) = match (&decl_field.ty.kind, decl_field.bits) {
+                    (TypeExprKind::Length(w), _) => (*w, decl_field.ty.span),
+                    (_, Some((w, span))) => (w, span),
+                    (_, None) => (u64::from(max_bits), decl_field.ty.span),
+                };
+                if raw_width == 0 {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ValueLayoutTooLarge,
+                        format!(
+                            "field '{field_name}' of '@packed({})' record '{short}' cannot have 0-bit width; specify between 1 and {max_bits} bits",
+                            backing.name()
+                        ),
+                        width_span,
+                    ));
+                    valid = false;
+                    continue;
+                }
+                if raw_width > u64::from(max_bits) {
+                    let shown = field_ty.display(&types);
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ValueLayoutTooLarge,
+                        format!(
+                            "field '{field_name}' of '@packed({})' record '{short}' requests {raw_width} bits, exceeding the {max_bits}-bit width of '{shown}'",
+                            backing.name()
+                        ),
+                        width_span,
+                    ));
+                    valid = false;
+                    continue;
+                }
+                let width = raw_width as u16;
+                packed_fields.push(PackedField {
+                    offset,
+                    width,
+                    mutable: decl_field.mutable,
+                });
+                offset = offset.saturating_add(width);
+            }
+            if !valid {
+                continue;
+            }
+            if offset > backing.bits() {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ValueLayoutTooLarge,
+                    format!(
+                        "'@packed({})' record '{short}' declares {offset} bits across its fields, exceeding the {}-bit backing integer '{}'",
+                        backing.name(),
+                        backing.bits(),
+                        backing.name()
+                    ),
+                    packed_span,
+                ));
+                continue;
+            }
+            built.push((
+                rec_idx,
+                PackedLayout {
+                    backing,
+                    total_bits: offset,
+                    has_explicit_mut,
+                    fields: packed_fields.into_boxed_slice(),
+                },
+            ));
+        }
+    }
+    for (rec_idx, layout) in built {
+        records[rec_idx].packed = Some(layout);
+    }
 }
 
 /// W21: validates every `@c_layout` record declaration (even when unused at an ABI boundary).

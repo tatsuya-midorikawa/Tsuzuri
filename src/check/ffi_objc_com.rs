@@ -2133,6 +2133,7 @@ pub(in crate::check) fn declare_objc_sends(
                         mutable: false,
                         ty,
                         json: None,
+                        bits: None,
                     })
                     .collect(),
                 result,
@@ -3406,6 +3407,7 @@ pub(in crate::check) fn synthesize_com_methods_records(
             span: info.span,
             user_drop: false,
             c_layout: None,
+            packed: None,
             com_methods_for: Some(qualified.clone()),
             region_count: 0,
             field_regions: Vec::new(),
@@ -3863,6 +3865,7 @@ pub(in crate::check) fn declare_com_methods(
                         mutable: false,
                         ty,
                         json: None,
+                        bits: None,
                     })
                     .collect(),
                 result: slot.declaration.result,

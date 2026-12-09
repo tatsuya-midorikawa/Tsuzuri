@@ -193,6 +193,9 @@ impl<'a> Translator<'a> {
                     .collect::<Result<_, _>>()?,
             ),
             Type::Record(id, arguments) => {
+                if self.types.records[*id].packed.is_some() {
+                    return Err("a packed record".into());
+                }
                 if self.types.recursive(ty) {
                     return Err("a recursive type".into());
                 }
@@ -487,6 +490,12 @@ impl<'a> Translator<'a> {
                 Ok(value)
             }
             K::Record(fields) => {
+                if matches!(
+                    &expression.ty,
+                    Type::Record(id, _) if self.types.records[*id].packed.is_some()
+                ) {
+                    return Err(unsupported("a packed record", span));
+                }
                 let mut values = vec![Value::Unit; fields.len()];
                 for (index, value) in fields {
                     let value = self.translate(value, path)?;
@@ -497,6 +506,12 @@ impl<'a> Translator<'a> {
                 Ok(Value::Tuple(values))
             }
             K::RecordUpdate { base, fields } => {
+                if matches!(
+                    &expression.ty,
+                    Type::Record(id, _) if self.types.records[*id].packed.is_some()
+                ) {
+                    return Err(unsupported("a packed record", span));
+                }
                 let Value::Tuple(mut values) = self.translate(base, path)? else {
                     return Err(unsupported("an unresolved expression", span));
                 };
