@@ -4484,19 +4484,28 @@ static void test_preempt_async_values(void) {
     if (async_skipped("preempt async values")) return;
     async_mixed expected;
     async_mix(40000000, expected.ints, expected.floats); /* on the main thread: never stopped */
-    uint64_t before = atomic_load(&tzr_async.yielded);
-    enum { N = 6 };
-    async_mixed results[N];
-    void *scope = tsuzuri_tz_scope_enter();
-    for (int i = 0; i < N; i++) tsuzuri_tz_go(async_mixer, &results[i]);
-    join(scope);
-    for (int i = 0; i < N; i++) {
-        CHECK(results[i].ints[0] == expected.ints[0] && results[i].ints[1] == expected.ints[1]);
-        CHECK(memcmp(results[i].floats, expected.floats, sizeof expected.floats) == 0);
+    /* G68: the loops have a fixed length and sysmon's signal has its own clock, so on a busy machine
+     * every kernel can end before a signal reaches it. Only then is the same work done again, at most
+     * ATTEMPTS times; the values are compared every time. */
+    enum { N = 6, ATTEMPTS = 8 };
+    uint64_t stops = 0;
+    int attempt = 0;
+    while (stops == 0 && attempt < ATTEMPTS) {
+        attempt++;
+        uint64_t before = atomic_load(&tzr_async.yielded);
+        async_mixed results[N];
+        void *scope = tsuzuri_tz_scope_enter();
+        for (int i = 0; i < N; i++) tsuzuri_tz_go(async_mixer, &results[i]);
+        join(scope);
+        for (int i = 0; i < N; i++) {
+            CHECK(results[i].ints[0] == expected.ints[0] && results[i].ints[1] == expected.ints[1]);
+            CHECK(memcmp(results[i].floats, expected.floats, sizeof expected.floats) == 0);
+        }
+        stops = atomic_load(&tzr_async.yielded) - before;
     }
     /* the comparison holds only for a kernel that was stopped */
-    CHECK(atomic_load(&tzr_async.yielded) > before);
-    printf("preempt async values: %llu stops\n", (unsigned long long)(atomic_load(&tzr_async.yielded) - before));
+    CHECK(stops > 0);
+    printf("preempt async values: %llu stops (attempt %d of %d)\n", (unsigned long long)stops, attempt, ATTEMPTS);
 }
 
 #if defined(__linux__) && defined(__aarch64__)

@@ -5,10 +5,10 @@
 | ID | G68 |
 | 優先度 | P2（`main` の `targets (darwin-arm64, suites)` が、直近の 25 回の実行のうち 2 回この検査だけで赤になった。この検査を足した 2026-11-04 以降では、darwin-arm64 の tzroutine の段の 213 回の実行のうち 5 回この検査で失敗し、そのうち 2 回は PR の CI だった（「発生の記録」）。赤い job は AGENTS.md の規則でマージを止める） |
 | 規模 | S（検査の前提「6 個の tzroutine のどれかが少なくとも 1 回止められる」を、負荷の高い runner でも成り立つ形にする） |
-| 依存 | [TZ10](_completed/TZ10-preemption.md) |
+| 依存 | [TZ10](TZ10-preemption.md) |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-12-06（[M12](_completed/M12-gpu-presentation-to-window.md) の CI を待つ間に、`main` の G63 のマージ（`5ab7c70a`）の `targets.yml` の実行 47623799058 で発見。G63 は tzroutine のランタイムと検査を変えていない） |
+| 状態 | done（2026-12-09。停止の観測が 0 回の場合に限り、同一の計算を最大 8 回まで再試行し、値の一致は毎回検査する。試行回数を出力行に含める。末尾の「実装と検証（2026-12-09）」） |
+| 起票 | 2026-12-06（[M12](M12-gpu-presentation-to-window.md) の CI を待つ間に、`main` の G63 のマージ（`5ab7c70a`）の `targets.yml` の実行 47623799058 で発見。G63 は tzroutine のランタイムと検査を変えていない） |
 | 承認 | 不要（テストだけの修正。ランタイムの動作は変えない） |
 | 主な影響ファイル | `tests/tzroutine_runtime.c`（`test_preempt_async_values`）、`tests/tzroutine_runtime.mjs` |
 
@@ -44,5 +44,25 @@ tests/tzroutine_runtime.c:3748: check failed: atomic_load(&tzr_async.yielded) > 
 
 ## 受け入れ条件
 
-- [ ] 止められた回数が 0 の回があっても、上限までに止められれば成功し、値の一致の検査は毎回行う。
-- [ ] `targets (darwin-arm64, suites)` の `main` の実行で、この検査による失敗がなくなる（起票後 20 回で確かめる）。
+- [x] 止められた回数が 0 の回があっても、上限までに止められれば成功し、値の一致の検査は毎回行う。
+- [ ] `targets (darwin-arm64, suites)` の `main` の実行で、この検査による失敗がなくなる（起票後 20 回で確かめる）。（完了の時点では観測できない。マージ後の `main` の通常の実行で観測する。`(attempt N of 8)` で N が 2 以上の行は再試行の頻度の記録であり、失敗ではない。上限の 8 回まで停止が 0 回で失敗した場合は、新しいチケットにする）
+
+## 実装と検証（2026-12-09）
+
+### 実装
+
+- `tests/tzroutine_runtime.c` の `test_preempt_async_values`: 6 個の tzroutine の起動、合流、値の照合、`tzr_async.yielded` の増分の取得を 1 回の試行とし、増分が 0 の場合に限り最大 8 回（`ATTEMPTS`）まで再試行する。値の照合（整数 2 語と浮動小数点 2 語のビット一致）は試行ごとに実行する。8 回とも増分が 0 の場合は `CHECK(stops > 0)` で従来どおり失敗する。ループの長さ（4,000 万回）は変更していない。
+- 出力行は `preempt async values: <停止回数> stops (attempt <試行回数> of 8)` である。停止回数は、成功した試行の増分である。
+- `tests/tzroutine_runtime.mjs` の `execute`: 標準出力に `(attempt N of M)`（N が 2 以上）の行がある場合、プログラム、引数、環境変数とともにその行を出力する。全 build（`-O0`・`-O3`、`tzroutine-guarded`、`tzroutine-x86_64`、`tzroutine-objc-*`、sanitizer）に共通の 1 箇所であり、CI の記録を `attempt` で検索すれば再試行の頻度が分かる。1 回目で停止を観測した実行は、従来どおり何も出力しない。
+- ランタイム（`src/runtime/`）は変更していない。
+
+### 検証（darwin-arm64、10 コア、Apple clang 21.0.0）
+
+- `node tests/tzroutine_runtime.mjs` を 2 回実行し、2 回とも `tzroutine runtime: 1038 runs passed` だった（2 回目は、ほかのセッションのビルドと並行で、load average が 100 を超えていた）。再試行の行は出力されなかった。
+- 再試行の経路の確認（`target/scratch/` に置いた複製を一時的に書き換えた。リポジトリのファイルには残していない）:
+  - 1・2 回目の増分を 0 とみなす複製: `preempt async values: 15 stops (attempt 3 of 8)` を出力して成功した。
+  - 増分を常に 0 とみなす複製: 8 回の試行の後、`check failed: stops > 0` で終了コード 1 になった（`-O3`、`TSUZURI_MAXPROCS=4` で 1.8 秒）。
+  - `.mjs` の正規表現は、`(attempt 3 of 8)` と `(attempt 10 of 12)` の行に一致し、`(attempt 1 of 8)`、`not built`、`Phase 1 only (SME)` の行には一致しない。
+- 負荷下の反復: `yes > /dev/null` を 20 個並行させた状態で、`-O3`、`-O3 -DTZR_OBJC_POOLS`、`-O2 -DTZ_STACK_GUARD` の各 build の `preempt_async_values`（`TSUZURI_MAXPROCS=4`）を 40 回ずつ、合計 120 回実行した。120 回とも 1 回目の試行で停止を観測した。停止が 0 回の試行は、手元では再現していない。
+- `-O1 -g -fsanitize=address,undefined` の build と `-O0` の build でも、この検査は 1 回目の試行で成功した。
+- 未検証: `arch -x86_64` の `tzroutine-x86_64` は、この機械に Rosetta 2 がないため実行していない（`-arch x86_64 -O2` のコンパイルは `-Werror` で成功した）。Linux と Windows は CI で検証する（Windows と ThreadSanitizer の build はこの検査を含まない）。

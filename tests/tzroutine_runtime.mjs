@@ -52,6 +52,10 @@ function execute(program, args, environment = {}, success = true) {
   });
   if (result.error) throw result.error;
   if (success) assert.equal(result.status, 0, `${program} ${args.join(" ")} ${JSON.stringify(environment)}\n${result.stdout}\n${result.stderr}`);
+  // G68: a case that had to do its work again says "(attempt N of M)" with N > 1. The line goes to the
+  // log, so that CI's records give the frequency.
+  const repeated = result.stdout.match(/^.*\(attempt (?!1 )\d+ of \d+\)$/m);
+  if (repeated) console.log(`${program} ${args.join(" ")} ${JSON.stringify(environment)}: ${repeated[0]}`);
   return result;
 }
 
