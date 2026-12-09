@@ -32,7 +32,7 @@ impl Root {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("Tsuzuri.toml"),
-            "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Finder\"\n",
+            "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nnamespace = \"Finder\"\n",
         )
         .unwrap();
         for (file, text) in files {

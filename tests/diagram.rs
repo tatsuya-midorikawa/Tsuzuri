@@ -1190,8 +1190,8 @@ fn input_from_kg_matches_input_from_texts() {
     files.put("facts/Point.jsonl", file("facts").into_bytes());
     let manifest = Manifest {
         schema: "tz-kg/1".into(),
-        compiler: "tsuzuri 0.1.0".into(),
-        edition: "2026".into(),
+        compiler: format!("tsuzuri {}", env!("CARGO_PKG_VERSION")),
+        edition: "2028".into(),
         project: "point".into(),
         version: None,
         complete: true,

@@ -619,35 +619,23 @@ fn tz_fix_plan_paths_are_relative_to_the_root() {
     );
 }
 
-/// The guide follows the edition of the project at the root, as `tsuzuri guide` does there, and a
-/// changed manifest changes the answer.
 #[test]
-fn tz_guide_follows_the_projects_edition() {
+fn tz_guide_std_module_matches_cli_guide_std() {
     let root = root_with("tests/fixtures/kg_shop");
-    let manifest = |edition: &str| {
-        std::fs::write(
-            root.join("Tsuzuri.toml"),
-            format!("[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n"),
-        )
-        .unwrap();
-    };
     let backend = backend(&root);
-    let page = json!({"topic": "std", "module": "Vec"});
-    for edition in ["2026", "2027"] {
-        manifest(edition);
-        let output = call(&backend, "tz_guide", page.clone()).unwrap();
-        assert_eq!(
-            output.text,
-            stdout(&tsuzuri(&root, &["guide", "std", "Vec"])),
-            "{edition}"
-        );
-        let push = if edition == "2026" {
-            "Vec.push :: 'a -> Vec<'a> -> Vec<'a>\n"
-        } else {
-            "Vec.push :: 'a -> ref mut Vec<'a> -> unit\n"
-        };
-        assert!(output.text.contains(push), "{edition}: {}", output.text);
-    }
+    let page = serde_json::json!({"topic": "std", "module": "Vec"});
+    let output = call(&backend, "tz_guide", page).unwrap();
+    assert_eq!(
+        output.text,
+        stdout(&tsuzuri(&root, &["guide", "std", "Vec"]))
+    );
+    assert!(
+        output
+            .text
+            .contains("Vec.push :: 'a -> ref mut Vec<'a> -> unit\n"),
+        "{}",
+        output.text
+    );
 }
 
 /// The uses of a class are its implementations and instances as well, in the text and in the rows,

@@ -592,7 +592,7 @@ export function parseManifestDependencies(manifestText: string, platform: string
 		const key = parseManifestKey(cursor);
 		if (!key || !takeManifestToken(cursor, '=')) { return empty; }
 		if (currentSection === 'package') {
-			if (!['name', 'version', 'namespace', 'edition'].includes(key) || packageFields.has(key)) { return empty; }
+			if (!['name', 'version', 'namespace'].includes(key) || packageFields.has(key)) { return empty; }
 			const val = parseManifestString(cursor);
 			if (!val || !finishManifestLine(cursor)) { return empty; }
 			packageFields.set(key, val);
@@ -743,8 +743,6 @@ export function parseManifestDependencies(manifestText: string, platform: string
 	const pkgName = packageFields.get('name');
 	const pkgVersion = packageFields.get('version');
 	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion) { return empty; }
-	const pkgEdition = packageFields.get('edition');
-	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027' && pkgEdition !== '2028') { return empty; }
 	const pkgNamespace = packageFields.get('namespace');
 	if (pkgNamespace !== undefined && (Buffer.byteLength(pkgNamespace, 'utf8') > 255 || !isNamespace(pkgNamespace))) { return empty; }
 	return { paths: found, hasGitOrRegistry };

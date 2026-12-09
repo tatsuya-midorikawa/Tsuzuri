@@ -1,9 +1,9 @@
 record Entry { name: string, score: i64 }
 
-def make :: string -> i64 -> Entry = \name score -> Entry { name: name, score: score }
+def make :: own string -> i64 -> Entry = \name score -> Entry { name: name, score: score }
 
 /// Builds the heading line of an entry. The name is consumed.
-def heading :: string -> i64 -> string = \name rank -> $"{rank}. {name}"
+def heading :: own string -> i64 -> string = \name rank -> $"{rank}. {name}"
 
 def grade :: i64 -> string = \score ->
     if score >= 90 then "A"
@@ -31,7 +31,7 @@ def passed :: ref [Entry] -> i64 -> i64 = \entries limit ->
         if entries[i].score >= limit then count = count + 1
     count
 
-def describe :: Entry -> i64 -> string = \entry rank ->
+def describe :: own Entry -> i64 -> string = \entry rank ->
     let title = heading entry.name rank
     let letter = grade entry.score
     $"{title} ({letter}) by {entry.name}"

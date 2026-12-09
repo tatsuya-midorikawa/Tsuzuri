@@ -35,7 +35,7 @@ fn run_tz_test(prefix: &str, source: &str) -> usize {
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"tensor-codec-suite\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"tensor-codec-suite\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))

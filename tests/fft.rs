@@ -27,7 +27,7 @@ fn run_tz_test(body: &str) {
     .unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"fft-suite\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"fft-suite\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))

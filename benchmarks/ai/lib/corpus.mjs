@@ -69,7 +69,7 @@ export function copyProject(source, target) {
   cpSync(source, target, { recursive: true });
   if (resolve(source).startsWith(resolve(ROOT, "benchmarks/ai/corpus") + sep)) {
     writeFileSync(resolve(target, "Tsuzuri.toml"),
-      '[package]\nname = "ai-corpus"\nversion = "0.1.0"\nedition = "2026"\n');
+      '[package]\nname = "ai-corpus"\nversion = "0.1.0"\n');
   }
   return target;
 }

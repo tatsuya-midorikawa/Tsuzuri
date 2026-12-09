@@ -51,10 +51,10 @@ fn diagnostic_kind(kind: NoncanonicalKind, rejected: bool) -> DiagnosticKind {
     }
 }
 
-fn message(finding: &Noncanonical, rejected_edition: Option<Edition>) -> String {
+fn message(finding: &Noncanonical, rejected: bool) -> String {
     let (spelling, canonical) = (&finding.spelling, &finding.canonical);
-    if let Some(edition) = rejected_edition {
-        format!("'{spelling}' is not allowed in edition {edition}; write '{canonical}'")
+    if rejected {
+        format!("'{spelling}' is not allowed; write '{canonical}'")
     } else {
         format!("'{spelling}' is not canonical; write '{canonical}'")
     }
@@ -118,7 +118,7 @@ pub fn warnings(module: &CheckedModule) -> Vec<Diagnostic> {
         .map(|finding| {
             let diagnostic = Diagnostic::of(
                 diagnostic_kind(finding.kind, false),
-                message(finding, None),
+                message(finding, false),
                 finding.span,
             )
             .with_help(help(finding));
@@ -172,30 +172,7 @@ pub fn default_warnings(
         .collect()
 }
 
-/// Phase 3 `W1013` (`bare_slice_range_meaning_changed`) notice for manifest-less sources read
-/// with `Edition::LATEST` (2028 or later).
-pub fn meaning_changed_notes(findings: &[Noncanonical], edition: Edition) -> Vec<Diagnostic> {
-    if !edition.range_family() {
-        return Vec::new();
-    }
-    findings
-        .iter()
-        .filter(|finding| finding.kind == NoncanonicalKind::BareSliceRangeMeaningChanged)
-        .map(|finding| {
-            Diagnostic::of(
-                DiagnosticKind::BareSliceRangeMeaningChanged,
-                format!(
-                    "'..' in this slice includes its end: a source without a Tsuzuri.toml is read with edition {edition}"
-                ),
-                finding.span,
-            )
-            .with_help(help(finding))
-        })
-        .collect()
-}
-
 /// `E0004` for each noncanonical spelling that `edition` rejects, in parse order.
-/// They carry no rewrite: the migration rewrites with `W1007` first (D9).
 pub(crate) fn rejections(findings: &[Noncanonical], edition: Edition) -> Vec<Diagnostic> {
     findings
         .iter()
@@ -203,7 +180,7 @@ pub(crate) fn rejections(findings: &[Noncanonical], edition: Edition) -> Vec<Dia
         .map(|finding| {
             Diagnostic::of(
                 diagnostic_kind(finding.kind, true),
-                message(finding, Some(edition)),
+                message(finding, true),
                 finding.span,
             )
             .with_help(help(finding))
@@ -270,12 +247,12 @@ mod tests {
             edits: Vec::new(),
         };
         assert_eq!(
-            message(&finding, None),
+            message(&finding, false),
             "'86uy' is not canonical; write '86i8u'"
         );
         assert_eq!(
-            message(&finding, Some(Edition::E2027)),
-            "'86uy' is not allowed in edition 2027; write '86i8u'"
+            message(&finding, true),
+            "'86uy' is not allowed; write '86i8u'"
         );
         assert_eq!(title(&finding), "Replace the suffix 'uy' with 'i8u'");
         let range = Noncanonical {

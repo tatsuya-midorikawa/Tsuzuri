@@ -6,6 +6,5 @@ assert (init.length == 4 && xs[^0] == 50)
 let bad = ref xs[0..5]
 bad.length
 
-// rule: CTL-030
-// edition: 2028
+// rule: CTL-040
 // expect: trap kind=bounds

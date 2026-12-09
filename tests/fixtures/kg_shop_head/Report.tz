@@ -2,5 +2,5 @@ namespace Acme::Shop
 
 using Acme::Shop
 
-def print_total :: [Line] -> unit = \lines ->
+def print_total :: own [Line] -> unit = \lines ->
     do! IO.writeln (Cart.total (ref lines))

@@ -554,7 +554,7 @@ fn formats_diffs_and_audits_extern_interfaces() {
     let eff_v1 = tmp_eff.join("v1");
     let eff_v2_same = tmp_eff.join("v2-same");
     let eff_v3_break = tmp_eff.join("v3-break");
-    let manifest = "[package]\nname = \"acme\"\nversion = \"0.1.0\"\nnamespace = \"Acme\"\nedition = \"2028\"\n";
+    let manifest = "[package]\nname = \"acme\"\nversion = \"0.1.0\"\nnamespace = \"Acme\"\n";
     for (dir, base_extra, alias_rhs, method_ty) in [
         (&eff_v1, "", "i32", "Word"),
         (&eff_v2_same, "", "i32", "i32"),

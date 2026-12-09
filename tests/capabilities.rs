@@ -80,7 +80,7 @@ fn d4(root: &Path, allow: &str, grant: &str) -> PathBuf {
     write(
         root,
         "fscache/Cache.tz",
-        "def load :: string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.monotonic_ns ()\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.monotonic_ns ()\n",
     );
     root.join("app")
 }
@@ -367,7 +367,7 @@ fn policy_off_costs_nothing_and_changes_nothing() {
     write(
         &root,
         "fscache/Cache.tz",
-        "def load :: string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
     );
     let project = Project::load(&root.join("app")).unwrap();
     let policy = project.capabilities.as_ref().unwrap();
@@ -451,7 +451,7 @@ fn dependency_without_a_grant_gets_the_empty_set() {
     write(
         &root,
         "logger/Log.tz",
-        "def say :: string -> IO<unit> = \\text -> IO.writeln text\n",
+        "def say :: own string -> IO<unit> = \\text -> IO.writeln text\n",
     );
     let errors = check_errors(&root.join("app"));
     let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();

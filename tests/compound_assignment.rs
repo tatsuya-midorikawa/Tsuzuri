@@ -383,7 +383,7 @@ fn builtin_type_errors_and_target_restrictions_match_spec() {
     .unwrap();
     std::fs::write(
         dir.join("Tsuzuri.toml"),
-        "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"w\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -633,7 +633,7 @@ fn tensor_compound_assign_zero_allocations_and_move_on_return() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("Tsuzuri.toml"),
-        "[package]\nname = \"nc20alloc\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"nc20alloc\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let main_tz = dir.join("Main.tz");

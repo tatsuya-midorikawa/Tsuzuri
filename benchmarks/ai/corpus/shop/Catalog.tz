@@ -1,6 +1,6 @@
 record Item { id: i64, name: string, price: i64, tax_percent: i64 }
 
-def make :: i64 -> string -> i64 -> Item = \id name price ->
+def make :: i64 -> own string -> i64 -> Item = \id name price ->
     Item { id: id, name: name, price: price, tax_percent: 8 }
 
 /// The price of one item with its tax, in cents.

@@ -384,7 +384,7 @@ fn a_library_keeps_its_own_directory_and_name() {
         &[
             (
                 "zoo/Tsuzuri.toml",
-                "[package]\nname = \"zoo\"\nversion = \"1.2.0\"\nedition = \"2027\"\n[dependencies]\nalpha = { path = \"../alpha\" }\n",
+                "[package]\nname = \"zoo\"\nversion = \"1.2.0\"\n[dependencies]\nalpha = { path = \"../alpha\" }\n",
             ),
             (
                 "zoo/Lib.tz",
@@ -392,7 +392,7 @@ fn a_library_keeps_its_own_directory_and_name() {
             ),
             (
                 "alpha/Tsuzuri.toml",
-                "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+                "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n",
             ),
             ("alpha/Util.tz", "def inc :: i64 -> i64 = \\n -> n + 1\n"),
         ],
@@ -402,7 +402,7 @@ fn a_library_keeps_its_own_directory_and_name() {
     let kg = root.join("zoo/target/tz/kg");
     assert_eq!(manifest(&kg)["project"], "zoo");
     assert_eq!(manifest(&kg)["version"], "1.2.0");
-    assert_eq!(manifest(&kg)["edition"], "2027");
+    assert_eq!(manifest(&kg)["edition"], "2028");
     assert!(!root.join("alpha/target").exists());
 }
 
@@ -627,7 +627,7 @@ fn every_facts_row_is_found_through_its_node() {
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"App\"\n\n[dependencies]\nhelper = { path = \"helper\" }\n",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n\n[dependencies]\nhelper = { path = \"helper\" }\n",
             ),
             (
                 "Main.tz",
@@ -635,7 +635,7 @@ fn every_facts_row_is_found_through_its_node() {
             ),
             (
                 "helper/Tsuzuri.toml",
-                "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Lib\"\n",
+                "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nnamespace = \"Lib\"\n",
             ),
             ("helper/Util.tz", "def twice :: i64 -> i64 = \\n -> n * 2\n"),
         ],

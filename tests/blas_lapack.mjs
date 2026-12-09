@@ -35,7 +35,7 @@ function project(name, parts, native) {
   const directory = join(root, name);
   mkdirSync(directory);
   for (const part of parts) cpSync(join(repository, "tests/fixtures", part), directory, { recursive: true });
-  writeFileSync(join(directory, "Tsuzuri.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2028"\n\n[native]\n${native}\n`);
+  writeFileSync(join(directory, "Tsuzuri.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\n\n[native]\n${native}\n`);
   return directory;
 }
 

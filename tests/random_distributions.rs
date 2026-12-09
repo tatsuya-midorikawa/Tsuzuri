@@ -30,7 +30,7 @@ fn write_project(root: &std::path::Path, source: &str) {
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"random-suite\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"random-suite\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
 }

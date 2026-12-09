@@ -384,7 +384,7 @@ fn examples_obey_the_capability_policy_of_their_package() {
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\n[capabilities]\nallow = [\"stdio\"]\n",
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"stdio\"]\n",
             ),
             ("Lib.tz", source),
         ],
@@ -401,18 +401,9 @@ fn examples_obey_the_capability_policy_of_their_package() {
 }
 
 #[test]
-fn examples_keep_the_edition_that_edition_chose() {
-    // `1l` is accepted in edition 2026 and rejected (E0004) in 2027; the example project is
-    // loaded again, and keeps the `--edition` of a project without a manifest.
+fn examples_reject_noncanonical_spellings() {
     let source = "/// One.\n///\n/// ```tsuzuri\n/// let _x = 1l\n/// ```\ndef one :: i64 = 1\n";
-    let package = Package::new("edition", &[("Lib.tz", source)]);
-    let output = tsuzuri(
-        &["test", "--doc", package.path(), "--edition", "2026"],
-        &package.cache(),
-        &[],
-    );
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
-    assert!(stdout(&output).ends_with("1 passed; 0 failed; 0 ignored\n"));
+    let package = Package::new("noncanonical", &[("Lib.tz", source)]);
     let output = tsuzuri(&["test", "--doc", package.path()], &package.cache(), &[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
@@ -513,7 +504,7 @@ fn package_with_a_manifest_and_nested_modules_runs_its_examples() {
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\nnamespace = \"App\"\n",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n",
             ),
             (
                 "Main.tz",

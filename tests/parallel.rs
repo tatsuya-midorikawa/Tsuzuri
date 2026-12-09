@@ -508,15 +508,7 @@ def main :: unit -> i32 = \() ->
     for opt in ["-O0", "-O3"] {
         for procs in ["1", "4"] {
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-                .args([
-                    "run",
-                    "--no-cache",
-                    "--edition",
-                    "2027",
-                    "--allocator",
-                    "counting",
-                    opt,
-                ])
+                .args(["run", "--no-cache", "--allocator", "counting", opt])
                 .arg(&main_tz)
                 .env("TSUZURI_MAXPROCS", procs)
                 .output()
@@ -595,16 +587,7 @@ fn run_worker count =
     for opt in ["-O0", "-O3"] {
         let wasm_out = dir.join(format!("worker_{}.wasm", &opt[1..]));
         let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args([
-                "build",
-                "--no-cache",
-                "--edition",
-                "2027",
-                "--target",
-                "wasm32",
-                opt,
-                "-o",
-            ])
+            .args(["build", "--no-cache", "--target", "wasm32", opt, "-o"])
             .arg(&wasm_out)
             .arg(&wasm_tz)
             .output()

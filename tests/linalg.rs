@@ -18,7 +18,7 @@ fn run_tz_test(source: &str) {
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"linalg-suite\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"linalg-suite\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -469,8 +469,6 @@ fn verify_linalg_wasm seed =
             .args([
                 "build",
                 opt,
-                "--edition",
-                "2028",
                 "--target",
                 "wasm32-unknown-unknown",
                 src_path.to_str().unwrap(),
@@ -519,8 +517,6 @@ fn programs_not_naming_linalg_do_not_emit_linalg_ir() {
     let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .args([
             "build",
-            "--edition",
-            "2028",
             "--emit",
             "llvm",
             src_path.to_str().unwrap(),

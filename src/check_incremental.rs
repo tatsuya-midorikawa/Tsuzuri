@@ -943,7 +943,7 @@ fn update_in_place(
             |source| {
                 source
                     .and_then(|s| root_source_editions.get(&s).copied())
-                    .unwrap_or(Edition::E2026)
+                    .unwrap_or(Edition::LATEST)
             },
         ))
         .collect();

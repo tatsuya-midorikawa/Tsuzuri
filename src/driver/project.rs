@@ -240,7 +240,7 @@ pub(in crate::driver) fn folder_namespace(directory: &Path) -> String {
         .ok()
         .and_then(|path| path.file_name().and_then(OsStr::to_str).map(str::to_owned))
         .unwrap_or_default();
-    let valid = |namespace: &str| crate::package::valid_namespace(namespace, Edition::LATEST);
+    let valid = |namespace: &str| crate::package::valid_namespace(namespace);
     crate::package::namespace(&name, Span::default())
         .ok()
         .filter(|namespace| valid(namespace))
@@ -919,8 +919,7 @@ impl Project {
         let remember = crate::resident::caching_enabled();
         for root in &roots {
             let package = packages.iter().find(|package| package.id.root == *root);
-            // A source is read with its own package's edition; without a manifest, the latest.
-            let edition = package.map_or(Edition::LATEST, |package| package.manifest.edition);
+            let edition = Edition::LATEST;
             let mut paths: std::collections::BTreeMap<_, _> = collect_sources(root, &roots)?
                 .into_iter()
                 .map(|path| (path, None))
@@ -1302,10 +1301,6 @@ impl Project {
         let macos = root_package
             .map(|package| package.manifest.macos.clone())
             .unwrap_or_default();
-        // A lockfile belongs to the root manifest, which is there whenever the lockfile is.
-        let root_edition = root_package.map_or(Edition::MANIFEST_DEFAULT, |package| {
-            package.manifest.edition
-        });
         let mut manifests: Vec<_> = packages
             .into_iter()
             .map(|package| SourceFile {
@@ -1316,7 +1311,7 @@ impl Project {
                 origin: ModuleOrigin::User,
                 package: Some(package.id),
                 namespace: String::new(),
-                edition: package.manifest.edition,
+                edition: Edition::LATEST,
             })
             .collect();
         // The lockfile, too, is protected from outputs and keys the build cache.
@@ -1329,7 +1324,7 @@ impl Project {
                 origin: ModuleOrigin::User,
                 package: root_id.clone(),
                 namespace: String::new(),
-                edition: root_edition,
+                edition: Edition::LATEST,
             });
         }
         Ok(Self {
@@ -1776,26 +1771,6 @@ impl Project {
                 package: self.dependency_package(source),
             })
             .collect()
-    }
-
-    /// The project with its own sources read with `edition` (A22 `--edition`). A project with a
-    /// manifest names its edition there, so `--edition` is an error for it.
-    pub fn with_edition(mut self, edition: crate::syntax::Edition) -> Result<Self, SourceError> {
-        if let Some(package) = &self.root_package {
-            return Err(SourceError::new(
-                &package.root.join("Tsuzuri.toml"),
-                driver_error_of(
-                    DiagnosticKind::EditionOptionWithManifest,
-                    "--edition cannot be used in a project that has a Tsuzuri.toml; set 'edition' there",
-                ),
-            ));
-        }
-        for source in &mut self.sources {
-            if source.origin == ModuleOrigin::User {
-                source.edition = edition;
-            }
-        }
-        Ok(self)
     }
 
     /// Each source as the capability analysis sees it (E15), in the order of `Span::source`.

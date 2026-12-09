@@ -234,7 +234,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         }
         if (name === 'version') {
             const version = /^version = "(\d+\.\d+\.\d+)"/m.exec(read('Cargo.toml'))[1];
-            const files = ['README.md', ...readdirSync(resolve(context.root, 'docs')).filter((file) => file.endsWith('.md') && file !== 'benchmarks.md').map((file) => `docs/${file}`)];
+            const files = ['README.md', ...readdirSync(resolve(context.root, 'docs')).filter((file) => file.endsWith('.md') && file !== 'benchmarks.md' && file !== 'ai-cost.md').map((file) => `docs/${file}`)];
             const mentions = files.flatMap((file) => versionMentions(read(file)).map((found) => ({ file, version: found })));
             if (refDocs && existsSync(refDocs)) {
                 for (const file of walk(refDocs, '.md')) {

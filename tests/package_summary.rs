@@ -288,7 +288,7 @@ union Tone = Low | High of i64
 
 def swap :: Pair -> Pair = \\pair -> Pair { left: pair.right, right: pair.left }
 
-def twice :: Add<'a> -> 'a = \\value -> value + value
+def twice :: Add<'a> => own 'a -> 'a = \\value -> value + value
 
 def level :: Tone -> i64 = \\tone ->
     match tone with
@@ -444,20 +444,6 @@ fn an_edit_of_a_path_dependency_is_analyzed_whole() {
     );
     assert_eq!(scratch.fails("E1007"), Ran::Full);
     scratch.write("sdk/Shapes.tz", SHAPES);
-    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // The manifest: the edition of the dependency decides what its sources mean, and the
-    // edition of the root is part of the key (a dependency of 2026 under a root of 2027).
-    scratch.write("sdk/Tsuzuri.toml", &format!("{SDK}edition = \"2027\"\n"));
-    assert_eq!(scratch.fails("E1003"), Ran::Full);
-    scratch.write("sdk/Tsuzuri.toml", SDK);
-    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
-    scratch.write(
-        "app/Tsuzuri.toml",
-        &APP.replace(
-            "version = \"0.1.0\"\n\n",
-            "version = \"0.1.0\"\nedition = \"2027\"\n\n",
-        ),
-    );
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
     // Another name for the package is another namespace.
     scratch.write("sdk/Tsuzuri.toml", &SDK.replace("\"sdk\"", "\"kit\""));
@@ -723,7 +709,7 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     };
     scratch.write(
         "sdk/Files.tz",
-        "def load :: string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
     );
     scratch.write("app/Tsuzuri.toml", &policy("\"fs\""));
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Full));

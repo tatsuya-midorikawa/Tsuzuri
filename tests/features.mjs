@@ -771,10 +771,10 @@ const suites = {
       }
       for (const [a, b] of [[1n, 3n], [0n, 4n], [2n, 1n], [0n, -1n], [1n, 1n]]) {
         add("slice_closed", [a, b], slice(a, b + 1n));
+        add("slice_bare", [a, b], slice(a, b + 1n));
       }
       for (const [a, b] of [[1n, 3n], [0n, 5n], [2n, 2n], [0n, 0n]]) {
         add("slice_open", [a, b], slice(a, b));
-        add("slice_bare", [a, b], slice(a, b));
       }
       for (const n of [0n, 1n, 10n, 1000n]) add("sum_below_length", [n], 3n * (n * (n - 1n) / 2n));
       for (const n of [0n, 1n, 4n]) add("folded", [n], 5050n + n * (n - 1n) / 2n);

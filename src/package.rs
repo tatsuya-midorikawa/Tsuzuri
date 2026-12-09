@@ -22,8 +22,6 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub namespace: String,
-    /// The language edition that the package's sources are read with (G19).
-    pub edition: Edition,
     pub dependencies: BTreeMap<String, Dependency>,
     pub wasm: WasmSettings,
     /// The `[native]` link inputs, with paths still relative to the package root, and the span of its header.
@@ -854,9 +852,8 @@ pub fn namespace(name: &str, span: Span) -> Result<String, Diagnostic> {
 
 /// Whether `text` can be a package's default namespace: identifiers joined by
 /// `::`, at most 16 segments and 255 bytes, whose first segment is neither
-/// the std namespace nor a standard library module name. A segment that
-/// `edition` reserves is not an identifier.
-pub fn valid_namespace(text: &str, edition: Edition) -> bool {
+/// the std namespace nor a standard library module name.
+pub fn valid_namespace(text: &str) -> bool {
     use crate::syntax::{Token, TokenKind};
     text.len() <= 255
         && text.split("::").count() <= 16
@@ -864,7 +861,7 @@ pub fn valid_namespace(text: &str, edition: Edition) -> bool {
             first != crate::stdlib::NAMESPACE && !crate::stdlib::is_reserved_module(first)
         })
         && text.split("::").all(|segment| {
-            segment != "_" && crate::lexer::lex(segment, edition).is_ok_and(|tokens| {
+            segment != "_" && crate::lexer::lex(segment, Edition::LATEST).is_ok_and(|tokens| {
                 matches!(
                     tokens.as_slice(),
                     [Token { kind: TokenKind::Ident(name), .. }, Token { kind: TokenKind::End, .. }]
@@ -874,26 +871,12 @@ pub fn valid_namespace(text: &str, edition: Edition) -> bool {
         })
 }
 
-/// Creates a package in `directory`, which must be missing or empty: a
-/// `Tsuzuri.toml` that names its default namespace and the latest language
-/// edition, a `Main.tz` that declares the namespace, and a `.gitignore`.
-/// Returns the created files.
 /// Creates a project in an empty or missing `directory`: `Tsuzuri.toml`, `Main.tz`, and
 /// `.gitignore`, and with `agent_files`, `AGENTS.md` and `llms.txt` for AI agents (G21).
 pub fn create_project(
     directory: &Path,
     namespace: Option<&str>,
     agent_files: bool,
-) -> Result<Vec<PathBuf>, Diagnostic> {
-    create_project_with(directory, namespace, agent_files, Edition::NEW_PROJECT)
-}
-
-/// `create_project` whose manifest declares `edition` (`tsuzuri new --edition`, A22).
-pub fn create_project_with(
-    directory: &Path,
-    namespace: Option<&str>,
-    agent_files: bool,
-    edition: Edition,
 ) -> Result<Vec<PathBuf>, Diagnostic> {
     let error =
         |kind: DiagnosticKind, message: String| Diagnostic::of(kind, message, Span::default());
@@ -904,7 +887,7 @@ pub fn create_project_with(
         .unwrap_or_default();
     let name = package_name(folder);
     let namespace = match namespace {
-        Some(namespace) if valid_namespace(namespace, edition) => namespace.to_owned(),
+        Some(namespace) if valid_namespace(namespace) => namespace.to_owned(),
         Some(namespace) => {
             return Err(error(DiagnosticKind::InvalidNamespaceArgument, format!(
                 "invalid namespace '{namespace}'; use identifiers joined by '::' such as Acme::Tools, at most 16 segments and 255 bytes, that do not start with 'std' or a standard library module name"
@@ -912,7 +895,7 @@ pub fn create_project_with(
         }
         None => self::namespace(&name, Span::default())
             .ok()
-            .filter(|namespace| valid_namespace(namespace, edition))
+            .filter(|namespace| valid_namespace(namespace))
             .ok_or_else(|| {
                 error(DiagnosticKind::CannotDeriveNamespace, format!(
                     "cannot derive a namespace from the folder name '{folder}'; pass --namespace"
@@ -946,7 +929,7 @@ pub fn create_project_with(
         (
             "Tsuzuri.toml",
             format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\nnamespace = \"{namespace}\"\n"
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nnamespace = \"{namespace}\"\n"
             ),
         ),
         (
@@ -960,7 +943,6 @@ pub fn create_project_with(
     let values = crate::guide::Values {
         name: &name,
         namespace: &namespace,
-        edition,
         version: env!("CARGO_PKG_VERSION"),
     };
     let agents = [
@@ -1096,10 +1078,10 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
         let at_key = |kind: DiagnosticKind, message: &str| Diagnostic::of(kind, message, key_span);
         match section {
             "package" => {
-                if !matches!(key.as_str(), "name" | "version" | "namespace" | "edition") {
+                if !matches!(key.as_str(), "name" | "version" | "namespace") {
                     return Err(at_key(
                         DiagnosticKind::UnknownManifestKey,
-                        "unknown package key; expected name, version, namespace, or edition",
+                        "unknown package key; expected name, version, or namespace",
                     ));
                 }
                 const FIELD: &str = "package fields must be nonempty and occur exactly once";
@@ -1636,22 +1618,9 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
     };
     let (name, name_span) = fields.remove("name").ok_or_else(missing)?;
     let (version, version_span) = fields.remove("version").ok_or_else(missing)?;
-    let edition = match fields.remove("edition") {
-        None => Edition::MANIFEST_DEFAULT,
-        Some((value, span)) => Edition::parse(&value).ok_or_else(|| {
-            Diagnostic::of(
-                DiagnosticKind::UnsupportedEdition,
-                format!(
-                    "unsupported edition '{value}'; supported editions: {}",
-                    Edition::supported_names()
-                ),
-                span,
-            )
-        })?,
-    };
     let derived = namespace(&name, name_span)?;
     let (namespace, namespace_span) = match fields.remove("namespace") {
-        Some((namespace, span)) if !valid_namespace(&namespace, edition) => {
+        Some((namespace, span)) if !valid_namespace(&namespace) => {
             return Err(Diagnostic::of(
                 DiagnosticKind::InvalidPackageNamespace,
                 "package namespace must be identifiers joined by '::' such as \"Acme::Tools\", at most 16 segments and 255 bytes, that do not start with 'std' or a standard library module name",
@@ -1664,7 +1633,6 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
     };
     Ok(Manifest {
         namespace,
-        edition,
         name,
         version,
         dependencies,
@@ -2218,7 +2186,7 @@ mod tests {
                 5,
                 14,
             ),
-            ("edition = «\"2030\"»\n", "unsupported_edition", 4, 11),
+            ("«edition» = \"2028\"\n", "unknown_manifest_key", 4, 1),
             (
                 "namespace = «\"acme-tools\"»\n",
                 "invalid_package_namespace",
@@ -2277,22 +2245,27 @@ mod tests {
             ),
             // The syntax of a line.
             (
-                "edition = \"2026\" «x # y»   \n",
+                "namespace = \"Acme\" «x # y»   \n",
                 "manifest_syntax_error",
                 4,
-                18,
+                20,
             ),
             (
-                "edition = \"2026\" «ここ»\n",
+                "namespace = \"Acme\" «ここ»\n",
                 "manifest_syntax_error",
                 4,
-                18,
+                20,
             ),
-            ("edition «\"»2026\"\n", "manifest_syntax_error", 4, 9),
-            ("«=» \"2026\"\n", "manifest_syntax_error", 4, 1),
-            ("edition = \"20«\\q»26\"\n", "manifest_syntax_error", 4, 14),
-            ("edition = «\"2026»\n", "manifest_syntax_error", 4, 11),
-            ("edition = \"20«\\»\n", "manifest_syntax_error", 4, 14),
+            ("namespace «\"»Acme\"\n", "manifest_syntax_error", 4, 11),
+            ("«=» \"Acme\"\n", "manifest_syntax_error", 4, 1),
+            (
+                "namespace = \"Ac«\\q»me\"\n",
+                "manifest_syntax_error",
+                4,
+                16,
+            ),
+            ("namespace = «\"Acme»\n", "manifest_syntax_error", 4, 13),
+            ("namespace = \"Ac«\\»\n", "manifest_syntax_error", 4, 16),
             // Dependencies.
             (
                 "[dependencies]\n«Bad_Name» = { path = \"a\" }\n",
@@ -2916,57 +2889,45 @@ mod tests {
             let error = parse_manifest(&format!("{PACKAGE}{suffix}\n"), 0).unwrap_err();
             assert_eq!(error.code, "E0002", "{suffix}");
         }
-        let latest = Edition::LATEST;
-        assert!(valid_namespace("lower::case_1", latest));
-        assert!(valid_namespace("Std", latest) && valid_namespace("Acme::std", latest));
+        assert!(valid_namespace("lower::case_1"));
+        assert!(valid_namespace("Std") && valid_namespace("Acme::std"));
     }
 
     #[test]
-    fn parses_edition_and_defaults_missing_edition() {
-        let edition =
-            |keys: &str| parse_manifest(&format!("{PACKAGE}{keys}"), 0).map(|m| m.edition);
-        assert_eq!(edition("edition = \"2026\"\n"), Ok(Edition::E2026));
-        assert_eq!(edition(""), Ok(Edition::MANIFEST_DEFAULT));
+    fn rejects_edition_and_unknown_package_keys() {
         assert_eq!(
-            edition("# edition = \"2030\"\n"),
-            Ok(Edition::MANIFEST_DEFAULT)
+            parse_manifest(&format!("{PACKAGE}# edition = \"2028\"\n"), 0)
+                .unwrap()
+                .name,
+            "sample-app"
         );
-        // The key may stand anywhere in [package], before or after the others.
-        let before = "[package]\nedition = \"2026\"\nname = \"app\"\nversion = \"1\"\n";
-        assert_eq!(parse_manifest(before, 0).unwrap().edition, Edition::E2026);
-        // Each case: the keys after PACKAGE with the error's span between '«' and '»', its message.
         for (keys, message) in [
             (
-                "edition = «\"2030\"»\n",
-                "unsupported edition '2030'; supported editions: 2026, 2027, 2028",
+                "«edition» = \"2026\"\n",
+                "unknown package key; expected name, version, or namespace",
             ),
             (
-                "edition = «\" 2026\"»\n",
-                "unsupported edition ' 2026'; supported editions: 2026, 2027, 2028",
-            ),
-            ("edition = «2»026\n", "expected '\"'"),
-            (
-                "edition = «\"\"»\n",
-                "package fields must be nonempty and occur exactly once",
+                "«edition» = \"2028\"\n",
+                "unknown package key; expected name, version, or namespace",
             ),
             (
-                "edition = \"2026\"\n«edition» = \"2026\"\n",
-                "package fields must be nonempty and occur exactly once",
+                "«edition» = 2028\n",
+                "unknown package key; expected name, version, or namespace",
             ),
             (
                 "«license» = \"MIT\"\n",
-                "unknown package key; expected name, version, namespace, or edition",
+                "unknown package key; expected name, version, or namespace",
             ),
         ] {
             let (source, span) = marked(&format!("{PACKAGE}{keys}"));
             let error = parse_manifest(&source, 7).unwrap_err();
             assert_eq!(error.code, "E0002", "{keys}");
+            assert_eq!(error.kind, Some("unknown_manifest_key"), "{keys}");
             assert_eq!(error.message, message, "{keys}");
             assert_eq!(error.span.source, Some(7), "{keys}");
             assert_eq!((error.span.start, error.span.end), span, "{keys}");
         }
-        // The edition also reads the namespace: a segment is an identifier of that edition.
-        let source = format!("{PACKAGE}edition = \"2026\"\nnamespace = \"Acme::Tools\"\n");
+        let source = format!("{PACKAGE}namespace = \"Acme::Tools\"\n");
         assert_eq!(parse_manifest(&source, 0).unwrap().namespace, "Acme.Tools");
     }
 
@@ -2997,17 +2958,13 @@ mod tests {
             std::fs::read_to_string(&created[2]).unwrap(),
             ".tsuzuri/\ntarget/\n"
         );
-        let manifest = parse_manifest(&std::fs::read_to_string(&created[0]).unwrap(), 0).unwrap();
+        let manifest_text = std::fs::read_to_string(&created[0]).unwrap();
+        let manifest = parse_manifest(&manifest_text, 0).unwrap();
         assert_eq!(
             (manifest.name.as_str(), manifest.namespace.as_str()),
             ("hello-world", "HelloWorld")
         );
-        assert_eq!(manifest.edition, Edition::LATEST);
-        assert!(
-            std::fs::read_to_string(&created[0])
-                .unwrap()
-                .contains(&format!("edition = \"{}\"\n", Edition::LATEST))
-        );
+        assert!(!manifest_text.contains("edition"), "{manifest_text}");
         let main = std::fs::read_to_string(&created[1]).unwrap();
         assert!(main.starts_with("namespace HelloWorld\n\n"), "{main}");
         // The template's `main` is an entry point that the checker accepts.

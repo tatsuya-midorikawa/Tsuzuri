@@ -323,131 +323,141 @@ fn native(path: &str) -> String {
     path.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
-/// A 2026 project, where the noncanonical spellings are still accepted.
-fn legacy(root: &Path, main: &str) {
-    write(
-        root,
-        "app/Tsuzuri.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
-    );
-    write(root, "app/Main.tz", main);
-}
-
 #[test]
-fn warn_canonical_is_off_by_default() {
-    let root = scratch("off");
-    legacy(
-        &root,
-        "let mut total = 0\nfor i in 1 .. 3 do\n    total = total + i\ntotal\n",
-    );
-    let off = tsuzuri(&["check", "app"], &root);
-    assert!(off.status.success());
-    assert!(
-        off.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&off.stderr)
-    );
-    let on = tsuzuri(&["check", "app", "--warn", "canonical"], &root);
-    assert!(on.status.success());
-    let stderr = String::from_utf8_lossy(&on.stderr);
-    assert!(
-        stderr.contains(&format!(
-            "{}:2:12: warning[W1007]: '..' is not canonical; write '..='\n  2 | for i in 1 .. 3 do\n    |            ^\n  help: write '..=' to include the end or '..<' to exclude it\n  fix (certain): Replace '..' with '..='\n",
-            native("app/Main.tz")
-        )),
-        "{stderr}"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn deny_warnings_counts_w1007() {
-    let root = scratch("deny");
-    legacy(&root, "let a = 86uy\n0\n");
-    let denied = tsuzuri(
-        &["check", "app", "--warn", "canonical", "--deny-warnings"],
-        &root,
-    );
-    assert_eq!(denied.status.code(), Some(1));
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn json_has_kind_help_and_fixes() {
-    let root = scratch("json");
-    legacy(
-        &root,
-        "let x = 1\nlet a = &x\nlet b = Array.length (&[1])\nlet c = &a\nb\n",
-    );
-    let output = tsuzuri(&["check", "app", "--warn", "canonical", "--json"], &root);
-    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let fixes: Vec<_> = lines
-        .iter()
-        .filter(|line| line["code"] == "W1007")
-        .map(|line| {
-            assert_eq!(line["kind"], "symbolic_borrow");
-            assert!(line["help"].is_string());
-            line["fixes"]
-                .as_array()
-                .map(|fixes| fixes[0]["applicability"].as_str().unwrap().to_owned())
-        })
-        .collect();
-    assert_eq!(
-        fixes,
-        [Some("certain".to_owned()), Some("likely".to_owned()), None]
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn std_and_dependencies_report_nothing() {
-    let root = scratch("dependency");
+fn cli_rejects_noncanonical_spellings_without_edition_wording() {
+    let root = scratch("reject");
     write(
         &root,
         "app/Tsuzuri.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
     );
     write(
         &root,
         "app/Main.tz",
-        "let a = Lib::Util.twice 2l\nlet b = Array.length [1, 2]\na + b\n",
+        "let a = 86uy\nlet b = &a\nlet f = x -> x\nf (deref b)\n",
     );
-    write(
-        &root,
-        "lib/Tsuzuri.toml",
-        "[package]\nname = \"lib\"\nversion = \"1.0.0\"\nedition = \"2026\"\n",
-    );
-    write(
-        &root,
-        "lib/Util.tz",
-        "def twice :: i64 -> i64 = n -> n * 2l\n",
-    );
-    let output = tsuzuri(&["check", "app", "--warn", "canonical"], &root);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("warning[W1007]").count(), 1, "{stderr}");
+    let out = tsuzuri(&["check", "app"], &root);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&format!("{}:1:25", native("app/Main.tz"))),
+        stderr.contains(&format!(
+            "{}:1:9: error[E0004]: '86uy' is not allowed; write '86i8u'",
+            native("app/Main.tz")
+        )),
         "{stderr}"
     );
+    assert!(
+        stderr.contains(&format!(
+            "{}:2:9: error[E0004]: '&' is not allowed; write 'ref'",
+            native("app/Main.tz")
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "{}:3:9: error[E0004]: 'x ->' is not allowed; write '\\x ->'",
+            native("app/Main.tz")
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("in edition"), "{stderr}");
+
+    let warn_flag = tsuzuri(&["check", "app", "--warn", "canonical"], &root);
+    assert_eq!(warn_flag.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&warn_flag.stderr).contains("error[E2000]"));
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Appendix G: the `certain` rewrites of every fixture of the 2026 corpus keep the IR.
+#[test]
+fn manifest_less_bare_slice_emits_no_w1013_warning() {
+    let root = scratch("slice-no-warn");
+    write(
+        &root,
+        "Main.tz",
+        "let xs = [10, 20, 30, 40]\n(ref xs[1..3]).length\n",
+    );
+    let out = tsuzuri(&["check", "Main.tz", "--deny-warnings"], &root);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Appendix G: the `certain` rewrites of the legacy noncanonical corpus keep the IR, and the
+/// migrated `canonical_2026` fixture checks cleanly under the unified compiler.
 #[test]
 fn corpus_certain_fixes_keep_the_ir() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/canonical_2026");
-    let source = std::fs::read_to_string(directory.join("Main.tz")).unwrap();
-    let module = tsuzuri::analyze_with_edition(&source, Edition::E2026).unwrap();
+    tsuzuri::driver::Project::load(&directory)
+        .unwrap()
+        .analyze_all()
+        .unwrap();
+
+    let source = "\
+export def sum_to :: i64 -> i64 = \\n ->
+    let mut total = 0l
+    for i in 1l .. n do
+        total = total + i
+    total
+
+export def stepped :: i64 -> i64 = \\n ->
+    let mut total = 0l
+    for i in 0l .. 3l .. n do
+        total = total * 7l + i
+    total
+
+export def widths :: i64 -> i64 = \\n ->
+    let a = 86uy
+    let b = 1_000s
+    let c = 0x10us
+    let d = 7u
+    let e = 2ul
+    let f = 3L
+    let g = 4UL
+    let h = 0b101y
+    n + (a as i64) + (b as i64) + (c as i64) + (d as i64) + (e as i64) + (f as i64) + (g as i64) + (h as i64)
+
+export def floats :: i64 -> i64 = \\n ->
+    let a = 1.5f
+    let b = 2e3f
+    let c = 0.25F
+    ((n as f64) * (a as f64) + (b as f64) + (c as f64)) as i64
+
+private def read :: &i64 -> i64 = \\r -> *r
+
+private def bump :: &mut i64 -> unit = \\r -> *r = *r + 1l
+
+export def borrows :: i64 -> i64 = \\n ->
+    let mut cell = n
+    bump (&mut cell)
+    let shared = &cell
+    let twice = read &cell + read shared
+    let xs = [1l, 2l, 3l, 4l]
+    let part = &xs[1..3]
+    twice + part.length + *shared
+
+export def lambdas :: i64 -> i64 = \\n ->
+    let one = x -> x + 1l
+    let two = x -> y -> x * y
+    let three = a -> \\b -> a - b
+    let four = a -> b -> c -> a + b * c
+    one n + two n 3l + three n 2l + four n 2l 5l
+
+private def apply_to :: (i64 -> i64) -> i64 -> i64 = \\f n -> f n
+
+export def compose :: i64 -> i64 = \\n -> apply_to (v -> v * 2l) n
+";
+    let module = tsuzuri::analyze_with_edition(source, Edition::E2026).unwrap();
     let before = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Library).unwrap();
     assert!(
         module.noncanonical.len() >= 20,
         "{}",
         module.noncanonical.len()
     );
-    let mut text = source;
+    let mut text = source.to_owned();
     for _ in 0..5 {
         let found = tsuzuri::parser::parse_with_source_all(&text, 0, Edition::E2026)
             .unwrap()
@@ -460,12 +470,10 @@ fn corpus_certain_fixes_keep_the_ir() {
         }
         text = apply(&text, &found, FixLevel::Certain);
     }
-    // The same edition, so that only the spelling differs (2027 also changes the parameter
-    // conventions, A18); the rewritten source is one that 2027 accepts.
     let rewritten = tsuzuri::analyze_with_edition(&text, Edition::E2026)
         .unwrap_or_else(|error| panic!("{text}\n{}: {}", error.code, error.message));
     let after = tsuzuri::llvm::emit(&rewritten, tsuzuri::llvm::Entry::Library).unwrap();
     assert_eq!(before, after);
-    tsuzuri::parser::parse_with_source_all(&text, 0, Edition::E2027)
+    tsuzuri::parser::parse_with_source_all(&text, 0, Edition::LATEST)
         .unwrap_or_else(|errors| panic!("{text}\n{}", errors[0].message));
 }

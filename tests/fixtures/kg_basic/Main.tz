@@ -44,7 +44,7 @@ fn doubled n x = Shapes.twice x + (Shapes.twice n as f64)
 
 export def filled :: i64 -> i64
 fn filled n =
-    let values = new [i64](n, i -> i * 2)
+    let values = new [i64](n, \i -> i * 2)
     total (ref values)
 
 export def copies :: i64 -> i64
@@ -63,7 +63,7 @@ fn peek text = text.length
 private def peek_twice :: ref string -> i64
 fn peek_twice text = peek text + peek text
 
-private def consume :: string -> i64
+private def consume :: own string -> i64
 fn consume text = text.length
 
 export def ownership :: i64 -> i64

@@ -9,14 +9,14 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::PathBuf;
 
-use crate::check::{CheckedModule, ModuleOrigin};
+use crate::check::ModuleOrigin;
 use crate::diagnostic::{
     Applicability, Diagnostic, DiagnosticKind, DiagnosticSet, Fix, Span, json_string, location,
 };
 use crate::driver::{
     AnalysisKind, FileUpdate, Project, ReplaceError, ReplaceFailure, SourceError, replace_files,
 };
-use crate::syntax::{Edition, MAX_SOURCE_BYTES};
+use crate::syntax::MAX_SOURCE_BYTES;
 
 /// The most rounds of one run; the fixes that remain are reported as `round_limit`.
 pub const MAX_ROUNDS: usize = 5;
@@ -165,26 +165,13 @@ pub struct Report {
     pub last: Analysis,
 }
 
-/// The warnings that bring a source to the forms that every edition accepts (A22's `W1007`),
-/// most with a `certain` fix. `tsuzuri fix --edition` applies them before it migrates.
-pub fn canonical_warnings(_project: &Project, module: &CheckedModule) -> Vec<Diagnostic> {
-    crate::canonical::warnings(module)
-}
-
-/// Analyzes the project like `check`, without the frontend cache; with `canonical`, the
-/// canonical-form warnings are added to the warnings of a successful analysis.
-pub fn analyze_project(project: &Project, canonical: bool) -> Analysis {
+/// Analyzes the project like `check`, without the frontend cache.
+pub fn analyze_project(project: &Project) -> Analysis {
     match project.analyze_cached(false, AnalysisKind::Program) {
-        Ok(module) => {
-            let mut warnings = module.warnings.clone();
-            if canonical {
-                warnings.extend(canonical_warnings(project, &module));
-            }
-            Analysis {
-                errors: DiagnosticSet::from_diagnostics([], project.root),
-                warnings,
-            }
-        }
+        Ok(module) => Analysis {
+            errors: DiagnosticSet::from_diagnostics([], project.root),
+            warnings: module.warnings,
+        },
         Err(errors) => Analysis {
             errors,
             warnings: Vec::new(),
@@ -736,13 +723,10 @@ pub struct Arguments {
     pub threshold: Threshold,
     pub dry_run: bool,
     pub json: bool,
-    /// `--edition`: migrate to this edition instead of applying the diagnostics' fixes.
-    pub edition: Option<Edition>,
-    /// `--from`: the edition that an input without a manifest was written in.
-    pub from: Option<Edition>,
 }
 
-pub const USAGE: &str = "tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] PATH | tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] PATH";
+pub const USAGE: &str =
+    "tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] PATH";
 
 fn usage_error(kind: DiagnosticKind, message: impl Into<String>) -> Diagnostic {
     Diagnostic::of(kind, message, Span::default())
@@ -753,7 +737,7 @@ pub fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> 
     let bad = |message: String| usage_error(DiagnosticKind::FixBadArguments, message);
     let mut paths = Vec::new();
     let mut threshold = None;
-    let (mut dry_run, mut json, mut edition, mut from) = (false, false, None, None);
+    let (mut dry_run, mut json) = (false, false);
     let mut seen = std::collections::BTreeSet::new();
     let mut words = arguments.iter();
     let mut paths_only = false;
@@ -785,29 +769,9 @@ pub fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> 
                     }
                 });
             }
-            "--edition" | "--from" => {
-                let value = words
-                    .next()
-                    .and_then(|value| value.to_str())
-                    .ok_or_else(|| bad(format!("{word} needs a year such as 2027")))?;
-                let parsed = Edition::parse(value).ok_or_else(|| {
-                    usage_error(
-                        DiagnosticKind::FixEditionUnsupported,
-                        format!(
-                            "unsupported edition '{value}'; supported editions: {}",
-                            Edition::supported_names()
-                        ),
-                    )
-                })?;
-                if word == "--edition" {
-                    edition = Some(parsed);
-                } else {
-                    from = Some(parsed);
-                }
-            }
             _ => {
                 return Err(bad(format!(
-                    "unknown option '{word}' for fix; supported: --applicability, --dry-run, --edition, --from, --json"
+                    "unknown option '{word}' for fix; supported: --applicability, --dry-run, --json"
                 )));
             }
         }
@@ -817,18 +781,6 @@ pub fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> 
             "fix takes one .tz, .tt, or .tc file or project directory; usage: {USAGE}"
         ))
     })?;
-    if edition.is_some() && threshold.is_some() {
-        return Err(usage_error(
-            DiagnosticKind::FixEditionWithApplicability,
-            "--edition applies only certain fixes; remove --applicability",
-        ));
-    }
-    if from.is_some() && edition.is_none() {
-        return Err(bad(
-            "--from names the edition that the input was written in; use it with --edition"
-                .to_owned(),
-        ));
-    }
     let threshold = threshold.unwrap_or(Threshold::Certain);
     if threshold == Threshold::Maybe && !dry_run {
         return Err(usage_error(
@@ -841,8 +793,6 @@ pub fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> 
         threshold,
         dry_run,
         json,
-        edition,
-        from,
     })
 }
 
@@ -1084,12 +1034,12 @@ pub fn replace_error(error: ReplaceError) -> SourceError {
     }
 }
 
-/// Applies the fixes of `project` per `arguments` (without `--edition`), with `analyze` as the
-/// analysis, and writes the changed files unless `--dry-run`.
+/// Applies the fixes of `project` per `arguments`, with `analyze` as the analysis, and writes
+/// the changed files unless `--dry-run`.
 pub fn execute_with(
     project: &mut Project,
     arguments: &Arguments,
-    analyze: &mut dyn FnMut(&Project, bool) -> Analysis,
+    analyze: &mut dyn FnMut(&Project) -> Analysis,
 ) -> Result<Execution, SourceError> {
     let scope = if arguments.input.is_dir() {
         Scope::Project
@@ -1101,12 +1051,7 @@ pub fn execute_with(
         scope,
         only_codes: None,
     };
-    let report = run(
-        project,
-        &options,
-        &mut |project| analyze(project, false),
-        &|| false,
-    )?;
+    let report = run(project, &options, analyze, &|| false)?;
     if !arguments.dry_run {
         let updates: Vec<FileUpdate> = report
             .files
@@ -1134,44 +1079,6 @@ pub fn execute_with(
 /// `execute_with` with `analyze_project`.
 pub fn execute(project: &mut Project, arguments: &Arguments) -> Result<Execution, SourceError> {
     execute_with(project, arguments, &mut analyze_project)
-}
-
-/// The edition move's first step: the canonical-form fixes (`W1007` rejected by `target`, plus
-/// `W1013` `legacy_bare_slice_range` when moving into a `range_family` edition), applied in memory
-/// to the sources in `scope`. The project's texts are the fixed ones afterwards.
-pub fn canonical_round(
-    project: &mut Project,
-    scope: Scope,
-    current: crate::syntax::Edition,
-    target: crate::syntax::Edition,
-    analyze: &mut dyn FnMut(&Project, bool) -> Analysis,
-) -> Result<Report, SourceError> {
-    use crate::syntax::NoncanonicalKind;
-    run(
-        project,
-        &Options {
-            threshold: Threshold::Certain,
-            scope,
-            only_codes: Some(&["W1007", "W1013"]),
-        },
-        &mut |project| {
-            let mut analysis = analyze(project, true);
-            analysis.warnings.retain(|d| match d.code {
-                "W1007" => {
-                    !(d.kind == Some("bare_range_in_for")
-                        && !NoncanonicalKind::BareRange.rejected_in(target))
-                }
-                "W1013" => {
-                    target.range_family()
-                        && !current.range_family()
-                        && d.kind == Some("legacy_bare_slice_range")
-                }
-                _ => false,
-            });
-            analysis
-        },
-        &|| false,
-    )
 }
 
 #[cfg(test)]
@@ -1802,65 +1709,13 @@ mod tests {
     }
 
     #[test]
-    fn the_canonical_round_applies_only_canonical_fixes() {
-        let mut project = project("x z");
-        let mut asked = Vec::new();
-        let mut analyze = |project: &Project, canonical: bool| {
-            asked.push(canonical);
-            let text = &project.sources[0].text;
-            let mut warnings = Vec::new();
-            for (at, character) in text.char_indices() {
-                let (kind, to) = match character {
-                    'x' => (DiagnosticKind::UnusedLocal, "y"),
-                    'z' => (DiagnosticKind::UnusedLocal, "w"),
-                    _ => continue,
-                };
-                let mut warning = fixed(kind, 0, at, at + 1, to, Applicability::Certain);
-                if character == 'x' {
-                    // A22's canonical-form warning.
-                    warning.code = "W1007";
-                }
-                warnings.push(warning);
-            }
-            analysis(Vec::new(), 0, warnings)
-        };
-        let report = canonical_round(
-            &mut project,
-            Scope::Project,
-            crate::syntax::Edition::E2026,
-            crate::syntax::Edition::E2027,
-            &mut analyze,
-        )
-        .unwrap();
-        assert_eq!(project.sources[0].text, "y z");
-        assert_eq!(applied(&report), 1);
-        assert!(asked.iter().all(|canonical| *canonical));
-    }
-
-    #[test]
-    fn canonical_warnings_are_only_the_noncanonical_spellings() {
-        let project = project("let unused = 1\n42\n");
-        assert_eq!(
-            analyze_project(&project, true).warnings,
-            analyze_project(&project, false).warnings
-        );
-        // A22: a 2026 source may still write the noncanonical spellings.
-        let mut project = super::tests::project("let f = x -> x + 1\nf 41\n");
-        project.sources[0].edition = crate::syntax::Edition::E2026;
-        let canonical = analyze_project(&project, true).warnings;
-        let plain = analyze_project(&project, false).warnings;
-        assert_eq!(canonical.len(), plain.len() + 1);
-        assert!(canonical.iter().any(|warning| warning.code == "W1007"));
-    }
-
-    #[test]
     fn parse_arguments_table() {
         let parse =
             |words: &[&str]| parse_arguments(&words.iter().map(OsString::from).collect::<Vec<_>>());
         let ok = parse(&["a"]).unwrap();
         assert_eq!(
-            (ok.input, ok.threshold, ok.dry_run, ok.json, ok.edition),
-            (PathBuf::from("a"), Threshold::Certain, false, false, None)
+            (ok.input, ok.threshold, ok.dry_run, ok.json),
+            (PathBuf::from("a"), Threshold::Certain, false, false)
         );
         let ok = parse(&["a", "--dry-run", "--applicability", "likely", "--json"]).unwrap();
         assert_eq!(
@@ -1877,11 +1732,6 @@ mod tests {
             parse(&["--", "--json"]).unwrap().input,
             PathBuf::from("--json")
         );
-        let ok = parse(&["a", "--edition", "2027", "--from", "2026"]).unwrap();
-        assert_eq!(
-            (ok.edition, ok.from),
-            (Edition::parse("2027"), Edition::parse("2026"))
-        );
         let failure = |words: &[&str]| {
             let error = parse(words).unwrap_err();
             assert_eq!(error.code, "E2000", "{words:?}");
@@ -1894,6 +1744,7 @@ mod tests {
             &["a", "--applicability"],
             &["a", "--applicability", "sure"],
             &["a", "--edition"],
+            &["a", "--edition", "2028"],
             &["a", "--from", "2026"],
         ] {
             assert_eq!(failure(words).0, "fix_bad_arguments", "{words:?}");
@@ -1908,13 +1759,6 @@ mod tests {
         assert_eq!(
             failure(&["a", "--applicability", "maybe"]).0,
             "fix_maybe_needs_dry_run"
-        );
-        let (kind, message) = failure(&["a", "--edition", "2030"]);
-        assert_eq!(kind, "fix_edition_unsupported");
-        assert!(message.contains("unsupported edition '2030'"), "{message}");
-        assert_eq!(
-            failure(&["a", "--edition", "2026", "--applicability", "likely"]).0,
-            "fix_edition_with_applicability"
         );
     }
 

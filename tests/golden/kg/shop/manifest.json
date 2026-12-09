@@ -1,11 +1,11 @@
 {
   "schema": "tz-kg/1",
-  "compiler": "tsuzuri 0.1.0",
-  "edition": "2026",
+  "compiler": "tsuzuri 2026.12.10",
+  "edition": "2028",
   "project": "shop",
   "version": "0.1.0",
   "complete": true,
-  "source_hash": "865aacef0120f2001d0069afefb460131b78dd8d8962e25965b72f6b35b4274d",
+  "source_hash": "e6ca80fbf1eb9b066a7f1afa4f79261ce2ed5cbd229d478f7e7e1d1f91d46a29",
   "counts": {
     "modules": 3,
     "nodes": 14,
@@ -19,12 +19,12 @@
     "l2_omitted": 0
   },
   "modules": [
-    {"name":"Acme::Shop::Cart","key":"Cart","origin":"project","path":"Cart.tz","source":"7b8e394e141b45edcd80a35e7d1f06cbffeb28b4cf5aca35c4f4b192c5ed2750"},
+    {"name":"Acme::Shop::Cart","key":"Cart","origin":"project","path":"Cart.tz","source":"c8c348888d52c1d983daffa18a714c1e9e15e59a36f3d31d8cee28030ca6c388"},
     {"name":"Acme::Shop::Main","key":"Main","origin":"project","path":"Main.tz","source":"d7208bd0a04aed88790357d4a0edde9cbb0b5aa25a44ea69910d70e700a1ae65"},
     {"name":"Acme::Shop::Report","key":"Report","origin":"project","path":"Report.tz","source":"7237e471f39805e5e942408672a00109b96aea9268cd0fec271574b67cc90fc0"}
   ],
   "files": {
-    "brief/L0.md": "5cba4d5ef823cd031a3165d004b8962d9340ec3405d9ffdf0f0c7cc7cefd0c9a",
+    "brief/L0.md": "4122ac4cbf888693a02c322cd7140bccaa6ac5dd80b38e12ce186667b304bd74",
     "brief/L1/Cart.md": "6d3cbaa72431b22eb9c1432f3bb9489903680720e2d61fb953b4491d01383fb7",
     "brief/L1/Main.md": "58c2eabc39ddd69125450107bbea7f7146a83af499aed70c875d077d37bf5235",
     "brief/L1/Report.md": "f50ab8fbc07fcc5447f3f725f3fa083846e28bdb102a9261f87d4adf3d7d1502",
@@ -33,9 +33,9 @@
     "brief/L2/Acme.Shop.Cart.total.md": "11a20ef787a574ecb2599dc05aea205a2a97707634880805ea0037a5a09c58b0",
     "brief/L2/Acme.Shop.Main.main.md": "32d82930cdcc82da72765478048b10cc1a0055830e93715e7a409c440d9ec86e",
     "brief/L2/Acme.Shop.Report.print_total.md": "beb1967dd9ef38730328a27b66a22f3a3eb611169441ee497ff5e592a291046a",
-    "diag.jsonl": "643979037675ed81476bed0ed38277c739f16afc4d6c89f1f54133f71c6615c4",
-    "edges.jsonl": "50d8c135a4790e5acde4f65c87fcbdf28269037b0cb6ca2dd93e164987e19ac9",
-    "facts/Cart.jsonl": "c2e03e69263e2c39225e1fae061d41095b4513055971fd15f2fe93540f062d51",
+    "diag.jsonl": "72933608c473e84b438b278e6a74eb3c67636db5c7d8378afc7b972ce24c19c5",
+    "edges.jsonl": "81ceee79ece41d50698a24581a50cd8314bdc45f4a9a50e16ab2ad92fe6537b1",
+    "facts/Cart.jsonl": "eb9c8489bd4f132d3bf6922d064522a7aac251a7947c1b6d9897a2cf2235567d",
     "facts/Main.jsonl": "ccae11c5d188b5baf11e63dc7beb6d37096fdc9d6717c89c213934da1feacdec",
     "facts/Report.jsonl": "b15ce3067b27d756eed100216e2b366ba9d617d76d674d17cc94c163b42b4c87",
     "layout/Cart.jsonl": "bc943ed30148439196d197a8d7e59443fb684b5714a73bb2ef32219cf13145e8",

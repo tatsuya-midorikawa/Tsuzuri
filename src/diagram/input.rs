@@ -529,7 +529,7 @@ impl Input {
             }
         }
         let (modules, edition) = if manifest.trim().is_empty() {
-            (Vec::new(), "2026".to_owned())
+            (Vec::new(), crate::syntax::Edition::LATEST.to_string())
         } else {
             let value: Value = serde_json::from_str(manifest).map_err(|_| DiagramError {
                 kind: "kg_broken",
@@ -563,8 +563,7 @@ impl Input {
             let edition = value
                 .get("edition")
                 .and_then(Value::as_str)
-                .unwrap_or("2026")
-                .to_owned();
+                .map_or_else(|| crate::syntax::Edition::LATEST.to_string(), str::to_owned);
             (modules, edition)
         };
         Ok(Self::new(

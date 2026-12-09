@@ -233,7 +233,7 @@ fn dependencies_and_std_are_never_candidates() {
     let execution = fix::execute_with(
         &mut project,
         &arguments(&root.join("app"), &["--json"]),
-        &mut |project, _| {
+        &mut |project| {
             fake(project, &|index, source| {
                 index != main && (source.origin == ModuleOrigin::Std || source.package.is_some())
             })
@@ -266,7 +266,7 @@ fn run_with_a_fake_analyzer_writes_and_reports_on_a_real_project() {
     let root = root("fake", &[("Main.tz", "let x = 40\nx + 2\n")]);
     let mut project = Project::load(&root).unwrap();
     let main = project.root;
-    let execution = fix::execute_with(&mut project, &arguments(&root, &[]), &mut |project, _| {
+    let execution = fix::execute_with(&mut project, &arguments(&root, &[]), &mut |project| {
         fake(project, &|index, _| index == main)
     })
     .unwrap();
@@ -587,46 +587,14 @@ fn fix_then_check_with_a_warm_cache_sees_the_new_text() {
 }
 
 #[test]
-fn edition_option_rejects_unsupported_years() {
-    let root = root("edition-2030", &[("Main.tz", "42\n")]);
-    let (status, _, stderr) = tsuzuri(&["fix", ".", "--edition", "2030"], Some(&root));
-    assert_eq!(status, 2);
-    assert!(stderr.contains("error[E2000]"), "{stderr}");
-    assert!(stderr.contains("unsupported edition '2030'"), "{stderr}");
-}
-
-#[test]
-fn edition_option_to_the_current_edition_is_a_no_op() {
-    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
-    let root = root(
-        "edition-same",
-        &[
-            ("Tsuzuri.toml", manifest),
-            ("Main.tz", "let unused = 5\n42\n"),
-        ],
-    );
-    let (status, stdout, stderr) = tsuzuri(&["fix", ".", "--edition", "2026"], Some(&root));
-    assert_eq!(status, 0, "{stderr}");
-    assert_eq!(stdout, "edition is already 2026; nothing to migrate\n");
-    assert_eq!(read(&root.join("Tsuzuri.toml")), manifest);
-    assert_eq!(read(&root.join("Main.tz")), "let unused = 5\n42\n");
-}
-
-#[test]
-fn edition_option_conflicts_with_applicability() {
-    let (status, _, stderr) = tsuzuri(
-        &[
-            "fix",
-            ".",
-            "--edition",
-            "2026",
-            "--applicability",
-            "likely",
-            "--json",
-        ],
-        None,
-    );
-    assert_eq!(status, 2);
-    let line: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-    assert_eq!(line["kind"], "fix_edition_with_applicability");
+fn removed_edition_and_from_options_are_rejected() {
+    for flag in [
+        &["fix", ".", "--edition", "2028"][..],
+        &["fix", ".", "--from", "2026"],
+    ] {
+        let (status, _, stderr) = tsuzuri(flag, None);
+        assert_eq!(status, 2, "{flag:?}");
+        assert!(stderr.contains("error[E2000]"), "{stderr}");
+        assert!(stderr.contains("unknown option"), "{stderr}");
+    }
 }

@@ -32,7 +32,6 @@ pub mod diff;
 pub mod docgen;
 pub mod doctest;
 pub mod driver;
-pub mod edition_migration;
 pub mod explain;
 pub mod fetch;
 pub mod fix;
@@ -127,6 +126,18 @@ pub fn analyze(source: &str) -> Result<check::CheckedModule, Diagnostic> {
 
 pub fn analyze_all(source: &str) -> Result<check::CheckedModule, DiagnosticSet> {
     analyze_modules_all(&[("Main", source)])
+}
+
+/// Checks one source with the current unified language specification (`Edition::LATEST`).
+pub fn analyze_current(source: &str) -> Result<check::CheckedModule, Diagnostic> {
+    analyze_with_edition(source, syntax::Edition::LATEST)
+}
+
+/// Checks source-only modules with the current unified language specification (`Edition::LATEST`).
+pub fn analyze_modules_current(
+    sources: &[(&str, &str)],
+) -> Result<check::CheckedModule, Diagnostic> {
+    analyze_modules_with_edition(sources, syntax::Edition::LATEST)
 }
 
 /// Checks one source in the requested edition with the embedded library.

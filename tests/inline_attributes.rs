@@ -202,7 +202,7 @@ const def table_step :: i64 -> i64 = \\x -> x * 3
     let new_dir = dir.join("new");
     std::fs::create_dir_all(&old_dir).unwrap();
     std::fs::create_dir_all(&new_dir).unwrap();
-    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2028\"\n";
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
     std::fs::write(old_dir.join("Tsuzuri.toml"), manifest).unwrap();
     std::fs::write(new_dir.join("Tsuzuri.toml"), manifest).unwrap();
     std::fs::write(

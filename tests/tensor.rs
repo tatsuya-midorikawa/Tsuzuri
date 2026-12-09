@@ -191,7 +191,7 @@ fn tensor_compound_assign_and_scalar_in_place_semantics_and_traps() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("Tsuzuri.toml"),
-        "[package]\nname = \"nc20tensor\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"nc20tensor\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let main_tz = dir.join("Main.tz");

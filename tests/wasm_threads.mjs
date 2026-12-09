@@ -534,7 +534,7 @@ fn worker_inside_mutex =
     })
 `);
       const f22Output = join(directory, `f22-${optimization}.wasm`);
-      cli(["build", f22Source, "--edition", "2027", "--target", "wasm32", "--wasm-feature", "threads", `-O${optimization}`, "-o", f22Output]);
+      cli(["build", f22Source, "--target", "wasm32", "--wasm-feature", "threads", `-O${optimization}`, "-o", f22Output]);
       const f22Bytes = readFileSync(f22Output);
       let expectedInitWith100 = 0n;
       for (let i = 0n; i < 100n; i++) expectedInitWith100 += ((i * 4n * 5n + 3n) % 251n) + (((i * 4n + 3n) * 5n + 3n) % 251n) + i;
