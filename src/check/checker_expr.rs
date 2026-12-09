@@ -104,6 +104,7 @@ impl<'a> Checker<'a> {
             in_a40_tree: false,
             in_a40_trial: false,
             soft_hint_class: None,
+            in_mut_place_spine: false,
             multiline_candidates: Vec::new(),
         }
     }
@@ -594,6 +595,7 @@ impl<'a> Checker<'a> {
             }
         }
         let soft = self.soft_hint_class.take();
+        let mut_spine = std::mem::take(&mut self.in_mut_place_spine);
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
             normal_loop_depth: self.normal_loop_depth,
@@ -634,7 +636,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Block { .. } => {
                 self.composed_expression_with_soft(expression, expected, soft)
             }
-            _ => self.value_expression_with_soft(expression, expected, soft),
+            _ => self.value_expression_with_soft(expression, expected, soft, mut_spine),
         };
         let result = result.map_err(|mut error| {
             if error.code == "E1003"
@@ -2154,6 +2156,7 @@ impl<'a> Checker<'a> {
         expression: &Expr,
         expected: Option<&Type>,
         soft: Option<usize>,
+        mut_spine: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let expected = expected.map(|ty| self.inference.resolve(ty));
         let expected = expected.as_ref();
@@ -2702,7 +2705,8 @@ impl<'a> Checker<'a> {
                             depth: expression.depth,
                         };
                         self.recovered.push(renamed);
-                        return self.value_expression_with_soft(&replaced, expected, soft);
+                        return self
+                            .value_expression_with_soft(&replaced, expected, soft, mut_spine);
                     }
                     if let Some((removed, replacement)) = self.names.removed_written(
                         self.module,
@@ -2743,7 +2747,8 @@ impl<'a> Checker<'a> {
                             depth: expression.depth,
                         };
                         self.recovered.push(removed);
-                        return self.value_expression_with_soft(&replaced, expected, soft);
+                        return self
+                            .value_expression_with_soft(&replaced, expected, soft, mut_spine);
                     }
                     member = true;
                     format!(
@@ -2764,15 +2769,16 @@ impl<'a> Checker<'a> {
                     unknown
                 });
             }
-            ExprKind::Field(value, field) => self.field_access(value, field)?,
+            ExprKind::Field(value, field) => self.field_access(value, field, mut_spine)?,
             ExprKind::Index(value, index) => {
                 let inner_exp = if soft.is_some() { None } else { expected };
-                let (expr, _absorbed) = self.index_access(
+                let (expr, _absorbed) = self.index_access_with_spine(
                     expression.span,
                     value,
                     index,
                     IndexBorrowCover::Uncovered,
                     inner_exp,
+                    mut_spine,
                 )?;
                 if soft.is_some() {
                     return self.finish_expression_with_soft(
@@ -2822,6 +2828,9 @@ impl<'a> Checker<'a> {
                             Some(Type::Error) => Some(Type::Error),
                             _ => None,
                         };
+                        if *mutable {
+                            self.in_mut_place_spine = self.read_conventions;
+                        }
                         let value = self.expression(value, hint.as_ref())?;
                         // The text before the operand holds the `&`, also when parentheses around
                         // the borrow widen the expression's span: `(&r)`.
@@ -2834,6 +2843,9 @@ impl<'a> Checker<'a> {
                         value
                     }
                     Notation::Keyword => {
+                        if *mutable {
+                            self.in_mut_place_spine = self.read_conventions;
+                        }
                         let value = self.expression(value, None)?;
                         if matches!(value.ty, Type::Infer(_)) {
                             self.undecided_borrows.push((value.ty.clone(), value.span));
@@ -3355,6 +3367,17 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => place,
+        }
+    }
+
+    pub(in crate::check) fn place_has_deref_or_index(expr: &TypedExpr) -> bool {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Dereference(_) | TypedExprKind::Index(..) => return true,
+                TypedExprKind::Field(inner, _) => cur = inner,
+                _ => return false,
+            }
         }
     }
 
@@ -4868,7 +4891,10 @@ impl<'a> Checker<'a> {
                             return Ok(TypedExpr::error(span));
                         }
                         let self_ty = self.inference.resolve(&value_base.ty);
-                        if Self::is_builtin_six_indexable(&self_ty) {
+                        if Self::is_builtin_six_indexable(&self_ty)
+                            || (self.is_std_arena(&self_ty).is_some()
+                                && !matches!(key_expr.kind, ExprKind::FromEnd(_)))
+                        {
                             self.rollback_watermark(mark);
                         } else {
                             self.commit_watermark(mark);
@@ -4953,6 +4979,7 @@ impl<'a> Checker<'a> {
             _ => {}
         }
 
+        self.in_mut_place_spine = self.read_conventions;
         let place = self.expression(target, None)?;
         if place.ty.contains_error() {
             return Ok(TypedExpr::error(span));
@@ -4980,6 +5007,17 @@ impl<'a> Checker<'a> {
                     "'{op_str}' needs a concrete target type; write 'x = x {} y' for a generic '{var}",
                     Self::binary_op_symbol(op)
                 ),
+                target.span,
+            ));
+        }
+
+        if !self.read_conventions
+            && !matches!(target.kind, ExprKind::Dereference(..))
+            && self.is_arena_at_deref(&place)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AssignToImmutablePlace,
+                "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
                 target.span,
             ));
         }
@@ -5075,9 +5113,10 @@ impl<'a> Checker<'a> {
         };
         if op == BinaryOp::Add
             && matches!(hoisted_place.ty, Type::String | Type::Utf8String)
-            && let Some(root) = Self::place_root_local(&hoisted_place)
             && let TypedExprKind::Binary(BinaryOp::Add, ref mut lhs, ref rhs) = combined.kind
-            && Self::expr_mentions_local(rhs, root)
+            && (Self::place_has_deref_or_index(&hoisted_place)
+                || Self::place_root_local(&hoisted_place)
+                    .is_some_and(|root| Self::expr_mentions_local(rhs, root)))
         {
             let p_span = lhs.span;
             let p_ty = lhs.ty.clone();
@@ -5757,6 +5796,15 @@ impl<'a> Checker<'a> {
         base_expr: &Expr,
         cover: IndexBorrowCover,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        self.eval_index_base_with_spine(base_expr, cover, false)
+    }
+
+    pub(in crate::check) fn eval_index_base_with_spine(
+        &mut self,
+        base_expr: &Expr,
+        cover: IndexBorrowCover,
+        mut_spine: bool,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         let inner_cover = match cover {
             IndexBorrowCover::Uncovered => None,
             IndexBorrowCover::Direct { mutable, .. } => Some(IndexBorrowCover::ChainInner {
@@ -5818,6 +5866,16 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+        }
+        let propagate_mut = mut_spine
+            || (self.read_conventions
+                && matches!(
+                    cover,
+                    IndexBorrowCover::Direct { mutable: true, .. }
+                        | IndexBorrowCover::ChainInner { mutable: true, .. }
+                ));
+        if propagate_mut {
+            self.in_mut_place_spine = true;
         }
         Ok((self.expression(base_expr, None)?, ChainBaseKind::None))
     }
@@ -5975,6 +6033,69 @@ impl<'a> Checker<'a> {
         Ok(None)
     }
 
+    pub(in crate::check) fn is_std_arena(&self, ty: &Type) -> Option<Type> {
+        match self.inference.resolve(ty) {
+            Type::Record(rec_id, args)
+                if self.types.records[rec_id].origin == ModuleOrigin::Std
+                    && self.types.records[rec_id].name == "Arena.Arena"
+                    && args.len() == 1 =>
+            {
+                Some(args[0].clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::check) fn is_std_arena_handle(&self, ty: &Type) -> Option<Type> {
+        match self.inference.resolve(ty) {
+            Type::Record(rec_id, args)
+                if self.types.records[rec_id].origin == ModuleOrigin::Std
+                    && self.types.records[rec_id].name == "Arena.Handle"
+                    && args.len() == 1 =>
+            {
+                Some(args[0].clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::check) fn std_arena_handle_type(&self, elem_ty: Type) -> Option<Type> {
+        let id = self
+            .types
+            .records
+            .iter()
+            .position(|r| r.origin == ModuleOrigin::Std && r.name == "Arena.Handle")?;
+        Some(Type::Record(id, Box::new([elem_ty])))
+    }
+
+    pub(in crate::check) fn is_arena_at_deref(&self, expr: &TypedExpr) -> bool {
+        let arena_at = self.names.functions.get("Arena.at").map(|info| info.id);
+        let Some(at_id) = arena_at else {
+            return false;
+        };
+        let mut cur = expr;
+        while let TypedExprKind::Field(inner, _) | TypedExprKind::Index(inner, _) = &cur.kind {
+            cur = inner;
+        }
+        let TypedExprKind::Dereference(inner) = &cur.kind else {
+            return false;
+        };
+        let mut ref_expr = inner.as_ref();
+        while let TypedExprKind::Block { result, .. } = &ref_expr.kind {
+            ref_expr = result.as_ref();
+        }
+        matches!(
+            &ref_expr.kind,
+            TypedExprKind::Call(callee, _)
+                if matches!(
+                    &callee.kind,
+                    TypedExprKind::Function(FunctionRef::User(id))
+                        | TypedExprKind::GenericFunction(id, _)
+                        if *id == at_id
+                )
+        )
+    }
+
     /// Checks `base_expr[key_expr]` under `cover`. Returns `(typed_expr, absorbed_ref)` where
     /// `absorbed_ref` is `true` when an enclosing `ref` / `ref mut` was absorbed by a
     /// base-borrowing `Index` or `IndexBorrowMut`.
@@ -5986,8 +6107,26 @@ impl<'a> Checker<'a> {
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
     ) -> Result<(TypedExpr, bool), Diagnostic> {
-        let (expr, chain_kind) =
-            self.index_access_inner(span, base_expr, key_expr, cover, built_in_expected)?;
+        self.index_access_with_spine(span, base_expr, key_expr, cover, built_in_expected, false)
+    }
+
+    pub(in crate::check) fn index_access_with_spine(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        key_expr: &Expr,
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+        mut_spine: bool,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let (expr, chain_kind) = self.index_access_inner_with_spine(
+            span,
+            base_expr,
+            key_expr,
+            cover,
+            built_in_expected,
+            mut_spine,
+        )?;
         Ok((expr, chain_kind != ChainBaseKind::None))
     }
 
@@ -5999,7 +6138,27 @@ impl<'a> Checker<'a> {
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
-        let (raw_base, chain_kind) = self.eval_index_base(base_expr, cover)?;
+        self.index_access_inner_with_spine(
+            span,
+            base_expr,
+            key_expr,
+            cover,
+            built_in_expected,
+            false,
+        )
+    }
+
+    pub(in crate::check) fn index_access_inner_with_spine(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        key_expr: &Expr,
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+        mut_spine: bool,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let (raw_base, chain_kind) =
+            self.eval_index_base_with_spine(base_expr, cover, mut_spine)?;
         let value = Self::autoderef(raw_base);
         if value.ty.contains_error() {
             return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
@@ -6047,6 +6206,132 @@ impl<'a> Checker<'a> {
             IndexBorrowCover::Direct { .. } | IndexBorrowCover::ChainInner { .. } => None,
         };
         let outer_brackets = format!("[{}]", Self::render_chain_expr(key_expr));
+        if let Some(elem_ty) = self.is_std_arena(&self_ty)
+            && !matches!(key_expr.kind, ExprKind::FromEnd(_))
+        {
+            let key = self.expression(key_expr, None)?;
+            if key.ty.contains_error() {
+                return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+            }
+            let key_resolved = self.inference.resolve(&key.ty);
+            if self.is_std_arena_handle(&key_resolved).is_some()
+                || (matches!(key_resolved, Type::Infer(_))
+                    && !self.inference.is_numeric_literal(&key_resolved))
+            {
+                let handle_ty = self
+                    .std_arena_handle_type(elem_ty.clone())
+                    .expect("Arena loaded implies Arena.Handle loaded");
+                self.same(&key.ty, &handle_ty, key.span)?;
+                if matches!(cover, IndexBorrowCover::Uncovered) {
+                    let elem_ty = self.inference.resolve(&elem_ty);
+                    let arena_ty = self.inference.resolve(&value.ty);
+                    let use_mut = mut_spine;
+                    let fn_name = if use_mut { "Arena.at_mut" } else { "Arena.at" };
+                    let fn_id = self.names.functions[fn_name].id;
+                    let (callee_kind, callee_ty) = self.function(fn_id, span)?;
+                    if let TypedExprKind::GenericFunction(_, ref targs) = callee_kind
+                        && let Some(first) = targs.first()
+                    {
+                        self.same(first, &elem_ty, span)?;
+                    }
+                    let callee_ty = self.inference.resolve(&callee_ty);
+                    let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), use_mut);
+                    let mut bindings = Vec::new();
+                    let val_span = value.span;
+                    let base_arg = if use_mut {
+                        Self::require_mutable_reference(&value)?;
+                        let hoisted =
+                            if !key.is_index_const() && !Self::is_mut_target_simple_or_d9(&value) {
+                                self.hoist_index_mut_place(value, &mut bindings)
+                            } else {
+                                value
+                            };
+                        let h_span = hoisted.span;
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(hoisted), true),
+                            ty: Type::Reference(Box::new(arena_ty), true),
+                            span: h_span,
+                        }
+                    } else if !value.is_place() {
+                        if constants::constant_id(&value)
+                            .is_none_or(|id| !self.names.constants.contains(&id))
+                        {
+                            self.explicit_rvalue_borrows
+                                .push((span.source, span.start, span.end));
+                        }
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(value), false),
+                            ty: Type::Reference(Box::new(arena_ty), false),
+                            span,
+                        }
+                    } else {
+                        let hoisted = if !key.is_index_const() {
+                            self.hoist_index_read_place(value, &mut bindings)
+                        } else {
+                            value
+                        };
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(hoisted), false),
+                            ty: Type::Reference(Box::new(arena_ty), false),
+                            span: val_span,
+                        }
+                    };
+                    let call = TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(TypedExpr {
+                                kind: callee_kind,
+                                ty: callee_ty,
+                                span,
+                            }),
+                            vec![key, base_arg],
+                        ),
+                        ty: ref_elem_ty.clone(),
+                        span,
+                    };
+                    let ref_expr = if bindings.is_empty() {
+                        call
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::Block {
+                                bindings,
+                                result: Box::new(call),
+                            },
+                            ty: ref_elem_ty,
+                            span,
+                        }
+                    };
+                    let finished = self.finish_expression(
+                        TypedExprKind::Dereference(Box::new(ref_expr)),
+                        elem_ty,
+                        expected_after,
+                        span,
+                    )?;
+                    return Ok((finished, ChainBaseKind::None));
+                }
+                return self.index_access_typed(
+                    span,
+                    base_expr,
+                    &outer_brackets,
+                    value,
+                    key,
+                    cover,
+                    chain_kind,
+                    false,
+                    expected_after,
+                );
+            }
+            return self.index_access_typed(
+                span,
+                base_expr,
+                &outer_brackets,
+                value,
+                key,
+                cover,
+                chain_kind,
+                false,
+                expected_after,
+            );
+        }
         if let ExprKind::FromEnd(offset) = &key_expr.kind {
             if let Some(key) =
                 self.one_component_from_end_key(&self_ty, false, offset, key_expr.span)?
@@ -6726,26 +7011,31 @@ impl<'a> Checker<'a> {
         assign_span: Span,
     ) -> Result<Option<CheckedAssignTarget>, Diagnostic> {
         if let ExprKind::Index(target, key_expr) = &place.kind {
-            let raw_target = self.expression(target, None)?;
+            let mark = self.begin_watermark();
+            self.in_mut_place_spine = self.read_conventions;
+            let raw_target = match self.expression(target, None) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.commit_watermark(mark);
+                    return Err(e);
+                }
+            };
             if raw_target.ty.contains_error() {
+                self.commit_watermark(mark);
                 return Ok(None);
             }
-            let inner_ty = self.inference.resolve(
-                &raw_target
-                    .ty
-                    .dereferenced()
-                    .unwrap_or_else(|| raw_target.ty.clone()),
-            );
-            let built_in_index = matches!(
-                inner_ty,
-                Type::Array(_)
-                    | Type::List(_)
-                    | Type::Vec(_)
-                    | Type::FixedArray(..)
-                    | Type::String
-                    | Type::Utf8String
-            );
-            if !built_in_index {
+            let mut cur_ty = self.inference.resolve(&raw_target.ty);
+            while let Some(d) = cur_ty.dereferenced() {
+                cur_ty = self.inference.resolve(&d);
+            }
+            let inner_ty = cur_ty;
+            let built_in_or_arena_place = Self::is_builtin_six_indexable(&inner_ty)
+                || (self.is_std_arena(&inner_ty).is_some()
+                    && !matches!(key_expr.kind, ExprKind::FromEnd(_)));
+            if built_in_or_arena_place {
+                self.rollback_watermark(mark);
+            } else {
+                self.commit_watermark(mark);
                 let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
                 if !raw_is_mut_ref {
                     Self::require_mutable_reference(&raw_target)?;
@@ -6795,6 +7085,7 @@ impl<'a> Checker<'a> {
             borrow: None,
         } = &place.kind
         {
+            self.in_mut_place_spine = self.read_conventions;
             let raw_target = self.expression(target, None)?;
             if raw_target.ty.contains_error() {
                 return Ok(None);
@@ -6831,9 +7122,18 @@ impl<'a> Checker<'a> {
             ))));
         }
         let place_span = place.span;
+        let is_explicit_deref = matches!(place.kind, ExprKind::Dereference(..));
+        self.in_mut_place_spine = self.read_conventions;
         let place = self.expression(place, None)?;
         if place.ty.contains_error() {
             return Ok(None);
+        }
+        if !self.read_conventions && !is_explicit_deref && self.is_arena_at_deref(&place) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AssignToImmutablePlace,
+                "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
+                place_span,
+            ));
         }
         Self::require_mutable_reference(&place)?;
         if matches!(&place.kind, TypedExprKind::Dereference(reference) if reference.ty.is_view()) {
@@ -6969,6 +7269,7 @@ impl<'a> Checker<'a> {
         expr: &TypedExpr,
         assigned_locals: &BTreeSet<usize>,
         next_dyn: &mut usize,
+        arena_at_mut_id: Option<usize>,
     ) -> Option<(usize, Vec<StaticAssignStep>)> {
         let mut tail = Vec::new();
         let mut lifted: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
@@ -7018,11 +7319,16 @@ impl<'a> Checker<'a> {
                 }
                 TypedExprKind::Call(callee, args)
                     if args.len() == 2
-                        && matches!(
+                        && (matches!(
                             &callee.kind,
                             TypedExprKind::Function(FunctionRef::Builtin(inst))
                                 if inst.builtin == Builtin::ArrayAtMut
-                        ) =>
+                        ) || matches!(
+                            &callee.kind,
+                            TypedExprKind::Function(FunctionRef::User(id))
+                                | TypedExprKind::GenericFunction(id, _)
+                                if arena_at_mut_id == Some(*id)
+                        )) =>
                 {
                     if let Some(last) = tail.last()
                         && *last == StaticAssignStep::Deref
@@ -7041,16 +7347,22 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_tuple_assign_static_overlaps(items: &[TupleAssignItem]) -> Result<(), Diagnostic> {
+    fn check_tuple_assign_static_overlaps(
+        items: &[TupleAssignItem],
+        arena_at_mut_id: Option<usize>,
+    ) -> Result<(), Diagnostic> {
         fn visit(
             items: &[TupleAssignItem],
             seen: &mut Vec<(usize, Vec<StaticAssignStep>, Span)>,
             assigned_locals: &mut BTreeSet<usize>,
             next_dyn: &mut usize,
+            arena_at_mut_id: Option<usize>,
         ) -> Result<(), Diagnostic> {
             for item in items {
                 match item {
-                    TupleAssignItem::Tuple(sub) => visit(sub, seen, assigned_locals, next_dyn)?,
+                    TupleAssignItem::Tuple(sub) => {
+                        visit(sub, seen, assigned_locals, next_dyn, arena_at_mut_id)?
+                    }
                     TupleAssignItem::Wildcard => {}
                     TupleAssignItem::Target(target, span) => {
                         let path = match target.as_ref() {
@@ -7059,6 +7371,7 @@ impl<'a> Checker<'a> {
                                     place,
                                     assigned_locals,
                                     next_dyn,
+                                    arena_at_mut_id,
                                 )
                             }
                             CheckedAssignTarget::IndexMut(idx) => {
@@ -7066,6 +7379,7 @@ impl<'a> Checker<'a> {
                                     &idx.raw_target,
                                     assigned_locals,
                                     next_dyn,
+                                    arena_at_mut_id,
                                 )
                                 .map(|(root, mut steps)| {
                                     if idx.raw_is_mut_ref {
@@ -7111,7 +7425,13 @@ impl<'a> Checker<'a> {
         let mut seen = Vec::new();
         let mut assigned_locals = BTreeSet::new();
         let mut next_dyn = 0;
-        visit(items, &mut seen, &mut assigned_locals, &mut next_dyn)
+        visit(
+            items,
+            &mut seen,
+            &mut assigned_locals,
+            &mut next_dyn,
+            arena_at_mut_id,
+        )
     }
 
     fn emit_tuple_assign_items(
@@ -7234,7 +7554,8 @@ impl<'a> Checker<'a> {
         self.same(&checked_right.ty, &expected_rhs_ty, right.span)?;
         checked_right.ty = self.inference.resolve(&checked_right.ty);
         validate_size(&checked_right.ty, &self.types, span)?;
-        Self::check_tuple_assign_static_overlaps(&items)?;
+        let arena_at_mut_id = self.names.functions.get("Arena.at_mut").map(|info| info.id);
+        Self::check_tuple_assign_static_overlaps(&items, arena_at_mut_id)?;
 
         let subject =
             self.index_generated_local("$match.", checked_right.ty.clone(), Span::default());
@@ -8966,6 +9287,7 @@ impl<'a> Checker<'a> {
             holes_searched: self.holes_searched,
             call_constraints_len: self.call_constraints.len(),
             soft_hint_class: self.soft_hint_class,
+            in_mut_place_spine: self.in_mut_place_spine,
         }
     }
 
@@ -9037,6 +9359,7 @@ impl<'a> Checker<'a> {
         self.holes_searched = mark.holes_searched;
         self.call_constraints.truncate(mark.call_constraints_len);
         self.soft_hint_class = mark.soft_hint_class;
+        self.in_mut_place_spine = mark.in_mut_place_spine;
     }
 
     pub(in crate::check) fn has_dead_ref_constraint(&self, from: usize) -> bool {
@@ -11080,7 +11403,9 @@ impl<'a> Checker<'a> {
         &mut self,
         value: &Expr,
         field: &Ident,
+        mut_spine: bool,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        self.in_mut_place_spine = mut_spine;
         let mut value = self.expression(value, None)?;
         value.ty = self.inference.resolve(&value.ty);
         let value = Self::autoderef(value);

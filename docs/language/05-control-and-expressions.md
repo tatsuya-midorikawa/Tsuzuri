@@ -1209,37 +1209,49 @@ def main :: unit -> i32 = \() ->
 `Arena.Handle<'a>` は arena ID・slot の添字・世代の 3 つの `i64` からなるオペークな Copy 値です。フィールドが整数だけなので、`'a` が参照型や非 Copy 型でも借用を保持せず、常に `Send` で捕捉できます。要素型は型引数で静的に照合し（異なる要素型の arena に渡すと `E1003`）、arena の同一性は実行時の arena ID で照合します。
 
 ```text
-record Node { value: i64, edges: Vec<Arena.Handle<Node>> }
-match Arena.insert (Node { value: 1, edges: Vec.empty() }) graph with   // (Arena<Node> * Arena.Handle<Node>)
-| (filled, a) ->
-    let linked = Arena.update a (link a) filled                         // 後から辺を足して循環を作る
-    (Arena.at a (ref linked)).value                                     // 無効なハンドルはトラップ
+record Node { value: i64, next: Arena.Handle<Node> }
+let mut graph: Arena<Node> = Arena.empty()
+let a = Arena.reserve (ref mut graph)                                   // スロットと世代のみ先行予約
+let b = Arena.reserve (ref mut graph)
+Arena.put a (Node { value: 1, next: b }) (ref mut graph)                // 相互参照・循環辺を直接格納
+Arena.put b (Node { value: 2, next: a }) (ref mut graph)
+graph[a].value = graph[b].value + 10                                    // プレース添字でインプレース更新
+let (na, nb) = ref mut graph[a, b]                                      // 互いに素な複数要素の同時排他借用
+na.value + nb.value
 ```
 
-| API | 型 | 計算量 | 無効なハンドル |
+| API | 型 | 計算量 | 無効・予約中ハンドル |
 |---|---|---|---|
 | `Arena.empty()` | `Arena<'a>` | $O(1)$、確保なし | – |
-| `Arena.with_capacity count` | `i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
+| `Arena.with_capacity count` | `own i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
 | `Arena.length arena` | `ref Arena<'a> -> i64` | $O(1)$ | – |
-| `Arena.contains handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> bool` | $O(1)$ | `false` |
-| `Arena.get handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>` | $O(1)$ | `None` |
-| `Arena.at handle arena` | `Arena.Handle<'a> -> ref Arena<'a> -> ref 'a` | $O(1)$ | トラップ |
-| `Arena.insert value arena` | `'a -> Arena<'a> -> (Arena<'a> * Arena.Handle<'a>)` | 償却 $O(1)$ | – |
-| `Arena.remove handle arena` | `Arena.Handle<'a> -> Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 変更しない arena と `None` |
-| `Arena.update handle change arena` | `Arena.Handle<'a> -> ('a -> 'a) -> Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` は呼ばない） |
+| `Arena.contains handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> bool` | $O(1)$ | `false` |
+| `Arena.get handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>` | $O(1)$ | `None` |
+| `Arena.get_mut handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> Maybe<ref mut 'a>` | $O(1)$ | `None` |
+| `Arena.at handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> ref 'a` | $O(1)$ | トラップ |
+| `Arena.at_mut handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> ref mut 'a` | $O(1)$ | トラップ |
+| `Arena.reserve arena` | `ref mut Arena<'a> -> Arena.Handle<'a>` | 償却 $O(1)$ | – |
+| `Arena.put handle value arena` | `own Arena.Handle<'a> -> own 'a -> ref mut Arena<'a> -> unit` | 償却 $O(1)$ | 予約中でない・別アリーナ・世代不一致はトラップ |
+| `Arena.insert value arena` | `own 'a -> ref mut Arena<'a> -> Arena.Handle<'a>` | 償却 $O(1)$ | – |
+| `Arena.insert_owned value arena` | `own 'a -> own Arena<'a> -> (Arena<'a> * Arena.Handle<'a>)` | 償却 $O(1)$ | – |
+| `Arena.remove handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> Maybe<'a>` | $O(1)$ | 無変更で `None` |
+| `Arena.remove_owned handle arena` | `own Arena.Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 無変更の arena と `None` |
+| `Arena.update handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> ref mut Arena<'a> -> unit` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
+| `Arena.update_owned handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
 | `Arena.iter arena` | `ref Arena<'a> -> Seq<(Arena.Handle<'a> * ref 'a)>` | 全体で $O(n)$ | – |
 
-ハンドルが有効なのは、同じ arena の中で、`insert` が返してから `remove` されるまでの間だけです。`update` は同じハンドルを有効なまま保ちます。
-無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。
+ハンドルが有効なのは、同じ arena の中で、`insert`（または `reserve` したハンドルへの `put`）完了後から `remove` されるまでの間だけです。`update`・`update_owned` は同じハンドルを有効なまま保ちます。
+無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。`reserve` 直後で `put` 未完了の予約中 slot（内部表現 `position == -2`）は `values`・`owners` に要素を持たず、`contains` は `false`、`get`・`get_mut`・`remove`・`remove_owned` は無変更で `None`、`at`・`at_mut`・`update`・`update_owned` は未初期化メモリを参照せず即座にトラップします。予約したまま `put` せずに `Arena` が解放された場合も、`values` には初期化済み要素のみが密に格納されているため安全に解放されます。
 世代は slot ごとの `i64` で 0 から始まり、`remove` のたびに 1 増えます。削除時の世代が `i64` の最大値なら slot を退役させ（以後は再利用しない）、トラップにはしません。
-内部は値を詰めて並べた `Vec<'a>`、各位置の slot を記録する `Vec<i64>`、slot の表、空き slot の列の先頭からなります。`remove` は末尾の値を削除位置へ移し（swap-remove）、空き slot は後入れ先出しで再利用します。`iter` は詰めた位置の順です。
-`insert`・`remove`・`update` は arena を消費して返します。`remove` は値の所有権を呼び出し元へ返し、`update` は値を取り出して `change` を一度だけ呼び、結果を同じ位置へ戻します（`Vec.set` のように旧値を解放しません）。`get`・`at`・`iter` の結果は arena の共有借用を持ち、その間の消費は `E1014` です。
+内部は値を詰めて並べた `Vec<'a>`、各位置の slot を記録する `Vec<i64>`、slot の表、空き slot の列の先頭からなります。`remove`・`remove_owned` は末尾の値を削除位置へ移し（swap-remove）、空き slot は後入れ先出しで再利用します。`iter` は初期化済み要素の密インデックス順です。
+正準の `insert`・`remove`・`update` は `ref mut Arena<'a>` をインプレース更新し、所有値パイプライン用の `insert_owned`・`remove_owned`・`update_owned` は `Arena<'a>` を消費して返します（D-59 に従い対象 `Arena` は常に最終引数）。`get`・`at`・`iter` の結果は arena の共有借用を、`get_mut`・`at_mut` の結果は排他借用を保持し、生存中の競合アクセスは `E1014` です。
+単一ハンドルによる添字 `g[h]`（C24）はプレースとして動作します。読み取りでは `'a: Copy` のとき値を返し、`g[h].field` のようなフィールド射影や実引数暗黙借用では非 `Copy` の `'a` でもコピー・ヒープ確保 0 回で要素を参照します（非 `Copy` 要素自体のムーブは `E1012`）。`ref g[h]` は `ref 'a`、`ref mut g[h]` は `ref mut 'a` を返し、Edition 2027 以降では左辺プレース代入（`g[h] = val`・`g[h].field = val`・`g[h].count += 1`・タプル代入左辺）も右辺先行評価（`g[h1].value = g[h2].value + 1` が競合なしで成立）として受理します。さらに 2〜4 個のハンドル組に対する `Index`・`IndexBorrowMut` インスタンスにより、`let (a, b) = ref g[h1, h2]` および `let (a, b) = ref mut g[h1, h2]` として複数要素を同時共有・排他借用でき（`ref` / `ref mut` なしの `g[h1, h2]` は `E1042`）、無効・予約中・重複ハンドルはトラップします。
 arena の drop は値を詰めた位置の昇順に既存の drop glue で解放し、続いて整数のバッファを解放します。循環するグラフも再帰なしで解放されます。arena を捕捉した関数値の複製は独立した複製を作りますが、arena ID も複製されるため、同じハンドルが両方で有効です。
 空き slot は次の世代 `g`（1 以上）を `-1 - g` として、退役した slot は `-1` として持ち、ハンドルの世代は負になりません。そのため、複製の後に一方で作ったハンドルは、もう一方では使用中で世代の等しい slot の値だけを指し、空き slot・退役 slot には一致せず、どちらの複製の空き slot の列や詰めた位置も壊しません。
 ハンドルの `Eq`・`Ord`・`Hash` は添字と世代だけを使い、arena ID を含みません（`Ord` は添字、次に世代の辞書順）。arena ID は並列の実行（tzroutine や `Parallel.*`）では実行順に依存するため、観測できる結果を API の呼び出し列だけで決めるためです（`Eq` だけに含めると `Ord` と食い違います）。別の arena で同じ slot・同じ世代のハンドルは等しく比較されるので（Rust の `slotmap` のキーと同じ）、ハンドルをキーにする `Map`・`HashMap`・`Set` には 1 つの arena のハンドルだけを入れ、複数の arena を扱うときは利用者が決めた arena の区別をキーに含めます。`Display`／`Debug` の instance はありません。
 arena ID は std 専用の組み込み関数 `Arena.__next_id`（std の `Arena` モジュール以外からの呼び出しは `E1022`）が、プロセス全体のカウンターを原子的に増やして 1 から採番します。native と `--wasm-feature threads` では atomic 命令、既定の wasm32 では通常の加算で、WASM の import は増えません。$2^{63} - 1$ 個を超えて作るとトラップします。
 std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで使わない（phantom な）宣言を許すのは、コンパイラが登録したオペークな標準レコードだけです。利用者のレコードの未使用の型引数は従来どおり `E1024` です。
-要素の排他借用、複数要素の同時借用、複数の tzroutine による共有読み取り、`clear`・`retain` などは提供しません。
+複数の tzroutine による同時書き込み、`clear`・`retain` などは提供しません。
 
 ### BumpArena
 
