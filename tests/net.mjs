@@ -1314,6 +1314,7 @@ def main :: Array<string> -> i32 = \\args ->
 
     Debug.print (ref "e26: stage 7")
     // 7. A peer that does not read: the timeout of the whole call passes, and the stream is still there to close.
+    //    On Windows the request that the deadline cancelled has aborted the connection, and a later send says so.
     let! tc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let! ts = Net.accept listener (Maybe.Some 5000)
     let stuck = Result.get tc
@@ -1323,25 +1324,37 @@ def main :: Array<string> -> i32 = \\args ->
         if Net.error_kind e != Net.TimedOut then Debug.print (ref $"e26: error {e.code} is not TimedOut")
         assert (Net.error_kind e == Net.TimedOut)
     | Result.Ok _ -> assert false
+    if is_windows then
+        match Net.send_file stuck file 0 10 (Maybe.Some 5000) with
+        | Result.Error e ->
+            if Net.error_kind e != Net.ConnectionReset then Debug.print (ref $"e26: error {e.code} is not ConnectionReset")
+            assert (Net.error_kind e == Net.ConnectionReset)
+        | Result.Ok _ -> assert false
+    let! _ = Net.close stuck
+    let! _ = Net.close idle
 
     Debug.print (ref "e26: stage 8")
     // 8. Another tzroutine closes the stream while the send waits for room: the send reports the closed handle.
+    let! bc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let! bs = Net.accept listener (Maybe.Some 5000)
+    let blocked = Result.get bc
+    let unread = Result.get bs
     let ready: Channel<unit> = Channel.make 1
     let ready_tx = Channel.share ready
     let closed: Channel<bool> = Channel.make 1
     let closed_tx = Channel.share closed
     tzroutine {
         Channel.send ready_tx ()
-        match Net.send_file stuck file 0 size (Maybe.Some 30000) with
+        match Net.send_file blocked file 0 size (Maybe.Some 30000) with
         | Result.Error e -> Channel.send closed_tx (is_invalid e && e.code != 0i32)
         | Result.Ok _ -> Channel.send closed_tx false
     }
     let _ = Channel.recv ready
     Time.sleep (30 * Time.millisecond())
-    let! _ = Net.close stuck
+    let! _ = Net.close blocked
     assert (Maybe.get (Channel.recv closed))
-    match Net.send_file stuck file 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code != 0i32) | Result.Ok _ -> assert false
-    let! _ = Net.close idle
+    match Net.send_file blocked file 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code != 0i32) | Result.Ok _ -> assert false
+    let! _ = Net.close unread
 
     Debug.print (ref "e26: stage 9")
     // 9. The handle is closed during a send, and another file is opened: the send goes on with the file that it

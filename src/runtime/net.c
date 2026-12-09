@@ -1710,7 +1710,9 @@ static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position
                 milliseconds = rounded > INT_MAX ? (DWORD)INT_MAX : (DWORD)rounded;
             }
             if (WaitForSingleObject(send->done, milliseconds) != WAIT_OBJECT_0) {
-                // The request must be over before `at` goes away: cancelled, or finished after all.
+                // The request must be over before `at` goes away: cancelled, or finished after all. The system
+                // aborts the connection of a send that it cancels (a later send reports WSAECONNABORTED): what
+                // went out is unknown, and the stream is one to close on every host after a timeout.
                 expired = 1;
                 CancelIoEx((HANDLE)send->descriptor, &at);
                 WaitForSingleObject(send->done, INFINITE);
