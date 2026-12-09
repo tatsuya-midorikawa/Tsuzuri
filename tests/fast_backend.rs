@@ -945,6 +945,7 @@ fn test_runner_reports_the_same_on_both_backends() {
     use tsuzuri::driver::{Backend, TestOptions, run_tests};
     let sources = [
         "test \"passes\" = assert true\ntest \"traps\" = assert false\ntest \"passes after trap\" = assert (2 + 2 == 4)",
+        "@soa\nrecord Node { tag: i8u, id: i64, label: string }\ntest \"soa fast\" =\n    let mut s: NodeSoa = Default.default()\n    for i in 0 ..< 25 do\n        let _ = NodeSoa.push_mut (Node { tag: (i as i8u), id: i * 10, label: $\"n{i}\" }) (ref mut s)\n    NodeSoa.set_mut 3 (Node { tag: 99i8u, id: 999, label: \"set\" }) (ref mut s)\n    assert (Eq.eq (ref (NodeSoa.label (ref s))[3]) (ref \"set\"))\n    match NodeSoa.pop_mut (ref mut s) with\n    | Maybe.Some last -> assert (last.id == 240 && last.label == \"n24\")\n    | Maybe.None -> assert false\n    NodeSoa.clear_mut (ref mut s)\n    assert (NodeSoa.is_empty (ref s))\ntest \"soa oob trap\" =\n    let mut s = NodeSoa.empty ()\n    NodeSoa.set_mut 0 (Node { tag: 0i8u, id: 0, label: \"x\" }) (ref mut s)",
         include_str!("fixtures/property/Props.tz"),
         include_str!("fixtures/coverage/Calc.tz"),
     ];

@@ -263,9 +263,12 @@ fn packed_field_suffix(pf: crate::check::PackedField) -> String {
 }
 
 fn record_header_detail(record: &RecordDecl, typed_name: &str) -> String {
-    match record.packed {
-        Some((backing, _)) => format!("@packed({}) record {typed_name}", backing.name()),
-        None => format!("record {typed_name}"),
+    if let Some((backing, _)) = record.packed {
+        format!("@packed({}) record {typed_name}", backing.name())
+    } else if record.soa.is_some() {
+        format!("@soa record {typed_name}")
+    } else {
+        format!("record {typed_name}")
     }
 }
 /// Checker ids linked to the definitions of their declarations.
@@ -441,6 +444,13 @@ fn define_declarations(
             ));
             if let Some(id) = id {
                 links.records[id] = Some(container);
+            }
+            if record.soa.is_some()
+                && let Some(soa_id) = record_ids
+                    .get(format!("{name}.{}Soa", record.name.text).as_str())
+                    .copied()
+            {
+                links.records[soa_id] = Some(container);
             }
             for (position, field) in record.fields.iter().enumerate() {
                 let detail = id
@@ -857,6 +867,27 @@ fn define_declarations(
             links
                 .callables
                 .insert(function.qualified_name(), definition);
+        }
+    }
+    for ((owner, member), &fn_id) in &names.soa_calls {
+        let Some(soa_id) = record_ids.get(owner.as_str()).copied() else {
+            continue;
+        };
+        let Some(container) = links.records[soa_id] else {
+            continue;
+        };
+        let target_def = match names
+            .soa_field_calls
+            .get(&(owner.clone(), member.clone()))
+            .copied()
+        {
+            Some(field_idx) => container + 1 + field_idx,
+            None => container,
+        };
+        if let Some(function) = functions.get(fn_id) {
+            links
+                .callables
+                .insert(function.qualified_name(), target_def);
         }
     }
     links
@@ -1289,11 +1320,10 @@ pub(super) fn collect(
     let std_only = modules
         .iter()
         .all(|module| module.origin == ModuleOrigin::Std);
-    for (position, function) in functions
-        .iter()
-        .enumerate()
-        .filter(|(_, function)| std_only || function.origin.module == ModuleOrigin::User)
-    {
+    for (position, function) in functions.iter().enumerate().filter(|(_, function)| {
+        (std_only || function.origin.module == ModuleOrigin::User)
+            && !function.name.starts_with("$soa$")
+    }) {
         let uses = name_uses.get(position).map_or(&[][..], Vec::as_slice);
         let results = result_names
             .get(&(function.span.source, function.span.start))
@@ -1598,13 +1628,38 @@ fn index_function(
             && expression.span.source.is_some()
             && let Some(&definition) = links.callables.get(&functions[id].qualified_name())
         {
-            // A qualified spelling ends with the function name: the declared one, which is the
-            // member's name for the function that stands for a message send (M02).
-            let start = spelled
-                .end
-                .saturating_sub(index.definitions[definition].name.len());
-            if start >= spelled.start {
-                index.reference(Span { start, ..spelled }, definition, Role::Read);
+            if let Some(fn_rest) = functions[id].name.strip_prefix("$soa$") {
+                let end_trim = if fn_rest.contains("$col_mut$") {
+                    Some(4usize)
+                } else if fn_rest.contains("$col$") {
+                    Some(0usize)
+                } else {
+                    None
+                };
+                if let Some(trim) = end_trim {
+                    let end = spelled.end.saturating_sub(trim);
+                    let start = end.saturating_sub(index.definitions[definition].name.len());
+                    if start >= spelled.start && start < end {
+                        index.reference(
+                            Span {
+                                start,
+                                end,
+                                ..spelled
+                            },
+                            definition,
+                            Role::Read,
+                        );
+                    }
+                }
+            } else {
+                // A qualified spelling ends with the function name: the declared one, which is the
+                // member's name for the function that stands for a message send (M02).
+                let start = spelled
+                    .end
+                    .saturating_sub(index.definitions[definition].name.len());
+                if start >= spelled.start {
+                    index.reference(Span { start, ..spelled }, definition, Role::Read);
+                }
             }
         }
         let mut ty = &expression.ty;
@@ -1626,7 +1681,19 @@ fn index_function(
                     .copied(),
                 Role::Read,
             ),
-            NameTarget::Record(id) => (links.records[id], Role::Read),
+            NameTarget::Record(id) => {
+                if types.records[id].soa_for.is_some()
+                    && let Some(def_id) = links.records[id]
+                {
+                    index.entries.push(SemanticEntry {
+                        span,
+                        detail: index.definitions[def_id].detail.clone(),
+                        target: Some(index.definitions[def_id].span),
+                        priority: 0,
+                    });
+                }
+                (links.records[id], Role::Read)
+            }
             NameTarget::Union(id) => (links.unions[id], Role::Read),
             NameTarget::Field(id, field, shorthand) => {
                 if shorthand {

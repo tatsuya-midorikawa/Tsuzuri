@@ -186,7 +186,7 @@ pub fn warnings(module: &CheckedModule) -> Vec<Diagnostic> {
         .collect()
 }
 
-fn cost(module: &CheckedModule, ty: &Type) -> CopyCost {
+pub(crate) fn cost(module: &CheckedModule, ty: &Type) -> CopyCost {
     let types = module.types();
     // Copy types are never recursive, so the walk ends.
     let mut pending = vec![ty.clone()];

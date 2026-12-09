@@ -219,6 +219,8 @@ fn module_body_only_eligible(new_prog: &Program, old_prog: &Program, source: usi
         && old_prog.extern_protocols.is_empty()
         && new_prog.extern_interfaces.is_empty()
         && old_prog.extern_interfaces.is_empty()
+        && new_prog.records.iter().all(|r| r.soa.is_none())
+        && old_prog.records.iter().all(|r| r.soa.is_none())
         && new_prog.active_patterns.is_empty()
         && old_prog.active_patterns.is_empty()
         && new_prog.effect_attributes.is_empty()

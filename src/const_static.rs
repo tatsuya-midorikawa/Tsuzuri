@@ -36,7 +36,10 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
         Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
         Type::Record(id, _) => {
             let record = &types.records[*id];
-            !record.user_drop && !record.opaque() && !ty.is_noncopy_record(types)
+            !record.user_drop
+                && !record.opaque()
+                && record.soa_for.is_none()
+                && !ty.is_noncopy_record(types)
         }
         // A union is a bare tag, or a tag/niche and one payload type that every case shares.
         Type::Union(id, arguments) => {

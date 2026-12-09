@@ -5,14 +5,14 @@
 | ID | C20 |
 | 優先度 | P3（AST アリーナ・DFA 状態表・ECS・列指向データで「AoS の短い記述」と「SoA のキャッシュ効率・1 回確保」を両立する） |
 | 規模 | XL |
-| 依存 | [C09](_completed/C09-hash-map.md), [A07](_completed/A07-deriving.md), ([PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)) |
+| 依存 | [C09](C09-hash-map.md), [A07](A07-deriving.md), ([PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)) |
 | 後続 | – |
-| 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [A50](A50-bit-packed-integer-records.md), [PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
-| 状態 | todo |
+| 関連 | [PM01](../../_perfs/_completed/PM01-value-layout.md), [A50](A50-bit-packed-integer-records.md), [PR24](../../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` との比較で `NodeArena.tz` が 11 本の並列 `Vec` を手書き管理して膨張・複数回 `realloc` チェックしていた分析から起票） |
-| 承認 | 要確認（Zig `MultiArrayList(T)` 風の型駆動コンテナ `SoaVec<R>` / `@soa record` の API・スライス取得形式の確定） |
+| 承認 | 自律確定（`@soa` 属性による `<Name>Soa` 導出・単一容量検査・ゼロコピー列スライス射影を採用） |
 | 改善する劣位 | キャッシュ局所性や SIMD 走査のために Structure-of-Arrays（SoA）を選ぶと、フィールド数分の `Vec` 宣言・初期化・`push_mut`・成長チェック・アクセサ関数をすべて手書きする必要があり、SLOC と `realloc` 分岐がフィールド数に比例して増大する |
-| 主な影響ファイル | `src/syntax.rs`, `src/check.rs`, `src/derive.rs`（またはコンパイラ組み込み生成）, `src/llvm/emitter_expr.rs`, `std/SoaVec.tz`（または組み込み `MultiVec`）, `tests/`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/formatter.rs`, `src/soa.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/check/checker_expr.rs`, `src/check/names_lookup.rs`, `src/derive.rs`, `src/polymorph.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `src/llvm_bulk.rs`, `src/const_rules.rs`, `src/const_static.rs`, `src/warnings.rs`, `src/semantic.rs`, `src/docgen.rs`, `src/api_diff.rs`, `src/check_incremental.rs`, `tests/small_vec.rs`, `tests/formatter.rs`, `tests/fast_backend.rs`, `tests/lsp.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/architecture/03-frontend-and-types.md` |
 
 ## 目的
 
@@ -45,7 +45,7 @@ D-59（主語＝最後の引数）を守りつつ、以下のいずれかの最�
 
 1. 非 `Copy` 所有フィールド（`string` や入れ子 `Vec`）を含むレコードに対する `Drop` / `clear` / `pop` 時の要素解放の健全性（`0 .. length` の各列要素を確実に解放し、未初期化 `length .. capacity` 領域を決して読まないこと！）を設計の中心に据える。
 2. 単一チャンク確保（Zig `MultiArrayList` と同じく 1 回の `@tz.alloc` / `@tz.realloc` 内にアライメント順に全フィールド配列を配置する方式）を採用すれば、**`push` 時のアロケータ呼び出しも解放時の `@tz.free` もレコード全体のフィールド数に関わらず 1 回**で済む。
-3. `src/ranges.rs`（[PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)）と連携し、`idx < MultiVec.length mv` が証明済みのブロックでは全フィールドアクセスから境界検査を除去する。
+3. `src/ranges.rs`（[PR24](../../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)）と連携し、`idx < MultiVec.length mv` が証明済みのブロックでは全フィールドアクセスから境界検査を除去する。
 4. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 
 ## テスト計画
@@ -55,10 +55,22 @@ D-59（主語＝最後の引数）を守りつつ、以下のいずれかの最�
 
 ## 受け入れ条件
 
-- [ ] 単一のレコード定義から SoA コンテナを構築でき、`push_mut` の容量検査が 1 回に統合される。
-- [ ] 各フィールド列を連続スライス `ref [FieldType]` としてゼロコピー借用でき、`Simd.load` 等にそのまま渡せる。
-- [ ] アライメント・所有値 `Drop`・空コンテナ・最大長オーバーフロー検査が native / WASM で完全に健全である。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] 単一のレコード定義から SoA コンテナを構築でき、`push_mut` の容量検査が 1 回に統合される。
+- [x] 各フィールド列を連続スライス `ref [FieldType]` としてゼロコピー借用でき、`Simd.load` 等にそのまま渡せる。
+- [x] アライメント・所有値 `Drop`・空コンテナ・最大長オーバーフロー検査が native / WASM で完全に健全である。
+- [x] `docs/language.md`・`Tsuzuri-Reference` が更新されている（バッチトレイン規約に従い分割章ソース `docs/language/01-overview-and-declarations.md`・`docs/language/03-types-and-memory.md`・`docs/architecture/03-frontend-and-types.md` を更新済み；`docs/language.md`・`docs/architecture.md`・`Tsuzuri-Reference` 合成は統合ブランチで一括実施）。
+
+## 実装サマリー
+
+- **構文解析・AST・フロントエンドキャッシュ・フォーマッタ**:
+  - `src/syntax.rs`（`RecordDecl.soa`）および `src/parser.rs` で `@soa` レコード属性（非レコード宣言・重複指定・引数指定・`@packed`／`@c_layout` との併用を `E0002` で拒否）を実装し、`src/syntax_codec.rs`（`FRONTEND_FORMAT = 55`）・`src/formatter.rs` で往復符号化・インターフェースハッシュ反映・整形べき等性を実装。
+- **不透明随伴レコード `<Name>Soa` と単一容量検査・単一境界検査操作群の自動導出**:
+  - `src/soa.rs`・`src/check.rs`・`src/check/names_lookup.rs`・`src/check/checker_expr.rs` で、`@soa record Name<'a, ...>` から同一モジュール・同一可視性・同一型パラメーターの随伴レコード `<Name>Soa<...>`（`len: i64`・`cap: i64`・`col_k: Vec<Tk>`、`Checker::record_storage` により外部リテラル構築・フィールド参照・レコード更新・パターン分解を `E1022` で遮断）および操作群（`empty`、`with_capacity`、`length`、`capacity`、`is_empty`、`reserve_mut`、`push_mut`、`Copy` 制約付き `get`、`set_mut`、`pop_mut`、`clear_mut`、共有／排他列スライス `<f>`・`<f>_mut`・`col_<f>`・`col_<f>_mut`）と `Default<<Name>Soa<...>>`（`src/derive.rs`）を合成。
+  - 0 フィールド空レコード・Region パラメーター `{r}`・借用参照フィールド（`E0002`）および `@soa` レコード／随伴コンテナへの直接 `Drop` 実装（`E1016`）を検証段階で拒否する一方、所有 `string`・配列・入れ子 `Vec`・利用者定義 `Drop` フィールドは正規 `Vec<Tk>` 列によって未初期化領域 `len ..< cap` に一切触れずスコープ脱出・早期 `return`・`clear_mut`・`set_mut` 時に確定的に自動解放。
+- **内部 `Vec` プリミティブと LLVM `-O3` 境界検査統合・ツーリング対応**:
+  - `src/check/builtins.rs`・`src/llvm_bulk.rs`・`src/effects.rs`・`src/ownership/`・`src/polymorph.rs` に合成関数専用の内部プリミティブ（`Vec.__grow_one_mut`・`Vec.__push_unchecked`・`Vec.__at_unchecked`・`Vec.__set_unchecked`・`Vec.__pop_unchecked`・`Vec.__slice_with_len`・`Vec.__mut_slice_with_len`）を追加。`push_mut` はホットパスで `Bool.likely (soa.len < soa.cap)` 1 回の比較分岐のみを実行して満杯時のみ `cold noinline` の `__grow_one` を呼び出し、列スライス射影は `soa.len` を直接 `%tz.array` 長さへ注入（`@llvm.assume` 付き）することで 1 回の `<Name>Soa.length` ガード配下の全列スライスアクセスから `@llvm.trap` を完全除去。`src/semantic.rs`・`src/docgen.rs`・`src/api_diff.rs`・`src/warnings.rs`・`src/check_incremental.rs` で LSP ホバー・ドキュメント生成・公開 API 差分検出・未使用 private 解析・インクリメンタル検査に対応。
+- **検証**:
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`syntax_codec` 単体テスト、`suite_stdlib`（`small_vec`：異種サイズ・16 バイト SIMD `i8ux16`・所有 `string`・`Atomic` カウンタ付き利用者 `Drop` の 10,000 件追加・更新・`pop_mut`・`clear_mut`・早期 `return`・`Simd.load`／`Simd.store` 列スライス走査の Native／`wasm32` `-O0`/`-O3` 実行検証、および 11 フィールド `Node11` の `-O3` LLVM IR における `push_mut` 条件分岐 1 回・ガード付き 11 列読み出し `@llvm.trap` 0 回の検証、`std_argument_order`）、`suite_frontend`（`formatter`）、`suite_tooling`（`lsp`）、`fast_backend` 全件 PASS。
 
 ## 対象外
 

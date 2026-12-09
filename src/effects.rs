@@ -527,6 +527,12 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecToArray
         | VecView
         | VecAsSlice
+        | VecPushUnchecked
+        | VecAtUnchecked
+        | VecSetUnchecked
+        | VecPopUnchecked
+        | VecSliceWithLen
+        | VecMutSliceWithLen
         | ArrayTryAsFixed
         | ArrayTryAsFixedMut
         | ArraySubFixed
@@ -723,7 +729,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | StringTryFromUtf8Slice | StringToWellFormed | ToString | Display
         | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
-        | VecPush | VecPushMut | VecPushMutStd | VecReserve | VecReserveMut | VecClone | StringToCodeUnits
+        | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecReserve | VecReserveMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
         | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
@@ -2242,13 +2248,25 @@ impl<'s, 'a> Scan<'s, 'a> {
                 self.builtin(instance.builtin, span);
                 if matches!(
                     instance.builtin,
-                    Builtin::VecClearMut | Builtin::VecTruncateMut
+                    Builtin::VecClearMut | Builtin::VecTruncateMut | Builtin::VecSetUnchecked
                 ) && let Some(element) = instance.types.first()
                 {
                     if !self.state.module.user_drops.is_empty() {
                         self.user_drop(element, span);
                     }
                     self.objc_release(element, span);
+                }
+                if matches!(instance.builtin, Builtin::VecAtUnchecked | Builtin::VecGet)
+                    && let Some(element) = instance.types.first()
+                    && element.needs_drop(&self.state.module.types())
+                {
+                    self.source(Effect::Alloc, span, "vec-clone-element");
+                    if self.function.origin.module == ModuleOrigin::User
+                        && crate::copies::cost(self.state.module, element)
+                            == crate::copies::CopyCost::Length
+                    {
+                        self.source(Effect::Copy, span, "vec-clone-element");
+                    }
                 }
                 if builtin_facts(instance.builtin).callbacks && !ctx.read {
                     self.unknown(VALUE_CALL, span, "value-call");

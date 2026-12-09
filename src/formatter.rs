@@ -290,6 +290,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         if let Some((_, span)) = &mut record.packed {
             *span = Span::default();
         }
+        if let Some(span) = &mut record.soa {
+            *span = Span::default();
+        }
         for region in &mut record.regions {
             canonical.ident(region);
         }

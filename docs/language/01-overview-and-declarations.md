@@ -1432,6 +1432,24 @@ record TransEntry {
 - **決定的 LSB 起点ビット配置**: 先頭フィールドを最下位ビット（bit 0）から昇順に詰める算術的定義であり、メモリのエンディアンに依存せず全ホストおよび WebAssembly・`const def` で 1 bit 単位まで一致します。合計ビット幅が `U` 未満の場合、上位の未使用ビットは常に `0` に保たれます。
 - **構築・射影・更新・変換**: 構築リテラルは記述順の評価順序を保ったまま各フィールド値を下位 `W` ビットでマスクしてシフト結合します。フィールド読み出し `e.field` は符号なし整数ではゼロ拡張シフト＆マスク、符号付き整数では `W` ビット 2 の補数の算術符号拡張、`bool` では 1 ビット抽出を行います。レコード更新 `{ e with field = v }` および可変束縛上のフィールド代入 `e.field = v`・複合代入 `e.field += 1` は対象ビット範囲のみを更新し、隣接フィールドを一切変更しません。個別フィールドは独立したメモリアドレスを持たないため、排他借用 `ref mut e.field` は `E1005` で拒否されます。基底整数との変換 `e as U`（ゼロ命令）および `raw as PackedRecord`（未使用上位ビットを `0` にマスク）は `const def` でもそのまま利用でき、ホスト FFI（`extern def`／`export def`）では `as U` を介して基底整数として受け渡します。`deriving (Eq, Hash, Default)` は基底整数 `U` 1 回の比較・ハッシュ・ゼロ初期化へ下降します。
 
+#### 列指向（Structure-of-Arrays）コンテナ自動導出（`@soa`）
+
+```tsuzuri
+@soa
+record Node<'a> {
+    tag: i8u,
+    flags: i8u,
+    span_lo: i32,
+    payload: 'a,
+}
+```
+
+1 個以上のフィールドを持つレコード宣言の直前に `@soa`（`[private] record Name<'a, ...> { ... }`）を指定すると、通常のレコード型 `Name` をそのまま維持した上で、同一モジュール・同一可視性・同一型パラメーターの不透明な列指向（Structure-of-Arrays）随伴コンテナ型 `<Name>Soa<...>` とその操作群および `Default<<Name>Soa<...>>` インスタンスが自動導出されます。
+
+- **検証規則**: 非レコード宣言への `@soa` 付与・重複指定・引数指定・`@packed`／`@c_layout` との併用・0 フィールドの空レコード・Region パラメーター `{r}` または借用参照を保持するフィールドはコンパイル時診断（`E0002`）で拒否されます。`<Name>` 自体または `<Name>Soa` に対する利用者定義 `Drop` インスタンスの直接実装は `E1016` で拒否されますが、`string`・配列・入れ子 `Vec`・利用者定義 `Drop` 型をフィールドとして保持することは完全にサポートされ、初期化済みの `0 ..< length` 要素のみがスコープ脱出・早期 `return`・`clear_mut`・`set_mut` 時に確定的に自動解放されます。内部表現は不透明（直接リテラル構築・フィールド参照・レコード更新・パターン分解は同一モジュール内でも `E1022`）であり、列間の長さと容量の不変条件が保証されます。
+- **随伴操作（主語末尾規約 D-59 準拠）**: `<Name>Soa.empty`（`unit -> <Name>Soa<...>`、`empty ()`／`empty()` の双方を受理しヒープ確保 0 バイト）、`with_capacity`（`own i64 -> <Name>Soa<...>`、負数はトラップ、`0` は確保 0 バイト）、`length`（`ref <Name>Soa<...> -> i64`、`@no_alloc @no_copy @no_trap @terminates`）、`capacity`（`ref <Name>Soa<...> -> i64`）、`is_empty`（`ref <Name>Soa<...> -> bool`）、`reserve_mut`（`own i64 -> ref mut <Name>Soa<...> -> unit`、単一容量検査で全列を同期拡張）、`push_mut`（`own <Name><...> -> ref mut <Name>Soa<...> -> i64`、ホットパスで `length < capacity` を 1 回のみ検査し、満杯時のみ `cold noinline` 補助関数で全列を倍増させて追加要素の 0 起点インデックスを返却）、`get`（`Copy` フィールドまたは型パラメーターの `Copy` 制約下で `own i64 -> ref <Name>Soa<...> -> <Name><...>`、単一境界検査）、`set_mut`（`own i64 -> own <Name><...> -> ref mut <Name>Soa<...> -> unit`、単一境界検査で旧要素を解放し置換）、`pop_mut`（`ref mut <Name>Soa<...> -> Maybe<<Name><...>>`）、`clear_mut`（`ref mut <Name>Soa<...> -> unit`）を提供します。
+- **ゼロコピー列スライス射影と境界検査統合**: 各フィールド `<f>: Tf` に対し、連続メモリ列を直接借用する共有スライス `<Name>Soa.<f> :: ref {r} <Name>Soa<...> -> ref {r} [Tf]` および排他スライス `<Name>Soa.<f>_mut :: ref mut {r} <Name>Soa<...> -> ref mut {r} [Tf..]`（予約操作名と衝突するフィールド名でも常に利用可能な `col_<f>`／`col_<f>_mut` を併設）を導出します。全列スライスが `<Name>Soa.length` と同一の長さフィールドを共有するため、`Simd.load`／`Simd.store` への直接引き渡しと、1 回の `idx >= 0 && idx < <Name>Soa.length (ref soa)` ガードによる複数列アクセス全体の境界検査除去が成立します。スライス生存中のコンテナ変更や移動は借用検査器が `E1014`／`E1013` で静的に拒否します。
+
 ### 型別名
 
 <!-- rule: TYP-012 -->

@@ -36,7 +36,11 @@ fn value_part(ty: &Type, types: &TypeContext<'_>, allow_vec: bool) -> bool {
         Type::Vec(_) => allow_vec,
         Type::FixedArray(_, length) => matches!(**length, Type::Length(_)),
         Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
-        Type::Record(id, _) => !types.records[*id].user_drop && !types.records[*id].opaque(),
+        Type::Record(id, _) => {
+            !types.records[*id].user_drop
+                && !types.records[*id].opaque()
+                && types.records[*id].soa_for.is_none()
+        }
         Type::Union(id, _) => !types.unions[*id].user_drop,
         // A vector is built by instructions, not written as a literal.
         Type::Simd(_)

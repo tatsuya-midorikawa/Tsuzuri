@@ -1153,6 +1153,7 @@ impl Wire for RecordDecl {
             doc,
             visibility,
             packed,
+            soa,
             name,
             parameters,
             regions,
@@ -1162,6 +1163,7 @@ impl Wire for RecordDecl {
         put_doc(doc, out)?;
         visibility.put(out)?;
         packed.put(out)?;
+        soa.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1174,6 +1176,7 @@ impl Wire for RecordDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
             packed: Option::get(input)?,
+            soa: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -4025,6 +4028,10 @@ add_one 41
                 "record Point { x: i64, y: i64 }",
                 "@packed(i128u) record Point { x: i64 @bits(32), y: i64 }",
             ),
+            edited(
+                "record Point { x: i64, y: i64 }",
+                "@soa record Point { x: i64, y: i64 }",
+            ),
             edited("Dot | Circle of i64", "Dot | Circle of i64 | Square of i64"),
             edited("Size.size value * 2", "Size.size value * 3"),
             edited("const Limit: i64 = 10", "const Limit: i64 = 11"),
@@ -4161,8 +4168,21 @@ record TransEntry {
         );
     }
 
+    #[test]
+    fn round_trips_soa_records_and_interface_sees_them() {
+        let source = "\
+@soa
+record Node<'a> {
+    tag: i8u,
+    payload: 'a,
+} deriving (Eq)
+";
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(interface(source), interface(&source.replace("@soa\n", "")));
+    }
+
     const GOLDEN: &str = concat!(
-        "00000000000000000000000101084120706f696e742e000c01000001501415010000000101781819010000",
+        "00000000000000000000000101084120706f696e742e000c0100000001501415010000000101781819010000",
         "036936341b1e010000000000010001662627010000000000000000010178393a010000036936342b2e01",
         "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",

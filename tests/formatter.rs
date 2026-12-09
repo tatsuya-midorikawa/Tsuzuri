@@ -1157,3 +1157,20 @@ fn a50_formats_packed_records_and_bit_widths_idempotently() {
         );
     }
 }
+
+#[test]
+fn c20_formats_soa_records_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "@soa\nrecord Node<'a> {\n    tag: i8u,\n    flags: i8u,\n    payload: 'a,\n} deriving (Eq)\n",
+            "@soa private record Hidden { id: i64, name: string }\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in("@soa\nrecord  Point{x:i32,y:i32}\n", edition),
+            "@soa\nrecord Point { x: i32, y: i32 }\n",
+            "{edition:?}"
+        );
+    }
+}

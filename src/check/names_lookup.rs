@@ -943,6 +943,26 @@ impl Names {
         }
     }
 
+    /// C20: the qualified name of the companion `<Name>Soa` record that `path` names from `module`.
+    pub(in crate::check) fn soa_container(
+        &self,
+        module: &str,
+        path: &str,
+        span: Span,
+    ) -> Option<String> {
+        if self.soa_containers.is_empty() {
+            return None;
+        }
+        match self.quiet_named_type(module, path, span)? {
+            NamedType::Record(info)
+                if self.soa_containers.contains(&info.name) && info.visible_from(module) =>
+            {
+                Some(info.name.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::check) fn type_choice(&self, module: &str, name: &str) -> Choice<NamedType<'_>> {
         // M01, W25: `ObjC.*` and `Com.IUnknown` belong to built-in modules, resolved directly.
         let builtin = name.strip_prefix(KEY_PATH).unwrap_or(name);

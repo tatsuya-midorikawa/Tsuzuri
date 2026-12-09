@@ -39,6 +39,7 @@ struct Attributes {
     counts: Vec<CountMark>,
     c_layout: Option<CLayoutMark>,
     packed: Option<PackedMark>,
+    soa: Option<SoaMark>,
     link: Option<LinkMark>,
     weak: Option<Span>,
     last_error: Option<Span>,
@@ -48,6 +49,11 @@ struct Attributes {
 
 struct PackedMark {
     width: PackedWidth,
+    span: Span,
+    at: Span,
+}
+
+struct SoaMark {
     span: Span,
     at: Span,
 }
@@ -820,6 +826,7 @@ impl Parser<'_> {
                     counts,
                     c_layout,
                     packed,
+                    soa,
                     link,
                     weak,
                     last_error,
@@ -854,6 +861,15 @@ impl Parser<'_> {
                         mark.span,
                     ));
                 }
+                if let Some(mark) = &soa
+                    && !self.at(&TokenKind::Record)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@soa' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
                 if let (Some(packed_mark), Some(c_mark)) = (&packed, &c_layout) {
                     let span = if packed_mark.at.start >= c_mark.at.start {
                         packed_mark.span
@@ -863,6 +879,30 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ExpectedToken,
                         "a record cannot combine '@packed' and '@c_layout'; choose one layout",
+                        span,
+                    ));
+                }
+                if let (Some(soa_mark), Some(packed_mark)) = (&soa, &packed) {
+                    let span = if soa_mark.at.start >= packed_mark.at.start {
+                        soa_mark.span
+                    } else {
+                        packed_mark.span
+                    };
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "a record cannot combine '@soa' and '@packed'; choose one layout",
+                        span,
+                    ));
+                }
+                if let (Some(soa_mark), Some(c_mark)) = (&soa, &c_layout) {
+                    let span = if soa_mark.at.start >= c_mark.at.start {
+                        soa_mark.span
+                    } else {
+                        c_mark.span
+                    };
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "a record cannot combine '@soa' and '@c_layout'; choose one layout",
                         span,
                     ));
                 }
@@ -1364,6 +1404,7 @@ impl Parser<'_> {
                     doc,
                     visibility,
                     packed: packed.map(|mark| (mark.width, mark.span)),
+                    soa: soa.map(|mark| mark.span),
                     name,
                     parameters,
                     regions,
@@ -2071,6 +2112,15 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.packed = Some(packed);
+            } else if let Some(soa) = self.soa_attribute()? {
+                if attributes.soa.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@soa' is written twice; remove one",
+                        soa.at,
+                    ));
+                }
+                attributes.soa = Some(soa);
             } else if let Some(link) = self.link_attribute()? {
                 if attributes.link.is_some() {
                     return Err(Diagnostic::of(
@@ -2261,6 +2311,35 @@ impl Parser<'_> {
         }
         span = span.through(self.take().span);
         Ok(Some(PackedMark { width, span, at }))
+    }
+
+    /// `@soa` before a record declaration (C20).
+    fn soa_attribute(&mut self) -> Result<Option<SoaMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "soa"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                span = span.through(self.take().span);
+            }
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExpectedToken,
+                "'@soa' takes no arguments; write '@soa' before 'record'",
+                span,
+            ));
+        }
+        Ok(Some(SoaMark { span, at }))
     }
 
     /// `@link("name")` before an `extern` declaration with a link name (W17).
@@ -7574,6 +7653,13 @@ impl Parser<'_> {
                     mark.span,
                 ));
             }
+            if let Some(mark) = attributes.soa {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ExpectedToken,
+                    "'@soa' applies to a record declaration",
+                    mark.span,
+                ));
+            }
             return Err(syntax(
                 "a method of an extern interface takes only '@count(position, length)'",
                 self.current().span,
@@ -7703,6 +7789,13 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ExpectedToken,
                         "'@packed' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = attributes.soa {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ExpectedToken,
+                        "'@soa' applies to a record declaration",
                         mark.span,
                     ));
                 }

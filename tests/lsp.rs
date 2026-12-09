@@ -4349,3 +4349,140 @@ fn step e =
         );
     }
 }
+
+#[test]
+fn c20_soa_record_and_companion_hovers_and_definitions() {
+    use serde_json::json;
+    let source = "\
+@soa
+record Node {
+    tag: i8u,
+    weight: f64,
+}
+def build :: NodeSoa
+fn build =
+    let mut s = NodeSoa.empty ()
+    let _ = NodeSoa.push_mut (Node { tag: 1i8u, weight: 2.5 }) (ref mut s)
+    let _t0 = NodeSoa.tag (ref s)
+    let _t1 = NodeSoa.tag_mut (ref mut s)
+    let _t2 = NodeSoa.col_tag (ref s)
+    let _t3 = NodeSoa.col_tag_mut (ref mut s)
+    s
+";
+    let needles = [
+        ("Node {", "@soa record Main.Node"),
+        ("NodeSoa\n", "Main.NodeSoa"),
+        ("push_mut", "Main.Node -> ref mut Main.NodeSoa -> i64"),
+        ("tag (ref s)", "ref Main.NodeSoa -> ref [i8u]"),
+        (
+            "tag_mut (ref mut s)",
+            "ref mut Main.NodeSoa -> ref mut [i8u..]",
+        ),
+        ("col_tag (ref s)", "ref Main.NodeSoa -> ref [i8u]"),
+    ];
+    let responses = scripted(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        let mut reqs: Vec<_> = needles
+            .iter()
+            .enumerate()
+            .map(|(idx, (needle, _))| {
+                json!({
+                    "id": idx + 1,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": {"uri": main},
+                        "position": position(source, needle, "utf-16"),
+                    }
+                })
+            })
+            .collect();
+        for (offset_idx, def_needle) in [
+            "tag (ref s)",
+            "tag_mut (ref mut s)",
+            "col_tag (ref s)",
+            "col_tag_mut (ref mut s)",
+            "NodeSoa.tag_mut",
+        ]
+        .iter()
+        .enumerate()
+        {
+            reqs.push(json!({
+                "id": 100 + offset_idx,
+                "method": "textDocument/definition",
+                "params": {
+                    "textDocument": {"uri": main},
+                    "position": position(source, def_needle, "utf-16"),
+                }
+            }));
+        }
+        reqs.push(json!({
+            "id": 200,
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": {"uri": main},
+                "position": position(source, "tag: i8u", "utf-16"),
+                "context": {"includeDeclaration": true},
+            }
+        }));
+        reqs.push(json!({
+            "id": 201,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": main},
+                "position": position(source, "tag: i8u", "utf-16"),
+                "newName": "kind",
+            }
+        }));
+        reqs
+    });
+    for (response, (needle, expected)) in responses.iter().zip(&needles) {
+        let hover = response["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{needle}: {response}"));
+        assert!(
+            hover.starts_with(&format!("```tsuzuri\n{expected}\n```")),
+            "{needle}: expected '{expected}', got:\n{hover}"
+        );
+    }
+    let tag_def_line = position(source, "tag: i8u", "utf-16")["line"]
+        .as_u64()
+        .unwrap();
+    let node_def_line = position(source, "Node {", "utf-16")["line"]
+        .as_u64()
+        .unwrap();
+    for def_resp in &responses[needles.len()..needles.len() + 4] {
+        assert_eq!(
+            def_resp["result"]["range"]["start"]["line"].as_u64(),
+            Some(tag_def_line),
+            "expected field definition line {tag_def_line}, got {def_resp}"
+        );
+    }
+    assert_eq!(
+        responses[needles.len() + 4]["result"]["range"]["start"]["line"].as_u64(),
+        Some(node_def_line),
+        "expected NodeSoa receiver definition line {node_def_line}, got {}",
+        responses[needles.len() + 4]
+    );
+    let refs = responses[needles.len() + 5]["result"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected references array: {}",
+                responses[needles.len() + 5]
+            )
+        });
+    assert_eq!(
+        refs.len(),
+        6,
+        "expected 6 references to 'tag', got {refs:?}"
+    );
+    let rename_changes = responses[needles.len() + 6]["result"]["changes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("expected rename changes: {}", responses[needles.len() + 6]));
+    let file_edits = rename_changes.values().next().unwrap().as_array().unwrap();
+    assert_eq!(
+        file_edits.len(),
+        6,
+        "expected 6 rename edits for 'tag' -> 'kind', got {file_edits:?}"
+    );
+}

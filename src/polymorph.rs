@@ -1426,6 +1426,26 @@ fn validate_drop_instance(
                     span,
                 ));
             }
+            if record.has_soa {
+                let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DropInstanceTarget,
+                    format!(
+                        "'@soa' record '{short}' cannot implement 'Drop' directly because its fields are stored across separate columns; move cleanup into a field type or remove '@soa'"
+                    ),
+                    span,
+                ));
+            }
+            if record.soa_for.is_some() {
+                let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DropInstanceTarget,
+                    format!(
+                        "companion SoA container '{short}' drops its columns automatically and cannot implement 'Drop'"
+                    ),
+                    span,
+                ));
+            }
             (record.origin, record.name.as_str(), arguments.as_ref())
         }
         Type::Union(id, arguments) => {
@@ -2867,6 +2887,26 @@ impl Checker<'_> {
                 span,
             ));
         }
+        let is_soa_generated = self
+            .function
+            .is_some_and(|fn_id| self.names.soa_generated_fns.contains(&fn_id));
+        if matches!(
+            builtin,
+            Builtin::VecGrowOneMut
+                | Builtin::VecPushUnchecked
+                | Builtin::VecAtUnchecked
+                | Builtin::VecSetUnchecked
+                | Builtin::VecPopUnchecked
+                | Builtin::VecSliceWithLen
+                | Builtin::VecMutSliceWithLen
+        ) && !is_soa_generated
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "internal '@soa' column primitives cannot be called directly; use the companion '<Name>Soa' API",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::VecView
@@ -2883,6 +2923,8 @@ impl Checker<'_> {
                 | Builtin::VecReserveMut
                 | Builtin::VecSetCapacityMut
         ) && !(self.module == "Vec" && self.names.origin(self.module) == ModuleOrigin::Std)
+            && !(is_soa_generated
+                && matches!(builtin, Builtin::VecClearMut | Builtin::VecSetCapacityMut))
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
