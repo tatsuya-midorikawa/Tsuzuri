@@ -128,7 +128,7 @@ impl Report {
     /// The globals and functions that the instrumented code uses, once the emission has numbered
     /// every site: the byte of each site, and on WebAssembly the two exports that read them, on
     /// native targets the messages and the function that writes them.
-    pub(super) fn runtime(&self, wasm: bool) -> Result<String, Diagnostic> {
+    pub(super) fn runtime(&self, wasm: bool, memory64: bool) -> Result<String, Diagnostic> {
         if self.exceeded {
             return Err(Diagnostic::of(
                 DiagnosticKind::TooManyOverflowSites,
@@ -144,12 +144,18 @@ impl Report {
             "@tsuzuri_overflow_hits = internal global [{count} x i8] zeroinitializer, align 1\n"
         );
         if wasm {
+            let address = if memory64 {
+                "%offset = zext i32 %index to i64\n  \
+                 %slot = getelementptr inbounds i8, ptr @tsuzuri_overflow_hits, i64 %offset"
+            } else {
+                "%slot = getelementptr inbounds i8, ptr @tsuzuri_overflow_hits, i32 %index"
+            };
             let _ = write!(
                 output,
                 "define i32 @tsuzuri_overflow_count() nounwind {{\nentry:\n  ret i32 {count}\n}}\n\
                  define i32 @tsuzuri_overflow_hit(i32 %index) nounwind {{\nentry:\n  \
                  %within = icmp ult i32 %index, {count}\n  br i1 %within, label %read, label %outside\n\
-                 read:\n  %slot = getelementptr inbounds i8, ptr @tsuzuri_overflow_hits, i32 %index\n  \
+                 read:\n  {address}\n  \
                  %hit = load atomic i8, ptr %slot monotonic, align 1\n  %value = zext i8 %hit to i32\n  \
                  ret i32 %value\noutside:\n  ret i32 0\n}}\n"
             );
@@ -439,11 +445,43 @@ mod tests {
         assert_eq!(report.number(site(8)), None);
         assert!(report.exceeded);
         assert_eq!(report.number(site(4)), Some(1));
-        let error = report.runtime(false).unwrap_err();
+        let error = report.runtime(false, false).unwrap_err();
         assert_eq!(error.code, "E1017");
         assert_eq!(
             error.message,
             "integer overflow report needs more than 65536 sites; build without --overflow-report"
         );
+    }
+
+    #[test]
+    fn wasm_overflow_hit_uses_pointer_width_gep_index() {
+        let _scope = overflow::Scope::enter(vec![Source {
+            path: "./Main.tz".into(),
+            text: "a + b".into(),
+            reported: true,
+        }]);
+        let mut report = Report::new(overflow::active().unwrap());
+        assert_eq!(
+            report.number(Site {
+                source: 0,
+                start: 0,
+                end: 5,
+                anchor: 2,
+                operation: Operation::Add,
+                bits: 32,
+                signed: true,
+                fixed_scale: None,
+            }),
+            Some(0)
+        );
+        let wasm32 = report.runtime(true, false).unwrap();
+        assert!(wasm32.contains(
+            "read:\n  %slot = getelementptr inbounds i8, ptr @tsuzuri_overflow_hits, i32 %index\n"
+        ));
+        assert!(!wasm32.contains("zext i32 %index to i64"));
+        let wasm64 = report.runtime(true, true).unwrap();
+        assert!(wasm64.contains(
+            "read:\n  %offset = zext i32 %index to i64\n  %slot = getelementptr inbounds i8, ptr @tsuzuri_overflow_hits, i64 %offset\n"
+        ));
     }
 }

@@ -247,12 +247,13 @@ jobs:
           node tests/simd.mjs target/debug/tsuzuri
           node tests/wasm_simd.mjs target/debug/tsuzuri
           TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri bytes bytes_search bytes_ascii byte_writer array_bytes vec_extend_words string_library text_class regex regex_text json cbor
-      - name: WebAssembly memory64 / wasm64 (G74)
+      - name: WebAssembly memory64 / wasm64 (G74, G76)
         if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
         run: |
           node tests/wasm_heap.mjs wasm32
           node tests/wasm_heap.mjs wasm64
           node tests/wasm_memory.mjs target/debug/tsuzuri
+          node tests/wasm64.mjs target/debug/tsuzuri
           TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri vec vec_views vec_extend_words bytes bytes_search bytes_ascii byte_writer string_library simd json
           TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd bytes_search
       - name: End-to-end compiler tests (e2e)
