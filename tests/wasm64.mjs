@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -92,6 +92,13 @@ function checkHeapBoundaries(limit, optimization) {
 try {
   const root = resolve("tests/fixtures/wasm_memory");
   const hostAbi = resolve("tests/fixtures/host_abi");
+  const overflowFixture = resolve("tests/fixtures/overflow_report");
+  const overflowTest = join(directory, "overflow-test");
+  mkdirSync(overflowTest, { recursive: true });
+  writeFileSync(
+    join(overflowTest, "Main.tz"),
+    'def bump :: i8 -> i8 -> i8 = \\a b -> a + b\ntest "stays" = assert (bump 1i8 2i8 == 3i8)\ntest "wraps" = assert (bump 127i8 1i8 == -128i8)\n',
+  );
   for (const optimization of [0, 3]) {
     const build = (name, source, ...options) => {
       const output = join(directory, `${name}-${optimization}.wasm`);
@@ -153,12 +160,41 @@ try {
     assert.equal(new WebAssembly.Instance(load(debug)).exports.tz_bytes_length(1024n), 1024n);
     assert.ok(readFileSync(`${debug}.trap.json`, "utf8").length > 0);
 
+    const overflowWasm = build("overflow", overflowFixture, "--overflow-report");
+    const overflowTable = JSON.parse(readFileSync(`${overflowWasm}.overflow.json`, "utf8"));
+    const overflowExports = new WebAssembly.Instance(load(overflowWasm)).exports;
+    assert.equal(overflowExports.tsuzuri_overflow_count(), 8);
+    assert.deepEqual(
+      Array.from({ length: 8 }, (_, index) => overflowExports.tsuzuri_overflow_hit(index)),
+      Array(8).fill(0),
+    );
+    assert.equal(overflowExports.tz_add32(2147483647, 1), -2147483648);
+    assert.equal(overflowExports.tz_tail32(3), -1294967296);
+    const wrappedSites = new Set(
+      overflowTable.sites
+        .filter((entry) => entry.operation === "add" && entry.type === "i32" && [1, 8].includes(entry.span.line))
+        .map((entry) => entry.id),
+    );
+    assert.equal(wrappedSites.size, 2);
+    assert.deepEqual(
+      Array.from({ length: 8 }, (_, index) => overflowExports.tsuzuri_overflow_hit(index)),
+      Array.from({ length: 8 }, (_, index) => (wrappedSites.has(index) ? 1 : 0)),
+    );
+    assert.equal(overflowExports.tsuzuri_overflow_hit(8), 0);
+    assert.equal(overflowExports.tsuzuri_overflow_hit(-1), 0);
+
     const failing = execute(compiler, ["test", root, "--target", "wasm64", `-O${optimization}`], false);
     assert.equal(failing.status, 1, `${failing.stdout}\n${failing.stderr}`);
     assert.match(failing.stdout, /not ok 2 - Main allocates 32 MiB/);
     const passing = cli(["test", root, "--target", "wasm64", "--wasm-max-memory", "64MiB", `-O${optimization}`]);
     assert.match(passing.stdout, /2 passed; 0 failed; 0 ignored/);
-    console.log(`WASM64 O${optimization}: 64-bit memory, 64 MiB to 16 GiB limits, IR, object, heap boundaries, host buffers above 4 GiB, debug and tests`);
+    const wrappedTest = execute(compiler, ["test", overflowTest, "--target", "wasm64", `-O${optimization}`], false);
+    assert.equal(wrappedTest.status, 1, `${wrappedTest.stdout}\n${wrappedTest.stderr}`);
+    assert.match(
+      wrappedTest.stdout,
+      /ok 1 - Main stays\r?\nnot ok 2 - Main wraps\r?\n  failure: integer overflow wrapped at [^\r\n]*Main\.tz:1:40 \(i8 add\)/,
+    );
+    console.log(`WASM64 O${optimization}: 64-bit memory, 64 MiB to 16 GiB limits, IR, object, heap boundaries, host buffers above 4 GiB, debug, overflow hits and tests`);
   }
 
   const threads = execute(compiler, ["build", root, "--target", "wasm64", "--wasm-feature", "threads", "-o", join(directory, "threads.wasm")], false);
