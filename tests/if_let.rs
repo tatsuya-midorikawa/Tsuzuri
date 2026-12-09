@@ -741,4 +741,77 @@ choose true (3, 4)
         )
         .unwrap()
     );
+
+    // Nested loop headers (`while` condition, `for` range bounds, `for` iterable source) evaluate
+    // before entering the inner loop body, so `break` inside them exits the enclosing `while true`
+    // and allows the `let ... else` fallback to fall through (`E1003`).
+    for nested_header_break in [
+        r#"
+def bad_while_cond :: Maybe<i64> -> i64 = \m ->
+    let Maybe.Some x = m else
+        while true do
+            while { break; false } do ()
+    x
+bad_while_cond (Maybe.Some 1)
+"#,
+        r#"
+def bad_for_range :: Maybe<i64> -> i64 = \m ->
+    let Maybe.Some x = m else
+        while true do
+            for _ in ({ break; 0 })..<1 do ()
+    x
+bad_for_range (Maybe.Some 1)
+"#,
+        r#"
+def bad_for_each :: Maybe<i64> -> i64 = \m ->
+    let Maybe.Some x = m else
+        while true do
+            for _ in { break; [1] } do ()
+    x
+bad_for_each (Maybe.Some 1)
+"#,
+    ] {
+        let err = analyze_with_edition(nested_header_break, Edition::E2027).unwrap_err();
+        assert_eq!(err.code, "E1003", "{err:?}");
+    }
+
+    // Tail-position `let ... else` whose diverging fallback has type `unit` (`while true do ()`)
+    // in a non-`unit` function must emit valid LLVM IR without a mismatched `ret i8` terminator,
+    // and pipeline calls to `unreachable` (`() |> unreachable`) diverge just like direct calls.
+    let tail_and_pipe = r#"
+def unwrap_or_spin :: Maybe<i64> -> i64 = \m ->
+    let Maybe.Some x = m else while true do ()
+    x
+
+def unwrap_or_pipe :: Maybe<i64> -> i64 = \m ->
+    let Maybe.Some x = m else (() |> unreachable)
+    x
+
+export def check_tail :: i64 -> i64 = \n ->
+    let m = if n > 0 then Maybe.Some n else Maybe.None
+    unwrap_or_spin m + unwrap_or_pipe m
+"#;
+    let m_tail = analyze_with_edition(tail_and_pipe, Edition::E2027).unwrap();
+    let ir_tail = llvm::emit(&m_tail, llvm::Entry::Library).unwrap();
+    assert!(
+        !ir_tail.contains("ret i8 0\n}\n"),
+        "unexpected unit ret in i64 function:\n{ir_tail}"
+    );
+    let temp = std::env::temp_dir().join(format!("tsuzuri-b15-tail-{}.ll", std::process::id()));
+    let obj = std::env::temp_dir().join(format!("tsuzuri-b15-tail-{}.o", std::process::id()));
+    std::fs::write(&temp, &ir_tail).unwrap();
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let status = std::process::Command::new(clang)
+        .args(["-Wno-override-module", "-c"])
+        .arg(&temp)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .unwrap();
+    let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_file(&obj);
+    assert!(
+        status.success(),
+        "clang rejected emitted LLVM IR:\n{ir_tail}"
+    );
 }

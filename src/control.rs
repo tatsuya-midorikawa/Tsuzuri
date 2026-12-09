@@ -2965,6 +2965,11 @@ impl Checker<'_> {
             TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, _) => {
                 self.expr_diverges(left)
             }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                self.expr_diverges(argument)
+                    || self.expr_diverges(callee)
+                    || self.is_noreturn_call(callee, 1)
+            }
             TypedExprKind::Try(typed_try) => {
                 (self.expr_diverges(&typed_try.body) && self.expr_diverges(&typed_try.handler))
                     || typed_try
@@ -3026,11 +3031,15 @@ impl Checker<'_> {
 fn contains_loop_break(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Break => true,
-        TypedExprKind::While { .. }
-        | TypedExprKind::ForRange { .. }
-        | TypedExprKind::ForEach { .. }
-        | TypedExprKind::Lambda { .. }
-        | TypedExprKind::RoutineGo(_) => false,
+        TypedExprKind::While { condition, .. } => contains_loop_break(condition),
+        TypedExprKind::ForRange {
+            start,
+            step,
+            finish,
+            ..
+        } => contains_loop_break(start) || contains_loop_break(step) || contains_loop_break(finish),
+        TypedExprKind::ForEach { source, .. } => contains_loop_break(source),
+        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(contains_loop_break),
     }
 }
@@ -3046,9 +3055,23 @@ fn exits_by_return(expr: &TypedExpr) -> bool {
 fn exits_while_let(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Break | TypedExprKind::Return(_) => true,
-        TypedExprKind::While { .. }
-        | TypedExprKind::ForRange { .. }
-        | TypedExprKind::ForEach { .. } => exits_by_return(expr),
+        TypedExprKind::While { condition, .. } => {
+            contains_loop_break(condition) || exits_by_return(expr)
+        }
+        TypedExprKind::ForRange {
+            start,
+            step,
+            finish,
+            ..
+        } => {
+            contains_loop_break(start)
+                || contains_loop_break(step)
+                || contains_loop_break(finish)
+                || exits_by_return(expr)
+        }
+        TypedExprKind::ForEach { source, .. } => {
+            contains_loop_break(source) || exits_by_return(expr)
+        }
         TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(exits_while_let),
     }

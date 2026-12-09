@@ -1700,8 +1700,11 @@ impl FunctionEmitter<'_, '_> {
                 self.bind_local(binding, &value);
             }
             self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
-            if tail {
+            if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);
+            } else if tail {
+                let _ = self.expression(&arm.body);
+                self.instruction("unreachable");
             } else {
                 let value = match delivered.as_deref_mut() {
                     Some(frames) => {
