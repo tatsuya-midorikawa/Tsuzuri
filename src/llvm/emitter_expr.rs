@@ -1922,6 +1922,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Borrow(value, mutable) => {
                 if !*mutable
+                    && !matches!(value.kind, TypedExprKind::Static(_))
                     && (self.module.is_explicit_rvalue_borrow(expression, value)
                         || !self.is_place(value))
                 {

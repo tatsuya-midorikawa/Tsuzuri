@@ -1829,19 +1829,6 @@ impl Checker<'_> {
                                 field.name.span,
                             )
                         })?;
-                    if is_packed
-                        && mode == BindingMode::Exclusive
-                        && !matches!(field.pattern.kind, PatternKind::Wildcard)
-                    {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::CollectionElementExclusiveBorrow,
-                            format!(
-                                "cannot borrow packed record field '{}' as mutable; match the packed record by value",
-                                field.name.text
-                            ),
-                            field.pattern.span,
-                        ));
-                    }
                     self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
                     let ty = self
                         .inference
@@ -1853,6 +1840,22 @@ impl Checker<'_> {
                     );
                     let (next, pat) =
                         self.pattern_alternatives(&field.pattern, projection, mode)?;
+                    if is_packed
+                        && next.iter().any(|alt| {
+                            alt.bindings.iter().any(|(_, expr)| {
+                                matches!(expr.kind, TypedExprKind::Borrow(_, true))
+                            })
+                        })
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::CollectionElementExclusiveBorrow,
+                            format!(
+                                "cannot borrow packed record field '{}' as mutable; match the packed record by value",
+                                field.name.text
+                            ),
+                            field.pattern.span,
+                        ));
+                    }
                     alternatives = combine(alternatives, next, pattern.span)?;
                     coverage[index] = pat;
                 }

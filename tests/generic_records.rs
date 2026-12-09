@@ -1129,7 +1129,7 @@ def record_step :: ref mut i64 -> i64 -> i16u -> i16u = \\log_ref tag val ->
 
 export def check_all :: i32 -> i32 = \\seed ->
     let rt = eval_suite seed
-    if rt != CONST_RESULT then return 11
+    if rt != 52836 || CONST_RESULT != 52836 then return 11
 
     // Evaluation order of record literal & record update side effects
     let mut log = 0
@@ -1470,6 +1470,24 @@ fn a50_packed_records_reject_invalid_declarations_borrows_and_ffi() {
         "@packed(i16u)\nrecord P { x: 8, y: 8 }\ndef leak {a} :: ref {a} P -> ref {a} i16u = \\p -> ref p.x\n",
         "E1013",
         "",
+    );
+    // Escaping guard borrow `ref x` on a packed field pattern binding rejected
+    rejects_latest(
+        "@packed(i8u)\nrecord P { x: 4, y: 4 }\ndef leak_guard {a} :: ref {a} P -> ref {a} i8u -> ref {a} i8u = \\p fallback ->\n    let mut saved = fallback\n    match p with\n    | P { x } when { saved = ref x; true } -> ()\n    | _ -> ()\n    saved\n",
+        "E1013",
+        "",
+    );
+    // Literal-only tests on packed fields inside `ref mut U` are accepted, while variable bindings are rejected
+    let literal_mut_union = tsuzuri::analyze_with_edition(
+        "@packed(i8u)\nrecord P { flag: bool, code: 3 }\nunion U = Wrapped of P | Empty\ndef check :: ref mut U -> i64 = \\u ->\n    match u with\n    | Wrapped (P { flag: true, code: 5 | 6 }) -> 1\n    | _ -> 0\nlet mut v = Wrapped (P { flag: true, code: 5 })\ncheck (ref mut v)\n",
+        tsuzuri::syntax::Edition::LATEST,
+    )
+    .unwrap();
+    assert!(tsuzuri::llvm::emit(&literal_mut_union, tsuzuri::llvm::Entry::Console).is_ok());
+    rejects_latest(
+        "@packed(i8u)\nrecord P { flag: bool, code: 3 }\nunion U = Wrapped of P | Empty\ndef bad :: ref mut U -> i64 = \\u ->\n    match u with\n    | Wrapped (P { flag: true, code }) -> deref code as i64\n    | _ -> 0\n",
+        "E1005",
+        "cannot borrow packed record field 'code' as mutable",
     );
     // Selective `mut` field on `@packed` record rejects assigning non-`mut` field
     rejects_latest(
