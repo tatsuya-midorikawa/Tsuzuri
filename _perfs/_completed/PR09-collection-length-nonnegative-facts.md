@@ -7,7 +7,7 @@
 | 優先度 | P1（言語仕様・API を変えずに既存の全コードの生成命令を改善できる） |
 | 規模 | S |
 | 依存 | [PR01](PR01-ownership-facts.md), [F12](../../_features/_completed/F12-bounds-check-elimination.md) |
-| 後続 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md), [PR31](../PR31-wasm32-padded-descriptor-reloads.md) |
+| 後続 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md), [PR31](PR31-wasm32-padded-descriptor-reloads.md) |
 | 関連 | [PR02](PR02-integer-ranges.md), [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証・ARM64 逆アセンブルから起票） |
@@ -55,7 +55,7 @@
 
 ## 受け入れ条件
 
-- [x] 内部関数の配列・スライス・`Vec`・文字列の長さに対して非負の事実が LLVM へ渡され、手動 `assert (xs.length >= 0)` なしで `pos >= 0 && pos <= xs.length - 4` 内の境界検査除去およびロード結合が機能する。（native はすべて。wasm32 の `ref Vec` だけは詰め物のある集成体の再読み込みが原因で検査が残り、[PR31](../PR31-wasm32-padded-descriptor-reloads.md) として起票）
+- [x] 内部関数の配列・スライス・`Vec`・文字列の長さに対して非負の事実が LLVM へ渡され、手動 `assert (xs.length >= 0)` なしで `pos >= 0 && pos <= xs.length - 4` 内の境界検査除去およびロード結合が機能する。（native はすべて。wasm32 の `ref Vec` だけは詰め物のある集成体の再読み込みが原因で検査が残り、[PR31](PR31-wasm32-padded-descriptor-reloads.md) として起票）
 - [x] 公開 ABI の負長トラップを含む既存の境界検査・トラップ位置テストがすべて維持される。
 - [x] 全テスト（native / WASM、`-O0` / `-O3`）が通り、IR 出力が決定的である。（この Mac の全 Rust テストと関係する Node の suite。5 ホストの CI はバッチトレインの PR で確かめる）
 - [x] `-O0` ビルド時間および既存ベンチマークに有意な退行がない。
@@ -79,7 +79,7 @@
 - `!range` と `range(...)` は使わない（仕様の改訂の注を参照）。LLVM の制約で集成体には付けられない。
 - 事実は最適化水準によらず書く（仕様の改訂の注を参照）。`-O0` の機械語は native・wasm32 とも PR09 の前と同じ（`-O0` の object の大きさを比較）。
 - リストの長さも含める（`.length` は同じ `Length` の経路で、不変条件 I2 により長さは負でない）。`Vec` は容量に事実を付けない（長さだけ）。
-- 境界検査の箇所には書かない。wasm32 の `ref Vec` で残る検査は事実の欠如ではなく、詰め物のある集成体の再読み込みが統合されないことが原因で、試しても消えなかった（[PR31](../PR31-wasm32-padded-descriptor-reloads.md) として起票）。
+- 境界検査の箇所には書かない。wasm32 の `ref Vec` で残る検査は事実の欠如ではなく、詰め物のある集成体の再読み込みが統合されないことが原因で、試しても消えなかった（[PR31](PR31-wasm32-padded-descriptor-reloads.md) として起票）。
 
 ### 既存テストへの影響
 

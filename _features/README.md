@@ -171,7 +171,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A47 | [関数呼び出し引数における 2 段階借用（Two-Phase Borrows）](_completed/A47-two-phase-borrows-in-call-arguments.md) | P2 | L | A13, A31, A38 | done（2026-12-08。完全適用呼び出し実引数位置の `ref mut <place>` 予約→活性化 `OWN-035`、後続引数での一時共有読み取り解禁と生存競合・二重変更 `E1014` 拒否） |
 | A48 | [明示的共有借用 `ref <rvalue>` に対する文末寿命一時スロットへの自動昇格](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md) | P2 | S | A27, D13, A37 | done（2026-12-08。非プレース `ref <rvalue>` の文末寿命一時スロット自動昇格 `OWN-034`、逆順 `Drop` 解放と脱出 `E1013` 拒否） |
 | A49 | [関数のコンパイル時定数パラメータ特殊化（Const Generics の関数・`bool` 対応）](_completed/A49-const-generic-function-specialization.md) | P2 | L | A16, D06, (A45) | done（2026-12-09。`def f<const N: i64, const B: bool>`・ターボフィッシュ `f::<4, true>`・単相化での定数置換と定数分岐刈り込み） |
-| A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
+| A50 | [整数基底の型安全なビットパック値型（`packed record`）](_completed/A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | done（2026-12-09。`@packed(U)` スカラー表現レコード・LSB 算術ビット配置・符号付き 2 の補数抽出・`as U`／`as Packed` 変換・`const def`・LSP ホバー） |
 | A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](_completed/A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | done（2026-12-09。`Array.at_mut`・`Array.try_at_mut` および配列・排他スライス・固定長配列に対する `ref mut arr[i]` 要素単位排他借用） |
 | A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](_completed/A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | done（2026-12-08。Phase 1 同期組み込み＋Phase 2 非エスケープ直列コールバック引数でのゼロ確保 `ref mut` / `let mut` 捕捉 `OWN-036`） |
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
@@ -194,7 +194,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](_completed/B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | done（2026-12-07。標準 `std::IO` に一意解決される明示 `IO { ... }`／`std::IO { ... }` を単一サンク `IO.thunk (\_ -> ...)` 内の直接制御フローへ下降し、内部 `let mut` ローカルの `while`／`for` 更新・`ref mut` 借用・`break`／`continue` を解禁。複数回実行の独立フレーム状態と外側捕捉規則を保持） |
 | B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](_completed/B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | done（2026-12-07。std の `deriving` で `Eq`・`Ord`・`Display`・`Hash` と `Maybe` の `Default` を提供） |
 | B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](_completed/B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | done（2026-12-09。可変ローカル・フィールド・`deref`・`IndexMut`・ワイルドカード・ネストタプルへの一括代入 `(a, b) = expr`、右辺先行評価と重複プレース排他検査） |
-| B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |
+| B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](_completed/B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | done（2026-12-09。ブロック内 `let <pattern> = <expr> else <diverging_expr>`・2 アーム `Match` 下降・発散性検証 `E1003`・反駁不可能パターン警告 `W1003`） |
 | B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](_completed/B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | done |
 | B17 | [条件付きパターン束縛ループ `while let <pattern> = <expr> [when <guard>] do <body>`](_completed/B17-while-let-conditional-loop.md) | P2 | M | NS06, B03, (G03) | done（2026-12-09。式・コンピュテーション式双方の `while let ... [when ...] do ...` と反駁不可能パターン・未更新条件 `W1003` 警告） |
 
@@ -221,7 +221,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](_completed/C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | done（2026-12-07。スコープ付き線形バンプアロケータ `BumpArena`（O(1) インライン加算確保・O(1) `reset`・チャンク非移動・Send/!Sync・共有状態効果分類）） |
 | C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](_completed/C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | done（2026-12-07。30 B インライン `SmallBytes` と汎用 `SmallVec<'a, const N: i64>`、閾値以下ゼロ確保・超過時自動ヒープ移行） |
 | C19 | [スタック値ベースのゼロアロケーション反復プロトコル（値型 `Iterator` と `for ... in` のインライン単相化展開）](_completed/C19-zero-alloc-value-iterator-protocol.md) | P2 | XL | C07, A06, A13, (A46) | done（2026-12-09。値型クラス `Iterator<'it, 'a>`・`for ... in` 単相化展開・`std/Iter.tz`（37 関数）・`Regex.*_iter`（3 関数）、ヒープ確保 0 回） |
-| C20 | [Structure-of-Arrays（SoA）コンテナの言語／コンパイラサポート（`@soa` / `MultiVec`）](C20-soa-multi-vec-container.md) | P3 | XL | C09, A07, (PR23) | todo |
+| C20 | [Structure-of-Arrays（SoA）コンテナの言語／コンパイラサポート（`@soa` / `MultiVec`）](_completed/C20-soa-multi-vec-container.md) | P3 | XL | C09, A07, (PR23) | done（2026-12-09。`@soa` による `<Name>Soa` 自動導出・単一容量検査 `push_mut`・ゼロコピー列スライス射影と `-O3` 境界検査統合） |
 | C21 | [スライスからの固定長配列参照のゼロコピー切り出し（`Array.sub_fixed`・`Array.sub_fixed_mut`・`try_as_fixed`）](_completed/C21-slice-to-fixed-array-borrow-views.md) | P2 | M | A16, C03, C08, (A41) | done（2026-12-08。`Array.try_as_fixed`・`try_as_fixed_mut`・`sub_fixed`・`sub_fixed_mut`、ゼロコピー・トラップなし `Maybe<ref [mut] ['a; N]>`） |
 | C22 | [4 分ヒープ（hole sifting）に基づく標準優先度付きキュー（`PriorityQueue`）](_completed/C22-priority-queue-four-ary-heap.md) | P2 | M | C02, C08, A11, B01, (C14) | done（2026-12-07。4 分 min-heap・hole sifting の `PriorityQueue<'element, 'priority>`、所有版/`ref mut` 版・Floyd O(n) 構築・単一 sift `dequeue_enqueue`/`enqueue_dequeue`） |
 | C23 | [`Vec` の `ref mut` 変更操作の完結（`pop_mut`・`clear_mut`・`truncate_mut`・`reserve_mut`）と `HashMap`／`HashSet` の `ref mut` 更新・単一プローブ `get_or_insert` API](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md) | P1 | M | C02, C09, C14, A13, A31 | done |
@@ -403,7 +403,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G73 | [WebAssembly simd128 の `mask8x32` の `Simd.any`・`Simd.all` が LLVM 21・22 の `-O1` 以上で誤った値を返す（F19）](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md) | P1 | S | F19 | done |
 | G74 | [CI が `tests/features.mjs` のスイートの約 7 割と WebAssembly simd128・wasm64 の実行を行わない](_completed/G74-features-suites-not-run-in-ci.md) | P2 | M | – | done（2026-12-08。`tests/features.mjs --shard K/N` による全スイート CI 4 分割網羅、WASM `simd128`・`wasm64` 実行、および `platforms.mjs` 未掲載自動検査） |
 | G75 | [Windows MSVC ホストで `tests/features.mjs` の `bytes` スイートが `@llvm.trap()` シンボル不一致で失敗する](G75-windows-features-bytes-trap-symbol-mismatch.md) | P2 | S | G74 | todo |
-| G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | todo |
+| G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | done（2026-12-09。`wasm64` 時 `@tsuzuri_overflow_hit` GEP インデックス `i64` 拡張および `ci.yml` への `tests/wasm64.mjs` 追加） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

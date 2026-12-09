@@ -182,7 +182,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR28 | [文字列・バイト列リテラル群に対する `match` の「長さ `switch` ＋ 非整列 2/4/8B ワード比較決定木（Trie）」への自動下降](_completed/PR28-string-and-byte-literal-match-word-trie-lowering.md) | P2 | M | A03, C03, (A44), (D18) | done（2026-12-07。文字列・バイト列リテラル `match` の長さ `switch`＋範囲内非整列ワード比較木下降、14 ルート 1.69×） |
 | PR29 | [UTF-8 検証・変換ランタイムの 32-bit Shift-DFA スカラー高速化と SIMD 窓境界跨ぎ継続](_completed/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) | P1 | M | PR05, (D19) | done |
 | PR30 | [検証済み `utf8string` の無検証 UTF-16 高速計数・変換と標準 I/O・CBOR の UTF-8 二重検証解消](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md) | P2 | M | PR05, PM03, (D19), (PR29) | done（2026-12-08。`@tz.string.from_valid_utf8` レーン独立 SIMD 計数と `Os.decode`・`Os.split_names`・`IO.try_readln`・`Cbor.decode` 単一パス化、`utf_from_utf8` 1.36〜1.54×） |
-| PR31 | [wasm32 で詰め物のある記述子の再読み込みが統合されず境界検査が残る問題](PR31-wasm32-padded-descriptor-reloads.md) | P3 | S | PR09 | todo |
+| PR31 | [wasm32 で詰め物のある記述子の再読み込みが統合されず境界検査が残る問題](_completed/PR31-wasm32-padded-descriptor-reloads.md) | P3 | S | PR09 | done（2026-12-09。メモリ常駐 `%tz.vec` 記述子のフィールド単位スカラー GEP ロード統一・プロヴェナンス保持・`wasm32 -O3` 境界検査除去） |
 | PR32 | [`IO.readln` ランタイム（`src/runtime/io.c`）の 1 バイトロック付き `fgetc` 廃止とストリーム位置保持高速走査化](_completed/PR32-io-readln-buffered-unlocked-scan.md) | P1 | S | E17, (TZ08) | done |
 | PR33 | [非ゼロ変数範囲 `for idx in beg ..< fin`（CSR 走査）と単調縮小添字 `(i - 1) >>> K`（ヒープ／木構造）の境界検査除去](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) | P1 | M | F12, PR02, PR09, PR10 | done |
 | PR34 | [比較関数を渡す安定整列（`Array.sort_with`・`sort_by`・`Vec.sort_with`）が比較の呼び出しごとにヒープ確保する](_completed/PR34-sort-with-comparator-call-allocations.md) | P2 | S〜M | – | done |
