@@ -62,6 +62,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::AnchorReadShared
         | Builtin::AnchorUpdate
         | Builtin::BumpArenaInitSlice
+        | Builtin::RcNewCyclic
+        | Builtin::ArcNewCyclic
         | Builtin::DomainRun => Position::Inline,
 
         Builtin::RoutineGo

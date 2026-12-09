@@ -2769,7 +2769,9 @@ impl<'a> Checker<'a> {
                     unknown
                 });
             }
-            ExprKind::Field(value, field) => self.field_access(value, field, mut_spine)?,
+            ExprKind::Field(value, field) => {
+                self.field_access(value, field, mut_spine, expression.span)?
+            }
             ExprKind::Index(value, index) => {
                 let inner_exp = if soft.is_some() { None } else { expected };
                 let (expr, _absorbed) = self.index_access_with_spine(
@@ -6159,7 +6161,17 @@ impl<'a> Checker<'a> {
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         let (raw_base, chain_kind) =
             self.eval_index_base_with_spine(base_expr, cover, mut_spine)?;
-        let value = Self::autoderef(raw_base);
+        let is_mut = mut_spine
+            || matches!(
+                cover,
+                IndexBorrowCover::Direct { mutable: true, .. }
+                    | IndexBorrowCover::ChainInner { mutable: true, .. }
+            );
+        let value = if is_mut {
+            Self::autoderef(raw_base)
+        } else {
+            self.autoderef_read(raw_base, span)
+        };
         if value.ty.contains_error() {
             return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
         }
@@ -8313,7 +8325,16 @@ impl<'a> Checker<'a> {
         built_in_expected: Option<&Type>,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         let (raw_base, chain_kind) = self.eval_index_base(base_expr, cover)?;
-        let value = Self::autoderef(raw_base);
+        let is_mut = matches!(
+            cover,
+            IndexBorrowCover::Direct { mutable: true, .. }
+                | IndexBorrowCover::ChainInner { mutable: true, .. }
+        );
+        let value = if is_mut {
+            Self::autoderef(raw_base)
+        } else {
+            self.autoderef_read(raw_base, span)
+        };
         if value.ty.contains_error() {
             return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
         }
@@ -9084,6 +9105,80 @@ impl<'a> Checker<'a> {
                 ty,
                 span,
             };
+        }
+        value
+    }
+
+    pub(in crate::check) fn autoderef_read(
+        &mut self,
+        mut value: TypedExpr,
+        outer_span: Span,
+    ) -> TypedExpr {
+        loop {
+            let resolved = self.inference.resolve(&value.ty);
+            value.ty = resolved;
+            if let Some(ty) = value.ty.dereferenced() {
+                let span = value.span;
+                value = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(value)),
+                    ty,
+                    span,
+                };
+                continue;
+            }
+            if let Type::Shared(inner, kind @ (SharedKind::Rc | SharedKind::Arc)) = &value.ty {
+                let elem_ty = self.inference.resolve(inner);
+                let shared_ty = value.ty.clone();
+                let val_span = value.span;
+                let builtin = match kind {
+                    SharedKind::Rc => Builtin::RcGet,
+                    SharedKind::Arc => Builtin::ArcGet,
+                    SharedKind::RcWeak | SharedKind::ArcWeak => unreachable!(),
+                };
+                let borrow_span = if !value.is_place() {
+                    if constants::constant_id(&value)
+                        .is_none_or(|id| !self.names.constants.contains(&id))
+                    {
+                        self.explicit_rvalue_borrows.push((
+                            outer_span.source,
+                            outer_span.start,
+                            outer_span.end,
+                        ));
+                    }
+                    outer_span
+                } else {
+                    val_span
+                };
+                let ref_shared_ty = Type::Reference(Box::new(shared_ty), false);
+                let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
+                let callee_ty = Type::function(vec![ref_shared_ty.clone()], ref_elem_ty.clone());
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                                builtin,
+                                types: vec![elem_ty.clone()],
+                            })),
+                            ty: callee_ty,
+                            span: val_span,
+                        }),
+                        vec![TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(value), false),
+                            ty: ref_shared_ty,
+                            span: borrow_span,
+                        }],
+                    ),
+                    ty: ref_elem_ty,
+                    span: val_span,
+                };
+                value = TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(call)),
+                    ty: elem_ty,
+                    span: val_span,
+                };
+                continue;
+            }
+            break;
         }
         value
     }
@@ -10966,7 +11061,11 @@ impl<'a> Checker<'a> {
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         let (mut raw_source, chain_kind) = self.eval_index_base(source_expr, cover)?;
         raw_source.ty = self.inference.resolve(&raw_source.ty);
-        let source = Self::autoderef(raw_source);
+        let source = if mutable {
+            Self::autoderef(raw_source)
+        } else {
+            self.autoderef_read(raw_source, span)
+        };
         if source.ty == Type::Error {
             return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
         }
@@ -11404,11 +11503,16 @@ impl<'a> Checker<'a> {
         value: &Expr,
         field: &Ident,
         mut_spine: bool,
+        outer_span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         self.in_mut_place_spine = mut_spine;
         let mut value = self.expression(value, None)?;
         value.ty = self.inference.resolve(&value.ty);
-        let value = Self::autoderef(value);
+        let value = if mut_spine {
+            Self::autoderef(value)
+        } else {
+            self.autoderef_read(value, outer_span)
+        };
         match &value.ty {
             Type::Error => Ok((TypedExprKind::Error, Type::Error)),
             Type::Record(id, args) => {

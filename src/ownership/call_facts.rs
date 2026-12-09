@@ -4710,6 +4710,14 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
         // `Rc.try_unwrap`, `Rc.downgrade`, `Rc.upgrade`) give what their argument holds: nothing
         // replaces the value of a block after it is made (a block of a cell is fresh by its type).
         if arguments.len() == 1
+            && matches!(
+                builtin_called(module, callee),
+                Some(crate::check::Builtin::RcNewCyclic | crate::check::Builtin::ArcNewCyclic)
+            )
+        {
+            return self.result_of(arguments[0], 0);
+        }
+        if arguments.len() == 1
             && builtin_called(module, callee).is_some_and(|builtin| {
                 use crate::check::Builtin::{
                     ArcDowngrade, ArcGet, ArcNew, ArcShare, ArcTryUnwrap, ArcUpgrade,

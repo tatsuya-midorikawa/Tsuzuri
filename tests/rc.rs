@@ -8854,3 +8854,121 @@ let _s = leak (ref m)
         (11, 5),
     );
 }
+
+#[test]
+fn a54_rc_arc_postfix_autoderef_and_new_cyclic() {
+    let zero_overhead = "\
+record Item { id: i64, name: string }
+@no_alloc
+@no_trap
+@no_copy
+def read_id :: ref Arc<Rc<Item>> -> i64
+fn read_id node = node.id + node.name.length
+let item = Arc.new (Rc.new (Item { id: 40, name: \"xy\" }))
+read_id (ref item)
+";
+    for ir in emits(zero_overhead) {
+        let start = ir
+            .find("define internal fastcc i64 @tz.fn.Main.read_id(")
+            .expect(&ir);
+        let end = ir[start..].find("\n}\n").expect(&ir) + start;
+        let body = &ir[start..end];
+        assert!(
+            !body.contains("@tz.alloc(")
+                && !body.contains("atomicrmw")
+                && !body.contains("@llvm.trap"),
+            "postfix autoderef must not refcount, allocate, or trap:\n{body}"
+        );
+    }
+
+    // Read-only postfix autoderef across `.field`, `.length`, `[index]`, `Arena[h]`, and `ref ...[a..b]`.
+    for source in [
+        "record Rec { x: i64, s: string }\n\
+         let rc = Rc.new (Rec { x: 10, s: \"abc\" })\n\
+         let arc = Arc.new [10i64, 20, 30, 40]\n\
+         let nested = Rc.new (Rc.new (Rec { x: 5, s: \"z\" }))\n\
+         let sub = ref arc[1..<3]\n\
+         rc.x + rc.s.length + arc.length + arc[2] + nested.x + sub[0] + (Rc.new (Rec { x: 7, s: \"q\" })).x",
+        "let mut g: Arena<i64> = Arena.empty()\n\
+         let h = Arena.insert 99 (ref mut g)\n\
+         let shared_g = Rc.new g\n\
+         shared_g[h]",
+        "record Cyc { id: i64, me: Rc.Weak<Cyc>, seen_during_init: i64 }\n\
+         let c = Rc.new_cyclic (\\weak -> {\n\
+             let during = match Rc.upgrade (ref weak) with | Maybe.Some _ -> 100 | Maybe.None -> 1;\n\
+             Cyc { id: 41, me: weak, seen_during_init: during }\n\
+         })\n\
+         let after = match Rc.upgrade (ref c.me) with | Maybe.Some strong -> strong.id | Maybe.None -> 0\n\
+         c.seen_during_init + after + Rc.strong_count (ref c) + Rc.weak_count (ref c)",
+        "record ACyc { id: i64, me: Arc.Weak<ACyc>, seen_during_init: i64 }\n\
+         let c = Arc.new_cyclic (\\weak -> {\n\
+             let during = match Arc.upgrade (ref weak) with | Maybe.Some _ -> 100 | Maybe.None -> 1;\n\
+             ACyc { id: 41, me: weak, seen_during_init: during }\n\
+         })\n\
+         tzroutine {\n\
+             let _v = c.id\n\
+         }\n\
+         0",
+    ] {
+        analyze_with_edition(source, Edition::E2028)
+            .unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+    }
+
+    // Strong self-cycle without Weak or finite base case still fails (`E1010`).
+    rejects("record Bad { me: Rc<Bad> }\n0", "E1010");
+
+    // Weak pointers do NOT autoderef (`E1007`).
+    for source in both(
+        "record Rec { x: i64 }\n\
+         let r = Rc.new (Rec { x: 1 })\n\
+         let w = Rc.downgrade (ref r)\n\
+         w.x",
+    ) {
+        rejects(&source, "E1007");
+    }
+
+    // Borrow rules: moving Rc while field borrow is live (`E1014`), escaping borrow (`E1013`),
+    // and temporary Rc borrow escaping statement (`E1013`).
+    for source in both(
+        "record Rec { s: string }\n\
+         let r = Rc.new (Rec { s: \"hello\" })\n\
+         let s_ref = ref r.s\n\
+         Owned.drop r\n\
+         s_ref.length",
+    ) {
+        rejects(&source, "E1014");
+    }
+    for source in both(
+        "record Rec { s: string }\ndef bad :: ref string\nfn bad =\n    let r = Rc.new (Rec { s: \"hello\" })\n    ref r.s\n0",
+    ) {
+        rejects(&source, "E1013");
+    }
+    for source in both(
+        "record Rec { s: string }\nlet dangling = ref (Rc.new (Rec { s: \"hello\" })).s\ndangling.length",
+    ) {
+        rejects(&source, "E1013");
+    }
+    for source in [
+        "def bad :: Rc<ref string>\nfn bad =\n    let s = \"local\"\n    Rc.new_cyclic (\\_w -> ref s)\n0",
+        "def bad :: Arc<ref string>\nfn bad =\n    let s = \"local\"\n    Arc.new_cyclic (\\_w -> ref s)\n0",
+        "def wrap :: ref string -> Rc<ref string>\nfn wrap s = Rc.new_cyclic (\\_w -> s)\nlet escaped = { let local = to_string 42; wrap (ref local) }\n(Rc.get (ref escaped)).length",
+        "def wrap :: ref string -> Arc<ref string>\nfn wrap s = Arc.new_cyclic (\\_w -> s)\nlet escaped = { let local = to_string 42; wrap (ref local) }\n(Arc.get (ref escaped)).length",
+    ] {
+        rejects(source, "E1013");
+    }
+
+    // Mutation and exclusive slicing through Rc / Arc remain rejected.
+    for bad_mut in [
+        "record Rec { x: i64 }\nlet mut r = Rc.new (Rec { x: 1 })\nr.x = 2\n0",
+        "record Rec { x: i64 }\nlet mut r = Arc.new (Rec { x: 1 })\nr.x += 2\n0",
+        "let mut r = Rc.new [1i64, 2]\nr[0] = 9\n0",
+        "let mut r = Arc.new [1i64, 2]\nr[0] += 9\n0",
+        "let mut r = Rc.new [1i64, 2, 3]\nlet _s = ref mut r[0..1]\n0",
+        "record Rec { x: i64 }\nlet mut r = Rc.new (Rec { x: 1 })\nlet _p = ref mut r.x\n0",
+    ] {
+        assert!(
+            analyze_with_edition(bad_mut, Edition::E2028).is_err(),
+            "expected mutation through Rc/Arc to fail:\n{bad_mut}"
+        );
+    }
+}

@@ -395,3 +395,58 @@ export def arc_share_function_return :: i64
 fn arc_share_function_return =
     let f = make_shared 5
     (deref (Arc.get (ref f))) 37 + Arc.strong_count (ref f) * 100
+
+record CyclicSelf { value: i64, self_ref: Rc.Weak<CyclicSelf> }
+record CyclicParent { value: i64, children: Vec<Rc<CyclicChild>> }
+record CyclicChild { tag: i64, parent: Rc.Weak<CyclicParent> }
+record ArcCyclicNode { value: i64, self_ref: Arc.Weak<ArcCyclicNode>, items: [i64] }
+
+export def rc_autoderef_and_cyclic :: own i64 -> i64
+fn rc_autoderef_and_cyclic rounds =
+    let mut churn = 0
+    let mut step = 0
+    while step < rounds do
+        let dropped_weak = Rc.new_cyclic (\_unused -> step + 1)
+        churn = churn + deref (Rc.get (ref dropped_weak)) + Rc.weak_count (ref dropped_weak) * 1000
+        step = step + 1
+    let mut during_init = 0
+    let self_node = Rc.new_cyclic (\weak -> CyclicSelf { value: 7, self_ref: weak })
+    let from_self = match Rc.upgrade (ref self_node.self_ref) with
+        | Maybe.Some strong -> if Rc.ptr_eq (ref strong) (ref self_node) then strong.value else -100
+        | Maybe.None -> -200
+    let root = Rc.new_cyclic (\weak -> {
+        during_init = match Rc.upgrade (ref weak) with | Maybe.Some _ -> 999 | Maybe.None -> 3;
+        let c1 = Rc.new (CyclicChild { tag: 10, parent: weak });
+        let mut kids: Vec<Rc<CyclicChild>> = Vec.empty();
+        Vec.push c1 (ref mut kids);
+        CyclicParent { value: 7, children: kids }
+    })
+    let child_keep = Rc.share (ref root.children[0])
+    let from_child_alive = match Rc.upgrade (ref child_keep.parent) with
+        | Maybe.Some strong -> strong.value
+        | Maybe.None -> -300
+    let weak_before = Rc.weak_count (ref root) + Rc.weak_count (ref self_node)
+    Owned.drop root
+    let after_drop = match Rc.upgrade (ref child_keep.parent) with
+        | Maybe.Some _ -> 500
+        | Maybe.None -> 5
+    churn + during_init * 10000 + from_self * 1000 + from_child_alive * 100 + weak_before * 10 + after_drop
+
+def read_arc_cyclic :: Arc<ArcCyclicNode> -> i64
+fn read_arc_cyclic node =
+    let win = ref node.items[1..<3]
+    let self_val = match Arc.upgrade (ref node.self_ref) with
+        | Maybe.Some strong -> strong.value + strong.items[0] + strong.items.length
+        | Maybe.None -> -1
+    self_val + win[0] + win[1]
+
+export def arc_autoderef_and_cyclic :: i64
+fn arc_autoderef_and_cyclic =
+    let mut during = 0
+    let node = Arc.new_cyclic (\weak -> {
+        during = match Arc.upgrade (ref weak) with | Maybe.Some _ -> 99 | Maybe.None -> 4;
+        ArcCyclicNode { value: 100, self_ref: weak, items: [1, 20, 30, 4] }
+    })
+    let worker_share = Arc.share (ref node)
+    let results = Parallel.init 4 (\_i -> read_arc_cyclic (Arc.share (ref worker_share)))
+    during * 10000 + Array.sum (ref results) + Arc.weak_count (ref node)

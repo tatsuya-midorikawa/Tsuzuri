@@ -2633,6 +2633,9 @@ pub enum Builtin {
     DomainMessage,
     /// `Rc.new :: 'a -> Rc<'a>` moves a value into a new reference-counted block (C10 Phase 2).
     RcNew,
+    /// `Rc.new_cyclic :: (Rc.Weak<'a> -> 'a) -> Rc<'a>` constructs a value given a weak pointer to
+    /// its own block while strong == 0 (A54).
+    RcNewCyclic,
     /// `Rc.share :: ref Rc<'a> -> Rc<'a>` adds a strong pointer to the same block.
     RcShare,
     /// `Rc.get :: ref Rc<'a> -> ref 'a` borrows the shared value.
@@ -2651,6 +2654,7 @@ pub enum Builtin {
     RcPtrEq,
     /// The `Arc` versions, which count with atomic operations.
     ArcNew,
+    ArcNewCyclic,
     ArcShare,
     ArcGet,
     ArcStrongCount,
@@ -3231,7 +3235,9 @@ pub(crate) fn scoped_serial_builtin_callback_params(builtin: Builtin) -> &'stati
         | Builtin::AnchorUpdate
         | Builtin::RoutineWithLockedThread
         | Builtin::ObjcWithAutoreleasePool
-        | Builtin::FixedArrayInit => &[0],
+        | Builtin::FixedArrayInit
+        | Builtin::RcNewCyclic
+        | Builtin::ArcNewCyclic => &[0],
         Builtin::CondWaitWith => &[2, 3],
         _ => &[],
     }

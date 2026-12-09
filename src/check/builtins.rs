@@ -518,6 +518,7 @@ impl Builtin {
         Self::DomainRun,
         Self::DomainMessage,
         Self::RcNew,
+        Self::RcNewCyclic,
         Self::RcShare,
         Self::RcGet,
         Self::RcStrongCount,
@@ -527,6 +528,7 @@ impl Builtin {
         Self::RcUpgrade,
         Self::RcPtrEq,
         Self::ArcNew,
+        Self::ArcNewCyclic,
         Self::ArcShare,
         Self::ArcGet,
         Self::ArcStrongCount,
@@ -1242,6 +1244,7 @@ impl Builtin {
             Self::DomainRun => "Domain.__run",
             Self::DomainMessage => "Domain.__message",
             Self::RcNew => "Rc.new",
+            Self::RcNewCyclic => "Rc.new_cyclic",
             Self::RcShare => "Rc.share",
             Self::RcGet => "Rc.get",
             Self::RcStrongCount => "Rc.strong_count",
@@ -1251,6 +1254,7 @@ impl Builtin {
             Self::RcUpgrade => "Rc.upgrade",
             Self::RcPtrEq => "Rc.ptr_eq",
             Self::ArcNew => "Arc.new",
+            Self::ArcNewCyclic => "Arc.new_cyclic",
             Self::ArcShare => "Arc.share",
             Self::ArcGet => "Arc.get",
             Self::ArcStrongCount => "Arc.strong_count",
@@ -3564,6 +3568,7 @@ impl Builtin {
                 Vec::new(),
             ),
             Self::RcNew
+            | Self::RcNewCyclic
             | Self::RcShare
             | Self::RcGet
             | Self::RcStrongCount
@@ -3573,6 +3578,7 @@ impl Builtin {
             | Self::RcUpgrade
             | Self::RcPtrEq
             | Self::ArcNew
+            | Self::ArcNewCyclic
             | Self::ArcShare
             | Self::ArcGet
             | Self::ArcStrongCount
@@ -3586,6 +3592,14 @@ impl Builtin {
                 let borrowed = || Reference(Box::new(strong()), false);
                 match self.shared_operation() {
                     SharedOperation::New => (vec![a()], strong(), Vec::new()),
+                    SharedOperation::NewCyclic => (
+                        vec![BuiltinType::Function(
+                            vec![BuiltinType::Shared(Box::new(a()), kind.weakened())],
+                            Box::new(a()),
+                        )],
+                        strong(),
+                        Vec::new(),
+                    ),
                     SharedOperation::Share => (vec![borrowed()], strong(), Vec::new()),
                     SharedOperation::Get => (
                         vec![borrowed()],
@@ -3882,6 +3896,7 @@ impl BuiltinType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SharedOperation {
     New,
+    NewCyclic,
     Share,
     Get,
     StrongCount,
@@ -3907,6 +3922,7 @@ impl Builtin {
     pub(crate) fn shared_operation(self) -> SharedOperation {
         match self {
             Self::RcNew | Self::ArcNew => SharedOperation::New,
+            Self::RcNewCyclic | Self::ArcNewCyclic => SharedOperation::NewCyclic,
             Self::RcShare | Self::ArcShare => SharedOperation::Share,
             Self::RcGet | Self::ArcGet => SharedOperation::Get,
             Self::RcStrongCount | Self::ArcStrongCount => SharedOperation::StrongCount,
