@@ -3952,7 +3952,7 @@ entry:\n\
         );
     }
     if let Some(report) = &globals.overflow {
-        output.push_str(&report.runtime(wasm)?);
+        output.push_str(&report.runtime(wasm, globals.memory64)?);
         report.publish();
     }
     // TZ09: a WebAssembly program that spawns runs on the tzroutine runtime of JSPI.
