@@ -8,7 +8,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 測定の手順と過去の結果は [docs/benchmarks.md](../docs/benchmarks.md) にあります。
 
 - 起票: 2026-09-29。調査時点のコミットは `9012e92`。計測機は Apple M1 Max（10 コア）、macOS 27.0、Apple Clang 21.0.0。
-- 状態: `todo`（未着手）／`doing`（実装中）／`done`（完了）／`blocked`（依存待ち・要判断）。
+- 状態: `todo`（未着手）／`doing`（実装中）／`done`（完了）／`blocked`（依存待ち・要判断）／`rejected`（却下。実装せずに閉じ、`_completed/` に置く）。
 - 配置: `done` のチケットは [_completed/](_completed/) へ移し、この一覧のリンクを更新します。
 - ID: **PX** 計測基盤、**PR** 実行速度、**PM** メモリと成果物サイズ、**PB** ビルド速度。
 - 優先度・規模の定義は [_features/README.md](../_features/README.md) と同じです（P0 が最優先、S〜XL）。

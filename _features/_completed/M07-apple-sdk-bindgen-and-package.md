@@ -6,7 +6,7 @@
 | 優先度 | P2（M01・M02・M06・M20 の後に、手書きの宣言を減らす。AppKit のアプリは手書きの宣言でも書けるので P1 にしない） |
 | 規模 | L（Phase 1 だけ。2026-12-04 の方針（Apple の SDK を言語から切り離す）で、旧 Phase 2 の `apple` パッケージはこのリポジトリの範囲から外し、旧 Phase 3 の依存の `extern` を信頼する印は W27 の Phase 3 に寄せた。仕様「Phase の範囲」） |
 | 依存 | [M01](M01-objc-class-types.md), [M02](M02-objc-typed-message-send.md), [M06](M06-extern-data-symbols-and-zutf8string.md), [M20](M20-macos-framework-link-inputs.md), [W17](W17-link-attribute-dllimport.md), ([M03](M03-objc-classes-defined-in-tsuzuri.md)), ([M04](M04-objc-blocks.md)), ([M05](M05-objc-exception-boundary.md)), ([M09](M09-main-thread-dispatch-and-handles.md)), ([M17](M17-macos-min-version-and-weak-import.md)), ([M23](M23-objc-out-parameters-and-weak-references.md)), ([W27](W27-win32-package-from-winmd.md)), ([W36](W36-c-layout-by-value.md))（M20 は Phase 2 の `@link(framework = …)` まで。M06 は Phase 1。M23 は Phase 1 の物体の出力引数の写像だけ） |
-| 後続 | –（[M13](../M13-desktop-os-services-package.md)・[M14](../M14-tls-http-packages.md) は 2026-12-04 の方針で言語から独立したライブラリの計画になり、このリポジトリでは blocked。生成器の利用者ではあるが、このリポジトリの後続ではない） |
+| 後続 | –（[M13](M13-desktop-os-services-package.md)・[M14](M14-tls-http-packages.md) は 2026-12-04 の方針で言語から独立したライブラリの計画になり、このリポジトリでは blocked。生成器の利用者ではあるが、このリポジトリの後続ではない） |
 | 状態 | done（2026-12-05。Phase 1 を実装した。末尾の「実装と検証（2026-12-05）」。仕様との食い違いは D16〜D21（委任で決定）で仕様を改め、`extern class` の `@link` は [M24](M24-link-attribute-on-extern-class.md)、通常の `extern class` の適合の検査の欠落は [G63](G63-plain-extern-class-protocol-conformance-unchecked.md) として起票した） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 2（宣言はすべて手書き。bindgen は AppKit のヘッダーで E2002、objc/runtime.h でも 114 件を省く）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | D-67 の分岐 1（X′）は承認済み（2026-11-26。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22)）で、決定事項の D7 に写した。2026-12-04 に利用者が、D2（名前の規則）・D9（`tsuzuri bindgen --objc` と引数・kind の D-55 の登録）・D14（`@optional` の字句の走査。停止条件 S1 の狭い例外）・D6（生成した宣言に `@trusted` を付けない。W27 と共有）を推奨どおり承認した。これで Phase 1 の全手順に着手できる。同じ日に D8 のうち `namespace = "Apple"` と中身を核の宣言に絞る点が承認され、あわせて「Apple の SDK を言語から切り離す」方針が決まった: Tsuzuri 本体に入れるのは Phase 1 の生成器だけで、旧 Phase 2 の `apple` パッケージは言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外す。D8 はこの方針に書き換えた（リポジトリの名前・置き場・ライセンスは、このリポジトリの承認の対象でなくなった）。分岐 5（2026-11-26）の「std の外」は変わらず、このリポジトリのチケットとして公式パッケージを作る点がこの方針で改められた（GUIDE D-67 の「方針の改訂（2026-12-04）」）。W27 の D3・D5・D9 は W27 自身の決定として残る |
@@ -452,7 +452,7 @@ extern class NSWindow : NSResponder {
 
 ## 他チケットへ提供するインターフェース
 
-- 言語から独立したライブラリ（旧 Phase 2 の `apple`、[M13](../M13-desktop-os-services-package.md)・[M14](../M14-tls-http-packages.md) の計画。2026-12-04 の方針で、どれもこのリポジトリの範囲の外）: 公開の CLI `tsuzuri bindgen --objc` と、生成物の書式（仕様 4・8。名前は D2）。M13 の宣言（NSPasteboard・NSOpenPanel・NSUserDefaults など）も M14 の Network.framework と dispatch の宣言（ObjC のモードでは物体の型になる。現状 11）も、ライブラリの側がこの生成器で作る。このリポジトリはそれらの一覧も生成物も持たない。
+- 言語から独立したライブラリ（旧 Phase 2 の `apple`、[M13](M13-desktop-os-services-package.md)・[M14](M14-tls-http-packages.md) の計画。2026-12-04 の方針で、どれもこのリポジトリの範囲の外）: 公開の CLI `tsuzuri bindgen --objc` と、生成物の書式（仕様 4・8。名前は D2）。M13 の宣言（NSPasteboard・NSOpenPanel・NSUserDefaults など）も M14 の Network.framework と dispatch の宣言（ObjC のモードでは物体の型になる。現状 11）も、ライブラリの側がこの生成器で作る。このリポジトリはそれらの一覧も生成物も持たない。
 - 写像の表の拡張点: M03・M04・M05・M06 の Phase 2・M09 の Phase 2・M17・M23 の Phase 1・W36 の Phase 2 が M07 より後に入るときは、その PR で `src/bindgen_objc.rs` の写像の行を有効にし、`tests/bindgen_objc.rs` に期待を足す（`generated_modules_type_check` が食い違いを見つける）。
 - `tsuzuri::bindgen_objc` の模型は写像を持たず、将来の iOS・Mac Catalyst の生成（対象外）が再利用できる形にする。
 

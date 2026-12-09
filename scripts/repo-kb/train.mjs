@@ -331,7 +331,8 @@ export function planTrain(kb, {
             skipped.push({ id: ticket.id, reason: 'windows' });
             continue;
         }
-        const unmetDeps = ticket.deps.filter(d => !d.weak && !byId.get(d.id)?.completed).map(d => d.id);
+        const met = dep => dep?.completed && dep.state !== 'rejected';
+        const unmetDeps = ticket.deps.filter(d => !d.weak && !met(byId.get(d.id))).map(d => d.id);
         if (unmetDeps.length) {
             skipped.push({ id: ticket.id, reason: `unmet_deps:${unmetDeps.join(',')}` });
             continue;
