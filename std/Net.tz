@@ -683,9 +683,9 @@ fn send_file_on op handle file offset count timeout =
 /// pieces and sent, with the same result. The file is read at `offset` whatever the position of `file` is, and
 /// that position does not move, so several tzroutines can send parts of one handle at the same time. A negative
 /// `offset` or `count` is `InvalidInput`, and so is a handle that is closed or was not opened with `Read`. The
-/// timeout is for the whole call, and a failure part way does not say how much was sent: close the stream after
-/// a timeout (on Windows the cancelled request has aborted the connection, and a later send is an error). Runs
-/// directly like `write_slice`.
+/// timeout is for the whole call as in `write` (it ends a wait for the socket, not a read of the file), and a
+/// failure part way does not say how much was sent: close the stream after a timeout (on Windows the cancelled
+/// request has aborted the connection, and a later send is an error). Runs directly like `write_slice`.
 ///
 /// ```tsuzuri
 /// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
