@@ -323,6 +323,9 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
                     pattern_depth = pattern_depth.max(pattern.depth);
                 }
                 values.push(&mut binding.value);
+                if let Some(let_else) = &mut binding.else_branch {
+                    values.push(&mut let_else.body);
+                }
             }
             values.push(result.as_mut());
             values
@@ -454,6 +457,9 @@ fn expand_block(
                 if let Some((pattern, _)) = binding.pattern.as_deref_mut() {
                     expand_pattern(pattern, names, module)?;
                 }
+                if let Some(let_else) = &mut binding.else_branch {
+                    expand(&mut let_else.body, names, module)?;
+                }
                 &mut binding.value
             }
             ComputationStatementKind::LetAnd(bindings) => {
@@ -462,6 +468,9 @@ fn expand_block(
                         expand_pattern(pattern, names, module)?;
                     }
                     expand(&mut binding.value, names, module)?;
+                    if let Some(let_else) = &mut binding.else_branch {
+                        expand(&mut let_else.body, names, module)?;
+                    }
                 }
                 depth = depth.max(statement.depth());
                 continue;
@@ -689,6 +698,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                         recursion: Recursion::None,
                         annotation: None,
                         value: binding.value.clone(),
+                        else_branch: None,
                     });
                 }
                 for (slot, binding) in group.iter().enumerate() {
@@ -709,6 +719,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                         recursion: Recursion::None,
                         annotation: None,
                         value: io_direct_run(&source)?,
+                        else_branch: None,
                     });
                 }
                 for (slot, binding) in group.iter().enumerate() {
@@ -733,6 +744,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", span)),
                     value: io_direct_run(value)?,
+                    else_branch: None,
                 });
                 continue;
             }
@@ -745,6 +757,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", span)),
                     value: value.clone(),
+                    else_branch: None,
                 });
                 continue;
             }
@@ -895,6 +908,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                 recursion: Recursion::None,
                 annotation: Some(annotation("unit", span)),
                 value,
+                else_branch: None,
             });
         } else {
             result = Some(value);
@@ -999,6 +1013,7 @@ impl Lowering<'_> {
                         recursion: Recursion::None,
                         annotation: Some(annotation("unit", span)),
                         value: value.clone(),
+                        else_branch: None,
                     });
                     continue;
                 }
@@ -1027,6 +1042,7 @@ impl Lowering<'_> {
                         recursion: Recursion::None,
                         annotation: Some(annotation("unit", span)),
                         value: value.clone(),
+                        else_branch: None,
                     };
                     let continuation = self.continuation(&binding, tail, span)?;
                     result = Some(self.call("Bind", vec![value.clone(), continuation], span)?);
@@ -1137,6 +1153,7 @@ impl Lowering<'_> {
                             recursion: Recursion::None,
                             annotation: Some(annotation("bool", condition.span)),
                             value: condition.clone(),
+                            else_branch: None,
                         }],
                         make(ExprKind::Name(name), condition.span, 1)?,
                         condition.span,
@@ -1215,6 +1232,7 @@ impl Lowering<'_> {
                             recursion: Recursion::Rec,
                             annotation: None,
                             value: loop_fn,
+                            else_branch: None,
                         }],
                         step_call,
                         span,
@@ -1307,6 +1325,7 @@ impl Lowering<'_> {
                 recursion: Recursion::None,
                 annotation: None,
                 value: binding.value.clone(),
+                else_branch: None,
             });
             sources.push(make(ExprKind::Name(name), binding.value.span, 1)?);
         }
@@ -1422,6 +1441,7 @@ impl Lowering<'_> {
                 recursion: binding.recursion,
                 annotation: binding.annotation.clone(),
                 value,
+                else_branch: binding.else_branch.clone(),
             }],
             body,
             span,
@@ -1440,6 +1460,7 @@ impl Lowering<'_> {
                 recursion: Recursion::None,
                 annotation: Some(annotation("unit", span)),
                 value: make(ExprKind::Unit, span, 1)?,
+                else_branch: None,
             },
             body,
             span,
@@ -1496,7 +1517,7 @@ fn block(bindings: Vec<Binding>, result: Expr, span: Span) -> Result<Expr, Diagn
     }
     let depth = bindings
         .iter()
-        .map(|binding| binding.value.depth)
+        .map(Binding::depth)
         .max()
         .unwrap_or(0)
         .max(result.depth)
@@ -1749,6 +1770,7 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                         recursion: Recursion::None,
                         annotation: Some(annotation("unit", span)),
                         value,
+                        else_branch: None,
                     });
                     continue;
                 }
@@ -1802,6 +1824,7 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                 recursion: Recursion::None,
                 annotation: Some(annotation("unit", span)),
                 value,
+                else_branch: None,
             });
         } else {
             result = Some(value);
@@ -2235,6 +2258,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", span)),
                     value: value.clone(),
+                    else_branch: None,
                 },
                 ComputationStatementKind::If(..)
                 | ComputationStatementKind::IfLet(..)
@@ -2248,6 +2272,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", span)),
                     value: direct_control(statement)?.unwrap(),
+                    else_branch: None,
                 },
                 _ => unreachable!("is_plain_direct_block verified plain statements"),
             });
@@ -2270,23 +2295,7 @@ impl Checker<'_> {
                 tail_span,
                 tail_depth + 1,
             )?;
-            let binding = &bindings[split];
-            let (pattern, origin) = binding.pattern.as_ref().unwrap().as_ref();
-            let annotation = self.binding_annotation(binding)?;
-            let value = self.expression(&binding.value, annotation.as_ref())?;
-            let matched = self.match_value_with_soft(
-                value,
-                &[MatchArm {
-                    pattern: pattern.clone(),
-                    guard: None,
-                    body: rest,
-                    span: pattern.span,
-                }],
-                expected,
-                pattern.span,
-                Some(*origin),
-                None,
-            )?;
+            let matched = self.lower_pattern_binding(&bindings[split], rest, expected, None)?;
             return Ok(typed_block(prefix, matched, body_span));
         }
         prefix.extend(self.block_bindings(&bindings, None)?);
@@ -2376,6 +2385,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", statement.span)),
                     value: value.clone(),
+                    else_branch: None,
                 },
                 _ if direct_controls => match direct_control(statement)? {
                     Some(value) => Binding {
@@ -2386,6 +2396,7 @@ impl Checker<'_> {
                         recursion: Recursion::None,
                         annotation: Some(annotation("unit", statement.span)),
                         value,
+                        else_branch: None,
                     },
                     None => break,
                 },
@@ -2615,6 +2626,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", statement.span)),
                     value: value.clone(),
+                    else_branch: None,
                 },
                 _ => break,
             });
@@ -2697,6 +2709,7 @@ impl Checker<'_> {
                 recursion: Recursion::None,
                 annotation: Some(annotation("unit", first.span)),
                 value: value.clone(),
+                else_branch: None,
             },
             ComputationStatementKind::Match(value, _) => Binding {
                 name: ident("$computation_match", first.span),
@@ -2706,6 +2719,7 @@ impl Checker<'_> {
                 recursion: Recursion::None,
                 annotation: None,
                 value: (**value).clone(),
+                else_branch: None,
             },
             _ => unreachable!(),
         };
@@ -2767,6 +2781,7 @@ impl Checker<'_> {
                                 recursion: Recursion::None,
                                 annotation: None,
                                 value: binding.value.clone(),
+                                else_branch: None,
                             },
                             true,
                         ),
@@ -2905,6 +2920,7 @@ impl Checker<'_> {
                     recursion: Recursion::None,
                     annotation: None,
                     value: binding.value.clone(),
+                    else_branch: None,
                 });
             }
             let returned = make(

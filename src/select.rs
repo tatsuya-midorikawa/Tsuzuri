@@ -173,6 +173,7 @@ impl Checker<'_> {
                                     span: name.span,
                                     depth: 1,
                                 },
+                                else_branch: None,
                             }],
                             result: Box::new(arm.body.clone()),
                         },

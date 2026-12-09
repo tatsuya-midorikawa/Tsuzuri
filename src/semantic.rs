@@ -1624,6 +1624,13 @@ fn type_tests<'e>(expression: &'e Expr, found: &mut Vec<&'e TypeExpr>) {
                 pattern_type_tests(&arm.pattern, found);
             }
         }
+        ExprKind::Block { bindings, .. } => {
+            for binding in bindings {
+                if let Some((pattern, _)) = binding.pattern.as_deref() {
+                    pattern_type_tests(pattern, found);
+                }
+            }
+        }
         ExprKind::For { pattern, .. } => pattern_type_tests(pattern, found),
         ExprKind::IfLet(if_let) => pattern_type_tests(&if_let.pattern, found),
         ExprKind::WhileLet(while_let) => pattern_type_tests(&while_let.pattern, found),
@@ -1664,7 +1671,19 @@ fn computation_type_tests<'e>(block: &'e ComputationBlock, found: &mut Vec<&'e T
                 pattern_type_tests(&while_let.pattern, found);
                 computation_type_tests(&while_let.body, found);
             }
-            Let(..) | LetAnd(_) | Do(_) | Operation(..) | Expression(_) => {}
+            Let(binding, _) => {
+                if let Some((pattern, _)) = binding.pattern.as_deref() {
+                    pattern_type_tests(pattern, found);
+                }
+            }
+            LetAnd(bindings) => {
+                for binding in bindings {
+                    if let Some((pattern, _)) = binding.pattern.as_deref() {
+                        pattern_type_tests(pattern, found);
+                    }
+                }
+            }
+            Do(_) | Operation(..) | Expression(_) => {}
         }
     }
 }

@@ -775,6 +775,9 @@ impl TypeReferences<'_> {
                         self.ty(ty);
                     }
                     self.expression(&binding.value);
+                    if let Some(let_else) = &binding.else_branch {
+                        self.expression(&let_else.body);
+                    }
                 }
                 self.expression(result);
             }
@@ -1027,6 +1030,9 @@ impl TypeReferences<'_> {
                             self.ty(ty);
                         }
                         self.expression(&binding.value);
+                        if let Some(let_else) = &binding.else_branch {
+                            self.expression(&let_else.body);
+                        }
                     }
                 }
                 Match(value, arms) => {
@@ -1047,6 +1053,9 @@ impl TypeReferences<'_> {
                         self.ty(ty);
                     }
                     self.expression(&binding.value);
+                    if let Some(let_else) = &binding.else_branch {
+                        self.expression(&let_else.body);
+                    }
                 }
                 Do(value) | Operation(_, value) | Expression(value) => self.expression(value),
                 If(condition, yes, no) => {

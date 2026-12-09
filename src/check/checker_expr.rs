@@ -941,6 +941,43 @@ impl<'a> Checker<'a> {
         };
         let checked = self.block_bindings(&bindings[..split], None)?;
         let binding = &bindings[split];
+        let rest = if split + 1 == bindings.len() {
+            result.clone()
+        } else {
+            let tail_depth = bindings[split + 1..]
+                .iter()
+                .map(Binding::depth)
+                .max()
+                .unwrap_or(0)
+                .max(result.depth)
+                + 1;
+            Expr {
+                kind: ExprKind::Block {
+                    bindings: bindings[split + 1..].to_vec(),
+                    result: Box::new(result.clone()),
+                },
+                span: bindings[split + 1].name.span.through(result.span),
+                depth: tail_depth,
+            }
+        };
+        let matched = self.lower_pattern_binding(binding, rest, expected, soft)?;
+        let ty = matched.ty.clone();
+        Ok((
+            TypedExprKind::Block {
+                bindings: checked,
+                result: Box::new(matched),
+            },
+            ty,
+        ))
+    }
+
+    pub(crate) fn lower_pattern_binding(
+        &mut self,
+        binding: &Binding,
+        rest: Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
         let (pattern, origin) = binding.pattern.as_ref().unwrap().as_ref();
         let annotation = self.binding_annotation(binding)?;
         let from = self.recovered.len();
@@ -954,7 +991,11 @@ impl<'a> Checker<'a> {
         if self.recovered.len() > from {
             self.annotation_because(binding, annotation.as_ref(), from, None);
         }
-        if *origin == MatchOrigin::LetDestructuring && self.names.warning_options.shadowing {
+        if matches!(
+            *origin,
+            MatchOrigin::LetDestructuring | MatchOrigin::LetElse
+        ) && self.names.warning_options.shadowing
+        {
             let mut bound = Vec::new();
             pattern.bound_names(&mut bound);
             for ident in bound {
@@ -976,39 +1017,42 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let rest = if split + 1 == bindings.len() {
-            result.clone()
+        let rest_span = rest.span;
+        let (arms, match_span) = if let Some(let_else) = &binding.else_branch {
+            let fallback_span = let_else.body.span;
+            (
+                vec![
+                    MatchArm {
+                        pattern: pattern.clone(),
+                        guard: None,
+                        body: rest,
+                        span: pattern.span.through(rest_span),
+                    },
+                    MatchArm {
+                        pattern: Pattern {
+                            kind: PatternKind::Wildcard,
+                            span: fallback_span,
+                            depth: 1,
+                        },
+                        guard: None,
+                        body: let_else.body.clone(),
+                        span: fallback_span,
+                    },
+                ],
+                let_else.let_span.through(rest_span),
+            )
         } else {
-            Expr {
-                kind: ExprKind::Block {
-                    bindings: bindings[split + 1..].to_vec(),
-                    result: Box::new(result.clone()),
-                },
-                span: bindings[split + 1].name.span.through(result.span),
-                depth: result.depth + 1,
-            }
+            (
+                vec![MatchArm {
+                    pattern: pattern.clone(),
+                    guard: None,
+                    body: rest,
+                    span: pattern.span,
+                }],
+                pattern.span,
+            )
         };
-        let matched = self.match_value_with_soft(
-            value,
-            &[MatchArm {
-                pattern: pattern.clone(),
-                guard: None,
-                body: rest,
-                span: pattern.span,
-            }],
-            expected,
-            pattern.span,
-            Some(*origin),
-            soft,
-        )?;
-        let ty = matched.ty.clone();
-        Ok((
-            TypedExprKind::Block {
-                bindings: checked,
-                result: Box::new(matched),
-            },
-            ty,
-        ))
+        self.match_value_with_soft(value, &arms, expected, match_span, Some(*origin), soft)
     }
 
     /// Checks the bindings of a block in order, a `let rec` group (B09) as one. It is a function

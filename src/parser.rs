@@ -370,6 +370,9 @@ struct Parser<'a> {
     nesting: usize,
     /// Inside the block of a `tzroutine { }` (TZ02): as in a computation block, a newline ends a `let`.
     in_routine: bool,
+    /// Directly at the top level of `Program::entry` (outside any nested block or body), where
+    /// `let ... else` is rejected (B15).
+    in_entry_root: bool,
     stop_at_arm: bool,
     stop_at_arrow: bool,
     active_patterns: BTreeMap<String, ActivePattern>,
@@ -417,6 +420,15 @@ struct Parser<'a> {
     pending_window_borrows: Vec<(Span, bool)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BindingHead {
+    Let,
+    LetBang,
+    Use,
+    And,
+    Where,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct DelimitedFlags {
     pub(super) stop_at_arm: bool,
@@ -457,6 +469,7 @@ impl<'a> Parser<'a> {
             previous_end: 0,
             nesting: 0,
             in_routine: false,
+            in_entry_root: false,
             stop_at_arm: false,
             stop_at_arrow: false,
             active_patterns: BTreeMap::new(),
@@ -510,6 +523,7 @@ impl<'a> Parser<'a> {
             previous_end: self.previous_end,
             nesting: self.nesting,
             in_routine: self.in_routine,
+            in_entry_root: self.in_entry_root,
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             active_patterns: BTreeMap::new(),
@@ -1827,6 +1841,7 @@ impl Parser<'_> {
         self.previous_end = self.tokens[self.position.saturating_sub(1)].span.end;
         self.nesting = 0;
         self.in_routine = false;
+        self.in_entry_root = false;
         self.stop_at_arm = false;
         self.stop_at_arrow = false;
         self.pattern_type_arrow = false;
@@ -4126,6 +4141,7 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.expect(&TokenKind::LeftBrace, "'{'")?.span;
         let outer = self.enter_delimited();
+        let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
         let result = if self.implicit_computation_ahead(None) {
             let mut body = self.implicit_computation(None, false)?;
             let end = self.expect(&TokenKind::RightBrace, "'}' after the computation")?;
@@ -4154,6 +4170,7 @@ impl Parser<'_> {
                 Err(err) => Err(err),
             }
         };
+        self.in_entry_root = outer_entry;
         self.leave_delimited(outer);
         self.nesting -= 1;
         result
@@ -4172,17 +4189,17 @@ impl Parser<'_> {
             if first.is_none() && (member || self.eat(&TokenKind::Let)) {
                 let mut binding = self.binding(self.in_routine, false, member, checked)?;
                 if checked {
-                    binding.value = self.checked(binding.value)?;
+                    self.wrap_checked_binding(&mut binding)?;
                 }
-                depth = depth.max(binding.value.depth);
+                depth = depth.max(binding.depth());
                 bindings.push(binding);
             } else if first.is_none() && self.use_binding_ahead() {
                 self.take();
                 let mut binding = self.binding(self.in_routine, true, false, false)?;
                 if checked {
-                    binding.value = self.checked(binding.value)?;
+                    self.wrap_checked_binding(&mut binding)?;
                 }
-                depth = depth.max(binding.value.depth);
+                depth = depth.max(binding.depth());
                 bindings.push(binding);
             } else if checked
                 && (self.at(&TokenKind::Do)
@@ -4240,6 +4257,7 @@ impl Parser<'_> {
                     recursion: Recursion::None,
                     annotation: None,
                     value,
+                    else_branch: None,
                 });
             }
         };
@@ -4361,6 +4379,7 @@ impl Parser<'_> {
         if member {
             return self.recursive_member(top_level, checked);
         }
+        let head_span = self.tokens[self.position - 1].span;
         if self.eat(&TokenKind::Bang) {
             return Err(self.error_of(
                 DiagnosticKind::UseBangOutsideComputation,
@@ -4372,9 +4391,9 @@ impl Parser<'_> {
             ));
         }
         let binding = if using {
-            self.use_binding_value(top_level)?
+            self.use_binding_value(top_level, head_span)?
         } else {
-            self.binding_value(top_level)?
+            self.binding_value(top_level, head_span, BindingHead::Let)?
         };
         if checked && binding.recursion != Recursion::None {
             return self.rec_error_of(
@@ -4387,14 +4406,19 @@ impl Parser<'_> {
         Ok(binding)
     }
 
-    /// `[rec] [mut] name [: type] = value` after `let`.
-    fn binding_value(&mut self, stop_at_newline: bool) -> Result<Binding, Diagnostic> {
+    /// `[rec] [mut] name [: type] = value [else diverging]` after `let`.
+    pub(super) fn binding_value(
+        &mut self,
+        stop_at_newline: bool,
+        head_span: Span,
+        head: BindingHead,
+    ) -> Result<Binding, Diagnostic> {
         let recursion = if self.eat(&TokenKind::Rec) {
             Recursion::Rec
         } else {
             Recursion::None
         };
-        self.binding_rest(stop_at_newline, recursion)
+        self.binding_rest(stop_at_newline, recursion, head_span, head)
     }
 
     fn can_start_pattern(&self) -> bool {
@@ -4410,6 +4434,7 @@ impl Parser<'_> {
             | TokenKind::Integer(_)
             | TokenKind::Float(_)
             | TokenKind::String(_)
+            | TokenKind::ByteString(_)
             | TokenKind::Char(_)
             | TokenKind::Utf8Char(_) => true,
             TokenKind::Colon => self.type_test_at(self.position),
@@ -4422,6 +4447,8 @@ impl Parser<'_> {
         &mut self,
         stop_at_newline: bool,
         recursion: Recursion,
+        head_span: Span,
+        head: BindingHead,
     ) -> Result<Binding, Diagnostic> {
         if recursion != Recursion::None && self.at(&TokenKind::Mut) {
             return self.rec_error_of(DiagnosticKind::MutableLetRec, REC_MUTABLE, None);
@@ -4437,7 +4464,7 @@ impl Parser<'_> {
                 self.tokens.get(self.position + 1).map(|token| &token.kind),
                 Some(TokenKind::Colon | TokenKind::Equal)
             );
-        let (name, pattern) =
+        let (mut name, mut pattern) =
             if recursion != Recursion::None || mutable || simple_ident || !self.can_start_pattern()
             {
                 (self.ident()?, None)
@@ -4473,6 +4500,74 @@ impl Parser<'_> {
         };
         self.expect(&TokenKind::Equal, "'=' in the binding")?;
         let value = self.expression_inner(0, true, stop_at_newline)?;
+        let has_else = self.at(&TokenKind::Else)
+            && (!stop_at_newline
+                || !self.newline_before_current()
+                || self.column(self.current().span) >= self.column(head_span));
+        let else_branch = if has_else {
+            if self.in_entry_root {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'let ... else' is only allowed inside a block, not at the top level",
+                ));
+            }
+            if head == BindingHead::Where {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'where' bindings cannot have an 'else' branch",
+                ));
+            }
+            if head == BindingHead::Use {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'use' bindings cannot have an 'else' branch",
+                ));
+            }
+            if head == BindingHead::LetBang {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'let!' bindings cannot have an 'else' branch; use 'let <pattern> = ... else ...' on an unwrapped value",
+                ));
+            }
+            if recursion != Recursion::None || head == BindingHead::And {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'let ... else' cannot be combined with 'rec' or 'and'",
+                ));
+            }
+            if mutable {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBindingEnd,
+                    "'let ... else' bindings cannot be 'mut'; bind with 'let' and introduce a 'let mut' local afterwards",
+                ));
+            }
+            let else_span = self.take().span;
+            let body = self.let_else_body(head_span, else_span, stop_at_newline)?;
+            match &mut pattern {
+                Some(pair) => pair.1 = MatchOrigin::LetElse,
+                None => {
+                    let span = name.span;
+                    let kind = if name.text == "_" || name.text == "otherwise" {
+                        PatternKind::Wildcard
+                    } else {
+                        PatternKind::Binding(name.clone())
+                    };
+                    let pat = self.make_pattern(kind, span, 1)?;
+                    name = Ident {
+                        text: format!("$let{}", span.start),
+                        span,
+                        provenance: Provenance::Generated,
+                    };
+                    pattern = Some(Box::new((pat, MatchOrigin::LetElse)));
+                }
+            }
+            Some(Box::new(LetElse {
+                let_span: head_span,
+                body,
+            }))
+        } else {
+            None
+        };
         if recursion != Recursion::None && !matches!(value.kind, ExprKind::Lambda(..)) {
             return self.rec_error_of(
                 DiagnosticKind::LetRecNeedsLambda,
@@ -4488,7 +4583,74 @@ impl Parser<'_> {
             recursion,
             annotation,
             value,
+            else_branch,
         })
+    }
+
+    fn let_else_body(
+        &mut self,
+        let_span: Span,
+        else_span: Span,
+        stop_at_newline: bool,
+    ) -> Result<Expr, Diagnostic> {
+        if self.at(&TokenKind::LeftBrace) {
+            return self.block();
+        }
+        if stop_at_newline && self.newline_before_current() {
+            let body_indent = self.column(self.current().span);
+            if body_indent <= self.column(let_span) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ExpectedBodyExpression,
+                    "expected an indented expression or '{ ... }' after 'else'",
+                    else_span,
+                ));
+            }
+            let start = self.position;
+            let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+            let body = self.layout_block(body_indent);
+            self.in_entry_root = outer_entry;
+            let body = body?;
+            if self.position == start {
+                return Err(self.error_of(
+                    DiagnosticKind::ExpectedBodyExpression,
+                    "expected a body expression after 'else'",
+                ));
+            }
+            return Ok(body);
+        }
+        if stop_at_newline
+            && self.implicit_computation_ahead(Some(self.column(self.current().span)))
+        {
+            let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+            let body = self.implicit_computation(Some(self.column(self.current().span)), true);
+            self.in_entry_root = outer_entry;
+            return body;
+        }
+        self.expression_inner(0, true, stop_at_newline)
+    }
+
+    pub(super) fn wrap_checked_binding(&self, binding: &mut Binding) -> Result<(), Diagnostic> {
+        let value = std::mem::replace(
+            &mut binding.value,
+            Expr {
+                kind: ExprKind::Unit,
+                span: binding.name.span,
+                depth: 1,
+            },
+        );
+        binding.value = self.checked(value)?;
+        if let Some(let_else) = &mut binding.else_branch {
+            let body = std::mem::replace(
+                &mut let_else.body,
+                Expr {
+                    kind: ExprKind::Unit,
+                    span: let_else.let_span,
+                    depth: 1,
+                },
+            );
+            let_else.body = self.checked(body)?;
+        }
+        Ok(())
     }
 
     /// `and name = \x -> ...`, a member of the `let rec` group before it (B09).
@@ -4496,8 +4658,8 @@ impl Parser<'_> {
         if checked {
             return self.rec_error_of(DiagnosticKind::CheckedLetRec, CHECKED_LET_REC, None);
         }
-        self.expect(&TokenKind::And, "'and'")?;
-        let binding = self.binding_rest(top_level, Recursion::And)?;
+        let and_span = self.expect(&TokenKind::And, "'and'")?.span;
+        let binding = self.binding_rest(top_level, Recursion::And, and_span, BindingHead::And)?;
         self.binding_end(top_level)?;
         Ok(binding)
     }
@@ -4518,14 +4680,18 @@ impl Parser<'_> {
     }
 
     /// A `let` binding after `use`, which cannot be mutable.
-    fn use_binding_value(&mut self, stop_at_newline: bool) -> Result<Binding, Diagnostic> {
+    fn use_binding_value(
+        &mut self,
+        stop_at_newline: bool,
+        head_span: Span,
+    ) -> Result<Binding, Diagnostic> {
         if self.at(&TokenKind::Mut) {
             return Err(self.error_of(
                 DiagnosticKind::MutableUseBinding,
                 "a use binding cannot be mutable; bind the value with 'let mut' instead",
             ));
         }
-        let mut binding = self.binding_value(stop_at_newline)?;
+        let mut binding = self.binding_value(stop_at_newline, head_span, BindingHead::Use)?;
         binding.using = true;
         Ok(binding)
     }
@@ -4579,7 +4745,10 @@ impl Parser<'_> {
     }
 
     fn entry(&mut self) -> Result<Expr, Diagnostic> {
-        let result = self.layout_block(0)?;
+        let outer = std::mem::replace(&mut self.in_entry_root, true);
+        let result = self.layout_block(0);
+        self.in_entry_root = outer;
+        let result = result?;
         self.expect(
             &TokenKind::End,
             "the end of the file; declarations must precede the entry-point code",
@@ -4756,12 +4925,14 @@ impl Parser<'_> {
         self.enter()?;
         let start = self.expect(&TokenKind::LeftBrace, "'{'")?.span;
         let outer = self.enter_delimited();
+        let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
         let res = (|| -> Result<ComputationBlock, Diagnostic> {
             let mut body = self.computation_sequence(None, false)?;
             let end = self.expect(&TokenKind::RightBrace, "'}' after the computation")?;
             body.span = start.through(end.span);
             Ok(body)
         })();
+        self.in_entry_root = outer_entry;
         self.leave_delimited(outer);
         self.nesting -= 1;
         res
@@ -4773,7 +4944,10 @@ impl Parser<'_> {
         }
         self.enter()?;
         let single = !self.newline_before_current();
-        let body = self.computation_sequence(Some(self.column(self.current().span)), single)?;
+        let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+        let body = self.computation_sequence(Some(self.column(self.current().span)), single);
+        self.in_entry_root = outer_entry;
+        let body = body?;
         self.nesting -= 1;
         if body.statements.is_empty() {
             return Err(self.error_of(
@@ -4904,10 +5078,23 @@ impl Parser<'_> {
             );
         }
         let mut values: Vec<&mut Expr> = match &mut statement.kind {
-            ComputationStatementKind::Let(binding, _) => vec![&mut binding.value],
+            ComputationStatementKind::Let(binding, _) => {
+                let mut exprs = vec![&mut binding.value];
+                if let Some(let_else) = &mut binding.else_branch {
+                    exprs.push(&mut let_else.body);
+                }
+                exprs
+            }
             ComputationStatementKind::LetAnd(bindings) => bindings
                 .iter_mut()
-                .map(|binding| &mut binding.value)
+                .flat_map(|binding| {
+                    let value = std::iter::once(&mut binding.value);
+                    let else_body = binding
+                        .else_branch
+                        .as_deref_mut()
+                        .map(|let_else| &mut let_else.body);
+                    value.chain(else_body)
+                })
                 .collect(),
             ComputationStatementKind::Do(value)
             | ComputationStatementKind::Operation(_, value)
@@ -4973,6 +5160,7 @@ impl Parser<'_> {
                 recursion: Recursion::None,
                 annotation: None,
                 value,
+                else_branch: None,
             },
             true,
         ))
@@ -4989,8 +5177,8 @@ impl Parser<'_> {
         if !after_rec {
             return self.rec_error_of(DiagnosticKind::StrayAndMember, STRAY_MEMBER, None);
         }
-        self.take();
-        let binding = self.binding_rest(true, Recursion::And)?;
+        let and_span = self.take().span;
+        let binding = self.binding_rest(true, Recursion::And, and_span, BindingHead::And)?;
         Ok(ComputationStatement {
             kind: ComputationStatementKind::Let(binding, false),
             span: start.through(self.tokens[self.position - 1].span),
@@ -5009,9 +5197,9 @@ impl Parser<'_> {
         }
         let start = self.current().span;
         if self.use_binding_ahead() {
-            self.take();
+            let use_span = self.take().span;
             let bind = self.eat(&TokenKind::Bang);
-            let binding = self.use_binding_value(true)?;
+            let binding = self.use_binding_value(true, use_span)?;
             if bind && self.at(&TokenKind::And) {
                 return Err(self.error_of(DiagnosticKind::UseBangInAndGroup,
                     "'use!' cannot start an and! group; bind the sources with let! and use them afterwards",
@@ -5039,7 +5227,7 @@ impl Parser<'_> {
         }
         let mut do_keyword = false;
         let kind = if self.eat(&TokenKind::Let) {
-            self.computation_binding()?
+            self.computation_binding(start)?
         } else if self.eat(&TokenKind::Do) {
             if self.eat(&TokenKind::Bang) {
                 self.do_statement()?
@@ -5089,12 +5277,20 @@ impl Parser<'_> {
         })
     }
 
-    fn computation_binding(&mut self) -> Result<ComputationStatementKind, Diagnostic> {
+    fn computation_binding(
+        &mut self,
+        let_span: Span,
+    ) -> Result<ComputationStatementKind, Diagnostic> {
         let bind = self.eat(&TokenKind::Bang);
         if bind && self.at(&TokenKind::Rec) {
             return self.rec_error_of(DiagnosticKind::RecursiveLetBang, LET_BANG_REC, None);
         }
-        let mut binding = self.binding_value(true)?;
+        let head = if bind {
+            BindingHead::LetBang
+        } else {
+            BindingHead::Let
+        };
+        let mut binding = self.binding_value(true, let_span, head)?;
         if bind && let Some(pair) = &mut binding.pattern {
             pair.1 = MatchOrigin::ComputationDestructuring;
         }
@@ -5106,11 +5302,12 @@ impl Parser<'_> {
         let mut names: BTreeSet<String> = bound.into_iter().map(|ident| ident.text).collect();
         let mut bindings = vec![binding];
         while self.eat(&TokenKind::And) {
+            let and_span = self.tokens[self.position - 1].span;
             self.expect(&TokenKind::Bang, "'!' after and in a binding group")?;
             if self.at(&TokenKind::Rec) {
                 return self.rec_error_of(DiagnosticKind::RecursiveLetBang, LET_BANG_REC, None);
             }
-            let mut binding = self.binding_value(true)?;
+            let mut binding = self.binding_value(true, and_span, BindingHead::LetBang)?;
             if let Some(pair) = &mut binding.pattern {
                 pair.1 = MatchOrigin::ComputationDestructuring;
             }
@@ -5583,6 +5780,7 @@ impl Parser<'_> {
             recursion: Recursion::None,
             annotation: None,
             value,
+            else_branch: None,
         };
         self.make(
             ExprKind::Block {
@@ -7765,13 +7963,16 @@ impl Parser<'_> {
         stop_at_newline: bool,
     ) -> Result<Expr, Diagnostic> {
         let outer = self.in_routine;
+        let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
         self.in_routine = false;
         let body = if self.implicit_computation_ahead(Some(self.column(self.current().span))) {
-            self.body_expression()?
+            self.body_expression()
         } else {
-            self.expression_inner(0, true, stop_at_newline)?
+            self.expression_inner(0, true, stop_at_newline)
         };
         self.in_routine = outer;
+        self.in_entry_root = outer_entry;
+        let body = body?;
         self.record_legacy_lambda(&name, arrow, &body);
         let span = name.span.through(body.span);
         let depth = body.depth + 1;
@@ -7866,6 +8067,7 @@ impl Parser<'_> {
             recursion: Recursion::None,
             annotation: Some(annotation),
             value: self.make(ExprKind::Array(Vec::new()), span, 1)?,
+            else_branch: None,
         };
         let result = self.make(ExprKind::Name(name), span, 1)?;
         self.make(

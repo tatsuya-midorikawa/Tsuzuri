@@ -386,30 +386,35 @@ impl Parser<'_> {
     }
 
     pub(super) fn body_expression(&mut self) -> Result<Expr, Diagnostic> {
-        // A21: a nested lambda (`\a -> \b ->`) passes the site on to the innermost body.
-        if self.contract_site == Some(self.position) && !self.at(&TokenKind::Backslash) {
-            self.contract_site = None;
-            if self.contract_ahead() {
-                self.site_contracts = self.contract_clauses()?;
+        let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+        let result = (|| {
+            // A21: a nested lambda (`\a -> \b ->`) passes the site on to the innermost body.
+            if self.contract_site == Some(self.position) && !self.at(&TokenKind::Backslash) {
+                self.contract_site = None;
+                if self.contract_ahead() {
+                    self.site_contracts = self.contract_clauses()?;
+                }
             }
-        }
-        if self.at(&TokenKind::LeftBrace) {
-            self.block()
-        } else if self.newline_before_current() {
-            let start = self.position;
-            let body = self.layout_block(self.column(self.current().span))?;
-            if self.position == start {
-                return Err(self.error_of(
-                    DiagnosticKind::ExpectedBodyExpression,
-                    "expected a body expression",
-                ));
+            if self.at(&TokenKind::LeftBrace) {
+                self.block()
+            } else if self.newline_before_current() {
+                let start = self.position;
+                let body = self.layout_block(self.column(self.current().span))?;
+                if self.position == start {
+                    return Err(self.error_of(
+                        DiagnosticKind::ExpectedBodyExpression,
+                        "expected a body expression",
+                    ));
+                }
+                Ok(body)
+            } else if self.implicit_computation_ahead(Some(self.column(self.current().span))) {
+                self.implicit_computation(Some(self.column(self.current().span)), true)
+            } else {
+                self.expression_inner(0, true, true)
             }
-            Ok(body)
-        } else if self.implicit_computation_ahead(Some(self.column(self.current().span))) {
-            self.implicit_computation(Some(self.column(self.current().span)), true)
-        } else {
-            self.expression_inner(0, true, true)
-        }
+        })();
+        self.in_entry_root = outer_entry;
+        result
     }
 
     pub(super) fn layout_block(&mut self, indent: usize) -> Result<Expr, Diagnostic> {
@@ -468,6 +473,7 @@ impl Parser<'_> {
                         span: value.span,
                     }),
                     value,
+                    else_branch: None,
                 });
             }
             let checked = self.checked_attribute();
@@ -475,14 +481,14 @@ impl Parser<'_> {
             if member || self.eat(&TokenKind::Let) {
                 let mut binding = self.binding(true, false, member, checked)?;
                 if checked {
-                    binding.value = self.checked(binding.value)?;
+                    self.wrap_checked_binding(&mut binding)?;
                 }
                 bindings.push(binding);
             } else if self.use_binding_ahead() {
                 self.take();
                 let mut binding = self.binding(true, true, false, false)?;
                 if checked {
-                    binding.value = self.checked(binding.value)?;
+                    self.wrap_checked_binding(&mut binding)?;
                 }
                 bindings.push(binding);
             } else {
@@ -503,6 +509,7 @@ impl Parser<'_> {
                         recursion: Recursion::None,
                         annotation: None,
                         value,
+                        else_branch: None,
                     });
                 } else {
                     result = Some(value);
@@ -515,7 +522,7 @@ impl Parser<'_> {
         let result = result.unwrap_or(self.make(ExprKind::Unit, self.current().span, 1)?);
         let depth = bindings
             .iter()
-            .map(|binding| binding.value.depth)
+            .map(Binding::depth)
             .max()
             .unwrap_or(0)
             .max(result.depth)
@@ -1244,7 +1251,8 @@ impl Parser<'_> {
                     "'where' bindings cannot be recursive; define the function with 'let rec' in the body",
                 ));
             }
-            bindings.push(self.binding_value(true)?);
+            let bind_start = self.current().span;
+            bindings.push(self.binding_value(true, bind_start, BindingHead::Where)?);
             if self.at(&TokenKind::End)
                 || !self.newline_before_current()
                 || self.column(self.current().span) < indent

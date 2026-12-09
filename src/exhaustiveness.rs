@@ -327,6 +327,12 @@ impl Checker<'_> {
                             arm.span,
                         )
                         .with_help("bind the pattern directly with 'let <pattern> = ...'"),
+                        MatchOrigin::LetElse => Diagnostic::of(
+                            DiagnosticKind::UnreachableMatchArm,
+                            "irrefutable 'let ... else' pattern; the 'else' branch is unreachable",
+                            arm.span,
+                        )
+                        .with_help("bind the pattern directly with 'let <pattern> = ...'"),
                         MatchOrigin::WhileLet => {
                             irrefutable_while_let = true;
                             Diagnostic::of(

@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [NS06](NS06-if-let-conditional-binding.md), [B03](B03-break-continue.md), ([G03](G03-warnings.md)) |
 | 後続 | – |
-| 関連 | [B15](../B15-let-else-diverging-guard-binding.md), [A42](A42-mutable-union-match-binding.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
+| 関連 | [B15](B15-let-else-diverging-guard-binding.md), [A42](A42-mutable-union-match-binding.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` との SLOC 比較と [NS06](NS06-if-let-conditional-binding.md) で別チケット送りとなっていた `while let` の需要確認から起票） |
 | 承認 | 承認済み（2026-12-09、`while let` 構文および反駁不可能パターン・未更新ローカル条件の `W1003` 警告を採用） |
@@ -18,7 +18,7 @@
 
 [NS06](NS06-if-let-conditional-binding.md)（`if let`）と完全に対称な構文として、新しい予約語を一切追加せずに **`while let <pattern> = <expr> [when <guard>] do <body>`**（および波括弧形式 `while let <pattern> = <expr> { <body> }`）を導入する。あわせて、[NS06](NS06-if-let-conditional-binding.md) 起票時に指摘されていた「`<expr>` がループ内で変化しない変数である場合のうっかり無限ループ」をコンパイラ警告で未然に防ぐ。
 
-※単発のガード束縛 `let <pattern> = <expr> else <diverging>` は [B15](../B15-let-else-diverging-guard-binding.md) で既に起票済みのため本チケットから除外し、ループ構文に特化する。
+※単発のガード束縛 `let <pattern> = <expr> else <diverging>` は [B15](B15-let-else-diverging-guard-binding.md) で既に起票済みのため本チケットから除外し、ループ構文に特化する。
 
 ## 現状
 
@@ -79,4 +79,4 @@
 
 ## 対象外
 
-- 単発のガード束縛 `let ... else`（[B15](../B15-let-else-diverging-guard-binding.md) の範囲）。
+- 単発のガード束縛 `let ... else`（[B15](B15-let-else-diverging-guard-binding.md) の範囲）。
