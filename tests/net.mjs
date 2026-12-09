@@ -1161,6 +1161,8 @@ try {
     // by another tzroutine, a File.close and the open of another file during a send (the pattern never has the byte 255 that
     // fills that file), a peer that is gone (ConnectionReset, never SIGPIPE), a Unix stream, and on POSIX a device that
     // the system does not send by itself and the pipe that is this child's standard input.
+    // A trap of the program says nothing, so every stage names itself on the standard error before it runs, and a
+    // result that is not the expected one is written there too: the failure message below carries both.
     const e26Portable = join(root, "e26-portable");
     mkdirSync(e26Portable, { recursive: true });
     writeFileSync(join(e26Portable, "Main.tz"), `def pat :: own i64 -> ubyte
@@ -1170,13 +1172,19 @@ def is_invalid :: own Os.Error -> bool
 fn is_invalid err =
     match err.kind with
     | Os.InvalidInput -> true
-    | _ -> false
+    | _ ->
+        Debug.print (ref $"e26: error {err.code} is not InvalidInput")
+        false
 
 def sent_is :: own Result<i64, Os.Error> -> own i64 -> bool
 fn sent_is result expected =
     match result with
-    | Result.Ok sent -> sent == expected
-    | Result.Error _ -> false
+    | Result.Ok sent ->
+        if sent != expected then Debug.print (ref $"e26: sent {sent} of {expected}")
+        sent == expected
+    | Result.Error err ->
+        Debug.print (ref $"e26: error {err.code} for {expected}")
+        false
 
 // Reads exactly count bytes and compares each with the byte of the file from offset onwards.
 def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
@@ -1211,12 +1219,14 @@ def main :: Array<string> -> i32 = \\args ->
     let! opened_empty = File.open $"{args[0]}/empty.bin" File.Read
     let empty = Result.get opened_empty
 
+    Debug.print (ref "e26: stage 1")
     // 1. Nothing to send: an empty file, a count of 0, and an offset at and past the end.
     assert (sent_is (Net.send_file client empty 0 100 (Maybe.Some 5000)) 0)
     assert (sent_is (Net.send_file client file 0 0 (Maybe.Some 5000)) 0)
     assert (sent_is (Net.send_file client file size 10 (Maybe.Some 5000)) 0)
     assert (sent_is (Net.send_file client file (size + 1000) 10 Maybe.None) 0)
 
+    Debug.print (ref "e26: stage 2")
     // 2. A range from the middle (bytes 100 to 499), 50 times, without a heap allocation; the position of the
     //    handle stays at the start of the file all the while.
     let mut check = Array.init 4096 (\\_ -> 0ubyte)
@@ -1241,12 +1251,14 @@ def main :: Array<string> -> i32 = \\args ->
     assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
     assert (expect_range server 100 400)
 
+    Debug.print (ref "e26: stage 3")
     // 3. A count past the end of the file sends what the file has.
     assert (sent_is (Net.send_file client file (size - 1000) 1099511627776 (Maybe.Some 5000)) 1000)
     assert (expect_range server (size - 1000) 1000)
     assert (sent_is (Net.send_file client file (size - 7) 9223372036854775807 Maybe.None) 7)
     assert (expect_range server (size - 7) 7)
 
+    Debug.print (ref "e26: stage 4")
     // 4. The whole file (16 MiB and 123 bytes) to a reader that starts late: the socket fills again and again.
     let wg_all = WaitGroup.create ()
     let all_good = Arc.new (Atomic.create 0)
@@ -1258,6 +1270,7 @@ def main :: Array<string> -> i32 = \\args ->
     WaitGroup.wait (ref wg_all)
     assert (Atomic.load (Arc.get (ref all_good)) == 1)
 
+    Debug.print (ref "e26: stage 5")
     // 5. Eight tzroutines send eight different ranges of the one handle at once, each on a connection of its own.
     let wg = WaitGroup.create ()
     let good = Arc.new (Atomic.create 0)
@@ -1285,6 +1298,7 @@ def main :: Array<string> -> i32 = \\args ->
     WaitGroup.wait (ref wg)
     assert (Atomic.load (Arc.get (ref good)) == 16)
 
+    Debug.print (ref "e26: stage 6")
     // 6. The arguments and the handles that are refused before anything is sent.
     match Net.send_file client file (-1) 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match Net.send_file client file 0 (-1) (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
@@ -1298,15 +1312,19 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = File.close empty
     match Net.send_file client empty 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
 
+    Debug.print (ref "e26: stage 7")
     // 7. A peer that does not read: the timeout of the whole call passes, and the stream is still there to close.
     let! tc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let! ts = Net.accept listener (Maybe.Some 5000)
     let stuck = Result.get tc
     let idle = Result.get ts
     match Net.send_file stuck file 0 size (Maybe.Some 200) with
-    | Result.Error e -> assert (Net.error_kind e == Net.TimedOut)
+    | Result.Error e ->
+        if Net.error_kind e != Net.TimedOut then Debug.print (ref $"e26: error {e.code} is not TimedOut")
+        assert (Net.error_kind e == Net.TimedOut)
     | Result.Ok _ -> assert false
 
+    Debug.print (ref "e26: stage 8")
     // 8. Another tzroutine closes the stream while the send waits for room: the send reports the closed handle.
     let ready: Channel<unit> = Channel.make 1
     let ready_tx = Channel.share ready
@@ -1325,6 +1343,7 @@ def main :: Array<string> -> i32 = \\args ->
     match Net.send_file stuck file 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code != 0i32) | Result.Ok _ -> assert false
     let! _ = Net.close idle
 
+    Debug.print (ref "e26: stage 9")
     // 9. The handle is closed during a send, and another file is opened: the send goes on with the file that it
     //    began with. The first bytes have arrived, so the send has begun and holds a reference of its own to the
     //    file; then the handle is closed and a file of other bytes is opened (the system gives it the number that
@@ -1353,6 +1372,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = Net.close held_out
     let! _ = Net.close held_in
 
+    Debug.print (ref "e26: stage 10")
     // 10. A peer that is gone: an error (never SIGPIPE), which is a reset connection.
     let! _ = Net.close server
     let mut reset_seen = false
@@ -1360,6 +1380,7 @@ def main :: Array<string> -> i32 = \\args ->
     while !reset_seen && tries < 64 do
         match Net.send_file client file 0 size (Maybe.Some 5000) with
         | Result.Error e ->
+            if Net.error_kind e != Net.ConnectionReset then Debug.print (ref $"e26: error {e.code} is not ConnectionReset")
             assert (Net.error_kind e == Net.ConnectionReset)
             reset_seen = true
         | Result.Ok _ -> tries = tries + 1
@@ -1367,6 +1388,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = Net.close client
     let! _ = Net.close_listener listener
 
+    Debug.print (ref "e26: stage 11")
     // 11. A Unix stream sends the same bytes.
     let! _ = File.remove $"{args[0]}/e26.sock"
     let! ul_res = Net.bind_unix $"{args[0]}/e26.sock"
@@ -1385,6 +1407,7 @@ def main :: Array<string> -> i32 = \\args ->
         | Result.Error _ -> assert false
     for k in 0 ..< 3000 do assert (check[k] == pat (70000 + k))
 
+    Debug.print (ref "e26: stage 12")
     // 12. A file that the system does not send by itself goes through the buffer with the same result: a device
     //     of zeros (POSIX), where a count of 100,000 bytes is 100,000 zeros.
     if !is_windows then
