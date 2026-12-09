@@ -20,7 +20,7 @@ export function options(argv) {
     const o = {
         root: defaultRoot, out: null, refresh: true, json: false, phase: command === 'brief' ? 1 : undefined,
         maxChars: 24000, lite: true, with: [], limit: 10, lanes: 3, excludeIds: [], excludeFiles: [],
-        noMacos: false, openPrs: false, args: [],
+        noMacos: false, noWindows: false, openPrs: false, args: [],
     };
     const values = new Set(['--root', '--out', '--phase', '--max-chars', '--with', '--limit', '--lanes', '--exclude', '--exclude-file']);
     for (let i = 1; i < argv.length; i++) {
@@ -47,10 +47,11 @@ export function options(argv) {
         else if (a === '--json') o.json = true;
         else if (a === '--no-lite') o.lite = false;
         else if (a === '--no-macos') o.noMacos = true;
+        else if (a === '--no-windows') o.noWindows = true;
         else if (a === '--open-prs') o.openPrs = true;
         else usage(`unknown option: ${a}`);
         if (['--max-chars', '--no-lite', '--with'].includes(a) && command !== 'brief') usage(`${a} is only valid with brief`);
-        if (['--limit', '--lanes', '--exclude', '--exclude-file', '--no-macos', '--open-prs'].includes(a) && command !== 'train') usage(`${a} is only valid with train`);
+        if (['--limit', '--lanes', '--exclude', '--exclude-file', '--no-macos', '--no-windows', '--open-prs'].includes(a) && command !== 'train') usage(`${a} is only valid with train`);
         if (a === '--phase' && !['brief', 'section'].includes(command)) usage('--phase is only valid with brief or section');
     }
     if (o.json && !['ticket', 'decision', 'files', 'diag', 'train'].includes(command)) usage('--json is not valid with this command');
@@ -96,7 +97,7 @@ export async function main(argv) {
             train: () => {
                 const plan = planTrain(kb, {
                     limit: o.limit, lanes: o.lanes, excludeIds: o.excludeIds, excludeFiles: o.excludeFiles,
-                    noMacos: o.noMacos, openPrs: o.openPrs ? fetchOpenPrs(o.root) : [],
+                    noMacos: o.noMacos, noWindows: o.noWindows, openPrs: o.openPrs ? fetchOpenPrs(o.root) : [],
                 });
                 return o.json ? plan : trainText(plan);
             },
