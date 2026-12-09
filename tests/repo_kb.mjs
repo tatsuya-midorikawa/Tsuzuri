@@ -16,7 +16,7 @@ import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
 import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
-import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
+import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, isWindowsTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -864,6 +864,8 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
             mk('E01', { size: 'S', files: ['src/runtime/net.c'] }),
             mk('M01', { size: 'S', files: ['src/objc.rs'] }),
             mk('G01', { size: 'S', title: 'G01: darwin-arm64 runner flake', files: ['tests/flake.rs'] }),
+            mk('W01', { size: 'S', files: ['src/win_only.rs'] }),
+            mk('G02', { size: 'S', title: 'G02: Windows MSVC ホストで bytes スイートが失敗する', files: ['tests/features.mjs'] }),
             mk('X01', { size: 'S', files: ['src/in_flight.rs'] }),
             mk('X02', { size: 'S', files: ['src/in_flight.rs', 'src/other.rs'] }),
             mk('Y01', { size: 'S', files: ['src/pr_locked.rs'] }),
@@ -879,6 +881,7 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
         lanes: 3,
         excludeIds: ['d01', 'x01'],
         noMacos: true,
+        noWindows: true,
         openPrs: [
             { number: 10, title: 'feat: f16 cast work', headRefName: 'fix/f16-cast', files: [{ path: 'src/pr_locked.rs' }, { path: 'docs/language.md' }] },
             { number: 11, title: 'feat: wip', headRefName: 'feat/w99-branch', files: [] },
@@ -896,8 +899,16 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
     assert.ok(plan.excluded.skipped.some(s => s.id === 'X02' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Y01' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Z01' && s.reason === 'unmet_deps:A01'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'W01' && s.reason === 'windows'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'G02' && s.reason === 'windows'));
     assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'M01')), true);
     assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'G01')), true);
+    assert.equal(isWindowsTicket(kb.tickets.find(t => t.id === 'W01')), true);
+    assert.equal(isWindowsTicket(kb.tickets.find(t => t.id === 'G02')), true);
+    assert.equal(isWindowsTicket({ id: 'M12', path: '_features/M12-gpu-presentation-to-window.md', title: 'M12: window presentation' }), false);
+    assert.deepEqual(ciLabelsForTicket(kb.tickets.find(t => t.id === 'G02'), ['tests/features.mjs']), ['ci:windows']);
+    const withWin = planTrain(kb, { limit: 10, lanes: 3, noMacos: true, noWindows: false });
+    assert.ok(withWin.selected.some(t => t.id === 'W01') && withWin.selected.some(t => t.id === 'G02'));
     assert.deepEqual(ciLabelsForFiles(['src/runtime/net.c', 'vsc/src/extension.ts']), ['ci:full']);
 
     // Real repository invariant: assigned lanes never overlap on any code file.
@@ -1010,12 +1021,13 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
 test('train_cli_options_and_determinism', () => scratch(async dir => {
     await build(mini, dir);
     for (const bad of [
-        ['train', '--limit', '0'], ['train', '--lanes', '0'], ['train', 'extra'], ['ticket', 'A01', '--no-macos'],
+        ['train', '--limit', '0'], ['train', '--lanes', '0'], ['train', 'extra'],
+        ['ticket', 'A01', '--no-macos'], ['ticket', 'A01', '--no-windows'],
         ['train', '--exclude-file', '../outside.rs'], ['train', '--exclude-file', '.'],
     ]) {
         assert.equal(cli(...bad, '--root', mini, '--out', dir).status, 2, bad.join(' '));
     }
-    const textRun = cli('train', '--limit', '5', '--lanes', '2', '--root', mini, '--out', dir, '--no-refresh');
+    const textRun = cli('train', '--limit', '5', '--lanes', '2', '--no-macos', '--no-windows', '--root', mini, '--out', dir, '--no-refresh');
     assert.equal(textRun.status, 0, textRun.stderr);
     assert.match(textRun.stdout, /=== TRAIN PLAN/);
     assert.ok(!textRun.stdout.includes(mini));

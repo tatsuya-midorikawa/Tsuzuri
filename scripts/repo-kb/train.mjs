@@ -73,6 +73,12 @@ export function isMacosTicket(ticket) {
     return /\b(?:macos|darwin|appkit|cametallayer|corefoundation|notarytool|codesign)\b|macOS\s*(?:専用|のみ|だけ|環境|の\s*runner)/i.test(text);
 }
 
+export function isWindowsTicket(ticket) {
+    if (/^W[0-9]/.test(ticket.id)) return true;
+    const text = `${ticket.path} ${ticket.title}`;
+    return /(?<![A-Za-z0-9])(?:windows|win32|win64|winmd|winres|msvc|pe32|coff|iocp|authenticode)(?![A-Za-z0-9])/i.test(text);
+}
+
 export function mergeCiLabels(labels) {
     const set = new Set(labels);
     if (set.has('ci:full') || (set.has('ci:targets') && set.has('ci:vscode') && set.has('ci:windows'))) {
@@ -133,9 +139,7 @@ export function ciLabelsForTicket(ticket, codeFiles) {
     const labels = new Set(ciLabelsForFiles(codeFiles));
     const text = `${ticket.path} ${ticket.title}`;
     if (isMacosTicket(ticket) || /\b(?:linux-arm64|targets\.yml)\b/i.test(text)) labels.add('ci:targets');
-    if (/\b(?:win32-x64|win32-arm64|windows-2022|windows-11-arm|windows\.yml)\b|Windows\s*(?:ホスト|専用|の\s*runner)/i.test(text)) {
-        labels.add('ci:windows');
-    }
+    if (isWindowsTicket(ticket)) labels.add('ci:windows');
     if (/\bvscode\.yml\b|VS Code\s*拡張/i.test(text)) labels.add('ci:vscode');
     return mergeCiLabels(labels);
 }
@@ -289,6 +293,7 @@ export function planTrain(kb, {
     excludeIds = [],
     excludeFiles = [],
     noMacos = false,
+    noWindows = false,
     openPrs = [],
 } = {}) {
     const byId = new Map(kb.tickets.map(t => [t.id, t]));
@@ -320,6 +325,10 @@ export function planTrain(kb, {
         }
         if (noMacos && isMacosTicket(ticket)) {
             skipped.push({ id: ticket.id, reason: 'macos' });
+            continue;
+        }
+        if (noWindows && isWindowsTicket(ticket)) {
+            skipped.push({ id: ticket.id, reason: 'windows' });
             continue;
         }
         const unmetDeps = ticket.deps.filter(d => !d.weak && !byId.get(d.id)?.completed).map(d => d.id);
