@@ -406,6 +406,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | done（2026-12-09。`wasm64` 時 `@tsuzuri_overflow_hit` GEP インデックス `i64` 拡張および `ci.yml` への `tests/wasm64.mjs` 追加） |
 | G77 | [`tests/net.mjs` の `runtime` の PR11 計装ハーネスが、手元の darwin-arm64 で `tz_pr11_clock_calls == 0` の assert に不安定に失敗する](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) | P3 | S | PR11 | todo |
 | G78 | [`tests/net.mjs` の `portable` の `e25-portable`（512 接続のバースト）が、手元の darwin-arm64 で signal による終了になる](G78-net-e25-portable-connect-burst-traps-on-macos.md) | P3 | S | E25 | todo |
+| G79 | [`File.read`・`write`・`read_into`・`write_slice` が、並行する `File.close` と別の `File.open` の間に入ると、別のファイルを読み書きしうる](G79-file-handle-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E08 | todo |
+| G80 | [`Net` の送受信が、待機を挟まないシステムコールの合間の `Net.close` と別の接続のオープンで、無関係な接続に送受信しうる](G80-net-socket-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E09, TZ08, PR11 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

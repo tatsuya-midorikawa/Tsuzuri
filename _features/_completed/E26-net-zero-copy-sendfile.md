@@ -87,7 +87,8 @@
 11. **バッファの経路の読み取りの後でソケットを確かめ直す（2026-12-10、PR のレビューの指摘）**: バッファの経路は、ソケットを見てから送るまでの間にファイルを読む。その間にほかの tzroutine がストリームを閉じ、別の接続が同じ記述子の番号を得ると、修正前はファイルの byte をその接続へ送って成功を返した（`tests/net_runtime.c` で、読み取りの中で閉じて開き直す差し替えにより観測した）。読み取りの直後に `tz_net_still_open` で確かめ、閉じていれば閉じたハンドルを報告する。ソケットを呼び出しの終わりまで保持する形（使用中の close を遅らせる表の再設計）と、送信の断片の合間の窓は、`Net.write`・`write_slice`・`write_vectored` も同じ形なので、この範囲に含めない（別チケット）。
 12. **Windows の時間切れの後のストリーム（2026-12-10、CI の結果）**: バッチトレイン 10（PR #274）の CI で、`e26-portable` が Windows の 3 経路（MinGW x64・Arm64、MSVC x64）で失敗した。検査に段階の標識とエラー番号の出力を足して（PR #275）、時間切れになった `send_file` の後の同じストリームへの `send_file` が `WSAECONNABORTED`（10053）で終わることを観測した: Windows は、取り消した送信（期限での `CancelIoEx`）の接続を中断させる。`TransmitFile` には準備完了を待つ形がなく（5）、取り消さずに期限を守る方法がないので、動作は変えずに契約として文書に書いた: 時間切れの後のストリームは、どのホストでも閉じるものとする（POSIX は開いたままだが、送れた量が分からないのは同じ）。検査は、時間切れの後の送信が Windows で `ConnectionReset` の種類になることを確かめ、並行する `Net.close` の検査には別の接続を使う。段階 1〜7（範囲の送信、確保 0 回、位置の不変、ファイルの終わり、16 MiB の全体、8 並行、引数とハンドルの拒否、時間切れ）は、Windows の 3 経路で最初の CI から通過していた。
 
-## 未検証の点（CI で確かめる）
+## CI での確認（2026-12-10）
 
-- Windows（x64・Arm64、MinGW と MSVC）の実行。`tsuzuri_os_file_acquire` の `DuplicateHandle` と `ReOpenFile`、`TransmitFile` の完了待ち・期限での `CancelIoEx`・並行 `Net.close` での中断・相手が切れたときのエラー番号・要求ごとの `GetFileSizeEx` は、手元ではコンパイル（MinGW のヘッダー）までである。
-- Linux の Tsuzuri のプログラムとしての実行（netpoller との組み合わせ）。ランタイム単体（`tests/net_runtime.c`）は Linux arm64 のコンテナで、ファイルを overlayfs と ext4 に置いて通した。`ci.yml` が `tests/net_api.rs` の `e26_send_file_sends_ranges_without_allocating` を Linux x64 で実行する。
+- Windows（MinGW の x64・Arm64、MSVC の x64）: PR #275 の `vscode.yml`（実行 48379804973）で、`tests/net.mjs` の `portable` の `e26-portable`（12 の段階）が `-O0`・`-O3`、P 1 個・4 個で通過した。`tsuzuri_os_file_acquire` の `DuplicateHandle` と `ReOpenFile`、`TransmitFile` の完了待ち、期限での `CancelIoEx`（その後の接続の中断は「決定事項」の 12）、並行 `Net.close` での中断、相手が切れたときの `ConnectionReset`、Windows の `UnixStream` のバッファの経路を含む。
+- Linux（x64・arm64）の Tsuzuri のプログラムとしての実行（netpoller との組み合わせ）: 同じ実行の `portable` と、`ci.yml` の `tests/net_api.rs` の `e26_send_file_sends_ranges_without_allocating` が通過した。ランタイム単体（`tests/net_runtime.c`）は Linux arm64 のコンテナで、ファイルを overlayfs と ext4 に置いて通した。
+- 実行で確かめていないもの: Windows の、送信中に切り詰められたファイル（要求ごとの `GetFileSizeEx`）と、`File.open` の後に削除・置換されたファイルの `ReOpenFile` の失敗。どちらもコードの読解と文書の記述までである。
