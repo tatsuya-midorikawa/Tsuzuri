@@ -2406,6 +2406,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                     return self.clone_value(element, &extracted);
                 }
+                if let Type::Vec(element) = &array.ty
+                    && Self::is_place(array)
+                    && self.ssa_place_value(array).is_none()
+                {
+                    let slot = self.operand_place(array);
+                    let pointer = self.indexed_vec_slot(proven, element, &slot, index);
+                    let extracted = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                    #[cfg(debug_assertions)]
+                    if element.is_copy(&self.module.types())
+                        && element.needs_drop(&self.module.types())
+                    {
+                        self.note_copy(expression);
+                    }
+                    return self.clone_value(element, &extracted);
+                }
                 let (value, frames) = self.read_operand(array);
                 let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                     let length =
@@ -2438,6 +2453,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 fixed_length(&array.ty).to_string()
             }
             TypedExprKind::Length(array) => {
+                if matches!(array.ty, Type::Vec(_))
+                    && Self::is_place(array)
+                    && self.ssa_place_value(array).is_none()
+                {
+                    let slot = self.operand_place(array);
+                    let len_field = self.value(format!(
+                        "getelementptr inbounds %tz.vec, ptr {slot}, i32 0, i32 1"
+                    ));
+                    let length = self.value(format!("load i64, ptr {len_field}"));
+                    self.assume_length(&length);
+                    return length;
+                }
                 let (value, frames) = self.read_operand(array);
                 let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
                 self.assume_length(&length);
@@ -2606,7 +2633,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     };
                     return self.indexed_pointer(proven, &value.ty, &array, &index);
                 }
+                if let Type::Vec(_) = &value.ty
+                    && let Some(vec_value) = self.ssa_place_value(value)
+                {
+                    let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                        let length = self.value(format!("extractvalue %tz.vec {vec_value}, 1"));
+                        self.bound_value(index, &length)
+                    } else {
+                        self.expression(index)
+                    };
+                    return self.indexed_pointer(proven, &value.ty, &vec_value, &index);
+                }
                 let slot = self.place(value);
+                if let Type::Vec(element) = &value.ty {
+                    return self.indexed_vec_slot(proven, element, &slot, index);
+                }
                 let array = self.value(format!("load {}, ptr {slot}", self.ty(&value.ty)));
                 let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                     let length =
@@ -3349,6 +3390,49 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.element_pointer(element, &data, index)
     }
 
+    fn operand_place(&mut self, expression: &TypedExpr) -> String {
+        let previous = std::mem::replace(&mut self.heap_initializer, false);
+        let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+        let slot = self.place(expression);
+        self.array_heap_initializer = previous_array;
+        self.heap_initializer = previous;
+        slot
+    }
+
+    /// PR31: addresses an element of a memory-resident `%tz.vec` through scalar field GEPs (`ptr`
+    /// at field 0, `i64` length at field 1) so `wasm32`'s padded `%tz.vec` never emits an
+    /// unpackable aggregate reload beside `Vec.length`'s scalar `load i64`.
+    pub(in crate::llvm) fn indexed_vec_slot(
+        &mut self,
+        proven: bool,
+        element: &Type,
+        slot: &str,
+        index: &TypedExpr,
+    ) -> String {
+        let data_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {slot}, i32 0, i32 0"
+        ));
+        let data = self.value(format!("load ptr, ptr {data_field}"));
+        if proven && !matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+            let index = self.expression(index);
+            return self.element_pointer(element, &data, &index);
+        }
+        let len_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {slot}, i32 0, i32 1"
+        ));
+        let length = self.value(format!("load i64, ptr {len_field}"));
+        let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+            self.bound_value(index, &length)
+        } else {
+            self.expression(index)
+        };
+        if !proven {
+            let valid = self.value(format!("icmp ult i64 {index}, {length}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        }
+        self.element_pointer(element, &data, &index)
+    }
+
     /// PR24: a `Vec.at` call whose index `ranges` proved in bounds.
     pub(in crate::llvm) fn unchecked_vec_at(
         &mut self,
@@ -3358,8 +3442,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let temporary_base = self.temporaries.len();
         let index = self.expression(&arguments[0]);
         let vec_ptr = self.expression(&arguments[1]);
-        let value = self.value(format!("load %tz.vec, ptr {vec_ptr}"));
-        let data = self.value(format!("extractvalue %tz.vec {value}, 0"));
+        let data_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {vec_ptr}, i32 0, i32 0"
+        ));
+        let data = self.value(format!("load ptr, ptr {data_field}"));
         let pointer = self.element_pointer(element, &data, &index);
         let result = self.borrowed_element(element, &pointer);
         self.temporaries.truncate(temporary_base);
@@ -4083,6 +4169,36 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && self.ranges.access_in_bounds(&arguments[0])
             {
                 let value = self.unchecked_vec_at(element, arguments);
+                self.cover_call(id);
+                return value;
+            }
+            // PR31: inline scalar field loads for `Vec.length`, `Vec.capacity`, and `Vec.is_empty`
+            // so `Vec.length` matches `.length` and unifies with `v[i]` in EarlyCSE before CVP.
+            if arguments.len() == 1
+                && let Some(
+                    builtin @ (Builtin::VecLength | Builtin::VecCapacity | Builtin::VecIsEmpty),
+                ) = crate::kg::sites::called_builtin(self.module, callee)
+            {
+                let temporary_base = self.temporaries.len();
+                let vec_ptr = self.expression(&arguments[0]);
+                let part = if builtin == Builtin::VecCapacity {
+                    2
+                } else {
+                    1
+                };
+                let field = self.value(format!(
+                    "getelementptr inbounds %tz.vec, ptr {vec_ptr}, i32 0, i32 {part}"
+                ));
+                let size = self.value(format!("load i64, ptr {field}"));
+                if builtin == Builtin::VecLength {
+                    self.assume_length(&size);
+                }
+                let value = if builtin == Builtin::VecIsEmpty {
+                    self.value(format!("icmp eq i64 {size}, 0"))
+                } else {
+                    size
+                };
+                self.temporaries.truncate(temporary_base);
                 self.cover_call(id);
                 return value;
             }
