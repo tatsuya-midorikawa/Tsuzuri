@@ -607,7 +607,7 @@ define i64 @f() !dbg !5 {
 }
 !0 = !DIFile(filename: "Main.tz", directory: "proj")
 !1 = !DIFile(filename: "Str\2C.tz", directory: "")
-!2 = distinct !DICompileUnit(language: DW_LANG_C, file: !0, producer: "Tsuzuri 0.1.0", isOptimized: true)
+!2 = distinct !DICompileUnit(language: DW_LANG_C, file: !0, producer: "Tsuzuri 2026.12.10", isOptimized: true)
 !llvm.dbg.cu = !{!2}
 !5 = distinct !DISubprogram(name: "Main.f, (g)", scope: !0, file: !0, line: 3, type: !4, spFlags: DISPFlagDefinition | DISPFlagLocalToUnit, unit: !2)
 !6 = !DILocation(line: 4, column: 7, scope: !5)
@@ -621,7 +621,7 @@ define i64 @f() !dbg !5 {
         let unit = metadata.unit().expect("a compile unit");
         assert_eq!(unit.file.name, b"Main.tz");
         assert_eq!(unit.file.directory, b"proj");
-        assert_eq!(unit.producer, b"Tsuzuri 0.1.0");
+        assert_eq!(unit.producer, b"Tsuzuri 2026.12.10");
         let subprogram = metadata.subprogram(5).expect("a subprogram");
         assert_eq!(subprogram.name, b"Main.f, (g)");
         assert_eq!((subprogram.file, subprogram.line), (0, 3));

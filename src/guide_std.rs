@@ -39,26 +39,16 @@ pub(crate) fn collect() -> Vec<ModuleIndex> {
     collect_from(crate::stdlib::SOURCES, &builtins)
 }
 
-/// The index as `edition` names the std, collected once per process for every supported edition:
-/// `--list` renders every std topic.
-fn index(edition: Edition) -> &'static [ModuleIndex] {
-    static INDEX: OnceLock<BTreeMap<Edition, Vec<ModuleIndex>>> = OnceLock::new();
-    INDEX
-        .get_or_init(|| {
-            let base = collect();
-            Edition::SUPPORTED
-                .iter()
-                .map(|edition| (*edition, with_edition(&base, *edition)))
-                .collect()
-        })
-        .get(&edition)
-        .map_or(&[], Vec::as_slice)
+/// The index of every std module and builtin under the unified language specification,
+/// collected once per process.
+fn index() -> &'static [ModuleIndex] {
+    static INDEX: OnceLock<Vec<ModuleIndex>> = OnceLock::new();
+    INDEX.get_or_init(|| with_edition(&collect(), Edition::LATEST))
 }
 
-/// `base` with the entry points of `check::BORROWING_APIS`: in every edition the owning name
-/// (`Vec.push_owned`) has the legacy signature of the plain one, and in an edition whose
-/// parameters borrow (2027) the plain name (`Vec.push`) has the signature of the borrowing one
-/// (`Vec.push_mut`), as the checker resolves them.
+/// `base` with the entry points of `check::BORROWING_APIS`: the owning name
+/// (`Vec.push_owned`) keeps the legacy signature of the plain one, and the plain name
+/// (`Vec.push`) takes the signature of the borrowing one (`Vec.push_mut`).
 fn with_edition(base: &[ModuleIndex], edition: Edition) -> Vec<ModuleIndex> {
     let signature = |name: &str| -> Option<String> {
         let module = name.split_once('.').map(|(module, _)| module)?;
@@ -100,21 +90,21 @@ fn with_edition(base: &[ModuleIndex], edition: Edition) -> Vec<ModuleIndex> {
 }
 
 /// `tsuzuri guide std`: one line per module.
-pub(crate) fn render_modules(edition: Edition) -> String {
-    modules_text(index(edition))
+pub(crate) fn render_modules() -> String {
+    modules_text(index())
 }
 
 /// `tsuzuri guide std MODULE`: every function of one module; `None` for an unknown module.
-pub(crate) fn render_module(module: &str, edition: Edition) -> Option<String> {
-    index(edition)
+pub(crate) fn render_module(module: &str) -> Option<String> {
+    index()
         .iter()
         .find(|index| index.name == module)
         .map(|index| module_page(index, LIMIT_STD_MODULE))
 }
 
 /// `tsuzuri guide --topic std-all`: every function of every module.
-pub(crate) fn render_all(edition: Edition) -> String {
-    all_text(index(edition), LIMIT_STD_ALL)
+pub(crate) fn render_all() -> String {
+    all_text(index(), LIMIT_STD_ALL)
 }
 
 /// The lines of one module while it is collected, keyed so that a builtin replaces a source
@@ -1004,26 +994,24 @@ mod tests {
         assert_eq!(names, sorted);
         assert!(module(&index, "Json").opt_in && !module(&index, "Array").opt_in);
 
-        for &edition in Edition::SUPPORTED {
-            let list = render_modules(edition);
-            assert!(list.is_ascii());
-            assert_eq!(list.lines().count(), index.len() + 2);
-            for name in &names {
-                let page = render_module(name, edition).unwrap();
-                assert!(page.is_ascii(), "{name}");
-                assert!(chars(&page) <= LIMIT_STD_MODULE, "{name}");
-            }
-            let all = render_all(edition);
-            assert!(all.is_ascii());
-            assert!(chars(&all) <= LIMIT_STD_ALL);
-            assert_eq!(render_all(edition), all, "deterministic");
-            assert_eq!(render_module("Nope", edition), None);
-            assert_eq!(
-                render_module("array", edition),
-                None,
-                "module names are case-sensitive"
-            );
+        let list = render_modules();
+        assert!(list.is_ascii());
+        assert_eq!(list.lines().count(), index.len() + 2);
+        for name in &names {
+            let page = render_module(name).unwrap();
+            assert!(page.is_ascii(), "{name}");
+            assert!(chars(&page) <= LIMIT_STD_MODULE, "{name}");
         }
+        let all = render_all();
+        assert!(all.is_ascii());
+        assert!(chars(&all) <= LIMIT_STD_ALL);
+        assert_eq!(render_all(), all, "deterministic");
+        assert_eq!(render_module("Nope"), None);
+        assert_eq!(
+            render_module("array"),
+            None,
+            "module names are case-sensitive"
+        );
 
         // The independent reference: the `def fold ::` line of std/Array.tz.
         let fold = include_str!("../std/Array.tz")

@@ -81,7 +81,7 @@ fn index_types n =
     let mut total = xs[n as i8] + xs[n as i8u] + list[n as i16] + list[n as i16u]
     total = total * 3 + v[n as i32u] + v[n as i64u] + (text[n as i128] as i64)
     total = total * 3 + (bytes[n as i128u] as i64) + fixed[n as i8] + fixed[n as i64u]
-    total = total * 3 + (ref xs[n as i8u..4i128]).length + (ref xs[..n as i16]).length
+    total = total * 3 + (ref xs[n as i8u..<4i128]).length + (ref xs[..<n as i16]).length
     let wide_index = n as i128u
     let unsigned_index = n as i64u
     total = total * 3 + made.length + at n (ref xs) + at wide_index (ref xs) + at unsigned_index (ref xs)
@@ -127,7 +127,7 @@ fn trap_fixed_i128_wrap =
 export def trap_slice_i128_wrap :: i64
 fn trap_slice_i128_wrap =
     let xs = [10i64, 20]
-    (ref xs[0i8..wide 18446744073709551617i128]).length
+    (ref xs[0i8..<wide 18446744073709551617i128]).length
 
 export def trap_new_length_u128_wrap :: i64
 fn trap_new_length_u128_wrap = (new [i64](wide_unsigned 18446744073709551617i128u, \i -> i)).length

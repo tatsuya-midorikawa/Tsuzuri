@@ -44,7 +44,7 @@ try {
   mkdirSync(verProj, { recursive: true });
   writeFileSync(
     join(verProj, "Tsuzuri.toml"),
-    '[package]\nname = "verproj"\nversion = "0.1.0"\nedition = "2028"\n[macos]\nmin_version = "13.0"\n',
+    '[package]\nname = "verproj"\nversion = "0.1.0"\n[macos]\nmin_version = "13.0"\n',
   );
   writeFileSync(
     join(verProj, "Main.tz"),

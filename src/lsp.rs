@@ -1105,21 +1105,7 @@ impl Session {
                 let Some(text) = self.text(&directory, &path) else {
                     return Ok(Value::Null);
                 };
-                // The project's own reading of the file decides the edition; a file whose
-                // project did not load is formatted as a source that no package owns.
-                let edition = self
-                    .projects
-                    .get(&directory)
-                    .or_else(|| self.good.get(&directory))
-                    .and_then(|state| {
-                        state
-                            .project
-                            .sources
-                            .iter()
-                            .find(|source| source.path == path)
-                    })
-                    .map(|source| source.edition);
-                Ok(format_document(&path, text, self.encoding, edition))
+                Ok(format_document(&path, text, self.encoding))
             }
             _ => Err((-32601, format!("method not found: {method}"))),
         }
@@ -1590,7 +1576,7 @@ impl Session {
         let Ok(report) = crate::fix::run(
             &mut project,
             &options,
-            &mut |project| crate::fix::analyze_project(project, false),
+            &mut crate::fix::analyze_project,
             cancelled,
         ) else {
             return Ok(None);
@@ -3427,22 +3413,19 @@ fn copy_hints(view: &View<'_>, text: &str, encoding: PositionEncoding, range: &V
     Ok(json!(hints))
 }
 
-fn format_document(
-    path: &Path,
-    text: &str,
-    encoding: PositionEncoding,
-    edition: Option<crate::syntax::Edition>,
-) -> Value {
+fn format_document(path: &Path, text: &str, encoding: PositionEncoding) -> Value {
     let kind = path
         .extension()
         .and_then(|extension| extension.to_str())
         .and_then(crate::syntax::SourceKind::from_extension)
         .unwrap_or(crate::syntax::SourceKind::Code);
     let path = path.to_string_lossy();
-    let formatted = match edition {
-        Some(edition) => crate::formatter::format_source_with_edition(&path, text, kind, edition),
-        None => crate::formatter::format_source(&path, text, kind),
-    };
+    let formatted = crate::formatter::format_source_with_edition(
+        &path,
+        text,
+        kind,
+        crate::syntax::Edition::LATEST,
+    );
     match formatted {
         Ok(result) if result.changed => {
             let mapper = PositionMapper::new(text, encoding);

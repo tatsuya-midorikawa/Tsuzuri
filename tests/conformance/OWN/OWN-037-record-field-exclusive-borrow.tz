@@ -9,5 +9,5 @@ Array.write 0 30 s
 bump (ref mut b.n)
 $"{b.n}:{b.xs[0]}"
 
-// rule: OWN-032
+// rule: OWN-037
 // expect: stdout "12:30\n"

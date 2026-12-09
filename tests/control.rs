@@ -711,10 +711,10 @@ fn generic_active_patterns_run_the_same_in_editions_2026_and_2027() {
     let _ = std::fs::remove_dir_all(&root);
     for (name, manifest) in [
         (
-            "e2026",
-            Some("[package]\nname = \"e2026\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"),
+            "with-manifest",
+            Some("[package]\nname = \"e2026\"\nversion = \"0.1.0\"\n"),
         ),
-        ("e2027", None),
+        ("without-manifest", None),
     ] {
         let directory = root.join(name);
         std::fs::create_dir_all(&directory).unwrap();

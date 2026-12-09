@@ -284,7 +284,7 @@ pub fn extract(
                     .is_some_and(|result| names_union(input, symbol, result, union))
         })
         .collect();
-    let edition = Edition::parse(&input.edition).unwrap_or(Edition::E2026);
+    let edition = Edition::parse(&input.edition).unwrap_or(Edition::LATEST);
     let mut programs: BTreeMap<String, crate::syntax::Program> = BTreeMap::new();
     let mut edges = Vec::new();
     for candidate in candidates {

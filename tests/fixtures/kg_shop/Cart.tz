@@ -16,4 +16,4 @@ def total :: ref [Line] -> i64 = \lines ->
     sum
 
 test "line total" = assert (line_total (ref Line { sku: "pen", quantity: 3, unit_price: 100 }) == 300)
-test "empty cart" = assert (total (ref new [Line](0, i -> Line { sku: "x", quantity: 0, unit_price: 0 })) == 0)
+test "empty cart" = assert (total (ref new [Line](0, \i -> Line { sku: "x", quantity: 0, unit_price: 0 })) == 0)

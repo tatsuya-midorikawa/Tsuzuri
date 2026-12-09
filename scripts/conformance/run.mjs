@@ -118,17 +118,11 @@ export function runCompiler(compiler, args, { cwd, timeout = 120, env = process.
     });
 }
 
-/** Writes the test into the empty directory `dir`: its files, and a manifest for `// edition:`. */
+/** Writes the test into the empty directory `dir`: its files. */
 export function materialize(test, dir) {
     mkdirSync(dir, { recursive: true });
     if (test.form === 'dir') cpSync(test.path, dir, { recursive: true });
     else writeFileSync(join(dir, 'Main.tz'), test.text);
-    if (test.parsed.edition) {
-        writeFileSync(
-            join(dir, 'Tsuzuri.toml'),
-            `[package]\nname = "conformance"\nversion = "0.1.0"\nedition = "${test.parsed.edition}"\n`,
-        );
-    }
 }
 
 const NATIVE_RUNS = ['native-O0', 'native-O3'];

@@ -17,26 +17,18 @@ fn scratch_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 fn check(edition: &str, source: &str) -> Result<CheckedModule, Diagnostic> {
-    let root = scratch_dir("check");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("Main.tz"), source).unwrap();
-    std::fs::write(
-        root.join("Tsuzuri.toml"),
-        format!("[package]\nname = \"refops\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n"),
-    )
-    .unwrap();
-    let result = Project::load(&root).unwrap().analyze();
-    let _ = std::fs::remove_dir_all(&root);
-    result
+    let edition = tsuzuri::syntax::Edition::parse(edition).unwrap();
+    tsuzuri::analyze_with_edition(source, edition)
 }
 
 fn check_all(edition: &str, source: &str) -> Vec<Diagnostic> {
+    assert_ne!(edition, "2026");
     let root = scratch_dir("check-all");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        format!("[package]\nname = \"refops\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n"),
+        "[package]\nname = \"refops\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let result = Project::load(&root).unwrap().analyze_all();
@@ -80,7 +72,7 @@ fn run_exit_code(source: &str, compact_strings: bool) -> i32 {
     std::fs::write(root.join("Main.tz"), &wrapped).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"refops\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"refops\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
@@ -106,7 +98,7 @@ fn build_llvm(source: &str, opt: &str, wasm: bool, compact_strings: bool) -> Str
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"refops\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"refops\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let ll = root.join("out.ll");

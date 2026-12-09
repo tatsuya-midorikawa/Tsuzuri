@@ -8,12 +8,7 @@ Each line is a wrong form, the code that `tsuzuri check` reports, and the right 
 - `n + 1.5` and `"a" + 1` are E1003: `n as f64 + 1.5`, `$"a{n}"`.
 - `Vec.empty ()` is E1006: `Vec.empty()`. `main` must return `i32` (E1003).
 - `u8` and `usize` are E1004: `i8u`, `i64`. `String` is E1004: `string`.
-<!--if edition=2026-->
-- `p.x = 1` and `xs[i] = v` are E1012 (fields and elements are immutable): `{ p with x = 1 }`, `xs = Array.update_at i v xs`.
-<!--endif-->
-<!--if edition>=2027-->
 - `p.x = 1` and `xs[i] = v` need a `let mut` owner or a `mut T` parameter (else E1014).
-<!--endif-->
 - `for i in 0 ..= xs.length` compiles, then traps: `..=` includes the end. Use `0 ..< xs.length`.
 
 ## Hints the compiler adds

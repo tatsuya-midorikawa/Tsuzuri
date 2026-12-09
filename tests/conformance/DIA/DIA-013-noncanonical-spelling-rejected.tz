@@ -1,0 +1,6 @@
+let x = 1
+let r = &x
+deref r
+
+// rule: DIA-013
+// expect: check-error E0004 line=2 kind=symbolic_borrow_rejected

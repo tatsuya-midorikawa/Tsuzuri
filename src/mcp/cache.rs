@@ -43,8 +43,7 @@ fn inputs(backend: &ProjectBackend, request: &ToolRequest<'_>) -> Option<String>
         crate::kg::input::hex(&crate::kg::input::source_hash(project))
     };
     match request.name {
-        "tz_guide" => Some(super::knowledge::guide_edition(&backend.root).to_string()),
-        "tz_explain" => Some(String::new()),
+        "tz_guide" | "tz_explain" => Some(String::new()),
         "tz_impact" => None,
         "tz_check" | "tz_fix_plan" => {
             let path = request

@@ -206,7 +206,7 @@ pub(crate) fn fix_plan(
     let report = crate::fix::run(
         &mut project,
         &options,
-        &mut |project| crate::fix::analyze_project(project, false),
+        &mut crate::fix::analyze_project,
         &|| false,
     )
     .map_err(|error| ToolError(scrub(&error.diagnostic.message, root)))?;

@@ -881,7 +881,7 @@ mod tests {
                     nodes: Vec::new(),
                     edges: Some(Vec::new()),
                     facts: Some(Vec::new()),
-                    compiler: "tsuzuri 0.1.0",
+                    compiler: "tsuzuri 2026.12.10",
                     schema: "tz-kg/1",
                     hash: "h",
                     modules: Vec::new(),

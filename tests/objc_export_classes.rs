@@ -788,7 +788,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             ("Main.tz", &src),
         ],
@@ -825,7 +825,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "Main.tz",
@@ -858,7 +858,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "Main.tz",
@@ -885,7 +885,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "Main.tz",
@@ -914,7 +914,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "Main.tz",
@@ -930,7 +930,7 @@ def main :: unit -> i32 = \\() ->
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "Main.tz",
@@ -992,7 +992,7 @@ test \"unrelated\" =
         &[
             (
                 "Tsuzuri.toml",
-                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n\n[capabilities]\nallow = []\n",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = []\n",
             ),
             ("Main.tz", &src),
         ],

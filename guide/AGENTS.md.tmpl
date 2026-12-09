@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This is the Tsuzuri project `{{name}}` (namespace `{{namespace}}`, edition {{edition}}, compiler {{version}}).
+This is the Tsuzuri project `{{name}}` (namespace `{{namespace}}`, compiler {{version}}).
 Tsuzuri is not in your training data. Do not guess its syntax or its standard library: read the guide, check your code, and trust the diagnostics.
 
 ## Start here
@@ -25,19 +25,14 @@ Tsuzuri is not in your training data. Do not guess its syntax or its standard li
 - Run `tsuzuri fmt .` last, and keep unrelated formatting changes out of the diff.
 
 ## Layout
-- `Tsuzuri.toml`: name, version, `edition`, `namespace`. Do not change `edition`.
+- `Tsuzuri.toml`: `name`, `version`, `namespace`.
 - `Main.tz`: the entry point, `main :: unit -> i32`. Another file `Name.tz` is module `Name`; call it as `Name.f`.
 - `.tsuzuri/`: build output, ignored by git.
 
 ## Frequent mistakes
 - `x += 1` works (`+= -= *= /= %=`), while `**=` is E0002 (`x = x ** 2`). There is no `pair.0`, `else if` on a new line, or early `return`: use `match`, `elif`, `if ... else`.
 - Effects need `do!`: `do! IO.writeln "hi"`. `for i in a .. b` includes `b`.
-<!--if edition=2026-->
-- A `string`, `Vec`, or record holding one moves when passed by value; pass `ref x` to keep using it.
-<!--endif-->
-<!--if edition>=2027-->
 - A plain parameter borrows to read; `own T` takes ownership and `mut T` borrows to write. A moved value cannot be used again (E1012).
-<!--endif-->
 
 ## Project notes
 Add project rules below: architecture, naming, what not to touch.

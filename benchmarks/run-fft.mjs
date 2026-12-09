@@ -184,7 +184,7 @@ function measure(program) {
 
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-fft-bench-"));
 try {
-  writeFileSync(join(temporary, "Tsuzuri.toml"), '[package]\nname = "fft-kernels"\nversion = "0.1.0"\nedition = "2028"\n');
+  writeFileSync(join(temporary, "Tsuzuri.toml"), '[package]\nname = "fft-kernels"\nversion = "0.1.0"\n');
   for (const [module, , text] of policies) writeFileSync(join(temporary, `${module}.tz`), text);
   writeFileSync(join(temporary, "Main.tz"), kernels);
   const kernelProgram = join(temporary, "kernels");

@@ -180,7 +180,10 @@ fn another_compiler_or_no_edges_runs_every_test() {
     let manifest = std::fs::read_to_string(other.join("manifest.json")).unwrap();
     std::fs::write(
         other.join("manifest.json"),
-        manifest.replace("\"tsuzuri 0.1.0\"", "\"tsuzuri 0.2.0\""),
+        manifest.replace(
+            &format!("\"tsuzuri {}\"", env!("CARGO_PKG_VERSION")),
+            "\"tsuzuri 0.2.0\"",
+        ),
     )
     .unwrap();
     let output = tsuzuri(

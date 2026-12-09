@@ -685,7 +685,7 @@ a + b + c + d + e + f + g
             ("dep-lib/Helper.tz", dep_code),
             (
                 "app/Tsuzuri.toml",
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\n[dependencies]\ndep-lib = { path = \"../dep-lib\" }\n",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep-lib = { path = \"../dep-lib\" }\n",
             ),
             ("app/Maybe.tz", user_maybe),
             ("app/Main.tz", app_main),
@@ -866,7 +866,7 @@ fn warn_unwrap_checks_handwritten_instance_methods_and_class_defaults_but_skips_
         &[
             (
                 "app/Tsuzuri.toml",
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
             ),
             (
                 "app/Extractor.tt",

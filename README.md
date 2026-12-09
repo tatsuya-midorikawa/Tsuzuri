@@ -12,7 +12,7 @@
 ## 主な特徴
 
 - **所有権と借用による安全なメモリ管理**: ガベージコレクション（GC）に頼らず、Rust と同様の所有権移動と借用検査（`ref` / `ref mut`）によってコンパイル時にメモリ安全性を保証します。参照カウントは標準ライブラリの `Rc` / `Arc` を明示的に使ったときだけです。
-- **引数規約（edition 2027）**: 通常の所有する引数・無修飾の型変数・関数引数は既定で読み取り、`own T` は値渡し、`mut T` は排他更新です。可変な所有者・排他参照からの field／要素の代入も検査します。既存 manifest の省略時は 2026 のままで、`fix --edition 2027 --from 2026` が旧契約を保って移行します。
+- **引数規約**: 通常の所有する引数・無修飾の型変数・関数引数は既定で共有借用（読み取り）、`own T` は所有権移動（値渡し）、`mut T` は排他更新です。可変な所有者・排他参照からのフィールド／要素への代入も静的に検査します。
 - **直感的で表現力豊かな関数型構文**: カリー化、強力な型推論、代数的データ型（`union`）、網羅性を検証するパターンマッチ、パイプライン演算子（`|>`）、関数合成（`>>` / `<<`）をサポートしています。
 - **ゼロコストの型クラス**: 型クラスはコンパイル時に静的に単相化（モノモーフィゼーション）され、動的ディスパッチやランタイム辞書のオーバーヘッドを生じさせません。異なる型の値を一つのコレクションへ入れるときだけ、`dyn` 型で実行時のディスパッチを明示できます。
 - **拡張可能なコンピュテーション式**: `.tc` ファイルでビルダーを定義することで、`Result` や `Maybe`、`IO` などのモナディックな制御フローを言語本来の構文のように扱えます。
@@ -78,7 +78,7 @@ def main :: unit -> i32 = \() ->
 
 <!-- rule: CLI-009 -->
 
-現在は **0.1.0 — 計算カーネルを実行できる初版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
+現在は **2026.12.10 — 単一仕様および日付バージョン（CalVer）管理版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
 C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であり、現時点での完全な達成を保証するものではありません。
 
 **Tsuzuri は性能を最優先の設計要件の一つとしており、CPU 命令・SIMD・並列 CPU・GPU のうち、プログラムの意味を保ちつつ実処理が最も速くなる経路をコンパイラ内部で選択することを目指しています。**
@@ -220,7 +220,7 @@ def distance_of :: 'T -> 'U
 
 - **純粋性の契約**: `pure def` と関数型 `pure (T -> U)` は、観測できる副作用がないことをコンパイラが検査する契約です。引数は共有借用かプレーンデータの `own` で、generic・純粋 callback・class／instance・`@cpu` にも対応します。停止・トラップしないこと・割り当てがないことは保証しません（[純粋関数](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/functions.md)）。
 - **契約**: 関数の本体の先頭に `@requires 条件`・`@ensures \r -> 条件` を書くと、`run`・`test` は入口と出口で検査し（`build` の既定は検査コードなし）、`tsuzuri test --contracts test` は性質テストを生成し、`tsuzuri prove` は z3 などの SMT ソルバーで証明します（[契約](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
-- **正準形（edition 2027）**: 範囲は `a ..= b`（終端を含む）と `a ..< b`（含まない）、接尾辞は型名（`86i8u`・`1.5f32`）、借用はキーワード（`ref x`・`deref r`・`ref T`）、ラムダは `\x y -> e` の 1 つの書き方です。edition 2027 は別の書き方を `E0004` で拒否し、edition 2026 では `--warn canonical`（`W1007`）と `tsuzuri fix --edition 2027` が書き換えます（[for...in](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/loops.md)）。
+- **正準形**: 範囲は `a .. b` / `a ..= b`（終端を含む）と `a ..< b`（終端を含まない）および `<..`・`<..<`、数値接尾辞は型名（`86i8u`・`1.5f32`）、借用はキーワード（`ref x`・`deref r`・`ref T`）、ラムダは `\x y -> e` の正準形に統一されており、非正準な旧表記は `E0004` で拒否されます（[for...in](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/loops.md)）。
 - **信頼境界と権限**: `extern` の宣言に `@trusted [pure no_alloc ...]` を付けて、人が確かめた外部関数を記録します（`@trusted` のない使用は `--warn untrusted-extern` と `tsuzuri audit` の `W1010`）。マニフェストの `[capabilities]` と依存の `capabilities = [...]` で、パッケージごとに `fs`・`net`・`env`・`time` など 9 個の権限を許すと、許可の外の静的な使用を `E1036` で拒否します。`tsuzuri audit` はパッケージごとの使用・許可・`extern` の信頼をテキストと JSON Lines（`tz-audit/1`）で報告します。実行時のサンドボックスではありません（[パッケージ: 権限](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
 - **効果の表明**: `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` を `def` に付けると、コンパイラが関数の効果（確保・暗黙の複製・論理のトラップ・停止しない可能性）を型付き IR から推論し、表明を破れば `E1031` で拒否します。属性は検査だけで、生成コードは変わりません（[属性: 効果の表明](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
 - **カリー化と静的単相化**: すべての関数は自動的にカリー化されており、部分適用を自然に行えます。型クラスによるメソッド解決はコンパイル時に完全に完了し、動的ディスパッチやランタイム辞書渡しのコストを一切発生させません（明示した [`dyn` 型](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/type-classes.md) を除きます）。呼び出しに使われた具体的な型の組み合わせごとに最適化されたコードを生成します。
@@ -528,13 +528,12 @@ def main :: unit -> i32 = \() ->
 
 #### パッケージ管理 (`Tsuzuri.toml`)
 
-プロジェクトルートに `Tsuzuri.toml` を配置することで、パッケージ名、言語版、既定の名前空間、およびローカルや git リポジトリの依存パッケージを定義できます。
+プロジェクトルートに `Tsuzuri.toml` を配置することで、パッケージ名、パッケージバージョン、既定の名前空間、およびローカルや git リポジトリの依存パッケージを定義できます。
 
 ```toml
 [package]
 name = "app"
 version = "0.1.0"
-edition = "2026"
 namespace = "Acme::App"
 
 [dependencies]
@@ -548,7 +547,7 @@ index = "https://example.org/tsuzuri-index.git"
 
 依存パッケージのモジュールは `GeometryCore::Point`（依存先が `namespace` を持てばその名前空間）のように完全修飾名で参照します。git 依存は commit を固定し、registry 依存（`version`）は `[registry]` の git の index から最小版選択で版を決めます。`tsuzuri fetch app` が `git` で取得して内容の SHA-256 と選んだ版を `Tsuzuri.lock` に記録します。index は利用者や組織が置き（Tsuzuri は公開の registry を運営しません）、`tsuzuri publish` が index に足す項目を出力します。ネットワークに触れるのは `fetch` と `publish` だけで、`check`・`build`・`run` などは `Tsuzuri.lock` とキャッシュ内のストアだけを読み、内容の一致を検証します。詳細は [ローカルパッケージの仕様](docs/language.md#ローカルパッケージ) と [パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md) を参照してください。
 
-`edition` は、そのパッケージのソースを読むときの言語版です。対応する値は `"2026"`・`"2027"`・`"2028"` で、既存 manifest の省略時は互換性のため `2026` のままです。新規パッケージ・manifest のない CLI 入力・script・REPL・std は最新の `2028` を使います。依存パッケージは自分の `Tsuzuri.toml` の版で読まれ、異なる edition を 1 つのプログラムにまとめられます。2027 以降は A18 の明示的な例外として、通常の引数を読み取り既定にし、`own T` と `mut T` で所有・更新を表します。2028 は D-66c の例外として、終端を含むスライスのベアの `..`、`<..`・`<..<`、末尾からの位置 `^k` などの範囲構文群を導入します。旧契約やスライスの意味を保存して移行するには `tsuzuri fix --edition 2027 --from 2026 app/` や `tsuzuri fix --edition 2028 --from 2027 app/` を使います。保証と例外は [安定性と互換性の方針](docs/stability.md) にあります。
+`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様を日付バージョン（`YYYY.MM.DD`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
 
@@ -645,21 +644,13 @@ tsuzuri fmt src/
 tsuzuri fmt --check src/
 ```
 
-### 修正案の適用と言語版の移行 (`tsuzuri fix`)
+### 修正案の適用 (`tsuzuri fix`)
 
-`tsuzuri fix PATH` は、診断が持つ修正案（既定は意味を保つ `certain` だけ。`--applicability likely` で `likely` も）を適用し、ラウンドごとに再検査して、診断が増えるなら何も書きません。`--dry-run` は統一差分を出し、`--json` は適用した・しなかった修正案を 1 行 1 オブジェクトで出します。依存パッケージと標準ライブラリは書き換えません。
+`tsuzuri fix PATH` は、診断が持つ修正案（既定は意味論を維持する `certain` のみ。`--applicability likely` で `likely` も対象）を適用し、ラウンドごとに再検査して、診断が増加する場合は書き込みを行いません。`--dry-run` は統一差分を出力し、`--json` は適用・非適用の修正案を 1 行 1 オブジェクトで出力します。依存パッケージと標準ライブラリは書き換えません（[詳細](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
 
 ```sh
 tsuzuri fix app/ --dry-run
 tsuzuri fix app/
-```
-
-値渡しのシグネチャと標準 API を `own`・`_owned` で保存し、対象版で全体を再検査してから atomic に書き換えます。
-依存パッケージは変更せず、manifest の edition は最後に更新します（[詳細](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
-
-```sh
-tsuzuri fix --edition 2027 --from 2026 --dry-run app/
-tsuzuri fix --edition 2027 --from 2026 app/
 ```
 
 ### MCP サーバー (`tsuzuri mcp`)
@@ -708,7 +699,7 @@ tsuzuri serve --stop app/
 
 ```text
 $ tsuzuri repl
-Tsuzuri 0.1.0 REPL; enter :quit to exit
+Tsuzuri 2026.12.10 REPL; enter :quit to exit
 > def square :: i64 -> i64 = \x -> x * x
 > square 6
 it: i64 = 36
@@ -950,7 +941,7 @@ target の一覧、CI が確かめている範囲（tier）、制限は [対応�
 
 ## CLI リファレンス
 
-<!-- rule: CLI-003 --> <!-- rule: CLI-004 --> <!-- rule: CLI-005 --> <!-- rule: CLI-008 --> <!-- rule: CLI-010 --> <!-- rule: DIA-008 --> <!-- rule: EDN-012 -->
+<!-- rule: CLI-003 --> <!-- rule: CLI-004 --> <!-- rule: CLI-005 --> <!-- rule: CLI-008 --> <!-- rule: CLI-010 --> <!-- rule: DIA-008 -->
 
 ### コマンド書式
 
@@ -968,8 +959,8 @@ tsuzuri serve --status directory | --stop directory
 tsuzuri check|build ... [--no-server]
 tsuzuri fmt source.tz|directory [--check] [--json]
 tsuzuri doc source.tz|source.tt|source.tc|directory -o outdir [--json]
-tsuzuri new directory [--namespace NAME] [--edition 2026|2027|2028] [--no-agent-files]
-tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json] [--edition YEAR]
+tsuzuri new directory [--namespace NAME] [--no-agent-files]
+tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]
 tsuzuri guide std [MODULE] | --agents [DIR] | --llms-txt [DIR]
 tsuzuri fetch directory [--json]
 tsuzuri publish directory --git URL --rev COMMIT [--json]
@@ -988,7 +979,6 @@ tsuzuri kg diagram KIND [ID] [--path PATH] [--format mermaid|dot] [--max-nodes N
 tsuzuri test source.tz|directory --affected BASE
 tsuzuri test --doc directory|std [--list] [--filter TEXT] [--index N]... [--json] [-O0..-O3]
 tsuzuri fix [--applicability certain|likely|maybe] [--dry-run] [--json] source.tz|directory
-tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] source.tz|directory
 tsuzuri explain TARGET [--json]
 tsuzuri explain --catalog [--json]
 tsuzuri bindgen header.h -o Module.tz [--include-dir DIR]... [--buffer F:P:L]... [--consume F:P]... [--nonnull F:T]... [--json]
@@ -1013,9 +1003,8 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--cpu generic\|native` | CPU 命令セットの特化（既定: `generic`。`native` はビルド機の命令セットとスケジューリングに最適化）。 |
 | `--deny-warnings` | 警告が存在する場合にコンパイルを失敗させ、コード生成や実行を行わずに停止します。 |
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
-| `--version` | コンパイラの版（`tsuzuri 0.1.0` の形）を出して終了します。 |
-| `--warn canonical` | edition 2026 のソースの、edition 2027 が拒否する表記（ベアの `..` の範囲、`86uy` のような短い接尾辞、`&x`・`*r`・`&T`、旧ラムダ `x -> e`）に `W1007` を出し、正準形への書き換えを修正案として示します。 |
-| `--edition 2026\|2027\|2028` | `Tsuzuri.toml` のないプロジェクトのソースを読む edition（既定は 2028。マニフェストがあると `E2000`）。`check`・`build`・`run`・`test`・`script` と `tsuzuri new` で使えます。 |
+| `--version` | コンパイラのバージョン（`tsuzuri 2026.12.10` の形式）を出力して終了します。 |
+| `--warn implicit-copy` | 配列およびリストの暗黙のディープコピーに `W1006` を報告します。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.get_error` を参照している箇所に `W1011` を出します。 |
 | `--report parallel` | `check` だけ。検査が通ったあと、`Parallel` に置き換えられる `Array` の呼び出しの提案と、`Parallel` の呼び出しのコールバックが純粋か（`parallel_safe`）を標準出力に出します（`--json` で JSON Lines。自動では書き換えません）。 |
@@ -1221,7 +1210,7 @@ cargo test --locked --lib honors_the_exact_specialization_limit
 | 言語内テスト | `tests/test_runner.rs` | `tsuzuri test` を使う E2E |
 | `_tsuzuri/` の文書 | — | `node scripts/check-docs.mjs <変更したページ>`（引数なしで全体） |
 | 仕様の規則（`spec/rules/`）と適合性テスト（`tests/conformance/`） | — | `node scripts/conformance.mjs target/debug/tsuzuri --rule <ID>`、`node scripts/check-spec.mjs --require-markers`（規則・文書のマーカーを変えたとき）。言語の振る舞いを変えたときは、その規則のテストを直すか規則を `retired` にする（[仕様の規則と適合性テスト](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/conformance.md)） |
-| AI 向けガイド（`guide/`、`tsuzuri guide`、`tsuzuri new` の `AGENTS.md`・`llms.txt`） | `tests/guide.rs`、`src/guide.rs`・`src/guide_std.rs` の test module | `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`（例を全 edition で `check`・`run`・`test`。上限の検査） |
+| AI 向けガイド（`guide/`、`tsuzuri guide`、`tsuzuri new` の `AGENTS.md`・`llms.txt`） | `tests/guide.rs`、`src/guide.rs`・`src/guide_std.rs` の test module | `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`（例を `check`・`run`・`test` し、文字数上限を検査） |
 
 表にない組み合わせは、変更した関数名を `grep -rn "<関数名>" tests/` して、それを使うテストを全部実行します。
 
@@ -1418,7 +1407,7 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
 
 - [言語仕様と ABI](docs/language.md) — 言語の完全な構文仕様、メモリモデル、ホスト連携規約
 - [コンパイラ構成と開発指針](docs/architecture.md) — パイプライン設計、IR 生成、コントリビューション基準
-- [安定性と互換性の方針](docs/stability.md) — 保証すること・しないこと、言語版（edition）、非推奨の手順
+- [安定性と互換性の方針](docs/stability.md) — 保証対象・非保証対象、バージョンと互換性、非推奨宣言の手順
 - [ベンチマークの条件と読み方](docs/benchmarks.md) — 各種目における測定環境と性能データ
 # A18 / A19 実装時の契約の照合（2026-10-23）
 

@@ -321,12 +321,23 @@ fn emitted_variants(directory: &Path, found: &mut std::collections::BTreeSet<Str
 /// Async in the tests of a WebAssembly runner); A25 accepts an anonymous union after `:?` (a
 /// narrowing), which A24 rejected as `type_test_union`.
 const RETIRED: &[&str] = &[
+    "unsupported_edition",
     "slice_of_fixed_array",
     "borrow_across_async_boundary",
     "implicit_task_needs_builder",
     "type_test_union",
+    "edition_option_with_manifest",
+    "fix_edition_unsupported",
+    "fix_edition_with_applicability",
+    "guide_edition_unsupported",
     "net_async_needs_block_on",
     "wasm_test_runner_async",
+    "migration_edition_backwards",
+    "migration_edition_mismatch",
+    "migration_invalid_edit",
+    "migration_manifest_update_failed",
+    "migration_source_too_large",
+    "migration_write_failed",
 ];
 
 #[test]

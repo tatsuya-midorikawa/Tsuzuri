@@ -794,7 +794,7 @@ try {
     assert.equal(cli(["run", input]).stdout, expected);
   }
   assert.equal(cli([], { success: false }).status, 2);
-  assert.match(cli(["--version"]).stdout, /^tsuzuri 0\.1\.0/);
+  assert.match(cli(["--version"]).stdout, /^tsuzuri 2026\.12\.10/);
   assert.match(cli(["--help"]).stdout, /TSUZURI_WASM_LD/);
   assert.equal(cli(["run", fixture, "--target", "wasm32"], { success: false }).status, 2);
   assert.equal(diagnostic("// 日本語\r\nfn answer() -> i64 { true }\r\n", "E1003").span.line, 2);

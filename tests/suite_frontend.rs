@@ -28,12 +28,6 @@ mod diagnostic_kinds;
 mod diagnostic_v2;
 #[path = "diagnostics.rs"]
 mod diagnostics;
-#[path = "edition_2027.rs"]
-mod edition_2027;
-#[path = "edition_2028.rs"]
-mod edition_2028;
-#[path = "edition_migration.rs"]
-mod edition_migration;
 #[path = "editions.rs"]
 mod editions;
 #[path = "explain.rs"]

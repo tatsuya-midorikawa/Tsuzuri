@@ -18,7 +18,7 @@ fn run_tz_test(source: &str) {
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"tensor-stats\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"tensor-stats\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -43,7 +43,7 @@ fn assert_tz_traps(name: &str, body: &str) {
     std::fs::write(root.join("Main.tz"), src).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"tensor-trap\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"tensor-trap\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -365,8 +365,6 @@ verify_wasm 0
             .args([
                 "build",
                 opt,
-                "--edition",
-                "2028",
                 "--target",
                 "wasm32-unknown-unknown",
                 src_path.to_str().unwrap(),

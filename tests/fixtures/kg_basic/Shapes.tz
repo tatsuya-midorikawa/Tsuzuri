@@ -30,7 +30,7 @@ fn area shape =
     | Circle r -> r * r * 3.0
     | Empty -> 0.0
 
-def twice :: 'a -> 'a
+def twice :: own 'a -> 'a
 fn twice value = value + value
 
 def origin_point :: unit -> Point

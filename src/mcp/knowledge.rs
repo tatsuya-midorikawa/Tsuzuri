@@ -136,37 +136,29 @@ fn rows(output: &query::Output) -> Vec<Value> {
         .collect()
 }
 
-/// The edition of the project at the root, as `tsuzuri guide` reads it from the manifest; the
-/// latest without one.
-pub(crate) fn guide_edition(root: &std::path::Path) -> crate::syntax::Edition {
-    crate::guide::project_values(root).map_or(crate::syntax::Edition::LATEST, |values| values.2)
-}
-
 pub(crate) fn guide(
     backend: &ProjectBackend,
     request: &ToolRequest<'_>,
 ) -> Result<ToolOutput, ToolError> {
     use crate::guide::{self, Action};
-    let edition = guide_edition(&backend.root);
-    backend.note_inputs(edition.to_string());
+    backend.note_inputs(String::new());
     let topic = text_argument(request, "topic");
     let (name, text) = match topic {
         None => (
             "card",
-            guide::render(&Action::Level(0), edition).map(|rendered| rendered.text),
+            guide::render(&Action::Level(0)).map(|rendered| rendered.text),
         ),
-        Some("list") => ("list", Ok(guide::list_text(edition))),
+        Some("list") => ("list", Ok(guide::list_text())),
         Some("std") => (
             "std",
-            guide::render(
-                &Action::Std(text_argument(request, "module").map(str::to_owned)),
-                edition,
-            )
+            guide::render(&Action::Std(
+                text_argument(request, "module").map(str::to_owned),
+            ))
             .map(|rendered| rendered.text),
         ),
         Some(topic) => (
             topic,
-            guide::render(&Action::Topic(topic.to_owned()), edition).map(|rendered| rendered.text),
+            guide::render(&Action::Topic(topic.to_owned())).map(|rendered| rendered.text),
         ),
     };
     let text = text.map_err(|error| {

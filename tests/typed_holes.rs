@@ -551,7 +551,7 @@ fn user_candidates_carry_the_package_namespace() {
     let project = Project::new(&[
         (
             "Tsuzuri.toml",
-            "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nedition = \"2026\"\nnamespace = \"Finder\"\n",
+            "[package]\nname = \"finder\"\nversion = \"0.1.0\"\nnamespace = \"Finder\"\n",
         ),
         ("Main.tz", "0\n"),
         (

@@ -19,7 +19,7 @@ fn run_tz_test(source: &str) {
     std::fs::write(root.join("Main.tz"), source).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"tensor-ufunc\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"tensor-ufunc\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -270,7 +270,7 @@ fn user_tensor_operator_instance_is_rejected_as_orphan_not_overlap() {
     .unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"orphan-check\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"orphan-check\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let err = Project::load(&root).unwrap().analyze().unwrap_err();
@@ -382,7 +382,7 @@ def main :: unit -> i32 = \() -> 0i32
     .unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"clang-o3\"\nversion = \"0.1.0\"\nedition = \"2027\"\n",
+        "[package]\nname = \"clang-o3\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     let raw_ll = root.join("raw.ll");

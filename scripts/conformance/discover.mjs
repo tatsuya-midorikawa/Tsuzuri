@@ -86,10 +86,6 @@ export function discoverTests(root) {
             const text = readFileSync(mainPath, 'utf8');
             const parsed = parseTest(text);
             for (const failure of parsed.errors) error(relativeMain, failure.line, failure.name, failure.message);
-            if (directory && parsed.edition && files.includes('Tsuzuri.toml')) {
-                error(relativeMain, 1, 'edition_conflict', `'${stem}' has a Tsuzuri.toml and // edition:`);
-                bad = true;
-            }
             if (!bad) {
                 tests.push({
                     stem,

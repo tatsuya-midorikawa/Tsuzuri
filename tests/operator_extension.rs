@@ -466,7 +466,7 @@ fn mul_two t = t * 2
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"drop-and-checked\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"drop-and-checked\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -563,7 +563,7 @@ fn std_tensor_has_43_generated_oei_instances_matching_spec_table() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"alloc-parity\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+        "[package]\nname = \"alloc-parity\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     std::fs::write(

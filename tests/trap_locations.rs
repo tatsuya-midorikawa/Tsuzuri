@@ -315,14 +315,14 @@ fn trap_context_preserves_collections_closures_and_parallel_abis() {
     ));
     fs::create_dir(&root).unwrap();
     let input = root.join("Main.tz");
-    let source = "export def stress :: i64\nfn stress =\n    let source = new [3, 1, 2]\n    let sorted = Array.sort (ref source)\n    let linked = Array.to_list (ref sorted)\n    let mapped = List.map (\\value -> value + 1) (ref linked)\n    let values = Vec.push_owned 4 (Vec.of_array sorted)\n    let results = Parallel.init 4 (\\index -> index + 1)\n    assert (source[0] == 3)\n    List.fold (\\total value -> total + value) 0 (ref mapped) + Vec.length (ref values) + Array.sum (ref results)\n\
-        export def pattern_failure :: unit\nfn pattern_failure = for [only] in [[1, 2]] do assert (only == 0)\n\
+    let source = "export def stress :: i64\nfn stress =\n    let source = [3, 1, 2]\n    let sorted = Array.sort (ref source)\n    let linked = Array.to_list (ref sorted)\n    let mapped = List.map (\\value -> value + 1) (ref linked)\n    let values = Vec.push_owned 4 (Vec.of_array sorted)\n    let results = Parallel.init 4 (\\index -> index + 1)\n    assert (source[0] == 3)\n    List.fold (\\total value -> total + value) 0 (ref mapped) + Vec.length (ref values) + Array.sum (ref results)\n\
+        export def assert_failure :: i64 -> unit\nfn assert_failure x = assert (x > 0)\n\
         export def step_failure :: i64 -> unit\nfn step_failure step = for _value in 0 .. step ..= 10 do ()\n\
         export def vec_failure :: i64 -> i64\nfn vec_failure index = { let values = Vec.push_owned 1 Vec.empty(); deref (Vec.at index (ref values)) }\n\
         stress()";
     fs::write(
         root.join("Tsuzuri.toml"),
-        "[package]\nname = \"traps\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        "[package]\nname = \"traps\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     fs::write(&input, source).unwrap();
@@ -363,7 +363,7 @@ fn trap_context_preserves_collections_closures_and_parallel_abis() {
         )
         .unwrap();
         let script = root.join("check.mjs");
-        fs::write(&script, "import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs'; const module = new WebAssembly.Module(readFileSync(process.argv[2])); assert.deepEqual(WebAssembly.Module.imports(module), []); const sites=JSON.parse(readFileSync(process.argv[2]+'.trap.json')).sites; const fresh=()=>new WebAssembly.Instance(module).exports; assert.equal(fresh().tz_stress(),23n); for(const [name,args,kind] of [['pattern_failure',[],'pattern mismatch'],['step_failure',[0n],'range step is zero'],['vec_failure',[2n],'index out of bounds']]) { const api=fresh(); assert.throws(()=>api['tz_'+name](...args),WebAssembly.RuntimeError); const site=sites.find(site=>site.id===api.tsuzuri_trap_site()); assert.ok(site,name); assert.equal(site.kind,kind,name); }\n").unwrap();
+        fs::write(&script, "import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs'; const module = new WebAssembly.Module(readFileSync(process.argv[2])); assert.deepEqual(WebAssembly.Module.imports(module), []); const sites=JSON.parse(readFileSync(process.argv[2]+'.trap.json')).sites; const fresh=()=>new WebAssembly.Instance(module).exports; assert.equal(fresh().tz_stress(),23n); for(const [name,args,kind] of [['assert_failure',[0n],'assertion failed'],['step_failure',[0n],'range step is zero'],['vec_failure',[2n],'index out of bounds']]) { const api=fresh(); assert.throws(()=>api['tz_'+name](...args),WebAssembly.RuntimeError); const site=sites.find(site=>site.id===api.tsuzuri_trap_site()); assert.ok(site,name); assert.equal(site.kind,kind,name); }\n").unwrap();
         let output = Command::new("node")
             .arg(&script)
             .arg(&wasm)
