@@ -1512,7 +1512,7 @@ clang -O2 -I. benchmarks/length_facts/bench.c m.o -o bench && ./bench 16
 `benchmarks/length_facts` は DEFLATE の `longest_match` の形の hash chain の探索です（1 MiB のテキスト風の入力、候補 16 個まで、チェックサム 5,333,007 は前後で同じ）。各候補を `pos >= 0 && pos <= data.length - 4` で守った 4 バイトの語として比べ、長さについての `assert` は書いていません。検査の出口が減ったループを LLVM が展開・複製するので、native のコードは大きくなります。
 `benchmarks/bounds_shapes` の `-O3` の asm はラベル名を除いて前後で同じでした（公開の入口が長さを検査済みで、事実は何も足しません）。`benchmarks/control`（`run-control.mjs --baseline`、15 標本の中央値）の 16 種目の比（前／後）は 0.988〜1.011 で雑音の範囲で、その `-O3` の object も同じ大きさです。
 `-O0` の object の `__TEXT` は `benchmarks/length_facts`・`bounds_shapes`・`control`・`apps` のすべてで前後同じでした（コード生成は `llvm.assume` もその `icmp` も出力しません）。`--emit llvm` の IR は `benchmarks/apps` で +1.1%、`tests/fixtures/array_bulk` で +2.7%、生成した 200 モジュールで +0.06% 増えます。ビルドの CPU 時間（user + sys、5 回の中央値）に差はありませんでした（200 モジュール `-O0` 2.21 → 2.17 s、`apps` `-O0` 0.32 → 0.32 s、`-O3` 0.61 → 0.62 s）。
-`-O1` では検査は残り、`-O2` 以上で消えます。wasm32 では `ref Vec` の読み出しの検査が残ります（[PR31](../_perfs/PR31-wasm32-padded-descriptor-reloads.md)）。x86_64 は未計測です。
+`-O1` では検査は残り、`-O2` 以上で消えます。wasm32 では `ref Vec` の読み出しの検査が残ります（[PR31](../_perfs/_completed/PR31-wasm32-padded-descriptor-reloads.md) で解消）。x86_64 は未計測です。
 
 ### assert・マスク・配列フィールドの境界検査除去（PR10）
 
