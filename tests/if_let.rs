@@ -438,3 +438,307 @@ fn b17_while_let_warns_on_irrefutable_pattern_and_unchanged_local() {
         assert!(m.warnings.is_empty(), "{ok_src}\n{:?}", m.warnings);
     }
 }
+
+#[test]
+fn b15_let_else_matches_two_arm_match_ir_and_handles_flat_chains() {
+    let let_else_src = r#"union Resp = Bulk of [ubyte] | IntReply of i64 | NilReply
+record Header { port: i64, host: string }
+
+def parse_endpoint :: Maybe<Header> -> Result<Resp, i64> -> Result<i64, i64> = \hdr reply ->
+    let Some Header { port, host } = hdr else return Error 10
+    let Ok (Bulk [43i8u, ..payload]) = reply else
+        return Error 20
+    Ok (port + host.length + payload.length)
+
+parse_endpoint (Some (Header { port: 6379, host: "db" })) (Ok (Bulk "+PONG"B))
+"#;
+    let manual_match_src = r#"union Resp = Bulk of [ubyte] | IntReply of i64 | NilReply
+record Header { port: i64, host: string }
+
+def parse_endpoint :: Maybe<Header> -> Result<Resp, i64> -> Result<i64, i64> = \hdr reply ->
+    match hdr with
+    | Some Header { port, host } ->
+        match reply with
+        | Ok (Bulk [43i8u, ..payload]) ->
+            Ok (port + host.length + payload.length)
+        | _ -> return Error 20
+    | _ -> return Error 10
+
+parse_endpoint (Some (Header { port: 6379, host: "db" })) (Ok (Bulk "+PONG"B))
+"#;
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        let le_mod = analyze_with_edition(let_else_src, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}: {}: {}", e.code, e.message));
+        let mm_mod = analyze_with_edition(manual_match_src, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}: {}: {}", e.code, e.message));
+        assert!(le_mod.warnings.is_empty(), "{:?}", le_mod.warnings);
+        assert_eq!(
+            llvm::emit(&le_mod, llvm::Entry::Library).unwrap(),
+            llvm::emit(&mm_mod, llvm::Entry::Library).unwrap(),
+            "{edition:?}"
+        );
+        assert_eq!(
+            llvm::emit_target(&le_mod, llvm::Entry::Library, true).unwrap(),
+            llvm::emit_target(&mm_mod, llvm::Entry::Library, true).unwrap(),
+            "{edition:?}"
+        );
+    }
+
+    // All diverging forms: `return`, bare `return`, `break`, `continue`, `{ log (); return ... }`,
+    // `unreachable ()`, user `failwith`, `if ... then return ... else return ...`, `match`,
+    // `const def`, direct-IO bodies, `IO { ... }` loops, anonymous union `:? T`, OR patterns,
+    // byte-string patterns, and `else break` inside a value-producing inner block.
+    let rich_forms = r#"union Step = Val of i64 | Alt of i64 | Stop
+
+def failwith :: string -> 'a = \_msg -> unreachable ()
+
+const def const_chain :: Maybe<i64> -> Result<i64, string> -> i64 = \m r ->
+    let Some a = m else return -1
+    let Ok b = r else return -2
+    a * 10 + b
+
+const C_OK: i64 = const_chain (Some 4) (Ok 2)
+const C_MISS: i64 = const_chain None (Ok 2)
+
+def unit_guard :: Maybe<i64> -> ref mut i64 -> unit = \m slot ->
+    let Some v = m else return
+    deref slot += v
+
+def diverging_variants :: bool -> Maybe<i64> -> Step -> [ubyte] -> (i64 | string) -> i64 = \cond m st bs u ->
+    let mut logs = 0
+    let Some base: Maybe<i64> = m else {
+        logs += 1
+        return -10
+    }
+    let Val step_n | Alt step_n = st else
+        if cond then return -20 else return -21
+    let "OK"B = bs else
+        match cond with
+        | true -> unreachable ()
+        | false -> failwith "unexpected bytes"
+    let :? string as label = u else
+        if let Some alt = m then return alt else return -30
+    let mut loop_sum = 0
+    for item in [Some "aa", Some "", None, Some "zzz"] do
+        let word: string = {
+            let Some s = item else break;
+            if s.length == 0 then continue;
+            $"{s}!"
+        }
+        loop_sum += word.length
+    base + step_n + label.length + loop_sum + logs
+
+def io_and_direct :: Maybe<i32> -> IO<i64> = \m ->
+    IO {
+        let mut acc = 0
+        for item in [Some 3, None, Some 9] do
+            let Some x = item else continue
+            let! d = IO.pure 1
+            acc += x + d
+        while true do
+            let empty: Maybe<i64> = None
+            let Some _ = empty else break
+        let _ = m
+        return acc
+    }
+
+let mut box_slot = 0
+unit_guard (Some 5) (ref mut box_slot)
+unit_guard None (ref mut box_slot)
+let _io = io_and_direct (Some 0i32)
+C_OK + C_MISS + box_slot + diverging_variants true (Some 10) (Alt 4) "OK"B "hi"
+"#;
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        let m = analyze_with_edition(rich_forms, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}: {}: {}", e.code, e.message));
+        assert!(m.warnings.is_empty(), "{edition:?}: {:?}", m.warnings);
+        llvm::emit(&m, llvm::Entry::Library).unwrap();
+        llvm::emit_target(&m, llvm::Entry::Library, true).unwrap();
+    }
+}
+
+#[test]
+fn b15_let_else_ownership_borrows_and_errors() {
+    // 1. Owned moves, shared `ref` views, and A42 `ref mut` union payload bindings.
+    let ownership_ok = r#"union CellVal = Text of string | Empty
+
+def read_shared :: ref Maybe<string> -> i64 = \m ->
+    let Some s = m else
+        return match m with
+            | Some _ -> -1
+            | None -> 0
+    s.length
+
+def edit_in_place :: ref mut Maybe<i64> -> ref mut CellVal -> i64 = \num cell ->
+    let Some n = num else return -1
+    deref n += 10
+    let Text s = cell else return (match deref num with | Some v -> v | None -> 0)
+    deref s = $"{s}!"
+    s.length + (match deref num with | Some v -> v | None -> 0)
+
+let mut n = Some 5
+let mut c = Text "ab"
+read_shared (ref (Some "hello")) + edit_in_place (ref mut n) (ref mut c)
+"#;
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        let m = analyze_with_edition(ownership_ok, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}: {}: {}", e.code, e.message));
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        llvm::emit(&m, llvm::Entry::Library).unwrap();
+    }
+
+    // When `m` is a local place and the pattern fails, `m` was not moved and remains usable in
+    // `else` (matching two-arm `match` / `if let`); once the pattern succeeds, `m` is moved into
+    // `s` so consuming `m` in `<rest>` is rejected (`E1012`).
+    let keep_place_in_else = r#"def fallback_len :: own Result<string, string> -> i64 = \r ->
+    match r with
+    | Ok a -> a.length
+    | Error e -> -e.length
+
+def unwrap_or_handle :: own Result<string, string> -> i64 = \r ->
+    let Ok s = r else return fallback_len r
+    s.length
+unwrap_or_handle (Error "denied")
+"#;
+    analyze_with_edition(keep_place_in_else, Edition::E2027).unwrap();
+
+    let use_after_move_in_rest = r#"def consume :: own Maybe<string> -> i64 = \_m -> 0
+def bad :: own Maybe<string> -> i64 = \m ->
+    let Some s = m else return 0
+    s.length + consume m
+bad (Some "x")
+"#;
+    assert_eq!(
+        analyze_with_edition(use_after_move_in_rest, Edition::E2027)
+            .unwrap_err()
+            .code,
+        "E1012"
+    );
+
+    // Conflicting mutation of `ref mut` union while payload `ref mut` binding is live (`E1014`).
+    let borrow_conflict = r#"def bad :: ref mut Maybe<i64> -> i64 = \slot ->
+    let Some p = slot else return 0
+    deref slot = None
+    deref p
+let mut s = Some 1
+bad (ref mut s)
+"#;
+    assert_eq!(
+        analyze_with_edition(borrow_conflict, Edition::E2027)
+            .unwrap_err()
+            .code,
+        "E1014"
+    );
+
+    // Pattern bindings are not in scope inside `else`.
+    let leaked_into_else = "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else return x\n    x\nf (Some 1)\n";
+    assert_eq!(analyze(leaked_into_else).unwrap_err().code, "E1002");
+
+    // 2. Non-diverging `else` branches are rejected with `E1003` and clear divergence message.
+    for (bad_diverge, expected_found) in [
+        (
+            "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else 0\n    x\nf None\n",
+            "found 'i32'",
+        ),
+        (
+            "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else ()\n    x\nf None\n",
+            "found 'unit'",
+        ),
+        (
+            "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else \"no\"\n    x\nf None\n",
+            "found 'string'",
+        ),
+        (
+            "def f :: bool -> Maybe<i64> -> i64 = \\c m ->\n    let Some x = m else if c then return 1 else 2\n    x\nf true None\n",
+            "found 'i32'",
+        ),
+        (
+            "def f :: bool -> Maybe<i64> -> i64 = \\c m ->\n    let Some x = m else if c then return 1\n    x\nf true None\n",
+            "found 'unit'",
+        ),
+        (
+            "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else { while true do break }\n    x\nf None\n",
+            "found 'unit'",
+        ),
+        (
+            "def f :: bool -> Maybe<i64> -> i64 = \\c m ->\n    let Some x = m else (c && return 1)\n    x\nf false None\n",
+            "found 'bool'",
+        ),
+    ] {
+        let err = analyze_with_edition(bad_diverge, Edition::E2027).expect_err(bad_diverge);
+        assert_eq!(err.code, "E1003", "{bad_diverge}\n{}", err.message);
+        assert!(
+            err.message.contains("must diverge") && err.message.contains(expected_found),
+            "{bad_diverge}\ngot: {}",
+            err.message
+        );
+    }
+
+    // 3. Invalid syntactic and boundary forms (`let mut ... else`, `let rec ... else`, `use ... else`,
+    // `let! ... else`, top-level `let ... else`, unindented multiline `else`, `break` outside loop,
+    // `return` across computation boundary).
+    for bad_syntax in [
+        "def f :: i64 -> i64 = \\n ->\n    let mut x = n else return 0\n    x\n",
+        "def f :: Maybe<i64> -> i64 = \\m ->\n    let mut Some x = m else return 0\n    x\n",
+        "def f :: i64 -> i64 = \\n ->\n    let rec g = \\k -> k else return 0\n    g n\n",
+        "record H { x: i64 }\ninstance Drop<H> { fn drop _self = () }\ndef f :: i64 -> i64 = \\n ->\n    use h = H { x: n } else return 0\n    h.x\n",
+        "def f :: Maybe<i64> -> Maybe<i64> = \\m ->\n    Maybe {\n        let! Some x = m else return 0\n        return x\n    }\n",
+        "let Some x = Some 1 else unreachable ()\nx\n",
+        "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else\n    return 0\n    x\n",
+    ] {
+        let err = analyze_with_edition(bad_syntax, Edition::E2027).expect_err(bad_syntax);
+        assert_eq!(err.code, "E0002", "{bad_syntax}\n{}", err.message);
+    }
+
+    for bad_jump in [
+        "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else break\n    x\nf None\n",
+        "def f :: Maybe<i64> -> i64 = \\m ->\n    let Some x = m else continue\n    x\nf None\n",
+        "def f :: Maybe<i64> -> Result<i64, string> = \\m ->\n    Result {\n        let Some x = m else return Error \"bad\"\n        return x\n    }\nf None\n",
+    ] {
+        let err = analyze_with_edition(bad_jump, Edition::E2027).expect_err(bad_jump);
+        assert_eq!(err.code, "E1023", "{bad_jump}\n{}", err.message);
+    }
+}
+
+#[test]
+fn b15_irrefutable_let_else_warns_w1003_and_preserves_unused_ir() {
+    for src in [
+        "def f :: (i64 * i64) -> i64 = \\pair ->\n    let (a, b) = pair else return 0\n    a + b\nf (3, 4)\n",
+        "def f :: i64 -> i64 = \\n ->\n    let x = n + 1 else return 0\n    x\nf 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let _ = n else return 0\n    42\nf 5\n",
+        "record P { x: i64, y: i64 }\ndef f :: P -> i64 = \\p ->\n    let P { x, y } = p else return 0\n    x + y\nf (P { x: 1, y: 2 })\n",
+        "union Boxed = Wrap of i64\ndef f :: Boxed -> i64 = \\w ->\n    let Wrap n = w else return 0\n    n\nf (Wrap 9)\n",
+    ] {
+        let m = analyze_with_edition(src, Edition::E2027).expect(src);
+        assert_eq!(m.warnings.len(), 1, "{src}\n{:?}", m.warnings);
+        assert_eq!(m.warnings[0].code, "W1003");
+        assert!(
+            m.warnings[0]
+                .message
+                .contains("irrefutable 'let ... else' pattern"),
+            "{}",
+            m.warnings[0].message
+        );
+    }
+
+    // Outer `if ... then\n    let x = 1\nelse\n    2` must NOT treat outer `else` as `let ... else`.
+    let outer_if_else = r#"def choose :: bool -> (i64 * i64) -> i64 = \flag pair ->
+    if flag then
+        let (a, b) = pair
+        a + b
+    else
+        let x = 10
+        x
+choose true (3, 4)
+"#;
+    let m_outer = analyze_with_edition(outer_if_else, Edition::E2027).unwrap();
+    assert!(m_outer.warnings.is_empty(), "{:?}", m_outer.warnings);
+    assert_eq!(
+        llvm::emit(&m_outer, llvm::Entry::Library).unwrap(),
+        llvm::emit(
+            &analyze_with_edition(outer_if_else, Edition::E2027).unwrap(),
+            llvm::Entry::Library
+        )
+        .unwrap()
+    );
+}

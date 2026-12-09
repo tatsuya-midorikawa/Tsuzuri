@@ -1701,6 +1701,9 @@ impl Expr {
                         pattern.visit_expressions_mut(visitor);
                     }
                     binding.value.visit_mut(visitor);
+                    if let Some(let_else) = &mut binding.else_branch {
+                        let_else.body.visit_mut(visitor);
+                    }
                 }
                 result.visit_mut(visitor);
             }
@@ -1909,6 +1912,9 @@ impl Expr {
                         pattern.visit_expressions(visitor);
                     }
                     binding.value.visit(visitor);
+                    if let Some(let_else) = &binding.else_branch {
+                        let_else.body.visit(visitor);
+                    }
                 }
                 result.visit(visitor);
             }
@@ -2480,6 +2486,8 @@ pub enum MatchOrigin {
     IfLet,
     /// A conditional `while let <pattern> = ...` loop (B17).
     WhileLet,
+    /// A diverging guard binding `let <pattern> = ... else <diverging>` (B15).
+    LetElse,
     /// A shorthand match lambda `\match | pattern -> ...` (B16).
     MatchLambda,
     /// A compiler-synthesized match (`for` channel/seq step or `select` arm dispatch).
@@ -2503,6 +2511,7 @@ impl MatchOrigin {
             | Self::FunctionGuard
             | Self::IfLet
             | Self::WhileLet
+            | Self::LetElse
             | Self::MatchLambda
             | Self::Internal => None,
         }
@@ -2585,6 +2594,13 @@ pub enum Recursion {
     And,
 }
 
+/// The diverging `else` clause of `let <pattern> = <value> else <body>` (B15).
+#[derive(Clone, Debug)]
+pub struct LetElse {
+    pub let_span: Span,
+    pub body: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub struct Binding {
     pub name: Ident,
@@ -2595,6 +2611,7 @@ pub struct Binding {
     pub recursion: Recursion,
     pub annotation: Option<TypeExpr>,
     pub value: Expr,
+    pub else_branch: Option<Box<LetElse>>,
 }
 
 impl Binding {
@@ -2604,6 +2621,18 @@ impl Binding {
         } else if self.name.provenance == Provenance::User && self.name.text != "_" {
             out.push(self.name.clone());
         }
+    }
+
+    pub fn depth(&self) -> usize {
+        self.pattern
+            .as_ref()
+            .map_or(0, |pair| pair.0.depth)
+            .max(self.value.depth)
+            .max(
+                self.else_branch
+                    .as_ref()
+                    .map_or(0, |branch| branch.body.depth),
+            )
     }
 }
 
@@ -2675,6 +2704,9 @@ impl ComputationBlock {
                         pattern.visit_expressions_mut(visitor);
                     }
                     binding.value.visit_mut(visitor);
+                    if let Some(let_else) = &mut binding.else_branch {
+                        let_else.body.visit_mut(visitor);
+                    }
                 }
                 LetAnd(bindings) => {
                     for binding in bindings {
@@ -2682,6 +2714,9 @@ impl ComputationBlock {
                             pattern.visit_expressions_mut(visitor);
                         }
                         binding.value.visit_mut(visitor);
+                        if let Some(let_else) = &mut binding.else_branch {
+                            let_else.body.visit_mut(visitor);
+                        }
                     }
                 }
                 Do(value) | Operation(_, value) | Expression(value) => value.visit_mut(visitor),
@@ -2743,6 +2778,9 @@ impl ComputationBlock {
                         pattern.visit_expressions(visitor);
                     }
                     binding.value.visit(visitor);
+                    if let Some(let_else) = &binding.else_branch {
+                        let_else.body.visit(visitor);
+                    }
                 }
                 LetAnd(bindings) => {
                     for binding in bindings {
@@ -2750,6 +2788,9 @@ impl ComputationBlock {
                             pattern.visit_expressions(visitor);
                         }
                         binding.value.visit(visitor);
+                        if let Some(let_else) = &binding.else_branch {
+                            let_else.body.visit(visitor);
+                        }
                     }
                 }
                 Do(value) | Operation(_, value) | Expression(value) => value.visit(visitor),
@@ -2807,22 +2848,8 @@ impl ComputationStatement {
     pub fn depth(&self) -> usize {
         use ComputationStatementKind::*;
         match &self.kind {
-            Let(binding, _) => binding
-                .pattern
-                .as_ref()
-                .map_or(0, |pair| pair.0.depth)
-                .max(binding.value.depth),
-            LetAnd(bindings) => bindings
-                .iter()
-                .map(|binding| {
-                    binding
-                        .pattern
-                        .as_ref()
-                        .map_or(0, |pair| pair.0.depth)
-                        .max(binding.value.depth)
-                })
-                .max()
-                .unwrap_or(0),
+            Let(binding, _) => binding.depth(),
+            LetAnd(bindings) => bindings.iter().map(Binding::depth).max().unwrap_or(0),
             Match(value, arms) => arms
                 .iter()
                 .map(|arm| {

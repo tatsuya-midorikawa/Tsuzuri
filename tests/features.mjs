@@ -4644,6 +4644,10 @@ const suites = {
       ["early_return_drop_and_temps", [2n], 232191n],
       // stop_at=99 -> 3 iters drop 2,2,2, outer drops 1 (before_kept_drop=2221), kept.tag=8 -> 222181.
       ["early_return_drop_and_temps", [99n], 222181n],
+      // B15: mode=0 -> else drops 3, unbound Error(4), then 2, 1 (trace_before=3421), tag_val=7, proto=(4*100+6*10+5)-5-5=455, CONST_LET_ELSE=115 -> 3421*1000 + 700 + 340 = 3422040.
+      ["let_else_drop_and_flat", [0n], 3422040n],
+      // B15: mode=1 -> Ok path drops _after(6), unbound tuple half(5), then 2, 1 (trace_before=6521), kept.tag=8 -> 6521*1000 + 800 + 340 = 6522140.
+      ["let_else_drop_and_flat", [1n], 6522140n],
     ],
   },
   // NC17 / NC18: edition 2028 inclusive range family, `^k`, and 1D Tensor slices against BigInt reference.

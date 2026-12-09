@@ -6,7 +6,7 @@
 | 優先度 | P2（エラー判定や途中終了の多いパーサ・検索・状態機械のネストとフラグ変数を大幅に減らせる） |
 | 規模 | M |
 | 依存 | [B03](B03-break-continue.md), [B07](B07-user-drop.md) |
-| 後続 | [B15](../B15-let-else-diverging-guard-binding.md) |
+| 後続 | [B15](B15-let-else-diverging-guard-binding.md) |
 | 関連 | [B02](B02-result-propagation.md), [A31](A31-in-place-writes-keep-stored-borrows.md), [A21](A21-contracts-requires-ensures.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |

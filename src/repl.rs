@@ -753,7 +753,10 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
     let mut items: Vec<Item> = Vec::new();
     let mut boundary = entry.span.start;
     for binding in bindings {
-        let mut end = binding.value.span.end;
+        let mut end = binding
+            .else_branch
+            .as_ref()
+            .map_or(binding.value.span.end, |let_else| let_else.body.span.end);
         // A statement that ended with `;` keeps it: without it, a statement that another one
         // follows must be `unit` (the parser's layout rule), so `1 + 1;` would no longer check.
         if binding.name.provenance == Provenance::Generated

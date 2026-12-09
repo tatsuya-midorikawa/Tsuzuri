@@ -1718,7 +1718,12 @@ impl FunctionEmitter<'_, '_> {
                 let scope = self.scopes.last().unwrap().clone();
                 self.drop_scope(&scope);
                 self.drop_scope(&temporaries);
-                incoming.push(format!("[ {value}, %{} ]", self.block));
+                let incoming_value = if self.ty(&arm.body.ty) == self.ty(result_type) {
+                    value.as_str()
+                } else {
+                    "poison"
+                };
+                incoming.push(format!("[ {incoming_value}, %{} ]", self.block));
                 self.jump(&done);
             }
             for id in &views {
