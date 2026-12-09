@@ -643,6 +643,55 @@ fn run_e23 sock_path = IO {
 	do! say ("unix-ok: " + dup_kind + " " + (match pre_au with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " " + unit_text wu1 + " " + to_string ru1_sum + " " + unit_text wu2 + " " + unit_text wu3 + " " + unit_text wu4 + " " + unit_text wu5 + " " + unit_text wu6 + " " + to_string (sum_of (ref ubuf)) + " " + unit_text shu + " " + count_text eof_u + " " + to_string br_val)
 }
 
+/// E26: `send_file` and `send_file_unix` send two ranges of `data.bin` in the directory `files`, whose bytes
+/// tests/net.mjs wrote and sums, so that the corpus has both functions (the block "portable" of tests/net.mjs
+/// holds the larger cases). A closed stream and a closed file are refused.
+def run_e26 :: ref string -> IO<unit>
+fn run_e26 files = IO {
+	let! opened = File.open $"{files}/data.bin" File.Read
+	let file = Result.get opened
+	let! made = make_pair ()
+	match made with
+	| Maybe.None -> do! say "no pair"
+	| Maybe.Some (listener, client, server) ->
+		let sent = Net.send_file client file 100 400 (Maybe.Some 5000)
+		let mut got = 0
+		let mut buffer = Array.init 400 (\_ -> 0ubyte)
+		while got < 400 do
+			match Net.read_into server (ref mut buffer[got..<400]) (Maybe.Some 5000) with
+			| Result.Ok n -> if n <= 0 then got = 1000 else got = got + n
+			| Result.Error _ -> got = 1000
+		let! _ = Net.close client
+		let stale = Net.send_file client file 0 10 (Maybe.Some 5000)
+		let! _ = Net.close server
+		let! _ = Net.close_listener listener
+		do! say ("tcp: " + count_text sent + " " + to_string got + " " + to_string (sum_of (ref buffer)) + " " + count_text stale)
+	let path = $"{files}/e26-fixture.sock"
+	let! _ = File.remove $"{path}"
+	let! ul_res = Net.bind_unix $"{path}"
+	let ul = Result.get ul_res
+	let! uc_res = Net.connect_unix $"{path}" (Maybe.Some 5000)
+	let uc = Result.get uc_res
+	let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+	let us = Result.get us_res
+	let sent_unix = Net.send_file_unix uc file 70000 300 (Maybe.Some 5000)
+	let mut ugot = 0
+	let mut ubuf = Array.init 300 (\_ -> 0ubyte)
+	while ugot < 300 do
+		match Net.read_into_unix us (ref mut ubuf[ugot..<300]) (Maybe.Some 5000) with
+		| Result.Ok n -> if n <= 0 then ugot = 1000 else ugot = ugot + n
+		| Result.Error _ -> ugot = 1000
+	let! _ = File.close file
+	let closed_kind = match Net.send_file_unix uc file 0 10 (Maybe.Some 5000) with
+		| Result.Error error -> os_kind_text error.kind
+		| Result.Ok _ -> "ok"
+	let! _ = Net.close_unix uc
+	let! _ = Net.close_unix us
+	let! _ = Net.close_unix_listener ul
+	let! _ = File.remove $"{path}"
+	do! say ("unix: " + count_text sent_unix + " " + to_string ugot + " " + to_string (sum_of (ref ubuf)) + " " + closed_kind)
+}
+
 def run_case :: ref string -> own Net.Address -> ref string -> IO<unit>
 fn run_case name address extra =
 	match deref name with
@@ -661,16 +710,18 @@ fn run_case name address extra =
 	| "buffer_io" -> run_buffer_io ()
 	| "e25" -> run_e25 ()
 	| "e23" -> run_e23 extra
+	| "e26" -> run_e26 extra
 	| _ -> say "unknown case"
 
-/// The case name, the port of the peer, and the peer's host (or Unix socket path for "e23") come on three lines of stdin.
+/// The case name, the port of the peer, and the peer's host (the Unix socket path for "e23", the directory of the file
+/// for "e26") come on three lines of stdin.
 def main :: own unit -> i32 = \() ->
 	let! name = IO.readln ()
 	let! port_text = IO.readln ()
 	let! host_text = IO.readln ()
 	let case = Maybe.default_value "" name
 	let extra = Maybe.default_value "127.0.0.1" host_text
-	if case == "e23" then
+	if case == "e23" || case == "e26" then
 		let dummy = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
 		do! run_case (ref case) dummy (ref extra)
 	else

@@ -758,6 +758,31 @@ TZ_OS_API int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int6
     return status;
 }
 
+// E26: a descriptor of the caller's own for the file of a readable handle (>= 0), or the negated status.
+// Net.send_file reads the file at offsets of its own through it (net.c), so the position of the handle stays
+// where it is. The duplicate is made under the lock of the table: a close takes the handle out of the table
+// under that lock before it closes the descriptor, so the descriptor that is duplicated is the handle's, and what
+// another thread closes and opens afterwards does not reach the caller, who gives the duplicate back to
+// tsuzuri_os_file_release.
+TZ_OS_API int64_t tsuzuri_os_file_acquire(int64_t handle) {
+    pthread_mutex_lock(&tz_os_files_lock);
+    int descriptor = handle == TZ_OS_HANDLE_STDIN ? STDIN_FILENO : -1;
+    struct tz_os_file *file = tz_os_file_of(handle);
+    if (file != NULL && file->readable) descriptor = file->descriptor;
+    int64_t result = -tz_os_bad_handle();
+    if (descriptor >= 0) {
+        int own = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+        result = own < 0 ? -tz_os_error(errno) : (int64_t)own;
+    }
+    pthread_mutex_unlock(&tz_os_files_lock);
+    return result;
+}
+
+// Closes what tsuzuri_os_file_acquire gave; a negated status is nothing to close.
+TZ_OS_API void tsuzuri_os_file_release(int64_t file) {
+    if (file >= 0) close((int)file);
+}
+
 // E27: writes all bytes of a borrowed slice directly to a handle with zero allocation or copy.
 static int64_t tz_os_write_slice_now(int64_t handle, const unsigned char *data, int64_t data_length) {
     struct tz_os_file file;

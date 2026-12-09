@@ -106,6 +106,8 @@ Net.read_unix_ctx: net
 Net.recv_from: net
 Net.recv_from_ctx: net
 Net.resolve: net
+Net.send_file: net
+Net.send_file_unix: net
 Net.send_to: net
 Net.set_keepalive: net
 Net.set_nodelay: net

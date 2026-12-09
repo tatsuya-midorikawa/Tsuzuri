@@ -2,7 +2,9 @@
 // 0), timeouts, stale handles, a connection reset before accept, a datagram to a closed port, threads that churn sockets
 // through the handle table, the descriptors that must not leak, and the refusal of address text. It links src/runtime/net.c
 // alone, so every wait is a poll of the calling thread (a tzroutine's waits go to the netpoller: tests/net.mjs, block
-// "tzroutine"). Everything stays on 127.0.0.1 with ephemeral ports. No result depends on how long something took: a bound on
+// "tzroutine"). tests/net.mjs (block "runtime") builds that file with two of its calls under names of this test, so
+// that a case can act in the middle of send_file: tz_test_pread for pread (the read of the buffer path) and, on Linux,
+// tz_test_sendfile for sendfile. Everything stays on 127.0.0.1 with ephemeral ports. No result depends on how long something took: a bound on
 // waiting only says that the program is hung. Build it with the address, thread, or undefined-behaviour sanitizer as well.
 #undef NDEBUG
 #define _POSIX_C_SOURCE 200809L
@@ -22,6 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#if defined(__linux__)
+#include <sys/sendfile.h>
+#endif
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -36,6 +41,7 @@ extern int64_t tsuzuri_net_read(struct tz_net_buffer *, int32_t, int64_t, int64_
 extern int64_t tsuzuri_net_read_into(int64_t, unsigned char *, int64_t, int64_t);
 extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_write_vectored(int32_t, int64_t, const struct tz_net_buffer *, int64_t, int64_t);
+extern int64_t tsuzuri_net_send_file(int32_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_open_unix(int32_t, const unsigned char *, int64_t, int64_t);
 extern int64_t tsuzuri_net_accept_unix(int64_t, int64_t);
 extern int64_t tsuzuri_net_close(int32_t, int64_t);
@@ -532,6 +538,209 @@ static void test_vectored_and_unix(void) {
     unlink(sock_path);
 }
 
+// The byte of the test file at `index`.
+static unsigned char file_byte(int64_t index) {
+    return (unsigned char)((index * 31 + (index / 256) * 7 + (index / 65536)) % 251);
+}
+
+struct file_reader {
+    int64_t handle;
+    int64_t offset; // of the first byte that is to arrive, or -1 when every byte is to be 0
+    int64_t count;
+    int good;
+};
+
+// Reads `count` bytes after a pause, so that the sender fills the socket first, and compares each with the file.
+static void *read_file_bytes(void *argument) {
+    struct file_reader *reader = argument;
+    struct timespec pause = {0, 30 * 1000000L};
+    nanosleep(&pause, NULL);
+    unsigned char *buffer = malloc(65536);
+    assert(buffer != NULL);
+    int64_t got = 0;
+    reader->good = 1;
+    while (got < reader->count) {
+        int64_t room = reader->count - got < 65536 ? reader->count - got : 65536;
+        int64_t n = tsuzuri_net_read_into(reader->handle, buffer, room, 30000);
+        if (n <= 0) {
+            reader->good = 0;
+            break;
+        }
+        for (int64_t k = 0; k < n; k++) {
+            if (buffer[k] != (reader->offset < 0 ? 0 : file_byte(reader->offset + got + k))) reader->good = 0;
+        }
+        got += n;
+    }
+    free(buffer);
+    return NULL;
+}
+
+// E26: a file goes to a stream from an offset of the caller's, the position of the descriptor stays, a count past
+// the end sends what the file has, a socket that is full is waited for (or reported, for a call that tries once or
+// has a deadline), a file that the system does not send by itself goes through the buffer, and a peer that is gone
+// is an error and not SIGPIPE. The descriptor is the caller's: the runtime neither duplicates nor closes it (the
+// compiled program gets one of the call's own from os.c: tests/net.mjs and tests/net_api.rs close the File.Handle
+// during a send).
+static void test_send_file(void) {
+    int baseline = open_descriptors();
+    char path[96];
+    const char *tmp = getenv("TMPDIR");
+    if (tmp == NULL || strlen(tmp) == 0 || strlen(tmp) > 64) tmp = "/tmp";
+    snprintf(path, sizeof path, "%s/tz_rt_%ld.bin", tmp, (long)getpid());
+    const int64_t size = 8 * 1024 * 1024 + 123;
+    unsigned char *content = malloc((size_t)size);
+    assert(content != NULL);
+    for (int64_t index = 0; index < size; index++) content[index] = file_byte(index);
+    int file = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    assert(file >= 0);
+    for (int64_t written = 0; written < size;) {
+        ssize_t count = write(file, content + written, (size_t)(size - written));
+        assert(count > 0);
+        written += count;
+    }
+    free(content);
+    assert(lseek(file, 7, SEEK_SET) == 7);
+
+    int port;
+    int64_t listener = listen_on_loopback(&port), client, server;
+    pair_on(listener, port, &client, &server);
+
+    // What is refused before anything is sent, and what sends nothing.
+    assert(tsuzuri_net_send_file(2, client, file, 0, 10, 5000) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_send_file(0, client, file, -1, 10, 5000) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_send_file(0, client, file, 0, -1, 5000) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_send_file(1, client, file, 0, 10, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_send_file(0, listener, file, 0, 10, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_send_file(0, client, -((INVALID_INPUT << 32) | EBADF), 0, 10, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_send_file(0, client, file, 0, 0, 5000) == 0);
+    assert(tsuzuri_net_send_file(0, client, file, size, 10, 5000) == 0);
+    assert(tsuzuri_net_send_file(0, client, file, INT64_MAX, INT64_MAX, -1) == 0);
+    // An offset past the largest file of any file system (where Linux's sendfile reports EOVERFLOW) is past the end.
+    assert(tsuzuri_net_send_file(0, client, file, INT64_C(1) << 62, 10, 5000) == 0);
+
+    // A range from the middle, and the end of the file before the count.
+    unsigned char part[1000];
+    struct file_reader range = {server, 100, 400, 0};
+    assert(tsuzuri_net_send_file(0, client, file, 100, 400, 5000) == 400);
+    read_file_bytes(&range);
+    assert(range.good);
+    struct file_reader tail = {server, size - 10, 10, 0};
+    assert(tsuzuri_net_send_file(0, client, file, size - 10, INT64_MAX, 5000) == 10);
+    read_file_bytes(&tail);
+    assert(tail.good);
+    // The position of the descriptor is where it was, and a read goes on from there.
+    assert(lseek(file, 0, SEEK_CUR) == 7);
+    assert(read(file, part, 3) == 3 && part[0] == file_byte(7) && part[2] == file_byte(9));
+
+    // The whole file, to a reader that starts late.
+    pthread_t thread;
+    struct file_reader whole = {server, 0, size, 0};
+    assert(pthread_create(&thread, NULL, read_file_bytes, &whole) == 0);
+    assert(tsuzuri_net_send_file(0, client, file, 0, size, 60000) == size);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(whole.good);
+
+    // A device of zeros, which macOS does not send by itself: 100,000 zeros either way.
+    int zero = open("/dev/zero", O_RDONLY);
+    assert(zero >= 0);
+    struct file_reader zeros = {server, -1, 100000, 0};
+    assert(pthread_create(&thread, NULL, read_file_bytes, &zeros) == 0);
+    assert(tsuzuri_net_send_file(0, client, zero, 12345, 100000, 30000) == 100000);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(zeros.good);
+    assert(close(zero) == 0);
+
+    // Nobody reads: a call that tries once fills the socket and is PENDING, and a deadline passes. At the end of
+    // the file there is nothing to wait for, also when the socket is full (macOS reports the full socket first).
+    int64_t status = 0;
+    for (int round = 0; round < 64 && status >= 0; round++) status = tsuzuri_net_send_file(0, client, file, 0, size, 0);
+    assert(status == -PENDING);
+    assert(tsuzuri_net_send_file(0, client, file, size, 10, 0) == 0);
+    assert(tsuzuri_net_send_file(0, client, file, 0, size, 30) == -TIMED_OUT);
+
+    // The peer read everything and closed: the first piece of a big send goes out and the next finds the peer gone,
+    // where Linux raises SIGPIPE although its sendfile returns a count. An error, and the process is still here.
+    int64_t orphan, ended;
+    pair_on(listener, port, &orphan, &ended);
+    assert(tsuzuri_net_close(0, ended) == 0);
+    status = 0;
+    for (int round = 0; round < 64 && status >= 0; round++) status = tsuzuri_net_send_file(0, orphan, file, 0, 1048576, 1000);
+    assert(status < 0 && (-status & INT64_C(0xffffffff)) != ETIMEDOUT);
+    assert(tsuzuri_net_close(0, orphan) == 0);
+
+    // The peer is gone: an error, and the process is still here to see it.
+    assert(tsuzuri_net_close(0, server) == 0);
+    status = 0;
+    for (int round = 0; round < 64 && status >= 0; round++) status = tsuzuri_net_send_file(0, client, file, 0, size, 1000);
+    assert(status < 0 && (-status & INT64_C(0xffffffff)) != ETIMEDOUT);
+
+    int64_t all[] = {client, listener};
+    close_all(all, 2);
+    assert(tsuzuri_net_send_file(0, client, file, 0, 10, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(close(file) == 0);
+    unlink(path);
+    expect_descriptors(baseline);
+}
+
+// What the next file read of send_file's buffer path does first (once), and whether Linux's sendfile refuses the
+// file as one that it cannot send, which is what puts a send on the buffer path there.
+static void (*during_file_read)(void);
+static int refuse_sendfile;
+
+ssize_t tz_test_pread(int descriptor, void *buffer, size_t count, off_t offset) {
+    void (*act)(void) = during_file_read;
+    during_file_read = NULL;
+    if (act != NULL) act();
+    return pread(descriptor, buffer, count, offset);
+}
+
+#if defined(__linux__)
+ssize_t tz_test_sendfile(int out, int in, off_t *offset, size_t count) {
+    if (refuse_sendfile) {
+        errno = EINVAL;
+        return -1;
+    }
+    return sendfile(out, in, offset, count);
+}
+#endif
+
+static int64_t reused_stream, reuse_listener, stranger, stranger_peer;
+static int reuse_port;
+
+// The stream closes, and the next connection gets the number of its descriptor (the lowest that is free).
+static void close_and_reuse(void) {
+    assert(tsuzuri_net_close(0, reused_stream) == 0);
+    pair_on(reuse_listener, reuse_port, &stranger, &stranger_peer);
+}
+
+// E26: the buffer path of send_file reads the file between looking at the stream and sending. When the stream is
+// closed during that read and another connection has the number of its descriptor afterwards, the send reports the
+// closed handle and the bytes do not go to that connection: what its peer reads first is what the connection sent.
+static void test_send_file_closed_during_read(void) {
+    int baseline = open_descriptors();
+    int port;
+    int64_t listener = listen_on_loopback(&port), client, server;
+    pair_on(listener, port, &client, &server);
+    int zero = open("/dev/zero", O_RDONLY);
+    assert(zero >= 0);
+    reused_stream = client;
+    reuse_listener = listener;
+    reuse_port = port;
+    during_file_read = close_and_reuse;
+    refuse_sendfile = 1;
+    int64_t status = tsuzuri_net_send_file(0, client, zero, 0, 4096, 5000);
+    refuse_sendfile = 0;
+    assert(during_file_read == NULL && "the send read the file through the buffer path");
+    assert(status == -((INVALID_INPUT << 32) | EBADF));
+    send_byte(stranger, 0xee);
+    unsigned char first = 0;
+    assert(tsuzuri_net_read_into(stranger_peer, &first, 1, 5000) == 1 && first == 0xee);
+    int64_t all[] = {server, stranger, stranger_peer, listener};
+    close_all(all, 4);
+    assert(close(zero) == 0);
+    expect_descriptors(baseline);
+}
+
 int main(void) {
     // The first socket may make the system or a sanitizer open something of its own, which is not a leak.
     int port;
@@ -553,6 +762,8 @@ int main(void) {
     test_stale();
     test_read_into_and_nodelay();
     test_vectored_and_unix();
+    test_send_file();
+    test_send_file_closed_during_read();
     test_accept_reset();
     test_datagram_after_closed_port();
     test_stress();

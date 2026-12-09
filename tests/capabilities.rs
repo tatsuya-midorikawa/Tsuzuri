@@ -188,6 +188,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
             "open_unix_ctx",
             "accept_unix",
             "accept_unix_ctx",
+            "send_file",
             "close",
             "option",
             "classify",
@@ -248,7 +249,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
             ("File.tz", 6),
             ("Gpu.tz", 9),
             ("IO.tc", 2),
-            ("Net.tz", 42),
+            ("Net.tz", 43),
             ("Process.tz", 1),
             ("Random.tz", 1),
             ("TensorIO.tz", 1),
@@ -261,7 +262,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
         "a std file reaches the host in a new place; update appendix A of E15, the table of \
          src/capabilities.rs and tests/fixtures/capabilities/std-table.txt"
     );
-    assert_eq!(found.values().sum::<usize>(), 77);
+    assert_eq!(found.values().sum::<usize>(), 78);
 }
 
 /// The projects of the corpus: every fixture and example with a `Main.tz`.
@@ -327,8 +328,8 @@ fn std_table_file_lists_the_88_functions() {
     // E25 added `Net.accept_ctx`, `Net.bind_with`, `Net.connect_ctx`, `Net.read_ctx`,
     // `Net.read_into_ctx`, `Net.recv_from_ctx`, `Net.set_keepalive`, `Net.with_listener_with`,
     // `Net.write_ctx`, and `Net.write_slice_ctx`; E23 added the 2 vectored TCP writers and 22
-    // Unix domain socket operations.
-    assert_eq!(lines.len(), 160);
+    // Unix domain socket operations; E26 added `Net.send_file` and `Net.send_file_unix`.
+    assert_eq!(lines.len(), 162);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {

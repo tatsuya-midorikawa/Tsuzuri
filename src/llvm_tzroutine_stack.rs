@@ -457,6 +457,8 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_net_option"
         | "@tsuzuri_net_classify" => Some(2048),
         "@tsuzuri_net_open_unix" | "@tsuzuri_net_open_unix_ctx" => Some(4096),
+        // E26: the fallback of `send_file` reads the file into a 16 KiB buffer (`TZ_NET_SEND_FILE_BUFFER`) on the stack.
+        "@tsuzuri_net_send_file" => Some(20 * 1024),
         "@tsuzuri_net_read" | "@tsuzuri_net_read_ctx" | "@tsuzuri_net_try_read" => Some(70 * 1024),
 
         // Standard IO, clock, sleep, random, and bounded file/env operations (`io.c`, `os.c`).
@@ -472,6 +474,8 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_os_read_into"
         | "@tsuzuri_os_write_slice"
         | "@tsuzuri_os_close"
+        | "@tsuzuri_os_file_acquire"
+        | "@tsuzuri_os_file_release"
         | "@tsuzuri_os_read"
         | "@tsuzuri_os_write"
         | "@tsuzuri_os_map"
@@ -1776,6 +1780,17 @@ declare void @tsuzuri_tz_go(ptr, ptr)
             );
         }
         for sym in ["@tsuzuri_net_open_unix", "@tsuzuri_net_open_unix_ctx"] {
+            assert_eq!(
+                bounded_runtime_helper_bytes(sym, false),
+                Some(4096),
+                "{sym}"
+            );
+        }
+        assert_eq!(
+            bounded_runtime_helper_bytes("@tsuzuri_net_send_file", false),
+            Some(20 * 1024)
+        );
+        for sym in ["@tsuzuri_os_file_acquire", "@tsuzuri_os_file_release"] {
             assert_eq!(
                 bounded_runtime_helper_bytes(sym, false),
                 Some(4096),

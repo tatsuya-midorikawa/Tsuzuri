@@ -876,6 +876,17 @@ try {
     const project = fixture("net_portable");
     const v6Server = await listen(() => {}, "::1").then(server => server, () => undefined);
     if (v6Server) await stop(v6Server);
+    // E26: the file that `send_file` sends, 16 MiB and 123 bytes of a pattern that the receiving side checks.
+    const e26Files = join(root, "e26-files");
+    mkdirSync(e26Files, { recursive: true });
+    const e26Size = 16777216 + 123;
+    const e26Data = Buffer.alloc(e26Size);
+    for (let index = 0; index < e26Size; index++) e26Data[index] = (index * 31 + Math.floor(index / 256) * 7 + Math.floor(index / 65536)) % 251;
+    writeFileSync(join(e26Files, "data.bin"), e26Data);
+    writeFileSync(join(e26Files, "empty.bin"), "");
+    writeFileSync(join(e26Files, "other.bin"), Buffer.alloc(e26Size, 255));
+    const e26Directory = e26Files.replace(/\\/g, "/");
+    const e26Sum = (from, count) => e26Data.subarray(from, from + count).reduce((total, byte) => total + byte, 0);
 
     for (const optimization of optimizations) {
       const exe = build(project, optimization);
@@ -1010,6 +1021,10 @@ try {
         `unix-ok: AddressInUse ${interrupted} ok 6 ok ok ok ok ok 54 ok count:0 77`,
       ]);
       rmSync(unixSockPath, { force: true });
+      assert.deepEqual((await run(exe, "e26", 0, e26Directory)).lines, [
+        `tcp: count:400 400 ${e26Sum(100, 400)} ${stale}`,
+        `unix: count:300 300 ${e26Sum(70000, 300)} InvalidInput`,
+      ]);
     }
 
     // E23: scatter-gather `write_vectored` (> IOV_MAX = 1200 chunks, 4 MiB multi-chunk partial-write saturation,
@@ -1137,6 +1152,281 @@ try {
       const outcome = execute(e23Exe, [sock]);
       rmSync(sock, { force: true });
       assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e23-portable-ok\n", `e23 portable ${optimization}: ${outcome.stdout}\n${outcome.stderr}`);
+    }
+
+    // E26: `send_file` moves a file to a stream inside the system (sendfile, TransmitFile) or through the runtime's buffer.
+    // The program checks the file that Node wrote above byte by byte on the receiving side: nothing to send (an empty file, a count of 0, an offset at the end), a range from the middle 50 times with no
+    // heap allocation and with the position of the handle unmoved, a count past the end, the whole file to a late reader,
+    // eight tzroutines that send eight ranges of one handle at once, the refused arguments and handles, a deadline, a close
+    // by another tzroutine, a File.close and the open of another file during a send (the pattern never has the byte 255 that
+    // fills that file), a peer that is gone (ConnectionReset, never SIGPIPE), a Unix stream, and on POSIX a device that
+    // the system does not send by itself and the pipe that is this child's standard input.
+    const e26Portable = join(root, "e26-portable");
+    mkdirSync(e26Portable, { recursive: true });
+    writeFileSync(join(e26Portable, "Main.tz"), `def pat :: own i64 -> ubyte
+fn pat i = ((i * 31 + (i / 256) * 7 + (i / 65536)) % 251) as ubyte
+
+def is_invalid :: own Os.Error -> bool
+fn is_invalid err =
+    match err.kind with
+    | Os.InvalidInput -> true
+    | _ -> false
+
+def sent_is :: own Result<i64, Os.Error> -> own i64 -> bool
+fn sent_is result expected =
+    match result with
+    | Result.Ok sent -> sent == expected
+    | Result.Error _ -> false
+
+// Reads exactly count bytes and compares each with the byte of the file from offset onwards.
+def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
+fn expect_range stream offset count =
+    let mut buffer = Array.init 65536 (\\_ -> 0ubyte)
+    let mut got = 0
+    let mut good = true
+    while good && got < count do
+        let room = if count - got < 65536 then count - got else 65536
+        match Net.read_into stream (ref mut buffer[0..<room]) (Maybe.Some 30000) with
+        | Result.Ok n ->
+            if n == 0 then good = false
+            else
+                for k in 0 ..< n do
+                    if buffer[k] != pat (offset + got + k) then good = false
+                got = got + n
+        | Result.Error _ -> good = false
+    good
+
+def main :: Array<string> -> i32 = \\args ->
+    let is_windows = args[1] == "win32"
+    let size = 16777216 + 123
+    let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let! bound = Net.bind loopback
+    let listener = Result.get bound
+    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let client = Result.get c_res
+    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let server = Result.get s_res
+    let! opened = File.open $"{args[0]}/data.bin" File.Read
+    let file = Result.get opened
+    let! opened_empty = File.open $"{args[0]}/empty.bin" File.Read
+    let empty = Result.get opened_empty
+
+    // 1. Nothing to send: an empty file, a count of 0, and an offset at and past the end.
+    assert (sent_is (Net.send_file client empty 0 100 (Maybe.Some 5000)) 0)
+    assert (sent_is (Net.send_file client file 0 0 (Maybe.Some 5000)) 0)
+    assert (sent_is (Net.send_file client file size 10 (Maybe.Some 5000)) 0)
+    assert (sent_is (Net.send_file client file (size + 1000) 10 Maybe.None) 0)
+
+    // 2. A range from the middle (bytes 100 to 499), 50 times, without a heap allocation; the position of the
+    //    handle stays at the start of the file all the while.
+    let mut check = Array.init 4096 (\\_ -> 0ubyte)
+    let snap = Alloc.snapshot ()
+    for _round in 0 ..< 50 do
+        assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
+        let mut got = 0
+        while got < 400 do
+            match Net.read_into server (ref mut check[got..<400]) (Maybe.Some 5000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                got = got + n
+            | Result.Error _ -> assert false
+        for k in 0 ..< 400 do assert (check[k] == pat (100 + k))
+    let used = Alloc.since snap
+    assert (used.allocs == 0 && used.bytes == 0)
+    match File.read_into file (ref mut check[0..<1000]) with
+    | Result.Ok n ->
+        assert (n > 0)
+        for k in 0 ..< n do assert (check[k] == pat k)
+    | Result.Error _ -> assert false
+    assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
+    assert (expect_range server 100 400)
+
+    // 3. A count past the end of the file sends what the file has.
+    assert (sent_is (Net.send_file client file (size - 1000) 1099511627776 (Maybe.Some 5000)) 1000)
+    assert (expect_range server (size - 1000) 1000)
+    assert (sent_is (Net.send_file client file (size - 7) 9223372036854775807 Maybe.None) 7)
+    assert (expect_range server (size - 7) 7)
+
+    // 4. The whole file (16 MiB and 123 bytes) to a reader that starts late: the socket fills again and again.
+    let wg_all = WaitGroup.create ()
+    let all_good = Arc.new (Atomic.create 0)
+    let all_ref = Arc.share (ref all_good)
+    WaitGroup.go (ref wg_all) (Owned.function (\\() ->
+        Time.sleep (30 * Time.millisecond())
+        if expect_range server 0 size then Atomic.store (Arc.get (ref all_ref)) 1))
+    assert (sent_is (Net.send_file client file 0 size (Maybe.Some 60000)) size)
+    WaitGroup.wait (ref wg_all)
+    assert (Atomic.load (Arc.get (ref all_good)) == 1)
+
+    // 5. Eight tzroutines send eight different ranges of the one handle at once, each on a connection of its own.
+    let wg = WaitGroup.create ()
+    let good = Arc.new (Atomic.create 0)
+    for i in 0 ..< 8 do
+        let! pc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+        let! ps = Net.accept listener (Maybe.Some 5000)
+        let out = Result.get pc
+        let into = Result.get ps
+        let offset = i * 1048576 + i * 37
+        let count = 3145728 + i
+        let sender_good = Arc.share (ref good)
+        let reader_good = Arc.share (ref good)
+        WaitGroup.go (ref wg) (Owned.function (\\() ->
+            if sent_is (Net.send_file out file offset count (Maybe.Some 60000)) count then
+                let _ = Atomic.fetch_add (Arc.get (ref sender_good)) 1
+                ()
+            let! _ = Net.close out
+            ()))
+        WaitGroup.go (ref wg) (Owned.function (\\() ->
+            if expect_range into offset count then
+                let _ = Atomic.fetch_add (Arc.get (ref reader_good)) 1
+                ()
+            let! _ = Net.close into
+            ()))
+    WaitGroup.wait (ref wg)
+    assert (Atomic.load (Arc.get (ref good)) == 16)
+
+    // 6. The arguments and the handles that are refused before anything is sent.
+    match Net.send_file client file (-1) 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match Net.send_file client file 0 (-1) (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    match Net.send_file client file 0 10 (Maybe.Some 0) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
+    let! w_opened = File.open $"{args[0]}/out.bin" File.Write
+    let write_only = Result.get w_opened
+    match Net.send_file client write_only 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
+    match Net.send_file client write_only 0 0 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
+    let! _ = File.close write_only
+    match Net.send_file client write_only 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
+    let! _ = File.close empty
+    match Net.send_file client empty 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
+
+    // 7. A peer that does not read: the timeout of the whole call passes, and the stream is still there to close.
+    let! tc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let! ts = Net.accept listener (Maybe.Some 5000)
+    let stuck = Result.get tc
+    let idle = Result.get ts
+    match Net.send_file stuck file 0 size (Maybe.Some 200) with
+    | Result.Error e -> assert (Net.error_kind e == Net.TimedOut)
+    | Result.Ok _ -> assert false
+
+    // 8. Another tzroutine closes the stream while the send waits for room: the send reports the closed handle.
+    let ready: Channel<unit> = Channel.make 1
+    let ready_tx = Channel.share ready
+    let closed: Channel<bool> = Channel.make 1
+    let closed_tx = Channel.share closed
+    tzroutine {
+        Channel.send ready_tx ()
+        match Net.send_file stuck file 0 size (Maybe.Some 30000) with
+        | Result.Error e -> Channel.send closed_tx (is_invalid e && e.code != 0i32)
+        | Result.Ok _ -> Channel.send closed_tx false
+    }
+    let _ = Channel.recv ready
+    Time.sleep (30 * Time.millisecond())
+    let! _ = Net.close stuck
+    assert (Maybe.get (Channel.recv closed))
+    match Net.send_file stuck file 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code != 0i32) | Result.Ok _ -> assert false
+    let! _ = Net.close idle
+
+    // 9. The handle is closed during a send, and another file is opened: the send goes on with the file that it
+    //    began with. The first bytes have arrived, so the send has begun and holds a reference of its own to the
+    //    file; then the handle is closed and a file of other bytes is opened (the system gives it the number that
+    //    the closed file had); every byte that arrives is still the first file's. After that the closed handle is
+    //    refused, whatever was opened since.
+    let! held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let! held_s = Net.accept listener (Maybe.Some 5000)
+    let held_out = Result.get held_c
+    let held_in = Result.get held_s
+    let! victim_opened = File.open $"{args[0]}/data.bin" File.Read
+    let victim = Result.get victim_opened
+    let wg_held = WaitGroup.create ()
+    let held_good = Arc.new (Atomic.create 0)
+    let held_ref = Arc.share (ref held_good)
+    WaitGroup.go (ref wg_held) (Owned.function (\\() ->
+        if sent_is (Net.send_file held_out victim 0 size (Maybe.Some 60000)) size then Atomic.store (Arc.get (ref held_ref)) 1))
+    assert (expect_range held_in 0 4096)
+    let! _ = File.close victim
+    let! other_opened = File.open $"{args[0]}/other.bin" File.Read
+    let other = Result.get other_opened
+    assert (expect_range held_in 4096 (size - 4096))
+    WaitGroup.wait (ref wg_held)
+    assert (Atomic.load (Arc.get (ref held_good)) == 1)
+    assert (Result.is_error (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
+    let! _ = File.close other
+    let! _ = Net.close held_out
+    let! _ = Net.close held_in
+
+    // 10. A peer that is gone: an error (never SIGPIPE), which is a reset connection.
+    let! _ = Net.close server
+    let mut reset_seen = false
+    let mut tries = 0
+    while !reset_seen && tries < 64 do
+        match Net.send_file client file 0 size (Maybe.Some 5000) with
+        | Result.Error e ->
+            assert (Net.error_kind e == Net.ConnectionReset)
+            reset_seen = true
+        | Result.Ok _ -> tries = tries + 1
+    assert reset_seen
+    let! _ = Net.close client
+    let! _ = Net.close_listener listener
+
+    // 11. A Unix stream sends the same bytes.
+    let! _ = File.remove $"{args[0]}/e26.sock"
+    let! ul_res = Net.bind_unix $"{args[0]}/e26.sock"
+    let ul = Result.get ul_res
+    let! uc_res = Net.connect_unix $"{args[0]}/e26.sock" (Maybe.Some 5000)
+    let uc = Result.get uc_res
+    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us = Result.get us_res
+    assert (sent_is (Net.send_file_unix uc file 70000 3000 (Maybe.Some 5000)) 3000)
+    let mut got = 0
+    while got < 3000 do
+        match Net.read_into_unix us (ref mut check[got..<3000]) (Maybe.Some 5000) with
+        | Result.Ok n ->
+            assert (n > 0)
+            got = got + n
+        | Result.Error _ -> assert false
+    for k in 0 ..< 3000 do assert (check[k] == pat (70000 + k))
+
+    // 12. A file that the system does not send by itself goes through the buffer with the same result: a device
+    //     of zeros (POSIX), where a count of 100,000 bytes is 100,000 zeros.
+    if !is_windows then
+        let! z_opened = File.open "/dev/zero" File.Read
+        let zero = Result.get z_opened
+        let wg_zero = WaitGroup.create ()
+        let zero_good = Arc.new (Atomic.create 0)
+        let zero_ref = Arc.share (ref zero_good)
+        WaitGroup.go (ref wg_zero) (Owned.function (\\() ->
+            let mut buffer = Array.init 4096 (\\_ -> 1ubyte)
+            let mut total = 0
+            let mut clean = true
+            while clean && total < 100000 do
+                match Net.read_into_unix us (ref mut buffer[0..]) (Maybe.Some 30000) with
+                | Result.Ok n ->
+                    if n == 0 then clean = false
+                    for k in 0 ..< n do
+                        if buffer[k] != 0ubyte then clean = false
+                    total = total + n
+                | Result.Error _ -> clean = false
+            if clean && total == 100000 then Atomic.store (Arc.get (ref zero_ref)) 1))
+        assert (sent_is (Net.send_file_unix uc zero 12345 100000 (Maybe.Some 30000)) 100000)
+        WaitGroup.wait (ref wg_zero)
+        assert (Atomic.load (Arc.get (ref zero_good)) == 1)
+        let! _ = File.close zero
+        // The standard input of this run is a pipe, which has no offsets to read at.
+        assert (Result.is_error (ref (Net.send_file_unix uc (File.stdin ()) 0 10 (Maybe.Some 5000))))
+    let! _ = Net.close_unix uc
+    let! _ = Net.close_unix us
+    let! _ = Net.close_unix_listener ul
+    let! _ = File.remove $"{args[0]}/e26.sock"
+    let! _ = File.close file
+    do! IO.writeln "e26-portable-ok"
+    0
+`);
+    for (const optimization of optimizations) {
+      const e26Exe = build(e26Portable, optimization, ["--allocator", "counting"]);
+      for (const procs of ["1", "4"]) {
+        const outcome = execute(e26Exe, [e26Directory, process.platform], { env: { ...process.env, TSUZURI_MAXPROCS: procs } });
+        assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e26-portable-ok\n", `e26 portable ${optimization} with ${procs} Ps: ${outcome.stdout}\n${outcome.stderr}`);
+        assert.ok(readFileSync(join(e26Files, "data.bin")).equals(e26Data), "the file that was sent is as it was written");
+      }
     }
 
     // E25: 512 simultaneous burst connections accepted cleanly on backlog 2048, SO_REUSEPORT contract
@@ -1449,7 +1739,7 @@ try {
       assert.equal(outcome.status, 0, outcome.stderr);
       assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e24-net:0:0\n", `e24 net ${optimization}`);
     }
-    console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, and E24 BufIo passed at -O0 and -O3");
+    console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, E24 BufIo, and E26 send_file passed at -O0 and -O3");
   }
 
   if (wanted("alloc")) {
@@ -1678,10 +1968,26 @@ ${marker}`));
     if (sanitized && process.platform !== "win32") configurations.push(["address-undefined", ["-fsanitize=address,undefined"]]);
     if (threadSanitized && process.platform !== "win32") configurations.push(["thread", ["-fsanitize=thread"]]);
     if (process.platform !== "win32") {
+      // The test acts in the middle of send_file (E26): net.c is built with the read of its buffer path and, on Linux,
+      // its sendfile under the test's names, whose functions call the system's. The system's own declarations come first.
+      const hooked = join(root, "net-hooked.c");
+      const hookMarker = "#include <arpa/inet.h>";
+      const hookSource = readFileSync("src/runtime/net.c", "utf8");
+      assert.equal(hookSource.split(hookMarker).length - 1, 1);
+      writeFileSync(hooked, hookSource.replace(hookMarker, `#include <sys/types.h>
+#include <unistd.h>
+#define pread tz_test_pread
+ssize_t tz_test_pread(int, void *, size_t, off_t);
+#if defined(__linux__)
+#include <sys/sendfile.h>
+#define sendfile tz_test_sendfile
+ssize_t tz_test_sendfile(int, int, off_t *, size_t);
+#endif
+${hookMarker}`));
       for (const [name, flags] of configurations) {
         for (const optimization of ["-O1", "-O3"]) {
           const executable = join(root, `net-runtime-${name}${optimization}`);
-          execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", optimization, "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", "tests/net_runtime.c", "src/runtime/net.c", "-o", executable]);
+          execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", optimization, "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", "tests/net_runtime.c", hooked, "-o", executable]);
           const result = execute(executable, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
           assert.match(result.stdout, /net runtime: tries once, timeouts, stale handles, and threads that churn sockets passed/);
         }

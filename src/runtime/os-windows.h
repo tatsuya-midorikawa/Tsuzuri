@@ -951,6 +951,41 @@ TZ_OS_API int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int6
     return status;
 }
 
+// E26: a Win32 handle of the caller's own for the file of a readable handle (>= 0), or the negated status.
+// Net.send_file reads the file at offsets of its own through it (net.c). It is another file object of the same
+// file (ReOpenFile), because a read at an offset moves the position of a synchronous handle, and TransmitFile
+// may, and the position of the File.Handle must stay. The handle is duplicated under the lock of the table: a
+// close takes the handle out of the table under that lock before it closes it, so the duplicate is of the
+// handle's file, and what another thread closes and opens afterwards does not reach the caller. The file is
+// opened again from the duplicate outside the lock, and the caller gives the result back to
+// tsuzuri_os_file_release.
+TZ_OS_API int64_t tsuzuri_os_file_acquire(int64_t handle) {
+    HANDLE process = GetCurrentProcess();
+    HANDLE held = INVALID_HANDLE_VALUE;
+    int64_t status = tz_os_bad_handle();
+    AcquireSRWLockExclusive(&tz_os_files_lock);
+    HANDLE source = handle == TZ_OS_HANDLE_STDIN ? GetStdHandle(STD_INPUT_HANDLE) : INVALID_HANDLE_VALUE;
+    struct tz_os_file *file = tz_os_file_of(handle);
+    if (file != NULL && file->readable) source = file->handle;
+    if (source != NULL && source != INVALID_HANDLE_VALUE) {
+        status = DuplicateHandle(process, source, process, &held, 0, FALSE, DUPLICATE_SAME_ACCESS) ? 0 : tz_os_win_error(GetLastError());
+    }
+    ReleaseSRWLockExclusive(&tz_os_files_lock);
+    if (status != 0) return -status;
+    // TZ08: a tzroutine in this call lets its P go, as in an open.
+    TZ_BLOCKING_ENTER();
+    HANDLE own = ReOpenFile(held, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_SEQUENTIAL_SCAN);
+    DWORD error = own == INVALID_HANDLE_VALUE ? GetLastError() : NO_ERROR;
+    CloseHandle(held);
+    TZ_BLOCKING_EXIT();
+    return own == INVALID_HANDLE_VALUE ? -tz_os_win_error(error) : (int64_t)(intptr_t)own;
+}
+
+// Closes what tsuzuri_os_file_acquire gave; a negated status is nothing to close.
+TZ_OS_API void tsuzuri_os_file_release(int64_t file) {
+    if (file >= 0) CloseHandle((HANDLE)(intptr_t)file);
+}
+
 static int64_t tz_os_write_slice_now(int64_t handle, const unsigned char *data, int64_t data_length) {
     struct tz_os_file file;
     int64_t resolve_status = 0;

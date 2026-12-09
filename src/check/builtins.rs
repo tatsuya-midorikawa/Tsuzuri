@@ -179,6 +179,7 @@ impl Builtin {
         Self::NetOpenUnixCtx,
         Self::NetAcceptUnix,
         Self::NetAcceptUnixCtx,
+        Self::NetSendFile,
         Self::NetClose,
         Self::NetOption,
         Self::NetClassify,
@@ -782,6 +783,7 @@ impl Builtin {
             Self::NetOpenUnixCtx => "Net.__open_unix_ctx",
             Self::NetAcceptUnix => "Net.__accept_unix",
             Self::NetAcceptUnixCtx => "Net.__accept_unix_ctx",
+            Self::NetSendFile => "Net.__send_file",
             Self::NetClose => "Net.__close",
             Self::NetOption => "Net.__option",
             Self::NetClassify => "Net.__classify",
@@ -1610,6 +1612,18 @@ impl Builtin {
                     } else {
                         Concrete(Type::I64)
                     },
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::NetSendFile => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
                 ],
                 Concrete(Type::I64),
                 Vec::new(),

@@ -186,6 +186,7 @@ fn net_primitives_are_private_to_std() {
         "Net.__open_unix_ctx",
         "Net.__accept_unix",
         "Net.__accept_unix_ctx",
+        "Net.__send_file",
         "Net.__close",
         "Net.__option",
         "Net.__classify",
@@ -432,6 +433,9 @@ fn types_the_phase_one_api() {
     let write_slice_ctx: Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_slice_ctx
     let write_vectored: Net.TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_vectored
     let write_vectored_ctx: Net.TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error> = Net.write_vectored_ctx
+    let send_file: Net.TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error> = Net.send_file
+    let send_file_unix: Net.UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error> = Net.send_file_unix
+    let _ = (send_file, send_file_unix)
     let connect_unix: string -> Maybe<i64> -> IO<Result<Net.UnixStream, Os.Error>> = Net.connect_unix
     let connect_unix_ctx: ref string -> ref Context -> Result<Net.UnixStream, Os.Error> = Net.connect_unix_ctx
     let bind_unix: string -> IO<Result<Net.UnixListener, Os.Error>> = Net.bind_unix
@@ -1428,5 +1432,254 @@ def main :: Array<string> -> i32 = \args ->
             "{opt}"
         );
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// E26: `Net.send_file` in `@no_alloc` code, and a program that sends ranges of a file which this test wrote: a range
+/// from the middle 50 times without a heap allocation and without moving the position of the handle, a count past
+/// the end, the whole file (16 MiB and 123 bytes) to a tzroutine that starts reading late, byte for byte, and a send
+/// during which the handle is closed and another file is opened.
+#[test]
+fn e26_send_file_sends_ranges_without_allocating() {
+    use std::process::Command;
+
+    let no_alloc_probe = module(
+        "@no_alloc
+def send_range :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>
+fn send_range stream file = Net.send_file stream file 100 400 (Maybe.Some 5000)
+
+@no_alloc
+def send_unix_range :: Net.UnixStream -> File.Handle -> Result<i64, Os.Error>
+fn send_unix_range stream file = Net.send_file_unix stream file 100 400 (Maybe.Some 5000)
+",
+    );
+    assert!(llvm::reaches_net(&no_alloc_probe));
+    // The IR names both parts of the runtime: os.c has the table of open files, and net.c sends.
+    let text = ir(&no_alloc_probe, llvm::Entry::Library, false);
+    assert!(
+        text.contains("declare i64 @tsuzuri_os_file_acquire(i64)")
+            && text.contains("declare void @tsuzuri_os_file_release(i64)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("declare i64 @tsuzuri_net_send_file(i32, i64, i64, i64, i64, i64)"),
+        "{text}"
+    );
+    // Every send is between the call that takes the file of the handle and the call that gives it back.
+    let acquire = "call i64 @tsuzuri_os_file_acquire(";
+    let release = "call void @tsuzuri_os_file_release(";
+    assert!(text.contains(acquire), "{text}");
+    assert_eq!(
+        text.matches(acquire).count(),
+        text.matches(release).count(),
+        "{text}"
+    );
+    let mut rest = text.as_str();
+    while let Some(taken) = rest.find(acquire) {
+        let after = &rest[taken..];
+        let sent = after
+            .find("call i64 @tsuzuri_net_send_file(")
+            .expect("a send after the file is taken");
+        let given = after.find(release).expect("the file is given back");
+        let next = after[acquire.len()..]
+            .find(acquire)
+            .map_or(after.len(), |at| at + acquire.len());
+        assert!(sent < given && given < next, "{text}");
+        rest = &after[given..];
+    }
+
+    let root = std::env::temp_dir().join(format!("tz-e26-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    // WebAssembly has no build with both sockets and files, so a module that reaches `send_file` is refused.
+    let wasm_source = root.join("Wasm.tz");
+    std::fs::write(
+        &wasm_source,
+        "export def send :: Net.TcpStream -> File.Handle -> bool\nfn send stream file = Result.is_ok (ref (Net.send_file stream file 0 10 (Maybe.Some 100)))\n",
+    )
+    .unwrap();
+    for features in [
+        &["--wasm-feature", "jspi", "--wasm-feature", "net"][..],
+        &["--wasm-host", "wasi"][..],
+        &[][..],
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", wasm_source.to_str().unwrap(), "--target", "wasm32"])
+            .args(features)
+            .arg("-o")
+            .arg(root.join("out.wasm"))
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{features:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("error[E2000]"),
+            "{features:?}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
+    let size: usize = 16 * 1024 * 1024 + 123;
+    let content: Vec<u8> = (0..size)
+        .map(|index| ((index * 31 + (index / 256) * 7 + (index / 65536)) % 251) as u8)
+        .collect();
+    let data = root.join("data.bin");
+    std::fs::write(&data, &content).unwrap();
+    // The pattern never has the byte 255.
+    let other = root.join("other.bin");
+    std::fs::write(&other, vec![255u8; size]).unwrap();
+    std::fs::write(
+        project.join("Main.tz"),
+        r#"def pat :: own i64 -> ubyte
+fn pat i = ((i * 31 + (i / 256) * 7 + (i / 65536)) % 251) as ubyte
+
+def sent_is :: own Result<i64, Os.Error> -> own i64 -> bool
+fn sent_is result expected =
+    match result with
+    | Result.Ok sent -> sent == expected
+    | Result.Error _ -> false
+
+def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
+fn expect_range stream offset count =
+    let mut buffer = Array.init 65536 (\_ -> 0ubyte)
+    let mut got = 0
+    let mut good = true
+    while good && got < count do
+        let room = if count - got < 65536 then count - got else 65536
+        match Net.read_into stream (ref mut buffer[0..<room]) (Maybe.Some 30000) with
+        | Result.Ok n ->
+            if n == 0 then good = false
+            else
+                for k in 0 ..< n do
+                    if buffer[k] != pat (offset + got + k) then good = false
+                got = got + n
+        | Result.Error _ -> good = false
+    good
+
+def main :: Array<string> -> i32 = \args ->
+    let size = 16777216 + 123
+    let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let! bound = Net.bind loopback
+    let listener = Result.get bound
+    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let client = Result.get c_res
+    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let server = Result.get s_res
+    let! opened = File.open $"{args[0]}" File.Read
+    let file = Result.get opened
+
+    let mut check = Array.init 1000 (\_ -> 0ubyte)
+    let snap = Alloc.snapshot ()
+    for _round in 0 ..< 50 do
+        assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
+        let mut got = 0
+        while got < 400 do
+            match Net.read_into server (ref mut check[got..<400]) (Maybe.Some 5000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                got = got + n
+            | Result.Error _ -> assert false
+        for k in 0 ..< 400 do assert (check[k] == pat (100 + k))
+    let used = Alloc.since snap
+    assert (used.allocs == 0 && used.bytes == 0)
+    match File.read_into file (ref mut check[0..]) with
+    | Result.Ok n ->
+        assert (n > 0)
+        for k in 0 ..< n do assert (check[k] == pat k)
+    | Result.Error _ -> assert false
+
+    assert (sent_is (Net.send_file client file (size - 1000) 9223372036854775807 (Maybe.Some 5000)) 1000)
+    assert (expect_range server (size - 1000) 1000)
+    assert (sent_is (Net.send_file client file size 10 (Maybe.Some 5000)) 0)
+    assert (sent_is (Net.send_file client file 0 0 (Maybe.Some 5000)) 0)
+    assert (Result.is_error (ref (Net.send_file client file (-1) 10 (Maybe.Some 5000))))
+
+    let wg = WaitGroup.create ()
+    let good = Arc.new (Atomic.create 0)
+    let good_ref = Arc.share (ref good)
+    WaitGroup.go (ref wg) (Owned.function (\() ->
+        Time.sleep (30 * Time.millisecond())
+        if expect_range server 0 size then Atomic.store (Arc.get (ref good_ref)) 1))
+    assert (sent_is (Net.send_file client file 0 size (Maybe.Some 60000)) size)
+    WaitGroup.wait (ref wg)
+    assert (Atomic.load (Arc.get (ref good)) == 1)
+
+    // The handle is closed during a send, and another file is opened: the send goes on with the file that it
+    // began with. The first bytes have arrived, so the send has begun and holds a reference of its own to the
+    // file; then the handle is closed and a file of other bytes is opened (the system gives it the number that
+    // the closed file had); every byte that arrives is still the first file's. After that the closed handle is
+    // refused, whatever was opened since.
+    let! held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let! held_s = Net.accept listener (Maybe.Some 5000)
+    let held_out = Result.get held_c
+    let held_in = Result.get held_s
+    let! victim_opened = File.open $"{args[0]}" File.Read
+    let victim = Result.get victim_opened
+    let wg_held = WaitGroup.create ()
+    let held_good = Arc.new (Atomic.create 0)
+    let held_ref = Arc.share (ref held_good)
+    WaitGroup.go (ref wg_held) (Owned.function (\() ->
+        if sent_is (Net.send_file held_out victim 0 size (Maybe.Some 60000)) size then Atomic.store (Arc.get (ref held_ref)) 1))
+    assert (expect_range held_in 0 4096)
+    let! _ = File.close victim
+    let! other_opened = File.open $"{args[1]}" File.Read
+    let other = Result.get other_opened
+    assert (expect_range held_in 4096 (size - 4096))
+    WaitGroup.wait (ref wg_held)
+    assert (Atomic.load (Arc.get (ref held_good)) == 1)
+    assert (Result.is_error (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
+    let! _ = File.close other
+    let! _ = Net.close held_out
+    let! _ = Net.close held_in
+
+    let! _ = Net.close client
+    assert (Result.is_error (ref (Net.send_file client file 0 10 (Maybe.Some 5000))))
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    let! _ = File.close file
+    do! IO.writeln "e26-ok"
+    0
+"#,
+    )
+    .unwrap();
+    for opt in ["-O0", "-O3"] {
+        let exe = root.join(format!("e26{opt}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                project.to_str().unwrap(),
+                opt,
+                "--allocator",
+                "counting",
+                "--no-cache",
+                "-o",
+            ])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        for procs in ["1", "4"] {
+            let ran = Command::new(&exe)
+                .arg(&data)
+                .arg(&other)
+                .env("TSUZURI_MAXPROCS", procs)
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success(),
+                "{opt} with {procs} Ps: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
+                "e26-ok\n",
+                "{opt} with {procs} Ps"
+            );
+        }
+    }
+    assert_eq!(std::fs::read(&data).unwrap(), content);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -593,3 +593,74 @@ fn e23_vectored_write_and_unix_sockets_require_net_capability() {
     assert!(text.contains("  denied: none\n"), "{text}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// E26: `Net.send_file` needs `net`; the `fs` of the file belongs to the `File.open` that made the handle.
+#[test]
+fn e26_send_file_requires_net_and_the_open_requires_fs() {
+    let root = scratch("e26-net-audit");
+    let send = "def send :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>\n\
+                fn send stream file = Net.send_file stream file 0 4096 (Maybe.Some 100)\n";
+    let manifest = |name: &str, allow: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [{allow}]\n"
+        )
+    };
+    // `fs` alone does not cover the send.
+    write(
+        &root,
+        "fs-only/Tsuzuri.toml",
+        &manifest("fs-only", "\"fs\""),
+    );
+    write(
+        &root,
+        "fs-only/Main.tz",
+        &format!("{send}def main :: unit -> i32 = \\() -> 0\n"),
+    );
+    let denied = audit(&["fs-only"], &root);
+    assert_eq!(denied.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("error[E1036]") && stderr.contains("capability 'net'"),
+        "{stderr}"
+    );
+    // `net` alone covers a send of a handle that somebody else opened, and not the open.
+    write(
+        &root,
+        "net-only/Tsuzuri.toml",
+        &manifest("net-only", "\"net\""),
+    );
+    write(
+        &root,
+        "net-only/Main.tz",
+        &format!("{send}def main :: unit -> i32 = \\() -> 0\n"),
+    );
+    let allowed = audit(&["net-only"], &root);
+    assert_eq!(
+        allowed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    write(
+        &root,
+        "net-open/Tsuzuri.toml",
+        &manifest("net-open", "\"net\""),
+    );
+    write(
+        &root,
+        "net-open/Main.tz",
+        &format!(
+            "{send}def main :: unit -> i32 = \\() ->\n\
+             \x20   let! opened = File.open \"index.html\" File.Read\n\
+             \x20   0\n"
+        ),
+    );
+    let open_denied = audit(&["net-open"], &root);
+    assert_eq!(open_denied.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&open_denied.stderr);
+    assert!(
+        stderr.contains("error[E1036]") && stderr.contains("capability 'fs'"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
