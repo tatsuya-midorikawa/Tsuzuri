@@ -624,7 +624,11 @@ fn optimized_symbols(
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let text = std::fs::read_to_string(&output).unwrap();
+    // On Windows the line endings of `-S` depend on the Clang version (21: LF in a file, 22: CRLF);
+    // `function` and the checks match `\n`, so they read LF (GA03).
+    let text = std::fs::read_to_string(&output)
+        .unwrap()
+        .replace("\r\n", "\n");
     std::fs::remove_dir_all(&directory).unwrap();
     text
 }

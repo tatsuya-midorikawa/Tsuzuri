@@ -70,7 +70,7 @@ Windows MSVC ホスト上で `node tests/features.mjs <tsuzuri> bytes` を実行
 ### CI の最初の実行での失敗と修正（2026-12-10）
 
 - PR #283 の最初の `windows.yml`（clang 21.1.8）で、`gate` の新しい step が win32-x64 と win32-arm64 の両方で失敗した（`bytes native -O3: Bytes.load_u16_le`、`undefined !== 1`）。
-- 原因: `bytesChecks` は、`clang -O3 -S -emit-llvm -o -` の標準出力を読み、関数の本体を、行末が LF である前提の正規表現で切り出す。Windows の clang 21.1.8 は、標準出力へ CRLF で書くので、切り出しが空になった。clang 22.1.8 は標準出力へ LF で書くので、手元の検証では通過していた（ファイルへの出力は逆で、21 が LF、22 が CRLF である。[GA03](../GA03-bounds-checks-tests-fail-on-windows-host-crlf.md)）。
+- 原因: `bytesChecks` は、`clang -O3 -S -emit-llvm -o -` の標準出力を読み、関数の本体を、行末が LF である前提の正規表現で切り出す。Windows の clang 21.1.8 は、標準出力へ CRLF で書くので、切り出しが空になった。clang 22.1.8 は標準出力へ LF で書くので、手元の検証では通過していた（ファイルへの出力は逆で、21 が LF、22 が CRLF である。[GA03](GA03-bounds-checks-tests-fail-on-windows-host-crlf.md)）。
 - 修正: `bytesChecks` が、clang の標準出力の CRLF を LF に正規化する。拡張機能に同梱の clang 21.1.8 を `TSUZURI_CLANG` に指定して失敗を再現し、修正の後に clang 21.1.8 と 22.1.8 の両方で `bytes` が通過することを確認した。トラップの呼び出しの形は、clang 21.1.8 でも `tail call fastcc void @tz.trap.fail()` で、決定事項 2 のパターンに合う。
 
 ### 変更したファイル

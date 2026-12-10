@@ -500,7 +500,10 @@ def main :: unit -> i32 = \\() ->
         "{}",
         String::from_utf8_lossy(&clang_out.stderr)
     );
-    let optimized_ir = std::fs::read_to_string(&opt_ll).unwrap();
+    // Clang 22 on Windows writes CRLF to the file; `function_body` ends a body at `\n}\n` (GA03).
+    let optimized_ir = std::fs::read_to_string(&opt_ll)
+        .unwrap()
+        .replace("\r\n", "\n");
     let exported_body = function_body(&optimized_ir, "@tz_run_pipeline(");
     assert!(
         !exported_body.contains("always_step"),
