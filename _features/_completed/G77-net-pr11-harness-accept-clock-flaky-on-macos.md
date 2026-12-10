@@ -7,7 +7,7 @@
 | 規模 | S（ハーネスの前提「`tsuzuri_net_open` が戻った時点で `accept` が待たずに成功する」を、時間に依存しない形にする） |
 | 依存 | [PR11](../../_perfs/_completed/PR11-net-sync-io-fast-path.md) |
 | 後続 | – |
-| 関連 | [E26](E26-net-zero-copy-sendfile.md)（実装中に発見）, [G78](../G78-net-e25-portable-connect-burst-traps-on-macos.md) |
+| 関連 | [E26](E26-net-zero-copy-sendfile.md)（実装中に発見）, [G78](G78-net-e25-portable-connect-burst-traps-on-macos.md) |
 | 状態 | done（2026-12-10。仮説を計装で確定し、ハーネスが計数の前に listener の記述子の読み取り可能を期限なしの `poll` で待つ形にした。末尾の「調査と実装（2026-12-10）」） |
 | 起票 | 2026-12-10（E26 の検証で `node tests/net.mjs target/debug/tsuzuri runtime` が、E26 の検査の後の既存のハーネスで失敗した。E26 を含まない `main` の `ecdb1cb9` の checkout でも再現したので、分離して起票） |
 | 承認 | 不要（テストだけの修正。ランタイムの動作は変えない） |
