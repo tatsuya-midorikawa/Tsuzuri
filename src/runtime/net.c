@@ -458,13 +458,16 @@ static int64_t tz_net_deliver(struct tz_net_buffer *output, const unsigned char 
 // waits, but the descriptor closes, and the slot is free for another socket, only when no call is counted: until
 // then the system cannot give the descriptor's number to another socket, so a call never sends to, or receives
 // from, a socket that was opened after its handle was closed. A call does not wait with a pin: it waits as before,
-// pins again, and finds the handle closed then.
+// pins again, and finds the handle closed then. A wait that polls is in `waiters` of the slot meanwhile, where the
+// close finds it (G83, "The waits that poll" below).
 
 #define TZ_NET_CHUNK_BITS 8u
 #define TZ_NET_CHUNK_SIZE (1u << TZ_NET_CHUNK_BITS)
 #define TZ_NET_CHUNK_MASK (TZ_NET_CHUNK_SIZE - 1u)
 #define TZ_NET_MAX_CHUNKS 16384u
 #define TZ_NET_MAX_SLOTS (TZ_NET_MAX_CHUNKS * TZ_NET_CHUNK_SIZE)
+
+struct tz_net_waiter;
 
 struct tz_net_slot {
     _Atomic uintptr_t descriptor;
@@ -473,6 +476,8 @@ struct tz_net_slot {
     // until the descriptor is closed. Whoever takes the value from exactly TZ_NET_PIN_CLOSING to 0 closes it.
     _Atomic uint32_t pins;
     uint32_t next_free; // guarded by tz_net_table_lock: the next free 1-based slot, or 0
+    // The waits that poll the descriptor (G83). Written under tz_net_wait_lock; a close reads it without the lock.
+    _Atomic(struct tz_net_waiter *) waiters;
 };
 
 #define TZ_NET_PIN_CLOSING UINT32_C(0x80000000)
@@ -537,6 +542,7 @@ static int tz_net_register(tz_net_fd descriptor, int kind, int family, int64_t *
                     atomic_init(&chunk[item].descriptor, 0);
                     atomic_init(&chunk[item].state, 0);
                     atomic_init(&chunk[item].pins, 0);
+                    atomic_init(&chunk[item].waiters, NULL);
                     chunk[item].next_free = 0;
                 }
                 atomic_store_explicit(&tz_net_chunks[chunk_index], chunk, memory_order_release);
@@ -720,12 +726,164 @@ static int32_t tz_net_still_open(int64_t handle, intptr_t descriptor) {
     return tz_net_find(handle, 0, &open) && (intptr_t)open.descriptor == descriptor;
 }
 
+// ---- The waits that poll (G83) ----
+//
+// A wait that the netpoller does not take polls the descriptor itself. The close of the descriptor by another thread
+// does not end a poll (macOS, Linux), and a handle that is closed just before the poll leaves it waiting for whichever
+// socket has the number by then. So such a wait is in the list of its slot while it polls, and it polls the wake
+// channel with the descriptor: one pipe of the process (Windows: one UDP socket that is connected to itself), which is
+// readable from the moment a close has taken waits out of the list of its slot until the last of them has left.
+// The close stores `state` before it reads `waiters`, and a wait stores `waiters` before it reads `state` (all four
+// sequentially consistent, like tz_net_pin): the close sees the wait, or the wait sees the handle closed. A close of
+// a socket that nothing waits for in poll reads one pointer and takes no lock. Every wait in poll of the process
+// wakes when the channel is readable; the ones that the close did not mean poll again.
+struct tz_net_waiter {
+    struct tz_net_waiter *next;
+    int woken; // a close took it out of the list
+};
+
+// Guards the lists, the count, and what is in the channel.
+static tz_net_mutex tz_net_wait_lock = TZ_NET_MUTEX_INIT;
+static int tz_net_wake_pending = 0;         // the waits that a close woke and that have not left yet
+static tz_net_fd tz_net_wake = TZ_NET_NO_FD; // what a wait polls: open from the first wait on, and never closed
+
+#if defined(_WIN32)
+// Overlapped, as socket() makes them: Windows runs the calls on a socket that is not one at a time, and the send of
+// a close would wait for the poll that it is to end. The port is its own alone, like a listener's: a socket of
+// another process that shared it could take the datagram of a wake.
+static int tz_net_wake_open(void) {
+    SOCKET wake = WSASocketW(AF_INET, SOCK_DGRAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (wake == INVALID_SOCKET) return tz_net_errno();
+    struct sockaddr_in address;
+    int length = (int)sizeof address;
+    u_long nonblocking = 1;
+    int enable = 1;
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ioctlsocket(wake, FIONBIO, &nonblocking) != 0
+        || setsockopt(wake, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&enable, sizeof enable) != 0
+        || bind(wake, (const struct sockaddr *)&address, (int)sizeof address) != 0
+        || getsockname(wake, (struct sockaddr *)&address, &length) != 0
+        || connect(wake, (const struct sockaddr *)&address, (int)sizeof address) != 0) {
+        int error = tz_net_errno();
+        closesocket(wake);
+        return error;
+    }
+    tz_net_wake = wake;
+    return 0;
+}
+
+static void tz_net_wake_set(void) {
+    char byte = 1;
+    (void)send(tz_net_wake, &byte, 1, 0);
+}
+
+static void tz_net_wake_clear(void) {
+    char bytes[8];
+    while (recv(tz_net_wake, bytes, (int)sizeof bytes, 0) >= 0) {
+    }
+}
+#else
+static int tz_net_wake_write = -1; // the other end of the pipe
+
+static int tz_net_wake_open(void) {
+    int ends[2];
+#if defined(TZ_NET_ATOMIC_FLAGS)
+    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0) return errno;
+#else
+    if (pipe(ends) != 0) return errno;
+    for (int end = 0; end < 2; end++) {
+        if (fcntl(ends[end], F_SETFD, FD_CLOEXEC) != 0 || fcntl(ends[end], F_SETFL, O_NONBLOCK) != 0) {
+            int error = errno;
+            close(ends[0]);
+            close(ends[1]);
+            return error;
+        }
+    }
+#endif
+    tz_net_wake = ends[0];
+    tz_net_wake_write = ends[1];
+    return 0;
+}
+
+static void tz_net_wake_set(void) {
+    while (write(tz_net_wake_write, "", 1) < 0 && errno == EINTR) {
+    }
+}
+
+static void tz_net_wake_clear(void) {
+    char bytes[8];
+    for (;;) {
+        ssize_t count = read(tz_net_wake, bytes, sizeof bytes);
+        if (count <= 0 && !(count < 0 && errno == EINTR)) return;
+    }
+}
+#endif
+
+// Puts `waiter` in the list of the slot of `handle` for one poll: 0 and whether a close is waking other waits right
+// now (`busy`: the channel is readable for them), TZ_NET_E_CLOSED when the handle is closed, or the error number of
+// a system that could not open the wake channel.
+static int tz_net_wait_begin(struct tz_net_slot *entry, int64_t handle, struct tz_net_waiter *waiter, int *busy) {
+    tz_net_mutex_lock(&tz_net_wait_lock);
+    int error = tz_net_wake == TZ_NET_NO_FD ? tz_net_wake_open() : 0;
+    if (error == 0) {
+        waiter->woken = 0;
+        waiter->next = atomic_load_explicit(&entry->waiters, memory_order_relaxed);
+        atomic_store(&entry->waiters, waiter);
+        if ((atomic_load(&entry->state) >> 32) != ((uint64_t)handle >> 32)) {
+            atomic_store(&entry->waiters, waiter->next);
+            error = TZ_NET_E_CLOSED;
+        }
+        *busy = tz_net_wake_pending > 0;
+    }
+    tz_net_mutex_unlock(&tz_net_wait_lock);
+    return error;
+}
+
+// Takes `waiter` out of the list after its poll: 1 when a close of its handle did that already. `readable` says that
+// the poll found the wake channel readable. When no close is waking waits by now, what is in the channel is over
+// (Windows: or it is a datagram that came late, or from elsewhere).
+static int tz_net_wait_end(struct tz_net_slot *entry, struct tz_net_waiter *waiter, int readable) {
+    tz_net_mutex_lock(&tz_net_wait_lock);
+    int woken = waiter->woken;
+    if (woken) {
+        tz_net_wake_pending--;
+    } else {
+        struct tz_net_waiter *before = atomic_load_explicit(&entry->waiters, memory_order_relaxed);
+        if (before == waiter) {
+            atomic_store(&entry->waiters, waiter->next);
+        } else {
+            while (before->next != waiter) before = before->next;
+            before->next = waiter->next;
+        }
+    }
+    if ((woken || readable) && tz_net_wake_pending == 0) tz_net_wake_clear();
+    tz_net_mutex_unlock(&tz_net_wait_lock);
+    return woken;
+}
+
+// Wakes the waits that poll the descriptor of a slot whose handle tz_net_forget has just made dead.
+static void tz_net_wake_waiters(struct tz_net_slot *entry) {
+    if (atomic_load(&entry->waiters) == NULL) return;
+    tz_net_mutex_lock(&tz_net_wait_lock);
+    struct tz_net_waiter *waiter = atomic_load_explicit(&entry->waiters, memory_order_relaxed);
+    atomic_store(&entry->waiters, NULL);
+    while (waiter != NULL) {
+        struct tz_net_waiter *next = waiter->next;
+        waiter->woken = 1;
+        if (tz_net_wake_pending++ == 0) tz_net_wake_set();
+        waiter = next;
+    }
+    tz_net_mutex_unlock(&tz_net_wait_lock);
+}
+
 // Waits until the socket can do `events` or the deadline passes: 0 when it can (an error or a hang-up counts, and
 // the next call reports it), TZ_NET_E_TIMEDOUT at the deadline, TZ_NET_E_PENDING for a call that must not wait,
 // or the error number of poll. An interrupted poll starts again with the time that is left, rounded up to a
 // whole millisecond so that the last fraction does not spin. On a tzroutine the scheduler's netpoller waits
-// instead, and only the tzroutine waits (TZ08); it leaves the wait to poll when it cannot take it. Such a wait
-// may end because another tzroutine closed the socket, or not start because it was closed already: when
+// instead, and only the tzroutine waits (TZ08); it leaves the wait to poll when it cannot take it. Either wait
+// ends when another thread or tzroutine closes the socket, and does not start when it is closed already: when
 // `handle` (0 for none) is no longer open with this descriptor, the result is TZ_NET_E_CLOSED.
 static int tz_net_ctx_err(void *ctx) {
     if (ctx == NULL) return 0;
@@ -775,16 +933,38 @@ static int tz_net_wait_ctx(tz_net_fd descriptor, short events, struct tz_net_tim
             if (waited == 1) return TZ_NET_E_TIMEDOUT;
             netpoll = NULL;
         }
-        tz_net_pollfd entry;
-        entry.fd = descriptor;
-        entry.events = events;
-        entry.revents = 0;
+        // The poll of a handle's socket takes the wake channel too (G83). While a close is waking other waits, the
+        // channel is readable for them: this wait polls its descriptor alone, for a millisecond at most, and comes
+        // back here. A wait of a socket that has no handle yet (a connect) has no close to hear of.
+        struct tz_net_slot *slot = tz_net_slot_of(handle);
+        struct tz_net_waiter waiter;
+        tz_net_pollfd entries[2];
+        size_t watched = 1;
+        entries[0].fd = descriptor;
+        entries[0].events = events;
+        entries[0].revents = 0;
+        entries[1].revents = 0;
+        if (slot != NULL) {
+            int busy = 0;
+            int begun = tz_net_wait_begin(slot, handle, &waiter, &busy);
+            if (begun != 0) return begun;
+            if (busy) {
+                if (timeout < 0 || timeout > 1) timeout = 1;
+            } else {
+                entries[1].fd = tz_net_wake;
+                entries[1].events = TZ_NET_POLL_READ;
+                watched = 2;
+            }
+        }
         TZ_BLOCKING_ENTER();
-        int ready = tz_net_poll(&entry, 1, timeout);
+        int ready = tz_net_poll(entries, watched, timeout);
         int error = ready < 0 ? tz_net_errno() : 0;
+        // Before the exit, where a tzroutine waits for a P: leaving the list needs none, and until a wait that a
+        // close woke has left, the channel is readable for every wait in poll of the process.
+        int closed = slot != NULL && tz_net_wait_end(slot, &waiter, ready > 0 && entries[1].revents != 0);
         TZ_BLOCKING_EXIT();
-        if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) return TZ_NET_E_CLOSED;
-        if (ready > 0) return 0;
+        if (closed) return TZ_NET_E_CLOSED;
+        if (ready > 0 && entries[0].revents != 0) return 0;
         if (ready < 0 && error != TZ_NET_E_INTR) return error;
     }
 }
@@ -2022,8 +2202,9 @@ static int64_t tz_net_close_handle(int64_t handle) {
     tz_net_fd descriptor;
     struct tz_net_slot *entry = tz_net_forget(handle, &descriptor);
     if (entry == NULL) return tz_net_bad_handle();
-    // A tzroutine that waits on the socket wakes and reports the closed handle; a wait that starts later finds
-    // the handle forgotten above and does not start (TZ08).
+    // A call that waits on the socket, in the netpoller (TZ08) or in poll (G83), wakes and reports the closed handle;
+    // a wait that starts later finds the handle forgotten above and does not start.
+    tz_net_wake_waiters(entry);
     tz_net_notify_close(descriptor);
     int error = tz_net_close_slot(entry, handle);
     return error == 0 || error == TZ_NET_E_INTR ? 0 : tz_net_error(error);

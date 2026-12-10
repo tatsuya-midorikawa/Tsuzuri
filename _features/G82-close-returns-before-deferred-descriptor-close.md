@@ -7,7 +7,7 @@
 | 規模 | M（閉じる側が、遅延した close の完了を待つ仕組みを、tzroutine の P を保持したまま待たない形で入れる） |
 | 依存 | [G79](_completed/G79-file-handle-resolve-then-use-race-on-concurrent-close.md), [G80](_completed/G80-net-socket-resolve-then-use-race-on-concurrent-close.md) |
 | 後続 | – |
-| 関連 | [G83](G83-net-poll-fallback-wait-not-woken-by-close.md) |
+| 関連 | [G83](_completed/G83-net-poll-fallback-wait-not-woken-by-close.md) |
 | 状態 | todo |
 | 起票 | 2026-12-10（バッチトレイン 12 の G80 の独立レビューで指摘。G79・G80 はチケットの仕様どおり「使用中の数が 0 になった時点で閉じる」形で実装したので、分離して起票） |
 | 承認 | 要（`close` が待つ形に変えると、`close` の所要時間と、エラーの報告の内容が変わる） |
@@ -43,4 +43,4 @@
 
 ## 対象外
 
-- 待機の中の呼び出しを `close` が起こすこと（netpoller を使わない待機は [G83](G83-net-poll-fallback-wait-not-woken-by-close.md)）。
+- 待機の中の呼び出しを `close` が起こすこと（netpoller を使わない待機は [G83](_completed/G83-net-poll-fallback-wait-not-woken-by-close.md)）。

@@ -859,6 +859,49 @@ try {
         }
       }
     }
+    // G83: two tzroutines read one stream without a time limit. The netpoller takes one wait for a direction of a
+    // socket, so the second read waits in poll (on its thread, whose P goes to others), and the close ends both. A
+    // runtime whose close does not end the poll never prints, and the run is killed after a minute.
+    const g83Project = join(root, "g83-second-waiter");
+    mkdirSync(g83Project, { recursive: true });
+    writeFileSync(join(g83Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get bound
+    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let peer = Result.get connected
+    let! accepted = Net.accept listener (Maybe.Some 5000)
+    let stream = Result.get accepted
+    let closed: Channel<i64> = Channel.make 2
+    for _i in 0 ..< 2 do
+        let out = Channel.share closed
+        tzroutine {
+            let! got = Net.read stream 16 Maybe.None
+            Channel.send out (match got with
+                | Result.Error err -> match err.kind with
+                    | Os.InvalidInput -> 1
+                    | _ -> 0
+                | Result.Ok _ -> 0)
+        }
+    Time.sleep (50 * Time.millisecond())
+    let! _cs = Net.close stream
+    let mut ended = 0
+    for _i in 0 ..< 2 do
+        ended = ended + Maybe.get (Channel.recv closed)
+    let! _cp = Net.close peer
+    let! _cl = Net.close_listener listener
+    do! IO.writeln $"reads that the close ended: {ended}"
+    0
+`);
+    for (const optimization of optimizations) {
+      const waitersExe = build(g83Project, optimization);
+      for (const extraEnv of netpollModes) {
+        for (const procs of ["1", "4"]) {
+          const outcome = execute(waitersExe, [], { timeout: 60_000, env: { ...process.env, TSUZURI_MAXPROCS: procs, ...extraEnv } });
+          assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "reads that the close ended: 2\n", `g83 ${optimization} ${procs} ${JSON.stringify(extraEnv)}`);
+        }
+      }
+    }
+    console.log("Net tzroutines: a close ends two reads of one stream, one in the netpoller and one in poll, with 1 and 4 Ps at -O0 and -O3");
     if (process.platform === "linux") {
       // Also run net_tzroutine and pr26-keepalive under explicit TSUZURI_NETPOLL=epoll fallback on Linux.
       const tzExe = build(project, "-O3");
@@ -2077,6 +2120,8 @@ ${hookMarker}`));
     // opened at once, never gives that call the other socket, and its descriptor is closed once, by whoever is last:
     // the harness acts at three points of tz_net_pin and before the compare-exchange of tz_net_finish_close, and
     // counts the closes of descriptors.
+    // G83: a wait that polls ends when another thread closes its handle, and does not wait for the socket that has
+    // the number of its descriptor by then: the harness is told before each poll of a wait.
     const fastpathNet = join(root, "net-pr11-instrumented.c");
     // Some of the places span lines, and a checkout may have turned the line ends of the runtime into CRLF.
     const netText = readFileSync("src/runtime/net.c", "utf8").replace(/\r\n/g, "\n");
@@ -2090,7 +2135,8 @@ ${hookMarker}`));
     const countTarget = "    atomic_fetch_add(&entry->pins, 1);\n    if (atomic_load(&entry->state) != s1) {";
     const finishTarget = "    uint32_t closing = TZ_NET_PIN_CLOSING;\n    if (!atomic_compare_exchange_strong(&entry->pins, &closing, 0)) return 0;";
     const closeTarget = "static int tz_net_close_fd(tz_net_fd descriptor) { return ";
-    for (const target of [pinnedTarget, countTarget, finishTarget]) assert.equal(netText.split(target).length - 1, 1, target);
+    const pollTarget = "        TZ_BLOCKING_ENTER();\n        int ready = tz_net_poll(";
+    for (const target of [pinnedTarget, countTarget, finishTarget, pollTarget]) assert.equal(netText.split(target).length - 1, 1, target);
     assert.equal(netText.split(closeTarget).length - 1, 2);
     const instrumentedBody = netText
       .replaceAll(clockTarget, `${clockTarget}\n    atomic_fetch_add_explicit(&tz_pr11_clock_calls, 1, memory_order_relaxed);`)
@@ -2098,6 +2144,7 @@ ${hookMarker}`));
       .replace(pinnedTarget, pinnedTarget.replace("return 1;", "tz_g80_at(2, handle);\n    return 1;"))
       .replace(countTarget, `    tz_g80_at(0, handle);\n${countTarget.replace("\n", "\n    tz_g80_at(1, handle);\n")}`)
       .replace(finishTarget, `    tz_g80_at(3, 0);\n${finishTarget}`)
+      .replace(pollTarget, `        tz_g83_at(handle);\n${pollTarget}`)
       .replaceAll(closeTarget, closeTarget.replace("return ", "atomic_fetch_add_explicit(&tz_g80_closes, 1, memory_order_relaxed); return "))
       .replace(
         sendStreamTarget,
@@ -2108,7 +2155,7 @@ ${hookMarker}`));
     // The harness waits on a listener's own descriptor (G77), which the handle hides: the instrumented unit hands it out.
     writeFileSync(fastpathNet, `${instrumentedBody.replace(
       atomicInclude,
-      `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;\nextern _Atomic int tz_pr11_partial_mode;\nextern void tz_g80_at(int, int64_t);\nextern _Atomic int64_t tz_g80_closes;`,
+      `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;\nextern _Atomic int tz_pr11_partial_mode;\nextern void tz_g80_at(int, int64_t);\nextern _Atomic int64_t tz_g80_closes;\nextern void tz_g83_at(int64_t);`,
     )}
 intptr_t tz_pr11_descriptor(int64_t handle) {
     struct tz_net_socket found;
@@ -2124,8 +2171,13 @@ intptr_t tz_pr11_descriptor(int64_t handle) {
 #include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
+#include <time.h>
 typedef pthread_t tz_thread;
 static void tz_yield_os(void) { sched_yield(); }
+static void tz_sleep_ms(int milliseconds) {
+    struct timespec ts = {milliseconds / 1000, (milliseconds % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+}
 static int tz_ensure_nofile(unsigned int needed) {
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
@@ -2149,6 +2201,7 @@ static int tz_ensure_nofile(unsigned int needed) {
 #include <windows.h>
 typedef HANDLE tz_thread;
 static void tz_yield_os(void) { SwitchToThread(); }
+static void tz_sleep_ms(int milliseconds) { Sleep((DWORD)milliseconds); }
 static int tz_ensure_nofile(unsigned int needed) { (void)needed; return 1; }
 #define TZ_TIMED_OUT_CODE WSAETIMEDOUT
 #define TZ_BAD_HANDLE_CODE WSAEBADF
@@ -2481,6 +2534,136 @@ static void tz_g80_orders(int64_t listener, int port) {
     }
 }
 
+// G83: the waits here poll (no scheduler has set the hooks of the netpoller), and a poll does not end when another
+// thread closes its descriptor (macOS, Linux). The instrumented runtime calls tz_g83_at before each poll of a wait.
+enum { TZ_G83_READ_INTO, TZ_G83_DATAGRAM, TZ_G83_ACCEPT, TZ_G83_KINDS };
+static const char *const tz_g83_names[TZ_G83_KINDS] = {"a stream", "a datagram socket", "a listener"};
+struct tz_g83_call { int kind; int64_t handle; int64_t status; _Atomic int done; tz_thread thread; };
+static _Atomic int64_t tz_g83_watched; // the handle whose polls tz_g83_polls counts
+static _Atomic int tz_g83_polls;
+// The handle that its own wait closes before its poll, with a socket opened in its place (tz_g83_stranger), and
+// whether that socket got the number of the closed descriptor (a POSIX system gives the lowest free number).
+static _Atomic int64_t tz_g83_swapped;
+static int64_t tz_g83_stranger;
+static int tz_g83_reused;
+
+void tz_g83_at(int64_t handle) {
+    if (handle == 0) return;
+    if (handle == atomic_load(&tz_g83_watched)) atomic_fetch_add(&tz_g83_polls, 1);
+    if (handle != atomic_load(&tz_g83_swapped)) return;
+    intptr_t descriptor = tz_pr11_descriptor(handle);
+    assert(tsuzuri_net_close(0, handle) == 0);
+    struct tz_net_buffer names;
+    tz_g83_stranger = tsuzuri_net_open(&names, 2, 0, 0, LOOPBACK, -1);
+    assert(tz_g83_stranger > 0);
+    tsuzuri_free(names.data);
+    tz_g83_reused = tz_pr11_descriptor(tz_g83_stranger) == descriptor;
+    atomic_store(&tz_g83_swapped, 0);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI tz_g83_waiter(LPVOID arg) {
+#else
+static void *tz_g83_waiter(void *arg) {
+#endif
+    struct tz_g83_call *call = (struct tz_g83_call *)arg;
+    struct tz_net_buffer bytes;
+    unsigned char byte;
+    call->status = call->kind == TZ_G83_READ_INTO ? -tsuzuri_net_read_into(call->handle, &byte, 1, -1)
+        : call->kind == TZ_G83_DATAGRAM ? tsuzuri_net_read(&bytes, 1, call->handle, 16, -1)
+        : -tsuzuri_net_accept(&bytes, call->handle, -1);
+    atomic_store(&call->done, 1);
+    return 0;
+}
+
+static void tz_g83_start(struct tz_g83_call *call, int kind, int64_t handle) {
+    call->kind = kind;
+    call->handle = handle;
+    call->status = 0;
+    atomic_store(&call->done, 0);
+#if defined(_WIN32)
+    call->thread = CreateThread(NULL, 0, tz_g83_waiter, call, 0, NULL);
+    assert(call->thread != NULL);
+#else
+    assert(pthread_create(&call->thread, NULL, tz_g83_waiter, call) == 0);
+#endif
+}
+
+// The wait has no deadline: one that the close does not end never returns, so the test gives up after 1,000 sleeps of
+// 20 ms (Windows rounds a sleep up to its timer tick).
+static void tz_g83_closed(struct tz_g83_call *call, const char *what) {
+    for (int waited = 0; !atomic_load(&call->done); waited++) {
+        if (waited == 1000) {
+            fprintf(stderr, "g83: %s on %s did not end after the close of its handle\\n", what, tz_g83_names[call->kind]);
+            exit(1);
+        }
+        tz_sleep_ms(20);
+    }
+#if defined(_WIN32)
+    assert(WaitForSingleObject(call->thread, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(call->thread);
+#else
+    assert(pthread_join(call->thread, NULL) == 0);
+#endif
+    if (call->status != BAD_HANDLE) fprintf(stderr, "g83: %s on %s: status %lld\\n", what, tz_g83_names[call->kind], (long long)call->status);
+    assert(call->status == BAD_HANDLE);
+}
+
+static void tz_g83_waits(int64_t listener, int port) {
+    struct tz_net_buffer names;
+    // 0 to 2: a thread waits to read a stream, to receive a datagram, and to accept, and the main thread closes the
+    // handle. 3: two threads wait to read one stream. The close comes 100 ms after the waits were at their polls, so
+    // that a runtime whose close does not wake a poll fails here; one that does passes whatever the order is.
+    for (int round = 0; round <= TZ_G83_KINDS; round++) {
+        int kind = round == TZ_G83_KINDS ? TZ_G83_READ_INTO : round;
+        int waiters = round == TZ_G83_KINDS ? 2 : 1;
+        int64_t peer = 0, victim;
+        if (kind == TZ_G83_READ_INTO) {
+            peer = tz_connect(port);
+            victim = tz_accept(listener);
+        } else {
+            victim = tsuzuri_net_open(&names, kind == TZ_G83_DATAGRAM ? 2 : 1, 0, 0, LOOPBACK, -1);
+            assert(victim > 0);
+            tsuzuri_free(names.data);
+        }
+        struct tz_g83_call calls[2];
+        atomic_store(&tz_g83_polls, 0);
+        atomic_store(&tz_g83_watched, victim);
+        for (int index = 0; index < waiters; index++) tz_g83_start(&calls[index], kind, victim);
+        while (atomic_load(&tz_g83_polls) < waiters) tz_yield_os();
+        tz_sleep_ms(100);
+        assert(tsuzuri_net_close(0, victim) == 0);
+        for (int index = 0; index < waiters; index++) tz_g83_closed(&calls[index], waiters == 2 ? "one of two waits" : "a wait");
+        atomic_store(&tz_g83_watched, 0);
+        if (peer != 0) assert(tsuzuri_net_close(0, peer) == 0);
+    }
+    // The handle is closed after the wait has seen it open and before its poll, and a datagram socket that nothing
+    // is sent to is opened: the wait does not poll the descriptor of that socket, which has the number of its own.
+    for (int kind = 0; kind < TZ_G83_KINDS; kind++) {
+        int64_t peer = 0, victim;
+        if (kind == TZ_G83_READ_INTO) {
+            peer = tz_connect(port);
+            victim = tz_accept(listener);
+        } else {
+            victim = tsuzuri_net_open(&names, kind == TZ_G83_DATAGRAM ? 2 : 1, 0, 0, LOOPBACK, -1);
+            assert(victim > 0);
+            tsuzuri_free(names.data);
+        }
+        struct tz_g83_call call;
+        tz_g83_reused = 0;
+        atomic_store(&tz_g83_swapped, victim);
+        tz_g83_start(&call, kind, victim);
+        tz_g83_closed(&call, "a wait whose handle was closed before its poll");
+        assert(atomic_load(&tz_g83_swapped) == 0 && "the wait reached its poll");
+#if !defined(_WIN32)
+        assert(tz_g83_reused && "the new socket has the number of the closed descriptor");
+#endif
+        assert(tsuzuri_net_close(0, victim) == BAD_HANDLE);
+        assert(tsuzuri_net_close(0, tz_g83_stranger) == 0);
+        if (peer != 0) assert(tsuzuri_net_close(0, peer) == 0);
+    }
+}
+
 int main(void) {
     struct tz_net_buffer names, bytes;
     int64_t listener = tsuzuri_net_open(&names, 1, 0, 0, LOOPBACK, -1);
@@ -2585,6 +2768,7 @@ int main(void) {
 
     tz_g80_cases(listener, port);
     tz_g80_orders(listener, port);
+    tz_g83_waits(listener, port);
 
     // Multi-chunk growth (> 256 concurrent sockets) + concurrent lock-free readers and writers racing with
     // close/reopen (G80: no byte crosses to another connection).
@@ -2656,7 +2840,7 @@ int main(void) {
       const result = execute(exe, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
       assert.match(result.stdout, /pr11 fastpath runtime passed/);
     }
-    console.log(`Net runtime: tries once, timeouts, stale handles, a handle closed in the middle of a call, and churn from six threads passed (${configurations.map(([name]) => name || "plain").join(", ")})`);
+    console.log(`Net runtime: tries once, timeouts, stale handles, a handle closed in the middle of a call or of a wait, and churn from six threads passed (${configurations.map(([name]) => name || "plain").join(", ")})`);
   }
 } finally {
   rmSync(root, { recursive: true, force: true });
