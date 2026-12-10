@@ -37,5 +37,5 @@
 ## 実装と検証（2026-12-11）
 
 - `tests/net.mjs` の `execute` を更新し、`result.error` 発生時（`ETIMEDOUT`・`ENOENT` 等）および終了コード非 0 時の失敗メッセージに、実行コマンド・`result.status`・`result.signal`・`result.error`・標準出力・標準エラーを出力する構成に変更した。標準出力・標準エラーは `Buffer`・`string`・`null` のいずれでも UTF-8 文字列へ安全に変換する。
-- `tests/net.mjs` の `portable` ブロックに決定論的検査 `g93-timeout` を追加した。事前にウォーム実行したバイナリでループバックの `Net.bind` 直後に標準出力（待受ポート番号）と標準エラー（段階識別子）を出力して `Net.accept listener Maybe.None` で無限待機させ、`timeout: 2_000` の `execute` が `ETIMEDOUT`・コマンド・`status`・`signal`・標準出力・標準エラーを含む例外を送出すること、およびタイムアウト後に待受ソケットが閉鎖され孤児プロセスが残存しないことを検証した（あわせて `Buffer` 出力時と `ENOENT` による `null` 出力時も検証）。
+- `tests/net.mjs` の `portable` ブロックに決定論的検査 `g93-timeout` を追加した。実プロセスの異常終了（`Buffer` 出力）および `ENOENT`（`null` 出力）に加え、CI ランナーの起動遅延に依存しない注入 `runner` により `ETIMEDOUT`（`string` および `Buffer` の標準出力・標準エラー保持時）で `execute` がコマンド・`status`・`signal`・`error`・標準出力・標準エラーを含む例外を送出することを検証した。
 - darwin-arm64 で `node scripts/slot.mjs -- cargo build --locked --bin tsuzuri` および `node scripts/slot.mjs -- node tests/net.mjs target/debug/tsuzuri`（全 7 ブロック: `address`・`resolve`・`sockets`・`tzroutine`・`portable`・`alloc`・`runtime`）が通過することを確認した。

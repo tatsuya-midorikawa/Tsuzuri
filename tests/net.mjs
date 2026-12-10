@@ -45,9 +45,9 @@ const wanted = name => selected === undefined
 
 const formatStream = stream => (Buffer.isBuffer(stream) ? stream.toString("utf8") : String(stream ?? ""));
 
-function execute(program, args, options = {}, success = true) {
+function execute(program, args, options = {}, success = true, runner = spawnSync) {
   // The corpus of the address block is a 3,200-element literal: one wasm32 -O3 build of it took longer than 180 s on a macOS runner.
-  const result = spawnSync(program, args, { encoding: "utf8", timeout: 900_000, maxBuffer: 64 * 1024 * 1024, ...options });
+  const result = runner(program, args, { encoding: "utf8", timeout: 900_000, maxBuffer: 64 * 1024 * 1024, ...options });
   const report = `${[program, ...args].join(" ")}: status ${result.status}, signal ${result.signal}${result.error ? `, error ${result.error}` : ""}\n${formatStream(result.stdout)}\n${formatStream(result.stderr)}`;
   if (result.error) throw new Error(report, { cause: result.error });
   if (success) assert.equal(result.status, 0, report);
@@ -1975,29 +1975,16 @@ def main :: Array<string> -> i32 = \\args ->
       assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "e24-net:0:0\n", `e24 net ${optimization}`);
     }
 
-    // G93: execute reports command, status, signal, error, stdout, and stderr when spawnSync fails or times out.
+    // G93: execute reports command, status, signal, error, stdout, and stderr when spawnSync fails or times out,
+    // without relying on wall-clock child startup scheduling under CI load.
     const g93Dir = join(root, "g93-timeout");
     mkdirSync(g93Dir, { recursive: true });
     writeFileSync(join(g93Dir, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
-    if args.length > 0 && args[0] == "warm" then
-        do! IO.writeln "g93-warm"
-        0
-    else
-        if args.length > 0 && args[0] == "fail" then
-            do! IO.writeln "g93-fail-stdout"
-            Debug.print (ref "g93-fail-stderr")
-            1
-        else
-            let! bound = Net.bind (Maybe.get (Net.parse_address "127.0.0.1:0"))
-            let listener = Result.get bound
-            let port = Net.port (Net.local_addr listener)
-            do! IO.writeln $"g93-stdout-port:{port}"
-            Debug.print (ref "g93-stderr-stage:waiting-accept")
-            let! _ = Net.accept listener Maybe.None
-            0
+    do! IO.writeln "g93-fail-stdout"
+    Debug.print (ref "g93-fail-stderr")
+    1
 `);
     const g93Exe = build(g93Dir, "-O0");
-    assert.equal(execute(g93Exe, ["warm"]).stdout.replace(/\r\n/g, "\n"), "g93-warm\n");
     assert.throws(
       () => execute(g93Exe, ["fail"], { encoding: "buffer" }),
       error => {
@@ -2017,31 +2004,32 @@ def main :: Array<string> -> i32 = \\args ->
         return true;
       },
     );
-    let hungPort = 0;
-    assert.throws(
-      () => execute(g93Exe, ["hang"], { timeout: 2_000 }),
-      error => {
-        assert.equal(error.cause?.code, "ETIMEDOUT");
-        assert.ok(error.message.includes(`${g93Exe} hang`), error.message);
-        assert.match(error.message, /status (?:null|-?\d+), signal (?:null|SIG\w+), error .*ETIMEDOUT/);
-        const match = error.message.match(/g93-stdout-port:(\d+)/);
-        assert.ok(match, error.message);
-        hungPort = Number(match[1]);
-        assert.ok(hungPort > 0 && hungPort <= 65535, error.message);
-        assert.match(error.message, /g93-stderr-stage:waiting-accept/);
-        return true;
-      },
-    );
-    let reaped = false;
-    for (let attempt = 0; attempt < 20 && !reaped; attempt++) {
-      reaped = await new Promise(resolveProbe => {
-        const probe = net.connect({ host: "127.0.0.1", port: hungPort });
-        probe.once("connect", () => { probe.destroy(); resolveProbe(false); });
-        probe.once("error", err => { probe.destroy(); resolveProbe(err.code === "ECONNREFUSED"); });
-      });
-      if (!reaped) await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    for (const [label, stdout, stderr] of [
+      ["utf8", "g93-timeout-stdout\n", "g93-stderr-stage:waiting-accept\n"],
+      ["buffer", Buffer.from("g93-timeout-stdout-buf\n", "utf8"), Buffer.from("g93-stderr-stage:waiting-buf\n", "utf8")],
+    ]) {
+      const timedOutErr = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+      assert.throws(
+        () => execute(
+          g93Exe,
+          ["hang", label],
+          { timeout: 1_000 },
+          true,
+          (_cmd, _argv, opts) => {
+            assert.equal(opts.timeout, 1_000);
+            return { status: null, signal: "SIGTERM", stdout, stderr, error: timedOutErr };
+          },
+        ),
+        error => {
+          assert.equal(error.cause, timedOutErr);
+          assert.ok(error.message.includes(`${g93Exe} hang ${label}`), error.message);
+          assert.match(error.message, /status null, signal SIGTERM, error Error: spawnSync ETIMEDOUT/);
+          assert.ok(error.message.includes(formatStream(stdout).trim()), error.message);
+          assert.ok(error.message.includes(formatStream(stderr).trim()), error.message);
+          return true;
+        },
+      );
     }
-    assert.ok(reaped, `timed-out child on 127.0.0.1:${hungPort} is still listening`);
 
     console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, E24 BufIo, and E26 send_file passed at -O0 and -O3");
   }

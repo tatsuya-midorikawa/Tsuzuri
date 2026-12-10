@@ -129,6 +129,69 @@ function parseIntList(text) {
   return text.split(',').map(item => Number(item.trim())).filter(value => Number.isSafeInteger(value) && value > 0);
 }
 
+function parseStringList(text) {
+  if (!text) return [];
+  return text.split(',').map(item => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+}
+
+function parseJobMatrixCombos(jobText) {
+  const hostList = parseStringList(/^\s+host:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
+  const groupList = parseStringList(/^\s+group:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
+  if (hostList.length === 0 && groupList.length === 0) return [{}];
+  const matrixHosts = hostList.length > 0 ? hostList : [undefined];
+  const matrixGroups = groupList.length > 0 ? groupList : [undefined];
+  const excludes = [];
+  const excludeMatch = /^( +)exclude:\n((?:\1  .*\n?)*)/m.exec(jobText);
+  if (excludeMatch) {
+    for (const rawEntry of excludeMatch[2].split(/^\s+- /m).slice(1)) {
+      const entry = {};
+      for (const [, key, value] of rawEntry.matchAll(/^\s*([A-Za-z0-9_]+):\s*(\S+)/gm)) {
+        entry[key] = value.replace(/^['"]|['"]$/g, '');
+      }
+      if (Object.keys(entry).length > 0) excludes.push(entry);
+    }
+  }
+  const combos = [];
+  for (const host of matrixHosts) {
+    for (const group of matrixGroups) {
+      const combo = {};
+      if (host !== undefined) combo.host = host;
+      if (group !== undefined) combo.group = group;
+      const excluded = excludes.some(rule => Object.entries(rule).every(([key, val]) => combo[key] === val));
+      if (!excluded) combos.push(combo);
+    }
+  }
+  return combos;
+}
+
+function activeMatrixCombosForCondition(condition, combos, stepOutcomes) {
+  const expr = (condition ?? '').replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim();
+  if (!expr) return { ok: true, combos };
+  if (/\bfalse\b/.test(expr) || /\binputs\./.test(expr)) return { ok: true, combos: [] };
+  if (expr.includes('||')) return { ok: false, combos: [] };
+  let active = combos;
+  for (const rawClause of expr.split('&&')) {
+    const clause = rawClause.trim();
+    if (!clause || clause === '!cancelled()' || clause === 'always()' || clause === 'success()') continue;
+    const matrixCmp = /^matrix\.([A-Za-z0-9_]+)\s*(==|!=)\s*['"]([^'"]+)['"]$/.exec(clause);
+    if (matrixCmp) {
+      const [, key, op, val] = matrixCmp;
+      active = active.filter(combo => key in combo && (op === '==' ? combo[key] === val : combo[key] !== val));
+      continue;
+    }
+    const stepCmp = /^steps\.([A-Za-z0-9_-]+)\.outcome\s*==\s*['"]success['"]$/.exec(clause);
+    if (stepCmp) {
+      const allowed = stepOutcomes.get(stepCmp[1]);
+      if (!allowed) return { ok: false, combos: [] };
+      const allowedSet = new Set(allowed);
+      active = active.filter(combo => allowedSet.has(combo));
+      continue;
+    }
+    return { ok: false, combos: [] };
+  }
+  return { ok: true, combos: active };
+}
+
 function activeSlicesForCondition(condition, slices) {
   if (!condition || !condition.includes('matrix.slice')) return { ok: true, slices };
   const equals = [...condition.matchAll(/matrix\.slice\s*==\s*(\d+)/g)].map(match => Number(match[1]));
@@ -159,14 +222,23 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
       const start = jobMatches[jobIndex].index;
       const end = jobIndex + 1 < jobMatches.length ? jobMatches[jobIndex + 1].index : jobsBody.length;
       const jobText = jobsBody.slice(start, end);
+      const jobIf = /^    if:\s*(.+)$/m.exec(jobText)?.[1]?.trim() ?? '';
+      if (/^(?:\$\{\{\s*)?false(?:\s*\}\})?$/.test(jobIf)) continue;
       const jobSlices = parseIntList(/^\s+slice:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
       const jobSliceCounts = parseIntList(/^\s+slices:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
+      const jobMatrixCombos = parseJobMatrixCombos(jobText);
+      const stepOutcomes = new Map();
       const stepsIndex = jobText.indexOf('\n    steps:\n');
       if (stepsIndex < 0) continue;
       const steps = jobText.slice(stepsIndex + '\n    steps:\n'.length).split(/^      - /m).slice(1);
       for (const rawStep of steps) {
         const step = `      - ${rawStep}`;
+        const stepId = /^        id:\s*(\S+)$/m.exec(step)?.[1]?.trim();
         const stepIf = /^        if:\s*(.+)$/m.exec(step)?.[1]?.trim() ?? '';
+        if (stepId) {
+          const stepActive = activeMatrixCombosForCondition(stepIf, jobMatrixCombos, stepOutcomes);
+          stepOutcomes.set(stepId, stepActive.ok ? stepActive.combos : []);
+        }
         const stepEnv = {};
         const envBlock = /^        env:\n((?:          .*\n?)*)/m.exec(step)?.[1] ?? '';
         for (const [, key, value] of envBlock.matchAll(/^          ([A-Za-z0-9_]+):\s*(.+)$/gm)) {
@@ -202,7 +274,10 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_heap\.mjs\s+wasm64(?:\s|$)/.test(segment)) hasWasmHeap64 = true;
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/os\.mjs(?:\s|$)/.test(segment)) {
               if (workflowName === 'windows.yml') {
-                hasWindowsOsSuite = true;
+                const active = activeMatrixCombosForCondition(stepIf, jobMatrixCombos, stepOutcomes);
+                if (active.ok && active.combos.length > 0) {
+                  hasWindowsOsSuite = true;
+                }
               } else if (workflowName === 'ci.yml') {
                 const active = activeSlicesForCondition(stepIf, jobSlices);
                 if (active.ok && (jobSlices.length === 0 || active.slices.length > 0)) {
@@ -402,5 +477,31 @@ assert.ok(windowsOnlyOsResult.errors.includes('ci.yml lacks POSIX/WASI tests/os.
 
 const deadSliceOsCi = `${noPosixOsCi}      - name: os dead slice\n        if: matrix.slice == 9\n        run: node tests/os.mjs target/debug/tsuzuri\n`;
 assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': deadSliceOsCi } }).ok, false);
+
+const windowsMatrixBase = `name: windows
+jobs:
+  windows:
+    strategy:
+      matrix:
+        host: [win32-x64, win32-arm64]
+        group: [gate, fast, tests-1, tests-3]
+        exclude:
+          - host: win32-arm64
+            group: tests-3
+    steps:
+`;
+const validWindowsMatrix = `${windowsMatrixBase}      - name: build\n        id: build\n        if: \${{ !cancelled() && matrix.group == 'gate' }}\n        run: cargo build --release\n      - name: win os\n        if: \${{ !cancelled() && steps.build.outcome == 'success' }}\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
+assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': validWindowsMatrix } }).ok);
+
+const unreachableGroupWindows = `${windowsMatrixBase}      - name: win os\n        if: matrix.group == 'nonexistent'\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
+const unreachableGroupResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': unreachableGroupWindows } });
+assert.equal(unreachableGroupResult.ok, false);
+assert.ok(unreachableGroupResult.errors.includes('windows.yml lacks Windows tests/os.mjs execution'), unreachableGroupResult.errors.join('\n'));
+
+const excludedComboWindows = `${windowsMatrixBase}      - name: win os\n        if: matrix.host == 'win32-arm64' && matrix.group == 'tests-3'\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': excludedComboWindows } }).ok, false);
+
+const unreachableStepOutcomeWindows = `${windowsMatrixBase}      - name: build\n        id: build\n        if: matrix.group == 'nonexistent'\n        run: cargo build --release\n      - name: win os\n        if: steps.build.outcome == 'success'\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': unreachableStepOutcomeWindows } }).ok, false);
 
 console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, and tests/os.mjs are covered in CI');
