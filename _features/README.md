@@ -177,6 +177,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
 | A54 | [`Rc` / `Arc` の後置読み取り自動参照外し（`autoderef`）と循環弱参照構築 `new_cyclic`](_completed/A54-rc-arc-autoderef-and-new-cyclic.md) | P1 | M | C10, C24 | done（2026-12-10。読み取り後置射影 `.field`・`.length`・`[index]`・共有スライスでの `Rc` / `Arc` ゼロ確保自動参照外し、および `Rc.new_cyclic`・`Arc.new_cyclic` を実装） |
 | A55 | [`Maybe` オプショナル連鎖（`?.`・`?[`）と `Arena` 宣言的循環構築ブロック（`Arena.cyclic`）](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md) | P1 | L | C24, A54 | done（2026-12-10。空白ゼロ隣接の後置オプショナル射影 `?.field`・オプショナル添字 `?[key]` および排他借用付き一括先行予約・格納の `Arena.cyclic` 構文糖衣を実装） |
+| A56 | [後置ルックアップ演算子（`key@[container]`・`key?@[container]`）](A56-postfix-at-lookup-operators.md) | P1 | M | C10, NC18, NC20, C24, A55 | todo |
+| A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | todo |
 
 ### B. エラー処理・制御
 
