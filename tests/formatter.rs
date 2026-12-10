@@ -1208,3 +1208,25 @@ fn a56_formats_postfix_at_lookups_idempotently() {
         );
     }
 }
+
+#[test]
+fn a57_formats_optional_pipes_and_pipe_topics_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "record Node { value: i64, next: Maybe<Arena.Handle<Node>> }\ndef step :: ref Arena.Arena<Node> -> Arena.Handle<Node> -> Maybe<i64> = \\g h -> g?[h]?.next |?> g?[$]?.next |?> $@[g].value\n",
+            "def sub :: i64 -> i64 -> i64 = \\a b -> a - b\ndef f :: i64 -> i64 = \\x -> x |> sub $ 3 |> ($ * $) |> ($ + (2 |> $ * 3))\n",
+            "record Bag { label: string, items: [i64] }\ndef f :: ref Maybe<Bag> -> Maybe<i64> = \\m ->\n    m\n    |?> $.items\n    |?> $?[0]\n    |?> $ + 1\n",
+            "def f :: Maybe<string> -> Maybe<i64> = \\m -> m |?> $.length |?> (\\n -> n + 1)\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "def f::Maybe<i64>->i64->i64=\\m k->Maybe.default_value 0 (m|?>$+k|?>( $*$ ))\n",
+                edition,
+            ),
+            "def f :: Maybe<i64> -> i64 -> i64 = \\m k -> Maybe.default_value 0 (m |?> $ + k |?> ($ * $))\n",
+            "{edition:?}"
+        );
+    }
+}

@@ -2786,6 +2786,9 @@ impl<'a> Checker<'a> {
             ExprKind::OptionalPostfixAt(key, container) => {
                 self.optional_postfix_at_expression(key, container, expression.span)?
             }
+            ExprKind::OptionalPipe(value, body) => {
+                self.optional_pipe_expression(value, body, expression.span)?
+            }
             ExprKind::Index(value, index) | ExprKind::PostfixAt(index, value) => {
                 let inner_exp = if soft.is_some() { None } else { expected };
                 let (expr, _absorbed) = self.index_access_with_spine(
@@ -5303,6 +5306,7 @@ impl<'a> Checker<'a> {
             | ExprKind::OptionalField(..)
             | ExprKind::OptionalIndex(..)
             | ExprKind::OptionalPostfixAt(..)
+            | ExprKind::OptionalPipe(..)
             | ExprKind::ArenaCyclic(_)
                 if self.shared_reference(expected) =>
             {
@@ -11984,7 +11988,21 @@ impl<'a> Checker<'a> {
         span: Span,
         build_some: impl FnOnce(&mut Self, TypedExpr, bool) -> Result<(TypedExpr, Type), Diagnostic>,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
-        let subject_is_place = maybe_expr.is_place();
+        self.build_maybe_match_of(maybe_uid, maybe_expr, inner_ty, span, false, build_some)
+    }
+
+    /// `build_maybe_match`, where `by_value` takes a subject that is a place by value (a copy,
+    /// or a move of a non-Copy `Maybe`) instead of lending it.
+    fn build_maybe_match_of(
+        &mut self,
+        maybe_uid: usize,
+        maybe_expr: TypedExpr,
+        inner_ty: Type,
+        span: Span,
+        by_value: bool,
+        build_some: impl FnOnce(&mut Self, TypedExpr, bool) -> Result<(TypedExpr, Type), Diagnostic>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let subject_is_place = !by_value && maybe_expr.is_place();
         let inner_is_copy = inner_ty.is_copy(&self.types);
         let subject_ty = self.inference.resolve(&maybe_expr.ty);
         let tag_ty = Type::Integer(32, true);
@@ -12520,6 +12538,195 @@ impl<'a> Checker<'a> {
             ),
             span,
         ))
+    }
+
+    /// `value |?> body` (A57): `Maybe.None` when `value` is, otherwise `body` with `$` bound to
+    /// the payload, in line and without a closure. The parser wrote `body` (`pipe_stage`).
+    ///
+    /// - A `Maybe<T>` that is owned is taken by value, so `$` is a `T`. One that is read through
+    ///   a reference, an `Rc` or an `Arc` is lent: `$` is a `ref T` for a non-Copy `T`.
+    /// - A body of type `Maybe<U>` is the result as it is; another type `R` is wrapped in
+    ///   `Maybe.Some`, as a `ref R` when the body is a non-Copy place under a lent payload.
+    pub(in crate::check) fn optional_pipe_expression(
+        &mut self,
+        value_expr: &Expr,
+        body_expr: &Expr,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let raw = self.expression(value_expr, None)?;
+        if raw.ty.contains_error() {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let maybe_uid = self.std_maybe_union();
+        let is_maybe = |ty: &Type| matches!(ty, Type::Union(uid, args) if *uid == maybe_uid && args.len() == 1);
+        // A value, or a variable that holds the `Maybe` itself, is taken by value. A `Maybe`
+        // that is read through a reference, an `Rc` or an `Arc`, and one that is a field or an
+        // element of something else, is lent like the receiver of `?.`: such a place cannot
+        // be moved out of what holds it.
+        let owned = !matches!(
+            self.inference.resolve(&raw.ty),
+            Type::Reference(..) | Type::Shared(..)
+        ) && (!raw.is_place() || matches!(raw.kind, TypedExprKind::Local(_)));
+        let subject = self.autoderef_read(raw, span);
+        let inner_var = self.inference.fresh();
+        let expected_maybe = Type::Union(maybe_uid, Box::new([inner_var.clone()]));
+        // A number literal has no type of its own yet, and would fail later with another message.
+        let subject_ty = self.inference.resolve(&subject.ty);
+        if self.inference.is_numeric_literal(&subject_ty)
+            || self
+                .same(&subject.ty, &expected_maybe, value_expr.span)
+                .is_err()
+        {
+            let found = self.inference.resolve(&subject.ty).display_with(self.names);
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeMismatch,
+                format!("expected Maybe<'a> before '|?>', found {found}"),
+                value_expr.span,
+            ));
+        }
+        let inner_ty = self.inference.resolve(&inner_var);
+        let topic = Ident {
+            text: crate::parser::PIPE_TOPIC.into(),
+            span: value_expr.span,
+            provenance: Provenance::Generated,
+        };
+        self.build_maybe_match_of(
+            maybe_uid,
+            subject,
+            inner_ty.clone(),
+            span,
+            owned,
+            |checker, payload, lent| {
+                let lent = lent && !checker.is_known_copy(&inner_ty);
+                let (topic_ty, topic_value) = if lent {
+                    let ref_ty = Type::Reference(Box::new(inner_ty.clone()), false);
+                    let payload_span = payload.span;
+                    (
+                        ref_ty.clone(),
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(payload), false),
+                            ty: ref_ty,
+                            span: payload_span,
+                        },
+                    )
+                } else {
+                    (inner_ty.clone(), payload)
+                };
+                checker.scopes.push(BTreeMap::new());
+                let local = checker.bind(&topic, topic_ty, false);
+                let body = checker.expression(body_expr, None);
+                checker.scopes.pop();
+                let mut body = body?;
+                let mut body_ty = checker.inference.resolve(&body.ty);
+                // A shared reference to a `Maybe` is read as that `Maybe`, so that a lent
+                // stage flattens what an owned stage flattens.
+                if let Type::Reference(target, false) = &body_ty {
+                    let target = checker.inference.resolve(target);
+                    if is_maybe(&target) {
+                        let body_span = body.span;
+                        body = TypedExpr {
+                            kind: TypedExprKind::Dereference(Box::new(body)),
+                            ty: target.clone(),
+                            span: body_span,
+                        };
+                        body_ty = target;
+                    }
+                }
+                // A non-Copy place that is reached through a reference, an `Rc` or an `Arc`
+                // cannot be moved out, so the result lends it. The topic itself, and a field
+                // of an owned topic, are moved.
+                let lends_place = body.is_place()
+                    && !checker.is_known_copy(&body_ty)
+                    && Self::place_reads_through_reference(&body);
+                let (result, out_ty) = if let Type::Union(_, m_args) = &body_ty
+                    && is_maybe(&body_ty)
+                    && lends_place
+                {
+                    // A non-Copy `Maybe<U>` place under a lent payload is flattened to
+                    // `Maybe<ref U>`, like `?.field`.
+                    let u_ty = checker.inference.resolve(&m_args[0]);
+                    let ref_u_ty = Type::Reference(Box::new(u_ty.clone()), false);
+                    let out_ty = Type::Union(maybe_uid, Box::new([ref_u_ty.clone()]));
+                    let body_span = body.span;
+                    let (kind, _) = checker.build_maybe_match(
+                        maybe_uid,
+                        body,
+                        u_ty,
+                        span,
+                        |_, u_place, _| {
+                            let borrowed = TypedExpr {
+                                kind: TypedExprKind::Borrow(Box::new(u_place), false),
+                                ty: ref_u_ty.clone(),
+                                span: body_span,
+                            };
+                            Ok((
+                                Self::construct_union_payload(
+                                    maybe_uid,
+                                    1,
+                                    out_ty.clone(),
+                                    borrowed,
+                                    span,
+                                ),
+                                out_ty.clone(),
+                            ))
+                        },
+                    )?;
+                    (
+                        TypedExpr {
+                            kind,
+                            ty: out_ty.clone(),
+                            span,
+                        },
+                        out_ty,
+                    )
+                } else if body_ty.contains_error() || is_maybe(&body_ty) {
+                    (body, body_ty)
+                } else if lends_place {
+                    let ref_ty = Type::Reference(Box::new(body_ty), false);
+                    let out_ty = Type::Union(maybe_uid, Box::new([ref_ty.clone()]));
+                    let body_span = body.span;
+                    let borrowed = TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(body), false),
+                        ty: ref_ty,
+                        span: body_span,
+                    };
+                    (
+                        Self::construct_union_payload(maybe_uid, 1, out_ty.clone(), borrowed, span),
+                        out_ty,
+                    )
+                } else {
+                    let out_ty = Type::Union(maybe_uid, Box::new([body_ty]));
+                    (
+                        Self::construct_union_payload(maybe_uid, 1, out_ty.clone(), body, span),
+                        out_ty,
+                    )
+                };
+                Ok((
+                    TypedExpr {
+                        kind: TypedExprKind::Block {
+                            bindings: vec![(local, topic_value)],
+                            result: Box::new(result),
+                        },
+                        ty: out_ty.clone(),
+                        span,
+                    },
+                    out_ty,
+                ))
+            },
+        )
+    }
+
+    /// Whether a place is reached through a dereference (of a reference, an `Rc` or an `Arc`).
+    fn place_reads_through_reference(place: &TypedExpr) -> bool {
+        match &place.kind {
+            TypedExprKind::Dereference(_) => true,
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::UnionPayload { value: inner, .. } => {
+                Self::place_reads_through_reference(inner)
+            }
+            _ => false,
+        }
     }
 
     /// The key type of a std `Map` or `HashMap`, which `?[` and `?@[` use as the key's hint.
@@ -13480,6 +13687,13 @@ impl<'a> Checker<'a> {
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         if let Some(local) = self.local(&name.text) {
             return Ok((TypedExprKind::Local(local.id), local.ty.clone()));
+        }
+        if name.text == crate::parser::PIPE_TOPIC {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PipeTopicOutsidePipeline,
+                "'$' can only be used on the right-hand side of '|>' or '|?>'",
+                name.span,
+            ));
         }
         if self
             .type_parameters

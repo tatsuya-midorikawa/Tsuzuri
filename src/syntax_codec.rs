@@ -2500,6 +2500,11 @@ impl Wire for ExprKind {
                 key.put(out)?;
                 container.put(out)
             }
+            OptionalPipe(value, body) => {
+                out.tag("ExprKind", 62);
+                value.put(out)?;
+                body.put(out)
+            }
             ArenaCyclic(cyclic) => {
                 out.tag("ExprKind", 59);
                 let ArenaCyclicExpr {
@@ -2726,7 +2731,10 @@ impl Wire for ExprKind {
             61 => variant(input, |input| {
                 Ok(OptionalPostfixAt(Box::get(input)?, Box::get(input)?))
             }),
-            62..=u8::MAX => Err(Invalid),
+            62 => variant(input, |input| {
+                Ok(OptionalPipe(Box::get(input)?, Box::get(input)?))
+            }),
+            63..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3859,6 +3867,10 @@ mod tests {
                 Box::new(body.clone()),
                 Box::new(body.clone()),
             )),
+            made(ExprKind::OptionalPipe(
+                Box::new(body.clone()),
+                Box::new(body.clone()),
+            )),
             made(ExprKind::ArenaCyclic(Box::new(ArenaCyclicExpr {
                 arena: body.clone(),
                 bindings: vec![(
@@ -3885,7 +3897,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 20),
             ("StringLiteral", 2),
-            ("ExprKind", 62),
+            ("ExprKind", 63),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),

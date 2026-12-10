@@ -1657,6 +1657,13 @@ const suites = {
       // places=(10+121)+(20+100)+(120+1)=372, safe=22+4+6+2=34, maps=5+6+2=13, and the trace 12345678 (key before container,
       // right side before key; the skipped container never adds its 9).
       ["arena_postfix_at_lookup", [], 40n + 20n + 7n + 3n + 13n + 5n + 30n + 20n + 33n + 372n + 34n + 13n + 12345678n * 10000n],
+      // A57: walked=30, ended=7, lookup=20, parsed=12, rejected=9, skipped=5, once=6, middle=7, last=-7, squared=49, nested=16,
+      // inner_left=4, lent_length=5, lent_label=5, borrowed_argument=4, moved=40, and the trace 123 (a None value evaluates
+      // nothing to its right; the left side of a stage is evaluated once, before the stage).
+      ["arena_optional_pipe_and_topic", [], 30n + 7n + 20n + 12n + 9n + 5n + 6n + 7n - 7n + 49n + 16n + 4n + 5n + 5n + 4n + 40n + 123n * 10000n],
+      // A57: as_argument=111, text_argument=4 (*1000), fields=3+9+4+2+7=25, element=6+5=11, walked=30, ended=7, passed=10, ref_label=3,
+      // rc_count=6, lent_nested=4, owned_nested=4, indexed=3+4+5=12, optional_field=8, built=6.
+      ["arena_optional_pipe_lending", [], 111n + 4000n + 25n + 11n + 30n + 7n + 10n + 3n + 6n + 4n + 4n + 12n + 8n + 6n],
     ],
     traps: [
       ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],
