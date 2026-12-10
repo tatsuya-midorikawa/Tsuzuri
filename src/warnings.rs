@@ -886,6 +886,7 @@ impl TypeReferences<'_> {
             | OptionalIndex(left, right)
             | PostfixAt(left, right)
             | OptionalPostfixAt(left, right)
+            | OptionalPipe(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,

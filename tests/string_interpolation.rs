@@ -121,7 +121,16 @@ fn lexes_pieces_and_nested_holes() {
     // Brackets and parentheses protect a colon from starting a spec.
     assert!(matches!(kinds("$\"{(x: 1)}\"")[3], TokenKind::Colon));
     assert!(matches!(kinds("\"{x} }{ {{\"")[0], TokenKind::String(_)));
-    assert_eq!(lex("$ \"x\"").unwrap_err().code, "E0001");
+    // A `$` that does not touch the quote is the pipeline topic (A57), not an interpolation.
+    assert_eq!(
+        kinds("$ \"x\""),
+        [
+            TokenKind::Dollar,
+            TokenKind::String(StringLiteral::Utf16("x".encode_utf16().collect())),
+            TokenKind::End,
+        ]
+    );
+    assert_eq!(kinds("$\"x\" |?> $").len(), 4);
 }
 
 #[test]

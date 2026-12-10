@@ -1185,6 +1185,7 @@ impl Lexer<'_> {
             ("||", OrOr),
             ("<<", DoubleLess),
             (">>", DoubleGreater),
+            ("|?>", PipeQuestion),
             ("|>", PipeForward),
         ] {
             if self.rest().starts_with(text) {
@@ -1205,6 +1206,7 @@ impl Lexer<'_> {
             ',' => Comma,
             '.' => Dot,
             '@' => At,
+            '$' => Dollar,
             '#' => Hash,
             '?' => Question,
             '=' => Equal,

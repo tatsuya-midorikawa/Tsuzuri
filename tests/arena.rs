@@ -839,6 +839,197 @@ a1 + a2 + a3 + a4 + a5 + \"k\"@[names]
     }
 }
 
+#[test]
+fn a57_optional_pipe_and_pipe_topic_ownership() {
+    // A payload read through a reference stays lent (`$` is a `ref`), a `Maybe<ref T>` hands its
+    // reference on, and an owned `Maybe<T>` moves into the stage.
+    let lent_and_owned = "\
+record Bag { label: string, count: i64 }
+record Node { value: i64, next: Maybe<Arena.Handle<Node>> }
+def owned_length :: Maybe<Bag> -> Maybe<i64> = \\m -> m |?> $.label.length
+def lent_length :: ref Maybe<Bag> -> Maybe<i64> = \\m -> m |?> $.label.length
+def lent_label :: ref Maybe<Bag> -> Maybe<ref string> = \\m -> m |?> $.label
+def ref_label :: Maybe<ref Bag> -> Maybe<ref string> = \\m -> m |?> $.label
+def rc_count :: ref Rc<Maybe<Bag>> -> Maybe<i64> = \\m -> m |?> $.count
+record Shelf { top: Maybe<Bag>, tag: Maybe<i64> }
+def top_label :: ref Maybe<Shelf> -> Maybe<i64> = \\m -> m |?> $.top |?> $.label.length
+def top_bag :: ref Maybe<Shelf> -> Maybe<ref Bag> = \\m -> m |?> $.top
+def shelf_tag :: ref Maybe<Shelf> -> Maybe<i64> = \\m -> m |?> $.tag
+def count_of :: ref Bag -> i64 = \\bag -> bag.count
+def lent_argument :: ref Maybe<Bag> -> Maybe<i64> = \\m -> m |?> count_of
+def take :: own Bag -> i64 = \\bag -> bag.count
+def owned_argument :: own Maybe<Bag> -> Maybe<i64> = \\m -> m |?> take
+def walk :: ref Arena<Node> -> Arena.Handle<Node> -> Maybe<i64> = \\g h ->
+    g?[h]?.next
+    |?> g?[$]?.next
+    |?> $@[g].value
+
+let bag = Bag { label: \"abc\", count: 2 }
+let some = Maybe.Some (Bag { label: \"hello\", count: 4 })
+let shared = Rc.new (Maybe.Some (Bag { label: \"rc\", count: 6 }))
+let mut g: Arena<Node> = Arena.empty()
+let c = Arena.insert (Node { value: 30, next: Maybe.None }) (ref mut g)
+let b = Arena.insert (Node { value: 20, next: Maybe.Some c }) (ref mut g)
+let a = Arena.insert (Node { value: 10, next: Maybe.Some b }) (ref mut g)
+let l1 = Maybe.default_value 0 (lent_length (ref some))
+let l2 = match lent_label (ref some) with | Maybe.Some text -> text.length | Maybe.None -> 0
+let l3 = match ref_label (Maybe.Some (ref bag)) with | Maybe.Some text -> text.length | Maybe.None -> 0
+let l4 = Maybe.default_value 0 (rc_count (ref shared))
+let l5 = Maybe.default_value 0 (lent_argument (ref some))
+let l6 = Maybe.default_value 0 (walk (ref g) a)
+let l7 = Maybe.default_value 0 (owned_length (Maybe.Some (Bag { label: \"moved\", count: 1 })))
+let shelf = Maybe.Some (Shelf { top: Maybe.Some (Bag { label: \"top\", count: 9 }), tag: Maybe.Some 3 })
+let l9 = Maybe.default_value 0 (top_label (ref shelf)) + Maybe.default_value 0 (shelf_tag (ref shelf))
+let l10 = match top_bag (ref shelf) with | Maybe.Some bag -> bag.count | Maybe.None -> 0
+let l8 = Maybe.default_value 0 (owned_argument some)
+l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10
+";
+    for ir in emits_2028(lent_and_owned) {
+        assert!(!ir.is_empty());
+    }
+
+    // The stage is expanded in line: no closure is made for `$`, and none for a point-free stage.
+    let inline = emits_2028(
+        "def half :: i64 -> Maybe<i64> = \\x -> if x % 2 == 0 then Maybe.Some (x / 2) else Maybe.None\n\
+         def chain :: Maybe<i64> -> i64 -> Maybe<i64> = \\m k -> m |?> half |?> $ + k |> ($ |?> $ * 2)\n\
+         def boxed :: Maybe<i64> -> i64 -> Maybe<i64> = \\m k -> Maybe.map (\\x -> x + k) m\n\
+         Maybe.default_value 0 (chain (Maybe.Some 8) 1) + Maybe.default_value 0 (boxed (Maybe.Some 8) 1)",
+    );
+    for ir in inline {
+        let body = |name: &str| {
+            let start = ir
+                .find(&format!("@tz.fn.Main.{name}("))
+                .unwrap_or_else(|| panic!("{name}\n{ir}"));
+            let end = ir[start..].find("\n}\n").expect("the end of the function") + start;
+            ir[start..end].to_owned()
+        };
+        // `Maybe.map` with a lambda builds a closure value; the pipeline builds none.
+        assert!(body("boxed").contains("%tz.closure"), "{ir}");
+        assert!(!body("chain").contains("%tz.closure"), "{ir}");
+        assert!(!body("chain").contains("$lambda"), "{ir}");
+    }
+
+    // A stage is an argument of a `ref` (read) parameter like the other `Maybe` forms, with and
+    // without `$`; a field or an element that holds the `Maybe` is lent, not moved out of what
+    // holds it; and the topic itself is handed on with its own type, also when it is an `Rc`
+    // or a `ref mut`.
+    let arguments_places_and_topics = "\
+record Bag { label: Maybe<string>, count: i64 }
+record Node { name: Maybe<string> }
+def inc :: i64 -> i64 = \\x -> x + 1
+def some :: ref Maybe<i64> -> bool = \\m -> Maybe.is_some m
+def bang :: ref string -> string = \\text -> text + \"!\"
+def len :: Maybe<string> -> i64 = \\m -> Maybe.default_value 0 (m |?> $.length)
+def take :: string -> i64 = \\text -> text.length
+def field_length :: Bag -> Maybe<i64> = \\b -> b.label |?> $.length
+def field_point_free :: ref Bag -> Maybe<i64> = \\b -> b.label |?> take
+def pass :: own Maybe<Rc<Bag>> -> Maybe<Rc<Bag>> = \\m -> m |?> $
+def pass_block :: own Maybe<Rc<Bag>> -> Maybe<Rc<Bag>> = \\m -> m |?> { $ }
+def pass_mut { r } :: own Maybe<ref mut { r } Bag> -> Maybe<ref mut { r } Bag> = \\m -> m |?> $
+def lent_nested :: ref Maybe<Maybe<string>> -> Maybe<ref string> = \\m -> m |?> $
+def owned_nested :: own Maybe<Maybe<string>> -> Maybe<string> = \\m -> m |?> $
+def copy_nested :: ref Maybe<Maybe<i64>> -> Maybe<i64> = \\m -> m |?> $
+
+let m = Maybe.Some 4
+let t = Maybe.Some \"ab\"
+let a = Maybe.is_some (m |?> inc) && some (m |?> inc $) && some (m |> Maybe.map inc $)
+let b = len ((ref t) |?> bang)
+let bag = Bag { label: Maybe.Some \"abc\", count: 1 }
+let xs = [Maybe.Some \"x\", Maybe.None]
+let mut g: Arena<Node> = Arena.empty()
+let h = Arena.insert (Node { name: Maybe.Some \"n\" }) (ref mut g)
+let c = Maybe.default_value 0 (field_length bag) + Maybe.default_value 0 (field_point_free (ref bag))
+let d = Maybe.default_value 0 (bag.label |?> take) + Maybe.default_value 0 (xs[0] |?> take) + Maybe.default_value 0 (g[h].name |?> take)
+let kept = bag.count + xs.length
+let rc = pass (pass_block (Maybe.Some (Rc.new (Bag { label: Maybe.None, count: 7 }))))
+let e = match rc with | Maybe.Some shared -> shared.count | Maybe.None -> 0
+let nested = Maybe.Some (Maybe.Some \"four\")
+let f = match lent_nested (ref nested) with | Maybe.Some text -> text.length | Maybe.None -> 0
+let numbers = Maybe.Some (Maybe.Some 5)
+let n = Maybe.default_value 0 (copy_nested (ref numbers)) + Maybe.default_value 0 ((owned_nested nested) |?> $.length)
+if a then b + c + d + kept + e + f + n else 0
+";
+    for ir in emits_2028(arguments_places_and_topics) {
+        assert!(!ir.is_empty());
+    }
+    for ir in emits_2028(
+        "record Bag { count: i64 }\n\
+         def pass_mut { r } :: own Maybe<ref mut { r } Bag> -> Maybe<ref mut { r } Bag> = \\m -> m |?> $\n\
+         let mut bag = Bag { count: 1 }\n\
+         match pass_mut (Maybe.Some (ref mut bag)) with | Maybe.Some b -> b.count | Maybe.None -> 0",
+    ) {
+        assert!(!ir.is_empty());
+    }
+    // The move of a topic is reported with its name.
+    let moved_twice = rejects_2028(
+        "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
+         let s = \"ab\"\n\
+         s |> twice $ $",
+        "E1012",
+    );
+    assert!(
+        moved_twice.contains("use of moved or partially moved value '$'"),
+        "{moved_twice}"
+    );
+
+    // A non-Copy topic is an ordinary immutable local: two moves are `E1012`.
+    rejects_2028(
+        "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
+         let s = \"ab\"\n\
+         s |> twice $ $",
+        "E1012",
+    );
+    rejects_2028(
+        "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
+         Maybe.default_value 0 (Maybe.Some \"ab\" |?> twice $ $)",
+        "E1012",
+    );
+    // A stage with `$` binds its left side, so a non-Copy variable is moved into it (`E1012` on a
+    // later use); lending it with `ref` keeps it.
+    rejects_2028(
+        "def len :: ref string -> i64 = \\s -> s.length\n\
+         let s = \"ab\"\n\
+         let n = s |> len $\n\
+         n + s.length",
+        "E1012",
+    );
+    for ir in emits_2028(
+        "def len :: ref string -> i64 = \\s -> s.length\n\
+         let s = \"ab\"\n\
+         let n = (ref s) |> len $\n\
+         n + s.length",
+    ) {
+        assert!(!ir.is_empty());
+    }
+    // A lent payload cannot be moved out of its `Maybe` (`E1012`).
+    rejects_2028(
+        "def take :: own string -> i64 = \\a -> a.length\n\
+         def keep :: ref Maybe<string> -> Maybe<i64> = \\m -> m |?> take\n\
+         keep (ref (Maybe.Some \"abc\"))",
+        "E1012",
+    );
+    // A borrow of a temporary payload cannot leave the stage (`E1013`).
+    rejects_2028(
+        "record Bag { label: string }\n\
+         def leak :: ref Arc.Weak<Bag> -> i64 = \\w ->\n    \
+             let dangling = (Arc.upgrade w) |?> $.label\n    \
+             match dangling with | Maybe.Some s -> s.length | Maybe.None -> 0\n\
+         let strong = Arc.new (Bag { label: \"hi\" })\n\
+         let weak = Arc.downgrade (ref strong)\n\
+         leak (ref weak)",
+        "E1013",
+    );
+    // The lent payload keeps its `Maybe` borrowed while the result lives (`E1014`).
+    rejects_2028(
+        "record Bag { label: string }\n\
+         let mut some = Maybe.Some (Bag { label: \"alpha\" })\n\
+         let held = (ref some) |?> $.label\n\
+         some = Maybe.None\n\
+         match held with | Maybe.Some s -> s.length | Maybe.None -> 0",
+        "E1014",
+    );
+}
+
 /// Two copies of one arena, made by copying a function value that captured it, keep its id.
 const SNAPSHOTS: &str = "def without :: own Arena<i64> -> Arena.Handle<i64> -> Arena<i64>
 fn without arena handle =

@@ -217,6 +217,10 @@ pub enum TokenKind {
     TripleCaret,
     TripleTilde,
     PipeForward,
+    /// `|?>`: the pipeline that stops at `Maybe.None` (A57).
+    PipeQuestion,
+    /// `$`: the value of the pipeline stage it stands in (A57). `$"..."` is a string token.
+    Dollar,
     End,
 }
 
@@ -1662,6 +1666,7 @@ impl Expr {
             | OptionalIndex(left, right)
             | PostfixAt(left, right)
             | OptionalPostfixAt(left, right)
+            | OptionalPipe(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -1886,6 +1891,7 @@ impl Expr {
             | OptionalIndex(left, right)
             | PostfixAt(left, right)
             | OptionalPostfixAt(left, right)
+            | OptionalPipe(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -2182,6 +2188,10 @@ pub enum ExprKind {
     /// `key?@[container]` (A56): `container?[key]` written key first; a `Maybe.None` key skips the
     /// container.
     OptionalPostfixAt(Box<Expr>, Box<Expr>),
+    /// `value |?> stage` (A57): `Maybe.None` when `value` is, otherwise the body with the
+    /// generated name `$` bound to the payload. The parser writes the body: the stage itself
+    /// when it mentions `$`, and `$ |> stage` when it does not.
+    OptionalPipe(Box<Expr>, Box<Expr>),
     /// `Arena.cyclic <arena> { let h1 = e1; ... [result] }` (A55).
     ArenaCyclic(Box<ArenaCyclicExpr>),
     /// `ref xs[a..b]`, `ref mut xs[a..b]`, or an unborrowed window target `t[a..b] += u` (C08 / NC17 / NC20).

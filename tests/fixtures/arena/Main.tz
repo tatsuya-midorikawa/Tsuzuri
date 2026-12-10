@@ -452,3 +452,120 @@ fn arena_postfix_at_lookup =
     let counts = Map.insert "k" 5 (Map.empty())
     let maps = "k"@[counts] + Maybe.default_value 0 ("k"?@[hm]?.length) + Maybe.default_value 2 ("none"?@[mp]?.length)
     cycle_sum + chain_hit + chain_end + label_len + stale_miss + skipped + ordered + plain + built_in + places + safe + maps + trace * 10000
+
+record PipeBag { label: string, count: i64 }
+
+def pipe_digit :: string -> Maybe<i64> = \text ->
+    if text.length == 1 then Maybe.Some (text[0] as i64 - 48) else Maybe.None
+
+def pipe_sub :: i64 -> i64 -> i64 = \a b -> a - b
+
+def pipe_label_length :: ref Maybe<PipeBag> -> Maybe<i64> = \bag -> bag |?> $.label.length
+
+def pipe_label :: ref Maybe<PipeBag> -> Maybe<ref string> = \bag -> bag |?> $.label
+
+def pipe_count_of :: ref PipeBag -> i64 = \bag -> bag.count
+
+export def arena_optional_pipe_and_topic :: i64
+fn arena_optional_pipe_and_topic =
+    let mut g: Arena<CyclicStep> = Arena.empty()
+    let (h0, h1, _h2) = Arena.cyclic g {
+        let a: CyclicStep = CyclicStep { weight: 10, label: "ab", direct: b, opt_next: Maybe.Some b }
+        let b = CyclicStep { weight: 20, label: "cde", direct: c, opt_next: Maybe.Some c }
+        let c = CyclicStep { weight: 30, label: "fghi", direct: a, opt_next: Maybe.None }
+        (a, b, c)
+    }
+    // Each stage continues the line before it; `$` is the handle that the stage before found.
+    let walk = g?[h0]?.opt_next
+        |?> g?[$]?.opt_next
+        |?> g?[$]?.weight
+    let walked = Maybe.default_value (-1) walk
+    let ended = Maybe.default_value 7 (g?[h1]?.opt_next |?> g?[$]?.opt_next |?> $@[g].weight)
+    let lookup = Maybe.default_value (-1) (Maybe.Some h1 |?> $@[g].weight)
+    // Point-free stages: a function that returns Maybe is flattened, another result is wrapped.
+    let parsed = Maybe.default_value (-1) (Maybe.Some "4" |?> pipe_digit |?> (\n -> n + 8))
+    let rejected = Maybe.default_value 9 (Maybe.Some "42" |?> pipe_digit |?> (\n -> n + 8))
+    // A None value evaluates nothing to its right.
+    let mut trace = 0
+    let none_text: Maybe<string> = Maybe.None
+    let skipped = Maybe.default_value 5 (none_text |?> { postfix_at_note 9 (ref mut trace); pipe_digit $ })
+    let once = Maybe.default_value (-1) ({ postfix_at_note 1 (ref mut trace); Maybe.Some 3 } |?> { postfix_at_note 2 (ref mut trace); $ + $ })
+    // The topic of an ordinary pipeline: any argument position, one evaluation, nested shadowing.
+    let middle = 10 |> pipe_sub $ 3
+    let last = 10 |> pipe_sub 3
+    let squared = { postfix_at_note 3 (ref mut trace); 7 } |> ($ * $)
+    let nested = 10 |> ($ + (2 |> $ * 3))
+    let inner_left = 5 |> ($ + 1 |> pipe_sub $ 2)
+    // A lent payload stays lent, and an owned one moves into the stage.
+    let bag = Maybe.Some (PipeBag { label: "hello", count: 4 })
+    let lent_length = Maybe.default_value 0 (pipe_label_length (ref bag))
+    let lent_label = match pipe_label (ref bag) with | Maybe.Some text -> text.length | Maybe.None -> 0
+    let borrowed_argument = Maybe.default_value 0 ((ref bag) |?> pipe_count_of)
+    let moved = Maybe.default_value 0 (bag |?> $.count * 10)
+    walked + ended + lookup + parsed + rejected + skipped + once + middle + last + squared + nested + inner_left + lent_length + lent_label + borrowed_argument + moved + trace * 10000
+
+record PipeLink { value: i64, next: Maybe<Rc<PipeLink>> }
+
+record PipeShelf { top: Maybe<PipeBag>, tag: Maybe<i64>, names: [Maybe<string>] }
+
+def pipe_inc :: i64 -> i64 = \x -> x + 1
+
+def pipe_some :: ref Maybe<i64> -> bool = \m -> Maybe.is_some m
+
+def pipe_bang :: ref string -> string = \text -> text + "!"
+
+def pipe_text_length :: Maybe<string> -> i64 = \m -> Maybe.default_value 0 (m |?> $.length)
+
+def pipe_shelf_top :: PipeShelf -> Maybe<i64> = \shelf -> shelf.top |?> $.label.length
+
+def pipe_shelf_count :: ref PipeShelf -> Maybe<i64> = \shelf -> shelf.top |?> pipe_count_of
+
+def pipe_pass :: own Maybe<Rc<PipeLink>> -> Maybe<Rc<PipeLink>> = \m -> m |?> $
+
+def pipe_third :: ref Maybe<Rc<PipeLink>> -> Maybe<i64> = \m -> m |?> $.next |?> $.next |?> $.value
+
+def pipe_ref_label :: Maybe<ref PipeBag> -> Maybe<ref string> = \m -> m |?> $.label
+
+def pipe_rc_count :: ref Rc<Maybe<PipeBag>> -> Maybe<i64> = \m -> m |?> $.count
+
+export def arena_optional_pipe_lending :: i64
+fn arena_optional_pipe_lending =
+    // A stage is an argument of a read parameter, with and without `$`, like `xs?[k]`.
+    let m = Maybe.Some 4
+    let as_argument = (if Maybe.is_some (m |?> pipe_inc) then 1 else 0) + (if pipe_some (m |?> pipe_inc $) then 10 else 0) + (if pipe_some (m |> Maybe.map pipe_inc $) then 100 else 0)
+    let text = Maybe.Some "abc"
+    let text_argument = pipe_text_length ((ref text) |?> pipe_bang)
+    // A field or an element that holds a Maybe is lent, and what holds it stays usable.
+    let shelf = PipeShelf { top: Maybe.Some (PipeBag { label: "top", count: 9 }), tag: Maybe.Some 3, names: [Maybe.Some "ab", Maybe.None] }
+    let fields = Maybe.default_value 0 (pipe_shelf_top shelf) + Maybe.default_value 0 (pipe_shelf_count (ref shelf)) + Maybe.default_value 0 (shelf.tag |?> $ + 1) + Maybe.default_value 0 (shelf.names[0] |?> $.length) + Maybe.default_value 7 (shelf.names[1] |?> $.length)
+    let mut shelves: Arena<PipeShelf> = Arena.empty()
+    let h = Arena.insert (PipeShelf { top: Maybe.None, tag: Maybe.Some 3, names: [] }) (ref mut shelves)
+    let element = Maybe.default_value 0 (shelves[h].tag |?> $ * 2) + Maybe.default_value 5 (shelves[h].top |?> $.count)
+    // A list of Rc links is walked without a closure; the topic itself is handed on as it is.
+    let third = Rc.new (PipeLink { value: 30, next: Maybe.None })
+    let second = Rc.new (PipeLink { value: 20, next: Maybe.Some third })
+    let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some second }))
+    let walked = Maybe.default_value (-1) (pipe_third (ref first))
+    let ended = Maybe.default_value 7 ((ref first) |?> $.next |?> $.next |?> $.next |?> $.value)
+    let passed = match pipe_pass first with | Maybe.Some link -> link.value | Maybe.None -> 0
+    let bag = PipeBag { label: "abc", count: 2 }
+    let ref_label = match pipe_ref_label (Maybe.Some (ref bag)) with | Maybe.Some label -> label.length | Maybe.None -> 0
+    let shared = Rc.new (Maybe.Some (PipeBag { label: "rc", count: 6 }))
+    let rc_count = Maybe.default_value 0 (pipe_rc_count (ref shared))
+    // A Maybe inside a Maybe is flattened whether it is lent or owned.
+    let nested = Maybe.Some (Maybe.Some "four")
+    let lent_nested = Maybe.default_value 0 ((ref nested) |?> $ |?> $.length)
+    let owned_nested = Maybe.default_value 0 (nested |?> $ |?> $.length)
+    // The topic takes the postfix forms: `$[i]`, `$?[k]`, `$?.field`.
+    let rows = Maybe.Some [[1, 2], [3, 4]]
+    let indexed = Maybe.default_value 0 ((ref rows) |?> $[1][0]) + Maybe.default_value 0 ((ref rows) |?> $?[1] |?> $?[1]) + Maybe.default_value 5 ((ref rows) |?> $?[9] |?> $?[0])
+    let wrapped = Maybe.Some (Maybe.Some (PipeBag { label: "w", count: 8 }))
+    let optional_field = Maybe.default_value 0 ((ref wrapped) |?> $?.count)
+    // The stages after `do!` take `|?>` and `$` too.
+    let built = Maybe {
+        let! n = Maybe.Some 5
+        do! Maybe.Some (Maybe.Some n) |?> pipe_sub $ 1 |> ignore
+        do! Maybe.Some n |> pipe_sub $ 1 |> ignore $
+        return n + 1
+    }
+    as_argument + text_argument * 1000 + fields + element + walked + ended + passed + ref_label + rc_count + lent_nested + owned_nested + indexed + optional_field + Maybe.default_value 0 built

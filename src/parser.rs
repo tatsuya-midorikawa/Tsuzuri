@@ -431,6 +431,9 @@ struct Parser<'a> {
     /// by a compound-assignment token, waiting to see if the bracket expression itself becomes the
     /// direct LHS of `op=`.
     pending_window_borrows: Vec<(Span, bool)>,
+    /// A57: one counter for each `|>` or `|?>` whose right side is being read: the `$` seen
+    /// in that right side, outside the right sides of the pipelines nested in it.
+    pipe_topics: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -512,6 +515,7 @@ impl<'a> Parser<'a> {
             site_lambdas: 0,
             in_ensures: false,
             pending_window_borrows: Vec::new(),
+            pipe_topics: Vec::new(),
         }
     }
 
@@ -559,6 +563,7 @@ impl<'a> Parser<'a> {
             site_lambdas: self.site_lambdas,
             in_ensures: self.in_ensures,
             pending_window_borrows: Vec::new(),
+            pipe_topics: Vec::new(),
         };
         #[cfg(test)]
         PROBES.with(|probes| {
@@ -5343,7 +5348,10 @@ impl Parser<'_> {
     #[inline(never)]
     fn do_statement(&mut self) -> Result<ComputationStatementKind, Diagnostic> {
         let value = self.expression_inner(2, true, true)?;
-        if !self.at(&TokenKind::PipeForward) {
+        if !matches!(
+            self.current().kind,
+            TokenKind::PipeForward | TokenKind::PipeQuestion
+        ) {
             return Ok(ComputationStatementKind::Do(value));
         }
         let name = Ident {
@@ -5352,16 +5360,15 @@ impl Parser<'_> {
             provenance: Provenance::Generated,
         };
         let mut piped = self.make(ExprKind::Name(name.clone()), value.span, 1)?;
-        while self.at(&TokenKind::PipeForward) {
-            self.take();
-            let right = self.expression_inner(2, true, true)?;
-            let span = piped.span.through(right.span);
-            let depth = piped.depth.max(right.depth) + 1;
-            piped = self.make(
-                ExprKind::Binary(BinaryOp::Pipe, Box::new(piped), Box::new(right)),
-                span,
-                depth,
-            )?;
+        while matches!(
+            self.current().kind,
+            TokenKind::PipeForward | TokenKind::PipeQuestion
+        ) {
+            let optional = self.take().kind == TokenKind::PipeQuestion;
+            self.pipe_topics.push(0);
+            let right = self.expression_inner(2, true, true);
+            let topics = self.pipe_topics.pop().unwrap_or(0);
+            piped = self.pipe_stage(piped, right?, optional, topics)?;
         }
         self.pending_statement = Some(ComputationStatement {
             span: piped.span,
@@ -5907,8 +5914,20 @@ impl Parser<'_> {
             } else {
                 precedence + 1
             };
-            let right = self.expression_inner(right_minimum, allow_record, stop_at_newline)?;
-            left = self.combine(operator, left, right)?;
+            let pipe = matches!(
+                operator,
+                Operator::Binary(BinaryOp::Pipe) | Operator::OptionalPipe
+            );
+            if pipe {
+                self.pipe_topics.push(0);
+            }
+            let right = self.expression_inner(right_minimum, allow_record, stop_at_newline);
+            let topics = if pipe {
+                self.pipe_topics.pop().unwrap_or(0)
+            } else {
+                0
+            };
+            left = self.combine(operator, left, right?, topics)?;
         }
         self.nesting -= 1;
         Ok(left)
@@ -5916,8 +5935,18 @@ impl Parser<'_> {
 
     /// Joins the operands of a binary operator; kept out of `expression_inner`'s frame.
     #[inline(never)]
-    fn combine(&mut self, operator: Operator, left: Expr, right: Expr) -> Result<Expr, Diagnostic> {
+    fn combine(
+        &mut self,
+        operator: Operator,
+        left: Expr,
+        right: Expr,
+        topics: usize,
+    ) -> Result<Expr, Diagnostic> {
         match operator {
+            Operator::Binary(BinaryOp::Pipe) if topics != 0 => {
+                self.pipe_stage(left, right, false, topics)
+            }
+            Operator::OptionalPipe => self.pipe_stage(left, right, true, topics),
             Operator::Binary(operator) => {
                 let span = left.span.through(right.span);
                 let depth = left.depth.max(right.depth) + 1;
@@ -5931,13 +5960,113 @@ impl Parser<'_> {
         }
     }
 
+    /// One stage of a pipeline, `left |> right` or `left |?> right` (A57). `topics` counts the
+    /// `$` of `right` that this stage binds.
+    ///
+    /// - `left |> right` without `$` stays the pipe it was.
+    /// - `left |> right` with `$` is `{ let $ = left; right }`: the value is evaluated once, and
+    ///   `$` is an immutable local of the block, so a nested stage shadows it by its own.
+    /// - `left |?> right` is `OptionalPipe(left, body)`, where the checker binds `$` to the payload
+    ///   of `left`; the body is `right` when it mentions `$`, and `$ |> right` otherwise.
+    #[inline(never)]
+    fn pipe_stage(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        optional: bool,
+        topics: usize,
+    ) -> Result<Expr, Diagnostic> {
+        let left_span = left.span;
+        let span = left_span.through(right.span);
+        let depth = left.depth.max(right.depth) + 1;
+        if !optional && topics == 0 {
+            return self.make(
+                ExprKind::Binary(BinaryOp::Pipe, Box::new(left), Box::new(right)),
+                span,
+                depth,
+            );
+        }
+        let topic = Ident {
+            text: PIPE_TOPIC.into(),
+            span: left_span,
+            provenance: Provenance::Generated,
+        };
+        if !optional {
+            return self.make(
+                ExprKind::Block {
+                    bindings: vec![Binding {
+                        name: topic,
+                        pattern: None,
+                        mutable: false,
+                        using: false,
+                        recursion: Recursion::None,
+                        annotation: None,
+                        value: left,
+                        else_branch: None,
+                    }],
+                    result: Box::new(right),
+                },
+                span,
+                depth + 1,
+            );
+        }
+        let body = if topics != 0 {
+            right
+        } else {
+            let right_depth = right.depth;
+            let payload = self.make(ExprKind::Name(topic), left_span, 1)?;
+            self.make(
+                ExprKind::Binary(BinaryOp::Pipe, Box::new(payload), Box::new(right)),
+                span,
+                right_depth + 1,
+            )?
+        };
+        self.make(
+            ExprKind::OptionalPipe(Box::new(left), Box::new(body)),
+            span,
+            depth + 1,
+        )
+    }
+
+    /// `$` (A57): the value of the innermost enclosing pipeline stage, as the generated name
+    /// that the stage binds. Outside a stage the name is unbound, which the checker reports.
+    fn pipe_topic(&mut self) -> Result<Expr, Diagnostic> {
+        let dollar = self.take().span;
+        if let TokenKind::Integer(_) = self.current().kind
+            && self.current().span.start == dollar.end
+        {
+            let number = self.current().span;
+            let text = &self.source[dollar.start..number.end];
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExpectedExpression,
+                format!(
+                    "'{text}' is not a numbered placeholder; write '$' for the current pipeline value"
+                ),
+                dollar.through(number),
+            ));
+        }
+        if let Some(count) = self.pipe_topics.last_mut() {
+            *count += 1;
+        }
+        self.make(
+            ExprKind::Name(Ident {
+                text: PIPE_TOPIC.into(),
+                span: dollar,
+                provenance: Provenance::Generated,
+            }),
+            dollar,
+            1,
+        )
+    }
+
     /// Whether the token that starts a new line continues the expression before it:
-    /// `|>`, `>>`, `<<`, `||`, `&&`, `|||`, `&&&`, `^^^`, `<<<`, and `>>>` cannot start a
+    /// `|>`, `|?>`, `>>`, `<<`, `||`, `&&`, `|||`, `&&&`, `^^^`, `<<<`, and `>>>` cannot start a
     /// statement (G69). Single `|` is intentionally excluded so `match`/`union` arms stay unambiguous.
     fn leading_operator(&self) -> bool {
         matches!(
             self.current().kind,
             TokenKind::PipeForward
+                | TokenKind::PipeQuestion
                 | TokenKind::DoubleGreater
                 | TokenKind::DoubleLess
                 | TokenKind::OrOr
@@ -6136,7 +6265,8 @@ impl Parser<'_> {
                 | TokenKind::LeftParen
                 | TokenKind::LeftBracket
                 | TokenKind::LeftList
-                | TokenKind::Question => true,
+                | TokenKind::Question
+                | TokenKind::Dollar => true,
                 // Never an argument; parsing it as one reports the 'ref mut' hint.
                 TokenKind::Mut => true,
                 // `f &x` and `f *r` pass prefix arguments; `f & x` and `a * b` stay binary.
@@ -7069,6 +7199,7 @@ impl Parser<'_> {
                 ExprKind::Bool(self.take().kind == TokenKind::True)
             }
             TokenKind::Question => return self.hole(),
+            TokenKind::Dollar => return self.pipe_topic(),
             TokenKind::Break => {
                 self.take();
                 ExprKind::Break
@@ -8909,7 +9040,12 @@ fn integer(token: &Token) -> Result<u128, Diagnostic> {
 enum Operator {
     Binary(BinaryOp),
     Compose(bool),
+    /// `|?>` (A57).
+    OptionalPipe,
 }
+
+/// The generated name that a pipeline stage binds for `$` (A57). No source identifier spells it.
+pub(crate) const PIPE_TOPIC: &str = "$";
 
 /// The precedence of the `as` cast, of prefix operators' operands, of
 /// application by juxtaposition, and of a prefix argument's operand (a term).
@@ -8923,6 +9059,7 @@ fn binary(token: &TokenKind) -> Option<(Operator, u8)> {
     use TokenKind as T;
     let (operator, precedence) = match token {
         T::PipeForward => (B::Pipe, 1),
+        T::PipeQuestion => return Some((Operator::OptionalPipe, 1)),
         T::DoubleGreater => return Some((Operator::Compose(true), 2)),
         T::DoubleLess => return Some((Operator::Compose(false), 2)),
         T::OrOr => (B::Or, 3),

@@ -250,6 +250,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         | ExprKind::OptionalIndex(left, right)
         | ExprKind::PostfixAt(left, right)
         | ExprKind::OptionalPostfixAt(left, right)
+        | ExprKind::OptionalPipe(left, right)
         | ExprKind::Assign(left, right)
         | ExprKind::CompoundAssign {
             target: left,

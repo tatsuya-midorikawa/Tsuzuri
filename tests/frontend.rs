@@ -277,3 +277,97 @@ acc
         assert_eq!(err.code, "E0002", "{bad}: {}", err.message);
     }
 }
+
+/// A57: the tokens `|?>` and `$`, the scope of `$`, and the forms they must not disturb.
+#[test]
+fn a57_optional_pipe_and_pipe_topic_syntax_and_diagnostics() {
+    let code = |source: &str| {
+        let error = analyze(source).expect_err(source).into_data();
+        (error.code, error.kind, error.message)
+    };
+
+    // `$` outside the right-hand side of a pipeline is `pipe_topic_outside_pipeline` (`E1005`):
+    // at the top level, in a `let`, and on the left of a stage.
+    for source in [
+        "$\n",
+        "let x = $ + 1\nx\n",
+        "def f :: i64 -> i64 = \\x -> x + $\nf 1\n",
+        "def id :: i64 -> i64 = \\x -> x\n$ |> id\n",
+    ] {
+        let (code, kind, message) = code(source);
+        assert_eq!(code, "E1005", "{source}\n{message}");
+        assert_eq!(kind, Some("pipe_topic_outside_pipeline"), "{source}");
+        assert_eq!(
+            message, "'$' can only be used on the right-hand side of '|>' or '|?>'",
+            "{source}"
+        );
+    }
+    // The `$` of an inner right-hand side belongs to the inner stage: the outer stage here binds
+    // none and applies its right side, which is no function (`call_non_function`).
+    let (_, inner_only, _) = code("def id :: i64 -> i64 = \\x -> x\n1 |> (2 |> id $)\n");
+    assert_eq!(inner_only, Some("call_non_function"));
+
+    // A numbered placeholder is not a form of `$`.
+    let (numbered_code, _, numbered) = code("def id :: i64 -> i64 = \\x -> x\n1 |> id $0\n");
+    assert_eq!(numbered_code, "E0002", "{numbered}");
+    assert_eq!(
+        numbered,
+        "'$0' is not a numbered placeholder; write '$' for the current pipeline value"
+    );
+
+    // `|?>` needs a `Maybe` on its left (`E1003`).
+    for source in [
+        "def id :: i64 -> i64 = \\x -> x\nlet n: i64 = 1\nn |?> id\n",
+        "def id :: i64 -> i64 = \\x -> x\n1 |?> id\n",
+    ] {
+        let (not_maybe_code, _, not_maybe) = code(source);
+        assert_eq!(not_maybe_code, "E1003", "{not_maybe}");
+        assert!(
+            not_maybe.contains("expected Maybe<'a> before '|?>', found"),
+            "{not_maybe}"
+        );
+    }
+
+    // String interpolation keeps its tokens, next to a topic and inside a stage.
+    let accepted = [
+        "let x = 3\nlet text = $\"v={x}\"\nlet bytes = u8$\"v={x}\"\ntext.length + bytes.length\n",
+        "def show :: i64 -> string = \\n -> $\"n={n}\"\n(7 |> show $).length + (7 |> $\"{$}{$}\").length\n",
+        // `|?>` and `|>` have one precedence and associate to the left, across leading lines.
+        "def inc :: i64 -> i64 = \\x -> x + 1\ndef half :: i64 -> Maybe<i64> = \\x -> if x % 2 == 0 then Maybe.Some (x / 2) else Maybe.None\nlet r = 3\n    |> inc\n    |> half\n    |?> inc\n    |?> half $\n    |> Maybe.default_value 0\nr\n",
+        // A match arm that follows a stage keeps its parse.
+        "def pick :: Maybe<i64> -> i64 = \\m ->\n    match m |?> $ + 1 with\n    | Maybe.Some n -> n\n    | Maybe.None -> 0\npick (Maybe.Some 1)\n",
+    ];
+    for source in accepted {
+        let module =
+            analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
+    }
+
+    // `|` followed by a hole is still `|` and a hole: only the three characters `|?>` in a row
+    // are the new token.
+    let (hole_code, _, hole) = code("let y = 1 |?z\ny\n");
+    assert_eq!(hole_code, "E1030", "{hole}");
+    let (spaced_code, _, spaced) = code("def id :: i64 -> i64 = \\x -> x\nMaybe.Some 1 |? > id\n");
+    assert_ne!(spaced_code, "E1003", "{spaced}");
+
+    // A stage without `$` is the pipe it always was: the same tree as before A57.
+    let plain =
+        tsuzuri::parser::parse("def f :: i64 -> i64 = \\x -> x\nlet y = 1 |> f\ny\n").unwrap();
+    let debug = format!("{plain:?}");
+    assert!(debug.contains("Binary(Pipe"), "{debug}");
+    assert!(!debug.contains("OptionalPipe"), "{debug}");
+    // `a |> b |?> c |> d` is `((a |> b) |?> c) |> d`.
+    let mixed = tsuzuri::parser::parse(
+        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = 1 |> f |?> g |> Maybe.default_value 0\ny\n",
+    )
+    .unwrap();
+    let grouped = tsuzuri::parser::parse(
+        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = ((1 |> f) |?> g) |> Maybe.default_value 0\ny\n",
+    )
+    .unwrap();
+    assert_eq!(
+        tsuzuri::formatter::ast_fingerprint(mixed),
+        tsuzuri::formatter::ast_fingerprint(grouped)
+    );
+}

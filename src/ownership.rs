@@ -1595,7 +1595,8 @@ fn use_after_move(name: &str, whole: bool, span: Span, rematched: Option<Span>) 
             "a value that is not Copy, such as an owned value or a 'ref mut' reference, moves into the names of the parameter's pattern, so the clauses after '->' cannot match the parameter again; match those names with 'match' in the body instead, or write clauses that only test conditions on them, as in '| x > 0 -> …'",
         );
     }
-    let (message, help) = if !name.starts_with('$') {
+    // The pipeline topic `$` (A57) is the one generated name that the source spells.
+    let (message, help) = if !name.starts_with('$') || name == crate::parser::PIPE_TOPIC {
         (
             format!("use of moved or partially moved value '{name}'"),
             if whole {

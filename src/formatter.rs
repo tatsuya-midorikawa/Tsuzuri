@@ -979,6 +979,7 @@ fn spacing(
                     | Utf8Char(_)
                     | True
                     | False
+                    | Dollar
                     | RightParen
                     | RightBracket
                     | RightList
@@ -1357,6 +1358,10 @@ impl Canonical {
                 self.hints.postfix_ats.insert(key.span.end + 1);
                 self.expression(key);
                 self.expression(container);
+            }
+            OptionalPipe(value, body) => {
+                self.expression(value);
+                self.expression(body);
             }
             ArenaCyclic(cyclic) => {
                 self.expression(&mut cyclic.arena);
