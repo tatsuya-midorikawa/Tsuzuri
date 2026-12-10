@@ -419,6 +419,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G84 | [`tests/net.mjs` の `runtime` のブロックが、Windows の CI で実行されない](G84-net-runtime-block-not-run-on-windows-ci.md) | P3 | S | G80, PR11 | todo |
 | G85 | [`tests/windows.rs` の `cross_links_the_os_runtime_with_microsoft_sdk_when_requested` が、Homebrew の clang で `-Wunused-but-set-global` により失敗する](G85-windows-sdk-cross-link-test-unused-global-warning.md) | P3 | S | – | todo |
 | G86 | [添字の複合代入 `t[k] op= e` が、付け替えできる参照越しのコンテナを、キーの後に読む](G86-compound-assign-index-reads-rebindable-base-after-key.md) | P2 | S | – | todo |
+| G87 | [`tests/net.mjs` の `tzroutine` の `pr26-keepalive` が、CI の linux-x64 で不安定に signal による終了になる](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) | P3 | S | PR26 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
