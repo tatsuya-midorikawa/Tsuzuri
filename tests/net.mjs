@@ -1465,12 +1465,30 @@ def main :: Array<string> -> i32 = \\args ->
       }
     }
 
-    // E25: 512 simultaneous burst connections accepted cleanly on backlog 2048, SO_REUSEPORT contract
-    // (dual bind on Linux/macOS; deterministic InvalidInput without SO_REUSEADDR hijacking on Windows),
+    // E25: 512 simultaneous burst connections against backlog 2048 that the listener answers one by one, SO_REUSEPORT
+    // contract (dual bind on Linux/macOS; deterministic InvalidInput without SO_REUSEADDR hijacking on Windows),
     // and sub-100ms wakeup of blocked accept_ctx / read_into_ctx on Context.cancel without socket destruction.
+    //
+    // The burst counts a connection when its client has read the listener's answer, and a client whose connection is
+    // gone connects again (G78). A system cuts the backlog down to its own limit (macOS: kern.ipc.somaxconn, 128 unless
+    // it is raised), and a full accept queue there resets connections whose connect and write had succeeded: of 512
+    // clients that only wrote and closed, the listener saw 268 to 467. The listener cannot count either, because a
+    // few of the reset connections still reach accept with their byte. So the listener answers until every client has
+    // its answer, and no deadline decides the result: one that passes only starts another attempt or another look.
     const e25Portable = join(root, "e25-portable");
     mkdirSync(e25Portable, { recursive: true });
-    writeFileSync(join(e25Portable, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
+    writeFileSync(join(e25Portable, "Main.tz"), `// Whether a client of the burst tries again after this failure: its connection is gone, or the call's deadline passed.
+def e25_retries :: Os.Error -> bool = \\failure ->
+    let code = failure.code
+    match Net.error_kind failure with
+    | Net.ConnectionReset -> true
+    | Net.ConnectionRefused -> true
+    | Net.TimedOut -> true
+    | _ ->
+        Debug.print (ref $"e25: burst: unexpected error {code}")
+        false
+
+def main :: Array<string> -> i32 = \\args ->
     let is_windows = args.length > 0 && args[0] == "win32"
     let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
 
@@ -1483,29 +1501,50 @@ def main :: Array<string> -> i32 = \\args ->
     for _i in 0 ..< 512 do
         let ok_ref = Arc.share (ref ok_count)
         WaitGroup.go (ref wg) (Owned.function (\\() ->
-            let! c = Net.connect addr (Maybe.Some 15000)
-            match c with
-            | Result.Ok stream ->
-                let! _w = Net.write stream [42ubyte] (Maybe.Some 15000)
-                let! _cl = Net.close stream
-                let _ = Atomic.fetch_add (Arc.get (ref ok_ref)) 1
-                ()
-            | Result.Error _ -> ()))
-    let mut accepted = 0
-    let mut sum = 0
+            let mut answered = false
+            let mut answer = [0ubyte]
+            while not answered do
+                let! c = Net.connect addr (Maybe.Some 15000)
+                match c with
+                | Result.Ok stream ->
+                    let! w = Net.write stream [42ubyte] (Maybe.Some 15000)
+                    match w with
+                    | Result.Ok _ ->
+                        match Net.read_into stream (ref mut answer[0..]) (Maybe.Some 15000) with
+                        | Result.Ok 1 ->
+                            assert (answer[0] == 7ubyte)
+                            answered = true
+                        | Result.Ok _ -> ()
+                        | Result.Error failure -> assert (e25_retries failure)
+                    | Result.Error failure -> assert (e25_retries failure)
+                    let! _cl = Net.close stream
+                    ()
+                | Result.Error failure -> assert (e25_retries failure)
+            let _ = Atomic.fetch_add (Arc.get (ref ok_ref)) 1
+            ()))
     let mut byte_buf = [0ubyte]
-    while accepted < 512 do
-        let! s_res = Net.accept listener (Maybe.Some 15000)
-        let s = Result.get s_res
-        match Net.read_into s (ref mut byte_buf[0..]) (Maybe.Some 15000) with
-        | Result.Ok 1 -> sum = sum + (byte_buf[0] as i64)
-        | _ -> assert false
-        let! _cl = Net.close s
-        accepted = accepted + 1
+    while Atomic.load (Arc.get (ref ok_count)) < 512 do
+        let! s_res = Net.accept listener (Maybe.Some 100)
+        match s_res with
+        | Result.Ok s ->
+            match Net.read_into s (ref mut byte_buf[0..]) (Maybe.Some 5000) with
+            | Result.Ok 1 ->
+                assert (byte_buf[0] == 42ubyte)
+                let! _w = Net.write s [7ubyte] (Maybe.Some 5000)
+                ()
+            | _ -> ()
+            let! _cl = Net.close s
+            ()
+        | Result.Error failure ->
+            let code = failure.code
+            match Net.error_kind failure with
+            | Net.TimedOut -> ()
+            | _ ->
+                Debug.print (ref $"e25: burst: accept failed with {code}")
+                assert false
     WaitGroup.wait (ref wg)
     let! _cl_l = Net.close_listener listener
     assert (Atomic.load (Arc.get (ref ok_count)) == 512)
-    assert (sum == 512 * 42)
 
     // 2. reuse_port contract: allowed on Linux/macOS, rejected with InvalidInput (never SO_REUSEADDR) on Windows
     if is_windows then
