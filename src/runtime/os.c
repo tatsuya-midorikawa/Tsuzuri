@@ -486,16 +486,23 @@ TZ_OS_API int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path,
 // Open files (File.Handle). A handle is (generation << 32) | (slot + 1). Every open file gets a
 // generation that is never used again, so a closed or stale handle is rejected instead of reaching
 // whichever file now has the same descriptor number. The table is freed when no file is open.
+//
+// G79: `uses` counts the calls that are reading or writing the descriptor now. A close while it is not 0 takes
+// the handle away at once (generation 0) and leaves the descriptor to the last of those calls, so the system
+// cannot give its number to another file while a call still holds it. Such a slot (generation 0, `uses` not 0)
+// is neither open nor free: no handle finds it, no open takes it, and it keeps the table alive.
 struct tz_os_file {
     int descriptor;
     int64_t generation;
     int readable;
     int writable;
+    uint32_t uses;
 };
 
 // The table is shared by the threads that run tzroutines, which may open, use and close files at
 // once (TZ08: one that waits in a call gives its P to another), so it changes under a lock; a call
-// takes what it needs under the lock and waits for the system outside it.
+// takes what it needs under the lock and waits for the system outside it. `tz_os_files_open` counts the
+// slots that are not free: the open files and the closed ones that a call still uses.
 static struct tz_os_file *tz_os_files = NULL;
 static size_t tz_os_file_capacity = 0;
 static size_t tz_os_files_open = 0;
@@ -555,14 +562,17 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
     int64_t failure = 0;
     if (tz_os_generation >= INT32_MAX) failure = tz_os_status(TZ_OS_OTHER, EOVERFLOW);
     size_t slot = 0;
-    while (failure == 0 && slot < tz_os_file_capacity && tz_os_files[slot].generation != 0) slot++;
+    while (failure == 0 && slot < tz_os_file_capacity && (tz_os_files[slot].generation != 0 || tz_os_files[slot].uses != 0)) slot++;
     if (failure == 0 && slot == tz_os_file_capacity) {
         size_t next = tz_os_file_capacity == 0 ? 8 : tz_os_file_capacity * 2;
         struct tz_os_file *larger = next > UINT32_MAX ? NULL : realloc(tz_os_files, next * sizeof(struct tz_os_file));
         if (larger == NULL) {
             failure = tz_os_status(TZ_OS_OTHER, next > UINT32_MAX ? EMFILE : ENOMEM);
         } else {
-            for (size_t index = tz_os_file_capacity; index < next; index++) larger[index].generation = 0;
+            for (size_t index = tz_os_file_capacity; index < next; index++) {
+                larger[index].generation = 0;
+                larger[index].uses = 0;
+            }
             tz_os_files = larger;
             tz_os_file_capacity = next;
         }
@@ -574,6 +584,7 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
         file->generation = ++tz_os_generation;
         file->readable = readable;
         file->writable = writable;
+        file->uses = 0;
         tz_os_files_open++;
         handle = (file->generation << 32) | (int64_t)(slot + 1);
     }
@@ -603,7 +614,17 @@ static int tz_os_is_std_handle(int64_t handle) {
     return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
 }
 
-// Resolves a user-opened or reserved standard-stream handle into `*out`.
+// The slot of a closed file is free again (the table's lock held).
+static void tz_os_file_vacate(void) {
+    if (--tz_os_files_open == 0) {
+        free(tz_os_files);
+        tz_os_files = NULL;
+        tz_os_file_capacity = 0;
+    }
+}
+
+// Resolves a user-opened or reserved standard-stream handle into `*out` and, for a user-opened one, counts
+// the caller as a user of the descriptor until tz_os_release_file (G79).
 static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
     if (handle == TZ_OS_HANDLE_STDIN) {
         out->descriptor = STDIN_FILENO;
@@ -628,9 +649,28 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
     }
     pthread_mutex_lock(&tz_os_files_lock);
     struct tz_os_file *entry = tz_os_file_of(handle);
-    if (entry != NULL) *out = *entry;
+    if (entry != NULL) {
+        *out = *entry;
+        entry->uses++;
+    }
     pthread_mutex_unlock(&tz_os_files_lock);
     return entry != NULL;
+}
+
+// Ends the use that tz_os_resolve_file counted for `handle`. The slot cannot have another file meanwhile, so the
+// slot number of the handle still names it. The last user of a handle that was closed meanwhile closes the
+// descriptor; what the system says of that close has no call to go to (the File.close returned before it).
+static void tz_os_release_file(int64_t handle) {
+    if (tz_os_is_std_handle(handle)) return;
+    pthread_mutex_lock(&tz_os_files_lock);
+    struct tz_os_file *file = &tz_os_files[((uint64_t)handle & UINT64_C(0xffffffff)) - 1];
+    int descriptor = -1;
+    if (--file->uses == 0 && file->generation == 0) {
+        descriptor = file->descriptor;
+        tz_os_file_vacate();
+    }
+    pthread_mutex_unlock(&tz_os_files_lock);
+    if (descriptor >= 0) close(descriptor);
 }
 
 static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int64_t data_length) {
@@ -680,11 +720,7 @@ static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int
 
 // op 0 reads up to `count` bytes (none at the end of the file), 1 writes `data` completely, and
 // 2 flushes, which only checks the handle because nothing is buffered.
-static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
-    tz_os_clear(output);
-    struct tz_os_file copy;
-    if (!tz_os_resolve_file(handle, &copy)) return tz_os_bad_handle();
-    const struct tz_os_file *file = &copy;
+static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation, int64_t handle, const struct tz_os_file *file, int64_t count, const unsigned char *data, int64_t data_length) {
     switch (operation) {
     case 0: {
         if (!file->readable) return tz_os_bad_handle();
@@ -725,6 +761,15 @@ static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, 
     }
 }
 
+static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
+    tz_os_clear(output);
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return tz_os_bad_handle();
+    int64_t status = tz_os_handle_file(output, operation, handle, &file, count, data, data_length);
+    tz_os_release_file(handle);
+    return status;
+}
+
 // TZ08: a tzroutine in this call lets its P go.
 TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     TZ_BLOCKING_ENTER();
@@ -735,19 +780,25 @@ TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operati
 
 // E27: reads directly into caller-owned storage with zero heap allocation and zero extra copies.
 // Returns bytes read (0 at EOF) or the negated error status.
-static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t data_length) {
-    struct tz_os_file file;
-    if (!tz_os_resolve_file(handle, &file)) return -tz_os_bad_handle();
-    if (!file.readable) return -tz_os_bad_handle();
+static int64_t tz_os_read_into_file(const struct tz_os_file *file, unsigned char *data, int64_t data_length) {
+    if (!file->readable) return -tz_os_bad_handle();
     if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_os_invalid_input();
     for (;;) {
-        ssize_t received = read(file.descriptor, data, (size_t)data_length);
+        ssize_t received = read(file->descriptor, data, (size_t)data_length);
         if (received < 0) {
             if (errno == EINTR) continue;
             return -tz_os_error(errno);
         }
         return (int64_t)received;
     }
+}
+
+static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return -tz_os_bad_handle();
+    int64_t status = tz_os_read_into_file(&file, data, data_length);
+    tz_os_release_file(handle);
+    return status;
 }
 
 // TZ08: a tzroutine in this call lets its P go.
@@ -784,16 +835,22 @@ TZ_OS_API void tsuzuri_os_file_release(int64_t file) {
 }
 
 // E27: writes all bytes of a borrowed slice directly to a handle with zero allocation or copy.
+static int64_t tz_os_write_slice_file(int64_t handle, const struct tz_os_file *file, const unsigned char *data, int64_t data_length) {
+    if (!file->writable) return tz_os_bad_handle();
+    if (data_length < 0) return tz_os_invalid_input();
+    if (data_length == 0) {
+        if (tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) return tz_os_error(errno);
+        return 0;
+    }
+    return tz_os_write_fd_all(file->descriptor, data, data_length);
+}
+
 static int64_t tz_os_write_slice_now(int64_t handle, const unsigned char *data, int64_t data_length) {
     struct tz_os_file file;
     if (!tz_os_resolve_file(handle, &file)) return tz_os_bad_handle();
-    if (!file.writable) return tz_os_bad_handle();
-    if (data_length < 0) return tz_os_invalid_input();
-    if (data_length == 0) {
-        if (tz_os_is_std_handle(handle) && fcntl(file.descriptor, F_GETFD) < 0) return tz_os_error(errno);
-        return 0;
-    }
-    return tz_os_write_fd_all(file.descriptor, data, data_length);
+    int64_t status = tz_os_write_slice_file(handle, &file, data, data_length);
+    tz_os_release_file(handle);
+    return status;
 }
 
 // TZ08: a tzroutine in this call lets its P go.
@@ -805,22 +862,24 @@ TZ_OS_API int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *da
 }
 
 // Closes a file; the handle is invalid afterwards even when the system reports a failure.
-// Reserved standard-stream handles cannot be closed.
+// Reserved standard-stream handles cannot be closed. While a call is reading or writing the file (G79), the
+// handle is taken away and the call succeeds, and the last of those calls closes the descriptor when it ends.
 static int64_t tz_os_close_now(int64_t handle) {
     if (tz_os_is_std_handle(handle)) return tz_os_invalid_input();
     pthread_mutex_lock(&tz_os_files_lock);
     struct tz_os_file *file = tz_os_file_of(handle);
-    int descriptor = file != NULL ? file->descriptor : -1;
-    if (file != NULL) {
+    int found = file != NULL;
+    int descriptor = -1;
+    if (found) {
         file->generation = 0;
-        if (--tz_os_files_open == 0) {
-            free(tz_os_files);
-            tz_os_files = NULL;
-            tz_os_file_capacity = 0;
+        if (file->uses == 0) {
+            descriptor = file->descriptor;
+            tz_os_file_vacate();
         }
     }
     pthread_mutex_unlock(&tz_os_files_lock);
-    if (descriptor < 0) return tz_os_bad_handle();
+    if (!found) return tz_os_bad_handle();
+    if (descriptor < 0) return 0;
     int result = close(descriptor);
     int error = errno;
     // After EINTR the descriptor state is unspecified, and retrying could close another one.
