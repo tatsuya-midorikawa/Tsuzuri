@@ -17,7 +17,8 @@ import { fileURLToPath } from "node:url";
 // tools that the environment names by a path are made absolute first, then the working directory moves to the repository.
 // The blocks "alloc" and "runtime" also build with AddressSanitizer and UndefinedBehaviorSanitizer (and, with
 // TSUZURI_TSAN=1, ThreadSanitizer); TSUZURI_NO_SANITIZERS=1 leaves them out, for a clang whose sanitizer runtime does not
-// start (the Homebrew LLVM 21 of the macOS CI: an empty AddressSanitizer program hangs there).
+// start (the Homebrew LLVM 21 of the macOS CI: an empty AddressSanitizer program hangs there). Windows runs "runtime"
+// without sanitizers whatever the variable says, and of it the instrumented harness only (tests/net_runtime.c is POSIX).
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = resolve(process.argv[2] ?? join(repository, "target/release/tsuzuri"));
 for (const name of ["TSUZURI_CLANG", "TSUZURI_WASM_LD"]) {
@@ -1847,7 +1848,8 @@ int main(int argc, char **argv) {
     execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", "src/runtime/net.c", classify, "-o", classifier]);
     execute(classifier, pairs);
 
-    // Allocation tracking plus ASan and UBSan: every owned result and the runtime's own table are freed on every path.
+    // Allocation tracking plus ASan and UBSan: every owned result is freed on every path. The runtime's handle table
+    // allocates nothing here: its first 256 slots are static, and a chunk that it adds is never moved or freed (PR11).
     const trackedIr = (name, instrument = "", change = undefined) => {
       const irPath = join(root, `tracked-${name}${instrument}.ll`);
       execute(compiler, ["build", fixture(name, change), "--emit", "llvm", "-o", irPath]);
@@ -2032,7 +2034,7 @@ ${marker}`));
         await Promise.all([quiet, ending, big].map(stop));
       }
     }
-    console.log(`Net allocation: ${iterations} runs of each case ${sanitized ? "with ASan and UBSan" : "without sanitizers"} at -O0 and -O3 freed every result and the handle table`);
+    console.log(`Net allocation: ${iterations} runs of each case ${sanitized ? "with ASan and UBSan" : "without sanitizers"} at -O0 and -O3 freed every result`);
   }
 
   if (wanted("runtime")) {
