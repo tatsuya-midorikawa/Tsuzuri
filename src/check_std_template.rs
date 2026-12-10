@@ -322,7 +322,7 @@ impl StdRemap {
             NameTarget::Union(id) => *id = self.unions[*id],
             NameTarget::Field(rec_id, _, _) => *rec_id = self.records[*rec_id],
             NameTarget::Case(union_id, _) => *union_id = self.unions[*union_id],
-            NameTarget::Local(_) | NameTarget::Builtin(_) => {}
+            NameTarget::Local(_) | NameTarget::LocalRead(_) | NameTarget::Builtin(_) => {}
         }
     }
 

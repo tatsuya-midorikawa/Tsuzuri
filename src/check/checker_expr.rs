@@ -54,6 +54,7 @@ impl<'a> Checker<'a> {
             type_parameters: Vec::new(),
             active_result: None,
             scopes: vec![BTreeMap::new()],
+            topic_places: BTreeMap::new(),
             old_locals: Vec::new(),
             open_locals: Vec::new(),
             kinds: BTreeMap::new(),
@@ -914,7 +915,12 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Block { bindings, result } => {
                 self.scopes.push(BTreeMap::new());
-                let checked_block = self.check_block_tail(bindings, result, expected, soft);
+                let checked_block = match bindings.as_slice() {
+                    [topic] if topic.name.text == crate::parser::PIPE_TOPIC => {
+                        self.pipe_topic_stage(topic, result, expected, soft)
+                    }
+                    _ => self.check_block_tail(bindings, result, expected, soft),
+                };
                 self.scopes.pop();
                 checked_block?
             }
@@ -12656,6 +12662,74 @@ impl<'a> Checker<'a> {
         ))
     }
 
+    /// `{ let $ = left; right }`, which the parser writes for `left |> right` when `right` mentions
+    /// `$` (A57, `pipe_stage`).
+    ///
+    /// The stage binds `left` to the immutable local `$`, as the block says, unless `left` is an
+    /// immutable place of a non-Copy type (A59): an immutable local, a field of one, or what a
+    /// shared reference in one refers to. Nothing writes such a place while `right` runs, so `$`
+    /// is the place itself and the stage binds nothing. Each `$` is then checked as `left` written
+    /// there would be: lent to a parameter that reads, moved into an `own` one, captured by a
+    /// lambda as the variable of the place. The scope entry `$` stays, and `Checker::name` reads
+    /// the place through it (`topic_places`), so that a nested stage shadows it and a binding of
+    /// the variable's name on the right side does not take it.
+    fn pipe_topic_stage(
+        &mut self,
+        topic: &Binding,
+        right: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let left = self.expression(&topic.value, None)?;
+        let local = self.bind(&topic.name, left.ty.clone(), false);
+        let id = local.id;
+        let mut bindings = Vec::new();
+        if self.is_immutable_ref_chain(&left)
+            && !self.reads_through_exclusive_reference(&left)
+            && !self.is_known_copy(&left.ty)
+        {
+            // The semantic index finds the reads of a local in the typed tree, which keeps
+            // `left` only as each `$`.
+            let mut root = &topic.value;
+            while let ExprKind::Field(inner, _) | ExprKind::Dereference(inner, _) = &root.kind {
+                root = inner;
+            }
+            if let (ExprKind::Name(name), Some(variable)) =
+                (&root.kind, Self::place_root_local(&left))
+            {
+                self.note_name(name, NameTarget::LocalRead(variable));
+            }
+            self.topic_places.insert(id, left);
+        } else {
+            bindings.push((local, left));
+        }
+        self.soft_hint_class = soft;
+        let result = self.expression(right, expected);
+        self.topic_places.remove(&id);
+        let result = result?;
+        let ty = result.ty.clone();
+        Ok((
+            TypedExprKind::Block {
+                bindings,
+                result: Box::new(result),
+            },
+            ty,
+        ))
+    }
+
+    /// Whether the place `place` is reached through an exclusive reference, whose referent a
+    /// stage can write while an immutable local holds the reference (`m.label` of `m: ref mut Bag`).
+    fn reads_through_exclusive_reference(&self, place: &TypedExpr) -> bool {
+        match &place.kind {
+            TypedExprKind::Dereference(inner) => {
+                matches!(self.inference.resolve(&inner.ty), Type::Reference(_, true))
+                    || self.reads_through_exclusive_reference(inner)
+            }
+            TypedExprKind::Field(inner, _) => self.reads_through_exclusive_reference(inner),
+            _ => false,
+        }
+    }
+
     /// `value |?> body` (A57): `Maybe.None` when `value` is, otherwise `body` with `$` bound to
     /// the payload, in line and without a closure. The parser wrote `body` (`pipe_stage`).
     ///
@@ -13802,6 +13876,12 @@ impl<'a> Checker<'a> {
         name: &Ident,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         if let Some(local) = self.local(&name.text) {
+            // A59: the `$` of a stage that binds nothing is the place on the left of the stage,
+            // written here.
+            if let Some(place) = self.topic_places.get(&local.id) {
+                let place = place.place_at(name.span);
+                return Ok((place.kind, place.ty));
+            }
             return Ok((TypedExprKind::Local(local.id), local.ty.clone()));
         }
         if name.text == crate::parser::PIPE_TOPIC {

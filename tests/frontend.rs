@@ -371,3 +371,49 @@ fn a57_optional_pipe_and_pipe_topic_syntax_and_diagnostics() {
         tsuzuri::formatter::ast_fingerprint(grouped)
     );
 }
+
+/// A59: the checker decides that a stage with `$` takes its left side as a place. The syntax
+/// tree, the scope of `$` and its diagnostics are those of A57.
+#[test]
+fn a59_place_stage_keeps_the_syntax_and_the_scope_of_the_topic() {
+    const LEN: &str = "def len :: ref string -> i64 = \\s -> s.length\n";
+    // The parser writes the same block for an immutable and for a `let mut` left side.
+    for binding in ["let", "let mut"] {
+        let source = format!("{LEN}{binding} s = \"ab\"\nlet n = s |> len $\nn\n");
+        let debug = format!("{:?}", tsuzuri::parser::parse(&source).unwrap());
+        let block = debug.rfind("Block {").expect("the stage is a block");
+        assert!(
+            debug[block..].starts_with("Block { bindings: [Binding { name: Ident { text: \"$\""),
+            "{debug}"
+        );
+        assert!(!debug.contains("Binary(Pipe"), "{debug}");
+    }
+
+    // Outside the right side of a stage `$` is unbound, also after a place stage and on its left.
+    for source in [
+        "let s = \"ab\"\nlet n = s |> len $\nn + len $\n",
+        "let s = \"ab\"\n$ |> len $\n",
+    ] {
+        let error = analyze(&format!("{LEN}{source}"))
+            .expect_err(source)
+            .into_data();
+        assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("pipe_topic_outside_pipeline"), "{source}");
+    }
+    let numbered = analyze(&format!("{LEN}let s = \"ab\"\ns |> len $0\n"))
+        .expect_err("a numbered placeholder")
+        .into_data();
+    assert_eq!(numbered.code, "E0002", "{}", numbered.message);
+
+    // Place stages, a nested one, a stage on a value and a capture lower deterministically.
+    for source in [
+        "let s = \"ab\"\n(s |> len $) + (s |> ($ |> len $)) + (\"abc\" |> len $) + s.length\n",
+        "let s = \"ab\"\nlet f = s |> (\\extra -> len $ + extra)\nf 1\n",
+    ] {
+        let source = format!("{LEN}{source}");
+        let module =
+            analyze(&source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
+    }
+}

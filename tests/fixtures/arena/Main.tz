@@ -569,3 +569,105 @@ fn arena_optional_pipe_lending =
         return n + 1
     }
     as_argument + text_argument * 1000 + fields + element + walked + ended + passed + ref_label + rc_count + lent_nested + owned_nested + indexed + optional_field + Maybe.default_value 0 built
+
+record PipeLoud { name: string, drops: Arc<Atomic<i64>> }
+
+instance Drop<PipeLoud> {
+    fn drop item =
+        let _prev = Atomic.fetch_add (Arc.get (ref item.drops)) 1
+        ()
+}
+
+def pipe_len :: string -> i64 = \text -> text.length
+
+def pipe_pad :: string -> i64 -> i64 = \text n -> text.length + n
+
+def pipe_consume :: own string -> i64 = \text -> text.length
+
+def pipe_peek :: PipeLoud -> i64 = \loud -> loud.name.length
+
+def pipe_padded_label :: ref PipeBag -> i64 = \bag -> bag.label |> pipe_pad $ bag.count
+
+def pipe_text :: i64 -> Maybe<string> = \n -> if n > 0 then Maybe.Some "abc" else Maybe.None
+
+export def arena_pipe_topic_place :: i64
+fn arena_pipe_topic_place =
+    // A59: the topic of a stage on an immutable non-Copy place is that place. The stage lends it
+    // where the function reads, so the variable, the field and what a shared reference reaches
+    // stay usable.
+    let s = "ab" + "c"
+    let kept = (s |> pipe_len $) + (s |> pipe_pad $ 10) + (s |> pipe_pad $ s.length) + s.length
+    let bag = PipeBag { label: "hello", count: 4 }
+    let field = (bag.label |> pipe_len $) + pipe_padded_label (ref bag) + bag.label.length
+    // The topic is the left side of its stage under a binding of the same name and in a nested stage.
+    let n = 10
+    let shadowed = (s |> { let s = 1; pipe_len $ + s }) + (n |> { let n = 99; $ + n })
+    let nested = (s |> ($ |> pipe_pad $ 1)) + (10 |> ($ + (2 |> $ * 3)))
+    // A lambda captures the variable of the place. A block on the left makes a field a value,
+    // which the stage binds, so the lambda takes the field alone.
+    let t = "wxyz"
+    let add = s |> (\extra -> pipe_len $ + extra)
+    let add_field = { bag.label } |> (\extra -> pipe_len $ + extra)
+    let captured = add 4 + (t |> (\t -> pipe_len $ + t) 4) + add_field 1 + bag.count
+    // An own parameter takes the place by a move.
+    let u = "uv"
+    let consumed = u |> pipe_consume $
+    // The stages that bind as before: a Copy place is copied, and a `let mut` variable is moved
+    // in, so the topic is the value from before the write.
+    let mut a: [i64; 3] = [1, 2, 3]
+    let copied = (a |> { Array.write 0 9 a; $[0] }) + a[0]
+    let mut m = "ab" + "c"
+    let rebound = (m |> { m = "x" + "y"; pipe_len $ }) + m.length
+    let built = Maybe {
+        let! k = Maybe.Some 5
+        do! pipe_text k |> pipe_pad $ 1 |> ignore $
+        return k + 1
+    }
+    // A place stage does not move the value, so it is dropped with its variable; a block on the
+    // left moves it into the stage, which drops it at its end.
+    let drops = Arc.new (Atomic.create 0i64)
+    let loud = PipeLoud { name: "v", drops: Arc.share (ref drops) }
+    let peeked = loud |> pipe_peek $
+    let alive = Atomic.load (Arc.get (ref drops))
+    let ended = { loud } |> pipe_peek $
+    let dropped = Atomic.load (Arc.get (ref drops))
+    kept + field + shadowed + nested + captured + consumed + copied + rebound + Maybe.default_value 0 built + peeked + ended + alive * 100000 + dropped * 1000
+
+record PipeGuard {r} { target: ref {r} string, n: i64 }
+
+instance Drop<PipeGuard> {
+    fn drop _guard = ()
+}
+
+def pipe_guard_peek :: PipeGuard -> i64 = \guard -> guard.target.length + guard.n
+
+def pipe_shared_count :: Rc<PipeBag> -> i64 = \bag -> bag.count
+
+def pipe_early :: ref Arc<Atomic<i64>> -> i64 -> i64
+fn pipe_early drops n =
+    let loud = PipeLoud { name: "v", drops: Arc.share drops }
+    let peeked = loud |> pipe_peek $
+    if n > 0 then
+        return peeked + Atomic.load (Arc.get drops) * 10
+    peeked
+
+export def arena_pipe_topic_lifetime :: i64
+fn arena_pipe_topic_lifetime =
+    // A59: a place stage leaves the value in its variable, so what ends with the value ends
+    // with the variable: the count of an Rc stays up, and an early return drops the value.
+    let rc = Rc.new (PipeBag { label: "abc", count: 1 })
+    let weak = Rc.downgrade (ref rc)
+    let seen = rc |> pipe_shared_count $
+    let alive = match Rc.upgrade (ref weak) with | Maybe.Some _ -> 100 | Maybe.None -> 0
+    let ended = { rc } |> pipe_shared_count $
+    let gone = match Rc.upgrade (ref weak) with | Maybe.Some _ -> 1000 | Maybe.None -> 0
+    let drops = Arc.new (Atomic.create 0i64)
+    let early = pipe_early (ref drops) 1
+    let returned = Atomic.load (Arc.get (ref drops))
+    // A block on the left moves a value that holds a borrow into the stage, which ends the
+    // borrow there: what it borrowed can be written afterwards.
+    let mut text = "ab" + "c"
+    let guard = PipeGuard { target: ref text, n: 1 }
+    let guarded = { guard } |> pipe_guard_peek $
+    text = "longer" + "!"
+    seen + alive + ended + gone + early + returned * 10000 + guarded + text.length

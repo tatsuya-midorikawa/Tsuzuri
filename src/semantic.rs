@@ -1381,6 +1381,15 @@ pub(super) fn collect(
 /// is seen.
 type ResultName<'a> = (&'a Ident, Span);
 
+/// The `@ensures` line of `results` whose condition holds `span`.
+fn ensures_line(results: &[ResultName<'_>], span: Span) -> Option<usize> {
+    results.iter().position(|(_, condition)| {
+        condition.source == span.source
+            && condition.start <= span.start
+            && span.end <= condition.end
+    })
+}
+
 /// Hover entries, local definitions and scopes, and references of one body.
 #[allow(clippy::too_many_arguments)]
 fn index_function(
@@ -1560,11 +1569,7 @@ fn index_function(
         // it is no source.
         let line = match (&expression.kind, &result) {
             (TypedExprKind::Local(id), Some((result, _))) if id == result => {
-                let line = results.iter().position(|(_, condition)| {
-                    condition.source == expression.span.source
-                        && condition.start <= expression.span.start
-                        && expression.span.end <= condition.end
-                });
+                let line = ensures_line(results, expression.span);
                 if line.is_none() {
                     continue;
                 }
@@ -1726,6 +1731,24 @@ fn index_function(
                 (links.unions[id].map(|union| union + 1 + case), Role::Read)
             }
             NameTarget::Local(id) => (definitions.get(&id).copied(), Role::Declaration),
+            NameTarget::LocalRead(id) => {
+                // The result that an `@ensures` line reads is that line's name.
+                let definition = match &result {
+                    Some((result, _)) if *result == id => {
+                        ensures_line(results, span).map(|line| result_definitions[line])
+                    }
+                    _ => definitions.get(&id).copied(),
+                };
+                if let Some(definition) = definition {
+                    index.entries.push(SemanticEntry {
+                        span,
+                        detail: index.definitions[definition].detail.clone(),
+                        target: Some(index.definitions[definition].span),
+                        priority: 0,
+                    });
+                }
+                (definition, Role::Read)
+            }
             NameTarget::Builtin(builtin) => {
                 index.builtin_references.push((span, builtin));
                 continue;
