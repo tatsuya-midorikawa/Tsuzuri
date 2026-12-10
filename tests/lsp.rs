@@ -4559,3 +4559,175 @@ fn build =
         "expected 6 rename edits for 'tag' -> 'kind', got {file_edits:?}"
     );
 }
+
+#[test]
+fn a58_pipe_topic_hover_definition_and_rename() {
+    use serde_json::json;
+
+    let source = "\
+record Bag { label: string, count: i64 }
+record Outer { inner: Bag }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def pad_bag :: Bag -> i64 -> i64 = \\b k -> b.label.length + b.count + k
+def run :: i64 =
+    let s = \"hello\"
+    let bag = Bag { label: \"world\", count: 3 }
+    let outer = Outer { inner: Bag { label: \"nested\", count: 5 } }
+    let rc = Rc.new (Bag { label: \"shared\", count: 6 })
+    let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
+    let a = s |> pad $ 10
+    let b = bag.label |> pad $ 20
+    let b_nested = outer.inner.label |> pad $ 25
+    let b_rc = rc.label |> pad $ 26
+    let c = Maybe.default_value 0 (m |?> pad_bag $ 30)
+    a + b + b_nested + b_rc + c + s.length + bag.count + outer.inner.count + rc.count + Maybe.default_value 0 (m |?> $.count)
+";
+    let dot_bag = source.replace("bag.label |> pad $ 20", "bag. |> pad $ 20");
+    let dot_nested = source.replace("outer.inner.label |> pad $ 25", "outer.inner. |> pad $ 25");
+    let dot_rc = source.replace("rc.label |> pad $ 26", "rc. |> pad $ 26");
+    let responses = stepwise(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        let change = |version: u64, text: &str| json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": main, "version": version}, "contentChanges": [{"text": text}]}});
+        vec![
+            // Hover on `$` in each of the stages:
+            json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "$ 10", "utf-16")}}),
+            json!({"id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "$ 20", "utf-16")}}),
+            json!({"id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "$ 30", "utf-16")}}),
+            // Hover on the left-hand locals `s`, `bag`, `m` and elided fields `label`, `inner`:
+            json!({"id": 4, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "s |> pad", "utf-16")}}),
+            json!({"id": 5, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "bag.label |> pad", "utf-16")}}),
+            json!({"id": 6, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "m |?> pad_bag", "utf-16")}}),
+            json!({"id": 12, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "label |> pad $ 20", "utf-16")}}),
+            json!({"id": 13, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "inner.label |> pad $ 25", "utf-16")}}),
+            json!({"id": 14, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "label |> pad $ 25", "utf-16")}}),
+            json!({"id": 15, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "label |> pad $ 26", "utf-16")}}),
+            // Definition from the left-hand `s` and `bag`:
+            json!({"id": 7, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "s |> pad", "utf-16")}}),
+            json!({"id": 8, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "bag.label |> pad", "utf-16")}}),
+            // Rename `s`, `bag`, and `m` from their left-hand occurrences:
+            json!({"id": 9, "method": "textDocument/rename", "params": {"textDocument": {"uri": main}, "position": position(source, "s |> pad", "utf-16"), "newName": "text"}}),
+            json!({"id": 10, "method": "textDocument/rename", "params": {"textDocument": {"uri": main}, "position": position(source, "bag.label |> pad", "utf-16"), "newName": "holder"}}),
+            json!({"id": 11, "method": "textDocument/rename", "params": {"textDocument": {"uri": main}, "position": position(source, "m |?> pad_bag", "utf-16"), "newName": "opt"}}),
+            // Dot-completion on elided record / nested-record / Rc receivers:
+            change(2, &dot_bag),
+            json!({"id": 16, "method": "textDocument/completion", "params": {"textDocument": {"uri": main}, "position": position(&dot_bag, " |> pad $ 20", "utf-16")}}),
+            change(3, &dot_nested),
+            json!({"id": 17, "method": "textDocument/completion", "params": {"textDocument": {"uri": main}, "position": position(&dot_nested, " |> pad $ 25", "utf-16")}}),
+            change(4, &dot_rc),
+            json!({"id": 18, "method": "textDocument/completion", "params": {"textDocument": {"uri": main}, "position": position(&dot_rc, " |> pad $ 26", "utf-16")}}),
+        ]
+    });
+
+    let hover_of = |idx: usize| {
+        responses[idx]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing hover {idx}: {}", responses[idx]))
+    };
+    assert!(
+        hover_of(0).starts_with("```tsuzuri\ns: string\n```"),
+        "got: {}",
+        hover_of(0)
+    );
+    assert!(
+        hover_of(1).starts_with("```tsuzuri\nstring\n```"),
+        "got: {}",
+        hover_of(1)
+    );
+    assert!(
+        hover_of(2).starts_with("```tsuzuri\nMain.Bag\n```"),
+        "got: {}",
+        hover_of(2)
+    );
+    assert!(
+        hover_of(3).starts_with("```tsuzuri\ns: string\n```"),
+        "got: {}",
+        hover_of(3)
+    );
+    assert!(
+        hover_of(4).starts_with("```tsuzuri\nbag: Main.Bag\n```"),
+        "got: {}",
+        hover_of(4)
+    );
+    assert!(
+        hover_of(5).starts_with("```tsuzuri\nm: Maybe<Main.Bag>\n```"),
+        "got: {}",
+        hover_of(5)
+    );
+    assert!(
+        hover_of(6).starts_with("```tsuzuri\nstring\n```"),
+        "got: {}",
+        hover_of(6)
+    );
+    assert!(
+        hover_of(7).starts_with("```tsuzuri\nMain.Bag\n```"),
+        "got: {}",
+        hover_of(7)
+    );
+    assert!(
+        hover_of(8).starts_with("```tsuzuri\nstring\n```"),
+        "got: {}",
+        hover_of(8)
+    );
+    assert!(
+        hover_of(9).starts_with("```tsuzuri\nstring\n```"),
+        "got: {}",
+        hover_of(9)
+    );
+
+    let s_decl_line = position(source, "s = \"hello\"", "utf-16")["line"]
+        .as_u64()
+        .unwrap();
+    let bag_decl_line = position(source, "bag = Bag", "utf-16")["line"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        responses[10]["result"]["range"]["start"]["line"].as_u64(),
+        Some(s_decl_line)
+    );
+    assert_eq!(
+        responses[11]["result"]["range"]["start"]["line"].as_u64(),
+        Some(bag_decl_line)
+    );
+
+    let dollar_lines_and_cols: Vec<(u64, u64)> =
+        ["$ 10", "$ 20", "$ 25", "$ 26", "$ 30", "$.count"]
+            .into_iter()
+            .map(|needle| {
+                let pos = position(source, needle, "utf-16");
+                (
+                    pos["line"].as_u64().unwrap(),
+                    pos["character"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+    for (resp_idx, expected_count) in [(12usize, 3usize), (13, 3), (14, 3)] {
+        let changes = responses[resp_idx]["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("missing rename {resp_idx}: {}", responses[resp_idx]));
+        let edits = changes.values().next().unwrap().as_array().unwrap();
+        assert_eq!(edits.len(), expected_count, "edits: {edits:?}");
+        for edit in edits {
+            let line = edit["range"]["start"]["line"].as_u64().unwrap();
+            let col = edit["range"]["start"]["character"].as_u64().unwrap();
+            assert!(
+                !dollar_lines_and_cols.contains(&(line, col)),
+                "rename touched '$': {edit}"
+            );
+        }
+    }
+    for comp_idx in [15usize, 16, 17] {
+        let items = responses[comp_idx]["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing completion {comp_idx}: {}", responses[comp_idx]));
+        let mut labels: Vec<&str> = items
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(
+            labels,
+            vec!["count", "label"],
+            "completion {comp_idx}: {items:?}"
+        );
+    }
+}

@@ -1491,3 +1491,181 @@ fn handles_never_match_free_slots_of_another_copy() {
     }
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a58_pipe_topic_and_optional_pipe_immutable_places() {
+    // Ordinary `|>` place stages: immutable locals, fields, `ref` / `Rc` / `Arc` dereferences,
+    // `for` element views, generic read parameters, unannotated lambdas, and immutable `ref mut`
+    // reborrows do not move the left-hand place when the right-hand side borrows it.
+    let ordinary_pipe_places = "\
+record Bag { label: string, count: i64 }
+def len :: string -> i64 = \\s -> s.length
+def pad :: string -> i64 -> i64 = \\s width -> s.length + width
+def fill :: mut Bag -> i64 -> unit = \\b delta -> b.count = b.count + delta
+def via_generic :: 'a -> (ref 'a -> i64 -> i64) -> i64 = \\x g -> (x |> g $ 1) + (x |> g $ 2)
+def consume :: own string -> i64 = \\s -> s.length
+
+let s = \"hello\"
+let a1 = (s |> len $) + (s |> pad $ 10) + (s |> pad $ s.length) + s.length
+let bag = Bag { label: \"world\", count: 3 }
+let a2 = (bag.label |> len $) + bag.label.length
+let r_bag: ref Bag = ref bag
+let rc_bag = Rc.new (Bag { label: \"rc\", count: 4 })
+let arc_bag = Arc.new (Bag { label: \"arc\", count: 5 })
+let a3 = (r_bag.label |> len $) + (rc_bag.label |> len $) + (arc_bag.label |> len $) + rc_bag.count + arc_bag.count
+let strings = [\"aa\", \"bbb\"]
+let mut loop_sum = 0
+for item in strings do
+    loop_sum = loop_sum + (item |> pad $ 1)
+let a4 = via_generic s pad + s.length
+let unannotated = \\text -> (text |> pad $ $.length) + text.length
+let unannotated_read: ref string -> i64 = \\text -> (text |> pad $ $.length) + text.length
+let a5 = unannotated \"unannot\" + unannotated_read (ref s) + s.length
+let mut mbag = Bag { label: \"m\", count: 1 }
+let r_mut = ref mut mbag
+r_mut |> fill $ 2
+fill r_mut 3
+let a6 = mbag.count
+let moved_val: string = \"gone\" |> $
+let moved_pair: (string * i64) = { let tmp = \"pair\"; tmp |> ($, 7) }
+let cap_ref_fn = r_bag.label |> (\\extra -> len $ + extra)
+let cap_let_rec = s |> {
+    let rec add_len: i64 -> i64 = \\extra -> len $ + extra;
+    add_len 4
+}
+let cap_owned_fn = {
+    let s_for_owned = \"hello\";
+    let f = s_for_owned |> Owned.function (\\extra -> len $ + extra);
+    Owned.call (ref f) 4
+}
+let s_for_closure = \"hello\"
+let cap_move_fn = s_for_closure |> (\\extra -> len $ + extra)
+let a7 = cap_ref_fn 4 + cap_let_rec + cap_owned_fn + cap_move_fn 4 + s.length + r_bag.count
+let s_shadow = \"hello\"
+let shadow1 = s_shadow |> (\\s_shadow -> len $ + s_shadow) 1
+let shadow2 = (s |> { let s = 2; len $ + s }) + s.length
+let n = 10
+let shadow3 = n |> { let n = 99; $ + n }
+let nest1 = (s |> ($ |> pad $ 1)) + s.length
+let nest2 = (s |> (len $ + (10 |> $ + 1))) + s.length
+let nest3 = (10 |> ($ + (s |> len $))) + s.length
+a1 + a2 + a3 + loop_sum + a4 + a5 + a6 + consume moved_val + (match moved_pair with | (p, k) -> p.length + k) + a7 + shadow1 + shadow2 + shadow3 + nest1 + nest2 + nest3
+";
+    for ir in emits_2028(ordinary_pipe_places) {
+        assert!(!ir.is_empty());
+    }
+
+    // Optional `|?>` on owned immutable `Maybe<T>` places and `for` borrowed views.
+    let optional_pipe_places = "\
+record Bag { label: string, count: i64, opt: Maybe<string> }
+record PipeLink { value: i64, next: Maybe<Rc<PipeLink>> }
+record Pair { a: string, b: string }
+def count_of :: Bag -> i64 = \\b -> b.count
+def pad_bag :: Bag -> i64 -> i64 = \\b k -> b.label.length + b.count + k
+def bump :: mut Bag -> i64 = \\b -> { b.count = b.count + 10; b.count }
+def take_bag :: own Bag -> i64 = \\b -> b.label.length + b.count
+
+let m = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.Some \"inner\" })
+let b1 = Maybe.default_value 0 (m |?> count_of) +
+    Maybe.default_value 0 (m |?> pad_bag $ 10) +
+    Maybe.default_value 0 (m |?> $.count) +
+    Maybe.default_value 0 (m |?> $.label.length)
+let borrowed_lbl: Maybe<ref string> = m |?> (ref $.label)
+let borrowed_opt: Maybe<ref string> = m |?> (ref $.opt)
+let b2 = (match borrowed_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0) +
+    (match borrowed_opt with | Maybe.Some t -> t.length | Maybe.None -> 0)
+let cap_m_rec = Maybe.default_value 0 (m |?> {
+    let rec add_bag: i64 -> i64 = \\extra -> $.label.length + extra;
+    add_bag 6
+})
+let shadow_m_block = Maybe.default_value 0 (m |?> { let m = 3; $.label.length + m })
+let m_for_closure = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.None })
+let cap_m = m_for_closure |?> (\\extra -> $.label.length + extra)
+let m_shadow = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.None })
+let b3 = cap_m_rec +
+    shadow_m_block +
+    (match cap_m with | Maybe.Some f -> f 6 | Maybe.None -> 0) +
+    Maybe.default_value 0 (m_shadow |?> (\\m_shadow -> $.label.length + m_shadow) 3)
+let consumed_m = Maybe.default_value 0 (m |?> take_bag)
+
+let rows = Maybe.Some [[1, 2], [3, 4]]
+let b4 = Maybe.default_value 0 (rows |?> $[1][0]) +
+    Maybe.default_value 0 (rows |?> $?[1] |?> $?[1]) +
+    Maybe.default_value 0 (rows |?> $.length)
+let tail = Rc.new (PipeLink { value: 20, next: Maybe.None })
+let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some tail }))
+let b5 = Maybe.default_value 0 (first |?> $.next |?> $.value) +
+    Maybe.default_value 0 (first |?> $.value)
+let mut target = Bag { label: \"mut\", count: 1, opt: Maybe.None }
+let m_ref_mut = Maybe.Some (ref mut target)
+let b6 = Maybe.default_value 0 (m_ref_mut |?> bump) + Maybe.default_value 0 (m_ref_mut |?> bump $)
+let b6_after = target.count
+
+let maybes = [Maybe.Some (Bag { label: \"x\", count: 2, opt: Maybe.None }), Maybe.None]
+let mut view_sum = 0
+for elem in maybes do {
+    let v_lbl: Maybe<ref string> = elem |?> $.label;
+    view_sum = view_sum +
+        Maybe.default_value 0 (elem |?> count_of) +
+        Maybe.default_value 0 (elem |?> $.label.length) +
+        (match v_lbl with | Maybe.Some s -> s.length | Maybe.None -> 0)
+}
+
+let nested = Maybe.Some (Maybe.Some \"abcd\")
+let b7 = Maybe.default_value 0 (nested |?> ($ |?> $.length)) +
+    Maybe.default_value 0 (nested |?> $ |?> $.length)
+let mp = Maybe.Some (Pair { a: \"aa\", b: \"bbb\" })
+let only_a: Maybe<string> = mp |?> $.a
+let b8 = Maybe.default_value 0 (only_a |?> $.length)
+let mut reassign = Maybe.Some \"hello\"
+let b9 = Maybe.default_value 0 (reassign |?> { reassign = Maybe.None; $.length })
+b1 + b2 + b3 + consumed_m + b4 + b5 + b6 + b6_after + view_sum + b7 + b8 + b9
+";
+    for ir in emits_2028(optional_pipe_places) {
+        assert!(!ir.is_empty());
+    }
+
+    let opt_after_move = rejects_2028(
+        "record Bag { label: string }\n\
+         def take :: own Bag -> i64 = \\b -> b.label.length\n\
+         let m = Maybe.Some (Bag { label: \"ab\" })\n\
+         let a = Maybe.default_value 0 (m |?> take)\n\
+         a + Maybe.default_value 0 (m |?> $.label.length)",
+        "E1012",
+    );
+    assert!(
+        opt_after_move.contains("use of moved or partially moved value 'm'"),
+        "{opt_after_move}"
+    );
+
+    let opt_twice = rejects_2028(
+        "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
+         let m = Maybe.Some \"ab\"\n\
+         Maybe.default_value 0 (m |?> twice $ $)",
+        "E1012",
+    );
+    assert!(
+        opt_twice.contains("use of moved or partially moved value 'm'"),
+        "{opt_twice}"
+    );
+
+    rejects_2028(
+        "record Bag { label: string }\n\
+         def leak :: i64 -> Maybe<ref string> = \\_ -> {\n    \
+             let m = Maybe.Some (Bag { label: \"ab\" });\n    \
+             m |?> (ref $.label)\n\
+         }\n\
+         match leak 0 with | Maybe.Some s -> s.length | Maybe.None -> 0",
+        "E1013",
+    );
+
+    rejects_2028(
+        "record Bag { label: string }\n\
+         def take :: own Maybe<Bag> -> i64 = \\_ -> 0\n\
+         let m = Maybe.Some (Bag { label: \"ab\" })\n\
+         let held = m |?> (ref $.label)\n\
+         let moved = take m\n\
+         moved + (match held with | Maybe.Some s -> s.length | Maybe.None -> 0)",
+        "E1014",
+    );
+}

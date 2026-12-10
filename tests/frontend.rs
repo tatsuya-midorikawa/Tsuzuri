@@ -416,4 +416,16 @@ fn a59_place_stage_keeps_the_syntax_and_the_scope_of_the_topic() {
         let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
         assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
     }
+
+    // A58: `$::<...>` is rejected as `call_non_function` (`E1005`) both when `$` is a bound local
+    // and when `$` resolves to an immutable place.
+    for source in [
+        "1 |> $::<i64>\n",
+        "let s = \"ab\"\ns |> $::<i64>\n",
+        "let m = Maybe.Some \"ab\"\nm |?> $::<i64>\n",
+    ] {
+        let error = analyze(source).expect_err(source).into_data();
+        assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("call_non_function"), "{source}");
+    }
 }

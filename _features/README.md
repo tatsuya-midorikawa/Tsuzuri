@@ -179,7 +179,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A55 | [`Maybe` オプショナル連鎖（`?.`・`?[`）と `Arena` 宣言的循環構築ブロック（`Arena.cyclic`）](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md) | P1 | L | C24, A54 | done（2026-12-10。空白ゼロ隣接の後置オプショナル射影 `?.field`・オプショナル添字 `?[key]` および排他借用付き一括先行予約・格納の `Arena.cyclic` 構文糖衣を実装） |
 | A56 | [後置ルックアップ演算子（`key@[container]`・`key?@[container]`）](_completed/A56-postfix-at-lookup-operators.md) | P1 | M | C10, NC18, NC20, C24, A55 | done（2026-12-10。空白ゼロ隣接の後置ルックアップ `key@[container]`・`key?@[container]`（キー先行の評価、プレース代入・借用、`None` 短絡）を実装。評価順を保てない、副作用を伴う非単純コンテナへの書き込み・借用は `E1005`（`postfix_at_place_order`）） |
 | A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](_completed/A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | done（2026-12-10。`Maybe` 短絡パイプライン `\|?>`（自動平坦化・行頭継続）と、`\|>`・`\|?>` の右辺のトピック `$`（左辺の 1 回評価、入れ子の遮蔽。パイプ外は `E1005` `pipe_topic_outside_pipeline`）を実装） |
-| A58 | [パイプライン（`\|>` の `$` 段および `\|?>`）が、左辺の不変の場所をムーブせずにその場所として扱う](A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | todo（2026-12-10: 仕様 1 のうち、不変の局所・フィールド・共有参照の先の `|>` の場所の段と、仕様 3 は A59 が実装済み。残りは `|?>`、`Rc`・`Arc` 越しの場所、不変の束縛が持つ排他参照、ホバーの保全） |
+| A58 | [パイプライン（`\|>` の `$` 段および `\|?>`）が、左辺の不変の場所をムーブせずにその場所として扱う](_completed/A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。`\|>` の場所の段を `Rc`・`Arc`・不変 `ref mut` まで拡張し、`\|?>` の `borrowed` ビュー借用と所有不変 `Maybe<T>` ペイロード場所展開、および `ElidedExpr` による LSP ホバー・補完保全（GA02）を実装） |
 | A59 | [パイプトピック `$` を使う段が、左辺の不変の場所をムーブせずに、その場所として扱う](_completed/A59-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。A58 として起票した時点（PR #281）の仕様の実装。A58 の番号は別端末のチケットが使うので、実装の記録を A59 とした。右辺が `$` を含み、左辺が不変の場所で非 `Copy` の `|>` の段は、束縛せずに、`$` をその場所として検査する（`s |> f $ y` は `f s y` と同じ）。意味の変更は、破棄の時点と、フィールドの場所をラムダ式が捕捉する場合の根の変数の捕捉の 2 点。`|?>` と、より広い場所は A58） |
 
 ### B. エラー処理・制御
@@ -437,7 +437,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G98 | [macOS で、`Net` の通知用の pipe を作る `pipe` と `fcntl` の間に起動した子プロセスが、pipe の記述子を引き継ぎうる](G98-net-wake-pipe-close-on-exec-window-on-macos.md) | P3 | S | G83 | todo |
 | G99 | [借用の仮引数（`Debug.print` など）の実引数に、総称関数の呼び出しを直接書くと `E1003` になる](G99-generic-call-result-as-ref-argument-fails-with-e1003.md) | P2 | S | – | todo |
 | GA01 | [ラムダ式の本体がブロック `{ … }` で始まると、本体が `}` で終わり、続く演算子が本体に入らない](GA01-lambda-body-starting-with-block-ends-at-closing-brace.md) | P2 | S | – | todo |
-| GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | todo |
+| GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | done（2026-12-10。A58 の決定 D4 実装で `$` 自身の型ホバー・左辺フィールド型ホバー・ドット補完レシーバ保持を一括解消） |
 | GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）

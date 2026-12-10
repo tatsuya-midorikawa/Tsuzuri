@@ -7,8 +7,8 @@
 | 規模 | S（`src/semantic.rs` の索引の 1 経路。方式の選択を含む） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [A59](_completed/A59-pipe-topic-borrows-immutable-place.md)（独立レビューの指摘 D2。A59 の「既知の制限」に理由がある）, [A58](A58-pipe-topic-borrows-immutable-place.md)（決定 D4 が、場所の段の LSP の保全の方式を定めている。A58 の実装がこの差を解消する場合は、このチケットを A58 に含めて閉じる） |
-| 状態 | todo |
+| 関連 | [A59](A59-pipe-topic-borrows-immutable-place.md)（独立レビューの指摘 D2。A59 の「既知の制限」に理由がある）, [A58](A58-pipe-topic-borrows-immutable-place.md)（決定 D4 が、場所の段の LSP の保全の方式を定めている。A58 の実装がこの差を解消する場合は、このチケットを A58 に含めて閉じる） |
+| 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 13 の A59 の独立レビューで指摘。2 つの修正案がどちらも数行で安全には収まらないので、分離して起票） |
 | 承認 | 不要（文書化された言語の動作は変えない） |
 | 主な影響ファイル | `src/semantic.rs`, `src/check/checker_expr.rs`, `tests/lsp.rs` |
@@ -32,10 +32,15 @@
 
 ## 受け入れ条件
 
-- [ ] 場所の段の `$` の上のホバーが、段へ流れる値の型を表示する（左辺が変数のときは今のまま）。
-- [ ] 左辺のフィールド名の上のホバーが、そのフィールドの型を表示する。
-- [ ] 参照の検索、名前の変更、定義への移動の結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
+- [x] 場所の段の `$` の上のホバーが、段へ流れる値の型を表示する（左辺が変数のときは今のまま）。
+- [x] 左辺のフィールド名の上のホバーが、そのフィールドの型を表示する。
+- [x] 参照の検索、名前の変更、定義への移動の結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
 
 ## 対象外
 
 - 束縛の段の `$` のホバー（A57 のまま）。
+
+## 実装と検証（2026-12-10）
+
+- A58（決定 D4）の実装において、`$ ` 複製時の内側ノード長さ 0 Span 化・同一 Span 暗黙 `Borrow` のホバー除外・`NameTarget::ElidedExpr` による省略左辺ツリー全体の `index_function` 走査引き渡しを行い、`tests/lsp.rs`（`a58_pipe_topic_hover_definition_and_rename`）で `$` ホバー・左辺フィールドホバー・ドット補完レシーバ・定義ジャンプ・リネームの全項目通過を確認して A58 とともに完了とした。
+

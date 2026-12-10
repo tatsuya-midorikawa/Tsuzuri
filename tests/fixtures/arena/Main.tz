@@ -671,3 +671,156 @@ fn arena_pipe_topic_lifetime =
     let guarded = { guard } |> pipe_guard_peek $
     text = "longer" + "!"
     seen + alive + ended + gone + early + returned * 10000 + guarded + text.length
+
+record PipePair { a: string, b: string }
+
+record PipeDropLog {
+    events: Rc<Atomic<i64>>,
+    tag: i64,
+}
+
+instance Drop<PipeDropLog> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Rc.get (ref self.events)) self.tag
+        ()
+}
+
+def pipe_pad_bag :: PipeBag -> i64 -> i64 = \b k -> b.label.length + b.count + k
+
+def pipe_fill :: mut PipeBag -> i64 -> unit = \b delta -> b.count = b.count + delta
+
+def pipe_bump :: mut PipeBag -> i64 = \b -> { b.count = b.count + 10; b.count }
+
+def pipe_take_bag :: own PipeBag -> i64 = \b -> b.label.length + b.count
+
+def pipe_via_generic :: 'a -> (ref 'a -> i64 -> i64) -> i64 = \x g -> (x |> g $ 1) + (x |> g $ 2)
+
+def pipe_borrow_drop :: PipeDropLog -> i64 = \d -> d.tag
+
+def pipe_take_drop :: own PipeDropLog -> i64 = \d -> d.tag
+
+export def arena_immutable_pipe_places :: i64
+fn arena_immutable_pipe_places =
+    let s = "he" + "llo"
+    let p1 = (s |> pipe_len $) + (s |> pipe_pad $ 10) + (s |> pipe_pad $ s.length) + s.length
+    let bag = PipeBag { label: "wo" + "rld!", count: 3 }
+    let r_bag: ref PipeBag = ref bag
+    let rc_bag = Rc.new (PipeBag { label: "r" + "c", count: 4 })
+    let arc_bag = Arc.new (PipeBag { label: "a" + "rc", count: 5 })
+    let p2 = (bag.label |> pipe_len $) + bag.label.length + (r_bag.label |> pipe_len $) + (rc_bag.label |> pipe_len $) + (arc_bag.label |> pipe_len $) + rc_bag.count + arc_bag.count
+    let words = ["aa", "bbb"]
+    let mut loop_sum = 0
+    for w in words do
+        loop_sum = loop_sum + (w |> pipe_pad $ 1)
+    let p3 = pipe_via_generic s pipe_pad + s.length
+    let unannot = \text -> (text |> pipe_pad $ $.length) + text.length
+    let p4 = unannot ("u" + "v")
+    let mut mbag = PipeBag { label: "m", count: 1 }
+    let r_mut = ref mut mbag
+    r_mut |> pipe_fill $ 2
+    pipe_fill r_mut 3
+    let p5 = mbag.count
+    let mut mut_s = "abc" + "def"
+    let p6 = (mut_s |> { mut_s = "xy"; pipe_len $ }) + mut_s.length
+    let mut arr3: [i64; 3] = [1, 2, 3]
+    let p7 = (arr3 |> { Array.write 0 9 (ref mut arr3); $[0] }) + arr3[0]
+    let ord_part = p1 + p2 + loop_sum + p3 + p4 + p5 + p6 + p7
+
+    let m = Maybe.Some (PipeBag { label: "he" + "llo", count: 4 })
+    let o1 = Maybe.default_value 0 (m |?> pipe_count_of) +
+        Maybe.default_value 0 (m |?> pipe_pad_bag $ 10) +
+        Maybe.default_value 0 (m |?> $.count) +
+        Maybe.default_value 0 (m |?> $.label.length)
+    let borrowed_lbl: Maybe<ref string> = m |?> (ref $.label)
+    let o2 = match borrowed_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0
+    let o3 = Maybe.default_value 0 (m |?> {
+        let rec add_bag: i64 -> i64 = \extra -> $.label.length + extra;
+        add_bag 6
+    })
+    let o4 = Maybe.default_value 0 (m |?> { let m = 3; $.label.length + m })
+    let o5 = Maybe.default_value 0 (m |?> pipe_take_bag)
+    let rows = Maybe.Some [[1, 2], [3, 4]]
+    let o6 = Maybe.default_value 0 (rows |?> $[1][0]) +
+        Maybe.default_value 0 (rows |?> $?[1] |?> $?[1]) +
+        Maybe.default_value 0 (rows |?> $.length)
+    let tail = Rc.new (PipeLink { value: 20, next: Maybe.None })
+    let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some tail }))
+    let o7 = Maybe.default_value 0 (first |?> $.next |?> $.value) +
+        Maybe.default_value 0 (first |?> $.value)
+    let mut target = PipeBag { label: "mut", count: 1 }
+    let m_ref_mut = Maybe.Some (ref mut target)
+    let o8_bumps = Maybe.default_value 0 (m_ref_mut |?> pipe_bump) + Maybe.default_value 0 (m_ref_mut |?> pipe_bump $)
+    let o8 = o8_bumps + target.count
+    let maybes = [Maybe.Some (PipeBag { label: "xy", count: 2 }), Maybe.None]
+    let mut view_sum = 0
+    for elem in maybes do {
+        let v_lbl: Maybe<ref string> = elem |?> $.label;
+        view_sum = view_sum +
+            Maybe.default_value 0 (elem |?> pipe_count_of) +
+            Maybe.default_value 0 (elem |?> $.label.length) +
+            (match v_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0)
+    }
+    let nested = Maybe.Some (Maybe.Some ("ab" + "cd"))
+    let o9 = Maybe.default_value 0 (nested |?> ($ |?> $.length)) +
+        Maybe.default_value 0 (nested |?> $ |?> $.length)
+    let mp = Maybe.Some (PipePair { a: "al" + "pha", b: "be" + "ta!" })
+    let o10 = Maybe.default_value 0 ((mp |?> $.a) |?> $.length)
+    let mut mut_m = Maybe.Some ("he" + "llo")
+    let o11 = Maybe.default_value 0 (mut_m |?> { mut_m = Maybe.None; $.length }) +
+        (if Maybe.is_none (ref mut_m) then 1 else 0)
+    let opt_part = o1 + o2 + o3 + o4 + o5 + o6 + o7 + o8 + view_sum + o9 + o10 + o11
+
+    let cap_ref = r_bag.label |> (\extra -> pipe_len $ + extra)
+    let cap_rec = s |> {
+        let rec h: i64 -> i64 = \extra -> pipe_len $ + extra;
+        h 4
+    }
+    let s_sh = "he" + "llo"
+    let sh1 = s_sh |> (\s_sh -> pipe_len $ + s_sh) 1
+    let sh2 = (s |> { let s = 2; pipe_len $ + s }) + s.length
+    let n = 10
+    let sh3 = n |> { let n = 99; $ + n }
+    let m_sh = Maybe.Some (PipeBag { label: "he" + "llo", count: 4 })
+    let sh4 = Maybe.default_value 0 (m_sh |?> (\m_sh -> $.label.length + m_sh) 3)
+    let nest = (s |> ($ |> pipe_pad $ 1)) + (s |> (pipe_len $ + (10 |> $ + 1))) + (10 |> ($ + (s |> pipe_len $))) + s.length
+    let do_res = Maybe.default_value 0 (Maybe {
+        let! v = Maybe.Some ("a" + "bc")
+        do! Maybe.Some v |> pipe_len $ |> ignore
+        do! Maybe.Some (Maybe.Some "xy") |?> pipe_len |> ignore
+        return 7
+    })
+    let events = Rc.new (Atomic.create 0i64)
+    let mid1 = {
+        let d = PipeDropLog { events: Rc.share (ref events), tag: 1 };
+        let _ = d |> pipe_borrow_drop $;
+        Atomic.load (Rc.get (ref events))
+    }
+    let after1 = Atomic.load (Rc.get (ref events))
+    let mid2 = {
+        let d = PipeDropLog { events: Rc.share (ref events), tag: 10 };
+        let _ = { d } |> pipe_borrow_drop $;
+        Atomic.load (Rc.get (ref events))
+    }
+    let after2 = Atomic.load (Rc.get (ref events))
+    let mid3 = {
+        let md = Maybe.Some (PipeDropLog { events: Rc.share (ref events), tag: 100 });
+        let _ = md |?> pipe_borrow_drop;
+        Atomic.load (Rc.get (ref events))
+    }
+    let after3 = Atomic.load (Rc.get (ref events))
+    let mid4 = {
+        let md = Maybe.Some (PipeDropLog { events: Rc.share (ref events), tag: 1000 });
+        let _ = { md } |?> pipe_borrow_drop;
+        Atomic.load (Rc.get (ref events))
+    }
+    let after4 = Atomic.load (Rc.get (ref events))
+    let mid5 = {
+        let md = Maybe.Some (PipeDropLog { events: Rc.share (ref events), tag: 10000 });
+        let _ = md |?> pipe_take_drop;
+        Atomic.load (Rc.get (ref events))
+    }
+    let after5 = Atomic.load (Rc.get (ref events))
+    let drop_ok = if mid1 == 0 && after1 == 1 && mid2 == 11 && after2 == 11 && mid3 == 11 && after3 == 111 && mid4 == 1111 && after4 == 1111 && mid5 == 11111 && after5 == 11111 then 10000 else 0
+    let misc_part = cap_ref 4 + cap_rec + sh1 + sh2 + sh3 + sh4 + nest + do_res + drop_ok
+    ord_part + opt_part + misc_part
+

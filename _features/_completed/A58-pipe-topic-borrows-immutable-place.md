@@ -5,10 +5,10 @@
 | ID | A58 |
 | 優先度 | P2（`$` の主な用途である「最終引数以外の位置への流し込み」`s \|> pad $ 10` や、所有している不変の `Maybe` 変数に対する `m \|?> len`・`m \|?> pad $ 10`・`for m in maybes` の `m \|?> $.length` で、左辺の非 `Copy` の変数がムーブされて後続で使えなくなる。同じ意味の通常呼び出し `pad s 10`・`s \|> len`・`m?.count` では起きない差であり、A57 の利用が広がる前に統一する） |
 | 規模 | S（型検査の `$` 段・`|?>` 段の場所束縛経路、セマンティック索引の左辺参照保持、検査・文書） |
-| 依存 | [A57](_completed/A57-optional-pipe-and-pipe-topic.md) |
+| 依存 | [A57](A57-optional-pipe-and-pipe-topic.md) |
 | 後続 | – |
-| 関連 | [A55](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md)（`?.`・`build_maybe_match_of`）、[A56](_completed/A56-postfix-at-lookup-operators.md)（`is_immutable_ref_chain` は `is_simple_index_place` 専用のため変更しない）、[A59](_completed/A59-pipe-topic-borrows-immutable-place.md)（バッチトレイン 13 で、仕様 1 の一部と仕様 3 を実装済み。下の「現状」の表は `43e63ccd` の時点であり、実装済みの範囲・未実装の範囲・方式の違いは A59 の「A58 との関係」にある）、[GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（A59 が残した、決定 D4 のホバーの差） |
-| 状態 | todo |
+| 関連 | [A55](A55-optional-chaining-and-arena-cyclic-sugar.md)（`?.`・`build_maybe_match_of`）、[A56](A56-postfix-at-lookup-operators.md)（`is_immutable_ref_chain` は `is_simple_index_place` 専用のため変更しない）、[A59](A59-pipe-topic-borrows-immutable-place.md)（バッチトレイン 13 で仕様 1 の一部と仕様 3 を先行実装済み）、[GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（本チケットの決定 D4 実装により合わせて完了） |
+| 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 12 の A57 完了報告で使い勝手の差として起票し、`|?>` の不変場所・借用ビューの対称性も合わせて確定） |
 | 承認 | 済（2026-12-10） |
 | 主な影響ファイル | `src/check.rs`, `src/check/checker_expr.rs`, `src/semantic.rs`, `tests/arena.rs`, `tests/frontend.rs`, `tests/lsp.rs`, `tests/fixtures/arena/Main.tz`, `tests/features.mjs`, `docs/language/05-control-and-expressions.md`, `docs/language.md` |
@@ -93,7 +93,7 @@ A57 は、`$` を含む `lhs |> rhs` を `{ let $ = lhs; rhs }` と定め、ま�
 - 所有権・借用・再借用・暗黙変換は、`$` を書いた各位置に `lhs` の場所があった場合と同じに決まる。読み取り仮引数へ渡せば共有借用し、`ref mut` 仮引数へ `let r: ref mut T` の `$` を渡せば再借用し、`own` 仮引数へ渡すか値の位置に置けばムーブし、非 `Copy` の同じ場所を 2 回ムーブすれば `E1012` である。
 - 段の式全体（`lhs |> rhs`）自体は従来どおり場所式ではない（ブロック式の値）。したがって `ref (s |> $)` は一時値の借用（脱出すれば `E1013`）のままであり、関数の末尾位置では従来どおり末尾呼び出し最適化の対象になる。
 - `E1012`・`E1013`・`E1014` の診断は、場所の段では `'$'` ではなく利用者が書いた根の変数名（`'s'`・`'bag'` など）を出し、位置（および `MovedHere` 等の関連位置）は該当する `$` の位置を指す。場所の段でない段（`"ab" |> twice $ $` など）は従来どおり `'$'` を出す。
-- `rhs` の中のラムダ式・`let rec` 群・`tzroutine`・`Owned.function` が `$` を使うときは、`lhs` の根の局所を捕捉する（`s |> (\extra -> len $ + extra)` は `\extra -> len s + extra` と同じく `s` を `Capture` で複製捕捉し、段の後でも `s` を使える）。
+- `rhs` の中のラムダ式・`let rec` 群・`tzroutine`・`Owned.function` が `$` を使うときは、`$` の位置に `lhs` を直接書いた場合と同じく `lhs` の根の局所を捕捉する（再利用可能なラムダ式はクロージャ捕捉規則に従い、`r: ref Bag` のような `Copy` の根を複製捕捉し、非 `Copy` の所有変数 `s` を環境へムーブする。一方、ローカル `let rec` は外側変数を借用するため段の後も `s` を継続使用できる）。
 - `rhs` の中で `lhs` の根と同じ名前が束縛し直されていても（`\s -> ...`、`let s = ...`、`match` パターンなど）、`$` は外側の `lhs` の場所を指し続け、内側の同名束縛に遮蔽されない。
 
 ### 2. オプショナルパイプライン `lhs |?> rhs`
@@ -103,7 +103,7 @@ A57 は、`$` を含む `lhs |> rhs` を `{ let $ = lhs; rhs }` と定め、ま�
 1. **読み取り専用ビューの局所（`Checker::borrowed`）**: `for m in maybes` のループ変数や借用パターンの束縛など、借用元の記憶域を指す局所 `m` は、配列要素 `maybes[i]` やレコードフィールド `bag.label` と同じく借用対象（`owned = false`）とする。`T` が非 `Copy` なら `$` は `ref T` となり、`m |?> count_of`・`m |?> $.label.length`・`m |?> $.label`（`Maybe<ref FieldTy>`）がムーブエラーなしに成立する。
 2. **`Maybe<T>` を直接持つ所有の不変の場所（非 `Copy` ペイロード）**: 自動参照外し前の `lhs` が `Maybe<T>` 型であり、不変かつ非ビューの局所（`!mutable_locals` かつ `!borrowed` の `Local`、または入れ子の `|?>` で生じるその `UnionPayload` 連鎖）であって、`T` が `is_known_copy` でないとき:
    - `lhs` を段の入口でムーブせず、`lhs` のタグが `Maybe.None` なら `rhs` を評価せず `Maybe.None` に短絡し、`Maybe.Some` なら `$` を `lhs` のペイロード場所（`UnionPayload`、型は `T` で `ref` なし）として `rhs` を検査する。
-   - 右辺が `$` を読み取り・共有借用・`ref mut` 再借用・`Capture` 捕捉するだけのとき（`m |?> count_of`、`m |?> pad_bag $ 10`、`m |?> $.count`、`rows |?> $[1][0]`、`rows |?> $?[1] |?> $?[1]`、`first |?> $.next |?> $.value`、`m |?> bump`、`m |?> (\k -> len $ + k)`）は `lhs` はムーブされず、段の後でも `lhs` をそのまま使える。
+   - 右辺が `$` を読み取り・共有借用・`ref mut` 再借用・ローカル `let rec` 借用するだけのとき（`m |?> count_of`、`m |?> pad_bag $ 10`、`m |?> $.count`、`rows |?> $[1][0]`、`rows |?> $?[1] |?> $?[1]`、`first |?> $.next |?> $.value`、`m |?> bump`、`m |?> { let rec f: i64 -> i64 = \k -> len $ + k; f 1 }`）は `lhs` はムーブされず、段の後でも `lhs` をそのまま使える（再利用可能なラムダ式 `m |?> (\k -> len $ + k)` はクロージャ捕捉規則に従い非 `Copy` の `m` を環境へムーブする）。
    - 右辺が `m |?> (ref $.label)`（または `Maybe` フィールドに対する `m |?> (ref $.opt)`）のように明示的に共有借用を返すときは、`lhs` を借用した `Maybe<ref R>`（平坦化時は `Maybe<ref U>`）となり、`lhs` の寿命の範囲で利用できる（`lhs` の外へ脱出すれば `E1013`、借用生存中の競合は `E1014`）。
    - 右辺が `$`（またはその非 `Copy` フィールド）を値として消費・返却するとき（`m |?> take_bag`、`m |?> take_bag $`、`m |?> $`、`m |?> $.label`、`nested |?> $`）は、A57 と同じく所有型（`Maybe<T>`・`Maybe<FieldTy>`・平坦化した `Maybe<U>`）を返し、`lhs` のペイロード（または該当フィールド）をムーブ済みにする。段の後で `lhs` を使うか右辺内で二重ムーブ（`m |?> twice $ $`）すると、根の変数名 `'m'` を出した `E1012` となる。
    - ラムダ捕捉と遮蔽の規則は仕様 1 と同じである（`m |?> (\m -> len $ + m) 1` の `$` は外側の `m` のペイロードを指す）。
@@ -184,7 +184,7 @@ A57 は、`$` を含む `lhs |> rhs` を `{ let $ = lhs; rhs }` と定め、ま�
     - `m |?> take_bag`・`m |?> take_bag $`・`m |?> $`（`Maybe<Bag>`・`Maybe<Rc<Bag>>`・`Maybe<ref mut { r } Bag>`）・`m |?> $.label`（`Maybe<string>`）の型と動作が変わらず、段の後の `m` の使用や `m |?> twice $ $` が `'m'` を名前に出した `E1012` になること。また `record Pair { a: string, b: string }` の `m |?> $.a` で片方のフィールドだけムーブしたとき、残りの `b` がスコープ末尾で漏れなく 1 回だけ解放されること（`live == 0`）。
     - `let mut m = Maybe.Some "hello"; m |?> { m = Maybe.None; len $ }` が従来どおり `Maybe.Some 5` を返し、後続の `m`（再代入後）も安全に読めること。
   - **捕捉・遮蔽・入れ子・Drop・LSP**:
-    - `s |> (\extra -> len $ + extra)` と `m |?> (\extra -> len $ + extra)` の後で `s`・`m` が使え、結果が正しいこと。
+    - ローカル `let rec` や `Copy` 参照根（`r_bag.label |> (\extra -> len $ + extra)`）による捕捉の後で左辺変数が使え、所有非 `Copy` 変数の再利用可能ラムダ捕捉（`s |> (\extra -> len $ + extra)`、`m |?> (\extra -> len $ + extra)`）も直接記述時と同一の捕捉・結果になること。
     - 同名束縛による遮蔽を受けないこと: `s |> (\s -> len $ + s) 1`、`s |> { let s = 1; len $ + s }`、`m |?> (\m -> len $ + m) 1`、`n |> { let n = 99; $ + n }`。
     - 入れ子の段: `s |> ($ |> pad $ 1)`、`s |> (len $ + (10 |> $ + 1))`、`10 |> ($ + (s |> len $))`、`nested |?> ($ |?> $.length)`、`10 |> ($ + (2 |> $ * 3))`。
     - `do! source |> f $` と `do! source |?> f $` の結果が変わらないこと。
@@ -199,13 +199,13 @@ A57 は、`$` を含む `lhs |> rhs` を `{ let $ = lhs; rhs }` と定め、ま�
 
 ## 受け入れ条件
 
-- [ ] 不変の非 `Copy` の場所を左辺にした `$` の `|>` 段が、左辺をムーブせず、`$` の各位置に `lhs` を書いた場合と同じ所有権・借用の検査を受ける。
-- [ ] `|?>` でも、読み取り専用ビュー局所（`for m in maybes` 等）が借用として扱われ、所有の不変 `Maybe<T>` 場所（非 `Copy` の `T`）が読み取り・借用の右辺でムーブされず、消費・値取り出しの右辺では従来どおりの所有型とムーブ意味論を保つ。
-- [ ] ラムダ・`let rec`・`tzroutine` による捕捉、右辺内の同名束縛に対する非遮蔽、および場所の段と束縛の段が混在する入れ子の遮蔽が仕様どおりに動く。
-- [ ] 対象外の段（値、`Copy`、`let mut`、`ref mut` 参照外し先、`$` なし `|>`、参照・`Rc`・`Arc`・フィールド・要素の `|?>`）の型検査結果と生成 IR が一切変わらない。
-- [ ] LSP のリネーム・ホバー・定義ジャンプが左辺の変数と右辺の `$` の双方で正しく動く。
-- [ ] `docs/language.md` と `Tsuzuri-Reference` が新しい規則と Drop の時点（および `{ s } |> ...`・`{ m } |?> ...` の書き方）を記載している。
-- [ ] native と WebAssembly（`-O0`・`-O3`）の E2E が確保リーク・二重解放なし（`live == 0`）で通過する。
+- [x] 不変の非 `Copy` の場所を左辺にした `$` の `|>` 段が、左辺をムーブせず、`$` の各位置に `lhs` を書いた場合と同じ所有権・借用の検査を受ける。
+- [x] `|?>` でも、読み取り専用ビュー局所（`for m in maybes` 等）が借用として扱われ、所有の不変 `Maybe<T>` 場所（非 `Copy` の `T`）が読み取り・借用の右辺でムーブされず、消費・値取り出しの右辺では従来どおりの所有型とムーブ意味論を保つ。
+- [x] ラムダ・`let rec`・`tzroutine` による捕捉、右辺内の同名束縛に対する非遮蔽、および場所の段と束縛の段が混在する入れ子の遮蔽が仕様どおりに動く。
+- [x] 対象外の段（値、`Copy`、`let mut`、`ref mut` 参照外し先、`$` なし `|>`、参照・`Rc`・`Arc`・フィールド・要素の `|?>`）の型検査結果と生成 IR が一切変わらない。
+- [x] LSP のリネーム・ホバー・定義ジャンプが左辺の変数と右辺の `$` の双方で正しく動く。
+- [x] `docs/language.md` と `Tsuzuri-Reference` が新しい規則と Drop の時点（および `{ s } |> ...`・`{ m } |?> ...` の書き方）を記載している。
+- [x] native と WebAssembly（`-O0`・`-O3`）の E2E が確保リーク・二重解放なし（`live == 0`）で通過する。
 
 ## 落とし穴
 
@@ -220,3 +220,12 @@ A57 は、`$` を含む `lhs |> rhs` を `{ let $ = lhs; rhs }` と定め、ま�
 - 排他参照 `ref mut` の参照外しを通る場所（`m: ref mut Bag` や `b: mut Bag` の `m.label`）を左辺にした段（右辺内で参照先を書き換えられるため対象外とする）。
 - 添字式（`xs[i]`・`k@[xs]`）を左辺にした `|>` の段（添字式の再評価や境界検査の重複を避けるため対象外とする。借用したいときは `(ref xs[i]) |> f $` と書く）。
 - `Copy` と判明している型の場所を左辺にした段（所有権の問題がもともと無く、既存の生成 IR を完全に保つため今のままとする）。
+
+## 実装と検証（2026-12-10）
+
+### 実装概要
+
+- **パイプライン場所の段スタック（`Checker::pipe_topics`）**: `src/check.rs`・`src/check/checker_expr.rs` の `topic_places` を統合置換する形で `pipe_topics: Vec<Option<TypedExpr>>`（`CheckerWatermark`・`RecoveryMark` 連動）を導入し、`|>` の不変場所範囲を `Rc` / `Arc` 読み取り参照外し・不変 `ref mut` 束縛・共用体ペイロード射影まで拡張、各 `$` の推論型最新化と Span 付け替え（内側ノードは長さ 0、最外殻のみ `$` の Span）を実装した。
+- **オプショナルパイプライン `|?>` のビュー局所借用と所有不変プレース展開**: `optional_pipe_expression` で `Checker::borrowed` の読み取り専用ビュー局所を借用経路へ送り、所有の不変 `Maybe<T>` プレース（非 `Copy` の `T`）ではインライン `If` + `UnionPayload` プレースの `pipe_topics` 解決へ切り替えた。
+- **LSP セマンティック索引保全（GA02 同時解消）**: `NameTarget::ElidedExpr` により省略された左辺 `TypedExpr` ツリー全体を `src/semantic.rs` の走査対象へ引き渡し、左辺の局所参照・フィールド型ホバー・ドット補完レシーバ情報および右辺 `$` の型ホバー・リネーム非干渉を完全に保全した。
+

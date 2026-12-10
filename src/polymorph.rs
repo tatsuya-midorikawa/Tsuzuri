@@ -4194,6 +4194,14 @@ impl Checker<'_> {
             *ty = resolved;
             Ok(())
         })?;
+        for (_, target) in &mut self.name_uses {
+            if let NameTarget::ElidedExpr(elided) = target {
+                let _ = expression_types(elided, &mut |ty, _| {
+                    *ty = self.inference.resolve(ty);
+                    Ok(())
+                });
+            }
+        }
         walk(body, &mut |expression| {
             self.settle_temporary_borrows(expression)
         })?;

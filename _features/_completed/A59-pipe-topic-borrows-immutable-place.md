@@ -6,8 +6,8 @@
 | 優先度 | P2（`$` の主な用途である「最終引数以外の位置への流し込み」`s |> pad $ 10` で、左辺の非 `Copy` の変数が使えなくなる。同じ意味の `pad s 10` と、`$` を使わない `s |> len` では起きない。A57 の利用が広がる前に直す） |
 | 規模 | S（型検査の、`$` を含む段の束縛の 1 経路と、検査・文書。ラムダ式による捕捉の扱いが主な論点） |
 | 依存 | [A57](A57-optional-pipe-and-pipe-topic.md) |
-| 後続 | [GA02](../GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（場所の段のホバー）, [G99](../G99-generic-call-result-as-ref-argument-fails-with-e1003.md), [GA01](../GA01-lambda-body-starting-with-block-ends-at-closing-brace.md)（実装中に見つけた既存の動作） |
-| 関連 | [A56](A56-postfix-at-lookup-operators.md)（不変の場所の判定 `is_immutable_ref_chain` を使っている）, [A58](../A58-pipe-topic-borrows-immutable-place.md)（同じ規則を `|?>` と、より広い場所へ広げるチケット） |
+| 後続 | [GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（場所の段のホバー）, [G99](../G99-generic-call-result-as-ref-argument-fails-with-e1003.md), [GA01](../GA01-lambda-body-starting-with-block-ends-at-closing-brace.md)（実装中に見つけた既存の動作） |
+| 関連 | [A56](A56-postfix-at-lookup-operators.md)（不変の場所の判定 `is_immutable_ref_chain` を使っている）, [A58](A58-pipe-topic-borrows-immutable-place.md)（同じ規則を `|?>` と、より広い場所へ広げるチケット） |
 | 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 12 の A57 の完了報告で、仕様 3.1 のとおりの動作だが使い勝手の差が大きい点として報告し、利用者の判断で起票） |
 | 承認 | 済（2026-12-10。下の「仕様」の方式を利用者が選択） |
@@ -151,7 +151,7 @@ A57 は、`$` を含む段を `{ let $ = lhs; rhs }` と定めた。`lhs` が非
 - **停止条件の確認**: 変更の前のコンパイラ（1 つ下のコミット）と変更の後のコンパイラで、`build --emit llvm` の出力が、`rational`・`in_place_writes`・`conventions`・`vec_dotnet`・`array_fsharp`・`list_fsharp`、変更の前の `arena`、対象でない段を集めた探針（`Copy` の変数・フィールド・参照・固定長配列、値・呼び出し・ブロック・借用の左辺、`let mut` の変数とフィールド、排他参照の先、`$` なし、`|?>`、`do!`）のすべてで、native・wasm32 の `-O0`・`-O3` ともバイト単位で一致した。遮蔽の 2 例（`7`・`109`）は変わらない。
 - **検証コマンド**: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --test suite_ownership --test suite_frontend --test suite_types --test suite_tooling`（2,132 件が通過、3 件はスキップ）、`node tests/features.mjs target/debug/tsuzuri arena`（native・WebAssembly の `-O0`・`-O3`。変更の前のコンパイラでは `arena_pipe_topic_place` が `E1012` で失敗する）。新しい検査 3 件は、変更の前の型検査では失敗する。
 - **レビュー指摘の反映（2026-12-10）**: 独立レビュー（約 40 形の実行）は、誤った受理と、対象でない段の IR の変化を検出しなかった。指摘は、実態より狭い文面 5 件（破棄の時点、捕捉、段の結果、診断の位置、「1 回評価」の言い回し）、意味索引の欠陥 1 件（`@ensures` の結果の名前）、検査の不足であり、仕様 2・3、決定事項 D4、章ソースを改めた。型検査（`src/check/`）は変更していない（変更は `src/semantic.rs` だけなので、IR の比較はやり直していない）。追加した検査: `tests/arena.rs` `a59_place_stage_lifetimes_captures_results_and_spans`（借用を持つ値の `E1014` と回避の書き方、`tzroutine`・コンピュテーション式・コールバックの捕捉、段の結果のムーブ、`E1012`・`E1013` の位置、型変数と注釈なしのラムダ式の仮引数、排他参照の 3 つの持ち方）、`tests/lsp.rs` `index_links_an_ensures_result_that_a_pipe_topic_stands_for`、`tests/fixtures/arena/Main.tz` `arena_pipe_topic_lifetime`（`Rc` の参照カウント、`return` での破棄、借用を持つ値の回避の書き方）。反映の後の検証: 上の検証コマンドをすべて再実行した（`cargo nextest` は 2,134 件が通過、3 件はスキップ。`features.mjs arena` は 35 ケース）。`@ensures` の検査は、`src/semantic.rs` の修正が無いと束縛子だけを返して失敗する。
-- **既知の制限**: 左辺が `bag.label` のような連鎖の場所の段では、エディターのホバーが、`$` の上で根の変数（`bag: Bag`）を、左辺の最後のフィールド名の上で段の型を表示する（参照の検索と名前の変更は正しい）。変更の前は、どちらもフィールドの型を表示していた。直すには、意味索引が場所の段の左辺の型付きの式を受け取る経路か、`$` の複製の内側の節の項目を省く規則が要る。後者は、自動の参照外し（`Dereference(Local)` が同じ位置を持つ）のホバーと定義への移動を壊さない条件を決める必要があるので、このチケットでは行わず、[GA02](../GA02-pipe-topic-place-stage-hover-shows-root-variable.md) に回した。
+- **既知の制限**: 左辺が `bag.label` のような連鎖の場所の段では、エディターのホバーが、`$` の上で根の変数（`bag: Bag`）を、左辺の最後のフィールド名の上で段の型を表示する（参照の検索と名前の変更は正しい）。変更の前は、どちらもフィールドの型を表示していた。直すには、意味索引が場所の段の左辺の型付きの式を受け取る経路か、`$` の複製の内側の節の項目を省く規則が要る。後者は、自動の参照外し（`Dereference(Local)` が同じ位置を持つ）のホバーと定義への移動を壊さない条件を決める必要があるので、このチケットでは行わず、[GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md) に回した。
 
 ## A58 との関係
 
