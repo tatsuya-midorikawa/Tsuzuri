@@ -7,11 +7,11 @@
 | 規模 | S（`src/semantic.rs` の `index_function` の 1 か所と、検査） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [A58](_completed/A58-pipe-topic-borrows-immutable-place.md)（決定 D4 の、内側の節の長さ 0 の Span）, [GA02](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（受け入れ条件 3 と進め方 2）, [GA07](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)（同じ長さ 0 の Span に由来する診断の範囲） |
-| 状態 | todo |
+| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)（決定 D4 の、内側の節の長さ 0 の Span）, [GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（受け入れ条件 3 と進め方 2）, [GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)（同じ長さ 0 の Span に由来する診断の範囲） |
+| 状態 | done |
 | 起票 | 2026-12-11（バッチトレイン 13 の後の、統合後の `main` の検証レビューで発見。2 つの観点のレビューが独立に報告し、それぞれ反証の検証で再現した。A58・GA02 の変更に起因し、トレインのチケットの範囲外なので、分離して起票） |
-| 承認 | 要（`|?>` のペイロードの場所の段の `$` の移動先を、根の変数の宣言にするか、段の左辺にするか。`|>` の連鎖は、GA02 の進め方 2 のとおり根の変数の宣言である） |
-| 主な影響ファイル | `src/semantic.rs`, `tests/lsp.rs` |
+| 承認 | 要（`|?>` のペイロードの場所の段の `$` の移動先を、根の変数の宣言にするか、段の左辺にするか。`|>` の連鎖は、GA02 の進め方 2 のとおり根の変数の宣言である）→ 根の変数の宣言に決定（下の「決定」。2026-12-11、自律判断の委任による） |
+| 主な影響ファイル | `src/semantic.rs`, `tests/lsp.rs`, `docs/architecture/02-build-cache-and-platform.md` |
 
 ## 現状
 
@@ -55,9 +55,20 @@ def generic :: (ref 'a -> i64) -> 'a -> i64 = \g x -> x |> g (ref $)
 
 ## 受け入れ条件
 
-- [ ] 上の表の 4 つの位置で、定義への移動が、決めた移動先を返す。
-- [ ] `$` の上のホバー、参照の検索、名前の変更の結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
+- [x] 上の表の 4 つの位置で、定義への移動が、決めた移動先を返す。
+- [x] `$` の上のホバー、参照の検索、名前の変更の結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
 
 ## 対象外
 
 - 束縛の段の `$`（今のまま、左辺へ移動する）。
+
+## 決定（2026-12-11）
+
+- `|?>` のペイロードの場所の段の `$` も、`|>` の連鎖と同じく、場所の根の変数の宣言へ移動する（`m |?> pad $.label 13` の `$` は `let m` の `m`）。理由: (1) A58 の場所の段では、`$` は複製ではなく場所そのものなので、`|>` と `|?>` で移動先の規則を分ける理由が無い。(2) 単独の局所の `|>` の段（`s |> f $`）は既に宣言へ移動しており、同じ規則になる。(3) 段の左辺は同じ行に見えているが、宣言は離れた位置にあり、移動の価値がある。束縛の段の `$`（左辺へ移動）は変えない（対象外のとおり）。
+
+## 実装と検証（2026-12-11、バッチトレイン 15）
+
+- `src/semantic.rs`: `pipe_topic_root` を足し、`index_function` の項目の移動先（`target`）が無い節で、その節から「同じ Span の暗黙の節（`Dereference`・`Borrow`・`Rc.get`／`Arc.get` の `Call`）」と「その下の長さ 0 の Span の節」だけをたどって着く `Local` の宣言を移動先にする。`$` の複製（A58 D4）の最も外側の節がこれに当たり、書いた連鎖 `a.b` の節は、内側の節が自分の Span を持つので当たらない。ホバーの内容と優先度は変えない。
+- [GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) との関係: GA07 は内側の節の一部に `$` の Span を与える予定である。`pipe_topic_root` は、根の `Local` が長さ 0 の Span でも `$` の Span でも同じ移動先を返すので、GA07 の後もこの規則を戻す必要は無い。
+- `docs/architecture/02-build-cache-and-platform.md`: 場所の段の `$` のホバーと定義ジャンプの規則の 1 文を足した。
+- 検査: `tests/lsp.rs` の `ga06_pipe_topic_definition_from_place_stage_dollar`（表の 4 つの位置と、入れ子の連鎖 `outer.inner.label`、`ref Bag` の仮引数の `r.label`、入れ子の `|?>` の `$` の計 7 位置）。修正の前は `$ 20` で `null` を返して失敗し、修正の後に通過する。`cargo nextest run --locked --test suite_tooling` の既存の `a58_pipe_topic_hover_definition_and_rename`（ホバー・参照・名前の変更・補完）も通過する。
