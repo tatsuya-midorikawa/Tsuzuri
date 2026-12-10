@@ -179,7 +179,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A55 | [`Maybe` オプショナル連鎖（`?.`・`?[`）と `Arena` 宣言的循環構築ブロック（`Arena.cyclic`）](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md) | P1 | L | C24, A54 | done（2026-12-10。空白ゼロ隣接の後置オプショナル射影 `?.field`・オプショナル添字 `?[key]` および排他借用付き一括先行予約・格納の `Arena.cyclic` 構文糖衣を実装） |
 | A56 | [後置ルックアップ演算子（`key@[container]`・`key?@[container]`）](_completed/A56-postfix-at-lookup-operators.md) | P1 | M | C10, NC18, NC20, C24, A55 | done（2026-12-10。空白ゼロ隣接の後置ルックアップ `key@[container]`・`key?@[container]`（キー先行の評価、プレース代入・借用、`None` 短絡）を実装。評価順を保てない、副作用を伴う非単純コンテナへの書き込み・借用は `E1005`（`postfix_at_place_order`）） |
 | A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](_completed/A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | done（2026-12-10。`Maybe` 短絡パイプライン `\|?>`（自動平坦化・行頭継続）と、`\|>`・`\|?>` の右辺のトピック `$`（左辺の 1 回評価、入れ子の遮蔽。パイプ外は `E1005` `pipe_topic_outside_pipeline`）を実装） |
-| A58 | [パイプトピック `$` を使う段が、左辺の不変の場所をムーブせずに、その場所として扱う](A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | todo |
+| A58 | [パイプライン（`\|>` の `$` 段および `\|?>`）が、左辺の不変の場所をムーブせずにその場所として扱う](A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | todo |
 
 ### B. エラー処理・制御
 
