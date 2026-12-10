@@ -6,7 +6,7 @@
 | 優先度 | P3（`src/runtime/net.c` の Windows の分岐のうち、PR11 のロックなしの解決と、G80 の使用中の数（pin）の検査が、Windows では 1 回も実行されていない。Windows の CI が示すのは、コンパイルと、送受信の機能の経路までである） |
 | 規模 | S（`.github/workflows/vscode.yml` の Windows の step に `runtime` を足し、出た失敗を直す。sanitizer の build は Windows では外す） |
 | 依存 | [G80](G80-net-socket-resolve-then-use-race-on-concurrent-close.md), [PR11](../../_perfs/_completed/PR11-net-sync-io-fast-path.md) |
-| 後続 | [G83](../G83-net-poll-fallback-wait-not-woken-by-close.md)（Windows での確認） |
+| 後続 | [G83](G83-net-poll-fallback-wait-not-woken-by-close.md)（Windows での確認） |
 | 関連 | [G77](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) |
 | 状態 | done（2026-12-10。Windows 11 x64 の実機で、`runtime` のブロックが MSVC と MinGW の両方の toolchain で変更なしに通過することを確認し、`vscode.yml` の Windows の 2 つの step に `runtime` を追加した。末尾の「実装と検証（2026-12-10）」） |
 | 起票 | 2026-12-10（バッチトレイン 12 の G80 の独立レビューで指摘。ワークフローの変更は G80 の範囲の外なので、分離して起票） |

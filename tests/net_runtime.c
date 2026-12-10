@@ -746,6 +746,9 @@ int main(void) {
     int port;
     int64_t listener = listen_on_loopback(&port), client, server;
     pair_on(listener, port, &client, &server);
+    // The first wait in poll opens the channel that a close wakes such waits with (G83), which stays open: not a leak.
+    struct tz_net_buffer names;
+    assert(tsuzuri_net_accept(&names, listener, 1) == -TIMED_OUT && names.data == NULL);
     int64_t all[] = {client, server, listener};
     close_all(all, 3);
     // Wait until the descriptors have been steady for a while.
