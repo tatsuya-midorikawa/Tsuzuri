@@ -25,6 +25,11 @@ let compiler = join(root, "target/debug/tsuzuri");
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const nativeLibraries = process.platform === "win32" ? [] : ["-lm"];
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
+// G75: the calls of a trap in the IR text of `target`. For the Windows native target `llvm::windows_abi` rewrites
+// `call void @llvm.trap()` to `call void @tz.trap.fail(i32 0)`, and clang -O3 then drops the constant argument and
+// changes the calling convention (`tail call fastcc void @tz.trap.fail()`); every other target keeps the intrinsic.
+const trapCall = (target = "native") => target === "native" && process.platform === "win32"
+  ? /call [^\n]*@tz\.trap\.fail\(/g : /call void @llvm\.trap\(\)/g;
 const removeDirectory = (directory) => rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 const sanitizerKind = process.env.TSUZURI_TSAN === "1" ? "thread" : process.env.TSUZURI_ASAN === "1" ? "address" : null;
 const sanitizer = sanitizerKind ? [`-fsanitize=${sanitizerKind}`] : [];
@@ -4188,7 +4193,7 @@ const suites = {
             const body = ir.split("\n}\n").find((text) => text.includes(`define internal ${store ? "i8" : `i${bits}`} ${header}`)) ?? "";
             const slice = store ? "%arg2" : "%arg1";
             assert.match(body, new RegExp(`icmp uge i64 %v\\d+, ${bits / 8}\\n.*sub i64 %v\\d+, ${bits / 8}\\n.*icmp ule i64 %arg0, %v\\d+`), header);
-            assert.equal(body.match(/call void @llvm\.trap\(\)/g)?.length, 1, header);
+            assert.equal(body.match(trapCall())?.length, 1, header);
             assert.match(body, new RegExp(`getelementptr inbounds i8, ptr %v\\d+, i64 %arg0`), header);
             assert.ok(body.includes(`extractvalue %tz.array ${slice}, 1`), header);
             const access = store ? new RegExp(`store i${bits} %(arg1|v\\d+), ptr %v\\d+, align 1`, "g") : new RegExp(`load i${bits}, ptr %v\\d+, align 1`, "g");
@@ -4273,7 +4278,7 @@ const suites = {
           const body = ir.split("\n}\n").find((text) => text.includes(`define internal %"tz.union.Maybe.Maybe[i64]" ${header}`)) ?? "";
           assert.match(body, /load <16 x i8>, ptr %v\d+, align 1/, header);
           assert.match(body, /call i1 @llvm\.vector\.reduce\.or\.v16i1\(/, header);
-          assert.doesNotMatch(body, /@llvm\.trap|@tz\.(alloc|realloc|free)\(/, header);
+          assert.doesNotMatch(body, /@llvm\.trap|@tz\.(trap\.fail|alloc|realloc|free)\(/, header);
         }
       },
     };
@@ -6091,8 +6096,9 @@ function bytesChecks() {
       // The builtins become external so that their optimized bodies stay in the module.
       const external = join(directory, `bytes-${target}-external.ll`);
       writeFileSync(external, readFileSync(ir, "utf8").replace(/define internal (\S+ @tz\.builtin\.Bytes\.)/g, "define $1"));
+      // On Windows, Clang 21 writes the text to its standard output with CRLF (Clang 22 writes LF there).
       const optimized = execute(clang, ["-x", "ir", "-Wno-override-module", ...(target === "native" ? [] : [`--target=${target}`]),
-        "-O3", "-S", "-emit-llvm", external, "-o", "-"]).stdout;
+        "-O3", "-S", "-emit-llvm", external, "-o", "-"]).stdout.replaceAll("\r\n", "\n");
       assert.doesNotMatch(optimized, /call [^\n]*@tz\.builtin\.Bytes\./, `bytes ${target}: every call is inlined at -O3`);
       for (const [kind, name] of ["u16_le", "u16_be", "u32_le", "u32_be", "u64_le", "u64_be"].entries()) {
         const bits = widths[kind] * 8;
@@ -6103,7 +6109,7 @@ function bytesChecks() {
           assert.equal(body.match(access)?.length, 1, `${where}\n${body}`);
           assert.equal(body.match(/\b(load|store) /g)?.length, 1, `${where}: one memory access\n${body}`);
           assert.equal(body.match(new RegExp(`@llvm\\.bswap\\.i${bits}\\(`, "g"))?.length ?? 0, kind % 2, `${where}\n${body}`);
-          assert.equal(body.match(/call void @llvm\.trap\(\)/g)?.length, 1, `${where}\n${body}`);
+          assert.equal(body.match(trapCall(target))?.length, 1, `${where}\n${body}`);
         }
       }
     }
