@@ -326,6 +326,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "List chunks failed: $LASTEXITCODE" }
           node tests/features.mjs target/release/tsuzuri.exe map_set_chunks
           if ($LASTEXITCODE -ne 0) { throw "Map/Set chunks failed: $LASTEXITCODE" }
+      # G75: the IR checks of this suite count the trap call of each bounds check, which llvm::windows_abi writes as
+      # @tz.trap.fail for this target only, so no other host runs that pattern.
+      - name: Bytes bounds checks in the Windows IR (G75)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node tests/features.mjs target/release/tsuzuri.exe bytes
       - name: Last-use differential fuzz smoke
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/last_use_fuzz.mjs target/release/tsuzuri.exe 40 1 4
