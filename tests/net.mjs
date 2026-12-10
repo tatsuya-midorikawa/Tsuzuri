@@ -659,61 +659,104 @@ try {
         assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "echoes: 100\nread: TimedOut, others ran: true\nread across a close: closed\n", `${optimization} ${procs}`);
       }
     }
+    // A trap of the program says nothing (G87), so a call that fails names itself on the standard error before
+    // Result.get traps on it, or before the program goes on where it does not use the result: the side, the client's
+    // port (one number for both ends of a connection, 0 before there is one), the call, a count (the index of the
+    // connection for accept and connect, the round or the bytes so far for the others), and the error. A read that
+    // fails also says what a read that does not wait finds then: bytes, or the end of the stream (0 bytes), had
+    // arrived and the wait was not woken; error 0 (nothing to read) means that nothing arrived. A handler names its
+    // connection when it has closed it, so the output of a failed run tells a client that waits for a close that its
+    // handler has made from one whose handler still waits. A run that passes prints nothing but those 32 lines.
     const pr26Project = join(root, "pr26-keepalive");
     mkdirSync(pr26Project, { recursive: true });
-    writeFileSync(join(pr26Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    writeFileSync(join(pr26Project, "Main.tz"), `def pr26_note :: ref string -> own i64 -> ref string -> own i64 -> ref (Result<'a, Os.Error>) -> unit
+fn pr26_note side port call count result =
+    match result with
+    | Result.Ok _ -> ()
+    | Result.Error failure -> Debug.print (ref $"pr26: {side} port {port}: {call} {count}: error {failure.code} ({Net.error_kind failure})")
+
+def pr26_read_note :: ref string -> own i64 -> ref string -> own i64 -> own Net.TcpStream -> ref (Result<[ubyte], Os.Error>) -> unit
+fn pr26_read_note side port call count stream result =
+    pr26_note side port call count result
+    if Result.is_error result then
+        let mut found = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+        match Net.read_into stream (ref mut found[0..]) (Maybe.Some 0) with
+        | Result.Ok length -> Debug.print (ref $"pr26: {side} port {port}: a read without waiting finds {length} bytes")
+        | Result.Error failure -> Debug.print (ref $"pr26: {side} port {port}: a read without waiting fails with error {failure.code}")
+
+def main :: unit -> i32 = \\() ->
     let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
     let address = Net.local_addr listener
     let done: Channel<i64> = Channel.make 32
     tzroutine {
-        for _c in 0 ..< 32 do
+        for c in 0 ..< 32 do
             let! acc = Net.accept listener (Maybe.Some 5000)
+            pr26_note "server" 0 "accept" c (ref acc)
             let s = Result.get acc
             tzroutine {
+                let port = Net.port (Net.peer_addr s)
                 let mut total = 0
                 let mut alive = true
                 while alive do
                     let! chunk = Net.read s 4 (Maybe.Some 5000)
+                    pr26_read_note "server" port "read" total s (ref chunk)
                     match chunk with
                     | Result.Ok bytes ->
                         if bytes.length == 0 then
                             alive = false
                         else
                             total = total + bytes.length
-                            let! _w = Net.write s bytes (Maybe.Some 5000)
-                            ()
+                            let! w = Net.write s bytes (Maybe.Some 5000)
+                            pr26_note "server" port "write" total (ref w)
                     | Result.Error _ -> alive = false
-                let! _cl = Net.close s
-                ()
+                let! cl = Net.close s
+                pr26_note "server" port "close" total (ref cl)
+                Debug.print (ref $"pr26: server port {port}: closed after {total} bytes")
             }
         let! _cl = Net.close_listener listener
         ()
     }
-    for _i in 0 ..< 32 do
+    for i in 0 ..< 32 do
         let out = Channel.share done
         tzroutine {
             let! conn = Net.connect address (Maybe.Some 5000)
+            pr26_note "client" 0 "connect" i (ref conn)
             let s = Result.get conn
+            let port = Net.port (Net.stream_local_addr s)
             let mut echoed = 0
             // 2 pipelined 4-byte requests in one write + 10 Keep-Alive ping-pongs with timeout
             let pipe = Utf8String.to_bytes u8"12345678"
-            let! _w0 = Net.write s pipe (Maybe.Some 5000)
+            let! w0 = Net.write s pipe (Maybe.Some 5000)
+            pr26_note "client" port "pipelined write" 0 (ref w0)
             while echoed < 8 do
                 let! r0 = Net.read s 8 (Maybe.Some 5000)
+                pr26_read_note "client" port "pipelined read" echoed s (ref r0)
                 let b0 = Result.get r0
+                // The end of the stream here would be read again for ever: the handler gave up.
+                if b0.length == 0 then Debug.print (ref $"pr26: client port {port}: pipelined read {echoed}: end of the stream")
+                assert (b0.length > 0)
                 echoed = echoed + b0.length
             let ping = Utf8String.to_bytes u8"PING"
-            for _r in 0 ..< 10 do
-                let! _w = Net.write s ping (Maybe.Some 5000)
+            for r in 0 ..< 10 do
+                let! w = Net.write s ping (Maybe.Some 5000)
+                pr26_note "client" port "ping write" r (ref w)
                 let mut got = 0
                 while got < 4 do
                     let! rr = Net.read s 4 (Maybe.Some 5000)
-                    got = got + (Result.get rr).length
+                    pr26_read_note "client" port "ping read" r s (ref rr)
+                    let b = Result.get rr
+                    if b.length == 0 then Debug.print (ref $"pr26: client port {port}: ping read {r}: end of the stream")
+                    assert (b.length > 0)
+                    got = got + b.length
                 echoed = echoed + got
-            let! _sh = Net.shutdown s Net.Write
+            let! sh = Net.shutdown s Net.Write
+            pr26_note "client" port "shutdown" echoed (ref sh)
             let! eof = Net.read s 4 (Maybe.Some 5000)
-            assert ((Result.get eof).length == 0)
+            pr26_read_note "client" port "end read" echoed s (ref eof)
+            let last = Result.get eof
+            if last.length != 0 then Debug.print (ref $"pr26: client port {port}: end read {echoed}: {last.length} bytes, not the end of the stream")
+            assert (last.length == 0)
             let! _cl = Net.close s
             Channel.send out echoed
         }
@@ -725,12 +768,16 @@ try {
     do! IO.writeln $"keepalive-bytes: {sum}"
     0
 `);
+    // A failed run reports the build, the Ps and the netpoller, how the program ended (a trap is the signal SIGILL or
+    // SIGTRAP; on Windows a status), and the standard error with the names above.
+    const keepalive = (optimization, env) => {
+      const outcome = execute(build(pr26Project, optimization), [], { env: { ...process.env, ...env } }, false);
+      const report = `pr26 ${optimization} ${JSON.stringify(env)}: status ${outcome.status}, signal ${outcome.signal}\n${outcome.stdout}\n${outcome.stderr}`;
+      assert.equal(outcome.status, 0, report);
+      assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`, report);
+    };
     for (const optimization of optimizations) {
-      const kaExe = build(pr26Project, optimization);
-      for (const procs of ["1", "4"]) {
-        const outcome = execute(kaExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: procs } });
-        assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`, `pr26 ${optimization} ${procs}`);
-      }
+      for (const procs of ["1", "4"]) keepalive(optimization, { TSUZURI_MAXPROCS: procs });
     }
     // PR21: full socket matrix on tzroutines (TCP accept/connect/refused/backpressure-write/concurrent-close + UDP recv/send/timeout)
     // exercising Windows IOCP (AFD poll) and Linux io_uring + epoll fallback.
@@ -975,9 +1022,7 @@ try {
       const tzExe = build(project, "-O3");
       const outTz = execute(tzExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" } });
       assert.equal(outTz.stdout.replace(/\r\n/g, "\n"), "echoes: 100\nread: TimedOut, others ran: true\nread across a close: closed\n");
-      const kaExe = build(pr26Project, "-O3");
-      const outKa = execute(kaExe, [], { env: { ...process.env, TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" } });
-      assert.equal(outKa.stdout.replace(/\r\n/g, "\n"), `keepalive-bytes: ${32 * 48}\n`);
+      keepalive("-O3", { TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" });
     }
     console.log("Net tzroutines: an echo server with a tzroutine per connection and 100 clients, a read timeout, PR26 Keep-Alive/pipelined/half-close, and PR21 IOCP/io_uring matrix passed with 1 and 4 Ps at -O0 and -O3");
   }
