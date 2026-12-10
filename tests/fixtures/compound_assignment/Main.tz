@@ -40,6 +40,35 @@ fn evaluation_order =
     deref (pick_i64 (ref mut log) (ref mut x) 1) += { log_push (ref mut log) 2; 5 }
     log * 100 + x
 
+record Shelf { items: [i64] }
+record Pair { a: i64, b: i64 }
+record Money { cents: i64 }
+instance AddAssign<Money, Money> {
+    fn add_assign rhs target = target.cents += rhs.cents
+}
+
+// G86: the container behind a `let mut` reference is read before a key that redirects the reference.
+export def redirected_index_base :: i64
+fn redirected_index_base =
+    let mut xs = [1, 2, 3]
+    let mut ys = [4, 5, 6]
+    let mut r = ref mut xs
+    (deref r)[{ r = ref mut ys; 0 }] += 50
+    let mut h1 = Shelf { items: [1, 2, 3] }
+    let mut h2 = Shelf { items: [4, 5, 6] }
+    let mut rh = ref mut h1
+    rh.items[{ rh = ref mut h2; 1 }] += 70
+    let mut ps = [Pair { a: 1, b: 2 }]
+    let mut qs = [Pair { a: 5, b: 6 }]
+    let mut rp = ref mut ps
+    (deref rp)[{ rp = ref mut qs; 0 }].a += 50
+    let mut ms = [Money { cents: 1 }]
+    let mut ns = [Money { cents: 4 }]
+    let mut rm = ref mut ms
+    (deref rm)[{ rm = ref mut ns; 0 }] += Money { cents: 50 }
+    let left = ((xs[0] * 100 + ys[0]) * 100 + h1.items[1]) * 100 + h2.items[1]
+    (((left * 100 + ps[0].a) * 100 + qs[0].a) * 100 + ms[0].cents) * 100 + ns[0].cents
+
 export def tensor_in_place_and_fields :: own i64 -> i64 = \scale ->
     let mut t = Tensor.init [2, 3] (\i -> i + 1)
     let row = Tensor.of_array [3] [10, 20, 30]

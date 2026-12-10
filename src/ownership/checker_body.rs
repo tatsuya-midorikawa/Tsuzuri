@@ -1327,16 +1327,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     place_value = whole_stored;
                 }
                 if moving
-                    && self
-                        .active()
-                        .iter()
-                        .any(|id| !self.loans[*id].parents.is_disjoint(&place_value.loans))
+                    && let Some(diagnostic) = self.moved_while_reborrowed(&place_value, base.span)
                 {
-                    return Err(error(
-                        DiagnosticKind::MoveReborrowedExclusiveReference,
-                        "cannot move an exclusive reference while it is reborrowed",
-                        base.span,
-                    ));
+                    return Err(diagnostic);
                 }
             }
             for &field in overwritten {
@@ -1494,6 +1487,31 @@ impl<'a, 'run> Checker<'a, 'run> {
                 value.clear_loans();
             }
         }
+    }
+
+    /// The `E1014` of moving the exclusive reference `value` while an active loan reborrows it.
+    /// A reborrow with a help of its own (the pin of an index target, G86) passes the help on.
+    fn moved_while_reborrowed(&self, value: &Value, span: Span) -> Option<Diagnostic> {
+        let reborrows: Vec<_> = self
+            .active()
+            .into_iter()
+            .filter(|id| !self.loans[*id].parents.is_disjoint(&value.loans))
+            .collect();
+        if reborrows.is_empty() {
+            return None;
+        }
+        let diagnostic = error(
+            DiagnosticKind::MoveReborrowedExclusiveReference,
+            "cannot move an exclusive reference while it is reborrowed",
+            span,
+        );
+        let help = reborrows
+            .iter()
+            .find_map(|id| self.compound_guard_help.get(id));
+        Some(match help {
+            Some(help) => diagnostic.with_help(help.clone()),
+            None => diagnostic,
+        })
     }
 
     pub(in crate::ownership) fn active(&self) -> BTreeSet<usize> {
@@ -7007,16 +7025,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ));
                 }
                 if moving
-                    && self
-                        .active()
-                        .iter()
-                        .any(|id| !self.loans[*id].parents.is_disjoint(&value.loans))
+                    && let Some(diagnostic) = self.moved_while_reborrowed(&value, expression.span)
                 {
-                    return Err(error(
-                        DiagnosticKind::MoveReborrowedExclusiveReference,
-                        "cannot move an exclusive reference while it is reborrowed",
-                        expression.span,
-                    ));
+                    return Err(diagnostic);
                 }
             } else if usage == Use::Read {
                 value
@@ -7999,6 +8010,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.compound_guard_help
                         .entry(lid)
                         .or_insert_with(|| overlap_help.clone());
+                }
+            }
+            // G86: a conflict with the reborrow that pins an index target in front of its key.
+            if local.name.starts_with("$index.pin.") {
+                for lid in loan_mark..self.loans.len() {
+                    self.compound_guard_help.entry(lid).or_insert_with(|| {
+                        "the index target is fixed before its key, which assigns the reference that the target is read through or a value that holds it; compute the key into a 'let' first".to_owned()
+                    });
                 }
             }
             // A31: an immutable local bound to a reference that points at its loans' places.
