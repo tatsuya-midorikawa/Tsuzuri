@@ -4731,3 +4731,64 @@ def run :: i64 =
         );
     }
 }
+
+/// GA06: go-to-definition from the `$` of a place stage resolves to the declaration of the root
+/// variable of the place, for a field chain, a nested chain, a field through a `ref` parameter, a
+/// generic read parameter, and the payload place of `|?>` (a `Maybe`, an `Rc` inside one and a
+/// nested one). The `$` copy gives its inner nodes a zero-length span (A58 D4), so only its
+/// outermost node is under the cursor.
+#[test]
+fn ga06_pipe_topic_definition_from_place_stage_dollar() {
+    use serde_json::json;
+
+    let source = "\
+record Bag { label: string, count: i64 }
+record Outer { inner: Bag }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def len :: string -> i64 = \\s -> s.length
+def through :: ref Bag -> i64 = \\r -> r.label |> pad $ 40
+def run :: i64 =
+    let bag = Bag { label: \"world\", count: 3 }
+    let outer = Outer { inner: Bag { label: \"nested\", count: 5 } }
+    let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
+    let whole = Maybe.Some (Rc.new (Bag { label: \"cd\", count: 2 }))
+    let nested = Maybe.Some (Maybe.Some \"deep\")
+    let a = bag.label |> pad $ 20
+    let a_nested = outer.inner.label |> pad $ 25
+    let b = Maybe.default_value 0 (m |?> pad $.label 13)
+    let c = Maybe.default_value 0 (whole |?> $.count)
+    let d = Maybe.default_value 0 (nested |?> ($ |?> len))
+    a + a_nested + b + c + d + bag.count + outer.inner.count
+def generic :: (ref 'a -> i64) -> 'a -> i64 = \\g x -> x |> g (ref $)
+";
+    // (the `$` under the cursor, the declaration of the root variable, the name's length)
+    let cases = [
+        ("$ 20", "bag = Bag", 3),
+        ("$ 25", "outer = Outer", 5),
+        ("$ 40", "r -> r.label", 1),
+        ("$.label 13", "m = Maybe", 1),
+        ("$.count", "whole = Maybe", 5),
+        ("$ |?> len", "nested = Maybe", 6),
+        ("$)\n", "x -> x |>", 1),
+    ];
+    let responses = stepwise(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        cases
+            .iter()
+            .enumerate()
+            .map(|(id, (dollar, _, _))| {
+                json!({"id": id + 1, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, dollar, "utf-16")}})
+            })
+            .collect()
+    });
+    for ((dollar, declaration, length), response) in cases.iter().zip(&responses) {
+        let start = position(source, declaration, "utf-16");
+        let line = start["line"].as_u64().unwrap() as usize;
+        let character = start["character"].as_u64().unwrap() as usize;
+        assert_eq!(
+            response["result"]["range"],
+            range(line, character, character + length),
+            "definition from {dollar:?}: {response}"
+        );
+    }
+}

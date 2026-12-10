@@ -7,7 +7,7 @@
 | 規模 | S（`src/check/checker_expr.rs` の `rewrite_pipe_topic_tree` と、`src/semantic.rs` の索引の規則。10〜30 行の見込み） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [A58](_completed/A58-pipe-topic-borrows-immutable-place.md)（決定 D4）, [GA06](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md)（同じ長さ 0 の Span に由来する、定義への移動） |
+| 関連 | [A58](_completed/A58-pipe-topic-borrows-immutable-place.md)（決定 D4）, [GA06](_completed/GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md)（同じ長さ 0 の Span に由来する、定義への移動） |
 | 状態 | todo |
 | 起票 | 2026-12-11（バッチトレイン 13 の後の、統合後の `main` の検証レビューで発見。レビューと反証の検証の 2 回の独立した実行で再現した。A58 の変更に起因し、トレインのチケットの範囲外なので、分離して起票） |
 | 承認 | 不要（診断の範囲と注記を、`lhs` を直接書いた場合と同じにする） |
@@ -47,7 +47,7 @@ def f :: i64 =
 
 1. 上の A・B・C を検査として書く（`tests/arena.rs` で範囲と注記、`tests/lsp.rs` で公開される範囲）。
 2. `rewrite_pipe_topic_tree` で、所有権の検査が値として読む節と、借用を作る節（`Dereference` のオペランドの連鎖、`Rc.get`・`Arc.get` の `Call` と `Borrow`）に、`$` の Span を与える。
-3. 意味索引は、それらの節を、Span の長さ以外の方法でホバーから外す（GA02 のホバーの結果を保つ。`a58_pipe_topic_hover_definition_and_rename`）。[GA06](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) と同じ箇所なので、一緒に直す方がよい。
+3. 意味索引は、それらの節を、Span の長さ以外の方法でホバーから外す（GA02 のホバーの結果を保つ。`a58_pipe_topic_hover_definition_and_rename`）。[GA06](_completed/GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) と同じ箇所なので、一緒に直す方がよい。
 
 ## 受け入れ条件
 
