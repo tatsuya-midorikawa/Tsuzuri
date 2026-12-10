@@ -394,3 +394,53 @@ fn file_buffer_io_declares_direct_runtime_primitives_and_preserves_borrow_safety
     .expect_err("File.write_slice must be rejected in pure def");
     assert_eq!(impure_write.code, "E1029", "{}", impure_write.message);
 }
+
+/// G79: a `File.close` of a handle that another call is using does not hand its descriptor number (Windows: its
+/// `HANDLE` value) to a file opened meanwhile. `tests/os_runtime.c` compiles `src/runtime/os.c` with the system's
+/// read and write replaced, so that the close and the open happen between the resolution of the handle and the
+/// system call, and then lets two threads meet by chance.
+#[test]
+fn a_close_during_a_read_or_write_does_not_reach_another_file() {
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-os-runtime-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let executable = root.join(format!("os-runtime{}", std::env::consts::EXE_SUFFIX));
+    let built = Command::new(&clang)
+        .args(["-Wall", "-Wextra", "-O1", "-g"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/os_runtime.c"))
+        .arg(if cfg!(windows) {
+            "-lbcrypt"
+        } else {
+            "-pthread"
+        })
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&executable).arg(&root).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim_end(),
+        "os_runtime: passed"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
