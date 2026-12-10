@@ -615,6 +615,73 @@ fn windows_outputs_protect_hardlinks_and_replace_existing_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// G94: the UCRT declares `getenv` and `strcat` deprecated unless `_CRT_SECURE_NO_WARNINGS` precedes its first header.
+/// Before the fix (MSVC 14.44, SDK 10.0.26100, clang 22), the scheduler after net.c warned 6 times (cpu.c and
+/// tzroutine.c), cpu.c after net.c once, and gpu.c twice, in `build` and in the separate compile of `test`.
+#[cfg(windows)]
+#[test]
+fn windows_runtime_builds_without_crt_deprecation_warnings() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-g94-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bind = "    let! bound = Net.bind (Maybe.get (Net.parse_address (ref \"127.0.0.1:0\")))\n    let listener = Result.get bound\n";
+    let net_tzroutine = format!(
+        "def main :: unit -> i32 = \\() ->\n{bind}    let results: Channel<i64> = Channel.make 0\n    let out = Channel.share results\n    tzroutine {{\n        let! _closed = Net.close_listener listener\n        let _sent = Channel.send out 42\n    }}\n    match Channel.recv results with\n    | Maybe.Some value -> if value == 42 then 0 else 1\n    | Maybe.None -> 2\n"
+    );
+    let net = format!(
+        "def main :: unit -> i32 = \\() ->\n{bind}    let! _closed = Net.close_listener listener\n    0\n"
+    );
+    // Both the program and its test reach Gpu: `build` leaves the test out.
+    let gpu = "def square :: f32 -> f32\nfn square value = value * value + value\n\ndef mapped :: unit -> i64 = \\() ->\n    match Gpu.request Gpu.WebGpu with\n    | Result.Ok device ->\n        let values: [f32] = [1.0f32]\n        let _mapped = Gpu.map (ref device) square (Gpu.from_array (ref device) (ref values))\n        1\n    | Result.Error _ -> 0\n\ntest \"webgpu\" =\n    let _count = mapped ()\n    ()\n\nmapped ()\n".to_owned();
+    for (name, source) in [("net_tzroutine", net_tzroutine), ("net", net), ("gpu", gpu)] {
+        let project = root.join(name);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Main.tz"), source).unwrap();
+        let output = root.join(format!("{name}.exe"));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                project.to_str().unwrap(),
+                "--no-cache",
+                "-O0",
+                "-o",
+            ])
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{name}: {stderr}");
+        assert!(!stderr.contains("warning"), "{name}: {stderr}");
+    }
+    // `test` compiles each part of the runtime alone, gpu.c with no other part before it. An empty
+    // TSUZURI_WEBGPU_LIBRARY keeps the run on the `Unavailable` arm: with wgpu-native and an adapter, the strict
+    // `Gpu.map` of `f32` would trap.
+    let tested = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["test", root.join("gpu").to_str().unwrap()])
+        .env("TSUZURI_CACHE_DIR", root.join("cache"))
+        .env("TSUZURI_WEBGPU_LIBRARY", "")
+        .output()
+        .unwrap();
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&tested.stdout),
+        String::from_utf8_lossy(&tested.stderr)
+    );
+    assert!(tested.status.success(), "{output}");
+    assert!(!output.contains("warning"), "{output}");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn cross_links_the_os_runtime_with_microsoft_sdk_when_requested() {
     let Some(sdk) = std::env::var_os("TSUZURI_WINDOWS_SDK") else {

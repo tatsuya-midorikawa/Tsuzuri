@@ -2298,6 +2298,11 @@ fn native_ir_cpu_args(
 /// holds the scheduler.
 const TZROUTINE_FEATURES: &str = "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n";
 
+/// The macro that keeps the UCRT from declaring `getenv` and `strcat` deprecated (G94), for the head of a Windows
+/// runtime unit: the UCRT reads it at its first header, and cpu.c, gpu.c and tzroutine-windows.h, which define it, can
+/// follow a part that includes a CRT header first (os.c, net.c, trap.c, io.c, arguments.c).
+const WINDOWS_CRT_FEATURES: &str = "#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)\n#define _CRT_SECURE_NO_WARNINGS\n#endif\n";
+
 /// The tzroutine runtime built for `--wasm-feature jspi` (TZ09, `TZR_JSPI`), with its WebAssembly
 /// half inlined: the temporary directory has no `tzroutine-jspi.h` for a quoted include.
 pub(crate) fn tzroutine_jspi_source() -> String {
@@ -5348,12 +5353,13 @@ fn build_complete_keyed(
             } else {
                 String::new()
             };
+            let net_part = net_runtime && options.target == Target::Native;
             let mut source = format!(
                 "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 // The feature macros of os.c and net.c are the same and must precede every include, so
                 // they come first.
                 os_source,
-                if net_runtime && options.target == Target::Native {
+                if net_part {
                     include_str!("runtime/net.c")
                 } else {
                     ""
@@ -5394,6 +5400,17 @@ fn build_complete_keyed(
             if main_thread_runtime {
                 source.push('\n');
                 source.push_str(MAIN_THREAD_RUNTIME);
+            }
+            // G94: the UCRT's macro goes before every include of a Windows unit too. A unit of cpu.c and io.c alone
+            // begins with cpu.c, which defines it, and keeps the text of the bundle's prebuilt objects.
+            let other_parts = !os_source.is_empty()
+                || net_part
+                || !gpu_source.is_empty()
+                || trap_runtime
+                || !arguments_source.is_empty()
+                || tzroutine_runtime;
+            if platform.windows() && other_parts {
+                source.insert_str(0, WINDOWS_CRT_FEATURES);
             }
             fs::write(&runtime_source, &source)
                 .map_err(|error| io_error("write C runtime", &runtime_source, error))?;
