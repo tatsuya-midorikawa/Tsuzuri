@@ -7,7 +7,7 @@
 | 規模 | S（型検査の `$` 段・`|?>` 段の場所束縛経路、セマンティック索引の左辺参照保持、検査・文書） |
 | 依存 | [A57](_completed/A57-optional-pipe-and-pipe-topic.md) |
 | 後続 | – |
-| 関連 | [A55](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md)（`?.`・`build_maybe_match_of`）、[A56](_completed/A56-postfix-at-lookup-operators.md)（`is_immutable_ref_chain` は `is_simple_index_place` 専用のため変更しない） |
+| 関連 | [A55](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md)（`?.`・`build_maybe_match_of`）、[A56](_completed/A56-postfix-at-lookup-operators.md)（`is_immutable_ref_chain` は `is_simple_index_place` 専用のため変更しない）、[A59](_completed/A59-pipe-topic-borrows-immutable-place.md)（バッチトレイン 13 で、仕様 1 の一部と仕様 3 を実装済み。下の「現状」の表は `43e63ccd` の時点であり、実装済みの範囲・未実装の範囲・方式の違いは A59 の「A58 との関係」にある）、[GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（A59 が残した、決定 D4 のホバーの差） |
 | 状態 | todo |
 | 起票 | 2026-12-10（バッチトレイン 12 の A57 完了報告で使い勝手の差として起票し、`|?>` の不変場所・借用ビューの対称性も合わせて確定） |
 | 承認 | 済（2026-12-10） |

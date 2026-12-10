@@ -6,7 +6,7 @@
 | 優先度 | P2（文書の評価順序「ベース、次にキー」に反して、キーの式が参照を付け替えると、付け替えた先のコンテナを更新する。単純代入 `t[k] = e` は同じ式で付け替える前のコンテナに書くので、`=` と `op=` で書き込み先が食い違う。メモリー安全性は破れない） |
 | 規模 | S（複合代入のベースの巻き上げの判定を、付け替えできる参照の `deref` で「単純」としない形にする） |
 | 依存 | – |
-| 後続 | – |
+| 後続 | [G88](../G88-exclusive-reborrow-through-record-field-not-tracked.md), [G89](../G89-compound-assign-key-evaluates-without-shared-guard-on-base.md), [G90](../G90-compound-assign-rhs-or-later-key-changes-earlier-index.md), [G91](../G91-compound-assign-through-record-held-reference-moves-the-reference.md)（実装とレビューで見つけた既存の動作と、残した形） |
 | 関連 | [A56](A56-postfix-at-lookup-operators.md)（独立レビューで発見。A56 は `key@[container]` の同じ形を `E1005` で拒否する） |
 | 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 12 の A56 の独立レビューで発見。角括弧の経路は A56 が変えていない既存の動作なので、分離して起票） |
