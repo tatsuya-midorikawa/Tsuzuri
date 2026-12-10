@@ -454,6 +454,13 @@ jobs:
           node tests/wasm_simd.mjs target/release/tsuzuri
           TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/release/tsuzuri bytes bytes_search bytes_ascii byte_writer vec_extend_words string_library
           TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/release/tsuzuri vec bytes bytes_search simd
+      # G96: POSIX OS API, --allocator counting, WASI preview1, and ASan+UBSan on Linux Arm64 without adding macOS runner minutes (G65).
+      - name: OS API and WASI preview1 on Linux Arm64 (E08, E24, E27, G96)
+        if: ${{ !cancelled() && matrix.host == 'linux-arm64' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
+        run: |
+          export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
+          export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
+          node tests/os.mjs target/release/tsuzuri
       - name: Last-use differential fuzz smoke
         if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |

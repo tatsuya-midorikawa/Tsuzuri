@@ -145,6 +145,8 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
   const wasm64Suites = new Set();
   let hasWasmSimdScript = false;
   let hasWasmHeap64 = false;
+  let hasPosixOsSuite = false;
+  let hasWindowsOsSuite = false;
 
   for (const [workflowName, rawSource] of Object.entries(workflows)) {
     const source = rawSource.replaceAll('\r\n', '\n');
@@ -198,6 +200,16 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
             }
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_simd\.mjs(?:\s|$)/.test(segment)) hasWasmSimdScript = true;
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_heap\.mjs\s+wasm64(?:\s|$)/.test(segment)) hasWasmHeap64 = true;
+            if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/os\.mjs(?:\s|$)/.test(segment)) {
+              if (workflowName === 'windows.yml') {
+                hasWindowsOsSuite = true;
+              } else if (workflowName === 'ci.yml') {
+                const active = activeSlicesForCondition(stepIf, jobSlices);
+                if (active.ok && (jobSlices.length === 0 || active.slices.length > 0)) {
+                  hasPosixOsSuite = true;
+                }
+              }
+            }
             const invoke = /^((?:[A-Z0-9_]+=\S+\s+)*)node\s+tests\/features\.mjs(?:\s+(.*))?$/.exec(segment);
             if (!invoke) continue;
             const inlineEnv = {};
@@ -268,6 +280,12 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
   if (!hasWasmHeap64 || wasm64Suites.size === 0) {
     errors.push('CI workflows lack wasm64 execution (tests/wasm_heap.mjs wasm64 and TSUZURI_TEST_WASM_TARGET=wasm64)');
   }
+  if ('ci.yml' in workflows && !hasPosixOsSuite) {
+    errors.push('ci.yml lacks POSIX/WASI tests/os.mjs execution');
+  }
+  if ('windows.yml' in workflows && !hasWindowsOsSuite) {
+    errors.push('windows.yml lacks Windows tests/os.mjs execution');
+  }
   return {
     ok: errors.length === 0,
     errors,
@@ -337,6 +355,7 @@ jobs:
           TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri alpha
           node tests/wasm_heap.mjs wasm64
           TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri beta
+          node tests/os.mjs target/debug/tsuzuri
 `;
 assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi } }).ok);
 
@@ -375,4 +394,13 @@ assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.
 const noWasmHeap64Ci = validSampleCi.replace('node tests/wasm_heap.mjs wasm64\n', '');
 assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noWasmHeap64Ci } }).ok, false);
 
-console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, and wasm64 are covered in CI');
+const noPosixOsCi = validSampleCi.replace('          node tests/os.mjs target/debug/tsuzuri\n', '');
+const windowsOnlyWorkflow = `name: windows\njobs:\n  gate:\n    steps:\n      - name: win os\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
+const windowsOnlyOsResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noPosixOsCi, 'windows.yml': windowsOnlyWorkflow } });
+assert.equal(windowsOnlyOsResult.ok, false);
+assert.ok(windowsOnlyOsResult.errors.includes('ci.yml lacks POSIX/WASI tests/os.mjs execution'), windowsOnlyOsResult.errors.join('\n'));
+
+const deadSliceOsCi = `${noPosixOsCi}      - name: os dead slice\n        if: matrix.slice == 9\n        run: node tests/os.mjs target/debug/tsuzuri\n`;
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': deadSliceOsCi } }).ok, false);
+
+console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, and tests/os.mjs are covered in CI');
