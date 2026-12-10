@@ -430,7 +430,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G91 | [レコードが持つ排他参照越しの複合代入 `(deref h.items)[k] op= e` が、参照をレコードからムーブする](G91-compound-assign-through-record-held-reference-moves-the-reference.md) | P2 | S | G86 | todo |
 | G92 | [Linux の io_uring の netpoller に、発生条件が今は無い潜在的な欠陥が 3 つある](G92-io-uring-netpoller-latent-defects.md) | P3 | S | – | todo |
 | G93 | [`tests/net.mjs` の `execute` が、子プロセスの時間切れのときに標準出力と標準エラーを報告しない](G93-net-harness-timeout-drops-stderr.md) | P3 | S | – | todo |
-| G94 | [Windows の MSVC の SDK で、`tsuzuri build` がランタイムの `getenv`・`strcat` に非推奨の警告を出す](G94-windows-msvc-runtime-deprecated-declarations-warnings.md) | P3 | S | – | todo |
+| G94 | [Windows の MSVC の SDK で、`tsuzuri build` がランタイムの `getenv`・`strcat` に非推奨の警告を出す](_completed/G94-windows-msvc-runtime-deprecated-declarations-warnings.md) | P3 | S | – | done（2026-12-11。`driver.rs` が Windows のランタイムの単位の先頭に `_CRT_SECURE_NO_WARNINGS` の定義を置き、`tsuzuri test` が単独でコンパイルする `gpu.c` も自身の先頭で定義する。警告の箇所は `cpu.c` の 1 件と `tzroutine.c` の 5 件、WebGPU の `gpu.c` の 2 件。`tests/windows.rs` に回帰検査） |
 | G95 | [tzroutine の節の netpoller の説明が、PR21・PR26 より前の実装（epoll・`WSAPoll` のスレッド）のままである](G95-netpoller-backend-description-outdated.md) | P3 | S | – | todo |
 | G96 | [`tests/os.mjs` の POSIX と WASI の部分を、どのワークフローも実行していない](G96-os-suite-posix-and-wasi-not-run-in-ci.md) | P3 | S | – | todo |
 | G97 | [`File.close` が、読み取りが終わらない通常ファイル（`/proc/kmsg`、応答しない NFS など）で、戻らないことがある](G97-file-close-waits-forever-behind-unending-regular-file-read.md) | P3 | S | G82 | todo |
@@ -438,13 +438,14 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G99 | [借用の仮引数（`Debug.print` など）の実引数に、総称関数の呼び出しを直接書くと `E1003` になる](G99-generic-call-result-as-ref-argument-fails-with-e1003.md) | P2 | S | – | todo |
 | GA01 | [ラムダ式の本体がブロック `{ … }` で始まると、本体が `}` で終わり、続く演算子が本体に入らない](GA01-lambda-body-starting-with-block-ends-at-closing-brace.md) | P2 | S | – | todo |
 | GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | done（2026-12-10。A58 の決定 D4 実装で `$` 自身の型ホバー・左辺フィールド型ホバー・ドット補完レシーバ保持を一括解消） |
-| GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | todo |
+| GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](_completed/GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | done（2026-12-11。`tests/bounds_checks.rs` の `optimized_symbols` と `tests/inline_attributes.rs` の `function_body` の入力で、clang の `-S` の出力ファイルの CRLF を LF に正規化する。照合は LF 前提のまま緩めない。clang 21.1.8・22.1.8 の両方で `bounds_checks` の 22 件が通過） |
 | GA04 | [2 つの検査が、実行のたびに `target/scratch/<名前>-<プロセス ID>` を残す](GA04-tests-leave-per-process-scratch-directories.md) | P3 | S | – | todo |
 | GA05 | [`\|?>` のペイロードの場所の段で、`$` を通した組み込みの複合代入と `key@[$]` が拒否される](GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md) | P2 | S | – | todo |
-| GA06 | [場所の段の `$` からの定義への移動が、場所が単独の局所でないとき、何も返さない](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) | P3 | S | – | todo |
+| GA06 | [場所の段の `$` からの定義への移動が、場所が単独の局所でないとき、何も返さない](_completed/GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) | P3 | S | – | done（2026-12-11。検査器が挿入した同じ Span の節と、その下の長さ 0 の Span の節だけをたどって局所に達すると、`$` の定義への移動の行き先を場所の根の変数の宣言にする。`\|?>` のペイロードの場所の段の `$` も同じ規則） |
 | GA07 | [`$` の複製の内側の節の長さ 0 の Span で、診断の範囲が空になり、`value borrowed here` の注記が落ちる](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) | P3 | S | – | todo |
-| GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | todo |
+| GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](_completed/GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | done（2026-12-11。検査器が被演算子と同じ Span で挿入する `Dereference` と `Rc.get`・`Arc.get` の呼び出しの項目の優先度を下げ、ホバーはその位置に書いた式の型を表示する。`.` の補完の受け手は変えない。現状 (3) は原因が別なので GA10 に分離） |
 | GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | todo |
+| GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
