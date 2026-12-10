@@ -220,7 +220,7 @@ pub(super) fn validate(
         Expr::Borrow(value, false, _) if matches!(value.kind, Expr::Slice { .. }) => {
             validate(value, const_names)
         }
-        Expr::Index(value, index) => {
+        Expr::Index(value, index) | Expr::PostfixAt(index, value) => {
             validate(value, const_names)?;
             validate_bound(index, const_names)
         }

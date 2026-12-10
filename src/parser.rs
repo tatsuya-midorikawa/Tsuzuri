@@ -5821,6 +5821,7 @@ impl Parser<'_> {
             if self.at(&TokenKind::Dot)
                 || self.turbofish_ahead()
                 || self.optional_chain_ahead(left.span.end)
+                || self.postfix_at_ahead(left.span.end)
                 || (matches!(
                     self.current().kind,
                     TokenKind::LeftParen | TokenKind::LeftBracket
@@ -6010,6 +6011,33 @@ impl Parser<'_> {
         )
     }
 
+    /// A56: a `()` or tuple argument that `@[` or `?@[` follows takes that lookup and the
+    /// suffixes behind it; without one it is returned as it is.
+    fn key_argument_suffixes(
+        &mut self,
+        mut argument: Expr,
+        stop_at_newline: bool,
+    ) -> Result<Expr, Diagnostic> {
+        if !(self.postfix_at_ahead(argument.span.end)
+            || self.optional_postfix_at_ahead(argument.span.end))
+        {
+            return Ok(argument);
+        }
+        while !(stop_at_newline && self.newline_before_current())
+            && (self.at(&TokenKind::Dot)
+                || self.turbofish_ahead()
+                || self.optional_chain_ahead(argument.span.end)
+                || self.postfix_at_ahead(argument.span.end)
+                || (matches!(
+                    self.current().kind,
+                    TokenKind::LeftParen | TokenKind::LeftBracket
+                ) && self.previous_end == self.current().span.start))
+        {
+            argument = self.postfix(argument)?;
+        }
+        Ok(argument)
+    }
+
     fn application(
         &mut self,
         left: Expr,
@@ -6023,11 +6051,13 @@ impl Parser<'_> {
                 if self.at(&TokenKind::LeftParen) {
                     let start = self.take().span;
                     if self.eat(&TokenKind::RightParen) {
-                        arguments.push(self.make(
+                        let argument = self.make(
                             ExprKind::Unit,
                             start.through(self.tokens[self.position - 1].span),
                             1,
-                        )?);
+                        )?;
+                        // A56: `()` as a key takes its own `@[...]`, as in `f ()@[g]`.
+                        arguments.push(self.key_argument_suffixes(argument, stop_at_newline)?);
                     } else {
                         let outer = self.stop_at_arm;
                         let outer_arrow = self.stop_at_arrow;
@@ -6043,6 +6073,7 @@ impl Parser<'_> {
                                 && (self.at(&TokenKind::Dot)
                                     || self.turbofish_ahead()
                                     || self.optional_chain_ahead(argument.span.end)
+                                    || self.postfix_at_ahead(argument.span.end)
                                     || (matches!(
                                         self.current().kind,
                                         TokenKind::LeftParen | TokenKind::LeftBracket
@@ -6055,7 +6086,10 @@ impl Parser<'_> {
                             let span = start.through(self.tokens[self.position - 1].span);
                             let depth =
                                 grouped.iter().map(|value| value.depth).max().unwrap_or(0) + 1;
-                            arguments.push(self.make(ExprKind::Tuple(grouped), span, depth)?);
+                            let argument = self.make(ExprKind::Tuple(grouped), span, depth)?;
+                            // A56: a tuple of keys takes its own `@[...]`, as in
+                            // `f (h1, h2)@[g]`; its other suffixes keep their parse.
+                            arguments.push(self.key_argument_suffixes(argument, stop_at_newline)?);
                         }
                     }
                 } else {
@@ -6258,8 +6292,49 @@ impl Parser<'_> {
             TokenKind::Dot => self.tokens.get(self.position + 2).is_some_and(|member| {
                 member.span.start == next.span.end && Self::is_dot_member(&member.kind)
             }),
+            TokenKind::At => self.tokens.get(self.position + 2).is_some_and(|open| {
+                open.span.start == next.span.end && open.kind == TokenKind::LeftBracket
+            }),
             _ => false,
         }
+    }
+
+    /// A56: `@[` directly after an expression, with no space on either side of the `@`. An
+    /// attribute (`@checked (...)` on the next line) never touches the expression before it.
+    fn postfix_at_ahead(&self, left_end: usize) -> bool {
+        let at = self.current();
+        at.kind == TokenKind::At
+            && at.span.start == left_end
+            && self.tokens.get(self.position + 1).is_some_and(|open| {
+                open.kind == TokenKind::LeftBracket && open.span.start == at.span.end
+            })
+    }
+
+    /// A56: `?@[` directly after an expression.
+    fn optional_postfix_at_ahead(&self, left_end: usize) -> bool {
+        self.optional_chain_ahead(left_end)
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|at| at.kind == TokenKind::At)
+    }
+
+    /// The container of `key@[container]` or `key?@[container]`, after the `@`.
+    fn postfix_at_container(&mut self, form: &str) -> Result<(Expr, Span), Diagnostic> {
+        let open = self.expect(&TokenKind::LeftBracket, "'[' after '@'")?.span;
+        let outer = self.enter_delimited();
+        let items = self.expressions(TokenKind::RightBracket);
+        self.leave_delimited(outer);
+        let mut items = items?;
+        let end = self.tokens[self.position - 1].span;
+        if items.len() != 1 {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExpectedExpression,
+                format!("expected a container expression inside '{form}[...]'"),
+                open.through(end),
+            ));
+        }
+        Ok((items.pop().unwrap(), end))
     }
 
     fn postfix(&mut self, left: Expr) -> Result<Expr, Diagnostic> {
@@ -6270,6 +6345,16 @@ impl Parser<'_> {
                     let span = left.span.through(field.span);
                     let depth = left.depth + 1;
                     return self.make(ExprKind::OptionalField(Box::new(left), field), span, depth);
+                }
+                if self.eat(&TokenKind::At) {
+                    let (container, end) = self.postfix_at_container("?@")?;
+                    let span = left.span.through(end);
+                    let depth = left.depth.max(container.depth) + 1;
+                    return self.make(
+                        ExprKind::OptionalPostfixAt(Box::new(left), Box::new(container)),
+                        span,
+                        depth,
+                    );
                 }
                 let open = self
                     .expect(&TokenKind::LeftBracket, "'[' or '.' after '?'")?
@@ -6340,6 +6425,16 @@ impl Parser<'_> {
                 self.make(ExprKind::Field(Box::new(left), field), span, depth)
             }
             TokenKind::LeftBracket => self.index_or_slice(left),
+            TokenKind::At => {
+                let (container, end) = self.postfix_at_container("@")?;
+                let span = left.span.through(end);
+                let depth = left.depth.max(container.depth) + 1;
+                self.make(
+                    ExprKind::PostfixAt(Box::new(left), Box::new(container)),
+                    span,
+                    depth,
+                )
+            }
             _ => unreachable!("postfix operators are checked by expression"),
         }
     }

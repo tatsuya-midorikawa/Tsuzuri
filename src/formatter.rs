@@ -475,6 +475,8 @@ struct Hints {
     first_type_params: BTreeSet<usize>,
     turbofish: BTreeSet<usize>,
     optional_chains: BTreeSet<usize>,
+    /// A56: the start of the `@` of `key@[container]` and `key?@[container]`.
+    postfix_ats: BTreeSet<usize>,
     types: Vec<Span>,
     const_exprs: Vec<Span>,
     ends: BTreeMap<usize, usize>,
@@ -907,6 +909,8 @@ fn spacing(
     }
     if (current.kind == Question && hints.optional_chains.contains(&current.span.start))
         || (previous.kind == Question && hints.optional_chains.contains(&previous.span.start))
+        || (current.kind == At && hints.postfix_ats.contains(&current.span.start))
+        || (previous.kind == At && hints.postfix_ats.contains(&previous.span.start))
     {
         return "";
     }
@@ -1342,6 +1346,17 @@ impl Canonical {
                 self.hints.optional_chains.insert(value.span.end);
                 self.expression(value);
                 self.expression(key);
+            }
+            PostfixAt(key, container) => {
+                self.hints.postfix_ats.insert(key.span.end);
+                self.expression(key);
+                self.expression(container);
+            }
+            OptionalPostfixAt(key, container) => {
+                self.hints.optional_chains.insert(key.span.end);
+                self.hints.postfix_ats.insert(key.span.end + 1);
+                self.expression(key);
+                self.expression(container);
             }
             ArenaCyclic(cyclic) => {
                 self.expression(&mut cyclic.arena);

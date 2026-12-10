@@ -306,6 +306,7 @@ impl Parser<'_> {
             ExprKind::Field(base, _)
             | ExprKind::TypeApply(base, _)
             | ExprKind::Index(base, _)
+            | ExprKind::PostfixAt(base, _)
             | ExprKind::Slice { value: base, .. }
             | ExprKind::MultiIndex {
                 value: base,
@@ -359,6 +360,7 @@ fn is_place_path(expression: &Expr) -> bool {
         ExprKind::Name(_) => true,
         ExprKind::Field(place, _)
         | ExprKind::Index(place, _)
+        | ExprKind::PostfixAt(_, place)
         | ExprKind::Dereference(place, _)
         | ExprKind::Slice { value: place, .. }
         | ExprKind::MultiIndex { value: place, .. } => is_place_path(place),

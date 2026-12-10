@@ -660,3 +660,25 @@ fn a55_typed_holes_coexist_with_optional_chaining() {
         one("record Boxed { v: i64 }\ndef f :: Boxed -> i64 = \\b -> (?).v\nf (Boxed { v: 7 })\n");
     assert_eq!(parens_field.code, "E1030");
 }
+
+#[test]
+fn a56_typed_holes_and_attributes_coexist_with_postfix_at() {
+    // A hole stays a hole next to the new operators, as a key and as a container.
+    let key = one("let xs = [1, 2, 3]\nlet y: i64 = ?@[xs]\ny\n");
+    assert_eq!(key.code, "E1030");
+    let optional_key = one("let xs = [1, 2, 3]\nMaybe.default_value 0 (?pick?@[xs])\n");
+    assert_eq!(optional_key.code, "E1030");
+    assert!(
+        optional_key.message.contains("'?pick'"),
+        "{}",
+        optional_key.message
+    );
+    let container = one("let y: i64 = 0@[?]\ny\n");
+    assert_eq!(container.code, "E1030");
+    let call_arg = one("def id :: i64 -> i64 = \\x -> x\ndef f :: i64 = id ?\nf\n");
+    assert_eq!(call_arg.code, "E1030");
+
+    // `?` followed by a space is a hole argument, not the start of `?@[`.
+    let spaced = one("def id :: i64 -> i64 = \\x -> x\nlet xs = [1]\nid ? @[xs]\n");
+    assert_eq!(spaced.code, "E0002");
+}

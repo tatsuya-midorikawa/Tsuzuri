@@ -1186,3 +1186,25 @@ fn a55_formats_optional_chaining_and_arena_cyclic_idempotently() {
         );
     }
 }
+
+#[test]
+fn a56_formats_postfix_at_lookups_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "record Node { value: i64, next: Maybe<Arena.Handle<Node>> }\ndef step :: ref Arena.Arena<Node> -> Arena.Handle<Node> -> Maybe<i64> = \\g h -> h?@[g]?.next?@[g]?.value\n",
+            "record Node { value: i64, next: Arena.Handle<Node> }\ndef bump :: ref mut Arena.Arena<Node> -> Arena.Handle<Node> -> unit = \\g h -> h@[g].next@[g].value += 10\n",
+            "record Node { value: i64 }\ndef both :: ref mut Arena.Arena<Node> -> Arena.Handle<Node> -> Arena.Handle<Node> -> i64 = \\g a b ->\n    let (x, y) = ref mut (a, b)@[g]\n    x.value + y.value\n",
+            "def pick :: ref [[i64]] -> i64 -> i64 = \\rows i -> (i + 1)@[i@[rows]] + (ref 0@[rows]).length\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "def f::[i64]->Maybe<i64>->i64=\\xs k->0@[ xs ]+Maybe.default 0 k?@[ xs ]\n",
+                edition,
+            ),
+            "def f :: [i64] -> Maybe<i64> -> i64 = \\xs k -> 0@[xs] + Maybe.default 0 k?@[xs]\n",
+            "{edition:?}"
+        );
+    }
+}

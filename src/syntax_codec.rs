@@ -2490,6 +2490,16 @@ impl Wire for ExprKind {
                 value.put(out)?;
                 key.put(out)
             }
+            PostfixAt(key, container) => {
+                out.tag("ExprKind", 60);
+                key.put(out)?;
+                container.put(out)
+            }
+            OptionalPostfixAt(key, container) => {
+                out.tag("ExprKind", 61);
+                key.put(out)?;
+                container.put(out)
+            }
             ArenaCyclic(cyclic) => {
                 out.tag("ExprKind", 59);
                 let ArenaCyclicExpr {
@@ -2710,7 +2720,13 @@ impl Wire for ExprKind {
                     result: Option::get(input)?,
                 })))
             }),
-            60..=u8::MAX => Err(Invalid),
+            60 => variant(input, |input| {
+                Ok(PostfixAt(Box::get(input)?, Box::get(input)?))
+            }),
+            61 => variant(input, |input| {
+                Ok(OptionalPostfixAt(Box::get(input)?, Box::get(input)?))
+            }),
+            62..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3835,6 +3851,14 @@ mod tests {
                 Box::new(body.clone()),
                 Box::new(body.clone()),
             )),
+            made(ExprKind::PostfixAt(
+                Box::new(body.clone()),
+                Box::new(body.clone()),
+            )),
+            made(ExprKind::OptionalPostfixAt(
+                Box::new(body.clone()),
+                Box::new(body.clone()),
+            )),
             made(ExprKind::ArenaCyclic(Box::new(ArenaCyclicExpr {
                 arena: body.clone(),
                 bindings: vec![(
@@ -3861,7 +3885,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 20),
             ("StringLiteral", 2),
-            ("ExprKind", 60),
+            ("ExprKind", 62),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),
