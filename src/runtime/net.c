@@ -299,6 +299,7 @@ static void tz_net_mutex_lock(tz_net_mutex *mutex) { AcquireSRWLockExclusive(mut
 static void tz_net_mutex_unlock(tz_net_mutex *mutex) { ReleaseSRWLockExclusive(mutex); }
 
 static int tz_net_errno(void) { return WSAGetLastError(); }
+static void tz_net_set_errno(int error) { WSASetLastError(error); }
 
 // The monotonic clock in nanoseconds. Whole seconds and the rest are scaled apart, so that nothing overflows.
 static int64_t tz_net_now(void) {
@@ -343,6 +344,7 @@ static void tz_net_mutex_unlock(tz_net_mutex *mutex) {
 // Not inlined: on a tzroutine a wait in the netpoller may go on on another thread (TZ08), and an inlined
 // read could keep the address of the first thread's errno across it.
 __attribute__((noinline)) static int tz_net_errno(void) { return errno; }
+__attribute__((noinline)) static void tz_net_set_errno(int error) { errno = error; }
 
 static int64_t tz_net_now(void) {
     struct timespec now;
@@ -450,6 +452,13 @@ static int64_t tz_net_deliver(struct tz_net_buffer *output, const unsigned char 
 // packs `(generation << 32) | (family << 8) | kind` in `state` (`kind == 0` when closed) and pairs an
 // acquire-read of `state`, an acquire-read of `descriptor`, and a second acquire-read of `state` with
 // release-stores in `tz_net_register` and `tz_net_forget`.
+//
+// A call makes every system call on the descriptor of a handle between `tz_net_pin` and `tz_net_unpin` (G80), which
+// count it in `pins` of the slot without a lock. A close makes the handle dead at once (`state` 0) and wakes the
+// waits, but the descriptor closes, and the slot is free for another socket, only when no call is counted: until
+// then the system cannot give the descriptor's number to another socket, so a call never sends to, or receives
+// from, a socket that was opened after its handle was closed. A call does not wait with a pin: it waits as before,
+// pins again, and finds the handle closed then.
 
 #define TZ_NET_CHUNK_BITS 8u
 #define TZ_NET_CHUNK_SIZE (1u << TZ_NET_CHUNK_BITS)
@@ -457,17 +466,24 @@ static int64_t tz_net_deliver(struct tz_net_buffer *output, const unsigned char 
 #define TZ_NET_MAX_CHUNKS 16384u
 #define TZ_NET_MAX_SLOTS (TZ_NET_MAX_CHUNKS * TZ_NET_CHUNK_SIZE)
 
+struct tz_net_slot {
+    _Atomic uintptr_t descriptor;
+    _Atomic uint64_t state;
+    // The calls that are inside a system call on the descriptor, and TZ_NET_PIN_CLOSING from the close of the handle
+    // until the descriptor is closed. Whoever takes the value from exactly TZ_NET_PIN_CLOSING to 0 closes it.
+    _Atomic uint32_t pins;
+    uint32_t next_free; // guarded by tz_net_table_lock: the next free 1-based slot, or 0
+};
+
+#define TZ_NET_PIN_CLOSING UINT32_C(0x80000000)
+
 struct tz_net_socket {
     tz_net_fd descriptor;
     int kind;
     int family;
     int64_t generation;
-};
-
-struct tz_net_slot {
-    _Atomic uintptr_t descriptor;
-    _Atomic uint64_t state;
-    uint32_t next_free; // guarded by tz_net_table_lock: the next free 1-based slot, or 0
+    struct tz_net_slot *slot; // of tz_net_pin: what tz_net_unpin gives back
+    uint32_t slot_one;
 };
 
 static tz_net_mutex tz_net_table_lock = TZ_NET_MUTEX_INIT;
@@ -520,6 +536,7 @@ static int tz_net_register(tz_net_fd descriptor, int kind, int family, int64_t *
                 for (uint32_t item = 0; item < TZ_NET_CHUNK_SIZE; item++) {
                     atomic_init(&chunk[item].descriptor, 0);
                     atomic_init(&chunk[item].state, 0);
+                    atomic_init(&chunk[item].pins, 0);
                     chunk[item].next_free = 0;
                 }
                 atomic_store_explicit(&tz_net_chunks[chunk_index], chunk, memory_order_release);
@@ -544,21 +561,29 @@ static int tz_net_register(tz_net_fd descriptor, int kind, int family, int64_t *
     return status;
 }
 
-// Finds the open socket of `handle` that is of `kind` (0 for any) without taking `tz_net_table_lock`: 1 when found.
-static int tz_net_find(int64_t handle, int kind, struct tz_net_socket *found) {
-    if (handle <= 0) return 0;
+// The slot that `handle` names, whatever it holds now, without taking `tz_net_table_lock`: NULL for a handle that no
+// open ever returned.
+static struct tz_net_slot *tz_net_slot_of(int64_t handle) {
+    if (handle <= 0) return NULL;
     uint64_t raw = (uint64_t)handle;
     uint32_t slot_one = (uint32_t)(raw & UINT64_C(0xffffffff));
-    uint64_t generation = raw >> 32;
-    if (slot_one == 0 || generation == 0) return 0;
+    if (slot_one == 0 || (raw >> 32) == 0) return NULL;
     uint32_t index = slot_one - 1u;
     uint32_t chunk_index = index >> TZ_NET_CHUNK_BITS;
-    if (chunk_index >= TZ_NET_MAX_CHUNKS) return 0;
-    const struct tz_net_slot *chunk = chunk_index == 0
+    if (chunk_index >= TZ_NET_MAX_CHUNKS) return NULL;
+    struct tz_net_slot *chunk = chunk_index == 0
         ? tz_net_chunk0
         : atomic_load_explicit(&tz_net_chunks[chunk_index], memory_order_acquire);
-    if (chunk == NULL) return 0;
-    const struct tz_net_slot *entry = &chunk[index & TZ_NET_CHUNK_MASK];
+    if (chunk == NULL) return NULL;
+    return &chunk[index & TZ_NET_CHUNK_MASK];
+}
+
+// Finds the open socket of `handle` that is of `kind` (0 for any) without taking `tz_net_table_lock`: 1 when found.
+// What it finds says that the handle is open; a system call on the descriptor needs tz_net_pin.
+static int tz_net_find(int64_t handle, int kind, struct tz_net_socket *found) {
+    const struct tz_net_slot *entry = tz_net_slot_of(handle);
+    if (entry == NULL) return 0;
+    uint64_t generation = (uint64_t)handle >> 32;
     uint64_t s1 = atomic_load_explicit(&entry->state, memory_order_acquire);
     int entry_kind = (int)(s1 & 0xffu);
     if (entry_kind == 0 || (s1 >> 32) != generation || (kind != 0 && entry_kind != kind)) return 0;
@@ -569,31 +594,101 @@ static int tz_net_find(int64_t handle, int kind, struct tz_net_socket *found) {
     found->kind = entry_kind;
     found->family = (int)((s1 >> 8) & 0xffffu);
     found->generation = (int64_t)generation;
+    found->slot = NULL;
+    found->slot_one = 0;
     return 1;
 }
 
-// Frees the slot of `handle`: 1 and its descriptor when the handle was open.
-static int tz_net_forget(int64_t handle, tz_net_fd *descriptor) {
-    if (handle <= 0) return 0;
+// Closes the descriptor of a slot whose handle is closed and frees the slot, unless a call is still counted or
+// another thread does it: 0, or the error number of the close. Not inside TZ_BLOCKING_ENTER and TZ_BLOCKING_EXIT.
+static int tz_net_finish_close(struct tz_net_slot *entry, uint32_t slot_one) {
+    uint32_t closing = TZ_NET_PIN_CLOSING;
+    if (!atomic_compare_exchange_strong(&entry->pins, &closing, 0)) return 0;
+    tz_net_fd descriptor = (tz_net_fd)atomic_load_explicit(&entry->descriptor, memory_order_relaxed);
+    // After EINTR the descriptor state is unspecified, and retrying could close another one. A close can
+    // wait (a lingering socket): a tzroutine lets its P go (TZ08).
+    TZ_BLOCKING_ENTER();
+    int closed = tz_net_close_fd(descriptor);
+    int error = closed == 0 ? 0 : tz_net_errno();
+    TZ_BLOCKING_EXIT();
+    tz_net_acquire();
+    entry->next_free = tz_net_free_head;
+    tz_net_free_head = slot_one;
+    tz_net_release();
+    return error;
+}
+
+// Ends the count of one call in a slot. The last one after the close of the handle closes the descriptor, and the
+// error number of the caller's own system call stays what it was.
+static void tz_net_release_pin(struct tz_net_slot *entry, uint32_t slot_one) {
+    if (atomic_fetch_sub(&entry->pins, 1) - 1 != TZ_NET_PIN_CLOSING) return;
+    int error = tz_net_errno();
+    (void)tz_net_finish_close(entry, slot_one);
+    tz_net_set_errno(error);
+}
+
+// Finds the open socket of `handle` like tz_net_find and counts the caller in its slot until tz_net_unpin, without
+// taking `tz_net_table_lock`: 1 when found. The count goes in before `state` is read again, and a close stores
+// `state` before it reads the count (all four sequentially consistent), so one of the two sees the other: the
+// descriptor that this returns stays open, with its number, until tz_net_unpin.
+static int tz_net_pin(int64_t handle, int kind, struct tz_net_socket *found) {
+    struct tz_net_slot *entry = tz_net_slot_of(handle);
+    if (entry == NULL) return 0;
+    uint32_t slot_one = (uint32_t)((uint64_t)handle & UINT64_C(0xffffffff));
+    uint64_t generation = (uint64_t)handle >> 32;
+    uint64_t s1 = atomic_load(&entry->state);
+    int entry_kind = (int)(s1 & 0xffu);
+    if (entry_kind == 0 || (s1 >> 32) != generation || (kind != 0 && entry_kind != kind)) return 0;
+    atomic_fetch_add(&entry->pins, 1);
+    if (atomic_load(&entry->state) != s1) {
+        // Closed meanwhile, and perhaps open again for another socket, whose close may be waiting for this count.
+        tz_net_release_pin(entry, slot_one);
+        return 0;
+    }
+    found->descriptor = (tz_net_fd)atomic_load_explicit(&entry->descriptor, memory_order_acquire);
+    found->kind = entry_kind;
+    found->family = (int)((s1 >> 8) & 0xffffu);
+    found->generation = (int64_t)generation;
+    found->slot = entry;
+    found->slot_one = slot_one;
+    return 1;
+}
+
+// Not inside TZ_BLOCKING_ENTER and TZ_BLOCKING_EXIT: it may be the one that closes the descriptor.
+static void tz_net_unpin(struct tz_net_socket *pinned) {
+    tz_net_release_pin(pinned->slot, pinned->slot_one);
+}
+
+// Makes `handle` dead: its slot and its descriptor when the handle was open, or NULL. The slot stays taken, and the
+// descriptor open, until tz_net_close_slot.
+static struct tz_net_slot *tz_net_forget(int64_t handle, tz_net_fd *descriptor) {
+    if (handle <= 0) return NULL;
     uint64_t raw = (uint64_t)handle;
     uint32_t slot_one = (uint32_t)(raw & UINT64_C(0xffffffff));
     uint64_t generation = raw >> 32;
-    if (slot_one == 0 || generation == 0) return 0;
-    int present = 0;
+    if (slot_one == 0 || generation == 0) return NULL;
+    struct tz_net_slot *present = NULL;
     tz_net_acquire();
     if (slot_one <= tz_net_allocated_slots) {
         struct tz_net_slot *entry = tz_net_slot_mut(slot_one - 1u);
         uint64_t state = atomic_load_explicit(&entry->state, memory_order_relaxed);
         if ((state & 0xffu) != 0 && (state >> 32) == generation) {
             *descriptor = (tz_net_fd)atomic_load_explicit(&entry->descriptor, memory_order_relaxed);
-            atomic_store_explicit(&entry->state, 0, memory_order_release);
-            entry->next_free = tz_net_free_head;
-            tz_net_free_head = slot_one;
-            present = 1;
+            atomic_store(&entry->state, 0);
+            present = entry;
         }
     }
     tz_net_release();
     return present;
+}
+
+// Closes the descriptor of a slot that tz_net_forget returned, after the waits on it were told (tz_net_notify_close):
+// now, or when the last call that is inside a system call on it ends. 0, or the error number of a close that was
+// made now.
+static int tz_net_close_slot(struct tz_net_slot *entry, int64_t handle) {
+    uint32_t slot_one = (uint32_t)((uint64_t)handle & UINT64_C(0xffffffff));
+    if (atomic_fetch_or(&entry->pins, TZ_NET_PIN_CLOSING) != 0) return 0;
+    return tz_net_finish_close(entry, slot_one);
 }
 
 // ---- Deadlines and blocking waits ----
@@ -833,9 +928,10 @@ static void tz_net_notify_close(tz_net_fd descriptor) {
 // Closes a handle that nobody has seen yet: the socket whose addresses could not be delivered.
 static void tz_net_discard(int64_t handle) {
     tz_net_fd descriptor;
-    if (tz_net_forget(handle, &descriptor)) {
+    struct tz_net_slot *entry = tz_net_forget(handle, &descriptor);
+    if (entry != NULL) {
         tz_net_notify_close(descriptor);
-        tz_net_close_fd(descriptor);
+        (void)tz_net_close_slot(entry, handle);
     }
 }
 
@@ -1064,11 +1160,13 @@ static int64_t tz_net_accept_impl(struct tz_net_buffer *output, int64_t handle, 
     struct sockaddr_storage peer;
     for (;;) {
         socklen_t peer_length = sizeof peer;
+        if (!tz_net_pin(handle, 0, &listener)) return -tz_net_bad_handle();
 #if defined(TZ_NET_ATOMIC_FLAGS)
         tz_net_fd descriptor = accept4(listener.descriptor, (struct sockaddr *)&peer, &peer_length, SOCK_CLOEXEC | SOCK_NONBLOCK);
 #else
         tz_net_fd descriptor = accept(listener.descriptor, (struct sockaddr *)&peer, &peer_length);
 #endif
+        tz_net_unpin(&listener);
         if (descriptor != TZ_NET_NO_FD) {
             if (tz_net_prepare(descriptor) == 0) {
                 return tz_net_publish(output, descriptor, TZ_NET_STREAM, listener.family, (const struct sockaddr *)&peer);
@@ -1116,11 +1214,13 @@ static int64_t tz_net_accept_unix_impl(int64_t handle, int64_t timeout, void *ct
     struct sockaddr_storage peer;
     for (;;) {
         socklen_t peer_length = sizeof peer;
+        if (!tz_net_pin(handle, 0, &listener)) return -tz_net_bad_handle();
 #if defined(TZ_NET_ATOMIC_FLAGS)
         tz_net_fd descriptor = accept4(listener.descriptor, (struct sockaddr *)&peer, &peer_length, SOCK_CLOEXEC | SOCK_NONBLOCK);
 #else
         tz_net_fd descriptor = accept(listener.descriptor, (struct sockaddr *)&peer, &peer_length);
 #endif
+        tz_net_unpin(&listener);
         if (descriptor != TZ_NET_NO_FD) {
             if (tz_net_prepare(descriptor) == 0) {
                 return tz_net_publish_unix(descriptor, TZ_NET_UNIX_STREAM);
@@ -1219,7 +1319,10 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
     for (;;) {
         struct sockaddr_storage source;
         int truncated;
-        int64_t count = tz_net_receive_from(descriptor, packet + TZ_NET_RECORD, capacity, &source, &truncated);
+        struct tz_net_socket pinned;
+        if (!tz_net_pin(handle, 0, &pinned)) return tz_net_bad_handle();
+        int64_t count = tz_net_receive_from(pinned.descriptor, packet + TZ_NET_RECORD, capacity, &source, &truncated);
+        tz_net_unpin(&pinned);
         if (count >= 0) {
             if (truncated) return tz_net_error(TZ_NET_E_MSGSIZE);
             tz_net_record(packet, (const struct sockaddr *)&source);
@@ -1256,7 +1359,13 @@ static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd des
     unsigned char *buffer = owned ? tsuzuri_alloc(maximum) : stack;
     struct tz_net_timer timer = {timeout, -1};
     for (;;) {
-        int64_t count = tz_net_receive(descriptor, buffer, (size_t)maximum);
+        struct tz_net_socket pinned;
+        if (!tz_net_pin(handle, 0, &pinned)) {
+            if (owned) tsuzuri_free(buffer);
+            return tz_net_bad_handle();
+        }
+        int64_t count = tz_net_receive(pinned.descriptor, buffer, (size_t)maximum);
+        tz_net_unpin(&pinned);
         if (count >= 0) return tz_net_finish_read(output, buffer, owned, maximum, (size_t)count);
         int error = tz_net_errno();
         if (error == TZ_NET_E_INTR) {
@@ -1315,7 +1424,9 @@ static int64_t tz_net_read_into_impl(int64_t handle, unsigned char *buffer, int6
     size_t cap = length > TZ_NET_MAX_RECV ? (size_t)TZ_NET_MAX_RECV : (size_t)length;
     struct tz_net_timer timer = {timeout, -1};
     for (;;) {
+        if (!tz_net_pin(handle, 0, &socket_entry)) return -tz_net_bad_handle();
         int64_t count = tz_net_receive(socket_entry.descriptor, buffer, cap);
+        tz_net_unpin(&socket_entry);
         if (count >= 0) return count;
         int error = tz_net_errno();
         if (error == TZ_NET_E_INTR) {
@@ -1378,7 +1489,10 @@ static int64_t tz_net_write_impl(int32_t operation, int64_t handle, const unsign
         socklen_t size = tz_net_address(&target, meta, high, low);
         struct tz_net_timer timer = {-1, -1};
         for (;;) {
-            if (tz_net_send_datagram(descriptor, data, (size_t)length, (struct sockaddr *)&target, size) == 0) return 0;
+            if (!tz_net_pin(handle, 0, &socket_entry)) return tz_net_bad_handle();
+            int failed = tz_net_send_datagram(descriptor, data, (size_t)length, (struct sockaddr *)&target, size);
+            tz_net_unpin(&socket_entry);
+            if (failed == 0) return 0;
             int error = tz_net_errno();
             if (error == TZ_NET_E_INTR) {
                 ctx_error = tz_net_ctx_err(ctx);
@@ -1394,7 +1508,9 @@ static int64_t tz_net_write_impl(int32_t operation, int64_t handle, const unsign
     int64_t sent = 0;
     while (sent < length) {
         int64_t chunk = length - sent < TZ_NET_MAX_SEND ? length - sent : TZ_NET_MAX_SEND;
+        if (!tz_net_pin(handle, 0, &socket_entry)) return tz_net_bad_handle();
         int64_t count = tz_net_send_stream(descriptor, data + sent, (size_t)chunk);
+        tz_net_unpin(&socket_entry);
         if (count > 0) {
             sent += count;
             if (sent < length) {
@@ -1505,6 +1621,10 @@ static int64_t tz_net_write_vectored_impl(int32_t operation, int64_t handle, con
             scan_off = 0;
         }
 
+        if (!tz_net_pin(handle, 0, &socket_entry)) {
+            status = tz_net_bad_handle();
+            break;
+        }
 #if defined(_WIN32)
         DWORD sent_now = 0;
         int rc = WSASend(descriptor, vecs, (DWORD)k, &sent_now, 0, NULL, NULL);
@@ -1516,6 +1636,7 @@ static int64_t tz_net_write_vectored_impl(int32_t operation, int64_t handle, con
         message.msg_iovlen = k;
         int64_t count = (int64_t)sendmsg(descriptor, &message, TZ_NET_SEND_FLAGS);
 #endif
+        tz_net_unpin(&socket_entry);
         if (count > 0) {
             size_t rem = (size_t)count;
             while (idx < (size_t)chunk_count) {
@@ -1678,7 +1799,8 @@ static int tz_net_file_send_unsupported(int error) {
 
 // One step of the system's own file send (Linux and macOS sendfile, Windows TransmitFile) of up to `want` bytes
 // from `position`: the error number or 0, and in `*moved` what was sent (macOS sends a part and then reports
-// EAGAIN). No error and nothing sent is the end of the file.
+// EAGAIN). No error and nothing sent is the end of the file. TZ_NET_E_CLOSED when the stream was closed before
+// the step: the socket is pinned for the system call that takes its descriptor.
 static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position, int64_t want, int64_t *moved) {
     *moved = 0;
 #if defined(_WIN32)
@@ -1694,32 +1816,36 @@ static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position
     if (position >= size.QuadPart) return 0;
     if (want > size.QuadPart - position) want = size.QuadPart - position;
     if (!ResetEvent(send->done)) return (int)GetLastError();
+    // The request is the socket's own once TransmitFile has taken it, whatever happens to the socket's number
+    // afterwards, so the pin is for that call alone: a close during the wait below ends the request as before.
+    struct tz_net_socket pinned;
+    if (!tz_net_pin(send->handle, 0, &pinned)) return TZ_NET_E_CLOSED;
     // The call ends when the bytes are with the system, whatever the socket's non-blocking mode says, so a
     // tzroutine lets its P go for it (TZ08) and the deadline cancels it.
     TZ_BLOCKING_ENTER();
-    int error = 0;
-    int expired = 0;
-    if (!send->transmit(send->descriptor, send->file, (DWORD)want, 0, &at, NULL, 0)) {
-        error = WSAGetLastError();
-        if (error == WSA_IO_PENDING) {
-            error = 0;
-            DWORD milliseconds = INFINITE;
-            if (send->timer.timeout_ms >= 0) {
-                int64_t remaining = send->timer.timeout_ms == 0 ? 0 : tz_net_timer_remaining(&send->timer);
-                int64_t rounded = remaining <= 0 ? 0 : remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
-                milliseconds = rounded > INT_MAX ? (DWORD)INT_MAX : (DWORD)rounded;
-            }
-            if (WaitForSingleObject(send->done, milliseconds) != WAIT_OBJECT_0) {
-                // The request must be over before `at` goes away: cancelled, or finished after all. The system
-                // aborts the connection of a send that it cancels (a later send reports WSAECONNABORTED): what
-                // went out is unknown, and the stream is one to close on every host after a timeout.
-                expired = 1;
-                CancelIoEx((HANDLE)send->descriptor, &at);
-                WaitForSingleObject(send->done, INFINITE);
-            }
-        }
-    }
+    int error = send->transmit(pinned.descriptor, send->file, (DWORD)want, 0, &at, NULL, 0) ? 0 : WSAGetLastError();
     TZ_BLOCKING_EXIT();
+    tz_net_unpin(&pinned);
+    int expired = 0;
+    if (error == WSA_IO_PENDING) {
+        error = 0;
+        DWORD milliseconds = INFINITE;
+        if (send->timer.timeout_ms >= 0) {
+            int64_t remaining = send->timer.timeout_ms == 0 ? 0 : tz_net_timer_remaining(&send->timer);
+            int64_t rounded = remaining <= 0 ? 0 : remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
+            milliseconds = rounded > INT_MAX ? (DWORD)INT_MAX : (DWORD)rounded;
+        }
+        TZ_BLOCKING_ENTER();
+        if (WaitForSingleObject(send->done, milliseconds) != WAIT_OBJECT_0) {
+            // The request must be over before `at` goes away: cancelled, or finished after all. The system
+            // aborts the connection of a send that it cancels (a later send reports WSAECONNABORTED): what
+            // went out is unknown, and the stream is one to close on every host after a timeout.
+            expired = 1;
+            CancelIoEx((HANDLE)send->descriptor, &at);
+            WaitForSingleObject(send->done, INFINITE);
+        }
+        TZ_BLOCKING_EXIT();
+    }
     if (error != 0) return error;
     DWORD transferred = 0, flags = 0;
     if (!WSAGetOverlappedResult(send->descriptor, &at, &transferred, FALSE, &flags)) {
@@ -1731,10 +1857,13 @@ static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position
     return 0;
 #elif defined(__APPLE__)
     off_t length = (off_t)want;
+    struct tz_net_socket pinned;
+    if (!tz_net_pin(send->handle, 0, &pinned)) return TZ_NET_E_CLOSED;
     TZ_BLOCKING_ENTER();
-    int failed = sendfile(send->file, send->descriptor, (off_t)position, &length, NULL, 0);
+    int failed = sendfile(send->file, pinned.descriptor, (off_t)position, &length, NULL, 0);
     int error = failed != 0 ? errno : 0;
     TZ_BLOCKING_EXIT();
+    tz_net_unpin(&pinned);
     *moved = (int64_t)length;
     // A socket that is full is reported before the end of the file is, and at the end there is nothing to wait for.
     if (error == EAGAIN && length == 0) {
@@ -1744,10 +1873,13 @@ static int tz_net_file_send_step(struct tz_net_file_send *send, int64_t position
     return error;
 #elif defined(__linux__)
     off_t from = (off_t)position;
+    struct tz_net_socket pinned;
+    if (!tz_net_pin(send->handle, 0, &pinned)) return TZ_NET_E_CLOSED;
     TZ_BLOCKING_ENTER();
-    ssize_t count = tz_net_sendfile_quiet(send->descriptor, send->file, &from, (size_t)want);
+    ssize_t count = tz_net_sendfile_quiet(pinned.descriptor, send->file, &from, (size_t)want);
     int error = count < 0 ? errno : 0;
     TZ_BLOCKING_EXIT();
+    tz_net_unpin(&pinned);
     if (count > 0) *moved = (int64_t)count;
     // An offset at or past the largest file that the file system can hold (16 TiB on ext4) is past the end of this one.
     return error == EOVERFLOW ? 0 : error;
@@ -1778,8 +1910,6 @@ static int64_t tz_net_file_send(struct tz_net_file_send *send, int kernel, int64
             // that is gone: what a send reports as a broken pipe.
             if (error == TZ_NET_E_NOTCONN) error = TZ_NET_E_PIPE;
             if (moved == 0 && tz_net_file_send_unsupported(error)) {
-                // Not when another tzroutine closed the socket meanwhile: its number may be another socket's by now.
-                if (!tz_net_still_open(send->handle, (intptr_t)send->descriptor)) return -tz_net_error(TZ_NET_E_CLOSED);
                 kernel = 0;
                 continue;
             }
@@ -1789,13 +1919,16 @@ static int64_t tz_net_file_send(struct tz_net_file_send *send, int kernel, int64
                 size_t room = count - sent < (int64_t)sizeof buffer ? (size_t)(count - sent) : sizeof buffer;
                 held_at = 0;
                 error = tz_net_file_read_at(send->file, buffer, room, offset + sent, &held);
-                // The read can take long. A stream that another tzroutine closed meanwhile does not get the bytes,
-                // and neither does the socket that has the number of its descriptor by now.
-                if (!tz_net_still_open(send->handle, (intptr_t)send->descriptor)) return -tz_net_error(TZ_NET_E_CLOSED);
                 end = error == 0 && held == 0;
             }
             if (held > 0) {
-                int64_t accepted = tz_net_send_stream(send->descriptor, buffer + held_at, held);
+                // The read can take long. A stream that another tzroutine closed meanwhile does not get the bytes,
+                // and neither does the socket that has the number of its descriptor by now: the pin finds the
+                // handle closed.
+                struct tz_net_socket pinned;
+                if (!tz_net_pin(send->handle, 0, &pinned)) return -tz_net_error(TZ_NET_E_CLOSED);
+                int64_t accepted = tz_net_send_stream(pinned.descriptor, buffer + held_at, held);
+                tz_net_unpin(&pinned);
                 if (accepted > 0) {
                     moved = accepted;
                     held_at += (size_t)accepted;
@@ -1865,10 +1998,13 @@ TZ_NET_API int64_t tsuzuri_net_send_file(int32_t operation, int64_t handle, int6
         DWORD returned = 0;
         send.transmit = NULL;
         // A Unix socket goes through the buffer: nothing says that its provider takes TransmitFile.
-        int kernel = operation == 0
-            && WSAIoctl(send.descriptor, SIO_GET_EXTENSION_FUNCTION_POINTER, &extension, (DWORD)sizeof extension,
-                        &send.transmit, (DWORD)sizeof send.transmit, &returned, NULL, NULL) == 0
-            && send.transmit != NULL;
+        int kernel = 0;
+        if (operation == 0 && tz_net_pin(handle, 0, &socket_entry)) {
+            kernel = WSAIoctl(socket_entry.descriptor, SIO_GET_EXTENSION_FUNCTION_POINTER, &extension, (DWORD)sizeof extension,
+                              &send.transmit, (DWORD)sizeof send.transmit, &returned, NULL, NULL) == 0
+                && send.transmit != NULL;
+            tz_net_unpin(&socket_entry);
+        }
         result = tz_net_file_send(&send, kernel, offset, count);
         CloseHandle(send.done);
     }
@@ -1880,22 +2016,17 @@ TZ_NET_API int64_t tsuzuri_net_send_file(int32_t operation, int64_t handle, int6
 }
 
 // Closes a handle: the handle is dead afterwards even when the system reports a failure. Waits on the socket end
-// first, and the descriptor closes after that.
+// first, and the descriptor closes after that: at once, or, when another thread is inside a system call on it, when
+// that call ends (G80), which reports nothing here.
 static int64_t tz_net_close_handle(int64_t handle) {
     tz_net_fd descriptor;
-    if (!tz_net_forget(handle, &descriptor)) return tz_net_bad_handle();
+    struct tz_net_slot *entry = tz_net_forget(handle, &descriptor);
+    if (entry == NULL) return tz_net_bad_handle();
     // A tzroutine that waits on the socket wakes and reports the closed handle; a wait that starts later finds
     // the handle forgotten above and does not start (TZ08).
-    void (*closing)(intptr_t) = atomic_load_explicit(&tsuzuri_net_close_hook, memory_order_acquire);
-    if (closing != NULL) closing((intptr_t)descriptor);
-    // After EINTR the descriptor state is unspecified, and retrying could close another one. A close can
-    // wait (a lingering socket): a tzroutine lets its P go (TZ08).
-    TZ_BLOCKING_ENTER();
-    int closed = tz_net_close_fd(descriptor);
-    int error = closed == 0 ? 0 : tz_net_errno();
-    TZ_BLOCKING_EXIT();
-    if (closed == 0) return 0;
-    return error == TZ_NET_E_INTR ? 0 : tz_net_error(error);
+    tz_net_notify_close(descriptor);
+    int error = tz_net_close_slot(entry, handle);
+    return error == 0 || error == TZ_NET_E_INTR ? 0 : tz_net_error(error);
 }
 
 // op 0 closes a socket of any kind. op 1..3 shut down a TCP stream (Read, Write, Both);
@@ -1906,9 +2037,68 @@ TZ_NET_API int64_t tsuzuri_net_close(int32_t operation, int64_t handle) {
     int expected = operation <= 3 ? TZ_NET_STREAM : TZ_NET_UNIX_STREAM;
     int mode = operation <= 3 ? operation : operation - 3;
     struct tz_net_socket socket_entry;
-    if (!tz_net_find(handle, expected, &socket_entry)) return tz_net_bad_handle();
+    if (!tz_net_pin(handle, expected, &socket_entry)) return tz_net_bad_handle();
     int how = mode == 1 ? TZ_NET_SHUTDOWN_READ : mode == 2 ? TZ_NET_SHUTDOWN_WRITE : TZ_NET_SHUTDOWN_BOTH;
-    return shutdown(socket_entry.descriptor, how) == 0 ? 0 : tz_net_error(tz_net_errno());
+    int error = shutdown(socket_entry.descriptor, how) == 0 ? 0 : tz_net_errno();
+    tz_net_unpin(&socket_entry);
+    return error == 0 ? 0 : tz_net_error(error);
+}
+
+// The options of tsuzuri_net_option on the descriptor of a stream that the caller has pinned.
+static int64_t tz_net_option_pinned(tz_net_fd descriptor, int32_t operation, int64_t value) {
+    if (operation == 0) {
+        int flag = 0;
+        socklen_t size = (socklen_t)sizeof flag;
+        if (getsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, &size) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+        return flag != 0 ? 1 : 0;
+    }
+    if (operation == 1) {
+        int flag = value != 0 ? 1 : 0;
+        if (setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, (socklen_t)sizeof flag) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+        return 0;
+    }
+#if defined(_WIN32)
+    int flag = value > 0 ? 1 : 0;
+    if (setsockopt(descriptor, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, (int)sizeof flag) != 0) {
+        return -tz_net_error(tz_net_errno());
+    }
+    if (value > 0) {
+        struct tz_net_tcp_keepalive keepalive;
+        keepalive.onoff = 1;
+        keepalive.keepalivetime = (u_long)value;
+        keepalive.keepaliveinterval = 1000;
+        DWORD returned = 0;
+        if (WSAIoctl(descriptor, SIO_KEEPALIVE_VALS, &keepalive, (DWORD)sizeof keepalive,
+                     NULL, 0, &returned, NULL, NULL) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+    }
+    return 0;
+#else
+    int flag = value > 0 ? 1 : 0;
+    if (setsockopt(descriptor, SOL_SOCKET, SO_KEEPALIVE, &flag, (socklen_t)sizeof flag) != 0) {
+        return -tz_net_error(tz_net_errno());
+    }
+    if (value > 0) {
+        int secs = (int)((value + 999) / 1000);
+#if defined(__APPLE__)
+        if (secs > 2147483) secs = 2147483;
+        if (setsockopt(descriptor, IPPROTO_TCP, TCP_KEEPALIVE, &secs, (socklen_t)sizeof secs) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+#elif defined(TCP_KEEPIDLE)
+        if (secs > 32767) secs = 32767;
+        if (setsockopt(descriptor, IPPROTO_TCP, TCP_KEEPIDLE, &secs, (socklen_t)sizeof secs) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+#endif
+    }
+    return 0;
+#endif
 }
 
 // op 0 gets TCP_NODELAY on a stream (0 or 1); op 1 sets TCP_NODELAY (`value` 0 or 1, returns 0);
@@ -1920,60 +2110,10 @@ TZ_NET_API int64_t tsuzuri_net_option(int32_t operation, int64_t handle, int64_t
     if (operation == 1 && value != 0 && value != 1) return -tz_net_invalid_input();
     if (operation == 2 && value != -1 && (value < 1 || value > INT_MAX)) return -tz_net_invalid_input();
     struct tz_net_socket socket_entry;
-    if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
-    if (operation == 0) {
-        int flag = 0;
-        socklen_t size = (socklen_t)sizeof flag;
-        if (getsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, &size) != 0) {
-            return -tz_net_error(tz_net_errno());
-        }
-        return flag != 0 ? 1 : 0;
-    }
-    if (operation == 1) {
-        int flag = value != 0 ? 1 : 0;
-        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, (socklen_t)sizeof flag) != 0) {
-            return -tz_net_error(tz_net_errno());
-        }
-        return 0;
-    }
-#if defined(_WIN32)
-    int flag = value > 0 ? 1 : 0;
-    if (setsockopt(socket_entry.descriptor, SOL_SOCKET, SO_KEEPALIVE, (const char *)&flag, (int)sizeof flag) != 0) {
-        return -tz_net_error(tz_net_errno());
-    }
-    if (value > 0) {
-        struct tz_net_tcp_keepalive keepalive;
-        keepalive.onoff = 1;
-        keepalive.keepalivetime = (u_long)value;
-        keepalive.keepaliveinterval = 1000;
-        DWORD returned = 0;
-        if (WSAIoctl(socket_entry.descriptor, SIO_KEEPALIVE_VALS, &keepalive, (DWORD)sizeof keepalive,
-                     NULL, 0, &returned, NULL, NULL) != 0) {
-            return -tz_net_error(tz_net_errno());
-        }
-    }
-    return 0;
-#else
-    int flag = value > 0 ? 1 : 0;
-    if (setsockopt(socket_entry.descriptor, SOL_SOCKET, SO_KEEPALIVE, &flag, (socklen_t)sizeof flag) != 0) {
-        return -tz_net_error(tz_net_errno());
-    }
-    if (value > 0) {
-        int secs = (int)((value + 999) / 1000);
-#if defined(__APPLE__)
-        if (secs > 2147483) secs = 2147483;
-        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_KEEPALIVE, &secs, (socklen_t)sizeof secs) != 0) {
-            return -tz_net_error(tz_net_errno());
-        }
-#elif defined(TCP_KEEPIDLE)
-        if (secs > 32767) secs = 32767;
-        if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_KEEPIDLE, &secs, (socklen_t)sizeof secs) != 0) {
-            return -tz_net_error(tz_net_errno());
-        }
-#endif
-    }
-    return 0;
-#endif
+    if (!tz_net_pin(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
+    int64_t result = tz_net_option_pinned(socket_entry.descriptor, operation, value);
+    tz_net_unpin(&socket_entry);
+    return result;
 }
 
 // ---- Error classes and name resolution ----
