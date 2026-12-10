@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| ID | A59（A58 として起票した時点（PR #281）の仕様の実装。2026-12-10、A58 の番号は別端末のチケットが使うので、利用者の指示で、この実装の記録を A59 とした。A58 は PR #282 で `|?>` を含む形へ精緻化され、残りの範囲のチケットとして `_features/` に残る。下の「A58 との関係」） |
+| ID | A59（A58 として起票した時点（PR #281）の仕様の実装。2026-12-10、A58 の番号は別端末のチケットが使うので、利用者の指示で、この実装の記録を A59 とした。A58 は PR #282 で `|?>` を含む形へ精緻化され、残りの範囲は、PR #284（`main` の `9a4e40dc`）で完了した。下の「A58 との関係」） |
 | 優先度 | P2（`$` の主な用途である「最終引数以外の位置への流し込み」`s |> pad $ 10` で、左辺の非 `Copy` の変数が使えなくなる。同じ意味の `pad s 10` と、`$` を使わない `s |> len` では起きない。A57 の利用が広がる前に直す） |
 | 規模 | S（型検査の、`$` を含む段の束縛の 1 経路と、検査・文書。ラムダ式による捕捉の扱いが主な論点） |
 | 依存 | [A57](A57-optional-pipe-and-pipe-topic.md) |
@@ -163,6 +163,10 @@ A57 は、`$` を含む段を `{ let $ = lhs; rhs }` と定めた。`lhs` が非
   - 仕様 1 の場所のうち、`Rc`・`Arc` 越しに読む場所と、不変の束縛が持つ排他参照そのもの（`let r: ref mut T` の `r |> fill $ 1`）。この実装では、どちらも束縛の段のままである（検査 `a59_place_stage_lifetimes_captures_results_and_spans` が、排他参照の 3 つの持ち方を束縛の段として固定している。A58 の実装で期待値を変える）。`for` の要素の束縛は確かめていない。
   - 決定 D4（LSP の保全）のうち、ホバー。左辺が連鎖のとき、`$` の上のホバーが根の変数を表示する（この文書の「既知の制限」）。参照の検索と名前の変更は正しい。
 - **方式の違い**: A58 の決定 D1 は `Checker::pipe_topics: Vec<Option<TypedExpr>>`、決定 D3 は `is_immutable_pipe_place` の分離を定める。この実装は、`Checker::pipe_topic_stage`・`topic_places` と、意味索引の `NameTarget::LocalRead` を使い、場所の判定に `is_immutable_ref_chain` を（変更せずに）使っている。A58 の実装で、どちらの方式に揃えるかを決める。
+- **2026-12-11 の追記（A58 の完了と、上の記述の訂正）**:
+  - A58 は PR #284（`main` の `9a4e40dc`）で実装され、上の「未実装」の 3 点は解消した。GA02 も同時に完了した。方式は A58 の決定 D1・D3 に揃い、この文書が挙げる `pipe_topic_stage`・`topic_places`・`NameTarget::LocalRead` は `src/` に残っていない。
+  - 訂正: 上の「不変の束縛が持つ排他参照そのもの（`let r: ref mut T` の `r |> fill $ 1`）は、この実装では束縛の段のまま」は誤りである。この実装（`7e2fa907`）でも場所の段だった（`let r = ref mut mbag`、`r |> fill $ 2`、`fill r 3` が通り、`6` を出力する。A58 の後も同じ。2026-12-11 に実行で確認）。束縛の段のままだったのは、排他参照の参照外しを通る場所（`m.label`）で、これは A58 の後も束縛の段である。
+  - 統合後の `main` の検証で見つけた A58 の残件は、[GA05](../GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md)・[GA06](../GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md)・[GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)・[GA08](../GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md)・[GA09](../GA09-optional-pipe-view-local-copy-payload-changes-ir.md) にある。
 
 ## ドキュメント
 

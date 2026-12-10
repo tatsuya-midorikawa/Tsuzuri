@@ -440,6 +440,11 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | done（2026-12-10。A58 の決定 D4 実装で `$` 自身の型ホバー・左辺フィールド型ホバー・ドット補完レシーバ保持を一括解消） |
 | GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | todo |
 | GA04 | [2 つの検査が、実行のたびに `target/scratch/<名前>-<プロセス ID>` を残す](GA04-tests-leave-per-process-scratch-directories.md) | P3 | S | – | todo |
+| GA05 | [`\|?>` のペイロードの場所の段で、`$` を通した組み込みの複合代入と `key@[$]` が拒否される](GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md) | P2 | S | – | todo |
+| GA06 | [場所の段の `$` からの定義への移動が、場所が単独の局所でないとき、何も返さない](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) | P3 | S | – | todo |
+| GA07 | [`$` の複製の内側の節の長さ 0 の Span で、診断の範囲が空になり、`value borrowed here` の注記が落ちる](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) | P3 | S | – | todo |
+| GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | todo |
+| GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
