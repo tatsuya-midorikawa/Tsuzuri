@@ -2049,15 +2049,22 @@ ${hookMarker}`));
       );
     const atomicInclude = "#include <stdatomic.h>";
     assert.ok(instrumentedBody.includes(atomicInclude));
-    writeFileSync(fastpathNet, instrumentedBody.replace(
+    // The harness waits on a listener's own descriptor (G77), which the handle hides: the instrumented unit hands it out.
+    writeFileSync(fastpathNet, `${instrumentedBody.replace(
       atomicInclude,
       `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;\nextern _Atomic int tz_pr11_partial_mode;`,
-    ));
+    )}
+intptr_t tz_pr11_descriptor(int64_t handle) {
+    struct tz_net_socket found;
+    return tz_net_find(handle, 0, &found) ? (intptr_t)found.descriptor : (intptr_t)-1;
+}
+`);
     const fastpathHarness = join(root, "net-pr11-harness.c");
     writeFileSync(fastpathHarness, `#undef NDEBUG
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -2101,6 +2108,7 @@ extern int64_t tsuzuri_net_read_into(int64_t, unsigned char *, int64_t, int64_t)
 extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_close(int32_t, int64_t);
 extern int64_t tsuzuri_net_option(int32_t, int64_t, int64_t);
+extern intptr_t tz_pr11_descriptor(int64_t);
 
 _Atomic int64_t tz_pr11_clock_calls = 0;
 _Atomic int64_t tz_pr11_lock_calls = 0;
@@ -2132,6 +2140,23 @@ static void *reader_thread(void *arg) {
     return 0;
 }
 
+// Returns when a connection is in the accept queue of the listener, however long that takes. A connect returns when
+// the client's half of the handshake is done; the listener's half takes the connection a moment later (on a loaded
+// macOS, after most connects over loopback), and an accept before that waits, which reads the clock (G77).
+static void tz_wait_acceptable(int64_t listener) {
+    intptr_t descriptor = tz_pr11_descriptor(listener);
+    assert(descriptor != (intptr_t)-1);
+    int ready;
+#if defined(_WIN32)
+    WSAPOLLFD entry = {(SOCKET)descriptor, POLLRDNORM, 0};
+    do { ready = WSAPoll(&entry, 1, -1); } while (ready == 0);
+#else
+    struct pollfd entry = {(int)descriptor, POLLIN, 0};
+    do { ready = poll(&entry, 1, -1); } while (ready < 0 && errno == EINTR);
+#endif
+    assert(ready == 1);
+}
+
 int main(void) {
     struct tz_net_buffer names, bytes;
     int64_t listener = tsuzuri_net_open(&names, 1, 0, 0, LOOPBACK, -1);
@@ -2143,8 +2168,9 @@ int main(void) {
     assert(client > 0);
     tsuzuri_free(names.data);
 
-    // 3-way handshake completed before tsuzuri_net_open returned, so accept succeeds immediately:
+    // The connection is in the accept queue, so accept succeeds immediately:
     // 1 lock call (tz_net_register for the accepted socket) and 0 clock calls.
+    tz_wait_acceptable(listener);
     atomic_store(&tz_pr11_clock_calls, 0);
     atomic_store(&tz_pr11_lock_calls, 0);
     int64_t server = tsuzuri_net_accept(&names, listener, 5000);
