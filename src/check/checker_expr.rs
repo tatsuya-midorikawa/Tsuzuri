@@ -3283,12 +3283,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `pinned`: a key that is bound behind this place redirects a reference that the place
+    /// dereferences (G86, `key_redirects_place`).
     pub(in crate::check) fn hoist_compound_place(
         &mut self,
         place: TypedExpr,
+        pinned: bool,
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
-        if Self::is_simple_compound_place(&place) {
+        if !pinned && Self::is_simple_compound_place(&place) {
             return place;
         }
         let span = place.span;
@@ -3298,7 +3301,9 @@ impl<'a> Checker<'a> {
                 let inner = *inner;
                 let inner_span = inner.span;
                 let inner_ty = self.inference.resolve(&inner.ty);
-                let ref_expr = if matches!(inner.kind, TypedExprKind::Local(_)) {
+                let ref_expr = if pinned && Self::is_exclusive_local_ref_chain(&inner) {
+                    self.pin_reference(inner, bindings)
+                } else if matches!(inner.kind, TypedExprKind::Local(_)) {
                     inner
                 } else {
                     let loc =
@@ -3318,7 +3323,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Field(base, field) => {
-                let hoisted_base = self.hoist_compound_place(*base, bindings);
+                let hoisted_base = self.hoist_compound_place(*base, pinned, bindings);
                 TypedExpr {
                     kind: TypedExprKind::Field(Box::new(hoisted_base), field),
                     ty,
@@ -3326,7 +3331,8 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Index(base, idx) => {
-                let hoisted_base = self.hoist_compound_place(*base, bindings);
+                let pinned = pinned || Self::key_redirects_place(&idx, &base);
+                let hoisted_base = self.hoist_compound_place(*base, pinned, bindings);
                 let idx = *idx;
                 let hoisted_idx = if Self::is_simple_compound_place_index(&idx) {
                     idx
@@ -3825,7 +3831,7 @@ impl<'a> Checker<'a> {
             let hoisted = if Self::is_mut_target_simple_or_d9(&place) {
                 place
             } else {
-                self.hoist_index_mut_place(place, &mut bindings)
+                self.hoist_index_mut_place(place, false, &mut bindings)
             };
             let h_span = hoisted.span;
             let h_ty = self.inference.resolve(&hoisted.ty);
@@ -3994,7 +4000,8 @@ impl<'a> Checker<'a> {
                 let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
                     value_base
                 } else {
-                    self.hoist_index_mut_place(value_base, &mut bindings)
+                    let pinned = !key_first && Self::key_redirects_place(&key, &value_base);
+                    self.hoist_index_mut_place(value_base, pinned, &mut bindings)
                 };
                 if chain_kind == ChainBaseKind::MutWindow {
                     let inner_text = Self::render_chain_expr(base_expr);
@@ -4387,7 +4394,8 @@ impl<'a> Checker<'a> {
             let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
                 value_base
             } else {
-                self.hoist_index_mut_place(value_base, &mut bindings)
+                let pinned = !key_first && Self::key_redirects_place(&key, &value_base);
+                self.hoist_index_mut_place(value_base, pinned, &mut bindings)
             };
             if chain_kind == ChainBaseKind::MutWindow {
                 let inner_text = Self::render_chain_expr(base_expr);
@@ -5143,7 +5151,7 @@ impl<'a> Checker<'a> {
         }
 
         let mut bindings = Vec::new();
-        let hoisted_place = self.hoist_compound_place(place, &mut bindings);
+        let hoisted_place = self.hoist_compound_place(place, false, &mut bindings);
         let read_place = hoisted_place.clone();
         let mut combined = match self.compound_builtin_rhs(op, op_span, read_place, value) {
             Ok(ok) => ok,
@@ -6379,11 +6387,16 @@ impl<'a> Checker<'a> {
                     let val_span = value.span;
                     let base_arg = if use_mut {
                         Self::require_mutable_reference(&value)?;
-                        let hoisted = if !key_first
-                            && !key.is_index_const()
-                            && !Self::is_mut_target_simple_or_d9(&value)
+                        // `Arena.at_mut key (ref mut base)` takes its key first and has no guard
+                        // of an index method, so a base that stays in place (`deref r`,
+                        // `r.nodes`) is pinned too when the key redirects it (G86).
+                        let pinned = !key_first && Self::key_redirects_place(&key, &value);
+                        let hoisted = if pinned
+                            || (!key_first
+                                && !key.is_index_const()
+                                && !Self::is_mut_target_simple_or_d9(&value))
                         {
-                            self.hoist_index_mut_place(value, &mut bindings)
+                            self.hoist_index_mut_place(value, pinned, &mut bindings)
                         } else {
                             value
                         };
@@ -6652,7 +6665,8 @@ impl<'a> Checker<'a> {
                 }
             } else {
                 let hoisted = if base_first && !Self::is_mut_target_simple_or_d9(&value) {
-                    self.hoist_index_mut_place(value, &mut bindings)
+                    let pinned = Self::key_redirects_place(&key, &value);
+                    self.hoist_index_mut_place(value, pinned, &mut bindings)
                 } else {
                     value
                 };
@@ -7129,7 +7143,8 @@ impl<'a> Checker<'a> {
             }
         } else {
             let hoisted_target = if base_needs_hoist {
-                self.hoist_index_mut_place(raw_target, &mut bindings)
+                let pinned = Self::key_redirects_place(&key, &raw_target);
+                self.hoist_index_mut_place(raw_target, pinned, &mut bindings)
             } else {
                 raw_target
             };
@@ -8766,6 +8781,96 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// G86: an exclusive reference that `pin_reference` can reborrow. A write through a shared
+    /// one is rejected by the ownership pass, with the place as it is.
+    fn is_exclusive_local_ref_chain(reference: &TypedExpr) -> bool {
+        matches!(reference.ty, Type::Reference(_, true)) && Self::is_local_ref_chain(reference)
+    }
+
+    /// G86: whether `key` assigns or exclusively borrows the place that holds a reference that
+    /// `place` dereferences (`r = ref mut ys` for `(deref r)[..]`), or a place that contains it.
+    /// The lowering binds such a key in front of the place, which it leaves where the element
+    /// is used, so the place would read the redirected reference: "base, then key" needs the
+    /// reference pinned in front of the key (`pin_reference`). The places are compared by their
+    /// paths: an assignment through another reference to the holder (`c.items = ..` after
+    /// `let c = ref mut cell`) is not seen.
+    fn key_redirects_place(key: &TypedExpr, place: &TypedExpr) -> bool {
+        fn same_place(left: &TypedExpr, right: &TypedExpr) -> bool {
+            match (&left.kind, &right.kind) {
+                (TypedExprKind::Local(left), TypedExprKind::Local(right)) => left == right,
+                (TypedExprKind::Field(left, name), TypedExprKind::Field(right, other)) => {
+                    name == other && same_place(left, right)
+                }
+                (TypedExprKind::Dereference(left), TypedExprKind::Dereference(right)) => {
+                    same_place(left, right)
+                }
+                _ => false,
+            }
+        }
+        // `read`: the value of `place` is read, because a `deref` above it loads a reference
+        // from it.
+        fn redirects(written: &TypedExpr, place: &TypedExpr, read: bool) -> bool {
+            (read && same_place(written, place))
+                || match &place.kind {
+                    TypedExprKind::Dereference(inner) => redirects(written, inner, true),
+                    TypedExprKind::Field(inner, _) | TypedExprKind::Index(inner, _) => {
+                        redirects(written, inner, read)
+                    }
+                    _ => false,
+                }
+        }
+        let mut stack = vec![key];
+        while let Some(current) = stack.pop() {
+            if let TypedExprKind::Assign(written, _) | TypedExprKind::Borrow(written, true) =
+                &current.kind
+                && redirects(written, place, false)
+            {
+                return true;
+            }
+            let _ = current.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        false
+    }
+
+    /// G86: binds a reborrow of the exclusive reference `reference` (a local, or a field or a
+    /// target of one) to a local, in front of a key that redirects it. The reborrow reads the
+    /// reference where the place is written in the source and moves nothing out of its holder,
+    /// which the key may then assign. The ownership pass knows the `$index.pin.` local by its
+    /// name: a conflict with the reborrow gets a help that names the key.
+    fn pin_reference(
+        &mut self,
+        mut reference: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        reference.ty = self.inference.resolve(&reference.ty);
+        let span = reference.span;
+        let ref_ty = reference.ty.clone();
+        let target = Self::reborrow_operand(reference);
+        let (kind, ty) = if ref_ty.is_view() {
+            Self::whole_view(target)
+        } else {
+            (TypedExprKind::Borrow(Box::new(target), true), ref_ty)
+        };
+        let local = self.index_generated_local("$index.pin.", ty.clone(), span);
+        let id = local.id;
+        bindings.push((
+            local,
+            TypedExpr {
+                kind,
+                ty: ty.clone(),
+                span,
+            },
+        ));
+        TypedExpr {
+            kind: TypedExprKind::Local(id),
+            ty,
+            span,
+        }
+    }
+
     pub(in crate::check) fn hoist_index_read_place(
         &mut self,
         place: TypedExpr,
@@ -8835,14 +8940,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `pinned`: a key that is evaluated behind this place redirects a reference that the place
+    /// dereferences (G86, `key_redirects_place`).
     pub(in crate::check) fn hoist_index_mut_place(
         &mut self,
         place: TypedExpr,
+        pinned: bool,
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
         match place.kind {
             TypedExprKind::Field(inner, field) => {
-                let hoisted = self.hoist_index_mut_place(*inner, bindings);
+                let hoisted = self.hoist_index_mut_place(*inner, pinned, bindings);
                 TypedExpr {
                     kind: TypedExprKind::Field(Box::new(hoisted), field),
                     ty: place.ty,
@@ -8850,7 +8958,8 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Index(inner, idx) => {
-                let hoisted_inner = self.hoist_index_mut_place(*inner, bindings);
+                let pinned = pinned || Self::key_redirects_place(&idx, &inner);
+                let hoisted_inner = self.hoist_index_mut_place(*inner, pinned, bindings);
                 let hoisted_idx = match *idx {
                     TypedExpr {
                         kind: TypedExprKind::FromEnd { offset, after },
@@ -8898,7 +9007,14 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Dereference(ref_expr) => {
-                if Self::is_local_ref_chain(&ref_expr) {
+                if pinned && Self::is_exclusive_local_ref_chain(&ref_expr) {
+                    let pinned_ref = self.pin_reference(*ref_expr, bindings);
+                    TypedExpr {
+                        kind: TypedExprKind::Dereference(Box::new(pinned_ref)),
+                        ty: place.ty,
+                        span: place.span,
+                    }
+                } else if Self::is_local_ref_chain(&ref_expr) {
                     TypedExpr {
                         kind: TypedExprKind::Dereference(ref_expr),
                         ty: place.ty,
@@ -8921,7 +9037,7 @@ impl<'a> Checker<'a> {
                         span: place.span,
                     }
                 } else {
-                    let hoisted_ref = self.hoist_index_mut_place(*ref_expr, bindings);
+                    let hoisted_ref = self.hoist_index_mut_place(*ref_expr, pinned, bindings);
                     TypedExpr {
                         kind: TypedExprKind::Dereference(Box::new(hoisted_ref)),
                         ty: place.ty,

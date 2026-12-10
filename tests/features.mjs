@@ -4907,6 +4907,9 @@ const suites = {
       return [
         ...[0n, 5n, -3n, 47n].map((n) => ["builtin_arithmetic", [n], builtin(n)]),
         ["evaluation_order", [], 1206n],
+        // G86: each update lands in the container that the reference had before its key redirected it:
+        // xs[0] 1 + 50, ys[0] 4, h1.items[1] 2 + 70, h2.items[1] 5, ps[0].a 1 + 50, qs[0].a 5, ms[0] 1 + 50, ns[0] 4.
+        ["redirected_index_base", [], [51n, 4n, 72n, 5n, 51n, 5n, 51n, 4n].reduce((acc, v) => acc * 100n + v, 0n)],
         ...[1n, 2n, -1n, 4n].map((s) => ["tensor_in_place_and_fields", [s], tensorFields(s)]),
         ...[0n, 1n, 3n, 7n, 8n, 16n, 32n, 64n, 128n, 1000n, -1n, -3n, -128n].map((s) => [
           "bitwise_shift_all_widths", [s], bitwiseShiftAllWidths(s),

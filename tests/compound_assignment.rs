@@ -997,3 +997,226 @@ def main :: unit -> i32 = \\() ->
         Some("record fields can be updated with '|=' from edition 2027")
     );
 }
+
+/// G86: `t[k] op= e` reads its container before a key that redirects the `let mut` reference
+/// the container is behind, as `t[k] = e` does. Each expected value is worked out by hand from
+/// "base, then key": the update lands in the container that the reference had before the key.
+#[test]
+fn index_target_is_read_before_a_key_that_redirects_its_reference() {
+    let dir = std::env::temp_dir().join(format!("tsuzuri-g86-redirect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(
+        &main_tz,
+        r#"record Holder { items: [i64] }
+record P { a: i64, b: i64 }
+record Cell {r} { items: ref mut {r} [i64], tag: i64 }
+record Money { cents: i64 }
+instance AddAssign<Money, Money> {
+    fn add_assign rhs target = target.cents += rhs.cents
+}
+
+def main :: unit -> i32 = \() ->
+    let mut xs = [1, 2, 3]
+    let mut ys = [4, 5, 6]
+    let mut r = ref mut xs
+    (deref r)[{ r = ref mut ys; 0 }] += 50
+    (deref r)[1] += 7
+    do! IO.writeln ($"{xs[0]} {ys[0]} {ys[1]}")
+    let mut h1 = Holder { items: [1, 2, 3] }
+    let mut h2 = Holder { items: [4, 5, 6] }
+    let mut rh = ref mut h1
+    (deref rh).items[{ rh = ref mut h2; 0 }] += 50
+    rh.items[{ rh = ref mut h1; 1 }] += 70
+    do! IO.writeln ($"{h1.items[0]} {h2.items[0]} {h1.items[1]} {h2.items[1]}")
+    let mut ps = [P { a: 1, b: 2 }]
+    let mut qs = [P { a: 5, b: 6 }]
+    let mut rp = ref mut ps
+    (deref rp)[{ rp = ref mut qs; 0 }].a += 50
+    do! IO.writeln ($"{ps[0].a} {qs[0].a}")
+    let mut g1 = [[1, 2], [3, 4]]
+    let mut g2 = [[5, 6], [7, 8]]
+    let mut rg = ref mut g1
+    (deref rg)[{ rg = ref mut g2; 0 }][1] += 70
+    (deref rg)[1][{ rg = ref mut g1; 0 }] += 9
+    do! IO.writeln ($"{g1[0][1]} {g2[0][1]} {g1[1][0]} {g2[1][0]}")
+    let mut vs = [1, 2, 3, 4]
+    let mut ws = [5, 6, 7, 8]
+    let mut s = ref mut vs[0..]
+    s[{ s = ref mut ws[0..]; 0 }] += 50
+    do! IO.writeln ($"{vs[0]} {ws[0]}")
+    let mut cs = [1, 2, 3]
+    let mut ds = [4, 5, 6]
+    let mut cell = Cell { items: ref mut cs, tag: 0 }
+    (deref cell.items)[{ cell = Cell { items: ref mut ds, tag: 1 }; 0 }] += 50
+    let tag = cell.tag
+    do! IO.writeln ($"{cs[0]} {ds[0]} {tag}")
+    let mut ms = [Money { cents: 1 }]
+    let mut ns = [Money { cents: 4 }]
+    let mut rm = ref mut ms
+    (deref rm)[{ rm = ref mut ns; 0 }] += Money { cents: 50 }
+    do! IO.writeln ($"{ms[0].cents} {ns[0].cents}")
+    let pick = 1
+    let mut us = [1, 2, 3]
+    let mut ts = [4, 5, 6]
+    let mut ru = ref mut us
+    (deref ru)[if pick > 0 then { ru = ref mut ts; 0 } else 1] += 50
+    let mut rv = ref mut us
+    (deref rv)[match pick with | 1 -> { rv = ref mut ts; 1 } | _ -> 2] += 70
+    do! IO.writeln ($"{us[0]} {us[1]} {ts[0]} {ts[1]}")
+    0i32
+"#,
+    )
+    .unwrap();
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&main_tz)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{opt} stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(
+            stdout, "51 4 12\n51 4 2 75\n51 5\n72 6 3 16\n51 5\n51 4 1\n51 4\n51 72 4 5\n",
+            "{opt}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// G86: the reference is reborrowed into a local (`$index.pin.`) only in front of a key that
+/// assigns it. A key without effects, and a key with effects that leaves the reference alone (it
+/// may read the container through it), keep the typed tree they had. The reborrow holds the old
+/// target exclusively until the write, which the ownership pass enforces.
+#[test]
+fn only_a_redirecting_key_pins_the_reference_of_an_index_target() {
+    use tsuzuri::check::{TypedExpr, TypedExprKind};
+    fn pins(body: &TypedExpr) -> usize {
+        let mut count = 0;
+        let mut stack = vec![body];
+        while let Some(current) = stack.pop() {
+            if let TypedExprKind::Block { bindings, .. } = &current.kind {
+                count += bindings
+                    .iter()
+                    .filter(|(local, _)| local.name.starts_with("$index.pin."))
+                    .count();
+            }
+            let _ = current.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        count
+    }
+
+    let source = r#"record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self = deref self = Foo { v: (deref k) * 1000 + x }
+}
+def next :: ref mut i64 -> i64 = \k ->
+    let cur = deref k
+    deref k += 1
+    cur
+def id :: i64 -> i64 = \n -> n
+def plain_keys :: own i64 -> i64 = \i ->
+    let mut xs = [1, 2, 3]
+    let mut r = ref mut xs
+    let mut k = i
+    (deref r)[i] += 1
+    (deref r)[next (ref mut k)] += 2
+    (deref r)[id (r.length - 1)] += 3
+    (deref r)[{ k = 0; k }] += 4
+    let mut fs = [Foo { v: 1 }, Foo { v: 2 }]
+    let mut rf = ref mut fs
+    (deref rf)[next (ref mut k)][id 0] += 5
+    (deref rf)[id (rf.length - 1)][k] = 6
+    xs[0] + fs[0].v
+def redirecting_keys :: unit -> i64 = \() ->
+    let mut xs = [1, 2, 3]
+    let mut ys = [4, 5, 6]
+    let mut r = ref mut xs
+    (deref r)[{ r = ref mut ys; 0 }] += 50
+    let mut fs = [Foo { v: 1 }]
+    let mut gs = [Foo { v: 4 }]
+    let mut rf = ref mut fs
+    (deref rf)[0][{ rf = ref mut gs; 0 }] += 50
+    let mut q = ref mut xs
+    (deref q)[if fs.length > 0 then { q = ref mut ys; 0 } else 1] += 50
+    xs[0] + ys[0] + fs[0].v + gs[0].v
+plain_keys 0 + redirecting_keys ()
+"#;
+    let module = analyze_with_edition(source, Edition::E2027).unwrap_or_else(|error| {
+        panic!("{}: {}", error.code, error.message);
+    });
+    let body = |name: &str| {
+        &module
+            .functions
+            .iter()
+            .find(|function| function.name.ends_with(name))
+            .unwrap()
+            .body
+    };
+    assert_eq!(pins(body("plain_keys")), 0);
+    assert_eq!(pins(body("redirecting_keys")), 3);
+
+    // The pin holds the old target exclusively until the write. A key reads the container
+    // through the reference after it redirects it.
+    let script = |statement: &str| {
+        format!(
+            "let mut xs = [1, 2, 3]\nlet mut ys = [4, 5, 6, 7]\nlet mut r = ref mut xs\n{statement}\nys[0]"
+        )
+    };
+    emits_in(
+        &script("(deref r)[{ r = ref mut ys; r.length - 2 }] += 50"),
+        Edition::E2027,
+    );
+    // Every other access to the old target is `E1014`: a read through the reference before the
+    // redirection; after it, a read by the owner's name in the key or in the right side (as for
+    // `=`), and a key that replaces or moves the owner.
+    for statement in [
+        "(deref r)[{ let n = r.length; r = ref mut ys; n - 1 }] += 50",
+        "(deref r)[{ r = ref mut ys; xs.length - 3 }] += 50",
+        "(deref r)[{ r = ref mut ys; xs.length - 3 }] = 50",
+        "(deref r)[{ r = ref mut ys; 0 }] += xs[1]",
+        "(deref r)[{ r = ref mut ys; 0 }] = xs[1]",
+        "(deref r)[{ r = ref mut ys; xs = [9, 9, 9]; 0 }] += 50",
+        "(deref r)[{ r = ref mut ys; let moved = xs; moved.length - 3 }] += 50",
+    ] {
+        let conflict = rejects_in(&script(statement), Edition::E2027, "E1014").into_data();
+        assert_eq!(conflict.kind, Some("borrow_conflict"), "{statement}");
+    }
+    let slice = rejects_in(
+        "let mut vs = [1, 2, 3, 4]\nlet mut ws = [5, 6, 7, 8]\nlet mut s = ref mut vs[0..]\ns[{ s = ref mut ws[0..]; vs = [9]; 0 }] += 50\nws[0]",
+        Edition::E2027,
+        "E1014",
+    )
+    .into_data();
+    assert_eq!(slice.kind, Some("borrow_conflict"));
+    let record_held = rejects_in(
+        "record Cell {r} { items: ref mut {r} [i64], tag: i64 }\nlet mut cs = [1, 2, 3]\nlet mut ds = [4, 5, 6]\nlet mut cell = Cell { items: ref mut cs, tag: 0 }\n(deref cell.items)[{ cell = Cell { items: ref mut ds, tag: 1 }; cs = [9]; 0 }] += 50\ncell.tag",
+        Edition::E2027,
+        "E1014",
+    )
+    .into_data();
+    assert_eq!(record_held.kind, Some("borrow_conflict"));
+
+    // A conflict with the pin itself names the key: an exclusive reborrow of the old target, a
+    // move of the reference, and a record update that moves it into the new value of its holder.
+    let pin_help = "the index target is fixed before its key, which assigns the reference that the target is read through or a value that holds it; compute the key into a 'let' first";
+    for source in [
+        "let mut vs = [1, 2, 3, 4]\nlet mut s = ref mut vs[0..]\ns[{ s = ref mut s[1..]; 0 }] += 50\n0".to_owned(),
+        script("(deref r)[{ let t = r; r = ref mut ys; (deref t)[0] = 9; 0 }] += 50"),
+        "record Cell {r} { items: ref mut {r} [i64], tag: i64 }\nlet mut cs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut cs, tag: 0 }\n(deref cell.items)[{ cell = { cell with tag = cell.tag + 1 }; 0 }] += 50\ncell.tag".to_owned(),
+    ] {
+        let pinned = rejects_in(&source, Edition::E2027, "E1014").into_data();
+        assert_eq!(pinned.help.as_deref(), Some(pin_help), "{source}");
+    }
+}

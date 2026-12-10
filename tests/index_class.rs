@@ -1645,3 +1645,202 @@ def main :: unit -> i32 = \\() ->
     assert!(!out.status.success(), "step 0 must trap");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// G86: a container that is an element of a built-in container behind a `let mut` reference is
+/// read before a key that redirects the reference, in every path that writes through it
+/// (`IndexMut` compound and plain assignment, `Arena`, a Tensor window, element and borrow),
+/// and so is an `Arena` that the reference refers to itself (`(deref ra)[key]`,
+/// `rg.nodes[key]`). The expected values are worked out by hand from "base, then key": each
+/// write lands in the container that the reference had before the key (`Foo` stores
+/// `key * 1000 + value`).
+#[test]
+fn index_mut_base_is_read_before_a_key_that_redirects_its_reference() {
+    let prog = r#"record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self = deref self = Foo { v: (deref k) * 1000 + x }
+}
+record Node { value: i64 }
+record Graph { nodes: Arena<Node> }
+def id :: i64 -> i64 = \n -> n
+def main :: unit -> i32 = \() ->
+    let n = id 0
+    let mut fs = [Foo { v: 1 }, Foo { v: 2 }]
+    let mut gs = [Foo { v: 4 }, Foo { v: 5 }]
+    let mut r = ref mut fs
+    (deref r)[0][{ r = ref mut gs; 0 }] += 50
+    (deref r)[{ r = ref mut fs; 1 }][n] += 7
+    (deref r)[{ r = ref mut gs; 1 }][n] = 9
+    (deref r)[n][{ r = ref mut fs; 3 }] = 8
+    do! IO.writeln ($"{fs[0].v} {fs[1].v} {gs[0].v} {gs[1].v}")
+    let mut a: Arena<Node> = Arena.empty()
+    let mut b: Arena<Node> = Arena.empty()
+    let ha = Arena.insert (Node { value: 1 }) (ref mut a)
+    let hb = Arena.insert (Node { value: 4 }) (ref mut b)
+    let mut ga = [Graph { nodes: a }]
+    let mut gb = [Graph { nodes: b }]
+    let mut rg = ref mut ga
+    (deref rg)[{ rg = ref mut gb; 0 }].nodes[ha].value += 50
+    (deref rg)[0].nodes[{ rg = ref mut ga; hb }].value += 70
+    do! IO.writeln ($"{ga[0].nodes[ha].value} {gb[0].nodes[hb].value}")
+    let mut ta = [Tensor.init [2, 2] (\i -> i + 1)]
+    let mut tb = [Tensor.init [2, 2] (\i -> i + 11)]
+    let mut rt = ref mut ta
+    (deref rt)[0][{ rt = ref mut tb; 0 }, ..] += 100
+    (deref rt)[0][{ rt = ref mut ta; 1 }, 1] += 1000
+    let mut w = ref mut (deref rt)[0][[Slice.Sel.Item (Slice.Pos.Front ({ rt = ref mut tb; 1 })), Slice.Sel.Whole]]
+    w += 5
+    let sa = Tensor.sum (Tensor.view (ref ta[0]))
+    let sb = Tensor.sum (Tensor.view (ref tb[0]))
+    do! IO.writeln ($"{ta[0][0, 0]} {ta[0][1, 0]} {ta[0][1, 1]} {tb[0][0, 0]} {tb[0][1, 1]} {sa} {sb}")
+    0
+"#;
+    let out = run_main("g86-redirect", prog);
+    assert_eq!(out.trim(), "51 9 3008 12\n51 74\n101 8 9 11 1014 220 1050");
+
+    let arena = r#"record Node { value: i64 }
+record Graph { nodes: Arena<Node> }
+def main :: unit -> i32 = \() ->
+    let mut a: Arena<Node> = Arena.empty()
+    let mut b: Arena<Node> = Arena.empty()
+    let ha = Arena.insert (Node { value: 1 }) (ref mut a)
+    let hb = Arena.insert (Node { value: 4 }) (ref mut b)
+    let mut ra = ref mut a
+    (deref ra)[{ ra = ref mut b; ha }].value += 50
+    (deref ra)[{ ra = ref mut a; hb }].value = 9
+    do! IO.writeln ($"{a[ha].value} {b[hb].value}")
+    let mut ga = Graph { nodes: a }
+    let mut gb = Graph { nodes: b }
+    let mut rg = ref mut ga
+    rg.nodes[{ rg = ref mut gb; ha }].value += 70
+    do! IO.writeln ($"{ga.nodes[ha].value} {gb.nodes[hb].value}")
+    0
+"#;
+    let out = run_main("g86-arena", arena);
+    assert_eq!(out.trim(), "51 9\n121 9");
+
+    // The handle of `b` is looked up in `a`, the arena of before the key: the lookup traps
+    // (a handle belongs to its arena) and `b` is not updated.
+    let dir = std::env::temp_dir().join(format!("tsuzuri-g86-arena-trap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(
+        &main_tz,
+        r#"record Node { value: i64 }
+def main :: unit -> i32 = \() ->
+    let mut a: Arena<Node> = Arena.empty()
+    let mut b: Arena<Node> = Arena.empty()
+    let ha = Arena.insert (Node { value: 1 }) (ref mut a)
+    let hb = Arena.insert (Node { value: 4 }) (ref mut b)
+    let mut ra = ref mut a
+    do! IO.writeln "before"
+    (deref ra)[{ ra = ref mut b; hb }].value += 50
+    do! IO.writeln ($"after {a[ha].value} {b[hb].value}")
+    0
+"#,
+    )
+    .unwrap();
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&main_tz)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{opt}: the lookup must trap");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            "before\n",
+            "{opt}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// G86: the pin of an index target is safe because its local carries the loan of the old
+/// target until the write. A key that replaces the old owner after it redirects the reference,
+/// and a replacement of the owner while a pinned window or element borrow is alive, are
+/// `E1014`; a conflict with the pin itself names the key.
+#[test]
+fn pinned_index_mut_base_keeps_the_loan_of_its_old_target() {
+    let foo = "record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self = deref self = Foo { v: (deref k) * 1000 + x }
+}
+";
+    let nodes = "record Node { value: i64 }
+record Graph { nodes: Arena<Node> }
+let mut a: Arena<Node> = Arena.empty()
+let mut b: Arena<Node> = Arena.empty()
+let ha = Arena.insert (Node { value: 1 }) (ref mut a)
+let hb = Arena.insert (Node { value: 4 }) (ref mut b)
+";
+    for source in [
+        // An `IndexMut` element: the key replaces the old array.
+        format!(
+            "{foo}let mut fs = [Foo {{ v: 1 }}]
+let mut gs = [Foo {{ v: 4 }}]
+let mut r = ref mut fs
+(deref r)[0][{{ r = ref mut gs; fs = [Foo {{ v: 9 }}]; 0 }}] += 50
+gs[0].v"
+        ),
+        // A Tensor window that is still used: the old array is replaced.
+        "let mut ta = [Tensor.init [2, 2] (\\i -> i + 1)]
+let mut tb = [Tensor.init [2, 2] (\\i -> i + 11)]
+let mut rt = ref mut ta
+let mut w = ref mut (deref rt)[0][[Slice.Sel.Item (Slice.Pos.Front ({ rt = ref mut tb; 1 })), Slice.Sel.Whole]]
+ta = [Tensor.init [2, 2] (\\i -> i)]
+w += 5
+tb[0][1, 0]"
+            .to_owned(),
+        // An `Arena` element borrow that is still used: the old array is replaced.
+        format!(
+            "{nodes}let mut ga = [Graph {{ nodes: a }}]
+let mut gb = [Graph {{ nodes: b }}]
+let mut rg = ref mut ga
+let e = ref mut (deref rg)[{{ rg = ref mut gb; 0 }}].nodes[ha]
+ga = []
+e.value += 50
+gb[0].nodes[hb].value"
+        ),
+        // An `Arena` behind the reference itself: the key replaces the old arena.
+        format!(
+            "{nodes}let mut ra = ref mut a
+(deref ra)[{{ ra = ref mut b; a = Arena.empty(); ha }}].value += 50
+b[hb].value"
+        ),
+    ] {
+        let error = tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::E2028)
+            .expect_err(&source)
+            .into_data();
+        assert_eq!(error.code, "E1014", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("borrow_conflict"), "{source}");
+    }
+
+    // The key keeps the reference (a record update moves it into the new value of its
+    // holder), which the pin does not allow: the help names the key.
+    let moved = tsuzuri::analyze_with_edition(
+        &format!(
+            "{foo}record Cell {{r}} {{ items: ref mut {{r}} [Foo], tag: i64 }}
+let mut cs = [Foo {{ v: 1 }}]
+let mut cell = Cell {{ items: ref mut cs, tag: 0 }}
+(deref cell.items)[0][{{ cell = {{ cell with tag = cell.tag + 1 }}; 0 }}] += 50
+cell.tag"
+        ),
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .unwrap_err()
+    .into_data();
+    assert_eq!(moved.code, "E1014");
+    assert_eq!(
+        moved.help.as_deref(),
+        Some(
+            "the index target is fixed before its key, which assigns the reference that the target is read through or a value that holds it; compute the key into a 'let' first"
+        )
+    );
+}
