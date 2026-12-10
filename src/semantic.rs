@@ -1482,7 +1482,13 @@ fn index_function(
         {
             expressions.push(expression);
         }
-        pending.extend(expression.children());
+        // GA08: the builtin callee of an implicit `Rc.get`/`Arc.get` has no entry of its own.
+        match &expression.kind {
+            TypedExprKind::Call(_, arguments) if implicit_dereference(expression) => {
+                pending.extend(arguments);
+            }
+            _ => pending.extend(expression.children()),
+        }
     }
     let mut definitions = BTreeMap::new();
     for local in locals
@@ -1618,11 +1624,18 @@ fn index_function(
         } else {
             expression.ty.display(types)
         };
+        // GA08: an implicit dereference ranks below the expression written at its span, which
+        // has the same span; it stays an entry for the receivers of `.` below.
+        let priority = if implicit_dereference(expression) {
+            2
+        } else {
+            u8::from(!matches!(expression.kind, TypedExprKind::Local(_)))
+        };
         index.entries.push(SemanticEntry {
             span: expression.span,
             detail,
             target,
-            priority: u8::from(!matches!(expression.kind, TypedExprKind::Local(_))),
+            priority,
         });
         let callee = match &expression.kind {
             TypedExprKind::Function(FunctionRef::User(id))
@@ -1753,6 +1766,28 @@ fn index_function(
         if let Some(definition) = definition {
             index.reference(span, definition, role);
         }
+    }
+}
+
+/// GA08: whether `expression` is a dereference that the checker inserts with the span of its
+/// operand: the `Dereference` of a reborrow (`reborrow_operand`) or of `autoderef_read`, and the
+/// `Rc.get`/`Arc.get` call under the latter. A hover there shows the type of the expression
+/// written at the span, not the dereferenced one.
+fn implicit_dereference(expression: &TypedExpr) -> bool {
+    match &expression.kind {
+        TypedExprKind::Dereference(operand) => operand.span == expression.span,
+        TypedExprKind::Call(callee, arguments) => {
+            arguments.len() == 1
+                && callee.span == expression.span
+                && matches!(
+                    callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                        builtin: Builtin::RcGet | Builtin::ArcGet,
+                        ..
+                    }))
+                )
+        }
+        _ => false,
     }
 }
 

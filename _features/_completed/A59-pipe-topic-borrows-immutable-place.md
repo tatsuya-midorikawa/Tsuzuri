@@ -166,7 +166,7 @@ A57 は、`$` を含む段を `{ let $ = lhs; rhs }` と定めた。`lhs` が非
 - **2026-12-11 の追記（A58 の完了と、上の記述の訂正）**:
   - A58 は PR #284（`main` の `9a4e40dc`）で実装され、上の「未実装」の 3 点は解消した。GA02 も同時に完了した。方式は A58 の決定 D1・D3 に揃い、この文書が挙げる `pipe_topic_stage`・`topic_places`・`NameTarget::LocalRead` は `src/` に残っていない。
   - 訂正: 上の「不変の束縛が持つ排他参照そのもの（`let r: ref mut T` の `r |> fill $ 1`）は、この実装では束縛の段のまま」は誤りである。この実装（`7e2fa907`）でも場所の段だった（`let r = ref mut mbag`、`r |> fill $ 2`、`fill r 3` が通り、`6` を出力する。A58 の後も同じ。2026-12-11 に実行で確認）。束縛の段のままだったのは、排他参照の参照外しを通る場所（`m.label`）で、これは A58 の後も束縛の段である。
-  - 統合後の `main` の検証で見つけた A58 の残件は、[GA05](../GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md)・[GA06](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md)・[GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)・[GA08](../GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md)・[GA09](../GA09-optional-pipe-view-local-copy-payload-changes-ir.md) にある。
+  - 統合後の `main` の検証で見つけた A58 の残件は、[GA05](../GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md)・[GA06](GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md)・[GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)・[GA08](GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md)・[GA09](../GA09-optional-pipe-view-local-copy-payload-changes-ir.md) にある。
 
 ## ドキュメント
 
