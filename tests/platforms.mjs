@@ -137,9 +137,11 @@ function parseStringList(text) {
 function parseJobMatrixCombos(jobText) {
   const hostList = parseStringList(/^\s+host:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
   const groupList = parseStringList(/^\s+group:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]);
-  if (hostList.length === 0 && groupList.length === 0) return [{}];
+  const sliceList = parseIntList(/^\s+slice:\s*\[([^\]]+)\]/m.exec(jobText)?.[1]).map(String);
+  if (hostList.length === 0 && groupList.length === 0 && sliceList.length === 0) return [{}];
   const matrixHosts = hostList.length > 0 ? hostList : [undefined];
   const matrixGroups = groupList.length > 0 ? groupList : [undefined];
+  const matrixSlices = sliceList.length > 0 ? sliceList : [undefined];
   const excludes = [];
   const excludeMatch = /^( +)exclude:\n((?:\1  .*\n?)*)/m.exec(jobText);
   if (excludeMatch) {
@@ -154,11 +156,14 @@ function parseJobMatrixCombos(jobText) {
   const combos = [];
   for (const host of matrixHosts) {
     for (const group of matrixGroups) {
-      const combo = {};
-      if (host !== undefined) combo.host = host;
-      if (group !== undefined) combo.group = group;
-      const excluded = excludes.some(rule => Object.entries(rule).every(([key, val]) => combo[key] === val));
-      if (!excluded) combos.push(combo);
+      for (const slice of matrixSlices) {
+        const combo = {};
+        if (host !== undefined) combo.host = host;
+        if (group !== undefined) combo.group = group;
+        if (slice !== undefined) combo.slice = slice;
+        const excluded = excludes.some(rule => Object.entries(rule).every(([key, val]) => combo[key] === val));
+        if (!excluded) combos.push(combo);
+      }
     }
   }
   return combos;
@@ -173,9 +178,10 @@ function activeMatrixCombosForCondition(condition, combos, stepOutcomes) {
   for (const rawClause of expr.split('&&')) {
     const clause = rawClause.trim();
     if (!clause || clause === '!cancelled()' || clause === 'always()' || clause === 'success()') continue;
-    const matrixCmp = /^matrix\.([A-Za-z0-9_]+)\s*(==|!=)\s*['"]([^'"]+)['"]$/.exec(clause);
+    const matrixCmp = /^matrix\.([A-Za-z0-9_]+)\s*(==|!=)\s*(?:['"]([^'"]+)['"]|(\d+))$/.exec(clause);
     if (matrixCmp) {
-      const [, key, op, val] = matrixCmp;
+      const [, key, op, strVal, intVal] = matrixCmp;
+      const val = strVal ?? intVal;
       active = active.filter(combo => key in combo && (op === '==' ? combo[key] === val : combo[key] !== val));
       continue;
     }
@@ -273,14 +279,11 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_simd\.mjs(?:\s|$)/.test(segment)) hasWasmSimdScript = true;
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/wasm_heap\.mjs\s+wasm64(?:\s|$)/.test(segment)) hasWasmHeap64 = true;
             if (/^(?:[A-Z0-9_]+=\S+\s+)*node\s+tests\/os\.mjs(?:\s|$)/.test(segment)) {
-              if (workflowName === 'windows.yml') {
-                const active = activeMatrixCombosForCondition(stepIf, jobMatrixCombos, stepOutcomes);
-                if (active.ok && active.combos.length > 0) {
+              const active = activeMatrixCombosForCondition(stepIf, jobMatrixCombos, stepOutcomes);
+              if (active.ok && active.combos.length > 0) {
+                if (workflowName === 'windows.yml') {
                   hasWindowsOsSuite = true;
-                }
-              } else if (workflowName === 'ci.yml') {
-                const active = activeSlicesForCondition(stepIf, jobSlices);
-                if (active.ok && (jobSlices.length === 0 || active.slices.length > 0)) {
+                } else if (workflowName === 'ci.yml') {
                   hasPosixOsSuite = true;
                 }
               }
@@ -477,6 +480,12 @@ assert.ok(windowsOnlyOsResult.errors.includes('ci.yml lacks POSIX/WASI tests/os.
 
 const deadSliceOsCi = `${noPosixOsCi}      - name: os dead slice\n        if: matrix.slice == 9\n        run: node tests/os.mjs target/debug/tsuzuri\n`;
 assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': deadSliceOsCi } }).ok, false);
+
+const disabledFalseOsCi = `${noPosixOsCi}      - name: os disabled\n        if: false\n        run: node tests/os.mjs target/debug/tsuzuri\n`;
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': disabledFalseOsCi } }).ok, false);
+
+const unreachablePrereqOsCi = `${noPosixOsCi}      - name: build\n        id: build\n        if: matrix.slice == 9\n        run: chmod +x target/debug/tsuzuri\n      - name: os dead prereq\n        if: \${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}\n        run: node tests/os.mjs target/debug/tsuzuri\n`;
+assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': unreachablePrereqOsCi } }).ok, false);
 
 const windowsMatrixBase = `name: windows
 jobs:
