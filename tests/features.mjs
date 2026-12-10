@@ -1669,6 +1669,14 @@ const suites = {
       // A57: as_argument=111, text_argument=4 (*1000), fields=3+9+4+2+7=25, element=6+5=11, walked=30, ended=7, passed=10, ref_label=3,
       // rc_count=6, lent_nested=4, owned_nested=4, indexed=3+4+5=12, optional_field=8, built=6.
       ["arena_optional_pipe_lending", [], 111n + 4000n + 25n + 11n + 30n + 7n + 10n + 3n + 6n + 4n + 4n + 12n + 8n + 6n],
+      // A59: kept=3+13+6+3=25, field=5+9+5=19, shadowed=4+109=113, nested=4+16=20, captured=7+8+6+4=25, consumed=2, copied=1+9=10,
+      // rebound=3+2=5, built=6, peeked=1, ended=1; the place stage drops nothing (alive=0, *100000), and the stage on a block
+      // drops its value at its end (dropped=1, *1000).
+      ["arena_pipe_topic_place", [], 25n + 19n + 113n + 20n + 25n + 2n + 10n + 5n + 6n + 1n + 1n + 0n * 100000n + 1n * 1000n],
+      // A59: seen=1, the Rc is alive after the place stage (100) and gone after the stage on a block (gone=0), early=1 with
+      // no drop before the return, one drop at the return (returned=1, *10000), guarded=3+1=4, and the text written after
+      // the guard ended has 7 characters.
+      ["arena_pipe_topic_lifetime", [], 1n + 100n + 1n + 0n + 1n + 1n * 10000n + 4n + 7n],
     ],
     traps: [
       ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],

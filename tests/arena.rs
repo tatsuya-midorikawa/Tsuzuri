@@ -960,11 +960,10 @@ if a then b + c + d + kept + e + f + n else 0
     ) {
         assert!(!ir.is_empty());
     }
-    // The move of a topic is reported with its name.
+    // The move of a topic that the stage binds is reported with its name.
     let moved_twice = rejects_2028(
         "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
-         let s = \"ab\"\n\
-         s |> twice $ $",
+         \"a\" + \"b\" |> twice $ $",
         "E1012",
     );
     assert!(
@@ -972,7 +971,7 @@ if a then b + c + d + kept + e + f + n else 0
         "{moved_twice}"
     );
 
-    // A non-Copy topic is an ordinary immutable local: two moves are `E1012`.
+    // A non-Copy topic is moved like any other value: two moves are `E1012`.
     rejects_2028(
         "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
          let s = \"ab\"\n\
@@ -984,18 +983,19 @@ if a then b + c + d + kept + e + f + n else 0
          Maybe.default_value 0 (Maybe.Some \"ab\" |?> twice $ $)",
         "E1012",
     );
-    // A stage with `$` binds its left side, so a non-Copy variable is moved into it (`E1012` on a
-    // later use); lending it with `ref` keeps it.
+    // A stage with `$` binds a left side that is a `let mut` variable, so a non-Copy one is moved
+    // into it (`E1012` on a later use); lending it with `ref` keeps it. An immutable variable is
+    // not bound (A59, the test below).
     rejects_2028(
         "def len :: ref string -> i64 = \\s -> s.length\n\
-         let s = \"ab\"\n\
+         let mut s = \"ab\"\n\
          let n = s |> len $\n\
          n + s.length",
         "E1012",
     );
     for ir in emits_2028(
         "def len :: ref string -> i64 = \\s -> s.length\n\
-         let s = \"ab\"\n\
+         let mut s = \"ab\"\n\
          let n = (ref s) |> len $\n\
          n + s.length",
     ) {
@@ -1028,6 +1028,381 @@ if a then b + c + d + kept + e + f + n else 0
          match held with | Maybe.Some s -> s.length | Maybe.None -> 0",
         "E1014",
     );
+}
+
+/// A59: a stage with `$` whose left side is an immutable non-Copy place does not bind it. `$`
+/// is that place, so each `$` is checked as the place written there would be.
+#[test]
+fn a59_pipe_topic_is_the_immutable_place_on_the_left() {
+    const PRELUDE: &str = "\
+record Bag { label: string, count: i64 }
+def len :: string -> i64 = \\s -> s.length
+def pad :: string -> i64 -> i64 = \\s n -> s.length + n
+def consume :: own string -> i64 = \\s -> s.length
+def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length
+";
+    let accepts = |body: &str| {
+        for ir in emits_2028(&format!("{PRELUDE}{body}")) {
+            assert!(!ir.is_empty());
+        }
+    };
+    let rejects = |body: &str, code: &str| rejects_2028(&format!("{PRELUDE}{body}"), code);
+    let moved = |body: &str, name: &str| {
+        let message = rejects(body, "E1012");
+        assert!(
+            message.contains(&format!("use of moved or partially moved value '{name}'")),
+            "{body}\n{message}"
+        );
+    };
+
+    // The stage lends the place where the function reads it, as `len s` and `pad s 10` do.
+    accepts("let s = \"ab\"\nlet a = len s + (s |> len)\na + s.length");
+    accepts("let s = \"ab\"\nlet a = s |> len $\na + s.length");
+    accepts("let s = \"ab\"\nlet a = s |> pad $ 10\na + s.length");
+    accepts("let s = \"ab\"\ns |> pad $ s.length");
+    accepts(
+        "let bag = Bag { label: \"ab\", count: 1 }\nlet a = bag.label |> len $\na + bag.label.length",
+    );
+    accepts("let s = \"ab\"\nlet a = (ref s) |> len $\na + s.length");
+    accepts("def both :: own string -> i64 = \\s -> (s |> pad $ 1) + s.length\nboth \"ab\"");
+    accepts(
+        "let m = Maybe.Some \"ab\"\n\
+         match m with\n\
+         | Maybe.Some text -> (text |> pad $ 1) + text.length\n\
+         | Maybe.None -> 0",
+    );
+    // A field read through a shared reference is such a place too; binding it would move it out
+    // of the reference.
+    accepts(
+        "def label_length :: ref Bag -> i64 = \\r -> r.label |> len $\n\
+         label_length (ref (Bag { label: \"abc\", count: 1 }))",
+    );
+
+    // An `own` parameter takes the place by a move, and the diagnostics name the place.
+    accepts("let s = \"ab\"\ns |> consume $");
+    moved("let s = \"ab\"\nlet a = s |> consume $\na + s.length", "s");
+    moved("let s = \"ab\"\ns |> twice $ $", "s");
+    moved(
+        "let bag = Bag { label: \"ab\", count: 1 }\nlet a = bag.label |> consume $\na + bag.label.length",
+        "bag",
+    );
+    let out_of_reference = rejects(
+        "def label_length :: ref Bag -> i64 = \\r -> r.label |> consume $\n\
+         label_length (ref (Bag { label: \"abc\", count: 1 }))",
+        "E1012",
+    );
+    assert!(
+        out_of_reference.contains("cannot move a non-Copy value out of a reference"),
+        "{out_of_reference}"
+    );
+    // `$` has the type of the left side, without a `ref`, and moves where a value is taken.
+    accepts("let s = \"ab\"\nlet t: string = s |> $\nt.length");
+    moved(
+        "let s = \"ab\"\nlet t: string = s |> $\nt.length + s.length",
+        "s",
+    );
+    const PAIR: &str =
+        "let s = \"ab\"\nlet pair: (string * i64) = s |> ($, 1)\nlet (text, n) = pair\n";
+    accepts(&format!("{PAIR}text.length + n"));
+    moved(&format!("{PAIR}text.length + n + s.length"), "s");
+
+    // A lambda captures the variable of the place, as it does when the variable is written.
+    accepts("let s = \"ab\"\nlet f = s |> (\\extra -> len $ + extra)\nf 4");
+    let through_topic = rejects(
+        "let s = \"ab\"\nlet f = s |> (\\extra -> len $ + extra)\nf 4 + s.length",
+        "E1012",
+    );
+    let written = rejects(
+        "let s = \"ab\"\nlet f = \\extra -> len s + extra\nf 4 + s.length",
+        "E1012",
+    );
+    assert_eq!(through_topic, written);
+    // So a `$` that is a field makes the lambda capture the whole variable, which a stage that
+    // bound the field did not (the decided change of A59): the rest of the variable is moved
+    // with it, and the type of the variable, not of the field, has to be `Capture`. A block on
+    // the left makes the field a value, which the stage binds as before; and a field read
+    // through a shared reference is captured as that reference.
+    const BAG: &str = "let bag = Bag { label: \"ab\", count: 1 }\n";
+    let field_topic = rejects(
+        &format!("{BAG}let f = bag.label |> (\\extra -> len $ + extra)\nf 4 + bag.count"),
+        "E1012",
+    );
+    assert_eq!(
+        field_topic,
+        rejects(
+            &format!("{BAG}let f = \\extra -> len bag.label + extra\nf 4 + bag.count"),
+            "E1012"
+        )
+    );
+    assert!(field_topic.contains("'bag'"), "{field_topic}");
+    accepts(&format!(
+        "{BAG}let f = {{ bag.label }} |> (\\extra -> len $ + extra)\nf 4 + bag.count"
+    ));
+    accepts(
+        "def run :: ref Bag -> i64 = \\r -> { let f = r.label |> (\\extra -> len $ + extra); f 4 + r.count }\n\
+         run (ref (Bag { label: \"abc\", count: 1 }))",
+    );
+    const HOLDER: &str = "\
+record Loud { name: string }
+instance Drop<Loud> {
+    fn drop _value = ()
+}
+record Holder { label: string, loud: Loud }
+let holder = Holder { label: \"ab\", loud: Loud { name: \"v\" } }
+";
+    let not_capture = rejects(
+        &format!("{HOLDER}let f = holder.label |> (\\extra -> len $ + extra)\nf 4"),
+        "E1005",
+    );
+    assert_eq!(
+        not_capture,
+        rejects(
+            &format!("{HOLDER}let f = \\extra -> len holder.label + extra\nf 4"),
+            "E1005"
+        )
+    );
+    assert!(
+        not_capture.contains("cannot capture Main.Holder"),
+        "{not_capture}"
+    );
+    accepts(&format!(
+        "{HOLDER}let f = {{ holder.label }} |> (\\extra -> len $ + extra)\nf 4"
+    ));
+    // A binding of the same name on the right side does not take `$`.
+    accepts("let s = \"ab\"\ns |> (\\s -> len $ + s) 4");
+    accepts("let s = \"ab\"\nlet a = s |> { let s = 1; len $ + s }\na + s.length");
+    accepts("let n = 10\nn |> { let n = 99; $ + n }");
+    // The `$` of an inner stage reaches the place of the outer one.
+    accepts("let s = \"ab\"\nlet a = s |> ($ |> pad $ 1)\na + s.length");
+    moved("let s = \"ab\"\ns |> ($ |> twice $ $)", "s");
+    accepts("10 |> ($ + (2 |> $ * 3))");
+    // The value that `do!` hands to its stages is an immutable local.
+    accepts(
+        "def text_of :: i64 -> Maybe<string> = \\n -> if n > 0 then Maybe.Some \"abc\" else Maybe.None\n\
+         let built = Maybe {\n    \
+             let! n = Maybe.Some 5\n    \
+             do! text_of n |> pad $ 1 |> ignore $\n    \
+             return n + 1\n\
+         }\n\
+         Maybe.default_value 0 built",
+    );
+
+    // The stages that still bind: a `let mut` variable, what an exclusive reference reaches (the
+    // stage could write either), a Copy place, and a value.
+    moved("let mut s = \"ab\"\nlet a = s |> len $\na + s.length", "s");
+    accepts("let mut s = \"ab\"\nlet a = s |> { s = \"x\" + \"y\"; len $ }\na + s.length");
+    let through_exclusive = rejects(
+        "def label_length :: ref mut Bag -> i64 = \\m -> m.label |> len $\n\
+         let mut bag = Bag { label: \"abc\", count: 1 }\n\
+         label_length (ref mut bag)",
+        "E1012",
+    );
+    assert!(
+        through_exclusive.contains("cannot move a non-Copy value out of a reference"),
+        "{through_exclusive}"
+    );
+    accepts("let mut a: [i64; 3] = [1, 2, 3]\na |> { Array.write 0 9 a; $[0] }");
+    accepts("let n = 2\n(n |> Int.max $ 3) + n");
+    moved("\"a\" + \"b\" |> twice $ $", "$");
+
+    // A place stage is the code of the call that it stands for.
+    let ir_of = |body: &str| emits_2028(&format!("{PRELUDE}{body}"));
+    assert_eq!(
+        ir_of("def both :: own string -> i64 = \\s -> (s |> pad $ 10) + s.length\nboth \"ab\""),
+        ir_of("def both :: own string -> i64 = \\s -> (pad s 10) + s.length\nboth \"ab\""),
+    );
+}
+
+/// A59: what follows from a place stage that moves nothing (the borrows and the life of the
+/// value, what the right side captures, the result of the stage), where its diagnostics point,
+/// and the left sides at the edges of the rule.
+#[test]
+fn a59_place_stage_lifetimes_captures_results_and_spans() {
+    const PRELUDE: &str = "\
+record Bag { label: string, count: i64 }
+def len :: string -> i64 = \\s -> s.length
+def pad :: string -> i64 -> i64 = \\s n -> s.length + n
+def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length
+";
+    let accepts = |body: &str| {
+        for ir in emits_2028(&format!("{PRELUDE}{body}")) {
+            assert!(!ir.is_empty());
+        }
+    };
+    // The code, the message and the start of the primary span, as an offset in `body`.
+    let failure = |body: &str| {
+        let source = format!("{PRELUDE}{body}");
+        let error = analyze_with_edition(&source, Edition::E2028)
+            .expect_err(&source)
+            .into_data();
+        (
+            error.code.to_string(),
+            error.message,
+            error.span.start - PRELUDE.len(),
+        )
+    };
+    let fails = |body: &str, code: &str, part: &str| {
+        let (found, message, start) = failure(body);
+        assert_eq!(found, code, "{body}\n{message}");
+        assert!(message.contains(part), "{body}\n{message}");
+        start
+    };
+    let same_failure = |topic: &str, written: &str, code: &str, part: &str| {
+        fails(topic, code, part);
+        assert_eq!(failure(topic).1, failure(written).1);
+    };
+
+    // The value stays where it is, so a borrow that it holds lives as long as its variable: a
+    // write to what it borrows is `E1014`, as after `peek g`. A block on the left moves the
+    // value into the stage, which ends it there.
+    const GUARD: &str = "\
+record Guard {r} { target: ref {r} string, n: i64 }
+instance Drop<Guard> {
+    fn drop g = Debug.print (ref g.n)
+}
+def peek :: Guard -> i64 = \\g -> g.target.length + g.n
+def run :: i64 -> i64
+fn run n =
+    let mut s = \"ab\" + \"c\"
+    let g = Guard { target: ref s, n: n }
+";
+    const AFTER: &str = "    s = \"longer\" + \"!\"\n    seen + s.length\nrun 1";
+    let write = fails(
+        &format!("{GUARD}    let seen = g |> peek $\n{AFTER}"),
+        "E1014",
+        "access conflicts with a live borrow",
+    );
+    assert_eq!(
+        write,
+        GUARD.len() + "    let seen = g |> peek $\n    ".len()
+    );
+    assert_eq!(
+        failure(&format!("{GUARD}    let seen = g |> peek $\n{AFTER}")).1,
+        failure(&format!("{GUARD}    let seen = peek g\n{AFTER}")).1
+    );
+    accepts(&format!("{GUARD}    let seen = {{ g }} |> peek $\n{AFTER}"));
+
+    // A `tzroutine`, the body of a computation expression and a callback capture the variable
+    // of the place, like a lambda and like the written form: a field on the left takes the
+    // whole variable with it, and a block on the left hands the field alone.
+    const BAG: &str = "let bag = Bag { label: \"ab\", count: 1 }\n";
+    same_failure(
+        &format!("{BAG}bag.label |> tzroutine {{ Debug.print (len $) }}\nbag.count"),
+        &format!("{BAG}tzroutine {{ Debug.print (len bag.label) }}\nbag.count"),
+        "E1012",
+        "'bag'",
+    );
+    accepts(&format!(
+        "{BAG}{{ bag.label }} |> tzroutine {{ Debug.print (len $) }}\nbag.count"
+    ));
+    same_failure(
+        &format!(
+            "{BAG}let m = bag.label |> Maybe {{ let! n = Maybe.Some 1; return pad $ n }}\n\
+             let shown = Maybe.default_value 0 m\nshown + bag.count"
+        ),
+        &format!(
+            "{BAG}let m = Maybe {{ let! n = Maybe.Some 1; return pad bag.label n }}\n\
+             let shown = Maybe.default_value 0 m\nshown + bag.count"
+        ),
+        "E1012",
+        "'bag'",
+    );
+    accepts(&format!(
+        "{BAG}let m = {{ bag.label }} |> Maybe {{ let! n = Maybe.Some 1; return pad $ n }}\n\
+         let shown = Maybe.default_value 0 m\nshown + bag.count"
+    ));
+    same_failure(
+        &format!(
+            "{BAG}let xs = [1, 2]\nlet ys = bag.label |> Array.map (\\n -> pad $ n) (ref xs)\nys[0] + bag.count"
+        ),
+        &format!(
+            "{BAG}let xs = [1, 2]\nlet ys = Array.map (\\n -> pad bag.label n) (ref xs)\nys[0] + bag.count"
+        ),
+        "E1012",
+        "'bag'",
+    );
+
+    // The stage is a value. One that ends in `$`, or in a field of `$`, moves that out, where
+    // the place written there would be lent.
+    let moved_out = fails(
+        "let s = \"ab\"\nlet a = len (s |> $)\na + s.length",
+        "E1012",
+        "'s'",
+    );
+    assert_eq!(
+        moved_out,
+        "let s = \"ab\"\nlet a = len (s |> $)\na + ".len()
+    );
+    fails(
+        &format!("{BAG}let a = bag |> $.label |> len $\na + bag.label.length"),
+        "E1012",
+        "'bag'",
+    );
+    accepts(&format!(
+        "{BAG}let a = bag |> $.label |> len $\na + bag.count"
+    ));
+    const THROUGH: &str = "def run :: ref Bag -> i64 = \\r -> len (r.label |> $)\n";
+    let out_of_reference = fails(
+        &format!("{THROUGH}run (ref (Bag {{ label: \"abc\", count: 1 }}))"),
+        "E1012",
+        "cannot move a non-Copy value out of a reference",
+    );
+    assert_eq!(out_of_reference, THROUGH.find('$').unwrap());
+
+    // `E1012` points at the `$` that moves: here the second one. `E1013` points at the stage
+    // whose value leaves, and names the borrow at `$` in a note.
+    const TWICE: &str = "let s = \"ab\"\ns |> twice $ $";
+    assert_eq!(fails(TWICE, "E1012", "'s'"), TWICE.len() - 1);
+    const LEAK: &str = "def first :: ref string -> ref string = \\text -> text\n\
+                        def leak :: own string -> ref string = \\s -> s |> first (ref $)\n";
+    let leaked = fails(
+        &format!("{LEAK}(leak \"ab\").length"),
+        "E1013",
+        "cannot return a reference to a local value",
+    );
+    assert_eq!(leaked, LEAK.find("s |> first").unwrap());
+
+    // A type that is not known to be Copy makes a place stage: a type variable, and the open
+    // type of a lambda's parameter.
+    accepts(
+        "def both :: (ref 'a -> i64) -> own 'a -> i64 = \\f x -> (x |> f (ref $)) + (x |> f (ref $))\n\
+         def size :: ref string -> i64 = \\s -> s.length\n\
+         both size \"ab\"",
+    );
+    accepts("let f = \\x -> (x |> pad $ 1) + (x |> pad $ 2)\nf \"ab\"");
+
+    // What an exclusive reference reaches stays a stage that binds, however the reference is
+    // held: the move out of the reference is reported at the left side.
+    const HOLDER: &str = "record Holder {r} { inner: ref mut {r} Bag, n: i64 }\n";
+    for (body, left) in [
+        (
+            "let mut bag = Bag { label: \"ab\", count: 1 }\nlet m = ref mut bag\nm.label |> len $"
+                .to_owned(),
+            "m.label |>",
+        ),
+        (
+            format!(
+                "{HOLDER}let mut bag = Bag {{ label: \"ab\", count: 1 }}\n\
+                 let h = Holder {{ inner: ref mut bag, n: 1 }}\nh.inner.label |> len $"
+            ),
+            "h.inner.label |>",
+        ),
+        (
+            format!(
+                "{HOLDER}def run {{r}} :: ref Holder {{r}} -> i64 = \\r -> r.inner.label |> len $\n\
+                 let mut bag = Bag {{ label: \"ab\", count: 1 }}\n\
+                 let h = Holder {{ inner: ref mut bag, n: 1 }}\nrun (ref h)"
+            ),
+            "r.inner.label |>",
+        ),
+    ] {
+        let start = fails(
+            &body,
+            "E1012",
+            "cannot move a non-Copy value out of a reference",
+        );
+        assert_eq!(start, body.find(left).unwrap(), "{body}");
+    }
 }
 
 /// Two copies of one arena, made by copying a function value that captured it, keep its id.

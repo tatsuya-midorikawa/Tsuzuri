@@ -4115,6 +4115,24 @@ impl TypedExpr {
         }
     }
 
+    /// A59: this place of locals, fields and dereferences, as it is when written at `span`.
+    fn place_at(&self, span: Span) -> TypedExpr {
+        let kind = match &self.kind {
+            TypedExprKind::Field(inner, field) => {
+                TypedExprKind::Field(Box::new(inner.place_at(span)), *field)
+            }
+            TypedExprKind::Dereference(inner) => {
+                TypedExprKind::Dereference(Box::new(inner.place_at(span)))
+            }
+            kind => kind.clone(),
+        };
+        TypedExpr {
+            kind,
+            ty: self.ty.clone(),
+            span,
+        }
+    }
+
     /// Whether code generation can address the value in place.
     pub(crate) fn is_place(&self) -> bool {
         match &self.kind {
@@ -12317,6 +12335,9 @@ pub(crate) enum NameTarget {
     Case(usize, usize),
     /// A later OR-pattern alternative binding an earlier alternative's local.
     Local(usize),
+    /// A59: the variable of the place on the left of a pipeline stage whose `$` is that place.
+    /// The typed tree reads the variable at each `$`, and not where the source spells it.
+    LocalRead(usize),
     Builtin(Builtin),
 }
 
@@ -12332,6 +12353,9 @@ struct Checker<'a> {
     type_parameters: Vec<String>,
     active_result: Option<Box<ActiveResult>>,
     scopes: Vec<BTreeMap<String, Local>>,
+    /// A59: the left side of each pipeline stage being checked whose `$` is that place and not a
+    /// local of its own, by the id of the scope entry `$` of the stage (`pipe_topic_stage`).
+    topic_places: BTreeMap<usize, TypedExpr>,
     /// A21 Phase 6: the locals that hold the `@old` values of the `@ensures` line being checked.
     old_locals: Vec<(Span, Local)>,
     /// A27: the id and the scope key of each local that `bind` gave a type with an open variable,

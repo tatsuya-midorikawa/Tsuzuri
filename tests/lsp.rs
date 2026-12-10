@@ -1209,6 +1209,79 @@ fn index_follows_lambda_captures() {
     );
 }
 
+/// A59: a pipeline stage whose `$` is the place on its left reads that variable where the source
+/// spells it, also in parentheses, and `$` is no spelling of it: a rename leaves `$` as it is.
+#[test]
+fn index_links_the_place_that_a_pipe_topic_stands_for() {
+    let main = "record Bag { label: string, count: i64 }\n\
+        def len :: ref string -> i64 = \\s -> s.length\n\
+        def both :: own string -> own Bag -> i64\n\
+        fn both text bag = (text |> len $) + ((text) |> len $) + (bag.label |> len $) + bag.count\n";
+    let (_, index) = analyze_modules_with_semantics(&[("Main.tz", main)]).unwrap();
+    let text = definition(&index, 0, "text", SymbolKind::Parameter);
+    assert_eq!(
+        starts(&index, text),
+        [
+            (0, at(main, "text bag =")),
+            (0, at(main, "text |>")),
+            (0, at(main, "text) |>"))
+        ]
+    );
+    assert!(
+        index
+            .occurrences(text)
+            .iter()
+            .skip(1)
+            .all(|read| read.role == Role::Read)
+    );
+    let bag = definition(&index, 0, "bag", SymbolKind::Parameter);
+    assert_eq!(
+        starts(&index, bag),
+        [
+            (0, at(main, "bag =")),
+            (0, at(main, "bag.label")),
+            (0, at(main, "bag.count"))
+        ]
+    );
+    let hover = index.at(0, at(main, "text |>")).unwrap();
+    assert_eq!(hover.detail, "text: string");
+    assert_eq!(
+        hover.target.map(|span| span.start),
+        Some(at(main, "text bag ="))
+    );
+    let topic = index.at(0, at(main, "$)")).unwrap();
+    assert_eq!(topic.detail, "text: string");
+}
+
+/// A59: the result that an `@ensures` line names is such a place too, and its read on the left
+/// of the stage belongs to the name of that line.
+#[test]
+fn index_links_an_ensures_result_that_a_pipe_topic_stands_for() {
+    let main = "def pad :: ref string -> i64 -> i64 = \\s n -> s.length + n\n\
+        def make :: i64 -> string = \\n ->\n    \
+            @ensures \\out -> (out |> pad $ 1) > n\n    \
+            @ensures \\text -> (text |> pad $ 2) > n\n    \
+            \"ab\" + \"c\"\n";
+    let (_, index) = analyze_modules_with_semantics(&[("Main.tz", main)]).unwrap();
+    let out = definition(&index, 0, "out", SymbolKind::Parameter);
+    assert_eq!(
+        starts(&index, out),
+        [(0, at(main, "out ->")), (0, at(main, "out |>"))]
+    );
+    assert_eq!(index.occurrences(out)[1].role, Role::Read);
+    let text = definition(&index, 0, "text", SymbolKind::Parameter);
+    assert_eq!(
+        starts(&index, text),
+        [(0, at(main, "text ->")), (0, at(main, "text |>"))]
+    );
+    let hover = index.at(0, at(main, "out |>")).unwrap();
+    assert_eq!(hover.detail, "out: string");
+    assert_eq!(
+        hover.target.map(|span| span.start),
+        Some(at(main, "out ->"))
+    );
+}
+
 const LET_REC: &str = "def f :: i64 -> bool = \\n ->\n    let rec even = \\m -> if m == 0 then true else odd (m - 1)\n    and odd = \\m -> if m == 0 then false else even (m - 1)\n    even n\n";
 
 /// B09: a `let rec` name is a local that its own function and the other functions of its group
