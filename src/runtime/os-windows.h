@@ -724,13 +724,18 @@ TZ_OS_API int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path,
 }
 
 // G79: `uses` counts the calls that are reading or writing the file now, as in os.c. A close while it is not 0
-// takes the handle away at once (generation 0) and leaves the Win32 handle to the last of those calls; such a
-// slot is neither open nor free, and `tz_os_files_open` counts it.
+// takes the handle away at once (generation 0) and leaves the Win32 handle open until the last of those calls has
+// ended; such a slot is neither open nor free, and `tz_os_files_open` counts it.
+//
+// G82: as in os.c, the close of a regular file (a disk file) waits for those calls, as one more user of the slot,
+// and closes the Win32 handle itself; the close of anything else (a pipe, a console) returns at once, and the last
+// of the calls closes the Win32 handle.
 struct tz_os_file {
     HANDLE handle;
     int64_t generation;
     int readable;
     int writable;
+    int regular;
     uint32_t uses;
 };
 
@@ -739,6 +744,8 @@ static size_t tz_os_file_capacity = 0;
 static size_t tz_os_files_open = 0;
 static int64_t tz_os_generation = 0;
 static SRWLOCK tz_os_files_lock = SRWLOCK_INIT;
+// The close of a regular file waits here for the calls that use it (the table's lock held).
+static CONDITION_VARIABLE tz_os_file_idle = CONDITION_VARIABLE_INIT;
 
 static struct tz_os_file *tz_os_file_of(int64_t handle) {
     if (handle <= 0) return NULL;
@@ -789,8 +796,11 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
         return -(is_dir ? tz_os_invalid_input() : tz_os_win_error(err));
     }
     free(wpath);
+    // The kind is asked here, where no call can be reading the file: a question about a pipe waits for a read of
+    // it that is in progress. Only a disk file can be a directory.
+    int regular = GetFileType(os_handle) == FILE_TYPE_DISK;
     BY_HANDLE_FILE_INFORMATION info;
-    if (GetFileInformationByHandle(os_handle, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    if (regular && GetFileInformationByHandle(os_handle, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         CloseHandle(os_handle);
         return -tz_os_invalid_input();
     }
@@ -821,6 +831,7 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
         file->generation = ++tz_os_generation;
         file->readable = readable;
         file->writable = writable;
+        file->regular = regular;
         file->uses = 0;
         tz_os_files_open++;
         handle = (file->generation << 32) | (int64_t)(slot + 1);
@@ -902,8 +913,9 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out, int64_t *s
 }
 
 // Ends the use that tz_os_resolve_file counted for `handle`. The slot cannot have another file meanwhile, so the
-// slot number of the handle still names it. The last user of a handle that was closed meanwhile closes the Win32
-// handle; what the system says of that close has no call to go to (the File.close returned before it).
+// slot number of the handle still names it. The last user of a regular file that was closed meanwhile wakes the
+// close, which is the user that is left (G82). The last user of another kind of file closes the Win32 handle; what
+// the system says of that close has no call to go to (the File.close returned before it).
 static void tz_os_release_file(int64_t handle) {
     if (tz_os_is_std_handle(handle)) return;
     AcquireSRWLockExclusive(&tz_os_files_lock);
@@ -912,6 +924,8 @@ static void tz_os_release_file(int64_t handle) {
     if (--file->uses == 0 && file->generation == 0) {
         os_handle = file->handle;
         tz_os_file_vacate();
+    } else if (file->uses == 1 && file->generation == 0 && file->regular) {
+        WakeAllConditionVariable(&tz_os_file_idle);
     }
     ReleaseSRWLockExclusive(&tz_os_files_lock);
     if (os_handle != INVALID_HANDLE_VALUE) CloseHandle(os_handle);
@@ -1062,8 +1076,10 @@ TZ_OS_API int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *da
     return status;
 }
 
-// While a call is reading or writing the file (G79), the handle is taken away and the call succeeds, and the last
-// of those calls closes the Win32 handle when it ends.
+// While a call is reading or writing the file (G79), the handle is taken away at once. The close of a regular file
+// then waits for those calls (G82: the caller is inside TZ_BLOCKING_ENTER, so a tzroutine has let its P go) and
+// closes the Win32 handle; the close of another kind of file succeeds without waiting, and the last of those calls
+// closes the Win32 handle when it ends.
 static int64_t tz_os_close_now(int64_t handle) {
     if (tz_os_is_std_handle(handle)) return tz_os_invalid_input();
     AcquireSRWLockExclusive(&tz_os_files_lock);
@@ -1072,6 +1088,16 @@ static int64_t tz_os_close_now(int64_t handle) {
     HANDLE os_handle = INVALID_HANDLE_VALUE;
     if (found) {
         file->generation = 0;
+        if (file->uses != 0 && file->regular) {
+            // The close's own count keeps the slot taken; the table may move while the lock is not held.
+            size_t slot = (size_t)((uint64_t)handle & UINT64_C(0xffffffff)) - 1;
+            file->uses++;
+            do {
+                SleepConditionVariableSRW(&tz_os_file_idle, &tz_os_files_lock, INFINITE, 0);
+                file = &tz_os_files[slot];
+            } while (file->uses != 1);
+            file->uses = 0;
+        }
         if (file->uses == 0) {
             os_handle = file->handle;
             tz_os_file_vacate();

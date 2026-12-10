@@ -7,7 +7,7 @@
 | 規模 | M（`poll` の待機を `close` から起こす経路を、POSIX と Windows で入れる） |
 | 依存 | [G80](G80-net-socket-resolve-then-use-race-on-concurrent-close.md), [TZ08](TZ08-blocking-calls-netpoller.md) |
 | 後続 | – |
-| 関連 | [G82](../G82-close-returns-before-deferred-descriptor-close.md) |
+| 関連 | [G82](G82-close-returns-before-deferred-descriptor-close.md) |
 | 状態 | done（2026-12-10。`poll` に回る待機を、項目ごとの待機の一覧と、プロセスに 1 つの通知用の記述子で、`close` から起床させる。Windows 11 x64 の実機で、MSVC と MinGW の両方の toolchain で確認した。macOS と Linux は、交差コンパイルまでで、実行は CI による。末尾の「実装と検証（2026-12-10）」） |
 | 起票 | 2026-12-10（バッチトレイン 12 の G80 の実装と独立レビューで発見。G80 の範囲は「待機を挟まない合間」なので、分離して起票） |
 | 承認 | 不要（文書が書いている動作「待っている呼び出しは `close` で `InvalidInput` を返す」を、netpoller を使わない待機にも広げる） |
@@ -38,7 +38,7 @@
 
 ## 対象外
 
-- `close` が、遅延した記述子の close の完了を待つこと（[G82](../G82-close-returns-before-deferred-descriptor-close.md)）。
+- `close` が、遅延した記述子の close の完了を待つこと（[G82](G82-close-returns-before-deferred-descriptor-close.md)）。
 - `--wasm-feature net` の Node.js のグルー。
 
 ## 実装と検証（2026-12-10）

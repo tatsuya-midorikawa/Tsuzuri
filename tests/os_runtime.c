@@ -5,7 +5,11 @@
 // another file between the two used to give the descriptor number (Windows: the HANDLE value) of the closed
 // file to the new one, and the call read or wrote the new file. The first stages put that close and open exactly
 // there: os.c is compiled with `read` and `write` (`ReadFile` and `WriteFile`) replaced by functions that first
-// run a step of the test. The last stage lets two threads meet by chance.
+// run a step of the test. The stage after them lets two threads meet by chance.
+//
+// G82: the close of a regular file waits for the calls that use it and closes the descriptor itself, so the close
+// in the window is another thread's, and the descriptor is closed when it returns. The read of a pipe may never
+// end, so the close of a pipe does not wait: the last stage closes one in the middle of a read.
 #undef NDEBUG
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
@@ -36,6 +40,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/stat.h>
@@ -169,18 +174,130 @@ static const unsigned char *bytes(const char *text) {
 static int64_t victim;
 static int64_t other;
 
-// What another thread does in the window: it closes the handle in use and opens another file for writing. The
-// close succeeds, a later call with the handle is refused at once, and a second close finds nothing.
+#if defined(_WIN32)
+typedef HANDLE test_thread;
+#define TEST_THREAD_RESULT DWORD WINAPI
+typedef HANDLE test_file;
+#else
+typedef pthread_t test_thread;
+#define TEST_THREAD_RESULT void *
+typedef int test_file;
+#endif
+
+static void start_thread(test_thread *thread, TEST_THREAD_RESULT body(void *)) {
+#if defined(_WIN32)
+    *thread = CreateThread(NULL, 0, body, NULL, 0, NULL);
+    CHECK(*thread != NULL);
+#else
+    CHECK(pthread_create(thread, NULL, body, NULL) == 0);
+#endif
+}
+
+static void join_thread(test_thread thread) {
+#if defined(_WIN32)
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(thread));
+#else
+    CHECK(pthread_join(thread, NULL) == 0);
+#endif
+}
+
+static void lock_table(void) {
+#if defined(_WIN32)
+    AcquireSRWLockExclusive(&tz_os_files_lock);
+#else
+    CHECK(pthread_mutex_lock(&tz_os_files_lock) == 0);
+#endif
+}
+
+static void unlock_table(void) {
+#if defined(_WIN32)
+    ReleaseSRWLockExclusive(&tz_os_files_lock);
+#else
+    CHECK(pthread_mutex_unlock(&tz_os_files_lock) == 0);
+#endif
+}
+
+// The thread that closes the victim while another thread uses it, the descriptor (Windows: the HANDLE) that the
+// victim has in the table, and whether that was still open when the close returned.
+static test_thread closer;
+static atomic_int closer_done;
+static int64_t closer_status;
+static test_file victim_file;
+static int closer_left_open;
+
+static int victim_file_is_open(void) {
+#if defined(_WIN32)
+    DWORD flags;
+    return GetHandleInformation(victim_file, &flags) != 0;
+#else
+    return fcntl(victim_file, F_GETFD) != -1;
+#endif
+}
+
+static TEST_THREAD_RESULT close_victim(void *unused) {
+    (void)unused;
+    closer_status = tsuzuri_os_close(victim);
+    closer_left_open = victim_file_is_open();
+    atomic_store(&closer_done, 1);
+    return 0;
+}
+
+static size_t victim_slot(void) {
+    return (size_t)((uint64_t)victim & UINT64_C(0xffffffff)) - 1;
+}
+
+static void start_close(void) {
+    lock_table();
+#if defined(_WIN32)
+    victim_file = tz_os_files[victim_slot()].handle;
+#else
+    victim_file = tz_os_files[victim_slot()].descriptor;
+#endif
+    unlock_table();
+    atomic_store(&closer_done, 0);
+    start_thread(&closer, close_victim);
+}
+
+// Closes the victim, a regular file that the calling thread is using, from another thread, and returns when that
+// close waits for the use: the handle is dead, the close is one more user of the slot, and it has not returned.
+static void close_behind(void) {
+    start_close();
+    for (;;) {
+        lock_table();
+        const struct tz_os_file *file = &tz_os_files[victim_slot()];
+        int waits = file->generation == 0 && file->uses == 2;
+        unlock_table();
+        if (waits) break;
+        CHECK(!atomic_load(&closer_done));
+#if defined(_WIN32)
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+}
+
+// The call that the close waited for has ended: the close succeeded, and the descriptor was closed when it returned.
+static void close_ended(void) {
+    join_thread(closer);
+    CHECK_STATUS(closer_status, 0);
+    CHECK(!closer_left_open);
+}
+
+// What another thread does in the window: it closes the handle in use, and another file is opened for writing. The
+// close waits for the call, the handle is dead already: a later call with it is refused at once, and a second
+// close finds nothing.
 static void close_and_open_for_writing(void) {
     CHECK_STATUS(tsuzuri_os_write_slice(victim, bytes("in"), 2), 0);
-    CHECK_STATUS(tsuzuri_os_close(victim), 0);
+    close_behind();
     other = open_file(1, "other.txt");
     CHECK_STATUS(tsuzuri_os_write_slice(victim, bytes("late"), 4), tz_os_bad_handle());
     CHECK_STATUS(tsuzuri_os_close(victim), tz_os_bad_handle());
 }
 
 static void close_and_open_for_reading(void) {
-    CHECK_STATUS(tsuzuri_os_close(victim), 0);
+    close_behind();
     other = open_file(0, "other.txt");
     unsigned char byte;
     CHECK_STATUS(tsuzuri_os_read_into(victim, &byte, 1), -tz_os_bad_handle());
@@ -190,6 +307,7 @@ static void close_and_open_for_reading(void) {
 // opened in the window holds only what was written to it.
 static void finish_writing(int64_t status) {
     CHECK(tz_test_in_use == NULL);
+    close_ended();
     CHECK_STATUS(status, 0);
     CHECK_STATUS(tsuzuri_os_write_slice(victim, bytes("late"), 4), tz_os_bad_handle());
     CHECK_STATUS(tsuzuri_os_close(victim), tz_os_bad_handle());
@@ -202,6 +320,7 @@ static void finish_writing(int64_t status) {
 
 static void finish_reading(const unsigned char *data, int64_t length) {
     CHECK(tz_test_in_use == NULL);
+    close_ended();
     CHECK(length == 6 && memcmp(data, "victim", 6) == 0);
     unsigned char rest[8];
     CHECK_STATUS(tsuzuri_os_read_into(victim, rest, 8), -tz_os_bad_handle());
@@ -210,14 +329,6 @@ static void finish_reading(const unsigned char *data, int64_t length) {
     CHECK_STATUS(tsuzuri_os_close(other), 0);
     CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
 }
-
-#if defined(_WIN32)
-typedef HANDLE test_thread;
-#define TEST_THREAD_RESULT DWORD WINAPI
-#else
-typedef pthread_t test_thread;
-#define TEST_THREAD_RESULT void *
-#endif
 
 // The handle that the closing thread has open now (0: none yet), and its signal to stop.
 static _Atomic int64_t shared;
@@ -241,6 +352,30 @@ static TEST_THREAD_RESULT writer(void *unused) {
         }
     }
     return 0;
+}
+
+// The read of the pipe: it says when it is inside the runtime's read, and what it got in the end.
+static atomic_int pipe_reading;
+static int64_t pipe_received;
+static unsigned char pipe_byte;
+
+static void pipe_read_begins(void) {
+    atomic_store(&pipe_reading, 1);
+}
+
+static TEST_THREAD_RESULT pipe_reader(void *unused) {
+    (void)unused;
+    pipe_received = tsuzuri_os_read_into(victim, &pipe_byte, 1);
+    return 0;
+}
+
+static void wait_a_moment(void) {
+#if defined(_WIN32)
+    Sleep(10);
+#else
+    struct timespec moment = {0, 10 * 1000000L};
+    nanosleep(&moment, NULL);
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -292,12 +427,7 @@ int main(int argc, char **argv) {
     stage = "threads";
     fprintf(stderr, "os_runtime: %s\n", stage);
     test_thread thread;
-#if defined(_WIN32)
-    thread = CreateThread(NULL, 0, writer, NULL, 0, NULL);
-    CHECK(thread != NULL);
-#else
-    CHECK(pthread_create(&thread, NULL, writer, NULL) == 0);
-#endif
+    start_thread(&thread, writer);
     for (int round = 0; round < 1000; round++) {
         int64_t handle = open_file(2, "victim.txt");
         atomic_store(&shared, handle);
@@ -309,14 +439,60 @@ int main(int argc, char **argv) {
         expect_file("other.txt", "o");
     }
     atomic_store(&stop, 1);
-#if defined(_WIN32)
-    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
-    CHECK(CloseHandle(thread));
-#else
-    CHECK(pthread_join(thread, NULL) == 0);
-#endif
+    join_thread(thread);
     fprintf(stderr, "os_runtime: threads: %lld writes reached the closing handle's file\n", (long long)atomic_load(&written));
     CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+
+    // G82: a thread reads a pipe that nothing is written to, and this thread closes the handle (from a third thread,
+    // so that a close that waited would fail here instead of stopping the test). The close returns at once with the
+    // descriptor still open, which the read gives back when a byte ends it.
+    stage = "pipe";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+#if defined(_WIN32)
+    char pipe_path[96];
+    snprintf(pipe_path, sizeof pipe_path, "\\\\.\\pipe\\tsuzuri-os-runtime-%lu", (unsigned long)GetCurrentProcessId());
+    HANDLE far_end = CreateNamedPipeA(pipe_path, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 16, 16, 0, NULL);
+    CHECK(far_end != INVALID_HANDLE_VALUE);
+    victim = tsuzuri_os_open(0, (const unsigned char *)pipe_path, (int64_t)strlen(pipe_path));
+    CHECK_STATUS(victim > 0 ? 0 : -victim, 0);
+#else
+    // A reader that does not wait lets the writer open, and the writer lets the runtime's reader open.
+    const char *pipe_path = path_of("pipe");
+    CHECK(mkfifo(pipe_path, 0600) == 0);
+    int near_end = open(pipe_path, O_RDONLY | O_NONBLOCK);
+    int far_end = open(pipe_path, O_WRONLY);
+    CHECK(near_end >= 0 && far_end >= 0);
+    victim = open_file(0, "pipe");
+    CHECK(close(near_end) == 0);
+#endif
+    tz_test_in_use = pipe_read_begins;
+    start_thread(&thread, pipe_reader);
+    while (!atomic_load(&pipe_reading)) wait_a_moment();
+    start_close();
+    for (int waited = 0; !atomic_load(&closer_done); waited++) {
+        CHECK(waited < 3000);
+        wait_a_moment();
+    }
+    join_thread(closer);
+    CHECK_STATUS(closer_status, 0);
+    CHECK(closer_left_open);
+    unsigned char rest;
+    CHECK_STATUS(tsuzuri_os_read_into(victim, &rest, 1), -tz_os_bad_handle());
+#if defined(_WIN32)
+    DWORD put = 0;
+    CHECK(WriteFile(far_end, "p", 1, &put, NULL) && put == 1);
+#else
+    CHECK(write(far_end, "p", 1) == 1);
+#endif
+    join_thread(thread);
+    CHECK(pipe_received == 1 && pipe_byte == 'p');
+    CHECK(!victim_file_is_open());
+    CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+#if defined(_WIN32)
+    CHECK(CloseHandle(far_end));
+#else
+    CHECK(close(far_end) == 0);
+#endif
 
 #if !defined(_WIN32)
     stage = "descriptors";
