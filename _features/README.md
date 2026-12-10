@@ -439,6 +439,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA01 | [ラムダ式の本体がブロック `{ … }` で始まると、本体が `}` で終わり、続く演算子が本体に入らない](GA01-lambda-body-starting-with-block-ends-at-closing-brace.md) | P2 | S | – | todo |
 | GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | todo |
 | GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | todo |
+| GA04 | [2 つの検査が、実行のたびに `target/scratch/<名前>-<プロセス ID>` を残す](GA04-tests-leave-per-process-scratch-directories.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
