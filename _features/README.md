@@ -177,8 +177,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](_completed/A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | done |
 | A54 | [`Rc` / `Arc` の後置読み取り自動参照外し（`autoderef`）と循環弱参照構築 `new_cyclic`](_completed/A54-rc-arc-autoderef-and-new-cyclic.md) | P1 | M | C10, C24 | done（2026-12-10。読み取り後置射影 `.field`・`.length`・`[index]`・共有スライスでの `Rc` / `Arc` ゼロ確保自動参照外し、および `Rc.new_cyclic`・`Arc.new_cyclic` を実装） |
 | A55 | [`Maybe` オプショナル連鎖（`?.`・`?[`）と `Arena` 宣言的循環構築ブロック（`Arena.cyclic`）](_completed/A55-optional-chaining-and-arena-cyclic-sugar.md) | P1 | L | C24, A54 | done（2026-12-10。空白ゼロ隣接の後置オプショナル射影 `?.field`・オプショナル添字 `?[key]` および排他借用付き一括先行予約・格納の `Arena.cyclic` 構文糖衣を実装） |
-| A56 | [後置ルックアップ演算子（`key@[container]`・`key?@[container]`）](A56-postfix-at-lookup-operators.md) | P1 | M | C10, NC18, NC20, C24, A55 | todo |
-| A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | todo |
+| A56 | [後置ルックアップ演算子（`key@[container]`・`key?@[container]`）](_completed/A56-postfix-at-lookup-operators.md) | P1 | M | C10, NC18, NC20, C24, A55 | done（2026-12-10。空白ゼロ隣接の後置ルックアップ `key@[container]`・`key?@[container]`（キー先行の評価、プレース代入・借用、`None` 短絡）を実装。評価順を保てない、副作用を伴う非単純コンテナへの書き込み・借用は `E1005`（`postfix_at_place_order`）） |
+| A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](_completed/A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | done（2026-12-10。`Maybe` 短絡パイプライン `\|?>`（自動平坦化・行頭継続）と、`\|>`・`\|?>` の右辺のトピック `$`（左辺の 1 回評価、入れ子の遮蔽。パイプ外は `E1005` `pipe_topic_outside_pipeline`）を実装） |
 
 ### B. エラー処理・制御
 
@@ -409,11 +409,16 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G74 | [CI が `tests/features.mjs` のスイートの約 7 割と WebAssembly simd128・wasm64 の実行を行わない](_completed/G74-features-suites-not-run-in-ci.md) | P2 | M | – | done（2026-12-08。`tests/features.mjs --shard K/N` による全スイート CI 4 分割網羅、WASM `simd128`・`wasm64` 実行、および `platforms.mjs` 未掲載自動検査） |
 | G75 | [Windows MSVC ホストで `tests/features.mjs` の `bytes` スイートが `@llvm.trap()` シンボル不一致で失敗する](G75-windows-features-bytes-trap-symbol-mismatch.md) | P2 | S | G74 | todo |
 | G76 | [`tsuzuri test --target wasm64 -O0` で `@tsuzuri_overflow_hit` の `i32` GEP が `memory64` 検証に失敗する](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) | P2 | S | G74 | done（2026-12-09。`wasm64` 時 `@tsuzuri_overflow_hit` GEP インデックス `i64` 拡張および `ci.yml` への `tests/wasm64.mjs` 追加） |
-| G77 | [`tests/net.mjs` の `runtime` の PR11 計装ハーネスが、手元の darwin-arm64 で `tz_pr11_clock_calls == 0` の assert に不安定に失敗する](G77-net-pr11-harness-accept-clock-flaky-on-macos.md) | P3 | S | PR11 | todo |
-| G78 | [`tests/net.mjs` の `portable` の `e25-portable`（512 接続のバースト）が、手元の darwin-arm64 で signal による終了になる](G78-net-e25-portable-connect-burst-traps-on-macos.md) | P3 | S | E25 | todo |
-| G79 | [`File.read`・`write`・`read_into`・`write_slice` が、並行する `File.close` と別の `File.open` の間に入ると、別のファイルを読み書きしうる](G79-file-handle-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E08 | todo |
-| G80 | [`Net` の送受信が、待機を挟まないシステムコールの合間の `Net.close` と別の接続のオープンで、無関係な接続に送受信しうる](G80-net-socket-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E09, TZ08, PR11 | todo |
+| G77 | [`tests/net.mjs` の `runtime` の PR11 計装ハーネスが、手元の darwin-arm64 で `tz_pr11_clock_calls == 0` の assert に不安定に失敗する](_completed/G77-net-pr11-harness-accept-clock-flaky-on-macos.md) | P3 | S | PR11 | done（2026-12-10。ハーネスが計数の前に、接続が accept のキューに入るまで期限なしの `poll` で待つ形に修正。clock 0 回の検査は維持） |
+| G78 | [`tests/net.mjs` の `portable` の `e25-portable`（512 接続のバースト）が、手元の darwin-arm64 で signal による終了になる](_completed/G78-net-e25-portable-connect-burst-traps-on-macos.md) | P3 | S | E25 | done（2026-12-10。原因は macOS が backlog を `kern.ipc.somaxconn`（128）に切り詰めること。検査を、全クライアントが応答を読むまでつなぎ直す形に変更し、backlog の意味を文書化） |
+| G79 | [`File.read`・`write`・`read_into`・`write_slice` が、並行する `File.close` と別の `File.open` の間に入ると、別のファイルを読み書きしうる](_completed/G79-file-handle-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E08 | done（2026-12-10。ファイル表の項目に使用中の数を持たせ、進行中の読み書きがある間は、記述子の close を最後の使用の終わりまで遅延） |
+| G80 | [`Net` の送受信が、待機を挟まないシステムコールの合間の `Net.close` と別の接続のオープンで、無関係な接続に送受信しうる](_completed/G80-net-socket-resolve-then-use-race-on-concurrent-close.md) | P2 | M | E09, TZ08, PR11 | done（2026-12-10。ソケット表の項目に使用中の数（pin）を持たせ、システムコールの間は記述子を閉じない。即時の経路のロックと時計は 0 回のまま。Windows での `runtime` の検査は未実行（G84）） |
 | G81 | [Edition 制の廃止と日付バージョン（CalVer）管理への統一](_completed/G81-abolish-editions-and-calver.md) | P0 | L | NC17 | done（2026-12-10。`Tsuzuri.toml` の `edition` キー・CLI `--edition`／`--from`／`--warn canonical`・移行モジュールを廃止して単一言語仕様へ統一し、全クレートと仕様文書を日付バージョン `2026.12.10` に更新） |
+| G82 | [`Net.close`・`File.close` が、進行中のシステムコールがある間は、OS の記述子を閉じる前に成功を返す](G82-close-returns-before-deferred-descriptor-close.md) | P3 | M | G79, G80 | todo |
+| G83 | [netpoller を使わない `Net` の待機（`poll`）が、`Net.close` で起床せず、再利用された記述子の番号を待ちうる](G83-net-poll-fallback-wait-not-woken-by-close.md) | P3 | M | G80, TZ08 | todo |
+| G84 | [`tests/net.mjs` の `runtime` のブロックが、Windows の CI で実行されない](G84-net-runtime-block-not-run-on-windows-ci.md) | P3 | S | G80, PR11 | todo |
+| G85 | [`tests/windows.rs` の `cross_links_the_os_runtime_with_microsoft_sdk_when_requested` が、Homebrew の clang で `-Wunused-but-set-global` により失敗する](G85-windows-sdk-cross-link-test-unused-global-warning.md) | P3 | S | – | todo |
+| G86 | [添字の複合代入 `t[k] op= e` が、付け替えできる参照越しのコンテナを、キーの後に読む](G86-compound-assign-index-reads-rebindable-base-after-key.md) | P2 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
