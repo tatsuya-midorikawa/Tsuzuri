@@ -978,6 +978,15 @@ static int tz_os_make_pipe(int pipe_ends[2]) {
     return 1;
 }
 
+static int tz_os_spawn_stdio(posix_spawn_file_actions_t *actions, int source, int target) {
+#if defined(__APPLE__)
+    // Darwin's adddup2 leaves FD_CLOEXEC set when source == target (and POSIX_SPAWN_CLOEXEC_DEFAULT
+    // closes every descriptor that no action marks for the child), so inherit marks it in place (G98).
+    if (source == target) return posix_spawn_file_actions_addinherit_np(actions, target);
+#endif
+    return posix_spawn_file_actions_adddup2(actions, source, target);
+}
+
 // Runs a program without a shell: `arguments` is the NUL-terminated argument list after the program name,
 // `input` goes to its standard input, which is then closed. The result is two little-endian i32 (the exit
 // code, or -1 and then the signal that ended it), two little-endian u64 (the lengths of the output and the
@@ -1032,10 +1041,26 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
     }
     error = posix_spawn_file_actions_init(&actions);
     if (error == 0) {
-        error = posix_spawn_file_actions_adddup2(&actions, standard_input[0], 0);
-        if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, standard_output[1], 1);
-        if (error == 0) error = posix_spawn_file_actions_adddup2(&actions, standard_error[1], 2);
+#if defined(__APPLE__)
+        // macOS lacks pipe2, SOCK_CLOEXEC, accept4, and kqueue1, so POSIX_SPAWN_CLOEXEC_DEFAULT closes every
+        // parent descriptor except 0, 1, and 2 set up in `actions`, including any descriptor between creation
+        // and fcntl(FD_CLOEXEC) on another thread (G98).
+        posix_spawnattr_t attributes;
+        error = posix_spawnattr_init(&attributes);
+        if (error == 0) {
+            error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+            if (error == 0) error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
+            if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
+            if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
+            if (error == 0) error = posix_spawnp(&child, name, &actions, &attributes, argv, TZ_OS_ENVIRON);
+            posix_spawnattr_destroy(&attributes);
+        }
+#else
+        error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
+        if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
+        if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
         if (error == 0) error = posix_spawnp(&child, name, &actions, NULL, argv, TZ_OS_ENVIRON);
+#endif
         posix_spawn_file_actions_destroy(&actions);
     }
     close(standard_input[0]);
