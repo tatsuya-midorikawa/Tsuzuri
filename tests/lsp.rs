@@ -4792,3 +4792,68 @@ def generic :: (ref 'a -> i64) -> 'a -> i64 = \\g x -> x |> g (ref $)
         );
     }
 }
+
+/// GA08: a hover shows the type of the expression written at the position, not the type after an
+/// implicit dereference that the checker puts there with the same span: (1) a reference-typed
+/// expression that the checker reborrows (`h.slot?.label`, `(ref m)?.count`), with a value-typed
+/// field (`p.opt?.count`) unchanged; (2) a `$` of type `Rc<T>` followed by an implicit
+/// dereference, on a `|?>` payload, a record field and a chained `|?>`.
+#[test]
+fn ga08_hover_shows_written_type_under_implicit_dereference() {
+    use serde_json::json;
+
+    let source = "\
+record Bag { label: string, count: i64 }
+record Holder {r} { slot: ref {r} Maybe<Bag>, n: i64 }
+record Plain { opt: Maybe<Bag>, n: i64 }
+record Shelf { rc: Rc<Bag>, n: i64 }
+record Link { value: i64, next: Maybe<Rc<Link>> }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def run :: i64 =
+    let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
+    let h = Holder { slot: ref m, n: 1 }
+    let p = Plain { opt: Maybe.Some (Bag { label: \"plain\", count: 7 }), n: 2 }
+    let whole = Maybe.Some (Rc.new (Bag { label: \"cd\", count: 2 }))
+    let shelf = Shelf { rc: Rc.new (Bag { label: \"sh\", count: 8 }), n: 3 }
+    let first = Maybe.Some (Rc.new (Link { value: 5, next: Maybe.None }))
+    let a = h.slot?.label
+    let b = h.slot |?> $.count
+    let d = (ref m)?.count
+    let e = Maybe.default_value 0 ((ref m) |?> $.label.length)
+    let f = p.opt?.count
+    let g = Maybe.default_value 0 (whole |?> $.count)
+    let k = shelf.rc |> pad $.label 1
+    let l = Maybe.default_value 0 (first |?> $.next |?> $.value)
+    (match a with | Maybe.Some t -> t.length | Maybe.None -> 0) + Maybe.default_value 0 b + Maybe.default_value 0 d + e + Maybe.default_value 0 f + g + k + l + h.n + p.n + shelf.n
+";
+    // (the text under the cursor, the hover's type)
+    let cases = [
+        ("slot?.label", "ref Maybe<Main.Bag>"),
+        ("slot |?> $.count", "ref Maybe<Main.Bag>"),
+        ("ref m)?.count", "ref Maybe<Main.Bag>"),
+        ("ref m) |?>", "ref Maybe<Main.Bag>"),
+        ("opt?.count", "Maybe<Main.Bag>"),
+        ("$.count)", "Rc<Main.Bag>"),
+        ("$.label 1", "Rc<Main.Bag>"),
+        ("$.next", "Rc<Main.Link>"),
+    ];
+    let responses = stepwise(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        cases
+            .iter()
+            .enumerate()
+            .map(|(id, (needle, _))| {
+                json!({"id": id + 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, needle, "utf-16")}})
+            })
+            .collect()
+    });
+    for ((needle, ty), response) in cases.iter().zip(&responses) {
+        let hover = response["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing hover at {needle:?}: {response}"));
+        assert!(
+            hover.starts_with(&format!("```tsuzuri\n{ty}\n```")),
+            "hover at {needle:?}: {hover}"
+        );
+    }
+}

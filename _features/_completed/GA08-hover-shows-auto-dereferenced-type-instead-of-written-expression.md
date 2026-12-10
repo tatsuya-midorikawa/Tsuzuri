@@ -6,12 +6,12 @@
 | 優先度 | P3（エディタのホバーの型の表示だけが違う。型検査、補完、定義への移動、参照の検索は正しい） |
 | 規模 | S（`src/semantic.rs` の `index_function` の、同じ Span の節の扱い。数行と検査） |
 | 依存 | – |
-| 後続 | – |
-| 関連 | [A58](_completed/A58-pipe-topic-borrows-immutable-place.md), [GA02](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（受け入れ条件 1。同じ Span の暗黙の `Borrow` を索引から外した変更） |
-| 状態 | todo |
+| 後続 | [GA10](../GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md)（現状 (3) を分離） |
+| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md), [GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（受け入れ条件 1。同じ Span の暗黙の `Borrow` を索引から外した変更） |
+| 状態 | done |
 | 起票 | 2026-12-11（バッチトレイン 13 の後の、統合後の `main` の検証レビューで発見。2 つの観点のレビューが報告し、それぞれ反証の検証で再現した。A58・GA02 の変更に起因し、トレインのチケットの範囲外なので、分離して起票） |
 | 承認 | 不要（ホバーは、その位置に書いた式の型を表示する） |
-| 主な影響ファイル | `src/semantic.rs`, `tests/lsp.rs`, `docs/architecture/`（索引から外す節の一覧を書いた 1 文） |
+| 主な影響ファイル | `src/semantic.rs`, `tests/lsp.rs`, `docs/architecture/04-ownership-and-lowering.md`（索引から外す節の一覧を書いた 1 文） |
 
 ## 現状
 
@@ -62,10 +62,19 @@ def run :: i64 =
 
 ## 受け入れ条件
 
-- [ ] (1) の 4 つの位置のホバーが、書いた式の型（`ref Maybe<Main.Bag>`）を表示する。値型のフィールド（`h.opt?.count`）は `Maybe<Main.Bag>` のままである。
-- [ ] (2) の 3 つの `$` のホバーが、`Rc<…>` の型を表示する。
-- [ ] `bag.`・`outer.inner.`・`rc.` のドット補完と、GA02 のホバーの結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
+- [x] (1) の 4 つの位置のホバーが、書いた式の型（`ref Maybe<Main.Bag>`）を表示する。値型のフィールド（`h.opt?.count`）は `Maybe<Main.Bag>` のままである。
+- [x] (2) の 3 つの `$` のホバーが、`Rc<…>` の型を表示する。
+- [x] `bag.`・`outer.inner.`・`rc.` のドット補完と、GA02 のホバーの結果が変わらない（`cargo nextest run --locked --test suite_tooling`）。
 
 ## 対象外
 
 - `.` の前の受け手のホバー（`h.inner.label` の `inner` が `Main.Bag` と表示される、以前からの動作）。直すかどうかは、手順 2 の方式が決まってから判断する。
+
+## 実装と検証（2026-12-11、バッチトレイン 15）
+
+- `src/semantic.rs`: `implicit_dereference` を足した。オペランドと同じ Span の `Dereference`（`reborrow_operand` の再借用と `autoderef_read` の参照外し）と、callee が同じ Span の `Rc.get`・`Arc.get` の `Call`（`autoderef_read`）を、検査が挿入した暗黙の参照外しとみなす。`index_function` は、それらの項目の優先度を 2 にして（同じ Span に書いた式の項目は 0 か 1）、ホバーがその位置に書いた式を選ぶようにした。項目は `expressions` に残すので、`.` の補完の受け手（`index.receivers`）は変わらない。暗黙の `Call` の組み込みの callee は走査しない（項目を作らない。callee は組み込みなので、移動先・参照・受け手を持たない）。
+- `docs/architecture/04-ownership-and-lowering.md`: 索引から外す節の 1 文を、`Cast`・`SaturatingIndex`・`Borrow` と、暗黙の参照外しの扱いに合わせた。
+- 現状 (3) は、この修正では直らない（`nested |?> ($ |?> len)` の 1 つ目の `$` は `string` のまま）。原因は、構文解析が省略した `$` に左辺の Span を与えることで、左辺が単独の局所でない `|?>` 一般に及ぶ（`h.slot |?> count_of` の `slot` が `ref Main.Bag`、`p.opt |?> count_of` の `opt` が `ref Main.Bag`）ことを確かめた。暗黙の参照外しとは別の原因なので、[GA10](../GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) へ分離した。
+- 対象外の「`.` の前の受け手のホバー」: 同じ規則の結果として、`w.inner.label` の `inner`（`inner: ref Bag`）のホバーは、修正の前の `Main.Bag` から、書いた式の型の `ref Main.Bag` になった（手で確かめた。承認の「その位置に書いた式の型を表示する」と一致するので、このまま採る）。
+- [GA07](../GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) との関係: GA07 は `$` の複製の内側の節（`Dereference` のオペランドの連鎖、`Rc.get`・`Arc.get` の `Call` と `Borrow`）に `$` の Span を与える予定である。その節のうち `Dereference` と `Rc.get`・`Arc.get` の `Call` は、この規則で既に優先度が下がるので、GA07 はこの規則を戻す必要が無い。GA07 が足すのは、`Local`・`Field`・`UnionPayload` の内側の節をホバーから外す印である。
+- 検査: `tests/lsp.rs` の `ga08_hover_shows_written_type_under_implicit_dereference`（(1) の 4 つの位置と値型のフィールド、(2) の 3 つの `$`）。修正の前は `h.slot?.label` の `slot` で失敗し、修正の後に通過する。`cargo nextest run --locked --test suite_tooling` の 550 件（`a58_pipe_topic_hover_definition_and_rename` のホバーと `bag.`・`outer.inner.`・`rc.` の補完、GA06 の検査を含む）が通過する。
