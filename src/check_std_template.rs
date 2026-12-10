@@ -205,7 +205,8 @@ impl StdRemap {
             entry
                 .name_uses
                 .iter()
-                .map(|&(mut span, mut target)| {
+                .cloned()
+                .map(|(mut span, mut target)| {
                     self.remap_span(&mut span);
                     self.remap_name_target(&mut target);
                     (span, target)
@@ -322,7 +323,8 @@ impl StdRemap {
             NameTarget::Union(id) => *id = self.unions[*id],
             NameTarget::Field(rec_id, _, _) => *rec_id = self.records[*rec_id],
             NameTarget::Case(union_id, _) => *union_id = self.unions[*union_id],
-            NameTarget::Local(_) | NameTarget::LocalRead(_) | NameTarget::Builtin(_) => {}
+            NameTarget::ElidedExpr(expr) => self.remap_expr(expr),
+            NameTarget::Local(_) | NameTarget::Builtin(_) => {}
         }
     }
 

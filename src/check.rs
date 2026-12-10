@@ -4115,24 +4115,6 @@ impl TypedExpr {
         }
     }
 
-    /// A59: this place of locals, fields and dereferences, as it is when written at `span`.
-    fn place_at(&self, span: Span) -> TypedExpr {
-        let kind = match &self.kind {
-            TypedExprKind::Field(inner, field) => {
-                TypedExprKind::Field(Box::new(inner.place_at(span)), *field)
-            }
-            TypedExprKind::Dereference(inner) => {
-                TypedExprKind::Dereference(Box::new(inner.place_at(span)))
-            }
-            kind => kind.clone(),
-        };
-        TypedExpr {
-            kind,
-            ty: self.ty.clone(),
-            span,
-        }
-    }
-
     /// Whether code generation can address the value in place.
     pub(crate) fn is_place(&self) -> bool {
         match &self.kind {
@@ -9355,7 +9337,6 @@ impl<'a> BodyCheckContext<'a> {
         Vec<Span>,
         CompoundOwnershipMeta,
     ) {
-        let name_use = std::mem::take(&mut checker.name_uses);
         let mut function_warnings = Vec::new();
         let mut references = Vec::new();
         let checked = (|| {
@@ -9380,6 +9361,7 @@ impl<'a> BodyCheckContext<'a> {
             function.members = checker.members.clone();
             Ok(())
         })();
+        let name_use = std::mem::take(&mut checker.name_uses);
         let compounds = checker.take_compound_meta();
         let error = checked.err().map(|error| {
             function.body = TypedExpr::error(function.span);
@@ -12297,6 +12279,7 @@ struct CheckerWatermark {
     format_specs_len: usize,
     use_bindings_len: usize,
     piped: Option<Type>,
+    pipe_topics_len: usize,
     operand_len: usize,
     integer_literals_len: usize,
     families_len: usize,
@@ -12320,13 +12303,14 @@ struct CheckerWatermark {
 #[derive(Clone)]
 struct RecoveryMark {
     scopes: usize,
+    pipe_topics: usize,
     normal_loop_depth: usize,
     return_scope: ReturnScope,
     computation_depth: usize,
 }
 
 /// A source name that the typed tree does not keep, recorded for the semantic index.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum NameTarget {
     Function(usize),
     Record(usize),
@@ -12335,9 +12319,8 @@ pub(crate) enum NameTarget {
     Case(usize, usize),
     /// A later OR-pattern alternative binding an earlier alternative's local.
     Local(usize),
-    /// A59: the variable of the place on the left of a pipeline stage whose `$` is that place.
-    /// The typed tree reads the variable at each `$`, and not where the source spells it.
-    LocalRead(usize),
+    /// An elided pipe-topic place expression (`lhs |> rhs`, A58/A59/GA02) preserved for semantic indexing.
+    ElidedExpr(Box<TypedExpr>),
     Builtin(Builtin),
 }
 
@@ -12353,9 +12336,6 @@ struct Checker<'a> {
     type_parameters: Vec<String>,
     active_result: Option<Box<ActiveResult>>,
     scopes: Vec<BTreeMap<String, Local>>,
-    /// A59: the left side of each pipeline stage being checked whose `$` is that place and not a
-    /// local of its own, by the id of the scope entry `$` of the stage (`pipe_topic_stage`).
-    topic_places: BTreeMap<usize, TypedExpr>,
     /// A21 Phase 6: the locals that hold the `@old` values of the `@ensures` line being checked.
     old_locals: Vec<(Span, Local)>,
     /// A27: the id and the scope key of each local that `bind` gave a type with an open variable,
@@ -12407,6 +12387,8 @@ struct Checker<'a> {
     use_bindings: Vec<Span>,
     /// The type of the value that `xs |> f a` passes to the call `f a`.
     piped: Option<Type>,
+    /// A58: active pipeline stages binding `$`, innermost last (`Some(place)` for place stages, `None` for bound stages).
+    pipe_topics: Vec<Option<TypedExpr>>,
     /// A25: the result positions of the operands that take their sibling's type in the binary
     /// operators being checked, by span and depth (`Checker::operand_results`).
     /// `injected_expression` does not widen an expression found here to an anonymous union.

@@ -1677,6 +1677,9 @@ const suites = {
       // no drop before the return, one drop at the return (returned=1, *10000), guarded=3+1=4, and the text written after
       // the guard ended has 7 characters.
       ["arena_pipe_topic_lifetime", [], 1n + 100n + 1n + 0n + 1n + 1n * 10000n + 4n + 7n],
+      // A58: ord_part=35+32+7+18+6+6+8+10=122, opt_part=32+5+11+8+9+9+30+53+6+8+5+6=182,
+      // misc_part=10+9+6+12+109+8+42+7+10000=10203 (including Drop scope-exit vs `{ x } |> ...` / `{ m } |?> ...` stage-exit timing).
+      ["arena_immutable_pipe_places", [], 122n + 182n + 10203n],
     ],
     traps: [
       ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],

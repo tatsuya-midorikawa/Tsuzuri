@@ -1416,7 +1416,14 @@ fn index_function(
         .collect();
     let mut writes = BTreeSet::new();
     let mut expressions = Vec::new();
-    let mut pending = vec![&function.body];
+    let mut pending: Vec<&TypedExpr> = uses
+        .iter()
+        .filter_map(|(_, target)| match target {
+            NameTarget::ElidedExpr(expr) => Some(expr.as_ref()),
+            _ => None,
+        })
+        .chain(std::iter::once(&function.body))
+        .collect();
     while let Some(expression) = pending.pop() {
         let end = expression.span.end;
         match &expression.kind {
@@ -1462,12 +1469,16 @@ fn index_function(
             }
             _ => {}
         }
-        // A conversion that the checker inserts (an index to `i64`, a pure function passed as an
-        // effectful one) has the span of its operand, so a hover there shows the operand's type.
+        // A conversion or implicit borrow that the checker inserts (an index to `i64`, a pure
+        // function passed as an effectful one, an argument lent to a read parameter) has the span
+        // of its operand, so a hover there shows the operand's type.
         if !matches!(&expression.kind,
-            TypedExprKind::Cast(operand) | TypedExprKind::SaturatingIndex(operand)
+            TypedExprKind::Cast(operand)
+                | TypedExprKind::SaturatingIndex(operand)
+                | TypedExprKind::Borrow(operand, _)
                 if operand.span == expression.span)
             && !matches!(&expression.kind, TypedExprKind::FromEnd { .. })
+            && !(expression.span.source.is_some() && expression.span.start == expression.span.end)
         {
             expressions.push(expression);
         }
@@ -1684,8 +1695,8 @@ fn index_function(
             index.receivers.push((expression.span, definition));
         }
     }
-    for &(span, target) in uses {
-        let (definition, role) = match target {
+    for &(span, ref target) in uses {
+        let (definition, role) = match *target {
             NameTarget::Function(id) => (
                 links
                     .callables
@@ -1731,24 +1742,7 @@ fn index_function(
                 (links.unions[id].map(|union| union + 1 + case), Role::Read)
             }
             NameTarget::Local(id) => (definitions.get(&id).copied(), Role::Declaration),
-            NameTarget::LocalRead(id) => {
-                // The result that an `@ensures` line reads is that line's name.
-                let definition = match &result {
-                    Some((result, _)) if *result == id => {
-                        ensures_line(results, span).map(|line| result_definitions[line])
-                    }
-                    _ => definitions.get(&id).copied(),
-                };
-                if let Some(definition) = definition {
-                    index.entries.push(SemanticEntry {
-                        span,
-                        detail: index.definitions[definition].detail.clone(),
-                        target: Some(index.definitions[definition].span),
-                        priority: 0,
-                    });
-                }
-                (definition, Role::Read)
-            }
+            NameTarget::ElidedExpr(_) => continue,
             NameTarget::Builtin(builtin) => {
                 index.builtin_references.push((span, builtin));
                 continue;
