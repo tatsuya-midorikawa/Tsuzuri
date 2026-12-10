@@ -1653,6 +1653,10 @@ const suites = {
       // cycle_sum=(30+10)=40, chain_hit=20, chain_end=7, label_len=3, stale_miss=13, short_circuit=5, eval_once=30, side=1 (*1000),
       // arr_part=22+4+6=32, words_part=2+8=10, vec_part=44+9=53, lst_part=66+3=69, mp_part=5+2=7, hm_part=6+1=7.
       ["arena_cyclic_and_optional_chain", [], 40n + 20n + 7n + 3n + 13n + 5n + 30n + 1000n + 32n + 10n + 53n + 69n + 7n + 7n],
+      // A56: cycle_sum=40, chain_hit=20, chain_end=7, label_len=3, stale_miss=13, skipped=5, ordered=30, plain=20, built_in=33,
+      // places=(10+121)+(20+100)+(120+1)=372, safe=22+4+6+2=34, maps=5+6+2=13, and the trace 12345678 (key before container,
+      // right side before key; the skipped container never adds its 9).
+      ["arena_postfix_at_lookup", [], 40n + 20n + 7n + 3n + 13n + 5n + 30n + 20n + 33n + 372n + 34n + 13n + 12345678n * 10000n],
     ],
     traps: [
       ["arena_at_removed", []], ["arena_at_foreign", []], ["arena_update_stale", []], ["arena_negative_capacity", []],

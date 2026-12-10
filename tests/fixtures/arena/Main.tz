@@ -410,3 +410,45 @@ fn arena_cyclic_and_optional_chain =
     let hm_part = Maybe.default_value 0 (hm?["k"]?.length) + Maybe.default_value 1 (hm?["none"]?.length)
     cycle_sum + chain_hit + chain_end + label_len + stale_miss + short_circuit + eval_once + side * 1000 + arr_part + words_part + vec_part + lst_part + mp_part + hm_part
 
+def postfix_at_note :: i64 -> ref mut i64 -> unit = \digit trace -> deref trace = deref trace * 10 + digit
+
+export def arena_postfix_at_lookup :: i64
+fn arena_postfix_at_lookup =
+    let mut g: Arena<CyclicStep> = Arena.empty()
+    let (h0, h1, h2) = Arena.cyclic g {
+        let a: CyclicStep = CyclicStep { weight: 10, label: "ab", direct: b, opt_next: Maybe.Some b }
+        let b = CyclicStep { weight: 20, label: "cde", direct: c, opt_next: Maybe.Some c }
+        let c = CyclicStep { weight: 30, label: "fghi", direct: a, opt_next: Maybe.None }
+        (a, b, c)
+    }
+    // Left-to-right walks: 30 + 10, then 20, then the None at the end of the chain, then "cde".
+    let cycle_sum = h0@[g].direct@[g].direct@[g].weight + h2@[g].direct@[g].weight
+    let chain_hit = Maybe.default_value (-1) (h0?@[g]?.opt_next?@[g]?.weight)
+    let chain_end = Maybe.default_value 7 (h1?@[g]?.opt_next?@[g]?.opt_next?@[g]?.weight)
+    let label_len = Maybe.default_value (-1) (h1?@[g]?.label?.length)
+    let mut foreign_g: Arena<CyclicStep> = Arena.empty()
+    let foreign_h = Arena.reserve (ref mut foreign_g)
+    let stale_miss = Maybe.default_value 13 (foreign_h?@[g]?.weight)
+    // Key first, then container; a None key skips the container.
+    let mut trace = 0
+    let none_h: Maybe<Arena.Handle<CyclicStep>> = Maybe.None
+    let skipped = Maybe.default_value 5 (none_h?@[{ postfix_at_note 9 (ref mut trace); ref g }]?.weight)
+    let some_h = Maybe.Some h2
+    let ordered = Maybe.default_value (-1) ({ postfix_at_note 1 (ref mut trace); some_h }?@[{ postfix_at_note 2 (ref mut trace); ref g }]?.weight)
+    let plain = ({ postfix_at_note 3 (ref mut trace); h1 }@[{ postfix_at_note 4 (ref mut trace); ref g }]).weight
+    let arr = [11, 22, 33]
+    let built_in = { postfix_at_note 5 (ref mut trace); 2 }@[{ postfix_at_note 6 (ref mut trace); arr }]
+    // Places: the right side, then the key, then the container.
+    h0@[g].direct@[g].weight += 100
+    { postfix_at_note 8 (ref mut trace); h2 }@[g].weight = { postfix_at_note 7 (ref mut trace); h1@[g].weight + 1 }
+    let (first, third) = ref mut (h0, h2)@[g]
+    first.weight = first.weight + third.weight
+    let places = h0@[g].weight + h1@[g].weight + h2@[g].weight
+    let words = ["xy", "z"]
+    let safe = Maybe.default_value 0 (1?@[arr]) + Maybe.default_value 4 ((-1)?@[arr]) + Maybe.default_value 6 (3?@[arr]) + Maybe.default_value 0 (0?@[words]?.length)
+    let mp = Map.insert "k" "hello" (Map.empty())
+    let mut hm: HashMap<string, string> = HashMap.empty()
+    let _prev = HashMap.insert_mut "k" "world!" (ref mut hm)
+    let counts = Map.insert "k" 5 (Map.empty())
+    let maps = "k"@[counts] + Maybe.default_value 0 ("k"?@[hm]?.length) + Maybe.default_value 2 ("none"?@[mp]?.length)
+    cycle_sum + chain_hit + chain_end + label_len + stale_miss + skipped + ordered + plain + built_in + places + safe + maps + trace * 10000

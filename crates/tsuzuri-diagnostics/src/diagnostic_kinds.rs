@@ -322,6 +322,7 @@ diagnostic_kinds! {
         (ObjcLiteralArgument, "objc_literal_argument", "E1005"),
         (ObjcStateTargetNotExportClass, "objc_state_target_not_export_class", "E1005"),
         (ObjcTargetNotClass, "objc_target_not_class", "E1005"),
+        (PostfixAtPlaceOrder, "postfix_at_place_order", "E1005"),
         (RangeAsValue, "range_as_value", "E1005"),
         (RecFunctionCapturesGeneric, "rec_function_captures_generic", "E1005"),
         (RecordUpdateNonRecord, "record_update_non_record", "E1005"),

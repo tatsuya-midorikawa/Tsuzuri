@@ -1660,6 +1660,8 @@ impl Expr {
             Binary(_, left, right)
             | Index(left, right)
             | OptionalIndex(left, right)
+            | PostfixAt(left, right)
+            | OptionalPostfixAt(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -1882,6 +1884,8 @@ impl Expr {
             Binary(_, left, right)
             | Index(left, right)
             | OptionalIndex(left, right)
+            | PostfixAt(left, right)
+            | OptionalPostfixAt(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,
@@ -2173,6 +2177,11 @@ pub enum ExprKind {
     OptionalField(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
     OptionalIndex(Box<Expr>, Box<Expr>),
+    /// `key@[container]` (A56): `container[key]` written key first, and evaluated key first.
+    PostfixAt(Box<Expr>, Box<Expr>),
+    /// `key?@[container]` (A56): `container?[key]` written key first; a `Maybe.None` key skips the
+    /// container.
+    OptionalPostfixAt(Box<Expr>, Box<Expr>),
     /// `Arena.cyclic <arena> { let h1 = e1; ... [result] }` (A55).
     ArenaCyclic(Box<ArenaCyclicExpr>),
     /// `ref xs[a..b]`, `ref mut xs[a..b]`, or an unborrowed window target `t[a..b] += u` (C08 / NC17 / NC20).

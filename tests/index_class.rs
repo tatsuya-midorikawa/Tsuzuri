@@ -586,6 +586,133 @@ def main :: unit -> i32 = \\() ->
     );
 }
 
+/// A56: `key@[container]` evaluates the key before the container, in every lookup path
+/// (an `Index` instance, a built-in array, an `Arena`), and an assignment evaluates its right
+/// side, then the key, then the container.
+#[test]
+fn postfix_at_evaluates_the_key_before_the_container() {
+    let prog = "\
+record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self =
+        do! IO.writeln \"body\"
+        deref self = Foo { v: (deref k) * 100 + x }
+}
+record Node { value: i64, next: Maybe<Arena.Handle<Node>> }
+def say :: string -> i64 -> i64 = \\label val ->
+    do! IO.writeln ($\"{label}\")
+    val
+def mk :: unit -> Foo = \\() ->
+    do! IO.writeln \"base\"
+    Foo { v: 100 }
+def arr :: unit -> [i64] = \\() ->
+    do! IO.writeln \"arr\"
+    [10, 20, 30]
+def pick { r } :: ref mut { r } Foo -> ref mut { r } Foo = \\foo ->
+    do! IO.writeln \"pick\"
+    foo
+def seen { r } :: string -> ref { r } Arena<Node> -> ref { r } Arena<Node> = \\label g ->
+    do! IO.writeln ($\"{label}\")
+    g
+def handle :: string -> Arena.Handle<Node> -> Arena.Handle<Node> = \\label h ->
+    do! IO.writeln ($\"{label}\")
+    h
+def main :: unit -> i32 = \\() ->
+    let a = (say \"key\" 1)@[mk ()]
+    let mut foo = Foo { v: 200 }
+    let b = (say \"pkey\" 2)@[pick (ref mut foo)]
+    let c = (say \"akey\" 1)@[arr ()]
+    (say \"wkey\" 1)@[pick (ref mut foo)] = say \"rhs\" 7
+    let v1 = foo.v
+    (say \"ckey\" 3)@[pick (ref mut foo)] += say \"crhs\" 4
+    let v2 = foo.v
+    let mut i = 0
+    i@[foo] = { i = 2; 7 }
+    let v3 = foo.v
+    let mut g: Arena<Node> = Arena.empty()
+    let h = Arena.insert (Node { value: 5, next: Maybe.None }) (ref mut g)
+    let d = ((handle \"hkey\" h)@[seen \"arena\" (ref g)]).value
+    let none: Maybe<Arena.Handle<Node>> = Maybe.None
+    let e = Maybe.default_value 6 (none?@[seen \"skipped\" (ref g)]?.value)
+    let f = Maybe.default_value 6 ((Maybe.Some (handle \"okey\" h))?@[seen \"oarena\" (ref g)]?.value)
+    let k = Maybe.default_value 6 ((handle \"pkey2\" h)?@[seen \"parena\" (ref g)]?.value)
+    (handle \"gkey\" h)@[g].value = say \"grhs\" 8
+    do! IO.writeln ($\"{a}:{b}:{c}:{v1}:{v2}:{v3}:{d}:{e}:{f}:{k}:{h@[g].value}\")
+    0
+";
+    let out = run_main("eval-postfix-at", prog);
+    assert_eq!(
+        out.trim(),
+        "key\nbase\npkey\npick\nakey\narr\nrhs\nwkey\npick\nbody\nckey\npick\ncrhs\nbody\nbody\n\
+         hkey\narena\nokey\noarena\npkey2\nparena\ngrhs\ngkey\n101:202:20:107:414:207:5:6:5:5:8"
+    );
+}
+
+/// A56: a key that changes or redirects its container is evaluated before the container is
+/// read, in every lookup path; a write evaluates its right side, then its key; and a removed
+/// handle ends a `?@[` chain.
+#[test]
+fn postfix_at_reads_the_container_after_a_key_that_changes_it() {
+    let prog = "\
+record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self = deref self = Foo { v: self.v + (deref k) * 100 + x }
+}
+record Node { value: i64, next: Maybe<Arena.Handle<Node>> }
+def bump :: ref mut Foo -> i64 = \\foo ->
+    deref foo = Foo { v: 1000 }
+    5
+def grow :: ref mut [i64] -> i64 = \\xs ->
+    deref xs = [7, 8, 9]
+    2
+def note :: i64 -> ref mut i64 -> i64 = \\digit trace ->
+    deref trace = deref trace * 10 + digit
+    0
+def main :: unit -> i32 = \\() ->
+    let xs = [1, 2, 3]
+    let ys = [4, 5, 6]
+    let mut r = ref xs
+    let redirected = { r = ref ys; 0 }@[deref r]
+    let mut zs = [1, 2, 3]
+    let grown = (grow (ref mut zs))@[zs]
+    let mut foo = Foo { v: 1 }
+    let read = (bump (ref mut foo))@[foo]
+    foo = Foo { v: 1 }
+    (bump (ref mut foo))@[foo] = 7
+    let written = foo.v
+    (bump (ref mut foo))@[foo] += 2
+    let compound = foo.v
+    let tens = [10, 20, 30]
+    let mut i = 0
+    let optional = Maybe.default_value 0 (i?@[{ i = 2; ref tens }])
+    let mut j = 0
+    let plain = j@[{ j = 1; tens }]
+    let mut ws = [1, 2, 3]
+    let mut trace = 0
+    (note 1 (ref mut trace))@[ws] = 5 + note 2 (ref mut trace)
+    let e = ref mut (note 3 (ref mut trace))@[ws]
+    deref e = deref e + 1
+    let mut g: Arena<Node> = Arena.empty()
+    let c = Arena.insert (Node { value: 30, next: Maybe.None }) (ref mut g)
+    let b = Arena.insert (Node { value: 20, next: Maybe.Some c }) (ref mut g)
+    let a = Arena.insert (Node { value: 10, next: Maybe.Some b }) (ref mut g)
+    let whole = Maybe.default_value 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
+    let _gone = Arena.remove c (ref mut g)
+    let cut = Maybe.default_value 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
+    let gone = Maybe.default_value (-1) (c?@[g]?.value)
+    do! IO.writeln ($\"{redirected}:{grown}:{read}:{written}:{compound}:{optional}:{i}:{plain}:{j}:{trace}:{ws[0]}:{whole}:{cut}:{gone}\")
+    0
+";
+    let out = run_main("eval-postfix-at-changes", prog);
+    assert_eq!(out.trim(), "4:9:1005:1507:2507:10:2:10:1:213:6:30:7:-1");
+}
+
 #[test]
 fn index_mut_evaluates_the_right_side_first() {
     let prog = "\

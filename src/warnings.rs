@@ -884,6 +884,8 @@ impl TypeReferences<'_> {
             Binary(_, left, right)
             | Index(left, right)
             | OptionalIndex(left, right)
+            | PostfixAt(left, right)
+            | OptionalPostfixAt(left, right)
             | Assign(left, right)
             | CompoundAssign {
                 target: left,

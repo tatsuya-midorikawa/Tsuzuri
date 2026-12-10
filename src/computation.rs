@@ -248,6 +248,8 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         ExprKind::Binary(_, left, right)
         | ExprKind::Index(left, right)
         | ExprKind::OptionalIndex(left, right)
+        | ExprKind::PostfixAt(left, right)
+        | ExprKind::OptionalPostfixAt(left, right)
         | ExprKind::Assign(left, right)
         | ExprKind::CompoundAssign {
             target: left,

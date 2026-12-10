@@ -482,6 +482,363 @@ a1 + a2 + a3 + Arena.length g
     }
 }
 
+#[test]
+fn a56_postfix_at_lookup_places_borrows_and_diagnostics() {
+    const NODE: &str = "record Node { value: i64, label: string }\n\
+         let mut g: Arena<Node> = Arena.empty()\n\
+         let h = Arena.insert (Node { value: 1, label: \"a\" }) (ref mut g)\n\
+         let h2 = Arena.insert (Node { value: 2, label: \"b\" }) (ref mut g)\n";
+
+    // Reads, place assignments, compound assignments, explicit borrows and tuple handles compile
+    // for native and WebAssembly, and `key@[container]` is `container[key]` for a simple container.
+    let places = format!(
+        "{NODE}\
+         h@[g].value = h2@[g].value + 1\n\
+         h@[g].value += 10\n\
+         h2@[g] = Node {{ value: 5, label: \"c\" }}\n\
+         (h@[g].value, h2@[g].value) = (h2@[g].value, h@[g].value)\n\
+         let shared = ref h@[g]\n\
+         let seen = shared.value + (ref h2@[g]).label.length\n\
+         let (a, b) = ref mut (h, h2)@[g]\n\
+         a.value = a.value + b.value\n\
+         let one = ref mut h@[g]\n\
+         one.value = one.value + seen\n\
+         let xs = [10, 20, 30]\n\
+         let rows = [[1, 2], [3, 4]]\n\
+         let word = \"ab\"\n\
+         h@[g].value + 1@[xs] + 0@[1@[rows]] + word.length@[xs]"
+    );
+    let bracket = places
+        .replace("(h, h2)@[g]", "g[(h, h2)]")
+        .replace("h2@[g]", "g[h2]")
+        .replace("h@[g]", "g[h]")
+        .replace("word.length@[xs]", "xs[word.length]")
+        .replace("0@[1@[rows]]", "rows[1][0]")
+        .replace("1@[xs]", "xs[1]");
+    assert!(!bracket.contains("@["), "{bracket}");
+    assert_eq!(emits_2028(&places), emits_2028(&bracket));
+
+    // A duplicate place in one tuple assignment is rejected like `(g[h], g[h]) = ...` (`E1014`).
+    rejects_2028(
+        &format!(
+            "{NODE}(h@[g], h@[g]) = (Node {{ value: 2, label: \"x\" }}, Node {{ value: 3, label: \"y\" }})\n0"
+        ),
+        "E1014",
+    );
+    // An immutable arena is not a place to write (`E1014`).
+    rejects_2028(
+        "record Node { value: i64 }\n\
+         let g: Arena<Node> = Arena.empty()\n\
+         let mut other: Arena<Node> = Arena.empty()\n\
+         let h = Arena.insert (Node { value: 1 }) (ref mut other)\n\
+         h@[g].value = 2\n\
+         0",
+        "E1014",
+    );
+    // A live exclusive element borrow excludes another access (`E1014`).
+    rejects_2028(
+        &format!("{NODE}let held = ref mut h@[g]\nlet seen = h@[g].value\nheld.value = seen\n0"),
+        "E1014",
+    );
+    // `key?@[container]` keeps the container borrowed for a non-Copy element (`E1014`).
+    rejects_2028(
+        "let mut words = [\"hello\", \"world\"]\n\
+         let held = 0?@[words]\n\
+         0@[words] = \"changed\"\n\
+         match held with | Maybe.Some s -> s.length | Maybe.None -> 0",
+        "E1014",
+    );
+    // A borrow of an element of a local arena cannot leave its block (`E1013`).
+    rejects_2028(
+        "record Node { label: string }\n\
+         def leak :: Arena.Handle<Node> -> ref string = \\h ->\n    \
+             let mut g: Arena<Node> = Arena.empty()\n    \
+             ref h@[g].label\n\
+         0",
+        "E1013",
+    );
+    // The key is evaluated first, so it may still change the container; `g[key]` borrows `g`
+    // before its key and rejects the same key (`E1014`).
+    let key_changes_container =
+        format!("{NODE}(Arena.insert (Node {{ value: 7, label: \"n\" }}) (ref mut g))@[g].value");
+    for ir in emits_2028(&key_changes_container) {
+        assert!(!ir.is_empty());
+    }
+    rejects_2028(
+        &format!("{NODE}g[Arena.insert (Node {{ value: 7, label: \"n\" }}) (ref mut g)].value"),
+        "E1014",
+    );
+
+    // Non-indexable containers report the diagnostics of `container[key]` and `container?[key]`.
+    rejects_2028("let x: i64 = 42\n0@[x]", "E1005");
+    rejects_2028(
+        "let x: i64 = 42\nmatch 0?@[x] with | Maybe.Some v -> v | Maybe.None -> 0",
+        "E1005",
+    );
+
+    // `@[...]` takes exactly one container, and needs no space on either side of `@`.
+    for source in [
+        "let xs = [1, 2]\n0@[]",
+        "let xs = [1, 2]\n0?@[]",
+        "let xs = [1, 2]\nlet ys = [3]\n0@[xs, ys]",
+        "let xs = [1, 2]\nlet y = 0 @[xs]\ny",
+        "let xs = [1, 2]\nlet y = 0@ [xs]\ny",
+        "let xs = [1, 2]\nlet y = 0? @[xs]\n0",
+    ] {
+        rejects_2028(source, "E0002");
+    }
+    let empty = rejects_2028("let xs = [1, 2]\n0@[]", "E0002");
+    assert!(
+        empty.contains("expected a container expression inside '@[...]'"),
+        "{empty}"
+    );
+
+    // A built-in element that is written or borrowed stays a place, so its key cannot be moved
+    // in front of a container that has effects of its own (`postfix_at_place_order`).
+    let order = analyze_with_edition(
+        "def next :: ref mut i64 -> i64 = \\n ->\n    deref n = deref n + 1\n    deref n\n\
+         let mut n = 0\n\
+         let mut rows = [[1, 2], [3, 4], [5, 6]]\n\
+         (next (ref mut n))@[(next (ref mut n))@[rows]] = 9\n\
+         n",
+        Edition::E2028,
+    )
+    .expect_err("place order")
+    .into_data();
+    assert_eq!(order.code, "E1005", "{}", order.message);
+    assert_eq!(order.kind, Some("postfix_at_place_order"));
+    // The same holds where a non-Copy element is read in place; a Copy element is read by value,
+    // with its key in a local in front of the container.
+    const NEXT: &str = "def next :: ref mut i64 -> i64 = \\n ->\n    deref n = deref n + 1\n    deref n\n\
+         let mut n = -1\n";
+    let in_place = analyze_with_edition(
+        &format!(
+            "{NEXT}let rows = [[\"a\", \"bc\"], [\"d\", \"ef\"]]\n\
+             (next (ref mut n))@[(next (ref mut n))@[rows]].length"
+        ),
+        Edition::E2028,
+    )
+    .expect_err("non-Copy element")
+    .into_data();
+    assert_eq!(in_place.kind, Some("postfix_at_place_order"));
+    for ir in emits_2028(&format!(
+        "{NEXT}let rows = [[1, 2], [3, 4]]\n(next (ref mut n))@[(next (ref mut n))@[rows]]"
+    )) {
+        assert!(!ir.is_empty());
+    }
+    // Pure keys and containers commute, so nested places stay writable.
+    for ir in emits_2028(
+        "let mut rows = [[1, 2], [3, 4]]\n\
+         let i = 1\n\
+         let j = 0\n\
+         j@[i@[rows]] = 7\n\
+         j@[i@[rows]] += 1\n\
+         let r = ref mut j@[i@[rows]]\n\
+         deref r = deref r + 1\n\
+         rows[1][0]",
+    ) {
+        assert!(!ir.is_empty());
+    }
+
+    // A container behind a reference that the key can redirect is never read first: a written
+    // or borrowed element is rejected (`postfix_at_place_order`), with '=' and '+=' alike.
+    const REDIRECT: &str = "let mut xs = [1, 2, 3]\n\
+         let mut ys = [4, 5, 6]\n\
+         let mut r = ref mut xs\n";
+    let place_order = |source: &str| {
+        let error = analyze_with_edition(source, Edition::E2028)
+            .expect_err(source)
+            .into_data();
+        assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("postfix_at_place_order"), "{source}");
+        assert_eq!(
+            error.help.as_deref(),
+            Some("bind the key to an immutable 'let' first, then write 'k@[...]'"),
+            "{source}"
+        );
+    };
+    place_order(&format!(
+        "{REDIRECT}{{ r = ref mut ys; 0 }}@[deref r] = 50\nxs[0] + ys[0]"
+    ));
+    place_order(&format!(
+        "{REDIRECT}{{ r = ref mut ys; 0 }}@[deref r] += 50\nxs[0] + ys[0]"
+    ));
+    place_order(&format!(
+        "{REDIRECT}let e = ref mut {{ r = ref mut ys; 0 }}@[deref r]\nderef e = 9\nxs[0] + ys[0]"
+    ));
+    place_order(
+        "record Holder { items: [i64] }\n\
+         let mut h1 = Holder { items: [1, 2] }\n\
+         let mut h2 = Holder { items: [3, 4] }\n\
+         let mut rh = ref mut h1\n\
+         { rh = ref mut h2; 0 }@[rh.items] = 77\n\
+         h1.items[0] + h2.items[0]",
+    );
+    place_order(
+        "record P { a: i64 }\n\
+         let mut ps = [P { a: 1 }]\n\
+         let mut qs = [P { a: 2 }]\n\
+         let mut r = ref mut ps\n\
+         { r = ref mut qs; 0 }@[deref r].a = 50\n\
+         ps[0].a + qs[0].a",
+    );
+    // A key that is bound to an immutable `let` has one value whenever it is read, so the help
+    // of the rejection is a fix; and built-in arithmetic in the container is no effect.
+    for source in [
+        "def next :: ref mut i64 -> i64 = \\n ->\n    deref n = deref n + 1\n    deref n\n\
+         let mut rows = [[1, 2], [3, 4]]\n\
+         let mut n = -1\n\
+         let k = next (ref mut n)\n\
+         k@[(next (ref mut n))@[rows]] = 9\n\
+         rows[1][0]",
+        "let mut rows = [[1, 2], [3, 4]]\n\
+         let k = 0\n\
+         let i = 1\n\
+         k@[rows[i + 0]] = 7\n\
+         let r = ref mut (k + 1)@[rows[i * 1]]\n\
+         deref r = 8\n\
+         rows[1][0]",
+        "record Holder { items: [i64] }\n\
+         def pick { r } :: ref mut { r } Holder -> ref mut { r } Holder = \\h -> h\n\
+         let mut h = Holder { items: [1, 2] }\n\
+         let k = 0\n\
+         k@[(pick (ref mut h)).items] = 9\n\
+         h.items[0]",
+        // The key may change the container that is read after it: a built-in array, a `Map`
+        // behind an `Index` instance, a borrowed `Arena` element, and `?@[`.
+        "def grow :: ref mut [i64] -> i64 = \\xs ->\n    deref xs = [7, 8, 9]\n    2\n\
+         let mut xs = [1, 2, 3]\n\
+         (grow (ref mut xs))@[xs] + { xs = [9, 9, 9]; 0 }@[xs]",
+        "def add :: ref mut HashMap<string, i64> -> string = \\m ->\n    \
+             let _old = HashMap.insert_mut \"k\" 7 m\n    \"k\"\n\
+         let mut m: HashMap<string, i64> = HashMap.empty()\n\
+         (add (ref mut m))@[m]",
+        "record Node { value: i64 }\n\
+         let mut g: Arena<Node> = Arena.empty()\n\
+         let r = ref (Arena.insert (Node { value: 5 }) (ref mut g))@[g]\n\
+         r.value",
+        "let xs = [10, 20, 30]\n\
+         let mut i = 0\n\
+         Maybe.default_value 0 (i?@[{ i = 2; ref xs }]) + i",
+        // `key?@[container]` is an argument of a `ref` parameter like `container?[key]`.
+        "def has :: ref Maybe<i64> -> bool = \\m -> Maybe.is_some m\n\
+         let xs = [1, 2, 3]\n\
+         if has 1?@[xs] && !(has (5?@[xs])) && has xs?[1] then 1 else 0",
+        // A constant initializer reads a constant table in either form.
+        "const TABLE: [i64; 3] = [10, 20, 30]\n\
+         const A: i64 = 0@[TABLE]\n\
+         const B: i64 = TABLE[1]\n\
+         A + B",
+    ] {
+        for ir in emits_2028(source) {
+            assert!(!ir.is_empty());
+        }
+    }
+    // An element that stays a place keeps its container lent across the key when the container
+    // is a variable: a key that changes it is a borrow conflict (`E1014`), not a reordering.
+    rejects_2028(
+        "let mut xs = [1, 2, 3]\n{ xs = [7, 8, 9]; 0 }@[xs] = 50\nxs[0]",
+        "E1014",
+    );
+    // A position from the end is not a key of `@[...]` (`E0002`).
+    rejects_2028("let xs = [1, 2, 3]\n(^1)@[xs]", "E0002");
+    // The diagnostic of a container that has no lookup names the form that was written.
+    let at_form = rejects_2028(
+        "let x: i64 = 42\nmatch 0?@[x] with | Maybe.Some v -> v | Maybe.None -> 0",
+        "E1005",
+    );
+    assert!(at_form.contains("optional indexing '?@[...]'"), "{at_form}");
+    let bracket_form = rejects_2028(
+        "let x: i64 = 42\nmatch x?[0] with | Maybe.Some v -> v | Maybe.None -> 0",
+        "E1005",
+    );
+    assert!(
+        bracket_form.contains("optional indexing '?[...]'"),
+        "{bracket_form}"
+    );
+
+    // Attributes keep their parse: `@checked` on the next line is not a postfix `@[`.
+    for ir in emits_2028(
+        "def f :: i64 -> i64 = \\x ->\n    let y = x\n    @checked (y + 1)\n\
+         @inline\n\
+         def g :: i64 -> i64 = \\x -> x\n\
+         f 41 + g 1",
+    ) {
+        assert!(!ir.is_empty());
+    }
+
+    // A tuple key in an argument position takes its own `@[...]`: `id (1, 0)@[grid]` is
+    // `id ((1, 0)@[grid])`, like `id (x)@[grid]`.
+    for ir in emits_2028(
+        "record Grid { cells: [i64], width: i64 }\n\
+         instance Index<Grid, (i64 * i64), i64> {\n    \
+             fn index key self =\n        \
+                 let (row, column) = deref key\n        \
+                 self.cells[row * self.width + column]\n\
+         }\n\
+         def id :: i64 -> i64 = \\x -> x\n\
+         let grid = Grid { cells: [1, 2, 3, 4], width: 2 }\n\
+         let one = 1\n\
+         id (1, 0)@[grid] + id (one)@[grid.cells] + (1, 1)@[grid]",
+    ) {
+        assert!(!ir.is_empty());
+    }
+
+    // So does `()`: `id ()@[boxed]` is `id (()@[boxed])`, not `(id ())@[boxed]`.
+    for ir in emits_2028(
+        "record Boxed { value: i64 }\n\
+         instance Index<Boxed, unit, i64> {\n    \
+             fn index key self =\n        \
+                 let () = deref key\n        \
+                 self.value\n\
+         }\n\
+         def id :: i64 -> i64 = \\x -> x\n\
+         let boxed = Boxed { value: 7 }\n\
+         id ()@[boxed] + ()@[boxed]",
+    ) {
+        assert!(!ir.is_empty());
+    }
+
+    // Generic and reference-key lookups follow `container?[key]`.
+    let generic_and_ref_keys = "\
+record Key { id: i64 }
+instance Eq<ref Key> {
+    fn eq a b = (deref (deref a)).id == (deref (deref b)).id
+    fn ne a b = (deref (deref a)).id != (deref (deref b)).id
+}
+instance Ord<ref Key> {
+    fn lt a b = (deref (deref a)).id < (deref (deref b)).id
+    fn le a b = (deref (deref a)).id <= (deref (deref b)).id
+    fn gt a b = (deref (deref a)).id > (deref (deref b)).id
+    fn ge a b = (deref (deref a)).id >= (deref (deref b)).id
+}
+instance Hash<ref Key> { fn hash k = Hash.hash (ref (deref (deref k)).id) }
+def first_copy :: Copy<'a> => ref ['a] -> Maybe<'a> = \\xs -> 0?@[xs]
+def first_ref :: ref ['a] -> Maybe<ref 'a> = \\xs -> 0?@[xs]
+def lookup_map :: ref Map<ref Key, i64> -> ref Key -> Maybe<ref i64> = \\m k -> k?@[m]
+def lookup_map_opt :: ref Map<ref Key, i64> -> Maybe<ref Key> -> Maybe<ref i64> = \\m mk -> mk?@[m]
+def lookup_hm :: ref HashMap<ref Key, i64> -> ref Key -> Maybe<ref i64> = \\m k -> k?@[m]
+def lookup_opt_map :: Maybe<ref Map<string, i64>> -> ref string -> Maybe<ref i64> = \\m k -> k?@[m]
+
+let s = Key { id: 10 }
+let m = Map.insert (ref s) 42i64 (Map.empty())
+let hm = HashMap.insert (ref s) 7i64 (HashMap.empty())
+let names = Map.insert \"k\" 5i64 (Map.empty())
+let a1 = match lookup_map m (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let a2 = match lookup_map_opt m (Maybe.Some (ref s)) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let a3 = match lookup_hm hm (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let key = \"k\"
+let a4 = match lookup_opt_map (Maybe.Some (ref names)) (ref key) with | Maybe.Some r -> deref r | Maybe.None -> 0
+let nums = [5i64]
+let words = [\"ab\"]
+let a5 = Maybe.default_value 0 (first_copy nums) + (match first_ref words with | Maybe.Some r -> r.length | Maybe.None -> 0)
+a1 + a2 + a3 + a4 + a5 + \"k\"@[names]
+";
+    for ir in emits_2028(generic_and_ref_keys) {
+        assert!(!ir.is_empty());
+    }
+}
+
 /// Two copies of one arena, made by copying a function value that captured it, keep its id.
 const SNAPSHOTS: &str = "def without :: own Arena<i64> -> Arena.Handle<i64> -> Arena<i64>
 fn without arena handle =

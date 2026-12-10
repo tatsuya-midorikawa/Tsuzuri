@@ -6,6 +6,8 @@ struct CheckedIndexMutTarget {
     raw_is_mut_ref: bool,
     key: TypedExpr,
     resolved: polymorph::ResolvedIndex,
+    /// A56: the target is written `key@[container]`, so the key is evaluated before the container.
+    key_first: bool,
 }
 
 enum CheckedAssignTarget {
@@ -2781,7 +2783,10 @@ impl<'a> Checker<'a> {
             ExprKind::OptionalIndex(value, index) => {
                 self.optional_index_expression(value, index, expression.span)?
             }
-            ExprKind::Index(value, index) => {
+            ExprKind::OptionalPostfixAt(key, container) => {
+                self.optional_postfix_at_expression(key, container, expression.span)?
+            }
+            ExprKind::Index(value, index) | ExprKind::PostfixAt(index, value) => {
                 let inner_exp = if soft.is_some() { None } else { expected };
                 let (expr, _absorbed) = self.index_access_with_spine(
                     expression.span,
@@ -2790,6 +2795,7 @@ impl<'a> Checker<'a> {
                     IndexBorrowCover::Uncovered,
                     inner_exp,
                     mut_spine,
+                    matches!(expression.kind, ExprKind::PostfixAt(..)),
                 )?;
                 if soft.is_some() {
                     return self.finish_expression_with_soft(
@@ -2805,7 +2811,9 @@ impl<'a> Checker<'a> {
             ExprKind::Borrow(value, mutable, notation) => {
                 if matches!(
                     value.kind,
-                    ExprKind::Index(..) | ExprKind::MultiIndex { borrow: None, .. }
+                    ExprKind::Index(..)
+                        | ExprKind::PostfixAt(..)
+                        | ExprKind::MultiIndex { borrow: None, .. }
                 ) {
                     let inner_exp = if soft.is_some() { None } else { expected };
                     let (checked, _absorbed) = self.borrow_index_expression(
@@ -2919,6 +2927,7 @@ impl<'a> Checker<'a> {
                             raw_is_mut_ref,
                             key,
                             resolved,
+                            key_first,
                         } = *target;
                         self.constraints.extend(resolved.constraints.clone());
                         let rhs = self.expression(value, Some(&resolved.output_ty))?;
@@ -2930,6 +2939,7 @@ impl<'a> Checker<'a> {
                             resolved,
                             rhs,
                             expected,
+                            key_first,
                         );
                     }
                 }
@@ -3099,6 +3109,13 @@ impl<'a> Checker<'a> {
                     Self::render_chain_expr(idx)
                 )
             }
+            ExprKind::PostfixAt(key, container) => {
+                format!(
+                    "{}@[{}]",
+                    Self::render_chain_expr(key),
+                    Self::render_chain_expr(container)
+                )
+            }
             ExprKind::Slice { value, range, .. } => {
                 format!(
                     "{}[{}]",
@@ -3232,6 +3249,7 @@ impl<'a> Checker<'a> {
                 field.text
             )),
             ExprKind::Index(base, _)
+            | ExprKind::PostfixAt(_, base)
             | ExprKind::Slice { value: base, .. }
             | ExprKind::MultiIndex { value: base, .. } => Self::compound_target_name(base),
             ExprKind::Dereference(inner, _) => Self::compound_target_name(inner),
@@ -3888,6 +3906,28 @@ impl<'a> Checker<'a> {
         self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
     }
 
+    /// The local of the key of `t[k] op= e`, and its position among the hoisted parts of `t`.
+    /// `k@[t] op= e` (A56) evaluates the key in front of those parts, and a key with effects
+    /// in front of the target: there it is not a `$compound.key.` local, which the ownership
+    /// pass guards against a target that is already borrowed.
+    fn compound_key_local(
+        &mut self,
+        key_first: bool,
+        key_pure: bool,
+        bindings: &[(Local, TypedExpr)],
+        key_ty: Type,
+        key_span: Span,
+    ) -> (Local, usize) {
+        if key_first && (!bindings.is_empty() || !key_pure) {
+            (self.index_generated_local("$at.key.", key_ty, key_span), 0)
+        } else {
+            (
+                self.index_generated_local("$compound.key.", key_ty, key_span),
+                bindings.len(),
+            )
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn compound_assign_indexed(
         &mut self,
@@ -3903,6 +3943,7 @@ impl<'a> Checker<'a> {
         value_expr: &Expr,
         expected: Option<&Type>,
         soft: Option<usize>,
+        key_first: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let op_str = op.compound_symbol();
         Self::require_mutable_reference(&value_base)?;
@@ -3981,9 +4022,11 @@ impl<'a> Checker<'a> {
 
             let key_span = key.span;
             let key_ty = self.inference.resolve(&key.ty);
-            let key_local = self.index_generated_local("$compound.key.", key_ty.clone(), key_span);
+            let key_pure = self.is_pure_index_key(&key, false);
+            let (key_local, key_at) =
+                self.compound_key_local(key_first, key_pure, &bindings, key_ty.clone(), key_span);
             let key_id = key_local.id;
-            bindings.push((key_local, key));
+            bindings.insert(key_at, (key_local, key));
 
             let rhs_span = rhs.span;
             let rhs_arg_for_call = if stripped {
@@ -4378,9 +4421,11 @@ impl<'a> Checker<'a> {
 
         let key_span = key.span;
         let key_ty = self.inference.resolve(&key.ty);
-        let key_local = self.index_generated_local("$compound.key.", key_ty.clone(), key_span);
+        let key_pure = self.is_pure_index_key(&key, false);
+        let (key_local, key_at) =
+            self.compound_key_local(key_first, key_pure, &bindings, key_ty.clone(), key_span);
         let key_id = key_local.id;
-        bindings.push((key_local, key));
+        bindings.insert(key_at, (key_local, key));
 
         let read_callee_kind = if read_resolved.type_args.is_empty() {
             TypedExprKind::Function(FunctionRef::User(read_resolved.function))
@@ -4681,6 +4726,7 @@ impl<'a> Checker<'a> {
                     value,
                     expected,
                     soft,
+                    false,
                 );
             }
             ExprKind::MultiIndex {
@@ -4885,9 +4931,11 @@ impl<'a> Checker<'a> {
                     value,
                     expected,
                     soft,
+                    false,
                 );
             }
-            ExprKind::Index(base_expr, key_expr) => {
+            ExprKind::Index(base_expr, key_expr) | ExprKind::PostfixAt(key_expr, base_expr) => {
+                let key_first = matches!(target.kind, ExprKind::PostfixAt(..));
                 let mark = self.begin_watermark();
                 let inner_cover = IndexBorrowCover::ChainInner {
                     mutable: true,
@@ -4979,6 +5027,7 @@ impl<'a> Checker<'a> {
                                 value,
                                 expected,
                                 soft,
+                                key_first,
                             );
                         }
                     }
@@ -5215,6 +5264,7 @@ impl<'a> Checker<'a> {
             | ExprKind::TypeApply(..)
             | ExprKind::Field(..)
             | ExprKind::Index(..)
+            | ExprKind::PostfixAt(..)
             | ExprKind::Slice { .. }
             | ExprKind::MultiIndex { .. }
             | ExprKind::Dereference(..)
@@ -5252,6 +5302,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Block { .. }
             | ExprKind::OptionalField(..)
             | ExprKind::OptionalIndex(..)
+            | ExprKind::OptionalPostfixAt(..)
             | ExprKind::ArenaCyclic(_)
                 if self.shared_reference(expected) =>
             {
@@ -5260,7 +5311,9 @@ impl<'a> Checker<'a> {
             ExprKind::Borrow(ref inner, false, notation)
                 if matches!(
                     inner.kind,
-                    ExprKind::Index(..) | ExprKind::MultiIndex { borrow: None, .. }
+                    ExprKind::Index(..)
+                        | ExprKind::PostfixAt(..)
+                        | ExprKind::MultiIndex { borrow: None, .. }
                 ) && self.shared_reference(expected) =>
             {
                 let (checked, absorbed) = self.borrow_index_expression(
@@ -5651,6 +5704,7 @@ impl<'a> Checker<'a> {
                 | ExprKind::TypeApply(..)
                 | ExprKind::Field(..)
                 | ExprKind::Index(..)
+                | ExprKind::PostfixAt(..)
                 | ExprKind::Slice { .. }
                 | ExprKind::MultiIndex { .. }
                 | ExprKind::Dereference(..)
@@ -5756,13 +5810,15 @@ impl<'a> Checker<'a> {
             notation,
         };
         let (indexed, absorbed) = match &value.kind {
-            ExprKind::Index(base_expr, key_expr) => self.index_access(
-                value.span,
-                base_expr,
-                key_expr,
-                cover,
-                built_in_hint.as_ref(),
-            )?,
+            ExprKind::Index(base_expr, key_expr) | ExprKind::PostfixAt(key_expr, base_expr) => self
+                .index_access(
+                    value.span,
+                    base_expr,
+                    key_expr,
+                    cover,
+                    built_in_hint.as_ref(),
+                    matches!(value.kind, ExprKind::PostfixAt(..)),
+                )?,
             ExprKind::MultiIndex {
                 value: base_expr,
                 keys,
@@ -5840,13 +5896,15 @@ impl<'a> Checker<'a> {
                 IndexBorrowCover::ChainInner { mutable: true, .. }
             );
             match &base_expr.kind {
-                ExprKind::Index(inner_base, inner_key) => {
+                ExprKind::Index(inner_base, inner_key)
+                | ExprKind::PostfixAt(inner_key, inner_base) => {
                     let (expr, absorbed) = self.index_access_inner(
                         base_expr.span,
                         inner_base,
                         inner_key,
                         inner_cover,
                         None,
+                        matches!(base_expr.kind, ExprKind::PostfixAt(..)),
                     )?;
                     return Ok((expr, absorbed));
                 }
@@ -6121,10 +6179,20 @@ impl<'a> Checker<'a> {
         key_expr: &Expr,
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
+        key_first: bool,
     ) -> Result<(TypedExpr, bool), Diagnostic> {
-        self.index_access_with_spine(span, base_expr, key_expr, cover, built_in_expected, false)
+        self.index_access_with_spine(
+            span,
+            base_expr,
+            key_expr,
+            cover,
+            built_in_expected,
+            false,
+            key_first,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn index_access_with_spine(
         &mut self,
         span: Span,
@@ -6133,6 +6201,7 @@ impl<'a> Checker<'a> {
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
         mut_spine: bool,
+        key_first: bool,
     ) -> Result<(TypedExpr, bool), Diagnostic> {
         let (expr, chain_kind) = self.index_access_inner_with_spine(
             span,
@@ -6141,6 +6210,7 @@ impl<'a> Checker<'a> {
             cover,
             built_in_expected,
             mut_spine,
+            key_first,
         )?;
         Ok((expr, chain_kind != ChainBaseKind::None))
     }
@@ -6152,6 +6222,7 @@ impl<'a> Checker<'a> {
         key_expr: &Expr,
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
+        key_first: bool,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         self.index_access_inner_with_spine(
             span,
@@ -6160,9 +6231,13 @@ impl<'a> Checker<'a> {
             cover,
             built_in_expected,
             false,
+            key_first,
         )
     }
 
+    /// `key_first` (A56) is set for `key@[container]`: the checks are those of `container[key]`,
+    /// and the key is evaluated before the container.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn index_access_inner_with_spine(
         &mut self,
         span: Span,
@@ -6171,6 +6246,7 @@ impl<'a> Checker<'a> {
         cover: IndexBorrowCover,
         built_in_expected: Option<&Type>,
         mut_spine: bool,
+        key_first: bool,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
         let (raw_base, chain_kind) =
             self.eval_index_base_with_spine(base_expr, cover, mut_spine)?;
@@ -6217,12 +6293,46 @@ impl<'a> Checker<'a> {
                 IndexBorrowCover::Uncovered | IndexBorrowCover::Direct { .. } => built_in_expected,
                 IndexBorrowCover::ChainInner { .. } => None,
             };
-            let finished = self.finish_expression(
-                TypedExprKind::Index(Box::new(value), Box::new(index)),
-                ty,
-                expected,
-                span,
-            )?;
+            // A built-in element is read base first. Where the order can be told, a value that
+            // is read goes behind its key, which is bound to a local first. An element that
+            // stays a place (it is written, borrowed, or not Copy) cannot sit in such a block:
+            // it keeps the base-first node when its container is a variable, a field of one,
+            // or the target of an immutable reference, which no key can redirect and which the
+            // ownership pass lends across the key (a key that changes it is `E1014`, never an
+            // evaluation out of order). Any other container is rejected.
+            let reads_value = !is_mut
+                && matches!(cover, IndexBorrowCover::Uncovered)
+                && (!value.is_place() || self.is_known_copy(&ty));
+            let observable = key_first && self.key_first_order_observable(&index, &value);
+            if observable && !reads_value && !self.is_simple_index_place(&value) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::PostfixAtPlaceOrder,
+                    "'@[...]' cannot evaluate this key before this container where the element stays a place (it is written, borrowed, or not Copy)",
+                    span,
+                )
+                .with_help("bind the key to an immutable 'let' first, then write 'k@[...]'"));
+            }
+            let kind = if observable && reads_value {
+                let key_ty = self.inference.resolve(&index.ty);
+                let key_span = index.span;
+                let key_local = self.index_generated_local("$at.key.", key_ty.clone(), key_span);
+                let key_use = TypedExpr {
+                    kind: TypedExprKind::Local(key_local.id),
+                    ty: key_ty,
+                    span: key_span,
+                };
+                TypedExprKind::Block {
+                    bindings: vec![(key_local, index)],
+                    result: Box::new(TypedExpr {
+                        kind: TypedExprKind::Index(Box::new(value), Box::new(key_use)),
+                        ty: ty.clone(),
+                        span,
+                    }),
+                }
+            } else {
+                TypedExprKind::Index(Box::new(value), Box::new(index))
+            };
+            let finished = self.finish_expression(kind, ty, expected, span)?;
             return Ok((finished, ChainBaseKind::None));
         }
         let self_ty = self.inference.resolve(&value.ty);
@@ -6265,12 +6375,14 @@ impl<'a> Checker<'a> {
                     let val_span = value.span;
                     let base_arg = if use_mut {
                         Self::require_mutable_reference(&value)?;
-                        let hoisted =
-                            if !key.is_index_const() && !Self::is_mut_target_simple_or_d9(&value) {
-                                self.hoist_index_mut_place(value, &mut bindings)
-                            } else {
-                                value
-                            };
+                        let hoisted = if !key_first
+                            && !key.is_index_const()
+                            && !Self::is_mut_target_simple_or_d9(&value)
+                        {
+                            self.hoist_index_mut_place(value, &mut bindings)
+                        } else {
+                            value
+                        };
                         let h_span = hoisted.span;
                         TypedExpr {
                             kind: TypedExprKind::Borrow(Box::new(hoisted), true),
@@ -6290,7 +6402,9 @@ impl<'a> Checker<'a> {
                             span,
                         }
                     } else {
-                        let hoisted = if !key.is_index_const() {
+                        // `Arena.at key (ref base)` takes its arguments key first, which is the
+                        // order of `key@[base]` (A56); `base[key]` borrows its base before the key.
+                        let hoisted = if !key_first && !key.is_index_const() {
                             self.hoist_index_read_place(value, &mut bindings)
                         } else {
                             value
@@ -6343,6 +6457,7 @@ impl<'a> Checker<'a> {
                     chain_kind,
                     false,
                     expected_after,
+                    key_first,
                 );
             }
             return self.index_access_typed(
@@ -6355,6 +6470,7 @@ impl<'a> Checker<'a> {
                 chain_kind,
                 false,
                 expected_after,
+                key_first,
             );
         }
         if let ExprKind::FromEnd(offset) = &key_expr.kind {
@@ -6374,6 +6490,7 @@ impl<'a> Checker<'a> {
                     chain_kind,
                     false,
                     expected_after,
+                    key_first,
                 );
             }
             if self.is_std_matrix_family(&self_ty) {
@@ -6442,6 +6559,7 @@ impl<'a> Checker<'a> {
                     chain_kind,
                     false,
                     expected_after,
+                    key_first,
                 );
             }
         }
@@ -6455,6 +6573,7 @@ impl<'a> Checker<'a> {
             chain_kind,
             false,
             expected_after,
+            key_first,
         )
     }
 
@@ -6470,7 +6589,11 @@ impl<'a> Checker<'a> {
         chain_kind: ChainBaseKind,
         multi_all_expr: bool,
         expected: Option<&Type>,
+        key_first: bool,
     ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        // The calls below take the key before the base, which is the order of `key@[base]`
+        // (A56): only `base[key]` has to hoist its base in front of the key.
+        let base_first = !key_first && !key.is_index_const();
         let self_ty = self.inference.resolve(&value.ty);
         let wants_mut_window = matches!(
             cover,
@@ -6496,14 +6619,19 @@ impl<'a> Checker<'a> {
             } else {
                 TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
             };
+            let mut bindings = Vec::new();
+            let key = if key_first {
+                self.bind_key_first(key, &mut bindings)
+            } else {
+                key
+            };
             let key_span = key.span;
             let key_ty = self.inference.resolve(&key.ty);
-            let mut bindings = Vec::new();
             let base_arg = if let TypedExprKind::Dereference(inner) = &value.kind
                 && matches!(inner.ty, Type::Reference(_, true))
             {
                 let inner = (**inner).clone();
-                if !key.is_index_const() && !Self::is_local_ref_chain(&inner) {
+                if base_first && !Self::is_local_ref_chain(&inner) {
                     let ref_ty = self.inference.resolve(&inner.ty);
                     let ref_span = inner.span;
                     let ref_local =
@@ -6519,8 +6647,7 @@ impl<'a> Checker<'a> {
                     inner
                 }
             } else {
-                let hoisted = if !key.is_index_const() && !Self::is_mut_target_simple_or_d9(&value)
-                {
+                let hoisted = if base_first && !Self::is_mut_target_simple_or_d9(&value) {
                     self.hoist_index_mut_place(value, &mut bindings)
                 } else {
                     value
@@ -6826,12 +6953,17 @@ impl<'a> Checker<'a> {
         } else {
             TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
         };
+        let mut bindings = Vec::new();
+        let key = if key_first {
+            self.bind_key_first(key, &mut bindings)
+        } else {
+            key
+        };
         let key_span = key.span;
         let key_ty = self.inference.resolve(&key.ty);
         let val_span = value.span;
         let val_ty = self.inference.resolve(&value.ty);
-        let mut bindings = Vec::new();
-        let (value, temp_base) = if key.is_index_const() || self.is_simple_index_place(&value) {
+        let (value, temp_base) = if !base_first || self.is_simple_index_place(&value) {
             (value, false)
         } else if !value.is_place() {
             let base_local =
@@ -6936,15 +7068,23 @@ impl<'a> Checker<'a> {
         resolved: polymorph::ResolvedIndex,
         rhs: TypedExpr,
         expected: Option<&Type>,
+        key_first: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let mut bindings = Vec::new();
-        let base_needs_hoist = !key.is_index_const()
+        let base_not_simple = !key.is_index_const()
             && if raw_is_mut_ref {
                 !Self::is_local_ref_chain(&raw_target)
             } else {
                 !Self::is_mut_target_simple_or_d9(&raw_target)
             };
-        let rhs_needs_hoist = if base_needs_hoist {
+        // The call takes the key, the value, then the target. `t[k] = v` (EVL-012) evaluates
+        // `v`, `t`, `k`, so it hoists `v` and `t`; `k@[t] = v` (A56) evaluates `v`, `k`, `t`,
+        // so it hoists `v` only.
+        let base_needs_hoist = base_not_simple && !key_first;
+        // A key of `k@[t] = v` that has effects is bound in front of the call (`bind_key_first`),
+        // behind the value.
+        let binds_key = key_first && !key.is_place() && !self.is_pure_index_key(&key, false);
+        let rhs_needs_hoist = if base_not_simple || binds_key {
             !rhs.is_index_const()
         } else {
             !self.is_rhs_key_order_unobservable(&rhs, &key)
@@ -6962,6 +7102,11 @@ impl<'a> Checker<'a> {
             }
         } else {
             rhs
+        };
+        let key = if binds_key {
+            self.bind_key_first(key, &mut bindings)
+        } else {
+            key
         };
         let target_arg = if raw_is_mut_ref {
             if base_needs_hoist {
@@ -7035,7 +7180,10 @@ impl<'a> Checker<'a> {
         place: &Expr,
         assign_span: Span,
     ) -> Result<Option<CheckedAssignTarget>, Diagnostic> {
-        if let ExprKind::Index(target, key_expr) = &place.kind {
+        if let ExprKind::Index(target, key_expr) | ExprKind::PostfixAt(key_expr, target) =
+            &place.kind
+        {
+            let key_first = matches!(place.kind, ExprKind::PostfixAt(..));
             let mark = self.begin_watermark();
             self.in_mut_place_spine = self.read_conventions;
             let raw_target = match self.expression(target, None) {
@@ -7101,6 +7249,7 @@ impl<'a> Checker<'a> {
                         raw_is_mut_ref,
                         key,
                         resolved,
+                        key_first,
                     },
                 ))));
             }
@@ -7143,6 +7292,7 @@ impl<'a> Checker<'a> {
                     raw_is_mut_ref,
                     key,
                     resolved,
+                    key_first: false,
                 },
             ))));
         }
@@ -7526,6 +7676,7 @@ impl<'a> Checker<'a> {
                                 raw_is_mut_ref,
                                 key,
                                 resolved,
+                                key_first,
                             } = *idx;
                             self.constraints.extend(resolved.constraints.clone());
                             leaf_spans.insert((leaf_span.source, leaf_span.start, leaf_span.end));
@@ -7549,6 +7700,7 @@ impl<'a> Checker<'a> {
                                 resolved,
                                 rhs_expr,
                                 None,
+                                key_first,
                             )?
                         }
                     };
@@ -8259,6 +8411,7 @@ impl<'a> Checker<'a> {
             chain_kind,
             false,
             expected_after,
+            false,
         )
     }
 
@@ -8536,6 +8689,7 @@ impl<'a> Checker<'a> {
             chain_kind,
             true,
             expected_after,
+            false,
         )
     }
 
@@ -8777,6 +8931,87 @@ impl<'a> Checker<'a> {
                 span: place.span,
             },
         }
+    }
+
+    /// A56: whether `key@[base]`, checked as the built-in `base[key]` (which reads its base
+    /// first), could be told from an evaluation that takes the key first. It mirrors the bases
+    /// that `base[key]` hoists in front of a call's key, and lets two pure reads commute.
+    fn key_first_order_observable(&self, key: &TypedExpr, base: &TypedExpr) -> bool {
+        fn pure_place(checker: &Checker, base: &TypedExpr) -> bool {
+            match &base.kind {
+                TypedExprKind::Local(_) => true,
+                TypedExprKind::Field(inner, _) | TypedExprKind::Dereference(inner) => {
+                    pure_place(checker, inner)
+                }
+                TypedExprKind::Index(inner, index) => {
+                    pure_place(checker, inner) && checker.is_pure_index_key(index, false)
+                }
+                _ => false,
+            }
+        }
+        // A key that is a constant or reads immutable locals only has one value whenever it is
+        // evaluated; two pure reads commute.
+        !self.is_pure_index_key(key, true)
+            && !(self.is_pure_index_key(key, false) && pure_place(self, base))
+    }
+
+    /// A56: a key without effects: constants, locals, their fields and lengths, tuples, and
+    /// built-in integer and boolean arithmetic over them (a call, a block or an assignment is
+    /// not).
+    /// With `stable`, every local it reads is immutable and nothing is read through a
+    /// reference, so no other evaluation can change its value.
+    fn is_pure_index_key(&self, key: &TypedExpr, stable: bool) -> bool {
+        let scalar = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Bool);
+        if key.is_index_const() {
+            return true;
+        }
+        match &key.kind {
+            TypedExprKind::Local(id) => !stable || !self.mutable_locals.contains(id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Length(inner)
+            | TypedExprKind::StringLength(inner)
+            | TypedExprKind::Cast(inner)
+            | TypedExprKind::SaturatingIndex(inner) => self.is_pure_index_key(inner, stable),
+            TypedExprKind::Dereference(inner) => !stable && self.is_pure_index_key(inner, stable),
+            TypedExprKind::Tuple(items) | TypedExprKind::Array(items) => items
+                .iter()
+                .all(|item| self.is_pure_index_key(item, stable)),
+            TypedExprKind::Unary(_, inner) => {
+                scalar(&inner.ty) && self.is_pure_index_key(inner, stable)
+            }
+            TypedExprKind::Binary(op, left, right) => {
+                *op != BinaryOp::Pipe
+                    && scalar(&left.ty)
+                    && scalar(&right.ty)
+                    && self.is_pure_index_key(left, stable)
+                    && self.is_pure_index_key(right, stable)
+            }
+            _ => false,
+        }
+    }
+
+    /// A56: `key@[container]` lends its container after the key. A call such as
+    /// `Index.index key container` evaluates the key first, but the ownership pass lends the
+    /// container across the key argument, so a key with effects is bound to a local in front
+    /// of the call. A place is left where it is (binding it would move it).
+    fn bind_key_first(
+        &mut self,
+        key: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        if key.is_place() || self.is_pure_index_key(&key, false) {
+            return key;
+        }
+        let key_ty = self.inference.resolve(&key.ty);
+        let key_span = key.span;
+        let key_local = self.index_generated_local("$at.key.", key_ty.clone(), key_span);
+        let key_use = TypedExpr {
+            kind: TypedExprKind::Local(key_local.id),
+            ty: key_ty,
+            span: key_span,
+        };
+        bindings.push((key_local, key));
+        key_use
     }
 
     pub(in crate::check) fn is_side_effect_free_index_expr(expr: &TypedExpr) -> bool {
@@ -10759,9 +10994,10 @@ impl<'a> Checker<'a> {
                 value.kind,
                 TypedExprKind::Construct { .. } | TypedExprKind::Call(..)
             ),
-            ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Dereference(..) => {
-                self.hole_place(&value)
-            }
+            ExprKind::Field(..)
+            | ExprKind::Index(..)
+            | ExprKind::PostfixAt(..)
+            | ExprKind::Dereference(..) => self.hole_place(&value),
             _ => false,
         };
         if place {
@@ -12051,6 +12287,7 @@ impl<'a> Checker<'a> {
         base_ty: Type,
         key: TypedExpr,
         span: Span,
+        form: &str,
     ) -> Result<(TypedExpr, Type), Diagnostic> {
         let base_ty = self.inference.resolve(&base_ty);
         if let Some(elem_ty) = self.is_std_arena(&base_ty) {
@@ -12278,21 +12515,37 @@ impl<'a> Checker<'a> {
         Err(Diagnostic::of(
             DiagnosticKind::IndexNonIndexable,
             format!(
-                "optional indexing '?[...]' requires an Arena, an array, a fixed-length array, a Vec, a list, a Map, or a HashMap, found {}",
+                "optional indexing '{form}...]' requires an Arena, an array, a fixed-length array, a Vec, a list, a Map, or a HashMap, found {}",
                 base_ty.display_with(self.names)
             ),
             span,
         ))
     }
 
-    fn optional_index_with_base(
+    /// The key type of a std `Map` or `HashMap`, which `?[` and `?@[` use as the key's hint.
+    fn optional_map_key_type(&mut self, base_ty: &Type) -> Option<Type> {
+        match base_ty {
+            Type::Record(rec_id, args)
+                if self.types.records[*rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[*rec_id].name.as_str(),
+                        "Map.Map" | "HashMap.HashMap"
+                    )
+                    && args.len() == 2 =>
+            {
+                Some(self.inference.resolve(&args[0]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The shared borrow of the base of `?[` and `?@[`: its local, its initializer, and a use.
+    fn optional_index_base_borrow(
         &mut self,
-        maybe_uid: usize,
         base: TypedExpr,
-        key_expr: &Expr,
+        base_ty: &Type,
         span: Span,
-    ) -> Result<(TypedExpr, Type), Diagnostic> {
-        let base_ty = self.inference.resolve(&base.ty);
+    ) -> (Local, TypedExpr, TypedExpr) {
         let borrow_span = if !base.is_place() {
             if constants::constant_id(&base).is_none_or(|id| !self.names.constants.contains(&id)) {
                 self.explicit_rvalue_borrows
@@ -12305,26 +12558,195 @@ impl<'a> Checker<'a> {
         let ref_base_ty = Type::Reference(Box::new(base_ty.clone()), false);
         let base_ref_local =
             self.index_generated_local("$opt.base.", ref_base_ty.clone(), base.span);
-        let base_ref_id = base_ref_local.id;
-        let base_borrow = TypedExpr {
-            kind: TypedExprKind::Borrow(Box::new(base), false),
+        let base_ref_use = TypedExpr {
+            kind: TypedExprKind::Local(base_ref_local.id),
             ty: ref_base_ty.clone(),
             span: borrow_span,
         };
+        let base_borrow = TypedExpr {
+            kind: TypedExprKind::Borrow(Box::new(base), false),
+            ty: ref_base_ty,
+            span: borrow_span,
+        };
+        (base_ref_local, base_borrow, base_ref_use)
+    }
 
-        let map_key_ty = match &base_ty {
-            Type::Record(rec_id, args)
-                if self.types.records[*rec_id].origin == ModuleOrigin::Std
-                    && matches!(
-                        self.types.records[*rec_id].name.as_str(),
-                        "Map.Map" | "HashMap.HashMap"
-                    )
-                    && args.len() == 2 =>
-            {
+    /// `base?[key]` for a base and a key that are already unwrapped.
+    fn optional_index_typed_pair(
+        &mut self,
+        maybe_uid: usize,
+        base: TypedExpr,
+        key: TypedExpr,
+        span: Span,
+    ) -> Result<(TypedExpr, Type), Diagnostic> {
+        let base_ty = self.inference.resolve(&base.ty);
+        let (base_ref_local, base_borrow, base_ref_use) =
+            self.optional_index_base_borrow(base, &base_ty, span);
+        let (body, out_ty) =
+            self.optional_index_concrete_pair(maybe_uid, base_ref_use, base_ty, key, span, "?@[")?;
+        Ok((
+            TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(base_ref_local, base_borrow)],
+                    result: Box::new(body),
+                },
+                ty: out_ty.clone(),
+                span,
+            },
+            out_ty,
+        ))
+    }
+
+    /// `key?@[container]` (A56): the lookup of `container?[key]` with the key evaluated first. A
+    /// `Maybe.None` key gives `Maybe.None` without evaluating the container.
+    pub(in crate::check) fn optional_postfix_at_expression(
+        &mut self,
+        key_expr: &Expr,
+        container_expr: &Expr,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        // The container is checked first, for the hint of the key, and placed after the key.
+        let raw_base = self.expression(container_expr, None)?;
+        if raw_base.ty.contains_error() {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let base = self.autoderef_read(raw_base, span);
+        let base_ty = self.inference.resolve(&base.ty);
+        let maybe_uid = self.std_maybe_union();
+        let maybe_inner = match &base_ty {
+            Type::Union(uid, args) if *uid == maybe_uid && args.len() == 1 => {
                 Some(self.inference.resolve(&args[0]))
             }
             _ => None,
         };
+        let mut lookup_ty = maybe_inner.clone().unwrap_or_else(|| base_ty.clone());
+        loop {
+            lookup_ty = match &lookup_ty {
+                Type::Reference(inner, _)
+                | Type::Shared(inner, SharedKind::Rc | SharedKind::Arc) => {
+                    self.inference.resolve(inner)
+                }
+                _ => break,
+            };
+        }
+        let map_key_ty = self.optional_map_key_type(&lookup_ty);
+        let key_hint = map_key_ty
+            .as_ref()
+            .filter(|_| Self::untyped_number(key_expr));
+        let raw_key = self.expression(key_expr, key_hint)?;
+        if raw_key.ty.contains_error() {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let key = self.autoderef_optional_key(
+            raw_key,
+            map_key_ty.as_ref(),
+            Some(maybe_uid),
+            key_expr.span,
+        );
+        let key_ty = self.inference.resolve(&key.ty);
+        let commutes =
+            Self::is_side_effect_free_index_expr(&key) && self.is_simple_index_place(&base);
+
+        let lookup = move |checker: &mut Self, key: TypedExpr| match maybe_inner {
+            Some(inner_ty) => {
+                let (kind, out_ty) = checker.build_maybe_match(
+                    maybe_uid,
+                    base,
+                    inner_ty,
+                    span,
+                    |checker, payload, _| {
+                        let unwrapped = checker.autoderef_read(payload, container_expr.span);
+                        checker.optional_index_typed_pair(maybe_uid, unwrapped, key, span)
+                    },
+                )?;
+                Ok((
+                    TypedExpr {
+                        kind,
+                        ty: out_ty.clone(),
+                        span,
+                    },
+                    out_ty,
+                ))
+            }
+            None => checker.optional_index_typed_pair(maybe_uid, base, key, span),
+        };
+
+        if let Type::Union(uid, k_args) = &key_ty
+            && *uid == maybe_uid
+            && k_args.len() == 1
+        {
+            let inner_k_ty = self.inference.resolve(&k_args[0]);
+            return self.build_maybe_match(
+                maybe_uid,
+                key,
+                inner_k_ty,
+                span,
+                |checker, payload, _| {
+                    let unwrapped = checker.autoderef_optional_key(
+                        payload,
+                        map_key_ty.as_ref(),
+                        None,
+                        key_expr.span,
+                    );
+                    lookup(checker, unwrapped)
+                },
+            );
+        }
+        if commutes {
+            let (expr, out_ty) = lookup(self, key)?;
+            return Ok((expr.kind, out_ty));
+        }
+        // The key is evaluated here, before the container: a non-Copy place is lent, another
+        // key is kept by value (the container may then change the place it was read from).
+        let key_span = key.span;
+        let (key_local, key_init, key_use) = if key.is_place() && !self.is_known_copy(&key_ty) {
+            let ref_ty = Type::Reference(Box::new(key_ty.clone()), false);
+            let local = self.index_generated_local("$at.key.", ref_ty.clone(), key_span);
+            let key_use = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(local.id),
+                    ty: ref_ty.clone(),
+                    span: key_span,
+                })),
+                ty: key_ty,
+                span: key_span,
+            };
+            let init = TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(key), false),
+                ty: ref_ty,
+                span: key_span,
+            };
+            (local, init, key_use)
+        } else {
+            let local = self.index_generated_local("$at.key.", key_ty.clone(), key_span);
+            let key_use = TypedExpr {
+                kind: TypedExprKind::Local(local.id),
+                ty: key_ty,
+                span: key_span,
+            };
+            (local, key, key_use)
+        };
+        let (body, out_ty) = lookup(self, key_use)?;
+        Ok((
+            TypedExprKind::Block {
+                bindings: vec![(key_local, key_init)],
+                result: Box::new(body),
+            },
+            out_ty,
+        ))
+    }
+
+    fn optional_index_with_base(
+        &mut self,
+        maybe_uid: usize,
+        base: TypedExpr,
+        key_expr: &Expr,
+        span: Span,
+    ) -> Result<(TypedExpr, Type), Diagnostic> {
+        let base_ty = self.inference.resolve(&base.ty);
+        let (base_ref_local, base_borrow, base_ref_use) =
+            self.optional_index_base_borrow(base, &base_ty, span);
+        let map_key_ty = self.optional_map_key_type(&base_ty);
         let key_hint = map_key_ty
             .as_ref()
             .filter(|_| Self::untyped_number(key_expr));
@@ -12339,11 +12761,6 @@ impl<'a> Checker<'a> {
             key_expr.span,
         );
         let key_ty = self.inference.resolve(&key_deref.ty);
-        let base_ref_use = TypedExpr {
-            kind: TypedExprKind::Local(base_ref_id),
-            ty: ref_base_ty,
-            span: borrow_span,
-        };
 
         let (body, out_ty) = if let Type::Union(uid, ref k_args) = key_ty
             && uid == maybe_uid
@@ -12368,6 +12785,7 @@ impl<'a> Checker<'a> {
                         base_ty.clone(),
                         k_val,
                         span,
+                        "?[",
                     )
                 },
             )?;
@@ -12380,7 +12798,14 @@ impl<'a> Checker<'a> {
                 out_ty,
             )
         } else {
-            self.optional_index_concrete_pair(maybe_uid, base_ref_use, base_ty, key_deref, span)?
+            self.optional_index_concrete_pair(
+                maybe_uid,
+                base_ref_use,
+                base_ty,
+                key_deref,
+                span,
+                "?[",
+            )?
         };
 
         Ok((
