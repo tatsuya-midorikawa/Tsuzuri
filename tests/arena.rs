@@ -1883,3 +1883,143 @@ def consume_shelf :: own Shelf -> i64 = \\s -> s.n
         );
     }
 }
+
+#[test]
+fn ga09_optional_pipe_copy_view_local_uses_value_at_entry_ir() {
+    fn fn_body<'a>(ir: &'a str, name: &str) -> &'a str {
+        let marker = format!("@tz.fn.Main.{name}(");
+        let start = ir
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing function {name} in IR"));
+        let rest = &ir[start..];
+        let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    // Exact GA09 program: view local `m` with `Copy` payload (`i64`) takes value-at-entry path,
+    // matching an explicit `let v = m; v |?> $ + 1` owned local and pre-A58 (`7e2fa907`) IR.
+    let view_src = "\
+def total :: [Maybe<i64>] -> i64 = \\maybes ->
+    let mut sum = 0
+    for m in maybes do
+        sum = sum + Maybe.default_value 0 (m |?> $ + 1)
+    sum
+
+total [Maybe.Some 1, Maybe.None, Maybe.Some 3]
+";
+    let owned_src = "\
+def total :: [Maybe<i64>] -> i64 = \\maybes ->
+    let mut sum = 0
+    for m in maybes do
+        let v = m
+        sum = sum + Maybe.default_value 0 (v |?> $ + 1)
+    sum
+
+total [Maybe.Some 1, Maybe.None, Maybe.Some 3]
+";
+    let [view_native, view_wasm] = emits(view_src);
+    let [owned_native, owned_wasm] = emits(owned_src);
+    for (target, view_ir, owned_ir) in [
+        ("native", &view_native, &owned_native),
+        ("wasm32", &view_wasm, &owned_wasm),
+    ] {
+        let body = fn_body(view_ir, "total");
+        assert!(
+            body.contains("alloca %\"tz.union.Maybe.Maybe[i64]\""),
+            "{target}: expected value-at-entry alloca in Main.total:\n{body}"
+        );
+        assert!(
+            body.contains("load %\"tz.union.Maybe.Maybe[i64]\""),
+            "{target}: expected whole-Maybe load in Main.total:\n{body}"
+        );
+        // The value-at-entry `for m in maybes` loop loads the element once into the `$opt.val.`
+        // slot, without lending `&m` to an `$opt.ref.` pointer and branching before payload load.
+        let owned_body = fn_body(owned_ir, "total");
+        assert!(
+            owned_body.contains("load %\"tz.union.Maybe.Maybe[i64]\""),
+            "{target}: owned reference path:\n{owned_body}"
+        );
+    }
+
+    // All other `Copy`-payload view-local shapes from GA09: omitted `$`, binary call, `Maybe<ref
+    // Bag>`, pattern-bound view through `ref Box`, and `Maybe<(i64 * i64)>`.
+    let shapes = "\
+record Bag { label: string, count: i64 }
+union Box = Full of Maybe<i64> | Empty
+def inc :: i64 -> i64 = \\x -> x + 1
+def sub :: i64 -> i64 -> i64 = \\a b -> a - b
+
+def sum_inc :: [Maybe<i64>] -> i64 = \\xs ->
+    let mut s = 0
+    for m in xs do
+        s = s + Maybe.default_value 0 (m |?> inc)
+    s
+
+def sum_sub :: [Maybe<i64>] -> i64 = \\xs ->
+    let mut s = 0
+    for m in xs do
+        s = s + Maybe.default_value 0 (m |?> sub $ 1)
+    s
+
+def sum_refs {r} :: [Maybe<ref {r} Bag>] -> i64 = \\xs ->
+    let mut s = 0
+    for m in xs do
+        s = s + Maybe.default_value 0 (m |?> $.count)
+    s
+
+def from_box :: ref Box -> i64 = \\b ->
+    match b with
+    | Box.Full m -> Maybe.default_value 0 (m |?> $ + 1)
+    | Box.Empty -> 0
+
+def sum_pairs :: [Maybe<(i64 * i64)>] -> i64 = \\xs ->
+    let mut s = 0
+    for m in xs do
+        s = s + Maybe.default_value 0 (m |?> match $ with | (a, b) -> a + b)
+    s
+
+let bag = Bag { label: \"x\", count: 5 }
+let bx = Box.Full (Maybe.Some 7)
+sum_inc [Maybe.Some 1, Maybe.None] +
+    sum_sub [Maybe.Some 4, Maybe.None] +
+    sum_refs [Maybe.Some (ref bag), Maybe.None] +
+    from_box (ref bx) +
+    sum_pairs [Maybe.Some (2, 3), Maybe.None]
+";
+    let [shapes_native, shapes_wasm] = emits(shapes);
+    for (is_wasm, ir) in [(false, &shapes_native), (true, &shapes_wasm)] {
+        for (name, union_ty) in [
+            ("sum_inc", "%\"tz.union.Maybe.Maybe[i64]\""),
+            ("sum_sub", "%\"tz.union.Maybe.Maybe[i64]\""),
+            ("from_box", "%\"tz.union.Maybe.Maybe[i64]\""),
+            ("sum_pairs", "%\"tz.union.Maybe.Maybe[tuple[i64,i64]]\""),
+        ] {
+            let body = fn_body(ir, name);
+            assert!(
+                body.contains(&format!("load {union_ty}")),
+                "{name}: expected value-at-entry load of {union_ty}:\n{body}"
+            );
+        }
+        let refs_body = fn_body(ir, "sum_refs");
+        let expected_refs_alloca = if is_wasm {
+            "alloca %\"tz.union.Maybe.Maybe[ref[Main.Bag]]\""
+        } else {
+            "alloca ptr"
+        };
+        assert!(
+            refs_body.contains(expected_refs_alloca),
+            "sum_refs (wasm={is_wasm}): expected {expected_refs_alloca}:\n{refs_body}"
+        );
+    }
+
+    // Non-Copy payload view locals stay on the borrow path (`$` is `ref Bag`, moving it is E1012).
+    rejects(
+        "record Bag { label: string }\n\
+         def take :: own Bag -> i64 = \\b -> b.label.length\n\
+         let maybes = [Maybe.Some (Bag { label: \"a\" }), Maybe.None]\n\
+         let mut sum = 0\n\
+         for m in maybes do { sum = sum + Maybe.default_value 0 (m |?> take) }\n\
+         sum",
+        "E1012",
+    );
+}
