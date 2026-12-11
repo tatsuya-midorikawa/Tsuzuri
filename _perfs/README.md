@@ -92,6 +92,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR34 | [比較関数を渡す安定整列（`Array.sort_with`・`sort_by`・`Vec.sort_with`）が比較の呼び出しごとにヒープ確保する](_completed/PR34-sort-with-comparator-call-allocations.md) | P2 | S〜M | – | done |
 | PR35 | [不変共有参照仮引数を無変更転送する自己末尾再帰の SSA ループ化](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md) | P1 | S〜M | PM09, TZ10, TZ12 | done（2026-12-11。`CheckedFunction::allows_self_tail_arguments` による不変共有参照仮引数の無変更転送ループ化・知識グラフ同期。`Routine.scope` 共存下の再帰 `cpp/array_sum` で 0.568 → 0.364 ms（−35.8%）・800 万要素 5.707 → 3.886 ms（−31.9%）、既定 `wasm32 -O0` 深さ 100 万完走） |
 | PR36 | [コールグラフ到達可能性に基づく `tzroutine` スコープ境界・協調プリエンプション計装の局所化](PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) | P2 | M | TZ10, TZ12, PB07 | todo |
+| PR37 | [`Array` 安定マージソートにおける非所有要素の冗長ゼロクリア除去・バルクコピー化と小ラン挿入ソート導入](PR37-merge-sort-copy-zeroinit-elision-and-small-run-insertion.md) | P0 | M | PR34, PR12 | todo |
+| PR38 | [`Map` / `Set` チャンクの in-place 要素更新・バルクシフト組み込み化と単一探索 `Map.update` API](PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md) | P1 | M | PR12, PR23, (C23) | todo |
+| PR39 | [`@tz.alloc` の `noalias` 属性統一・文字列リテラル連結の定数畳み込み・`Array.fold` 系の既知クロージャ直接展開](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) | P2 | M | PR01, PR27, PR34, PM06 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -111,6 +114,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PM12 | [非エスケープ小定数長配列（`new [T](N, ...)`・`Array.zero_create N`）の関数フレーム `alloca` 自動昇格（`PM06` 拡張）](_completed/PM12-non-escaping-small-array-stack-promotion.md) | P2 | M | PM06, PM09, (PR13) | done（2026-12-07。非エスケープ小定数長配列の関数フレーム `alloca` 自動昇格、1 KiB/4 KiB 予算・全 5 ホスト＋WASM 対応） |
 | PM13 | [コールグラフ静的スタック上限解析に基づく `tzroutine` のサイズクラス別小スタック割当（C10K〜C100K 省メモリ化）](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md) | P2 | L | TZ01, TZ02, PM09 | done（2026-12-08。コールグラフ静的スタック上限解析＋48 KiB/128 KiB/1 MiB スラブプール、10,000 待機仮想メモリ −93.5%・バースト Churn 10.02×） |
 | PM14 | [`HashMap`／`HashSet` の `slots` インデックス幅適応圧縮（1/2/4/8 B）とスカラーキーの冗長 `hash` 保持削減](_completed/PM14-hashmap-compact-slot-indices-and-scalar-keys.md) | P2 | M | C09, PM01 | done（2026-12-07。`HashMap`/`HashSet` の `slots` を 1/2/4/8 B 適応幅圧縮、小規模 `slots` −87.5%・35 万要素 −50.0%） |
+| PM15 | [ネイティブ実行ファイルにおけるコンパクト文字列（`PM03`）および `small` アロケータ（`PM05`/`PM11`）の既定化検証と切替](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) | P0 | L | PM03, PM05, PM11, (PR30) | todo |
+| PM16 | [`%tz.string` 16-byte ディスクリプタ内インライン SSO（Small String Optimization）の導入](PM16-inline-small-string-optimization.md) | P1 | XL | PM01, PM03, PR05, (PM15) | todo |
+| PM17 | [非並行ビルドにおける未使用ブロッキングフック `__data` 除去と最小ネイティブバイナリサイズ削減](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) | P2 | S | PM08, PB01, TZ08, (PR36) | todo |
 
 ### PB. ビルド速度
 
@@ -150,6 +156,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB32 | [PB30 の後に残る、同一生成関数の統合のパスの時間（`emit` 段の 3% の目標）](_completed/PB32-dedup-pass-share-after-pb28.md) | P3 | M | PB30, PB28 | done（チケットの案 A・C は採らず、計測で見つけた重い処理を軽くした。鍵の字句の走査は局所名と字句を始めない byte を 8 byte ずつ読み飛ばし、名前の鍵は確保なしで求め、鍵を 3 段から 2 段にして関数を読む作業スレッドが求める。呼び出し元のスレッドは断片を受け取りながら名前の表を作り、2 つ目の鍵は同じ作業スレッドが求めて起動し直さない。出力の IR は 248 プロジェクト × 10 構成と unit の分割 2 構成で同一。重複なし 200 モジュールのパスは 2.70 → 1.17 ms（`emit` 段の 6.2% → 2.7%）、同一の組がある合成 200・1,000 モジュールも 20.99 → 18.97 ms、96.16 → 88.74 ms） |
 | PB33 | [未使用のカリー化・クロージャアダプタ（`@tz.apply.*`・`@tz.env.*`・`@tz.desc.*`）のオンデマンド生成](_completed/PB33-on-demand-closure-adapters.md) | P2 | M | PM02, PB07, (PB28) | done（2026-12-07。参照到達関数のみへ `@tz.desc.*`/`@tz.apply.*`/`@tz.env.*` をオンデマンド生成、PX03 IR −23.0%） |
 | PB34 | [知識グラフの依存パッケージの行の記録を契約のモードごとに使えるようにし、`check`・`run` と `build` の交互の実行でも縮小解析を使う](_completed/PB34-kg-dependency-rows-per-contract-mode.md) | P2 | M | PB27, PB28, PB29 | done（2026-12-08。知識グラフ依存レコードを契約モード別ファイル `g-<project key>-<mode>.tzg` へ分離し `evict` 対象へ統合。500 モジュール交互実行で `alt-check` 0.585×・`alt-build-o0` 0.545×、RSS 0.519×〜0.547×） |
+| PB35 | [ビルド時ナレッジグラフ出力（`kg-publish`）の差分 in-place 更新と個別 L2 ブリーフ小ファイル I/O 解消](PB35-kg-incremental-publish-and-packed-briefs.md) | P0 | M | G27, PB27, PB29, (PB34) | todo |
+| PB36 | [単発 CLI（`check` / `build` / `run`）における常時ロード `std` モジュールの事前検査要約と未到達本体検査省略](PB36-cli-frozen-stdlib-summary-and-body-skipping.md) | P1 | L | PB11, PB20, PB28, (PB27) | todo |
+| PB37 | [`fast-backend` フィーチャーの標準有効化と `--lto thin` の IR サイズ適応バケット粒度スケーリング](PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) | P1 | M | PB05, PB09, PB13, PB24, (PB25) | todo |
 
 ## `_features` との関係
 
