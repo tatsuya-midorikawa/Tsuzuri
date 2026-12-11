@@ -564,11 +564,10 @@ TZ_OS_API int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation
 }
 
 static int tz_os_argument_count = 0;
-static char **tz_os_arguments = NULL;
 
 TZ_OS_API void tsuzuri_os_set_args(int32_t count, char **arguments) {
     tz_os_argument_count = count;
-    tz_os_arguments = arguments;
+    (void)arguments;
 }
 
 TZ_OS_API int64_t tsuzuri_os_args(struct tz_os_buffer *output) {
