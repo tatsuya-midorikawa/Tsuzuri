@@ -904,7 +904,10 @@ fn c20_soa_runs_on_native_and_wasm_o0_and_o3() {
     let configs = [
         (Target::Native, 0, tsuzuri::driver::Backend::Llvm),
         (Target::Native, 3, tsuzuri::driver::Backend::Llvm),
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         (Target::Native, 0, tsuzuri::driver::Backend::Fast),
         (Target::Wasm32, 0, tsuzuri::driver::Backend::Llvm),
         (Target::Wasm32, 3, tsuzuri::driver::Backend::Llvm),

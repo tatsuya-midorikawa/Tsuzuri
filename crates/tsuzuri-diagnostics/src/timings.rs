@@ -1,8 +1,16 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static PHASES: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Nesting depth of [`without_timings`] on this thread so worker threads running inside an
+    /// outer timed phase (such as parallel `--backend fast` CGU translation) do not record
+    /// overlapping sub-phases into the global phase table.
+    static SUPPRESSED: Cell<usize> = const { Cell::new(0) };
+}
 
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -11,7 +19,20 @@ pub fn enabled() -> bool {
 }
 
 pub fn start() -> Option<Instant> {
-    enabled().then(Instant::now)
+    (enabled() && SUPPRESSED.with(|depth| depth.get() == 0)).then(Instant::now)
+}
+
+/// Runs `f` with phase timing recording suppressed on the current thread.
+pub fn without_timings<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SUPPRESSED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    SUPPRESSED.with(|depth| depth.set(depth.get() + 1));
+    let _guard = Guard;
+    f()
 }
 
 pub fn finish(name: &str, started: Option<Instant>) {

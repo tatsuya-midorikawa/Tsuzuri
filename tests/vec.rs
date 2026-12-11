@@ -688,7 +688,10 @@ test "multiple push_mut calls in one loop allocate zero times inside capacity" =
     let configs = [
         (Target::Native, 0, Backend::Llvm),
         (Target::Native, 3, Backend::Llvm),
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         (Target::Native, 0, Backend::Fast),
         (Target::Wasm32, 0, Backend::Llvm),
         (Target::Wasm32, 3, Backend::Llvm),

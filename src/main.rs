@@ -286,9 +286,8 @@ Build options:
                          --profile-use, --emit-relocs, --bolt-use, wasm64, other targets and
                          --emit kinds, and for wasm32
                          --wasm-feature, --wasm-host, --wasm-opt, and -g; test runs the native
-                         target only. It needs a tsuzuri built with --features fast-backend on a
-                         macOS or Linux host with an AArch64 or x86-64 CPU, or Windows x86-64
-                         (-g stays with llvm on Windows)
+                         target only. Included in standard builds on macOS/Linux (AArch64,
+                         x86-64) and Windows x86-64 (-g stays with llvm on Windows)
   --lto full|thin        Link-time optimization mode for optimized (-O1..-O3, -Os, -Oz) native
                          executables and wasm32 modules in build and run (default: full). full
                          optimizes the whole program as one LLVM module; thin splits the IR into

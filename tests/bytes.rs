@@ -1740,7 +1740,10 @@ test "Vec negative count extend_repeat_within traps" =
     let wasm_configs = [
         ("simd_o0", OptLevel::O0, true, driver::Backend::Llvm),
         ("simd_o3", OptLevel::O3, true, driver::Backend::Llvm),
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         ("fast_wasm", OptLevel::O0, false, driver::Backend::Fast),
     ];
     for (tag, opt, simd, backend) in wasm_configs {

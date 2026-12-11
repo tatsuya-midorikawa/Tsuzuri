@@ -1883,3 +1883,83 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
     }
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// PB37 S2: ThinLTO adaptive bucket partitioning depends strictly on IR byte size, never host CPU
+/// count or thread settings, so `TSUZURI_JOBS=1`/`TSUZURI_THREADS=1` and `8` produce identical
+/// `<cache>/units/` keys, bitcode SHA-256 digests, and program outputs.
+#[test]
+fn thinlto_adaptive_buckets_are_deterministic_across_thread_counts() {
+    use std::collections::BTreeMap;
+
+    let directory = scratch("thinlto-determinism");
+    let proj = directory.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    for idx in 0..10 {
+        fs::write(
+            proj.join(format!("Mod{idx}.tz")),
+            format!(
+                "def compute :: i64 -> i64\nfn compute x = x * {} + {}\n",
+                idx + 5,
+                idx * 3 + 1
+            ),
+        )
+        .unwrap();
+    }
+    let calls: String = (0..10)
+        .map(|idx| format!("Mod{idx}.compute 7"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    fs::write(
+        proj.join("Main.tz"),
+        format!("def main :: unit -> i32 = \\() ->\n    do! IO.writeln ({calls})\n    0\n"),
+    )
+    .unwrap();
+
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let build_with = |label: &str, jobs: &str| -> (BTreeMap<String, String>, String) {
+        let cache_dir = directory.join(format!("cache-{label}"));
+        let out = directory.join(format!("app-{label}{ext}"));
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "-O3", "--lto", "thin", "--no-kg", "-o"])
+            .arg(&out)
+            .arg(&proj)
+            .env("TSUZURI_CACHE_DIR", &cache_dir)
+            .env("TSUZURI_JOBS", jobs)
+            .env("TSUZURI_THREADS", jobs)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "jobs={jobs} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let run = Command::new(&out).output().unwrap();
+        assert!(run.status.success());
+        let stdout = String::from_utf8_lossy(&run.stdout).trim().to_owned();
+        let units_dir = cache_dir.join("units");
+        let mut units = BTreeMap::new();
+        for entry in fs::read_dir(&units_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let meta_bytes = fs::read(entry.path().join("metadata.json")).unwrap();
+                let meta: serde_json::Value = serde_json::from_slice(&meta_bytes).unwrap();
+                let sha = meta["files"]["artifact"]["sha256"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                units.insert(name, sha);
+            }
+        }
+        assert!(!units.is_empty(), "expected ThinLTO units in {units_dir:?}");
+        (units, stdout)
+    };
+
+    let (units_1, out_1) = build_with("j1", "1");
+    let (units_8, out_8) = build_with("j8", "8");
+    assert_eq!(out_1, out_8);
+    assert_eq!(
+        units_1, units_8,
+        "ThinLTO unit keys and bitcode digests must be identical across TSUZURI_JOBS/TSUZURI_THREADS"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}

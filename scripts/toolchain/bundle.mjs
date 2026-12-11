@@ -200,11 +200,31 @@ async function crateLicenses(rustHost, licenses) {
     .map(id => packages.get(id))
     .sort((left, right) => left.name.localeCompare(right.name) || left.version.localeCompare(right.version));
   const lines = ['Rust standard library: MIT OR Apache-2.0 (Apache-2.0 text: Tsuzuri.txt)'];
+  const craneliftLicense = crates
+    .find(crate => crate.name === 'cranelift-codegen' && crate.license === 'Apache-2.0 WITH LLVM-exception');
   for (const crate of crates) {
     lines.push(`${crate.name} ${crate.version} ${crate.license}`);
     const directory = path.dirname(crate.manifest_path);
     const texts = (await readdir(directory)).filter(name => /^(license|copying|notice)/i.test(name)).sort();
-    if (!texts.length) { throw new Error(`Missing license file for crate ${crate.name}`); }
+    if (!texts.length) {
+      // Wasmtime/Cranelift workspace sub-crates (e.g. cranelift-assembler-x64, cranelift-bitset,
+      // wasmtime-math) inherit the monorepo root LICENSE without packaging a copy in their tarball.
+      if (
+        craneliftLicense &&
+        crate.license === 'Apache-2.0 WITH LLVM-exception' &&
+        /^(cranelift-|wasmtime-)/.test(crate.name)
+      ) {
+        const siblingDir = path.dirname(craneliftLicense.manifest_path);
+        const siblingTexts = (await readdir(siblingDir)).filter(name => /^(license|copying|notice)/i.test(name)).sort();
+        if (siblingTexts.length) {
+          for (const name of siblingTexts) {
+            await copyFile(path.join(siblingDir, name), path.join(licenses, `crate-${crate.name}-${crate.version}-${name}`));
+          }
+          continue;
+        }
+      }
+      throw new Error(`Missing license file for crate ${crate.name}`);
+    }
     for (const name of texts) {
       await copyFile(path.join(directory, name), path.join(licenses, `crate-${crate.name}-${crate.version}-${name}`));
     }
