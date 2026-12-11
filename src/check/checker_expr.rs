@@ -3359,6 +3359,8 @@ impl<'a> Checker<'a> {
                     self.pin_reference(inner, bindings)
                 } else if matches!(inner.kind, TypedExprKind::Local(_)) {
                     inner
+                } else if inner.is_place() && matches!(inner_ty, Type::Reference(_, true)) {
+                    self.reborrow_reference_to_local("$compound.ref.", inner, bindings)
                 } else {
                     let loc =
                         self.index_generated_local("$compound.ref.", inner_ty.clone(), inner_span);
@@ -9181,6 +9183,17 @@ impl<'a> Checker<'a> {
     /// name: a conflict with the reborrow gets a help that names the key.
     fn pin_reference(
         &mut self,
+        reference: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        self.reborrow_reference_to_local("$index.pin.", reference, bindings)
+    }
+
+    /// G86 / G91: binds a reborrow of the exclusive reference `reference` to a generated `prefix`
+    /// local without moving the reference out of its holder.
+    fn reborrow_reference_to_local(
+        &mut self,
+        prefix: &str,
         mut reference: TypedExpr,
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
@@ -9193,7 +9206,7 @@ impl<'a> Checker<'a> {
         } else {
             (TypedExprKind::Borrow(Box::new(target), true), ref_ty)
         };
-        let local = self.index_generated_local("$index.pin.", ty.clone(), span);
+        let local = self.index_generated_local(prefix, ty.clone(), span);
         let id = local.id;
         bindings.push((
             local,
