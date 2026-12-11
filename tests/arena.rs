@@ -1669,3 +1669,89 @@ b1 + b2 + b3 + consumed_m + b4 + b5 + b6 + b6_after + view_sum + b7 + b8 + b9
         "E1014",
     );
 }
+
+#[test]
+fn ga05_optional_pipe_payload_place_compound_assign_and_postfix_at() {
+    let source = "\
+record Bag { label: string, count: i64 }
+record Holder { rows: [[string]] }
+
+def one :: unit -> i64 = \\() -> 1
+
+def update_param {r} :: own Maybe<ref mut {r} Bag> -> i64 = \\m ->
+    let a = m |?> { $.count += 5; $.count }
+    let b = m |?> { $.count += $.count; $.label += \"x\"; (deref $).count += 2; $.count + $.label.length }
+    let c = m |?> $.count
+    Maybe.default_value 0 a + Maybe.default_value 0 b + Maybe.default_value 0 c
+
+def read_rows_param :: own Maybe<[[string]]> -> i64 = \\rows ->
+    Maybe.default_value 0 (rows |?> (one ())@[$].length)
+
+let mut bag = Bag { label: \"m\", count: 1 }
+let m = Maybe.Some (ref mut bag)
+let a1 = m |?> { $.count += 5; $.count }
+let a2 = m |?> { $.count += $.count; $.label += \"x\"; (deref $).count += 2; $.count + $.label.length }
+let a3 = m |?> $.count
+let bag_after = bag.count
+
+let mut bag_p = Bag { label: \"p\", count: 1 }
+let from_param = update_param (Maybe.Some (ref mut bag_p))
+
+let mut arr = [1, 2, 3]
+let ma = Maybe.Some (ref mut arr)
+let b1 = ma |?> { $[0] += 9; 0@[$] += 1; $[0] += $[1]; (one ())@[$] += 10; $[0] + $[1] }
+
+let mut n = 10
+let mn = Maybe.Some (ref mut n)
+let c1 = mn |?> { deref $ += 5; deref $ += deref $; deref $ }
+
+let rows = Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]]
+let mut k = 1
+let d1 = rows |?> (one ())@[$].length
+let d2 = rows |?> k@[$].length
+let d3 = rows |?> { let r = ref ((one ())@[$]); r.length }
+let d4 = read_rows_param (Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]])
+
+let holder = Maybe.Some (Holder { rows: [[\"a\", \"bb\"], [\"ccc\"]] })
+let d5 = holder |?> (one ())@[$.rows].length
+
+let mut sarr = [\"a\", \"bb\"]
+let ms = Maybe.Some (ref mut sarr)
+let d6 = ms |?> { (one ())@[$] = \"zzz\"; (one ())@[$].length }
+
+let nested = Maybe.Some (Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]])
+let d7 = nested |?> ($ |?> (one ())@[$].length)
+
+let mut mut_bag = Bag { label: \"q\", count: 2 }
+let mut mut_m = Maybe.Some (ref mut mut_bag)
+let e1 = mut_m |?> { mut_m = Maybe.None; $.count += 5; $.count }
+let mut mut_rows = Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]]
+let e2 = mut_rows |?> { mut_rows = Maybe.None; (one ())@[$].length }
+
+Maybe.default_value 0 a1 + Maybe.default_value 0 a2 + Maybe.default_value 0 a3 + bag_after +
+    from_param + Maybe.default_value 0 b1 + Maybe.default_value 0 c1 +
+    Maybe.default_value 0 d1 + Maybe.default_value 0 d2 + Maybe.default_value 0 d3 + d4 +
+    Maybe.default_value 0 d5 + Maybe.default_value 0 d6 + Maybe.default_value 0 d7 +
+    Maybe.default_value 0 e1 + Maybe.default_value 0 e2
+";
+    for ir in emits_2028(source) {
+        assert!(!ir.is_empty());
+    }
+
+    // Read-only `key@[$]` on an optional-pipe payload place works in Edition 2026 too.
+    for ir in emits(
+        "def one :: unit -> i64 = \\() -> 1\n\
+         let rows = Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]]\n\
+         Maybe.default_value 0 (rows |?> (one ())@[$].length)",
+    ) {
+        assert!(!ir.is_empty());
+    }
+
+    // A key that mutates the container through `$` still conflicts with the element's borrow.
+    rejects_2028(
+        "let mut rows = [[\"a\"], [\"bb\"]]\n\
+         let m = Maybe.Some (ref mut rows)\n\
+         Maybe.default_value 0 (m |?> ({ Array.write 0 [\"x\"] $; 1 })@[$].length)",
+        "E1014",
+    );
+}
