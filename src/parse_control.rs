@@ -386,6 +386,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn body_expression(&mut self) -> Result<Expr, Diagnostic> {
+        self.body_expression_inner(false)
+    }
+
+    fn body_expression_inner(&mut self, lambda: bool) -> Result<Expr, Diagnostic> {
         let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
         let result = (|| {
             // A21: a nested lambda (`\a -> \b ->`) passes the site on to the innermost body.
@@ -396,7 +400,11 @@ impl Parser<'_> {
                 }
             }
             if self.at(&TokenKind::LeftBrace) {
-                self.block()
+                if lambda {
+                    self.expression_inner(0, true, true)
+                } else {
+                    self.block()
+                }
             } else if self.newline_before_current() {
                 let start = self.position;
                 let body = self.layout_block(self.column(self.current().span))?;
@@ -749,7 +757,7 @@ impl Parser<'_> {
         let mut body = if guard.is_none() && self.at(&TokenKind::Pipe) {
             self.guarded_definition(&parameters)?
         } else {
-            self.body_expression()?
+            self.body_expression_inner(true)?
         };
         self.in_routine = outer;
         if let Some(guard) = guard {
