@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [G27](../../_features/_completed/G27-build-time-kb.md), [G31](../../_features/_completed/G31-ai-cost-metrics.md) |
 | 後続 | – |
-| 関連 | [PB35](../PB35-kg-incremental-publish-and-packed-briefs.md) |
+| 関連 | [PB35](PB35-kg-incremental-publish-and-packed-briefs.md) |
 | 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `docs/ai-cost.md` 再実測における `callers` 完了率 2/6 および `diag-fix` トークン増の分析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（知識グラフスキーマ `tz-kg/1` の後方互換な組込みシンボル解決拡充と AI ハーネス／CLI の冗長出力抑制） |
