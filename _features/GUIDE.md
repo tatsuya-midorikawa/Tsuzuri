@@ -1916,6 +1916,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 | std | `Monoid`（型クラス。常に読み込む）・`Monoids`（opt-in の newtype 群。`Monoids.Sum` のように修飾して書く）・`Array.fold_monoid`・`Parallel.fold` | F15 | 還元の保証。浮動小数点を含む型の `Monoid` は `E1039`（kind `monoid_float_instance`）。`RESERVED_MODULES` へ `Monoid`・`Monoids`（現在値から 2 増やす） |
 | std | `Map.chunk_count`・`Map.invariants_hold`・`Set.chunk_count`・`Set.invariants_hold` | C12 | 診断・テスト用の公開関数（チャンクの数と不変条件の検査）。`Map`／`Set` の計算量の表は C12 の仕様 §5 が正（G35 が `@complexity` を生成するときに合わせる） |
 | 生成物 | `target/tz/kg/`・`target/progfuzz/`・`target/ai-cost/` | G27・G36・G31 | すべて `target/` の下（コミットしない） |
+| 診断の kind（`E1040`） | `renamed_std_function`（KS03〜KS05）・`renamed_builtin`（KS06）、既存の `renamed_io_function` の写像更新（KS06） | KS03〜KS06 | 標準ライブラリ公開関数および無修飾組み込み関数のシンプル化・意味重複排除改名（D-70）。`Applicability::Certain` の `Edit` で `tsuzuri fix` による 1 ラウンド自動書き換えを提供する |
 
 ### D-56 AI 向け成果物（ガイド・AGENTS.md・llms.txt・brief カード）の言語とサイズ
 
@@ -2286,6 +2287,23 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   2. **固定幅有理数プリミティブ型（[D16](_completed/D16-rational-primitives.md)、実装完了）**: 分子・分母ペアを値型で持つ `r64`（`{ i64, i64 }`、16 bytes）と `r128`（`{ i128, i128 }`、32 bytes）を `Type::Rational(u16)` として追加し、`1/3`・`1/7` のような循環小数を含む四則演算で丸め誤差ゼロを実現する。対称範囲不変条件（既約分数で $|p| \le 2^{W-1}-1, 1 \le d \le 2^{W-1}-1$）と「半幅以下の `gcd` なしインライン高速経路＋Stein の Binary GCD 正規化スローパス」により、遅延約分を外部から完全に観測不能（比較・ハッシュ・表示・オーバーフロー境界が既約表現と同一）に保ったまま高速実行する。
   3. **`d32`／`d64` の BID 専用ファストパス（[D17](_completed/D17-decimal-bid-fast-path.md)、実装完了）**: 既存の `d32`／`d64` が `alloca` ポインタ渡しと 5.6 KB の汎用多倍長配列 `tzrt_big`（`LIMBS = 1400`）を経由している問題を解消し、SSA 値渡し（`i32`／`i64`）と `u64`／`u128` レジスタ完結の `@tz_bid32_*`／`@tz_bid64_*`（および `d64` の同 quantum インライン高速経路 `@tz.bid64.{add,sub,cmp}`）へ置き換える。preferred quantum・ties-to-even・`±0`・`NaN` を含む全出力ビットを `tz_soft_*` と 100% 一致させた。
   4. **独立性**: D15 と D16 の間の直接 `as` キャストは後続の D16 側が追加する。
+
+### D-70 Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化・重複排除（KS01〜KS06）
+
+- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
+- **決定した方針（2026-12-11 承認済み）**:
+  1. **コーディングスタイル規約（[KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)）**:
+     - **Ch.1 インデント（案1）**: オフサイド解析との整合のため `tsuzuri fmt` の **4 スペース**に統一し（`std/` 内のタブ 24 ファイル・混在 1 ファイルを正規化）、**制御ネストは原則 3 段以内**、`match` と `|` は同列揃え、**1 行に複数文・複数束縛を書かない**。
+     - **Ch.2 行幅と文字列**: **80 カラム基準**（型シグネチャは 100 カラム目安）とし、**表示・エラーメッセージ用の文字列リテラルは `grep` 検索性のため分割しない**。
+     - **Ch.3 関数と分岐の標準形**: **`def name :: Type = \args ->` ＋インデントブロック**に標準スタイルを一本化し、複数行分岐は `elif` を使う（`std/` の `def` + `fn` 分離を段階統合）。
+     - **Ch.5 / Ch.12 定数と整数型**: 安易な `type` 別名を避け、**定数（`const`）は `UPPER_SNAKE_CASE` 推奨**（`std/` の全 `private const` を大文字化）。**整数型名（`i8`〜`i128`, `i8u`〜`i128u`, `byte`, `ubyte`, `sbyte`）は現状維持**。
+     - **Ch.6–8, 11, 15, 16**: 関数は 48 行・局所変数 5〜10 個目安、`let!` と `Drop` で平坦化、先頭 `///` に WHAT/WHY を書き本体内 HOW コメントを避ける、`Rc`/`Arc` と `Mutex` を分離、3 行超の根拠なき `@inline` 禁止、述語=`bool`／操作=`Result`・`Maybe`。
+  2. **標準ライブラリの命名 2 大原則（[KS03](KS03-std-sys-and-char-simple-names.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md)）**:
+     - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`, `stat`, `bsearch`, `strdup` のように短く明快な語彙を採用し、`.NET` / `F#` 直訳の説明的長名（`default_value`, `ensure_capacity`, `executable_path` 等）を廃する。
+     - **(B) `Module.fn` の意味重複ゼロ**: モジュール名がすでに持つ意味や対象型名を関数名で繰り返さない（`Dir.mkdir` ではなく `Dir.make` / `Dir.rm`、`PriorityQueue.enqueue` ではなく `PriorityQueue.push` / `pop`、`ByteWriter.write_byte` ではなく `ByteWriter.u8` / `put`、`Bytes.find_byte` ではなく `Bytes.find`、`Fft.fft` ではなく `Fft.fwd` / `inv`、`ZString.to_string` ではなく `ZString.str`）。D-59（対象引数は最後）の規約はすべて維持する。
+  3. **互換性契約と機械的移行**:
+     - 標準ライブラリ公開 API の改名を `docs/stability.md` の **「既知の例外」** として承認・明記する。公開ホスト ABI・WASM import 名（`tsuzuri_io.*`, `tsuzuri_os_*` 等）は一切変更しない。
+     - すべての旧関数名・旧無修飾組み込み名に対して `E1040`（`renamed_std_function`・`renamed_builtin`・`renamed_io_function`）と `Applicability::Certain` の `Edit` を実装し、`tsuzuri fix` 1 ラウンドで確実に自動移行できるようにする。
 
 ## 10. 完了の定義（全チケット共通）
 
