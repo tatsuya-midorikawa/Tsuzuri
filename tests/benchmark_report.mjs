@@ -12,8 +12,8 @@ import { allocatorVariants, artifactFingerprint, captureRun, compareRuns, instru
   unsupportedReason, validateGnuTimeVersion, validateRecord, writeRecords } from "../benchmarks/metrics.mjs";
 import { BUILD_LANGUAGES, FUNCTIONS_PER_MODULE, expectedOutput, generateProject, mainSource, moduleSource,
   writeProject } from "../benchmarks/build/generate.mjs";
-import { breakdown, skipLargeWasm, VARIANTS } from "../benchmarks/run-build.mjs";
-import { parseSections, sectionSizes } from "../benchmarks/size.mjs";
+import { breakdown, REAL_PROJECTS, skipLargeWasm, VARIANTS } from "../benchmarks/run-build.mjs";
+import { parseSections, sectionSizes, SIZE_PROJECTS } from "../benchmarks/size.mjs";
 import { assemblyLines, difference } from "../benchmarks/assembly.mjs";
 
 const result = {
@@ -611,6 +611,11 @@ int main(int argc,char **argv) {
     }
     assert.equal(skipLargeWasm(1000, "native", "O3", false), false);
     assert.equal(skipLargeWasm(1000, "wasm32", "O0", false), false);
+  });
+  test("size and build suites reference only existing project directories", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    for (const project of SIZE_PROJECTS) assert.ok(existsSync(join(project, "Main.tz")), `missing SIZE_PROJECTS entry: ${project}`);
+    for (const project of REAL_PROJECTS) assert.ok(existsSync(join(repoRoot, project, "Main.tz")), `missing REAL_PROJECTS entry: ${project}`);
   });
 } finally {
   rmSync(metricTemporary, { recursive: true, force: true });

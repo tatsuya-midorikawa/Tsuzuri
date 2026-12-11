@@ -32,21 +32,13 @@ fn mandelbrot size seed = {
     }
 }
 
-def rec sum :: ref [i64] -> own i64 -> own i64 -> i64
-fn rec sum values index total =
-    if index >= values.length {
-        total
-    } else {
-        sum values (index + 1) (total + values[index])
-    }
-
 export def array_sum :: own i64 -> own i64 -> i64
-fn array_sum count seed = {
-    assert (count >= 0 && count <= 100000000);
-    let values = new [i64](count, \i ->
-        (i ^ seed) * 6364136223846793005 + 1442695040888963407);
-    sum (ref values) 0 0
-}
+fn array_sum count seed =
+    assert (count >= 0 && count <= 100000000)
+    let values = new [i64](count, \i -> (i ^ seed) * 6364136223846793005 + 1442695040888963407)
+    let mut total = 0i64
+    for value in values do total = total + value
+    total
 
 def make_text :: own i64 -> own i64 -> string
 fn make_text count seed =
@@ -115,7 +107,7 @@ fn math_intrinsics count seed =
 def task_mix :: own i64 -> own i64u -> i64u
 fn task_mix count seed =
     let mut state = seed
-    for index in 0 ..= count - 1 do
+    for _index in 0 ..= count - 1 do
         state = (state ^ (state >>> 13)) * 6364136223846793005 + 1442695040888963407
     state
 
@@ -123,7 +115,7 @@ export def task_sequence :: own i64 -> own i64 -> i64
 fn task_sequence count seed =
     assert (count >= 0 && count <= 100000000)
     let mut state = seed as i64u
-    for index in 0 ..= count - 1 do
+    for _index in 0 ..= count - 1 do
         let current = state
         let job = \() -> current
         let value = job ()

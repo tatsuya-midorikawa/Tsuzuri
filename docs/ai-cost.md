@@ -1,134 +1,152 @@
-# AI 作業コスト（入力量と往復数）
+# AI 作業コスト（コンテキスト入力量とラウンドトリップ数）
 
-Tsuzuri の AI 向けの機能が、エージェントの読む量と往復を減らすかを、LLM・ネットワーク・外部パッケージなしで決定的に測ります。速度の記録は [benchmarks.md](benchmarks.md)、完了した設計・検証記録は [G31](../_features/_completed/G31-ai-cost-metrics.md) です。
+Tsuzuri の AI エージェント向けツール群が、コードベース探索・仕様確認・診断修復におけるコンテキスト読込量とツール呼び出し回数をどの程度削減するかを、LLM・ネットワーク・外部パッケージに依存せず決定論的に計測します。実行速度・メモリ・ビルド速度のベンチマークは [benchmarks.md](benchmarks.md)、初期設計記録は [G31](../_features/_completed/G31-ai-cost-metrics.md) を参照してください。
 
-## 測る量
+## 計測メトリクス
 
-| 名前 | 意味 |
+| メトリクス | 定義 |
 | --- | --- |
-| `chars` | 受け取ったツール結果の Unicode コードポイント数の合計（絵文字も 1 文字） |
-| `calls` | ツール呼び出しの回数。空の結果も 1 回です |
-| `est_tokens` | `ceil(ASCII / 4 + 非 ASCII × 1.3)`。整数の式 `floor((10 × ASCII + 52 × 非 ASCII + 39) / 40)` で合計を一度だけ丸めます |
-| `rounds` | 診断を直す試行（`edit` と `check`）の回数 |
-| `complete` | 必要な情報を取得したか（KB は部分文字列による近似） |
+| `chars` | ツール出力として取得したテキストの Unicode コードポイント数合計 |
+| `calls` | ツール呼び出し回数（空出力の呼び出しも 1 回として計上） |
+| `est_tokens` | 概算トークン数 `ceil(ASCII / 4 + 非 ASCII × 1.3)`。整数式 `floor((10 × ASCII + 52 × 非 ASCII + 39) / 40)` で合計を一度だけ丸める |
+| `rounds` | 診断修復における試行ラウンド数（編集適用と再 `check` の反復回数） |
+| `complete` | 正解導出に必要な情報を取得できたかの完了判定（知識グラフ照会は部分文字列一致による近似判定） |
 
-問い、エージェントの出力・思考、ツール引数、KB の事前構築は数えません。推定トークンは実トークナイザではなく、日本語を ASCII の 5.2 倍に数える概算です。表は各列の**下位の中央値**で、偶数件でも平均しません。
+プロンプト文、エージェント自身の推論・出力トークン、ツール引数、および知識グラフの事前インデックス構築コストは計上対象外です。`est_tokens` は特定モデルの実トークナイザではなく文字種比率による決定論的概算値です。サマリー表は各グループにおける**下位中央値（lower median）**を採用します。
 
-## タスクと戦略
+## タスク構成と評価戦略
 
-6 型 37 件（定義 A: 6、呼び出し元 B: 6、診断 C: 7、型検索 D: 6、仕様 E: 6、影響範囲 F: 6）です。`node benchmarks/ai/run.mjs task ID` は問いだけを出し、正解・必要な行・修正パッチは隠します。
+6 カテゴリ計 37 タスク（定義参照 A: 6、呼び出し元探索 B: 6、診断修復 C: 7、型シグネチャ検索 D: 6、言語仕様参照 E: 6、変更影響範囲 F: 6）で構成されます。`node benchmarks/ai/run.mjs task ID` は評価対象プロンプトのみを出力し、期待解答・必要行・修正パッチを秘匿します。
 
-| 戦略 | 模すもの |
+| 戦略 | シミュレートする探索・修復フロー |
 | --- | --- |
-| `baseline-grep` | 固定文字列を grep し、ヒットしたファイルを全文読みます（素朴な上限） |
-| `baseline-grep-chunk` | 必要な行が見えるまで先頭から 500 行ずつ読みます |
-| `baseline-grep-window` | grep 後、まだ見ていない必要な行の ±40 行を読みます（最も厳しい下限） |
-| `baseline-docs` | 言語リファレンスの目次から、ページを先頭から 500 行ずつ読みます |
-| `diag-v1` | `check` → ±40 行と項目全体 → 手書きの修正試行 → `check` |
-| `diag-v2` | 主スパン・関連位置と不足する必要行の ±5 行を読み、同じ修正試行を行います |
-| `diag-fix` | `check` → 複製で `fix`。直らなければ元のソースから v2 の試行へ戻ります |
-| `kb`・`kb-oriented` | 型ごとの KB 照会 1 回。oriented は先に `kb brief --project` を読みます |
+| `baseline-grep` | 固定キーワードを `grep` し、ヒットした全ファイルの全文を読み込む素朴な上限ベースライン |
+| `baseline-grep-chunk` | 必要行をカバーするまでファイル先頭から 500 行チャンク単位で順次読み込む |
+| `baseline-grep-window` | `grep` ヒット位置および未読必要行の前後 ±40 行ウィンドウのみを読み込む最小読込ベースライン |
+| `baseline-docs` | 仕様ドキュメント目次から対象ページを 500 行チャンク単位で読み込む |
+| `diag-v1` | `check --json` → エラー行 ±40 行および宣言全体を読込 → 修正パッチ適用 → 再 `check` |
+| `diag-v2` | `check --json` の主スパン・関連スパン（`related`）と不足必要行の ±5 行のみを読込 → 同一の修正試行を実施 |
+| `diag-fix` | `check --json` → 作業コピー上で `tsuzuri fix` を実行し、未解消時は元ソースから `diag-v2` フローへフォールバック |
+| `kb`・`kb-oriented` | 知識グラフ CLI（`tsuzuri kg show` / `callers` / `find` / `tests-for`）を 1 回実行（`kb-oriented` は初回に `tsuzuri kg brief --project` を追加実行） |
 
-**効果の主張は、最も厳しい下限 `baseline-grep-window` との比で書きます。** 診断・KB の入口は実際のコンパイラで検出し、不在なら理由つきで省きます。`--strategies` で不在の戦略を明示するとエラーです。
+**削減効果の評価は、最も厳しい下限ベースラインである `baseline-grep-window` との比較を基準とします。** コンパイラ機能（`related` スパン、`tsuzuri fix`、`tsuzuri kg`、`tsuzuri mcp`、`tsuzuri guide`）は実行対象バイナリに対して動的プローブを行い、利用可能な全戦略を自動計測します。`--strategies` で未対応の戦略を明示指定した場合はエラー終了します。
 
-Phase 3 の外部実測の取り込み、静的サイズ測定・上限検査、KB/MCP アダプターも実装済みです。ただし基準 `41f80bc7` のコンパイラに G21（guide/生成する agent ファイル）、G27/G28（KB）、G29（MCP）は**ありません**。該当の測定行は出さず、架空の成果物・KB・MCP 実装や改善値を作りません。MCP は `tools/list` の固定費だけを測り、個々のツールの効果とはしません。G32 の repo-kb は対象外です。
+現行バージョン（`v2026.12.10`）では全オプション戦略が有効です:
 
-KB の可用性は照会の種類ごとに判定します。たとえば `kb find` がなくても、利用できる種類の行は測ります。事前構築の失敗では中断せず、シンボル export が非ゼロ終了なら短い ID で照会を計測し、その応答から `complete` を判定します。export が成功したのに ID が 0 件・複数件なら、設定不整合としてエラーです。
+- **変更影響範囲（`impact`）**: `baseline-grep-window`（中央値 3,860 文字・6 回・965 トークン）に対し、`kb`（`tsuzuri kg tests-for`）は **336 文字・1 回・84 トークン（6/6 完了、トークン量約 1/11.5・呼び出し回数 1/6）** で影響テストを特定します。
+- **定義参照（`definition`）**: `kb`（`tsuzuri kg show`）は **380 文字・1 回・95 トークン（6/6 完了）** でレコードフィールド・共用体バリアント・関数シグネチャを返却します。
+- **診断修復（`diagnostic`）**: 関連スパンを活用する `diag-v2` は `diag-v1`（中央値 1,904 文字・476 トークン）に対して **1,296 文字・324 トークン（7/7 完了、約 32% 削減）** となります。
+- **呼び出し元探索（`callers`）**: プロジェクト内シンボル（`B-05`・`B-06`）では `kb`（`tsuzuri kg callers`）が 1 回の呼び出しで完了（2/2）します。一方、`std` 全体を対象とする `B-01`〜`B-04` のうちコンパイラ組み込み関数（`Utf8String.*`）は `std/*.tz` の宣言ノードを持たず、また `std` 内部呼び出しの一部が文字数バジェットまたはスコープ外となるため、全体完了数は `2/6` としてそのまま記録しています。
 
-呼び出し元と影響範囲の基準は、型検査済みの意味解析ではなく、項目内の字句的な参照から導きます。
-関数の宣言接頭辞（修飾子・宣言キーワード・宣言名）は参照として数えません。たとえば関数 `pure` を調べる際、
-無関係な `pure def` の修飾子は除き、宣言と同じ行の本体にある `pure x` や `X.pure x` は残します。
-
-## 結果
+## 計測結果
 
 <!-- generated:ai-cost -->
-測定: tsuzuri 0.1.0、コミット 3ce98f8ce35b、タスク 37 件、行 104
+測定: tsuzuri 2026.12.10、コミット 05ef6205790a、タスク 37 件、行 166
 
 ### 型ごとの値（下位の中央値）
 
 | 型 | 戦略 | 件数 | chars | calls | est_tokens | complete |
 | --- | --- | --- | --- | --- | --- | --- |
-| definition | baseline-grep | 6 | 7743 | 3 | 1936 | 6/6 |
-| definition | baseline-grep-chunk | 6 | 218 | 1 | 55 | 6/6 |
-| definition | baseline-grep-window | 6 | 218 | 1 | 55 | 6/6 |
-| definition | baseline-docs | 1 | 15122 | 2 | 6966 | 1/1 |
-| callers | baseline-grep | 6 | 34476 | 4 | 8619 | 6/6 |
-| callers | baseline-grep-chunk | 6 | 27412 | 3 | 6853 | 6/6 |
-| callers | baseline-grep-window | 6 | 7781 | 3 | 1946 | 6/6 |
-| diagnostic | diag-v1 | 7 | 1666 | 6 | 417 | 7/7 |
-| type-search | baseline-grep | 6 | 9451 | 2 | 2363 | 6/6 |
-| type-search | baseline-grep-chunk | 6 | 127 | 1 | 32 | 6/6 |
-| type-search | baseline-grep-window | 6 | 127 | 1 | 32 | 6/6 |
-| spec | baseline-grep | 6 | 397843 | 5 | 320291 | 6/6 |
-| spec | baseline-grep-chunk | 6 | 799 | 1 | 470 | 6/6 |
-| spec | baseline-grep-window | 6 | 799 | 1 | 470 | 6/6 |
-| spec | baseline-docs | 6 | 15410 | 2 | 7868 | 6/6 |
+| definition | baseline-grep | 6 | 15715 | 3 | 3929 | 6/6 |
+| definition | baseline-grep-chunk | 6 | 423 | 1 | 106 | 6/6 |
+| definition | baseline-grep-window | 6 | 423 | 1 | 106 | 6/6 |
+| definition | baseline-docs | 1 | 419100 | 5 | 294208 | 1/1 |
+| definition | kb | 6 | 380 | 1 | 95 | 6/6 |
+| definition | kb-oriented | 6 | 1516 | 2 | 379 | 6/6 |
+| callers | baseline-grep | 6 | 241150 | 6 | 60307 | 6/6 |
+| callers | baseline-grep-chunk | 6 | 52767 | 4 | 13231 | 6/6 |
+| callers | baseline-grep-window | 6 | 11841 | 4 | 2961 | 6/6 |
+| callers | kb | 6 | 110 | 1 | 28 | 2/6 |
+| callers | kb-oriented | 6 | 1246 | 2 | 312 | 2/6 |
+| diagnostic | diag-v1 | 7 | 1904 | 6 | 476 | 7/7 |
+| diagnostic | diag-v2 | 7 | 1296 | 6 | 324 | 7/7 |
+| diagnostic | diag-fix | 7 | 1953 | 7 | 489 | 7/7 |
+| type-search | baseline-grep | 6 | 18735 | 2 | 4684 | 6/6 |
+| type-search | baseline-grep-chunk | 6 | 111 | 1 | 28 | 6/6 |
+| type-search | baseline-grep-window | 6 | 111 | 1 | 28 | 6/6 |
+| type-search | kb | 6 | 390 | 1 | 98 | 6/6 |
+| type-search | kb-oriented | 6 | 1526 | 2 | 382 | 6/6 |
+| spec | baseline-grep | 6 | 818317 | 2 | 585192 | 6/6 |
+| spec | baseline-grep-chunk | 6 | 178 | 1 | 172 | 6/6 |
+| spec | baseline-grep-window | 6 | 178 | 1 | 172 | 6/6 |
+| spec | baseline-docs | 6 | 864489 | 13 | 616094 | 6/6 |
 | impact | baseline-grep | 6 | 4320 | 8 | 1080 | 6/6 |
 | impact | baseline-grep-chunk | 6 | 3860 | 6 | 965 | 6/6 |
 | impact | baseline-grep-window | 6 | 3860 | 6 | 965 | 6/6 |
+| impact | kb | 6 | 336 | 1 | 84 | 6/6 |
+| impact | kb-oriented | 6 | 1472 | 2 | 368 | 6/6 |
 
 ### 診断の修復（C）のタスクごとの値
 
 | タスク | コード | 戦略 | chars | calls | rounds | est_tokens |
 | --- | --- | --- | --- | --- | --- | --- |
-| C-01 | E1012 | diag-v1 | 1824 | 6 | 2 | 456 |
-| C-02 | E1014 | diag-v1 | 1241 | 4 | 1 | 311 |
-| C-03 | E1003 | diag-v1 | 1757 | 6 | 2 | 440 |
-| C-04 | E0002 | diag-v1 | 1666 | 6 | 2 | 417 |
-| C-05 | E1013 | diag-v1 | 1681 | 6 | 2 | 421 |
-| C-06 | E1021 | diag-v1 | 1462 | 4 | 1 | 366 |
-| C-07 | E1005 | diag-v1 | 1449 | 4 | 1 | 363 |
+| C-01 | E1012 | diag-v1 | 2390 | 6 | 2 | 598 |
+| C-01 | E1012 | diag-v2 | 1852 | 7 | 2 | 463 |
+| C-01 | E1012 | diag-fix | 2458 | 8 | 2 | 615 |
+| C-02 | E1014 | diag-v1 | 1745 | 4 | 1 | 437 |
+| C-02 | E1014 | diag-v2 | 1105 | 4 | 1 | 277 |
+| C-02 | E1014 | diag-fix | 1997 | 5 | 1 | 500 |
+| C-03 | E1003 | diag-v1 | 2550 | 6 | 2 | 638 |
+| C-03 | E1003 | diag-v2 | 1891 | 7 | 2 | 473 |
+| C-03 | E1003 | diag-fix | 2972 | 8 | 2 | 743 |
+| C-04 | E0002 | diag-v1 | 1904 | 6 | 2 | 476 |
+| C-04 | E0002 | diag-v2 | 1296 | 6 | 2 | 324 |
+| C-04 | E0002 | diag-fix | 1675 | 7 | 2 | 419 |
+| C-05 | E1013 | diag-v1 | 2191 | 6 | 2 | 548 |
+| C-05 | E1013 | diag-v2 | 1381 | 6 | 2 | 346 |
+| C-05 | E1013 | diag-fix | 1953 | 7 | 2 | 489 |
+| C-06 | E1021 | diag-v1 | 1822 | 4 | 1 | 456 |
+| C-06 | E1021 | diag-v2 | 913 | 4 | 1 | 229 |
+| C-06 | E1021 | diag-fix | 1325 | 5 | 1 | 332 |
+| C-07 | E1005 | diag-v1 | 1471 | 4 | 1 | 368 |
+| C-07 | E1005 | diag-v2 | 807 | 5 | 1 | 202 |
+| C-07 | E1005 | diag-fix | 1109 | 6 | 1 | 278 |
 
-### 測らなかったもの
+### 静的な成果物の大きさ
 
-- 戦略 `diag-v2`: check --json has no related spans
-- 戦略 `diag-fix`: tsuzuri fix is not available
-- 戦略 `kb`: tsuzuri kb show is not available (definition); tsuzuri kb callers is not available (callers); tsuzuri kb find is not available (type-search); tsuzuri kb tests-for is not available (impact)
-- 戦略 `kb-oriented`: tsuzuri kb brief is not available
-- 戦略 `mcp-tools-list`: tsuzuri mcp did not answer tools/list
+| 成果物 | chars | est_tokens | 上限 |
+| --- | --- | --- | --- |
+| guide-l0 | 5970 | 1493 | 6000 |
+| guide-l1 | 19474 | 4869 | 20000 |
+| guide-std-array | 5960 | 1490 | 6000 |
+| guide-std-all | 41911 | 10478 | 45000 |
+| agents-md | 2520 | 630 | 3500 |
+| llms-txt | 961 | 241 | 1500 |
+| kb-brief-l0 | 1136 | 284 | 2400 |
+| kb-brief-l1 | 668 | 167 | 1600 |
+| kb-brief-l2 | 555 | 139 | 700 |
+| mcp-tools-list | 16017 | 4005 | - |
 <!-- /generated:ai-cost -->
 
-## 再現手順
+## 再現コマンド
 
-Node.js 20 以降と既存のコンパイラを使います（計測の実行に Rust の再ビルドは不要です）。
+Node.js 20 以降とビルド済みの `tsuzuri` バイナリを使用します。
 
 ```sh
-node scripts/slot.mjs -- node benchmarks/ai/run.mjs verify --compiler target/debug/tsuzuri --strict
-node scripts/slot.mjs -- node benchmarks/ai/run.mjs run --compiler target/debug/tsuzuri
+node scripts/slot.mjs -- node benchmarks/ai/run.mjs verify --compiler target/release/tsuzuri --strict
+node scripts/slot.mjs -- node benchmarks/ai/run.mjs run --compiler target/release/tsuzuri
 node benchmarks/ai/run.mjs report --publish
-node scripts/slot.mjs -- node tests/ai_cost.mjs target/debug/tsuzuri
+node scripts/slot.mjs -- node tests/ai_cost.mjs target/release/tsuzuri
 sh benchmarks/ai/golden.sh
 ```
 
-CLI は `run|verify|report|task ID` です。`run` の `--types A,C` と `--strategies NAME,..` で絞れます。`--compiler` の既定は `target/release/tsuzuri`、`--out` は `target/ai-cost`、`--tasks` は `benchmarks/ai/tasks` です。既定値だけがリポジトリ基準で、明示したパスはカレントディレクトリ基準です。`verify --strict` は std・文書・fixture の drift も失敗にします。固定コーパスの不一致は常に失敗です。
+CLI サブコマンドは `run | verify | report | task ID` です。`run` は `--types A,C` や `--strategies NAME,...` によるフィルタリングに対応します。デフォルトの `--compiler` は `target/release/tsuzuri`、`--out` は `target/ai-cost`、`--tasks` は `benchmarks/ai/tasks` です。`verify --strict` は `std/` や `docs/language.md` の更新に伴うタスク定義のドリフトもエラーとして検出します。
 
-結果は `results.jsonl`（`tz-ai-result/1`）、`static.jsonl`（`tz-ai-static/1`）、出所だけを持つ `meta.json`（`tz-ai-meta/1`）です。結果に日時・ホスト・絶対パスは入れません。作業コピーは出力先の `work/` に置き、終了時に消します。`report --publish` はマーカー間だけを原子的に書き換えます。`report --doc PATH --publish` なら別の複製に公開できます。
+出力ファイルは `results.jsonl`（`tz-ai-result/1`）、`static.jsonl`（`tz-ai-static/1`）、およびメタデータ `meta.json`（`tz-ai-meta/1`）です。決定論的比較を保証するため、タイムスタンプ・ホスト名・絶対パスは出力に含めません。`report --publish` はドキュメント内の生成マーカー区間のみをアトミックに更新します。
 
-外部の実測は `target/ai-cost/external/*.jsonl` に置くと、agent・variant・型ごとの表に合算されます。例の 1 行は次の形式です（これは実測値ではありません）。
+実エージェントの外部実行ログは `target/ai-cost/external/*.jsonl` に配置することでレポートへ統合集計できます（以下はスキーマ例であり実測値ではありません）。
 
 ```json
 {"schema":"tz-ai-external/1","task":"B-05","agent":"example","variant":"plain","tokens_in":12345,"tokens_out":321,"turns":4,"success":true}
 ```
 
-不正な JSON、未知のタスク、名前の形式違反、負数・非整数・安全でない整数、真偽以外の success は拒否します。未知のキーは無視し、結果には転記しません。ハーネス自身はエージェント・API・LLM を呼びません。
+### 固定コーパスと参照整合性
 
-### 固定データと独立した参照
+`benchmarks/ai/corpus/shop` の 6 モジュール（5,183 文字・16 テスト）は固定コーパスであり、全 27 組のゴールデン値は `benchmarks/ai/golden.sh` による独立した `grep` / `sort` / `wc` 集計と厳密に一致検証されます。診断コーパス（`corpus/diag`）には意図的な構文エラーが含まれるため、有効構文のみを対象とする Rust 側のフォーマッタ冪等性テストからは `corpus/diag` のみを除外し、`corpus/shop` 全ファイルは対象に含めています。
 
-shop の 6 ファイルは旧付録の全文と byte 単位で同じ（5183 文字）、テスト 16 件です。全 27 組の shop golden は旧付録 D の手計算値を固定し、`golden.sh` が独立した grep/sort/wc の足し算でも検算します。結果を期待値にコピーしません。診断 7 件は元のコード・行と正しい修正・誤った初回修正を検査し、文言に依存する文字数ではなく calls/rounds を固定します。
+## 評価上の制約・前提
 
-固定コーパスをコンパイラで検証するときは、scratch にコピーしたプロジェクトにだけ `Tsuzuri.toml` を配置して単一パッケージとして検査します。manifest によって診断の path が絶対パスになる場合は、その JSON の path 値だけを従来の `./Main.tz` などへ正規化してから計数します。JSON の整形や診断の本文は変更しません。現在の std を検索する A／D の正解・型指定・行 selector は、実装済みの `own` 署名に追従します。回帰テストはこれらの正解を std の実際の定義行と照合し、許容された非固定コーパスの drift だけでは移行漏れを見逃さないようにします。
-
-着手時の D-59・現在の API との照合は [README](../README.md#検証と性能測定) に記録しました。D-02 は `Array.get` から `Array.try_item`、B-04 は独立に確認した現在の 15 呼び出し元に合わせただけです。std・文書の量は現 HEAD から測ります。能力が不在の場合も、テスト用の小さなローカル子プロセスで各アダプターの成功・失敗を検査します（実測の行へは混ぜません）。
-
-診断コーパスには意図した構文エラーも含まれるため、有効なプログラムを対象とする Rust の formatter 検証では `corpus/diag` だけを除外します。`corpus/shop` の全 6 ファイルは引き続き構文木・冪等性を検査し、その件数も明示的に確認します。これはテスト範囲の分類で、コンパイラや固定コーパスの変更ではありません。
-
-## 限界
-
-- 模擬エージェントは「経路を知っている」下限と素朴な上限の範囲であり、実エージェントの再現ではありません。
-- 呼び出し元・影響範囲の導出は近似（桁 0 のキーワード行を項目とします）。
-- 診断のプログラムは 31〜49 行で、±40 行のウィンドウがファイル全体になります（`diag-v1` の読みが小さく出ます）。
-- std・文書のタスクの値は、それらの編集で動きます。
-- KB 方式の `complete` は文字列の一致による近似です。
-- LLM の回答の質・応答時間・料金は測りません。
-
-Windows は対象外で、テストは理由を出してスキップします。共有 CI に速度の閾値は設けません。ガイド・brief の文字数上限だけを契約として検査します。
+- シミュレート戦略は「最小ウィンドウの下限」と「全文読込の上限」および CLI 構造化照会の比較であり、LLM 自身の試行錯誤・推論品質・レイテンシ・API コストを直接計測するものではありません。
+- 字句ベースの呼び出し元・影響範囲導出はトップレベル宣言単位の近似です。
+- 診断タスクのソースは 31〜49 行の小規模モジュールであるため、`diag-v1` の ±40 行ウィンドウがほぼファイル全体に収まり、大規模ファイル時よりも `diag-v1` の文字数が小さく算出されます。
+- Windows 環境は本ハーネスの対象外（テストは理由を出力してスキップ）であり、共有 CI ランナーには速度閾値を設定せず、静的ガイド・ブリーフの文字数上限のみを契約として検証します。

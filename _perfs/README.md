@@ -33,110 +33,14 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 - ハードウェア依存の経路には能力確認と移植可能な代替経路を持たせる。明示的に要求された経路が使えない場合はエラーにする。
 - 既定の出力は、チケットが承認を得て変える場合を除いて変えない。
 
-## 現状（2026-09-29）
+## 最新実測サマリー（v2026.12.10、2026-12-11）
 
-### 実行速度
+[docs/benchmarks.md](../docs/benchmarks.md) の公開データ（[summary.json](../docs/benchmarks-data/summary.json)・[metrics.json](../docs/benchmarks-data/metrics.json)）および [docs/ai-cost.md](../docs/ai-cost.md) を `tsuzuri 2026.12.10`（Apple M1 Max、`-O3 generic`、`dirty: false`）で一括再実測した結果の要約です。
 
-[docs/benchmarks.md](../docs/benchmarks.md) の 36 種目（2026-09-26、M1 Max、`-O3`、3 回の中央値）では、Tsuzuri の相対性能（最速の時間 / Tsuzuri の時間）は次のとおりです。
-
-- 0.99 以上: 25 種目。制御構文・浮動小数点・配列・リスト・タスクの逐次実行など、多くの計算カーネルで C/C++/Rust と同等でした。
-- 0.95 以上 0.99 未満: 4 種目（`computations/checked`、`array_for`、`array_bind`、`std_result`）。
-- 0.95 未満: 7 種目。`utf16_compare` 0.497（最速は JavaScript）、`utf8_roundtrip` 0.658（C++）、`format_parse` 0.751（C#）、`task_parallel` 0.768（C#）、
-  `std_option` 0.873（Rust）、`integer128_mix` 0.891（C）、`std_option_owned` 約 0.09（C++）。
-- `integer128_mix` の内側のループは、2026-09-29 の確認で C の参照実装と命令単位で同一でした。
-  2026-10-14 の同じ Clang の 3 run でも operand を含む 10 命令が一致し、差の分類は「計測の揺れ」でした。
-- 2026-09-26 の `std_option_owned` は参照が定数長で、確保の条件がそろっていません。
-  2026-10-14 の PX02 で全実装の連結をそろえ、元の式は std_option_length に分けました。履歴の値は直接比べません。
-
-僅差は一般的な優位性を示しません。C より明確に速い種目はまだありません。
-
-### メモリと成果物サイズ
-
-- hello の実行時の最大 RSS は 1.70 MB（C は 1.67 MB）で、小さなプログラムでは同等でした。データ量の多い処理のメモリ比較はありません。
-- hello の実行ファイルは 67,256 bytes（`-O3`）／100,824 bytes（`-O0`）で、C の hello（33,424 bytes）の約 2 倍です。WASM の hello は 59 bytes です。
-- 値の表現には改善の余地があります。文字列は UTF-16 で 1 コード単位 2 bytes、関数値は 4 ポインター（32 bytes）、リストは要素ごとのノード、
-  ペイロードの型が異なる union は 16 bytes 単位の領域を持ちます。WASM の allocator は 16 bytes のヘッダーと先頭一致の線形探索です。
-
-### ビルド速度
-
-`--no-cache`、各 1 回の 2026-09-29 の参考値です。PX03 の現行の正式な記録は
-[ビルド速度](../docs/benchmarks.md#ビルド速度) にあり、生成規則の違うこの表とは直接比較しません。合成プロジェクトは各モジュールに 20 個の関数を持つ生成コードです。
-
-| 対象 | 行数 | check | IR 出力 | 実行ファイル `-O0` | 実行ファイル `-O3` | コンパイラの最大 RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `examples/hello` | 10 | 0.05 s | 0.02 s | 0.33 s | 0.53 s | – |
-| 合成 200 モジュール | 24,803 | 0.39 s | 0.46 s | 1.26 s | 2.05 s | 237 MB |
-| 合成 1,000 モジュール | 124,003 | 2.12 s | 2.58 s | 約 6.2 s | 約 10.1 s | 1.12 GB |
-
-- C の hello は Clang で 0.07 s です。Tsuzuri の hello の実行ファイルでは、結果の表示が数値ランタイム（`numeric.ll`）全体を IR に含め（464 KB）、その `-O3` コンパイルだけで 0.43 s かかっていました。
-- 合成 1,000 モジュールでは、Clang の処理が `-O0` で 3.70 s、`-O3` で 7.62 s でした。フロントエンドは単一スレッドで、1 秒あたり約 5 万行です。
-- フロントエンドのサンプリング（1 ms 間隔）では、サンプルの 57% が malloc／free／memmove にありました。型付き IR の複製、所有権検査の 2 回の実行、IR 文字列の生成が主な処理です。
-
-## 第3フェーズ後の変化（2026-10-17）
-
-第3フェーズの 8 件を統合した compiler を、main（`6d15b437`）と、静かな機械（Apple M1 Max。1 分の load average の下限は 8〜13）で前後比較した値です。
-表・条件・測っていないことは [docs/benchmarks.md](../docs/benchmarks.md#第3フェーズ統合の最終比較2026-10-17) にあります。
-上の「現状（2026-09-29）」は、履歴としてそのまま残します。x86-64・Linux・Windows の測定と専用機の測定はありません。
-
-- 実行速度（PR03）: `std_option` の `Maybe<i64>` の連鎖が native で 5.22 → 4.47 ms（−14.4%、5 run とも改善、A/A 1.003）で、`ce` が `direct` と同じ時間になりました。
-  control の 16 種目と、computations のほかの 9 対は差がありません。
-- Task（PR06）: 起床の p50 が 0.22〜0.63 倍、CPU 時間が 0.11〜0.60 倍です。粗い粒度と `cpp/task_parallel` は差がありません。
-- メモリ（PM01・PM05）: `Color` 4 → 1、`Small` 32 → 2、`Maybe<string>` 24 → 16、`Result`・`Shape` 32 → 24 byte。`benchmarks/layout` の最大 RSS は −33.2%、時間は変わりません。
-  WASM の heap は小さい確保の churn が 0.16〜0.17 倍です。native の `--allocator small` は allocation の多い app で 0.39〜0.77 倍ですが、`closure_pipeline` は 1.06 倍で、既定は `system` のままです。
-- 成果物（PM08）: native の hello は 50,664 → 33,896 byte（`__text` 13,304 → 2,724）、`--emit object` は 72,032 → 5,024 byte、WASM の hello は 35,714 → 6,833 byte です。
-- ビルド（PB03・PB04）: `check` の total が 8 thread で 1.34〜1.61 倍（CPU 時間 +43%、RSS +3〜9%）。`-O0` の実行ファイルは実時間 −69%・CPU 時間 −54%、`-O3` は −45%・−32%。
-  同梱 toolchain の識別は 14.6 s → 0.2 s です。
-- 整数の範囲証明（PR02）: 旗を書いても生成コードに測れる利得はなく、既定は `off` です。
-
-悪化した点と、期待に届かなかった点:
-
-- 合成 1,000 module で特殊化の予算 1,024 を使い切ると、PR03 の 2 回目の出力が `emit` を 2 倍にします（`--emit llvm` の total が 8 thread で 3,272 → 3,588 ms、`build -O0` の CPU 時間は +25%）。200 module は影響を受けません。
-- WASM の `std_option` は 1.27 倍遅くなりました。PR03 が `ce` を `direct` と同じ `select` の形にしたためで、V8 は分岐の形を速く実行します。native は 14.4% 速くなっています。
-- `run-cpp.mjs` の `format_parse` は、統合時に main より 12% 遅くなりました（PM08 の `integer.ll` が 1 桁ずつ書くため）。`tz.integer.digits` を 2 桁ずつ書く形にして +2% に戻しました（`__text` は +120 byte）。
-
-## 第4フェーズ後の変化（2026-10-19）
-
-第4フェーズの 7 件を統合した compiler を、main（`9dd0fbbc`）と、静かな機械（Apple M1 Max。1 分の load average の下限は 6〜13）で前後比較した値です。
-表・条件・測っていないことは [docs/benchmarks.md](../docs/benchmarks.md#第4フェーズ統合の最終比較2026-10-19) にあります。
-上の「現状（2026-09-29）」と「第3フェーズ後の変化」は、履歴としてそのまま残します。x86-64・Linux・Windows の測定と専用機の測定はありません。
-
-- 連結リスト（PM04）: `control/list_sum` が 1.842 → 0.0456 ms（40 倍。9 run とも）。長さ 1,000,000 のリストの構築 18.4 → 0.46 ms、複製 38.5 → 1.0 ms、`for` の走査 34.4 → 2.1 ms、
-  最大 RSS 17.8 → 9.7 MB（確保 1,000,000 回 → 1〜261 回）。WASM の既定の 16 MiB の heap に入るリストは 400,000 個 → 1,000,000 個です。control の残り 15 種目と、computations・C++ の suite・実アプリは差がありません。
-- 関数値（PM02）: 関数値 32 → 16 bytes、`Maybe<関数値>` 40 → 16 bytes（`closure_pipeline` の配列の確保 128 → 64 bytes）。時間は control・computations・実アプリのどれも変わりません。
-- 文字列（PM03、opt-in の `TSUZURI_STRINGS=compact`。既定は `utf16`）: cpp の 5 種目の確保 bytes が −30〜−50%、最大 RSS が −28〜−30%。runtime の IR が +31〜49%、hello の wasm32 が +15% なので、既定にはしていません。
-- ビルド（PB05・PB06、opt-in）: `--backend fast` の `-O0` の再ビルド（合成 1,000 module で 1 module の本体を変えた後）は `llvm` の 0.53 倍（native）・0.46 倍（wasm32）。`tsuzuri serve`・`watch` は、
-  1 module を変えた後の `check` が 1,000 module で 0.62〜0.70 倍です。
-- PGO・LTO（PR07・PR08、opt-in）: `--profile-use` で `closure_*` が 0.83〜0.88 倍の時間（`tail_*` は約 1.20 倍、`match_dispatch` は約 1.64 倍で悪化する種目もあります）、
-  `--emit bitcode` の ThinLTO で `tz_add` のような小さな公開関数が host のループへ inline され、リンクは 0.5〜0.6 倍の時間です。
-
-悪化した点と、期待に届かなかった点:
-
-- 既定の IR が全 project で変わります（PM02 の関数値の記述子。IR の text が `-O0` で +2.4%、`-O3` で +2.7%）。hello の `--emit object` は +160 bytes、実行ファイルは +64 bytes です。
-- `escape_list`（確保 0 回のリストを作って捨てる処理）は、before が LLVM の閉じた式への畳み込みで 1,000,000 回 0.67 µs だったのに対し、after は 3.29 ms です（確保は 0 回のまま）。小さいリスト（n = 1）は 1.04〜1.18 倍（+2〜10 ns）です。
-- `--emit llvm` のフロントエンドは、統合後の最初の測定で `emit` 段が +21〜24%（wall が +10〜12%）でした。PM02 のレビューの修正の `limit_worker_inlining` が IR の全行を検索していたためで、PM04 の修正で戻り、最終の tree の `--emit llvm` の wall は
-  main の 0.987 倍（1,000 module）・1.022 倍（200 module）で、差と読めません（`check` も同じ）。最大 RSS は +1.3〜2.0% です（IR の text が +2〜3%）。
-
-## 第5フェーズ後の変化（2026-10-20）
-
-第5フェーズの 2 件を統合した compiler（`a24b6d1f`）を、main（`a8875f38`）と、同じ機械（Apple M1 Max。常駐の作業で 1 分の load average の下限は 10〜19）で前後比較した値です。
-表・条件・測っていないことは [docs/benchmarks.md](../docs/benchmarks.md#第5フェーズ統合の最終比較2026-10-20) と、PM09 の [スタックとフレームの大きさ](../docs/benchmarks.md#スタックとフレームの大きさ) にあります。
-上の「現状（2026-09-29）」と「第3・第4フェーズ後の変化」は、履歴としてそのまま残します。x86-64・Linux・Windows の測定と専用機の測定はありません。
-
-- 末尾呼び出し（PM09）: 深さ 10,000,000 の相互再帰が、native の `-O0`・`-O3`、`--backend fast`、`--wasm-feature tail-call` 付きの WASM で完走します（before の native `-O0` は stack の枯渇 `E2005`。既定の WASM の `-O0` は `RangeError` のままで、既定の出力は変えていません）。
-- フレーム（PM09）: 重ならない 2 つの 64 要素のリストを持つ非末尾再帰の関数の `-O3` のフレームが 1,264 → 736 bytes（−42%）です。`-O0` は変わりません（末尾呼び出しにした関数は `bl` が `b` になって 16 bytes 小さくなります）。
-  108 project の全関数のフレームの合計は、`-O3` で 5,853,936 → 5,853,472 bytes（−464）です。`benchmarks/` の 16 project と `examples/` の 9 project の `--emit llvm` は 75 件中 69 件が byte 単位で同一で、違う `benchmarks/statics`（寿命の印の行だけ）の時間は 1.001・1.002・0.997 倍（9 run）で差が読めません。
-- ビルド（PB07。opt-in の `TSUZURI_CODEGEN_UNITS=auto|split`）: 合成 project の `-O0` で、1 つの module の関数の本体を編集した後のビルドが、400 module で 4,467 → 2,870 ms（−36%）、1,000 module で 8,836 → 6,596 ms（−25%）、`tool.clang` は 4,748 → 239 ms です。
-  キャッシュなしの初回は 200 module 以上で −9〜−13% です。変更なしの再ビルド（whole-build の hit）と、既定（分けない）の出力は変わりません。
-
-悪化した点と、期待に届かなかった点:
-
-- 既定の IR が、スタックに置く配列・リストのリテラルを持つ関数のある project で変わります（寿命の印の行。`examples/`・`tests/fixtures/` の 108 project のうち native は 48）。
-  保証された末尾呼び出しでは、`Drop` を実装した値のデストラクタが、呼ばれた関数が動く前に実行されます（言語の観測できる変更。文書に書きました）。
-- `-O3` で、使われない文字列の確保を含む相互再帰（`control` の fixture の `tz_tail_texts`）が、深さ 2,000,000 で 1.1 → 23〜26 ms に遅くなる形があります。D1 の順序で呼び出しが最初から末尾呼び出しになり、`TailCallElim` の前に確保が残るためです
-  （同じ 2 つの関数だけの project では起きません。ほかの形は調べていません）。`"disable-tail-calls"` を付ける案は、3 関数の循環を遅くするので採用していません。
-- PB07 の分割は、キャッシュありの初回のビルドがどの大きさでも遅れる（+8〜+23%。unit の cache の書き込み）うえ、100 module 以下ではキャッシュなしの初回も遅れる（+5〜+16%）ので、既定にしていません。
-  編集の後のビルドの大半はフロントエンドの時間で、「100 ms 級」の目標には届きません（1,000 module で 6.6 s）。リンカーの増分リンクはできません（ld64・GNU ld・LLD にありません）。
-- 保証された末尾呼び出しの対象は、結果が `bool`・`unit`・`char`・64 bit 以下の数の関数だけで、`string`・共用体・レコードなどを返す相互再帰、借用を受ける相互再帰、関数値を介した再帰には定数スタックの保証がありません。
+- **横断ランタイム速度（38 種目、独立 3 トライアル中央値）**: 観測最速（相対性能 `1.00000`）が **17 種目**、相対性能 `0.990` 以上が **29 種目**、`0.974` 以上が **35 種目**です。UTF-8 往復変換（`cpp/utf8_roundtrip`: C++ 比 **1.33 倍**・Rust 比 **1.54 倍高速**）、UTF-16 妥当性検証（`cpp/utf16_validate`: C++ 比 **1.55 倍高速**）、`Routine.scope` 並列実行（`cpp/task_parallel`: 最速）、`Maybe` コンピュテーション式（`computations/std_option`: ゼロコスト到達）、チャンク連続連結リスト（`control/list_sum`: 個別ノード確保比 **約 42 倍高速**）で大幅な高速化を達成しています。実アプリケーション 10 種目（`run-apps.mjs`）でも `binary_trees` が全言語最速、8 種目で C / C++ / Rust と同等以上です（残課題は `record_sort` の比較クロージャ間接呼び出しと永続 `Map` の更新コスト）。
+- **メモリ・成果物サイズ**: 値レイアウトは `Color` 1B・`Small` / `Maybe<bool>` 2B・`Maybe<i64>` / 関数値 16B・`Result<i64, string>` 24B に最小化されています（[スタックとフレームの大きさ](../docs/benchmarks.md#スタックとフレームの大きさ)）。`examples/hello` の実行ファイルは `-O3` **50,648 bytes**（`__text` **3,020 bytes**、Rust 434,168 bytes の約 1/8.6、実行時ピーク RSS 1.66 MiB）、WASM `-Oz` は **4,407 bytes** です。
+- **ビルド・フロントエンド・LSP 速度（[ビルド速度](../docs/benchmarks.md#ビルド速度)）**: 合成 200 モジュール（27,810 行）の `check` は **467.9 ms（約 59,441 行/秒）**、合成 1,000 モジュール（139,010 行）の `check` は **2,069.9 ms（ピーク RSS 753.4 MiB）** です。合成 200 モジュールの `wasm32 -O3` ビルドは旧来の 65.4 s から **7.09 s（約 9.2 倍高速）** へ短縮され、無変更ウォームビルド（PB17）は `hello` **33.9 ms**・合成 200 モジュール **197.2 ms（RSS 10.3 MiB）**、500 モジュール依存 SDK の縮小解析 `check --no-kg`（PB20〜PB29）は **237.8 ms（全量比 4.28 倍高速・RSS 76% 削減）** です。
+- **AI 作業コスト（37 タスク・166 行）**: `tsuzuri kg` 知識グラフ・関連スパン・`fix`・`mcp` の全戦略が稼働し、`impact`（変更影響テスト特定）では `baseline-grep-window`（965 トークン・6 回）に対し `tsuzuri kg tests-for` が **84 トークン・1 回（6/6 完了、約 1/11.5）** で完結します。
 
 ## 一覧
 
