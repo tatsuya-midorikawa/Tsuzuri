@@ -17,7 +17,7 @@ import { artifactFingerprint, captureRun, makeRecord, writeRecords } from "./met
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SIZE_PROJECTS = Object.freeze(["hello", "io", "point", "functional", "computations", "control", "currying",
-  "polymorphism", "tasks"].map((name) => join(root, "examples", name)));
+  "polymorphism", "tzroutines"].map((name) => join(root, "examples", name)));
 
 // The sections that carry the code and the read-only data of each object format. `llvm-objdump -h`
 // prints the same table for all of them; the sizes are hexadecimal.
@@ -80,12 +80,13 @@ function compilerSupports(compiler) {
   return { size: text.includes("-Oz"), strip: text.includes("--strip"), "wasm-opt": text.includes("--wasm-opt") };
 }
 
-function unsupportedBuild(stderr) {
-  return stderr.split(/\r?\n/).find((line) => /error\[E200[14]\]/.test(line)) ?? null;
+function unsupportedBuild(stderr, target) {
+  const pattern = target === "wasm32" ? /error\[E200[014]\]/ : /error\[E200[14]\]/;
+  return stderr.split(/\r?\n/).find((line) => pattern.test(line)) ?? null;
 }
 
 /** Builds the same artifact twice, each with a cold cache directory of its own, and checks that they match. */
-function buildTwice(compiler, args, extension, work, label) {
+function buildTwice(compiler, args, extension, work, label, target) {
   const outputs = [];
   for (const copy of ["a", "b"]) {
     const output = join(work, `${label}-${copy}${extension}`);
@@ -96,7 +97,7 @@ function buildTwice(compiler, args, extension, work, label) {
     rmSync(cache, { recursive: true, force: true });
     if (child.error) throw child.error;
     if (child.status !== 0) {
-      const reason = copy === "a" ? unsupportedBuild(child.stderr) : null;
+      const reason = copy === "a" ? unsupportedBuild(child.stderr, target) : null;
       if (reason) return { skipped: reason };
       throw new Error(`${compiler} ${args.join(" ")} exited with ${child.status}:\n${child.stderr}`);
     }
@@ -158,7 +159,7 @@ export function sizeSuite(compiler, out, { projects = SIZE_PROJECTS, quick = fal
           }
           const extension = target === "wasm32" ? ".wasm" : extra.includes("object") ? ".o" : executableSuffix;
           const args = ["build", project, optionOf(opt), ...(target === "wasm32" ? ["--target", "wasm32"] : ["--cpu", "generic"]), ...extra];
-          const built = buildTwice(compiler, args, extension, work, `p${counter++}`);
+          const built = buildTwice(compiler, args, extension, work, `p${counter++}`, target);
           if (built.skipped) {
             log(`skip ${workload} ${variant} ${opt} ${target}: ${built.skipped}`);
             continue;

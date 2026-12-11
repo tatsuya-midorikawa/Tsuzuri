@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { countText, estimateTokens, invoke } from "./measure.mjs";
-import { prepareKb, resolveKbId } from "./kb.mjs";
+import { kbCommand, prepareKb, resolveKbId } from "./kb.mjs";
 import { mcpToolsList } from "./mcp.mjs";
 import { copyProject } from "./corpus.mjs";
 
@@ -41,7 +41,9 @@ export async function measureStatic(ctx) {
       let args = artifact.args;
       const isKb = artifact.artifact.startsWith("kb-");
       if (isKb && !kbCwd) continue;
-      if (!args) args = ["kb", "brief", resolveKbId(ctx, task, "Orders.order_total", kbCwd)];
+      const cmd = isKb ? kbCommand(ctx, kbCwd) : null;
+      if (!args) args = [cmd, "brief", resolveKbId(ctx, task, "Orders.order_total", kbCwd)];
+      else if (isKb) args = [cmd, ...args.slice(1)];
       const result = invoke(ctx.compiler, args, isKb ? kbCwd : ctx.work);
       if (result.status !== 0) continue;
       text = result.stdout;

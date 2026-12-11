@@ -8,6 +8,13 @@ export const KB_COMMANDS = {
   "type-search": (task) => ["kb", "find", task.find],
   impact: (task, id) => ["kb", "tests-for", id(task.change)],
 };
+export function kbCommand(ctx, cwd = ctx.work) {
+  if (!ctx.kbCommand) {
+    const check = invoke(ctx.compiler, ["kg", "show"], cwd);
+    ctx.kbCommand = check.status === 2 && check.stderr.includes("usage:") ? "kg" : "kb";
+  }
+  return ctx.kbCommand;
+}
 export function kbProject(task) {
   const root = task.corpus[0] === "std" ? "benchmarks/ai/corpus/shop" : task.corpus[0];
   return /\.(tz|tt|tc)$/.test(root) ? dirname(root) : root;
@@ -17,19 +24,20 @@ export function prepareKb(ctx, task) {
   const project = kbProject(task);
   if (!ctx.kbProjects.has(project)) {
     const cwd = copyProject(ctx.tree.physical(project), join(ctx.work, "kb", `${ctx.kbProjects.size}`, basename(project)));
-    invoke(ctx.compiler, ["kb", "build"], cwd);
+    invoke(ctx.compiler, [kbCommand(ctx, cwd), "build"], cwd);
     ctx.kbProjects.set(project, cwd);
   }
   const cwd = ctx.kbProjects.get(project);
   if (task.corpus[0] === "std" && !ctx.stdKbBuilt) {
-    invoke(ctx.compiler, ["kb", "build", "--std"], cwd);
+    invoke(ctx.compiler, [kbCommand(ctx, cwd), "build", "--std"], cwd);
     ctx.stdKbBuilt = true;
   }
   return cwd;
 }
 export function resolveKbId(ctx, task, short, cwd = prepareKb(ctx, task)) {
   if (task.corpus[0] === "std") return short;
-  const result = invoke(ctx.compiler, ["kb", "export", "--symbols"], cwd);
+  const cmd = kbCommand(ctx, cwd);
+  const result = invoke(ctx.compiler, [cmd, "export", cmd === "kg" ? "--nodes" : "--symbols"], cwd);
   if (result.status !== 0) return short;
   let ids;
   try { ids = result.stdout.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line).id); }
@@ -45,8 +53,9 @@ export function kbSucceeded(task, out) {
   return needles.every((needle) => out.includes(needle));
 }
 export function kb(ctx, task, oriented = false) {
-  const cwd = prepareKb(ctx, task), agent = new Agent(ctx.tree, ctx.compiler);
-  if (oriented) agent.command(["kb", "brief", "--project"], cwd);
-  const out = agent.command(KB_COMMANDS[task.type](task, (short) => resolveKbId(ctx, task, short, cwd)), cwd);
+  const cwd = prepareKb(ctx, task), cmd = kbCommand(ctx, cwd), agent = new Agent(ctx.tree, ctx.compiler);
+  if (oriented) agent.command([cmd, "brief", "--project"], cwd);
+  const query = KB_COMMANDS[task.type](task, (short) => resolveKbId(ctx, task, short, cwd));
+  const out = agent.command([cmd, ...query.slice(1)], cwd);
   return { agent, complete: kbSucceeded(task, out) };
 }

@@ -40,7 +40,7 @@ try {
   const result = spawnSync(output, [], { encoding: "utf8" });
   assert.equal(result.status, 0);
   assert.equal(result.stdout.trim(), String(count * (count - 1) / 2));
-  console.log(JSON.stringify({ modules: count, repeats, uncached_median_ms: median(uncached), warm_median_ms: median(warm), quick, note: "End-to-end wall time includes parsing, checking, IR generation, fingerprints and publication; no speed threshold or general speed claim" }));
+  console.log(JSON.stringify({ modules: count, repeats, uncached_median_ms: median(uncached), warm_median_ms: median(warm), quick, note: "Uncached wall time includes parsing, checking, IR generation, Clang and publication; warm whole-build cache hits short-circuit before analysis via input_build_key (PB17); no speed threshold or general speed claim" }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
