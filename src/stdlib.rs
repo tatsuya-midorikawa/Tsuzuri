@@ -110,13 +110,13 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Json",
         names: &["Json", "Encode", "Decode"],
         aliases: &[],
-        uses: &[],
+        uses: &["Map", "Set"],
     },
     OptIn {
         module: "Cbor",
         names: &["Cbor"],
         aliases: &[],
-        uses: &["Json"],
+        uses: &["BigInt", "Json"],
     },
     OptIn {
         module: "Bench",
@@ -173,7 +173,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Matrix",
         names: &["Matrix"],
         aliases: &[],
-        uses: &[],
+        uses: &["Parallel"],
     },
     OptIn {
         module: "Net",
@@ -203,7 +203,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Tensor",
         names: &["Tensor"],
         aliases: &[],
-        uses: &["Complex", "Matrix", "MatrixView", "Slice"],
+        uses: &["Complex", "Matrix", "MatrixView", "Parallel", "Slice"],
     },
     // The old names of DataChannel are `Channel.bounded` and the like (TZ03): they resolve as their
     // replacements while they are reported (E1040), so a program that names Channel loads it too.
@@ -370,7 +370,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Linalg",
         names: &["Linalg"],
         aliases: &[],
-        uses: &["Complex", "Tensor"],
+        uses: &["Complex", "Parallel", "Tensor"],
     },
     OptIn {
         module: "RandomTensor",
@@ -383,7 +383,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "TensorCodec",
         names: &["TensorCodec", "TensorElement"],
         aliases: &[],
-        uses: &["Complex", "Json", "Tensor", "TensorElement"],
+        uses: &["Complex", "Json", "Set", "Tensor", "TensorElement"],
     },
     OptIn {
         module: "TensorElement",
@@ -401,7 +401,7 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "Fft",
         names: &["Fft"],
         aliases: &[],
-        uses: &["Complex", "Tensor"],
+        uses: &["Complex", "Parallel", "Tensor"],
     },
     OptIn {
         module: "Polynomial",
@@ -443,12 +443,67 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &[],
     },
+    // PB36 Phase 1: self-contained std modules that define no external-type instances and are
+    // reached only through their module name (or `I` suffix for BigInt literals).
+    OptIn {
+        module: "BigInt",
+        names: &["BigInt", "I"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Set",
+        names: &["Set"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Map",
+        names: &["Map"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Dir",
+        names: &["Dir"],
+        aliases: &[],
+        uses: &["Path"],
+    },
+    OptIn {
+        module: "Env",
+        names: &["Env"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Path",
+        names: &["Path"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Process",
+        names: &["Process"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Test",
+        names: &["Test"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
+        module: "Parallel",
+        names: &["Parallel"],
+        aliases: &[],
+        uses: &[],
+    },
 ];
 
-/// The builtins of an always-loaded module whose types name an opt-in module (TZ05): a program
-/// that refers to one, as `Time.after` (with or without spaces around the dot), loads that module
-/// as if it named it. `Time` itself stays always loaded and unchanged, so a program that uses none
-/// of them loads what it loaded before.
+/// Builtins whose types or drops name an opt-in module (TZ05, W26, M12): a program that refers
+/// to one, as `Time.after` (with or without spaces around the dot), loads that module as if it
+/// named it.
 const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "after", "Channel"),
     ("Time", "tick", "Channel"),
@@ -592,6 +647,7 @@ pub fn sources_for<'a>(
             // Every identifier token is a maximal run of these bytes, or the part of a
             // run after leading digits; scanning both over-approximates the tokens.
             if bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' {
+                let digits_start = index;
                 while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
                 {
                     index += 1;
@@ -603,11 +659,15 @@ pub fn sources_for<'a>(
                     index += 1;
                 }
                 // Module names are capitalized; the lowercase words that matter are builder aliases
-                // and exact numeric type names/suffixes (`fix64`, `r64`, `1_000r64`, `1E1_0r64`).
+                // and exact numeric type names/suffixes (`fix64`, `r64`, `1_000r64`, `1E1_0r64`),
+                // plus hex/binary bigint literals (`0xFFI`, `0b101I`).
                 if start < index {
                     let word = &text[start..index];
                     if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
                         words.insert(word);
+                    }
+                    if digits_start < start && word.ends_with('I') {
+                        words.insert("I");
                     }
                     if let Some(rest) = word.strip_prefix(['e', 'E']) {
                         let tail =
@@ -983,9 +1043,22 @@ mod tests {
             loaded("RegexText.RegexText.find_all"),
             ["Regex", "Unicode", "RegexText"]
         );
-        assert_eq!(loaded("x |> Cbor.encode"), ["Cbor", "Json"]);
-        assert_eq!(loaded("record P { x: i64 } deriving (Encode)"), ["Json"]);
+        assert_eq!(
+            loaded("x |> Cbor.encode"),
+            ["BigInt", "Cbor", "Json", "Map", "Set"]
+        );
+        assert_eq!(
+            loaded("record P { x: i64 } deriving (Encode)"),
+            ["Json", "Map", "Set"]
+        );
         assert_eq!(loaded("let a: Arena<i64> = Arena.empty()"), ["Arena"]);
+        assert_eq!(loaded("let b = 99I"), ["BigInt"]);
+        assert_eq!(loaded("let b = 0xFFI"), ["BigInt"]);
+        assert_eq!(loaded("let b = 0b101I"), ["BigInt"]);
+        assert_eq!(loaded("Dir.list \".\""), ["Dir", "Path"]);
+        assert_eq!(loaded("Env.var \"HOME\""), ["Env"]);
+        assert_eq!(loaded("Process.run \"ls\" [] []"), ["Process"]);
+        assert_eq!(loaded("Time.after 10"), ["Channel"]);
         // F10: each shared-state type loads only its own module; `Routine.scope` needs none.
         assert_eq!(loaded("let c = Atomic.create 0i64"), ["Atomic"]);
         assert_eq!(loaded("record Hits { count: Atomic<i64> }"), ["Atomic"]);

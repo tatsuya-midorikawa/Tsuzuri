@@ -454,6 +454,54 @@ process.exitCode = result.status ?? 1;
     same(refIr, redIr);
     assert.deepEqual(readKg(bldRedKg), readKg(bldRefKg), `pb34 build KG ${label}`);
   }
+
+  // 13. PB36: compiler-shared embedded `std` summary (`std-*.tzs`) skips unreachable `std`
+  // bodies in single-shot `check`, `build`, and `run` while preserving byte-identical IR and KG.
+  const pb36Cache = join(pb28Root, "cache-pb36");
+  const helloDir = join(repository, "examples/hello");
+  const polyDir = join(repository, "examples/polymorphism");
+  // Cold check records `std-*.tzs` in `pb36Cache`.
+  cli(["check", helloDir, "--no-server"], {
+    overrides: { TSUZURI_CACHE_DIR: pb36Cache, TSUZURI_KG: "0" },
+  });
+  const stdSummaries = readdirSync(join(pb36Cache, "frontend")).filter(name => name.startsWith("std-") && name.endsWith(".tzs"));
+  assert.ok(stdSummaries.length >= 1, `expected std-*.tzs in ${pb36Cache}/frontend`);
+  for (const [tag, projDir, targets] of [
+    ["hello", helloDir, [
+      ["native-o0", ["-O0", "--no-kg"], `pb36-hello-native-o0${exeSuffix}`],
+      ["native-o3", ["-O3", "--no-kg"], `pb36-hello-native-o3${exeSuffix}`],
+      ["wasm32-o0", ["--target", "wasm32", "-O0", "--no-kg"], "pb36-hello-wasm32.wasm"],
+    ]],
+    ["poly", polyDir, [
+      ["native-o0", ["-O0", "--no-kg"], `pb36-poly-native-o0${exeSuffix}`],
+    ]],
+  ]) {
+    for (const [label, extraArgs, artifact] of targets) {
+      const refIr = join(pb28Root, `pb36-${tag}-${label}-ref.ll`);
+      const redIr = join(pb28Root, `pb36-${tag}-${label}-red.ll`);
+      cli(["build", projDir, ...extraArgs, "--no-server", "-o", join(pb28Root, `ref-${artifact}`)], {
+        overrides: {
+          TSUZURI_CACHE_DIR: "",
+          TSUZURI_CODEGEN_UNITS: "single",
+          TSUZURI_CLANG: spyClang,
+          PB28_REAL_CLANG: realClang,
+          PB28_IR_OUT: refIr,
+        },
+      });
+      const reduced = cli(["build", projDir, ...extraArgs, "--no-server", "-o", join(pb28Root, `red-${artifact}`)], {
+        overrides: {
+          TSUZURI_CACHE_DIR: pb36Cache,
+          TSUZURI_CODEGEN_UNITS: "single",
+          TSUZURI_CLANG: spyClang,
+          PB28_REAL_CLANG: realClang,
+          PB28_IR_OUT: redIr,
+          TSUZURI_TIME_PASSES: "1",
+        },
+      });
+      assert.match(reduced.stderr, /"name":"std-summary-plan"/, `pb36 ${tag} ${label}: expected std-summary-plan`);
+      same(refIr, redIr);
+    }
+  }
   console.log("frontend cache e2e: ok");
 } finally {
   rmSync(directory, { recursive: true, force: true });

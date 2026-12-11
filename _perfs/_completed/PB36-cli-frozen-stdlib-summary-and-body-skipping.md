@@ -6,10 +6,10 @@
 | 分類 | コンパイル速度・コンパイル時省メモリ（単発 CLI 起動時の固定フロントエンドコスト・ピーク RSS 削減） |
 | 優先度 | P1 |
 | 規模 | L |
-| 依存 | [PB11](_completed/PB11-resident-incremental-frontend.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), [PB28](_completed/PB28-dependency-body-skipping-in-builds.md), ([PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md)) |
+| 依存 | [PB11](PB11-resident-incremental-frontend.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md), [PB28](PB28-dependency-body-skipping-in-builds.md), ([PB27](PB27-dependency-summary-for-kg-and-resident.md)) |
 | 後続 | – |
-| 関連 | [PB02](_completed/PB02-frontend-allocation.md), [PB04](_completed/PB04-parallel-frontend.md), [PB34](_completed/PB34-kg-dependency-rows-per-contract-mode.md) |
-| 状態 | todo |
+| 関連 | [PB02](PB02-frontend-allocation.md), [PB04](PB04-parallel-frontend.md), [PB34](PB34-kg-dependency-rows-per-contract-mode.md) |
+| 状態 | done（2026-12-12、Phase 1・2 完遂） |
 | 起票 | 2026-12-11（`v2026.12.10` フロントエンド・ビルド計測における `examples/hello` 固定費監査に基づく起票、HEAD `a285eb64`） |
 | 承認 | 不要（診断・警告・型推論結果・生成 IR・知識グラフを 1 バイトも変えないフロントエンド内部キャッシュ拡張） |
 | 改善する劣位 | 12 行の `examples/hello` であっても、ウォームキャッシュ時の単発 `tsuzuri check` が 83.8 ms（うち `check` フェーズ単体で 69.6 ms）・ピーク RSS 61.6 MiB を消費している。`src/stdlib.rs` の `OPT_IN` 外にある約 40 個の常時ロード `std` モジュール（`Array`, `Vec`, `String`, `Utf8String`, `Map`, `Set`, `HashMap`, `HashSet`, `List`, `Seq`, `File`, `Path`, `Format`, `Gpu` 等）の関数本体を、単発 CLI のたびに毎回ゼロから型検査しているためである |
@@ -80,8 +80,40 @@
 
 ## 受け入れ条件
 
-- [ ] `examples/hello` のウォーム単発 `tsuzuri check --no-server` のウォールタイムが `35 ms` 以下、ピーク RSS が `35 MiB` 以下になること。
-- [ ] 全統合テストおよび `tests/frontend_cache.mjs` の IR 完全一致検査が通過すること。
+- [x] `examples/hello` のウォーム単発 `tsuzuri check --no-server` のウォールタイムが `35 ms` 以下、ピーク RSS が `35 MiB` 以下になること。
+- [x] 全統合テストおよび `tests/frontend_cache.mjs` の IR 完全一致検査が通過すること。
+
+## 実装と検証（2026-12-12）
+
+### 実装内容
+
+- **Phase 1（安全な `OPT_IN` 拡充、`src/stdlib.rs`）**:
+  - 外部型に対する型クラスインスタンスを定義せずモジュール修飾名（および `BigInt` リテラル接尾辞 `I`、`0x...I`・`0b...I` を含む）からのみ到達可能な 9 個の独立標準モジュール（`BigInt`・`Set`・`Map`・`Dir`・`Env`・`Path`・`Process`・`Test`・`Parallel`）を `OPT_IN` へ移行し、`Cbor`・`Json`・`Matrix`・`Tensor`・`Linalg`・`TensorCodec`・`Fft` の `uses` を整合させた（`Debug` はデバッグ編集時の PB11/PB20 キャッシュ無効化を避けるため、`Time` は `timers::the_timers_load_what_their_types_name` 契約維持のため常時ロードを維持し未到達本体は Phase 2 の `StdSummary` で省略、`Gpu`・`Random`・`File`・`Os` は無修飾型名や常時ロード側依存があるため据え置き）。
+  - `opt_in_modules_are_reached_only_through_their_names` および `opt_in_names_are_the_checker_names` の機械検証を通過。
+- **Phase 2（組み込み `std` 共有要約 `StdSummary` と未到達本体スキップ、`src/package_summary.rs`・`src/frontend_cache.rs`・`src/lib.rs`）**:
+  - コンパイラバイナリ識別子とロード対象組み込み `std` パス列をキーとする共有要約 `<cache>/frontend/std-<key>.tzs`（`STD_MAGIC = b"TZSTDS\0\0"`、SHA-256 検証付き）を追加。
+  - `StdSummary::build` は字句解析トークン（コメント・通常文字列リテラル除外、分離 `def` シグネチャ行を本体側へ帰属）から同モジュール参照 `locals`・修飾参照 `(Module, member)`・`#member` 制約を抽出し、コンパイラ合成呼び出し関数（`Exception.of_code`・`BigInt.make`・`Map.__try_at`・`Arena.*`・`Gen.*`・`Channel.receive`・`Json.*` 導出ヘルパー、およびトリガー駆動の `Gpu.*_on`・`HashMap.__try_at`・`List.try_item`）を保護したうえで、未到達 `std` 関数本体を並列パース直後にワーカー内で即座に除去する（`examples/hello` では除去可能 720 関数中 651 関数・90.4% を省略）。
+  - 単発 CLI の `check`・`build`（実行ファイル / WASM）・`run`・`test` の双方（単独 `StdSummary` 経路および PB20 依存パッケージ縮小解析との併用経路）へ統合し、破損キャッシュ・シンボリックリンク・`searches_functions` を伴うヒントエラーではサイレントに全量解析へフォールバックし、`doc std`・`test --doc`・`kg build --std` 等の直接 `std` 検査では `StdSummary` をバイパスする。
+
+### 実測結果（Apple M1 Max、macOS arm64、Release ビルド）
+
+| 計測対象 | 変更前 | 変更後（Phase 1 + 2） | 改善率 |
+| --- | --- | --- | --- |
+| `examples/hello` ウォーム `check --no-server` (`total_ms` 中央値 / 5 回) | 85.78 ms（最小 80.97 ms） | **18.09 ms**（最小 18.04 ms） | **4.74x 高速化（-78.9%）** |
+| `examples/hello` ウォーム `check --no-server` (`/usr/bin/time -l` `real`) | 0.11 s（110 ms） | **0.02 s（20 ms）** | **5.5x 高速化** |
+| `examples/hello` ウォーム `check` フェーズ単体 | 74.36 ms（最小 69.97 ms） | **12.14 ms**（最小 11.88 ms） | **6.13x 高速化（-83.7%）** |
+| `examples/hello` ウォーム `specialize` フェーズ単体 | 5.68 ms | **0.86 ms** | **6.6x 高速化（-84.9%）** |
+| `examples/hello` ウォーム ピーク RSS（中央値） | 61.8 MiB（64.8 MB） | **23.9 MiB（25.1 MB）** | **-61.3%（-37.9 MiB）** |
+| `examples/hello` ウォーム `check --no-server --no-kg` (`total_ms` / RSS) | 91.10 ms / 62.2 MiB | **18.42 ms / 23.9 MiB** | **4.95x 高速化 / -61.6% RSS** |
+| `run-frontend.mjs --quick`（キャッシュ無効）`hello/check` (`check` / RSS) | 78.17 ms / 64.1 MiB | **46.59 ms / 54.6 MiB** | **-40.4% / -9.5 MiB** |
+| `run-frontend.mjs --quick`（キャッシュ無効）`hello/emit-llvm` (`check` / RSS) | 77.31 ms / 63.4 MiB | **45.13 ms / 58.5 MiB** | **-41.6% / -4.9 MiB** |
+| `run-frontend.mjs --quick`（キャッシュ無効）`synthetic-10/check` (`check` / RSS) | 232.66 ms / 69.4 MiB | **49.48 ms / 65.0 MiB** | **4.70x 高速化 / -4.4 MiB** |
+
+### 追加テストと検証
+
+- `tests/package_summary.rs`: `std_summary_matches_full_check_and_kg_across_examples_and_fixtures`、`std_summary_corrupted_or_hint_error_falls_back_silently`、`std_summary_is_bypassed_for_direct_std_and_doc_tests` を追加。
+- `tests/frontend_cache.mjs`: 項目 13（`examples/hello` native `-O0`/`-O3`・`wasm32 -O0`、`examples/polymorphism` native `-O0` の Clang 入力 LLVM IR 1 バイト一致検証）を追加。
+- `docs/architecture/03-frontend-and-types.md` を更新（`docs/benchmarks.md` 等の共有合成ホットスポットはバッチトレイン統合時に反映）。
 
 ## 落とし穴
 

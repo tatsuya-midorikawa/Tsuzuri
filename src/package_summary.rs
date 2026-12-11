@@ -51,6 +51,9 @@ use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
 /// The version of the key and of the encoding. Bump it whenever either changes.
 pub(crate) const SUMMARY_FORMAT: u32 = 4;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
+/// The version of the compiler-shared embedded `std` summary (PB36).
+pub(crate) const STD_SUMMARY_FORMAT: u32 = 2;
+const STD_MAGIC: &[u8; 8] = b"TZSTDS\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
 /// Sentinel stored in the summary when `build_flags` were not computed (e.g. a resident
@@ -1304,6 +1307,904 @@ impl Summary {
             .iter()
             .map(|source| source.functions.len())
             .sum()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StdRefs {
+    /// Bare lowercase identifiers spelled in code (same-module calls).
+    locals: Vec<u32>,
+    /// Qualified `(module_stem, member_name)` pairs from `Module.member` in code.
+    qualified: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StdFunctionSummary {
+    index: u32,
+    name: u32,
+    refs: StdRefs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StdSourceSummary {
+    stem: u32,
+    remainder: StdRefs,
+    functions: Vec<StdFunctionSummary>,
+}
+
+/// Compiler-shared summary of an embedded `std` module tuple (PB36).
+///
+/// Embedded `std` sources never resolve user declarations (GUIDE D-07) and never emit warnings,
+/// so a single cached file `<cache>/frontend/std-<key>.tzs` (keyed by compiler identity and the
+/// loaded embedded `std` module paths) lets every single-shot CLI command (`check`, `build`,
+/// `run`, `test`) skip type-checking and specialization of unreachable `std` function bodies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StdSummary {
+    /// Project-independent upper bounds of the `std`-only slice on whole-program counters.
+    counts: [u64; COUNTERS],
+    words: Vec<String>,
+    /// Names after `#` in embedded `std` sources, sorted.
+    globals: Vec<u32>,
+    /// One per embedded `std` source in `inputs[first_std..]`.
+    sources: Vec<StdSourceSummary>,
+}
+
+/// The key of the compiler-shared embedded `std` summary for `std_inputs` (PB36).
+/// `identity` already covers the compiler binary and its embedded `stdlib::SOURCES`.
+pub(crate) fn std_summary_key(identity: &[u8; 32], std_inputs: &[SourceInput<'_>]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.field("std-summary", &STD_SUMMARY_FORMAT.to_le_bytes());
+    hash.field("identity", identity);
+    hash.field("sources", &(std_inputs.len() as u64).to_le_bytes());
+    for input in std_inputs {
+        hash.field("path", input.path.as_bytes());
+    }
+    hash.finalize()
+}
+
+/// `std` `.tz` functions that compiler passes (`exceptions`, `derive`, `checker_expr`, `control`,
+/// `polymorph/classes`, `anonymous_union`) may synthesize calls to without user text spelling them.
+fn is_std_pinned(module: &str, name: &str) -> bool {
+    match module {
+        "Exception" => name == "of_code",
+        "BigInt" => name == "make",
+        "Map" => name == "__try_at",
+        "Arena" => matches!(name, "at" | "at_mut" | "get" | "reserve" | "put"),
+        "Gen" => matches!(name, "constant" | "map" | "one_of" | "pair"),
+        "Channel" | "ReceiveOnly" => name == "receive",
+        "Json" => matches!(
+            name,
+            "__encode_into_default"
+                | "__decode_from_default"
+                | "peek_kind"
+                | "reject_kind"
+                | "begin_decode_object"
+                | "begin_decode_union"
+                | "begin_object"
+                | "case_index"
+                | "close_object_into"
+                | "decode_field"
+                | "decode_payload"
+                | "decode_slot"
+                | "decode_union_case"
+                | "decode_union_tag"
+                | "empty_object_into"
+                | "encode_case"
+                | "encode_field"
+                | "encode_tag"
+                | "end_object"
+                | "expect_object"
+                | "find_key_in_table"
+                | "find_key_utf16"
+                | "find_union_key_in_table"
+                | "find_union_key_utf16"
+                | "finish_slot"
+                | "finish_slot_utf16"
+                | "keep_error"
+                | "key_equals"
+                | "key_equals_utf16"
+                | "next_object_key"
+                | "object_error"
+                | "object_failed"
+                | "skip_unknown_field"
+                | "union_error"
+                | "union_failed"
+                | "union_key_equals"
+                | "union_key_equals_utf16"
+                | "unknown_union_case"
+                | "write_case_into"
+                | "write_field_into"
+                | "write_raw_into"
+        ),
+        _ => false,
+    }
+}
+
+/// Checks the additive whole-program limits for a `std`-reduced analysis: `DeviceBackends` is
+/// exempt because `gpu_devices::constructed_backends` inspects only user functions and
+/// `StdSummary::plan` keeps `Gpu.*_on` whenever any non-CPU backend or `Gpu` is named.
+fn under_std_limits(reduced: &[u64; COUNTERS], std_bounds: &[u64; COUNTERS]) -> bool {
+    let device_slot = Counter::DeviceBackends as usize;
+    limits()
+        .iter()
+        .enumerate()
+        .zip(reduced.iter().zip(std_bounds))
+        .all(|((slot, limit), (reduced, bound))| {
+            slot == device_slot || reduced.saturating_add(*bound) < *limit
+        })
+}
+
+/// Identifier text of a lexed token when it can name a module or member (plain `Ident` or a
+/// keyword that Tsuzuri allows as a member name, such as `Set.union` or `Slice.to`).
+fn token_word<'t>(token: &'t crate::syntax::Token, text: &'t str) -> Option<&'t str> {
+    use crate::syntax::TokenKind;
+    match &token.kind {
+        TokenKind::Ident(name) => Some(name.as_str()),
+        TokenKind::DocComment(_)
+        | TokenKind::TypeVariable(_)
+        | TokenKind::Integer(_)
+        | TokenKind::BigInteger(_)
+        | TokenKind::Float(_)
+        | TokenKind::String(_)
+        | TokenKind::ByteString(_)
+        | TokenKind::ScalarString(_)
+        | TokenKind::InterpolationStart(_)
+        | TokenKind::InterpolationMiddle(_)
+        | TokenKind::InterpolationEnd(_)
+        | TokenKind::Char(_)
+        | TokenKind::Utf8Char(_) => None,
+        _ => {
+            let slice = text.get(token.span.start..token.span.end)?;
+            (!slice.is_empty()
+                && !slice.as_bytes()[0].is_ascii_digit()
+                && slice
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+            .then_some(slice)
+        }
+    }
+}
+
+/// Collects exact code-only local and qualified references from `tokens` (skipping doc comments
+/// and plain string literals, while keeping identifiers inside interpolated string holes).
+fn collect_std_refs(
+    tokens: &[crate::syntax::Token],
+    text: &str,
+    interner: &mut Interner,
+    globals: &mut BTreeSet<u32>,
+) -> StdRefs {
+    use crate::syntax::TokenKind;
+    let mut locals = BTreeSet::new();
+    let mut qualified = BTreeSet::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.kind == TokenKind::Question
+            && (tokens
+                .get(i + 1)
+                .is_some_and(|next| next.kind == TokenKind::LeftBracket)
+                || (tokens
+                    .get(i + 1)
+                    .is_some_and(|next| next.kind == TokenKind::At)
+                    && tokens
+                        .get(i + 2)
+                        .is_some_and(|next| next.kind == TokenKind::LeftBracket)))
+        {
+            qualified.insert((interner.intern("List"), interner.intern("try_item")));
+            qualified.insert((interner.intern("HashMap"), interner.intern("__try_at")));
+            continue;
+        }
+        let prev_is_dot = i > 0 && tokens[i - 1].kind == TokenKind::Dot;
+        let prev_is_hash = i > 0 && tokens[i - 1].kind == TokenKind::Hash;
+        if prev_is_hash {
+            if let Some(word) = token_word(token, text) {
+                globals.insert(interner.intern(word));
+            }
+            continue;
+        }
+        if let TokenKind::Ident(ident) = &token.kind {
+            if ident == "HashMap" {
+                qualified.insert((interner.intern("HashMap"), interner.intern("__try_at")));
+            }
+            if ident.as_bytes()[0].is_ascii_uppercase()
+                && tokens
+                    .get(i + 1)
+                    .is_some_and(|next| next.kind == TokenKind::Dot)
+                && let Some(member) = tokens.get(i + 2).and_then(|next| token_word(next, text))
+                && (member.as_bytes()[0].is_ascii_lowercase() || member.as_bytes()[0] == b'_')
+            {
+                qualified.insert((interner.intern(ident), interner.intern(member)));
+            } else if !prev_is_dot
+                && (ident.as_bytes()[0].is_ascii_lowercase() || ident.as_bytes()[0] == b'_')
+            {
+                locals.insert(interner.intern(ident));
+            }
+        } else if !prev_is_dot
+            && matches!(
+                token.kind,
+                TokenKind::Union
+                    | TokenKind::To
+                    | TokenKind::In
+                    | TokenKind::New
+                    | TokenKind::Yield
+            )
+            && let Some(word) = token_word(token, text)
+        {
+            locals.insert(interner.intern(word));
+        }
+    }
+    StdRefs {
+        locals: locals.into_iter().collect(),
+        qualified: qualified.into_iter().collect(),
+    }
+}
+
+/// Worklist item while solving `StdSummary` reachability.
+enum StdWork<'s> {
+    /// A non-std (user/dependency) unit: its words can match `Module.func` whenever both the
+    /// module stem and the function name appear in the unit.
+    External(Vec<u32>),
+    /// Code-only references from a `std` source `source` (exact same-module `locals` and
+    /// cross-module `qualified` pairs).
+    Std(usize, &'s StdRefs),
+}
+
+/// Keeps a function of `StdSummary`, queuing its exact code references.
+fn keep_std<'s>(
+    summary: &'s StdSummary,
+    source: usize,
+    function: usize,
+    kept: &mut [Vec<bool>],
+    pending: &mut Vec<StdWork<'s>>,
+) {
+    if !std::mem::replace(&mut kept[source][function], true) {
+        pending.push(StdWork::Std(
+            source,
+            &summary.sources[source].functions[function].refs,
+        ));
+    }
+}
+
+/// If the token slice of a top-level declaration is a signature-only `def` header
+/// (`[private|pure|const|export]* def [rec|and]? <name> ...` with no `=` body), returns `<name>`.
+fn def_header_name<'t>(tokens: &'t [crate::syntax::Token], text: &'t str) -> Option<&'t str> {
+    use crate::syntax::TokenKind;
+    let mut iter = tokens.iter().peekable();
+    while let Some(tok) = iter.peek() {
+        if matches!(
+            tok.kind,
+            TokenKind::Private | TokenKind::Export | TokenKind::Const
+        ) || matches!(&tok.kind, TokenKind::Ident(w) if w == "pure")
+        {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    if !matches!(iter.next().map(|t| &t.kind), Some(TokenKind::Def)) {
+        return None;
+    }
+    if matches!(
+        iter.peek().map(|t| &t.kind),
+        Some(TokenKind::Rec | TokenKind::And)
+    ) {
+        iter.next();
+    }
+    let name_tok = iter.next()?;
+    let name = token_word(name_tok, text)?;
+    let mut saw_double_colon = false;
+    for tok in iter {
+        match tok.kind {
+            TokenKind::DoubleColon => saw_double_colon = true,
+            TokenKind::Equal => return None,
+            _ => {}
+        }
+    }
+    saw_double_colon.then_some(name)
+}
+
+impl StdSummary {
+    /// Builds the compiler-shared summary for the embedded `std` suffix `std_inputs` from a
+    /// passing full analysis whose checked module is `module`.
+    pub(crate) fn build<'p>(
+        std_inputs: &[SourceInput<'_>],
+        std_programs: impl IntoIterator<Item = (&'p str, &'p Program)>,
+    ) -> Self {
+        let mut interner = Interner::default();
+        let mut globals = BTreeSet::new();
+        let mut sources = Vec::with_capacity(std_inputs.len());
+        let no_warnings = Warned::default();
+        let mut removable_total_fns = 0u64;
+        let mut removable_total_body_bytes = 0u64;
+        for (input, (name, program)) in std_inputs.iter().zip(std_programs) {
+            let functions = removable(program, input.text, &no_warnings);
+            let mut ranges: Vec<(usize, std::ops::Range<usize>)> =
+                Vec::with_capacity(functions.len());
+            let mut removable_by_name: HashMap<&str, usize> = HashMap::new();
+            let mut at = 0;
+            for (index, range) in functions {
+                let func = &program.functions[index];
+                if range.start < at || is_std_pinned(name, &func.name.text) {
+                    continue;
+                }
+                at = range.end;
+                removable_total_fns += 1;
+                removable_total_body_bytes = removable_total_body_bytes
+                    .saturating_add(func.body.span.end.saturating_sub(func.body.span.start) as u64);
+                removable_by_name.insert(func.name.text.as_str(), ranges.len());
+                ranges.push((index, range));
+            }
+            let (tokens, _) = crate::lexer::lex_all(input.text, crate::syntax::Edition::LATEST);
+            let mut remainder_tokens = Vec::new();
+            let mut fn_tokens: Vec<Vec<crate::syntax::Token>> =
+                (0..ranges.len()).map(|_| Vec::new()).collect();
+            let starts = &program.declaration_starts;
+            let mut decl_idx = 0usize;
+            let mut decl_buf: Vec<crate::syntax::Token> = Vec::new();
+            let flush_decl =
+                |decl_buf: &mut Vec<crate::syntax::Token>,
+                 remainder_tokens: &mut Vec<crate::syntax::Token>,
+                 fn_tokens: &mut [Vec<crate::syntax::Token>]| {
+                    if decl_buf.is_empty() {
+                        return;
+                    }
+                    if let Some(hdr_name) = def_header_name(decl_buf, input.text)
+                        && let Some(&slot) = removable_by_name.get(hdr_name)
+                    {
+                        fn_tokens[slot].append(decl_buf);
+                    } else {
+                        remainder_tokens.append(decl_buf);
+                    }
+                };
+            let mut cursor = 0usize;
+            for token in tokens {
+                if matches!(token.kind, crate::syntax::TokenKind::DocComment(_)) {
+                    continue;
+                }
+                while cursor < ranges.len() && token.span.start >= ranges[cursor].1.end {
+                    cursor += 1;
+                }
+                if cursor < ranges.len()
+                    && token.span.start >= ranges[cursor].1.start
+                    && token.span.end <= ranges[cursor].1.end
+                {
+                    flush_decl(&mut decl_buf, &mut remainder_tokens, &mut fn_tokens);
+                    fn_tokens[cursor].push(token);
+                } else {
+                    while decl_idx < starts.len() && token.span.start >= starts[decl_idx] {
+                        flush_decl(&mut decl_buf, &mut remainder_tokens, &mut fn_tokens);
+                        decl_idx += 1;
+                    }
+                    decl_buf.push(token);
+                }
+            }
+            flush_decl(&mut decl_buf, &mut remainder_tokens, &mut fn_tokens);
+            let remainder =
+                collect_std_refs(&remainder_tokens, input.text, &mut interner, &mut globals);
+            let mut summaries = Vec::with_capacity(ranges.len());
+            for ((index, _), toks) in ranges.into_iter().zip(fn_tokens) {
+                let func = &program.functions[index];
+                let refs = collect_std_refs(&toks, input.text, &mut interner, &mut globals);
+                summaries.push(StdFunctionSummary {
+                    index: index as u32,
+                    name: interner.intern(&func.name.text),
+                    refs,
+                });
+            }
+            sources.push(StdSourceSummary {
+                stem: interner.intern(name.rsplit('.').next().unwrap_or(name)),
+                remainder,
+                functions: summaries,
+            });
+        }
+        for &(legacy, borrowing, owned) in crate::check::BORROWING_APIS {
+            for entry in [legacy, borrowing, owned] {
+                if let Some((module, member)) = entry.split_once('.') {
+                    interner.intern(module);
+                    interner.intern(member);
+                }
+            }
+        }
+        // `polymorph::specialize` roots only at `ModuleOrigin::User` functions, so elided
+        // unreachable `std` functions never contribute to post-specialization counts or KG nodes.
+        // Only pre-specialization `pure_rules::validate_templates` scans `std` templates.
+        let mut counts = [0u64; COUNTERS];
+        counts[Counter::PureTemplateFunctions as usize] = removable_total_fns;
+        counts[Counter::PureTemplateNodes as usize] = removable_total_body_bytes.saturating_mul(2);
+        Self {
+            counts,
+            words: interner.words,
+            globals: globals.into_iter().collect(),
+            sources,
+        }
+    }
+
+    /// Computes which embedded `std` functions in `inputs[first_std..]` may be elided when only
+    /// `inputs[..first_std]` are user sources (standalone PB36 path).
+    pub(crate) fn plan(&self, inputs: &[SourceInput<'_>], first_std: usize) -> Option<Plan> {
+        if inputs.len().checked_sub(first_std) != Some(self.sources.len()) {
+            return None;
+        }
+        let ids: HashMap<&str, u32> = self
+            .words
+            .iter()
+            .enumerate()
+            .map(|(id, word)| (word.as_str(), id as u32))
+            .collect();
+        let mut pending: Vec<StdWork<'_>> = Vec::new();
+        let mut globals: BTreeSet<u32> = self.globals.iter().copied().collect();
+        let mut saw_opt_index = false;
+        let mut saw_gpu_trigger = false;
+        let mut saw_hashmap = false;
+        for input in &inputs[..first_std] {
+            if !saw_opt_index && Self::has_opt_index_syntax(input.text) {
+                saw_opt_index = true;
+            }
+            let mut unit = BTreeSet::new();
+            words(input.text, |word, member| {
+                if !saw_gpu_trigger
+                    && matches!(
+                        word,
+                        "Gpu" | "WebGpu" | "Vulkan" | "Cuda" | "Metal" | "Auto"
+                    )
+                {
+                    saw_gpu_trigger = true;
+                }
+                if !saw_hashmap && word == "HashMap" {
+                    saw_hashmap = true;
+                }
+                if let Some(id) = ids.get(word) {
+                    unit.insert(*id);
+                    if member {
+                        globals.insert(*id);
+                    }
+                }
+            });
+            pending.push(StdWork::External(unit.into_iter().collect()));
+        }
+        let std_removed = self.solve_removed(
+            &ids,
+            pending,
+            globals,
+            saw_opt_index,
+            saw_gpu_trigger,
+            saw_hashmap,
+        )?;
+        let mut removed = vec![None; inputs.len()];
+        for (slot, list) in removed[first_std..].iter_mut().zip(std_removed) {
+            *slot = Some(list);
+        }
+        Some(Plan { removed })
+    }
+
+    fn has_opt_index_syntax(text: &str) -> bool {
+        text.contains("?[") || text.contains("?@[")
+    }
+
+    /// Extends a PB20 dependency `Plan` so unreachable embedded `std` functions in
+    /// `inputs[first_std..]` are elided alongside unreachable dependency functions.
+    pub(crate) fn extend_dep_plan(
+        &self,
+        plan: &mut Plan,
+        inputs: &[SourceInput<'_>],
+        first_std: usize,
+        dep_summary: &Summary,
+    ) -> bool {
+        if inputs.len().checked_sub(first_std) != Some(self.sources.len())
+            || plan.removed.len() != inputs.len()
+        {
+            return false;
+        }
+        let ids: HashMap<&str, u32> = self
+            .words
+            .iter()
+            .enumerate()
+            .map(|(id, word)| (word.as_str(), id as u32))
+            .collect();
+        let mut pending: Vec<StdWork<'_>> = Vec::new();
+        let mut globals: BTreeSet<u32> = self.globals.iter().copied().collect();
+        let mut saw_opt_index = false;
+        let mut saw_gpu_trigger = false;
+        let mut saw_hashmap = false;
+        let dep_to_std: Vec<Option<u32>> = dep_summary
+            .words
+            .iter()
+            .map(|w| ids.get(w.as_str()).copied())
+            .collect();
+        for &g in &dep_summary.globals {
+            if let Some(id) = dep_to_std.get(g as usize).copied().flatten() {
+                globals.insert(id);
+            }
+        }
+        let mut dep_idx = 0usize;
+        for (input_id, input) in inputs[..first_std].iter().enumerate() {
+            if is_dependency(input) {
+                let Some(dep_source) = dep_summary.sources.get(dep_idx) else {
+                    return false;
+                };
+                dep_idx += 1;
+                if !saw_opt_index && Self::has_opt_index_syntax(input.text) {
+                    saw_opt_index = true;
+                }
+                let removed_indices: BTreeSet<u32> = plan.removed[input_id]
+                    .as_deref()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| r.index)
+                    .collect();
+                let mut unit = BTreeSet::new();
+                let mut push_dep_words = |word_ids: &[u32]| {
+                    for &wid in word_ids {
+                        if let Some(word) = dep_summary.words.get(wid as usize) {
+                            if !saw_gpu_trigger
+                                && matches!(
+                                    word.as_str(),
+                                    "Gpu" | "WebGpu" | "Vulkan" | "Cuda" | "Metal" | "Auto"
+                                )
+                            {
+                                saw_gpu_trigger = true;
+                            }
+                            if !saw_hashmap && word == "HashMap" {
+                                saw_hashmap = true;
+                            }
+                        }
+                        if let Some(id) = dep_to_std.get(wid as usize).copied().flatten() {
+                            unit.insert(id);
+                        }
+                    }
+                };
+                push_dep_words(&dep_source.remainder);
+                for func in &dep_source.functions {
+                    if !removed_indices.contains(&func.index) {
+                        push_dep_words(&func.words);
+                    }
+                }
+                pending.push(StdWork::External(unit.into_iter().collect()));
+            } else {
+                if !saw_opt_index && Self::has_opt_index_syntax(input.text) {
+                    saw_opt_index = true;
+                }
+                let mut unit = BTreeSet::new();
+                words(input.text, |word, member| {
+                    if !saw_gpu_trigger
+                        && matches!(
+                            word,
+                            "Gpu" | "WebGpu" | "Vulkan" | "Cuda" | "Metal" | "Auto"
+                        )
+                    {
+                        saw_gpu_trigger = true;
+                    }
+                    if !saw_hashmap && word == "HashMap" {
+                        saw_hashmap = true;
+                    }
+                    if let Some(id) = ids.get(word) {
+                        unit.insert(*id);
+                        if member {
+                            globals.insert(*id);
+                        }
+                    }
+                });
+                pending.push(StdWork::External(unit.into_iter().collect()));
+            }
+        }
+        let Some(std_removed) = self.solve_removed(
+            &ids,
+            pending,
+            globals,
+            saw_opt_index,
+            saw_gpu_trigger,
+            saw_hashmap,
+        ) else {
+            return false;
+        };
+        for (slot, list) in plan.removed[first_std..].iter_mut().zip(std_removed) {
+            *slot = Some(list);
+        }
+        true
+    }
+
+    fn solve_removed<'s>(
+        &'s self,
+        ids: &HashMap<&str, u32>,
+        mut pending: Vec<StdWork<'s>>,
+        globals: BTreeSet<u32>,
+        saw_opt_index: bool,
+        saw_gpu_trigger: bool,
+        saw_hashmap: bool,
+    ) -> Option<Vec<Vec<Removed>>> {
+        let mut by_name: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+        let mut local: HashMap<(usize, u32), usize> = HashMap::new();
+        let mut qualified: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
+        for (source, summary) in self.sources.iter().enumerate() {
+            for (function, entry) in summary.functions.iter().enumerate() {
+                by_name
+                    .entry(entry.name)
+                    .or_default()
+                    .push((source, function));
+                local.insert((source, entry.name), function);
+                qualified
+                    .entry((summary.stem, entry.name))
+                    .or_default()
+                    .push((source, function));
+            }
+        }
+        // Edition 2027+ redirects `BORROWING_APIS` (e.g. `Array.map` -> `Array.mapr`,
+        // `List.fold_back` -> `List.foldr_back`, `Vec.push` -> `Vec.push_mut`), and `*_owned`
+        // resolves to the legacy entry point. Keep the redirected std bodies whenever the written
+        // spelling is referenced (PB36).
+        for &(legacy, borrowing, owned) in crate::check::BORROWING_APIS {
+            if let (Some((module, legacy_name)), Some((_, borrow_name)), Some((_, owned_name))) = (
+                legacy.split_once('.'),
+                borrowing.split_once('.'),
+                owned.split_once('.'),
+            ) && let Some(&stem) = ids.get(module)
+            {
+                if let Some(&borrow_id) = ids.get(borrow_name)
+                    && let Some(targets) = qualified.get(&(stem, borrow_id)).cloned()
+                    && let Some(&legacy_id) = ids.get(legacy_name)
+                {
+                    qualified
+                        .entry((stem, legacy_id))
+                        .or_default()
+                        .extend(targets.iter().copied());
+                    by_name
+                        .entry(legacy_id)
+                        .or_default()
+                        .extend(targets.iter().copied());
+                }
+                if let Some(&legacy_id) = ids.get(legacy_name)
+                    && let Some(targets) = qualified.get(&(stem, legacy_id)).cloned()
+                    && let Some(&owned_id) = ids.get(owned_name)
+                {
+                    qualified
+                        .entry((stem, owned_id))
+                        .or_default()
+                        .extend(targets.iter().copied());
+                    by_name
+                        .entry(owned_id)
+                        .or_default()
+                        .extend(targets.iter().copied());
+                }
+            }
+        }
+        let stems: BTreeSet<u32> = self.sources.iter().map(|summary| summary.stem).collect();
+        let mut kept: Vec<Vec<bool>> = self
+            .sources
+            .iter()
+            .map(|summary| vec![false; summary.functions.len()])
+            .collect();
+        for (source, summary) in self.sources.iter().enumerate() {
+            pending.push(StdWork::Std(source, &summary.remainder));
+        }
+        for name in &globals {
+            for &(source, function) in by_name.get(name).into_iter().flatten() {
+                keep_std(self, source, function, &mut kept, &mut pending);
+            }
+        }
+        let mut keep_named = |module: &str, func: &str| {
+            if let (Some(&stem), Some(&name)) = (ids.get(module), ids.get(func)) {
+                for &(source, function) in qualified.get(&(stem, name)).into_iter().flatten() {
+                    keep_std(self, source, function, &mut kept, &mut pending);
+                }
+            }
+        };
+        if saw_gpu_trigger {
+            for func in ["request_on", "init_on", "map_on", "map2_on", "reduce_on"] {
+                keep_named("Gpu", func);
+            }
+        }
+        if saw_opt_index {
+            keep_named("List", "try_item");
+            keep_named("HashMap", "__try_at");
+        } else if saw_hashmap {
+            keep_named("HashMap", "__try_at");
+        }
+        while let Some(work) = pending.pop() {
+            match work {
+                StdWork::External(unit) => {
+                    let spelled: Vec<u32> = unit
+                        .iter()
+                        .copied()
+                        .filter(|word| stems.contains(word))
+                        .collect();
+                    for stem in &spelled {
+                        for &word in &unit {
+                            for &(source, function) in
+                                qualified.get(&(*stem, word)).into_iter().flatten()
+                            {
+                                keep_std(self, source, function, &mut kept, &mut pending);
+                            }
+                        }
+                    }
+                }
+                StdWork::Std(own, refs) => {
+                    for &word in &refs.locals {
+                        if let Some(&function) = local.get(&(own, word)) {
+                            keep_std(self, own, function, &mut kept, &mut pending);
+                        }
+                    }
+                    for &(stem, member) in &refs.qualified {
+                        for &(source, function) in
+                            qualified.get(&(stem, member)).into_iter().flatten()
+                        {
+                            keep_std(self, source, function, &mut kept, &mut pending);
+                        }
+                    }
+                }
+            }
+        }
+        self.sources
+            .iter()
+            .zip(kept)
+            .map(|(summary, kept)| {
+                summary
+                    .functions
+                    .iter()
+                    .zip(kept)
+                    .filter(|(_, kept)| !kept)
+                    .map(|(function, _)| {
+                        Some(Removed {
+                            index: function.index,
+                            name: self.words.get(function.name as usize)?.clone(),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect()
+    }
+
+    /// Whether a passing `std`-reduced analysis stands for the full analysis.
+    pub(crate) fn accept(
+        &self,
+        first_std: usize,
+        warnings: &[Diagnostic],
+        reduced: &[u64; COUNTERS],
+    ) -> bool {
+        under_std_limits(reduced, &self.counts)
+            && warnings
+                .iter()
+                .all(|warning| warning.span.source.is_some_and(|source| source < first_std))
+    }
+
+    /// Whether a failed `std`-reduced analysis stands for the full analysis: errors must all be
+    /// in user sources, complete (not truncated), under limits, and not of a kind that searches
+    /// whole-program functions for hints (`searches_functions`).
+    pub(crate) fn accept_errors(
+        &self,
+        first_std: usize,
+        errors: &crate::diagnostic::DiagnosticSet,
+        reduced: &[u64; COUNTERS],
+    ) -> bool {
+        !errors.omitted_is_lower_bound
+            && under_std_limits(reduced, &self.counts)
+            && errors.diagnostics.iter().all(|error| {
+                !searches_functions(error)
+                    && error.span.source.is_some_and(|source| source < first_std)
+            })
+    }
+
+    /// Serializes this `StdSummary` with magic, compiler identity, key, and trailing SHA-256.
+    pub(crate) fn encode(&self, identity: &[u8; 32], key: &[u8; 32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(STD_MAGIC);
+        out.extend_from_slice(&STD_SUMMARY_FORMAT.to_le_bytes());
+        out.extend_from_slice(identity);
+        out.extend_from_slice(key);
+        for count in &self.counts {
+            out.extend_from_slice(&count.to_le_bytes());
+        }
+        let number = |out: &mut Vec<u8>, value: usize| {
+            out.extend_from_slice(&(value as u32).to_le_bytes());
+        };
+        let list = |out: &mut Vec<u8>, values: &[u32]| {
+            number(out, values.len());
+            for value in values {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        };
+        let refs = |out: &mut Vec<u8>, r: &StdRefs| {
+            list(out, &r.locals);
+            number(out, r.qualified.len());
+            for &(m, f) in &r.qualified {
+                out.extend_from_slice(&m.to_le_bytes());
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        };
+        number(&mut out, self.words.len());
+        for word in &self.words {
+            number(&mut out, word.len());
+            out.extend_from_slice(word.as_bytes());
+        }
+        list(&mut out, &self.globals);
+        number(&mut out, self.sources.len());
+        for source in &self.sources {
+            number(&mut out, source.stem as usize);
+            refs(&mut out, &source.remainder);
+            number(&mut out, source.functions.len());
+            for function in &source.functions {
+                number(&mut out, function.index as usize);
+                number(&mut out, function.name as usize);
+                refs(&mut out, &function.refs);
+            }
+        }
+        let mut hash = Sha256::new();
+        hash.update(&out);
+        out.extend_from_slice(&hash.finalize());
+        out
+    }
+
+    /// Reads and validates a `StdSummary` file for `identity` and `key`; any mismatch or
+    /// corruption returns `None` (silent miss).
+    pub(crate) fn decode(bytes: &[u8], identity: &[u8; 32], key: &[u8; 32]) -> Option<Self> {
+        if bytes.len() < HEADER_BYTES + CHECKSUM_BYTES || bytes.len() as u64 > MAX_SUMMARY_BYTES {
+            return None;
+        }
+        let (body, checksum) = bytes.split_at(bytes.len() - CHECKSUM_BYTES);
+        if &body[..8] != STD_MAGIC
+            || body[8..12] != STD_SUMMARY_FORMAT.to_le_bytes()
+            || &body[12..44] != identity
+            || &body[44..76] != key
+        {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(body);
+        if hash.finalize()[..] != *checksum {
+            return None;
+        }
+        let mut reader = Reader {
+            bytes: &body[HEADER_BYTES..],
+        };
+        let mut counts = [0u64; COUNTERS];
+        for count in &mut counts {
+            *count = u64::from_le_bytes(reader.take(8)?.try_into().ok()?);
+        }
+        let word_count = reader.count(4)?;
+        let mut words = Vec::with_capacity(word_count);
+        for _ in 0..word_count {
+            let length = reader.count(1)?;
+            words.push(std::str::from_utf8(reader.take(length)?).ok()?.to_owned());
+        }
+        let word = |id: u32| ((id as usize) < words.len()).then_some(id);
+        let globals = reader.list(&word)?;
+        let read_refs = |reader: &mut Reader<'_>| -> Option<StdRefs> {
+            let locals = reader.list(&word)?;
+            let qcount = reader.count(8)?;
+            let mut qualified = Vec::with_capacity(qcount);
+            for _ in 0..qcount {
+                let m = word(reader.number()?)?;
+                let f = word(reader.number()?)?;
+                qualified.push((m, f));
+            }
+            Some(StdRefs { locals, qualified })
+        };
+        let source_count = reader.count(16)?;
+        let mut sources = Vec::with_capacity(source_count);
+        for _ in 0..source_count {
+            let stem = word(reader.number()?)?;
+            let remainder = read_refs(&mut reader)?;
+            let function_count = reader.count(16)?;
+            let mut functions = Vec::with_capacity(function_count);
+            for _ in 0..function_count {
+                functions.push(StdFunctionSummary {
+                    index: reader.number()?,
+                    name: word(reader.number()?)?,
+                    refs: read_refs(&mut reader)?,
+                });
+            }
+            sources.push(StdSourceSummary {
+                stem,
+                remainder,
+                functions,
+            });
+        }
+        if !reader.bytes.is_empty() {
+            return None;
+        }
+        Some(Self {
+            counts,
+            words,
+            globals,
+            sources,
+        })
     }
 }
 
