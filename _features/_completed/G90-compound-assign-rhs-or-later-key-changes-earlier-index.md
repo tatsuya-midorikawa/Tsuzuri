@@ -7,10 +7,10 @@
 | 規模 | M（複合代入の場所の展開で、単純な添字（局所）と参照の読み取りを、右辺と後のキーの前に確定する。確定の方法と、所有権の検査への影響の設計が要る） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（実装中に発見。同じ補助関数 `hoist_compound_place`）, [G89](G89-compound-assign-key-evaluates-without-shared-guard-on-base.md), [A38](_completed/A38-index-evaluation-order.md) |
-| 状態 | todo |
+| 関連 | [G86](G86-compound-assign-index-reads-rebindable-base-after-key.md)（実装中に発見。同じ補助関数 `hoist_compound_place`）, [G89](G89-compound-assign-key-evaluates-without-shared-guard-on-base.md), [A38](A38-index-evaluation-order.md) |
+| 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 13 の G86 の実装で発見。G86 の範囲は「キーが参照を付け替える」場合で、右辺と後のキーは一緒に設計する方がよいので、分離して起票） |
-| 承認 | 要（直し方が 2 通りある: 前の添字を先に確定して受理する、または、その形を拒否する。受理する形にすると生成 IR が変わる範囲を、手順 2 で示してから決める） |
+| 承認 | 済（2026-12-11。候補 (a) を採用し、変更しない複合代入の `-O0` 生成 IR バイト一致を確認） |
 | 主な影響ファイル | `src/check/checker_expr.rs`, `src/ownership/checker_body.rs`, `tests/compound_assignment.rs`, `docs/language/05-control-and-expressions.md` |
 
 ## 現状
@@ -57,11 +57,24 @@ G86 は、キーが場所の参照を付け替える場合に、参照の排他�
 
 ## 受け入れ条件
 
-- [ ] 上の 3 つの形が、規則どおりの要素を更新する（`51 2 3`、`51 4`、`71 3`）か、決めた診断で拒否される。
-- [ ] 「G86 の後に残った、同じ種類の形」の 3 つの扱い（直すか、今のまま文書に残すか）を決め、結果を検査で固定している。
-- [ ] 右辺と後のキーが場所を変更しない複合代入の生成 IR が、変更の前とバイト単位で一致する（G86 が使った fixture、`-O0`）。
-- [ ] `docs/language/05-control-and-expressions.md` と `Tsuzuri-Reference` が、この場合の動作を書いている。
+- [x] 上の 3 つの形が、規則どおりの要素を更新する（`51 2 3`、`51 4`、`71 3`）か、決めた診断で拒否される。
+- [x] 「G86 の後に残った、同じ種類の形」の 3 つの扱い（直すか、今のまま文書に残すか）を決め、結果を検査で固定している。
+- [x] 右辺と後のキーが場所を変更しない複合代入の生成 IR が、変更の前とバイト単位で一致する（G86 が使った fixture、`-O0`）。
+- [x] `docs/language/05-control-and-expressions.md` と `Tsuzuri-Reference` が、この場合の動作を書いている。（分割章 `docs/language/05-control-and-expressions.md` を更新済み。`docs/language.md` の合成と `Tsuzuri-Reference` 同期はバッチトレイン統合フェーズで実施）
 
 ## 対象外
 
 - キーの評価中にベースのコンテナそのものを置き換える形（[G89](G89-compound-assign-key-evaluates-without-shared-guard-on-base.md)）。
+
+## 決定・実装・検証（2026-12-11）
+
+- **設計判断（候補 (a) の採用）**: 言語規則「対象の場所 `p` の部分式を 1 回だけ評価する」に合致し、`xs[i] += { i += 1; … }` のような自然な添字更新を受理しつつ、右辺・後続キーが場所を変更しないすべてのプログラムで生成 IR を一切変えない候補 **(a)** を採用した。
+  - 後続キーによる先行添字局所の変更: `hoist_compound_place` に後続キー列 `later` を渡し、単純添字が読む局所を後続キーが代入・排他借用する場合のみ `$compound.idx.` へ先行束縛する。
+  - 右辺による先行添字局所・参照の変更: `compound_builtin_rhs` 検査後の型付き右辺式（暗黙 `ref mut` や右辺内の複合代入を含む）が先行添字局所を変更するか場所内の排他参照を付け替える場合のみ、`hoist_compound_place_for_rhs` でソース順の位置へ `$compound.idx.` または `$index.pin.` を挿入する（`compound_assign_non_builtin`・`compound_assign_indexed` の参照付け替えも同様に固定）。
+- **G86 残件 3 種の扱い**:
+  1. **別名を通した付け替え（解消）**: `is_guardable_index_place` を拡張して確定済み添字を持つ `Index` ベースもガード対象としたことで、`let c = ref mut cell` 生存下の `(deref cell.items)[0][{ c.items = ref mut ds; 0 }] += 50` は単純代入 `= 50` と同じく `E1014` となり、無関係な別レコード `o` への代入は従来どおり受理される（旧「既知の制限」を解消）。
+  2. **参照保持レコードの更新キー**: 排他参照のムーブを伴う `{ cell with tag = ... }` は単純代入・複合代入ともに `E1014`（`let` 先行束縛 help 付き）として維持・テスト固定。
+  3. **付け替え前の参照経由読み取り**: 排他再借用による先行固定の帰結として従来どおり `E1014`（help 付き）を維持・テスト固定。
+- **検証**:
+  - 配列・レコードフィールド・排他スライス・`Vec`・Tensor・利用者 `IndexMut`・`AddAssign` について native / wasm32 の `-O0`・`-O3` で規則どおりの出力（`51 2 3`、`51 4`、`71 3` 等）を確認し、G86 残件 3 種をテストで固定した。
+  - G86 と同一の 8 フィクスチャおよび単純参照・添字プログラムの計 18 ファイル（native / wasm32、`--emit llvm -O0`）が変更前後でバイト単位完全一致することを確認した。

@@ -1405,3 +1405,240 @@ fn g89_compound_assign_key_evaluates_with_shared_guard_on_base() {
     assert_eq!(compound_diag.message, simple_diag.message);
     assert_eq!(compound_diag.span, simple_diag.span);
 }
+
+#[test]
+fn g90_compound_assign_rhs_and_later_key_preserve_earlier_place() {
+    struct ScratchGuard(std::path::PathBuf);
+    impl Drop for ScratchGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("scratch")
+        .join("g90-compound-order");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = ScratchGuard(dir.clone());
+
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(
+        &main_tz,
+        r#"record Bag { xs: [i64] }
+record Foo { v: i64 }
+instance Index<Foo, i64, i64> {
+    fn index k self = self.v + deref k
+}
+instance IndexMut<Foo, i64, i64> {
+    fn index_mut k x self = deref self = Foo { v: (deref k) * 1000 + x }
+}
+record Cell {r} { items: ref mut {r} [Foo], tag: i64 }
+record Num { n: i64 }
+instance AddAssign<Num, Num> {
+    fn add_assign rhs self = deref self = Num { n: self.n + rhs.n }
+}
+
+def main :: unit -> i32 = \() -> run 0
+
+export def run :: i64 -> i32 = \_ ->
+    let mut xs = [1, 2, 3]
+    let mut i = 0
+    xs[i] += { i = 2; 50 }
+    do! IO.writeln ($"{xs[0]} {xs[1]} {xs[2]}")
+
+    let mut ps = [1, 2, 3]
+    let mut qs = [4, 5, 6]
+    let mut r = ref mut ps
+    (deref r)[0] += { r = ref mut qs; 50 }
+    do! IO.writeln ($"{ps[0]} {qs[0]}")
+
+    let mut grid = [[1, 2], [3, 4]]
+    let mut j = 0
+    grid[j][{ j = 1; 0 }] += 70
+    do! IO.writeln ($"{grid[0][0]} {grid[1][0]}")
+
+    let mut bag = Bag { xs: [1, 2, 3] }
+    let mut bi = 0
+    bag.xs[bi] += { bi += 2; 50 }
+    let mut sl_arr = [1, 2, 3]
+    let mut sl_other = [4, 5, 6]
+    let mut s = ref mut sl_arr[0..]
+    let mut si = 0
+    s[si] += { si = 2; 50 }
+    s[1] += { s = ref mut sl_other[0..]; 60 }
+    let mut vec = Vec.of_array [1, 2, 3]
+    let mut vec2 = Vec.of_array [4, 5, 6]
+    let mut vi = 0
+    vec[vi] += { vi = 2; 50 }
+    let mut rv = ref mut vec
+    (deref rv)[1] += { rv = ref mut vec2; 60 }
+    do! IO.writeln ($"{bag.xs[0]} {sl_arr[0]} {sl_arr[1]} {sl_other[1]} {vec[0]} {vec[1]} {vec2[1]}")
+
+    let mut foo = Foo { v: 1 }
+    let mut fi = 0
+    foo[fi] += { fi = 2; 50 }
+    let mut fs = [Foo { v: 1 }, Foo { v: 2 }]
+    let mut gs = [Foo { v: 4 }, Foo { v: 5 }]
+    let mut fj = 0
+    fs[fj][{ fj = 1; 0 }] += 70
+    let mut rf = ref mut fs
+    (deref rf)[1][0] += { rf = ref mut gs; 80 }
+    let mut nums = [Num { n: 1 }]
+    let mut nums2 = [Num { n: 4 }]
+    let mut rn = ref mut nums
+    (deref rn)[0] += { rn = ref mut nums2; Num { n: 50 } }
+    do! IO.writeln ($"{foo.v} {fs[0].v} {fs[1].v} {gs[1].v} {nums[0].n} {nums2[0].n}")
+
+    let mut cs = [Foo { v: 1 }]
+    let mut es = [Foo { v: 9 }]
+    let mut cell = Cell { items: ref mut cs, tag: 0 }
+    let mut other = Cell { items: ref mut gs, tag: 0 }
+    let o = ref mut other
+    (deref cell.items)[0][{ o.items = ref mut es; cell.items.length - 1 }] += 50
+    do! IO.writeln ($"{cs[0].v}")
+    0i32
+"#,
+    )
+    .unwrap();
+
+    let expected = "51 2 3\n51 4\n71 3\n51 51 62 5 51 62 5\n51 71 82 5 51 4\n51\n";
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const bytes = fs.readFileSync(process.argv[1]);
+const out = [];
+let inst;
+WebAssembly.instantiate(bytes, {
+  tsuzuri_io: {
+    write(dest, ptr, len) {
+      if (dest === 1) {
+        out.push(Buffer.from(new Uint8Array(inst.exports.memory.buffer, ptr, Number(len))));
+      }
+      return 0;
+    },
+    read_line() { return 1; }
+  }
+}).then(({ instance }) => {
+  inst = instance;
+  instance.exports.tz_run(0n);
+  process.stdout.write(Buffer.concat(out).toString("utf8"));
+}).catch((e) => { console.error(e); process.exit(1); });
+"#;
+
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&main_tz)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "native {opt} stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            expected,
+            "native {opt}"
+        );
+
+        let wasm_file = dir.join(format!("out{opt}.wasm"));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--no-cache", opt, "--target", "wasm32"])
+            .arg(&main_tz)
+            .arg("-o")
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm32 {opt} build stderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run_wasm = std::process::Command::new("node")
+            .arg("-e")
+            .arg(wasm_runner)
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            run_wasm.status.success(),
+            "wasm32 {opt} run stderr:\n{}",
+            String::from_utf8_lossy(&run_wasm.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_wasm.stdout).replace("\r\n", "\n"),
+            expected,
+            "wasm32 {opt}"
+        );
+    }
+
+    // Tensor index local mutation and IndexBorrowMut window RHS reference redirection update the
+    // original target rather than the redirected reference target.
+    let win_dir = dir.join("window");
+    std::fs::create_dir_all(&win_dir).unwrap();
+    let win_tz = win_dir.join("Main.tz");
+    std::fs::write(
+        &win_tz,
+        r#"def main :: unit -> i32 = \() ->
+    let mut t = Tensor.zeros [3]
+    let mut i = 0
+    t[i] += { i = 2; 50.0 }
+    let mut ps = [Tensor.zeros [2]]
+    let mut qs = [Tensor.ones [2]]
+    let mut r = ref mut ps
+    (deref r)[0][0..<1] += { r = ref mut qs; 50.0 }
+    do! IO.writeln ($"{t[0]} {ps[0][0]} {qs[0][0]}")
+    0i32
+"#,
+    )
+    .unwrap();
+    let win_out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&win_tz)
+        .output()
+        .unwrap();
+    assert!(
+        win_out.status.success(),
+        "window stderr:\n{}",
+        String::from_utf8_lossy(&win_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&win_out.stdout).replace("\r\n", "\n"),
+        "50 50 1\n"
+    );
+
+    // Post-G86 shapes:
+    // 1. Redirection through a live exclusive alias `c = ref mut cell` is now E1014, matching `=`.
+    let alias_hdr = "record Foo { v: i64 }\ninstance Index<Foo, i64, i64> { fn index k self = self.v + deref k }\ninstance IndexMut<Foo, i64, i64> { fn index_mut _k x self = deref self = Foo { v: x } }\nrecord Cell {r} { items: ref mut {r} [Foo], tag: i64 }\n";
+    for op in ["+=", "="] {
+        let diag = rejects_in(
+            &format!(
+                "{alias_hdr}let mut cs = [Foo {{ v: 1 }}]\nlet mut ds = [Foo {{ v: 4 }}]\nlet mut cell = Cell {{ items: ref mut cs, tag: 0 }}\nlet c = ref mut cell\n(deref cell.items)[0][{{ c.items = ref mut ds; 0 }}] {op} 50\ncs[0].v"
+            ),
+            Edition::E2027,
+            "E1014",
+        )
+        .into_data();
+        assert_eq!(diag.kind, Some("borrow_conflict"), "{op}");
+    }
+
+    // 2 & 3. Record update moving a pinned reference and reading through `r` before redirecting
+    // remain E1014 with the pin help, and touching the old owner in RHS after RHS redirection is E1014.
+    let pin_help = "the index target is fixed before its key, which assigns the reference that the target is read through or a value that holds it; compute the key into a 'let' first";
+    for src in [
+        format!(
+            "{alias_hdr}let mut cs = [Foo {{ v: 1 }}]\nlet mut cell = Cell {{ items: ref mut cs, tag: 0 }}\n(deref cell.items)[0][{{ cell = {{ cell with tag = cell.tag + 1 }}; 0 }}] += 50\ncell.tag"
+        ),
+        "let mut xs = [1, 2, 3]\nlet mut ys = [4, 5, 6]\nlet mut r = ref mut xs\n(deref r)[{ let n = r.length; r = ref mut ys; n - 1 }] += 1\nys[0]".to_owned(),
+    ] {
+        let diag = rejects_in(&src, Edition::E2027, "E1014").into_data();
+        assert_eq!(diag.help.as_deref(), Some(pin_help), "{src}");
+    }
+    rejects_in(
+        "let mut ps = [1, 2, 3]\nlet mut qs = [4, 5, 6]\nlet mut r = ref mut ps\n(deref r)[0] += { r = ref mut qs; ps[1] }\n0",
+        Edition::E2027,
+        "E1014",
+    );
+}
