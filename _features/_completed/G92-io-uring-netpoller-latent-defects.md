@@ -3,11 +3,11 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | G92 |
-| 優先度 | P3（どれも、今のランタイムでは発生条件が成立しないか、動作への影響が確認できていない。io_uring の経路を変更するとき（[G87](../G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の修正など）に顕在化しうる） |
+| 優先度 | P3（どれも、今のランタイムでは発生条件が成立しないか、動作への影響が確認できていない。io_uring の経路を変更するとき（[G87](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の修正など）に顕在化しうる） |
 | 規模 | S（`src/runtime/tzroutine.c` の 3 か所。コメント 1 件と、エラー経路 2 件） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G87](../G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md)（調査中に発見。`POLL_REMOVE` の結果の無視は G87 の本体で扱う）, [PR26](../../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
+| 関連 | [G87](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md)（調査中に発見。`POLL_REMOVE` の結果の無視は G87 の本体で扱う）, [PR26](../../_perfs/_completed/PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) |
 | 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 13 の G87 の手順 1 で、`src/runtime/tzroutine.c` の io_uring の経路をコードの読解で調べた際に発見。G87 の範囲は `pr26-keepalive` の検査なので、分離して起票） |
 | 承認 | 不要（文書化された動作は変えない） |
@@ -37,7 +37,7 @@
 
 ## 対象外
 
-- `Net.close` の `POLL_REMOVE` の結果（`-EALREADY`）を読まないこと（[G87](../G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の最有力の仮説。G87 で扱う）。
+- `Net.close` の `POLL_REMOVE` の結果（`-EALREADY`）を読まないこと（[G87](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の最有力の仮説。G87 で扱う）。
 
 ## 修正・検証結果（2026-12-12）
 
