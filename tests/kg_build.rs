@@ -654,3 +654,103 @@ fn every_facts_row_is_found_through_its_node() {
     }
     assert!(data.fact("Lib::Util.twice").is_some());
 }
+
+/// PB35 Phase 1: differential in-place `kg-publish` produces byte-for-byte identical files to a
+/// clean build across body edits, adding a public function, deleting a symbol, deleting a module,
+/// and recovering from an interrupted two-phase update (`state updating`).
+#[test]
+fn incremental_publish_matches_clean_build_across_edits_and_deletions() {
+    let root = shop("pb35-diff");
+    let extra_path = root.join("Extra.tz");
+    std::fs::write(
+        &extra_path,
+        "def bonus :: i64 -> i64 = \\n -> n + 10\ndef removable :: i64 -> i64 = \\n -> n - 1\n",
+    )
+    .unwrap();
+    let kg = root.join("target/tz/kg");
+    let clean = root.join("target/tz/kg-clean");
+
+    let assert_matches_clean = |stage: &str| {
+        let _ = std::fs::remove_dir_all(&clean);
+        let inc = tsuzuri(&root, &["check", "."], &[]);
+        assert!(inc.status.success(), "{stage}: {}", stderr(&inc));
+        let fresh = tsuzuri(
+            &root,
+            &["check", ".", "--kg-dir", "target/tz/kg-clean"],
+            &[],
+        );
+        assert!(fresh.status.success(), "{stage} clean: {}", stderr(&fresh));
+        assert_eq!(
+            files(&kg),
+            files(&clean),
+            "{stage}: incremental KG diverged from clean KG"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(root.join("target/tz"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".tsuzuri-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{stage}: leftovers {leftovers:?}");
+        let verify = tsuzuri(&root, &["kg", "verify", "."], &[]);
+        assert!(
+            verify.status.success(),
+            "{stage} verify: {}",
+            stderr(&verify)
+        );
+    };
+
+    // 1. Initial build.
+    assert_matches_clean("initial");
+    assert!(kg.join("facts/Extra.jsonl").is_file());
+    assert!(kg.join("brief/L1/Extra.md").is_file());
+
+    // 2. Body edit in `Extra.tz`: unchanged module files keep their inodes on Unix.
+    let cart_facts = kg.join("facts/Cart.jsonl");
+    let unchanged_before = stamps(&kg.join("facts"))[&cart_facts];
+    std::fs::write(
+        &extra_path,
+        "def bonus :: i64 -> i64 = \\n -> n + 20\ndef removable :: i64 -> i64 = \\n -> n - 1\n",
+    )
+    .unwrap();
+    assert_matches_clean("body-edit");
+    assert_eq!(
+        stamps(&kg.join("facts"))[&cart_facts],
+        unchanged_before,
+        "unchanged facts/Cart.jsonl must not be rewritten during differential in-place publish"
+    );
+
+    // 3. Add a new public function.
+    std::fs::write(
+        &extra_path,
+        "def bonus :: i64 -> i64 = \\n -> n + 20\ndef removable :: i64 -> i64 = \\n -> n - 1\ndef added :: i64 -> i64 = \\n -> n * 3\n",
+    )
+    .unwrap();
+    assert_matches_clean("add-public-fn");
+
+    // 4. Delete a symbol (`removable`).
+    std::fs::write(
+        &extra_path,
+        "def bonus :: i64 -> i64 = \\n -> n + 20\ndef added :: i64 -> i64 = \\n -> n * 3\n",
+    )
+    .unwrap();
+    assert_matches_clean("delete-symbol");
+
+    // 5. Delete the entire `Extra.tz` module: stale files must be removed cleanly.
+    std::fs::remove_file(&extra_path).unwrap();
+    assert_matches_clean("delete-module");
+    assert!(!kg.join("facts/Extra.jsonl").exists());
+    assert!(!kg.join("brief/L1/Extra.md").exists());
+
+    // 6. Crash recovery: an interrupted `state updating` marker forces a clean rebuild.
+    let marker_path = kg.join(".tsuzuri-kg");
+    let mut marker = std::fs::read_to_string(&marker_path).unwrap();
+    marker.push_str("state updating\n");
+    std::fs::write(&marker_path, marker).unwrap();
+    std::fs::remove_file(kg.join("nodes.jsonl")).unwrap();
+    assert_matches_clean("crash-recovery");
+    let recovered_marker = std::fs::read_to_string(&marker_path).unwrap();
+    assert!(
+        !recovered_marker.contains("state updating"),
+        "marker still marked updating after recovery: {recovered_marker}"
+    );
+}

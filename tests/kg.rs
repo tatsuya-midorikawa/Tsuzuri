@@ -1565,3 +1565,235 @@ fn remove_tree_skips_symlinked_root_and_std_force_repairs_corrupted_file() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// PB35 Phase 1: concurrent multi-thread `publish` stress test with concurrent readers ensures
+/// no panics, no torn writes, valid marker/manifest, and no leftover `.tsuzuri-*` lock/temp files.
+#[test]
+fn concurrent_publish_stress_preserves_valid_graph() {
+    use std::collections::BTreeMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tsuzuri::kg::manifest::{Freshness, Manifest, ModuleEntry, SCHEMA, compiler};
+    use tsuzuri::kg::store::KgData;
+    use tsuzuri::kg::write::{Files, MANIFEST, MARKER, publish};
+
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "kg-publish-stress-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = scratch.join("kg");
+
+    let make_revision = |rev: usize| -> Files {
+        let mut files = Files::default();
+        let node = format!(
+            "{{\"id\":\"Main.f{rev}\",\"kind\":\"def\",\"module\":\"Main\",\"name\":\"f{rev}\",\"signature\":\"f{rev} :: i64 -> i64\",\"params\":[{{\"name\":\"x\",\"type\":\"i64\",\"conv\":\"copy\"}}],\"result\":\"i64\",\"public\":true,\"export\":false,\"pure\":true,\"doc\":null,\"deprecated\":null,\"origin\":\"project\",\"span\":{{\"path\":\"Main.tz\",\"start\":0,\"end\":1,\"line\":1,\"column\":1}}}}\n"
+        );
+        let fact = format!(
+            "{{\"id\":\"Main.f{rev}\",\"effects\":[],\"effect_sites\":[],\"effects_complete\":true,\"copy_sites\":[],\"alloc_sites\":[],\"alloc_complete\":true,\"trap_sites\":[],\"ownership\":[],\"recursion\":\"none\",\"loops\":[],\"specializations\":0,\"parallel\":[],\"truncated\":{{}}}}\n"
+        );
+        files.put("nodes.jsonl", node.into_bytes());
+        files.put("edges.jsonl", Vec::new());
+        files.put("tests.jsonl", Vec::new());
+        files.put("diag.jsonl", Vec::new());
+        files.put("facts/Main.jsonl", fact.into_bytes());
+        // Vary the set of auxiliary files across revisions to exercise additions and deletions.
+        if rev % 2 == 0 {
+            files.put(
+                format!("brief/L2/Main.even{}.md", rev % 4),
+                format!("# rev {rev}\n").into_bytes(),
+            );
+        } else {
+            files.put(
+                format!("brief/L2/Main.odd{}.md", rev % 4),
+                format!("# rev {rev}\n").into_bytes(),
+            );
+        }
+        let digests: BTreeMap<String, String> = files
+            .0
+            .iter()
+            .map(|(path, bytes)| (path.clone(), kg::input::digest(bytes)))
+            .collect();
+        let manifest = Manifest {
+            schema: SCHEMA.into(),
+            compiler: compiler(),
+            edition: "2028".into(),
+            project: "stress".into(),
+            version: None,
+            complete: true,
+            source_hash: format!("{rev:064x}"),
+            counts: vec![
+                ("modules".into(), 1),
+                ("nodes".into(), 1),
+                ("errors".into(), 0),
+                ("warnings".into(), 0),
+            ],
+            modules: vec![ModuleEntry {
+                name: "Main".into(),
+                key: "Main".into(),
+                origin: "project".into(),
+                path: "Main.tz".into(),
+                source: format!("{rev:064x}"),
+            }],
+            files: digests,
+        };
+        files.put(MANIFEST, manifest.render().into_bytes());
+        files
+    };
+
+    publish(&dir, &make_revision(0), "stamp-stress").unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+
+    std::thread::scope(|scope| {
+        let mut writers = Vec::new();
+        for tid in 0..6 {
+            let dir = &dir;
+            let make_revision = &make_revision;
+            writers.push(scope.spawn(move || {
+                for step in 0..10 {
+                    let rev = tid * 100 + step + 1;
+                    let files = make_revision(rev);
+                    publish(dir, &files, "stamp-stress")
+                        .unwrap_or_else(|err| panic!("writer {tid} step {step} failed: {err:?}"));
+                }
+            }));
+        }
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let dir = &dir;
+            let done = Arc::clone(&done);
+            readers.push(scope.spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    match KgData::open(dir) {
+                        Ok(data) => {
+                            let _ = data.read_all();
+                        }
+                        Err(Freshness::Replaced | Freshness::Missing | Freshness::Broken(_)) => {}
+                        Err(other) => {
+                            panic!("unexpected reader error under concurrent publish: {other:?}")
+                        }
+                    }
+                }
+            }));
+        }
+        let writer_results: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
+        done.store(true, Ordering::Release);
+        let reader_results: Vec<_> = readers.into_iter().map(|reader| reader.join()).collect();
+        for result in writer_results {
+            if let Err(payload) = result {
+                std::panic::resume_unwind(payload);
+            }
+        }
+        for result in reader_results {
+            if let Err(payload) = result {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    });
+
+    let final_data = KgData::open(&dir).expect("final KG must be openable");
+    final_data
+        .read_all()
+        .expect("final KG must verify all listed files");
+    let marker = std::fs::read_to_string(dir.join(MARKER)).unwrap();
+    assert!(marker.starts_with("generated by tsuzuri kg\n"));
+    assert!(
+        !marker.contains("state updating"),
+        "final marker left in updating state: {marker}"
+    );
+    let parent_leftovers: Vec<_> = std::fs::read_dir(&scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".tsuzuri-"))
+        .collect();
+    assert!(parent_leftovers.is_empty(), "{parent_leftovers:?}");
+    let dir_leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".tsuzuri-tmp-"))
+        .collect();
+    assert!(dir_leftovers.is_empty(), "{dir_leftovers:?}");
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[cfg(unix)]
+#[test]
+fn pb35_in_place_publish_refuses_symlinked_facts_directory_and_falls_back_cleanly() {
+    use std::collections::BTreeMap;
+    use tsuzuri::kg::manifest::{Manifest, SCHEMA, compiler};
+    use tsuzuri::kg::write::{Files, MANIFEST, publish};
+
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "kg-publish-symlink-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let outside = scratch.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let sentinel = outside.join("Old.jsonl");
+    std::fs::write(&sentinel, "do-not-touch").unwrap();
+
+    let make_files = |fact_path: &str, body: &str| -> Files {
+        let mut files = Files::default();
+        files.put("nodes.jsonl", Vec::new());
+        files.put("edges.jsonl", Vec::new());
+        files.put("tests.jsonl", Vec::new());
+        files.put("diag.jsonl", Vec::new());
+        files.put(fact_path, body.as_bytes().to_vec());
+        let digests: BTreeMap<String, String> = files
+            .0
+            .iter()
+            .map(|(path, bytes)| (path.clone(), kg::input::digest(bytes)))
+            .collect();
+        let manifest = Manifest {
+            schema: SCHEMA.into(),
+            compiler: compiler(),
+            edition: "2028".into(),
+            project: "symlink-test".into(),
+            version: None,
+            complete: true,
+            source_hash: kg::input::digest(body.as_bytes()),
+            counts: Vec::new(),
+            modules: Vec::new(),
+            files: digests,
+        };
+        files.put(MANIFEST, manifest.render().into_bytes());
+        files
+    };
+
+    let dir = scratch.join("kg");
+    let v1 = make_files("facts/Old.jsonl", "{\"id\":\"v1\"}\n");
+    let v2 = make_files("facts/New.jsonl", "{\"id\":\"v2\"}\n");
+    publish(&dir, &v1, "stamp-symlink").unwrap();
+
+    let facts_dir = dir.join("facts");
+    assert!(facts_dir.is_dir());
+    std::fs::remove_dir_all(&facts_dir).unwrap();
+    std::os::unix::fs::symlink(&outside, &facts_dir).unwrap();
+
+    // Incremental publish must detect the symlinked `facts/` directory, refuse to delete
+    // `outside/Old.jsonl` or write `outside/New.jsonl`, and fall back to atomic staged swap.
+    publish(&dir, &v2, "stamp-symlink").unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "do-not-touch");
+    assert!(
+        !outside.join("New.jsonl").exists(),
+        "must not write through symlinked facts/ outside KG"
+    );
+    let facts_meta = std::fs::symlink_metadata(&facts_dir).unwrap();
+    assert!(facts_meta.is_dir() && !facts_meta.file_type().is_symlink());
+    assert!(facts_dir.join("New.jsonl").is_file());
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

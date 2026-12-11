@@ -1707,14 +1707,7 @@ impl Project {
         contracts: ContractMode,
     ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
         let reduction = capture.reduction;
-        let result =
-            self.analyze_cached_core(cache, kind, Some(&mut *capture), contracts, reduction);
-        let inputs = self.inputs();
-        let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
-        if let Some(index) = capture.semantic.as_mut() {
-            index.retain_spelled(&texts);
-        }
-        result
+        self.analyze_cached_core(cache, kind, Some(&mut *capture), contracts, reduction)
     }
 
     pub(in crate::driver) fn analyze_cached_core(

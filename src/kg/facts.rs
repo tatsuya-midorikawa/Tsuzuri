@@ -466,6 +466,7 @@ pub(crate) fn collect(
     capture: &Capture,
     table: &SpanTable,
     dep_seed_nodes: Option<&BTreeSet<String>>,
+    keep_parts: bool,
 ) -> (BTreeMap<String, FactsRow>, [u64; 2], CollectedFacts) {
     let types = module.types();
     let count = module.functions.len();
@@ -507,27 +508,33 @@ pub(crate) fn collect(
         }
         *slot = Some((node_id, sig_key, is_mono));
     }
+    drop(seen_mono_keys);
     let fn_owners: Vec<Option<usize>> = (0..count).map(|i| owner_instance(module, i)).collect();
-    let sig_strings: Vec<String> = (0..count)
-        .map(|i| {
-            fn_owners[i]
-                .and_then(|at| owner_keys[at].as_ref())
-                .map(|(_, sig, _)| sig.clone())
-                .unwrap_or_else(|| {
-                    signature_key(&module.functions[i].signature, &types, &capture.module_ids)
-                })
-        })
-        .collect();
-    let tie_keys: Vec<(&str, &str)> = (0..count)
-        .map(|i| (names[i].as_deref().unwrap_or(""), sig_strings[i].as_str()))
-        .collect();
     let mut budget = VIEW_NODES;
-    let mut drops = BTreeMap::new();
-    let scans: Vec<_> = (0..count)
-        .map(|function| effects::scan(module, function, FUNCTION_NODES, &mut budget, &mut drops))
-        .collect();
-    let truncated_scans: Vec<bool> = scans.iter().map(|scan| scan.truncated).collect();
-    let summary = effects::summarize(&scans, &names, &tie_keys);
+    let (truncated_scans, summary) = {
+        let sig_strings: Vec<String> = (0..count)
+            .map(|i| {
+                fn_owners[i]
+                    .and_then(|at| owner_keys[at].as_ref())
+                    .map(|(_, sig, _)| sig.clone())
+                    .unwrap_or_else(|| {
+                        signature_key(&module.functions[i].signature, &types, &capture.module_ids)
+                    })
+            })
+            .collect();
+        let tie_keys: Vec<(&str, &str)> = (0..count)
+            .map(|i| (names[i].as_deref().unwrap_or(""), sig_strings[i].as_str()))
+            .collect();
+        let mut drops = BTreeMap::new();
+        let scans: Vec<_> = (0..count)
+            .map(|function| {
+                effects::scan(module, function, FUNCTION_NODES, &mut budget, &mut drops)
+            })
+            .collect();
+        let truncated_scans: Vec<bool> = scans.iter().map(|scan| scan.truncated).collect();
+        let summary = effects::summarize(&scans, &names, &tie_keys);
+        (truncated_scans, summary)
+    };
     let mut site_budget = VIEW_NODES;
     let per_fn_sites: Vec<_> = (0..count)
         .map(|function| {
@@ -663,7 +670,32 @@ pub(crate) fn collect(
             }
             map
         };
-    let instances = gather_instances(None);
+    let mut instances = gather_instances(None);
+    let (dep_only_instances, dep_reachable_fns) = match dep_seed_nodes {
+        Some(seed_nodes) => {
+            let seeds: Vec<usize> = (0..count)
+                .filter(|&at| {
+                    owner_keys[at]
+                        .as_ref()
+                        .is_some_and(|(node_id, _, is_mono)| {
+                            !*is_mono && seed_nodes.contains(node_id)
+                        })
+                })
+                .collect();
+            let mask = dependency_reachable(module, &seeds);
+            let sub = gather_instances(Some(&mask));
+            (Some(sub), Some(mask))
+        }
+        None => (None, None),
+    };
+    drop(per_fn_parallel);
+    drop(per_fn_copies);
+    drop(per_fn_sites);
+    drop(summary);
+    drop(truncated_scans);
+    drop(fn_owners);
+    drop(owner_keys);
+    drop(names);
     let mut decls = BTreeMap::new();
     let mut rows = BTreeMap::new();
     for node in &capture.nodes {
@@ -704,27 +736,16 @@ pub(crate) fn collect(
             loops,
             truncated: capture.truncated.contains(&node.id),
         };
-        let row = row_from_parts(&node.id, &decl, instances.get(&node.id));
-        decls.insert(node.id.clone(), decl);
+        let row = if keep_parts {
+            let row = row_from_parts(&node.id, &decl, instances.get(&node.id));
+            decls.insert(node.id.clone(), decl);
+            row
+        } else {
+            let owned_instances = instances.remove(&node.id);
+            row_from_parts(&node.id, &decl, owned_instances.as_ref())
+        };
         rows.insert(node.id.clone(), row);
     }
-    let (dep_only_instances, dep_reachable_fns) = match dep_seed_nodes {
-        Some(seed_nodes) => {
-            let seeds: Vec<usize> = (0..count)
-                .filter(|&at| {
-                    owner_keys[at]
-                        .as_ref()
-                        .is_some_and(|(node_id, _, is_mono)| {
-                            !*is_mono && seed_nodes.contains(node_id)
-                        })
-                })
-                .collect();
-            let mask = dependency_reachable(module, &seeds);
-            let sub = gather_instances(Some(&mask));
-            (Some(sub), Some(mask))
-        }
-        None => (None, None),
-    };
     let scanned = [VIEW_NODES - budget, VIEW_NODES - site_budget];
     (
         rows,

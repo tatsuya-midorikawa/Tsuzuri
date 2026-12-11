@@ -808,19 +808,14 @@ pub(crate) fn analyze_inputs_captured(
     capture: &mut check::kg_capture::Capture,
     parallelism: parallel::Parallelism,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
-    let checked = analyze_inputs_core(
+    analyze_inputs_core(
         inputs,
         None,
         None,
         parallelism,
         Some(&mut *capture),
         check::contracts::ContractMode::Check,
-    );
-    let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
-    if let Some(index) = capture.semantic.as_mut() {
-        index.retain_spelled(&texts);
-    }
-    checked
+    )
 }
 
 /// `analyze_inputs_with` without the hints of the failed analysis, doing what `editor` asks

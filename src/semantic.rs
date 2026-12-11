@@ -1377,6 +1377,343 @@ pub(super) fn collect(
     index
 }
 
+/// Extracts `uses_type` entries from an already-built `SemanticIndex` without cloning the index
+/// (PB35).
+pub(super) fn type_uses_from_index(index: &SemanticIndex) -> Vec<kg_capture::TypeUse> {
+    index
+        .references
+        .iter()
+        .filter(|reference| reference.role == Role::Read)
+        .filter_map(|reference| {
+            let definition = &index.definitions[reference.definition];
+            matches!(
+                definition.kind,
+                SymbolKind::Record | SymbolKind::Union | SymbolKind::Class
+            )
+            .then(|| kg_capture::TypeUse {
+                span: reference.span,
+                module: definition.module.clone(),
+                name: definition.name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Lightweight equivalent of [`collect`] when only KG `uses_type` edges are needed (PB35):
+/// skips hover entries, document symbols, docs, scopes, and full expression walks.
+pub(super) fn collect_type_uses(
+    modules: &[ModuleInput<'_>],
+    functions: &[CheckedFunction],
+    name_uses: &[Vec<(Span, NameTarget)>],
+    names: &Names,
+    types: TypeContext<'_>,
+) -> Vec<kg_capture::TypeUse> {
+    let record_ids: BTreeMap<&str, usize> = types
+        .records
+        .iter()
+        .enumerate()
+        .map(|(id, record)| (record.name.as_str(), id))
+        .collect();
+    let union_ids: BTreeMap<&str, usize> = types
+        .unions
+        .iter()
+        .enumerate()
+        .map(|(id, union)| (union.name.as_str(), id))
+        .collect();
+    let mut defs: Vec<(String, String)> = Vec::new();
+    let mut record_defs: Vec<Option<usize>> = vec![None; types.records.len()];
+    let mut union_defs: Vec<Option<usize>> = vec![None; types.unions.len()];
+    let mut handle_defs: BTreeMap<String, usize> = BTreeMap::new();
+    for module in modules {
+        let program = module.program;
+        let name = module.name;
+        for record in &program.records {
+            if record.name.provenance == Provenance::Generated {
+                continue;
+            }
+            let def = defs.len();
+            defs.push((name.to_owned(), record.name.text.clone()));
+            let qualified = format!("{name}.{}", record.name.text);
+            if let Some(&id) = record_ids.get(qualified.as_str()) {
+                record_defs[id] = Some(def);
+            }
+            if record.soa.is_some()
+                && let Some(&soa_id) =
+                    record_ids.get(format!("{name}.{}Soa", record.name.text).as_str())
+            {
+                record_defs[soa_id] = Some(def);
+            }
+        }
+        for union in &program.unions {
+            if union.name.provenance == Provenance::Generated {
+                continue;
+            }
+            let def = defs.len();
+            defs.push((name.to_owned(), union.name.text.clone()));
+            let qualified = format!("{name}.{}", union.name.text);
+            if let Some(&id) = union_ids.get(qualified.as_str()) {
+                union_defs[id] = Some(def);
+            }
+        }
+        for handle in &program.extern_types {
+            let def = defs.len();
+            defs.push((name.to_owned(), handle.name.text.clone()));
+            handle_defs.insert(format!("{name}.{}", handle.name.text), def);
+        }
+        for class in &program.extern_classes {
+            let def = defs.len();
+            defs.push((name.to_owned(), class.name.text.clone()));
+            handle_defs.insert(format!("{name}.{}", class.name.text), def);
+        }
+        for protocol in &program.extern_protocols {
+            let def = defs.len();
+            defs.push((name.to_owned(), protocol.name.text.clone()));
+            handle_defs.insert(format!("{name}.{}", protocol.name.text), def);
+        }
+        for iface in &program.extern_interfaces {
+            let def = defs.len();
+            defs.push((name.to_owned(), iface.name.text.clone()));
+            handle_defs.insert(format!("{name}.{}", iface.name.text), def);
+        }
+    }
+
+    struct TypeDefLinks<'a> {
+        records: &'a [Option<usize>],
+        unions: &'a [Option<usize>],
+        handles: &'a BTreeMap<String, usize>,
+    }
+
+    fn walk_type_expr(
+        out: &mut Vec<(Span, usize)>,
+        expression: &TypeExpr,
+        module: &str,
+        names: &Names,
+        types: &TypeContext<'_>,
+        links: &TypeDefLinks<'_>,
+    ) {
+        if let Ok(ty) = resolve_type(expression, module, names) {
+            let head = match &expression.kind {
+                TypeExprKind::Named(text) => Some((text.as_str(), expression.span)),
+                TypeExprKind::Apply(head, _) => Some((head.text.as_str(), head.span)),
+                _ => None,
+            };
+            if let Some((text, span)) = head {
+                let target = match &ty {
+                    Type::Record(id, _) => {
+                        Some((links.records[*id], types.records[*id].name.as_str()))
+                    }
+                    Type::Union(id, _) => {
+                        Some((links.unions[*id], types.unions[*id].name.as_str()))
+                    }
+                    Type::Handle(name, _) => {
+                        Some((links.handles.get(name.as_ref()).copied(), name.as_ref()))
+                    }
+                    _ => None,
+                };
+                if let Some((Some(def), full_name)) = target {
+                    let last = text.rsplit(['.', ':']).next().unwrap_or(text);
+                    if full_name.rsplit('.').next() == Some(last) {
+                        let start = span.end.saturating_sub(last.len());
+                        out.push((Span { start, ..span }, def));
+                    }
+                }
+            }
+        }
+        let mut recurse =
+            |inner: &TypeExpr| walk_type_expr(out, inner, module, names, types, links);
+        match &expression.kind {
+            TypeExprKind::Apply(head, arguments) => {
+                if crate::numeric::fixed_point_bits(&head.text).is_none() {
+                    arguments.iter().for_each(&mut recurse);
+                }
+            }
+            TypeExprKind::Regions(inner, _)
+            | TypeExprKind::Own(inner)
+            | TypeExprKind::Mut(inner)
+            | TypeExprKind::Pure(inner)
+            | TypeExprKind::Quantified(_, inner)
+            | TypeExprKind::Reference(inner, _)
+            | TypeExprKind::Array(inner)
+            | TypeExprKind::ArrayView(inner)
+            | TypeExprKind::List(inner) => recurse(inner),
+            TypeExprKind::FixedArray(element, _) => recurse(element),
+            TypeExprKind::Tuple(elements) => elements.iter().for_each(&mut recurse),
+            TypeExprKind::AnonymousUnion(elements) => elements.iter().for_each(&mut recurse),
+            TypeExprKind::Function(parameters, result) => {
+                parameters.iter().for_each(&mut recurse);
+                recurse(result);
+            }
+            _ => {}
+        }
+    }
+
+    let links = TypeDefLinks {
+        records: &record_defs,
+        unions: &union_defs,
+        handles: &handle_defs,
+    };
+    let mut raw: Vec<(Span, usize)> = Vec::new();
+    for module in modules {
+        let program = module.program;
+        let mut visit_ty =
+            |ty: &TypeExpr| walk_type_expr(&mut raw, ty, module.name, names, &types, &links);
+        for external in &program.externs {
+            for ty in external.parameters.iter().chain([&external.result]) {
+                visit_ty(ty);
+            }
+        }
+        for record in &program.records {
+            for field in &record.fields {
+                if !matches!(field.ty.kind, TypeExprKind::Length(_)) {
+                    visit_ty(&field.ty);
+                }
+            }
+        }
+        for union in &program.unions {
+            if union.name.provenance == Provenance::Generated {
+                continue;
+            }
+            for case in &union.cases {
+                if let Some(ty) = &case.payload {
+                    visit_ty(ty);
+                }
+            }
+        }
+        for class in &program.extern_classes {
+            for proto in &class.protocols {
+                visit_ty(proto);
+            }
+        }
+        for iface in &program.extern_interfaces {
+            visit_ty(&iface.base);
+            for method in &iface.methods {
+                for ty in method.parameters.iter().chain([&method.result]) {
+                    visit_ty(ty);
+                }
+            }
+        }
+        for protocol in &program.extern_protocols {
+            for base in &protocol.bases {
+                visit_ty(base);
+            }
+        }
+        for alias in &program.type_aliases {
+            visit_ty(&alias.target);
+        }
+        for constant in &program.constants {
+            visit_ty(&constant.ty);
+        }
+        for declaration in &program.functions {
+            for parameter in &declaration.parameters {
+                visit_ty(&parameter.ty);
+            }
+            visit_ty(&declaration.result);
+        }
+        for class in &program.classes {
+            for method in &class.methods {
+                for ty in method.parameters.iter().chain([&method.result]) {
+                    visit_ty(ty);
+                }
+            }
+        }
+        for instance in &program.instances {
+            visit_ty(&instance.ty);
+        }
+    }
+    for module in modules
+        .iter()
+        .filter(|module| module.origin == ModuleOrigin::User)
+    {
+        let program = module.program;
+        let bodies = program
+            .functions
+            .iter()
+            .flat_map(|function| {
+                std::iter::once(&function.body)
+                    .chain(function.contracts.iter().map(|clause| &clause.condition))
+            })
+            .chain(
+                program
+                    .classes
+                    .iter()
+                    .flat_map(|class| &class.defaults)
+                    .chain(
+                        program
+                            .instances
+                            .iter()
+                            .flat_map(|instance| &instance.methods),
+                    )
+                    .map(|method| &method.body),
+            )
+            .chain(program.constants.iter().map(|constant| &constant.value))
+            .chain(program.tests.iter().map(|test| &test.body))
+            .chain(program.benches.iter().map(|bench| &bench.body))
+            .chain(program.entry.as_ref());
+        for body in bodies {
+            body.visit(&mut |expression| {
+                let mut visit_ty = |ty: &TypeExpr| {
+                    walk_type_expr(&mut raw, ty, module.name, names, &types, &links)
+                };
+                match &expression.kind {
+                    ExprKind::Block { bindings, .. } => {
+                        for binding in bindings {
+                            if let Some(ann) = &binding.annotation {
+                                visit_ty(ann);
+                            }
+                        }
+                    }
+                    ExprKind::ArenaCyclic(cyclic) => {
+                        for (_, ann, _) in &cyclic.bindings {
+                            if let Some(ann) = ann {
+                                visit_ty(ann);
+                            }
+                        }
+                    }
+                    ExprKind::Cast(_, ty) => visit_ty(ty),
+                    ExprKind::NewArray(ty, ..) | ExprKind::NewList(ty, ..) => visit_ty(ty),
+                    _ => {}
+                }
+                let mut tested = Vec::new();
+                type_tests(expression, &mut tested);
+                for ty in tested {
+                    visit_ty(ty);
+                }
+            });
+        }
+    }
+    let std_only = modules
+        .iter()
+        .all(|module| module.origin == ModuleOrigin::Std);
+    for (position, _) in functions.iter().enumerate().filter(|(_, function)| {
+        (std_only || function.origin.module == ModuleOrigin::User)
+            && !function.name.starts_with("$soa$")
+    }) {
+        let uses = name_uses.get(position).map_or(&[][..], Vec::as_slice);
+        for &(span, ref target) in uses {
+            let def = match *target {
+                NameTarget::Record(id) => record_defs[id],
+                NameTarget::Union(id) => union_defs[id],
+                _ => None,
+            };
+            if let Some(def) = def {
+                raw.push((span, def));
+            }
+        }
+    }
+    raw.sort_by_key(|(span, _)| (span.source, span.start, span.end));
+    raw.dedup_by_key(|(span, _)| (span.source, span.start, span.end));
+    raw.into_iter()
+        .map(|(span, def)| {
+            let (module, name) = &defs[def];
+            kg_capture::TypeUse {
+                span,
+                module: module.clone(),
+                name: name.clone(),
+            }
+        })
+        .collect()
+}
+
 /// The name that an `@ensures` line gives the result (A21), with the line's condition, where it
 /// is seen.
 type ResultName<'a> = (&'a Ident, Span);
