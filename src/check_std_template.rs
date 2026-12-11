@@ -324,6 +324,7 @@ impl StdRemap {
             NameTarget::Field(rec_id, _, _) => *rec_id = self.records[*rec_id],
             NameTarget::Case(union_id, _) => *union_id = self.unions[*union_id],
             NameTarget::ElidedExpr(expr) => self.remap_expr(expr),
+            NameTarget::PipeTopic { ty, .. } => self.remap_type(ty),
             NameTarget::Local(_) | NameTarget::Builtin(_) => {}
         }
     }

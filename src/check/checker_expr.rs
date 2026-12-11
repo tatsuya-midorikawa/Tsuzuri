@@ -9312,34 +9312,29 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A58 (D4): resolves open inference types and rewrites spans for one occurrence of `$` so
-    /// inner nodes get a zero-length span at `dollar_span.start` and only the outermost node carries
-    /// `dollar_span`.
+    /// A58 (D4) / GA07: resolves open inference types and gives every node in one occurrence of
+    /// `$` the span `dollar_span`, so ownership diagnostics and `value borrowed here` notes on
+    /// inner dereference operands and `Rc.get`/`Arc.get` borrows carry `$`'s 1-character span.
     fn instantiate_pipe_topic(&mut self, mut place: TypedExpr, dollar_span: Span) -> TypedExpr {
-        let zero_span = Span {
-            start: dollar_span.start,
-            end: dollar_span.start,
-            source: dollar_span.source,
-        };
-        self.rewrite_pipe_topic_tree(&mut place, dollar_span, zero_span);
+        self.rewrite_pipe_topic_tree(&mut place, dollar_span);
         place
     }
 
-    fn rewrite_pipe_topic_tree(&mut self, expr: &mut TypedExpr, span: Span, inner_span: Span) {
+    fn rewrite_pipe_topic_tree(&mut self, expr: &mut TypedExpr, dollar_span: Span) {
         expr.ty = self.inference.resolve(&expr.ty);
-        expr.span = span;
+        expr.span = dollar_span;
         match &mut expr.kind {
             TypedExprKind::Local(_) => {}
             TypedExprKind::Field(inner, _)
             | TypedExprKind::Dereference(inner)
             | TypedExprKind::Borrow(inner, _)
             | TypedExprKind::UnionPayload { value: inner, .. } => {
-                self.rewrite_pipe_topic_tree(inner, inner_span, inner_span);
+                self.rewrite_pipe_topic_tree(inner, dollar_span);
             }
             TypedExprKind::Call(callee, args) => {
-                self.rewrite_pipe_topic_tree(callee, inner_span, inner_span);
+                self.rewrite_pipe_topic_tree(callee, dollar_span);
                 for arg in args {
-                    self.rewrite_pipe_topic_tree(arg, inner_span, inner_span);
+                    self.rewrite_pipe_topic_tree(arg, dollar_span);
                 }
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
@@ -9348,6 +9343,29 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => unreachable!("pipe topic place contains only local/field/payload/deref/rc-get"),
+        }
+    }
+
+    fn pipe_topic_root_local(expr: &TypedExpr) -> Option<usize> {
+        let mut node = expr;
+        loop {
+            node = match &node.kind {
+                TypedExprKind::Local(id) => return Some(*id),
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::UnionPayload { value: inner, .. } => inner,
+                TypedExprKind::Call(callee, args)
+                    if args.len() == 1
+                        && matches!(
+                            callee.kind,
+                            TypedExprKind::Function(FunctionRef::Builtin(_))
+                        ) =>
+                {
+                    &args[0]
+                }
+                _ => return None,
+            };
         }
     }
 
@@ -14461,7 +14479,24 @@ impl<'a> Checker<'a> {
         if name.text == crate::parser::PIPE_TOPIC {
             return match self.pipe_topics.last() {
                 Some(Some(place)) => {
-                    let resolved = self.instantiate_pipe_topic(place.clone(), name.span);
+                    let place = place.clone();
+                    let omitted = name.span == place.span;
+                    let single_local = matches!(place.kind, TypedExprKind::Local(_));
+                    let root = Self::pipe_topic_root_local(&place);
+                    let resolved = self.instantiate_pipe_topic(place, name.span);
+                    if self.indexing
+                        && !omitted
+                        && let Some(root) = root
+                    {
+                        self.name_uses.push((
+                            name.span,
+                            NameTarget::PipeTopic {
+                                ty: resolved.ty.clone(),
+                                root,
+                                single_local,
+                            },
+                        ));
+                    }
                     Ok((resolved.kind, resolved.ty))
                 }
                 Some(None) => {

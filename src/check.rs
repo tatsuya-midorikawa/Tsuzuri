@@ -12381,6 +12381,13 @@ pub(crate) enum NameTarget {
     Local(usize),
     /// An elided pipe-topic place expression (`lhs |> rhs`, A58/A59/GA02) preserved for semantic indexing.
     ElidedExpr(Box<TypedExpr>),
+    /// A written `$` occurrence in a place stage (A58/GA06/GA07): carries `$`'s own type and the
+    /// root variable of the place so semantic indexing does not depend on zero-length inner spans.
+    PipeTopic {
+        ty: Type,
+        root: usize,
+        single_local: bool,
+    },
     Builtin(Builtin),
 }
 

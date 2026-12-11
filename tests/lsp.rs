@@ -4857,3 +4857,149 @@ def run :: i64 =
         );
     }
 }
+
+/// GA07: inner nodes of a place-stage `$` copy carry `$`'s 1-character span so LSP diagnostics
+/// report non-empty ranges on `$` and `E1014` on `Rc`/`Arc` includes `value borrowed here` at `$`,
+/// while hover on `$` continues to show `$`'s own type rather than an inner local or dereference.
+#[test]
+fn ga07_pipe_topic_copy_lsp_diagnostic_ranges_and_hover() {
+    use serde_json::json;
+
+    let common = "\
+record Bag { label: string, count: i64 }
+record Holder {r} { inner: ref {r} Bag, name: string }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def first :: ref string -> ref string = \\text -> text
+def consume_holder {r} :: own Holder {r} -> i64 = \\h -> h.name.length
+def consume_rc :: own Rc<Bag> -> i64 = \\b -> b.count
+";
+
+    let published_for = |source: &str| {
+        let (messages, _) = session(&[("Main.tz", source)], "utf-16", |uri| {
+            vec![
+                json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": uri("Main.tz")}, "position": {"line": 0, "character": 0}}}),
+            ]
+        });
+        messages
+            .iter()
+            .rfind(|message| message["method"] == "textDocument/publishDiagnostics")
+            .unwrap()["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+
+    // Program A: E1012 and E1013 both span the 1-character `$`.
+    let prog_a = format!(
+        "{common}def f :: i64 =\n\
+         \x20   let bag = Bag {{ label: \"ab\", count: 1 }}\n\
+         \x20   let h = Holder {{ inner: ref bag, name: \"n\" + \"m\" }}\n\
+         \x20   let k = consume_holder h\n\
+         \x20   k + (h.inner.label |> pad $ 1)\n"
+    );
+    let pos_a = position(&prog_a, "$ 1", "utf-16");
+    let expected_a = range(
+        pos_a["line"].as_u64().unwrap() as usize,
+        pos_a["character"].as_u64().unwrap() as usize,
+        pos_a["character"].as_u64().unwrap() as usize + 1,
+    );
+    let diags_a = published_for(&prog_a);
+    assert!(diags_a.iter().any(|d| d["code"] == "E1012"), "{diags_a:?}");
+    assert!(diags_a.iter().any(|d| d["code"] == "E1013"), "{diags_a:?}");
+    for d in &diags_a {
+        assert_eq!(d["range"], expected_a, "program A diag: {d}");
+    }
+
+    // Program B: E1012 on `rc.label |> pad $ 1` spans the 1-character `$`.
+    let prog_b = format!(
+        "{common}def f :: i64 =\n\
+         \x20   let rc = Rc.new (Bag {{ label: \"ab\", count: 1 }})\n\
+         \x20   let n = consume_rc rc\n\
+         \x20   n + (rc.label |> pad $ 1)\n"
+    );
+    let pos_b = position(&prog_b, "$ 1", "utf-16");
+    let expected_b = range(
+        pos_b["line"].as_u64().unwrap() as usize,
+        pos_b["character"].as_u64().unwrap() as usize,
+        pos_b["character"].as_u64().unwrap() as usize + 1,
+    );
+    let diags_b = published_for(&prog_b);
+    let e1012_b = diags_b
+        .iter()
+        .find(|d| d["code"] == "E1012")
+        .unwrap_or_else(|| panic!("program B: {diags_b:?}"));
+    assert_eq!(e1012_b["range"], expected_b, "program B diag: {e1012_b}");
+
+    // Program C: E1014 publishes `value borrowed here` pointing at the 1-character `$`.
+    let prog_c = format!(
+        "{common}def f :: i64 =\n\
+         \x20   let rc = Rc.new (Bag {{ label: \"ab\", count: 1 }})\n\
+         \x20   let r = rc.label |> first $\n\
+         \x20   let n = consume_rc rc\n\
+         \x20   r.length + n\n"
+    );
+    let pos_c = position(&prog_c, "$\n", "utf-16");
+    let expected_c = range(
+        pos_c["line"].as_u64().unwrap() as usize,
+        pos_c["character"].as_u64().unwrap() as usize,
+        pos_c["character"].as_u64().unwrap() as usize + 1,
+    );
+    let diags_c = published_for(&prog_c);
+    let e1014_c = diags_c
+        .iter()
+        .find(|d| d["code"] == "E1014")
+        .unwrap_or_else(|| panic!("program C: {diags_c:?}"));
+    let related = e1014_c["relatedInformation"].as_array().unwrap();
+    let borrowed = related
+        .iter()
+        .find(|info| info["message"] == "value borrowed here")
+        .unwrap_or_else(|| panic!("program C missing borrowed note: {e1014_c}"));
+    assert_eq!(borrowed["location"]["range"], expected_c);
+
+    // Hover distinguishes `r |> ...` (`ref Bag`, Copy binding stage), `r_mut |> ...` (`ref mut
+    // Bag`, single-local place stage), and `(deref r) |> ...` (`Bag`, dereference place stage)
+    // even though `(deref r) |> ...` carries `$`'s span on both `Dereference` and `Local(r)`.
+    let deref_hover = "\
+record Bag { label: string, count: i64 }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def run :: ref Bag -> i64 = \\r ->
+    let a = r |> pad $.label 1
+    let b = (deref r) |> pad $.label 2
+    let mut own_bag = Bag { label: \"m\", count: 1 }
+    let r_mut = ref mut own_bag
+    let c = r_mut |> pad $.label 3
+    a + b + c
+";
+    let responses = stepwise(&[("Main.tz", deref_hover)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        vec![
+            json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(deref_hover, "$.label 1", "utf-16")}}),
+            json!({"id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(deref_hover, "$.label 2", "utf-16")}}),
+            json!({"id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(deref_hover, "$.label 3", "utf-16")}}),
+        ]
+    });
+    assert!(
+        responses[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("```tsuzuri\nref Main.Bag\n```"),
+        "r |> $: {}",
+        responses[0]
+    );
+    assert!(
+        responses[1]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("```tsuzuri\nMain.Bag\n```"),
+        "(deref r) |> $: {}",
+        responses[1]
+    );
+    assert!(
+        responses[2]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("```tsuzuri\nr_mut: ref mut Main.Bag\n```"),
+        "r_mut |> $: {}",
+        responses[2]
+    );
+}
