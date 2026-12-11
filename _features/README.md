@@ -421,7 +421,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G82 | [`Net.close`・`File.close` が、進行中のシステムコールがある間は、OS の記述子を閉じる前に成功を返す](_completed/G82-close-returns-before-deferred-descriptor-close.md) | P3 | M | G79, G80 | done（2026-12-10。`Net.close` は、進行中のシステムコールと、起床させた `poll` の待機の終了を、P を手放して待ってから記述子を閉じ、OS の結果を返す。`File.close` は通常ファイルだけ待つ（パイプ・FIFO・端末・デバイスは待たない）。即時の経路のロックと時計は 0 回のまま） |
 | G83 | [netpoller を使わない `Net` の待機（`poll`）が、`Net.close` で起床せず、再利用された記述子の番号を待ちうる](_completed/G83-net-poll-fallback-wait-not-woken-by-close.md) | P3 | M | G80, TZ08 | done（2026-12-10。`poll`・`WSAPoll` に回る待機を、項目の待機の一覧と、プロセスに 1 つの通知用の記述子で、`Net.close` から起こす。期限の無い待機も `InvalidInput` で終わる） |
 | G84 | [`tests/net.mjs` の `runtime` のブロックが、Windows の CI で実行されない](_completed/G84-net-runtime-block-not-run-on-windows-ci.md) | P3 | S | G80, PR11 | done（2026-12-10。`vscode.yml` の Windows の 2 つの step が `runtime` を実行する。MSVC と MinGW の実機で、ハーネスとランタイムの変更なしで通過） |
-| G85 | [`tests/windows.rs` の `cross_links_the_os_runtime_with_microsoft_sdk_when_requested` が、Homebrew の clang で `-Wunused-but-set-global` により失敗する](G85-windows-sdk-cross-link-test-unused-global-warning.md) | P3 | S | – | todo |
+| G85 | [`tests/windows.rs` の `cross_links_the_os_runtime_with_microsoft_sdk_when_requested` が、Homebrew の clang で `-Wunused-but-set-global` により失敗する](_completed/G85-windows-sdk-cross-link-test-unused-global-warning.md) | P3 | S | – | done（2026-12-12。`src/runtime/os-windows.h` の未参照グローバル `tz_os_arguments` を削除して `(void)arguments;` に置換し、`runtime.c` インライン展開時の `-Wunused-but-set-global` 失敗を解消） |
 | G86 | [添字の複合代入 `t[k] op= e` が、付け替えできる参照越しのコンテナを、キーの後に読む](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md) | P2 | S | – | done（2026-12-10。キーが場所の参照を付け替えるときだけ、参照の再借用をキーの前に束縛する。同じ補助関数を使う単純代入（要素が `IndexMut`）・`Arena`・Tensor のウィンドウも修正。付け替えの後は、書き込みまで古いコンテナが排他で保持され、その間の直接のアクセスは `E1014`） |
 | G87 | [`tests/net.mjs` の `tzroutine` の `pr26-keepalive` が、CI の linux-x64 で不安定に signal による終了になる](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) | P3 | S | PR26 | todo（2026-12-10: 手順 1 の計装まで。失敗した呼び出し・接続・エラー番号を標準エラーに出す。手順 2・3 は linux-x64 での反復が要る） |
 | G88 | [レコードのフィールドが持つ排他参照の再借用が生きている間に、レコード全体を排他借用できる](_completed/G88-exclusive-reborrow-through-record-field-not-tracked.md) | P1 | M | – | done（2026-12-11。フィールド経由を含む排他参照の再借用生存中に保持場所の競合借用・後続オペランド評価中の競合・フィールド読み取り Drop を伴う上書きを `E1014` として検出。最終使用後は従来どおり受理） |
@@ -440,12 +440,12 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA02 | [パイプトピック `$` の場所の段で、左辺が連鎖のとき、`$` のホバーが根の変数を表示する](_completed/GA02-pipe-topic-place-stage-hover-shows-root-variable.md) | P3 | S | – | done（2026-12-10。A58 の決定 D4 実装で `$` 自身の型ホバー・左辺フィールド型ホバー・ドット補完レシーバ保持を一括解消） |
 | GA03 | [Windows ホストで `tests/bounds_checks.rs` の 2 件が、clang 22 の出力ファイルの改行（CRLF）で失敗する](_completed/GA03-bounds-checks-tests-fail-on-windows-host-crlf.md) | P3 | S | – | done（2026-12-11。`tests/bounds_checks.rs` の `optimized_symbols` と `tests/inline_attributes.rs` の `function_body` の入力で、clang の `-S` の出力ファイルの CRLF を LF に正規化する。照合は LF 前提のまま緩めない。clang 21.1.8・22.1.8 の両方で `bounds_checks` の 22 件が通過） |
 | GA04 | [2 つの検査が、実行のたびに `target/scratch/<名前>-<プロセス ID>` を残す](_completed/GA04-tests-leave-per-process-scratch-directories.md) | P3 | S | – | done（2026-12-11。`a48`・`a52` の作業ディレクトリを固定名化し、`Drop` ガードによる終了時削除を追加） |
-| GA05 | [`\|?>` のペイロードの場所の段で、`$` を通した組み込みの複合代入と `key@[$]` が拒否される](GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md) | P2 | S | – | todo |
+| GA05 | [`\|?>` のペイロードの場所の段で、`$` を通した組み込みの複合代入と `key@[$]` が拒否される](_completed/GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md) | P2 | S | – | done（2026-12-12。`is_simple_compound_place`・`hoist_compound_place`・`is_simple_index_place`・`is_immutable_ref_chain` で不変場所上の `UnionPayload` を受理し、非 `$`／束縛段の生成 IR 不変を確認） |
 | GA06 | [場所の段の `$` からの定義への移動が、場所が単独の局所でないとき、何も返さない](_completed/GA06-pipe-topic-go-to-definition-returns-nothing-for-chain-places.md) | P3 | S | – | done（2026-12-11。検査器が挿入した同じ Span の節と、その下の長さ 0 の Span の節だけをたどって局所に達すると、`$` の定義への移動の行き先を場所の根の変数の宣言にする。`\|?>` のペイロードの場所の段の `$` も同じ規則） |
-| GA07 | [`$` の複製の内側の節の長さ 0 の Span で、診断の範囲が空になり、`value borrowed here` の注記が落ちる](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) | P3 | S | – | todo |
+| GA07 | [`$` の複製の内側の節の長さ 0 の Span で、診断の範囲が空になり、`value borrowed here` の注記が落ちる](_completed/GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md) | P3 | S | – | done（2026-12-12。`rewrite_pipe_topic_tree` で内側ノードにも `$` の Span を付与して診断範囲と `Rc`/`Arc` の `value borrowed here` 注記を復元し、`NameTarget::PipeTopic` でホバー・定義移動・リネーム・補完を保持） |
 | GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](_completed/GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | done（2026-12-11。検査器が被演算子と同じ Span で挿入する `Dereference` と `Rc.get`・`Arc.get` の呼び出しの項目の優先度を下げ、ホバーはその位置に書いた式の型を表示する。`.` の補完の受け手は変えない。現状 (3) は原因が別なので GA10 に分離） |
-| GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | todo |
-| GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | todo |
+| GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](_completed/GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | done（2026-12-12。案 (a) を採用: `Copy` ペイロードのビュー局所を値渡し経路（`owned = true`）へ戻し分岐レス `select` IR を復元。50/50 ランダム `-O3` で native 5.73×・wasm32 7.13× 高速化） |
+| GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](_completed/GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | done（2026-12-12。`src/semantic.rs` で宣言 Span と一致する省略 `$` 使用と同一 Span の合成 `UnionPayload` をホバー項目から除外し、左辺の記述式の型を表示） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -593,8 +593,8 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 |---|---|---|---|---|---|
-| KS01 | [Linux kernel coding style 準拠の公式スタイル規約とシンプル命名原則の文書化](KS01-linux-kernel-coding-style-docs-and-guide.md) | P1 | S | – | todo |
-| KS02 | [`std/` コードベースのスタイル正規化（4スペース統一・`private const` 大文字化・一体記法整理）](KS02-std-formatting-and-style-normalization.md) | P1 | M | (KS01) | todo |
+| KS01 | [Linux kernel coding style 準拠の公式スタイル規約とシンプル命名原則の文書化](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md) | P1 | S | – | done（2026-12-12。`docs/language`・`guide/`・`AGENTS.md`・`README.md`・`GUIDE.md` に公式スタイル規約・命名 2 大原則・`UPPER_SNAKE_CASE` 定数例・標準インデントブロック例を整備） |
+| KS02 | [`std/` コードベースのスタイル正規化（4スペース統一・`private const` 大文字化・一体記法整理）](_completed/KS02-std-formatting-and-style-normalization.md) | P1 | M | (KS01) | done（2026-12-12。公開 API 不変（`api-diff` 0 件）のまま `std/` 81 ファイルを 4 スペース統一、95 件の `private const` を `UPPER_SNAKE_CASE` 化、トップレベル `def`+`fn` 2,958 箇所を一体記法へ統一） |
 | KS03 | [OS・パス・環境・時刻・文字モジュールの関数名シンプル化と重複排除](KS03-std-sys-and-char-simple-names.md) | P1 | M | KS02 | todo |
 | KS04 | [`Maybe` / `Result`・文字列・バイト列・I/O バッファモジュールの関数名シンプル化と重複排除](KS04-std-core-text-and-bytes-simple-names.md) | P1 | L | KS03 | todo |
 | KS05 | [コレクション・数値・FFI モジュールの関数名シンプル化と重複排除](KS05-std-collections-numeric-and-ffi-simple-names.md) | P2 | L | KS04 | todo |
@@ -1607,12 +1607,12 @@ C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの
 
 ## 追加チケット（2026-12-11。Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化：KS01〜KS06）
 
-Linux kernel coding style（v4.10 全20章）との照合調査および「標準ライブラリの関数名を `printf` のように極力シンプル・非説明的にし、`Dir.make` のようにモジュール名と意味が重複しない名称にする」設計決定（HEAD `434b917f`）に基づき、[KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md) を起票した。共通の記録は [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) にあり、標準ライブラリ公開 API の改名は `docs/stability.md` の「既知の例外」として承認済みである。
+Linux kernel coding style（v4.10 全20章）との照合調査および「標準ライブラリの関数名を `printf` のように極力シンプル・非説明的にし、`Dir.make` のようにモジュール名と意味が重複しない名称にする」設計決定（HEAD `434b917f`）に基づき、[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md) を起票した。共通の記録は [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) にあり、標準ライブラリ公開 API の改名は `docs/stability.md` の「既知の例外」として承認済みである。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| 文書 | [KS01](KS01-linux-kernel-coding-style-docs-and-guide.md) | Ch.1 案1（4スペース・ネスト3段以内・`match`/`\|` 同列・1行1文）、Ch.2（80桁基準・文字列非分割）、Ch.3（`def ... = \x ->` 一本化）、Ch.12（`const` は `UPPER_SNAKE_CASE`・整数型名維持）、および命名2大原則を `docs/language.md`・`guide/`・`AGENTS.md`・`README.md` に明文化 | 承認済み（D-70） |
-| 整理 | [KS02](KS02-std-formatting-and-style-normalization.md) | 公開 API 不変のまま、`std/` のタブ 24 ファイル＋混在 1 ファイルを `tsuzuri fmt` で 4 スペース統一し、全 `private const` 78 個の `UPPER_SNAKE_CASE` 化と `def`+`fn` 分離記法の一体記法化を実施 | 承認済み（D-70） |
+| 文書 | [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md) | Ch.1 案1（4スペース・ネスト3段以内・`match`/`\|` 同列・1行1文）、Ch.2（80桁基準・文字列非分割）、Ch.3（`def ... = \x ->` 一本化）、Ch.12（`const` は `UPPER_SNAKE_CASE`・整数型名維持）、および命名2大原則を `docs/language.md`・`guide/`・`AGENTS.md`・`README.md` に明文化 | 実装完了（D-70） |
+| 整理 | [KS02](_completed/KS02-std-formatting-and-style-normalization.md) | 公開 API 不変のまま、`std/` のタブ 24 ファイル＋混在 1 ファイルを `tsuzuri fmt` で 4 スペース統一し、全 `private const` 78 個の `UPPER_SNAKE_CASE` 化と `def`+`fn` 分離記法の一体記法化を実施 | 実装完了（D-70） |
 | API | [KS03](KS03-std-sys-and-char-simple-names.md) | 汎用改名診断 `E1040`（`renamed_std_function`）＋ `tsuzuri fix` を整備し、内部フックなしの 7 モジュール（`Dir.make`/`rm`/`ls`, `File.stat`/`lstat`/`rm`, `Path.base`/`up`/`ext`, `Env.cwd`/`exe`/`os`, `Time.mono`/`unix`/`msleep`, `Char`/`Utf8Char` の `is_alpha` 等 32 関数）をシンプル化 | 承認済み（D-70） |
 | API | [KS04](KS04-std-core-text-and-bytes-simple-names.md) | `Maybe`/`Result`（`or`, `or_fn`, `is_err`, `err`, `map_err`）、`String`/`Utf8String`/`ZString`/`ZUtf8String`（`len`, `of_u16`, `str` 等）、`Bytes`/`SmallBytes`/`ByteWriter`/`BufIo`/`Json` から `_byte`・`_ascii`・`write_`・`_buf` 等の重複と説明語を除去 | 承認済み（D-70） |
 | API | [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md) | コレクション共通語彙（`len`, `cap`, `with_cap`, `grow`, `shrink`, `bsearch`, `rsort`, `all`, `each`, `has`, `*_mut`）への統一と、`PriorityQueue.push`/`pop`、`Fft.fwd`/`inv`、`MatrixView.of`、`TensorCodec`/`TensorIO`（`*_st`, `mmap_*`）、`ObjC`（`pool`, `call`, `load`）の重複解消 | 承認済み（D-70） |

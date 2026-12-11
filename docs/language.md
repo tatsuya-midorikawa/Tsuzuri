@@ -223,7 +223,7 @@ breaking は、公開宣言の削除、シグネチャ（型、制約、region�
 `tsuzuri fmt [--check] <file|directory> [--json]` コマンドは、コードの意味論を一切変更することなく、空白文字とインデントを保守的かつ美しく整えます。
 ディレクトリを指定した場合は、その直下に存在する `.tz`、`.tt`、`.tc` ファイルのみが対象となり、型検査、LLVM、エントリーポイントの解決は不要です。
 4 スペースのインデント、演算子や区切り記号の周囲の空白、コメント外の行末空白の除去、およびファイル末尾の単一改行を適用します。
-行幅に応じた自動改行、宣言の並べ替え、式の構造変更は行いません。明示的な関数呼び出しや添字アクセスと、空白区切りの引数適用の構文的差異は確実に保持されます。
+行幅に応じた自動改行、宣言の並べ替え、式の構造変更は行いません。明示的な関数呼び出しや添字アクセスと、空白区切りの引数適用の構文的差異は確実に保持されます。推奨されるネスト深さ・行幅・記法・命名規約については [コーディングスタイル](#コーディングスタイル) を参照してください。
 コメント本文および文字列リテラルの内容はバイト単位で完全に保持され、先頭 BOM と shebang 行も維持されます。出力される改行コードは、ファイル内の CRLF の出現数が孤立 LF より多ければ CRLF、それ以外は LF に統一されます。
 フォーマット処理の前後で AST の構造を位置情報を除いて厳密に比較検証し、構文の意味論が変化する場合は書き込みを行いません。
 `--check` オプション指定時はファイル書き込みを行わず、差分が検出された場合に終了コード 1 で終了します。通常実行時は変更が必要なファイルのみをアトミックに置換します。
@@ -829,16 +829,16 @@ Tsuzuri 側で COM インターフェースを実装したネイティブオブ�
 
 ### コンパイル時定数
 
-`const Name: Type = expression` は、明示的な具象型注釈を持つ不変のコンパイル時定数を宣言するための構文です。`.tz` および `.tc` のファイル内で宣言可能であり、型クラス定義用の `.tt` 内に記述した場合は `E1018` エラーとなります。
-モジュール内限定の `private const` も宣言可能であり、通常の定数を外部モジュールから参照する場合は `Module.Name` のようにモジュール修飾します。
+`const NAME: Type = expression` は、明示的な具象型注釈を持つ不変のコンパイル時定数を宣言するための構文です。定数名には `UPPER_SNAKE_CASE`（例: `const MAX_SIZE: i64 = 100`）を推奨します（これはコーディング規約上の推奨であり、構文上の大文字強制はありません。`const def` は関数のため `snake_case` を推奨します。詳細は [コーディングスタイル](#コーディングスタイル) 参照）。`.tz` および `.tc` のファイル内で宣言可能であり、型クラス定義用の `.tt` 内に記述した場合は `E1018` エラーとなります。
+モジュール内限定の `private const` も宣言可能であり、通常の定数を外部モジュールから参照する場合は `Module.NAME` のようにモジュール修飾します。
 定数は関数と同一の値名前空間に属するため、同名の関数やローカル変数との衝突は `E1001` エラーとなります。コード内での前方参照（定義より前の位置からの参照）も許可されており、プロジェクト内で未使用の定数であっても厳密に型検査および評価が行われます。
-なお、互換構文として `@literal def Name :: Type = expression`（例: `@literal def PI :: f64 = 3.14`）も同一のコンパイル時定数宣言として機能します。
+なお、互換構文として `@literal def NAME :: Type = expression`（例: `@literal def PI :: f64 = 3.14`）も同一のコンパイル時定数宣言として機能します。
 
 ```text
-const Answer: i64 = Later + 2
-const Later: i64 = 40
-const Greeting: string = "hello"
-const Table: [i64] = [20, 22]
+const ANSWER: i64 = LATER + 2
+const LATER: i64 = 40
+const GREETING: string = "hello"
+const TABLE: [i64] = [20, 22]
 ```
 
 定数の初期化式には、リテラル値（UTF-16／UTF-8 文字列および文字を含む）、配列、タプル、レコード、他の定数への参照とそのフィールド・添字参照、共有スライス読み取り（`ref xs[a..<b]`・`deref (ref xs[a..<b])`・`String.slice`／`String.sub`・`Utf8String.slice`／`Utf8String.sub`）、単項・二項の基本演算子（文字列連結 `+` およびパイプライン演算子 `|>` を含む）、`if` 条件式、数値型キャスト、`FixedArray.init`、`Int` モジュールの純粋関数群（`not` を含む）、`String`／`Utf8String`／`Char`／`Utf8Char` の純粋読み取り・変換関数、`Unicode` モジュールの純粋分類・テーブル参照関数、および `const def` 関数の呼び出し（後述。引数に union の case を書けます）が使用可能です。
@@ -848,8 +848,8 @@ const Table: [i64] = [20, 22]
 decimal 型については、リテラル、符号反転、および同一型間の恒等キャストのみが許可され、四則演算、比較演算、および他形式との相互キャストはコンパイル時評価では拒否されます。
 許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。また、トップレベル `const` の最終型に `Vec<T>` を含めることはできません（`const def` 内で `Vec.to_array` により不変配列 `[T]` へ凍結して返却します）。
 
-定数を値として使う箇所（`let t = Table`、値の引数、`Greeting + Greeting` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `Greeting + Greeting` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
-`String.length (&Greeting)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = Greeting` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
+定数を値として使う箇所（`let t = TABLE`、値の引数、`GREETING + GREETING` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `GREETING + GREETING` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
+`String.length (&GREETING)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = GREETING` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
 
 #### 読み取り専用の静的データ
 
@@ -868,17 +868,16 @@ decimal 型については、リテラル、符号反転、および同一型間
 `const def` は、`const` の初期化式から呼び出せる関数を宣言します。表やテーブルの生成、チェックサム、数列など、ループや再帰が要る計算を、実行時の初期化なしで定数にできます。
 
 ```text
-const def crc_entry :: i32u -> i32u
-fn crc_entry index =
+const def crc_entry :: i32u -> i32u = \index ->
     let mut value = index
     for _ in 1 .. 8 do
         value = if (value & 1) == 1 then (value >>> 1) ^ 0xEDB88320 else value >>> 1
     value
 
-const def crc_table :: [i32u]
-fn crc_table = new [i32u](256, \i -> crc_entry (i as i32u))
+const def crc_table :: [i32u] =
+    new [i32u](256, \i -> crc_entry (i as i32u))
 
-const CrcTable: [i32u] = crc_table()
+const CRC_TABLE: [i32u] = crc_table()
 ```
 
 `const` は `def` のシグネチャだけに付けます。実装側の `fn`・`and`・`let` はシグネチャから引き継ぐので、`const fn`・`const let`・`const and` は `E0002` です。`private const def`、`export const def`（`const export def` は `E0002`）、`const def rec` と `and` による相互再帰（`and` のシグネチャは `const` を引き継ぎます）も書けます。ソース種別の規則は `def` と同じです。`@cpu` と併用はできません。
@@ -927,7 +926,7 @@ const CrcTable: [i32u] = crc_table()
 
 ### 関数の宣言と適用
 
-関数名の命名規則にはスネークケース（`snake_case`）を推奨します。複数の単語で構成される名前は小文字で記述し、`calculate_total` や `distance_of` のようにアンダースコア `_` で区切ります（これはコーディング規約上の推奨事項であり、構文上の強制ではありません）。
+関数名の命名規則には簡潔なスネークケース（`snake_case`）を推奨します。`sum` や `dist` のように短く非説明的な名称を選び、`Module.fn` でモジュール名の意味を繰り返さないことを原則とします（これはコーディング規約上の推奨事項であり、構文上の強制ではありません。詳細は [コーディングスタイル](#コーディングスタイル) 参照）。
 
 ```text
 def add :: i32 -> i32 -> i32 = \x y ->
@@ -985,6 +984,38 @@ Rust 互換の記号記法においても、空白の後に被演算子を隣接
 - **ビルドモードとの協調**: `-O0` や未最適化のデバッグ情報出力（`-g`）、および `--backend fast` では強制インライン展開を抑止または無視し、デバッグ時のステップ実行やビルド速度を損ないません。`@cpu` マルチバージョニング関数に `@inline(always)` を併用した場合は、ディスパッチスタブおよびベースライン版で `alwaysinline` を維持しつつ、拡張命令版（`avx2` 等）を `inlinehint` に留めることで未検証 CPU 上への拡張命令漏出を防止します。
 - **構文・配置検査（`E0002`）**: `@inline` 系属性の重複・矛盾指定（`@inline(always)` と `@inline(never)` の併用など）、`@cold` の重複、不正な引数（`@inline(foo)`・`@cold(1)` など）、ならびにトップレベル `def` 以外（`extern`、`@literal def`、`fn` 実装側、型クラス・インスタンス内メソッド、レコード、式位置など）への指定はすべてコンパイルエラー `E0002` として拒否されます。
 
+### コーディングスタイル
+
+Tsuzuri の公式コーディング規約は、Linux kernel coding style の設計思想（単純明快・浅いネスト・短い関数と短い局所変数・WHAT／WHY を簡潔に述べる先頭コメント・所有権と排他制御の明確な分離）を、Tsuzuri のオフサイド構文と所有権モデルへ適合させたものです。
+**以下の項目は特記のない限りコーディング規約上の推奨事項であり、パーサーや型検査器が構文・型エラーとして強制する規則ではありません。** コンパイラまたは `tsuzuri fmt` が実際に強制する挙動は各項に明示して区別します。
+
+1. **インデントとブロック構造（Ch.1）**:
+   - インデントは **4 スペース** とします（`tsuzuri fmt` は 4 スペースを自動適用します。パーサー自体はハードタブを無条件には拒否しませんが、オフサイド構文解析がバイト単位の列位置を参照するため、ハードタブとスペースを混在させないことが必須です）。
+   - 関数内の制御ネストは **原則 3 段以内** を推奨します。3 段を超える場合は `let!`（`Result`／`Maybe` の早期短絡）、ガード節、または補助関数への分割によって平坦化します（Ch.1・Ch.7）。
+   - `match` と各 `|` アームは同一の列に揃えることを推奨します。
+   - **1 行に複数の文や複数の束縛を書かない** ことを推奨します。
+2. **行の長さと文字列リテラル（Ch.2）**:
+   - 1 行は **80 カラム** を基準とし、カリー化型シグネチャ（`def ... :: ...`）は最大 **100 カラム** を目安とします（推奨。`tsuzuri fmt` は行幅による自動改行を行いません）。長い型制約は次行インデントの `@'a: Trait` 記法で、長い式は行頭 `|>` パイプラインで折り返します。
+   - **エラーメッセージや表示用の文字列リテラルは `grep` 検索性を保つため途中で分割しない** ことを推奨します。
+3. **関数定義と条件分岐の標準形（Ch.3）**:
+   - 関数定義は **`def name :: Type = \args ->` ＋インデントブロック** を標準スタイルに一本化します（推奨。`def` と `fn`／`let` の 2 行分離や `{ ...; }` ブロックは互換構文としてパーサーが引き続き受理しますが、新規コードでは標準形を使用します）。
+   - 複数行の条件分岐は `if ... then` / `elif ... then` / `else` を使用します（なお、改行を挟んだ `else if` はパーサーが `E0002` で拒否するため、`elif` の使用は構文上の強制事項です）。
+   - トップレベルの関数宣言どうしの間は空行 1 行で区切ることを推奨します。
+4. **命名規則とシンプル命名 2 大原則（Ch.4・Ch.12）**:
+   - 型・共用体ケース・モジュール・型クラスは `PascalCase`（モジュール名・型名・型クラス名の先頭英大文字はコンパイラが強制します）、関数・フィールド・局所変数は `snake_case`（推奨）、**コンパイル時定数（`const`）は `UPPER_SNAKE_CASE`（例: `const MAX_SIZE: i64 = 100`）** を推奨します（構文上の大文字強制はありません。また `const def` は関数のため `snake_case` を推奨します）。
+   - **局所変数名**は `i`, `n`, `x`, `xs`, `tmp`, `acc` のように短く簡潔にし、型名を埋め込むハンガリアン記法は使用しないことを推奨します。
+   - **公開関数・標準ライブラリ関数の命名 2 大原則**（推奨および標準ライブラリ設計基準）:
+     - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`・`stat`・`bsearch` のように短く明快な名称とし、`calculate_total`・`distance_of` のような冗長な説明語を避けます（例: `sum`, `dist`）。
+     - **(B) `Module.fn` の意味重複禁止**: モジュール名がすでに表現している概念や対象型名を関数名で繰り返しません（例: `Dir.mkdir` ではなく `Dir.make`、`ByteWriter.write_byte` ではなく `ByteWriter.u8`）。
+5. **型別名・関数規模・コメント・データ構造・属性・戻り値・エディタ設定（Ch.5, 6, 8, 11, 15, 16, 18）**:
+   - 構造を隠蔽するだけの不透明なラッパー的 `type` エイリアスは作成しないことを推奨します（Ch.5。型システム上で区別が必要な場合は単一ケース `union` を使用します）。整数型名は既存の `i8`〜`i128`・`i8u`〜`i128u`（および `byte`／`ubyte`／`sbyte`）を維持します（`u8` 等は引き続きコンパイラが `E1004` で拒否します）。
+   - 関数は単一責務で **1〜2 画面（48 行前後）以内・局所変数 5〜10 個以内** を目安とすることを推奨します（Ch.6）。
+   - コメントは関数先頭の `///` に **WHAT / WHY** を簡潔に記述し、関数本体内に **HOW** を説明するコメントを過剰に書かないことを推奨します（Ch.8）。
+   - スレッドやスコープを跨ぐ共有所有権は明示的な参照カウント（`Rc`／`Arc`）で行い、排他制御（`Mutex`／`RwMutex`）と役割を分離します（Ch.11。なお、非 `Send`／非 `Sync` の `Rc` を `tzroutine` へ捕捉させる操作はコンパイラが `E1013` で強制拒否します）。
+   - 3 行を超える関数に対して計測根拠なく `@inline`（または `@inline(always)`）を付与しないことを推奨します（Ch.15）。
+   - 述語関数（`is_*`, `has_*` 等）は `bool` を返し、失敗し得る操作は `Result` または `Maybe` を返すことを推奨します（Ch.16）。
+   - ソースファイル内にエディタ固有の modeline（`vim:`・`emacs` 等の設定コメント）を記述しないことを推奨します（Ch.18）。
+
 ### 純粋関数（`pure def`）
 
 `pure def` は全 edition で使える純粋性の表明です。通常の `def`、クロージャ、特殊化したコールバックも含め、
@@ -1021,12 +1052,11 @@ GPU の効果検査は同じ問い合わせを共有しますが、backend 固�
 ```text
 def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
 
-def answer :: i32 = {
-    let offset: i32 = 20;
-    let shift = \x -> x + offset;
-    let increment = add 1i32;
+def answer :: i32 =
+    let offset: i32 = 20
+    let shift = \x -> x + offset
+    let increment = add 1i32
     increment (shift 21)
-}
 ```
 
 匿名関数（ラムダ式）は、Haskell と同様のバックスラッシュを用いた `\引数 -> 本体` の構文で記述します。`\x y -> 式` のように複数の引数を並べることも、`\x -> \y -> 式` のようにネストして記述することも可能です。バックスラッシュを伴わない旧ラムダ `x -> e` は `E0004`（`legacy_lambda_rejected`）で拒否されます。
@@ -3290,8 +3320,8 @@ extern 関数を使用するワーカーには同一のホスト環境定義が�
   - 規律: メインスレッド（`main` やメインスレッドのコールバック）で `Channel.recv`・`Time.sleep`・`WaitGroup.wait` を待つと run loop が止まります。処理は tzroutine で行い、結果を `post` で戻します。`[NSApp terminate:]` は `exit()` を呼び、境界の待ちも `Drop` も走らないので、`applicationShouldTerminate:` で取り消して run loop を戻し、`main` を返します。周期の処理は `after` を投入し直します（`Time.after_func`・`Timer`・`Ticker` はワーカーで発火します）。
 - **共有の `Anchor`**（M09）: `Anchor.create_shared :: (Send<'a>, Sync<'a>) => own 'a -> Anchor.Shared<'a>`、`Anchor.shared_token :: ref Anchor.Shared<'a> -> i64`、`Anchor.read_shared :: (ref 'a -> 'b) -> i64 -> Result<'b, Anchor.Error>` は、どのスレッドからでも参照できる共有アンカーです。`Anchor.read` は作ったスレッド以外では `WrongThread` を返しますが、`read_shared` はランタイムに参加していないホストのスレッド（GCD のワーカー、完了ハンドラー）からも読めます。値は置き換えられません（状態を変えるなら `Mutex`・`Atomic`、tzroutine へ渡すなら `Channel` を値に入れます）。エラーは `Stale`（解放済み・無効なトークン）と `WrongType`（値の型が違う、またはスレッドの `Anchor` のトークン）だけで、共有トークンを `Anchor.read`・`Anchor.update` に渡しても `WrongType` です。所有者 `Anchor.Shared` を drop すると以後の読み取りは `Stale` になり、値は読み取りが残っていなければその場で、残っていれば最後の読み取りの終わりに（その読み取りのスレッドで）drop されます。`Anchor.detach_shared :: own Anchor.Shared<'a> -> i64` は所有者を手放してトークンを返し、値は `Anchor.release_shared :: i64 -> bool` がトークンで解放するまで残ります（所有者が残っているアンカーや解放済みのトークンには `false` を返して何もしません）。結果の型の規則（`E1013` `anchor_result_retains_borrow`・`anchor_value_retains_borrow`）、`--trap-mode return`・`--freestanding` との組み合わせの拒否は `Anchor` と同じです。
 - **`Parallel` の実行（TZ11、TZ12）**: ネイティブのすべてのプログラムで、`Parallel.*` のチャンクは `tsuzuri_tz_parallel` が呼び出し元と `min(チャンク数, P) - 1` 個（呼び出し元が tzroutine でないスレッドなら `min(チャンク数, P)` 個）のワーカー tzroutine に配ります（結果・チャンクの分け方・トラップは変わらない）。`Domain.run` の中と `--trap-mode return` の export の呼び出しの中では、トラップフレームがスレッド単位のものなので、すべてのチャンクを呼び出したスレッドで添字の順に走らせます（[実行バックエンドと失敗](#実行バックエンドと失敗)）。
-- **実行**: ランタイムは `src/runtime/tzroutine.c` の M:N のスケジューラーです。P の数は `TSUZURI_MAXPROCS`（1〜256、既定はオンラインの CPU 数）、各 tzroutine のスタックの予約は `TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576、既定 1024）で、下端の 128 KiB がガードです。Windows では OS が予約の中にガードを持ち、スタックの溢れはプロセスを `STATUS_STACK_OVERFLOW`（`0xC00000FD`）で終わらせます。例外の `CONTEXT` が 1 ページを超える x64 の機械（拡張状態に AMX を含む機械）では、この終了コードを保つための保証（`CONTEXT` + 1 ページ。確認した機械では 16 KiB）の分だけ、予約のうち使える部分が減ります。tzroutine を起動するプログラムは、すべての関数が大きな frame に stack probe を使います。
-- **プリエンプション（TZ10）**: sysmon は、同じ tzroutine を 10 ms 以上走らせている P にプリエンプションを要求し（`tsuzuri_tz_preempt_pending`）、求められた tzroutine は全体の実行待ちの列の末尾へ回ります（`Routine.yield` と同じ。値・評価順序・所有権は変わらない）。検査（Phase 1、ネイティブのすべてのターゲット）: tzroutine を起動するネイティブのプログラムの生成コードは、再帰する関数の再帰の呼び出しの前と、重い呼び出し（ランタイム・C ライブラリ・`extern` 関数・再帰する関数、またはそれらを呼ぶ関数）を含むループの後ろへの分岐で求めを読みます（`load atomic monotonic` と分岐）。呼び出しのないループ、インライン展開で消える関数・クロージャだけを呼ぶループ、確保だけを呼ぶループには入れません（ベクトル化と S3 の 3 % の取り決めのため。`docs/benchmarks.md`）。信号（Phase 2、macOS と Linux の実行ファイル）: 求めから 10 ms 応じない tzroutine を `SIGURG` で止めます。止めるのは生成コードの専用のセクション（Mach-O の `__TEXT,__tz_text`、ELF の `tz_text`）の中だけで、すべてのレジスタを保存して戻します。Windows、`--emit object`・`shared`・`bitcode`、`--backend fast`、`tsuzuri test`・`bench` のランナーは検査だけです。tzroutine でないスレッドと `Domain.run` の中はプリエンプトしません。WebAssembly（JSPI）はプリエンプトしません。tzroutine を起動しないプログラムの IR は変わりません。
+- **実行**: ランタイムは `src/runtime/tzroutine.c` の M:N のスケジューラーです。P の数は `TSUZURI_MAXPROCS`（1〜256、既定はオンラインの CPU 数）、各 tzroutine のスタックの予約は `TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576、既定 1024）で、下端の 128 KiB がガードです。Windows では OS が予約の中にガードを持ち、スタックの溢れはプロセスを `STATUS_STACK_OVERFLOW`（`0xC00000FD`）で終わらせます。例外の `CONTEXT` が 1 ページを超える x64 の機械（拡張状態に AMX を含む機械）では、この終了コードを保つための保証（`CONTEXT` + 1 ページ。確認した機械では 16 KiB）の分だけ、予約のうち使える部分が減ります。tzroutine を起動するプログラムでは、保守的コールグラフ上で tzroutine またはスコープ境界から到達しうる関数が大きな frame に stack probe を使います（PR36）。
+- **プリエンプション（TZ10）**: sysmon は、同じ tzroutine を 10 ms 以上走らせている P にプリエンプションを要求し（`tsuzuri_tz_preempt_pending`）、求められた tzroutine は全体の実行待ちの列の末尾へ回ります（`Routine.yield` と同じ。値・評価順序・所有権は変わらない）。検査（Phase 1、ネイティブのすべてのターゲット）: tzroutine を起動するネイティブのプログラムの生成コードは、保守的コールグラフ上で tzroutine 実行コンテキストから到達しうる関数について、再帰する関数の再帰の呼び出しの前と、重い呼び出し（ランタイム・C ライブラリ・`extern` 関数・再帰する関数、またはそれらを呼ぶ関数）を含むループの後ろへの分岐で求めを読みます（`load atomic monotonic` と分岐。tzroutine から到達しない純粋計算関数には挿入しません。PR36）。呼び出しのないループ、インライン展開で消える関数・クロージャだけを呼ぶループ、確保だけを呼ぶループには入れません（ベクトル化と S3 の 3 % の取り決めのため。`docs/benchmarks.md`）。信号（Phase 2、macOS と Linux の実行ファイル）: 求めから 10 ms 応じない tzroutine を `SIGURG` で止めます。止めるのは生成コードの専用のセクション（Mach-O の `__TEXT,__tz_text`、ELF の `tz_text`）の中だけで、すべてのレジスタを保存して戻します。Windows、`--emit object`・`shared`・`bitcode`、`--backend fast`、`tsuzuri test`・`bench` のランナーは検査だけです。tzroutine でないスレッドと `Domain.run` の中はプリエンプトしません。WebAssembly（JSPI）はプリエンプトしません。tzroutine を起動しないプログラムの IR は変わりません。
 - **OS を待つ呼び出し（TZ08）**: tzroutine の `extern` 関数の呼び出し（すべて）、`os.c` の OS の呼び出し（`File`・`Dir`・`Process`・`Random`）、標準入出力、`Net.resolve` とソケットを閉じる呼び出し、GPU の装置の呼び出しの間、P は手放せる状態になり、監視スレッド（sysmon。最初の spawn で始まる 1 本）が、同じ呼び出しに 20 µs ほど留まった P を取り上げて別の OS スレッドに渡します（Windows では OS のタイマー分解能が巡回間隔の下限となり、Windows 10 1803 以降では高分解能待機タイマー（2026-11-29、Windows 11 10.0.26300 x64 で約 0.5 ms）、それ以前の環境では既定のタイマー周期が下限となるため、下限未満の短時間呼び出しでは P の回収は発生しません。W34）。戻った tzroutine は P を取り戻すか、空いた P を待ちます（`errno` は保つ）。ソケットの準備の待ちは netpoller（macOS は `kqueue`、Linux は `io_uring`（`io_uring` 非対応環境または `TSUZURI_NETPOLL=epoll` 指定時は `epoll`）、Windows は `IOCP`（`\Device\Afd\Tsuzuri` の `IOCTL_AFD_POLL`。ランタイム各部品を個別翻訳単位でコンパイルする Windows の `tsuzuri test`・`bench` ランナーでは `WSAPoll` にフォールバックし、その間 P は解放されます））で、その tzroutine だけが待ちます。時間切れの意味と、待っているソケットを閉じると待ちが終わることは変わりません。呼び出しの中のコールバックと、ホストが呼び出しの中から呼ぶ `export` 関数は、P を取り戻し、ホストの frame を持つ OS スレッドに固定されて走ります（`main` のトップレベルで呼ばれるコールバックは擬似 G 上で動作するため P の回収・再取得を行いません。`sysmon` に P を回収された後のコールバック入口で空き P が存在しない場合は、待機列 `pwait` の先頭に並び `sysmon` を即時起床させて、10 ms を待たずに実行中の P 1 個へ譲渡を要求します。ただし Windows では協調検査を通らないループの tzroutine は譲渡要求に応答しません。W29）。呼び出しの中の M と netpoller で待つ tzroutine がある間は、デッドロックと判定しません。マーカーは tzroutine を起動するネイティブのプログラムの `extern` の呼び出しと、コールバックと export の入口だけで、ほかのプログラムの IR は変わりません。
 - **ターゲット**: native の macOS・Linux・Windows（aarch64・x86-64）と、`--wasm-feature jspi` の wasm32（`wasm`・`object`・`llvm`・`bindings-js`）で動きます。`jspi` のない WebAssembly で tzroutine を起動するプログラムは `E2000`（`option_requires_option`）、wasm64 と `--wasm-feature webgpu` との組み合わせ、WebAssembly のテストランナー（`tsuzuri test --target wasm32`）は `E2000`（`option_conflict`）です。起動しないプログラムの `Channel` と `Routine` の問い合わせ（`count`・`max_procs`・`cpu_count` は 1、`yield` は何もしない）は、既定の WebAssembly で 1 本の実行として動きます。`--wasm-feature threads`・`--freestanding` と、tzroutine を起動するプログラムの `--trap-mode return` も `E2000` です。`--emit llvm`・`header` は拒否しません。tzroutine を使わないプログラムの IR・オブジェクト・実行ファイルは変わりません。
 - **WebAssembly（TZ09）**: `--wasm-feature jspi` の wasm32 では、tzroutine は JavaScript の 1 本のスレッドの上で 1 つずつ交代に走ります（M:1。並行で、並列ではなく、待つ点と `Routine.yield` でだけ替わる）。tzroutine が待つと、生成したグルー（`--emit bindings-js --wasm-feature jspi`）が JSPI でその tzroutine の WebAssembly のスタックだけを中断し、次に走れる tzroutine を再開するか、`tsuzuri_tz_entry` で新しく始めます。export の呼び出しは境界の tzroutine で、呼び出しは直列化されます。各 tzroutine の線形メモリのスタックは 64 KiB（モジュールのヒープから、最初に走るときに取り、終わったものを再利用する）で、関数の入口で検査し、溢れはトラップです。モジュールは `tsuzuri_tz` の import（`suspend`・`spawn`・`ready`・`clock`・`timer`）と export（`tsuzuri_tz_entry`・`tsuzuri_tz_fire`）を持ち、tzroutine を起動しないモジュールは持ちません。タイマーはグルーの `setTimeout` で期限に発火し、`Time.sleep` もスケジューラーで待ちます。すべての tzroutine が待ち、タイマーもホストの待ちもないと、export の `Promise` は `RuntimeError("all tzroutines are asleep - deadlock!")` で拒否されます（ほかの失敗は報告の文なしのトラップ）。`--wasm-feature net` のソケットの待ちも、その tzroutine だけを中断します。`Parallel.*` は呼んだ tzroutine の上で逐次、`Routine.max_procs`・`cpu_count` は 1 です。`-O0` の `f128`・`d128` のソフトウェア演算は frame が 60 KiB 近くあり、tzroutine の中ではスタックが足りずにトラップします。
