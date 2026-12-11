@@ -1099,6 +1099,8 @@ pub use objc::uses_objc;
 #[path = "llvm_com.rs"]
 pub mod com;
 pub use com::uses_com_ole32;
+#[path = "llvm_concurrency.rs"]
+pub(crate) mod concurrency;
 #[path = "llvm_io.rs"]
 mod io;
 #[path = "llvm_list.rs"]
@@ -1239,7 +1241,7 @@ pub fn emit_units(
         suppress_closure_inlining,
         ..Instrumentation::default()
     };
-    let (ir, _) = emit_program(
+    let (ir, _, _, split_reachability) = emit_program_tracked_with_reachability(
         module,
         options.entry,
         options.wasm,
@@ -1247,7 +1249,78 @@ pub fn emit_units(
         options.debug_output,
         instrumentation,
     )?;
-    Ok(split::split_with_options(&split::SplitInput { ir: &ir, modules }, split_options).ok())
+    let reachability = (!split_reachability.is_empty()).then_some(&split_reachability);
+    Ok(split::split_with_reachability(
+        &split::SplitInput { ir: &ir, modules },
+        split_options,
+        reachability,
+    )
+    .ok())
+}
+
+/// Computes per-symbol concurrency reachability flags (`REACH_SCOPE_BOUNDARY`, `REACH_PREEMPT`,
+/// `REACH_STACK_PROBE`) for PB07 codegen-unit cache keys on an already-emitted IR text (PR36).
+pub(crate) fn concurrency_reachability_flags(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    executable_roots: bool,
+    ir: &str,
+) -> BTreeMap<String, u8> {
+    let concurrency = ConcurrencyTraits::of(module);
+    let spawn = concurrency.spawns;
+    let spawning = spawn || (!wasm && concurrency.parallel);
+    if !spawning {
+        return BTreeMap::new();
+    }
+    let tests = runner_selection(module, entry);
+    let roots = tests
+        .as_deref()
+        .map(|selected| {
+            selected
+                .iter()
+                .map(|index| {
+                    if entry == Entry::BenchRunner {
+                        module.benches[*index].function
+                    } else {
+                        module.tests[*index].function
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .or_else(|| executable_roots.then(|| self::executable_roots(module)));
+    let pruned = roots.is_some();
+    let reach = program_reach_plan(module, roots.as_deref(), entry == Entry::BenchRunner);
+    let emitted: Vec<bool> = (0..module.functions.len())
+        .map(|id| reach.reachable.contains(&id))
+        .collect();
+    let emitted_names = if pruned && executable_roots && entry == Entry::Console {
+        build_emitted_names(module, &reach.visit_order)
+    } else {
+        build_passthrough_names(module, &emitted)
+    };
+    let plan = concurrency::analyze(
+        module,
+        &reach.reachable,
+        pruned.then_some(&reach.reached_vtables),
+        entry,
+        tests.as_deref(),
+        wasm,
+    );
+    let all_exports = tzroutine_exports(module);
+    let probe_targets = plan.probe_ir_targets(ir, &emitted_names.function_names, &all_exports);
+    let preempt_targets = if !wasm && spawn {
+        plan.preempt_ir_targets(ir, &emitted_names.function_names, &all_exports)
+    } else {
+        BTreeSet::new()
+    };
+    plan.split_reachability_flags(
+        ir,
+        &preempt_targets,
+        &probe_targets,
+        &all_exports,
+        !wasm && spawn,
+    )
 }
 
 pub fn emit_with_options(
@@ -2629,6 +2702,32 @@ fn emit_program_tracked(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<Emitted, Diagnostic> {
+    emit_program_tracked_with_reachability(
+        module,
+        entry,
+        wasm,
+        tests,
+        debug_output,
+        instrumentation,
+    )
+    .map(|(ir, marks, symbols, _)| (ir, marks, symbols))
+}
+
+type EmittedWithReachability = (
+    String,
+    Option<traps::Marks>,
+    Option<crate::runtime_cache::RuntimeSymbols>,
+    BTreeMap<String, u8>,
+);
+
+fn emit_program_tracked_with_reachability(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    tests: Option<&[usize]>,
+    debug_output: bool,
+    instrumentation: Instrumentation<'_>,
+) -> Result<EmittedWithReachability, Diagnostic> {
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
     let _target = layout::target_scope(wasm);
@@ -2645,7 +2744,7 @@ fn emit_program_tracked(
         Drain::InRequestOrder,
         &mut exhausted,
     )?;
-    let (output, marks, symbols, function_names) = if !exhausted {
+    let (output, marks, symbols, function_names, plan) = if !exhausted {
         first
     } else {
         // The worker budget ran out. Request order spreads it over every chain and cuts each of them
@@ -2669,24 +2768,36 @@ fn emit_program_tracked(
     // thrown away.
     // TZ11, TZ12: a native Parallel.* starts helper tzroutines without a spawn of its own: their
     // frames need the probes, as in a program that spawns.
+    // PR36: scope boundaries, stack probes, and preemption checks are localized via conservative
+    // callgraph reachability (`plan`).
     let spawn = concurrency.spawns;
     let spawning = spawn || (!wasm && concurrency.parallel);
-    let output = if spawning {
-        with_tzroutine_scopes(output, &tzroutine_boundaries(module))
+    let all_exports = tzroutine_exports(module);
+    let output = if spawning && !plan.scope_boundaries.is_empty() {
+        with_tzroutine_scopes(output, &plan.scope_boundaries)
     } else {
         output
     };
     // Windows probes a frame larger than a page with `__chkstk` already, and there LLVM reads the
     // value of `probe-stack` as the name of the function to call instead.
+    let probe_targets = if spawning {
+        plan.probe_ir_targets(&output, &function_names, &all_exports)
+    } else {
+        BTreeSet::new()
+    };
     let output = if spawning {
-        with_stack_probes(output, wasm || !crate::target::current_platform().windows())
+        with_stack_probes_for(
+            output,
+            wasm || !crate::target::current_platform().windows(),
+            Some((&probe_targets, &all_exports)),
+        )
     } else {
         output
     };
     // TZ08: on WebAssembly the tzroutines of JSPI share one thread, and a call holds no P there.
     let blocking = blocking_externs(module, wasm);
     let output = if blocking {
-        with_blocking_externs(output, &extern_symbols(module), &tzroutine_exports(module))
+        with_blocking_externs(output, &extern_symbols(module), &all_exports)
     } else {
         output
     };
@@ -2696,12 +2807,18 @@ fn emit_program_tracked(
     // `Parallel.*`) may go on on another thread, so there the runtime's functions that read thread
     // storage are `noinline` when the code that the helpers run may wait (TZ14); otherwise its IR
     // stays as it is. WebAssembly's JSPI tzroutines share one thread and are not preempted (TZ09).
+    let preempt_targets = if !wasm && spawn {
+        plan.preempt_ir_targets(&output, &function_names, &all_exports)
+    } else {
+        BTreeSet::new()
+    };
     let output = if wasm {
         output
     } else if spawn {
-        let output = preempt::with_preemption_checks(
+        let output = preempt::with_preemption_checks_for(
             output,
             &preempt::opaque_functions(module, &function_names),
+            Some(&preempt_targets),
         );
         tzroutine_stack::with_sized_spawns(output)
     } else if spawning {
@@ -2714,6 +2831,17 @@ fn emit_program_tracked(
     } else {
         output
     };
+    let split_reachability = if spawning {
+        plan.split_reachability_flags(
+            &output,
+            &preempt_targets,
+            &probe_targets,
+            &all_exports,
+            !wasm && spawn,
+        )
+    } else {
+        BTreeMap::new()
+    };
     // The probes of a program that spawns and the waits of blocking externs call the runtime; the other passes here
     // change attributes, alignments and repeated declarations, not names.
     let symbols = symbols.filter(|_| !spawning && !blocking);
@@ -2721,22 +2849,8 @@ fn emit_program_tracked(
         simd::with_vector_alignment(unique_declarations(output)),
         marks,
         symbols,
+        split_reachability,
     ))
-}
-
-/// The functions that a host or a runner calls and that must not return before the tzroutines
-/// spawned in them have finished (D-61 decision 1): `tsuzuri_main`, the test and bench runners and
-/// every export. `@main` waits in `console_main`, before it prints the result.
-fn tzroutine_boundaries(module: &CheckedModule) -> BTreeSet<String> {
-    let mut boundaries: BTreeSet<String> =
-        ["tsuzuri_main", "tsuzuri_test_run", "tsuzuri_bench_sample"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-    for function in module.functions.iter().filter(|function| function.exported) {
-        boundaries.insert(format!("tz_{}", function.name));
-    }
-    boundaries
 }
 
 /// Where a pass that adds a function attribute or a `section` to the header line `header` of a
@@ -2754,7 +2868,18 @@ pub(crate) fn header_insertion(header: &str) -> Option<usize> {
 /// anyway) only the allocas move. A frame can be larger than the 128 KiB guard of a tzroutine's
 /// stack (the slots of the locals are outside `MAX_FRAME_BYTES`); probed, it faults in the guard,
 /// which `stack.c` reports, instead of jumping over it into another mapping.
+#[cfg(test)]
 pub(crate) fn with_stack_probes(ir: String, probe: bool) -> String {
+    with_stack_probes_for(ir, probe, None)
+}
+
+/// PR36: [`with_stack_probes`] scoped so source functions, export wrappers, and entry boundaries
+/// outside `probed` are left untouched, while shared IR runtime helpers stay probed.
+pub(crate) fn with_stack_probes_for(
+    ir: String,
+    probe: bool,
+    scoped: Option<(&BTreeSet<String>, &BTreeSet<String>)>,
+) -> String {
     const PROBE: &str = " \"probe-stack\"=\"inline-asm\"";
     let mut output = String::with_capacity(ir.len() + ir.len() / 16);
     let mut lines = ir.split_inclusive('\n').peekable();
@@ -2767,6 +2892,26 @@ pub(crate) fn with_stack_probes(ir: String, probe: bool) -> String {
             output.push_str(line);
             continue;
         };
+        if let Some((probed, all_exports)) = scoped
+            && let Some(call) = traps::callable(header, true)
+        {
+            let sym = call.name;
+            let bare = sym.strip_prefix('@').unwrap_or(sym);
+            let bare = bare
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(bare);
+            let is_scoped = preempt::emitted_from_source(sym)
+                || all_exports.contains(bare)
+                || matches!(
+                    bare,
+                    "main" | "tsuzuri_main" | "tsuzuri_test_run" | "tsuzuri_bench_sample"
+                );
+            if is_scoped && !probed.contains(sym) {
+                output.push_str(line);
+                continue;
+            }
+        }
         output.push_str(&line[..at]);
         if probe {
             output.push_str(PROBE);
@@ -3036,6 +3181,7 @@ type EmittedPass = (
     Option<traps::Marks>,
     Option<crate::runtime_cache::RuntimeSymbols>,
     std::sync::Arc<[String]>,
+    concurrency::ConcurrencyPlan,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -3155,6 +3301,18 @@ fn emit_program_in_sections(
     let pruned = roots.is_some();
     let reach = program_reach_plan(module, roots.as_deref(), entry == Entry::BenchRunner);
     let (roots, reachable) = (reach.roots, reach.reachable);
+    let concurrency_plan = if concurrency.spawns || (!wasm && concurrency.parallel) {
+        concurrency::analyze(
+            module,
+            &reachable,
+            pruned.then_some(&reach.reached_vtables),
+            entry,
+            tests,
+            wasm,
+        )
+    } else {
+        concurrency::ConcurrencyPlan::default()
+    };
     com::validate_com_target(module, &reachable, wasm)?;
     if wasm {
         validate_wasm_externs(module, &reachable)?;
@@ -3457,6 +3615,7 @@ fn emit_program_in_sections(
                 None,
                 None,
                 std::sync::Arc::clone(&emitted_names.function_names),
+                concurrency_plan,
             ));
         }
     } else {
@@ -3835,7 +3994,7 @@ entry:\n\
                 module,
                 &entry_name,
                 uses_args,
-                spawns(module),
+                concurrency_plan.entry_reaches_spawn,
                 mark_main_done,
                 main_thread_boundary,
                 main_pool,
@@ -4545,6 +4704,7 @@ go:\n\
                 globals.traps,
                 None,
                 std::sync::Arc::clone(&emitted_names.function_names),
+                concurrency_plan,
             ));
         }
         let has_write_decl = sec.iter().any(|s| s.contains("declare i64 @write("))
@@ -4563,6 +4723,7 @@ go:\n\
             globals.traps,
             Some(runtime_symbols),
             std::sync::Arc::clone(&emitted_names.function_names),
+            concurrency_plan,
         ));
     }
     // The report writes through `write(2)`, declared as the trap reports declare it (A23).
@@ -4576,6 +4737,7 @@ go:\n\
         globals.traps,
         Some(runtime_symbols),
         emitted_names.function_names,
+        concurrency_plan,
     ))
 }
 
@@ -5018,7 +5180,7 @@ fn emit_program_sections_direct(
     exhausted: &mut bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     let mut sections = Vec::new();
-    let (_, _, syms, _) = emit_program_in_sections(
+    let (_, _, syms, _, _) = emit_program_in_sections(
         module,
         entry,
         wasm,

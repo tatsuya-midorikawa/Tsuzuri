@@ -612,6 +612,14 @@ pub fn build_debug_runner(
         args.push(crate::driver::UNROLL_REPORT_OFF.into());
         args.extend(compile_args(platform, macos_choice));
         args.extend(no_sdk_args(platform));
+        let reachability = llvm::concurrency_reachability_flags(
+            module,
+            llvm::Entry::TestRunner,
+            false,
+            false,
+            &text,
+        );
+        let reachability = (!reachability.is_empty()).then_some(&reachability);
         crate::driver::units::build_with_backend(
             &text,
             &names,
@@ -623,6 +631,7 @@ pub fn build_debug_runner(
                 identity: debug_clang_id.as_ref(),
                 profile: None,
             },
+            reachability,
             &mut messages,
         )?
     } else {
@@ -1130,8 +1139,21 @@ fn build_runner(
                     profile: None,
                 }
             };
+            let reachability = llvm::concurrency_reachability_flags(
+                module,
+                llvm::Entry::TestRunner,
+                true,
+                false,
+                &text,
+            );
+            let reachability = (!reachability.is_empty()).then_some(&reachability);
             if let Some(built) = crate::driver::units::build_with_backend(
-                &text, &names, directory, backend, messages,
+                &text,
+                &names,
+                directory,
+                backend,
+                reachability,
+                messages,
             )? {
                 unit_objects = Some(built.objects);
             }
@@ -1459,9 +1481,21 @@ fn compile_native_runner(
                 profile: None,
             }
         };
-        if let Some(built) =
-            crate::driver::units::build_with_backend(&text, &names, directory, backend, messages)?
-        {
+        let entry = if runner.kind == "bench" {
+            llvm::Entry::BenchRunner
+        } else {
+            llvm::Entry::TestRunner
+        };
+        let reachability = llvm::concurrency_reachability_flags(module, entry, false, false, &text);
+        let reachability = (!reachability.is_empty()).then_some(&reachability);
+        if let Some(built) = crate::driver::units::build_with_backend(
+            &text,
+            &names,
+            directory,
+            backend,
+            reachability,
+            messages,
+        )? {
             unit_objects = Some(built.objects);
         }
     }

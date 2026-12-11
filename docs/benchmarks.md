@@ -155,7 +155,7 @@ node benchmarks/run.mjs target/release/tsuzuri --metrics target/perf/mix-run
 
 - **単体ネイティブ / WebAssembly 基準（`run.mjs`、5,000,000 反復）**: ネイティブ `-O3` で Tsuzuri **8.143 ms**（CPU）/ **8.178 ms**（wall）に対し C **8.122 ms**（CPU）/ **8.146 ms**（wall）、WebAssembly（`wasm32 -O3`、モジュールサイズ **318 bytes**、インポート 0）で **8.169 ms** と、ネイティブ C および WASM 間で完全に同等のループ性能を達成しています。
 - **直接数値変換と浮動小数点**: 整数↔浮動小数点変換および飽和キャスト intrinsic の直接 lowering により、`mandelbrot`（13.860 ms vs C++ 13.891 ms / Rust 14.042 ms）および `math_intrinsics`（0.518 ms vs C++ 0.520 ms）は C++ / Rust と同速です。
-- **再検討で判明した `tzroutine` プリエンプションと再帰ループの相互作用（PR35・PR36）**: `benchmarks/cpp/Kernels.tz` は `task_parallel` 内で `Routine.scope` を使用するため、モジュール全体に協調的プリエンプション検査（TZ10）が有効化されます。初期再計測時点では `Kernels.tz` の `array_sum` が借用引数付き再帰関数 `def rec sum :: ref [i64] -> ...` として記述されており、再帰 `call` 直前に `_tsuzuri_tz_preempt_pending` のポーリング分岐が挿入される結果、LLVM の SIMD ベクトル化が阻害されて **0.567 ms**（C++ / Rust 0.357 ms 比 1.59 倍低速）となっていました。現行コードでは C++ / Rust / C# / JS と同じ反復 `for value in values` ループへ統一して **0.354 ms（全言語最速）** としたほか、コンパイラ側でも不変共有参照仮引数を無変更転送する自己末尾再帰を直接 SSA ループ化する改善（[PR35](../_perfs/_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)）が導入され、再帰版のままでも **0.364 ms**（CPU 時間、8,000,000 要素では **3.886 ms**）へ回復し既定 `wasm32 -O0` 深さ 1,000,000 の定数スタック実行も成立しています（非並行 `export def` ラッパーのスコープ境界および非末尾再帰のプリエンプション局所化は [PR36](../_perfs/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) で管理）。
+- **再検討で判明した `tzroutine` プリエンプションと再帰ループの相互作用（PR35・PR36）**: `benchmarks/cpp/Kernels.tz` は `task_parallel` 内で `Routine.scope` を使用するため、従来はモジュール全体に協調的プリエンプション検査（TZ10）およびスコープ境界が一律適用されていました。初期再計測時点では `Kernels.tz` の `array_sum` が借用引数付き再帰関数 `def rec sum :: ref [i64] -> ...` として記述されており、再帰 `call` 直前に `_tsuzuri_tz_preempt_pending` のポーリング分岐が挿入される結果、LLVM の SIMD ベクトル化が阻害されて **0.567 ms**（C++ / Rust 0.357 ms 比 1.59 倍低速）となっていました。現行コードでは C++ / Rust / C# / JS と同じ反復 `for value in values` ループへ統一して **0.354 ms（全言語最速）** としたほか、不変共有参照仮引数を無変更転送する自己末尾再帰を直接 SSA ループ化する改善（[PR35](../_perfs/_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)）により再帰版のままでも **0.364 ms**（CPU 時間、8,000,000 要素では **3.886 ms**）へ回復しています。さらに [PR36](../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) の保守的コールグラフ到達可能性解析により、`benchmarks/cpp/Kernels.tz` の 11 個の `export def` のうち `@tsuzuri_tz_scope_enter` / `@tsuzuri_tz_boundary_leave` を発行するラッパーは `tz_task_parallel` の **1 個のみ**（残り 10 個の単一スレッド C ABI エクスポートは直接呼出し）となり、不要な `@tz.preempt.poll()` 発行も **0 件**へ削減されました。
 
 <a id="抽象化コストの除去pr032026-10-16"></a>
 <a id="pm03-コンパクト文字列"></a>
@@ -239,6 +239,14 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
 旧来の `Async` ステートマシン（B08、TZ13 で廃止）および固定 `Task` スレッドプール（F01 / PR06、TZ12 で廃止）はすべて統合され、現在はワークスティーリング型 M:N スケジューラ `tzroutine`（`Routine` / `Parallel`）上で動作します。
 
 - **協調的プリエンプション検査コスト（TZ10、`run-tzroutine.mjs`、9 サンプル中央値）**: 再帰呼び出し前および重い外部呼び出しを含むループのみに検査を限定する配置により、`fib(35)` **27.88 ms**、`gcd` **42.46 ms**、`squares` **16.95 ms**、`map_fold` **15.94 ms**、`chain` **256.56 ms**、`sort` **89.93 ms** と、スカラー / SIMD 計算ループのベクトル化を損なわずオーバーヘッドを数 % 以内に抑えています。また `--allocator small` 併用時の TLS アロケータ `noinline` 付与はヘルパーが待機しうるプログラムのみに限定されています（TZ14）。
+- **コールグラフ到達可能性によるスコープ境界・プリエンプション局所化（PR36、2026-12-11、Windows x64・AMD Ryzen AI 7 PRO 350・Clang `-O3`・交互計測 11 サンプル中央値）**: `Routine.scope` を同一モジュールに含む環境で、非並行 C ABI `export def` の短時間呼出しおよび非末尾再帰カーネル（`fib(34)`・分割統治スライス縮小再帰 `slice_sum`）に対する過剰計装除去の実測値は以下のとおりです。
+
+| ワークロード | PR36 前（一律計装） | PR36 後（到達可能性局所化） | 改善倍率 / 削減率 | `-O3` 生成 IR の変化 |
+| --- | ---: | ---: | ---: | --- |
+| 短時間 C ABI `export def`（2,000,000 回呼出し） | 1,383.12 ms（691.6 ns/call） | **7.00 ms**（3.5 ns/call） | **197× 高速**（-99.5%） | `scope_enter`/`boundary_leave` 除去 |
+| 非並行 `fib(34)`（非末尾再帰） | 40.42 ms | **24.82 ms** | **1.63× 高速**（-38.6%） | `@tz.preempt.poll` 1 → 0（IR 30 → 21 行） |
+| 非並行 `slice_sum`（262,144 要素 × 8 回、分割統治再帰） | 8.35 ms | **6.37 ms** | **1.31× 高速**（-23.8%） | `@tz.preempt.poll` 2 → 0（IR 57 → 39 行） |
+| `benchmarks/cpp/Kernels.tz` 生成 IR | `scope_enter` 11 関数 | **`scope_enter` 1 関数**（`tz_task_parallel` のみ） | -90.9% | `@tz.preempt.poll` 0 件 |
 - **`Parallel.*` 対 `Array.*` 実測（`run-tasks.mjs --data-parallel`、`tzroutine` スケジューラ上のウォーム p50 中央値、単位 ms）**:
 
 | ワークロード（要素数 / 反復） | `Parallel.init` | `Array.init` | `Parallel.map` | `Array.map` | `Parallel.sum` | `Array.sum` |

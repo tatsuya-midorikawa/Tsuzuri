@@ -217,6 +217,15 @@ GUI、ユーザー入力イベント、ネットワーク通信、非同期 I/O�
   - **Class 2（既定スタック）**: `tzr_sched.stack_size`（既定 1 MiB、POSIX ガード 128 KiB）。環境変数 `TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576）が有効値で指定された場合は全クラス選択をオーバーライドし、すべての `tzroutine` に指定サイズを適用します。また AddressSanitizer / ThreadSanitizer 有効ビルドでは計装フレーム増大を吸収するため Class 0 / Class 1 を 256 KiB / 512 KiB へ自動拡張します。
   - **定常 `mmap`/`munmap` ゼロ化**: POSIX では Class 0（1 スラブ 32 本）・Class 1（1 スラブ 14 本）を 2 MiB 匿名スラブから切り出し、各スロット下端のハードウェアガードページ（`PROT_NONE`）を初回切り出し時の 1 回だけ設定して `tsuzuri_tz_stack_guard_hit`（`E2005`）で保護します。各 `P` のクラス別ローカルキャッシュと拡大したクラス別グローバルキャッシュ（POSIX Class 0 最大 8,192 本・Windows Class 0 最大 2,048 本）により、短命 `tzroutine` が大量生成・終了を繰り返す `Churn` ワークロードでも定常状態の `mmap`/`munmap`/`mprotect` および `CreateFiberEx`/`DeleteFiber` 発行回数を 0 回に抑えます。
 
+#### コールグラフ到達可能性に基づくスコープ境界・協調プリエンプション計装の局所化（PR36）
+
+単一ビルド単位内に `Routine.spawn`（`tzroutine { ... }` / `Routine.go` / `WaitGroup.go` / タイマー・`Context`）・`Routine.scope`・`Parallel.*` が 1 箇所でも存在する場合、従来はモジュール全体の論理和（`ConcurrencyTraits::of`）によって無関係な純粋 `export def` や非並行再帰関数にも一律にスコープ境界・スタックプローブ・協調プリエンプションポーリングが付与されていました。`src/llvm_concurrency.rs`（`concurrency::analyze`）は単相化後の `CheckedModule` 上で保守的かつ決定的なコールグラフ到達可能性解析（`BTreeMap` / `BTreeSet` による線形時間ハブ伝播）を実行し、3 種の計装を真に到達可能な範囲へ局所化します。
+
+- **保守的コールグラフ辺**: 直接呼出し（`FunctionRef::User`・`BinaryOp::Pipe`・直接クロージャ適用・構造比較／ハッシュ／補間メソッド）に加え、① エスケープした関数値およびクロージャ（部分適用サフィックス・`Owned.Function`・`Seq.Seq`・`IO.IO`・`FnPtr`・`ObjC.Block` の正規化シグネチャハブ経由）、② `DynDispatch` の該当 `vtable_key` スロット実装関数（アップキャスト先を含む）、③ 型走査による暗黙 `Drop` 実装（`Channel<T>`/`Arc<T>`/`Mutex<T>` 等のファントム型引数、`dyn` 具象型、クロージャ捕捉環境および入れ子クロージャ捕捉環境を含む）、④ 非インライン `HostCall` / `ObjC.call_block` / COM 呼出しから全ホストコールバック（`@tz.callback.*`・`ObjC` エクスポート実装）への到達辺を構築します。
+- **スコープ境界（`with_tzroutine_scopes` / `console_main`）**: 逆方向閉包により `spawns`（ネイティブでは `Parallel.*` も含む）へ到達しうる境界ラッパー（`tz_<name>`・`tsuzuri_main`・`tsuzuri_test_run`・`tsuzuri_bench_sample`・`@main`）のみに `@tsuzuri_tz_scope_enter` / `@tsuzuri_tz_boundary_leave` を挿入し、D-61 の境界待機不変条件を保持したまま非並行 `export def` からスコープ入出コストを除去します。
+- **協調プリエンプション検査（`with_preemption_checks_for`）とスタックプローブ（`with_stack_probes_for`）**: スポーンされる `tzroutine` / `Routine.scope` / `Parallel.*` ワーカーエントリからの順方向閉包に加え、いずれかの到達関数が非インライン `HostCall` 等を呼びうる場合は全ホストコールバックと全 `export def`（ブロッキング外部呼出し中に `tsuzuri_tz_callback_enter` で `P` を再獲得しうる経路）を保守的に合流し、さらに LLVM IR 上の直接シンボル参照閉包で `@tz.specialized.*` と `@"tz.fn.*.cpu.*"` を補完します。プリエンプションポーリングはこの `tzroutine` 到達集合に属するソース関数のみへ挿入し（OS メインスレッド／ホストスレッドの擬似 G は `tzr_this_m() == NULL` で `P` を保持しない）、スタックプローブは同集合およびスコープ境界から到達可能なソース関数・エクスポートラッパーと共有ランタイム補助関数に限定します。`--allocator small` の `@llvm.threadlocal.address` 保持関数への `noinline` 付与は従来どおり維持されます。
+- **分割コード生成（PB07 `src/llvm_split.rs`）のキャッシュ整合性**: 各シンボルの到達可能性ビットマスク（`REACH_SCOPE_BOUNDARY`・`REACH_PREEMPT`・`REACH_STACK_PROBE`）を `split_with_reachability` へ渡し、不安定シンボルの SCC ハッシュと `Unit::reachability`（`cache::unit_key` 入力）へ決定的に織り込むことで、別モジュールの編集により未変更モジュールの到達可能性が変化した場合も確実にキャッシュを無効化し、無関係な純粋モジュールのキャッシュヒットは維持します。
+
 ### 出力保護
 
 コンパイラは入力全体の型検査が正常に完了した後、出力先と同一のファイルシステム上に作成した専用の一時ディレクトリ内でビルド処理を行います。

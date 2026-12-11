@@ -567,7 +567,18 @@ fn check_sites(
 
 /// Adds the checks to the IR of a native program that spawns (TZ10 Phase 1). `opaque` names the
 /// functions of `opaque_functions`.
+#[cfg(test)]
 pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> String {
+    with_preemption_checks_for(ir, opaque, None)
+}
+
+/// Adds cooperative preemption checks only to source functions in `reachable` (or all source
+/// functions when `reachable` is `None`, PR36).
+pub(crate) fn with_preemption_checks_for(
+    ir: String,
+    opaque: &BTreeSet<String>,
+    reachable: Option<&BTreeSet<String>>,
+) -> String {
     let lines: Vec<&str> = ir.split_inclusive('\n').collect();
     let functions = definitions(&lines);
     let defined: BTreeSet<&str> = functions.iter().map(|function| function.name).collect();
@@ -596,6 +607,7 @@ pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> S
     let thread_bound = thread_bound(&lines, &functions);
     for function in &functions {
         if !emitted_from_source(function.name)
+            || reachable.is_some_and(|targets| !targets.contains(function.name))
             || !heavies.contains(function.name)
             || lines[function.header].contains(" memory(")
         {

@@ -93,6 +93,11 @@ pub struct SplitOptions {
     pub max_module_buckets: Option<u64>,
 }
 
+/// Per-symbol concurrency reachability bits for PB07 codegen-unit cache keys (PR36).
+pub const REACH_SCOPE_BOUNDARY: u8 = 1 << 0;
+pub const REACH_PREEMPT: u8 = 1 << 1;
+pub const REACH_STACK_PROBE: u8 = 1 << 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
     pub name: String,
@@ -101,6 +106,10 @@ pub struct Unit {
     /// gives them: a relocatable object that is made of the units makes them local again, so that two objects of two
     /// programs do not define the same name.
     pub localize: Vec<String>,
+    /// PR36: sorted `(emitted_symbol, flags)` entries for functions/export wrappers defined in this
+    /// unit with non-zero concurrency reachability flags (`REACH_SCOPE_BOUNDARY`, `REACH_PREEMPT`,
+    /// `REACH_STACK_PROBE`). Empty when no symbol in this unit carries non-zero reachability flags.
+    pub reachability: Vec<(String, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1417,6 +1426,7 @@ fn plan<'a>(
     parsed: &Parsed<'a>,
     modules: &FastSet<&str>,
     module_buckets: Option<u64>,
+    reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Plan<'a>, SplitError> {
     let count = parsed.functions.len();
     let mut owners = Vec::with_capacity(count);
@@ -1500,6 +1510,13 @@ fn plan<'a>(
                 let text = builder.hash_text(member);
                 hash.update(text.as_bytes());
                 hash.update(&[0]);
+                if let Some(flags) = reachability
+                    .and_then(|map| map.get(parsed.functions[member].name))
+                    .copied()
+                    .filter(|&bits| bits != 0)
+                {
+                    hash.update(&[0xff, flags]);
+                }
             }
             let full = hash.finalize();
             let digest = hex16(&full);
@@ -2228,8 +2245,18 @@ pub fn split_with_options(
     input: &SplitInput<'_>,
     options: SplitOptions,
 ) -> Result<Vec<Unit>, SplitError> {
+    split_with_reachability(input, options, None)
+}
+
+/// PR36: [`split_with_options`] with per-symbol concurrency reachability flags included in unstable
+/// symbol hashes and recorded on each [`Unit::reachability`] for PB07 object-cache invalidation.
+pub fn split_with_reachability(
+    input: &SplitInput<'_>,
+    options: SplitOptions,
+    reachability: Option<&BTreeMap<String, u8>>,
+) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse(input.ir)?;
-    split_parsed(parsed, input.modules, options)
+    split_parsed(parsed, input.modules, options, reachability)
 }
 
 /// PB10 Phase 2: cuts structured IR sections directly into units without building a single concatenated IR string.
@@ -2238,19 +2265,20 @@ pub fn split_sections(
     options: SplitOptions,
 ) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse_sections(input.sections)?;
-    split_parsed(parsed, input.modules, options)
+    split_parsed(parsed, input.modules, options, None)
 }
 
 fn split_parsed(
     parsed: Parsed<'_>,
     module_list: &[&str],
     options: SplitOptions,
+    reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Vec<Unit>, SplitError> {
     let modules: FastSet<&str> = module_list.iter().copied().collect();
     let effective_buckets = options
         .max_module_buckets
         .filter(|&limit| (modules.len() as u64) > limit);
-    let plan = plan(&parsed, &modules, effective_buckets)?;
+    let plan = plan(&parsed, &modules, effective_buckets, reachability)?;
     let tail_marks = options.mark_tail.then(|| compute_tail_marks(&parsed));
 
     let mut members: BTreeMap<Home<'_>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
@@ -2322,10 +2350,27 @@ fn split_parsed(
                 )
                 .collect();
             localize.sort_unstable();
+            let mut unit_reachability: Vec<(String, u8)> = match reachability {
+                Some(map) if !map.is_empty() => functions
+                    .iter()
+                    .filter_map(|&id| {
+                        let bits = map.get(parsed.functions[id].name).copied().unwrap_or(0);
+                        (bits != 0).then(|| {
+                            (
+                                function_name(&parsed, &plan.renamed, None, id).to_owned(),
+                                bits,
+                            )
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            unit_reachability.sort_unstable();
             Unit {
                 name,
                 text,
                 localize,
+                reachability: unit_reachability,
             }
         },
         |unit, item| {
@@ -2526,7 +2571,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules, None).unwrap();
+        let plan = plan(&original, &modules, None, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -4040,7 +4085,7 @@ entry:
             // What the text holds, less the functions that equal ones merge into one (the two copies of the pair of local
             // functions are one function without trap information, which gives their sites a number of their own).
             let parsed = parse(&ir).unwrap();
-            let plan = plan(&parsed, &modules.iter().copied().collect(), None).unwrap();
+            let plan = plan(&parsed, &modules.iter().copied().collect(), None, None).unwrap();
             let kept: usize = parsed
                 .functions
                 .iter()
