@@ -1755,3 +1755,131 @@ Maybe.default_value 0 a1 + Maybe.default_value 0 a2 + Maybe.default_value 0 a3 +
         "E1014",
     );
 }
+
+#[test]
+fn ga07_pipe_topic_copy_diagnostic_spans_and_borrowed_note() {
+    use tsuzuri::analyze_all;
+    use tsuzuri::diagnostic::RelatedRole;
+
+    let common = "\
+record Bag { label: string, count: i64 }
+record Holder {r} { inner: ref {r} Bag, name: string }
+record Shelf { rc: Rc<Bag>, n: i64 }
+def pad :: string -> i64 -> i64 = \\s k -> s.length + k
+def first :: ref string -> ref string = \\text -> text
+def consume_holder {r} :: own Holder {r} -> i64 = \\h -> h.name.length
+def consume_rc :: own Rc<Bag> -> i64 = \\b -> b.count
+def consume_arc :: own Arc<Bag> -> i64 = \\b -> b.count
+def consume_shelf :: own Shelf -> i64 = \\s -> s.n
+";
+
+    // Program A: field through a reference field of a moved holder -> E1012 and E1013 both have `$`'s 1-byte span.
+    let prog_a = format!(
+        "{common}def f :: i64 =\n\
+         \x20   let bag = Bag {{ label: \"ab\", count: 1 }}\n\
+         \x20   let h = Holder {{ inner: ref bag, name: \"n\" + \"m\" }}\n\
+         \x20   let k = consume_holder h\n\
+         \x20   k + (h.inner.label |> pad $ 1)\n"
+    );
+    let dollar_a = prog_a.find("$ 1").unwrap();
+    let errs_a = analyze_all(&prog_a).expect_err("program A").diagnostics;
+    assert!(
+        errs_a.iter().any(|d| d.code == "E1012"),
+        "expected E1012: {errs_a:?}"
+    );
+    assert!(
+        errs_a.iter().any(|d| d.code == "E1013"),
+        "expected E1013: {errs_a:?}"
+    );
+    for d in &errs_a {
+        assert_eq!(
+            (d.span.start, d.span.end),
+            (dollar_a, dollar_a + 1),
+            "program A diagnostic {}: {d:?}",
+            d.code
+        );
+    }
+
+    // Program B (Rc, nested Shelf.rc, move inside stage block, Arc): E1012 carries `$`'s 1-byte span.
+    for (label, body) in [
+        (
+            "rc",
+            "def f :: i64 =\n\
+             \x20   let rc = Rc.new (Bag { label: \"ab\", count: 1 })\n\
+             \x20   let n = consume_rc rc\n\
+             \x20   n + (rc.label |> pad $ 1)\n",
+        ),
+        (
+            "shelf_rc",
+            "def f :: i64 =\n\
+             \x20   let shelf = Shelf { rc: Rc.new (Bag { label: \"ab\", count: 1 }), n: 2 }\n\
+             \x20   let n = consume_shelf shelf\n\
+             \x20   n + (shelf.rc.label |> pad $ 1)\n",
+        ),
+        (
+            "rc_block",
+            "def f :: i64 =\n\
+             \x20   let rc = Rc.new (Bag { label: \"ab\", count: 1 })\n\
+             \x20   rc.label |> { let k = consume_rc rc; k + pad $ 1 }\n",
+        ),
+        (
+            "arc",
+            "def f :: i64 =\n\
+             \x20   let arc = Arc.new (Bag { label: \"ab\", count: 1 })\n\
+             \x20   let n = consume_arc arc\n\
+             \x20   n + (arc.label |> pad $ 1)\n",
+        ),
+    ] {
+        let src = format!("{common}{body}");
+        let dollar = src.find("$ 1").unwrap();
+        let errs = analyze_all(&src).expect_err(label).diagnostics;
+        let e1012 = errs
+            .iter()
+            .find(|d| d.code == "E1012")
+            .unwrap_or_else(|| panic!("{label}: expected E1012, got {errs:?}"));
+        assert_eq!(
+            (e1012.span.start, e1012.span.end),
+            (dollar, dollar + 1),
+            "{label}: E1012 span {e1012:?}"
+        );
+    }
+
+    // Program C (Rc and Arc): E1014 carries the `value borrowed here` note pointing at `$`.
+    for (label, body) in [
+        (
+            "rc_conflict",
+            "def f :: i64 =\n\
+             \x20   let rc = Rc.new (Bag { label: \"ab\", count: 1 })\n\
+             \x20   let r = rc.label |> first $\n\
+             \x20   let n = consume_rc rc\n\
+             \x20   r.length + n\n",
+        ),
+        (
+            "arc_conflict",
+            "def f :: i64 =\n\
+             \x20   let arc = Arc.new (Bag { label: \"ab\", count: 1 })\n\
+             \x20   let r = arc.label |> first $\n\
+             \x20   let n = consume_arc arc\n\
+             \x20   r.length + n\n",
+        ),
+    ] {
+        let src = format!("{common}{body}");
+        let dollar = src.find("$\n").unwrap();
+        let errs = analyze_all(&src).expect_err(label).diagnostics;
+        let e1014 = errs
+            .iter()
+            .find(|d| d.code == "E1014")
+            .unwrap_or_else(|| panic!("{label}: expected E1014, got {errs:?}"));
+        let borrowed = e1014
+            .related
+            .iter()
+            .find(|r| r.role == RelatedRole::BorrowedHere)
+            .unwrap_or_else(|| panic!("{label}: missing BorrowedHere note in {e1014:?}"));
+        assert_eq!(borrowed.message, "value borrowed here", "{label}");
+        assert_eq!(
+            (borrowed.span.start, borrowed.span.end),
+            (dollar, dollar + 1),
+            "{label}: BorrowedHere span {borrowed:?}"
+        );
+    }
+}

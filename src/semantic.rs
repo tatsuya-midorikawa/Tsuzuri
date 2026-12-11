@@ -1415,6 +1415,13 @@ fn index_function(
         .map(|local| (local.id, local.span.end, body_end))
         .collect();
     let mut writes = BTreeSet::new();
+    let pipe_topic_spans: BTreeSet<(Option<usize>, usize, usize)> = uses
+        .iter()
+        .filter_map(|(span, target)| match target {
+            NameTarget::PipeTopic { .. } => Some((span.source, span.start, span.end)),
+            _ => None,
+        })
+        .collect();
     let mut expressions = Vec::new();
     let mut pending: Vec<&TypedExpr> = uses
         .iter()
@@ -1425,6 +1432,15 @@ fn index_function(
         .chain(std::iter::once(&function.body))
         .collect();
     while let Some(expression) = pending.pop() {
+        // GA07: inner nodes of a place-stage `$` copy carry `$`'s span for ownership diagnostics;
+        // `NameTarget::PipeTopic` supplies the single semantic entry and receiver at that span.
+        if pipe_topic_spans.contains(&(
+            expression.span.source,
+            expression.span.start,
+            expression.span.end,
+        )) {
+            continue;
+        }
         let end = expression.span.end;
         match &expression.kind {
             TypedExprKind::Block { bindings, .. } => {
@@ -1610,9 +1626,7 @@ fn index_function(
             TypedExprKind::Function(FunctionRef::User(id))
             | TypedExprKind::GenericFunction(id, _) => Some(functions[*id].span),
             TypedExprKind::Record(_) => type_target(&expression.ty, types),
-            _ => pipe_topic_root(expression)
-                .and_then(|id| locals.get(&id))
-                .map(|local| local.span),
+            _ => None,
         };
         // A generated local (an `@old` value, say) has no name that the source spells.
         let detail = if let TypedExprKind::Local(id) = expression.kind {
@@ -1758,6 +1772,40 @@ fn index_function(
             }
             NameTarget::Local(id) => (definitions.get(&id).copied(), Role::Declaration),
             NameTarget::ElidedExpr(_) => continue,
+            NameTarget::PipeTopic {
+                ref ty,
+                root,
+                single_local,
+            } => {
+                let target = locals.get(&root).map(|local| local.span);
+                let detail = if single_local {
+                    locals
+                        .get(&root)
+                        .filter(|local| !local.name.starts_with('$'))
+                        .map(|local| format!("{}: {}", local.name, ty.display(types)))
+                        .unwrap_or_else(|| ty.display(types))
+                } else {
+                    ty.display(types)
+                };
+                index.entries.push(SemanticEntry {
+                    span,
+                    detail,
+                    target,
+                    priority: 0,
+                });
+                let mut receiver_ty = ty;
+                while let Type::Reference(inner, _)
+                | Type::Shared(inner, SharedKind::Rc | SharedKind::Arc) = receiver_ty
+                {
+                    receiver_ty = inner;
+                }
+                if let Type::Record(id, _) = receiver_ty
+                    && let Some(definition) = links.records[*id]
+                {
+                    index.receivers.push((span, definition));
+                }
+                continue;
+            }
             NameTarget::Builtin(builtin) => {
                 index.builtin_references.push((span, builtin));
                 continue;
@@ -1788,49 +1836,6 @@ fn implicit_dereference(expression: &TypedExpr) -> bool {
                 )
         }
         _ => false,
-    }
-}
-
-/// GA06: the local that `expression` stands for when the source spells no other node on the way
-/// to it: each node down to the local has the span of `expression` (an implicit dereference,
-/// borrow or `Rc.get` that the checker wraps around it) or, below those, the zero-length span at
-/// its start. The second kind is the copy of the place that a `$` of a place stage stands for
-/// (A58 D4), so the `$` goes to the declaration of the place's root variable. A written chain
-/// `a.b` spells its local, so it has none.
-fn pipe_topic_root(expression: &TypedExpr) -> Option<usize> {
-    let span = expression.span;
-    if span.source.is_none() || span.start == span.end {
-        return None;
-    }
-    let zero = Span {
-        end: span.start,
-        ..span
-    };
-    let mut node = expression;
-    loop {
-        let inner = match &node.kind {
-            TypedExprKind::Local(id) => return Some(*id),
-            TypedExprKind::Field(inner, _)
-            | TypedExprKind::Dereference(inner)
-            | TypedExprKind::Borrow(inner, _)
-            | TypedExprKind::UnionPayload { value: inner, .. } => inner,
-            // `Rc.get`/`Arc.get` of an `Rc` in the place.
-            TypedExprKind::Call(callee, arguments)
-                if arguments.len() == 1
-                    && matches!(
-                        callee.kind,
-                        TypedExprKind::Function(FunctionRef::Builtin(_))
-                    ) =>
-            {
-                &arguments[0]
-            }
-            _ => return None,
-        };
-        // Below the first zero-length node, every node has the zero-length span.
-        if inner.span != zero && (inner.span != span || node.span == zero) {
-            return None;
-        }
-        node = inner;
     }
 }
 
