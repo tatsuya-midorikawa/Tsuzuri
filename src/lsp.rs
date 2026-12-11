@@ -4846,7 +4846,8 @@ mod tests {
         );
         assert_eq!(named, expected(&[edited, "def other :: i64 = 1\n"]));
         assert!(named.iter().any(|path| path == "std/Json.tz"), "{named:?}");
-        assert_eq!(named.len(), base.len() + 1);
+        // `Json` pulls in its opt-in dependencies (`Map`, `Set`) alongside `std/Json.tz`.
+        assert_eq!(named.len(), base.len() + 3);
     }
 
     #[test]

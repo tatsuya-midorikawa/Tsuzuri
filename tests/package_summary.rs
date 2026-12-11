@@ -67,7 +67,25 @@ impl Scratch {
         };
         entries
             .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "tzs"))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("s-") && name.ends_with(".tzs"))
+            })
+            .collect()
+    }
+
+    fn std_summaries(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.path("cache/frontend")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("std-") && name.ends_with(".tzs"))
+            })
             .collect()
     }
 
@@ -1985,4 +2003,274 @@ fn resident_server_keeps_snapshot_of_reduced_analysis() {
     assert!(status_end["served"].as_u64().unwrap() >= 6, "{status_end}");
     assert_eq!(status_end["refused"], 0, "{status_end}");
     drop(_daemon);
+}
+
+/// PB36: compiler-shared embedded `std` summary (`<cache>/frontend/std-*.tzs`) skips unreachable
+/// `std` bodies across `examples/` and `tests/fixtures/` while preserving byte-identical
+/// diagnostics, warnings, and knowledge graphs vs uncached full analysis (S1).
+#[test]
+fn std_summary_matches_full_check_and_kg_across_examples_and_fixtures() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new("pb36-examples");
+    let projects = [
+        "examples/hello",
+        "examples/computations",
+        "examples/control",
+        "examples/currying",
+        "examples/functional",
+        "examples/io",
+        "examples/point",
+        "examples/polymorphism",
+        "examples/tzroutines",
+        "tests/fixtures/gpu_surface",
+        "tests/fixtures/string_interpolation",
+        "tests/fixtures/anonymous_unions",
+        "tests/fixtures/array_fsharp",
+        "tests/fixtures/hash_map",
+        "tests/fixtures/json",
+        "tests/fixtures/cbor",
+    ];
+    let run_project = |dir: &Path, cached: bool, kg_dir: &str| -> (Outcome, Vec<String>) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        command
+            .args(["check", "--no-server", "--json"])
+            .arg(dir)
+            .env("TSUZURI_TIME_PASSES", "1")
+            .env("TSUZURI_KG", "1")
+            .env("TSUZURI_KG_DIR", scratch.path(kg_dir));
+        if cached {
+            command.env("TSUZURI_CACHE_DIR", scratch.path("cache"));
+        } else {
+            command.env("TSUZURI_CACHE_DIR", "");
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let (report, rest): (Vec<&str>, Vec<&str>) = stderr
+            .split_inclusive('\n')
+            .partition(|line| line.starts_with("{\"time_passes\""));
+        let phases = report
+            .concat()
+            .split("\"name\":\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_owned())
+            .collect();
+        (
+            Outcome {
+                status: output.status.code(),
+                stdout: String::from_utf8(output.stdout).unwrap(),
+                stderr: rest.concat(),
+            },
+            phases,
+        )
+    };
+    for relative in projects {
+        let dir = repo.join(relative);
+        let tag = relative.replace('/', "_");
+        let plain_kg = format!("kg-{tag}-plain");
+        let cold_kg = format!("kg-{tag}-cold");
+        let warm_kg = format!("kg-{tag}-warm");
+        let (plain, _) = run_project(&dir, false, &plain_kg);
+        assert_eq!(plain.status, Some(0), "{relative}: {}", plain.stderr);
+        let (cold, _) = run_project(&dir, true, &cold_kg);
+        assert_eq!(cold, plain, "{relative} cold");
+        let (warm, warm_phases) = run_project(&dir, true, &warm_kg);
+        assert_eq!(warm, plain, "{relative} warm");
+        assert!(
+            warm_phases.iter().any(|p| p == "std-summary-plan"),
+            "{relative}: expected std-summary-plan, got {warm_phases:?}"
+        );
+        assert_eq!(
+            scratch.graph(&warm_kg),
+            scratch.graph(&plain_kg),
+            "{relative}: KG mismatch between std summary and uncached full check"
+        );
+    }
+    assert!(
+        !scratch.std_summaries().is_empty(),
+        "expected cached std-*.tzs files"
+    );
+}
+
+/// PB36 S3 & S1: a corrupted, truncated, empty, or symlinked `std-*.tzs` is a silent miss that
+/// falls back cleanly to full analysis and regenerates a valid summary; an error that searches
+/// whole-program functions for hints (`Array.len`) also falls back so hints remain identical.
+#[test]
+fn std_summary_corrupted_or_hint_error_falls_back_silently() {
+    let scratch = Scratch::new("pb36-corrupt");
+    scratch.write(
+        "app/Main.tz",
+        "def main :: own unit -> i32 = \\() ->\n    do! IO.writeln \"ok\"\n    0\n",
+    );
+    let (cold, cold_phases) = scratch.run(&["check", ".", "--no-server"], true);
+    assert_eq!(cold.status, Some(0), "{}", cold.stderr);
+    assert!(
+        cold_phases.iter().any(|p| p == "std-summary-record"),
+        "{cold_phases:?}"
+    );
+    let [std_file] = scratch.std_summaries().try_into().unwrap();
+    let recorded = fs::read(&std_file).unwrap();
+    let mut flipped = recorded.clone();
+    let mid = flipped.len() / 2;
+    flipped[mid] ^= 0xFF;
+    for bytes in [&flipped[..], &recorded[..recorded.len() - 1], &[][..]] {
+        fs::write(&std_file, bytes).unwrap();
+        let (outcome, phases) = scratch.run(&["check", ".", "--no-server"], true);
+        assert_eq!(outcome, cold);
+        assert!(
+            !phases.iter().any(|p| p == "std-summary-plan"),
+            "corrupted std summary must not plan: {phases:?}"
+        );
+        assert_eq!(fs::read(&std_file).unwrap(), recorded);
+    }
+    #[cfg(unix)]
+    {
+        let elsewhere = scratch.path("elsewhere.tzs");
+        fs::write(&elsewhere, &recorded).unwrap();
+        fs::remove_file(&std_file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &std_file).unwrap();
+        let (outcome, phases) = scratch.run(&["check", ".", "--no-server"], true);
+        assert_eq!(outcome, cold);
+        assert!(!phases.iter().any(|p| p == "std-summary-plan"));
+        assert!(
+            fs::symlink_metadata(&std_file)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+    }
+    // Hint-searching error (`Array.revv`) falls back to full analysis so the candidate
+    // suggestion for elided `Array.rev` matches uncached byte-for-byte.
+    scratch.write(
+        "app/Main.tz",
+        "def main :: own unit -> i32 = \\() ->\n    let _ = Array.revv [1, 2]\n    0\n",
+    );
+    let (plain_err, _) = scratch.run(&["check", ".", "--no-server", "--json"], false);
+    let (cached_err, err_phases) = scratch.run(&["check", ".", "--no-server", "--json"], true);
+    assert_eq!(plain_err.status, Some(1));
+    assert_eq!(cached_err, plain_err);
+    assert!(
+        plain_err.stderr.contains("did you mean 'rev'?"),
+        "{}",
+        plain_err.stderr
+    );
+    assert!(
+        err_phases.iter().any(|p| p == "std-summary-plan"),
+        "expected std summary attempt before fallback: {err_phases:?}"
+    );
+}
+
+/// PB36 S2: directly documenting `std/` or running `test --doc` bypasses the `std` summary and
+/// runs full analysis so no `std` declaration or doc-test is skipped.
+#[test]
+fn std_summary_is_bypassed_for_direct_std_and_doc_tests() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new("pb36-bypass");
+    // Prime the std summary cache first.
+    let mut prime = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    prime
+        .args(["check", "--no-server", "--no-kg"])
+        .arg(repo.join("examples/hello"))
+        .env("TSUZURI_CACHE_DIR", scratch.path("cache"));
+    assert!(prime.output().unwrap().status.success());
+    assert!(!scratch.std_summaries().is_empty());
+
+    // `tsuzuri doc std` checks all std sources with no user sources -> bypasses std summary.
+    let doc_out = scratch.path("std-doc");
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["doc"])
+        .arg(repo.join("std"))
+        .arg("-o")
+        .arg(&doc_out)
+        .env("TSUZURI_CACHE_DIR", scratch.path("cache"))
+        .env("TSUZURI_TIME_PASSES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("\"name\":\"std-summary-plan\""),
+        "doc std must bypass std summary: {stderr}"
+    );
+
+    // `tsuzuri test --doc` runs full analysis (`AnalysisReduction::None`) -> bypasses std summary.
+    scratch.write(
+        "app/DocMod.tz",
+        "/// Adds one.\n///\n/// ```tsuzuri run=2\n/// DocMod.inc 1\n/// ```\ndef inc :: i64 -> i64 = \\x -> x + 1\n",
+    );
+    let (doc_test, doc_phases) = scratch.run(&["test", "--doc", "."], true);
+    assert_eq!(doc_test.status, Some(0), "{}", doc_test.stderr);
+    assert!(
+        !doc_phases.iter().any(|p| p == "std-summary-plan"),
+        "test --doc must bypass std summary: {doc_phases:?}"
+    );
+}
+
+#[test]
+fn pb36_std_summary_preserves_list_postfix_optional_index() {
+    let scratch = Scratch::new("pb36-postfix-opt-index");
+    scratch.write(
+        "app/Main.tz",
+        concat!(
+            "def main :: unit -> i32\n",
+            "fn main _unit =\n",
+            "    let xs = [|10, 20|]\n",
+            "    match 0?@[xs] with\n",
+            "    | Maybe.Some v -> v as i32\n",
+            "    | Maybe.None -> 0i32\n",
+        ),
+    );
+    // Cold run builds the shared std summary; warm run exercises std-summary-plan and must keep
+    // `List.try_item` for `0?@[xs]` instead of pruning it and panicking in the checker.
+    let (cold, _) = scratch.run(&["check", "--no-server", "."], true);
+    assert_eq!(cold.status, Some(0), "cold check failed: {}", cold.stderr);
+    let (warm, warm_phases) = scratch.run(&["check", "--no-server", "."], true);
+    assert_eq!(warm.status, Some(0), "warm check failed: {}", warm.stderr);
+    assert!(
+        warm_phases.iter().any(|p| p == "std-summary-plan"),
+        "expected warm check to use std-summary-plan: {warm_phases:?}"
+    );
+    let (cold_ir, _) = scratch.run(&["build", "--emit", "llvm", "-O0", "."], false);
+    let (warm_ir, _) = scratch.run(&["build", "--emit", "llvm", "-O0", "."], true);
+    assert_eq!(cold_ir.status, Some(0), "{}", cold_ir.stderr);
+    assert_eq!(warm_ir.status, Some(0), "{}", warm_ir.stderr);
+    assert_eq!(cold_ir.stdout, warm_ir.stdout);
+}
+
+#[test]
+fn pb36_std_summary_preserves_edition_2027_borrowing_api_redirects() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new("pb36-borrowing-apis");
+    for fixture in ["tests/fixtures/conventions", "tests/fixtures/parallel"] {
+        let dir = repo.join(fixture);
+        // Cold run populates `std-*.tzs`, warm run exercises `std-summary-plan`; both must agree
+        // and keep `Array.mapr`/`List.mapr`/`Array.foldr`/`List.foldr_back`/`Array.iterr`/etc.
+        let cold = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", "--no-server"])
+            .arg(&dir)
+            .env("TSUZURI_CACHE_DIR", scratch.path("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            cold.status.success(),
+            "cold {fixture}: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let warm = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", "--no-server"])
+            .arg(&dir)
+            .env("TSUZURI_CACHE_DIR", scratch.path("cache"))
+            .env("TSUZURI_TIME_PASSES", "1")
+            .output()
+            .unwrap();
+        let warm_stderr = String::from_utf8_lossy(&warm.stderr);
+        assert!(warm.status.success(), "warm {fixture}: {warm_stderr}");
+        assert!(
+            warm_stderr.contains("\"name\":\"std-summary-plan\""),
+            "expected std-summary-plan on warm {fixture}: {warm_stderr}"
+        );
+    }
 }

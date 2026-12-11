@@ -843,6 +843,28 @@ fn analyze_inputs_unannotated(
     };
     let mut recording = None;
     let mut deferred_resident = false;
+    let std_slice = embedded_std_start(inputs).filter(|&first_std| first_std > 0);
+    let std_reduction_allowed = semantic.is_none()
+        && editor.is_none()
+        && matches!(
+            contracts,
+            check::contracts::ContractMode::Check | check::contracts::ContractMode::Off
+        )
+        && reduction != AnalysisReduction::None
+        && !capture.as_ref().is_some_and(|c| c.include_std);
+    let mut std_summary_state: Option<(usize, [u8; 32], Option<package_summary::StdSummary>)> =
+        if std_reduction_allowed
+            && let Some(first_std) = std_slice
+            && let Some(cache) = cache.as_deref()
+        {
+            let std_key = package_summary::std_summary_key(cache.identity(), &inputs[first_std..]);
+            let loaded = cache.read_std_summary(&std_key).and_then(|bytes| {
+                package_summary::StdSummary::decode(&bytes, cache.identity(), &std_key)
+            });
+            Some((first_std, std_key, loaded))
+        } else {
+            None
+        };
     if let Some(cache) = cache.as_deref_mut().filter(|_| {
         semantic.is_none()
             && editor.is_none()
@@ -860,36 +882,48 @@ fn analyze_inputs_unannotated(
         let summary = stored
             .as_deref()
             .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key));
+        let std_for_dep = std_summary_state
+            .as_ref()
+            .and_then(|(first_std, _, summary)| summary.as_ref().map(|s| (*first_std, s)));
         let reduced = summary.map(|summary| {
             let plan_time = PlanTime(started);
             let graph = capture.is_some();
-            let reduced =
-                parse_reduced(inputs, cache, &key, &summary, graph, contracts, parallelism)
-                    .and_then(|(programs, lookups, plan, graph)| {
-                        drop(plan_time);
-                        let judged = judge_reduced(
-                            inputs,
-                            &programs,
-                            &plan,
-                            &summary,
-                            capture.as_deref_mut(),
-                            graph,
-                            contracts,
-                            reduction,
-                            parallelism,
-                        )?;
-                        // The sources parsed, so the cache records them as after a full
-                        // analysis, whether the check passed or not.
-                        for lookup in lookups {
-                            cache.commit(lookup);
-                        }
-                        {
-                            let _cache_time = timings::Phase::start("cache");
-                            cache.finish(&module_records(&programs, inputs));
-                        }
-                        resident::park_for_fast_exit(programs);
-                        Ok(judged)
-                    });
+            let reduced = parse_reduced(
+                inputs,
+                cache,
+                &key,
+                &summary,
+                std_for_dep,
+                graph,
+                contracts,
+                parallelism,
+            )
+            .and_then(|(programs, lookups, plan, graph, std_elided)| {
+                drop(plan_time);
+                let judged = judge_reduced(
+                    inputs,
+                    &programs,
+                    &plan,
+                    &summary,
+                    capture.as_deref_mut(),
+                    graph,
+                    contracts,
+                    reduction,
+                    std_elided,
+                    parallelism,
+                )?;
+                // The sources parsed, so the cache records them as after a full
+                // analysis, whether the check passed or not.
+                for lookup in lookups {
+                    cache.commit(lookup);
+                }
+                {
+                    let _cache_time = timings::Phase::start("cache");
+                    cache.finish(&module_records(&programs, inputs));
+                }
+                resident::park_for_fast_exit(programs);
+                Ok(judged)
+            });
             reduced.unwrap_or_else(|unused| unused)
         });
         match reduced {
@@ -912,6 +946,41 @@ fn analyze_inputs_unannotated(
             }
         }
     }
+    // PB36: standalone embedded-std body skipping when no PB20 dependency summary is recording
+    // and no resident full snapshot is ready to answer immediately.
+    if recording.is_none()
+        && !deferred_resident
+        && let Some((first_std, _, Some(ref std_summary))) = std_summary_state
+        && let Some(cache) = cache.as_deref_mut()
+    {
+        let plan_time = timings::Phase::start("std-summary-plan");
+        let plan = std_summary.plan(inputs, first_std).filter(|plan| {
+            !plan.removed[first_std..]
+                .iter()
+                .flatten()
+                .all(Vec::is_empty)
+        });
+        drop(plan_time);
+        if let Some(plan) = plan {
+            match run_std_reduced(
+                inputs,
+                first_std,
+                cache,
+                &plan,
+                std_summary,
+                capture.as_deref_mut(),
+                contracts,
+                parallelism,
+            ) {
+                StdReduced::Passed(module) => return Ok(*module),
+                StdReduced::Errors(errors) => return Err(*errors),
+                StdReduced::Fallback => {}
+            }
+        }
+    }
+    let record_std = std_summary_state
+        .take()
+        .and_then(|(first_std, std_key, loaded)| loaded.is_none().then_some((first_std, std_key)));
     let mut programs = Vec::new();
     let mut diagnostics = Diagnostics::new(0);
     let mut lookups = Vec::new();
@@ -1089,6 +1158,19 @@ fn analyze_inputs_unannotated(
             }));
         }
     }
+    if let (Some((first_std, std_key)), Some(cache), Ok(_)) =
+        (record_std, cache.as_deref(), &checked)
+    {
+        let _summary_time = timings::Phase::start("std-summary-record");
+        let summary = package_summary::StdSummary::build(
+            &inputs[first_std..],
+            programs[first_std..]
+                .iter()
+                .map(|((name, _, _), program, _)| (name.as_str(), program)),
+        );
+        let bytes = summary.encode(cache.identity(), &std_key);
+        cache.write_std_summary(&std_key, &bytes);
+    }
     if resident::is_check_only() {
         resident::park_for_fast_exit(programs);
     }
@@ -1239,14 +1321,16 @@ fn plan_reduced<'p>(
 }
 
 /// The sources of `inputs` parsed without the functions that `summary` lets an analysis leave
-/// out (PB20), with what the frontend cache records of them and the recorded rows of the
-/// dependency sources for the knowledge graph (`plan_reduced`). The cache is not changed.
-#[allow(clippy::type_complexity)]
+/// out (PB20), and optionally without unreachable embedded `std` functions (PB36), with what the
+/// frontend cache records of them and the recorded rows of the dependency sources for the
+/// knowledge graph (`plan_reduced`). The cache is not changed.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn parse_reduced(
     inputs: &[SourceInput<'_>],
     cache: &frontend_cache::FrontendCache,
     key: &[u8; 32],
     summary: &package_summary::Summary,
+    std_summary: Option<(usize, &package_summary::StdSummary)>,
     graph: bool,
     contracts: check::contracts::ContractMode,
     parallelism: parallel::Parallelism,
@@ -1256,6 +1340,7 @@ fn parse_reduced(
         Vec<frontend_cache::Lookup>,
         package_summary::Plan,
         Option<Box<kg::dependency::DependencyGraph>>,
+        bool,
     ),
     Reduced,
 > {
@@ -1274,7 +1359,7 @@ fn parse_reduced(
     for (id, (_, _, hashes), _) in &roots {
         interfaces[*id] = hashes.map(|(_, interface)| interface);
     }
-    let (plan, recorded) = plan_reduced(
+    let (mut plan, recorded) = plan_reduced(
         inputs,
         roots
             .iter()
@@ -1286,6 +1371,9 @@ fn parse_reduced(
         graph,
         contracts,
     )?;
+    let std_elided = std_summary.is_some_and(|(first_std, std_sum)| {
+        std_sum.extend_dep_plan(&mut plan, inputs, first_std, summary)
+    });
     // Every other source, as the full analysis parses them; a worker drops the functions that
     // the plan leaves out of its source, so that they are never all in memory.
     let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
@@ -1334,7 +1422,158 @@ fn parse_reduced(
     if programs.len() != inputs.len() {
         return Err(Reduced::Failed);
     }
-    Ok((programs, lookups, plan, recorded))
+    Ok((programs, lookups, plan, recorded, std_elided))
+}
+
+/// Outcome of a standalone `StdSummary`-reduced analysis (PB36).
+enum StdReduced {
+    Passed(Box<check::CheckedModule>),
+    Errors(Box<DiagnosticSet>),
+    Fallback,
+}
+
+/// Parses `inputs` while eliding unreachable embedded `std` function bodies according to `plan`,
+/// checks the reduced module, and validates that the outcome stands for a full analysis (PB36).
+#[allow(clippy::too_many_arguments)]
+fn run_std_reduced(
+    inputs: &[SourceInput<'_>],
+    first_std: usize,
+    cache: &mut frontend_cache::FrontendCache,
+    plan: &package_summary::Plan,
+    std_summary: &package_summary::StdSummary,
+    mut capture: Option<&mut check::kg_capture::Capture>,
+    contracts: check::contracts::ContractMode,
+    parallelism: parallel::Parallelism,
+) -> StdReduced {
+    let mut programs = Vec::with_capacity(inputs.len());
+    let mut diagnostics = Diagnostics::new(0);
+    let mut lookups = Vec::with_capacity(inputs.len());
+    let mut elide_failed = false;
+    let parse_time = timings::Phase::start("parse");
+    let shared: &frontend_cache::FrontendCache = &*cache;
+    let (workers, claim) = parse_plan(inputs, parallelism);
+    parallel::ordered_for_each(
+        inputs.len(),
+        workers,
+        1,
+        claim.as_deref(),
+        |id| {
+            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(shared), None);
+            let parsed = match parsed {
+                Ok(mut parsed) => match plan.removed[id].as_deref() {
+                    Some(removed) => {
+                        if package_summary::elide(&mut parsed.1, removed) {
+                            Ok(Some(parsed))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    None => Ok(Some(parsed)),
+                },
+                Err(errors) => Err(errors),
+            };
+            (parsed, lookup)
+        },
+        |_, outcome| {
+            if diagnostics.is_full() || elide_failed {
+                return ControlFlow::Break(());
+            }
+            let (parsed, lookup) = outcome.get();
+            lookups.extend(lookup);
+            match parsed {
+                Ok(Some(program)) => programs.push(program),
+                Ok(None) => {
+                    elide_failed = true;
+                    return ControlFlow::Break(());
+                }
+                Err(errors) => diagnostics.extend(errors),
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    drop(parse_time);
+    if !diagnostics.is_empty() {
+        return StdReduced::Errors(Box::new(diagnostics.finish()));
+    }
+    if elide_failed || programs.len() != inputs.len() {
+        return StdReduced::Fallback;
+    }
+    package_summary::reset_counts();
+    let parked = resident::parked();
+    let modules = module_inputs(&programs, inputs);
+    let precheck = if contracts == check::contracts::ContractMode::Off
+        && modules.iter().any(|module| {
+            module.origin == ModuleOrigin::User
+                && module
+                    .program
+                    .functions
+                    .iter()
+                    .any(|function| !function.contracts.is_empty())
+        }) {
+        let _precheck_scope = resident::ReducedScope::enter();
+        check::check_modules_with_capture_std(
+            &modules,
+            None,
+            None,
+            parallelism,
+            check::contracts::ContractMode::Check,
+            None,
+            None,
+            Some(inputs),
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let checked = precheck.and_then(|()| {
+        let _plan_scope = package_summary::PlanScope::enter(plan);
+        check::check_modules_with_capture_std(
+            &modules,
+            None,
+            capture.as_deref_mut(),
+            parallelism,
+            contracts,
+            None,
+            None,
+            Some(inputs),
+        )
+    });
+    drop(modules);
+    let counts = package_summary::counts();
+    let accepted = match checked {
+        Ok(module) => std_summary
+            .accept(first_std, &module.warnings, &counts)
+            .then(|| StdReduced::Passed(Box::new(module))),
+        Err(errors) => std_summary
+            .accept_errors(first_std, &errors, &counts)
+            .then(|| StdReduced::Errors(Box::new(errors))),
+    };
+    match accepted {
+        Some(outcome) => {
+            for lookup in lookups {
+                cache.commit(lookup);
+            }
+            {
+                let _cache_time = timings::Phase::start("cache");
+                cache.finish(&module_records(&programs, inputs));
+            }
+            if resident::is_check_only() {
+                resident::park_for_fast_exit(programs);
+            }
+            outcome
+        }
+        None => {
+            if let Some(capture) = capture {
+                *capture = check::kg_capture::Capture {
+                    reduction: capture.reduction,
+                    include_std: capture.include_std,
+                    ..Default::default()
+                };
+            }
+            resident::drop_parked_after(parked);
+            StdReduced::Fallback
+        }
+    }
 }
 
 /// The analysis of `programs`, the sources of `inputs` without the functions that `summary` lets
@@ -1352,12 +1591,13 @@ fn judge_reduced(
     recorded: Option<Box<kg::dependency::DependencyGraph>>,
     contracts: check::contracts::ContractMode,
     reduction: AnalysisReduction,
+    std_elided: bool,
     parallelism: parallel::Parallelism,
 ) -> Result<Reduced, Reduced> {
     package_summary::reset_counts();
     let parked = resident::parked();
     let modules = module_inputs(programs, inputs);
-    let embedded_std_from = embedded_std_start(inputs);
+    let embedded_std_from = (!std_elided).then(|| embedded_std_start(inputs)).flatten();
     let precheck = if contracts == check::contracts::ContractMode::Off
         && modules.iter().any(|module| {
             module.origin == ModuleOrigin::User

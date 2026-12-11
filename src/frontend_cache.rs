@@ -468,6 +468,10 @@ impl FrontendCache {
             .join(format!("s-{}.tzs", hex(&self.project.hash)))
     }
 
+    fn std_summary_path(&self, key: &[u8; 32]) -> PathBuf {
+        self.directory.join(format!("std-{}.tzs", hex(key)))
+    }
+
     /// The file of the project's dependency summary (PB20), if there is one.
     pub(crate) fn read_summary(&self) -> Option<Vec<u8>> {
         read_regular(
@@ -482,6 +486,24 @@ impl FrontendCache {
     pub(crate) fn write_summary(&self, bytes: &[u8]) {
         if bytes.len() as u64 <= crate::package_summary::MAX_SUMMARY_BYTES
             && self.write(&self.summary_path(), bytes).is_ok()
+        {
+            let _ = self.evict();
+        }
+    }
+
+    /// The compiler-shared embedded `std` summary file for `key` (PB36), if there is one.
+    pub(crate) fn read_std_summary(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        read_regular(
+            &self.std_summary_path(key),
+            crate::package_summary::MAX_SUMMARY_BYTES,
+        )
+        .ok()
+    }
+
+    /// Writes the compiler-shared embedded `std` summary file for `key` (PB36).
+    pub(crate) fn write_std_summary(&self, key: &[u8; 32], bytes: &[u8]) {
+        if bytes.len() as u64 <= crate::package_summary::MAX_SUMMARY_BYTES
+            && self.write(&self.std_summary_path(key), bytes).is_ok()
         {
             let _ = self.evict();
         }
@@ -831,8 +853,8 @@ fn is_hex64(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// `p-<64 hex>.tzp`, `m-<64 hex>.json`, `s-<64 hex>.tzs`, `g-<64 hex>-<mode>.tzg`,
-/// or legacy `g-<64 hex>.tzg`.
+/// `p-<64 hex>.tzp`, `m-<64 hex>.json`, `s-<64 hex>.tzs`, `std-<64 hex>.tzs`,
+/// `g-<64 hex>-<mode>.tzg`, or legacy `g-<64 hex>.tzg`.
 fn owned_name(name: &str) -> bool {
     if let Some(stem) = name.strip_prefix("g-").and_then(|s| s.strip_suffix(".tzg")) {
         return is_hex64(stem)
@@ -840,10 +862,15 @@ fn owned_name(name: &str) -> bool {
                 is_hex64(key) && ContractMode::from_name(mode).is_some()
             });
     }
-    [("p-", ".tzp"), ("m-", ".json"), ("s-", ".tzs")]
-        .into_iter()
-        .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix))
-        .is_some_and(is_hex64)
+    [
+        ("p-", ".tzp"),
+        ("m-", ".json"),
+        ("s-", ".tzs"),
+        ("std-", ".tzs"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix))
+    .is_some_and(is_hex64)
 }
 
 fn le_u64(bytes: &[u8]) -> Option<u64> {
