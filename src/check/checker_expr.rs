@@ -1317,6 +1317,7 @@ impl<'a> Checker<'a> {
         // the arguments, such as a lambda, are checked.
         let piped = self.piped.take();
         let synthetic_callee = matches!(callee.kind, ExprKind::QualifiedFunction(_));
+        let constraints_from = (self.constraints.len(), self.call_constraints.len());
         self.dyn_callee = arguments.len() == 1 && piped.is_none() && self.names_dyn_of(callee);
         let callee = self.expression(callee, None);
         self.dyn_callee = false;
@@ -1418,7 +1419,7 @@ impl<'a> Checker<'a> {
                         &mut pending,
                         &callee,
                         &result,
-                        Some((parameter, argument)),
+                        Some((parameter, argument, constraints_from)),
                     )?;
                 }
                 checked.push(match &argument.kind {
@@ -1452,7 +1453,15 @@ impl<'a> Checker<'a> {
                         {
                             self.scoped_callback_lambda = true;
                         }
-                        let arg_res = self.argument(argument, parameter);
+                        let pending_arg = pending.is_some().then_some(PendingArgument {
+                            pending: &mut pending,
+                            callee: &callee,
+                            result: &result,
+                            parameter,
+                            parameters: &parameters,
+                            constraints_from,
+                        });
+                        let arg_res = self.argument_with_pending(argument, parameter, pending_arg);
                         self.scoped_callback_lambda = false;
                         let checked = match arg_res {
                             Ok(checked) => checked,
@@ -1480,7 +1489,7 @@ impl<'a> Checker<'a> {
                     &mut pending,
                     &callee,
                     &result,
-                    Some((&parameters[index], &arguments[index])),
+                    Some((&parameters[index], &arguments[index], constraints_from)),
                 )?;
                 let allow_scoped = !synthetic_callee
                     && matches!(arguments[index].kind, ExprKind::Lambda(..))
@@ -1504,7 +1513,7 @@ impl<'a> Checker<'a> {
                     arguments,
                     &parameters,
                     &mut checked,
-                    (&mut pending, &result),
+                    (&mut pending, &result, constraints_from),
                     total_call_args,
                     synthetic_callee,
                 )?;
@@ -5298,6 +5307,15 @@ impl<'a> Checker<'a> {
         expression: &Expr,
         expected: &Type,
     ) -> Result<TypedExpr, Diagnostic> {
+        self.argument_with_pending(expression, expected, None)
+    }
+
+    pub(in crate::check) fn argument_with_pending(
+        &mut self,
+        expression: &Expr,
+        expected: &Type,
+        pending: Option<PendingArgument<'_>>,
+    ) -> Result<TypedExpr, Diagnostic> {
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
             pipe_topics: self.pipe_topics.len(),
@@ -5328,7 +5346,7 @@ impl<'a> Checker<'a> {
             | ExprKind::Dereference(..)
                 if !expected.contains_error() =>
             {
-                self.place_argument(expression, expected)
+                self.place_argument(expression, expected, pending)
             }
             // A temporary is borrowed like a call's result:
             // `xs |> Array.map f |> Array.sum`, `String.length "text"` and `List.length [|1, 2|]`.
@@ -5365,7 +5383,7 @@ impl<'a> Checker<'a> {
             | ExprKind::ArenaCyclic(_)
                 if self.shared_reference(expected) =>
             {
-                self.place_argument(expression, expected)
+                self.place_argument(expression, expected, pending)
             }
             ExprKind::Borrow(ref inner, false, notation)
                 if matches!(
@@ -5415,8 +5433,12 @@ impl<'a> Checker<'a> {
         &mut self,
         expression: &Expr,
         expected: &Type,
+        pending: Option<PendingArgument<'_>>,
     ) -> Result<TypedExpr, Diagnostic> {
         let value = self.expression(expression, None)?;
+        if let Some(pending) = pending {
+            self.settle_place_argument_hint(pending, &value.ty)?;
+        }
         self.coerce_argument(value, expected)
     }
 
@@ -5492,13 +5514,18 @@ impl<'a> Checker<'a> {
         arguments: &[Expr],
         parameters: &[Type],
         checked: &mut [TypedExpr],
-        (pending, result): (&mut Option<PendingHint>, &Type),
+        (pending, result, constraints_from): (&mut Option<PendingHint>, &Type, (usize, usize)),
         total_call_args: usize,
         synthetic_callee: bool,
     ) -> Result<(), Diagnostic> {
         for (index, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
             if Self::deferred_lambda(arguments, index) {
-                self.settle_argument_hint(pending, callee, result, Some((parameter, argument)))?;
+                self.settle_argument_hint(
+                    pending,
+                    callee,
+                    result,
+                    Some((parameter, argument, constraints_from)),
+                )?;
                 if !synthetic_callee
                     && self.can_pass_scoped_callback(callee, index, total_call_args, parameter)
                 {
@@ -5690,30 +5717,42 @@ impl<'a> Checker<'a> {
         false
     }
 
-    /// A27: applies a waiting argument hint before the argument `next` (`None`: after the last
-    /// argument) when that argument could see the result, as the hint has done before every
-    /// argument so far. A result that the arguments made a value is lent by `coerce_argument`
-    /// instead, as a value's is: unifying it with `ref T` would fail.
+    /// A27 / G99: applies a waiting argument hint before the argument `next` (`None`: after the
+    /// last argument) when that argument could see the result. A result that the arguments made a
+    /// value is lent by `coerce_argument` instead, as a value's is: unifying it with `ref T` would
+    /// fail.
     pub(in crate::check) fn settle_argument_hint(
         &mut self,
         pending: &mut Option<PendingHint>,
         callee: &TypedExpr,
         result: &Type,
-        next: Option<(&Type, &Expr)>,
+        next: Option<(&Type, &Expr, (usize, usize))>,
     ) -> Result<(), Diagnostic> {
-        if pending.is_none() {
+        let Some(expected_hint) = pending.as_ref().map(|hint| hint.expected.clone()) else {
             return Ok(());
-        }
+        };
         let actual = self.inference.resolve(result);
-        if let (Type::Infer(root), Some((parameter, argument))) = (&actual, next)
+        if let (Type::Infer(root), Some((parameter, argument, constraints_from))) = (&actual, next)
             && !self.inference.is_numeric_literal(&actual)
-            && !self.argument_sees_result(*root, parameter, argument)
         {
-            return Ok(());
+            let target = self.argument_hint(result, &expected_hint);
+            if !self.argument_sees_result(*root, parameter, argument, &target, constraints_from) {
+                return Ok(());
+            }
         }
+        self.settle_argument_hint_now(pending, callee, result)
+    }
+
+    pub(in crate::check) fn settle_argument_hint_now(
+        &mut self,
+        pending: &mut Option<PendingHint>,
+        callee: &TypedExpr,
+        result: &Type,
+    ) -> Result<(), Diagnostic> {
         let Some(hint) = pending.take() else {
             return Ok(());
         };
+        let actual = self.inference.resolve(result);
         if matches!(
             actual,
             Type::Infer(_)
@@ -5730,26 +5769,187 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// A27: whether checking `argument` against `parameter` could see the open result `root`: the
-    /// parameter passes the result (the result, a reference to it, or a function type with it, D1),
-    /// the argument is not a place whose checking reads only the parameter's outer type (a call or a
-    /// literal pushes the parameter's type arguments into its own arguments: `Maybe.Some x` lends
-    /// `x` to `Maybe<ref T>`), or a local holds the result.
+    pub(in crate::check) fn settle_place_argument_hint(
+        &mut self,
+        pending: PendingArgument<'_>,
+        value_ty: &Type,
+    ) -> Result<(), Diagnostic> {
+        let Some(expected_hint) = pending.pending.as_ref().map(|hint| hint.expected.clone()) else {
+            return Ok(());
+        };
+        let actual = self.inference.resolve(pending.result);
+        let Type::Infer(root) = actual else {
+            return self.settle_argument_hint_now(pending.pending, pending.callee, pending.result);
+        };
+        if self.inference.is_numeric_literal(&actual) {
+            return self.settle_argument_hint_now(pending.pending, pending.callee, pending.result);
+        }
+        let settle = if self.locals_mention(root) {
+            true
+        } else {
+            let parameter = self.inference.resolve(pending.parameter);
+            let mut references = 0usize;
+            let mut passed = &parameter;
+            while let Type::Reference(inner, _) = passed {
+                references += 1;
+                passed = inner;
+            }
+            if matches!(passed, Type::Infer(id) if *id == root) {
+                let resolved_val = self.inference.resolve(value_ty);
+                let mut value_refs = 0usize;
+                let mut cur = &resolved_val;
+                while let Type::Reference(inner, _) = cur {
+                    value_refs += 1;
+                    cur = inner;
+                }
+                let target = self.argument_hint(pending.result, &expected_hint);
+                let can_pass_ref = if references >= 1 {
+                    value_refs >= references
+                } else {
+                    value_refs == 0
+                        && !self.read_conventions
+                        && !matches!(
+                            pending.callee.kind,
+                            TypedExprKind::Function(FunctionRef::Builtin(_))
+                                | TypedExprKind::Method(..)
+                        )
+                        && !self.parameters_wrap_result(root, pending.parameters)
+                };
+                can_pass_ref
+                    && self.result_allows_reference(root, &target, pending.constraints_from)
+            } else {
+                false
+            }
+        };
+        if settle {
+            self.settle_argument_hint_now(pending.pending, pending.callee, pending.result)?;
+        }
+        Ok(())
+    }
+
+    /// A27 / G99: whether checking `argument` against `parameter` could see the open result `root`
+    /// before `argument` itself is checked. Places routed through `place_argument` are checked
+    /// without `parameter` first and settle in `settle_place_argument_hint` once their value type
+    /// is known; a direct value expression (`0`, `"text"`, `a + b`, a call) passed to `'a` or
+    /// `ref 'a` determines `'a` as a value instead of turning it into `ref T`.
     pub(in crate::check) fn argument_sees_result(
         &mut self,
         root: usize,
         parameter: &Type,
         argument: &Expr,
+        target: &Type,
+        constraints_from: (usize, usize),
     ) -> bool {
+        if self.locals_mention(root) {
+            return true;
+        }
+        let raw_parameter = parameter;
         let parameter = self.inference.resolve(parameter);
+        let mut references = 0usize;
         let mut passed = &parameter;
         while let Type::Reference(inner, _) = passed {
+            references += 1;
             passed = inner;
         }
-        matches!(passed, Type::Infer(id) if *id == root)
-            || (matches!(passed, Type::Function(..)) && self.inference.mentions(passed, root))
+        if matches!(passed, Type::Infer(id) if *id == root) {
+            if self.routes_to_place_argument(argument, raw_parameter) {
+                return false;
+            }
+            return Self::explicit_shared_borrows(argument) > references
+                && self.result_allows_reference(root, target, constraints_from);
+        }
+        (matches!(passed, Type::Function(..)) && self.inference.mentions(passed, root))
             || (!Self::outer_type_argument(argument) && self.inference.mentions(&parameter, root))
-            || self.locals_mention(root)
+    }
+
+    pub(in crate::check) fn routes_to_place_argument(
+        &self,
+        argument: &Expr,
+        parameter: &Type,
+    ) -> bool {
+        if parameter.contains_error()
+            || (!self.names.anonymous_unions.is_empty()
+                && self.anonymous_union_parameter(parameter))
+        {
+            return false;
+        }
+        matches!(
+            argument.kind,
+            ExprKind::Name(_)
+                | ExprKind::QualifiedFunction(_)
+                | ExprKind::TypeFunction(..)
+                | ExprKind::TypeApply(..)
+                | ExprKind::Field(..)
+                | ExprKind::Index(..)
+                | ExprKind::PostfixAt(..)
+                | ExprKind::Slice { .. }
+                | ExprKind::MultiIndex { .. }
+                | ExprKind::Dereference(..)
+        ) || (self.shared_reference(parameter)
+            && matches!(
+                argument.kind,
+                ExprKind::If { .. }
+                    | ExprKind::IfLet(..)
+                    | ExprKind::Match { .. }
+                    | ExprKind::Try(_)
+                    | ExprKind::Block { .. }
+                    | ExprKind::OptionalField(..)
+                    | ExprKind::OptionalIndex(..)
+                    | ExprKind::OptionalPostfixAt(..)
+                    | ExprKind::OptionalPipe(..)
+                    | ExprKind::ArenaCyclic(_)
+            ))
+    }
+
+    pub(in crate::check) fn explicit_shared_borrows(mut argument: &Expr) -> usize {
+        let mut borrows = 0usize;
+        while let ExprKind::Borrow(inner, false, notation) = &argument.kind {
+            borrows += 1;
+            if *notation == Notation::Keyword {
+                break;
+            }
+            argument = inner;
+        }
+        borrows
+    }
+
+    pub(in crate::check) fn parameters_wrap_result(
+        &self,
+        root: usize,
+        parameters: &[Type],
+    ) -> bool {
+        parameters.iter().any(|parameter| {
+            let parameter = self.inference.resolve(parameter);
+            let mut inner = &parameter;
+            while let Type::Reference(sub, _) = inner {
+                inner = sub;
+            }
+            !matches!(inner, Type::Infer(id) if *id == root) && self.inference.mentions(inner, root)
+        })
+    }
+
+    pub(in crate::check) fn result_allows_reference(
+        &self,
+        root: usize,
+        target: &Type,
+        (constraints_from, call_constraints_from): (usize, usize),
+    ) -> bool {
+        if !matches!(target, Type::Reference(..)) {
+            return true;
+        }
+        self.constraints[constraints_from..].iter().all(|c| {
+            !matches!(self.inference.resolve(&c.ty), Type::Infer(id) if id == root)
+                || self
+                    .classes
+                    .has_direct_candidate(c.class, target, &self.types)
+        }) && self.call_constraints[call_constraints_from..]
+            .iter()
+            .all(|(class, ty)| {
+                !matches!(self.inference.resolve(ty), Type::Infer(id) if id == root)
+                    || self
+                        .classes
+                        .has_direct_candidate(*class, target, &self.types)
+            })
     }
 
     /// A place, or a keyword `ref` of any operand, which `argument` checks without the parameter's
@@ -14740,4 +14940,13 @@ impl<'a> Checker<'a> {
             _ => left.ty.clone(),
         })
     }
+}
+
+pub(in crate::check) struct PendingArgument<'a> {
+    pending: &'a mut Option<PendingHint>,
+    callee: &'a TypedExpr,
+    result: &'a Type,
+    parameter: &'a Type,
+    parameters: &'a [Type],
+    constraints_from: (usize, usize),
 }
