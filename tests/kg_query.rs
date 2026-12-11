@@ -917,3 +917,74 @@ fn queries_read_a_kg_without_facts() {
     );
     assert!(text.contains("callers (3):\n"), "{text}");
 }
+
+#[test]
+fn callers_resolves_std_and_project_builtin_functions() {
+    let outer =
+        std::env::temp_dir().join(format!("tsuzuri-kg-query-builtins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outer);
+    let root = outer.join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("Main.tz"),
+        "def codes :: ref [char] -> [i16u] = \\cs -> Array.map Char.to_u16 cs\n",
+    )
+    .unwrap();
+    let run = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .current_dir(&root)
+            .args(["kg"])
+            .args(arguments)
+            .env("TSUZURI_CACHE_DIR", outer.join("cache"))
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .output()
+            .unwrap()
+    };
+    // Project-level call to a builtin passed as a function value (without dumping unused builtins
+    // into `nodes.jsonl`).
+    let project_callers = run(&["callers", "Char.to_u16"]);
+    assert!(
+        project_callers.status.success(),
+        "{}",
+        stderr(&project_callers)
+    );
+    let text = stdout(&project_callers);
+    assert!(text.contains("1 App::Main.codes  Main.tz:1:"), "{text}");
+    let nodes = std::fs::read_to_string(root.join("target/tz/kg/nodes.jsonl")).unwrap();
+    assert!(!nodes.contains("Utf8String.from_string"), "{nodes}");
+    assert!(!nodes.contains("Array.swap_in"), "{nodes}");
+
+    // Std builtins not referenced by the project resolve against the std KG.
+    for (symbol, expected_callers) in [
+        (
+            "Utf8String.from_string",
+            &["Cbor.text_item", "Os.encode"][..],
+        ),
+        (
+            "Utf8String.decode_at",
+            &["Unicode.decode", "Utf8String.split"][..],
+        ),
+        (
+            "Array.swap_in",
+            &["Arena.remove", "Array.reverse_in_place", "Vec.compact"][..],
+        ),
+    ] {
+        let output = run(&["callers", symbol]);
+        assert!(output.status.success(), "{symbol}: {}", stderr(&output));
+        let text = stdout(&output);
+        for caller in expected_callers {
+            assert!(text.contains(caller), "{symbol} missing {caller}:\n{text}");
+        }
+    }
+
+    // Internal `__*` compiler primitives are not exposed as public std symbols.
+    let internal = run(&["callers", "Array.__sort_with_value"]);
+    assert_eq!(internal.status.code(), Some(1));
+    assert!(
+        stderr(&internal).contains("unknown id 'Array.__sort_with_value'"),
+        "{}",
+        stderr(&internal)
+    );
+    let _ = std::fs::remove_dir_all(&outer);
+}

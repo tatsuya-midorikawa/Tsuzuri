@@ -390,6 +390,7 @@ if (a[0] === "check") {
   for (const line of r.stderr.split("\\n").filter(Boolean)) {
     const d = JSON.parse(line);
     d.related = [{ path:"./Main.tz", span:{line:6,end_line:6}, role:"declared_here", message:"fixture" }];
+    if (d.code === "E1021") d.fixes = [{ title:"Add missing arm", applicability:"certain", edits:[] }];
     process.stderr.write(JSON.stringify(d)+"\\n");
   }
   process.exit(r.status);
@@ -456,7 +457,11 @@ test("diag_v2_is_skipped_or_reads_related", () => {
 test("diag_fix_is_skipped_or_finishes_in_two_calls", () => {
   const ctx = context("fix-real"); ctx.caps = detectCapabilities(ctx);
   if (ctx.caps.diagFix) skip(ctx.caps.diagFix);
-  else assert.equal(diagFix(ctx,task("C-06")).complete,true);
+  else {
+    const fixRes = diagFix(ctx,task("C-06")), v2Res = diagV2(context("v2-real-c06"),task("C-06"));
+    assert.equal(fixRes.complete,true);
+    assert.deepEqual([fixRes.agent.calls, fixRes.agent.chars], [v2Res.agent.calls, v2Res.agent.chars]);
+  }
   const result = diagFix(context("fix-fixture",mock()),task("C-06"));
   assert.deepEqual([result.agent.calls,result.rounds,result.complete],[2,0,true]);
   const fallback = diagFix(context("fix-fallback",mock()),task("C-01"));

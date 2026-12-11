@@ -26,7 +26,7 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 | `baseline-docs` | 仕様ドキュメント目次から対象ページを 500 行チャンク単位で読み込む |
 | `diag-v1` | `check --json` → エラー行 ±40 行および宣言全体を読込 → 修正パッチ適用 → 再 `check` |
 | `diag-v2` | `check --json` の主スパン・関連スパン（`related`）と不足必要行の ±5 行のみを読込 → 同一の修正試行を実施 |
-| `diag-fix` | `check --json` → 作業コピー上で `tsuzuri fix` を実行し、未解消時は元ソースから `diag-v2` フローへフォールバック |
+| `diag-fix` | `check --json` の `fixes` に `certain` 修正がある場合のみ作業コピー上で `tsuzuri fix` を実行し、未解消・対象外時は元ソースから `diag-v2` フローへフォールバック |
 | `kb`・`kb-oriented` | 知識グラフ CLI（`tsuzuri kg show` / `callers` / `find` / `tests-for`）を 1 回実行（`kb-oriented` は初回に `tsuzuri kg brief --project` を追加実行） |
 
 **削減効果の評価は、最も厳しい下限ベースラインである `baseline-grep-window` との比較を基準とします。** コンパイラ機能（`related` スパン、`tsuzuri fix`、`tsuzuri kg`、`tsuzuri mcp`、`tsuzuri guide`）は実行対象バイナリに対して動的プローブを行い、利用可能な全戦略を自動計測します。`--strategies` で未対応の戦略を明示指定した場合はエラー終了します。
@@ -35,13 +35,13 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 
 - **変更影響範囲（`impact`）**: `baseline-grep-window`（中央値 3,860 文字・6 回・965 トークン）に対し、`kb`（`tsuzuri kg tests-for`）は **336 文字・1 回・84 トークン（6/6 完了、トークン量約 1/11.5・呼び出し回数 1/6）** で影響テストを特定します。
 - **定義参照（`definition`）**: `kb`（`tsuzuri kg show`）は **380 文字・1 回・95 トークン（6/6 完了）** でレコードフィールド・共用体バリアント・関数シグネチャを返却します。
-- **診断修復（`diagnostic`）**: 関連スパンを活用する `diag-v2` は `diag-v1`（中央値 1,904 文字・476 トークン）に対して **1,296 文字・324 トークン（7/7 完了、約 32% 削減）** となります。
-- **呼び出し元探索（`callers`）**: プロジェクト内シンボル（`B-05`・`B-06`）では `kb`（`tsuzuri kg callers`）が 1 回の呼び出しで完了（2/2）します。一方、`std` 全体を対象とする `B-01`〜`B-04` のうちコンパイラ組み込み関数（`Utf8String.*`）は `std/*.tz` の宣言ノードを持たず、また `std` 内部呼び出しの一部が文字数バジェットまたはスコープ外となるため、全体完了数は `2/6` としてそのまま記録しています。
+- **診断修復（`diagnostic`）**: 関連スパンを活用する `diag-v2` および `certain` 修正の有無を事前判定する `diag-fix` は、`diag-v1`（中央値 1,904 文字・476 トークン）に対して **1,296 文字・324 トークン（7/7 完了、約 32% 削減）** となります。
+- **呼び出し元探索（`callers`）**: `baseline-grep-window`（中央値 11,841 文字・4 回・2,961 トークン）に対し、`kb`（`tsuzuri kg callers`）はプロジェクト内シンボル（`B-05`・`B-06`）および `std` 組込み関数（`B-01`〜`B-04`、関数値としての参照を含む）を **426 文字・1 回・107 トークン（6/6 完了、トークン量約 1/27.7・呼び出し回数 1/4）** で特定します。
 
 ## 計測結果
 
 <!-- generated:ai-cost -->
-測定: tsuzuri 2026.12.10、コミット 05ef6205790a、タスク 37 件、行 166
+測定: tsuzuri 2026.12.10、コミット 0b3e2ab19a93（未コミットの変更あり）、タスク 37 件、行 166
 
 ### 型ごとの値（下位の中央値）
 
@@ -50,26 +50,26 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 | definition | baseline-grep | 6 | 15715 | 3 | 3929 | 6/6 |
 | definition | baseline-grep-chunk | 6 | 423 | 1 | 106 | 6/6 |
 | definition | baseline-grep-window | 6 | 423 | 1 | 106 | 6/6 |
-| definition | baseline-docs | 1 | 419100 | 5 | 294208 | 1/1 |
+| definition | baseline-docs | 1 | 419376 | 5 | 294411 | 1/1 |
 | definition | kb | 6 | 380 | 1 | 95 | 6/6 |
 | definition | kb-oriented | 6 | 1516 | 2 | 379 | 6/6 |
 | callers | baseline-grep | 6 | 241150 | 6 | 60307 | 6/6 |
 | callers | baseline-grep-chunk | 6 | 52767 | 4 | 13231 | 6/6 |
 | callers | baseline-grep-window | 6 | 11841 | 4 | 2961 | 6/6 |
-| callers | kb | 6 | 110 | 1 | 28 | 2/6 |
-| callers | kb-oriented | 6 | 1246 | 2 | 312 | 2/6 |
+| callers | kb | 6 | 426 | 1 | 107 | 6/6 |
+| callers | kb-oriented | 6 | 1562 | 2 | 391 | 6/6 |
 | diagnostic | diag-v1 | 7 | 1904 | 6 | 476 | 7/7 |
 | diagnostic | diag-v2 | 7 | 1296 | 6 | 324 | 7/7 |
-| diagnostic | diag-fix | 7 | 1953 | 7 | 489 | 7/7 |
+| diagnostic | diag-fix | 7 | 1296 | 6 | 324 | 7/7 |
 | type-search | baseline-grep | 6 | 18735 | 2 | 4684 | 6/6 |
 | type-search | baseline-grep-chunk | 6 | 111 | 1 | 28 | 6/6 |
 | type-search | baseline-grep-window | 6 | 111 | 1 | 28 | 6/6 |
 | type-search | kb | 6 | 390 | 1 | 98 | 6/6 |
 | type-search | kb-oriented | 6 | 1526 | 2 | 382 | 6/6 |
-| spec | baseline-grep | 6 | 818317 | 2 | 585192 | 6/6 |
+| spec | baseline-grep | 6 | 820150 | 2 | 586607 | 6/6 |
 | spec | baseline-grep-chunk | 6 | 178 | 1 | 172 | 6/6 |
 | spec | baseline-grep-window | 6 | 178 | 1 | 172 | 6/6 |
-| spec | baseline-docs | 6 | 864489 | 13 | 616094 | 6/6 |
+| spec | baseline-docs | 6 | 865957 | 13 | 617121 | 6/6 |
 | impact | baseline-grep | 6 | 4320 | 8 | 1080 | 6/6 |
 | impact | baseline-grep-chunk | 6 | 3860 | 6 | 965 | 6/6 |
 | impact | baseline-grep-window | 6 | 3860 | 6 | 965 | 6/6 |
@@ -82,25 +82,25 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 | --- | --- | --- | --- | --- | --- | --- |
 | C-01 | E1012 | diag-v1 | 2390 | 6 | 2 | 598 |
 | C-01 | E1012 | diag-v2 | 1852 | 7 | 2 | 463 |
-| C-01 | E1012 | diag-fix | 2458 | 8 | 2 | 615 |
+| C-01 | E1012 | diag-fix | 1852 | 7 | 2 | 463 |
 | C-02 | E1014 | diag-v1 | 1745 | 4 | 1 | 437 |
 | C-02 | E1014 | diag-v2 | 1105 | 4 | 1 | 277 |
-| C-02 | E1014 | diag-fix | 1997 | 5 | 1 | 500 |
+| C-02 | E1014 | diag-fix | 1105 | 4 | 1 | 277 |
 | C-03 | E1003 | diag-v1 | 2550 | 6 | 2 | 638 |
 | C-03 | E1003 | diag-v2 | 1891 | 7 | 2 | 473 |
-| C-03 | E1003 | diag-fix | 2972 | 8 | 2 | 743 |
+| C-03 | E1003 | diag-fix | 1891 | 7 | 2 | 473 |
 | C-04 | E0002 | diag-v1 | 1904 | 6 | 2 | 476 |
 | C-04 | E0002 | diag-v2 | 1296 | 6 | 2 | 324 |
-| C-04 | E0002 | diag-fix | 1675 | 7 | 2 | 419 |
+| C-04 | E0002 | diag-fix | 1296 | 6 | 2 | 324 |
 | C-05 | E1013 | diag-v1 | 2191 | 6 | 2 | 548 |
 | C-05 | E1013 | diag-v2 | 1381 | 6 | 2 | 346 |
-| C-05 | E1013 | diag-fix | 1953 | 7 | 2 | 489 |
+| C-05 | E1013 | diag-fix | 1381 | 6 | 2 | 346 |
 | C-06 | E1021 | diag-v1 | 1822 | 4 | 1 | 456 |
 | C-06 | E1021 | diag-v2 | 913 | 4 | 1 | 229 |
-| C-06 | E1021 | diag-fix | 1325 | 5 | 1 | 332 |
+| C-06 | E1021 | diag-fix | 913 | 4 | 1 | 229 |
 | C-07 | E1005 | diag-v1 | 1471 | 4 | 1 | 368 |
 | C-07 | E1005 | diag-v2 | 807 | 5 | 1 | 202 |
-| C-07 | E1005 | diag-fix | 1109 | 6 | 1 | 278 |
+| C-07 | E1005 | diag-fix | 807 | 5 | 1 | 202 |
 
 ### 静的な成果物の大きさ
 

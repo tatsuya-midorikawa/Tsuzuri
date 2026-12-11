@@ -987,7 +987,7 @@ pub struct Execution {
     pub stdout: String,
     pub exit: u8,
     /// The diagnostics of the fixed project, which the command prints like `check` (none for
-    /// `--dry-run`).
+    /// `--dry-run`, or for `--json` when no fix was applied).
     pub remaining: Option<Analysis>,
 }
 
@@ -1072,7 +1072,8 @@ pub fn execute_with(
     Ok(Execution {
         stdout: render(&report, project, arguments.dry_run, arguments.threshold),
         exit: 0,
-        remaining: (!arguments.dry_run).then_some(report.last),
+        remaining: (!arguments.dry_run && !(arguments.json && report.rounds == 0))
+            .then_some(report.last),
     })
 }
 
