@@ -65,7 +65,7 @@ impl Checker<'_> {
         let conventions = expected
             .map(|ty| self.inference.resolve(ty))
             .and_then(|ty| match ty {
-                Type::Function(parameters, _) => Some(parameters.conventions),
+                Type::Function(parameters, _) => Some(parameters.conventions.clone()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -355,13 +355,13 @@ impl Checker<'_> {
         }
         Ok(TypedExpr {
             ty: self.inference.resolve(&ty),
-            kind: TypedExprKind::Lambda {
+            kind: TypedExprKind::Lambda(Box::new(TypedLambda {
                 parameters,
                 captures,
                 body: Box::new(body),
                 owned: kind == LambdaKind::Owned,
                 recursive: recursive.to_vec(),
-            },
+            })),
             span,
         })
     }
@@ -410,8 +410,8 @@ fn free_locals(expression: &TypedExpr, used: &mut Vec<u64>) {
         Local(id) => {
             note_local(used, *id);
         }
-        Lambda { captures, .. } => {
-            for local in captures {
+        Lambda(lam) => {
+            for local in &lam.captures {
                 note_local(used, local.id);
             }
         }
@@ -485,8 +485,8 @@ fn mutated_outer_locals(
                     found.insert(id, ty.clone());
                 }
             }
-            TypedExprKind::Lambda { captures, .. } => {
-                for cap in captures {
+            TypedExprKind::Lambda(lam) => {
+                for cap in &lam.captures {
                     if matches!(cap.ty, Type::Reference(_, true))
                         && let Some(ty) = candidates.get(&cap.id)
                     {
@@ -694,12 +694,12 @@ pub(super) fn lower_saving(
                 exported: true,
                 parameters,
                 signature: Signature {
-                    parameters: types.types,
+                    parameters: types.types.clone(),
                     result: (*result).clone(),
                 },
                 body: TypedExpr {
                     kind: TypedExprKind::Call(Box::new(callee), arguments),
-                    ty: *result,
+                    ty: (*result).clone(),
                     span: function.span,
                 },
                 span: function.span,
@@ -764,13 +764,14 @@ pub(super) fn relower_function_in_place(
             return None;
         }
         match &mut expression.kind {
-            Lambda {
-                parameters,
-                captures,
-                body,
-                owned,
-                ..
-            } => {
+            Lambda(lam) => {
+                let TypedLambda {
+                    parameters,
+                    captures,
+                    body,
+                    owned,
+                    ..
+                } = lam.as_mut();
                 let inner_frame: BTreeMap<usize, Type> = captures
                     .iter()
                     .chain(parameters.iter())
@@ -1013,13 +1014,14 @@ fn lower_expression(
         return letrec::lower(expression, functions, types, generated, origin);
     }
     match &mut expression.kind {
-        Lambda {
-            parameters,
-            captures,
-            body,
-            owned,
-            ..
-        } => {
+        Lambda(lam) => {
+            let TypedLambda {
+                parameters,
+                captures,
+                body,
+                owned,
+                ..
+            } = lam.as_mut();
             let inner_frame: BTreeMap<usize, Type> = captures
                 .iter()
                 .chain(parameters.iter())

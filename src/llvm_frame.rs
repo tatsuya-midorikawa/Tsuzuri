@@ -208,7 +208,7 @@ pub(crate) fn frame_bytes(expression: &TypedExpr, module: &CheckedModule) -> usi
             _,
         ) => sum(&mut [then_branch.as_ref(), else_branch.as_ref()].into_iter()),
         (TypedExprKind::Block { result, .. }, _) => frame_bytes(result, module),
-        (TypedExprKind::Match { arms, .. }, _) => sum(&mut arms.iter().map(|arm| &arm.body)),
+        (TypedExprKind::Match(m), _) => sum(&mut m.arms.iter().map(|arm| &arm.body)),
         _ => 0,
     }
 }
@@ -386,12 +386,12 @@ impl FunctionEmitter<'_, '_> {
                 self.drop_scope(&scope);
                 (value, frames)
             }
-            TypedExprKind::Match { local, value, arms } => {
+            TypedExprKind::Match(m) => {
                 let mut frames = Vec::new();
                 let value = self.match_expression(
-                    local,
-                    value,
-                    arms,
+                    &m.local,
+                    &m.value,
+                    &m.arms,
                     &expression.ty,
                     false,
                     Some(&mut frames),

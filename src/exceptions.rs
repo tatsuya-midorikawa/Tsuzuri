@@ -177,8 +177,8 @@ impl Checker<'_> {
         };
         let mut handler = self.match_value(caught, &handled.arms, error_hint, span, None)?;
         // An exception that no arm matches goes on to the next `try`.
-        if let TypedExprKind::Match { arms, .. } = &mut handler.kind {
-            arms.push(TypedMatchArm {
+        if let TypedExprKind::Match(m) = &mut handler.kind {
+            m.arms.push(TypedMatchArm {
                 alternatives: vec![PatternAlternative {
                     steps: Vec::new(),
                     bindings: Vec::new(),

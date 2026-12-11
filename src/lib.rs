@@ -898,11 +898,11 @@ fn analyze_inputs_unannotated(
                 contracts,
                 parallelism,
             )
-            .and_then(|(programs, lookups, plan, graph, std_elided)| {
+            .and_then(|(mut programs, lookups, plan, graph, std_elided)| {
                 drop(plan_time);
                 let judged = judge_reduced(
                     inputs,
-                    &programs,
+                    &mut programs,
                     &plan,
                     &summary,
                     capture.as_deref_mut(),
@@ -921,7 +921,6 @@ fn analyze_inputs_unannotated(
                     let _cache_time = timings::Phase::start("cache");
                     cache.finish(&module_records(&programs, inputs));
                 }
-                resident::park_for_fast_exit(programs);
                 Ok(judged)
             });
             reduced.unwrap_or_else(|unused| unused)
@@ -1044,19 +1043,18 @@ fn analyze_inputs_unannotated(
     }
     let embedded_std_from =
         embedded_std_start(inputs).filter(|_| contracts != check::contracts::ContractMode::Test);
-    let modules = module_inputs(&programs, inputs);
     // A21: `off` emits no contract checks, but checks the woven lines once first, so that the
     // checks after specialization (ownership, purity, effects) do not depend on the mode.
     if contracts == check::contracts::ContractMode::Off
-        && modules.iter().any(|module| {
-            module.origin == ModuleOrigin::User
-                && module
-                    .program
+        && programs.iter().zip(inputs).any(|((_, program, _), input)| {
+            input.origin == ModuleOrigin::User
+                && program
                     .functions
                     .iter()
                     .any(|function| !function.contracts.is_empty())
         })
     {
+        let modules = module_inputs(&programs, inputs);
         check::check_modules_with_capture_std(
             &modules,
             None,
@@ -1070,6 +1068,7 @@ fn analyze_inputs_unannotated(
     }
     // When no reduced plan applied, try any full resident snapshot before cold check.
     let answered = if deferred_resident {
+        let modules = module_inputs(&programs, inputs);
         check::check_modules_resident(
             &modules,
             capture.as_deref_mut(),
@@ -1085,18 +1084,25 @@ fn analyze_inputs_unannotated(
     }
     let checked = match answered {
         Some(answer) => answer,
-        None => check::check_modules_with_capture_std(
-            &modules,
-            if capture.is_some() { None } else { semantic },
-            capture.as_deref_mut(),
-            parallelism,
-            contracts,
-            editor,
-            embedded_std_from,
-            Some(inputs),
-        ),
+        None => {
+            // PB39 Phase 1: move untyped function bodies out of `programs` into `check` so we
+            // never hold two full AST copies simultaneously and free them before specialization.
+            let owned_functions =
+                (!resident::is_active()).then(|| take_function_declarations(&mut programs));
+            let modules = module_inputs(&programs, inputs);
+            check::check_modules_with_capture_std_owned(
+                &modules,
+                owned_functions,
+                if capture.is_some() { None } else { semantic },
+                capture.as_deref_mut(),
+                parallelism,
+                contracts,
+                editor,
+                embedded_std_from,
+                Some(inputs),
+            )
+        }
     };
-    drop(modules);
     if let (Some((key, stored)), Some(cache), Ok(module)) = (recording, cache.as_deref(), &checked)
         && let Some(world) = package_summary::root_world(
             inputs,
@@ -1171,13 +1177,39 @@ fn analyze_inputs_unannotated(
         let bytes = summary.encode(cache.identity(), &std_key);
         cache.write_std_summary(&std_key, &bytes);
     }
-    if resident::is_check_only() {
-        resident::park_for_fast_exit(programs);
-    }
+    drop(programs);
     checked.map(|mut module| {
         module.warnings.extend(skipped);
         module
     })
+}
+
+/// Moves every function's body AST out of `programs` into a flat declaration list, leaving a
+/// zero-allocation `Unit` placeholder with the original `body.span` in `programs` so downstream
+/// metadata passes (`Summary::build`, `StdSummary::build`, `kg_capture`) remain intact (PB39).
+fn take_function_declarations(programs: &mut [ParsedInput]) -> Vec<(String, syntax::FunctionDecl)> {
+    let total: usize = programs
+        .iter()
+        .map(|(_, program, _)| program.functions.len())
+        .sum();
+    let mut out = Vec::with_capacity(total);
+    for ((name, _, _), program, _) in programs.iter_mut() {
+        for function in &mut program.functions {
+            let body_span = function.body.span;
+            let body = std::mem::replace(
+                &mut function.body,
+                syntax::Expr {
+                    kind: syntax::ExprKind::Unit,
+                    span: body_span,
+                    depth: 0,
+                },
+            );
+            let mut decl = function.clone();
+            decl.body = body;
+            out.push((name.clone(), decl));
+        }
+    }
+    out
 }
 
 /// The modules that the checker reads, from the parsed programs of `inputs`.
@@ -1500,16 +1532,15 @@ fn run_std_reduced(
     }
     package_summary::reset_counts();
     let parked = resident::parked();
-    let modules = module_inputs(&programs, inputs);
     let precheck = if contracts == check::contracts::ContractMode::Off
-        && modules.iter().any(|module| {
-            module.origin == ModuleOrigin::User
-                && module
-                    .program
+        && programs.iter().zip(inputs).any(|((_, program, _), input)| {
+            input.origin == ModuleOrigin::User
+                && program
                     .functions
                     .iter()
                     .any(|function| !function.contracts.is_empty())
         }) {
+        let modules = module_inputs(&programs, inputs);
         let _precheck_scope = resident::ReducedScope::enter();
         check::check_modules_with_capture_std(
             &modules,
@@ -1526,9 +1557,13 @@ fn run_std_reduced(
         Ok(())
     };
     let checked = precheck.and_then(|()| {
+        let owned_functions =
+            (!resident::is_active()).then(|| take_function_declarations(&mut programs));
+        let modules = module_inputs(&programs, inputs);
         let _plan_scope = package_summary::PlanScope::enter(plan);
-        check::check_modules_with_capture_std(
+        check::check_modules_with_capture_std_owned(
             &modules,
+            owned_functions,
             None,
             capture.as_deref_mut(),
             parallelism,
@@ -1538,7 +1573,6 @@ fn run_std_reduced(
             Some(inputs),
         )
     });
-    drop(modules);
     let counts = package_summary::counts();
     let accepted = match checked {
         Ok(module) => std_summary
@@ -1556,9 +1590,6 @@ fn run_std_reduced(
             {
                 let _cache_time = timings::Phase::start("cache");
                 cache.finish(&module_records(&programs, inputs));
-            }
-            if resident::is_check_only() {
-                resident::park_for_fast_exit(programs);
             }
             outcome
         }
@@ -1584,7 +1615,7 @@ fn run_std_reduced(
 #[allow(clippy::too_many_arguments)]
 fn judge_reduced(
     inputs: &[SourceInput<'_>],
-    programs: &[ParsedInput],
+    programs: &mut [ParsedInput],
     plan: &package_summary::Plan,
     summary: &package_summary::Summary,
     mut capture: Option<&mut check::kg_capture::Capture>,
@@ -1596,17 +1627,16 @@ fn judge_reduced(
 ) -> Result<Reduced, Reduced> {
     package_summary::reset_counts();
     let parked = resident::parked();
-    let modules = module_inputs(programs, inputs);
     let embedded_std_from = (!std_elided).then(|| embedded_std_start(inputs)).flatten();
     let precheck = if contracts == check::contracts::ContractMode::Off
-        && modules.iter().any(|module| {
-            module.origin == ModuleOrigin::User
-                && module
-                    .program
+        && programs.iter().zip(inputs).any(|((_, program, _), input)| {
+            input.origin == ModuleOrigin::User
+                && program
                     .functions
                     .iter()
                     .any(|function| !function.contracts.is_empty())
         }) {
+        let modules = module_inputs(programs, inputs);
         let _precheck_scope = resident::ReducedScope::enter();
         check::check_modules_with_capture_std(
             &modules,
@@ -1623,9 +1653,13 @@ fn judge_reduced(
         Ok(())
     };
     let checked = precheck.and_then(|()| {
+        let owned_functions =
+            (!resident::is_active()).then(|| take_function_declarations(programs));
+        let modules = module_inputs(programs, inputs);
         let _plan_scope = package_summary::PlanScope::enter(plan);
-        check::check_modules_with_capture_std(
+        check::check_modules_with_capture_std_owned(
             &modules,
+            owned_functions,
             None,
             capture.as_deref_mut(),
             parallelism,

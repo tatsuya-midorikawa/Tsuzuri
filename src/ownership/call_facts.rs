@@ -387,8 +387,8 @@ fn expr_mentions_local(expr: &TypedExpr, local_id: usize) -> bool {
     while let Some(cur) = pending.pop() {
         match &cur.kind {
             E::Local(id) if *id == local_id => return true,
-            E::Lambda { captures, .. } => {
-                if captures.iter().any(|c| c.id == local_id) {
+            E::Lambda(lam) => {
+                if lam.captures.iter().any(|c| c.id == local_id) {
                     return true;
                 }
                 continue;
@@ -491,26 +491,20 @@ fn body_uses_callback_serially(
                 is_param_ref_expr(&captures[idx], local_id) && serial[*cid].contains(&idx)
             }
         }
-        E::Lambda {
-            parameters,
-            captures,
-            body,
-            owned,
-            recursive,
-        } => {
+        E::Lambda(lam) => {
             if !approved_closure_slot
-                || *owned
-                || !recursive.is_empty()
+                || lam.owned
+                || !lam.recursive.is_empty()
                 || matches!(expr.ty, Type::Once(_))
                 || expr.ty.function_purity() == Some(true)
             {
                 return false;
             }
-            if parameters.iter().any(|p| p.id == local_id) {
+            if lam.parameters.iter().any(|p| p.id == local_id) {
                 return true;
             }
-            !captures.iter().any(|c| c.id == local_id)
-                || body_uses_callback_serially(module, serial, body, local_id, arity, false)
+            !lam.captures.iter().any(|c| c.id == local_id)
+                || body_uses_callback_serially(module, serial, &lam.body, local_id, arity, false)
         }
         E::Call(callee, arguments) => {
             if let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
@@ -596,9 +590,9 @@ fn body_uses_callback_serially(
             }
             body_uses_callback_serially(module, serial, result, local_id, arity, false)
         }
-        E::Match { value, arms, .. } => {
-            body_uses_callback_serially(module, serial, value, local_id, arity, false)
-                && arms.iter().all(|arm| {
+        E::Match(m) => {
+            body_uses_callback_serially(module, serial, &m.value, local_id, arity, false)
+                && m.arms.iter().all(|arm| {
                     let guard_ok = arm.guard.as_ref().is_none_or(|g| {
                         body_uses_callback_serially(module, serial, g, local_id, arity, false)
                     });
@@ -623,8 +617,9 @@ fn body_uses_callback_serially(
 }
 
 fn expr_has_exclusive_lambda_capture(expr: &TypedExpr) -> bool {
-    if let E::Lambda { captures, .. } = &expr.kind
-        && captures
+    if let E::Lambda(lam) = &expr.kind
+        && lam
+            .captures
             .iter()
             .any(|c| matches!(c.ty, Type::Reference(_, true)))
     {
@@ -772,7 +767,7 @@ pub(in crate::ownership) fn returned_parameters(
     let mut scan = vec![&function.body];
     while let Some(node) = scan.pop() {
         match &node.kind {
-            E::Lambda { .. } => continue,
+            E::Lambda(..) => continue,
             E::Return(_) => {
                 has_return = true;
                 break;
@@ -808,8 +803,8 @@ pub(in crate::ownership) fn returned_parameters(
                 pending.push(then_branch);
                 pending.push(else_branch);
             }
-            E::Match { arms, .. } if !arms.is_empty() => {
-                pending.extend(arms.iter().map(|arm| &arm.body));
+            E::Match(m) if !m.arms.is_empty() => {
+                pending.extend(m.arms.iter().map(|arm| &arm.body));
             }
             E::Block { result, .. } => pending.push(result),
             _ => return None,
@@ -2820,7 +2815,7 @@ pub(in crate::ownership) fn builtin_partial_applications(
             && types.types.len() > count
         {
             let applied = Type::Function(
-                Box::new(crate::check::FunctionParameters {
+                std::sync::Arc::new(crate::check::FunctionParameters {
                     types: types.types[count..].to_vec(),
                     conventions: Box::default(),
                     pure: false,
@@ -2883,7 +2878,7 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                         && parameters.types.len() > 1
                     {
                         made.insert(Type::Function(
-                            Box::new(crate::check::FunctionParameters {
+                            std::sync::Arc::new(crate::check::FunctionParameters {
                                 types: parameters.types[1..].to_vec(),
                                 conventions: Box::default(),
                                 pure: false,
@@ -2921,13 +2916,13 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::Function(_)
                 | E::GenericFunction(..)
                 | E::Method(..)
-                | E::TypeFunction { .. }
+                | E::TypeFunction(..)
                 | E::GenericInteger(..)
                 | E::GenericFloat(_)
                 | E::ConstParam(_)
                 | E::Unary(..)
                 | E::Binary(..)
-                | E::Lambda { .. }
+                | E::Lambda(..)
                 | E::Closure(..)
                 | E::RoutineGo(_)
                 | E::SelectWait(_)
@@ -2937,9 +2932,9 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::Interpolated(_)
                 | E::If { .. }
                 | E::While { .. }
-                | E::ForRange { .. }
-                | E::ForEach { .. }
-                | E::Match { .. }
+                | E::ForRange(..)
+                | E::ForEach(..)
+                | E::Match(..)
                 | E::Block { .. }
                 | E::Record(_)
                 | E::RecordUpdate { .. }
@@ -3021,7 +3016,7 @@ pub(in crate::ownership) fn partial_types(ty: &Type, arity: Option<usize>) -> Ve
     (1..given)
         .map(|applied| {
             Type::Function(
-                Box::new(crate::check::FunctionParameters {
+                std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters.types[applied..].to_vec(),
                     conventions: Box::default(),
                     pure: false,
@@ -3121,16 +3116,16 @@ pub(in crate::ownership) fn sink_type(ty: &Type) -> Type {
                 .collect();
             let mut result = sink_type(result);
             while let Type::Function(more, last) = result {
-                types.extend(more.types);
-                result = *last;
+                types.extend(more.types.iter().cloned());
+                result = (*last).clone();
             }
             Type::Function(
-                Box::new(crate::check::FunctionParameters {
+                std::sync::Arc::new(crate::check::FunctionParameters {
                     types,
                     conventions: Box::default(),
                     pure: false,
                 }),
-                Box::new(result),
+                std::sync::Arc::new(result),
             )
         }
         Type::Reference(target, mutable) => Type::Reference(Box::new(sink_type(target)), *mutable),
@@ -3166,7 +3161,7 @@ pub(in crate::ownership) fn owned_suffix(
             (*result).clone()
         } else {
             Type::Function(
-                Box::new(crate::check::FunctionParameters {
+                std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters.types[applied..].to_vec(),
                     conventions: Box::default(),
                     pure: false,
@@ -3807,8 +3802,14 @@ pub(in crate::ownership) fn opaque_calls(
                     found.direct = true;
                 }
             }
-            E::Method(_, _, receiver) | E::TypeFunction { receiver, .. } => {
-                if types.reaches(receiver, |ty| matches!(ty, Type::Dyn(_))) && loans(arguments) {
+            E::Method(m) => {
+                if types.reaches(&m.2, |ty| matches!(ty, Type::Dyn(_))) && loans(arguments) {
+                    found.direct = true;
+                }
+            }
+            E::TypeFunction(tf) => {
+                if types.reaches(&tf.receiver, |ty| matches!(ty, Type::Dyn(_))) && loans(arguments)
+                {
                     found.direct = true;
                 }
             }
@@ -4114,10 +4115,10 @@ pub(in crate::ownership) fn hidden_parameters(
                     escaping.push(value);
                 }
             }
-            E::Match { local, value, arms } => {
-                bindings.push((vec![local.id], mentioned(value)));
-                escaping.push(value);
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+            E::Match(m) => {
+                bindings.push((vec![m.local.id], mentioned(&m.value)));
+                escaping.push(&m.value);
+                for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                     for step in &alternative.steps {
                         if let crate::check::PatternStep::Bind(bound, value) = step {
                             bindings.push((vec![bound.id], mentioned(value)));
@@ -4128,12 +4129,9 @@ pub(in crate::ownership) fn hidden_parameters(
                     }
                 }
             }
-            E::ForEach {
-                owner,
-                local,
-                source,
-                ..
-            } => bindings.push((vec![owner.id, local.id], mentioned(source))),
+            E::ForEach(fe) => {
+                bindings.push((vec![fe.owner.id, fe.local.id], mentioned(&fe.source)))
+            }
             E::Assign(place, value) => {
                 let mut root = &**place;
                 while let E::Field(inner, _) | E::Index(inner, _) | E::Dereference(inner) =
@@ -4205,7 +4203,7 @@ pub(in crate::ownership) fn collect_rvalue_borrow_locals<'a>(
     let mut out = Vec::new();
     let mut pending = vec![body];
     while let Some(expression) = pending.pop() {
-        if matches!(expression.kind, E::Lambda { .. }) {
+        if matches!(expression.kind, E::Lambda(..)) {
             continue;
         }
         if let E::Borrow(operand, false) = &expression.kind
@@ -4244,16 +4242,16 @@ pub(in crate::ownership) fn collect_declarations<'a>(
                     locals.insert(local.id, local);
                 }
             }
-            E::ForRange { local, .. } => {
-                locals.insert(local.id, local);
+            E::ForRange(fr) => {
+                locals.insert(fr.local.id, &fr.local);
             }
-            E::ForEach { owner, local, .. } => {
-                locals.insert(owner.id, owner);
-                locals.insert(local.id, local);
+            E::ForEach(fe) => {
+                locals.insert(fe.owner.id, &fe.owner);
+                locals.insert(fe.local.id, &fe.local);
             }
-            E::Match { local, arms, .. } => {
-                locals.insert(local.id, local);
-                for arm in arms {
+            E::Match(m) => {
+                locals.insert(m.local.id, &m.local);
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         for step in &alternative.steps {
                             if let crate::check::PatternStep::Bind(local, _) = step {
@@ -4267,7 +4265,7 @@ pub(in crate::ownership) fn collect_declarations<'a>(
                 }
             }
             // A lambda starts another checker with its own declarations.
-            E::Lambda { .. } => continue,
+            E::Lambda(..) => continue,
             _ => {}
         }
         expression
@@ -4648,10 +4646,10 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                 }
                 self.own(result)
             }
-            E::Match { local, value, arms } => {
-                self.bind(local, value);
+            E::Match(m) => {
+                self.bind(&m.local, &m.value);
                 let mut own = Own::default();
-                for arm in arms {
+                for arm in &m.arms {
                     self.bind_patterns(arm);
                     if let Some(guard) = &arm.guard {
                         self.walk(guard);
@@ -4773,9 +4771,9 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                 }
                 self.walk(result);
             }
-            E::Match { local, value, arms } => {
-                self.bind(local, value);
-                for arm in arms {
+            E::Match(m) => {
+                self.bind(&m.local, &m.value);
+                for arm in &m.arms {
                     self.bind_patterns(arm);
                     if let Some(guard) = &arm.guard {
                         self.walk(guard);
@@ -4783,20 +4781,15 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                     self.walk(&arm.body);
                 }
             }
-            E::ForEach {
-                owner,
-                local,
-                source,
-                body,
-            } => {
-                let own = self.own(source);
-                self.env.insert(owner.id, (own.clone(), Own::fresh()));
-                if !local.mutable {
-                    self.env.insert(local.id, (own, Own::fresh()));
+            E::ForEach(fe) => {
+                let own = self.own(&fe.source);
+                self.env.insert(fe.owner.id, (own.clone(), Own::fresh()));
+                if !fe.local.mutable {
+                    self.env.insert(fe.local.id, (own, Own::fresh()));
                 }
-                self.walk(body);
+                self.walk(&fe.body);
             }
-            E::Lambda { .. } => {}
+            E::Lambda(..) => {}
             E::Return(value) => {
                 let r = self.own(value);
                 self.returned.join(r);
@@ -4962,9 +4955,9 @@ pub(in crate::ownership) fn known_functions<'a>(
             // cross3 (ref p3)`), and that of a block its result (`{ cross }`): the locals that
             // the block binds are immutable or give the whole function value's loans where an
             // argument names them (`Checker::bound_value`).
-            E::Match { arms, .. } => {
-                !arms.is_empty()
-                    && arms
+            E::Match(m) => {
+                !m.arms.is_empty()
+                    && m.arms
                         .iter()
                         .all(|arm| shown(module, &arm.body, found, known))
             }
@@ -5010,11 +5003,11 @@ pub(in crate::ownership) fn known_functions<'a>(
                     }
                 }
             }
-            E::Match { local, value, arms } => {
-                if !local.mutable {
-                    projections.entry(local.id).or_default().push(value);
+            E::Match(m) => {
+                if !m.local.mutable {
+                    projections.entry(m.local.id).or_default().push(&m.value);
                 }
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+                for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                     for step in &alternative.steps {
                         if let crate::check::PatternStep::Bind(local, value) = step
                             && !local.mutable
@@ -5029,7 +5022,7 @@ pub(in crate::ownership) fn known_functions<'a>(
                     }
                 }
             }
-            E::Lambda { .. } => continue,
+            E::Lambda(..) => continue,
             _ => {}
         }
         expression

@@ -343,23 +343,18 @@ impl Analysis<'_> {
                         }
                     }
                 }
-                ForEach {
-                    owner,
-                    local,
-                    source,
-                    ..
-                } => {
-                    self.excluded.extend([owner.id, local.id]);
-                    if let Some(id) = root(source) {
+                ForEach(fe) => {
+                    self.excluded.extend([fe.owner.id, fe.local.id]);
+                    if let Some(id) = root(&fe.source) {
                         self.excluded.insert(id);
                     }
                 }
-                ForRange { local, .. } => {
-                    self.excluded.insert(local.id);
+                ForRange(fr) => {
+                    self.excluded.insert(fr.local.id);
                 }
-                Match { local, arms, .. } => {
-                    self.excluded.insert(local.id);
-                    for arm in arms {
+                Match(m) => {
+                    self.excluded.insert(m.local.id);
+                    for arm in &m.arms {
                         for alternative in &arm.alternatives {
                             self.excluded
                                 .extend(alternative.bindings.iter().map(|(b, _)| b.id));
@@ -371,8 +366,9 @@ impl Analysis<'_> {
                         }
                     }
                 }
-                Lambda { captures, .. } => {
-                    self.excluded.extend(captures.iter().map(|local| local.id));
+                Lambda(lam) => {
+                    self.excluded
+                        .extend(lam.captures.iter().map(|local| local.id));
                 }
                 _ => {}
             }
@@ -568,7 +564,7 @@ impl Analysis<'_> {
     fn lent_union_match(&self, operand: &TypedExpr) -> bool {
         matches!(
             operand.kind,
-            TypedExprKind::Match { .. } | TypedExprKind::If { .. } | TypedExprKind::Block { .. }
+            TypedExprKind::Match(..) | TypedExprKind::If { .. } | TypedExprKind::Block { .. }
         ) && matches!(&operand.ty, Type::Union(id, _) if self.module.unions[*id].is_anonymous())
     }
 
@@ -596,9 +592,9 @@ impl Analysis<'_> {
             }
             // An opaque match must veto colliding binding spans too.
             if self.recording
-                && let TypedExprKind::Match { arms, .. } = &expression.kind
+                && let TypedExprKind::Match(m) = &expression.kind
             {
-                for arm in arms {
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         for (binding, _) in &alternative.bindings {
                             self.bindings.insert(key(binding.span), false);
@@ -731,27 +727,15 @@ impl Analysis<'_> {
             While { condition, body } => {
                 self.loop_expression(Some(condition), body, &[], live, depth)
             }
-            ForRange {
-                local,
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
-                self.loop_expression(None, body, &[local.id], live, depth);
-                for value in [finish, step, start] {
+            ForRange(fr) => {
+                self.loop_expression(None, &fr.body, &[fr.local.id], live, depth);
+                for value in [&fr.finish, &fr.step, &fr.start] {
                     self.visit(value, live, depth + 1);
                 }
             }
-            ForEach {
-                owner,
-                local,
-                source,
-                body,
-            } => {
-                self.loop_expression(None, body, &[owner.id, local.id], live, depth);
-                self.opaque(source, live, depth + 1);
+            ForEach(fe) => {
+                self.loop_expression(None, &fe.body, &[fe.owner.id, fe.local.id], live, depth);
+                self.opaque(&fe.source, live, depth + 1);
             }
             Break | Continue => {
                 if let Some(context) = self.loops.last() {
@@ -767,7 +751,8 @@ impl Analysis<'_> {
                 *live = self.return_live.clone();
                 self.visit(value, live, depth + 1);
             }
-            Match { local, value, arms } => {
+            Match(m) => {
+                let (local, value, arms) = (&m.local, &m.value, &m.arms);
                 let exit = live.clone();
                 let outer = std::mem::replace(&mut self.recording, false);
                 let mut fall = Live::new();

@@ -1260,7 +1260,7 @@ fn closed(
         | E::GenericFunction(..)
         | E::CaseConstructor { .. }
         | E::Method(..)
-        | E::TypeFunction { .. }
+        | E::TypeFunction(..)
         | E::RoutineGo(_)
         | E::SelectWait(_)
         | E::Parallel(..) => true,
@@ -1268,7 +1268,8 @@ fn closed(
         E::Construct { payload, .. } => payload
             .as_ref()
             .is_none_or(|value| closed(value, module, known, locals)),
-        E::Lambda { captures, .. } => captures
+        E::Lambda(lam) => lam
+            .captures
             .iter()
             .all(|local| owned(&local.ty, module) || locals.get(&local.id) == Some(&true)),
         E::Closure(_, captures) | E::Array(captures) | E::List(captures) | E::Tuple(captures) => {
@@ -1324,7 +1325,7 @@ fn all_early_returns_closed(
     locals: &BTreeMap<usize, bool>,
 ) -> bool {
     match &expression.kind {
-        E::Lambda { .. } => true,
+        E::Lambda(..) => true,
         E::Return(value) => {
             closed(value, module, known, locals)
                 && all_early_returns_closed(value, module, known, locals)
@@ -2424,8 +2425,8 @@ fn count_uses(expression: &TypedExpr, counts: &mut BTreeMap<usize, usize>) {
         E::Local(id) => {
             *counts.entry(*id).or_default() += 1;
         }
-        E::Lambda { captures, .. } => {
-            for capture in captures {
+        E::Lambda(lam) => {
+            for capture in &lam.captures {
                 *counts.entry(capture.id).or_default() += 1;
             }
         }
@@ -2556,10 +2557,14 @@ impl Flow {
                     flow.edge(entry, exit);
                     flow.readers.entry(*id).or_default().push(exit);
                 }
-                E::Lambda { captures, .. } => {
+                E::Lambda(lam) => {
                     // The body runs when the function is called; only the captures are read here.
                     flow.edge(entry, exit);
-                    for local in captures.iter().filter(|local| tracked.contains(&local.id)) {
+                    for local in lam
+                        .captures
+                        .iter()
+                        .filter(|local| tracked.contains(&local.id))
+                    {
                         flow.readers.entry(local.id).or_default().push(exit);
                     }
                 }
@@ -2649,10 +2654,11 @@ impl Flow {
                         (&**else_branch, e_entry, e_exit, targets),
                     ]);
                 }
-                E::Match { local, value, arms } => {
+                E::Match(m) => {
+                    let (local, value, arms) = (&m.local, &m.value, &m.arms);
                     let (v_entry, v_exit) = child(&mut flow, value);
                     flow.edge(entry, v_entry);
-                    items.push((&**value, v_entry, v_exit, targets));
+                    items.push((value, v_entry, v_exit, targets));
                     // The subject is stored in the match's local.
                     let subject = flow.node(value.span);
                     flow.edge(v_exit, subject);
@@ -2751,13 +2757,8 @@ impl Flow {
                         (&**body, b_entry, b_exit, inner),
                     ]);
                 }
-                E::ForRange {
-                    start,
-                    step,
-                    finish,
-                    body,
-                    ..
-                } => {
+                E::ForRange(fr) => {
+                    let (start, step, finish, body) = (&fr.start, &fr.step, &fr.finish, &fr.body);
                     flow.loops.push(span);
                     let repeated = flow.loops.len() - 1;
                     let head = flow.node(body.span);
@@ -2776,9 +2777,10 @@ impl Flow {
                         handler: targets.handler,
                         return_to: targets.return_to,
                     };
-                    items.push((&**body, b_entry, b_exit, inner));
+                    items.push((body, b_entry, b_exit, inner));
                 }
-                E::ForEach { source, body, .. } => {
+                E::ForEach(fe) => {
+                    let (source, body) = (&fe.source, &fe.body);
                     flow.loops.push(span);
                     let repeated = flow.loops.len() - 1;
                     let head = flow.node(body.span);
@@ -3178,11 +3180,11 @@ fn carriers(
                 }
             }
             // The subject of a `match` is copied into its local, and a pattern binds projections.
-            E::Match { local, value, arms } => {
-                if let Some(from) = source_local(value) {
-                    copies.push((local.id, from));
+            E::Match(m) => {
+                if let Some(from) = source_local(&m.value) {
+                    copies.push((m.local.id, from));
                 }
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+                for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                     let steps = alternative.steps.iter().filter_map(|step| match step {
                         crate::check::PatternStep::Bind(local, value) => Some((local, value)),
                         crate::check::PatternStep::Test(_) => None,
@@ -3229,8 +3231,8 @@ fn carriers(
 fn widened_at(body: &TypedExpr, origin: Span) -> Option<(Type, &TypedExpr)> {
     let mut pending = vec![body];
     while let Some(expression) = pending.pop() {
-        if let E::Match { arms, value, .. } = &expression.kind
-            && arms.iter().any(|arm| {
+        if let E::Match(m) = &expression.kind
+            && m.arms.iter().any(|arm| {
                 arm.alternatives.iter().any(|alternative| {
                     alternative.bindings.iter().any(|(binding, projection)| {
                         binding.provenance == crate::syntax::Provenance::Generated
@@ -3240,7 +3242,7 @@ fn widened_at(body: &TypedExpr, origin: Span) -> Option<(Type, &TypedExpr)> {
                 })
             })
         {
-            return Some((expression.ty.clone(), value));
+            return Some((expression.ty.clone(), &m.value));
         }
         let _ = expression.try_for_each_child(&mut |child| {
             pending.push(child);
@@ -3283,7 +3285,7 @@ fn uses(expression: &TypedExpr, ids: &mut BTreeSet<usize>) {
         E::Local(id) => {
             ids.insert(*id);
         }
-        E::Lambda { captures, .. } => ids.extend(captures.iter().map(|local| local.id)),
+        E::Lambda(lam) => ids.extend(lam.captures.iter().map(|local| local.id)),
         _ => expression
             .try_for_each_child(&mut |child| {
                 uses(child, ids);

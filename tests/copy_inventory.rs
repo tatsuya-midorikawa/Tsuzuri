@@ -76,8 +76,8 @@ fn context(
             None => "root".to_string(),
             Some(parent) => match &parent.kind {
                 TypedExprKind::Call(callee, _) => format!("Call[{}]", variant(callee)),
-                TypedExprKind::Match { value, .. } => {
-                    format!("Match[scrutinee={}]", variant(value))
+                TypedExprKind::Match(m) => {
+                    format!("Match[scrutinee={}]", variant(&m.value))
                 }
                 TypedExprKind::Block { bindings, .. }
                     if bindings

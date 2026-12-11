@@ -104,9 +104,9 @@ pub(super) fn unreachable_statements(function: &CheckedFunction) -> Vec<Diagnost
                 else_branch,
                 ..
             } => definitely_returns(then_branch) && definitely_returns(else_branch),
-            TypedExprKind::Match { arms, .. } => {
-                !arms.is_empty()
-                    && arms
+            TypedExprKind::Match(m) => {
+                !m.arms.is_empty()
+                    && m.arms
                         .iter()
                         .all(|arm| arm.guard.is_none() && definitely_returns(&arm.body))
             }
@@ -237,8 +237,8 @@ fn collect_block<'a>(
     locals.extend(bindings.iter().map(|(local, _)| (local.id, local)));
     for (local, value) in bindings {
         match &value.kind {
-            TypedExprKind::Lambda { recursive, .. } if !recursive.is_empty() => {
-                let group = recursive.iter().map(|member| member.id).collect();
+            TypedExprKind::Lambda(lam) if !lam.recursive.is_empty() => {
+                let group = lam.recursive.iter().map(|member| member.id).collect();
                 uses.bodies.push((local.id, group));
                 collect_locals(value, locals, uses);
                 uses.bodies.pop();
@@ -257,13 +257,9 @@ fn collect_locals<'a>(
     use TypedExprKind::*;
     match &expression.kind {
         Local(id) => uses.mention(*id),
-        Lambda {
-            parameters,
-            captures,
-            ..
-        } => {
-            locals.extend(parameters.iter().map(|local| (local.id, local)));
-            for capture in captures {
+        Lambda(lam) => {
+            locals.extend(lam.parameters.iter().map(|local| (local.id, local)));
+            for capture in &lam.captures {
                 uses.mention(capture.id);
             }
         }
@@ -271,11 +267,14 @@ fn collect_locals<'a>(
             collect_block(bindings, result, locals, uses);
             return;
         }
-        ForRange { local, .. } | ForEach { local, .. } => {
-            locals.insert(local.id, local);
+        ForRange(fr) => {
+            locals.insert(fr.local.id, &fr.local);
         }
-        Match { arms, .. } => {
-            for arm in arms {
+        ForEach(fe) => {
+            locals.insert(fe.local.id, &fe.local);
+        }
+        Match(m) => {
+            for arm in &m.arms {
                 if arm.alternatives.len() > 1 {
                     uses.shared.extend(
                         arm.alternatives
@@ -312,7 +311,7 @@ fn collect_locals<'a>(
         | Function(_)
         | GenericFunction(..)
         | Method(..)
-        | TypeFunction { .. }
+        | TypeFunction(..)
         | GenericInteger(..)
         | GenericFloat(_)
         | ConstParam(_)
@@ -1840,6 +1839,7 @@ mod tests {
         for enabled in [false, true] {
             let module = check_modules_collect(
                 &modules,
+                None,
                 &mut Diagnostics::new(0),
                 WarningOptions { shadowing: enabled },
                 None,

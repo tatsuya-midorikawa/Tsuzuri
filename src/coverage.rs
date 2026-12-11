@@ -154,24 +154,22 @@ pub fn plan<'a>(module: &'a CheckedModule) -> CoveragePlan {
                     pending.push((condition, region));
                     enter(RegionKind::Loop, body, &mut pending);
                 }
-                TypedExprKind::ForRange {
-                    start,
-                    step,
-                    finish,
-                    body,
-                    ..
-                } => {
-                    pending.extend([(&**start, region), (&**step, region), (&**finish, region)]);
-                    enter(RegionKind::Loop, body, &mut pending);
+                TypedExprKind::ForRange(fr) => {
+                    pending.extend([
+                        (fr.start.as_ref(), region),
+                        (fr.step.as_ref(), region),
+                        (fr.finish.as_ref(), region),
+                    ]);
+                    enter(RegionKind::Loop, &fr.body, &mut pending);
                 }
-                TypedExprKind::ForEach { source, body, .. } => {
-                    pending.push((source, region));
-                    enter(RegionKind::Loop, body, &mut pending);
+                TypedExprKind::ForEach(fe) => {
+                    pending.push((&fe.source, region));
+                    enter(RegionKind::Loop, &fe.body, &mut pending);
                 }
                 // Patterns and guards run before an arm is chosen, so they have no count.
-                TypedExprKind::Match { value, arms, .. } => {
-                    pending.push((value, region));
-                    for arm in arms {
+                TypedExprKind::Match(m) => {
+                    pending.push((&m.value, region));
+                    for arm in &m.arms {
                         enter(RegionKind::Arm, &arm.body, &mut pending);
                     }
                 }

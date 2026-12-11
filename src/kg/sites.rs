@@ -40,26 +40,26 @@ pub(crate) fn bears_facts(kind: &TypedExprKind) -> bool {
         Function(_)
         | GenericFunction(..)
         | Method(..)
-        | TypeFunction { .. }
+        | TypeFunction(..)
         | Binary(..)
         | Call(..)
         | HostCall(..)
-        | Lambda { .. }
+        | Lambda(..)
         | Closure(..)
         | RoutineGo(_)
         | SelectWait(_)
         | Parallel(..)
         | If { .. }
         | While { .. }
-        | ForRange { .. }
-        | ForEach { .. }
+        | ForRange(..)
+        | ForEach(..)
         | NewArray(..)
         | NewList(..)
         | NewLiteral(_)
         | Index(..)
         | Slice { .. }
         | Checked(_)
-        | Match { .. } => true,
+        | Match(..) => true,
         Error
         | Int(_)
         | Float(_)
@@ -251,9 +251,9 @@ pub(crate) fn sites(
             TypedExprKind::Slice { .. } if !projection => {
                 trap("bounds_check", facts.slice_in_bounds(expression))
             }
-            TypedExprKind::ForRange { step, .. } => trap(
+            TypedExprKind::ForRange(fr) => trap(
                 "range_step_zero",
-                matches!(step.kind, TypedExprKind::Int(value) if value != 0),
+                matches!(fr.step.kind, TypedExprKind::Int(value) if value != 0),
             ),
             TypedExprKind::Checked(_) => trap("overflow", false),
             TypedExprKind::NewArray(..) => allocations.push((expression.span, "new_array")),
@@ -277,9 +277,9 @@ pub(crate) fn sites(
                 stack.push(Frame::Enter(condition));
                 stack.push(Frame::Visit(condition, projection));
             }
-            TypedExprKind::Match { value, arms, .. } => {
-                let mut frames = vec![Frame::Visit(value, projection)];
-                for arm in arms {
+            TypedExprKind::Match(m) => {
+                let mut frames = vec![Frame::Visit(&m.value, projection)];
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         frames.extend(
                             alternative

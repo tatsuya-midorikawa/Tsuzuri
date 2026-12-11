@@ -391,9 +391,9 @@ fn closed_callable<'a>(
                 direct,
                 staged,
             }),
-            K::Lambda { body, captures, .. } if templates => {
-                active.push(body);
-                for capture in captures.iter().filter(|capture| {
+            K::Lambda(lam) if templates => {
+                active.push(&lam.body);
+                for capture in lam.captures.iter().filter(|capture| {
                     capture.ty.function_purity() == Some(false) && !trusted.contains(&capture.id)
                 }) {
                     if !locals.insert(capture.id) {
@@ -405,7 +405,7 @@ fn closed_callable<'a>(
                     pending.push((value, false, false));
                 }
             }
-            K::Method(..) | K::TypeFunction { .. } if templates => {}
+            K::Method(..) | K::TypeFunction(..) if templates => {}
             K::Local(id) if trusted.contains(id) || value.ty.function_purity() == Some(true) => {}
             K::Local(id) if locals.insert(*id) => {
                 let Some(value) = aliases.get(id) else {
@@ -612,17 +612,19 @@ impl<'a> Scanner<'a> {
                     variables.extend(polymorph::variables(&expression.ty));
                 }
                 match &expression.kind {
-                    TypedExprKind::Lambda { captures, .. } => variables.extend(
-                        captures
+                    TypedExprKind::Lambda(lam) => variables.extend(
+                        lam.captures
                             .iter()
                             .flat_map(|capture| polymorph::variables(&capture.ty)),
                     ),
                     TypedExprKind::GenericFunction(_, arguments) => {
                         variables.extend(arguments.iter().flat_map(polymorph::variables))
                     }
-                    TypedExprKind::Method(_, _, receiver)
-                    | TypedExprKind::TypeFunction { receiver, .. } => {
-                        variables.extend(polymorph::variables(receiver));
+                    TypedExprKind::Method(m) => {
+                        variables.extend(polymorph::variables(&m.2));
+                    }
+                    TypedExprKind::TypeFunction(tf) => {
+                        variables.extend(polymorph::variables(&tf.receiver));
                     }
                     _ => {}
                 }
@@ -872,12 +874,12 @@ impl<'a> Scanner<'a> {
             {
                 continue;
             }
-            if !matches!(expression.kind, TypedExprKind::Lambda { .. }) {
+            if !matches!(expression.kind, TypedExprKind::Lambda(..)) {
                 pending.extend(expression.children());
             } else if matches!(expression.ty, Type::Once(_))
-                && let TypedExprKind::Lambda { body, .. } = &expression.kind
+                && let TypedExprKind::Lambda(lam) = &expression.kind
             {
-                pending.push(body);
+                pending.push(&lam.body);
             }
         }
         edges.sort_by_key(|(id, span)| (position(*span), *id));
@@ -890,14 +892,10 @@ impl<'a> Scanner<'a> {
         expression: &'a TypedExpr,
         aliases: &BTreeMap<usize, &'a TypedExpr>,
     ) -> Result<Option<(Effect, Impurity)>, LimitExceeded> {
-        let TypedExprKind::Lambda {
-            parameters,
-            captures,
-            ..
-        } = &expression.kind
-        else {
+        let TypedExprKind::Lambda(lam) = &expression.kind else {
             unreachable!("template value roots are lambdas")
         };
+        let (parameters, captures) = (&lam.parameters, &lam.captures);
         let types = self.module.types();
         let invalid = parameters.iter().any(|parameter| {
             opaque_input(

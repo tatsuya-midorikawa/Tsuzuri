@@ -547,7 +547,7 @@ fn reaches_outside(place: &TypedExpr, outside: &BTreeSet<usize>) -> bool {
                 else_branch,
                 ..
             } => pending.extend([&**then_branch, &**else_branch]),
-            TypedExprKind::Match { arms, .. } => pending.extend(arms.iter().map(|arm| &arm.body)),
+            TypedExprKind::Match(m) => pending.extend(m.arms.iter().map(|arm| &arm.body)),
             TypedExprKind::Block { result, .. } => pending.push(result),
             _ => {
                 if reads_any(expression, outside) {
@@ -624,9 +624,9 @@ fn aliases(
             TypedExprKind::Block {
                 bindings: locals, ..
             } => bindings.extend(locals.iter().map(|(local, value)| (local, value))),
-            TypedExprKind::Match { local, value, arms } => {
-                bindings.push((local, value));
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+            TypedExprKind::Match(m) => {
+                bindings.push((&m.local, &m.value));
+                for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                     bindings.extend(
                         alternative
                             .bindings

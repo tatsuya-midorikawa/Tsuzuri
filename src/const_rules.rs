@@ -378,12 +378,9 @@ fn validate_initializer<'a>(
     use TypedExprKind as K;
     let peeled = peel_callable_cast(initializer);
     match &peeled.kind {
-        K::Lambda {
-            parameters,
-            owned: false,
-            body,
-            ..
-        } if parameters.len() == 1 => pending.push((body, Position::Value)),
+        K::Lambda(lam) if !lam.owned && lam.parameters.len() == 1 => {
+            pending.push((&lam.body, Position::Value))
+        }
         K::Function(FunctionRef::User(callee))
             if const_functions.contains(callee) && functions[*callee].parameters.len() == 1 => {}
         K::Function(FunctionRef::Builtin(instance))
@@ -802,18 +799,13 @@ pub(super) fn validate_expr(
                     pending.push((child, Position::Value));
                 }
             }
-            K::ForRange {
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
-                for child in [body, finish, step, start] {
+            K::ForRange(fr) => {
+                for child in [&fr.body, &fr.finish, &fr.step, &fr.start] {
                     pending.push((child, Position::Value));
                 }
             }
-            K::ForEach { source, body, .. } => {
+            K::ForEach(fe) => {
+                let (source, body) = (&fe.source, &fe.body);
                 if !matches!(
                     source.ty,
                     Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String

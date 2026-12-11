@@ -68,9 +68,9 @@ fn staying_locals_with(
                 pending.push((value, true));
                 pending.push((index, false));
             }
-            TypedExprKind::ForEach { source, body, .. } => {
-                pending.push((source, true));
-                pending.push((body, false));
+            TypedExprKind::ForEach(fe) => {
+                pending.push((&fe.source, true));
+                pending.push((&fe.body, false));
             }
             TypedExprKind::Binary(_, left, right) if left.ty.is_string() => {
                 pending.push((left, true));
@@ -228,9 +228,9 @@ pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
                 pending.push((index, false));
                 pending.push((value, false));
             }
-            TypedExprKind::ForEach { source, body, .. } => {
-                pending.push((source, true));
-                pending.push((body, false));
+            TypedExprKind::ForEach(fe) => {
+                pending.push((&fe.source, true));
+                pending.push((&fe.body, false));
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
@@ -282,7 +282,8 @@ pub(crate) fn addressed_locals(body: &TypedExpr) -> BTreeSet<usize> {
         {
             addressed.insert(id);
         }
-        if let TypedExprKind::Match { local, value, arms } = &expression.kind {
+        if let TypedExprKind::Match(m) = &expression.kind {
+            let (local, value, arms) = (&m.local, &m.value, &m.arms);
             for arm in arms.iter().filter(|arm| arm.alternatives.len() > 1) {
                 for alt in &arm.alternatives {
                     for (_, projection) in &alt.bindings {

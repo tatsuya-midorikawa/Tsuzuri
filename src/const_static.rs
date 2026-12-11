@@ -288,7 +288,7 @@ pub(super) fn mark_uses(
         }
         let base = match &mut expression.kind {
             K::Index(base, _) | K::Length(base) | K::Field(base, _) => Some(base),
-            K::ForEach { source, .. } => Some(source),
+            K::ForEach(fe) => Some(&mut fe.source),
             K::Slice { value, .. } if shared => Some(value),
             _ => None,
         };

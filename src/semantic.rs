@@ -906,6 +906,17 @@ pub(super) fn collect(
     names: &Names,
     types: TypeContext<'_>,
 ) -> SemanticIndex {
+    collect_with_declarations(modules, functions, name_uses, names, types, None)
+}
+
+pub(super) fn collect_with_declarations(
+    modules: &[ModuleInput<'_>],
+    functions: &[CheckedFunction],
+    name_uses: &[Vec<(Span, NameTarget)>],
+    names: &Names,
+    types: TypeContext<'_>,
+    declarations: Option<&[(String, FunctionDecl)]>,
+) -> SemanticIndex {
     #[cfg(test)]
     COLLECTIONS.with(|count| count.set(count.get() + 1));
     let mut index = SemanticIndex::default();
@@ -1242,11 +1253,15 @@ pub(super) fn collect(
     let mut names_in_parentheses: BTreeMap<(Option<usize>, usize, usize), Span> = BTreeMap::new();
     // The result names of the `@ensures` lines of each function (A21), by the function's name.
     let mut result_names: BTreeMap<(Option<usize>, usize), Vec<ResultName<'_>>> = BTreeMap::new();
-    for module in modules
-        .iter()
-        .filter(|module| module.origin == ModuleOrigin::User)
-    {
+    let mut decl_offset = 0usize;
+    for module in modules {
         let program = module.program;
+        let mod_fn_count = program.functions.len();
+        let mod_decl_start = decl_offset;
+        decl_offset += mod_fn_count;
+        if module.origin != ModuleOrigin::User {
+            continue;
+        }
         for declaration in &program.functions {
             let names: Vec<_> = declaration
                 .contracts
@@ -1262,13 +1277,25 @@ pub(super) fn collect(
             }
         }
         // A function's contract lines are expressions of its own, outside its body (A21).
-        let bodies = program
-            .functions
-            .iter()
-            .flat_map(|function| {
-                std::iter::once(&function.body)
-                    .chain(function.contracts.iter().map(|clause| &clause.condition))
-            })
+        let fn_bodies: Vec<&Expr> = match declarations {
+            Some(decls) => decls[mod_decl_start..mod_decl_start + mod_fn_count]
+                .iter()
+                .flat_map(|(_, function)| {
+                    std::iter::once(&function.body)
+                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                })
+                .collect(),
+            None => program
+                .functions
+                .iter()
+                .flat_map(|function| {
+                    std::iter::once(&function.body)
+                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                })
+                .collect(),
+        };
+        let bodies = fn_bodies
+            .into_iter()
             .chain(
                 program
                     .classes
@@ -1407,6 +1434,7 @@ pub(super) fn collect_type_uses(
     name_uses: &[Vec<(Span, NameTarget)>],
     names: &Names,
     types: TypeContext<'_>,
+    declarations: Option<&[(String, FunctionDecl)]>,
 ) -> Vec<kg_capture::TypeUse> {
     let record_ids: BTreeMap<&str, usize> = types
         .records
@@ -1620,18 +1648,34 @@ pub(super) fn collect_type_uses(
             visit_ty(&instance.ty);
         }
     }
-    for module in modules
-        .iter()
-        .filter(|module| module.origin == ModuleOrigin::User)
-    {
+    let mut decl_offset = 0usize;
+    for module in modules {
         let program = module.program;
-        let bodies = program
-            .functions
-            .iter()
-            .flat_map(|function| {
-                std::iter::once(&function.body)
-                    .chain(function.contracts.iter().map(|clause| &clause.condition))
-            })
+        let mod_fn_count = program.functions.len();
+        let mod_decl_start = decl_offset;
+        decl_offset += mod_fn_count;
+        if module.origin != ModuleOrigin::User {
+            continue;
+        }
+        let fn_bodies: Vec<&Expr> = match declarations {
+            Some(decls) => decls[mod_decl_start..mod_decl_start + mod_fn_count]
+                .iter()
+                .flat_map(|(_, function)| {
+                    std::iter::once(&function.body)
+                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                })
+                .collect(),
+            None => program
+                .functions
+                .iter()
+                .flat_map(|function| {
+                    std::iter::once(&function.body)
+                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                })
+                .collect(),
+        };
+        let bodies = fn_bodies
+            .into_iter()
             .chain(
                 program
                     .classes
@@ -1786,29 +1830,31 @@ fn index_function(
                     // A `let rec` name is in scope in its own function, and every member of a group
                     // in all of them (B09): its scope starts where the group's first name ends.
                     let start = match &value.kind {
-                        TypedExprKind::Lambda { recursive, .. } if !recursive.is_empty() => {
-                            recursive[0].span.end
+                        TypedExprKind::Lambda(lam) if !lam.recursive.is_empty() => {
+                            lam.recursive[0].span.end
                         }
                         _ => value.span.end,
                     };
                     scopes.push((local.id, start, end));
                 }
             }
-            TypedExprKind::Lambda {
-                parameters: list, ..
-            } => {
-                for local in list {
+            TypedExprKind::Lambda(lam) => {
+                for local in &lam.parameters {
                     locals.insert(local.id, local);
                     parameters.insert(local.id);
                     scopes.push((local.id, local.span.end, end));
                 }
             }
-            TypedExprKind::ForRange { local, .. } | TypedExprKind::ForEach { local, .. } => {
-                locals.insert(local.id, local);
-                scopes.push((local.id, local.span.end, end));
+            TypedExprKind::ForRange(fr) => {
+                locals.insert(fr.local.id, &fr.local);
+                scopes.push((fr.local.id, fr.local.span.end, end));
             }
-            TypedExprKind::Match { arms, .. } => {
-                for arm in arms {
+            TypedExprKind::ForEach(fe) => {
+                locals.insert(fe.local.id, &fe.local);
+                scopes.push((fe.local.id, fe.local.span.end, end));
+            }
+            TypedExprKind::Match(m) => {
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         for (local, _) in &alternative.bindings {
                             locals.insert(local.id, local);

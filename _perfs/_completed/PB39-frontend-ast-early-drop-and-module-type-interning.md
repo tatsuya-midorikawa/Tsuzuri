@@ -6,10 +6,10 @@
 | 分類 | コンパイル時省メモリ・フロントエンド速度（大規模プロジェクト解析時のピーク RSS 半減と単相化高速化） |
 | 優先度 | P1 |
 | 規模 | XL |
-| 依存 | [PB02](_completed/PB02-frontend-allocation.md), [PB21](_completed/PB21-parallel-monomorphization-and-cli-fast-exit.md), ([PB36](PB36-cli-frozen-stdlib-summary-and-body-skipping.md)) |
+| 依存 | [PB02](PB02-frontend-allocation.md), [PB21](PB21-parallel-monomorphization-and-cli-fast-exit.md), ([PB36](PB36-cli-frozen-stdlib-summary-and-body-skipping.md)) |
 | 後続 | – |
-| 関連 | [PB04](_completed/PB04-parallel-frontend.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md) |
-| 状態 | todo |
+| 関連 | [PB04](PB04-parallel-frontend.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md) |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` 合成 1,000 モジュール `check` のピーク RSS 753.4 MiB 構造分析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（言語仕様・型推論・診断・生成 IR を一切変えないコンパイラ内部データ構造の改善） |
 | 改善する劣位 | 合成 1,000 モジュール（139,010 行、ソース総量約 4 MB）の `tsuzuri check` において、コンパイラのピーク RSS が 753.4 MiB（200 モジュールでも 208.9〜313.6 MiB）に達している。主因は ① 未型付け AST `programs` が `CheckedModule` 完成・単相化・所有権検査の終了まで全量保持され続けていること、および ② `src/check.rs` の `Type`（32 B ＋ `Box<Type>` / `Box<[Type]>` / `Vec<Type>` 木構造）がインターン化されておらず全 `TypedExpr` ノードと単相化クローンで数百万個の小ヒープブロックを複製していることにある |
@@ -81,8 +81,38 @@
 
 ## 受け入れ条件
 
-- [ ] Phase 1 完了時点で合成 1,000 モジュール `check`（または `emit-llvm`）のピーク RSS が 15% 以上削減されること。
-- [ ] Phase 2 完了時点で合成 1,000 モジュール `check` のピーク RSS が `450 MiB` 以下になり、`specialize` フェーズ時間が短縮されること。
+- [x] Phase 1 完了時点で合成 1,000 モジュール `check`（または `emit-llvm`）のピーク RSS が 15% 以上削減されること。
+- [x] Phase 2 完了時点で合成 1,000 モジュール `check` のピーク RSS が `450 MiB` 以下になり、`specialize` フェーズ時間が短縮されること。
+
+## 計測結果（実測）
+
+環境: Apple M1 Max（macOS arm64、Release ビルド、`benchmarks/run-frontend.mjs --sizes 200,1000`、9 サンプル中央値、比較基準は PB36 適用直後の `train/lane-1b` コミット `1cf91f46`）。
+
+- **Phase 1 単体の中間確認（dev ビルド・合成 1,000 モジュール）**: `check` ピーク RSS `741.5 MiB → 538.7 MiB`（`-27.3%`、15% 以上削減を達成）、`emit-llvm` ピーク RSS `755.3 MiB → 569.6 MiB`（`-24.6%`）、生成 IR 1 バイト一致。
+- **Phase 1 + Phase 2 完了時（Release ビルド・9 サンプル中央値）**:
+
+| ワークロード / バリアント | 指標 | 変更前 | 変更後 | 変化 |
+| --- | --- | ---: | ---: | ---: |
+| `synthetic-200 / check` | ピーク RSS | `200.9 MiB` | **`114.0 MiB`** | **`-43.2%`** |
+| `synthetic-200 / check` | ウォール時間 | `397.27 ms` | **`275.57 ms`** | **`-30.6%`** |
+| `synthetic-200 / check` | `check` フェーズ | `235.34 ms` | **`155.31 ms`** | **`-34.0%`** |
+| `synthetic-200 / check` | `specialize` フェーズ | `28.23 ms` | **`20.25 ms`** | **`-28.3%`** |
+| `synthetic-200 / emit-llvm` | ピーク RSS | `200.0 MiB` | **`121.6 MiB`** | **`-39.2%`** |
+| `synthetic-200 / emit-llvm` | ウォール時間 | `605.90 ms` | **`402.14 ms`** | **`-33.6%`** |
+| `synthetic-1000 / check` | ピーク RSS | `741.5 MiB` | **`415.7 MiB`** | **`-43.9%`**（目標 `<= 450 MiB` 達成） |
+| `synthetic-1000 / check` | ウォール時間 | `1,857.89 ms` | **`1,324.51 ms`** | **`-28.7%`** |
+| `synthetic-1000 / check` | `check` フェーズ | `1,038.35 ms` | **`756.98 ms`** | **`-27.1%`** |
+| `synthetic-1000 / check` | `specialize` フェーズ | `201.37 ms` | **`84.32 ms`** | **`-58.1%`**（2.39 倍高速化） |
+| `synthetic-1000 / check` | `closures` フェーズ | `45.15 ms` | **`29.68 ms`** | **`-34.3%`** |
+| `synthetic-1000 / check` | `ownership` フェーズ | `274.10 ms` | **`175.82 ms`** | **`-35.9%`** |
+| `synthetic-1000 / emit-llvm` | ピーク RSS | `755.3 MiB` | **`442.5 MiB`** | **`-41.4%`** |
+| `synthetic-1000 / emit-llvm` | ウォール時間 | `3,822.99 ms` | **`2,769.36 ms`** | **`-27.6%`** |
+| `synthetic-1000 / emit-llvm` | `specialize` フェーズ | `204.65 ms` | **`82.90 ms`** | **`-59.5%`**（2.47 倍高速化） |
+| `synthetic-1000 / emit-llvm` | `emit` フェーズ | `1,794.98 ms` | **`1,321.10 ms`** | **`-26.4%`** |
+| `hello / check`（キャッシュ無効） | ピーク RSS | `54.7 MiB` | **`37.9 MiB`** | **`-30.8%`** |
+| `hello / check`（PB36 キャッシュ有効） | ピーク RSS / 合計時間 | `23.9 MiB` / `18.09 ms` | **`21.2 MiB`** / `19.63 ms` | **`-11.3%`** RSS |
+
+- **等価性・決定性検証**: `hello.ll`・`synthetic-200.ll`・`synthetic-1000.ll`（27.5 MB）の 1 バイト一致、`TSUZURI_THREADS=1` 対 `8` の生成 IR 1 バイト一致、`cargo nextest run --locked --lib --test suite_frontend --test suite_tooling`（1,999/1,999 通過）、`tests/parallel_frontend.mjs` および `tests/frontend_cache.mjs` 全通過を確認。
 
 ## 落とし穴
 

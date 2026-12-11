@@ -205,9 +205,9 @@ impl FunctionEmitter<'_, '_> {
                     f(&local.ty);
                 }
             }
-            if let TypedExprKind::Match { local, arms, .. } = &expr.kind {
-                f(&local.ty);
-                for arm in arms {
+            if let TypedExprKind::Match(m) = &expr.kind {
+                f(&m.local.ty);
+                for arm in &m.arms {
                     for alt in &arm.alternatives {
                         for (b, _) in &alt.bindings {
                             f(&b.ty);

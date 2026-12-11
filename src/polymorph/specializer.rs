@@ -1,6 +1,46 @@
 use super::*;
+use crate::check::type_arena::{TypeId, TypeInterner, WorkerTypeCache};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+#[derive(Default)]
+struct ThreadSpecCache {
+    types: WorkerTypeCache,
+    drops: HashMap<TypeId, Option<Arc<DropNode>>>,
+}
+
+impl ThreadSpecCache {
+    fn sync_interner(&mut self, interner: &TypeInterner) {
+        if self.types.sync_interner(interner) {
+            self.drops.clear();
+        }
+    }
+
+    #[inline]
+    fn intern(&mut self, interner: &TypeInterner, ty: &Type) -> TypeId {
+        self.types.intern(interner, ty)
+    }
+
+    fn clear_all(&mut self) {
+        self.types.clear_all();
+        self.drops.clear();
+        self.drops.shrink_to_fit();
+    }
+}
+
+thread_local! {
+    static THREAD_SPEC_CACHE: RefCell<ThreadSpecCache> = RefCell::new(ThreadSpecCache::default());
+}
+
+struct ClearThreadSpecCache;
+
+impl Drop for ClearThreadSpecCache {
+    fn drop(&mut self) {
+        THREAD_SPEC_CACHE.with(|cell| cell.borrow_mut().clear_all());
+    }
+}
 
 /// Minimum items per worker in a specialization frontier (`workers >= 2` requires at least 32
 /// pending instances unless `Parallelism::eager` is active in tests, avoiding thread overhead on
@@ -49,12 +89,14 @@ pub(in crate::check) fn specialize_saving(
     mut module: CheckedModule,
     classes: &Classes,
     names: &Names,
+    interner: &TypeInterner,
     copy_constraints: Vec<BTreeSet<String>>,
     recursive_functions: &BTreeSet<usize>,
     parallelism: crate::parallel::Parallelism,
     save: Option<&mut Option<SavedSpecializer>>,
     before_specialization: impl FnOnce(&CheckedModule) -> bool,
 ) -> Result<CheckedModule, Diagnostic> {
+    let _clear_spec_cache = ClearThreadSpecCache;
     for (id, (function, copy_variables)) in module
         .functions
         .iter_mut()
@@ -351,6 +393,7 @@ pub(in crate::check) fn specialize_saving(
         templates,
         classes,
         names,
+        interner,
         types: module.types(),
         scoped_exclusive: &module.compound_assigns.scoped_exclusive_lambdas,
         keys: BTreeMap::new(),
@@ -638,15 +681,10 @@ pub(in crate::check) fn specialize_saving(
             requires_rec,
             call_graph,
         });
-    } else if crate::resident::is_check_only() {
-        crate::resident::park_for_fast_exit((
-            specializer.templates,
-            specializer.requests,
-            specializer.lineage,
-            requires_rec,
-            call_graph,
-        ));
     }
+    // PB39 Phase 1: drop `specializer.templates`, `requests`, `lineage`, `requires_rec`, and
+    // `call_graph` here rather than parking them mid-pipeline so `closures` and `ownership` reuse
+    // their heap pages instead of inflating peak RSS.
     let (vtables, dyn_layouts) = dyn_layouts(classes, specializer.vtables, &specializer.upcasts);
     let functions = specializer.functions;
     let keys = specializer.keys;
@@ -720,10 +758,13 @@ pub(in crate::check) fn reinstantiate_monomorphic(
     let tpl_len = saved.templates.len();
     let vtables_len = saved.vtables.len();
     let upcasts_len = saved.upcasts.len();
+    let interner = TypeInterner::new();
+    let _clear_spec_cache = ClearThreadSpecCache;
     let mut specializer = Specializer {
         templates: std::mem::take(&mut saved.templates),
         classes,
         names,
+        interner: &interner,
         types,
         scoped_exclusive,
         keys: std::mem::take(&mut saved.keys),
@@ -946,6 +987,7 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) templates: Vec<CheckedFunction>,
     pub(in crate::check) classes: &'a Classes,
     pub(in crate::check) names: &'a Names,
+    pub(in crate::check) interner: &'a TypeInterner,
     pub(in crate::check) types: TypeContext<'a>,
     pub(in crate::check) scoped_exclusive: &'a BTreeSet<crate::check::CompoundSpanKey>,
     pub(in crate::check) keys: BTreeMap<(usize, Vec<Type>), usize>,
@@ -1340,7 +1382,7 @@ impl Specializer<'_> {
             Some(Operation::Builtin(Builtin::Hash)) if self.classes.structural(class, ty) => {
                 let mut values = vec![*argument(0)];
                 values.extend(structural_elements(ty).iter().map(|element| TypedExpr {
-                    kind: TypedExprKind::Method(class, 0, element.clone()),
+                    kind: TypedExprKind::Method(Box::new((class, 0, element.clone()))),
                     ty: Type::function(
                         vec![Type::Reference(Box::new(element.clone()), false)],
                         Type::Integer(64, false),
@@ -1361,7 +1403,11 @@ impl Specializer<'_> {
                             span,
                             kind: TypedExprKind::Call(
                                 Box::new(TypedExpr {
-                                    kind: TypedExprKind::Method(class, 0, element.clone()),
+                                    kind: TypedExprKind::Method(Box::new((
+                                        class,
+                                        0,
+                                        element.clone(),
+                                    ))),
                                     ty: Type::function(Vec::new(), element.clone()),
                                     span,
                                 }),
@@ -1380,7 +1426,7 @@ impl Specializer<'_> {
                     {
                         let (class, method) = self.classes.operation(Operation::Binary(operation));
                         values.push(TypedExpr {
-                            kind: TypedExprKind::Method(class, method, element.clone()),
+                            kind: TypedExprKind::Method(Box::new((class, method, element.clone()))),
                             ty: Type::function(
                                 vec![borrowed.clone(), borrowed.clone()],
                                 Type::Bool,
@@ -1475,7 +1521,7 @@ impl Specializer<'_> {
         let method = |class: usize, method: usize, member: &Type, arity: usize, result: Type| {
             let borrowed = Type::Reference(Box::new(member.clone()), false);
             typed(
-                TypedExprKind::Method(class, method, member.clone()),
+                TypedExprKind::Method(Box::new((class, method, member.clone()))),
                 Type::function(vec![borrowed; arity], result),
             )
         };
@@ -1591,7 +1637,7 @@ impl Specializer<'_> {
                     params.push(extra.ty.clone());
                 }
                 let encode = TypedExpr {
-                    kind: TypedExprKind::Method(class, method, member.clone()),
+                    kind: TypedExprKind::Method(Box::new((class, method, member.clone()))),
                     ty: Type::function(params, result.clone()),
                     span,
                 };
@@ -1732,7 +1778,11 @@ impl Specializer<'_> {
         let body = TypedExpr {
             kind: TypedExprKind::Call(
                 Box::new(TypedExpr {
-                    kind: TypedExprKind::Method(self.classes.names["Display"], 0, ty.clone()),
+                    kind: TypedExprKind::Method(Box::new((
+                        self.classes.names["Display"],
+                        0,
+                        ty.clone(),
+                    ))),
                     ty: Type::function(vec![borrowed.clone()], Type::String),
                     span,
                 }),
@@ -1875,6 +1925,7 @@ trait SpecializeSink {
     fn templates(&self) -> &[CheckedFunction];
     fn classes(&self) -> &Classes;
     fn names(&self) -> &Names;
+    fn interner(&self) -> &TypeInterner;
     fn types(&self) -> &TypeContext<'_>;
     fn scoped_exclusive(&self) -> &BTreeSet<crate::check::CompoundSpanKey>;
     fn drop_cache(&self) -> &DropCache;
@@ -1918,6 +1969,10 @@ impl SpecializeSink for SeqSink<'_, '_> {
 
     fn names(&self) -> &Names {
         self.specializer.names
+    }
+
+    fn interner(&self) -> &TypeInterner {
+        self.specializer.interner
     }
 
     fn types(&self) -> &TypeContext<'_> {
@@ -2180,6 +2235,10 @@ impl SpecializeSink for ParallelSink<'_, '_> {
 
     fn names(&self) -> &Names {
         self.snapshot.names
+    }
+
+    fn interner(&self) -> &TypeInterner {
+        self.snapshot.interner
     }
 
     fn types(&self) -> &TypeContext<'_> {
@@ -2493,8 +2552,27 @@ struct DropCollector {
 }
 
 impl DropCollector {
-    fn record(&mut self, ty: &Type, types: &TypeContext<'_>, cache: &DropCache) {
-        if let Some(node) = resolve_cached_drop_node(ty, types, cache)
+    #[inline]
+    fn record_with_cache(
+        &mut self,
+        ty: &Type,
+        types: &TypeContext<'_>,
+        drop_cache: &DropCache,
+        interner: &TypeInterner,
+        worker_cache: &mut ThreadSpecCache,
+    ) {
+        if TypeId::try_primitive(ty).is_some() || !may_hold_drop_component(ty) {
+            return;
+        }
+        let id = worker_cache.intern(interner, ty);
+        let node = if let Some(cached) = worker_cache.drops.get(&id) {
+            cached.clone()
+        } else {
+            let resolved = resolve_cached_drop_node(ty, types, drop_cache);
+            worker_cache.drops.insert(id, resolved.clone());
+            resolved
+        };
+        if let Some(node) = node
             && self.seen_nodes.insert(Arc::as_ptr(&node) as usize)
         {
             self.roots.push(node);
@@ -2815,54 +2893,208 @@ fn instantiate_body(
         substitute_in_place(&mut function.signature.result, &substitutions);
     }
     let types_ctx = *sink.types();
-    bounded_type(&function.signature.as_type(), function.span)?;
-    validate_size(&function.signature.as_type(), &types_ctx, function.span)?;
-    if function.origin.const_generic && !substitutions.is_empty() {
-        substitute_and_prune_const(&mut function.body, &substitutions, false);
-    }
-    expression_types(&mut function.body, &mut |ty, span| {
-        substitute_in_place(ty, &substitutions);
-        bounded_type(ty, span)?;
-        require_concrete(ty, span)?;
-        validate_size(ty, &types_ctx, span)?;
-        Ok(())
-    })?;
-    walk(&mut function.body, &mut |expression| {
-        if let TypedExprKind::TypeFunction {
-            receiver,
-            name,
-            module,
-        } = &expression.kind
-        {
-            let member = MemberConstraint {
-                receiver: receiver.clone(),
-                name: name.clone(),
-                module: module.clone(),
-                signature: Some(expression.ty.clone()),
-                declared: false,
-                span: expression.span,
-            };
-            let (id, types) =
-                resolve_member_target(sink.names(), sink.templates(), &types_ctx, &member)?;
-            expression.kind = TypedExprKind::GenericFunction(id, types);
+    let interner = sink.interner();
+    let validate_cached =
+        |ty: &Type, span: Span, worker_cache: &mut ThreadSpecCache| -> Result<(), Diagnostic> {
+            if TypeId::try_primitive(ty).is_some() {
+                return Ok(());
+            }
+            let id = worker_cache.intern(interner, ty);
+            if worker_cache.types.validated.contains(&id) {
+                return Ok(());
+            }
+            bounded_type(ty, span)?;
+            require_concrete(ty, span)?;
+            validate_size(ty, &types_ctx, span)?;
+            worker_cache.types.validated.insert(id);
+            Ok(())
+        };
+    let mut has_type_function = false;
+    let mut needs_captures = false;
+    THREAD_SPEC_CACHE.with(|cell| -> Result<(), Diagnostic> {
+        let mut worker_cache = cell.borrow_mut();
+        worker_cache.sync_interner(interner);
+        let sig_ty = function.signature.as_type();
+        bounded_type(&sig_ty, function.span)?;
+        validate_size(&sig_ty, &types_ctx, function.span)?;
+        if function.origin.const_generic && !substitutions.is_empty() {
+            substitute_and_prune_const(&mut function.body, &substitutions, false);
         }
-        Ok(())
+        let has_subs = !substitutions.is_empty();
+        walk(&mut function.body, &mut |expression| {
+            if has_subs && TypeId::try_primitive(&expression.ty).is_none() {
+                substitute_in_place(&mut expression.ty, &substitutions);
+            }
+            validate_cached(&expression.ty, expression.span, &mut worker_cache)?;
+            match &expression.kind {
+                TypedExprKind::TypeFunction(..) => has_type_function = true,
+                TypedExprKind::Lambda(..) => needs_captures = true,
+                TypedExprKind::Function(FunctionRef::Builtin(instance))
+                    if instance.builtin == Builtin::OwnedCall =>
+                {
+                    needs_captures = true;
+                }
+                TypedExprKind::Call(..)
+                    if matches!(expression.ty, Type::Function(..) | Type::Once(..)) =>
+                {
+                    needs_captures = true;
+                }
+                _ => {}
+            }
+            match &mut expression.kind {
+                TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                    for ty in &mut instance.types {
+                        if has_subs && TypeId::try_primitive(ty).is_none() {
+                            substitute_in_place(ty, &substitutions);
+                        }
+                        validate_cached(ty, expression.span, &mut worker_cache)?;
+                    }
+                }
+                TypedExprKind::GenericFunction(_, types) => {
+                    for ty in types {
+                        if has_subs && TypeId::try_primitive(ty).is_none() {
+                            substitute_in_place(ty, &substitutions);
+                        }
+                        validate_cached(ty, expression.span, &mut worker_cache)?;
+                    }
+                }
+                TypedExprKind::CaseConstructor { args, .. } => {
+                    for ty in args.iter_mut() {
+                        if has_subs && TypeId::try_primitive(ty).is_none() {
+                            substitute_in_place(ty, &substitutions);
+                        }
+                        validate_cached(ty, expression.span, &mut worker_cache)?;
+                    }
+                }
+                TypedExprKind::Method(m) => {
+                    let ty = &mut m.2;
+                    if has_subs && TypeId::try_primitive(ty).is_none() {
+                        substitute_in_place(ty, &substitutions);
+                    }
+                    validate_cached(ty, expression.span, &mut worker_cache)?;
+                }
+                TypedExprKind::TypeFunction(tf) => {
+                    let ty = &mut tf.receiver;
+                    if has_subs && TypeId::try_primitive(ty).is_none() {
+                        substitute_in_place(ty, &substitutions);
+                    }
+                    validate_cached(ty, expression.span, &mut worker_cache)?;
+                }
+                TypedExprKind::ConstParam(ty) => {
+                    if has_subs && TypeId::try_primitive(ty).is_none() {
+                        substitute_in_place(ty, &substitutions);
+                    }
+                    validate_cached(ty, expression.span, &mut worker_cache)?;
+                }
+                TypedExprKind::Block { bindings, .. } => {
+                    for (local, _) in bindings {
+                        if has_subs && TypeId::try_primitive(&local.ty).is_none() {
+                            substitute_in_place(&mut local.ty, &substitutions);
+                        }
+                        validate_cached(&local.ty, local.span, &mut worker_cache)?;
+                    }
+                }
+                TypedExprKind::ForRange(fr) => {
+                    if has_subs && TypeId::try_primitive(&fr.local.ty).is_none() {
+                        substitute_in_place(&mut fr.local.ty, &substitutions);
+                    }
+                    validate_cached(&fr.local.ty, fr.local.span, &mut worker_cache)?;
+                }
+                TypedExprKind::ForEach(fe) => {
+                    if has_subs && TypeId::try_primitive(&fe.owner.ty).is_none() {
+                        substitute_in_place(&mut fe.owner.ty, &substitutions);
+                    }
+                    validate_cached(&fe.owner.ty, fe.owner.span, &mut worker_cache)?;
+                    if has_subs && TypeId::try_primitive(&fe.local.ty).is_none() {
+                        substitute_in_place(&mut fe.local.ty, &substitutions);
+                    }
+                    validate_cached(&fe.local.ty, fe.local.span, &mut worker_cache)?;
+                }
+                TypedExprKind::Match(m) => {
+                    if has_subs && TypeId::try_primitive(&m.local.ty).is_none() {
+                        substitute_in_place(&mut m.local.ty, &substitutions);
+                    }
+                    validate_cached(&m.local.ty, m.local.span, &mut worker_cache)?;
+                    for arm in &mut m.arms {
+                        for alternative in &mut arm.alternatives {
+                            for step in &mut alternative.steps {
+                                if let PatternStep::Bind(local, _) = step {
+                                    if has_subs && TypeId::try_primitive(&local.ty).is_none() {
+                                        substitute_in_place(&mut local.ty, &substitutions);
+                                    }
+                                    validate_cached(&local.ty, local.span, &mut worker_cache)?;
+                                }
+                            }
+                            for (local, _) in &mut alternative.bindings {
+                                if has_subs && TypeId::try_primitive(&local.ty).is_none() {
+                                    substitute_in_place(&mut local.ty, &substitutions);
+                                }
+                                validate_cached(&local.ty, local.span, &mut worker_cache)?;
+                            }
+                        }
+                    }
+                }
+                TypedExprKind::Lambda(lam) => {
+                    for local in lam
+                        .parameters
+                        .iter_mut()
+                        .chain(&mut lam.captures)
+                        .chain(&mut lam.recursive)
+                    {
+                        if has_subs && TypeId::try_primitive(&local.ty).is_none() {
+                            substitute_in_place(&mut local.ty, &substitutions);
+                        }
+                        validate_cached(&local.ty, local.span, &mut worker_cache)?;
+                    }
+                }
+                TypedExprKind::SelectWait(wait) => {
+                    for arm in &mut wait.arms {
+                        if has_subs && TypeId::try_primitive(&arm.item).is_none() {
+                            substitute_in_place(&mut arm.item, &substitutions);
+                        }
+                        validate_cached(&arm.item, expression.span, &mut worker_cache)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
     })?;
-    for (class, ty, span) in captures(
-        &mut function.body,
-        sink.classes(),
-        &types_ctx,
-        sink.scoped_exclusive(),
-        |id| sink.templates()[id].parameters.len(),
-    )? {
-        sink.classes().validate(
-            &Constraint {
-                class: sink.classes().names[class],
-                ty,
-                span,
-            },
+    if has_type_function {
+        walk(&mut function.body, &mut |expression| {
+            if let TypedExprKind::TypeFunction(tf) = &expression.kind {
+                let member = MemberConstraint {
+                    receiver: tf.receiver.clone(),
+                    name: tf.name.clone(),
+                    module: tf.module.clone(),
+                    signature: Some(expression.ty.clone()),
+                    declared: false,
+                    span: expression.span,
+                };
+                let (id, types) =
+                    resolve_member_target(sink.names(), sink.templates(), &types_ctx, &member)?;
+                expression.kind = TypedExprKind::GenericFunction(id, types);
+            }
+            Ok(())
+        })?;
+    }
+    if needs_captures {
+        for (class, ty, span) in captures(
+            &mut function.body,
+            sink.classes(),
             &types_ctx,
-        )?;
+            sink.scoped_exclusive(),
+            |id| sink.templates()[id].parameters.len(),
+        )? {
+            sink.classes().validate(
+                &Constraint {
+                    class: sink.classes().names[class],
+                    ty,
+                    span,
+                },
+                &types_ctx,
+            )?;
+        }
     }
     sink.set_current(function.origin.generated(instance));
     lower_tree_with_sink(&mut function.body, sink)?;
@@ -2870,13 +3102,36 @@ fn instantiate_body(
     if collect_drops {
         let types_ctx = *sink.types();
         let drop_cache = sink.drop_cache();
-        for parameter in &function.parameters {
-            found_drops.record(&parameter.ty, &types_ctx, drop_cache);
-        }
-        found_drops.record(&function.signature.as_type(), &types_ctx, drop_cache);
-        expression_types(&mut function.body, &mut |ty, _| {
-            found_drops.record(ty, &types_ctx, drop_cache);
-            Ok(())
+        let interner = sink.interner();
+        THREAD_SPEC_CACHE.with(|cell| -> Result<(), Diagnostic> {
+            let mut worker_cache = cell.borrow_mut();
+            worker_cache.sync_interner(interner);
+            for parameter in &function.parameters {
+                found_drops.record_with_cache(
+                    &parameter.ty,
+                    &types_ctx,
+                    drop_cache,
+                    interner,
+                    &mut worker_cache,
+                );
+            }
+            found_drops.record_with_cache(
+                &function.signature.as_type(),
+                &types_ctx,
+                drop_cache,
+                interner,
+                &mut worker_cache,
+            );
+            expression_types(&mut function.body, &mut |ty, _| {
+                found_drops.record_with_cache(
+                    ty,
+                    &types_ctx,
+                    drop_cache,
+                    interner,
+                    &mut worker_cache,
+                );
+                Ok(())
+            })
         })?;
     }
     function.type_parameters.clear();
@@ -3114,7 +3369,8 @@ fn lower_tree_with_sink(
     // borrows its operands directly via `operator_call`, matching `a + b` without a value
     // adapter wrapper or moving `a` and `b`.
     if let TypedExprKind::Call(callee, arguments) = &mut expression.kind
-        && let TypedExprKind::Method(class, method, ty) = &callee.kind
+        && let TypedExprKind::Method(m) = &callee.kind
+        && let (class, method, ty) = m.as_ref()
         && borrowed_arithmetic_class(&sink.classes().declarations[*class].name)
         && !sink.classes().intrinsic(*class, ty, sink.types())
         && arguments.len()
@@ -3153,7 +3409,8 @@ fn lower_node_with_sink(
             sink.record_callee(spec_id);
             Some(Function(FunctionRef::User(spec_id)))
         }
-        Method(class, method, ty) => {
+        Method(m) => {
+            let (class, method, ty) = m.as_ref();
             // F15: a generic function's `Monoid` method gets its concrete receiver only here.
             if sink.classes().declarations[*class].name == MONOID_CLASS {
                 if ty.holds_float(sink.types()) {

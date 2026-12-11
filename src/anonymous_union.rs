@@ -2138,7 +2138,7 @@ pub(super) fn decode_body(
         );
         let problem = local(3 + 3 * index, "$error", error, binding_span(error));
         let method = typed(
-            TypedExprKind::Method(decode, 0, member_type.clone()),
+            TypedExprKind::Method(Box::new((decode, 0, member_type.clone()))),
             Type::function(vec![json.ty.clone()], decoded_type.clone()),
             span,
         );
@@ -2169,7 +2169,7 @@ pub(super) fn decode_body(
         );
         let rejected = construct(*result_id, failed, local_value(&problem), result.clone());
         let selected = typed(
-            TypedExprKind::Match {
+            TypedExprKind::Match(Box::new(TypedMatch {
                 value: Box::new(typed(
                     TypedExprKind::Call(Box::new(method), vec![json.clone()]),
                     decoded_type.clone(),
@@ -2177,7 +2177,7 @@ pub(super) fn decode_body(
                 )),
                 arms: vec![arm(ok, &item, accepted), arm(failed, &problem, rejected)],
                 local: decoded,
-            },
+            })),
             result.clone(),
             span,
         );
@@ -2359,7 +2359,7 @@ pub(super) fn decode_from_body(
         );
         let problem = local(7 + 3 * index, "$error", error, binding_span(error));
         let method = typed(
-            TypedExprKind::Method(decode, 1, member_type.clone()),
+            TypedExprKind::Method(Box::new((decode, 1, member_type.clone()))),
             Type::function(
                 vec![input.ty.clone(), reader.ty.clone()],
                 decoded_type.clone(),
@@ -2393,7 +2393,7 @@ pub(super) fn decode_from_body(
         );
         let rejected = construct(*result_id, failed, local_value(&problem), result.clone());
         let selected = typed(
-            TypedExprKind::Match {
+            TypedExprKind::Match(Box::new(TypedMatch {
                 value: Box::new(typed(
                     TypedExprKind::Call(
                         Box::new(method),
@@ -2404,7 +2404,7 @@ pub(super) fn decode_from_body(
                 )),
                 arms: vec![arm(ok, &item, accepted), arm(failed, &problem, rejected)],
                 local: decoded,
-            },
+            })),
             result.clone(),
             span,
         );
@@ -2459,14 +2459,14 @@ pub(super) fn decode_from_body(
     };
     let peek_err = construct(*result_id, failed, local_value(&perr_local), result.clone());
     Ok(typed(
-        TypedExprKind::Match {
+        TypedExprKind::Match(Box::new(TypedMatch {
             value: Box::new(peek_call),
             arms: vec![
                 peek_arm(ok, &kind_local, chain),
                 peek_arm(failed, &perr_local, peek_err),
             ],
             local: peek_local,
-        },
+        })),
         result.clone(),
         span,
     ))

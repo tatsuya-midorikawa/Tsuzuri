@@ -239,7 +239,7 @@ fn retarget(
             }
             callee.kind = TypedExprKind::GenericFunction(*target, types.clone());
             if let Type::Function(parameters, _) = &mut callee.ty {
-                parameters.push(Type::I64);
+                std::sync::Arc::make_mut(parameters).push(Type::I64);
             }
             arguments.push(TypedExpr {
                 kind: TypedExprKind::Int(MARKER + u128::from(*relaxed)),

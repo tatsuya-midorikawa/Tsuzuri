@@ -212,7 +212,7 @@ pub enum Type {
     Once(Box<Type>),
     /// An `extern type`: an opaque host handle named by its qualified name, with its kind (W18).
     Handle(Box<str>, HandleKind),
-    Function(Box<FunctionParameters>, Box<Type>),
+    Function(std::sync::Arc<FunctionParameters>, std::sync::Arc<Type>),
     Reference(Box<Type>, bool),
     /// `dyn C`: an owned value of some type with instances of the classes, stored as
     /// `{ data, vtable }` (A14). A leaf whose box keeps `Type` at four words.
@@ -373,14 +373,15 @@ impl Type {
     /// `pure`, and parameter-convention annotations collapse to one canonical C function type.
     pub(crate) fn normalize_fnptr_inner(inner: Self) -> Self {
         match inner {
-            Self::Function(mut parameters, mut result) => {
-                while let Self::Function(next_params, next_result) = *result {
-                    parameters.types.extend(next_params.types);
-                    result = next_result;
+            Self::Function(parameters, mut result) => {
+                let mut flat = parameters.types.clone();
+                while let Self::Function(next_params, next_result) = result.as_ref() {
+                    flat.extend(next_params.types.iter().cloned());
+                    result = std::sync::Arc::clone(next_result);
                 }
                 Self::Function(
-                    Box::new(FunctionParameters {
-                        types: parameters.types,
+                    std::sync::Arc::new(FunctionParameters {
+                        types: flat,
                         conventions: Box::default(),
                         pure: false,
                     }),
@@ -456,7 +457,7 @@ impl Type {
 
     pub(crate) fn set_function_purity(&mut self, pure: bool) {
         match self {
-            Self::Function(parameters, _) => parameters.pure = pure,
+            Self::Function(parameters, _) => std::sync::Arc::make_mut(parameters).pure = pure,
             Self::Reference(inner, false) => inner.set_function_purity(pure),
             _ => {}
         }
@@ -485,17 +486,17 @@ impl Type {
                 } else if !conventions.is_empty() {
                     conventions.resize(parameters.len() + more.len(), ParameterConvention::Own);
                 }
-                parameters.extend(more.types);
-                result = *tail;
+                parameters.extend(more.types.iter().cloned());
+                result = (*tail).clone();
             }
         }
         Self::Function(
-            Box::new(FunctionParameters {
+            std::sync::Arc::new(FunctionParameters {
                 types: parameters,
                 conventions: conventions.into_boxed_slice(),
                 pure,
             }),
-            Box::new(result),
+            std::sync::Arc::new(result),
         )
     }
 
@@ -644,7 +645,7 @@ impl Type {
                 let Self::Function(parameters, _) = &mut ordinary else {
                     unreachable!()
                 };
-                parameters.pure = false;
+                std::sync::Arc::make_mut(parameters).pure = false;
                 format!("pure ({})", ordinary.display_with(names))
             }
             Self::Function(parameters, result) if parameters.is_empty() => {
@@ -3657,6 +3658,10 @@ pub struct TypedExpr {
     pub span: Span,
 }
 
+// PB39 Phase 2: keep `TypedExpr` compact (<= 112 B) by boxing rare large variants (`ForEach`,
+// `ForRange`, `Match`, `Lambda`, `TypeFunction`, `Method`) instead of inflating every AST node.
+const _: () = assert!(std::mem::size_of::<TypedExpr>() <= 112);
+
 /// `$"a{x}b"` after type checking: the texts and one entry per hole.
 #[derive(Clone, Debug)]
 pub struct TypedInterpolation {
@@ -3942,12 +3947,8 @@ pub enum TypedExprKind {
     Static(usize),
     Function(FunctionRef),
     GenericFunction(usize, Vec<Type>),
-    Method(usize, usize, Type),
-    TypeFunction {
-        receiver: Type,
-        name: String,
-        module: String,
-    },
+    Method(Box<(usize, usize, Type)>),
+    TypeFunction(Box<TypedTypeFunction>),
     GenericInteger(u128, bool),
     GenericFloat(String),
     /// A49: compile-time `i64` or `bool` parameter `#N` / `#?B` referenced in an expression body;
@@ -3957,17 +3958,7 @@ pub enum TypedExprKind {
     Binary(BinaryOp, Box<TypedExpr>, Box<TypedExpr>),
     Call(Box<TypedExpr>, Vec<TypedExpr>),
     HostCall(Box<HostImport>, Vec<TypedExpr>),
-    Lambda {
-        parameters: Vec<Local>,
-        captures: Vec<Local>,
-        body: Box<TypedExpr>,
-        /// Passed directly to `Owned.function` (B07); the body borrows the captures.
-        owned: bool,
-        /// The functions of the `let rec` group that binds this lambda, in binding order and this
-        /// one included; empty for any other lambda (B09). Their names are in scope in the body
-        /// without being captured: `closures::lower` turns the uses into direct calls.
-        recursive: Vec<Local>,
-    },
+    Lambda(Box<TypedLambda>),
     Closure(usize, Vec<TypedExpr>),
     /// `tzroutine { body }` (TZ02): spawns the run-once lambda (`Type::Once`) as a new tzroutine; the
     /// value is `()`.
@@ -3988,33 +3979,9 @@ pub enum TypedExprKind {
         condition: Box<TypedExpr>,
         body: Box<TypedExpr>,
     },
-    ForRange {
-        local: Local,
-        start: Box<TypedExpr>,
-        step: Box<TypedExpr>,
-        finish: Box<TypedExpr>,
-        body: Box<TypedExpr>,
-        /// `for i = start downto finish`: the counter moves down by `step`, which is the literal
-        /// `1`, so that an unsigned counter can count down too. A range `start .. step .. finish`
-        /// is never descending; a negative step moves its counter down.
-        descending: bool,
-        /// `start ..< finish` (A22): the counter stops before `finish`.
-        exclusive: bool,
-        /// `start <.. finish` (NC17, edition 2028): the first value is `start + 1`, or 0 iterations
-        /// when `start` is the integer type's maximum.
-        start_open: bool,
-    },
-    ForEach {
-        owner: Local,
-        local: Local,
-        source: Box<TypedExpr>,
-        body: Box<TypedExpr>,
-    },
-    Match {
-        local: Local,
-        value: Box<TypedExpr>,
-        arms: Vec<TypedMatchArm>,
-    },
+    ForRange(Box<TypedForRange>),
+    ForEach(Box<TypedForEach>),
+    Match(Box<TypedMatch>),
     Block {
         bindings: Vec<(Local, TypedExpr)>,
         result: Box<TypedExpr>,
@@ -4096,6 +4063,64 @@ pub enum TypedExprKind {
         slot: u32,
         slots: u32,
     },
+}
+
+/// Boxed payload of [`TypedExprKind::TypeFunction`] (PB39 Phase 2).
+#[derive(Clone, Debug)]
+pub struct TypedTypeFunction {
+    pub receiver: Type,
+    pub name: String,
+    pub module: String,
+}
+
+/// Boxed payload of [`TypedExprKind::Lambda`] (PB39 Phase 2).
+#[derive(Clone, Debug)]
+pub struct TypedLambda {
+    pub parameters: Vec<Local>,
+    pub captures: Vec<Local>,
+    pub body: Box<TypedExpr>,
+    /// Passed directly to `Owned.function` (B07); the body borrows the captures.
+    pub owned: bool,
+    /// The functions of the `let rec` group that binds this lambda, in binding order and this
+    /// one included; empty for any other lambda (B09). Their names are in scope in the body
+    /// without being captured: `closures::lower` turns the uses into direct calls.
+    pub recursive: Vec<Local>,
+}
+
+/// Boxed payload of [`TypedExprKind::ForRange`] (PB39 Phase 2).
+#[derive(Clone, Debug)]
+pub struct TypedForRange {
+    pub local: Local,
+    pub start: Box<TypedExpr>,
+    pub step: Box<TypedExpr>,
+    pub finish: Box<TypedExpr>,
+    pub body: Box<TypedExpr>,
+    /// `for i = start downto finish`: the counter moves down by `step`, which is the literal
+    /// `1`, so that an unsigned counter can count down too. A range `start .. step .. finish`
+    /// is never descending; a negative step moves its counter down.
+    pub descending: bool,
+    /// `start ..< finish` (A22): the counter stops before `finish`.
+    pub exclusive: bool,
+    /// `start <.. finish` (NC17, edition 2028): the first value is `start + 1`, or 0 iterations
+    /// when `start` is the integer type's maximum.
+    pub start_open: bool,
+}
+
+/// Boxed payload of [`TypedExprKind::ForEach`] (PB39 Phase 2).
+#[derive(Clone, Debug)]
+pub struct TypedForEach {
+    pub owner: Local,
+    pub local: Local,
+    pub source: Box<TypedExpr>,
+    pub body: Box<TypedExpr>,
+}
+
+/// Boxed payload of [`TypedExprKind::Match`] (PB39 Phase 2).
+#[derive(Clone, Debug)]
+pub struct TypedMatch {
+    pub local: Local,
+    pub value: Box<TypedExpr>,
+    pub arms: Vec<TypedMatchArm>,
 }
 
 /// A checked `try ... with ... [finally ...]`. `handler` binds the caught exception
@@ -4264,7 +4289,7 @@ impl TypedExpr {
             }
             Length(value) | StringLength(value) | UnionTag(value) => read(value),
             Closure(_, values) if exact => values.iter().find_map(consume).map(|_| self.span),
-            Match { value, arms, .. } if exact => self.match_use(value, arms, local, access, types),
+            Match(m) if exact => self.match_use(&m.value, &m.arms, local, access, types),
             Binary(
                 BinaryOp::Equal
                 | BinaryOp::NotEqual
@@ -4343,27 +4368,19 @@ impl TypedExpr {
             | While {
                 condition: a,
                 body: b,
-            }
-            | ForEach {
-                source: a, body: b, ..
             } => vec![a, b],
-            ForRange {
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => vec![start, step, finish, body],
+            ForEach(fe) => vec![&fe.source, &fe.body],
+            ForRange(fr) => vec![&fr.start, &fr.step, &fr.finish, &fr.body],
             Call(callee, arguments) => std::iter::once(callee.as_ref()).chain(arguments).collect(),
-            Lambda { body, .. } => vec![body],
+            Lambda(lam) => vec![&lam.body],
             If {
                 condition,
                 then_branch,
                 else_branch,
             } => vec![condition, then_branch, else_branch],
-            Match { value, arms, .. } => {
-                let mut children = vec![value.as_ref()];
-                for arm in arms {
+            Match(m) => {
+                let mut children = vec![m.value.as_ref()];
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         children.extend(alternative.steps.iter().map(PatternStep::expression));
                         children.extend(alternative.bindings.iter().map(|(_, value)| value));
@@ -4451,24 +4468,19 @@ impl TypedExpr {
             | While {
                 condition: a,
                 body: b,
-            }
-            | ForEach {
-                source: a, body: b, ..
             } => {
                 f(a)?;
                 f(b)
             }
-            ForRange {
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
-                f(start)?;
-                f(step)?;
-                f(finish)?;
-                f(body)
+            ForEach(fe) => {
+                f(&fe.source)?;
+                f(&fe.body)
+            }
+            ForRange(fr) => {
+                f(&fr.start)?;
+                f(&fr.step)?;
+                f(&fr.finish)?;
+                f(&fr.body)
             }
             Call(callee, arguments) => {
                 f(callee)?;
@@ -4477,7 +4489,7 @@ impl TypedExpr {
                 }
                 Ok(())
             }
-            Lambda { body, .. } => f(body),
+            Lambda(lam) => f(&lam.body),
             If {
                 condition,
                 then_branch,
@@ -4487,9 +4499,9 @@ impl TypedExpr {
                 f(then_branch)?;
                 f(else_branch)
             }
-            Match { value, arms, .. } => {
-                f(value)?;
-                for arm in arms {
+            Match(m) => {
+                f(&m.value)?;
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         for step in &alternative.steps {
                             f(step.expression())?;
@@ -4610,28 +4622,22 @@ impl TypedExpr {
             | While {
                 condition: a,
                 body: b,
-            }
-            | ForEach {
-                source: a, body: b, ..
             } => [a.as_mut(), b.as_mut()].into_iter().try_for_each(f),
-            ForRange {
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => [
-                start.as_mut(),
-                step.as_mut(),
-                finish.as_mut(),
-                body.as_mut(),
+            ForEach(fe) => [fe.source.as_mut(), fe.body.as_mut()]
+                .into_iter()
+                .try_for_each(f),
+            ForRange(fr) => [
+                fr.start.as_mut(),
+                fr.step.as_mut(),
+                fr.finish.as_mut(),
+                fr.body.as_mut(),
             ]
             .into_iter()
             .try_for_each(f),
             Call(callee, arguments) => std::iter::once(callee.as_mut())
                 .chain(arguments.iter_mut())
                 .try_for_each(f),
-            Lambda { body, .. } => f(body),
+            Lambda(lam) => f(&mut lam.body),
             If {
                 condition,
                 then_branch,
@@ -4643,7 +4649,7 @@ impl TypedExpr {
             ]
             .into_iter()
             .try_for_each(f),
-            Match { value, arms, .. } => visit_match_children_mut(value, arms, f),
+            Match(m) => visit_match_children_mut(&mut m.value, &mut m.arms, f),
             Block { bindings, result } => bindings
                 .iter_mut()
                 .map(|(_, value)| value)
@@ -5477,10 +5483,39 @@ pub(crate) fn check_modules_with_capture_std(
     embedded_std_from: Option<usize>,
     source_inputs: Option<&[crate::SourceInput<'_>]>,
 ) -> Result<CheckedModule, DiagnosticSet> {
+    check_modules_with_capture_std_owned(
+        modules,
+        None,
+        semantic,
+        capture,
+        parallelism,
+        contracts,
+        editor,
+        embedded_std_from,
+        source_inputs,
+    )
+}
+
+/// `check_modules_with_capture_std` taking pre-extracted function declarations whose bodies were
+/// moved out of `Program::functions` to eliminate AST body duplication and enable early drop
+/// before specialization/ownership/emit (PB39 Phase 1).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_modules_with_capture_std_owned(
+    modules: &[ModuleInput<'_>],
+    owned_functions: Option<Vec<(String, FunctionDecl)>>,
+    semantic: Option<&mut semantic::SemanticIndex>,
+    capture: Option<&mut kg_capture::Capture>,
+    parallelism: Parallelism,
+    contracts: contracts::ContractMode,
+    editor: Option<&mut EditorCheck>,
+    embedded_std_from: Option<usize>,
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
+) -> Result<CheckedModule, DiagnosticSet> {
     let mut diagnostics = Diagnostics::new(0);
     let mut multiline_candidates = Vec::new();
     match check_modules_collect(
         modules,
+        owned_functions,
         &mut diagnostics,
         warnings::WarningOptions::default(),
         semantic,
@@ -5543,6 +5578,7 @@ fn build_std_template_inner(
     let mut slot = None;
     check_modules_collect(
         modules,
+        None,
         &mut diagnostics,
         warnings::WarningOptions::default(),
         None,
@@ -5565,6 +5601,7 @@ fn build_std_template_inner(
 #[allow(clippy::too_many_arguments)]
 fn check_modules_collect(
     modules: &[ModuleInput<'_>],
+    owned_functions: Option<Vec<(String, FunctionDecl)>>,
     diagnostics: &mut Diagnostics,
     warning_options: warnings::WarningOptions,
     mut semantic: Option<&mut semantic::SemanticIndex>,
@@ -5823,16 +5860,19 @@ fn check_modules_collect(
                 .map(|record| (module.name, record))
         })
         .collect();
-    let mut function_declarations: Vec<_> = modules
-        .iter()
-        .flat_map(|module| {
-            module
-                .program
-                .functions
-                .iter()
-                .map(|function| (module.name.to_owned(), function.clone()))
-        })
-        .collect();
+    let mut function_declarations: Vec<_> = match owned_functions {
+        Some(decls) => decls,
+        None => modules
+            .iter()
+            .flat_map(|module| {
+                module
+                    .program
+                    .functions
+                    .iter()
+                    .map(|function| (module.name.to_owned(), function.clone()))
+            })
+            .collect(),
+    };
     // F08 Phase 3: the `@cpu` levels of each function declaration.
     let mut cpu_levels = BTreeMap::new();
     for module in modules {
@@ -6574,7 +6614,12 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
-    const_type_expr::pre_evaluate_type_constants(modules, &const_by_id, &mut names)?;
+    const_type_expr::pre_evaluate_type_constants(
+        modules,
+        &function_declarations,
+        &const_by_id,
+        &mut names,
+    )?;
     for (info, alias) in names.type_aliases.values() {
         if diagnostics.is_full() {
             break;
@@ -8013,6 +8058,7 @@ fn check_modules_collect(
                 variables,
                 constraints,
                 members,
+                interned_type: None,
             })
         })();
         signatures.push(match checked {
@@ -8261,6 +8307,15 @@ fn check_modules_collect(
         diagnostics,
     );
     validate_objc_conformance(&names, &types, diagnostics);
+    // PB39 Phase 2: cross-module sharded type interner. Pre-intern monomorphic function schemes
+    // so every call site shares one canonical `Arc<FunctionParameters>` without heap cloning.
+    let type_interner = type_arena::TypeInterner::new();
+    for scheme in &mut signatures {
+        if !scheme.is_poisoned() && scheme.variables.is_empty() {
+            let fn_ty = scheme.as_type();
+            scheme.interned_type = Some(type_interner.canonical(&fn_ty));
+        }
+    }
     let declaration_count = function_declarations.len();
     let user_has_member_constraints = modules
         .iter()
@@ -8313,6 +8368,39 @@ fn check_modules_collect(
     let mut recovered_functions = Vec::new();
     let mut pending = Vec::new();
     let mut warnings = Vec::new();
+    let want_resident_snapshot = resident_eligible
+        && declared_attributes.is_empty()
+        && contract_mode == contracts::ContractMode::Check
+        && names.objc.is_empty()
+        && names.com.is_empty()
+        && active_results.is_empty()
+        && modules.iter().all(|m| m.program.entry.is_none());
+    let mut name_uses = Vec::new();
+    let mut reference_borrows: Vec<Span> = Vec::new();
+    let mut compound_assigns = CompoundOwnershipMeta::default();
+    let mut snap_fn_warnings: Vec<Vec<Diagnostic>> = Vec::new();
+    let mut snap_fn_borrows: Vec<Vec<Span>> = Vec::new();
+    let mut snap_fn_compounds: Vec<CompoundOwnershipMeta> = Vec::new();
+    type CapturedFn = (
+        CheckedFunction,
+        Vec<(Span, NameTarget)>,
+        Vec<Span>,
+        CompoundOwnershipMeta,
+    );
+    let mut captured_per_fn: Vec<CapturedFn> = Vec::new();
+    let capture_std = std_template_out.is_some();
+    let function_names = warnings::function_names(&names);
+    let any_member_constraints = function_declarations.iter().any(|(_, function)| {
+        function
+            .constraints
+            .iter()
+            .any(|c| matches!(c.name, ConstraintName::Function(..)))
+    });
+    // PB39 Phase 1: when no function declares `#member` constraints and `std_remap` is inactive,
+    // `solve_members` is a guaranteed no-op; fuse `check_one` + `finish_one` per worker so each
+    // `Checker` and its `Inference` table drop immediately rather than accumulating in `pending`.
+    let fuse_finish = !any_member_constraints && std_remap.is_none();
+    let mut deferred_finish_errors: Vec<Diagnostic> = Vec::new();
     // The bodies of different functions are checked in parallel: each reads the shared tables and
     // changes only its own declaration (`computation::expand`). The loop that collects the results
     // runs in declaration order, stops once `diagnostics` is full, and a stage on one thread does
@@ -8321,43 +8409,178 @@ fn check_modules_collect(
         .len()
         .saturating_sub(std_remap.as_ref().map_or(0, |r| r.by_target_decl.len()));
     let workers = parallelism.workers(active_body_count.max(1), FUNCTIONS_PER_WORKER);
-    ordered_for_each_owned(
-        function_declarations.iter_mut(),
-        workers,
-        FUNCTION_CHUNK,
-        None,
-        |id, item| {
-            if std_remap
-                .as_ref()
-                .is_some_and(|remap| remap.by_target_decl.contains_key(&id))
-            {
-                return None;
-            }
-            body_ctx.check_one(id, item)
-        },
-        |id, outcome| {
-            if diagnostics.is_full() {
-                return ControlFlow::Break(());
-            }
-            let Some((recovered, checked, mut checker)) = outcome.get() else {
-                return ControlFlow::Continue(());
-            };
-            diagnostics.extend(recovered);
-            if let Some(candidates) = multiline_candidates.as_deref_mut() {
-                candidates.extend(std::mem::take(&mut checker.multiline_candidates));
-            }
-            match checked {
-                Ok(function) if !checker.poisoned => {
-                    functions.push(function);
-                    ids.push(id);
-                    pending.push(checker);
+    if fuse_finish {
+        #[allow(clippy::large_enum_variant)]
+        enum FusedOutcome<'a> {
+            Finished {
+                recovered: Vec<Diagnostic>,
+                multiline: Vec<crate::hints::MultilineCallCandidate>,
+                function: CheckedFunction,
+                name_use: Vec<(Span, NameTarget)>,
+                warns: Vec<Diagnostic>,
+                finish_error: Option<Diagnostic>,
+                refs: Vec<Span>,
+                comps: CompoundOwnershipMeta,
+            },
+            Poisoned {
+                recovered: Vec<Diagnostic>,
+                multiline: Vec<crate::hints::MultilineCallCandidate>,
+                function: CheckedFunction,
+                checker: Box<Checker<'a>>,
+            },
+            Failed {
+                recovered: Vec<Diagnostic>,
+                multiline: Vec<crate::hints::MultilineCallCandidate>,
+                error: Diagnostic,
+            },
+        }
+        ordered_for_each_owned(
+            function_declarations.iter_mut(),
+            workers,
+            FUNCTION_CHUNK,
+            None,
+            |id, item| {
+                let (recovered, checked, mut checker) = body_ctx.check_one(id, item)?;
+                let multiline = std::mem::take(&mut checker.multiline_candidates);
+                Some(match checked {
+                    Ok(function) if !checker.poisoned => {
+                        let (function, name_use, warns, finish_error, refs, comps) =
+                            body_ctx.finish_one(function, checker, &function_names);
+                        FusedOutcome::Finished {
+                            recovered,
+                            multiline,
+                            function,
+                            name_use,
+                            warns,
+                            finish_error,
+                            refs,
+                            comps,
+                        }
+                    }
+                    Ok(function) => FusedOutcome::Poisoned {
+                        recovered,
+                        multiline,
+                        function,
+                        checker: Box::new(checker),
+                    },
+                    Err(error) => FusedOutcome::Failed {
+                        recovered,
+                        multiline,
+                        error,
+                    },
+                })
+            },
+            |id, outcome| {
+                if diagnostics.is_full() {
+                    return ControlFlow::Break(());
                 }
-                Ok(function) => recovered_functions.push((id, function, checker)),
-                Err(error) => diagnostics.push(error),
-            }
-            ControlFlow::Continue(())
-        },
-    );
+                let Some(outcome) = outcome.get() else {
+                    return ControlFlow::Continue(());
+                };
+                match outcome {
+                    FusedOutcome::Finished {
+                        recovered,
+                        multiline,
+                        function,
+                        name_use,
+                        warns,
+                        finish_error,
+                        refs,
+                        comps,
+                    } => {
+                        diagnostics.extend(recovered);
+                        if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                            candidates.extend(multiline);
+                        }
+                        if capture_std {
+                            captured_per_fn.push((
+                                function.clone(),
+                                name_use.clone(),
+                                refs.clone(),
+                                comps.clone(),
+                            ));
+                        }
+                        if want_resident_snapshot {
+                            snap_fn_warnings.push(warns.clone());
+                            snap_fn_borrows.push(refs.clone());
+                            snap_fn_compounds.push(comps.clone());
+                        }
+                        ids.push(id);
+                        functions.push(function);
+                        reference_borrows.extend(refs);
+                        compound_assigns.extend(comps);
+                        name_uses.push(name_use);
+                        warnings.extend(warns);
+                        if let Some(error) = finish_error {
+                            deferred_finish_errors.push(error);
+                        }
+                    }
+                    FusedOutcome::Poisoned {
+                        recovered,
+                        multiline,
+                        function,
+                        checker,
+                    } => {
+                        diagnostics.extend(recovered);
+                        if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                            candidates.extend(multiline);
+                        }
+                        recovered_functions.push((id, function, *checker));
+                    }
+                    FusedOutcome::Failed {
+                        recovered,
+                        multiline,
+                        error,
+                    } => {
+                        diagnostics.extend(recovered);
+                        if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                            candidates.extend(multiline);
+                        }
+                        diagnostics.push(error);
+                    }
+                }
+                ControlFlow::Continue(())
+            },
+        );
+    } else {
+        ordered_for_each_owned(
+            function_declarations.iter_mut(),
+            workers,
+            FUNCTION_CHUNK,
+            None,
+            |id, item| {
+                if std_remap
+                    .as_ref()
+                    .is_some_and(|remap| remap.by_target_decl.contains_key(&id))
+                {
+                    return None;
+                }
+                body_ctx.check_one(id, item)
+            },
+            |id, outcome| {
+                if diagnostics.is_full() {
+                    return ControlFlow::Break(());
+                }
+                let Some((recovered, checked, mut checker)) = outcome.get() else {
+                    return ControlFlow::Continue(());
+                };
+                diagnostics.extend(recovered);
+                if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                    candidates.extend(std::mem::take(&mut checker.multiline_candidates));
+                }
+                match checked {
+                    Ok(function) if !checker.poisoned => {
+                        functions.push(function);
+                        ids.push(id);
+                        pending.push(checker);
+                    }
+                    Ok(function) => recovered_functions.push((id, function, checker)),
+                    Err(error) => diagnostics.push(error),
+                }
+                ControlFlow::Continue(())
+            },
+        );
+    }
     let mut entry = modules
         .iter()
         .find(|module| {
@@ -8441,190 +8664,202 @@ fn check_modules_collect(
         }
         match checked {
             Ok(function) if !checker.poisoned => {
-                entry = Some(if std_remap.is_some() {
-                    declaration_count
+                if fuse_finish {
+                    entry = Some(functions.len());
+                    let (function, name_use, warns, finish_error, refs, comps) =
+                        body_ctx.finish_one(function, checker, &function_names);
+                    if capture_std {
+                        captured_per_fn.push((
+                            function.clone(),
+                            name_use.clone(),
+                            refs.clone(),
+                            comps.clone(),
+                        ));
+                    }
+                    if want_resident_snapshot {
+                        snap_fn_warnings.push(warns.clone());
+                        snap_fn_borrows.push(refs.clone());
+                        snap_fn_compounds.push(comps.clone());
+                    }
+                    functions.push(function);
+                    ids.push(declaration_count);
+                    reference_borrows.extend(refs);
+                    compound_assigns.extend(comps);
+                    name_uses.push(name_use);
+                    warnings.extend(warns);
+                    if let Some(error) = finish_error {
+                        deferred_finish_errors.push(error);
+                    }
                 } else {
-                    functions.len()
-                });
-                functions.push(function);
-                ids.push(declaration_count);
-                pending.push(checker);
+                    entry = Some(if std_remap.is_some() {
+                        declaration_count
+                    } else {
+                        functions.len()
+                    });
+                    functions.push(function);
+                    ids.push(declaration_count);
+                    pending.push(checker);
+                }
             }
             Ok(function) => recovered_functions.push((declaration_count, function, checker)),
             Err(error) => diagnostics.push(error),
         }
     }
-    // If any checked user function introduced member constraints (`'T.name`), fall back cleanly by
-    // checking the skipped std bodies so `solve_members` sees every function's `Checker`.
-    if std_remap.is_some() && pending.iter().any(|checker| !checker.members.is_empty()) {
-        let remap = std_remap.take().expect("checked above");
-        let mut combined: Vec<(usize, CheckedFunction, Checker<'_>)> = ids
-            .into_iter()
-            .zip(functions)
-            .zip(pending)
-            .map(|((id, f), c)| (id, f, c))
-            .collect();
-        for &std_id in remap.by_target_decl.keys() {
-            if diagnostics.is_full() {
-                break;
-            }
-            if let Some((recovered, checked, mut checker)) =
-                body_ctx.check_one(std_id, &mut function_declarations[std_id])
-            {
-                diagnostics.extend(recovered);
-                if let Some(candidates) = multiline_candidates.as_deref_mut() {
-                    candidates.extend(std::mem::take(&mut checker.multiline_candidates));
-                }
-                match checked {
-                    Ok(f) if !checker.poisoned => combined.push((std_id, f, checker)),
-                    Ok(f) => recovered_functions.push((std_id, f, checker)),
-                    Err(e) => diagnostics.push(e),
-                }
-            }
+    if fuse_finish {
+        for error in deferred_finish_errors {
+            diagnostics.push(error);
         }
-        combined.sort_by_key(|(id, _, _)| *id);
-        ids = Vec::with_capacity(combined.len());
-        functions = Vec::with_capacity(combined.len());
-        pending = Vec::with_capacity(combined.len());
-        for (id, f, c) in combined {
-            if id == declaration_count {
-                entry = Some(functions.len());
-            }
-            ids.push(id);
-            functions.push(f);
-            pending.push(c);
-        }
-    }
-    if std_remap.is_none() && names.flush_renamed(diagnostics).check().is_ok() {
-        polymorph::solve_members(&mut functions, &mut pending)?;
-    }
-    let want_resident_snapshot = resident_eligible
-        && declared_attributes.is_empty()
-        && contract_mode == contracts::ContractMode::Check
-        && names.objc.is_empty()
-        && names.com.is_empty()
-        && active_results.is_empty()
-        && modules.iter().all(|m| m.program.entry.is_none());
-    let mut name_uses = Vec::new();
-    let mut reference_borrows: Vec<Span> = Vec::new();
-    let mut compound_assigns = CompoundOwnershipMeta::default();
-    let mut snap_fn_warnings: Vec<Vec<Diagnostic>> = Vec::new();
-    let mut snap_fn_borrows: Vec<Vec<Span>> = Vec::new();
-    let mut snap_fn_compounds: Vec<CompoundOwnershipMeta> = Vec::new();
-    type CapturedFn = (
-        CheckedFunction,
-        Vec<(Span, NameTarget)>,
-        Vec<Span>,
-        CompoundOwnershipMeta,
-    );
-    let mut captured_per_fn: Vec<CapturedFn> = Vec::new();
-    let capture_std = std_template_out.is_some();
-    let function_names = warnings::function_names(&names);
-    if let Some(ref remap) = std_remap {
-        remap.apply_usage_flags(&names);
-        enum Slot<'a> {
-            User(usize, Box<(CheckedFunction, Checker<'a>)>),
-            Std(usize, usize),
-        }
-        let mut user_by_id: BTreeMap<usize, (CheckedFunction, Checker<'_>)> = ids
-            .into_iter()
-            .zip(functions)
-            .zip(pending)
-            .map(|((id, f), c)| (id, (f, c)))
-            .collect();
-        let total_limit =
-            declaration_count + usize::from(user_by_id.contains_key(&declaration_count));
-        let mut slots = Vec::with_capacity(total_limit);
-        for id in 0..total_limit {
-            if let Some(&tpl_idx) = remap.by_target_decl.get(&id) {
-                slots.push(Slot::Std(id, tpl_idx));
-            } else if let Some(pair) = user_by_id.remove(&id) {
-                slots.push(Slot::User(id, Box::new(pair)));
-            }
-        }
-        ids = Vec::with_capacity(slots.len());
-        functions = Vec::with_capacity(slots.len());
-        let workers = parallelism.workers(slots.len().max(1), FUNCTIONS_PER_WORKER);
-        ordered_for_each_owned(
-            slots,
-            workers,
-            FUNCTION_CHUNK,
-            None,
-            |_, slot| match slot {
-                Slot::User(id, pair) => {
-                    let (f, c) = *pair;
-                    let (f, name_use, warns, error, refs, comps) =
-                        body_ctx.finish_one(f, c, &function_names);
-                    (id, f, name_use, warns, error, refs, comps)
+    } else {
+        // If any checked user function introduced member constraints (`'T.name`), fall back cleanly by
+        // checking the skipped std bodies so `solve_members` sees every function's `Checker`.
+        if std_remap.is_some() && pending.iter().any(|checker| !checker.members.is_empty()) {
+            let remap = std_remap.take().expect("checked above");
+            let mut combined: Vec<(usize, CheckedFunction, Checker<'_>)> = ids
+                .into_iter()
+                .zip(functions)
+                .zip(pending)
+                .map(|((id, f), c)| (id, f, c))
+                .collect();
+            for &std_id in remap.by_target_decl.keys() {
+                if diagnostics.is_full() {
+                    break;
                 }
-                Slot::Std(id, tpl_idx) => {
-                    let (f, name_use, refs, comps) = remap.instantiate_entry(tpl_idx, indexing);
-                    (id, f, name_use, Vec::new(), None, refs, comps)
+                if let Some((recovered, checked, mut checker)) =
+                    body_ctx.check_one(std_id, &mut function_declarations[std_id])
+                {
+                    diagnostics.extend(recovered);
+                    if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                        candidates.extend(std::mem::take(&mut checker.multiline_candidates));
+                    }
+                    match checked {
+                        Ok(f) if !checker.poisoned => combined.push((std_id, f, checker)),
+                        Ok(f) => recovered_functions.push((std_id, f, checker)),
+                        Err(e) => diagnostics.push(e),
+                    }
                 }
-            },
-            |_, outcome| {
-                let (id, f, name_use, function_warnings, error, references, compounds) =
-                    outcome.get();
+            }
+            combined.sort_by_key(|(id, _, _)| *id);
+            ids = Vec::with_capacity(combined.len());
+            functions = Vec::with_capacity(combined.len());
+            pending = Vec::with_capacity(combined.len());
+            for (id, f, c) in combined {
                 if id == declaration_count {
                     entry = Some(functions.len());
                 }
-                if want_resident_snapshot {
-                    snap_fn_warnings.push(function_warnings.clone());
-                    snap_fn_borrows.push(references.clone());
-                    snap_fn_compounds.push(compounds.clone());
-                }
                 ids.push(id);
                 functions.push(f);
-                reference_borrows.extend(references);
-                compound_assigns.extend(compounds);
-                name_uses.push(name_use);
-                warnings.extend(function_warnings);
-                if let Some(error) = error {
-                    diagnostics.push(error);
+                pending.push(c);
+            }
+        }
+        if std_remap.is_none() && names.flush_renamed(diagnostics).check().is_ok() {
+            polymorph::solve_members(&mut functions, &mut pending)?;
+        }
+        if let Some(ref remap) = std_remap {
+            remap.apply_usage_flags(&names);
+            enum Slot<'a> {
+                User(usize, Box<(CheckedFunction, Checker<'a>)>),
+                Std(usize, usize),
+            }
+            let mut user_by_id: BTreeMap<usize, (CheckedFunction, Checker<'_>)> = ids
+                .into_iter()
+                .zip(functions)
+                .zip(pending)
+                .map(|((id, f), c)| (id, (f, c)))
+                .collect();
+            let total_limit =
+                declaration_count + usize::from(user_by_id.contains_key(&declaration_count));
+            let mut slots = Vec::with_capacity(total_limit);
+            for id in 0..total_limit {
+                if let Some(&tpl_idx) = remap.by_target_decl.get(&id) {
+                    slots.push(Slot::Std(id, tpl_idx));
+                } else if let Some(pair) = user_by_id.remove(&id) {
+                    slots.push(Slot::User(id, Box::new(pair)));
                 }
-                ControlFlow::Continue(())
-            },
-        );
-    } else {
-        // Finishing a function reads the shared tables and changes only that function and its checker,
-        // so the functions finish in parallel; what each leaves for the shared lists is applied in
-        // function order.
-        let old_functions = std::mem::take(&mut functions);
-        functions.reserve(old_functions.len());
-        let workers = parallelism.workers(old_functions.len().max(1), FUNCTIONS_PER_WORKER);
-        ordered_for_each_owned(
-            old_functions.into_iter().zip(pending),
-            workers,
-            FUNCTION_CHUNK,
-            None,
-            |_, (function, checker)| body_ctx.finish_one(function, checker, &function_names),
-            |_, outcome| {
-                let (function, name_use, function_warnings, error, references, compounds) =
-                    outcome.get();
-                if capture_std {
-                    captured_per_fn.push((
-                        function.clone(),
-                        name_use.clone(),
-                        references.clone(),
-                        compounds.clone(),
-                    ));
-                }
-                if want_resident_snapshot {
-                    snap_fn_warnings.push(function_warnings.clone());
-                    snap_fn_borrows.push(references.clone());
-                    snap_fn_compounds.push(compounds.clone());
-                }
-                functions.push(function);
-                reference_borrows.extend(references);
-                compound_assigns.extend(compounds);
-                name_uses.push(name_use);
-                warnings.extend(function_warnings);
-                if let Some(error) = error {
-                    diagnostics.push(error);
-                }
-                ControlFlow::Continue(())
-            },
-        );
+            }
+            ids = Vec::with_capacity(slots.len());
+            functions = Vec::with_capacity(slots.len());
+            let workers = parallelism.workers(slots.len().max(1), FUNCTIONS_PER_WORKER);
+            ordered_for_each_owned(
+                slots,
+                workers,
+                FUNCTION_CHUNK,
+                None,
+                |_, slot| match slot {
+                    Slot::User(id, pair) => {
+                        let (f, c) = *pair;
+                        let (f, name_use, warns, error, refs, comps) =
+                            body_ctx.finish_one(f, c, &function_names);
+                        (id, f, name_use, warns, error, refs, comps)
+                    }
+                    Slot::Std(id, tpl_idx) => {
+                        let (f, name_use, refs, comps) = remap.instantiate_entry(tpl_idx, indexing);
+                        (id, f, name_use, Vec::new(), None, refs, comps)
+                    }
+                },
+                |_, outcome| {
+                    let (id, f, name_use, function_warnings, error, references, compounds) =
+                        outcome.get();
+                    if id == declaration_count {
+                        entry = Some(functions.len());
+                    }
+                    if want_resident_snapshot {
+                        snap_fn_warnings.push(function_warnings.clone());
+                        snap_fn_borrows.push(references.clone());
+                        snap_fn_compounds.push(compounds.clone());
+                    }
+                    ids.push(id);
+                    functions.push(f);
+                    reference_borrows.extend(references);
+                    compound_assigns.extend(compounds);
+                    name_uses.push(name_use);
+                    warnings.extend(function_warnings);
+                    if let Some(error) = error {
+                        diagnostics.push(error);
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+        } else {
+            // Finishing a function reads the shared tables and changes only that function and its checker,
+            // so the functions finish in parallel; what each leaves for the shared lists is applied in
+            // function order.
+            let old_functions = std::mem::take(&mut functions);
+            functions.reserve(old_functions.len());
+            let workers = parallelism.workers(old_functions.len().max(1), FUNCTIONS_PER_WORKER);
+            ordered_for_each_owned(
+                old_functions.into_iter().zip(pending),
+                workers,
+                FUNCTION_CHUNK,
+                None,
+                |_, (function, checker)| body_ctx.finish_one(function, checker, &function_names),
+                |_, outcome| {
+                    let (function, name_use, function_warnings, error, references, compounds) =
+                        outcome.get();
+                    if capture_std {
+                        captured_per_fn.push((
+                            function.clone(),
+                            name_use.clone(),
+                            references.clone(),
+                            compounds.clone(),
+                        ));
+                    }
+                    if want_resident_snapshot {
+                        snap_fn_warnings.push(function_warnings.clone());
+                        snap_fn_borrows.push(references.clone());
+                        snap_fn_compounds.push(compounds.clone());
+                    }
+                    functions.push(function);
+                    reference_borrows.extend(references);
+                    compound_assigns.extend(compounds);
+                    name_uses.push(name_use);
+                    warnings.extend(function_warnings);
+                    if let Some(error) = error {
+                        diagnostics.push(error);
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+        }
     }
     if let Err(error) = names.flush_renamed(diagnostics).check() {
         if !diagnostics.is_full() {
@@ -8659,7 +8894,14 @@ fn check_modules_collect(
         let need_full_index =
             want_resident_snapshot || semantic.is_some() || !deprecations.is_empty();
         if need_full_index {
-            let index = semantic::collect(modules, &functions, &name_uses, &names, types);
+            let index = semantic::collect_with_declarations(
+                modules,
+                &functions,
+                &name_uses,
+                &names,
+                types,
+                Some(&function_declarations),
+            );
             if !deprecations.is_empty() {
                 warnings.extend(warnings::deprecated_uses(
                     modules,
@@ -8678,12 +8920,18 @@ fn check_modules_collect(
                 *requested = index;
             }
         } else if let Some(capture) = capture.as_deref_mut() {
-            capture.type_uses =
-                semantic::collect_type_uses(modules, &functions, &name_uses, &names, types);
+            capture.type_uses = semantic::collect_type_uses(
+                modules,
+                &functions,
+                &name_uses,
+                &names,
+                types,
+                Some(&function_declarations),
+            );
         }
-        if !want_resident_snapshot && !crate::resident::is_check_only() {
-            name_uses = Vec::new();
-        }
+    }
+    if !want_resident_snapshot {
+        name_uses = Vec::new();
     }
     let zstring_record_id = names.records.get("ZString.ZString").map(|info| info.id);
     if zstring_record_id.is_some() {
@@ -8771,6 +9019,18 @@ fn check_modules_collect(
         }
     }
     warnings.extend(unused_priv_warnings);
+    let recursive_functions: BTreeSet<usize> = function_declarations
+        .iter()
+        .enumerate()
+        .filter_map(|(id, (_, declaration))| declaration.recursion.is_some().then_some(id))
+        .collect();
+    // PB39 Phase 1: drop untyped function body ASTs as soon as `semantic::collect`, `recursion`,
+    // and `warnings::unused_private` finish so they never overlap with `specialize`, `closures`,
+    // `ownership`, `kg-model`, or `emit`.
+    if !want_resident_snapshot && std_template_out.is_none() {
+        function_declarations.clear();
+        function_declarations.shrink_to_fit();
+    }
     let noncanonical = root_noncanonical(modules, &reference_borrows);
     warnings.extend(crate::canonical::default_warnings(
         &noncanonical,
@@ -8952,11 +9212,6 @@ fn check_modules_collect(
         snap_infer_facts = Some(crate::ownership::infer_facts_for_snapshot(&module));
         snap_copy_constraints = copy_constraints.clone();
     }
-    let recursive_functions = function_declarations
-        .iter()
-        .enumerate()
-        .filter_map(|(id, (_, declaration))| declaration.recursion.is_some().then_some(id))
-        .collect();
     drop(check_time);
     // G26: the declaration view of the knowledge graph, while the module still has the abstract
     // bodies; its own phase, so that the phases of `TSUZURI_TIME_PASSES` do not overlap.
@@ -8973,6 +9228,10 @@ fn check_modules_collect(
             },
         );
     }
+    if !want_resident_snapshot {
+        references.clear();
+        references.shrink_to_fit();
+    }
     // A21: `off` removes the woven contract lines before specialization numbers the instances,
     // so that the IR is the IR without the lines. Every check before this saw them.
     if contract_mode == contracts::ContractMode::Off {
@@ -8988,6 +9247,7 @@ fn check_modules_collect(
         module,
         &classes,
         &names,
+        &type_interner,
         copy_constraints,
         &recursive_functions,
         parallelism,
@@ -10497,7 +10757,7 @@ fn resolve_type_with_kinds(
                     expression.span,
                 ));
             };
-            parameters.pure = true;
+            std::sync::Arc::make_mut(parameters).pure = true;
             ty
         }
         TypeExprKind::ArrayView(_) => {

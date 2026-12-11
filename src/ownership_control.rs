@@ -997,14 +997,9 @@ impl<'a> Checker<'a, '_> {
             E::While { condition, body } => {
                 self.check_loop(Some(condition), body, &during)?;
             }
-            E::ForRange {
-                local,
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
+            E::ForRange(fr) => {
+                let (local, start, step, finish, body) =
+                    (&fr.local, &fr.start, &fr.step, &fr.finish, &fr.body);
                 self.eval_scoped(start, Use::Consume, &during)?;
                 self.eval_scoped(step, Use::Consume, &during)?;
                 self.eval_scoped(finish, Use::Consume, &during)?;
@@ -1019,12 +1014,8 @@ impl<'a> Checker<'a, '_> {
                     expression.span,
                 )?;
             }
-            E::ForEach {
-                owner,
-                local,
-                source,
-                body,
-            } => {
+            E::ForEach(fe) => {
+                let (owner, local, source, body) = (&fe.owner, &fe.local, &fe.source, &fe.body);
                 let temporary = self.alias_source(owner, source, &during)?;
                 let protected = self.protect(owner, &during)?;
                 self.held.push(protected);
@@ -1061,8 +1052,15 @@ impl<'a> Checker<'a, '_> {
                 self.state.locals.remove(&owner.id);
                 self.state.aliases.remove(&owner.id);
             }
-            E::Match { local, value, arms } => {
-                return self.eval_match(local, value, arms, live, &during, expression.span);
+            E::Match(m) => {
+                return self.eval_match(
+                    &m.local,
+                    &m.value,
+                    &m.arms,
+                    live,
+                    &during,
+                    expression.span,
+                );
             }
             _ => unreachable!("control expression kinds checked by eval"),
         }

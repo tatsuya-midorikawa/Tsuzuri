@@ -400,10 +400,10 @@ impl StdRemap {
                 }
             }
             Type::Function(params, result) => {
-                for param in &mut params.types {
+                for param in &mut std::sync::Arc::make_mut(params).types {
                     self.remap_type(param);
                 }
-                self.remap_type(result);
+                self.remap_type(std::sync::Arc::make_mut(result));
             }
         }
     }
@@ -468,12 +468,12 @@ impl StdRemap {
                     self.remap_type(arg);
                 }
             }
-            TypedExprKind::Method(class_id, _, ty) => {
-                *class_id = self.classes[*class_id];
-                self.remap_type(ty);
+            TypedExprKind::Method(m) => {
+                m.0 = self.classes[m.0];
+                self.remap_type(&mut m.2);
             }
-            TypedExprKind::TypeFunction { receiver, .. } => {
-                self.remap_type(receiver);
+            TypedExprKind::TypeFunction(tf) => {
+                self.remap_type(&mut tf.receiver);
             }
             TypedExprKind::Unary(_, inner)
             | TypedExprKind::RoutineGo(inner)
@@ -529,21 +529,16 @@ impl StdRemap {
                     self.remap_expr(arg);
                 }
             }
-            TypedExprKind::Lambda {
-                parameters,
-                captures,
-                body,
-                recursive,
-                ..
-            } => {
-                for local in parameters
+            TypedExprKind::Lambda(lam) => {
+                for local in lam
+                    .parameters
                     .iter_mut()
-                    .chain(captures.iter_mut())
-                    .chain(recursive.iter_mut())
+                    .chain(lam.captures.iter_mut())
+                    .chain(lam.recursive.iter_mut())
                 {
                     self.remap_local(local);
                 }
-                self.remap_expr(body);
+                self.remap_expr(&mut lam.body);
             }
             TypedExprKind::SelectWait(wait) => {
                 for arm in &mut wait.arms {
@@ -574,35 +569,23 @@ impl StdRemap {
                 self.remap_expr(then_branch);
                 self.remap_expr(else_branch);
             }
-            TypedExprKind::ForRange {
-                local,
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
-                self.remap_local(local);
-                self.remap_expr(start);
-                self.remap_expr(step);
-                self.remap_expr(finish);
-                self.remap_expr(body);
+            TypedExprKind::ForRange(fr) => {
+                self.remap_local(&mut fr.local);
+                self.remap_expr(&mut fr.start);
+                self.remap_expr(&mut fr.step);
+                self.remap_expr(&mut fr.finish);
+                self.remap_expr(&mut fr.body);
             }
-            TypedExprKind::ForEach {
-                owner,
-                local,
-                source,
-                body,
-            } => {
-                self.remap_local(owner);
-                self.remap_local(local);
-                self.remap_expr(source);
-                self.remap_expr(body);
+            TypedExprKind::ForEach(fe) => {
+                self.remap_local(&mut fe.owner);
+                self.remap_local(&mut fe.local);
+                self.remap_expr(&mut fe.source);
+                self.remap_expr(&mut fe.body);
             }
-            TypedExprKind::Match { local, value, arms } => {
-                self.remap_local(local);
-                self.remap_expr(value);
-                for arm in arms {
+            TypedExprKind::Match(m) => {
+                self.remap_local(&mut m.local);
+                self.remap_expr(&mut m.value);
+                for arm in &mut m.arms {
                     for alt in &mut arm.alternatives {
                         for step in &mut alt.steps {
                             match step {

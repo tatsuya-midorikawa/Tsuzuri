@@ -323,7 +323,7 @@ pub fn extract_kernel_arity(
                 | TypedExprKind::Block { .. } => {
                     expressions.extend(expression.children());
                 }
-                TypedExprKind::Match { arms, .. } if unconditional_match(arms).is_some() => {
+                TypedExprKind::Match(m) if unconditional_match(&m.arms).is_some() => {
                     expressions.extend(expression.children());
                 }
                 TypedExprKind::Assign(place, value)
@@ -998,7 +998,8 @@ impl Wgsl {
                 }
                 self.expression(result)?
             }
-            TypedExprKind::Match { local, value, arms } => {
+            TypedExprKind::Match(m) => {
+                let (local, value, arms) = (&m.local, &m.value, &m.arms);
                 let Some((bindings, body)) = unconditional_match(arms) else {
                     return Err(unsupported(
                         DiagnosticKind::GpuUnsupportedConstruct,

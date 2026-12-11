@@ -1539,7 +1539,7 @@ fn argument<'a>(
                 pending.push(then_branch);
                 pending.push(else_branch);
             }
-            TypedExprKind::Match { arms, .. } => pending.extend(arms.iter().map(|arm| &arm.body)),
+            TypedExprKind::Match(m) => pending.extend(m.arms.iter().map(|arm| &arm.body)),
             TypedExprKind::Array(values)
             | TypedExprKind::List(values)
             | TypedExprKind::Tuple(values) => pending.extend(values),
@@ -1786,7 +1786,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                     pending.push(then_branch);
                     pending.push(else_branch);
                 }
-                K::Match { arms, .. } => pending.extend(arms.iter().map(|arm| &arm.body)),
+                K::Match(m) => pending.extend(m.arms.iter().map(|arm| &arm.body)),
                 _ => return None,
             }
         }
@@ -2698,20 +2698,21 @@ impl<'s, 'a> Scan<'s, 'a> {
                 self.source(Effect::Diverge, span, "while");
                 false
             }
-            K::ForRange { step, .. } => {
-                if matches!(step.kind, K::Int(value) if value != 0) {
+            K::ForRange(fr) => {
+                if matches!(fr.step.kind, K::Int(value) if value != 0) {
                     self.exempt(Effect::Trap, span, "literal-step");
                 } else {
                     self.source(Effect::Trap, span, "range-step");
                 }
                 false
             }
-            K::ForEach { source, body, .. } => {
-                stack.push(Item::Node(body, read(false)));
-                stack.push(Item::Node(source, read(true)));
+            K::ForEach(fe) => {
+                stack.push(Item::Node(&fe.body, read(false)));
+                stack.push(Item::Node(&fe.source, read(true)));
                 true
             }
-            K::Match { value, arms, .. } => {
+            K::Match(m) => {
+                let (value, arms) = (&m.value, &m.arms);
                 let pattern = Ctx {
                     read: false,
                     pattern: true,

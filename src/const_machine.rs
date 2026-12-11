@@ -730,18 +730,14 @@ impl<'a> Run<'a, '_> {
                 let height = self.stack.len();
                 self.tasks.push(Task::Loop(Loop::While(expression), height));
             }
-            K::ForRange {
-                start,
-                step,
-                finish,
-                ..
-            } => {
+            K::ForRange(fr) => {
                 self.tasks.push(Task::RangeStart(expression));
-                self.tasks.push(Task::Eval(finish));
-                self.tasks.push(Task::Eval(step));
-                self.tasks.push(Task::Eval(start));
+                self.tasks.push(Task::Eval(&fr.finish));
+                self.tasks.push(Task::Eval(&fr.step));
+                self.tasks.push(Task::Eval(&fr.start));
             }
-            K::ForEach { source, .. } => {
+            K::ForEach(fe) => {
+                let source = &fe.source;
                 if matches!(source.ty, Type::Vec(_))
                     && let Some((_, steps, Read::Value)) = Self::place_of(source)
                 {
@@ -756,9 +752,9 @@ impl<'a> Run<'a, '_> {
                     self.tasks.push(Task::Eval(source));
                 }
             }
-            K::Match { value, .. } => {
+            K::Match(m) => {
                 self.tasks.push(Task::Subject(expression));
-                self.tasks.push(Task::Eval(value));
+                self.tasks.push(Task::Eval(&m.value));
             }
             K::Break | K::Continue => {
                 return self.jump(matches!(expression.kind, K::Break), expression);
@@ -1483,15 +1479,10 @@ impl<'a> Run<'a, '_> {
                 finish,
                 active,
             } => {
-                let TypedExprKind::ForRange {
-                    local,
-                    body,
-                    descending,
-                    ..
-                } = &expression.kind
-                else {
+                let TypedExprKind::ForRange(fr) = &expression.kind else {
                     return Err(unsupported(expression.span));
                 };
+                let (local, body, descending) = (&fr.local, &fr.body, &fr.descending);
                 let Type::Integer(bits, signed) = local.ty else {
                     return Err(unsupported(expression.span));
                 };
@@ -1525,9 +1516,10 @@ impl<'a> Run<'a, '_> {
                 self.tasks.push(Task::Eval(body));
             }
             Loop::Each { expression, source } => {
-                let TypedExprKind::ForEach { local, body, .. } = &expression.kind else {
+                let TypedExprKind::ForEach(fe) = &expression.kind else {
                     return Err(unsupported(expression.span));
                 };
+                let (local, body) = (&fe.local, &fe.body);
                 let mut source = source;
                 let item = match &mut source {
                     Source::Items(items) => items.next(),
@@ -1581,16 +1573,11 @@ impl<'a> Run<'a, '_> {
     }
 
     fn range_start(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
-        let TypedExprKind::ForRange {
-            local,
-            descending,
-            exclusive,
-            start_open,
-            ..
-        } = &expression.kind
-        else {
+        let TypedExprKind::ForRange(fr) = &expression.kind else {
             return Err(unsupported(expression.span));
         };
+        let (local, descending, exclusive, start_open) =
+            (&fr.local, &fr.descending, &fr.exclusive, &fr.start_open);
         let Type::Integer(bits, signed_type) = local.ty else {
             return Err(unsupported(expression.span));
         };
@@ -1697,9 +1684,10 @@ impl<'a> Run<'a, '_> {
 
     fn each_place_start(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
         let span = expression.span;
-        let TypedExprKind::ForEach { source, .. } = &expression.kind else {
+        let TypedExprKind::ForEach(fe) = &expression.kind else {
             return Err(unsupported(span));
         };
+        let source = &fe.source;
         let Some((root, steps, Read::Value)) = Self::place_of(source) else {
             return Err(unsupported(span));
         };
@@ -1814,9 +1802,8 @@ impl<'a> Run<'a, '_> {
             fixed,
         });
         match &initializer.kind {
-            TypedExprKind::Lambda {
-                parameters, body, ..
-            } if parameters.len() == 1 => {
+            TypedExprKind::Lambda(lam) if lam.parameters.len() == 1 => {
+                let (parameters, body) = (&lam.parameters, &lam.body);
                 let index = EvalValue::leaf(
                     TypedExprKind::Int(next as u128),
                     &TypedExpr {
@@ -1875,9 +1862,10 @@ impl<'a> Run<'a, '_> {
     }
 
     fn subject(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
-        let TypedExprKind::Match { local, .. } = &expression.kind else {
+        let TypedExprKind::Match(m) = &expression.kind else {
             return Err(unsupported(expression.span));
         };
+        let local = &m.local;
         let value = self.pop(expression.span)?;
         self.bind(local.id, value);
         self.tasks.push(Task::Relabel(expression));
@@ -1892,7 +1880,7 @@ impl<'a> Run<'a, '_> {
 
     fn arms(cursor: Cursor<'a>) -> Result<&'a [TypedMatchArm], Diagnostic> {
         match &cursor.expression.kind {
-            TypedExprKind::Match { arms, .. } => Ok(arms),
+            TypedExprKind::Match(m) => Ok(&m.arms),
             _ => Err(unsupported(cursor.expression.span)),
         }
     }

@@ -402,7 +402,8 @@ impl<'a> Translator<'a> {
                 }
                 self.translate(result, path)
             }
-            K::Match { local, value, arms } => {
+            K::Match(m) => {
+                let (local, value, arms) = (&m.local, &m.value, &m.arms);
                 let value = self.translate(value, path)?;
                 self.environment.insert(local.id, value);
                 let mut reached = path.to_owned();
@@ -589,7 +590,7 @@ impl<'a> Translator<'a> {
             K::Error
             | K::GenericFunction(..)
             | K::Method(..)
-            | K::TypeFunction { .. }
+            | K::TypeFunction(..)
             | K::GenericInteger(..)
             | K::GenericFloat(_)
             | K::ConstParam(_)
@@ -604,10 +605,10 @@ impl<'a> Translator<'a> {
                 Err(unsupported("a text conversion", span))
             }
             K::Return(_) => Err(unsupported("an early return", span)),
-            K::Break | K::Continue | K::While { .. } | K::ForRange { .. } | K::ForEach { .. } => {
+            K::Break | K::Continue | K::While { .. } | K::ForRange(..) | K::ForEach(..) => {
                 Err(unsupported("a loop", span))
             }
-            K::Lambda { .. } | K::Closure(..) => Err(unsupported("a closure", span)),
+            K::Lambda(..) | K::Closure(..) => Err(unsupported("a closure", span)),
             K::RoutineGo(_) | K::Parallel(..) => {
                 Err(unsupported("a tzroutine or a parallel operation", span))
             }

@@ -170,10 +170,8 @@ fn mutated(body: &TypedExpr) -> BTreeSet<usize> {
             {
                 Some(target)
             }
-            TypedExprKind::Lambda {
-                recursive: group, ..
-            } => {
-                recursive |= !group.is_empty();
+            TypedExprKind::Lambda(lam) => {
+                recursive |= !lam.recursive.is_empty();
                 None
             }
             _ => None,
@@ -203,17 +201,18 @@ fn mutated(body: &TypedExpr) -> BTreeSet<usize> {
 
 /// The number of bindings of the group that starts at `bindings[0]`, or 0 when it is no `let rec`.
 fn group_len(bindings: &[(Local, TypedExpr)]) -> Result<usize, Diagnostic> {
-    let TypedExprKind::Lambda { recursive, .. } = &bindings[0].1.kind else {
+    let TypedExprKind::Lambda(lam) = &bindings[0].1.kind else {
         return Ok(0);
     };
+    let recursive = &lam.recursive;
     if recursive.is_empty() {
         return Ok(0);
     }
     let members = bindings.get(..recursive.len()).filter(|members| {
         members.iter().zip(recursive).all(|((local, value), member)| {
             local.id == member.id
-                && matches!(&value.kind, TypedExprKind::Lambda { recursive: other, .. }
-                    if other.iter().map(|local| local.id).eq(recursive.iter().map(|local| local.id)))
+                && matches!(&value.kind, TypedExprKind::Lambda(other)
+                    if other.recursive.iter().map(|local| local.id).eq(recursive.iter().map(|local| local.id)))
         })
     });
     match members {
@@ -228,7 +227,7 @@ fn group_len(bindings: &[(Local, TypedExpr)]) -> Result<usize, Diagnostic> {
 
 /// Whether `expression` is a lambda of a `let rec` group.
 fn is_recursive(expression: &TypedExpr) -> bool {
-    matches!(&expression.kind, TypedExprKind::Lambda { recursive, .. } if !recursive.is_empty())
+    matches!(&expression.kind, TypedExprKind::Lambda(lam) if !lam.recursive.is_empty())
 }
 
 /// The locals of the enclosing scopes that a lambda of the group `recursive` can capture: not the
@@ -333,10 +332,10 @@ fn lower_group(
     let mut shared: BTreeMap<usize, Local> = BTreeMap::new();
     let mut direct = group.clone();
     for (_, value) in members.iter() {
-        let TypedExprKind::Lambda { captures, .. } = &value.kind else {
+        let TypedExprKind::Lambda(lam) = &value.kind else {
             continue;
         };
-        for capture in captures {
+        for capture in &lam.captures {
             if group.contains(&capture.id) {
                 continue;
             }
@@ -363,12 +362,10 @@ fn lower_group(
     // lifted functions of the group, which have not been built yet.
     let first = functions.len();
     for (position, (_, value)) in members.iter().enumerate() {
-        let TypedExprKind::Lambda {
-            parameters, body, ..
-        } = &value.kind
-        else {
+        let TypedExprKind::Lambda(lam) = &value.kind else {
             continue;
         };
+        let (parameters, body) = (&lam.parameters, &lam.body);
         let mut all_parameters: Vec<Local> = captured.iter().map(Captured::parameter).collect();
         all_parameters.extend(parameters.iter().cloned());
         let id = first + position;
@@ -417,10 +414,10 @@ fn lower_group(
     for position in 0..members.len() {
         let value = &mut members[position].1;
         let span = value.span;
-        let TypedExprKind::Lambda { body, .. } = &mut value.kind else {
+        let TypedExprKind::Lambda(lam) = &mut value.kind else {
             continue;
         };
-        let mut body = std::mem::replace(&mut **body, TypedExpr::error(span));
+        let mut body = std::mem::replace(&mut *lam.body, TypedExpr::error(span));
         let inner_frame: BTreeMap<usize, Type> = functions[first + position]
             .parameters
             .iter()

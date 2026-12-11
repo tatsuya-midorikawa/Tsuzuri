@@ -215,6 +215,9 @@ pub(super) struct Scheme {
     pub variables: Vec<String>,
     pub constraints: Vec<Constraint>,
     pub members: Vec<MemberConstraint>,
+    /// Pre-interned canonical `Type::Function` for monomorphic schemes (`variables.is_empty()`),
+    /// sharing `Arc<FunctionParameters>` across all call sites (PB39 Phase 2).
+    pub interned_type: Option<Type>,
 }
 
 impl Scheme {
@@ -232,6 +235,7 @@ impl Scheme {
             variables: Vec::new(),
             constraints: Vec::new(),
             members: Vec::new(),
+            interned_type: None,
         }
     }
 
@@ -240,6 +244,9 @@ impl Scheme {
     }
 
     pub fn as_type(&self) -> Type {
+        if let Some(cached) = &self.interned_type {
+            return cached.clone();
+        }
         Type::function_with_conventions(
             self.signature.parameters.clone(),
             self.signature.result.clone(),
@@ -3844,7 +3851,10 @@ impl Checker<'_> {
                 .names
                 .std_type("Maybe", "Maybe", vec![item_ty].into(), span)?;
             let sig = Type::function(vec![Type::Reference(Box::new(it_ty), true)], maybe_item);
-            return Ok((TypedExprKind::Method(class, method, pair_ty), sig));
+            return Ok((
+                TypedExprKind::Method(Box::new((class, method, pair_ty))),
+                sig,
+            ));
         }
         let ty = self.inference.fresh();
         let signature = declaration.methods[method].signature(span)?;
@@ -3882,7 +3892,7 @@ impl Checker<'_> {
             span,
         });
         Ok((
-            TypedExprKind::Method(class, method, ty),
+            TypedExprKind::Method(Box::new((class, method, ty))),
             substitute(&signature, &substitutions),
         ))
     }
@@ -3929,11 +3939,11 @@ impl Checker<'_> {
             span: name.span,
         });
         Ok((
-            TypedExprKind::TypeFunction {
+            TypedExprKind::TypeFunction(Box::new(TypedTypeFunction {
                 receiver,
                 name: name.text.clone(),
                 module: self.module.to_owned(),
-            },
+            })),
             ty,
         ))
     }
@@ -4013,11 +4023,11 @@ impl Checker<'_> {
                 if parameters.len() >= count && (count != 0 || parameters.is_empty()) =>
             {
                 let remaining = if parameters.len() == count {
-                    *result
+                    (*result).clone()
                 } else {
                     Type::function_with_conventions(
                         parameters[count..].to_vec(),
-                        *result,
+                        (*result).clone(),
                         parameters.conventions.get(count..).unwrap_or(&[]).to_vec(),
                         parameters.pure,
                     )
@@ -4031,14 +4041,14 @@ impl Checker<'_> {
             {
                 let (tail, output) =
                     self.call_signature(&result, count - parameters.len(), span)?;
-                let mut parameters = parameters.types;
+                let mut parameters = parameters.types.clone();
                 parameters.extend(tail);
                 Ok((parameters, output))
             }
             Type::Function(parameters, result)
                 if count > parameters.len() && matches!(*result, Type::Infer(_)) =>
             {
-                let mut parameters = parameters.types;
+                let mut parameters = parameters.types.clone();
                 let extra: Vec<_> = (parameters.len()..count)
                     .map(|_| self.inference.fresh())
                     .collect();
@@ -4412,14 +4422,17 @@ fn captures(
         TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
             instance.builtin.scheme().parameters.len()
         }
-        TypedExprKind::Lambda { parameters, .. } => parameters.len(),
-        TypedExprKind::Method(class, method, ty) => classes
-            .resolved_method(*class, *method, ty, types)
-            .map(|(function, _)| parameters(function))
-            .unwrap_or_else(|| match &callee.ty {
-                Type::Function(parameters, _) => parameters.len(),
-                _ => unreachable!(),
-            }),
+        TypedExprKind::Lambda(lam) => lam.parameters.len(),
+        TypedExprKind::Method(m) => {
+            let (class, method, ty) = m.as_ref();
+            classes
+                .resolved_method(*class, *method, ty, types)
+                .map(|(function, _)| parameters(function))
+                .unwrap_or_else(|| match &callee.ty {
+                    Type::Function(parameters, _) => parameters.len(),
+                    _ => unreachable!(),
+                })
+        }
         _ => match &callee.ty {
             Type::Function(parameters, _) => parameters.len(),
             _ => unreachable!(),
@@ -4477,13 +4490,14 @@ fn captures(
                         .map(|argument| ("Capture", argument.ty.clone(), argument.span)),
                 )
             }
-            TypedExprKind::Lambda {
-                captures,
-                body,
-                owned,
-                recursive,
-                ..
-            } => {
+            TypedExprKind::Lambda(lam) => {
+                let TypedLambda {
+                    captures,
+                    body,
+                    owned,
+                    recursive,
+                    ..
+                } = lam.as_ref();
                 let task = matches!(expression.ty, Type::Once(_));
                 let class = if task || *owned { "Send" } else { "Capture" };
                 // A `let rec` function is lifted to take its captures by value or by reference
@@ -4557,24 +4571,24 @@ fn expression_types(
                     f(ty, expression.span)?;
                 }
             }
-            TypedExprKind::Method(_, _, ty)
-            | TypedExprKind::TypeFunction { receiver: ty, .. }
-            | TypedExprKind::ConstParam(ty) => f(ty, expression.span)?,
+            TypedExprKind::Method(m) => f(&mut m.2, expression.span)?,
+            TypedExprKind::TypeFunction(tf) => f(&mut tf.receiver, expression.span)?,
+            TypedExprKind::ConstParam(ty) => f(ty, expression.span)?,
             TypedExprKind::Block { bindings, .. } => {
                 for (local, _) in bindings {
                     f(&mut local.ty, local.span)?;
                 }
             }
-            TypedExprKind::ForRange { local, .. } => {
-                f(&mut local.ty, local.span)?;
+            TypedExprKind::ForRange(fr) => {
+                f(&mut fr.local.ty, fr.local.span)?;
             }
-            TypedExprKind::ForEach { owner, local, .. } => {
-                f(&mut owner.ty, owner.span)?;
-                f(&mut local.ty, local.span)?;
+            TypedExprKind::ForEach(fe) => {
+                f(&mut fe.owner.ty, fe.owner.span)?;
+                f(&mut fe.local.ty, fe.local.span)?;
             }
-            TypedExprKind::Match { local, arms, .. } => {
-                f(&mut local.ty, local.span)?;
-                for arm in arms {
+            TypedExprKind::Match(m) => {
+                f(&mut m.local.ty, m.local.span)?;
+                for arm in &mut m.arms {
                     for alternative in &mut arm.alternatives {
                         for step in &mut alternative.steps {
                             if let PatternStep::Bind(local, _) = step {
@@ -4587,13 +4601,13 @@ fn expression_types(
                     }
                 }
             }
-            TypedExprKind::Lambda {
-                parameters,
-                captures,
-                recursive,
-                ..
-            } => {
-                for local in parameters.iter_mut().chain(captures).chain(recursive) {
+            TypedExprKind::Lambda(lam) => {
+                for local in lam
+                    .parameters
+                    .iter_mut()
+                    .chain(&mut lam.captures)
+                    .chain(&mut lam.recursive)
+                {
                     f(&mut local.ty, local.span)?;
                 }
             }

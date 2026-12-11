@@ -1063,7 +1063,8 @@ impl<'a, 'k> Emitter<'a, 'k> {
                 }
                 self.expression(result)?
             }
-            TypedExprKind::Match { local, value, arms } => {
+            TypedExprKind::Match(m) => {
+                let (local, value, arms) = (&m.local, &m.value, &m.arms);
                 let Some((bindings, body)) = unconditional_match(arms) else {
                     return Err(unsupported(
                         DiagnosticKind::GpuUnsupportedConstruct,
