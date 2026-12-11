@@ -4,27 +4,24 @@
 /// ```tsuzuri run=usr/bin%20usr/bin%20bin
 /// $"{Path.join "usr" "bin"} {Path.join "usr/" "bin"} {Path.join "" "bin"}"
 /// ```
-def join :: ref string -> ref string -> string
-fn join left right =
-	let tail = Maybe.get (String.slice 0 right.length right)
-	if left.length == 0 then tail
-	else
-		let head = Maybe.get (String.slice 0 left.length left)
-		if left[left.length - 1] == 47i16u then head + tail else head + "/" + tail
+def join :: ref string -> ref string -> string = \left right ->
+    let tail = Maybe.get (String.slice 0 right.length right)
+    if left.length == 0 then tail
+    else
+        let head = Maybe.get (String.slice 0 left.length left)
+        if left[left.length - 1] == 47i16u then head + tail else head + "/" + tail
 
 /// Where the last name of a path ends: trailing "/" are dropped, but a lone "/" stays.
-private def name_end :: ref string -> i64
-fn name_end path =
-	let mut end = path.length
-	while end > 1 && path[end - 1] == 47i16u do end = end - 1
-	end
+private def name_end :: ref string -> i64 = \path ->
+    let mut end = path.length
+    while end > 1 && path[end - 1] == 47i16u do end = end - 1
+    end
 
 /// Where the last name of `path[..end]` starts, or -1 when it has no "/".
-private def name_start :: ref string -> own i64 -> i64
-fn name_start path end =
-	let mut index = end - 1
-	while index >= 0 && path[index] != 47i16u do index = index - 1
-	index
+private def name_start :: ref string -> own i64 -> i64 = \path end ->
+    let mut index = end - 1
+    while index >= 0 && path[index] != 47i16u do index = index - 1
+    index
 
 /// The path without its last name, without trailing "/" except for a lone "/".
 /// "a" and "/" and "" have none.
@@ -34,17 +31,16 @@ fn name_start path end =
 /// let top = Path.parent "a" |> Maybe.default_value "none"
 /// $"{up} {top}"
 /// ```
-def parent :: ref string -> Maybe<string>
-fn parent path =
-	let end = name_end path
-	if end == 1 && path[0] == 47i16u then Maybe.None
-	else
-		let slash = name_start path end
-		if slash < 0 then Maybe.None
-		else
-			let mut stop = slash
-			while stop > 1 && path[stop - 1] == 47i16u do stop = stop - 1
-			Maybe.get (String.slice 0 (if stop == 0 then 1 else stop) path) |> Maybe.Some
+def parent :: ref string -> Maybe<string> = \path ->
+    let end = name_end path
+    if end == 1 && path[0] == 47i16u then Maybe.None
+    else
+        let slash = name_start path end
+        if slash < 0 then Maybe.None
+        else
+            let mut stop = slash
+            while stop > 1 && path[stop - 1] == 47i16u do stop = stop - 1
+            Maybe.get (String.slice 0 (if stop == 0 then 1 else stop) path) |> Maybe.Some
 
 /// The last name of a path, or `None` for "", "/", ".", and "..".
 ///
@@ -53,14 +49,13 @@ fn parent path =
 /// let dots = Path.file_name "docs/.." |> Maybe.default_value "none"
 /// $"{name} {dots}"
 /// ```
-def file_name :: ref string -> Maybe<string>
-fn file_name path =
-	let end = name_end path
-	let start = name_start path end + 1
-	if end == 0 || (end == 1 && path[0] == 47i16u) then Maybe.None
-	else
-		let name = Maybe.get (String.slice start end path)
-		if name == "." || name == ".." then Maybe.None else Maybe.Some name
+def file_name :: ref string -> Maybe<string> = \path ->
+    let end = name_end path
+    let start = name_start path end + 1
+    if end == 0 || (end == 1 && path[0] == 47i16u) then Maybe.None
+    else
+        let name = Maybe.get (String.slice start end path)
+        if name == "." || name == ".." then Maybe.None else Maybe.Some name
 
 /// What follows the last "." of the last name; a name that starts with its only "." has none.
 ///
@@ -69,11 +64,10 @@ fn file_name path =
 /// let hidden = Path.extension ".bashrc" |> Maybe.default_value "none"
 /// $"{last} {hidden}"
 /// ```
-def extension :: ref string -> Maybe<string>
-fn extension path =
-	match file_name path with
-	| Maybe.None -> Maybe.None
-	| Maybe.Some name ->
-		let mut dot = name.length - 1
-		while dot > 0 && name[dot] != 46i16u do dot = dot - 1
-		if dot <= 0 then Maybe.None else String.slice (dot + 1) name.length (ref name)
+def extension :: ref string -> Maybe<string> = \path ->
+    match file_name path with
+    | Maybe.None -> Maybe.None
+    | Maybe.Some name ->
+        let mut dot = name.length - 1
+        while dot > 0 && name[dot] != 46i16u do dot = dot - 1
+        if dot <= 0 then Maybe.None else String.slice (dot + 1) name.length (ref name)

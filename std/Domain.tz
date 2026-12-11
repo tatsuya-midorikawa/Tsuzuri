@@ -21,7 +21,6 @@ record Failure { site: i64, kind: i64, message: string }
 /// let empty: [i64] = []
 /// describe (Domain.run (\() -> average data)) + ", " + describe (Domain.run (\() -> average empty))
 /// ```
-def run :: own (unit -> 'a) -> Result<'a, Failure>
-fn run body = match Domain.__run body with
+def run :: own (unit -> 'a) -> Result<'a, Failure> = \body -> match Domain.__run body with
     | Result.Ok value -> Result.Ok value
     | Result.Error (site, kind) -> Result.Error (Failure { site: site, kind: kind, message: Domain.__message site })

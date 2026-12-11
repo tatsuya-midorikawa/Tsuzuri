@@ -20,8 +20,7 @@ instance Drop<Once> {
 ///     })
 /// Atomic.load (Arc.get (ref count))
 /// ```
-def call :: ref Once -> own (unit -> unit) -> unit
-fn call once function =
+def call :: ref Once -> own (unit -> unit) -> unit = \once function ->
     if Once.__begin once then {
         function ();
         Once.__end once

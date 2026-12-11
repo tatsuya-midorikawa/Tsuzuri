@@ -26,8 +26,7 @@ instance Display<Error> {
 // ============================================================================
 
 // The number of coefficients up to the last one that is not exactly zero.
-private def exact_length :: Elementary<'a> => ref ['a] -> i64
-fn exact_length coefficients =
+private def exact_length :: Elementary<'a> => ref ['a] -> i64 = \coefficients ->
     let zero = 0.0 as 'a
     let mut count = coefficients.length
     let mut found = false
@@ -42,8 +41,7 @@ fn exact_length coefficients =
 /// ```tsuzuri run=[1,%202]
 /// Polynomial.trim 0.0 [1.0, 2.0, 0.0, 0.0]
 /// ```
-pure def trim :: Elementary<'a> => own 'a -> ref ['a] -> ['a]
-fn trim tolerance coefficients =
+pure def trim :: Elementary<'a> => own 'a -> ref ['a] -> ['a] = \tolerance coefficients ->
     assert (tolerance >= (0.0 as 'a))
     let mut count = coefficients.length
     let mut found = false
@@ -58,8 +56,7 @@ fn trim tolerance coefficients =
 /// ```tsuzuri run=17
 /// Polynomial.eval 2.0 [1.0, 2.0, 3.0]
 /// ```
-pure def eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a
-fn eval x coefficients =
+pure def eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a = \x coefficients ->
     let count = coefficients.length
     if count == 0 then 0.0 as 'a
     else
@@ -75,8 +72,7 @@ fn eval x coefficients =
 /// ```tsuzuri run=0+0i
 /// $"{Polynomial.eval_complex (Complex.of 0.0 1.0) [1.0, 0.0, 1.0]}"
 /// ```
-pure def eval_complex :: Elementary<'a> => own Complex<'a> -> ref ['a] -> Complex<'a>
-fn eval_complex x coefficients =
+pure def eval_complex :: Elementary<'a> => own Complex<'a> -> ref ['a] -> Complex<'a> = \x coefficients ->
     let count = coefficients.length
     let zero = 0.0 as 'a
     if count == 0 then Complex { re: zero, im: zero }
@@ -97,8 +93,7 @@ fn eval_complex x coefficients =
 /// let xs = Tensor.of_array [3] [0.0, 1.0, 2.0]
 /// Tensor.to_array (Polynomial.eval_tensor [1.0, 2.0, 3.0] (Tensor.view xs))
 /// ```
-pure def eval_tensor :: Elementary<'a> => ref ['a] -> ref Tensor.View<'a> -> Tensor<'a>
-fn eval_tensor coefficients points =
+pure def eval_tensor :: Elementary<'a> => ref ['a] -> ref Tensor.View<'a> -> Tensor<'a> = \coefficients points ->
     let packed = Tensor.to_tensor points
     let values = Tensor.as_array (ref packed)
     let out = new ['a](values.length, \index -> eval values[index] coefficients)
@@ -109,8 +104,7 @@ fn eval_tensor coefficients points =
 /// ```tsuzuri run=[4,%207,%203]
 /// Polynomial.add [1.0, 2.0, 3.0] [3.0, 5.0]
 /// ```
-pure def add :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a]
-fn add left right =
+pure def add :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a] = \left right ->
     let zero = 0.0 as 'a
     let longer = if left.length > right.length then left.length else right.length
     new ['a](if longer == 0 then 1 else longer, \index ->
@@ -121,8 +115,7 @@ fn add left right =
 /// ```tsuzuri run=[-2,%20-3,%203]
 /// Polynomial.sub [1.0, 2.0, 3.0] [3.0, 5.0]
 /// ```
-pure def sub :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a]
-fn sub left right =
+pure def sub :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a] = \left right ->
     let zero = 0.0 as 'a
     let longer = if left.length > right.length then left.length else right.length
     new ['a](if longer == 0 then 1 else longer, \index ->
@@ -133,8 +126,7 @@ fn sub left right =
 /// ```tsuzuri run=[3,%2011,%2019,%2015]
 /// Polynomial.mul [1.0, 2.0, 3.0] [3.0, 5.0]
 /// ```
-pure def mul :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a]
-fn mul left right =
+pure def mul :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a] = \left right ->
     let zero = 0.0 as 'a
     if left.length == 0 || right.length == 0 then [zero]
     else
@@ -153,8 +145,7 @@ fn mul left right =
 /// | Result.Ok (quotient, remainder) -> $"{quotient} {remainder}"
 /// | Result.Error _ -> ""
 /// ```
-pure def divmod :: Elementary<'a> => ref ['a] -> ref ['a] -> Result<(['a] * ['a]), Error>
-fn divmod dividend divisor =
+pure def divmod :: Elementary<'a> => ref ['a] -> ref ['a] -> Result<(['a] * ['a]), Error> = \dividend divisor ->
     let zero = 0.0 as 'a
     let numerator = exact_length dividend
     let denominator = exact_length divisor
@@ -185,8 +176,7 @@ fn divmod dividend divisor =
 /// ```tsuzuri run=[1,%202,%201]
 /// Polynomial.pow 2 [1.0, 1.0]
 /// ```
-pure def pow :: Elementary<'a> => own i64 -> ref ['a] -> ['a]
-fn pow power coefficients =
+pure def pow :: Elementary<'a> => own i64 -> ref ['a] -> ['a] = \power coefficients ->
     assert (power >= 0)
     let mut result = [1.0 as 'a]
     for _step in 0i64 ..< power do
@@ -198,8 +188,7 @@ fn pow power coefficients =
 /// ```tsuzuri run=[2,%206]
 /// Polynomial.deriv [1.0, 2.0, 3.0]
 /// ```
-pure def deriv :: Elementary<'a> => ref ['a] -> ['a]
-fn deriv coefficients =
+pure def deriv :: Elementary<'a> => ref ['a] -> ['a] = \coefficients ->
     if coefficients.length <= 1 then [0.0 as 'a]
     else new ['a](coefficients.length - 1, \index -> ((index + 1) as 'a) * coefficients[index + 1])
 
@@ -208,8 +197,7 @@ fn deriv coefficients =
 /// ```tsuzuri run=[6]
 /// Polynomial.deriv_n 2 [1.0, 2.0, 3.0]
 /// ```
-pure def deriv_n :: Elementary<'a> => own i64 -> ref ['a] -> ['a]
-fn deriv_n order coefficients =
+pure def deriv_n :: Elementary<'a> => own i64 -> ref ['a] -> ['a] = \order coefficients ->
     assert (order >= 0)
     let mut result = if coefficients.length == 0 then [0.0 as 'a] else Array.copy coefficients
     for _step in 0i64 ..< order do
@@ -221,16 +209,14 @@ fn deriv_n order coefficients =
 /// ```tsuzuri run=[0,%201,%201,%201]
 /// Polynomial.integ [1.0, 2.0, 3.0]
 /// ```
-pure def integ :: Elementary<'a> => ref ['a] -> ['a]
-fn integ coefficients = integ_const (0.0 as 'a) coefficients
+pure def integ :: Elementary<'a> => ref ['a] -> ['a] = \coefficients -> integ_const (0.0 as 'a) coefficients
 
 /// The antiderivative whose value at 0 is `constant`.
 ///
 /// ```tsuzuri run=[5,%201,%201,%201]
 /// Polynomial.integ_const 5.0 [1.0, 2.0, 3.0]
 /// ```
-pure def integ_const :: Elementary<'a> => own 'a -> ref ['a] -> ['a]
-fn integ_const constant coefficients =
+pure def integ_const :: Elementary<'a> => own 'a -> ref ['a] -> ['a] = \constant coefficients ->
     new ['a](coefficients.length + 1, \index -> if index == 0 then constant else coefficients[index - 1] / (index as 'a))
 
 /// The monic polynomial with the given real roots: the product of `x - r`, multiplied in the order of `roots`.
@@ -238,8 +224,7 @@ fn integ_const constant coefficients =
 /// ```tsuzuri run=[2,%20-3,%201]
 /// Polynomial.from_roots [1.0, 2.0]
 /// ```
-pure def from_roots :: Elementary<'a> => ref ['a] -> ['a]
-fn from_roots roots =
+pure def from_roots :: Elementary<'a> => ref ['a] -> ['a] = \roots ->
     let zero = 0.0 as 'a
     let mut result = [1.0 as 'a]
     for index in 0i64 ..< roots.length do
@@ -256,8 +241,7 @@ fn from_roots roots =
 /// let c = Polynomial.from_roots_complex [Complex.of 0.0 1.0, Complex.of 0.0 (-1.0)]
 /// c.length == 3 && c[0].re == 1.0 && c[1].re == 0.0 && c[2].re == 1.0 && c[0].im == 0.0
 /// ```
-pure def from_roots_complex :: Elementary<'a> => ref [Complex<'a>] -> [Complex<'a>]
-fn from_roots_complex roots =
+pure def from_roots_complex :: Elementary<'a> => ref [Complex<'a>] -> [Complex<'a>] = \roots ->
     let zero = 0.0 as 'a
     let mut result = [Complex { re: 1.0 as 'a, im: zero }]
     for index in 0i64 ..< roots.length do
@@ -276,16 +260,14 @@ fn from_roots_complex roots =
 // ============================================================================
 
 // The elements of a vector as an array, or the error for a window that is not a vector.
-private def vector :: Elementary<'a> => ref Tensor.View<'a> -> Result<['a], Error>
-fn vector view =
+private def vector :: Elementary<'a> => ref Tensor.View<'a> -> Result<['a], Error> = \view ->
     let rank = (Tensor.shape view).length
     if rank != 1 then Result.Error (Error.InvalidRank rank)
     else Result.Ok (Tensor.to_array (Tensor.to_tensor view))
 
 // Row `i` of the result holds the `terms` basis values at `points[i]`: basis 0 is the powers, 1 the Chebyshev
 // polynomials of the first kind, 2 the Legendre polynomials.
-private def design :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ['a]
-fn design basis terms points =
+private def design :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \basis terms points ->
     let one = 1.0 as 'a
     let mut out = new ['a](points.length * terms, \_ -> one)
     for row in 0i64 ..< points.length do
@@ -302,8 +284,7 @@ fn design basis terms points =
 
 // The least-squares coefficients of the basis for the points, the values and the optional weights. The columns
 // are scaled to unit length before the SVD, as in NumPy, so that the powers of a wide range stay comparable.
-private def fit_basis :: Elementary<'a> => own i64 -> own i64 -> own Result<Maybe<['a]>, Error> -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error>
-fn fit_basis basis degree weights points values =
+private def fit_basis :: Elementary<'a> => own i64 -> own i64 -> own Result<Maybe<['a]>, Error> -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error> = \basis degree weights points values ->
     if degree < 0 then Result.Error (Error.InvalidDegree degree)
     else
         match (vector points, vector values, weights) with
@@ -321,8 +302,7 @@ fn fit_basis basis degree weights points values =
                 if ws.length != xs.length then Result.Error (Error.ShapeMismatch ([xs.length], [ws.length]))
                 else solve_weighted basis (degree + 1) (ref xs) (ref ys) (ref ws)
 
-private def solve_weighted :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<['a], Error>
-fn solve_weighted basis terms xs ys ws =
+private def solve_weighted :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<['a], Error> = \basis terms xs ys ws ->
     let zero = 0.0 as 'a
     let rows = xs.length
     let mut matrix = design basis terms xs
@@ -357,8 +337,7 @@ fn solve_weighted basis terms xs ys ws =
 /// | Result.Ok matrix -> Tensor.to_array matrix
 /// | Result.Error _ -> []
 /// ```
-pure def vander :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn vander degree points =
+pure def vander :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \degree points ->
     if degree < 0 then Result.Error (Error.InvalidDegree degree)
     else
         match vector points with
@@ -376,8 +355,7 @@ fn vander degree points =
 /// | Result.Ok c -> Math.abs (c[0] - 1.0) < 1e-12 && Math.abs (c[1] - 1.0) < 1e-12 && Math.abs (c[2] - 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error>
-fn fit degree points values =
+pure def fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error> = \degree points values ->
     fit_basis 0 degree (Result.Ok Maybe.None) points values
 
 /// `fit` with a weight for every point: the sum of `(weight (value - p(point)))^2` is the least.
@@ -390,8 +368,7 @@ fn fit degree points values =
 /// | Result.Ok c -> Math.abs (c[0] - 1.0) < 1e-12 && Math.abs (c[1] - 2.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def fit_weighted :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error>
-fn fit_weighted degree weights points values =
+pure def fit_weighted :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error> = \degree weights points values ->
     match vector weights with
     | Result.Ok listed -> fit_basis 0 degree (Result.Ok (Maybe.Some listed)) points values
     | Result.Error problem -> Result.Error problem
@@ -404,8 +381,7 @@ fn fit_weighted degree weights points values =
 /// | Result.Ok r -> r.length == 2 && Math.abs (r[0].re - 1.0) < 1e-12 && Math.abs (r[1].re - 2.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def roots :: (Elementary<'a>, Neg<'a>) => ref ['a] -> Result<[Complex<'a>], Error>
-fn roots coefficients =
+pure def roots :: (Elementary<'a>, Neg<'a>) => ref ['a] -> Result<[Complex<'a>], Error> = \coefficients ->
     let zero = 0.0 as 'a
     let count = exact_length coefficients
     if count < 2 then
@@ -451,8 +427,7 @@ fn roots coefficients =
 /// ```tsuzuri run=7
 /// Polynomial.cheb_eval 2.0 [0.0, 0.0, 1.0]
 /// ```
-pure def cheb_eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a
-fn cheb_eval x coefficients =
+pure def cheb_eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a = \x coefficients ->
     let count = coefficients.length
     if count == 0 then 0.0 as 'a
     elif count == 1 then coefficients[0]
@@ -477,8 +452,7 @@ fn cheb_eval x coefficients =
 /// | Result.Ok c -> Math.abs c[0] < 1e-12 && Math.abs c[1] < 1e-12 && Math.abs (c[2] - 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def cheb_fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error>
-fn cheb_fit degree points values =
+pure def cheb_fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error> = \degree points values ->
     fit_basis 1 degree (Result.Ok Maybe.None) points values
 
 /// The value at `x` of the Legendre series `c[0] P_0 + c[1] P_1 + ...` by Clenshaw's recurrence.
@@ -486,8 +460,7 @@ fn cheb_fit degree points values =
 /// ```tsuzuri run=5.5
 /// Polynomial.leg_eval 2.0 [0.0, 0.0, 1.0]
 /// ```
-pure def leg_eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a
-fn leg_eval x coefficients =
+pure def leg_eval :: Elementary<'a> => own 'a -> ref ['a] -> 'a = \x coefficients ->
     let count = coefficients.length
     if count == 0 then 0.0 as 'a
     elif count == 1 then coefficients[0]
@@ -513,6 +486,5 @@ fn leg_eval x coefficients =
 /// | Result.Ok c -> Math.abs c[0] < 1e-12 && Math.abs c[1] < 1e-12 && Math.abs (c[2] - 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def leg_fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error>
-fn leg_fit degree points values =
+pure def leg_fit :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<['a], Error> = \degree points values ->
     fit_basis 2 degree (Result.Ok Maybe.None) points values

@@ -11,8 +11,7 @@ record Job<'a> { rx: ReceiveOnly<'a> }
 /// let job = Job.spawn (Owned.function (\() -> 20 + 22))
 /// Job.wait job
 /// ```
-def spawn :: Send<'a> => own Owned.Function<unit, 'a> -> Job<'a>
-fn spawn work =
+def spawn :: Send<'a> => own Owned.Function<unit, 'a> -> Job<'a> = \work ->
     let ch: Channel<'a> = Channel.make 1
     let tx = Channel.send_only ch
     let rx = Channel.receive_only ch
@@ -30,8 +29,7 @@ fn spawn work =
 /// let right = Job.spawn (Owned.function (\() -> 3 + 4))
 /// $"{Job.wait left} {Job.wait right}"
 /// ```
-def wait :: own Job<'a> -> 'a
-fn wait job =
+def wait :: own Job<'a> -> 'a = \job ->
     match ReceiveOnly.recv (ref job.rx) with
     | Maybe.Some value -> value
     | Maybe.None -> unreachable ()
@@ -49,8 +47,7 @@ fn wait job =
 ///     Channel.send tx "done"
 ///     Job.wait pending
 /// ```
-def try_wait :: own Job<'a> -> Result<'a, Job<'a>>
-fn try_wait job =
+def try_wait :: own Job<'a> -> Result<'a, Job<'a>> = \job ->
     match ReceiveOnly.try_recv (ref job.rx) with
     | Channel.Item value -> Result.Ok value
     | _ -> Result.Error job
@@ -69,7 +66,6 @@ fn try_wait job =
 ///     Maybe.default_value "" item
 /// | recv _ from timeout -> "timeout"
 /// ```
-def into_channel :: own Job<'a> -> ReceiveOnly<'a>
-fn into_channel job =
+def into_channel :: own Job<'a> -> ReceiveOnly<'a> = \job ->
     match job with
     | Job { rx: rx } -> rx

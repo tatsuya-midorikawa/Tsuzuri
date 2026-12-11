@@ -63,8 +63,7 @@ instance Display<Error> {
 /// ```tsuzuri run=float64%20uint8%20complex64
 /// $"{TensorCodec.dtype_name TensorCodec.F64} {TensorCodec.dtype_name TensorCodec.U8} {TensorCodec.dtype_name TensorCodec.Complex64}"
 /// ```
-def dtype_name :: ref Dtype -> string
-fn dtype_name dtype =
+def dtype_name :: ref Dtype -> string = \dtype ->
     match dtype with
     | Bool -> "bool"
     | I8 -> "int8"
@@ -86,8 +85,7 @@ fn dtype_name dtype =
 /// ```tsuzuri run=1%208%2016
 /// $"{TensorCodec.dtype_size TensorCodec.Bool} {TensorCodec.dtype_size TensorCodec.F64} {TensorCodec.dtype_size TensorCodec.Complex128}"
 /// ```
-def dtype_size :: ref Dtype -> i64
-fn dtype_size dtype =
+def dtype_size :: ref Dtype -> i64 = \dtype ->
     match dtype with
     | Bool -> 1
     | I8 -> 1
@@ -105,16 +103,14 @@ fn dtype_size dtype =
     | Complex128 -> 16
 
 // The bytes that change places together when the byte order changes: a complex number is two numbers.
-private def dtype_unit :: ref Dtype -> i64
-fn dtype_unit dtype =
+private def dtype_unit :: ref Dtype -> i64 = \dtype ->
     match dtype with
     | Complex64 -> 4
     | Complex128 -> 8
     | _ -> dtype_size dtype
 
 // The NumPy type string of a little-endian dtype (`<f8`, `|b1`).
-private def dtype_descr :: ref Dtype -> utf8string
-fn dtype_descr dtype =
+private def dtype_descr :: ref Dtype -> utf8string = \dtype ->
     match dtype with
     | Bool -> u8"|b1"
     | I8 -> u8"|i1"
@@ -225,13 +221,11 @@ instance TensorElement<Complex<f64>> {
 }
 
 // The largest number of elements and of bytes that a decoder accepts: every size stays far inside `i64`.
-private def size_limit :: unit -> i64
-fn size_limit _unit = 4611686018427387904
+private def size_limit :: unit -> i64 = \_unit -> 4611686018427387904
 
 // The number of elements of a shape, or -1 when the rank is above 64, an extent is negative, or the product
 // reaches `size_limit`.
-private def checked_count :: ref [i64] -> i64
-fn checked_count shape =
+private def checked_count :: ref [i64] -> i64 = \shape ->
     if shape.length > 64 then -1 else
         let limit = size_limit ()
         let mut count = 1
@@ -246,14 +240,12 @@ fn checked_count shape =
         if bad then -1 elif empty then 0 else count
 
 // The number of data bytes of `count` elements, or -1 when it reaches `size_limit`.
-private def checked_bytes :: own i64 -> ref Dtype -> i64
-fn checked_bytes count dtype =
+private def checked_bytes :: own i64 -> ref Dtype -> i64 = \count dtype ->
     let size = dtype_size dtype
     if count < 0 || count > size_limit () / size then -1 else count * size
 
 // Checks that the parts of a `Raw` agree and returns its number of elements.
-private def raw_count :: ref Raw -> Result<i64, Error>
-fn raw_count raw =
+private def raw_count :: ref Raw -> Result<i64, Error> = \raw ->
     if raw.shape.length > 64 then Result.Error (InvalidHeader "a tensor has at most 64 axes") else
         let count = checked_count (ref raw.shape)
         let bytes = if count < 0 then -1 else checked_bytes count (ref raw.dtype)
@@ -267,8 +259,7 @@ fn raw_count raw =
 /// let none: [f16] = []
 /// TensorCodec.dtype_name (TensorCodec.element_dtype (ref none))
 /// ```
-def element_dtype :: TensorElement<'a> => ref ['a] -> Dtype
-fn element_dtype _witness =
+def element_dtype :: TensorElement<'a> => ref ['a] -> Dtype = \_witness ->
     let proof: ElementType<'a> = TensorElement.element_type ()
     proof.dtype
 
@@ -278,8 +269,7 @@ fn element_dtype _witness =
 /// let t = Tensor.of_array [2] [1i32, 2i32]
 /// TensorCodec.dtype_name (TensorCodec.dtype_of (Tensor.view t))
 /// ```
-def dtype_of :: TensorElement<'a> => ref Tensor.View<'a> -> Dtype
-fn dtype_of _view =
+def dtype_of :: TensorElement<'a> => ref Tensor.View<'a> -> Dtype = \_view ->
     let none: ['a] = []
     element_dtype (ref none)
 
@@ -291,8 +281,7 @@ fn dtype_of _view =
 /// let raw = TensorCodec.to_raw (Tensor.view t)
 /// $"{TensorCodec.dtype_name raw.dtype} {raw.shape} {raw.data}"
 /// ```
-def to_raw :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Raw
-fn to_raw view =
+def to_raw :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Raw = \view ->
     let none: ['a] = []
     let count = Tensor.count view
     let shape = Array.copy (Tensor.shape view)
@@ -315,8 +304,7 @@ fn to_raw view =
 /// | Result.Ok tensor -> Tensor.to_array tensor
 /// | Result.Error _ -> []
 /// ```
-def of_raw :: TensorElement<'a> => ref Raw -> Result<Tensor<'a>, Error>
-fn of_raw raw =
+def of_raw :: TensorElement<'a> => ref Raw -> Result<Tensor<'a>, Error> = \raw ->
     let none: ['a] = []
     let expected = element_dtype (ref none)
     if expected != raw.dtype then Result.Error (DtypeMismatch (dtype_name (ref expected), dtype_name (ref raw.dtype))) else
@@ -326,53 +314,41 @@ fn of_raw raw =
 
 // ---- little-endian integers ----
 
-private def u16_at :: own i64 -> ref [ubyte] -> i64
-fn u16_at offset bytes = (bytes[offset] as i64) ||| ((bytes[offset + 1] as i64) <<< 8)
+private def u16_at :: own i64 -> ref [ubyte] -> i64 = \offset bytes -> (bytes[offset] as i64) ||| ((bytes[offset + 1] as i64) <<< 8)
 
-private def u32_at :: own i64 -> ref [ubyte] -> i64
-fn u32_at offset bytes = u16_at offset bytes ||| (u16_at (offset + 2) bytes <<< 16)
+private def u32_at :: own i64 -> ref [ubyte] -> i64 = \offset bytes -> u16_at offset bytes ||| (u16_at (offset + 2) bytes <<< 16)
 
 // Eight bytes as a number; a value of 2^63 or more reads as negative, which every caller rejects.
-private def u64_at :: own i64 -> ref [ubyte] -> i64
-fn u64_at offset bytes = u32_at offset bytes ||| (u32_at (offset + 4) bytes <<< 32)
+private def u64_at :: own i64 -> ref [ubyte] -> i64 = \offset bytes -> u32_at offset bytes ||| (u32_at (offset + 4) bytes <<< 32)
 
-private def push_u16 :: own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_u16 value output = Vec.push_owned ((value >>> 8) as ubyte) (Vec.push_owned (value as ubyte) output)
+private def push_u16 :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> Vec.push_owned ((value >>> 8) as ubyte) (Vec.push_owned (value as ubyte) output)
 
-private def push_u32 :: own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_u32 value output = push_u16 (value >>> 16) (push_u16 value output)
+private def push_u32 :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_u16 (value >>> 16) (push_u16 value output)
 
-private def push_u64 :: own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_u64 value output = push_u32 (value >>> 32) (push_u32 value output)
+private def push_u64 :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_u32 (value >>> 32) (push_u32 value output)
 
-private def push_text :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte>
-fn push_text text output =
+private def push_text :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte> = \text output ->
     let mut bytes = output
     for index in 0i64 ..< text.length do bytes = Vec.push_owned text[index] bytes
     bytes
 
-private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_number value output = push_text (ref (Utf8String.from_string (to_string value))) output
+private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_text (ref (Utf8String.from_string (to_string value))) output
 
-private def push_spaces :: own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_spaces count output =
+private def push_spaces :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \count output ->
     let mut bytes = output
     for _step in 0i64 ..< count do bytes = Vec.push_owned 32ubyte bytes
     bytes
 
 // The bytes `[start, start + count)` of `bytes` as text; the range is inside the bytes.
-private def ascii_text :: own i64 -> own i64 -> ref [ubyte] -> string
-fn ascii_text start count bytes =
+private def ascii_text :: own i64 -> own i64 -> ref [ubyte] -> string = \start count bytes ->
     let units = new [i16u](count, \index -> if bytes[start + index] < 128ubyte then bytes[start + index] as i16u else 63i16u)
     String.from_code_units units
 
 // ---- the .npy format ----
 
-private def is_space :: own ubyte -> bool
-fn is_space byte = byte == 32ubyte || byte == 9ubyte || byte == 10ubyte || byte == 13ubyte
+private def is_space :: own ubyte -> bool = \byte -> byte == 32ubyte || byte == 9ubyte || byte == 10ubyte || byte == 13ubyte
 
-private def skip_space :: own i64 -> own i64 -> ref [ubyte] -> i64
-fn skip_space start end bytes =
+private def skip_space :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end bytes ->
     let mut index = start
     let mut scanning = true
     while scanning do
@@ -380,8 +356,7 @@ fn skip_space start end bytes =
     index
 
 // The index of the quote that closes the string opened at `start`, or -1. The format writes no escapes.
-private def string_end :: own i64 -> own i64 -> ref [ubyte] -> i64
-fn string_end start end bytes =
+private def string_end :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end bytes ->
     let quote = bytes[start]
     let mut index = start + 1
     let mut found = -1
@@ -392,8 +367,7 @@ fn string_end start end bytes =
     found
 
 // Whether the bytes at `start` are the ASCII `word`.
-private def word_at :: own i64 -> own i64 -> ref utf8string -> ref [ubyte] -> bool
-fn word_at start end word bytes =
+private def word_at :: own i64 -> own i64 -> ref utf8string -> ref [ubyte] -> bool = \start end word bytes ->
     if start + word.length > end then false else
         let mut same = true
         for index in 0i64 ..< word.length do
@@ -402,8 +376,7 @@ fn word_at start end word bytes =
 
 // The dtype and whether it is big-endian of the NumPy type string in `[start, start + count)`, such as
 // `<f8`, `>i4` or `|b1`.
-private def parse_descr :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dtype * bool), Error>
-fn parse_descr start count bytes =
+private def parse_descr :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dtype * bool), Error> = \start count bytes ->
     if count < 2 then Result.Error (UnsupportedDtype (ascii_text start count bytes)) else
         let first = bytes[start] as i64
         let ordered = first == 60 || first == 62 || first == 124 || first == 61
@@ -433,8 +406,7 @@ fn parse_descr start count bytes =
         else Result.Error (UnsupportedDtype (ascii_text start count bytes))
 
 // The extents of the tuple that opens at `start`, and the index after its `)`.
-private def parse_shape :: own i64 -> own i64 -> ref [ubyte] -> Result<([i64] * i64), Error>
-fn parse_shape start end bytes =
+private def parse_shape :: own i64 -> own i64 -> ref [ubyte] -> Result<([i64] * i64), Error> = \start end bytes ->
     let mut extents: Vec<i64> = Vec.empty()
     let mut index = skip_space (start + 1) end bytes
     let mut problem: Maybe<Error> = Maybe.None
@@ -468,8 +440,7 @@ fn parse_shape start end bytes =
 
 // The dictionary of an .npy header in `[start, end)`: exactly the keys `descr`, `fortran_order` and `shape`,
 // in any order. Nothing is evaluated: a value of another form is an error.
-private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dtype * bool * bool * [i64]), Error>
-fn parse_dictionary start end bytes =
+private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dtype * bool * bool * [i64]), Error> = \start end bytes ->
     let mut index = skip_space start end bytes
     let mut problem: Maybe<Error> = Maybe.None
     let mut descr: Maybe<(Dtype * bool)> = Maybe.None
@@ -543,8 +514,7 @@ fn parse_dictionary start end bytes =
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset}"
 /// | Result.Error error -> Display.display error
 /// ```
-def inspect_npy :: ref [ubyte] -> Result<Header, Error>
-fn inspect_npy bytes =
+def inspect_npy :: ref [ubyte] -> Result<Header, Error> = \bytes ->
     let magic = bytes.length >= 6 && bytes[0] == 147ubyte && bytes[1] == 78ubyte && bytes[2] == 85ubyte && bytes[3] == 77ubyte && bytes[4] == 80ubyte && bytes[5] == 89ubyte
     if !magic then Result.Error InvalidMagic
     elif bytes.length < 10 then Result.Error TruncatedData
@@ -567,8 +537,7 @@ fn inspect_npy bytes =
                     else Result.Ok (Header { dtype: dtype, shape: shape, fortran_order: order, big_endian: big, data_offset: start + length })
 
 // The position in column-major storage of the element at the row-major position `element`.
-private def fortran_position :: own i64 -> ref [i64] -> i64
-fn fortran_position element shape =
+private def fortran_position :: own i64 -> ref [i64] -> i64 = \element shape ->
     let mut rest = element
     let mut position = 0
     let mut stride = 1
@@ -583,8 +552,7 @@ fn fortran_position element shape =
     position
 
 // The elements of a checked header in row-major order as little-endian bytes.
-private def npy_data :: ref Header -> ref [ubyte] -> [ubyte]
-fn npy_data header bytes =
+private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
     let size = dtype_size (ref header.dtype)
     let unit = dtype_unit (ref header.dtype)
     let count = checked_count (ref header.shape)
@@ -612,8 +580,7 @@ fn npy_data header bytes =
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
 /// | Result.Error error -> Display.display error
 /// ```
-def decode_npy_raw :: ref [ubyte] -> Result<Raw, Error>
-fn decode_npy_raw bytes =
+def decode_npy_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
     match inspect_npy bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok header ->
@@ -631,8 +598,7 @@ fn decode_npy_raw bytes =
 /// | Result.Ok tensor -> Tensor.to_array tensor
 /// | Result.Error _ -> []
 /// ```
-def decode_npy :: TensorElement<'a> => ref [ubyte] -> Result<Tensor<'a>, Error>
-fn decode_npy bytes =
+def decode_npy :: TensorElement<'a> => ref [ubyte] -> Result<Tensor<'a>, Error> = \bytes ->
     let none: ['a] = []
     let expected = element_dtype (ref none)
     match inspect_npy bytes with
@@ -648,8 +614,7 @@ fn decode_npy bytes =
 
 // The header of an .npy file as NumPy writes it: the dictionary, spare room so that the first extent can
 // grow in place, spaces up to a multiple of 64 bytes, and a newline.
-private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte>
-fn npy_header dtype shape =
+private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte> = \dtype shape ->
     let mut text = push_text u8"{'descr': '" (Vec.empty())
     text = push_text (ref (dtype_descr dtype)) text
     text = push_text u8"', 'fortran_order': False, 'shape': (" text
@@ -682,8 +647,7 @@ fn npy_header dtype shape =
 /// | Result.Ok bytes -> bytes.length
 /// | Result.Error _ -> -1
 /// ```
-def encode_npy_raw :: ref Raw -> Result<[ubyte], Error>
-fn encode_npy_raw raw =
+def encode_npy_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
     match raw_count raw with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
@@ -698,13 +662,11 @@ fn encode_npy_raw raw =
 /// | Result.Ok bytes -> $"{bytes.length} {bytes[0]}"
 /// | Result.Error error -> Display.display error
 /// ```
-def encode_npy :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error>
-fn encode_npy view = encode_npy_raw (ref (to_raw view))
+def encode_npy :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error> = \view -> encode_npy_raw (ref (to_raw view))
 
 // ---- CRC-32, Inflate and Deflate (the compression of .npz) ----
 
-private def crc_table :: unit -> [i64]
-fn crc_table _unit =
+private def crc_table :: unit -> [i64] = \_unit ->
     new [i64](256, \index ->
         let mut value = index
         for _bit in 0i64 ..< 8 do
@@ -712,8 +674,7 @@ fn crc_table _unit =
         value)
 
 // The CRC-32 of the bytes `[start, start + count)`.
-private def crc_range :: own i64 -> own i64 -> ref [ubyte] -> i64
-fn crc_range start count bytes =
+private def crc_range :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start count bytes ->
     let table = crc_table ()
     let mut value = 4294967295
     for index in start ..< start + count do
@@ -725,12 +686,10 @@ fn crc_range start count bytes =
 /// ```tsuzuri run=3421780262
 /// TensorCodec.crc32 (Utf8String.to_bytes u8"123456789")
 /// ```
-def crc32 :: ref [ubyte] -> i32u
-fn crc32 bytes = crc_range 0 bytes.length bytes as i32u
+def crc32 :: ref [ubyte] -> i32u = \bytes -> crc_range 0 bytes.length bytes as i32u
 
 // Up to 16 bits that start at the bit `position`, the first bit lowest; bits past the end read as zero.
-private def peek_bits :: own i64 -> own i64 -> ref [ubyte] -> i64
-fn peek_bits position count bytes =
+private def peek_bits :: own i64 -> own i64 -> ref [ubyte] -> i64 = \position count bytes ->
     let index = position >>> 3
     let first = if index < bytes.length then bytes[index] as i64 else 0
     let second = if index + 1 < bytes.length then bytes[index + 1] as i64 else 0
@@ -742,8 +701,7 @@ private record Huffman { counts: [i64], symbols: [i64] }
 
 // The code of the lengths `[start, start + count)` and what is left over: 0 for a complete code, a positive
 // number for an incomplete one, and -1 for more codes than the lengths allow.
-private def huffman :: own i64 -> own i64 -> ref [i64] -> (Huffman * i64)
-fn huffman start count lengths =
+private def huffman :: own i64 -> own i64 -> ref [i64] -> (Huffman * i64) = \start count lengths ->
     let mut counts = new [i64](16, \_ -> 0)
     for index in 0i64 ..< count do
         let length = lengths[start + index]
@@ -764,8 +722,7 @@ fn huffman start count lengths =
     (Huffman { counts: counts, symbols: symbols }, if over then -1 else left)
 
 // The next symbol of `code` at the bit `position` and the position after it, or -1 when no code matches.
-private def decode_symbol :: own i64 -> ref Huffman -> ref [ubyte] -> (i64 * i64)
-fn decode_symbol position code bytes =
+private def decode_symbol :: own i64 -> ref Huffman -> ref [ubyte] -> (i64 * i64) = \position code bytes ->
     let window = peek_bits position 15 bytes
     let mut value = 0
     let mut first = 0
@@ -787,37 +744,29 @@ fn decode_symbol position code bytes =
             length = length + 1
     (symbol, position + length)
 
-private def length_base :: unit -> [i64]
-fn length_base _unit = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+private def length_base :: unit -> [i64] = \_unit -> [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 
-private def length_extra :: unit -> [i64]
-fn length_extra _unit = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+private def length_extra :: unit -> [i64] = \_unit -> [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
 
-private def distance_base :: unit -> [i64]
-fn distance_base _unit = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+private def distance_base :: unit -> [i64] = \_unit -> [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
 
-private def distance_extra :: unit -> [i64]
-fn distance_extra _unit = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+private def distance_extra :: unit -> [i64] = \_unit -> [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
 
 // The code lengths of a fixed block: 288 literal and length symbols, then 30 distance symbols.
-private def fixed_lengths :: unit -> [i64]
-fn fixed_lengths _unit = new [i64](318, \symbol -> if symbol < 144 then 8 elif symbol < 256 then 9 elif symbol < 280 then 7 elif symbol < 288 then 8 else 5)
+private def fixed_lengths :: unit -> [i64] = \_unit -> new [i64](318, \symbol -> if symbol < 144 then 8 elif symbol < 256 then 9 elif symbol < 280 then 7 elif symbol < 288 then 8 else 5)
 
 // The order in which a dynamic block stores the lengths of its code-length code.
-private def length_order :: unit -> [i64]
-fn length_order _unit = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+private def length_order :: unit -> [i64] = \_unit -> [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 // Why a stream stopped: -2 is output above the limit, -3 input that ends early, and -1 anything else.
-private def inflate_failure :: own i64 -> Error
-fn inflate_failure code =
+private def inflate_failure :: own i64 -> Error = \code ->
     if code == -2 then CorruptData "the decompressed data is larger than expected"
     elif code == -3 then TruncatedData
     else CorruptData "the compressed stream is not valid"
 
 // Decodes the symbols of one block with its two codes. Returns the bit position after the end-of-block
 // symbol, or the negative code of `inflate_failure`.
-private def inflate_codes :: own i64 -> own i64 -> ref Huffman -> ref Huffman -> ref [ubyte] -> own Vec<ubyte> -> (i64 * Vec<ubyte>)
-fn inflate_codes start limit literals distances bytes output =
+private def inflate_codes :: own i64 -> own i64 -> ref Huffman -> ref Huffman -> ref [ubyte] -> own Vec<ubyte> -> (i64 * Vec<ubyte>) = \start limit literals distances bytes output ->
     let total = bytes.length * 8
     let bases = length_base ()
     let extras = length_extra ()
@@ -877,8 +826,7 @@ fn inflate_codes start limit literals distances bytes output =
 
 // Reads the two codes of a dynamic block at `start`: the position after them (or the negative code of
 // `inflate_failure`) and the codes.
-private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman)
-fn inflate_tables start bytes =
+private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman) = \start bytes ->
     let total = bytes.length * 8
     let literal_count = peek_bits start 5 bytes + 257
     let distance_count = peek_bits (start + 5) 5 bytes + 1
@@ -938,8 +886,7 @@ fn inflate_tables start bytes =
 /// | Result.Ok bytes -> bytes
 /// | Result.Error _ -> []
 /// ```
-def inflate :: own i64 -> ref [ubyte] -> Result<[ubyte], Error>
-fn inflate limit bytes =
+def inflate :: own i64 -> ref [ubyte] -> Result<[ubyte], Error> = \limit bytes ->
     let total = bytes.length * 8
     let fixed = fixed_lengths ()
     let (fixed_literals, _) = huffman 0 288 (ref fixed)
@@ -982,8 +929,7 @@ fn inflate limit bytes =
 private record BitWriter { bytes: Vec<ubyte>, pending: i64, held: i64 }
 
 // Appends the low `count` (at most 32) bits of `value`, the lowest bit first.
-private def put_bits :: own i64 -> own i64 -> own BitWriter -> BitWriter
-fn put_bits value count writer =
+private def put_bits :: own i64 -> own i64 -> own BitWriter -> BitWriter = \value count writer ->
     let mut pending = writer.pending ||| (value <<< writer.held)
     let mut held = writer.held + count
     let mut bytes = writer.bytes
@@ -994,13 +940,11 @@ fn put_bits value count writer =
     BitWriter { bytes: bytes, pending: pending, held: held }
 
 // Fills the last byte with zero bits.
-private def align_bits :: own BitWriter -> BitWriter
-fn align_bits writer = if writer.held == 0 then writer else put_bits 0 (8 - writer.held) writer
+private def align_bits :: own BitWriter -> BitWriter = \writer -> if writer.held == 0 then writer else put_bits 0 (8 - writer.held) writer
 
 // The depth of every leaf of the Huffman tree of the weights; a weight of 0 has no leaf and depth 0. At
 // least two weights are positive.
-private def huffman_depths :: ref [i64] -> [i64]
-fn huffman_depths weights =
+private def huffman_depths :: ref [i64] -> [i64] = \weights ->
     let count = weights.length
     let mut weight = new [i64](count * 2, \node -> if node < count then weights[node] else 0)
     let mut parent = new [i64](count * 2, \_ -> -1)
@@ -1039,8 +983,7 @@ fn huffman_depths weights =
 
 // Code lengths of at most `limit` bits for the frequencies. A symbol that does not occur gets no code,
 // except that two symbols always get one, as zlib does, so that the code is complete.
-private def code_lengths :: own i64 -> ref [i64] -> [i64]
-fn code_lengths limit frequencies =
+private def code_lengths :: own i64 -> ref [i64] -> [i64] = \limit frequencies ->
     let mut weights = Array.copy frequencies
     let mut used = 0
     for symbol in 0i64 ..< weights.length do
@@ -1065,8 +1008,7 @@ fn code_lengths limit frequencies =
 
 // The canonical codes of the lengths, each with its bits reversed: Huffman codes are written from their
 // first bit, and `put_bits` writes the lowest bit first.
-private def canonical_codes :: ref [i64] -> [i64]
-fn canonical_codes lengths =
+private def canonical_codes :: ref [i64] -> [i64] = \lengths ->
     let mut counts = new [i64](16, \_ -> 0)
     for symbol in 0i64 ..< lengths.length do
         let length = lengths[symbol]
@@ -1089,8 +1031,7 @@ fn canonical_codes lengths =
     codes
 
 // The index of the last base that is not above `value`.
-private def slot_of :: own i64 -> ref [i64] -> i64
-fn slot_of value bases =
+private def slot_of :: own i64 -> ref [i64] -> i64 = \value bases ->
     let mut slot = bases.length - 1
     let mut searching = true
     while searching do
@@ -1099,8 +1040,7 @@ fn slot_of value bases =
 
 // Writes the tokens of a block and its end-of-block symbol with the given codes. A token below 256 is a
 // literal; any other is `256 + ((distance - 1) <<< 8) + (length - 3)`.
-private def write_tokens :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> own BitWriter -> BitWriter
-fn write_tokens codes lengths far_codes far_lengths tokens writer =
+private def write_tokens :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> own BitWriter -> BitWriter = \codes lengths far_codes far_lengths tokens writer ->
     let bases = length_base ()
     let extras = length_extra ()
     let far_bases = distance_base ()
@@ -1122,8 +1062,7 @@ fn write_tokens codes lengths far_codes far_lengths tokens writer =
 
 // The code-length symbols of a dynamic block for the lengths `[0, count)`: each entry is
 // `symbol + (extra <<< 8)`, where 16 repeats the previous length, and 17 and 18 repeat zero.
-private def run_lengths :: own i64 -> ref [i64] -> [i64]
-fn run_lengths count lengths =
+private def run_lengths :: own i64 -> ref [i64] -> [i64] = \count lengths ->
     let mut output: Vec<i64> = Vec.empty()
     let mut index = 0
     while index < count do
@@ -1156,8 +1095,7 @@ fn run_lengths count lengths =
 
 // Writes one block: the bytes `[start, end)` of the input, which the tokens stand for. It takes the smallest
 // of the three forms: stored, fixed codes, or codes of its own.
-private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [ubyte] -> own BitWriter -> BitWriter
-fn write_block last start end tokens bytes writer =
+private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [ubyte] -> own BitWriter -> BitWriter = \last start end tokens bytes writer ->
     let bases = length_base ()
     let extras = length_extra ()
     let far_bases = distance_base ()
@@ -1246,8 +1184,7 @@ fn write_block last start end tokens bytes writer =
         write_tokens (ref codes) (ref lengths) (ref far_codes) (ref far_lengths) tokens out
 
 // The hash of the three bytes at `position`.
-private def hash_at :: own i64 -> ref [ubyte] -> i64
-fn hash_at position bytes = (((bytes[position] as i64) <<< 10) ^ ((bytes[position + 1] as i64) <<< 5) ^ (bytes[position + 2] as i64)) &&& 32767
+private def hash_at :: own i64 -> ref [ubyte] -> i64 = \position bytes -> (((bytes[position] as i64) <<< 10) ^ ((bytes[position + 1] as i64) <<< 5) ^ (bytes[position + 2] as i64)) &&& 32767
 
 /// Compresses the bytes into a raw DEFLATE stream (RFC 1951, as `.npz` and ZIP store it; no zlib or gzip
 /// wrapper): greedy matches in a window of 32768 bytes, and for each block the smallest of the stored form,
@@ -1260,8 +1197,7 @@ fn hash_at position bytes = (((bytes[position] as i64) <<< 10) ^ ((bytes[positio
 /// let back = Result.get (TensorCodec.inflate text.length packed)
 /// $"{packed.length < 40} {back == text}"
 /// ```
-def deflate :: ref [ubyte] -> [ubyte]
-fn deflate bytes =
+def deflate :: ref [ubyte] -> [ubyte] = \bytes ->
     let size = bytes.length
     let mut writer = BitWriter { bytes: Vec.empty(), pending: 0, held: 0 }
     if size == 0 then writer = put_bits 3 10 writer
@@ -1327,12 +1263,10 @@ record Archive { bytes: [ubyte], entries: [Entry], metadata: [(string * string)]
 /// sizes need them).
 record NpzOptions { compress: bool, zip64: bool }
 
-private def zip_error :: own string -> Result<'a, Error>
-fn zip_error reason = Result.Error (InvalidArchive reason)
+private def zip_error :: own string -> Result<'a, Error> = \reason -> Result.Error (InvalidArchive reason)
 
 // The entry of the central directory record at `at`, and the offset of the next record.
-private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<(Entry * i64), Error>
-fn zip_entry at directory_end data_end bytes =
+private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<(Entry * i64), Error> = \at directory_end data_end bytes ->
     if at + 46 > directory_end || u32_at at bytes != 33639248 then zip_error "a central directory record is missing" else
         let flags = u16_at (at + 8) bytes
         let method = u16_at (at + 10) bytes
@@ -1380,8 +1314,7 @@ fn zip_entry at directory_end data_end bytes =
                 | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 (ref text), method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, next)
 
 // The checked entries of a ZIP archive.
-private def zip_index :: ref [ubyte] -> Result<[Entry], Error>
-fn zip_index bytes =
+private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
     let size = bytes.length
     let lowest = if size > 65557 then size - 65557 else 0
     let mut end = -1
@@ -1439,15 +1372,13 @@ fn zip_index bytes =
 /// | Result.Ok archive -> TensorCodec.archive_names archive
 /// | Result.Error _ -> []
 /// ```
-def decode_npz :: own [ubyte] -> Result<Archive, Error>
-fn decode_npz bytes =
+def decode_npz :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     match zip_index (ref bytes) with
     | Result.Error error -> Result.Error error
     | Result.Ok entries -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: [], zip: true })
 
 // The dtype of a Safetensors name, or `None` for a name without an element type here (`BF16`, `C64`...).
-private def safetensors_dtype :: ref string -> Maybe<Dtype>
-fn safetensors_dtype name =
+private def safetensors_dtype :: ref string -> Maybe<Dtype> = \name ->
     if name == "BOOL" then Maybe.Some Bool
     elif name == "U8" then Maybe.Some U8
     elif name == "I8" then Maybe.Some I8
@@ -1463,8 +1394,7 @@ fn safetensors_dtype name =
     else Maybe.None
 
 // The Safetensors name of a dtype and its rank in the order of the layout, or an empty name for a complex one.
-private def safetensors_name :: ref Dtype -> (string * i64)
-fn safetensors_name dtype =
+private def safetensors_name :: ref Dtype -> (string * i64) = \dtype ->
     match dtype with
     | Bool -> ("BOOL", 0)
     | U8 -> ("U8", 1)
@@ -1481,8 +1411,7 @@ fn safetensors_name dtype =
     | _ -> ("", -1)
 
 // A JSON number that is an integer from 0 to 2^63 - 1, or -1.
-private def json_size :: ref Json.Value -> i64
-fn json_size value =
+private def json_size :: ref Json.Value -> i64 = \value ->
     match value with
     | Json.Number numeral ->
         match Json.to_i64 numeral with
@@ -1492,8 +1421,7 @@ fn json_size value =
 
 // One tensor of a Safetensors header: `{"dtype": "F32", "shape": [2, 3], "data_offsets": [0, 24]}`. Its
 // elements are the bytes `[base + begin, base + end)`, inside the `room` bytes of the buffer.
-private def safetensors_entry :: ref string -> own i64 -> own i64 -> ref [(string * Json.Value)] -> Result<Entry, Error>
-fn safetensors_entry name base room members =
+private def safetensors_entry :: ref string -> own i64 -> own i64 -> ref [(string * Json.Value)] -> Result<Entry, Error> = \name base room members ->
     let mut kind: Maybe<string> = Maybe.None
     let mut shape: Maybe<[i64]> = Maybe.None
     let mut begin = -1
@@ -1540,8 +1468,7 @@ fn safetensors_entry name base room members =
 
 // The checked tensors and metadata of a Safetensors file: eight bytes of header length, a JSON object, and
 // the buffer, which the tensors cover completely, without a hole or an overlap.
-private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * string)]), Error>
-fn safetensors_index bytes =
+private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * string)]), Error> = \bytes ->
     let length = if bytes.length < 8 then -1 else u64_at 0 bytes
     if bytes.length < 8 then Result.Error TruncatedData
     elif length < 0 || length > 100000000 then Result.Error (InvalidHeader "the header is larger than 100 MB")
@@ -1607,8 +1534,7 @@ fn safetensors_index bytes =
 /// | Result.Ok archive -> $"{TensorCodec.archive_names archive} {TensorCodec.archive_metadata archive}"
 /// | Result.Error error -> Display.display error
 /// ```
-def decode_safetensors :: own [ubyte] -> Result<Archive, Error>
-fn decode_safetensors bytes =
+def decode_safetensors :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     match safetensors_index (ref bytes) with
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, metadata) -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: metadata, zip: false })
@@ -1620,8 +1546,7 @@ fn decode_safetensors bytes =
 /// let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// TensorCodec.archive_names archive
 /// ```
-def archive_names :: ref Archive -> [string]
-fn archive_names archive = new [string](archive.entries.length, \index -> $"{archive.entries[index].name}")
+def archive_names :: ref Archive -> [string] = \archive -> new [string](archive.entries.length, \index -> $"{archive.entries[index].name}")
 
 /// The `__metadata__` of a Safetensors file as pairs of a key and a text, in the order of the file; empty for
 /// an `.npz` file.
@@ -1632,22 +1557,19 @@ fn archive_names archive = new [string](archive.entries.length, \index -> $"{arc
 /// let archive = Result.get (TensorCodec.decode_safetensors packed)
 /// TensorCodec.archive_metadata archive
 /// ```
-def archive_metadata :: ref Archive -> [(string * string)]
-fn archive_metadata archive = new [(string * string)](archive.metadata.length, \index ->
+def archive_metadata :: ref Archive -> [(string * string)] = \archive -> new [(string * string)](archive.metadata.length, \index ->
     match ref archive.metadata[index] with
     | (key, value) -> ($"{key}", $"{value}"))
 
 // The index of the entry named `name`, or -1.
-private def find_entry :: ref string -> ref Archive -> i64
-fn find_entry name archive =
+private def find_entry :: ref string -> ref Archive -> i64 = \name archive ->
     let mut found = -1
     for index in 0i64 ..< archive.entries.length do
         if found < 0 && archive.entries[index].name == deref name then found = index
     found
 
 // The .npy file of a deflated ZIP entry, checked against its size and CRC-32.
-private def unpack_entry :: ref Entry -> ref [ubyte] -> Result<[ubyte], Error>
-fn unpack_entry entry bytes =
+private def unpack_entry :: ref Entry -> ref [ubyte] -> Result<[ubyte], Error> = \entry bytes ->
     if entry.method != 8 then Result.Error (UnsupportedCompression entry.method) else
         match inflate entry.size (ref bytes[entry.offset ..< entry.offset + entry.packed]) with
         | Result.Error error -> Result.Error error
@@ -1657,8 +1579,7 @@ fn unpack_entry entry bytes =
             else Result.Ok data
 
 // The dtype of a Safetensors entry, or `UnsupportedDtype` with its name.
-private def entry_dtype :: ref Entry -> Result<Dtype, Error>
-fn entry_dtype entry =
+private def entry_dtype :: ref Entry -> Result<Dtype, Error> = \entry ->
     match ref entry.dtype with
     | Maybe.Some dtype -> Result.Ok dtype
     | Maybe.None -> Result.Error (UnsupportedDtype $"{entry.kind}")
@@ -1674,8 +1595,7 @@ fn entry_dtype entry =
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape}"
 /// | Result.Error error -> Display.display error
 /// ```
-def archive_inspect :: ref string -> ref Archive -> Result<Header, Error>
-fn archive_inspect name archive =
+def archive_inspect :: ref string -> ref Archive -> Result<Header, Error> = \name archive ->
     let index = find_entry name archive
     if index < 0 then Result.Error (EntryNotFound $"{name}") else
         let entry = ref archive.entries[index]
@@ -1705,8 +1625,7 @@ fn archive_inspect name archive =
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
 /// | Result.Error error -> Display.display error
 /// ```
-def archive_raw :: ref string -> ref Archive -> Result<Raw, Error>
-fn archive_raw name archive =
+def archive_raw :: ref string -> ref Archive -> Result<Raw, Error> = \name archive ->
     let index = find_entry name archive
     if index < 0 then Result.Error (EntryNotFound $"{name}") else
         let entry = ref archive.entries[index]
@@ -1733,8 +1652,7 @@ fn archive_raw name archive =
 /// | Result.Ok tensor -> Tensor.to_array tensor
 /// | Result.Error _ -> []
 /// ```
-def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tensor<'a>, Error>
-fn archive_get name archive =
+def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tensor<'a>, Error> = \name archive ->
     let none: ['a] = []
     let expected = element_dtype (ref none)
     let index = find_entry name archive
@@ -1765,8 +1683,7 @@ fn archive_get name archive =
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset + 3 == bytes.length}"
 /// | Result.Error error -> Display.display error
 /// ```
-def inspect_safetensors :: ref string -> ref [ubyte] -> Result<Header, Error>
-fn inspect_safetensors name bytes =
+def inspect_safetensors :: ref string -> ref [ubyte] -> Result<Header, Error> = \name bytes ->
     match safetensors_index bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, _) ->
@@ -1779,8 +1696,7 @@ fn inspect_safetensors name bytes =
             | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy (ref entries[found].shape), fortran_order: false, big_endian: false, data_offset: entries[found].offset })
 
 // A JSON number of a size.
-private def json_number :: own i64 -> Json.Value
-fn json_number value = Json.Number (Maybe.get (Json.numeral (ref (Utf8String.from_string (to_string value)))))
+private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.from_string (to_string value)))))
 
 /// Encodes named tensors as a Safetensors file with a `__metadata__` map of text to text (none when
 /// `metadata` is empty). The tensors are laid out by descending element size class and then by name, so that
@@ -1793,8 +1709,7 @@ fn json_number value = Json.Number (Maybe.get (Json.numeral (ref (Utf8String.fro
 /// | Result.Ok bytes -> bytes.length % 8 == 0
 /// | Result.Error _ -> false
 /// ```
-def encode_safetensors_with :: ref [(string * string)] -> ref [(string * Raw)] -> Result<[ubyte], Error>
-fn encode_safetensors_with metadata tensors =
+def encode_safetensors_with :: ref [(string * string)] -> ref [(string * Raw)] -> Result<[ubyte], Error> = \metadata tensors ->
     let mut problem: Maybe<Error> = Maybe.None
     let mut ranks: Vec<i64> = Vec.with_capacity tensors.length
     let mut keys: Vec<utf8string> = Vec.with_capacity tensors.length
@@ -1859,8 +1774,7 @@ fn encode_safetensors_with metadata tensors =
 /// let found: Result<Tensor<i16>, TensorCodec.Error> = TensorCodec.archive_get "w" archive
 /// Tensor.to_array (Result.get found)
 /// ```
-def encode_safetensors :: ref [(string * Raw)] -> Result<[ubyte], Error>
-fn encode_safetensors tensors =
+def encode_safetensors :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors ->
     let none: [(string * string)] = []
     encode_safetensors_with (ref none) tensors
 
@@ -1868,8 +1782,7 @@ fn encode_safetensors tensors =
 private record Packed { name: [ubyte], crc: i64, size: i64, data: [ubyte], method: i64, offset: i64 }
 
 // The 16 bytes of the ZIP64 field of a local header: the two sizes.
-private def push_zip64_sizes :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte>
-fn push_zip64_sizes size packed output = push_u64 packed (push_u64 size (push_u16 16 (push_u16 1 output)))
+private def push_zip64_sizes :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \size packed output -> push_u64 packed (push_u64 size (push_u16 16 (push_u16 1 output)))
 
 /// Encodes named tensors as an `.npz` file: a ZIP archive with one `.npy` file per tensor, named `name.npy`,
 /// as NumPy's `np.savez` writes (and `np.savez_compressed` with `compress`). The archive is the same bytes
@@ -1882,8 +1795,7 @@ fn push_zip64_sizes size packed output = push_u64 packed (push_u64 size (push_u1
 /// let small = Result.get (TensorCodec.encode_npz_with options [("x", TensorCodec.to_raw (Tensor.view t))])
 /// small.length < 1000
 /// ```
-def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte], Error>
-fn encode_npz_with options tensors =
+def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte], Error> = \options tensors ->
     let mut problem: Maybe<Error> = Maybe.None
     let mut packed: Vec<Packed> = Vec.with_capacity tensors.length
     let mut names: Set<utf8string> = Set.empty()
@@ -1965,8 +1877,7 @@ fn encode_npz_with options tensors =
 /// let found: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.archive_get "x" archive
 /// Tensor.to_array (Result.get found)
 /// ```
-def encode_npz :: ref [(string * Raw)] -> Result<[ubyte], Error>
-fn encode_npz tensors = encode_npz_with (NpzOptions { compress: false, zip64: false }) tensors
+def encode_npz :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors -> encode_npz_with (NpzOptions { compress: false, zip64: false }) tensors
 
 /// Encodes named tensors as a deflated `.npz` file (NumPy's `np.savez_compressed`); see `encode_npz_with`.
 ///
@@ -1976,8 +1887,7 @@ fn encode_npz tensors = encode_npz_with (NpzOptions { compress: false, zip64: fa
 /// let small = Result.get (TensorCodec.encode_npz_compressed [("x", TensorCodec.to_raw (Tensor.view t))])
 /// small.length < plain.length / 10
 /// ```
-def encode_npz_compressed :: ref [(string * Raw)] -> Result<[ubyte], Error>
-fn encode_npz_compressed tensors = encode_npz_with (NpzOptions { compress: true, zip64: false }) tensors
+def encode_npz_compressed :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors -> encode_npz_with (NpzOptions { compress: true, zip64: false }) tensors
 
 // ---- tables of text: CSV and TSV ----
 
@@ -1992,8 +1902,7 @@ record CsvOptions { delimiter: utf8string, skip_rows: i64, comment: utf8string }
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Result.get (TensorCodec.encode_csv (TensorCodec.csv ()) (Tensor.view t))
 /// ```
-def csv :: unit -> CsvOptions
-fn csv _unit = CsvOptions { delimiter: u8",", skip_rows: 0, comment: u8"#" }
+def csv :: unit -> CsvOptions = \_unit -> CsvOptions { delimiter: u8",", skip_rows: 0, comment: u8"#" }
 
 /// Tab-separated values with `#` comments.
 ///
@@ -2001,8 +1910,7 @@ fn csv _unit = CsvOptions { delimiter: u8",", skip_rows: 0, comment: u8"#" }
 /// let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.tsv ()) u8"1.5\t2.5\n"
 /// Tensor.to_array (Result.get decoded)
 /// ```
-def tsv :: unit -> CsvOptions
-fn tsv _unit = CsvOptions { delimiter: u8"\t", skip_rows: 0, comment: u8"#" }
+def tsv :: unit -> CsvOptions = \_unit -> CsvOptions { delimiter: u8"\t", skip_rows: 0, comment: u8"#" }
 
 /// Writes a window of rank 0, 1 or 2 as lines of text, each ended by a line feed: a rank 2 window as one
 /// line per row, a rank 1 window as one value per line (as NumPy's `savetxt` does), and a rank 0 window as
@@ -2015,8 +1923,7 @@ fn tsv _unit = CsvOptions { delimiter: u8"\t", skip_rows: 0, comment: u8"#" }
 /// let options = TensorCodec.CsvOptions { delimiter: u8";", skip_rows: 0, comment: u8"" }
 /// Result.get (TensorCodec.encode_csv options (Tensor.view t))
 /// ```
-def encode_csv :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Result<utf8string, Error>
-fn encode_csv options view =
+def encode_csv :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Result<utf8string, Error> = \options view ->
     let shape = Tensor.shape view
     let rank = shape.length
     if rank > 2 then Result.Error (UnsupportedRank rank) else
@@ -2033,21 +1940,18 @@ fn encode_csv options view =
         Result.Ok (Maybe.get (Utf8String.from_bytes (Vec.to_array output)))
 
 // Whether `word` starts at `index` of `text`.
-private def starts_at :: own i64 -> own i64 -> ref utf8string -> ref utf8string -> bool
-fn starts_at index end word text =
+private def starts_at :: own i64 -> own i64 -> ref utf8string -> ref utf8string -> bool = \index end word text ->
     if word.length == 0 || index + word.length > end then false else
         let mut same = true
         for position in 0i64 ..< word.length do
             if text[index + position] != word[position] then same = false
         same
 
-private def is_blank :: own ubyte -> bool
-fn is_blank byte = byte == 32ubyte || byte == 9ubyte || byte == 13ubyte
+private def is_blank :: own ubyte -> bool = \byte -> byte == 32ubyte || byte == 9ubyte || byte == 13ubyte
 
 // The field `[start, end)` of `text` without the blanks around it, read as a value. Letters are read without
 // regard to case, and `infinity` as `inf`, so that the spellings of other tools are understood.
-private def parse_field :: Parse<'a> => own i64 -> own i64 -> ref utf8string -> Maybe<'a>
-fn parse_field start end text =
+private def parse_field :: Parse<'a> => own i64 -> own i64 -> ref utf8string -> Maybe<'a> = \start end text ->
     let mut first = start
     let mut last = end
     let mut trimming = true
@@ -2079,8 +1983,7 @@ fn parse_field start end text =
 /// let window = Tensor.view table
 /// $"{Tensor.shape window} {Tensor.as_array table}"
 /// ```
-def decode_csv :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tensor<'a>, Error>
-fn decode_csv options text =
+def decode_csv :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tensor<'a>, Error> = \options text ->
     let size = text.length
     let mut values: Vec<'a> = Vec.empty()
     let mut problem: Maybe<Error> = Maybe.None

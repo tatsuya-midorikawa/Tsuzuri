@@ -23,8 +23,7 @@ record StreamStep { r } { decoder: StreamDecoder, prefix: Maybe<utf8char>, valid
 /// ```tsuzuri run=3%202
 /// $"{Utf8String.length u8"abc"} {Utf8String.length u8"é"}"
 /// ```
-def length :: ref utf8string -> i64
-fn length text = text.length
+def length :: ref utf8string -> i64 = \text -> text.length
 
 /// The byte offset of the longest well-formed UTF-8 prefix of `bytes` (`bytes.length` when all of
 /// `bytes` is well-formed UTF-8).
@@ -34,10 +33,9 @@ fn length text = text.length
 /// let bad = [0x68ubyte, 0x69ubyte, 0xFFubyte, 0x61ubyte]
 /// $"{ok} {Utf8String.valid_up_to (ref bad)}"
 /// ```
-pure def valid_up_to :: ref [ubyte] -> i64
-fn valid_up_to bytes =
-	match Utf8String.__validate_detail 0 bytes.length bytes with
-	| (up_to, _) -> up_to
+pure def valid_up_to :: ref [ubyte] -> i64 = \bytes ->
+    match Utf8String.__validate_detail 0 bytes.length bytes with
+    | (up_to, _) -> up_to
 
 /// Borrows `bytes` as a `ref utf8string` with zero allocation or copy when `bytes` is well-formed
 /// UTF-8, or returns `None` otherwise.
@@ -49,10 +47,9 @@ fn valid_up_to bytes =
 /// let b = match Utf8String.try_borrow (ref bad) with | Maybe.Some s -> String.from_utf8 s | Maybe.None -> "none"
 /// $"{a} {b}"
 /// ```
-pure def try_borrow :: ref [ubyte] -> Maybe<ref utf8string>
-fn try_borrow bytes =
-	if Utf8String.is_valid bytes then Maybe.Some (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
-	else Maybe.None
+pure def try_borrow :: ref [ubyte] -> Maybe<ref utf8string> = \bytes ->
+    if Utf8String.is_valid bytes then Maybe.Some (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
+    else Maybe.None
 
 /// Validates `bytes` as UTF-8, returning a zero-copy `Ok (ref utf8string)` when well-formed, or
 /// `Error { valid_up_to, error_len }` where `error_len` is `None` for a valid multi-byte prefix
@@ -67,21 +64,19 @@ fn try_borrow bytes =
 /// let s3 = match Utf8String.validate (ref bad) with | Result.Ok _ -> "ok" | Result.Error e -> $"bad:{e.valid_up_to}:{Maybe.default_value (-1) e.error_len}"
 /// $"{s1} {s2} {s3}"
 /// ```
-pure def validate :: ref [ubyte] -> Result<ref utf8string, Error>
-fn validate bytes =
-	match Utf8String.__validate_detail 0 bytes.length bytes with
-	| (_, 0) -> Result.Ok (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
-	| (up_to, code) ->
-		let err_len = if code < 0 then Maybe.None else Maybe.Some code
-		Result.Error (Error { valid_up_to: up_to, error_len: err_len })
+pure def validate :: ref [ubyte] -> Result<ref utf8string, Error> = \bytes ->
+    match Utf8String.__validate_detail 0 bytes.length bytes with
+    | (_, 0) -> Result.Ok (Utf8String.__borrow_valid_bytes 0 bytes.length bytes)
+    | (up_to, code) ->
+        let err_len = if code < 0 then Maybe.None else Maybe.Some code
+        Result.Error (Error { valid_up_to: up_to, error_len: err_len })
 
 /// An empty streaming UTF-8 decoder with no buffered bytes.
 ///
 /// ```tsuzuri run=false
 /// Utf8String.decoder_has_pending (Utf8String.empty_decoder ())
 /// ```
-pure def empty_decoder :: unit -> StreamDecoder
-fn empty_decoder _unit = StreamDecoder { packed: 0i32u }
+pure def empty_decoder :: unit -> StreamDecoder = \_unit -> StreamDecoder { packed: 0i32u }
 
 /// Whether `decoder` currently holds 1 to 3 incomplete trailing UTF-8 bytes from a previous chunk.
 ///
@@ -90,94 +85,84 @@ fn empty_decoder _unit = StreamDecoder { packed: 0i32u }
 /// let step = Utf8String.decode_step false (ref chunk) (Utf8String.empty_decoder ())
 /// Utf8String.decoder_has_pending step.decoder
 /// ```
-pure def decoder_has_pending :: own StreamDecoder -> bool
-fn decoder_has_pending decoder = decoder.packed != 0i32u
+pure def decoder_has_pending :: own StreamDecoder -> bool = \decoder -> decoder.packed != 0i32u
 
-private pure def pack_pending :: own i64 -> own ubyte -> own ubyte -> own ubyte -> StreamDecoder
-fn pack_pending len b0 b1 b2 =
-	let w = (len as i32u) ||| ((b0 as i32u) <<< 8i32u) ||| ((b1 as i32u) <<< 16i32u) ||| ((b2 as i32u) <<< 24i32u)
-	StreamDecoder { packed: w }
+private pure def pack_pending :: own i64 -> own ubyte -> own ubyte -> own ubyte -> StreamDecoder = \len b0 b1 b2 ->
+    let w = (len as i32u) ||| ((b0 as i32u) <<< 8i32u) ||| ((b1 as i32u) <<< 16i32u) ||| ((b2 as i32u) <<< 24i32u)
+    StreamDecoder { packed: w }
 
-private pure def pending_byte :: own StreamDecoder -> own i64 -> ubyte
-fn pending_byte decoder idx =
-	if idx == 0 then ((decoder.packed >>> 8i32u) &&& 0xFFi32u) as ubyte
-	elif idx == 1 then ((decoder.packed >>> 16i32u) &&& 0xFFi32u) as ubyte
-	else ((decoder.packed >>> 24i32u) &&& 0xFFi32u) as ubyte
+private pure def pending_byte :: own StreamDecoder -> own i64 -> ubyte = \decoder idx ->
+    if idx == 0 then ((decoder.packed >>> 8i32u) &&& 0xFFi32u) as ubyte
+    elif idx == 1 then ((decoder.packed >>> 16i32u) &&& 0xFFi32u) as ubyte
+    else ((decoder.packed >>> 24i32u) &&& 0xFFi32u) as ubyte
 
-private pure def make_pending :: ref [ubyte] -> own i64 -> StreamDecoder
-fn make_pending src start =
-	let rem = src.length - start
-	let n = if rem <= 0 then 0 elif rem >= 3 then 3 else rem
-	let b0 = if n >= 1 then Maybe.default_value 0ubyte (Array.try_item start src) else 0ubyte
-	let b1 = if n >= 2 then Maybe.default_value 0ubyte (Array.try_item (start + 1) src) else 0ubyte
-	let b2 = if n >= 3 then Maybe.default_value 0ubyte (Array.try_item (start + 2) src) else 0ubyte
-	pack_pending n b0 b1 b2
+private pure def make_pending :: ref [ubyte] -> own i64 -> StreamDecoder = \src start ->
+    let rem = src.length - start
+    let n = if rem <= 0 then 0 elif rem >= 3 then 3 else rem
+    let b0 = if n >= 1 then Maybe.default_value 0ubyte (Array.try_item start src) else 0ubyte
+    let b1 = if n >= 2 then Maybe.default_value 0ubyte (Array.try_item (start + 1) src) else 0ubyte
+    let b2 = if n >= 3 then Maybe.default_value 0ubyte (Array.try_item (start + 2) src) else 0ubyte
+    pack_pending n b0 b1 b2
 
-private pure def combined_byte :: own StreamDecoder -> own i64 -> ref [ubyte] -> own i64 -> own i64 -> ubyte
-fn combined_byte decoder p chunk take idx =
-	if idx < p then pending_byte decoder idx
-	else
-		let ci = idx - p
-		if ci >= 0 && ci < take then Maybe.default_value 0ubyte (Array.try_item ci chunk) else 0ubyte
+private pure def combined_byte :: own StreamDecoder -> own i64 -> ref [ubyte] -> own i64 -> own i64 -> ubyte = \decoder p chunk take idx ->
+    if idx < p then pending_byte decoder idx
+    else
+        let ci = idx - p
+        if ci >= 0 && ci < take then Maybe.default_value 0ubyte (Array.try_item ci chunk) else 0ubyte
 
-private pure def is_cont_byte :: own ubyte -> bool
-fn is_cont_byte b = (b &&& 0xC0ubyte) == 0x80ubyte
+private pure def is_cont_byte :: own ubyte -> bool = \b -> (b &&& 0xC0ubyte) == 0x80ubyte
 
-private pure def valid_second_byte :: own ubyte -> own ubyte -> bool
-fn valid_second_byte b0 b1 =
-	if b0 < 0xE0ubyte then is_cont_byte b1
-	elif b0 == 0xE0ubyte then b1 >= 0xA0ubyte && b1 <= 0xBFubyte
-	elif b0 == 0xEDubyte then b1 >= 0x80ubyte && b1 <= 0x9Fubyte
-	elif b0 < 0xF0ubyte then is_cont_byte b1
-	elif b0 == 0xF0ubyte then b1 >= 0x90ubyte && b1 <= 0xBFubyte
-	elif b0 < 0xF4ubyte then is_cont_byte b1
-	else b1 >= 0x80ubyte && b1 <= 0x8Fubyte
+private pure def valid_second_byte :: own ubyte -> own ubyte -> bool = \b0 b1 ->
+    if b0 < 0xE0ubyte then is_cont_byte b1
+    elif b0 == 0xE0ubyte then b1 >= 0xA0ubyte && b1 <= 0xBFubyte
+    elif b0 == 0xEDubyte then b1 >= 0x80ubyte && b1 <= 0x9Fubyte
+    elif b0 < 0xF0ubyte then is_cont_byte b1
+    elif b0 == 0xF0ubyte then b1 >= 0x90ubyte && b1 <= 0xBFubyte
+    elif b0 < 0xF4ubyte then is_cont_byte b1
+    else b1 >= 0x80ubyte && b1 <= 0x8Fubyte
 
-private pure def validate_combined :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> own i64 -> i64
-fn validate_combined b0 b1 b2 b3 expected_len total =
-	if !(valid_second_byte b0 b1) then 1
-	elif expected_len == 2 then 0
-	elif total == 2 then -1
-	elif !(is_cont_byte b2) then 2
-	elif expected_len == 3 then 0
-	elif total == 3 then -1
-	elif !(is_cont_byte b3) then 3
-	else 0
+private pure def validate_combined :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> own i64 -> i64 = \b0 b1 b2 b3 expected_len total ->
+    if !(valid_second_byte b0 b1) then 1
+    elif expected_len == 2 then 0
+    elif total == 2 then -1
+    elif !(is_cont_byte b2) then 2
+    elif expected_len == 3 then 0
+    elif total == 3 then -1
+    elif !(is_cont_byte b3) then 3
+    else 0
 
-private pure def decode_combined_scalar :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> utf8char
-fn decode_combined_scalar cb0 cb1 cb2 cb3 total =
-	let b0 = cb0 as i32u
-	let b1 = cb1 as i32u
-	let b2 = cb2 as i32u
-	let b3 = cb3 as i32u
-	let raw =
-		if total == 2 then ((b0 &&& 31i32u) <<< 6i32u) ||| (b1 &&& 63i32u)
-		elif total == 3 then ((b0 &&& 15i32u) <<< 12i32u) ||| ((b1 &&& 63i32u) <<< 6i32u) ||| (b2 &&& 63i32u)
-		else ((b0 &&& 7i32u) <<< 18i32u) ||| ((b1 &&& 63i32u) <<< 12i32u) ||| ((b2 &&& 63i32u) <<< 6i32u) ||| (b3 &&& 63i32u)
-	Maybe.default_value u8'\u{FFFD}' (Utf8Char.of_u32 raw)
+private pure def decode_combined_scalar :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> utf8char = \cb0 cb1 cb2 cb3 total ->
+    let b0 = cb0 as i32u
+    let b1 = cb1 as i32u
+    let b2 = cb2 as i32u
+    let b3 = cb3 as i32u
+    let raw =
+        if total == 2 then ((b0 &&& 31i32u) <<< 6i32u) ||| (b1 &&& 63i32u)
+        elif total == 3 then ((b0 &&& 15i32u) <<< 12i32u) ||| ((b1 &&& 63i32u) <<< 6i32u) ||| (b2 &&& 63i32u)
+        else ((b0 &&& 7i32u) <<< 18i32u) ||| ((b1 &&& 63i32u) <<< 12i32u) ||| ((b2 &&& 63i32u) <<< 6i32u) ||| (b3 &&& 63i32u)
+    Maybe.default_value u8'\u{FFFD}' (Utf8Char.of_u32 raw)
 
-private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> own bool -> ref { r } [ubyte] -> own i64 -> StreamStep { r }
-fn finish_step_with_prefix ch malformed eof chunk start =
-	let empty = empty_decoder ()
-	if start >= 0 && start <= chunk.length then
-		match Utf8String.__validate_detail start chunk.length chunk with
-		| (_, 0) ->
-			StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start chunk.length chunk, consumed: chunk.length, malformed: malformed }
-		| (up_to, -1) ->
-			if !eof then
-				let next_dec = make_pending chunk (start + up_to)
-				StreamStep { decoder: next_dec, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: chunk.length, malformed: malformed }
-			elif up_to > 0 then
-				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
-			else
-				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
-		| (up_to, _) ->
-			if up_to > 0 then
-				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
-			else
-				StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
-	else
-		StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> own bool -> ref { r } [ubyte] -> own i64 -> StreamStep { r } = \ch malformed eof chunk start ->
+    let empty = empty_decoder ()
+    if start >= 0 && start <= chunk.length then
+        match Utf8String.__validate_detail start chunk.length chunk with
+        | (_, 0) ->
+            StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start chunk.length chunk, consumed: chunk.length, malformed: malformed }
+        | (up_to, -1) ->
+            if !eof then
+                let next_dec = make_pending chunk (start + up_to)
+                StreamStep { decoder: next_dec, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: chunk.length, malformed: malformed }
+            elif up_to > 0 then
+                StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
+            else
+                StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+        | (up_to, _) ->
+            if up_to > 0 then
+                StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes start (start + up_to) chunk, consumed: start + up_to, malformed: malformed }
+            else
+                StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
+    else
+        StreamStep { decoder: empty, prefix: Maybe.Some ch, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: start, malformed: malformed }
 
 /// Advances `decoder` on `chunk` (`eof = true` on the final chunk) with zero heap allocation,
 /// resolving any split multi-byte character across the chunk boundary into `prefix` and borrowing
@@ -191,72 +176,70 @@ fn finish_step_with_prefix ch malformed eof chunk start =
 /// let head = match s2.prefix with | Maybe.Some ch -> to_string ch | Maybe.None -> ""
 /// head + String.from_utf8 s2.valid
 /// ```
-pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r }
-fn decode_step eof chunk decoder =
-	let empty = empty_decoder ()
-	let p = (decoder.packed &&& 0xFFi32u) as i64
-	if p > 0 then
-		if chunk.length == 0 then
-			if !eof then StreamStep { decoder: decoder, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: false }
-			else StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: true }
-		else
-			let b0 = pending_byte decoder 0
-			let expected_len = if b0 < 0xE0ubyte then 2 elif b0 < 0xF0ubyte then 3 else 4
-			let need = expected_len - p
-			let take = if chunk.length < need then chunk.length else need
-			let total = p + take
-			let cb0 = combined_byte decoder p chunk take 0
-			let cb1 = combined_byte decoder p chunk take 1
-			let cb2 = combined_byte decoder p chunk take 2
-			let cb3 = combined_byte decoder p chunk take 3
-			match validate_combined cb0 cb1 cb2 cb3 expected_len total with
-			| 0 ->
-				let ch = decode_combined_scalar cb0 cb1 cb2 cb3 total
-				finish_step_with_prefix ch false eof chunk take
-			| -1 ->
-				if !eof then
-					let next_dec = pack_pending total cb0 cb1 cb2
-					StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: false }
-				else
-					StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: true }
-			| code ->
-				let j = if code >= p then code - p else 0
-				finish_step_with_prefix u8'\u{FFFD}' true eof chunk j
-	else
-		match Utf8String.__validate_detail 0 chunk.length chunk with
-		| (_, 0) ->
-			StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 chunk.length chunk, consumed: chunk.length, malformed: false }
-		| (up_to, -1) ->
-			if !eof then
-				let next_dec = make_pending chunk up_to
-				StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: chunk.length, malformed: false }
-			elif up_to > 0 then
-				StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
-			else
-				StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: chunk.length, malformed: true }
-		| (up_to, code) ->
-			if up_to > 0 then
-				StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
-			else
-				finish_step_with_prefix u8'\u{FFFD}' true eof chunk code
+pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r } = \eof chunk decoder ->
+    let empty = empty_decoder ()
+    let p = (decoder.packed &&& 0xFFi32u) as i64
+    if p > 0 then
+        if chunk.length == 0 then
+            if !eof then StreamStep { decoder: decoder, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: false }
+            else StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: true }
+        else
+            let b0 = pending_byte decoder 0
+            let expected_len = if b0 < 0xE0ubyte then 2 elif b0 < 0xF0ubyte then 3 else 4
+            let need = expected_len - p
+            let take = if chunk.length < need then chunk.length else need
+            let total = p + take
+            let cb0 = combined_byte decoder p chunk take 0
+            let cb1 = combined_byte decoder p chunk take 1
+            let cb2 = combined_byte decoder p chunk take 2
+            let cb3 = combined_byte decoder p chunk take 3
+            match validate_combined cb0 cb1 cb2 cb3 expected_len total with
+            | 0 ->
+                let ch = decode_combined_scalar cb0 cb1 cb2 cb3 total
+                finish_step_with_prefix ch false eof chunk take
+            | -1 ->
+                if !eof then
+                    let next_dec = pack_pending total cb0 cb1 cb2
+                    StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: false }
+                else
+                    StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: take, malformed: true }
+            | code ->
+                let j = if code >= p then code - p else 0
+                finish_step_with_prefix u8'\u{FFFD}' true eof chunk j
+    else
+        match Utf8String.__validate_detail 0 chunk.length chunk with
+        | (_, 0) ->
+            StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 chunk.length chunk, consumed: chunk.length, malformed: false }
+        | (up_to, -1) ->
+            if !eof then
+                let next_dec = make_pending chunk up_to
+                StreamStep { decoder: next_dec, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: chunk.length, malformed: false }
+            elif up_to > 0 then
+                StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
+            else
+                StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: chunk.length, malformed: true }
+        | (up_to, code) ->
+            if up_to > 0 then
+                StreamStep { decoder: empty, prefix: Maybe.None, valid: Utf8String.__borrow_valid_bytes 0 up_to chunk, consumed: up_to, malformed: false }
+            else
+                finish_step_with_prefix u8'\u{FFFD}' true eof chunk code
 
-private def push_utf8_char :: own utf8char -> ref mut Vec<ubyte> -> unit
-fn push_utf8_char ch output =
-	let cp = Utf8Char.to_u32 ch
-	if cp < 0x80i32u then
-		Vec.push_mut (cp as ubyte) output
-	elif cp < 0x800i32u then
-		Vec.push_mut ((0xC0i32u ||| (cp >>> 6i32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
-	elif cp < 0x10000i32u then
-		Vec.push_mut ((0xE0i32u ||| (cp >>> 12i32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
-	else
-		Vec.push_mut ((0xF0i32u ||| (cp >>> 18i32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| ((cp >>> 12i32u) &&& 0x3Fi32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
-		Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+private def push_utf8_char :: own utf8char -> ref mut Vec<ubyte> -> unit = \ch output ->
+    let cp = Utf8Char.to_u32 ch
+    if cp < 0x80i32u then
+        Vec.push_mut (cp as ubyte) output
+    elif cp < 0x800i32u then
+        Vec.push_mut ((0xC0i32u ||| (cp >>> 6i32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+    elif cp < 0x10000i32u then
+        Vec.push_mut ((0xE0i32u ||| (cp >>> 12i32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
+    else
+        Vec.push_mut ((0xF0i32u ||| (cp >>> 18i32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| ((cp >>> 12i32u) &&& 0x3Fi32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| ((cp >>> 6i32u) &&& 0x3Fi32u)) as ubyte) output
+        Vec.push_mut ((0x80i32u ||| (cp &&& 0x3Fi32u)) as ubyte) output
 
 /// Feeds a non-final byte `chunk` through `state`, appending valid UTF-8 and `U+FFFD` (`EF BF BD`)
 /// replacements to `output` while retaining any 1-to-3-byte incomplete trailing prefix in `state`.
@@ -270,21 +253,20 @@ fn push_utf8_char ch output =
 /// Utf8String.finish_lossy dec (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"日\u{FFFD}A"
 /// ```
-def push_lossy :: ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> unit
-fn push_lossy state chunk output =
-	let mut pos = 0
-	let mut cur = deref state
-	while pos < chunk.length do
-		let rem = ref chunk[pos ..< chunk.length]
-		let step = decode_step false rem cur
-		cur = step.decoder
-		match step.prefix with
-		| Maybe.Some ch -> push_utf8_char ch output
-		| Maybe.None -> ()
-		if step.valid.length > 0 then
-			Vec.extend_slice (Utf8String.as_bytes step.valid) output
-		pos = pos + step.consumed
-	deref state = cur
+def push_lossy :: ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> unit = \state chunk output ->
+    let mut pos = 0
+    let mut cur = deref state
+    while pos < chunk.length do
+        let rem = ref chunk[pos ..< chunk.length]
+        let step = decode_step false rem cur
+        cur = step.decoder
+        match step.prefix with
+        | Maybe.Some ch -> push_utf8_char ch output
+        | Maybe.None -> ()
+        if step.valid.length > 0 then
+            Vec.extend_slice (Utf8String.as_bytes step.valid) output
+        pos = pos + step.consumed
+    deref state = cur
 
 /// Flushes any remaining incomplete UTF-8 prefix in `decoder` at end-of-stream as `U+FFFD` (`EF BF BD`)
 /// into `output`.
@@ -296,45 +278,39 @@ fn push_lossy state chunk output =
 /// Utf8String.finish_lossy dec (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"a\u{FFFD}"
 /// ```
-def finish_lossy :: own StreamDecoder -> ref mut Vec<ubyte> -> unit
-fn finish_lossy decoder output =
-	if decoder.packed != 0i32u then
-		Vec.push_mut 0xEFubyte output
-		Vec.push_mut 0xBFubyte output
-		Vec.push_mut 0xBDubyte output
+def finish_lossy :: own StreamDecoder -> ref mut Vec<ubyte> -> unit = \decoder output ->
+    if decoder.packed != 0i32u then
+        Vec.push_mut 0xEFubyte output
+        Vec.push_mut 0xBFubyte output
+        Vec.push_mut 0xBDubyte output
 
 // D19: the functions below build their results from whole characters of valid texts (or change ASCII bytes only), so
 // they copy byte ranges with `Vec.extend_slice` (one `llvm.memcpy`) and wrap the buffer with the private
 // `Utf8String.__from_valid_bytes` or `Utf8String.__from_valid_slice`, without validating the UTF-8 again.
-private def append_range :: ref utf8string -> own i64 -> own i64 -> ref mut Vec<ubyte> -> unit
-fn append_range text first last output =
-	let bytes = Utf8String.as_bytes text
-	Vec.extend_slice (ref bytes[first ..< last]) output
+private def append_range :: ref utf8string -> own i64 -> own i64 -> ref mut Vec<ubyte> -> unit = \text first last output ->
+    let bytes = Utf8String.as_bytes text
+    Vec.extend_slice (ref bytes[first ..< last]) output
 
-private def add_length :: own i64 -> own i64 -> i64
-fn add_length left right =
-	assert (left <= 9223372036854775807 - right)
-	left + right
+private def add_length :: own i64 -> own i64 -> i64 = \left right ->
+    assert (left <= 9223372036854775807 - right)
+    left + right
 
-private def matches_at :: ref utf8string -> ref utf8string -> own i64 -> bool
-fn matches_at needle text offset =
-	if offset < 0 || offset > text.length || needle.length > text.length - offset then false else
-		let mut index = 0
-		while index < needle.length && needle[index] == text[offset + index] do index = index + 1
-		index == needle.length
+private def matches_at :: ref utf8string -> ref utf8string -> own i64 -> bool = \needle text offset ->
+    if offset < 0 || offset > text.length || needle.length > text.length - offset then false else
+        let mut index = 0
+        while index < needle.length && needle[index] == text[offset + index] do index = index + 1
+        index == needle.length
 
-private def boundary :: ref utf8string -> own i64 -> bool
-fn boundary text offset = offset == 0 || offset == text.length || (text[offset] & 192ubyte) != 128ubyte
+private def boundary :: ref utf8string -> own i64 -> bool = \text offset -> offset == 0 || offset == text.length || (text[offset] & 192ubyte) != 128ubyte
 
 // D25: the searches use `Bytes.find_slice` and `Bytes.rfind_slice` (a vector scan and Two-Way, linear in the worst
 // case). In valid UTF-8 a match of a valid needle starts and ends between characters, so the byte offsets are the
 // offsets of characters.
-private def next_match :: ref utf8string -> ref utf8string -> own i64 -> i64
-fn next_match needle text start =
-	let bytes = Utf8String.as_bytes text
-	match Bytes.find_slice (Utf8String.as_bytes needle) (ref bytes[start ..< text.length]) with
-	| Maybe.Some at -> start + at
-	| Maybe.None -> -1
+private def next_match :: ref utf8string -> ref utf8string -> own i64 -> i64 = \needle text start ->
+    let bytes = Utf8String.as_bytes text
+    match Bytes.find_slice (Utf8String.as_bytes needle) (ref bytes[start ..< text.length]) with
+    | Maybe.Some at -> start + at
+    | Maybe.None -> -1
 
 /// The byte offset of the first occurrence of `needle` in `text`, or `None` when there is none; an empty `needle` is
 /// at 0. The search takes linear time in the worst case.
@@ -344,8 +320,7 @@ fn next_match needle text start =
 /// let missing = Utf8String.find u8"x" u8"héllo" |> Maybe.default_value (-1)
 /// $"{at} {missing}"
 /// ```
-def find :: ref utf8string -> ref utf8string -> Maybe<i64>
-fn find needle text = Bytes.find_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
+def find :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.find_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
 /// The byte offset of the last occurrence of `needle` in `text`, or `None` when there is none; an empty `needle` is at
 /// `text.length`. The search takes linear time in the worst case.
@@ -353,34 +328,30 @@ fn find needle text = Bytes.find_slice (Utf8String.as_bytes needle) (Utf8String.
 /// ```tsuzuri run=3
 /// Utf8String.rfind u8"an" u8"banana" |> Maybe.default_value (-1)
 /// ```
-def rfind :: ref utf8string -> ref utf8string -> Maybe<i64>
-fn rfind needle text = Bytes.rfind_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
+def rfind :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.rfind_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
 /// Whether `needle` occurs in `text`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Utf8String.contains u8"zu" u8"Tsuzuri"} {Utf8String.contains u8"Zu" u8"Tsuzuri"}"
 /// ```
-def contains :: ref utf8string -> ref utf8string -> bool
-fn contains needle text =
-	let result = find needle text
-	Maybe.is_some (ref result)
+def contains :: ref utf8string -> ref utf8string -> bool = \needle text ->
+    let result = find needle text
+    Maybe.is_some (ref result)
 
 /// Whether `text` begins with `prefix`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Utf8String.starts_with u8"Tsu" u8"Tsuzuri"} {Utf8String.starts_with u8"zu" u8"Tsuzuri"}"
 /// ```
-def starts_with :: ref utf8string -> ref utf8string -> bool
-fn starts_with prefix text = matches_at prefix text 0
+def starts_with :: ref utf8string -> ref utf8string -> bool = \prefix text -> matches_at prefix text 0
 
 /// Whether `text` ends with `suffix`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Utf8String.ends_with u8"ri" u8"Tsuzuri"} {Utf8String.ends_with u8"Tsu" u8"Tsuzuri"}"
 /// ```
-def ends_with :: ref utf8string -> ref utf8string -> bool
-fn ends_with suffix text = suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
+def ends_with :: ref utf8string -> ref utf8string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
 
 /// The bytes of `text` from `first` up to, but not including, `last`; `None` when a position is negative,
 /// `last < first`, `last` is past the end, or a position falls inside a character.
@@ -390,11 +361,10 @@ fn ends_with suffix text = suffix.length <= text.length && matches_at suffix tex
 /// let inside = Utf8String.slice 0 2 u8"héllo" |> Maybe.default_value u8"?"
 /// $"{piece} {inside}"
 /// ```
-def slice :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string>
-fn slice first last text =
-	if first < 0 || last < first || last > text.length then Maybe.None
-	elif !(boundary text first) || !(boundary text last) then Maybe.None
-	else Maybe.Some (Utf8String.__from_valid_slice first last text)
+def slice :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first last text ->
+    if first < 0 || last < first || last > text.length then Maybe.None
+    elif !(boundary text first) || !(boundary text last) then Maybe.None
+    else Maybe.Some (Utf8String.__from_valid_slice first last text)
 
 /// The `count` bytes of `text` that start at `first`; `None` when the range is negative, not inside `text`, or
 /// does not start and end between characters.
@@ -404,65 +374,60 @@ fn slice first last text =
 /// let outside = Utf8String.sub 3 9 u8"héllo" |> Maybe.default_value u8"?"
 /// $"{piece} {outside}"
 /// ```
-def sub :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string>
-fn sub first count text =
-	if first < 0 || count < 0 || first > 9223372036854775807 - count then Maybe.None else slice first (first + count) text
+def sub :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first count text ->
+    if first < 0 || count < 0 || first > 9223372036854775807 - count then Maybe.None else slice first (first + count) text
 
 /// The number of Unicode scalars in `text`.
 ///
 /// ```tsuzuri run=5%206
 /// $"{Utf8String.char_count u8"héllo"} {Utf8String.length u8"héllo"}"
 /// ```
-def char_count :: ref utf8string -> i64
-fn char_count text =
-	let mut index = 0
-	let mut count = 0
-	while index < text.length do
-		match Utf8String.decode_at index text with | (_, next) -> index = next
-		count = count + 1
-	count
+def char_count :: ref utf8string -> i64 = \text ->
+    let mut index = 0
+    let mut count = 0
+    while index < text.length do
+        match Utf8String.decode_at index text with | (_, next) -> index = next
+        count = count + 1
+    count
 
 /// The Unicode scalars of `text` as an array of `utf8char`.
 ///
 /// ```tsuzuri run=[u8'h',%20u8'é']
 /// Utf8String.chars u8"hé"
 /// ```
-def chars :: ref utf8string -> [utf8char]
-fn chars text =
-	let mut result: Vec<utf8char> = Vec.with_capacity (char_count text)
-	let mut index = 0
-	while index < text.length do
-		match Utf8String.decode_at index text with | (value, next) ->
-			result = Vec.push_owned value result
-			index = next
-	Vec.to_array result
+def chars :: ref utf8string -> [utf8char] = \text ->
+    let mut result: Vec<utf8char> = Vec.with_capacity (char_count text)
+    let mut index = 0
+    while index < text.length do
+        match Utf8String.decode_at index text with | (value, next) ->
+            result = Vec.push_owned value result
+            index = next
+    Vec.to_array result
 
 /// The elements of `parts` joined with `separator` between each two of them; an empty array gives `u8""`.
 ///
 /// ```tsuzuri run=a,%20b,%20c
 /// Utf8String.join u8", " [u8"a", u8"b", u8"c"]
 /// ```
-def join :: ref utf8string -> ref [utf8string] -> utf8string
-fn join separator parts =
-	let mut size = 0
-	for index in 0 ..= (parts.length - 1) do
-		size = add_length size parts[index].length
-		if index > 0 then size = add_length size separator.length
-	let mut output: Vec<ubyte> = Vec.with_capacity size
-	for index in 0 ..= (parts.length - 1) do
-		if index > 0 then Vec.extend_slice (Utf8String.as_bytes separator) (ref mut output)
-		Vec.extend_slice (Utf8String.as_bytes (ref parts[index])) (ref mut output)
-	Utf8String.__from_valid_bytes (Vec.to_array output)
+def join :: ref utf8string -> ref [utf8string] -> utf8string = \separator parts ->
+    let mut size = 0
+    for index in 0 ..= (parts.length - 1) do
+        size = add_length size parts[index].length
+        if index > 0 then size = add_length size separator.length
+    let mut output: Vec<ubyte> = Vec.with_capacity size
+    for index in 0 ..= (parts.length - 1) do
+        if index > 0 then Vec.extend_slice (Utf8String.as_bytes separator) (ref mut output)
+        Vec.extend_slice (Utf8String.as_bytes (ref parts[index])) (ref mut output)
+    Utf8String.__from_valid_bytes (Vec.to_array output)
 
 /// The elements of `parts` joined with nothing between them; an empty array gives `u8""`.
 ///
 /// ```tsuzuri run=Tsuzuri
 /// Utf8String.concat [u8"Tsu", u8"zu", u8"ri"]
 /// ```
-def concat :: ref [utf8string] -> utf8string
-fn concat parts =
-	let empty = u8""
-	join (ref empty) parts
+def concat :: ref [utf8string] -> utf8string = \parts ->
+    let empty = u8""
+    join (ref empty) parts
 
 /// Splits `text` at each `separator`; matches at the ends or next to each other give empty elements, and an empty
 /// `separator` splits between characters.
@@ -470,101 +435,93 @@ fn concat parts =
 /// ```tsuzuri run=[u8"a",%20u8"",%20u8"b"]
 /// Utf8String.split u8"," u8"a,,b"
 /// ```
-def split :: ref utf8string -> ref utf8string -> [utf8string]
-fn split separator text =
-	if separator.length == 0 then
-		let mut output: Vec<utf8string> = Vec.with_capacity (char_count text)
-		let mut index = 0
-		while index < text.length do
-			match Utf8String.decode_at index text with | (_, next) ->
-				output = Vec.push_owned (Utf8String.__from_valid_slice index next text) output
-				index = next
-		Vec.to_array output
-	else
-		// The matches from the left that do not overlap: each search starts after the match before it.
-		let mut count = 1
-		let mut at = next_match separator text 0
-		while at >= 0 do
-			count = count + 1
-			at = next_match separator text (at + separator.length)
-		let mut output: Vec<utf8string> = Vec.with_capacity count
-		let mut start = 0
-		at = next_match separator text 0
-		while at >= 0 do
-			output = Vec.push_owned (Utf8String.__from_valid_slice start at text) output
-			start = at + separator.length
-			at = next_match separator text start
-		output = Vec.push_owned (Utf8String.__from_valid_slice start text.length text) output
-		Vec.to_array output
+def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text ->
+    if separator.length == 0 then
+        let mut output: Vec<utf8string> = Vec.with_capacity (char_count text)
+        let mut index = 0
+        while index < text.length do
+            match Utf8String.decode_at index text with | (_, next) ->
+                output = Vec.push_owned (Utf8String.__from_valid_slice index next text) output
+                index = next
+        Vec.to_array output
+    else
+        // The matches from the left that do not overlap: each search starts after the match before it.
+        let mut count = 1
+        let mut at = next_match separator text 0
+        while at >= 0 do
+            count = count + 1
+            at = next_match separator text (at + separator.length)
+        let mut output: Vec<utf8string> = Vec.with_capacity count
+        let mut start = 0
+        at = next_match separator text 0
+        while at >= 0 do
+            output = Vec.push_owned (Utf8String.__from_valid_slice start at text) output
+            start = at + separator.length
+            at = next_match separator text start
+        output = Vec.push_owned (Utf8String.__from_valid_slice start text.length text) output
+        Vec.to_array output
 
-private def whitespace :: own ubyte -> bool
-fn whitespace value = value == 32ubyte || (value >= 9ubyte && value <= 13ubyte)
+private def whitespace :: own ubyte -> bool = \value -> value == 32ubyte || (value >= 9ubyte && value <= 13ubyte)
 
 /// `text` without its leading ASCII whitespace (bytes 9 to 13 and 32).
 ///
 /// ```tsuzuri run=[hi%20%20]
 /// $"[{Utf8String.trim_start u8"  hi  "}]"
 /// ```
-def trim_start :: ref utf8string -> utf8string
-fn trim_start text =
-	let mut first = 0
-	while first < text.length && whitespace text[first] do first = first + 1
-	Utf8String.__from_valid_slice first text.length text
+def trim_start :: ref utf8string -> utf8string = \text ->
+    let mut first = 0
+    while first < text.length && whitespace text[first] do first = first + 1
+    Utf8String.__from_valid_slice first text.length text
 
 /// `text` without its trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
 /// ```tsuzuri run=[%20%20hi]
 /// $"[{Utf8String.trim_end u8"  hi  "}]"
 /// ```
-def trim_end :: ref utf8string -> utf8string
-fn trim_end text =
-	let mut last = text.length
-	while last > 0 && whitespace text[last - 1] do last = last - 1
-	Utf8String.__from_valid_slice 0 last text
+def trim_end :: ref utf8string -> utf8string = \text ->
+    let mut last = text.length
+    while last > 0 && whitespace text[last - 1] do last = last - 1
+    Utf8String.__from_valid_slice 0 last text
 
 /// `text` without its leading and trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
 /// ```tsuzuri run=[hi]
 /// $"[{Utf8String.trim u8" \t hi\n"}]"
 /// ```
-def trim :: ref utf8string -> utf8string
-fn trim text =
-	let mut first = 0
-	let mut last = text.length
-	while first < last && whitespace text[first] do first = first + 1
-	while last > first && whitespace text[last - 1] do last = last - 1
-	Utf8String.__from_valid_slice first last text
+def trim :: ref utf8string -> utf8string = \text ->
+    let mut first = 0
+    let mut last = text.length
+    while first < last && whitespace text[first] do first = first + 1
+    while last > first && whitespace text[last - 1] do last = last - 1
+    Utf8String.__from_valid_slice first last text
 
 /// `text` with the ASCII letters `A` to `Z` made lowercase; every other byte is kept.
 ///
 /// ```tsuzuri run=tsuzuri%20Äb
 /// Utf8String.to_ascii_lower u8"TSUZURI ÄB"
 /// ```
-def to_ascii_lower :: ref utf8string -> utf8string
-fn to_ascii_lower text = Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
+def to_ascii_lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other byte is kept.
 ///
 /// ```tsuzuri run=STRAßE
 /// Utf8String.to_ascii_upper u8"straße"
 /// ```
-def to_ascii_upper :: ref utf8string -> utf8string
-fn to_ascii_upper text = Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
+def to_ascii_upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
 /// ```tsuzuri run=ababab
 /// Utf8String.repeat 3 u8"ab"
 /// ```
-def repeat :: own i64 -> ref utf8string -> utf8string
-fn repeat count text =
-	assert (count >= 0)
-	if count == 0 || text.length == 0 then u8"" else
-		let size = Maybe.get (Int.checked_mul text.length count)
-		let bytes = Utf8String.as_bytes text
-		let mut output: Vec<ubyte> = Vec.with_capacity size
-		for _ in 1 ..= count do Vec.extend_slice bytes (ref mut output)
-		Utf8String.__from_valid_bytes (Vec.to_array output)
+def repeat :: own i64 -> ref utf8string -> utf8string = \count text ->
+    assert (count >= 0)
+    if count == 0 || text.length == 0 then u8"" else
+        let size = Maybe.get (Int.checked_mul text.length count)
+        let bytes = Utf8String.as_bytes text
+        let mut output: Vec<ubyte> = Vec.with_capacity size
+        for _ in 1 ..= count do Vec.extend_slice bytes (ref mut output)
+        Utf8String.__from_valid_bytes (Vec.to_array output)
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`; an empty
 /// `needle` inserts `replacement` between characters and at both ends.
@@ -572,61 +529,60 @@ fn repeat count text =
 /// ```tsuzuri run=baNANA
 /// Utf8String.replace u8"na" u8"NA" u8"banana"
 /// ```
-def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string
-fn replace needle replacement text =
-	// An empty needle occurs before each character and at the end.
-	let mut occurrences = 0
-	if needle.length == 0 then occurrences = char_count text + 1
-	else
-		let mut at = next_match needle text 0
-		while at >= 0 do
-			occurrences = occurrences + 1
-			at = next_match needle text (at + needle.length)
-	let removed = Maybe.get (Int.checked_mul occurrences needle.length)
-	let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
-	let size = add_length (text.length - removed) inserted
-	let added = Utf8String.as_bytes replacement
-	let mut output: Vec<ubyte> = Vec.with_capacity size
-	if needle.length == 0 then
-		Vec.extend_slice added (ref mut output)
-		let mut index = 0
-		while index < text.length do
-			match Utf8String.decode_at index text with | (_, next) ->
-				append_range text index next (ref mut output)
-				Vec.extend_slice added (ref mut output)
-				index = next
-	else
-		// The bytes between two matches are copied as one range.
-		let mut start = 0
-		let mut at = next_match needle text 0
-		while at >= 0 do
-			append_range text start at (ref mut output)
-			Vec.extend_slice added (ref mut output)
-			start = at + needle.length
-			at = next_match needle text start
-		append_range text start text.length (ref mut output)
-	Utf8String.__from_valid_bytes (Vec.to_array output)
+def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string = \needle replacement text ->
+    // An empty needle occurs before each character and at the end.
+    let mut occurrences = 0
+    if needle.length == 0 then occurrences = char_count text + 1
+    else
+        let mut at = next_match needle text 0
+        while at >= 0 do
+            occurrences = occurrences + 1
+            at = next_match needle text (at + needle.length)
+    let removed = Maybe.get (Int.checked_mul occurrences needle.length)
+    let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+    let size = add_length (text.length - removed) inserted
+    let added = Utf8String.as_bytes replacement
+    let mut output: Vec<ubyte> = Vec.with_capacity size
+    if needle.length == 0 then
+        Vec.extend_slice added (ref mut output)
+        let mut index = 0
+        while index < text.length do
+            match Utf8String.decode_at index text with | (_, next) ->
+                append_range text index next (ref mut output)
+                Vec.extend_slice added (ref mut output)
+                index = next
+    else
+        // The bytes between two matches are copied as one range.
+        let mut start = 0
+        let mut at = next_match needle text 0
+        while at >= 0 do
+            append_range text start at (ref mut output)
+            Vec.extend_slice added (ref mut output)
+            start = at + needle.length
+            at = next_match needle text start
+        append_range text start text.length (ref mut output)
+    Utf8String.__from_valid_bytes (Vec.to_array output)
 
 // `utf8string` is a `Text`: each method calls the function of the same name in `Utf8String`.
 instance Text<utf8string> {
-	fn length text = Utf8String.length text
-	fn compare left right = Utf8String.compare left right
-	fn clone text = Utf8String.clone text
-	fn find needle text = Utf8String.find needle text
-	fn rfind needle text = Utf8String.rfind needle text
-	fn contains needle text = Utf8String.contains needle text
-	fn starts_with prefix text = Utf8String.starts_with prefix text
-	fn ends_with suffix text = Utf8String.ends_with suffix text
-	fn slice first last text = Utf8String.slice first last text
-	fn sub first count text = Utf8String.sub first count text
-	fn join separator parts = Utf8String.join separator parts
-	fn concat parts = Utf8String.concat parts
-	fn split separator text = Utf8String.split separator text
-	fn trim text = Utf8String.trim text
-	fn trim_start text = Utf8String.trim_start text
-	fn trim_end text = Utf8String.trim_end text
-	fn to_ascii_lower text = Utf8String.to_ascii_lower text
-	fn to_ascii_upper text = Utf8String.to_ascii_upper text
-	fn repeat count text = Utf8String.repeat count text
-	fn replace needle replacement text = Utf8String.replace needle replacement text
+    fn length text = Utf8String.length text
+    fn compare left right = Utf8String.compare left right
+    fn clone text = Utf8String.clone text
+    fn find needle text = Utf8String.find needle text
+    fn rfind needle text = Utf8String.rfind needle text
+    fn contains needle text = Utf8String.contains needle text
+    fn starts_with prefix text = Utf8String.starts_with prefix text
+    fn ends_with suffix text = Utf8String.ends_with suffix text
+    fn slice first last text = Utf8String.slice first last text
+    fn sub first count text = Utf8String.sub first count text
+    fn join separator parts = Utf8String.join separator parts
+    fn concat parts = Utf8String.concat parts
+    fn split separator text = Utf8String.split separator text
+    fn trim text = Utf8String.trim text
+    fn trim_start text = Utf8String.trim_start text
+    fn trim_end text = Utf8String.trim_end text
+    fn to_ascii_lower text = Utf8String.to_ascii_lower text
+    fn to_ascii_upper text = Utf8String.to_ascii_upper text
+    fn repeat count text = Utf8String.repeat count text
+    fn replace needle replacement text = Utf8String.replace needle replacement text
 }

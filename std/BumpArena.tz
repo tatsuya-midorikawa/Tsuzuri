@@ -24,8 +24,7 @@ instance Drop<BumpArena> {
 /// let pool = BumpArena.empty()
 /// BumpArena.allocated_bytes (ref pool)
 /// ```
-def empty :: BumpArena
-fn empty = BumpArena { state: BumpArena.__new 0 }
+def empty :: BumpArena = BumpArena { state: BumpArena.__new 0 }
 
 /// A bump arena with an initial chunk of `capacity` bytes; a negative capacity traps.
 ///
@@ -35,8 +34,7 @@ fn empty = BumpArena { state: BumpArena.__new 0 }
 /// let pool = BumpArena.with_capacity 1024
 /// BumpArena.capacity (ref pool)
 /// ```
-def with_capacity :: own i64 -> BumpArena
-fn with_capacity capacity = BumpArena { state: BumpArena.__new capacity }
+def with_capacity :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena.__new capacity }
 
 /// Allocates `count` zero-initialized bytes in `arena`; a negative count traps.
 ///
@@ -47,8 +45,7 @@ fn with_capacity capacity = BumpArena { state: BumpArena.__new capacity }
 /// let buf = BumpArena.alloc_bytes 4 (ref pool)
 /// $"{buf.length} {buf[0]}"
 /// ```
-def alloc_bytes {r} :: own i64 -> ref {r} BumpArena -> ref {r} [ubyte]
-fn alloc_bytes count arena = BumpArena.__alloc_bytes count arena
+def alloc_bytes { r } :: own i64 -> ref { r } BumpArena -> ref { r } [ubyte] = \count arena -> BumpArena.__alloc_bytes count arena
 
 /// Copies the elements of `source` into `arena` and returns a slice borrowing only `arena`.
 /// The element type must be a flat `Copy` value without `Drop` or borrows.
@@ -63,8 +60,7 @@ fn alloc_bytes count arena = BumpArena.__alloc_bytes count arena
 /// }
 /// copied[0] + copied[1] + copied[2]
 /// ```
-def copy_slice {r} :: Copy<'a> => ref ['a] -> ref {r} BumpArena -> ref {r} ['a]
-fn copy_slice source arena = BumpArena.__copy_slice source arena
+def copy_slice { r } :: Copy<'a> => ref ['a] -> ref { r } BumpArena -> ref { r } ['a] = \source arena -> BumpArena.__copy_slice source arena
 
 /// Allocates `count` elements in `arena`, initializing index `i` with `init i`, and returns a
 /// slice borrowing only `arena`; a negative count traps. The element type must be a flat `Copy`
@@ -77,8 +73,7 @@ fn copy_slice source arena = BumpArena.__copy_slice source arena
 /// let nums = BumpArena.init_slice 4 (\i -> i + 1) (ref pool)
 /// nums[0] + nums[1] + nums[2] + nums[3]
 /// ```
-def init_slice {r} :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref {r} BumpArena -> ref {r} ['a]
-fn init_slice count init arena = BumpArena.__init_slice count init arena
+def init_slice { r } :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref { r } BumpArena -> ref { r } ['a] = \count init arena -> BumpArena.__init_slice count init arena
 
 /// Allocates `count` copies of `value` in `arena` and returns a slice borrowing only `arena`;
 /// a negative count traps. The element type must be a flat `Copy` value without `Drop` or borrows.
@@ -90,8 +85,7 @@ fn init_slice count init arena = BumpArena.__init_slice count init arena
 /// let fives = BumpArena.fill_slice 3 5i64 (ref pool)
 /// fives[0] + fives[1] + fives[2]
 /// ```
-def fill_slice {r} :: Copy<'a> => own i64 -> own 'a -> ref {r} BumpArena -> ref {r} ['a]
-fn fill_slice count value arena = BumpArena.__fill_slice count value arena
+def fill_slice { r } :: Copy<'a> => own i64 -> own 'a -> ref { r } BumpArena -> ref { r } ['a] = \count value arena -> BumpArena.__fill_slice count value arena
 
 /// Stores a single flat `Copy` value (without `Drop` or borrows) in `arena` and returns a shared
 /// reference borrowing `arena`.
@@ -103,8 +97,7 @@ fn fill_slice count value arena = BumpArena.__fill_slice count value arena
 /// let slot = BumpArena.alloc 42i64 (ref pool)
 /// deref slot
 /// ```
-def alloc {r} :: Copy<'a> => own 'a -> ref {r} BumpArena -> ref {r} 'a
-fn alloc value arena = BumpArena.__alloc value arena
+def alloc { r } :: Copy<'a> => own 'a -> ref { r } BumpArena -> ref { r } 'a = \value arena -> BumpArena.__alloc value arena
 
 /// Resets the allocation cursor to the start of the first chunk in O(1) time, retaining existing
 /// chunks for reuse without freeing or reallocating. Requires `ref mut BumpArena`, so no slice or
@@ -118,8 +111,7 @@ fn alloc value arena = BumpArena.__alloc value arena
 /// BumpArena.reset (ref mut pool)
 /// BumpArena.allocated_bytes (ref pool)
 /// ```
-def reset :: ref mut BumpArena -> unit
-fn reset arena = BumpArena.__reset arena
+def reset :: ref mut BumpArena -> unit = \arena -> BumpArena.__reset arena
 
 /// The total number of payload bytes allocated in `arena` since creation or the last `reset`.
 ///
@@ -131,8 +123,7 @@ fn reset arena = BumpArena.__reset arena
 /// let _b = BumpArena.fill_slice 2 0i64 (ref pool)
 /// BumpArena.allocated_bytes (ref pool)
 /// ```
-def allocated_bytes :: ref BumpArena -> i64
-fn allocated_bytes arena = BumpArena.__allocated_bytes arena
+def allocated_bytes :: ref BumpArena -> i64 = \arena -> BumpArena.__allocated_bytes arena
 
 /// The total usable chunk capacity in bytes currently retained by `arena`.
 ///
@@ -142,5 +133,4 @@ fn allocated_bytes arena = BumpArena.__allocated_bytes arena
 /// let pool = BumpArena.with_capacity 256
 /// BumpArena.capacity (ref pool) >= 256
 /// ```
-def capacity :: ref BumpArena -> i64
-fn capacity arena = BumpArena.__capacity arena
+def capacity :: ref BumpArena -> i64 = \arena -> BumpArena.__capacity arena

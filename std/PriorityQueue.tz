@@ -15,14 +15,12 @@ record PriorityQueue<'element, 'priority> { items: Vec<Entry<'element, 'priority
 /// Total strict weak ordering on priorities: matches `Ord.lt`, and orders unordered values (such as NaN)
 /// before every ordered value without breaking heap invariants. On integer priorities LLVM folds
 /// `!(Eq.eq left left)` away to a single comparison.
-private def priority_lt :: Ord<'priority> => ref 'priority -> ref 'priority -> bool
-fn priority_lt left right =
+private def priority_lt :: Ord<'priority> => ref 'priority -> ref 'priority -> bool = \left right ->
     Ord.lt left right || (!(Ord.lt right left) && !(Eq.eq left left) && Eq.eq right right)
 
 /// The capacity growth rule matching `Vec.ensure_capacity` (.NET): twice the capacity (4 for none),
 /// or `required` if that is larger.
-private def grown_capacity :: own i64 -> own i64 -> i64
-fn grown_capacity current required =
+private def grown_capacity :: own i64 -> own i64 -> i64 = \current required ->
     let doubled =
         if current == 0 then 4
         elif current > 4611686018427387903 then required
@@ -30,8 +28,7 @@ fn grown_capacity current required =
     if required > doubled then required else doubled
 
 /// 4-ary sift-up on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
-private def sift_up :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit
-fn sift_up view start =
+private def sift_up :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
     let mut index = start
     while index > 0 do
         let parent = (index - 1) >>> 2
@@ -42,8 +39,7 @@ fn sift_up view start =
             break
 
 /// 4-ary sift-down on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
-private def sift_down :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit
-fn sift_down view start count =
+private def sift_down :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
     let mut index = start
     if count > 1 then
         let last_parent = (count - 2) >>> 2
@@ -64,8 +60,7 @@ fn sift_down view start count =
 
 /// Single-store 4-ary hole sifting down for `Copy` entries: moves one child per level into the hole
 /// via `Array.write` and writes `moved` once at its final slot.
-private def sift_down_hole :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> own Entry<'element, 'priority> -> unit
-fn sift_down_hole view start count moved =
+private def sift_down_hole :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> own Entry<'element, 'priority> -> unit = \view start count moved ->
     let mut hole = start
     if count > 1 then
         let last_parent = (count - 2) >>> 2
@@ -86,8 +81,7 @@ fn sift_down_hole view start count moved =
     Array.write hole moved view
 
 /// Floyd's O(n) bottom-up 4-ary heap construction.
-private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority>
-fn heapify items =
+private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority> = \items ->
     let mut owned = items
     let count = Vec.length (ref owned)
     if count > 1 then
@@ -108,8 +102,7 @@ fn heapify items =
 /// let queue: PriorityQueue<string, i64> = PriorityQueue.empty()
 /// PriorityQueue.length queue
 /// ```
-def empty :: PriorityQueue<'element, 'priority>
-fn empty = PriorityQueue { items: Vec.empty(), count: 0 }
+def empty :: PriorityQueue<'element, 'priority> = PriorityQueue { items: Vec.empty(), count: 0 }
 
 /// An empty priority queue with room for `capacity` elements; traps when `capacity` is negative.
 ///
@@ -119,8 +112,7 @@ fn empty = PriorityQueue { items: Vec.empty(), count: 0 }
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 16
 /// PriorityQueue.capacity queue
 /// ```
-def with_capacity :: own i64 -> PriorityQueue<'element, 'priority>
-fn with_capacity capacity = PriorityQueue { items: Vec.with_capacity capacity, count: 0 }
+def with_capacity :: own i64 -> PriorityQueue<'element, 'priority> = \capacity -> PriorityQueue { items: Vec.with_capacity capacity, count: 0 }
 
 /// Builds a priority queue from `(element, priority)` pairs in O(n) time using Floyd's bottom-up heapify.
 ///
@@ -132,8 +124,7 @@ fn with_capacity capacity = PriorityQueue { items: Vec.with_capacity capacity, c
 /// | Maybe.Some (element, _priority) -> $"{element}"
 /// | Maybe.None -> ""
 /// ```
-def of_array :: Ord<'priority> => own [('element * 'priority)] -> PriorityQueue<'element, 'priority>
-fn of_array pairs =
+def of_array :: Ord<'priority> => own [('element * 'priority)] -> PriorityQueue<'element, 'priority> = \pairs ->
     let mut source = Vec.of_array pairs
     let count = Vec.length (ref source)
     let mut items: Vec<Entry<'element, 'priority>> = Vec.with_capacity count
@@ -156,8 +147,7 @@ fn of_array pairs =
 /// | (_, Maybe.Some (_, priority)) -> priority
 /// | (_, Maybe.None) -> -1
 /// ```
-def of_seq :: Ord<'priority> => own Seq<('element * 'priority)> -> PriorityQueue<'element, 'priority>
-fn of_seq pairs =
+def of_seq :: Ord<'priority> => own Seq<('element * 'priority)> -> PriorityQueue<'element, 'priority> = \pairs ->
     let mut items: Vec<Entry<'element, 'priority>> = Vec.empty()
     for pair in pairs do
         match pair with
@@ -174,8 +164,7 @@ fn of_seq pairs =
 /// ```tsuzuri run=2
 /// PriorityQueue.empty() |> PriorityQueue.enqueue "a" 2 |> PriorityQueue.enqueue "b" 1 |> PriorityQueue.length
 /// ```
-def length :: ref PriorityQueue<'element, 'priority> -> i64
-fn length queue = queue.count
+def length :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
 
 /// The number of elements the backing buffer can hold without reallocating.
 ///
@@ -185,8 +174,7 @@ fn length queue = queue.count
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 8
 /// PriorityQueue.capacity queue
 /// ```
-def capacity :: ref PriorityQueue<'element, 'priority> -> i64
-fn capacity queue = Vec.capacity (ref queue.items)
+def capacity :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.capacity (ref queue.items)
 
 /// Whether the queue holds no elements.
 ///
@@ -196,8 +184,7 @@ fn capacity queue = Vec.capacity (ref queue.items)
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.empty()
 /// PriorityQueue.is_empty queue
 /// ```
-def is_empty :: ref PriorityQueue<'element, 'priority> -> bool
-fn is_empty queue = queue.count == 0
+def is_empty :: ref PriorityQueue<'element, 'priority> -> bool = \queue -> queue.count == 0
 
 /// Borrows the minimal `(element, priority)` pair without removing it, or `None` when empty.
 ///
@@ -209,13 +196,11 @@ fn is_empty queue = queue.count == 0
 /// | Maybe.Some (element, priority) -> $"{element}:{deref priority}"
 /// | Maybe.None -> "empty"
 /// ```
-def peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 'priority)>
-fn peek queue =
+def peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 'priority)> = \queue ->
     if queue.count == 0 then Maybe.None
     else Maybe.Some (ref queue.items[0].element, ref queue.items[0].priority)
 
-private def rec iter_from :: ref PriorityQueue<'element, 'priority> -> own i64 -> Seq<(ref 'element * ref 'priority)>
-fn rec iter_from queue index = Seq.defer (\() ->
+private def rec iter_from :: ref PriorityQueue<'element, 'priority> -> own i64 -> Seq<(ref 'element * ref 'priority)> = \queue index -> Seq.defer (\() ->
     if index < queue.count then (iter_from queue (index + 1), Maybe.Some (ref queue.items[index].element, ref queue.items[index].priority))
     else (Seq.empty(), Maybe.None))
 
@@ -229,8 +214,7 @@ fn rec iter_from queue index = Seq.defer (\() ->
 /// for (_element, priority) in PriorityQueue.iter queue do total = total + deref priority
 /// total
 /// ```
-def iter :: ref PriorityQueue<'element, 'priority> -> Seq<(ref 'element * ref 'priority)>
-fn iter queue = iter_from queue 0
+def iter :: ref PriorityQueue<'element, 'priority> -> Seq<(ref 'element * ref 'priority)> = \queue -> iter_from queue 0
 
 // ---- Updates ----
 
@@ -247,8 +231,7 @@ fn iter queue = iter_from queue 0
 /// | Maybe.Some (element, _) -> $"{element}"
 /// | Maybe.None -> ""
 /// ```
-def enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit
-fn enqueue_mut element priority queue =
+def enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit = \element priority queue ->
     let index = queue.count
     let entry = Entry { element: element, priority: priority }
     if index < Vec.length (ref queue.items) then
@@ -269,8 +252,7 @@ fn enqueue_mut element priority queue =
 /// | (_, Maybe.Some (_, priority)) -> priority
 /// | (_, Maybe.None) -> -1
 /// ```
-def enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>
-fn enqueue element priority queue =
+def enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
     let index = queue.count
     let entry = Entry { element: element, priority: priority }
     let mut items = Vec.truncate index queue.items
@@ -289,8 +271,7 @@ fn enqueue element priority queue =
 /// | (rest, Maybe.Some (element, priority)) -> $"{element} {priority}"
 /// | (_, Maybe.None) -> ""
 /// ```
-def dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>)
-fn dequeue queue =
+def dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \queue ->
     let count = queue.count
     if count == 0 then (queue, Maybe.None)
     else
@@ -321,8 +302,7 @@ fn dequeue queue =
 /// let second = match PriorityQueue.dequeue_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
-def dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)>
-fn dequeue_mut queue =
+def dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \queue ->
     let count = queue.count
     if count == 0 then Maybe.None
     else
@@ -349,8 +329,7 @@ fn dequeue_mut queue =
 ///     | Maybe.None -> ""
 /// | _ -> ""
 /// ```
-def dequeue_enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>)
-fn dequeue_enqueue element priority queue =
+def dequeue_enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \element priority queue ->
     let count = queue.count
     if count == 0 then (enqueue element priority queue, Maybe.None)
     else
@@ -385,8 +364,7 @@ fn dequeue_enqueue element priority queue =
 /// let second = match PriorityQueue.dequeue_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
-def dequeue_enqueue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)>
-fn dequeue_enqueue_mut element priority queue =
+def dequeue_enqueue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \element priority queue ->
     let count = queue.count
     if count == 0 then
         enqueue_mut element priority queue
@@ -413,8 +391,7 @@ fn dequeue_enqueue_mut element priority queue =
 ///     match PriorityQueue.enqueue_dequeue "big" 20 q1 with
 ///     | (_, (second, _)) -> $"{first} {second}"
 /// ```
-def enqueue_dequeue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * ('element * 'priority))
-fn enqueue_dequeue element priority queue =
+def enqueue_dequeue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * ('element * 'priority)) = \element priority queue ->
     if queue.count == 0 || !(priority_lt (ref queue.items[0].priority) (ref priority)) then
         (queue, (element, priority))
     else
@@ -434,8 +411,7 @@ fn enqueue_dequeue element priority queue =
 /// let second = match PriorityQueue.enqueue_dequeue_mut 3 20 (ref mut queue) with | (_, p) -> p
 /// $"{first} {second}"
 /// ```
-def enqueue_dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> ('element * 'priority)
-fn enqueue_dequeue_mut element priority queue =
+def enqueue_dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> ('element * 'priority) = \element priority queue ->
     let count = queue.count
     if count == 0 || !(priority_lt (ref queue.items[0].priority) (ref priority)) then
         (element, priority)
@@ -458,8 +434,7 @@ fn enqueue_dequeue_mut element priority queue =
 /// let queue = PriorityQueue.with_capacity 16 |> PriorityQueue.enqueue "a" 1 |> PriorityQueue.clear
 /// $"{PriorityQueue.length queue} {PriorityQueue.capacity queue >= 16}"
 /// ```
-def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>
-fn clear queue = PriorityQueue { items: Vec.clear queue.items, count: 0 }
+def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue -> PriorityQueue { items: Vec.clear queue.items, count: 0 }
 
 /// Drops every element in place.
 ///
@@ -472,8 +447,7 @@ fn clear queue = PriorityQueue { items: Vec.clear queue.items, count: 0 }
 /// PriorityQueue.clear_mut (ref mut queue)
 /// PriorityQueue.length (ref queue)
 /// ```
-def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit
-fn clear_mut queue =
+def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
     queue.items = Vec.empty()
     queue.count = 0
 
@@ -486,8 +460,7 @@ fn clear_mut queue =
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.empty() |> PriorityQueue.ensure_capacity 32
 /// PriorityQueue.capacity queue >= 32
 /// ```
-def ensure_capacity :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>
-fn ensure_capacity capacity queue =
+def ensure_capacity :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \capacity queue ->
     let compact = Vec.truncate queue.count queue.items
     PriorityQueue { items: Vec.ensure_capacity capacity compact, count: queue.count }
 
@@ -501,8 +474,7 @@ fn ensure_capacity capacity queue =
 /// PriorityQueue.ensure_capacity_mut 32 (ref mut queue)
 /// PriorityQueue.capacity (ref queue) >= 32
 /// ```
-def ensure_capacity_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut PriorityQueue<'element, 'priority> -> unit
-fn ensure_capacity_mut capacity queue =
+def ensure_capacity_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut PriorityQueue<'element, 'priority> -> unit = \capacity queue ->
     assert (capacity >= 0)
     let current = Vec.capacity (ref queue.items)
     if current < capacity then
@@ -522,7 +494,6 @@ fn ensure_capacity_mut capacity queue =
 /// let queue = PriorityQueue.with_capacity 32 |> PriorityQueue.enqueue 1 2 |> PriorityQueue.enqueue 2 1 |> PriorityQueue.trim_excess
 /// PriorityQueue.capacity queue
 /// ```
-def trim_excess :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>
-fn trim_excess queue =
+def trim_excess :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue ->
     let compact = Vec.truncate queue.count queue.items
     PriorityQueue { items: Vec.trim_excess compact, count: queue.count }

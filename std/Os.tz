@@ -11,18 +11,17 @@ record Error { kind: ErrorKind, code: i32 }
 /// let local = Os.Error { kind: Os.InvalidEncoding, code: 0i32 }
 /// Os.message missing + "; " + Os.message local
 /// ```
-def message :: ref Error -> string
-fn message error =
-	let kind =
-		match error.kind with
-		| NotFound -> "not found"
-		| PermissionDenied -> "permission denied"
-		| AlreadyExists -> "already exists"
-		| InvalidInput -> "invalid input"
-		| InvalidEncoding -> "invalid encoding"
-		| Interrupted -> "interrupted"
-		| Other -> "other"
-	if error.code == 0i32 then kind else kind + " (os error " + to_string error.code + ")"
+def message :: ref Error -> string = \error ->
+    let kind =
+        match error.kind with
+        | NotFound -> "not found"
+        | PermissionDenied -> "permission denied"
+        | AlreadyExists -> "already exists"
+        | InvalidInput -> "invalid input"
+        | InvalidEncoding -> "invalid encoding"
+        | Interrupted -> "interrupted"
+        | Other -> "other"
+    if error.code == 0i32 then kind else kind + " (os error " + to_string error.code + ")"
 
 /// Encodes a path, name, or text for the system; a lone surrogate is `InvalidEncoding`.
 ///
@@ -31,10 +30,9 @@ fn message error =
 /// | Result.Ok text -> Utf8String.to_bytes text
 /// | Result.Error _ -> []
 /// ```
-def encode :: ref string -> Result<utf8string, Error>
-fn encode text =
-	if String.is_well_formed text then Result.Ok (Utf8String.from_string text)
-	else Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
+def encode :: ref string -> Result<utf8string, Error> = \text ->
+    if String.is_well_formed text then Result.Ok (Utf8String.from_string text)
+    else Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
 
 /// Decodes a status the runtime returned: `(kind <<< 32) | code`, with kind 1 to 7 in declaration order.
 ///
@@ -42,18 +40,17 @@ fn encode text =
 /// let error = Os.error_of_status ((3i64 <<< 32) | 17i64)
 /// Os.message error
 /// ```
-def error_of_status :: own i64 -> Error
-fn error_of_status status =
-	let kind =
-		match status >>> 32 with
-		| 1 -> NotFound
-		| 2 -> PermissionDenied
-		| 3 -> AlreadyExists
-		| 4 -> InvalidInput
-		| 5 -> InvalidEncoding
-		| 6 -> Interrupted
-		| _ -> Other
-	Error { kind: kind, code: status as i32 }
+def error_of_status :: own i64 -> Error = \status ->
+    let kind =
+        match status >>> 32 with
+        | 1 -> NotFound
+        | 2 -> PermissionDenied
+        | 3 -> AlreadyExists
+        | 4 -> InvalidInput
+        | 5 -> InvalidEncoding
+        | 6 -> Interrupted
+        | _ -> Other
+    Error { kind: kind, code: status as i32 }
 
 /// Splits names that each end with a NUL byte, as `Dir.list` and `Env.args` receive them.
 /// Any name that is not UTF-8 makes the whole call `InvalidEncoding`.
@@ -64,26 +61,25 @@ fn error_of_status status =
 /// | Result.Ok names -> names
 /// | Result.Error _ -> []
 /// ```
-def split_names :: ref [ubyte] -> Result<[string], Error>
-fn split_names bytes =
-	let mut count = 0
-	let mut index = 0
-	while index < bytes.length do
-		if bytes[index] == 0ubyte then count = count + 1
-		index = index + 1
-	let mut names: Vec<string> = Vec.with_capacity count
-	let mut start = 0
-	let mut failed = false
-	index = 0
-	while index < bytes.length && !failed do
-		if bytes[index] == 0ubyte then
-			match String.__try_from_utf8_slice (ref bytes[start ..< index]) with
-			| Maybe.Some text -> names = Vec.push_owned text names
-			| Maybe.None -> failed = true
-			start = index + 1
-		index = index + 1
-	if failed then Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
-	else Result.Ok (Vec.to_array names)
+def split_names :: ref [ubyte] -> Result<[string], Error> = \bytes ->
+    let mut count = 0
+    let mut index = 0
+    while index < bytes.length do
+        if bytes[index] == 0ubyte then count = count + 1
+        index = index + 1
+    let mut names: Vec<string> = Vec.with_capacity count
+    let mut start = 0
+    let mut failed = false
+    index = 0
+    while index < bytes.length && !failed do
+        if bytes[index] == 0ubyte then
+            match String.__try_from_utf8_slice (ref bytes[start ..< index]) with
+            | Maybe.Some text -> names = Vec.push_owned text names
+            | Maybe.None -> failed = true
+            start = index + 1
+        index = index + 1
+    if failed then Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
+    else Result.Ok (Vec.to_array names)
 
 /// Decodes the bytes a system call returned as UTF-8 text. Invalid UTF-8 is `InvalidEncoding`.
 ///
@@ -92,11 +88,10 @@ fn split_names bytes =
 /// | Result.Ok text -> text
 /// | Result.Error error -> Os.message error
 /// ```
-def decode :: own [ubyte] -> Result<string, Error>
-fn decode bytes =
-	match String.__try_from_utf8_slice (ref bytes) with
-	| Maybe.Some text -> Result.Ok text
-	| Maybe.None -> Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
+def decode :: own [ubyte] -> Result<string, Error> = \bytes ->
+    match String.__try_from_utf8_slice (ref bytes) with
+    | Maybe.Some text -> Result.Ok text
+    | Maybe.None -> Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
 
 /// Reads eight little-endian bytes at `offset` as a number, as the runtime lays out sizes, times, and codes.
 ///
@@ -104,11 +99,10 @@ fn decode bytes =
 /// let bytes = [0ubyte, 0ubyte, 1ubyte, 2ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
 /// Os.decode_i64 2 bytes
 /// ```
-def decode_i64 :: own i64 -> ref [ubyte] -> i64
-fn decode_i64 offset bytes =
-	let mut value = 0i64u
-	let mut index = 7
-	while index >= 0 do
-		value = (value <<< 8) | (bytes[offset + index] as i64u)
-		index = index - 1
-	value as i64
+def decode_i64 :: own i64 -> ref [ubyte] -> i64 = \offset bytes ->
+    let mut value = 0i64u
+    let mut index = 7
+    while index >= 0 do
+        value = (value <<< 8) | (bytes[offset + index] as i64u)
+        index = index - 1
+    value as i64

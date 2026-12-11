@@ -11,8 +11,7 @@ record ExternAddr { raw: i64 } deriving (Eq, Ord, Hash)
 /// let ok = match ExternAddr.of_i64 4096 with | Maybe.Some a -> ExternAddr.to_i64 a | Maybe.None -> -1
 /// $"{zero} {ok}"
 /// ```
-pure def of_i64 :: i64 -> Maybe<ExternAddr>
-fn of_i64 raw =
+pure def of_i64 :: i64 -> Maybe<ExternAddr> = \raw ->
     if raw == 0 then
         Maybe.None
     else
@@ -27,8 +26,7 @@ fn of_i64 raw =
 /// let ok = match ExternAddr.of_i64u 8192i64u with | Maybe.Some a -> ExternAddr.to_i64u a | Maybe.None -> 0i64u
 /// $"{zero} {ok}"
 /// ```
-pure def of_i64u :: i64u -> Maybe<ExternAddr>
-fn of_i64u raw =
+pure def of_i64u :: i64u -> Maybe<ExternAddr> = \raw ->
     if raw == 0i64u then
         Maybe.None
     else
@@ -43,8 +41,7 @@ fn of_i64u raw =
 /// | Maybe.Some addr -> ExternAddr.to_i64 addr
 /// | Maybe.None -> 0
 /// ```
-pure def to_i64 :: ExternAddr -> i64
-fn to_i64 addr = addr.raw
+pure def to_i64 :: ExternAddr -> i64 = \addr -> addr.raw
 
 /// Returns the underlying non-zero unsigned 64-bit address.
 ///
@@ -55,8 +52,7 @@ fn to_i64 addr = addr.raw
 /// | Maybe.Some addr -> ExternAddr.to_i64u addr
 /// | Maybe.None -> 0i64u
 /// ```
-pure def to_i64u :: ExternAddr -> i64u
-fn to_i64u addr = addr.raw as i64u
+pure def to_i64u :: ExternAddr -> i64u = \addr -> addr.raw as i64u
 
 /// Advances `addr` by `delta` bytes in unsigned 64-bit address space, returning `None` on overflow,
 /// underflow, or if the resulting address would be `0`.
@@ -69,8 +65,7 @@ fn to_i64u addr = addr.raw as i64u
 /// let to_zero = match ExternAddr.offset (-4096) base with | Maybe.Some _ -> 1 | Maybe.None -> 0
 /// $"{plus16} {to_zero}"
 /// ```
-pure def offset :: i64 -> ExternAddr -> Maybe<ExternAddr>
-fn offset delta addr =
+pure def offset :: i64 -> ExternAddr -> Maybe<ExternAddr> = \delta addr ->
     let base = addr.raw as i64u
     if delta >= 0 then
         let step = delta as i64u

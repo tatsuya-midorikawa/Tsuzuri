@@ -24,89 +24,77 @@ union Resolved =
 /// ```tsuzuri run=true
 /// Slice.all() == Slice.Axis.All
 /// ```
-pure def all :: Axis
-fn all = Axis.All
+pure def all :: Axis = Axis.All
 
 /// Selects a single position `index` (negative counts from the end) and removes the axis.
 ///
 /// ```tsuzuri run=true
 /// Slice.at (-1) == Slice.Axis.At (-1)
 /// ```
-pure def at :: own i64 -> Axis
-fn at index = Axis.At index
+pure def at :: own i64 -> Axis = \index -> Axis.At index
 
 /// Selects the half-open interval `[start, stop)` with step 1.
 ///
 /// ```tsuzuri run=true
 /// Slice.range 1 4 == Slice.Axis.Range (1, 4)
 /// ```
-pure def range :: own i64 -> own i64 -> Axis
-fn range start stop = Axis.Range (start, stop)
+pure def range :: own i64 -> own i64 -> Axis = \start stop -> Axis.Range (start, stop)
 
 /// Selects from `start` through the end of the axis with step 1.
 ///
 /// ```tsuzuri run=true
 /// Slice.from 2 == Slice.Axis.From 2
 /// ```
-pure def from :: own i64 -> Axis
-fn from start = Axis.From start
+pure def from :: own i64 -> Axis = \start -> Axis.From start
 
 /// Selects from the start of the axis up to (excluding) `stop` with step 1.
 ///
 /// ```tsuzuri run=true
 /// Slice.until 3 == Slice.Axis.To 3
 /// ```
-pure def until :: own i64 -> Axis
-fn until stop = Axis.To stop
+pure def until :: own i64 -> Axis = \stop -> Axis.To stop
 
 /// Selects positions from `start` to `stop` (exclusive) by `step`; `step == 0` traps on resolve.
 ///
 /// ```tsuzuri run=true
 /// Slice.step 1 7 2 == Slice.Axis.Step (Maybe.Some 1, Maybe.Some 7, 2)
 /// ```
-pure def step :: own i64 -> own i64 -> own i64 -> Axis
-fn step start stop stride = Axis.Step (Maybe.Some start, Maybe.Some stop, stride)
+pure def step :: own i64 -> own i64 -> own i64 -> Axis = \start stop stride -> Axis.Step (Maybe.Some start, Maybe.Some stop, stride)
 
 /// Selects the whole axis stepping by `stride` (negative reverses the axis).
 ///
 /// ```tsuzuri run=true
 /// Slice.every 2 == Slice.Axis.Step (Maybe.None, Maybe.None, 2)
 /// ```
-pure def every :: own i64 -> Axis
-fn every stride = Axis.Step (Maybe.None, Maybe.None, stride)
+pure def every :: own i64 -> Axis = \stride -> Axis.Step (Maybe.None, Maybe.None, stride)
 
 /// Reverses the whole axis (`step = -1`).
 ///
 /// ```tsuzuri run=true
 /// Slice.rev() == Slice.Axis.Step (Maybe.None, Maybe.None, -1)
 /// ```
-pure def rev :: Axis
-fn rev = Axis.Step (Maybe.None, Maybe.None, -1)
+pure def rev :: Axis = Axis.Step (Maybe.None, Maybe.None, -1)
 
 /// Inserts a new length-1 axis without consuming an input axis.
 ///
 /// ```tsuzuri run=true
 /// Slice.new_axis() == Slice.Axis.NewAxis
 /// ```
-pure def new_axis :: Axis
-fn new_axis = Axis.NewAxis
+pure def new_axis :: Axis = Axis.NewAxis
 
-private pure def clamp_pos :: own i64 -> own i64 -> i64
-fn clamp_pos index len =
+private pure def clamp_pos :: own i64 -> own i64 -> i64 = \index len ->
     let norm = if index < 0 then len + index else index
     if norm < 0 then 0
     elif norm > len then len
     else norm
 
-private pure def clamp_neg :: own i64 -> own i64 -> i64
-fn clamp_neg index len =
+private pure def clamp_neg :: own i64 -> own i64 -> i64 = \index len ->
     let norm = if index < 0 then len + index else index
-    if norm < (-1) then (-1)
+    if norm < (- 1) then (- 1)
     elif norm >= len then len - 1
     else norm
 
-private pure def resolve_step :: own i64 -> Maybe<i64> -> Maybe<i64> -> own i64 -> Resolved
-fn resolve_step len start_opt stop_opt stride =
+private pure def resolve_step :: own i64 -> Maybe<i64> -> Maybe<i64> -> own i64 -> Resolved = \len start_opt stop_opt stride ->
     assert (len >= 0 && stride != 0)
     if stride > 0 then
         let start =
@@ -131,7 +119,7 @@ fn resolve_step len start_opt stop_opt stride =
         let stop =
             match stop_opt with
             | Maybe.Some e -> clamp_neg e len
-            | Maybe.None -> (-1)
+            | Maybe.None -> (- 1)
         if start <= stop then Resolved.Slice (0, 0, stride)
         else
             let dist = (start as i64u) - (stop as i64u)
@@ -145,8 +133,7 @@ fn resolve_step len start_opt stop_opt stride =
 /// ```tsuzuri run=true
 /// Slice.resolve 5 (Slice.rev()) == Slice.Resolved.Slice (4, 5, -1)
 /// ```
-pure def resolve :: own i64 -> ref Axis -> Resolved
-fn resolve len axis =
+pure def resolve :: own i64 -> ref Axis -> Resolved = \len axis ->
     assert (len >= 0)
     match axis with
     | Axis.All -> Resolved.Slice (0, len, 1)
@@ -191,11 +178,9 @@ union Sel =
 /// ```tsuzuri run=true
 /// Slice.rest() == Slice.Sel.Rest
 /// ```
-pure def rest :: Sel
-fn rest = Sel.Rest
+pure def rest :: Sel = Sel.Rest
 
-private pure def pos_128 :: own i64 -> ref Pos -> i128
-fn pos_128 len pos =
+private pure def pos_128 :: own i64 -> ref Pos -> i128 = \len pos ->
     match pos with
     | Pos.Front i -> i as i128
     | Pos.Back k -> (len as i128) - 1i128 - (k as i128)
@@ -208,8 +193,7 @@ fn pos_128 len pos =
 /// let sel = Slice.Sel.Span (Slice.Bound.Included (Slice.Pos.Front 1), Slice.Bound.Included (Slice.Pos.Back 1), 1)
 /// Slice.resolve_sel 5 (ref sel) == Slice.Resolved.Slice (1, 3, 1)
 /// ```
-pure def resolve_sel :: own i64 -> ref Sel -> Resolved
-fn resolve_sel len sel =
+pure def resolve_sel :: own i64 -> ref Sel -> Resolved = \len sel ->
     assert (len >= 0)
     let len128 = len as i128
     match sel with

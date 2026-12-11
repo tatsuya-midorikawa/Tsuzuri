@@ -68,27 +68,23 @@ record SvdOptions { full_matrices: bool } deriving (Eq)
 // Internal shape, stride & epsilon helpers
 // ============================================================================
 
-private def prod_shape :: ref [i64] -> i64
-fn prod_shape shape =
+private def prod_shape :: ref [i64] -> i64 = \shape ->
     let mut p = 1
     for d in shape do p = p * d
     p
 
-private def row_major_strides :: ref [i64] -> [i64]
-fn row_major_strides shape =
+private def row_major_strides :: ref [i64] -> [i64] = \shape ->
     let r = shape.length
     new [i64](r, \ax ->
         let mut s = 1
         for k in (ax + 1) ..< r do s = s * shape[k]
         s)
 
-private def normalize_axis_checked :: own i64 -> own i64 -> Maybe<i64>
-fn normalize_axis_checked axis rank =
+private def normalize_axis_checked :: own i64 -> own i64 -> Maybe<i64> = \axis rank ->
     let norm = if axis < 0 then rank + axis else axis
     if norm >= 0 && norm < rank then Maybe.Some norm else Maybe.None
 
-private def machine_eps :: Elementary<'a> => unit -> 'a
-fn machine_eps _unit =
+private def machine_eps :: Elementary<'a> => unit -> 'a = \_unit ->
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
     let mut eps = one
@@ -103,8 +99,7 @@ fn machine_eps _unit =
 
 // Deterministic i-k-j 2-D matrix product on strided 2-D views (`[m, k] x [k, n] -> [m * n]`),
 // preserving ascending k = 0 ..< K evaluation order with separate mul and add rounding.
-private def gemm_2d_raw :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a]
-fn gemm_2d_raw zero_val add_fn mul_fn a_view b_view =
+private def gemm_2d_raw :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a] = \zero_val add_fn mul_fn a_view b_view ->
     let a_sh = Tensor.shape a_view
     let b_sh = Tensor.shape b_view
     let m = a_sh[0]
@@ -136,8 +131,7 @@ fn gemm_2d_raw zero_val add_fn mul_fn a_view b_view =
                     Array.write (row_out + j) (add_fn cur prod) (ref mut out)
         out
 
-private def broadcast_batch_strides :: ref [i64] -> ref [i64] -> ref [i64] -> [i64]
-fn broadcast_batch_strides orig_batch orig_strides target_batch =
+private def broadcast_batch_strides :: ref [i64] -> ref [i64] -> ref [i64] -> [i64] = \orig_batch orig_strides target_batch ->
     let orig_r = orig_batch.length
     let tgt_r = target_batch.length
     let pad = tgt_r - orig_r
@@ -147,8 +141,7 @@ fn broadcast_batch_strides orig_batch orig_strides target_batch =
             let od = d - pad
             if orig_batch[od] == target_batch[d] then orig_strides[od] else 0)
 
-private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn rec matmul_generic zero_val add_fn mul_fn left right =
+private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \zero_val add_fn mul_fn left right ->
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
     let lr = l_sh.length
@@ -257,8 +250,7 @@ fn rec matmul_generic zero_val add_fn mul_fn left right =
 // NC13 Phase 3: cache-tiled, panel-packed, 4-row register-blocked 2-D GEMM for `Numeric<'a>`
 // views (`[m, k] x [k, n] -> out[0 ..< m * n]`), strictly preserving k = 0 ..< K evaluation order.
 @cpu ["avx2", "avx512"]
-private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> own i64 -> own i64 -> ref mut ['a..] -> unit
-fn gemm_2d_numeric_rows a_view b_view first rows out =
+private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> own i64 -> own i64 -> ref mut ['a..] -> unit = \a_view b_view first rows out ->
     let a_sh = Tensor.shape a_view
     let b_sh = Tensor.shape b_view
     let k_len = a_sh[1]
@@ -367,8 +359,7 @@ fn gemm_2d_numeric_rows a_view b_view first rows out =
                 kc = kc + kb
             jc = jc + jb
 
-private def gemm_2d_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a]
-fn gemm_2d_numeric a_view b_view =
+private def gemm_2d_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a] = \a_view b_view ->
     let a_sh = Tensor.shape a_view
     let b_sh = Tensor.shape b_view
     let m = a_sh[0]
@@ -381,13 +372,11 @@ fn gemm_2d_numeric a_view b_view =
         gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
         out
 
-private def gemm_rows_per_chunk :: own i64 -> own i64 -> i64
-fn gemm_rows_per_chunk inner cols =
+private def gemm_rows_per_chunk :: own i64 -> own i64 -> i64 = \inner cols ->
     let rows = 4194304 / (inner * cols)
     if rows < 16 then 16 else (rows / 4) * 4
 
-private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a]
-fn gemm_2d_numeric_parallel a_view b_view =
+private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a] = \a_view b_view ->
     let a_sh = Tensor.shape a_view
     let b_sh = Tensor.shape b_view
     let m = a_sh[0]
@@ -407,8 +396,7 @@ fn gemm_2d_numeric_parallel a_view b_view =
                 | (av, bv, cols) -> gemm_2d_numeric_rows av bv (start / cols) (chunk.length / cols) chunk) (ref mut out)
         out
 
-private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn rec matmul_numeric left right =
+private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     let zero_val: 'a = 0i64 as 'a
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
@@ -536,8 +524,7 @@ fn rec matmul_numeric left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def matmul :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn matmul left right = matmul_numeric left right
+def matmul :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right -> matmul_numeric left right
 
 /// Multi-threaded batched matrix / vector product with shape-determined row chunks and zero input
 /// copies; returns the exact same bits as `Linalg.matmul` for any thread count.
@@ -551,8 +538,7 @@ fn matmul left right = matmul_numeric left right
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def matmul_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn matmul_parallel left right =
+def matmul_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
     if l_sh.length == 2 && r_sh.length == 2 then
@@ -574,8 +560,7 @@ fn matmul_parallel left right =
 /// let fv = Tensor.freeze (ref dst)
 /// Tensor.to_array (Tensor.to_tensor (ref fv))
 /// ```
-def matmul_into :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref mut Tensor.Mut<'a> -> Result<unit, Error>
-fn matmul_into left right out =
+def matmul_into :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref mut Tensor.Mut<'a> -> Result<unit, Error> = \left right out ->
     match matmul left right with
     | Result.Error e -> Result.Error e
     | Result.Ok prod_t ->
@@ -600,8 +585,7 @@ fn matmul_into left right out =
 /// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
 /// | Result.Error _ -> ""
 /// ```
-def matmul_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error>
-fn matmul_complex left right =
+def matmul_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \left right ->
     let z0: Complex<'a> = Complex.zero ()
     matmul_generic z0 (\x y -> Complex.add (ref x) (ref y)) (\x y -> Complex.mul (ref x) (ref y)) left right
 
@@ -617,8 +601,7 @@ fn matmul_complex left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def dot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn dot left right =
+def dot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     let lr = Tensor.rank left
     let rr = Tensor.rank right
     if lr == 0 then
@@ -642,8 +625,7 @@ fn dot left right =
 /// | Result.Ok v -> v
 /// | Result.Error _ -> 0
 /// ```
-def vdot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<'a, Error>
-fn vdot left right =
+def vdot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<'a, Error> = \left right ->
     if Tensor.count left != Tensor.count right then
         Result.Error (Error.ShapeMismatch (Array.copy (Tensor.shape left), Array.copy (Tensor.shape right)))
     else
@@ -667,8 +649,7 @@ fn vdot left right =
 /// | Result.Ok z -> $"{z}"
 /// | Result.Error _ -> ""
 /// ```
-def vdot_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Complex<'a>, Error>
-fn vdot_complex left right =
+def vdot_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Complex<'a>, Error> = \left right ->
     if Tensor.count left != Tensor.count right then
         Result.Error (Error.ShapeMismatch (Array.copy (Tensor.shape left), Array.copy (Tensor.shape right)))
     else
@@ -694,8 +675,7 @@ fn vdot_complex left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def inner :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn inner left right =
+def inner :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     let lr = Tensor.rank left
     let rr = Tensor.rank right
     if lr == 0 || rr == 0 then dot left right
@@ -710,8 +690,7 @@ fn inner left right =
 /// let vb = Tensor.view (ref b)
 /// Tensor.to_array (Linalg.outer (ref va) (ref vb))
 /// ```
-def outer :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<'a>
-fn outer left right =
+def outer :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<'a> = \left right ->
     let lp = Tensor.to_tensor left
     let rp = Tensor.to_tensor right
     let la = Tensor.as_array (ref lp)
@@ -732,8 +711,7 @@ fn outer left right =
 /// let vc = Tensor.view (ref c)
 /// Tensor.count (ref vc)
 /// ```
-def outer_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Tensor<Complex<'a>>
-fn outer_complex left right =
+def outer_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Tensor<Complex<'a>> = \left right ->
     let lp = Tensor.to_tensor left
     let rp = Tensor.to_tensor right
     let la = Tensor.as_array (ref lp)
@@ -752,8 +730,7 @@ fn outer_complex left right =
 /// let vb = Tensor.view (ref b)
 /// Tensor.to_array (Linalg.kron (ref va) (ref vb))
 /// ```
-def kron :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<'a>
-fn kron left right =
+def kron :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<'a> = \left right ->
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
     let rank = if l_sh.length >= r_sh.length then l_sh.length else r_sh.length
@@ -800,8 +777,7 @@ fn kron left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn cross axis left right =
+def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axis left right ->
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
     if l_sh != r_sh then Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
@@ -864,8 +840,7 @@ fn cross axis left right =
 /// | Result.Ok dv -> Tensor.to_array (Tensor.to_tensor (ref dv))
 /// | Result.Error _ -> []
 /// ```
-def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor.View<'a>, Error>
-fn diagonal_view offset axis1 axis2 view =
+def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor.View<'a>, Error> = \offset axis1 axis2 view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -907,8 +882,7 @@ fn diagonal_view offset axis1 axis2 view =
 /// | Result.Ok d -> Tensor.to_array d
 /// | Result.Error _ -> []
 /// ```
-def diagonal :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn diagonal offset axis1 axis2 view =
+def diagonal :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \offset axis1 axis2 view ->
     match diagonal_view offset axis1 axis2 view with
     | Result.Ok dv -> Result.Ok (Tensor.to_tensor (ref dv))
     | Result.Error e -> Result.Error e
@@ -922,14 +896,12 @@ fn diagonal offset axis1 axis2 view =
 /// | Result.Ok tr -> Tensor.to_array tr
 /// | Result.Error _ -> []
 /// ```
-def trace :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn trace offset axis1 axis2 view =
+def trace :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \offset axis1 axis2 view ->
     match diagonal_view offset axis1 axis2 view with
-    | Result.Ok dv -> Result.Ok (Tensor.sum_axis (-1) (ref dv))
+    | Result.Ok dv -> Result.Ok (Tensor.sum_axis (- 1) (ref dv))
     | Result.Error e -> Result.Error e
 
-private def normalize_contract_axes :: ref [i64] -> own i64 -> Maybe<[i64]>
-fn normalize_contract_axes raw rank =
+private def normalize_contract_axes :: ref [i64] -> own i64 -> Maybe<[i64]> = \raw rank ->
     let k = raw.length
     let mut out = new [i64](k, \_ -> 0)
     let mut ok = true
@@ -942,8 +914,7 @@ fn normalize_contract_axes raw rank =
             Array.write i ax (ref mut out)
     if ok then Maybe.Some out else Maybe.None
 
-private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn tensordot_generic zero_val add_fn mul_fn axes left right =
+private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \zero_val add_fn mul_fn axes left right ->
     let (raw_a, raw_b) = axes
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
@@ -998,7 +969,7 @@ fn tensordot_generic zero_val add_fn mul_fn axes left right =
                 let out_shape = new [i64](free_a_len + free_b_len, \i ->
                     if i < free_a_len then l_sh[free_a[i]] else r_sh[free_b[i - free_a_len]])
                 Result.Ok (Tensor.of_array out_shape out_flat)
-        | _ -> Result.Error (Error.InvalidRank (-1))
+        | _ -> Result.Error (Error.InvalidRank (- 1))
 
 /// Tensor contraction over paired axes `(axes_left, axes_right)` (`np.tensordot`).
 ///
@@ -1011,8 +982,7 @@ fn tensordot_generic zero_val add_fn mul_fn axes left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def tensordot :: Numeric<'a> => own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn tensordot axes left right = tensordot_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) axes left right
+def tensordot :: Numeric<'a> => own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axes left right -> tensordot_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) axes left right
 
 /// Complex tensor contraction over paired axes `(axes_left, axes_right)` (`np.tensordot`).
 ///
@@ -1025,8 +995,7 @@ fn tensordot axes left right = tensordot_generic (0i64 as 'a) (\x y -> x + y) (\
 /// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
 /// | Result.Error _ -> ""
 /// ```
-def tensordot_complex :: (Float<'a>, Neg<'a>) => own ([i64] * [i64]) -> ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error>
-fn tensordot_complex axes left right =
+def tensordot_complex :: (Float<'a>, Neg<'a>) => own ([i64] * [i64]) -> ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axes left right ->
     let z0: Complex<'a> = Complex.zero ()
     tensordot_generic z0 (\x y -> Complex.add (ref x) (ref y)) (\x y -> Complex.mul (ref x) (ref y)) axes left right
 
@@ -1040,8 +1009,7 @@ private record ParsedSubscript {
 }
 
 // Parses one term such as `bhqd` or `...ij`, returning `-1` at the position of `...` (at most once).
-private def parse_einsum_term :: ref string -> Maybe<[i64]>
-fn parse_einsum_term term =
+private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
     let cs = String.chars term
     let n = cs.length
     let mut labels = Vec.with_capacity n
@@ -1055,7 +1023,7 @@ fn parse_einsum_term term =
         elif c == '.' then
             if !has_ell && i + 2 < n && cs[i + 1] == '.' && cs[i + 2] == '.' then
                 has_ell = true
-                labels = Vec.push_owned (-1) labels
+                labels = Vec.push_owned (- 1) labels
                 i = i + 3
             else
                 ok = false
@@ -1066,35 +1034,32 @@ fn parse_einsum_term term =
             ok = false
     if ok then Maybe.Some (Vec.to_array labels) else Maybe.None
 
-private def expand_ellipsis :: ref [i64] -> own i64 -> [i64]
-fn expand_ellipsis raw ell_rank =
+private def expand_ellipsis :: ref [i64] -> own i64 -> [i64] = \raw ell_rank ->
     let mut has_ell = false
     for x in raw do
-        if x == (-1) then has_ell = true
+        if x == (- 1) then has_ell = true
     if !has_ell then Array.copy raw
     else
         let out_len = raw.length - 1 + ell_rank
         let mut out = new [i64](out_len, \_ -> 0)
         let mut pos = 0
         for x in raw do
-            if x == (-1) then
+            if x == (- 1) then
                 for b in 0i64 ..< ell_rank do
-                    Array.write pos ((-1000) + b) (ref mut out)
+                    Array.write pos ((- 1000) + b) (ref mut out)
                     pos = pos + 1
             else
                 Array.write pos x (ref mut out)
                 pos = pos + 1
         out
 
-private def lookup_label_size :: ref [i64] -> ref [i64] -> own i64 -> i64
-fn lookup_label_size labels sizes lbl =
+private def lookup_label_size :: ref [i64] -> ref [i64] -> own i64 -> i64 = \labels sizes lbl ->
     let mut res = -1
     for i in 0i64 ..< labels.length do
         if labels[i] == lbl then res = sizes[i]
     res
 
-private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript, Error>
-fn parse_einsum spec shapes =
+private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript, Error> = \spec shapes ->
     let arrow_parts = String.split "->" spec
     if arrow_parts.length > 2 then Result.Error (Error.InvalidEinsum (String.trim spec))
     else
@@ -1119,14 +1084,14 @@ fn parse_einsum spec shapes =
                     let sh = ref shapes[i]
                     let mut has_ell = false
                     for x in rt do
-                        if x == (-1) then has_ell = true
+                        if x == (- 1) then has_ell = true
                     if has_ell then
                         let named = rt.length - 1
                         if sh.length < named then ok = false
                         else
                             let mut ell_pos = 0
                             for k in 0i64 ..< rt.length do
-                                if rt[k] == (-1) then ell_pos = k
+                                if rt[k] == (- 1) then ell_pos = k
                             let ell_len = sh.length - named
                             ell_shapes = Vec.push_owned (Array.sub ell_pos ell_len sh) ell_shapes
                     else
@@ -1147,7 +1112,7 @@ fn parse_einsum spec shapes =
                         let mut dim_labels = Vec.with_capacity 16
                         let mut dim_sizes = Vec.with_capacity 16
                         for b in 0i64 ..< ell_rank do
-                            dim_labels = Vec.push_owned ((-1000) + b) dim_labels
+                            dim_labels = Vec.push_owned ((- 1000) + b) dim_labels
                             dim_sizes = Vec.push_owned bcast_ell[b] dim_sizes
                         for op in 0i64 ..< n_ops do
                             let term = ref inputs[op]
@@ -1173,7 +1138,7 @@ fn parse_einsum spec shapes =
                             | Maybe.Some raw_out ->
                                 let mut raw_has_ell = false
                                 for x in ref raw_out do
-                                    if x == (-1) then raw_has_ell = true
+                                    if x == (- 1) then raw_has_ell = true
                                 if ell_arr.length > 0 && !raw_has_ell && ell_rank > 0 then
                                     // Explicit output without `...` sums over ellipsis batch axes (`...ij->ij`).
                                     ()
@@ -1200,19 +1165,17 @@ fn parse_einsum spec shapes =
                                     named_unique = Vec.push_owned dl_arr[idx] named_unique
                             let named_arr = Vec.to_array named_unique
                             let sorted_named = Array.sort (ref named_arr)
-                            let ell_out: [i64] = if ell_arr.length > 0 then new [i64](ell_rank, \b -> (-1000) + b) else []
+                            let ell_out: [i64] = if ell_arr.length > 0 then new [i64](ell_rank, \b -> (- 1000) + b) else []
                             let out_labels = Array.append (ref ell_out) (ref sorted_named)
                             Result.Ok (ParsedSubscript { inputs: inputs, output: out_labels, dim_labels: dl_arr, dim_sizes: ds_arr })
 
-private def label_present_in :: own i64 -> ref [i64] -> bool
-fn label_present_in lbl arr =
+private def label_present_in :: own i64 -> ref [i64] -> bool = \lbl arr ->
     let mut found = false
     for x in arr do
         if x == lbl then found = true
     found
 
-private def label_needed_outside_pair :: own i64 -> own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> bool
-fn label_needed_outside_pair lbl i_op j_op terms final_out =
+private def label_needed_outside_pair :: own i64 -> own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> bool = \lbl i_op j_op terms final_out ->
     if label_present_in lbl final_out then true
     else
         let mut needed = false
@@ -1221,8 +1184,7 @@ fn label_needed_outside_pair lbl i_op j_op terms final_out =
                 needed = true
         needed
 
-private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> [i64]
-fn pair_result_labels i_op j_op terms final_out =
+private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> [i64] = \i_op j_op terms final_out ->
     let mut res = Vec.with_capacity (terms[i_op].length + terms[j_op].length)
     for lbl in ref terms[i_op] do
         if !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
@@ -1240,8 +1202,7 @@ fn pair_result_labels i_op j_op terms final_out =
 /// | Result.Ok path -> path
 /// | Result.Error _ -> []
 /// ```
-def einsum_path :: ref string -> ref [[i64]] -> Result<[(i64 * i64)], Error>
-fn einsum_path spec shapes =
+def einsum_path :: ref string -> ref [[i64]] -> Result<[(i64 * i64)], Error> = \spec shapes ->
     match parse_einsum spec shapes with
     | Result.Error e -> Result.Error e
     | Result.Ok parsed ->
@@ -1280,8 +1241,7 @@ fn einsum_path spec shapes =
 
 // Simplifies a single operand `(tensor, labels)` to target `keep_labels` (extracting repeated-label diagonals,
 // summing unkept axes, broadcasting extent-1 ellipsis axes if needed, and permuting to `keep_labels`).
-private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> (Tensor<'a> * [i64])
-fn simplify_single_operand zero_val add_fn dim_labels dim_sizes tensor cur_labels target_keep =
+private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> (Tensor<'a> * [i64]) = \zero_val add_fn dim_labels dim_sizes tensor cur_labels target_keep ->
     // Broadcast any extent-1 ellipsis axis to its global extent first.
     let tv0 = Tensor.view (ref tensor)
     let sh0 = Tensor.shape (ref tv0)
@@ -1355,8 +1315,7 @@ fn simplify_single_operand zero_val add_fn dim_labels dim_sizes tensor cur_label
                 (Tensor.of_array out_shape out_data, kept_arr)
 
 // Contracts two already-deduplicated operands `(ta, la)` and `(tb, lb)` into `out_labels` via batched/2-D `matmul`!
-private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> Tensor<'a>
-fn contract_einsum_pair zero_val add_fn mul_fn dim_labels dim_sizes ta la tb lb out_labels =
+private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> Tensor<'a> = \zero_val add_fn mul_fn dim_labels dim_sizes ta la tb lb out_labels ->
     // Partition labels of `la` and `lb` into:
     // - `batch`: in `la` AND `lb` AND `out_labels`
     // - `contract`: in `la` AND `lb` AND NOT in `out_labels`
@@ -1408,8 +1367,7 @@ fn contract_einsum_pair zero_val add_fn mul_fn dim_labels dim_sizes ta la tb lb 
     let (ordered, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes merged_t (ref merged_labels) out_labels
     ordered
 
-private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error>
-fn einsum_generic zero_val add_fn mul_fn spec operands =
+private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error> = \zero_val add_fn mul_fn spec operands ->
     let shapes = new [[i64]](operands.length, \i -> Array.copy (Tensor.shape (ref operands[i])))
     match parse_einsum spec (ref shapes) with
     | Result.Error e -> Result.Error e
@@ -1470,8 +1428,7 @@ fn einsum_generic zero_val add_fn mul_fn spec operands =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def einsum :: Numeric<'a> => ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error>
-fn einsum spec operands = einsum_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) spec operands
+def einsum :: Numeric<'a> => ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error> = \spec operands -> einsum_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) spec operands
 
 /// Evaluates an Einstein summation convention string over complex `operands` (`np.einsum`).
 ///
@@ -1484,8 +1441,7 @@ fn einsum spec operands = einsum_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x
 /// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
 /// | Result.Error _ -> ""
 /// ```
-def einsum_complex :: (Float<'a>, Neg<'a>) => ref string -> ref [Tensor.View<Complex<'a>>] -> Result<Tensor<Complex<'a>>, Error>
-fn einsum_complex spec operands =
+def einsum_complex :: (Float<'a>, Neg<'a>) => ref string -> ref [Tensor.View<Complex<'a>>] -> Result<Tensor<Complex<'a>>, Error> = \spec operands ->
     let z0: Complex<'a> = Complex.zero ()
     einsum_generic z0 (\x y -> Complex.add (ref x) (ref y)) (\x y -> Complex.mul (ref x) (ref y)) spec operands
 
@@ -1494,8 +1450,7 @@ fn einsum_complex spec operands =
 //           Matrix Power, Norms, Condition Number & Least Squares
 // ============================================================================
 
-private def max_abs_slice :: Elementary<'a> => ref ['a] -> 'a
-fn max_abs_slice a =
+private def max_abs_slice :: Elementary<'a> => ref ['a] -> 'a = \a ->
     let mut mx = 0i64 as 'a
     for x in a do
         let ax = Math.abs x
@@ -1503,13 +1458,11 @@ fn max_abs_slice a =
         elif !(Math.is_nan mx) && ax > mx then mx = ax
     mx
 
-private def append_dims :: ref [i64] -> ref [i64] -> [i64]
-fn append_dims prefix suffix = Array.append prefix suffix
+private def append_dims :: ref [i64] -> ref [i64] -> [i64] = \prefix suffix -> Array.append prefix suffix
 
 // 2-D partial-pivoting LU factorization `A = P * L * U` on flat `[m * n]` slice,
 // returning `(P [m*m], L [m*k], U [k*n], perm [m], swap_parity)`.
-private def lu_2d_core :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> (['a] * ['a] * ['a] * [i64] * i64)
-fn lu_2d_core m n src =
+private def lu_2d_core :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> (['a] * ['a] * ['a] * [i64] * i64) = \m n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let k_min = if m <= n then m else n
@@ -1579,8 +1532,7 @@ fn lu_2d_core m n src =
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
 /// ```
-def lu :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a> * Tensor<'a> * Tensor<i64>), Error>
-fn lu view =
+def lu :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a> * Tensor<'a> * Tensor<i64>), Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -1615,8 +1567,7 @@ fn lu view =
             Result.Ok (Tensor.of_array p_sh p_out, Tensor.of_array l_sh l_out, Tensor.of_array u_sh u_out, Tensor.of_array piv_sh piv_out)
 
 @cpu ["avx2", "avx512"]
-private def chol_sub_dot1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> 'a
-fn chol_sub_dot1 l n i j len init =
+private def chol_sub_dot1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> 'a = \l n i j len init ->
     let ri = ref l[i * n ..< i * n + len]
     let rj = ref l[j * n ..< j * n + len]
     let mut acc = init
@@ -1625,8 +1576,7 @@ fn chol_sub_dot1 l n i j len init =
     acc
 
 @cpu ["avx2", "avx512"]
-private def chol_sub_dot2x1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> own 'a -> ('a * 'a)
-fn chol_sub_dot2x1 l n i j len init0 init1 =
+private def chol_sub_dot2x1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> own 'a -> ('a * 'a) = \l n i j len init0 init1 ->
     let ri0 = ref l[i * n ..< i * n + len]
     let ri1 = ref l[(i + 1) * n ..< (i + 1) * n + len]
     let rj = ref l[j * n ..< j * n + len]
@@ -1639,8 +1589,7 @@ fn chol_sub_dot2x1 l n i j len init0 init1 =
     (s0, s1)
 
 @cpu ["avx2", "avx512"]
-private def chol_sub_dot2x2 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> ref ['a] -> ('a * 'a * 'a * 'a)
-fn chol_sub_dot2x2 l n i j len src =
+private def chol_sub_dot2x2 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> ref ['a] -> ('a * 'a * 'a * 'a) = \l n i j len src ->
     if len == 0 then
         (src[i * n + j], src[i * n + j + 1], src[(i + 1) * n + j], src[(i + 1) * n + j + 1])
     else
@@ -1664,8 +1613,7 @@ fn chol_sub_dot2x2 l n i j len src =
         (s00, s01, s10, s11)
 
 @cpu ["avx2", "avx512"]
-private def cholesky_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<['a], Error>
-fn cholesky_2d_core n src =
+private def cholesky_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<['a], Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     if n == 0 then Result.Ok []
     else
@@ -1743,8 +1691,7 @@ fn cholesky_2d_core n src =
 /// | Result.Ok l -> Tensor.to_array l
 /// | Result.Error _ -> []
 /// ```
-def cholesky :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn cholesky view =
+def cholesky :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -1775,8 +1722,7 @@ fn cholesky view =
             | Maybe.Some e -> Result.Error e
             | Maybe.None -> Result.Ok (Tensor.of_array out_sh out)
 
-private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> ref ['a] -> (['a] * ['a])
-fn qr_2d_core mode m n src =
+private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> ref ['a] -> (['a] * ['a]) = \mode m n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -1849,8 +1795,7 @@ fn qr_2d_core mode m n src =
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
 /// ```
-def qr :: Elementary<'a> => own QrMode -> ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error>
-fn qr mode view =
+def qr :: Elementary<'a> => own QrMode -> ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error> = \mode view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -1878,8 +1823,7 @@ fn qr mode view =
                 for i in 0i64 ..< (r_rows * n) do Array.write (b * r_rows * n + i) rb[i] (ref mut r_out)
             Result.Ok (Tensor.of_array q_sh q_out, Tensor.of_array r_sh r_out)
 
-private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> Result<['a], Error>
-fn solve_tri_2d_core tri unit_diag n nrhs t_mat rhs =
+private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> Result<['a], Error> = \tri unit_diag n nrhs t_mat rhs ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     if n == 0 || nrhs == 0 then Result.Ok []
@@ -1921,8 +1865,7 @@ fn solve_tri_2d_core tri unit_diag n nrhs t_mat rhs =
         if ok then Result.Ok x else Result.Error Error.SingularMatrix
 
 // Normalizes RHS `b` against square `[batch_a..., n, n]` into `(bcast_batch, nrhs, is_vec_1d, a_bcast_data, b_bcast_data)`.
-private def prepare_batched_rhs :: Copy<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<([i64] * i64 * i64 * bool * ['a] * ['a]), Error>
-fn prepare_batched_rhs a_view b_view =
+private def prepare_batched_rhs :: Copy<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<([i64] * i64 * i64 * bool * ['a] * ['a]), Error> = \a_view b_view ->
     let a_sh = Tensor.shape a_view
     let b_sh = Tensor.shape b_view
     let ar = a_sh.length
@@ -1968,8 +1911,7 @@ fn prepare_batched_rhs a_view b_view =
 /// | Result.Ok x -> Tensor.to_array x
 /// | Result.Error _ -> []
 /// ```
-def solve_triangular :: Elementary<'a> => own Triangle -> own bool -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn solve_triangular tri unit_diagonal tri_mat rhs =
+def solve_triangular :: Elementary<'a> => own Triangle -> own bool -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \tri unit_diagonal tri_mat rhs ->
     match prepare_batched_rhs tri_mat rhs with
     | Result.Error e -> Result.Error e
     | Result.Ok (batch, n, nrhs, is_vec, a_data, b_data) ->
@@ -2012,8 +1954,7 @@ fn solve_triangular tri unit_diagonal tri_mat rhs =
 ///     | Result.Error _ -> []
 /// | Result.Error _ -> []
 /// ```
-def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref Tensor.View<i64> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn lu_solve l_view u_view pivots_view rhs =
+def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref Tensor.View<i64> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \l_view u_view pivots_view rhs ->
     let l_sh = Tensor.shape l_view
     let u_sh = Tensor.shape u_view
     let p_sh = Tensor.shape pivots_view
@@ -2087,8 +2028,7 @@ fn lu_solve l_view u_view pivots_view rhs =
 ///     | Result.Error _ -> []
 /// | Result.Error _ -> []
 /// ```
-def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn cholesky_solve chol_l rhs =
+def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \chol_l rhs ->
     match solve_triangular Triangle.Lower false chol_l rhs with
     | Result.Error e -> Result.Error e
     | Result.Ok y ->
@@ -2113,8 +2053,7 @@ fn cholesky_solve chol_l rhs =
 /// | Result.Ok x -> Tensor.to_array x
 /// | Result.Error _ -> []
 /// ```
-def solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn solve coeff rhs =
+def solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \coeff rhs ->
     let sh = Tensor.shape coeff
     if sh.length < 2 then Result.Error (Error.InvalidRank sh.length)
     elif sh[sh.length - 2] != sh[sh.length - 1] then Result.Error (Error.NotSquare (Array.copy sh))
@@ -2136,8 +2075,7 @@ fn solve coeff rhs =
 /// | Result.Ok inv_a -> Tensor.to_array inv_a
 /// | Result.Error _ -> []
 /// ```
-def inv :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn inv view =
+def inv :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2160,8 +2098,7 @@ fn inv view =
 ///     $"{s} {Math.abs (Math.exp ld - 5.0) < 1e-12}"
 /// | Result.Error _ -> ""
 /// ```
-def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error>
-fn slogdet view =
+def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2213,8 +2150,7 @@ fn slogdet view =
 /// | Result.Ok d -> Tensor.to_array d
 /// | Result.Error _ -> []
 /// ```
-def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn det view =
+def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2245,8 +2181,7 @@ fn det view =
                     prod)
             Result.Ok (Tensor.of_array batch_sh out)
 
-private def mul_owned_tensors :: Numeric<'a> => ref Tensor<'a> -> ref Tensor<'a> -> Result<Tensor<'a>, Error>
-fn mul_owned_tensors left right =
+private def mul_owned_tensors :: Numeric<'a> => ref Tensor<'a> -> ref Tensor<'a> -> Result<Tensor<'a>, Error> = \left right ->
     let lv = Tensor.view left
     let rv = Tensor.view right
     matmul (ref lv) (ref rv)
@@ -2260,8 +2195,7 @@ fn mul_owned_tensors left right =
 /// | Result.Ok p -> Tensor.to_array p
 /// | Result.Error _ -> []
 /// ```
-def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn matrix_power power view =
+def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \power view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2298,8 +2232,7 @@ fn matrix_power power view =
                         | Result.Error _ -> ()
                 Result.Ok acc
 
-private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a
-fn slice_vec_norm ord values =
+private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a = \ord values ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     if values.length == 0 then zero
@@ -2349,8 +2282,7 @@ fn slice_vec_norm ord values =
 /// let tv = Tensor.view (ref t)
 /// Linalg.norm (ref tv)
 /// ```
-def norm :: Elementary<'a> => ref Tensor.View<'a> -> 'a
-fn norm view =
+def norm :: Elementary<'a> => ref Tensor.View<'a> -> 'a = \view ->
     let packed = Tensor.to_tensor view
     slice_vec_norm VectorNorm.L2 (Tensor.as_array (ref packed))
 
@@ -2363,13 +2295,12 @@ fn norm view =
 /// | Result.Ok nrm -> Tensor.to_array nrm
 /// | Result.Error _ -> []
 /// ```
-def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own bool -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn vector_norm ord axis keepdims view =
+def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own bool -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \ord axis keepdims view ->
     let valid_p =
         match ord with
         | VectorNorm.P p -> !(Math.is_nan p) && p > 0.0
         | _ -> true
-    if !valid_p then Result.Error (Error.InvalidRank (-1))
+    if !valid_p then Result.Error (Error.InvalidRank (- 1))
     else
         let sh = Tensor.shape view
         match axis with
@@ -2414,8 +2345,7 @@ fn vector_norm ord axis keepdims view =
 // ============================================================================
 
 // Tall (`m >= n`) one-sided Hestenes-Jacobi SVD returning `(U [m * u_cols], S [n], Vt [n * n])`.
-private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref ['a] -> Result<(['a] * ['a] * ['a]), Error>
-fn svd_tall_2d_core full_matrices m n src =
+private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref ['a] -> Result<(['a] * ['a] * ['a]), Error> = \full_matrices m n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -2528,8 +2458,7 @@ fn svd_tall_2d_core full_matrices m n src =
                     v_mat[c * n + order[r]])
                 Result.Ok (u_mat, s_sorted, vt_mat)
 
-private def svd_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref ['a] -> Result<(['a] * ['a] * ['a]), Error>
-fn svd_2d_core full_matrices m n src =
+private def svd_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref ['a] -> Result<(['a] * ['a] * ['a]), Error> = \full_matrices m n src ->
     if m >= n then svd_tall_2d_core full_matrices m n src
     else
         // Transpose `A` (`m x n`) -> `A^T` (`n x m`, tall): `A^T = U_t * S * Vt_t` => `A = (Vt_t)^T * S * (U_t)^T`.
@@ -2576,8 +2505,7 @@ fn svd_2d_core full_matrices m n src =
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
 /// ```
-def svd :: Elementary<'a> => own SvdOptions -> ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a> * Tensor<'a>), Error>
-fn svd opts view =
+def svd :: Elementary<'a> => own SvdOptions -> ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a> * Tensor<'a>), Error> = \opts view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2626,8 +2554,7 @@ fn svd opts view =
 /// | Result.Ok s -> Tensor.to_array s
 /// | Result.Error _ -> []
 /// ```
-def svdvals :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn svdvals view =
+def svdvals :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \view ->
     match svd (SvdOptions { full_matrices: false }) view with
     | Result.Ok (_, s, _) -> Result.Ok s
     | Result.Error e -> Result.Error e
@@ -2649,8 +2576,7 @@ fn svdvals view =
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
 /// ```
-def pinv :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn pinv rcond view =
+def pinv :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \rcond view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2695,8 +2621,7 @@ fn pinv rcond view =
 /// | Result.Ok r -> Tensor.to_array r
 /// | Result.Error _ -> []
 /// ```
-def matrix_rank :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Tensor<i64>, Error>
-fn matrix_rank tol view =
+def matrix_rank :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Tensor<i64>, Error> = \tol view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2733,8 +2658,7 @@ fn matrix_rank tol view =
 /// | Result.Ok nrm -> Tensor.to_array nrm
 /// | Result.Error _ -> []
 /// ```
-def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn matrix_norm ord view =
+def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \ord view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2783,7 +2707,7 @@ fn matrix_norm ord view =
                 | Result.Error e -> Result.Error e
                 | Result.Ok s ->
                     let sv = Tensor.view (ref s)
-                    Result.Ok (Tensor.sum_axis (-1) (ref sv))
+                    Result.Ok (Tensor.sum_axis (- 1) (ref sv))
             | MatrixNorm.Spectral ->
                 match svdvals view with
                 | Result.Error e -> Result.Error e
@@ -2802,8 +2726,7 @@ fn matrix_norm ord view =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def cond :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn cond ord view =
+def cond :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \ord view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -2862,8 +2785,7 @@ fn cond ord view =
 ///     Tensor.allclose 1e-11 1e-11 false (ref vsol) (ref vexp)
 /// | Result.Error _ -> false
 /// ```
-def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<LstsqResult<'a>, Error>
-fn lstsq coeff rhs =
+def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<LstsqResult<'a>, Error> = \coeff rhs ->
     let a_sh = Tensor.shape coeff
     let b_sh = Tensor.shape rhs
     let ar = a_sh.length
@@ -2938,8 +2860,7 @@ fn lstsq coeff rhs =
 
 // Implicit QL with Wilkinson shift on real symmetric tridiagonal `(d [n], e [n])` (`e[n-1] = 0`),
 // accumulating orthogonal Givens rotations into `z [n * n]` and sorting eigenvalues ascending.
-private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<(['a] * ['a]), Error>
-fn tql2_tridiag n d_in e_in z_in =
+private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<(['a] * ['a]), Error> = \n d_in e_in z_in ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3023,8 +2944,7 @@ fn tql2_tridiag n d_in e_in z_in =
             Result.Ok (d_sorted, z_sorted)
 
 // Householder reduction of real symmetric `A` (symmetrizing `(A + A^T)/2`) to tridiagonal `Q^T A Q = T`.
-private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error>
-fn eigh_2d_core n src =
+private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3097,8 +3017,7 @@ fn eigh_2d_core n src =
 ///     Tensor.allclose 1e-12 1e-12 false (ref vw) (ref vexp)
 /// | Result.Error _ -> false
 /// ```
-def eigh :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error>
-fn eigh view =
+def eigh :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -3144,15 +3063,13 @@ fn eigh view =
 ///     Tensor.allclose 1e-12 1e-12 false (ref vw) (ref vexp)
 /// | Result.Error _ -> false
 /// ```
-def eigvalsh :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn eigvalsh view =
+def eigvalsh :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \view ->
     match eigh view with
     | Result.Ok (w, _) -> Result.Ok w
     | Result.Error e -> Result.Error e
 
 // Complex Hermitian tridiagonalization + diagonal unitary phase normalization + real `tql2` (`LAPACK ZHEEV` strategy).
-private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error>
-fn eigh_complex_2d_core n src =
+private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3285,8 +3202,7 @@ fn eigh_complex_2d_core n src =
 ///     Tensor.allclose 1e-12 1e-12 false (ref vw) (ref vexp)
 /// | Result.Error _ -> false
 /// ```
-def eigh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> Result<(Tensor<'a> * Tensor<Complex<'a>>), Error>
-fn eigh_complex view =
+def eigh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> Result<(Tensor<'a> * Tensor<Complex<'a>>), Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -3333,16 +3249,14 @@ fn eigh_complex view =
 ///     Tensor.allclose 1e-12 1e-12 false (ref vw) (ref vexp)
 /// | Result.Error _ -> false
 /// ```
-def eigvalsh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error>
-fn eigvalsh_complex view =
+def eigvalsh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view ->
     match eigh_complex view with
     | Result.Ok (w, _) -> Result.Ok w
     | Result.Error e -> Result.Error e
 
 // ---- General Real Nonsymmetric Eigenvalue Decomposition (Hessenberg + Francis Double-Shift Real Schur) ----
 
-private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * ['a])
-fn hessenberg_2d_core n src =
+private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3394,8 +3308,7 @@ fn hessenberg_2d_core n src =
     (h, q)
 
 // Francis implicit double-shift QR iteration reducing upper Hessenberg `H` to real Schur form `A = Q * T * Q^T`.
-private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error>
-fn real_schur_2d_core n src =
+private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3544,8 +3457,7 @@ fn real_schur_2d_core n src =
                 Result.Ok (t_unscaled, q)
 
 // Extracts complex eigenvalues and unit-norm right eigenvectors `V` (`A * V = V * diag(w)`) from real Schur `(T, Q)`.
-private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ([Complex<'a>] * [Complex<'a>])
-fn schur_to_eigen n t q =
+private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ([Complex<'a>] * [Complex<'a>]) = \n t q ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3680,8 +3592,7 @@ fn schur_to_eigen n t q =
 ///     Math.abs ws[0].re < 1e-12 && Math.abs (Math.abs ws[0].im - 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Complex<'a>> * Tensor<Complex<'a>>), Error>
-fn eig view =
+def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Complex<'a>> * Tensor<Complex<'a>>), Error> = \view ->
     let sh = Tensor.shape view
     let rank = sh.length
     if rank < 2 then Result.Error (Error.InvalidRank rank)
@@ -3726,8 +3637,7 @@ fn eig view =
 ///     Math.abs ws[0].re < 1e-12 && Math.abs (Math.abs ws[0].im - 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-def eigvals :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error>
-fn eigvals view =
+def eigvals :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view ->
     match eig view with
     | Result.Ok (w, _) -> Result.Ok w
     | Result.Error e -> Result.Error e

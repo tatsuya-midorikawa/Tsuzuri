@@ -7,8 +7,8 @@
 | 規模 | M |
 | 依存 | (KS01) |
 | 後続 | KS03, KS04, KS05, KS06 |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
+| 状態 | done |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70） |
 | 改善する劣位 | `std/` 104 ファイルのうち 24 ファイルがハードタブ、1 ファイル（`HashMap.tz`）がタブ・スペース混在になっており、`private const` 78 個が `PascalCase`、さらに `def` + `fn` 2行分離（1,829箇所）と `def ... =` 一体記法（1,669箇所）が混在している |
 | 手本にする既存実装 | `std/SmallBytes.tz`（`private const INLINE_CAPACITY` と 4 スペース整形）、`scripts/gen-tensor-operators.mjs`（`std/tensor/*.part` からの `std/Tensor.tz` 生成）、`tests/std_argument_order.rs`・`tests/std_examples.rs`・`tests/std_tags.rs` |
@@ -18,7 +18,7 @@
 
 1. **範囲**: 公開 API の名前・型シグネチャ・意味論・生成 IR を一切変えずに、`std/` 全体の ① 4 スペースインデント完全統一（`tsuzuri fmt`）、② 全 `private const` 78 個の `UPPER_SNAKE_CASE` 化、③ `def` + `fn` 分離記法から `def name :: Type = \args ->` 一体記法への統一整理を行う。
 2. **触ってはいけない**: `std/` の公開関数名・公開型名・引数順序（D-59）、`///` ドキュメントコメント内の `@complexity`・`@since`・`@see` タグと doc-test の期待出力、`const def` 関数名（関数なので `snake_case` 維持）。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `tests/std_argument_order.rs`（`fn` 行／ラムダ引数の末尾仮引数名を検査しているロジックの確認！）、③ `scripts/gen-tensor-operators.mjs`。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `tests/std_argument_order.rs`（`fn` 行／ラムダ引数の末尾仮引数名を検査しているロジックの確認！）、③ `scripts/gen-tensor-operators.mjs`。
 4. **完了の見分け方**: `target/debug/tsuzuri fmt --check std`（および全 `.tz`/`.tt`/`.tc`）が差分 0 で通り、`std/` 内の非コメント行のハードタブが 0 行、非 `UPPER_SNAKE_CASE` の `const` 値宣言が 0 件になり、全テストと doc-test が通る。
 
 ## 目的
@@ -123,10 +123,10 @@ KS03〜KS06 で標準ライブラリの関数名を変更する前に、`std/` �
 
 ## 受け入れ条件
 
-- [ ] `std/` 全ファイルで `tsuzuri fmt --check` が通過し、コメント・文字列外のハードタブが 0 行である。
-- [ ] `std/` 内の全 `private const` が `UPPER_SNAKE_CASE` になっている。
-- [ ] `def` + `fn` 分離記法が標準の `def ... =` 一体記法へ整理されている。
-- [ ] `node scripts/gen-docs.mjs --check`・`tsuzuri test --doc std`・全 Rust テスト・`node scripts/check-pr-ready.mjs` が通過する。
+- [x] `std/` 全ファイルで `tsuzuri fmt --check` が通過し、コメント・文字列外のハードタブが 0 行である。
+- [x] `std/` 内の全 `private const` が `UPPER_SNAKE_CASE` になっている。
+- [x] `def` + `fn` 分離記法が標準の `def ... =` 一体記法へ整理されている。
+- [x] `node scripts/gen-docs.mjs --check`・`tsuzuri test --doc std`・全 Rust テスト・`node scripts/check-pr-ready.mjs` が通過する。
 
 ## 落とし穴
 

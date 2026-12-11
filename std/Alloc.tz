@@ -12,8 +12,7 @@ record Stats { allocs: i64, reallocs: i64, frees: i64, bytes: i64 }
 ///     let used = Alloc.since start
 ///     Test.is_true (used.allocs == 1 && used.bytes == 2048 && values.length == 256)
 /// ```
-def snapshot :: unit -> Stats
-fn snapshot _unit =
+def snapshot :: unit -> Stats = \_unit ->
     Stats { allocs: Alloc.__counter 0, reallocs: Alloc.__counter 1, frees: Alloc.__counter 2, bytes: Alloc.__counter 3 }
 
 /// The events since `start`, which `snapshot` returned earlier.
@@ -26,8 +25,7 @@ fn snapshot _unit =
 ///     let used = start |> Alloc.since
 ///     Test.is_true (used.allocs == 1 && used.frees == 0 && copy.length == 3)
 /// ```
-def since :: Stats -> Stats
-fn since start =
+def since :: Stats -> Stats = \start ->
     let now = snapshot ()
     Stats { allocs: now.allocs - start.allocs, reallocs: now.reallocs - start.reallocs, frees: now.frees - start.frees, bytes: now.bytes - start.bytes }
 
@@ -39,8 +37,7 @@ fn since start =
 ///     match Alloc.measure (\() -> new [i64](10, \i -> i)) with
 ///     | (used, values) -> Test.is_true (used.allocs == 1 && used.bytes == 80 && values.length == 10)
 /// ```
-def measure :: own (unit -> 'a) -> Stats * 'a
-fn measure run =
+def measure :: own (unit -> 'a) -> Stats * 'a = \run ->
     let start = snapshot ()
     let result = run ()
     (since start, result)

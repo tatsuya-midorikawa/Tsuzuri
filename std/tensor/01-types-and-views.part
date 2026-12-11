@@ -79,8 +79,7 @@ instance Display<Error> {
 
 // The number of elements of a shape. Traps on more than 64 axes, a negative extent, or when the
 // product of the non-zero extents overflows.
-private def volume :: ref [i64] -> i64
-fn volume shape =
+private def volume :: ref [i64] -> i64 = \shape ->
     assert (shape.length <= 64)
     let mut empty = false
     let mut count = 1
@@ -92,8 +91,7 @@ fn volume shape =
             count = count * shape[axis]
     if empty then 0 else count
 
-private def try_volume :: ref [i64] -> Maybe<i64>
-fn try_volume shape =
+private def try_volume :: ref [i64] -> Maybe<i64> = \shape ->
     if shape.length > 64 then Maybe.None
     else
         let mut ok = true
@@ -108,8 +106,7 @@ fn try_volume shape =
         if ok then Maybe.Some (if empty then 0 else count)
         else Maybe.None
 
-private def check_strided_bounds :: own i64 -> ref [i64] -> ref [i64] -> own i64 -> unit
-fn check_strided_bounds offset shape strides data_len =
+private def check_strided_bounds :: own i64 -> ref [i64] -> ref [i64] -> own i64 -> unit = \offset shape strides data_len ->
     assert (shape.length == strides.length && data_len >= 0)
     let total = volume shape
     if total == 0 then
@@ -142,22 +139,19 @@ fn check_strided_bounds offset shape strides data_len =
                         0
         assert (min_idx >= 0 && max_idx < data_len)
 
-private def stride_of :: ref [i64] -> own i64 -> i64
-fn stride_of shape axis =
+private def stride_of :: ref [i64] -> own i64 -> i64 = \shape axis ->
     let mut stride = 1
     for later in (axis + 1) ..= (shape.length - 1) do stride = stride * shape[later]
     stride
 
-private def dense_strides :: ref [i64] -> [i64]
-fn dense_strides shape = new [i64](shape.length, \axis -> stride_of shape axis)
+private def dense_strides :: ref [i64] -> [i64] = \shape -> new [i64](shape.length, \axis -> stride_of shape axis)
 
 /// Computes column-major (Fortran-order) strides for `shape`.
 ///
 /// ```tsuzuri run=[1,%202,%206]
 /// Tensor.fortran_strides [2, 3, 4]
 /// ```
-def fortran_strides :: ref [i64] -> [i64]
-fn fortran_strides shape =
+def fortran_strides :: ref [i64] -> [i64] = \shape ->
     let _ = volume shape
     let mut out = new [i64](shape.length, \_ -> 1)
     let mut stride = 1
@@ -173,8 +167,7 @@ fn fortran_strides shape =
 /// let v = Tensor.view t
 /// deref (Tensor.at [1, 2] v)
 /// ```
-def of_array :: own [i64] -> own ['a] -> Tensor<'a>
-fn of_array shape values =
+def of_array :: own [i64] -> own ['a] -> Tensor<'a> = \shape values ->
     assert (values.length == volume (ref shape))
     Tensor { shape: shape, data: values }
 
@@ -183,8 +176,7 @@ fn of_array shape values =
 /// ```tsuzuri run=[0,%2010,%2020,%2030]
 /// Tensor.to_array (Tensor.init [2, 2] (\i -> i * 10))
 /// ```
-def init :: own [i64] -> own (i64 -> 'a) -> Tensor<'a>
-fn init shape initializer =
+def init :: own [i64] -> own (i64 -> 'a) -> Tensor<'a> = \shape initializer ->
     let count = volume (ref shape)
     Tensor { shape: shape, data: new ['a](count, initializer) }
 
@@ -195,8 +187,7 @@ fn init shape initializer =
 /// let v = Tensor.view t
 /// $"{Tensor.shape v} {Tensor.as_array t}"
 /// ```
-def of_matrix :: own Matrix<'a> -> Tensor<'a>
-fn of_matrix matrix =
+def of_matrix :: own Matrix<'a> -> Tensor<'a> = \matrix ->
     let shape = [Matrix.rows (ref matrix), Matrix.cols (ref matrix)]
     Tensor { shape: shape, data: Matrix.to_array matrix }
 
@@ -206,8 +197,7 @@ fn of_matrix matrix =
 /// let m = Tensor.to_matrix (Tensor.init [2, 3] (\i -> i))
 /// $"{Matrix.rows m}x{Matrix.cols m} {deref (Matrix.at 1 0 m)}"
 /// ```
-def to_matrix :: own Tensor<'a> -> Matrix<'a>
-fn to_matrix tensor =
+def to_matrix :: own Tensor<'a> -> Matrix<'a> = \tensor ->
     match tensor with
     | Tensor { shape: raw_shape, data: data } ->
         let shape = raw_shape
@@ -220,16 +210,14 @@ fn to_matrix tensor =
 /// let t = Tensor.init [2, 2] (\i -> i + 1)
 /// $"{Tensor.as_array t}"
 /// ```
-def as_array :: ref Tensor<'a> -> ref ['a]
-fn as_array tensor = ref tensor.data
+def as_array :: ref Tensor<'a> -> ref ['a] = \tensor -> ref tensor.data
 
 /// Consumes the tensor and returns its row-major buffer without copying elements.
 ///
 /// ```tsuzuri run=[0,%201,%204,%209]
 /// Tensor.to_array (Tensor.init [2, 2] (\i -> i * i))
 /// ```
-def to_array :: own Tensor<'a> -> ['a]
-fn to_array tensor =
+def to_array :: own Tensor<'a> -> ['a] = \tensor ->
     match tensor with
     | Tensor { shape: _, data: data } -> data
 
@@ -240,8 +228,7 @@ fn to_array tensor =
 /// let v = Tensor.view t
 /// $"{Tensor.shape v} {deref (Tensor.at [2, 0] v)}"
 /// ```
-def reshape :: own [i64] -> own Tensor<'a> -> Tensor<'a>
-fn reshape shape tensor =
+def reshape :: own [i64] -> own Tensor<'a> -> Tensor<'a> = \shape tensor ->
     match tensor with
     | Tensor { shape: _, data: raw_data } ->
         let elements = raw_data
@@ -255,8 +242,7 @@ fn reshape shape tensor =
 /// let v = Tensor.view t
 /// $"{Tensor.shape v} {Tensor.strides v}"
 /// ```
-def view { r } :: ref { r } Tensor<'a> -> View<'a> { r }
-fn view tensor = View { data: ref tensor.data, offset: 0, shape: Array.copy (ref tensor.shape), strides: dense_strides (ref tensor.shape) }
+def view { r } :: ref { r } Tensor<'a> -> View<'a> { r } = \tensor -> View { data: ref tensor.data, offset: 0, shape: Array.copy (ref tensor.shape), strides: dense_strides (ref tensor.shape) }
 
 /// Borrows a row-major array as a window of the given shape; traps unless its length is the product of the shape.
 ///
@@ -265,8 +251,7 @@ fn view tensor = View { data: ref tensor.data, offset: 0, shape: Array.copy (ref
 /// let v = Tensor.borrow [3, 2] data
 /// deref (Tensor.at [2, 1] v)
 /// ```
-def borrow { r } :: own [i64] -> ref { r } ['a] -> View<'a> { r }
-fn borrow shape data =
+def borrow { r } :: own [i64] -> ref { r } ['a] -> View<'a> { r } = \shape data ->
     assert (data.length == volume (ref shape))
     let strides = dense_strides (ref shape)
     View { data: data, offset: 0, shape: shape, strides: strides }
@@ -277,8 +262,7 @@ fn borrow shape data =
 /// let t = Tensor.init [2, 3, 4] (\i -> i)
 /// Tensor.rank (Tensor.view t)
 /// ```
-def rank :: ref View<'a> -> i64
-fn rank view = view.shape.length
+def rank :: ref View<'a> -> i64 = \view -> view.shape.length
 
 /// The extent of every axis.
 ///
@@ -287,8 +271,7 @@ fn rank view = view.shape.length
 /// let v = Tensor.view t
 /// $"{Tensor.shape v}"
 /// ```
-def shape :: ref View<'a> -> ref [i64]
-fn shape view = ref view.shape
+def shape :: ref View<'a> -> ref [i64] = \view -> ref view.shape
 
 /// The number of elements.
 ///
@@ -296,8 +279,7 @@ fn shape view = ref view.shape
 /// let t = Tensor.init [2, 3, 4] (\i -> i)
 /// Tensor.count (Tensor.view t)
 /// ```
-def count :: ref View<'a> -> i64
-fn count view = volume (ref view.shape)
+def count :: ref View<'a> -> i64 = \view -> volume (ref view.shape)
 
 /// The distance in `data` between two consecutive positions of every axis.
 ///
@@ -306,8 +288,7 @@ fn count view = volume (ref view.shape)
 /// let v = Tensor.view t
 /// $"{Tensor.strides v}"
 /// ```
-def strides :: ref View<'a> -> ref [i64]
-fn strides view = ref view.strides
+def strides :: ref View<'a> -> ref [i64] = \view -> ref view.strides
 
 /// The index of the first element in `data`.
 ///
@@ -316,8 +297,7 @@ fn strides view = ref view.strides
 /// let v = Tensor.view t
 /// Tensor.offset (Tensor.narrow 1 2 1 v)
 /// ```
-def offset :: ref View<'a> -> i64
-fn offset view = view.offset
+def offset :: ref View<'a> -> i64 = \view -> view.offset
 
 /// The whole backing slice, including elements outside the window.
 ///
@@ -327,11 +307,9 @@ fn offset view = view.offset
 /// let row = Tensor.index_axis 0 1 v
 /// $"{Tensor.count row} {Tensor.data row}"
 /// ```
-def data { r } :: ref View<'a> { r } -> ref { r } ['a]
-fn data view = view.data
+def data { r } :: ref View<'a> { r } -> ref { r } ['a] = \view -> view.data
 
-private def offset_of :: ref View<'a> -> ref [i64] -> i64
-fn offset_of view index =
+private def offset_of :: ref View<'a> -> ref [i64] -> i64 = \view index ->
     assert (index.length == view.shape.length)
     let mut offset = view.offset
     for axis in 0i64 ..= (index.length - 1) do
@@ -346,8 +324,7 @@ fn offset_of view index =
 /// let v = Tensor.view t
 /// deref (Tensor.at [1, 2] v)
 /// ```
-def at { r } :: own [i64] -> ref View<'a> { r } -> ref { r } 'a
-fn at index view = ref view.data[offset_of view (ref index)]
+def at { r } :: own [i64] -> ref View<'a> { r } -> ref { r } 'a = \index view -> ref view.data[offset_of view (ref index)]
 
 /// Copies one element, or `None` unless the index has one entry per axis, each inside its extent.
 ///
@@ -358,8 +335,7 @@ fn at index view = ref view.data[offset_of view (ref index)]
 /// let outside = Maybe.default_value (-1) (Tensor.get [2, 0] v)
 /// $"{inside} {outside}"
 /// ```
-def get :: Copy<'a> => own [i64] -> ref View<'a> -> Maybe<'a>
-fn get index view =
+def get :: Copy<'a> => own [i64] -> ref View<'a> -> Maybe<'a> = \index view ->
     let mut inside = index.length == view.shape.length
     if inside then
         for axis in 0i64 ..= (index.length - 1) do
@@ -375,8 +351,7 @@ fn get index view =
 /// let p = Tensor.permute [1, 0] v
 /// $"{Tensor.shape p} {deref (Tensor.at [2, 1] p)}"
 /// ```
-def permute { r } :: own [i64] -> ref View<'a> { r } -> View<'a> { r }
-fn permute axes view =
+def permute { r } :: own [i64] -> ref View<'a> { r } -> View<'a> { r } = \axes view ->
     let rank = view.shape.length
     assert (axes.length == rank)
     for axis in 0i64 ..= (rank - 1) do
@@ -392,8 +367,7 @@ fn permute axes view =
 /// let column = Tensor.index_axis 1 2 v
 /// Tensor.to_array (Tensor.to_tensor column)
 /// ```
-def index_axis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn index_axis axis position view =
+def index_axis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis position view ->
     let rank = view.shape.length
     assert (axis >= 0 && axis < rank && position >= 0 && position < view.shape[axis])
     View { data: view.data, offset: view.offset + position * view.strides[axis], shape: new [i64](rank - 1, \d -> if d < axis then view.shape[d] else view.shape[d + 1]), strides: new [i64](rank - 1, \d -> if d < axis then view.strides[d] else view.strides[d + 1]) }
@@ -406,8 +380,7 @@ fn index_axis axis position view =
 /// let middle = Tensor.narrow 1 1 2 v
 /// Tensor.to_array (Tensor.to_tensor middle)
 /// ```
-def narrow { r } :: own i64 -> own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn narrow axis start length view =
+def narrow { r } :: own i64 -> own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis start length view ->
     let rank = view.shape.length
     assert (axis >= 0 && axis < rank && start >= 0 && length >= 0 && start <= view.shape[axis] && length <= view.shape[axis] - start)
     View { data: view.data, offset: view.offset + start * view.strides[axis], shape: new [i64](rank, \d -> if d == axis then length else view.shape[d]), strides: Array.copy (ref view.strides) }
@@ -420,8 +393,7 @@ fn narrow axis start length view =
 /// let flipped = Tensor.permute [1, 0] v
 /// $"{Tensor.is_contiguous v} {Tensor.is_contiguous flipped}"
 /// ```
-def is_contiguous :: ref View<'a> -> bool
-fn is_contiguous view =
+def is_contiguous :: ref View<'a> -> bool = \view ->
     let mut expected = 1
     let mut dense = true
     let mut axis = view.shape.length
@@ -440,14 +412,12 @@ fn is_contiguous view =
 /// let flat = Tensor.reshape_view [6] v
 /// $"{Tensor.shape flat} {deref (Tensor.at [4] flat)}"
 /// ```
-def reshape_view { r } :: own [i64] -> ref View<'a> { r } -> View<'a> { r }
-fn reshape_view shape view =
+def reshape_view { r } :: own [i64] -> ref View<'a> { r } -> View<'a> { r } = \shape view ->
     assert (is_contiguous view && volume (ref shape) == volume (ref view.shape))
     let strides = dense_strides (ref shape)
     View { data: view.data, offset: view.offset, shape: shape, strides: strides }
 
-private def rec fold_axis :: Copy<'a> => own ('state -> 'a -> 'state) -> ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own 'state -> 'state
-fn rec fold_axis folder data shape strides axis offset state =
+private def rec fold_axis :: Copy<'a> => own ('state -> 'a -> 'state) -> ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own 'state -> 'state = \folder data shape strides axis offset state ->
     let mut result = state
     if axis == shape.length - 1 then
         for position in 0i64 ..= (shape[axis] - 1) do
@@ -464,15 +434,13 @@ fn rec fold_axis folder data shape strides axis offset state =
 /// let v = Tensor.view t
 /// Tensor.fold (\text x -> text + to_string x) "" (Tensor.permute [1, 0] v)
 /// ```
-def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref View<'a> -> 'state
-fn fold folder initial view =
+def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref View<'a> -> 'state = \folder initial view ->
     if volume (ref view.shape) == 0 then initial
     elif view.shape.length == 0 then folder initial view.data[view.offset]
     else fold_axis folder view.data (ref view.shape) (ref view.strides) 0 view.offset initial
 
 // Writes the elements of one axis and below into `out` from `position`; returns the next position.
-private def rec gather :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref mut ['a..] -> own i64 -> i64
-fn rec gather data shape strides axis offset out position =
+private def rec gather :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref mut ['a..] -> own i64 -> i64 = \data shape strides axis offset out position ->
     let mut next = position
     if axis == shape.length - 1 then
         for step in 0i64 ..= (shape[axis] - 1) do
@@ -490,8 +458,7 @@ fn rec gather data shape strides axis offset out position =
 /// let v = Tensor.view t
 /// Tensor.to_array (Tensor.to_tensor (Tensor.permute [1, 0] v))
 /// ```
-def to_tensor :: Copy<'a> => ref View<'a> -> Tensor<'a>
-fn to_tensor view =
+def to_tensor :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total == 0 then Tensor { shape: Array.copy (ref view.shape), data: Array.init 0 (\_ -> view.data[0]) }
     elif is_contiguous view then Tensor { shape: Array.copy (ref view.shape), data: Array.sub view.offset total view.data }
@@ -508,8 +475,7 @@ fn to_tensor view =
 /// let v = Tensor.view t
 /// Tensor.to_array (Tensor.map (\x -> x * 10) v)
 /// ```
-def map :: Copy<'a> => own ('a -> 'b) -> ref View<'a> -> Tensor<'b>
-fn map transform view =
+def map :: Copy<'a> => own ('a -> 'b) -> ref View<'a> -> Tensor<'b> = \transform view ->
     let total = volume (ref view.shape)
     if total == 0 then
         Tensor { shape: Array.copy (ref view.shape), data: [] }
@@ -529,8 +495,7 @@ fn map transform view =
 /// let window = Tensor.as_matrix_view v
 /// $"{MatrixView.rows window}x{MatrixView.cols window} {deref (MatrixView.at 1 2 window)}"
 /// ```
-def as_matrix_view { r } :: ref View<'a> { r } -> MatrixView<'a> { r }
-fn as_matrix_view view =
+def as_matrix_view { r } :: ref View<'a> { r } -> MatrixView<'a> { r } = \view ->
     assert (view.shape.length == 2)
     MatrixView.strided view.offset view.shape[0] view.shape[1] view.strides[0] view.strides[1] view.data
 
@@ -542,8 +507,7 @@ fn as_matrix_view view =
 /// let v = Tensor.of_matrix_view window
 /// $"{Tensor.strides v} {deref (Tensor.at [0, 1] v)}"
 /// ```
-def of_matrix_view { r } :: MatrixView<'a> { r } -> View<'a> { r }
-fn of_matrix_view window =
+def of_matrix_view { r } :: MatrixView<'a> { r } -> View<'a> { r } = \window ->
     let shape = [MatrixView.rows window, MatrixView.cols window]
     let strides = [MatrixView.row_stride window, MatrixView.col_stride window]
     View { data: MatrixView.data window, offset: MatrixView.offset window, shape: shape, strides: strides }
@@ -557,8 +521,7 @@ fn of_matrix_view window =
 /// let rev = Tensor.strided 3 [4] [-1] (ref data)
 /// Tensor.to_array (Tensor.to_tensor (ref rev))
 /// ```
-def strided { r } :: own i64 -> own [i64] -> own [i64] -> ref { r } ['a] -> View<'a> { r }
-fn strided offset shape strides data =
+def strided { r } :: own i64 -> own [i64] -> own [i64] -> ref { r } ['a] -> View<'a> { r } = \offset shape strides data ->
     check_strided_bounds offset (ref shape) (ref strides) data.length
     View { data: data, offset: offset, shape: shape, strides: strides }
 
@@ -569,8 +532,7 @@ fn strided offset shape strides data =
 /// let v = Tensor.view t
 /// $"{Tensor.is_c_contiguous v} {Tensor.is_c_contiguous (Tensor.permute [1, 0] v)}"
 /// ```
-def is_c_contiguous :: ref View<'a> -> bool
-fn is_c_contiguous view = is_contiguous view
+def is_c_contiguous :: ref View<'a> -> bool = \view -> is_contiguous view
 
 /// Whether the elements are one run of `data` in column-major (Fortran) order (an empty window is contiguous).
 ///
@@ -579,8 +541,7 @@ fn is_c_contiguous view = is_contiguous view
 /// let v = Tensor.view t
 /// $"{Tensor.is_f_contiguous v} {Tensor.is_f_contiguous (Tensor.permute [1, 0] v)}"
 /// ```
-def is_f_contiguous :: ref View<'a> -> bool
-fn is_f_contiguous view =
+def is_f_contiguous :: ref View<'a> -> bool = \view ->
     let mut expected = 1
     let mut dense = true
     for axis in 0i64 ..= (view.shape.length - 1) do
@@ -595,12 +556,10 @@ fn is_f_contiguous view =
 /// let v = Tensor.view t
 /// Tensor.to_array (Tensor.as_contiguous (Tensor.permute [1, 0] v))
 /// ```
-def as_contiguous :: Copy<'a> => ref View<'a> -> Tensor<'a>
-fn as_contiguous view = to_tensor view
+def as_contiguous :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> to_tensor view
 
 // Writes the elements of a view in column-major (Fortran) order into `out`.
-private def rec gather_fortran :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref mut ['a..] -> own i64 -> i64
-fn rec gather_fortran data shape strides axis offset out position =
+private def rec gather_fortran :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref mut ['a..] -> own i64 -> i64 = \data shape strides axis offset out position ->
     let mut next = position
     if axis == 0 then
         for step in 0i64 ..= (shape[0] - 1) do
@@ -618,8 +577,7 @@ fn rec gather_fortran data shape strides axis offset out position =
 /// let t = Tensor.init [2, 3] (\i -> i)
 /// Tensor.as_fortran (Tensor.view t)
 /// ```
-def as_fortran :: Copy<'a> => ref View<'a> -> ['a]
-fn as_fortran view =
+def as_fortran :: Copy<'a> => ref View<'a> -> ['a] = \view ->
     let total = volume (ref view.shape)
     if total == 0 then Array.init 0 (\_ -> view.data[0])
     elif is_f_contiguous view then Array.sub view.offset total view.data
@@ -637,8 +595,7 @@ fn as_fortran view =
 /// let copy = Tensor.clone (ref t)
 /// Tensor.to_array copy
 /// ```
-def clone :: Copy<'a> => ref Tensor<'a> -> Tensor<'a>
-fn clone tensor = Tensor { shape: Array.copy (ref tensor.shape), data: Array.copy (ref tensor.data) }
+def clone :: Copy<'a> => ref Tensor<'a> -> Tensor<'a> = \tensor -> Tensor { shape: Array.copy (ref tensor.shape), data: Array.copy (ref tensor.data) }
 
 /// Explicitly copies a window into a new owned contiguous tensor (alias of `to_tensor`).
 ///
@@ -646,8 +603,7 @@ fn clone tensor = Tensor { shape: Array.copy (ref tensor.shape), data: Array.cop
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.clone_view (Tensor.view t))
 /// ```
-def clone_view :: Copy<'a> => ref View<'a> -> Tensor<'a>
-fn clone_view view = to_tensor view
+def clone_view :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> to_tensor view
 
 /// Converts every element of a window using `convert` into a new contiguous tensor.
 ///
@@ -656,15 +612,13 @@ fn clone_view view = to_tensor view
 /// let f = Tensor.astype (\x -> x as f64) (Tensor.view t)
 /// Tensor.to_array f
 /// ```
-def astype :: (Copy<'a>, Copy<'b>) => own ('a -> 'b) -> ref View<'a> -> Tensor<'b>
-fn astype convert view = map convert view
+def astype :: (Copy<'a>, Copy<'b>) => own ('a -> 'b) -> ref View<'a> -> Tensor<'b> = \convert view -> map convert view
 
 // ---------------------------------------------------------------------------
 // Writable N-dimensional views (`Tensor.Mut`)
 // ---------------------------------------------------------------------------
 
-private def offset_of_mut :: ref Mut<'a> -> ref [i64] -> i64
-fn offset_of_mut view index =
+private def offset_of_mut :: ref Mut<'a> -> ref [i64] -> i64 = \view index ->
     assert (index.length == view.shape.length)
     let mut offset = view.offset
     for axis in 0i64 ..= (index.length - 1) do
@@ -681,8 +635,7 @@ fn offset_of_mut view index =
 /// Tensor.write [1, 0] 7 (ref mut m)
 /// $"{data}"
 /// ```
-def borrow_mut { r } :: own [i64] -> ref mut { r } ['a..] -> Mut<'a> { r }
-fn borrow_mut shape data =
+def borrow_mut { r } :: own [i64] -> ref mut { r } ['a..] -> Mut<'a> { r } = \shape data ->
     assert (data.length == volume (ref shape))
     let strides = dense_strides (ref shape)
     Mut { data: data, offset: 0, shape: shape, strides: strides }
@@ -695,8 +648,7 @@ fn borrow_mut shape data =
 /// let t2 = Tensor.update (\m -> Tensor.write [1, 0] 9 m) t
 /// Tensor.to_array t2
 /// ```
-def update :: own (ref mut Mut<'a> -> unit) -> own Tensor<'a> -> Tensor<'a>
-fn update writer tensor =
+def update :: own (ref mut Mut<'a> -> unit) -> own Tensor<'a> -> Tensor<'a> = \writer tensor ->
     match tensor with
     | Tensor { shape: raw_shape, data: raw_data } ->
         let shape = raw_shape
@@ -714,8 +666,7 @@ fn update writer tensor =
 /// let v = Tensor.freeze (ref m)
 /// Tensor.fold (\acc x -> acc + x) 0 (ref v)
 /// ```
-def freeze { r } :: ref { r } Mut<'a> { r } -> View<'a> { r }
-fn freeze view =
+def freeze { r } :: ref { r } Mut<'a> { r } -> View<'a> { r } = \view ->
     View {
         data: ref view.data[0 ..],
         offset: view.offset,
@@ -733,8 +684,7 @@ fn freeze view =
 /// let c2 = Tensor.is_contiguous_mut (ref p)
 /// $"{c1} {c2}"
 /// ```
-def is_contiguous_mut { r } :: ref Mut<'a> { r } -> bool
-fn is_contiguous_mut view =
+def is_contiguous_mut { r } :: ref Mut<'a> { r } -> bool = \view ->
     let mut expected = 1
     let mut dense = true
     let mut axis = view.shape.length
@@ -754,8 +704,7 @@ fn is_contiguous_mut view =
 /// Array.write 0 10 s
 /// $"{data}"
 /// ```
-def as_slice_mut { r } :: ref mut { r } Mut<'a> { r } -> ref mut { r } ['a..]
-fn as_slice_mut view =
+def as_slice_mut { r } :: ref mut { r } Mut<'a> { r } -> ref mut { r } ['a..] = \view ->
     assert (is_contiguous_mut (ref view))
     let total = volume (ref view.shape)
     if total == 0 then ref mut view.data[0 ..< 0]
@@ -769,13 +718,11 @@ fn as_slice_mut view =
 /// Tensor.write [1, 2] 5 (ref mut m)
 /// $"{data}"
 /// ```
-def write { r } :: own [i64] -> own 'a -> ref mut Mut<'a> { r } -> unit
-fn write index value view =
+def write { r } :: own [i64] -> own 'a -> ref mut Mut<'a> { r } -> unit = \index value view ->
     let slot = offset_of_mut (ref view) (ref index)
     Array.write slot value view.data
 
-private def rec fill_axis :: Copy<'a> => ref mut ['a..] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own 'a -> unit
-fn rec fill_axis data shape strides axis offset value =
+private def rec fill_axis :: Copy<'a> => ref mut ['a..] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own 'a -> unit = \data shape strides axis offset value ->
     if axis == shape.length - 1 then
         for step in 0i64 ..= (shape[axis] - 1) do
             Array.write (offset + step * strides[axis]) value data
@@ -791,8 +738,7 @@ fn rec fill_axis data shape strides axis offset value =
 /// Tensor.fill 3 (ref mut m)
 /// $"{data}"
 /// ```
-def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit
-fn fill value view =
+def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit = \value view ->
     let total = volume (ref view.shape)
     if total > 0 then
         if view.shape.length == 0 then Array.write view.offset value view.data
@@ -802,8 +748,7 @@ fn fill value view =
             let start = view.offset
             fill_axis view.data (ref shape) (ref strides) 0 start value
 
-private def rec copy_axis :: Copy<'a> => ref ['a] -> ref [i64] -> own i64 -> ref mut ['a..] -> ref [i64] -> own i64 -> ref [i64] -> own i64 -> unit
-fn rec copy_axis src src_strides src_offset dst dst_strides dst_offset shape axis =
+private def rec copy_axis :: Copy<'a> => ref ['a] -> ref [i64] -> own i64 -> ref mut ['a..] -> ref [i64] -> own i64 -> ref [i64] -> own i64 -> unit = \src src_strides src_offset dst dst_strides dst_offset shape axis ->
     if axis == shape.length - 1 then
         for step in 0i64 ..= (shape[axis] - 1) do
             let value = src[src_offset + step * src_strides[axis]]
@@ -823,8 +768,7 @@ fn rec copy_axis src src_strides src_offset dst dst_strides dst_offset shape axi
 /// Tensor.copy_from (ref transposed) (ref mut dst)
 /// $"{dst_data}"
 /// ```
-def copy_from { s r } :: Copy<'a> => ref View<'a> { s } -> ref mut Mut<'a> { r } -> unit
-fn copy_from source target =
+def copy_from { s r } :: Copy<'a> => ref View<'a> { s } -> ref mut Mut<'a> { r } -> unit = \source target ->
     assert (target.shape.length == source.shape.length)
     for axis in 0i64 ..= (target.shape.length - 1) do
         assert (target.shape[axis] == source.shape[axis])
@@ -837,8 +781,7 @@ fn copy_from source target =
             let dst_offset = target.offset
             copy_axis source.data (ref source.strides) source.offset target.data (ref dst_strides) dst_offset (ref shape) 0
 
-private def rec map_in_place_axis :: Copy<'a> => own ('a -> 'a) -> ref mut ['a..] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> unit
-fn rec map_in_place_axis transform data shape strides axis offset =
+private def rec map_in_place_axis :: Copy<'a> => own ('a -> 'a) -> ref mut ['a..] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> unit = \transform data shape strides axis offset ->
     if axis == shape.length - 1 then
         for step in 0i64 ..= (shape[axis] - 1) do
             let slot = offset + step * strides[axis]
@@ -856,8 +799,7 @@ fn rec map_in_place_axis transform data shape strides axis offset =
 /// Tensor.map_in_place (\x -> x * x) (ref mut m)
 /// $"{data}"
 /// ```
-def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit
-fn map_in_place transform view =
+def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
     let total = volume (ref view.shape)
     if total > 0 then
         if view.shape.length == 0 then
@@ -878,8 +820,7 @@ fn map_in_place transform view =
 /// Tensor.write [2, 0] 7 (ref mut p)
 /// $"{data}"
 /// ```
-def permute_mut { r } :: own [i64] -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn permute_mut axes view =
+def permute_mut { r } :: own [i64] -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axes view ->
     let rank = view.shape.length
     assert (axes.length == rank)
     for axis in 0i64 ..= (rank - 1) do
@@ -901,8 +842,7 @@ fn permute_mut axes view =
 /// Tensor.fill 5 (ref mut row)
 /// $"{data}"
 /// ```
-def index_axis_mut { r } :: own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn index_axis_mut axis position view =
+def index_axis_mut { r } :: own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis position view ->
     let rank = view.shape.length
     assert (axis >= 0 && axis < rank && position >= 0 && position < view.shape[axis])
     let start = view.offset + position * view.strides[axis]
@@ -921,8 +861,7 @@ fn index_axis_mut axis position view =
 /// Tensor.fill 1 (ref mut mid)
 /// $"{data}"
 /// ```
-def narrow_mut { r } :: own i64 -> own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn narrow_mut axis start length view =
+def narrow_mut { r } :: own i64 -> own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis start length view ->
     let rank = view.shape.length
     assert (axis >= 0 && axis < rank && start >= 0 && length >= 0 && start <= view.shape[axis] && length <= view.shape[axis] - start)
     let new_offset = view.offset + start * view.strides[axis]
@@ -941,8 +880,7 @@ fn narrow_mut axis start length view =
 /// Tensor.fill 1 (ref mut corner)
 /// $"{data}"
 /// ```
-def sub_mut { r } :: own [i64] -> own [i64] -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn sub_mut starts lengths view =
+def sub_mut { r } :: own [i64] -> own [i64] -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \starts lengths view ->
     let rank = view.shape.length
     assert (starts.length == rank && lengths.length == rank)
     let mut new_offset = view.offset
@@ -962,8 +900,7 @@ fn sub_mut starts lengths view =
 /// Tensor.fill 9 (ref mut evens)
 /// $"{data}"
 /// ```
-def step_mut { r } :: own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn step_mut axis step view =
+def step_mut { r } :: own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis step view ->
     let rank = view.shape.length
     assert (axis >= 0 && axis < rank && step != 0)
     let old_len = view.shape[axis]
@@ -1009,8 +946,7 @@ fn step_mut axis step view =
 /// Tensor.write [2] 3 (ref mut rev)
 /// $"{data}"
 /// ```
-def flip_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn flip_mut axis view = step_mut axis (- 1) view
+def flip_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis view -> step_mut axis (- 1) view
 
 // ---------------------------------------------------------------------------
 // Broadcasting
@@ -1023,8 +959,7 @@ fn flip_mut axis view = step_mut axis (- 1) view
 /// | Result.Ok shape -> shape
 /// | Result.Error _ -> []
 /// ```
-def broadcast_shape :: ref [i64] -> ref [i64] -> Result<[i64], Error>
-fn broadcast_shape left right =
+def broadcast_shape :: ref [i64] -> ref [i64] -> Result<[i64], Error> = \left right ->
     match try_volume left with
     | Maybe.None -> Result.Error (Error.InvalidShape (Array.copy left))
     | Maybe.Some _ ->
@@ -1059,8 +994,7 @@ fn broadcast_shape left right =
 /// | Result.Ok bv -> Tensor.to_array (Tensor.to_tensor (ref bv))
 /// | Result.Error _ -> []
 /// ```
-def broadcast_to :: own [i64] -> ref View<'a> -> Result<View<'a>, Error>
-fn broadcast_to target view =
+def broadcast_to :: own [i64] -> ref View<'a> -> Result<View<'a>, Error> = \target view ->
     match try_volume (ref target) with
     | Maybe.None -> Result.Error (Error.InvalidShape target)
     | Maybe.Some _ ->
@@ -1092,8 +1026,7 @@ fn broadcast_to target view =
 /// | Result.Ok (ba, bb) -> $"{Tensor.shape (ref ba)} {Tensor.to_array (Tensor.to_tensor (ref ba))} {Tensor.to_array (Tensor.to_tensor (ref bb))}"
 /// | Result.Error _ -> "err"
 /// ```
-def broadcast_pair :: ref View<'a> -> ref View<'b> -> Result<(View<'a> * View<'b>), Error>
-fn broadcast_pair left right =
+def broadcast_pair :: ref View<'a> -> ref View<'b> -> Result<(View<'a> * View<'b>), Error> = \left right ->
     match broadcast_shape (ref left.shape) (ref right.shape) with
     | Result.Error err -> Result.Error err
     | Result.Ok common ->
@@ -1114,8 +1047,7 @@ fn broadcast_pair left right =
 /// | Result.Ok out -> $"{out.length} {Tensor.shape (ref out[0])}"
 /// | Result.Error _ -> "err"
 /// ```
-def broadcast_arrays :: ref [View<'a>] -> Result<[View<'a>], Error>
-fn broadcast_arrays views =
+def broadcast_arrays :: ref [View<'a>] -> Result<[View<'a>], Error> = \views ->
     if views.length == 0 then
         Result.Ok (Array.init 0 (\_ -> View { data: views[0].data, offset: 0, shape: [], strides: [] }))
     else
@@ -1149,8 +1081,7 @@ fn broadcast_arrays views =
 /// let t: Tensor<i64> = Tensor.zeros [2, 2]
 /// Tensor.to_array t
 /// ```
-def zeros :: Default<'a> => own [i64] -> Tensor<'a>
-fn zeros shape = init shape (\_ -> Default.default())
+def zeros :: Default<'a> => own [i64] -> Tensor<'a> = \shape -> init shape (\_ -> Default.default())
 
 /// Creates a numeric tensor filled with `1`.
 ///
@@ -1158,16 +1089,14 @@ fn zeros shape = init shape (\_ -> Default.default())
 /// let t: Tensor<i64> = Tensor.ones [3]
 /// Tensor.to_array t
 /// ```
-def ones :: Numeric<'a> => own [i64] -> Tensor<'a>
-fn ones shape = init shape (\_ -> 1 as 'a)
+def ones :: Numeric<'a> => own [i64] -> Tensor<'a> = \shape -> init shape (\_ -> 1 as 'a)
 
 /// Creates a tensor of `shape` filled with `value`.
 ///
 /// ```tsuzuri run=[7,%207,%207,%207]
 /// Tensor.to_array (Tensor.full 7 [2, 2])
 /// ```
-def full :: Copy<'a> => own 'a -> own [i64] -> Tensor<'a>
-fn full value shape = init shape (\_ -> value)
+def full :: Copy<'a> => own 'a -> own [i64] -> Tensor<'a> = \value shape -> init shape (\_ -> value)
 
 /// Creates a zero-filled tensor matching the shape of `view`.
 ///
@@ -1177,8 +1106,7 @@ fn full value shape = init shape (\_ -> value)
 /// let zv = Tensor.view (ref z)
 /// $"{Tensor.shape (ref zv)} {Tensor.as_array (ref z)}"
 /// ```
-def zeros_like :: Default<'a> => ref View<'b> -> Tensor<'a>
-fn zeros_like view = zeros (Array.copy (ref view.shape))
+def zeros_like :: Default<'a> => ref View<'b> -> Tensor<'a> = \view -> zeros (Array.copy (ref view.shape))
 
 /// Creates a one-filled numeric tensor matching the shape of `view`.
 ///
@@ -1187,8 +1115,7 @@ fn zeros_like view = zeros (Array.copy (ref view.shape))
 /// let o: Tensor<i64> = Tensor.ones_like (Tensor.view src)
 /// Tensor.to_array o
 /// ```
-def ones_like :: Numeric<'a> => ref View<'b> -> Tensor<'a>
-fn ones_like view = ones (Array.copy (ref view.shape))
+def ones_like :: Numeric<'a> => ref View<'b> -> Tensor<'a> = \view -> ones (Array.copy (ref view.shape))
 
 /// Creates a tensor filled with `value` matching the shape of `view`.
 ///
@@ -1196,8 +1123,7 @@ fn ones_like view = ones (Array.copy (ref view.shape))
 /// let src = Tensor.init [3] (\i -> i)
 /// Tensor.to_array (Tensor.full_like 9 (Tensor.view src))
 /// ```
-def full_like :: Copy<'a> => own 'a -> ref View<'b> -> Tensor<'a>
-fn full_like value view = full value (Array.copy (ref view.shape))
+def full_like :: Copy<'a> => own 'a -> ref View<'b> -> Tensor<'a> = \value view -> full value (Array.copy (ref view.shape))
 
 /// Creates a rank-0 scalar tensor holding one element.
 ///
@@ -1206,16 +1132,14 @@ fn full_like value view = full value (Array.copy (ref view.shape))
 /// let v = Tensor.view (ref t)
 /// $"{Tensor.rank (ref v)} {deref (Tensor.at [] (ref v))}"
 /// ```
-def scalar :: own 'a -> Tensor<'a>
-fn scalar value = Tensor { shape: [], data: [value] }
+def scalar :: own 'a -> Tensor<'a> = \value -> Tensor { shape: [], data: [value] }
 
 /// Evenly spaced `i64` values in `[start, stop)` separated by `step`; traps when `step == 0`.
 ///
 /// ```tsuzuri run=[1,%203,%205,%207]
 /// Tensor.to_array (Tensor.arange_i64 1 9 2)
 /// ```
-def arange_i64 :: own i64 -> own i64 -> own i64 -> Tensor<i64>
-fn arange_i64 start stop step =
+def arange_i64 :: own i64 -> own i64 -> own i64 -> Tensor<i64> = \start stop step ->
     assert (step != 0)
     if (step > 0 && stop <= start) || (step < 0 && stop >= start) then
         Tensor { shape: [0], data: [] }
@@ -1240,8 +1164,7 @@ fn arange_i64 start stop step =
 /// ```tsuzuri run=[0,%200.5,%201,%201.5]
 /// Tensor.to_array (Tensor.arange_f64 0.0 2.0 0.5)
 /// ```
-def arange_f64 :: own f64 -> own f64 -> own f64 -> Tensor<f64>
-fn arange_f64 start stop step =
+def arange_f64 :: own f64 -> own f64 -> own f64 -> Tensor<f64> = \start stop step ->
     assert (Math.is_finite start && Math.is_finite stop && Math.is_finite step && step != 0.0)
     if (step > 0.0 && stop <= start) || (step < 0.0 && stop >= start) then
         Tensor { shape: [0], data: [] }
@@ -1257,8 +1180,7 @@ fn arange_f64 start stop step =
 /// ```tsuzuri run=[0,%200.5,%201,%201.5]
 /// Tensor.to_array (Tensor.arange_f32 0.0f32 2.0f32 0.5f32)
 /// ```
-def arange_f32 :: own f32 -> own f32 -> own f32 -> Tensor<f32>
-fn arange_f32 start stop step =
+def arange_f32 :: own f32 -> own f32 -> own f32 -> Tensor<f32> = \start stop step ->
     assert (Math.is_finite start && Math.is_finite stop && Math.is_finite step && step != 0.0f32)
     if (step > 0.0f32 && stop <= start) || (step < 0.0f32 && stop >= start) then
         Tensor { shape: [0], data: [] }
@@ -1273,8 +1195,7 @@ fn arange_f32 start stop step =
 /// ```tsuzuri run=[0,%200.25,%200.5,%200.75,%201]
 /// Tensor.to_array (Tensor.linspace 0.0 1.0 5)
 /// ```
-def linspace :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a>
-fn linspace start stop count =
+def linspace :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a> = \start stop count ->
     assert (count >= 0)
     if count == 0 then Tensor { shape: [0], data: Array.init 0 (\_ -> start) }
     elif count == 1 then Tensor { shape: [1], data: [start] }
@@ -1294,8 +1215,7 @@ fn linspace start stop count =
 /// ```tsuzuri run=[0,%200.25,%200.5,%200.75]
 /// Tensor.to_array (Tensor.linspace_open 0.0 1.0 4)
 /// ```
-def linspace_open :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a>
-fn linspace_open start stop count =
+def linspace_open :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a> = \start stop count ->
     assert (count >= 0)
     if count == 0 then Tensor { shape: [0], data: Array.init 0 (\_ -> start) }
     else
@@ -1308,8 +1228,7 @@ fn linspace_open start stop count =
 /// ```tsuzuri run=[1,%2010,%20100]
 /// Tensor.to_array (Tensor.logspace 0.0 2.0 3 10.0)
 /// ```
-def logspace :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> own 'a -> Tensor<'a>
-fn logspace start stop count base =
+def logspace :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> own 'a -> Tensor<'a> = \start stop count base ->
     let exponents = linspace start stop count
     Tensor {
         shape: [count],
@@ -1324,8 +1243,7 @@ fn logspace start stop count base =
 /// let a = Tensor.as_array (ref g)
 /// a[0] == 1.0 && Math.abs (a[1] - 10.0) < 1.0e-12 && Math.abs (a[2] - 100.0) < 1.0e-12
 /// ```
-def geomspace :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Neg<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a>
-fn geomspace start stop count =
+def geomspace :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Neg<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own i64 -> Tensor<'a> = \start stop count ->
     let zero_v = 0.0 as 'a
     assert (count >= 0 && start != zero_v && stop != zero_v && ((start > zero_v && stop > zero_v) || (start < zero_v && stop < zero_v)))
     if count == 0 then Tensor { shape: [0], data: Array.init 0 (\_ -> start) }
@@ -1352,8 +1270,7 @@ fn geomspace start stop count =
 /// let e: Tensor<i64> = Tensor.eye 2 3 1
 /// Tensor.to_array e
 /// ```
-def eye :: Numeric<'a> => own i64 -> own i64 -> own i64 -> Tensor<'a>
-fn eye rows cols k =
+def eye :: Numeric<'a> => own i64 -> own i64 -> own i64 -> Tensor<'a> = \rows cols k ->
     let total = volume [rows, cols]
     Tensor {
         shape: [rows, cols],
@@ -1369,8 +1286,7 @@ fn eye rows cols k =
 /// let id: Tensor<i64> = Tensor.identity 2
 /// Tensor.to_array id
 /// ```
-def identity :: Numeric<'a> => own i64 -> Tensor<'a>
-fn identity n = eye n n 0
+def identity :: Numeric<'a> => own i64 -> Tensor<'a> = \n -> eye n n 0
 
 /// Constructs a 2D diagonal tensor from a 1D view placed on the `k`-th diagonal.
 /// Traps unless `rank view == 1`.
@@ -1379,8 +1295,7 @@ fn identity n = eye n n 0
 /// let v = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.diag 1 (Tensor.view v))
 /// ```
-def diag :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
-fn diag k view =
+def diag :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     assert (view.shape.length == 1)
     let n = view.shape[0]
     let shift = if k >= 0 then k else -k
@@ -1401,8 +1316,7 @@ fn diag k view =
 /// let t = Tensor.of_array [2, 3] [0, 1, 2, 3, 4, 5]
 /// Tensor.to_array (Tensor.diagonal 1 (Tensor.view t))
 /// ```
-def diagonal :: Copy<'a> => own i64 -> ref View<'a> -> Tensor<'a>
-fn diagonal k view =
+def diagonal :: Copy<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     assert (view.shape.length == 2)
     let rows = view.shape[0]
     let cols = view.shape[1]
@@ -1427,8 +1341,7 @@ fn diagonal k view =
 /// let t = Tensor.of_array [1, 2] [1, 2]
 /// Tensor.to_array (Tensor.diag_flat 0 (Tensor.view t))
 /// ```
-def diag_flat :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
-fn diag_flat k view =
+def diag_flat :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     let flat = to_tensor view
     let flat_1d = reshape [flat.data.length] flat
     diag k (ref (Tensor.view (ref flat_1d)))
@@ -1439,8 +1352,7 @@ fn diag_flat k view =
 /// let t: Tensor<i64> = Tensor.tri 2 2 0
 /// Tensor.to_array t
 /// ```
-def tri :: Numeric<'a> => own i64 -> own i64 -> own i64 -> Tensor<'a>
-fn tri rows cols k =
+def tri :: Numeric<'a> => own i64 -> own i64 -> own i64 -> Tensor<'a> = \rows cols k ->
     let total = volume [rows, cols]
     Tensor {
         shape: [rows, cols],
@@ -1457,8 +1369,7 @@ fn tri rows cols k =
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.tril 0 (Tensor.view t))
 /// ```
-def tril :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
-fn tril k view =
+def tril :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
     let packed = to_tensor view
@@ -1484,8 +1395,7 @@ fn tril k view =
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.triu 0 (Tensor.view t))
 /// ```
-def triu :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
-fn triu k view =
+def triu :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
     let packed = to_tensor view
@@ -1513,8 +1423,7 @@ fn triu k view =
 /// let (gx, gy) = Tensor.meshgrid_ij (Tensor.view x) (Tensor.view y)
 /// $"{Tensor.as_array (ref gx)} {Tensor.as_array (ref gy)}"
 /// ```
-def meshgrid_ij :: (Copy<'a>, Copy<'b>) => ref View<'a> -> ref View<'b> -> (Tensor<'a> * Tensor<'b>)
-fn meshgrid_ij xs ys =
+def meshgrid_ij :: (Copy<'a>, Copy<'b>) => ref View<'a> -> ref View<'b> -> (Tensor<'a> * Tensor<'b>) = \xs ys ->
     assert (xs.shape.length == 1 && ys.shape.length == 1)
     let m = xs.shape[0]
     let n = ys.shape[0]
@@ -1536,8 +1445,7 @@ fn meshgrid_ij xs ys =
 /// let (gx, gy) = Tensor.meshgrid (Tensor.view x) (Tensor.view y)
 /// $"{Tensor.as_array (ref gx)} {Tensor.as_array (ref gy)}"
 /// ```
-def meshgrid :: (Copy<'a>, Copy<'b>) => ref View<'a> -> ref View<'b> -> (Tensor<'a> * Tensor<'b>)
-fn meshgrid xs ys =
+def meshgrid :: (Copy<'a>, Copy<'b>) => ref View<'a> -> ref View<'b> -> (Tensor<'a> * Tensor<'b>) = \xs ys ->
     assert (xs.shape.length == 1 && ys.shape.length == 1)
     let m = xs.shape[0]
     let n = ys.shape[0]

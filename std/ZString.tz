@@ -11,8 +11,7 @@ instance Display<Error> {
         | InteriorNul index -> $"U+0000 at UTF-16 index {index} cannot be in a NUL-terminated string"
 }
 
-private def first_nul :: ref string -> Maybe<i64>
-fn first_nul text =
+private def first_nul :: ref string -> Maybe<i64> = \text ->
     let n = text.length
     let mut index = 0
     let mut at = -1
@@ -37,8 +36,7 @@ fn first_nul text =
 ///     | Result.Error (ZString.InteriorNul i) -> i
 /// $"{ok} {bad}"
 /// ```
-def of :: ref string -> Result<ZString, Error>
-fn of text =
+def of :: ref string -> Result<ZString, Error> = \text ->
     match first_nul text with
     | Maybe.Some index -> Result.Error (InteriorNul index)
     | Maybe.None ->
@@ -53,7 +51,6 @@ fn of text =
 /// ```tsuzuri run=hello
 /// ZString.to_string (ZString.literal "hello")
 /// ```
-def to_string :: ref ZString -> string
-fn to_string zstring =
+def to_string :: ref ZString -> string = \zstring ->
     let count = zstring.units.length - 1
     String.from_code_units (Array.truncate count (ref zstring.units))

@@ -2,8 +2,7 @@
 /// Invariants: rows >= 0, cols >= 0, rows * cols <= i64::MAX, data.length == rows * cols.
 record Matrix<'a> { rows: i64, cols: i64, data: ['a] }
 
-private def checked_count :: own i64 -> own i64 -> i64
-fn checked_count rows cols =
+private def checked_count :: own i64 -> own i64 -> i64 = \rows cols ->
     assert (rows >= 0 && cols >= 0 && (cols == 0 || rows <= 9223372036854775807 / cols))
     rows * cols
 
@@ -13,8 +12,7 @@ fn checked_count rows cols =
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// deref (Matrix.at 1 0 m)
 /// ```
-def of_array :: own i64 -> own i64 -> own ['a] -> Matrix<'a>
-fn of_array rows cols values =
+def of_array :: own i64 -> own i64 -> own ['a] -> Matrix<'a> = \rows cols values ->
     assert (values.length == checked_count rows cols)
     Matrix { rows: rows, cols: cols, data: values }
 
@@ -24,8 +22,7 @@ fn of_array rows cols values =
 /// let m = Matrix.init 2 3 (\row col -> row * 10 + col)
 /// deref (Matrix.at 1 2 m)
 /// ```
-def init :: own i64 -> own i64 -> own (i64 -> i64 -> 'a) -> Matrix<'a>
-fn init rows cols initializer =
+def init :: own i64 -> own i64 -> own (i64 -> i64 -> 'a) -> Matrix<'a> = \rows cols initializer ->
     let count = checked_count rows cols
     Matrix { rows: rows, cols: cols, data: new ['a](count, \index -> initializer (index / cols) (index % cols)) }
 
@@ -35,8 +32,7 @@ fn init rows cols initializer =
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// Matrix.rows m
 /// ```
-def rows :: ref Matrix<'a> -> i64
-fn rows matrix = matrix.rows
+def rows :: ref Matrix<'a> -> i64 = \matrix -> matrix.rows
 
 /// The number of columns.
 ///
@@ -44,8 +40,7 @@ fn rows matrix = matrix.rows
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// Matrix.cols m
 /// ```
-def cols :: ref Matrix<'a> -> i64
-fn cols matrix = matrix.cols
+def cols :: ref Matrix<'a> -> i64 = \matrix -> matrix.cols
 
 /// Borrows one element; traps when the row or the column is out of range.
 ///
@@ -53,8 +48,7 @@ fn cols matrix = matrix.cols
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// deref (Matrix.at 1 2 m)
 /// ```
-def at :: own i64 -> own i64 -> ref Matrix<'a> -> ref 'a
-fn at row col matrix =
+def at :: own i64 -> own i64 -> ref Matrix<'a> -> ref 'a = \row col matrix ->
     assert (row >= 0 && row < matrix.rows && col >= 0 && col < matrix.cols)
     ref matrix.data[row * matrix.cols + col]
 
@@ -64,8 +58,7 @@ fn at row col matrix =
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// $"{Maybe.default_value 0 (Matrix.get 0 1 m)} {Maybe.is_none (Matrix.get 2 0 m)}"
 /// ```
-def get :: Copy<'a> => own i64 -> own i64 -> ref Matrix<'a> -> Maybe<'a>
-fn get row col matrix =
+def get :: Copy<'a> => own i64 -> own i64 -> ref Matrix<'a> -> Maybe<'a> = \row col matrix ->
     if row < 0 || row >= matrix.rows || col < 0 || col >= matrix.cols then Maybe.None
     else Maybe.Some matrix.data[row * matrix.cols + col]
 
@@ -75,8 +68,7 @@ fn get row col matrix =
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
 /// $"{Matrix.row 1 m}"
 /// ```
-def row :: own i64 -> ref Matrix<'a> -> ref ['a]
-fn row index matrix =
+def row :: own i64 -> ref Matrix<'a> -> ref ['a] = \index matrix ->
     assert (index >= 0 && index < matrix.rows)
     let start = index * matrix.cols
     ref matrix.data[start ..< start + matrix.cols]
@@ -87,16 +79,14 @@ fn row index matrix =
 /// let m = Matrix.init 2 3 (\row col -> row * 10 + col)
 /// $"{Matrix.as_array m}"
 /// ```
-def as_array :: ref Matrix<'a> -> ref ['a]
-fn as_array matrix = ref matrix.data
+def as_array :: ref Matrix<'a> -> ref ['a] = \matrix -> ref matrix.data
 
 /// Consumes the matrix and returns its row-major buffer without copying elements.
 ///
 /// ```tsuzuri run=[0,%201,%201,%202]
 /// Matrix.to_array (Matrix.init 2 2 (\row col -> row + col))
 /// ```
-def to_array :: own Matrix<'a> -> ['a]
-fn to_array matrix =
+def to_array :: own Matrix<'a> -> ['a] = \matrix ->
     match matrix with
     | Matrix { rows: _, cols: _, data: data } -> data
 
@@ -107,8 +97,7 @@ fn to_array matrix =
 /// let m = Matrix.set 0 1 9 (Matrix.of_array 2 2 [1, 2, 3, 4])
 /// Matrix.to_array m
 /// ```
-def set :: own i64 -> own i64 -> own 'a -> own Matrix<'a> -> Matrix<'a>
-fn set row col value matrix =
+def set :: own i64 -> own i64 -> own 'a -> own Matrix<'a> -> Matrix<'a> = \row col value matrix ->
     match matrix with
     | Matrix { rows: rows, cols: cols, data: data } ->
         assert (row >= 0 && row < rows && col >= 0 && col < cols)
@@ -121,8 +110,7 @@ fn set row col value matrix =
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.to_array (Matrix.map (\x -> x * 10) m)
 /// ```
-def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b>
-fn map transform matrix = Matrix { rows: matrix.rows, cols: matrix.cols, data: Array.map_owned transform (ref matrix.data) }
+def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b> = \transform matrix -> Matrix { rows: matrix.rows, cols: matrix.cols, data: Array.map_owned transform (ref matrix.data) }
 
 /// Folds the elements left to right in row-major order.
 ///
@@ -130,8 +118,7 @@ fn map transform matrix = Matrix { rows: matrix.rows, cols: matrix.cols, data: A
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.fold (\text x -> text + to_string x) "" m
 /// ```
-def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Matrix<'a> -> 'state
-fn fold folder initial matrix = Array.fold_owned folder initial (ref matrix.data)
+def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Matrix<'a> -> 'state = \folder initial matrix -> Array.fold_owned folder initial (ref matrix.data)
 
 /// Returns a new cols x rows matrix whose element (j, i) is the input element (i, j).
 ///
@@ -140,8 +127,7 @@ fn fold folder initial matrix = Array.fold_owned folder initial (ref matrix.data
 /// let t = Matrix.transpose m
 /// $"{Matrix.rows t}x{Matrix.cols t} {Matrix.as_array t}"
 /// ```
-def transpose :: Copy<'a> => ref Matrix<'a> -> Matrix<'a>
-fn transpose matrix =
+def transpose :: Copy<'a> => ref Matrix<'a> -> Matrix<'a> = \matrix ->
     let out_rows = matrix.cols
     let out_cols = matrix.rows
     Matrix { rows: out_rows, cols: out_cols, data: new ['a](matrix.data.length, \index -> matrix.data[(index % out_cols) * out_rows + index / out_cols]) }
@@ -153,8 +139,7 @@ fn transpose matrix =
 /// let b = Matrix.of_array 2 2 [10, 20, 30, 40]
 /// Matrix.to_array (Matrix.add a b)
 /// ```
-def add :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn add left right =
+def add :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.rows == right.rows && left.cols == right.cols)
     Matrix { rows: left.rows, cols: left.cols, data: new ['a](left.data.length, \index -> left.data[index] + right.data[index]) }
 
@@ -165,8 +150,7 @@ fn add left right =
 /// let b = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.to_array (Matrix.sub a b)
 /// ```
-def sub :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn sub left right =
+def sub :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.rows == right.rows && left.cols == right.cols)
     Matrix { rows: left.rows, cols: left.cols, data: new ['a](left.data.length, \index -> left.data[index] - right.data[index]) }
 
@@ -177,8 +161,7 @@ fn sub left right =
 /// let b = Matrix.of_array 2 2 [10, 20, 30, 40]
 /// Matrix.to_array (Matrix.hadamard a b)
 /// ```
-def hadamard :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn hadamard left right =
+def hadamard :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.rows == right.rows && left.cols == right.cols)
     Matrix { rows: left.rows, cols: left.cols, data: new ['a](left.data.length, \index -> left.data[index] * right.data[index]) }
 
@@ -188,8 +171,7 @@ fn hadamard left right =
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.to_array (Matrix.scale 3 m)
 /// ```
-def scale :: Numeric<'a> => own 'a -> ref Matrix<'a> -> Matrix<'a>
-fn scale factor matrix =
+def scale :: Numeric<'a> => own 'a -> ref Matrix<'a> -> Matrix<'a> = \factor matrix ->
     Matrix { rows: matrix.rows, cols: matrix.cols, data: new ['a](matrix.data.length, \index -> factor * matrix.data[index]) }
 
 // Adds the product rows `first ..` into `out`, which holds whole output rows of `cols` elements and
@@ -203,8 +185,7 @@ fn scale factor matrix =
 // contiguous `right` slices with zero auxiliary heap allocations, preserving ascending
 // k = 0, 1, ..., inner - 1 accumulation per output cell bit-for-bit.
 @cpu ["avx2", "avx512"]
-private def multiply_rows :: Numeric<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
-fn multiply_rows left right inner cols first out =
+private def multiply_rows :: Numeric<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \left right inner cols first out ->
     let rows = out.length / cols
     let mut jc = 0
     while jc < cols do
@@ -250,8 +231,7 @@ fn multiply_rows left right inner cols first out =
 
 // The same zero-allocation cache-tiled 4-row kernel with one explicit fused multiply-add per step.
 @cpu ["avx2", "avx512"]
-private def fma_rows :: Float<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
-fn fma_rows left right inner cols first out =
+private def fma_rows :: Float<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \left right inner cols first out ->
     let rows = out.length / cols
     let mut jc = 0
     while jc < cols do
@@ -298,8 +278,7 @@ fn fma_rows left right inner cols first out =
 // A parallel chunk is a run of whole output rows that performs about 2^20 multiply-adds, and at
 // least one row. It depends only on the shape (inner and cols), never on the number of CPUs. A
 // product of at most that many multiply-adds is a single chunk and runs on the calling thread.
-private def rows_per_chunk :: own i64 -> own i64 -> i64
-fn rows_per_chunk inner cols =
+private def rows_per_chunk :: own i64 -> own i64 -> i64 = \inner cols ->
     let rows = 1048576 / (inner * cols)
     if rows < 1 then 1 else rows
 
@@ -312,8 +291,7 @@ fn rows_per_chunk inner cols =
 /// let b = Matrix.of_array 2 2 [5, 6, 7, 8]
 /// Matrix.to_array (Matrix.mul a b)
 /// ```
-def mul :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn mul left right =
+def mul :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
     let mut out = new ['a](count, \_ -> 0i64 as 'a)
@@ -329,8 +307,7 @@ fn mul left right =
 /// let half = Matrix.of_array 2 2 [0.5, 0.0, 0.0, 0.5]
 /// Matrix.to_array (Matrix.mul_fma a half)
 /// ```
-def mul_fma :: Float<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn mul_fma left right =
+def mul_fma :: Float<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
     let mut out = new ['a](count, \_ -> 0i64 as 'a)
@@ -348,8 +325,7 @@ fn mul_fma left right =
 /// let b = Matrix.of_array 2 2 [5, 6, 7, 8]
 /// Matrix.to_array (Matrix.mul_parallel a b)
 /// ```
-def mul_parallel :: (Numeric<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn mul_parallel left right =
+def mul_parallel :: (Numeric<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
     let inner = left.cols
@@ -369,8 +345,7 @@ fn mul_parallel left right =
 /// let half = Matrix.of_array 2 2 [0.5, 0.0, 0.0, 0.5]
 /// Matrix.to_array (Matrix.mul_fma_parallel a half)
 /// ```
-def mul_fma_parallel :: (Float<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a>
-fn mul_fma_parallel left right =
+def mul_fma_parallel :: (Float<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
     let inner = left.cols

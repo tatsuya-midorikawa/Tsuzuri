@@ -13,8 +13,7 @@
 /// ```tsuzuri run=3
 /// Array.length [10, 20, 30]
 /// ```
-def length :: ref ['a] -> i64
-fn length values = values.length
+def length :: ref ['a] -> i64 = \values -> values.length
 
 /// Whether `values` has no elements.
 ///
@@ -24,8 +23,7 @@ fn length values = values.length
 /// let none: [i64] = []
 /// Array.is_empty none
 /// ```
-def is_empty :: ref ['a] -> bool
-fn is_empty values = values.length == 0
+def is_empty :: ref ['a] -> bool = \values -> values.length == 0
 
 // ---- Construction ----
 
@@ -37,8 +35,7 @@ fn is_empty values = values.length == 0
 /// let none: [i64] = Array.empty()
 /// Array.length none
 /// ```
-def empty :: ['a]
-fn empty = []
+def empty :: ['a] = []
 
 /// An array that holds only `value`.
 ///
@@ -47,8 +44,7 @@ fn empty = []
 /// ```tsuzuri run=[5]
 /// Array.singleton 5
 /// ```
-def singleton :: own 'a -> ['a]
-fn singleton value = [value]
+def singleton :: own 'a -> ['a] = \value -> [value]
 
 /// An array of `count` copies of `value`.
 ///
@@ -57,8 +53,7 @@ fn singleton value = [value]
 /// ```tsuzuri run=[7,%207,%207]
 /// Array.create 3 7
 /// ```
-def create :: Copy<'a> => own i64 -> own 'a -> ['a]
-fn create count value = new ['a](count, \_index -> value)
+def create :: Copy<'a> => own i64 -> own 'a -> ['a] = \count value -> new ['a](count, \_index -> value)
 
 /// An array of `count` copies of `value`, the same as `create`.
 ///
@@ -67,8 +62,7 @@ fn create count value = new ['a](count, \_index -> value)
 /// ```tsuzuri run=['x',%20'x']
 /// Array.replicate 2 'x'
 /// ```
-def replicate :: Copy<'a> => own i64 -> own 'a -> ['a]
-fn replicate count value = new ['a](count, \_index -> value)
+def replicate :: Copy<'a> => own i64 -> own 'a -> ['a] = \count value -> new ['a](count, \_index -> value)
 
 /// An array of `count` default values (`Default.default()`, which is 0 for numbers).
 ///
@@ -78,8 +72,7 @@ fn replicate count value = new ['a](count, \_index -> value)
 /// let zeros: [i64] = Array.zero_create 3
 /// zeros
 /// ```
-def zero_create :: Default<'a> => own i64 -> ['a]
-fn zero_create count = new ['a](count, \_index -> Default.default())
+def zero_create :: Default<'a> => own i64 -> ['a] = \count -> new ['a](count, \_index -> Default.default())
 
 /// An array of `count` elements whose element at position `i` is `initializer i`.
 ///
@@ -88,8 +81,7 @@ fn zero_create count = new ['a](count, \_index -> Default.default())
 /// ```tsuzuri run=[0,%201,%204,%209]
 /// Array.init 4 (\i -> i * i)
 /// ```
-def init :: own i64 -> own (i64 -> 'a) -> ['a]
-fn init count initializer = new ['a](count, initializer)
+def init :: own i64 -> own (i64 -> 'a) -> ['a] = \count initializer -> new ['a](count, initializer)
 
 // ---- Access ----
 
@@ -100,8 +92,7 @@ fn init count initializer = new ['a](count, initializer)
 /// ```tsuzuri run=20
 /// Array.get 1 [10, 20, 30]
 /// ```
-def get :: Copy<'a> => own i64 -> ref ['a] -> 'a
-fn get index values = values[index]
+def get :: Copy<'a> => own i64 -> ref ['a] -> 'a = \index values -> values[index]
 
 /// The element at `index`; traps when `index` is out of range. The same as `get`.
 ///
@@ -110,8 +101,7 @@ fn get index values = values[index]
 /// ```tsuzuri run=30
 /// Array.item 2 [10, 20, 30]
 /// ```
-def item :: Copy<'a> => own i64 -> ref ['a] -> 'a
-fn item index values = values[index]
+def item :: Copy<'a> => own i64 -> ref ['a] -> 'a = \index values -> values[index]
 
 /// The element at `index`, or `None` when `index` is out of range.
 ///
@@ -122,8 +112,7 @@ fn item index values = values[index]
 /// | Some value -> $"{value}"
 /// | None -> "out of range"
 /// ```
-def try_item :: Copy<'a> => own i64 -> ref ['a] -> Maybe<'a>
-fn try_item index values =
+def try_item :: Copy<'a> => own i64 -> ref ['a] -> Maybe<'a> = \index values ->
     if index < 0 || index >= values.length then Maybe.None else Maybe.Some values[index]
 
 /// A reference to the element at `index`; traps when `index` is out of range.
@@ -134,8 +123,7 @@ fn try_item index values =
 /// let values = [10, 20, 30]
 /// deref (Array.at 1 values)
 /// ```
-def at :: own i64 -> ref ['a] -> ref 'a
-fn at index values = ref values[index]
+def at :: own i64 -> ref ['a] -> ref 'a = \index values -> ref values[index]
 
 /// The first element; traps when `values` is empty.
 ///
@@ -144,8 +132,7 @@ fn at index values = ref values[index]
 /// ```tsuzuri run=4
 /// Array.head [4, 5, 6]
 /// ```
-def head :: Copy<'a> => ref ['a] -> 'a
-fn head values =
+def head :: Copy<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     values[0]
 
@@ -158,8 +145,7 @@ fn head values =
 /// | Some value -> $"first {value}"
 /// | None -> "empty"
 /// ```
-def try_head :: Copy<'a> => ref ['a] -> Maybe<'a>
-fn try_head values = if values.length == 0 then Maybe.None else Maybe.Some values[0]
+def try_head :: Copy<'a> => ref ['a] -> Maybe<'a> = \values -> if values.length == 0 then Maybe.None else Maybe.Some values[0]
 
 /// The last element; traps when `values` is empty.
 ///
@@ -168,8 +154,7 @@ fn try_head values = if values.length == 0 then Maybe.None else Maybe.Some value
 /// ```tsuzuri run=6
 /// Array.last [4, 5, 6]
 /// ```
-def last :: Copy<'a> => ref ['a] -> 'a
-fn last values =
+def last :: Copy<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     values[values.length - 1]
 
@@ -181,8 +166,7 @@ fn last values =
 /// let none: [i64] = []
 /// Maybe.default_value 0 (Array.try_last none)
 /// ```
-def try_last :: Copy<'a> => ref ['a] -> Maybe<'a>
-fn try_last values = if values.length == 0 then Maybe.None else Maybe.Some values[values.length - 1]
+def try_last :: Copy<'a> => ref ['a] -> Maybe<'a> = \values -> if values.length == 0 then Maybe.None else Maybe.Some values[values.length - 1]
 
 /// The only element; traps unless `values` has exactly one element.
 ///
@@ -191,8 +175,7 @@ fn try_last values = if values.length == 0 then Maybe.None else Maybe.Some value
 /// ```tsuzuri run=7
 /// Array.exactly_one [7]
 /// ```
-def exactly_one :: Copy<'a> => ref ['a] -> 'a
-fn exactly_one values =
+def exactly_one :: Copy<'a> => ref ['a] -> 'a = \values ->
     assert (values.length == 1)
     values[0]
 
@@ -205,8 +188,7 @@ fn exactly_one values =
 /// | Some value -> $"{value}"
 /// | None -> "not one"
 /// ```
-def try_exactly_one :: Copy<'a> => ref ['a] -> Maybe<'a>
-fn try_exactly_one values = if values.length == 1 then Maybe.Some values[0] else Maybe.None
+def try_exactly_one :: Copy<'a> => ref ['a] -> Maybe<'a> = \values -> if values.length == 1 then Maybe.Some values[0] else Maybe.None
 
 // ---- Slicing and filtering ----
 
@@ -217,10 +199,9 @@ fn try_exactly_one values = if values.length == 1 then Maybe.Some values[0] else
 /// ```tsuzuri run=[20,%2030]
 /// Array.sub 1 2 [10, 20, 30, 40]
 /// ```
-def sub :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a]
-fn sub start count values =
+def sub :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \start count values ->
     assert (start >= 0 && start <= values.length && count >= 0 && count <= values.length - start)
-    let selected = ref values[start..<start + count]
+    let selected = ref values[start ..< start + count]
     deref selected
 
 /// A copy of every element but the first; traps when `values` is empty.
@@ -230,8 +211,7 @@ fn sub start count values =
 /// ```tsuzuri run=[2,%203]
 /// Array.tail [1, 2, 3]
 /// ```
-def tail :: Copy<'a> => ref ['a] -> ['a]
-fn tail values =
+def tail :: Copy<'a> => ref ['a] -> ['a] = \values ->
     assert (values.length > 0)
     sub 1 (values.length - 1) values
 
@@ -242,8 +222,7 @@ fn tail values =
 /// ```tsuzuri run=[1,%202]
 /// Array.take 2 [1, 2, 3]
 /// ```
-def take :: Copy<'a> => own i64 -> ref ['a] -> ['a]
-fn take count values =
+def take :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
     assert (count >= 0 && count <= values.length)
     sub 0 count values
 
@@ -254,8 +233,7 @@ fn take count values =
 /// ```tsuzuri run=[3,%204]
 /// Array.skip 2 [1, 2, 3, 4]
 /// ```
-def skip :: Copy<'a> => own i64 -> ref ['a] -> ['a]
-fn skip count values =
+def skip :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
     assert (count <= values.length)
     let start = if count < 0 then 0 else count
     sub start (values.length - start) values
@@ -267,8 +245,7 @@ fn skip count values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.truncate 5 [1, 2, 3]
 /// ```
-def truncate :: Copy<'a> => own i64 -> ref ['a] -> ['a]
-fn truncate count values =
+def truncate :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
     if count <= 0 then [] else sub 0 (if count < values.length then count else values.length) values
 
 /// Copies of the elements before `index` and of those from `index`; traps unless `0 <= index <= length`.
@@ -278,8 +255,7 @@ fn truncate count values =
 /// ```tsuzuri run=([1],%20[2,%203])
 /// Array.split_at 1 [1, 2, 3]
 /// ```
-def split_at :: Copy<'a> => own i64 -> ref ['a] -> (['a] * ['a])
-fn split_at index values =
+def split_at :: Copy<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \index values ->
     assert (index >= 0 && index <= values.length)
     (sub 0 index values, sub index (values.length - index) values)
 
@@ -290,8 +266,7 @@ fn split_at index values =
 /// ```tsuzuri run=[1,%202]
 /// Array.take_while (\x -> x < 3) [1, 2, 3, 1]
 /// ```
-def take_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a]
-fn take_while predicate values =
+def take_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut index = 0
     while index < values.length && predicate values[index] do index = index + 1
     sub 0 index values
@@ -303,8 +278,7 @@ fn take_while predicate values =
 /// ```tsuzuri run=[3,%201]
 /// Array.skip_while (\x -> x < 3) [1, 2, 3, 1]
 /// ```
-def skip_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a]
-fn skip_while predicate values =
+def skip_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut index = 0
     while index < values.length && predicate values[index] do index = index + 1
     sub index (values.length - index) values
@@ -316,8 +290,7 @@ fn skip_while predicate values =
 /// ```tsuzuri run=[2,%204]
 /// Array.where (\x -> x % 2 == 0) [1, 2, 3, 4]
 /// ```
-def where :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a]
-fn where predicate values =
+def where :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut selected = Vec.empty()
     let mut index = 0
     while index < values.length do
@@ -332,8 +305,7 @@ fn where predicate values =
 /// ```tsuzuri run=[3,%202]
 /// Array.filter (\x -> x > 1) [3, 1, 2]
 /// ```
-def filter :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a]
-fn filter predicate values = where predicate values
+def filter :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values -> where predicate values
 
 /// The columns of `arrays` as rows; traps when the inner arrays have different lengths.
 ///
@@ -342,8 +314,7 @@ fn filter predicate values = where predicate values
 /// ```tsuzuri run=[[1,%204],%20[2,%205],%20[3,%206]]
 /// Array.transpose [[1, 2, 3], [4, 5, 6]]
 /// ```
-def transpose :: Copy<'a> => ref [['a]] -> [['a]]
-fn transpose arrays =
+def transpose :: Copy<'a> => ref [['a]] -> [['a]] = \arrays ->
     if arrays.length == 0 then [] else
         let width = arrays[0].length
         let mut index = 1
@@ -352,8 +323,7 @@ fn transpose arrays =
             index = index + 1
         new [['a]](width, \column -> new ['a](arrays.length, \row -> arrays[row][column]))
 
-private def reverse_in_place :: ref mut ['a..] -> unit
-fn reverse_in_place values =
+private def reverse_in_place :: ref mut ['a..] -> unit = \values ->
     let mut low = 0
     let mut high = values.length - 1
     while low < high do
@@ -372,8 +342,7 @@ fn reverse_in_place values =
 /// test "iter calls the action on every element" =
 ///     Array.iter (\x -> assert (x > 0)) [1, 2, 3]
 /// ```
-def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit
-fn iter action values =
+def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
     while index < values.length do
         action values[index]
@@ -388,8 +357,7 @@ fn iter action values =
 /// test "iterr lends each element" =
 ///     Array.iterr (\word -> assert (word.length > 0)) ["a", "bb"]
 /// ```
-def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit
-fn iterr action values =
+def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
     while index < values.length do
         action (ref values[index])
@@ -404,8 +372,7 @@ fn iterr action values =
 /// test "iteri passes the index before the element" =
 ///     Array.iteri (\i x -> assert (x == i * 10)) [0, 10, 20]
 /// ```
-def iteri :: Copy<'a> => own (i64 -> 'a -> unit) -> ref ['a] -> unit
-fn iteri action values =
+def iteri :: Copy<'a> => own (i64 -> 'a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
     while index < values.length do
         action index values[index]
@@ -420,8 +387,7 @@ fn iteri action values =
 /// test "iterir lends each element with its index" =
 ///     Array.iterir (\i word -> assert (word.length == i + 1)) ["a", "bb", "ccc"]
 /// ```
-def iterir :: own (i64 -> ref 'a -> unit) -> ref ['a] -> unit
-fn iterir action values =
+def iterir :: own (i64 -> ref 'a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
     while index < values.length do
         action index (ref values[index])
@@ -435,8 +401,7 @@ fn iterir action values =
 /// test "iter2 walks two arrays together" =
 ///     Array.iter2 (\a b -> assert (b == a * 2)) [1, 2, 3] [2, 4, 6]
 /// ```
-def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit
-fn iter2 action left right =
+def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit = \action left right ->
     assert (left.length == right.length)
     let mut index = 0
     while index < left.length do
@@ -451,8 +416,7 @@ fn iter2 action left right =
 /// test "iteri2 passes the index and both elements" =
 ///     Array.iteri2 (\i a b -> assert (a - b == i)) [5, 7, 9] [5, 6, 7]
 /// ```
-def iteri2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit
-fn iteri2 action left right =
+def iteri2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit = \action left right ->
     assert (left.length == right.length)
     let mut index = 0
     while index < left.length do
@@ -467,8 +431,7 @@ fn iteri2 action left right =
 /// ```tsuzuri run=[2,%204,%206]
 /// Array.map (\x -> x * 2) [1, 2, 3]
 /// ```
-def map :: Copy<'a> => own ('a -> 'b) -> ref ['a] -> ['b]
-fn map transform values = new ['b](values.length, \index -> transform values[index])
+def map :: Copy<'a> => own ('a -> 'b) -> ref ['a] -> ['b] = \transform values -> new ['b](values.length, \index -> transform values[index])
 
 /// Like `map`, but `transform` also receives the index of each element first.
 ///
@@ -478,8 +441,7 @@ fn map transform values = new ['b](values.length, \index -> transform values[ind
 /// ```tsuzuri run=[1,%20102,%20203]
 /// Array.mapi (\i x -> i * 100 + x) [1, 2, 3]
 /// ```
-def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref ['a] -> ['b]
-fn mapi transform values = new ['b](values.length, \index -> transform index values[index])
+def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref ['a] -> ['b] = \transform values -> new ['b](values.length, \index -> transform index values[index])
 
 /// Like `map`, but `transform` borrows each element, so the elements need not be `Copy`.
 ///
@@ -489,8 +451,7 @@ fn mapi transform values = new ['b](values.length, \index -> transform index val
 /// ```tsuzuri run=[1,%203]
 /// Array.mapr (\word -> word.length) ["a", "bcd"]
 /// ```
-def mapr :: own (ref 'a -> 'b) -> ref ['a] -> ['b]
-fn mapr transform values = new ['b](values.length, \index -> transform (ref values[index]))
+def mapr :: own (ref 'a -> 'b) -> ref ['a] -> ['b] = \transform values -> new ['b](values.length, \index -> transform (ref values[index]))
 
 /// Like `mapi`, but `transform` borrows each element, so the elements need not be `Copy`.
 ///
@@ -500,8 +461,7 @@ fn mapr transform values = new ['b](values.length, \index -> transform (ref valu
 /// ```tsuzuri run=["0:a",%20"1:b"]
 /// Array.mapir (\i word -> $"{i}:{word}") ["a", "b"]
 /// ```
-def mapir :: own (i64 -> ref 'a -> 'b) -> ref ['a] -> ['b]
-fn mapir transform values = new ['b](values.length, \index -> transform index (ref values[index]))
+def mapir :: own (i64 -> ref 'a -> 'b) -> ref ['a] -> ['b] = \transform values -> new ['b](values.length, \index -> transform index (ref values[index]))
 
 /// Applies `transform` to the elements at each position of `left` and `right`; traps when their lengths differ.
 ///
@@ -510,8 +470,7 @@ fn mapir transform values = new ['b](values.length, \index -> transform index (r
 /// ```tsuzuri run=[11,%2022]
 /// Array.map2 (\a b -> a + b) [1, 2] [10, 20]
 /// ```
-def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref ['a] -> ref ['b] -> ['c]
-fn map2 transform left right =
+def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref ['a] -> ref ['b] -> ['c] = \transform left right ->
     assert (left.length == right.length)
     new ['c](left.length, \index -> transform left[index] right[index])
 
@@ -522,8 +481,7 @@ fn map2 transform left right =
 /// ```tsuzuri run=[11,%20122]
 /// Array.mapi2 (\i a b -> i * 100 + a + b) [1, 2] [10, 20]
 /// ```
-def mapi2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> 'c) -> ref ['a] -> ref ['b] -> ['c]
-fn mapi2 transform left right =
+def mapi2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> 'c) -> ref ['a] -> ref ['b] -> ['c] = \transform left right ->
     assert (left.length == right.length)
     new ['c](left.length, \index -> transform index left[index] right[index])
 
@@ -534,8 +492,7 @@ fn mapi2 transform left right =
 /// ```tsuzuri run=[111,%20222]
 /// Array.map3 (\a b c -> a + b + c) [1, 2] [10, 20] [100, 200]
 /// ```
-def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref ['a] -> ref ['b] -> ref ['c] -> ['d]
-fn map3 transform first second third =
+def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref ['a] -> ref ['b] -> ref ['c] -> ['d] = \transform first second third ->
     assert (first.length == second.length && second.length == third.length)
     new ['d](first.length, \index -> transform first[index] second[index] third[index])
 
@@ -547,8 +504,7 @@ fn map3 transform first second third =
 /// ```tsuzuri run=([1,%203,%206],%206)
 /// Array.map_fold (\total x -> (total + x, total + x)) 0 [1, 2, 3]
 /// ```
-def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state)
-fn map_fold mapping initial values =
+def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state) = \mapping initial values ->
     let mut state = initial
     let mut mapped = Vec.empty()
     let mut index = 0
@@ -567,8 +523,7 @@ fn map_fold mapping initial values =
 /// ```tsuzuri run=([6,%205,%203],%206)
 /// Array.map_fold_back (\x total -> (total + x, total + x)) 0 [1, 2, 3]
 /// ```
-def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state)
-fn map_fold_back mapping initial values =
+def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state) = \mapping initial values ->
     let mut state = initial
     let mut mapped = Vec.empty()
     let mut index = values.length
@@ -589,8 +544,7 @@ fn map_fold_back mapping initial values =
 /// ```tsuzuri run=[1,%2010,%202,%2020]
 /// Array.collect (\x -> [x, x * 10]) [1, 2]
 /// ```
-def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b]
-fn collect mapping values =
+def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b] = \mapping values ->
     let mut parts = Vec.empty()
     let mut index = 0
     while index < values.length do
@@ -605,8 +559,7 @@ fn collect mapping values =
 /// ```tsuzuri run=[20,%2030]
 /// Array.choose (\x -> if x > 1 then Maybe.Some (x * 10) else Maybe.None) [1, 2, 3]
 /// ```
-def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> ['b]
-fn choose chooser values =
+def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> ['b] = \chooser values ->
     let mut chosen = Vec.empty()
     let mut index = 0
     while index < values.length do
@@ -626,8 +579,7 @@ fn choose chooser values =
 /// ```tsuzuri run=123
 /// Array.fold (\acc x -> acc * 10 + x) 0 [1, 2, 3]
 /// ```
-def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref ['a] -> 'state
-fn fold folder initial values =
+def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref ['a] -> 'state = \folder initial values ->
     let mut state = initial
     for value in values do state = folder state value
     state
@@ -643,8 +595,7 @@ fn fold folder initial values =
 /// let total = Array.fold_monoid [Monoids.Sum { value: 1 }, Monoids.Sum { value: 2 }, Monoids.Sum { value: 3 }]
 /// total.value
 /// ```
-def fold_monoid :: (Monoid<'m>, Copy<'m>) => ref ['m] -> 'm
-fn fold_monoid values =
+def fold_monoid :: (Monoid<'m>, Copy<'m>) => ref ['m] -> 'm = \values ->
     let mut state = Monoid.empty ()
     for value in values do state = Monoid.combine state value
     state
@@ -657,8 +608,7 @@ fn fold_monoid values =
 /// ```tsuzuri run=5
 /// Array.foldr (\total word -> total + word.length) 0 ["ab", "cde"]
 /// ```
-def foldr :: own ('state -> ref 'a -> 'state) -> own 'state -> ref ['a] -> 'state
-fn foldr folder initial values =
+def foldr :: own ('state -> ref 'a -> 'state) -> own 'state -> ref ['a] -> 'state = \folder initial values ->
     let mut state = initial
     let mut index = 0
     while index < values.length do
@@ -673,8 +623,7 @@ fn foldr folder initial values =
 /// ```tsuzuri run=32
 /// Array.fold2 (\acc a b -> acc + a * b) 0 [1, 2, 3] [4, 5, 6]
 /// ```
-def fold2 :: (Copy<'a>, Copy<'b>) => own ('state -> 'a -> 'b -> 'state) -> own 'state -> ref ['a] -> ref ['b] -> 'state
-fn fold2 folder initial left right =
+def fold2 :: (Copy<'a>, Copy<'b>) => own ('state -> 'a -> 'b -> 'state) -> own 'state -> ref ['a] -> ref ['b] -> 'state = \folder initial left right ->
     assert (left.length == right.length)
     let mut state = initial
     let mut index = 0
@@ -691,8 +640,7 @@ fn fold2 folder initial left right =
 /// ```tsuzuri run=321
 /// Array.fold_back (\x acc -> acc * 10 + x) 0 [1, 2, 3]
 /// ```
-def fold_back :: Copy<'a> => own ('a -> 'state -> 'state) -> own 'state -> ref ['a] -> 'state
-fn fold_back folder initial values =
+def fold_back :: Copy<'a> => own ('a -> 'state -> 'state) -> own 'state -> ref ['a] -> 'state = \folder initial values ->
     let mut state = initial
     let mut index = values.length
     while index > 0 do
@@ -708,8 +656,7 @@ fn fold_back folder initial values =
 /// ```tsuzuri run=321
 /// Array.foldr_back (\word acc -> acc * 10 + word.length) 0 ["a", "bb", "ccc"]
 /// ```
-def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref ['a] -> 'state
-fn foldr_back folder initial values =
+def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref ['a] -> 'state = \folder initial values ->
     let mut state = initial
     let mut index = values.length
     while index > 0 do
@@ -724,8 +671,7 @@ fn foldr_back folder initial values =
 /// ```tsuzuri run=83
 /// Array.fold_back2 (\a b acc -> acc * 10 + a * b) 0 [1, 2] [3, 4]
 /// ```
-def fold_back2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'state -> 'state) -> own 'state -> ref ['a] -> ref ['b] -> 'state
-fn fold_back2 folder initial left right =
+def fold_back2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'state -> 'state) -> own 'state -> ref ['a] -> ref ['b] -> 'state = \folder initial left right ->
     assert (left.length == right.length)
     let mut state = initial
     let mut index = left.length
@@ -741,8 +687,7 @@ fn fold_back2 folder initial left right =
 /// ```tsuzuri run=5
 /// Array.reduce (\acc x -> acc - x) [10, 2, 3]
 /// ```
-def reduce :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a
-fn reduce folder values =
+def reduce :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a = \folder values ->
     assert (values.length > 0)
     let mut state = values[0]
     let mut index = 1
@@ -758,8 +703,7 @@ fn reduce folder values =
 /// ```tsuzuri run=11
 /// Array.reduce_back (\x acc -> x - acc) [10, 2, 3]
 /// ```
-def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a
-fn reduce_back folder values =
+def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a = \folder values ->
     assert (values.length > 0)
     let mut state = values[values.length - 1]
     let mut index = values.length - 1
@@ -775,8 +719,7 @@ fn reduce_back folder values =
 /// ```tsuzuri run=[0,%201,%203,%206]
 /// Array.scan (\acc x -> acc + x) 0 [1, 2, 3]
 /// ```
-def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> ref ['a] -> ['state]
-fn scan folder initial values =
+def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> ref ['a] -> ['state] = \folder initial values ->
     let mut state = initial
     let mut states = Vec.push_owned state (Vec.empty())
     let mut index = 0
@@ -793,8 +736,7 @@ fn scan folder initial values =
 /// ```tsuzuri run=[6,%205,%203,%200]
 /// Array.scan_back (\x acc -> acc + x) 0 [1, 2, 3]
 /// ```
-def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own 'state -> ref ['a] -> ['state]
-fn scan_back folder initial values =
+def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own 'state -> ref ['a] -> ['state] = \folder initial values ->
     let mut state = initial
     let mut states = Vec.push_owned state (Vec.empty())
     let mut index = values.length
@@ -816,8 +758,7 @@ fn scan_back folder initial values =
 /// ```tsuzuri run=true
 /// Array.exists (\x -> x > 2) [1, 2, 3]
 /// ```
-def exists :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool
-fn exists predicate values =
+def exists :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate values[index]) do index = index + 1
     index < values.length
@@ -830,8 +771,7 @@ fn exists predicate values =
 /// ```tsuzuri run=true
 /// Array.existsr (\word -> word.length == 0) ["a", ""]
 /// ```
-def existsr :: own (ref 'a -> bool) -> ref ['a] -> bool
-fn existsr predicate values =
+def existsr :: own (ref 'a -> bool) -> ref ['a] -> bool = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate (ref values[index])) do index = index + 1
     index < values.length
@@ -844,8 +784,7 @@ fn existsr predicate values =
 /// ```tsuzuri run=true
 /// Array.exists2 (\a b -> a == b) [1, 2, 3] [3, 2, 1]
 /// ```
-def exists2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref ['b] -> bool
-fn exists2 predicate left right =
+def exists2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref ['b] -> bool = \predicate left right ->
     assert (left.length == right.length)
     let mut index = 0
     while index < left.length && !(predicate left[index] right[index]) do index = index + 1
@@ -859,8 +798,7 @@ fn exists2 predicate left right =
 /// ```tsuzuri run=true
 /// Array.forall (\x -> x > 0) [1, 2, 3]
 /// ```
-def forall :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool
-fn forall predicate values =
+def forall :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate values ->
     let mut index = 0
     while index < values.length && predicate values[index] do index = index + 1
     index == values.length
@@ -873,8 +811,7 @@ fn forall predicate values =
 /// ```tsuzuri run=false
 /// Array.forallr (\word -> word.length > 1) ["ab", "c"]
 /// ```
-def forallr :: own (ref 'a -> bool) -> ref ['a] -> bool
-fn forallr predicate values =
+def forallr :: own (ref 'a -> bool) -> ref ['a] -> bool = \predicate values ->
     let mut index = 0
     while index < values.length && predicate (ref values[index]) do index = index + 1
     index == values.length
@@ -887,8 +824,7 @@ fn forallr predicate values =
 /// ```tsuzuri run=true
 /// Array.forall2 (\a b -> a < b) [1, 2] [3, 4]
 /// ```
-def forall2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref ['b] -> bool
-fn forall2 predicate left right =
+def forall2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref ['b] -> bool = \predicate left right ->
     assert (left.length == right.length)
     let mut index = 0
     while index < left.length && predicate left[index] right[index] do index = index + 1
@@ -902,8 +838,7 @@ fn forall2 predicate left right =
 /// ```tsuzuri run=2
 /// Array.count (\x -> x % 2 == 0) [1, 2, 3, 4]
 /// ```
-def count :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64
-fn count predicate values =
+def count :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut found = 0
     let mut index = 0
     while index < values.length do
@@ -919,8 +854,7 @@ fn count predicate values =
 /// ```tsuzuri run=2
 /// Array.countr (\word -> word.length > 1) ["ab", "c", "de"]
 /// ```
-def countr :: own (ref 'a -> bool) -> ref ['a] -> i64
-fn countr predicate values =
+def countr :: own (ref 'a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut found = 0
     let mut index = 0
     while index < values.length do
@@ -937,8 +871,7 @@ fn countr predicate values =
 /// | Some index -> $"at {index}"
 /// | None -> "none"
 /// ```
-def try_find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64>
-fn try_find_index predicate values =
+def try_find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64> = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate values[index]) do index = index + 1
     if index < values.length then Maybe.Some index else Maybe.None
@@ -950,8 +883,7 @@ fn try_find_index predicate values =
 /// ```tsuzuri run=1
 /// Array.find_index (\x -> x > 1) [1, 2, 3]
 /// ```
-def find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64
-fn find_index predicate values =
+def find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate values[index]) do index = index + 1
     assert (index < values.length)
@@ -964,8 +896,7 @@ fn find_index predicate values =
 /// ```tsuzuri run=-1
 /// Maybe.default_value (-1) (Array.try_find_index_back (\x -> x > 5) [1, 2, 3])
 /// ```
-def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64>
-fn try_find_index_back predicate values =
+def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64> = \predicate values ->
     let mut index = values.length
     while index > 0 && !(predicate values[index - 1]) do index = index - 1
     if index > 0 then Maybe.Some (index - 1) else Maybe.None
@@ -977,8 +908,7 @@ fn try_find_index_back predicate values =
 /// ```tsuzuri run=1
 /// Array.find_index_back (\x -> x < 3) [1, 2, 3]
 /// ```
-def find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64
-fn find_index_back predicate values =
+def find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut index = values.length
     while index > 0 && !(predicate values[index - 1]) do index = index - 1
     assert (index > 0)
@@ -994,8 +924,7 @@ fn find_index_back predicate values =
 /// | Some value -> $"found {value}"
 /// | None -> "none"
 /// ```
-def try_find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a>
-fn try_find predicate values =
+def try_find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a> = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate values[index]) do index = index + 1
     if index < values.length then Maybe.Some values[index] else Maybe.None
@@ -1008,8 +937,7 @@ fn try_find predicate values =
 /// ```tsuzuri run=4
 /// Array.find (\x -> x % 2 == 0) [1, 4, 6]
 /// ```
-def find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a
-fn find predicate values =
+def find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate values[index]) do index = index + 1
     assert (index < values.length)
@@ -1022,8 +950,7 @@ fn find predicate values =
 /// ```tsuzuri run=6
 /// Maybe.default_value 0 (Array.try_find_back (\x -> x % 2 == 0) [1, 4, 6, 7])
 /// ```
-def try_find_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a>
-fn try_find_back predicate values =
+def try_find_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a> = \predicate values ->
     let mut index = values.length
     while index > 0 && !(predicate values[index - 1]) do index = index - 1
     if index > 0 then Maybe.Some values[index - 1] else Maybe.None
@@ -1035,8 +962,7 @@ fn try_find_back predicate values =
 /// ```tsuzuri run=6
 /// Array.find_back (\x -> x % 2 == 0) [1, 4, 6, 7]
 /// ```
-def find_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a
-fn find_back predicate values =
+def find_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a = \predicate values ->
     let mut index = values.length
     while index > 0 && !(predicate values[index - 1]) do index = index - 1
     assert (index > 0)
@@ -1053,8 +979,7 @@ fn find_back predicate values =
 /// | Some found -> $"{found}"
 /// | None -> "none"
 /// ```
-def try_findr :: own (ref 'a -> bool) -> ref ['a] -> Maybe<ref 'a>
-fn try_findr predicate values =
+def try_findr :: own (ref 'a -> bool) -> ref ['a] -> Maybe<ref 'a> = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate (ref values[index])) do index = index + 1
     if index < values.length then Maybe.Some (ref values[index]) else Maybe.None
@@ -1068,8 +993,7 @@ fn try_findr predicate values =
 /// let words = ["a", "bcd", "ef"]
 /// $"{Array.findr (\word -> word.length > 2) words}"
 /// ```
-def findr :: own (ref 'a -> bool) -> ref ['a] -> ref 'a
-fn findr predicate values =
+def findr :: own (ref 'a -> bool) -> ref ['a] -> ref 'a = \predicate values ->
     let mut index = 0
     while index < values.length && !(predicate (ref values[index])) do index = index + 1
     assert (index < values.length)
@@ -1084,8 +1008,7 @@ fn findr predicate values =
 /// | Some value -> $"{value}"
 /// | None -> "none"
 /// ```
-def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> Maybe<'b>
-fn try_pick chooser values =
+def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> Maybe<'b> = \chooser values ->
     let mut found: Maybe<'b> = Maybe.None
     let mut index = 0
     while index < values.length && Maybe.is_none (ref found) do
@@ -1100,8 +1023,7 @@ fn try_pick chooser values =
 /// ```tsuzuri run=20
 /// Array.pick (\x -> if x > 1 then Maybe.Some (x * 10) else Maybe.None) [1, 2, 3]
 /// ```
-def pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> 'b
-fn pick chooser values =
+def pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> 'b = \chooser values ->
     let found = try_pick chooser values
     assert (Maybe.is_some (ref found))
     Maybe.get found
@@ -1113,8 +1035,7 @@ fn pick chooser values =
 /// ```tsuzuri run=([2,%204],%20[1,%203])
 /// Array.partition (\x -> x % 2 == 0) [1, 2, 3, 4]
 /// ```
-def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a])
-fn partition predicate values =
+def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a]) = \predicate values ->
     let mut accepted = Vec.empty()
     let mut rejected = Vec.empty()
     let mut index = 0
@@ -1132,8 +1053,7 @@ fn partition predicate values =
 /// ```tsuzuri run=([1,%203],%20["bad%20-2"])
 /// Array.partition_with (\x -> if x > 0 then Result.Ok x else Result.Error $"bad {x}") [1, -2, 3]
 /// ```
-def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref ['a] -> (['b] * ['c])
-fn partition_with partitioner values =
+def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref ['a] -> (['b] * ['c]) = \partitioner values ->
     let mut left = Vec.empty()
     let mut right = Vec.empty()
     let mut index = 0
@@ -1155,8 +1075,7 @@ fn partition_with partitioner values =
 /// ```tsuzuri run=6
 /// Array.sum [1, 2, 3]
 /// ```
-def sum :: Numeric<'a> => ref ['a] -> 'a
-fn sum values =
+def sum :: Numeric<'a> => ref ['a] -> 'a = \values ->
     let mut total = 0i64 as 'a
     for value in values do total = total + value
     total
@@ -1168,8 +1087,7 @@ fn sum values =
 /// ```tsuzuri run=14
 /// Array.sum_by (\x -> x * x) [1, 2, 3]
 /// ```
-def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref ['a] -> 'b
-fn sum_by projection values =
+def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \projection values ->
     let mut total = 0i64 as 'b
     let mut index = 0
     while index < values.length do
@@ -1184,8 +1102,7 @@ fn sum_by projection values =
 /// ```tsuzuri run=2.5
 /// Array.average [1.0, 2.0, 4.5]
 /// ```
-def average :: Float<'a> => ref ['a] -> 'a
-fn average values =
+def average :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     sum values / (values.length as 'a)
 
@@ -1196,8 +1113,7 @@ fn average values =
 /// ```tsuzuri run=3
 /// Array.average_by (\x -> x as f64) [1, 2, 3, 6]
 /// ```
-def average_by :: (Copy<'a>, Float<'b>) => own ('a -> 'b) -> ref ['a] -> 'b
-fn average_by projection values =
+def average_by :: (Copy<'a>, Float<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \projection values ->
     assert (values.length > 0)
     sum_by projection values / (values.length as 'b)
 
@@ -1208,15 +1124,13 @@ fn average_by projection values =
 /// ```tsuzuri run=24
 /// Array.product [2, 3, 4]
 /// ```
-def product :: Numeric<'a> => ref ['a] -> 'a
-fn product values =
+def product :: Numeric<'a> => ref ['a] -> 'a = \values ->
     let mut total = 1i64 as 'a
     for value in values do total = total * value
     total
 
 /// The first position of the smallest element under `<`, or 0 when `values` is empty.
-private def min_index :: Ord<'a> => ref ['a] -> i64
-fn min_index values =
+private def min_index :: Ord<'a> => ref ['a] -> i64 = \values ->
     let mut best = 0
     let mut index = 1
     while index < values.length do
@@ -1225,8 +1139,7 @@ fn min_index values =
     best
 
 /// The first position of the largest element under `>`, or 0 when `values` is empty.
-private def max_index :: Ord<'a> => ref ['a] -> i64
-fn max_index values =
+private def max_index :: Ord<'a> => ref ['a] -> i64 = \values ->
     let mut best = 0
     let mut index = 1
     while index < values.length do
@@ -1242,8 +1155,7 @@ fn max_index values =
 /// ```tsuzuri run=1
 /// Array.min [3, 1, 2]
 /// ```
-def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a
-fn min values =
+def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     values[min_index values]
 
@@ -1255,8 +1167,7 @@ fn min values =
 /// ```tsuzuri run=3
 /// Array.max [3, 1, 2]
 /// ```
-def max :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a
-fn max values =
+def max :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     values[max_index values]
 
@@ -1269,8 +1180,7 @@ fn max values =
 /// let words = ["pear", "apple", "fig"]
 /// $"{Array.minr words}"
 /// ```
-def minr :: Ord<'a> => ref ['a] -> ref 'a
-fn minr values =
+def minr :: Ord<'a> => ref ['a] -> ref 'a = \values ->
     assert (values.length > 0)
     ref values[min_index values]
 
@@ -1283,8 +1193,7 @@ fn minr values =
 /// let words = ["pear", "apple", "fig"]
 /// $"{Array.maxr words}"
 /// ```
-def maxr :: Ord<'a> => ref ['a] -> ref 'a
-fn maxr values =
+def maxr :: Ord<'a> => ref ['a] -> ref 'a = \values ->
     assert (values.length > 0)
     ref values[max_index values]
 
@@ -1295,8 +1204,7 @@ fn maxr values =
 /// ```tsuzuri run=21
 /// Array.min_by (\x -> x % 10) [13, 21, 32]
 /// ```
-def min_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a
-fn min_by projection values =
+def min_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a = \projection values ->
     assert (values.length > 0)
     let mut best = values[0]
     let mut best_key = projection values[0]
@@ -1316,8 +1224,7 @@ fn min_by projection values =
 /// ```tsuzuri run=13
 /// Array.max_by (\x -> x % 10) [13, 21, 33]
 /// ```
-def max_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a
-fn max_by projection values =
+def max_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a = \projection values ->
     assert (values.length > 0)
     let mut best = values[0]
     let mut best_key = projection values[0]
@@ -1338,8 +1245,7 @@ fn max_by projection values =
 /// ```tsuzuri run=-1
 /// Array.compare_with (\a b -> a - b) [1, 2] [1, 2, 3]
 /// ```
-def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ref ['a] -> i64
-fn compare_with comparer left right =
+def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ref ['a] -> i64 = \comparer left right ->
     let shared = if left.length < right.length then left.length else right.length
     let mut index = 0
     let mut result = 0
@@ -1362,8 +1268,7 @@ fn compare_with comparer left right =
 /// let words = ["a", "b"]
 /// Array.containsr "b" words
 /// ```
-def containsr :: Eq<'a> => ref 'a -> ref ['a] -> bool
-fn containsr target values =
+def containsr :: Eq<'a> => ref 'a -> ref ['a] -> bool = \target values ->
     let mut index = 0
     while index < values.length && !(Eq.eq (ref values[index]) target) do index = index + 1
     index < values.length
@@ -1376,8 +1281,7 @@ fn containsr target values =
 /// ```tsuzuri run=true
 /// Array.contains 2 [1, 2, 3]
 /// ```
-def contains :: Eq<'a> => own 'a -> ref ['a] -> bool
-fn contains target values = containsr (ref target) values
+def contains :: Eq<'a> => own 'a -> ref ['a] -> bool = \target values -> containsr (ref target) values
 
 /// The position of the first element equal to `target`, or `None` when there is none.
 ///
@@ -1388,8 +1292,7 @@ fn contains target values = containsr (ref target) values
 /// | Some index -> $"at {index}"
 /// | None -> "missing"
 /// ```
-def index_of :: Eq<'a> => ref 'a -> ref ['a] -> Maybe<i64>
-fn index_of target values =
+def index_of :: Eq<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
     let mut index = 0
     while index < values.length && !(Eq.eq (ref values[index]) target) do index = index + 1
     if index < values.length then Maybe.Some index else Maybe.None
@@ -1401,8 +1304,7 @@ fn index_of target values =
 /// ```tsuzuri run=false
 /// Array.equal [1, 2] [1, 2, 3]
 /// ```
-def equal :: Eq<'a> => ref ['a] -> ref ['a] -> bool
-fn equal left right = Eq.eq left right
+def equal :: Eq<'a> => ref ['a] -> ref ['a] -> bool = \left right -> Eq.eq left right
 
 /// The first position of `target` in `values`, which must be sorted in ascending order, or `None` when it is not
 /// there.
@@ -1414,8 +1316,7 @@ fn equal left right = Eq.eq left right
 /// | Some index -> $"at {index}"
 /// | None -> "missing"
 /// ```
-def binary_search :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64>
-fn binary_search target values =
+def binary_search :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
     let mut lower = 0
     let mut upper = values.length
     while lower < upper do
@@ -1433,8 +1334,7 @@ fn binary_search target values =
 /// let values = [1, 2, 3, 4]
 /// Array.copy (ref values[1..<3])
 /// ```
-def copy :: Copy<'a> => ref ['a] -> ['a]
-fn copy values = deref values
+def copy :: Copy<'a> => ref ['a] -> ['a] = \values -> deref values
 
 /// The elements in reverse order.
 ///
@@ -1443,8 +1343,7 @@ fn copy values = deref values
 /// ```tsuzuri run=[3,%202,%201]
 /// Array.rev [1, 2, 3]
 /// ```
-def rev :: Copy<'a> => ref ['a] -> ['a]
-fn rev values = new ['a](values.length, \index -> values[values.length - 1 - index])
+def rev :: Copy<'a> => ref ['a] -> ['a] = \values -> new ['a](values.length, \index -> values[values.length - 1 - index])
 
 /// The elements of `left` followed by those of `right`.
 ///
@@ -1453,8 +1352,7 @@ fn rev values = new ['a](values.length, \index -> values[values.length - 1 - ind
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.append [1, 2] [3]
 /// ```
-def append :: Copy<'a> => ref ['a] -> ref ['a] -> ['a]
-fn append left right =
+def append :: Copy<'a> => ref ['a] -> ref ['a] -> ['a] = \left right ->
     assert (left.length <= 9223372036854775807 - right.length)
     Array.__append left right
 
@@ -1465,8 +1363,7 @@ fn append left right =
 /// ```tsuzuri run=[(1,%20'a'),%20(2,%20'b')]
 /// Array.zip [1, 2] ['a', 'b']
 /// ```
-def zip :: ref ['a] -> ref ['b] -> [('a * 'b)]
-fn zip left right =
+def zip :: ref ['a] -> ref ['b] -> [('a * 'b)] = \left right ->
     assert (left.length == right.length)
     new [('a * 'b)](left.length, \index -> (left[index], right[index]))
 
@@ -1477,8 +1374,7 @@ fn zip left right =
 /// ```tsuzuri run=[(1,%20'a',%20true),%20(2,%20'b',%20false)]
 /// Array.zip3 [1, 2] ['a', 'b'] [true, false]
 /// ```
-def zip3 :: ref ['a] -> ref ['b] -> ref ['c] -> [('a * 'b * 'c)]
-fn zip3 first second third =
+def zip3 :: ref ['a] -> ref ['b] -> ref ['c] -> [('a * 'b * 'c)] = \first second third ->
     assert (first.length == second.length && second.length == third.length)
     new [('a * 'b * 'c)](first.length, \index -> (first[index], second[index], third[index]))
 
@@ -1489,8 +1385,7 @@ fn zip3 first second third =
 /// ```tsuzuri run=([1,%202],%20['a',%20'b'])
 /// Array.unzip [(1, 'a'), (2, 'b')]
 /// ```
-def unzip :: ref [('a * 'b)] -> (['a] * ['b])
-fn unzip pairs =
+def unzip :: ref [('a * 'b)] -> (['a] * ['b]) = \pairs ->
     let left = new ['a](pairs.length, \index -> match pairs[index] with | (item, _) -> item)
     let right = new ['b](pairs.length, \index -> match pairs[index] with | (_, item) -> item)
     (left, right)
@@ -1502,8 +1397,7 @@ fn unzip pairs =
 /// ```tsuzuri run=([1,%202],%20['a',%20'b'],%20[true,%20false])
 /// Array.unzip3 [(1, 'a', true), (2, 'b', false)]
 /// ```
-def unzip3 :: ref [('a * 'b * 'c)] -> (['a] * ['b] * ['c])
-fn unzip3 triples =
+def unzip3 :: ref [('a * 'b * 'c)] -> (['a] * ['b] * ['c]) = \triples ->
     let first = new ['a](triples.length, \index -> match triples[index] with | (item, _, _) -> item)
     let second = new ['b](triples.length, \index -> match triples[index] with | (_, item, _) -> item)
     let third = new ['c](triples.length, \index -> match triples[index] with | (_, _, item) -> item)
@@ -1516,8 +1410,7 @@ fn unzip3 triples =
 /// ```tsuzuri run=[(1,%20'a'),%20(1,%20'b'),%20(2,%20'a'),%20(2,%20'b')]
 /// Array.all_pairs [1, 2] ['a', 'b']
 /// ```
-def all_pairs :: (Copy<'a>, Copy<'b>) => ref ['a] -> ref ['b] -> [('a * 'b)]
-fn all_pairs left right =
+def all_pairs :: (Copy<'a>, Copy<'b>) => ref ['a] -> ref ['b] -> [('a * 'b)] = \left right ->
     assert (right.length == 0 || left.length <= 9223372036854775807 / right.length)
     new [('a * 'b)](left.length * right.length, \index -> (left[index / right.length], right[index % right.length]))
 
@@ -1528,8 +1421,7 @@ fn all_pairs left right =
 /// ```tsuzuri run=[(0,%20'a'),%20(1,%20'b')]
 /// Array.indexed ['a', 'b']
 /// ```
-def indexed :: Copy<'a> => ref ['a] -> [(i64 * 'a)]
-fn indexed values = new [(i64 * 'a)](values.length, \index -> (index, values[index]))
+def indexed :: Copy<'a> => ref ['a] -> [(i64 * 'a)] = \values -> new [(i64 * 'a)](values.length, \index -> (index, values[index]))
 
 /// Each element paired with the next one; empty when `values` has fewer than two elements.
 ///
@@ -1538,8 +1430,7 @@ fn indexed values = new [(i64 * 'a)](values.length, \index -> (index, values[ind
 /// ```tsuzuri run=[(1,%202),%20(2,%203)]
 /// Array.pairwise [1, 2, 3]
 /// ```
-def pairwise :: Copy<'a> => ref ['a] -> [('a * 'a)]
-fn pairwise values =
+def pairwise :: Copy<'a> => ref ['a] -> [('a * 'a)] = \values ->
     if values.length < 2 then [] else new [('a * 'a)](values.length - 1, \index -> (values[index], values[index + 1]))
 
 /// Copies of every run of `size` adjacent elements, in order; traps when `size` is not positive.
@@ -1549,13 +1440,11 @@ fn pairwise values =
 /// ```tsuzuri run=[[1,%202],%20[2,%203]]
 /// Array.windowed 2 [1, 2, 3]
 /// ```
-def windowed :: Copy<'a> => own i64 -> ref ['a] -> [['a]]
-fn windowed size values =
+def windowed :: Copy<'a> => own i64 -> ref ['a] -> [['a]] = \size values ->
     assert (size > 0)
     if size > values.length then [] else new [['a]](values.length - size + 1, \index -> sub index size values)
 
-private def chunk_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> ['a]
-fn chunk_at values size index =
+private def chunk_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> ['a] = \values size index ->
     let start = index * size
     sub start (if values.length - start < size then values.length - start else size) values
 
@@ -1566,14 +1455,12 @@ fn chunk_at values size index =
 /// ```tsuzuri run=[[1,%202],%20[3,%204],%20[5]]
 /// Array.chunk_by_size 2 [1, 2, 3, 4, 5]
 /// ```
-def chunk_by_size :: Copy<'a> => own i64 -> ref ['a] -> [['a]]
-fn chunk_by_size size values =
+def chunk_by_size :: Copy<'a> => own i64 -> ref ['a] -> [['a]] = \size values ->
     assert (size > 0)
     let chunks = values.length / size + (if values.length % size == 0 then 0 else 1)
     new [['a]](chunks, \index -> chunk_at values size index)
 
-private def part_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> ['a]
-fn part_at values base extra index =
+private def part_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> ['a] = \values base extra index ->
     let start = index * base + (if index < extra then index else extra)
     sub start (if index < extra then base + 1 else base) values
 
@@ -1585,8 +1472,7 @@ fn part_at values base extra index =
 /// ```tsuzuri run=[[1,%202,%203],%20[4,%205],%20[6,%207]]
 /// Array.split_into 3 [1, 2, 3, 4, 5, 6, 7]
 /// ```
-def split_into :: Copy<'a> => own i64 -> ref ['a] -> [['a]]
-fn split_into count values =
+def split_into :: Copy<'a> => own i64 -> ref ['a] -> [['a]] = \count values ->
     assert (count > 0)
     if values.length == 0 then [] else
         let parts = if count < values.length then count else values.length
@@ -1599,8 +1485,7 @@ fn split_into count values =
 /// ```tsuzuri run=[1,%204,%209]
 /// Array.unfold (\n -> if n > 3 then Maybe.None else Maybe.Some (n * n, n + 1)) 1
 /// ```
-def unfold :: own ('state -> Maybe<('a * 'state)>) -> own 'state -> ['a]
-fn unfold generator initial =
+def unfold :: own ('state -> Maybe<('a * 'state)>) -> own 'state -> ['a] = \generator initial ->
     let mut current = Maybe.Some initial
     let mut items = Vec.empty()
     while Maybe.is_some (ref current) do
@@ -1622,8 +1507,7 @@ fn unfold generator initial =
 /// ```tsuzuri run=[30,%2010,%2020]
 /// Array.permute (\i -> (i + 1) % 3) [10, 20, 30]
 /// ```
-def permute :: Copy<'a> => own (i64 -> i64) -> ref ['a] -> ['a]
-fn permute index_map values =
+def permute :: Copy<'a> => own (i64 -> i64) -> ref ['a] -> ['a] = \index_map values ->
     let mut sources = new [i64](values.length, \_target -> -1)
     let mut index = 0
     while index < values.length do
@@ -1643,8 +1527,7 @@ fn permute index_map values =
 /// ```tsuzuri run=[1,%209,%202,%203]
 /// Array.insert_at 1 9 [1, 2, 3]
 /// ```
-def insert_at :: Copy<'a> => own i64 -> own 'a -> ref ['a] -> ['a]
-fn insert_at index value values =
+def insert_at :: Copy<'a> => own i64 -> own 'a -> ref ['a] -> ['a] = \index value values ->
     assert (index >= 0 && index <= values.length)
     new ['a](values.length + 1, \position ->
         if position < index then values[position]
@@ -1658,8 +1541,7 @@ fn insert_at index value values =
 /// ```tsuzuri run=[1,%208,%209,%202,%203]
 /// Array.insert_many_at 1 [8, 9] [1, 2, 3]
 /// ```
-def insert_many_at :: Copy<'a> => own i64 -> ref ['a] -> ref ['a] -> ['a]
-fn insert_many_at index items values =
+def insert_many_at :: Copy<'a> => own i64 -> ref ['a] -> ref ['a] -> ['a] = \index items values ->
     assert (index >= 0 && index <= values.length)
     assert (items.length <= 9223372036854775807 - values.length)
     new ['a](values.length + items.length, \position ->
@@ -1674,8 +1556,7 @@ fn insert_many_at index items values =
 /// ```tsuzuri run=[2,%203]
 /// Array.remove_at 0 [1, 2, 3]
 /// ```
-def remove_at :: Copy<'a> => own i64 -> ref ['a] -> ['a]
-fn remove_at index values =
+def remove_at :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \index values ->
     assert (index >= 0 && index < values.length)
     new ['a](values.length - 1, \position -> if position < index then values[position] else values[position + 1])
 
@@ -1686,8 +1567,7 @@ fn remove_at index values =
 /// ```tsuzuri run=[1,%204]
 /// Array.remove_many_at 1 2 [1, 2, 3, 4]
 /// ```
-def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a]
-fn remove_many_at index count values =
+def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \index count values ->
     assert (count >= 0 && index >= 0 && index <= values.length - count)
     new ['a](values.length - count, \position -> if position < index then values[position] else values[position + count])
 
@@ -1699,8 +1579,7 @@ fn remove_many_at index count values =
 /// ```tsuzuri run=[1,%2020,%203]
 /// Array.update_at 1 20 [1, 2, 3]
 /// ```
-def update_at :: own i64 -> own 'a -> own ['a] -> ['a]
-fn update_at index value source = Array.__set index value source
+def update_at :: own i64 -> own 'a -> own ['a] -> ['a] = \index value source -> Array.__set index value source
 
 /// Replaces one element of an exclusive slice in place, like `write`; `index` out of range traps. F# `set`, with the
 /// slice last.
@@ -1712,8 +1591,7 @@ fn update_at index value source = Array.__set index value source
 /// Array.set 1 20 values
 /// values
 /// ```
-def set :: own i64 -> own 'a -> ref mut ['a..] -> unit
-fn set index value values = Array.write index value values
+def set :: own i64 -> own 'a -> ref mut ['a..] -> unit = \index value values -> Array.write index value values
 
 /// Sets `count` elements of an exclusive slice from `start` to `value` in place. F# `fill`, with the slice last.
 ///
@@ -1724,8 +1602,7 @@ fn set index value values = Array.write index value values
 /// Array.fill 1 2 7 values
 /// values
 /// ```
-def fill :: Copy<'a> => own i64 -> own i64 -> own 'a -> ref mut ['a..] -> unit
-fn fill start count value target =
+def fill :: Copy<'a> => own i64 -> own i64 -> own 'a -> ref mut ['a..] -> unit = \start count value target ->
     assert (start >= 0 && count >= 0 && start <= target.length && count <= target.length - start)
     // An element that owns nothing and holds no borrow is written in one pass (`memset` or a store loop); any other
     // element is cloned into each position, which drops the element it replaces.
@@ -1748,8 +1625,7 @@ fn fill start count value target =
 /// Array.blit 1 2 2 [1, 2, 3] target
 /// target
 /// ```
-def blit :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref ['a] -> ref mut ['a..] -> unit
-fn blit source_index target_index count source target =
+def blit :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref ['a] -> ref mut ['a..] -> unit = \source_index target_index count source target ->
     assert (count >= 0 && source_index >= 0 && target_index >= 0)
     assert (source_index <= source.length - count && target_index <= target.length - count)
     // An element that owns nothing and holds no borrow is copied as bytes (`memcpy`); any other element is cloned.
@@ -1773,8 +1649,7 @@ fn blit source_index target_index count source target =
 /// Array.copy_within 0 1 3 values
 /// values
 /// ```
-def copy_within :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
-fn copy_within source_index target_index count values =
+def copy_within :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \source_index target_index count values ->
     // An element that owns nothing and holds no borrow moves as bytes (`memmove`). Any other element is cloned one
     // at a time, in the direction that reads each source element before a copy overwrites it.
     if !(Array.__copy_within source_index target_index count values) && source_index != target_index then
@@ -1798,8 +1673,7 @@ fn copy_within source_index target_index count values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.of_list [|1, 2, 3|]
 /// ```
-def of_list :: Copy<'a> => ref [|'a|] -> ['a]
-fn of_list values = List.to_array values
+def of_list :: Copy<'a> => ref [|'a|] -> ['a] = \values -> List.to_array values
 
 /// An array of the elements that `source` yields, in order.
 ///
@@ -1808,11 +1682,9 @@ fn of_list values = List.to_array values
 /// ```tsuzuri run=[10,%2020,%2030]
 /// Array.of_seq (Seq.unfold (\n -> if n > 3 then Maybe.None else Maybe.Some (n * 10, n + 1)) 1)
 /// ```
-def of_seq :: own Seq<'a> -> ['a]
-fn of_seq source = Seq.to_array source
+def of_seq :: own Seq<'a> -> ['a] = \source -> Seq.to_array source
 
-private def rec seq_from :: Copy<'a> => ref ['a] -> own i64 -> Seq<'a>
-fn rec seq_from values index = Seq.defer (\() ->
+private def rec seq_from :: Copy<'a> => ref ['a] -> own i64 -> Seq<'a> = \values index -> Seq.defer (\() ->
     if index < values.length then (seq_from values (index + 1), Maybe.Some values[index])
     else (Seq.empty(), Maybe.None))
 
@@ -1825,11 +1697,9 @@ fn rec seq_from values index = Seq.defer (\() ->
 /// let values = [1, 2, 3]
 /// Array.to_seq values |> Seq.map (\x -> x * 2) |> Seq.to_array
 /// ```
-def to_seq :: Copy<'a> => ref ['a] -> Seq<'a>
-fn to_seq values = seq_from values 0
+def to_seq :: Copy<'a> => ref ['a] -> Seq<'a> = \values -> seq_from values 0
 
-private def rec seqr_from :: ref ['a] -> own i64 -> Seq<ref 'a>
-fn rec seqr_from values index = Seq.defer (\() ->
+private def rec seqr_from :: ref ['a] -> own i64 -> Seq<ref 'a> = \values index -> Seq.defer (\() ->
     if index < values.length then (seqr_from values (index + 1), Maybe.Some (ref values[index]))
     else (Seq.empty(), Maybe.None))
 
@@ -1844,16 +1714,14 @@ fn rec seqr_from values index = Seq.defer (\() ->
 /// for word in Array.to_seqr words do total = total + word.length
 /// total
 /// ```
-def to_seqr :: ref ['a] -> Seq<ref 'a>
-fn to_seqr values = seqr_from values 0
+def to_seqr :: ref ['a] -> Seq<ref 'a> = \values -> seqr_from values 0
 
 // ---- Duplicates and groups ----
 
 /// Whether `key` equals itself. A NaN does not, and neither does a tuple or record that holds one. `HashMap` rejects
 /// such keys, so the functions below keep them out of their hash tables and tell them apart by `Hash.hash`, which is
 /// the same for NaNs of any payload. As in F#, every NaN is one value, while `(0, nan)` and `(1, nan)` stay apart.
-private def reflexive :: Eq<'a> => ref 'a -> bool
-fn reflexive key = Eq.eq key key
+private def reflexive :: Eq<'a> => ref 'a -> bool = \key -> Eq.eq key key
 
 /// The elements without repeats, in order of first occurrence.
 ///
@@ -1862,13 +1730,11 @@ fn reflexive key = Eq.eq key key
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.distinct [1, 2, 1, 3, 2]
 /// ```
-def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ['a]
-fn distinct values = distinct_by (\value -> value) values
+def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ['a] = \values -> distinct_by (\value -> value) values
 
 /// The elements of `values`, in order, whose key is not in `known` (reflexive keys) or `known_codes` (the codes of the
 /// others) and has not occurred before.
-private def keep_new :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> own HashSet<'key> -> own HashSet<i64u> -> ref ['a] -> ['a]
-fn keep_new projection known known_codes values =
+private def keep_new :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> own HashSet<'key> -> own HashSet<i64u> -> ref ['a] -> ['a] = \projection known known_codes values ->
     let mut seen = known
     let mut seen_codes = known_codes
     let mut kept = Vec.empty()
@@ -1894,8 +1760,7 @@ fn keep_new projection known known_codes values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.distinct_by (\x -> x % 3) [1, 4, 2, 5, 3]
 /// ```
-def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> ['a]
-fn distinct_by projection values = keep_new projection (HashSet.empty()) (HashSet.empty()) values
+def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values -> keep_new projection (HashSet.empty()) (HashSet.empty()) values
 
 /// The elements of `values` that do not occur in `excluded`, without repeats, in order of first occurrence.
 ///
@@ -1904,8 +1769,7 @@ fn distinct_by projection values = keep_new projection (HashSet.empty()) (HashSe
 /// ```tsuzuri run=[1,%203]
 /// Array.except [2] [1, 2, 3, 1]
 /// ```
-def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ['a]
-fn except excluded values =
+def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ['a] = \excluded values ->
     let mut seen = HashSet.empty()
     let mut seen_codes = HashSet.empty()
     let mut index = 0
@@ -1921,8 +1785,7 @@ fn except excluded values =
 
 /// For every element the number of its key's group, and the distinct keys, both in order of first occurrence. Keys that
 /// differ from themselves (see `reflexive`) are grouped by `Hash.hash`.
-private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> ([i64] * ['key])
-fn key_groups projection values =
+private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> ([i64] * ['key]) = \projection values ->
     let mut groups = HashMap.empty()
     let mut code_groups = HashMap.empty()
     let mut keys = Vec.empty()
@@ -1957,8 +1820,7 @@ fn key_groups projection values =
 /// ```tsuzuri run=[(1,%203),%20(0,%201)]
 /// Array.count_by (\x -> x % 2) [1, 2, 3, 5]
 /// ```
-def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * i64)]
-fn count_by projection values =
+def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * i64)] = \projection values ->
     match key_groups projection values with
     | (owners, keys) ->
         let mut counts = new [i64](keys.length, \_group -> 0)
@@ -1967,8 +1829,7 @@ fn count_by projection values =
             Array.write owner (current + 1) (ref mut counts)
         new [('key * i64)](keys.length, \group -> (keys[group], counts[group]))
 
-private def group_values :: Copy<'a> => ref ['a] -> ref [i64] -> own i64 -> own i64 -> ['a]
-fn group_values values order start size = new ['a](size, \offset -> values[order[start + offset]])
+private def group_values :: Copy<'a> => ref ['a] -> ref [i64] -> own i64 -> own i64 -> ['a] = \values order start size -> new ['a](size, \offset -> values[order[start + offset]])
 
 /// Each key under `projection` with the elements that have it, in order of first occurrence.
 ///
@@ -1977,8 +1838,7 @@ fn group_values values order start size = new ['a](size, \offset -> values[order
 /// ```tsuzuri run=[(1,%20[1,%203]),%20(0,%20[2,%204])]
 /// Array.group_by (\x -> x % 2) [1, 2, 3, 4]
 /// ```
-def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * ['a])]
-fn group_by projection values =
+def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * ['a])] = \projection values ->
     match key_groups projection values with
     | (owners, keys) ->
         let count = keys.length
@@ -2011,8 +1871,7 @@ fn group_by projection values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Array.sort [3, 1, 2]
 /// ```
-def sort :: Ord<'a> => ref ['a] -> ['a]
-fn sort values = Array.__sort_with (\left right -> if Ord.lt right left then 1i64 else 0i64) values
+def sort :: Ord<'a> => ref ['a] -> ['a] = \values -> Array.__sort_with (\left right -> if Ord.lt right left then 1i64 else 0i64) values
 
 /// The elements in descending order; equal elements keep their order.
 ///
@@ -2021,8 +1880,7 @@ fn sort values = Array.__sort_with (\left right -> if Ord.lt right left then 1i6
 /// ```tsuzuri run=[3,%202,%201]
 /// Array.sort_descending [3, 1, 2]
 /// ```
-def sort_descending :: Ord<'a> => ref ['a] -> ['a]
-fn sort_descending values = Array.__sort_with (\left right -> if Ord.lt left right then 1i64 else 0i64) values
+def sort_descending :: Ord<'a> => ref ['a] -> ['a] = \values -> Array.__sort_with (\left right -> if Ord.lt left right then 1i64 else 0i64) values
 
 /// The elements ordered by `comparer`, which returns a negative number, zero or a positive number when its first
 /// argument goes before, with or after its second; equal elements keep their order.
@@ -2032,32 +1890,27 @@ fn sort_descending values = Array.__sort_with (\left right -> if Ord.lt left rig
 /// ```tsuzuri run=[11,%2015,%2025,%2021]
 /// Array.sort_with (\a b -> a / 10 - b / 10) [25, 11, 21, 15]
 /// ```
-def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ['a]
-fn sort_with comparer values = Array.__sort_with_value comparer values
+def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ['a] = \comparer values -> Array.__sort_with_value comparer values
 
-private def indices :: own i64 -> [i64]
-fn indices count = new [i64](count, \index -> index)
+private def indices :: own i64 -> [i64] = \count -> new [i64](count, \index -> index)
 
 /// Whether a stable sort by key puts `right` before `left`: when `right` strictly precedes `left`, or when neither
 /// strictly precedes the other and only `left` differs from itself. So a NaN key goes last in both directions, as the
 /// elements of `sort` and `sort_descending` do, while keys that `Ord` orders (such as `(0, nan)` and `(1, 0.0)`) keep
 /// that order.
-private def key_takes_right :: Ord<'key> => own bool -> ref 'key -> ref 'key -> i64
-fn key_takes_right descending left right =
+private def key_takes_right :: Ord<'key> => own bool -> ref 'key -> ref 'key -> i64 = \descending left right ->
     if (if descending then Ord.lt left right else Ord.lt right left) then 1i64
     elif !(Eq.eq left left) && Eq.eq right right && !(if descending then Ord.lt right left else Ord.lt left right) then 1i64
     else 0i64
 
 /// The stable order of the positions of `keys`. The keys arrive by reference so that the comparer captures only a
 /// borrow: capturing an owned array would copy every key at each comparison.
-private def key_order :: Ord<'key> => ref ['key] -> own bool -> [i64]
-fn key_order keys descending =
+private def key_order :: Ord<'key> => ref ['key] -> own bool -> [i64] = \keys descending ->
     Array.__sort_with (\left right -> key_takes_right descending (ref keys[deref left]) (ref keys[deref right])) (indices keys.length)
 
 /// The keys of `values`, from a loop that calls `projection` directly: a callback that a closure also captures (as the
 /// initializer of `new` would) cannot be specialized, and then every call copies its environment.
-private def keys_of :: Copy<'a> => own ('a -> 'key) -> ref ['a] -> ['key]
-fn keys_of projection values =
+private def keys_of :: Copy<'a> => own ('a -> 'key) -> ref ['a] -> ['key] = \projection values ->
     let mut keys = Vec.with_capacity values.length
     let mut index = 0
     while index < values.length do
@@ -2072,8 +1925,7 @@ fn keys_of projection values =
 /// ```tsuzuri run=[11,%2021,%2032,%2023]
 /// Array.sort_by (\x -> x % 10) [23, 11, 32, 21]
 /// ```
-def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a]
-fn sort_by projection values =
+def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
     let keys = keys_of projection values
     let order = key_order (ref keys) false
     new ['a](values.length, \position -> values[order[position]])
@@ -2085,14 +1937,12 @@ fn sort_by projection values =
 /// ```tsuzuri run=[23,%2032,%2011,%2021]
 /// Array.sort_by_descending (\x -> x % 10) [23, 11, 32, 21]
 /// ```
-def sort_by_descending :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a]
-fn sort_by_descending projection values =
+def sort_by_descending :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
     let keys = keys_of projection values
     let order = key_order (ref keys) true
     new ['a](values.length, \position -> values[order[position]])
 
-private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit
-fn overwrite target source =
+private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \target source ->
     let mut index = 0
     while index < source.length do
         Array.write index source[index] target
@@ -2107,8 +1957,7 @@ fn overwrite target source =
 /// Array.sort_in_place_with (\a b -> b - a) values
 /// values
 /// ```
-def sort_in_place_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit
-fn sort_in_place_with comparer values =
+def sort_in_place_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit = \comparer values ->
     let sorted = sort_with comparer values
     overwrite values (ref sorted)
 
@@ -2121,8 +1970,7 @@ fn sort_in_place_with comparer values =
 /// Array.sort_in_place_by (\x -> x % 10) values
 /// values
 /// ```
-def sort_in_place_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit
-fn sort_in_place_by projection values =
+def sort_in_place_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
     let sorted = sort_by projection values
     overwrite values (ref sorted)
 
@@ -2138,8 +1986,7 @@ fn sort_in_place_by projection values =
 /// Array.sort_in_place (ref mut values[1..])
 /// values
 /// ```
-def sort_in_place :: Ord<'a> => ref mut ['a..] -> unit
-fn sort_in_place values =
+def sort_in_place :: Ord<'a> => ref mut ['a..] -> unit = \values ->
     let length = values.length
     let blocks = length / 20
     for block in 0i64 ..= (blocks - 1) do
@@ -2156,16 +2003,14 @@ fn sort_in_place values =
         width = double
         double = double * 2
 
-private def sort_in_place_insertion :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> unit
-fn sort_in_place_insertion values first last =
+private def sort_in_place_insertion :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> unit = \values first last ->
     for index in (first + 1) ..= (last - 1) do
         let mut current = index
         while current > first && Ord.lt (ref values[current]) (ref values[current - 1]) do
             Array.swap_in current (current - 1) values
             current = current - 1
 
-private def rec sort_in_place_merge :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit
-fn rec sort_in_place_merge values first middle last =
+private def rec sort_in_place_merge :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit = \values first middle last ->
     if middle - first == 1 then
         let mut low = middle
         let mut high = last
@@ -2196,8 +2041,7 @@ fn rec sort_in_place_merge values first middle last =
         if first < start && start < center then sort_in_place_merge values first start center
         if center < finish && finish < last then sort_in_place_merge values center finish last
 
-private def sort_in_place_rotate :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit
-fn sort_in_place_rotate values first middle last =
+private def sort_in_place_rotate :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit = \values first middle last ->
     let mut left = middle - first
     let mut right = last - middle
     while left != right do
@@ -2222,8 +2066,7 @@ fn sort_in_place_rotate values first middle last =
 /// ```tsuzuri run=0.875
 /// Array.sum_pairwise [0.5, 0.25, 0.125]
 /// ```
-def sum_pairwise :: Float<'a> => ref ['a] -> 'a
-fn sum_pairwise values =
+def sum_pairwise :: Float<'a> => ref ['a] -> 'a = \values ->
     if values.length == 0 then 0i64 as 'a else
         let mut buffer = deref values
         let mut remaining = values.length
@@ -2248,8 +2091,7 @@ fn sum_pairwise values =
 /// ```tsuzuri run=2
 /// Array.sum_kahan [1.0, 1e100, 1.0, -1e100]
 /// ```
-def sum_kahan :: Float<'a> => ref ['a] -> 'a
-fn sum_kahan values =
+def sum_kahan :: Float<'a> => ref ['a] -> 'a = \values ->
     let mut total = 0i64 as 'a
     let mut correction = 0i64 as 'a
     for value in values do
@@ -2267,8 +2109,7 @@ fn sum_kahan values =
 /// ```tsuzuri run=32
 /// Array.dot [1.0, 2.0, 3.0] [4.0, 5.0, 6.0]
 /// ```
-def dot :: Float<'a> => ref ['a] -> ref ['a] -> 'a
-fn dot left right =
+def dot :: Float<'a> => ref ['a] -> ref ['a] -> 'a = \left right ->
     assert (left.length == right.length)
     let mut total = 0i64 as 'a
     let mut index = 0
@@ -2286,8 +2127,7 @@ fn dot left right =
 /// ```tsuzuri run=3.5
 /// Array.dot_fma [1.5, 2.0] [2.0, 0.25]
 /// ```
-def dot_fma :: Float<'a> => ref ['a] -> ref ['a] -> 'a
-fn dot_fma left right =
+def dot_fma :: Float<'a> => ref ['a] -> ref ['a] -> 'a = \left right ->
     assert (left.length == right.length)
     let mut total = 0i64 as 'a
     let mut index = 0
@@ -2299,15 +2139,13 @@ fn dot_fma left right =
 // ---- Randomness: `_by` takes a randomizer, `_with` a `Random.Pcg`, and the plain form seeds one from the OS ----
 
 /// A position in `[low, high)` from `randomizer`, a source of numbers in `[0, 1)`; any other number traps.
-private def draw :: own (unit -> f64) -> own i64 -> own i64 -> i64
-fn draw randomizer low high =
+private def draw :: own (unit -> f64) -> own i64 -> own i64 -> i64 = \randomizer low high ->
     let sample = randomizer ()
     assert (sample >= 0.0 && sample < 1.0)
     let offset = (sample * ((high - low) as f64)) as i64
     low + (if offset >= high - low then high - low - 1 else offset)
 
-private def shuffle_by :: own (unit -> f64) -> ref mut ['a..] -> unit
-fn shuffle_by randomizer values =
+private def shuffle_by :: own (unit -> f64) -> ref mut ['a..] -> unit = \randomizer values ->
     let length = values.length
     let mut index = 0
     while index < length - 1 do
@@ -2324,8 +2162,7 @@ fn shuffle_by randomizer values =
 /// Array.random_shuffle_in_place_by (\() -> 0.99) values
 /// values
 /// ```
-def random_shuffle_in_place_by :: own (unit -> f64) -> ref mut ['a..] -> unit
-fn random_shuffle_in_place_by randomizer values = shuffle_by randomizer values
+def random_shuffle_in_place_by :: own (unit -> f64) -> ref mut ['a..] -> unit = \randomizer values -> shuffle_by randomizer values
 
 /// A shuffled copy of `source`. `randomizer` returns numbers in `[0, 1)`; any other number traps.
 ///
@@ -2334,8 +2171,7 @@ fn random_shuffle_in_place_by randomizer values = shuffle_by randomizer values
 /// ```tsuzuri run=[3,%201,%202]
 /// Array.random_shuffle_by (\() -> 0.99) [1, 2, 3]
 /// ```
-def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref ['a] -> ['a]
-fn random_shuffle_by randomizer source =
+def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref ['a] -> ['a] = \randomizer source ->
     let mut shuffled = copy source
     shuffle_by randomizer (ref mut shuffled)
     shuffled
@@ -2347,8 +2183,7 @@ fn random_shuffle_by randomizer source =
 /// ```tsuzuri run=30
 /// Array.random_choice_by (\() -> 0.5) [10, 20, 30, 40]
 /// ```
-def random_choice_by :: Copy<'a> => own (unit -> f64) -> ref ['a] -> 'a
-fn random_choice_by randomizer source =
+def random_choice_by :: Copy<'a> => own (unit -> f64) -> ref ['a] -> 'a = \randomizer source ->
     assert (source.length > 0)
     source[draw randomizer 0 source.length]
 
@@ -2360,8 +2195,7 @@ fn random_choice_by randomizer source =
 /// ```tsuzuri run=[20,%2020,%2020]
 /// Array.random_choices_by (\() -> 0.5) 3 [10, 20, 30]
 /// ```
-def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a]
-fn random_choices_by randomizer count source =
+def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a] = \randomizer count source ->
     assert (count >= 0 && (count == 0 || source.length > 0))
     new ['a](count, \_index -> source[draw randomizer 0 source.length])
 
@@ -2372,8 +2206,7 @@ fn random_choices_by randomizer count source =
 /// ```tsuzuri run=[30,%2010]
 /// Array.random_sample_by (\() -> 0.5) 2 [10, 20, 30, 40]
 /// ```
-def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a]
-fn random_sample_by randomizer count source =
+def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a] = \randomizer count source ->
     assert (count >= 0 && count <= source.length)
     let mut pool = copy source
     let mut index = 0
@@ -2382,20 +2215,17 @@ fn random_sample_by randomizer count source =
         index = index + 1
     sub 0 count pool
 
-private def next_unit :: own Random.Pcg -> (f64 * Random.Pcg)
-fn next_unit generator =
+private def next_unit :: own Random.Pcg -> (f64 * Random.Pcg) = \generator ->
     match Random.pcg_next_u64 generator with
     | (bits, next) -> (((bits >>> 11) as f64) / 9007199254740992.0, next)
 
-private def draw_with :: own Random.Pcg -> own i64 -> own i64 -> (i64 * Random.Pcg)
-fn draw_with generator low high =
+private def draw_with :: own Random.Pcg -> own i64 -> own i64 -> (i64 * Random.Pcg) = \generator low high ->
     match next_unit generator with
     | (sample, next) ->
         let offset = (sample * ((high - low) as f64)) as i64
         (low + (if offset >= high - low then high - low - 1 else offset), next)
 
-private def shuffle_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg
-fn shuffle_with generator values =
+private def shuffle_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \generator values ->
     let mut state = generator
     let mut index = 0
     while index < values.length - 1 do
@@ -2416,8 +2246,7 @@ fn shuffle_with generator values =
 /// let _next = Array.random_shuffle_in_place_with (Random.pcg 42i64u 54i64u) values
 /// Array.sort values
 /// ```
-def random_shuffle_in_place_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg
-fn random_shuffle_in_place_with generator values = shuffle_with generator values
+def random_shuffle_in_place_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \generator values -> shuffle_with generator values
 
 /// Like `random_shuffle_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///
@@ -2427,8 +2256,7 @@ fn random_shuffle_in_place_with generator values = shuffle_with generator values
 /// match Array.random_shuffle_with (Random.pcg 42i64u 54i64u) [1, 2, 3, 4] with
 /// | (shuffled, _next) -> Array.sort shuffled
 /// ```
-def random_shuffle_with :: Copy<'a> => own Random.Pcg -> ref ['a] -> (['a] * Random.Pcg)
-fn random_shuffle_with generator source =
+def random_shuffle_with :: Copy<'a> => own Random.Pcg -> ref ['a] -> (['a] * Random.Pcg) = \generator source ->
     let mut shuffled = copy source
     let next = shuffle_with generator (ref mut shuffled)
     (shuffled, next)
@@ -2441,8 +2269,7 @@ fn random_shuffle_with generator source =
 /// match Array.random_choice_with (Random.pcg 7i64u 54i64u) [10, 20, 30] with
 /// | (item, _next) -> Array.contains item [10, 20, 30]
 /// ```
-def random_choice_with :: Copy<'a> => own Random.Pcg -> ref ['a] -> ('a * Random.Pcg)
-fn random_choice_with generator source =
+def random_choice_with :: Copy<'a> => own Random.Pcg -> ref ['a] -> ('a * Random.Pcg) = \generator source ->
     assert (source.length > 0)
     match draw_with generator 0 source.length with
     | (index, next) -> (source[index], next)
@@ -2455,8 +2282,7 @@ fn random_choice_with generator source =
 /// match Array.random_choices_with (Random.pcg 7i64u 54i64u) 5 [10, 20, 30] with
 /// | (items, _next) -> items.length
 /// ```
-def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg)
-fn random_choices_with generator count source =
+def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
     assert (count >= 0 && (count == 0 || source.length > 0))
     let mut state = generator
     let mut chosen = Vec.empty()
@@ -2477,8 +2303,7 @@ fn random_choices_with generator count source =
 /// match Array.random_sample_with (Random.pcg 7i64u 54i64u) 3 [1, 2, 3, 4, 5] with
 /// | (items, _next) -> Array.length (Array.distinct items)
 /// ```
-def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg)
-fn random_sample_with generator count source =
+def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
     assert (count >= 0 && count <= source.length)
     let mut pool = copy source
     let mut state = generator
@@ -2492,14 +2317,12 @@ fn random_sample_with generator count source =
     (sub 0 count pool, state)
 
 /// Runs `use` with a generator seeded from the operating system.
-private def entropy :: own (Random.Pcg -> 'b) -> IO<Result<'b, Os.Error>>
-fn entropy use = IO.map (\seeded ->
+private def entropy :: own (Random.Pcg -> 'b) -> IO<Result<'b, Os.Error>> = \use -> IO.map (\seeded ->
     match seeded with
     | Result.Ok seed -> Result.Ok (use (Random.pcg seed 54i64u))
     | Result.Error error -> Result.Error error) (Random.next_u64 ())
 
-private def shuffled_with :: own Random.Pcg -> own ['a] -> ['a]
-fn shuffled_with generator source =
+private def shuffled_with :: own Random.Pcg -> own ['a] -> ['a] = \generator source ->
     let mut owned = source
     let _next = shuffle_with generator (ref mut owned)
     owned
@@ -2517,8 +2340,7 @@ fn shuffled_with generator source =
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_shuffle_in_place :: own ['a] -> IO<Result<['a], Os.Error>>
-fn random_shuffle_in_place source = entropy (\generator -> shuffled_with generator source)
+def random_shuffle_in_place :: own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
 
 /// A shuffled copy of `source`, from a generator seeded from the operating system when the action runs.
 ///
@@ -2532,8 +2354,7 @@ fn random_shuffle_in_place source = entropy (\generator -> shuffled_with generat
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_shuffle :: Copy<'a> => own ['a] -> IO<Result<['a], Os.Error>>
-fn random_shuffle source = entropy (\generator -> shuffled_with generator source)
+def random_shuffle :: Copy<'a> => own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
 
 /// A random element, from a generator seeded from the operating system when the action runs. An empty `source`
 /// traps then.
@@ -2548,8 +2369,7 @@ fn random_shuffle source = entropy (\generator -> shuffled_with generator source
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>>
-fn random_choice source = entropy (\generator ->
+def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>> = \source -> entropy (\generator ->
     match random_choice_with generator (ref source) with
     | (item, _) -> item)
 
@@ -2565,8 +2385,7 @@ fn random_choice source = entropy (\generator ->
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>>
-fn random_choices count source = entropy (\generator ->
+def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->
     match random_choices_with generator count (ref source) with
     | (items, _) -> items)
 
@@ -2582,7 +2401,6 @@ fn random_choices count source = entropy (\generator ->
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_sample :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>>
-fn random_sample count source = entropy (\generator ->
+def random_sample :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->
     match random_sample_with generator count (ref source) with
     | (items, _) -> items)

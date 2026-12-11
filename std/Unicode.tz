@@ -2,65 +2,61 @@
 // into the runtime (`src/runtime/unicode.ll` by `scripts/generate-unicode.mjs`) and linked only into
 // programs that use this module or `Regex`.
 
-private const CategoryRuns: i64 = 0
-private const AlphabeticRanges: i64 = 1
-private const WhiteSpaceRanges: i64 = 2
-private const JoinControlRanges: i64 = 3
-private const SimpleFoldingRuns: i64 = 4
+private const CATEGORY_RUNS: i64 = 0
+private const ALPHABETIC_RANGES: i64 = 1
+private const WHITE_SPACE_RANGES: i64 = 2
+private const JOIN_CONTROL_RANGES: i64 = 3
+private const SIMPLE_FOLDING_RUNS: i64 = 4
 
 /// The Unicode version of every table: `"17.0.0"`.
 ///
 /// ```tsuzuri run=17.0.0
 /// Unicode.version ()
 /// ```
-const def version :: own unit -> string
-fn version _unit = "17.0.0"
+const def version :: own unit -> string = \_unit -> "17.0.0"
 
 /// The general categories that a `\p{...}` name selects, as a bit set over the category numbers
 /// (`Lu` = 0 … `Cn` = 29), or 0 for other names.
-private def category_mask :: ref string -> i64
-fn category_mask name =
-	if name.length == 1 then
-		let letter = name[0] as i64
-		if letter == 76 then 31
-		elif letter == 77 then 224
-		elif letter == 78 then 1792
-		elif letter == 80 then 260096
-		elif letter == 83 then 3932160
-		elif letter == 90 then 29360128
-		elif letter == 67 then 1040187392
-		else 0
-	elif name.length == 2 then
-		let names = "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
-		let mut mask = if name[0] as i64 == 76 && name[1] as i64 == 67 then 7 else 0
-		let mut index = 0
-		while index < 30 do
-			if names[2 * index] == name[0] && names[2 * index + 1] == name[1] then mask = 1 <<< index
-			index = index + 1
-		mask
-	else 0
+private def category_mask :: ref string -> i64 = \name ->
+    if name.length == 1 then
+        let letter = name[0] as i64
+        if letter == 76 then 31
+        elif letter == 77 then 224
+        elif letter == 78 then 1792
+        elif letter == 80 then 260096
+        elif letter == 83 then 3932160
+        elif letter == 90 then 29360128
+        elif letter == 67 then 1040187392
+        else 0
+    elif name.length == 2 then
+        let names = "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
+        let mut mask = if name[0] as i64 == 76 && name[1] as i64 == 67 then 7 else 0
+        let mut index = 0
+        while index < 30 do
+            if names[2 * index] == name[0] && names[2 * index + 1] == name[1] then mask = 1 <<< index
+            index = index + 1
+        mask
+    else 0
 
-private def named :: ref string -> own string -> bool
-fn named name expected = Eq.eq name (ref expected)
+private def named :: ref string -> own string -> bool = \name expected -> Eq.eq name (ref expected)
 
 /// The ranges of the scalars whose general category is in `mask`, ascending and merged.
-private const def category_ranges :: own i64 -> [(i64 * i64)]
-fn category_ranges mask =
-	let count = Unicode.__table_length CategoryRuns
-	let mut output: Vec<(i64 * i64)> = Vec.empty()
-	let mut open = -1
-	let mut index = 0
-	while index < count do
-		let entry = Unicode.__table_entry CategoryRuns index
-		let start = entry >>> 5
-		let selected = ((mask >>> (entry &&& 31)) &&& 1) == 1
-		if selected && open < 0 then open = start
-		elif !selected && open >= 0 then
-			output = Vec.push_owned (open, start - 1) output
-			open = -1
-		index = index + 1
-	if open >= 0 then output = Vec.push_owned (open, 1114111) output
-	Vec.to_array output
+private const def category_ranges :: own i64 -> [(i64 * i64)] = \mask ->
+    let count = Unicode.__table_length CATEGORY_RUNS
+    let mut output: Vec<(i64 * i64)> = Vec.empty()
+    let mut open = -1
+    let mut index = 0
+    while index < count do
+        let entry = Unicode.__table_entry CATEGORY_RUNS index
+        let start = entry >>> 5
+        let selected = ((mask >>> (entry &&& 31)) &&& 1) == 1
+        if selected && open < 0 then open = start
+        elif !selected && open >= 0 then
+            output = Vec.push_owned (open, start - 1) output
+            open = -1
+        index = index + 1
+    if open >= 0 then output = Vec.push_owned (open, 1114111) output
+    Vec.to_array output
 
 /// The closed ranges of the scalars that the regular-expression class `\p{name}` matches, ascending and
 /// merged: a general category such as `Lu`, a group `L`, `LC`, `M`, `N`, `P`, `S`, `Z` or `C`, or one of
@@ -69,18 +65,17 @@ fn category_ranges mask =
 /// ```tsuzuri run=[(8204,%208205)]
 /// Unicode.property_ranges "Join_Control" |> Maybe.default_value []
 /// ```
-def property_ranges :: ref string -> Maybe<[(i64 * i64)]>
-fn property_ranges name =
-	let mask = category_mask name
-	// Every table read names its table directly, so that LLVM keeps only the tables a program reads.
-	if mask != 0 then Maybe.Some (category_ranges mask)
-	elif named name "Alphabetic" then
-		Maybe.Some (new [(i64 * i64)](Unicode.__table_length AlphabeticRanges / 2, \index -> (Unicode.__table_entry AlphabeticRanges (2 * index), Unicode.__table_entry AlphabeticRanges (2 * index + 1))))
-	elif named name "White_Space" then
-		Maybe.Some (new [(i64 * i64)](Unicode.__table_length WhiteSpaceRanges / 2, \index -> (Unicode.__table_entry WhiteSpaceRanges (2 * index), Unicode.__table_entry WhiteSpaceRanges (2 * index + 1))))
-	elif named name "Join_Control" then
-		Maybe.Some (new [(i64 * i64)](Unicode.__table_length JoinControlRanges / 2, \index -> (Unicode.__table_entry JoinControlRanges (2 * index), Unicode.__table_entry JoinControlRanges (2 * index + 1))))
-	else Maybe.None
+def property_ranges :: ref string -> Maybe<[(i64 * i64)]> = \name ->
+    let mask = category_mask name
+    // Every table read names its table directly, so that LLVM keeps only the tables a program reads.
+    if mask != 0 then Maybe.Some (category_ranges mask)
+    elif named name "Alphabetic" then
+        Maybe.Some (new [(i64 * i64)](Unicode.__table_length ALPHABETIC_RANGES / 2, \index -> (Unicode.__table_entry ALPHABETIC_RANGES (2 * index), Unicode.__table_entry ALPHABETIC_RANGES (2 * index + 1))))
+    elif named name "White_Space" then
+        Maybe.Some (new [(i64 * i64)](Unicode.__table_length WHITE_SPACE_RANGES / 2, \index -> (Unicode.__table_entry WHITE_SPACE_RANGES (2 * index), Unicode.__table_entry WHITE_SPACE_RANGES (2 * index + 1))))
+    elif named name "Join_Control" then
+        Maybe.Some (new [(i64 * i64)](Unicode.__table_length JOIN_CONTROL_RANGES / 2, \index -> (Unicode.__table_entry JOIN_CONTROL_RANGES (2 * index), Unicode.__table_entry JOIN_CONTROL_RANGES (2 * index + 1))))
+    else Maybe.None
 
 /// The simple case folding of `CaseFolding.txt` (statuses C and S) as `(c, scf c)` pairs for every scalar
 /// `c` with `scf c != c`, in ascending order of `c`. Each call decodes the table.
@@ -89,38 +84,37 @@ fn property_ranges name =
 /// let pairs = Unicode.simple_case_folding ()
 /// pairs[0]
 /// ```
-const def simple_case_folding :: own unit -> [(i64 * i64)]
-fn simple_case_folding _unit =
-	let runs = Unicode.__table_length SimpleFoldingRuns / 4
-	let mut output: Vec<(i64 * i64)> = Vec.with_capacity 1600
-	let mut run = 0
-	while run < runs do
-		let start = Unicode.__table_entry SimpleFoldingRuns (4 * run)
-		let count = Unicode.__table_entry SimpleFoldingRuns (4 * run + 1)
-		let stride = Unicode.__table_entry SimpleFoldingRuns (4 * run + 2)
-		let delta = Unicode.__table_entry SimpleFoldingRuns (4 * run + 3)
-		let mut member = 0
-		while member < count do
-			let code = start + member * stride
-			output = Vec.push_owned (code, code + delta) output
-			member = member + 1
-		run = run + 1
-	Vec.to_array output
+const def simple_case_folding :: own unit -> [(i64 * i64)] = \_unit ->
+    let runs = Unicode.__table_length SIMPLE_FOLDING_RUNS / 4
+    let mut output: Vec<(i64 * i64)> = Vec.with_capacity 1600
+    let mut run = 0
+    while run < runs do
+        let start = Unicode.__table_entry SIMPLE_FOLDING_RUNS (4 * run)
+        let count = Unicode.__table_entry SIMPLE_FOLDING_RUNS (4 * run + 1)
+        let stride = Unicode.__table_entry SIMPLE_FOLDING_RUNS (4 * run + 2)
+        let delta = Unicode.__table_entry SIMPLE_FOLDING_RUNS (4 * run + 3)
+        let mut member = 0
+        while member < count do
+            let code = start + member * stride
+            output = Vec.push_owned (code, code + delta) output
+            member = member + 1
+        run = run + 1
+    Vec.to_array output
 
-private const CombiningRuns: i64 = 5
-private const DecompositionKeys: i64 = 6
-private const DecompositionValues: i64 = 7
-private const DecompositionPool: i64 = 8
-private const Compositions: i64 = 9
-private const GraphemeRuns: i64 = 10
-private const WordRuns: i64 = 11
-private const CasedRanges: i64 = 12
-private const CaseIgnorableRanges: i64 = 13
-private const LowerRuns: i64 = 14
-private const UpperRuns: i64 = 15
-private const TitleRuns: i64 = 16
-private const FullMappings: i64 = 17
-private const FullPool: i64 = 18
+private const COMBINING_RUNS: i64 = 5
+private const DECOMPOSITION_KEYS: i64 = 6
+private const DECOMPOSITION_VALUES: i64 = 7
+private const DECOMPOSITION_POOL: i64 = 8
+private const COMPOSITIONS: i64 = 9
+private const GRAPHEME_RUNS: i64 = 10
+private const WORD_RUNS: i64 = 11
+private const CASED_RANGES: i64 = 12
+private const CASE_IGNORABLE_RANGES: i64 = 13
+private const LOWER_RUNS: i64 = 14
+private const UPPER_RUNS: i64 = 15
+private const TITLE_RUNS: i64 = 16
+private const FULL_MAPPINGS: i64 = 17
+private const FULL_POOL: i64 = 18
 
 /// The general category of a scalar, by its short name (`Lu` is Uppercase_Letter, `Cn` is Unassigned).
 union Category = Lu | Ll | Lt | Lm | Lo | Mn | Mc | Me | Nd | Nl | No | Pc | Pd | Ps | Pe | Pi | Pf | Po | Sm | Sc | Sk | So | Zs | Zl | Zp | Cc | Cf | Cs | Co | Cn deriving (Eq, Display)
@@ -129,112 +123,102 @@ union Category = Lu | Ll | Lt | Lm | Lo | Mn | Mc | Me | Nd | Nl | No | Pc | Pd 
 union NormalizationForm = Nfc | Nfd | Nfkc | Nfkd deriving (Eq, Display)
 
 /// How many of the ascending entries `table[offset + stride * i]` are at most `key`.
-private const def rank :: own i64 -> own i64 -> own i64 -> own i64 -> i64
-fn rank table stride offset key =
-	let mut low = 0
-	let mut high = Unicode.__table_length table / stride
-	while low < high do
-		let middle = (low + high) / 2
-		if Unicode.__table_entry table (stride * middle + offset) <= key then low = middle + 1 else high = middle
-	low
+private const def rank :: own i64 -> own i64 -> own i64 -> own i64 -> i64 = \table stride offset key ->
+    let mut low = 0
+    let mut high = Unicode.__table_length table / stride
+    while low < high do
+        let middle = (low + high) / 2
+        if Unicode.__table_entry table (stride * middle + offset) <= key then low = middle + 1 else high = middle
+    low
 
 /// The value of the run that holds `code` in a table of `start << shift | value` runs from 0.
-private const def run_value :: own i64 -> own i64 -> own i64 -> i64
-fn run_value table shift code =
-	let mask = (1 <<< shift) - 1
-	Unicode.__table_entry table (rank table 1 0 (code * (mask + 1) + mask) - 1) &&& mask
+private const def run_value :: own i64 -> own i64 -> own i64 -> i64 = \table shift code ->
+    let mask = (1 <<< shift) - 1
+    Unicode.__table_entry table (rank table 1 0 (code * (mask + 1) + mask) - 1) &&& mask
 
-private const def in_ranges :: own i64 -> own i64 -> bool
-fn in_ranges table code =
-	let index = rank table 2 0 code - 1
-	index >= 0 && Unicode.__table_entry table (2 * index + 1) >= code
+private const def in_ranges :: own i64 -> own i64 -> bool = \table code ->
+    let index = rank table 2 0 code - 1
+    index >= 0 && Unicode.__table_entry table (2 * index + 1) >= code
 
 /// `code` mapped by a table of `start, count, stride, delta` runs, or -1 when no run holds it.
-private const def run_map :: own i64 -> own i64 -> i64
-fn run_map table code =
-	let run = 4 * (rank table 4 0 code - 1)
-	let offset = if run < 0 then -1 else code - Unicode.__table_entry table run
-	let stride = if run < 0 then 1 else Unicode.__table_entry table (run + 2)
-	if run >= 0 && offset % stride == 0 && offset / stride < Unicode.__table_entry table (run + 1) then code + Unicode.__table_entry table (run + 3) else -1
+private const def run_map :: own i64 -> own i64 -> i64 = \table code ->
+    let run = 4 * (rank table 4 0 code - 1)
+    let offset = if run < 0 then -1 else code - Unicode.__table_entry table run
+    let stride = if run < 0 then 1 else Unicode.__table_entry table (run + 2)
+    if run >= 0 && offset % stride == 0 && offset / stride < Unicode.__table_entry table (run + 1) then code + Unicode.__table_entry table (run + 3) else -1
 
 /// The general category of `scalar`.
 ///
 /// ```tsuzuri run=Lu%20Nd%20Lo
 /// $"{Unicode.category u8'A'} {Unicode.category u8'7'} {Unicode.category u8'あ'}"
 /// ```
-const def category :: own utf8char -> Category
-fn category scalar =
-	match run_value CategoryRuns 5 (Utf8Char.to_u32 scalar as i64) with
-	| 0 -> Lu
-	| 1 -> Ll
-	| 2 -> Lt
-	| 3 -> Lm
-	| 4 -> Lo
-	| 5 -> Mn
-	| 6 -> Mc
-	| 7 -> Me
-	| 8 -> Nd
-	| 9 -> Nl
-	| 10 -> No
-	| 11 -> Pc
-	| 12 -> Pd
-	| 13 -> Ps
-	| 14 -> Pe
-	| 15 -> Pi
-	| 16 -> Pf
-	| 17 -> Po
-	| 18 -> Sm
-	| 19 -> Sc
-	| 20 -> Sk
-	| 21 -> So
-	| 22 -> Zs
-	| 23 -> Zl
-	| 24 -> Zp
-	| 25 -> Cc
-	| 26 -> Cf
-	| 27 -> Cs
-	| 28 -> Co
-	| _ -> Cn
+const def category :: own utf8char -> Category = \scalar ->
+    match run_value CATEGORY_RUNS 5 (Utf8Char.to_u32 scalar as i64) with
+    | 0 -> Lu
+    | 1 -> Ll
+    | 2 -> Lt
+    | 3 -> Lm
+    | 4 -> Lo
+    | 5 -> Mn
+    | 6 -> Mc
+    | 7 -> Me
+    | 8 -> Nd
+    | 9 -> Nl
+    | 10 -> No
+    | 11 -> Pc
+    | 12 -> Pd
+    | 13 -> Ps
+    | 14 -> Pe
+    | 15 -> Pi
+    | 16 -> Pf
+    | 17 -> Po
+    | 18 -> Sm
+    | 19 -> Sc
+    | 20 -> Sk
+    | 21 -> So
+    | 22 -> Zs
+    | 23 -> Zl
+    | 24 -> Zp
+    | 25 -> Cc
+    | 26 -> Cf
+    | 27 -> Cs
+    | 28 -> Co
+    | _ -> Cn
 
 /// Whether `scalar` has the Unicode `Alphabetic` property.
 ///
 /// ```tsuzuri run=true%20true%20false
 /// $"{Unicode.is_alphabetic u8'A'} {Unicode.is_alphabetic u8'あ'} {Unicode.is_alphabetic u8'7'}"
 /// ```
-const def is_alphabetic :: own utf8char -> bool
-fn is_alphabetic scalar = in_ranges AlphabeticRanges (Utf8Char.to_u32 scalar as i64)
+const def is_alphabetic :: own utf8char -> bool = \scalar -> in_ranges ALPHABETIC_RANGES (Utf8Char.to_u32 scalar as i64)
 
 /// Whether `scalar` has the Unicode `White_Space` property.
 ///
 /// ```tsuzuri run=true%20true%20false
 /// $"{Unicode.is_whitespace u8' '} {Unicode.is_whitespace u8'\u{3000}'} {Unicode.is_whitespace u8'A'}"
 /// ```
-const def is_whitespace :: own utf8char -> bool
-fn is_whitespace scalar = in_ranges WhiteSpaceRanges (Utf8Char.to_u32 scalar as i64)
+const def is_whitespace :: own utf8char -> bool = \scalar -> in_ranges WHITE_SPACE_RANGES (Utf8Char.to_u32 scalar as i64)
 
 /// Whether `scalar` has the Unicode `Cased` property.
 ///
 /// ```tsuzuri run=true%20true%20false
 /// $"{Unicode.is_cased u8'A'} {Unicode.is_cased u8'é'} {Unicode.is_cased u8'あ'}"
 /// ```
-const def is_cased :: own utf8char -> bool
-fn is_cased scalar = in_ranges CasedRanges (Utf8Char.to_u32 scalar as i64)
+const def is_cased :: own utf8char -> bool = \scalar -> in_ranges CASED_RANGES (Utf8Char.to_u32 scalar as i64)
 
 /// Whether `scalar` has the Unicode `Case_Ignorable` property.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Unicode.is_case_ignorable u8'\u{0301}'} {Unicode.is_case_ignorable u8'A'}"
 /// ```
-const def is_case_ignorable :: own utf8char -> bool
-fn is_case_ignorable scalar = in_ranges CaseIgnorableRanges (Utf8Char.to_u32 scalar as i64)
+const def is_case_ignorable :: own utf8char -> bool = \scalar -> in_ranges CASE_IGNORABLE_RANGES (Utf8Char.to_u32 scalar as i64)
 
 /// Whether `scalar` has the Unicode `Join_Control` property (`U+200C` or `U+200D`).
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Unicode.is_join_control u8'\u{200D}'} {Unicode.is_join_control u8'A'}"
 /// ```
-const def is_join_control :: own utf8char -> bool
-fn is_join_control scalar = in_ranges JoinControlRanges (Utf8Char.to_u32 scalar as i64)
+const def is_join_control :: own utf8char -> bool = \scalar -> in_ranges JOIN_CONTROL_RANGES (Utf8Char.to_u32 scalar as i64)
 
 /// The simple case folding (`CaseFolding.txt` statuses C and S) of `scalar`, or `scalar` itself
 /// when it has none.
@@ -242,139 +226,129 @@ fn is_join_control scalar = in_ranges JoinControlRanges (Utf8Char.to_u32 scalar 
 /// ```tsuzuri run=a%20%CF%83%20%C3%9F
 /// $"{Unicode.simple_case_fold u8'A'} {Unicode.simple_case_fold u8'Σ'} {Unicode.simple_case_fold u8'ß'}"
 /// ```
-const def simple_case_fold :: own utf8char -> utf8char
-fn simple_case_fold scalar =
-	let code = Utf8Char.to_u32 scalar as i64
-	let mapped = run_map SimpleFoldingRuns code
-	if mapped >= 0 then Utf8Char.of_u32_unchecked (mapped as i32u) else scalar
+const def simple_case_fold :: own utf8char -> utf8char = \scalar ->
+    let code = Utf8Char.to_u32 scalar as i64
+    let mapped = run_map SIMPLE_FOLDING_RUNS code
+    if mapped >= 0 then Utf8Char.of_u32_unchecked (mapped as i32u) else scalar
 
 /// The scalars of a text and the offset of each one in code units (or bytes), then the length of the text.
 /// A lone surrogate of a `string` is one scalar.
-private def decode :: ref string -> ref utf8string -> own bool -> ([i64] * [i64])
-fn decode text bytes utf8 =
-	let length = if utf8 then bytes.length else text.length
-	let mut codes: Vec<i64> = Vec.with_capacity length
-	let mut offsets: Vec<i64> = Vec.with_capacity (length + 1)
-	let mut index = 0
-	while index < length do
-		offsets = Vec.push_owned index offsets
-		if utf8 then
-			match Utf8String.decode_at index bytes with
-			| (value, next) ->
-				codes = Vec.push_owned (Utf8Char.to_u32 value as i64) codes
-				index = next
-		else
-			let unit = text[index] as i64
-			let low = if index + 1 < length then text[index + 1] as i64 else 0
-			if unit >= 55296 && unit <= 56319 && low >= 56320 && low <= 57343 then
-				codes = Vec.push_owned ((unit - 55296) * 1024 + low - 56320 + 65536) codes
-				index = index + 2
-			else
-				codes = Vec.push_owned unit codes
-				index = index + 1
-	(Vec.to_array codes, Vec.to_array (Vec.push_owned length offsets))
+private def decode :: ref string -> ref utf8string -> own bool -> ([i64] * [i64]) = \text bytes utf8 ->
+    let length = if utf8 then bytes.length else text.length
+    let mut codes: Vec<i64> = Vec.with_capacity length
+    let mut offsets: Vec<i64> = Vec.with_capacity (length + 1)
+    let mut index = 0
+    while index < length do
+        offsets = Vec.push_owned index offsets
+        if utf8 then
+            match Utf8String.decode_at index bytes with
+            | (value, next) ->
+                codes = Vec.push_owned (Utf8Char.to_u32 value as i64) codes
+                index = next
+        else
+            let unit = text[index] as i64
+            let low = if index + 1 < length then text[index + 1] as i64 else 0
+            if unit >= 55296 && unit <= 56319 && low >= 56320 && low <= 57343 then
+                codes = Vec.push_owned ((unit - 55296) * 1024 + low - 56320 + 65536) codes
+                index = index + 2
+            else
+                codes = Vec.push_owned unit codes
+                index = index + 1
+    (Vec.to_array codes, Vec.to_array (Vec.push_owned length offsets))
 
-private def encode16 :: own Vec<i64> -> string
-fn encode16 codes =
-	let mut units: Vec<i16u> = Vec.with_capacity (Vec.length (ref codes))
-	for index in 0 ..= Vec.length (ref codes) - 1 do
-		let code = codes[index]
-		if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)
-		else units = Vec.push_owned (code as i16u) units
-	String.from_code_units (Vec.to_array units)
+private def encode16 :: own Vec<i64> -> string = \codes ->
+    let mut units: Vec<i16u> = Vec.with_capacity (Vec.length (ref codes))
+    for index in 0 ..= Vec.length (ref codes) - 1 do
+        let code = codes[index]
+        if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)
+        else units = Vec.push_owned (code as i16u) units
+    String.from_code_units (Vec.to_array units)
 
-private def encode8 :: own Vec<i64> -> utf8string
-fn encode8 codes =
-	let mut bytes: Vec<ubyte> = Vec.with_capacity (Vec.length (ref codes))
-	for index in 0 ..= Vec.length (ref codes) - 1 do
-		let code = codes[index]
-		if code < 128 then bytes = Vec.push_owned (code as ubyte) bytes
-		else
-			let count = if code < 2048 then 1 elif code < 65536 then 2 else 3
-			bytes = Vec.push_owned ((if count == 1 then 192 + code / 64 elif count == 2 then 224 + code / 4096 else 240 + code / 262144) as ubyte) bytes
-			for shift in 1 ..= count do bytes = Vec.push_owned ((128 + (code >>> (6 * (count - shift))) % 64) as ubyte) bytes
-	Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
+private def encode8 :: own Vec<i64> -> utf8string = \codes ->
+    let mut bytes: Vec<ubyte> = Vec.with_capacity (Vec.length (ref codes))
+    for index in 0 ..= Vec.length (ref codes) - 1 do
+        let code = codes[index]
+        if code < 128 then bytes = Vec.push_owned (code as ubyte) bytes
+        else
+            let count = if code < 2048 then 1 elif code < 65536 then 2 else 3
+            bytes = Vec.push_owned ((if count == 1 then 192 + code / 64 elif count == 2 then 224 + code / 4096 else 240 + code / 262144) as ubyte) bytes
+            for shift in 1 ..= count do bytes = Vec.push_owned ((128 + (code >>> (6 * (count - shift))) % 64) as ubyte) bytes
+    Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
 
-private const def combining_class :: own i64 -> i64
-fn combining_class code = if code < 768 then 0 else run_value CombiningRuns 8 code
+private const def combining_class :: own i64 -> i64 = \code -> if code < 768 then 0 else run_value COMBINING_RUNS 8 code
 
 /// Appends the full canonical (or, when `compatible`, compatibility) decomposition of `code`.
-private def rec append_decomposed :: own Vec<i64> -> own i64 -> own bool -> Vec<i64>
-fn rec append_decomposed output code compatible =
-	if code >= 44032 && code <= 55203 then
-		let index = code - 44032
-		let syllable = Vec.push_owned (4449 + index % 588 / 28) (Vec.push_owned (4352 + index / 588) output)
-		if index % 28 == 0 then syllable else Vec.push_owned (4519 + index % 28) syllable
-	else
-		let found = if code < 160 then 0 else rank DecompositionKeys 1 0 code
-		let mapping = if found > 0 && Unicode.__table_entry DecompositionKeys (found - 1) == code then Unicode.__table_entry DecompositionValues (found - 1) else -1
-		let length = mapping / 2 % 32
-		if mapping < 0 || (mapping % 2 == 1 && !compatible) then Vec.push_owned code output
-		elif length == 1 then append_decomposed output (mapping / 64) compatible
-		else
-			let mut result = output
-			for part in 0 ..= length - 1 do result = append_decomposed result (Unicode.__table_entry DecompositionPool (mapping / 64 + part)) compatible
-			result
+private def rec append_decomposed :: own Vec<i64> -> own i64 -> own bool -> Vec<i64> = \output code compatible ->
+    if code >= 44032 && code <= 55203 then
+        let index = code - 44032
+        let syllable = Vec.push_owned (4449 + index % 588 / 28) (Vec.push_owned (4352 + index / 588) output)
+        if index % 28 == 0 then syllable else Vec.push_owned (4519 + index % 28) syllable
+    else
+        let found = if code < 160 then 0 else rank DECOMPOSITION_KEYS 1 0 code
+        let mapping = if found > 0 && Unicode.__table_entry DECOMPOSITION_KEYS (found - 1) == code then Unicode.__table_entry DECOMPOSITION_VALUES (found - 1) else -1
+        let length = mapping / 2 % 32
+        if mapping < 0 || (mapping % 2 == 1 && !compatible) then Vec.push_owned code output
+        elif length == 1 then append_decomposed output (mapping / 64) compatible
+        else
+            let mut result = output
+            for part in 0 ..= length - 1 do result = append_decomposed result (Unicode.__table_entry DECOMPOSITION_POOL (mapping / 64 + part)) compatible
+            result
 
 /// Sorts each run of non-starters stably by canonical combining class (canonical ordering).
-private def reorder :: own Vec<i64> -> Vec<i64>
-fn reorder codes =
-	let mut output = codes
-	let mut start = 0
-	while start < Vec.length (ref output) do
-		let mut stop = start
-		let mut scanning = true
-		while scanning do
-			if stop < Vec.length (ref output) && combining_class output[stop] > 0 then stop = stop + 1 else scanning = false
-		if stop - start > 1 then
-			let mut keys: [i64] = new [i64](stop - start, \_index -> 0)
-			let mut run: [i64] = new [i64](stop - start, \_index -> 0)
-			for index in 0 ..= stop - start - 1 do
-				Array.write index (combining_class output[start + index] * 4398046511104 + index) (ref mut keys)
-				Array.write index output[start + index] (ref mut run)
-			Array.sort_in_place (ref mut keys)
-			for index in 0 ..= stop - start - 1 do output = Vec.set (start + index) run[keys[index] % 4398046511104] output
-		start = stop + 1
-	output
+private def reorder :: own Vec<i64> -> Vec<i64> = \codes ->
+    let mut output = codes
+    let mut start = 0
+    while start < Vec.length (ref output) do
+        let mut stop = start
+        let mut scanning = true
+        while scanning do
+            if stop < Vec.length (ref output) && combining_class output[stop] > 0 then stop = stop + 1 else scanning = false
+        if stop - start > 1 then
+            let mut keys: [i64] = new [i64](stop - start, \_index -> 0)
+            let mut run: [i64] = new [i64](stop - start, \_index -> 0)
+            for index in 0 ..= stop - start - 1 do
+                Array.write index (combining_class output[start + index] * 4398046511104 + index) (ref mut keys)
+                Array.write index output[start + index] (ref mut run)
+            Array.sort_in_place (ref mut keys)
+            for index in 0 ..= stop - start - 1 do output = Vec.set (start + index) run[keys[index] % 4398046511104] output
+        start = stop + 1
+    output
 
-private def compose_pair :: own i64 -> own i64 -> i64
-fn compose_pair first second =
-	if first >= 4352 && first <= 4370 && second >= 4449 && second <= 4469 then 44032 + ((first - 4352) * 21 + second - 4449) * 28
-	elif first >= 44032 && first <= 55203 && (first - 44032) % 28 == 0 && second >= 4520 && second <= 4546 then first + second - 4519
-	else
-		let mut found = -1
-		for index in rank Compositions 3 0 (first - 1) ..= rank Compositions 3 0 first - 1 do
-			if Unicode.__table_entry Compositions (3 * index + 1) == second then found = Unicode.__table_entry Compositions (3 * index + 2)
-		found
+private def compose_pair :: own i64 -> own i64 -> i64 = \first second ->
+    if first >= 4352 && first <= 4370 && second >= 4449 && second <= 4469 then 44032 + ((first - 4352) * 21 + second - 4449) * 28
+    elif first >= 44032 && first <= 55203 && (first - 44032) % 28 == 0 && second >= 4520 && second <= 4546 then first + second - 4519
+    else
+        let mut found = -1
+        for index in rank COMPOSITIONS 3 0 (first - 1) ..= rank COMPOSITIONS 3 0 first - 1 do
+            if Unicode.__table_entry COMPOSITIONS (3 * index + 1) == second then found = Unicode.__table_entry COMPOSITIONS (3 * index + 2)
+        found
 
 /// Canonical composition of decomposed, canonically ordered scalars (UAX #15).
-private def compose :: own Vec<i64> -> Vec<i64>
-fn compose codes =
-	let length = Vec.length (ref codes)
-	if length == 0 then codes else
-		let mut output = codes
-		let mut starter = 0
-		let mut last_class = if combining_class output[0] == 0 then 0 else 256
-		let mut write = 1
-		for read in 1 ..= length - 1 do
-			let code = output[read]
-			let group = combining_class code
-			let composite = if last_class < group || last_class == 0 then compose_pair output[starter] code else -1
-			if composite >= 0 then output = Vec.set starter composite output
-			else
-				if group == 0 then starter = write
-				last_class = group
-				output = Vec.set write code output
-				write = write + 1
-		Vec.truncate write output
+private def compose :: own Vec<i64> -> Vec<i64> = \codes ->
+    let length = Vec.length (ref codes)
+    if length == 0 then codes else
+        let mut output = codes
+        let mut starter = 0
+        let mut last_class = if combining_class output[0] == 0 then 0 else 256
+        let mut write = 1
+        for read in 1 ..= length - 1 do
+            let code = output[read]
+            let group = combining_class code
+            let composite = if last_class < group || last_class == 0 then compose_pair output[starter] code else -1
+            if composite >= 0 then output = Vec.set starter composite output
+            else
+                if group == 0 then starter = write
+                last_class = group
+                output = Vec.set write code output
+                write = write + 1
+        Vec.truncate write output
 
-private def normalized :: own NormalizationForm -> ref [i64] -> Vec<i64>
-fn normalized form codes =
-	let compatible = form == Nfkc || form == Nfkd
-	let mut decomposed: Vec<i64> = Vec.with_capacity codes.length
-	for code in codes do decomposed = append_decomposed decomposed code compatible
-	let ordered = reorder decomposed
-	if form == Nfc || form == Nfkc then compose ordered else ordered
+private def normalized :: own NormalizationForm -> ref [i64] -> Vec<i64> = \form codes ->
+    let compatible = form == Nfkc || form == Nfkd
+    let mut decomposed: Vec<i64> = Vec.with_capacity codes.length
+    for code in codes do decomposed = append_decomposed decomposed code compatible
+    let ordered = reorder decomposed
+    if form == Nfc || form == Nfkc then compose ordered else ordered
 
 /// `text` in normalization form `form`; a lone surrogate stays as it is.
 ///
@@ -383,149 +357,140 @@ fn normalized form codes =
 /// let composed = Unicode.normalize Unicode.Nfc decomposed
 /// $"{String.length decomposed} {String.length composed}"
 /// ```
-def normalize :: own NormalizationForm -> ref string -> string
-fn normalize form text =
-	let none = u8""
-	match decode text (ref none) false with
-	| (codes, _) -> encode16 (normalized form (ref codes))
+def normalize :: own NormalizationForm -> ref string -> string = \form text ->
+    let none = u8""
+    match decode text (ref none) false with
+    | (codes, _) -> encode16 (normalized form (ref codes))
 
 /// `normalize` on a `utf8string`.
 ///
 /// ```tsuzuri run=fi1
 /// Unicode.normalize_utf8 Unicode.Nfkc u8"ﬁ①"
 /// ```
-def normalize_utf8 :: own NormalizationForm -> ref utf8string -> utf8string
-fn normalize_utf8 form text =
-	let none = ""
-	match decode (ref none) text true with
-	| (codes, _) -> encode8 (normalized form (ref codes))
+def normalize_utf8 :: own NormalizationForm -> ref utf8string -> utf8string = \form text ->
+    let none = ""
+    match decode (ref none) text true with
+    | (codes, _) -> encode8 (normalized form (ref codes))
 
 /// Whether `text` is already in normalization form `form`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Unicode.is_normalized Unicode.Nfc "é"} {Unicode.is_normalized Unicode.Nfd "é"}"
 /// ```
-def is_normalized :: own NormalizationForm -> ref string -> bool
-fn is_normalized form text =
-	let result = normalize form text
-	Eq.eq (ref result) text
+def is_normalized :: own NormalizationForm -> ref string -> bool = \form text ->
+    let result = normalize form text
+    Eq.eq (ref result) text
 
 /// `is_normalized` on a `utf8string`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Unicode.is_normalized_utf8 Unicode.Nfc u8"ﬁ"} {Unicode.is_normalized_utf8 Unicode.Nfkc u8"ﬁ"}"
 /// ```
-def is_normalized_utf8 :: own NormalizationForm -> ref utf8string -> bool
-fn is_normalized_utf8 form text =
-	let result = normalize_utf8 form text
-	Eq.eq (ref result) text
+def is_normalized_utf8 :: own NormalizationForm -> ref utf8string -> bool = \form text ->
+    let result = normalize_utf8 form text
+    Eq.eq (ref result) text
 
 /// Whether an extended grapheme cluster starts at each scalar (UAX #29).
-private def grapheme_breaks :: ref [i64] -> [bool]
-fn grapheme_breaks codes =
-	let mut breaks: Vec<bool> = Vec.with_capacity codes.length
-	let mut previous = 0
-	let mut regional = 0
-	let mut emoji = 0
-	let mut conjunct = 0
-	for index in 0 ..= codes.length - 1 do
-		let found = run_value GraphemeRuns 7 codes[index]
-		let group = if found % 16 == 12 && (codes[index] - 44032) % 28 != 0 then 13 else found % 16
-		let pictographic = found / 16 % 2 == 1
-		let indic = found / 32
-		let joined =
-			if index == 0 then false
-			elif previous == 1 && group == 2 then true
-			elif previous == 1 || previous == 2 || previous == 3 || group == 1 || group == 2 || group == 3 then false
-			elif previous == 9 && (group == 9 || group == 10 || group == 12 || group == 13) then true
-			elif (previous == 10 || previous == 12) && (group == 10 || group == 11) then true
-			elif (previous == 11 || previous == 13) && group == 11 then true
-			elif group == 4 || group == 5 || group == 8 || previous == 7 then true
-			elif indic == 2 && conjunct == 2 then true
-			elif previous == 5 && pictographic && emoji == 2 then true
-			else previous == 6 && group == 6 && regional % 2 == 1
-		breaks = Vec.push_owned (!joined) breaks
-		emoji = if pictographic then 1 elif emoji == 1 && group == 4 then 1 elif emoji == 1 && group == 5 then 2 else 0
-		conjunct = if indic == 2 then 1 elif conjunct > 0 && indic == 3 then conjunct elif conjunct > 0 && indic == 1 then 2 else 0
-		regional = if group == 6 then regional + 1 else 0
-		previous = group
-	Vec.to_array breaks
+private def grapheme_breaks :: ref [i64] -> [bool] = \codes ->
+    let mut breaks: Vec<bool> = Vec.with_capacity codes.length
+    let mut previous = 0
+    let mut regional = 0
+    let mut emoji = 0
+    let mut conjunct = 0
+    for index in 0 ..= codes.length - 1 do
+        let found = run_value GRAPHEME_RUNS 7 codes[index]
+        let group = if found % 16 == 12 && (codes[index] - 44032) % 28 != 0 then 13 else found % 16
+        let pictographic = found / 16 % 2 == 1
+        let indic = found / 32
+        let joined =
+            if index == 0 then false
+            elif previous == 1 && group == 2 then true
+            elif previous == 1 || previous == 2 || previous == 3 || group == 1 || group == 2 || group == 3 then false
+            elif previous == 9 && (group == 9 || group == 10 || group == 12 || group == 13) then true
+            elif (previous == 10 || previous == 12) && (group == 10 || group == 11) then true
+            elif (previous == 11 || previous == 13) && group == 11 then true
+            elif group == 4 || group == 5 || group == 8 || previous == 7 then true
+            elif indic == 2 && conjunct == 2 then true
+            elif previous == 5 && pictographic && emoji == 2 then true
+            else previous == 6 && group == 6 && regional % 2 == 1
+        breaks = Vec.push_owned (! joined) breaks
+        emoji = if pictographic then 1 elif emoji == 1 && group == 4 then 1 elif emoji == 1 && group == 5 then 2 else 0
+        conjunct = if indic == 2 then 1 elif conjunct > 0 && indic == 3 then conjunct elif conjunct > 0 && indic == 1 then 2 else 0
+        regional = if group == 6 then regional + 1 else 0
+        previous = group
+    Vec.to_array breaks
 
-private def is_letter :: own i64 -> bool
-fn is_letter group = group == 9 || group == 10
+private def is_letter :: own i64 -> bool = \group -> group == 9 || group == 10
 
 /// Whether a word boundary (UAX #29) comes before each scalar.
-private def word_breaks :: ref [i64] -> [bool]
-fn word_breaks codes =
-	let count = codes.length
-	let classes = new [i64](count, \index -> run_value WordRuns 6 codes[index])
-	// WB4: an Extend, Format or ZWJ belongs to the scalar before it, unless that is a line break or the start.
-	let mut anchors: Vec<i64> = Vec.with_capacity count
-	let mut regional: Vec<i64> = Vec.with_capacity count
-	for index in 0 ..= count - 1 do
-		let group = classes[index] % 32
-		let before = if index > 0 then anchors[index - 1] else -1
-		let host = if before >= 0 then classes[before] % 32 else 1
-		let attached = (group == 4 || group == 5 || group == 7) && (host == 0 || host > 3)
-		anchors = Vec.push_owned (if attached then before else index) anchors
-		let previous = if before >= 0 then regional[before] else 0
-		let count = if attached then previous elif group == 6 then previous + 1 else 0
-		regional = Vec.push_owned count regional
-	let mut breaks: Vec<bool> = Vec.with_capacity count
-	// WB6, WB7b and WB12 look past the Extend, Format and ZWJ after a scalar: `following[i]` is the
-	// first index from `i` whose scalar is none of them, or `count`. One backward pass keeps the scan linear.
-	let mut following: [i64] = new [i64](count + 1, \_index -> count)
-	for step in 1 ..= count do
-		let index = count - step
-		let group = classes[index] % 32
-		let value = if group == 4 || group == 5 || group == 7 then following[index + 1] else index
-		Array.write index value (ref mut following)
-	for index in 0 ..= count - 1 do
-		let previous = if index > 0 then classes[index - 1] % 32 else -1
-		let current = classes[index] % 32
-		let anchor = if index > 0 then anchors[index - 1] else -1
-		let left = if anchor >= 0 then classes[anchor] % 32 else -1
-		let before = if anchor > 0 then classes[anchors[anchor - 1]] % 32 else -1
-		let next = following[index + 1]
-		let right = if next < count then classes[next] % 32 else -1
-		let mid_letter = current == 14 || current == 13 || current == 11
-		let mid_number = current == 15 || current == 13 || current == 11
-		let after_letter = left == 14 || left == 13 || left == 11
-		let after_number = left == 15 || left == 13 || left == 11
-		let joined =
-			if index == 0 then false
-			elif previous == 1 && current == 2 then true
-			elif previous >= 1 && previous <= 3 || current >= 1 && current <= 3 then false
-			elif previous == 5 && classes[index] >= 32 then true
-			elif previous == 18 && current == 18 then true
-			elif current == 4 || current == 5 || current == 7 then true
-			elif is_letter left && (is_letter current || (mid_letter && is_letter right)) then true
-			elif is_letter before && after_letter && is_letter current then true
-			elif left == 9 && (current == 11 || (current == 12 && right == 9)) then true
-			elif before == 9 && left == 12 && current == 9 then true
-			elif (left == 16 || is_letter left) && current == 16 || left == 16 && is_letter current then true
-			elif before == 16 && after_number && current == 16 || left == 16 && mid_number && right == 16 then true
-			elif left == 8 && current == 8 then true
-			elif (is_letter left || left == 16 || left == 8 || left == 17) && current == 17 then true
-			elif left == 17 && (is_letter current || current == 16 || current == 8) then true
-			else left == 6 && current == 6 && regional[anchor] % 2 == 1
-		breaks = Vec.push_owned (!joined) breaks
-	Vec.to_array breaks
+private def word_breaks :: ref [i64] -> [bool] = \codes ->
+    let count = codes.length
+    let classes = new [i64](count, \index -> run_value WORD_RUNS 6 codes[index])
+    // WB4: an Extend, Format or ZWJ belongs to the scalar before it, unless that is a line break or the start.
+    let mut anchors: Vec<i64> = Vec.with_capacity count
+    let mut regional: Vec<i64> = Vec.with_capacity count
+    for index in 0 ..= count - 1 do
+        let group = classes[index] % 32
+        let before = if index > 0 then anchors[index - 1] else -1
+        let host = if before >= 0 then classes[before] % 32 else 1
+        let attached = (group == 4 || group == 5 || group == 7) && (host == 0 || host > 3)
+        anchors = Vec.push_owned (if attached then before else index) anchors
+        let previous = if before >= 0 then regional[before] else 0
+        let count = if attached then previous elif group == 6 then previous + 1 else 0
+        regional = Vec.push_owned count regional
+    let mut breaks: Vec<bool> = Vec.with_capacity count
+    // WB6, WB7b and WB12 look past the Extend, Format and ZWJ after a scalar: `following[i]` is the
+    // first index from `i` whose scalar is none of them, or `count`. One backward pass keeps the scan linear.
+    let mut following: [i64] = new [i64](count + 1, \_index -> count)
+    for step in 1 ..= count do
+        let index = count - step
+        let group = classes[index] % 32
+        let value = if group == 4 || group == 5 || group == 7 then following[index + 1] else index
+        Array.write index value (ref mut following)
+    for index in 0 ..= count - 1 do
+        let previous = if index > 0 then classes[index - 1] % 32 else -1
+        let current = classes[index] % 32
+        let anchor = if index > 0 then anchors[index - 1] else -1
+        let left = if anchor >= 0 then classes[anchor] % 32 else -1
+        let before = if anchor > 0 then classes[anchors[anchor - 1]] % 32 else -1
+        let next = following[index + 1]
+        let right = if next < count then classes[next] % 32 else -1
+        let mid_letter = current == 14 || current == 13 || current == 11
+        let mid_number = current == 15 || current == 13 || current == 11
+        let after_letter = left == 14 || left == 13 || left == 11
+        let after_number = left == 15 || left == 13 || left == 11
+        let joined =
+            if index == 0 then false
+            elif previous == 1 && current == 2 then true
+            elif previous >= 1 && previous <= 3 || current >= 1 && current <= 3 then false
+            elif previous == 5 && classes[index] >= 32 then true
+            elif previous == 18 && current == 18 then true
+            elif current == 4 || current == 5 || current == 7 then true
+            elif is_letter left && (is_letter current || (mid_letter && is_letter right)) then true
+            elif is_letter before && after_letter && is_letter current then true
+            elif left == 9 && (current == 11 || (current == 12 && right == 9)) then true
+            elif before == 9 && left == 12 && current == 9 then true
+            elif (left == 16 || is_letter left) && current == 16 || left == 16 && is_letter current then true
+            elif before == 16 && after_number && current == 16 || left == 16 && mid_number && right == 16 then true
+            elif left == 8 && current == 8 then true
+            elif (is_letter left || left == 16 || left == 8 || left == 17) && current == 17 then true
+            elif left == 17 && (is_letter current || current == 16 || current == 8) then true
+            else left == 6 && current == 6 && regional[anchor] % 2 == 1
+        breaks = Vec.push_owned (! joined) breaks
+    Vec.to_array breaks
 
 /// The offsets where `breaks` starts a segment, then the end of the text.
-private def boundaries :: ref [i64] -> ref [bool] -> [i64]
-fn boundaries offsets breaks =
-	let mut output: Vec<i64> = Vec.with_capacity offsets.length
-	for index in 0 ..= breaks.length - 1 do
-		if breaks[index] then output = Vec.push_owned offsets[index] output
-	Vec.to_array (Vec.push_owned offsets[offsets.length - 1] output)
+private def boundaries :: ref [i64] -> ref [bool] -> [i64] = \offsets breaks ->
+    let mut output: Vec<i64> = Vec.with_capacity offsets.length
+    for index in 0 ..= breaks.length - 1 do
+        if breaks[index] then output = Vec.push_owned offsets[index] output
+    Vec.to_array (Vec.push_owned offsets[offsets.length - 1] output)
 
-private def segment_offsets :: ref string -> ref utf8string -> own bool -> own bool -> [i64]
-fn segment_offsets text bytes utf8 words =
-	match decode text bytes utf8 with
-	| (codes, offsets) ->
-		let breaks = if words then word_breaks (ref codes) else grapheme_breaks (ref codes)
-		boundaries (ref offsets) (ref breaks)
+private def segment_offsets :: ref string -> ref utf8string -> own bool -> own bool -> [i64] = \text bytes utf8 words ->
+    match decode text bytes utf8 with
+    | (codes, offsets) ->
+        let breaks = if words then word_breaks (ref codes) else grapheme_breaks (ref codes)
+        boundaries (ref offsets) (ref breaks)
 
 /// The offsets of the extended grapheme cluster boundaries of `text` (UAX #29) in code units: 0, every
 /// boundary inside the text, and the length (`[0]` for an empty text).
@@ -533,178 +498,158 @@ fn segment_offsets text bytes utf8 words =
 /// ```tsuzuri run=[0,%201,%205,%206]
 /// Unicode.grapheme_boundaries "a🇯🇵!"
 /// ```
-def grapheme_boundaries :: ref string -> [i64]
-fn grapheme_boundaries text =
-	let none = u8""
-	segment_offsets text (ref none) false false
+def grapheme_boundaries :: ref string -> [i64] = \text ->
+    let none = u8""
+    segment_offsets text (ref none) false false
 
 /// `grapheme_boundaries` on a `utf8string`, in bytes.
 ///
 /// ```tsuzuri run=[0,%201,%209,%2010]
 /// Unicode.grapheme_boundaries_utf8 u8"a🇯🇵!"
 /// ```
-def grapheme_boundaries_utf8 :: ref utf8string -> [i64]
-fn grapheme_boundaries_utf8 text =
-	let none = ""
-	segment_offsets (ref none) text true false
+def grapheme_boundaries_utf8 :: ref utf8string -> [i64] = \text ->
+    let none = ""
+    segment_offsets (ref none) text true false
 
 /// The offsets of the default word boundaries of `text` (UAX #29) in code units, like `grapheme_boundaries`.
 ///
 /// ```tsuzuri run=[0,%202,%203,%204,%207]
 /// Unicode.word_boundaries "Hi, you"
 /// ```
-def word_boundaries :: ref string -> [i64]
-fn word_boundaries text =
-	let none = u8""
-	segment_offsets text (ref none) false true
+def word_boundaries :: ref string -> [i64] = \text ->
+    let none = u8""
+    segment_offsets text (ref none) false true
 
 /// `word_boundaries` on a `utf8string`, in bytes.
 ///
 /// ```tsuzuri run=[0,%204,%205,%208]
 /// Unicode.word_boundaries_utf8 u8"día uno"
 /// ```
-def word_boundaries_utf8 :: ref utf8string -> [i64]
-fn word_boundaries_utf8 text =
-	let none = ""
-	segment_offsets (ref none) text true true
+def word_boundaries_utf8 :: ref utf8string -> [i64] = \text ->
+    let none = ""
+    segment_offsets (ref none) text true true
 
-private def pieces :: ref string -> ref [i64] -> [string]
-fn pieces text offsets = new [string](offsets.length - 1, \index -> Maybe.get (String.slice offsets[index] offsets[index + 1] text))
+private def pieces :: ref string -> ref [i64] -> [string] = \text offsets -> new [string](offsets.length - 1, \index -> Maybe.get (String.slice offsets[index] offsets[index + 1] text))
 
-private def pieces_utf8 :: ref utf8string -> ref [i64] -> [utf8string]
-fn pieces_utf8 text offsets = new [utf8string](offsets.length - 1, \index -> Maybe.get (Utf8String.slice offsets[index] offsets[index + 1] text))
+private def pieces_utf8 :: ref utf8string -> ref [i64] -> [utf8string] = \text offsets -> new [utf8string](offsets.length - 1, \index -> Maybe.get (Utf8String.slice offsets[index] offsets[index + 1] text))
 
 /// The extended grapheme clusters of `text` (user-perceived characters).
 ///
 /// ```tsuzuri run=["a",%20"%F0%9F%87%AF%F0%9F%87%B5",%20"!"]
 /// Unicode.graphemes "a🇯🇵!"
 /// ```
-def graphemes :: ref string -> [string]
-fn graphemes text =
-	let offsets = grapheme_boundaries text
-	pieces text (ref offsets)
+def graphemes :: ref string -> [string] = \text ->
+    let offsets = grapheme_boundaries text
+    pieces text (ref offsets)
 
 /// `graphemes` on a `utf8string`.
 ///
 /// ```tsuzuri run=[u8"a",%20u8"%F0%9F%87%AF%F0%9F%87%B5",%20u8"!"]
 /// Unicode.graphemes_utf8 u8"a🇯🇵!"
 /// ```
-def graphemes_utf8 :: ref utf8string -> [utf8string]
-fn graphemes_utf8 text =
-	let offsets = grapheme_boundaries_utf8 text
-	pieces_utf8 text (ref offsets)
+def graphemes_utf8 :: ref utf8string -> [utf8string] = \text ->
+    let offsets = grapheme_boundaries_utf8 text
+    pieces_utf8 text (ref offsets)
 
 /// The segments of `text` between its word boundaries: words, and the spaces and punctuation between them.
 ///
 /// ```tsuzuri run=["Hi",%20",",%20"%20",%20"you"]
 /// Unicode.words "Hi, you"
 /// ```
-def words :: ref string -> [string]
-fn words text =
-	let offsets = word_boundaries text
-	pieces text (ref offsets)
+def words :: ref string -> [string] = \text ->
+    let offsets = word_boundaries text
+    pieces text (ref offsets)
 
 /// `words` on a `utf8string`.
 ///
 /// ```tsuzuri run=[u8"día",%20u8"%20",%20u8"uno"]
 /// Unicode.words_utf8 u8"día uno"
 /// ```
-def words_utf8 :: ref utf8string -> [utf8string]
-fn words_utf8 text =
-	let offsets = word_boundaries_utf8 text
-	pieces_utf8 text (ref offsets)
+def words_utf8 :: ref utf8string -> [utf8string] = \text ->
+    let offsets = word_boundaries_utf8 text
+    pieces_utf8 text (ref offsets)
 
 /// The first scalar from `start` in direction `step` that is not Case_Ignorable, or -1.
-private def uncased_neighbor :: ref [i64] -> own i64 -> own i64 -> i64
-fn uncased_neighbor codes start step =
-	let mut index = start
-	let mut scanning = true
-	while scanning do
-		if index >= 0 && index < codes.length && in_ranges CaseIgnorableRanges codes[index] then index = index + step else scanning = false
-	if index >= 0 && index < codes.length then codes[index] else -1
+private def uncased_neighbor :: ref [i64] -> own i64 -> own i64 -> i64 = \codes start step ->
+    let mut index = start
+    let mut scanning = true
+    while scanning do
+        if index >= 0 && index < codes.length && in_ranges CASE_IGNORABLE_RANGES codes[index] then index = index + step else scanning = false
+    if index >= 0 && index < codes.length then codes[index] else -1
 
 /// Appends the full mapping of `code`: 0 lowercase, 1 titlecase, 2 uppercase, 3 case folding.
-private def append_mapped :: own Vec<i64> -> own i64 -> own i64 -> Vec<i64>
-fn append_mapped output code kind =
-	let found = rank FullMappings 2 0 (code * 4 + kind)
-	if found > 0 && Unicode.__table_entry FullMappings (2 * found - 2) == code * 4 + kind then
-		let value = Unicode.__table_entry FullMappings (2 * found - 1)
-		let mut result = output
-		for part in 0 ..= value % 32 - 1 do result = Vec.push_owned (Unicode.__table_entry FullPool (value / 32 + part)) result
-		result
-	else
-		let simple = if kind == 0 then run_map LowerRuns code elif kind == 3 then run_map SimpleFoldingRuns code else run_map UpperRuns code
-		let titled = if kind == 1 then run_map TitleRuns code else -1
-		Vec.push_owned (if titled >= 0 then titled elif simple >= 0 then simple else code) output
+private def append_mapped :: own Vec<i64> -> own i64 -> own i64 -> Vec<i64> = \output code kind ->
+    let found = rank FULL_MAPPINGS 2 0 (code * 4 + kind)
+    if found > 0 && Unicode.__table_entry FULL_MAPPINGS (2 * found - 2) == code * 4 + kind then
+        let value = Unicode.__table_entry FULL_MAPPINGS (2 * found - 1)
+        let mut result = output
+        for part in 0 ..= value % 32 - 1 do result = Vec.push_owned (Unicode.__table_entry FULL_POOL (value / 32 + part)) result
+        result
+    else
+        let simple = if kind == 0 then run_map LOWER_RUNS code elif kind == 3 then run_map SIMPLE_FOLDING_RUNS code else run_map UPPER_RUNS code
+        let titled = if kind == 1 then run_map TITLE_RUNS code else -1
+        Vec.push_owned (if titled >= 0 then titled elif simple >= 0 then simple else code) output
 
 /// Appends the lowercase of `codes[index]`; a capital sigma at the end of a word is final sigma (U+03C2).
-private def append_lower :: own Vec<i64> -> ref [i64] -> own i64 -> Vec<i64>
-fn append_lower output codes index =
-	if codes[index] != 931 then append_mapped output codes[index] 0
-	else
-		let before = uncased_neighbor codes (index - 1) (-1)
-		let after = uncased_neighbor codes (index + 1) 1
-		let final = before >= 0 && in_ranges CasedRanges before && !(after >= 0 && in_ranges CasedRanges after)
-		Vec.push_owned (if final then 962 else 963) output
+private def append_lower :: own Vec<i64> -> ref [i64] -> own i64 -> Vec<i64> = \output codes index ->
+    if codes[index] != 931 then append_mapped output codes[index] 0
+    else
+        let before = uncased_neighbor codes (index - 1) (- 1)
+        let after = uncased_neighbor codes (index + 1) 1
+        let final = before >= 0 && in_ranges CASED_RANGES before && !(after >= 0 && in_ranges CASED_RANGES after)
+        Vec.push_owned (if final then 962 else 963) output
 
 /// The full case conversion of `codes`: 0 lowercase, 1 titlecase of each word, 2 uppercase, 3 case folding.
-private def converted :: ref [i64] -> own i64 -> Vec<i64>
-fn converted codes kind =
-	let breaks = if kind == 1 then word_breaks codes else []
-	let mut output: Vec<i64> = Vec.with_capacity codes.length
-	let mut titled = false
-	for index in 0 ..= codes.length - 1 do
-		if kind == 1 && breaks[index] then titled = false
-		if kind == 0 || (kind == 1 && titled) then output = append_lower output codes index
-		elif kind == 1 && !(in_ranges CasedRanges codes[index]) then output = Vec.push_owned codes[index] output
-		else
-			output = append_mapped output codes[index] kind
-			titled = true
-	output
+private def converted :: ref [i64] -> own i64 -> Vec<i64> = \codes kind ->
+    let breaks = if kind == 1 then word_breaks codes else []
+    let mut output: Vec<i64> = Vec.with_capacity codes.length
+    let mut titled = false
+    for index in 0 ..= codes.length - 1 do
+        if kind == 1 && breaks[index] then titled = false
+        if kind == 0 || (kind == 1 && titled) then output = append_lower output codes index
+        elif kind == 1 && !(in_ranges CASED_RANGES codes[index]) then output = Vec.push_owned codes[index] output
+        else
+            output = append_mapped output codes[index] kind
+            titled = true
+    output
 
-private def convert :: ref string -> own i64 -> string
-fn convert text kind =
-	let none = u8""
-	match decode text (ref none) false with
-	| (codes, _) -> encode16 (converted (ref codes) kind)
+private def convert :: ref string -> own i64 -> string = \text kind ->
+    let none = u8""
+    match decode text (ref none) false with
+    | (codes, _) -> encode16 (converted (ref codes) kind)
 
-private def convert_utf8 :: ref utf8string -> own i64 -> utf8string
-fn convert_utf8 text kind =
-	let none = ""
-	match decode (ref none) text true with
-	| (codes, _) -> encode8 (converted (ref codes) kind)
+private def convert_utf8 :: ref utf8string -> own i64 -> utf8string = \text kind ->
+    let none = ""
+    match decode (ref none) text true with
+    | (codes, _) -> encode8 (converted (ref codes) kind)
 
 /// The full lowercase of `text` (SpecialCasing.txt without locale tailoring, with final sigma).
 ///
 /// ```tsuzuri run=école%20οδος
 /// Unicode.to_lower "ÉCOLE ΟΔΟΣ"
 /// ```
-def to_lower :: ref string -> string
-fn to_lower text = convert text 0
+def to_lower :: ref string -> string = \text -> convert text 0
 
 /// `to_lower` on a `utf8string`.
 ///
 /// ```tsuzuri run=àéî
 /// Unicode.to_lower_utf8 u8"ÀÉÎ"
 /// ```
-def to_lower_utf8 :: ref utf8string -> utf8string
-fn to_lower_utf8 text = convert_utf8 text 0
+def to_lower_utf8 :: ref utf8string -> utf8string = \text -> convert_utf8 text 0
 
 /// The full uppercase of `text` (`ß` becomes `SS`).
 ///
 /// ```tsuzuri run=STRASSE
 /// Unicode.to_upper "straße"
 /// ```
-def to_upper :: ref string -> string
-fn to_upper text = convert text 2
+def to_upper :: ref string -> string = \text -> convert text 2
 
 /// `to_upper` on a `utf8string`.
 ///
 /// ```tsuzuri run=FIX
 /// Unicode.to_upper_utf8 u8"ﬁx"
 /// ```
-def to_upper_utf8 :: ref utf8string -> utf8string
-fn to_upper_utf8 text = convert_utf8 text 2
+def to_upper_utf8 :: ref utf8string -> utf8string = \text -> convert_utf8 text 2
 
 /// `text` with the first cased scalar of each word (UAX #29) in titlecase and the rest of the word in
 /// lowercase.
@@ -712,29 +657,25 @@ fn to_upper_utf8 text = convert_utf8 text 2
 /// ```tsuzuri run=Hello%20World
 /// Unicode.to_title "hello wORLD"
 /// ```
-def to_title :: ref string -> string
-fn to_title text = convert text 1
+def to_title :: ref string -> string = \text -> convert text 1
 
 /// `to_title` on a `utf8string`.
 ///
 /// ```tsuzuri run=Élan%20Vital
 /// Unicode.to_title_utf8 u8"élan VITAL"
 /// ```
-def to_title_utf8 :: ref utf8string -> utf8string
-fn to_title_utf8 text = convert_utf8 text 1
+def to_title_utf8 :: ref utf8string -> utf8string = \text -> convert_utf8 text 1
 
 /// The full case folding of `text` (CaseFolding.txt statuses C and F), for caseless comparison.
 ///
 /// ```tsuzuri run=strasse
 /// Unicode.case_fold "Straße"
 /// ```
-def case_fold :: ref string -> string
-fn case_fold text = convert text 3
+def case_fold :: ref string -> string = \text -> convert text 3
 
 /// `case_fold` on a `utf8string`.
 ///
 /// ```tsuzuri run=οδοσ
 /// Unicode.case_fold_utf8 u8"ΟΔΟΣ"
 /// ```
-def case_fold_utf8 :: ref utf8string -> utf8string
-fn case_fold_utf8 text = convert_utf8 text 3
+def case_fold_utf8 :: ref utf8string -> utf8string = \text -> convert_utf8 text 3

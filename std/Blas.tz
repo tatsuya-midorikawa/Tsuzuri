@@ -17,12 +17,12 @@ instance Display<Error> {
 }
 
 // `CBLAS_ORDER` and `CBLAS_TRANSPOSE` of cblas.h.
-private const RowMajor: i32 = 101i32
-private const NoTrans: i32 = 111i32
-private const Trans: i32 = 112i32
+private const ROW_MAJOR: i32 = 101i32
+private const NO_TRANS: i32 = 111i32
+private const TRANS: i32 = 112i32
 
 // The largest dimension of the 32-bit integer interface.
-private const Limit: i64 = 2147483647
+private const LIMIT: i64 = 2147483647
 
 // The prototypes of cblas.h. The arrays pass their element storage without a copy and without a length
 // (`@count(position, none)`): BLAS takes the extents as the integer arguments.
@@ -60,10 +60,9 @@ private record Operands { left: Operand, right: Operand, shape: [i64] }
 
 // The operand of a window of rank 1 or 2 whose extents fit the interface. A vector on the left is one row
 // and a vector on the right is one column (`as_row`). BLAS reads the window in place when the window starts
-// at the first element of its buffer and is a row-major matrix with a leading dimension (`NoTrans`: the
-// columns are adjacent and the rows are `lead` apart) or the transpose of one (`Trans`).
-private def operand :: own bool -> ref Tensor.View<'a> -> Operand
-fn operand as_row view =
+// at the first element of its buffer and is a row-major matrix with a leading dimension (`NO_TRANS`: the
+// columns are adjacent and the rows are `lead` apart) or the transpose of one (`TRANS`).
+private def operand :: own bool -> ref Tensor.View<'a> -> Operand = \as_row view ->
     let shape = Tensor.shape view
     let strides = Tensor.strides view
     let matrix = shape.length == 2
@@ -72,17 +71,16 @@ fn operand as_row view =
     let step0 = if matrix || !as_row then strides[0] else 0
     let step1 = if matrix then strides[1] elif as_row then strides[0] else 0
     let start = Tensor.offset view == 0
-    if start && (cols == 1 || step1 == 1) && (rows == 1 || (step0 >= cols && step0 <= Limit)) then
-        Operand { rows: rows, cols: cols, trans: NoTrans, lead: (if rows == 1 then cols else step0) as i32, direct: true }
-    elif start && (rows == 1 || step0 == 1) && (cols == 1 || (step1 >= rows && step1 <= Limit)) then
-        Operand { rows: rows, cols: cols, trans: Trans, lead: (if cols == 1 then rows else step1) as i32, direct: true }
+    if start && (cols == 1 || step1 == 1) && (rows == 1 || (step0 >= cols && step0 <= LIMIT)) then
+        Operand { rows: rows, cols: cols, trans: NO_TRANS, lead: (if rows == 1 then cols else step0) as i32, direct: true }
+    elif start && (rows == 1 || step0 == 1) && (cols == 1 || (step1 >= rows && step1 <= LIMIT)) then
+        Operand { rows: rows, cols: cols, trans: TRANS, lead: (if cols == 1 then rows else step1) as i32, direct: true }
     else
-        Operand { rows: rows, cols: cols, trans: NoTrans, lead: cols as i32, direct: false }
+        Operand { rows: rows, cols: cols, trans: NO_TRANS, lead: cols as i32, direct: false }
 
 // Checks the ranks, the extents and the inner dimension of a product. The shape of the product follows
 // `Linalg.matmul` for vectors and matrices: a vector operand drops its axis from the result.
-private def operands :: ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Operands, Error>
-fn operands left right =
+private def operands :: ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Operands, Error> = \left right ->
     let left_shape = Tensor.shape left
     let right_shape = Tensor.shape right
     let left_rank = left_shape.length
@@ -92,9 +90,9 @@ fn operands left right =
     else
         let mut large = 0
         for extent in left_shape do
-            if extent > Limit && large == 0 then large = extent
+            if extent > LIMIT && large == 0 then large = extent
         for extent in right_shape do
-            if extent > Limit && large == 0 then large = extent
+            if extent > LIMIT && large == 0 then large = extent
         if large != 0 then Result.Error (Error.DimensionTooLarge large)
         else
             let a = operand true left
@@ -131,8 +129,7 @@ fn operands left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def matmul :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
-fn matmul left right =
+def matmul :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error> = \left right ->
     match operands left right with
     | Result.Error error -> Result.Error error
     | Result.Ok plan ->
@@ -145,7 +142,7 @@ fn matmul left right =
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_dgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 (ref mut out) (n as i32)
+            cblas_dgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 (ref mut out) (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `f32` operands by `cblas_sgemm`; the contract is that of `Blas.matmul`.
@@ -157,8 +154,7 @@ fn matmul left right =
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<f32>, Error>
-fn matmul_f32 left right =
+def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<f32>, Error> = \left right ->
     match operands left right with
     | Result.Error error -> Result.Error error
     | Result.Ok plan ->
@@ -171,7 +167,7 @@ fn matmul_f32 left right =
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_sgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0f32 a plan.left.lead b plan.right.lead 0.0f32 (ref mut out) (n as i32)
+            cblas_sgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0f32 a plan.left.lead b plan.right.lead 0.0f32 (ref mut out) (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `Complex<f64>` operands by `cblas_zgemm` (no conjugation, as `Linalg.matmul_complex`);
@@ -187,8 +183,7 @@ fn matmul_f32 left right =
 /// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
 /// | Result.Error _ -> ""
 /// ```
-def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f64>> -> Result<Tensor<Complex<f64>>, Error>
-fn matmul_complex left right =
+def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f64>> -> Result<Tensor<Complex<f64>>, Error> = \left right ->
     match operands left right with
     | Result.Error error -> Result.Error error
     | Result.Ok plan ->
@@ -203,7 +198,7 @@ fn matmul_complex left right =
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_zgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+            cblas_zgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `Complex<f32>` operands by `cblas_cgemm`; the contract is that of
@@ -216,8 +211,7 @@ fn matmul_complex left right =
 /// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
 /// | Result.Error _ -> ""
 /// ```
-def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Complex<f32>> -> Result<Tensor<Complex<f32>>, Error>
-fn matmul_complex_f32 left right =
+def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Complex<f32>> -> Result<Tensor<Complex<f32>>, Error> = \left right ->
     match operands left right with
     | Result.Error error -> Result.Error error
     | Result.Ok plan ->
@@ -232,5 +226,5 @@ fn matmul_complex_f32 left right =
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_cgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+            cblas_cgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
