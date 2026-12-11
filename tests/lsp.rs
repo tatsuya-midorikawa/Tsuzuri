@@ -5003,3 +5003,156 @@ def run :: ref Bag -> i64 = \\r ->
         responses[2]
     );
 }
+
+/// GA10: hovering the left-hand side of `lhs |?> fn` (with `$` omitted) shows the type of the
+/// written expression on the left rather than the payload type of the synthesized `$`, without
+/// altering explicit `$` hover, go-to-definition, references/rename, or diagnostic spans.
+#[test]
+fn ga10_omitted_pipe_topic_hover_shows_left_hand_side_type() {
+    use serde_json::json;
+
+    let source = "\
+record Bag { label: string, count: i64 }
+record Holder {r} { slot: ref {r} Maybe<Bag>, n: i64 }
+record Plain { opt: Maybe<Bag>, n: i64 }
+record NestedHolder {r} { slot: ref {r} Maybe<Maybe<string>>, n: i64 }
+def count_of :: Bag -> i64 = \\b -> b.count
+def len :: string -> i64 = \\s -> s.length
+def inc :: i64 -> i64 = \\x -> x + 1
+def run :: i64 =
+    let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
+    let h = Holder { slot: ref m, n: 1 }
+    let p = Plain { opt: Maybe.Some (Bag { label: \"plain\", count: 7 }), n: 2 }
+    let nested = Maybe.Some (Maybe.Some \"deep\")
+    let nested_copy = Maybe.Some (Maybe.Some 41)
+    let hn = NestedHolder { slot: ref nested, n: 3 }
+    let a = Maybe.default_value 0 (h.slot |?> count_of)
+    let b = Maybe.default_value 0 (p.opt |?> count_of)
+    let c = Maybe.default_value 0 (m |?> count_of)
+    let d = Maybe.default_value 0 (nested |?> ($ |?> len))
+    let e = Maybe.default_value 0 (nested_copy |?> ($ |?> inc))
+    let f = Maybe.default_value 0 (hn.slot |?> ($ |?> len))
+    let g = Maybe.default_value 0 (h.slot |?> count_of $)
+    let k = Maybe.default_value 0 (nested |?> ($ |?> $.length))
+    a + b + c + d + e + f + g + k + h.n + p.n + hn.n
+";
+    let hover_cases = [
+        ("slot |?> count_of)", "ref Maybe<Main.Bag>"),
+        ("opt |?> count_of)", "Maybe<Main.Bag>"),
+        ("m |?> count_of)", "m: Maybe<Main.Bag>"),
+        ("$ |?> len))", "Maybe<string>"),
+        ("$ |?> inc))", "Maybe<i64>"),
+        ("slot |?> ($ |?> len))", "ref Maybe<Maybe<string>>"),
+        ("slot |?> count_of $)", "ref Maybe<Main.Bag>"),
+        ("$)\n    let k", "ref Main.Bag"),
+        ("$ |?> $.length))", "Maybe<string>"),
+        ("$.length))", "string"),
+    ];
+    let responses = stepwise(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        let mut reqs: Vec<_> = hover_cases
+            .iter()
+            .enumerate()
+            .map(|(idx, (needle, _))| {
+                json!({"id": idx + 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, needle, "utf-16")}})
+            })
+            .collect();
+        // Also check hover on `$` inside `hn.slot |?> ($ |?> len)`.
+        let hn_line_offset = source.find("hn.slot |?> ($ |?> len)").unwrap();
+        let hn_dollar = &source[hn_line_offset..];
+        let hn_dollar_rel = hn_dollar.find('$').unwrap();
+        let hn_prefix = &source[..hn_line_offset + hn_dollar_rel];
+        let hn_line = hn_prefix.matches('\n').count();
+        let hn_col = hn_prefix[hn_prefix.rfind('\n').map_or(0, |i| i + 1)..]
+            .encode_utf16()
+            .count();
+        reqs.push(json!({"id": 100, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": {"line": hn_line, "character": hn_col}}}));
+        // Definition from explicit `$` in `h.slot |?> count_of $` and `nested |?> ($ |?> $.length)`.
+        reqs.push(json!({"id": 101, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "$)\n    let k", "utf-16")}}));
+        reqs.push(json!({"id": 102, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "$.length))", "utf-16")}}));
+        // Rename on `m` still renames `m |?> count_of` (3 occurrences: decl, ref m, m |?>).
+        reqs.push(json!({"id": 103, "method": "textDocument/rename", "params": {"textDocument": {"uri": main}, "position": position(source, "m |?> count_of)", "utf-16"), "newName": "opt_m"}}));
+        reqs
+    });
+    for (idx, (needle, expected_ty)) in hover_cases.iter().enumerate() {
+        let hover = responses[idx]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing hover for {needle:?}: {}", responses[idx]));
+        assert!(
+            hover.starts_with(&format!("```tsuzuri\n{expected_ty}\n```")),
+            "hover at {needle:?}: {hover}"
+        );
+    }
+    let hn_dollar_hover = responses[hover_cases.len()]["result"]["contents"]["value"]
+        .as_str()
+        .unwrap();
+    assert!(
+        hn_dollar_hover.starts_with("```tsuzuri\nref Maybe<string>\n```"),
+        "hn.slot |?> ($ |?> len) $: {hn_dollar_hover}"
+    );
+    // Explicit `$` in binding stage `h.slot |?> count_of $` jumps to `h.slot`.
+    let h_slot_pos = position(source, "h.slot |?> count_of $)", "utf-16");
+    assert_eq!(
+        responses[hover_cases.len() + 1]["result"]["range"],
+        range(
+            h_slot_pos["line"].as_u64().unwrap() as usize,
+            h_slot_pos["character"].as_u64().unwrap() as usize,
+            h_slot_pos["character"].as_u64().unwrap() as usize + "h.slot".len(),
+        )
+    );
+    // Explicit `$` in place stage `nested |?> ($ |?> $.length)` jumps to `nested` declaration.
+    let nested_decl = position(source, "nested = Maybe", "utf-16");
+    assert_eq!(
+        responses[hover_cases.len() + 2]["result"]["range"],
+        range(
+            nested_decl["line"].as_u64().unwrap() as usize,
+            nested_decl["character"].as_u64().unwrap() as usize,
+            nested_decl["character"].as_u64().unwrap() as usize + "nested".len(),
+        )
+    );
+    // Rename of `m` covers decl + `ref m` + `m |?> count_of` (3 edits).
+    let edits = responses[hover_cases.len() + 3]["result"]["changes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(edits.len(), 3, "m rename edits: {edits:?}");
+
+    // Diagnostic span on omitted `$` (`h.slot |?> take_bag`) stays on `h.slot`.
+    let bad = "\
+record Bag { label: string, count: i64 }
+record Holder {r} { slot: ref {r} Maybe<Bag> }
+def take_bag :: own Bag -> i64 = \\b -> b.count
+def run :: i64 =
+    let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
+    let h = Holder { slot: ref m }
+    Maybe.default_value 0 (h.slot |?> take_bag)
+";
+    let (messages, _) = session(&[("Main.tz", bad)], "utf-16", |uri| {
+        vec![
+            json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": uri("Main.tz")}, "position": {"line": 0, "character": 0}}}),
+        ]
+    });
+    let diags = messages
+        .iter()
+        .rfind(|message| message["method"] == "textDocument/publishDiagnostics")
+        .unwrap()["params"]["diagnostics"]
+        .as_array()
+        .unwrap();
+    let e1012 = diags
+        .iter()
+        .find(|d| d["code"] == "E1012")
+        .unwrap_or_else(|| panic!("expected E1012: {diags:?}"));
+    let bad_slot = position(bad, "h.slot |?> take_bag", "utf-16");
+    assert_eq!(
+        e1012["range"],
+        range(
+            bad_slot["line"].as_u64().unwrap() as usize,
+            bad_slot["character"].as_u64().unwrap() as usize,
+            bad_slot["character"].as_u64().unwrap() as usize + "h.slot".len(),
+        )
+    );
+}

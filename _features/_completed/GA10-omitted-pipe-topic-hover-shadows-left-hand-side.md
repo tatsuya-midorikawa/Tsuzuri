@@ -7,8 +7,8 @@
 | 規模 | S（省略した `$` を、意味索引が書いた式と区別できるようにする。`src/parser.rs` か `src/check/checker_expr.rs` の印と、`src/semantic.rs` の 1 か所の見込み） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [GA08](_completed/GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md)（現状 (3)。GA08 の修正で直らなかったので分離した）, [GA07](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)（`$` の複製の節を、Span の長さ以外の方法で索引から外す方式。同じ印を使える可能性がある）, [A57](_completed/A57-optional-pipe-and-pipe-topic.md) |
-| 状態 | todo |
+| 関連 | [GA08](GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md)（現状 (3)。GA08 の修正で直らなかったので分離した）, [GA07](GA07-pipe-topic-copy-inner-nodes-have-empty-diagnostic-spans.md)（`$` の複製の節を、Span の長さ以外の方法で索引から外す方式。同じ印を使える可能性がある）, [A57](A57-optional-pipe-and-pipe-topic.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（バッチトレイン 15 の GA08 の手順 3 で、(3) の原因を調べた際に、左辺が単独の局所でない `|?>` 一般に及ぶことを確かめた。GA08 の修正（同じ Span の暗黙の参照外しの優先度）とは別の原因なので、分離して起票） |
 | 承認 | 不要（ホバーは、その位置に書いた式の型を表示する） |
 | 主な影響ファイル | `src/parser.rs`（`pipe_stage`）, `src/check/checker_expr.rs`, `src/semantic.rs`, `tests/lsp.rs` |
@@ -53,9 +53,19 @@ def run :: i64 =
 
 ## 受け入れ条件
 
-- [ ] 上の表の 4 つの位置のホバーが、書いた式の型を表示する。
-- [ ] `$` を書いた形のホバー、定義への移動、参照の検索、名前の変更の結果と、診断の範囲が変わらない（`cargo nextest run --locked --test suite_tooling`）。
+- [x] 上の表の 4 つの位置のホバーが、書いた式の型を表示する。
+- [x] `$` を書いた形のホバー、定義への移動、参照の検索、名前の変更の結果と、診断の範囲が変わらない（`cargo nextest run --locked --test suite_tooling`）。
 
 ## 対象外
 
 - `|>` の段（`$` を省略した `|>` は `$` を作らない）。
+
+## 実装・検証記録（2026-12-11）
+
+- **実装（`src/semantic.rs`、および先行コミットの GA07 `NameTarget::PipeTopic`）**:
+  - 場所段の省略 `$`（`nested |?> ($ |?> len)` の内側の `$`）は、GA07 で導入した `NameTarget::PipeTopic` を明示記述 `$`（`name.span != place.span`）に限定したことで、最初の `$` の `NameTarget::PipeTopic`（`Maybe<string>`）のみが索引化される。加えて `src/semantic.rs` の `index_function` で、同じ `Span` を持つ合成 `UnionPayload` 項目（`value.span == expression.span`）もスキップするようにした。
+  - 束縛段の省略 `$`（`h.slot |?> count_of`・`p.opt |?> count_of`・`nested_copy |?> ($ |?> inc)` 等）は、`src/semantic.rs` の `index_function` で `TypedExprKind::Local(id)` が生成局所 `$`（`local.provenance == Provenance::Generated && local.name == crate::parser::PIPE_TOPIC`）かつ使用位置が宣言位置（左辺）と一致する場合（`expression.span == local.span`）にホバー項目を作らないようにした。診断の `Span` や明示記述された `$` のホバー・定義ジャンプ・リネームには影響しない。
+- **検証**:
+  - `tests/lsp.rs` に `ga10_omitted_pipe_topic_hover_shows_left_hand_side_type` を追加し、表の 4 位置（`slot` → `ref Maybe<Main.Bag>`、`opt` → `Maybe<Main.Bag>`、`m` → `m: Maybe<Main.Bag>`、1 つ目の `$` → `Maybe<string>`）、`Maybe<Maybe<i64>>` および `ref Maybe<Maybe<string>>` の入れ子省略 `$`、明示 `$`（`h.slot |?> count_of $`・`nested |?> ($ |?> $.length)`）のホバー・定義ジャンプ、`m` のリネーム、`h.slot |?> take_bag` の `E1012` 診断範囲（`h.slot`）を検証した。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --test suite_tooling --test suite_ownership`（1003 件）全件通過を確認した。
+

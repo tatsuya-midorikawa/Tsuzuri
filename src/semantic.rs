@@ -1621,6 +1621,22 @@ fn index_function(
             index.reference(spelled, result_definitions[line], Role::Read);
             continue;
         }
+        // GA10: an omitted `$` of `lhs |?> fn` shares `lhs`'s span (`pipe_stage`); skip its
+        // payload-typed entry so hover at `lhs` shows the written expression's type.
+        if let TypedExprKind::Local(id) = expression.kind
+            && locals.get(&id).is_some_and(|local| {
+                local.provenance == Provenance::Generated
+                    && local.name == crate::parser::PIPE_TOPIC
+                    && expression.span == local.span
+            })
+        {
+            continue;
+        }
+        if let TypedExprKind::UnionPayload { value, .. } = &expression.kind
+            && value.span == expression.span
+        {
+            continue;
+        }
         let target = match &expression.kind {
             TypedExprKind::Local(id) => locals.get(id).map(|local| local.span),
             TypedExprKind::Function(FunctionRef::User(id))
