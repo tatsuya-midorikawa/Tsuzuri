@@ -626,6 +626,7 @@ fn protect_windows_resources(project: &Project, output: &Path) -> Result<(), Dia
         .as_ref()
         .map_or_else(|| Path::new("."), |package| package.root.as_path());
     let root = crate::cache::real_path(root_raw).unwrap_or_else(|_| root_raw.to_path_buf());
+    let output_real = fs::canonicalize(output).ok();
     for relative in project
         .windows
         .manifest
@@ -634,7 +635,7 @@ fn protect_windows_resources(project: &Project, output: &Path) -> Result<(), Dia
         .chain(project.windows.resources.iter())
     {
         let input = root.join(relative);
-        let same = fs::canonicalize(&input).ok() == fs::canonicalize(output).ok()
+        let same = (output_real.is_some() && fs::canonicalize(&input).ok() == output_real)
             || same_file(&input, output, &metadata).unwrap_or(false);
         if same {
             return Err(driver_error_of(
@@ -652,11 +653,15 @@ fn protect_windows_resources(project: &Project, output: &Path) -> Result<(), Dia
 
 /// Refuses an output that would replace a link input.
 pub(crate) fn protect_links(links: &LinkInputs, output: &Path) -> Result<(), Diagnostic> {
+    if links.paths.is_empty() {
+        return Ok(());
+    }
     let Ok(metadata) = fs::symlink_metadata(output) else {
         return Ok(());
     };
+    let output_real = fs::canonicalize(output).ok();
     for input in &links.paths {
-        let same = fs::canonicalize(input).ok() == fs::canonicalize(output).ok()
+        let same = (output_real.is_some() && fs::canonicalize(input).ok() == output_real)
             || same_file(input, output, &metadata).unwrap_or(false);
         if same {
             return Err(driver_error_of(
@@ -3219,6 +3224,7 @@ type Built = (
 
 thread_local! {
     static LAST_ARTIFACT_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static LAST_PUBLISHED_DIGESTS: std::cell::RefCell<Option<std::collections::BTreeMap<PathBuf, String>>> = const { std::cell::RefCell::new(None) };
     static PRE_ANALYSIS_CLANG_IDENTITY: std::cell::RefCell<Option<(Cpu, crate::cache::ToolIdentity)>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -3226,12 +3232,80 @@ pub fn take_last_artifact_key() -> Option<String> {
     LAST_ARTIFACT_KEY.with(|slot| slot.borrow_mut().take())
 }
 
+fn snapshot_staged_digests(
+    artifact: &Path,
+    output: &Path,
+    sidecars: &[(&PathBuf, &PathBuf)],
+) -> Option<std::collections::BTreeMap<PathBuf, String>> {
+    let mut digests = std::collections::BTreeMap::new();
+    digests.insert(
+        output.to_path_buf(),
+        crate::cache::file_sha256_hex(artifact)?,
+    );
+    for (staged, dest) in sidecars {
+        digests.insert((*dest).clone(), crate::cache::file_sha256_hex(staged)?);
+    }
+    Some(digests)
+}
+
+enum PreAnalysisPayload {
+    /// All requested outputs on disk match the recorded stat memo for `artifact_key`, so
+    /// `BuildCache::load`, staging write, and `rename` are skipped (PB38).
+    UpToDate { messages: Vec<String> },
+    /// Full artifact bytes loaded from `BuildCache`.
+    Loaded(crate::cache::CachedArtifact),
+}
+
 pub struct PreAnalysisHit {
     pub warnings_text: String,
     pub warnings_json: String,
     pub has_warnings: bool,
-    cached: crate::cache::CachedArtifact,
-    cache: crate::cache::BuildCache,
+    input_key: String,
+    artifact_key: String,
+    kg_fresh: Option<Vec<crate::cache::PublishedFileMemo>>,
+    payload: PreAnalysisPayload,
+}
+
+impl PreAnalysisHit {
+    pub fn input_key(&self) -> &str {
+        &self.input_key
+    }
+
+    /// Whether `kg_dir`'s `.tsuzuri-kg` marker and `manifest.json` still match the stat
+    /// fingerprints recorded when this `input_key` already confirmed a complete, fresh KG (PB38).
+    pub fn kg_matches_fresh(&self, kg_dir: &Path) -> bool {
+        let Some(recorded) = &self.kg_fresh else {
+            return false;
+        };
+        if recorded.len() != 2 {
+            return false;
+        }
+        let marker_path = kg_dir.join(crate::kg::write::MARKER);
+        let manifest_path = kg_dir.join(crate::kg::write::MANIFEST);
+        recorded[0].matches(&marker_path) && recorded[1].matches(&manifest_path)
+    }
+}
+
+fn capture_kg_fresh(
+    kg_dir: &Path,
+    expected_source_hash: &str,
+) -> Option<Vec<crate::cache::PublishedFileMemo>> {
+    let marker_path = kg_dir.join(crate::kg::write::MARKER);
+    let manifest_path = kg_dir.join(crate::kg::write::MANIFEST);
+    let marker = crate::cache::PublishedFileMemo::capture(&marker_path)?;
+    let manifest = crate::cache::PublishedFileMemo::capture(&manifest_path)?;
+    let marker_text = crate::kg::write::read_marker(kg_dir)?;
+    let expected_stamp = crate::kg::build::current_stamp().ok()?;
+    if crate::kg::write::is_updating_marker(&marker_text)
+        || crate::kg::manifest::inspect(kg_dir, expected_source_hash, &expected_stamp)
+            != crate::kg::manifest::Freshness::Fresh
+    {
+        return None;
+    }
+    if !marker.matches(&marker_path) || !manifest.matches(&manifest_path) {
+        return None;
+    }
+    Some(vec![marker, manifest])
 }
 
 pub enum PreAnalysisLookup {
@@ -3280,6 +3354,40 @@ fn expected_cache_keys(
         keys.insert("pdb");
     }
     keys
+}
+
+fn requested_output_paths(
+    output: &Path,
+    options: BuildOptions,
+    platform: Platform,
+) -> Vec<PathBuf> {
+    let mut paths = vec![output.to_path_buf()];
+    if options.trap_info {
+        paths.push(trap_sidecar_path(output));
+    }
+    if options.overflow_report && options.target.is_wasm() {
+        paths.push(overflow_sidecar_path(output));
+    }
+    if platform.mach_o()
+        && options.debug_info
+        && matches!(options.emit, Emit::Executable | Emit::Shared)
+        && !options.debug_map
+    {
+        let mut path = output.as_os_str().to_owned();
+        path.push(".dwarf");
+        paths.push(PathBuf::from(path));
+    }
+    if platform.windows() && options.emit == Emit::Shared {
+        paths.push(output.with_extension("lib"));
+    }
+    if options.debug_info
+        && options.target == Target::Native
+        && matches!(options.emit, Emit::Executable | Emit::Shared)
+        && msvc_linker_for(platform)
+    {
+        paths.push(pdb_path(output));
+    }
+    paths
 }
 
 /// PB17: looks up the first-stage `input_build_key` in `<cache>/inputs/` and verifies the referenced
@@ -3396,23 +3504,50 @@ pub fn lookup_pre_analysis_cache(
         return PreAnalysisLookup::Miss { input_key: None };
     };
     let expected = expected_cache_keys(options, platform);
-    // PB23: the entry of a `--debug-map` executable counts while the objects that it names are still there.
-    if let Some(memo) = crate::cache::load_input_memo(&input_key)
-        && let Ok(Some(cached)) = cache.load(&memo.artifact_key)
-        && (cached
-            .files
-            .keys()
-            .map(String::as_str)
-            .eq(expected.iter().copied())
-            || (options.debug_map && debug_map::usable(&cached, expected.iter().copied())))
-    {
-        return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
-            warnings_text: memo.warnings_text,
-            warnings_json: memo.warnings_json,
-            has_warnings: memo.has_warnings,
-            cached,
-            cache,
-        }));
+    // PB38: when all requested output and sidecar files on disk already match the recorded stat
+    // memo for this `artifact_key` (and `--debug-map` does not require verifying cached `.o`
+    // mtimes), skip `BuildCache::load` and let `finish_pre_analysis_build` validate source
+    // protections before returning directly.
+    if let Some(memo) = crate::cache::load_input_memo(&input_key) {
+        if action == "build"
+            && !options.debug_map
+            && let Some(published) = &memo.published
+            && cache.has_entry_metadata(&memo.artifact_key)
+        {
+            let requested = requested_output_paths(key_output, options, platform);
+            if published.matches(&requested) {
+                return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
+                    warnings_text: memo.warnings_text,
+                    warnings_json: memo.warnings_json,
+                    has_warnings: memo.has_warnings,
+                    input_key,
+                    artifact_key: memo.artifact_key,
+                    kg_fresh: memo.kg_fresh,
+                    payload: PreAnalysisPayload::UpToDate {
+                        messages: published.messages.clone(),
+                    },
+                }));
+            }
+        }
+        // PB23: the entry of a `--debug-map` executable counts while the objects that it names are still there.
+        if let Ok(Some(cached)) = cache.load(&memo.artifact_key)
+            && (cached
+                .files
+                .keys()
+                .map(String::as_str)
+                .eq(expected.iter().copied())
+                || (options.debug_map && debug_map::usable(&cached, expected.iter().copied())))
+        {
+            return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
+                warnings_text: memo.warnings_text,
+                warnings_json: memo.warnings_json,
+                has_warnings: memo.has_warnings,
+                input_key,
+                artifact_key: memo.artifact_key,
+                kg_fresh: memo.kg_fresh,
+                payload: PreAnalysisPayload::Loaded(cached),
+            }));
+        }
     }
     if let Some(identity) = clang_identity {
         PRE_ANALYSIS_CLANG_IDENTITY.with(|slot| *slot.borrow_mut() = Some((options.cpu, identity)));
@@ -3422,13 +3557,26 @@ pub fn lookup_pre_analysis_cache(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn record_pre_analysis_cache(
     input_key: &str,
     artifact_key: &str,
     warnings_text: String,
     warnings_json: String,
     has_warnings: bool,
+    published_output: Option<(&Path, BuildOptions, &[String])>,
+    kg_fresh_expected: Option<(&Path, &str)>,
 ) {
+    let expected_digests = LAST_PUBLISHED_DIGESTS.with(|slot| slot.borrow_mut().take());
+    let published = published_output.and_then(|(output, options, messages)| {
+        if options.debug_map {
+            return None;
+        }
+        let expected = expected_digests.as_ref()?;
+        let paths = requested_output_paths(output, options, options.platform());
+        crate::cache::PublishedOutputsMemo::capture_expected(&paths, expected, messages)
+    });
+    let kg_fresh = kg_fresh_expected.and_then(|(dir, hash)| capture_kg_fresh(dir, hash));
     crate::cache::store_input_memo(
         input_key,
         &crate::cache::InputMemoRecord {
@@ -3436,6 +3584,8 @@ pub fn record_pre_analysis_cache(
             warnings_text,
             warnings_json,
             has_warnings,
+            published,
+            kg_fresh,
         },
     );
 }
@@ -3501,6 +3651,10 @@ pub fn finish_pre_analysis_build(
             protect_windows_resources(project, pdb)?;
         }
     }
+    let cached = match hit.payload {
+        PreAnalysisPayload::UpToDate { messages } => return Ok(messages),
+        PreAnalysisPayload::Loaded(cached) => cached,
+    };
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -3537,7 +3691,7 @@ pub fn finish_pre_analysis_build(
     // PB23: a `--debug-map` executable comes with the record of its objects, which stays in the cache, and has
     // no `.dwarf`.
     let staged_objects = temporary.path.join("debug-objects.json");
-    let debug_map = hit.cached.files.contains_key(debug_map::OBJECTS);
+    let debug_map = cached.files.contains_key(debug_map::OBJECTS);
     let mut cache_paths = std::collections::BTreeMap::from([("artifact", &artifact)]);
     if debug_map {
         cache_paths.insert(debug_map::OBJECTS, &staged_objects);
@@ -3560,7 +3714,7 @@ pub fn finish_pre_analysis_build(
     let mut messages = Vec::new();
     {
         let _cache_time = crate::timings::Phase::start("cache");
-        for (name, file) in hit.cached.files {
+        for (name, file) in cached.files {
             let path = cache_paths[name.as_str()];
             fs::write(path, file.bytes)
                 .map_err(|error| io_error("restore cached artifact", path, error))?;
@@ -3571,10 +3725,7 @@ pub fn finish_pre_analysis_build(
                     .map_err(|error| io_error("restore cached file mode", path, error))?;
             }
         }
-        messages.extend(hit.cached.messages);
-        if let Err(error) = hit.cache.evict() {
-            messages.push(format!("build cache cleanup failed: {error}"));
-        }
+        messages.extend(cached.messages);
     }
     let sidecars: Vec<_> = sidecar
         .as_ref()
@@ -3594,6 +3745,9 @@ pub fn finish_pre_analysis_build(
         .chain(import_library.as_ref().map(|path| (&staged_import, path)))
         .chain(pdb.as_ref().map(|path| (&staged_pdb, path)))
         .collect();
+    let expected_digests = (!options.debug_map)
+        .then(|| snapshot_staged_digests(&artifact, output, &sidecars))
+        .flatten();
     match &dwarf_sidecar {
         // PB23: a `.dwarf` of an earlier build is no output of this one.
         Some(stale) if debug_map => {
@@ -3604,6 +3758,28 @@ pub fn finish_pre_analysis_build(
         _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
     }
     temporary.close()?;
+    // PB38: record validated output stats so subsequent warm builds skip rewriting without
+    // caching another concurrent build's replacement artifact under this key.
+    if !options.debug_map {
+        let published = expected_digests.as_ref().and_then(|expected| {
+            crate::cache::PublishedOutputsMemo::capture_expected(
+                &requested_output_paths(output, options, platform),
+                expected,
+                &messages,
+            )
+        });
+        crate::cache::store_input_memo(
+            &hit.input_key,
+            &crate::cache::InputMemoRecord {
+                artifact_key: hit.artifact_key,
+                warnings_text: hit.warnings_text,
+                warnings_json: hit.warnings_json,
+                has_warnings: hit.has_warnings,
+                published,
+                kg_fresh: hit.kg_fresh,
+            },
+        );
+    }
     Ok(messages)
 }
 
@@ -3615,6 +3791,12 @@ pub fn execute_pre_analysis_run(
     json: bool,
     arguments: &[OsString],
 ) -> Result<CachedRunResult, Diagnostic> {
+    let cached = match hit.payload {
+        PreAnalysisPayload::Loaded(cached) => cached,
+        PreAnalysisPayload::UpToDate { .. } => {
+            unreachable!("run never uses UpToDate build output stat memo")
+        }
+    };
     let platform = options.platform();
     let runner = foreign_runner(platform, "programs", "the program")?;
     let temporary = TemporaryDirectory::new(&env::temp_dir())?;
@@ -3626,7 +3808,7 @@ pub fn execute_pre_analysis_run(
     let mut messages = Vec::new();
     {
         let _cache_time = crate::timings::Phase::start("cache");
-        if let Some(file) = hit.cached.files.get("artifact") {
+        if let Some(file) = cached.files.get("artifact") {
             fs::write(&output, &file.bytes)
                 .map_err(|error| io_error("restore cached artifact", &output, error))?;
             #[cfg(unix)]
@@ -3636,17 +3818,14 @@ pub fn execute_pre_analysis_run(
                     .map_err(|error| io_error("restore cached file mode", &output, error))?;
             }
         }
-        if let Some(dwarf) = hit.cached.files.get("dwarf") {
+        if let Some(dwarf) = cached.files.get("dwarf") {
             let mut dwarf_path = output.clone().into_os_string();
             dwarf_path.push(".dwarf");
             let dwarf_path = PathBuf::from(dwarf_path);
             fs::write(&dwarf_path, &dwarf.bytes)
                 .map_err(|error| io_error("restore cached dwarf", &dwarf_path, error))?;
         }
-        messages.extend(hit.cached.messages);
-        if let Err(error) = hit.cache.evict() {
-            messages.push(format!("build cache cleanup failed: {error}"));
-        }
+        messages.extend(cached.messages);
     }
     let report = temporary.path.join("trap-report");
     let mut child = program_command(runner.as_ref(), &output)
@@ -3820,6 +3999,7 @@ fn build_complete_keyed(
     bolt: &BoltProfile,
 ) -> Result<Built, Diagnostic> {
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
+    LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = None);
     options.validate()?;
     profile.validate(options)?;
     bolt.validate(options)?;
@@ -5018,11 +5198,6 @@ fn build_complete_keyed(
             debug_assert_eq!(file.mode, 0);
         }
         messages.extend(cached.messages);
-        if let Some((cache, _)) = &cache
-            && let Err(error) = cache.evict()
-        {
-            messages.push(format!("build cache cleanup failed: {error}"));
-        }
     } else if matches!(options.emit, Emit::Llvm | Emit::Header) || options.emit.is_wgsl() {
         fs::write(&artifact, text).map_err(|error| io_error("write output", &artifact, error))?;
     } else if let Some(module) = spirv {
@@ -6500,6 +6675,9 @@ fn build_complete_keyed(
             Err(error) => messages.push(format!("build cache write failed: {error}")),
         }
     }
+    let expected_digests = (action == "build" && stored_in_cache && !debug_map)
+        .then(|| snapshot_staged_digests(&artifact, output, &sidecars))
+        .flatten();
     match &dwarf_sidecar {
         // PB23: a `.dwarf` of an earlier build is no output of this one.
         Some(stale) if debug_map => {
@@ -6511,6 +6689,7 @@ fn build_complete_keyed(
     }
     if stored_in_cache && let Some((_, key)) = &cache {
         LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = Some(key.clone()));
+        LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = expected_digests);
     }
     units::remove_files(&temporary.path.join("units"));
     temporary.close()?;
@@ -8859,16 +9038,27 @@ fn run_wasm_opt(
 }
 
 pub(crate) fn protect_sources(project: &Project, output: &Path) -> Result<(), Diagnostic> {
-    for source in project.sources.iter().chain(&project.manifests) {
-        // Std sources are embedded, so no output can overwrite them.
-        if source.origin == ModuleOrigin::User {
-            protect_source(&source.path, output)?;
-        }
-    }
-    Ok(())
+    let Some(metadata) = inspect_protected_output(output)? else {
+        return Ok(());
+    };
+    let inputs = project
+        .sources
+        .iter()
+        .chain(&project.manifests)
+        .filter(|source| source.origin == ModuleOrigin::User)
+        .map(|source| source.path.as_path());
+    protect_existing_output(inputs, output, &metadata)
 }
 
+#[cfg(all(test, unix))]
 fn protect_source(input: &Path, output: &Path) -> Result<(), Diagnostic> {
+    let Some(metadata) = inspect_protected_output(output)? else {
+        return Ok(());
+    };
+    protect_existing_output(std::iter::once(input), output, &metadata)
+}
+
+fn inspect_protected_output(output: &Path) -> Result<Option<fs::Metadata>, Diagnostic> {
     if source_kind(output).is_some() {
         return Err(driver_error_of(
             DiagnosticKind::OutputHasSourceExtension,
@@ -8883,21 +9073,106 @@ fn protect_source(input: &Path, output: &Path) -> Result<(), Diagnostic> {
                     "the output must not be a symlink, directory, or special file",
                 ));
             }
-            let source = fs::canonicalize(input)
-                .map_err(|error| io_error("resolve source", input, error))?;
-            let destination = fs::canonicalize(output)
-                .map_err(|error| io_error("resolve output", output, error))?;
-            if source == destination || same_file(input, output, &metadata)? {
+            Ok(Some(metadata))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error("inspect output", output, error)),
+    }
+}
+
+/// Checks whether any input shares identity with an existing regular non-symlink `output` (PB38):
+/// hoists `output` resolution once outside the loop; Unix compares `(dev, ino)` directly without
+/// per-input `canonicalize`, and Windows memoizes `cache::real_path` per unique parent directory.
+fn protect_existing_output<'a>(
+    inputs: impl IntoIterator<Item = &'a Path>,
+    output: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), Diagnostic> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = output;
+        let (out_dev, out_ino) = (metadata.dev(), metadata.ino());
+        for input in inputs {
+            let input_metadata =
+                fs::metadata(input).map_err(|error| io_error("inspect source", input, error))?;
+            if input_metadata.dev() == out_dev && input_metadata.ino() == out_ino {
                 return Err(driver_error_of(
                     DiagnosticKind::OutputOverwritesInput,
                     "refusing to overwrite the input source",
                 ));
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error("inspect output", output, error)),
+        Ok(())
     }
-    Ok(())
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        let destination = crate::cache::real_path(output)
+            .map_err(|error| io_error("resolve output", output, error))?;
+        let output_handle = same_file::Handle::from_path(output)
+            .map_err(|error| io_error("compare file identity", output, error))?;
+        let mut parents: std::collections::HashMap<PathBuf, PathBuf> =
+            std::collections::HashMap::new();
+        for input in inputs {
+            let input_meta = fs::symlink_metadata(input)
+                .map_err(|error| io_error("resolve source", input, error))?;
+            let source = if input_meta.file_type().is_symlink() {
+                crate::cache::real_path(input)
+                    .map_err(|error| io_error("resolve source", input, error))?
+            } else if let Some(file_name) = input.file_name() {
+                let parent = input
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let real_parent = match parents.get(parent) {
+                    Some(cached) => cached.as_path(),
+                    None => {
+                        let resolved = crate::cache::real_path(parent)
+                            .map_err(|error| io_error("resolve source", input, error))?;
+                        parents.insert(parent.to_path_buf(), resolved);
+                        parents.get(parent).unwrap().as_path()
+                    }
+                };
+                real_parent.join(file_name)
+            } else {
+                crate::cache::real_path(input)
+                    .map_err(|error| io_error("resolve source", input, error))?
+            };
+            if source == destination {
+                return Err(driver_error_of(
+                    DiagnosticKind::OutputOverwritesInput,
+                    "refusing to overwrite the input source",
+                ));
+            }
+            let input_handle = same_file::Handle::from_path(input)
+                .map_err(|error| io_error("compare file identity", output, error))?;
+            if input_handle == output_handle {
+                return Err(driver_error_of(
+                    DiagnosticKind::OutputOverwritesInput,
+                    "refusing to overwrite the input source",
+                ));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        let destination =
+            fs::canonicalize(output).map_err(|error| io_error("resolve output", output, error))?;
+        for input in inputs {
+            let source = fs::canonicalize(input)
+                .map_err(|error| io_error("resolve source", input, error))?;
+            if source == destination {
+                return Err(driver_error_of(
+                    DiagnosticKind::OutputOverwritesInput,
+                    "refusing to overwrite the input source",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -8920,7 +9195,6 @@ fn same_file(
     _output_path: &Path,
     _output: &fs::Metadata,
 ) -> Result<bool, Diagnostic> {
-    // Atomic replacement never modifies the contents of other hard links.
     Ok(false)
 }
 

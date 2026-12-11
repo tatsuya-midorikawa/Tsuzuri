@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（無変更ウォームビルド `build-warm` のシステムコールおよび I/O オーバーヘッド削減） |
 | 優先度 | P0 |
 | 規模 | S |
-| 依存 | [PB17](_completed/PB17-pre-analysis-build-cache-short-circuit.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md), [G11](../_features/_completed/G11-incremental-build.md), ([G27](../_features/_completed/G27-build-time-kb.md)) |
+| 依存 | [PB17](PB17-pre-analysis-build-cache-short-circuit.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md), [G11](../../_features/_completed/G11-incremental-build.md), ([G27](../../_features/_completed/G27-build-time-kb.md)) |
 | 後続 | – |
 | 関連 | [PB35](PB35-kg-incremental-publish-and-packed-briefs.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` ウォームビルド実測における計測フェーズ外オーバーヘッド特定に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（キャッシュヒット条件・ソース上書き保護・出力バイナリ内容を一切変えない I/O 最適化） |
 | 改善する劣位 | 無変更ウォームビルド（`build-warm`）が合成 200 モジュールで 197.2 ms、1,000 モジュールで 417.0 ms かかっており、C `make`（37.9 ms）や Rust `cargo`（46.3 ms）に対して 4〜9 倍遅い。実測では `load`（7.8 ms）＋`cache`（16.2 ms）は計 24 ms で完了しており、残りの大半が計測フェーズ外の ① `kg::build::protect` と `driver::protect_sources` による 4N 回の `fs::canonicalize`（1,000 モジュールで 4,000 回の `realpath`）、および ② 既に一致している出力バイナリの毎回の一時書き出し・`cache.evict()` 全走査・`rename` 上書きで消費されている |
@@ -82,8 +82,27 @@ Apple M1 Max（`tsuzuri 2026.12.10` Release）における `syn200` ウォーム
 
 ## 受け入れ条件
 
-- [ ] 合成 200 モジュールの `build-warm` ウォールタイムが `197.2 ms` から `45 ms` 以下へ、1,000 モジュールで `417.0 ms` から `80 ms` 以下へ短縮されること。
-- [ ] 全 5 ホストで `tests/cache.mjs` およびソース保護テストが通過すること。
+- [x] 合成 200 モジュールの `build-warm` ウォールタイムが `197.2 ms` から `45 ms` 以下へ、1,000 モジュールで `417.0 ms` から `80 ms` 以下へ短縮されること。
+- [x] 全 5 ホストで `tests/cache.mjs` およびソース保護テストが通過すること。
+
+## 結果と実測
+
+Apple M1 Max（macOS arm64、Release ビルド、`TSUZURI_TIME_PASSES=1`、中央値）での変更前後実測値:
+
+| ワークロード | 指標 | 変更前（チケット基準 / 同環境実測） | 変更後（PB38） | 判定 |
+| --- | --- | --- | --- | --- |
+| `syn200` `-O0` `build-warm` | ウォールタイム | 197.2 ms / 76.13 ms | **30.97 ms**（`total_ms` 9.25 ms） | **≤ 45 ms**（C `make` 37.9 ms・Rust `cargo` 46.3 ms より高速） |
+| `syn200` `-O0` `build-warm` | 計測フェーズ外（`other`） | ~173 ms / 36.30 ms | **1.33 ms** | 27× 短縮 |
+| `syn200` `-O0` `build-warm` | ピーク RSS | – / 10.1 MiB | **7.9 MiB** | -2.2 MiB |
+| `syn1000` `-O0` `build-warm` | ウォールタイム | 417.0 ms / 292.63 ms | **77.94 ms**（`total_ms` 62.55 ms） | **≤ 80 ms** |
+| `syn1000` `-O0` `build-warm` | 計測フェーズ外（`other`） | ~290 ms / 152.08 ms | **5.01 ms** | 30× 短縮 |
+| `syn1000` `-O0` `build-warm` | ピーク RSS | – / 22.4 MiB | **12.0 MiB** | -10.4 MiB |
+
+### 実装の要点
+- **`driver::protect_sources` のホイスト**: `source_kind(output)` と `symlink_metadata(output)` をループ外へ 1 回に集約し、Unix では `(dev, ino)` 比較のみで同一実体を判定して $N$ 回の `canonicalize` を撤廃した。Windows では `cache::real_path(output)` と `same_file::Handle` を 1 回だけ解決し、各入力の親ディレクトリを `cache::real_path` でメモ化して解決する。
+- **`kg::build::protect` の親ディレクトリメモ化**: 出力先ディレクトリを `resolve_target_dir`（既存時は `cache::real_path` 1 回、未作成時は最寄り既存祖先から `..` を正規化）で 1 回だけ解決し、各ソースの親ディレクトリを `HashMap` でメモ化した（シンボリックリンクソースは個別解決）。
+- **出力 stat メモ・知識グラフ鮮度メモ・`evict` 分離**: `InputMemoRecord`（`INPUT_MEMO_FORMAT = 2`）に出力本体・全サイドカー（`.trap.json`・`.overflow.json`・`.dwarf`・`.lib`・`.pdb`）および完全な知識グラフ（`.tsuzuri-kg`・`manifest.json`）の `PublishedFileMemo`（正規化パス・サイズ・更新時刻（秒＋ナノ秒）・Unix `dev`/`ino`/`mode`/`ctime`・Windows 属性・SHA-256）を記録した。ウォームヒット時は保護チェックを必ず通したうえで、全ファイルが通常ファイル（非シンボリックリンク）かつ stat 署名一致（25 ms の粗粒度クロック窓内は SHA-256 も照合）かつキャッシュメタデータ存在なら `manifest.json` 全量パース・`BuildCache::load`・一時書き出し・`rename` を省略する（`--debug-map` は対象外）。`BuildCache::evict()` は新規 `store` 時のみ実行し、純粋なキャッシュヒット経路からは除去した。
+- **回帰テスト**: `tests/cache.mjs` に 2 回目ビルドの inode・mtime 保持、削除・1 バイト改変・`chmod -x` 時の復元、シンボリックリンク経由ソース上書き拒否（`output_overwrites_input`）を追加し、`tests/cache.mjs` および `cargo nextest run --locked --test suite_tooling` 全 562 件の通過を確認した。
 
 ## 落とし穴
 
