@@ -2291,9 +2291,9 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-70 Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化・重複排除（KS01〜KS06）
 
-- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
+- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](_completed/KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
 - **決定した方針（2026-12-11 承認済み）**:
-  1. **コーディングスタイル規約（[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)）**:
+  1. **コーディングスタイル規約（[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](_completed/KS02-std-formatting-and-style-normalization.md)）**:
      - **Ch.1 インデント（案1）**: オフサイド解析との整合のため `tsuzuri fmt` の **4 スペース**に統一し（`std/` 内のタブ 24 ファイル・混在 1 ファイルを正規化）、**制御ネストは原則 3 段以内**、`match` と `|` は同列揃え、**1 行に複数文・複数束縛を書かない**。
      - **Ch.2 行幅と文字列**: **80 カラム基準**（型シグネチャは 100 カラム目安）とし、**表示・エラーメッセージ用の文字列リテラルは `grep` 検索性のため分割しない**。
      - **Ch.3 関数と分岐の標準形**: **`def name :: Type = \args ->` ＋インデントブロック**に標準スタイルを一本化し、複数行分岐は `elif` を使う（`std/` の `def` + `fn` 分離を段階統合）。

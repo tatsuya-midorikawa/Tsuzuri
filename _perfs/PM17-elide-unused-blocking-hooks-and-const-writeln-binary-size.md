@@ -6,7 +6,7 @@
 | 分類 | 成果物サイズ（シングルスレッド実行ファイルの可変 `__DATA` セグメント排除と定数出力簡約） |
 | 優先度 | P2 |
 | 規模 | S |
-| 依存 | [PM08](_completed/PM08-binary-size.md), [PB01](_completed/PB01-prebuilt-runtime.md), [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), ([PR36](PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md)) |
+| 依存 | [PM08](_completed/PM08-binary-size.md), [PB01](_completed/PB01-prebuilt-runtime.md), [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), ([PR36](_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md)) |
 | 後続 | – |
 | 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md) |
 | 状態 | todo |

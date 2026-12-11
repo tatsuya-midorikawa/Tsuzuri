@@ -8,7 +8,7 @@
 | 規模 | S〜M |
 | 依存 | [PM09](PM09-stack-and-tail-calls.md), [TZ10](../../_features/_completed/TZ10-preemption.md), [TZ12](../../_features/_completed/TZ12-parallel-and-scope-on-tzroutine.md) |
 | 後続 | – |
-| 関連 | [B09](../../_features/_completed/B09-local-let-rec.md), [PR36](../PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) |
+| 関連 | [B09](../../_features/_completed/B09-local-let-rec.md), [PR36](PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) |
 | 状態 | done |
 | 起票・完了 | 2026-12-11 |
 | 承認 | 承認済み（2026-12-11 の利用者指示に基づき、不変共有借用仮引数 `ref T` の無変更転送に限定した自己末尾ループ化および仕様書更新を実施） |
