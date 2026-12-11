@@ -25,8 +25,7 @@ instance Display<Error> {
 /// let key = Anchor.token (ref state)
 /// key > 0
 /// ```
-def token :: ref Anchor<'a> -> i64
-fn token anchor = anchor.token
+def token :: ref Anchor<'a> -> i64 = \anchor -> anchor.token
 
 /// An owner of a value that every thread may read through its token (`Anchor.create_shared`,
 /// `Anchor.shared_token`, `Anchor.read_shared`, M09): a thread of the host that has not joined the
@@ -46,8 +45,7 @@ instance Drop<Shared<'a>> {
 /// let key = Anchor.shared_token (ref state)
 /// key > 0
 /// ```
-def shared_token :: ref Shared<'a> -> i64
-fn shared_token shared = shared.token
+def shared_token :: ref Shared<'a> -> i64 = \shared -> shared.token
 
 /// Gives up `shared` and returns its token: the value stays readable until
 /// `Anchor.release_shared` names the token, for an entry that outlives the function that made it.
@@ -58,8 +56,7 @@ fn shared_token shared = shared.token
 /// let second = Anchor.release_shared key
 /// $"{first} {second}"
 /// ```
-def detach_shared :: own Shared<'a> -> i64
-fn detach_shared shared =
+def detach_shared :: own Shared<'a> -> i64 = \shared ->
     let token = shared.token
     Anchor.__detach token
     token

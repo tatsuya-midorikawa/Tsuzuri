@@ -8,16 +8,14 @@ union Error = ReadFailed | WriteFailed | InvalidEncoding | Unavailable
 /// let! answer = IO.pure 42
 /// do! IO.writeln answer
 /// ```
-def pure :: Capture<'a> => own 'a -> IO<'a>
-fn pure value = IO { work: \() -> value }
+def pure :: Capture<'a> => own 'a -> IO<'a> = \value -> IO { work: \() -> value }
 
 /// An action that runs `action` and then the action that `next` makes from its value.
 ///
 /// ```tsuzuri run=hello
 /// IO.pure "hello" |> IO.bind (\text -> IO.writeln text)
 /// ```
-def bind :: own ('a -> IO<'b>) -> own IO<'a> -> IO<'b>
-fn bind next action = IO { work: \() -> {
+def bind :: own ('a -> IO<'b>) -> own IO<'a> -> IO<'b> = \next action -> IO { work: \() -> {
     let value = action.work ();
     (next value).work ()
 } }
@@ -28,22 +26,17 @@ fn bind next action = IO { work: \() -> {
 /// let! length = IO.pure "hello" |> IO.map (\text -> text.length)
 /// do! IO.writeln length
 /// ```
-def map :: own ('a -> 'b) -> own IO<'a> -> IO<'b>
-fn map transform action = IO { work: \() -> transform (action.work ()) }
+def map :: own ('a -> 'b) -> own IO<'a> -> IO<'b> = \transform action -> IO { work: \() -> transform (action.work ()) }
 
 /// Runs an action where a body that has no builder writes `let!` or `do!`.
-private def run :: own IO<'a> -> 'a
-fn run action = action.work ()
+private def run :: own IO<'a> -> 'a = \action -> action.work ()
 
 /// Wraps a direct-execution thunk as the `IO` action of an explicit `IO { ... }` block.
-private def thunk :: own (unit -> 'a) -> IO<'a>
-fn thunk work = IO { work: work }
+private def thunk :: own (unit -> 'a) -> IO<'a> = \work -> IO { work: work }
 
-def Return :: Capture<'a> => own 'a -> IO<'a>
-fn Return value = pure value
+def Return :: Capture<'a> => own 'a -> IO<'a> = \value -> pure value
 
-def ReturnFrom :: own IO<'a> -> IO<'a>
-fn ReturnFrom action = action
+def ReturnFrom :: own IO<'a> -> IO<'a> = \action -> action
 
 /// An action that runs `action` and then the action that `next` makes from its value (`let!` and
 /// `do!` in `IO { }`).
@@ -54,35 +47,26 @@ fn ReturnFrom action = action
 ///     do! IO.writeln $"hello {name}"
 /// }
 /// ```
-def Bind :: own IO<'a> -> own ('a -> IO<'b>) -> IO<'b>
-fn Bind action next = bind next action
+def Bind :: own IO<'a> -> own ('a -> IO<'b>) -> IO<'b> = \action next -> bind next action
 
-def Using :: own (('a -> 'b) -> 'c) -> own ('a -> IO<'b>) -> IO<'c>
-fn Using source next = IO { work: \() -> source (\value -> (next value).work ()) }
+def Using :: own (('a -> 'b) -> 'c) -> own ('a -> IO<'b>) -> IO<'c> = \source next -> IO { work: \() -> source (\value -> (next value).work ()) }
 
-def Zero :: IO<unit>
-fn Zero = pure ()
+def Zero :: IO<unit> = pure ()
 
-def Delay :: own (unit -> IO<'a>) -> IO<'a>
-fn Delay body = IO { work: \() -> (body ()).work () }
+def Delay :: own (unit -> IO<'a>) -> IO<'a> = \body -> IO { work: \() -> (body ()).work () }
 
-def Combine :: own IO<unit> -> own IO<'a> -> IO<'a>
-fn Combine first rest = IO { work: \() -> {
+def Combine :: own IO<unit> -> own IO<'a> -> IO<'a> = \first rest -> IO { work: \() -> {
     first.work ();
     rest.work ()
 } }
 
-def For :: (Copy<'a>, Capture<'a>) => own ['a] -> own ('a -> IO<unit>) -> IO<unit>
-fn For values body = IO { work: \() -> for value in values do (body value).work () }
+def For :: (Copy<'a>, Capture<'a>) => own ['a] -> own ('a -> IO<unit>) -> IO<unit> = \values body -> IO { work: \() -> for value in values do (body value).work () }
 
-def While :: own (unit -> bool) -> own IO<unit> -> IO<unit>
-fn While guard body = IO { work: \() -> while guard () do body.work () }
+def While :: own (unit -> bool) -> own IO<unit> -> IO<unit> = \guard body -> IO { work: \() -> while guard () do body.work () }
 
-def MergeSources :: own IO<'a> -> own IO<'b> -> IO<('a * 'b)>
-fn MergeSources first second = IO { work: \() -> (first.work (), second.work ()) }
+def MergeSources :: own IO<'a> -> own IO<'b> -> IO<('a * 'b)> = \first second -> IO { work: \() -> (first.work (), second.work ()) }
 
-def BindReturn :: own IO<'a> -> own ('a -> 'b) -> IO<'b>
-fn BindReturn action transform = map transform action
+def BindReturn :: own IO<'a> -> own ('a -> 'b) -> IO<'b> = \action transform -> map transform action
 
 /// An action that reads one line of standard input without its LF or CRLF: `Some` line, `None` at
 /// the end of the input, `Error Unavailable` when standard input does not exist, `Error ReadFailed`
@@ -95,8 +79,7 @@ fn BindReturn action transform = map transform action
 ///     | Result.Ok Maybe.None -> "end of input"
 ///     | Result.Error _ -> "read failed")
 /// ```
-def try_readln :: own unit -> IO<Result<Maybe<string>, Error>>
-fn try_readln _unit = IO { work: \() ->
+def try_readln :: own unit -> IO<Result<Maybe<string>, Error>> = \_unit -> IO { work: \() ->
     match IO.__read_line () with
     | (0, bytes) ->
         match String.__try_from_utf8_slice (ref bytes) with
@@ -114,11 +97,9 @@ fn try_readln _unit = IO { work: \() ->
 /// let! line = IO.readln ()
 /// do! IO.writeln (Maybe.default_value "" line)
 /// ```
-def readln :: own unit -> IO<Maybe<string>>
-fn readln _unit = map Result.get (try_readln ())
+def readln :: own unit -> IO<Maybe<string>> = \_unit -> map Result.get (try_readln ())
 
-private def try_output :: (Display<'a>, Capture<'a>) => own i32 -> own bool -> own 'a -> IO<Result<unit, Error>>
-fn try_output destination newline value = IO { work: \() ->
+private def try_output :: (Display<'a>, Capture<'a>) => own i32 -> own bool -> own 'a -> IO<Result<unit, Error>> = \destination newline value -> IO { work: \() ->
     let text = Display.display (ref value)
     if String.is_well_formed (ref text) then
         let output = if newline then text + "\n" else text
@@ -138,8 +119,7 @@ fn try_output destination newline value = IO { work: \() ->
 /// let! written = IO.try_write "hi"
 /// do! IO.writeln (if Result.is_ok written then "!" else "?")
 /// ```
-def try_write :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>>
-fn try_write value = try_output 1i32 false value
+def try_write :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 false value
 
 /// An action that writes the display form of `value` and an LF to standard output, with the errors
 /// of `try_write`.
@@ -148,8 +128,7 @@ fn try_write value = try_output 1i32 false value
 /// let! written = IO.try_writeln "hello"
 /// do! IO.writeln (Result.is_ok written)
 /// ```
-def try_writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>>
-fn try_writeln value = try_output 1i32 true value
+def try_writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 true value
 
 /// An action that writes the display form of `value` to standard error without a newline, with the
 /// errors of `try_write`.
@@ -158,8 +137,7 @@ fn try_writeln value = try_output 1i32 true value
 /// let! written = IO.try_write_err "note: "
 /// do! IO.writeln (Result.is_ok written)
 /// ```
-def try_write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>>
-fn try_write_err value = try_output 2i32 false value
+def try_write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 false value
 
 /// An action that writes the display form of `value` and an LF to standard error, with the errors
 /// of `try_write`.
@@ -168,8 +146,7 @@ fn try_write_err value = try_output 2i32 false value
 /// let! written = IO.try_write_errln "note"
 /// do! IO.writeln (Result.is_ok written)
 /// ```
-def try_write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>>
-fn try_write_errln value = try_output 2i32 true value
+def try_write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 true value
 
 /// An action that writes the display form of `value` to standard output without a newline; it traps
 /// where `try_write` gives an `Error`.
@@ -178,8 +155,7 @@ fn try_write_errln value = try_output 2i32 true value
 /// do! IO.write "a"
 /// do! IO.write "b"
 /// ```
-def write :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit>
-fn write value = map Result.get (try_write value)
+def write :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write value)
 
 /// An action that writes the display form of `value` and an LF to standard output; it traps where
 /// `try_writeln` gives an `Error`.
@@ -188,8 +164,7 @@ fn write value = map Result.get (try_write value)
 /// do! IO.writeln "first"
 /// do! IO.writeln "second"
 /// ```
-def writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit>
-fn writeln value = map Result.get (try_writeln value)
+def writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_writeln value)
 
 /// An action that writes the display form of `value` to standard error without a newline; it traps
 /// where `try_write_err` gives an `Error`.
@@ -198,8 +173,7 @@ fn writeln value = map Result.get (try_writeln value)
 /// do! IO.write_err "on stderr "
 /// do! IO.writeln "on stdout"
 /// ```
-def write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit>
-fn write_err value = map Result.get (try_write_err value)
+def write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write_err value)
 
 /// An action that writes the display form of `value` and an LF to standard error; it traps where
 /// `try_write_errln` gives an `Error`.
@@ -208,5 +182,4 @@ fn write_err value = map Result.get (try_write_err value)
 /// do! IO.write_errln "on stderr"
 /// do! IO.writeln "on stdout"
 /// ```
-def write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit>
-fn write_errln value = map Result.get (try_write_errln value)
+def write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write_errln value)

@@ -2,8 +2,7 @@
 // Broadcasting Element-wise Engines, Ufuncs, Comparisons & Operators (NC06)
 // ---------------------------------------------------------------------------
 
-private def same_shape :: ref [i64] -> ref [i64] -> bool
-fn same_shape left right =
+private def same_shape :: ref [i64] -> ref [i64] -> bool = \left right ->
     if left.length != right.length then false
     else
         let mut eq = true
@@ -11,8 +10,7 @@ fn same_shape left right =
             if left[i] != right[i] then eq = false
         eq
 
-private def can_broadcast_to :: ref [i64] -> ref [i64] -> bool
-fn can_broadcast_to src target =
+private def can_broadcast_to :: ref [i64] -> ref [i64] -> bool = \src target ->
     if src.length > target.length then false
     else
         let pad = target.length - src.length
@@ -23,8 +21,7 @@ fn can_broadcast_to src target =
             if d != t && d != 1 then ok = false
         ok
 
-private def broadcast_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> bool
-fn broadcast_matches_target left right target =
+private def broadcast_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> bool = \left right target ->
     let max_rank = if left.length >= right.length then left.length else right.length
     if max_rank != target.length then false
     else
@@ -43,8 +40,7 @@ fn broadcast_matches_target left right target =
             if expected < 0 || expected != target[t_idx] then ok = false
         ok
 
-private def broadcast3_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> bool
-fn broadcast3_matches_target a b c target =
+private def broadcast3_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> bool = \a b c target ->
     let r12 = if a.length >= b.length then a.length else b.length
     let max_rank = if r12 >= c.length then r12 else c.length
     if max_rank != target.length then false
@@ -72,8 +68,7 @@ fn broadcast3_matches_target a b c target =
             if abc < 0 || abc != target[ti] then ok = false
         ok
 
-private def rec map_into_axis { s r } :: Copy<'a> => ('a -> 'b) -> ref View<'a> { s } -> ref mut Mut<'b> { r } -> own i64 -> own i64 -> own i64 -> unit
-fn rec map_into_axis f src target axis src_off dst_off =
+private def rec map_into_axis { s r } :: Copy<'a> => ('a -> 'b) -> ref View<'a> { s } -> ref mut Mut<'b> { r } -> own i64 -> own i64 -> own i64 -> unit = \f src target axis src_off dst_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let s_stride = src.strides[axis]
@@ -96,8 +91,7 @@ fn rec map_into_axis f src target axis src_off dst_off =
 /// let _ = Tensor.map_into (\x -> x * 10) (Tensor.view src) (ref mut dst)
 /// $"{buf}"
 /// ```
-def map_into { s r } :: Copy<'a> => own ('a -> 'b) -> ref View<'a> { s } -> ref mut Mut<'b> { r } -> Result<unit, Error>
-fn map_into transform src target =
+def map_into { s r } :: Copy<'a> => own ('a -> 'b) -> ref View<'a> { s } -> ref mut Mut<'b> { r } -> Result<unit, Error> = \transform src target ->
     if not (same_shape (ref src.shape) (ref target.shape)) then
         Result.Error (Error.ShapeMismatch (Array.copy (ref src.shape), Array.copy (ref target.shape)))
     else
@@ -120,8 +114,7 @@ fn map_into transform src target =
                 map_into_axis transform src target 0 s_off d_off
         Result.Ok ()
 
-private def rec map2_push_axis :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> ref [i64] -> own i64 -> own i64 -> own i64 -> ref mut Vec<'c> -> unit
-fn rec map2_push_axis f left right out_shape axis l_off r_off out =
+private def rec map2_push_axis :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> ref [i64] -> own i64 -> own i64 -> own i64 -> ref mut Vec<'c> -> unit = \f left right out_shape axis l_off r_off out ->
     let rank = out_shape.length
     let dim = out_shape[axis]
     let l_pad = rank - left.shape.length
@@ -138,8 +131,7 @@ fn rec map2_push_axis f left right out_shape axis l_off r_off out =
         for step in 0i64 ..< dim do
             map2_push_axis f left right out_shape (axis + 1) (l_off + step * l_stride) (r_off + step * r_stride) out
 
-private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [i64] -> own bool -> ref View<'a> -> ref View<'b> -> Tensor<'c>
-fn map2_kernel f out_shape equal_shapes left right =
+private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [i64] -> own bool -> ref View<'a> -> ref View<'b> -> Tensor<'c> = \f out_shape equal_shapes left right ->
     let total = volume (ref out_shape)
     if total == 0 then
         Tensor { shape: out_shape, data: [] }
@@ -164,8 +156,7 @@ fn map2_kernel f out_shape equal_shapes left right =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Result<Tensor<'c>, Error>
-fn map2 f left right =
+def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Result<Tensor<'c>, Error> = \f left right ->
     if same_shape (ref left.shape) (ref right.shape) then
         Result.Ok (map2_kernel f (Array.copy (ref left.shape)) true left right)
     else
@@ -173,8 +164,7 @@ fn map2 f left right =
         | Result.Error err -> Result.Error err
         | Result.Ok common -> Result.Ok (map2_kernel f common false left right)
 
-private def map2_or_trap :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Tensor<'c>
-fn map2_or_trap f left right =
+private def map2_or_trap :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Tensor<'c> = \f left right ->
     if same_shape (ref left.shape) (ref right.shape) then
         map2_kernel f (Array.copy (ref left.shape)) true left right
     else
@@ -184,8 +174,7 @@ fn map2_or_trap f left right =
             assert false
             Tensor { shape: [], data: [] }
 
-private def rec map2_into_axis { a b r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> unit
-fn rec map2_into_axis f left right target axis l_off r_off d_off =
+private def rec map2_into_axis { a b r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \f left right target axis l_off r_off d_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let l_pad = rank - left.shape.length
@@ -214,8 +203,7 @@ fn rec map2_into_axis f left right target axis l_off r_off d_off =
 /// let _ = Tensor.map2_into (\x y -> x + y) (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def map2_into { a b r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error>
-fn map2_into f left right target =
+def map2_into { a b r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error> = \f left right target ->
     let eq_lr = same_shape (ref left.shape) (ref right.shape)
     let eq_lt = same_shape (ref left.shape) (ref target.shape)
     if eq_lr && eq_lt then
@@ -252,8 +240,7 @@ fn map2_into f left right target =
                 map2_into_axis f left right target 0 left.offset right.offset d_off
         Result.Ok ()
 
-private def rec map3_push_axis :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b -> 'c -> 'd) -> ref View<'a> -> ref View<'b> -> ref View<'c> -> ref [i64] -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut Vec<'d> -> unit
-fn rec map3_push_axis f a b c out_shape axis a_off b_off c_off out =
+private def rec map3_push_axis :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b -> 'c -> 'd) -> ref View<'a> -> ref View<'b> -> ref View<'c> -> ref [i64] -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut Vec<'d> -> unit = \f a b c out_shape axis a_off b_off c_off out ->
     let rank = out_shape.length
     let dim = out_shape[axis]
     let aa = axis - (rank - a.shape.length)
@@ -281,8 +268,7 @@ fn rec map3_push_axis f a b c out_shape axis a_off b_off c_off out =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> -> ref View<'b> -> ref View<'c> -> Result<Tensor<'d>, Error>
-fn map3 f a b c =
+def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> -> ref View<'b> -> ref View<'c> -> Result<Tensor<'d>, Error> = \f a b c ->
     if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) then
         let out_shape = Array.copy (ref a.shape)
         let total = volume (ref out_shape)
@@ -314,8 +300,7 @@ fn map3 f a b c =
                     map3_push_axis f a b c (ref common) 0 a.offset b.offset c.offset (ref mut out)
                     Result.Ok (Tensor { shape: common, data: Vec.to_array out })
 
-private def rec map3_into_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit
-fn rec map3_into_axis f va vb vc target axis a_off b_off c_off d_off =
+private def rec map3_into_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \f va vb vc target axis a_off b_off c_off d_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let aa = axis - (rank - va.shape.length)
@@ -345,8 +330,7 @@ fn rec map3_into_axis f va vb vc target axis a_off b_off c_off d_off =
 /// let _ = Tensor.map3_into (\x y z -> x * y + z) (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
 /// $"{buf}"
 /// ```
-def map3_into { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error>
-fn map3_into f va vb vc target =
+def map3_into { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error> = \f va vb vc target ->
     let all_eq = same_shape (ref va.shape) (ref target.shape) && same_shape (ref vb.shape) (ref target.shape) && same_shape (ref vc.shape) (ref target.shape)
     if all_eq then
         let total = volume (ref target.shape)
@@ -387,8 +371,7 @@ fn map3_into f va vb vc target =
                 map3_into_axis f va vb vc target 0 va.offset vb.offset vc.offset doff
         Result.Ok ()
 
-private def rec map2_in_place_axis { s r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> own i64 -> unit
-fn rec map2_in_place_axis f rhs target axis rhs_off dst_off =
+private def rec map2_in_place_axis { s r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> own i64 -> unit = \f rhs target axis rhs_off dst_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let ra = axis - (rank - rhs.shape.length)
@@ -404,8 +387,7 @@ fn rec map2_in_place_axis f rhs target axis rhs_off dst_off =
         for step in 0i64 ..< dim do
             map2_in_place_axis f rhs target (axis + 1) (rhs_off + step * r_stride) (dst_off + step * d_stride)
 
-private def map2_in_place_kernel { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> unit
-fn map2_in_place_kernel f rhs target =
+private def map2_in_place_kernel { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
     let total = volume (ref target.shape)
     if total > 0 then
         if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous rhs && is_contiguous_mut target then
@@ -435,16 +417,14 @@ fn map2_in_place_kernel f rhs target =
 /// let _ = Tensor.map2_in_place (\x y -> x + y) (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def map2_in_place { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn map2_in_place f rhs target =
+def map2_in_place { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \f rhs target ->
     if not (can_broadcast_to (ref rhs.shape) (ref target.shape)) then
         Result.Error (Error.IncompatibleBroadcast (Array.copy (ref rhs.shape), Array.copy (ref target.shape)))
     else
         map2_in_place_kernel f rhs target
         Result.Ok ()
 
-private def map2_in_place_or_trap { r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> -> ref mut Mut<'a> { r } -> unit
-fn map2_in_place_or_trap f rhs target =
+private def map2_in_place_or_trap { r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
     assert (can_broadcast_to (ref rhs.shape) (ref target.shape))
     map2_in_place_kernel f rhs target
 
@@ -456,8 +436,7 @@ fn map2_in_place_or_trap f rhs target =
 /// let b = Tensor.of_array [2] [2, 2]
 /// match Tensor.floor_divide (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def floor_divide :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn floor_divide left right = map2 Int.div_floor left right
+def floor_divide :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Int.div_floor left right
 
 /// Element-wise integer floor remainder matching the divisor's sign (`Int.rem_floor`, matching
 /// NumPy integer `%` / `np.remainder`) with broadcasting. For floats, use `floor_mod_float`.
@@ -467,8 +446,7 @@ fn floor_divide left right = map2 Int.div_floor left right
 /// let b = Tensor.of_array [2] [2, 2]
 /// match Tensor.floor_mod (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def floor_mod :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn floor_mod left right = map2 Int.rem_floor left right
+def floor_mod :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Int.rem_floor left right
 
 /// Element-wise integer `(floor_divide, floor_mod)` pair with broadcasting.
 ///
@@ -479,8 +457,7 @@ fn floor_mod left right = map2 Int.rem_floor left right
 /// | Result.Ok (q, r) -> $"{Tensor.to_array q} {Tensor.to_array r}"
 /// | Result.Error _ -> "err"
 /// ```
-def divmod :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error>
-fn divmod left right =
+def divmod :: (Integer<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error> = \left right ->
     match floor_divide left right with
     | Result.Error err -> Result.Error err
     | Result.Ok q ->
@@ -495,8 +472,7 @@ fn divmod left right =
 /// let b = Tensor.of_array [2] [3.0, 3.0]
 /// match Tensor.floor_divide_float (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def floor_divide_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn floor_divide_float left right = map2 Math.floor_div left right
+def floor_divide_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.floor_div left right
 
 /// Element-wise floating-point floor remainder (`Math.floor_mod`) with broadcasting.
 ///
@@ -505,8 +481,7 @@ fn floor_divide_float left right = map2 Math.floor_div left right
 /// let b = Tensor.of_array [2] [3.0, 3.0]
 /// match Tensor.floor_mod_float (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def floor_mod_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn floor_mod_float left right = map2 Math.floor_mod left right
+def floor_mod_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.floor_mod left right
 
 /// Element-wise floating-point `(floor_divide_float, floor_mod_float)` pair with broadcasting.
 ///
@@ -517,8 +492,7 @@ fn floor_mod_float left right = map2 Math.floor_mod left right
 /// | Result.Ok (q, r) -> $"{Tensor.to_array q} {Tensor.to_array r}"
 /// | Result.Error _ -> "err"
 /// ```
-def divmod_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error>
-fn divmod_float left right =
+def divmod_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<(Tensor<'a> * Tensor<'a>), Error> = \left right ->
     match floor_divide_float left right with
     | Result.Error err -> Result.Error err
     | Result.Ok q ->
@@ -531,31 +505,26 @@ fn divmod_float left right =
 ///
 // NC13 Phase 2: direct `@cpu` slice and broadcast kernels + zero-copy shape-deterministic parallel APIs.
 @cpu ["avx2", "avx512"]
-private def add_slice_range :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn add_slice_range ls rs dst =
+private def add_slice_range :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
     for i in 0i64 ..< dst.length do
         Array.write i (ls[i] + rs[i]) dst
 
 @cpu ["avx2", "avx512"]
-private def sub_slice_range :: (Sub<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn sub_slice_range ls rs dst =
+private def sub_slice_range :: (Sub<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
     for i in 0i64 ..< dst.length do
         Array.write i (ls[i] - rs[i]) dst
 
 @cpu ["avx2", "avx512"]
-private def mul_slice_range :: (Mul<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn mul_slice_range ls rs dst =
+private def mul_slice_range :: (Mul<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
     for i in 0i64 ..< dst.length do
         Array.write i (ls[i] * rs[i]) dst
 
 @cpu ["avx2", "avx512"]
-private def div_slice_range :: (Div<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn div_slice_range ls rs dst =
+private def div_slice_range :: (Div<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
     for i in 0i64 ..< dst.length do
         Array.write i (ls[i] / rs[i]) dst
 
-private def broadcast_offset_at :: own i64 -> ref [i64] -> ref [i64] -> ref View<'a> -> i64
-fn broadcast_offset_at flat out_shape out_strides view =
+private def broadcast_offset_at :: own i64 -> ref [i64] -> ref [i64] -> ref View<'a> -> i64 = \flat out_shape out_strides view ->
     let rank = out_shape.length
     let pad = rank - view.shape.length
     let mut off = view.offset
@@ -571,8 +540,7 @@ fn broadcast_offset_at flat out_shape out_strides view =
 /// let b = Tensor.of_array [2] [10, 20]
 /// match Tensor.add (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def add :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn add left right =
+def add :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
@@ -593,8 +561,7 @@ fn add left right =
 /// let b = Tensor.of_array [2] [10, 20]
 /// match Tensor.add_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def add_parallel :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn add_parallel left right =
+def add_parallel :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total < 65536 then add left right
@@ -629,8 +596,7 @@ fn add_parallel left right =
                             Array.write i (lv.data[lo] + rv.data[ro]) chunk) (ref mut out)
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
-private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec add_or_trap left right =
+private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
@@ -651,8 +617,7 @@ fn rec add_or_trap left right =
 /// let b = Tensor.of_array [2] [1, 2]
 /// match Tensor.sub (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def sub :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn sub left right =
+def sub :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
@@ -672,8 +637,7 @@ fn sub left right =
 /// let b = Tensor.of_array [2] [1, 2]
 /// match Tensor.sub_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def sub_parallel :: (Sub<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn sub_parallel left right =
+def sub_parallel :: (Sub<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total < 65536 then sub left right
@@ -708,8 +672,7 @@ fn sub_parallel left right =
                             Array.write i (lv.data[lo] - rv.data[ro]) chunk) (ref mut out)
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
-private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec sub_or_trap left right =
+private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
@@ -730,8 +693,7 @@ fn rec sub_or_trap left right =
 /// let b = Tensor.of_array [2] [10, 20]
 /// match Tensor.mul (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def mul :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn mul left right =
+def mul :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
@@ -751,8 +713,7 @@ fn mul left right =
 /// let b = Tensor.of_array [2] [10, 20]
 /// match Tensor.mul_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def mul_parallel :: (Mul<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn mul_parallel left right =
+def mul_parallel :: (Mul<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total < 65536 then mul left right
@@ -787,8 +748,7 @@ fn mul_parallel left right =
                             Array.write i (lv.data[lo] * rv.data[ro]) chunk) (ref mut out)
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
-private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec mul_or_trap left right =
+private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
@@ -809,8 +769,7 @@ fn rec mul_or_trap left right =
 /// let b = Tensor.of_array [2] [2, 5]
 /// match Tensor.div (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def div :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn div left right =
+def div :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
@@ -830,8 +789,7 @@ fn div left right =
 /// let b = Tensor.of_array [2] [2, 5]
 /// match Tensor.div_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def div_parallel :: (Div<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn div_parallel left right =
+def div_parallel :: (Div<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total < 65536 then div left right
@@ -866,8 +824,7 @@ fn div_parallel left right =
                             Array.write i (lv.data[lo] / rv.data[ro]) chunk) (ref mut out)
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
-private def rec div_or_trap :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec div_or_trap left right =
+private def rec div_or_trap :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
     if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
         let total = volume (ref left.shape)
         if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
@@ -888,11 +845,9 @@ fn rec div_or_trap left right =
 /// let b = Tensor.of_array [2] [2, 2]
 /// match Tensor.rem (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def rem :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn rem left right = map2 (\x y -> x % y) left right
+def rem :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x % y) left right
 
-private def rec rem_or_trap :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec rem_or_trap left right = map2_or_trap (\x y -> x % y) left right
+private def rec rem_or_trap :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right -> map2_or_trap (\x y -> x % y) left right
 
 /// Element-wise power (`left ** right`) with broadcasting.
 ///
@@ -901,11 +856,9 @@ fn rec rem_or_trap left right = map2_or_trap (\x y -> x % y) left right
 /// let b = Tensor.of_array [2] [3, 2]
 /// match Tensor.pow (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def pow :: (Pow<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn pow left right = map2 (\x y -> x ** y) left right
+def pow :: (Pow<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x ** y) left right
 
-private def rec pow_or_trap :: (Pow<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec pow_or_trap left right = map2_or_trap (\x y -> x ** y) left right
+private def rec pow_or_trap :: (Pow<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right -> map2_or_trap (\x y -> x ** y) left right
 
 // (floor_divide / floor_mod / divmod placed above binary arithmetic)
 
@@ -916,8 +869,7 @@ fn rec pow_or_trap left right = map2_or_trap (\x y -> x ** y) left right
 /// let b = Tensor.of_array [2] [3.0, 3.0]
 /// match Tensor.fmod (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def fmod :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fmod left right = map2 Math.fmod left right
+def fmod :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.fmod left right
 
 /// Element-wise IEEE 754 round-to-nearest-even remainder (`Math.ieee_remainder`) with broadcasting.
 ///
@@ -926,11 +878,9 @@ fn fmod left right = map2 Math.fmod left right
 /// let b = Tensor.of_array [2] [3.0, 3.0]
 /// match Tensor.ieee_remainder (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def ieee_remainder :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn ieee_remainder left right = map2 Math.ieee_remainder left right
+def ieee_remainder :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.ieee_remainder left right
 
-private def max_elem :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a
-fn max_elem x y =
+private def max_elem :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a = \x y ->
     let zero: 'a = 0i64 as 'a
     if x != x then x
     elif y != y then y
@@ -939,8 +889,7 @@ fn max_elem x y =
     elif x == zero then x + y
     else x
 
-private def min_elem :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a
-fn min_elem x y =
+private def min_elem :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a = \x y ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -960,8 +909,7 @@ fn min_elem x y =
 /// let b = Tensor.of_array [2] [3, 20]
 /// match Tensor.maximum (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def maximum :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn maximum left right = map2 max_elem left right
+def maximum :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 max_elem left right
 
 /// Element-wise minimum propagating `NaN` (`np.minimum`) with broadcasting.
 ///
@@ -970,8 +918,7 @@ fn maximum left right = map2 max_elem left right
 /// let b = Tensor.of_array [2] [3, 20]
 /// match Tensor.minimum (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def minimum :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn minimum left right = map2 min_elem left right
+def minimum :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 min_elem left right
 
 /// Element-wise maximum ignoring `NaN` when the other value is non-`NaN` (`np.fmax`).
 ///
@@ -980,8 +927,7 @@ fn minimum left right = map2 min_elem left right
 /// let b = Tensor.of_array [2] [3.0, 0.0 / 0.0]
 /// match Tensor.fmax (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def fmax :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fmax left right = map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y then x else Math.max x y) left right
+def fmax :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y then x else Math.max x y) left right
 
 /// Element-wise minimum ignoring `NaN` when the other value is non-`NaN` (`np.fmin`).
 ///
@@ -990,8 +936,7 @@ fn fmax left right = map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y th
 /// let b = Tensor.of_array [2] [3.0, 0.0 / 0.0]
 /// match Tensor.fmin (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def fmin :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fmin left right = map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y then x else Math.min x y) left right
+def fmin :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y then x else Math.min x y) left right
 
 /// Element-wise two-argument arctangent `Math.atan2 y x` (`left` = y, `right` = x) with broadcasting.
 ///
@@ -1000,8 +945,7 @@ fn fmin left right = map2 (\x y -> if Math.is_nan x then y elif Math.is_nan y th
 /// let x = Tensor.of_array [1] [1.0]
 /// match Tensor.atan2 (Tensor.view y) (Tensor.view x) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def atan2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn atan2 left right = map2 Math.atan2 left right
+def atan2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.atan2 left right
 
 /// Element-wise hypotenuse `Math.hypot` with broadcasting.
 ///
@@ -1010,8 +954,7 @@ fn atan2 left right = map2 Math.atan2 left right
 /// let b = Tensor.of_array [1] [4.0]
 /// match Tensor.hypot (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def hypot :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn hypot left right = map2 Math.hypot left right
+def hypot :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.hypot left right
 
 /// Element-wise `Math.copysign` (magnitude of `left`, sign of `right`) with broadcasting.
 ///
@@ -1020,8 +963,7 @@ fn hypot left right = map2 Math.hypot left right
 /// let b = Tensor.of_array [2] [-1.0, 1.0]
 /// match Tensor.copysign (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def copysign :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn copysign left right = map2 Math.copysign left right
+def copysign :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.copysign left right
 
 /// Element-wise `ln(exp(left) + exp(right))` (`Math.logaddexp`) with broadcasting.
 ///
@@ -1031,8 +973,7 @@ fn copysign left right = map2 Math.copysign left right
 /// | Result.Ok t -> Math.abs ( (Tensor.as_array t)[0] - Math.log 2.0 ) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-def logaddexp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn logaddexp left right = map2 Math.logaddexp left right
+def logaddexp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.logaddexp left right
 
 /// Element-wise `log2(2**left + 2**right)` (`Math.logaddexp2`) with broadcasting.
 ///
@@ -1040,12 +981,10 @@ fn logaddexp left right = map2 Math.logaddexp left right
 /// let a = Tensor.of_array [1] [0.0]
 /// match Tensor.logaddexp2 (Tensor.view a) (Tensor.view a) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def logaddexp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn logaddexp2 left right = map2 Math.logaddexp2 left right
+def logaddexp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.logaddexp2 left right
 
 @cpu ["avx2", "avx512"]
-private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn fma_slice_range sa sb sc dst =
+private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \sa sb sc dst ->
     for i in 0i64 ..< dst.length do
         Array.write i (Math.fma sa[i] sb[i] sc[i]) dst
 
@@ -1057,8 +996,7 @@ fn fma_slice_range sa sb sc dst =
 /// let c = Tensor.of_array [2] [1.0, 2.0]
 /// match Tensor.fma (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fma a b c =
+def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \a b c ->
     if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
         let total = volume (ref a.shape)
         if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: [] })
@@ -1080,8 +1018,7 @@ fn fma a b c =
 /// let c = Tensor.of_array [2] [1.0, 2.0]
 /// match Tensor.fma_parallel (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def fma_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fma_parallel a b c =
+def fma_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \a b c ->
     if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
         let total = volume (ref a.shape)
         if total < 65536 then fma a b c
@@ -1108,8 +1045,7 @@ fn fma_parallel a b c =
 /// let b = Tensor.of_array [2] [3, 2]
 /// match Tensor.bit_and (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def bit_and :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn bit_and left right = map2 (\x y -> x &&& y) left right
+def bit_and :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x &&& y) left right
 
 /// Element-wise bitwise OR (`left ||| right`) with broadcasting.
 ///
@@ -1118,8 +1054,7 @@ fn bit_and left right = map2 (\x y -> x &&& y) left right
 /// let b = Tensor.of_array [2] [3, 2]
 /// match Tensor.bit_or (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def bit_or :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn bit_or left right = map2 (\x y -> x ||| y) left right
+def bit_or :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x ||| y) left right
 
 /// Element-wise bitwise XOR (`left ^^^ right`) with broadcasting.
 ///
@@ -1128,8 +1063,7 @@ fn bit_or left right = map2 (\x y -> x ||| y) left right
 /// let b = Tensor.of_array [2] [3, 2]
 /// match Tensor.bit_xor (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def bit_xor :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn bit_xor left right = map2 (\x y -> x ^^^ y) left right
+def bit_xor :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x ^^^ y) left right
 
 /// Element-wise bitwise NOT (`~~~x`).
 ///
@@ -1137,8 +1071,7 @@ fn bit_xor left right = map2 (\x y -> x ^^^ y) left right
 /// let a = Tensor.of_array [2] [0, 1]
 /// Tensor.to_array (Tensor.bit_not (Tensor.view a))
 /// ```
-def bit_not :: (Bits<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn bit_not view = map (\x -> ~~~x) view
+def bit_not :: (Bits<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> ~~~x) view
 
 /// Element-wise left bit shift (`left <<< right`) with broadcasting.
 ///
@@ -1147,8 +1080,7 @@ fn bit_not view = map (\x -> ~~~x) view
 /// let b = Tensor.of_array [2] [2, 2]
 /// match Tensor.shl (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def shl :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn shl left right = map2 (\x y -> x <<< y) left right
+def shl :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x <<< y) left right
 
 /// Element-wise right bit shift (`left >>> right`) with broadcasting.
 ///
@@ -1157,8 +1089,7 @@ fn shl left right = map2 (\x y -> x <<< y) left right
 /// let b = Tensor.of_array [2] [2, 2]
 /// match Tensor.shr (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def shr :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn shr left right = map2 (\x y -> x >>> y) left right
+def shr :: (Bits<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 (\x y -> x >>> y) left right
 
 /// Element-wise boolean AND with broadcasting.
 ///
@@ -1167,8 +1098,7 @@ fn shr left right = map2 (\x y -> x >>> y) left right
 /// let b = Tensor.of_array [2] [true, false]
 /// match Tensor.logical_and (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def logical_and :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error>
-fn logical_and left right = map2 (\x y -> x && y) left right
+def logical_and :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x && y) left right
 
 /// Element-wise boolean OR with broadcasting.
 ///
@@ -1177,8 +1107,7 @@ fn logical_and left right = map2 (\x y -> x && y) left right
 /// let b = Tensor.of_array [2] [false, false]
 /// match Tensor.logical_or (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def logical_or :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error>
-fn logical_or left right = map2 (\x y -> x || y) left right
+def logical_or :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x || y) left right
 
 /// Element-wise boolean XOR with broadcasting.
 ///
@@ -1187,8 +1116,7 @@ fn logical_or left right = map2 (\x y -> x || y) left right
 /// let b = Tensor.of_array [2] [true, false]
 /// match Tensor.logical_xor (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def logical_xor :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error>
-fn logical_xor left right = map2 (\x y -> x != y) left right
+def logical_xor :: ref View<bool> -> ref View<bool> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x != y) left right
 
 /// Element-wise boolean negation (`!x`).
 ///
@@ -1196,8 +1124,7 @@ fn logical_xor left right = map2 (\x y -> x != y) left right
 /// let a = Tensor.of_array [2] [true, false]
 /// Tensor.to_array (Tensor.logical_not (Tensor.view a))
 /// ```
-def logical_not :: ref View<bool> -> Tensor<bool>
-fn logical_not view = map (\x -> not x) view
+def logical_not :: ref View<bool> -> Tensor<bool> = \view -> map (\x -> not x) view
 
 // Two-sided scalar arithmetic (D7: subject `View` is always last; order of `x` and `s` is preserved)
 /// Computes `x + s` for each element `x` of `view`.
@@ -1206,8 +1133,7 @@ fn logical_not view = map (\x -> not x) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.add_scalar 10 (Tensor.view t))
 /// ```
-def add_scalar :: (Add<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn add_scalar s view = map (\x -> x + s) view
+def add_scalar :: (Add<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x + s) view
 
 /// Computes `s + x` for each element `x` of `view`.
 ///
@@ -1215,8 +1141,7 @@ fn add_scalar s view = map (\x -> x + s) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.radd_scalar 10 (Tensor.view t))
 /// ```
-def radd_scalar :: (Add<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn radd_scalar s view = map (\x -> s + x) view
+def radd_scalar :: (Add<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s + x) view
 
 /// Computes `x - s` for each element `x` of `view`.
 ///
@@ -1224,8 +1149,7 @@ fn radd_scalar s view = map (\x -> s + x) view
 /// let t = Tensor.of_array [2] [10, 11]
 /// Tensor.to_array (Tensor.sub_scalar 3 (Tensor.view t))
 /// ```
-def sub_scalar :: (Sub<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn sub_scalar s view = map (\x -> x - s) view
+def sub_scalar :: (Sub<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x - s) view
 
 /// Computes `s - x` for each element `x` of `view`.
 ///
@@ -1233,8 +1157,7 @@ fn sub_scalar s view = map (\x -> x - s) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.rsub_scalar 10 (Tensor.view t))
 /// ```
-def rsub_scalar :: (Sub<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn rsub_scalar s view = map (\x -> s - x) view
+def rsub_scalar :: (Sub<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s - x) view
 
 /// Computes `x * s` for each element `x` of `view` (preserving right-multiplication order).
 ///
@@ -1242,8 +1165,7 @@ fn rsub_scalar s view = map (\x -> s - x) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.mul_scalar 3 (Tensor.view t))
 /// ```
-def mul_scalar :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn mul_scalar s view = map (\x -> x * s) view
+def mul_scalar :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x * s) view
 
 /// Computes `s * x` for each element `x` of `view` (preserving left-multiplication order).
 ///
@@ -1251,8 +1173,7 @@ fn mul_scalar s view = map (\x -> x * s) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.scale 3 (Tensor.view t))
 /// ```
-def scale :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn scale s view = map (\x -> s * x) view
+def scale :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s * x) view
 
 /// Computes `x / s` for each element `x` of `view`.
 ///
@@ -1260,8 +1181,7 @@ fn scale s view = map (\x -> s * x) view
 /// let t = Tensor.of_array [2] [10, 20]
 /// Tensor.to_array (Tensor.div_scalar 2 (Tensor.view t))
 /// ```
-def div_scalar :: (Div<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn div_scalar s view = map (\x -> x / s) view
+def div_scalar :: (Div<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x / s) view
 
 /// Computes `s / x` for each element `x` of `view`.
 ///
@@ -1269,8 +1189,7 @@ fn div_scalar s view = map (\x -> x / s) view
 /// let t = Tensor.of_array [2] [2, 4]
 /// Tensor.to_array (Tensor.rdiv_scalar 20 (Tensor.view t))
 /// ```
-def rdiv_scalar :: (Div<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn rdiv_scalar s view = map (\x -> s / x) view
+def rdiv_scalar :: (Div<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s / x) view
 
 /// Computes `x % s` for each element `x` of `view`.
 ///
@@ -1278,8 +1197,7 @@ fn rdiv_scalar s view = map (\x -> s / x) view
 /// let t = Tensor.of_array [2] [7, 8]
 /// Tensor.to_array (Tensor.rem_scalar 3 (Tensor.view t))
 /// ```
-def rem_scalar :: (Rem<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn rem_scalar s view = map (\x -> x % s) view
+def rem_scalar :: (Rem<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x % s) view
 
 /// Computes `s % x` for each element `x` of `view`.
 ///
@@ -1287,8 +1205,7 @@ fn rem_scalar s view = map (\x -> x % s) view
 /// let t = Tensor.of_array [2] [3, 4]
 /// Tensor.to_array (Tensor.rrem_scalar 10 (Tensor.view t))
 /// ```
-def rrem_scalar :: (Rem<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn rrem_scalar s view = map (\x -> s % x) view
+def rrem_scalar :: (Rem<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s % x) view
 
 /// Computes `x ** s` for each element `x` of `view`.
 ///
@@ -1296,8 +1213,7 @@ fn rrem_scalar s view = map (\x -> s % x) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.pow_scalar 3 (Tensor.view t))
 /// ```
-def pow_scalar :: (Pow<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn pow_scalar s view = map (\x -> x ** s) view
+def pow_scalar :: (Pow<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> x ** s) view
 
 /// Computes `s ** x` for each element `x` of `view`.
 ///
@@ -1305,11 +1221,9 @@ fn pow_scalar s view = map (\x -> x ** s) view
 /// let t = Tensor.of_array [2] [1, 3]
 /// Tensor.to_array (Tensor.rpow_scalar 2 (Tensor.view t))
 /// ```
-def rpow_scalar :: (Pow<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a>
-fn rpow_scalar s view = map (\x -> s ** x) view
+def rpow_scalar :: (Pow<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<'a> = \s view -> map (\x -> s ** x) view
 
-private def rec map2_into_pair_axis { a b r } :: (Copy<'a>, Copy<'b>) => (('a * 'b) -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> unit
-fn rec map2_into_pair_axis f left right target axis l_off r_off d_off =
+private def rec map2_into_pair_axis { a b r } :: (Copy<'a>, Copy<'b>) => (('a * 'b) -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \f left right target axis l_off r_off d_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let la = axis - (rank - left.shape.length)
@@ -1325,8 +1239,7 @@ fn rec map2_into_pair_axis f left right target axis l_off r_off d_off =
         for step in 0i64 ..< dim do
             map2_into_pair_axis f left right target (axis + 1) (l_off + step * l_stride) (r_off + step * r_stride) (d_off + step * d_stride)
 
-private def map2_into_pair { a b r } :: (Copy<'a>, Copy<'b>) => own (('a * 'b) -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error>
-fn map2_into_pair f left right target =
+private def map2_into_pair { a b r } :: (Copy<'a>, Copy<'b>) => own (('a * 'b) -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error> = \f left right target ->
     let eq_lr = same_shape (ref left.shape) (ref right.shape)
     let eq_lt = same_shape (ref left.shape) (ref target.shape)
     if eq_lr && eq_lt then
@@ -1363,8 +1276,7 @@ fn map2_into_pair f left right target =
                 map2_into_pair_axis f left right target 0 left.offset right.offset d_off
         Result.Ok ()
 
-private def rec map3_into_triple_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => (('a * 'b * 'c) -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit
-fn rec map3_into_triple_axis f va vb vc target axis a_off b_off c_off d_off =
+private def rec map3_into_triple_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => (('a * 'b * 'c) -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \f va vb vc target axis a_off b_off c_off d_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let aa = axis - (rank - va.shape.length)
@@ -1382,8 +1294,7 @@ fn rec map3_into_triple_axis f va vb vc target axis a_off b_off c_off d_off =
         for step in 0i64 ..< dim do
             map3_into_triple_axis f va vb vc target (axis + 1) (a_off + step * a_stride) (b_off + step * b_stride) (c_off + step * c_stride) (d_off + step * d_stride)
 
-private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own (('a * 'b * 'c) -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error>
-fn map3_into_triple f va vb vc target =
+private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own (('a * 'b * 'c) -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error> = \f va vb vc target ->
     let all_eq = same_shape (ref va.shape) (ref target.shape) && same_shape (ref vb.shape) (ref target.shape) && same_shape (ref vc.shape) (ref target.shape)
     if all_eq then
         let total = volume (ref target.shape)
@@ -1435,8 +1346,7 @@ fn map3_into_triple f va vb vc target =
 /// let _ = Tensor.add_into (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def add_into { a b r } :: (Add<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn add_into left right target =
+def add_into { a b r } :: (Add<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target ->
     if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
         let total = volume (ref target.shape)
         if total > 0 then
@@ -1459,8 +1369,7 @@ fn add_into left right target =
 /// let _ = Tensor.add_into_parallel (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn add_into_parallel left right target =
+def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target ->
     if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
         let total = volume (ref target.shape)
         if total < 65536 then add_into left right target
@@ -1509,8 +1418,7 @@ fn add_into_parallel left right target =
 /// let _ = Tensor.sub_into (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def sub_into { a b r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn sub_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x - y) left right target
+def sub_into { a b r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x - y) left right target
 
 /// Writes `left * right` into `target` with zero heap allocations.
 ///
@@ -1522,8 +1430,7 @@ fn sub_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x
 /// let _ = Tensor.mul_into (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def mul_into { a b r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn mul_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x * y) left right target
+def mul_into { a b r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x * y) left right target
 
 /// Writes `left / right` into `target` with zero heap allocations.
 ///
@@ -1535,11 +1442,9 @@ fn mul_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x
 /// let _ = Tensor.div_into (Tensor.view a) (Tensor.view b) (ref mut dst)
 /// $"{buf}"
 /// ```
-def div_into { a b r } :: (Div<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn div_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x / y) left right target
+def div_into { a b r } :: (Div<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x / y) left right target
 
-private def rec scale_into_axis { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> own i64 -> unit
-fn rec scale_into_axis factor src target axis src_off dst_off =
+private def rec scale_into_axis { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> own i64 -> unit = \factor src target axis src_off dst_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let s_stride = src.strides[axis]
@@ -1561,8 +1466,7 @@ fn rec scale_into_axis factor src target axis src_off dst_off =
 /// let _ = Tensor.scale_into 3 (Tensor.view a) (ref mut dst)
 /// $"{buf}"
 /// ```
-def scale_into { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn scale_into factor src target =
+def scale_into { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \factor src target ->
     if not (same_shape (ref src.shape) (ref target.shape)) then
         Result.Error (Error.ShapeMismatch (Array.copy (ref src.shape), Array.copy (ref target.shape)))
     else
@@ -1596,8 +1500,7 @@ fn scale_into factor src target =
 /// let _ = Tensor.mul_add_into (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
 /// $"{buf}"
 /// ```
-def mul_add_into { a b c r } :: (Add<'a>, Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn mul_add_into va vb vc target = map3_into_triple (\t -> match t with | (x, y, z) -> x * y + z) va vb vc target
+def mul_add_into { a b c r } :: (Add<'a>, Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \va vb vc target -> map3_into_triple (\t -> match t with | (x, y, z) -> x * y + z) va vb vc target
 
 /// Writes explicit fused `Math.fma a b c` into `target` with zero heap allocations.
 ///
@@ -1610,8 +1513,7 @@ fn mul_add_into va vb vc target = map3_into_triple (\t -> match t with | (x, y, 
 /// let _ = Tensor.fma_into (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
 /// $"{buf}"
 /// ```
-def fma_into { a b c r } :: (Float<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn fma_into va vb vc target = map3_into_triple (\t -> match t with | (x, y, z) -> Math.fma x y z) va vb vc target
+def fma_into { a b c r } :: (Float<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \va vb vc target -> map3_into_triple (\t -> match t with | (x, y, z) -> Math.fma x y z) va vb vc target
 
 // Accumulating `*_in_place` & private `*_in_place_or_trap` kernels (D8, for NC20 `+=` etc.)
 /// Accumulates `target_i = target_i + rhs_i` in place, broadcasting `rhs` to `target`.
@@ -1623,11 +1525,9 @@ fn fma_into va vb vc target = map3_into_triple (\t -> match t with | (x, y, z) -
 /// let _ = Tensor.add_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def add_in_place { s r } :: (Add<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn add_in_place rhs target = map2_in_place (\x y -> x + y) rhs target
+def add_in_place { s r } :: (Add<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x + y) rhs target
 
-private def add_in_place_or_trap { r } :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn add_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x + y) rhs target
+private def add_in_place_or_trap { r } :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x + y) rhs target
 
 /// Accumulates `target_i = target_i - rhs_i` in place, broadcasting `rhs` to `target`.
 ///
@@ -1638,11 +1538,9 @@ fn add_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x + y) rhs t
 /// let _ = Tensor.sub_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def sub_in_place { s r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn sub_in_place rhs target = map2_in_place (\x y -> x - y) rhs target
+def sub_in_place { s r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x - y) rhs target
 
-private def sub_in_place_or_trap { r } :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn sub_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x - y) rhs target
+private def sub_in_place_or_trap { r } :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x - y) rhs target
 
 /// Accumulates `target_i = target_i * rhs_i` in place, broadcasting `rhs` to `target`.
 ///
@@ -1653,11 +1551,9 @@ fn sub_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x - y) rhs t
 /// let _ = Tensor.mul_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def mul_in_place { s r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn mul_in_place rhs target = map2_in_place (\x y -> x * y) rhs target
+def mul_in_place { s r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x * y) rhs target
 
-private def mul_in_place_or_trap { r } :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn mul_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x * y) rhs target
+private def mul_in_place_or_trap { r } :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x * y) rhs target
 
 /// Accumulates `target_i = target_i / rhs_i` in place, broadcasting `rhs` to `target`.
 ///
@@ -1668,11 +1564,9 @@ fn mul_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x * y) rhs t
 /// let _ = Tensor.div_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def div_in_place { s r } :: (Div<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn div_in_place rhs target = map2_in_place (\x y -> x / y) rhs target
+def div_in_place { s r } :: (Div<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x / y) rhs target
 
-private def div_in_place_or_trap { r } :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn div_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x / y) rhs target
+private def div_in_place_or_trap { r } :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x / y) rhs target
 
 /// Accumulates `target_i = target_i % rhs_i` in place, broadcasting `rhs` to `target`.
 ///
@@ -1683,14 +1577,11 @@ fn div_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x / y) rhs t
 /// let _ = Tensor.rem_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def rem_in_place { s r } :: (Rem<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn rem_in_place rhs target = map2_in_place (\x y -> x % y) rhs target
+def rem_in_place { s r } :: (Rem<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x % y) rhs target
 
-private def rem_in_place_or_trap { r } :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn rem_in_place_or_trap rhs target = map2_in_place_or_trap (\x y -> x % y) rhs target
+private def rem_in_place_or_trap { r } :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x % y) rhs target
 
-private def rec map_scalar_in_place_axis { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> unit
-fn rec map_scalar_in_place_axis f scalar target axis dst_off =
+private def rec map_scalar_in_place_axis { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Mut<'a> { r } -> own i64 -> own i64 -> unit = \f scalar target axis dst_off ->
     let rank = target.shape.length
     let dim = target.shape[axis]
     let d_stride = target.strides[axis]
@@ -1704,8 +1595,7 @@ fn rec map_scalar_in_place_axis f scalar target axis dst_off =
         for step in 0i64 ..< dim do
             map_scalar_in_place_axis f scalar target (axis + 1) (dst_off + step * d_stride)
 
-private def map_scalar_in_place_kernel { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Mut<'a> { r } -> unit
-fn map_scalar_in_place_kernel f scalar target =
+private def map_scalar_in_place_kernel { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Mut<'a> { r } -> unit = \f scalar target ->
     let total = volume (ref target.shape)
     if total > 0 then
         if is_contiguous_mut target then
@@ -1730,8 +1620,7 @@ fn map_scalar_in_place_kernel f scalar target =
 /// Tensor.add_scalar_in_place 10 (ref mut dst)
 /// $"{buf}"
 /// ```
-def add_scalar_in_place { r } :: (Add<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit
-fn add_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x + s) scalar target
+def add_scalar_in_place { r } :: (Add<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x + s) scalar target
 
 /// Accumulates `target_i = target_i - scalar` in place without allocating.
 ///
@@ -1741,8 +1630,7 @@ fn add_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x + s
 /// Tensor.sub_scalar_in_place 1 (ref mut dst)
 /// $"{buf}"
 /// ```
-def sub_scalar_in_place { r } :: (Sub<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit
-fn sub_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x - s) scalar target
+def sub_scalar_in_place { r } :: (Sub<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x - s) scalar target
 
 /// Accumulates `target_i = target_i * scalar` in place without allocating.
 ///
@@ -1752,8 +1640,7 @@ fn sub_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x - s
 /// Tensor.mul_scalar_in_place 3 (ref mut dst)
 /// $"{buf}"
 /// ```
-def mul_scalar_in_place { r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit
-fn mul_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x * s) scalar target
+def mul_scalar_in_place { r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x * s) scalar target
 
 /// Accumulates `target_i = target_i / scalar` in place without allocating.
 ///
@@ -1763,8 +1650,7 @@ fn mul_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x * s
 /// Tensor.div_scalar_in_place 2 (ref mut dst)
 /// $"{buf}"
 /// ```
-def div_scalar_in_place { r } :: (Div<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit
-fn div_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x / s) scalar target
+def div_scalar_in_place { r } :: (Div<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x / s) scalar target
 
 /// Accumulates `target_i = target_i % scalar` in place without allocating.
 ///
@@ -1774,11 +1660,9 @@ fn div_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x / s
 /// Tensor.rem_scalar_in_place 3 (ref mut dst)
 /// $"{buf}"
 /// ```
-def rem_scalar_in_place { r } :: (Rem<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit
-fn rem_scalar_in_place scalar target = map_scalar_in_place_kernel (\x s -> x % s) scalar target
+def rem_scalar_in_place { r } :: (Rem<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x % s) scalar target
 
-private def tensor_scalar_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Tensor<'a> -> unit
-fn tensor_scalar_in_place f scalar target =
+private def tensor_scalar_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Tensor<'a> -> unit = \f scalar target ->
     let n = target.data.length
     if n > 0 then
         let ds = ref mut target.data[0 ..< n]
@@ -1786,8 +1670,7 @@ fn tensor_scalar_in_place f scalar target =
             let val = f ds[i] scalar
             Array.write i val ds
 
-private def tensor_tensor_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Tensor<'a> -> unit
-fn tensor_tensor_in_place f rhs target =
+private def tensor_tensor_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Tensor<'a> -> unit = \f rhs target ->
     if same_shape (ref rhs.shape) (ref target.shape) then
         let n = target.data.length
         if n > 0 then
@@ -1804,8 +1687,7 @@ fn tensor_tensor_in_place f rhs target =
         let rv = view rhs
         map2_in_place_kernel f (ref rv) (ref mut dst)
 
-private def tensor_view_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref View<'a> -> ref mut Tensor<'a> -> unit
-fn tensor_view_in_place f rhs target =
+private def tensor_view_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref View<'a> -> ref mut Tensor<'a> -> unit = \f rhs target ->
     if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous rhs then
         let n = target.data.length
         if n > 0 then
@@ -1822,8 +1704,7 @@ fn tensor_view_in_place f rhs target =
         let mut dst = Mut { data: ref mut target.data[0 ..< target.data.length], offset: 0, shape: t_shape, strides: t_strides }
         map2_in_place_kernel f rhs (ref mut dst)
 
-private def mut_tensor_in_place { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Mut<'a> { r } -> unit
-fn mut_tensor_in_place f rhs target =
+private def mut_tensor_in_place { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
     if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous_mut target then
         let n = rhs.data.length
         if n > 0 then
@@ -1839,13 +1720,11 @@ fn mut_tensor_in_place f rhs target =
         map2_in_place_kernel f (ref rv) target
 
 // Unary mathematical, Complex, & special-value ufuncs (plus `*_into` zero-alloc variants)
-private def abs_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a
-fn abs_elem x =
+private def abs_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a = \x ->
     let zero: 'a = 0i64 as 'a
     if x < zero then zero - x elif x == zero then zero else x
 
-private def sign_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a
-fn sign_elem x =
+private def sign_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a = \x ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     if x > zero then one elif x < zero then zero - one else x
@@ -1856,8 +1735,7 @@ fn sign_elem x =
 /// let t = Tensor.of_array [2] [1, -2]
 /// Tensor.to_array (Tensor.neg (Tensor.view t))
 /// ```
-def rec neg :: (Neg<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn rec neg view = map (\x -> -x) view
+def rec neg :: (Neg<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> -x) view
 
 /// Writes `-x` into `target` with zero heap allocations.
 ///
@@ -1868,8 +1746,7 @@ fn rec neg view = map (\x -> -x) view
 /// let _ = Tensor.neg_into (Tensor.view t) (ref mut dst)
 /// $"{buf}"
 /// ```
-def neg_into { s r } :: (Neg<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn neg_into src target = map_into (\x -> -x) src target
+def neg_into { s r } :: (Neg<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into (\x -> -x) src target
 
 /// Element-wise magnitude (`|x|`) for integers and floats (`-0.0` becomes `+0.0`, `NaN` stays `NaN`).
 ///
@@ -1877,8 +1754,7 @@ fn neg_into src target = map_into (\x -> -x) src target
 /// let t = Tensor.of_array [2] [-3, 4]
 /// Tensor.to_array (Tensor.abs (Tensor.view t))
 /// ```
-def abs :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn abs view = map abs_elem view
+def abs :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map abs_elem view
 
 /// Writes `|x|` into `target` with zero heap allocations.
 ///
@@ -1889,8 +1765,7 @@ fn abs view = map abs_elem view
 /// let _ = Tensor.abs_into (Tensor.view t) (ref mut dst)
 /// $"{buf}"
 /// ```
-def abs_into { s r } :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn abs_into src target = map_into abs_elem src target
+def abs_into { s r } :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into abs_elem src target
 
 /// Element-wise square root (`Math.sqrt`).
 ///
@@ -1898,8 +1773,7 @@ fn abs_into src target = map_into abs_elem src target
 /// let t = Tensor.of_array [2] [4.0, 9.0]
 /// Tensor.to_array (Tensor.sqrt (Tensor.view t))
 /// ```
-def sqrt :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn sqrt view = map Math.sqrt view
+def sqrt :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.sqrt view
 
 /// Multi-threaded element-wise `Math.sqrt` with zero input copy on contiguous windows.
 ///
@@ -1907,8 +1781,7 @@ fn sqrt view = map Math.sqrt view
 /// let t = Tensor.of_array [2] [4.0, 9.0]
 /// Tensor.to_array (Tensor.sqrt_parallel (Tensor.view t))
 /// ```
-def sqrt_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
-fn sqrt_parallel view =
+def sqrt_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total < 16384 then sqrt view
     elif is_contiguous view then
@@ -1927,8 +1800,7 @@ fn sqrt_parallel view =
 /// let _ = Tensor.sqrt_into (Tensor.view t) (ref mut dst)
 /// $"{buf}"
 /// ```
-def sqrt_into { s r } :: (Float<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn sqrt_into src target = map_into Math.sqrt src target
+def sqrt_into { s r } :: (Float<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.sqrt src target
 
 /// Element-wise cube root (`Math.cbrt`).
 ///
@@ -1936,8 +1808,7 @@ fn sqrt_into src target = map_into Math.sqrt src target
 /// let t = Tensor.of_array [2] [8.0, -27.0]
 /// Tensor.to_array (Tensor.cbrt (Tensor.view t))
 /// ```
-def cbrt :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn cbrt view = map Math.cbrt view
+def cbrt :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.cbrt view
 
 /// Element-wise square (`x * x`).
 ///
@@ -1945,8 +1816,7 @@ fn cbrt view = map Math.cbrt view
 /// let t = Tensor.of_array [2] [-3, 4]
 /// Tensor.to_array (Tensor.square (Tensor.view t))
 /// ```
-def square :: (Mul<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn square view = map (\x -> x * x) view
+def square :: (Mul<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> x * x) view
 
 /// Element-wise reciprocal (`1 / x`).
 ///
@@ -1954,8 +1824,7 @@ fn square view = map (\x -> x * x) view
 /// let t = Tensor.of_array [2] [2.0, 4.0]
 /// Tensor.to_array (Tensor.reciprocal (Tensor.view t))
 /// ```
-def reciprocal :: (Numeric<'a>, Div<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn reciprocal view = map (\x -> (1i64 as 'a) / x) view
+def reciprocal :: (Numeric<'a>, Div<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> (1i64 as 'a) / x) view
 
 /// Element-wise `Math.floor`.
 ///
@@ -1963,8 +1832,7 @@ fn reciprocal view = map (\x -> (1i64 as 'a) / x) view
 /// let t = Tensor.of_array [2] [-1.2, 2.8]
 /// Tensor.to_array (Tensor.floor (Tensor.view t))
 /// ```
-def floor :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn floor view = map Math.floor view
+def floor :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.floor view
 
 /// Element-wise `Math.ceil`.
 ///
@@ -1972,8 +1840,7 @@ fn floor view = map Math.floor view
 /// let t = Tensor.of_array [2] [-1.2, 2.2]
 /// Tensor.to_array (Tensor.ceil (Tensor.view t))
 /// ```
-def ceil :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn ceil view = map Math.ceil view
+def ceil :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.ceil view
 
 /// Element-wise `Math.trunc`.
 ///
@@ -1981,8 +1848,7 @@ fn ceil view = map Math.ceil view
 /// let t = Tensor.of_array [2] [-1.8, 2.8]
 /// Tensor.to_array (Tensor.trunc (Tensor.view t))
 /// ```
-def trunc :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn trunc view = map Math.trunc view
+def trunc :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.trunc view
 
 /// Element-wise `Math.round` (ties away from zero; use `round_even` for NumPy `np.round`).
 ///
@@ -1990,8 +1856,7 @@ fn trunc view = map Math.trunc view
 /// let t = Tensor.of_array [2] [2.5, -2.5]
 /// Tensor.to_array (Tensor.round (Tensor.view t))
 /// ```
-def round :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn round view = map Math.round view
+def round :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.round view
 
 /// Element-wise `Math.round_even` (ties to nearest even, matching NumPy `np.round` / `np.rint`).
 ///
@@ -1999,8 +1864,7 @@ fn round view = map Math.round view
 /// let t = Tensor.of_array [2] [2.5, 3.5]
 /// Tensor.to_array (Tensor.round_even (Tensor.view t))
 /// ```
-def round_even :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn round_even view = map Math.round_even view
+def round_even :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.round_even view
 
 /// Element-wise sign (`-1`, `0`/`±0.0`, `+1`, or `NaN`; preserves `-0.0` like `Math.sign`).
 ///
@@ -2008,8 +1872,7 @@ fn round_even view = map Math.round_even view
 /// let t = Tensor.of_array [3] [-5, 0, 9]
 /// Tensor.to_array (Tensor.sign (Tensor.view t))
 /// ```
-def sign :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn sign view = map sign_elem view
+def sign :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map sign_elem view
 
 /// Element-wise `Math.sin`.
 ///
@@ -2017,8 +1880,7 @@ fn sign view = map sign_elem view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.sin (Tensor.view t))
 /// ```
-def sin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn sin view = map Math.sin view
+def sin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.sin view
 
 /// Multi-threaded element-wise `Math.sin` with zero input copy on contiguous windows.
 ///
@@ -2026,8 +1888,7 @@ fn sin view = map Math.sin view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.sin_parallel (Tensor.view t))
 /// ```
-def sin_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
-fn sin_parallel view =
+def sin_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total < 16384 then sin view
     elif is_contiguous view then
@@ -2043,8 +1904,7 @@ fn sin_parallel view =
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.cos (Tensor.view t))
 /// ```
-def cos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn cos view = map Math.cos view
+def cos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.cos view
 
 /// Multi-threaded element-wise `Math.cos` with zero input copy on contiguous windows.
 ///
@@ -2052,8 +1912,7 @@ fn cos view = map Math.cos view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.cos_parallel (Tensor.view t))
 /// ```
-def cos_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
-fn cos_parallel view =
+def cos_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total < 16384 then cos view
     elif is_contiguous view then
@@ -2069,8 +1928,7 @@ fn cos_parallel view =
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.tan (Tensor.view t))
 /// ```
-def tan :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn tan view = map Math.tan view
+def tan :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.tan view
 
 /// Element-wise `Math.asin`.
 ///
@@ -2078,8 +1936,7 @@ fn tan view = map Math.tan view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.asin (Tensor.view t))
 /// ```
-def asin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn asin view = map Math.asin view
+def asin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.asin view
 
 /// Element-wise `Math.acos`.
 ///
@@ -2087,8 +1944,7 @@ fn asin view = map Math.asin view
 /// let t = Tensor.of_array [1] [1.0]
 /// Tensor.to_array (Tensor.acos (Tensor.view t))
 /// ```
-def acos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn acos view = map Math.acos view
+def acos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.acos view
 
 /// Element-wise `Math.atan`.
 ///
@@ -2096,8 +1952,7 @@ fn acos view = map Math.acos view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.atan (Tensor.view t))
 /// ```
-def atan :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn atan view = map Math.atan view
+def atan :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.atan view
 
 /// Element-wise `Math.sinh`.
 ///
@@ -2105,8 +1960,7 @@ fn atan view = map Math.atan view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.sinh (Tensor.view t))
 /// ```
-def sinh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn sinh view = map Math.sinh view
+def sinh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.sinh view
 
 /// Element-wise `Math.cosh`.
 ///
@@ -2114,8 +1968,7 @@ fn sinh view = map Math.sinh view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.cosh (Tensor.view t))
 /// ```
-def cosh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn cosh view = map Math.cosh view
+def cosh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.cosh view
 
 /// Element-wise `Math.tanh`.
 ///
@@ -2123,8 +1976,7 @@ fn cosh view = map Math.cosh view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.tanh (Tensor.view t))
 /// ```
-def tanh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn tanh view = map Math.tanh view
+def tanh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.tanh view
 
 /// Element-wise `Math.asinh`.
 ///
@@ -2132,8 +1984,7 @@ fn tanh view = map Math.tanh view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.asinh (Tensor.view t))
 /// ```
-def asinh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn asinh view = map Math.asinh view
+def asinh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.asinh view
 
 /// Element-wise `Math.acosh`.
 ///
@@ -2141,8 +1992,7 @@ fn asinh view = map Math.asinh view
 /// let t = Tensor.of_array [1] [1.0]
 /// Tensor.to_array (Tensor.acosh (Tensor.view t))
 /// ```
-def acosh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn acosh view = map Math.acosh view
+def acosh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.acosh view
 
 /// Element-wise `Math.atanh`.
 ///
@@ -2150,8 +2000,7 @@ fn acosh view = map Math.acosh view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.atanh (Tensor.view t))
 /// ```
-def atanh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn atanh view = map Math.atanh view
+def atanh :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.atanh view
 
 /// Element-wise `Math.exp`.
 ///
@@ -2159,8 +2008,7 @@ fn atanh view = map Math.atanh view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.exp (Tensor.view t))
 /// ```
-def exp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn exp view = map Math.exp view
+def exp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.exp view
 
 /// Multi-threaded element-wise `Math.exp` (`Parallel.map` with sequential fallback on small tensors
 /// and default WASM, bit-identical to `Tensor.exp`).
@@ -2169,8 +2017,7 @@ fn exp view = map Math.exp view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.exp_parallel (Tensor.view t))
 /// ```
-def exp_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
-fn exp_parallel view =
+def exp_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total < 16384 then exp view
     elif is_contiguous view then
@@ -2189,8 +2036,7 @@ fn exp_parallel view =
 /// let _ = Tensor.exp_into (Tensor.view t) (ref mut dst)
 /// $"{buf}"
 /// ```
-def exp_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn exp_into src target = map_into Math.exp src target
+def exp_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.exp src target
 
 /// Element-wise `Math.exp2`.
 ///
@@ -2198,8 +2044,7 @@ fn exp_into src target = map_into Math.exp src target
 /// let t = Tensor.of_array [1] [3.0]
 /// Tensor.to_array (Tensor.exp2 (Tensor.view t))
 /// ```
-def exp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn exp2 view = map Math.exp2 view
+def exp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.exp2 view
 
 /// Element-wise `Math.expm1`.
 ///
@@ -2207,8 +2052,7 @@ fn exp2 view = map Math.exp2 view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.expm1 (Tensor.view t))
 /// ```
-def expm1 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn expm1 view = map Math.expm1 view
+def expm1 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.expm1 view
 
 /// Element-wise natural logarithm `Math.log`.
 ///
@@ -2216,8 +2060,7 @@ fn expm1 view = map Math.expm1 view
 /// let t = Tensor.of_array [1] [1.0]
 /// Tensor.to_array (Tensor.log (Tensor.view t))
 /// ```
-def log :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn log view = map Math.log view
+def log :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.log view
 
 /// Multi-threaded element-wise natural logarithm `Math.log` with zero input copy on contiguous windows.
 ///
@@ -2225,8 +2068,7 @@ fn log view = map Math.log view
 /// let t = Tensor.of_array [1] [1.0]
 /// Tensor.to_array (Tensor.log_parallel (Tensor.view t))
 /// ```
-def log_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
-fn log_parallel view =
+def log_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total < 16384 then log view
     elif is_contiguous view then
@@ -2245,8 +2087,7 @@ fn log_parallel view =
 /// let _ = Tensor.log_into (Tensor.view t) (ref mut dst)
 /// $"{buf}"
 /// ```
-def log_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn log_into src target = map_into Math.log src target
+def log_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.log src target
 
 /// Element-wise base-2 logarithm `Math.log2`.
 ///
@@ -2254,8 +2095,7 @@ fn log_into src target = map_into Math.log src target
 /// let t = Tensor.of_array [1] [8.0]
 /// Tensor.to_array (Tensor.log2 (Tensor.view t))
 /// ```
-def log2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn log2 view = map Math.log2 view
+def log2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.log2 view
 
 /// Element-wise base-10 logarithm `Math.log10`.
 ///
@@ -2263,8 +2103,7 @@ fn log2 view = map Math.log2 view
 /// let t = Tensor.of_array [1] [100.0]
 /// Tensor.to_array (Tensor.log10 (Tensor.view t))
 /// ```
-def log10 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn log10 view = map Math.log10 view
+def log10 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.log10 view
 
 /// Element-wise `Math.log1p`.
 ///
@@ -2272,8 +2111,7 @@ fn log10 view = map Math.log10 view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.log1p (Tensor.view t))
 /// ```
-def log1p :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn log1p view = map Math.log1p view
+def log1p :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.log1p view
 
 /// Element-wise normalized sinc `sin(pi * x) / (pi * x)` (`Math.sinc`).
 ///
@@ -2281,8 +2119,7 @@ fn log1p view = map Math.log1p view
 /// let t = Tensor.of_array [2] [0.0, 1.0]
 /// Tensor.to_array (Tensor.sinc (Tensor.view t))
 /// ```
-def sinc :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn sinc view = map Math.sinc view
+def sinc :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.sinc view
 
 /// Converts radians to degrees element-wise (`Math.degrees`).
 ///
@@ -2291,8 +2128,7 @@ fn sinc view = map Math.sinc view
 /// let t = Tensor.of_array [1] [pi]
 /// Tensor.to_array (Tensor.degrees (Tensor.view t))
 /// ```
-def degrees :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn degrees view = map Math.degrees view
+def degrees :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.degrees view
 
 /// Converts degrees to radians element-wise (`Math.radians`).
 ///
@@ -2300,8 +2136,7 @@ fn degrees view = map Math.degrees view
 /// let t = Tensor.of_array [1] [0.0]
 /// Tensor.to_array (Tensor.radians (Tensor.view t))
 /// ```
-def radians :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
-fn radians view = map Math.radians view
+def radians :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map Math.radians view
 
 /// Extracts the real part of every complex element (`Complex.real`).
 ///
@@ -2309,8 +2144,7 @@ fn radians view = map Math.radians view
 /// let t = Tensor.of_array [2] [Complex.of 3.0 4.0, Complex.of 5.0 (-1.0)]
 /// Tensor.to_array (Tensor.real (Tensor.view t))
 /// ```
-def real :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a>
-fn real view = map (\z -> Complex.real (ref z)) view
+def real :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.real (ref z)) view
 
 /// Extracts the imaginary part of every complex element (`Complex.imag`).
 ///
@@ -2318,8 +2152,7 @@ fn real view = map (\z -> Complex.real (ref z)) view
 /// let t = Tensor.of_array [2] [Complex.of 3.0 4.0, Complex.of 5.0 (-1.0)]
 /// Tensor.to_array (Tensor.imag (Tensor.view t))
 /// ```
-def imag :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a>
-fn imag view = map (\z -> Complex.imag (ref z)) view
+def imag :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.imag (ref z)) view
 
 /// Computes the complex conjugate of every element (`Complex.conj`).
 ///
@@ -2328,8 +2161,7 @@ fn imag view = map (\z -> Complex.imag (ref z)) view
 /// let c = Tensor.conj (Tensor.view t)
 /// Tensor.to_array (Tensor.imag (Tensor.view c))
 /// ```
-def conj :: (Float<'a>, Neg<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<Complex<'a>>
-fn conj view = map (\z -> Complex.conj (ref z)) view
+def conj :: (Float<'a>, Neg<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<Complex<'a>> = \view -> map (\z -> Complex.conj (ref z)) view
 
 /// Computes the phase angle in radians of every complex element (`Complex.arg`).
 ///
@@ -2337,8 +2169,7 @@ fn conj view = map (\z -> Complex.conj (ref z)) view
 /// let t = Tensor.of_array [1] [Complex.of 2.0 0.0]
 /// Tensor.to_array (Tensor.angle (Tensor.view t))
 /// ```
-def angle :: (Elementary<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<'a>
-fn angle view = map (\z -> Complex.arg (ref z)) view
+def angle :: (Elementary<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.arg (ref z)) view
 
 /// Tests each element for `NaN` (`Math.is_nan`).
 ///
@@ -2346,8 +2177,7 @@ fn angle view = map (\z -> Complex.arg (ref z)) view
 /// let t = Tensor.of_array [2] [0.0 / 0.0, 1.0]
 /// Tensor.to_array (Tensor.is_nan (Tensor.view t))
 /// ```
-def is_nan :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool>
-fn is_nan view = map Math.is_nan view
+def is_nan :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool> = \view -> map Math.is_nan view
 
 /// Tests each element for `±Inf` (`Math.is_infinite`).
 ///
@@ -2355,8 +2185,7 @@ fn is_nan view = map Math.is_nan view
 /// let t = Tensor.of_array [2] [1.0 / 0.0, 1.0]
 /// Tensor.to_array (Tensor.is_infinite (Tensor.view t))
 /// ```
-def is_infinite :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool>
-fn is_infinite view = map Math.is_infinite view
+def is_infinite :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool> = \view -> map Math.is_infinite view
 
 /// Tests whether each element is finite (`Math.is_finite`).
 ///
@@ -2364,8 +2193,7 @@ fn is_infinite view = map Math.is_infinite view
 /// let t = Tensor.of_array [2] [1.0 / 0.0, 1.0]
 /// Tensor.to_array (Tensor.is_finite (Tensor.view t))
 /// ```
-def is_finite :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool>
-fn is_finite view = map Math.is_finite view
+def is_finite :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool> = \view -> map Math.is_finite view
 
 /// Tests the IEEE 754 sign bit of each element (`Math.signbit`, `true` on `-0.0`).
 ///
@@ -2373,8 +2201,7 @@ fn is_finite view = map Math.is_finite view
 /// let t = Tensor.of_array [2] [-0.0, 0.0]
 /// Tensor.to_array (Tensor.signbit (Tensor.view t))
 /// ```
-def signbit :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool>
-fn signbit view = map Math.signbit view
+def signbit :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<bool> = \view -> map Math.signbit view
 
 /// Replaces `NaN` with `nan_val`, `+Inf` with `posinf_val`, and `-Inf` with `neginf_val`.
 ///
@@ -2382,8 +2209,7 @@ fn signbit view = map Math.signbit view
 /// let t = Tensor.of_array [4] [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 3.0]
 /// Tensor.to_array (Tensor.nan_to_num 0.0 99.0 (-99.0) (Tensor.view t))
 /// ```
-def nan_to_num :: (Float<'a>, Copy<'a>) => own 'a -> own 'a -> own 'a -> ref View<'a> -> Tensor<'a>
-fn nan_to_num nan_val posinf_val neginf_val view =
+def nan_to_num :: (Float<'a>, Copy<'a>) => own 'a -> own 'a -> own 'a -> ref View<'a> -> Tensor<'a> = \nan_val posinf_val neginf_val view ->
     map (\x ->
         if Math.is_nan x then nan_val
         elif Math.is_infinite x then (if Math.signbit x then neginf_val else posinf_val)
@@ -2397,8 +2223,7 @@ fn nan_to_num nan_val posinf_val neginf_val view =
 /// let b = Tensor.of_array [2] [1, 3]
 /// match Tensor.elem_eq (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_eq :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_eq left right = map2 (\x y -> x == y) left right
+def elem_eq :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x == y) left right
 
 /// Element-wise inequality (`left != right`) with broadcasting.
 ///
@@ -2407,8 +2232,7 @@ fn elem_eq left right = map2 (\x y -> x == y) left right
 /// let b = Tensor.of_array [2] [1, 3]
 /// match Tensor.elem_ne (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_ne :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_ne left right = map2 (\x y -> x != y) left right
+def elem_ne :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x != y) left right
 
 /// Element-wise `left < right` with broadcasting.
 ///
@@ -2417,8 +2241,7 @@ fn elem_ne left right = map2 (\x y -> x != y) left right
 /// let b = Tensor.of_array [2] [2, 3]
 /// match Tensor.elem_lt (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_lt :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_lt left right = map2 (\x y -> x < y) left right
+def elem_lt :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x < y) left right
 
 /// Element-wise `left <= right` with broadcasting.
 ///
@@ -2427,8 +2250,7 @@ fn elem_lt left right = map2 (\x y -> x < y) left right
 /// let b = Tensor.of_array [2] [2, 3]
 /// match Tensor.elem_le (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_le :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_le left right = map2 (\x y -> x <= y) left right
+def elem_le :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x <= y) left right
 
 /// Element-wise `left > right` with broadcasting.
 ///
@@ -2437,8 +2259,7 @@ fn elem_le left right = map2 (\x y -> x <= y) left right
 /// let b = Tensor.of_array [2] [2, 3]
 /// match Tensor.elem_gt (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_gt :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_gt left right = map2 (\x y -> x > y) left right
+def elem_gt :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x > y) left right
 
 /// Element-wise `left >= right` with broadcasting.
 ///
@@ -2447,8 +2268,7 @@ fn elem_gt left right = map2 (\x y -> x > y) left right
 /// let b = Tensor.of_array [2] [2, 3]
 /// match Tensor.elem_ge (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-def elem_ge :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn elem_ge left right = map2 (\x y -> x >= y) left right
+def elem_ge :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \left right -> map2 (\x y -> x >= y) left right
 
 /// Mask of elements where `x == threshold`.
 ///
@@ -2456,8 +2276,7 @@ fn elem_ge left right = map2 (\x y -> x >= y) left right
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.eq_scalar 2 (Tensor.view t))
 /// ```
-def eq_scalar :: (Eq<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn eq_scalar threshold view = map (\x -> x == threshold) view
+def eq_scalar :: (Eq<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x == threshold) view
 
 /// Mask of elements where `x != threshold`.
 ///
@@ -2465,8 +2284,7 @@ fn eq_scalar threshold view = map (\x -> x == threshold) view
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.ne_scalar 2 (Tensor.view t))
 /// ```
-def ne_scalar :: (Eq<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn ne_scalar threshold view = map (\x -> x != threshold) view
+def ne_scalar :: (Eq<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x != threshold) view
 
 /// Mask of elements where `x < threshold`.
 ///
@@ -2474,8 +2292,7 @@ fn ne_scalar threshold view = map (\x -> x != threshold) view
 /// let t = Tensor.of_array [2] [1, 3]
 /// Tensor.to_array (Tensor.lt_scalar 2 (Tensor.view t))
 /// ```
-def lt_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn lt_scalar threshold view = map (\x -> x < threshold) view
+def lt_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x < threshold) view
 
 /// Mask of elements where `x <= threshold`.
 ///
@@ -2483,8 +2300,7 @@ fn lt_scalar threshold view = map (\x -> x < threshold) view
 /// let t = Tensor.of_array [2] [2, 3]
 /// Tensor.to_array (Tensor.le_scalar 2 (Tensor.view t))
 /// ```
-def le_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn le_scalar threshold view = map (\x -> x <= threshold) view
+def le_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x <= threshold) view
 
 /// Mask of elements where `x > threshold` (so `t[Tensor.gt_scalar 0 (Tensor.view t)]` keeps positives).
 ///
@@ -2492,8 +2308,7 @@ fn le_scalar threshold view = map (\x -> x <= threshold) view
 /// let t = Tensor.of_array [2] [0, 3]
 /// Tensor.to_array (Tensor.gt_scalar 0 (Tensor.view t))
 /// ```
-def gt_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn gt_scalar threshold view = map (\x -> x > threshold) view
+def gt_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x > threshold) view
 
 /// Mask of elements where `x >= threshold`.
 ///
@@ -2501,11 +2316,9 @@ fn gt_scalar threshold view = map (\x -> x > threshold) view
 /// let t = Tensor.of_array [2] [0, 3]
 /// Tensor.to_array (Tensor.ge_scalar 0 (Tensor.view t))
 /// ```
-def ge_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool>
-fn ge_scalar threshold view = map (\x -> x >= threshold) view
+def ge_scalar :: (Ord<'a>, Copy<'a>) => own 'a -> ref View<'a> -> Tensor<bool> = \threshold view -> map (\x -> x >= threshold) view
 
-private def close_elem :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> own 'a -> own 'a -> bool
-fn close_elem rtol atol equal_nan x y =
+private def close_elem :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> own 'a -> own 'a -> bool = \rtol atol equal_nan x y ->
     if Math.is_nan x || Math.is_nan y then
         equal_nan && Math.is_nan x && Math.is_nan y
     elif Math.is_infinite x || Math.is_infinite y then
@@ -2523,8 +2336,7 @@ fn close_elem rtol atol equal_nan x y =
 /// | Result.Ok m -> Tensor.to_array m
 /// | Result.Error _ -> []
 /// ```
-def isclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error>
-fn isclose rtol atol equal_nan left right =
+def isclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> ref View<'a> -> ref View<'a> -> Result<Tensor<bool>, Error> = \rtol atol equal_nan left right ->
     map2 (\x y -> close_elem rtol atol equal_nan x y) left right
 
 /// Returns `true` when `left` and `right` broadcast and every pair satisfies `isclose`.
@@ -2534,14 +2346,12 @@ fn isclose rtol atol equal_nan left right =
 /// let b = Tensor.of_array [2] [1.0 + 1e-9, 2.0 - 1e-9]
 /// Tensor.allclose 1e-5 1e-8 false (Tensor.view a) (Tensor.view b)
 /// ```
-def allclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> ref View<'a> -> ref View<'a> -> bool
-fn allclose rtol atol equal_nan left right =
+def allclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> ref View<'a> -> ref View<'a> -> bool = \rtol atol equal_nan left right ->
     match isclose rtol atol equal_nan left right with
     | Result.Error _ -> false
     | Result.Ok m -> Array.forall (\b -> b) (ref m.data)
 
-private def rec equal_axis :: Eq<'a> => ref View<'a> -> ref View<'a> -> own i64 -> own i64 -> own i64 -> bool
-fn rec equal_axis left right axis l_off r_off =
+private def rec equal_axis :: Eq<'a> => ref View<'a> -> ref View<'a> -> own i64 -> own i64 -> own i64 -> bool = \left right axis l_off r_off ->
     let rank = left.shape.length
     let dim = left.shape[axis]
     let ls = left.strides[axis]
@@ -2564,8 +2374,7 @@ fn rec equal_axis left right axis l_off r_off =
 /// let b = Tensor.of_array [1, 2] [1, 2]
 /// $"{Tensor.array_equal (Tensor.view a) (Tensor.view a)} {Tensor.array_equal (Tensor.view a) (Tensor.view b)}"
 /// ```
-def array_equal :: Eq<'a> => ref View<'a> -> ref View<'a> -> bool
-fn array_equal left right =
+def array_equal :: Eq<'a> => ref View<'a> -> ref View<'a> -> bool = \left right ->
     if not (same_shape (ref left.shape) (ref right.shape)) then false
     else
         let total = volume (ref left.shape)
@@ -2580,8 +2389,7 @@ fn array_equal left right =
 /// let b = Tensor.of_array [1] [5]
 /// Tensor.array_equiv (Tensor.view a) (Tensor.view b)
 /// ```
-def array_equiv :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> bool
-fn array_equiv left right =
+def array_equiv :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> bool = \left right ->
     match elem_eq left right with
     | Result.Error _ -> false
     | Result.Ok m -> Array.forall (\b -> b) (ref m.data)
@@ -2596,8 +2404,7 @@ fn array_equiv left right =
 /// let ov = Tensor.view out
 /// $"{Tensor.shape ov} {Tensor.as_array out}"
 /// ```
-def outer_with :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Tensor<'c>
-fn outer_with f left right =
+def outer_with :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Tensor<'c> = \f left right ->
     let lr = left.shape.length
     let rr = right.shape.length
     assert (lr + rr <= 64)
@@ -2618,8 +2425,7 @@ fn outer_with f left right =
 /// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
 /// Tensor.to_array (Tensor.accumulate (\acc x -> acc + x) 1 (Tensor.view t))
 /// ```
-def accumulate :: Copy<'a> => own ('a -> 'a -> 'a) -> own i64 -> ref View<'a> -> Tensor<'a>
-fn accumulate f axis view =
+def accumulate :: Copy<'a> => own ('a -> 'a -> 'a) -> own i64 -> ref View<'a> -> Tensor<'a> = \f axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     let out_shape = Array.copy (ref view.shape)
@@ -2649,8 +2455,7 @@ fn accumulate f axis view =
 //        quantiles, histograms, covariance, sorting, selection & 1-D set ops
 // ============================================================================
 
-private def total_cmp :: Ord<'a> => own 'a -> own 'a -> i64
-fn total_cmp left right =
+private def total_cmp :: Ord<'a> => own 'a -> own 'a -> i64 = \left right ->
     let l_nan = !(left == left)
     let r_nan = !(right == right)
     if l_nan && r_nan then 0
@@ -2660,8 +2465,7 @@ fn total_cmp left right =
     elif right < left then 1
     else 0
 
-private def normalize_axes_sorted :: ref [i64] -> own i64 -> [i64]
-fn normalize_axes_sorted axes rank =
+private def normalize_axes_sorted :: ref [i64] -> own i64 -> [i64] = \axes rank ->
     let k = axes.length
     if k == 0 then []
     else
@@ -2671,8 +2475,7 @@ fn normalize_axes_sorted axes rank =
             assert (sorted[i] != sorted[i - 1])
         sorted
 
-private def axis_in_sorted :: ref [i64] -> own i64 -> bool
-fn axis_in_sorted sorted target =
+private def axis_in_sorted :: ref [i64] -> own i64 -> bool = \sorted target ->
     let mut found = false
     for i in 0i64 ..< sorted.length do
         if sorted[i] == target then found = true
@@ -2680,8 +2483,7 @@ fn axis_in_sorted sorted target =
 
 // Multi-axis reduction kernel: gathers each reduced fiber in row-major order of `sorted_axes`
 // without transposing the whole tensor, then invokes `reducer` on that fiber.
-private def reduce_axes_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref [i64] -> own bool -> ref View<'a> -> Tensor<'b>
-fn reduce_axes_core allow_empty reducer raw_axes keepdims view =
+private def reduce_axes_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref [i64] -> own bool -> ref View<'a> -> Tensor<'b> = \allow_empty reducer raw_axes keepdims view ->
     let rank = view.shape.length
     let red_axes = normalize_axes_sorted raw_axes rank
     let red_rank = red_axes.length
@@ -2730,20 +2532,17 @@ fn reduce_axes_core allow_empty reducer raw_axes keepdims view =
             reducer (ref fiber))
         Tensor { shape: out_shape, data: out_data }
 
-private def reduce_axis_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> own i64 -> own bool -> ref View<'a> -> Tensor<'b>
-fn reduce_axis_core allow_empty reducer axis keepdims view =
+private def reduce_axis_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> own i64 -> own bool -> ref View<'a> -> Tensor<'b> = \allow_empty reducer axis keepdims view ->
     let axes = [axis]
     reduce_axes_core allow_empty reducer (ref axes) keepdims view
 
-private def reduce_full_slice :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref View<'a> -> 'b
-fn reduce_full_slice allow_empty reducer view =
+private def reduce_full_slice :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref View<'a> -> 'b = \allow_empty reducer view ->
     let packed = to_tensor view
     if !allow_empty then assert (packed.data.length > 0)
     reducer (ref packed.data)
 
 // Applies `lane_fn` to every 1-D lane along `axis`, allowing the output extent along `axis` to be `new_dim`.
-private def apply_along_axis_1d :: Copy<'a> => own (ref ['a] -> ['b]) -> own i64 -> own i64 -> ref View<'a> -> Tensor<'b>
-fn apply_along_axis_1d lane_fn new_dim axis view =
+private def apply_along_axis_1d :: Copy<'a> => own (ref ['a] -> ['b]) -> own i64 -> own i64 -> ref View<'a> -> Tensor<'b> = \lane_fn new_dim axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     assert (new_dim >= 0)

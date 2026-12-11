@@ -6,8 +6,7 @@
 /// Debug.print scores  // standard error: [90, 72, 85]
 /// IO.writeln (Array.sum scores)
 /// ```
-def print :: Display<'a> => ref 'a -> unit
-fn print value = Debug.__print_string (Display.display value)
+def print :: Display<'a> => ref 'a -> unit = \value -> Debug.__print_string (Display.display value)
 
 /// Writes `value` as `print` does and returns it, so it can be watched in the middle of an expression.
 ///
@@ -15,5 +14,4 @@ fn print value = Debug.__print_string (Display.display value)
 /// let answer = Debug.trace (6 * 7)  // standard error: 42
 /// answer + 1
 /// ```
-def trace :: Display<'a> => own 'a -> 'a
-fn trace value = { Debug.print (ref value); value }
+def trace :: Display<'a> => own 'a -> 'a = \value -> { Debug.print (ref value); value }

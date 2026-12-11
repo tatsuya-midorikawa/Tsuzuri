@@ -4,14 +4,12 @@
 record BigInt { negative: bool, limbs: [i64] }
 
 /// The bigint with `negative` and the magnitude `limbs`, without high zero digits.
-private def make :: own bool -> own [i64] -> BigInt
-fn make negative limbs =
+private def make :: own bool -> own [i64] -> BigInt = \negative limbs ->
     let digits = trim limbs
     BigInt { negative: negative && digits.length > 0, limbs: digits }
 
 /// Drops the high zero digits of a magnitude.
-private def trim :: own [i64] -> [i64]
-fn trim digits =
+private def trim :: own [i64] -> [i64] = \digits ->
     let mut length = digits.length
     while length > 0 && digits[length - 1] == 0 do length = length - 1
     if length == digits.length then digits else Array.sub 0 length (ref digits)
@@ -21,8 +19,7 @@ fn trim digits =
 /// ```tsuzuri run=9223372036854775808
 /// BigInt.of_i64 9223372036854775807i64 + BigInt.of_i64 1i64
 /// ```
-def of_i64 :: own i64 -> BigInt
-fn of_i64 value =
+def of_i64 :: own i64 -> BigInt = \value ->
     let mut digits = Vec.empty()
     let mut rest = value
     while rest != 0 do
@@ -40,8 +37,7 @@ fn of_i64 value =
 /// let huge = if Maybe.is_some (BigInt.to_i64 9223372036854775808I) then "some" else "none"
 /// $"{small} {huge}"
 /// ```
-def to_i64 :: ref BigInt -> Maybe<i64>
-fn to_i64 value =
+def to_i64 :: ref BigInt -> Maybe<i64> = \value ->
     if value.limbs.length > 3 then Maybe.None else
         let mut total = 0i128
         let mut index = value.limbs.length
@@ -59,8 +55,7 @@ fn to_i64 value =
 /// let invalid = BigInt.of_string "12a" |> Maybe.default_value 0I
 /// $"{parsed} {invalid}"
 /// ```
-def of_string :: ref string -> Maybe<BigInt>
-fn of_string text =
+def of_string :: ref string -> Maybe<BigInt> = \text ->
     let characters = String.chars text
     let negative = characters.length > 0 && characters[0] == '-'
     let start = if negative then 1 else 0
@@ -82,8 +77,7 @@ fn of_string text =
         if valid then Maybe.Some (make negative (Vec.to_array digits)) else Maybe.None
 
 /// -1, 0, or 1 as the magnitude `left` is below, equal to, or above `right`.
-private def compare_limbs :: ref [i64] -> ref [i64] -> i64
-fn compare_limbs left right =
+private def compare_limbs :: ref [i64] -> ref [i64] -> i64 = \left right ->
     if left.length != right.length then (if left.length < right.length then -1 else 1) else
         let mut index = left.length
         let mut order = 0
@@ -92,8 +86,7 @@ fn compare_limbs left right =
             if left[index] != right[index] then order = if left[index] < right[index] then -1 else 1
         order
 
-private def add_limbs :: ref [i64] -> ref [i64] -> [i64]
-fn add_limbs left right =
+private def add_limbs :: ref [i64] -> ref [i64] -> [i64] = \left right ->
     let length = if left.length > right.length then left.length else right.length
     let mut out = new [i64](length + 1, \_index -> 0)
     let mut carry = 0
@@ -108,8 +101,7 @@ fn add_limbs left right =
     Array.__set length carry out
 
 /// `left - right` for magnitudes with `left >= right`.
-private def sub_limbs :: ref [i64] -> ref [i64] -> [i64]
-fn sub_limbs left right =
+private def sub_limbs :: ref [i64] -> ref [i64] -> [i64] = \left right ->
     let mut out = new [i64](left.length, \_index -> 0)
     let mut borrow = 0
     let mut index = 0
@@ -121,8 +113,7 @@ fn sub_limbs left right =
         index = index + 1
     out
 
-private def mul_limbs :: ref [i64] -> ref [i64] -> [i64]
-fn mul_limbs left right =
+private def mul_limbs :: ref [i64] -> ref [i64] -> [i64] = \left right ->
     let mut out = new [i64](left.length + right.length, \_index -> 0)
     let mut i = 0
     while i < left.length do
@@ -138,8 +129,7 @@ fn mul_limbs left right =
     out
 
 /// The magnitude `digits * factor` for `0 <= factor < 10^9`.
-private def scale_limbs :: ref [i64] -> own i64 -> [i64]
-fn scale_limbs digits factor =
+private def scale_limbs :: ref [i64] -> own i64 -> [i64] = \digits factor ->
     let mut out = new [i64](digits.length + 1, \_index -> 0)
     let mut carry = 0
     let mut index = 0
@@ -151,8 +141,7 @@ fn scale_limbs digits factor =
     trim (Array.__set digits.length carry out)
 
 /// The quotient and remainder of magnitudes, by long division with a nonzero divisor.
-private def divide_limbs :: ref [i64] -> ref [i64] -> ([i64] * [i64])
-fn divide_limbs left right =
+private def divide_limbs :: ref [i64] -> ref [i64] -> ([i64] * [i64]) = \left right ->
     let mut quotient = new [i64](left.length, \_index -> 0)
     let mut remainder: [i64] = []
     let mut index = left.length
@@ -177,25 +166,21 @@ fn divide_limbs left right =
         quotient = Array.__set index low quotient
     (trim quotient, remainder)
 
-private def add_values :: ref BigInt -> ref BigInt -> BigInt
-fn add_values left right =
+private def add_values :: ref BigInt -> ref BigInt -> BigInt = \left right ->
     if left.negative == right.negative then make left.negative (add_limbs (ref left.limbs) (ref right.limbs)) else
         if compare_limbs (ref left.limbs) (ref right.limbs) >= 0 then make left.negative (sub_limbs (ref left.limbs) (ref right.limbs))
         else make right.negative (sub_limbs (ref right.limbs) (ref left.limbs))
 
-private def sub_values :: ref BigInt -> ref BigInt -> BigInt
-fn sub_values left right =
+private def sub_values :: ref BigInt -> ref BigInt -> BigInt = \left right ->
     let right_neg = !right.negative && right.limbs.length > 0
     if left.negative == right_neg then make left.negative (add_limbs (ref left.limbs) (ref right.limbs)) else
         if compare_limbs (ref left.limbs) (ref right.limbs) >= 0 then make left.negative (sub_limbs (ref left.limbs) (ref right.limbs))
         else make right_neg (sub_limbs (ref right.limbs) (ref left.limbs))
 
-private def negate :: ref BigInt -> BigInt
-fn negate value = BigInt { negative: !value.negative && value.limbs.length > 0, limbs: Array.copy (ref value.limbs) }
+private def negate :: ref BigInt -> BigInt = \value -> BigInt { negative: !value.negative && value.limbs.length > 0, limbs: Array.copy (ref value.limbs) }
 
 /// The truncated quotient and the remainder, whose sign is the dividend's.
-private def divide :: ref BigInt -> ref BigInt -> (BigInt * BigInt)
-fn divide left right =
+private def divide :: ref BigInt -> ref BigInt -> (BigInt * BigInt) = \left right ->
     assert (right.limbs.length > 0)
     match divide_limbs (ref left.limbs) (ref right.limbs) with
     | (quotient, remainder) -> (make (left.negative != right.negative) quotient, make left.negative remainder)
@@ -205,15 +190,13 @@ fn divide left right =
 /// ```tsuzuri run=-1%200%201
 /// $"{BigInt.compare 1I 2I} {BigInt.compare 2I 2I} {BigInt.compare 2I (-10I)}"
 /// ```
-def compare :: ref BigInt -> ref BigInt -> i64
-fn compare left right =
+def compare :: ref BigInt -> ref BigInt -> i64 = \left right ->
     if left.negative != right.negative then (if left.negative then -1 else 1) else
         let order = compare_limbs (ref left.limbs) (ref right.limbs)
         if left.negative then 0 - order else order
 
 /// `base ** exponent` for an exponent below 10^18; a negative exponent traps.
-private def power :: ref BigInt -> ref BigInt -> BigInt
-fn power base exponent =
+private def power :: ref BigInt -> ref BigInt -> BigInt = \base exponent ->
     assert (!exponent.negative && exponent.limbs.length <= 2)
     let mut count = 0
     let mut index = exponent.limbs.length

@@ -4,16 +4,14 @@
 // element, so a tensor equals the same number of scalar draws and two halves equal one whole.
 
 // The number of elements of a shape; a negative extent and a product above the range of `i64` trap.
-private pure def volume :: ref [i64] -> i64
-fn volume shape =
+private pure def volume :: ref [i64] -> i64 = \shape ->
     let mut total = 1
     for axis in 0 ..< shape.length do
         assert (shape[axis] >= 0)
         total = Maybe.get (Int.checked_mul total shape[axis])
     total
 
-private pure def fill :: Default<'a> => pure (Random.Pcg64 -> ('a * Random.Pcg64)) -> own [i64] -> own Random.Pcg64 -> (Tensor<'a> * Random.Pcg64)
-fn fill draw shape generator =
+private pure def fill :: Default<'a> => pure (Random.Pcg64 -> ('a * Random.Pcg64)) -> own [i64] -> own Random.Pcg64 -> (Tensor<'a> * Random.Pcg64) = \draw shape generator ->
     let count = volume (ref shape)
     let mut data: ['a] = Array.zero_create count
     let mut state = generator
@@ -30,8 +28,7 @@ fn fill draw shape generator =
 /// let v = Tensor.view (ref t)
 /// $"{Tensor.shape (ref v)} {Tensor.fold (\ok x -> ok && x >= -1.0 && x < 1.0) true (ref v)}"
 /// ```
-pure def uniform :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn uniform low high shape generator =
+pure def uniform :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \low high shape generator ->
     assert (low < high && Math.is_finite (high - low))
     fill (\state -> Random.pcg64_uniform low high state) shape generator
 
@@ -42,8 +39,7 @@ fn uniform low high shape generator =
 /// let v = Tensor.view (ref samples)
 /// Array.copy (Tensor.shape (ref v))
 /// ```
-pure def standard_normal :: own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn standard_normal shape generator = fill (\state -> Random.pcg64_standard_normal state) shape generator
+pure def standard_normal :: own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \shape generator -> fill (\state -> Random.pcg64_standard_normal state) shape generator
 
 /// Normal numbers with mean `loc` and standard deviation `scale` (`Random.pcg64_normal`). A negative, NaN or infinite
 /// `scale`, and a `loc` that is not finite, trap.
@@ -52,8 +48,7 @@ fn standard_normal shape generator = fill (\state -> Random.pcg64_standard_norma
 /// let (t, _) = RandomTensor.normal 5.0 0.0 [3] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def normal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn normal loc scale shape generator =
+pure def normal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \loc scale shape generator ->
     assert (Math.is_finite loc && scale >= 0.0 && Math.is_finite scale)
     fill (\state -> Random.pcg64_normal loc scale state) shape generator
 
@@ -63,8 +58,7 @@ fn normal loc scale shape generator =
 /// let (t, _) = RandomTensor.integers 0 6 [4, 4] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x >= 0 && x < 6) true (Tensor.view t)
 /// ```
-pure def integers :: own i64 -> own i64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64)
-fn integers low high shape generator =
+pure def integers :: own i64 -> own i64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \low high shape generator ->
     assert (low < high)
     fill (\state -> Random.pcg64_next_i64_range low high state) shape generator
 
@@ -74,8 +68,7 @@ fn integers low high shape generator =
 /// let (t, _) = RandomTensor.exponential 2.0 [8] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x >= 0.0) true (Tensor.view t)
 /// ```
-pure def exponential :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn exponential scale shape generator =
+pure def exponential :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \scale shape generator ->
     assert (scale >= 0.0 && Math.is_finite scale)
     fill (\state -> Random.pcg64_exponential scale state) shape generator
 
@@ -86,8 +79,7 @@ fn exponential scale shape generator =
 /// let (t, _) = RandomTensor.gamma 2.5 1.5 [8] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
-pure def gamma :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn gamma k scale shape generator =
+pure def gamma :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \k scale shape generator ->
     assert (k > 0.0 && Math.is_finite k && scale >= 0.0 && Math.is_finite scale)
     fill (\state -> Random.pcg64_gamma k scale state) shape generator
 
@@ -98,8 +90,7 @@ fn gamma k scale shape generator =
 /// let (t, _) = RandomTensor.beta 2.0 5.0 [8] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x >= 0.0 && x <= 1.0) true (Tensor.view t)
 /// ```
-pure def beta :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn beta a b shape generator =
+pure def beta :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \a b shape generator ->
     assert (a > 0.0 && Math.is_finite a && b > 0.0 && Math.is_finite b)
     fill (\state -> Random.pcg64_beta a b state) shape generator
 
@@ -109,8 +100,7 @@ fn beta a b shape generator =
 /// let (t, _) = RandomTensor.chisquare 3.0 [8] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
-pure def chisquare :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn chisquare df shape generator =
+pure def chisquare :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \df shape generator ->
     assert (df > 0.0 && Math.is_finite df)
     fill (\state -> Random.pcg64_chisquare df state) shape generator
 
@@ -121,8 +111,7 @@ fn chisquare df shape generator =
 /// let (t, _) = RandomTensor.laplace (-3.0) 0.0 [2] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def laplace :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn laplace loc scale shape generator =
+pure def laplace :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \loc scale shape generator ->
     assert (Math.is_finite loc && scale >= 0.0 && Math.is_finite scale)
     fill (\state -> Random.pcg64_laplace loc scale state) shape generator
 
@@ -133,8 +122,7 @@ fn laplace loc scale shape generator =
 /// let (t, _) = RandomTensor.lognormal 0.0 0.0 [2] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def lognormal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn lognormal mean sigma shape generator =
+pure def lognormal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \mean sigma shape generator ->
     assert (Math.is_finite mean && sigma >= 0.0 && Math.is_finite sigma)
     fill (\state -> Random.pcg64_lognormal mean sigma state) shape generator
 
@@ -145,8 +133,7 @@ fn lognormal mean sigma shape generator =
 /// let (t, _) = RandomTensor.standard_t 5.0 [2, 2] (Random.pcg64 42i64u)
 /// Tensor.count (Tensor.view t)
 /// ```
-pure def standard_t :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn standard_t df shape generator =
+pure def standard_t :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \df shape generator ->
     assert (df > 0.0 && Math.is_finite df)
     fill (\state -> Random.pcg64_standard_t df state) shape generator
 
@@ -157,8 +144,7 @@ fn standard_t df shape generator =
 /// let (t, _) = RandomTensor.f_dist 4.0 12.0 [8] (Random.pcg64 42i64u)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
-pure def f_dist :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn f_dist dfnum dfden shape generator =
+pure def f_dist :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \dfnum dfden shape generator ->
     assert (dfnum > 0.0 && Math.is_finite dfnum && dfden > 0.0 && Math.is_finite dfden)
     fill (\state -> Random.pcg64_f_dist dfnum dfden state) shape generator
 
@@ -168,8 +154,7 @@ fn f_dist dfnum dfden shape generator =
 /// let (t, _) = RandomTensor.bernoulli 1.0 [3] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def bernoulli :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<bool> * Random.Pcg64)
-fn bernoulli p shape generator =
+pure def bernoulli :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<bool> * Random.Pcg64) = \p shape generator ->
     assert (p >= 0.0 && p <= 1.0)
     fill (\state -> Random.pcg64_bernoulli p state) shape generator
 
@@ -180,8 +165,7 @@ fn bernoulli p shape generator =
 /// let (t, _) = RandomTensor.binomial 20 1.0 [2] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def binomial :: own i64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64)
-fn binomial n p shape generator =
+pure def binomial :: own i64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \n p shape generator ->
     assert (n >= 0 && p >= 0.0 && p <= 1.0)
     fill (\state -> Random.pcg64_binomial n p state) shape generator
 
@@ -192,8 +176,7 @@ fn binomial n p shape generator =
 /// let (t, _) = RandomTensor.poisson 0.0 [2] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def poisson :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64)
-fn poisson lam shape generator =
+pure def poisson :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \lam shape generator ->
     assert (lam >= 0.0 && lam <= 9.223372006484771e18)
     fill (\state -> Random.pcg64_poisson lam state) shape generator
 
@@ -203,8 +186,7 @@ fn poisson lam shape generator =
 /// let (t, _) = RandomTensor.geometric 1.0 [2] (Random.pcg64 42i64u)
 /// Tensor.to_array t
 /// ```
-pure def geometric :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64)
-fn geometric p shape generator =
+pure def geometric :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \p shape generator ->
     assert (p > 0.0 && p <= 1.0)
     fill (\state -> Random.pcg64_geometric p state) shape generator
 
@@ -220,8 +202,7 @@ fn geometric p shape generator =
 /// let first_row = v[[0, 0]] + v[[0, 1]] + v[[0, 2]]
 /// $"{Tensor.shape (ref v)} {Math.abs (first_row - 1.0) < 1e-12}"
 /// ```
-pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64)
-fn dirichlet alpha shape generator =
+pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \alpha shape generator ->
     assert (Tensor.rank alpha == 1)
     let parameters = Tensor.to_array (Tensor.to_tensor alpha)
     let k = parameters.length
@@ -276,8 +257,7 @@ fn dirichlet alpha shape generator =
 ///     Array.copy (Tensor.shape (ref v))
 /// | Result.Error _ -> []
 /// ```
-pure def multivariate_normal :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> Result<(Tensor<f64> * Random.Pcg64), Linalg.Error>
-fn multivariate_normal mean cov shape generator =
+pure def multivariate_normal :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> Result<(Tensor<f64> * Random.Pcg64), Linalg.Error> = \mean cov shape generator ->
     let mean_shape = Tensor.shape mean
     let cov_shape = Tensor.shape cov
     if mean_shape.length != 1 || cov_shape.length != 2 || cov_shape[0] != mean_shape[0] || cov_shape[1] != mean_shape[0] then
@@ -308,8 +288,7 @@ fn multivariate_normal mean cov shape generator =
             Result.Ok (Tensor.of_array (Vec.to_array out_shape) data, state)
 
 // A random order of `0 ..< count`: element i is swapped with one of the elements from i on (Fisher and Yates).
-private pure def shuffled_indices :: own i64 -> own Random.Pcg64 -> ([i64] * Random.Pcg64)
-fn shuffled_indices count generator =
+private pure def shuffled_indices :: own i64 -> own Random.Pcg64 -> ([i64] * Random.Pcg64) = \count generator ->
     let mut order = Array.init count (\index -> index)
     let mut state = generator
     for index in 0 ..< (count - 1) do
@@ -324,15 +303,13 @@ fn shuffled_indices count generator =
 /// let (order, _) = RandomTensor.permutation 5 (Random.pcg64 42i64u)
 /// Array.sort (Tensor.to_array order)
 /// ```
-pure def permutation :: own i64 -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64)
-fn permutation count generator =
+pure def permutation :: own i64 -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \count generator ->
     assert (count >= 0)
     let (order, next) = shuffled_indices count generator
     (Tensor.of_array [count] order, next)
 
 // A copy of the window with its slices along `axis` in a random order.
-private def reordered_copy :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref Tensor.Mut<'a> -> (Tensor<'a> * Random.Pcg64)
-fn reordered_copy axis generator window =
+private def reordered_copy :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref Tensor.Mut<'a> -> (Tensor<'a> * Random.Pcg64) = \axis generator window ->
     let before = Tensor.freeze window
     let extents = Tensor.shape (ref before)
     let count = extents[Tensor.normalize_axis axis extents.length]
@@ -351,8 +328,7 @@ fn reordered_copy axis generator window =
 /// let _next = RandomTensor.shuffle_axis 0 (Random.pcg64 42i64u) (ref mut rows)
 /// $"{data}"
 /// ```
-def shuffle_axis :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref mut Tensor.Mut<'a> -> Random.Pcg64
-fn shuffle_axis axis generator target =
+def shuffle_axis :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref mut Tensor.Mut<'a> -> Random.Pcg64 = \axis generator target ->
     let (reordered, next) = reordered_copy axis generator target
     Tensor.copy_from (Tensor.view reordered) target
     next
@@ -371,8 +347,7 @@ fn shuffle_axis axis generator target =
 /// let (picked, _) = RandomTensor.choice_weighted 3 true (Tensor.view weights) (Random.pcg64 42i64u) (Tensor.view values)
 /// Tensor.to_array picked
 /// ```
-pure def choice_weighted :: Copy<'a> => own i64 -> own bool -> ref Tensor.View<f64> -> own Random.Pcg64 -> ref Tensor.View<'a> -> (Tensor<'a> * Random.Pcg64)
-fn choice_weighted count replace weights generator source =
+pure def choice_weighted :: Copy<'a> => own i64 -> own bool -> ref Tensor.View<f64> -> own Random.Pcg64 -> ref Tensor.View<'a> -> (Tensor<'a> * Random.Pcg64) = \count replace weights generator source ->
     assert (count >= 0 && Tensor.rank source >= 1 && Tensor.rank weights == 1)
     let odds = Tensor.to_array (Tensor.to_tensor weights)
     let extent = (Tensor.shape source)[0]

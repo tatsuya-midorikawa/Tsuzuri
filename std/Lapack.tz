@@ -29,7 +29,7 @@ instance Display<Error> {
 }
 
 // The largest dimension and workspace of the 32-bit integer interface.
-private const Limit: i64 = 2147483647
+private const LIMIT: i64 = 2147483647
 
 // The Fortran symbols of LAPACK (every argument by address, column-major matrices). A character argument is
 // one byte, and its hidden length follows the last argument, as gfortran passes it; a library that does not
@@ -65,35 +65,31 @@ private extern "dgesdd_" def dgesdd :: ref [ubyte] -> ref mut i32 -> ref mut i32
 private extern "dsyevd_" def dsyevd :: ref [ubyte] -> ref [ubyte] -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [f64..] -> ref mut [f64..] -> ref mut i32 -> ref mut [i32..] -> ref mut i32 -> ref mut i32 -> i64 -> i64 -> unit
 
 // The first extent above the interface limit, or 0.
-private def too_large :: ref [i64] -> i64
-fn too_large shape =
+private def too_large :: ref [i64] -> i64 = \shape ->
     let mut large = 0
     for extent in shape do
-        if extent > Limit && large == 0 then large = extent
+        if extent > LIMIT && large == 0 then large = extent
     large
 
 // The smallest workspace that a routine documents, `square * k * k + linear * k + rest`, or the error for one
 // above the interface limit. The sum is formed in 128 bits, so no extent overflows it, and the reported value
 // stops at the largest `i64`. A routine asks this before it copies its operand: a window of zero strides can
 // name far more elements than its buffer holds.
-private def workspace :: own i64 -> own i64 -> own i64 -> own i64 -> Result<i64, Error>
-fn workspace square linear rest k =
+private def workspace :: own i64 -> own i64 -> own i64 -> own i64 -> Result<i64, Error> = \square linear rest k ->
     let wide = (square as i128) * (k as i128) * (k as i128) + (linear as i128) * (k as i128) + (rest as i128)
-    if wide <= (Limit as i128) then Result.Ok (wide as i64)
+    if wide <= (LIMIT as i128) then Result.Ok (wide as i64)
     elif wide > 9223372036854775807i128 then Result.Error (Error.DimensionTooLarge 9223372036854775807)
     else Result.Error (Error.DimensionTooLarge (wide as i64))
 
 // What a routine reported: 0 is success, a negative value names the argument that the library refused.
-private def status :: own i32 -> own Error -> Result<unit, Error>
-fn status info failure =
+private def status :: own i32 -> own Error -> Result<unit, Error> = \info failure ->
     if info == 0i32 then Result.Ok ()
     elif info < 0i32 then Result.Error (Error.IllegalArgument (0 - (info as i64)))
     else Result.Error failure
 
 // The transpose of a packed row-major `rows` x `cols` matrix, as a packed row-major `cols` x `rows` matrix:
 // the conversion between the row-major order of a tensor and the column-major order of LAPACK.
-private def flip :: own i64 -> own i64 -> own [f64] -> [f64]
-fn flip rows cols values =
+private def flip :: own i64 -> own i64 -> own [f64] -> [f64] = \rows cols values ->
     let packed = Tensor.of_array [rows, cols] values
     let window = Tensor.view (ref packed)
     let turned = Tensor.transpose (ref window)
@@ -120,8 +116,7 @@ fn flip rows cols values =
 /// | Result.Ok x -> Tensor.to_array x
 /// | Result.Error _ -> []
 /// ```
-def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
-fn solve coefficients rhs =
+def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error> = \coefficients rhs ->
     let shape = Tensor.shape coefficients
     let rhs_shape = Tensor.shape rhs
     if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
@@ -162,8 +157,7 @@ fn solve coefficients rhs =
 /// | Result.Ok l -> Tensor.to_array l
 /// | Result.Error _ -> []
 /// ```
-def cholesky :: ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
-fn cholesky view =
+def cholesky :: ref Tensor.View<f64> -> Result<Tensor<f64>, Error> = \view ->
     let shape = Tensor.shape view
     if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
     elif shape[0] != shape[1] then Result.Error (Error.NotSquare (Array.copy shape))
@@ -188,8 +182,7 @@ fn cholesky view =
 
 // The divide-and-conquer SVD of an `[m, n]` matrix: `full` gives `U [m, m]` and `Vt [n, n]`, otherwise
 // `U [m, k]` and `Vt [k, n]` with `k = min m n`.
-private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
-fn decompose full view =
+private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error> = \full view ->
     let shape = Tensor.shape view
     if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
     elif too_large shape != 0 then Result.Error (Error.DimensionTooLarge (too_large shape))
@@ -235,7 +228,7 @@ fn decompose full view =
                     // (the conversion of a floating-point number saturates).
                     let wanted = query[0] as i64
                     let size = if wanted > least then wanted else least
-                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    if size > LIMIT then Result.Error (Error.DimensionTooLarge size)
                     else
                         let mut work = new [f64](size, \_ -> 0.0)
                         let mut lwork = size as i32
@@ -257,8 +250,7 @@ fn decompose full view =
 /// | Result.Ok (_, s, _) -> Tensor.to_array s
 /// | Result.Error _ -> []
 /// ```
-def svd :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
-fn svd view = decompose false view
+def svd :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error> = \view -> decompose false view
 
 /// Full singular value decomposition by `dgesdd`: as `Lapack.svd`, with the square orthogonal factors
 /// `U [m, m]` and `Vt [n, n]`.
@@ -272,8 +264,7 @@ fn svd view = decompose false view
 ///     $"{Tensor.to_array s} {Tensor.shape (ref window)}"
 /// | Result.Error _ -> ""
 /// ```
-def svd_full :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
-fn svd_full view = decompose true view
+def svd_full :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error> = \view -> decompose true view
 
 /// Eigenvalues and eigenvectors of a symmetric `f64` matrix by the divide-and-conquer `dsyevd`: returns
 /// `(W, V)` with the eigenvalues `W [n]` in ascending order and the orthonormal eigenvectors in the columns
@@ -288,8 +279,7 @@ fn svd_full view = decompose true view
 /// | Result.Ok (w, _) -> Tensor.to_array w
 /// | Result.Error _ -> []
 /// ```
-def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error>
-fn eigh view =
+def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error> = \view ->
     let shape = Tensor.shape view
     if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
     elif shape[0] != shape[1] then Result.Error (Error.NotSquare (Array.copy shape))
@@ -326,7 +316,7 @@ fn eigh view =
                     let least_pivots = 3 + 5 * n
                     let wanted_pivots = pivot_query[0] as i64
                     let pivot_size = if wanted_pivots > least_pivots then wanted_pivots else least_pivots
-                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    if size > LIMIT then Result.Error (Error.DimensionTooLarge size)
                     else
                         let mut work = new [f64](size, \_ -> 0.0)
                         let mut lwork = size as i32

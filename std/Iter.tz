@@ -497,32 +497,28 @@ instance (Iterator<'first, 'a>, Iterator<'it, 'b>) => Iterator<Zip<'first, 'it>,
 /// let values: [i64] = Iter.to_array (Iter.empty())
 /// values
 /// ```
-def empty :: EmptyIter<'a>
-fn empty = EmptyIter { done: true }
+def empty :: EmptyIter<'a> = EmptyIter { done: true }
 
 /// A stack-value iterator yielding the single `Copy` element `value`.
 ///
 /// ```tsuzuri run=[42]
 /// Iter.to_array (Iter.once 42)
 /// ```
-def once :: Copy<'a> => own 'a -> OnceIter<'a>
-fn once value = OnceIter { value, done: false }
+def once :: Copy<'a> => own 'a -> OnceIter<'a> = \value -> OnceIter { value, done: false }
 
 /// A stack-value iterator yielding `value` `count` times (0 times when `count <= 0`).
 ///
 /// ```tsuzuri run=[7,%207,%207]
 /// Iter.to_array (Iter.repeat_n 3 7)
 /// ```
-def repeat_n :: Copy<'a> => own i64 -> own 'a -> RepeatN<'a>
-fn repeat_n count value = RepeatN { remaining: if count > 0 then count else 0, value }
+def repeat_n :: Copy<'a> => own i64 -> own 'a -> RepeatN<'a> = \count value -> RepeatN { remaining: if count > 0 then count else 0, value }
 
 /// A stack-value iterator over the half-open `i64` range `[start, finish)`.
 ///
 /// ```tsuzuri run=[2,%203,%204]
 /// Iter.to_array (Iter.range 2 5)
 /// ```
-pure def range :: own i64 -> own i64 -> RangeIter
-fn range start finish = RangeIter { current: start, finish }
+pure def range :: own i64 -> own i64 -> RangeIter = \start finish -> RangeIter { current: start, finish }
 
 /// A zero-allocation iterator borrowing each element of `items` in order.
 ///
@@ -532,8 +528,7 @@ fn range start finish = RangeIter { current: start, finish }
 /// for x in Iter.slice (ref xs) do total += deref x
 /// total
 /// ```
-def slice { r } :: ref { r } ['a] -> SliceIter<'a> { r }
-fn slice items = SliceIter { items, index: 0 }
+def slice { r } :: ref { r } ['a] -> SliceIter<'a> { r } = \items -> SliceIter { items, index: 0 }
 
 /// A zero-allocation iterator popping owned elements from the back of `values` via `Vec.pop_mut`.
 ///
@@ -543,8 +538,7 @@ fn slice items = SliceIter { items, index: 0 }
 /// for s in Iter.drain_back (ref mut v) do out = out + s
 /// out
 /// ```
-def drain_back { r } :: ref mut { r } Vec<'a> -> DrainBack<'a> { r }
-fn drain_back values = DrainBack { values }
+def drain_back { r } :: ref mut { r } Vec<'a> -> DrainBack<'a> { r } = \values -> DrainBack { values }
 
 /// A stack-value iterator that mutates `state` in place on each step via `step`.
 ///
@@ -552,8 +546,7 @@ fn drain_back values = DrainBack { values }
 /// let it = Iter.unfold (\s -> if deref s > 8 then Maybe.None else { let v = deref s; deref s = v * 2; Maybe.Some v }) 1
 /// Iter.to_array it
 /// ```
-def unfold :: own (ref mut 'state -> Maybe<'a>) -> own 'state -> Unfold<'state, 'a>
-fn unfold step state = Unfold { state, step }
+def unfold :: own (ref mut 'state -> Maybe<'a>) -> own 'state -> Unfold<'state, 'a> = \step state -> Unfold { state, step }
 
 /// A zero-copy iterator over the lines of `bytes` (`\n` or `\r\n`), excluding line terminators and ignoring a final trailing newline.
 ///
@@ -565,8 +558,7 @@ fn unfold step state = Unfold { state, step }
 ///     acc = if acc.length == 0 then s else acc + u8"|" + s
 /// acc
 /// ```
-pure def lines_bytes { r } :: ref { r } [ubyte] -> ByteLines { r }
-fn lines_bytes bytes = ByteLines { bytes, pos: 0, done: bytes.length == 0 }
+pure def lines_bytes { r } :: ref { r } [ubyte] -> ByteLines { r } = \bytes -> ByteLines { bytes, pos: 0, done: bytes.length == 0 }
 
 /// A zero-copy iterator over the sub-slices of `bytes` separated by `sep`.
 ///
@@ -574,8 +566,7 @@ fn lines_bytes bytes = ByteLines { bytes, pos: 0, done: bytes.length == 0 }
 /// let raw = "a,b,"B
 /// Iter.count (Iter.split_byte ','B (ref raw))
 /// ```
-pure def split_byte { r } :: own ubyte -> ref { r } [ubyte] -> ByteSplitByte { r }
-fn split_byte sep bytes = ByteSplitByte { bytes, sep, pos: 0, done: false }
+pure def split_byte { r } :: own ubyte -> ref { r } [ubyte] -> ByteSplitByte { r } = \sep bytes -> ByteSplitByte { bytes, sep, pos: 0, done: false }
 
 /// A zero-copy iterator over the sub-slices of `bytes` separated by the byte slice `sep`.
 ///
@@ -588,8 +579,7 @@ fn split_byte sep bytes = ByteSplitByte { bytes, sep, pos: 0, done: false }
 ///     acc = if acc.length == 0 then s else acc + u8"|" + s
 /// acc
 /// ```
-pure def split_bytes { r } :: ref { r } [ubyte] -> ref { r } [ubyte] -> ByteSplit { r }
-fn split_bytes sep bytes = ByteSplit { sep, bytes, pos: 0, done: sep.length == 0 && bytes.length == 0 }
+pure def split_bytes { r } :: ref { r } [ubyte] -> ref { r } [ubyte] -> ByteSplit { r } = \sep bytes -> ByteSplit { sep, bytes, pos: 0, done: sep.length == 0 && bytes.length == 0 }
 
 /// A zero-copy iterator over the UTF-8 byte slices of each line in `text` (`\n` or `\r\n`).
 ///
@@ -597,8 +587,7 @@ fn split_bytes sep bytes = ByteSplit { sep, bytes, pos: 0, done: sep.length == 0
 /// let text = u8"first\r\nsecond\n"
 /// Iter.count (Iter.lines_utf8 (ref text))
 /// ```
-pure def lines_utf8 { r } :: ref { r } utf8string -> ByteLines { r }
-fn lines_utf8 text =
+pure def lines_utf8 { r } :: ref { r } utf8string -> ByteLines { r } = \text ->
     let bytes = Utf8String.as_bytes text
     ByteLines { bytes, pos: 0, done: bytes.length == 0 }
 
@@ -609,8 +598,7 @@ fn lines_utf8 text =
 /// let text = u8"std::Iter::next"
 /// Iter.count (Iter.split_utf8 (ref sep) (ref text))
 /// ```
-pure def split_utf8 { r } :: ref { r } utf8string -> ref { r } utf8string -> Utf8Split { r }
-fn split_utf8 sep text = Utf8Split { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
+pure def split_utf8 { r } :: ref { r } utf8string -> ref { r } utf8string -> Utf8Split { r } = \sep text -> Utf8Split { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
 
 /// A zero-allocation iterator over the Unicode scalars (`utf8char`) of `text`.
 ///
@@ -618,8 +606,7 @@ fn split_utf8 sep text = Utf8Split { sep, text, pos: 0, done: sep.length == 0 &&
 /// let text = u8"héllo"
 /// Iter.count (Iter.chars_utf8 (ref text))
 /// ```
-pure def chars_utf8 { r } :: ref { r } utf8string -> Utf8Chars { r }
-fn chars_utf8 text = Utf8Chars { text, pos: 0 }
+pure def chars_utf8 { r } :: ref { r } utf8string -> Utf8Chars { r } = \text -> Utf8Chars { text, pos: 0 }
 
 /// A zero-allocation iterator over the UTF-16 code units (`char`) of `text`.
 ///
@@ -627,8 +614,7 @@ fn chars_utf8 text = Utf8Chars { text, pos: 0 }
 /// let text = "😀!"
 /// Iter.count (Iter.chars (ref text))
 /// ```
-pure def chars { r } :: ref { r } string -> Chars { r }
-fn chars text = Chars { text, pos: 0 }
+pure def chars { r } :: ref { r } string -> Chars { r } = \text -> Chars { text, pos: 0 }
 
 /// A zero-allocation iterator yielding `(start, end)` UTF-16 code-unit spans for each line of `text`.
 ///
@@ -636,8 +622,7 @@ fn chars text = Chars { text, pos: 0 }
 /// let text = "ab\r\ncde\n"
 /// Iter.to_array (Iter.lines_ranges (ref text))
 /// ```
-pure def lines_ranges { r } :: ref { r } string -> LineRanges { r }
-fn lines_ranges text = LineRanges { text, pos: 0, done: text.length == 0 }
+pure def lines_ranges { r } :: ref { r } string -> LineRanges { r } = \text -> LineRanges { text, pos: 0, done: text.length == 0 }
 
 /// A zero-allocation iterator yielding `(start, end)` UTF-16 code-unit spans of `text` separated by `sep`.
 ///
@@ -646,8 +631,7 @@ fn lines_ranges text = LineRanges { text, pos: 0, done: text.length == 0 }
 /// let text = "a, bc"
 /// Iter.to_array (Iter.split_ranges (ref sep) (ref text))
 /// ```
-pure def split_ranges { r } :: ref { r } string -> ref { r } string -> SplitRanges { r }
-fn split_ranges sep text = SplitRanges { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
+pure def split_ranges { r } :: ref { r } string -> ref { r } string -> SplitRanges { r } = \sep text -> SplitRanges { sep, text, pos: 0, done: sep.length == 0 && text.length == 0 }
 
 /// Advances `iter` by one step and returns the next element, or `None` when exhausted.
 ///
@@ -655,32 +639,28 @@ fn split_ranges sep text = SplitRanges { sep, text, pos: 0, done: sep.length == 
 /// let mut it = Iter.range 10 12
 /// Iter.next (ref mut it) |> Maybe.default_value 0
 /// ```
-def next :: Iterator<'it, 'a> => ref mut 'it -> Maybe<'a>
-fn next iter = Iterator.next iter
+def next :: Iterator<'it, 'a> => ref mut 'it -> Maybe<'a> = \iter -> Iterator.next iter
 
 /// Yields at most the first `count` elements of `iter`.
 ///
 /// ```tsuzuri run=[0,%201,%202]
 /// Iter.range 0 100 |> Iter.take 3 |> Iter.to_array
 /// ```
-def take :: Iterator<'it, 'a> => own i64 -> own 'it -> Take<'it>
-fn take count iter = Take { inner: iter, remaining: if count > 0 then count else 0 }
+def take :: Iterator<'it, 'a> => own i64 -> own 'it -> Take<'it> = \count iter -> Take { inner: iter, remaining: if count > 0 then count else 0 }
 
 /// Skips the first `count` elements of `iter` and yields the remaining elements.
 ///
 /// ```tsuzuri run=[3,%204]
 /// Iter.range 0 5 |> Iter.skip 3 |> Iter.to_array
 /// ```
-def skip :: Iterator<'it, 'a> => own i64 -> own 'it -> Skip<'it>
-fn skip count iter = Skip { inner: iter, remaining: if count > 0 then count else 0 }
+def skip :: Iterator<'it, 'a> => own i64 -> own 'it -> Skip<'it> = \count iter -> Skip { inner: iter, remaining: if count > 0 then count else 0 }
 
 /// Yields the first element of `iter` and every `step`-th element thereafter; traps when `step <= 0`.
 ///
 /// ```tsuzuri run=[0,%203,%206]
 /// Iter.range 0 8 |> Iter.step_by 3 |> Iter.to_array
 /// ```
-def step_by :: Iterator<'it, 'a> => own i64 -> own 'it -> StepBy<'it>
-fn step_by step iter =
+def step_by :: Iterator<'it, 'a> => own i64 -> own 'it -> StepBy<'it> = \step iter ->
     assert (step > 0)
     StepBy { inner: iter, step, started: false }
 
@@ -689,56 +669,49 @@ fn step_by step iter =
 /// ```tsuzuri run=[(0,%2010),%20(1,%2011)]
 /// Iter.range 10 12 |> Iter.enumerate |> Iter.to_array
 /// ```
-def enumerate :: Iterator<'it, 'a> => own 'it -> Enumerate<'it>
-fn enumerate iter = Enumerate { inner: iter, index: 0 }
+def enumerate :: Iterator<'it, 'a> => own 'it -> Enumerate<'it> = \iter -> Enumerate { inner: iter, index: 0 }
 
 /// Applies `transform` lazily to each element pulled from `iter`.
 ///
 /// ```tsuzuri run=[0,%2010,%2020]
 /// Iter.range 0 3 |> Iter.map (\x -> x * 10) |> Iter.to_array
 /// ```
-def map :: Iterator<'it, 'a> => own ('a -> 'b) -> own 'it -> MapIter<'it, 'a, 'b>
-fn map transform iter = MapIter { inner: iter, transform }
+def map :: Iterator<'it, 'a> => own ('a -> 'b) -> own 'it -> MapIter<'it, 'a, 'b> = \transform iter -> MapIter { inner: iter, transform }
 
 /// Keeps only the elements of `iter` for which `predicate` returns `true` (borrowing each candidate).
 ///
 /// ```tsuzuri run=[0,%202,%204]
 /// Iter.range 0 6 |> Iter.filter (\x -> deref x % 2 == 0) |> Iter.to_array
 /// ```
-def filter :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Filter<'it, 'a>
-fn filter predicate iter = Filter { inner: iter, predicate }
+def filter :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Filter<'it, 'a> = \predicate iter -> Filter { inner: iter, predicate }
 
 /// Applies `transform` to each element of `iter` and yields the unwrapped `Some` results.
 ///
 /// ```tsuzuri run=[20,%2040]
 /// Iter.range 1 5 |> Iter.filter_map (\x -> if x % 2 == 0 then Maybe.Some (x * 10) else Maybe.None) |> Iter.to_array
 /// ```
-def filter_map :: Iterator<'it, 'a> => own ('a -> Maybe<'b>) -> own 'it -> FilterMap<'it, 'a, 'b>
-fn filter_map transform iter = FilterMap { inner: iter, transform }
+def filter_map :: Iterator<'it, 'a> => own ('a -> Maybe<'b>) -> own 'it -> FilterMap<'it, 'a, 'b> = \transform iter -> FilterMap { inner: iter, transform }
 
 /// Yields all elements of `first` followed by all elements of `iter`.
 ///
 /// ```tsuzuri run=[1,%202,%203,%204]
 /// Iter.chain (Iter.range 1 3) (Iter.range 3 5) |> Iter.to_array
 /// ```
-def chain :: (Iterator<'first, 'a>, Iterator<'it, 'a>) => own 'first -> own 'it -> Chain<'first, 'it>
-fn chain first iter = Chain { first, second: iter, first_done: false }
+def chain :: (Iterator<'first, 'a>, Iterator<'it, 'a>) => own 'first -> own 'it -> Chain<'first, 'it> = \first iter -> Chain { first, second: iter, first_done: false }
 
 /// Pairs elements of `first` and `iter` lockstep, stopping as soon as either iterator finishes.
 ///
 /// ```tsuzuri run=[(1,%2010),%20(2,%2011)]
 /// Iter.zip (Iter.range 1 5) (Iter.range 10 12) |> Iter.to_array
 /// ```
-def zip :: (Iterator<'first, 'a>, Iterator<'it, 'b>) => own 'first -> own 'it -> Zip<'first, 'it>
-fn zip first iter = Zip { first, second: iter }
+def zip :: (Iterator<'first, 'a>, Iterator<'it, 'b>) => own 'first -> own 'it -> Zip<'first, 'it> = \first iter -> Zip { first, second: iter }
 
 /// Consumes `iter` and returns the number of elements yielded.
 ///
 /// ```tsuzuri run=5
 /// Iter.range 0 5 |> Iter.count
 /// ```
-def count :: Iterator<'it, 'a> => own 'it -> i64
-fn count iter =
+def count :: Iterator<'it, 'a> => own 'it -> i64 = \iter ->
     let mut total = 0
     for _ in iter do total += 1
     total
@@ -748,8 +721,7 @@ fn count iter =
 /// ```tsuzuri run=10
 /// Iter.range 1 5 |> Iter.fold (\acc x -> acc + x) 0
 /// ```
-def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it -> 'acc
-fn fold folder state iter =
+def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it -> 'acc = \folder state iter ->
     let mut acc = state
     for item in iter do acc = folder acc item
     acc
@@ -760,8 +732,7 @@ fn fold folder state iter =
 /// Iter.range 1 4 |> Iter.for_each (\x -> assert (x > 0))
 /// "ok"
 /// ```
-def for_each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit
-fn for_each action iter =
+def for_each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit = \action iter ->
     for item in iter do action item
 
 /// True as soon as an element of `iter` satisfies `predicate`, short-circuiting remaining elements.
@@ -769,8 +740,7 @@ fn for_each action iter =
 /// ```tsuzuri run=true%20false
 /// $"{Iter.range 1 5 |> Iter.any (\x -> deref x == 3)} {Iter.range 1 5 |> Iter.any (\x -> deref x > 9)}"
 /// ```
-def any :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool
-fn any predicate iter =
+def any :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predicate iter ->
     let mut matched = false
     for item in iter do
         if predicate (ref item) then
@@ -783,8 +753,7 @@ fn any predicate iter =
 /// ```tsuzuri run=true%20false
 /// $"{Iter.range 2 5 |> Iter.all (\x -> deref x > 1)} {Iter.range 2 5 |> Iter.all (\x -> deref x < 4)}"
 /// ```
-def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool
-fn all predicate iter =
+def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predicate iter ->
     let mut ok = true
     for item in iter do
         if !(predicate (ref item)) then
@@ -797,8 +766,7 @@ fn all predicate iter =
 /// ```tsuzuri run=4
 /// Iter.range 1 6 |> Iter.find (\x -> deref x > 3) |> Maybe.default_value (-1)
 /// ```
-def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a>
-fn find predicate iter =
+def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = \predicate iter ->
     let mut result: Maybe<'a> = Maybe.None
     for item in iter do
         if predicate (ref item) then
@@ -813,8 +781,7 @@ fn find predicate iter =
 /// let miss = Iter.range 10 15 |> Iter.nth 9 |> Maybe.default_value (-1)
 /// $"{hit} {miss}"
 /// ```
-def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a>
-fn nth index iter =
+def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
     if index < 0 then Maybe.None
     else
         let mut remaining = index
@@ -834,8 +801,7 @@ fn nth index iter =
 /// let none = Iter.last empty_it |> Maybe.default_value (-1)
 /// $"{non_empty} {none}"
 /// ```
-def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a>
-fn last iter =
+def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->
     let mut result: Maybe<'a> = Maybe.None
     for item in iter do result = Maybe.Some item
     result
@@ -847,8 +813,7 @@ fn last iter =
 /// Iter.collect_into (Iter.range 1 4) (ref mut out)
 /// Vec.to_array out
 /// ```
-def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit
-fn collect_into iter output =
+def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \iter output ->
     for item in iter do Vec.push_mut item output
 
 /// Collects every element of `iter` into a `Vec<'a>`.
@@ -857,8 +822,7 @@ fn collect_into iter output =
 /// let v = Iter.range 0 3 |> Iter.to_vec
 /// Vec.length (ref v)
 /// ```
-def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a>
-fn to_vec iter =
+def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a> = \iter ->
     let mut out: Vec<'a> = Vec.empty()
     for item in iter do Vec.push_mut item (ref mut out)
     out
@@ -868,5 +832,4 @@ fn to_vec iter =
 /// ```tsuzuri run=[10,%2020,%2030]
 /// Iter.range 1 4 |> Iter.map (\x -> x * 10) |> Iter.to_array
 /// ```
-def to_array :: Iterator<'it, 'a> => own 'it -> ['a]
-fn to_array iter = Vec.to_array (to_vec iter)
+def to_array :: Iterator<'it, 'a> => own 'it -> ['a] = \iter -> Vec.to_array (to_vec iter)

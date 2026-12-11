@@ -8,16 +8,13 @@ private const INLINE_CAPACITY: i64 = 30
 
 record SmallBytes { heap: Vec<ubyte>, len: i64, inline: [ubyte; INLINE_CAPACITY], spilled: bool }
 
-private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY]
-fn zero_inline _unit = FixedArray.init (\_i -> 0ubyte)
+private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY] = \_unit -> FixedArray.init (\_i -> 0ubyte)
 
-private def spill_capacity :: own i64 -> i64
-fn spill_capacity needed =
+private def spill_capacity :: own i64 -> i64 = \needed ->
     let minimum = INLINE_CAPACITY * 2
     if needed > minimum then needed else minimum
 
-private def slices_eq :: ref [ubyte] -> ref [ubyte] -> bool
-fn slices_eq left right =
+private def slices_eq :: ref [ubyte] -> ref [ubyte] -> bool = \left right ->
     if left.length != right.length then false
     else
         let mut index = 0
@@ -27,8 +24,7 @@ fn slices_eq left right =
             index = index + 1
         same
 
-private def slices_lt :: ref [ubyte] -> ref [ubyte] -> bool
-fn slices_lt left right =
+private def slices_lt :: ref [ubyte] -> ref [ubyte] -> bool = \left right ->
     let limit = if left.length < right.length then left.length else right.length
     let mut index = 0
     let mut decided = false
@@ -43,8 +39,7 @@ fn slices_lt left right =
         index = index + 1
     if decided then result else left.length < right.length
 
-private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit
-fn append_spilled items bytes =
+private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let count = items.length
     if count > 0 then
         let existing = Vec.length (ref bytes.heap)
@@ -69,8 +64,7 @@ fn append_spilled items bytes =
 /// let b = SmallBytes.empty()
 /// $"{SmallBytes.length b} {SmallBytes.is_inline b}"
 /// ```
-def empty :: SmallBytes
-fn empty = SmallBytes { heap: Vec.empty(), len: 0, inline: zero_inline (), spilled: false }
+def empty :: SmallBytes = SmallBytes { heap: Vec.empty(), len: 0, inline: zero_inline (), spilled: false }
 
 /// Maximum number of bytes stored inline without heap allocation (`30`).
 ///
@@ -79,8 +73,7 @@ fn empty = SmallBytes { heap: Vec.empty(), len: 0, inline: zero_inline (), spill
 /// ```tsuzuri run=30
 /// SmallBytes.inline_capacity()
 /// ```
-def inline_capacity :: i64
-fn inline_capacity = INLINE_CAPACITY
+def inline_capacity :: i64 = INLINE_CAPACITY
 
 /// Copies `slice` into a `SmallBytes`; allocates zero heap memory when `slice.length <= 30`.
 ///
@@ -91,8 +84,7 @@ fn inline_capacity = INLINE_CAPACITY
 /// let b = SmallBytes.of_slice (ref raw)
 /// $"{SmallBytes.length b} {SmallBytes.is_inline b}"
 /// ```
-def of_slice :: ref [ubyte] -> SmallBytes
-fn of_slice slice =
+def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
     let count = slice.length
     if count <= INLINE_CAPACITY then
         let mut inline = zero_inline ()
@@ -111,8 +103,7 @@ fn of_slice slice =
 /// let b = SmallBytes.of_bytes [10ubyte, 20ubyte]
 /// $"{SmallBytes.length b} {SmallBytes.is_inline b}"
 /// ```
-def of_bytes :: own [ubyte] -> SmallBytes
-fn of_bytes bytes =
+def of_bytes :: own [ubyte] -> SmallBytes = \bytes ->
     let count = bytes.length
     if count <= INLINE_CAPACITY then
         let mut inline = zero_inline ()
@@ -129,8 +120,7 @@ fn of_bytes bytes =
 /// let b = SmallBytes.of_utf8 u8"+OK"
 /// $"{SmallBytes.length b} {SmallBytes.is_inline b}"
 /// ```
-def of_utf8 :: ref utf8string -> SmallBytes
-fn of_utf8 text = of_slice (Utf8String.as_bytes text)
+def of_utf8 :: ref utf8string -> SmallBytes = \text -> of_slice (Utf8String.as_bytes text)
 
 // ---- Inspection ----
 
@@ -141,8 +131,7 @@ fn of_utf8 text = of_slice (Utf8String.as_bytes text)
 /// ```tsuzuri run=4
 /// SmallBytes.of_utf8 u8"PONG" |> SmallBytes.length
 /// ```
-def length :: ref SmallBytes -> i64
-fn length bytes = bytes.len
+def length :: ref SmallBytes -> i64 = \bytes -> bytes.len
 
 /// The byte capacity available without reallocating (`30` while inline, or the heap `Vec` capacity once spilled).
 ///
@@ -151,8 +140,7 @@ fn length bytes = bytes.len
 /// ```tsuzuri run=30
 /// SmallBytes.empty() |> SmallBytes.capacity
 /// ```
-def capacity :: ref SmallBytes -> i64
-fn capacity bytes = if bytes.spilled then Vec.capacity (ref bytes.heap) else INLINE_CAPACITY
+def capacity :: ref SmallBytes -> i64 = \bytes -> if bytes.spilled then Vec.capacity (ref bytes.heap) else INLINE_CAPACITY
 
 /// Whether no bytes are held.
 ///
@@ -161,8 +149,7 @@ fn capacity bytes = if bytes.spilled then Vec.capacity (ref bytes.heap) else INL
 /// ```tsuzuri run=true
 /// SmallBytes.empty() |> SmallBytes.is_empty
 /// ```
-def is_empty :: ref SmallBytes -> bool
-fn is_empty bytes = bytes.len == 0
+def is_empty :: ref SmallBytes -> bool = \bytes -> bytes.len == 0
 
 /// Whether the bytes are stored inline without a heap buffer.
 ///
@@ -171,8 +158,7 @@ fn is_empty bytes = bytes.len == 0
 /// ```tsuzuri run=true
 /// SmallBytes.of_utf8 u8"OK" |> SmallBytes.is_inline
 /// ```
-def is_inline :: ref SmallBytes -> bool
-fn is_inline bytes = !bytes.spilled
+def is_inline :: ref SmallBytes -> bool = \bytes -> !bytes.spilled
 
 /// Borrows the held bytes as a contiguous slice without copying or allocating.
 ///
@@ -183,8 +169,7 @@ fn is_inline bytes = !bytes.spilled
 /// let s = SmallBytes.as_slice b
 /// s[0] as i64
 /// ```
-def as_slice :: ref SmallBytes -> ref [ubyte]
-fn as_slice bytes =
+def as_slice :: ref SmallBytes -> ref [ubyte] = \bytes ->
     if bytes.spilled then ref (Vec.as_slice (ref bytes.heap))[0 ..< bytes.len]
     else ref bytes.inline[0 ..< bytes.len]
 
@@ -198,8 +183,7 @@ fn as_slice bytes =
 /// | Maybe.Some v -> v as i64
 /// | Maybe.None -> -1
 /// ```
-def get :: own i64 -> ref SmallBytes -> Maybe<ubyte>
-fn get index bytes =
+def get :: own i64 -> ref SmallBytes -> Maybe<ubyte> = \index bytes ->
     if index < 0 || index >= bytes.len then Maybe.None
     elif bytes.spilled then Maybe.Some bytes.heap[index]
     else Maybe.Some bytes.inline[index]
@@ -211,8 +195,7 @@ fn get index bytes =
 /// ```tsuzuri run=79
 /// SmallBytes.of_utf8 u8"OK" |> SmallBytes.at 0
 /// ```
-def at :: own i64 -> ref SmallBytes -> ubyte
-fn at index bytes =
+def at :: own i64 -> ref SmallBytes -> ubyte = \index bytes ->
     assert (index >= 0 && index < bytes.len)
     if bytes.spilled then bytes.heap[index] else bytes.inline[index]
 
@@ -225,8 +208,7 @@ fn at index bytes =
 /// let copied = SmallBytes.clone original
 /// original == copied
 /// ```
-def clone :: ref SmallBytes -> SmallBytes
-fn clone bytes = of_slice (as_slice bytes)
+def clone :: ref SmallBytes -> SmallBytes = \bytes -> of_slice (as_slice bytes)
 
 /// Converts `bytes` into an owned `[ubyte]`, moving the heap buffer without copying when already spilled.
 ///
@@ -235,8 +217,7 @@ fn clone bytes = of_slice (as_slice bytes)
 /// ```tsuzuri run=[79,%2075]
 /// SmallBytes.of_utf8 u8"OK" |> SmallBytes.to_bytes
 /// ```
-def to_bytes :: own SmallBytes -> [ubyte]
-fn to_bytes bytes =
+def to_bytes :: own SmallBytes -> [ubyte] = \bytes ->
     if bytes.spilled then Vec.to_array (Vec.truncate bytes.len bytes.heap)
     else Array.copy (ref bytes.inline[0 ..< bytes.len])
 
@@ -250,8 +231,7 @@ fn to_bytes bytes =
 /// | Maybe.Some text -> $"{text}"
 /// | Maybe.None -> ""
 /// ```
-def to_utf8 :: ref SmallBytes -> Maybe<utf8string>
-fn to_utf8 bytes = Utf8String.from_slice (as_slice bytes)
+def to_utf8 :: ref SmallBytes -> Maybe<utf8string> = \bytes -> Utf8String.from_slice (as_slice bytes)
 
 // ---- Mutation ----
 
@@ -266,8 +246,7 @@ fn to_utf8 bytes = Utf8String.from_slice (as_slice bytes)
 /// SmallBytes.push_mut 66ubyte (ref mut b)
 /// SmallBytes.length (ref b)
 /// ```
-def push_mut :: own ubyte -> ref mut SmallBytes -> unit
-fn push_mut byte bytes =
+def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
     let count = bytes.len
     if bytes.spilled then
         if count < Vec.length (ref bytes.heap) then
@@ -294,8 +273,7 @@ fn push_mut byte bytes =
 /// ```tsuzuri run=[1,%202]
 /// SmallBytes.empty() |> SmallBytes.push 1ubyte |> SmallBytes.push 2ubyte |> SmallBytes.to_bytes
 /// ```
-def push :: own ubyte -> own SmallBytes -> SmallBytes
-fn push byte bytes =
+def push :: own ubyte -> own SmallBytes -> SmallBytes = \byte bytes ->
     let mut owned = bytes
     push_mut byte (ref mut owned)
     owned
@@ -310,8 +288,7 @@ fn push byte bytes =
 /// SmallBytes.extend_slice (ref more) (ref mut b)
 /// SmallBytes.length (ref b)
 /// ```
-def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit
-fn extend_slice items bytes =
+def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let extra = items.length
     if extra > 0 then
         if bytes.spilled then
@@ -339,8 +316,7 @@ fn extend_slice items bytes =
 /// let last = match SmallBytes.pop_mut (ref mut b) with | Maybe.Some v -> v as i64 | Maybe.None -> -1
 /// $"{last} {SmallBytes.length (ref b)}"
 /// ```
-def pop_mut :: ref mut SmallBytes -> Maybe<ubyte>
-fn pop_mut bytes =
+def pop_mut :: ref mut SmallBytes -> Maybe<ubyte> = \bytes ->
     if bytes.len == 0 then Maybe.None
     else
         let next = bytes.len - 1
@@ -359,8 +335,7 @@ fn pop_mut bytes =
 /// | (rest, Maybe.Some v) -> $"{v as i64} {SmallBytes.length rest}"
 /// | _ -> ""
 /// ```
-def pop :: own SmallBytes -> (SmallBytes * Maybe<ubyte>)
-fn pop bytes =
+def pop :: own SmallBytes -> (SmallBytes * Maybe<ubyte>) = \bytes ->
     let mut owned = bytes
     let popped = pop_mut (ref mut owned)
     (owned, popped)
@@ -375,8 +350,7 @@ fn pop bytes =
 /// SmallBytes.set_mut 1 99ubyte (ref mut b)
 /// SmallBytes.at 1 (ref b)
 /// ```
-def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit
-fn set_mut index value bytes =
+def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit = \index value bytes ->
     assert (index >= 0 && index < bytes.len)
     if bytes.spilled then Array.write index value (Vec.as_mut_slice (ref mut bytes.heap))
     else bytes.inline[index] = value
@@ -389,8 +363,7 @@ fn set_mut index value bytes =
 /// ```tsuzuri run=[1,%2099]
 /// SmallBytes.of_bytes [1ubyte, 2ubyte] |> SmallBytes.set 1 99ubyte |> SmallBytes.to_bytes
 /// ```
-def set :: own i64 -> own ubyte -> own SmallBytes -> SmallBytes
-fn set index value bytes =
+def set :: own i64 -> own ubyte -> own SmallBytes -> SmallBytes = \index value bytes ->
     let mut owned = bytes
     set_mut index value (ref mut owned)
     owned
@@ -405,8 +378,7 @@ fn set index value bytes =
 /// SmallBytes.clear_mut (ref mut b)
 /// SmallBytes.length (ref b)
 /// ```
-def clear_mut :: ref mut SmallBytes -> unit
-fn clear_mut bytes = bytes.len = 0
+def clear_mut :: ref mut SmallBytes -> unit = \bytes -> bytes.len = 0
 
 /// Clears all bytes while keeping any already-allocated capacity.
 ///
@@ -416,8 +388,7 @@ fn clear_mut bytes = bytes.len = 0
 /// ```tsuzuri run=0
 /// SmallBytes.of_utf8 u8"hello" |> SmallBytes.clear |> SmallBytes.length
 /// ```
-def clear :: own SmallBytes -> SmallBytes
-fn clear bytes =
+def clear :: own SmallBytes -> SmallBytes = \bytes ->
     let mut owned = bytes
     clear_mut (ref mut owned)
     owned

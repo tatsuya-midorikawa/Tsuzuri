@@ -1022,11 +1022,11 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
     for (source, expected) in [
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_with (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (2113, 15))][..],
+            &[("E1014", "borrow_conflict", (1962, 15))][..],
         ),
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_by (\\x -> x ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (2127, 15))][..],
+            &[("E1014", "borrow_conflict", (1975, 15))][..],
         ),
     ] {
         let found: Vec<_> = analyze_all(source)

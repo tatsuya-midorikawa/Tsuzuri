@@ -17,8 +17,7 @@ instance Drop<Timer> {
 /// | Maybe.Some _ -> "fired"
 /// | Maybe.None -> "closed"
 /// ```
-def create :: own i64 -> Timer
-fn create nanoseconds = Timer.__create nanoseconds
+def create :: own i64 -> Timer = \nanoseconds -> Timer.__create nanoseconds
 
 /// A handle of the timer's channel (Go's `t.C`), which receives the time when the timer fires.
 /// Each call makes one more handle: take it once, before a loop. The channel of a timer from
@@ -31,8 +30,7 @@ fn create nanoseconds = Timer.__create nanoseconds
 /// | Maybe.Some time -> time > 0
 /// | Maybe.None -> false
 /// ```
-def channel :: ref Timer -> Channel<i64>
-fn channel timer = Timer.__channel timer
+def channel :: ref Timer -> Channel<i64> = \timer -> Timer.__channel timer
 
 /// Stops the timer (Go's `t.Stop()`): true when it had not fired. After it, the channel holds no
 /// time sent before.
@@ -43,8 +41,7 @@ fn channel timer = Timer.__channel timer
 /// let second = Timer.stop timer
 /// $"{first}\n{second}"
 /// ```
-def stop :: ref Timer -> bool
-fn stop timer = Timer.__stop timer
+def stop :: ref Timer -> bool = \timer -> Timer.__stop timer
 
 /// Fires the timer the given nanoseconds from now (Go's `t.Reset(d)`): true when it had not fired
 /// yet. A time that it sent before is not received after it. 0 or less fires at once. A timer of
@@ -59,5 +56,4 @@ fn stop timer = Timer.__stop timer
 /// | Maybe.Some _ -> $"{pending}\nfired"
 /// | Maybe.None -> "closed"
 /// ```
-def reset :: ref Timer -> own i64 -> bool
-fn reset timer nanoseconds = Timer.__reset timer nanoseconds
+def reset :: ref Timer -> own i64 -> bool = \timer nanoseconds -> Timer.__reset timer nanoseconds

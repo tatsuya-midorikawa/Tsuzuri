@@ -339,10 +339,11 @@ fn std_tensor_operator_instances_share_or_trap_kernels_and_use_half_open_slices(
     }
 
     // Public functions, `*_or_trap` twins, and NC20 compound-assignment helpers share
-    // `map2_kernel` and `map2_in_place_kernel` (1 `fn` definition + 4 calls = 5;
-    // 1 `fn` definition + 5 calls = 6).
-    assert_eq!(nc06.matches("map2_kernel f ").count(), 5);
-    assert_eq!(nc06.matches("map2_in_place_kernel f ").count(), 6);
+    // `map2_kernel` and `map2_in_place_kernel` (1 unified `def` + 4 calls; 1 unified `def` + 5 calls).
+    assert_eq!(nc06.matches("private def map2_kernel ::").count(), 1);
+    assert_eq!(nc06.matches("map2_kernel f ").count(), 4);
+    assert_eq!(nc06.matches("private def map2_in_place_kernel ").count(), 1);
+    assert_eq!(nc06.matches("map2_in_place_kernel f ").count(), 5);
 
     // No bare `..` slice in the NC06 section (only `..<` or `..=`).
     for (idx, line) in nc06.lines().enumerate() {

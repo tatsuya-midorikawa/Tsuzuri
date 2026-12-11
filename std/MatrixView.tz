@@ -7,16 +7,14 @@ record MatrixView<'a> { r } { data: ref { r } ['a], offset: i64, rows: i64, cols
 /// or the transpose of that (row_stride 1 and col_stride >= rows), so no two elements share a slot.
 record Mut<'a> { r } { data: ref mut { r } ['a..], offset: i64, rows: i64, cols: i64, row_stride: i64, col_stride: i64 }
 
-private def checked_count :: own i64 -> own i64 -> i64
-fn checked_count rows cols =
+private def checked_count :: own i64 -> own i64 -> i64 = \rows cols ->
     assert (rows >= 0 && cols >= 0 && (cols == 0 || rows <= 9223372036854775807 / cols))
     rows * cols
 
 // The index of the last element of a window, or -1 for an empty window. Traps on negative
 // arguments and on overflow. The index itself can be i64::MAX, so it is compared with the length
 // of the data as `last < length` and never as `last + 1 <= length`, which would wrap.
-private def last_index :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
-fn last_index offset rows cols row_stride col_stride =
+private def last_index :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \offset rows cols row_stride col_stride ->
     assert (offset >= 0 && rows >= 0 && cols >= 0 && row_stride >= 0 && col_stride >= 0)
     if rows == 0 || cols == 0 then (- 1) else
         let last_row = rows - 1
@@ -33,8 +31,7 @@ fn last_index offset rows cols row_stride col_stride =
 /// let window = MatrixView.of_matrix m
 /// deref (MatrixView.at 1 0 window)
 /// ```
-def of_matrix { r } :: ref { r } Matrix<'a> -> MatrixView<'a> { r }
-fn of_matrix matrix =
+def of_matrix { r } :: ref { r } Matrix<'a> -> MatrixView<'a> { r } = \matrix ->
     let cols = Matrix.cols matrix
     MatrixView { data: Matrix.as_array matrix, offset: 0, rows: Matrix.rows matrix, cols: cols, row_stride: cols, col_stride: 1 }
 
@@ -45,8 +42,7 @@ fn of_matrix matrix =
 /// let window = MatrixView.of_array 2 3 data
 /// deref (MatrixView.at 1 2 window)
 /// ```
-def of_array { r } :: own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r }
-fn of_array rows cols data =
+def of_array { r } :: own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r } = \rows cols data ->
     assert (data.length == checked_count rows cols)
     MatrixView { data: data, offset: 0, rows: rows, cols: cols, row_stride: cols, col_stride: 1 }
 
@@ -59,8 +55,7 @@ fn of_array rows cols data =
 /// let column = MatrixView.strided 1 3 1 2 0 data
 /// Matrix.to_array (MatrixView.to_matrix column)
 /// ```
-def strided { r } :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r }
-fn strided offset rows cols row_stride col_stride data =
+def strided { r } :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r } = \offset rows cols row_stride col_stride data ->
     assert (checked_count rows cols >= 0 && last_index offset rows cols row_stride col_stride < data.length)
     MatrixView { data: data, offset: offset, rows: rows, cols: cols, row_stride: row_stride, col_stride: col_stride }
 
@@ -70,8 +65,7 @@ fn strided offset rows cols row_stride col_stride data =
 /// let data = [1, 2, 3, 4, 5, 6]
 /// MatrixView.rows (MatrixView.of_array 2 3 data)
 /// ```
-def rows { r } :: MatrixView<'a> { r } -> i64
-fn rows view = view.rows
+def rows { r } :: MatrixView<'a> { r } -> i64 = \view -> view.rows
 
 /// The number of columns.
 ///
@@ -79,8 +73,7 @@ fn rows view = view.rows
 /// let data = [1, 2, 3, 4, 5, 6]
 /// MatrixView.cols (MatrixView.of_array 2 3 data)
 /// ```
-def cols { r } :: MatrixView<'a> { r } -> i64
-fn cols view = view.cols
+def cols { r } :: MatrixView<'a> { r } -> i64 = \view -> view.cols
 
 /// The index of element (0, 0) in `data`.
 ///
@@ -89,8 +82,7 @@ fn cols view = view.cols
 /// let window = MatrixView.sub 1 1 1 2 (MatrixView.of_array 2 3 data)
 /// MatrixView.offset window
 /// ```
-def offset { r } :: MatrixView<'a> { r } -> i64
-fn offset view = view.offset
+def offset { r } :: MatrixView<'a> { r } -> i64 = \view -> view.offset
 
 /// The distance in `data` between two consecutive rows.
 ///
@@ -99,8 +91,7 @@ fn offset view = view.offset
 /// let view = MatrixView.of_array 2 3 data
 /// $"{MatrixView.row_stride view} {MatrixView.row_stride (MatrixView.transpose view)}"
 /// ```
-def row_stride { r } :: MatrixView<'a> { r } -> i64
-fn row_stride view = view.row_stride
+def row_stride { r } :: MatrixView<'a> { r } -> i64 = \view -> view.row_stride
 
 /// The distance in `data` between two consecutive columns.
 ///
@@ -109,8 +100,7 @@ fn row_stride view = view.row_stride
 /// let view = MatrixView.of_array 2 3 data
 /// $"{MatrixView.col_stride view} {MatrixView.col_stride (MatrixView.transpose view)}"
 /// ```
-def col_stride { r } :: MatrixView<'a> { r } -> i64
-fn col_stride view = view.col_stride
+def col_stride { r } :: MatrixView<'a> { r } -> i64 = \view -> view.col_stride
 
 /// The whole backing slice, including elements outside the window.
 ///
@@ -119,8 +109,7 @@ fn col_stride view = view.col_stride
 /// let corner = MatrixView.sub 0 0 1 1 (MatrixView.of_array 2 3 data)
 /// $"{MatrixView.rows corner}x{MatrixView.cols corner} {MatrixView.data corner}"
 /// ```
-def data { r } :: MatrixView<'a> { r } -> ref { r } ['a]
-fn data view = view.data
+def data { r } :: MatrixView<'a> { r } -> ref { r } ['a] = \view -> view.data
 
 /// Borrows one element; traps when the row or the column is out of range.
 ///
@@ -128,8 +117,7 @@ fn data view = view.data
 /// let data = [1, 2, 3, 4, 5, 6]
 /// deref (MatrixView.at 0 2 (MatrixView.of_array 2 3 data))
 /// ```
-def at { r } :: own i64 -> own i64 -> MatrixView<'a> { r } -> ref { r } 'a
-fn at row col view =
+def at { r } :: own i64 -> own i64 -> MatrixView<'a> { r } -> ref { r } 'a = \row col view ->
     assert (row >= 0 && row < view.rows && col >= 0 && col < view.cols)
     ref view.data[view.offset + row * view.row_stride + col * view.col_stride]
 
@@ -140,8 +128,7 @@ fn at row col view =
 /// let view = MatrixView.of_array 2 3 data
 /// $"{Maybe.default_value 0 (MatrixView.get 1 1 view)} {Maybe.is_none (MatrixView.get 2 0 view)}"
 /// ```
-def get { r } :: Copy<'a> => own i64 -> own i64 -> MatrixView<'a> { r } -> Maybe<'a>
-fn get row col view =
+def get { r } :: Copy<'a> => own i64 -> own i64 -> MatrixView<'a> { r } -> Maybe<'a> = \row col view ->
     if row < 0 || row >= view.rows || col < 0 || col >= view.cols then Maybe.None
     else Maybe.Some view.data[view.offset + row * view.row_stride + col * view.col_stride]
 
@@ -152,8 +139,7 @@ fn get row col view =
 /// let t = MatrixView.transpose (MatrixView.of_array 2 3 data)
 /// $"{MatrixView.rows t}x{MatrixView.cols t} {deref (MatrixView.at 2 1 t)}"
 /// ```
-def transpose { r } :: MatrixView<'a> { r } -> MatrixView<'a> { r }
-fn transpose view = MatrixView { data: view.data, offset: view.offset, rows: view.cols, cols: view.rows, row_stride: view.col_stride, col_stride: view.row_stride }
+def transpose { r } :: MatrixView<'a> { r } -> MatrixView<'a> { r } = \view -> MatrixView { data: view.data, offset: view.offset, rows: view.cols, cols: view.rows, row_stride: view.col_stride, col_stride: view.row_stride }
 
 /// The rows x cols window whose top-left element is (row, col); traps unless it lies inside the view.
 ///
@@ -162,8 +148,7 @@ fn transpose view = MatrixView { data: view.data, offset: view.offset, rows: vie
 /// let corner = MatrixView.sub 1 1 2 2 (MatrixView.of_array 3 3 data)
 /// Matrix.to_array (MatrixView.to_matrix corner)
 /// ```
-def sub { r } :: own i64 -> own i64 -> own i64 -> own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r }
-fn sub row col rows cols view =
+def sub { r } :: own i64 -> own i64 -> own i64 -> own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \row col rows cols view ->
     assert (row >= 0 && col >= 0 && rows >= 0 && cols >= 0 && row <= view.rows && col <= view.cols && rows <= view.rows - row && cols <= view.cols - col)
     MatrixView { data: view.data, offset: view.offset + row * view.row_stride + col * view.col_stride, rows: rows, cols: cols, row_stride: view.row_stride, col_stride: view.col_stride }
 
@@ -174,8 +159,7 @@ fn sub row col rows cols view =
 /// let line = MatrixView.row 1 (MatrixView.of_array 2 3 data)
 /// Matrix.to_array (MatrixView.to_matrix line)
 /// ```
-def row { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r }
-fn row index view = sub index 0 1 view.cols view
+def row { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \index view -> sub index 0 1 view.cols view
 
 /// One column as a rows x 1 window.
 ///
@@ -184,8 +168,7 @@ fn row index view = sub index 0 1 view.cols view
 /// let column = MatrixView.col 1 (MatrixView.of_array 2 3 data)
 /// Matrix.to_array (MatrixView.to_matrix column)
 /// ```
-def col { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r }
-fn col index view = sub 0 index view.rows 1 view
+def col { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \index view -> sub 0 index view.rows 1 view
 
 /// Whether the elements are one run of `data` in row-major order (an empty window is contiguous).
 ///
@@ -194,8 +177,7 @@ fn col index view = sub 0 index view.rows 1 view
 /// let view = MatrixView.of_array 2 3 data
 /// $"{MatrixView.is_contiguous view} {MatrixView.is_contiguous (MatrixView.col 1 view)}"
 /// ```
-def is_contiguous { r } :: MatrixView<'a> { r } -> bool
-fn is_contiguous view = view.rows * view.cols == 0 || ((view.cols == 1 || view.col_stride == 1) && (view.rows == 1 || view.row_stride == view.cols))
+def is_contiguous { r } :: MatrixView<'a> { r } -> bool = \view -> view.rows * view.cols == 0 || ((view.cols == 1 || view.col_stride == 1) && (view.rows == 1 || view.row_stride == view.cols))
 
 /// Copies the elements into a new row-major matrix.
 ///
@@ -204,8 +186,7 @@ fn is_contiguous view = view.rows * view.cols == 0 || ((view.cols == 1 || view.c
 /// let flipped = MatrixView.transpose (MatrixView.of_array 2 3 data)
 /// Matrix.to_array (MatrixView.to_matrix flipped)
 /// ```
-def to_matrix { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a>
-fn to_matrix view =
+def to_matrix { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
     let count = view.rows * view.cols
     if count == 0 then Matrix.init view.rows view.cols (\_row _col -> view.data[0])
     elif is_contiguous view then Matrix.of_array view.rows view.cols (Array.sub view.offset count view.data)
@@ -226,8 +207,7 @@ fn to_matrix view =
 /// let flipped = MatrixView.transpose (MatrixView.of_array 2 2 data)
 /// MatrixView.fold (\text x -> text + to_string x) "" flipped
 /// ```
-def fold { r } :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> MatrixView<'a> { r } -> 'state
-fn fold folder initial view =
+def fold { r } :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> MatrixView<'a> { r } -> 'state = \folder initial view ->
     if view.rows == 0 || view.cols == 0 then initial else
         let mut state = initial
         for i in 0i64 ..= (view.rows - 1) do
@@ -243,8 +223,7 @@ fn fold folder initial view =
 /// let column = MatrixView.col 0 (MatrixView.of_array 2 2 data)
 /// Matrix.to_array (MatrixView.map (\x -> x * 10) column)
 /// ```
-def map { r } :: Copy<'a> => own ('a -> 'b) -> MatrixView<'a> { r } -> Matrix<'b>
-fn map transform view =
+def map { r } :: Copy<'a> => own ('a -> 'b) -> MatrixView<'a> { r } -> Matrix<'b> = \transform view ->
     let count = view.rows * view.cols
     Matrix.of_array view.rows view.cols (new ['b](count, \index -> transform view.data[view.offset + (index / view.cols) * view.row_stride + (index % view.cols) * view.col_stride]))
 
@@ -258,8 +237,7 @@ fn map transform view =
 /// let product = MatrixView.mul (MatrixView.transpose (MatrixView.of_array 2 2 a)) (MatrixView.of_array 2 2 b)
 /// Matrix.to_array product
 /// ```
-def mul { r s } :: Numeric<'a> => MatrixView<'a> { r } -> MatrixView<'a> { s } -> Matrix<'a>
-fn mul left right =
+def mul { r s } :: Numeric<'a> => MatrixView<'a> { r } -> MatrixView<'a> { s } -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let packed_left = to_matrix left
     let packed_right = to_matrix right
@@ -273,8 +251,7 @@ fn mul left right =
 /// MatrixView.write 1 0 7 (ref mut grid)
 /// $"{data}"
 /// ```
-def of_array_mut { r } :: own i64 -> own i64 -> ref mut { r } ['a..] -> Mut<'a> { r }
-fn of_array_mut rows cols data =
+def of_array_mut { r } :: own i64 -> own i64 -> ref mut { r } ['a..] -> Mut<'a> { r } = \rows cols data ->
     assert (data.length == checked_count rows cols)
     Mut { data: data, offset: 0, rows: rows, cols: cols, row_stride: cols, col_stride: 1 }
 
@@ -287,8 +264,7 @@ fn of_array_mut rows cols data =
 /// let view = MatrixView.freeze grid
 /// MatrixView.fold (\total x -> total + x) 0 view
 /// ```
-def freeze { r } :: ref { r } Mut<'a> { r } -> MatrixView<'a> { r }
-fn freeze view = MatrixView { data: ref view.data[0 ..], offset: view.offset, rows: view.rows, cols: view.cols, row_stride: view.row_stride, col_stride: view.col_stride }
+def freeze { r } :: ref { r } Mut<'a> { r } -> MatrixView<'a> { r } = \view -> MatrixView { data: ref view.data[0 ..], offset: view.offset, rows: view.rows, cols: view.cols, row_stride: view.row_stride, col_stride: view.col_stride }
 
 /// Replaces one element; traps when the row or the column is out of range.
 ///
@@ -298,8 +274,7 @@ fn freeze view = MatrixView { data: ref view.data[0 ..], offset: view.offset, ro
 /// MatrixView.write 1 2 5 (ref mut grid)
 /// $"{data}"
 /// ```
-def write { r } :: own i64 -> own i64 -> own 'a -> ref mut Mut<'a> { r } -> unit
-fn write row col value view =
+def write { r } :: own i64 -> own i64 -> own 'a -> ref mut Mut<'a> { r } -> unit = \row col value view ->
     assert (row >= 0 && row < view.rows && col >= 0 && col < view.cols)
     let index = view.offset + row * view.row_stride + col * view.col_stride
     Array.write index value view.data
@@ -313,8 +288,7 @@ fn write row col value view =
 /// Array.write 0 8 line
 /// $"{data}"
 /// ```
-def row_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> ref mut { r } ['a..]
-fn row_mut index view =
+def row_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> ref mut { r } ['a..] = \index view ->
     assert (index >= 0 && index < view.rows && view.col_stride == 1)
     let start = view.offset + index * view.row_stride
     ref mut view.data[start ..< start + view.cols]
@@ -328,8 +302,7 @@ fn row_mut index view =
 /// MatrixView.fill 1 (ref mut corner)
 /// $"{data}"
 /// ```
-def sub_mut { r } :: own i64 -> own i64 -> own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r }
-fn sub_mut row col rows cols view =
+def sub_mut { r } :: own i64 -> own i64 -> own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \row col rows cols view ->
     assert (row >= 0 && col >= 0 && rows >= 0 && cols >= 0 && row <= view.rows && col <= view.cols && rows <= view.rows - row && cols <= view.cols - col)
     let start = view.offset + row * view.row_stride + col * view.col_stride
     let row_stride = view.row_stride
@@ -344,8 +317,7 @@ fn sub_mut row col rows cols view =
 /// MatrixView.write 2 0 7 (ref mut grid)
 /// $"{data}"
 /// ```
-def transpose_mut { r } :: Mut<'a> { r } -> Mut<'a> { r }
-fn transpose_mut view = Mut { data: view.data, offset: view.offset, rows: view.cols, cols: view.rows, row_stride: view.col_stride, col_stride: view.row_stride }
+def transpose_mut { r } :: Mut<'a> { r } -> Mut<'a> { r } = \view -> Mut { data: view.data, offset: view.offset, rows: view.cols, cols: view.rows, row_stride: view.col_stride, col_stride: view.row_stride }
 
 /// Writes `value` to every element in row-major order of the window.
 ///
@@ -355,8 +327,7 @@ fn transpose_mut view = Mut { data: view.data, offset: view.offset, rows: view.c
 /// MatrixView.fill 3 (ref mut grid)
 /// $"{data}"
 /// ```
-def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit
-fn fill value view =
+def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit = \value view ->
     if view.rows > 0 && view.cols > 0 then
         for i in 0i64 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
@@ -373,8 +344,7 @@ fn fill value view =
 /// MatrixView.copy_from (MatrixView.transpose (MatrixView.of_array 2 2 source)) (ref mut grid)
 /// $"{data}"
 /// ```
-def copy_from { s r } :: Copy<'a> => MatrixView<'a> { s } -> ref mut Mut<'a> { r } -> unit
-fn copy_from source target =
+def copy_from { s r } :: Copy<'a> => MatrixView<'a> { s } -> ref mut Mut<'a> { r } -> unit = \source target ->
     assert (target.rows == source.rows && target.cols == source.cols)
     if target.rows > 0 && target.cols > 0 then
         for i in 0i64 ..= (target.rows - 1) do
@@ -393,8 +363,7 @@ fn copy_from source target =
 /// MatrixView.map_in_place (\x -> x * x) (ref mut grid)
 /// $"{data}"
 /// ```
-def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit
-fn map_in_place transform view =
+def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
     if view.rows > 0 && view.cols > 0 then
         for i in 0i64 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
@@ -403,8 +372,7 @@ fn map_in_place transform view =
                 let value = transform view.data[index]
                 Array.write index value view.data
 
-private def validate_2d_axis :: own i64 -> ref Slice.Axis -> (i64 * i64 * i64)
-fn validate_2d_axis len axis =
+private def validate_2d_axis :: own i64 -> ref Slice.Axis -> (i64 * i64 * i64) = \len axis ->
     match Slice.resolve len axis with
     | Slice.Resolved.Index pos -> (pos, 1, 1)
     | Slice.Resolved.Slice (start, count, step) ->
@@ -425,8 +393,7 @@ fn validate_2d_axis len axis =
 /// let sub = MatrixView.slice (ref r) (ref c) v
 /// Matrix.to_array (MatrixView.to_matrix sub)
 /// ```
-def slice { r } :: ref Slice.Axis -> ref Slice.Axis -> MatrixView<'a> { r } -> MatrixView<'a> { r }
-fn slice row_axis col_axis view =
+def slice { r } :: ref Slice.Axis -> ref Slice.Axis -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \row_axis col_axis view ->
     let (r_start, new_rows, r_step) = validate_2d_axis view.rows row_axis
     let (c_start, new_cols, c_step) = validate_2d_axis view.cols col_axis
     if new_rows == 0 || new_cols == 0 then
@@ -477,8 +444,7 @@ instance IndexMut<Mut<'a>, (i64 * i64), 'a> {
         | (row, col) -> write row col value self
 }
 
-private def validate_2d_sel :: own i64 -> ref Slice.Sel -> (i64 * i64 * i64)
-fn validate_2d_sel len sel =
+private def validate_2d_sel :: own i64 -> ref Slice.Sel -> (i64 * i64 * i64) = \len sel ->
     match sel with
     | Slice.Sel.Rest ->
         assert (len >= 0)
@@ -493,8 +459,7 @@ fn validate_2d_sel len sel =
             assert false
             (0, 0, 1)
 
-private def sel_layout_2d :: ref Slice.Sel -> ref Slice.Sel -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> (i64 * i64 * i64 * i64 * i64)
-fn sel_layout_2d row_sel col_sel offset rows cols row_stride col_stride =
+private def sel_layout_2d :: ref Slice.Sel -> ref Slice.Sel -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> (i64 * i64 * i64 * i64 * i64) = \row_sel col_sel offset rows cols row_stride col_stride ->
     match (row_sel, col_sel) with
     | (Slice.Sel.Rest, Slice.Sel.Rest) -> assert false
     | _ -> ()
@@ -523,8 +488,7 @@ fn sel_layout_2d row_sel col_sel offset rows cols row_stride col_stride =
         let c_off = c_start * col_stride
         (offset + r_off + c_off, new_rows, new_cols, new_row_stride, new_col_stride)
 
-private pure def resolve_2d_pos :: own i64 -> ref Slice.Pos -> i64
-fn resolve_2d_pos dim pos =
+private pure def resolve_2d_pos :: own i64 -> ref Slice.Pos -> i64 = \dim pos ->
     let idx: i128 =
         match pos with
         | Slice.Pos.Front i -> i as i128

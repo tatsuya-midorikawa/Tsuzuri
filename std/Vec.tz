@@ -9,8 +9,7 @@
 // instead: `extend_slice` appends to a `ref mut Vec` in place, and `as_slice`, `as_mut_slice` and `at_mut` lend its
 // elements without a copy. `extend_from_within` (C16) appends a range of the `Vec`'s own elements in place.
 
-private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a>
-fn rec iter_from values index = Seq.defer (\() ->
+private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a> = \values index -> Seq.defer (\() ->
     if index < Vec.length values then (iter_from values (index + 1), Maybe.Some (ref values[index]))
     else (Seq.empty(), Maybe.None))
 
@@ -24,8 +23,7 @@ fn rec iter_from values index = Seq.defer (\() ->
 /// for word in Vec.iter words do total = total + word.length
 /// total
 /// ```
-def iter :: ref Vec<'a> -> Seq<ref 'a>
-fn iter values = iter_from values 0
+def iter :: ref Vec<'a> -> Seq<ref 'a> = \values -> iter_from values 0
 
 // ---- Construction ----
 
@@ -37,8 +35,7 @@ fn iter values = iter_from values 0
 /// let numbers = [1, 2, 3]
 /// Vec.of_seq (Seq.map (\n -> n * n) (Array.to_seq (ref numbers))) |> Vec.to_array
 /// ```
-def of_seq :: own Seq<'a> -> Vec<'a>
-fn of_seq items = add_range_seq items (Vec.empty())
+def of_seq :: own Seq<'a> -> Vec<'a> = \items -> add_range_seq items (Vec.empty())
 
 /// A `Vec` of the elements of a list, which are copied.
 ///
@@ -47,14 +44,12 @@ fn of_seq items = add_range_seq items (Vec.empty())
 /// ```tsuzuri run=[4,%205,%206]
 /// Vec.of_list [|4, 5, 6|] |> Vec.to_array
 /// ```
-def of_list :: Copy<'a> => ref [|'a|] -> Vec<'a>
-fn of_list items = Vec.of_array (List.to_array items)
+def of_list :: Copy<'a> => ref [|'a|] -> Vec<'a> = \items -> Vec.of_array (List.to_array items)
 
 // ---- Capacity ----
 
 /// The capacity that .NET grows to for `required` elements: twice the capacity (4 for none), or `required` if that is more.
-private def grown_capacity :: own i64 -> own i64 -> i64
-fn grown_capacity capacity required =
+private def grown_capacity :: own i64 -> own i64 -> i64 = \capacity required ->
     let doubled =
         if capacity == 0 then 4
         elif capacity > 4611686018427387903 then required
@@ -68,8 +63,7 @@ fn grown_capacity capacity required =
 /// ```tsuzuri run=10
 /// Vec.of_array [1, 2, 3] |> Vec.set_capacity 10 |> Vec.capacity
 /// ```
-def set_capacity :: own i64 -> own Vec<'a> -> Vec<'a>
-fn set_capacity capacity values = Vec.__set_capacity capacity values
+def set_capacity :: own i64 -> own Vec<'a> -> Vec<'a> = \capacity values -> Vec.__set_capacity capacity values
 
 /// Makes the capacity at least `capacity` elements in all (not additional ones, unlike `Vec.reserve`); the new
 /// capacity is `Vec.capacity` of the result.
@@ -79,8 +73,7 @@ fn set_capacity capacity values = Vec.__set_capacity capacity values
 /// ```tsuzuri run=6
 /// Vec.of_array [1, 2, 3] |> Vec.ensure_capacity 5 |> Vec.capacity
 /// ```
-def ensure_capacity :: own i64 -> own Vec<'a> -> Vec<'a>
-fn ensure_capacity capacity values =
+def ensure_capacity :: own i64 -> own Vec<'a> -> Vec<'a> = \capacity values ->
     assert (capacity >= 0)
     let current = Vec.capacity (ref values)
     if current < capacity then Vec.__set_capacity (grown_capacity current capacity) values else values
@@ -95,8 +88,7 @@ fn ensure_capacity capacity values =
 /// Vec.reserve_mut 5 (ref mut values)
 /// Vec.capacity (ref values)
 /// ```
-def reserve_mut :: own i64 -> ref mut Vec<'a> -> unit
-fn reserve_mut additional values = Vec.__reserve_mut additional values
+def reserve_mut :: own i64 -> ref mut Vec<'a> -> unit = \additional values -> Vec.__reserve_mut additional values
 
 /// Makes the capacity at least `capacity` elements in place, using the same growth rule as `Vec.ensure_capacity`.
 ///
@@ -109,8 +101,7 @@ fn reserve_mut additional values = Vec.__reserve_mut additional values
 /// Vec.ensure_capacity_mut 5 (ref mut values)
 /// Vec.capacity (ref values)
 /// ```
-def ensure_capacity_mut :: own i64 -> ref mut Vec<'a> -> unit
-fn ensure_capacity_mut capacity values =
+def ensure_capacity_mut :: own i64 -> ref mut Vec<'a> -> unit = \capacity values ->
     assert (capacity >= 0)
     let current = Vec.capacity values
     if current < capacity then Vec.__set_capacity_mut (grown_capacity current capacity) values
@@ -125,8 +116,7 @@ fn ensure_capacity_mut capacity values =
 /// let last = Vec.pop_mut (ref mut values) |> Maybe.default_value 0
 /// $"{last} {Vec.length (ref values)}"
 /// ```
-def pop_mut :: ref mut Vec<'a> -> Maybe<'a>
-fn pop_mut values = Vec.__pop_mut values
+def pop_mut :: ref mut Vec<'a> -> Maybe<'a> = \values -> Vec.__pop_mut values
 
 /// Drops every element in place and sets the length to `0`, keeping the capacity. Flat element types lower to a
 /// single length store with no loop.
@@ -139,8 +129,7 @@ fn pop_mut values = Vec.__pop_mut values
 /// Vec.clear_mut (ref mut values)
 /// $"{Vec.length (ref values)} {Vec.capacity (ref values)}"
 /// ```
-def clear_mut :: ref mut Vec<'a> -> unit
-fn clear_mut values = Vec.__clear_mut values
+def clear_mut :: ref mut Vec<'a> -> unit = \values -> Vec.__clear_mut values
 
 /// Shortens the vector in place to at most `length` elements, dropping any removed elements and keeping the capacity;
 /// a negative length traps. Flat element types lower without a loop.
@@ -153,8 +142,7 @@ fn clear_mut values = Vec.__clear_mut values
 /// Vec.truncate_mut 2 (ref mut values)
 /// Vec.to_array values
 /// ```
-def truncate_mut :: own i64 -> ref mut Vec<'a> -> unit
-fn truncate_mut length values = Vec.__truncate_mut length values
+def truncate_mut :: own i64 -> ref mut Vec<'a> -> unit = \length values -> Vec.__truncate_mut length values
 
 /// Shrinks the capacity to the length when the length is below 90% of the capacity.
 ///
@@ -163,8 +151,7 @@ fn truncate_mut length values = Vec.__truncate_mut length values
 /// ```tsuzuri run=3
 /// Vec.of_array [1, 2, 3] |> Vec.set_capacity 10 |> Vec.trim_excess |> Vec.capacity
 /// ```
-def trim_excess :: own Vec<'a> -> Vec<'a>
-fn trim_excess values =
+def trim_excess :: own Vec<'a> -> Vec<'a> = \values ->
     let capacity = Vec.capacity (ref values)
     let threshold = capacity / 10 * 9 + capacity % 10 * 9 / 10
     let length = Vec.length (ref values)
@@ -179,8 +166,7 @@ fn trim_excess values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Vec.of_array [1, 2] |> Vec.add 3 |> Vec.to_array
 /// ```
-def add :: own 'a -> own Vec<'a> -> Vec<'a>
-fn add item values = Vec.push_owned item values
+def add :: own 'a -> own Vec<'a> -> Vec<'a> = \item values -> Vec.push_owned item values
 
 /// Adds copies of the elements of an array at the end, as `extend_slice` does, without a temporary array.
 ///
@@ -191,8 +177,7 @@ fn add item values = Vec.push_owned item values
 /// let more = [3, 4]
 /// Vec.of_array [1, 2] |> Vec.add_range more |> Vec.to_array
 /// ```
-def add_range :: Copy<'a> => ref ['a] -> own Vec<'a> -> Vec<'a>
-fn add_range items values =
+def add_range :: Copy<'a> => ref ['a] -> own Vec<'a> -> Vec<'a> = \items values ->
     let mut owned = values
     Vec.__extend_slice items (ref mut owned)
     owned
@@ -211,8 +196,7 @@ fn add_range items values =
 /// Vec.extend_slice (ref more) (ref mut values)
 /// Vec.to_array values
 /// ```
-def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit
-fn extend_slice items values = Vec.__extend_slice items values
+def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit = \items values -> Vec.__extend_slice items values
 
 /// Copies the `count` elements from `start` to the end of the same `Vec` in place, which `extend_slice` cannot do (a
 /// slice of the `Vec` would still borrow it while it grows, `E1014`). The range lies inside the elements, so it never
@@ -229,8 +213,7 @@ fn extend_slice items values = Vec.__extend_slice items values
 /// Vec.extend_from_within 1 2 (ref mut values)
 /// Vec.to_array values
 /// ```
-def extend_from_within :: Copy<'a> => own i64 -> own i64 -> ref mut Vec<'a> -> unit
-fn extend_from_within start count values = Vec.__extend_from_within start count values
+def extend_from_within :: Copy<'a> => own i64 -> own i64 -> ref mut Vec<'a> -> unit = \start count values -> Vec.__extend_from_within start count values
 
 /// Adds the elements of a sequence at the end, which may be any type, as the sequence gives them up one by one.
 ///
@@ -239,8 +222,7 @@ fn extend_from_within start count values = Vec.__extend_from_within start count 
 /// ```tsuzuri run=["a",%20"b"]
 /// Vec.of_array ["a"] |> Vec.add_range_seq (Seq.once "b") |> Vec.to_array
 /// ```
-def add_range_seq :: own Seq<'a> -> own Vec<'a> -> Vec<'a>
-fn add_range_seq items values =
+def add_range_seq :: own Seq<'a> -> own Vec<'a> -> Vec<'a> = \items values ->
     let mut result = values
     for item in items do result = Vec.push_owned item result
     result
@@ -253,8 +235,7 @@ fn add_range_seq items values =
 /// ```tsuzuri run=["a",%20"b",%20"c"]
 /// Vec.of_array ["a"] |> Vec.append (Vec.of_array ["b", "c"]) |> Vec.to_array
 /// ```
-def append :: own Vec<'a> -> own Vec<'a> -> Vec<'a>
-fn append other values =
+def append :: own Vec<'a> -> own Vec<'a> -> Vec<'a> = \other values ->
     let length = Vec.length (ref values)
     Vec.__splice length 0 (Vec.to_array other) values
 
@@ -265,8 +246,7 @@ fn append other values =
 /// ```tsuzuri run=[1,%202,%203]
 /// Vec.of_array [1, 3] |> Vec.insert 1 2 |> Vec.to_array
 /// ```
-def insert :: own i64 -> own 'a -> own Vec<'a> -> Vec<'a>
-fn insert index item values = Vec.__insert index item values
+def insert :: own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \index item values -> Vec.__insert index item values
 
 /// Inserts copies of the elements of `items` at `index`, which may be the length, and moves the later elements up,
 /// without a temporary array.
@@ -277,8 +257,7 @@ fn insert index item values = Vec.__insert index item values
 /// let middle = [2, 3]
 /// Vec.of_array [1, 4] |> Vec.insert_range 1 middle |> Vec.to_array
 /// ```
-def insert_range :: Copy<'a> => own i64 -> ref ['a] -> own Vec<'a> -> Vec<'a>
-fn insert_range index items values =
+def insert_range :: Copy<'a> => own i64 -> ref ['a] -> own Vec<'a> -> Vec<'a> = \index items values ->
     let mut owned = values
     Vec.__insert_slice index items (ref mut owned)
     owned
@@ -291,8 +270,7 @@ fn insert_range index items values =
 /// ```tsuzuri run=["a",%20"b",%20"c"]
 /// Vec.of_array ["a", "c"] |> Vec.insert_range_seq 1 (Seq.once "b") |> Vec.to_array
 /// ```
-def insert_range_seq :: own i64 -> own Seq<'a> -> own Vec<'a> -> Vec<'a>
-fn insert_range_seq index items values =
+def insert_range_seq :: own i64 -> own Seq<'a> -> own Vec<'a> -> Vec<'a> = \index items values ->
     assert (index >= 0 && index <= Vec.length (ref values))
     let extra = of_seq items
     let room = Vec.reserve (Vec.length (ref extra)) values
@@ -307,8 +285,7 @@ fn insert_range_seq index items values =
 /// ```tsuzuri run=[10,%2030]
 /// Vec.of_array [10, 20, 30] |> Vec.remove_at 1 |> Vec.to_array
 /// ```
-def remove_at :: own i64 -> own Vec<'a> -> Vec<'a>
-fn remove_at index values = Vec.__splice index 1 [] values
+def remove_at :: own i64 -> own Vec<'a> -> Vec<'a> = \index values -> Vec.__splice index 1 [] values
 
 /// Removes `count` elements from `index` on and moves the later elements down.
 ///
@@ -317,8 +294,7 @@ fn remove_at index values = Vec.__splice index 1 [] values
 /// ```tsuzuri run=[1,%205]
 /// Vec.of_array [1, 2, 3, 4, 5] |> Vec.remove_range 1 3 |> Vec.to_array
 /// ```
-def remove_range :: own i64 -> own i64 -> own Vec<'a> -> Vec<'a>
-fn remove_range index count values = Vec.__splice index count [] values
+def remove_range :: own i64 -> own i64 -> own Vec<'a> -> Vec<'a> = \index count values -> Vec.__splice index count [] values
 
 /// Removes the first element equal to `item`; the result says whether there was one.
 ///
@@ -330,8 +306,7 @@ fn remove_range index count values = Vec.__splice index count [] values
 /// match Vec.remover (ref word) (Vec.of_array ["a", "b", "c", "b"]) with
 /// | (rest, found) -> $"{Vec.to_array rest} {found}"
 /// ```
-def remover :: Eq<'a> => ref 'a -> own Vec<'a> -> (Vec<'a> * bool)
-fn remover item values =
+def remover :: Eq<'a> => ref 'a -> own Vec<'a> -> (Vec<'a> * bool) = \item values ->
     let index = index_ofr item (ref values)
     if index >= 0 then (remove_at index values, true) else (values, false)
 
@@ -344,13 +319,11 @@ fn remover item values =
 /// match Vec.remove 2 (Vec.of_array [1, 2, 3, 2]) with
 /// | (rest, found) -> $"{Vec.to_array rest} {found}"
 /// ```
-def remove :: Eq<'a> => own 'a -> own Vec<'a> -> (Vec<'a> * bool)
-fn remove item values = remover (ref item) values
+def remove :: Eq<'a> => own 'a -> own Vec<'a> -> (Vec<'a> * bool) = \item values -> remover (ref item) values
 
 /// Moves the elements that the predicate rejects to the front, in order, and returns their number. The predicate runs
 /// once for each element, in order; the other elements end up behind them in no particular order.
-private def compact :: own (ref 'a -> bool) -> ref mut ['a..] -> i64
-fn compact predicate view =
+private def compact :: own (ref 'a -> bool) -> ref mut ['a..] -> i64 = \predicate view ->
     let length = view.length
     let mut kept = 0
     let mut index = 0
@@ -361,8 +334,7 @@ fn compact predicate view =
         index = index + 1
     kept
 
-private def compact_values :: Copy<'a> => own ('a -> bool) -> ref mut ['a..] -> i64
-fn compact_values predicate view =
+private def compact_values :: Copy<'a> => own ('a -> bool) -> ref mut ['a..] -> i64 = \predicate view ->
     let length = view.length
     let mut kept = 0
     let mut index = 0
@@ -383,8 +355,7 @@ fn compact_values predicate view =
 /// match Vec.remove_allr (\word -> word.length > 1) (Vec.of_array ["a", "bb", "c", "dd"]) with
 /// | (rest, removed) -> $"{Vec.to_array rest} {removed}"
 /// ```
-def remove_allr :: own (ref 'a -> bool) -> own Vec<'a> -> (Vec<'a> * i64)
-fn remove_allr predicate values =
+def remove_allr :: own (ref 'a -> bool) -> own Vec<'a> -> (Vec<'a> * i64) = \predicate values ->
     let mut owned = values
     let kept = compact predicate (Vec.__view (ref mut owned))
     let removed = Vec.length (ref owned) - kept
@@ -400,8 +371,7 @@ fn remove_allr predicate values =
 /// match Vec.remove_all (\n -> n % 2 == 0) (Vec.of_array [1, 2, 3, 4, 5]) with
 /// | (rest, removed) -> $"{Vec.to_array rest} {removed}"
 /// ```
-def remove_all :: Copy<'a> => own ('a -> bool) -> own Vec<'a> -> (Vec<'a> * i64)
-fn remove_all predicate values =
+def remove_all :: Copy<'a> => own ('a -> bool) -> own Vec<'a> -> (Vec<'a> * i64) = \predicate values ->
     let mut owned = values
     let kept = compact_values predicate (Vec.__view (ref mut owned))
     let removed = Vec.length (ref owned) - kept
@@ -409,8 +379,7 @@ fn remove_all predicate values =
 
 // ---- Reversing and sorting ----
 
-private def reverse_slice :: ref mut ['a..] -> own i64 -> own i64 -> unit
-fn reverse_slice view first count =
+private def reverse_slice :: ref mut ['a..] -> own i64 -> own i64 -> unit = \view first count ->
     let mut low = first
     let mut high = first + count - 1
     while low < high do
@@ -425,8 +394,7 @@ fn reverse_slice view first count =
 /// ```tsuzuri run=[3,%202,%201]
 /// Vec.of_array [1, 2, 3] |> Vec.reverse |> Vec.to_array
 /// ```
-def reverse :: own Vec<'a> -> Vec<'a>
-fn reverse values =
+def reverse :: own Vec<'a> -> Vec<'a> = \values ->
     let mut owned = values
     let length = Vec.length (ref owned)
     reverse_slice (Vec.__view (ref mut owned)) 0 length
@@ -439,8 +407,7 @@ fn reverse values =
 /// ```tsuzuri run=[1,%204,%203,%202,%205]
 /// Vec.of_array [1, 2, 3, 4, 5] |> Vec.reverse_range 1 3 |> Vec.to_array
 /// ```
-def reverse_range :: own i64 -> own i64 -> own Vec<'a> -> Vec<'a>
-fn reverse_range index count values =
+def reverse_range :: own i64 -> own i64 -> own Vec<'a> -> Vec<'a> = \index count values ->
     assert (index >= 0 && count >= 0 && Vec.length (ref values) - index >= count)
     let mut owned = values
     reverse_slice (Vec.__view (ref mut owned)) index count
@@ -449,8 +416,7 @@ fn reverse_range index count values =
 /// Moves the elements that differ from themselves (a NaN) to the front, in their order, and returns their number; .NET
 /// sorts a NaN before every number. A range without one is not touched. Otherwise the elements are partitioned in place
 /// by rotations, so nothing is allocated, and the recursion is about log2 of the length frames deep.
-private def unordered_first :: Eq<'a> => ref mut ['a..] -> i64
-fn unordered_first view =
+private def unordered_first :: Eq<'a> => ref mut ['a..] -> i64 = \view ->
     let length = view.length
     let mut found = 0
     for index in 0 ..= (length - 1) do
@@ -462,8 +428,7 @@ fn unordered_first view =
 
 /// Moves the elements of `[first, last)` that differ from themselves to the front of the range, keeping the order inside
 /// both groups, and returns the end of the first group. The range is not empty.
-private def rec partition_unordered :: Eq<'a> => ref mut ['a..] -> own i64 -> own i64 -> i64
-fn rec partition_unordered view first last =
+private def rec partition_unordered :: Eq<'a> => ref mut ['a..] -> own i64 -> own i64 -> i64 = \view first last ->
     if last - first == 1 then
         if Eq.eq (ref view[first]) (ref view[first]) then first else last
     else
@@ -473,8 +438,7 @@ fn rec partition_unordered view first last =
         if left < middle && middle < right then rotate_slice view left middle right
         left + (right - middle)
 
-private def sort_view :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> unit
-fn sort_view view index count =
+private def sort_view :: Ord<'a> => ref mut ['a..] -> own i64 -> own i64 -> unit = \view index count ->
     let window = ref mut view[index ..< index + count]
     let numbers = unordered_first window
     Array.sort_in_place (ref mut window[numbers ..< window.length])
@@ -486,8 +450,7 @@ fn sort_view view index count =
 /// ```tsuzuri run=[5,%202,%203,%204,%201]
 /// Vec.of_array [5, 4, 3, 2, 1] |> Vec.sort_range 1 3 |> Vec.to_array
 /// ```
-def sort_range :: Ord<'a> => own i64 -> own i64 -> own Vec<'a> -> Vec<'a>
-fn sort_range index count values =
+def sort_range :: Ord<'a> => own i64 -> own i64 -> own Vec<'a> -> Vec<'a> = \index count values ->
     assert (index >= 0 && count >= 0 && Vec.length (ref values) - index >= count)
     let mut owned = values
     sort_view (Vec.__view (ref mut owned)) index count
@@ -501,13 +464,11 @@ fn sort_range index count values =
 /// let nan = 0.0 / 0.0
 /// Vec.of_array [2.5, nan, -1.0] |> Vec.sort |> Vec.to_array
 /// ```
-def sort :: Ord<'a> => own Vec<'a> -> Vec<'a>
-fn sort values =
+def sort :: Ord<'a> => own Vec<'a> -> Vec<'a> = \values ->
     let length = Vec.length (ref values)
     sort_range 0 length values
 
-private def sort_view_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit
-fn sort_view_with comparison view index count =
+private def sort_view_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit = \comparison view index count ->
     Array.sort_in_place_with comparison (ref mut view[index ..< index + count])
 
 /// Sorts a range in place, stably, with a comparison that returns a negative number, zero or a positive number.
@@ -518,8 +479,7 @@ fn sort_view_with comparison view index count =
 /// ```tsuzuri run=[1,%205,%204,%203,%202]
 /// Vec.of_array [1i64, 5, 3, 4, 2] |> Vec.sort_range_with 1 3 (\a b -> b - a) |> Vec.to_array
 /// ```
-def sort_range_with :: Copy<'a> => own i64 -> own i64 -> own ('a -> 'a -> i64) -> own Vec<'a> -> Vec<'a>
-fn sort_range_with index count comparison values =
+def sort_range_with :: Copy<'a> => own i64 -> own i64 -> own ('a -> 'a -> i64) -> own Vec<'a> -> Vec<'a> = \index count comparison values ->
     assert (index >= 0 && count >= 0 && Vec.length (ref values) - index >= count)
     let mut owned = values
     sort_view_with comparison (Vec.__view (ref mut owned)) index count
@@ -533,8 +493,7 @@ fn sort_range_with index count comparison values =
 /// ```tsuzuri run=[3,%202,%201]
 /// Vec.of_array [2i64, 3, 1] |> Vec.sort_with (\a b -> b - a) |> Vec.to_array
 /// ```
-def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> own Vec<'a> -> Vec<'a>
-fn sort_with comparison values =
+def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> own Vec<'a> -> Vec<'a> = \comparison values ->
     let length = Vec.length (ref values)
     sort_range_with 0 length comparison values
 
@@ -549,8 +508,7 @@ fn sort_with comparison values =
 /// let words = Vec.of_array ["pear", "fig", "banana", "kiwi"]
 /// words |> Vec.sort_range_withr 1 3 (\a b -> a.length - b.length) |> Vec.to_array
 /// ```
-def sort_range_withr :: own i64 -> own i64 -> own (ref 'a -> ref 'a -> i64) -> own Vec<'a> -> Vec<'a>
-fn sort_range_withr index count comparison values =
+def sort_range_withr :: own i64 -> own i64 -> own (ref 'a -> ref 'a -> i64) -> own Vec<'a> -> Vec<'a> = \index count comparison values ->
     assert (index >= 0 && count >= 0 && Vec.length (ref values) - index >= count)
     let mut owned = values
     sort_view_by comparison (Vec.__view (ref mut owned)) index count
@@ -565,17 +523,14 @@ fn sort_range_withr index count comparison values =
 /// let words = Vec.of_array ["pear", "fig", "banana", "kiwi"]
 /// words |> Vec.sort_withr (\a b -> a.length - b.length) |> Vec.to_array
 /// ```
-def sort_withr :: own (ref 'a -> ref 'a -> i64) -> own Vec<'a> -> Vec<'a>
-fn sort_withr comparison values =
+def sort_withr :: own (ref 'a -> ref 'a -> i64) -> own Vec<'a> -> Vec<'a> = \comparison values ->
     let length = Vec.length (ref values)
     sort_range_withr 0 length comparison values
 
-private def sort_view_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit
-fn sort_view_by comparison view index count =
+private def sort_view_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit = \comparison view index count ->
     sort_slice_by comparison (ref mut view[index ..< index + count])
 
-private def sort_slice_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> unit
-fn sort_slice_by comparison values =
+private def sort_slice_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> unit = \comparison values ->
     let length = values.length
     let blocks = length / 20
     for block in 0i64 ..= (blocks - 1) do
@@ -592,8 +547,7 @@ fn sort_slice_by comparison values =
         width = double
         double = double * 2
 
-private def insertion_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit
-fn insertion_by comparison values first last =
+private def insertion_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> unit = \comparison values first last ->
     for index in (first + 1) ..= (last - 1) do
         let mut current = index
         while current > first && comparison (ref values[current]) (ref values[current - 1]) < 0 do
@@ -601,8 +555,7 @@ fn insertion_by comparison values first last =
             current = current - 1
 
 /// Merges the sorted runs `[first, middle)` and `[middle, last)` in place, stably (SymMerge).
-private def rec merge_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit
-fn rec merge_by comparison values first middle last =
+private def rec merge_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit = \comparison values first middle last ->
     if middle - first == 1 then
         let mut low = middle
         let mut high = last
@@ -634,8 +587,7 @@ fn rec merge_by comparison values first middle last =
         if center < finish && finish < last then merge_by comparison values center finish last
 
 /// Exchanges the adjacent runs `[first, middle)` and `[middle, last)` by swaps.
-private def rotate_slice :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit
-fn rotate_slice values first middle last =
+private def rotate_slice :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> unit = \values first middle last ->
     let mut left = middle - first
     let mut right = last - middle
     while left != right do
@@ -659,18 +611,15 @@ fn rotate_slice values first middle last =
 /// let word = "b"
 /// Vec.index_ofr (ref word) (Vec.of_array ["a", "b", "b"])
 /// ```
-def index_ofr :: Eq<'a> => ref 'a -> ref Vec<'a> -> i64
-fn index_ofr item values = first_index values item 0 (Vec.length values)
+def index_ofr :: Eq<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values -> first_index values item 0 (Vec.length values)
 
-private def first_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64
-fn first_index values item start count =
+private def first_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64 = \values item start count ->
     let last = start + count
     let mut index = start
     while index < last && !(Eq.eq (ref values[index]) item) do index = index + 1
     if index < last then index else -1
 
-private def last_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64
-fn last_index values item start count =
+private def last_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64 = \values item start count ->
     let stop = start - count
     let mut index = start
     while index > stop && !(Eq.eq (ref values[index]) item) do index = index - 1
@@ -685,8 +634,7 @@ fn last_index values item start count =
 /// let values = Vec.of_array [1, 3, 5, 3]
 /// $"{Vec.index_of 3 values} {Vec.index_of 4 values}"
 /// ```
-def index_of :: Eq<'a> => own 'a -> ref Vec<'a> -> i64
-fn index_of item values = first_index values (ref item) 0 (Vec.length values)
+def index_of :: Eq<'a> => own 'a -> ref Vec<'a> -> i64 = \item values -> first_index values (ref item) 0 (Vec.length values)
 
 /// Looks from `index` on; `index` may be the length.
 ///
@@ -695,8 +643,7 @@ fn index_of item values = first_index values (ref item) 0 (Vec.length values)
 /// ```tsuzuri run=2
 /// Vec.index_of_from 3 1 (Vec.of_array [3, 1, 3, 1])
 /// ```
-def index_of_from :: Eq<'a> => own 'a -> own i64 -> ref Vec<'a> -> i64
-fn index_of_from item index values =
+def index_of_from :: Eq<'a> => own 'a -> own i64 -> ref Vec<'a> -> i64 = \item index values ->
     assert (index >= 0 && index <= Vec.length values)
     first_index values (ref item) index (Vec.length values - index)
 
@@ -708,8 +655,7 @@ fn index_of_from item index values =
 /// let values = Vec.of_array [3, 1, 2, 3]
 /// $"{Vec.index_of_range 3 1 2 values} {Vec.index_of_range 3 1 3 values}"
 /// ```
-def index_of_range :: Eq<'a> => own 'a -> own i64 -> own i64 -> ref Vec<'a> -> i64
-fn index_of_range item index count values =
+def index_of_range :: Eq<'a> => own 'a -> own i64 -> own i64 -> ref Vec<'a> -> i64 = \item index count values ->
     assert (index >= 0 && index <= Vec.length values)
     assert (count >= 0 && index <= Vec.length values - count)
     first_index values (ref item) index count
@@ -723,8 +669,7 @@ fn index_of_range item index count values =
 /// let word = "b"
 /// Vec.last_index_ofr (ref word) (Vec.of_array ["b", "a", "b", "c"])
 /// ```
-def last_index_ofr :: Eq<'a> => ref 'a -> ref Vec<'a> -> i64
-fn last_index_ofr item values =
+def last_index_ofr :: Eq<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values ->
     let length = Vec.length values
     if length == 0 then -1 else last_index values item (length - 1) length
 
@@ -736,8 +681,7 @@ fn last_index_ofr item values =
 /// ```tsuzuri run=2
 /// Vec.last_index_of 3 (Vec.of_array [3, 1, 3, 1])
 /// ```
-def last_index_of :: Eq<'a> => own 'a -> ref Vec<'a> -> i64
-fn last_index_of item values = last_index_ofr (ref item) values
+def last_index_of :: Eq<'a> => own 'a -> ref Vec<'a> -> i64 = \item values -> last_index_ofr (ref item) values
 
 /// Looks backward from `index` to the front. An empty `Vec` takes `-1` as `index`, as in .NET.
 ///
@@ -746,8 +690,7 @@ fn last_index_of item values = last_index_ofr (ref item) values
 /// ```tsuzuri run=0
 /// Vec.last_index_of_from 3 1 (Vec.of_array [3, 1, 3, 1])
 /// ```
-def last_index_of_from :: Eq<'a> => own 'a -> own i64 -> ref Vec<'a> -> i64
-fn last_index_of_from item index values =
+def last_index_of_from :: Eq<'a> => own 'a -> own i64 -> ref Vec<'a> -> i64 = \item index values ->
     assert (index < Vec.length values)
     last_index_of_range item index (index + 1) values
 
@@ -759,8 +702,7 @@ fn last_index_of_from item index values =
 /// let values = Vec.of_array [3, 1, 3, 1, 3]
 /// $"{Vec.last_index_of_range 3 3 2 values} {Vec.last_index_of_range 3 3 1 values}"
 /// ```
-def last_index_of_range :: Eq<'a> => own 'a -> own i64 -> own i64 -> ref Vec<'a> -> i64
-fn last_index_of_range item index count values =
+def last_index_of_range :: Eq<'a> => own 'a -> own i64 -> own i64 -> ref Vec<'a> -> i64 = \item index count values ->
     let length = Vec.length values
     if length == 0 then -1 else
         assert (index >= 0 && count >= 0)
@@ -777,8 +719,7 @@ fn last_index_of_range item index count values =
 /// let word = "kiwi"
 /// Vec.containsr (ref word) (Vec.of_array ["fig", "kiwi"])
 /// ```
-def containsr :: Eq<'a> => ref 'a -> ref Vec<'a> -> bool
-fn containsr item values = index_ofr item values >= 0
+def containsr :: Eq<'a> => ref 'a -> ref Vec<'a> -> bool = \item values -> index_ofr item values >= 0
 
 /// Whether an element equals `item`.
 ///
@@ -789,8 +730,7 @@ fn containsr item values = index_ofr item values >= 0
 /// let values = Vec.of_array [1, 2, 3]
 /// $"{Vec.contains 2 values} {Vec.contains 4 values}"
 /// ```
-def contains :: Eq<'a> => own 'a -> ref Vec<'a> -> bool
-fn contains item values = index_ofr (ref item) values >= 0
+def contains :: Eq<'a> => own 'a -> ref Vec<'a> -> bool = \item values -> index_ofr (ref item) values >= 0
 
 /// Like `find_index`, but `predicate` borrows each element, so the elements need not be `Copy`.
 ///
@@ -800,8 +740,7 @@ fn contains item values = index_ofr (ref item) values >= 0
 /// ```tsuzuri run=1
 /// Vec.find_indexr (\word -> word.length > 3) (Vec.of_array ["fig", "pear", "kiwi"])
 /// ```
-def find_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64
-fn find_indexr predicate values =
+def find_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64 = \predicate values ->
     let length = Vec.length values
     let mut index = 0
     while index < length && !(predicate (ref values[index])) do index = index + 1
@@ -815,8 +754,7 @@ fn find_indexr predicate values =
 /// ```tsuzuri run=2
 /// Vec.find_index (\n -> n > 2) (Vec.of_array [1, 2, 3, 4])
 /// ```
-def find_index :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_index predicate values = find_index_range 0 (Vec.length values) predicate values
+def find_index :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> i64 = \predicate values -> find_index_range 0 (Vec.length values) predicate values
 
 /// The index of the first element from `start` on that the predicate accepts, or `-1`; `start` may be the length.
 ///
@@ -825,8 +763,7 @@ fn find_index predicate values = find_index_range 0 (Vec.length values) predicat
 /// ```tsuzuri run=3
 /// Vec.find_index_from 1 (\n -> n % 2 == 0) (Vec.of_array [2, 3, 5, 6])
 /// ```
-def find_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_index_from start predicate values =
+def find_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start predicate values ->
     assert (start >= 0 && start <= Vec.length values)
     find_index_range start (Vec.length values - start) predicate values
 
@@ -837,8 +774,7 @@ fn find_index_from start predicate values =
 /// ```tsuzuri run=2
 /// Vec.find_index_range 1 2 (\n -> n % 2 == 0) (Vec.of_array [2, 3, 4, 6])
 /// ```
-def find_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_index_range start count predicate values =
+def find_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start count predicate values ->
     assert (start >= 0 && start <= Vec.length values)
     assert (count >= 0 && start <= Vec.length values - count)
     let last = start + count
@@ -854,8 +790,7 @@ fn find_index_range start count predicate values =
 /// ```tsuzuri run=2
 /// Vec.find_last_indexr (\word -> word.length == 4) (Vec.of_array ["pear", "fig", "kiwi", "banana"])
 /// ```
-def find_last_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64
-fn find_last_indexr predicate values =
+def find_last_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64 = \predicate values ->
     let mut index = Vec.length values - 1
     while index >= 0 && !(predicate (ref values[index])) do index = index - 1
     index
@@ -868,8 +803,7 @@ fn find_last_indexr predicate values =
 /// ```tsuzuri run=3
 /// Vec.find_last_index (\n -> n < 3) (Vec.of_array [1, 2, 3, 2, 5])
 /// ```
-def find_last_index :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_last_index predicate values =
+def find_last_index :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> i64 = \predicate values ->
     find_last_index_range (Vec.length values - 1) (Vec.length values) predicate values
 
 /// Looks backward from `start` to the front. An empty `Vec` takes `-1` as `start`, as in .NET.
@@ -879,8 +813,7 @@ fn find_last_index predicate values =
 /// ```tsuzuri run=0
 /// Vec.find_last_index_from 2 (\n -> n % 2 == 0) (Vec.of_array [2, 3, 5, 6])
 /// ```
-def find_last_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_last_index_from start predicate values =
+def find_last_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start predicate values ->
     find_last_index_range start (start + 1) predicate values
 
 /// Looks backward from `start` at `count` elements.
@@ -890,8 +823,7 @@ fn find_last_index_from start predicate values =
 /// ```tsuzuri run=1
 /// Vec.find_last_index_range 2 2 (\n -> n % 2 == 0) (Vec.of_array [2, 4, 5, 6])
 /// ```
-def find_last_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64
-fn find_last_index_range start count predicate values =
+def find_last_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start count predicate values ->
     let length = Vec.length values
     if length == 0 then assert (start == -1) else assert (start >= 0 && start < length)
     assert (count >= 0 && start - count + 1 >= 0)
@@ -908,8 +840,7 @@ fn find_last_index_range start count predicate values =
 /// ```tsuzuri run=true
 /// Vec.existsr (\word -> word.length > 5) (Vec.of_array ["fig", "banana"])
 /// ```
-def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool
-fn existsr predicate values = find_indexr predicate values >= 0
+def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values -> find_indexr predicate values >= 0
 
 /// Whether the predicate accepts an element.
 ///
@@ -919,8 +850,7 @@ fn existsr predicate values = find_indexr predicate values >= 0
 /// ```tsuzuri run=false
 /// Vec.exists (\n -> n < 0) (Vec.of_array [1, 2, 3])
 /// ```
-def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool
-fn exists predicate values = find_index predicate values >= 0
+def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values -> find_index predicate values >= 0
 
 /// Whether `predicate`, which borrows each element, accepts every element; it does for an empty `Vec`.
 ///
@@ -930,8 +860,7 @@ fn exists predicate values = find_index predicate values >= 0
 /// ```tsuzuri run=true
 /// Vec.true_for_allr (\word -> word.length >= 3) (Vec.of_array ["fig", "kiwi"])
 /// ```
-def true_for_allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool
-fn true_for_allr predicate values =
+def true_for_allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
     let length = Vec.length values
     let mut index = 0
     while index < length && predicate (ref values[index]) do index = index + 1
@@ -945,8 +874,7 @@ fn true_for_allr predicate values =
 /// ```tsuzuri run=false
 /// Vec.true_for_all (\n -> n > 0) (Vec.of_array [1, 2, -3])
 /// ```
-def true_for_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool
-fn true_for_all predicate values =
+def true_for_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
     let length = Vec.length values
     let mut index = 0
     while index < length && predicate values[index] do index = index + 1
@@ -963,8 +891,7 @@ fn true_for_all predicate values =
 /// | Maybe.Some word -> $"{word}"
 /// | Maybe.None -> "none"
 /// ```
-def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a>
-fn findr predicate values =
+def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate values ->
     let index = find_indexr predicate values
     if index >= 0 then Maybe.Some (ref values[index]) else Maybe.None
 
@@ -976,8 +903,7 @@ fn findr predicate values =
 /// ```tsuzuri run=3
 /// Vec.of_array [1, 2, 3, 4] |> Vec.find (\n -> n > 2) |> Maybe.default_value 0
 /// ```
-def find :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a>
-fn find predicate values =
+def find :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
     let index = find_index predicate values
     if index >= 0 then Maybe.Some values[index] else Maybe.None
 
@@ -992,8 +918,7 @@ fn find predicate values =
 /// | Maybe.Some word -> $"{word}"
 /// | Maybe.None -> "none"
 /// ```
-def find_lastr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a>
-fn find_lastr predicate values =
+def find_lastr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate values ->
     let index = find_last_indexr predicate values
     if index >= 0 then Maybe.Some (ref values[index]) else Maybe.None
 
@@ -1005,8 +930,7 @@ fn find_lastr predicate values =
 /// ```tsuzuri run=4
 /// Vec.of_array [2, 4, 5] |> Vec.find_last (\n -> n % 2 == 0) |> Maybe.default_value 0
 /// ```
-def find_last :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a>
-fn find_last predicate values =
+def find_last :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
     let index = find_last_index predicate values
     if index >= 0 then Maybe.Some values[index] else Maybe.None
 
@@ -1017,8 +941,7 @@ fn find_last predicate values =
 /// ```tsuzuri run=[2,%204]
 /// Vec.of_array [1, 2, 3, 4] |> Vec.find_all (\n -> n % 2 == 0) |> Vec.to_array
 /// ```
-def find_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Vec<'a>
-fn find_all predicate values =
+def find_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Vec<'a> = \predicate values ->
     let length = Vec.length values
     let mut found: Vec<'a> = Vec.empty()
     let mut index = 0
@@ -1029,8 +952,7 @@ fn find_all predicate values =
 
 /// The index where `item` is, or the complement (`-1 - place`) of the index where it would go in a sorted `Vec`. It
 /// follows the search of .NET step by step, so a `Vec` with equal elements gives the same index.
-private def search :: ref Vec<'a> -> own i64 -> own i64 -> own (ref 'a -> i64) -> i64
-fn search values index count compare =
+private def search :: ref Vec<'a> -> own i64 -> own i64 -> own (ref 'a -> i64) -> i64 = \values index count compare ->
     let mut low = index
     let mut high = index + count - 1
     let mut result = 0
@@ -1050,8 +972,7 @@ fn search values index count compare =
     result
 
 /// How `Ord` orders two elements as a number, with a NaN before everything and equal to itself, as `double.CompareTo`.
-private def ordering :: Ord<'a> => ref 'a -> ref 'a -> i64
-fn ordering left right =
+private def ordering :: Ord<'a> => ref 'a -> ref 'a -> i64 = \left right ->
     if Ord.lt left right then -1
     elif Ord.lt right left then 1
     elif Eq.eq left right then 0
@@ -1069,8 +990,7 @@ fn ordering left right =
 /// let word = "kiwi"
 /// Vec.binary_searchr (ref word) (Vec.of_array ["fig", "kiwi", "pear"])
 /// ```
-def binary_searchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64
-fn binary_searchr item values = search values 0 (Vec.length values) (\element -> ordering element item)
+def binary_searchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values -> search values 0 (Vec.length values) (\element -> ordering element item)
 
 /// The index of `item` in a `Vec` sorted by `Ord`, or the complement (`-1 - place`) of the index where it would go.
 ///
@@ -1081,8 +1001,7 @@ fn binary_searchr item values = search values 0 (Vec.length values) (\element ->
 /// let values = Vec.of_array [1, 3, 5, 7]
 /// $"{Vec.binary_search 5 values} {Vec.binary_search 4 values}"
 /// ```
-def binary_search :: Ord<'a> => own 'a -> ref Vec<'a> -> i64
-fn binary_search item values = binary_searchr (ref item) values
+def binary_search :: Ord<'a> => own 'a -> ref Vec<'a> -> i64 = \item values -> binary_searchr (ref item) values
 
 /// Like `binary_search_with`, but `comparison` borrows the elements and `item`, so they need not be `Copy`.
 ///
@@ -1094,8 +1013,7 @@ fn binary_search item values = binary_searchr (ref item) values
 /// let words = Vec.of_array ["fig", "kiwi", "banana"]
 /// Vec.binary_search_withr (ref word) (\a b -> a.length - b.length) words
 /// ```
-def binary_search_withr :: ref 'a -> own (ref 'a -> ref 'a -> i64) -> ref Vec<'a> -> i64
-fn binary_search_withr item comparison values =
+def binary_search_withr :: ref 'a -> own (ref 'a -> ref 'a -> i64) -> ref Vec<'a> -> i64 = \item comparison values ->
     search values 0 (Vec.length values) (\element -> comparison element item)
 
 /// The index of `item` in a `Vec` sorted by `comparison`, or the complement (`-1 - place`) of the index where it would
@@ -1107,8 +1025,7 @@ fn binary_search_withr item comparison values =
 /// ```tsuzuri run=2
 /// Vec.binary_search_with 5 (\a b -> b - a) (Vec.of_array [9i64, 7, 5, 3])
 /// ```
-def binary_search_with :: Copy<'a> => own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64
-fn binary_search_with item comparison values =
+def binary_search_with :: Copy<'a> => own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64 = \item comparison values ->
     binary_search_range 0 (Vec.length values) item comparison values
 
 /// Searches `count` elements from `index` on, like `binary_search_with`; the result counts from the start of the `Vec`.
@@ -1118,8 +1035,7 @@ fn binary_search_with item comparison values =
 /// ```tsuzuri run=4
 /// Vec.binary_search_range 2 3 9 (\a b -> a - b) (Vec.of_array [1i64, 3, 5, 7, 9])
 /// ```
-def binary_search_range :: Copy<'a> => own i64 -> own i64 -> own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64
-fn binary_search_range index count item comparison values =
+def binary_search_range :: Copy<'a> => own i64 -> own i64 -> own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64 = \index count item comparison values ->
     assert (index >= 0 && count >= 0 && Vec.length values - index >= count)
     search values index count (\element -> comparison (deref element) item)
 
@@ -1137,8 +1053,7 @@ fn binary_search_range index count item comparison values =
 /// Vec.for_eachr (\word -> Atomic.store total (Atomic.load total + word.length)) words
 /// Atomic.load total
 /// ```
-def for_eachr :: own (ref 'a -> unit) -> ref Vec<'a> -> unit
-fn for_eachr action values =
+def for_eachr :: own (ref 'a -> unit) -> ref Vec<'a> -> unit = \action values ->
     let length = Vec.length values
     let mut index = 0
     while index < length do
@@ -1156,8 +1071,7 @@ fn for_eachr action values =
 /// Vec.for_each (\n -> Atomic.store digits (Atomic.load digits * 10 + n)) (Vec.of_array [1i64, 2, 3])
 /// Atomic.load digits
 /// ```
-def for_each :: Copy<'a> => own ('a -> unit) -> ref Vec<'a> -> unit
-fn for_each action values =
+def for_each :: Copy<'a> => own ('a -> unit) -> ref Vec<'a> -> unit = \action values ->
     let length = Vec.length values
     let mut index = 0
     while index < length do
@@ -1172,8 +1086,7 @@ fn for_each action values =
 /// ```tsuzuri run=[3,%204]
 /// Vec.convert_allr (\word -> word.length) (Vec.of_array ["fig", "pear"]) |> Vec.to_array
 /// ```
-def convert_allr :: own (ref 'a -> 'b) -> ref Vec<'a> -> Vec<'b>
-fn convert_allr converter values =
+def convert_allr :: own (ref 'a -> 'b) -> ref Vec<'a> -> Vec<'b> = \converter values ->
     let length = Vec.length values
     let mut converted: Vec<'b> = Vec.with_capacity length
     let mut index = 0
@@ -1190,8 +1103,7 @@ fn convert_allr converter values =
 /// ```tsuzuri run=[1,%204,%209]
 /// Vec.convert_all (\n -> n * n) (Vec.of_array [1, 2, 3]) |> Vec.to_array
 /// ```
-def convert_all :: Copy<'a> => own ('a -> 'b) -> ref Vec<'a> -> Vec<'b>
-fn convert_all converter values =
+def convert_all :: Copy<'a> => own ('a -> 'b) -> ref Vec<'a> -> Vec<'b> = \converter values ->
     let length = Vec.length values
     let mut converted: Vec<'b> = Vec.with_capacity length
     let mut index = 0
@@ -1212,8 +1124,7 @@ fn convert_all converter values =
 /// let values = Vec.of_array [1, 2, 3]
 /// Array.sum (Vec.as_slice (ref values))
 /// ```
-def as_slice :: ref Vec<'a> -> ref ['a]
-fn as_slice values = Vec.__as_slice values
+def as_slice :: ref Vec<'a> -> ref ['a] = \values -> Vec.__as_slice values
 
 /// The elements as an exclusive slice, without a copy, for the functions that write in place (`Array.sort_in_place`,
 /// `Array.write`, `Array.fill`, `Simd.store`, ...). The length and the capacity stay; while the slice is used, nothing
@@ -1227,8 +1138,7 @@ fn as_slice values = Vec.__as_slice values
 /// Array.sort_in_place (Vec.as_mut_slice (ref mut values))
 /// Vec.to_array values
 /// ```
-def as_mut_slice :: ref mut Vec<'a> -> ref mut ['a..]
-fn as_mut_slice values = Vec.__view values
+def as_mut_slice :: ref mut Vec<'a> -> ref mut ['a..] = \values -> Vec.__view values
 
 /// An exclusive reference to the element at `index`, which traps outside the `Vec` as `Vec.at` does. Write through it
 /// with `deref`, or pass it on (a nested `Vec` grows in place). While it is used, nothing else can use the `Vec`
@@ -1249,8 +1159,7 @@ fn as_mut_slice values = Vec.__view values
 /// Vec.push_mut 3 (Vec.at_mut 1 (ref mut stack))
 /// Vec.length (Vec.at 1 (ref stack))
 /// ```
-def at_mut :: own i64 -> ref mut Vec<'a> -> ref mut 'a
-fn at_mut index values = Vec.__at_mut index values
+def at_mut :: own i64 -> ref mut Vec<'a> -> ref mut 'a = \index values -> Vec.__at_mut index values
 
 // ---- Ranges and copies ----
 
@@ -1261,8 +1170,7 @@ fn at_mut index values = Vec.__at_mut index values
 /// ```tsuzuri run=[20,%2030]
 /// Vec.get_range 1 2 (Vec.of_array [10, 20, 30, 40]) |> Vec.to_array
 /// ```
-def get_range :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a>
-fn get_range index count values =
+def get_range :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a> = \index count values ->
     assert (index >= 0 && count >= 0 && Vec.length values - index >= count)
     Vec.of_array (new ['a](count, \position -> values[index + position]))
 
@@ -1273,8 +1181,7 @@ fn get_range index count values =
 /// ```tsuzuri run=[30,%2040]
 /// Vec.slice 2 2 (Vec.of_array [10, 20, 30, 40]) |> Vec.to_array
 /// ```
-def slice :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a>
-fn slice start length values = get_range start length values
+def slice :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a> = \start length values -> get_range start length values
 
 /// Copies `count` elements from `index` on into `target` from `target_index` on.
 ///
@@ -1285,8 +1192,7 @@ fn slice start length values = get_range start length values
 /// Vec.copy_to_range 1 (ref mut target) 2 2 (Vec.of_array [7, 8, 9])
 /// target
 /// ```
-def copy_to_range :: Copy<'a> => own i64 -> ref mut ['a..] -> own i64 -> own i64 -> ref Vec<'a> -> unit
-fn copy_to_range index target target_index count values =
+def copy_to_range :: Copy<'a> => own i64 -> ref mut ['a..] -> own i64 -> own i64 -> ref Vec<'a> -> unit = \index target target_index count values ->
     assert (index >= 0 && count >= 0 && Vec.length values - index >= count)
     assert (target_index >= 0 && target.length - target_index >= count)
     let mut offset = 0
@@ -1303,8 +1209,7 @@ fn copy_to_range index target target_index count values =
 /// Vec.copy_to_at (ref mut target) 1 (Vec.of_array [7, 8])
 /// target
 /// ```
-def copy_to_at :: Copy<'a> => ref mut ['a..] -> own i64 -> ref Vec<'a> -> unit
-fn copy_to_at target target_index values =
+def copy_to_at :: Copy<'a> => ref mut ['a..] -> own i64 -> ref Vec<'a> -> unit = \target target_index values ->
     copy_to_range 0 target target_index (Vec.length values) values
 
 /// Copies all the elements into `target` from its start.
@@ -1316,5 +1221,4 @@ fn copy_to_at target target_index values =
 /// Vec.copy_to (ref mut target) (Vec.of_array [7, 8])
 /// target
 /// ```
-def copy_to :: Copy<'a> => ref mut ['a..] -> ref Vec<'a> -> unit
-fn copy_to target values = copy_to_range 0 target 0 (Vec.length values) values
+def copy_to :: Copy<'a> => ref mut ['a..] -> ref Vec<'a> -> unit = \target values -> copy_to_range 0 target 0 (Vec.length values) values

@@ -11,21 +11,18 @@ instance Display<Error> {
         | Unmappable reason -> $"the file cannot be mapped: {reason}"
 }
 
-private def written :: own Result<unit, Os.Error> -> Result<unit, Error>
-fn written outcome =
+private def written :: own Result<unit, Os.Error> -> Result<unit, Error> = \outcome ->
     match outcome with
     | Result.Ok _ -> Result.Ok ()
     | Result.Error error -> Result.Error (Io error)
 
-private def checked :: own Result<'a, TensorCodec.Error> -> Result<'a, Error>
-fn checked outcome =
+private def checked :: own Result<'a, TensorCodec.Error> -> Result<'a, Error> = \outcome ->
     match outcome with
     | Result.Ok value -> Result.Ok value
     | Result.Error error -> Result.Error (Codec error)
 
 // Writes the encoded bytes, or reports why there are none.
-private def store :: own string -> own Result<[ubyte], TensorCodec.Error> -> IO<Result<unit, Error>>
-fn store path encoded =
+private def store :: own string -> own Result<[ubyte], TensorCodec.Error> -> IO<Result<unit, Error>> = \path encoded ->
     match encoded with
     | Result.Ok bytes -> IO.map written (File.write_bytes path bytes)
     | Result.Error error -> IO.pure (Result.Error (Codec error))
@@ -41,8 +38,7 @@ fn store path encoded =
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_npy :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>>
-fn save_npy path view = store path (TensorCodec.encode_npy view)
+def save_npy :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>> = \path view -> store path (TensorCodec.encode_npy view)
 
 /// Reads an `.npy` file as a tensor of the element type that the context asks for; a file of another dtype
 /// is `Codec (DtypeMismatch ...)`.
@@ -54,8 +50,7 @@ fn save_npy path view = store path (TensorCodec.encode_npy view)
 /// | Result.Ok tensor -> IO.writeln $"{Tensor.as_array tensor}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>>
-fn load_npy path = IO.map (\loaded ->
+def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok bytes -> checked (TensorCodec.decode_npy (ref bytes))) (File.read_bytes path)
@@ -69,8 +64,7 @@ fn load_npy path = IO.map (\loaded ->
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_npy_raw :: own string -> ref TensorCodec.Raw -> IO<Result<unit, Error>>
-fn save_npy_raw path raw = store path (TensorCodec.encode_npy_raw raw)
+def save_npy_raw :: own string -> ref TensorCodec.Raw -> IO<Result<unit, Error>> = \path raw -> store path (TensorCodec.encode_npy_raw raw)
 
 /// Reads an `.npy` file whose dtype is only known from the file.
 ///
@@ -80,8 +74,7 @@ fn save_npy_raw path raw = store path (TensorCodec.encode_npy_raw raw)
 /// | Result.Ok raw -> IO.writeln (TensorCodec.dtype_name (ref raw.dtype))
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def load_npy_raw :: own string -> IO<Result<TensorCodec.Raw, Error>>
-fn load_npy_raw path = IO.map (\loaded ->
+def load_npy_raw :: own string -> IO<Result<TensorCodec.Raw, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok bytes -> checked (TensorCodec.decode_npy_raw (ref bytes))) (File.read_bytes path)
@@ -97,8 +90,7 @@ fn load_npy_raw path = IO.map (\loaded ->
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_npz :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>>
-fn save_npz path tensors = store path (TensorCodec.encode_npz tensors)
+def save_npz :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_npz tensors)
 
 /// Writes named tensors as a deflated `.npz` file (NumPy's `np.savez_compressed`).
 ///
@@ -110,8 +102,7 @@ fn save_npz path tensors = store path (TensorCodec.encode_npz tensors)
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_npz_compressed :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>>
-fn save_npz_compressed path tensors = store path (TensorCodec.encode_npz_compressed tensors)
+def save_npz_compressed :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_npz_compressed tensors)
 
 /// Reads an `.npz` file as an archive; take its tensors out with `TensorCodec.archive_get`.
 ///
@@ -121,8 +112,7 @@ fn save_npz_compressed path tensors = store path (TensorCodec.encode_npz_compres
 /// | Result.Ok archive -> IO.writeln (TensorCodec.archive_names (ref archive))
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>>
-fn load_npz path = IO.map (\loaded ->
+def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok bytes -> checked (TensorCodec.decode_npz bytes)) (File.read_bytes path)
@@ -137,8 +127,7 @@ fn load_npz path = IO.map (\loaded ->
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_safetensors :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>>
-fn save_safetensors path tensors = store path (TensorCodec.encode_safetensors tensors)
+def save_safetensors :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_safetensors tensors)
 
 /// Writes named tensors as a Safetensors file with a `__metadata__` map of text to text.
 ///
@@ -151,8 +140,7 @@ fn save_safetensors path tensors = store path (TensorCodec.encode_safetensors te
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_safetensors_with :: ref [(string * string)] -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>>
-fn save_safetensors_with metadata path tensors = store path (TensorCodec.encode_safetensors_with metadata tensors)
+def save_safetensors_with :: ref [(string * string)] -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \metadata path tensors -> store path (TensorCodec.encode_safetensors_with metadata tensors)
 
 /// Reads a Safetensors file as an archive; take its tensors out with `TensorCodec.archive_get`.
 ///
@@ -162,8 +150,7 @@ fn save_safetensors_with metadata path tensors = store path (TensorCodec.encode_
 /// | Result.Ok archive -> IO.writeln (TensorCodec.archive_names (ref archive))
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def load_safetensors :: own string -> IO<Result<TensorCodec.Archive, Error>>
-fn load_safetensors path = IO.map (\loaded ->
+def load_safetensors :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok bytes -> checked (TensorCodec.decode_safetensors bytes)) (File.read_bytes path)
@@ -178,8 +165,7 @@ fn load_safetensors path = IO.map (\loaded ->
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_csv :: Display<'a> => own TensorCodec.CsvOptions -> own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>>
-fn save_csv options path view =
+def save_csv :: Display<'a> => own TensorCodec.CsvOptions -> own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>> = \options path view ->
     match TensorCodec.encode_csv options view with
     | Result.Ok text -> IO.map written (File.write_bytes path (Utf8String.to_bytes text))
     | Result.Error error -> IO.pure (Result.Error (Codec error))
@@ -194,8 +180,7 @@ fn save_csv options path view =
 /// | Result.Ok tensor -> IO.writeln $"{Tensor.as_array tensor}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def load_csv :: Parse<'a> => own TensorCodec.CsvOptions -> own string -> IO<Result<Tensor<'a>, Error>>
-fn load_csv options path = IO.map (\loaded ->
+def load_csv :: Parse<'a> => own TensorCodec.CsvOptions -> own string -> IO<Result<Tensor<'a>, Error>> = \options path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok bytes ->
@@ -218,8 +203,7 @@ instance Drop<Mapping> {
 /// mapped (the system then stops the program on the next read of the missing pages).
 record MappedTensor { mapping: Mapping, dtype: TensorCodec.Dtype, shape: [i64], strides: [i64], data: i64, count: i64 }
 
-private def map_file :: ref string -> Result<Mapping, Error>
-fn map_file path =
+private def map_file :: ref string -> Result<Mapping, Error> = \path ->
     match Os.encode path with
     | Result.Error error -> Result.Error (Io error)
     | Result.Ok name ->
@@ -228,28 +212,24 @@ fn map_file path =
         | (status, _) -> Result.Error (Io (Os.error_of_status status))
 
 // The bytes of a mapping, lent for as long as the mapping is borrowed.
-private def mapped_bytes { r } :: ref { r } Mapping -> ref { r } [ubyte]
-fn mapped_bytes mapping = TensorIO.__mmap_slice mapping.address mapping.length mapping
+private def mapped_bytes { r } :: ref { r } Mapping -> ref { r } [ubyte] = \mapping -> TensorIO.__mmap_slice mapping.address mapping.length mapping
 
 // The alignment that the elements of a dtype need in memory.
-private def alignment :: ref TensorCodec.Dtype -> i64
-fn alignment dtype =
+private def alignment :: ref TensorCodec.Dtype -> i64 = \dtype ->
     match dtype with
     | TensorCodec.Complex64 -> 4
     | TensorCodec.Complex128 -> 8
     | _ -> TensorCodec.dtype_size dtype
 
 // Whether every byte of the range is 0 or 1.
-private def all_bool :: own i64 -> own i64 -> ref [ubyte] -> bool
-fn all_bool start count bytes =
+private def all_bool :: own i64 -> own i64 -> ref [ubyte] -> bool = \start count bytes ->
     let mut valid = true
     for index in start ..< start + count do
         if bytes[index] > 1ubyte then valid = false
     valid
 
 // Checks that the elements that `header` describes can be used where they are, and takes the mapping.
-private def adopt :: own Maybe<TensorCodec.Dtype> -> own TensorCodec.Header -> own Mapping -> Result<MappedTensor, Error>
-fn adopt expected header mapping =
+private def adopt :: own Maybe<TensorCodec.Dtype> -> own TensorCodec.Header -> own Mapping -> Result<MappedTensor, Error> = \expected header mapping ->
     let found = header.dtype
     let wanted = Maybe.default_value found expected
     let size = TensorCodec.dtype_size (ref found)
@@ -273,8 +253,7 @@ fn adopt expected header mapping =
         let data = mapping.address + header.data_offset
         Result.Ok (MappedTensor { mapping: mapping, dtype: found, shape: Array.copy (ref header.shape), strides: strides, data: data, count: count })
 
-private def open_npy :: own Maybe<TensorCodec.Dtype> -> ref string -> Result<MappedTensor, Error>
-fn open_npy expected path =
+private def open_npy :: own Maybe<TensorCodec.Dtype> -> ref string -> Result<MappedTensor, Error> = \expected path ->
     match map_file path with
     | Result.Error error -> Result.Error error
     | Result.Ok mapping ->
@@ -282,8 +261,7 @@ fn open_npy expected path =
         | Result.Error error -> Result.Error (Codec error)
         | Result.Ok header -> adopt expected header mapping
 
-private def open_safetensors :: ref string -> ref string -> Result<MappedTensor, Error>
-fn open_safetensors name path =
+private def open_safetensors :: ref string -> ref string -> Result<MappedTensor, Error> = \name path ->
     match map_file path with
     | Result.Error error -> Result.Error error
     | Result.Ok mapping ->
@@ -304,8 +282,7 @@ fn open_safetensors name path =
 ///     IO.writeln (Tensor.count (ref window))
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_npy :: own string -> IO<Result<MappedTensor, Error>>
-fn open_mmap_npy path = IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure ())
+def open_mmap_npy :: own string -> IO<Result<MappedTensor, Error>> = \path -> IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure ())
 
 /// Maps an `.npy` file read-only as `open_mmap_npy` does, and also checks its dtype: a file of another dtype
 /// is `Codec (DtypeMismatch ...)`, so that `view` of that element type cannot trap.
@@ -316,8 +293,7 @@ fn open_mmap_npy path = IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure 
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor, Error>>
-fn open_mmap_npy_as dtype path = IO.map (\() -> open_npy (Maybe.Some dtype) (ref path)) (IO.pure ())
+def open_mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor, Error>> = \dtype path -> IO.map (\() -> open_npy (Maybe.Some dtype) (ref path)) (IO.pure ())
 
 /// Maps a Safetensors file read-only and selects the tensor `name` of it. The whole header is checked as
 /// `TensorCodec.decode_safetensors` does; the elements of the tensor must be aligned in the file.
@@ -328,8 +304,7 @@ fn open_mmap_npy_as dtype path = IO.map (\() -> open_npy (Maybe.Some dtype) (ref
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_safetensors :: own string -> own string -> IO<Result<MappedTensor, Error>>
-fn open_mmap_safetensors name path = IO.map (\() -> open_safetensors (ref name) (ref path)) (IO.pure ())
+def open_mmap_safetensors :: own string -> own string -> IO<Result<MappedTensor, Error>> = \name path -> IO.map (\() -> open_safetensors (ref name) (ref path)) (IO.pure ())
 
 /// Maps an `.npy` file read-only, calls `body` with it, and releases the mapping before the action returns.
 /// A `MappedTensor` cannot be carried across a `let!` (it is a `Drop` value), so this is the form to use in
@@ -343,8 +318,7 @@ fn open_mmap_safetensors name path = IO.map (\() -> open_safetensors (ref name) 
 /// | Result.Ok sum -> IO.writeln sum
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def with_mmap_npy :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -> IO<Result<'a, Error>>
-fn with_mmap_npy path body = IO.map (\() ->
+def with_mmap_npy :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -> IO<Result<'a, Error>> = \path body -> IO.map (\() ->
     match open_npy Maybe.None (ref path) with
     | Result.Error error -> Result.Error error
     | Result.Ok mapped -> Result.Ok (body (ref mapped))) (IO.pure ())
@@ -357,8 +331,7 @@ fn with_mmap_npy path body = IO.map (\() ->
 /// | Result.Ok mapped -> IO.writeln (TensorCodec.dtype_name (TensorIO.mapped_dtype (ref mapped)))
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def mapped_dtype :: ref MappedTensor -> TensorCodec.Dtype
-fn mapped_dtype mapped = mapped.dtype
+def mapped_dtype :: ref MappedTensor -> TensorCodec.Dtype = \mapped -> mapped.dtype
 
 /// The shape of a mapped file.
 ///
@@ -368,8 +341,7 @@ fn mapped_dtype mapped = mapped.dtype
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def mapped_shape { r } :: ref { r } MappedTensor -> ref { r } [i64]
-fn mapped_shape mapped = ref mapped.shape
+def mapped_shape { r } :: ref { r } MappedTensor -> ref { r } [i64] = \mapped -> ref mapped.shape
 
 /// Lends the elements of a mapped file as a window, without copying them. The element type that the context
 /// asks for must be the one of the file: another one traps (check `mapped_dtype`, or open the file with
@@ -384,8 +356,7 @@ fn mapped_shape mapped = ref mapped.shape
 ///     IO.writeln (deref (Tensor.at [0, 0] (ref window)))
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def view { r } :: TensorElement<'a> => ref { r } MappedTensor -> Tensor.View<'a> { r }
-fn view mapped =
+def view { r } :: TensorElement<'a> => ref { r } MappedTensor -> Tensor.View<'a> { r } = \mapped ->
     let none: ['a] = []
     assert (TensorCodec.element_dtype (ref none) == mapped.dtype)
     Tensor.strided 0 (Array.copy (ref mapped.shape)) (Array.copy (ref mapped.strides)) (TensorIO.__mmap_slice mapped.data mapped.count mapped)

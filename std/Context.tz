@@ -23,8 +23,7 @@ instance Drop<AfterFunc> {
 /// let root = Context.background ()
 /// Context.is_done root
 /// ```
-def background :: own unit -> Context
-fn background _ = Context.__background ()
+def background :: own unit -> Context = \_ -> Context.__background ()
 
 /// A child that is cancelled when its parent is or when `Context.cancel` cancels it (Go's
 /// `context.WithCancel`). Cancelling the child does not cancel the parent.
@@ -35,8 +34,7 @@ fn background _ = Context.__background ()
 /// Context.cancel child
 /// $"{Context.is_done child}\n{Context.is_done root}"
 /// ```
-def with_cancel :: ref Context -> Context
-fn with_cancel parent = Context.__with_cancel parent
+def with_cancel :: ref Context -> Context = \parent -> Context.__with_cancel parent
 
 /// A child whose deadline is the given nanoseconds from now, or the parent's when that is earlier
 /// (Go's `context.WithTimeout`). At the deadline it is cancelled with `DeadlineExceeded`.
@@ -50,8 +48,7 @@ fn with_cancel parent = Context.__with_cancel parent
 /// | Maybe.Some why -> $"{why}"
 /// | Maybe.None -> "running"
 /// ```
-def with_timeout :: ref Context -> own i64 -> Context
-fn with_timeout parent nanoseconds = Context.__with_timeout parent nanoseconds
+def with_timeout :: ref Context -> own i64 -> Context = \parent nanoseconds -> Context.__with_timeout parent nanoseconds
 
 /// A child whose deadline is the given time of `Time.monotonic_ns`'s clock, or the parent's when
 /// that is earlier (Go's `context.WithDeadline`). A time that has passed cancels it at once.
@@ -63,8 +60,7 @@ fn with_timeout parent nanoseconds = Context.__with_timeout parent nanoseconds
 /// | Maybe.Some Context.DeadlineExceeded -> "expired"
 /// | _ -> "running"
 /// ```
-def with_deadline :: ref Context -> own i64 -> Context
-fn with_deadline parent time =
+def with_deadline :: ref Context -> own i64 -> Context = \parent time ->
     // The runtime's `i64` max is "no deadline": the latest time is one before it.
     Context.__with_deadline parent (if time == 9223372036854775807 then 9223372036854775806 else time)
 
@@ -80,8 +76,7 @@ fn with_deadline parent time =
 /// | Maybe.Some why -> $"{why}"
 /// | Maybe.None -> "running"
 /// ```
-def cancel :: ref Context -> unit
-fn cancel context = Context.__cancel context
+def cancel :: ref Context -> unit = \context -> Context.__cancel context
 
 /// A handle of the channel that closes when the context ends (Go's `ctx.Done()`); nothing is ever
 /// sent on it. The channel of `Context.background` never closes. Each call makes one more handle:
@@ -96,8 +91,7 @@ fn cancel context = Context.__cancel context
 /// | Maybe.Some _ -> "sent"
 /// | Maybe.None -> "closed"
 /// ```
-def done :: ref Context -> Channel<unit>
-fn done context = Context.__done context
+def done :: ref Context -> Channel<unit> = \context -> Context.__done context
 
 /// Why the context ended, or `None` while it runs (Go's `ctx.Err()`).
 ///
@@ -107,8 +101,7 @@ fn done context = Context.__done context
 /// | Maybe.Some why -> $"{why}"
 /// | Maybe.None -> "running"
 /// ```
-def err :: ref Context -> Maybe<Error>
-fn err context =
+def err :: ref Context -> Maybe<Error> = \context ->
     match Context.__err context with
     | 0 -> Maybe.None
     | 1 -> Maybe.Some Canceled
@@ -122,8 +115,7 @@ fn err context =
 /// Context.cancel ctx
 /// Context.is_done ctx
 /// ```
-def is_done :: ref Context -> bool
-fn is_done context = Context.__err context != 0
+def is_done :: ref Context -> bool = \context -> Context.__err context != 0
 
 /// The deadline (a time of `Time.monotonic_ns`'s clock), if the context has one (Go's
 /// `ctx.Deadline()`). A child inherits an earlier deadline of its parent.
@@ -136,8 +128,7 @@ fn is_done context = Context.__err context != 0
 /// | (Maybe.Some mine, Maybe.Some inherited, Maybe.None) -> mine == inherited
 /// | _ -> false
 /// ```
-def deadline :: ref Context -> Maybe<i64>
-fn deadline context =
+def deadline :: ref Context -> Maybe<i64> = \context ->
     let time = Context.__deadline context
     if time == 9223372036854775807 then Maybe.None else Maybe.Some time
 
@@ -150,8 +141,7 @@ fn deadline context =
 /// Context.cancel other
 /// Context.is_done ctx
 /// ```
-def share :: ref Context -> Context
-fn share context = Context.__share context
+def share :: ref Context -> Context = \context -> Context.__share context
 
 /// Runs the function on a new tzroutine once the context is cancelled, at once when it has ended
 /// already (Go's `context.AfterFunc`). The end of the `main`, `export`, `test` or `bench` that made
@@ -168,8 +158,7 @@ fn share context = Context.__share context
 /// | Maybe.Some text -> text
 /// | Maybe.None -> "closed"
 /// ```
-def after_func :: ref Context -> own Owned.Function<unit, unit> -> AfterFunc
-fn after_func context f = Context.__after_func context f
+def after_func :: ref Context -> own Owned.Function<unit, unit> -> AfterFunc = \context f -> Context.__after_func context f
 
 /// Stops the function of `Context.after_func` (Go's `stop()`): true when it had not started.
 ///
@@ -179,5 +168,4 @@ fn after_func context f = Context.__after_func context f
 /// let after = Context.after_func ctx (Owned.function (\() -> ()))
 /// Context.stop_after after
 /// ```
-def stop_after :: ref AfterFunc -> bool
-fn stop_after after = Context.__stop_after after
+def stop_after :: ref AfterFunc -> bool = \after -> Context.__stop_after after

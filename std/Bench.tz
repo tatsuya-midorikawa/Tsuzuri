@@ -4,8 +4,7 @@
 /// ```tsuzuri
 /// bench "sum of 1e6" = Bench.with_input (\_ -> new [i64](1000000, \i -> i)) (\values -> Array.sum values)
 /// ```
-def with_input :: own (unit -> 'a) -> own (ref 'a -> 'b) -> own i64 -> i64
-fn with_input setup run iterations =
+def with_input :: own (unit -> 'a) -> own (ref 'a -> 'b) -> own i64 -> i64 = \setup run iterations ->
     let value = setup ()
     let start = Bench.now()
     let mut index = 0
@@ -19,8 +18,7 @@ fn with_input setup run iterations =
 /// ```tsuzuri
 /// bench "format a number" = Bench.of (\_ -> to_string 123456789)
 /// ```
-def of :: own (unit -> 'b) -> own i64 -> i64
-fn of run iterations =
+def of :: own (unit -> 'b) -> own i64 -> i64 = \run iterations ->
     let start = Bench.now()
     let mut index = 0
     while index < iterations do

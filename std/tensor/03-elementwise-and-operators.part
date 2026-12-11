@@ -15,14 +15,12 @@ union PadMode<'a> =
 /// ```tsuzuri run=2
 /// Tensor.normalize_axis (-1) 3
 /// ```
-pure def normalize_axis :: own i64 -> own i64 -> i64
-fn normalize_axis axis rank =
+pure def normalize_axis :: own i64 -> own i64 -> i64 = \axis rank ->
     let norm = if axis < 0 then rank + axis else axis
     assert (norm >= 0 && norm < rank)
     norm
 
-private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]>
-fn resolve_infer_shape spec total =
+private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]> = \spec total ->
     if spec.length > 64 then Maybe.None
     else
         let mut infer_pos = -1
@@ -66,8 +64,7 @@ fn resolve_infer_shape spec total =
 /// let v = Tensor.view (ref t)
 /// Array.copy (Tensor.shape (ref v))
 /// ```
-def reshape_infer :: own [i64] -> own Tensor<'a> -> Tensor<'a>
-fn reshape_infer spec tensor =
+def reshape_infer :: own [i64] -> own Tensor<'a> -> Tensor<'a> = \spec tensor ->
     match tensor with
     | Tensor { shape: raw_shape, data: raw_data } ->
         let old_shape = raw_shape
@@ -90,8 +87,7 @@ fn reshape_infer spec tensor =
 ///     | Result.Error _ -> true
 /// $"{ok} {bad}"
 /// ```
-def try_reshape :: own [i64] -> own Tensor<'a> -> Result<Tensor<'a>, Error>
-fn try_reshape spec tensor =
+def try_reshape :: own [i64] -> own Tensor<'a> -> Result<Tensor<'a>, Error> = \spec tensor ->
     match tensor with
     | Tensor { shape: _, data: raw_data } ->
         let elements = raw_data
@@ -107,8 +103,7 @@ fn try_reshape spec tensor =
 /// let tr = Tensor.transpose (ref v)
 /// $"{Tensor.shape (ref tr)} {deref (Tensor.at [2, 1] (ref tr))}"
 /// ```
-def transpose { r } :: ref View<'a> { r } -> View<'a> { r }
-fn transpose view =
+def transpose { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let rank = view.shape.length
     let axes = new [i64](rank, \i -> rank - 1 - i)
     permute axes view
@@ -121,8 +116,7 @@ fn transpose view =
 /// let s = Tensor.swapaxes 0 (-1) (ref v)
 /// Array.copy (Tensor.shape (ref s))
 /// ```
-def swapaxes { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn swapaxes axis1 axis2 view =
+def swapaxes { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis1 axis2 view ->
     let rank = view.shape.length
     let a = normalize_axis axis1 rank
     let b = normalize_axis axis2 rank
@@ -137,8 +131,7 @@ fn swapaxes axis1 axis2 view =
 /// let m = Tensor.moveaxis 0 (-1) (ref v)
 /// Array.copy (Tensor.shape (ref m))
 /// ```
-def moveaxis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn moveaxis source destination view =
+def moveaxis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \source destination view ->
     let rank = view.shape.length
     let src = normalize_axis source rank
     let dst = normalize_axis destination rank
@@ -160,8 +153,7 @@ fn moveaxis source destination view =
 /// let s = Tensor.squeeze (ref v)
 /// Array.copy (Tensor.shape (ref s))
 /// ```
-def squeeze { r } :: ref View<'a> { r } -> View<'a> { r }
-fn squeeze view =
+def squeeze { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let mut out_shape = Vec.empty()
     let mut out_strides = Vec.empty()
     for i in 0i64 ..= (view.shape.length - 1) do
@@ -178,8 +170,7 @@ fn squeeze view =
 /// let s = Tensor.squeeze_axis 1 (ref v)
 /// Array.copy (Tensor.shape (ref s))
 /// ```
-def squeeze_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn squeeze_axis axis view =
+def squeeze_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     assert (view.shape[norm] == 1)
@@ -193,8 +184,7 @@ fn squeeze_axis axis view =
 /// let e = Tensor.expand_dims 1 (ref v)
 /// Array.copy (Tensor.shape (ref e))
 /// ```
-def expand_dims { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn expand_dims axis view =
+def expand_dims { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
     let new_rank = rank + 1
     assert (new_rank <= 64)
@@ -219,8 +209,7 @@ fn expand_dims axis view =
 /// let w = Tensor.atleast_1d (ref v)
 /// Array.copy (Tensor.shape (ref w))
 /// ```
-def atleast_1d { r } :: ref View<'a> { r } -> View<'a> { r }
-fn atleast_1d view =
+def atleast_1d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
         View { data: view.data, offset: view.offset, shape: [1], strides: [0] }
     else
@@ -234,8 +223,7 @@ fn atleast_1d view =
 /// let w = Tensor.atleast_2d (ref v)
 /// Array.copy (Tensor.shape (ref w))
 /// ```
-def atleast_2d { r } :: ref View<'a> { r } -> View<'a> { r }
-fn atleast_2d view =
+def atleast_2d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
         View { data: view.data, offset: view.offset, shape: [1, 1], strides: [0, 0] }
     elif view.shape.length == 1 then
@@ -251,8 +239,7 @@ fn atleast_2d view =
 /// let w = Tensor.atleast_3d (ref v)
 /// Array.copy (Tensor.shape (ref w))
 /// ```
-def atleast_3d { r } :: ref View<'a> { r } -> View<'a> { r }
-fn atleast_3d view =
+def atleast_3d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
         View { data: view.data, offset: view.offset, shape: [1, 1, 1], strides: [0, 0, 0] }
     elif view.shape.length == 1 then
@@ -269,8 +256,7 @@ fn atleast_3d view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.flip_axis 0 (ref v))))
 /// ```
-def flip_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn flip_axis axis view =
+def flip_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     let dim = view.shape[norm]
@@ -288,8 +274,7 @@ fn flip_axis axis view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.flip (ref v))))
 /// ```
-def flip { r } :: ref View<'a> { r } -> View<'a> { r }
-fn flip view =
+def flip { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let rank = view.shape.length
     let mut new_offset = view.offset
     let mut new_strides = Array.copy (ref view.strides)
@@ -307,8 +292,7 @@ fn flip view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.fliplr (ref v))))
 /// ```
-def fliplr { r } :: ref View<'a> { r } -> View<'a> { r }
-fn fliplr view =
+def fliplr { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     assert (view.shape.length >= 2)
     flip_axis 1 view
 
@@ -319,8 +303,7 @@ fn fliplr view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.flipud (ref v))))
 /// ```
-def flipud { r } :: ref View<'a> { r } -> View<'a> { r }
-fn flipud view =
+def flipud { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     assert (view.shape.length >= 1)
     flip_axis 0 view
 
@@ -332,8 +315,7 @@ fn flipud view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.rot90 1 (ref v))))
 /// ```
-def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r }
-fn rot90 k view =
+def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
     let turns = Int.rem_floor k 4
@@ -388,8 +370,7 @@ fn rot90 k view =
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.to_tensor (ref (Tensor.ravel_view (ref v))))
 /// ```
-def ravel_view { r } :: ref View<'a> { r } -> View<'a> { r }
-fn ravel_view view = reshape_view [volume (ref view.shape)] view
+def ravel_view { r } :: ref View<'a> { r } -> View<'a> { r } = \view -> reshape_view [volume (ref view.shape)] view
 
 /// Copies the elements into a new 1D contiguous tensor.
 ///
@@ -398,20 +379,17 @@ fn ravel_view view = reshape_view [volume (ref view.shape)] view
 /// let v = Tensor.view (ref t)
 /// Tensor.to_array (Tensor.flatten (ref (Tensor.transpose (ref v))))
 /// ```
-def flatten :: Copy<'a> => ref View<'a> -> Tensor<'a>
-fn flatten view =
+def flatten :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
     let packed = to_tensor view
     reshape [packed.data.length] packed
 
-private def read_at_coords :: Copy<'a> => ref View<'a> -> ref [i64] -> 'a
-fn read_at_coords view coords =
+private def read_at_coords :: Copy<'a> => ref View<'a> -> ref [i64] -> 'a = \view coords ->
     let mut slot = view.offset
     for d in 0i64 ..= (coords.length - 1) do
         slot = slot + coords[d] * view.strides[d]
     view.data[slot]
 
-private def unflatten_into :: own i64 -> ref [i64] -> ref mut [i64..] -> unit
-fn unflatten_into flat shape out =
+private def unflatten_into :: own i64 -> ref [i64] -> ref mut [i64..] -> unit = \flat shape out ->
     let mut rem = flat
     let mut d = shape.length
     while d > 0 do
@@ -426,8 +404,7 @@ fn unflatten_into flat shape out =
 /// let t = Tensor.of_array [4] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.roll 0 2 (Tensor.view t))
 /// ```
-def roll :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a>
-fn roll axis shift view =
+def roll :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = \axis shift view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     let total = volume (ref view.shape)
@@ -452,8 +429,7 @@ fn roll axis shift view =
 /// let tv = Tensor.view (ref tiled)
 /// $"{Tensor.shape (ref tv)} {Tensor.as_array (ref tiled)}"
 /// ```
-def tile :: Copy<'a> => own [i64] -> ref View<'a> -> Tensor<'a>
-fn tile reps view =
+def tile :: Copy<'a> => own [i64] -> ref View<'a> -> Tensor<'a> = \reps view ->
     for i in 0i64 ..= (reps.length - 1) do assert (reps[i] >= 0)
     let rank = if reps.length >= view.shape.length then reps.length else view.shape.length
     assert (rank <= 64)
@@ -489,8 +465,7 @@ fn tile reps view =
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.repeat 1 2 (Tensor.view t))
 /// ```
-def repeat :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a>
-fn repeat axis repeats view =
+def repeat :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = \axis repeats view ->
     assert (repeats >= 0)
     let rank = view.shape.length
     let norm = normalize_axis axis rank
@@ -513,8 +488,7 @@ fn repeat axis repeats view =
             Array.write flat (read_at_coords view (ref coords)) (ref mut out)
         Tensor { shape: out_shape, data: out }
 
-private def pad_coord :: own i64 -> own i64 -> own i64 -> i64
-fn pad_coord idx dim kind =
+private def pad_coord :: own i64 -> own i64 -> own i64 -> i64 = \idx dim kind ->
     // kind: 1 = Edge, 2 = Reflect, 3 = Symmetric, 4 = Wrap
     assert (dim > 0)
     if idx >= 0 && idx < dim then idx
@@ -538,8 +512,7 @@ fn pad_coord idx dim kind =
 /// let t = Tensor.of_array [2] [1, 2]
 /// Tensor.to_array (Tensor.pad [(1, 2)] (Tensor.PadMode.Constant 0) (Tensor.view t))
 /// ```
-def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> Tensor<'a>
-fn pad widths mode view =
+def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> Tensor<'a> = \widths mode view ->
     let rank = view.shape.length
     assert (widths.length == rank)
     let mut out_shape = new [i64](rank, \_ -> 0)
@@ -608,8 +581,7 @@ fn pad widths mode view =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def concatenate :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn concatenate axis views =
+def concatenate :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> = \axis views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let rank = views[0].shape.length
@@ -677,8 +649,7 @@ fn concatenate axis views =
 ///     $"{Tensor.shape (ref tv)} {Tensor.as_array (ref t)}"
 /// | Result.Error _ -> "err"
 /// ```
-def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn stack axis views =
+def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> = \axis views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let rank = views[0].shape.length
@@ -703,8 +674,7 @@ fn stack axis views =
 ///     Array.copy (Tensor.shape (ref tv))
 /// | Result.Error _ -> empty
 /// ```
-def vstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn vstack views =
+def vstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let promoted = new [View<'a>](views.length, \i -> atleast_2d (ref views[i]))
@@ -720,8 +690,7 @@ fn vstack views =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def hstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn hstack views =
+def hstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let promoted = new [View<'a>](views.length, \i -> atleast_1d (ref views[i]))
@@ -741,8 +710,7 @@ fn hstack views =
 ///     Array.copy (Tensor.shape (ref tv))
 /// | Result.Error _ -> empty
 /// ```
-def dstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn dstack views =
+def dstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let promoted = new [View<'a>](views.length, \i -> atleast_3d (ref views[i]))
@@ -758,8 +726,7 @@ fn dstack views =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def column_stack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error>
-fn column_stack views =
+def column_stack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
         let promoted = new [View<'a>](views.length, \i ->
@@ -780,8 +747,7 @@ fn column_stack views =
 /// let parts = Tensor.split 0 2 (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[1]))}"
 /// ```
-def split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>]
-fn split axis sections view =
+def split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sections view ->
     let norm = normalize_axis axis view.shape.length
     assert (sections >= 1 && view.shape[norm] % sections == 0)
     let size = view.shape[norm] / sections
@@ -796,8 +762,7 @@ fn split axis sections view =
 /// let parts = Tensor.split_at 0 [1, 3] (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[1]))}"
 /// ```
-def split_at :: own i64 -> own [i64] -> ref View<'a> -> [View<'a>]
-fn split_at axis indices view =
+def split_at :: own i64 -> own [i64] -> ref View<'a> -> [View<'a>] = \axis indices view ->
     let norm = normalize_axis axis view.shape.length
     let dim = view.shape[norm]
     let clamp = \pos ->
@@ -819,8 +784,7 @@ fn split_at axis indices view =
 /// let parts = Tensor.array_split 0 3 (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[0]))} {Tensor.to_array (Tensor.to_tensor (ref parts[2]))}"
 /// ```
-def array_split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>]
-fn array_split axis sections view =
+def array_split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sections view ->
     let norm = normalize_axis axis view.shape.length
     assert (sections >= 1)
     let dim = view.shape[norm]
@@ -839,8 +803,7 @@ fn array_split axis sections view =
 /// let parts = Tensor.hsplit 2 (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[1]))}"
 /// ```
-def hsplit :: own i64 -> ref View<'a> -> [View<'a>]
-fn hsplit sections view =
+def hsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 1)
     let axis = if view.shape.length == 1 then 0 else 1
     split axis sections view
@@ -853,8 +816,7 @@ fn hsplit sections view =
 /// let parts = Tensor.vsplit 2 (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[1]))}"
 /// ```
-def vsplit :: own i64 -> ref View<'a> -> [View<'a>]
-fn vsplit sections view =
+def vsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 2)
     split 0 sections view
 
@@ -866,8 +828,7 @@ fn vsplit sections view =
 /// let parts = Tensor.dsplit 2 (ref v)
 /// $"{parts.length} {Tensor.to_array (Tensor.to_tensor (ref parts[1]))}"
 /// ```
-def dsplit :: own i64 -> ref View<'a> -> [View<'a>]
-fn dsplit sections view =
+def dsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 3)
     split 2 sections view
 
@@ -875,8 +836,7 @@ fn dsplit sections view =
 // Boolean masking, conditional selection, and fancy indexing
 // ---------------------------------------------------------------------------
 
-private def assert_same_shape :: ref [i64] -> ref [i64] -> unit
-fn assert_same_shape left right =
+private def assert_same_shape :: ref [i64] -> ref [i64] -> unit = \left right ->
     assert (left.length == right.length)
     for d in 0i64 ..= (left.length - 1) do assert (left[d] == right[d])
 
@@ -888,8 +848,7 @@ fn assert_same_shape left right =
 /// let m = Tensor.of_array [2, 2] [false, true, false, true]
 /// Tensor.to_array (Tensor.mask (Tensor.view m) (Tensor.view t))
 /// ```
-def mask :: Copy<'a> => ref View<bool> -> ref View<'a> -> Tensor<'a>
-fn mask cond view =
+def mask :: Copy<'a> => ref View<bool> -> ref View<'a> -> Tensor<'a> = \cond view ->
     assert_same_shape (ref cond.shape) (ref view.shape)
     let total = volume (ref view.shape)
     let mut out = Vec.empty()
@@ -911,8 +870,7 @@ fn mask cond view =
 /// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
 /// Tensor.to_array (Tensor.compress 1 [true, false, true] (Tensor.view t))
 /// ```
-def compress :: Copy<'a> => own i64 -> ref [bool] -> ref View<'a> -> Tensor<'a>
-fn compress axis condition view =
+def compress :: Copy<'a> => own i64 -> ref [bool] -> ref View<'a> -> Tensor<'a> = \axis condition view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     let dim = view.shape[norm]
@@ -940,8 +898,7 @@ fn compress axis condition view =
 /// let t = Tensor.of_array [2, 2] [0, 5, 0, 9]
 /// Tensor.flatnonzero (Tensor.view t)
 /// ```
-def flatnonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [i64]
-fn flatnonzero view =
+def flatnonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [i64] = \view ->
     let zero_v: 'a = Default.default()
     let total = volume (ref view.shape)
     let mut out = Vec.empty()
@@ -963,8 +920,7 @@ fn flatnonzero view =
 /// let t = Tensor.of_array [2, 2] [0, 5, 0, 9]
 /// Tensor.nonzero (Tensor.view t)
 /// ```
-def nonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [[i64]]
-fn nonzero view =
+def nonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [[i64]] = \view ->
     let rank = view.shape.length
     let flats = flatnonzero view
     let n = flats.length
@@ -990,8 +946,7 @@ fn nonzero view =
 /// let iv = Tensor.view (ref idx)
 /// $"{Tensor.shape (ref iv)} {Tensor.as_array (ref idx)}"
 /// ```
-def argwhere :: (Eq<'a>, Default<'a>) => ref View<'a> -> Tensor<i64>
-fn argwhere view =
+def argwhere :: (Eq<'a>, Default<'a>) => ref View<'a> -> Tensor<i64> = \view ->
     let rank = view.shape.length
     let flats = flatnonzero view
     let n = flats.length
@@ -1015,8 +970,7 @@ fn argwhere view =
 /// Tensor.put_mask (Tensor.view cond) 0 (ref mut m)
 /// $"{data}"
 /// ```
-def put_mask { r } :: Copy<'a> => ref View<bool> -> own 'a -> ref mut Mut<'a> { r } -> unit
-fn put_mask cond value target =
+def put_mask { r } :: Copy<'a> => ref View<bool> -> own 'a -> ref mut Mut<'a> { r } -> unit = \cond value target ->
     assert_same_shape (ref cond.shape) (ref target.shape)
     let total = volume (ref target.shape)
     if total > 0 then
@@ -1044,8 +998,7 @@ fn put_mask cond value target =
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
-def where_select :: Copy<'a> => ref View<bool> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn where_select cond on_true on_false =
+def where_select :: Copy<'a> => ref View<bool> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \cond on_true on_false ->
     map3 (\c t f -> if c then t else f) cond on_true on_false
 
 /// Builds a tensor with the shape of `cond`, choosing scalar `on_true` or `on_false` at each slot.
@@ -1054,8 +1007,7 @@ fn where_select cond on_true on_false =
 /// let c = Tensor.of_array [3] [true, false, true]
 /// Tensor.to_array (Tensor.where_scalar 1 (-1) (Tensor.view c))
 /// ```
-def where_scalar :: Copy<'a> => own 'a -> own 'a -> ref View<bool> -> Tensor<'a>
-fn where_scalar on_true on_false cond =
+def where_scalar :: Copy<'a> => own 'a -> own 'a -> ref View<bool> -> Tensor<'a> = \on_true on_false cond ->
     map (\b -> if b then on_true else on_false) cond
 
 /// Clamps every element of `view` into `[lo, hi]`; traps if `lo > hi`.
@@ -1064,8 +1016,7 @@ fn where_scalar on_true on_false cond =
 /// let t = Tensor.of_array [4] [-3, 2, 5, 9]
 /// Tensor.to_array (Tensor.clip 1 5 (Tensor.view t))
 /// ```
-def clip :: (Ord<'a>, Copy<'a>) => own 'a -> own 'a -> ref View<'a> -> Tensor<'a>
-fn clip lo hi view =
+def clip :: (Ord<'a>, Copy<'a>) => own 'a -> own 'a -> ref View<'a> -> Tensor<'a> = \lo hi view ->
     assert (lo <= hi)
     map (\x -> if x < lo then lo elif x > hi then hi else x) view
 
@@ -1079,8 +1030,7 @@ fn clip lo hi view =
 /// let rv = Tensor.view (ref r)
 /// $"{Tensor.shape (ref rv)} {Tensor.as_array (ref r)}"
 /// ```
-def take :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a>
-fn take axis indices view =
+def take :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a> = \axis indices view ->
     let v_rank = view.shape.length
     let i_rank = indices.shape.length
     let norm = normalize_axis axis v_rank
@@ -1117,8 +1067,7 @@ fn take axis indices view =
 /// let idx = Tensor.of_array [2, 1] [1, 0]
 /// Tensor.to_array (Tensor.take_along_axis 1 (Tensor.view idx) (Tensor.view t))
 /// ```
-def take_along_axis :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a>
-fn take_along_axis axis indices view =
+def take_along_axis :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a> = \axis indices view ->
     let rank = view.shape.length
     assert (indices.shape.length == rank)
     let norm = normalize_axis axis rank
@@ -1150,8 +1099,7 @@ fn take_along_axis axis indices view =
 /// Tensor.put_along_axis 1 (Tensor.view idx) (Tensor.view vals) (ref mut m)
 /// $"{data}"
 /// ```
-def put_along_axis { r } :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> ref mut Mut<'a> { r } -> unit
-fn put_along_axis axis indices values target =
+def put_along_axis { r } :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> ref mut Mut<'a> { r } -> unit = \axis indices values target ->
     let rank = target.shape.length
     assert (indices.shape.length == rank && values.shape.length == rank)
     assert_same_shape (ref indices.shape) (ref values.shape)

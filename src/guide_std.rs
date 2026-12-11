@@ -1017,6 +1017,7 @@ mod tests {
         let fold = include_str!("../std/Array.tz")
             .lines()
             .find_map(|line| line.strip_prefix("def fold :: "))
+            .map(|line| line.split_once(" = ").map_or(line, |(sig, _)| sig))
             .unwrap();
         assert_eq!(
             lines_of(&index, "Array", "Array.fold"),

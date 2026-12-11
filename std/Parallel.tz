@@ -3,8 +3,7 @@
 /// ```tsuzuri run=10
 /// Parallel.sum [1, 2, 3, 4]
 /// ```
-def sum :: (Numeric<'a>, Add<'a>, Copy<'a>, Send<'a>) => ref ['a] -> 'a
-fn sum values = Parallel.reduce (0i64 as 'a) (\left right -> left + right) values
+def sum :: (Numeric<'a>, Add<'a>, Copy<'a>, Send<'a>) => ref ['a] -> 'a = \values -> Parallel.reduce (0i64 as 'a) (\left right -> left + right) values
 
 /// Folds `values` with `Monoid.combine` in chunks (see `Parallel.reduce`) and returns the same value as `Array.fold_monoid`, for any chunks, when the
 /// instance obeys the laws of `Monoid` and `empty` and `combine` have no side effects.
@@ -16,5 +15,4 @@ fn sum values = Parallel.reduce (0i64 as 'a) (\left right -> left + right) value
 /// let total = Parallel.fold [Monoids.Sum { value: 1 }, Monoids.Sum { value: 2 }, Monoids.Sum { value: 3 }, Monoids.Sum { value: 4 }]
 /// total.value
 /// ```
-def fold :: (Monoid<'m>, Copy<'m>, Send<'m>) => ref ['m] -> 'm
-fn fold values = Parallel.reduce (Monoid.empty ()) (\left right -> Monoid.combine left right) values
+def fold :: (Monoid<'m>, Copy<'m>, Send<'m>) => ref ['m] -> 'm = \values -> Parallel.reduce (Monoid.empty ()) (\left right -> Monoid.combine left right) values

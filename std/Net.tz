@@ -3,112 +3,106 @@
 record Address { v6: bool, high: i64u, low: i64u, port: i64 } deriving (Eq, Hash)
 
 /// The value of an ASCII hexadecimal digit, or -1.
-private def hex_digit_value :: own ubyte -> i64
-fn hex_digit_value byte =
-	if byte >= 48ubyte && byte <= 57ubyte then (byte as i64) - 48
-	elif byte >= 97ubyte && byte <= 102ubyte then (byte as i64) - 87
-	elif byte >= 65ubyte && byte <= 70ubyte then (byte as i64) - 55
-	else -1
+private def hex_digit_value :: own ubyte -> i64 = \byte ->
+    if byte >= 48ubyte && byte <= 57ubyte then (byte as i64) - 48
+    elif byte >= 97ubyte && byte <= 102ubyte then (byte as i64) - 87
+    elif byte >= 65ubyte && byte <= 70ubyte then (byte as i64) - 55
+    else -1
 
 /// The port that is all of `bytes[start, stop)`: 1 to 5 decimal digits, no leading zero, at most 65535; else -1.
-private def parse_port :: ref [ubyte] -> own i64 -> own i64 -> i64
-fn parse_port bytes start stop =
-	let digits = stop - start
-	let mut value = 0
-	let mut index = start
-	let mut valid = digits >= 1 && digits <= 5 && !(digits > 1 && bytes[start] == 48ubyte)
-	while valid && index < stop do
-		let byte = bytes[index]
-		if byte >= 48ubyte && byte <= 57ubyte then value = value * 10 + (byte as i64) - 48 else valid = false
-		index = index + 1
-	if valid && value <= 65535 then value else -1
+private def parse_port :: ref [ubyte] -> own i64 -> own i64 -> i64 = \bytes start stop ->
+    let digits = stop - start
+    let mut value = 0
+    let mut index = start
+    let mut valid = digits >= 1 && digits <= 5 && !(digits > 1 && bytes[start] == 48ubyte)
+    while valid && index < stop do
+        let byte = bytes[index]
+        if byte >= 48ubyte && byte <= 57ubyte then value = value * 10 + (byte as i64) - 48 else valid = false
+        index = index + 1
+    if valid && value <= 65535 then value else -1
 
 /// The 32-bit value of the dotted-decimal IPv4 address that is all of `bytes[start, stop)`, or -1: four
 /// parts of 1 to 3 digits, each at most 255, with no leading zero except a lone "0".
-private def parse_v4 :: ref [ubyte] -> own i64 -> own i64 -> i64
-fn parse_v4 bytes start stop =
-	let mut result = 0
-	let mut parts = 0
-	let mut index = start
-	let mut valid = start < stop
-	while valid && parts < 4 do
-		let begin = index
-		let mut number = 0
-		while index < stop && bytes[index] >= 48ubyte && bytes[index] <= 57ubyte do
-			number = number * 10 + (bytes[index] as i64) - 48
-			index = index + 1
-		let digits = index - begin
-		if digits < 1 || digits > 3 || number > 255 || (digits > 1 && bytes[begin] == 48ubyte) then valid = false
-		else
-			result = result * 256 + number
-			parts = parts + 1
-			if parts < 4 then
-				if index < stop && bytes[index] == 46ubyte then index = index + 1 else valid = false
-	if valid && parts == 4 && index == stop then result else -1
+private def parse_v4 :: ref [ubyte] -> own i64 -> own i64 -> i64 = \bytes start stop ->
+    let mut result = 0
+    let mut parts = 0
+    let mut index = start
+    let mut valid = start < stop
+    while valid && parts < 4 do
+        let begin = index
+        let mut number = 0
+        while index < stop && bytes[index] >= 48ubyte && bytes[index] <= 57ubyte do
+            number = number * 10 + (bytes[index] as i64) - 48
+            index = index + 1
+        let digits = index - begin
+        if digits < 1 || digits > 3 || number > 255 || (digits > 1 && bytes[begin] == 48ubyte) then valid = false
+        else
+            result = result * 256 + number
+            parts = parts + 1
+            if parts < 4 then
+                if index < stop && bytes[index] == 46ubyte then index = index + 1 else valid = false
+    if valid && parts == 4 && index == stop then result else -1
 
 /// The eight 16-bit groups of the IPv6 address that is all of `bytes[start, stop)`, or `None`. Groups are
 /// 1 to 4 hexadecimal digits; "::" stands for one or more zero groups and appears at most once; only the
 /// last part may be a dotted IPv4 address, which makes two groups. A zone ("%eth0") is not accepted.
-private def parse_v6 :: ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]>
-fn parse_v6 bytes start stop =
-	let mut groups: Vec<i64> = Vec.with_capacity 8
-	let mut gap = -1
-	let mut index = start
-	let mut valid = stop > start
-	if valid && bytes[index] == 58ubyte then
-		if index + 1 < stop && bytes[index + 1] == 58ubyte then
-			gap = 0
-			index = index + 2
-		else valid = false
-	let mut more = valid && index < stop
-	while valid && more do
-		let begin = index
-		let mut value = 0
-		while index < stop && hex_digit_value bytes[index] >= 0 do
-			value = value * 16 + hex_digit_value bytes[index]
-			index = index + 1
-		let digits = index - begin
-		if index < stop && bytes[index] == 46ubyte then
-			let tail = parse_v4 bytes begin stop
-			if tail >= 0 && Vec.length (ref groups) <= 6 then
-				groups = Vec.push_owned (tail / 65536) groups
-				groups = Vec.push_owned (tail % 65536) groups
-				index = stop
-				more = false
-			else valid = false
-		elif digits >= 1 && digits <= 4 && Vec.length (ref groups) < 8 then
-			groups = Vec.push_owned value groups
-			if index == stop then more = false
-			elif bytes[index] == 58ubyte then
-				if index + 1 < stop && bytes[index + 1] == 58ubyte then
-					if gap >= 0 then valid = false
-					else
-						gap = Vec.length (ref groups)
-						index = index + 2
-						if index == stop then more = false
-				else
-					index = index + 1
-					if index == stop then valid = false
-			else valid = false
-		else valid = false
-	let count = Vec.length (ref groups)
-	if !valid || (gap < 0 && count != 8) || (gap >= 0 && count > 7) then Maybe.None
-	else
-		let found = Vec.to_array groups
-		let missing = 8 - count
-		Maybe.Some (Array.init 8 (\position ->
-			if gap < 0 || position < gap then found[position]
-			elif position < gap + missing then 0
-			else found[position - missing]))
+private def parse_v6 :: ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \bytes start stop ->
+    let mut groups: Vec<i64> = Vec.with_capacity 8
+    let mut gap = -1
+    let mut index = start
+    let mut valid = stop > start
+    if valid && bytes[index] == 58ubyte then
+        if index + 1 < stop && bytes[index + 1] == 58ubyte then
+            gap = 0
+            index = index + 2
+        else valid = false
+    let mut more = valid && index < stop
+    while valid && more do
+        let begin = index
+        let mut value = 0
+        while index < stop && hex_digit_value bytes[index] >= 0 do
+            value = value * 16 + hex_digit_value bytes[index]
+            index = index + 1
+        let digits = index - begin
+        if index < stop && bytes[index] == 46ubyte then
+            let tail = parse_v4 bytes begin stop
+            if tail >= 0 && Vec.length (ref groups) <= 6 then
+                groups = Vec.push_owned (tail / 65536) groups
+                groups = Vec.push_owned (tail % 65536) groups
+                index = stop
+                more = false
+            else valid = false
+        elif digits >= 1 && digits <= 4 && Vec.length (ref groups) < 8 then
+            groups = Vec.push_owned value groups
+            if index == stop then more = false
+            elif bytes[index] == 58ubyte then
+                if index + 1 < stop && bytes[index + 1] == 58ubyte then
+                    if gap >= 0 then valid = false
+                    else
+                        gap = Vec.length (ref groups)
+                        index = index + 2
+                        if index == stop then more = false
+                else
+                    index = index + 1
+                    if index == stop then valid = false
+            else valid = false
+        else valid = false
+    let count = Vec.length (ref groups)
+    if !valid || (gap < 0 && count != 8) || (gap >= 0 && count > 7) then Maybe.None
+    else
+        let found = Vec.to_array groups
+        let missing = 8 - count
+        Maybe.Some (Array.init 8 (\position ->
+            if gap < 0 || position < gap then found[position]
+            elif position < gap + missing then 0
+            else found[position - missing]))
 
-private def address_of_groups :: ref [i64] -> own i64 -> Address
-fn address_of_groups groups port =
-	let word = \from -> ((groups[from] as i64u) <<< 48) ||| ((groups[from + 1] as i64u) <<< 32) ||| ((groups[from + 2] as i64u) <<< 16) ||| (groups[from + 3] as i64u)
-	Address { v6: true, high: word 0, low: word 4, port: port }
+private def address_of_groups :: ref [i64] -> own i64 -> Address = \groups port ->
+    let word = \from -> ((groups[from] as i64u) <<< 48) ||| ((groups[from + 1] as i64u) <<< 32) ||| ((groups[from + 2] as i64u) <<< 16) ||| (groups[from + 3] as i64u)
+    Address { v6: true, high: word 0, low: word 4, port: port }
 
-private def ascii_bytes :: ref string -> Maybe<[ubyte]>
-fn ascii_bytes text =
-	if String.is_well_formed text then Maybe.Some (Utf8String.to_bytes (Utf8String.from_string text)) else Maybe.None
+private def ascii_bytes :: ref string -> Maybe<[ubyte]> = \text ->
+    if String.is_well_formed text then Maybe.Some (Utf8String.to_bytes (Utf8String.from_string text)) else Maybe.None
 
 /// The address and port of a socket address: "127.0.0.1:80" or "[::1]:80". Only plain dotted-decimal IPv4
 /// ("127.1" and "0x7f.0.0.1" are not accepted) and IPv6 text are read, a port is required, and there is
@@ -120,36 +114,35 @@ fn ascii_bytes text =
 /// | Maybe.Some address -> Net.ip_text address + " port " + to_string (Net.port address)
 /// | Maybe.None -> "not an address"
 /// ```
-def parse_address :: ref string -> Maybe<Address>
-fn parse_address text =
-	match ascii_bytes text with
-	| Maybe.None -> Maybe.None
-	| Maybe.Some bytes ->
-		let length = bytes.length
-		if length >= 3 && bytes[0] == 91ubyte then
-			let mut close = 1
-			let mut searching = true
-			while searching do
-				if close >= length || bytes[close] == 93ubyte then searching = false else close = close + 1
-			let port = if close + 2 < length && bytes[close + 1] == 58ubyte then parse_port (ref bytes) (close + 2) length else -1
-			if port < 0 then Maybe.None
-			else
-				match parse_v6 (ref bytes) 1 close with
-				| Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
-				| Maybe.None -> Maybe.None
-		else
-			let mut colon = 0
-			let mut colons = 0
-			let mut index = 0
-			while index < length do
-				if bytes[index] == 58ubyte then
-					colons = colons + 1
-					colon = index
-				index = index + 1
-			let port = if colons == 1 then parse_port (ref bytes) (colon + 1) length else -1
-			let host = if port >= 0 then parse_v4 (ref bytes) 0 colon else -1
-			if host < 0 then Maybe.None
-			else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
+def parse_address :: ref string -> Maybe<Address> = \text ->
+    match ascii_bytes text with
+    | Maybe.None -> Maybe.None
+    | Maybe.Some bytes ->
+        let length = bytes.length
+        if length >= 3 && bytes[0] == 91ubyte then
+            let mut close = 1
+            let mut searching = true
+            while searching do
+                if close >= length || bytes[close] == 93ubyte then searching = false else close = close + 1
+            let port = if close + 2 < length && bytes[close + 1] == 58ubyte then parse_port (ref bytes) (close + 2) length else -1
+            if port < 0 then Maybe.None
+            else
+                match parse_v6 (ref bytes) 1 close with
+                | Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
+                | Maybe.None -> Maybe.None
+        else
+            let mut colon = 0
+            let mut colons = 0
+            let mut index = 0
+            while index < length do
+                if bytes[index] == 58ubyte then
+                    colons = colons + 1
+                    colon = index
+                index = index + 1
+            let port = if colons == 1 then parse_port (ref bytes) (colon + 1) length else -1
+            let host = if port >= 0 then parse_v4 (ref bytes) 0 colon else -1
+            if host < 0 then Maybe.None
+            else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
 
 /// An IP address without a port ("127.0.0.1" or "::1", no brackets) with the port `port`, which must be 0 to 65535.
 ///
@@ -158,91 +151,84 @@ fn parse_address text =
 /// | Maybe.Some address -> Net.address_text address
 /// | Maybe.None -> "not an address"
 /// ```
-def parse_ip :: own i64 -> ref string -> Maybe<Address>
-fn parse_ip port text =
-	match ascii_bytes text with
-	| Maybe.None -> Maybe.None
-	| Maybe.Some bytes ->
-		if port < 0 || port > 65535 then Maybe.None
-		else
-			let mut colons = 0
-			let mut index = 0
-			while index < bytes.length do
-				if bytes[index] == 58ubyte then colons = colons + 1
-				index = index + 1
-			if colons > 0 then
-				match parse_v6 (ref bytes) 0 bytes.length with
-				| Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
-				| Maybe.None -> Maybe.None
-			else
-				let host = parse_v4 (ref bytes) 0 bytes.length
-				if host < 0 then Maybe.None
-				else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
+def parse_ip :: own i64 -> ref string -> Maybe<Address> = \port text ->
+    match ascii_bytes text with
+    | Maybe.None -> Maybe.None
+    | Maybe.Some bytes ->
+        if port < 0 || port > 65535 then Maybe.None
+        else
+            let mut colons = 0
+            let mut index = 0
+            while index < bytes.length do
+                if bytes[index] == 58ubyte then colons = colons + 1
+                index = index + 1
+            if colons > 0 then
+                match parse_v6 (ref bytes) 0 bytes.length with
+                | Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
+                | Maybe.None -> Maybe.None
+            else
+                let host = parse_v4 (ref bytes) 0 bytes.length
+                if host < 0 then Maybe.None
+                else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
 
-private def hex_char :: own i64 -> string
-fn hex_char value =
-	match value with
-	| 0 -> "0"
-	| 1 -> "1"
-	| 2 -> "2"
-	| 3 -> "3"
-	| 4 -> "4"
-	| 5 -> "5"
-	| 6 -> "6"
-	| 7 -> "7"
-	| 8 -> "8"
-	| 9 -> "9"
-	| 10 -> "a"
-	| 11 -> "b"
-	| 12 -> "c"
-	| 13 -> "d"
-	| 14 -> "e"
-	| _ -> "f"
+private def hex_char :: own i64 -> string = \value ->
+    match value with
+    | 0 -> "0"
+    | 1 -> "1"
+    | 2 -> "2"
+    | 3 -> "3"
+    | 4 -> "4"
+    | 5 -> "5"
+    | 6 -> "6"
+    | 7 -> "7"
+    | 8 -> "8"
+    | 9 -> "9"
+    | 10 -> "a"
+    | 11 -> "b"
+    | 12 -> "c"
+    | 13 -> "d"
+    | 14 -> "e"
+    | _ -> "f"
 
 /// A group in lowercase hexadecimal without leading zeros.
-private def hex_group :: own i64 -> string
-fn hex_group value =
-	if value >= 4096 then hex_char (value / 4096) + hex_char ((value / 256) % 16) + hex_char ((value / 16) % 16) + hex_char (value % 16)
-	elif value >= 256 then hex_char (value / 256) + hex_char ((value / 16) % 16) + hex_char (value % 16)
-	elif value >= 16 then hex_char (value / 16) + hex_char (value % 16)
-	else hex_char value
+private def hex_group :: own i64 -> string = \value ->
+    if value >= 4096 then hex_char (value / 4096) + hex_char ((value / 256) % 16) + hex_char ((value / 16) % 16) + hex_char (value % 16)
+    elif value >= 256 then hex_char (value / 256) + hex_char ((value / 16) % 16) + hex_char (value % 16)
+    elif value >= 16 then hex_char (value / 16) + hex_char (value % 16)
+    else hex_char value
 
-private def group_of :: own Address -> own i64 -> i64
-fn group_of address position =
-	let word = if position < 4 then address.high else address.low
-	((word >>> (((3 - position % 4) * 16) as i64u)) &&& 65535i64u) as i64
+private def group_of :: own Address -> own i64 -> i64 = \address position ->
+    let word = if position < 4 then address.high else address.low
+    ((word >>> (((3 - position % 4) * 16) as i64u)) &&& 65535i64u) as i64
 
-private def groups_text :: ref [i64] -> own i64 -> own i64 -> string
-fn groups_text groups from stop =
-	let mut text = ""
-	let mut position = from
-	while position < stop do
-		if position > from then text = text + ":"
-		text = text + hex_group groups[position]
-		position = position + 1
-	text
+private def groups_text :: ref [i64] -> own i64 -> own i64 -> string = \groups from stop ->
+    let mut text = ""
+    let mut position = from
+    while position < stop do
+        if position > from then text = text + ":"
+        text = text + hex_group groups[position]
+        position = position + 1
+    text
 
 /// The text of an IPv6 address as RFC 5952 writes it: lowercase, no leading zeros, and the first longest
 /// run of two or more zero groups as "::". An IPv4 address inside an IPv6 one is written in hexadecimal.
-private def v6_text :: own Address -> string
-fn v6_text address =
-	let groups = Array.init 8 (\position -> group_of address position)
-	let mut best_start = -1
-	let mut best_length = 0
-	let mut position = 0
-	while position < 8 do
-		if groups[position] == 0 then
-			let begin = position
-			while position < 8 && groups[position] == 0 do position = position + 1
-			if position - begin > best_length then
-				best_start = begin
-				best_length = position - begin
-		else position = position + 1
-	if best_length < 2 then groups_text (ref groups) 0 8
-	else groups_text (ref groups) 0 best_start + "::" + groups_text (ref groups) (best_start + best_length) 8
+private def v6_text :: own Address -> string = \address ->
+    let groups = Array.init 8 (\position -> group_of address position)
+    let mut best_start = -1
+    let mut best_length = 0
+    let mut position = 0
+    while position < 8 do
+        if groups[position] == 0 then
+            let begin = position
+            while position < 8 && groups[position] == 0 do position = position + 1
+            if position - begin > best_length then
+                best_start = begin
+                best_length = position - begin
+        else position = position + 1
+    if best_length < 2 then groups_text (ref groups) 0 8
+    else groups_text (ref groups) 0 best_start + "::" + groups_text (ref groups) (best_start + best_length) 8
 
-private def v4_part :: own i64u -> own i64u -> string
-fn v4_part low shift = to_string (((low >>> shift) &&& 255i64u) as i64)
+private def v4_part :: own i64u -> own i64u -> string = \low shift -> to_string (((low >>> shift) &&& 255i64u) as i64)
 
 /// The IP address as text without its port: "127.0.0.1" or "::1".
 ///
@@ -250,10 +236,9 @@ fn v4_part low shift = to_string (((low >>> shift) &&& 255i64u) as i64)
 /// let address = Maybe.get (Net.parse_address "[::1]:8080")
 /// Net.ip_text address
 /// ```
-def ip_text :: own Address -> string
-fn ip_text address =
-	if address.v6 then v6_text address
-	else v4_part address.low 24i64u + "." + v4_part address.low 16i64u + "." + v4_part address.low 8i64u + "." + v4_part address.low 0i64u
+def ip_text :: own Address -> string = \address ->
+    if address.v6 then v6_text address
+    else v4_part address.low 24i64u + "." + v4_part address.low 16i64u + "." + v4_part address.low 8i64u + "." + v4_part address.low 0i64u
 
 /// The address as `parse_address` reads it: "127.0.0.1:80" or "[::1]:80".
 ///
@@ -261,13 +246,12 @@ fn ip_text address =
 /// let address = Maybe.get (Net.parse_address "[2001:DB8:0:0:0:0:0:1]:443")
 /// Net.address_text address
 /// ```
-def address_text :: own Address -> string
-fn address_text address =
-	if address.v6 then "[" + ip_text address + "]:" + to_string address.port
-	else ip_text address + ":" + to_string address.port
+def address_text :: own Address -> string = \address ->
+    if address.v6 then "[" + ip_text address + "]:" + to_string address.port
+    else ip_text address + ":" + to_string address.port
 
 instance Display<Address> {
-	fn display address = address_text (deref address)
+    fn display address = address_text (deref address)
 }
 
 /// The port, 0 to 65535.
@@ -276,8 +260,7 @@ instance Display<Address> {
 /// let address = Maybe.get (Net.parse_address "192.0.2.10:5432")
 /// Net.port address
 /// ```
-def port :: own Address -> i64
-fn port address = address.port
+def port :: own Address -> i64 = \address -> address.port
 
 /// Whether the address is an IPv6 one.
 ///
@@ -286,8 +269,7 @@ fn port address = address.port
 /// let remote = Maybe.get (Net.parse_address "192.0.2.1:80")
 /// to_string (Net.is_ipv6 local) + " " + to_string (Net.is_ipv6 remote)
 /// ```
-def is_ipv6 :: own Address -> bool
-fn is_ipv6 address = address.v6
+def is_ipv6 :: own Address -> bool = \address -> address.v6
 
 /// What a network failure was, read from the system's own code. `Os.ErrorKind` has no case for these, and one
 /// is only added with a major edition, so `error_kind` looks at the code.
@@ -302,16 +284,15 @@ union ErrorKind = TimedOut | ConnectionRefused | ConnectionReset | AddressInUse 
 /// let failure = Os.Error { kind: Os.InvalidInput, code: 0i32 }
 /// to_string (Net.error_kind failure)
 /// ```
-def error_kind :: own Os.Error -> ErrorKind
-fn error_kind error =
-	match Net.__classify error.code with
-	| 0 -> TimedOut
-	| 1 -> ConnectionRefused
-	| 2 -> ConnectionReset
-	| 3 -> AddressInUse
-	| 4 -> AddressNotAvailable
-	| 5 -> Unreachable
-	| _ -> Unclassified
+def error_kind :: own Os.Error -> ErrorKind = \error ->
+    match Net.__classify error.code with
+    | 0 -> TimedOut
+    | 1 -> ConnectionRefused
+    | 2 -> ConnectionReset
+    | 3 -> AddressInUse
+    | 4 -> AddressNotAvailable
+    | 5 -> Unreachable
+    | _ -> Unclassified
 
 /// A TCP connection. Inside it is a number and the two addresses, so it is `Copy` and an action can hold
 /// it, but nothing closes it for you: `close` it (or use `with_connection` or `with_accepted`); the process
@@ -343,156 +324,131 @@ record ListenOptions { backlog: i64, reuse_port: bool } deriving (Eq)
 /// let opts = Net.default_listen_options()
 /// to_string opts.backlog + " " + to_string opts.reuse_port
 /// ```
-pure def default_listen_options :: ListenOptions
-fn default_listen_options = ListenOptions { backlog: 1024, reuse_port: false }
+pure def default_listen_options :: ListenOptions = ListenOptions { backlog: 1024, reuse_port: false }
 
 /// Which direction `shutdown` ends: reading, writing (the peer reads the end of the data), or both.
 union Shutdown = Read | Write | Both deriving (Eq)
 
-private def invalid :: own unit -> Os.Error
-fn invalid _unit = Os.Error { kind: Os.InvalidInput, code: 0i32 }
+private def invalid :: own unit -> Os.Error = \_unit -> Os.Error { kind: Os.InvalidInput, code: 0i32 }
 
-private def interrupted :: own unit -> Os.Error
-fn interrupted _unit = Os.Error { kind: Os.Interrupted, code: 0i32 }
+private def interrupted :: own unit -> Os.Error = \_unit -> Os.Error { kind: Os.Interrupted, code: 0i32 }
 
 /// A timeout as the runtime takes it: -1 for none, the milliseconds (1 to 2147483647), or -2 for a value that is out of range.
-private def wait_of :: own Maybe<i64> -> i64
-fn wait_of timeout =
-	match timeout with
-	| Maybe.None -> -1
-	| Maybe.Some milliseconds -> if milliseconds >= 1 && milliseconds <= 2147483647 then milliseconds else -2
+private def wait_of :: own Maybe<i64> -> i64 = \timeout ->
+    match timeout with
+    | Maybe.None -> -1
+    | Maybe.Some milliseconds -> if milliseconds >= 1 && milliseconds <= 2147483647 then milliseconds else -2
 
-private def failed :: own i64 -> Result<'a, Os.Error>
-fn failed status = Result.Error (Os.error_of_status status)
+private def failed :: own i64 -> Result<'a, Os.Error> = \status -> Result.Error (Os.error_of_status status)
 
-private def be_value :: ref [ubyte] -> own i64 -> own i64 -> i64u
-fn be_value bytes at count =
-	let mut value = 0i64u
-	let mut index = 0
-	while index < count do
-		value = (value <<< 8) ||| (bytes[at + index] as i64u)
-		index = index + 1
-	value
+private def be_value :: ref [ubyte] -> own i64 -> own i64 -> i64u = \bytes at count ->
+    let mut value = 0i64u
+    let mut index = 0
+    while index < count do
+        value = (value <<< 8) ||| (bytes[at + index] as i64u)
+        index = index + 1
+    value
 
 /// The address of the 20-byte record at `at`: its family (4 or 6), 0, the port, and 16 bytes of address.
-private def address_at :: ref [ubyte] -> own i64 -> Address
-fn address_at bytes at =
-	let v6 = bytes[at] == 6ubyte
-	let port = (be_value bytes (at + 2) 2) as i64
-	if v6 then Address { v6: true, high: be_value bytes (at + 4) 8, low: be_value bytes (at + 12) 8, port: port }
-	else Address { v6: false, high: 0i64u, low: be_value bytes (at + 16) 4, port: port }
+private def address_at :: ref [ubyte] -> own i64 -> Address = \bytes at ->
+    let v6 = bytes[at] == 6ubyte
+    let port = (be_value bytes (at + 2) 2) as i64
+    if v6 then Address { v6: true, high: be_value bytes (at + 4) 8, low: be_value bytes (at + 12) 8, port: port }
+    else Address { v6: false, high: 0i64u, low: be_value bytes (at + 16) 4, port: port }
 
 /// The port and family of an address as the runtime takes them: `family << 16 | port`.
-private def meta_of :: own Address -> i64
-fn meta_of address = (if address.v6 then 65536 else 0) + address.port
+private def meta_of :: own Address -> i64 = \address -> (if address.v6 then 65536 else 0) + address.port
 
-private def high_of :: own Address -> i64
-fn high_of address = address.high as i64
+private def high_of :: own Address -> i64 = \address -> address.high as i64
 
-private def low_of :: own Address -> i64
-fn low_of address = address.low as i64
+private def low_of :: own Address -> i64 = \address -> address.low as i64
 
 /// Opens a socket of kind `operation` (0 connect, 1 listen, 2 UDP) for an address: the handle and the 40 bytes of local and peer address.
-private def open_with :: own i32 -> own Address -> own i64 -> Result<(i64 * [ubyte]), Os.Error>
-fn open_with operation address wait =
-	match Net.__open operation (meta_of address) (high_of address) (low_of address) wait with
-	| (handle, bytes) -> if handle > 0 then Result.Ok (handle, bytes) else failed (0 - handle)
+private def open_with :: own i32 -> own Address -> own i64 -> Result<(i64 * [ubyte]), Os.Error> = \operation address wait ->
+    match Net.__open operation (meta_of address) (high_of address) (low_of address) wait with
+    | (handle, bytes) -> if handle > 0 then Result.Ok (handle, bytes) else failed (0 - handle)
 
-private def stream_of :: own i64 -> ref [ubyte] -> TcpStream
-fn stream_of handle bytes = TcpStream { id: handle, local: address_at bytes 0, peer: address_at bytes 20 }
+private def stream_of :: own i64 -> ref [ubyte] -> TcpStream = \handle bytes -> TcpStream { id: handle, local: address_at bytes 0, peer: address_at bytes 20 }
 
-private def connect_with :: own Address -> own Maybe<i64> -> Result<TcpStream, Os.Error>
-fn connect_with address timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		match open_with 0i32 address wait with
-		| Result.Ok (handle, bytes) -> Result.Ok (stream_of handle (ref bytes))
-		| Result.Error error -> Result.Error error
+private def connect_with :: own Address -> own Maybe<i64> -> Result<TcpStream, Os.Error> = \address timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        match open_with 0i32 address wait with
+        | Result.Ok (handle, bytes) -> Result.Ok (stream_of handle (ref bytes))
+        | Result.Error error -> Result.Error error
 
-private def bind_at :: own Address -> Result<TcpListener, Os.Error>
-fn bind_at address =
-	match open_with 1i32 address (-1) with
-	| Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
-	| Result.Error error -> Result.Error error
+private def bind_at :: own Address -> Result<TcpListener, Os.Error> = \address ->
+    match open_with 1i32 address (- 1) with
+    | Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
+    | Result.Error error -> Result.Error error
 
-private def bind_options_at :: own ListenOptions -> own Address -> Result<TcpListener, Os.Error>
-fn bind_options_at options address =
-	if options.backlog < 1 then Result.Error (invalid ())
-	else
-		let op = if options.reuse_port then 4i32 else 3i32
-		match open_with op address options.backlog with
-		| Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
-		| Result.Error error -> Result.Error error
+private def bind_options_at :: own ListenOptions -> own Address -> Result<TcpListener, Os.Error> = \options address ->
+    if options.backlog < 1 then Result.Error (invalid ())
+    else
+        let op = if options.reuse_port then 4i32 else 3i32
+        match open_with op address options.backlog with
+        | Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
+        | Result.Error error -> Result.Error error
 
-private def bind_udp_with :: own Address -> Result<UdpSocket, Os.Error>
-fn bind_udp_with address =
-	match open_with 2i32 address (-1) with
-	| Result.Ok (handle, bytes) -> Result.Ok (UdpSocket { id: handle, local: address_at (ref bytes) 0 })
-	| Result.Error error -> Result.Error error
+private def bind_udp_with :: own Address -> Result<UdpSocket, Os.Error> = \address ->
+    match open_with 2i32 address (- 1) with
+    | Result.Ok (handle, bytes) -> Result.Ok (UdpSocket { id: handle, local: address_at (ref bytes) 0 })
+    | Result.Error error -> Result.Error error
 
-private def accept_with :: own TcpListener -> own Maybe<i64> -> Result<TcpStream, Os.Error>
-fn accept_with listener timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		match Net.__accept listener.id wait with
-		| (handle, bytes) -> if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
+private def accept_with :: own TcpListener -> own Maybe<i64> -> Result<TcpStream, Os.Error> = \listener timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        match Net.__accept listener.id wait with
+        | (handle, bytes) -> if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
 
-private def read_with :: own TcpStream -> own i64 -> own Maybe<i64> -> Result<[ubyte], Os.Error>
-fn read_with stream count timeout =
-	let wait = wait_of timeout
-	if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
-	else
-		match Net.__read 0i32 stream.id count wait with
-		| (0, bytes) -> Result.Ok bytes
-		| (status, _) -> failed status
+private def read_with :: own TcpStream -> own i64 -> own Maybe<i64> -> Result<[ubyte], Os.Error> = \stream count timeout ->
+    let wait = wait_of timeout
+    if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
+    else
+        match Net.__read 0i32 stream.id count wait with
+        | (0, bytes) -> Result.Ok bytes
+        | (status, _) -> failed status
 
-private def read_into_with :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
-fn read_into_with stream buffer timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let count = Net.__read_into stream.id buffer wait
-		if count >= 0 then Result.Ok count else failed (0 - count)
+private def read_into_with :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error> = \stream buffer timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let count = Net.__read_into stream.id buffer wait
+        if count >= 0 then Result.Ok count else failed (0 - count)
 
-private def set_nodelay_with :: own TcpStream -> own bool -> Result<unit, Os.Error>
-fn set_nodelay_with stream enabled =
-	let outcome = Net.__option 1i32 stream.id (if enabled then 1 else 0)
-	if outcome >= 0 then Result.Ok () else failed (0 - outcome)
+private def set_nodelay_with :: own TcpStream -> own bool -> Result<unit, Os.Error> = \stream enabled ->
+    let outcome = Net.__option 1i32 stream.id (if enabled then 1 else 0)
+    if outcome >= 0 then Result.Ok () else failed (0 - outcome)
 
-private def nodelay_with :: own TcpStream -> Result<bool, Os.Error>
-fn nodelay_with stream =
-	let outcome = Net.__option 0i32 stream.id 0
-	if outcome >= 0 then Result.Ok (outcome != 0) else failed (0 - outcome)
+private def nodelay_with :: own TcpStream -> Result<bool, Os.Error> = \stream ->
+    let outcome = Net.__option 0i32 stream.id 0
+    if outcome >= 0 then Result.Ok (outcome != 0) else failed (0 - outcome)
 
-private def set_keepalive_with :: own TcpStream -> own Maybe<i64> -> Result<unit, Os.Error>
-fn set_keepalive_with stream idle =
-	let wait = wait_of idle
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let outcome = Net.__option 2i32 stream.id wait
-		if outcome >= 0 then Result.Ok () else failed (0 - outcome)
+private def set_keepalive_with :: own TcpStream -> own Maybe<i64> -> Result<unit, Os.Error> = \stream idle ->
+    let wait = wait_of idle
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let outcome = Net.__option 2i32 stream.id wait
+        if outcome >= 0 then Result.Ok () else failed (0 - outcome)
 
-private def write_with :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_with stream data timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let status = Net.__write 0i32 stream.id data 0 0 0 wait
-		if status == 0 then Result.Ok () else failed status
+private def write_with :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error> = \stream data timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let status = Net.__write 0i32 stream.id data 0 0 0 wait
+        if status == 0 then Result.Ok () else failed status
 
-private def no_value :: own i64 -> Result<unit, Os.Error>
-fn no_value status = if status == 0 then Result.Ok () else failed status
+private def no_value :: own i64 -> Result<unit, Os.Error> = \status -> if status == 0 then Result.Ok () else failed status
 
-private def recv_with :: own UdpSocket -> own i64 -> own Maybe<i64> -> Result<([ubyte] * Address), Os.Error>
-fn recv_with socket count timeout =
-	let wait = wait_of timeout
-	if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
-	else
-		match Net.__read 1i32 socket.id count wait with
-		| (0, bytes) -> Result.Ok (Array.sub 20 (bytes.length - 20) (ref bytes), address_at (ref bytes) 0)
-		| (status, _) -> failed status
+private def recv_with :: own UdpSocket -> own i64 -> own Maybe<i64> -> Result<([ubyte] * Address), Os.Error> = \socket count timeout ->
+    let wait = wait_of timeout
+    if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
+    else
+        match Net.__read 1i32 socket.id count wait with
+        | (0, bytes) -> Result.Ok (Array.sub 20 (bytes.length - 20) (ref bytes), address_at (ref bytes) 0)
+        | (status, _) -> failed status
 
 /// Whether `bytes`, a host, can be read as an IP address by a system's resolver: it holds a ':' or a '%' (IPv6, with
 /// or without a zone), a space or a control byte, or a byte outside ASCII, or its last label (a final dot aside) is all
@@ -501,51 +457,49 @@ fn recv_with socket count timeout =
 /// (IDNA, as Node.js's does before the system's) reads fullwidth digits and the dots of other scripts, "１２７．０．０．１",
 /// as 127.0.0.1, and a name that the strict parser does not read as an address would be one to it. So `resolve` leaves
 /// every such host to `parse_ip` alone, and writes an international name in its ASCII "xn--" form.
-private def numeric_looking :: ref [ubyte] -> bool
-fn numeric_looking bytes =
-	let length = bytes.length
-	let stop = if length > 0 && bytes[length - 1] == 46ubyte then length - 1 else length
-	let mut looks = false
-	let mut index = 0
-	while index < length do
-		let byte = bytes[index]
-		if byte == 58ubyte || byte == 37ubyte || byte <= 32ubyte || byte >= 127ubyte then looks = true
-		index = index + 1
-	let mut start = stop
-	while start > 0 && bytes[start - 1] != 46ubyte do start = start - 1
-	let label = stop - start
-	if label > 0 then
-		let mut digits = true
-		index = start
-		while index < stop do
-			if bytes[index] < 48ubyte || bytes[index] > 57ubyte then digits = false
-			index = index + 1
-		let hexadecimal = label >= 2 && bytes[start] == 48ubyte && (bytes[start + 1] == 120ubyte || bytes[start + 1] == 88ubyte)
-		if digits || hexadecimal then looks = true
-	looks
+private def numeric_looking :: ref [ubyte] -> bool = \bytes ->
+    let length = bytes.length
+    let stop = if length > 0 && bytes[length - 1] == 46ubyte then length - 1 else length
+    let mut looks = false
+    let mut index = 0
+    while index < length do
+        let byte = bytes[index]
+        if byte == 58ubyte || byte == 37ubyte || byte <= 32ubyte || byte >= 127ubyte then looks = true
+        index = index + 1
+    let mut start = stop
+    while start > 0 && bytes[start - 1] != 46ubyte do start = start - 1
+    let label = stop - start
+    if label > 0 then
+        let mut digits = true
+        index = start
+        while index < stop do
+            if bytes[index] < 48ubyte || bytes[index] > 57ubyte then digits = false
+            index = index + 1
+        let hexadecimal = label >= 2 && bytes[start] == 48ubyte && (bytes[start + 1] == 120ubyte || bytes[start + 1] == 88ubyte)
+        if digits || hexadecimal then looks = true
+    looks
 
-private def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Error>
-fn resolve_with host port =
-	if port < 0 || port > 65535 then Result.Error (invalid ())
-	else
-		match Os.encode host with
-		| Result.Error error -> Result.Error error
-		| Result.Ok name ->
-			let bytes = Utf8String.to_bytes (Utf8String.from_string host)
-			let mut has_nul = false
-			let mut index = 0
-			while index < bytes.length do
-				if bytes[index] == 0ubyte then has_nul = true
-				index = index + 1
-			if bytes.length == 0 || bytes.length > 253 || has_nul then Result.Error (invalid ())
-			elif numeric_looking (ref bytes) then
-				match parse_ip port host with
-				| Maybe.Some address -> Result.Ok (Array.init 1 (\_ -> address))
-				| Maybe.None -> Result.Error (invalid ())
-			else
-				match Net.__resolve (ref name) port with
-				| (0, found) -> Result.Ok (Array.init (found.length / 20) (\position -> address_at (ref found) (position * 20)))
-				| (status, _) -> failed status
+private def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Error> = \host port ->
+    if port < 0 || port > 65535 then Result.Error (invalid ())
+    else
+        match Os.encode host with
+        | Result.Error error -> Result.Error error
+        | Result.Ok name ->
+            let bytes = Utf8String.to_bytes (Utf8String.from_string host)
+            let mut has_nul = false
+            let mut index = 0
+            while index < bytes.length do
+                if bytes[index] == 0ubyte then has_nul = true
+                index = index + 1
+            if bytes.length == 0 || bytes.length > 253 || has_nul then Result.Error (invalid ())
+            elif numeric_looking (ref bytes) then
+                match parse_ip port host with
+                | Maybe.Some address -> Result.Ok (Array.init 1 (\_ -> address))
+                | Maybe.None -> Result.Error (invalid ())
+            else
+                match Net.__resolve (ref name) port with
+                | (0, found) -> Result.Ok (Array.init (found.length / 20) (\position -> address_at (ref found) (position * 20)))
+                | (status, _) -> failed status
 
 /// Resolves a host name or an IP address to the addresses the system gives it for `port` (0 to 65535), in the
 /// system's order and without repeats, at most 64. A host that can be read as an address (a ':' or '%', a space or
@@ -562,8 +516,7 @@ fn resolve_with host port =
 /// | Result.Ok addresses -> IO.writeln (to_string addresses.length + " addresses")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def resolve :: own string -> own i64 -> IO<Result<[Address], Os.Error>>
-fn resolve host port = IO.map (\() -> resolve_with (ref host) port) (IO.pure ())
+def resolve :: own string -> own i64 -> IO<Result<[Address], Os.Error>> = \host port -> IO.map (\() -> resolve_with (ref host) port) (IO.pure ())
 
 /// Connects to an address. A timeout is milliseconds (1 to 2147483647) for the whole call and `None` waits for the
 /// system; anything else is `InvalidInput`. A refused connection is `Error` with `error_kind` `ConnectionRefused`.
@@ -575,8 +528,7 @@ fn resolve host port = IO.map (\() -> resolve_with (ref host) port) (IO.pure ())
 /// | Result.Ok stream -> IO.writeln ("connected from " + Net.address_text (Net.stream_local_addr stream))
 /// | Result.Error error -> IO.writeln ("failed: " + to_string (Net.error_kind error))
 /// ```
-def connect :: own Address -> own Maybe<i64> -> IO<Result<TcpStream, Os.Error>>
-fn connect address timeout = IO.map (\() -> connect_with address timeout) (IO.pure ())
+def connect :: own Address -> own Maybe<i64> -> IO<Result<TcpStream, Os.Error>> = \address timeout -> IO.map (\() -> connect_with address timeout) (IO.pure ())
 
 /// Reads what has arrived, at most `count` bytes (1 to 16777216): one receive, so fewer bytes than `count` is
 /// normal. An empty result means the peer ended its sending (the end of the stream). The timeout is for the whole
@@ -591,8 +543,7 @@ fn connect address timeout = IO.map (\() -> connect_with address timeout) (IO.pu
 /// | Result.Ok bytes -> IO.writeln (if bytes.length == 0 then "end of stream" else to_string bytes.length + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read :: own TcpStream -> own i64 -> own Maybe<i64> -> IO<Result<[ubyte], Os.Error>>
-fn read stream count timeout = IO.map (\() -> read_with stream count timeout) (IO.pure ())
+def read :: own TcpStream -> own i64 -> own Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = \stream count timeout -> IO.map (\() -> read_with stream count timeout) (IO.pure ())
 
 /// Writes all the bytes, however many sends that takes, within the timeout of the whole call. A failure
 /// part way does not say how much was sent.
@@ -605,8 +556,7 @@ fn read stream count timeout = IO.map (\() -> read_with stream count timeout) (I
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write :: own TcpStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
-fn write stream data timeout = IO.map (\() -> write_with stream (ref data) timeout) (IO.pure ())
+def write :: own TcpStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>> = \stream data timeout -> IO.map (\() -> write_with stream (ref data) timeout) (IO.pure ())
 
 /// Reads what has arrived directly into `buffer` without allocating or copying: one receive, returning the
 /// number of bytes written (`0` at the end of the stream, or immediately when `buffer` is empty on an open
@@ -622,8 +572,7 @@ fn write stream data timeout = IO.map (\() -> write_with stream (ref data) timeo
 /// | Result.Ok count -> IO.writeln (if count == 0 then "end of stream" else to_string count + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_into :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
-fn read_into stream buffer timeout = read_into_with stream buffer timeout
+def read_into :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error> = \stream buffer timeout -> read_into_with stream buffer timeout
 
 /// Writes all the bytes of `data` without consuming the slice, within the timeout of the whole call.
 /// Runs directly like `read_into` with zero Tsuzuri-heap allocations (zero-copy on native hosts; on
@@ -638,16 +587,14 @@ fn read_into stream buffer timeout = read_into_with stream buffer timeout
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_slice :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_slice stream data timeout = write_with stream data timeout
+def write_slice :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error> = \stream data timeout -> write_with stream data timeout
 
-private def write_vectored_on :: own i32 -> own i64 -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_vectored_on op handle chunks timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let status = Net.__write_vectored op handle chunks wait
-		if status == 0 then Result.Ok () else failed status
+private def write_vectored_on :: own i32 -> own i64 -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error> = \op handle chunks timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let status = Net.__write_vectored op handle chunks wait
+        if status == 0 then Result.Ok () else failed status
 
 /// Writes all bytes of every slice in `chunks` in order using scatter-gather I/O (`sendmsg` with
 /// `MSG_NOSIGNAL` on POSIX, `WSASend` on Windows) without pre-concatenating buffers, within the
@@ -665,16 +612,14 @@ fn write_vectored_on op handle chunks timeout =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_vectored :: own TcpStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_vectored stream chunks timeout = write_vectored_on 0i32 stream.id chunks timeout
+def write_vectored :: own TcpStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error> = \stream chunks timeout -> write_vectored_on 0i32 stream.id chunks timeout
 
-private def send_file_on :: own i32 -> own i64 -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
-fn send_file_on op handle file offset count timeout =
-	let wait = wait_of timeout
-	if wait == -2 || offset < 0 || count < 0 then Result.Error (invalid ())
-	else
-		let sent = Net.__send_file op handle file.id offset count wait
-		if sent >= 0 then Result.Ok sent else failed (0 - sent)
+private def send_file_on :: own i32 -> own i64 -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error> = \op handle file offset count timeout ->
+    let wait = wait_of timeout
+    if wait == -2 || offset < 0 || count < 0 then Result.Error (invalid ())
+    else
+        let sent = Net.__send_file op handle file.id offset count wait
+        if sent >= 0 then Result.Ok sent else failed (0 - sent)
 
 /// Sends up to `count` bytes of an open file, starting at byte `offset`, and returns how many were sent: fewer
 /// than `count` only when the file ends first (`0` at or past its end). The system moves the bytes from its file
@@ -696,8 +641,7 @@ fn send_file_on op handle file offset count timeout =
 /// | Result.Ok sent -> IO.writeln (to_string sent + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def send_file :: own TcpStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
-fn send_file stream file offset count timeout = send_file_on 0i32 stream.id file offset count timeout
+def send_file :: own TcpStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error> = \stream file offset count timeout -> send_file_on 0i32 stream.id file offset count timeout
 
 /// Sets the `TCP_NODELAY` option on `stream` (`true` disables Nagle's algorithm for lower latency on small
 /// writes; `false` re-enables it). A closed handle is `InvalidInput`.
@@ -710,8 +654,7 @@ fn send_file stream file offset count timeout = send_file_on 0i32 stream.id file
 /// | Result.Ok _ -> IO.writeln "nodelay enabled"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def set_nodelay :: own TcpStream -> own bool -> IO<Result<unit, Os.Error>>
-fn set_nodelay stream enabled = IO.map (\() -> set_nodelay_with stream enabled) (IO.pure ())
+def set_nodelay :: own TcpStream -> own bool -> IO<Result<unit, Os.Error>> = \stream enabled -> IO.map (\() -> set_nodelay_with stream enabled) (IO.pure ())
 
 /// Returns whether the `TCP_NODELAY` option is enabled on `stream`. A closed handle is `InvalidInput`.
 ///
@@ -723,8 +666,7 @@ fn set_nodelay stream enabled = IO.map (\() -> set_nodelay_with stream enabled) 
 /// | Result.Ok value -> IO.writeln (to_string value)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def nodelay :: own TcpStream -> IO<Result<bool, Os.Error>>
-fn nodelay stream = IO.map (\() -> nodelay_with stream) (IO.pure ())
+def nodelay :: own TcpStream -> IO<Result<bool, Os.Error>> = \stream -> IO.map (\() -> nodelay_with stream) (IO.pure ())
 
 /// Configures TCP keep-alive probes on `stream`: `None` disables `SO_KEEPALIVE`; `Some idle_ms`
 /// (`1` to `2147483647` milliseconds; POSIX rounds sub-second values up to whole seconds) enables
@@ -739,15 +681,13 @@ fn nodelay stream = IO.map (\() -> nodelay_with stream) (IO.pure ())
 /// | Result.Ok _ -> IO.writeln "keepalive enabled"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def set_keepalive :: own TcpStream -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
-fn set_keepalive stream idle = IO.map (\() -> set_keepalive_with stream idle) (IO.pure ())
+def set_keepalive :: own TcpStream -> own Maybe<i64> -> IO<Result<unit, Os.Error>> = \stream idle -> IO.map (\() -> set_keepalive_with stream idle) (IO.pure ())
 
-private def shutdown_number :: own Shutdown -> i32
-fn shutdown_number how =
-	match how with
-	| Read -> 1i32
-	| Write -> 2i32
-	| Both -> 3i32
+private def shutdown_number :: own Shutdown -> i32 = \how ->
+    match how with
+    | Read -> 1i32
+    | Write -> 2i32
+    | Both -> 3i32
 
 /// Ends reading, writing, or both on a stream without closing it. `Write` tells the peer that no more data comes.
 ///
@@ -758,8 +698,7 @@ fn shutdown_number how =
 /// let! ended = Net.shutdown stream Net.Write
 /// let! reply = Net.read stream 4096 (Maybe.Some 5000)
 /// ```
-def shutdown :: own TcpStream -> own Shutdown -> IO<Result<unit, Os.Error>>
-fn shutdown stream how = IO.map (\() -> no_value (Net.__close (shutdown_number how) stream.id)) (IO.pure ())
+def shutdown :: own TcpStream -> own Shutdown -> IO<Result<unit, Os.Error>> = \stream how -> IO.map (\() -> no_value (Net.__close (shutdown_number how) stream.id)) (IO.pure ())
 
 /// Closes a stream. The handle is dead afterwards even when the system reports a failure, so closing twice is `InvalidInput`.
 ///
@@ -771,8 +710,7 @@ fn shutdown stream how = IO.map (\() -> no_value (Net.__close (shutdown_number h
 /// | Result.Ok _ -> IO.writeln "closed"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def close :: own TcpStream -> IO<Result<unit, Os.Error>>
-fn close stream = IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure ())
+def close :: own TcpStream -> IO<Result<unit, Os.Error>> = \stream -> IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure ())
 
 /// The address of this end of the connection.
 ///
@@ -781,8 +719,7 @@ fn close stream = IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure
 /// # let stream = Result.get connected
 /// IO.writeln ("this end is " + Net.address_text (Net.stream_local_addr stream))
 /// ```
-def stream_local_addr :: own TcpStream -> Address
-fn stream_local_addr stream = stream.local
+def stream_local_addr :: own TcpStream -> Address = \stream -> stream.local
 
 /// The address of the other end of the connection.
 ///
@@ -791,8 +728,7 @@ fn stream_local_addr stream = stream.local
 /// # let stream = Result.get connected
 /// IO.writeln ("connected to " + Net.address_text (Net.peer_addr stream))
 /// ```
-def peer_addr :: own TcpStream -> Address
-fn peer_addr stream = stream.peer
+def peer_addr :: own TcpStream -> Address = \stream -> stream.peer
 
 /// Starts listening on an address, with `SO_REUSEADDR` and the system's longest backlog. Port 0 takes a free port,
 /// which `local_addr` tells. Listening on "0.0.0.0" or "::" is open to the network; use "127.0.0.1" or "::1"
@@ -805,8 +741,7 @@ fn peer_addr stream = stream.peer
 /// | Result.Ok listener -> IO.writeln ("listening on " + Net.address_text (Net.local_addr listener))
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def bind :: own Address -> IO<Result<TcpListener, Os.Error>>
-fn bind address = IO.map (\() -> bind_at address) (IO.pure ())
+def bind :: own Address -> IO<Result<TcpListener, Os.Error>> = \address -> IO.map (\() -> bind_at address) (IO.pure ())
 
 /// Starts listening on an address with explicit `ListenOptions` (`backlog >= 1`, optional `SO_REUSEPORT`).
 /// `backlog <= 0` is `InvalidInput` (`code == 0`). When `reuse_port` is `true`, Linux and macOS enable
@@ -821,8 +756,7 @@ fn bind address = IO.map (\() -> bind_at address) (IO.pure ())
 /// | Result.Ok listener -> IO.writeln ("listening on " + Net.address_text (Net.local_addr listener))
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def bind_with :: own ListenOptions -> own Address -> IO<Result<TcpListener, Os.Error>>
-fn bind_with options address = IO.map (\() -> bind_options_at options address) (IO.pure ())
+def bind_with :: own ListenOptions -> own Address -> IO<Result<TcpListener, Os.Error>> = \options address -> IO.map (\() -> bind_options_at options address) (IO.pure ())
 
 /// Waits for a connection and returns it. A timeout is as for `connect`.
 ///
@@ -834,8 +768,7 @@ fn bind_with options address = IO.map (\() -> bind_options_at options address) (
 /// | Result.Ok stream -> IO.writeln ("connection from " + Net.address_text (Net.peer_addr stream))
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def accept :: own TcpListener -> own Maybe<i64> -> IO<Result<TcpStream, Os.Error>>
-fn accept listener timeout = IO.map (\() -> accept_with listener timeout) (IO.pure ())
+def accept :: own TcpListener -> own Maybe<i64> -> IO<Result<TcpStream, Os.Error>> = \listener timeout -> IO.map (\() -> accept_with listener timeout) (IO.pure ())
 
 /// The address a listener is bound to, with the real port when it was bound to port 0.
 ///
@@ -844,8 +777,7 @@ fn accept listener timeout = IO.map (\() -> accept_with listener timeout) (IO.pu
 /// # let listener = Result.get bound
 /// IO.writeln ("port " + to_string (Net.port (Net.local_addr listener)))
 /// ```
-def local_addr :: own TcpListener -> Address
-fn local_addr listener = listener.local
+def local_addr :: own TcpListener -> Address = \listener -> listener.local
 
 /// Closes a listener; the handle is dead afterwards, as for `close`.
 ///
@@ -854,8 +786,7 @@ fn local_addr listener = listener.local
 /// # let listener = Result.get bound
 /// let! closed = Net.close_listener listener
 /// ```
-def close_listener :: own TcpListener -> IO<Result<unit, Os.Error>>
-fn close_listener listener = IO.map (\() -> no_value (Net.__close 0i32 listener.id)) (IO.pure ())
+def close_listener :: own TcpListener -> IO<Result<unit, Os.Error>> = \listener -> IO.map (\() -> no_value (Net.__close 0i32 listener.id)) (IO.pure ())
 
 /// Binds a UDP socket to an address; port 0 takes a free port, which `udp_local_addr` tells.
 ///
@@ -866,8 +797,7 @@ fn close_listener listener = IO.map (\() -> no_value (Net.__close 0i32 listener.
 /// | Result.Ok socket -> IO.writeln ("bound to " + Net.address_text (Net.udp_local_addr socket))
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def bind_udp :: own Address -> IO<Result<UdpSocket, Os.Error>>
-fn bind_udp address = IO.map (\() -> bind_udp_with address) (IO.pure ())
+def bind_udp :: own Address -> IO<Result<UdpSocket, Os.Error>> = \address -> IO.map (\() -> bind_udp_with address) (IO.pure ())
 
 /// Sends all the bytes as one datagram. A datagram the system finds too large is `InvalidInput`.
 ///
@@ -877,8 +807,7 @@ fn bind_udp address = IO.map (\() -> bind_udp_with address) (IO.pure ())
 /// let target = Maybe.get (Net.parse_address "127.0.0.1:9000")
 /// let! sent = Net.send_to socket (Utf8String.to_bytes u8"ping") target
 /// ```
-def send_to :: own UdpSocket -> own [ubyte] -> own Address -> IO<Result<unit, Os.Error>>
-fn send_to socket data target = IO.map (\() -> no_value (Net.__write 1i32 socket.id (ref data) (meta_of target) (high_of target) (low_of target) (-1))) (IO.pure ())
+def send_to :: own UdpSocket -> own [ubyte] -> own Address -> IO<Result<unit, Os.Error>> = \socket data target -> IO.map (\() -> no_value (Net.__write 1i32 socket.id (ref data) (meta_of target) (high_of target) (low_of target) (- 1))) (IO.pure ())
 
 /// Receives one datagram of at most `count` bytes (1 to 16777216) and where it came from. A datagram that is longer
 /// than `count` is dropped and the result is `InvalidInput`, never a shortened datagram. The source address is not
@@ -892,8 +821,7 @@ fn send_to socket data target = IO.map (\() -> no_value (Net.__write 1i32 socket
 /// | Result.Ok (bytes, sender) -> IO.writeln (to_string bytes.length + " bytes from " + Net.address_text sender)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def recv_from :: own UdpSocket -> own i64 -> own Maybe<i64> -> IO<Result<([ubyte] * Address), Os.Error>>
-fn recv_from socket count timeout = IO.map (\() -> recv_with socket count timeout) (IO.pure ())
+def recv_from :: own UdpSocket -> own i64 -> own Maybe<i64> -> IO<Result<([ubyte] * Address), Os.Error>> = \socket count timeout -> IO.map (\() -> recv_with socket count timeout) (IO.pure ())
 
 /// The address a UDP socket is bound to, with the real port when it was bound to port 0.
 ///
@@ -902,8 +830,7 @@ fn recv_from socket count timeout = IO.map (\() -> recv_with socket count timeou
 /// # let socket = Result.get bound
 /// IO.writeln ("port " + to_string (Net.port (Net.udp_local_addr socket)))
 /// ```
-def udp_local_addr :: own UdpSocket -> Address
-fn udp_local_addr socket = socket.local
+def udp_local_addr :: own UdpSocket -> Address = \socket -> socket.local
 
 /// Closes a UDP socket; the handle is dead afterwards, as for `close`.
 ///
@@ -912,8 +839,7 @@ fn udp_local_addr socket = socket.local
 /// # let socket = Result.get bound
 /// let! closed = Net.close_udp socket
 /// ```
-def close_udp :: own UdpSocket -> IO<Result<unit, Os.Error>>
-fn close_udp socket = IO.map (\() -> no_value (Net.__close 0i32 socket.id)) (IO.pure ())
+def close_udp :: own UdpSocket -> IO<Result<unit, Os.Error>> = \socket -> IO.map (\() -> no_value (Net.__close 0i32 socket.id)) (IO.pure ())
 
 /// Connects, runs the action with the stream, and closes it before returning, whether or not the action's own
 /// result is an error. The action's value is returned unless closing fails.
@@ -923,17 +849,16 @@ fn close_udp socket = IO.map (\() -> no_value (Net.__close 0i32 socket.id)) (IO.
 /// let! reply = Net.with_connection server (Maybe.Some 5000) (\stream ->
 ///     Net.read stream 4096 (Maybe.Some 5000))
 /// ```
-def with_connection :: Capture<'a> => own Address -> own Maybe<i64> -> own (TcpStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_connection address timeout body =
-	connect address timeout |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok stream ->
-			body stream |> IO.bind (\value ->
-				close stream |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_connection :: Capture<'a> => own Address -> own Maybe<i64> -> own (TcpStream -> IO<'a>) -> IO<Result<'a, Os.Error>> = \address timeout body ->
+    connect address timeout |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok stream ->
+            body stream |> IO.bind (\value ->
+                close stream |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Waits for a connection, runs the action with the stream, and closes it, as `with_connection` does.
 ///
@@ -943,17 +868,16 @@ fn with_connection address timeout body =
 /// let! served = Net.with_accepted listener (Maybe.Some 30000) (\stream ->
 ///     Net.write stream (Utf8String.to_bytes u8"hello\n") (Maybe.Some 5000))
 /// ```
-def with_accepted :: Capture<'a> => own TcpListener -> own Maybe<i64> -> own (TcpStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_accepted listener timeout body =
-	accept listener timeout |> IO.bind (\accepted ->
-		match accepted with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok stream ->
-			body stream |> IO.bind (\value ->
-				close stream |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_accepted :: Capture<'a> => own TcpListener -> own Maybe<i64> -> own (TcpStream -> IO<'a>) -> IO<Result<'a, Os.Error>> = \listener timeout body ->
+    accept listener timeout |> IO.bind (\accepted ->
+        match accepted with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok stream ->
+            body stream |> IO.bind (\value ->
+                close stream |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Binds a listener, runs the action with it, and closes it, as `with_connection` does.
 ///
@@ -963,17 +887,16 @@ fn with_accepted listener timeout body =
 ///     Net.with_accepted listener Maybe.None (\stream ->
 ///         Net.write stream (Utf8String.to_bytes u8"hello\n") (Maybe.Some 5000)))
 /// ```
-def with_listener :: Capture<'a> => own Address -> own (TcpListener -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_listener address body =
-	bind address |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok listener ->
-			body listener |> IO.bind (\value ->
-				close_listener listener |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_listener :: Capture<'a> => own Address -> own (TcpListener -> IO<'a>) -> IO<Result<'a, Os.Error>> = \address body ->
+    bind address |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok listener ->
+            body listener |> IO.bind (\value ->
+                close_listener listener |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Binds a listener with `ListenOptions`, runs the action with it, and closes it, as `with_listener` does.
 ///
@@ -983,17 +906,16 @@ fn with_listener address body =
 /// let! served = Net.with_listener_with options address (\listener ->
 ///     IO.pure (Net.port (Net.local_addr listener)))
 /// ```
-def with_listener_with :: Capture<'a> => own ListenOptions -> own Address -> own (TcpListener -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_listener_with options address body =
-	bind_with options address |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok listener ->
-			body listener |> IO.bind (\value ->
-				close_listener listener |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_listener_with :: Capture<'a> => own ListenOptions -> own Address -> own (TcpListener -> IO<'a>) -> IO<Result<'a, Os.Error>> = \options address body ->
+    bind_with options address |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok listener ->
+            body listener |> IO.bind (\value ->
+                close_listener listener |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Connects to `address`, watching `context` for cancellation (`Os.Interrupted`) and deadlines (`TimedOut`).
 /// An already-cancelled or expired `context` returns immediately without issuing socket system calls.
@@ -1006,12 +928,11 @@ fn with_listener_with options address body =
 /// | Result.Ok stream -> do! IO.map (\_ -> ()) (Net.close stream)
 /// | Result.Error error -> do! IO.writeln (Os.message error)
 /// ```
-def connect_ctx :: own Address -> ref Context -> Result<TcpStream, Os.Error>
-fn connect_ctx address context =
-	if Context.err context == Maybe.Some Context.Canceled then Result.Error (interrupted ())
-	else
-		match Net.__open_ctx 0i32 (meta_of address) (high_of address) (low_of address) context with
-		| (handle, bytes) -> if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
+def connect_ctx :: own Address -> ref Context -> Result<TcpStream, Os.Error> = \address context ->
+    if Context.err context == Maybe.Some Context.Canceled then Result.Error (interrupted ())
+    else
+        match Net.__open_ctx 0i32 (meta_of address) (high_of address) (low_of address) context with
+        | (handle, bytes) -> if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
 
 /// Waits for a connection on `listener`, waking without closing `listener` when `context` is cancelled
 /// (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1026,12 +947,11 @@ fn connect_ctx address context =
 /// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close stream)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def accept_ctx :: own TcpListener -> ref Context -> Result<TcpStream, Os.Error>
-fn accept_ctx listener context =
-	match Net.__accept_ctx listener.id context with
-	| (handle, bytes) ->
-		let _ = Context.is_done context
-		if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
+def accept_ctx :: own TcpListener -> ref Context -> Result<TcpStream, Os.Error> = \listener context ->
+    match Net.__accept_ctx listener.id context with
+    | (handle, bytes) ->
+        let _ = Context.is_done context
+        if handle > 0 then Result.Ok (stream_of handle (ref bytes)) else failed (0 - handle)
 
 /// Reads at most `count` bytes (`1` to `16777216`) from `stream`, waking without closing `stream` when
 /// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1045,14 +965,13 @@ fn accept_ctx listener context =
 /// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_ctx :: own TcpStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error>
-fn read_ctx stream count context =
-	let _ = Context.is_done context
-	if count < 1 || count > 16777216 then Result.Error (invalid ())
-	else
-		match Net.__read_ctx 0i32 stream.id count context with
-		| (0, bytes) -> Result.Ok bytes
-		| (status, _) -> failed status
+def read_ctx :: own TcpStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error> = \stream count context ->
+    let _ = Context.is_done context
+    if count < 1 || count > 16777216 then Result.Error (invalid ())
+    else
+        match Net.__read_ctx 0i32 stream.id count context with
+        | (0, bytes) -> Result.Ok bytes
+        | (status, _) -> failed status
 
 /// Reads directly into `buffer` with zero heap allocations, waking without closing `stream` when
 /// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1067,11 +986,10 @@ fn read_ctx stream count context =
 /// | Result.Ok count -> IO.writeln (to_string count)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_into_ctx :: own TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>
-fn read_into_ctx stream buffer context =
-	let _ = Context.is_done context
-	let count = Net.__read_into_ctx stream.id buffer context
-	if count >= 0 then Result.Ok count else failed (0 - count)
+def read_into_ctx :: own TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error> = \stream buffer context ->
+    let _ = Context.is_done context
+    let count = Net.__read_into_ctx stream.id buffer context
+    if count >= 0 then Result.Ok count else failed (0 - count)
 
 /// Writes all of `data` on `stream`, waking without closing `stream` when `context` is cancelled
 /// (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1085,11 +1003,10 @@ fn read_into_ctx stream buffer context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_ctx :: own TcpStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error>
-fn write_ctx stream data context =
-	let _ = Context.is_done context
-	let status = Net.__write_ctx 0i32 stream.id (ref data) 0 0 0 context
-	if status == 0 then Result.Ok () else failed status
+def write_ctx :: own TcpStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error> = \stream data context ->
+    let _ = Context.is_done context
+    let status = Net.__write_ctx 0i32 stream.id (ref data) 0 0 0 context
+    if status == 0 then Result.Ok () else failed status
 
 /// Writes all of `data` without consuming the slice and with zero Tsuzuri-heap allocations, waking
 /// without closing `stream` when `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1104,11 +1021,10 @@ fn write_ctx stream data context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_slice_ctx :: own TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>
-fn write_slice_ctx stream data context =
-	let _ = Context.is_done context
-	let status = Net.__write_ctx 0i32 stream.id data 0 0 0 context
-	if status == 0 then Result.Ok () else failed status
+def write_slice_ctx :: own TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = \stream data context ->
+    let _ = Context.is_done context
+    let status = Net.__write_ctx 0i32 stream.id data 0 0 0 context
+    if status == 0 then Result.Ok () else failed status
 
 /// Scatter-gather write of all slices in `chunks` on `stream`, waking without closing `stream` when
 /// `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1125,11 +1041,10 @@ fn write_slice_ctx stream data context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_vectored_ctx :: own TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>
-fn write_vectored_ctx stream chunks context =
-	let _ = Context.is_done context
-	let status = Net.__write_vectored_ctx 0i32 stream.id chunks context
-	if status == 0 then Result.Ok () else failed status
+def write_vectored_ctx :: own TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error> = \stream chunks context ->
+    let _ = Context.is_done context
+    let status = Net.__write_vectored_ctx 0i32 stream.id chunks context
+    if status == 0 then Result.Ok () else failed status
 
 /// Receives one datagram of at most `count` bytes (`1` to `16777216`), waking without closing `socket`
 /// when `context` is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1143,14 +1058,13 @@ fn write_vectored_ctx stream chunks context =
 /// | Result.Ok (bytes, _) -> IO.writeln (to_string bytes.length)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def recv_from_ctx :: own UdpSocket -> own i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>
-fn recv_from_ctx socket count context =
-	let _ = Context.is_done context
-	if count < 1 || count > 16777216 then Result.Error (invalid ())
-	else
-		match Net.__read_ctx 1i32 socket.id count context with
-		| (0, bytes) -> Result.Ok (Array.sub 20 (bytes.length - 20) (ref bytes), address_at (ref bytes) 0)
-		| (status, _) -> failed status
+def recv_from_ctx :: own UdpSocket -> own i64 -> ref Context -> Result<([ubyte] * Address), Os.Error> = \socket count context ->
+    let _ = Context.is_done context
+    if count < 1 || count > 16777216 then Result.Error (invalid ())
+    else
+        match Net.__read_ctx 1i32 socket.id count context with
+        | (0, bytes) -> Result.Ok (Array.sub 20 (bytes.length - 20) (ref bytes), address_at (ref bytes) 0)
+        | (status, _) -> failed status
 
 /// Binds a UDP socket, runs the action with it, and closes it, as `with_connection` does.
 ///
@@ -1159,38 +1073,35 @@ fn recv_from_ctx socket count context =
 /// let target = Maybe.get (Net.parse_address "127.0.0.1:9000")
 /// let! sent = Net.with_udp local (\socket -> Net.send_to socket (Utf8String.to_bytes u8"ping") target)
 /// ```
-def with_udp :: Capture<'a> => own Address -> own (UdpSocket -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_udp address body =
-	bind_udp address |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok socket ->
-			body socket |> IO.bind (\value ->
-				close_udp socket |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_udp :: Capture<'a> => own Address -> own (UdpSocket -> IO<'a>) -> IO<Result<'a, Os.Error>> = \address body ->
+    bind_udp address |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok socket ->
+            body socket |> IO.bind (\value ->
+                close_udp socket |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
-private def connect_unix_at :: ref string -> own Maybe<i64> -> Result<UnixStream, Os.Error>
-fn connect_unix_at path timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		match Os.encode path with
-		| Result.Error error -> Result.Error error
-		| Result.Ok encoded ->
-			let handle = Net.__open_unix 0i32 (ref encoded) wait
-			if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+private def connect_unix_at :: ref string -> own Maybe<i64> -> Result<UnixStream, Os.Error> = \path timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        match Os.encode path with
+        | Result.Error error -> Result.Error error
+        | Result.Ok encoded ->
+            let handle = Net.__open_unix 0i32 (ref encoded) wait
+            if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
 
-private def bind_unix_at :: own i32 -> ref string -> own i64 -> Result<UnixListener, Os.Error>
-fn bind_unix_at op path backlog =
-	if op == 2i32 && backlog < 1 then Result.Error (invalid ())
-	else
-		match Os.encode path with
-		| Result.Error error -> Result.Error error
-		| Result.Ok encoded ->
-			let handle = Net.__open_unix op (ref encoded) backlog
-			if handle > 0 then Result.Ok (UnixListener { id: handle }) else failed (0 - handle)
+private def bind_unix_at :: own i32 -> ref string -> own i64 -> Result<UnixListener, Os.Error> = \op path backlog ->
+    if op == 2i32 && backlog < 1 then Result.Error (invalid ())
+    else
+        match Os.encode path with
+        | Result.Error error -> Result.Error error
+        | Result.Ok encoded ->
+            let handle = Net.__open_unix op (ref encoded) backlog
+            if handle > 0 then Result.Ok (UnixListener { id: handle }) else failed (0 - handle)
 
 /// Connects to a Unix domain stream socket (`AF_UNIX`) at `path` across macOS, Linux, and Windows.
 /// Empty paths, NUL bytes (including abstract-namespace leading NUL), and paths exceeding the host
@@ -1203,8 +1114,7 @@ fn bind_unix_at op path backlog =
 /// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def connect_unix :: own string -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>>
-fn connect_unix path timeout = IO.map (\() -> connect_unix_at (ref path) timeout) (IO.pure ())
+def connect_unix :: own string -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>> = \path timeout -> IO.map (\() -> connect_unix_at (ref path) timeout) (IO.pure ())
 
 /// Connects to a Unix domain stream socket at `path`, watching `context` for cancellation
 /// (`Os.Interrupted`) and deadlines (`TimedOut`).
@@ -1216,14 +1126,13 @@ fn connect_unix path timeout = IO.map (\() -> connect_unix_at (ref path) timeout
 /// | Result.Ok stream -> do! IO.map (\_ -> ()) (Net.close_unix stream)
 /// | Result.Error error -> do! IO.writeln (Os.message error)
 /// ```
-def connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>
-fn connect_unix_ctx path context =
-	let _ = Context.is_done context
-	match Os.encode path with
-	| Result.Error error -> Result.Error error
-	| Result.Ok encoded ->
-		let handle = Net.__open_unix_ctx 0i32 (ref encoded) context
-		if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+def connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error> = \path context ->
+    let _ = Context.is_done context
+    match Os.encode path with
+    | Result.Error error -> Result.Error error
+    | Result.Ok encoded ->
+        let handle = Net.__open_unix_ctx 0i32 (ref encoded) context
+        if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
 
 /// Binds and listens on a Unix domain stream socket (`AF_UNIX`) at `path`. An existing file or socket
 /// at `path` fails with `AlreadyExists` (`AddressInUse`).
@@ -1234,8 +1143,7 @@ fn connect_unix_ctx path context =
 /// | Result.Ok listener -> IO.map (\_ -> ()) (Net.close_unix_listener listener)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def bind_unix :: own string -> IO<Result<UnixListener, Os.Error>>
-fn bind_unix path = IO.map (\() -> bind_unix_at 1i32 (ref path) (-1)) (IO.pure ())
+def bind_unix :: own string -> IO<Result<UnixListener, Os.Error>> = \path -> IO.map (\() -> bind_unix_at 1i32 (ref path) (- 1)) (IO.pure ())
 
 /// Binds and listens on a Unix domain stream socket at `path` with explicit `backlog` (`>= 1`; `<= 0`
 /// returns `InvalidInput`).
@@ -1246,8 +1154,7 @@ fn bind_unix path = IO.map (\() -> bind_unix_at 1i32 (ref path) (-1)) (IO.pure (
 /// | Result.Ok listener -> IO.map (\_ -> ()) (Net.close_unix_listener listener)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def bind_unix_with :: own i64 -> own string -> IO<Result<UnixListener, Os.Error>>
-fn bind_unix_with backlog path = IO.map (\() -> bind_unix_at 2i32 (ref path) backlog) (IO.pure ())
+def bind_unix_with :: own i64 -> own string -> IO<Result<UnixListener, Os.Error>> = \backlog path -> IO.map (\() -> bind_unix_at 2i32 (ref path) backlog) (IO.pure ())
 
 /// Accepts an incoming connection from `listener` within `timeout`.
 ///
@@ -1259,14 +1166,13 @@ fn bind_unix_with backlog path = IO.map (\() -> bind_unix_at 2i32 (ref path) bac
 /// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def accept_unix :: own UnixListener -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>>
-fn accept_unix listener timeout =
-	IO.map (\() ->
-		let wait = wait_of timeout
-		if wait == -2 then Result.Error (invalid ())
-		else
-			let handle = Net.__accept_unix listener.id wait
-			if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)) (IO.pure ())
+def accept_unix :: own UnixListener -> own Maybe<i64> -> IO<Result<UnixStream, Os.Error>> = \listener timeout ->
+    IO.map (\() ->
+        let wait = wait_of timeout
+        if wait == -2 then Result.Error (invalid ())
+        else
+            let handle = Net.__accept_unix listener.id wait
+            if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)) (IO.pure ())
 
 /// Accepts an incoming connection from `listener`, waking without closing `listener` when `context`
 /// is cancelled (`Os.Interrupted`) or reaches its deadline (`TimedOut`).
@@ -1281,11 +1187,10 @@ fn accept_unix listener timeout =
 /// | Result.Ok stream -> IO.map (\_ -> ()) (Net.close_unix stream)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def accept_unix_ctx :: own UnixListener -> ref Context -> Result<UnixStream, Os.Error>
-fn accept_unix_ctx listener context =
-	let _ = Context.is_done context
-	let handle = Net.__accept_unix_ctx listener.id context
-	if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
+def accept_unix_ctx :: own UnixListener -> ref Context -> Result<UnixStream, Os.Error> = \listener context ->
+    let _ = Context.is_done context
+    let handle = Net.__accept_unix_ctx listener.id context
+    if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
 
 /// Closes a `UnixListener`. Does not unlink the socket file from the filesystem.
 ///
@@ -1294,8 +1199,7 @@ fn accept_unix_ctx listener context =
 /// # let listener = Result.get bound
 /// let! _closed = Net.close_unix_listener listener
 /// ```
-def close_unix_listener :: own UnixListener -> IO<Result<unit, Os.Error>>
-fn close_unix_listener listener = IO.map (\() -> no_value (Net.__close 0i32 listener.id)) (IO.pure ())
+def close_unix_listener :: own UnixListener -> IO<Result<unit, Os.Error>> = \listener -> IO.map (\() -> no_value (Net.__close 0i32 listener.id)) (IO.pure ())
 
 /// Reads at most `count` bytes (`1` to `16777216`) from `stream` within `timeout`.
 ///
@@ -1307,15 +1211,14 @@ fn close_unix_listener listener = IO.map (\() -> no_value (Net.__close 0i32 list
 /// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_unix :: own UnixStream -> own i64 -> own Maybe<i64> -> IO<Result<[ubyte], Os.Error>>
-fn read_unix stream count timeout =
-	IO.map (\() ->
-		let wait = wait_of timeout
-		if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
-		else
-			match Net.__read 2i32 stream.id count wait with
-			| (0, bytes) -> Result.Ok bytes
-			| (status, _) -> failed status) (IO.pure ())
+def read_unix :: own UnixStream -> own i64 -> own Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = \stream count timeout ->
+    IO.map (\() ->
+        let wait = wait_of timeout
+        if wait == -2 || count < 1 || count > 16777216 then Result.Error (invalid ())
+        else
+            match Net.__read 2i32 stream.id count wait with
+            | (0, bytes) -> Result.Ok bytes
+            | (status, _) -> failed status) (IO.pure ())
 
 /// Reads at most `count` bytes (`1` to `16777216`) from `stream`, watching `context`.
 ///
@@ -1328,14 +1231,13 @@ fn read_unix stream count timeout =
 /// | Result.Ok bytes -> IO.writeln (to_string bytes.length)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_unix_ctx :: own UnixStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error>
-fn read_unix_ctx stream count context =
-	let _ = Context.is_done context
-	if count < 1 || count > 16777216 then Result.Error (invalid ())
-	else
-		match Net.__read_ctx 2i32 stream.id count context with
-		| (0, bytes) -> Result.Ok bytes
-		| (status, _) -> failed status
+def read_unix_ctx :: own UnixStream -> own i64 -> ref Context -> Result<[ubyte], Os.Error> = \stream count context ->
+    let _ = Context.is_done context
+    if count < 1 || count > 16777216 then Result.Error (invalid ())
+    else
+        match Net.__read_ctx 2i32 stream.id count context with
+        | (0, bytes) -> Result.Ok bytes
+        | (status, _) -> failed status
 
 /// Reads directly into `buffer` on `stream` with zero heap allocations.
 ///
@@ -1347,13 +1249,12 @@ fn read_unix_ctx stream count context =
 /// | Result.Ok count -> IO.writeln (to_string count)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_into_unix :: own UnixStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
-fn read_into_unix stream buffer timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let count = Net.__read_into stream.id buffer wait
-		if count >= 0 then Result.Ok count else failed (0 - count)
+def read_into_unix :: own UnixStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error> = \stream buffer timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let count = Net.__read_into stream.id buffer wait
+        if count >= 0 then Result.Ok count else failed (0 - count)
 
 /// Reads directly into `buffer` on `stream` with zero heap allocations, watching `context`.
 ///
@@ -1367,11 +1268,10 @@ fn read_into_unix stream buffer timeout =
 /// | Result.Ok count -> IO.writeln (to_string count)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_into_unix_ctx :: own UnixStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>
-fn read_into_unix_ctx stream buffer context =
-	let _ = Context.is_done context
-	let count = Net.__read_into_ctx stream.id buffer context
-	if count >= 0 then Result.Ok count else failed (0 - count)
+def read_into_unix_ctx :: own UnixStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error> = \stream buffer context ->
+    let _ = Context.is_done context
+    let count = Net.__read_into_ctx stream.id buffer context
+    if count >= 0 then Result.Ok count else failed (0 - count)
 
 /// Writes all of `data` on `stream` within `timeout`.
 ///
@@ -1383,14 +1283,13 @@ fn read_into_unix_ctx stream buffer context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_unix :: own UnixStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
-fn write_unix stream data timeout =
-	IO.map (\() ->
-		let wait = wait_of timeout
-		if wait == -2 then Result.Error (invalid ())
-		else
-			let status = Net.__write 2i32 stream.id (ref data) 0 0 0 wait
-			if status == 0 then Result.Ok () else failed status) (IO.pure ())
+def write_unix :: own UnixStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>> = \stream data timeout ->
+    IO.map (\() ->
+        let wait = wait_of timeout
+        if wait == -2 then Result.Error (invalid ())
+        else
+            let status = Net.__write 2i32 stream.id (ref data) 0 0 0 wait
+            if status == 0 then Result.Ok () else failed status) (IO.pure ())
 
 /// Writes all of `data` on `stream`, watching `context`.
 ///
@@ -1403,11 +1302,10 @@ fn write_unix stream data timeout =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_unix_ctx :: own UnixStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error>
-fn write_unix_ctx stream data context =
-	let _ = Context.is_done context
-	let status = Net.__write_ctx 2i32 stream.id (ref data) 0 0 0 context
-	if status == 0 then Result.Ok () else failed status
+def write_unix_ctx :: own UnixStream -> own [ubyte] -> ref Context -> Result<unit, Os.Error> = \stream data context ->
+    let _ = Context.is_done context
+    let status = Net.__write_ctx 2i32 stream.id (ref data) 0 0 0 context
+    if status == 0 then Result.Ok () else failed status
 
 /// Writes all of `data` on `stream` without consuming the slice and with zero heap allocations.
 ///
@@ -1419,13 +1317,12 @@ fn write_unix_ctx stream data context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_slice_unix :: own UnixStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_slice_unix stream data timeout =
-	let wait = wait_of timeout
-	if wait == -2 then Result.Error (invalid ())
-	else
-		let status = Net.__write 2i32 stream.id data 0 0 0 wait
-		if status == 0 then Result.Ok () else failed status
+def write_slice_unix :: own UnixStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error> = \stream data timeout ->
+    let wait = wait_of timeout
+    if wait == -2 then Result.Error (invalid ())
+    else
+        let status = Net.__write 2i32 stream.id data 0 0 0 wait
+        if status == 0 then Result.Ok () else failed status
 
 /// Writes all of `data` on `stream` without consuming the slice, watching `context`.
 ///
@@ -1439,11 +1336,10 @@ fn write_slice_unix stream data timeout =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_slice_unix_ctx :: own UnixStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>
-fn write_slice_unix_ctx stream data context =
-	let _ = Context.is_done context
-	let status = Net.__write_ctx 2i32 stream.id data 0 0 0 context
-	if status == 0 then Result.Ok () else failed status
+def write_slice_unix_ctx :: own UnixStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = \stream data context ->
+    let _ = Context.is_done context
+    let status = Net.__write_ctx 2i32 stream.id data 0 0 0 context
+    if status == 0 then Result.Ok () else failed status
 
 /// Scatter-gather write of all slices in `chunks` on a `UnixStream` within `timeout`.
 ///
@@ -1457,8 +1353,7 @@ fn write_slice_unix_ctx stream data context =
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_vectored_unix :: own UnixStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error>
-fn write_vectored_unix stream chunks timeout = write_vectored_on 1i32 stream.id chunks timeout
+def write_vectored_unix :: own UnixStream -> ref [ref [ubyte]] -> own Maybe<i64> -> Result<unit, Os.Error> = \stream chunks timeout -> write_vectored_on 1i32 stream.id chunks timeout
 
 /// Scatter-gather write of all slices in `chunks` on a `UnixStream`, watching `context`.
 ///
@@ -1474,11 +1369,10 @@ fn write_vectored_unix stream chunks timeout = write_vectored_on 1i32 stream.id 
 /// | Result.Ok _ -> IO.writeln "sent"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_vectored_unix_ctx :: own UnixStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>
-fn write_vectored_unix_ctx stream chunks context =
-	let _ = Context.is_done context
-	let status = Net.__write_vectored_ctx 1i32 stream.id chunks context
-	if status == 0 then Result.Ok () else failed status
+def write_vectored_unix_ctx :: own UnixStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error> = \stream chunks context ->
+    let _ = Context.is_done context
+    let status = Net.__write_vectored_ctx 1i32 stream.id chunks context
+    if status == 0 then Result.Ok () else failed status
 
 /// Sends up to `count` bytes of an open file from byte `offset` on a `UnixStream`, like `send_file`.
 ///
@@ -1491,8 +1385,7 @@ fn write_vectored_unix_ctx stream chunks context =
 /// | Result.Ok sent -> IO.writeln (to_string sent + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def send_file_unix :: own UnixStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error>
-fn send_file_unix stream file offset count timeout = send_file_on 1i32 stream.id file offset count timeout
+def send_file_unix :: own UnixStream -> own File.Handle -> own i64 -> own i64 -> own Maybe<i64> -> Result<i64, Os.Error> = \stream file offset count timeout -> send_file_on 1i32 stream.id file offset count timeout
 
 /// Shuts down reading, writing, or both on a `UnixStream` without closing it.
 ///
@@ -1501,8 +1394,7 @@ fn send_file_unix stream file offset count timeout = send_file_on 1i32 stream.id
 /// # let stream = Result.get connected
 /// let! _ended = Net.shutdown_unix stream Net.Write
 /// ```
-def shutdown_unix :: own UnixStream -> own Shutdown -> IO<Result<unit, Os.Error>>
-fn shutdown_unix stream how = IO.map (\() -> no_value (Net.__close (shutdown_number how + 3i32) stream.id)) (IO.pure ())
+def shutdown_unix :: own UnixStream -> own Shutdown -> IO<Result<unit, Os.Error>> = \stream how -> IO.map (\() -> no_value (Net.__close (shutdown_number how + 3i32) stream.id)) (IO.pure ())
 
 /// Closes a `UnixStream`; closing twice is `InvalidInput`.
 ///
@@ -1511,8 +1403,7 @@ fn shutdown_unix stream how = IO.map (\() -> no_value (Net.__close (shutdown_num
 /// # let stream = Result.get connected
 /// let! _closed = Net.close_unix stream
 /// ```
-def close_unix :: own UnixStream -> IO<Result<unit, Os.Error>>
-fn close_unix stream = IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure ())
+def close_unix :: own UnixStream -> IO<Result<unit, Os.Error>> = \stream -> IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO.pure ())
 
 /// Connects to a Unix domain stream socket, runs `body`, and closes the stream before returning.
 ///
@@ -1520,17 +1411,16 @@ fn close_unix stream = IO.map (\() -> no_value (Net.__close 0i32 stream.id)) (IO
 /// let! reply = Net.with_unix_connection "service.sock" (Maybe.Some 5000) (\stream ->
 ///     Net.read_unix stream 4096 (Maybe.Some 5000))
 /// ```
-def with_unix_connection :: Capture<'a> => own string -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_unix_connection path timeout body =
-	connect_unix path timeout |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok stream ->
-			body stream |> IO.bind (\value ->
-				close_unix stream |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_unix_connection :: Capture<'a> => own string -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>> = \path timeout body ->
+    connect_unix path timeout |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok stream ->
+            body stream |> IO.bind (\value ->
+                close_unix stream |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Accepts a Unix domain connection, runs `body`, and closes the stream before returning.
 ///
@@ -1540,17 +1430,16 @@ fn with_unix_connection path timeout body =
 /// let! served = Net.with_unix_accepted listener (Maybe.Some 5000) (\stream ->
 ///     Net.write_unix stream (Utf8String.to_bytes u8"ok") (Maybe.Some 5000))
 /// ```
-def with_unix_accepted :: Capture<'a> => own UnixListener -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_unix_accepted listener timeout body =
-	accept_unix listener timeout |> IO.bind (\accepted ->
-		match accepted with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok stream ->
-			body stream |> IO.bind (\value ->
-				close_unix stream |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_unix_accepted :: Capture<'a> => own UnixListener -> own Maybe<i64> -> own (UnixStream -> IO<'a>) -> IO<Result<'a, Os.Error>> = \listener timeout body ->
+    accept_unix listener timeout |> IO.bind (\accepted ->
+        match accepted with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok stream ->
+            body stream |> IO.bind (\value ->
+                close_unix stream |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))
 
 /// Binds a Unix domain listener, runs `body`, and closes the listener before returning.
 ///
@@ -1559,14 +1448,13 @@ fn with_unix_accepted listener timeout body =
 ///     Net.with_unix_accepted listener Maybe.None (\stream ->
 ///         Net.write_unix stream (Utf8String.to_bytes u8"ok") (Maybe.Some 5000)))
 /// ```
-def with_unix_listener :: Capture<'a> => own string -> own (UnixListener -> IO<'a>) -> IO<Result<'a, Os.Error>>
-fn with_unix_listener path body =
-	bind_unix path |> IO.bind (\opened ->
-		match opened with
-		| Result.Error error -> IO.pure (Result.Error error)
-		| Result.Ok listener ->
-			body listener |> IO.bind (\value ->
-				close_unix_listener listener |> IO.map (\closed ->
-					match closed with
-					| Result.Ok _ -> Result.Ok value
-					| Result.Error error -> Result.Error error)))
+def with_unix_listener :: Capture<'a> => own string -> own (UnixListener -> IO<'a>) -> IO<Result<'a, Os.Error>> = \path body ->
+    bind_unix path |> IO.bind (\opened ->
+        match opened with
+        | Result.Error error -> IO.pure (Result.Error error)
+        | Result.Ok listener ->
+            body listener |> IO.bind (\value ->
+                close_unix_listener listener |> IO.map (\closed ->
+                    match closed with
+                    | Result.Ok _ -> Result.Ok value
+                    | Result.Error error -> Result.Error error)))

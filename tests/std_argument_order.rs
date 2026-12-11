@@ -272,65 +272,196 @@ fn parameters(signature: &str) -> Vec<String> {
     parts
 }
 
-/// A public function of a module: the parameter types of its `def` line and the parameter names of its `fn` line.
+/// A public function of a module: the parameter types of its `def` line and the parameter names of its `fn` line or
+/// inline lambda.
 struct Function {
     name: String,
     types: Vec<String>,
     names: Vec<String>,
 }
 
-/// `fn [rec|and] name a b =` as its name and its parameter names.
+/// `fn [rec|and] name a b =` or untyped `and name a b =` as its name and its parameter names.
 fn header(line: &str) -> Option<(&str, Vec<&str>)> {
-    let line = line.strip_prefix("fn ")?;
-    let line = line
-        .strip_prefix("rec ")
-        .or_else(|| line.strip_prefix("and "))
-        .unwrap_or(line);
+    let line = if let Some(rest) = line.strip_prefix("fn ") {
+        rest.strip_prefix("rec ")
+            .or_else(|| rest.strip_prefix("and "))
+            .unwrap_or(rest)
+    } else {
+        let rest = line.strip_prefix("and ")?;
+        if rest.contains(" :: ") {
+            return None;
+        }
+        rest
+    };
     let mut words = line.split_whitespace();
     let name = words.next()?;
     Some((name, words.take_while(|word| *word != "=").collect()))
 }
 
+/// Splits a `def` signature from its optional inline body (` = ...` or trailing ` =`).
+fn split_inline_body(signature: &str) -> (&str, Option<&str>) {
+    if let Some((sig, rhs)) = signature.split_once(" = ") {
+        (sig, Some(rhs))
+    } else if let Some(sig) = signature.strip_suffix(" =") {
+        (sig, Some(""))
+    } else {
+        (signature, None)
+    }
+}
+
+/// Extracts parameter names from leading `\a b ->` (or curried `\a -> \b ->`) lambdas in an inline `def` body,
+/// continuing onto more-indented lines when `=` or `->` ends a line.
+fn lambda_parameters(
+    rhs: &str,
+    lines: &[&str],
+    mut next_index: usize,
+    base_indent: usize,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut current = rhs.trim_start();
+    loop {
+        if current.is_empty() {
+            let Some(next_line) = lines.get(next_index) else {
+                break;
+            };
+            let trimmed = next_line.trim_start();
+            let indent = next_line.len() - trimmed.len();
+            if indent <= base_indent || !trimmed.starts_with('\\') {
+                break;
+            }
+            current = trimmed;
+            next_index += 1;
+        }
+        let Some(after_slash) = current.strip_prefix('\\') else {
+            break;
+        };
+        let Some((params, rest)) = after_slash.split_once("->") else {
+            break;
+        };
+        if params.trim_start().starts_with("match") {
+            break;
+        }
+        for token in params.split_whitespace() {
+            if token == "mut" {
+                continue;
+            }
+            if token == "when" {
+                break;
+            }
+            names.push(token.to_owned());
+        }
+        current = rest.trim_start();
+    }
+    names
+}
+
+/// Strips public function modifiers (`export`, `const`, `pure`) and `def [rec|and]` or typed `and` prefix.
+fn strip_public_def(line: &str, indented: bool) -> Option<&str> {
+    let mut rest = line;
+    loop {
+        if let Some(next) = rest.strip_prefix("export ") {
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("const ") {
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("pure ") {
+            rest = next;
+        } else {
+            break;
+        }
+    }
+    if let Some(after_def) = rest.strip_prefix("def ") {
+        return Some(
+            after_def
+                .strip_prefix("rec ")
+                .or_else(|| after_def.strip_prefix("and "))
+                .unwrap_or(after_def),
+        );
+    }
+    if !indented
+        && let Some(after_and) = rest.strip_prefix("and ")
+        && after_and.contains(" :: ")
+    {
+        return Some(after_and);
+    }
+    None
+}
+
 /// The public functions of a module, in the order of their `def` lines. The methods of a class (`std/Text.tt`) are
 /// its indented `def` lines: `Text.find` is called like a function of the module.
 fn functions(source: &str) -> Vec<Function> {
-    let headers: HashMap<&str, Vec<&str>> = source.lines().filter_map(header).collect();
-    source
-        .lines()
-        .map(|line| {
-            let method = line.trim_start();
-            if method.len() < line.len() && method.starts_with("def ") {
-                method
-            } else {
-                line
+    let lines: Vec<&str> = source.lines().collect();
+    let headers: HashMap<&str, Vec<&str>> = lines.iter().copied().filter_map(header).collect();
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        let trimmed = line.trim_start();
+        let base_indent = line.len() - trimmed.len();
+        let indented = base_indent > 0;
+        let candidate = if indented && trimmed.starts_with("def ") {
+            trimmed
+        } else {
+            line
+        };
+        let Some(after_kw) = strip_public_def(candidate, indented) else {
+            index += 1;
+            continue;
+        };
+        let mut joined = after_kw.to_owned();
+        let mut next_index = index + 1;
+        while split_inline_body(&joined).1.is_none()
+            && (!joined.contains(" :: ")
+                || joined.trim_end().ends_with("->")
+                || joined.trim_end().ends_with("=>"))
+        {
+            let Some(next_line) = lines.get(next_index) else {
+                break;
+            };
+            let next_trimmed = next_line.trim_start();
+            let next_indent = next_line.len() - next_trimmed.len();
+            if next_trimmed.is_empty()
+                || next_indent <= base_indent
+                || next_trimmed.starts_with("//")
+                || next_trimmed.starts_with("def ")
+                || next_trimmed.starts_with("fn ")
+            {
+                break;
             }
-        })
-        .filter_map(|line| {
-            line.strip_prefix("pure ")
-                .unwrap_or(line)
-                .strip_prefix("def ")
-        })
-        .filter_map(|line| {
-            let line = line
-                .strip_prefix("rec ")
-                .or_else(|| line.strip_prefix("and "))
-                .unwrap_or(line);
-            let (left, signature) = line.split_once(" :: ")?;
-            let name = left.split_whitespace().next()?;
-            let signature = signature.split(" = ").next().unwrap_or(signature);
-            Some(Function {
-                name: name.to_owned(),
-                types: parameters(signature)
-                    .into_iter()
-                    .map(|ty| ty.strip_prefix("own ").unwrap_or(&ty).to_owned())
-                    .collect(),
-                names: headers
-                    .get(name)
-                    .map(|names| names.iter().map(|name| (*name).to_owned()).collect())
-                    .unwrap_or_default(),
-            })
-        })
-        .collect()
+            joined.push(' ');
+            joined.push_str(next_trimmed);
+            next_index += 1;
+        }
+        let Some((left, signature_and_rhs)) = joined.split_once(" :: ") else {
+            index = next_index;
+            continue;
+        };
+        let Some(name) = left.split_whitespace().next() else {
+            index = next_index;
+            continue;
+        };
+        let (signature, rhs) = split_inline_body(signature_and_rhs);
+        let inline_names = rhs
+            .map(|body| lambda_parameters(body, &lines, next_index, base_indent))
+            .unwrap_or_default();
+        let names = if !inline_names.is_empty() {
+            inline_names
+        } else {
+            headers
+                .get(name)
+                .map(|names| names.iter().map(|name| (*name).to_owned()).collect())
+                .unwrap_or_default()
+        };
+        result.push(Function {
+            name: name.to_owned(),
+            types: parameters(signature)
+                .into_iter()
+                .map(|ty| ty.strip_prefix("own ").unwrap_or(&ty).to_owned())
+                .collect(),
+            names,
+        });
+        index = next_index;
+    }
+    result
 }
 
 /// A type without its borrow and regions: `ref mut { r } Mut<'a> { r }` is `Mut<'a> { r }`, `&(Maybe<'a>)` is
@@ -710,6 +841,40 @@ fn the_function_reader_pairs_the_def_line_with_the_fn_line() {
     assert_eq!(methods[1].types, ["i64", "ref 's"]);
     let (checked, found) = misplaced("Text", class, &["'s"], &[], &[]);
     assert_eq!((checked, found.len()), (2, 0), "{found:?}");
+}
+
+#[test]
+fn the_function_reader_reads_inline_lambda_parameters() {
+    let source = "def find :: ref string -> ref string -> Maybe<i64> = \\needle text ->\n\
+                  \x20   Maybe.None\n\
+                  def bad_find :: ref string -> ref string -> Maybe<i64> = \\text needle ->\n\
+                  \x20   Maybe.None\n\
+                  pure def rec scan :: ref string ->\n\
+                  \x20   ref string -> bool = \\needle text -> true\n\
+                  and scan_rest :: ref string -> ref string -> bool =\n\
+                  \x20   \\needle other -> false\n\
+                  private def hidden :: ref string -> ref string -> bool = \\text needle -> true\n\
+                  private and hidden_rest :: ref string -> ref string -> bool = \\text needle -> false\n\
+                  def empty :: string = \"\"\n";
+    let parsed = functions(source);
+    assert_eq!(parsed.len(), 5);
+    assert_eq!(parsed[0].name, "find");
+    assert_eq!(parsed[0].names, ["needle", "text"]);
+    assert_eq!(parsed[1].name, "bad_find");
+    assert_eq!(parsed[1].names, ["text", "needle"]);
+    assert_eq!(parsed[2].name, "scan");
+    assert_eq!(parsed[2].types, ["ref string", "ref string"]);
+    assert_eq!(parsed[2].names, ["needle", "text"]);
+    assert_eq!(parsed[3].name, "scan_rest");
+    assert_eq!(parsed[3].names, ["needle", "other"]);
+    assert_eq!(parsed[4].name, "empty");
+    assert!(parsed[4].types.is_empty());
+    assert!(parsed[4].names.is_empty());
+    let (checked, found) = misplaced("Test", source, &["string"], &["text"], &[]);
+    assert_eq!(checked, 4, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].starts_with("Test.bad_find ::"), "{found:?}");
+    assert!(found[1].starts_with("Test.scan_rest ::"), "{found:?}");
 }
 
 fn accepts(source: &str) {
