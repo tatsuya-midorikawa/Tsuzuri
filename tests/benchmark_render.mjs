@@ -30,12 +30,12 @@ test('plain table and escaping', () => {
 
 const summary = {
     schema: 'tz-bench-summary/1', measured_at: '2026-09-26T00:00:00.000Z', cpu_mode: 'generic', scale: 0.1, runs: 1,
-    environment: { cpu: 'Test <CPU>', architecture: 'arm64', tsuzuri_sha256: 'abc', csharp: '.NET 10', javascript: 'v24' },
-    headers: ['種目', '仕事量', 'Tsuzuri (ms)', 'C++ (ms)', 'Rust (ms)'], timing_columns: [2, 3, 4], rows: [['control/example', '10', '2.000000', '1.000000', '1.000000']],
+    environment: { cpu: 'Test <CPU>', architecture: 'arm64', tsuzuri_sha256: 'abc', go: 'go1.27.5', csharp: '.NET 10', javascript: 'v24' },
+    headers: ['種目', '仕事量', 'Tsuzuri (ms)', 'C++ (ms)', 'Rust (ms)', 'Go (ms)'], timing_columns: [2, 3, 4, 5], rows: [['control/example', '10', '2.000000', '1.000000', '1.000000', '1.500000']],
 };
 test('renderSummaryBlock', () => {
     const block = renderSummaryBlock(summary).join('\n');
-    for (const expected of ['- CPU: Test &lt;CPU&gt; / arm64 / generic', '**1種目 / generic / scale 0.1 / 1回の中央値**', '| `control/example` | 10 | 2.000000 | **1.000000** | **1.000000** | C++ / Rust（同率） | 0.50000 |']) {
+    for (const expected of ['- CPU: Test &lt;CPU&gt; / arm64 / generic', 'Go: go1.27.5 / C#: .NET 10 / JavaScript: v24', '**1種目 / generic / scale 0.1 / 1回の中央値**', '| `control/example` | 10 | 2.000000 | **1.000000** | **1.000000** | 1.500000 | C++ / Rust（同率） | 0.50000 |']) {
         assert.ok(block.includes(expected), expected);
     }
     assert.doesNotMatch(block, /<table|style=/);
@@ -64,6 +64,7 @@ test('validateSummary rejects', () => {
     assert.throws(mutate((value) => { value.rows[0][2] = '0'; }), /invalid summary/);
     assert.throws(mutate((value) => { value.rows.push([...value.rows[0]]); }), /invalid summary/);
     assert.throws(mutate((value) => { value.cpu_mode = 'fast'; }), /invalid summary/);
+    assert.throws(mutate((value) => { value.environment.go = 127; }), /invalid summary/);
 });
 test('validateMetrics rejects', () => {
     assert.equal(validateMetrics(structuredClone(metrics)).runs.length, 1);
