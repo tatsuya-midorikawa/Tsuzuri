@@ -446,6 +446,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](_completed/GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | done（2026-12-11。検査器が被演算子と同じ Span で挿入する `Dereference` と `Rc.get`・`Arc.get` の呼び出しの項目の優先度を下げ、ホバーはその位置に書いた式の型を表示する。`.` の補完の受け手は変えない。現状 (3) は原因が別なので GA10 に分離） |
 | GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](_completed/GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | done（2026-12-12。案 (a) を採用: `Copy` ペイロードのビュー局所を値渡し経路（`owned = true`）へ戻し分岐レス `select` IR を復元。50/50 ランダム `-O3` で native 5.73×・wasm32 7.13× 高速化） |
 | GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](_completed/GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | done（2026-12-12。`src/semantic.rs` で宣言 Span と一致する省略 `$` 使用と同一 Span の合成 `UnionPayload` をホバー項目から除外し、左辺の記述式の型を表示） |
+| GA11 | [`tests/os.mjs` の WASI `timing` 検査が Linux CI で 50 ms 未満の早期起床により不安定に失敗する](GA11-os-wasi-timing-sleep-early-wakeup-flake.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
