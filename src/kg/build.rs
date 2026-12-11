@@ -66,11 +66,73 @@ pub fn notice(error: &Diagnostic) -> String {
     format!("kg not updated: {}", error.message)
 }
 
-fn ancestor_of(dir: &Path, path: &Path) -> bool {
-    match (std::fs::canonicalize(dir), std::fs::canonicalize(path)) {
-        (Ok(dir), Ok(path)) => path.starts_with(dir),
-        _ => false,
+/// Resolves `dir` once for ancestor checks (PB38): returns `None` when `dir` does not exist and
+/// has at least one non-existent normal component (so no existing source file can reside inside
+/// it), or `Some(canonical_dir)` when `dir` exists or collapses onto an existing directory via `..`.
+fn resolve_target_dir(dir: &Path) -> Option<PathBuf> {
+    if let Ok(real) = crate::cache::real_path(dir) {
+        return Some(real);
     }
+    let mut tail = Vec::new();
+    let mut cursor = dir;
+    while std::fs::symlink_metadata(cursor).is_err() {
+        let name = cursor.file_name()?;
+        tail.push(name.to_os_string());
+        match cursor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => cursor = parent,
+            _ => {
+                cursor = Path::new(".");
+                break;
+            }
+        }
+    }
+    let mut resolved = crate::cache::real_path(cursor).ok()?;
+    let mut unresolved_normal = 0usize;
+    for part in tail.into_iter().rev() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            if unresolved_normal > 0 {
+                unresolved_normal -= 1;
+                resolved.pop();
+            } else {
+                resolved.pop();
+            }
+        } else {
+            unresolved_normal += 1;
+            resolved.push(part);
+        }
+    }
+    (unresolved_normal == 0).then_some(resolved)
+}
+
+fn source_under_dir(
+    path: &Path,
+    canonical_dir: &Path,
+    canonical_parents: &mut HashMap<PathBuf, Option<PathBuf>>,
+) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return crate::cache::real_path(path).is_ok_and(|real| real.starts_with(canonical_dir));
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = canonical_parents
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| crate::cache::real_path(parent).ok());
+    let Some(canonical_parent) = canonical_parent.as_deref() else {
+        return false;
+    };
+    if canonical_parent.starts_with(canonical_dir) {
+        return true;
+    }
+    path.file_name()
+        .is_some_and(|name| canonical_parent.join(name).starts_with(canonical_dir))
 }
 
 /// Refuses a directory that is not a graph the compiler wrote, or that holds the project's sources.
@@ -78,12 +140,16 @@ pub fn protect(dir: &Path, project: &Project) -> Result<(), Diagnostic> {
     if std::fs::symlink_metadata(dir).is_ok() && !super::write::has_marker(dir) {
         return Err(not_ours(dir));
     }
+    let Some(canonical_dir) = resolve_target_dir(dir) else {
+        return Ok(());
+    };
+    let mut canonical_parents: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     if project
         .sources
         .iter()
         .chain(&project.manifests)
         .filter(|source| source.origin == crate::check::ModuleOrigin::User)
-        .any(|source| ancestor_of(dir, &source.path))
+        .any(|source| source_under_dir(&source.path, &canonical_dir, &mut canonical_parents))
     {
         return Err(Diagnostic::of(
             DiagnosticKind::KgNotOurs,

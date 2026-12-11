@@ -4576,17 +4576,6 @@ fn cli(
         Action::Doc => driver::AnalysisKind::Docs,
         _ => driver::AnalysisKind::Program,
     };
-    // G27: a graph that is up to date is left alone; the analysis captures what a new one needs.
-    let mut kg_notice = None;
-    let plan =
-        match kg_settings.map(|settings| tsuzuri::kg::build::plan(&settings, &project, false)) {
-            None => tsuzuri::kg::build::Plan::Off,
-            Some(Ok(plan)) => plan,
-            Some(Err(error)) => {
-                kg_notice = Some(tsuzuri::kg::build::notice(&error));
-                tsuzuri::kg::build::Plan::Off
-            }
-        };
     // G28: a BASE of `test --affected` that is a graph directory is read whole before this command
     // publishes its own graph, which can replace it (`--affected target/tz/kg`).
     let affected_base = arguments
@@ -4606,18 +4595,19 @@ fn cli(
     } else {
         driver::LinkInputs::default()
     };
-    // PB17: first-stage input-key cache short-circuit before `analyze` and `emit` for unchanged
-    // `build`, `run` and `script` invocations.
+    // PB17 / PB38: first-stage input-key cache short-circuit before `analyze`, `emit`, and full
+    // KG manifest parsing when the KG marker/manifest stat fingerprints already confirm freshness.
     let frontend_settings = arguments.input_frontend_settings(program_arguments.is_some());
     let mut pending_input_key: Option<String> = None;
     let mut deferred_failed_run: Option<Box<driver::FailedCachedRun>> = None;
+    let mut kg_notice = None;
+    let mut plan: Option<tsuzuri::kg::build::Plan> = None;
     let can_use_input_cache = matches!(arguments.action, Action::Build | Action::Run)
         && arguments.options.cache
         && matches!(arguments.profile, driver::Profile::None)
         && matches!(arguments.bolt_use, driver::BoltProfile::None)
         && arguments.contract_mode() != ContractMode::Prove
         && !arguments.report_parallel
-        && kg_notice.is_none()
         && !(arguments.action == Action::Run
             && (arguments.options.overflow_report
                 || arguments.options.target != Target::Native
@@ -4652,34 +4642,86 @@ fn cli(
             lookup_action,
             &links,
         ) {
-            driver::PreAnalysisLookup::Hit(hit)
-                if matches!(
-                    plan,
-                    tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
-                ) =>
-            {
-                let rendered_warnings = if arguments.json {
-                    &hit.warnings_json
-                } else {
-                    &hit.warnings_text
+            driver::PreAnalysisLookup::Hit(hit) => {
+                let hit_input_key = hit.input_key().to_owned();
+                let kg_plan = match &kg_settings {
+                    Some(settings) if settings.wants(&project) => {
+                        let kg_dir = settings.directory(&project);
+                        match tsuzuri::kg::build::protect(&kg_dir, &project) {
+                            Err(error) => {
+                                kg_notice = Some(tsuzuri::kg::build::notice(&error));
+                                tsuzuri::kg::build::Plan::Off
+                            }
+                            Ok(()) if hit.kg_matches_fresh(&kg_dir) => {
+                                tsuzuri::kg::build::Plan::Fresh
+                            }
+                            Ok(()) => {
+                                match tsuzuri::kg::build::target_for(&kg_dir, &project, false) {
+                                    Ok(p) => p,
+                                    Err(error) => {
+                                        kg_notice = Some(tsuzuri::kg::build::notice(&error));
+                                        tsuzuri::kg::build::Plan::Off
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => tsuzuri::kg::build::Plan::Off,
                 };
-                if !rendered_warnings.is_empty() {
-                    let _ = err.write_all(rendered_warnings.as_bytes());
-                }
-                if arguments.deny_warnings && hit.has_warnings {
-                    return EXIT_FAILURE;
-                }
-                if arguments.action == Action::Build {
-                    return match driver::finish_pre_analysis_build(
+                if kg_notice.is_none()
+                    && matches!(
+                        kg_plan,
+                        tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
+                    )
+                {
+                    let rendered_warnings = if arguments.json {
+                        &hit.warnings_json
+                    } else {
+                        &hit.warnings_text
+                    };
+                    if !rendered_warnings.is_empty() {
+                        let _ = err.write_all(rendered_warnings.as_bytes());
+                    }
+                    if arguments.deny_warnings && hit.has_warnings {
+                        return EXIT_FAILURE;
+                    }
+                    if arguments.action == Action::Build {
+                        return match driver::finish_pre_analysis_build(
+                            *hit,
+                            &project,
+                            &resolved_out,
+                            arguments.options,
+                            &links,
+                        ) {
+                            Ok(messages) => {
+                                write_messages(err, &messages, arguments.json);
+                                EXIT_SUCCESS
+                            }
+                            Err(error) => {
+                                let source = project.source_for(&error);
+                                write_diagnostic(
+                                    err,
+                                    &error,
+                                    &source.path,
+                                    &source.text,
+                                    arguments.json,
+                                );
+                                EXIT_FAILURE
+                            }
+                        };
+                    }
+                    match driver::execute_pre_analysis_run(
                         *hit,
-                        &project,
-                        &resolved_out,
                         arguments.options,
-                        &links,
+                        arguments.json,
+                        program_arguments.unwrap_or_default(),
                     ) {
-                        Ok(messages) => {
+                        Ok(driver::CachedRunResult::Succeeded(messages)) => {
                             write_messages(err, &messages, arguments.json);
-                            EXIT_SUCCESS
+                            return EXIT_SUCCESS;
+                        }
+                        Ok(driver::CachedRunResult::FailedExecution(failed)) => {
+                            deferred_failed_run = Some(failed);
                         }
                         Err(error) => {
                             let source = project.source_for(&error);
@@ -4690,36 +4732,33 @@ fn cli(
                                 &source.text,
                                 arguments.json,
                             );
-                            EXIT_FAILURE
+                            return EXIT_FAILURE;
                         }
-                    };
-                }
-                match driver::execute_pre_analysis_run(
-                    *hit,
-                    arguments.options,
-                    arguments.json,
-                    program_arguments.unwrap_or_default(),
-                ) {
-                    Ok(driver::CachedRunResult::Succeeded(messages)) => {
-                        write_messages(err, &messages, arguments.json);
-                        return EXIT_SUCCESS;
-                    }
-                    Ok(driver::CachedRunResult::FailedExecution(failed)) => {
-                        deferred_failed_run = Some(failed);
-                    }
-                    Err(error) => {
-                        let source = project.source_for(&error);
-                        write_diagnostic(err, &error, &source.path, &source.text, arguments.json);
-                        return EXIT_FAILURE;
                     }
                 }
+                if matches!(kg_plan, tsuzuri::kg::build::Plan::Build(_)) {
+                    pending_input_key = Some(hit_input_key);
+                }
+                plan = Some(kg_plan);
             }
-            driver::PreAnalysisLookup::Hit(_) => {}
             driver::PreAnalysisLookup::Miss { input_key } => {
                 pending_input_key = input_key;
             }
         }
     }
+    let plan = plan.unwrap_or_else(|| {
+        match kg_settings
+            .as_ref()
+            .map(|settings| tsuzuri::kg::build::plan(settings, &project, false))
+        {
+            None => tsuzuri::kg::build::Plan::Off,
+            Some(Ok(plan)) => plan,
+            Some(Err(error)) => {
+                kg_notice = Some(tsuzuri::kg::build::notice(&error));
+                tsuzuri::kg::build::Plan::Off
+            }
+        }
+    });
     // check, test and doc do not take --no-cache; TSUZURI_CACHE_DIR= disables every cache.
     // A `check` that reads nothing of the module but its diagnostics keeps no bodies when no graph
     // is built (PB21). Root-pruned codegen commands (`build` executable/standalone WASM, `run`,
@@ -4897,12 +4936,33 @@ fn cli(
                 write_diagnostics(&mut text_buf, &warnings, &project, false);
                 let mut json_buf = Vec::new();
                 write_diagnostics(&mut json_buf, &warnings, &project, true);
+                let published_output = (arguments.action == Action::Build).then(|| {
+                    arguments
+                        .output
+                        .clone()
+                        .unwrap_or_else(|| arguments.options.output_path(project.input()))
+                });
+                let kg_fresh_expected = kg_settings
+                    .as_ref()
+                    .filter(|settings| kg_notice.is_none() && settings.wants(&project))
+                    .map(|settings| {
+                        (
+                            settings.directory(&project),
+                            tsuzuri::kg::input::hex(&tsuzuri::kg::input::source_hash(&project)),
+                        )
+                    });
                 driver::record_pre_analysis_cache(
                     input_key,
                     &artifact_key,
                     String::from_utf8_lossy(&text_buf).into_owned(),
                     String::from_utf8_lossy(&json_buf).into_owned(),
                     !warnings.is_empty(),
+                    published_output
+                        .as_deref()
+                        .map(|path| (path, arguments.options, messages.as_slice())),
+                    kg_fresh_expected
+                        .as_ref()
+                        .map(|(dir, hash)| (dir.as_path(), hash.as_str())),
                 );
             }
             write_messages(err, &messages, arguments.json);

@@ -15,7 +15,7 @@ const UNIT_FORMAT: u64 = 1;
 const TOOL_MEMO_FORMAT: u64 = 1;
 const TOOL_MEMO_MAX_ENTRIES: usize = 256;
 const TOOL_MEMO_MAX_BYTES: u64 = 16 * 1024 * 1024;
-const INPUT_MEMO_FORMAT: u64 = 1;
+const INPUT_MEMO_FORMAT: u64 = 2;
 const INPUT_MEMO_MAX_ENTRIES: usize = 512;
 const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a unit object counts as used after a load (see `BuildCache::for_units`).
@@ -1135,12 +1135,396 @@ pub struct InputFrontendSettings {
     pub is_script: bool,
 }
 
+/// Stat fingerprint of one published output or sidecar file (PB38).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PublishedFileMemo {
+    pub path: String,
+    pub size: u64,
+    pub mtime_sec: i64,
+    pub mtime_nsec: u32,
+    #[cfg(unix)]
+    pub ctime_sec: i64,
+    #[cfg(unix)]
+    pub ctime_nsec: u32,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+    #[cfg(unix)]
+    pub mode: u32,
+    #[cfg(windows)]
+    pub creation_time: u64,
+    #[cfg(windows)]
+    pub last_write_time: u64,
+    #[cfg(windows)]
+    pub readonly: bool,
+    pub sha256: String,
+}
+
+fn system_time_parts(time: SystemTime) -> Option<(i64, u32)> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => Some((i64::try_from(d.as_secs()).ok()?, d.subsec_nanos())),
+        Err(err) => {
+            let d = err.duration();
+            let secs = i64::try_from(d.as_secs()).ok()?;
+            let nsec = d.subsec_nanos();
+            if nsec == 0 {
+                Some((-secs, 0))
+            } else {
+                Some((-secs - 1, 1_000_000_000 - nsec))
+            }
+        }
+    }
+}
+
+fn same_file_snapshot(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    if a.file_type().is_symlink()
+        || !a.is_file()
+        || b.file_type().is_symlink()
+        || !b.is_file()
+        || a.len() != b.len()
+    {
+        return false;
+    }
+    let (Ok(am), Ok(bm)) = (a.modified(), b.modified()) else {
+        return false;
+    };
+    if system_time_parts(am) != system_time_parts(bm) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev()
+            && a.ino() == b.ino()
+            && a.mode() == b.mode()
+            && a.ctime() == b.ctime()
+            && a.ctime_nsec() == b.ctime_nsec()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        a.creation_time() == b.creation_time()
+            && a.last_write_time() == b.last_write_time()
+            && a.permissions().readonly() == b.permissions().readonly()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+pub(crate) fn file_sha256_hex(path: &Path) -> Option<String> {
+    Some(hex_encode(&file_digest(path).ok()?))
+}
+
+impl PublishedFileMemo {
+    pub(crate) fn capture(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        let normalized = real_path(path).ok()?.to_str()?.to_owned();
+        let (mtime_sec, mtime_nsec) = system_time_parts(meta.modified().ok()?)?;
+        let digest = hex_encode(&file_digest(path).ok()?);
+        let meta_after = fs::symlink_metadata(path).ok()?;
+        if !same_file_snapshot(&meta, &meta_after) {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                path: normalized,
+                size: meta.len(),
+                mtime_sec,
+                mtime_nsec,
+                ctime_sec: meta.ctime(),
+                ctime_nsec: u32::try_from(meta.ctime_nsec()).ok()?,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                mode: meta.mode(),
+                sha256: digest,
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Some(Self {
+                path: normalized,
+                size: meta.len(),
+                mtime_sec,
+                mtime_nsec,
+                creation_time: meta.creation_time(),
+                last_write_time: meta.last_write_time(),
+                readonly: meta.permissions().readonly(),
+                sha256: digest,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self {
+                path: normalized,
+                size: meta.len(),
+                mtime_sec,
+                mtime_nsec,
+                sha256: digest,
+            })
+        }
+    }
+
+    pub(crate) fn capture_expected(path: &Path, expected_sha256: &str) -> Option<Self> {
+        let memo = Self::capture(path)?;
+        (memo.sha256 == expected_sha256).then_some(memo)
+    }
+
+    pub(crate) fn matches(&self, path: &Path) -> bool {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return false;
+        }
+        if meta.len() != self.size {
+            return false;
+        }
+        let Ok(modified) = meta.modified() else {
+            return false;
+        };
+        let Some((mtime_sec, mtime_nsec)) = system_time_parts(modified) else {
+            return false;
+        };
+        if mtime_sec != self.mtime_sec || mtime_nsec != self.mtime_nsec {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.dev() != self.dev
+                || meta.ino() != self.ino
+                || meta.mode() != self.mode
+                || meta.ctime() != self.ctime_sec
+                || u32::try_from(meta.ctime_nsec()).ok() != Some(self.ctime_nsec)
+            {
+                return false;
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.creation_time() != self.creation_time
+                || meta.last_write_time() != self.last_write_time
+                || meta.permissions().readonly() != self.readonly
+            {
+                return false;
+            }
+        }
+        let Ok(real) = real_path(path) else {
+            return false;
+        };
+        if real.to_str() != Some(self.path.as_str()) {
+            return false;
+        }
+        // Always verify SHA-256 after the cheap stat check: coarse filesystem timestamp ticks
+        // (such as 15.625 ms on Windows NTFS) can leave identical mtime/last_write_time after
+        // a same-tick in-place modification, while hashing avoids BuildCache::load, staging
+        // writes, rename, and evict() and preserves inode/mtime on unchanged warm builds.
+        file_digest(path)
+            .ok()
+            .map(|digest| hex_encode(&digest))
+            .as_deref()
+            == Some(self.sha256.as_str())
+    }
+
+    fn hash_into(&self, hash: &mut Sha256) {
+        hash.field("p", self.path.as_bytes());
+        hash.field("sz", &self.size.to_le_bytes());
+        hash.field("ms", &self.mtime_sec.to_le_bytes());
+        hash.field("mn", &self.mtime_nsec.to_le_bytes());
+        #[cfg(unix)]
+        {
+            hash.field("cs", &self.ctime_sec.to_le_bytes());
+            hash.field("cn", &self.ctime_nsec.to_le_bytes());
+            hash.field("dev", &self.dev.to_le_bytes());
+            hash.field("ino", &self.ino.to_le_bytes());
+            hash.field("mode", &self.mode.to_le_bytes());
+        }
+        #[cfg(windows)]
+        {
+            hash.field("ct", &self.creation_time.to_le_bytes());
+            hash.field("wt", &self.last_write_time.to_le_bytes());
+            hash.field("ro", &[u8::from(self.readonly)]);
+        }
+        hash.field("sha", self.sha256.as_bytes());
+    }
+
+    fn to_json(&self) -> Value {
+        #[cfg(unix)]
+        {
+            json!({
+                "path": self.path,
+                "size": self.size,
+                "mtime_sec": self.mtime_sec,
+                "mtime_nsec": self.mtime_nsec,
+                "ctime_sec": self.ctime_sec,
+                "ctime_nsec": self.ctime_nsec,
+                "dev": self.dev,
+                "ino": self.ino,
+                "mode": self.mode,
+                "sha256": self.sha256,
+            })
+        }
+        #[cfg(windows)]
+        {
+            json!({
+                "path": self.path,
+                "size": self.size,
+                "mtime_sec": self.mtime_sec,
+                "mtime_nsec": self.mtime_nsec,
+                "creation_time": self.creation_time,
+                "last_write_time": self.last_write_time,
+                "readonly": self.readonly,
+                "sha256": self.sha256,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            json!({
+                "path": self.path,
+                "size": self.size,
+                "mtime_sec": self.mtime_sec,
+                "mtime_nsec": self.mtime_nsec,
+                "sha256": self.sha256,
+            })
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let path = value["path"].as_str()?.to_owned();
+        let size = value["size"].as_u64()?;
+        let mtime_sec = value["mtime_sec"].as_i64()?;
+        let mtime_nsec = u32::try_from(value["mtime_nsec"].as_u64()?).ok()?;
+        let sha256 = value["sha256"].as_str()?.to_owned();
+        if !key_name(&sha256) {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            Some(Self {
+                path,
+                size,
+                mtime_sec,
+                mtime_nsec,
+                ctime_sec: value["ctime_sec"].as_i64()?,
+                ctime_nsec: u32::try_from(value["ctime_nsec"].as_u64()?).ok()?,
+                dev: value["dev"].as_u64()?,
+                ino: value["ino"].as_u64()?,
+                mode: u32::try_from(value["mode"].as_u64()?).ok()?,
+                sha256,
+            })
+        }
+        #[cfg(windows)]
+        {
+            Some(Self {
+                path,
+                size,
+                mtime_sec,
+                mtime_nsec,
+                creation_time: value["creation_time"].as_u64()?,
+                last_write_time: value["last_write_time"].as_u64()?,
+                readonly: value["readonly"].as_bool()?,
+                sha256,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self {
+                path,
+                size,
+                mtime_sec,
+                mtime_nsec,
+                sha256,
+            })
+        }
+    }
+}
+
+/// Recorded set of published output + sidecar stat fingerprints for one build (PB38).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PublishedOutputsMemo {
+    pub messages: Vec<String>,
+    pub files: Vec<PublishedFileMemo>,
+}
+
+impl PublishedOutputsMemo {
+    pub(crate) fn capture_expected(
+        paths: &[PathBuf],
+        expected: &BTreeMap<PathBuf, String>,
+        messages: &[String],
+    ) -> Option<Self> {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let expected_sha256 = expected.get(path)?;
+            files.push(PublishedFileMemo::capture_expected(path, expected_sha256)?);
+        }
+        Some(Self {
+            messages: messages.to_vec(),
+            files,
+        })
+    }
+
+    pub(crate) fn matches(&self, paths: &[PathBuf]) -> bool {
+        self.files.len() == paths.len()
+            && self
+                .files
+                .iter()
+                .zip(paths)
+                .all(|(recorded, path)| recorded.matches(path))
+    }
+
+    fn hash_into(&self, hash: &mut Sha256) {
+        hash.field("msg-count", &(self.messages.len() as u64).to_le_bytes());
+        for msg in &self.messages {
+            hash.field("msg", msg.as_bytes());
+        }
+        hash.field("file-count", &(self.files.len() as u64).to_le_bytes());
+        for file in &self.files {
+            file.hash_into(hash);
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "messages": self.messages,
+            "files": self.files.iter().map(PublishedFileMemo::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let messages = value["messages"]
+            .as_array()?
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let files = value["files"]
+            .as_array()?
+            .iter()
+            .map(PublishedFileMemo::from_json)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { messages, files })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct InputMemoRecord {
     pub artifact_key: String,
     pub warnings_text: String,
     pub warnings_json: String,
     pub has_warnings: bool,
+    pub published: Option<PublishedOutputsMemo>,
+    /// Stat fingerprints of `[<kg_dir>/.tsuzuri-kg, <kg_dir>/manifest.json]` when the KG was
+    /// known complete and fresh for this exact `input_key` (PB38).
+    pub kg_fresh: Option<Vec<PublishedFileMemo>>,
 }
 
 fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32]> {
@@ -1474,12 +1858,41 @@ pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
     let warnings_text = parsed["warnings_text"].as_str()?;
     let warnings_json = parsed["warnings_json"].as_str()?;
     let has_warnings = parsed["has_warnings"].as_bool()?;
+    let published = match parsed.get("published") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(PublishedOutputsMemo::from_json(value)?),
+    };
+    let kg_fresh = match parsed.get("kg_fresh") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_array()?
+                .iter()
+                .map(PublishedFileMemo::from_json)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+    };
     let checksum = parsed["checksum"].as_str()?;
     let mut verify = Sha256::new();
     verify.field("artifact", artifact_key.as_bytes());
     verify.field("wt", warnings_text.as_bytes());
     verify.field("wj", warnings_json.as_bytes());
     verify.field("hw", &[u8::from(has_warnings)]);
+    if let Some(published) = &published {
+        verify.field("pub", &[1]);
+        published.hash_into(&mut verify);
+    } else {
+        verify.field("pub", &[0]);
+    }
+    if let Some(kg) = &kg_fresh {
+        verify.field("kg", &[1]);
+        verify.field("kg-count", &(kg.len() as u64).to_le_bytes());
+        for file in kg {
+            file.hash_into(&mut verify);
+        }
+    } else {
+        verify.field("kg", &[0]);
+    }
     if verify.hex() != checksum {
         return None;
     }
@@ -1488,6 +1901,8 @@ pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
         warnings_text: warnings_text.to_owned(),
         warnings_json: warnings_json.to_owned(),
         has_warnings,
+        published,
+        kg_fresh,
     })
 }
 
@@ -1503,12 +1918,33 @@ pub(crate) fn store_input_memo(key: &str, record: &InputMemoRecord) {
     sum.field("wt", record.warnings_text.as_bytes());
     sum.field("wj", record.warnings_json.as_bytes());
     sum.field("hw", &[u8::from(record.has_warnings)]);
+    let published_json = if let Some(published) = &record.published {
+        sum.field("pub", &[1]);
+        published.hash_into(&mut sum);
+        published.to_json()
+    } else {
+        sum.field("pub", &[0]);
+        Value::Null
+    };
+    let kg_fresh_json = if let Some(kg) = &record.kg_fresh {
+        sum.field("kg", &[1]);
+        sum.field("kg-count", &(kg.len() as u64).to_le_bytes());
+        for file in kg {
+            file.hash_into(&mut sum);
+        }
+        Value::Array(kg.iter().map(PublishedFileMemo::to_json).collect())
+    } else {
+        sum.field("kg", &[0]);
+        Value::Null
+    };
     let value = json!({
         "format": INPUT_MEMO_FORMAT,
         "artifact_key": record.artifact_key,
         "warnings_text": record.warnings_text,
         "warnings_json": record.warnings_json,
         "has_warnings": record.has_warnings,
+        "published": published_json,
+        "kg_fresh": kg_fresh_json,
         "checksum": sum.hex(),
     });
     if let Ok(bytes) = serde_json::to_vec(&value)
@@ -1656,6 +2092,12 @@ impl BuildCache {
             return Err(invalid("incompatible cache metadata"));
         }
         Ok(value)
+    }
+
+    pub(crate) fn has_entry_metadata(&self, key: &str) -> bool {
+        key_name(key)
+            && fs::symlink_metadata(self.root.join(key).join("metadata.json"))
+                .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
     }
 
     pub(crate) fn load(&self, key: &str) -> io::Result<Option<CachedArtifact>> {

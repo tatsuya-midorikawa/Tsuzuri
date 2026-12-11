@@ -264,6 +264,62 @@ int main(int argc, char **argv) {
     assert.ok(linesAfterRetarget.length > countBeforeRetarget && linesAfterRetarget.at(-1) === "version:bin2", "symlink retarget must invalidate <cache>/tools/ memo");
   }
 
+  // PB38: output stat memo skips rewriting unchanged outputs (preserving inode and mtime),
+  // detects deletion / 1-byte in-place mutation / chmod -x and restores bytes & permissions,
+  // and still rejects symlinked source overwrite attempts (`output_overwrites_input`).
+  {
+    const warmProj = join(directory, "pb38-warm");
+    mkdirSync(warmProj);
+    const warmManifest = join(warmProj, "Tsuzuri.toml");
+    writeFileSync(warmManifest, '[package]\nname = "pb38-warm"\nversion = "0.1.0"\n');
+    const warmMain = join(warmProj, "Main.tz");
+    writeFileSync(warmMain, "def answer :: i64 -> i64 = \\x -> x + 77\ndef main :: unit -> i32 = \\() ->\n    let _ = answer 1\n    0\n");
+    const warmExe = join(directory, process.platform === "win32" ? "pb38-app.exe" : "pb38-app");
+    cli(["build", warmProj, "-O0", "-o", warmExe]);
+    const originalBytes = readFileSync(warmExe);
+    const firstStat = statSync(warmExe);
+    // 1. Second unchanged build preserves inode and mtime without rewriting.
+    cli(["build", warmProj, "-O0", "-o", warmExe]);
+    const secondStat = statSync(warmExe);
+    assert.equal(secondStat.mtimeMs, firstStat.mtimeMs, "PB38: unchanged warm build must preserve output mtime");
+    if (process.platform !== "win32") {
+      assert.equal(secondStat.ino, firstStat.ino, "PB38: unchanged warm build must preserve output inode");
+    }
+    // 2a. Deleting output triggers restoration.
+    rmSync(warmExe);
+    cli(["build", warmProj, "-O0", "-o", warmExe]);
+    assert.deepEqual(readFileSync(warmExe), originalBytes, "PB38: deleting output must trigger restore");
+    // 2b. 1-byte in-place modification (same size, same inode) triggers rewrite immediately.
+    const mutated = Buffer.from(originalBytes);
+    mutated[0] ^= 0xff;
+    writeFileSync(warmExe, mutated);
+    cli(["build", warmProj, "-O0", "-o", warmExe]);
+    assert.deepEqual(readFileSync(warmExe), originalBytes, "PB38: 1-byte modification must trigger rewrite");
+    // 2c. Dropping execute bit (`chmod -x`) triggers rewrite and restores executable mode.
+    if (process.platform !== "win32") {
+      chmodSync(warmExe, 0o644);
+      assert.equal(statSync(warmExe).mode & 0o100, 0);
+      cli(["build", warmProj, "-O0", "-o", warmExe]);
+      assert.ok((statSync(warmExe).mode & 0o100) !== 0, "PB38: chmod -x must trigger permission restoration");
+      assert.deepEqual(readFileSync(warmExe), originalBytes);
+      // 3. Symlinked parent directory targeting an input manifest must still be rejected as OutputOverwritesInput.
+      const symDir = join(directory, "pb38-sym-dir");
+      symlinkSync(warmProj, symDir);
+      const symTarget = join(symDir, "Tsuzuri.toml");
+      const symErr = JSON.parse(
+        cli(["build", warmProj, "-O0", "-o", symTarget, "--json"], false).stderr.trim().split("\n").at(-1),
+      );
+      assert.equal(symErr.code, "E2003");
+      assert.equal(symErr.kind, "output_overwrites_input");
+      const symFile = join(directory, "pb38-sym-file");
+      symlinkSync(warmMain, symFile);
+      const symFileErr = JSON.parse(
+        cli(["build", warmProj, "-O0", "-o", symFile, "--json"], false).stderr.trim().split("\n").at(-1),
+      );
+      assert.equal(symFileErr.code, "E2003");
+    }
+  }
+
   console.log("Cache: SHA-256, byte-identical hits, Stage-1 input short-circuit, tool memoization, link file caching, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");
 } finally {
   rmSync(directory, { recursive: true, force: true });
