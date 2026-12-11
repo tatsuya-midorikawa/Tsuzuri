@@ -313,7 +313,13 @@ node benchmarks/run-cache.mjs target/release/tsuzuri
 - **フロントエンド処理速度**: 合成 200 モジュール（27,810 行）の `check` は **467.9 ms（約 59,441 行/秒）**、合成 1,000 モジュール（139,010 行）の `check` は **2,069.9 ms（約 67,157 行/秒、ピーク RSS 753.4 MiB）** です。
 - **大規模 WASM `-O3` の劇的短縮（PB14・PB15）**: 以前は合成 200 モジュールで 65.4 秒を要していた `wasm32 -O3` ビルドが **7.09 秒（約 9.2 倍高速）** で完了し、1,000 モジュールでもタイムアウトせず完走します。
 - **無変更再ビルドの即時応答（PB17）**: `input_build_key` による解析前キャッシュ照会により、無変更時の `tsuzuri build` は `examples/hello` で **33.9 ms（RSS 6.8 MiB）**、合成 200 モジュールでも **197.2 ms（RSS 10.3 MiB）**、軽量 200 モジュール（`run-cache.mjs`）ではコールド 227.8 ms に対しウォーム **55.8 ms** で完了します。
-- **常駐ビルドサーバー（PB06、`tsuzuri serve`）とオプション機能**: 合成 200 モジュールで 1 モジュール本体編集後の `check` は、単発プロセスの **2,004.8 ms**（クライアント RSS 308.3 MiB）に対し、`tsuzuri serve` 経由では **1,475.4 ms**（クライアント RSS **3.3 MiB**）へ短縮されます。さらに大規模プロジェクトの編集反復向けには、オプトインのコード生成ユニット分割（`TSUZURI_CODEGEN_UNITS=auto|split`、PB07）、Cranelift 高速デバッグバックエンド（`--backend fast`、PB05、`--features fast-backend` ビルド時）、および macOS デバッグビルドで `dsymutil` を省略する lazy DWARF デバッグマップ（`--debug-map`、PB23・PB26・PB31）を提供しています。REPL（`tsuzuri repl`、G13）は 1 式入力あたり `-O0` で数百 ms で応答します。
+- **常駐ビルドサーバー（PB06、`tsuzuri serve`）とオプション機能**: 合成 200 モジュールで 1 モジュール本体編集後の `check` は、単発プロセスの **2,004.8 ms**（クライアント RSS 308.3 MiB）に対し、`tsuzuri serve` 経由では **1,475.4 ms**（クライアント RSS **3.3 MiB**）へ短縮されます。さらに大規模プロジェクトの編集反復向けには、オプトインのコード生成ユニット分割（`TSUZURI_CODEGEN_UNITS=auto|split`、PB07）、標準有効化された Cranelift 高速デバッグバックエンド（`--backend fast`、PB05・PB37）、および macOS デバッグビルドで `dsymutil` を省略する lazy DWARF デバッグマップ（`--debug-map`、PB23・PB26・PB31）を提供しています。REPL（`tsuzuri repl`、G13）は 1 式入力あたり `-O0` で数百 ms で応答します。
+- **ビルド・フロントエンド最新改善（PB35〜PB39、2026-12-12 実測）**:
+  - **差分 in-place `kg-publish` とピーク RSS 分離（PB35）**: 合成 20 モジュール `-O0` 1 モジュール本体編集の `kg-publish` が `400.1 ms → 19.7 ms`（合計 **435.0 ms**、Go 554.0 ms 未満）、合成 200 モジュール `-O3 --lto thin` 編集の `kg-publish` が **19.3 ms**・ピーク RSS が `312.2 → 244.5 MiB` へ短縮されました。
+  - **単発 CLI `std` 要約キャッシュと未到達本体スキップ（PB36）**: `examples/hello` の単発ウォーム `tsuzuri check --no-server` がウォール `110 ms → 20 ms`（`total_ms` `85.8 → 18.1 ms`）、ピーク RSS `61.8 → 23.9 MiB`（PB39 適用後 **21.2 MiB**）へ短縮されました。
+  - **AST 早期解放・モジュール横断 `TypeId` インターニング・`TypedExpr` 縮小（PB39）**: 合成 1,000 モジュール `check` のピーク RSS が `741.5 → 415.7 MiB`（**-43.9%**）、ウォールタイムが `1,857.9 → 1,324.5 ms`、`specialize` が `201.4 → 84.3 ms`（**2.39 倍高速**）へ改善されました（生成 IR 1 バイト一致）。
+  - **ウォーム無変更ビルド最適化（PB38）**: `protect_sources`・`kg::build::protect` の `canonicalize` ホイストと出力 stat メモ化により、無変更ウォームビルドが合成 200 モジュール **31.0 ms**（旧 197.2 ms）、合成 1,000 モジュール **77.9 ms**（旧 417.0 ms）へ短縮されました。
+  - **`fast-backend` 標準有効化と決定論的 ThinLTO バケット適応化（PB37）**: 追加 `--features` なしの標準ビルドで `--backend fast` が動作し（合成 20 モジュール `-O0` 編集のバックエンド＋リンク **72.4 ms**）、IR バイト数適応 ThinLTO バケットにより合成 20 モジュール初回 `-O3 --lto thin` が `1,616.6 → 1,486.9 ms` へ改善されました（200・1,000 モジュール非退行）。
 
 ### 多言語ビルド速度比較（合成 20 モジュール・同一ロジック、単位 ms）
 

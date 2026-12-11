@@ -97,7 +97,7 @@
 
 - `Net.send_file` は、送るファイルの記述子の複製を、呼び出しの間、自分で持つ（E26）。そのため、送信中のファイルへの `File.close` は、`Net.send_file` を待たず、複製は `Net.send_file` の終了で閉じる。これは、この変更の前から同じである。
 - 待機の中の呼び出し（`Net.read` の待機など）は、pin を持たずに待ち、`close` で起床して `InvalidInput` を返す（G83）。`poll` に回っていた待機は、`close` が起床させて、`poll` から抜けるまで待つ（D1）。netpoller が待たせていた待機は、`close` が起床させるが、待たない。
-- 未確認の事項: Linux の io_uring の netpoller は、常設の poll の取り消しが成立しない場合に、kernel がソケットを保持し続ける可能性がある（[G87](../G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の仮説 1。未検証）。その場合、`close` が戻った後も、ソケットはアドレスを保持し、FIN を送らない。`close` の後の `AddressInUse` が無いことの保証は、進行中のシステムコールと `poll` の待機が原因の場合に限る。epoll と kqueue の登録は、ソケットを保持しない。
+- 未確認の事項: Linux の io_uring の netpoller は、常設の poll の取り消しが成立しない場合に、kernel がソケットを保持し続ける可能性がある（[G87](G87-net-pr26-keepalive-flaky-on-linux-x64-ci.md) の仮説 1。未検証）。その場合、`close` が戻った後も、ソケットはアドレスを保持し、FIN を送らない。`close` の後の `AddressInUse` が無いことの保証は、進行中のシステムコールと `poll` の待機が原因の場合に限る。epoll と kqueue の登録は、ソケットを保持しない。
 
 ## 実装と検証（2026-12-10）
 
