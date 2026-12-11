@@ -70,4 +70,4 @@ def main :: unit -> i32 = \() ->
 
 ## 対象外
 
-- レコードのフィールドが持つ `ref mut` を通した複合代入が参照をムーブする既存の動作（`h.inner.count += 5` の後の `h.inner.count`。[G91](G91-compound-assign-through-record-held-reference-moves-the-reference.md)）。
+- レコードのフィールドが持つ `ref mut` を通した複合代入が参照をムーブする既存の動作（`h.inner.count += 5` の後の `h.inner.count`。[G91](_completed/G91-compound-assign-through-record-held-reference-moves-the-reference.md)）。
