@@ -1230,3 +1230,120 @@ fn a57_formats_optional_pipes_and_pipe_topics_idempotently() {
         );
     }
 }
+
+#[test]
+fn ga01_lambda_body_starting_with_block_continues_operators_and_formats_idempotently() {
+    use std::{fs, path::Path, path::PathBuf, process::Command};
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "def pad :: ref string -> i64 -> i64 = \\s n -> s.length + n\n\ndef f :: own string -> i64 = \\s -> { s } |> pad $ 2\n",
+            "def g :: own string -> i64 = \\s -> { s.length } + 2\n\ndef main :: unit -> i32 = \\() ->\n    0\n",
+            "record Point { x: i64 }\ndef bump :: Point -> i64 = \\p -> { p with x = p.x + 1 }.x * 10\ndef opt :: own Maybe<string> -> Maybe<i64> = \\m -> { m } |?> $.length |?> $ + 3\n",
+            "def pad :: ref string -> i64 -> i64 = \\s n -> s.length + n\ndef h :: own string -> i64 = \\s -> {\n    let kept = s;\n    kept\n}\n    |> pad $ 4\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+            let module = tsuzuri::analyze_with_edition(source, edition).unwrap_or_else(|error| {
+                panic!("{edition:?}\n{source}\n{}: {}", error.code, error.message)
+            });
+            for wasm in [false, true] {
+                let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, wasm)
+                    .unwrap();
+                assert_eq!(
+                    ir,
+                    tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, wasm)
+                        .unwrap(),
+                    "{edition:?} wasm={wasm}"
+                );
+            }
+        }
+        assert_eq!(
+            formatted_in(
+                "def pad::ref string->i64->i64=\\s n->s.length+n\ndef f::own string->i64=\\ s->{s}|>pad $ 2\ndef g::own string->i64=\\s->{s.length}+2\n",
+                edition,
+            ),
+            "def pad :: ref string -> i64 -> i64 = \\s n -> s.length + n\ndef f :: own string -> i64 = \\s -> { s } |> pad $ 2\ndef g :: own string -> i64 = \\s -> { s.length } + 2\n",
+            "{edition:?}"
+        );
+        // `(\s -> { s }) |> apply` pipes the lambda itself, distinct from `\s -> { s } |> ...`.
+        let outer_pipe = "def apply :: (i64 -> i64) -> i64 = \\fn_val -> fn_val 5\ndef k :: i64 = (\\x -> { x + 1 }) |> apply\n";
+        let inner_pipe =
+            "def inc :: i64 -> i64 = \\n -> n + 1\ndef k :: i64 -> i64 = \\x -> { x } |> inc\n";
+        assert_eq!(formatted_in(outer_pipe, edition), outer_pipe, "{edition:?}");
+        assert_eq!(formatted_in(inner_pipe, edition), inner_pipe, "{edition:?}");
+        assert_ne!(
+            ast_fingerprint(parser::parse_with_source(outer_pipe, 0, edition).unwrap()),
+            ast_fingerprint(parser::parse_with_source(inner_pipe, 0, edition).unwrap()),
+        );
+    }
+
+    // End-to-end execution: A59 stage-end drop on `\d -> { d } |> ...`, binary/record-update
+    // suffixes after `{ ... }`, parenthesized outer pipe, and unchanged `if` branch block bounds.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/ga01");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let _guard = Scratch(root.clone());
+    let program = "\
+record DropLog {
+    events: Rc<Atomic<i64>>,
+    tag: i64,
+}
+
+instance Drop<DropLog> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Rc.get (ref self.events)) self.tag
+        ()
+}
+
+record Point { x: i64 }
+
+def pad :: string -> i64 -> i64 = \\s n -> s.length + n
+def f :: own string -> i64 = \\s -> { s } |> pad $ 2
+def g :: own string -> i64 = \\s -> { s.length } + 2
+def multi :: own string -> i64 = \\s -> {
+    let kept = s;
+    kept
+}
+    |> pad $ 4
+def bump_point :: Point -> i64 = \\p -> { p with x = p.x + 2 }.x * 10
+def borrow_drop :: DropLog -> i64 = \\d -> d.tag
+def apply5 :: (i64 -> i64) -> i64 = \\cb -> cb 5
+def stage_dropped :: ref Rc<Atomic<i64>> -> own DropLog -> i64 = \\events_ref d -> { d } |> borrow_drop $ |> (\\v -> v + Atomic.load (Rc.get events_ref) * 100)
+def scope_kept :: ref Rc<Atomic<i64>> -> own DropLog -> i64 = \\events_ref d -> d |> borrow_drop $ |> (\\v -> v + Atomic.load (Rc.get events_ref) * 100)
+
+test \"ga01 lambda block body operators and stage drop\" =
+    assert (f (\"he\" + \"llo\") == 7)
+    assert (g (\"he\" + \"llo\") == 7)
+    assert (multi (\"a\" + \"bc\") == 7)
+    assert (bump_point (Point { x: 3 }) == 50)
+    assert (((\\x -> { x + 1 }) |> apply5) == 6)
+    assert ((if true then { 10 } else { 20 } + 3) == 13)
+    let events = Rc.new (Atomic.create 0i64)
+    let r1 = stage_dropped (ref events) (DropLog { events: Rc.share (ref events), tag: 1 })
+    assert (r1 == 101)
+    assert (Atomic.load (Rc.get (ref events)) == 1)
+    let r2 = scope_kept (ref events) (DropLog { events: Rc.share (ref events), tag: 10 })
+    assert (r2 == 110)
+    assert (Atomic.load (Rc.get (ref events)) == 11)
+";
+    let main_tz = root.join("Main.tz");
+    fs::write(&main_tz, program).unwrap();
+    let formatted = format_source("Main.tz", program, SourceKind::Code).unwrap();
+    assert_eq!(formatted.formatted, program);
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("test")
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
