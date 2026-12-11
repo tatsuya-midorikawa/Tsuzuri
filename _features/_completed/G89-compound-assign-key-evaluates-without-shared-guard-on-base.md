@@ -7,11 +7,11 @@
 | 規模 | S（所有権検査の、複合代入の生成束縛のガードの 1 経路と、検査） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（実装中に発見）, [G90](G90-compound-assign-rhs-or-later-key-changes-earlier-index.md), [A38](_completed/A38-index-evaluation-order.md)（添字の評価順と D9 の守り） |
-| 状態 | todo |
+| 関連 | [G86](G86-compound-assign-index-reads-rebindable-base-after-key.md)（実装中に発見）, [G90](G90-compound-assign-rhs-or-later-key-changes-earlier-index.md), [A38](A38-index-evaluation-order.md)（添字の評価順と D9 の守り） |
+| 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 13 の G86 の実装で発見。G86 の修正の前後で同じ動作の既存の不具合なので、分離して起票） |
 | 承認 | 不要（文書の規則の適用漏れの修正。新しく拒否される形は、単純代入ではすでに拒否している） |
-| 主な影響ファイル | `src/ownership/checker_body.rs`, `src/check/checker_expr.rs`, `tests/compound_assignment.rs`, `docs/language/05-control-and-expressions.md` |
+| 主な影響ファイル | `src/ownership/checker_body.rs`, `tests/compound_assignment.rs`, `docs/language/05-control-and-expressions.md` |
 
 ## 現状
 
@@ -44,10 +44,16 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の 2 つの複合代入が `E1014` になる（単純代入と同じ位置と文言）。
-- [ ] キーがベースを読むだけの複合代入と、G86 のテストが、変更なしで通過する。
-- [ ] `docs/language/05-control-and-expressions.md` の複合代入の規則が、この動作を書いている。
+- [x] 上の 2 つの複合代入が `E1014` になる（単純代入と同じ位置と文言）。
+- [x] キーがベースを読むだけの複合代入と、G86 のテストが、変更なしで通過する。
+- [x] `docs/language/05-control-and-expressions.md` の複合代入の規則が、この動作を書いている。
 
 ## 対象外
 
 - 右辺と、後のキーによる変更（[G90](G90-compound-assign-rhs-or-later-key-changes-earlier-index.md)）。
+
+## 実装と検証（2026-12-11）
+
+- `src/ownership/checker_body.rs` の `eval_block` で、組み込み型の複合代入が生成する添字束縛 `$compound.idx.` の評価中に対象の添字ベース `idx_base`（通常添字・飽和添字・末尾相対添字・入れ子添字に対応）へ共有借用ガードを設定するよう修正した。
+- `tests/compound_assignment.rs` に局所・レコードフィールド・参照越し・入れ子添字・末尾相対添字の `E1014`（単純代入との診断文言・位置の一致検証）およびキーからのベース読み取り・G86 参照付け替えの受理維持検査を追加し、`suite_frontend`・`suite_ownership` 全件通過を確認した。
+- `docs/language/05-control-and-expressions.md` の複合代入の評価順序規則に、組み込みの添字を含む全添字でキー評価中はベースに共有ガードが置かれることを明記した。

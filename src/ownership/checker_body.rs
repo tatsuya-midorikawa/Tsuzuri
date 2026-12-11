@@ -8090,6 +8090,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             current.extend(future.keys().copied());
             let is_compound_key = local.name.starts_with("$compound.key.");
             let is_compound_rhs = local.name.starts_with("$compound.rhs.");
+            let is_compound_idx = local.name.starts_with("$compound.idx.");
             let binding_guard = if (is_compound_key || is_compound_rhs)
                 && let (Some(base_arg), Some((op, base_span, base_name, _))) =
                     (compound_mut_base, &compound_block_meta)
@@ -8104,6 +8105,19 @@ impl<'a, 'run> Checker<'a, 'run> {
                     )
                 });
                 self.exclusive_base_guard(base_arg, &current, *base_span, guard_help.as_deref())?
+            } else if is_compound_idx
+                && let E::Assign(assign_place, _) = &tail.kind
+                && let Some(idx_base) = Self::find_compound_idx_base(assign_place, local.id)
+            {
+                let places = self.place(idx_base, &current)?;
+                let mut guard = Value::default();
+                for (place, via) in &places {
+                    self.access(place, via, Use::Borrow, idx_base.span)?;
+                    guard
+                        .loans
+                        .insert(self.loan(place.clone(), false, via.clone(), idx_base.span));
+                }
+                Some(guard)
             } else {
                 None
             };
@@ -9529,6 +9543,31 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
         }
         Ok(value)
+    }
+
+    fn find_compound_idx_base(place: &TypedExpr, local_id: usize) -> Option<&TypedExpr> {
+        fn index_uses_local(idx: &TypedExpr, local_id: usize) -> bool {
+            match &idx.kind {
+                E::Local(id) => *id == local_id,
+                E::SaturatingIndex(inner) | E::FromEnd { offset: inner, .. } => {
+                    index_uses_local(inner, local_id)
+                }
+                _ => false,
+            }
+        }
+        match &place.kind {
+            E::Index(base, idx) => {
+                if index_uses_local(idx, local_id) {
+                    Some(base)
+                } else {
+                    Self::find_compound_idx_base(base, local_id)
+                }
+            }
+            E::Field(base, _) | E::Dereference(base) => {
+                Self::find_compound_idx_base(base, local_id)
+            }
+            _ => None,
+        }
     }
     pub(in crate::ownership) fn is_guardable_index_place(expr: &TypedExpr) -> bool {
         match &expr.kind {

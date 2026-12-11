@@ -1354,3 +1354,54 @@ WebAssembly.instantiate(bytes, {
         "E1014",
     );
 }
+
+#[test]
+fn g89_compound_assign_key_evaluates_with_shared_guard_on_base() {
+    for edition in [Edition::E2027, Edition::E2028] {
+        for (compound_src, simple_src) in [
+            (
+                "def grow :: ref mut [i64] -> i64 = \\zs -> { deref zs = [7, 8, 9]; 2 }\nlet mut zs = [1, 2]\nzs[grow (ref mut zs)] += 50\n0",
+                "def grow :: ref mut [i64] -> i64 = \\zs -> { deref zs = [7, 8, 9]; 2 }\nlet mut zs = [1, 2]\nzs[grow (ref mut zs)] = 50\n0",
+            ),
+            (
+                "let mut xs = [1, 2, 3]\nxs[{ xs = [9, 9, 9]; 0 }] += 50\n0",
+                "let mut xs = [1, 2, 3]\nxs[{ xs = [9, 9, 9]; 0 }] = 50\n0",
+            ),
+            (
+                "record Bag { xs: [i64] }\nlet mut bag = Bag { xs: [1, 2, 3] }\nbag.xs[{ bag.xs = [9, 9, 9]; 0 }] += 50\n0",
+                "record Bag { xs: [i64] }\nlet mut bag = Bag { xs: [1, 2, 3] }\nbag.xs[{ bag.xs = [9, 9, 9]; 0 }] = 50\n0",
+            ),
+            (
+                "let mut xs = [1, 2, 3]\nlet r = ref mut xs\n(deref r)[{ deref r = [9, 9, 9]; 0 }] += 50\n0",
+                "let mut xs = [1, 2, 3]\nlet r = ref mut xs\n(deref r)[{ deref r = [9, 9, 9]; 0 }] = 50\n0",
+            ),
+            (
+                "let mut grid = [[1, 2], [3, 4]]\ngrid[0][{ grid = [[9, 9], [9, 9]]; 0 }] += 50\n0",
+                "let mut grid = [[1, 2], [3, 4]]\ngrid[0][{ grid = [[9, 9], [9, 9]]; 0 }] = 50\n0",
+            ),
+        ] {
+            let compound_diag = rejects_in(compound_src, edition, "E1014");
+            let simple_diag = rejects_in(simple_src, edition, "E1014");
+            assert_eq!(compound_diag.message, simple_diag.message, "{compound_src}");
+            assert_eq!(compound_diag.span, simple_diag.span, "{compound_src}");
+        }
+
+        // Reading the base inside the key and G86 reference redirection remain accepted.
+        emits_in(
+            "let mut xs = [1, 2, 3]\nxs[xs.length - 1] += 1\nlet mut ys = [4, 5, 6]\nlet mut r = ref mut xs\n(deref r)[{ r = ref mut ys; 0 }] += 10\nxs[0] + xs[2] + ys[0]",
+            edition,
+        );
+    }
+    let compound_diag = rejects_in(
+        "let mut xs = [1, 2, 3]\nxs[^{ xs = [9, 9, 9]; 1 }] += 50\n0",
+        Edition::E2028,
+        "E1014",
+    );
+    let simple_diag = rejects_in(
+        "let mut xs = [1, 2, 3]\nxs[^{ xs = [9, 9, 9]; 1 }] = 50\n0",
+        Edition::E2028,
+        "E1014",
+    );
+    assert_eq!(compound_diag.message, simple_diag.message);
+    assert_eq!(compound_diag.span, simple_diag.span);
+}
