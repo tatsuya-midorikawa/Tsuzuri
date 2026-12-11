@@ -51,6 +51,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PX01 | [性能指標の拡張と記録の継続](_completed/PX01-metrics.md) | P0 | M | – | done |
 | PX02 | [実アプリ型ベンチマークと比較対象の拡充](_completed/PX02-workloads.md) | P0 | L | PX01 | done |
 | PX03 | [ビルド速度ベンチマーク](_completed/PX03-build-benchmarks.md) | P0 | M | PX01 | done |
+| PX04 | [知識グラフ `kg callers` の組込み関数ノード対応（完了率 6/6 化）と `tsuzuri fix` 無変更時の省トークン出力](PX04-kg-builtin-caller-nodes-and-compact-noop-fix-output.md) | P2 | S | G27, G31 | todo |
 
 ### PR. 実行速度
 
@@ -95,6 +96,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR37 | [`Array` 安定マージソートにおける非所有要素の冗長ゼロクリア除去・バルクコピー化と小ラン挿入ソート導入](PR37-merge-sort-copy-zeroinit-elision-and-small-run-insertion.md) | P0 | M | PR34, PR12 | todo |
 | PR38 | [`Map` / `Set` チャンクの in-place 要素更新・バルクシフト組み込み化と単一探索 `Map.update` API](PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md) | P1 | M | PR12, PR23, (C23) | todo |
 | PR39 | [`@tz.alloc` の `noalias` 属性統一・文字列リテラル連結の定数畳み込み・`Array.fold` 系の既知クロージャ直接展開](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) | P2 | M | PR01, PR27, PR34, PM06 | todo |
+| PR40 | [`String.split` / `replace` の単一パス SIMD 走査化と容量一致 `Vec` のゼロコピー配列昇格](PR40-string-split-replace-single-pass-simd-and-vec-into-array.md) | P1 | M | PR05, PM03, PR12, (PM15) | todo |
+| PR41 | [純 Tsuzuri `Linalg.matmul` の厳密 IEEE 754 レジスタタイリング（`4×8` SIMD マイクロカーネル）と並列 `B` パネル共有](PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md) | P1 | L | NC08, PR15, TZ11 | todo |
+| PR42 | [`Parallel.reduce` / `sum` のチャンク内 SSA アキュムレータ化・整数ベクトルリダクションと小規模逐次カットオフ](PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md) | P2 | M | TZ11, PR22, PR27 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -117,6 +121,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PM15 | [ネイティブ実行ファイルにおけるコンパクト文字列（`PM03`）および `small` アロケータ（`PM05`/`PM11`）の既定化検証と切替](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) | P0 | L | PM03, PM05, PM11, (PR30) | todo |
 | PM16 | [`%tz.string` 16-byte ディスクリプタ内インライン SSO（Small String Optimization）の導入](PM16-inline-small-string-optimization.md) | P1 | XL | PM01, PM03, PR05, (PM15) | todo |
 | PM17 | [非並行ビルドにおける未使用ブロッキングフック `__data` 除去と最小ネイティブバイナリサイズ削減](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) | P2 | S | PM08, PB01, TZ08, (PR36) | todo |
+| PM18 | [再帰 `union` ヒープノードの 24〜32B ランタイムヘッダ除去と死蔵ペイロード侵入型反復 Drop](PM18-recursive-union-headerless-nodes-and-intrusive-drop.md) | P0 | L | PM01, PM09, B07, (C10) | todo |
+| PM19 | [存在型 `dyn`（`%tz.dyn`）におけるポインタ幅 `Copy` 値のインライン SBO（ヒープ確保ゼロ化）](PM19-dyn-existential-inline-small-buffer-optimization.md) | P2 | M | A14, PM01, PM06 | todo |
+| PM20 | [WebAssembly ヒープアロケータの小サイズ確保向けヘッダレス・スラブページ導入（`PM05b`）](PM20-wasm-headerless-small-slab-allocator.md) | P2 | L | PM05, F11 | todo |
 
 ### PB. ビルド速度
 
@@ -159,6 +166,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB35 | [ビルド時ナレッジグラフ出力（`kg-publish`）の差分 in-place 更新と個別 L2 ブリーフ小ファイル I/O 解消](PB35-kg-incremental-publish-and-packed-briefs.md) | P0 | M | G27, PB27, PB29, (PB34) | todo |
 | PB36 | [単発 CLI（`check` / `build` / `run`）における常時ロード `std` モジュールの事前検査要約と未到達本体検査省略](PB36-cli-frozen-stdlib-summary-and-body-skipping.md) | P1 | L | PB11, PB20, PB28, (PB27) | todo |
 | PB37 | [`fast-backend` フィーチャーの標準有効化と `--lto thin` の IR サイズ適応バケット粒度スケーリング](PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) | P1 | M | PB05, PB09, PB13, PB24, (PB25) | todo |
+| PB38 | [ウォーム無変更ビルドにおける `O(N)` `canonicalize` 解消と出力ファイル stat 一致時の再書き出し省略](PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md) | P0 | S | PB17, PB18, G11, (G27) | todo |
+| PB39 | [大規模フロントエンドの構文木早期解放とモジュール横断 `TypeId` インターニングによるピーク RSS 削減](PB39-frontend-ast-early-drop-and-module-type-interning.md) | P1 | XL | PB02, PB21, (PB36) | todo |
+| PB40 | [LSP `textDocument/codeAction`（Quick Fix）における単一ラウンド `source.fixAll` 短絡構築と `ResidentSnapshot` 再利用](PB40-lsp-code-action-direct-fix-all-and-resident-reuse.md) | P1 | S | PB08, PB11, (G17) | todo |
 
 ## `_features` との関係
 
