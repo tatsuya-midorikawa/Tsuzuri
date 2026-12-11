@@ -169,8 +169,8 @@ fn loop_depth(expression: &TypedExpr) -> usize {
     let looping = matches!(
         expression.kind,
         TypedExprKind::While { .. }
-            | TypedExprKind::ForRange { .. }
-            | TypedExprKind::ForEach { .. }
+            | TypedExprKind::ForRange(..)
+            | TypedExprKind::ForEach(..)
             | TypedExprKind::NewArray(..)
             | TypedExprKind::NewList(..)
     );

@@ -406,7 +406,7 @@ pub(super) fn build(
             .collect();
         let call = matches!(named, Type::Function(..));
         let (parameters, result) = match named {
-            Type::Function(parameters, result) => (parameters.types, *result),
+            Type::Function(parameters, result) => (parameters.types.clone(), (*result).clone()),
             other => (Vec::new(), other),
         };
         entries.push(Entry {

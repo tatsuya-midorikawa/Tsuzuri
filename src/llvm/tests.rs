@@ -1142,12 +1142,12 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         };
         let function = |types: Vec<Type>, conventions: &[ParameterConvention], pure, result| {
             Type::Function(
-                Box::new(FunctionParameters {
+                std::sync::Arc::new(FunctionParameters {
                     types,
                     conventions: conventions.into(),
                     pure,
                 }),
-                Box::new(result),
+                std::sync::Arc::new(result),
             )
         };
         let mut leaves = vec![

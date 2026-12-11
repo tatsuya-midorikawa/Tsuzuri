@@ -8301,7 +8301,7 @@ impl<'a> Checker<'a> {
             }
         };
 
-        let kind = TypedExprKind::Match {
+        let kind = TypedExprKind::Match(Box::new(TypedMatch {
             local: subject,
             value: Box::new(checked_right),
             arms: vec![TypedMatchArm {
@@ -8313,7 +8313,7 @@ impl<'a> Checker<'a> {
                 body: arm_body,
                 borrowed: BTreeSet::new(),
             }],
-        };
+        }));
         self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
     }
 
@@ -9853,10 +9853,10 @@ impl<'a> Checker<'a> {
                 value.kind,
                 TypedExprKind::Function(_)
                     | TypedExprKind::GenericFunction(..)
-                    | TypedExprKind::Lambda { .. }
+                    | TypedExprKind::Lambda(..)
                     | TypedExprKind::Closure(..)
                     | TypedExprKind::Method(..)
-                    | TypedExprKind::TypeFunction { .. }
+                    | TypedExprKind::TypeFunction(..)
             )
         {
             return Err(Diagnostic::of(
@@ -9948,7 +9948,7 @@ impl<'a> Checker<'a> {
             span,
         };
         let lambda = TypedExpr {
-            kind: TypedExprKind::Lambda {
+            kind: TypedExprKind::Lambda(Box::new(TypedLambda {
                 parameters,
                 captures: vec![captured.clone()],
                 body: Box::new(TypedExpr {
@@ -9958,7 +9958,7 @@ impl<'a> Checker<'a> {
                 }),
                 owned: false,
                 recursive: Vec::new(),
-            },
+            })),
             ty: self.inference.resolve(expected),
             span,
         };
@@ -12862,7 +12862,7 @@ impl<'a> Checker<'a> {
         let out_maybe_ty = self.inference.resolve(&out_maybe_ty);
         let none_body = Self::construct_union_unit(maybe_uid, 0, out_maybe_ty.clone(), span);
         Ok((
-            TypedExprKind::Match {
+            TypedExprKind::Match(Box::new(TypedMatch {
                 local: subject,
                 value: Box::new(maybe_expr),
                 arms: vec![
@@ -12885,7 +12885,7 @@ impl<'a> Checker<'a> {
                         borrowed: BTreeSet::new(),
                     },
                 ],
-            },
+            })),
             out_maybe_ty,
         ))
     }
@@ -15026,7 +15026,7 @@ impl<'a> Checker<'a> {
                 if builtin == Builtin::VecPushMut
                     && let Type::Function(parameters, _) = &mut ty
                 {
-                    parameters.conventions =
+                    std::sync::Arc::make_mut(parameters).conventions =
                         vec![ParameterConvention::Own, ParameterConvention::Mut].into_boxed_slice();
                 }
                 if builtin == Builtin::ComIid
@@ -15053,9 +15053,10 @@ impl<'a> Checker<'a> {
 
     pub(in crate::check) fn read_callback_type(ty: &mut Type) {
         if let Type::Function(parameters, _) = ty
-            && let Some(Type::Function(callback, _)) = parameters.types.first_mut()
+            && let Some(Type::Function(callback, _)) =
+                std::sync::Arc::make_mut(parameters).types.first_mut()
         {
-            callback.conventions = callback
+            let conventions = callback
                 .iter()
                 .map(|ty| {
                     if matches!(ty, Type::Reference(_, false)) {
@@ -15065,6 +15066,7 @@ impl<'a> Checker<'a> {
                     }
                 })
                 .collect();
+            std::sync::Arc::make_mut(callback).conventions = conventions;
         }
     }
 

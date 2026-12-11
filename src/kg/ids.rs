@@ -236,12 +236,12 @@ mod tests {
         let i64 = Type::Integer(64, true);
         let function = |parameters: Vec<Type>, result: Type| {
             Type::Function(
-                Box::new(FunctionParameters {
+                std::sync::Arc::new(FunctionParameters {
                     types: parameters,
                     conventions: Box::new([]),
                     pure: false,
                 }),
-                Box::new(result),
+                std::sync::Arc::new(result),
             )
         };
         let unary = function(vec![i64.clone()], Type::Bool);

@@ -1831,11 +1831,16 @@ fn collect_expr_type_const_refs(
 /// records, unions, and function signatures are resolved.
 pub(super) fn pre_evaluate_type_constants(
     modules: &[ModuleInput<'_>],
+    declarations: &[(String, crate::syntax::FunctionDecl)],
     const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
     names: &mut Names,
 ) -> Result<(), Diagnostic> {
     let mut referenced = Vec::new();
+    let mut decl_offset = 0usize;
     for module in modules {
+        let mod_fn_count = module.program.functions.len();
+        let mod_decl_start = decl_offset;
+        decl_offset += mod_fn_count;
         if module.origin == ModuleOrigin::Std {
             continue;
         }
@@ -1875,7 +1880,7 @@ pub(super) fn pre_evaluate_type_constants(
             }
             collect_type_const_refs(&ext.result, m, names, false, &mut referenced);
         }
-        for func in &module.program.functions {
+        for (_, func) in &declarations[mod_decl_start..mod_decl_start + mod_fn_count] {
             for p in &func.parameters {
                 collect_type_const_refs(&p.ty, m, names, false, &mut referenced);
             }
@@ -1942,7 +1947,7 @@ pub(super) fn pre_evaluate_type_constants(
         return Ok(());
     }
 
-    evaluate_deferred_via_subcheck(modules, const_by_id, names, &deferred)
+    evaluate_deferred_via_subcheck(modules, declarations, const_by_id, names, &deferred)
 }
 
 fn collect_type_decl_deps(
@@ -2117,6 +2122,7 @@ fn collect_expr_deps(
 fn node_edges(
     node: &PreDepNode,
     modules: &[ModuleInput<'_>],
+    declarations: &[(String, crate::syntax::FunctionDecl)],
     const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
     names: &Names,
 ) -> Vec<(PreDepNode, Span)> {
@@ -2129,14 +2135,12 @@ fn node_edges(
             }
         }
         PreDepNode::ConstDef(m, fname) => {
-            if let Some(input) = modules
+            if modules
                 .iter()
-                .find(|inp| inp.origin == ModuleOrigin::User && inp.name == m)
-                && let Some(func) = input
-                    .program
-                    .functions
+                .any(|inp| inp.origin == ModuleOrigin::User && inp.name == m)
+                && let Some((_, func)) = declarations
                     .iter()
-                    .find(|f| f.constant && f.name.text == *fname)
+                    .find(|(mod_name, f)| mod_name == m && f.constant && f.name.text == *fname)
             {
                 for p in &func.parameters {
                     collect_type_decl_deps(&p.ty, m, modules, names, false, &mut out);
@@ -2184,6 +2188,7 @@ fn node_edges(
 
 fn evaluate_deferred_via_subcheck(
     modules: &[ModuleInput<'_>],
+    declarations: &[(String, crate::syntax::FunctionDecl)],
     const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
     names: &mut Names,
     deferred: &[(usize, Span)],
@@ -2199,6 +2204,7 @@ fn evaluate_deferred_via_subcheck(
         node: PreDepNode,
         use_span: Span,
         modules: &[ModuleInput<'_>],
+        declarations: &[(String, crate::syntax::FunctionDecl)],
         const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
         names: &Names,
         visited: &mut BTreeSet<PreDepNode>,
@@ -2220,7 +2226,7 @@ fn evaluate_deferred_via_subcheck(
             }
             return Ok(());
         }
-        for (next, edge_span) in node_edges(&node, modules, const_by_id, names) {
+        for (next, edge_span) in node_edges(&node, modules, declarations, const_by_id, names) {
             if active.contains(&next) && matches!(next, PreDepNode::Const(_)) {
                 return Err(Diagnostic::of(
                     DiagnosticKind::ConstCycle,
@@ -2232,6 +2238,7 @@ fn evaluate_deferred_via_subcheck(
                 next,
                 edge_span,
                 modules,
+                declarations,
                 const_by_id,
                 names,
                 visited,
@@ -2267,6 +2274,7 @@ fn evaluate_deferred_via_subcheck(
             PreDepNode::Const(id),
             span,
             modules,
+            declarations,
             const_by_id,
             names,
             &mut visited,
@@ -2277,11 +2285,20 @@ fn evaluate_deferred_via_subcheck(
         )?;
     }
 
+    let mut decl_offset = 0usize;
     let stripped_programs: Vec<Option<Program>> = modules
         .iter()
         .map(|m| {
+            let mod_fn_count = m.program.functions.len();
+            let mod_decl_start = decl_offset;
+            decl_offset += mod_fn_count;
             if m.origin == ModuleOrigin::Std {
-                return None;
+                let mut prog = m.program.clone();
+                prog.functions = declarations[mod_decl_start..mod_decl_start + mod_fn_count]
+                    .iter()
+                    .map(|(_, f)| f.clone())
+                    .collect();
+                return Some(prog);
             }
             let cset = keep_consts.get(m.name);
             let fset = keep_fns.get(m.name);
@@ -2327,12 +2344,10 @@ fn evaluate_deferred_via_subcheck(
                 extern_counts: Vec::new(),
                 returns_retained: Vec::new(),
                 trusted: Vec::new(),
-                functions: m
-                    .program
-                    .functions
+                functions: declarations[mod_decl_start..mod_decl_start + mod_fn_count]
                     .iter()
-                    .filter(|f| f.constant && fset.is_some_and(|s| s.contains(&f.name.text)))
-                    .cloned()
+                    .filter(|(_, f)| f.constant && fset.is_some_and(|s| s.contains(&f.name.text)))
+                    .map(|(_, f)| f.clone())
                     .collect(),
                 constants: m
                     .program

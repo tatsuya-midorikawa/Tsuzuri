@@ -1074,12 +1074,12 @@ mod retention_tests {
         let int = Type::Integer(64, true);
         let function = |parameters: Vec<Type>, result: Type| {
             Type::Function(
-                Box::new(crate::check::FunctionParameters {
+                std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters,
                     conventions: Box::default(),
                     pure: false,
                 }),
-                Box::new(result),
+                std::sync::Arc::new(result),
             )
         };
         let thunk = function(vec![Type::Unit], int.clone());

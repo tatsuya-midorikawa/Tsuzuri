@@ -306,10 +306,12 @@ fn normalize_callable_inner(ty: &Type) -> Type {
     fn erase(ty: &mut Type) {
         match ty {
             Type::Function(parameters, result) => {
-                parameters.types.iter_mut().for_each(erase);
-                erase(result);
-                let types = std::mem::take(&mut parameters.types);
-                let result = std::mem::replace(result.as_mut(), Type::Unit);
+                let params = std::sync::Arc::make_mut(parameters);
+                params.types.iter_mut().for_each(erase);
+                let res = std::sync::Arc::make_mut(result);
+                erase(res);
+                let types = std::mem::take(&mut params.types);
+                let result = std::mem::replace(res, Type::Unit);
                 *ty = Type::function(types, result);
             }
             Type::Dyn(dyn_ty) => {
@@ -1864,16 +1866,16 @@ fn collect_expr_types(expr: &TypedExpr, out: &mut Vec<Type>) {
                     out.push(local.ty.clone());
                 }
             }
-            TypedExprKind::ForEach { owner, local, .. } => {
-                out.push(owner.ty.clone());
-                out.push(local.ty.clone());
+            TypedExprKind::ForEach(for_each) => {
+                out.push(for_each.owner.ty.clone());
+                out.push(for_each.local.ty.clone());
             }
-            TypedExprKind::ForRange { local, .. } => {
-                out.push(local.ty.clone());
+            TypedExprKind::ForRange(for_range) => {
+                out.push(for_range.local.ty.clone());
             }
-            TypedExprKind::Match { local, arms, .. } => {
-                out.push(local.ty.clone());
-                for arm in arms {
+            TypedExprKind::Match(matched) => {
+                out.push(matched.local.ty.clone());
+                for arm in &matched.arms {
                     for alt in &arm.alternatives {
                         for (bound, _) in &alt.bindings {
                             out.push(bound.ty.clone());

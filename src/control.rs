@@ -89,8 +89,8 @@ fn reached_locals(matched: &TypedExpr, lends: bool) -> BTreeSet<usize> {
                 TypedExprKind::Local(id) => {
                     locals.insert(*id);
                 }
-                TypedExprKind::Lambda { captures, .. } => {
-                    locals.extend(captures.iter().map(|capture| capture.id));
+                TypedExprKind::Lambda(lam) => {
+                    locals.extend(lam.captures.iter().map(|capture| capture.id));
                 }
                 _ => {}
             }
@@ -160,8 +160,11 @@ fn reaches_any(body: &TypedExpr, locals: &BTreeSet<usize>) -> bool {
     while let Some(expression) = pending.pop() {
         match &expression.kind {
             TypedExprKind::Local(id) if locals.contains(id) => return true,
-            TypedExprKind::Lambda { captures, .. }
-                if captures.iter().any(|capture| locals.contains(&capture.id)) =>
+            TypedExprKind::Lambda(lam)
+                if lam
+                    .captures
+                    .iter()
+                    .any(|capture| locals.contains(&capture.id)) =>
             {
                 return true;
             }
@@ -459,7 +462,7 @@ impl Checker<'_> {
                 self.normal_loop_depth -= 1;
                 self.scopes.pop();
                 if let Some((start, step, finish, descending, exclusive, start_open)) = range {
-                    TypedExprKind::ForRange {
+                    TypedExprKind::ForRange(Box::new(TypedForRange {
                         local,
                         start: Box::new(start),
                         step: Box::new(step),
@@ -468,7 +471,7 @@ impl Checker<'_> {
                         descending,
                         exclusive,
                         start_open,
-                    }
+                    }))
                 } else {
                     let source = source.unwrap();
                     let owner = self.bind(
@@ -480,12 +483,12 @@ impl Checker<'_> {
                         source.ty.clone(),
                         false,
                     );
-                    TypedExprKind::ForEach {
+                    TypedExprKind::ForEach(Box::new(TypedForEach {
                         owner,
                         local,
                         source: Box::new(source),
                         body: Box::new(body),
-                    }
+                    }))
                 }
             }
             ExprKind::Match {
@@ -1070,11 +1073,11 @@ impl Checker<'_> {
         }
         self.scopes.pop();
         value(
-            TypedExprKind::Match {
+            TypedExprKind::Match(Box::new(TypedMatch {
                 local: subject,
                 value: Box::new(matched),
                 arms,
-            },
+            })),
             to.clone(),
             span,
         )
@@ -1417,11 +1420,11 @@ impl Checker<'_> {
             self.coverage[slot].arms = coverage;
         }
         Ok(value(
-            TypedExprKind::Match {
+            TypedExprKind::Match(Box::new(TypedMatch {
                 local: subject,
                 value: Box::new(matched),
                 arms: checked,
-            },
+            })),
             self.inference
                 .resolve(&result.expect("match has at least one arm")),
             span,
@@ -2961,24 +2964,22 @@ impl Checker<'_> {
                 self.expr_diverges(condition)
                     || (self.expr_diverges(then_branch) && self.expr_diverges(else_branch))
             }
-            TypedExprKind::Match { value, arms, .. } => {
-                self.expr_diverges(value)
-                    || (!arms.is_empty() && arms.iter().all(|arm| self.expr_diverges(&arm.body)))
+            TypedExprKind::Match(m) => {
+                self.expr_diverges(&m.value)
+                    || (!m.arms.is_empty()
+                        && m.arms.iter().all(|arm| self.expr_diverges(&arm.body)))
             }
             TypedExprKind::While { condition, body } => {
                 self.expr_diverges(condition)
                     || (matches!(condition.kind, TypedExprKind::Bool(true))
                         && !contains_loop_break(body))
             }
-            TypedExprKind::ForRange {
-                start,
-                step,
-                finish,
-                ..
-            } => {
-                self.expr_diverges(start) || self.expr_diverges(step) || self.expr_diverges(finish)
+            TypedExprKind::ForRange(fr) => {
+                self.expr_diverges(&fr.start)
+                    || self.expr_diverges(&fr.step)
+                    || self.expr_diverges(&fr.finish)
             }
-            TypedExprKind::ForEach { source, .. } => self.expr_diverges(source),
+            TypedExprKind::ForEach(fe) => self.expr_diverges(&fe.source),
             TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, _) => {
                 self.expr_diverges(left)
             }
@@ -3067,14 +3068,13 @@ fn contains_loop_break(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Break => true,
         TypedExprKind::While { condition, .. } => contains_loop_break(condition),
-        TypedExprKind::ForRange {
-            start,
-            step,
-            finish,
-            ..
-        } => contains_loop_break(start) || contains_loop_break(step) || contains_loop_break(finish),
-        TypedExprKind::ForEach { source, .. } => contains_loop_break(source),
-        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+        TypedExprKind::ForRange(fr) => {
+            contains_loop_break(&fr.start)
+                || contains_loop_break(&fr.step)
+                || contains_loop_break(&fr.finish)
+        }
+        TypedExprKind::ForEach(fe) => contains_loop_break(&fe.source),
+        TypedExprKind::Lambda(..) | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(contains_loop_break),
     }
 }
@@ -3082,7 +3082,7 @@ fn contains_loop_break(expr: &TypedExpr) -> bool {
 fn exits_by_return(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Return(_) => true,
-        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+        TypedExprKind::Lambda(..) | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(exits_by_return),
     }
 }
@@ -3093,21 +3093,14 @@ fn exits_while_let(expr: &TypedExpr) -> bool {
         TypedExprKind::While { condition, .. } => {
             contains_loop_break(condition) || exits_by_return(expr)
         }
-        TypedExprKind::ForRange {
-            start,
-            step,
-            finish,
-            ..
-        } => {
-            contains_loop_break(start)
-                || contains_loop_break(step)
-                || contains_loop_break(finish)
+        TypedExprKind::ForRange(fr) => {
+            contains_loop_break(&fr.start)
+                || contains_loop_break(&fr.step)
+                || contains_loop_break(&fr.finish)
                 || exits_by_return(expr)
         }
-        TypedExprKind::ForEach { source, .. } => {
-            contains_loop_break(source) || exits_by_return(expr)
-        }
-        TypedExprKind::Lambda { .. } | TypedExprKind::RoutineGo(_) => false,
+        TypedExprKind::ForEach(fe) => contains_loop_break(&fe.source) || exits_by_return(expr),
+        TypedExprKind::Lambda(..) | TypedExprKind::RoutineGo(_) => false,
         _ => expr.children().into_iter().any(exits_while_let),
     }
 }
@@ -3117,11 +3110,11 @@ fn guard_has_call_or_wait(expr: &TypedExpr) -> bool {
         TypedExprKind::Call(..)
         | TypedExprKind::HostCall(..)
         | TypedExprKind::Method(..)
-        | TypedExprKind::TypeFunction { .. }
+        | TypedExprKind::TypeFunction(..)
         | TypedExprKind::SelectWait(_)
         | TypedExprKind::RoutineGo(_)
         | TypedExprKind::DynDispatch { .. } => true,
-        TypedExprKind::Lambda { .. } => false,
+        TypedExprKind::Lambda(..) => false,
         _ => expr.children().into_iter().any(guard_has_call_or_wait),
     }
 }
@@ -3131,8 +3124,8 @@ fn collect_mentioned_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
         TypedExprKind::Local(id) => {
             out.insert(*id);
         }
-        TypedExprKind::Lambda { captures, .. } => {
-            out.extend(captures.iter().map(|c| c.id));
+        TypedExprKind::Lambda(lam) => {
+            out.extend(lam.captures.iter().map(|c| c.id));
             return;
         }
         _ => {}
@@ -3199,14 +3192,10 @@ fn unchanged_while_let_candidate(
     if coverage_pat_has_active(&first_cov.pattern) {
         return None;
     }
-    let TypedExprKind::Match {
-        value: matched_value,
-        arms: typed_arms,
-        ..
-    } = &matched.kind
-    else {
+    let TypedExprKind::Match(m) = &matched.kind else {
         return None;
     };
+    let (matched_value, typed_arms) = (&m.value, &m.arms);
     let mut cursor = matched_value.as_ref();
     let (local_id, local_ty) = loop {
         match &cursor.kind {

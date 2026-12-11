@@ -31,12 +31,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             return self.callback_returns_closed(callee, arity + arguments.len());
         }
         let (body, parameters, captures) = match &expression.kind {
-            E::Lambda {
-                body,
-                parameters,
-                captures,
-                ..
-            } => (body.as_ref(), parameters.as_slice(), captures.as_slice()),
+            E::Lambda(lam) => (
+                lam.body.as_ref(),
+                lam.parameters.as_slice(),
+                lam.captures.as_slice(),
+            ),
             E::Function(crate::check::FunctionRef::User(id))
             | E::GenericFunction(id, _)
             | E::Closure(id, _) => {
@@ -2176,7 +2175,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         // function. A `let rec` name becomes an `E::Closure` only inside the bodies of its group,
         // at the name's span, which lies inside the span of its function.
         let lambda = match &argument.kind {
-            E::Lambda { .. } => true,
+            E::Lambda(..) => true,
             E::Closure(id, _) => {
                 let function = &self.module.functions[*id];
                 function.owned_captures || function.span == argument.span
@@ -2481,8 +2480,8 @@ impl<'a, 'run> Checker<'a, 'run> {
     #[inline(never)]
     pub(in crate::ownership) fn borrow_of_temporary(&self, expression: &TypedExpr) -> Diagnostic {
         let converted = match &expression.kind {
-            E::Match { value, arms, .. }
-                if arms.iter().any(|arm| {
+            E::Match(m)
+                if m.arms.iter().any(|arm| {
                     arm.alternatives.iter().any(|alternative| {
                         alternative.bindings.iter().any(|(binding, _)| {
                             binding.provenance == crate::syntax::Provenance::Generated
@@ -2491,7 +2490,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     })
                 }) =>
             {
-                Some(value)
+                Some(&m.value)
             }
             E::Construct {
                 union_id,
@@ -5048,9 +5047,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 else_branch,
                 ..
             } => self.points_at(then_branch) && self.points_at(else_branch),
-            E::Match { arms, .. } => {
-                !arms.is_empty() && arms.iter().all(|arm| self.points_at(&arm.body))
-            }
+            E::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|arm| self.points_at(&arm.body)),
             E::Block { bindings, result } if bindings.is_empty() => self.points_at(result),
             E::Call(callee, arguments)
                 if arguments.len() == 1
@@ -7282,7 +7279,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let approved_callback = std::mem::take(&mut self.approved_exclusive_callback);
         let piped_call = std::mem::take(&mut self.piped_call_arg);
         let value = match &expression.kind {
-            E::While { .. } | E::ForRange { .. } | E::ForEach { .. } | E::Match { .. } => {
+            E::While { .. } | E::ForRange(..) | E::ForEach(..) | E::Match(..) => {
                 self.reserving_borrow = false;
                 self.eval_control(expression, live)
             }
@@ -7295,10 +7292,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.call_has_piped = piped_call;
                 self.eval_call(expression, live)
             }
-            E::Lambda { captures, .. } => {
+            E::Lambda(lam) => {
                 self.reserving_borrow = false;
                 if !approved_callback
-                    && let Some(cap) = captures
+                    && let Some(cap) = lam
+                        .captures
                         .iter()
                         .find(|c| matches!(c.ty, Type::Reference(_, true)))
                 {
@@ -7616,7 +7614,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.value_runs_drop_code(Some(then_branch), &then_branch.ty, depth + 1)
                     || self.value_runs_drop_code(Some(else_branch), &else_branch.ty, depth + 1)
             }
-            E::Match { arms, .. } => arms
+            E::Match(m) => m
+                .arms
                 .iter()
                 .any(|arm| self.value_runs_drop_code(Some(&arm.body), &arm.body.ty, depth + 1)),
             E::Block { result, .. } => {
@@ -8021,7 +8020,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Function(crate::check::FunctionRef::Builtin(instance)) => {
                 EventTarget::Builtin(instance.builtin)
             }
-            E::Method(class, method, _) => EventTarget::Method(*class, *method),
+            E::Method(m) => EventTarget::Method(m.0, m.1),
             _ => return,
         };
         for event in events.iter_mut().skip(mark) {
@@ -10358,16 +10357,11 @@ impl<'a, 'run> Checker<'a, 'run> {
         expression: &TypedExpr,
         live: &BTreeSet<usize>,
     ) -> Result<Value, Diagnostic> {
-        let E::Lambda {
-            parameters,
-            captures,
-            body,
-            recursive,
-            ..
-        } = &expression.kind
-        else {
+        let E::Lambda(lam) = &expression.kind else {
             unreachable!("eval dispatches lambdas here")
         };
+        let (parameters, captures, body, recursive) =
+            (&lam.parameters, &lam.captures, &lam.body, &lam.recursive);
         let mut during = live.clone();
         uses(expression, &mut during);
         let mut result = Value {
@@ -10414,14 +10408,10 @@ impl<'a, 'run> Checker<'a, 'run> {
         during: &BTreeSet<usize>,
         result: &mut Value,
     ) -> Result<(), Diagnostic> {
-        let E::Lambda {
-            captures,
-            recursive,
-            ..
-        } = &expression.kind
-        else {
+        let E::Lambda(lam) = &expression.kind else {
             unreachable!("eval dispatches lambdas here")
         };
+        let (captures, recursive) = (&lam.captures, &lam.recursive);
         let types = self.module.types();
         let span_key = (
             expression.span.source,
@@ -10600,7 +10590,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     expression.span,
                 ));
             }
-            E::Function(_) | E::GenericFunction(..) | E::Method(..) | E::TypeFunction { .. } => {
+            E::Function(_) | E::GenericFunction(..) | E::Method(..) | E::TypeFunction(..) => {
                 result.closed_result = std::array::from_fn(|index| {
                     self.callback_returns_closed(expression, index + 1)
                 });
@@ -11796,10 +11786,10 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Local(_) | E::Dereference(_) | E::ReferenceOperand(_) | E::ListTail(..) => {
                 unreachable!("places handled above")
             }
-            E::While { .. } | E::ForRange { .. } | E::ForEach { .. } | E::Match { .. } => {
+            E::While { .. } | E::ForRange(..) | E::ForEach(..) | E::Match(..) => {
                 unreachable!("control expressions use their own evaluator")
             }
-            E::Block { .. } | E::Call(..) | E::Lambda { .. } => {
+            E::Block { .. } | E::Call(..) | E::Lambda(..) => {
                 unreachable!("composed expressions use their own evaluator")
             }
         }

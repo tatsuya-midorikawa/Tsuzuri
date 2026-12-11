@@ -1083,10 +1083,13 @@ fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Option<String
         TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
             Some(instance.builtin.name().to_owned())
         }
-        TypedExprKind::Method(class, method, _) => Some(ids::item_id(
-            &builder.class_id(*class),
-            builder.input.classes.method_name(*class, *method),
-        )),
+        TypedExprKind::Method(m) => {
+            let (class, method, _) = m.as_ref();
+            Some(ids::item_id(
+                &builder.class_id(*class),
+                builder.input.classes.method_name(*class, *method),
+            ))
+        }
         _ => None,
     }
 }
@@ -1461,9 +1464,9 @@ fn self_calls(
                 stack.push((result, tail));
                 continue;
             }
-            TypedExprKind::Match { value, arms, .. } => {
-                stack.push((value, false));
-                for arm in arms {
+            TypedExprKind::Match(m) => {
+                stack.push((&m.value, false));
+                for arm in &m.arms {
                     for alternative in &arm.alternatives {
                         stack.extend(
                             alternative

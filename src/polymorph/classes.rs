@@ -5445,7 +5445,7 @@ impl Classes {
         expression: &'a TypedExpr,
     ) -> Option<(usize, usize, &'a Type)> {
         Some(match &expression.kind {
-            TypedExprKind::Method(class, method, ty) => (*class, *method, ty),
+            TypedExprKind::Method(m) => (m.0, m.1, &m.2),
             TypedExprKind::Function(FunctionRef::Builtin(instance))
                 if instance.builtin == Builtin::ToString =>
             {

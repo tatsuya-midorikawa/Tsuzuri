@@ -408,19 +408,18 @@ impl<'a> Walk<'a, '_> {
 
     /// Enters interval and general range bounds for a `ForRange` loop counter (PR33).
     fn enter_for_range(&mut self, expression: &TypedExpr) {
-        let TypedExprKind::ForRange {
-            local,
-            start,
-            step,
-            finish,
-            descending,
-            exclusive,
-            start_open,
-            ..
-        } = &expression.kind
-        else {
+        let TypedExprKind::ForRange(fr) = &expression.kind else {
             return;
         };
+        let (local, start, step, finish, descending, exclusive, start_open) = (
+            &fr.local,
+            &fr.start,
+            &fr.step,
+            &fr.finish,
+            &fr.descending,
+            &fr.exclusive,
+            &fr.start_open,
+        );
         self.facts
             .enter_counter(self.module, local, start, step, finish, *descending);
         if local.ty != Type::I64 || !self.facts.fixed.contains(&local.id) {
@@ -498,10 +497,10 @@ impl<'a> Walk<'a, '_> {
             }
             // An arm begins where the tests and guards of the arms before it left the windows; its
             // body does not reach the next arm (PR15).
-            TypedExprKind::Match { value, arms, .. } => {
+            TypedExprKind::Match(m) => {
                 stack.push(Step::Join);
-                for (index, arm) in arms.iter().enumerate().rev() {
-                    if index + 1 < arms.len() {
+                for (index, arm) in m.arms.iter().enumerate().rev() {
+                    if index + 1 < m.arms.len() {
                         stack.push(Step::Next);
                     }
                     stack.push(Step::Visit(&arm.body));
@@ -519,7 +518,7 @@ impl<'a> Walk<'a, '_> {
                     }
                 }
                 stack.push(Step::Fork);
-                stack.push(Step::Visit(value));
+                stack.push(Step::Visit(&m.value));
             }
             TypedExprKind::Block { bindings, result } => {
                 stack.push(Step::Close);
@@ -530,21 +529,15 @@ impl<'a> Walk<'a, '_> {
                 }
                 stack.push(Step::Open);
             }
-            TypedExprKind::ForRange {
-                start,
-                step,
-                finish,
-                body,
-                ..
-            } => {
+            TypedExprKind::ForRange(fr) => {
                 stack.push(Step::Close);
-                stack.push(Step::Visit(body));
+                stack.push(Step::Visit(&fr.body));
                 stack.push(Step::Loop);
                 stack.push(Step::Counter(expression));
                 stack.push(Step::Open);
-                stack.push(Step::Visit(finish));
-                stack.push(Step::Visit(step));
-                stack.push(Step::Visit(start));
+                stack.push(Step::Visit(&fr.finish));
+                stack.push(Step::Visit(&fr.step));
+                stack.push(Step::Visit(&fr.start));
             }
             // The body runs where the condition held, which it evaluates again before each turn
             // (F19).
@@ -555,10 +548,10 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Visit(condition));
                 stack.push(Step::Loop);
             }
-            TypedExprKind::ForEach { source, body, .. } => {
-                stack.push(Step::Visit(body));
+            TypedExprKind::ForEach(fe) => {
+                stack.push(Step::Visit(&fe.body));
                 stack.push(Step::Loop);
-                stack.push(Step::Visit(source));
+                stack.push(Step::Visit(&fe.source));
             }
             // The emitter computes the value before the place, whose index can read the local
             // that the value assigns (PR15).
@@ -594,7 +587,7 @@ impl<'a> Walk<'a, '_> {
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
             // A lambda's body is a function of its own, with facts of its own.
-            TypedExprKind::Lambda { .. } => {}
+            TypedExprKind::Lambda(..) => {}
             _ => stack.extend(expression.children().into_iter().rev().map(Step::Visit)),
         }
     }

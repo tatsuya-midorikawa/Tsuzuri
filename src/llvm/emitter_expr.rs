@@ -5,7 +5,7 @@ fn body_has_early_return(body: &TypedExpr) -> bool {
     while let Some(expr) = stack.pop() {
         match &expr.kind {
             TypedExprKind::Return(_) => return true,
-            TypedExprKind::Lambda { .. } => continue,
+            TypedExprKind::Lambda(..) => continue,
             _ => {
                 let _ = expr.try_for_each_child(&mut |child| {
                     stack.push(child);
@@ -588,7 +588,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 Assign(..) | Block { .. } => all(false, expression.children(), module, inlined),
                 // The children include what the patterns evaluate: an active recognizer is a call.
-                Match { value, .. } if value.ty.is_integer() => {
+                Match(m) if m.value.ty.is_integer() => {
                     all(true, expression.children(), module, inlined)
                 }
                 Call(function, arguments) if !inlined => {
@@ -1376,8 +1376,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn emit_tail(&mut self, expression: &TypedExpr) {
         match &expression.kind {
-            TypedExprKind::Match { local, value, arms } => {
-                self.match_expression(local, value, arms, &expression.ty, true, None);
+            TypedExprKind::Match(m) => {
+                self.match_expression(&m.local, &m.value, &m.arms, &expression.ty, true, None);
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
@@ -1771,13 +1771,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Int(value) => value.to_string(),
             TypedExprKind::GenericFunction(..)
             | TypedExprKind::Method(..)
-            | TypedExprKind::TypeFunction { .. }
+            | TypedExprKind::TypeFunction(..)
             | TypedExprKind::GenericInteger(..)
             | TypedExprKind::GenericFloat(_)
             | TypedExprKind::ConstParam(_)
             | TypedExprKind::Error
             | TypedExprKind::BorrowOperand(_)
-            | TypedExprKind::Lambda { .. }
+            | TypedExprKind::Lambda(..)
             | TypedExprKind::CaseConstructor { .. } => {
                 unreachable!("polymorphism is resolved before LLVM")
             }
@@ -1834,39 +1834,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.while_loop(condition, body);
                 "0".into()
             }
-            TypedExprKind::ForRange {
-                local,
-                start,
-                step,
-                finish,
-                body,
-                descending,
-                exclusive,
-                start_open,
-            } => {
+            TypedExprKind::ForRange(fr) => {
                 self.range_loop(
-                    local,
-                    start,
-                    step,
-                    finish,
-                    body,
-                    *descending,
-                    *exclusive,
-                    *start_open,
+                    &fr.local,
+                    &fr.start,
+                    &fr.step,
+                    &fr.finish,
+                    &fr.body,
+                    fr.descending,
+                    fr.exclusive,
+                    fr.start_open,
                 );
                 "0".into()
             }
-            TypedExprKind::ForEach {
-                local,
-                source,
-                body,
-                ..
-            } => {
-                self.for_each(local, source, body);
+            TypedExprKind::ForEach(fe) => {
+                self.for_each(&fe.local, &fe.source, &fe.body);
                 "0".into()
             }
-            TypedExprKind::Match { local, value, arms } => {
-                self.match_expression(local, value, arms, &expression.ty, false, None)
+            TypedExprKind::Match(m) => {
+                self.match_expression(&m.local, &m.value, &m.arms, &expression.ty, false, None)
             }
             TypedExprKind::String(text) => {
                 let (name, word) = self.string_literal(text);
@@ -3227,15 +3213,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         loop {
             match &expr.kind {
                 TypedExprKind::Block { bindings, result } if bindings.is_empty() => expr = result,
-                TypedExprKind::Match { value, arms, .. }
-                    if matches!(value.kind, TypedExprKind::Local(_) | TypedExprKind::Unit)
-                        && arms.len() == 1
-                        && arms[0].guard.is_none()
-                        && arms[0].alternatives.len() == 1
-                        && arms[0].alternatives[0].steps.is_empty()
-                        && arms[0].alternatives[0].bindings.is_empty() =>
+                TypedExprKind::Match(m)
+                    if matches!(m.value.kind, TypedExprKind::Local(_) | TypedExprKind::Unit)
+                        && m.arms.len() == 1
+                        && m.arms[0].guard.is_none()
+                        && m.arms[0].alternatives.len() == 1
+                        && m.arms[0].alternatives[0].steps.is_empty()
+                        && m.arms[0].alternatives[0].bindings.is_empty() =>
                 {
-                    expr = &arms[0].body;
+                    expr = &m.arms[0].body;
                 }
                 _ => return expr,
             }

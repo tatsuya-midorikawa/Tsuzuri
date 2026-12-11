@@ -79,9 +79,9 @@ fn purity_obligations(module: &CheckedModule) -> Result<Vec<BTreeSet<String>>, D
             if expression.ty.function_purity() == Some(true) {
                 seeds.extend(polymorph::variables(&expression.ty));
                 match &expression.kind {
-                    TypedExprKind::Lambda { captures, .. } => {
+                    TypedExprKind::Lambda(lam) => {
                         seeds.extend(
-                            captures
+                            lam.captures
                                 .iter()
                                 .flat_map(|capture| polymorph::variables(&capture.ty)),
                         );
@@ -90,9 +90,11 @@ fn purity_obligations(module: &CheckedModule) -> Result<Vec<BTreeSet<String>>, D
                     TypedExprKind::GenericFunction(_, arguments) => {
                         seeds.extend(arguments.iter().flat_map(polymorph::variables))
                     }
-                    TypedExprKind::Method(_, _, receiver)
-                    | TypedExprKind::TypeFunction { receiver, .. } => {
-                        seeds.extend(polymorph::variables(receiver));
+                    TypedExprKind::Method(m) => {
+                        seeds.extend(polymorph::variables(&m.2));
+                    }
+                    TypedExprKind::TypeFunction(tf) => {
+                        seeds.extend(polymorph::variables(&tf.receiver));
                     }
                     _ => {}
                 }

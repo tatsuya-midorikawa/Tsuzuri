@@ -21,10 +21,7 @@ pub(super) fn has_open_targets(
     while let Some(expr) = stack.pop() {
         if matches!(
             &expr.kind,
-            TypedExprKind::TypeFunction {
-                receiver: Type::Variable(_),
-                ..
-            }
+            TypedExprKind::TypeFunction(tf) if matches!(tf.receiver, Type::Variable(_))
         ) || classes.has_open_recursion_target(expr, types)
         {
             return true;
@@ -59,12 +56,8 @@ fn collect_references(
     {
         result.insert(id);
     }
-    if let TypedExprKind::TypeFunction {
-        receiver,
-        name,
-        module,
-    } = &expression.kind
-    {
+    if let TypedExprKind::TypeFunction(tf) = &expression.kind {
+        let (receiver, name, module) = (&tf.receiver, &tf.name, &tf.module);
         if matches!(receiver, Type::Variable(_)) {
             result.extend(
                 names

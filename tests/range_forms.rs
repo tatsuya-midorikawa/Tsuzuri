@@ -166,8 +166,8 @@ fn half_open_for_is_a_new_typed_loop() {
     let mut found = Vec::new();
     let mut stack = vec![&run.body];
     while let Some(expression) = stack.pop() {
-        if let tsuzuri::check::TypedExprKind::ForRange { exclusive, .. } = &expression.kind {
-            found.push(*exclusive);
+        if let tsuzuri::check::TypedExprKind::ForRange(fr) = &expression.kind {
+            found.push(fr.exclusive);
         }
         stack.extend(expression.children());
     }

@@ -841,7 +841,7 @@ fn assigned_locals(expression: &TypedExpr) -> BTreeSet<usize> {
     let mut work = vec![expression];
     while let Some(expression) = work.pop() {
         match &expression.kind {
-            TypedExprKind::Lambda { .. } => continue,
+            TypedExprKind::Lambda(..) => continue,
             TypedExprKind::Assign(target, _) => {
                 if let TypedExprKind::Local(id) = target.kind {
                     assigned.insert(id);
@@ -1096,32 +1096,31 @@ impl Scan {
                     }
                 }
             }
-            TypedExprKind::ForRange {
-                local,
-                start,
-                step,
-                finish,
-                descending,
-                exclusive,
-                ..
-            } => {
-                self.declare_local(local);
-                let kind = if *exclusive {
-                    half_open_loop_kind(module, local, start, step, finish)
+            TypedExprKind::ForRange(fr) => {
+                self.declare_local(&fr.local);
+                let kind = if fr.exclusive {
+                    half_open_loop_kind(module, &fr.local, &fr.start, &fr.step, &fr.finish)
                 } else {
-                    loop_kind(module, local, start, step, finish, *descending)
+                    loop_kind(
+                        module,
+                        &fr.local,
+                        &fr.start,
+                        &fr.step,
+                        &fr.finish,
+                        fr.descending,
+                    )
                 };
                 if let Some(kind) = kind {
-                    self.loops.push((local.id, kind));
+                    self.loops.push((fr.local.id, kind));
                 }
             }
-            TypedExprKind::ForEach { owner, local, .. } => {
-                self.declare_local(owner);
-                self.declare_local(local);
+            TypedExprKind::ForEach(fe) => {
+                self.declare_local(&fe.owner);
+                self.declare_local(&fe.local);
             }
-            TypedExprKind::Match { local, arms, .. } => {
-                self.declare_local(local);
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+            TypedExprKind::Match(m) => {
+                self.declare_local(&m.local);
+                for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                     for (binding, _) in &alternative.bindings {
                         self.declare_local(binding);
                     }
@@ -2360,20 +2359,19 @@ mod tests {
                 }
                 flag_walk(module, facts, result, flags);
             }
-            TypedExprKind::ForRange {
-                local,
-                start,
-                step,
-                finish,
-                body,
-                descending,
-                ..
-            } => {
-                for part in [start, step, finish] {
+            TypedExprKind::ForRange(fr) => {
+                for part in [&fr.start, &fr.step, &fr.finish] {
                     flag_walk(module, facts, part, flags);
                 }
-                facts.enter_counter(module, local, start, step, finish, *descending);
-                flag_walk(module, facts, body, flags);
+                facts.enter_counter(
+                    module,
+                    &fr.local,
+                    &fr.start,
+                    &fr.step,
+                    &fr.finish,
+                    fr.descending,
+                );
+                flag_walk(module, facts, &fr.body, flags);
             }
             TypedExprKind::If {
                 condition,

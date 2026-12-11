@@ -6803,9 +6803,10 @@ pub(crate) fn codegen_identity(ty: &Type) -> Type {
     fn erase(ty: &mut Type) {
         match ty {
             Type::Function(parameters, result) => {
-                parameters.conventions = Box::default();
-                parameters.types.iter_mut().for_each(erase);
-                erase(result);
+                let params = std::sync::Arc::make_mut(parameters);
+                params.conventions = Box::default();
+                params.types.iter_mut().for_each(erase);
+                erase(std::sync::Arc::make_mut(result));
             }
             Type::Record(_, arguments) | Type::Union(_, arguments) => {
                 arguments.iter_mut().for_each(erase)
@@ -7852,22 +7853,14 @@ fn visit_expr_types(expression: &TypedExpr, visit: &mut impl FnMut(&Type)) {
         TypedExprKind::Block { bindings, .. } => {
             bindings.iter().for_each(|(binding, _)| visit(&binding.ty))
         }
-        TypedExprKind::ForRange { local: bound, .. } => visit(&bound.ty),
-        TypedExprKind::ForEach {
-            owner,
-            local: bound,
-            ..
-        } => {
-            visit(&owner.ty);
-            visit(&bound.ty);
+        TypedExprKind::ForRange(fr) => visit(&fr.local.ty),
+        TypedExprKind::ForEach(fe) => {
+            visit(&fe.owner.ty);
+            visit(&fe.local.ty);
         }
-        TypedExprKind::Match {
-            local: subject,
-            arms,
-            ..
-        } => {
-            visit(&subject.ty);
-            for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+        TypedExprKind::Match(m) => {
+            visit(&m.local.ty);
+            for alternative in m.arms.iter().flat_map(|arm| &arm.alternatives) {
                 for step in &alternative.steps {
                     if let crate::check::PatternStep::Bind(bound, _) = step {
                         visit(&bound.ty);
@@ -7879,13 +7872,10 @@ fn visit_expr_types(expression: &TypedExpr, visit: &mut impl FnMut(&Type)) {
                     .for_each(|(binding, _)| visit(&binding.ty));
             }
         }
-        TypedExprKind::Lambda {
-            parameters,
-            captures,
-            ..
-        } => parameters
+        TypedExprKind::Lambda(lam) => lam
+            .parameters
             .iter()
-            .chain(captures)
+            .chain(&lam.captures)
             .for_each(|local| visit(&local.ty)),
         // An arm's item has a slot, also when its type is only in a borrowed channel (TZ04).
         TypedExprKind::SelectWait(wait) => wait.arms.iter().for_each(|arm| visit(&arm.item)),

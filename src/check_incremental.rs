@@ -496,6 +496,7 @@ fn fill_capture_from_snapshot(
             &snap.name_uses,
             &snap.names,
             types,
+            None,
         ),
     };
     let mut temp_mod = CheckedModule {

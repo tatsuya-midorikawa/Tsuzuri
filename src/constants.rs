@@ -496,9 +496,9 @@ pub(super) fn fold_saving(
         let mut stack = vec![&functions[id].body];
         while let Some(node) = stack.pop() {
             match &node.kind {
-                TypedExprKind::Lambda { body, .. } => {
+                TypedExprKind::Lambda(lam) => {
                     has_lambda = true;
-                    rules::validate_expr(body, functions, constants, const_functions, types)?;
+                    rules::validate_expr(&lam.body, functions, constants, const_functions, types)?;
                 }
                 TypedExprKind::Function(FunctionRef::User(callee)) => {
                     if !constants.contains(callee)
@@ -948,12 +948,14 @@ impl Checker<'_> {
             // runs its first stage before the second argument is evaluated), so the call applies them at once
             // only when that implementation names every argument. While the instance is unknown (an open type,
             // a type parameter of a generic body, a builtin instance) the rule of other callees applies.
-            TypedExprKind::Method(class, method, ty) => self
-                .classes
-                .resolved_method(*class, *method, &self.inference.resolve(ty), &self.types)
-                .map_or(arguments.len() == 1, |(function, _)| {
-                    self.signatures[function].signature.parameters.len() == arguments.len()
-                }),
+            TypedExprKind::Method(m) => {
+                let (class, method, ty) = m.as_ref();
+                self.classes
+                    .resolved_method(*class, *method, &self.inference.resolve(ty), &self.types)
+                    .map_or(arguments.len() == 1, |(function, _)| {
+                        self.signatures[function].signature.parameters.len() == arguments.len()
+                    })
+            }
             _ => arguments.len() == 1,
         };
         let region_sources = match &callee.kind {
