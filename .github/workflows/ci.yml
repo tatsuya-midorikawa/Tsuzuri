@@ -247,6 +247,12 @@ jobs:
           node tests/simd.mjs target/debug/tsuzuri
           node tests/wasm_simd.mjs target/debug/tsuzuri
           TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri bytes bytes_search bytes_ascii byte_writer array_bytes vec_extend_words string_library text_class regex regex_text json cbor
+      # E08, E24, E27, M15, M17, G96: POSIX File, Dir, Path, Env, Time, Random, Process.run, zero-allocation
+      # File.read_into / write_slice / BufIo (--allocator counting), WASI preview1 (--wasm-host wasi), and ASan+UBSan
+      # allocation tracking.
+      - name: OS API and WASI preview1 (E08, E24, E27, G96)
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        run: node tests/os.mjs target/debug/tsuzuri
       - name: WebAssembly memory64 / wasm64 (G74, G76)
         if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
         run: |
