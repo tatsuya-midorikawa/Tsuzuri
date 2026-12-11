@@ -3292,7 +3292,7 @@ static void g92_test_submit_rollback(int inject_errno) {
 }
 
 static tzr_io_uring_cqe g92_cancel_and_drain(uint64_t key) {
-    tzr_uring_cancel_key(key);
+    assert(tzr_uring_cancel_key(key) == 0);
     int saw_ignore = 0;
     int saw_target = 0;
     tzr_io_uring_cqe target = {0};
@@ -3401,6 +3401,10 @@ int main(void) {
     g92_test_submit_rollback(EBUSY);
     g92_test_submit_rollback(EAGAIN);
     g92_test_ecanceled_waiter();
+    if (tzr_uring.wake_fd >= 0) {
+        close(tzr_uring.wake_fd);
+        tzr_uring.wake_fd = -1;
+    }
     munmap(tzr_uring.sqes, tzr_uring.sqes_sz);
     munmap(tzr_uring.ring_ptr, tzr_uring.ring_sz);
     close(tzr_uring.ring_fd);
@@ -3417,6 +3421,552 @@ int main(void) { return 0; }
         execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", uringHarness, "-o", exe]);
         const result = execute(exe, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
         assert.match(result.stdout, /g92 uring runtime (passed|skipped)/);
+      }
+    }
+
+    // G87: Linux io_uring cross-thread multishot POLL_ADD cancellation race regression, plus
+    // close-path/re-arm ASYNC_CANCEL failure retry, blocked-poller wakeup, and wake re-arm tests.
+    assert.ok(tzrText.includes("sqe.opcode = TZR_IORING_OP_ASYNC_CANCEL;"), "G87: tzr_uring_cancel_key must use IORING_OP_ASYNC_CANCEL");
+    const uringGeteventsTarget = "(void)syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 1u,\n                          TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);";
+    assert.equal(tzrText.split(uringGeteventsTarget).length - 1, 1, "tzr_uring_poll GETEVENTS target");
+    if (process.platform === "linux") {
+      const g87Tzr = join(root, "tzroutine-g87.c");
+      writeFileSync(
+        g87Tzr,
+        tzrText
+          .replace(uringEnterTarget, "entered = tz_g87_uring_enter(tzr_uring.ring_fd, to_submit, 0u, 0u);")
+          .replace(uringGeteventsTarget, "tz_g87_uring_getevents(tzr_uring.ring_fd);"),
+      );
+      const g87Harness = join(root, "uring-g87-harness.c");
+      writeFileSync(g87Harness, `#define _GNU_SOURCE
+#include <stdint.h>
+#if defined(__linux__)
+static long tz_g87_uring_enter(int fd, uint32_t to_submit, uint32_t min_complete, uint32_t flags);
+static void tz_g87_uring_getevents(int fd);
+#endif
+#include "tzroutine-g87.c"
+
+#undef NDEBUG
+#include <arpa/inet.h>
+#include <assert.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+
+#if defined(__linux__)
+#define G87_ROUNDS 200
+
+static _Atomic int tz_g87_fail_errno = 0;
+static _Atomic int tz_g87_fail_count = 0;
+static _Atomic int tz_g87_fail_after = 0;
+static _Atomic int tz_g87_at_getevents = 0;
+
+static long tz_g87_uring_enter(int fd, uint32_t to_submit, uint32_t min_complete, uint32_t flags) {
+    int count = atomic_load_explicit(&tz_g87_fail_count, memory_order_acquire);
+    if (count > 0) {
+        int skip = atomic_load_explicit(&tz_g87_fail_after, memory_order_acquire);
+        if (skip > 0) {
+            atomic_fetch_sub_explicit(&tz_g87_fail_after, 1, memory_order_acq_rel);
+        } else {
+            atomic_fetch_sub_explicit(&tz_g87_fail_count, 1, memory_order_acq_rel);
+            errno = atomic_load_explicit(&tz_g87_fail_errno, memory_order_acquire);
+            return -1;
+        }
+    }
+    return syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, (void *)NULL, (size_t)0);
+}
+
+static void tz_g87_uring_getevents(int fd) {
+    atomic_store_explicit(&tz_g87_at_getevents, 1, memory_order_release);
+    (void)syscall(__NR_io_uring_enter, fd, 0u, 1u, TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+}
+
+static void g87_inject_failures(int err, int count, int after) {
+    atomic_store_explicit(&tz_g87_fail_errno, err, memory_order_release);
+    atomic_store_explicit(&tz_g87_fail_after, after, memory_order_release);
+    atomic_store_explicit(&tz_g87_fail_count, count, memory_order_release);
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int server_fd;
+    int64_t handle;
+    int phase; /* 0 = idle, 1 = arm requested, 2 = armed, 3 = stop */
+} g87_armer_state;
+
+static void *g87_armer_thread(void *opaque) {
+    g87_armer_state *st = opaque;
+    pthread_mutex_lock(&st->mu);
+    for (;;) {
+        while (st->phase == 0 || st->phase == 2) {
+            pthread_cond_wait(&st->cv, &st->mu);
+        }
+        if (st->phase == 3) break;
+        int fd = st->server_fd;
+        int64_t handle = st->handle;
+        pthread_mutex_unlock(&st->mu);
+
+        tzr_pd *pd = tzr_pd_of((intptr_t)fd, 1);
+        assert(pd != NULL);
+        tzr_lock_acquire(&pd->lock);
+        assert(tzr_uring_arm(pd, (intptr_t)fd, 0, handle) == 0);
+        tzr_lock_release(&pd->lock);
+
+        pthread_mutex_lock(&st->mu);
+        st->phase = 2;
+        pthread_cond_signal(&st->cv);
+    }
+    pthread_mutex_unlock(&st->mu);
+    return NULL;
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int server_fd;
+    int drain_first;
+    int phase; /* 0 = idle, 1 = close requested, 2 = closed, 3 = stop */
+} g87_closer_state;
+
+static void *g87_closer_thread(void *opaque) {
+    g87_closer_state *st = opaque;
+    pthread_mutex_lock(&st->mu);
+    for (;;) {
+        while (st->phase == 0 || st->phase == 2) {
+            pthread_cond_wait(&st->cv, &st->mu);
+        }
+        if (st->phase == 3) break;
+        int fd = st->server_fd;
+        int drain_first = st->drain_first;
+        pthread_mutex_unlock(&st->mu);
+
+        if (drain_first) {
+            char buf[16];
+            (void)recv(fd, buf, sizeof buf, 0);
+        }
+        tzr_netpoll_close((intptr_t)fd);
+        assert(close(fd) == 0);
+
+        pthread_mutex_lock(&st->mu);
+        st->phase = 2;
+        pthread_cond_signal(&st->cv);
+    }
+    pthread_mutex_unlock(&st->mu);
+    return NULL;
+}
+
+static void g87_test_cancel_failure_retry(int listener, const struct sockaddr_in *addr, socklen_t alen,
+                                          g87_armer_state *armer) {
+    int one = 1;
+    /* 1. Close-path EBUSY on ASYNC_CANCEL: key must be preserved in cancel_retry, SQE rolled back,
+     * and the next tzr_uring_poll(0) must flush the cancel so close(fd) releases struct file and
+     * delivers TCP FIN to the peer. */
+    int client_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(client_fd >= 0);
+    assert(setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+    assert(connect(client_fd, (const struct sockaddr *)addr, alen) == 0);
+    int server_fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    assert(server_fd >= 0);
+    assert(setsockopt(server_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+
+    pthread_mutex_lock(&armer->mu);
+    armer->server_fd = server_fd;
+    armer->handle = 9001;
+    armer->phase = 1;
+    pthread_cond_signal(&armer->cv);
+    while (armer->phase != 2) pthread_cond_wait(&armer->cv, &armer->mu);
+    pthread_mutex_unlock(&armer->mu);
+
+    g87_inject_failures(EBUSY, 1, 0);
+    tzr_netpoll_close((intptr_t)server_fd);
+    assert(close(server_fd) == 0);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 1u);
+    assert(atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire)
+           == atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire));
+
+    tzr_g_list ready = {0};
+    tzr_uring_poll(0, &ready);
+    assert(ready.head == NULL);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u);
+
+    struct pollfd pfd = {.fd = client_fd, .events = POLLIN, .revents = 0};
+    int pr;
+    do {
+        pr = poll(&pfd, 1, 2000);
+    } while (pr < 0 && errno == EINTR);
+    assert(pr == 1);
+    char tmp[16];
+    ssize_t n;
+    do {
+        n = recv(client_fd, tmp, sizeof tmp, 0);
+    } while (n < 0 && errno == EINTR);
+    assert(n == 0);
+    assert(close(client_fd) == 0);
+
+    /* 2. Re-arm EAGAIN on ASYNC_CANCEL: old key is queued and flushed on the subsequent submit. */
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    assert(efd >= 0);
+    tzr_pd *pd = tzr_pd_of((intptr_t)efd, 1);
+    assert(pd != NULL);
+    tzr_lock_acquire(&pd->lock);
+    assert(tzr_uring_arm(pd, (intptr_t)efd, 0, 9100) == 0);
+    g87_inject_failures(EAGAIN, 1, 0);
+    assert(tzr_uring_arm(pd, (intptr_t)efd, 0, 9101) == 0);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u);
+    assert((pd->registered & 1u) != 0u);
+    assert(pd->registered_handle == 9101);
+    tzr_lock_release(&pd->lock);
+
+    tzr_netpoll_close((intptr_t)efd);
+    assert(close(efd) == 0);
+    while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+        tzr_g_list drained = {0};
+        tzr_uring_poll(0, &drained);
+        assert(drained.head == NULL);
+    }
+
+    /* 3. Consecutive submission failures: blocking tzr_uring_poll(-1) must yield and return
+     * rather than entering an indefinite GETEVENTS wait while cancel_retry_len > 0, then flush
+     * on the next retry and deliver TCP FIN. */
+    int client_fd2 = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(client_fd2 >= 0);
+    assert(setsockopt(client_fd2, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+    assert(connect(client_fd2, (const struct sockaddr *)addr, alen) == 0);
+    int server_fd2 = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    assert(server_fd2 >= 0);
+    assert(setsockopt(server_fd2, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+
+    pthread_mutex_lock(&armer->mu);
+    armer->server_fd = server_fd2;
+    armer->handle = 9002;
+    armer->phase = 1;
+    pthread_cond_signal(&armer->cv);
+    while (armer->phase != 2) pthread_cond_wait(&armer->cv, &armer->mu);
+    pthread_mutex_unlock(&armer->mu);
+
+    /* Drain any prior wake_fd CQE before injecting 2 consecutive failures. */
+    while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+        tzr_g_list drained = {0};
+        tzr_uring_poll(0, &drained);
+        assert(drained.head == NULL);
+    }
+    g87_inject_failures(EBUSY, 4, 0);
+    tzr_netpoll_close((intptr_t)server_fd2);
+    assert(close(server_fd2) == 0);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 1u);
+    /* Consecutive EBUSY failures exhaust wake CQE and still force blocking poll to yield/return
+     * without entering an indefinite GETEVENTS wait, then flush once failures clear. */
+    int polls = 0;
+    while (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) > 0u) {
+        tzr_g_list ready2 = {0};
+        tzr_uring_poll(-1, &ready2);
+        assert(ready2.head == NULL);
+        assert(++polls < 16);
+    }
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u);
+    struct pollfd pfd2 = {.fd = client_fd2, .events = POLLIN, .revents = 0};
+    do {
+        pr = poll(&pfd2, 1, 2000);
+    } while (pr < 0 && errno == EINTR);
+    assert(pr == 1);
+    do {
+        n = recv(client_fd2, tmp, sizeof tmp, 0);
+    } while (n < 0 && errno == EINTR);
+    assert(n == 0);
+    assert(close(client_fd2) == 0);
+    while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+        tzr_g_list drained = {0};
+        tzr_uring_poll(0, &drained);
+        assert(drained.head == NULL);
+    }
+}
+
+typedef struct {
+    _Atomic int done;
+} g87_poller_state;
+
+static void *g87_blocked_poller_thread(void *opaque) {
+    g87_poller_state *st = opaque;
+    tzr_g_list ready = {0};
+    tzr_uring_poll(-1, &ready);
+    assert(ready.head == NULL);
+    atomic_store_explicit(&st->done, 1, memory_order_release);
+    return NULL;
+}
+
+static void g87_test_blocked_poller_wakeup(int listener, const struct sockaddr_in *addr, socklen_t alen,
+                                           g87_armer_state *armer) {
+    int one = 1;
+    int client_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(client_fd >= 0);
+    assert(setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+    assert(connect(client_fd, (const struct sockaddr *)addr, alen) == 0);
+    int server_fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    assert(server_fd >= 0);
+    assert(setsockopt(server_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+
+    pthread_mutex_lock(&armer->mu);
+    armer->server_fd = server_fd;
+    armer->handle = 9003;
+    armer->phase = 1;
+    pthread_cond_signal(&armer->cv);
+    while (armer->phase != 2) pthread_cond_wait(&armer->cv, &armer->mu);
+    pthread_mutex_unlock(&armer->mu);
+
+    while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+        tzr_g_list drained = {0};
+        tzr_uring_poll(0, &drained);
+        assert(drained.head == NULL);
+    }
+
+    /* Synchronize at the GETEVENTS call site (after pre-wait flush/checks) to force the
+     * lost-wakeup interleaving deterministically without sleep timing. */
+    atomic_store_explicit(&tz_g87_at_getevents, 0, memory_order_release);
+    g87_poller_state pst = {.done = 0};
+    pthread_t poller_tid;
+    assert(pthread_create(&poller_tid, NULL, g87_blocked_poller_thread, &pst) == 0);
+    while (atomic_load_explicit(&tz_g87_at_getevents, memory_order_acquire) == 0) tzr_os_yield();
+
+    g87_inject_failures(EBUSY, 1, 0);
+    tzr_netpoll_close((intptr_t)server_fd);
+    assert(close(server_fd) == 0);
+
+    assert(pthread_join(poller_tid, NULL) == 0);
+    assert(atomic_load_explicit(&pst.done, memory_order_acquire) == 1);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u);
+
+    struct pollfd pfd = {.fd = client_fd, .events = POLLIN, .revents = 0};
+    int pr;
+    do {
+        pr = poll(&pfd, 1, 2000);
+    } while (pr < 0 && errno == EINTR);
+    assert(pr == 1);
+    char tmp[16];
+    ssize_t n;
+    do {
+        n = recv(client_fd, tmp, sizeof tmp, 0);
+    } while (n < 0 && errno == EINTR);
+    assert(n == 0);
+    assert(close(client_fd) == 0);
+    while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+        tzr_g_list drained = {0};
+        tzr_uring_poll(0, &drained);
+        assert(drained.head == NULL);
+    }
+}
+
+static void g87_test_wake_rearm_failure(void) {
+    /* Terminal wake CQE (!F_MORE) followed by failed re-arm must clear wake_armed, prevent
+     * indefinite blocking in GETEVENTS while unarmed, and re-arm cleanly once submissions recover. */
+    assert(atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 1);
+    assert(tzr_uring_cancel_key(TZR_URING_UD_WAKE) == 0);
+    int saw_cancel = 0;
+    int saw_wake_end = 0;
+    while (!saw_cancel || !saw_wake_end) {
+        uint32_t head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+        uint32_t tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        if (head == tail) {
+            long got;
+            do {
+                got = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 1u,
+                              TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+            } while (got < 0 && errno == EINTR);
+            assert(got >= 0);
+            tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        }
+        while (head != tail) {
+            tzr_io_uring_cqe cqe = tzr_uring.cqes[head & tzr_uring.cq_mask];
+            head++;
+            if (cqe.user_data == TZR_URING_UD_IGNORE) {
+                saw_cancel = 1;
+            } else if (cqe.user_data == TZR_URING_UD_WAKE
+                       && (cqe.flags & TZR_IORING_CQE_F_MORE) == 0u) {
+                saw_wake_end = 1;
+            }
+        }
+        atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
+    }
+    tzr_io_uring_cqe term_wake = {.user_data = TZR_URING_UD_WAKE, .res = (int32_t)POLLIN, .flags = 0u};
+    tzr_g_list ready = {0};
+    g87_inject_failures(EBUSY, 2, 0);
+    tzr_uring_handle_cqe(&term_wake, &ready);
+    assert(ready.head == NULL);
+    assert(atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 0);
+
+    /* Write wake_fd while unarmed; first poll hits 2nd EBUSY and must yield rather than block. */
+    tzr_uring_wake();
+    tzr_uring_poll(-1, &ready);
+    assert(ready.head == NULL);
+    assert(atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 0);
+
+    /* Next blocking poll retries re-arm, restores wake_armed == 1, and receives the pending wake. */
+    tzr_uring_poll(-1, &ready);
+    assert(ready.head == NULL);
+    assert(atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 1);
+}
+
+int main(void) {
+    if (tzr_uring_init() != 0) {
+        printf("g87 uring cancel race skipped\\n");
+        return 0;
+    }
+    tzr_linux_use_uring = 1;
+
+    int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(listener >= 0);
+    int one = 1;
+    assert(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, (socklen_t)sizeof one) == 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    assert(bind(listener, (const struct sockaddr *)&addr, (socklen_t)sizeof addr) == 0);
+    assert(listen(listener, 64) == 0);
+    socklen_t alen = (socklen_t)sizeof addr;
+    assert(getsockname(listener, (struct sockaddr *)&addr, &alen) == 0);
+
+    g87_armer_state armer = {
+        .mu = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .server_fd = -1,
+        .handle = 0,
+        .phase = 0,
+    };
+    g87_closer_state closer = {
+        .mu = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .server_fd = -1,
+        .drain_first = 0,
+        .phase = 0,
+    };
+    pthread_t armer_tid;
+    pthread_t closer_tid;
+    assert(pthread_create(&armer_tid, NULL, g87_armer_thread, &armer) == 0);
+    assert(pthread_create(&closer_tid, NULL, g87_closer_thread, &closer) == 0);
+
+    for (int r = 0; r < G87_ROUNDS; r++) {
+        int client_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        assert(client_fd >= 0);
+        assert(setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+        assert(connect(client_fd, (const struct sockaddr *)&addr, alen) == 0);
+        int server_fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        assert(server_fd >= 0);
+        assert(setsockopt(server_fd, IPPROTO_TCP, TCP_NODELAY, &one, (socklen_t)sizeof one) == 0);
+
+        pthread_mutex_lock(&armer.mu);
+        armer.server_fd = server_fd;
+        armer.handle = (int64_t)(r + 1);
+        armer.phase = 1;
+        pthread_cond_signal(&armer.cv);
+        while (armer.phase != 2) pthread_cond_wait(&armer.cv, &armer.mu);
+        pthread_mutex_unlock(&armer.mu);
+
+        int odd = r & 1;
+        pthread_mutex_lock(&closer.mu);
+        closer.server_fd = server_fd;
+        closer.drain_first = odd;
+        closer.phase = 1;
+        pthread_cond_signal(&closer.cv);
+        pthread_mutex_unlock(&closer.mu);
+
+        if (odd) {
+            const char msg[4] = {'P', 'I', 'N', 'G'};
+            ssize_t sent = send(client_fd, msg, sizeof msg, MSG_NOSIGNAL);
+            assert(sent == (ssize_t)sizeof msg || (sent < 0 && (errno == EPIPE || errno == ECONNRESET)));
+        }
+        int shut = shutdown(client_fd, SHUT_WR);
+        assert(shut == 0 || errno == ENOTCONN);
+
+        struct pollfd pfd;
+        pfd.fd = client_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr;
+        do {
+            pr = poll(&pfd, 1, 2000);
+        } while (pr < 0 && errno == EINTR);
+        assert(pr == 1);
+
+        char tmp[16];
+        ssize_t n;
+        do {
+            n = recv(client_fd, tmp, sizeof tmp, 0);
+        } while (n < 0 && errno == EINTR);
+        if (odd) {
+            assert(n == 0 || (n < 0 && errno == ECONNRESET));
+        } else {
+            assert(n == 0);
+        }
+
+        pthread_mutex_lock(&closer.mu);
+        while (closer.phase != 2) pthread_cond_wait(&closer.cv, &closer.mu);
+        pthread_mutex_unlock(&closer.mu);
+
+        assert(close(client_fd) == 0);
+
+        while (atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+               != atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire)) {
+            tzr_g_list ready = {0};
+            tzr_uring_poll(0, &ready);
+            assert(ready.head == NULL);
+        }
+    }
+
+    g87_test_cancel_failure_retry(listener, &addr, alen, &armer);
+    g87_test_blocked_poller_wakeup(listener, &addr, alen, &armer);
+    g87_test_wake_rearm_failure();
+
+    pthread_mutex_lock(&armer.mu);
+    armer.phase = 3;
+    pthread_cond_signal(&armer.cv);
+    pthread_mutex_unlock(&armer.mu);
+    assert(pthread_join(armer_tid, NULL) == 0);
+
+    pthread_mutex_lock(&closer.mu);
+    closer.phase = 3;
+    pthread_cond_signal(&closer.cv);
+    pthread_mutex_unlock(&closer.mu);
+    assert(pthread_join(closer_tid, NULL) == 0);
+
+    pthread_cond_destroy(&armer.cv);
+    pthread_mutex_destroy(&armer.mu);
+    pthread_cond_destroy(&closer.cv);
+    pthread_mutex_destroy(&closer.mu);
+    assert(close(listener) == 0);
+    if (tzr_uring.wake_fd >= 0) {
+        close(tzr_uring.wake_fd);
+        tzr_uring.wake_fd = -1;
+    }
+    munmap(tzr_uring.sqes, tzr_uring.sqes_sz);
+    munmap(tzr_uring.ring_ptr, tzr_uring.ring_sz);
+    close(tzr_uring.ring_fd);
+    tzr_uring.ring_fd = -1;
+
+    /* Probe cancellation failure must tear down the ring and fail init (triggering epoll fallback). */
+    g87_inject_failures(EBUSY, 1, 1);
+    assert(tzr_uring_init() == -1);
+    assert(tzr_uring.ring_fd == -1);
+    assert(tzr_uring.wake_fd == -1);
+    assert(atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u);
+    printf("g87 uring cancel race passed\\n");
+    return 0;
+}
+#else
+int main(void) { return 0; }
+#endif
+`);
+      for (const [name, flags] of configurations) {
+        const exe = join(root, `uring-g87-${name || "plain"}`);
+        execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g", "-fno-omit-frame-pointer", "-I.", ...flags, "-pthread", g87Harness, "-o", exe]);
+        const result = execute(exe, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
+        assert.match(result.stdout, /g87 uring cancel race (passed|skipped)/);
       }
     }
     console.log(`Net runtime: tries once, timeouts, stale handles, a handle closed in the middle of a call or of a wait, and churn from six threads passed (${configurations.map(([name]) => name || "plain").join(", ")})`);

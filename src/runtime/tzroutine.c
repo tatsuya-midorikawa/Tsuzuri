@@ -5538,11 +5538,13 @@ static __attribute__((unused)) const char *tzr_netpoll_backend_name(void) { retu
 #define TZR_IORING_FEAT_NODROP      (1u << 1)
 #define TZR_IORING_ENTER_GETEVENTS  (1u << 0)
 #define TZR_IORING_OP_POLL_ADD      6u
-#define TZR_IORING_OP_POLL_REMOVE   7u
+#define TZR_IORING_OP_ASYNC_CANCEL  14u
 #define TZR_IORING_POLL_ADD_MULTI   (1u << 0)
 #define TZR_IORING_CQE_F_MORE       (1u << 1)
 #define TZR_URING_UD_IGNORE         0ULL
 #define TZR_URING_UD_PROBE          UINT64_MAX
+#define TZR_URING_UD_WAKE           (UINT64_MAX - 1ULL)
+#define TZR_URING_CANCEL_INLINE     64u
 
 typedef struct {
     uint32_t head;
@@ -5610,6 +5612,7 @@ _Static_assert(sizeof(tzr_io_uring_cqe) == 16, "io_uring_cqe ABI size");
 
 static struct {
     int ring_fd;
+    int wake_fd;
     void *ring_ptr;
     size_t ring_sz;
     tzr_io_uring_sqe *sqes;
@@ -5625,12 +5628,16 @@ static struct {
     tzr_io_uring_cqe *cqes;
     tzr_lock sq_lock;
     tzr_lock cq_lock;
-} tzr_uring = {.ring_fd = -1};
+    uint64_t cancel_inline[TZR_URING_CANCEL_INLINE];
+    uint64_t *cancel_retry;
+    uint32_t cancel_retry_cap;
+    _Atomic uint32_t cancel_retry_len;
+    _Atomic int wake_armed;
+} tzr_uring = {.ring_fd = -1, .wake_fd = -1};
 
 static int tzr_linux_use_uring;
 
-static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
-    tzr_lock_acquire(&tzr_uring.sq_lock);
+static int tzr_uring_submit_one_locked(const tzr_io_uring_sqe *sqe) {
     uint32_t tail = 0u;
     uint32_t to_submit = 0u;
     for (;;) {
@@ -5649,10 +5656,7 @@ static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
         do {
             flushed = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, pending, 0u, 0u, (void *)NULL, (size_t)0);
         } while (flushed < 0 && errno == EINTR);
-        if (flushed < 0) {
-            tzr_lock_release(&tzr_uring.sq_lock);
-            return -1;
-        }
+        if (flushed < 0) return -1;
         tzr_os_yield();
     }
     long entered;
@@ -5665,21 +5669,133 @@ static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
     if (!ok && remaining > 0u && remaining <= to_submit) {
         atomic_store_explicit(tzr_uring.sq_tail, tail, memory_order_release);
     }
-    tzr_lock_release(&tzr_uring.sq_lock);
     return ok ? 0 : -1;
+}
+
+static void tzr_uring_flush_cancels_locked(void) {
+    uint32_t n = atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_relaxed);
+    uint32_t i = 0u;
+    while (i < n) {
+        tzr_io_uring_sqe sqe;
+        memset(&sqe, 0, sizeof sqe);
+        sqe.opcode = TZR_IORING_OP_ASYNC_CANCEL;
+        sqe.addr = tzr_uring.cancel_retry[i];
+        sqe.op_flags = 0u;
+        sqe.user_data = TZR_URING_UD_IGNORE;
+        if (tzr_uring_submit_one_locked(&sqe) != 0) break;
+        i++;
+    }
+    if (i > 0u) {
+        uint32_t rem = n - i;
+        if (rem > 0u) {
+            memmove(tzr_uring.cancel_retry, tzr_uring.cancel_retry + i, (size_t)rem * sizeof(uint64_t));
+        } else if (tzr_uring.cancel_retry != NULL && tzr_uring.cancel_retry != tzr_uring.cancel_inline) {
+            free(tzr_uring.cancel_retry);
+            tzr_uring.cancel_retry = tzr_uring.cancel_inline;
+            tzr_uring.cancel_retry_cap = TZR_URING_CANCEL_INLINE;
+        }
+        atomic_store_explicit(&tzr_uring.cancel_retry_len, rem, memory_order_release);
+    }
+}
+
+static void tzr_uring_flush_cancels(void) {
+    if (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) == 0u) return;
+    tzr_lock_acquire(&tzr_uring.sq_lock);
+    if (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_relaxed) > 0u) {
+        tzr_uring_flush_cancels_locked();
+    }
+    tzr_lock_release(&tzr_uring.sq_lock);
+}
+
+static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
+    tzr_lock_acquire(&tzr_uring.sq_lock);
+    if (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_relaxed) > 0u) {
+        tzr_uring_flush_cancels_locked();
+    }
+    int rc = tzr_uring_submit_one_locked(sqe);
+    tzr_lock_release(&tzr_uring.sq_lock);
+    return rc;
+}
+
+static int tzr_uring_arm_wake(void) {
+    if (tzr_uring.wake_fd < 0) return -1;
+    tzr_io_uring_sqe sqe;
+    memset(&sqe, 0, sizeof sqe);
+    sqe.opcode = TZR_IORING_OP_POLL_ADD;
+    sqe.fd = tzr_uring.wake_fd;
+    sqe.len = TZR_IORING_POLL_ADD_MULTI;
+    sqe.op_flags = (uint32_t)POLLIN;
+    sqe.user_data = TZR_URING_UD_WAKE;
+    if (tzr_uring_submit_one(&sqe) != 0) return -1;
+    atomic_store_explicit(&tzr_uring.wake_armed, 1, memory_order_release);
+    return 0;
+}
+
+static void tzr_uring_wake(void) {
+    if (tzr_uring.wake_fd < 0) return;
+    uint64_t one = 1;
+    ssize_t n;
+    do {
+        n = write(tzr_uring.wake_fd, &one, sizeof one);
+    } while (n < 0 && errno == EINTR);
 }
 
 static uint64_t tzr_uring_key(intptr_t fd, uint32_t seq, int dir) {
     return ((uint64_t)(uint32_t)fd << 32) | ((uint64_t)(seq & 0x7FFFFFFFu) << 1) | (uint64_t)(dir & 1);
 }
 
-static void tzr_uring_cancel_key(uint64_t key) {
+/* Cancels a registered poll by user_data via IORING_OP_ASYNC_CANCEL (not IORING_OP_POLL_REMOVE):
+ * io_poll_remove() fails with -EALREADY without marking IO_POLL_CANCEL_FLAG when a wakeup's
+ * task_work is already in flight on the arming M thread, letting multishot POLL_ADD re-arm and
+ * pin struct file past close(fd) (G87). IORING_OP_ASYNC_CANCEL sets IO_POLL_CANCEL_FLAG via
+ * io_poll_cancel_req() so the in-flight task_work tears down the poll and releases struct file.
+ * If submission transiently fails (e.g., EBUSY/EAGAIN), the rolled-back key is queued in
+ * cancel_retry and wakes the poller via wake_fd so close, re-arm, and timeout paths never
+ * forget an active registration even when the poller is blocked in GETEVENTS. */
+static int tzr_uring_cancel_key(uint64_t key) {
     tzr_io_uring_sqe sqe;
     memset(&sqe, 0, sizeof sqe);
-    sqe.opcode = TZR_IORING_OP_POLL_REMOVE;
+    sqe.opcode = TZR_IORING_OP_ASYNC_CANCEL;
     sqe.addr = key;
+    sqe.op_flags = 0u;
     sqe.user_data = TZR_URING_UD_IGNORE;
-    (void)tzr_uring_submit_one(&sqe);
+    tzr_lock_acquire(&tzr_uring.sq_lock);
+    if (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_relaxed) > 0u) {
+        tzr_uring_flush_cancels_locked();
+    }
+    int rc = tzr_uring_submit_one_locked(&sqe);
+    if (rc != 0 && key != TZR_URING_UD_PROBE) {
+        if (tzr_uring.cancel_retry == NULL) {
+            tzr_uring.cancel_retry = tzr_uring.cancel_inline;
+            tzr_uring.cancel_retry_cap = TZR_URING_CANCEL_INLINE;
+        }
+        uint32_t n = atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_relaxed);
+        if (n == tzr_uring.cancel_retry_cap) {
+            uint32_t next_cap = tzr_uring.cancel_retry_cap * 2u;
+            uint64_t *grown = NULL;
+            if (next_cap > tzr_uring.cancel_retry_cap) {
+                if (tzr_uring.cancel_retry == tzr_uring.cancel_inline) {
+                    grown = malloc((size_t)next_cap * sizeof(uint64_t));
+                    if (grown != NULL) {
+                        memcpy(grown, tzr_uring.cancel_inline, (size_t)n * sizeof(uint64_t));
+                    }
+                } else {
+                    grown = realloc(tzr_uring.cancel_retry, (size_t)next_cap * sizeof(uint64_t));
+                }
+            }
+            if (grown == NULL) {
+                tzr_lock_release(&tzr_uring.sq_lock);
+                tzr_fatal("out of memory");
+            }
+            tzr_uring.cancel_retry = grown;
+            tzr_uring.cancel_retry_cap = next_cap;
+        }
+        tzr_uring.cancel_retry[n] = key;
+        atomic_store_explicit(&tzr_uring.cancel_retry_len, n + 1u, memory_order_release);
+    }
+    tzr_lock_release(&tzr_uring.sq_lock);
+    if (rc != 0 && key != TZR_URING_UD_PROBE) tzr_uring_wake();
+    return rc;
 }
 
 /* Arms read (dir == 0, permanent multishot when handle != 0) or write (dir == 1, oneshot)
@@ -5692,18 +5808,18 @@ static void tzr_uring_cancel_key(uint64_t key) {
 static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
     if (pd->registered != 0 && pd->registered_handle != handle) {
         if (pd->registered & 1) {
-            tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
+            (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
             pd->seq[0] = tzr_next_seq(pd->seq[0]);
         }
         if (pd->registered & 2) {
-            tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
+            (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
             pd->seq[1] = tzr_next_seq(pd->seq[1]);
         }
         pd->registered = 0;
         pd->ready[0] = 0;
         pd->ready[1] = 0;
     } else if (pd->registered & (1 << dir)) {
-        tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
+        (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
         pd->registered &= ~(1 << dir);
     }
     pd->ready[dir] = 0;
@@ -5734,6 +5850,15 @@ static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
 }
 
 static void tzr_uring_handle_cqe(const tzr_io_uring_cqe *cqe, tzr_g_list *list) {
+    if (cqe->user_data == TZR_URING_UD_WAKE) {
+        uint64_t drained = 0;
+        while (tzr_uring.wake_fd >= 0 && read(tzr_uring.wake_fd, &drained, sizeof drained) > 0) {}
+        if ((cqe->flags & TZR_IORING_CQE_F_MORE) == 0u && tzr_uring.wake_fd >= 0) {
+            atomic_store_explicit(&tzr_uring.wake_armed, 0, memory_order_release);
+            (void)tzr_uring_arm_wake();
+        }
+        return;
+    }
     if (cqe->user_data == TZR_URING_UD_IGNORE || cqe->user_data == TZR_URING_UD_PROBE) return;
     intptr_t fd = (intptr_t)(cqe->user_data >> 32);
     int dir = (int)(cqe->user_data & 1u);
@@ -5764,15 +5889,29 @@ static void tzr_uring_poll(int64_t delay_ns, tzr_g_list *list) {
     if (nonblock) {
         uint32_t h = atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire);
         uint32_t t = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
-        if (h == t) return; /* zero-syscall CQ ring check */
+        if (h == t) {
+            tzr_uring_flush_cancels();
+            return; /* zero-syscall CQ ring check */
+        }
         int expected = 0;
         if (!atomic_compare_exchange_strong_explicit(&tzr_netpoll_nonblock_busy, &expected, 1,
                                                      memory_order_acquire, memory_order_relaxed))
             return;
     } else {
+        tzr_uring_flush_cancels();
+        if (tzr_uring.wake_fd >= 0
+            && atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 0) {
+            (void)tzr_uring_arm_wake();
+        }
         uint32_t h = atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire);
         uint32_t t = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
         if (h == t) {
+            if (atomic_load_explicit(&tzr_uring.cancel_retry_len, memory_order_acquire) > 0u
+                || (tzr_uring.wake_fd >= 0
+                    && atomic_load_explicit(&tzr_uring.wake_armed, memory_order_acquire) == 0)) {
+                tzr_os_yield();
+                return;
+            }
             (void)syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 1u,
                           TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
         }
@@ -5789,6 +5928,7 @@ static void tzr_uring_poll(int64_t delay_ns, tzr_g_list *list) {
     if (n > 0) atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
     tzr_lock_release(&tzr_uring.cq_lock);
     if (nonblock) atomic_store_explicit(&tzr_netpoll_nonblock_busy, 0, memory_order_release);
+    tzr_uring_flush_cancels();
     for (int i = 0; i < n; i++) tzr_uring_handle_cqe(&batch[i], list);
 }
 
@@ -5840,6 +5980,13 @@ static int tzr_uring_init(void) {
     tzr_uring.cq_tail = (_Atomic uint32_t *)(void *)(base + params.cq_off.tail);
     tzr_uring.cq_mask = *(uint32_t *)(void *)(base + params.cq_off.ring_mask);
     tzr_uring.cqes = (tzr_io_uring_cqe *)(void *)(base + params.cq_off.cqes);
+    if (tzr_uring.cancel_retry != NULL && tzr_uring.cancel_retry != tzr_uring.cancel_inline) {
+        free(tzr_uring.cancel_retry);
+    }
+    tzr_uring.cancel_retry = tzr_uring.cancel_inline;
+    tzr_uring.cancel_retry_cap = TZR_URING_CANCEL_INLINE;
+    atomic_store_explicit(&tzr_uring.cancel_retry_len, 0u, memory_order_relaxed);
+    atomic_store_explicit(&tzr_uring.wake_armed, 0, memory_order_relaxed);
 
     /* Probe IORING_POLL_ADD_MULTI support (Linux 5.13+): kernels without multishot poll fall back
      * transparently to permanent edge-triggered epoll. */
@@ -5871,19 +6018,56 @@ static int tzr_uring_init(void) {
     }
     atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
     if (multi_ok) {
-        tzr_uring_cancel_key(TZR_URING_UD_PROBE);
-        do {
-            got = syscall(__NR_io_uring_enter, ring_fd, 0u, 1u, TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
-        } while (got < 0 && errno == EINTR);
-        head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
-        tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
-        atomic_store_explicit(tzr_uring.cq_head, tail, memory_order_release);
+        if (tzr_uring_cancel_key(TZR_URING_UD_PROBE) != 0) {
+            close(efd);
+            goto fail;
+        }
+        int saw_cancel = 0;
+        int saw_probe_end = 0;
+        int cancel_missing = 0;
+        while (!saw_cancel || (!saw_probe_end && !cancel_missing)) {
+            head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+            tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+            if (head == tail) {
+                do {
+                    got = syscall(__NR_io_uring_enter, ring_fd, 0u, 1u,
+                                  TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+                } while (got < 0 && errno == EINTR);
+                if (got < 0) break;
+                tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+            }
+            while (head != tail) {
+                tzr_io_uring_cqe cqe = tzr_uring.cqes[head & tzr_uring.cq_mask];
+                head++;
+                if (cqe.user_data == TZR_URING_UD_IGNORE) {
+                    saw_cancel = 1;
+                    if (cqe.res == -ENOENT) cancel_missing = 1;
+                } else if (cqe.user_data == TZR_URING_UD_PROBE
+                           && (cqe.flags & TZR_IORING_CQE_F_MORE) == 0u) {
+                    saw_probe_end = 1;
+                }
+            }
+            atomic_store_explicit(tzr_uring.cq_head, head, memory_order_release);
+        }
+        if (!saw_cancel || (!saw_probe_end && !cancel_missing)) {
+            close(efd);
+            goto fail;
+        }
     }
     close(efd);
     if (!multi_ok) goto fail;
+    int wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (wake_fd < 0) goto fail;
+    tzr_uring.wake_fd = wake_fd;
+    if (tzr_uring_arm_wake() != 0) goto fail;
     return 0;
 
 fail:
+    atomic_store_explicit(&tzr_uring.wake_armed, 0, memory_order_relaxed);
+    if (tzr_uring.wake_fd >= 0) {
+        close(tzr_uring.wake_fd);
+        tzr_uring.wake_fd = -1;
+    }
     munmap(sqes_ptr, sqes_sz);
     munmap(ring_ptr, ring_sz);
     close(ring_fd);
@@ -5933,8 +6117,8 @@ static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
 static void tzr_netpoll_delete(tzr_pd *pd, intptr_t fd) {
     if (!pd->registered) return;
     if (tzr_linux_use_uring) {
-        if (pd->registered & 1) tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
-        if (pd->registered & 2) tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
+        if (pd->registered & 1) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
+        if (pd->registered & 2) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
         return;
     }
     (void)epoll_ctl(tzr_netpoll_fd, EPOLL_CTL_DEL, (int)fd, NULL);
@@ -6085,7 +6269,7 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
 #if defined(__linux__)
             if (handle == 0 && tzr_linux_use_uring && (pd->registered & (1 << dir)) != 0
                 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
-                tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
+                (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
                 pd->seq[dir] = tzr_next_seq(pd->seq[dir]);
                 pd->registered &= ~(1 << dir);
             }
@@ -6113,7 +6297,7 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
     if (outcome != 0 && handle == 0 && tzr_linux_use_uring) {
         tzr_lock_acquire(&pd->lock);
         if ((pd->registered & (1 << dir)) != 0 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
-            tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
+            (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
             pd->seq[dir] = tzr_next_seq(pd->seq[dir]);
             pd->registered &= ~(1 << dir);
         }
