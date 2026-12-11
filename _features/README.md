@@ -589,6 +589,17 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | M23 | [Objective-C の物体の出力引数（`NSError **`）と弱い参照（`ObjC.Weak<C>`）](_completed/M23-objc-out-parameters-and-weak-references.md) | P2 | L | M01, M02 | done（2026-11-29。Phase 1・2。`extern def` とメンバーの引数の `ref mut Maybe<C>` を ARC の pass-by-writeback（retain しない写し込みと `objc_storeStrong` の書き戻し。ブロッキングの包みの中）で渡し、`ref mut C` は `E1008` `objc_inout_object`。`ObjC.Weak<C>`（opt-in の `std/ObjC.tz` の不透明な record。箱は `@tz.alloc` の 8 バイト）と `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`（`objc_initWeak`・`objc_loadWeakRetained`・`objc_copyWeak`、drop は `objc_destroyWeak`）。スレッドの性質は `C` に従う。新しい形を使わないプログラムの IR・header・`check --json` は変わらない。「実装と検証（2026-11-29）」） |
 | M24 | [`extern class`・`extern category` に `@link(framework = "...")`（と `@link("lib")`）を書けない](_completed/M24-link-attribute-on-extern-class.md) | P2 | M | M01, M20, W17 | done |
 
+### KS. Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化（D-70）
+
+| ID | チケット | 優先 | 規模 | 依存 | 状態 |
+|---|---|---|---|---|---|
+| KS01 | [Linux kernel coding style 準拠の公式スタイル規約とシンプル命名原則の文書化](KS01-linux-kernel-coding-style-docs-and-guide.md) | P1 | S | – | todo |
+| KS02 | [`std/` コードベースのスタイル正規化（4スペース統一・`private const` 大文字化・一体記法整理）](KS02-std-formatting-and-style-normalization.md) | P1 | M | (KS01) | todo |
+| KS03 | [OS・パス・環境・時刻・文字モジュールの関数名シンプル化と重複排除](KS03-std-sys-and-char-simple-names.md) | P1 | M | KS02 | todo |
+| KS04 | [`Maybe` / `Result`・文字列・バイト列・I/O バッファモジュールの関数名シンプル化と重複排除](KS04-std-core-text-and-bytes-simple-names.md) | P1 | L | KS03 | todo |
+| KS05 | [コレクション・数値・FFI モジュールの関数名シンプル化と重複排除](KS05-std-collections-numeric-and-ffi-simple-names.md) | P2 | L | KS04 | todo |
+| KS06 | [`IO` モジュールと無修飾組み込み関数の C 風シンプル化](KS06-io-and-unqualified-builtins-simple-names.md) | P2 | L | KS05 | todo |
+
 ## 推奨フェーズ
 
 依存関係と価値の順に並べています。同じフェーズ内でも、上に書いたものから着手してください。
@@ -1593,4 +1604,32 @@ C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの
 | ツール | [G48](_completed/G48-repo-kb-bug-ticket-roles.md) | `scripts/repo-kb/tickets.mjs` の役割分類と `brief.mjs` の抽出対象を拡張し、不具合調査チケットの見出し（`観測`・`原因`・`仮説`・`進め方`・`直し方`）を `brief` 1 回で取得可能にする | 不要 |
 | CI 基盤 | [G49](_completed/G49-vscode-ci-toolchain-cache-and-fastpath.md) | `src/**` 等が不変な `vsc/**` 変更 PR で `vscode.yml` が厳密入力ハッシュ一致のコンパイラバイナリキャッシュを再利用できるようにし、`ci.yml` のワークフローパストリガーを `.github/workflows/ci.yml` に適正化する | 不要 |
 | プロセス | [G50](_completed/G50-pr-review-convergence-and-local-gate.md) | `.github/copilot-instructions.md` によるレビュー判定基準の明文化、PR 前ローカル一括検査 `scripts/check-pr-ready.mjs`、および `dev-velocity-audit` の PR レビュー回数監視を整備し、Copilot レビュー反復を 1〜3 回以内に収束させる | 不要 |
+
+## 追加チケット（2026-12-11。Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化：KS01〜KS06）
+
+Linux kernel coding style（v4.10 全20章）との照合調査および「標準ライブラリの関数名を `printf` のように極力シンプル・非説明的にし、`Dir.make` のようにモジュール名と意味が重複しない名称にする」設計決定（HEAD `434b917f`）に基づき、[KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md) を起票した。共通の記録は [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) にあり、標準ライブラリ公開 API の改名は `docs/stability.md` の「既知の例外」として承認済みである。
+
+| 種別 | チケット | 概要 | 承認 |
+| --- | --- | --- | --- |
+| 文書 | [KS01](KS01-linux-kernel-coding-style-docs-and-guide.md) | Ch.1 案1（4スペース・ネスト3段以内・`match`/`\|` 同列・1行1文）、Ch.2（80桁基準・文字列非分割）、Ch.3（`def ... = \x ->` 一本化）、Ch.12（`const` は `UPPER_SNAKE_CASE`・整数型名維持）、および命名2大原則を `docs/language.md`・`guide/`・`AGENTS.md`・`README.md` に明文化 | 承認済み（D-70） |
+| 整理 | [KS02](KS02-std-formatting-and-style-normalization.md) | 公開 API 不変のまま、`std/` のタブ 24 ファイル＋混在 1 ファイルを `tsuzuri fmt` で 4 スペース統一し、全 `private const` 78 個の `UPPER_SNAKE_CASE` 化と `def`+`fn` 分離記法の一体記法化を実施 | 承認済み（D-70） |
+| API | [KS03](KS03-std-sys-and-char-simple-names.md) | 汎用改名診断 `E1040`（`renamed_std_function`）＋ `tsuzuri fix` を整備し、内部フックなしの 7 モジュール（`Dir.make`/`rm`/`ls`, `File.stat`/`lstat`/`rm`, `Path.base`/`up`/`ext`, `Env.cwd`/`exe`/`os`, `Time.mono`/`unix`/`msleep`, `Char`/`Utf8Char` の `is_alpha` 等 32 関数）をシンプル化 | 承認済み（D-70） |
+| API | [KS04](KS04-std-core-text-and-bytes-simple-names.md) | `Maybe`/`Result`（`or`, `or_fn`, `is_err`, `err`, `map_err`）、`String`/`Utf8String`/`ZString`/`ZUtf8String`（`len`, `of_u16`, `str` 等）、`Bytes`/`SmallBytes`/`ByteWriter`/`BufIo`/`Json` から `_byte`・`_ascii`・`write_`・`_buf` 等の重複と説明語を除去 | 承認済み（D-70） |
+| API | [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md) | コレクション共通語彙（`len`, `cap`, `with_cap`, `grow`, `shrink`, `bsearch`, `rsort`, `all`, `each`, `has`, `*_mut`）への統一と、`PriorityQueue.push`/`pop`、`Fft.fwd`/`inv`、`MatrixView.of`、`TensorCodec`/`TensorIO`（`*_st`, `mmap_*`）、`ObjC`（`pool`, `call`, `load`）の重複解消 | 承認済み（D-70） |
+| API | [KS06](KS06-io-and-unqualified-builtins-simple-names.md) | `IO` の入出力 10 関数（`print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版）および無修飾組み込み 4 関数（`strdup`, `str`, `int`, `flt`、`renamed_builtin`）を C 風語彙へ統一（WASM/C ホスト ABI `tsuzuri_io.*` は維持） | 承認済み（D-70） |
+
+### 進め方
+
+- **先行・並行着手可（非破壊）**: `KS01`（文書・ガイド）と `KS02`（`std/` フォーマット・内部定数正規化）は公開 API を一切変えず、互いに独立に着手できる。
+- **段階的 API 改名（1 Wave = 1 PR またはトレイン 1 コミット）**: コンフリクトとレビュー負荷を抑えるため `KS02` → `KS03` → `KS04` → `KS05` → `KS06` の順に進め、各段階で `tsuzuri fix` によりリポジトリ内の全呼び出しと `Tsuzuri-Reference` を同期する。
+
+```mermaid
+graph LR
+  KS01 -.-> KS02
+  KS02 --> KS03
+  KS03 --> KS04
+  KS04 --> KS05
+  KS05 --> KS06
+```
+
 
