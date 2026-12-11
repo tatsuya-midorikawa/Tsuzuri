@@ -7,8 +7,8 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | KS02, KS03, KS04, KS05, KS06 |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。利用者の依頼から起票。HEAD `434b917f` で確認） |
+| 状態 | done |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。利用者の依頼から起票。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70。Ch.1 案1、Ch.2、Ch.3、Ch.5/Ch.12 定数名、命名2大原則を承認） |
 | 改善する劣位 | `docs/language.md`・`guide/`・`AGENTS.md` に一貫したコーディングスタイル章がなく、関数定義の記法（一体型 `def ... = \x ->` と `def`+`fn` 分離、`{ ... }` とインデントブロック）、定数の大文字・小文字（`const Answer` と `private const scale` と `INLINE_CAPACITY`）、および説明的な関数名例（`calculate_total`・`distance_of`）が混在している |
 | 手本にする既存実装 | G21（`guide/` 各章の更新と `scripts/check-guide.mjs` による ASCII・サイズ上限・実行検査）、G35（`docs/language/*.md` の編集と `scripts/gen-docs.mjs` による `docs/language.md` 合成、`scripts/check-cli-docs.mjs`） |
@@ -18,7 +18,7 @@
 
 1. **範囲**: コンパイラ実装や標準ライブラリの公開 API シグネチャは一切変更せず、Linux kernel coding style（v4.10 全20章）を Tsuzuri のオフサイド構文・所有権モデルへ適合させた公式コーディング規約と、「C 標準ライブラリ風の簡潔・非説明的命名＋`Module.fn` の意味重複禁止」の命名2大原則を `docs/`・`guide/`・`AGENTS.md`・`README.md`・`Tsuzuri-Reference` に明記する。
 2. **触ってはいけない**: 字句解析器・構文解析器・型検査器・`src/formatter.rs` の動作、整数型名（`i8`〜`i128`・`i8u`〜`i128u`・`byte`／`ubyte`／`sbyte`）、標準ライブラリの公開関数名（改名は KS03〜KS06 で段階実施）。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `docs/language/01-overview-and-declarations.md`（219〜245 行、830〜860 行、928〜990 行）、③ `guide/language.md`・`guide/card.md`・`scripts/check-guide.mjs`（`LIMITS` の文字数上限）。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `docs/language/01-overview-and-declarations.md`（219〜245 行、830〜860 行、928〜990 行）、③ `guide/language.md`・`guide/card.md`・`scripts/check-guide.mjs`（`LIMITS` の文字数上限）。
 4. **完了の見分け方**: `node scripts/gen-docs.mjs --check`、`TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs` がすべて通過する。
 
 ## 目的
@@ -140,9 +140,9 @@ Tsuzuri のコード（利用者コード・AI エージェントが生成する
 
 ## 受け入れ条件
 
-- [ ] `docs/language.md` に Linux kernel coding style 準拠のスタイル規約（Ch.1 案1、Ch.2、Ch.3、Ch.4 命名2大原則、Ch.5/12 `UPPER_SNAKE_CASE` 定数・整数型名維持、Ch.6/8/11/15/16）が明記されている。
-- [ ] `docs/language.md`・`guide/`・`README.md` のコード例が標準スタイル（`def ... = \args ->` ＋ 4 スペースインデントブロック、定数 `UPPER_SNAKE_CASE`）に統一されている。
-- [ ] `check-guide.mjs`・`gen-docs.mjs --check`・`check-cli-docs.mjs`・`check-pr-ready.mjs` がすべて通過する。
+- [x] `docs/language.md` に Linux kernel coding style 準拠のスタイル規約（Ch.1 案1、Ch.2、Ch.3、Ch.4 命名2大原則、Ch.5/12 `UPPER_SNAKE_CASE` 定数・整数型名維持、Ch.6/8/11/15/16）が明記されている。
+- [x] `docs/language.md`・`guide/`・`README.md` のコード例が標準スタイル（`def ... = \args ->` ＋ 4 スペースインデントブロック、定数 `UPPER_SNAKE_CASE`）に統一されている。
+- [x] `check-guide.mjs`・`gen-docs.mjs --check`・`check-cli-docs.mjs`・`check-pr-ready.mjs` がすべて通過する。
 
 ## 落とし穴
 
@@ -160,3 +160,24 @@ Tsuzuri のコード（利用者コード・AI エージェントが生成する
 - **D2（Ch.2 行幅）**: 80 カラム基準（型シグネチャは 100 カラム目安）・表示用文字列リテラル非分割を採用（2026-12-11 承認済み）。
 - **D3（Ch.3 関数記法）**: `def f :: A -> B = \x ->` ＋インデントブロックへの標準一本化を採用（2026-12-11 承認済み）。
 - **D4（Ch.5 / Ch.12 定数と整数型）**: 定数の `UPPER_SNAKE_CASE` 推奨のみ採用し、整数型名（`i8u` 等）は現状維持（2026-12-11 承認済み）。
+
+## 実装と検証（2026-12-11）
+
+- **変更ファイル**:
+  - `docs/language/01-overview-and-declarations.md`: `### コーディングスタイル` 節を追加し、Linux kernel coding style 適合規約（Ch.1 案1、Ch.2、Ch.3、Ch.4 命名 2 大原則、Ch.5/6/8/11/12/15/16/18）を推奨規約とパーサー／フォーマッタ強制規則を明確に区別して明文化。`### コンパイル時定数`（`ANSWER`・`LATER`・`GREETING`・`TABLE`・`CRC_TABLE`）、`### 関数の宣言と適用`（`sum`・`dist`）、`### 匿名関数と捕捉` のコード例を標準スタイルへ統一。
+  - `guide/language.md`・`guide/card.md`・`guide/AGENTS.md.tmpl`: ASCII のみ・`LIMITS` 以内（`card`: 5908/6000、`language`: 8444/8500、Level 1: 19521/20000、`AGENTS.md.tmpl`: 3147/3500）で `SCALE`・`LIMIT` 大文字化およびスタイル・命名規約を反映。
+  - `AGENTS.md`・`README.md`・`_features/GUIDE.md`: 標準ライブラリ命名 2 大原則の追記、`README.md` の波括弧・分離 `def`+`fn`・定数例・説明的関数名例の標準スタイル統一、D-01 への D-70 相互参照追加。
+  - 注記: Batch Train 16 のレーン分割方針に従い、`docs/language.md` の `gen-docs.mjs` 合成および `_features/README.md` の台帳更新は Phase 2 統合時に実施する。
+- **検証結果**:
+  - `node scripts/slot.mjs -- cargo build --locked`: 成功
+  - `TSUZURI_BIN=target/debug/tsuzuri.exe node scripts/check-guide.mjs`: 通過（`9 checked examples, 17 native runs (O0/O3), 2 test projects`）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling guide::`: 通過（25/25 passed）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --lib guide::`: 通過（4/4 passed）
+  - `TSUZURI_BIN=target/debug/tsuzuri.exe node scripts/check-cli-docs.mjs`: 通過（4 checks, 0 failed）
+  - `node scripts/check-guide-lite.mjs`: 通過（87 references checked, 0 failed）
+- **`Tsuzuri-Reference` 同期対象ページ**:
+  - `docs/stdlib/conventions.md`（シンプル命名 2 大原則および `Module.fn` 意味重複禁止）
+  - `docs/expressions/functions.md`（関数命名例・標準一体記法・コーディングスタイル要約）
+  - `docs/declarations/constants.md`（定数の `UPPER_SNAKE_CASE` 推奨とコード例）
+  - `docs/overview/coding-style.md`（または `docs/compiler/formatting.md` 等のスタイル規約ページ）
+

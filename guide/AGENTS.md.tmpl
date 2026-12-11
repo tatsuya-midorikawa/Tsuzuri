@@ -17,6 +17,9 @@ Tsuzuri is not in your training data. Do not guess its syntax or its standard li
 
 ## Rules
 - Make the smallest change that does the task. Match the names and style around it.
+- Style: 4-space indent, <=3 nesting levels (flatten with `let!` or helper functions), align `match`/`|`, 1 statement per line, 80-col lines (100 for type signatures), never split display/error string literals.
+- Use standard `def name :: Type = \args ->` + indented blocks, `if`/`elif`/`else`, 1 blank line between functions, short functions (~48 lines, 5-10 locals), top `///` what/why comments, no wrapper `type` aliases or unjustified `@inline`.
+- Naming: `UPPER_SNAKE_CASE` for `const`, concise `snake_case` locals and C-style non-descriptive function names, and never repeat the module name in `Module.fn`.
 - Fix the first diagnostic first, then check again; the later ones are often consequences.
 - Add a `test` next to every function you add or change.
 - Never make a diagnostic disappear by deleting a test, loosening a type, or copying values to dodge the borrow checker (copying an array costs O(n)). Borrow with `ref` or `ref mut`.

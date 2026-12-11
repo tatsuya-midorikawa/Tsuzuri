@@ -41,11 +41,10 @@ cd my-project
 
 ```text
 def rec sum :: i64 -> i64 -> i64 = \n total ->
-    if n <= 0 {
+    if n <= 0 then
         total
-    } else {
+    else
         sum (n - 1) (total + n)
-    }
 
 export def answer :: i64 = sum 100 0
 
@@ -113,15 +112,15 @@ Tsuzuri はガベージコレクション（GC）に依存せず、Rust と同�
 
 ```text
 def length :: ref string -> i64 = \text -> text.length
-def replace :: ref mut string -> unit = \text -> { deref text = "updated"; }
+def replace :: ref mut string -> unit = \text ->
+    deref text = "updated"
 
-def main :: string = {
-    let mut text = "こんにちは";
-    let size = length ref text; // 借用中も所有者は保持される
-    replace ref mut text;       // 呼び出し中は排他的に借用
-    let result = text;          // 所有権が移動（move）。以降の text の参照はコンパイルエラー
+def main :: string =
+    let mut text = "こんにちは"
+    let size = length ref text // 借用中も所有者は保持される
+    replace ref mut text       // 呼び出し中は排他的に借用
+    let result = text          // 所有権が移動（move）。以降の text の参照はコンパイルエラー
     result
-}
 ```
 
 - **借用と参照外し**: 共有借用は `ref x`、排他借用は `ref mut x`、参照先へのアクセスは `deref r` と記述します。Rust との互換性のため、`&x`／`&mut x`／`*r` や `&T`／`&mut T` という表記も同等に解釈されます。参照に対して再度 `ref` や `ref mut` を適用した場合は一段だけ再借用するため、所有値か参照かによって書き分ける必要はありません。
@@ -187,7 +186,7 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 #### 関数の宣言と型シグネチャ
 
 関数は `def name :: 型 = \引数 -> 本体` の形式で、型宣言と実装を一体として記述します。引数は半角スペースで区切ります（従来の `def` と `fn`／`let` を分離する形式も互換性のため受理されます）。
-関数名には `calculate_total` のようなスネークケース（`snake_case`）を推奨します。
+関数名には `sum` や `dist` のような簡潔なスネークケース（`snake_case`）を推奨し、モジュール名と意味が重複しない命名を行います（詳細は [言語仕様: コーディングスタイル](docs/language.md#コーディングスタイル) 参照）。
 
 ```text
 def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
@@ -210,7 +209,7 @@ integer
 def increment :: 'a -> 'a
     @'a : Add, Integer = \value -> value + 1
 
-def distance_of :: 'T -> 'U
+def dist :: 'T -> 'U
     @'T : Copy, #distance = \value -> 'T.distance value
 ```
 
@@ -427,16 +426,15 @@ TCP と UDP のソケット、IP アドレスの解析と表示、名前解決�
 
 #### コンパイル時定数 (`const`)
 
-`const Answer: i64 = 40 + 2` のように、型注釈付きのコンパイル時定数を宣言できます。
+`const ANSWER: i64 = 40 + 2` のように、型注釈付きのコンパイル時定数を宣言できます（定数名は `UPPER_SNAKE_CASE` 推奨）。
 整数および浮動小数点の演算、文字列、配列、タプル、レコードリテラルを扱うことができ、モジュールを超えた修飾参照や前方参照にも対応しています。
 `const def` を付けた関数は、`const` の初期化式から呼べます。ループや再帰を含む計算（表の生成やチェックサムなど）をコンパイル時に評価し、評価した値は他の定数と同じく値として使う箇所へ展開されます。`const def` は通常の関数でもあり、実行時にも呼べます。
-値がプレーンデータ（数値、タプル、レコード、固定長配列、配列など）だけの定数は、`Table[i]`・`ref Table` のような読み出しと借用で、バイナリに置いた読み取り専用の 1 つの表を直接指します（ループのたびに作り直しません）。その借用は関数から返したり、レコードへ格納したりできます。
+値がプレーンデータ（数値、タプル、レコード、固定長配列、配列など）だけの定数は、`TABLE[i]`・`ref TABLE` のような読み出しと借用で、バイナリに置いた読み取り専用の 1 つの表を直接指します（ループのたびに作り直しません）。その借用は関数から返したり、レコードへ格納したりできます。
 
 ```text
-const def square :: i64 -> i64
-fn square x = x * x
+const def square :: i64 -> i64 = \x -> x * x
 
-const Area: i64 = square 12
+const AREA: i64 = square 12
 ```
 
 #### デバッグ出力と例外処理

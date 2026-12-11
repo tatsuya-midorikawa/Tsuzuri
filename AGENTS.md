@@ -61,6 +61,12 @@ file that its `MODULES` table does not classify. Record of the decision: `_featu
   .NET gives those arguments: `Map.insert key value map`, `String.sub first count text`, `Maybe.bind f maybe`.
   When several arguments are subjects (`append`, `zip`, `union`, `mul`), keep the F# order; when a function writes
   into one of them, the written one is last (`MatrixView.copy_from source target`).
+- **Concise, non-descriptive names without module-name duplication (`_features/GUIDE.md` D-70).** Name public functions
+  concisely in the style of the C standard library (`printf`, `stat`, `bsearch`) rather than verbose descriptive
+  phrases (`calculate_total`, `distance_of`), and never repeat a concept or target type already named by the module in
+  `Module.fn` (e.g., `Dir.make` not `Dir.mkdir`, `ByteWriter.u8` not `ByteWriter.write_byte`). Use `UPPER_SNAKE_CASE`
+  for `const` declarations (`const def` functions stay `snake_case`), and follow the official Linux kernel coding style
+  adapted for Tsuzuri (`def name :: Type = \args ->` + 4-space indented blocks, shallow nesting <= 3 levels).
 - Constructors and functions without a subject (`empty`, `init`, `of_array`, `parse`) are not affected. A borrowing
   twin (`get_ref`, `foldr`) takes the same order as the function it mirrors.
 - The subject is lent last, so an argument before it may read it (`Array.write 0 (v[1] * 10) v`); the pipeline form
