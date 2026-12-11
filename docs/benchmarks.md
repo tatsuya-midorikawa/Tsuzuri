@@ -7001,6 +7001,20 @@ PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時の�
 | 内部 `fastcc`＋小規模 SSA（PR17） | 非インラインスライス・3 要素タプル・`Result` 受け渡し IR（`alloca` / `load` / `store` 命令数） | 14 / 90 / 64 | **6 / 74 / 56** | **−57.1% / −17.8% / −12.5%** |
 | 内部 `fastcc`＋小規模 SSA（PR17） | `win32-x64` `slice_step` / `tuple3_step` フレームサイズ（`-O0` / `-O3`） | 88 B / 88 B（`-O3` でもスタック退避） | **48 B / 64 B（`-O3` は 0 B・レジスタ渡し）** | **−45.5% / −27.3%（`-O3` −100%）** |
 
+## 不変共有参照仮引数を無変更転送する自己末尾再帰の SSA ループ化（PR35、2026-12-11）
+
+不変の共有参照仮引数 `ref T`（`T` が借用を含まない型、または内部可変性・排他借用・関数値を含まない凍結型）を自己末尾呼び出しでそのまま転送する場合に、フロントエンドで直接 SSA ループ（`br label %loop`）へ降下した結果です（詳細: [PR35](../_perfs/_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)、関連するスコープ境界・プリエンプション計装局所化は [PR36](../_perfs/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md)）。
+
+- **条件**: 2026-12-11、Apple M1 Max（10 コア、`darwin-arm64`、macOS 27.2.1）、Apple Clang 21.0.0（`clang-2100.4.1.1`）、`rustc 1.98.1`、Node.js `v24.21.0`、基準コミット `9b761f34`（共有機、load average 43〜44）。同一モジュール内に `Routine.scope` を持つ再帰版 `benchmarks/cpp/Kernels.tz` を無変更のまま `benchmarks/run-cpp.mjs`（12 サンプル巡回計測）で比較。生データは `target/perf/PR35-s01-{before,after}` および `target/perf/PR35-s1-{before,after}`（`target/` は追跡対象外）。
+
+| ワークロード | 指標 | 変更前中央値 | 変更後中央値 | C++ / Rust 中央値 | 比率 / 改善 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `cpp/array_sum`（800,000 要素、`scale 0.1`） | Native `-O3 generic` `cpu_time` / `wall_time` | 0.568 ms / 0.572 ms | **0.364 ms / 0.385 ms** | 0.366 ms / 0.369 ms（CPU） | **0.642 / 0.672（−35.8% / −32.8%）** |
+| `cpp/array_sum`（8,000,000 要素、`scale 1.0`） | Native `-O3 generic` `cpu_time` / `wall_time` | 5.707 ms / 5.800 ms | **3.886 ms / 3.896 ms** | 3.877 ms / 3.861 ms（CPU） | **0.681 / 0.672（−31.9% / −32.8%）** |
+| `sum_ref` 深さ 1,000,000（`ref [i64]`） | 既定 `wasm32 -O0` / Native `--backend fast -O0` | `RangeError`（WASM `-O0` スタック枯渇） | **双方定数スタック完走（`499999500000`）** | — | 定数スタック保証拡大 |
+
+変更前は `@tz.fn.Kernels.sum` がテキスト IR 上で自己再帰 `call` として出力されていたため、`Routine.scope` を含むモジュールで `with_preemption_checks` が毎反復 `@tz.preempt.poll()` を挿入して `LoopVectorize` を阻止していました。変更後はフロントエンドで `br label %loop` へ変換されるため `loop:` 本体からポーリングが消え、`4 × <2 x i64>` ベクトル加算（`@llvm.vector.reduce.add`）が復活して C++ / Rust と同速に戻っています。
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

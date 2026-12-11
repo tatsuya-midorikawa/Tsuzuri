@@ -328,10 +328,18 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
         !body.contains(&format!("call fastcc i64 {symbol}(")),
         "{body}"
     );
-    // A reference that is a parameter of the function itself may point into the frame that the
-    // jump reuses, as in a `def rec`, so the function calls itself.
+    // An immutable shared-reference parameter forwarded unchanged points outside the frame too,
+    // so the tail call becomes a loop; passing a borrow of a local inside the body stays a call.
     let ir = accepts(
         "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.length view else go view (i - 1)\n    go (ref text) 3\n",
+    );
+    let (symbol, body) = &lifted(&ir)[0];
+    assert!(
+        loops(body) && !body.contains(&format!("call fastcc i64 {symbol}(")),
+        "{body}"
+    );
+    let ir = accepts(
+        "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.length view else { let local = \"x\"; go (ref local) (i - 1) }\n    go (ref text) 3\n",
     );
     let (symbol, body) = &lifted(&ir)[0];
     assert!(
@@ -656,7 +664,7 @@ fn unused_local_let_rec_warns() {
 /// the lifted function were a call, whether the function captures numbers or a borrowed array.
 #[test]
 fn deep_local_tail_recursion_does_not_grow_the_stack() {
-    let source = "def triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (triangle 1000000))\n    do! IO.writeln (to_string (walk 1000000))\n    0\n";
+    let source = "record StepLog { id: i64 }\ninstance Drop<StepLog> {\n    fn drop self = do! IO.writeln $\"drop {self.id}\"\n}\n\ndef rec sum_ref :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec sum_ref values i acc = if i >= values.length then acc else sum_ref values (i + 1) (acc + values[i])\n\ndef rec trace_drop :: ref [i64] -> own i64 -> i64\nfn rec trace_drop values n =\n    let item = StepLog { id: values[n] }\n    if n == 0 then item.id else trace_drop values (n - 1)\n\ndef triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0 + sum_ref (ref values) 0 0\n\ndef main :: unit -> i32 = \\() ->\n    let small = [10, 20, 30]\n    do! IO.writeln (to_string (trace_drop (ref small) 2))\n    do! IO.writeln (to_string (triangle 1000000))\n    do! IO.writeln (to_string (walk 1000000))\n    0\n";
     let ir = accepts(source);
     let functions = lifted(&ir);
     assert!(
@@ -681,6 +689,6 @@ fn deep_local_tail_recursion_does_not_grow_the_stack() {
     );
     assert_eq!(
         String::from_utf8(run.stdout).unwrap(),
-        "500000500000\n499999500000\n"
+        "drop 30\ndrop 20\ndrop 10\n10\n500000500000\n999999000000\n"
     );
 }

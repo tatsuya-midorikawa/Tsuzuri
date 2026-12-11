@@ -628,6 +628,22 @@ fn recursion_classes() {
     assert_eq!(recursion("is_even"), "mutual");
     assert_eq!(recursion("is_odd"), "mutual");
     assert_eq!(recursion("total"), "none");
+
+    let shared = one(
+        "def rec forwarded :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec forwarded xs i acc = if i >= xs.length then acc else forwarded xs (i + 1) (acc + xs[i])\ndef rec rebound :: ref [i64] -> own i64 -> i64\nfn rec rebound xs n = if n == 0 then xs.length else { let local = [n]; rebound (ref local) (n - 1) }\ndef rec exclusive :: ref mut i64 -> own i64 -> i64\nfn rec exclusive p n = if n == 0 then deref p else exclusive p (n - 1)\n",
+    );
+    assert_eq!(
+        facts_of(&shared, "Main", "Main.forwarded")["recursion"],
+        "self_tail"
+    );
+    assert_eq!(
+        facts_of(&shared, "Main", "Main.rebound")["recursion"],
+        "self"
+    );
+    assert_eq!(
+        facts_of(&shared, "Main", "Main.exclusive")["recursion"],
+        "self"
+    );
 }
 
 #[test]

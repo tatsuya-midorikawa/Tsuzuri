@@ -125,12 +125,18 @@ fn preserves_floating_arithmetic_order_and_ordinary_call_fallbacks() {
     assert!(
         body.find("fadd double").unwrap() < body.find("call fastcc i64 @tz.fn.Main.step(").unwrap()
     );
-    let borrowed = function_ir(
+    let local_borrow = function_ir(
         "def rec f :: &i64 -> i64 -> i64
+         fn rec f value n = if n == 0 then *value else { let next = n; f (&next) (n - 1) }",
+        "f",
+    );
+    assert!(local_borrow.contains("call fastcc i64 @tz.fn.Main.f("));
+    let exclusive_borrow = function_ir(
+        "def rec f :: &mut i64 -> i64 -> i64
          fn rec f value n = if n == 0 then *value else f value (n - 1)",
         "f",
     );
-    assert!(borrowed.contains("call fastcc i64 @tz.fn.Main.f("));
+    assert!(exclusive_borrow.contains("call fastcc i64 @tz.fn.Main.f("));
     let ordinary = function_ir(
         "def step :: i64 -> i64\nfn step n = n ^ 13
          def rec f :: i64 -> i64 -> i64
@@ -651,4 +657,167 @@ fn native_trap_context_and_debug_builds_keep_the_prototypes_equal() {
     assert!(
         found[0].0.contains("!dbg") && found[0].1.contains("ret i1") && found[0].1.contains("!dbg")
     );
+}
+
+#[test]
+fn loops_unchanged_shared_borrow_parameters_and_preserves_sound_fallbacks() {
+    for (label, source) in [
+        (
+            "scalar shared borrow direct",
+            "def rec f :: ref i64 -> own i64 -> i64\nfn rec f value n = if n == 0 then deref value else f value (n - 1)",
+        ),
+        (
+            "scalar shared borrow explicit reborrow",
+            "def rec f :: ref i64 -> own i64 -> i64\nfn rec f value n = if n == 0 then deref value else f (ref value) (n - 1)",
+        ),
+        (
+            "slice shared borrow with Routine.scope in same module",
+            "def rec f :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec f values index total = if index >= values.length then total else f values (index + 1) (total + values[index])\ndef par :: own i64 -> [i64]\nfn par seed = Routine.scope (ref seed) 2 (\\s i -> deref s + i)",
+        ),
+        (
+            "string shared borrow",
+            "def rec f :: ref string -> own i64 -> own i64 -> i64\nfn rec f text index total = if index >= text.length then total else f text (index + 1) (total + text[index] as i64)",
+        ),
+        (
+            "frozen nested shared borrow record",
+            "record Pair<'a> { left: ref ['a], right: ref string }\ndef rec f :: ref Pair<i64> -> own i64 -> i64\nfn rec f pair n = if n == 0 then pair.left.length + pair.right.length else f pair (n - 1)",
+        ),
+        (
+            "single-parameter pipe shared borrow",
+            "def rec f :: ref [i64] -> i64\nfn rec f values = if values.length >= 0 then values.length else values |> f",
+        ),
+    ] {
+        let module = analyze(source).unwrap_or_else(|error| panic!("{label}\n{error:?}"));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            let body = definition(&ir, "f");
+            let loop_body = body.split_once("\nloop:\n").unwrap().1;
+            assert!(
+                !body.contains("call fastcc i64 @tz.fn.Main.f("),
+                "{label} wasm={wasm}\n{body}"
+            );
+            assert!(
+                !loop_body.contains("@tz.preempt.poll"),
+                "{label} wasm={wasm}\n{body}"
+            );
+            assert!(
+                body.matches("br label %loop").count() >= 2,
+                "{label} wasm={wasm}\n{body}"
+            );
+        }
+    }
+
+    // With `Routine.scope` in the same module (`spawn = true`), the loop body of a recursive
+    // `ref [i64]` sum has no preemption poll and vectorizes at `-O3`.
+    let vec_module = analyze(
+        "def rec sum :: ref [i64] -> own i64 -> own i64 -> i64
+         fn rec sum values index total =
+             if index >= values.length then total
+             else sum values (index + 1) (total + values[index])
+         export def array_sum :: own i64 -> own i64 -> i64
+         fn array_sum count seed =
+             assert (count >= 0 && count <= 100000000)
+             let values = new [i64](count, \\i -> (i ^ seed) * 6364136223846793005 + 1442695040888963407)
+             sum (ref values) 0 0
+         export def par :: own i64 -> i64
+         fn par seed =
+             let parts = Routine.scope (ref seed) 2 (\\s i -> deref s + i)
+             parts[0] + parts[1]",
+    )
+    .unwrap();
+    let vec_ir = llvm::emit(&vec_module, llvm::Entry::Library).unwrap();
+    let opt = std::process::Command::new(
+        std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".into()),
+    )
+    .args([
+        "-O3",
+        "-S",
+        "-emit-llvm",
+        "-Wno-override-module",
+        "-x",
+        "ir",
+        "-",
+        "-o",
+        "-",
+    ])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .and_then(|mut child| {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(vec_ir.as_bytes())?;
+        child.wait_with_output()
+    })
+    .unwrap();
+    assert!(
+        opt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opt.stderr)
+    );
+    let opt_ir = String::from_utf8(opt.stdout).unwrap();
+    let tz_array_sum = opt_ir
+        .split_once("define i64 @tz_array_sum(")
+        .unwrap()
+        .1
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert!(
+        tz_array_sum.contains("@llvm.vector.reduce.add."),
+        "{tz_array_sum}"
+    );
+
+    for (label, source) in [
+        (
+            "rebindable shared-reference parameter",
+            "def rec f :: ref [i64] -> ref [i64] -> own i64 -> i64\nfn rec f mut values other n = if n == 0 then values.length else { values = other; f values other (n - 1) }",
+        ),
+        (
+            "local-frame borrow passed as argument",
+            "def rec f :: ref [i64] -> own i64 -> i64\nfn rec f values n = if n == 0 then values.length else { let local = [n]; f (ref local) (n - 1) }",
+        ),
+        (
+            "subslice argument",
+            "def rec f :: ref [i64] -> own i64 -> i64\nfn rec f values acc = if values.length == 0 then acc else f (ref values[1..<values.length]) (acc + values[0])",
+        ),
+        (
+            "exclusive reference parameter",
+            "def rec f :: ref mut i64 -> own i64 -> i64\nfn rec f value n = if n == 0 then deref value else { deref value = deref value + 1; f value (n - 1) }",
+        ),
+        (
+            "shared borrow of closure",
+            "def rec f :: ref (i64 -> i64) -> own i64 -> i64\nfn rec f step n = if n == 0 then (deref step) 0 else f step (n - 1)",
+        ),
+        (
+            "shared borrow of mutex carrying closures",
+            "def rec f :: ref Mutex<[unit -> i64]> -> own i64 -> i64\nfn rec f cell n = if n == 0 then Mutex.with_lock cell (\\slot -> slot[0] ()) else f cell (n - 1)",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(
+            body.contains("call fastcc i64 @tz.fn.Main.f("),
+            "{label}\n{body}"
+        );
+        assert_eq!(body.matches("br label %loop").count(), 1, "{label}\n{body}");
+    }
+
+    // Mixed branches: forwarding `values` jumps to `%loop`, while passing `ref local` stays an
+    // ordinary call that drops `local` only after the nested call returns.
+    let mixed = function_ir(
+        "def rec f :: ref [i64] -> own i64 -> own i64 -> i64
+         fn rec f values n acc =
+             if n == 0 then acc
+             elif n == 2 then
+                 let local = new [i64](4, \\i -> i + 10)
+                 f (ref local) 1 (acc + values[0])
+             else f values (n - 1) (acc + values[0])",
+        "f",
+    );
+    assert_eq!(
+        mixed.matches("call fastcc i64 @tz.fn.Main.f(").count(),
+        1,
+        "{mixed}"
+    );
+    assert_eq!(mixed.matches("br label %loop").count(), 2, "{mixed}");
 }
