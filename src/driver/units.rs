@@ -22,7 +22,7 @@ use super::{
 };
 use crate::cache::{self, BuildCache, ToolIdentity};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::llvm::split::{SplitInput, SplitOptions, Unit, split_with_options};
+use crate::llvm::split::{SplitInput, SplitOptions, Unit, split_with_reachability};
 
 /// `TSUZURI_CODEGEN_UNITS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,9 +343,18 @@ pub(crate) fn build_with_backend(
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
+    reachability: Option<&BTreeMap<String, u8>>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
-    build_with_options(text, modules, parent_directory, backend, None, messages)
+    build_with_options(
+        text,
+        modules,
+        parent_directory,
+        backend,
+        None,
+        reachability,
+        messages,
+    )
 }
 
 pub(crate) fn build_sections_with_backend(
@@ -378,6 +387,7 @@ pub(crate) fn build_with_options(
     parent_directory: &Path,
     backend: CompileBackend<'_>,
     max_module_buckets: Option<u64>,
+    reachability: Option<&BTreeMap<String, u8>>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
@@ -388,12 +398,13 @@ pub(crate) fn build_with_options(
         ir: &stripped,
         modules,
     };
-    let mut units = match split_with_options(
+    let mut units = match split_with_reachability(
         &split_input,
         SplitOptions {
             mark_tail: is_fast,
             max_module_buckets,
         },
+        reachability,
     ) {
         Ok(units) => units,
         Err(_) => return Ok(None),
@@ -461,7 +472,7 @@ fn compile_split_units(
         let Some((unit_cache, prefix)) = &cache else {
             return Lookup::default();
         };
-        let key = cache::unit_key(prefix, &units[index].text);
+        let key = cache::unit_key(prefix, &units[index].text, &units[index].reachability);
         match unit_cache.read(&key) {
             Ok(Some((mut artifact, due))) if artifact.files.len() == 1 => Lookup {
                 object: artifact.files.remove("artifact").map(|file| file.bytes),
@@ -1192,6 +1203,7 @@ mod tests {
             name: String::new(),
             text: "x".repeat(size),
             localize: Vec::new(),
+            reachability: Vec::new(),
         };
         let units = vec![unit(10), unit(100), unit(1), unit(50), unit(60), unit(5)];
         let misses = [0, 1, 2, 3, 4, 5];

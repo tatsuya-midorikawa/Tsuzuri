@@ -611,3 +611,308 @@ fn exports_and_callbacks_preserve_c_abi_while_internal_calls_use_fastcc() {
         main_unit.text
     );
 }
+
+#[test]
+fn pr36_scoped_export_boundaries_skip_pure_exports_and_wait_for_direct_closure_dyn_and_drop() {
+    use std::{
+        fs,
+        path::Path,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn def_body<'a>(ir: &'a str, name: &str) -> &'a str {
+        let needle = format!("@{name}(");
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define ") && line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing @{name} in\n{ir}"));
+        let offset: usize = ir.lines().take(start).map(|line| line.len() + 1).sum();
+        let rest = &ir[offset..];
+        &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 2)]
+    }
+
+    // 1. Pure-Tsuzuri module (no extern): verify IR omits scope enter/leave and preemption poll on
+    //    pure exports/recursion while preserving scope boundaries on direct, closure, dyn,
+    //    Routine.scope, and Drop spawns.
+    let pure_ir_source = r#"
+class Spawner<'a> {
+    def trigger :: ref 'a -> i64 -> i64
+}
+
+def rec pure_fib :: i64 -> i64
+fn rec pure_fib n = if n < 2 then n else pure_fib (n - 1) + pure_fib (n - 2)
+
+export def pure_add :: i64 -> i64
+fn pure_add n = n + 1
+
+export def pure_rec :: i64 -> i64
+fn pure_rec n = pure_fib n
+
+export def direct_spawn :: i64 -> i64
+fn direct_spawn n =
+    tzroutine { () }
+    n
+
+def run_action :: (unit -> unit) -> unit
+fn run_action f = f ()
+
+export def closure_spawn :: i64 -> i64
+fn closure_spawn n =
+    run_action (\() -> tzroutine { () })
+    n
+
+record DynSpawner { tag: i64 }
+instance Spawner<DynSpawner> {
+    fn trigger s n =
+        let value = s.tag + n
+        tzroutine { let _ = value }
+        n
+}
+
+def call_dyn :: ref (dyn Spawner) -> i64 -> i64
+fn call_dyn s n = Spawner.trigger s n
+
+export def dyn_spawn :: i64 -> i64
+fn dyn_spawn n =
+    let s: dyn Spawner = Dyn.of (DynSpawner { tag: n })
+    call_dyn (ref s) n
+
+export def scope_spawn :: i64 -> i64
+fn scope_spawn n =
+    let res = Routine.scope (ref n) 2 (\shared idx -> deref shared + idx)
+    res[0] + res[1]
+
+record DropSpawner { tag: i64 }
+instance Drop<DropSpawner> {
+    fn drop s =
+        let value = s.tag
+        tzroutine { let _ = value }
+}
+
+export def drop_spawn :: i64 -> i64
+fn drop_spawn n =
+    let _g = DropSpawner { tag: n }
+    n
+"#;
+    let pure_module = analyze(pure_ir_source).unwrap();
+    let ir = tsuzuri::llvm::emit(&pure_module, tsuzuri::llvm::Entry::Library).unwrap();
+    assert_eq!(
+        ir,
+        tsuzuri::llvm::emit(&pure_module, tsuzuri::llvm::Entry::Library).unwrap(),
+        "IR must be deterministic"
+    );
+    for pure_export in ["tz_pure_add", "tz_pure_rec"] {
+        let body = def_body(&ir, pure_export);
+        assert!(
+            !body.contains("@tsuzuri_tz_scope_enter")
+                && !body.contains("@tsuzuri_tz_boundary_leave"),
+            "{pure_export} must not enter/leave a tzroutine scope:\n{body}"
+        );
+        assert!(
+            !body.contains("probe-stack"),
+            "{pure_export} must not carry probe-stack:\n{body}"
+        );
+    }
+    assert!(
+        !def_body(&ir, "tz.fn.Main.pure_fib").contains("@tz.preempt.poll"),
+        "{}",
+        def_body(&ir, "tz.fn.Main.pure_fib")
+    );
+    for spawning_export in [
+        "tz_direct_spawn",
+        "tz_closure_spawn",
+        "tz_dyn_spawn",
+        "tz_scope_spawn",
+        "tz_drop_spawn",
+    ] {
+        let body = def_body(&ir, spawning_export);
+        assert_eq!(
+            body.matches("call ptr @tsuzuri_tz_scope_enter()").count(),
+            1,
+            "{spawning_export} must enter a tzroutine scope:\n{body}"
+        );
+        assert!(
+            body.contains("call void @tsuzuri_tz_boundary_leave(ptr %tz.scope)"),
+            "{spawning_export} must leave a tzroutine scope before returning:\n{body}"
+        );
+    }
+
+    // 2. Live C ABI execution test: verify direct, closure, dyn, Routine.scope, and Drop spawns
+    //    actually block until their spawned tzroutines finish before returning to C (D-61 / S1).
+    let runtime_source = r#"
+extern def record_done :: i64 -> unit
+
+class Spawner<'a> {
+    def trigger :: ref 'a -> i64 -> i64
+}
+
+export def pure_add :: i64 -> i64
+fn pure_add n = n + 1
+
+export def direct_spawn :: i64 -> i64
+fn direct_spawn tag =
+    tzroutine {
+        Time.sleep (15 * Time.millisecond())
+        record_done tag
+    }
+    tag
+
+def run_action :: (unit -> unit) -> unit
+fn run_action f = f ()
+
+export def closure_spawn :: i64 -> i64
+fn closure_spawn tag =
+    run_action (\() -> tzroutine {
+        Time.sleep (15 * Time.millisecond())
+        record_done tag
+    })
+    tag
+
+record DynSpawner { tag: i64 }
+instance Spawner<DynSpawner> {
+    fn trigger s n =
+        let value = s.tag + n
+        tzroutine {
+            Time.sleep (15 * Time.millisecond())
+            record_done value
+        }
+        value
+}
+
+def call_dyn :: ref (dyn Spawner) -> i64 -> i64
+fn call_dyn s n = Spawner.trigger s n
+
+export def dyn_spawn :: i64 -> i64
+fn dyn_spawn tag =
+    let s: dyn Spawner = Dyn.of (DynSpawner { tag: tag })
+    call_dyn (ref s) 0
+
+export def scope_spawn :: i64 -> i64
+fn scope_spawn tag =
+    let res = Routine.scope (ref tag) 2 (\shared idx -> {
+        let v = deref shared;
+        tzroutine {
+            Time.sleep (15 * Time.millisecond())
+            record_done v
+        };
+        v + idx
+    })
+    res[0] + res[1]
+
+record DropSpawner { tag: i64 }
+instance Drop<DropSpawner> {
+    fn drop s =
+        let v = s.tag
+        tzroutine {
+            Time.sleep (15 * Time.millisecond())
+            record_done v
+        }
+}
+
+export def drop_spawn :: i64 -> i64
+fn drop_spawn tag =
+    let _g = DropSpawner { tag: tag }
+    tag
+"#;
+    let runtime_module = analyze(runtime_source).unwrap();
+    let runtime_ir = tsuzuri::llvm::emit(&runtime_module, tsuzuri::llvm::Entry::Library).unwrap();
+    assert!(
+        !def_body(&runtime_ir, "tz_pure_add").contains("@tsuzuri_tz_scope_enter"),
+        "tz_pure_add must skip scope enter/leave even when other exports spawn"
+    );
+
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-pr36-abi-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("api.h"), tsuzuri::llvm::header(&runtime_module)).unwrap();
+    let ir_path = root.join("lib.ll");
+    fs::write(&ir_path, &runtime_ir).unwrap();
+    let host_c = root.join("host.c");
+    fs::write(
+        &host_c,
+        r#"
+#undef NDEBUG
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include "api.h"
+
+static _Atomic int64_t completed = 0;
+
+void tsuzuri_host_Main_record_done(int64_t tag) {
+    atomic_fetch_add_explicit(&completed, tag, memory_order_acq_rel);
+}
+
+int main(void) {
+    assert(tz_pure_add(41) == 42);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 0);
+
+    assert(tz_direct_spawn(1) == 1);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 1);
+
+    assert(tz_closure_spawn(10) == 10);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 11);
+
+    assert(tz_dyn_spawn(100) == 100);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 111);
+
+    assert(tz_scope_spawn(1000) == 2001);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 2111);
+
+    assert(tz_drop_spawn(10000) == 10000);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 12111);
+
+    assert(tz_pure_add(99) == 100);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 12111);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime");
+    let tzroutine_c = runtime_dir.join("tzroutine.c");
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for opt in [0, 3] {
+        let exe = root.join(format!("abi-O{opt}{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(&clang);
+        cmd.args([
+            "-std=c11",
+            "-Wno-override-module",
+            &format!("-O{opt}"),
+            "-I",
+        ])
+        .arg(&runtime_dir)
+        .arg(&host_c)
+        .arg(&ir_path)
+        .arg(&tzroutine_c);
+        if cfg!(windows) {
+            cmd.arg("-D_CRT_SECURE_NO_WARNINGS");
+        } else if cfg!(target_os = "macos") {
+            cmd.args(["-D_DARWIN_C_SOURCE", "-pthread", "-lm"]);
+        } else {
+            cmd.args(["-D_GNU_SOURCE", "-pthread", "-lm"]);
+        }
+        cmd.arg("-o").arg(&exe);
+        let built = cmd.output().unwrap();
+        assert!(
+            built.status.success(),
+            "clang -O{opt} failed:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "host -O{opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}

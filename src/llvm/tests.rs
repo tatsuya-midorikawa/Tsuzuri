@@ -689,6 +689,45 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
     }
 
     #[test]
+    fn pr36_stack_probes_skip_non_concurrent_source_and_exports() {
+        let ir = "\
+define i64 @tz_pure(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\n\
+define i64 @tz_spawn(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\n\
+define internal fastcc i64 @tz.fn.Main.pure_helper(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\n\
+define internal fastcc i64 @tz.fn.Main.worker(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\n\
+define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
+        let probed = BTreeSet::from(["@tz_spawn".to_owned(), "@tz.fn.Main.worker".to_owned()]);
+        let exports = BTreeSet::from(["tz_pure".to_owned(), "tz_spawn".to_owned()]);
+        let out = with_stack_probes_for(ir.to_owned(), true, Some((&probed, &exports)));
+        assert!(
+            out.contains("define i64 @tz_pure(i64 %x) nounwind {\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "define i64 @tz_spawn(i64 %x) nounwind \"probe-stack\"=\"inline-asm\" {\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("define internal fastcc i64 @tz.fn.Main.pure_helper(i64 %x) nounwind {\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "define internal fastcc i64 @tz.fn.Main.worker(i64 %x) nounwind \"probe-stack\"=\"inline-asm\" {\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "define internal ptr @tz.alloc(i64 %n) nounwind \"probe-stack\"=\"inline-asm\" {\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn unique_declarations_keep_the_first_and_leave_clean_ir_unchanged() {
         // IR without a repeated symbol is returned byte for byte, with or without a final newline.
         for clean in [

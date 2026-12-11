@@ -763,10 +763,16 @@ pub(crate) fn runner_build_key(
     }
     Some(hash.hex())
 }
-pub(crate) fn unit_key(prefix: &[u8; 32], text: &str) -> String {
+pub(crate) fn unit_key(prefix: &[u8; 32], text: &str, reachability: &[(String, u8)]) -> String {
     let mut hash = Sha256::new();
     hash.update(prefix);
     hash.update(text.as_bytes());
+    if !reachability.is_empty() {
+        hash.field("pr36-reachability", &[]);
+        for (symbol, flags) in reachability {
+            hash.field(symbol, &[*flags]);
+        }
+    }
     hash.hex()
 }
 

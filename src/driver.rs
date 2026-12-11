@@ -5171,13 +5171,29 @@ fn build_complete_keyed(
                             &mut messages,
                         )?
                     }
-                    None => units::build_with_backend(
-                        &text,
-                        &names,
-                        &temporary.path,
-                        backend,
-                        &mut messages,
-                    )?,
+                    None => {
+                        let entry = if options.emit == Emit::Executable {
+                            Entry::Console
+                        } else {
+                            Entry::Library
+                        };
+                        let reachability = llvm::concurrency_reachability_flags(
+                            module,
+                            entry,
+                            options.target.is_wasm(),
+                            entry == Entry::Console,
+                            &text,
+                        );
+                        let reachability = (!reachability.is_empty()).then_some(&reachability);
+                        units::build_with_backend(
+                            &text,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            reachability,
+                            &mut messages,
+                        )?
+                    }
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
@@ -5274,14 +5290,30 @@ fn build_complete_keyed(
                             &mut messages,
                         )?
                     }
-                    None => units::build_with_options(
-                        &text,
-                        &names,
-                        &temporary.path,
-                        backend,
-                        bucket_cap,
-                        &mut messages,
-                    )?,
+                    None => {
+                        let entry = if options.emit == Emit::Executable {
+                            Entry::Console
+                        } else {
+                            Entry::Library
+                        };
+                        let reachability = llvm::concurrency_reachability_flags(
+                            module,
+                            entry,
+                            options.target.is_wasm(),
+                            entry == Entry::Console,
+                            &text,
+                        );
+                        let reachability = (!reachability.is_empty()).then_some(&reachability);
+                        units::build_with_options(
+                            &text,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            bucket_cap,
+                            reachability,
+                            &mut messages,
+                        )?
+                    }
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
