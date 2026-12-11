@@ -595,11 +595,18 @@ test "a48 rvalue ref zero leaks and drop order" =
     let tbl_order = Mutex.with_lock (Arc.get log2_ref) (\st -> deref st)
     assert (tbl == 22 && tbl_order == 12)
 "#;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/scratch")
-        .join(format!("a48-{}", std::process::id()));
+        .join("a48");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
     fs::write(root.join("Main.tz"), program).unwrap();
     for target in ["native", "wasm32"] {
         for opt in ["-O0", "-O3"] {

@@ -398,11 +398,27 @@ test "a52 phase 2 serial higher-order callbacks and nested captures" =
     )
     assert (deref (Rc.get (ref rc_box)) == 50 && deref (Arc.get (ref arc_box)) == 50 && rc_sum == 203)
 "#;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            for attempt in 0..5 {
+                if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    return;
+                }
+                if cfg!(windows) && attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                } else {
+                    break;
+                }
+            }
+        }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/scratch")
-        .join(format!("a52-{}", std::process::id()));
+        .join("a52");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
     fs::write(
         root.join("tsuzuri.toml"),
         "[package]\nname = \"a52\"\nversion = \"0.1.0\"\n",
@@ -424,7 +440,6 @@ test "a52 phase 2 serial higher-order callbacks and nested captures" =
             );
         }
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
