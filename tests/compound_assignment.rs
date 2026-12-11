@@ -1220,3 +1220,137 @@ plain_keys 0 + redirecting_keys ()
         assert_eq!(pinned.help.as_deref(), Some(pin_help), "{source}");
     }
 }
+
+#[test]
+fn g91_compound_assign_through_record_held_reference_reborrows_without_moving() {
+    struct ScratchGuard(std::path::PathBuf);
+    impl Drop for ScratchGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("scratch")
+        .join("g91-compound-ref");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _guard = ScratchGuard(dir.clone());
+
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(
+        &main_tz,
+        r#"record Cell {r} { items: ref mut {r} [i64], tag: i64 }
+record View {r} { items: ref mut {r} [i64..], tag: i64 }
+record VCell {r} { items: ref mut {r} Vec<i64>, tag: i64 }
+record Counter {r} { value: ref mut {r} i64, step: i64 }
+
+def main :: unit -> i32 = \() -> run 0
+
+export def run :: i64 -> i32 = \_ ->
+    let mut xs = [1, 2, 3]
+    let mut h = Cell { items: ref mut xs, tag: 0 }
+    (deref h.items)[h.tag] += 50
+    (deref h.items)[h.tag + 1] += 70
+    do! IO.writeln ($"{xs[0]} {xs[1]}")
+    let mut ys = [1, 2, 3]
+    let mut c2 = Cell { items: ref mut ys, tag: 0 }
+    (deref c2.items)[0] += 50
+    (deref c2.items)[1] += 70
+    let mut zs = [1, 2, 3]
+    let mut vw = View { items: ref mut zs[0..], tag: 0 }
+    vw.items[vw.tag] += 50
+    vw.items[vw.tag + 1] += 70
+    let mut vec = Vec.of_array [1, 2, 3]
+    let mut vc = VCell { items: ref mut vec, tag: 0 }
+    (deref vc.items)[vc.tag] += 50
+    (deref vc.items)[vc.tag + 1] += 70
+    let mut total = 1
+    let mut ctr = Counter { value: ref mut total, step: 50 }
+    deref ctr.value += ctr.step
+    deref ctr.value += 20
+    do! IO.writeln ($"{ys[0]} {ys[1]} {zs[0]} {zs[1]} {vec[0]} {vec[1]} {total}")
+    0i32
+"#,
+    )
+    .unwrap();
+
+    let expected = "51 72\n51 72 51 72 51 72 71\n";
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const bytes = fs.readFileSync(process.argv[1]);
+const out = [];
+let inst;
+WebAssembly.instantiate(bytes, {
+  tsuzuri_io: {
+    write(dest, ptr, len) {
+      if (dest === 1) {
+        out.push(Buffer.from(new Uint8Array(inst.exports.memory.buffer, ptr, Number(len))));
+      }
+      return 0;
+    },
+    read_line() { return 1; }
+  }
+}).then(({ instance }) => {
+  inst = instance;
+  instance.exports.tz_run(0n);
+  process.stdout.write(Buffer.concat(out).toString("utf8"));
+}).catch((e) => { console.error(e); process.exit(1); });
+"#;
+
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&main_tz)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "native {opt} stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            expected,
+            "native {opt}"
+        );
+
+        let wasm_file = dir.join(format!("out{opt}.wasm"));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--no-cache", opt, "--target", "wasm32"])
+            .arg(&main_tz)
+            .arg("-o")
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm32 {opt} build stderr:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run_wasm = std::process::Command::new("node")
+            .arg("-e")
+            .arg(wasm_runner)
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            run_wasm.status.success(),
+            "wasm32 {opt} run stderr:\n{}",
+            String::from_utf8_lossy(&run_wasm.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_wasm.stdout).replace("\r\n", "\n"),
+            expected,
+            "wasm32 {opt}"
+        );
+    }
+
+    // G88 shape remains E1014 when the key exclusively borrows `h`.
+    rejects_in(
+        "record Cell {r} { items: ref mut {r} [i64], tag: i64 }\ndef poke :: ref mut Cell -> i64 = \\c -> { (deref c.items)[0] = 99; 0 }\nlet mut xs = [1, 2, 3]\nlet mut h = Cell { items: ref mut xs, tag: 0 }\n(deref h.items)[poke (ref mut h)] += 50\n0",
+        Edition::E2027,
+        "E1014",
+    );
+}
