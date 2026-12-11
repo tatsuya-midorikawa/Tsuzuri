@@ -20,10 +20,19 @@ pub(crate) const VIEW_NODES: usize = 1 << 23;
 pub(crate) const TESTED_BY_DEPTH: usize = 8;
 pub(crate) const TESTED_BY_LIMIT: usize = 200;
 
+/// A `Role::Read` reference to a `Record`, `Union`, `Handle`, or `Class` type captured from
+/// semantic indexing so `kg_capture` does not retain a full `SemanticIndex` (PB35).
+#[derive(Clone, Debug)]
+pub(crate) struct TypeUse {
+    pub(crate) span: Span,
+    pub(crate) module: String,
+    pub(crate) name: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Capture {
-    /// A copy of the semantic index that the checker collected for the capture.
-    pub(crate) semantic: Option<semantic::SemanticIndex>,
+    /// Type references collected for `uses_type` edges and drained during `collect_abstract`.
+    pub(crate) type_uses: Vec<TypeUse>,
     /// Capture std modules too (the std KG, G27 Phase 4); their origin is `std`.
     pub(crate) include_std: bool,
     /// The modules of the graph, in input order.
@@ -1285,9 +1294,10 @@ fn declared_edges(builder: &mut Builder<'_, '_>) {
 /// `uses_type` from the semantic index (appendix D4): each read of a record, union, class or extern
 /// type, from the innermost declaration around it.
 fn uses_type_edges(builder: &mut Builder<'_, '_>) {
-    let Some(index) = builder.capture.semantic.as_ref() else {
+    let type_uses = std::mem::take(&mut builder.capture.type_uses);
+    if type_uses.is_empty() {
         return;
-    };
+    }
     let sources: BTreeSet<usize> = builder
         .capture
         .modules
@@ -1309,10 +1319,7 @@ fn uses_type_edges(builder: &mut Builder<'_, '_>) {
         }
     }
     let mut edges = Vec::new();
-    for reference in &index.references {
-        if reference.role != semantic::Role::Read {
-            continue;
-        }
+    for reference in type_uses {
         let Some(source) = reference
             .span
             .source
@@ -1320,23 +1327,14 @@ fn uses_type_edges(builder: &mut Builder<'_, '_>) {
         else {
             continue;
         };
-        let definition = &index.definitions[reference.definition];
-        if !matches!(
-            definition.kind,
-            semantic::SymbolKind::Record
-                | semantic::SymbolKind::Union
-                | semantic::SymbolKind::Class
-        ) {
-            continue;
-        }
         let to = ids::item_id(
             &builder
                 .capture
                 .module_ids
-                .get(&definition.module)
+                .get(&reference.module)
                 .cloned()
-                .unwrap_or_else(|| definition.module.replace('.', "::")),
-            &definition.name,
+                .unwrap_or_else(|| reference.module.replace('.', "::")),
+            &reference.name,
         );
         let from = extents.get(&source).and_then(|extents| {
             extents

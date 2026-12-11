@@ -8656,23 +8656,33 @@ fn check_modules_collect(
     names.flush_renamed(diagnostics).check()?;
     let mut snap_semantic = None;
     if indexing {
-        let index = semantic::collect(modules, &functions, &name_uses, &names, types);
-        if !deprecations.is_empty() {
-            warnings.extend(warnings::deprecated_uses(
-                modules,
-                &index,
-                &names,
-                &deprecations,
-            ));
+        let need_full_index =
+            want_resident_snapshot || semantic.is_some() || !deprecations.is_empty();
+        if need_full_index {
+            let index = semantic::collect(modules, &functions, &name_uses, &names, types);
+            if !deprecations.is_empty() {
+                warnings.extend(warnings::deprecated_uses(
+                    modules,
+                    &index,
+                    &names,
+                    &deprecations,
+                ));
+            }
+            if want_resident_snapshot {
+                snap_semantic = Some(index.clone());
+            }
+            if let Some(capture) = capture.as_deref_mut() {
+                capture.type_uses = semantic::type_uses_from_index(&index);
+            }
+            if let Some(requested) = semantic.as_deref_mut() {
+                *requested = index;
+            }
+        } else if let Some(capture) = capture.as_deref_mut() {
+            capture.type_uses =
+                semantic::collect_type_uses(modules, &functions, &name_uses, &names, types);
         }
-        if want_resident_snapshot {
-            snap_semantic = Some(index.clone());
-        }
-        if let Some(capture) = capture.as_deref_mut() {
-            capture.semantic = Some(index.clone());
-        }
-        if let Some(requested) = semantic.as_deref_mut() {
-            *requested = index;
+        if !want_resident_snapshot && !crate::resident::is_check_only() {
+            name_uses = Vec::new();
         }
     }
     let zstring_record_id = names.records.get("ZString.ZString").map(|info| info.id);

@@ -488,16 +488,16 @@ fn fill_capture_from_snapshot(
         records: &snap.final_module.records,
         unions: &snap.final_module.unions,
     };
-    let sem = snap.final_semantic.clone().unwrap_or_else(|| {
-        semantic::collect(
+    capture.type_uses = match snap.final_semantic.as_ref() {
+        Some(sem) => semantic::type_uses_from_index(sem),
+        None => semantic::collect_type_uses(
             modules,
             &snap.abstract_fns,
             &snap.name_uses,
             &snap.names,
             types,
-        )
-    });
-    capture.semantic = Some(sem);
+        ),
+    };
     let mut temp_mod = CheckedModule {
         records: std::mem::take(&mut snap.final_module.records),
         unions: std::mem::take(&mut snap.final_module.unions),

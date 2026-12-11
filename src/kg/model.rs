@@ -641,6 +641,7 @@ impl KgModel {
         ticket: Option<&Ticket>,
     ) -> (Self, Option<DependencyGraph>) {
         let recorded = capture.spliced.take();
+        let visited_calls = capture.visited as u64;
         let table = SpanTable::new(inputs);
         let mut modules: Vec<ModuleInfo> = capture
             .modules
@@ -685,30 +686,28 @@ impl KgModel {
             .collect();
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
         nodes.dedup();
-        let mut edges: Vec<EdgeRow> = capture
-            .edges
-            .iter()
+        let mut edges: Vec<EdgeRow> = std::mem::take(&mut capture.edges)
+            .into_iter()
             .filter_map(|edge| {
                 Some(EdgeRow {
                     rel: edge.rel,
-                    from: edge.from.clone(),
-                    to: edge.to.clone(),
-                    args: edge.args.clone(),
+                    from: edge.from,
+                    to: edge.to,
+                    args: edge.args,
                     span: table.locate(edge.span)?,
                 })
             })
             .collect();
         edges.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.json().cmp(&b.json())));
         edges.dedup();
-        let mut tests: Vec<TestRow> = capture
-            .tests
-            .iter()
+        let mut tests: Vec<TestRow> = std::mem::take(&mut capture.tests)
+            .into_iter()
             .filter_map(|test| {
                 Some(TestRow {
-                    id: test.id.clone(),
+                    id: test.id,
                     kind: test.kind,
-                    module: test.module.clone(),
-                    name: test.name.clone(),
+                    module: test.module,
+                    name: test.name,
                     index: test.index,
                     span: table.locate(test.span)?,
                 })
@@ -718,11 +717,6 @@ impl KgModel {
         let keys: BTreeMap<&str, &str> = modules
             .iter()
             .map(|module| (module.id.as_str(), module.key.as_str()))
-            .collect();
-        let module_of: BTreeMap<&str, &str> = capture
-            .nodes
-            .iter()
-            .map(|node| (node.id.as_str(), node.module.as_str()))
             .collect();
         let reaching_nodes: BTreeSet<String> = ticket
             .map(|ticket| {
@@ -751,15 +745,29 @@ impl KgModel {
                 .map(|node| node.id.clone())
                 .collect()
         });
-        let (rows, scanned, mut collected) =
-            super::facts::collect(module, &capture, &table, dep_seed_nodes.as_ref());
+        let keep_parts = ticket.is_some() || recorded.is_some();
+        let (rows, scanned, mut collected) = super::facts::collect(
+            module,
+            &capture,
+            &table,
+            dep_seed_nodes.as_ref(),
+            keep_parts,
+        );
+        drop(table);
         let mut facts: BTreeMap<String, Vec<FactsRow>> = BTreeMap::new();
-        for (id, row) in rows {
-            if let Some(key) = module_of
-                .get(id.as_str())
-                .and_then(|module| keys.get(module))
-            {
-                facts.entry((*key).to_owned()).or_default().push(row);
+        {
+            let module_of: BTreeMap<&str, &str> = capture
+                .nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node.module.as_str()))
+                .collect();
+            for (id, row) in rows {
+                if let Some(key) = module_of
+                    .get(id.as_str())
+                    .and_then(|module| keys.get(module))
+                {
+                    facts.entry((*key).to_owned()).or_default().push(row);
+                }
             }
         }
         let layouts = super::layout::build(module, &capture);
@@ -777,6 +785,7 @@ impl KgModel {
                 .collect();
             super::layout::build_subset(module, &capture, Some(mask), Some(&dep_keys))
         });
+        drop(capture);
         let mut model = Self {
             modules,
             nodes,
@@ -785,7 +794,7 @@ impl KgModel {
             facts,
             layouts,
             dependency_paths,
-            visited: [capture.visited as u64, scanned[0], scanned[1]],
+            visited: [visited_calls, scanned[0], scanned[1]],
             dependency: None,
             overflows: false,
         };

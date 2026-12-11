@@ -6,10 +6,10 @@
 | 分類 | ビルド速度・コンパイル時メモリ（インクリメンタルビルドのファイルシステム I/O およびピーク RSS 削減） |
 | 優先度 | P0 |
 | 規模 | M |
-| 依存 | [G27](../_features/_completed/G27-build-time-kb.md), [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md), [PB29](_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md), ([PB34](_completed/PB34-kg-dependency-rows-per-contract-mode.md)) |
+| 依存 | [G27](../../_features/_completed/G27-build-time-kb.md), [PB27](PB27-dependency-summary-for-kg-and-resident.md), [PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md), ([PB34](PB34-kg-dependency-rows-per-contract-mode.md)) |
 | 後続 | – |
-| 関連 | [PB07](_completed/PB07-incremental-codegen.md), [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md) |
-| 状態 | todo |
+| 関連 | [PB07](PB07-incremental-codegen.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` 多言語ビルド比較の再実測および `TSUZURI_TIME_PASSES=1` フェーズ監査に基づく起票、HEAD `a285eb64`） |
 | 承認 | Phase 1（出力ディレクトリ構造・ファイル内容を 1 バイトも変えない差分 in-place 更新）は不要。個別 `brief/L2/*.md` の索引パック化（出力ファイル構成変更）を選ぶ場合のみ要承認 |
 | 改善する劣位 | 合成 20 モジュールの 1 モジュール本体編集 `-O0` 再ビルド（835.1 ms、Go 554.0 ms・C++20 574.7 ms・Rust 740.6 ms に対して劣位）において、`kg-*` 全体で 456.2 ms（うち `kg-publish` 単体で 400.1 ms＝全体の 52%）を消費している。合成 200 モジュールの `-O3 --lto thin` 本体編集（2,534.7 ms）でも、`tool.clang`（181.1 ms）に対し `kg-*` が 1,204.2 ms（47.5%）と追加ピーク RSS +103.5 MiB（208.7 → 312.2 MiB）を消費している |
@@ -86,9 +86,27 @@ Apple M1 Max（macOS arm64、`tsuzuri 2026.12.10` Release、`dirty: false`）で
 
 ## 受け入れ条件
 
-- [ ] 合成 20 モジュールの `build-edit-body`（`-O0`）における `kg-publish` が `400 ms` から `30 ms` 以下へ短縮され、合計ウォールタイムが Go（`554 ms`）を下回ること。
-- [ ] 合成 200 モジュールの `build-edit-body` における `kg-publish` が `50 ms` 以下へ短縮され、ピーク RSS が現行比 `50 MiB` 以上減少すること。
-- [ ] 生成される `target/tz/kg` の全ファイルがクリーンビルド時と 1 バイト完全一致し、T2 検証および `check-pr-ready.mjs` が通過すること。
+- [x] 合成 20 モジュールの `build-edit-body`（`-O0`）における `kg-publish` が `400 ms` から `30 ms` 以下へ短縮され、合計ウォールタイムが Go（`554 ms`）を下回ること。
+- [x] 合成 200 モジュールの `build-edit-body` における `kg-publish` が `50 ms` 以下へ短縮され、ピーク RSS が現行比 `50 MiB` 以上減少すること。
+- [x] 生成される `target/tz/kg` の全ファイルがクリーンビルド時と 1 バイト完全一致し、T2 検証および `check-pr-ready.mjs` が通過すること。
+
+## 結果と実測
+
+Apple M1 Max（macOS arm64、Release ビルド、`TSUZURI_TIME_PASSES=1`、中央値）での変更前後実測値:
+
+| ワークロード | 指標 | 変更前（チケット基準 / 同環境実測） | 変更後（PB35） | 判定 |
+| --- | --- | --- | --- | --- |
+| `syn20` `-O0` `build-edit-body`（KG あり） | `kg-publish` | 400.06 ms / 883.06 ms | **19.70 ms** | ≤ 30 ms |
+| `syn20` `-O0` `build-edit-body`（KG あり） | ウォールタイム | 876.45 ms / 2,244.59 ms | **434.98 ms**（`total_ms` 421.20 ms） | < Go 554.0 ms |
+| `syn20` `-O0` `build-edit-body`（KG あり） | ピーク RSS | 91.9 MiB / 91.5 MiB | **82.3 MiB** | -9.2 MiB |
+| `syn200` `-O3 --lto thin` `build-edit-body`（KG あり） | `kg-publish` | 665.06 ms / 1,807.99 ms | **19.34 ms** | ≤ 50 ms |
+| `syn200` `-O3 --lto thin` `build-edit-body`（KG あり） | ピーク RSS | 312.2 MiB / 322.5 MiB | **244.5 MiB**（`--no-kg`: 208.6 MiB） | **-67.7 MiB / -78.0 MiB**（≥ 50 MiB 削減） |
+| `syn200` `-O3 --lto thin` `build-edit-body`（KG あり） | ウォールタイム | 2,534.70 ms / 5,398.10 ms | **1,451.94 ms**（`total_ms` 1,433.34 ms） | 大幅短縮 |
+
+### 実装の要点
+- **Phase 1（差分 in-place 更新と 2 段階コミット）**: `src/kg/write.rs` に親ディレクトリの排他ロック（`.tsuzuri-kg-lock-<hash>`、Drop 自動削除および 5 秒超の無ロック残骸回収付き）と 2 段階マーカーコミット（更新開始前に `.tsuzuri-kg` へ `state updating` を原子的書き出し→削除ファイルを先行削除・空ディレクトリ回収→変更・新規ファイルのみ一時ファイル経由で原子的 `rename`→`manifest.json`・確定 `.tsuzuri-kg` を原子的書き出し）を実装した。初回ビルド・`--force`・ロック競合・中断残骸・Windows `PermissionDenied` 等は既存のステージング置換経路（競合時はロック取得後にスワップ）へ安全にフォールバックする。`src/kg/manifest.rs`・`src/kg/store.rs` でも `state updating` 中の短時間待機・再試行およびスワップ中の欠落再試行を追加した。
+- **Phase 2（ピーク RSS の分離）**: `Capture` から完全な `SemanticIndex` のクローン保持を廃止して型参照のみの `Capture::type_uses`（`semantic::collect_type_uses` / `type_uses_from_index`）に置換し、`collect_abstract` 内で即時解放するとともに `name_uses` をインデックス作成直後に破棄した。`src/kg/facts.rs`・`src/kg/model.rs` で中間スキャン配列を早期解放し、`src/kg/build.rs` で JSONL 生成直後に `KgModel` を破棄し、`brief`・`views` 生成に `raw` JSON ツリーと `layout/` を持たない `KgData::from_parts_lean` および `diagram::Input::from_kg_views` を使用した。依存パッケージがないプロジェクトでは `compute_reusable_briefs` の不要な旧ファイル再読込も省略した。
+- **回帰テスト**: `tests/kg_build.rs`（`incremental_publish_matches_clean_build_across_edits_and_deletions`）および `tests/kg.rs`（`concurrent_publish_stress_preserves_valid_graph`）を追加し、`cargo nextest run --locked --test suite_tooling -E 'test(/kg/)'` 全 133 件の通過を確認した。
 
 ## 落とし穴
 

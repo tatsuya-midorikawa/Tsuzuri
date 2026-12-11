@@ -298,10 +298,17 @@ fn compute_reusable_briefs<'a>(
     target: &'a Target,
     prev_manifest: &'a Manifest,
     data: &KgData,
-    model: &KgModel,
+    model_modules: &[super::ModuleInfo],
+    fact_keys: &[String],
     files: &Files,
     known_digests: &mut BTreeMap<String, String>,
 ) -> Option<super::brief::ReusableBriefs<'a>> {
+    if !model_modules
+        .iter()
+        .any(|module| module.origin.starts_with("dependency:"))
+    {
+        return None;
+    }
     let marker_before = read_marker(&target.dir)?;
     let prev_nodes_sha = prev_manifest.files.get("nodes.jsonl")?;
     let prev_edges_sha = prev_manifest.files.get("edges.jsonl")?;
@@ -353,19 +360,14 @@ fn compute_reusable_briefs<'a>(
     for (path, sha) in parallel_digests(&fact_entries, known_digests) {
         known_digests.insert(path, sha);
     }
-    let fact_keys: Vec<String> = model
-        .fact_modules()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let fact_names = super::write::unique_names(&fact_keys);
+    let fact_names = super::write::unique_names(fact_keys);
     let prev_fact_keys: Vec<String> = prev_manifest
         .modules
         .iter()
         .map(|m| m.key.clone())
         .collect();
     let prev_fact_names = super::write::unique_names(&prev_fact_keys);
-    for module in model.modules() {
+    for module in model_modules {
         if !module.origin.starts_with("dependency:") {
             continue;
         }
@@ -405,8 +407,7 @@ fn compute_reusable_briefs<'a>(
     ) {
         return None;
     }
-    let clean_modules: BTreeSet<String> = model
-        .modules()
+    let clean_modules: BTreeSet<String> = model_modules
         .iter()
         .filter(|module| {
             module.origin.starts_with("dependency:") && !dirty_modules.contains(&module.id)
@@ -438,7 +439,9 @@ pub fn checked_files(
     model: &KgModel,
     warnings: &DiagnosticSet,
 ) -> Result<(Files, Vec<(String, u64)>), Diagnostic> {
-    let (files, counts, _, _) = checked_files_with(project, model, warnings, None)?;
+    let (files, model_modules, fact_keys) = emit_model_files(project, model, warnings)?;
+    let (files, counts, _, _) =
+        checked_files_from_emitted(project, files, &model_modules, &fact_keys, warnings, None)?;
     Ok((files, counts))
 }
 
@@ -449,12 +452,11 @@ type CheckedGraphFiles = (
     Option<super::brief::DeferredBriefs>,
 );
 
-fn checked_files_with(
+fn emit_model_files(
     project: &Project,
     model: &KgModel,
     warnings: &DiagnosticSet,
-    target: Option<&Target>,
-) -> Result<CheckedGraphFiles, Diagnostic> {
+) -> Result<(Files, Vec<super::ModuleInfo>, Vec<String>), Diagnostic> {
     let rendering = |error: std::io::Error| {
         Diagnostic::of(
             DiagnosticKind::IoFailure,
@@ -471,6 +473,23 @@ fn checked_files_with(
         .0
         .extend(super::emit::emit_facts(model).map_err(rendering)?.0);
     drop(facts_time);
+    let model_modules = model.modules().to_vec();
+    let fact_keys = model
+        .fact_modules()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok((files, model_modules, fact_keys))
+}
+
+fn checked_files_from_emitted(
+    project: &Project,
+    mut files: Files,
+    model_modules: &[super::ModuleInfo],
+    fact_keys: &[String],
+    warnings: &DiagnosticSet,
+    target: Option<&Target>,
+) -> Result<CheckedGraphFiles, Diagnostic> {
     let (errors, warning_count) = severities(warnings);
     let nodes = files.get("nodes.jsonl");
     let public_nodes = nodes.map_or(0, |bytes| {
@@ -482,7 +501,7 @@ fn checked_files_with(
             .count() as u64
     });
     let mut counts = vec![
-        ("modules".to_owned(), model.modules().len() as u64),
+        ("modules".to_owned(), model_modules.len() as u64),
         ("nodes".to_owned(), count_lines(nodes)),
         ("public_nodes".to_owned(), public_nodes),
         ("edges".to_owned(), count_lines(files.get("edges.jsonl"))),
@@ -504,11 +523,17 @@ fn checked_files_with(
         .and_then(|target| super::manifest::read(&target.dir).ok())
         .filter(|manifest| manifest.complete && manifest.schema == SCHEMA);
     let brief_time = crate::timings::Phase::start("kg-brief");
-    let data = interim_data(project, model, &files, warning_count)?;
+    let data = interim_data(project, model_modules, &files, warning_count)?;
     let reusable = match (target, &prev_manifest) {
-        (Some(target), Some(prev)) => {
-            compute_reusable_briefs(target, prev, &data, model, &files, &mut known_digests)
-        }
+        (Some(target), Some(prev)) => compute_reusable_briefs(
+            target,
+            prev,
+            &data,
+            model_modules,
+            fact_keys,
+            &files,
+            &mut known_digests,
+        ),
         _ => None,
     };
     if reusable.is_none()
@@ -516,8 +541,7 @@ fn checked_files_with(
     {
         facts.preload();
     }
-    let modules: Vec<(String, String)> = model
-        .modules()
+    let modules: Vec<(String, String)> = model_modules
         .iter()
         .map(|module| (module.id.clone(), module.key.clone()))
         .collect();
@@ -533,7 +557,7 @@ fn checked_files_with(
     drop(brief_time);
     // The diagrams that need no ID (G30); one that cannot be drawn is left out.
     let views_time = crate::timings::Phase::start("kg-views");
-    if let Ok(input) = crate::diagram::Input::from_kg(&data) {
+    if let Ok(input) = crate::diagram::Input::from_kg_views(&data) {
         for (path, text) in crate::diagram::views(&input) {
             files.put(path, text.into_bytes());
         }
@@ -549,7 +573,7 @@ fn checked_files_with(
 /// the views read.
 fn interim_data(
     project: &Project,
-    model: &KgModel,
+    model_modules: &[super::ModuleInfo],
     files: &Files,
     warnings: u64,
 ) -> Result<KgData, Diagnostic> {
@@ -563,8 +587,7 @@ fn interim_data(
         complete: true,
         source_hash: String::new(),
         counts: vec![("warnings".to_owned(), warnings)],
-        modules: model
-            .modules()
+        modules: model_modules
             .iter()
             .map(|module| ModuleEntry {
                 name: module.id.clone(),
@@ -580,7 +603,7 @@ fn interim_data(
             .map(|path| (path.clone(), String::new()))
             .collect(),
     };
-    KgData::from_parts(&manifest, files).map_err(|reason| {
+    KgData::from_parts_lean(&manifest, files).map_err(|reason| {
         Diagnostic::of(
             DiagnosticKind::IoFailure,
             format!("cannot read the KG that was built: {reason}"),
@@ -598,10 +621,10 @@ pub fn manifest_for(
     counts: Vec<(String, u64)>,
     complete: bool,
 ) -> Manifest {
-    manifest_for_with_digests(
+    manifest_for_modules(
         project,
         target_hash,
-        model,
+        model.map(KgModel::modules),
         files,
         counts,
         complete,
@@ -609,10 +632,10 @@ pub fn manifest_for(
     )
 }
 
-fn manifest_for_with_digests(
+fn manifest_for_modules(
     project: &Project,
     target_hash: &str,
-    model: Option<&KgModel>,
+    model_modules: Option<&[super::ModuleInfo]>,
     files: &Files,
     counts: Vec<(String, u64)>,
     complete: bool,
@@ -620,9 +643,8 @@ fn manifest_for_with_digests(
 ) -> Manifest {
     let (name, version, edition) = project_identity(project);
     let inputs = project.inputs();
-    let mut modules: Vec<ModuleEntry> = match model {
-        Some(model) => {
-            let list = model.modules();
+    let mut modules: Vec<ModuleEntry> = match model_modules {
+        Some(list) => {
             let workers = crate::parallel::Parallelism::command_line().workers(list.len(), 32);
             if workers < 2 {
                 list.iter()
@@ -690,17 +712,12 @@ pub(crate) fn files_of(
     target_hash: &str,
     project: &Project,
     analysis: Analysis<'_>,
-) -> Result<(Files, bool, Option<KgModel>), Diagnostic> {
-    let (files, complete, model, _) = files_of_target(target_hash, None, project, analysis)?;
-    Ok((files, complete, model))
+) -> Result<(Files, bool), Diagnostic> {
+    let (files, complete, _) = files_of_target(target_hash, None, project, analysis)?;
+    Ok((files, complete))
 }
 
-type BuiltGraphFiles = (
-    Files,
-    bool,
-    Option<KgModel>,
-    Option<super::brief::DeferredBriefs>,
-);
+type BuiltGraphFiles = (Files, bool, Option<super::brief::DeferredBriefs>);
 
 fn files_of_target(
     target_hash: &str,
@@ -714,37 +731,48 @@ fn files_of_target(
             view,
             warnings,
         } => {
-            let model = match view {
-                View::Capture(mut capture) => {
-                    let record = capture.record.take();
-                    let model_time = crate::timings::Phase::start("kg-model");
-                    let (model, dep_graph) = KgModel::build_with_ticket(
-                        &project.inputs(),
-                        module,
-                        *capture,
-                        record.as_deref(),
-                    );
-                    drop(model_time);
-                    if let (Some(ticket), Some(dep_graph)) = (record, dep_graph) {
-                        record_dependencies(dep_graph, *ticket);
+            let (emitted, model_modules, fact_keys) = {
+                let model = match view {
+                    View::Capture(mut capture) => {
+                        let record = capture.record.take();
+                        let model_time = crate::timings::Phase::start("kg-model");
+                        let (model, dep_graph) = KgModel::build_with_ticket(
+                            &project.inputs(),
+                            module,
+                            *capture,
+                            record.as_deref(),
+                        );
+                        drop(model_time);
+                        if let (Some(ticket), Some(dep_graph)) = (record, dep_graph) {
+                            record_dependencies(dep_graph, *ticket);
+                        }
+                        model
                     }
-                    model
-                }
-                View::Model(model) => *model,
+                    View::Model(model) => *model,
+                };
+                // Drop `KgModel` immediately after emitting JSONL files so it never overlaps with
+                // `interim_data`, brief card rendering, views, or manifest digests (PB35 Phase 2).
+                emit_model_files(project, &model, warnings)?
             };
-            let (mut files, counts, known_digests, deferred) =
-                checked_files_with(project, &model, warnings, target)?;
-            let manifest = manifest_for_with_digests(
+            let (mut files, counts, known_digests, deferred) = checked_files_from_emitted(
+                project,
+                emitted,
+                &model_modules,
+                &fact_keys,
+                warnings,
+                target,
+            )?;
+            let manifest = manifest_for_modules(
                 project,
                 target_hash,
-                Some(&model),
+                Some(&model_modules),
                 &files,
                 counts,
                 true,
                 &known_digests,
             );
             files.put(MANIFEST, manifest.render().into_bytes());
-            Ok((files, true, Some(model), deferred))
+            Ok((files, true, deferred))
         }
         Analysis::Failed { errors } => {
             let mut files = Files::default();
@@ -756,7 +784,7 @@ fn files_of_target(
             ];
             let manifest = manifest_for(project, target_hash, None, &files, counts, false);
             files.put(MANIFEST, manifest.render().into_bytes());
-            Ok((files, false, None, None))
+            Ok((files, false, None))
         }
     }
 }
@@ -804,7 +832,7 @@ pub fn memory(project: &Project) -> Result<KgData, Unbuilt> {
         )
         .map_err(Unbuilt::Errors)?;
     let warnings = DiagnosticSet::from_diagnostics(module.warnings.iter().cloned(), 0);
-    let (files, _, _) = files_of(
+    let (files, _) = files_of(
         &hash,
         project,
         Analysis::Checked {
@@ -840,7 +868,7 @@ pub(crate) fn finish(
     project: &Project,
     analysis: Analysis<'_>,
 ) -> Result<Outcome, Diagnostic> {
-    let (files, complete, _, deferred) =
+    let (files, complete, deferred) =
         files_of_target(&target.hash, Some(target), project, analysis)?;
     let _publish = crate::timings::Phase::start("kg-publish");
     let written = super::write::publish_with_deferred(

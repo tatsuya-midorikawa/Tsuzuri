@@ -234,8 +234,14 @@ pub fn read(dir: &Path) -> Result<Manifest, Freshness> {
         Ok(metadata) if !metadata.is_dir() => return Err(Freshness::NotOurs),
         Ok(_) => {}
     }
-    if marker_stamp(dir).is_none() {
+    let Some(marker) = super::write::read_marker(dir) else {
+        if std::fs::symlink_metadata(dir).is_err() {
+            return Err(Freshness::Missing);
+        }
         return Err(Freshness::NotOurs);
+    };
+    if super::write::is_updating_marker(&marker) {
+        return Err(Freshness::Broken("KG update was interrupted".into()));
     }
     let bytes = crate::cache::read_regular(&dir.join(MANIFEST), MANIFEST_LIMIT)
         .map_err(|_| Freshness::Broken("manifest.json is not valid".into()))?;

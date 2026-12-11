@@ -343,8 +343,10 @@ pub(crate) fn read_verified_file(dir: &Path, path: &str, sha: &str) -> Result<Ve
     read_file(dir, path, sha)
 }
 
-/// The JSON rows of a JSON Lines file, or the line number of a line that is not JSON.
-fn lines(bytes: &[u8]) -> Result<Vec<Value>, String> {
+/// Parses the JSON rows of a JSON Lines file and converts each row immediately so intermediate
+/// `serde_json::Value` trees are not held concurrently across the entire file when `convert` drops
+/// them (PB35).
+fn parse_lines<T: Send>(bytes: &[u8], convert: fn(Value) -> T) -> Result<Vec<T>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8".to_owned())?;
     let raw: Vec<(usize, &str)> = text
         .lines()
@@ -356,7 +358,9 @@ fn lines(bytes: &[u8]) -> Result<Vec<Value>, String> {
         return raw
             .into_iter()
             .map(|(number, line)| {
-                serde_json::from_str(line).map_err(|_| format!("line {} is not JSON", number + 1))
+                serde_json::from_str::<Value>(line)
+                    .map(convert)
+                    .map_err(|_| format!("line {} is not JSON", number + 1))
             })
             .collect();
     }
@@ -369,7 +373,9 @@ fn lines(bytes: &[u8]) -> Result<Vec<Value>, String> {
         None,
         |index| {
             let (number, line) = raw[index];
-            serde_json::from_str(line).map_err(|_| format!("line {} is not JSON", number + 1))
+            serde_json::from_str::<Value>(line)
+                .map(convert)
+                .map_err(|_| format!("line {} is not JSON", number + 1))
         },
         |_, item| match item.get() {
             Ok(value) => {
@@ -423,21 +429,52 @@ fn read_listed(dir: &Path, manifest: &Manifest, path: &str) -> Result<Option<Vec
     }
 }
 
+/// Waits briefly when a writer is mid-way through an in-place update (`state updating`, PB35).
+fn wait_for_stable_marker(dir: &Path) -> Option<String> {
+    const UPDATE_WAIT_STEPS: usize = 20;
+    for step in 0..=UPDATE_WAIT_STEPS {
+        let marker = super::write::read_marker(dir);
+        if !marker
+            .as_deref()
+            .is_some_and(super::write::is_updating_marker)
+            || step == UPDATE_WAIT_STEPS
+        {
+            return marker;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    super::write::read_marker(dir)
+}
+
 /// Runs `body` over one publication of the graph at `dir`: it reads files through the function
-/// it gets (see `read_listed`). A writer replaces the whole directory, so a file that does not
-/// match the manifest was read across a replacement when the manifest has changed since: `body`
-/// runs again, up to `READ_ATTEMPTS` times. Otherwise the graph is broken. The stamp of the
-/// marker (`None` without one) is that publication's too: the marker read before the manifest and
-/// after the files must be the same text, whose token no other publication has, else the read
-/// crossed a replacement (even by the same compiler) and starts again.
+/// it gets (see `read_listed`). A writer replaces the directory or updates it under a two-phase
+/// marker commit (PB35), so a file that does not match the manifest was read across a publication
+/// when the marker or manifest has changed since: `body` runs again, up to `READ_ATTEMPTS` times.
+/// Otherwise the graph is broken. The stamp of the marker (`None` without one) is that
+/// publication's too: the marker read before the manifest and after the files must be the same
+/// text, whose token no other publication has, else the read crossed a replacement (even by the
+/// same compiler) and starts again.
 fn with_snapshot<T>(
     dir: &Path,
     body: impl Fn(&Manifest, ReadFile) -> Result<T, String>,
 ) -> Result<(T, Option<String>), manifest::Freshness> {
     let mut attempt = 1;
     loop {
-        let marker = super::write::read_marker(dir);
-        let manifest = manifest::read(dir)?;
+        let marker = wait_for_stable_marker(dir);
+        let manifest = match manifest::read(dir) {
+            Ok(manifest) => manifest,
+            Err(freshness)
+                if attempt < READ_ATTEMPTS
+                    && (super::write::read_marker(dir) != marker
+                        || (matches!(freshness, manifest::Freshness::Missing)
+                            && marker.is_some())) =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+            Err(freshness) => return Err(freshness),
+        };
         match body(&manifest, &|path| read_listed(dir, &manifest, path)) {
             Ok(value) if super::write::read_marker(dir) == marker => {
                 return Ok((value, marker.as_deref().map(super::write::stamp_of)));
@@ -449,7 +486,8 @@ fn with_snapshot<T>(
             }
             Ok(_) => attempt += 1,
             Err(reason) => {
-                let replaced = manifest::read(dir).ok().as_ref() != Some(&manifest);
+                let replaced = super::write::read_marker(dir) != marker
+                    || manifest::read(dir).ok().as_ref() != Some(&manifest);
                 if !replaced || attempt == READ_ATTEMPTS {
                     return Err(manifest::Freshness::Broken(reason));
                 }
@@ -502,6 +540,12 @@ impl Source {
     fn read(&self, path: &str, sha: &str) -> Result<Vec<u8>, manifest::Freshness> {
         match self {
             Self::Directory(dir) => read_file(dir, path, sha).map_err(|reason| {
+                if super::write::read_marker(dir)
+                    .as_deref()
+                    .is_some_and(super::write::is_updating_marker)
+                {
+                    return manifest::Freshness::Replaced;
+                }
                 let listed =
                     read_manifest(dir).and_then(|manifest| manifest.files.get(path).cloned());
                 if listed.as_deref() == Some(sha) {
@@ -565,7 +609,7 @@ fn group_of(path: &str) -> String {
     base.to_lowercase()
 }
 
-impl<T> Tables<T> {
+impl<T: Send> Tables<T> {
     fn new(
         source: Source,
         manifest: &Manifest,
@@ -609,11 +653,11 @@ impl<T> Tables<T> {
         let (sha, rows) = self.files.get(path)?;
         Some(rows.get_or_init(|| {
             let parsed = self.source.read(path, sha).and_then(|bytes| {
-                lines(&bytes)
+                parse_lines(&bytes, self.row)
                     .map_err(|reason| manifest::Freshness::Broken(format!("{path} {reason}")))
             });
             let rows: Vec<T> = match parsed {
-                Ok(rows) => rows.into_iter().map(self.row).collect(),
+                Ok(rows) => rows,
                 Err(failure) => {
                     let _ = self.failure.set(failure);
                     Vec::new()
@@ -709,6 +753,116 @@ fn fact_of(row: Value) -> Fact {
     }
 }
 
+fn fact_of_lean(row: Value) -> Fact {
+    Fact {
+        id: string(&row, "id"),
+        effects: strings(&row, "effects"),
+        effect_sites: Vec::new(),
+        effects_complete: flag(&row, "effects_complete"),
+        copy_sites: sites(&row, "copy_sites"),
+        alloc_sites: sites(&row, "alloc_sites"),
+        alloc_complete: flag(&row, "alloc_complete"),
+        trap_sites: sites(&row, "trap_sites"),
+        recursion: optional(&row, "recursion").unwrap_or_else(|| "none".into()),
+        specializations: number(&row, "specializations"),
+        raw: Value::Null,
+    }
+}
+
+fn node_of(row: Value, keep_raw: bool) -> Node {
+    Node {
+        id: string(&row, "id"),
+        kind: string(&row, "kind"),
+        module: string(&row, "module"),
+        name: string(&row, "name"),
+        signature: string(&row, "signature"),
+        params: row
+            .get("params")
+            .and_then(Value::as_array)
+            .map(|params| {
+                params
+                    .iter()
+                    .map(|param| Param {
+                        name: string(param, "name"),
+                        ty: string(param, "type"),
+                        conv: string(param, "conv"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        result: optional(&row, "result"),
+        public: flag(&row, "public"),
+        export: flag(&row, "export"),
+        pure: flag(&row, "pure"),
+        doc: optional(&row, "doc"),
+        deprecated: optional(&row, "deprecated"),
+        origin: string(&row, "origin"),
+        span: span(&row),
+        raw: if keep_raw { row } else { Value::Null },
+    }
+}
+
+fn node_full(row: Value) -> Node {
+    node_of(row, true)
+}
+
+fn node_lean(row: Value) -> Node {
+    node_of(row, false)
+}
+
+fn edge_of(row: Value, keep_raw: bool) -> Edge {
+    Edge {
+        rel: string(&row, "rel"),
+        from: string(&row, "from"),
+        to: string(&row, "to"),
+        args: row.get("args").map(|_| strings(&row, "args")),
+        span: span(&row),
+        raw: if keep_raw { row } else { Value::Null },
+    }
+}
+
+fn edge_full(row: Value) -> Edge {
+    edge_of(row, true)
+}
+
+fn edge_lean(row: Value) -> Edge {
+    edge_of(row, false)
+}
+
+fn test_entry_of(row: Value) -> TestEntry {
+    TestEntry {
+        id: string(&row, "id"),
+        kind: string(&row, "kind"),
+        module: string(&row, "module"),
+        name: string(&row, "name"),
+        index: number(&row, "index") as usize,
+        span: span(&row),
+    }
+}
+
+fn diag_of(row: Value, keep_raw: bool) -> Diag {
+    Diag {
+        severity: string(&row, "severity"),
+        code: optional(&row, "code"),
+        message: string(&row, "message"),
+        path: optional(&row, "path"),
+        line: row
+            .get("span")
+            .and_then(|span| span.get("line"))
+            .and_then(Value::as_u64)
+            .map(|line| line as usize),
+        raw: if keep_raw { row } else { Value::Null },
+    }
+}
+
+fn diag_full(row: Value) -> Diag {
+    diag_of(row, true)
+}
+
+fn diag_lean(row: Value) -> Diag {
+    diag_of(row, false)
+}
+
 impl KgData {
     /// Reads the graph at `dir`, all of one publication: `Err` with the reason when the manifest
     /// or a file it lists cannot be read or does not match (the caller reports `kg_missing`,
@@ -716,7 +870,7 @@ impl KgData {
     /// used, against the same manifest (see `Tables`).
     pub fn open(dir: &Path) -> Result<KgData, manifest::Freshness> {
         with_snapshot(dir, |manifest, read| {
-            Self::parse(manifest, read, Source::Directory(dir.to_path_buf()))
+            Self::parse(manifest, read, Source::Directory(dir.to_path_buf()), false)
         })
         .map(|(data, _)| data)
     }
@@ -730,7 +884,7 @@ impl KgData {
         stamp: &str,
     ) -> Result<KgData, manifest::Freshness> {
         let ((manifest, data), marker) = with_snapshot(dir, |manifest, read| {
-            let data = Self::parse(manifest, read, Source::Directory(dir.to_path_buf()))?;
+            let data = Self::parse(manifest, read, Source::Directory(dir.to_path_buf()), false)?;
             Ok((manifest.clone(), data))
         })?;
         match manifest::judge(&manifest, marker.as_deref(), source_hash, stamp) {
@@ -748,76 +902,53 @@ impl KgData {
             .filter(|(path, _)| path.starts_with("facts/") || path.starts_with("layout/"))
             .map(|(path, bytes)| (path.clone(), bytes.clone()))
             .collect();
-        Self::parse(manifest, &read, Source::Memory(Arc::new(tables)))
+        Self::parse(manifest, &read, Source::Memory(Arc::new(tables)), false)
     }
 
-    fn parse(manifest: &Manifest, read: ReadFile, source: Source) -> Result<KgData, String> {
-        let rows = |path: &str| -> Result<Option<Vec<Value>>, String> {
+    /// Lean in-memory `KgData` for `brief` and `views` generation during `kg::build` (PB35):
+    /// drops per-row `serde_json::Value` (`raw`) immediately on parse and omits `layout/` tables,
+    /// which neither briefs nor automatic views read.
+    pub(crate) fn from_parts_lean(manifest: &Manifest, files: &Files) -> Result<KgData, String> {
+        let read = |path: &str| Ok(files.get(path).map(<[u8]>::to_vec));
+        let tables = files
+            .0
+            .iter()
+            .filter(|(path, _)| path.starts_with("facts/"))
+            .map(|(path, bytes)| (path.clone(), bytes.clone()))
+            .collect();
+        Self::parse(manifest, &read, Source::Memory(Arc::new(tables)), true)
+    }
+
+    fn parse(
+        manifest: &Manifest,
+        read: ReadFile,
+        source: Source,
+        lean: bool,
+    ) -> Result<KgData, String> {
+        fn parsed<T: Send>(
+            read: ReadFile,
+            path: &str,
+            convert: fn(Value) -> T,
+        ) -> Result<Option<Vec<T>>, String> {
             match read(path)? {
-                Some(bytes) => lines(&bytes)
+                Some(bytes) => parse_lines(&bytes, convert)
                     .map(Some)
                     .map_err(|reason| format!("{path} {reason}")),
                 None => Ok(None),
             }
-        };
-        let nodes: Vec<Node> = rows("nodes.jsonl")?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|row| Node {
-                id: string(&row, "id"),
-                kind: string(&row, "kind"),
-                module: string(&row, "module"),
-                name: string(&row, "name"),
-                signature: string(&row, "signature"),
-                params: row
-                    .get("params")
-                    .and_then(Value::as_array)
-                    .map(|params| {
-                        params
-                            .iter()
-                            .map(|param| Param {
-                                name: string(param, "name"),
-                                ty: string(param, "type"),
-                                conv: string(param, "conv"),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                result: optional(&row, "result"),
-                public: flag(&row, "public"),
-                export: flag(&row, "export"),
-                pure: flag(&row, "pure"),
-                doc: optional(&row, "doc"),
-                deprecated: optional(&row, "deprecated"),
-                origin: string(&row, "origin"),
-                span: span(&row),
-                raw: row,
-            })
-            .collect();
-        let edges: Option<Vec<Edge>> = rows("edges.jsonl")?.map(|rows| {
-            rows.into_iter()
-                .map(|row| Edge {
-                    rel: string(&row, "rel"),
-                    from: string(&row, "from"),
-                    to: string(&row, "to"),
-                    args: row.get("args").map(|_| strings(&row, "args")),
-                    span: span(&row),
-                    raw: row,
-                })
-                .collect()
-        });
-        let tests: Option<Vec<TestEntry>> = rows("tests.jsonl")?.map(|rows| {
-            rows.into_iter()
-                .map(|row| TestEntry {
-                    id: string(&row, "id"),
-                    kind: string(&row, "kind"),
-                    module: string(&row, "module"),
-                    name: string(&row, "name"),
-                    index: number(&row, "index") as usize,
-                    span: span(&row),
-                })
-                .collect()
-        });
+        }
+        let nodes: Vec<Node> = parsed(
+            read,
+            "nodes.jsonl",
+            if lean { node_lean } else { node_full },
+        )?
+        .unwrap_or_default();
+        let edges: Option<Vec<Edge>> = parsed(
+            read,
+            "edges.jsonl",
+            if lean { edge_lean } else { edge_full },
+        )?;
+        let tests: Option<Vec<TestEntry>> = parsed(read, "tests.jsonl", test_entry_of)?;
         // A graph of a failed analysis has no tables; a complete one has them, maybe empty.
         let tables = |prefix: &str| {
             manifest.complete
@@ -832,11 +963,13 @@ impl KgData {
                 source.clone(),
                 manifest,
                 "facts/",
-                (fact_of, |fact| Some(&fact.id)),
+                (if lean { fact_of_lean } else { fact_of }, |fact| {
+                    Some(&fact.id)
+                }),
                 failure.clone(),
             )
         });
-        let layouts = tables("layout/").then(|| {
+        let layouts = (!lean && tables("layout/")).then(|| {
             Tables::new(
                 source.clone(),
                 manifest,
@@ -845,22 +978,8 @@ impl KgData {
                 failure.clone(),
             )
         });
-        let diag = rows("diag.jsonl")?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|row| Diag {
-                severity: string(&row, "severity"),
-                code: optional(&row, "code"),
-                message: string(&row, "message"),
-                path: optional(&row, "path"),
-                line: row
-                    .get("span")
-                    .and_then(|span| span.get("line"))
-                    .and_then(Value::as_u64)
-                    .map(|line| line as usize),
-                raw: row,
-            })
-            .collect();
+        let diag = parsed(read, "diag.jsonl", if lean { diag_lean } else { diag_full })?
+            .unwrap_or_default();
         let index = KgIndex::build(&nodes, edges.as_deref().unwrap_or_default());
         let by_id = nodes
             .iter()
