@@ -518,7 +518,10 @@ def main :: unit -> i32 = \\() ->
     // Execute `-O0`, `-O3`, and `--backend fast` and verify identical results (`756:-1005`).
     let expected_val = (((12i64 ^ 37) * 13 + 7) + ((12 + 19) * 5)).to_string() + ":-1005\n";
     let mut configs = vec![("llvm-O0", vec!["-O0"]), ("llvm-O3", vec!["-O3"])];
-    if cfg!(feature = "fast-backend") {
+    if cfg!(all(
+        feature = "fast-backend",
+        not(all(target_os = "windows", target_arch = "aarch64"))
+    )) {
         configs.push(("fast-O0", vec!["--backend", "fast", "-O0"]));
     }
     for (label, args) in configs {

@@ -31,6 +31,7 @@ rustc_apfloat = "0.2"
 serde_json = "1.0"
 
 [features]
+default = ["fast-backend"]
 fast-backend = ["dep:tsuzuri-fast-backend"]
 
 # The test helper of `tests/fast_backend.mjs`: translates one textual IR file to an object, so a wrapper can

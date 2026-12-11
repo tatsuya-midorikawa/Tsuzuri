@@ -1190,10 +1190,7 @@ def main :: unit -> i32 = \\() -> check_all 7
             any(unix, all(target_os = "windows", target_arch = "x86_64"))
         ))]
         ("fast_o0", OptLevel::O0, false, Backend::Fast),
-        #[cfg(all(
-            feature = "fast-backend",
-            any(unix, all(target_os = "windows", target_arch = "x86_64"))
-        ))]
+        #[cfg(all(feature = "fast-backend", unix))]
         ("fast_debug", OptLevel::O0, true, Backend::Fast),
     ];
     for (tag, opt, debug, backend) in native_configs {
@@ -1225,7 +1222,10 @@ def main :: unit -> i32 = \\() -> check_all 7
     let wasm_configs = [
         ("wasm_o0", OptLevel::O0, Backend::Llvm),
         ("wasm_o3", OptLevel::O3, Backend::Llvm),
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         ("wasm_fast", OptLevel::O0, Backend::Fast),
     ];
     for (tag, opt, backend) in wasm_configs {

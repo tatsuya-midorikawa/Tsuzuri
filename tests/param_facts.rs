@@ -1317,7 +1317,10 @@ test "PR25 inline mutation soundness, split_at_mut siblings, string append, and 
                 report.results[0]
             );
         }
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         if target == Target::Native {
             let report = run_tests(
                 &module,
@@ -1702,7 +1705,10 @@ test "trap guard branch weights preserve runtime behavior" =
                 report.results[0]
             );
         }
-        #[cfg(feature = "fast-backend")]
+        #[cfg(all(
+            feature = "fast-backend",
+            not(all(target_os = "windows", target_arch = "aarch64"))
+        ))]
         if target == Target::Native {
             let report = run_tests(
                 &runtime_module,

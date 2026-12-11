@@ -89,8 +89,10 @@ pub struct SplitSections<'a> {
 pub struct SplitOptions {
     /// Preserve `"tz-tail"` marks across units for the fast backend (PB09).
     pub mark_tail: bool,
-    /// Cap module-owned units into at most `N` deterministic buckets for ThinLTO (PB13).
+    /// Cap module-owned units into at most `N` deterministic buckets for ThinLTO (PB13 / PB37).
     pub max_module_buckets: Option<u64>,
+    /// Cap non-module/runtime buckets (`g.*`) to `N` instead of [`BUCKETS`] (PB37).
+    pub generic_buckets: Option<u64>,
 }
 
 /// Per-symbol concurrency reachability bits for PB07 codegen-unit cache keys (PR36).
@@ -1315,11 +1317,13 @@ fn place<'a>(
     nodes: &FastMap<usize, usize>,
     edges: &[Vec<usize>],
     module_buckets: Option<u64>,
+    generic_buckets: u64,
 ) -> Vec<Home<'a>> {
     let count = parsed.functions.len();
     let by_name = |id: usize| {
-        Home::Bucket(bucket(
+        Home::Bucket(bucket_mod(
             renamed[id].as_deref().unwrap_or(parsed.functions[id].name),
+            generic_buckets,
         ))
     };
     let mut homes: Vec<Home<'a>> = (0..count)
@@ -1426,6 +1430,7 @@ fn plan<'a>(
     parsed: &Parsed<'a>,
     modules: &FastSet<&str>,
     module_buckets: Option<u64>,
+    generic_buckets: u64,
     reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Plan<'a>, SplitError> {
     let count = parsed.functions.len();
@@ -1600,6 +1605,7 @@ fn plan<'a>(
         &nodes,
         &edges,
         module_buckets,
+        generic_buckets,
     );
     Ok(Plan {
         renamed,
@@ -1615,10 +1621,6 @@ fn bucket_mod(name: &str, modulus: u64) -> u64 {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     (hash ^ (hash >> 32)) % modulus
-}
-
-fn bucket(name: &str) -> u64 {
-    bucket_mod(name, BUCKETS)
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2278,7 +2280,14 @@ fn split_parsed(
     let effective_buckets = options
         .max_module_buckets
         .filter(|&limit| (modules.len() as u64) > limit);
-    let plan = plan(&parsed, &modules, effective_buckets, reachability)?;
+    let generic_buckets = options.generic_buckets.map_or(BUCKETS, |n| n.max(1));
+    let plan = plan(
+        &parsed,
+        &modules,
+        effective_buckets,
+        generic_buckets,
+        reachability,
+    )?;
     let tail_marks = options.mark_tail.then(|| compute_tail_marks(&parsed));
 
     let mut members: BTreeMap<Home<'_>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
@@ -2292,7 +2301,10 @@ fn split_parsed(
     for (id, global) in parsed.globals.iter().enumerate() {
         if global.form == GlobalForm::Single {
             members
-                .entry(Home::Bucket(bucket(global.unit_name())))
+                .entry(Home::Bucket(bucket_mod(
+                    global.unit_name(),
+                    generic_buckets,
+                )))
                 .or_default()
                 .1
                 .push(id);
@@ -2571,7 +2583,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules, None, None).unwrap();
+        let plan = plan(&original, &modules, None, BUCKETS, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -3363,6 +3375,7 @@ entry:
             SplitOptions {
                 mark_tail: false,
                 max_module_buckets: Some(1),
+                generic_buckets: None,
             },
         )
         .unwrap();
@@ -4085,7 +4098,14 @@ entry:
             // What the text holds, less the functions that equal ones merge into one (the two copies of the pair of local
             // functions are one function without trap information, which gives their sites a number of their own).
             let parsed = parse(&ir).unwrap();
-            let plan = plan(&parsed, &modules.iter().copied().collect(), None, None).unwrap();
+            let plan = plan(
+                &parsed,
+                &modules.iter().copied().collect(),
+                None,
+                BUCKETS,
+                None,
+            )
+            .unwrap();
             let kept: usize = parsed
                 .functions
                 .iter()
@@ -4578,6 +4598,7 @@ entry:
             SplitOptions {
                 mark_tail: false,
                 max_module_buckets: Some(4),
+                generic_buckets: None,
             },
         )
         .unwrap();
@@ -4590,6 +4611,7 @@ entry:
             SplitOptions {
                 mark_tail: false,
                 max_module_buckets: Some(2),
+                generic_buckets: None,
             },
         )
         .unwrap();

@@ -5452,7 +5452,8 @@ fn build_complete_keyed(
                     identity: clang_identity.as_ref(),
                     profile: staged_profile.as_ref(),
                 };
-                let bucket_cap = can_split_thinlto.then_some(units::THINLTO_MODULE_BUCKETS);
+                let bucket_caps =
+                    can_split_thinlto.then(|| units::thinlto_buckets(effective_ir_len));
                 let built = match &direct_sections {
                     Some(secs) => {
                         let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
@@ -5461,7 +5462,7 @@ fn build_complete_keyed(
                             &names,
                             &temporary.path,
                             backend,
-                            bucket_cap,
+                            bucket_caps,
                             &mut messages,
                         )?
                     }
@@ -5484,7 +5485,7 @@ fn build_complete_keyed(
                             &names,
                             &temporary.path,
                             backend,
-                            bucket_cap,
+                            bucket_caps,
                             reachability,
                             &mut messages,
                         )?

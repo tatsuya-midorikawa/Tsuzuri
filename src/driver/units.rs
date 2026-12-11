@@ -110,9 +110,23 @@ pub(super) fn eligible(
         && matches!(profile, Profile::None)
 }
 
-/// Default maximum module hash buckets for `--lto thin` (PB13 D2): projects with 64 or fewer
-/// modules keep 1 module per unit; larger projects hash deterministically into 64 module buckets.
+/// Default maximum module hash buckets for `--lto thin` (PB13 D2): large projects hash
+/// deterministically into up to 64 module buckets.
 pub(crate) const THINLTO_MODULE_BUCKETS: u64 = 64;
+
+/// Deterministic IR-size adaptive `(max_module_buckets, generic_buckets)` for `--lto thin` (PB37).
+/// Depends strictly on total IR byte size (never host CPU count, S2) so unit keys and artifacts
+/// are bit-identical across hosts and thread settings while cutting per-unit `clang -cc1` / ThinLTO
+/// overhead on small builds and preserving `<cache>/units/` cache locality across edits.
+pub(crate) fn thinlto_buckets(ir_bytes: usize) -> (u64, u64) {
+    if ir_bytes < 2_000_000 {
+        (8, 4)
+    } else if ir_bytes < 4_000_000 {
+        (16, 8)
+    } else {
+        (THINLTO_MODULE_BUCKETS, crate::llvm::split::BUCKETS)
+    }
+}
 
 /// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13, PR19).
 pub(super) fn thinlto_eligible(
@@ -362,7 +376,7 @@ pub(crate) fn build_sections_with_backend(
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
-    max_module_buckets: Option<u64>,
+    bucket_caps: Option<(u64, u64)>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
@@ -371,7 +385,8 @@ pub(crate) fn build_sections_with_backend(
         &crate::llvm::split::SplitSections { sections, modules },
         SplitOptions {
             mark_tail: is_fast,
-            max_module_buckets,
+            max_module_buckets: bucket_caps.map(|(m, _)| m),
+            generic_buckets: bucket_caps.map(|(_, g)| g),
         },
     ) {
         Ok(units) => units,
@@ -386,7 +401,7 @@ pub(crate) fn build_with_options(
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
-    max_module_buckets: Option<u64>,
+    bucket_caps: Option<(u64, u64)>,
     reachability: Option<&BTreeMap<String, u8>>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
@@ -402,7 +417,8 @@ pub(crate) fn build_with_options(
         &split_input,
         SplitOptions {
             mark_tail: is_fast,
-            max_module_buckets,
+            max_module_buckets: bucket_caps.map(|(m, _)| m),
+            generic_buckets: bucket_caps.map(|(_, g)| g),
         },
         reachability,
     ) {
@@ -616,18 +632,20 @@ fn compile_split_units(
                     let started = crate::timings::start();
                     let translated: Vec<Result<Vec<u8>, Diagnostic>> =
                         parallel(&misses, |&index| {
-                            let ir_text = &units[index].text;
-                            match wasm_multivalue {
-                                Some(mv) => crate::backend::compile_wasm(ir_text, 1, *mv),
-                                None => crate::backend::compile(
-                                    ir_text,
-                                    &crate::backend::Options {
-                                        platform: *platform,
-                                        threads: 1,
-                                        verify: cfg!(debug_assertions),
-                                    },
-                                ),
-                            }
+                            crate::timings::without_timings(|| {
+                                let ir_text = &units[index].text;
+                                match wasm_multivalue {
+                                    Some(mv) => crate::backend::compile_wasm(ir_text, 1, *mv),
+                                    None => crate::backend::compile(
+                                        ir_text,
+                                        &crate::backend::Options {
+                                            platform: *platform,
+                                            threads: 1,
+                                            verify: cfg!(debug_assertions),
+                                        },
+                                    ),
+                                }
+                            })
                         });
                     crate::timings::finish("backend.fast", started);
                     let mut pairs = Vec::with_capacity(misses.len());
@@ -886,6 +904,15 @@ mod tests {
         assert!(wanted(Mode::Split, 0));
         assert!(!wanted(Mode::Auto, AUTO_MIN_BYTES - 1));
         assert!(wanted(Mode::Auto, AUTO_MIN_BYTES));
+    }
+
+    #[test]
+    fn thinlto_buckets_scale_deterministically_with_ir_bytes() {
+        assert_eq!(thinlto_buckets(0), (8, 4));
+        assert_eq!(thinlto_buckets(737_450), (8, 4));
+        assert_eq!(thinlto_buckets(2_500_000), (16, 8));
+        assert_eq!(thinlto_buckets(5_336_249), (64, 16));
+        assert_eq!(thinlto_buckets(26_548_624), (64, 16));
     }
 
     #[test]
