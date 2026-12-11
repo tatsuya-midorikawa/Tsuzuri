@@ -1137,6 +1137,10 @@ fn start_checker<'a, 'run>(
         injections: BTreeSet::new(),
         checking_contents: false,
         last_deref_all_through: false,
+        last_read_via: BTreeSet::new(),
+        last_read_places: Vec::new(),
+        operand_guards: Vec::new(),
+        operand_guard_depth: 0,
         in_pattern_borrow: false,
         rvalue_temps: rvalue_temp_map,
         stmt_temps: Vec::new(),
@@ -1979,6 +1983,13 @@ struct Checker<'a, 'run> {
     injections: BTreeSet<(Option<usize>, usize, usize)>,
     checking_contents: bool,
     last_deref_all_through: bool,
+    /// G88: outer reference loans traversed while reading a stored reference place (`(deref h).f`).
+    last_read_via: BTreeSet<usize>,
+    /// G88: resolved `(place, via)` pairs from the outermost `read_place(..., Use::Read)`.
+    last_read_places: Vec<(Place, BTreeSet<usize>)>,
+    /// G88: shared holder loans kept active while evaluating subsequent call/binary operands.
+    operand_guards: Vec<usize>,
+    operand_guard_depth: usize,
     /// A42: true while materializing a `ref mut` pattern binding of a `ref mut` union `match`.
     in_pattern_borrow: bool,
     /// A48: explicit `ref <rvalue>` borrow expressions (by address) -> synthetic temporary local id.
