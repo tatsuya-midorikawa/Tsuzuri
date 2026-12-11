@@ -178,18 +178,20 @@ export function sizeSuite(compiler, out, { projects = SIZE_PROJECTS, quick = fal
         }
       }
     }
-    // The references: a C and a Rust program that print the same number.
-    for (const [language, command, source, optimizations] of [
-      ["c", clang, "hello.c", [["O3", ["-O3"]], ["Oz", ["-Oz"]]]],
-      ["rust", rustc, "hello.rs", [["O3", ["-C", "opt-level=3"]], ["Oz", ["-C", "opt-level=z"]]]],
+    // The references: C, Rust, and Go programs that print the same number.
+    const go = process.env.TSUZURI_GO ?? "go";
+    for (const [language, command, versionArgs, source, optimizations] of [
+      ["c", clang, ["--version"], "hello.c", [["O3", (out, src) => ["-O3", src, "-o", out]], ["Oz", (out, src) => ["-Oz", src, "-o", out]]]],
+      ["rust", rustc, ["--version"], "hello.rs", [["O3", (out, src) => ["-C", "opt-level=3", src, "-o", out]], ["Oz", (out, src) => ["-C", "opt-level=z", src, "-o", out]]]],
+      ["go", go, ["version"], "hello.go", [["O3", (out, src) => ["build", "-o", out, src]], ["Oz", (out, src) => ["build", "-ldflags=-s -w", "-o", out, src]]]],
     ]) {
-      if (spawnSync(command, ["--version"], { encoding: "utf8" }).error) {
+      if (spawnSync(command, versionArgs, { encoding: "utf8" }).error) {
         log(`skip ${language} hello: ${command} not found`);
         continue;
       }
-      for (const [opt, flags] of optimizations) {
+      for (const [opt, makeArgs] of optimizations) {
         const output = join(work, `${language}-${opt}${executableSuffix}`);
-        const built = spawnSync(command, [...flags, join(root, "benchmarks/size", source), "-o", output], { encoding: "utf8" });
+        const built = spawnSync(command, makeArgs(output, join(root, "benchmarks/size", source)), { encoding: "utf8" });
         if (built.error || built.status !== 0) throw new Error(`${command} failed on ${source}:\n${built.error ?? built.stderr}`);
         nativeMetrics({ workload: "hello", language, variant: "default", target: "native", opt }, output);
       }

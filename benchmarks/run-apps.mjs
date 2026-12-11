@@ -67,7 +67,7 @@ export function optionalTool(language, env = process.env) {
   if (child.status !== 0) throw new Error(`${explicit ? variable : language} (${program}) version failed: ${child.stderr || child.stdout}`);
   const version = child.stdout.trim();
   if (language === "zig" && version !== "0.16.0") throw new Error(`Zig 0.16.0 is required; ${program} reports ${version}`);
-  if (language === "go" && !/^go version go1\.27\.2 \S+$/.test(version)) throw new Error(`Go 1.27.2 is required; ${program} reports ${version}`);
+  if (language === "go" && !/^go version go1\.27(?:\.\d+)? \S+$/.test(version)) throw new Error(`Go 1.27.x is required; ${program} reports ${version}`);
   return { program, version, skipped: null };
 }
 

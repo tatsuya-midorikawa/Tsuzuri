@@ -48,7 +48,7 @@ export function renderSummaryBlock(summary) {
         `- 最終測定: \`${summary.measured_at}\``,
         `- CPU: ${text(environment.cpu)} / ${text(environment.architecture)} / ${summary.cpu_mode}`,
         `- Tsuzuri: \`${environment.tsuzuri_sha256}\``,
-        `- C#: ${text(environment.csharp)} / JavaScript: ${text(environment.javascript)}`,
+        `- ${environment.go ? `Go: ${text(environment.go)} / ` : ''}C#: ${text(environment.csharp)} / JavaScript: ${text(environment.javascript)}`,
         '',
         `**${summary.rows.length}種目 / ${summary.cpu_mode} / scale ${summary.scale} / ${summary.runs}回の中央値**`,
         '',
@@ -82,6 +82,7 @@ export function validateSummary(summary) {
     if (!(Number.isFinite(summary.scale) && summary.scale > 0)) fail('scale');
     if (!(Number.isInteger(summary.runs) && summary.runs >= 1)) fail('runs');
     for (const key of ['cpu', 'architecture', 'tsuzuri_sha256', 'csharp', 'javascript']) if (!isText(summary.environment?.[key])) fail(`environment.${key}`);
+    if (summary.environment.go !== undefined && !isText(summary.environment.go)) fail('environment.go');
     if (!Array.isArray(summary.headers) || summary.headers.length < 2 || !summary.headers.every(isText)) fail('headers');
     if (!Array.isArray(summary.timing_columns) || !summary.timing_columns.every((index) => Number.isInteger(index) && index >= 1 && index < summary.headers.length && / \(ms\)$/.test(summary.headers[index]))) fail('timing_columns');
     if (!Array.isArray(summary.rows) || summary.rows.length === 0) fail('rows');

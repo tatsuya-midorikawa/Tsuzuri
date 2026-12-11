@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -36,6 +36,15 @@ if (positional.length > 1 || positional.some((value) => value.startsWith("-"))
     || !Number.isFinite(scale) || scale <= 0 || scale > 5 || (quick && scale !== 1)) throw new Error(usage);
 const compiler = resolve(positional[0] ?? join(root, "target/release/tsuzuri"));
 const dotnet = process.env.TSUZURI_DOTNET ?? "dotnet";
+const goExplicit = Object.hasOwn(process.env, "TSUZURI_GO");
+const goTool = goExplicit ? process.env.TSUZURI_GO : "go";
+if (goExplicit && !goTool) throw new Error("TSUZURI_GO must name an executable");
+const goProbe = spawnSync(goTool, ["version"], { cwd: root, encoding: "utf8", timeout: 30000 });
+if (goProbe.error || goProbe.status !== 0) {
+  if (goExplicit) throw new Error(`TSUZURI_GO (${goTool}) failed: ${goProbe.error?.message ?? goProbe.stderr}`);
+  console.error("go not found (set TSUZURI_GO to its executable); skipping Go references");
+}
+const hasGo = !goProbe.error && goProbe.status === 0;
 const run = (program, arguments_, environment = {}) => execFileSync(program, arguments_, {
   cwd: root, encoding: "utf8", timeout: 300000, maxBuffer: 16 * 1024 * 1024,
   stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...environment },
@@ -68,6 +77,14 @@ try {
     "--artifacts-path", join(temporary, "dotnet-build"), "-o", output], dotnetEnvironment);
   const csharp = JSON.parse(run(dotnet, [join(output, "Tsuzuri.Benchmarks.dll"), plan], dotnetEnvironment));
   const javascript = JSON.parse(run(process.execPath, ["--expose-gc", "benchmarks/javascript.mjs", plan]));
+  let goResult = null;
+  if (hasGo) {
+    const goBinary = join(temporary, process.platform === "win32" ? "go-bench.exe" : "go-bench");
+    const goEnv = { GOENV: "off", GOTOOLCHAIN: "local" };
+    run(goTool, ["build", "-C", "benchmarks/go", "-o", goBinary, "."], goEnv);
+    goResult = JSON.parse(run(goBinary, [plan], goEnv));
+  }
+  const externalSuites = [...(goResult ? [["go", goResult]] : []), ["csharp", csharp], ["javascript", javascript]];
   const workloads = jobs.map((job, index) => {
     const source = native[job.family].workloads.find((work) => work.name === job.name);
     const variants = {};
@@ -78,7 +95,7 @@ try {
       assert.ok(times.every((time) => Number.isFinite(time) && time >= 0));
       variants[name] = { median_wall_ms: median(times), raw_wall_ms: times };
     }
-    for (const [name, result] of [["csharp", csharp], ["javascript", javascript]]) {
+    for (const [name, result] of externalSuites) {
       const measured = result.workloads[index];
       assert.equal(measured.family, job.family);
       assert.equal(measured.name, job.name);
@@ -103,9 +120,10 @@ try {
       tsuzuri_flags: data.tsuzuri_flags ?? data.native_flags,
     }])),
     environment: { native: Object.fromEntries(Object.entries(native).map(([family, data]) => [family, data.environment])),
+      ...(goResult ? { go: goResult.environment } : {}),
       dotnet_sdk: run(dotnet, ["--version"]).trim(), csharp: csharp.environment, javascript: javascript.environment },
     workloads,
-    note: "All ratios use monotonic wall time, identical sizes/seeds/checksums. Native variants rotate within one process; C# and JavaScript run sequentially in separate warmed processes. JIT/startup are excluded. In-measurement GC is included; forced post-measurement GC is separate, so managed storage is not an identical explicit-free lifecycle. JavaScript uses BigInt for integer equivalence. No speed thresholds; quick timings are not performance evidence.",
+    note: "All ratios use monotonic wall time, identical sizes/seeds/checksums. Native variants rotate within one process; Go, C# and JavaScript run sequentially in separate warmed processes. JIT/startup are excluded. In-measurement GC is included; forced post-measurement GC is separate, so managed storage is not an identical explicit-free lifecycle. JavaScript uses BigInt for integer equivalence. No speed thresholds; quick timings are not performance evidence.",
   };
   if (artifacts) {
     mkdirSync(resolve(artifacts), { recursive: true });
@@ -114,7 +132,8 @@ try {
     writeFileSync(join(resolve(artifacts), "result.json"), JSON.stringify(result, null, 2));
   }
   if (metrics) {
-    const records = workloads.flatMap((work) => ["csharp", "javascript"].map((language) => makeRecord(context, {
+    const measuredLanguages = [...(goResult ? ["go"] : []), "csharp", "javascript"];
+    const records = workloads.flatMap((work) => measuredLanguages.map((language) => makeRecord(context, {
       suite: "managed", workload: `${work.family}-${work.name}`, size: work.size, language, opt: "O3", cpu_mode: cpu,
       metric: "wall_time", samples: work.variants[language].raw.map((sample) => sample.wall_ms),
     })));
