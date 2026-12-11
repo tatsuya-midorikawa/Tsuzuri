@@ -3185,6 +3185,240 @@ int main(int argc, char **argv) {
       const result = execute(exe, [sentFile], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
       assert.match(result.stdout, /pr11 fastpath runtime passed/);
     }
+
+    // G92: Linux io_uring netpoller latent defect regressions:
+    // 1. Non-EINTR io_uring_enter failure in tzr_uring_submit_one rolls back the unconsumed SQE so
+    //    it is not stranded in the SQ ring or submitted on a subsequent tzr_uring_submit_one.
+    // 2. Matching-seq -ECANCELED CQE with a waiting tzroutine re-arms (or wakes via
+    //    tzr_pd_wake_close when re-arm fails).
+    const tzrText = readFileSync("src/runtime/tzroutine.c", "utf8").replace(/\r\n/g, "\n");
+    const uringEnterTarget = "entered = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, to_submit, 0u, 0u, (void *)NULL, (size_t)0);";
+    assert.equal(tzrText.split(uringEnterTarget).length - 1, 1, "tzr_uring_submit_one io_uring_enter target");
+    if (process.platform === "linux") {
+      const uringTzr = join(root, "tzroutine-g92.c");
+      writeFileSync(
+        uringTzr,
+        tzrText.replace(uringEnterTarget, "entered = tz_g92_uring_enter(tzr_uring.ring_fd, to_submit, 0u, 0u);"),
+      );
+      const uringHarness = join(root, "uring-g92-harness.c");
+      writeFileSync(uringHarness, `#define _GNU_SOURCE
+#include <stdint.h>
+#if defined(__linux__)
+static long tz_g92_uring_enter(int fd, uint32_t to_submit, uint32_t min_complete, uint32_t flags);
+#endif
+#include "tzroutine-g92.c"
+
+#undef NDEBUG
+#include <assert.h>
+
+#if defined(__linux__)
+static _Atomic int tz_g92_fail_errno = 0;
+
+static long tz_g92_uring_enter(int fd, uint32_t to_submit, uint32_t min_complete, uint32_t flags) {
+    int err = atomic_exchange_explicit(&tz_g92_fail_errno, 0, memory_order_acq_rel);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    return syscall(__NR_io_uring_enter, fd, to_submit, min_complete, flags, (void *)NULL, (size_t)0);
+}
+
+static tzr_io_uring_cqe g92_next_cqe(void) {
+    for (;;) {
+        uint32_t head = atomic_load_explicit(tzr_uring.cq_head, memory_order_relaxed);
+        uint32_t tail = atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire);
+        if (head != tail) {
+            tzr_io_uring_cqe cqe = tzr_uring.cqes[head & tzr_uring.cq_mask];
+            atomic_store_explicit(tzr_uring.cq_head, head + 1u, memory_order_release);
+            return cqe;
+        }
+        long got;
+        do {
+            got = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 0u, 1u,
+                          TZR_IORING_ENTER_GETEVENTS, (void *)NULL, (size_t)0);
+        } while (got < 0 && errno == EINTR);
+        assert(got >= 0);
+    }
+}
+
+static void g92_test_submit_rollback(int inject_errno) {
+    int efd_fail = eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC);
+    int efd_ok = eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC);
+    assert(efd_fail >= 0 && efd_ok >= 0);
+
+    uint32_t head_before = atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire);
+    uint32_t tail_before = atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire);
+    assert(tail_before == head_before);
+
+    const uint64_t ud_fail = 0x1111222233334444ULL;
+    tzr_io_uring_sqe sqe_fail;
+    memset(&sqe_fail, 0, sizeof sqe_fail);
+    sqe_fail.opcode = TZR_IORING_OP_POLL_ADD;
+    sqe_fail.fd = efd_fail;
+    sqe_fail.len = 0u;
+    sqe_fail.op_flags = (uint32_t)POLLIN;
+    sqe_fail.user_data = ud_fail;
+
+    atomic_store_explicit(&tz_g92_fail_errno, inject_errno, memory_order_release);
+    assert(tzr_uring_submit_one(&sqe_fail) == -1);
+    assert(atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire) == head_before);
+    assert(atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire) == tail_before);
+
+    const uint64_t ud_ok = 0x5555666677778888ULL;
+    tzr_io_uring_sqe sqe_ok;
+    memset(&sqe_ok, 0, sizeof sqe_ok);
+    sqe_ok.opcode = TZR_IORING_OP_POLL_ADD;
+    sqe_ok.fd = efd_ok;
+    sqe_ok.len = 0u;
+    sqe_ok.op_flags = (uint32_t)POLLIN;
+    sqe_ok.user_data = ud_ok;
+
+    assert(tzr_uring_submit_one(&sqe_ok) == 0);
+    assert(atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire) == tail_before + 1u);
+    assert(atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire) == tail_before + 1u);
+
+    tzr_io_uring_cqe cqe;
+    do {
+        cqe = g92_next_cqe();
+        assert(cqe.user_data != ud_fail);
+    } while (cqe.user_data == TZR_URING_UD_IGNORE || cqe.user_data == TZR_URING_UD_PROBE);
+    assert(cqe.user_data == ud_ok);
+    assert(cqe.res >= 0);
+    assert(atomic_load_explicit(tzr_uring.cq_head, memory_order_acquire)
+           == atomic_load_explicit(tzr_uring.cq_tail, memory_order_acquire));
+
+    close(efd_fail);
+    close(efd_ok);
+}
+
+static tzr_io_uring_cqe g92_cancel_and_drain(uint64_t key) {
+    tzr_uring_cancel_key(key);
+    int saw_ignore = 0;
+    int saw_target = 0;
+    tzr_io_uring_cqe target = {0};
+    while (!saw_ignore || !saw_target) {
+        tzr_io_uring_cqe cqe = g92_next_cqe();
+        if (cqe.user_data == TZR_URING_UD_PROBE) {
+            continue;
+        } else if (cqe.user_data == TZR_URING_UD_IGNORE) {
+            saw_ignore = 1;
+        } else if (cqe.user_data == key) {
+            target = cqe;
+            saw_target = 1;
+        } else {
+            assert(0 && "unexpected CQE during cancel drain");
+        }
+    }
+    return target;
+}
+
+static void g92_test_ecanceled_waiter(void) {
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    assert(efd >= 0);
+    tzr_pd *pd = tzr_pd_of((intptr_t)efd, 1);
+    assert(pd != NULL);
+
+    tzr_g dummy_g;
+    memset(&dummy_g, 0, sizeof dummy_g);
+    dummy_g.kind = TZR_KIND_ROUTINE;
+    tzr_netwait w = {.g = &dummy_g, .state = TZR_NW_PARKED};
+
+    tzr_lock_acquire(&pd->lock);
+    assert(tzr_uring_arm(pd, (intptr_t)efd, 0, 42) == 0);
+    uint32_t seq1 = pd->seq[0];
+    assert((pd->registered & 1u) != 0u);
+    pd->waiter[0] = &w;
+    tzr_lock_release(&pd->lock);
+
+    /* Matching-seq -ECANCELED with a waiter re-arms and later delivers readiness. */
+    tzr_io_uring_cqe canceled1 = g92_cancel_and_drain(tzr_uring_key((intptr_t)efd, seq1, 0));
+    assert(canceled1.res == -ECANCELED);
+    assert((canceled1.flags & TZR_IORING_CQE_F_MORE) == 0u);
+
+    tzr_g_list ready1 = {0};
+    tzr_uring_handle_cqe(&canceled1, &ready1);
+    assert(ready1.head == NULL);
+    assert(atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_PARKED);
+
+    tzr_lock_acquire(&pd->lock);
+    uint32_t seq2 = pd->seq[0];
+    assert(seq2 != seq1);
+    assert((pd->registered & 1u) != 0u);
+    assert(pd->waiter[0] == &w);
+    tzr_lock_release(&pd->lock);
+
+    uint64_t one = 1;
+    assert(write(efd, &one, sizeof one) == (ssize_t)sizeof one);
+    tzr_io_uring_cqe ev = g92_next_cqe();
+    assert(ev.user_data == tzr_uring_key((intptr_t)efd, seq2, 0));
+    assert(ev.res >= 0);
+    assert((ev.flags & TZR_IORING_CQE_F_MORE) != 0u);
+    tzr_uring_handle_cqe(&ev, &ready1);
+    assert(ready1.head == &dummy_g && ready1.count == 1);
+    assert(atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_READY);
+    tzr_lock_acquire(&pd->lock);
+    assert(pd->waiter[0] == NULL);
+    tzr_lock_release(&pd->lock);
+
+    uint64_t drained = 0;
+    assert(read(efd, &drained, sizeof drained) == (ssize_t)sizeof drained);
+
+    /* Matching-seq -ECANCELED where re-arm fails wakes waiter via tzr_pd_wake_close
+     * and rolls back the failed SQE. */
+    tzr_io_uring_cqe canceled2 = g92_cancel_and_drain(tzr_uring_key((intptr_t)efd, seq2, 0));
+    assert(canceled2.res == -ECANCELED);
+    assert((canceled2.flags & TZR_IORING_CQE_F_MORE) == 0u);
+
+    tzr_netwait w2 = {.g = &dummy_g, .state = TZR_NW_PARKED};
+    tzr_lock_acquire(&pd->lock);
+    pd->ready[0] = 0;
+    pd->waiter[0] = &w2;
+    tzr_lock_release(&pd->lock);
+
+    uint32_t sq_before = atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire);
+    atomic_store_explicit(&tz_g92_fail_errno, EBUSY, memory_order_release);
+    tzr_g_list ready2 = {0};
+    tzr_uring_handle_cqe(&canceled2, &ready2);
+    assert(ready2.head == &dummy_g && ready2.count == 1);
+    assert(atomic_load_explicit(&w2.state, memory_order_acquire) == TZR_NW_READY);
+    assert(atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire) == sq_before);
+    assert(atomic_load_explicit(tzr_uring.sq_tail, memory_order_acquire) == sq_before);
+    tzr_lock_acquire(&pd->lock);
+    assert(pd->waiter[0] == NULL);
+    assert((pd->registered & 1u) == 0u);
+    assert(pd->ready[0] == 0);
+    tzr_lock_release(&pd->lock);
+
+    close(efd);
+}
+
+int main(void) {
+    if (tzr_uring_init() != 0) {
+        printf("g92 uring runtime skipped\\n");
+        return 0;
+    }
+    tzr_linux_use_uring = 1;
+    g92_test_submit_rollback(EBUSY);
+    g92_test_submit_rollback(EAGAIN);
+    g92_test_ecanceled_waiter();
+    munmap(tzr_uring.sqes, tzr_uring.sqes_sz);
+    munmap(tzr_uring.ring_ptr, tzr_uring.ring_sz);
+    close(tzr_uring.ring_fd);
+    tzr_uring.ring_fd = -1;
+    printf("g92 uring runtime passed\\n");
+    return 0;
+}
+#else
+int main(void) { return 0; }
+#endif
+`);
+      for (const [name, flags] of configurations) {
+        const exe = join(root, `uring-g92-${name || "plain"}`);
+        execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", uringHarness, "-o", exe]);
+        const result = execute(exe, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
+        assert.match(result.stdout, /g92 uring runtime (passed|skipped)/);
+      }
+    }
     console.log(`Net runtime: tries once, timeouts, stale handles, a handle closed in the middle of a call or of a wait, and churn from six threads passed (${configurations.map(([name]) => name || "plain").join(", ")})`);
   }
 } finally {

@@ -5631,18 +5631,21 @@ static int tzr_linux_use_uring;
 
 static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
     tzr_lock_acquire(&tzr_uring.sq_lock);
+    uint32_t tail = 0u;
+    uint32_t to_submit = 0u;
     for (;;) {
-        uint32_t tail = atomic_load_explicit(tzr_uring.sq_tail, memory_order_relaxed);
+        tail = atomic_load_explicit(tzr_uring.sq_tail, memory_order_relaxed);
         uint32_t head = atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire);
-        if (tail - head < tzr_uring.sq_entries) {
+        uint32_t pending = tail - head;
+        if (pending < tzr_uring.sq_entries) {
             uint32_t idx = tail & tzr_uring.sq_mask;
             tzr_uring.sqes[idx] = *sqe;
             tzr_uring.sq_array[idx] = idx;
             atomic_store_explicit(tzr_uring.sq_tail, tail + 1u, memory_order_release);
+            to_submit = pending + 1u;
             break;
         }
         long flushed;
-        uint32_t pending = tail - head;
         do {
             flushed = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, pending, 0u, 0u, (void *)NULL, (size_t)0);
         } while (flushed < 0 && errno == EINTR);
@@ -5654,10 +5657,16 @@ static int tzr_uring_submit_one(const tzr_io_uring_sqe *sqe) {
     }
     long entered;
     do {
-        entered = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, 1u, 0u, 0u, (void *)NULL, (size_t)0);
+        entered = syscall(__NR_io_uring_enter, tzr_uring.ring_fd, to_submit, 0u, 0u, (void *)NULL, (size_t)0);
     } while (entered < 0 && errno == EINTR);
+    uint32_t cur_head = atomic_load_explicit(tzr_uring.sq_head, memory_order_acquire);
+    uint32_t remaining = (uint32_t)((tail + 1u) - cur_head);
+    int ok = entered >= 0 && remaining == 0u;
+    if (!ok && remaining > 0u && remaining <= to_submit) {
+        atomic_store_explicit(tzr_uring.sq_tail, tail, memory_order_release);
+    }
     tzr_lock_release(&tzr_uring.sq_lock);
-    return entered < 0 ? -1 : 0;
+    return ok ? 0 : -1;
 }
 
 static uint64_t tzr_uring_key(intptr_t fd, uint32_t seq, int dir) {
@@ -5674,10 +5683,12 @@ static void tzr_uring_cancel_key(uint64_t key) {
 }
 
 /* Arms read (dir == 0, permanent multishot when handle != 0) or write (dir == 1, oneshot)
- * independently on io_uring. Because io_uring poll is level-triggered (unlike EPOLLET), arming
- * POLLOUT alongside POLLIN on a writable socket immediately fires and terminates multishot;
- * keeping read multishot (POLLIN | POLLRDHUP) separate from on-demand oneshot write (POLLOUT)
- * avoids spurious POLLOUT wakeups and preserves 1-registration Keep-Alive behavior. */
+ * independently on io_uring. Without IORING_POLL_ADD_LEVEL, Linux io_poll_parse_events adds
+ * EPOLLET so poll completions are edge-triggered, but arming POLLOUT alongside POLLIN on a
+ * writable socket still fires an immediate initial POLLOUT completion (and extra wakeups on
+ * every send-buffer transition) when no write is waiting. Keeping read's permanent multishot
+ * (POLLIN | POLLRDHUP) separate from on-demand oneshot write (POLLOUT) avoids unnecessary
+ * POLLOUT completions and gives each direction its own user_data key (bit 0 = dir). */
 static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
     if (pd->registered != 0 && pd->registered_handle != handle) {
         if (pd->registered & 1) {
@@ -5741,7 +5752,7 @@ static void tzr_uring_handle_cqe(const tzr_io_uring_cqe *cqe, tzr_g_list *list) 
                                      : (uint32_t)(POLLOUT | POLLERR | POLLHUP);
             if (mask & want) tzr_pd_ready(pd, dir, list);
         }
-        if (!more && cqe->res >= 0 && pd->waiter[dir] != NULL) {
+        if (!more && (cqe->res >= 0 || cqe->res == -ECANCELED) && pd->waiter[dir] != NULL) {
             if (tzr_uring_arm(pd, fd, dir, pd->registered_handle) != 0) tzr_pd_wake_close(pd, dir, list);
         }
     }
