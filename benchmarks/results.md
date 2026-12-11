@@ -1,6 +1,6 @@
 # Tsuzuri ベンチマーク最新結果
 
-> 本ファイルは現行最新バージョンにおける実測スナップショットのみを収録します。詳細な計測プロトコルおよびスキーマ仕様は [../docs/benchmarks.md](../docs/benchmarks.md)・[../docs/ai-cost.md](../docs/ai-cost.md) を参照してください。
+> 本ファイルは現行最新バージョンにおける実測スナップショットのみを収録します。インタラクティブ・グラフ版は [results.html](results.html)、詳細な計測プロトコルおよびスキーマ仕様は [../docs/benchmarks.md](../docs/benchmarks.md)・[../docs/ai-cost.md](../docs/ai-cost.md) を参照してください。
 
 ---
 

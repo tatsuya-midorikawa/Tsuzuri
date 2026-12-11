@@ -1,6 +1,6 @@
 # 性能測定
 
-最新スナップショットの一覧ダッシュボードは [../benchmarks/results.md](../benchmarks/results.md)、AI エージェント向けのコンテキスト入力量およびラウンドトリップ数の計測は [ai-cost.md](ai-cost.md) に記録します。
+最新スナップショットの一覧ダッシュボードは [../benchmarks/results.md](../benchmarks/results.md)（グラフィカル比較版: [../benchmarks/results.html](../benchmarks/results.html)）、AI エージェント向けのコンテキスト入力量およびラウンドトリップ数の計測は [ai-cost.md](ai-cost.md) に記録します。
 
 **C / C++ / Rust / Zig と同等以上の実行性能、省メモリ性、および高速なビルド応答の達成は Tsuzuri の主要な設計目標ですが、単一のベンチマーク結果があらゆるワークロードやハードウェアにおける一般的な優位性を保証するものではありません。**
 LLVM バックエンドの採用自体が自動的に高速性を保証するわけではなく、生成される LLVM IR の構造、不要なディープコピーやアロケーションの有無、境界検査およびプリエンプション検査の配置、SIMD 自動ベクトル化の成立条件、WebAssembly エンジンの特性、ならびにホスト ABI 境界の呼び出し粒度に強く依存します。

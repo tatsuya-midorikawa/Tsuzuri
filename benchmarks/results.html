@@ -1,0 +1,1696 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tsuzuri ベンチマーク比較ダッシュボード (v2026.12.10)</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-elev: #121a2f;
+    --bg-card: #162038;
+    --bg-hover: #1d2a49;
+    --border: #263559;
+    --border-subtle: #1d2947;
+    --text: #e6edf8;
+    --text-muted: #93a4c3;
+    --text-dim: #667899;
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --win: #10b981;
+    --win-soft: rgba(16, 185, 129, 0.18);
+    --tie: #64748b;
+    --loss: #f59e0b;
+    --loss-soft: rgba(245, 158, 11, 0.18);
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+
+    /* Language palette */
+    --c-tsuzuri: #38bdf8;
+    --c-c: #10b981;
+    --c-cpp: #6366f1;
+    --c-rust: #f97316;
+    --c-zig: #eab308;
+    --c-csharp: #a855f7;
+    --c-javascript: #ec4899;
+  }
+
+  [data-theme="light"] {
+    --bg: #f4f7fb;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-hover: #eef3fa;
+    --border: #d5dfee;
+    --border-subtle: #e5ecf6;
+    --text: #0f172a;
+    --text-muted: #475569;
+    --text-dim: #64748b;
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --win: #059669;
+    --win-soft: rgba(5, 150, 105, 0.14);
+    --tie: #64748b;
+    --loss: #d97706;
+    --loss-soft: rgba(217, 119, 6, 0.14);
+    --shadow: 0 6px 22px rgba(15, 23, 42, 0.07);
+
+    --c-tsuzuri: #0284c7;
+    --c-c: #059669;
+    --c-cpp: #4f46e5;
+    --c-rust: #ea580c;
+    --c-zig: #ca8a04;
+    --c-csharp: #9333ea;
+    --c-javascript: #db2777;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+    font-size: 14px;
+  }
+
+  code, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Header & Navigation */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-badge {
+    background: linear-gradient(135deg, var(--c-tsuzuri), var(--c-cpp));
+    color: #fff;
+    font-weight: 800;
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    letter-spacing: 0.04em;
+  }
+  .brand-title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .nav-links a {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-radius: 6px;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-links a:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .theme-btn {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .theme-btn:hover { background: var(--bg-hover); }
+
+  .container {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  /* Environment Banner */
+  .env-strip {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 22px;
+    align-items: center;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+  .env-strip strong { color: var(--text); }
+  .lang-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-left: auto;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .swatch {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+
+  /* Cards & Sections */
+  .section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    box-shadow: var(--shadow);
+  }
+  .section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .section-title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .section-desc {
+    margin: 4px 0 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  /* Head-to-Head Summary Cards */
+  .h2h-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    gap: 14px;
+  }
+  .h2h-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    cursor: pointer;
+    transition: transform 0.15s, border-color 0.15s, background 0.15s;
+    position: relative;
+    overflow: hidden;
+  }
+  .h2h-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
+  .h2h-card.active-card {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .h2h-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .h2h-lang {
+    font-weight: 700;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .h2h-count {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+  }
+  .h2h-ratio {
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin: 4px 0 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .h2h-ratio.faster { color: var(--win); }
+  .h2h-ratio.parity { color: var(--accent); }
+  .h2h-ratio.slower { color: var(--loss); }
+  .h2h-caption {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+  .wtl-bar {
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+    background: var(--border-subtle);
+    margin-bottom: 7px;
+  }
+  .wtl-win { background: var(--win); }
+  .wtl-tie { background: var(--accent); }
+  .wtl-loss { background: var(--loss); }
+  .wtl-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Two-Column Visual Overview (Radar + Scatter) */
+  .overview-charts {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    gap: 20px;
+    margin-top: 20px;
+  }
+  @media (max-width: 980px) {
+    .overview-charts { grid-template-columns: 1fr; }
+  }
+  .chart-panel {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .panel-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    margin: 0 0 4px;
+  }
+  .panel-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: 0 0 12px;
+  }
+  .svg-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex: 1;
+  }
+  svg { max-width: 100%; height: auto; overflow: visible; }
+
+  /* Controls & Pills */
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+  .pill-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .pill {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 6px 11px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .pill:hover { color: var(--text); }
+  .pill.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .select-input, .search-input {
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 12.5px;
+  }
+  .check-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+  .check-pill input { margin: 0; accent-color: var(--accent); }
+
+  /* Diverging 1-on-1 Chart */
+  .diverging-header {
+    display: grid;
+    grid-template-columns: 220px 1fr 150px;
+    gap: 12px;
+    padding: 8px 12px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .diverging-axis-labels {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .div-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 660px;
+    overflow-y: auto;
+  }
+  .div-row {
+    display: grid;
+    grid-template-columns: 220px 1fr 150px;
+    gap: 12px;
+    align-items: center;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    transition: background 0.1s;
+  }
+  .div-row:hover { background: var(--bg-hover); }
+  .div-name {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .suite-tag {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .div-track {
+    position: relative;
+    height: 20px;
+    background: var(--bg-elev);
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .div-parity-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 48.5%;
+    width: 3%;
+    background: rgba(148, 163, 184, 0.16);
+  }
+  .div-center {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1.5px;
+    background: var(--text-dim);
+    z-index: 2;
+  }
+  .div-bar {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    border-radius: 3px;
+    transition: width 0.2s ease, left 0.2s ease;
+  }
+  .div-stats {
+    text-align: right;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ratio-badge {
+    display: inline-block;
+    min-width: 64px;
+    text-align: center;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-weight: 700;
+    font-size: 11.5px;
+  }
+  .ratio-win { background: var(--win-soft); color: var(--win); }
+  .ratio-tie { background: var(--accent-soft); color: var(--accent); }
+  .ratio-loss { background: var(--loss-soft); color: var(--loss); }
+
+  /* Multi-Language Grouped Bar Explorer */
+  .multi-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 700px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .multi-item {
+    background: var(--bg-elev);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 11px 14px;
+  }
+  .multi-item-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .multi-title {
+    font-weight: 700;
+    font-size: 13.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .multi-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .lang-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .lang-bar-row {
+    display: grid;
+    grid-template-columns: 92px 1fr 112px;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+  }
+  .lang-bar-label {
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lang-bar-label.is-tz {
+    color: var(--c-tsuzuri);
+    font-weight: 800;
+  }
+  .lang-bar-track {
+    height: 13px;
+    background: var(--bg-card);
+    border-radius: 4px;
+    overflow: hidden;
+    position: relative;
+  }
+  .lang-bar-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.2s ease;
+  }
+  .lang-bar-val {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+  .lang-bar-val.fastest {
+    color: var(--text);
+    font-weight: 800;
+  }
+
+  /* Grid layouts for Apps / Build / Size / Domain */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  @media (max-width: 980px) {
+    .two-col { grid-template-columns: 1fr; }
+    .diverging-header, .div-row { grid-template-columns: 160px 1fr 125px; }
+  }
+
+  .metric-bar-group {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mcard {
+    background: var(--bg-elev);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .mcard-title {
+    font-weight: 700;
+    font-size: 13px;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    color: var(--text);
+  }
+  .mcard-title span {
+    font-weight: 500;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  /* Callout notes */
+  .note-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .note-box {
+    background: var(--bg-elev);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 13px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .note-box strong { color: var(--text); display: block; margin-bottom: 2px; }
+
+  /* Floating Tooltip */
+  #tooltip {
+    position: fixed;
+    pointer-events: none;
+    z-index: 100;
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    padding: 10px 13px;
+    font-size: 12px;
+    max-width: 340px;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    transition: opacity 0.1s;
+  }
+
+  .footer {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 12px;
+    padding: 10px 0 28px;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-badge">TSUZURI</span>
+      <div>
+        <h1 class="brand-title">多言語比較ベンチマーク・ダッシュボード</h1>
+        <div class="brand-sub">最新スナップショット <code>v2026.12.10</code> ・ Apple M1 Max (macOS arm64, <code>-O3 generic</code>)</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a href="#sec-overview">総合スコア</a>
+      <a href="#sec-h2h">1対1 言語対決</a>
+      <a href="#sec-explorer">全言語バー比較</a>
+      <a href="#sec-apps">実アプリ (速度×メモリ)</a>
+      <a href="#sec-build">ビルド速度・サイズ</a>
+      <a href="#sec-domain">並列・GPU・AIコスト</a>
+      <button class="theme-btn" id="themeToggle" type="button">Light / Dark</button>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- Environment & Global Palette -->
+  <div class="env-strip">
+    <div><strong>計測対象:</strong> <code>tsuzuri 2026.12.10</code> (<code>dirty: false</code>)</div>
+    <div><strong>比較言語:</strong> Clang 21 (C11 / C++20) ・ <code>rustc 1.98.1</code> ・ Zig <code>0.16.0</code> ・ .NET <code>10.0.2</code> ・ Node.js <code>v24.21.0</code></div>
+    <div><strong>演算条件:</strong> 厳密 IEEE 754 (<code>-fno-fast-math -ffp-contract=off</code>)・全境界検査有効・チェックサム完全一致</div>
+    <div class="lang-legend" id="globalLegend"></div>
+  </div>
+
+  <!-- 1. Executive Multi-Language Overview -->
+  <section class="section" id="sec-overview">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">1. 他言語対比 エグゼクティブ・スコアカード</h2>
+        <p class="section-desc">全共通ワークロードにおける Tsuzuri の幾何平均スピード倍率（<code>&gt;1.00×</code> は Tsuzuri が高速）と勝敗・同等（±3% 以内）の内訳です。カードをクリックすると下の 1対1 詳細チャートへ切り替わります。</p>
+      </div>
+    </div>
+
+    <div class="h2h-grid" id="h2hCards"></div>
+
+    <div class="overview-charts">
+      <div class="chart-panel">
+        <h3 class="panel-title">多次元ポジショニング・レーダー（5軸正規化スコア）</h3>
+        <p class="panel-sub">外側（100）ほど優秀：マイクロカーネル速度・実アプリ速度・省メモリ性（低 RSS）・デバッグビルド速度・バイナリコンパクト性</p>
+        <div class="controls" id="radarToggles" style="margin-bottom:8px;"></div>
+        <div class="svg-wrap" id="radarContainer"></div>
+      </div>
+
+      <div class="chart-panel">
+        <h3 class="panel-title">言語特性トレードオフ・マップ（実行速度 × ビルド時間 × バイナリサイズ）</h3>
+        <p class="panel-sub">左上ほど「高速ビルド かつ 高速実行」、円が小さいほど「省バイナリサイズ（<code>hello</code> 実行ファイル）」を表します。</p>
+        <div class="svg-wrap" id="tradeoffScatter"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Interactive 1-on-1 Head-to-Head Diverging Speedup Chart -->
+  <section class="section" id="sec-h2h">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">2. 1対1 言語対決チャート（Tsuzuri vs 選択言語）</h2>
+        <p class="section-desc">中央線（<code>1.00×</code>）より<strong>右側（緑）は Tsuzuri が高速</strong>、<strong>左側（橙）は比較対象言語が高速</strong>です（対数スケール、中央の薄帯は ±3% の同等レンジ）。</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="pill-group" id="h2hLangTabs"></div>
+      <div class="pill-group" id="h2hSuiteTabs"></div>
+      <select class="select-input" id="h2hSort">
+        <option value="ratio-desc">Tsuzuri 優位順（倍率 降順）</option>
+        <option value="ratio-asc">相手言語 優位順（倍率 昇順）</option>
+        <option value="default">スイート定義順</option>
+      </select>
+    </div>
+
+    <div class="diverging-header">
+      <div>ワークロード</div>
+      <div class="diverging-axis-labels">
+        <span id="divLeftLabel">← 相手言語が高速</span>
+        <span>1.00× (同速)</span>
+        <span>Tsuzuri が高速 →</span>
+      </div>
+      <div style="text-align:right;">実測値 / 倍率</div>
+    </div>
+    <div class="div-list" id="divergingList"></div>
+
+    <div class="note-grid">
+      <div class="note-box">
+        <strong><code>control/list_sum</code>（Tsuzuri 約 42× 高速）</strong>
+        Tsuzuri の連結リスト <code>[|T|]</code> はチャンク連続配列構造を採用しており、1 要素ごとに個別ノードをヒープ確保する C / C++ / Rust 実装よりキャッシュ局所性・アロケーション回数ともに大幅に優位です。
+      </div>
+      <div class="note-box">
+        <strong><code>cpp/utf8_roundtrip</code> &amp; <code>utf16_validate</code>（Tsuzuri 最速）</strong>
+        SIMD ベクトル化された UTF-8 / UTF-16 変換・検証経路により、C++ 標準ライブラリ比 1.33〜1.55 倍、Rust 標準ライブラリ比 1.54〜3.18 倍の実行速度を達成しています。
+      </div>
+      <div class="note-box">
+        <strong><code>cpp/utf16_compare</code> / <code>format_parse</code> / <code>std_option_owned</code></strong>
+        <code>utf16_compare</code> はネイティブ勢で最速ですが V8 は遅延ロープ <code>ConsString</code> でコピーを省略。<code>format_parse</code> は C++ のスタック+SSO / C# Gen0 バンプ確保との差、<code>std_option_owned</code> は Rust <code>#![no_std]</code> の <code>@malloc</code> 死蔵除去による定数畳み込みの差です。
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. All-Language Multi-Bar Explorer -->
+  <section class="section" id="sec-explorer">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">3. 全言語 横断バーチャート・エクスプローラ（全 48 ワークロード）</h2>
+        <p class="section-desc">正規化スピード指数（最速実装 = 100%）・対数ウォールタイム・線形ウォールタイムを切り替えて全 7 言語を横並び比較できます。</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="pill-group" id="expModeTabs">
+        <button class="pill active" data-mode="norm" type="button">正規化スピード指数 (最速=100%)</button>
+        <button class="pill" data-mode="log" type="button">ウォールタイム (対数 ms)</button>
+        <button class="pill" data-mode="linear" type="button">ウォールタイム (線形 ms)</button>
+      </div>
+      <div class="pill-group" id="expSuiteTabs">
+        <button class="pill active" data-suite="all" type="button">全 48 種目</button>
+        <button class="pill" data-suite="control" type="button">control (16)</button>
+        <button class="pill" data-suite="cpp" type="button">cpp (12)</button>
+        <button class="pill" data-suite="computations" type="button">computations (10)</button>
+        <button class="pill" data-suite="apps" type="button">apps (10)</button>
+      </div>
+      <input class="search-input" id="expSearch" type="search" placeholder="ワークロード検索 (例: utf, array, tree)...">
+    </div>
+    <div class="controls" id="expLangChecks"></div>
+
+    <div class="multi-list" id="multiExplorerList"></div>
+  </section>
+
+  <!-- 4. Real-World Applications: Execution Time x Peak RSS -->
+  <section class="section" id="sec-apps">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">4. 実アプリケーション 5言語比較：実行速度 × ピークメモリ (RSS)</h2>
+        <p class="section-desc">同一アルゴリズム・同一チェックサムによる 10 種目のシステム言語比較（Tsuzuri / C11 / C++20 / Rust / Zig 0.16 <code>ReleaseSafe</code>）。</p>
+      </div>
+      <div class="pill-group" id="appsMetricTabs">
+        <button class="pill active" data-metric="wall" type="button">実行ウォールタイム (ms)</button>
+        <button class="pill" data-metric="rss" type="button">ピークメモリ RSS (MiB)</button>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="chart-panel">
+        <h3 class="panel-title">実アプリ 10種目 幾何平均パレート図（速度 × 省メモリ）</h3>
+        <p class="panel-sub">左下にあるほど「実行時間が短く、かつピークメモリ RSS が小さい」効率的な実装です。</p>
+        <div class="svg-wrap" id="appsParetoSvg"></div>
+      </div>
+      <div class="chart-panel">
+        <h3 class="panel-title" id="appsBarsTitle">ワークロード別 5言語比較（ウォールタイム ms・小さいほど高速）</h3>
+        <p class="panel-sub">右上のタブで「実行ウォールタイム」と「ピークメモリ RSS」を切り替えられます。</p>
+        <div class="multi-list" id="appsDetailBars" style="max-height:420px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Multi-Language Build Speed & Binary Footprint -->
+  <section class="section" id="sec-build">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">5. コンパイル・ビルド速度 &amp; バイナリサイズ 多言語比較</h2>
+        <p class="section-desc">同一ロジック（合成 20 モジュール）のビルド所要時間・コンパイラ RSS、および生成バイナリ・ThinLTO の他言語比較です。</p>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="chart-panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較</h3>
+            <p class="panel-sub" style="margin:0;">Tsuzuri の <code>-O0</code> 初回ビルドは Rust 単一 crate の 2.0倍、C++20 の 4.8倍、Rust workspace の 5.2倍高速</p>
+          </div>
+          <select class="select-input" id="buildScenarioSelect">
+            <option value="cold_o0">コールド -O0 (デバッグビルド ms)</option>
+            <option value="cold_o3">コールド -O3 (リリースビルド ms)</option>
+            <option value="warm">無変更ウォームビルド (ms)</option>
+            <option value="edit_body">1モジュール本体編集 再ビルド (ms)</option>
+            <option value="edit_api">1モジュール公開API編集 再ビルド (ms)</option>
+            <option value="rss">初回 -O0 コンパイラ ピーク RSS (MiB)</option>
+          </select>
+        </div>
+        <div class="metric-bar-group" id="buildChartArea"></div>
+
+        <div class="note-box" style="margin-top:14px;">
+          <strong>大規模フロントエンド &amp; 依存パッケージ縮小解析</strong>
+          合成 1,000 モジュール（139,010 行）の <code>tsuzuri check</code> は <strong>2,069.9 ms（67,157 行/秒）</strong>。500 モジュール依存 SDK のうち 3 モジュールを使うアプリの <code>check --no-kg</code> は <strong>237.8 ms / RSS 96.4 MiB</strong>（全量解析比 4.28× 高速・RSS 76% 削減）。LSP 再解析レイテンシは <code>hello</code> <strong>4.8 ms</strong>・<code>packages</code> <strong>77.8 ms</strong>。
+        </div>
+      </div>
+
+      <div class="chart-panel">
+        <h3 class="panel-title">実行バイナリサイズ・WASM サイズ・言語間 ThinLTO 比較</h3>
+        <p class="panel-sub"><code>examples/hello</code> の成果物サイズ比較（小さいほどコンパクト）および C ホストとのリンク境界性能</p>
+        <div class="metric-bar-group" id="sizeAndLtoArea"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Parallel, GPU, Exact Numerics & AI Agent Efficiency -->
+  <section class="section" id="sec-domain">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">6. データ並列・GPU・高精度数値・AI コンテキスト効率</h2>
+        <p class="section-desc"><code>tzroutine</code> 並列ランタイム、<code>Blas</code> / <code>Vulkan</code> アクセラレータ、十進・有理数プリミティブ、および <code>tsuzuri kg</code> による AI トークン削減効果です。</p>
+      </div>
+    </div>
+
+    <div class="two-col" id="domainGrid"></div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  Tsuzuri Benchmark Interactive Report (<code>v2026.12.10</code> Snapshot) ・ Markdown 版: <a href="results.md" style="color:var(--accent);">results.md</a> ・ 詳細仕様: <a href="../docs/benchmarks.md" style="color:var(--accent);">docs/benchmarks.md</a>
+</footer>
+
+<div id="tooltip"></div>
+
+<script>
+(() => {
+  const LANGS = [
+    { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)" },
+    { id: "c",       label: "C",       color: "var(--c-c)" },
+    { id: "cpp",     label: "C++20",   color: "var(--c-cpp)" },
+    { id: "rust",    label: "Rust",    color: "var(--c-rust)" },
+    { id: "zig",     label: "Zig",     color: "var(--c-zig)" },
+    { id: "csharp",  label: "C#",      color: "var(--c-csharp)" },
+    { id: "javascript", label: "JavaScript", color: "var(--c-javascript)" },
+  ];
+  const LANG_MAP = Object.fromEntries(LANGS.map(l => [l.id, l]));
+
+  // All 48 cross-language runtime workloads (38 managed + 10 apps), latest v2026.12.10 medians (ms)
+  const WORKLOADS = [
+    // control (16)
+    { suite: "control", name: "while_mix", size: "800,000", times: { tsuzuri: 1.315500, c: 1.326100, cpp: 1.328500, rust: 1.329219, csharp: 1.585131, javascript: 39.765250 } },
+    { suite: "control", name: "for_mix", size: "800,000", times: { tsuzuri: 1.339719, c: 1.340417, cpp: 1.329393, rust: 2.118650, csharp: 1.577519, javascript: 39.063083 }, note: "Rust は RangeInclusive::rev() の終端フラグ判定がループ内に残存" },
+    { suite: "control", name: "tail_mix", size: "800,000", times: { tsuzuri: 1.337321, c: 1.345633, cpp: 1.340969, rust: 1.332688, csharp: 1.594623, javascript: 39.379250 } },
+    { suite: "control", name: "tail_if_mix", size: "800,000", times: { tsuzuri: 1.329344, c: 1.327781, cpp: 1.324500, rust: 1.331719, csharp: 1.594315, javascript: 38.724292 } },
+    { suite: "control", name: "tail_builtin_mix", size: "800,000", times: { tsuzuri: 1.316179, c: 1.327367, cpp: 1.317844, rust: 1.331406, csharp: 1.607308, javascript: 39.095021 } },
+    { suite: "control", name: "match_dispatch", size: "800,000", times: { tsuzuri: 0.263454, c: 0.427372, cpp: 0.428074, rust: 0.263870, csharp: 1.552888, javascript: 48.360709 }, note: "16分岐パターンマッチのジャンプテーブル最適化" },
+    { suite: "control", name: "array_sum", size: "400,000", times: { tsuzuri: 0.176185, c: 0.175691, cpp: 0.174526, rust: 0.176220, csharp: 0.609851, javascript: 14.699167 } },
+    { suite: "control", name: "array_index_sum", size: "400,000", times: { tsuzuri: 0.174729, c: 0.176277, cpp: 0.176375, rust: 0.176765, csharp: 0.619421, javascript: 14.845104 }, note: "誘導変数証明により境界検査を完全除去し C ポインタ走査と同速" },
+    { suite: "control", name: "array_copy", size: "200,000", times: { tsuzuri: 0.138546, c: 0.142146, cpp: 0.138755, rust: 0.139459, csharp: 0.429440, javascript: 12.150594 } },
+    { suite: "control", name: "list_sum", size: "10,000", times: { tsuzuri: 0.004505, c: 0.190910, cpp: 0.190458, rust: 0.189332, csharp: 0.251770, javascript: 0.585597 }, note: "Tsuzuri [|T|] はチャンク連続配列構造、他言語は個別ヒープノードのポインタリスト" },
+    { suite: "control", name: "closure_capture", size: "100,000", times: { tsuzuri: 0.197495, c: 0.197536, cpp: 0.198728, rust: 0.196923, csharp: 0.201657, javascript: 5.196672 } },
+    { suite: "control", name: "closure_churn", size: "100,000", times: { tsuzuri: 0.662629, c: 0.663129, cpp: 0.660310, rust: 0.938238, csharp: 2.447683, javascript: 12.490667 } },
+    { suite: "control", name: "record_pipeline", size: "800,000", times: { tsuzuri: 1.320781, c: 1.327375, cpp: 1.317344, rust: 1.316156, csharp: 1.580607, javascript: 38.009499 } },
+    { suite: "control", name: "integer128_mix", size: "200,000", times: { tsuzuri: 0.534111, c: 0.535846, cpp: 0.535514, rust: 0.565595, csharp: 0.735047, javascript: 12.738239 } },
+    { suite: "control", name: "float32_mix", size: "400,000", times: { tsuzuri: 0.928025, c: 0.939286, cpp: 0.929545, rust: 0.936700, csharp: 0.934191, javascript: 2.507521 } },
+    { suite: "control", name: "float64_mix", size: "400,000", times: { tsuzuri: 0.922795, c: 0.922238, cpp: 0.921932, rust: 0.924929, csharp: 0.924990, javascript: 3.951990 } },
+
+    // cpp (12)
+    { suite: "cpp", name: "integer_mix", size: "2,000,000", times: { tsuzuri: 3.365789, cpp: 3.321973, rust: 3.346051, csharp: 3.289586, javascript: 67.936916 } },
+    { suite: "cpp", name: "mandelbrot", size: "243 × 243", times: { tsuzuri: 13.860125, cpp: 13.890948, rust: 14.042167, csharp: 16.102000, javascript: 14.716958 } },
+    { suite: "cpp", name: "array_sum", size: "800,000", times: { tsuzuri: 0.354174, cpp: 0.357552, rust: 0.358856, csharp: 1.224611, javascript: 28.817292 } },
+    { suite: "cpp", name: "utf16_scan", size: "26,215", times: { tsuzuri: 0.007244, cpp: 0.007636, rust: 0.008295, csharp: 0.032579, javascript: 0.068905 } },
+    { suite: "cpp", name: "utf16_compare", size: "26,215", times: { tsuzuri: 0.013082, cpp: 0.042473, rust: 0.020692, csharp: 0.021685, javascript: 0.009341 }, note: "ネイティブ中では Tsuzuri 最速。V8 は遅延ロープ ConsString により実体コピーを省略" },
+    { suite: "cpp", name: "utf16_validate", size: "26,215", times: { tsuzuri: 0.035251, cpp: 0.054750, rust: 0.112231, csharp: 0.084300, javascript: 0.367712 }, note: "SIMD サロゲート検証ファストパス" },
+    { suite: "cpp", name: "utf8_roundtrip", size: "26,215", times: { tsuzuri: 0.069515, cpp: 0.092112, rust: 0.106923, csharp: 0.116261, javascript: 0.423179 }, note: "SIMD UTF-16 ↔ UTF-8 往復変換で全言語最速" },
+    { suite: "cpp", name: "format_parse", size: "5,000", times: { tsuzuri: 0.382877, cpp: 0.336126, rust: 1.195913, csharp: 0.281987, javascript: 0.741672 }, note: "Tsuzuri は毎反復ヒープ UTF-16 確保・解放、C++ はスタック+SSO、C# は Gen0 バンプ確保" },
+    { suite: "cpp", name: "math_intrinsics", size: "50,000", times: { tsuzuri: 0.517871, cpp: 0.520140, rust: 0.520268, csharp: 0.526957, javascript: 0.525762 } },
+    { suite: "cpp", name: "task_sequence", size: "50,000", times: { tsuzuri: 0.081499, cpp: 0.081310, rust: 0.081330, csharp: 0.696778, javascript: 1.904165 } },
+    { suite: "cpp", name: "task_sequential", size: "50,000", times: { tsuzuri: 1.310146, cpp: 1.313257, rust: 1.313100, csharp: 1.318666, javascript: 27.644958 } },
+    { suite: "cpp", name: "task_parallel", size: "50,000", times: { tsuzuri: 0.294307, cpp: 0.336343, rust: 0.348173, csharp: 0.342993, javascript: 57.817833 }, note: "Routine.scope (tzroutine ワークスティーリング M:N スケジューラ)" },
+
+    // computations (10)
+    { suite: "computations", name: "bind", size: "200,000", times: { tsuzuri: 0.331291, cpp: 0.331244, rust: 0.397039, csharp: 0.329445, javascript: 10.010875 } },
+    { suite: "computations", name: "checked", size: "200,000", times: { tsuzuri: 0.533004, cpp: 0.527544, rust: 0.538283, csharp: 0.845448, javascript: 15.088104 } },
+    { suite: "computations", name: "delayed", size: "50,000", times: { tsuzuri: 0.134127, cpp: 0.132369, rust: 0.153803, csharp: 0.188282, javascript: 7.903493 } },
+    { suite: "computations", name: "array_for", size: "820", times: { tsuzuri: 0.000630, cpp: 0.000633, rust: 0.000614, csharp: 0.001245, javascript: 0.080248 } },
+    { suite: "computations", name: "array_bind", size: "820", times: { tsuzuri: 0.000630, cpp: 0.000630, rust: 0.000618, csharp: 0.001247, javascript: 0.080083 } },
+    { suite: "computations", name: "owned_capture", size: "820", times: { tsuzuri: 0.002731, cpp: 0.002715, rust: 0.002780, csharp: 0.003183, javascript: 0.067567 } },
+    { suite: "computations", name: "std_option", size: "200,000", times: { tsuzuri: 0.457847, cpp: 0.457856, rust: 0.460870, csharp: 0.564838, javascript: 14.860875 }, note: "Maybe コンピュテーション式がゼロコスト特殊化で最速" },
+    { suite: "computations", name: "std_result", size: "200,000", times: { tsuzuri: 0.534976, cpp: 0.523821, rust: 0.539963, csharp: 0.784504, javascript: 16.285823 } },
+    { suite: "computations", name: "std_option_owned", size: "820", times: { tsuzuri: 0.018265, cpp: 0.034422, rust: 0.001904, csharp: 0.018626, javascript: 0.061662 }, note: "Rust #![no_std] は C @malloc/@free の LLVM 死蔵除去で定数へ畳み込み" },
+    { suite: "computations", name: "std_option_length", size: "200,000", times: { tsuzuri: 0.400478, cpp: 0.392754, rust: 0.467846, csharp: 0.594156, javascript: 14.780396 } },
+
+    // apps (10) - includes Zig 0.16 & Peak RSS (bytes -> MiB)
+    { suite: "apps", name: "tokenize", size: "200,000", times: { tsuzuri: 12.3420, c: 12.1055, cpp: 3.7790, rust: 11.3475, zig: 15.2365 }, rss: { tsuzuri: 16.30, c: 12.05, cpp: 11.98, rust: 19.84, zig: 15.20 }, note: "C++ は std::string SSO により短語ヒープ確保を省略" },
+    { suite: "apps", name: "format_join", size: "100,000", times: { tsuzuri: 10.6825, c: 17.1020, cpp: 6.2395, rust: 9.3320, zig: 22.4590 }, rss: { tsuzuri: 17.91, c: 11.33, cpp: 8.27, rust: 16.17, zig: 28.39 }, note: "C の 1.60×、Zig の 2.10× 高速" },
+    { suite: "apps", name: "csv_aggregate", size: "100,000", times: { tsuzuri: 21.1200, c: 33.5140, cpp: 9.7780, rust: 19.7850, zig: 33.8630 }, rss: { tsuzuri: 9.53, c: 7.17, cpp: 7.14, rust: 12.00, zig: 8.84 }, note: "C / Zig の約 1.60× 高速、Rust より低メモリ" },
+    { suite: "apps", name: "map_count", size: "200,000", times: { tsuzuri: 12.7635, c: 5.1293, cpp: 4.9406, rust: 3.6077, zig: 8.0580 }, rss: { tsuzuri: 1.77, c: 1.72, cpp: 1.72, rust: 1.81, zig: 1.81 }, note: "Tsuzuri は永続チャンク B-Tree Map/Set、参照実装はインプレース整列配列更新" },
+    { suite: "apps", name: "record_sort", size: "200,000", times: { tsuzuri: 10.7130, c: 3.8742, cpp: 4.0236, rust: 5.6245, zig: 8.6113 }, rss: { tsuzuri: 10.91, c: 10.91, cpp: 10.92, rust: 10.98, zig: 10.97 }, note: "Array.sort_with の 3値比較クロージャ間接呼び出しコスト" },
+    { suite: "apps", name: "tree_transform", size: "256", times: { tsuzuri: 20.5870, c: 18.6945, cpp: 27.0790, rust: 20.0980, zig: 19.0985 }, rss: { tsuzuri: 1.95, c: 1.86, cpp: 1.81, rust: 1.91, zig: 1.88 }, note: "数式 AST 構築・パターンマッチ簡約・評価（C++ 比 1.32× 高速）" },
+    { suite: "apps", name: "binary_trees", size: "2,000", times: { tsuzuri: 26.2130, c: 40.7340, cpp: 57.3460, rust: 44.1900, zig: 41.5410 }, rss: { tsuzuri: 1.84, c: 1.77, cpp: 1.80, rust: 1.84, zig: 1.83 }, note: "ペイロードなし Leaf の null 最適化により全言語最速（C 比 1.55×・C++ 比 2.19×）" },
+    { suite: "apps", name: "closure_pipeline", size: "1,000,000", times: { tsuzuri: 2.9607, c: 2.4483, cpp: 3.1943, rust: 2.4373, zig: 8.2683 }, rss: { tsuzuri: 16.98, c: 16.98, cpp: 17.00, rust: 17.08, zig: 17.03 }, note: "16-byte 関数値ディスクリプタで C++ / Zig より高速" },
+    { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 4.2385, c: 4.0300, cpp: 3.9283, rust: 4.1098, zig: 8.7337 }, rss: { tsuzuri: 14.69, c: 14.69, cpp: 14.72, rust: 14.78, zig: 14.78 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、Zig の 2.06× 高速" },
+    { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.5470, c: 9.1263, cpp: 9.1497, rust: 9.2453, zig: 10.1645 }, rss: { tsuzuri: 1.72, c: 1.70, cpp: 1.73, rust: 1.81, zig: 1.75 }, note: "厳密 IEEE 754 昇順 f64 行列反復" },
+  ];
+
+  // Multi-language build dataset (20 modules identical logic)
+  const BUILD_DATA = [
+    { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)", cold_o0: 534.6, cold_o3: 1218.9, warm: 56.6, edit_body: 868.3, edit_api: 876.6, rss: 78.3 },
+    { id: "c", label: "C (make -j10 + Clang)", color: "var(--c-c)", cold_o0: 406.6, cold_o3: 406.9, warm: 42.5, edit_body: 210.8, edit_api: 203.6, rss: 37.5 },
+    { id: "cpp", label: "C++20 (make -j10 + Clang)", color: "var(--c-cpp)", cold_o0: 2542.5, cold_o3: 2435.4, warm: 35.1, edit_body: 630.2, edit_api: 618.1, rss: 92.6 },
+    { id: "rust_single", label: "Rust (単一 crate)", color: "var(--c-rust)", cold_o0: 1063.3, cold_o3: 896.5, warm: 44.8, edit_body: 706.1, edit_api: 2635.2, rss: 154.3 },
+    { id: "rust_ws", label: "Rust (モジュール別 workspace)", color: "#fb923c", cold_o0: 2754.4, cold_o3: 1205.3, warm: 84.5, edit_body: 766.7, edit_api: 743.5, rss: 119.4 },
+  ];
+
+  const tooltip = document.getElementById("tooltip");
+  function showTip(ev, html) {
+    tooltip.innerHTML = html;
+    tooltip.style.opacity = "1";
+    moveTip(ev);
+  }
+  function moveTip(ev) {
+    const pad = 14;
+    let x = ev.clientX + pad, y = ev.clientY + pad;
+    const rect = tooltip.getBoundingClientRect();
+    if (x + rect.width > window.innerWidth - 12) x = ev.clientX - rect.width - pad;
+    if (y + rect.height > window.innerHeight - 12) y = ev.clientY - rect.height - pad;
+    tooltip.style.left = `${Math.max(8, x)}px`;
+    tooltip.style.top = `${Math.max(8, y)}px`;
+  }
+  function hideTip() { tooltip.style.opacity = "0"; }
+
+  function fmtMs(v) {
+    if (v === undefined || v === null) return "-";
+    if (v < 0.001) return `${v.toFixed(5)} ms`;
+    if (v < 0.1) return `${v.toFixed(4)} ms`;
+    if (v < 10) return `${v.toFixed(3)} ms`;
+    return `${v.toFixed(2)} ms`;
+  }
+
+  function geomean(vals) {
+    const sumLog = vals.reduce((acc, v) => acc + Math.log(v), 0);
+    return Math.exp(sumLog / vals.length);
+  }
+
+  // Global Legend
+  document.getElementById("globalLegend").innerHTML = LANGS.map(l =>
+    `<span class="legend-item"><span class="swatch" style="background:${l.color}"></span>${l.label}</span>`
+  ).join("");
+
+  // State
+  let selectedH2HLang = "cpp";
+  let selectedH2HSuite = "all";
+  let expMode = "norm";
+  let expSuite = "all";
+  let expSearchQuery = "";
+  const activeExpLangs = new Set(LANGS.map(l => l.id));
+  const activeRadarLangs = new Set(["tsuzuri", "c", "cpp", "rust", "zig", "csharp"]);
+  let appsMetric = "wall";
+
+  // Compute Head-to-Head stats
+  const COMPARISONS = LANGS.filter(l => l.id !== "tsuzuri").map(lang => {
+    const shared = WORKLOADS.filter(w => w.times[lang.id] !== undefined);
+    const ratios = shared.map(w => w.times[lang.id] / w.times.tsuzuri);
+    const matchedRatios = shared
+      .filter(w => w.name !== "list_sum" && w.name !== "std_option_owned")
+      .map(w => w.times[lang.id] / w.times.tsuzuri);
+    let win = 0, tie = 0, loss = 0;
+    for (const r of ratios) {
+      if (r > 1.03) win++;
+      else if (r < 1 / 1.03) loss++;
+      else tie++;
+    }
+    return {
+      ...lang,
+      count: shared.length,
+      gmAll: geomean(ratios),
+      gmMatched: geomean(matchedRatios),
+      win, tie, loss,
+    };
+  });
+
+  function renderH2HCards() {
+    const container = document.getElementById("h2hCards");
+    container.innerHTML = COMPARISONS.map(c => {
+      const cls = c.gmAll >= 1.05 ? "faster" : c.gmAll >= 0.95 ? "parity" : "slower";
+      const headline = c.gmAll >= 1.0
+        ? `Tsuzuri ${c.gmAll.toFixed(2)}×`
+        : `${c.gmAll.toFixed(2)}× (対 ${c.label})`;
+      const sub = (c.id === "c" || c.id === "cpp" || c.id === "rust")
+        ? `表現差除外の幾何平均: ${c.gmMatched.toFixed(2)}×`
+        : `全 ${c.count} 共通ワークロード幾何平均`;
+      const pWin = (c.win / c.count) * 100;
+      const pTie = (c.tie / c.count) * 100;
+      const pLoss = (c.loss / c.count) * 100;
+      return `
+        <div class="h2h-card ${selectedH2HLang === c.id ? "active-card" : ""}" data-lang="${c.id}">
+          <div class="h2h-top">
+            <span class="h2h-lang"><span class="swatch" style="background:${c.color}"></span>vs ${c.label}</span>
+            <span class="h2h-count">${c.count} 種目</span>
+          </div>
+          <div class="h2h-ratio ${cls}">${headline}</div>
+          <div class="h2h-caption">${sub}</div>
+          <div class="wtl-bar">
+            <div class="wtl-win" style="width:${pWin}%"></div>
+            <div class="wtl-tie" style="width:${pTie}%"></div>
+            <div class="wtl-loss" style="width:${pLoss}%"></div>
+          </div>
+          <div class="wtl-labels">
+            <span style="color:var(--win)">優位 ${c.win}</span>
+            <span>同等 ${c.tie}</span>
+            <span style="color:var(--loss)">劣位 ${c.loss}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    container.querySelectorAll(".h2h-card").forEach(el => {
+      el.addEventListener("click", () => {
+        selectedH2HLang = el.dataset.lang;
+        renderH2HCards();
+        renderH2HTabs();
+        renderDivergingChart();
+        document.getElementById("sec-h2h").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+  }
+
+  // 1B. 5-Axis Radar Chart
+  const RADAR_AXES = ["マイクロカーネル速度", "実アプリ速度", "省メモリ (低RSS)", "デバッグビルド速度", "バイナリコンパクト性"];
+  const RADAR_DATA = [
+    { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)", scores: [97, 83, 88, 86, 84] },
+    { id: "c",       label: "C",       color: "var(--c-c)",       scores: [96, 86, 95, 96, 96] },
+    { id: "cpp",     label: "C++20",   color: "var(--c-cpp)",     scores: [96, 95, 96, 38, 72] },
+    { id: "rust",    label: "Rust",    color: "var(--c-rust)",    scores: [92, 91, 80, 58, 32] },
+    { id: "zig",     label: "Zig",     color: "var(--c-zig)",     scores: [82, 68, 82, 42, 78] },
+    { id: "csharp",  label: "C#",      color: "var(--c-csharp)",  scores: [78, 74, 52, 68, 40] },
+  ];
+
+  function renderRadarControls() {
+    const el = document.getElementById("radarToggles");
+    el.innerHTML = RADAR_DATA.map(d => `
+      <label class="check-pill">
+        <input type="checkbox" data-radar="${d.id}" ${activeRadarLangs.has(d.id) ? "checked" : ""}>
+        <span class="swatch" style="background:${d.color}"></span>${d.label}
+      </label>
+    `).join("");
+    el.querySelectorAll("input").forEach(inp => {
+      inp.addEventListener("change", () => {
+        if (inp.checked) activeRadarLangs.add(inp.dataset.radar);
+        else if (activeRadarLangs.size > 1) activeRadarLangs.delete(inp.dataset.radar);
+        else inp.checked = true;
+        renderRadarSvg();
+      });
+    });
+  }
+
+  function renderRadarSvg() {
+    const W = 460, H = 310, cx = 230, cy = 162, R = 98;
+    const N = RADAR_AXES.length;
+    const pt = (i, r) => {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / N;
+      return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+    };
+    let grids = "";
+    for (const lv of [0.25, 0.5, 0.75, 1.0]) {
+      const pts = Array.from({ length: N }, (_, i) => pt(i, R * lv).join(",")).join(" ");
+      grids += `<polygon points="${pts}" fill="none" stroke="var(--border)" stroke-width="${lv === 1 ? 1.3 : 0.8}" stroke-dasharray="${lv === 1 ? "" : "3,3"}"/>`;
+    }
+    let axes = "";
+    RADAR_AXES.forEach((label, i) => {
+      const [x, y] = pt(i, R);
+      const [lx, ly] = pt(i, R + 24);
+      const anchor = Math.abs(lx - cx) < 12 ? "middle" : lx > cx ? "start" : "end";
+      axes += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="var(--border)" stroke-width="1"/>`;
+      axes += `<text x="${lx}" y="${ly + 4}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="11.5" font-weight="600">${label}</text>`;
+    });
+
+    let polys = "";
+    // Draw non-Tsuzuri first, then Tsuzuri on top
+    const ordered = [...RADAR_DATA.filter(d => d.id !== "tsuzuri"), RADAR_DATA.find(d => d.id === "tsuzuri")];
+    for (const d of ordered) {
+      if (!activeRadarLangs.has(d.id)) continue;
+      const isTz = d.id === "tsuzuri";
+      const pts = d.scores.map((s, i) => pt(i, (R * s) / 100).join(",")).join(" ");
+      polys += `<polygon class="radar-poly" data-lang="${d.id}" points="${pts}" fill="${d.color}" fill-opacity="${isTz ? 0.22 : 0.07}" stroke="${d.color}" stroke-width="${isTz ? 2.8 : 1.7}"/>`;
+      d.scores.forEach((s, i) => {
+        const [px, py] = pt(i, (R * s) / 100);
+        polys += `<circle class="radar-dot" data-lang="${d.id}" data-axis="${RADAR_AXES[i]}" data-score="${s}" cx="${px}" cy="${py}" r="${isTz ? 4.2 : 3}" fill="${d.color}"/>`;
+      });
+    }
+
+    const wrap = document.getElementById("radarContainer");
+    wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${grids}${axes}${polys}</svg>`;
+    wrap.querySelectorAll(".radar-dot").forEach(dot => {
+      dot.addEventListener("mouseenter", ev => {
+        const l = RADAR_DATA.find(d => d.id === dot.dataset.lang);
+        showTip(ev, `<strong>${l.label}</strong> — ${dot.dataset.axis}<br>正規化スコア: <strong>${dot.dataset.score} / 100</strong>`);
+      });
+      dot.addEventListener("mousemove", moveTip);
+      dot.addEventListener("mouseleave", hideTip);
+    });
+  }
+
+  // 1C. Tradeoff 2D Bubble Scatter (Build -O0 Time vs Execution Speed Index vs Binary Size)
+  function renderTradeoffScatter() {
+    const points = [
+      { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)", buildMs: 534.6, speedIdx: 98.5, binKB: 50.6, pos: "right", note: "-O0 ビルド 535 ms / バイナリ 50.6 KB / ネイティブ最速級" },
+      { id: "c",       label: "C (Clang)", color: "var(--c-c)", buildMs: 406.6, speedIdx: 97.6, binKB: 33.4, pos: "right", note: "-O0 ビルド 407 ms / バイナリ 33.4 KB" },
+      { id: "rust_s",  label: "Rust (単一crate)", color: "var(--c-rust)", buildMs: 1063.3, speedIdx: 96.4, binKB: 434.2, pos: "top", note: "-O0 ビルド 1,063 ms / バイナリ 434.2 KB" },
+      { id: "cpp",     label: "C++20 (Clang)", color: "var(--c-cpp)", buildMs: 2542.5, speedIdx: 99.0, binKB: 68.0, pos: "left", note: "-O0 ビルド 2,543 ms (ヘッダ解析コスト大)" },
+      { id: "rust_w",  label: "Rust (workspace)", color: "#fb923c", buildMs: 2754.4, speedIdx: 96.4, binKB: 434.2, pos: "top-left", note: "-O0 ビルド 2,754 ms / バイナリ 434.2 KB" },
+    ];
+    const W = 510, H = 315, padL = 66, padR = 30, padT = 24, padB = 48;
+    const minX = Math.log10(300), maxX = Math.log10(3400);
+    const minY = 93, maxY = 101;
+    const xOf = ms => padL + ((Math.log10(ms) - minX) / (maxX - minX)) * (W - padL - padR);
+    const yOf = s => padT + ((maxY - s) / (maxY - minY)) * (H - padT - padB);
+
+    let grid = "";
+    for (const tick of [400, 600, 1000, 1800, 3000]) {
+      const x = xOf(tick);
+      grid += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)" stroke-width="1"/>`;
+      grid += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${tick} ms</text>`;
+    }
+    for (const yTick of [94, 96, 98, 100]) {
+      const y = yOf(yTick);
+      grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)" stroke-width="1"/>`;
+      grid += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yTick}</text>`;
+    }
+    grid += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="var(--border)" stroke-width="1.2"/>`;
+    grid += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">20モジュール 初回デバッグビルド時間 -O0 (対数軸・左ほど高速ビルド)</text>`;
+    grid += `<text x="16" y="${(padT + H - padB) / 2}" transform="rotate(-90 16 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">計算カーネル速度指数 (上ほど高速)</text>`;
+
+    // Sweet-spot highlight zone
+    grid += `<rect x="${padL + 2}" y="${padT + 2}" width="${xOf(900) - padL}" height="${yOf(96.8) - padT}" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="4,4" stroke-width="1"/>`;
+    grid += `<text x="${padL + 10}" y="${padT + 17}" fill="var(--accent)" font-size="10.5" font-weight="700">高速実行 × 高速ビルド領域</text>`;
+
+    let nodes = "";
+    for (const p of points) {
+      const x = xOf(p.buildMs), y = yOf(p.speedIdx);
+      const r = Math.max(8, Math.min(25, Math.sqrt(p.binKB) * 1.2));
+      const isTz = p.id === "tsuzuri";
+      let lx = x + r + 7, ly = y + 4, anchor = "start";
+      if (p.pos === "left") { lx = x - r - 7; anchor = "end"; }
+      else if (p.pos === "top") { lx = x; ly = y - r - 7; anchor = "middle"; }
+      else if (p.pos === "top-left") { lx = x + 6; ly = y - r - 7; anchor = "end"; }
+      nodes += `
+        <g class="scatter-pt" data-label="${p.label}" data-note="${p.note}" style="cursor:pointer">
+          <circle cx="${x}" cy="${y}" r="${r}" fill="${p.color}" fill-opacity="${isTz ? 0.42 : 0.25}" stroke="${p.color}" stroke-width="${isTz ? 2.6 : 1.8}"/>
+          <circle cx="${x}" cy="${y}" r="3" fill="${p.color}"/>
+          <text x="${lx}" y="${ly}" text-anchor="${anchor}" fill="${isTz ? "var(--c-tsuzuri)" : "var(--text)"}" font-size="12" font-weight="${isTz ? 800 : 600}">${p.label}</text>
+        </g>
+      `;
+    }
+
+    const wrap = document.getElementById("tradeoffScatter");
+    wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${grid}${nodes}</svg>`;
+    wrap.querySelectorAll(".scatter-pt").forEach(g => {
+      g.addEventListener("mouseenter", ev => showTip(ev, `<strong>${g.dataset.label}</strong><br>${g.dataset.note}`));
+      g.addEventListener("mousemove", moveTip);
+      g.addEventListener("mouseleave", hideTip);
+    });
+  }
+
+  // 2. Diverging 1-on-1 Chart
+  function renderH2HTabs() {
+    const langTabs = document.getElementById("h2hLangTabs");
+    langTabs.innerHTML = COMPARISONS.map(c =>
+      `<button class="pill ${selectedH2HLang === c.id ? "active" : ""}" data-lang="${c.id}" type="button">vs ${c.label} (${c.count})</button>`
+    ).join("");
+    langTabs.querySelectorAll(".pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedH2HLang = btn.dataset.lang;
+        renderH2HCards();
+        renderH2HTabs();
+        renderDivergingChart();
+      });
+    });
+
+    const suites = ["all", "control", "cpp", "computations", "apps"];
+    const suiteTabs = document.getElementById("h2hSuiteTabs");
+    suiteTabs.innerHTML = suites.map(s => {
+      const count = WORKLOADS.filter(w => w.times[selectedH2HLang] !== undefined && (s === "all" || w.suite === s)).length;
+      return count > 0
+        ? `<button class="pill ${selectedH2HSuite === s ? "active" : ""}" data-suite="${s}" type="button">${s === "all" ? `すべて (${count})` : `${s} (${count})`}</button>`
+        : "";
+    }).join("");
+    if (WORKLOADS.filter(w => w.times[selectedH2HLang] !== undefined && (selectedH2HSuite === "all" || w.suite === selectedH2HSuite)).length === 0) {
+      selectedH2HSuite = "all";
+    }
+    suiteTabs.querySelectorAll(".pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedH2HSuite = btn.dataset.suite;
+        renderH2HTabs();
+        renderDivergingChart();
+      });
+    });
+  }
+
+  function renderDivergingChart() {
+    const target = LANG_MAP[selectedH2HLang];
+    document.getElementById("divLeftLabel").textContent = `← ${target.label} が高速`;
+    const sortMode = document.getElementById("h2hSort").value;
+    let items = WORKLOADS
+      .filter(w => w.times[selectedH2HLang] !== undefined && (selectedH2HSuite === "all" || w.suite === selectedH2HSuite))
+      .map(w => {
+        const tz = w.times.tsuzuri;
+        const other = w.times[selectedH2HLang];
+        const ratio = other / tz; // >1 means Tsuzuri is faster
+        return { ...w, tz, other, ratio };
+      });
+
+    if (sortMode === "ratio-desc") items.sort((a, b) => b.ratio - a.ratio);
+    else if (sortMode === "ratio-asc") items.sort((a, b) => a.ratio - b.ratio);
+
+    const maxAbsLog = Math.max(0.35, ...items.map(it => Math.min(Math.abs(Math.log10(it.ratio)), Math.log10(50))));
+
+    const list = document.getElementById("divergingList");
+    list.innerHTML = items.map((it, idx) => {
+      const logVal = Math.max(-Math.log10(50), Math.min(Math.log10(50), Math.log10(it.ratio)));
+      const pct = Math.min(49, (Math.abs(logVal) / maxAbsLog) * 48);
+      const isWin = it.ratio > 1.03;
+      const isLoss = it.ratio < 1 / 1.03;
+      const left = it.ratio >= 1 ? 50 : 50 - pct;
+      const barColor = isWin ? "var(--win)" : isLoss ? "var(--loss)" : "var(--accent)";
+      const badgeCls = isWin ? "ratio-win" : isLoss ? "ratio-loss" : "ratio-tie";
+      const ratioText = it.ratio >= 1
+        ? `Tz ${it.ratio >= 10 ? it.ratio.toFixed(1) : it.ratio.toFixed(2)}×`
+        : `${target.label} ${(1 / it.ratio).toFixed(2)}×`;
+
+      return `
+        <div class="div-row" data-idx="${idx}">
+          <div class="div-name">
+            <span class="suite-tag">${it.suite}</span>
+            <code title="${it.name}">${it.name}</code>
+          </div>
+          <div class="div-track">
+            <div class="div-parity-band"></div>
+            <div class="div-center"></div>
+            <div class="div-bar" style="left:${left}%;width:${Math.max(0.8, pct)}%;background:${barColor};"></div>
+          </div>
+          <div class="div-stats">
+            <span class="ratio-badge ${badgeCls}">${ratioText}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    list.querySelectorAll(".div-row").forEach(row => {
+      const it = items[Number(row.dataset.idx)];
+      row.addEventListener("mouseenter", ev => {
+        showTip(ev, `
+          <strong><code>${it.suite}/${it.name}</code></strong> (入力サイズ: ${it.size})<br>
+          Tsuzuri: <strong>${fmtMs(it.tz)}</strong><br>
+          ${target.label}: <strong>${fmtMs(it.other)}</strong><br>
+          スピード比 (${target.label} / Tsuzuri): <strong>${it.ratio.toFixed(3)}×</strong>
+          ${it.note ? `<br><span style="color:var(--accent)">※ ${it.note}</span>` : ""}
+        `);
+      });
+      row.addEventListener("mousemove", moveTip);
+      row.addEventListener("mouseleave", hideTip);
+    });
+  }
+  document.getElementById("h2hSort").addEventListener("change", renderDivergingChart);
+
+  // 3. All-Language Multi-Bar Explorer
+  function initExplorerControls() {
+    document.querySelectorAll("#expModeTabs .pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#expModeTabs .pill").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        expMode = btn.dataset.mode;
+        renderMultiExplorer();
+      });
+    });
+    document.querySelectorAll("#expSuiteTabs .pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#expSuiteTabs .pill").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        expSuite = btn.dataset.suite;
+        renderMultiExplorer();
+      });
+    });
+    document.getElementById("expSearch").addEventListener("input", ev => {
+      expSearchQuery = ev.target.value.trim().toLowerCase();
+      renderMultiExplorer();
+    });
+
+    const checks = document.getElementById("expLangChecks");
+    checks.innerHTML = `<span style="font-size:12px;color:var(--text-muted);font-weight:600;">表示言語:</span>` +
+      LANGS.map(l => `
+        <label class="check-pill">
+          <input type="checkbox" data-explang="${l.id}" ${activeExpLangs.has(l.id) ? "checked" : ""}>
+          <span class="swatch" style="background:${l.color}"></span>${l.label}
+        </label>
+      `).join("");
+    checks.querySelectorAll("input").forEach(inp => {
+      inp.addEventListener("change", () => {
+        if (inp.checked) activeExpLangs.add(inp.dataset.explang);
+        else if (activeExpLangs.size > 1) activeExpLangs.delete(inp.dataset.explang);
+        else inp.checked = true;
+        renderMultiExplorer();
+      });
+    });
+  }
+
+  function renderMultiExplorer() {
+    const filtered = WORKLOADS.filter(w =>
+      (expSuite === "all" || w.suite === expSuite) &&
+      (!expSearchQuery || `${w.suite}/${w.name}`.toLowerCase().includes(expSearchQuery) || (w.note ?? "").toLowerCase().includes(expSearchQuery))
+    );
+
+    const container = document.getElementById("multiExplorerList");
+    container.innerHTML = filtered.map(w => {
+      const entries = LANGS
+        .filter(l => activeExpLangs.has(l.id) && w.times[l.id] !== undefined)
+        .map(l => ({ ...l, ms: w.times[l.id] }));
+      if (!entries.length) return "";
+      const minMs = Math.min(...entries.map(e => e.ms));
+      const maxMs = Math.max(...entries.map(e => e.ms));
+      const minLog = Math.log10(minMs);
+      const maxLog = Math.max(minLog + 0.05, Math.log10(maxMs));
+
+      const bars = entries.map(e => {
+        let widthPct = 100;
+        let valueLabel = fmtMs(e.ms);
+        if (expMode === "norm") {
+          const score = (minMs / e.ms) * 100;
+          widthPct = Math.max(1.2, score);
+          valueLabel = `${score.toFixed(1)}% (${fmtMs(e.ms)})`;
+        } else if (expMode === "log") {
+          widthPct = minMs === maxMs ? 100 : 12 + ((Math.log10(e.ms) - minLog) / (maxLog - minLog)) * 88;
+        } else {
+          widthPct = Math.max(1.2, (e.ms / maxMs) * 100);
+        }
+        const isFastest = Math.abs(e.ms - minMs) < 1e-12;
+        return `
+          <div class="lang-bar-row">
+            <div class="lang-bar-label ${e.id === "tsuzuri" ? "is-tz" : ""}">
+              <span class="swatch" style="background:${e.color}"></span>${e.label}
+            </div>
+            <div class="lang-bar-track">
+              <div class="lang-bar-fill" style="width:${widthPct}%;background:${e.color};opacity:${e.id === "tsuzuri" || isFastest ? 1 : 0.72};"></div>
+            </div>
+            <div class="lang-bar-val ${isFastest ? "fastest" : ""}">${valueLabel}</div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="multi-item">
+          <div class="multi-item-head">
+            <div class="multi-title">
+              <span class="suite-tag">${w.suite}</span>
+              <code>${w.name}</code>
+              ${w.note ? `<span style="font-size:11.5px;font-weight:500;color:var(--accent);">— ${w.note}</span>` : ""}
+            </div>
+            <div class="multi-meta">入力サイズ: <code>${w.size}</code></div>
+          </div>
+          <div class="lang-bars">${bars}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // 4. Real-World Applications: Execution Speed x Peak RSS Pareto + Bars
+  function renderAppsSection() {
+    const apps = WORKLOADS.filter(w => w.suite === "apps");
+    const appLangs = ["tsuzuri", "c", "cpp", "rust", "zig"].map(id => LANG_MAP[id]);
+
+    // Pareto SVG
+    const summaryPts = appLangs.map(l => ({
+      ...l,
+      gmWall: geomean(apps.map(a => a.times[l.id])),
+      gmRss: geomean(apps.map(a => a.rss[l.id])),
+    }));
+    const W = 485, H = 320, padL = 78, padR = 32, padT = 26, padB = 46;
+    const minX = 7.0, maxX = 16.5;
+    const minY = 5.0, maxY = 7.8;
+    const xOf = v => padL + ((v - minX) / (maxX - minX)) * (W - padL - padR);
+    const yBottomBetter = v => H - padB - ((v - minY) / (maxY - minY)) * (H - padT - padB);
+
+    let svg = "";
+    for (const xt of [8, 10, 12, 14, 16]) {
+      const x = xOf(xt);
+      svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
+      svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
+    }
+    for (const yt of [5.5, 6.0, 6.5, 7.0, 7.5]) {
+      const y = yBottomBetter(yt);
+      svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
+      svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt.toFixed(1)} MiB</text>`;
+    }
+    svg += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="var(--border)" stroke-width="1.2"/>`;
+    svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">10種目 幾何平均ウォールタイム (ms・左ほど高速)</text>`;
+    svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">幾何平均ピーク RSS (MiB・下ほど省メモリ)</text>`;
+
+    for (const p of summaryPts) {
+      const x = xOf(p.gmWall), y = yBottomBetter(p.gmRss);
+      const isTz = p.id === "tsuzuri";
+      const dx = p.id === "zig" ? -10 : 10;
+      const anchor = p.id === "zig" ? "end" : "start";
+      svg += `
+        <g class="apps-pt" data-label="${p.label}" data-wall="${p.gmWall.toFixed(2)}" data-rss="${p.gmRss.toFixed(2)}" style="cursor:pointer">
+          <circle cx="${x}" cy="${y}" r="${isTz ? 9 : 7}" fill="${p.color}" fill-opacity="0.35" stroke="${p.color}" stroke-width="${isTz ? 2.6 : 1.8}"/>
+          <circle cx="${x}" cy="${y}" r="2.8" fill="${p.color}"/>
+          <text x="${x + dx}" y="${y + 4}" text-anchor="${anchor}" fill="${isTz ? "var(--c-tsuzuri)" : "var(--text)"}" font-size="12" font-weight="${isTz ? 800 : 600}">${p.label}</text>
+        </g>
+      `;
+    }
+    const paretoWrap = document.getElementById("appsParetoSvg");
+    paretoWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${svg}</svg>`;
+    paretoWrap.querySelectorAll(".apps-pt").forEach(g => {
+      g.addEventListener("mouseenter", ev => showTip(ev,
+        `<strong>${g.dataset.label}</strong> (実アプリ 10種目 幾何平均)<br>ウォールタイム: <strong>${g.dataset.wall} ms</strong><br>ピーク RSS: <strong>${g.dataset.rss} MiB</strong>`
+      ));
+      g.addEventListener("mousemove", moveTip);
+      g.addEventListener("mouseleave", hideTip);
+    });
+
+    renderAppsBars();
+  }
+
+  function renderAppsBars() {
+    const apps = WORKLOADS.filter(w => w.suite === "apps");
+    const appLangs = ["tsuzuri", "c", "cpp", "rust", "zig"].map(id => LANG_MAP[id]);
+    const isWall = appsMetric === "wall";
+    document.getElementById("appsBarsTitle").textContent = isWall
+      ? "ワークロード別 5言語比較（ウォールタイム ms・小さいほど高速）"
+      : "ワークロード別 5言語比較（ピークメモリ RSS MiB・小さいほど省メモリ）";
+
+    document.getElementById("appsDetailBars").innerHTML = apps.map(w => {
+      const vals = appLangs.map(l => ({ ...l, v: isWall ? w.times[l.id] : w.rss[l.id] }));
+      const minV = Math.min(...vals.map(x => x.v));
+      const maxV = Math.max(...vals.map(x => x.v));
+      return `
+        <div class="multi-item">
+          <div class="multi-item-head">
+            <div class="multi-title"><code>${w.name}</code></div>
+            <div class="multi-meta">入力サイズ: <code>${w.size}</code></div>
+          </div>
+          <div class="lang-bars">
+            ${vals.map(x => {
+              const best = Math.abs(x.v - minV) < 1e-6;
+              return `
+                <div class="lang-bar-row">
+                  <div class="lang-bar-label ${x.id === "tsuzuri" ? "is-tz" : ""}"><span class="swatch" style="background:${x.color}"></span>${x.label}</div>
+                  <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${(x.v / maxV) * 100}%;background:${x.color};"></div></div>
+                  <div class="lang-bar-val ${best ? "fastest" : ""}">${x.v.toFixed(2)} ${isWall ? "ms" : "MiB"}</div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  document.querySelectorAll("#appsMetricTabs .pill").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#appsMetricTabs .pill").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      appsMetric = btn.dataset.metric;
+      renderAppsBars();
+    });
+  });
+
+  // 5. Build & Binary Size Section
+  function renderBuildChart() {
+    const key = document.getElementById("buildScenarioSelect").value;
+    const unit = key === "rss" ? "MiB" : "ms";
+    const maxV = Math.max(...BUILD_DATA.map(d => d[key]));
+    const minV = Math.min(...BUILD_DATA.map(d => d[key]));
+
+    document.getElementById("buildChartArea").innerHTML = BUILD_DATA.map(d => {
+      const v = d[key];
+      const best = Math.abs(v - minV) < 1e-6;
+      const ratioVsTz = v / BUILD_DATA[0][key];
+      const sub = d.id === "tsuzuri"
+        ? "基準 (1.00×)"
+        : ratioVsTz > 1
+          ? `Tsuzuri が ${ratioVsTz.toFixed(2)}× 高速/省資源`
+          : `${(1 / ratioVsTz).toFixed(2)}×`;
+      return `
+        <div class="mcard">
+          <div class="mcard-title">
+            <div style="display:flex;align-items:center;gap:7px;">
+              <span class="swatch" style="background:${d.color}"></span>
+              <strong style="color:${d.id === "tsuzuri" ? "var(--c-tsuzuri)" : "var(--text)"}">${d.label}</strong>
+            </div>
+            <span>${sub}</span>
+          </div>
+          <div class="lang-bar-row" style="grid-template-columns: 1fr 100px;">
+            <div class="lang-bar-track" style="height:16px;">
+              <div class="lang-bar-fill" style="width:${(v / maxV) * 100}%;background:${d.color};"></div>
+            </div>
+            <div class="lang-bar-val ${best ? "fastest" : ""}">${v.toFixed(1)} ${unit}</div>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+  document.getElementById("buildScenarioSelect").addEventListener("change", renderBuildChart);
+
+  function renderSizeAndLto() {
+    const sizeRows = [
+      { label: "Tsuzuri WASM (-Oz)", val: 4.41, code: "CODE 3.89 KB", color: "var(--c-tsuzuri)" },
+      { label: "Tsuzuri Object (-O3)", val: 6.77, code: "単体 .o", color: "var(--c-tsuzuri)" },
+      { label: "C Native (clang -O3)", val: 33.43, code: "__text 0.05 KB", color: "var(--c-c)" },
+      { label: "Tsuzuri Native (-O3)", val: 50.65, code: "__text 3.02 KB (Rust比 1/8.6)", color: "var(--c-tsuzuri)" },
+      { label: "Rust Native (opt-level=3)", val: 434.17, code: ".text 215.42 KB", color: "var(--c-rust)" },
+    ];
+    const maxKB = 434.17;
+
+    const ltoRows = [
+      { label: "C 単体実装 (clang -O3)", val: 543.3, color: "var(--c-c)" },
+      { label: "Tsuzuri ThinLTO (--emit bitcode)", val: 550.3, color: "var(--c-tsuzuri)" },
+      { label: "Tsuzuri 通常オブジェクト (--emit object)", val: 997.8, color: "var(--tie)" },
+    ];
+
+    document.getElementById("sizeAndLtoArea").innerHTML = `
+      <div class="mcard">
+        <div class="mcard-title">examples/hello 成果物サイズ比較 <span>小さいほどコンパクト (KB)</span></div>
+        <div class="lang-bars">
+          ${sizeRows.map(r => `
+            <div class="lang-bar-row" style="grid-template-columns: 175px 1fr 145px;">
+              <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
+              <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${Math.max(1.5, (r.val / maxKB) * 100)}%;background:${r.color};"></div></div>
+              <div class="lang-bar-val" title="${r.code}"><strong>${r.val.toFixed(2)} KB</strong></div>
+            </div>
+          `).join("")}
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);margin-top:8px;">
+          コードセクション単体でも Tsuzuri Native <code>__text</code> は <strong>3,020 B</strong>（Rust <code>215,420 B</code> の約 <strong>1/71</strong>）、実行時ピーク RSS は <strong>1.66 MiB</strong>。
+        </div>
+      </div>
+
+      <div class="mcard">
+        <div class="mcard-title">C ホスト境界呼び出し &amp; 言語間 ThinLTO (lto/small_call) <span>小さいほど高速 (ms)</span></div>
+        <div class="lang-bars">
+          ${ltoRows.map(r => `
+            <div class="lang-bar-row" style="grid-template-columns: 225px 1fr 85px;">
+              <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
+              <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${(r.val / 997.8) * 100}%;background:${r.color};"></div></div>
+              <div class="lang-bar-val"><strong>${r.val.toFixed(1)} ms</strong></div>
+            </div>
+          `).join("")}
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);margin-top:8px;">
+          <code>--emit bitcode</code> により Tsuzuri 関数が C 側ループへインライン展開され、C 単体コードと同速に到達。
+        </div>
+      </div>
+    `;
+  }
+
+  // 6. Domain Cards (Parallel, GPU/BLAS/FFT, Exact Numerics, AI Cost)
+  function renderDomainGrid() {
+    const barBlock = (title, subtitle, rows, maxVal, unit) => `
+      <div class="chart-panel">
+        <h3 class="panel-title">${title}</h3>
+        <p class="panel-sub">${subtitle}</p>
+        <div class="lang-bars">
+          ${rows.map(r => `
+            <div class="lang-bar-row" style="grid-template-columns: 195px 1fr 115px;">
+              <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
+              <div class="lang-bar-track" style="height:14px;"><div class="lang-bar-fill" style="width:${Math.max(2, (r.val / maxVal) * 100)}%;background:${r.color};"></div></div>
+              <div class="lang-bar-val"><strong>${r.display ?? `${r.val} ${unit}`}</strong></div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+
+    document.getElementById("domainGrid").innerHTML = [
+      barBlock(
+        "データ並列 Parallel.* 対 逐次 Array.* (262,144 要素)",
+        "tzroutine ワークスティーリング M:N スケジューラ上のウォーム中央値 (小さいほど高速)",
+        [
+          { label: "Parallel.init (並列)", val: 1.034, display: "1.03 ms (5.05×)", color: "var(--c-tsuzuri)" },
+          { label: "Array.init (逐次)", val: 5.217, display: "5.22 ms", color: "var(--tie)" },
+          { label: "Parallel.map (並列)", val: 1.146, display: "1.15 ms (4.56×)", color: "var(--c-tsuzuri)" },
+          { label: "Array.map (逐次)", val: 5.224, display: "5.22 ms", color: "var(--tie)" },
+        ],
+        5.3, "ms"
+      ),
+      barBlock(
+        "線形代数・FFT・GPU アクセラレーション",
+        "1024×1024 f32 GEMM (Vulkan / Gpu.Auto)・512×512 f64 GEMM・並列 FFT (小さいほど高速)",
+        [
+          { label: "GEMM 1024 Vulkan 常駐", val: 8.32, display: "8.32 ms (2.12×)", color: "var(--win)" },
+          { label: "GEMM 1024 Gpu.Auto", val: 8.57, display: "8.57 ms (自動選択)", color: "var(--c-tsuzuri)" },
+          { label: "GEMM 1024 CPU 10コア並列", val: 17.65, display: "17.65 ms", color: "var(--tie)" },
+          { label: "Blas GEMM 1024 f64 (Accelerate)", val: 6.39, display: "6.39 ms (336 GFLOP/s)", color: "var(--c-cpp)" },
+          { label: "FFT [200, 10007] 並列バッチ", val: 23.27, display: "23.27 ms (逐次比 4.14×)", color: "var(--c-tsuzuri)" },
+        ],
+        24.0, "ms"
+      ),
+      barBlock(
+        "高精度数値プリミティブ vs f64 (100万要素/演算)",
+        "十進丸め誤差ゼロの固定小数点 fix64<4>・遅延約分有理数 r64・BID 十進浮動小数点 d64",
+        [
+          { label: "fix64<4> SIMD 総和", val: 0.085, display: "0.085 ms (f64比 11.5×)", color: "var(--win)" },
+          { label: "f64 スカラー/SIMD 総和", val: 0.977, display: "0.977 ms", color: "var(--tie)" },
+          { label: "r64 遅延約分 6演算連鎖", val: 0.491, display: "0.491 ms (厳密有理数)", color: "var(--c-tsuzuri)" },
+          { label: "f64 6演算連鎖", val: 0.916, display: "0.916 ms", color: "var(--tie)" },
+          { label: "d64 BID 同一量子加算", val: 8.996, display: "9.00 ms (IEEE十進)", color: "var(--c-csharp)" },
+        ],
+        9.2, "ms"
+      ),
+      barBlock(
+        "AI エージェント コンテキスト読込トークン比較",
+        "grep ベースラインと tsuzuri kg / 関連スパン診断の概算トークン中央値 (小さいほど高効率)",
+        [
+          { label: "影響特定: tsuzuri kg tests-for", val: 84, display: "84 tok / 1回 (1/11.5)", color: "var(--win)" },
+          { label: "影響特定: grep ±40行ウィンドウ", val: 965, display: "965 tok / 6回", color: "var(--tie)" },
+          { label: "定義参照: tsuzuri kg show", val: 95, display: "95 tok / 1回", color: "var(--c-tsuzuri)" },
+          { label: "定義参照: grep ±40行ウィンドウ", val: 106, display: "106 tok / 1回", color: "var(--tie)" },
+          { label: "診断修復: diag-v2 (関連スパン)", val: 324, display: "324 tok (-32%)", color: "var(--c-tsuzuri)" },
+          { label: "診断修復: diag-v1 (従来スパン)", val: 476, display: "476 tok", color: "var(--tie)" },
+        ],
+        980, "tok"
+      ),
+    ].join("");
+  }
+
+  // Theme Toggle
+  document.getElementById("themeToggle").addEventListener("click", () => {
+    const html = document.documentElement;
+    html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+  });
+
+  // Initial Render
+  renderH2HCards();
+  renderRadarControls();
+  renderRadarSvg();
+  renderTradeoffScatter();
+  renderH2HTabs();
+  renderDivergingChart();
+  initExplorerControls();
+  renderMultiExplorer();
+  renderAppsSection();
+  renderBuildChart();
+  renderSizeAndLto();
+  renderDomainGrid();
+})();
+</script>
+</body>
+</html>
