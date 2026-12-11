@@ -379,6 +379,30 @@ static void wait_a_moment(void) {
 }
 
 int main(int argc, char **argv) {
+#if !defined(_WIN32)
+    if (argc == 3 && strcmp(argv[1], "--spawn-child") == 0) {
+        if (fcntl(STDIN_FILENO, F_GETFD) == -1 || fcntl(STDOUT_FILENO, F_GETFD) == -1 || fcntl(STDERR_FILENO, F_GETFD) == -1) {
+            return 10;
+        }
+        unsigned char incoming[8];
+        ssize_t got = read(STDIN_FILENO, incoming, sizeof incoming);
+        if (got != 2 || incoming[0] != 'i' || incoming[1] != 'n') return 11;
+        int limit = atoi(argv[2]);
+        int open_count = 0;
+        for (int fd = 0; fd < limit; fd++) {
+            if (fcntl(fd, F_GETFD) != -1) {
+                open_count++;
+            } else if (errno != EBADF) {
+                return 12;
+            }
+        }
+        char summary[32];
+        int summary_len = snprintf(summary, sizeof summary, "%d", open_count);
+        if (summary_len <= 0 || write(STDOUT_FILENO, summary, (size_t)summary_len) != summary_len) return 13;
+        if (write(STDERR_FILENO, "err", 3) != 3) return 14;
+        return 0;
+    }
+#endif
     if (argc != 2 || strlen(argv[1]) >= sizeof directory) {
         fprintf(stderr, "usage: os_runtime <scratch directory>\n");
         return 2;
@@ -495,6 +519,78 @@ int main(int argc, char **argv) {
 #endif
 
 #if !defined(_WIN32)
+    // G98: a spawned child receives only descriptors 0, 1, and 2. On macOS, POSIX_SPAWN_CLOEXEC_DEFAULT also
+    // withholds descriptors that have not reached fcntl(FD_CLOEXEC) yet, and addinherit_np keeps 0, 1, and 2 open
+    // when a closed standard stream in the parent puts a pipe end on its own target number.
+    stage = "spawn";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+    {
+        const int fd_limit = 256;
+        int expected_open = 3;
+#if defined(__APPLE__)
+        int unmarked[2] = {-1, -1};
+        CHECK(pipe(unmarked) == 0);
+        CHECK(unmarked[0] < fd_limit && unmarked[1] < fd_limit);
+#else
+        for (int fd = 3; fd < fd_limit; fd++) {
+            int flags = fcntl(fd, F_GETFD);
+            if (flags != -1 && (flags & FD_CLOEXEC) == 0) expected_open++;
+        }
+#endif
+        int64_t held = open_file(0, "victim.txt");
+        CHECK(tz_os_files[((uint64_t)held & UINT64_C(0xffffffff)) - 1].descriptor < fd_limit);
+        int saved_std[3];
+        for (int s = 0; s < 3; s++) {
+            saved_std[s] = fcntl(s, F_DUPFD_CLOEXEC, 16);
+            CHECK(saved_std[s] >= 16 && saved_std[s] < fd_limit);
+        }
+        char child_args[48];
+        int arg1_len = (int)strlen("--spawn-child");
+        memcpy(child_args, "--spawn-child", (size_t)arg1_len + 1);
+        int arg2_len = snprintf(child_args + arg1_len + 1, sizeof child_args - (size_t)arg1_len - 1, "%d", fd_limit);
+        CHECK(arg2_len > 0);
+        int64_t child_args_len = (int64_t)(arg1_len + 1 + arg2_len + 1);
+        char expected_stdout[32];
+        int expected_stdout_len = snprintf(expected_stdout, sizeof expected_stdout, "%d", expected_open);
+        CHECK(expected_stdout_len > 0);
+
+        for (int mask = 0; mask < 8; mask++) {
+            for (int s = 0; s < 3; s++) {
+                if (mask & (1 << s)) CHECK(close(s) == 0);
+            }
+            struct tz_os_buffer spawned;
+            int64_t spawn_status = tsuzuri_os_spawn(
+                &spawned, bytes(argv[0]), (int64_t)strlen(argv[0]), (const unsigned char *)child_args, child_args_len,
+                bytes("in"), 2);
+            for (int s = 0; s < 3; s++) {
+                if (mask & (1 << s)) CHECK(dup2(saved_std[s], s) == s);
+            }
+            CHECK_STATUS(spawn_status, 0);
+            CHECK(spawned.length >= 24);
+            uint32_t exit_code = (uint32_t)spawned.data[0] | ((uint32_t)spawned.data[1] << 8)
+                | ((uint32_t)spawned.data[2] << 16) | ((uint32_t)spawned.data[3] << 24);
+            uint32_t term_sig = (uint32_t)spawned.data[4] | ((uint32_t)spawned.data[5] << 8)
+                | ((uint32_t)spawned.data[6] << 16) | ((uint32_t)spawned.data[7] << 24);
+            uint64_t out_len = 0, err_len = 0;
+            for (int b = 0; b < 8; b++) {
+                out_len |= (uint64_t)spawned.data[8 + b] << (8 * b);
+                err_len |= (uint64_t)spawned.data[16 + b] << (8 * b);
+            }
+            CHECK(exit_code == 0 && term_sig == 0);
+            CHECK(out_len == (uint64_t)expected_stdout_len
+                  && memcmp(spawned.data + 24, expected_stdout, (size_t)expected_stdout_len) == 0);
+            CHECK(err_len == 3 && memcmp(spawned.data + 24 + out_len, "err", 3) == 0);
+            tsuzuri_free(spawned.data);
+        }
+
+        for (int s = 0; s < 3; s++) CHECK(close(saved_std[s]) == 0);
+        CHECK_STATUS(tsuzuri_os_close(held), 0);
+#if defined(__APPLE__)
+        CHECK(close(unmarked[0]) == 0 && close(unmarked[1]) == 0);
+#endif
+        CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
+
     stage = "descriptors";
     int again = dup(0);
     CHECK(again == lowest && close(again) == 0);
