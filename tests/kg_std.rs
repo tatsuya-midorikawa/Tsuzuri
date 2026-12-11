@@ -187,3 +187,46 @@ fn memory_mode_writes_nothing_and_the_project_comes_first() {
     let without = KgView::new(None, StdSource::None);
     assert!(without.node("Array.fold").is_none());
 }
+
+#[test]
+fn std_kg_resolves_public_builtin_callers_and_hides_internal_primitives() {
+    let view = KgView::new(None, StdSource::Memory);
+    let options = tsuzuri::kg::query::Options {
+        budget: None,
+        depth: 1,
+    };
+    let char_callers = tsuzuri::kg::query::calls(&view, "Char.to_u16", &options, false).unwrap();
+    // `Gen.string_of` passes `Char.to_u16` as a function value; direct calls like
+    // `Char.to_ascii_lower` must appear alongside it.
+    assert!(
+        char_callers.text.contains("1 Gen.string_of  "),
+        "{}",
+        char_callers.text
+    );
+    assert!(
+        char_callers.text.contains("1 Char.to_ascii_lower  "),
+        "{}",
+        char_callers.text
+    );
+    let utf8_callers =
+        tsuzuri::kg::query::calls(&view, "Utf8String.from_string", &options, false).unwrap();
+    assert!(
+        utf8_callers.text.contains("1 IO.try_output  "),
+        "{}",
+        utf8_callers.text
+    );
+    let array_callers = tsuzuri::kg::query::calls(&view, "Array.swap_in", &options, false).unwrap();
+    assert!(
+        array_callers.text.contains("1 Arena.remove  "),
+        "{}",
+        array_callers.text
+    );
+    let internal = tsuzuri::kg::query::calls(&view, "Array.__sort_with_value", &options, false);
+    assert!(
+        matches!(
+            internal,
+            Err(tsuzuri::kg::query::QueryError::Unknown { .. })
+        ),
+        "{internal:?}"
+    );
+}

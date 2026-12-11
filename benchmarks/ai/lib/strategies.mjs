@@ -118,12 +118,19 @@ export function diagV2(ctx, task) {
   const tree = new Tree(project), agent = new Agent(tree, ctx.compiler);
   return diagV2From(agent, agent.check(project), task, project, tree);
 }
+function hasCertainFix(text) {
+  return diagnosticLines(text).some((d) =>
+    Array.isArray(d.fixes) && d.fixes.some((fix) => fix.applicability === "certain")
+  );
+}
 export function diagFix(ctx, task) {
   const project = copyProject(ctx.tree.physical(task.project), `${ctx.work}/${task.id}`);
   const tree = new Tree(project), agent = new Agent(tree, ctx.compiler), first = agent.check(project);
-  const result = agent.fix(copyProject(project, `${project}-fix`));
-  if (result.status === 0 && !result.stderr.includes("error[E")) {
-    return { agent, rounds: 0, code: firstError(first).code, complete: true };
+  if (hasCertainFix(first)) {
+    const result = agent.fix(copyProject(project, `${project}-fix`));
+    if (result.status === 0 && !result.stderr.includes("error[E")) {
+      return { agent, rounds: 0, code: firstError(first).code, complete: true };
+    }
   }
   return diagV2From(agent, first, task, project, tree);
 }

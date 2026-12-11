@@ -1066,12 +1066,12 @@ fn callee_id(builder: &Builder<'_, '_>, id: usize) -> Option<String> {
 }
 
 /// The target of a callee or a function value (appendix D1).
-fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr, called: bool) -> Option<String> {
+fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Option<String> {
     match &expression.kind {
         TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
             callee_id(builder, *id)
         }
-        TypedExprKind::Function(FunctionRef::Builtin(instance)) if called => {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
             Some(instance.builtin.name().to_owned())
         }
         TypedExprKind::Method(class, method, _) => Some(ids::item_id(
@@ -1108,7 +1108,7 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
             let mut children = expression.children();
             match &expression.kind {
                 TypedExprKind::Call(callee, arguments) => {
-                    if let Some(to) = target_of(builder, callee, true) {
+                    if let Some(to) = target_of(builder, callee) {
                         edges.push(CapturedEdge {
                             rel: "calls",
                             from: id.clone(),
@@ -1125,7 +1125,7 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
                     }
                 }
                 TypedExprKind::Binary(crate::syntax::BinaryOp::Pipe, argument, callee) => {
-                    if let Some(to) = target_of(builder, callee, true) {
+                    if let Some(to) = target_of(builder, callee) {
                         edges.push(CapturedEdge {
                             rel: "calls",
                             from: id.clone(),
@@ -1182,10 +1182,10 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
                         span: expression.span,
                     });
                 }
-                TypedExprKind::Function(FunctionRef::User(_))
+                TypedExprKind::Function(FunctionRef::User(_) | FunctionRef::Builtin(_))
                 | TypedExprKind::GenericFunction(..)
                 | TypedExprKind::Method(..) => {
-                    if let Some(to) = target_of(builder, expression, false) {
+                    if let Some(to) = target_of(builder, expression) {
                         edges.push(CapturedEdge {
                             rel: "calls",
                             from: id.clone(),

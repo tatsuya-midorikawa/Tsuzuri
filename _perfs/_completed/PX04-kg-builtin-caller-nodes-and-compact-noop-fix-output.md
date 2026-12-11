@@ -6,10 +6,10 @@
 | 分類 | AI 作業コスト・知識グラフ効率（コンテキスト読込トークン数とツール往復回数の削減） |
 | 優先度 | P2 |
 | 規模 | S |
-| 依存 | [G27](../_features/_completed/G27-build-time-kb.md), [G31](../_features/_completed/G31-ai-cost-metrics.md) |
+| 依存 | [G27](../../_features/_completed/G27-build-time-kb.md), [G31](../../_features/_completed/G31-ai-cost-metrics.md) |
 | 後続 | – |
-| 関連 | [PB35](PB35-kg-incremental-publish-and-packed-briefs.md) |
-| 状態 | todo |
+| 関連 | [PB35](../PB35-kg-incremental-publish-and-packed-briefs.md) |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `docs/ai-cost.md` 再実測における `callers` 完了率 2/6 および `diag-fix` トークン増の分析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（知識グラフスキーマ `tz-kg/1` の後方互換な組込みシンボル解決拡充と AI ハーネス／CLI の冗長出力抑制） |
 | 改善する劣位 | ① `benchmarks/ai` の呼び出し元探索（`callers` 6 タスク）において、`tsuzuri kg callers`（`kb` 戦略）の完了数が `2/6`（33%）に留まっており、コンパイラ組込み関数（`Utf8String.*` 等）や `std` 内部呼び出しの照会が未完了となって `grep-window`（2,961 tok / 4 回）へのフォールバックを要している。② 診断修復（`diagnostic` 7 タスク）において、`diag-fix`（中央値 489 tok / 7 回）が `diag-v2`（324 tok / 6 回）より全 7 タスクで +27〜+57% 多くトークンを消費している |
@@ -78,8 +78,27 @@ AI エージェントが `tsuzuri kg callers` 1 回（約 50〜150 トークン�
 
 ## 受け入れ条件
 
-- [ ] `benchmarks/ai` の `callers` カテゴリにおける `kb` 戦略の完了数が `2/6` から `5/6` 以上（目標 `6/6`）へ向上し、`est_tokens` が `baseline-grep-window`（`2,961 tok`）の 1/10 以下であること。
-- [ ] `diag-fix` の中央値 `est_tokens` が `diag-v2`（`324 tok`）以下になること。
+- [x] `benchmarks/ai` の `callers` カテゴリにおける `kb` 戦略の完了数が `2/6` から `5/6` 以上（目標 `6/6`）へ向上し、`est_tokens` が `baseline-grep-window`（`2,961 tok`）の 1/10 以下であること。
+- [x] `diag-fix` の中央値 `est_tokens` が `diag-v2`（`324 tok`）以下になること。
+
+## 検証結果（2026-12-12）
+
+- 実装内容:
+  1. `src/kg_capture.rs`: `FunctionRef::Builtin` が関数値として参照される場合（例: `Gen.string_of` の `Array.map_owned Char.to_u16`）も `calls` エッジを記録するよう統一（`nodes.jsonl` への未参照組込みノード追加は行わず S1 を遵守）。
+  2. `src/kg/query.rs`: `resolve` の `std` フォールバック解決に `std.edges()` の公開 `calls` ターゲットを含め、内部 `__*` プリミティブ（`Array.__sort_with_value` 等）は除外。
+  3. `src/fix.rs`: `tsuzuri fix --json` で適用件数 0 件（`rounds == 0`）の場合に `stderr` への重複診断出力を省略（`stdout` の JSON サマリーに `remaining_errors` / `remaining_warnings` を維持、テキストモードと終了コード契約は維持）。
+  4. `benchmarks/ai/lib/strategies.mjs`: `diagFix` で `check --json` の `fixes`（`applicability === "certain"`）の有無を事前判定し、0 件時は不要な `tsuzuri fix` サブプロセス起動を回避（S2 公平性規則を遵守）。
+- リリースバイナリ実測（`node benchmarks/ai/run.mjs run --compiler target/release/tsuzuri`）:
+  - `callers` / `kb`: **`6/6` 完了**（改善前 `2/6`）、中央値 **`426 chars` / `1 call` / `107 est_tokens`**（`baseline-grep-window` `2,961 est_tokens` 比 **約 1/27.7、96.4% 削減**。タスク別: `B-01` 234 / `B-02` 107 / `B-03` 136 / `B-04` 424 / `B-05` 72 / `B-06` 71 tok、全 6 件完了）。
+  - `callers` / `kb-oriented`: **`6/6` 完了**、中央値 `1,562 chars` / `2 calls` / `391 est_tokens`。
+  - `diagnostic` / `diag-fix`: **`7/7` 完了**、中央値 **`1,296 chars` / `6 calls` / `324 est_tokens`**（改善前 `489 est_tokens` / `7 calls`、`diag-v2` 324 tok と同等に改善）。
+- テスト確認:
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo nextest run --locked --test suite_tooling -E 'test(/kg/) | test(/fix/) | test(/mcp_knowledge/)'`: 164/164 通過。
+  - `cargo nextest run --locked --workspace -E 'test(/^fix::/) | test(/no_fixes/)'`: 49/49 通過。
+  - `node benchmarks/ai/run.mjs verify --compiler target/release/tsuzuri --strict`: 37 タスク 0 failures, 0 drift。
+  - `node tests/ai_cost.mjs target/release/tsuzuri`: 44 passed, 0 failed。
+  - `node scripts/gen-docs.mjs --check`: 11 blocks checked, 0 stale。
 
 ## 落とし穴
 

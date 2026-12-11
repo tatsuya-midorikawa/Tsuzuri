@@ -164,6 +164,26 @@ fn no_fixes_prints_a_note_and_changes_nothing() {
 }
 
 #[test]
+fn no_fixes_json_omits_duplicate_stderr_diagnostics() {
+    let root = root("none-json", &[("Main.tz", UNREACHABLE)]);
+    let (status, stdout, stderr) = tsuzuri(&["fix", ".", "--json"], Some(&root));
+    assert_eq!(status, 0);
+    assert_eq!(
+        stderr, "",
+        "no-op --json fix should not duplicate diagnostics"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let summary: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["applied"], 0);
+    assert_eq!(summary["rounds"], 0);
+    assert_eq!(summary["files"], 0);
+    assert_eq!(summary["remaining_warnings"], 1);
+    assert_eq!(read(&root.join("Main.tz")), UNREACHABLE);
+}
+
+#[test]
 fn a_directory_without_main_fails_like_check() {
     let root = root("lib", &[("Util.tz", "def one :: i64 = 1\n")]);
     let (status, stdout, stderr) = tsuzuri(&["fix", "."], Some(&root));

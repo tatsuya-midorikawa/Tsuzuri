@@ -149,6 +149,16 @@ fn universe(data: &KgData, modules: bool) -> BTreeMap<String, String> {
     }
 }
 
+/// Whether `id` names an internal compiler primitive (such as `Array.__sort_with_value`) that
+/// user code cannot call directly.
+fn is_internal_builtin(id: &str) -> bool {
+    let leaf = id
+        .rsplit_once('.')
+        .or_else(|| id.rsplit_once("::"))
+        .map_or(id, |(_, name)| name);
+    leaf.starts_with("__")
+}
+
 /// Resolves `text` to one ID (G28 §2): an exact ID, then a unique suffix after `::` or `.`, then
 /// the same ignoring case, then a unique prefix. Several matches at the first stage that has any
 /// are ambiguous; none at all is unknown, with suggestions.
@@ -161,11 +171,19 @@ pub fn resolve(view: &KgView, text: &str, modules: bool) -> Resolution {
     if !matches!(found, Resolution::Unknown(_)) || modules {
         return found;
     }
-    // An ID of the standard library, when the view has its graph.
+    // An ID of the standard library, when the view has its graph: declared std nodes and public
+    // builtin call targets referenced by std (excluding internal `__*` compiler primitives).
     if let Some(std) = view.std() {
         let before = candidates.len();
         for node in &std.nodes {
             candidates.insert(node.id.clone(), node.id.clone());
+        }
+        for edge in std.edges() {
+            if edge.rel == "calls" && !is_internal_builtin(&edge.to) {
+                candidates
+                    .entry(edge.to.clone())
+                    .or_insert_with(|| edge.to.clone());
+            }
         }
         if candidates.len() > before {
             return resolve_in(&candidates, text);
