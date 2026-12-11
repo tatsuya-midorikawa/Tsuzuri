@@ -13290,18 +13290,20 @@ impl<'a> Checker<'a> {
         }
         let maybe_uid = self.std_maybe_union();
         // A value, or an unaliased variable that holds the `Maybe` itself, is taken by value; a
-        // read-only view local (`borrowed`, e.g. `for m in maybes`), a `Maybe` read through a
-        // reference / `Rc` / `Arc`, and a field or element of something else are lent like `?.`.
+        // non-Copy read-only view local (`borrowed`, e.g. `for m in maybes`), a `Maybe` read
+        // through a reference / `Rc` / `Arc`, and a field or element of something else are lent
+        // like `?.`. A view local whose payload is `Copy` is taken by value (GA09), keeping the
+        // pre-A58 value-at-entry IR.
         let raw_is_ref_or_shared = matches!(
             self.inference.resolve(&raw.ty),
             Type::Reference(..) | Type::Shared(..)
         );
-        let owned = !raw_is_ref_or_shared
-            && (!raw.is_place()
-                || matches!(
-                    raw.kind,
-                    TypedExprKind::Local(id) if !self.borrowed.contains(&id)
-                ));
+        let raw_is_view_local = matches!(
+            raw.kind,
+            TypedExprKind::Local(id) if self.borrowed.contains(&id)
+        );
+        let raw_is_value_or_local = !raw_is_ref_or_shared
+            && (!raw.is_place() || matches!(raw.kind, TypedExprKind::Local(_)));
         let mut subject = self.autoderef_read(raw, span);
         let inner_var = self.inference.fresh();
         let expected_maybe = Type::Union(maybe_uid, Box::new([inner_var.clone()]));
@@ -13320,6 +13322,7 @@ impl<'a> Checker<'a> {
             ));
         }
         let inner_ty = self.inference.resolve(&inner_var);
+        let owned = raw_is_value_or_local && (!raw_is_view_local || self.is_known_copy(&inner_ty));
         if !raw_is_ref_or_shared
             && self.is_owned_immutable_maybe_place(&subject)
             && !self.is_known_copy(&inner_ty)
