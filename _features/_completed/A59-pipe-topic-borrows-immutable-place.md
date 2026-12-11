@@ -6,7 +6,7 @@
 | 優先度 | P2（`$` の主な用途である「最終引数以外の位置への流し込み」`s |> pad $ 10` で、左辺の非 `Copy` の変数が使えなくなる。同じ意味の `pad s 10` と、`$` を使わない `s |> len` では起きない。A57 の利用が広がる前に直す） |
 | 規模 | S（型検査の、`$` を含む段の束縛の 1 経路と、検査・文書。ラムダ式による捕捉の扱いが主な論点） |
 | 依存 | [A57](A57-optional-pipe-and-pipe-topic.md) |
-| 後続 | [GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（場所の段のホバー）, [G99](../G99-generic-call-result-as-ref-argument-fails-with-e1003.md), [GA01](../GA01-lambda-body-starting-with-block-ends-at-closing-brace.md)（実装中に見つけた既存の動作） |
+| 後続 | [GA02](GA02-pipe-topic-place-stage-hover-shows-root-variable.md)（場所の段のホバー）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md), [GA01](GA01-lambda-body-starting-with-block-ends-at-closing-brace.md)（実装中に見つけた既存の動作） |
 | 関連 | [A56](A56-postfix-at-lookup-operators.md)（不変の場所の判定 `is_immutable_ref_chain` を使っている）, [A58](A58-pipe-topic-borrows-immutable-place.md)（同じ規則を `|?>` と、より広い場所へ広げるチケット） |
 | 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 12 の A57 の完了報告で、仕様 3.1 のとおりの動作だが使い勝手の差が大きい点として報告し、利用者の判断で起票） |
