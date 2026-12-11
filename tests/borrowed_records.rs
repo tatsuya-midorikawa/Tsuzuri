@@ -2508,3 +2508,112 @@ def lending_sum :: unit -> i64 = \() ->
         assert_eq!(err.code, code, "{source}\n{}: {}", err.code, err.message);
     }
 }
+
+#[test]
+fn g88_reborrowing_stored_exclusive_reference_blocks_holder_borrows() {
+    let repro = "\
+record Cell {r} { items: ref mut {r} [i64], tag: i64 }
+def poke :: ref mut Cell -> i64 = \\cell -> { (deref cell.items)[0] = 99; 0 }
+let mut xs = [1, 2, 3]
+let mut cell = Cell { items: ref mut xs, tag: 0 }
+let q = ref mut (deref cell.items)
+let k = poke (ref mut cell)
+(deref q)[k] += 50
+xs[0]";
+    let err = tsuzuri::analyze_with_edition(repro, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(repro)
+        .into_data();
+    assert_eq!(err.code, "E1014");
+    assert_eq!(&repro[err.span.start..err.span.end], "(ref mut cell)");
+
+    let index_mut_prelude = "\
+record Foo { v: i64 }
+instance Index<Foo, i64, i64> { fn index _k self = self.v }
+instance IndexMut<Foo, i64, i64> { fn index_mut _k x self = deref self = Foo { v: x } }
+record Cell {r} { items: ref mut {r} [Foo], tag: i64 }
+def tick :: ref mut Cell -> i64 = \\cell -> { cell.tag += 1; 0 }
+";
+    let tick_in_key = format!(
+        "{index_mut_prelude}let mut xs = [Foo {{ v: 1 }}]\nlet mut cell = Cell {{ items: ref mut xs, tag: 0 }}\n(deref cell.items)[0][tick (ref mut cell)] += 50\n0"
+    );
+    let tick_err = tsuzuri::analyze_with_edition(&tick_in_key, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(&tick_in_key)
+        .into_data();
+    assert_eq!(tick_err.code, "E1014");
+    assert_eq!(
+        &tick_in_key[tick_err.span.start..tick_err.span.end],
+        "(ref mut cell)"
+    );
+    assert!(
+        tick_err
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("compute the key into a 'let' first")),
+        "{tick_err:?}"
+    );
+
+    let cell_prelude = "\
+record Cell {r} { items: ref mut {r} [i64], tag: i64 }
+record Outer {r} { cell: Cell {r}, n: i64 }
+def poke :: ref mut Cell -> i64 = \\cell -> { (deref cell.items)[0] = 99; 0 }
+def peek :: ref Cell -> i64 = \\cell -> (deref cell.items)[0]
+def poke_outer :: ref mut Outer -> i64 = \\o -> { (deref o.cell.items)[0] = 99; 0 }
+def poke_r :: ref mut (ref mut [i64]) -> i64 = \\rr -> { (deref (deref rr))[0] = 99; 0 }
+def peek_r :: ref (ref mut [i64]) -> i64 = \\rr -> (deref (deref rr))[0]
+";
+    for body in [
+        // Derived compound-assignment key borrowing `cell`.
+        "let mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\n(deref cell.items)[poke (ref mut cell)] += 50\n0",
+        // Explicit and implicit shared borrows of `cell` while exclusive reborrow is live.
+        "let mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet q = ref mut (deref cell.items)\nlet v = peek (ref cell)\n(deref q)[0] = v + 50\n0",
+        "let mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet q = ref mut (deref cell.items)\nlet v = peek cell\n(deref q)[0] = v + 50\n0",
+        // Exclusive borrow of `cell` while shared reborrow of its exclusive field is live.
+        "let mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\nlet q = ref (deref cell.items)\nlet k = poke (ref mut cell)\nq[k]",
+        // Local reference of the same shape (`ref mut (ref mut [i64])` and `ref (ref mut [i64])`).
+        "let mut xs = [1, 2, 3]\nlet mut r = ref mut xs\nlet q = ref mut (deref r)\nlet k = poke_r r\n(deref q)[k] += 50\n0",
+        "let mut xs = [1, 2, 3]\nlet r = ref mut xs\nlet q = ref mut (deref r)\nlet v = peek_r r\n(deref q)[0] = v + 50\n0",
+        // Nested record and record parameter.
+        "let mut xs = [1, 2, 3]\nlet mut outer = Outer { cell: Cell { items: ref mut xs, tag: 0 }, n: 1 }\nlet q = ref mut (deref outer.cell.items)\nlet k = poke_outer (ref mut outer)\n(deref q)[k] += 50\n0",
+        "def run :: Cell -> i64 = \\c -> { let mut cell = c; let q = ref mut (deref cell.items); let k = poke (ref mut cell); (deref q)[k] += 50; (deref q)[0] }\n0",
+        "def run :: ref mut Cell -> i64 = \\cell -> { let q = ref mut (deref cell.items); let k = poke (ref mut cell); (deref q)[k] += 50; (deref q)[0] }\n0",
+        // Two-phase call argument activation (both argument orders and implicit shared borrow).
+        "def both :: ref mut Cell -> ref mut [i64] -> i64 = \\c q -> { (deref c.items)[0] = 99; (deref q)[0] += 50; 0 }\nlet mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\nboth (ref mut cell) (ref mut (deref cell.items))",
+        "def both :: ref mut [i64] -> ref mut Cell -> i64 = \\q c -> { (deref c.items)[0] = 99; (deref q)[0] += 50; 0 }\nlet mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\nboth (ref mut (deref cell.items)) (ref mut cell)",
+        "def alias_cell :: ref mut [i64] -> ref Cell -> i64 = \\q c -> { (deref q)[0] = 88; (deref c.items)[0] }\nlet mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nalias_cell (ref mut (deref cell.items)) cell",
+        "def alias_rev :: ref Cell -> i64 -> i64 = \\c n -> (deref c.items)[0] + n\nlet mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nalias_rev cell ({ let q = ref mut (deref cell.items); (deref q)[0] = 88; 0 })",
+        "instance Eq<Cell> {\n    fn eq a b = (deref a.items)[0] == (deref b.items)[0]\n    fn ne a b = (deref a.items)[0] != (deref b.items)[0]\n}\nlet mut xs = [1, 2, 3]\nlet mut ys = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet other = Cell { items: ref mut ys, tag: 0 }\nif cell == { let q = ref mut (deref cell.items); (deref q)[0] = 88; other } then 1 else 0",
+        "instance Eq<Cell> {\n    fn eq a b = (deref a.items)[0] == (deref b.items)[0]\n    fn ne a b = (deref a.items)[0] != (deref b.items)[0]\n}\nlet mut xs = [1, 2, 3]\nlet mut ys = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\nlet other = Cell { items: ref mut ys, tag: 0 }\nlet h = ref mut cell\nif (deref h) == { let q = ref mut (deref h.items); (deref q)[0] = 88; other } then 1 else 0",
+        "instance Eq<Cell> {\n    fn eq a b = (deref a.items)[0] == (deref b.items)[0]\n    fn ne a b = (deref a.items)[0] != (deref b.items)[0]\n}\nlet mut xs = [1, 2, 3]\nlet mut ys = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet other = Cell { items: ref mut ys, tag: 0 }\nlet q = ref mut (deref cell.items)\nlet same = cell == other\n(deref q)[0] = 88\nif same then 1 else 0",
+        // Symmetric order: shared borrow of `cell` kept live across an exclusive reborrow.
+        "let mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet v = ref cell\nlet q = ref mut (deref cell.items)\n(deref q)[0] = 88\npeek v",
+        // Overwriting or dropping a `Drop` holder that reads its exclusive field while reborrowed.
+        "record Guard {r} { items: ref mut {r} [i64] }\ninstance Drop<Guard> { fn drop self = { let _ = (deref self.items)[0]; () } }\nlet mut xs = [1, 2, 3]\nlet mut ys = [4, 5, 6]\nlet mut g = Guard { items: ref mut xs }\nlet q = ref mut (deref g.items)\ng = Guard { items: ref mut ys }\n(deref q)[0] += 50\n0",
+    ] {
+        let source = format!("{cell_prelude}{body}");
+        let err = tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&source);
+        assert_eq!(err.code, "E1014", "{source}\n{}: {}", err.code, err.message);
+    }
+
+    // Accepted forms: after reborrow's last use, let-bound key before indexing, shared reborrow
+    // with shared holder borrow, sibling Copy field access, and shared-reference fields / tuples / Maybe.
+    let let_bound_tick = format!(
+        "{index_mut_prelude}let mut xs = [Foo {{ v: 1 }}]\nlet mut cell = Cell {{ items: ref mut xs, tag: 0 }}\nlet k = tick (ref mut cell)\n(deref cell.items)[0][k] += 50\nlet tag = cell.tag\nxs[0].v + tag"
+    );
+    tsuzuri::analyze_with_edition(&let_bound_tick, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("{let_bound_tick}\n{e:?}"));
+
+    for body in [
+        "let mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 0 }\nlet q = ref mut (deref cell.items)\n(deref q)[0] += 50\nlet _ = poke (ref mut cell)\nxs[0]",
+        "def first {r} :: Cell {r} -> ref {r} i64 = \\c -> ref (deref c.items)[0]\nlet mut xs = [1, 2, 3]\nlet r = { let cell = Cell { items: ref mut xs, tag: 0 }; first cell }\nderef r",
+        "instance Eq<Cell> {\n    fn eq a b = (deref a.items)[0] == (deref b.items)[0]\n    fn ne a b = (deref a.items)[0] != (deref b.items)[0]\n}\ndef get_outer {r} :: own string -> ref {r} Outer {r} -> ref {r} Outer {r} = \\_s o -> o\nlet mut xs = [1, 2, 3]\nlet mut ys = [1, 2, 3]\nlet outer = Outer { cell: Cell { items: ref mut xs, tag: 0 }, n: 1 }\nlet other = Cell { items: ref mut ys, tag: 0 }\nlet token = \"tok\" + \"en\"\nif (get_outer token (ref outer)).cell == other then 1 else 0",
+        "let mut xs = [1, 2, 3]\nlet mut r = ref mut xs\nlet q = ref mut (deref r)\n(deref q)[0] += 50\nlet _ = poke_r r\nxs[0]",
+        "let mut xs = [1, 2, 3]\nlet cell = Cell { items: ref mut xs, tag: 0 }\nlet q = ref (deref cell.items)\nlet v = peek (ref cell) + peek cell\nq[0] + v",
+        "let mut xs = [1, 2, 3]\nlet mut cell = Cell { items: ref mut xs, tag: 7 }\nlet q = ref mut (deref cell.items)\ncell.tag = cell.tag + 1\n(deref q)[0] += cell.tag\nxs[0]",
+        "record SCell {r} { items: ref {r} [i64], tag: i64 }\ndef poke_s {a b} :: ref mut {a} SCell {b} -> ref {b} [i64] -> unit = \\c y -> c.items = y\ndef poke_m :: ref mut (Maybe<ref [i64]>) -> unit = \\m -> deref m = None\ndef poke_t :: ref mut (ref [i64] * i64) -> unit = \\_t -> ()\nlet xs = [1, 2, 3]\nlet ys = [4, 5, 6]\nlet mut sc = SCell { items: ref xs, tag: 0 }\nlet q1 = ref (deref sc.items)\npoke_s (ref mut sc) (ref ys)\nlet mut m: Maybe<ref [i64]> = Some (ref xs)\nlet q2 = match m with | Some r -> ref (deref r) | None -> ref xs\npoke_m (ref mut m)\nlet mut t = (ref xs, 1)\nlet q3 = match ref t with | (r, _) -> ref (deref r)\npoke_t (ref mut t)\nq1[0] + q2[0] + q3[0]",
+    ] {
+        let source = format!("{cell_prelude}{body}");
+        tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    }
+}

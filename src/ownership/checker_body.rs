@@ -1464,6 +1464,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             .filter(|(id, _)| live.contains(id))
             .flat_map(|(_, (_, value))| value.loans.iter())
             .chain(self.held.iter().flat_map(|value| value.loans.iter()))
+            .chain(self.operand_guards.iter())
             .chain(self.state.kept.iter())
             .copied()
             .collect();
@@ -1521,6 +1522,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             .values()
             .flat_map(|(_, value)| value.loans.iter())
             .chain(self.held.iter().flat_map(|value| value.loans.iter()))
+            .chain(self.operand_guards.iter())
             .chain(self.state.kept.iter())
             .copied()
             .collect();
@@ -1986,6 +1988,145 @@ impl<'a, 'run> Checker<'a, 'run> {
                 return self.report(place, diagnostic);
             }
         }
+        if matches!(usage, Use::MutBorrow | Use::Borrow) {
+            self.check_reborrowed_holder(place, via, usage == Use::MutBorrow, span)?;
+        } else if usage == Use::Write
+            && !self.module.user_drops.is_empty()
+            && self
+                .place_type(place)
+                .is_some_and(|ty| self.drop_reads_cached(&ty))
+        {
+            self.check_reborrowed_holder(place, via, false, span)?;
+        }
+        if matches!(usage, Use::MutBorrow | Use::Write) && !via.is_empty() {
+            let deref_excl: BTreeSet<usize> = via
+                .iter()
+                .copied()
+                .filter(|&id| self.loans[id].mutable && self.loans[id].place.overlaps(place))
+                .collect();
+            if !deref_excl.is_empty() {
+                for id in self.active() {
+                    if via.contains(&id) {
+                        continue;
+                    }
+                    let holder_excl = self.stored_exclusive_loans(&self.loans[id].place);
+                    if !holder_excl.is_disjoint(&deref_excl) {
+                        let loan = &self.loans[id];
+                        if let Some(ty) = loan.view.clone() {
+                            self.require_copy(&ty);
+                            if self.is_copy(&ty) {
+                                continue;
+                            }
+                        }
+                        if self.reported.contains(&place.root) {
+                            return Ok(());
+                        }
+                        let diagnostic = self.conflict(id, span);
+                        return self.report(place, diagnostic);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// G88: exclusive loans directly held by `place` (projected to the reached region slots of an
+    /// immutable multi-region local, and empty for a path whose type holds no exclusive borrow).
+    fn stored_exclusive_loans(&self, place: &Place) -> BTreeSet<usize> {
+        let Some((local, stored)) = self.state.locals.get(&place.root) else {
+            return BTreeSet::new();
+        };
+        if !stored
+            .loans
+            .iter()
+            .any(|&id| self.loans[id].mutable && !stored.through.contains(&id))
+        {
+            return BTreeSet::new();
+        }
+        let place_ty = self.place_type(place);
+        if let Some(ref ty) = place_ty
+            && !ty.holds_exclusive_record(&self.module.types())
+        {
+            return BTreeSet::new();
+        }
+        if !local.mutable
+            && self.region_count(&local.ty) >= 2
+            && !place.fields.is_empty()
+            && let Some(ref ty) = place_ty
+        {
+            let steps: Vec<_> = place
+                .fields
+                .iter()
+                .map(|&field| {
+                    if field < REGION_SLOT + 1 - MAX_RECORD_REGIONS {
+                        ProjectionStep::Field(field)
+                    } else {
+                        ProjectionStep::Other
+                    }
+                })
+                .collect();
+            let projected = self.project(stored, &local.ty, &steps, ty);
+            return projected
+                .loans
+                .into_iter()
+                .filter(|&id| self.loans[id].mutable && !projected.through.contains(&id))
+                .collect();
+        }
+        stored
+            .loans
+            .iter()
+            .copied()
+            .filter(|&id| self.loans[id].mutable && !stored.through.contains(&id))
+            .collect()
+    }
+
+    /// G88: whether `loan_id` is a reborrow of one of `stored_exclusive` (derived from it via
+    /// `parents` and borrowing an overlapping target place, rather than an unrelated field of the
+    /// holder).
+    fn reborrows_stored_exclusive(
+        &self,
+        loan_id: usize,
+        stored_exclusive: &BTreeSet<usize>,
+    ) -> bool {
+        if stored_exclusive.is_empty() {
+            return false;
+        }
+        let loan = &self.loans[loan_id];
+        loan.parents.iter().any(|parent| {
+            stored_exclusive.contains(parent) && self.loans[*parent].place.overlaps(&loan.place)
+        })
+    }
+
+    fn check_reborrowed_holder(
+        &mut self,
+        place: &Place,
+        via: &BTreeSet<usize>,
+        mutable_access: bool,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let stored_exclusive = self.stored_exclusive_loans(place);
+        if stored_exclusive.is_empty() {
+            return Ok(());
+        }
+        for id in self.active() {
+            if via.contains(&id) || !self.reborrows_stored_exclusive(id, &stored_exclusive) {
+                continue;
+            }
+            let loan = &self.loans[id];
+            if (loan.mutable && !self.reserved_loans.contains(&id)) || mutable_access {
+                if let Some(ty) = loan.view.clone() {
+                    self.require_copy(&ty);
+                    if self.is_copy(&ty) {
+                        continue;
+                    }
+                }
+                if self.reported.contains(&place.root) {
+                    return Ok(());
+                }
+                let diagnostic = self.conflict(id, span);
+                return self.report(place, diagnostic);
+            }
+        }
         Ok(())
     }
 
@@ -2296,7 +2437,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                 Ok(places)
             }
             E::Dereference(reference) | E::ReferenceOperand(reference) => {
-                let value = self.eval(reference, Use::Read, live)?;
+                let outer_via = std::mem::take(&mut self.last_read_via);
+                let value = self.eval(reference, Use::Read, live);
+                let holder_via = std::mem::replace(&mut self.last_read_via, outer_via);
+                let value = value?;
                 let mut places = Vec::new();
                 // A34 (`loopplace`): loans in `value.through` represent borrows stored into cells
                 // reached through a reference (not targets the reference itself points at). When
@@ -2311,6 +2455,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     let loan = &self.loans[*id];
                     let mut via = loan.parents.clone();
                     via.insert(*id);
+                    via.extend(holder_via.iter().copied());
                     places.push((loan.place.clone(), via));
                 }
                 if places.is_empty() {
@@ -6951,6 +7096,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             ..Value::default()
         };
         let single = places.len() == 1;
+        if usage == Use::Read {
+            self.last_read_places.clear();
+        }
         for (place, via) in places {
             self.revive_generic_moves(&place);
             if moving
@@ -6997,6 +7145,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 expression.span,
             )?;
             if expression.ty.carries_loans(&self.module.types()) {
+                if usage == Use::Read {
+                    if !via.is_empty() {
+                        self.last_read_via.extend(via.iter().copied());
+                    }
+                    self.last_read_places.push((place.clone(), via.clone()));
+                }
                 if let Some(stored) =
                     self.stored_value(expression, &place, via.is_empty(), &expression.ty, single)
                 {
@@ -8403,6 +8557,33 @@ impl<'a, 'run> Checker<'a, 'run> {
             if !self.drop_reads_cached(&ty) {
                 continue;
             }
+            let Some((_, cur_val)) = self.state.locals.get(id) else {
+                continue;
+            };
+            let held_excl: BTreeSet<usize> = cur_val
+                .loans
+                .iter()
+                .copied()
+                .filter(|&l| self.loans[l].mutable && !cur_val.through.contains(&l))
+                .collect();
+            if !held_excl.is_empty() {
+                let reborrow_conflict = self
+                    .state
+                    .locals
+                    .iter()
+                    .filter(|(other_id, _)| {
+                        *other_id != id
+                            && !moved.contains(other_id)
+                            && positions.get(other_id).is_none_or(|&pos| pos < at)
+                    })
+                    .flat_map(|(_, (_, v))| v.loans.iter().copied())
+                    .find(|&reb| {
+                        self.loans[reb].mutable && self.reborrows_stored_exclusive(reb, &held_excl)
+                    });
+                if let Some(reb) = reborrow_conflict {
+                    return Err(self.conflict(reb, span));
+                }
+            }
             // A share of the block of a local owner holds what the block holds, and a borrow of a
             // local is read through: the holder may read what that local holds now.
             let Some((_, value)) = self.state.locals.get(id) else {
@@ -9328,6 +9509,27 @@ impl<'a, 'run> Checker<'a, 'run> {
         })
     }
 
+    fn eval_read_with_holder_guard(
+        &mut self,
+        expr: &TypedExpr,
+        during: &BTreeSet<usize>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let prev_places = std::mem::take(&mut self.last_read_places);
+        let res = self.eval(expr, Use::Read, during);
+        let read_places = std::mem::replace(&mut self.last_read_places, prev_places);
+        let value = res?;
+        if Self::is_place(expr) && expr.ty.holds_exclusive_record(&self.module.types()) {
+            for (place, via) in &read_places {
+                self.access(place, via, Use::Borrow, span)?;
+                if self.operand_guard_depth > 0 {
+                    let lid = self.loan(place.clone(), false, via.clone(), span);
+                    self.operand_guards.push(lid);
+                }
+            }
+        }
+        Ok(value)
+    }
     pub(in crate::ownership) fn is_guardable_index_place(expr: &TypedExpr) -> bool {
         match &expr.kind {
             E::Local(_) => true,
@@ -9603,8 +9805,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                 expression.span.end,
             ))
             .cloned();
-        type ReservedGroup = (Vec<(usize, BTreeSet<usize>)>, BTreeSet<usize>, Span);
+        type ReservedGroup = (Vec<(usize, BTreeSet<usize>)>, BTreeSet<usize>, Span, usize);
         let mut reserved_groups: Vec<ReservedGroup> = Vec::new();
+        let operand_guard_mark = self.operand_guards.len();
+        self.operand_guard_depth += 1;
         let eval_args_res: Result<(), Diagnostic> = (|| {
             for (index, argument) in arguments.iter().enumerate() {
                 // A38 / NC20: while evaluating the key / RHS (`index == 0`) of an `Index`, `IndexMut`,
@@ -9683,7 +9887,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if !newly_reserved.is_empty() {
                     let group_ids: BTreeSet<usize> =
                         newly_reserved.iter().map(|(id, _)| *id).collect();
-                    reserved_groups.push((newly_reserved, group_ids, argument.span));
+                    reserved_groups.push((newly_reserved, group_ids, argument.span, index));
                 }
                 if index == 0
                     && let Some((_, _, _, ref overlap_help)) = compound_call_meta
@@ -9920,15 +10124,16 @@ impl<'a, 'run> Checker<'a, 'run> {
                 // A47: activate all reserved exclusive borrows once all direct arguments have
                 // been evaluated, before executing the call's store/body effects.
                 if direct_arity == Some(index + 1) && !reserved_groups.is_empty() {
-                    for (group, _, _) in &reserved_groups {
+                    for (group, _, _, _) in &reserved_groups {
                         for (loan_id, _) in group {
                             self.reserved_loans.remove(loan_id);
                         }
                     }
                     let active = self.active();
-                    for (group, group_ids, arg_span) in &reserved_groups {
+                    for (group, group_ids, arg_span, arg_idx) in &reserved_groups {
                         for (res_loan, via) in group {
                             let place = self.loans[*res_loan].place.clone();
+                            let stored_excl = self.stored_exclusive_loans(&place);
                             if !self.state.block_shares.is_empty() {
                                 self.forget_block_share(place.root);
                             }
@@ -9940,7 +10145,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                                     continue;
                                 }
                                 let other = &self.loans[id];
-                                if !other.place.overlaps(&place) {
+                                let other_stored_excl = self.stored_exclusive_loans(&other.place);
+                                if !other.place.overlaps(&place)
+                                    && !self.reborrows_stored_exclusive(id, &stored_excl)
+                                    && !self
+                                        .reborrows_stored_exclusive(*res_loan, &other_stored_excl)
+                                {
                                     continue;
                                 }
                                 let other_span = other.span;
@@ -9960,6 +10170,38 @@ impl<'a, 'run> Checker<'a, 'run> {
                                     };
                                     let diagnostic = self.conflict(primary_loan, span);
                                     self.report(&place, diagnostic)?;
+                                }
+                            }
+                            for (other_idx, other_arg) in arguments[..=index].iter().enumerate() {
+                                if other_idx == *arg_idx {
+                                    continue;
+                                }
+                                if let E::BorrowOperand(inner) = &other_arg.kind
+                                    && Self::is_place(inner)
+                                {
+                                    let arg_excl: BTreeSet<usize> = self.held
+                                        [start + 1 + other_idx]
+                                        .loans
+                                        .iter()
+                                        .copied()
+                                        .filter(|&l| {
+                                            self.loans[l].mutable
+                                                && !self.held[start + 1 + other_idx]
+                                                    .through
+                                                    .contains(&l)
+                                        })
+                                        .collect();
+                                    if self.reborrows_stored_exclusive(*res_loan, &arg_excl)
+                                        && !self.reported.contains(&place.root)
+                                    {
+                                        let span = if other_idx > *arg_idx {
+                                            other_arg.span
+                                        } else {
+                                            *arg_span
+                                        };
+                                        let diagnostic = self.conflict(*res_loan, span);
+                                        self.report(&place, diagnostic)?;
+                                    }
                                 }
                             }
                         }
@@ -10003,7 +10245,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             Ok(())
         })();
-        for (group, _, _) in &reserved_groups {
+        self.operand_guard_depth -= 1;
+        self.operand_guards.truncate(operand_guard_mark);
+        for (group, _, _, _) in &reserved_groups {
             for (loan_id, _) in group {
                 self.reserved_loans.remove(loan_id);
             }
@@ -10327,7 +10571,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::RaisedException => {}
             E::BorrowOperand(value) => {
-                result = self.eval(value, Use::Read, &during)?;
+                result = self.eval_read_with_holder_guard(value, &during, expression.span)?;
             }
             E::Slice { value, start, end } if expression.ty.is_view() => {
                 result = self.exclusive_slice(value, start, end, &during, expression.span)?;
@@ -11135,65 +11379,94 @@ impl<'a, 'run> Checker<'a, 'run> {
                         self.approved_exclusive_callback = true;
                     }
                 }
-                let value = self.eval(left, left_usage, &during)?;
-                self.approved_exclusive_callback = false;
-                if *operator == BinaryOp::Pipe {
-                    // `text |> consume` gives its argument to `consume`, as `consume text` does.
-                    self.event_targets(mark, left.span, right);
-                }
-                // `g |> Owned.function` is `Owned.function g`: its argument is checked here as in
-                // `eval_call` (A30), and the builtin is not evaluated as a value.
-                let owned_function = *operator == BinaryOp::Pipe
-                    && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
-                if owned_function
-                    && !value.loans.is_empty()
-                    && !self.is_builtin_wrapper_parameter(left)
-                {
-                    return Err(self.owned_function_holds_borrow(left, &value, &expression.ty));
-                }
-                let anchor_create = *operator == BinaryOp::Pipe
-                    && matches!(
-                        self.builtin_called(right),
-                        Some(
-                            crate::check::Builtin::AnchorCreate
-                                | crate::check::Builtin::AnchorCreateShared
-                        )
-                    );
-                if anchor_create
-                    && left.ty.carries_loans(&self.module.types())
-                    && !value.loans.is_empty()
-                    && !self.is_builtin_wrapper_parameter(left)
-                {
-                    return Err(error(
-                        DiagnosticKind::AnchorValueRetainsBorrow,
-                        "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
-                        left.span,
-                    ));
-                }
-                self.held.push(value.clone());
-                // A28: `x |> f a` completes `f a x`, and `x |> f` into a unary `f` completes
-                // `f x`, so the facts of `f` select its arguments' loans as in `eval_call`.
                 let completed = (*operator == BinaryOp::Pipe)
                     .then(|| self.piped_callee(expression, right))
                     .flatten();
                 let mut piped = None;
-                let callee = if owned_function || anchor_create {
-                    Value::default()
-                } else if let Some(id) = completed {
-                    let (callee, values) = self.eval_piped_arguments(id, right, &during)?;
-                    piped = Some(values);
-                    callee
-                } else {
-                    // A31: a function value read from a place is called where it is.
-                    self.bound_next = Self::is_place(right);
-                    if *operator == BinaryOp::Pipe && matches!(right.kind, E::Call(..)) {
-                        self.piped_call_arg = true;
+                let operand_guard_mark = self.operand_guards.len();
+                self.operand_guard_depth += 1;
+                let bin_eval_res = (|| -> Result<(Value, Value), Diagnostic> {
+                    let value = if left_usage == Use::Read
+                        && !matches!(left.kind, E::BorrowOperand(_))
+                    {
+                        let res = self.eval_read_with_holder_guard(left, &during, left.span);
+                        self.approved_exclusive_callback = false;
+                        res?
+                    } else {
+                        let res = self.eval(left, left_usage, &during);
+                        self.approved_exclusive_callback = false;
+                        res?
+                    };
+                    if *operator == BinaryOp::Pipe {
+                        // `text |> consume` gives its argument to `consume`, as `consume text` does.
+                        self.event_targets(mark, left.span, right);
                     }
-                    let res = self.eval(right, right_usage, &during);
-                    self.piped_call_arg = false;
-                    res?
-                };
-                self.held.pop();
+                    // `g |> Owned.function` is `Owned.function g`: its argument is checked here as in
+                    // `eval_call` (A30), and the builtin is not evaluated as a value.
+                    let owned_function = *operator == BinaryOp::Pipe
+                        && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
+                    if owned_function
+                        && !value.loans.is_empty()
+                        && !self.is_builtin_wrapper_parameter(left)
+                    {
+                        return Err(self.owned_function_holds_borrow(
+                            left,
+                            &value,
+                            &expression.ty,
+                        ));
+                    }
+                    let anchor_create = *operator == BinaryOp::Pipe
+                        && matches!(
+                            self.builtin_called(right),
+                            Some(
+                                crate::check::Builtin::AnchorCreate
+                                    | crate::check::Builtin::AnchorCreateShared
+                            )
+                        );
+                    if anchor_create
+                        && left.ty.carries_loans(&self.module.types())
+                        && !value.loans.is_empty()
+                        && !self.is_builtin_wrapper_parameter(left)
+                    {
+                        return Err(error(
+                            DiagnosticKind::AnchorValueRetainsBorrow,
+                            "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
+                            left.span,
+                        ));
+                    }
+                    self.held.push(value.clone());
+                    let callee_res = if owned_function || anchor_create {
+                        Ok(Value::default())
+                    } else if let Some(id) = completed {
+                        self.eval_piped_arguments(id, right, &during)
+                            .map(|(callee, values)| {
+                                piped = Some(values);
+                                callee
+                            })
+                    } else {
+                        // A31: a function value read from a place is called where it is.
+                        self.bound_next = Self::is_place(right);
+                        if *operator == BinaryOp::Pipe && matches!(right.kind, E::Call(..)) {
+                            self.piped_call_arg = true;
+                        }
+                        let res = if right_usage == Use::Read
+                            && !matches!(right.kind, E::BorrowOperand(_))
+                        {
+                            self.eval_read_with_holder_guard(right, &during, right.span)
+                        } else {
+                            self.eval(right, right_usage, &during)
+                        };
+                        self.piped_call_arg = false;
+                        res
+                    };
+                    self.held.pop();
+                    Ok((value, callee_res?))
+                })();
+                self.operand_guard_depth -= 1;
+                self.operand_guards.truncate(operand_guard_mark);
+                let (value, callee) = bin_eval_res?;
+                let owned_function = *operator == BinaryOp::Pipe
+                    && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
                 if *operator == BinaryOp::Pipe && !owned_function && self.tracks_stores() {
                     self.drop_stores(&value, &left.ty, expression.span, Some(left), Some(left));
                     self.pipe_stores(left, right, &value, &callee, piped, expression.span, &during);
