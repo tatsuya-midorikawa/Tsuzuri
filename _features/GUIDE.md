@@ -600,8 +600,9 @@ std の API・診断コードとメッセージ・CLI オプション・ター�
 実装中に不可能・不適切と判明した場合は、**黙って変えず**、台帳の該当行に「見直し提案」を追記して人間に確認してください。
 
 ### D-01 命名規約
-- 型・共用体のケース・モジュール・型クラス: `PascalCase`。関数・フィールド・ローカル: `snake_case`（既存の `clone_string`、`to_float`、`bit_and` と同じ）。
+- 型・共用体のケース・モジュール・型クラス: `PascalCase`。関数・フィールド・ローカル: `snake_case`（既存の `clone_string`、`to_float`、`bit_and` と同じ）。コンパイル時定数（`const`）: `UPPER_SNAKE_CASE` 推奨（`const def` は関数なので `snake_case`）。
 - 標準ライブラリの関数は常に `Module.function` で呼ぶ（F# の `List.map` と同様）。例: `Maybe.map`、`Array.sum`、`String.split`。
+- 公開関数・標準ライブラリ関数のシンプル命名 2 大原則（C 標準ライブラリ流の簡潔・非説明的命名と `Module.fn` の意味重複禁止）および Linux kernel coding style 準拠の公式スタイル規約の詳細は [D-70](#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) を参照する。
 
 ### D-02 型適用の構文
 - 型パラメーターと型引数は **`<...>` 内のカンマ区切り**:
@@ -2290,9 +2291,9 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-70 Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化・重複排除（KS01〜KS06）
 
-- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
+- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
 - **決定した方針（2026-12-11 承認済み）**:
-  1. **コーディングスタイル規約（[KS01](KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)）**:
+  1. **コーディングスタイル規約（[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](KS02-std-formatting-and-style-normalization.md)）**:
      - **Ch.1 インデント（案1）**: オフサイド解析との整合のため `tsuzuri fmt` の **4 スペース**に統一し（`std/` 内のタブ 24 ファイル・混在 1 ファイルを正規化）、**制御ネストは原則 3 段以内**、`match` と `|` は同列揃え、**1 行に複数文・複数束縛を書かない**。
      - **Ch.2 行幅と文字列**: **80 カラム基準**（型シグネチャは 100 カラム目安）とし、**表示・エラーメッセージ用の文字列リテラルは `grep` 検索性のため分割しない**。
      - **Ch.3 関数と分岐の標準形**: **`def name :: Type = \args ->` ＋インデントブロック**に標準スタイルを一本化し、複数行分岐は `elif` を使う（`std/` の `def` + `fn` 分離を段階統合）。

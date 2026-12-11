@@ -1,9 +1,9 @@
 # Tsuzuri guide, level 0
 
-Tsuzuri is statically typed, uses ownership instead of a GC, and compiles through LLVM to native code or WASM. One file is one module: `Main.tz` is the entry, `Shapes.tz` is module `Shapes` (call `Shapes.area`). A project from `tsuzuri new` starts `Main.tz` with `namespace Name`; keep that line first. The programs below and every error code named here are checked against this compiler. More: `tsuzuri guide --list`.
+Statically typed, ownership-based (no GC), compiled via LLVM to native/WASM. One file = one module: `Main.tz` is entry, `Shapes.tz` is `Shapes` (`Shapes.area`). Keep `tsuzuri new`'s first-line `namespace Name`. All examples and error codes below are checked. More: `tsuzuri guide --list`.
 
 ## Commands
-- `tsuzuri check .` type-checks. With `--json` each diagnostic is one JSON line on stderr: `severity`, `code`, `message`, `path`, `span` (`line`, `column`, `end_line`, `end_column`), `kind` (the rule), and often `help`. Exit 1 on errors.
+- `tsuzuri check .` type-checks (`--json`: JSON lines on stderr with `severity`, `code`, `message`, `path`, `span`, `kind`, `help`; exit 1 on error).
 - `tsuzuri run .` builds and runs; `tsuzuri test .` runs `test "name" = assert (...)`; `tsuzuri fmt .` formats in place.
 
 ## A program
@@ -44,6 +44,7 @@ test "area" = assert (area (Circle 2) == 12)
 - Strings: `a + b`, `$"n = {n}"`, `s.length`, `to_string 5`. Arrays: `[1, 2]`, `xs[i]`, `xs[^0]` (last), `xs.length`, slice `ref xs[1..3]` (includes 3; `..<`/`<..` open). `let mut v: Vec<i64> = Vec.empty()`, `Vec.push 1 v`.
 - Errors are values: `Maybe<T>` (`Some x`, `None`), `Result<T, E>` (`Ok x`, `Error e`). No `?` and no unwinding: `try ... with` only turns the `OverflowException` of `@checked` arithmetic in the same function into a `Result`.
 - Std names are qualified (`Array.sum xs`, `Int.abs n`, `Math.sqrt x`). A def without parameters is called `f()`.
+- Style: 4 spaces, <=3 indent levels, 80 cols, `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short names (do not repeat module name).
 
 ## Types and numbers
 - `i8 i16 i32 i64 i128`, unsigned `i8u i16u i32u i64u i128u` (not `u8`), `f32 f64`, `bool char string unit`, `[T]`, `(A * B)`, `Maybe<T>`.

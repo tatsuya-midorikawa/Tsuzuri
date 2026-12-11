@@ -1,10 +1,10 @@
 # Tsuzuri guide: language
 
 ## Modules, namespaces, packages
-- One file is one module, named after the file and starting uppercase (`point.tz` is E1011): `.tz` code, `.tt` type classes, `.tc` one computation builder. Every file below the root is loaded; the root `Main.tz` is the entry.
-- A file's namespace is a first-line `namespace A::B`, else the package namespace plus folders. `::` joins namespaces/modules, `.` reaches members: `Geometry::Shape.area`; `using Geometry` allows `Shape.area`. `union Shape` in `Shape.tz` is `Shape.Rect`.
-- Declarations are public; `private` keeps one in its module. `export` is for C and WASM hosts. Std module names (`Array`, `IO`...) cannot name a root file.
-- `Tsuzuri.toml`: `[package]` has `name`, `version`, `namespace`. `[dependencies]` takes `geo = { path = "../geo" }`, `{ git = "URL", rev = "COMMIT" }` or `{ version = "1.2.3" }`; `tsuzuri fetch .` writes `Tsuzuri.lock`. Call a dependency by its namespace.
+- One file = one uppercase module (`point.tz` is E1011): `.tz` code, `.tt` classes, `.tc` one builder. All files under root load; root `Main.tz` is entry.
+- Namespace: first-line `namespace A::B`, else package namespace + dirs. `::` joins namespaces/modules, `.` members (`Geometry::Shape.area`); `using Geometry` gives `Shape.area`. `union Shape` in `Shape.tz` gives `Shape.Rect`.
+- Decls are public; `private` is module-local; `export` is for C/WASM hosts. Std names (`Array`, `IO`...) cannot name a root file.
+- `Tsuzuri.toml`: `[package]` (`name`, `version`, `namespace`); `[dependencies]` (`path`, `git`+`rev`, or `version`); `tsuzuri fetch .` writes `Tsuzuri.lock`. Call deps by namespace.
 ```tsuzuri project=geo file=Geometry/Shape.tz
 union Shape =
     | Circle of i64
@@ -13,9 +13,9 @@ union Shape =
 def area :: ref Shape -> i64 = \s ->
     match s with
     | Circle r -> 3 * r * r
-    | Rect (w, h) -> scale * w * h
+    | Rect (w, h) -> SCALE * w * h
 
-private const scale: i64 = 1
+private const SCALE: i64 = 1
 ```
 ```tsuzuri project=geo file=Main.tz run=15
 using Geometry
@@ -29,9 +29,9 @@ def main :: unit -> i32 = \() ->
 ## Declarations
 - `record Point { x: i64, y: i64 }`: build `Point { x: 1, y: 2 }`, read `p.x`, update `{ p with y = 5 }`. Generic: `record Pair<'a, 'b> { first: 'a, second: 'b }`.
 - `union Color = | Red | Rgb of i64 * i64 * i64`: one payload per case (a tuple for several); unions may be recursive.
-- `type Id = i64` is an alias, the same type. `const limit: i64 = 100` is computed at compile time.
+- `type Id = i64` is a transparent alias. `const LIMIT: i64 = 100` (`UPPER_SNAKE_CASE`) is compile-time.
 - `deriving (Eq, Ord, Display, Hash, Default)` follows a record or union; `Ord` needs `Eq`.
-- `Maybe<'a>` is `Some x` or `None`, `Result<'a, 'e>` is `Ok x` or `Error e`; the value comes last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.default_value d m`, `Result.map_error f r`. `Maybe.get` traps on `None`.
+- `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.default_value d m`, `Result.map_error f r`. `Maybe.get` traps on `None`.
 - There is no `let (a, b) = pair`: use `match` or a lambda pattern.
 
 ## Control flow and patterns
@@ -39,8 +39,7 @@ def main :: unit -> i32 = \() ->
 - `match v with | p when c -> e | _ -> d` must be exhaustive (E1021). Patterns: literals, `_`, tuples, records `{ x = a }`, cases, lists `[|a|]` and `h :: t`, arrays `[a, b]`, `p | q`, `p as all`.
 - Guard clauses right after `->` match the arguments; `where` holds shared values.
 - `for x in xs do` walks arrays, lists, `Vec`, strings, ranges and `Seq`; `a .. b` / `a ..= b` include `b`, `a ..< b` excludes `b`, `a <.. b` / `a <..< b` exclude `a`. `for i = a to b do` is E0002 with `do!` / `let!`. `while c do`, `break`, `continue`.
-- `def rec f` recurses (mutual: `and`). A direct self tail call becomes a loop unless the function takes a borrow (`ref T`) or a function value; other recursion uses the stack.
-- A bare non-Copy parameter is a borrow, so write `own T` where a tail call must loop.
+- `def rec f` recurses (mutual: `and`). Direct self tail calls loop unless taking a borrow (`ref T`) or fn value; bare non-Copy params borrow, so use `own T` to loop.
 ```tsuzuri run=Point%20%7B%20x%3A%201%2C%20y%3A%205%20%7D%20true%20big
 record Point { x: i64, y: i64 } deriving (Eq, Ord, Display)
 
@@ -91,14 +90,14 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Computation expressions and effects
-- Failures are values; traps (`assert`, bounds, `/ 0`) stop the program. `@checked` arithmetic raises `OverflowException`: `try @checked x + 1 with | e -> e` catches it in the same function; nothing unwinds across functions.
+- Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught in the same fn by `try @checked x + 1 with | e -> e` (no cross-fn unwinding).
 - `IO<T>` is an action that runs only when bound. In `main`, `do! a` runs `a` and `let! x = a` binds its result. `IO { ... }` builds an action to return.
 - In a body returning `Maybe` or `Result` (or in `Maybe { }`, `Result { }`), `let! x = m` unwraps, the first `None` or `Error` skips the rest, and `return v` wraps.
 - `return` only ends a builder block; it is not an early exit. `and!` runs left to right. `match! m with` unwraps, then matches.
 - A `.tc` file is one builder (`Bind`, `Return`...): `Name.tc` gives `Name { ... }`.
 
 ## Concurrency and parallelism
-- `tzroutine { ... }` starts a tzroutine (a goroutine) and returns `()`; `main`, export calls, tests and benches wait for theirs.
+- `tzroutine { ... }` spawns a goroutine and returns `()`; `main`, exports, tests and benches wait for theirs.
 - It captures owned or Copy `Send` values (a reference or `Rc` is E1013); share with `Arc.share`, mutate through `Atomic` or `Mutex`.
 - Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results.
 - `Parallel.init n f`, `Parallel.map f xs`, `Parallel.reduce z f xs`, `Parallel.sum xs` split arrays into fixed chunks; call them with every argument.
@@ -125,6 +124,10 @@ def main :: unit -> i32 = \() ->
 - `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `to_string v` uses `Display`.
 - Literals default to `i32` / `f64` (`5i64`, `5i8u`, `1.5f32`, `5I` `bigint`, `1r64` / `0.1r128` `Rational`). `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are `10^-S` fixed-point (`Fixed`).
 - `as` converts numbers: narrowing wraps, float to int truncates/saturates (NaN -> 0). For `char` use `Char.to_u16`.
+
+## Style
+- 4 spaces, <=3 indent levels (flatten with `let!`/helpers), align `match`/`|`, 1 stmt/line, 80 cols (100 for types), never split display/error strings.
+- Prefer `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short `snake_case` names (C-style, never repeat module name in `Module.fn`), ~48-line fns, top `///` what/why comments, no wrapper `type` aliases or unjustified `@inline`.
 
 ## Std map
 Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsuzuri guide std Array`.
