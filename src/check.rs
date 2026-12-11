@@ -3578,6 +3578,66 @@ impl CheckedFunction {
             && self.region_slots.is_none()
             && self.callback_contracts.is_empty()
     }
+
+    /// Whether a full tail call of `self` with `arguments` can reuse `self`'s stack frame as a
+    /// loop without letting any borrow point into the reused frame:
+    /// - parameters that carry no loans are always safe;
+    /// - borrowed captures of a lifted `let rec` (`index < self.capture_count`) forwarded unchanged
+    ///   point outside `self`'s frame (B09);
+    /// - immutable shared-reference parameters (`!parameter.mutable` and `ref T` where `T` either
+    ///   holds no loans/unknowns or is `is_frozen`) forwarded unchanged (directly or through `&*`
+    ///   shared reborrows of the same type) keep the caller's borrow unchanged across iterations.
+    pub(crate) fn allows_self_tail_arguments(
+        &self,
+        arguments: &[TypedExpr],
+        types: &TypeContext<'_>,
+    ) -> bool {
+        arguments.len() == self.parameters.len()
+            && self
+                .signature
+                .parameters
+                .iter()
+                .zip(&self.parameters)
+                .enumerate()
+                .all(|(index, (ty, parameter))| {
+                    if !ty.carries_loans(types) {
+                        return true;
+                    }
+                    let Some(argument) = arguments.get(index) else {
+                        return false;
+                    };
+                    if index < self.capture_count {
+                        return matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id);
+                    }
+                    !parameter.mutable
+                        && matches!(
+                            ty,
+                            Type::Reference(target, false)
+                                if (!target.carries_loans(types) && !target.contains_unknown())
+                                    || target.is_frozen(types)
+                        )
+                        && Self::forwards_shared_borrow_parameter(argument, parameter)
+                })
+    }
+
+    fn forwards_shared_borrow_parameter(argument: &TypedExpr, parameter: &Local) -> bool {
+        if argument.ty != parameter.ty {
+            return false;
+        }
+        let mut current = argument;
+        while let TypedExprKind::Borrow(inner, false) = &current.kind {
+            let (TypedExprKind::Dereference(base) | TypedExprKind::ReferenceOperand(base)) =
+                &inner.kind
+            else {
+                return false;
+            };
+            if base.ty != parameter.ty {
+                return false;
+            }
+            current = base;
+        }
+        matches!(current.kind, TypedExprKind::Local(id) if id == parameter.id)
+    }
 }
 
 #[derive(Clone, Debug)]

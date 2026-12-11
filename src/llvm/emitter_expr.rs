@@ -946,25 +946,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
-    /// parameter that carries a borrow rules that out, because the borrow may point into the frame
-    /// that the jump reuses; a `let rec` function (B09) passes on the borrowed captures that it was
-    /// given, which point outside of it.
+    /// parameter that carries a borrow rules that out unless it is a borrowed capture of a `let rec`
+    /// (B09) or an immutable shared-reference parameter forwarded unchanged, both of which point
+    /// outside the frame that the jump reuses.
     pub(in crate::llvm) fn is_self(&self, callee: &TypedExpr, arguments: &[TypedExpr]) -> bool {
         matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == self.function_id)
             && !self.borrowed_worker
             && self
                 .function
-                .signature
-                .parameters
-                .iter()
-                .enumerate()
-                .all(|(index, ty)| {
-                    !ty.carries_loans(&self.module.types())
-                        || (index < self.function.capture_count
-                            && matches!(arguments.get(index), Some(argument)
-                                if matches!(argument.kind, TypedExprKind::Local(id)
-                                    if id == self.function.parameters[index].id)))
-                })
+                .allows_self_tail_arguments(arguments, &self.module.types())
     }
 
     fn contains_mutable_ref(ty: &Type, module: &CheckedModule) -> bool {

@@ -186,6 +186,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR32 | [`IO.readln` ランタイム（`src/runtime/io.c`）の 1 バイトロック付き `fgetc` 廃止とストリーム位置保持高速走査化](_completed/PR32-io-readln-buffered-unlocked-scan.md) | P1 | S | E17, (TZ08) | done |
 | PR33 | [非ゼロ変数範囲 `for idx in beg ..< fin`（CSR 走査）と単調縮小添字 `(i - 1) >>> K`（ヒープ／木構造）の境界検査除去](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) | P1 | M | F12, PR02, PR09, PR10 | done |
 | PR34 | [比較関数を渡す安定整列（`Array.sort_with`・`sort_by`・`Vec.sort_with`）が比較の呼び出しごとにヒープ確保する](_completed/PR34-sort-with-comparator-call-allocations.md) | P2 | S〜M | – | done |
+| PR35 | [不変共有参照仮引数を無変更転送する自己末尾再帰の SSA ループ化](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md) | P1 | S〜M | PM09, TZ10, TZ12 | done（2026-12-11。`CheckedFunction::allows_self_tail_arguments` による不変共有参照仮引数の無変更転送ループ化・知識グラフ同期。`Routine.scope` 共存下の再帰 `cpp/array_sum` で 0.568 → 0.364 ms（−35.8%）・800 万要素 5.707 → 3.886 ms（−31.9%）、既定 `wasm32 -O0` 深さ 100 万完走） |
+| PR36 | [コールグラフ到達可能性に基づく `tzroutine` スコープ境界・協調プリエンプション計装の局所化](PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) | P2 | M | TZ10, TZ12, PB07 | todo |
 
 ### PM. メモリと成果物サイズ
 

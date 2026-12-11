@@ -1407,8 +1407,13 @@ fn tested_by_edges(builder: &mut Builder<'_, '_>) {
     builder.capture.edges.extend(edges);
 }
 
-/// The calls of `function` to itself in its body, and whether each is in tail position.
-fn self_calls(body: &TypedExpr, function: usize) -> Vec<bool> {
+/// The calls of `function` to itself in its body, and whether each lowers as a self-tail jump.
+fn self_calls(
+    checked: &crate::check::CheckedFunction,
+    function: usize,
+    types: &crate::check::TypeContext<'_>,
+) -> Vec<bool> {
+    let body = &checked.body;
     let is_self = |callee: &TypedExpr| {
         matches!(&callee.kind,
             TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _)
@@ -1426,14 +1431,20 @@ fn self_calls(body: &TypedExpr, function: usize) -> Vec<bool> {
         }
         match &expression.kind {
             TypedExprKind::Call(callee, arguments) if is_self(callee) => {
-                calls.push(tail);
+                calls.push(tail && checked.allows_self_tail_arguments(arguments, types));
                 stack.extend(arguments.iter().map(|argument| (argument, false)));
                 continue;
             }
             TypedExprKind::Binary(crate::syntax::BinaryOp::Pipe, argument, callee)
                 if is_self(callee) =>
             {
-                calls.push(tail);
+                calls.push(
+                    tail && checked.parameters.len() == 1
+                        && checked.allows_self_tail_arguments(
+                            std::slice::from_ref(argument.as_ref()),
+                            types,
+                        ),
+                );
                 stack.push((argument, false));
                 continue;
             }
@@ -1508,13 +1519,8 @@ fn recursion(builder: &mut Builder<'_, '_>) {
         } else if sizes[&component[function]] > 1 {
             "mutual"
         } else if graph.has_edge(function, function) {
-            let calls = self_calls(&functions[function].body, function);
-            let borrowing = functions[function]
-                .signature
-                .parameters
-                .iter()
-                .any(|ty| ty.carries_loans(&types));
-            if !calls.is_empty() && calls.iter().all(|tail| *tail) && !borrowing {
+            let calls = self_calls(&functions[function], function, &types);
+            if !calls.is_empty() && calls.iter().all(|&tail| tail) {
                 "self_tail"
             } else {
                 "self"
