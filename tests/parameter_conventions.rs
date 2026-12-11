@@ -482,13 +482,16 @@ fn pass_through_calls_keep_their_types() {
         ir("2026", &format!("{peek}    peek (id input)\n")),
         ir("2026", &format!("{peek}    peek (id (ref input))\n"))
     );
-    // The pass-through forms that a later rule would need stay rejected.
-    for call in ["id (id input)", "id (id 41)"] {
-        let source = format!(
-            "def id :: 'a -> 'a = \\v -> v\n\
-             export def answer :: i64 -> i64\nfn answer input =\n    {call}\n"
+    // G99: pass-through calls whose argument is a value (`id input`, `id 41`) resolve the inner
+    // call as a value and borrow the temporary, matching `id (ref (id ...))`.
+    for call in ["id input", "id 41"] {
+        let header = "def id :: 'a -> 'a = \\v -> v\n\
+                      export def answer :: i64 -> i64\nfn answer input =\n";
+        assert_eq!(
+            ir("2027", &format!("{header}    id ({call})\n")),
+            ir("2027", &format!("{header}    id (ref ({call}))\n")),
+            "{call}"
         );
-        assert_eq!(check("2027", &source).unwrap_err().code, "E1003", "{call}");
     }
 }
 

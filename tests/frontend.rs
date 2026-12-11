@@ -429,3 +429,69 @@ fn a59_place_stage_keeps_the_syntax_and_the_scope_of_the_topic() {
         assert_eq!(error.kind, Some("call_non_function"), "{source}");
     }
 }
+
+/// G99: passing a generic call result directly to a borrowed parameter (`Debug.print`, user
+/// `ref 'a` / `ref T` functions) resolves the call's type variable as a value and borrows the
+/// temporary, matching a `let`-bound call result.
+#[test]
+fn g99_generic_call_result_as_borrowed_argument_borrows_temporary() {
+    use std::{fs, path::Path, path::PathBuf, process::Command};
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/g99");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let _guard = Scratch(root.clone());
+
+    let main_tz = root.join("Main.tz");
+    let program = "\
+def mono_inc :: i64 -> i64 = \\n -> n + 1
+def id_val :: own 'a -> 'a = \\x -> x
+def borrow_i64 :: ref i64 -> i64 = \\p -> (deref p) * 10
+def borrow_poly :: ref 'a -> i64 = \\_ -> 1
+def pick_ref :: bool -> ref 'a -> ref 'a -> ref 'a = \\cond a b -> if cond then a else b
+
+def main :: unit -> i32 = \\() ->
+    let m = Maybe.Some 5
+    Debug.print (Maybe.default_value 0 m)
+    let shown = Maybe.default_value 0 m
+    Debug.print shown
+    Debug.print (shown + 1)
+    Debug.print (mono_inc 6)
+    let ms = Maybe.Some (\"he\" + \"llo\")
+    let s_len = String.length (Maybe.default_value \"\" ms)
+    let b1 = borrow_i64 (Maybe.default_value 0i64 (Maybe.Some 7i64))
+    let b2 = borrow_poly (Maybe.default_value 0 m)
+    let b3 = borrow_poly (id_val (\"a\" + \"b\"))
+    let x = 9i64
+    let y = 4i64
+    let chosen = borrow_i64 (pick_ref true (ref x) (ref y))
+    do! IO.writeln ($\"{s_len} {b1} {b2} {b3} {chosen}\")
+    0
+";
+    fs::write(&main_tz, program).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+        "5\n5\n6\n7\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "5 70 1 1 90\n"
+    );
+}
