@@ -6,7 +6,7 @@ import { replaceNamedBlock } from "../scripts/gen-docs.mjs";
 import { renderSummaryBlock, serializeJson, validateSummary } from "./render.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const languages = [["tsuzuri", "Tsuzuri"], ["c", "C"], ["cpp", "C++"], ["rust", "Rust"], ["csharp", "C#"], ["javascript", "JavaScript"]];
+const languages = [["tsuzuri", "Tsuzuri"], ["c", "C"], ["cpp", "C++"], ["rust", "Rust"], ["go", "Go"], ["csharp", "C#"], ["javascript", "JavaScript"]];
 const median = (values) => {
   const sorted = [...values].sort((left, right) => left - right);
   return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
@@ -44,6 +44,7 @@ export function summarizeResults(results) {
   return validateSummary({
     schema: "tz-bench-summary/1", measured_at: recorded, cpu_mode: first.cpu, scale: first.scale, runs: results.length,
     environment: { cpu: native.cpu, architecture: native.architecture, tsuzuri_sha256: native.compiler_sha256,
+      ...(first.environment.go?.version ? { go: first.environment.go.version } : {}),
       csharp: first.environment.csharp.runtime, javascript: first.environment.javascript.node },
     headers: ["種目", "仕事量", ...languages.map(([, label]) => `${label} (ms)`)],
     timing_columns: languages.map((_, index) => index + 2),
