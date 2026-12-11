@@ -7,8 +7,8 @@
 | 規模 | S（`src/check/checker_expr.rs` の場所の判定 3 か所と、検査） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [A58](_completed/A58-pipe-topic-borrows-immutable-place.md)（`$` をペイロードの場所 `UnionPayload` にした変更）, [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（`hoist_compound_place`）, [A56](_completed/A56-postfix-at-lookup-operators.md)（`is_simple_index_place` の順序の検査） |
-| 状態 | todo |
+| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)（`$` をペイロードの場所 `UnionPayload` にした変更）, [G86](G86-compound-assign-index-reads-rebindable-base-after-key.md)（`hoist_compound_place`）, [A56](A56-postfix-at-lookup-operators.md)（`is_simple_index_place` の順序の検査） |
+| 状態 | done |
 | 起票 | 2026-12-11（バッチトレイン 13 の後の、統合後の `main` の検証レビューで発見。レビュー、反証の検証、起票者の 3 回の独立した実行で再現した。A58 の変更に起因し、トレインのチケットの範囲外なので、分離して起票） |
 | 承認 | 不要（A58 の仕様どおりに受理する） |
 | 主な影響ファイル | `src/check/checker_expr.rs`, `tests/arena.rs`, `tests/fixtures/arena/Main.tz` |
@@ -63,11 +63,23 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムが通り、`6 6` と `1` を出力する（native と WebAssembly、`-O0` と `-O3`）。
-- [ ] 「複合代入」と「`key@[$]`」の節の、A58 の前に受理されていた形が、すべて受理される。
-- [ ] `$` を含まない段と、束縛の段の生成 IR が、変更の前とバイト単位で一致する。
-- [ ] `cargo nextest run --locked --test suite_ownership --test suite_types --test suite_frontend` が通過する。
+- [x] 上のプログラムが通り、`6 6` と `1` を出力する（native と WebAssembly、`-O0` と `-O3`）。
+- [x] 「複合代入」と「`key@[$]`」の節の、A58 の前に受理されていた形が、すべて受理される。
+- [x] `$` を含まない段と、束縛の段の生成 IR が、変更の前とバイト単位で一致する。
+- [x] `cargo nextest run --locked --test suite_ownership --test suite_types --test suite_frontend` が通過する。
 
 ## 対象外
 
-- レコードのフィールドが持つ `ref mut` を通した複合代入が参照をムーブする既存の動作（`h.inner.count += 5` の後の `h.inner.count`。[G91](_completed/G91-compound-assign-through-record-held-reference-moves-the-reference.md)）。
+- レコードのフィールドが持つ `ref mut` を通した複合代入が参照をムーブする既存の動作（`h.inner.count += 5` の後の `h.inner.count`。[G91](G91-compound-assign-through-record-held-reference-moves-the-reference.md)）。
+
+## 実装・検証記録（2026-12-11）
+
+- **実装（`src/check/checker_expr.rs`）**:
+  - `is_simple_compound_ref` を追加し、`Local(_)` に加えて `is_owned_immutable_maybe_place` を満たす `UnionPayload` 射影を `is_simple_compound_place`（`Dereference` の内側）と `hoist_compound_place` の `Dereference` 分岐でそのまま維持するように修正した。これにより、`m |?> { $.count += 5; $.count }` や自己参照する `m |?> { $.count += $.count; $.count }`・`ma |?> { $[0] += $[1]; $[0] }`・`(one ())@[$] += 10` で不要な `$compound.ref.` 束縛（再借用による `E1014` 競合を含む）が生成されなくなった。
+  - `is_simple_index_place` と `is_immutable_ref_chain` に `TypedExprKind::UnionPayload { value: inner, .. } => self.is_immutable_ref_chain(inner)` を追加し、不変の `Maybe` 局所（入れ子の `|?>` を含む）に対する `key@[$]`（`$.rows`・`ref mut` 参照外し・借用・代入・`let mut` キーを含む）を受理するようにした。
+- **検証**:
+  - `tests/arena.rs` に `ga05_optional_pipe_payload_place_compound_assign_and_postfix_at` を追加し、複合代入・`key@[$]`・`own` パラメータ・入れ子 `|?>`・`let mut` の `Maybe`（束縛段）・キー内で `$` を変更する `E1014` 競合を確認した。
+  - `tests/fixtures/arena/Main.tz` に `ga05_verify_optional_pipe_compound_and_postfix_at` を追加し、`node tests/features.mjs target/debug/tsuzuri arena` で native・WebAssembly の `-O0`・`-O3` すべて通過することを確認した。
+  - 変更前後のバイナリで `$` を含まない段・束縛段（`let mut` `Maybe`、`{ m2 } |?>`、`(deref h.items)[h.tag] += 50`、`key@[rows]`、`key?@[rows]`）の `--emit llvm -O0`（native・wasm32）および変更前の `tests/fixtures/arena/Main.tz` の IR の SHA-256 がバイト単位で完全一致することを確認した。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --test suite_ownership --test suite_types --test suite_frontend`（1596 件）全件通過を確認した。
+

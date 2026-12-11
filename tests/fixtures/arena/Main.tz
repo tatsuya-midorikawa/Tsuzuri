@@ -699,8 +699,64 @@ def pipe_borrow_drop :: PipeDropLog -> i64 = \d -> d.tag
 
 def pipe_take_drop :: own PipeDropLog -> i64 = \d -> d.tag
 
+record PipeRowsHolder { rows: [[string]] }
+
+def pipe_one :: unit -> i64 = \() -> 1
+
+def ga05_verify_optional_pipe_compound_and_postfix_at :: unit -> unit = \() ->
+    let mut bag = PipeBag { label: "m", count: 1 }
+    let m = Maybe.Some (ref mut bag)
+    let a = m |?> { $.count += 5; $.count }
+    assert (Maybe.default_value 0 a == 6)
+    assert (bag.count == 6)
+    let rows = Maybe.Some [["a", "bb"], ["ccc"]]
+    let b = rows |?> (pipe_one ())@[$].length
+    assert (Maybe.default_value 0 b == 1)
+
+    let mut bag2 = PipeBag { label: "m", count: 6 }
+    let m2 = Maybe.Some (ref mut bag2)
+    let a2 = m2 |?> { $.count += $.count; $.label += "x"; (deref $).count += 2; $.count + $.label.length }
+    let a3 = m2 |?> $.count
+    assert (Maybe.default_value 0 a2 == 16)
+    assert (Maybe.default_value 0 a3 == 14)
+    assert (bag2.count == 14 && bag2.label == "mx")
+
+    let mut arr = [1, 2, 3]
+    let ma = Maybe.Some (ref mut arr)
+    let c = ma |?> { $[0] += 9; 0@[$] += 1; $[0] += $[1]; (pipe_one ())@[$] += 10; $[0] + $[1] }
+    assert (Maybe.default_value 0 c == 25)
+    assert (arr[0] == 13 && arr[1] == 12)
+
+    let mut n = 10
+    let mn = Maybe.Some (ref mut n)
+    let d = mn |?> { deref $ += 5; deref $ += deref $; deref $ }
+    assert (Maybe.default_value 0 d == 30 && n == 30)
+
+    let holder = Maybe.Some (PipeRowsHolder { rows: [["a", "bb"], ["ccc"]] })
+    let mut k = 1
+    assert (Maybe.default_value 0 (holder |?> (pipe_one ())@[$.rows].length) == 1)
+    assert (Maybe.default_value 0 (rows |?> k@[$].length) == 1)
+    assert (Maybe.default_value 0 (rows |?> { let r = ref ((pipe_one ())@[$]); r.length }) == 1)
+    let mut sarr = ["a", "bb"]
+    let ms = Maybe.Some (ref mut sarr)
+    assert (Maybe.default_value 0 (ms |?> { (pipe_one ())@[$] = "zzz"; (pipe_one ())@[$].length }) == 3)
+    assert (sarr[1] == "zzz")
+    let nested = Maybe.Some (Maybe.Some [["a", "bb"], ["ccc"]])
+    assert (Maybe.default_value 0 (nested |?> ($ |?> (pipe_one ())@[$].length)) == 1)
+
+    let mut mut_bag = PipeBag { label: "q", count: 2 }
+    let mut mut_m = Maybe.Some (ref mut mut_bag)
+    let e1 = mut_m |?> { mut_m = Maybe.None; $.count += 5; $.count }
+    assert (Maybe.is_none (ref mut_m))
+    assert (Maybe.default_value 0 e1 == 7 && mut_bag.count == 7)
+    let mut mut_rows = Maybe.Some [["a", "bb"], ["ccc"]]
+    let e2 = mut_rows |?> { mut_rows = Maybe.None; (pipe_one ())@[$].length }
+    assert (Maybe.default_value 0 e2 == 1 && Maybe.is_none (ref mut_rows))
+    ()
+
 export def arena_immutable_pipe_places :: i64
 fn arena_immutable_pipe_places =
+    let _ = ga05_verify_optional_pipe_compound_and_postfix_at ()
     let s = "he" + "llo"
     let p1 = (s |> pipe_len $) + (s |> pipe_pad $ 10) + (s |> pipe_pad $ s.length) + s.length
     let bag = PipeBag { label: "wo" + "rld!", count: 3 }

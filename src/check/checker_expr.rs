@@ -3325,13 +3325,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(in crate::check) fn is_simple_compound_place(place: &TypedExpr) -> bool {
+    fn is_simple_compound_ref(&self, expr: &TypedExpr) -> bool {
+        matches!(expr.kind, TypedExprKind::Local(_))
+            || (matches!(expr.kind, TypedExprKind::UnionPayload { .. })
+                && self.is_owned_immutable_maybe_place(expr))
+    }
+
+    pub(in crate::check) fn is_simple_compound_place(&self, place: &TypedExpr) -> bool {
         match &place.kind {
             TypedExprKind::Local(_) => true,
-            TypedExprKind::Dereference(inner) => matches!(inner.kind, TypedExprKind::Local(_)),
-            TypedExprKind::Field(base, _) => Self::is_simple_compound_place(base),
+            TypedExprKind::Dereference(inner) => self.is_simple_compound_ref(inner),
+            TypedExprKind::Field(base, _) => self.is_simple_compound_place(base),
             TypedExprKind::Index(base, idx) => {
-                Self::is_simple_compound_place(base) && Self::is_simple_compound_place_index(idx)
+                self.is_simple_compound_place(base) && Self::is_simple_compound_place_index(idx)
             }
             _ => false,
         }
@@ -3448,7 +3454,7 @@ impl<'a> Checker<'a> {
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
         if !pinned
-            && Self::is_simple_compound_place(&place)
+            && self.is_simple_compound_place(&place)
             && !Self::place_has_mutated_simple_index(&place, later)
         {
             return place;
@@ -3462,7 +3468,7 @@ impl<'a> Checker<'a> {
                 let inner_ty = self.inference.resolve(&inner.ty);
                 let ref_expr = if pinned && Self::is_exclusive_local_ref_chain(&inner) {
                     self.pin_reference(inner, bindings)
-                } else if matches!(inner.kind, TypedExprKind::Local(_)) {
+                } else if self.is_simple_compound_ref(&inner) {
                     inner
                 } else if inner.is_place() && matches!(inner_ty, Type::Reference(_, true)) {
                     self.reborrow_reference_to_local("$compound.ref.", inner, bindings)
@@ -9233,7 +9239,10 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             TypedExprKind::Local(_) => true,
             TypedExprKind::Field(inner, _) => self.is_simple_index_place(inner),
-            TypedExprKind::Dereference(inner) => self.is_immutable_ref_chain(inner),
+            TypedExprKind::Dereference(inner)
+            | TypedExprKind::UnionPayload { value: inner, .. } => {
+                self.is_immutable_ref_chain(inner)
+            }
             _ => false,
         }
     }
@@ -9241,7 +9250,9 @@ impl<'a> Checker<'a> {
     pub(in crate::check) fn is_immutable_ref_chain(&self, expr: &TypedExpr) -> bool {
         match &expr.kind {
             TypedExprKind::Local(id) => !self.mutable_locals.contains(id),
-            TypedExprKind::Field(inner, _) | TypedExprKind::Dereference(inner) => {
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::UnionPayload { value: inner, .. } => {
                 self.is_immutable_ref_chain(inner)
             }
             _ => false,
