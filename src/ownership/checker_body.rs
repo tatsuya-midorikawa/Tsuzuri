@@ -9523,28 +9523,6 @@ impl<'a, 'run> Checker<'a, 'run> {
         })
     }
 
-    fn eval_read_with_holder_guard(
-        &mut self,
-        expr: &TypedExpr,
-        during: &BTreeSet<usize>,
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        let prev_places = std::mem::take(&mut self.last_read_places);
-        let res = self.eval(expr, Use::Read, during);
-        let read_places = std::mem::replace(&mut self.last_read_places, prev_places);
-        let value = res?;
-        if Self::is_place(expr) && expr.ty.holds_exclusive_record(&self.module.types()) {
-            for (place, via) in &read_places {
-                self.access(place, via, Use::Borrow, span)?;
-                if self.operand_guard_depth > 0 {
-                    let lid = self.loan(place.clone(), false, via.clone(), span);
-                    self.operand_guards.push(lid);
-                }
-            }
-        }
-        Ok(value)
-    }
-
     fn find_compound_idx_base(place: &TypedExpr, local_id: usize) -> Option<&TypedExpr> {
         fn index_uses_local(idx: &TypedExpr, local_id: usize) -> bool {
             match &idx.kind {
@@ -9569,10 +9547,46 @@ impl<'a, 'run> Checker<'a, 'run> {
             _ => None,
         }
     }
+
+    fn is_guardable_index_key(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            E::Local(_) | E::Int(_) => true,
+            E::SaturatingIndex(inner) | E::FromEnd { offset: inner, .. } => {
+                Self::is_guardable_index_key(inner)
+            }
+            _ => false,
+        }
+    }
+
+    fn eval_read_with_holder_guard(
+        &mut self,
+        expr: &TypedExpr,
+        during: &BTreeSet<usize>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let prev_places = std::mem::take(&mut self.last_read_places);
+        let res = self.eval(expr, Use::Read, during);
+        let read_places = std::mem::replace(&mut self.last_read_places, prev_places);
+        let value = res?;
+        if Self::is_place(expr) && expr.ty.holds_exclusive_record(&self.module.types()) {
+            for (place, via) in &read_places {
+                self.access(place, via, Use::Borrow, span)?;
+                if self.operand_guard_depth > 0 {
+                    let lid = self.loan(place.clone(), false, via.clone(), span);
+                    self.operand_guards.push(lid);
+                }
+            }
+        }
+        Ok(value)
+    }
+
     pub(in crate::ownership) fn is_guardable_index_place(expr: &TypedExpr) -> bool {
         match &expr.kind {
             E::Local(_) => true,
             E::Field(inner, _) | E::Dereference(inner) => Self::is_guardable_index_place(inner),
+            E::Index(inner, idx) => {
+                Self::is_guardable_index_place(inner) && Self::is_guardable_index_key(idx)
+            }
             _ => false,
         }
     }

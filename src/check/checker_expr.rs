@@ -3337,15 +3337,120 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(in crate::check) fn simple_compound_index_local(expr: &TypedExpr) -> Option<usize> {
+        match &expr.kind {
+            TypedExprKind::Local(id) => Some(*id),
+            TypedExprKind::SaturatingIndex(inner)
+            | TypedExprKind::FromEnd { offset: inner, .. } => {
+                Self::simple_compound_index_local(inner)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::check) fn expr_mutates_local(expr: &TypedExpr, target_local: usize) -> bool {
+        let mut stack = vec![expr];
+        while let Some(current) = stack.pop() {
+            if let TypedExprKind::Assign(written, _) | TypedExprKind::Borrow(written, true) =
+                &current.kind
+                && Self::place_root_local(written) == Some(target_local)
+            {
+                return true;
+            }
+            let _ = current.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        false
+    }
+
+    pub(in crate::check) fn place_has_mutated_simple_index(
+        place: &TypedExpr,
+        later: &[&TypedExpr],
+    ) -> bool {
+        if later.is_empty() {
+            return false;
+        }
+        match &place.kind {
+            TypedExprKind::Field(base, _) | TypedExprKind::Dereference(base) => {
+                Self::place_has_mutated_simple_index(base, later)
+            }
+            TypedExprKind::Index(base, idx) => {
+                Self::simple_compound_index_local(idx)
+                    .is_some_and(|id| later.iter().any(|e| Self::expr_mutates_local(e, id)))
+                    || Self::place_has_mutated_simple_index(base, later)
+            }
+            _ => false,
+        }
+    }
+
+    fn bind_compound_index_expr(&mut self, idx: TypedExpr) -> (Local, TypedExpr, TypedExpr) {
+        match idx.kind {
+            TypedExprKind::SaturatingIndex(inner) => {
+                let inner_span = inner.span;
+                let inner_ty = self.inference.resolve(&inner.ty);
+                let loc =
+                    self.index_generated_local("$compound.idx.", inner_ty.clone(), inner_span);
+                let id = loc.id;
+                let replacement = TypedExpr {
+                    kind: TypedExprKind::SaturatingIndex(Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(id),
+                        ty: inner_ty,
+                        span: inner_span,
+                    })),
+                    ty: idx.ty,
+                    span: idx.span,
+                };
+                (loc, *inner, replacement)
+            }
+            TypedExprKind::FromEnd { offset, after } => {
+                let off_span = offset.span;
+                let off_ty = self.inference.resolve(&offset.ty);
+                let loc = self.index_generated_local("$compound.idx.", off_ty.clone(), off_span);
+                let id = loc.id;
+                let replacement = TypedExpr {
+                    kind: TypedExprKind::FromEnd {
+                        offset: Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(id),
+                            ty: off_ty,
+                            span: off_span,
+                        }),
+                        after,
+                    },
+                    ty: idx.ty,
+                    span: idx.span,
+                };
+                (loc, *offset, replacement)
+            }
+            _ => {
+                let idx_span = idx.span;
+                let idx_ty = self.inference.resolve(&idx.ty);
+                let loc = self.index_generated_local("$compound.idx.", idx_ty.clone(), idx_span);
+                let id = loc.id;
+                let replacement = TypedExpr {
+                    kind: TypedExprKind::Local(id),
+                    ty: idx_ty,
+                    span: idx_span,
+                };
+                (loc, idx, replacement)
+            }
+        }
+    }
+
     /// `pinned`: a key that is bound behind this place redirects a reference that the place
-    /// dereferences (G86, `key_redirects_place`).
+    /// dereferences (G86, `key_redirects_place`). `later`: keys evaluated after `place` (G90).
     pub(in crate::check) fn hoist_compound_place(
         &mut self,
         place: TypedExpr,
         pinned: bool,
+        later: &[&TypedExpr],
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
-        if !pinned && Self::is_simple_compound_place(&place) {
+        if !pinned
+            && Self::is_simple_compound_place(&place)
+            && !Self::place_has_mutated_simple_index(&place, later)
+        {
             return place;
         }
         let span = place.span;
@@ -3379,7 +3484,7 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Field(base, field) => {
-                let hoisted_base = self.hoist_compound_place(*base, pinned, bindings);
+                let hoisted_base = self.hoist_compound_place(*base, pinned, later, bindings);
                 TypedExpr {
                     kind: TypedExprKind::Field(Box::new(hoisted_base), field),
                     ty,
@@ -3387,73 +3492,98 @@ impl<'a> Checker<'a> {
                 }
             }
             TypedExprKind::Index(base, idx) => {
-                let pinned = pinned || Self::key_redirects_place(&idx, &base);
-                let hoisted_base = self.hoist_compound_place(*base, pinned, bindings);
                 let idx = *idx;
-                let hoisted_idx = if Self::is_simple_compound_place_index(&idx) {
+                let pinned = pinned || Self::key_redirects_place(&idx, &base);
+                let hoisted_base = {
+                    let mut inner_later = later.to_vec();
+                    inner_later.push(&idx);
+                    self.hoist_compound_place(*base, pinned, &inner_later, bindings)
+                };
+                let mutated_later = Self::simple_compound_index_local(&idx)
+                    .is_some_and(|id| later.iter().any(|e| Self::expr_mutates_local(e, id)));
+                let hoisted_idx = if Self::is_simple_compound_place_index(&idx) && !mutated_later {
                     idx
                 } else {
-                    match idx.kind {
-                        TypedExprKind::SaturatingIndex(inner) => {
-                            let inner_span = inner.span;
-                            let inner_ty = self.inference.resolve(&inner.ty);
-                            let loc = self.index_generated_local(
-                                "$compound.idx.",
-                                inner_ty.clone(),
-                                inner_span,
-                            );
-                            let id = loc.id;
-                            bindings.push((loc, *inner));
-                            TypedExpr {
-                                kind: TypedExprKind::SaturatingIndex(Box::new(TypedExpr {
-                                    kind: TypedExprKind::Local(id),
-                                    ty: inner_ty,
-                                    span: inner_span,
-                                })),
-                                ty: idx.ty,
-                                span: idx.span,
-                            }
-                        }
-                        TypedExprKind::FromEnd { offset, after } => {
-                            let off_span = offset.span;
-                            let off_ty = self.inference.resolve(&offset.ty);
-                            let loc = self.index_generated_local(
-                                "$compound.idx.",
-                                off_ty.clone(),
-                                off_span,
-                            );
-                            let id = loc.id;
-                            bindings.push((loc, *offset));
-                            TypedExpr {
-                                kind: TypedExprKind::FromEnd {
-                                    offset: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Local(id),
-                                        ty: off_ty,
-                                        span: off_span,
-                                    }),
-                                    after,
-                                },
-                                ty: idx.ty,
-                                span: idx.span,
-                            }
-                        }
-                        _ => {
-                            let idx_span = idx.span;
-                            let idx_ty = self.inference.resolve(&idx.ty);
-                            let loc = self.index_generated_local(
-                                "$compound.idx.",
-                                idx_ty.clone(),
-                                idx_span,
-                            );
-                            let id = loc.id;
-                            bindings.push((loc, idx));
-                            TypedExpr {
-                                kind: TypedExprKind::Local(id),
-                                ty: idx_ty,
-                                span: idx_span,
-                            }
-                        }
+                    let (loc, bound_val, replacement) = self.bind_compound_index_expr(idx);
+                    bindings.push((loc, bound_val));
+                    replacement
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Index(Box::new(hoisted_base), Box::new(hoisted_idx)),
+                    ty,
+                    span,
+                }
+            }
+            _ => place,
+        }
+    }
+
+    /// G90: when the right side of `p op= rhs` redirects a reference or mutates a simple index
+    /// local left in `hoisted_place`, pins/hoists only those remaining components in source order.
+    fn hoist_compound_place_for_rhs(
+        &mut self,
+        place: TypedExpr,
+        pin_ref: bool,
+        rhs: &TypedExpr,
+        cursor: &mut usize,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        let span = place.span;
+        let ty = place.ty.clone();
+        match place.kind {
+            TypedExprKind::Dereference(inner) => {
+                let inner = *inner;
+                let already_generated = matches!(
+                    &inner.kind,
+                    TypedExprKind::Local(id)
+                        if bindings.get(*cursor).is_some_and(|(loc, _)| loc.id == *id)
+                );
+                let ref_expr = if already_generated {
+                    *cursor += 1;
+                    inner
+                } else if pin_ref && Self::is_exclusive_local_ref_chain(&inner) {
+                    let mut tmp = Vec::with_capacity(1);
+                    let pinned = self.pin_reference(inner, &mut tmp);
+                    for item in tmp {
+                        bindings.insert(*cursor, item);
+                        *cursor += 1;
                     }
+                    pinned
+                } else {
+                    inner
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(ref_expr)),
+                    ty,
+                    span,
+                }
+            }
+            TypedExprKind::Field(base, field) => {
+                let hoisted_base =
+                    self.hoist_compound_place_for_rhs(*base, pin_ref, rhs, cursor, bindings);
+                TypedExpr {
+                    kind: TypedExprKind::Field(Box::new(hoisted_base), field),
+                    ty,
+                    span,
+                }
+            }
+            TypedExprKind::Index(base, idx) => {
+                let hoisted_base =
+                    self.hoist_compound_place_for_rhs(*base, pin_ref, rhs, cursor, bindings);
+                let idx = *idx;
+                let idx_local = Self::simple_compound_index_local(&idx);
+                let already_generated = idx_local
+                    .is_some_and(|id| bindings.get(*cursor).is_some_and(|(loc, _)| loc.id == id));
+                let hoisted_idx = if already_generated {
+                    *cursor += 1;
+                    idx
+                } else if idx_local.is_some_and(|id| Self::expr_mutates_local(rhs, id)) {
+                    let (loc, bound_val, replacement) = self.bind_compound_index_expr(idx);
+                    bindings.insert(*cursor, (loc, bound_val));
+                    *cursor += 1;
+                    replacement
+                } else {
+                    idx
                 };
                 TypedExpr {
                     kind: TypedExprKind::Index(Box::new(hoisted_base), Box::new(hoisted_idx)),
@@ -3887,7 +4017,8 @@ impl<'a> Checker<'a> {
             let hoisted = if Self::is_mut_target_simple_or_d9(&place) {
                 place
             } else {
-                self.hoist_index_mut_place(place, false, &mut bindings)
+                let pinned = Self::key_redirects_place(&rhs, &place);
+                self.hoist_index_mut_place(place, pinned, &mut bindings)
             };
             let h_span = hoisted.span;
             let h_ty = self.inference.resolve(&hoisted.ty);
@@ -4056,7 +4187,8 @@ impl<'a> Checker<'a> {
                 let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
                     value_base
                 } else {
-                    let pinned = !key_first && Self::key_redirects_place(&key, &value_base);
+                    let pinned = (!key_first && Self::key_redirects_place(&key, &value_base))
+                        || Self::key_redirects_place(&rhs, &value_base);
                     self.hoist_index_mut_place(value_base, pinned, &mut bindings)
                 };
                 if chain_kind == ChainBaseKind::MutWindow {
@@ -4415,7 +4547,8 @@ impl<'a> Checker<'a> {
         }
 
         let mut bindings = Vec::new();
-        let (shared_base_arg, mut_base_arg) = if let TypedExprKind::Dereference(inner) =
+        let mut base_already_pinned = true;
+        let (shared_base_arg, mut mut_base_arg) = if let TypedExprKind::Dereference(inner) =
             &value_base.kind
             && matches!(inner.ty, Type::Reference(_, true))
         {
@@ -4451,6 +4584,7 @@ impl<'a> Checker<'a> {
                 value_base
             } else {
                 let pinned = !key_first && Self::key_redirects_place(&key, &value_base);
+                base_already_pinned = pinned;
                 self.hoist_index_mut_place(value_base, pinned, &mut bindings)
             };
             if chain_kind == ChainBaseKind::MutWindow {
@@ -4541,6 +4675,68 @@ impl<'a> Checker<'a> {
                 span: combined.span,
             },
         };
+        if !base_already_pinned {
+            let rhs_probe = match &inner_combined.kind {
+                TypedExprKind::Binary(_, _, rhs_typed) => Some(rhs_typed.as_ref()),
+                TypedExprKind::Call(_, call_args) => call_args.last(),
+                _ => None,
+            };
+            if let Some(rhs_expr) = rhs_probe
+                && let TypedExprKind::Borrow(raw_mut_base, true) = &mut_base_arg.kind
+                && Self::key_redirects_place(rhs_expr, raw_mut_base)
+            {
+                let mut pin_bindings = Vec::new();
+                fn replace_unpinned_deref(
+                    checker: &mut Checker<'_>,
+                    expr: &mut TypedExpr,
+                    pinned_local: &mut Option<TypedExpr>,
+                    pin_bindings: &mut Vec<(Local, TypedExpr)>,
+                ) {
+                    match &mut expr.kind {
+                        TypedExprKind::Borrow(inner, _)
+                        | TypedExprKind::BorrowOperand(inner)
+                        | TypedExprKind::Field(inner, _)
+                        | TypedExprKind::Index(inner, _) => {
+                            replace_unpinned_deref(checker, inner, pinned_local, pin_bindings);
+                        }
+                        TypedExprKind::Dereference(ref_expr)
+                            if Checker::is_exclusive_local_ref_chain(ref_expr) =>
+                        {
+                            let replacement = pinned_local.get_or_insert_with(|| {
+                                checker.pin_reference((**ref_expr).clone(), pin_bindings)
+                            });
+                            **ref_expr = replacement.clone();
+                        }
+                        _ => {}
+                    }
+                }
+                let mut pinned_local = None;
+                replace_unpinned_deref(
+                    self,
+                    &mut mut_base_arg,
+                    &mut pinned_local,
+                    &mut pin_bindings,
+                );
+                if pinned_local.is_some() {
+                    if let Some((_, old_val)) =
+                        bindings.iter_mut().find(|(loc, _)| loc.id == old_id)
+                        && let TypedExprKind::Call(_, args) = &mut old_val.kind
+                        && let Some(shared_arg) = args.get_mut(1)
+                    {
+                        replace_unpinned_deref(
+                            self,
+                            shared_arg,
+                            &mut pinned_local,
+                            &mut pin_bindings,
+                        );
+                    }
+                    let insert_at = usize::from(key_first && key_at == 0);
+                    for (offset, item) in pin_bindings.into_iter().enumerate() {
+                        bindings.insert(insert_at + offset, item);
+                    }
+                }
+            }
+        }
         let final_elem_ty = self.inference.resolve(&combined.ty);
         let bin_expr = match inner_combined.kind {
             TypedExprKind::Binary(bin_op, lhs_old, rhs_typed) => {
@@ -5207,7 +5403,7 @@ impl<'a> Checker<'a> {
         }
 
         let mut bindings = Vec::new();
-        let hoisted_place = self.hoist_compound_place(place, false, &mut bindings);
+        let mut hoisted_place = self.hoist_compound_place(place, false, &[], &mut bindings);
         let read_place = hoisted_place.clone();
         let mut combined = match self.compound_builtin_rhs(op, op_span, read_place, value) {
             Ok(ok) => ok,
@@ -5239,6 +5435,47 @@ impl<'a> Checker<'a> {
                 return Err(err);
             }
         };
+        if !matches!(hoisted_place.kind, TypedExprKind::Dereference(_)) {
+            let rhs_opt = {
+                let inner = match &combined.kind {
+                    TypedExprKind::Checked(inner) => inner.as_ref(),
+                    _ => &combined,
+                };
+                match &inner.kind {
+                    TypedExprKind::Binary(_, _, rhs) => Some(rhs.as_ref()),
+                    TypedExprKind::Call(_, args) if args.len() == 2 => Some(&args[1]),
+                    _ => None,
+                }
+            };
+            if let Some(rhs_expr) = rhs_opt {
+                let pin_ref = Self::key_redirects_place(rhs_expr, &hoisted_place);
+                let mutates_idx = Self::place_has_mutated_simple_index(&hoisted_place, &[rhs_expr]);
+                if pin_ref || mutates_idx {
+                    let rhs_cloned = rhs_expr.clone();
+                    let mut cursor = 0;
+                    hoisted_place = self.hoist_compound_place_for_rhs(
+                        hoisted_place,
+                        pin_ref,
+                        &rhs_cloned,
+                        &mut cursor,
+                        &mut bindings,
+                    );
+                    let inner_mut = match &mut combined.kind {
+                        TypedExprKind::Checked(inner) => inner.as_mut(),
+                        _ => &mut combined,
+                    };
+                    match &mut inner_mut.kind {
+                        TypedExprKind::Binary(_, lhs, _) => **lhs = hoisted_place.clone(),
+                        TypedExprKind::Call(_, args) if args.len() == 2 => {
+                            if let TypedExprKind::Borrow(lhs, false) = &mut args[0].kind {
+                                **lhs = hoisted_place.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         if op == BinaryOp::Add
             && matches!(hoisted_place.ty, Type::String | Type::Utf8String)
             && let TypedExprKind::Binary(BinaryOp::Add, ref mut lhs, ref rhs) = combined.kind
