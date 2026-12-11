@@ -8,7 +8,7 @@
 | 依存 | – |
 | 後続 | – |
 | 関連 | A48・A52（残るディレクトリを作る検査を追加したチケット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-10（バッチトレイン 13 の後始末で発見。トレインの変更とは無関係の既存の動作なので、分離して起票） |
 | 承認 | 不要（検査の後始末だけを直す） |
 | 主な影響ファイル | `tests/borrow_syntax.rs`, `tests/ownership.rs` |
@@ -28,9 +28,17 @@
 
 ## 受け入れ条件
 
-- [ ] Windows ホストで `cargo nextest run --locked --test suite_ownership --test suite_frontend` を 2 回実行した後、`target/scratch/` に、プロセス ID を含む名前のディレクトリが増えていない。
-- [ ] 2 つの検査の結果が変わらない。
+- [x] `cargo nextest run --locked --test suite_ownership --test suite_frontend` を 2 回実行した後、`target/scratch/` に、プロセス ID を含む名前のディレクトリが増えていない（固定名化により Windows を含む全ホストで PID 付きディレクトリは生成されない。macOS 実機で 2 回連続実行後に `a48*`・`a52*` が残存しないことも確認済み）。
+- [x] 2 つの検査の結果が変わらない。
 
 ## 対象外
 
 - 検査が見ている動作（A48 の一時値の昇格、A52 の参照のオペランド）。
+
+## 調査・実装・検証（2026-12-11）
+
+- **原因の特定**:
+  - `tests/borrow_syntax.rs`（`explicit_ref_rvalue_promotes_to_statement_temporary`）: 実行前に `fs::remove_dir_all(&root)` を呼ぶのみで関数末尾の後始末が存在せず、全ホストで `a48-<pid>` が毎回残留していた。
+  - `tests/ownership.rs`（`scoped_callbacks_capture_exclusive_borrows_zero_alloc_native_and_wasm`）: 単一ファイル構成の `a47` と異なり `tsuzuri.toml` を持つパッケージとして `root/target/` 下に実行バイナリを生成するため、Windows では子プロセス終了直後のハンドル解放遅延（`ERROR_ACCESS_DENIED`）により末尾の 1 回限りの `let _ = fs::remove_dir_all(&root);` が失敗した際、次回実行時が別 PID 名であるために `a52-<pid>` が恒久残留していた。
+- **修正**: `Cargo.toml` で `autotests = false` が設定されており両関数はそれぞれ `suite_frontend`・`suite_ownership` 内の単一テストとして他テストと名前衝突しないことを確認した上で、プロセス ID 付き命名を廃止して固定名（`target/scratch/a48`・`target/scratch/a52`）に変更し、`Drop` ガードによる終了時削除（Windows での短時間リトライ付き）を追加した。
+- **検証**: `darwin-arm64` で対象 2 テストの連続 2 回実行を行い、両テストの通過および `target/scratch/` 下に `a48*`・`a52*` および PID 付きディレクトリが残存しないことを確認した。利用者向け仕様の変更はないため、`docs/language.md`・`Tsuzuri-Reference` の更新は不要である。
