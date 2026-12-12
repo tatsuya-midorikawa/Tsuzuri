@@ -41,3 +41,9 @@ export def sequential_reduce_batch :: own i64 -> own i64 -> i64
 fn sequential_reduce_batch count rounds =
     let source = new [i64](count, \index -> work rounds index)
     Array.sum (ref source)
+
+export def data_sum_only :: ref [i64] -> i64
+fn data_sum_only values = Parallel.sum values
+
+export def sequential_sum_only :: ref [i64] -> i64
+fn sequential_sum_only values = Array.sum values
