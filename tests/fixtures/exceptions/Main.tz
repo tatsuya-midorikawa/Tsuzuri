@@ -87,7 +87,7 @@ fn finally_raises value =
             let inner =
                 try
                     let square = @checked value * value
-                    "owned " + to_string square
+                    "owned " + str square
                 with
                 | e when value < 0 -> e
                 finally
@@ -107,10 +107,10 @@ fn loop_strings count =
     let mut caught = 0
     let mut total = 0
     for index in 0 ..= count - 1 do
-        let label = to_string index
+        let label = str index
         let result =
             try
-                let text = label + "-" + to_string index
+                let text = label + "-" + str index
                 let limit = @checked 9223372036854775800 + index
                 text.length + limit % 2
             with
@@ -141,7 +141,7 @@ fn checked_message value =
 export def bigint_digits :: own i64 -> i64
 fn bigint_digits exponent =
     let power = 2I ** BigInt.of_i64 exponent
-    (to_string power).length
+    (str power).length
 
 export def bigint_mod :: own i64 -> own i64 -> i64
 fn bigint_mod high low =
@@ -177,7 +177,7 @@ fn logic first second =
     let right = second != 0
     let negated = not left
     let piped = right |> not
-    ignore (to_string left)
+    ignore (str left)
     (if negated then 1 else 0) + (if piped then 10 else 0) + (if not (left && right) then 100 else 0)
 
 export def bits :: own i64 -> own i64 -> i64

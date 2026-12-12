@@ -249,14 +249,14 @@ let valid: ref string -> bool = String.is_well_formed
 let repair: ref string -> string = String.to_well_formed
 let bytes = u8"😀"
 let text = decode ref bytes
-let copied = clone_string ref text
+let copied = strdup ref text
 let encoded = encode ref copied
 let again = clone_bytes ref encoded
 let repaired = repair ref text
 assert (valid ref repaired)
 assert (text == copied && bytes == again)
 let shown: string = Display.display ref bytes
-let consumed: string = to_string again
+let consumed: string = str again
 text.length + bytes.length + shown.length + consumed.length
 "#,
     );
@@ -264,7 +264,7 @@ text.length + bytes.length + shown.length + consumed.length
         r#"let text = "x"
            Utf8String.clone ref text"#,
         r#"let bytes = u8"x"
-           clone_string ref bytes"#,
+           strdup ref bytes"#,
         r#"let text = "x"
            String.from_utf8 ref text"#,
         r#"let bytes = u8"x"
@@ -362,8 +362,8 @@ fn both_encodings_are_noncopy_and_keep_comparison_and_index_borrows() {
     for (ty, literal) in [("string", r#""x""#), ("utf8string", r#"u8"x""#)] {
         for source in [
             format!("let first = {literal}\nlet second = first\nfirst.length"),
-            format!("let first = {literal}\nlet second = to_string first\nfirst.length"),
-            format!("let text = {literal}\nlet rendered = text |> to_string\ntext.length"),
+            format!("let first = {literal}\nlet second = str first\nfirst.length"),
+            format!("let text = {literal}\nlet rendered = text |> str\ntext.length"),
             format!(
                 "def consume :: {ty} -> i64\nfn consume text = text.length\n\
                  let text = {literal}\nlet length = text |> consume\ntext.length"
@@ -394,7 +394,7 @@ fn both_encodings_are_noncopy_and_keep_comparison_and_index_borrows() {
            text < { let moved = text; moved }"#,
         "E1014",
     );
-    let ir = accepts("def transfer :: string -> string\nfn transfer text = to_string text");
+    let ir = accepts("def transfer :: string -> string\nfn transfer text = str text");
     let transfer = ir
         .split(" @tz.fn.Main.transfer(")
         .nth(1)
@@ -1104,7 +1104,7 @@ test "SIMD lane boundaries 0..64 for ASCII, Japanese, and surrogate pairs" =
             let left_a = Maybe.get (String.slice 0 pos (ref base_ascii))
             let right_a = Maybe.get (String.slice pos len (ref base_ascii))
             for needle in ["", "X", "XY", "XYZ", "XaaY"] do
-                let hay = clone_string (ref left_a) + clone_string (ref needle) + clone_string (ref right_a)
+                let hay = strdup (ref left_a) + strdup (ref needle) + strdup (ref right_a)
                 let ef = naive_find (ref needle) (ref hay)
                 let er = naive_rfind (ref needle) (ref hay)
                 if at (String.find (ref needle) (ref hay)) != ef then ok = false
@@ -1113,7 +1113,7 @@ test "SIMD lane boundaries 0..64 for ASCII, Japanese, and surrogate pairs" =
             let left_j = Maybe.get (String.slice 0 pos (ref base_jp))
             let right_j = Maybe.get (String.slice pos len (ref base_jp))
             for needle in ["", "猫", "吾輩", "😀", "猫あ😀"] do
-                let hay = clone_string (ref left_j) + clone_string (ref needle) + clone_string (ref right_j)
+                let hay = strdup (ref left_j) + strdup (ref needle) + strdup (ref right_j)
                 let ef = naive_find (ref needle) (ref hay)
                 let er = naive_rfind (ref needle) (ref hay)
                 if at (String.find (ref needle) (ref hay)) != ef then ok = false
@@ -1276,9 +1276,9 @@ test "periodic UTF-16 input takes linear time" =
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// PR30: converting `utf8string` to `string` (`String.from_utf8`, `to_string`, `Display.display`, `Display.quoted`)
+/// PR30: converting `utf8string` to `string` (`String.from_utf8`, `str`, `Display.display`, `Display.quoted`)
 /// calls `@tz.string.from_valid_utf8` without re-validating UTF-8 structure, and `Os.decode`, `Os.split_names`,
-/// `IO.try_readln`, and `Cbor.decode` use `String.__try_from_utf8_slice` (`@tz.string.try_from_utf8`) with zero
+/// `IO.try_gets`, and `Cbor.decode` use `String.__try_from_utf8_slice` (`@tz.string.try_from_utf8`) with zero
 /// intermediate `[ubyte]` / `utf8string` allocations and a single UTF-8 pass.
 #[test]
 fn validated_utf8_fast_decode_and_single_pass_std_boundaries() {
@@ -1298,7 +1298,7 @@ fn convert_all text raw =
     let a = String.from_utf8 text
     let b = Display.display text
     let q = Display.display (ref [Utf8String.clone text])
-    let c = to_string (Utf8String.clone text)
+    let c = str (Utf8String.clone text)
     let d = match Os.decode (Array.copy raw) with
         | Result.Ok s -> s.length
         | Result.Error _ -> -1
@@ -1314,7 +1314,7 @@ fn convert_all text raw =
     for helper in [
         "@tz.builtin.String.from_utf8(",
         "@tz.builtin.display.utf8string(",
-        "@tz.builtin.to_string.utf8string(",
+        "@tz.builtin.str.utf8string(",
         "@tz.builtin.display_quoted.utf8string(",
     ] {
         let body = function_body(&ir_probe, helper);
@@ -1366,7 +1366,7 @@ test "from_valid_utf8 handles multi-epoch ASCII, Latin-1, CJK, emoji, and mixed 
     ok = ok && String.from_utf8 (ref emoji) == String.repeat 200 (ref "😀🎉🚀🔥")
     ok = ok && String.from_utf8 (ref mixed) == String.repeat 220 (ref "A\0Ω😀中z\n")
     ok = ok && Display.display (ref mixed) == String.from_utf8 (ref mixed)
-    ok = ok && to_string (Utf8String.clone (ref latin1)) == String.from_utf8 (ref latin1)
+    ok = ok && str (Utf8String.clone (ref latin1)) == String.from_utf8 (ref latin1)
     Test.is_true ok
 
 test "Os.decode and Os.split_names eliminate intermediate allocations and preserve errors" =
@@ -1647,7 +1647,7 @@ fn stream_via_step data width =
             if step.malformed then had_err = true
             match step.prefix with
             | Maybe.Some ch ->
-                let s = to_string ch
+                let s = str ch
                 let u8s = Utf8String.of_str (ref s)
                 Vec.extend_slice (Utf8String.as_bytes (ref u8s)) (ref mut out)
             | Maybe.None -> ()
@@ -1955,7 +1955,7 @@ fn eq a b = Test.equal (ref a) (ref b)
 
 def make_delimited :: own i64 -> own string -> own string -> string
 fn make_delimited count token sep =
-    let parts = new [string](count, \_i -> clone_string (ref token))
+    let parts = new [string](count, \_i -> strdup (ref token))
     String.join (ref sep) (ref parts)
 
 test "String.split empty, 1-char SIMD boundaries (15/16/17/64/70), multi-char, BMP, and surrogates" =
@@ -2249,15 +2249,15 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
         let b = mk_latin1 n
         eq n a.length
         eq n b.length
-        let a_clone = clone_string (ref a)
+        let a_clone = strdup (ref a)
         Test.is_true (a == a_clone && String.compare (ref a) (ref a_clone) == 0)
-        let units = String.to_u16 (clone_string (ref b))
+        let units = String.to_u16 (strdup (ref b))
         eq n units.length
         let back = String.of_u16 units
         Test.is_true (back == b)
         let u8 = Utf8String.of_str (ref b)
         Test.is_true (String.from_utf8 (ref u8) == b)
-        let wide_wrap = "\u3042" + clone_string (ref b) + "\u3042"
+        let wide_wrap = "\u3042" + strdup (ref b) + "\u3042"
         let wide_b = match String.slice 1 (1 + n) (ref wide_wrap) with | Some s -> s | None -> ""
         Test.is_true (wide_b == b && String.compare (ref wide_b) (ref b) == 0)
         let mut sum_idx = 0i64
@@ -2265,12 +2265,12 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
         let mut sum_for = 0i64
         for ch in b do sum_for = sum_for + (ch as i64)
         eq sum_idx sum_for
-        let some_a: Maybe<string> = Maybe.Some (clone_string (ref a))
+        let some_a: Maybe<string> = Maybe.Some (strdup (ref a))
         let none_s: Maybe<string> = Maybe.None
         Test.is_true (Maybe.is_some (ref some_a) && Maybe.is_none (ref none_s))
         eq n (match some_a with | Some s -> s.length | None -> -1)
-        map = HashMap.insert (clone_string (ref b)) (n + 100) map
-        set = HashSet.insert (clone_string (ref a)) set
+        map = HashMap.insert (strdup (ref b)) (n + 100) map
+        set = HashSet.insert (strdup (ref a)) set
         Test.is_true (HashMap.has_ref (ref wide_b) (ref map))
         eq (n + 100) (match HashMap.get_ref (ref wide_b) (ref map) with | Some v -> v | None -> -1)
         Test.is_true (HashSet.contains_ref (ref a_clone) (ref set))
@@ -2278,15 +2278,15 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
     for n in [0i64, 1, 6, 7, 8] do
         let u = mk_utf16 n
         eq n u.length
-        let u_clone = clone_string (ref u)
+        let u_clone = strdup (ref u)
         Test.is_true (u == u_clone && String.compare (ref u) (ref u_clone) == 0)
-        let some_u: Maybe<string> = Maybe.Some (clone_string (ref u))
+        let some_u: Maybe<string> = Maybe.Some (strdup (ref u))
         eq n (match some_u with | Some s -> s.length | None -> -1)
         let u8 = Utf8String.of_str (ref u)
         Test.is_true (String.from_utf8 (ref u8) == u)
-        let back = String.of_u16 (String.to_u16 (clone_string (ref u)))
+        let back = String.of_u16 (String.to_u16 (strdup (ref u)))
         Test.is_true (back == u)
-        let grown = clone_string (ref u) + "\u3053"
+        let grown = strdup (ref u) + "\u3053"
         eq (n + 1) grown.length
         Test.is_true (grown[n] == 0x3053i16u)
 
@@ -2303,7 +2303,7 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
     eq 16 (hit (mk_ascii 16))
     eq 107 (hit (mk_utf16 7))
 
-    let num_s = to_string 123456789012345i64
+    let num_s = str 123456789012345i64
     eq 15 num_s.length
     let parsed_i: Maybe<i64> = Parse.parse (ref num_s)
     eq 123456789012345 (Maybe.or 0 parsed_i)
@@ -2311,7 +2311,7 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
     Test.is_true (interp == "k_42_v")
     let repl = String.replace (ref "_") (ref "-") (ref interp)
     Test.is_true (repl == "k-42-v")
-    let ch_s = to_string 'Z'
+    let ch_s = str 'Z'
     let parsed_c: Maybe<char> = Parse.parse (ref ch_s)
     Test.is_true (match parsed_c with | Some c -> c == 'Z' | None -> false)
 
@@ -2322,17 +2322,17 @@ test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm3
     let mut acc = 0i64
     for n in [0i64, 1, 6, 7, 14, 15] do
         let piece = match String.slice 0 n (ref big) with | Some s -> s | None -> ""
-        let copy = clone_string (ref piece)
+        let copy = strdup (ref piece)
         let left = match String.slice 0 (n / 2) (ref piece) with | Some s -> s | None -> ""
         let right = match String.slice (n / 2) n (ref copy) with | Some s -> s | None -> ""
         let joined = left + right
-        let formatted = to_string (n * 1234567)
+        let formatted = str (n * 1234567)
         let parsed: Maybe<i64> = Parse.parse (ref formatted)
         let interp = $"x{n}y"
         acc = acc + joined.length + Maybe.or 0 parsed + interp.length
     for n in [1i64, 6, 7] do
         let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
-        let uc = clone_string (ref u)
+        let uc = strdup (ref u)
         acc = acc + uc.length
     let stats = Alloc.since s0
     Test.is_true (acc > 0)
@@ -2371,18 +2371,18 @@ test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm3
     let mut acc = 0i64
     for n in [0i64, 1, 6, 7, 14, 15] do
         let piece = match String.slice 0 n (ref big) with | Some s -> s | None -> ""
-        let copy = clone_string (ref piece)
+        let copy = strdup (ref piece)
         let left = match String.slice 0 (n / 2) (ref piece) with | Some s -> s | None -> ""
         let right = match String.slice (n / 2) n (ref copy) with | Some s -> s | None -> ""
         let joined = left + right
-        let formatted = to_string (n * 1234567)
+        let formatted = str (n * 1234567)
         let parsed: Maybe<i64> = Parse.parse (ref formatted)
         let interp = $"x{n}y"
         let replaced = String.replace (ref "x") (ref "z") (ref interp)
         acc = acc + joined.length + Maybe.or 0 parsed + replaced.length
     for n in [1i64, 6, 7] do
         let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
-        let uc = clone_string (ref u)
+        let uc = strdup (ref u)
         acc = acc + uc.length
     let stats = Alloc.since s0
     Test.is_true (acc > 0)

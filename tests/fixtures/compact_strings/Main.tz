@@ -136,7 +136,7 @@ fn probe_edit a b =
     let text = variant a 1 + variant b 2
     let pattern = variant b 0
     let replacement = variant a 3
-    let replaced = if pattern.length == 0 then clone_string (ref text) else String.replace (ref text) (ref pattern) (ref replacement)
+    let replaced = if pattern.length == 0 then strdup (ref text) else String.replace (ref text) (ref pattern) (ref replacement)
     let repeated = String.repeat 3 (ref text)
     let trimmed = String.trim (ref text)
     let start = String.trim_start (ref text)
@@ -161,23 +161,23 @@ fn probe_interpolate a b =
 export def probe_display :: own i64 -> own i64 -> i64
 fn probe_display a b =
     let items = [variant a 0, variant b 1]
-    let shown = to_string items
+    let shown = str items
     let maybe: Maybe<string> = if a % 2 == 0 then Maybe.Some (variant b 2) else Maybe.None
-    let maybe_shown = to_string [match maybe with | Some text -> text | None -> variant b 3]
+    let maybe_shown = str [match maybe with | Some text -> text | None -> variant b 3]
     let pair = (variant a 3, b)
-    let pair_shown = to_string pair
-    let number = to_string (a * 100 - b)
-    let decimal = to_string (3.5 + (a as f64))
+    let pair_shown = str pair
+    let number = str (a * 100 - b)
+    let decimal = str (3.5 + (a as f64))
     digest (ref shown) + digest (ref maybe_shown) * 3 + digest (ref pair_shown) * 5 + digest (ref number) * 7 + digest (ref decimal) * 11
 
 export def probe_parse :: own i64 -> own i64 -> i64
 fn probe_parse a b =
     let digits = "12" + variant a 0 + "7"
     let integer: Maybe<i64> = Parse.parse (ref digits)
-    let small: Maybe<i8> = Parse.parse (ref (to_string (a * 7 - b)))
-    let wide: Maybe<i128> = Parse.parse (ref ("-" + to_string (a * 1000003 + b)))
+    let small: Maybe<i8> = Parse.parse (ref (str (a * 7 - b)))
+    let wide: Maybe<i128> = Parse.parse (ref ("-" + str (a * 1000003 + b)))
     let real: Maybe<f64> = Parse.parse (ref ("1" + variant b 0 + ".5"))
-    let signed: Maybe<f64> = Parse.parse (ref (to_string (a as f64 * 1.25 - 3.0)))
+    let signed: Maybe<f64> = Parse.parse (ref (str (a as f64 * 1.25 - 3.0)))
     let character: Maybe<char> = Parse.parse (ref (variant a 1))
     let first = (match integer with | Some value -> value | None -> 0 - 1) + (match small with | Some value -> value as i64 | None -> 0 - 2) * 3
     let second = (match wide with | Some value -> value as i64 | None -> 0 - 3) * 5 + (match real with | Some value -> value as i64 | None -> 0 - 4) * 7
@@ -187,7 +187,7 @@ fn probe_parse a b =
 export def probe_units :: own i64 -> own i64 -> i64
 fn probe_units a b =
     let text = variant a 0 + variant b 1
-    let units = String.to_u16 (clone_string (ref text))
+    let units = String.to_u16 (strdup (ref text))
     let mut sum = units.length
     for unit in units do sum = sum * 31 + (unit as i64)
     let back = String.of_u16 units
@@ -253,9 +253,9 @@ fn probe_collections a b =
     let array = Vec.to_array items
     let mut order = 0
     for item in array do order = order * 31 + digest (ref item)
-    let mut least = clone_string (ref array[0])
+    let mut least = strdup (ref array[0])
     for item in array do
-        if item < least then least = clone_string (ref item)
+        if item < least then least = strdup (ref item)
     order + digest (ref least) * 3
 
 export def probe_split_replace :: own i64 -> own i64 -> i64

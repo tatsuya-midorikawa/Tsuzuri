@@ -69,13 +69,9 @@ mod tests {
 
     #[test]
     fn suggests_near_last_names() {
-        let ids = [
-            "Acme::Shop::Cart.total",
-            "IO.writeln",
-            "Acme::Shop::Cart.Line",
-        ];
+        let ids = ["Acme::Shop::Cart.total", "IO.puts", "Acme::Shop::Cart.Line"];
         assert_eq!(suggestions(&ids, "totl"), ["Acme::Shop::Cart.total"]);
-        assert_eq!(suggestions(&ids, "IO.writln"), ["IO.writeln"]);
+        assert_eq!(suggestions(&ids, "IO.putss"), ["IO.puts"]);
         assert!(suggestions(&ids, "zzz").is_empty());
         assert_eq!(last_name("A::B.C"), "c");
         assert_eq!(last_name("A::B"), "b");

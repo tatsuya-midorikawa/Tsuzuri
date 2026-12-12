@@ -26,6 +26,6 @@ fn grown units =
     let mut text = ""
     let mut count = 0
     while count < units / 1000 do
-        text = text + clone_string (ref piece)
+        text = text + strdup (ref piece)
         count = count + 1
     text.length

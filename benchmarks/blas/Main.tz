@@ -41,9 +41,9 @@ def main :: unit -> i32 = \() ->
             match fast with
             | Result.Ok product ->
                 if round > 0 then
-                    do! IO.writeln ($"matmul n={n}: blas {stop - start} ns")
+                    do! IO.puts ($"matmul n={n}: blas {stop - start} ns")
                 last = product
-            | Result.Error _ -> do! IO.writeln ($"matmul n={n}: failed")
+            | Result.Error _ -> do! IO.puts ($"matmul n={n}: failed")
         for round in 0i64 ..< rounds do
             let! start = now ()
             let slow = Linalg.matmul (ref va) (ref vb)
@@ -51,8 +51,8 @@ def main :: unit -> i32 = \() ->
             match slow with
             | Result.Ok product ->
                 if round > 0 then
-                    do! IO.writeln ($"matmul n={n}: linalg {stop - start} ns, gap {gap (Tensor.as_array (ref product)) (Tensor.as_array (ref last))}")
-            | Result.Error _ -> do! IO.writeln ($"matmul n={n}: failed")
+                    do! IO.puts ($"matmul n={n}: linalg {stop - start} ns, gap {gap (Tensor.as_array (ref product)) (Tensor.as_array (ref last))}")
+            | Result.Error _ -> do! IO.puts ($"matmul n={n}: failed")
     for n in [128, 512] do
         // A diagonally dominant matrix, so both solvers pivot without trouble.
         let mut coefficients = wave (n * n)
@@ -70,9 +70,9 @@ def main :: unit -> i32 = \() ->
             match fast with
             | Result.Ok solution ->
                 if round > 0 then
-                    do! IO.writeln ($"solve n={n}: lapack {stop - start} ns")
+                    do! IO.puts ($"solve n={n}: lapack {stop - start} ns")
                 last = solution
-            | Result.Error _ -> do! IO.writeln ($"solve n={n}: failed")
+            | Result.Error _ -> do! IO.puts ($"solve n={n}: failed")
         for round in 0i64 ..< 6 do
             let! start = now ()
             let slow = Linalg.solve (ref va) (ref vb)
@@ -80,6 +80,6 @@ def main :: unit -> i32 = \() ->
             match slow with
             | Result.Ok solution ->
                 if round > 0 then
-                    do! IO.writeln ($"solve n={n}: linalg {stop - start} ns, gap {gap (Tensor.as_array (ref solution)) (Tensor.as_array (ref last))}")
-            | Result.Error _ -> do! IO.writeln ($"solve n={n}: failed")
+                    do! IO.puts ($"solve n={n}: linalg {stop - start} ns, gap {gap (Tensor.as_array (ref solution)) (Tensor.as_array (ref last))}")
+            | Result.Error _ -> do! IO.puts ($"solve n={n}: failed")
     0

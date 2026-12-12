@@ -111,7 +111,7 @@ fn displayed which =
     let text = sample which + ""
     let copy = Display.display ref text
     assert (copy == text)
-    let moved = to_string text
+    let moved = str text
     assert (moved == copy)
     copy.length + moved.length
 
@@ -148,7 +148,7 @@ fn round_trip which =
     assert (bytes == copy)
     let decoded = String.from_utf8 ref bytes
     let shown = Display.display ref copy
-    let moved = to_string copy
+    let moved = str copy
     assert (decoded == text && shown == text && moved == text)
     bytes.length
 
@@ -212,9 +212,9 @@ fn owned_paths count =
         assert (texts[0].length == 2 && texts[1].length == 2 && texts[2].length == 3)
         assert (byte_list[0].length == legacy().length + 1)
         let clone = Utf8String.clone ref byte_list[1]
-        let decoded = to_string clone
+        let decoded = str clone
         assert (decoded == "\0aé日本語😀\"\\\n\r\t?")
-        let strings = [|clone_string ref texts[1], "\uD800é"|]
+        let strings = [|strdup ref texts[1], "\uD800é"|]
         assert (strings[0] == strings[1])
         total = total + 42
     total
@@ -235,8 +235,8 @@ export def pipeline_paths :: own i64 -> i64
 fn pipeline_paths count =
     let owned_text = "\uD800" + "😀"
     let owned_bytes = u8"é" + u8"😀"
-    let render_text: unit -> string = \ignored -> owned_text |> to_string
-    let render_bytes: unit -> string = \ignored -> owned_bytes |> to_string
+    let render_text: unit -> string = \ignored -> owned_text |> str
+    let render_bytes: unit -> string = \ignored -> owned_bytes |> str
     let copied_text = render_text
     let copied_bytes = render_bytes
     let mut total = 0
@@ -248,7 +248,7 @@ fn pipeline_paths count =
         assert (first == "\uD800😀" && second == first)
         assert (third == "é😀" && fourth == third)
         total = total + (first |> consume_text) + (second |> consume_text) +
-            (third |> to_string |> consume_text) + (fourth |> consume_text)
+            (third |> str |> consume_text) + (fourth |> consume_text)
     total
 
 export def patterns :: bool
@@ -264,7 +264,7 @@ export def allocation_baseline :: i64
 fn allocation_baseline = ("a" + "😀").length
 
 export def allocation_move :: i64
-fn allocation_move = (to_string ("a" + "😀")).length
+fn allocation_move = (str ("a" + "😀")).length
 
 export def allocation_repair :: i64
 fn allocation_repair =

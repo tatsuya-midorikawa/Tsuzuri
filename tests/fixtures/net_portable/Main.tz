@@ -16,7 +16,7 @@ fn os_kind_text kind =
 
 /// "<Net.ErrorKind> <Os.ErrorKind> <system code>".
 def failure_text :: own Os.Error -> string
-fn failure_text error = to_string (Net.error_kind error) + " " + os_kind_text error.kind + " " + to_string error.code
+fn failure_text error = str (Net.error_kind error) + " " + os_kind_text error.kind + " " + str error.code
 
 def unit_text :: own Result<unit, Os.Error> -> string
 fn unit_text result =
@@ -27,7 +27,7 @@ fn unit_text result =
 def read_text :: own Result<[ubyte], Os.Error> -> string
 fn read_text result =
 	match result with
-	| Result.Ok bytes -> "read:" + to_string bytes.length
+	| Result.Ok bytes -> "read:" + str bytes.length
 	| Result.Error error -> failure_text error
 
 def bytes_of :: ref string -> [ubyte]
@@ -46,7 +46,7 @@ fn sum_of bytes =
 	total
 
 def say :: own string -> IO<unit>
-fn say text = IO.writeln text
+fn say text = IO.puts text
 
 /// Reads until `wanted` bytes have arrived, the stream ends, or a read fails: "<count> <sum>", or the failure.
 def rec collect :: own Net.TcpStream -> own i64 -> own i64 -> own i64 -> own i64 -> IO<string>
@@ -56,7 +56,7 @@ fn rec collect stream size wanted total sum = IO {
 	| Result.Ok bytes ->
 		let count = total + bytes.length
 		let all = sum + sum_of (ref bytes)
-		if bytes.length == 0 || count >= wanted then return to_string count + " " + to_string all
+		if bytes.length == 0 || count >= wanted then return str count + " " + str all
 		else return! collect stream size wanted count all
 }
 
@@ -74,7 +74,7 @@ fn echo_client address = IO {
 		let! rest = collect stream 4096 1000000 0 0
 		let! closed = Net.close stream
 		let! stale = Net.read stream 16 (Maybe.Some 100)
-		return "peer=" + to_string (Net.peer_addr stream == address) + " local_port=" + to_string (Net.port here != 0) + "\n" + unit_text written + "\n" + outcome + "\n" + unit_text shut + " rest=" + rest + "\n" + unit_text closed + " stale=" + read_text stale
+		return "peer=" + str (Net.peer_addr stream == address) + " local_port=" + str (Net.port here != 0) + "\n" + unit_text written + "\n" + outcome + "\n" + unit_text shut + " rest=" + rest + "\n" + unit_text closed + " stale=" + read_text stale
 }
 
 def run_echo :: own Net.Address -> IO<unit>
@@ -105,7 +105,7 @@ fn run_server _unit = IO {
 	match bound with
 	| Result.Error error -> do! say (failure_text error)
 	| Result.Ok listener ->
-		do! say ("port=" + to_string (Net.port (Net.local_addr listener)))
+		do! say ("port=" + str (Net.port (Net.local_addr listener)))
 		let! lines = (serve_one listener)
 		do! say lines
 }
@@ -145,7 +145,7 @@ fn run_timeouts _unit = IO {
 		let value = match late with
 			| Result.Error _ -> -1000
 			| Result.Ok bytes -> sum_of (ref bytes)
-		do! say ("late: " + to_string value + " " + (if unit_text sent == "ok" then "1" else "0"))
+		do! say ("late: " + str value + " " + (if unit_text sent == "ok" then "1" else "0"))
 		let! _closed_client = Net.close client
 		let! _closed_server = Net.close server
 		let! _closed_listener = Net.close_listener listener
@@ -253,7 +253,7 @@ fn datagram_send socket target data = IO {
 def udp_text :: own Result<([ubyte] * Net.Address), Os.Error> -> string
 fn udp_text result =
 	match result with
-	| Result.Ok (bytes, _) -> "datagram:" + to_string bytes.length
+	| Result.Ok (bytes, _) -> "datagram:" + str bytes.length
 	| Result.Error error -> failure_text error
 
 /// Two UDP sockets: a datagram and its source, then a timeout, a datagram to a closed port, a datagram that does not fit
@@ -269,7 +269,7 @@ fn run_udp _unit = IO {
 		let origin = Net.udp_local_addr sender
 		let! sent = datagram_send sender target (bytes_of (ref "udp"))
 		let! received = datagram_receive receiver origin
-		do! say ("exchange: " + to_string received + " " + to_string sent)
+		do! say ("exchange: " + str received + " " + str sent)
 		let! quiet = IO {
 			let! result = Net.recv_from receiver 64 (Maybe.Some 40)
 			return udp_text result
@@ -323,7 +323,7 @@ fn rec accept_greeted listener rounds = IO {
 			| Result.Ok bytes ->
 				let! _closed = Net.close stream
 				if bytes.length == 0 then return! accept_greeted listener (rounds - 1)
-				else return "accept: ok read:" + to_string bytes.length
+				else return "accept: ok read:" + str bytes.length
 			| Result.Error _ ->
 				let! _closed = Net.close stream
 				return! accept_greeted listener (rounds - 1)
@@ -339,7 +339,7 @@ fn run_accept_reset _unit = IO {
 	let! opened = Net.bind_udp loopback
 	match (bound, opened) with
 	| (Result.Ok listener, Result.Ok gate) ->
-		do! say ("ports=" + to_string (Net.port (Net.local_addr listener)) + " " + to_string (Net.port (Net.udp_local_addr gate)))
+		do! say ("ports=" + str (Net.port (Net.local_addr listener)) + " " + str (Net.port (Net.udp_local_addr gate)))
 		let! signal = Net.recv_from gate 16 (Maybe.Some 30000)
 		do! say ("gate: " + udp_text signal)
 		let! outcome = (accept_greeted listener 4)
@@ -402,13 +402,13 @@ fn run_stale address = IO {
 def bool_text :: own Result<bool, Os.Error> -> string
 fn bool_text result =
 	match result with
-	| Result.Ok value -> to_string value
+	| Result.Ok value -> str value
 	| Result.Error error -> failure_text error
 
 def count_text :: own Result<i64, Os.Error> -> string
 fn count_text result =
 	match result with
-	| Result.Ok count -> "count:" + to_string count
+	| Result.Ok count -> "count:" + str count
 	| Result.Error error -> failure_text error
 
 /// E22: zero-copy `read_into`, borrowed `write_slice`, and `TCP_NODELAY` get/set on a loopback pair.
@@ -437,7 +437,7 @@ fn run_buffer_io _unit = IO {
 		let timed = Net.read_into server (ref mut recv[0..]) (Maybe.Some 30)
 		let! shut = Net.shutdown client Net.Write
 		let eof = Net.read_into server (ref mut recv[0..]) (Maybe.Some 5000)
-		do! say ("io: " + count_text empty_r + " " + unit_text empty_w + " " + unit_text w + " " + to_string got + " " + to_string sum + " " + count_text timed + " " + unit_text shut + " " + count_text eof)
+		do! say ("io: " + count_text empty_r + " " + unit_text empty_w + " " + unit_text w + " " + str got + " " + str sum + " " + count_text timed + " " + unit_text shut + " " + count_text eof)
 		let! _cl_c = Net.close client
 		let! _cl_s = Net.close server
 		let! _cl_l = Net.close_listener listener
@@ -519,9 +519,9 @@ fn run_e25 _unit = IO {
 	let pre_c_k = match pre_c with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
 	let pre_a_k = match pre_a with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
 	let udp_pre_k = match udp_pre with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"
-	do! say ("backlog: " + to_string def_opts.backlog + " " + to_string def_opts.reuse_port + " " + to_string with_ok + " | " + (match bad_backlog0 with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | " + (match bad_backlog_neg with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"))
+	do! say ("backlog: " + str def_opts.backlog + " " + str def_opts.reuse_port + " " + str with_ok + " | " + (match bad_backlog0 with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | " + (match bad_backlog_neg with | Result.Error e -> failure_text e | Result.Ok _ -> "ok"))
 	do! say ("keepalive: " + unit_text ka_on + " " + unit_text ka_sub + " " + unit_text ka_off + " | " + unit_text ka_bad0 + " | " + unit_text ka_bad_neg + " | " + unit_text ka_dead)
-	do! say ("ctx: " + pre_c_k + " | " + pre_a_k + " | " + udp_pre_k + " | " + unit_text w1 + " " + to_string r1_len + " " + unit_text w2 + " " + count_text r2 + " " + count_text timed_r + " " + unit_text w3 + " " + to_string r3_len)
+	do! say ("ctx: " + pre_c_k + " | " + pre_a_k + " | " + udp_pre_k + " | " + unit_text w1 + " " + str r1_len + " " + unit_text w2 + " " + count_text r2 + " " + count_text timed_r + " " + unit_text w3 + " " + str r3_len)
 }
 
 /// E23: `write_vectored` / `write_vectored_ctx` and Unix domain stream sockets (`AF_UNIX`), exercising all
@@ -553,7 +553,7 @@ fn run_e23 sock_path = IO {
 		let! _ = Net.close client
 		let! _ = Net.close server
 		let! _ = Net.close_listener listener
-		do! say ("vec: " + unit_text wv0 + " " + unit_text wv_e + " " + unit_text wv1 + " " + unit_text wv2 + " " + to_string got + " " + to_string (sum_of (ref rbuf)))
+		do! say ("vec: " + unit_text wv0 + " " + unit_text wv_e + " " + unit_text wv1 + " " + unit_text wv2 + " " + str got + " " + str (sum_of (ref rbuf)))
 
 	// Path validation & NotFound before binding
 	let! bad_empty = Net.bind_unix ""
@@ -570,14 +570,14 @@ fn run_e23 sock_path = IO {
 		+ (match bad_abs with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
 		+ (match bad_long with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
 		+ (match bad_backlog with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " | "
-		+ (match missing with | Result.Error e -> to_string (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok") + " | "
-		+ (match missing_ctx with | Result.Error e -> to_string (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok"))
+		+ (match missing with | Result.Error e -> str (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok") + " | "
+		+ (match missing_ctx with | Result.Error e -> str (match e.kind with | Os.NotFound -> true | _ -> false) | Result.Ok _ -> "ok"))
 
 	// Full Unix stream round-trip + brackets
 	let! ul_res = Net.bind_unix_with 64 $"{sock_path}"
 	let ul = Result.get ul_res
 	let! dup = Net.bind_unix $"{sock_path}"
-	let dup_kind = match dup with | Result.Error e -> to_string (Net.error_kind e) | Result.Ok _ -> "ok"
+	let dup_kind = match dup with | Result.Error e -> str (Net.error_kind e) | Result.Ok _ -> "ok"
 	let root = Context.background ()
 	let pre_cancel = Context.with_cancel root
 	Context.cancel pre_cancel
@@ -640,7 +640,7 @@ fn run_e23 sock_path = IO {
 	let! _ = File.rm $"{sock_path}"
 	let br_val = match Result.get br with | Result.Ok v -> v | Result.Error _ -> -1
 	let ru1_sum = if ru1_ok then ru1_acc + ru2_val else -1
-	do! say ("unix-ok: " + dup_kind + " " + (match pre_au with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " " + unit_text wu1 + " " + to_string ru1_sum + " " + unit_text wu2 + " " + unit_text wu3 + " " + unit_text wu4 + " " + unit_text wu5 + " " + unit_text wu6 + " " + to_string (sum_of (ref ubuf)) + " " + unit_text shu + " " + count_text eof_u + " " + to_string br_val)
+	do! say ("unix-ok: " + dup_kind + " " + (match pre_au with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " " + unit_text wu1 + " " + str ru1_sum + " " + unit_text wu2 + " " + unit_text wu3 + " " + unit_text wu4 + " " + unit_text wu5 + " " + unit_text wu6 + " " + str (sum_of (ref ubuf)) + " " + unit_text shu + " " + count_text eof_u + " " + str br_val)
 }
 
 /// E26: `send_file` and `send_file_unix` send two ranges of `data.bin` in the directory `files`, whose bytes
@@ -665,7 +665,7 @@ fn run_e26 files = IO {
 		let stale = Net.send_file client file 0 10 (Maybe.Some 5000)
 		let! _ = Net.close server
 		let! _ = Net.close_listener listener
-		do! say ("tcp: " + count_text sent + " " + to_string got + " " + to_string (sum_of (ref buffer)) + " " + count_text stale)
+		do! say ("tcp: " + count_text sent + " " + str got + " " + str (sum_of (ref buffer)) + " " + count_text stale)
 	let path = $"{files}/e26-fixture.sock"
 	let! _ = File.rm $"{path}"
 	let! ul_res = Net.bind_unix $"{path}"
@@ -689,7 +689,7 @@ fn run_e26 files = IO {
 	let! _ = Net.close_unix us
 	let! _ = Net.close_unix_listener ul
 	let! _ = File.rm $"{path}"
-	do! say ("unix: " + count_text sent_unix + " " + to_string ugot + " " + to_string (sum_of (ref ubuf)) + " " + closed_kind)
+	do! say ("unix: " + count_text sent_unix + " " + str ugot + " " + str (sum_of (ref ubuf)) + " " + closed_kind)
 }
 
 def run_case :: ref string -> own Net.Address -> ref string -> IO<unit>
@@ -716,9 +716,9 @@ fn run_case name address extra =
 /// The case name, the port of the peer, and the peer's host (the Unix socket path for "e23", the directory of the file
 /// for "e26") come on three lines of stdin.
 def main :: own unit -> i32 = \() ->
-	let! name = IO.readln ()
-	let! port_text = IO.readln ()
-	let! host_text = IO.readln ()
+	let! name = IO.gets ()
+	let! port_text = IO.gets ()
+	let! host_text = IO.gets ()
 	let case = Maybe.or "" name
 	let extra = Maybe.or "127.0.0.1" host_text
 	if case == "e23" || case == "e26" then

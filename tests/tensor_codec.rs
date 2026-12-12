@@ -746,7 +746,7 @@ fn tables_of_text_of_numpy_decode() {
 #[test]
 fn archives_written_by_tsuzuri_read_back_with_every_option() {
     let source = r##"test "npz written and read back" =
-    let weights = Tensor.init [40, 25] (\index -> to_float (index % 9) * 0.5)
+    let weights = Tensor.init [40, 25] (\index -> flt (index % 9) * 0.5)
     let labels = Tensor.of_array [3] [1i64, -2i64, 3i64]
     let complex = Tensor.of_array [2] [Complex.of 1.5 (-2.0), Complex.of 0.0 4.0]
     let halves = Tensor.of_array [2] [1.5f16, -0.25f16]

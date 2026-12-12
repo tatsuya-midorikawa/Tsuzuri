@@ -45,5 +45,5 @@ def sides :: Shape -> i64 = \shape ->
 
 def main :: unit -> i32 = \() ->
     let shape = scale (Rect (2, 3)) 2
-    do! IO.writeln $"{name shape} {area shape} {perimeter shape} {sides shape} {is_round shape}"
+    do! IO.puts $"{name shape} {area shape} {perimeter shape} {sides shape} {is_round shape}"
     0

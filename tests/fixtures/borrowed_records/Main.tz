@@ -369,7 +369,7 @@ fn retarget editor text =
     { editor with edits = edits }
 
 private def retag {r s} :: ref mut {r} Tag {s} -> ref {s} string -> own i64 -> unit
-fn retag target text number = { deref target = Tag { text: text, owned: to_string number }; }
+fn retag target text number = { deref target = Tag { text: text, owned: str number }; }
 
 export def target_local :: i64
 fn target_local =
@@ -440,7 +440,7 @@ private def a39_add_len :: ref mut i64 -> ref [i64] -> unit
 fn a39_add_len n xs = deref n = deref n + Array.sum xs
 
 private def a39_set_label :: ref mut string -> string -> unit
-fn a39_set_label dst s = deref dst = clone_string s
+fn a39_set_label dst s = deref dst = strdup s
 
 export def a39_field_slice_and_disjoint :: i64
 fn a39_field_slice_and_disjoint =

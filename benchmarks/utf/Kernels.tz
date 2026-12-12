@@ -10,7 +10,7 @@ def utf_text :: own i64 -> own i64 -> string
 fn utf_text kind size =
     let mut text = pattern kind
     while text.length < size do
-        let copy = clone_string ref text
+        let copy = strdup ref text
         text = copy + text
     text
 
@@ -36,7 +36,7 @@ fn utf_from_utf8 kind size repeat =
 export def utf_equal :: own i64 -> own i64 -> own i64 -> i64
 fn utf_equal kind size repeat =
     let text = utf_text kind size
-    let right = clone_string ref text
+    let right = strdup ref text
     let mut total = 0
     for _ in 1 ..= repeat do
         if text == right then total = total + 1

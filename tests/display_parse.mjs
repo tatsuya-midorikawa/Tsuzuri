@@ -149,11 +149,11 @@ try {
     execute(process.execPath, [join(root, "tests/features.mjs"), compiler, "display_parse"]);
     for (const [name, source, expected, symbol] of [
       // A float's text is parsed by the numeric runtime, an integer's by the integer runtime in the module.
-      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); to_int (Maybe.get n) }', 42, "tz_soft_parse"],
+      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); int (Maybe.get n) }', 42, "tz_soft_parse"],
       ["integer-parse", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<i64> = Parse.parse (ref text); Maybe.get n }', 42, "tz.integer.parse"],
-      ["display-only", "export def value :: i64\nfn value = (to_string 4.5).length", 3, "tz_soft_format"],
+      ["display-only", "export def value :: i64\nfn value = (str 4.5).length", 3, "tz_soft_format"],
       // An integer's text comes from the integer formatter in the module, with no numeric runtime.
-      ["integer-display", "export def value :: i64\nfn value = (to_string 42).length + (to_string (-7i8)).length", 4, "tz.integer.format"],
+      ["integer-display", "export def value :: i64\nfn value = (str 42).length + (str (-7i8)).length", 4, "tz.integer.format"],
     ]) {
       const directory = join(temporary, name);
       mkdirSync(directory);
@@ -180,14 +180,14 @@ try {
     mkdirSync(consoleDirectory);
     const source = join(consoleDirectory, "Main.tz");
     for (const [expression, expected] of reference.console) {
-      for (const value of [expression, `to_string (${expression})`]) {
+      for (const value of [expression, `str (${expression})`]) {
         writeFileSync(source, value);
         for (const optimization of [0, 3]) {
           assert.equal(cli(["run", source, `-O${optimization}`]), `${expected}\n`, value);
         }
       }
     }
-    for (const [expression, expected] of [["()", ""], ["to_string ()", "()\n"]]) {
+    for (const [expression, expected] of [["()", ""], ["str ()", "()\n"]]) {
       writeFileSync(source, expression);
       assert.equal(cli(["run", source]), expected);
     }

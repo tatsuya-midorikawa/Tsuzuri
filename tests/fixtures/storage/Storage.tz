@@ -454,17 +454,17 @@ fn lent_capture =
 
 export def identity_concat_length :: own i64 -> i64
 fn identity_concat_length n =
-    (to_string (to_string ((if n == 0 then "ab" else "abcd") + "!"))).length
+    (str (str ((if n == 0 then "ab" else "abcd") + "!"))).length
 
 export def identity_concat_local :: own i64 -> i64
 fn identity_concat_local n =
-    let text = to_string ((if n == 0 then "ab" else "abcd") + "!")
+    let text = str ((if n == 0 then "ab" else "abcd") + "!")
     text.length + text[0] as i64
 
 export def identity_concat_copy :: own i64 -> i64
 fn identity_concat_copy n =
     let original = (if n == 0 then "ab" else "abcd") + "!"
-    let copied = to_string (clone_string ref original)
+    let copied = str (strdup ref original)
     original.length * 10 + copied.length
 
 export def promoted_zero_create :: i64

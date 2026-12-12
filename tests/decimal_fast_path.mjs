@@ -156,10 +156,10 @@ int main(void) {
     `// Preferred quantum, ties-to-even, subnormal, overflow, NaN sign, Math.*, Hash, Casts, Display/Parse
 export def preferred_quantum :: i64
 fn preferred_quantum =
-    let s1 = to_string (1.20d64 + 1.30d64)
-    let s2 = to_string (1.20d64 * 1.50d64)
-    let s3 = to_string (10.00d64 / 2.0d64)
-    let s4 = to_string (1.50d64 - 1.50d64)
+    let s1 = str (1.20d64 + 1.30d64)
+    let s2 = str (1.20d64 * 1.50d64)
+    let s3 = str (10.00d64 / 2.0d64)
+    let s4 = str (1.50d64 - 1.50d64)
     let neg_zero = Math.signbit (-0.00d64 - 0.00d64) && not (Math.signbit (1.50d64 - 1.50d64))
     let h_eq = Hash.hash (ref 1.00d64) == Hash.hash (ref 1d64) && Hash.hash (ref (-0.00d64)) == Hash.hash (ref 0d64)
     let ok = s1 == "2.5" && s2 == "1.8" && s3 == "5" && s4 == "0" && neg_zero && h_eq
@@ -186,7 +186,7 @@ export def math_casts_and_d32 :: i64
 fn math_casts_and_d32 =
     let sq = Math.sqrt 2.25d64 == 1.5d64 && Math.sqrt 2.25d32 == 1.5d32
     // Math.floor preserves quantum when already integral (2.00d64 -> "2.00")
-    let fl = to_string (Math.floor 2.00d64) == "2" && to_string (Math.floor (-2.5d64)) == "-3"
+    let fl = str (Math.floor 2.00d64) == "2" && str (Math.floor (-2.5d64)) == "-3"
     let rn = Math.round_even 2.5d64 == 2d64 && Math.round_even 3.5d64 == 4d64 && Math.round 2.5d64 == 3d64
     let c1 = ((-42i64 as d64) as i64) == -42i64 && ((12.75f64 as d64) as f64) == 12.75
     let c2 = ((3.5d32 as d64) as d32) == 3.5d32 && ((1.0d64 / 0.0d64) as i32) == 2147483647

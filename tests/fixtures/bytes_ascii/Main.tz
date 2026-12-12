@@ -137,7 +137,7 @@ fn write_at kind position length bits =
     let next = write_kind kind position bits (ref mut buf)
     next * 1000000000 + checksum (ref buf)
 
-// Writes at exact buffer capacity, verifies byte-for-byte equality with `to_string` / format spec, and round-trips through parse.
+// Writes at exact buffer capacity, verifies byte-for-byte equality with `str` / format spec, and round-trips through parse.
 export def write_matches_format :: own i64 -> own i64 -> i64
 fn write_matches_format kind bits =
     let needed =
@@ -147,8 +147,8 @@ fn write_matches_format kind bits =
     let mut buf = new [ubyte](needed, \_ -> 0ubyte)
     let next = write_kind kind 0 bits (ref mut buf)
     let expected =
-        if kind == 0 then to_string bits
-        elif kind == 1 then to_string (bits as i64u)
+        if kind == 0 then str bits
+        elif kind == 1 then str (bits as i64u)
         elif kind == 2 then $"{bits as i64u:x}"
         else $"{bits as i64u:X}"
     let expected_bytes = Utf8String.to_bytes (Utf8String.of_str (ref expected))

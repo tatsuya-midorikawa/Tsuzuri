@@ -185,8 +185,8 @@ fn apply_float(f: own fn(f64) -> f64, value: f64) -> f64 { f(value) }
 export fn rounded(value: f64) -> f64 { apply_float(floor, value) }
 export fn ceiling(value: f64) -> f64 { ceil(value) }
 export fn absolute(value: f64) -> f64 { abs(value) }
-export fn convert_int(value: f64) -> i64 { to_int(value) }
-export fn convert_float(value: i64) -> f64 { value |> to_float }
+export fn convert_int(value: f64) -> i64 { int(value) }
+export fn convert_float(value: i64) -> f64 { value |> flt }
 export fn float_divide(a: f64, b: f64) -> f64 { a / b }
 export fn float_equal(a: f64, b: f64) -> bool { a == b }
 export fn float_not_equal(a: f64, b: f64) -> bool { a != b }

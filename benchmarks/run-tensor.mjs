@@ -48,7 +48,7 @@ fn now_ns _ =
 
 def emit_sample :: i64 -> i64 -> i64 -> unit
 fn emit_sample id round ns =
-    do! IO.writeln (to_string id + " " + to_string round + " " + to_string ns)
+    do! IO.puts (str id + " " + str round + " " + str ns)
 
 def main :: unit -> i32
 fn main _ =

@@ -264,7 +264,7 @@ function renderStatement(stmt) {
     case "let": return `let ${stmt.n} = ${render(stmt.e)};`;
     case "mut": return `let mut ${stmt.n} = ${render(stmt.e)};`;
     case "set": return `${stmt.n} = ${render(stmt.e)};`;
-    case "str": return `let ${stmt.n} = to_string (${render(stmt.e)});`;
+    case "str": return `let ${stmt.n} = str (${render(stmt.e)});`;
     case "arr": return `let ${stmt.n} = [${stmt.es.map(render).join(", ")}];`;
     case "lam": return `let ${stmt.n} = \\(${stmt.k}: i64) (${stmt.x}: i64) -> ${render(stmt.body)};`;
     case "part": return `let ${stmt.n} = (${stmt.f} ${render(stmt.a)});`;
@@ -281,7 +281,7 @@ function source(functions) {
   const lines = ["def apply1 :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x", ""];
   for (const { n, parameter, body } of functions) lines.push(`def ${n} :: i64 -> i64 = \\${parameter} -> ${render(body)}`, "");
   lines.push("def main :: unit -> i32 = \\() ->");
-  for (const { n } of functions) for (const input of inputs) lines.push(`    do! IO.writeln (to_string (${n} ${input}i64))`);
+  for (const { n } of functions) for (const input of inputs) lines.push(`    do! IO.puts (str (${n} ${input}i64))`);
   lines.push("    0", "");
   return lines.join("\n");
 }

@@ -637,13 +637,13 @@ function source(program, tail) {
   }
   if (tail === "run") {
     lines.push("", "def main :: [string] -> i32 = \\args ->", "    let z = args.length");
-    for (const k of program.inputs) lines.push(`    do! IO.writeln (to_string (run (${int64Text(k)} + z)))`);
+    for (const k of program.inputs) lines.push(`    do! IO.puts (str (run (${int64Text(k)} + z)))`);
     lines.push("    0");
   } else if (tail === "const") {
     lines.push("");
     program.inputs.forEach((k, j) => lines.push(`const C${j}: i64 = run ${int64Text(k)}`));
     lines.push("", "def main :: unit -> i32 = \\() ->");
-    program.inputs.forEach((_, j) => lines.push(`    do! IO.writeln (to_string C${j})`));
+    program.inputs.forEach((_, j) => lines.push(`    do! IO.puts (str C${j})`));
     lines.push("    0");
   }
   return `${lines.join("\n")}\n`;
@@ -974,8 +974,8 @@ function sourceOwned(program, tail) {
   if (tail === "run") {
     lines.push("", "def main :: [string] -> i32 = \\args ->", "    let z = args.length");
     program.inputs.forEach((k, j) => {
-      if (nativeLeaks) lines.push(`    let b${j} = Alloc.snapshot ()`, `    let r${j} = run (${int64Text(k)} + z)`, `    let d${j} = Alloc.since b${j}`, `    do! IO.writeln (to_string r${j} + " leaked " + to_string (d${j}.allocs - d${j}.frees))`);
-      else lines.push(`    do! IO.writeln (to_string (run (${int64Text(k)} + z)))`);
+      if (nativeLeaks) lines.push(`    let b${j} = Alloc.snapshot ()`, `    let r${j} = run (${int64Text(k)} + z)`, `    let d${j} = Alloc.since b${j}`, `    do! IO.puts (str r${j} + " leaked " + str (d${j}.allocs - d${j}.frees))`);
+      else lines.push(`    do! IO.puts (str (run (${int64Text(k)} + z)))`);
     });
     lines.push("    0");
   }
@@ -1568,7 +1568,7 @@ async function checkProgram(seed) {
 async function supportsAlloc() {
   const folder = join(outputRoot, "alloc-probe");
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let before = Alloc.snapshot ()\n    let spent = Alloc.since before\n    do! IO.writeln (to_string (spent.allocs - spent.frees))\n    0\n");
+  writeFileSync(join(folder, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let before = Alloc.snapshot ()\n    let spent = Alloc.since before\n    do! IO.puts (str (spent.allocs - spent.frees))\n    0\n");
   const result = await exec(compiler, ["run", folder, "--allocator", "counting", "--no-cache"], { env: { TMPDIR: folder } });
   rmSync(folder, { recursive: true, force: true });
   return result.status === 0 && result.stdout.trim() === "0";

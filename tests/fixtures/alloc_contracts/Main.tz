@@ -343,12 +343,12 @@ test "string literal, length, equality, search: no allocation" =
     expect "string reads" 0 0 0 0 used
     assert (length == 405 && same && found)
 
-// Rule: to_string returns a new UTF-16 string: five digits x two bytes.
-test "to_string: one block of two bytes per digit" =
+// Rule: str returns a new UTF-16 string: five digits x two bytes.
+test "str: one block of two bytes per digit" =
     let start = Alloc.snapshot ()
-    let text = to_string 12345
+    let text = str 12345
     let used = Alloc.since start
-    expect "to_string 12345" 1 0 0 10 used
+    expect "str 12345" 1 0 0 10 used
     assert (String.len (ref text) == 5)
 
 // Rule: repeat returns a new UTF-16 string: 10 x 40 code units x two bytes.

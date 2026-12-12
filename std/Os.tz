@@ -21,7 +21,7 @@ def message :: ref Error -> string = \error ->
         | InvalidEncoding -> "invalid encoding"
         | Interrupted -> "interrupted"
         | Other -> "other"
-    if error.code == 0i32 then kind else kind + " (os error " + to_string error.code + ")"
+    if error.code == 0i32 then kind else kind + " (os error " + str error.code + ")"
 
 /// Encodes a path, name, or text for the system; a lone surrogate is `InvalidEncoding`.
 ///

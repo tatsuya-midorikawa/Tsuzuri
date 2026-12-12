@@ -1416,7 +1416,7 @@ fn a_text_read_in_pieces_is_merged_as_a_whole() {
     std::fs::write(
         directory.join("Main.tz"),
         format!(
-            "private def total :: i64u -> i64u = \\seed ->\n    let mut sum = 0i64u\n{}\n    sum\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (total 7i64u))\n    0\n",
+            "private def total :: i64u -> i64u = \\seed ->\n    let mut sum = 0i64u\n{}\n    sum\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (total 7i64u))\n    0\n",
             sum.join("\n")
         ),
     )

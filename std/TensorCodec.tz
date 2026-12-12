@@ -332,7 +332,7 @@ private def push_text :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte> = \text 
     for index in 0i64 ..< text.length do bytes = Vec.push_owned text[index] bytes
     bytes
 
-private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_text (ref (Utf8String.of_str (to_string value))) output
+private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_text (ref (Utf8String.of_str (str value))) output
 
 private def push_spaces :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \count output ->
     let mut bytes = output
@@ -508,7 +508,7 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
 /// header hold every element.
 ///
 /// ```tsuzuri run=float64%20[2,%203]%20128
-/// let t = Tensor.init [2, 3] (\i -> to_float i)
+/// let t = Tensor.init [2, 3] (\i -> flt i)
 /// let bytes = Result.get (TensorCodec.encode_npy (Tensor.view t))
 /// match TensorCodec.inspect_npy bytes with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset}"
@@ -623,7 +623,7 @@ private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte> = \dtype shape ->
         text = push_number shape[axis] text
     if shape.length == 1 then text = push_text u8"," text
     text = push_text u8"), }" text
-    if shape.length > 0 then text = push_spaces (21 - (to_string shape[0]).length) text
+    if shape.length > 0 then text = push_spaces (21 - (str shape[0]).length) text
     let body = Vec.len (ref text) + 1
     let wide = body + (64 - (10 + body) % 64) >= 65536
     let prefix = if wide then 12 else 10
@@ -1696,7 +1696,7 @@ def inspect_st :: ref string -> ref [ubyte] -> Result<Header, Error> = \name byt
             | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy (ref entries[found].shape), fortran_order: false, big_endian: false, data_offset: entries[found].offset })
 
 // A JSON number of a size.
-private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (to_string value)))))
+private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (str value)))))
 
 /// Encodes named tensors as a Safetensors file with a `__metadata__` map of text to text (none when
 /// `metadata` is empty). The tensors are laid out by descending element size class and then by name, so that
@@ -1790,7 +1790,7 @@ private def push_zip64_sizes :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyt
 /// or longer than 65,531 bytes of UTF-8 is `InvalidArchive`.
 ///
 /// ```tsuzuri run=true
-/// let t = Tensor.init [1000] (\i -> to_float (i % 7))
+/// let t = Tensor.init [1000] (\i -> flt (i % 7))
 /// let options = TensorCodec.NpzOptions { compress: true, zip64: false }
 /// let small = Result.get (TensorCodec.encode_npz_with options [("x", TensorCodec.to_raw (Tensor.view t))])
 /// small.length < 1000

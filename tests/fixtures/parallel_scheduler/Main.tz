@@ -186,7 +186,7 @@ fn chunk_captured count size =
 
 export def chunk_strings :: own i64 -> i64
 fn chunk_strings count =
-    let mut words = new [string](count, \index -> to_string (count - index))
+    let mut words = new [string](count, \index -> str (count - index))
     Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_mut chunk) (ref mut words)
     let mut sum = 0i64
     for word in words do sum = sum * 31 + word.length

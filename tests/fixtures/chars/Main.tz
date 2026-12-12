@@ -4,7 +4,7 @@ fn all_code_units =
     for number in 0 ..= 65535 do
         let value = Char.of_u16 (number as i16u)
         assert (Char.to_u16 value == number as i16u)
-        let text = to_string value
+        let text = str value
         assert (text.length == 1 && text[0] == number as i16u)
         let parsed: Maybe<char> = Parse.parse (ref text)
         assert (Maybe.get parsed == value)
@@ -21,7 +21,7 @@ export def scalar_roundtrip :: own i32u -> bool
 fn scalar_roundtrip number =
     match Utf8Char.of_u32 number with
     | Some value ->
-        let text = to_string value
+        let text = str value
         let parsed: Maybe<utf8char> = Parse.parse (ref text)
         Utf8Char.to_u32 value == number && Maybe.get parsed == value
     | None -> number > 1114111i32u || (number >= 55296i32u && number <= 57343i32u)

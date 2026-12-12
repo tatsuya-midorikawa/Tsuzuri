@@ -34,7 +34,7 @@ def delta :: own i64 -> i64 = \\k -> {
 }
 
 def main :: own unit -> i32 = \\() ->
-    do! IO.writeln (alpha 1 + beta 2 + gamma 3 4 + delta 5)
+    do! IO.puts (alpha 1 + beta 2 + gamma 3 4 + delta 5)
     0
 `;
 

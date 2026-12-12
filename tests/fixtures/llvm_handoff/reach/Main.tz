@@ -45,4 +45,4 @@ fn unused_total x =
 
 def unused_closure :: i64 -> i64 = \x -> apply_twice (\y -> y * y) x
 
-to_string (total 6) + "," + to_string (apply_twice add_three 10) + "," + to_string (Extra.used_helper 5)
+str (total 6) + "," + str (apply_twice add_three 10) + "," + str (Extra.used_helper 5)

@@ -4303,7 +4303,7 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
     let mut matches: Vec<(i64 * i64)> = Vec.empty()
     fast_find_all_utf16_into re text (ref mut matches)
     let mcount = Vec.len (ref matches)
-    if mcount == 0 then clone_string text
+    if mcount == 0 then strdup text
     else
         let needs_sub = template_needs_groups (ref parts) re.groups
         let slots = if needs_sub then 2 * (re.groups + 1) else 0

@@ -1,9 +1,9 @@
 def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 def pick :: unit -> (i64 -> i64) = \() ->
-    do! IO.writeln "pick"
+    do! IO.puts "pick"
     \n -> n + 1
 (pick ()) (say 5)
 

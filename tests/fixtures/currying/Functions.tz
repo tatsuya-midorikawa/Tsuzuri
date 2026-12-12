@@ -168,7 +168,7 @@ fn curried_dynamic flag count =
 export def curried_dynamic_owned :: own bool -> i64
 fn curried_dynamic_owned flag =
     let literal = "abc"
-    let prefix = clone_string ref literal
+    let prefix = strdup ref literal
     let transform: string -> string =
         if flag then \suffix -> prefix + suffix
         else \suffix -> suffix + prefix
@@ -204,7 +204,7 @@ fn curry_add3 a b c = a + b + c
 export def curried_mixed_kinds :: own i64 -> i64
 fn curried_mixed_kinds seed =
     let literal = "abc"
-    let prefix = clone_string ref literal
+    let prefix = strdup ref literal
     let plain: i64 -> i64 = curry_inc
     let immediate: i64 -> i64 = \x -> x + seed
     let heap: i64 -> i64 = \x -> x + prefix.length
@@ -220,7 +220,7 @@ fn curried_mixed_kinds seed =
 export def curried_optional :: own bool -> own i64 -> i64
 fn curried_optional flag seed =
     let literal = "abcd"
-    let text = clone_string ref literal
+    let text = strdup ref literal
     let callback: Maybe<i64 -> i64> =
         if flag then Maybe.Some (\x -> x + seed + text.length) else Maybe.None
     let copy = callback
@@ -235,7 +235,7 @@ fn curried_optional flag seed =
 export def curried_dynamic_init :: own bool -> own i64 -> i64
 fn curried_dynamic_init flag count =
     let literal = "abcd"
-    let text = clone_string ref literal
+    let text = strdup ref literal
     let initialize: i64 -> i64 =
         if flag then \index -> index + text.length
         else \index -> index * text.length

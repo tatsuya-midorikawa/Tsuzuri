@@ -1,9 +1,9 @@
 def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 def pick :: ref mut i64 -> i64 -> ref mut i64 = \r n ->
-    do! IO.writeln ("place " + to_string n)
+    do! IO.puts ("place " + str n)
     r
 
 def f :: unit -> i64 = \() ->

@@ -7,17 +7,17 @@
 
 ```text
 IO {
-    do! IO.write "Name: "
-    let! line = IO.readln ()
-    do! IO.writeln (Maybe.or "world" line)
+    do! IO.print "Name: "
+    let! line = IO.gets ()
+    do! IO.puts (Maybe.or "world" line)
 }
 ```
 
-`IO.readln : unit -> IO<Maybe<string>>` は標準入力（stdin）からの 1 行読み込みを担当し、`IO.write` および `IO.writeln` は標準出力（stdout）、`IO.write_err` および `IO.write_errln` は標準エラー出力（stderr）への出力を担当します。名前の `ln` は行単位（出力では末尾の LF、入力では行末の改行の除去）、`err` は標準エラー出力を表し、これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_readln`、`IO.try_write`、`IO.try_writeln`、`IO.try_write_err`、`IO.try_write_errln`）があります。
-以前の名前（`read_line`、`write_line`、`write_error`、`write_error_line` と、それぞれの `try_` 版）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ確実に書き換えます（E17。[診断](#診断)の `E1040`）。
+`IO.gets : unit -> IO<Maybe<string>>` は標準入力（stdin）からの 1 行読み込みを担当し、`IO.print` および `IO.puts` は標準出力（stdout、改行なし／末尾 LF 付き）、`IO.eprint` および `IO.eputs` は標準エラー出力（stderr、改行なし／末尾 LF 付き）への出力を担当します。これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_gets`、`IO.try_print`、`IO.try_puts`、`IO.try_eprint`、`IO.try_eputs`）があります。
+以前の名前（E17 の `readln`・`write`・`writeln`・`write_err`・`write_errln` と `try_` 版、および E17 以前の `read_line`・`write_line`・`write_error`・`write_error_line` と `try_` 版の計 18 個）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ 1 ラウンドで確実に書き換えます（E17・KS06。[診断](#診断)の `E1040`）。
 出力関数のシグネチャは `(Display<'a>, Capture<'a>) => 'a -> IO<unit>` であり、実際の文字列表現の生成処理もアクションの実行時に初めて評価されます。`try_` プレフィックスを持つ各 API は、実行結果を `Result<..., IO.Error>` 型で安全に返却します。
 エラー型 `IO.Error` のバリアントには `ReadFailed`、`WriteFailed`、`InvalidEncoding`、`Unavailable` が用意されています（通常版の API はこれらのエラー発生時に安全にトラップします）。標準ハンドルを持たずに起動されたプロセス（Windows の GUI サブシステムの実行ファイルを Explorer や `Start-Process` から起動したとき、または POSIX で標準ファイルディスクリプタ 0〜2 が閉じているとき）では、`try_` 版の API は `IO.Unavailable` を返し、`try_` の付かない API はトラップします（Windows では終了コード `0xC000001D`。Windows で標準エラーのハンドルが無いときは、`--trap-info` の報告と `Debug.print`・`Debug.trace` は `OutputDebugStringW` へ送られます）。標準入力の終端（EOF）に達した場合は `None` を返し、空行を読み込んだ場合は `Some ""` を返し、末尾に改行のない最終行を読み込んだ場合も `Some` として安全に返します。
-入力データからは LF および CRLF 改行が自動的に除去され、UTF-8 から内部の `string`（UTF-16）へと厳密にデコードされます。出力は常に UTF-8 バイト列として書き出され、`ln` 版の API（`writeln`、`write_errln` とそれらの `try_` 版）のみ末尾に LF 改行を付加します。孤立サロゲートを含む文字列の出力はエラーとなり、途中に NUL 文字を含む文字列データも欠落することなく完全に保持されます。
+入力データからは LF および CRLF 改行が自動的に除去され、UTF-8 から内部の `string`（UTF-16）へと厳密にデコードされます。出力は常に UTF-8 バイト列として書き出され、行出力版の API（`puts`、`eputs` とそれらの `try_` 版）のみ末尾に LF 改行を付加します。孤立サロゲートを含む文字列の出力はエラーとなり、途中に NUL 文字を含む文字列データも欠落することなく完全に保持されます。
 ネイティブ環境では標準 C ライブラリ（stdio）のバッファリングと逐次処理を活用し、出力操作ごとに出力バッファを確実にフラッシュ（flush）します。書き込みの途中で I/O エラーが発生した場合であっても、すでに出力されたデータが取り消されることはありません。なお、システムメモリ枯渇、ABI 違反、OS レベルの致命的シグナルは回復可能な `Result` の対象外であり、直ちにトラップまたはプロセス停止となります。
 
 コンピュテーション式構文において、`let!`、`do!`、`return`、`return!`、`match!`、条件分岐、配列に対する `for`、`while`、ならびに `and!` は既存のビルダー展開規則に従って安全に展開されます（`and!` による複数アクションの結合は左から右へと順次逐次実行されます）。
@@ -26,11 +26,11 @@ IO {
 
 戻り値の型が判明しており、かつその型にコンピュテーション式ビルダーが関連付けられていない関数本体（例えば `def main :: unit -> i32` の本体の `i32` など）では、IO の `let!` や `do!` 構文をその場で直ちに順次実行する直接形式（direct style）が適用されます。
 `try` ブロックの本体、例外ハンドラ、`finally` 節の内部、および IO 束縛の直後に通常の結果式を配置したトップレベルコードにおいても同様の直接実行が行われます（直接実行が許可されているのは IO 関連の束縛のみです）。
-なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.writeln "x" |> ignore`）。
+なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.puts "x" |> ignore`）。
 
 ```text
 def main :: unit -> i32 = \() ->
-    do! IO.writeln "hello"
+    do! IO.puts "hello"
     0
 ```
 
@@ -39,7 +39,7 @@ def main :: unit -> i32 = \() ->
 WASM は到達する操作だけを `tsuzuri_io.read_line(ptr) -> i32`／`tsuzuri_io.write(i32, ptr, i64) -> i32` として import し、未提供時に無視しません。
 read_line は改行を除いた所有 UTF-8 bytes の descriptor（offset0 pointer、offset8 i64 length、size16）を全経路で設定し、0=行／1=EOF／2=失敗を返します。
 所有バッファは `tsuzuri_alloc` で確保し、空行・EOF・失敗は NULL／0 にできます。状態・長さ・NULL・範囲を受領時に検査し、UTF-8 検査は通常の from_bytes で行います。
-write は fd1／fd2 と借用 UTF-8 bytes を受け、0=全量書き込み・flush 成功、非0=失敗です。ホストは変更・解放・非同期保持をせず、`ln` 版（`writeln`・`write_errln` とそれらの `try_` 版）が付けた LF を重複追加しません。
+write は fd1／fd2 と借用 UTF-8 bytes を受け、0=全量書き込み・flush 成功、非0=失敗です。ホストは変更・解放・非同期保持をせず、行出力版（`puts`・`eputs` とそれらの `try_` 版）が付けた LF を重複追加しません。
 IO を使わないプログラムの import 要件は変えません。既定の WASM 出力に WASI は要りません。`--wasm-host wasi` を指定したときだけ、標準入出力と OS API を WASI preview1 の import に下げます（[WASM と Windows](#wasm-と-windows)）。非同期イベントループは追加しません。
 API と詳しい利用例は [IO リファレンス](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/io.md)にあります。
 
@@ -68,8 +68,8 @@ def main :: unit -> i32 = \() ->
     let! written = File.writes "note.txt" "hello\n"
     let! text = File.reads "note.txt"
     let! missing = File.reads "missing.txt"
-    do! IO.write (Result.get text)
-    do! IO.writeln (match missing with
+    do! IO.print (Result.get text)
+    do! IO.puts (match missing with
         | Result.Ok _ -> "found"
         | Result.Error error -> Os.message (ref error))
     match written with
@@ -149,7 +149,7 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 def main :: unit -> i32 = \() ->
     let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104ubyte, 105ubyte])
     let! text = File.reads "data.txt"
-    do! IO.writeln (match (outcome, text) with
+    do! IO.puts (match (outcome, text) with
         | (Result.Ok (Result.Ok _), Result.Ok content) -> content
         | _ -> "failed")
     0
@@ -202,7 +202,7 @@ let generator = Random.pcg 42i64u 54i64u
 match Random.pcg_next_u32 generator with
 | (first, next) ->
     match Random.pcg_next_u32 next with
-    | (second, _) -> to_string first + " " + to_string second    // 2707161783 2068313097
+    | (second, _) -> str first + " " + str second    // 2707161783 2068313097
 ```
 
 #### 終了コード
@@ -330,7 +330,7 @@ opt-in の std モジュール `Domain`（`std/Domain.tz`）の `Domain.run :: (
 | --- | --- | --- | --- |
 | 利用者の `Drop` | 走らない | 本体が `Drop` 型の値を持てない（A19） | 走らない |
 | `try … finally` | 走らない（`try` は `OverflowException` だけを扱う） | 走らない | 走らない |
-| 標準出力 `IO.writeln` | トラップの前の行は残る（毎回 `fflush`） | 本体が書けない | 残る |
+| 標準出力 `IO.puts` | トラップの前の行は残る（毎回 `fflush`） | 本体が書けない | 残る |
 | `File` の書き込み | 書いた分は残る（1 回ごとに `write`） | 本体が書けない | 残る |
 | ロック（`Mutex.with_lock`） | プロセスごと終わる | 本体が取れない | 境界が `tsuzuri_sync_hooks.abandon` で解放する |
 | ヒープ | OS が回収する | 領域の中の block をすべて解放する。成功なら結果の block が残る | 境界の中の block をすべて解放する。成功なら結果はホストの物 |

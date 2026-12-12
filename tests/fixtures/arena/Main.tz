@@ -122,7 +122,7 @@ fn arena_strings count =
     let mut handles: Vec<Arena.Handle<string>> = Vec.empty()
     let mut index = 0
     while index < count do
-        let handle = Arena.insert (to_string index) (ref mut arena)
+        let handle = Arena.insert (str index) (ref mut arena)
         Vec.push handle (ref mut handles)
         index = index + 1
     let mut removed = 0

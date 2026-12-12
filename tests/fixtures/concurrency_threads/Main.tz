@@ -299,7 +299,7 @@ fn captured_result index =
     let values = new [i64](128, \offset -> index + offset)
     let text = "captured" + "!"
     if index == 0 || index == 2 then Result.Error ("error" + "!")
-    else Result.Ok (text + to_string values[0])
+    else Result.Ok (text + str values[0])
 
 export def results_owned :: own i64 -> i64
 fn results_owned count =

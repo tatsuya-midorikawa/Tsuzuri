@@ -760,7 +760,7 @@ def main :: unit -> i32 = \() ->
     match TzThrower.boom (ref thrower) with
     | Ok () -> 1
     | Error e ->
-        do! IO.writeln $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
+        do! IO.puts $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
         0
 ```
 
@@ -891,7 +891,7 @@ const CRC_TABLE: [i32u] = crc_table()
 | 演算 | 算術（文字列連結 `+` を含む）、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、パイプライン演算子 `\|>`、数値型の `as`、文字列の `.length`・添字（UTF-16 コード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`@checked`、`try` |
 | 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` をルートとする配列・固定長配列・`Vec` 要素／レコードフィールドへの代入・複合代入（edition 2027 以降：`arr[i] = v`、`v[i] = x`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・`Vec`・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
 | 配列・`Vec` | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数）、局所 `Vec` 操作（`Vec.empty`、`Vec.with_cap`、`Vec.of_array`、`Vec.to_array`、`Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.push`／`Vec.push_mut`／`Vec.push_owned`、`Vec.pop`、`Vec.clear`、`Vec.truncate`、`Vec.reserve`、`Vec.set`、`Vec.swap`、`Vec.get`、`Vec.clone` 等） | 上記以外のラムダ、関数値、部分適用、`Vec` を `const`／`const def` の引数や最終結果として使用すること |
-| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String`／`Utf8String` の読み取り・変換関数（`len`・`slice`・`sub`・`decode_at`・`count_chars`・`chars`・`to_u16`・`of_u16`・`to_bytes`・`as_bytes`・`from_bytes`・`from_slice`・`from_slice_lossy`・`is_valid`・`valid_up_to`・`compare`・`from_utf8`・`from_utf8_lossy`・`of_str`・`is_well_formed`・`to_well_formed`・`clone`）、`Char`／`Utf8Char` 変換・ASCII 判定、`Unicode` の純粋分類・テーブル参照（`version`・`category`・`is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`・`simple_case_folding`・`property_ranges`）（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`to_string` など）、型クラスメソッド、`extern` |
+| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String`／`Utf8String` の読み取り・変換関数（`len`・`slice`・`sub`・`decode_at`・`count_chars`・`chars`・`to_u16`・`of_u16`・`to_bytes`・`as_bytes`・`from_bytes`・`from_slice`・`from_slice_lossy`・`is_valid`・`valid_up_to`・`compare`・`from_utf8`・`from_utf8_lossy`・`of_str`・`is_well_formed`・`to_well_formed`・`clone`）、`Char`／`Utf8Char` 変換・ASCII 判定、`Unicode` の純粋分類・テーブル参照（`version`・`category`・`is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`・`simple_case_folding`・`property_ranges`）（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`str` など）、型クラスメソッド、`extern` |
 
 ループの変数、`match` の束縛、再代入および局所 `let mut` 要素・フィールド更新の意味は実行時と同じです（別のローカル束縛が保持する配列やレコードは値意味論を保ち、更新の影響を受けません）。評価順序も実行時と同じで、引数は左から右、`e |> f a` は `e` の後に `a`、要素代入 `p[i] = v` は右辺 `v` の後に場所・添字、複合代入 `p[i] += v` は場所・添字を 1 回評価してから右辺 `v` を評価、`&&`・`||` は短絡、`if` は選んだブランチだけ、範囲は start・step・finish を一度ずつ、配列の `for` は添字の昇順、`match` は arm の順（ガードが偽なら次の arm）です。
 
@@ -1509,7 +1509,7 @@ def ready_or :: 'a -> Reply<'a> -> 'a = \fallback value ->
     | Ready x -> x
     | Pending -> fallback
 
-area (Rect (3.0, 4.0)) + to_float (ready_or 10 (Ready 42))
+area (Rect (3.0, 4.0)) + flt (ready_or 10 (Ready 42))
 ```
 
 `union Name<'a, ...> = Case | Case of Type | ...` は、定義された複数の case のうちいずれか 1 つの値を保持する直和型（tagged union / 代数的データ型）を宣言します。
@@ -1665,7 +1665,7 @@ describe first                      // "int 42"
 
 型変数を持つ匿名共用体の制約（総称の関数の本体、導出したインスタンスや手書きのインスタンスの文脈）は、要素の制約がすべて満たせ、`Decode` なら要素の JSON の種類が決まって重ならないときだけ、書いた位置で要素ごとの制約に分けます（`Eq<(['a] | string)>` は `Eq<'a>` になり、シグネチャやインスタンスの文脈の `Eq<'a>` が満たします）。そうでなければ（`(['a] | (i64 -> i64))` の `Eq`、`(['a] | bool)` の `Ord`、`(['a] | char)` の `Encode`、上の `Decode` の場合）、制約を匿名共用体のまま残し、ほかの型の、満たすインスタンスがまだない型変数を持つ制約と同じく、型変数が決まる呼び出しの位置（呼び出し元へ伝わる制約の位置）で調べます。呼び出さない総称の関数は、この制約のために拒否されません。タプルは、型変数のない部分が満たせなければ定義の位置で `E1005` なので、ここはタプルと違います。要素の中の匿名共用体が残るときは、外側の匿名共用体も残します（解き直しても同じ結果になるように）。要素どうしは 1 つの解決を共有するので、いくつかの要素が要る同じ要件（`(P1 * [['a]])` と `(P2 * [['a]])` の `Eq<[['a]]>`）は、型変数のない匿名共用体と同じく 1 回だけ解き、インスタンス解決の上限に 1 個と数えます。異なる要件が上限を超えるときも制約は匿名共用体のまま残るので、インスタンスの文脈の `Eq<'a>` はそれを満たしません（`E1027`）。
 
-比較演算子の被演算子への注入は、ほかの注入と同じく値の使用です。非 Copy の変数（`v == s` の `s: string`）は匿名共用体の中へ move され、後で使うと `E1012` です（ほかの型どうしの比較は被演算子を借用するだけです）。この `E1012` の help は、注入できない `ref s` ではなく、`an anonymous union holds its value, so injecting 's' moved it; use 's' before that, or inject a copy (clone_string ref s)` です（`utf8string` は `Utf8String.clone ref s`、フィールドは `injecting the field moved it out of 'r'`）。
+比較演算子の被演算子への注入は、ほかの注入と同じく値の使用です。非 Copy の変数（`v == s` の `s: string`）は匿名共用体の中へ move され、後で使うと `E1012` です（ほかの型どうしの比較は被演算子を借用するだけです）。この `E1012` の help は、注入できない `ref s` ではなく、`an anonymous union holds its value, so injecting 's' moved it; use 's' before that, or inject a copy (strdup ref s)` です（`utf8string` は `Utf8String.clone ref s`、フィールドは `injecting the field moved it out of 'r'`）。
 
 拡大・絞り込み（A25）と組み込みのインスタンス（A26）: 比較演算子の被演算子は拡大しないので、要素の少ない匿名共用体の値を被演算子にした `v == w` は `E1003` です。隣の型を受け取る被演算子の値になる位置（`v == (if c then w else 0)` のブランチの `w`）も拡大しません。先に検査する被演算子の中の後のブランチは、前のブランチの型へ拡大し（`(if c then v else w) == x` の `w`）、拡大した値へ move されます（上の拡大の段落）。拡大した値と絞った値は、その型の正準順序での要素の位置をタグに持つので、`Eq`・`Ord`・`Hash` はその型で直接作った値と同じ結果です。同じペイロードでも、要素の位置が違う型の値とは `Hash` が違います（`(i64 | string)` の `"s1"` は要素 1、`(f64 | i64 | string)` の `"s1"` は要素 2）。`Display`・`Encode` はペイロードだけを書くので、もとの値と同じ表示・JSON です。総称の関数の引数（`HashSet.insert`・`Map.get` のキー）では拡大しないので、要素の多い匿名共用体のコレクションへは、型注釈のある束縛で拡大してから渡します。
 
@@ -1684,7 +1684,7 @@ describe first                      // "int 42"
 
 ```text
 def main :: Array<string> -> i32 = \args ->
-    do! IO.writeln ("arguments: " + to_string args.length)
+    do! IO.puts ("arguments: " + str args.length)
     0
 ```
 

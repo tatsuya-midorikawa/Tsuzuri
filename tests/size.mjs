@@ -137,7 +137,7 @@ section("-O1 and above keep one definition of equal generated functions, and eve
   // The library is the WebAssembly module, which imports nothing; the program prints `run 5`.
   const project = join(directory, "merged");
   const program = join(directory, "merged-main");
-  for (const [root, source] of [[project, library], [program, `${library}\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (run 5))\n    0\n`]]) {
+  for (const [root, source] of [[project, library], [program, `${library}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (run 5))\n    0\n`]]) {
     mkdirSync(root);
     writeFileSync(join(root, "Main.tz"), source);
   }
@@ -153,7 +153,7 @@ section("-O1 and above keep one definition of equal generated functions, and eve
     return readFileSync(output, "utf8");
   };
   const lambdas = (ir) => (ir.match(/^define internal [^\n@]*@tz\.fn\.\$lambda\.\d+\(/gm) ?? []).length;
-  const lengths = (ir) => (ir.match(/^define internal [^\n@]*@tz\.fn\.Array\.length\.\$mono\.\d+\(/gm) ?? []).length;
+  const lengths = (ir) => (ir.match(/^define internal [^\n@]*@tz\.fn\.Array\.len\.\$mono\.\d+\(/gm) ?? []).length;
   // `-O0` is not optimized and keeps every copy; so does `-g`, for the lines of each lambda.
   for (const target of [[], ["--target", "wasm32"]]) {
     const every = emit("-O0", ...target);
@@ -207,10 +207,10 @@ function wasmProject() {
     "",
     "export def total :: i64 -> i64 = \\n -> sum n 0",
     "",
-    "export def label :: i64 -> i64 = \\n -> (to_string n).length",
+    "export def label :: i64 -> i64 = \\n -> (str n).length",
     "",
     // A float's text is the numeric runtime, the largest part of a module that shows numbers.
-    "export def shown :: f64 -> i64 = \\x -> (to_string x).length",
+    "export def shown :: f64 -> i64 = \\x -> (str x).length",
     "",
   ].join("\n"));
   return project;
@@ -296,7 +296,7 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
         '@link("c")',
         'extern "abs" def c_abs :: i32 -> i32',
         "export def echo :: string -> i64 = \\s -> s.length",
-        'do! IO.writeln (to_string (c_abs (-42i32)))',
+        'do! IO.puts (str (c_abs (-42i32)))',
         "",
       ].join("\n"),
     );
@@ -367,12 +367,12 @@ function integerValues({ bits, signed, low, high }) {
 }
 const literal = (value, { name }) => `${value}${name}`;
 
-section("integers print the same text in to_string and interpolation at every level", () => {
+section("integers print the same text in str and interpolation at every level", () => {
   const lines = [], expected = [];
   for (const [index, type] of INTEGER_TYPES.entries()) {
     const values = integerValues(type);
     lines.push(`    let values${index} = [${values.map((value) => literal(value, type)).join(", ")}]`,
-      `    for value in values${index} do`, "        do! IO.writeln (to_string value)", '        do! IO.writeln $"{value}"');
+      `    for value in values${index} do`, "        do! IO.puts (str value)", '        do! IO.puts $"{value}"');
     for (const value of values) expected.push(value.toString(), value.toString());
   }
   const project = join(directory, "integer-project");
@@ -406,13 +406,13 @@ section("the top-level result of an integer expression is written by the integer
 
 section("an integer-only WASM module carries no numeric tables and its integer text has the right length", () => {
   const exports = INTEGER_TYPES.filter(({ bits }) => bits <= 64).map(({ name }) =>
-    `export def length_${name} :: ${name} -> i64 = \\x -> (to_string x).length`);
+    `export def length_${name} :: ${name} -> i64 = \\x -> (str x).length`);
   const project = join(directory, "wasm-integers");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, "Main.tz"), exports.join("\n") + "\n");
   const withFloat = join(directory, "wasm-float");
   mkdirSync(withFloat, { recursive: true });
-  writeFileSync(join(withFloat, "Main.tz"), exports.join("\n") + "\nexport def length_f64 :: f64 -> i64 = \\x -> (to_string x).length\n");
+  writeFileSync(join(withFloat, "Main.tz"), exports.join("\n") + "\nexport def length_f64 :: f64 -> i64 = \\x -> (str x).length\n");
   const size = (file) => statSync(file).size;
   for (const level of ["-O0", "-O3", "-Oz"]) {
     const integers = build(project, ["--target", "wasm32", level], ".wasm");
@@ -464,11 +464,11 @@ section("integer Parse and format specs print the same at every level and match 
     }
     lines.push(`    for text in [${texts.map((text) => JSON.stringify(text)).join(", ")}] do`,
       `        let parsed${index}: Maybe<${type.name}> = Parse.parse (ref text)`,
-      `        do! IO.writeln (if Maybe.is_none (ref parsed${index}) then "none" else to_string (Maybe.get parsed${index}))`);
+      `        do! IO.puts (if Maybe.is_none (ref parsed${index}) then "none" else str (Maybe.get parsed${index}))`);
     for (const text of texts) expected.push(String(parseReference(text, type) ?? "none"));
     lines.push(`    let values${index} = [${values.map((value) => literal(value, type)).join(", ")}]`,
       `    for value in values${index} do`,
-      '        do! IO.writeln $"{value:+}|{value:x}|{value:X}|{value:o}|{value:b}|{value:5}|{value:+6}"');
+      '        do! IO.puts $"{value:+}|{value:x}|{value:X}|{value:o}|{value:b}|{value:5}|{value:+6}"');
     for (const value of values) {
       expected.push([specReference(value, 10, true), specReference(value, 16), specReference(value, 16, false, true),
         specReference(value, 8), specReference(value, 2), value.toString().padStart(5),
@@ -503,9 +503,9 @@ section("a float still uses the numeric runtime to parse, with the ASCII copy", 
   writeFileSync(join(project, "Main.tz"), [
     "def main :: unit -> i32 = \\() ->",
     '    let parsed: Maybe<f64> = Parse.parse (ref "2.5")',
-    "    do! IO.writeln (to_string (Maybe.get parsed))",
+    "    do! IO.puts (str (Maybe.get parsed))",
     '    let spec = $"{Maybe.get parsed:.3}"',
-    "    do! IO.writeln spec",
+    "    do! IO.puts spec",
     "    0",
     "",
   ].join("\n"));
@@ -523,7 +523,7 @@ section("an integer-only WASM module parses and formats specs without the numeri
   // three parses, so a wrong digit, base, sign, or range anywhere changes the answer.
   const body = types.flatMap(({ name }) => [
     `export def round_${name} :: ${name} -> i64 = \\x ->`,
-    "    let decimal = to_string x",
+    "    let decimal = str x",
     '    let hexadecimal = $"0x{x:x}"',
     '    let binary = $"0b{x:b}"',
     `    let first: Maybe<${name}> = Parse.parse (ref decimal)`,
@@ -538,7 +538,7 @@ section("an integer-only WASM module parses and formats specs without the numeri
   const withFloat = join(directory, "wasm-parse-float");
   mkdirSync(withFloat, { recursive: true });
   writeFileSync(join(withFloat, "Main.tz"), body.join("\n") +
-    '\nexport def parse_f64 :: i64 -> i64 = \\n ->\n    let parsed: Maybe<f64> = Parse.parse (ref (to_string n))\n    to_int (Maybe.get parsed)\n');
+    '\nexport def parse_f64 :: i64 -> i64 = \\n ->\n    let parsed: Maybe<f64> = Parse.parse (ref (str n))\n    int (Maybe.get parsed)\n');
   const size = (file) => statSync(file).size;
   for (const level of ["-O0", "-O3", "-Oz"]) {
     const integers = build(project, ["--target", "wasm32", level], ".wasm");

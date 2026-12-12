@@ -1,28 +1,28 @@
 record Label { text: string, values: [i64] }
 
 instance Display<Label> {
-    fn display label = clone_string (ref label.text)
+    fn display label = strdup (ref label.text)
 }
 
 instance Parse<Label> {
-    fn parse text = Some (Label { text: clone_string text, values: [20, 22] })
+    fn parse text = Some (Label { text: strdup text, values: [20, 22] })
 }
 
 export def displays :: bool
 fn displays =
-    to_string true == "true" && to_string false == "false" && to_string () == "()" &&
-    to_string 0.1 == "0.1" && to_string 0.1f32 == "0.1" &&
-    to_string (-0.0) == "-0" && to_string (1.0 / 0.0) == "inf" &&
-    to_string (0.0 / 0.0) == "nan" &&
-    to_string (-128i8) == "-128" && to_string 255i8u == "255" &&
-    to_string 340282366920938463463374607431768211455i128u == "340282366920938463463374607431768211455"
+    str true == "true" && str false == "false" && str () == "()" &&
+    str 0.1 == "0.1" && str 0.1f32 == "0.1" &&
+    str (-0.0) == "-0" && str (1.0 / 0.0) == "inf" &&
+    str (0.0 / 0.0) == "nan" &&
+    str (-128i8) == "-128" && str 255i8u == "255" &&
+    str 340282366920938463463374607431768211455i128u == "340282366920938463463374607431768211455"
 
 export def text_copy :: i64
 fn text_copy =
     let text = "a\0b\n日本語 😀"
     let copy = Display.display (ref text)
     assert (copy == text)
-    let moved = to_string text
+    let moved = str text
     assert (moved == copy)
     copy.length + moved.length
 
@@ -57,13 +57,13 @@ fn malformed =
 
 export def round_f64 :: own f64 -> f64
 fn round_f64 value =
-    let text = to_string value
+    let text = str value
     let result: Maybe<f64> = Parse.parse (ref text)
     Maybe.get result
 
 export def round_f32 :: own f32 -> f32
 fn round_f32 value =
-    let text = to_string value
+    let text = str value
     let result: Maybe<f32> = Parse.parse (ref text)
     Maybe.get result
 
@@ -75,7 +75,7 @@ fn custom count =
         let parsed: Maybe<Label> = Parse.parse (ref text)
         let label = Maybe.get parsed
         let shown = Display.display (ref label)
-        let moved = to_string label
+        let moved = str label
         assert (shown == moved)
         size = size + shown.length + moved.length
     size

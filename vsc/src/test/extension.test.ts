@@ -287,7 +287,7 @@ async function runSuite(
 	assert.equal(await readFile(uri.fsPath, 'utf8'), original);
 	await replace('def main :: unit -> i32 = \\() ->\n    do! IO.\n');
 	const completions = await vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', uri, new vscode.Position(1, 11), '.');
-	assert.ok(completions.items.some(item => item.label === 'writeln'));
+	assert.ok(completions.items.some(item => item.label === 'puts'));
 	await replace('');
 	const snippets = JSON.parse(await readFile(path.join(extensionPath, 'snippets', 'tsuzuri.json'), 'utf8'));
 	assert.ok(await vscode.window.activeTextEditor!.insertSnippet(new vscode.SnippetString(snippets.Function.body.join('\n'))));

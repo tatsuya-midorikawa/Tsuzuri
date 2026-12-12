@@ -89,7 +89,7 @@ out1[3] + out2[3] + out3[3]"#,
     let seq = Matrix.mul (ref m_left) (ref m_right)
     assert (prod[(599, 63)] == seq[(599, 63)])
     // u1.allocs == 1: ONLY the 600x64 output buffer (307200 bytes), zero input copies, zero closure snapshots!
-    do! IO.writeln ($"{u0.allocs}:{u1.allocs}:{u1.bytes}:{out[15] == 166.0}")
+    do! IO.puts ($"{u0.allocs}:{u1.allocs}:{u1.bytes}:{out[15] == 166.0}")
     0
 "#;
     let dir = std::env::temp_dir().join(format!("tsuzuri-nc15-run-{}", std::process::id()));

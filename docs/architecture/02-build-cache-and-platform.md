@@ -78,8 +78,8 @@ cpu／io の 3 組 × O0〜O3 の 12 個、および非並行単体実行ファ�
 macOS の配布物は、それに加えて、実行ファイルが使う `-DTZ_REPORT_OSLOG` 付きの cpu を含む 2 組 × O0〜O3 の 8 個（cpu＋io の非並行単体実行ファイル向け 4 個は `-DTZ_REPORT_OSLOG` と `-DTZ_NO_BLOCKING_HOOKS` を併用）と、報告の送り先の単位 `report-darwin` の 1 個を含め、合計 53 object です（M19・PM17。`runtimeObjectCount`。`-DTZ_REPORT_OSLOG` と `-DTZ_NO_BLOCKING_HOOKS` はドライバーと同じく最適化レベルの直後に置きます）。
 ツールの上書き・未収録の組・破損は source fallback です。`--no-cache` は配布 object も runtime cache も使いません。
 LLVM／header／object／shared、debug／trap 計装、WASM threads・memory64・stack-check の numeric／math は埋め込みを維持します。
-外部 runtime は section 単位で未使用部分を除去し、公開 export は保持します。native の実行ファイルは、ランタイムを埋め込む形式（`--no-cache`・`--trap-info`）でも同じ除去を行います（`-g` は除く。PM08）。さらに `tzroutine.c` や外部リンク入力を含まないシングルスレッドの単体実行ファイルでは、`io.c`・`os.c`・`net.c`・`gpu.c` を `-DTZ_NO_BLOCKING_HOOKS` でコンパイルして `tsuzuri_blocking_enter_hook`／`tsuzuri_blocking_exit_hook` の可変データ定義とアトミックロードを除去し、`heap-small` の共有状態ポインタ `@tz_small_shared`（`__DATA,__data`）およびスレッドローカルキャッシュポインタ `@tz_small_tc` の `thread_local` 指定（`__DATA,__thread_vars`）もゼロフィル `.bss` のみへ簡約して 16 KiB のファイル裏付け `__DATA` ページ割当を解消します（`--emit object|shared` および並行ビルドでは従来どおりフックと TLS を維持します。PM17）。generic 数値 dispatch の到達するブランチは残ります。
-整数の表示（`to_string`・`Display`・補間・トップレベルの式の結果）、書式指定付きの補間（`{n:x}`・`{n:X}`・`{n:o}`・`{n:b}`・`{n:+}`）、整数の `Parse.parse` は `numeric.ll` ではなく、モジュールに連結する `runtime/integer.ll` が書き・読みます。
+外部 runtime は section 単位で未使用部分を除去し、公開 export は保持します。native の実行ファイルは、ランタイムを埋め込む形式（`--no-cache`・`--trap-info`）でも同じ除去を行います（`-g` は除く。PM08）。さらに `tzroutine.c` や外部リンク入力（`@link` 属性を含む）を含まないシングルスレッドの単体実行ファイルでは、`io.c`・`os.c`・`net.c`・`gpu.c` を `-DTZ_NO_BLOCKING_HOOKS` でコンパイルして `tsuzuri_blocking_enter_hook`／`tsuzuri_blocking_exit_hook` の可変データ定義とアトミックロードを除去し、`heap-small` の共有状態ポインタ `@tz_small_shared`（`__DATA,__data`）およびスレッドローカルキャッシュポインタ `@tz_small_tc` の `thread_local` 指定（`__DATA,__thread_vars`）もゼロフィル `.bss` のみへ簡約して 16 KiB のファイル裏付け `__DATA` ページ割当を解消します（`--emit object|shared` および並行ビルドでは従来どおりフックと TLS を維持します。PM17）。generic 数値 dispatch の到達するブランチは残ります。
+整数の表示（`str`・`Display`・補間・トップレベルの式の結果）、書式指定付きの補間（`{n:x}`・`{n:X}`・`{n:o}`・`{n:b}`・`{n:+}`）、整数の `Parse.parse` は `numeric.ll` ではなく、モジュールに連結する `runtime/integer.ll` が書き・読みます。
 整数だけを扱うプログラムは数値 object を連結せず、native の `examples/hello`（`darwin-arm64` `-O3`、既定 `small` アロケータ）は 51,496 から 34,792 byte（`--strip -Oz` で 33,896 byte、`--allocator system -O3` で 34,104 byte）に、wasm32 の同じプログラムは 35,714 から 6,860 byte になりました（PM08・PM17・PM05 の WASM ヒープと PM02 の関数値の表現の後。測定は `docs/benchmarks.md`）。整数を `Parse` し書式指定する `benchmarks/size/parse` は、native の `__text` が 30,904 から 9,156 byte に、wasm32 のモジュールが 76,023 から 16,762 byte になります。
 float・decimal の表示・精度つきの書式指定・`Parse` は `numeric.ll` のままです。`runtime/` の掃除は成果物／frontend cache と独立します。
 `scripts/toolchain/runtime.mjs` と bundle／archive／smoke は生成・manifest・移設後の消費・破損 fallback を検証します。
@@ -366,7 +366,7 @@ LLVM 上の定義は具体化の組み合わせごとに 1 回だけ、`@tz.buil
 `Main.main` のシグネチャは `unit -> i32` または `[string] -> i32`（`Array<string>`）のいずれかのみが認められており、チェッカーがシグネチャ収集時に `check::entry_signature` で検証し、それ以外のシグネチャは `E2004` エラーとして拒否します。
 トップレベルの `let` は通常のローカル変数束縛へと lowering され、モジュールレベルの共有可変状態を導入することはありません。
 ライブラリ出力モードでは、コンソール用ラッパーやトップレベルコードの自動実行コードは追加されません。
-トップレベル式の評価値は、数値、`bool`、文字、文字列であればそのまま標準出力へ表示され、それ以外の型は `Display` インスタンスが存在する場合に `to_string` を経由して表示され、インスタンスがなければ破棄されます（`entry_result`）。
+トップレベル式の評価値は、数値、`bool`、文字、文字列であればそのまま標準出力へ表示され、それ以外の型は `Display` インスタンスが存在する場合に `str` を経由して表示され、インスタンスがなければ破棄されます（`entry_result`）。
 IO の `let!` や `do!` の後に通常の式が続くトップレベルコード（`$implicit.root.$entry`）、およびビルダーを持たない既知の戻り値型（`def main :: unit -> i32` の本体の `i32` など）の本体は、IO の bind 処理を std の非公開関数 `IO.run` で順次直接実行します（direct style。直接実行が許可されているビルダーは IO のみです）。
 ビルダー名の無い本体（`$entry` と、結果の型が決まらず `direct_context` もビルダーも決まらない素の `$implicit`）に束縛が無いとき、`do` と書いていない最後の式の文は、`Checker::last_value` が本体の値にします（W38 が `$entry`、W43 がラムダ・ブロックなどの素の `$implicit`）。最後の式は新しい推論変数（`Checker::last_value_hints` のヒント）を期待する型にして検査し、
 型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、従来と同じ「`_: unit` の束縛と `()`」の形にします（受理していたプログラムの型付きツリーと IR を保つため）。

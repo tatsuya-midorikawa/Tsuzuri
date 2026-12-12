@@ -242,5 +242,5 @@ def main :: Array<string> -> i32 = \arguments ->
         elif given && arguments[0] == "selector" then selector ()
         elif given && arguments[0] == "data_symbol" then data_symbol ()
         else "unknown case"
-    do! IO.writeln text
+    do! IO.puts text
     0

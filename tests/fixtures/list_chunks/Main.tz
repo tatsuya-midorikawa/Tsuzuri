@@ -185,7 +185,7 @@ def build_words :: own i64 -> [|string|]
 fn build_words n =
     let words = ["a", "bb", "ccc", "dddd", "eeeee"]
     let mut values: [|string|] = [||]
-    for i in 0 ..= n - 1 do values = List.cons (clone_string (ref words[i % 5])) values
+    for i in 0 ..= n - 1 do values = List.cons (strdup (ref words[i % 5])) values
     values
 
 def weighted_words :: ref [|string|] -> i64
@@ -349,7 +349,7 @@ fn pairs_copy n =
 /// A stack literal of strings that escapes moves its elements to the heap with the chunk.
 def make_words :: own unit -> [|string|]
 fn make_words _unit =
-    let values = [|"a" + "b", clone_string "ccc", "d" + "e" + "f" + "g"|]
+    let values = [|"a" + "b", strdup "ccc", "d" + "e" + "f" + "g"|]
     values
 
 export def words_escape :: own i64 -> i64
@@ -450,7 +450,7 @@ fn tail_index_at n pops index =
 export def after_literal_list :: own i64 -> i64
 fn after_literal_list at =
     let huge = 9223372036854775807i64
-    let made = try (new [|to_string (1 + at), to_string (2 + at)|], to_string (@checked (1 + (if at == 0 then huge else 0)))) with | e -> e
+    let made = try (new [|str (1 + at), str (2 + at)|], str (@checked (1 + (if at == 0 then huge else 0)))) with | e -> e
     match made with
     | Ok (words, last) -> words.length * 10 + last.length
     | Error _ -> -1 - at
@@ -458,7 +458,7 @@ fn after_literal_list at =
 export def after_literal_array :: own i64 -> i64
 fn after_literal_array at =
     let huge = 9223372036854775807i64
-    let made = try (new [to_string (1 + at), to_string (2 + at)], to_string (@checked (1 + (if at == 0 then huge else 0)))) with | e -> e
+    let made = try (new [str (1 + at), str (2 + at)], str (@checked (1 + (if at == 0 then huge else 0)))) with | e -> e
     match made with
     | Ok (words, last) -> words.length * 10 + last.length
     | Error _ -> -1 - at
@@ -466,7 +466,7 @@ fn after_literal_array at =
 export def nested_literals :: own i64 -> i64
 fn nested_literals at =
     let huge = 9223372036854775807i64
-    let made = try new [|new [|to_string 1, to_string (@checked (2 + (if at == 0 then huge else 0)))|], new [|to_string (@checked (3 + (if at == 1 then huge else 0)))|]|] with | e -> e
+    let made = try new [|new [|str 1, str (@checked (2 + (if at == 0 then huge else 0)))|], new [|str (@checked (3 + (if at == 1 then huge else 0)))|]|] with | e -> e
     match made with
     | Ok lists -> lists.length
     | Error _ -> -1 - at
@@ -476,7 +476,7 @@ fn loop_in_try at =
     let huge = 9223372036854775807i64
     let mut total = 0
     for i in 0 ..= 3 do
-        let made = try new [|to_string i, to_string (@checked (i + (if i == at then huge else 0)))|] with | e -> e
+        let made = try new [|str i, str (@checked (i + (if i == at then huge else 0)))|] with | e -> e
         match made with
         | Ok words -> total = total + words.length
         | Error _ -> total = total + 100
@@ -496,7 +496,7 @@ fn raise_list_numbers at =
 export def raise_list_words :: own i64 -> i64
 fn raise_list_words at =
     let huge = 9223372036854775807i64
-    let made = try new [|to_string (@checked (1 + (if at == 0 then huge else 0))), to_string (@checked (2 + (if at == 1 then huge else 0))), to_string (@checked (3 + (if at == 2 then huge else 0)))|] with | e -> e
+    let made = try new [|str (@checked (1 + (if at == 0 then huge else 0))), str (@checked (2 + (if at == 1 then huge else 0))), str (@checked (3 + (if at == 2 then huge else 0)))|] with | e -> e
     match made with
     | Ok words -> words[0].length + words[1].length * 10 + words[2].length * 100
     | Error _ -> -1 - at
@@ -512,7 +512,7 @@ fn raise_array_numbers at =
 export def raise_array_words :: own i64 -> i64
 fn raise_array_words at =
     let huge = 9223372036854775807i64
-    let made = try new [to_string (@checked (1 + (if at == 0 then huge else 0))), to_string (@checked (2 + (if at == 1 then huge else 0))), to_string (@checked (3 + (if at == 2 then huge else 0)))] with | e -> e
+    let made = try new [str (@checked (1 + (if at == 0 then huge else 0))), str (@checked (2 + (if at == 1 then huge else 0))), str (@checked (3 + (if at == 2 then huge else 0)))] with | e -> e
     match made with
     | Ok words -> words[0].length + words[1].length * 10 + words[2].length * 100
     | Error _ -> -1 - at

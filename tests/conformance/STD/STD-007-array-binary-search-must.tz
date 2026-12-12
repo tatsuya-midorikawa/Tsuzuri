@@ -1,7 +1,7 @@
 let scores = [5, 2, 9, 1, 8]
 let ascending = Array.sort (ref scores)
 match Array.bsearch (ref 5) (ref ascending) with
-| Some i -> to_string i
+| Some i -> str i
 | None -> "not found"
 
 // rule: STD-007

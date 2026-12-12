@@ -11,7 +11,7 @@ fn os_kind_text kind =
 
 /// "<Net.ErrorKind> <Os.ErrorKind> <system code>".
 def failure_text :: own Os.Error -> string
-fn failure_text error = to_string (Net.error_kind error) + " " + os_kind_text error.kind + " " + to_string error.code
+fn failure_text error = str (Net.error_kind error) + " " + os_kind_text error.kind + " " + str error.code
 
 def unit_text :: own Result<unit, Os.Error> -> string
 fn unit_text result =
@@ -22,7 +22,7 @@ fn unit_text result =
 def read_text :: own Result<[ubyte], Os.Error> -> string
 fn read_text result =
 	match result with
-	| Result.Ok bytes -> "read:" + to_string bytes.length
+	| Result.Ok bytes -> "read:" + str bytes.length
 	| Result.Error error -> failure_text error
 
 def bytes_of :: ref string -> [ubyte]
@@ -52,7 +52,7 @@ fn reversed bytes =
 	Array.init bytes.length (\index -> bytes[last - index])
 
 def say :: own string -> IO<unit>
-fn say text = IO.writeln text
+fn say text = IO.puts text
 
 /// Reads until `wanted` bytes have arrived, the stream ends, or a read fails: the count and the sum of the bytes
 /// (-1 and -1 after a failure), reading `size` bytes at a time.
@@ -71,7 +71,7 @@ def collected :: own Net.TcpStream -> own i64 -> own i64 -> IO<string>
 fn collected stream size wanted =
 	IO.map (\pair ->
 		match pair with
-		| (count, sum) -> to_string count + " " + to_string sum) (collect stream size wanted 0 0)
+		| (count, sum) -> str count + " " + str sum) (collect stream size wanted 0 0)
 
 /// Everything up to the end of the stream, as text.
 def rec drain :: own Net.TcpStream -> own [ubyte] -> IO<string>
@@ -106,7 +106,7 @@ fn run_server _unit = IO {
 	match bound with
 	| Result.Error error -> do! say (failure_text error)
 	| Result.Ok listener ->
-		do! say ("port=" + to_string (Net.port (Net.local_addr listener)))
+		do! say ("port=" + str (Net.port (Net.local_addr listener)))
 		let! accepted = Net.accept listener (Maybe.Some 10000)
 		match accepted with
 		| Result.Error error -> do! say (failure_text error)
@@ -137,7 +137,7 @@ fn run_eof address = IO {
 		do! say "eof"
 		let! again = Net.read stream 16 (Maybe.Some 5000)
 		do! say (match again with
-			| Result.Ok bytes -> "again:" + to_string bytes.length
+			| Result.Ok bytes -> "again:" + str bytes.length
 			| Result.Error error -> failure_text error)
 		let! closed = Net.close stream
 		do! say (unit_text closed)
@@ -159,7 +159,7 @@ fn run_timeout address = IO {
 	| Result.Ok stream ->
 		let! quiet = Net.read stream 10 (Maybe.Some 50)
 		do! say (match quiet with
-			| Result.Ok bytes -> "read:" + to_string bytes.length
+			| Result.Ok bytes -> "read:" + str bytes.length
 			| Result.Error error -> failure_text error)
 		let! written = Net.write stream (bytes_of (ref "x")) (Maybe.Some 5000)
 		do! say (unit_text written)
@@ -194,12 +194,12 @@ fn run_udp _unit = IO {
 	match bound with
 	| Result.Error error -> do! say (failure_text error)
 	| Result.Ok socket ->
-		do! say ("port=" + to_string (Net.port (Net.udp_local_addr socket)))
+		do! say ("port=" + str (Net.port (Net.udp_local_addr socket)))
 		let! received = Net.recv_from socket 65536 (Maybe.Some 10000)
 		match received with
 		| Result.Error error -> do! say (failure_text error)
 		| Result.Ok (bytes, source) ->
-			do! say ("from=" + Net.address_text source + " bytes=" + to_string bytes.length)
+			do! say ("from=" + Net.address_text source + " bytes=" + str bytes.length)
 			let! sent = Net.send_to socket (reversed (ref bytes)) source
 			do! say (unit_text sent)
 		let! closed = Net.close_udp socket
@@ -213,10 +213,10 @@ fn run_truncate _unit = IO {
 	match bound with
 	| Result.Error error -> do! say (failure_text error)
 	| Result.Ok socket ->
-		do! say ("port=" + to_string (Net.port (Net.udp_local_addr socket)))
+		do! say ("port=" + str (Net.port (Net.udp_local_addr socket)))
 		let! long = Net.recv_from socket 10 (Maybe.Some 10000)
 		do! say (match long with
-			| Result.Ok (bytes, _) -> "kept:" + to_string bytes.length
+			| Result.Ok (bytes, _) -> "kept:" + str bytes.length
 			| Result.Error error -> failure_text error)
 		let! next = Net.recv_from socket 10 (Maybe.Some 10000)
 		do! say (match next with
@@ -231,7 +231,7 @@ fn addresses_text result =
 	match result with
 	| Result.Error error -> failure_text error
 	| Result.Ok found ->
-		let mut text = to_string found.length + ":"
+		let mut text = str found.length + ":"
 		let mut index = 0
 		while index < found.length do
 			text = text + " " + Net.address_text found[index]
@@ -381,7 +381,7 @@ fn run_lifecycle address = IO {
 		do! say ("bracket " + unit_text after)
 	let! value = Net.with_connection address (Maybe.Some 5000) (\stream -> IO.pure (Net.port (Net.peer_addr stream)))
 	do! say (match value with
-		| Result.Ok port -> "with=" + to_string (port == Net.port address)
+		| Result.Ok port -> "with=" + str (port == Net.port address)
 		| Result.Error error -> failure_text error)
 	let! leaked = Net.connect address (Maybe.Some 5000)
 	match leaked with
@@ -428,7 +428,7 @@ fn run_server_reset _unit = IO {
 	match bound with
 	| Result.Error error -> do! say (failure_text error)
 	| Result.Ok listener ->
-		do! say ("port=" + to_string (Net.port (Net.local_addr listener)))
+		do! say ("port=" + str (Net.port (Net.local_addr listener)))
 		let! accepted = Net.accept listener (Maybe.Some 10000)
 		match accepted with
 		| Result.Error error -> do! say (failure_text error)
@@ -525,7 +525,7 @@ fn run_self _unit = IO {
 			let! written = Net.write client (pattern 1024) (Maybe.Some 5000)
 			let! outcome = collected server 4096 1024
 			do! say ("pattern: " + unit_text written + " " + outcome)
-			do! say ("addresses: " + to_string (Net.peer_addr client == here) + " " + to_string (Net.peer_addr server == Net.stream_local_addr client))
+			do! say ("addresses: " + str (Net.peer_addr client == here) + " " + str (Net.peer_addr server == Net.stream_local_addr client))
 			let! replied = Net.write server (bytes_of (ref "done")) (Maybe.Some 5000)
 			let! shut = Net.shutdown server Net.Write
 			let nothing: [ubyte] = []
@@ -555,9 +555,9 @@ fn run_self _unit = IO {
 		let! empty = Net.recv_from receiver 64 (Maybe.Some 1000)
 		let! quiet = Net.recv_from receiver 64 (Maybe.Some 50)
 		return unit_text sent + " " + (match got with
-			| Result.Ok (bytes, source) -> text_of bytes + "@" + to_string (source == Net.udp_local_addr sender)
+			| Result.Ok (bytes, source) -> text_of bytes + "@" + str (source == Net.udp_local_addr sender)
 			| Result.Error error -> failure_text error) + " " + unit_text empty_sent + " " + (match empty with
-			| Result.Ok (bytes, _) -> "empty:" + to_string bytes.length
+			| Result.Ok (bytes, _) -> "empty:" + str bytes.length
 			| Result.Error error -> failure_text error) + " " + (match quiet with
 			| Result.Ok _ -> "received"
 			| Result.Error error -> failure_text error)
@@ -596,9 +596,9 @@ fn run_case name address =
 
 /// The case name, the port of the peer, and the peer's host come on three lines of the standard input.
 def main :: own unit -> i32 = \() ->
-	let! name = IO.readln ()
-	let! port_text = IO.readln ()
-	let! host_text = IO.readln ()
+	let! name = IO.gets ()
+	let! port_text = IO.gets ()
+	let! host_text = IO.gets ()
 	let case = Maybe.or "" name
 	let port: Maybe<i64> = Parse.parse (ref (Maybe.or "0" port_text))
 	match Net.parse_ip (Maybe.or 0 port) (ref (Maybe.or "127.0.0.1" host_text)) with

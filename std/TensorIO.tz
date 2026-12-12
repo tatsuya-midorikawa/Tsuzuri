@@ -35,8 +35,8 @@ private def store :: own string -> own Result<[ubyte], TensorCodec.Error> -> IO<
 /// let window = Tensor.view t
 /// let! saved = TensorIO.save_npy "weights.npy" (ref window)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_npy :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>> = \path view -> store path (TensorCodec.encode_npy view)
 
@@ -47,8 +47,8 @@ def save_npy :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'
 /// let! loaded = TensorIO.load_npy "weights.npy"
 /// let weights: Result<Tensor<f64>, TensorIO.Error> = loaded
 /// match weights with
-/// | Result.Ok tensor -> IO.writeln $"{Tensor.as_array tensor}"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok tensor -> IO.puts $"{Tensor.as_array tensor}"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>> = \path -> IO.map (\loaded ->
     match loaded with
@@ -61,8 +61,8 @@ def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>>
 /// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [3], data: [1ubyte, 2ubyte, 3ubyte] }
 /// let! saved = TensorIO.save_npy_raw "bytes.npy" (ref raw)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_npy_raw :: own string -> ref TensorCodec.Raw -> IO<Result<unit, Error>> = \path raw -> store path (TensorCodec.encode_npy_raw raw)
 
@@ -71,8 +71,8 @@ def save_npy_raw :: own string -> ref TensorCodec.Raw -> IO<Result<unit, Error>>
 /// ```tsuzuri
 /// let! loaded = TensorIO.load_npy_raw "unknown.npy"
 /// match loaded with
-/// | Result.Ok raw -> IO.writeln (TensorCodec.dtype_name (ref raw.dtype))
-/// | Result.Error error -> IO.writeln (Display.display (ref error))
+/// | Result.Ok raw -> IO.puts (TensorCodec.dtype_name (ref raw.dtype))
+/// | Result.Error error -> IO.puts (Display.display (ref error))
 /// ```
 def load_npy_raw :: own string -> IO<Result<TensorCodec.Raw, Error>> = \path -> IO.map (\loaded ->
     match loaded with
@@ -87,8 +87,8 @@ def load_npy_raw :: own string -> IO<Result<TensorCodec.Raw, Error>> = \path -> 
 /// let tensors = [("w", TensorCodec.to_raw (Tensor.view weights)), ("b", TensorCodec.to_raw (Tensor.view bias))]
 /// let! saved = TensorIO.save_npz "model.npz" (ref tensors)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_npz :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_npz tensors)
 
@@ -99,8 +99,8 @@ def save_npz :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit
 /// let tensors = [("w", TensorCodec.to_raw (Tensor.view weights))]
 /// let! saved = TensorIO.save_npz_compressed "model.npz" (ref tensors)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_npz_compressed :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_npz_compressed tensors)
 
@@ -109,8 +109,8 @@ def save_npz_compressed :: own string -> ref [(string * TensorCodec.Raw)] -> IO<
 /// ```tsuzuri
 /// let! loaded = TensorIO.load_npz "model.npz"
 /// match loaded with
-/// | Result.Ok archive -> IO.writeln (TensorCodec.archive_names (ref archive))
-/// | Result.Error error -> IO.writeln (Display.display (ref error))
+/// | Result.Ok archive -> IO.puts (TensorCodec.archive_names (ref archive))
+/// | Result.Error error -> IO.puts (Display.display (ref error))
 /// ```
 def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
@@ -124,8 +124,8 @@ def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> 
 /// let tensors = [("w", TensorCodec.to_raw (Tensor.view weights))]
 /// let! saved = TensorIO.save_st "model.safetensors" (ref tensors)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_st :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_st tensors)
 
@@ -137,8 +137,8 @@ def save_st :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit,
 /// let metadata = [("format", "pt")]
 /// let! saved = TensorIO.save_st_with (ref metadata) "model.safetensors" (ref tensors)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_st_with :: ref [(string * string)] -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \metadata path tensors -> store path (TensorCodec.encode_st_with metadata tensors)
 
@@ -147,8 +147,8 @@ def save_st_with :: ref [(string * string)] -> own string -> ref [(string * Tens
 /// ```tsuzuri
 /// let! loaded = TensorIO.load_st "model.safetensors"
 /// match loaded with
-/// | Result.Ok archive -> IO.writeln (TensorCodec.archive_names (ref archive))
-/// | Result.Error error -> IO.writeln (Display.display (ref error))
+/// | Result.Ok archive -> IO.puts (TensorCodec.archive_names (ref archive))
+/// | Result.Error error -> IO.puts (Display.display (ref error))
 /// ```
 def load_st :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
@@ -162,8 +162,8 @@ def load_st :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> I
 /// let window = Tensor.view t
 /// let! saved = TensorIO.save_csv (TensorCodec.csv ()) "table.csv" (ref window)
 /// match saved with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def save_csv :: Display<'a> => own TensorCodec.CsvOptions -> own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>> = \options path view ->
     match TensorCodec.encode_csv options view with
@@ -177,8 +177,8 @@ def save_csv :: Display<'a> => own TensorCodec.CsvOptions -> own string -> ref T
 /// let! loaded = TensorIO.load_csv (TensorCodec.csv ()) "table.csv"
 /// let table: Result<Tensor<f64>, TensorIO.Error> = loaded
 /// match table with
-/// | Result.Ok tensor -> IO.writeln $"{Tensor.as_array tensor}"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok tensor -> IO.puts $"{Tensor.as_array tensor}"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def load_csv :: Parse<'a> => own TensorCodec.CsvOptions -> own string -> IO<Result<Tensor<'a>, Error>> = \options path -> IO.map (\loaded ->
     match loaded with
@@ -279,8 +279,8 @@ private def open_safetensors :: ref string -> ref string -> Result<MappedTensor,
 /// match opened with
 /// | Result.Ok mapped ->
 ///     let window: Tensor.View<f64> = TensorIO.view (ref mapped)
-///     IO.writeln (Tensor.count (ref window))
-/// | Result.Error error -> IO.writeln (Display.display error)
+///     IO.puts (Tensor.count (ref window))
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def mmap_npy :: own string -> IO<Result<MappedTensor, Error>> = \path -> IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure ())
 
@@ -290,8 +290,8 @@ def mmap_npy :: own string -> IO<Result<MappedTensor, Error>> = \path -> IO.map 
 /// ```tsuzuri
 /// let! opened = TensorIO.mmap_npy_as TensorCodec.F32 "weights.npy"
 /// match opened with
-/// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok mapped -> IO.puts $"{TensorIO.mapped_shape (ref mapped)}"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor, Error>> = \dtype path -> IO.map (\() -> open_npy (Maybe.Some dtype) (ref path)) (IO.pure ())
 
@@ -301,8 +301,8 @@ def mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor
 /// ```tsuzuri
 /// let! opened = TensorIO.mmap_st "encoder.weight" "model.safetensors"
 /// match opened with
-/// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok mapped -> IO.puts $"{TensorIO.mapped_shape (ref mapped)}"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def mmap_st :: own string -> own string -> IO<Result<MappedTensor, Error>> = \name path -> IO.map (\() -> open_safetensors (ref name) (ref path)) (IO.pure ())
 
@@ -315,8 +315,8 @@ def mmap_st :: own string -> own string -> IO<Result<MappedTensor, Error>> = \na
 ///     let window: Tensor.View<f64> = TensorIO.view mapped
 ///     Tensor.fold (\sum value -> sum + value) 0.0 (ref window))
 /// match total with
-/// | Result.Ok sum -> IO.writeln sum
-/// | Result.Error error -> IO.writeln (Display.display (ref error))
+/// | Result.Ok sum -> IO.puts sum
+/// | Result.Error error -> IO.puts (Display.display (ref error))
 /// ```
 def with_mmap_npy :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -> IO<Result<'a, Error>> = \path body -> IO.map (\() ->
     match open_npy Maybe.None (ref path) with
@@ -328,8 +328,8 @@ def with_mmap_npy :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -
 /// ```tsuzuri
 /// let! opened = TensorIO.mmap_npy "weights.npy"
 /// match opened with
-/// | Result.Ok mapped -> IO.writeln (TensorCodec.dtype_name (TensorIO.mapped_dtype (ref mapped)))
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok mapped -> IO.puts (TensorCodec.dtype_name (TensorIO.mapped_dtype (ref mapped)))
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def mapped_dtype :: ref MappedTensor -> TensorCodec.Dtype = \mapped -> mapped.dtype
 
@@ -338,8 +338,8 @@ def mapped_dtype :: ref MappedTensor -> TensorCodec.Dtype = \mapped -> mapped.dt
 /// ```tsuzuri
 /// let! opened = TensorIO.mmap_npy "weights.npy"
 /// match opened with
-/// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
-/// | Result.Error error -> IO.writeln (Display.display error)
+/// | Result.Ok mapped -> IO.puts $"{TensorIO.mapped_shape (ref mapped)}"
+/// | Result.Error error -> IO.puts (Display.display error)
 /// ```
 def mapped_shape { r } :: ref { r } MappedTensor -> ref { r } [i64] = \mapped -> ref mapped.shape
 
@@ -353,8 +353,8 @@ def mapped_shape { r } :: ref { r } MappedTensor -> ref { r } [i64] = \mapped ->
 /// match opened with
 /// | Result.Ok mapped ->
 ///     let window: Tensor.View<f64> = TensorIO.view (ref mapped)
-///     IO.writeln (deref (Tensor.at [0, 0] (ref window)))
-/// | Result.Error error -> IO.writeln (Display.display (ref error))
+///     IO.puts (deref (Tensor.at [0, 0] (ref window)))
+/// | Result.Error error -> IO.puts (Display.display (ref error))
 /// ```
 def view { r } :: TensorElement<'a> => ref { r } MappedTensor -> Tensor.View<'a> { r } = \mapped ->
     let none: ['a] = []

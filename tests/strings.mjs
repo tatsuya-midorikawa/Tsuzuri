@@ -501,7 +501,7 @@ int main(void) { assert(tz_value() == 42); return 0; }
     ['"a\\0é日本語😀"', "a\0é日本語😀\n"],
     ['u8"a\\0é日本語\\u{1f600}"', "a\0é日本語😀\n"],
     ['"\\uD83D\\uDE00"', "😀\n"],
-    ['to_string u8"é\\0😀"', "é\0😀\n"],
+    ['str u8"é\\0😀"', "é\0😀\n"],
     ['let text = "\\uD800"; String.to_well_formed ref text', "\uFFFD\n"],
     ['let text = "\\uDC00\\uD800"; String.to_well_formed ref text', "\uFFFD\uFFFD\n"],
     ['"\\uD800"', null],

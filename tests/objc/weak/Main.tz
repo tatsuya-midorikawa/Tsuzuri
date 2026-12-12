@@ -170,5 +170,5 @@ def main :: Array<string> -> i32 = \arguments ->
         elif given && arguments[0] == "sync_thread" then sync_thread ()
         elif given && arguments[0] == "timer" then timer ()
         else "unknown case"
-    do! IO.writeln text
+    do! IO.puts text
     0

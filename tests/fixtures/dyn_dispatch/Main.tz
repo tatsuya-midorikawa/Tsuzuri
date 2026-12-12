@@ -180,7 +180,7 @@ export def display_agrees :: own i64 -> i64
 fn display_agrees x =
     let point = Point { x: x, y: 2 * x }
     let shown: dyn Display = Dyn.of (Point { x: x, y: 2 * x })
-    if Display.display (ref shown) == to_string point then 1 else 0
+    if Display.display (ref shown) == str point then 1 else 0
 
 export def hash_agrees :: own i64 -> i64
 fn hash_agrees x =
@@ -245,7 +245,7 @@ fn builtin_display x =
     let text: dyn Display = Dyn.of "text"
     let digits = Display.display (ref shown)
     let word = Display.display (ref text)
-    if digits == to_string x then digits.length * 10 + word.length else -1
+    if digits == str x then digits.length * 10 + word.length else -1
 
 export def builtin_hash :: own i64 -> i64
 fn builtin_hash x =

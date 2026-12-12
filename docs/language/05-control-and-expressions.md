@@ -299,7 +299,7 @@ def safe_add :: i32 -> i32 -> Result<i32, 'E> = \x y ->
 
 def show :: i32 -> i32 -> string = \x y ->
     match safe_add x y with
-    | Ok value -> to_string value
+    | Ok value -> str value
     | Error e -> e.msg
 
 show 40 2 + " / " + show 2147483647 1
@@ -616,7 +616,7 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 - 出力は空白なしで、キーは格納順、数値は字句のまま、文字列は ECMAScript 2019 以降の `JSON.stringify` と同じエスケープです（孤立サロゲートは `\udxxx`）。`Object` の重複キーは検査しません。
 - 入力は 64 MiB（`TooLarge`）、入れ子は 128 段（`TooDeep`、129 段目の `[`／`{` の位置）まで。解析は再帰の前に深さを検査する再帰下降なので、深い入力でもスタックは 128 段で止まります。重複キーの検査は、メンバーが 1 個以下なら行わず、16 個以下ならキーを前のキーと線形に比較し、それを超えるとメンバーの番号をキーで安定整列して（キーは複製しない）$O(n \log n)$ の比較で行います。報告する重複キーとその位置は検査の方式によらず同じで、位置はその object を読み直して求めます（重複のない object は読み直しません）。`Map`／`Set` の decode も要素を文書での位置とともにキーで安定整列してから昇順に挿入するので $O(n \log n)$ で、重複は文書順で前の要素とキーが等しい最初の要素を、その字句で報告します。
 - 数値の変換（`to_i64`、`to_f64`、数値の `Decode`）は字句を検査してから `Parse.parse` を一度だけ呼びます。整数型は小数・指数のある字句を `ExpectedType "integer"`、範囲外と 4096 バイト超の字句を `NumberRange` にします。浮動小数点は目的の型へ一度だけ最近接・偶数丸めし、無限大への overflow は `NumberRange` です。
-- `Encode`／`Decode` のインスタンスは std の `Json` と利用者のソースにあり（コンパイラの組み込みは[匿名共用体](#匿名共用体)だけで、ペイロードの JSON をタグなしで書き、JSON の値の種類で要素を選んで読みます）、bool、全整数型、`f16`／`f32`／`f64`／`f128`、`d32`／`d64`／`d128`、string、utf8string、`Maybe<'a>`（`None` は `null`）、配列・リスト・`Vec`（JSON の配列）、2〜4 要素のタプル（同じ長さの配列）、`Map`／`HashMap`（すべてのキーが JSON の文字列になれば object、そうでなければ `[キー, 値]` の配列の配列。空のマップは `{}`。decode はどちらも受理し、重複キーは `DuplicateKey`）、`Set`／`HashSet`（配列）、`Json.Value` を扱います。`Map`／`Set` はキーの昇順、`HashMap`／`HashSet` は挿入順に書きます。文字列のキーとそれ以外のキーに別々のインスタンスを置くことは重複規則でできないため、マップの形は encode したキーで決まります。NaN・無限大の encode は `NonFinite`、孤立サロゲートを含む文字列の `utf8string` への decode は `LoneSurrogate` です。数値は `to_string` の最短表現（`-0`、`1e+7`）で、`JSON.stringify` とは書き方が異なることがあります。
+- `Encode`／`Decode` のインスタンスは std の `Json` と利用者のソースにあり（コンパイラの組み込みは[匿名共用体](#匿名共用体)だけで、ペイロードの JSON をタグなしで書き、JSON の値の種類で要素を選んで読みます）、bool、全整数型、`f16`／`f32`／`f64`／`f128`、`d32`／`d64`／`d128`、string、utf8string、`Maybe<'a>`（`None` は `null`）、配列・リスト・`Vec`（JSON の配列）、2〜4 要素のタプル（同じ長さの配列）、`Map`／`HashMap`（すべてのキーが JSON の文字列になれば object、そうでなければ `[キー, 値]` の配列の配列。空のマップは `{}`。decode はどちらも受理し、重複キーは `DuplicateKey`）、`Set`／`HashSet`（配列）、`Json.Value` を扱います。`Map`／`Set` はキーの昇順、`HashMap`／`HashSet` は挿入順に書きます。文字列のキーとそれ以外のキーに別々のインスタンスを置くことは重複規則でできないため、マップの形は encode したキーで決まります。NaN・無限大の encode は `NonFinite`、孤立サロゲートを含む文字列の `utf8string` への decode は `LoneSurrogate` です。数値は `str` の最短表現（`-0`、`1e+7`）で、`JSON.stringify` とは書き方が異なることがあります。
 - `to_utf8_pretty indent value`／`encode_pretty indent value` は `JSON.stringify(value, null, indent)` と同じインデント（1 段 `indent` 個の空白、10 で頭打ち、1 未満は空白なし）で書きます。
 - `Json.reader`／`Json.next` は AST（DOM ツリー）を構築しないプル型パーサで、`Event`（`ObjectStart`、`KeyToken of Lexeme` など）と、入力のバイト範囲 `Lexeme { start, finish, escaped }` を返します（`token_text`・`token_matches`・`token_numeral` で中身を取り出す）。検査・上限・エラーの種類と位置は `parse` と同じで、重複キーはその object が閉じるか入力が失敗したときに報告します。`Json.writer` と `open_object`／`write_key`／`write_text`／`finish` などは、`,`・`:` を補いながら入れ子と順序を検査する逐次シリアライザ（ライタ）で、誤りは出力のバイト数を位置とする `Syntax`／`UnexpectedEnd`／`TooDeep` です。`Reader`・`Writer` はオペークです。
 - `Json.slice_reader :: ref [ubyte] -> Result<SliceReader, Error>`・`Json.next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>`・`Json.skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>` は、`utf8string` でなくてよいバイト列を直接読むプル型パーサです（D28）。状態 `SliceReader`（オペーク、Copy）は位置・入れ子の段数・128 段分の object／配列の別を 2 個の `i64u` のビットで持つ値で、`ref mut` でインプレースに更新され、ヒープを確保しません。トークンは `Json.next` と同じ `Event`・`Lexeme` で、エスケープのない文字列と数値は入力の範囲 `ref input[token.start ..< token.finish]` をそのまま借用できます。検査は `parse` と同じ種類・位置で、加えて文字列の中の UTF-8 を RFC 3629 で検査し、整形式の列が許さない最初のバイトの位置で `InvalidUtf8`、列の途中で入力が終われば入力の長さの位置で `UnexpectedEnd` です（文字列の外の 0x80 以上のバイトは `parse` と同じく `Syntax`）。重複キーは検査しません（必要な利用者がキーを照合して判断します）。誤りの後は状態を更新しないので、再度呼ぶと同じ誤りを返します。`skip_value` は次の値（配列・object なら閉じるまで）を同じ検査でスキップしてその最初のトークンを返し、値以外が続く位置（キー、配列・object の終わり、入力の終わり）ではそのトークンを 1 つ読みます。`Json.token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool` はエスケープを解いた文字列トークンを UTF-8 の期待値と複製せずに比較して確保せず（真になるのは入力の `start - 1` から `finish` までが正しい文字列リテラルのときだけで、数値トークンや閉じ引用符の手前で切れた範囲は偽。エスケープの有無はトークンの `escaped` ではなく入力から判定します）、`Json.unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error>` はエスケープを解いた UTF-8 を `Vec<ubyte>` の末尾に追加し、容量が足りれば確保しません（UTF-8 にできない孤立サロゲートのエスケープはその `\` の位置で `LoneSurrogate`、入力の文字列でないトークンはその先頭の位置で `Syntax` で、どちらも `Vec` を変えません）。`Json.reader`／`Json.next` はこのパーサの上で、重複キーの検査のためにキーの範囲を `Vec` に保ちます。
@@ -829,7 +829,7 @@ Simd.sum_lanes shifted
 - **`alloc`**（最適化の水準に依らない言語の規則）: `new`・確保する組み込み関数・捕捉のあるクロージャの生成・tzroutine の起動・部分適用・文字列の連結と補間・再帰的な union のノード・暗黙の複製（関数値の環境の複製を含む。呼び出すだけの関数値と、捕捉のないクロージャに束縛した局所の複製は除く）。空でない配列・リスト・文字列のリテラルは、読み取りの位置か、その場に留まる不変の束縛の初期化子で、木の大きさが 64 KiB 以下（関数ごとの合計も 64 KiB 以下）なら確保しません。
 - **`copy`**: 利用者のモジュールの、長さに比例する暗黙の複製（`W1006` の箇所）。`Array.copy`・`List.copy` の明示の複製は含めません。
 - **`trap`**: 論理によるトラップ（`assert`、範囲外の添字・スライス、ゼロ除算と符号付きの `MIN / -1`、負の指数、刻み 0 の範囲、負の長さ、`@checked`、再送出、トラップしうる組み込み関数）。整数リテラルの除数（`0` と全ビット 1 の符号付きを除く）・小さいリテラルの指数・符号なしの指数・リテラルの刻み・非負の長さ・固定長配列のリテラル添字・`for i in 0 .. xs.length - 1` や `if` の条件（`else` 側の `i < 0 || i >= xs.length` の否定を含む）で証明できる配列の添字、範囲内と証明できるスライス・`Simd.load`／`Simd.store`・`Bytes` のワードの読み書き（F19・PR15。[配列](#配列連結リストとレコード)の境界検査の省略と同じ解析）・配列全体の排他スライスへの変換（`ref mut [T..]` を要求する場所の `ref mut values`）は免除します。資源の枯渇と、網羅された `match` は含めません。
-- **`diverge`**: `while`、再帰（自己末尾再帰を含む）、外部の事象を上界なしで待つ組み込み関数（入出力の読み、ファイルを開くことと書くこと、`accept`、チャネル、ロック）。`for` と、配列・リスト・`Vec`・文字列の `for x in` は有界です（構造的な十分条件で、停止性の証明ではありません）。標準出力・標準エラーへの書き込み（`IO.write`・`Debug.print`）は、リーダが止まったパイプで待つことはあっても相手を待つ操作ではないので含めません。
+- **`diverge`**: `while`、再帰（自己末尾再帰を含む）、外部の事象を上界なしで待つ組み込み関数（入出力の読み、ファイルを開くことと書くこと、`accept`、チャネル、ロック）。`for` と、配列・リスト・`Vec`・文字列の `for x in` は有界です（構造的な十分条件で、停止性の証明ではありません）。標準出力・標準エラーへの書き込み（`IO.print`・`Debug.print`）は、リーダが止まったパイプで待つことはあっても相手を待つ操作ではないので含めません。
 - **関数型の引数**: 属性つきの関数が自分の引数を呼ぶとき、その効果は呼び出し側で検査します。渡した関数の効果が禁じる効果を含めば、その呼び出しが `E1031` です。呼び出し元が自分の引数を渡すなら、呼び出し元にも同じ属性が要ります。不変の別名・部分適用・`if` と `match` の分岐を通した呼び出しは、分岐のすべての関数について直接の呼び出しと同じに検査します。`new [T](n, f)`・`new [|T|](n, f)` の初期化の関数も、`Array.init` と同じく呼び出しです。そのような関数を、呼ぶ引数を渡さないまま値として外へ出す（レコードに入れる・返す・ほかの関数へ渡す・ラムダに捕捉させる）と、後の呼び出しを検査できないので `E1031`（`effect_unknown_callee`）です。
 - **利用者の `Drop`**: 値を捨てる関数は、その型の `Drop` の実装の効果を持ちます。本体が使わずに捨てる `own` の引数も含みます。
 - **配置位置**: `def` 以外・重複・`extern`・式の位置は `E1032`（`effect_attribute_misplaced`・`effect_attribute_duplicate`・`effect_attribute_on_extern`）。ジェネリック関数はインスタンスごとに検査し、インスタンスがなければ警告 `W1008`（`effect_attribute_unchecked_generic`）、`const def` は実行時の本体を検査して `W1008`（`effect_attribute_on_const_def`）です。
@@ -1147,7 +1147,7 @@ ages = HashMap.insert 30 3 ages
 ages = HashMap.insert 40 4 ages
 ages = HashMap.insert 10 5 ages          // 既存キーに対する insert は値のみを置換し、順序位置は不変
 ages = HashMap.remove 20 ages            // 末尾要素 40 が削除位置 20 のスロットへ移動（swap-remove）
-to_string (HashMap.keys (ref ages))      // [10, 40, 30]
+str (HashMap.keys (ref ages))      // [10, 40, 30]
 ```
 
 | 提供 API | 型シグネチャおよび仕様契約 |
@@ -1184,7 +1184,7 @@ set = HashSet.insert 'b' set
 set = HashSet.insert 'c' set
 set = HashSet.insert 'd' set
 set = HashSet.remove 'b' set
-to_string (HashSet.to_array (ref set))    // ['a', 'd', 'c']
+str (HashSet.to_array (ref set))    // ['a', 'd', 'c']
 ```
 
 なお、`HashSet` の反復順序は内部的に保持される `HashMap<'key, unit>` のエントリ順序と完全に同一です。
@@ -1219,7 +1219,7 @@ to_string (HashSet.to_array (ref set))    // ['a', 'd', 'c']
 def main :: unit -> i32 = \() ->
     let! made = HashMap.randomized ()
     let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.writeln (to_string (HashMap.len (ref filled)))
+    do! IO.puts (str (HashMap.len (ref filled)))
     0
 ```
 
@@ -1234,7 +1234,7 @@ seed は反復順序に影響せず、seed 付きのmapの順序は同じ操作�
 def main :: unit -> i32 = \() ->
     let! made = HashMap.randomized ()
     let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.writeln (to_string (HashMap.len (ref filled)))
+    do! IO.puts (str (HashMap.len (ref filled)))
     0
 ```
 
@@ -1701,7 +1701,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Bytes.put_hex_up` | `own i64 -> own i64u -> ref mut [ubyte..] -> i64` | 位置 `position` から大文字 16 進 ASCII（`0x` なし）を直接書き出し `position + written` を返す |
 
 - **構文規則**: 空白（前後ともスキップしない）・アンダースコア `_`・基数接頭辞（`0x`・`0X`・`0b`・`0B`）はすべて受理しません。先頭ゼロは値が表現範囲内である限り受理し（20 桁超の先頭ゼロ列も可）、符号付き 10 進では `-0`・`+0` は `0`、`i64::MIN`（`-9223372036854775808`）もオーバーフローせず正確に読み取れます。符号のみ（`"-"`・`"+"`）、空スライス、範囲外オフセット（`start < 0` または `start >= bytes.length`）、桁列途中のオーバーフロー（後続に非数字がある場合を含む）はすべて `None` を返します。
-- **範囲検査と書出し**: `put_*` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`to_string`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
+- **範囲検査と書出し**: `put_*` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`str`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
 - **効果保証**: 全 13 関数がヒープ確保 0 回・`@no_alloc`・`@no_copy`・`@terminates` を満たし、パース系 6 関数と桁数系 3 関数は `pure def` かつ `@no_trap` も満たします。書出し系 4 関数は `BoundsCheck` でトラップし得るため `@no_trap` の関数からは呼べません（`E1031`）。
 
 #### ゼロコピー分割・接頭辞／接尾辞・空白除去・SIMD 大文字小文字無視 ASCII 比較（D30）

@@ -65,13 +65,13 @@ fn hash_borrowed_keys count =
     let mut map: HashMap<string, i64> = HashMap.empty()
     let mut index = 0
     while index < count do
-        map = HashMap.insert (to_string index) (index * 3) map
+        map = HashMap.insert (str index) (index * 3) map
         index = index + 1
     let mut found = 0
     let mut sum = 0
     index = 0
     while index < 2 * count do
-        let key = to_string index
+        let key = str index
         let present = HashMap.has_ref (ref key) (ref map)
         if present then found = found + 1
         let value =
@@ -84,13 +84,13 @@ fn hash_borrowed_keys count =
     index = 0
     while index < 2 * count do
         if index % 2 == 0 then
-            let key = to_string index
+            let key = str index
             map = HashMap.remove_ref (ref key) map
         index = index + 1
     let mut still = 0
     index = 0
     while index < 2 * count do
-        let key = to_string index
+        let key = str index
         if index % 2 == 0 && HashMap.has_ref (ref key) (ref map) then still = still + 1
         index = index + 1
     sum * 1000003 + found * 1009 + HashMap.len (ref map) * 7 + still
@@ -100,24 +100,24 @@ fn hash_set_borrowed_keys count =
     let mut set: HashSet<string> = HashSet.empty()
     let mut index = 0
     while index < count do
-        set = HashSet.insert (to_string index) set
+        set = HashSet.insert (str index) set
         index = index + 1
     let mut found = 0
     index = 0
     while index < 2 * count do
-        let key = to_string index
+        let key = str index
         if HashSet.contains_ref (ref key) (ref set) then found = found + 1
         index = index + 1
     index = 0
     while index < 2 * count do
         if index % 2 == 0 then
-            let key = to_string index
+            let key = str index
             set = HashSet.remove_ref (ref key) set
         index = index + 1
     let mut left = 0
     index = 0
     while index < 2 * count do
-        let key = to_string index
+        let key = str index
         if HashSet.contains_ref (ref key) (ref set) then left = left + 1
         index = index + 1
     found * 1000003 + left * 1009 + HashSet.len (ref set)
@@ -179,7 +179,7 @@ fn hash_strings count =
     let mut map: HashMap<string, string> = HashMap.empty()
     let mut index = 0
     while index < count do
-        map = HashMap.insert (to_string (index % 9)) (to_string index) map
+        map = HashMap.insert (str (index % 9)) (str index) map
         index = index + 1
     map = HashMap.remove "3" map
     HashMap.len (ref map) * 100000 + HashMap.fold (\total _key value -> total * 7 + value.length) 0 (ref map)

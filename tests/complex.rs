@@ -73,7 +73,7 @@ def main :: unit -> i32 = \() ->
         approx id.re 1.0 1.0e-12 && approx id.im 0.0 1.0e-12 &&
         approx hid.re 1.0 1.0e-12 && approx hid.im 0.0 1.0e-12 &&
         f32_ok && disp_ok && Complex.is_finite a && !Complex.is_nan a
-    do! IO.writeln (if ok then "PASS" else "FAIL")
+    do! IO.puts (if ok then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -151,7 +151,7 @@ def main :: unit -> i32 = \() ->
     let q_fn = Complex.div huge huge
     let q_op = huge / huge
     let ok_huge = q_fn.re == 1.0 && q_fn.im == 0.0 && q_op.re == 1.0 && q_op.im == 0.0
-    do! IO.writeln (if all && ok_huge then "PASS" else "FAIL")
+    do! IO.puts (if all && ok_huge then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -198,8 +198,8 @@ def main :: unit -> i32 = \() ->
     let cf: Complex<f64> = Complex.of 1.0 2.0
     let k: f64 = 2.0
     let var_line = $"{cf + k} {k + cf} {cf - k} {k - cf} {cf * k} {k * cf} {cf / k} {k / cf}"
-    do! IO.writeln lit_line
-    do! IO.writeln var_line
+    do! IO.puts lit_line
+    do! IO.puts var_line
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -223,8 +223,8 @@ def main :: unit -> i32 = \() ->
     let inf = 1.0 / 0.0
     let direct = $"{Complex.of 1.0 inf * 2.0} {Complex.of 1.0 (-0.0) + 2.0} {0.0 - Complex.of 1.0 0.0}"
     let promoted = $"{Complex.of 1.0 inf * Complex.from_real 2.0} {Complex.of 1.0 (-0.0) + Complex.from_real 2.0} {Complex.from_real 0.0 - Complex.of 1.0 0.0}"
-    do! IO.writeln direct
-    do! IO.writeln promoted
+    do! IO.puts direct
+    do! IO.puts promoted
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -256,7 +256,7 @@ def main :: unit -> i32 = \() ->
                 if $"{m1}" != $"{m2}" || $"{d1}" != $"{d2}" then
                     ok = false
                 else ()
-    do! IO.writeln (if ok then "PASS" else "FAIL")
+    do! IO.puts (if ok then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -390,7 +390,7 @@ def main :: unit -> i32 = \() ->
     let r4 = c + Complex { re: 1, im: 2 }
     let k: f64 = 2.0
     let r5 = k * (if b then 1 else 2)
-    do! IO.writeln $"{r1} {r2} {r3} {r4} {r5}"
+    do! IO.puts $"{r1} {r2} {r3} {r4} {r5}"
     0i32
 "#;
     assert_eq!(run_native(c17_c18, "-O0").trim(), "2+4i 2+4i 1+2i 2+4i 2");
@@ -521,7 +521,7 @@ def main :: unit -> i32 = \() ->
         for kind = 0 to 8 do
             let z64 = op64 kind ri ii si
             let z32 = op32 kind ri ii si
-            do! IO.writeln $"{fmt64 z64.re} {fmt64 z64.im} {fmt32 z32.re} {fmt32 z32.im}"
+            do! IO.puts $"{fmt64 z64.re} {fmt64 z64.im} {fmt32 z32.re} {fmt32 z32.im}"
     0i32
 "#;
 

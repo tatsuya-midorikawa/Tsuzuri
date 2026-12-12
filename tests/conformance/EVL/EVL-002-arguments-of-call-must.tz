@@ -1,5 +1,5 @@
 def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 def sum3 :: i64 -> i64 -> i64 -> i64 = \a b c -> a * 100 + b * 10 + c

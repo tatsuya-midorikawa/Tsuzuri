@@ -527,7 +527,7 @@ fn extend_from_within_allocates_only_to_grow() {
 /// caller's `Vec.push` / `Vec.push_mut` site.
 #[test]
 fn vec_push_hot_cold_split_and_single_check() {
-    let source = "export def push_all :: i64 -> i64\nfn push_all n =\n    let mut a: Vec<i64> = Vec.empty()\n    let mut b: Vec<ubyte> = Vec.empty()\n    let mut c: Vec<string> = Vec.empty()\n    for i in 0 .. n do\n        Vec.push_mut i (ref mut a)\n        Vec.push_mut (i as ubyte) (ref mut b)\n        c = Vec.push_owned (to_string i) c\n    Vec.len (ref a) + Vec.len (ref b) + Vec.len (ref c)\n";
+    let source = "export def push_all :: i64 -> i64\nfn push_all n =\n    let mut a: Vec<i64> = Vec.empty()\n    let mut b: Vec<ubyte> = Vec.empty()\n    let mut c: Vec<string> = Vec.empty()\n    for i in 0 .. n do\n        Vec.push_mut i (ref mut a)\n        Vec.push_mut (i as ubyte) (ref mut b)\n        c = Vec.push_owned (str i) c\n    Vec.len (ref a) + Vec.len (ref b) + Vec.len (ref c)\n";
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for wasm in [false, true] {
@@ -667,7 +667,7 @@ test "Drop elements and zero-sized records push across growth boundaries" =
     let mut words: Vec<string> = Vec.empty()
     let mut units: Vec<EmptyRec> = Vec.empty()
     for i in 0 ..= 9 do
-        Vec.push_mut (to_string i) (ref mut words)
+        Vec.push_mut (str i) (ref mut words)
         Vec.push_mut (EmptyRec {}) (ref mut units)
     Test.is_true (Vec.len (ref words) == 10 && Vec.cap (ref words) == 16 && deref (Vec.at 0 (ref words)) == "0" && deref (Vec.at 9 (ref words)) == "9" && Vec.len (ref units) == 10 && Vec.cap (ref units) == 16)
 
@@ -1329,7 +1329,7 @@ trunc_bombs (ref mut v)
             "Vec.clear_mut allocating drop",
             r#"record AllocDrop { id: i64 }
 instance Drop<AllocDrop> {
-    fn drop item = ignore (to_string item.id)
+    fn drop item = ignore (str item.id)
 }
 @no_alloc
 def clear_alloc :: ref mut Vec<AllocDrop> -> unit = \v -> Vec.clear_mut v

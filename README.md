@@ -49,7 +49,7 @@ def rec sum :: i64 -> i64 -> i64 = \n total ->
 export def answer :: i64 = sum 100 0
 
 def main :: unit -> i32 = \() ->
-    do! IO.writeln (answer ())
+    do! IO.puts (answer ())
     0
 ```
 
@@ -397,15 +397,15 @@ match ErrGroup.wait group with
 
 ```text
 def main :: unit -> i32 = \() ->
-    do! IO.writeln "お名前を入力してください:"
-    let! name = IO.readln ()
+    do! IO.puts "お名前を入力してください:"
+    let! name = IO.gets ()
     match name with
-    | Some n -> do! IO.writeln ($"こんにちは、{n} さん！")
-    | None -> do! IO.writeln "入力が終了しました。"
+    | Some n -> do! IO.puts ($"こんにちは、{n} さん！")
+    | None -> do! IO.puts "入力が終了しました。"
     0
 ```
 
-- 標準出力へ書く `IO.write`・`IO.writeln`、標準エラーへ書く `IO.write_err`・`IO.write_errln`、標準入力から 1 行読む `IO.readln` などの基本関数を提供します（`ln` は行、`err` は標準エラー）。
+- 標準出力へ書く `IO.print`・`IO.puts`、標準エラーへ書く `IO.eprint`・`IO.eputs`、標準入力から 1 行読む `IO.gets` などの基本関数を提供します（`ln` は行、`err` は標準エラー）。
 - 失敗の可能性がある操作には `IO.try_*` 系統の関数を使用し、結果を `Result` 型として安全に処理できます。詳細は [IO](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/io.md) を参照してください。
 
 #### OS API
@@ -475,7 +475,7 @@ using Geometry
 def main :: unit -> i32 = \() ->
     let p = Point { x: 10.0, y: 20.5 }
     let d = Point.distance p
-    do! IO.writeln d
+    do! IO.puts d
     0
 ```
 
@@ -713,7 +713,7 @@ it: i64 = 36
 ```text
 #!/usr/bin/env -S tsuzuri script
 def main :: Array<string> -> i32 = \args ->
-    do! IO.writeln ("hi " + String.join (ref " ") (ref args))
+    do! IO.puts ("hi " + String.join (ref " ") (ref args))
     0
 ```
 

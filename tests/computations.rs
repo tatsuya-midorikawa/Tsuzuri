@@ -25,8 +25,8 @@ fn implicit_computation_binds_follow_source_types() {
         "def answer :: Maybe<i64>\nfn answer =\n    let! first = Some 20\n    let! second = Some 22\n    return first + second\nMaybe.get (answer())",
         "def answer :: bool -> Result<i64, string>\nfn answer valid =\n    let source: Result<i64, string> = if valid then Ok 20 else Error \"failure\"\n    let! first = source\n    return first + 22\nResult.get (answer true)",
         "def answer :: Maybe<i64>\nfn answer =\n    let increment: fn(i64) -> i64 = value -> value + 1\n    let! value = Some 41\n    return increment value\nMaybe.get (answer())",
-        "def run :: IO<Maybe<unit>>\nfn run =\n    let! line = IO.readln ()\n    let! value = line\n    do! IO.writeln value\nrun()",
-        "let! line = IO.readln ()\nlet! value = line\ndo! IO.writeln value",
+        "def run :: IO<Maybe<unit>>\nfn run =\n    let! line = IO.gets ()\n    let! value = line\n    do! IO.puts value\nrun()",
+        "let! line = IO.gets ()\nlet! value = line\ndo! IO.puts value",
         "let! value = IO.pure (Some \"owned\")\nlet! text = value\nreturn text",
         "def run :: IO<Maybe<i64>>\nfn run =\n    do! IO.pure ()\n    return! Some 42\nrun()",
         "do! IO.pure ()\nreturn! Some 42",
@@ -109,7 +109,7 @@ let _eighth = Builder.forwarded (Some 41)
 let _ninth = transform 41
 IO {
     let! value = Helpers.echo (IO.pure (Some \"owned\"))
-    do! IO.writeln (Maybe.get value)
+    do! IO.puts (Maybe.get value)
 }";
     let sources = [
         ("Helpers.tz", helpers),
@@ -142,8 +142,8 @@ fn implicit_computations_preserve_cold_values_and_foreign_short_circuiting() {
     for source in [
         "def work :: IO<i64>\nfn work =\n    let! first = IO.pure 20\n    let! second = IO.pure 22\n    return first + second\nwork()",
         "def work :: IO<Maybe<i64>>\nfn work =\n    let! option = IO.pure (Some 20)\n    let! first = option\n    let! second = IO.pure 22\n    return first + second\nwork()",
-        "let! first = IO.pure 20\nlet! second = Some 22\ndo! IO.writeln (first + second)",
-        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for number in [20, 22] do\n        let! value = IO.pure number\n        sum = sum + value\n    while false do do! IO.pure ()\n    do! IO.writeln (to_string sum)\n    0\n",
+        "let! first = IO.pure 20\nlet! second = Some 22\ndo! IO.puts (first + second)",
+        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for number in [20, 22] do\n        let! value = IO.pure number\n        sum = sum + value\n    while false do do! IO.pure ()\n    do! IO.puts (str sum)\n    0\n",
     ] {
         let module = analyze_modules(&[("Main.tz", source)])
             .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
@@ -158,8 +158,8 @@ fn implicit_match_and_applicative_bindings_select_source_builders() {
     for source in [
         "def answer :: Maybe<i64>\nfn answer =\n    let! mut first: i64 = Some 20\n    and! second = Some 21\n    first = first + 1\n    return first + second\nMaybe.get (answer())",
         "def answer :: Maybe<i64>\nfn answer =\n    let! first = Some 20\n    and! second = Some 22\n    return first + second\nMaybe.get (answer())",
-        "def run :: IO<Maybe<i64>>\nfn run =\n    let! first = Some 20\n    and! second = Some 22\n    do! IO.writeln (first + second)\n    return first + second\nrun()",
-        "let! source = IO.pure (Some (20, 22))\nmatch! source with\n| (first, second) ->\n    do! IO.writeln (first + second)",
+        "def run :: IO<Maybe<i64>>\nfn run =\n    let! first = Some 20\n    and! second = Some 22\n    do! IO.puts (first + second)\n    return first + second\nrun()",
+        "let! source = IO.pure (Some (20, 22))\nmatch! source with\n| (first, second) ->\n    do! IO.puts (first + second)",
         "def answer :: Maybe<i64>\nfn answer =\n    match! Some true with\n    | true -> return 42\n    | false -> return 0\nMaybe.get (answer())",
     ] {
         let module = analyze_modules(&[("Main.tz", source)])
@@ -1061,18 +1061,18 @@ fn deterministic_computation_mutations_do_not_panic() {
 #[test]
 fn entry_statements_before_the_first_bind_run_directly() {
     for source in [
-        "let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.writeln $\"n={n}\"\nn\n",
-        "let mut n = 0\nfor i in 1 ..= 3 do\n    n = n + i\ndo! IO.writeln $\"n={n}\"\nn\n",
-        "let mut n = 0\nif n == 0 then\n    n = 4\ndo! IO.writeln $\"n={n}\"\nn\n",
-        "let mut n = 0\nif n == 0 then n = 4\ndo! IO.writeln $\"n={n}\"\nn\n",
-        "let mut n = 0\nwhile n < 3 do\n    n = n + 1\nlet label = $\"n={n}\"\ndo! IO.writeln label\nn\n",
-        "let rec step = \\k -> if k <= 0 then 0 else 1 + step (k - 1)\nlet mut n = 0\nwhile n < 2 do\n    n = n + step 1\ndo! IO.writeln $\"n={n}\"\nn\n",
-        "for k in [1, 2] do\n    do! IO.writeln $\"k={k}\"\ndo! IO.writeln \"done\"\n0\n",
+        "let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.puts $\"n={n}\"\nn\n",
+        "let mut n = 0\nfor i in 1 ..= 3 do\n    n = n + i\ndo! IO.puts $\"n={n}\"\nn\n",
+        "let mut n = 0\nif n == 0 then\n    n = 4\ndo! IO.puts $\"n={n}\"\nn\n",
+        "let mut n = 0\nif n == 0 then n = 4\ndo! IO.puts $\"n={n}\"\nn\n",
+        "let mut n = 0\nwhile n < 3 do\n    n = n + 1\nlet label = $\"n={n}\"\ndo! IO.puts label\nn\n",
+        "let rec step = \\k -> if k <= 0 then 0 else 1 + step (k - 1)\nlet mut n = 0\nwhile n < 2 do\n    n = n + step 1\ndo! IO.puts $\"n={n}\"\nn\n",
+        "for k in [1, 2] do\n    do! IO.puts $\"k={k}\"\ndo! IO.puts \"done\"\n0\n",
         "let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo Debug.print \"x\"\nn\n",
         "let mut n = 0\nwhile n < 3 do\n    n = n + 1\nlet! base = IO.pure 10\nn + base\n",
-        "let mut n = 0\nfor _ in 1 ..= 2 do\n    let mut j = 0\n    while j < 2 do\n        j = j + 1\n        n = n + 1\ndo! IO.writeln $\"n={n}\"\nn\n",
+        "let mut n = 0\nfor _ in 1 ..= 2 do\n    let mut j = 0\n    while j < 2 do\n        j = j + 1\n        n = n + 1\ndo! IO.puts $\"n={n}\"\nn\n",
         // Combined W02 + W31: `break` inside top-level `while` before the first `do!`.
-        "let mut n = 0\nwhile true do\n    n = n + 1\n    if n == 3 then break\ndo! IO.writeln $\"n={n}\"\nn\n",
+        "let mut n = 0\nwhile true do\n    n = n + 1\n    if n == 3 then break\ndo! IO.puts $\"n={n}\"\nn\n",
     ] {
         let module = analyze_modules(&sources(source))
             .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -1088,7 +1088,7 @@ fn entry_statements_before_the_first_bind_run_directly() {
         );
     }
     tsuzuri::analyze_with_edition(
-        "for k in [1, 2] do\n    do! IO.writeln $\"k={k}\"\ndo! IO.writeln \"done\"\n0\n",
+        "for k in [1, 2] do\n    do! IO.puts $\"k={k}\"\ndo! IO.puts \"done\"\n0\n",
         tsuzuri::syntax::Edition::E2027,
     )
     .unwrap();
@@ -1098,17 +1098,17 @@ fn entry_statements_before_the_first_bind_run_directly() {
     assert_eq!(error.kind, Some("cannot_infer_builder"));
     assert_eq!(error.span.start, 0);
 
-    let ends_in_do = "let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.writeln $\"n={n}\"\n";
+    let ends_in_do = "let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.puts $\"n={n}\"\n";
     let error = rejects(ends_in_do, "E1018");
     assert_eq!(error.kind, Some("cannot_infer_builder"));
     assert_eq!(error.span.start, 0);
 
-    let lambda_body = "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        while n < 3 do\n            n = n + 1\n        do! IO.writeln $\"n={n}\"\n        n\n    let _ = f\n    0\n";
+    let lambda_body = "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        while n < 3 do\n            n = n + 1\n        do! IO.puts $\"n={n}\"\n        n\n    let _ = f\n    0\n";
     let error = rejects(lambda_body, "E1018");
     assert_eq!(error.kind, Some("cannot_infer_builder"));
     assert_eq!(error.span.start, lambda_body.find("let mut n = 0").unwrap());
 
-    let nested_non_io = "let mut n = 0\nwhile n < 3 do\n    let! v = Maybe.Some 1\n    n = n + v\ndo! IO.writeln $\"n={n}\"\nn\n";
+    let nested_non_io = "let mut n = 0\nwhile n < 3 do\n    let! v = Maybe.Some 1\n    n = n + v\ndo! IO.puts $\"n={n}\"\nn\n";
     let error = rejects(nested_non_io, "E1003");
     assert_eq!(
         error.span.start,
@@ -1133,7 +1133,7 @@ fn entry_value_after_bare_do_statements() {
         ("let n = 5\ndo Debug.print \"x\"\nn\n", "i32"),
         ("let n: i64 = 5\ndo Debug.print \"x\"\nn\n", "i64"),
         ("do Debug.print \"x\"\n\"s\"\n", "string"),
-        ("do Debug.print \"x\"\nIO.writeln \"y\"\n", "IO<unit>"),
+        ("do Debug.print \"x\"\nIO.puts \"y\"\n", "IO<unit>"),
         (
             "let rec even = \\k -> if k == 0 then true else odd (k - 1)\nand odd = \\k -> if k == 0 then false else even (k - 1)\ndo Debug.print \"x\"\neven 4\n",
             "bool",
@@ -1160,7 +1160,7 @@ fn entry_value_after_bare_do_statements() {
         ),
         ("do Debug.print \"x\"\nunreachable ()\n", "unit"),
         ("let mut n = 0\nDebug.print \"x\"\nn\n", "i32"),
-        ("let mut n = 0\ndo! IO.writeln \"x\"\nn\n", "i32"),
+        ("let mut n = 0\ndo! IO.puts \"x\"\nn\n", "i32"),
         (
             "let n = 0\ndo if n == 0 then Debug.print \"zero\"\ndo Debug.print \"x\"\n",
             "unit",
@@ -1168,16 +1168,16 @@ fn entry_value_after_bare_do_statements() {
         // The arms of a last unit `match` still run where they are written: a `do!` in one is an
         // IO action that runs in place, not a value of the arm.
         (
-            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (to_string v)\n| None -> Debug.print \"none\"\n",
+            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (str v)\n| None -> Debug.print \"none\"\n",
             "unit",
         ),
         (
-            "let c = true\ndo Debug.print \"a\"\nmatch c with\n| true -> do! IO.writeln \"t\"\n| false -> ()\n",
+            "let c = true\ndo Debug.print \"a\"\nmatch c with\n| true -> do! IO.puts \"t\"\n| false -> ()\n",
             "unit",
         ),
         // Code that ends in `do!` builds its IO computation; the bare `do` before it is a statement.
         (
-            "let mut n = 0\ndo Debug.print \"x\"\ndo! IO.writeln \"y\"\n",
+            "let mut n = 0\ndo Debug.print \"x\"\ndo! IO.puts \"y\"\n",
             "IO<unit>",
         ),
     ] {
@@ -1194,7 +1194,7 @@ fn entry_value_after_bare_do_statements() {
     // must be unit, as before.
     for source in [
         "do Debug.print \"x\"\ndo 42\n",
-        "do Debug.print \"x\"\ndo IO.writeln \"y\"\n",
+        "do Debug.print \"x\"\ndo IO.puts \"y\"\n",
         "do 42\n",
     ] {
         let error = rejects(source, "E1003");
@@ -1241,11 +1241,11 @@ fn entry_value_after_bare_do_statements() {
     // An arm whose expected type is a builder's type builds that computation, as it does without
     // the bare `do` before the `match`: its last ordinary expression must be unit. So only the
     // order in which the body with the bare `do` comes first gives the `IO` value.
-    let block_first = "do Debug.print \"outer\"\nmatch false with\n| false -> {\n    do Debug.print \"arm\";\n    IO.writeln \"b\"\n}\n| true -> IO.writeln \"a\"\n";
+    let block_first = "do Debug.print \"outer\"\nmatch false with\n| false -> {\n    do Debug.print \"arm\";\n    IO.puts \"b\"\n}\n| true -> IO.puts \"a\"\n";
     accepts(block_first);
     assert_eq!(entry_type(block_first), "IO<unit>");
     rejects(
-        "do Debug.print \"outer\"\nmatch true with\n| true -> IO.writeln \"a\"\n| false -> {\n    do Debug.print \"arm\";\n    IO.writeln \"b\"\n}\n",
+        "do Debug.print \"outer\"\nmatch true with\n| true -> IO.puts \"a\"\n| false -> {\n    do Debug.print \"arm\";\n    IO.puts \"b\"\n}\n",
         "E1003",
     );
 }
@@ -1258,7 +1258,7 @@ fn last_value_after_bare_do_in_lambdas_and_blocks() {
         // l1
         "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    f () as i32\n",
         // q2
-        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    do! IO.writeln (to_string (f ()))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    do! IO.puts (str (f ()))\n    0\n",
         // g3
         "def main :: unit -> i32 = \\() ->\n    let f = \\(x: i32) ->\n        do Debug.print \"x\"\n        x\n    f 5\n",
         // b1
@@ -1272,11 +1272,11 @@ fn last_value_after_bare_do_in_lambdas_and_blocks() {
         // t3
         "def main :: unit -> i32 = \\() ->\n    let f = \\(c: Maybe<i64>) ->\n        do Debug.print \"x\"\n        match c with\n        | Some v ->\n            do Debug.print \"some\"\n            v\n        | None -> 0\n    f (Maybe.Some 3) as i32\n",
         // j2
-        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            do! IO.writeln \"t\"\n            1\n        | false -> 0\n    f true\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            do! IO.puts \"t\"\n            1\n        | false -> 0\n    f true\n",
         // a lambda in a lambda
         "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let g = \\() ->\n            do Debug.print \"g\"\n            2\n        do Debug.print \"f\"\n        g () + 1\n    f ()\n",
         // an IO value
-        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        IO.writeln \"y\"\n    do! f ()\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        IO.puts \"y\"\n    do! f ()\n    0\n",
     ] {
         accepts(source);
     }
@@ -1291,15 +1291,15 @@ fn last_value_after_bare_do_in_lambdas_and_blocks() {
         // n5
         "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> Debug.print \"t\"\n        | false -> Debug.print \"f\"\n    f true\n    0\n",
         // t2
-        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: Maybe<i64>) ->\n        do Debug.print \"x\"\n        match c with\n        | Some v ->\n            do Debug.print \"some\"\n            Debug.print (to_string v)\n        | None -> Debug.print \"none\"\n    f (Maybe.Some 3)\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: Maybe<i64>) ->\n        do Debug.print \"x\"\n        match c with\n        | Some v ->\n            do Debug.print \"some\"\n            Debug.print (str v)\n        | None -> Debug.print \"none\"\n    f (Maybe.Some 3)\n    0\n",
         // h1
-        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> do! IO.writeln \"t\"\n        | false -> ()\n    f true\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> do! IO.puts \"t\"\n        | false -> ()\n    f true\n    0\n",
         // l3
         "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        Debug.print \"x\"\n        n\n    f () as i32\n",
         // a body that ends in a unit do
         "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        do Debug.print \"y\"\n    f ()\n    0\n",
         // t1: the arms of a last unit `match` of top-level code.
-        "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (to_string v)\n| None -> Debug.print \"none\"\n",
+        "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (str v)\n| None -> Debug.print \"none\"\n",
     ] {
         accepts(source);
     }
@@ -1318,12 +1318,12 @@ fn last_value_after_bare_do_in_lambdas_and_blocks() {
         ),
         // h2
         (
-            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        match c with\n        | true -> do! IO.writeln \"t\"\n        | false -> ()\n    f true\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        match c with\n        | true -> do! IO.puts \"t\"\n        | false -> ()\n    f true\n    0\n",
             "E1003",
         ),
         // j1
         (
-            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            let! x = Maybe.Some 1\n            Debug.print (to_string x)\n        | false -> ()\n    f true\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            let! x = Maybe.Some 1\n            Debug.print (str x)\n        | false -> ()\n    f true\n    0\n",
             "E1003",
         ),
         // a last statement written do
@@ -1376,7 +1376,7 @@ fn entry_value_keeps_the_unit_context_of_a_unit_builder() {
     let ir = with_builder(
         "Step.tc",
         step,
-        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    let! v = 41i64;\n    Debug.print (to_string v)\n}\n| false -> ()\n",
+        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    let! v = 41i64;\n    Debug.print (str v)\n}\n| false -> ()\n",
     );
     assert!(
         ir.contains("@tz.fn.Step.Bind(")
@@ -1509,12 +1509,12 @@ fn control_statements_after_bare_do_without_binds() {
     // (preserving W31 and preventing builder-intended computations from silently running directly).
     for source in [
         // W31: bind after control statement when not top-level expression entry
-        "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\ndo! IO.writeln $\"n={n}\"\n",
+        "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\ndo! IO.puts $\"n={n}\"\n",
         "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\nlet! x = Maybe.Some n\nx\n",
         // builder operations inside control statement
         "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            yield 1\n        else\n            yield 2\n    let _ = f\n    0\n",
         "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            return 1\n        else\n            return 2\n    let _ = f\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            do! IO.writeln \"tick\"\n            n = n + 1\n    let _ = f\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            do! IO.puts \"tick\"\n            n = n + 1\n    let _ = f\n    0\n",
     ] {
         let error = rejects(source, "E1018");
         assert_eq!(error.kind, Some("cannot_infer_builder"), "{source}");
@@ -1534,9 +1534,9 @@ fn direct_body_trailing_bare_do_requires_unit() {
         // typed block with known non-unit result type
         "def main :: unit -> i32 = \\() ->\n    let x: i32 = { do Debug.print \"x\"; do 42 }\n    x\n",
         // direct IO body ending in bare `do`
-        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"x\"\n    do 42\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"x\"\n    do 42\n",
         // top-level direct IO entry ending in bare `do`
-        "do! IO.writeln \"x\"\ndo 42\n",
+        "do! IO.puts \"x\"\ndo 42\n",
         // branch of `if` in direct body ending in bare `do`
         "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    if true then\n        do Debug.print \"t\"\n        do 42\n    else\n        0\n",
         // `else` branch checked against concrete type of `then` branch
@@ -1544,7 +1544,7 @@ fn direct_body_trailing_bare_do_requires_unit() {
         // `match!` arm in direct body ending in bare `do`
         "def main :: unit -> i32 = \\() ->\n    match! IO.pure true with\n    | true -> do 42\n    | false -> 0\n",
         // non-unit IO expression as operand of bare `do`
-        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do IO.writeln \"y\"\n",
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do IO.puts \"y\"\n",
         // direct body with anonymous union expected type still rejects non-unit `do` operand
         "def f :: unit -> (unit | i32) = \\() ->\n    do Debug.print \"x\"\n    do 42\n",
     ] {
@@ -1601,12 +1601,12 @@ fn direct_body_trailing_bare_do_requires_unit() {
             "def helper :: unit -> unit = \\() ->\n    Debug.print \"x\"\n    Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
         ),
         (
-            "def helper :: unit -> unit = \\() ->\n    do! IO.writeln \"x\"\n    do Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
-            "def helper :: unit -> unit = \\() ->\n    do! IO.writeln \"x\"\n    Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+            "def helper :: unit -> unit = \\() ->\n    do! IO.puts \"x\"\n    do Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+            "def helper :: unit -> unit = \\() ->\n    do! IO.puts \"x\"\n    Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
         ),
         (
-            "do! IO.writeln \"x\"\ndo Debug.print \"y\"\n",
-            "do! IO.writeln \"x\"\nDebug.print \"y\"\n",
+            "do! IO.puts \"x\"\ndo Debug.print \"y\"\n",
+            "do! IO.puts \"x\"\nDebug.print \"y\"\n",
         ),
     ] {
         let mod_with = analyze_modules(&[("Main.tz", with_do)]).unwrap();
@@ -1648,7 +1648,7 @@ def stream_sum :: i64 -> IO<i64> = \\limit -> IO {
         | Stop -> break
         | Keep value ->
             acc = Vec.push value acc
-            let next_buf = dec.buffer + to_string value + \",\"
+            let next_buf = dec.buffer + str value + \",\"
             dec = Decoder { buffer: next_buf, count: dec.count + 1 }
     for item in [1i64, 2i64, 3i64] do
         if item == 2 then continue

@@ -53,7 +53,7 @@ $"sum={Atomic.load (Arc.get (ref total))}"
 `, "sum=4950\n"],
   // main waits for its tzroutines before it prints the value of the last expression.
   [`tzroutine {
-    do! IO.writeln "child"
+    do! IO.puts "child"
 }
 42
 `, "child\n42\n"],
@@ -61,14 +61,14 @@ $"sum={Atomic.load (Arc.get (ref total))}"
   [`def main :: unit -> i32 = \\() ->
     tzroutine {
         tzroutine {
-            do! IO.writeln "grandchild"
+            do! IO.puts "grandchild"
         }
     }
     0
 `, "grandchild\n"],
   // Routine.go runs its owned function once.
   [`Routine.go (Owned.function (\\() -> {
-    do! IO.writeln "go"
+    do! IO.puts "go"
 }))
 7
 `, "go\n7\n"],
@@ -80,7 +80,7 @@ fn spawn count =
     let text = String.repeat count (ref "abcdefgh")
     let g: unit -> unit = \\() -> {
         Time.sleep 20000000;
-        do! IO.writeln $"{String.len (ref text)} {text}"
+        do! IO.puts $"{String.len (ref text)} {text}"
     }
     Routine.go (Owned.function g)
 
@@ -94,7 +94,7 @@ def main :: unit -> i32 = \\() ->
     let label = "piped"
     let h: unit -> unit = \\() -> {
         Time.sleep 20000000;
-        do! IO.writeln label
+        do! IO.puts label
     }
     later (h |> Owned.function)
     0
@@ -112,7 +112,7 @@ fn remake factory =
     Routine.go (Owned.function f)
 
 def hello :: unit -> unit = \\() -> {
-    do! IO.writeln "hello"
+    do! IO.puts "hello"
 }
 
 def main :: unit -> i32 = \\() ->
@@ -137,9 +137,9 @@ let _seen = Routine.scope (ref counter) 4 (\\shared index -> {
 Atomic.load (Arc.get (ref counter))
 `, "4\n"],
   // The IO entry waits in tsuzuri_main.
-  [`do! IO.writeln "first"
+  [`do! IO.puts "first"
 tzroutine {
-    do! IO.writeln "second"
+    do! IO.puts "second"
 }
 `, "first\nsecond\n"],
   // A tzroutine that waits for a Routine.scope gives its P away: with one P, the children of the
@@ -178,7 +178,7 @@ tzroutine {
     let mut spin = 0i64
     while spin < 200000i64 do
         spin = spin + 1
-    do! IO.writeln "child"
+    do! IO.puts "child"
 }
 $"failed={failed}"
 `, "child\nfailed=1\n"],
@@ -303,7 +303,7 @@ let result =
     select
     | recv _ from never -> "value"
     | recv _ from deadline -> "timeout"
-do! IO.writeln result
+do! IO.puts result
 `, "timeout\n"],
   // TZ07: the ticket's example: a worker stops when its context is cancelled, and main does not wait
   // for ever at its end.
@@ -842,15 +842,15 @@ $"{sum} {trapped}"
 extern "pthread_main_np" def pthread_main_np :: unit -> i32
 
 def main :: unit -> i32 = \\() ->
-    do! IO.writeln $"main: pthread_main_np={pthread_main_np ()}"
+    do! IO.puts $"main: pthread_main_np={pthread_main_np ()}"
     let in_main_locked = Routine.with_locked_thread (\\() -> pthread_main_np ())
-    do! IO.writeln $"main inside Routine.with_locked_thread: pthread_main_np={in_main_locked}"
+    do! IO.puts $"main inside Routine.with_locked_thread: pthread_main_np={in_main_locked}"
     let done: Channel<i32> = Channel.make 1
     let out = Channel.share done
     tzroutine {
         let plain = pthread_main_np ()
         let locked = Routine.with_locked_thread (\\() -> pthread_main_np ())
-        do! IO.writeln $"tzroutine: pthread_main_np={plain} with_locked_thread={locked}"
+        do! IO.puts $"tzroutine: pthread_main_np={plain} with_locked_thread={locked}"
         Channel.send out locked
     }
     match Channel.recv done with

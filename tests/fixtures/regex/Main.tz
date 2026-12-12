@@ -221,7 +221,7 @@ fn fold_orbit_hash =
 
 private def steps :: ref Regex -> ref string -> ref string -> own i64 -> i64
 fn steps re unit suffix count =
-    let text = String.repeat count unit + clone_string suffix
+    let text = String.repeat count unit + strdup suffix
     Regex.search_steps re (ref text)
 
 export def linear :: own i64 -> bool

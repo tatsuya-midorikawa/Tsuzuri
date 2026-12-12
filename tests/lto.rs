@@ -1686,7 +1686,7 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
     .unwrap();
     fs::write(
         directory.join("Main.tz"),
-        "def rec sum_up :: i64 -> i64 -> i64\nfn rec sum_up n acc = if n <= 0 then acc else sum_up (n - 1) (acc + Helper.transform n)\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (sum_up 250 0)\n    0\n",
+        "def rec sum_up :: i64 -> i64 -> i64\nfn rec sum_up n acc = if n <= 0 then acc else sum_up (n - 1) (acc + Helper.transform n)\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (sum_up 250 0)\n    0\n",
     )
     .unwrap();
     let project = Project::load(&directory).unwrap();
@@ -1776,7 +1776,7 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
         }
         fs::write(
             inc_dir.join("Main.tz"),
-            "def main :: unit -> i32 = \\() ->\n    let v = M0.f 10 + M1.f 10 + M2.f 10 + M3.f 10\n    do! IO.writeln v\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let v = M0.f 10 + M1.f 10 + M2.f 10 + M3.f 10\n    do! IO.puts v\n    0\n",
         )
         .unwrap();
         let inc_out = directory.join(format!("inc{ext}"));
@@ -1911,7 +1911,7 @@ fn thinlto_adaptive_buckets_are_deterministic_across_thread_counts() {
         .join(" + ");
     fs::write(
         proj.join("Main.tz"),
-        format!("def main :: unit -> i32 = \\() ->\n    do! IO.writeln ({calls})\n    0\n"),
+        format!("def main :: unit -> i32 = \\() ->\n    do! IO.puts ({calls})\n    0\n"),
     )
     .unwrap();
 

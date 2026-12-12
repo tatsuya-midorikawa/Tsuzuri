@@ -205,7 +205,7 @@ try {
       "            let (n2, d2) = op64 na da nb db 2i32",
       "            let (n3, d3) = op64 na da nb db 3i32",
       "            let (n4, d4) = if nb == 0i64 then (0i64, 0i64) else op64 na da nb db 4i32",
-      "            do! IO.writeln $\"{c} {n0}:{d0} {n1}:{d1} {n2}:{d2} {n3}:{d3} {n4}:{d4}\"",
+      "            do! IO.puts $\"{c} {n0}:{d0} {n1}:{d1} {n2}:{d2} {n3}:{d3} {n4}:{d4}\"",
       "    0i32",
       "",
     ].join("\n"),

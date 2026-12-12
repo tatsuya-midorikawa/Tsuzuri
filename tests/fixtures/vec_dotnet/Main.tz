@@ -33,7 +33,7 @@ test "of_seq and of_list copy their elements" =
     let from_seq = Vec.of_seq (Array.to_seq (ref source))
     eq (items (ref from_seq)) [4, 5, 6]
     let numbers = [7, 8]
-    let texts = Vec.of_seq (Seq.map (\number -> to_string number) (Array.to_seq (ref numbers)))
+    let texts = Vec.of_seq (Seq.map (\number -> str number) (Array.to_seq (ref numbers)))
     check_words (ref texts) ["7", "8"]
 
 test "clone makes a copy whose capacity is its length, as new List<T>(list) does" =
@@ -182,7 +182,7 @@ test "add_range copies elements that are arrays" =
 test "add_range_seq and append move owned elements" =
     let mut words = Vec.of_array ["a" + "1", "b" + "2"]
     let first = [1, 2]
-    words = Vec.add_range_seq (Seq.map (\number -> "n" + to_string number) (Array.to_seq (ref first))) words
+    words = Vec.add_range_seq (Seq.map (\number -> "n" + str number) (Array.to_seq (ref first))) words
     check_words (ref words) ["a1", "b2", "n1", "n2"]
     let more = Vec.of_array ["x" + "9", "y" + "9"]
     words = Vec.append more words
@@ -230,10 +230,10 @@ test "insert_range inserts the elements of an array" =
 test "insert_range_seq inserts the elements of a sequence" =
     let mut words = Vec.of_array ["a" + "1", "d" + "4"]
     let middle = [2, 3]
-    words = Vec.insert_range_seq 1 (Seq.map (\number -> "m" + to_string number) (Array.to_seq (ref middle))) words
+    words = Vec.insert_range_seq 1 (Seq.map (\number -> "m" + str number) (Array.to_seq (ref middle))) words
     check_words (ref words) ["a1", "m2", "m3", "d4"]
     let last = [5]
-    words = Vec.insert_range_seq 4 (Seq.map (\number -> "e" + to_string number) (Array.to_seq (ref last))) words
+    words = Vec.insert_range_seq 4 (Seq.map (\number -> "e" + str number) (Array.to_seq (ref last))) words
     check_words (ref words) ["a1", "m2", "m3", "d4", "e5"]
 
 test "a sequence grows the capacity by doubling and an array by one step, as in .NET" =
@@ -711,7 +711,7 @@ test "convert_all converts each element into a new Vec with a capacity of its le
     let doubled = Vec.convert_all (\number -> number * 2) values
     eq (items (ref doubled)) [2, 4, 6]
     eq (Vec.cap (ref doubled)) 3
-    let texts = Vec.convert_all (\number -> to_string number) values
+    let texts = Vec.convert_all (\number -> str number) values
     check_words (ref texts) ["1", "2", "3"]
     let words = Vec.of_array ["a" + "", "bb" + ""]
     let lengths = Vec.convert_allr (\word -> word.length) words

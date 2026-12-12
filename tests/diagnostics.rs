@@ -415,7 +415,7 @@ fn poisoned_signatures_suppress_dependent_errors_on_every_expression_surface() {
         "! (bad 1)",
         "bad 1 |> identity",
         "identity (bad 1)",
-        "(to_string (bad 1)).length",
+        "(str (bad 1)).length",
         "let x: bool = bad 1; x",
         "[bad 1]",
         "[|bad 1|]",

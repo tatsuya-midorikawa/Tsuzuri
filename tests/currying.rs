@@ -160,7 +160,7 @@ fn function_results_retain_only_the_arguments_that_reach_them() {
         "def rec pass_n :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec pass_n n key f = if n == 0 then f else pass_n (n - 1) key f\ndef wrap :: i64 -> (unit -> i64) -> (unit -> i64)\nfn wrap key f = pass_n 3 (ref key) f\nlet g = wrap 1 (\\() -> 42)\ng ()".to_owned(),
         "def rec ping :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec ping n key f = if n == 0 then f else pong (n - 1) key f\ndef rec pong :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec pong n key f = ping n key f\ndef wrap :: i64 -> (unit -> i64) -> (unit -> i64)\nfn wrap key f = ping 3 (ref key) f\nlet g = wrap 1 (\\() -> 42)\ng ()".to_owned(),
         // The text decides which function comes back; neither holds it.
-        "def pick :: ref string -> own (unit -> i64) -> own (unit -> i64) -> (unit -> i64)\nfn pick text f g = if String.len text > 2 then f else g\ndef choose :: i64 -> (unit -> i64)\nfn choose n =\n    let text = to_string n\n    pick (ref text) (\\() -> 1) (\\() -> 2)\nlet g = choose 100\ng ()".to_owned(),
+        "def pick :: ref string -> own (unit -> i64) -> own (unit -> i64) -> (unit -> i64)\nfn pick text f g = if String.len text > 2 then f else g\ndef choose :: i64 -> (unit -> i64)\nfn choose n =\n    let text = str n\n    pick (ref text) (\\() -> 1) (\\() -> 2)\nlet g = choose 100\ng ()".to_owned(),
     ] {
         accepts(&source);
     }
@@ -221,7 +221,7 @@ fn function_result_facts_follow_each_specialization() {
             "task_result_retains_borrow",
         ),
         (
-            "def leak :: i64 -> HashMap<i64, Holder>\nfn leak n =\n    let text = to_string n\n    pick (ref text) (HashMap.empty())\nlet map = leak 1\nHashMap.len (ref map)",
+            "def leak :: i64 -> HashMap<i64, Holder>\nfn leak n =\n    let text = str n\n    pick (ref text) (HashMap.empty())\nlet map = leak 1\nHashMap.len (ref map)",
             "borrow_outlives_block",
         ),
     ] {
@@ -327,7 +327,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
     // `stash` returns that borrow and revokes the closed result that `closed_returns` proved
     // (A31), and the pipeline keeps the borrow of `text`.
     rejects_with_kind(
-        "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    ref text |> stash\nlet f = leak 123456789\nf ()",
+        "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    ref text |> stash\nlet f = leak 123456789\nf ()",
         "E1013",
         "borrow_outlives_block",
     );
@@ -340,7 +340,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
 /// Both forms are rejected at the call, where `leak` returns what borrows its `text`.
 #[test]
 fn a_call_of_a_lock_writer_keeps_the_written_borrow_in_both_forms() {
-    let direct = "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text)\nlet f = leak 123456789\nf ()";
+    let direct = "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    stash (ref text)\nlet f = leak 123456789\nf ()";
     assert!(direct.contains("stash (ref text)"));
     for source in [
         direct.to_owned(),
@@ -449,8 +449,8 @@ fn an_exhausted_fixed_point_keeps_the_facts_that_settled() {
 fn borrows_dynamic_calls_without_changing_owned_capture_fallbacks() {
     for (case, captures) in [
         "let offset = seed; let transform: i64 -> i64 = if flag then \\value -> value + offset else \\value -> value - offset; transform seed",
-        "let text = to_string seed; let transform: i64 -> i64 = if flag then \\value -> text.length + value else \\value -> text.length - value; transform seed",
-        "let text = to_string seed; let transform: string -> string = if flag then \\value -> text + value else \\value -> value + text; (transform \"a\" + transform \"b\").length",
+        "let text = str seed; let transform: i64 -> i64 = if flag then \\value -> text.length + value else \\value -> text.length - value; transform seed",
+        "let text = str seed; let transform: string -> string = if flag then \\value -> text + value else \\value -> value + text; (transform \"a\" + transform \"b\").length",
     ].into_iter().enumerate() {
         let module = analyze(&format!(
             "export def invoke :: bool -> i64 -> i64\nfn invoke flag seed = {{ {captures} }}"

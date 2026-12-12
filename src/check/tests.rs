@@ -50,7 +50,7 @@ mod tests {
     #[test]
     fn string_comparison_borrows_do_not_make_pipelines_nonconsuming() {
         for literal in [r#""owned""#, r#"u8"owned""#] {
-            let prefix = format!("let text = {literal}\nlet result = text |> to_string\n");
+            let prefix = format!("let text = {literal}\nlet result = text |> str\n");
             let error = analyze(&format!("{prefix}text.length")).unwrap_err();
             assert_eq!(error.code, "E1012", "{}", error.message);
             let module = analyze(&format!("{prefix}result.length")).unwrap();
@@ -113,7 +113,7 @@ mod tests {
                 let first = points[0];
                 let distance = sqrt(first.x * first.x + first.y * first.y);
                 let x = apply(square, 6);
-                let x = x + to_int(distance);
+                let x = x + int(distance);
                 if even(10) { x + 1 } else { points.length }
             }";
         assert!(analyze(source).is_ok());

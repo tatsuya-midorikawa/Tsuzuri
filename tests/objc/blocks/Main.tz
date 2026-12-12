@@ -166,29 +166,29 @@ def run_case :: ref string -> i32 = \mode ->
         host_dispatch_sync (ref b)
         host_dispatch_sync (ref bu)
         let res = read_i64 (ref total) - 100
-        do! IO.writeln $"{res}"
+        do! IO.puts $"{res}"
         0
     elif mode == "call_now" then
         let total = Anchor.create 0
         let b = ObjC.block on_add (Anchor.token (ref total))
         host_call_now (ref b)
-        do! IO.writeln $"{read_i64 (ref total)}"
+        do! IO.puts $"{read_i64 (ref total)}"
         0
     elif mode == "worker" then
         let total = Anchor.create 10
         let b = ObjC.block on_worker (Anchor.token (ref total))
         host_call_worker (ref b)
-        do! IO.writeln $"{host_last_recorded ()} {read_i64 (ref total)}"
+        do! IO.puts $"{host_last_recorded ()} {read_i64 (ref total)}"
         0
     elif mode == "enumerate" then
         let count = Anchor.create 0
         let b = ObjC.block on_enumerate (Anchor.token (ref count))
         let guard_ok = host_enumerate (ref b)
-        do! IO.writeln $"{read_i64 (ref count)} {guard_ok}"
+        do! IO.puts $"{read_i64 (ref count)} {guard_ok}"
         0
     elif mode == "signature" then
         let b = ObjC.block on_enumerate 0
-        do! IO.writeln $"{host_check_signature (ref b)}"
+        do! IO.puts $"{host_check_signature (ref b)}"
         0
     elif mode == "refcount" then
         let b = ObjC.block on_noop 0
@@ -199,11 +199,11 @@ def run_case :: ref string -> i32 = \mode ->
         let rc3 = copy_then_drop (ref b)
         let rc4 = host_refcount (ref b)
         host_release_raw raw
-        do! IO.writeln $"{rc1} {rc2} {rc3} {rc4} {is_malloc}"
+        do! IO.puts $"{rc1} {rc2} {rc3} {rc4} {is_malloc}"
         0
     elif mode == "bool_result" then
         let b = ObjC.block on_nonnull 0
-        do! IO.writeln $"{host_drive_bool_result (ref b)}"
+        do! IO.puts $"{host_drive_bool_result (ref b)}"
         0
     elif mode == "blocking" then
         let ch: Channel<i64> = Channel.make 1
@@ -217,14 +217,14 @@ def run_case :: ref string -> i32 = \mode ->
         let got = match Channel.recv ch with
             | Maybe.Some v -> v
             | Maybe.None -> -1
-        do! IO.writeln $"{read_i64 (ref total)} {got}"
+        do! IO.puts $"{read_i64 (ref total)} {got}"
         0
     elif mode == "member" then
         let count = Anchor.create 0
         let b = ObjC.block on_enumerate (Anchor.token (ref count))
         let arr = host_make_sample_array ()
         NSArray.enumerate (ref arr) (ref b)
-        do! IO.writeln $"{read_i64 (ref count)}"
+        do! IO.puts $"{read_i64 (ref count)}"
         0
     elif mode == "completion" then
         let slot: Anchor<Maybe<ObjC.Block<(i64 -> unit)>>> = Anchor.create Maybe.None
@@ -237,12 +237,12 @@ def run_case :: ref string -> i32 = \mode ->
                 host_invoke_i64_block b 12
                 ObjC.call b 30
             | Maybe.None -> ())
-        do! IO.writeln $"{host_completion_total ()}"
+        do! IO.puts $"{host_completion_total ()}"
         0
     elif mode == "returned" then
         let sum = ObjC.pool (\() -> exercise_returned_blocks ())
         let live = host_tracked_live ()
-        do! IO.writeln $"{sum} {live}"
+        do! IO.puts $"{sum} {live}"
         0
     elif mode == "call_received" then
         let adder = host_make_mut_adder 100
@@ -251,7 +251,7 @@ def run_case :: ref string -> i32 = \mode ->
         let inner = host_make_plus0 50
         let outer = ObjC.block on_nested_apply 10
         let r2 = ObjC.call (ref outer) (ref inner)
-        do! IO.writeln $"{r1} {flipped} {r2}"
+        do! IO.puts $"{r1} {flipped} {r2}"
         0
     elif mode == "after_main" then
         let b = ObjC.block on_noop 0

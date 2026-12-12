@@ -34,7 +34,7 @@ Tsuzuri is not in your training data. Do not guess its syntax or its standard li
 
 ## Frequent mistakes
 - `x += 1` works (`+= -= *= /= %=`), while `**=` is E0002 (`x = x ** 2`). There is no `pair.0`, `else if` on a new line, or early `return`: use `match`, `elif`, `if ... else`.
-- Effects need `do!`: `do! IO.writeln "hi"`. `for i in a .. b` includes `b`.
+- Effects need `do!`: `do! IO.puts "hi"`. `for i in a .. b` includes `b`.
 - A plain parameter borrows to read; `own T` takes ownership and `mut T` borrows to write. A moved value cannot be used again (E1012).
 
 ## Project notes

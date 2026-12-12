@@ -935,7 +935,7 @@ pub fn create_project(
         (
             "Main.tz",
             format!(
-                "namespace {namespace}\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n"
+                "namespace {namespace}\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n"
             ),
         ),
         (".gitignore", ".tsuzuri/\ntarget/\n".to_owned()),

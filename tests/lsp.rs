@@ -5175,7 +5175,7 @@ fn store_ref =
     Array.write 0 (ref b) slots
     deref slots[0]
 ";
-    // Chained 2-round `Certain` fixes: round 1 fixes `E1040` (`IO.write_line` -> `IO.writeln`),
+    // Chained 2-round `Certain` fixes: round 1 fixes `E1040` (`IO.puts` -> `IO.puts`),
     // unlocking round 2 `W1001` fixes on both a local (`first`) and a parameter (`b`).
     let chained = "\
 def alpha :: own i64 -> i64 = \\n -> {
@@ -5207,7 +5207,7 @@ def main :: own unit -> i32 = \\() ->
     assert!(cli_out.status.success(), "{cli_out:?}");
     let cli_fixed = std::fs::read_to_string(cli_root.join("Main.tz")).unwrap();
     std::fs::remove_dir_all(&cli_root).unwrap();
-    assert!(cli_fixed.contains("IO.writeln"), "{cli_fixed}");
+    assert!(cli_fixed.contains("IO.puts"), "{cli_fixed}");
     assert!(cli_fixed.contains("let _first ="), "{cli_fixed}");
     assert!(cli_fixed.contains("\\a _b -> a"), "{cli_fixed}");
 
@@ -5285,7 +5285,7 @@ def alpha :: own i64 -> i64 = \\n -> {
 def gamma :: own i64 -> own i64 -> i64 = \\a b -> a
 
 def main :: own unit -> i32 = \\() ->
-    do! IO.writeln (alpha 1 + gamma 2 3)
+    do! IO.puts (alpha 1 + gamma 2 3)
     0
 ";
     let responses = scripted(

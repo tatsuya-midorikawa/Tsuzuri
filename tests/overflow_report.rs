@@ -367,7 +367,7 @@ fn json_text(text: &str) -> String {
 /// A program whose `mix` wraps once, and which writes a line of its own to the standard error.
 const RUN_PROGRAM: &str = "def mix :: i32u -> i32u -> i32u = \\a b -> a + b\n\
                            def main :: unit -> i32 = \\_ ->\n\
-                           \x20   Debug.print (to_string (mix 3000000000i32u 3000000000i32u))\n\
+                           \x20   Debug.print (str (mix 3000000000i32u 3000000000i32u))\n\
                            \x20   0\n";
 
 #[test]
@@ -401,8 +401,8 @@ fn run_json_turns_report_lines_into_warning_objects() {
 fn run_json_finds_a_report_after_unterminated_output() {
     let program = "def mix :: i32u -> i32u -> i32u = \\a b -> a + b\n\
                    def main :: unit -> i32 = \\_ ->\n\
-                   \x20   do! IO.write_err \"prefix\"\n\
-                   \x20   Debug.print (to_string (mix 3000000000i32u 3000000000i32u))\n\
+                   \x20   do! IO.eprint \"prefix\"\n\
+                   \x20   Debug.print (str (mix 3000000000i32u 3000000000i32u))\n\
                    \x20   0\n";
     let root = scratch("run-json-prefix");
     std::fs::write(root.join("Main.tz"), program).unwrap();

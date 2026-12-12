@@ -38,6 +38,6 @@ def describe :: own Entry -> i64 -> string = \entry rank ->
 
 def main :: unit -> i32 = \() ->
     let entries = [make "ada" 95, make "bob" 72, make "cy" 40]
-    do! IO.writeln $"avg {average entries} best {best entries} passed {passed entries 70}"
-    do! IO.writeln (describe (make "ada" 95) 1)
+    do! IO.puts $"avg {average entries} best {best entries} passed {passed entries 70}"
+    do! IO.puts (describe (make "ada" 95) 1)
     0

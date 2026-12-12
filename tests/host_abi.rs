@@ -268,7 +268,7 @@ fn host_header_and_wrappers_are_deterministic_and_normalized() {
     let source = "record Inner { small: i8, flag: bool }\nrecord Outer { inner: Inner, restrict: i64 }\n\
         export def sum :: ref [i64] -> i64\nfn sum values = Array.sum values\n\
         export def buffer :: i64 -> [ubyte]\nfn buffer count = new [ubyte](count, index -> index as ubyte)\n\
-        export def text :: ref string -> string\nfn text value = clone_string value\n\
+        export def text :: ref string -> string\nfn text value = strdup value\n\
         export def record :: ref Outer -> Outer\nfn record value = deref value";
     let source = source
         .replace("def record ::", "def roundtrip ::")
@@ -318,7 +318,7 @@ fn headers_of_several_libraries_share_guarded_tagged_declarations() {
             "Main.tz",
             "export def norm :: ref Geo.Point -> f64\nfn norm p = p.x + p.y\n\
              export def keep :: Geo.Counter -> Geo.Counter\nfn keep counter = counter\n\
-             export def greet :: ref string -> string\nfn greet name = clone_string name",
+             export def greet :: ref string -> string\nfn greet name = strdup name",
         ),
     ])
     .unwrap();
@@ -491,7 +491,7 @@ fn classifies_borrowed_buffers_owned_results_and_scalar_records() {
         "export def sum :: ref [i64] -> i64\nfn sum values = Array.sum values",
         "export def mean :: ref [f64] -> f64\nfn mean values = Array.sum values / values.length as f64",
         "export def bytes :: i64 -> [ubyte]\nfn bytes count = new [ubyte](count, index -> index as ubyte)",
-        "export def text :: ref string -> string\nfn text value = clone_string value",
+        "export def text :: ref string -> string\nfn text value = strdup value",
         "export def text :: ref utf8string -> utf8string\nfn text value = Utf8String.clone value",
         "record Inner { small: i8, flag: bool }\nrecord Outer { inner: Inner, count: i64 }\nexport def update :: ref Outer -> Outer\nfn update value = { deref value with count = value.count + 1 }",
         "record Pair<'a> { first: 'a, second: 'a }\nexport def pair :: Pair<i64> -> Pair<i64>\nfn pair value = value",

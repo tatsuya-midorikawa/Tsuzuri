@@ -231,7 +231,7 @@ fn rejects_holes_without_display_or_with_conflicts() {
         "def bump :: &mut i64 -> i64\nfn bump x = 1\nlet mut x = 1\n$\"{x}{bump (&mut x)}\"",
         "E1014",
     );
-    rejects("let s = \"a\"\nlet t = to_string s\n$\"{s}\"", "E1012");
+    rejects("let s = \"a\"\nlet t = str s\n$\"{s}\"", "E1012");
     rejects(
         "record Plain { x: i64 }\ndef f :: 'a -> string\nfn f value = $\"{value}\"\nf (Plain { x: 1 })",
         "E1005",
@@ -500,7 +500,7 @@ fn routes_specs_to_format_instances() {
         ),
         // An unknown name next to an instance used to panic in instance matching.
         (
-            "record Point { x: i64 }\ninstance Display<Point> {\n    fn display point = to_string point.x\n}\nDisplay.display (&missing)",
+            "record Point { x: i64 }\ninstance Display<Point> {\n    fn display point = str point.x\n}\nDisplay.display (&missing)",
             "E1002",
         ),
         (

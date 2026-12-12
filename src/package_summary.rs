@@ -2448,7 +2448,7 @@ mod tests {
 
     #[test]
     fn declarations_outside_functions_keep_what_they_name() {
-        let a = "def helper :: i64 -> i64 = \\x -> x\n\nconst Limit: i64 = 3\n\ndef other :: i64 -> i64 = \\x -> x\n\ninstance Display<Pair> {\n    fn display pair = to_string (helper pair.left)\n}\n\nrecord Pair { left: i64 }\n";
+        let a = "def helper :: i64 -> i64 = \\x -> x\n\nconst Limit: i64 = 3\n\ndef other :: i64 -> i64 = \\x -> x\n\ninstance Display<Pair> {\n    fn display pair = str (helper pair.left)\n}\n\nrecord Pair { left: i64 }\n";
         let fixture = Fixture::new(&[
             ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n", false),
             ("Sdk/A.tz", a, true),

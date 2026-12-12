@@ -30,5 +30,5 @@ def run_all :: unit -> i64 = \() ->
     grand_total
 
 def main :: unit -> i32 = \() ->
-    do! IO.writeln (run_all ())
+    do! IO.puts (run_all ())
     0

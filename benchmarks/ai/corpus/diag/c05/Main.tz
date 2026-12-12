@@ -32,7 +32,7 @@ def placeholder :: unit -> ref string = \() ->
 
 def main :: unit -> i32 = \() ->
     let notes = [star (make_note "todo" "buy milk"), make_note "ideas" "a long note about many things"]
-    do! IO.writeln (Display.display (title_at notes (best_index notes)))
-    do! IO.writeln $"{shortest notes} short notes"
-    do! IO.writeln (placeholder ())
+    do! IO.puts (Display.display (title_at notes (best_index notes)))
+    do! IO.puts $"{shortest notes} short notes"
+    do! IO.puts (placeholder ())
     0

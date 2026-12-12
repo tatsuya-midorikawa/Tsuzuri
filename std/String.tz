@@ -271,7 +271,7 @@ private def replace_multi :: ref string -> ref string -> ref string -> string = 
             occurrences = occurrences + 1
             offset = at + needle.length
         | Maybe.None -> break
-    if occurrences == 0 then clone_string text
+    if occurrences == 0 then strdup text
     else
         let removed = Maybe.get (Int.checked_mul occurrences needle.length)
         let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
@@ -314,11 +314,11 @@ def replace :: ref string -> ref string -> ref string -> string = \needle replac
     else
         replace_multi needle replacement text
 
-// `string` is a `Text`: each method calls the function of the same name in `String` (`clone` calls `clone_string`).
+// `string` is a `Text`: each method calls the function of the same name in `String` (`clone` calls `strdup`).
 instance Text<string> {
     fn length text = String.len text
     fn compare left right = String.compare left right
-    fn clone text = clone_string text
+    fn clone text = strdup text
     fn find needle text = String.find needle text
     fn rfind needle text = String.rfind needle text
     fn contains needle text = String.contains needle text

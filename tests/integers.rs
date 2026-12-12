@@ -90,14 +90,13 @@ fn integer_intrinsics_beside_number_formatting_declare_each_symbol_once() {
                 .enumerate()
                 .map(|(index, expression)| {
                     format!(
-                        "def run{index} :: {ty} -> {ty} -> string\nfn run{index} left right = to_string (({expression}) as i64)\n"
+                        "def run{index} :: {ty} -> {ty} -> string\nfn run{index} left right = str (({expression}) as i64)\n"
                     )
                 })
                 .collect();
             // A float is shown by the numeric runtime, which declares the same intrinsics as the
             // integer expressions; integers alone are shown by the integer formatter (D2).
-            let library =
-                format!("{library}def shown :: f64 -> string\nfn shown x = to_string x\n");
+            let library = format!("{library}def shown :: f64 -> string\nfn shown x = str x\n");
             // The top-level result is shown through `@tz_soft_format` in the console entry.
             let total = SELECTION_EXPRESSIONS
                 .iter()

@@ -143,8 +143,8 @@ fn addresses_and_handles_are_opaque_copies() {
     \\stream -> IO {
         let! first = Net.close stream
         let! second = Net.close stream
-        do! IO.writeln (Result.is_ok (&first))
-        do! IO.writeln (Result.is_ok (&second))
+        do! IO.puts (Result.is_ok (&first))
+        do! IO.puts (Result.is_ok (&second))
     }
 def both :: Net.Address -> i64
 fn both address = Net.port address + Net.port address
@@ -161,7 +161,7 @@ fn same left right = left == right
 def key :: Net.Address -> i64u
 fn key address = Hash.hash (&address)
 def show :: Net.Address -> string
-fn show address = to_string address
+fn show address = str address
 ",
     );
 }
@@ -367,7 +367,7 @@ fn wasm_tries_once_through_plain_imports_and_native_does_not() {
     | Result.Ok listener ->
         let! waiting = Net.accept listener Maybe.None
         let! blocking = Net.accept listener (Maybe.Some 5)
-        do! IO.writeln (Result.is_ok (ref waiting) && Result.is_ok (ref blocking))
+        do! IO.puts (Result.is_ok (ref waiting) && Result.is_ok (ref blocking))
         0
 ",
     );
@@ -394,7 +394,7 @@ fn net_declarations_are_not_imports_by_default() {
         "def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
     let! opened = Net.connect address Maybe.None
-    do! IO.writeln (Result.is_ok (ref opened))
+    do! IO.puts (Result.is_ok (ref opened))
     0
 ",
     );
@@ -467,7 +467,7 @@ fn types_the_phase_one_api() {
     let udp_bound: Net.UdpSocket -> Net.Address = Net.udp_local_addr
     let close_udp: Net.UdpSocket -> IO<Result<unit, Os.Error>> = Net.close_udp
     let sides = [Net.Read, Net.Write, Net.Both]
-    do! IO.writeln \"typed\"
+    do! IO.puts \"typed\"
     0
 ",
     );
@@ -484,9 +484,9 @@ def main :: unit -> i32 = \\() ->
     let! connected = with_connection address (Maybe.Some 5) serve
     let! listened = with_listener address (\\listener -> IO.pure (Net.port (Net.local_addr listener)))
     let! udp = with_udp address (\\socket -> IO.pure (Net.port (Net.udp_local_addr socket)))
-    do! IO.writeln (Result.is_ok (&connected))
-    do! IO.writeln (Result.is_ok (&listened))
-    do! IO.writeln (Result.is_ok (&udp))
+    do! IO.puts (Result.is_ok (&connected))
+    do! IO.puts (Result.is_ok (&listened))
+    do! IO.puts (Result.is_ok (&udp))
     let _accepting = with_accepted
     0
 ",
@@ -534,7 +534,7 @@ fn declares_only_reached_net_builtins() {
         assert!(!ir.contains("tsuzuri_os_"), "{ir}");
     }
     let connecting = module(
-        "def main :: unit -> i32 = \\() ->\n    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))\n    let! opened = Net.connect address Maybe.None\n    do! IO.writeln (Result.is_ok (&opened))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))\n    let! opened = Net.connect address Maybe.None\n    do! IO.puts (Result.is_ok (&opened))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&connecting, llvm::Entry::Library, wasm);
@@ -554,24 +554,24 @@ fn net_declarations_are_effectful() {
     let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
     let! opened = Net.connect address Maybe.None
     match opened with
-    | Result.Error error -> do! IO.writeln (Net.error_kind error)
+    | Result.Error error -> do! IO.puts (Net.error_kind error)
     | Result.Ok stream ->
         let! written = Net.write stream [1ubyte] Maybe.None
         let! received = Net.read stream 10 Maybe.None
         let! shut = Net.shutdown stream Net.Both
         let! closed = Net.close stream
-        do! IO.writeln (Result.is_ok (&written))
-        do! IO.writeln (Result.is_ok (&received))
-        do! IO.writeln (Result.is_ok (&shut))
-        do! IO.writeln (Result.is_ok (&closed))
+        do! IO.puts (Result.is_ok (&written))
+        do! IO.puts (Result.is_ok (&received))
+        do! IO.puts (Result.is_ok (&shut))
+        do! IO.puts (Result.is_ok (&closed))
     let! listener = Net.bind address
     match listener with
     | Result.Ok bound ->
         let! accepted = Net.accept bound Maybe.None
-        do! IO.writeln (Result.is_ok (&accepted))
-    | Result.Error _ -> do! IO.writeln \"x\"
+        do! IO.puts (Result.is_ok (&accepted))
+    | Result.Error _ -> do! IO.puts \"x\"
     let! resolved = Net.resolve \"localhost\" 1
-    do! IO.writeln (Result.is_ok (&resolved))
+    do! IO.puts (Result.is_ok (&resolved))
     0
 ",
     );
@@ -599,7 +599,7 @@ fn serve stream = IO.pure 1
 def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
     let! used = Net.with_connection address (Maybe.Some 5) serve
-    do! IO.writeln (Result.is_ok (&used))
+    do! IO.puts (Result.is_ok (&used))
     0
 ",
     );
@@ -614,7 +614,7 @@ def main :: unit -> i32 = \\() ->
 #[test]
 fn net_is_opt_in_and_costs_other_programs_nothing() {
     // A program that does not name Net neither loads it nor emits anything of it.
-    let plain = module("def main :: unit -> i32 = \\() ->\n    do! IO.writeln 42\n    0\n");
+    let plain = module("def main :: unit -> i32 = \\() ->\n    do! IO.puts 42\n    0\n");
     for wasm in [false, true] {
         let ir = ir(&plain, llvm::Entry::Library, wasm);
         assert!(!ir.contains("Net"), "{ir}");
@@ -738,7 +738,7 @@ def main :: [string] -> i32 = \args ->
     let! _ = Net.close cb
     let! _ = Net.close sb
     let! _ = Net.close cc
-    do! IO.writeln "pr11-ok"
+    do! IO.puts "pr11-ok"
     0
 "#;
     let project = root.join("app");
@@ -1074,7 +1074,7 @@ def main :: unit -> i32 = \() ->
     WaitGroup.wait (ref wg)
     let! _cl_c2 = Net.close c2
 
-    do! IO.writeln $"e22-ok allocs={used.allocs} bytes={used.bytes}"
+    do! IO.puts $"e22-ok allocs={used.allocs} bytes={used.bytes}"
     0
 "#;
     let project = root.join("app");
@@ -1248,7 +1248,7 @@ def main :: Array<string> -> i32 = \args ->
     let! _ = Net.close client
     let! _ = Net.close server
     let! _ = Net.close_listener listener
-    do! IO.writeln $"e25-ok allocs={used.allocs}"
+    do! IO.puts $"e25-ok allocs={used.allocs}"
     0
 "#;
     let project = root.join("app");
@@ -1383,7 +1383,7 @@ def main :: Array<string> -> i32 = \args ->
     let! _ = Net.close_unix us
     let! _ = Net.close_unix_listener ul
     let! _ = File.rm $"{args[0]}"
-    do! IO.writeln $"e23-ok allocs={used.allocs}"
+    do! IO.puts $"e23-ok allocs={used.allocs}"
     0
 "#;
     let project = root.join("app");
@@ -1636,7 +1636,7 @@ def main :: Array<string> -> i32 = \args ->
     let! _ = Net.close server
     let! _ = Net.close_listener listener
     let! _ = File.close file
-    do! IO.writeln "e26-ok"
+    do! IO.puts "e26-ok"
     0
 "#,
     )

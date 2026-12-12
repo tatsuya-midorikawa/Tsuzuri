@@ -363,25 +363,25 @@ fn a_function_that_writes_in_place_keeps_its_arguments_loans() {
         );
         rejects_with_kind(
             &format!(
-                "{stash}def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text) (\\() -> 1)\nlet f = leak 123456789\nf ()\n"
+                "{stash}def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    stash (ref text) (\\() -> 1)\nlet f = leak 123456789\nf ()\n"
             ),
             "E1013",
             "borrow_outlives_block",
         );
         // While `text` lives, the result may hold its borrow.
         accepts(&format!(
-            "{stash}let text = to_string 123456789\nlet f = stash (ref text) (\\() -> 1)\nf ()\n"
+            "{stash}let text = str 123456789\nlet f = stash (ref text) (\\() -> 1)\nf ()\n"
         ));
     }
     // A function that only passes the borrow to a writer that keeps it lends it too.
     rejects_with_kind(
-        "def helper :: ref string -> (unit -> i64)\nfn helper text =\n    let mut a = [\\() -> 0]\n    Array.write 0 (\\() -> String.len text) (ref mut a)\n    a[0]\ndef stash :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn stash text _g = helper text\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text) (\\() -> 1)\nlet f = leak 123456789\nf ()\n",
+        "def helper :: ref string -> (unit -> i64)\nfn helper text =\n    let mut a = [\\() -> 0]\n    Array.write 0 (\\() -> String.len text) (ref mut a)\n    a[0]\ndef stash :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn stash text _g = helper text\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    stash (ref text) (\\() -> 1)\nlet f = leak 123456789\nf ()\n",
         "E1013",
         "borrow_outlives_block",
     );
     // A callback that writes into the exclusive borrow that its caller lends it.
     rejects_with_kind(
-        "def with_local :: own (ref mut [(unit -> i64)..] -> unit) -> (unit -> i64)\nfn with_local w =\n    let mut a = [\\() -> 0]\n    w (ref mut a)\n    a[0]\ndef stash :: ref string -> (unit -> i64)\nfn stash text = with_local (\\slot -> Array.write 0 (\\() -> String.len text) slot)\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text)\nlet f = leak 123456789\nf ()\n",
+        "def with_local :: own (ref mut [(unit -> i64)..] -> unit) -> (unit -> i64)\nfn with_local w =\n    let mut a = [\\() -> 0]\n    w (ref mut a)\n    a[0]\ndef stash :: ref string -> (unit -> i64)\nfn stash text = with_local (\\slot -> Array.write 0 (\\() -> String.len text) slot)\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    stash (ref text)\nlet f = leak 123456789\nf ()\n",
         "E1013",
         "borrow_outlives_block",
     );
@@ -470,7 +470,7 @@ fn an_in_place_write_keeps_the_written_borrow_in_the_owner() {
     ] {
         rejects_at(
             &format!(
-                "def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    {write}\n    arr[0]\nlet f = leak 123456789\nf ()"
+                "def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    {write}\n    arr[0]\nlet f = leak 123456789\nf ()"
             ),
             "E1013",
             "borrow_outlives_block",
@@ -479,7 +479,7 @@ fn an_in_place_write_keeps_the_written_borrow_in_the_owner() {
     }
     // h7: the array itself leaves the block.
     rejects_at(
-        "def leak :: i64 -> [(unit -> i64)]\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut arr)\n    arr\nlet f = leak 123456789\nf[0] ()",
+        "def leak :: i64 -> [(unit -> i64)]\nfn leak n =\n    let text = str n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut arr)\n    arr\nlet f = leak 123456789\nf[0] ()",
         "E1013",
         "borrow_outlives_block",
         (7, 5),
@@ -487,7 +487,7 @@ fn an_in_place_write_keeps_the_written_borrow_in_the_owner() {
     // h9: a reference element that `Array.set` writes outlives the block of its owner, as with
     // `arr[0] = ref local` (`Main.tz:4:19`).
     rejects_at(
-        "def leak :: i64 -> ref string -> i64\nfn leak n other =\n    let mut arr = [other]\n    if n > 0 then {\n        let local = to_string n;\n        Array.set 0 (ref local) (ref mut arr)\n    } else ()\n    arr[0].length\nlet o = \"ab\"\nleak 123456789 (ref o)",
+        "def leak :: i64 -> ref string -> i64\nfn leak n other =\n    let mut arr = [other]\n    if n > 0 then {\n        let local = str n;\n        Array.set 0 (ref local) (ref mut arr)\n    } else ()\n    arr[0].length\nlet o = \"ab\"\nleak 123456789 (ref o)",
         "E1013",
         "assignment_extends_borrow",
         (4, 19),
@@ -505,7 +505,7 @@ fn a_written_borrow_keeps_its_source_from_moving() {
     for last in ["arr[0] ()", "arr[0] () * 100 + moved.length"] {
         rejects_at(
             &format!(
-                "let text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1]\nArray.write 0 (\\() -> String.len borrowed) (ref mut arr)\nlet moved = text\n{last}"
+                "let text = str 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1]\nArray.write 0 (\\() -> String.len borrowed) (ref mut arr)\nlet moved = text\n{last}"
             ),
             "E1014",
             "borrow_conflict",
@@ -518,7 +518,7 @@ fn a_written_borrow_keeps_its_source_from_moving() {
     ] {
         rejects_at(
             &format!(
-                "{put}let text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1]\nput (\\() -> String.len borrowed) (ref mut arr)\nlet moved = text\narr[0] () * 100 + moved.length"
+                "{put}let text = str 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1]\nput (\\() -> String.len borrowed) (ref mut arr)\nlet moved = text\narr[0] () * 100 + moved.length"
             ),
             "E1014",
             "borrow_conflict",
@@ -526,7 +526,7 @@ fn a_written_borrow_keeps_its_source_from_moving() {
         );
     }
     rejects_at(
-        "let text = to_string 123456789\nlet borrowed = ref text\nlet mut data = [\\() -> 1, \\() -> 2]\nlet mut grid = MatrixView.of_array_mut 1 2 (ref mut data)\nMatrixView.write 0 0 (\\() -> String.len borrowed) (ref mut grid)\nlet moved = text\ndata[0] () * 100 + moved.length",
+        "let text = str 123456789\nlet borrowed = ref text\nlet mut data = [\\() -> 1, \\() -> 2]\nlet mut grid = MatrixView.of_array_mut 1 2 (ref mut data)\nMatrixView.write 0 0 (\\() -> String.len borrowed) (ref mut grid)\nlet moved = text\ndata[0] () * 100 + moved.length",
         "E1014",
         "borrow_conflict",
         (6, 13),
@@ -788,7 +788,7 @@ fn run28 =
             "mutate_through_shared_reference",
         ),
         (
-            "let text = to_string 12345\nlet borrowed = ref text\nlet mut fns: [unit -> i64] = [\\() -> 0]\nderef (ref mut fns[0]) = (\\() -> String.len borrowed)\nlet moved = text\nfns[0] () + moved.length",
+            "let text = str 12345\nlet borrowed = ref text\nlet mut fns: [unit -> i64] = [\\() -> 0]\nderef (ref mut fns[0]) = (\\() -> String.len borrowed)\nlet moved = text\nfns[0] () + moved.length",
             "E1014",
             "borrow_conflict",
         ),
@@ -844,7 +844,7 @@ test "A51 element exclusive borrows allocate zero bytes across native and WASM" 
         state: i * 10,
         rlen: 0,
         rbuf: Array.zero_create 4,
-        label: to_string (i + 100)
+        label: str (i + 100)
     })
     let mut fixed: [i64; 3] = [5, 6, 7]
     let mut empty: [i64] = []
@@ -898,7 +898,7 @@ test "A51 element exclusive borrows allocate zero bytes across native and WASM" 
 #[test]
 fn a_write_of_a_local_borrow_through_a_parameter_is_rejected_where_it_is_made() {
     rejects_at(
-        "def bad :: ref mut [(unit -> i64)..] -> unit\nfn bad target =\n    let s = to_string 123456789\n    let b = ref s\n    Array.write 0 (\\() -> String.len b) target\nlet mut arr = [\\() -> 1]\nbad (ref mut arr)\narr[0] ()",
+        "def bad :: ref mut [(unit -> i64)..] -> unit\nfn bad target =\n    let s = str 123456789\n    let b = ref s\n    Array.write 0 (\\() -> String.len b) target\nlet mut arr = [\\() -> 1]\nbad (ref mut arr)\narr[0] ()",
         "E1013",
         "store_local_borrow_through_reference",
         (5, 5),
@@ -942,7 +942,7 @@ fn a_read_parameter_keeps_what_its_writer_stores() {
     ] {
         rejects_at(
             &format!(
-                "{header}def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    {write}\n    arr[0]\nlet f = leak 123456789\nf ()"
+                "{header}def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    let borrowed = ref text\n    let mut arr = [\\() -> 1]\n    {write}\n    arr[0]\nlet f = leak 123456789\nf ()"
             ),
             "E1013",
             "borrow_outlives_block",
@@ -952,7 +952,7 @@ fn a_read_parameter_keeps_what_its_writer_stores() {
     // A partial application of a named writer over a reference parameter.
     rejects_at(
         &format!(
-            "def put :: ref string -> ref mut [(unit -> i64)..] -> unit\nfn put t a = Array.write 0 (\\() -> String.len t) a\n{APPLY}def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let mut arr = [\\() -> 1]\n    apply_read (put (ref text)) (ref mut arr)\n    arr[0]\nlet f = leak 123456789\nf ()"
+            "def put :: ref string -> ref mut [(unit -> i64)..] -> unit\nfn put t a = Array.write 0 (\\() -> String.len t) a\n{APPLY}def leak :: i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    let mut arr = [\\() -> 1]\n    apply_read (put (ref text)) (ref mut arr)\n    arr[0]\nlet f = leak 123456789\nf ()"
         ),
         "E1013",
         "borrow_outlives_block",
@@ -961,7 +961,7 @@ fn a_read_parameter_keeps_what_its_writer_stores() {
     // The borrowed `text` moves while `arr` lives.
     rejects_at(
         &format!(
-            "{APPLY}let text = to_string 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (Array.set 0 (\\() -> String.len b)) (ref mut arr)\nlet moved = text\narr[0] () + moved.length"
+            "{APPLY}let text = str 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (Array.set 0 (\\() -> String.len b)) (ref mut arr)\nlet moved = text\narr[0] () + moved.length"
         ),
         "E1014",
         "borrow_conflict",
@@ -969,10 +969,10 @@ fn a_read_parameter_keeps_what_its_writer_stores() {
     );
     for source in [
         format!(
-            "{APPLY}let text = to_string 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (\\_a -> ()) (ref mut arr)\napply_read (\\a -> Array.write 0 (\\() -> 7) a) (ref mut arr)\nlet n = b.length\nlet moved = text\nn + moved.length + arr[0] ()"
+            "{APPLY}let text = str 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (\\_a -> ()) (ref mut arr)\napply_read (\\a -> Array.write 0 (\\() -> 7) a) (ref mut arr)\nlet n = b.length\nlet moved = text\nn + moved.length + arr[0] ()"
         ),
         format!(
-            "{APPLY}let text = to_string 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (\\a -> {{ let k = b.length; Array.write 0 (\\() -> k) a }}) (ref mut arr)\nlet moved = text\nmoved.length + arr[0] ()"
+            "{APPLY}let text = str 123\nlet b = ref text\nlet mut arr = [\\() -> 1]\napply_read (\\a -> {{ let k = b.length; Array.write 0 (\\() -> k) a }}) (ref mut arr)\nlet moved = text\nmoved.length + arr[0] ()"
         ),
     ] {
         accepts_in_both(&source);
@@ -1002,8 +1002,8 @@ fn writes_that_store_nothing_new_stay_accepted() {
         "def rotate :: ref mut [(unit -> i64)..] -> unit\nfn rotate arr =\n    let second = arr[1]\n    Array.write 0 second arr\nlet mut a = [\\() -> 1, \\() -> 2]\nrotate (ref mut a)\nrotate (ref mut a)\nlet b = a\nb[0] () + b[1] ()",
         "let a = 1\nlet b = 2\nlet mut src = [ref a]\nlet mut dst = [ref b]\nArray.blit 0 0 1 (ref src) (ref mut dst)\nArray.set 0 (ref b) (ref mut src)\nderef dst[0] * 10 + deref src[0]",
         "let a = 1\nlet b = 2\nlet mut arr = [ref a, ref b, ref a]\nArray.copy_within 0 1 2 (ref mut arr)\nlet moved = arr\nderef moved[0] * 100 + deref moved[1] * 10 + deref moved[2]",
-        "let text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1, \\() -> String.len borrowed]\nArray.copy_within 1 0 1 (ref mut arr)\narr[0] () + arr[1] ()",
-        "def apply :: own (ref mut [(unit -> i64)..] -> i64) -> ref mut [(unit -> i64)..] -> i64\nfn apply g arr = g arr\nlet text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 3]\nlet n = apply (\\a -> a[0] () + String.len borrowed) (ref mut arr)\nlet moved = text\narr[0] () + n + moved.length",
+        "let text = str 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1, \\() -> String.len borrowed]\nArray.copy_within 1 0 1 (ref mut arr)\narr[0] () + arr[1] ()",
+        "def apply :: own (ref mut [(unit -> i64)..] -> i64) -> ref mut [(unit -> i64)..] -> i64\nfn apply g arr = g arr\nlet text = str 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 3]\nlet n = apply (\\a -> a[0] () + String.len borrowed) (ref mut arr)\nlet moved = text\narr[0] () + n + moved.length",
     ] {
         accepts_in_both(source);
     }
@@ -1082,7 +1082,7 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
             (2, 15),
         ),
         (
-            "let text = to_string 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1, \\() -> 2]\nParallel.for_each_chunk 1 (\\_start chunk -> Array.write 0 (\\() -> String.len borrowed) chunk) (ref mut arr)\nlet moved = text\narr[0] () * 100 + moved.length",
+            "let text = str 123456789\nlet borrowed = ref text\nlet mut arr = [\\() -> 1, \\() -> 2]\nParallel.for_each_chunk 1 (\\_start chunk -> Array.write 0 (\\() -> String.len borrowed) chunk) (ref mut arr)\nlet moved = text\narr[0] () * 100 + moved.length",
             "E1013",
             "parallel_callback_borrows_environment",
             (4, 27),
@@ -1101,23 +1101,23 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
 fn a_call_of_a_function_value_stores_only_where_a_borrow_fits() {
     for source in [
         // r15_local_lambda_std_seed
-        "def run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    Array.set 0 (\\() -> 1) (ref mut fs)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
+        "def run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    Array.set 0 (\\() -> 1) (ref mut fs)\n    let name = str n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
         // r13_local_lambda_acc
-        "def keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
+        "def keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = str n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
         // r16_local_lambda_vec_seed
-        "def run :: i64 -> i64\nfn run n =\n    let mut v = Vec.of_array [\\() -> 0]\n    Vec.push_mut (\\() -> 1) (ref mut v)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + Vec.len (ref v)\nrun 12345",
+        "def run :: i64 -> i64\nfn run n =\n    let mut v = Vec.of_array [\\() -> 0]\n    Vec.push_mut (\\() -> 1) (ref mut v)\n    let name = str n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + Vec.len (ref v)\nrun 12345",
         // r17_local_lambda_refs_seed
-        "def run :: i64 -> i64\nfn run n =\n    let p = 1\n    let q = 2\n    let mut refs = [ref p]\n    Array.set 0 (ref q) (ref mut refs)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + deref refs[0]\nrun 12345",
+        "def run :: i64 -> i64\nfn run n =\n    let p = 1\n    let q = 2\n    let mut refs = [ref p]\n    Array.set 0 (ref q) (ref mut refs)\n    let name = str n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + deref refs[0]\nrun 12345",
         // r01_fnvalue_int_acc
-        "def add_len :: ref mut [i64..] -> ref string -> unit\nfn add_len out s = Array.write 0 (out[0] + String.len s) out\ndef add_twice :: ref mut [i64..] -> ref string -> unit\nfn add_twice out s = Array.write 0 (out[0] + 2 * String.len s) out\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = to_string n\n    let mut buf = [0]\n    let f = if n > 0 then add_len else add_twice\n    f (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
+        "def add_len :: ref mut [i64..] -> ref string -> unit\nfn add_len out s = Array.write 0 (out[0] + String.len s) out\ndef add_twice :: ref mut [i64..] -> ref string -> unit\nfn add_twice out s = Array.write 0 (out[0] + 2 * String.len s) out\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = str n\n    let mut buf = [0]\n    let f = if n > 0 then add_len else add_twice\n    f (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
         // r03_handlers_array
-        "def add_len :: ref mut [i64..] -> ref string -> unit\nfn add_len out s = Array.write 0 (out[0] + String.len s) out\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let hs = [add_len, add_len]\n    let mut buf = [0]\n    { let name = to_string n; hs[0] (ref mut buf) (ref name); hs[1] (ref mut buf) (ref name) }\n    buf[0] + fs[0] ()\nrun 12345",
+        "def add_len :: ref mut [i64..] -> ref string -> unit\nfn add_len out s = Array.write 0 (out[0] + String.len s) out\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let hs = [add_len, add_len]\n    let mut buf = [0]\n    { let name = str n; hs[0] (ref mut buf) (ref name); hs[1] (ref mut buf) (ref name) }\n    buf[0] + fs[0] ()\nrun 12345",
         // r18_local_lambda_scalar
-        "def keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef bump :: ref mut i64 -> ref string -> unit\nfn bump acc s = deref acc = deref acc + String.len s\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = to_string n\n    let mut total = 0\n    let hs = [bump]\n    hs[0] (ref mut total) (ref name)\n    let moved = name\n    total + String.len moved + fs[0] ()\nrun 12345",
+        "def keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef bump :: ref mut i64 -> ref string -> unit\nfn bump acc s = deref acc = deref acc + String.len s\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = str n\n    let mut total = 0\n    let hs = [bump]\n    hs[0] (ref mut total) (ref name)\n    let moved = name\n    total + String.len moved + fs[0] ()\nrun 12345",
         // r12_callback_param_acc
-        "def with_each :: own (ref mut i64 -> ref string -> unit) -> ref mut i64 -> ref [string] -> unit\nfn with_each f acc xs =\n    for i in 0 ..= (xs.length - 1) do\n        f acc (ref xs[i])\ndef add :: ref mut i64 -> ref string -> unit\nfn add acc s = deref acc = deref acc + String.len s\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let xs = [to_string n, to_string (n + 1)]\n    let mut acc = 0\n    let f = if n > 0 then add else add\n    with_each f (ref mut acc) (ref xs)\n    let moved = xs\n    acc + moved.length + fs[0] ()\nrun 12345",
+        "def with_each :: own (ref mut i64 -> ref string -> unit) -> ref mut i64 -> ref [string] -> unit\nfn with_each f acc xs =\n    for i in 0 ..= (xs.length - 1) do\n        f acc (ref xs[i])\ndef add :: ref mut i64 -> ref string -> unit\nfn add acc s = deref acc = deref acc + String.len s\ndef keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let xs = [str n, str (n + 1)]\n    let mut acc = 0\n    let f = if n > 0 then add else add\n    with_each f (ref mut acc) (ref xs)\n    let moved = xs\n    acc + moved.length + fs[0] ()\nrun 12345",
         // r14_local_lambda_acc_noseed
-        "def run :: i64 -> i64\nfn run n =\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved\nrun 12345",
+        "def run :: i64 -> i64\nfn run n =\n    let name = str n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved\nrun 12345",
         // r09_two_arrays_fnvalue
         "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let src = [\\() -> n]\n    let mut dst = [\\() -> 0]\n    let f = if n > 0 then copy_first else copy_first\n    f (ref mut dst) (ref src)\n    let moved = src\n    dst[0] () + moved[0] ()\nrun 12345",
         // r10_named_two_arrays
@@ -1129,21 +1129,21 @@ fn a_call_of_a_function_value_stores_only_where_a_borrow_fits() {
     for (source, code, kind, at) in [
         // s01_two_arrays_fnvalue_bad
         (
-            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let mut dst = [\\() -> 0]\n    let f = if n > 0 then copy_first else copy_first\n    { let text0 = to_string n; let text = ref text0; let src = [\\() -> String.len text]; f (ref mut dst) (ref src) }\n    let other = [to_string 777777, to_string 88888888]\n    dst[0] () + other.length * 0\nrun 123456789",
+            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let mut dst = [\\() -> 0]\n    let f = if n > 0 then copy_first else copy_first\n    { let text0 = str n; let text = ref text0; let src = [\\() -> String.len text]; f (ref mut dst) (ref src) }\n    let other = [str 777777, str 88888888]\n    dst[0] () + other.length * 0\nrun 123456789",
             "E1013",
             "assignment_extends_borrow",
             (7, 5),
         ),
         // s02_two_arrays_fnvalue_move
         (
-            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let name = to_string n\n    let nr = ref name\n    let src = [\\() -> String.len nr]\n    let mut dst = [\\() -> 0]\n    let f = if n > 0 then copy_first else copy_first\n    f (ref mut dst) (ref src)\n    let moved = name\n    dst[0] () + String.len moved\nrun 12345",
+            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let name = str n\n    let nr = ref name\n    let src = [\\() -> String.len nr]\n    let mut dst = [\\() -> 0]\n    let f = if n > 0 then copy_first else copy_first\n    f (ref mut dst) (ref src)\n    let moved = name\n    dst[0] () + String.len moved\nrun 12345",
             "E1014",
             "borrow_conflict",
             (11, 17),
         ),
         // s03_named_two_arrays_move
         (
-            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let name = to_string n\n    let nr = ref name\n    let src = [\\() -> String.len nr]\n    let mut dst = [\\() -> 0]\n    copy_first (ref mut dst) (ref src)\n    let moved = name\n    dst[0] () + String.len moved\nrun 12345",
+            "def copy_first :: ref mut [(unit -> i64)..] -> ref [(unit -> i64)] -> unit\nfn copy_first dst src = Array.write 0 src[0] dst\ndef run :: i64 -> i64\nfn run n =\n    let name = str n\n    let nr = ref name\n    let src = [\\() -> String.len nr]\n    let mut dst = [\\() -> 0]\n    copy_first (ref mut dst) (ref src)\n    let moved = name\n    dst[0] () + String.len moved\nrun 12345",
             "E1014",
             "borrow_conflict",
             (10, 17),

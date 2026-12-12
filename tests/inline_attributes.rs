@@ -461,7 +461,7 @@ export def run_pipeline :: i64 -> i64 = \\n ->
 def main :: unit -> i32 = \\() ->
     let a = run_pipeline 12
     let b = run_pipeline (-5)
-    do! IO.writeln $\"{a}:{b}\"
+    do! IO.puts $\"{a}:{b}\"
     0
 ",
     )

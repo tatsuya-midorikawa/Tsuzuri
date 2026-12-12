@@ -23,7 +23,7 @@ extern "dispatch_async_f" def dispatch_async_f :: i64 -> i64 -> (i64 -> unit) ->
 record Guard { name: string }
 
 def say :: string -> unit = \text ->
-    do! IO.writeln $"{text}"
+    do! IO.puts $"{text}"
     ()
 
 instance Drop<Guard> {
@@ -33,7 +33,7 @@ instance Drop<Guard> {
 def stop :: unit -> unit = \() -> cf_run_loop_stop (cf_run_loop_get_main ())
 
 def report :: string -> unit = \label ->
-    do! IO.writeln $"{label}: {MainThread.is_current ()}"
+    do! IO.puts $"{label}: {MainThread.is_current ()}"
     ()
 
 // The example of the reference: a tzroutine hands work back to the main thread.

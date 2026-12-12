@@ -6,7 +6,7 @@ export def keep :: Hwnd -> Hwnd = \h -> h
 
 export def norm :: ref Point -> f64 = \p -> p.x + p.y
 
-export def greet :: ref string -> string = \name -> clone_string name
+export def greet :: ref string -> string = \name -> strdup name
 
 0
 

@@ -5,8 +5,8 @@
 
 export def carrier :: i64
 fn carrier =
-    let shown = to_string ["a", "é", "\u3042"]
-    let numbers = to_string [1, 2, 3]
+    let shown = str ["a", "é", "\u3042"]
+    let numbers = str [1, 2, 3]
     let text = "42"
     let _small: Maybe<i8> = Parse.parse (ref text)
     let wide: Maybe<i128> = Parse.parse (ref text)
@@ -15,4 +15,4 @@ fn carrier =
     let _real: Maybe<f64> = Parse.parse (ref text)
     let encoded = Utf8String.of_str (ref text)
     let decoded = String.from_utf8 (ref encoded)
-    shown.length + numbers.length + (to_string 'x').length + decoded.length + (Maybe.get wide as i64)
+    shown.length + numbers.length + (str 'x').length + decoded.length + (Maybe.get wide as i64)

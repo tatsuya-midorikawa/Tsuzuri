@@ -27,5 +27,5 @@ def main :: unit -> i32 = \() ->
     let a = bounds (2, 9)
     let b = Span { start: 5, stop: 12 }
     let spans = [a, b, merge a b]
-    do! IO.writeln $"{widest spans} {count_covering spans 6} {overlaps a b}"
+    do! IO.puts $"{widest spans} {count_covering spans 6} {overlaps a b}"
     0

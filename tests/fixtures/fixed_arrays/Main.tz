@@ -53,13 +53,13 @@ fn fixed_copy =
 
 export def fixed_strings :: i64
 fn fixed_strings =
-    let texts: [string; 3] = [to_string 1, to_string 22, to_string 333]
+    let texts: [string; 3] = [str 1, str 22, str 333]
     let moved = texts
     moved[0].length + moved[1].length + moved[2].length
 
 export def fixed_clone_nested :: i64
 fn fixed_clone_nested =
-    let m: [[string; 2]; 2] = [["a", "bb"], [to_string 123, to_string 4567]]
+    let m: [[string; 2]; 2] = [["a", "bb"], [str 123, str 4567]]
     let copy = m
     let row = ref copy[1]
     row[0].length * 10 + row[1].length + copy[1][1].length * 100
@@ -105,7 +105,7 @@ fn fixed_length =
 
 export def fixed_strings_init :: own i64 -> i64
 fn fixed_strings_init n =
-    let words: [string; 4] = FixedArray.init (\i -> to_string (i * n))
+    let words: [string; 4] = FixedArray.init (\i -> str (i * n))
     let copy = words
     copy[0].length + copy[1].length + copy[2].length + copy[3].length
 
@@ -144,8 +144,8 @@ fn fixed_mut_slice x =
     | (left, right) ->
         Array.write 0 (left[0] + 10) left
         Array.fill 1 2 7 right
-    let mut texts: [string; 3] = ["ab", to_string (x + 10), "efgh"]
-    Array.write 0 (to_string (x + 100)) (ref mut texts[1..<3])
+    let mut texts: [string; 3] = ["ab", str (x + 10), "efgh"]
+    Array.write 0 (str (x + 100)) (ref mut texts[1..<3])
     Array.swap_in 0 1 (ref mut texts)
     v[0] * 1000 + v[1] * 100 + v[2] * 10 + v[3] + v[4] + texts[0].length * 10000 + texts[1].length * 100000
 

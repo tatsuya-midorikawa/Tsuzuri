@@ -203,14 +203,11 @@ fn entry_values_print_through_display_or_are_dropped() {
     );
     // Top-level IO binds followed by a plain value run directly.
     assert_eq!(
-        entry_type("do! IO.writeln \"hi\" |> ignore\n42"),
+        entry_type("do! IO.puts \"hi\" |> ignore\n42"),
         Type::Integer(32, true)
     );
     // Ending in `do!` still builds the IO action that the entry runs.
-    assert!(matches!(
-        entry_type("do! IO.writeln \"hi\""),
-        Type::Record(..)
-    ));
+    assert!(matches!(entry_type("do! IO.puts \"hi\""), Type::Record(..)));
 }
 
 #[test]
@@ -219,7 +216,7 @@ fn functions_accept_spec_signatures_guards_and_constraints() {
         "def add :: i32 -> i32 -> i32 = \\x y -> x + y\nadd 1 2",
         "@literal\ndef PI :: f64 = 3.14\nlet r: f64 = 2\nPI * (r ** 2)",
         "let positive = \\x when x > 0 -> x * 2\npositive 3",
-        "def run :: i32 =\n    do! IO.writeln \"Hello\"\n    |> ignore\n    0\nrun",
+        "def run :: i32 =\n    do! IO.puts \"Hello\"\n    |> ignore\n    0\nrun",
     ] {
         accepts(source);
     }

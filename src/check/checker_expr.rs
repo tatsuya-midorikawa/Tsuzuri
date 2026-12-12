@@ -14626,7 +14626,32 @@ impl<'a> Checker<'a> {
             self.note_name(name, NameTarget::Case(union_id, case_id));
             return Ok(self.case_value(union_id, case_id));
         }
+        if let Some((builtin, replacement)) = renamed_builtin(&name.text) {
+            let diagnostic = self.renamed_builtin_diagnostic(name, replacement);
+            if !self.recovering {
+                return Err(diagnostic);
+            }
+            self.recovered.push(diagnostic);
+            return self.builtin(builtin, name.span);
+        }
         Err(self.unknown_value(name))
+    }
+
+    fn renamed_builtin_diagnostic(&self, name: &Ident, replacement: &str) -> Diagnostic {
+        Diagnostic::of(
+            DiagnosticKind::RenamedBuiltin,
+            format!("'{}' is now '{replacement}'", name.text),
+            name.span,
+        )
+        .with_help(RENAMED_BUILTIN_HELP)
+        .fix(
+            format!("write '{replacement}'"),
+            crate::diagnostic::Applicability::Certain,
+            vec![crate::diagnostic::Edit {
+                span: name.span,
+                text: replacement.to_owned(),
+            }],
+        )
     }
 
     pub(in crate::check) fn type_apply_expression(
@@ -14673,6 +14698,23 @@ impl<'a> Checker<'a> {
                             "builtin '{}' takes no explicit '::<...>' arguments",
                             ident.text
                         ),
+                        span,
+                    ));
+                }
+                if self
+                    .names
+                    .case(self.module, &ident.text, ident.span)?
+                    .is_none()
+                    && let Some((_, replacement)) = renamed_builtin(&ident.text)
+                {
+                    let diagnostic = self.renamed_builtin_diagnostic(ident, replacement);
+                    if !self.recovering {
+                        return Err(diagnostic);
+                    }
+                    self.recovered.push(diagnostic);
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::TypeArgumentCount,
+                        format!("builtin '{replacement}' takes no explicit '::<...>' arguments"),
                         span,
                     ));
                 }

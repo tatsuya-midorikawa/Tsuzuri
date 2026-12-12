@@ -70,7 +70,7 @@ fn d4(root: &Path, allow: &str, grant: &str) -> PathBuf {
     write(
         root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.writeln \"loaded\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.puts \"loaded\"\n    0\n",
     );
     write(
         root,
@@ -120,7 +120,7 @@ fn std_probe_matches_the_expected_sites() {
         (5, 71, "Env.var", Env),
         (6, 62, "Time.mono", Time),
         (7, 65, "Random.next_u64", Random),
-        (8, 46, "IO.writeln", Stdio),
+        (8, 46, "IO.puts", Stdio),
         (9, 42, "Debug.print", Stdio),
         (10, 83, "Net.connect", Net),
         (11, 83, "Net.read", Net),
@@ -357,7 +357,7 @@ fn policy_off_costs_nothing_and_changes_nothing() {
     write(
         &root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.writeln \"loaded\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.puts \"loaded\"\n    0\n",
     );
     write(
         &root,
@@ -451,14 +451,14 @@ fn dependency_without_a_grant_gets_the_empty_set() {
     write(
         &root,
         "logger/Log.tz",
-        "def say :: own string -> IO<unit> = \\text -> IO.writeln text\n",
+        "def say :: own string -> IO<unit> = \\text -> IO.puts text\n",
     );
     let errors = check_errors(&root.join("app"));
     let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
     assert_eq!(
         messages,
         [
-            "package 'logger' may not use capability 'stdio' ('IO.writeln'); grant it with capabilities = [\"stdio\"] in the entry of 'logger' in 'app'"
+            "package 'logger' may not use capability 'stdio' ('IO.puts'); grant it with capabilities = [\"stdio\"] in the entry of 'logger' in 'app'"
         ]
     );
     assert_eq!(

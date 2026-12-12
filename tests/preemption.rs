@@ -544,7 +544,7 @@ fn pr36_split_codegen_invalidates_unit_cache_when_reachability_changes() {
 
     fs::write(project.join("Worker.tz"), worker_src).unwrap();
     // Build 1: `Worker.spin_fib` runs ONLY on the main thread (not reachable from tzroutine).
-    let exe_main_v1 = "def main :: unit -> i32\nfn main _ =\n    tzroutine { () }\n    let v = Worker.spin_fib 15\n    do! IO.writeln $\"v1={v}\"\n    0\n";
+    let exe_main_v1 = "def main :: unit -> i32\nfn main _ =\n    tzroutine { () }\n    let v = Worker.spin_fib 15\n    do! IO.puts $\"v1={v}\"\n    0\n";
     fs::write(project.join("Main.tz"), exe_main_v1).unwrap();
 
     let compiler = env!("CARGO_BIN_EXE_tsuzuri");
@@ -600,7 +600,7 @@ fn main _ =
     }
     while Atomic.load (Arc.get (ref done)) == 0i64 do
         Routine.yield ()
-    do! IO.writeln $"ticks={Atomic.load (Arc.get (ref ticks))} ok={Atomic.load (Arc.get (ref done)) > 0}"
+    do! IO.puts $"ticks={Atomic.load (Arc.get (ref ticks))} ok={Atomic.load (Arc.get (ref done)) > 0}"
     0
 "#;
     fs::write(project.join("Main.tz"), exe_main_v2).unwrap();
@@ -989,7 +989,7 @@ export def drop_objc_in_tzroutine :: i64 -> i64 = \n ->
     // 10. Closure apply adapters (`@tz.apply.<name>.<count>`) dispatching directly into
     //     `@tz.specialized.<id>` keep POSIX `"probe-stack"="inline-asm"` (tested under Linux
     //     PlatformScope so Windows hosts also verify POSIX stack-probe propagation).
-    let specialized_probe_source = "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.writeln (to_string 'x')\ngo 41\n";
+    let specialized_probe_source = "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.puts (str 'x')\ngo 41\n";
     let _linux = tsuzuri::target::PlatformScope::enter(tsuzuri::target::Platform::new(Some(
         tsuzuri::target::Triple::X86_64LinuxGnu,
     )));

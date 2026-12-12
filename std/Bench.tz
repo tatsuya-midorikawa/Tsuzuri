@@ -16,7 +16,7 @@ def with_input :: own (unit -> 'a) -> own (ref 'a -> 'b) -> own i64 -> i64 = \se
 /// Calls `run` `iterations` times and returns the nanoseconds the calls took.
 ///
 /// ```tsuzuri
-/// bench "format a number" = Bench.of (\_ -> to_string 123456789)
+/// bench "format a number" = Bench.of (\_ -> str 123456789)
 /// ```
 def of :: own (unit -> 'b) -> own i64 -> i64 = \run iterations ->
     let start = Bench.now()

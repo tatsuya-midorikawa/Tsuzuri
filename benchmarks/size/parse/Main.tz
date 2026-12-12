@@ -1,15 +1,15 @@
 def show :: own Maybe<i32> -> string
-fn show parsed = if Maybe.is_none (ref parsed) then "none" else to_string (Maybe.get parsed)
+fn show parsed = if Maybe.is_none (ref parsed) then "none" else str (Maybe.get parsed)
 
 def main :: own unit -> i32 = \() ->
     for text in ["42", "-7", "+5", "0x2a", "0b101", "1_000", "2147483647", "2147483648", "", "_1", "abc"] do
         let parsed: Maybe<i32> = Parse.parse (ref text)
-        do! IO.writeln (show parsed)
+        do! IO.puts (show parsed)
     let small: Maybe<i8u> = Parse.parse (ref "255")
-    do! IO.writeln (to_string (Maybe.get small))
+    do! IO.puts (str (Maybe.get small))
     let big: Maybe<i128u> = Parse.parse (ref "340282366920938463463374607431768211455")
-    do! IO.writeln (to_string (Maybe.get big))
+    do! IO.puts (str (Maybe.get big))
     let n = 255
     let m = -255
-    do! IO.writeln $"{n:x} {n:X} {n:o} {n:b} {n:+} {m:x} {m:b} {m:+}"
+    do! IO.puts $"{n:x} {n:X} {n:o} {n:b} {n:+} {m:x} {m:b} {m:+}"
     0

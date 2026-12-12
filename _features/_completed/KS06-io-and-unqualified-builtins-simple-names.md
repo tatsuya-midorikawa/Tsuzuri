@@ -7,11 +7,11 @@
 | 規模 | L（変更自体は単純だが、リポジトリ内の約 380 ファイル・KG golden・VS Code 拡張・全ガイド例の呼び出し箇所を一括更新するため独立チケットとする） |
 | 依存 | KS05 |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
+| 状態 | done（2026-12-13。`std/IO.tc` 公開入出力 10 関数を `print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版へ改名して旧 18 名を `renamed_io_function` で直接写像し、無修飾組み込み 4 関数を `strdup`/`str`/`int`/`flt` へ改名して `E1040` `renamed_builtin` + `tsuzuri fix` 1 ラウンド移行を実装。公開ホスト ABI・局所シャドウイングを保全してリポジトリ全体・KG golden・VS Code 拡張・ガイド・分割仕様書を一括更新） |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70。改名一覧および `docs/stability.md` の「既知の例外」扱いを承認） |
 | 改善する劣位 | 無修飾組み込み `clone_string`・`to_string`・`to_int`・`to_float` が C 風命名（`strdup`・`str`・`int`・`flt`）に比べて説明的で長く、`IO` も `write_errln` / `try_write_errln` より C 標準入出力の `print` / `puts` / `eprint` / `eputs` / `gets` の方が簡潔で直感的である |
-| 手本にする既存実装 | [E17](_completed/E17-io-function-names.md)（`std/IO.tc` の一括改名・KG golden 更新・`tsuzuri_io.*` ホスト ABI 保全・`vsc/` 補完テスト更新） |
+| 手本にする既存実装 | [E17](E17-io-function-names.md)（`std/IO.tc` の一括改名・KG golden 更新・`tsuzuri_io.*` ホスト ABI 保全・`vsc/` 補完テスト更新） |
 | 主な影響ファイル | `std/IO.tc`, `std/*.tz`, `src/check/builtins.rs`, `src/check/checker_expr.rs`, `src/diagnostic_kinds.rs`, `src/constants.rs`, `src/ownership/checker_body.rs`, `src/hints.rs`, `src/explain/codes/E1040.md`, `tests/removed_features.rs`, `tests/fixtures/capabilities/std-table.txt`, `tests/capabilities.rs`, `tests/audit.rs`, `tests/kg_query.rs`, `tests/golden/kg/**`, `tests/io.mjs`, `vsc/src/test/extension.test.ts`, `vsc/README.md`, `vsc/Development.md`, `guide/card.md`, `guide/language.md`, `guide/ownership.md`, `guide/AGENTS.md.tmpl`, `docs/stability.md`, `docs/language/*.md`, `docs/language.md`, `README.md`, `_features/GUIDE.md` |
 
 ## 実装者向け早見
@@ -23,7 +23,7 @@
    - 公開 ABI・WASM import 名 `tsuzuri_io.read_line` / `tsuzuri_io.write`、C ランタイム関数 `tsuzuri_io_read_line` / `tsuzuri_io_write`、内部組み込み `IO.__read_line` / `IO.__write`（`docs/stability.md` の公開 ABI 契約）。
    - Rust コンパイラ自身の `.to_string()` メソッド呼び出し（`src/**/*.rs` に多数存在するため、全文置換は厳禁！）。
    - 利用者が定義した局所変数・仮引数・モジュール内関数（例: `let to_string = ...` や `ZString.str` / `ByteWriter.str`）の名前解決優先順位。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② [E17](_completed/E17-io-function-names.md) 全文（更新対象ファイル群・KG golden・WASM import の注意点が完全に共通）、③ `src/check/checker_expr.rs`（14495〜14515 行の無修飾組み込み解決順序）。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② [E17](E17-io-function-names.md) 全文（更新対象ファイル群・KG golden・WASM import の注意点が完全に共通）、③ `src/check/checker_expr.rs`（14495〜14515 行の無修飾組み込み解決順序）。
 4. **完了の見分け方**: リポジトリ内の Tsuzuri コード・doc 例・ガイドから旧 `IO.*` 10 名および無修飾 `clone_string`/`to_string`/`to_int`/`to_float` が（`E1040` テストと説明を除き）0 件になり、T2・`tests/io.mjs`・`vsc` 単体テスト・`check-guide.mjs`・`check-pr-ready.mjs` がすべて通る。
 
 ## 目的
@@ -146,10 +146,10 @@
 
 ## 受け入れ条件
 
-- [ ] `IO` の 10 関数と無修飾組み込み 4 関数が新名で動作し、旧名はすべて `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
-- [ ] `tsuzuri_io.read_line` / `tsuzuri_io.write` の WASM import 名と C ランタイム ABI が一切変わっていない。
-- [ ] 局所変数 `str` / `int` / `flt` / `strdup` / `to_string` 等のシャドウイング規則が壊れていない。
-- [ ] T2 全テスト・Node E2E・`vsc` 単体テスト・`check-guide.mjs`・`check-pr-ready.mjs` がすべて通過する。
+- [x] `IO` の 10 関数と無修飾組み込み 4 関数が新名で動作し、旧名はすべて `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
+- [x] `tsuzuri_io.read_line` / `tsuzuri_io.write` の WASM import 名と C ランタイム ABI が一切変わっていない。
+- [x] 局所変数 `str` / `int` / `flt` / `strdup` / `to_string` 等のシャドウイング規則が壊れていない。
+- [x] T2 全テスト・Node E2E・`vsc` 単体テスト・`check-guide.mjs`・`check-pr-ready.mjs` がすべて通過する。
 
 ## 落とし穴
 

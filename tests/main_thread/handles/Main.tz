@@ -23,7 +23,7 @@ extern "m09_call_here" def call_here :: (i64 -> unit) -> i64 -> unit
 extern "m09_call_on_thread" def call_on_thread :: (i64 -> unit) -> i64 -> unit
 
 def say :: string -> unit = \text ->
-    do! IO.writeln $"{text}"
+    do! IO.puts $"{text}"
     ()
 
 // Uses a window: `main_thread`.

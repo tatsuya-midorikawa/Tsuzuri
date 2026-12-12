@@ -2,13 +2,13 @@ private def show_maybe :: ref Maybe<i64> -> string
 fn show_maybe value =
     match deref value with
     | Maybe.None -> "None"
-    | Maybe.Some inner -> "Some " + to_string inner
+    | Maybe.Some inner -> "Some " + str inner
 
 private def show_result :: ref Result<i64, i64> -> string
 fn show_result value =
     match deref value with
-    | Result.Ok inner -> "Ok " + to_string inner
-    | Result.Error inner -> "Error " + to_string inner
+    | Result.Ok inner -> "Ok " + str inner
+    | Result.Error inner -> "Error " + str inner
 
 test "i64 holds" = Gen.for_all (Gen.i64()) (\x -> x + 0 == x)
 test "pair commutes" = Gen.for_all (Gen.pair (Gen.i32()) (Gen.i32())) (\pair -> match pair with | (a, b) -> Int.wrapping_add a b == Int.wrapping_add b a)

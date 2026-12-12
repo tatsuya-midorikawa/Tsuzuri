@@ -51,7 +51,7 @@ fn sum_maybe value =
 def describe :: own Maybe<Tagged> -> i64
 fn describe value =
     match value with
-    | Some Tagged { label = text; shape = s } -> text.length * 10 + to_int (area s)
+    | Some Tagged { label = text; shape = s } -> text.length * 10 + int (area s)
     | None -> 0
 
 def total :: own [Maybe<i64>] -> i64
@@ -72,14 +72,14 @@ fn borrowed value =
 def remote_radius :: own Shapes.Shape -> i64
 fn remote_radius shape =
     match shape with
-    | Shapes.Circle r -> to_int r
+    | Shapes.Circle r -> int r
     | Shapes.Empty -> 0
 
 export def shape_area_scaled :: i64
 fn shape_area_scaled =
     let a = area (Circle 2.0)
     let b = area (Rect (3.0, 4.0))
-    to_int ((a + b) * 1000.0)
+    int ((a + b) * 1000.0)
 
 export def maybe_number :: i64
 fn maybe_number =
@@ -113,7 +113,7 @@ fn either n =
 export def guarded :: own i64 -> i64
 fn guarded n =
     let source = "guarded"
-    let value = Some (clone_string ref source)
+    let value = Some (strdup ref source)
     match value with
     | Some text when text.length > n -> text.length
     | Some text -> text.length + 100
@@ -129,7 +129,7 @@ fn nested n =
 
 export def containers :: own i64 -> i64
 fn containers n =
-    let shapes = [Circle 1.0, Rect (2.0, to_float n), Empty]
+    let shapes = [Circle 1.0, Rect (2.0, flt n), Empty]
     let mut total = 0.0
     for shape in shapes do
         total = total + area shape
@@ -138,7 +138,7 @@ fn containers n =
     for option in options do
         count = count + default_value 1000 option
     let tagged = Tagged { label: "box", shape: Rect (2.0, 3.0) }
-    to_int total + count * 100 + describe (Some tagged) * 10000
+    int total + count * 100 + describe (Some tagged) * 10000
 
 export def owned_collections :: own i64 -> i64
 fn owned_collections n =
@@ -167,14 +167,14 @@ fn copy_reuse n =
 export def captured :: own i64 -> i64
 fn captured n =
     let label = Some "abc"
-    let shape = Rect (to_float n, 2.0)
-    let measure = \x -> x + to_int (area shape) + text_length label
+    let shape = Rect (flt n, 2.0)
+    let measure = \x -> x + int (area shape) + text_length label
     measure 1 + measure 2
 
 export def qualified :: own i64 -> i64
 fn qualified n =
-    let remote = Shapes.Shape.Circle (to_float n)
-    remote_radius remote * 10 + remote_radius Shapes.Empty + to_int (Shapes.radius (Shapes.Circle 2.0)) + to_int (area (Circle 1.0))
+    let remote = Shapes.Shape.Circle (flt n)
+    remote_radius remote * 10 + remote_radius Shapes.Empty + int (Shapes.radius (Shapes.Circle 2.0)) + int (area (Circle 1.0))
 
 export def churn :: own i64 -> i64
 fn churn n =
@@ -182,7 +182,7 @@ fn churn n =
     let mut total = 0
     let mut i = 0
     while i < n do
-        let value = if i % 3 == 0 then None else Some (clone_string ref base)
+        let value = if i % 3 == 0 then None else Some (strdup ref base)
         let copied = Some [i, 1]
         total = total + text_length value + sum_maybe copied + sum_maybe copied
         i = i + 1

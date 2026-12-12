@@ -48,7 +48,7 @@ fn make_text count seed =
         elif (seed & 1) == 0 then "Az09-_ \n"
         else "A\0\u03A9\uD83D\uDE00\u4E2Dz\n"
     while text.length < count do
-        let copy = clone_string ref text
+        let copy = strdup ref text
         text = copy + text
     text
 
@@ -66,7 +66,7 @@ fn utf16_scan count seed =
 export def utf16_compare :: own i64 -> own i64 -> i64
 fn utf16_compare count seed =
     let text = make_text count seed
-    let left = clone_string ref text + (if (seed & 2) == 0 then "a" else "b")
+    let left = strdup ref text + (if (seed & 2) == 0 then "a" else "b")
     let right = text + (if (seed & 4) == 0 then "a" else "b")
     if left == right then 1 elif left < right then 2 else 4
 
@@ -90,7 +90,7 @@ fn format_parse count seed =
     let mut state = seed as i64u
     for index in 0 ..= count - 1 do
         state = (state ^ (state >>> 13)) * 6364136223846793005 + index as i64u + 1442695040888963407
-        let text = to_string state
+        let text = str state
         let parsed: Maybe<i64u> = Parse.parse ref text
         state = Maybe.get parsed ^ text.length as i64u
     state as i64
@@ -98,11 +98,11 @@ fn format_parse count seed =
 export def math_intrinsics :: own i64 -> own i64 -> i64
 fn math_intrinsics count seed =
     assert (count >= 0 && count <= 100000000)
-    let mut state = to_float ((seed & 65535) + 1) / 16.0
+    let mut state = flt ((seed & 65535) + 1) / 16.0
     for index in 0 ..= count - 1 do
-        state = sqrt (abs state + to_float (index & 255))
+        state = sqrt (abs state + flt (index & 255))
         state = floor (state * 16.0) / 16.0 + ceil state / 1024.0
-    to_int (state * 1048576.0)
+    int (state * 1048576.0)
 
 def task_mix :: own i64 -> own i64u -> i64u
 fn task_mix count seed =

@@ -1,5 +1,5 @@
 def main :: unit -> i32 = \() ->
-    let! res = IO.try_readln ()
+    let! res = IO.try_gets ()
     match res with
     | Result.Ok Maybe.None -> 20
     | Result.Ok (Maybe.Some _) -> 21

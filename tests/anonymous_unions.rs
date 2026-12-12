@@ -1269,7 +1269,7 @@ fn read_parameter_needs_owned_value() {
     accepts_in(&source, Edition::E2026);
     accepts_in(
         &format!(
-            "{size}def forward :: own string -> i64 = \\name -> size name\ndef copied :: string -> i64 = \\name -> size (clone_string name)\n"
+            "{size}def forward :: own string -> i64 = \\name -> size name\ndef copied :: string -> i64 = \\name -> size (strdup name)\n"
         ),
         Edition::E2027,
     );
@@ -3165,7 +3165,7 @@ fn hash_matches_named_union_stream() {
 #[test]
 fn display_shows_the_payload() {
     passes(
-        "test \"payload only\" =\n    let number: (i64 | string | char | [string]) = -7\n    let text: (i64 | string | char | [string]) = \"one\"\n    let letter: (i64 | string | char | [string]) = 'c'\n    let array: (i64 | string | char | [string]) = [\"a\", \"b\"]\n    assert (Display.display number == \"-7\")\n    assert (Display.display text == \"one\")\n    assert (Display.display letter == \"c\")\n    assert (Display.display array == \"[\\\"a\\\", \\\"b\\\"]\")\n    assert ($\"{number} {text} {letter} {array}\" == \"-7 one c [\\\"a\\\", \\\"b\\\"]\")\n    assert (to_string text == \"one\")\n",
+        "test \"payload only\" =\n    let number: (i64 | string | char | [string]) = -7\n    let text: (i64 | string | char | [string]) = \"one\"\n    let letter: (i64 | string | char | [string]) = 'c'\n    let array: (i64 | string | char | [string]) = [\"a\", \"b\"]\n    assert (Display.display number == \"-7\")\n    assert (Display.display text == \"one\")\n    assert (Display.display letter == \"c\")\n    assert (Display.display array == \"[\\\"a\\\", \\\"b\\\"]\")\n    assert ($\"{number} {text} {letter} {array}\" == \"-7 one c [\\\"a\\\", \\\"b\\\"]\")\n    assert (str text == \"one\")\n",
         Edition::E2027,
     );
 }
@@ -4375,7 +4375,7 @@ fn injected_operands_move_with_their_own_help() {
         (
             "let a: (i64 | string) = \"s1\"\nlet s = \"s1\"\nlet same = a == s\n$\"{same} {s}\"\n",
             "s",
-            " (clone_string ref s)",
+            " (strdup ref s)",
         ),
         (
             "let a: (i64 | utf8string) = u8\"s1\"\nlet s = u8\"s1\"\nlet same = a < s\nUtf8String.len (ref s)\n",
@@ -4391,7 +4391,7 @@ fn injected_operands_move_with_their_own_help() {
         (
             "let s = \"s1\"\nlet v: (i64 | string) = s\ns.length\n",
             "s",
-            " (clone_string ref s)",
+            " (strdup ref s)",
         ),
     ] {
         let error = rejects(source, "E1012", "use_after_move");
@@ -4421,7 +4421,7 @@ fn injected_operands_move_with_their_own_help() {
     );
     // A Copy operand stays, and the ways that keep a non-Copy one work.
     passes(
-        "test \"operands that stay\" =\n    let a: (i64 | string) = \"s1\"\n    let n = 1\n    assert (not (a == n))\n    assert (n == 1)\n    let s = \"s1\"\n    assert (a == clone_string ref s)\n    let tested = match a with\n        | :? string as t -> t == s\n        | _ -> false\n    assert tested\n    assert (s.length == 2)\n    let b: (i64 | string) = \"s1\"\n    assert (s.length == 2 && b == s)\n",
+        "test \"operands that stay\" =\n    let a: (i64 | string) = \"s1\"\n    let n = 1\n    assert (not (a == n))\n    assert (n == 1)\n    let s = \"s1\"\n    assert (a == strdup ref s)\n    let tested = match a with\n        | :? string as t -> t == s\n        | _ -> false\n    assert tested\n    assert (s.length == 2)\n    let b: (i64 | string) = \"s1\"\n    assert (s.length == 2 && b == s)\n",
         Edition::E2026,
     );
 }
@@ -7956,7 +7956,7 @@ test "compared" =
     assert_eq!(
         error.help.as_deref(),
         Some(
-            "an anonymous union holds its value, so injecting 's' moved it; use 's' before that, or inject a copy (clone_string ref s)"
+            "an anonymous union holds its value, so injecting 's' moved it; use 's' before that, or inject a copy (strdup ref s)"
         )
     );
 }
@@ -8521,30 +8521,30 @@ fn members_that_hold_borrows_keep_their_loans() {
     let leaks = [
         // A record without region parameters, and its named control.
         format!(
-            "{stored}let u: (i64 | Stored) = {{\n    let text = to_string 123456789;\n    Stored {{ value: Some (ref text) }}\n}}\nmatch u with\n| :? Stored as s -> (match s.value with | Some t -> t.length | None -> 0)\n| :? i64 as k -> k\n"
+            "{stored}let u: (i64 | Stored) = {{\n    let text = str 123456789;\n    Stored {{ value: Some (ref text) }}\n}}\nmatch u with\n| :? Stored as s -> (match s.value with | Some t -> t.length | None -> 0)\n| :? i64 as k -> k\n"
         ),
         format!(
-            "{stored}let u: Maybe<Stored> = {{\n    let text = to_string 123456789;\n    Some (Stored {{ value: Some (ref text) }})\n}}\nmatch u with\n| Some s -> (match s.value with | Some t -> t.length | None -> 0)\n| None -> 0\n"
+            "{stored}let u: Maybe<Stored> = {{\n    let text = str 123456789;\n    Some (Stored {{ value: Some (ref text) }})\n}}\nmatch u with\n| Some s -> (match s.value with | Some t -> t.length | None -> 0)\n| None -> 0\n"
         ),
         // A record with a region parameter, inside a tuple member, and inside a named union.
-        "record View {r} { value: ref {r} string }\nlet u: (i64 | View) = {\n    let text = to_string 123456789;\n    View { value: ref text }\n}\nmatch u with\n| :? View as s -> s.value.length\n| :? i64 as k -> k\n".to_owned(),
-        "record View {r} { value: ref {r} string }\nlet u: ((View * i64) | bool) = {\n    let text = to_string 123456789;\n    (View { value: ref text }, 1)\n}\nmatch u with\n| :? (View * i64) as p -> (match p with | (s, _) -> s.value.length)\n| :? bool -> 0\n".to_owned(),
-        "record View {r} { value: ref {r} string }\nunion Holder = Hold of View | Empty\nlet u: (Holder | i64) = {\n    let text = to_string 123456789;\n    Hold (View { value: ref text })\n}\nmatch u with\n| :? Holder as h -> (match h with | Hold s -> s.value.length | Empty -> 0)\n| :? i64 as k -> k\n".to_owned(),
+        "record View {r} { value: ref {r} string }\nlet u: (i64 | View) = {\n    let text = str 123456789;\n    View { value: ref text }\n}\nmatch u with\n| :? View as s -> s.value.length\n| :? i64 as k -> k\n".to_owned(),
+        "record View {r} { value: ref {r} string }\nlet u: ((View * i64) | bool) = {\n    let text = str 123456789;\n    (View { value: ref text }, 1)\n}\nmatch u with\n| :? (View * i64) as p -> (match p with | (s, _) -> s.value.length)\n| :? bool -> 0\n".to_owned(),
+        "record View {r} { value: ref {r} string }\nunion Holder = Hold of View | Empty\nlet u: (Holder | i64) = {\n    let text = str 123456789;\n    Hold (View { value: ref text })\n}\nmatch u with\n| :? Holder as h -> (match h with | Hold s -> s.value.length | Empty -> 0)\n| :? i64 as k -> k\n".to_owned(),
         // A function member that captures a borrow, and its named control.
-        "let u: ((unit -> i64) | i64) = {\n    let text = to_string 123456789;\n    let r = ref text;\n    \\() -> r.length\n}\nmatch u with\n| :? (unit -> i64) as f -> f ()\n| :? i64 as k -> k\n".to_owned(),
-        "let u: Maybe<unit -> i64> = {\n    let text = to_string 123456789;\n    let r = ref text;\n    Some (\\() -> r.length)\n}\nmatch u with\n| Some f -> f ()\n| None -> 0\n".to_owned(),
+        "let u: ((unit -> i64) | i64) = {\n    let text = str 123456789;\n    let r = ref text;\n    \\() -> r.length\n}\nmatch u with\n| :? (unit -> i64) as f -> f ()\n| :? i64 as k -> k\n".to_owned(),
+        "let u: Maybe<unit -> i64> = {\n    let text = str 123456789;\n    let r = ref text;\n    Some (\\() -> r.length)\n}\nmatch u with\n| Some f -> f ()\n| None -> 0\n".to_owned(),
         // The result of a call that reads a borrowed record, and its named control.
-        "record View {r} { value: ref {r} string }\ndef pass :: ref View -> (View | i64) = \\s -> deref s\nlet u = {\n    let text = to_string 123456789;\n    let st = View { value: ref text };\n    pass (ref st)\n}\nmatch u with\n| :? View as s -> s.value.length\n| :? i64 as k -> k\n".to_owned(),
-        "record View {r} { value: ref {r} string }\ndef pass :: ref View -> Maybe<View> = \\s -> Some (deref s)\nlet u = {\n    let text = to_string 123456789;\n    let st = View { value: ref text };\n    pass (ref st)\n}\nmatch u with\n| Some s -> s.value.length\n| None -> 0\n".to_owned(),
+        "record View {r} { value: ref {r} string }\ndef pass :: ref View -> (View | i64) = \\s -> deref s\nlet u = {\n    let text = str 123456789;\n    let st = View { value: ref text };\n    pass (ref st)\n}\nmatch u with\n| :? View as s -> s.value.length\n| :? i64 as k -> k\n".to_owned(),
+        "record View {r} { value: ref {r} string }\ndef pass :: ref View -> Maybe<View> = \\s -> Some (deref s)\nlet u = {\n    let text = str 123456789;\n    let st = View { value: ref text };\n    pass (ref st)\n}\nmatch u with\n| Some s -> s.value.length\n| None -> 0\n".to_owned(),
         // A closure in the result of a call.
-        "def make :: ref string -> ((unit -> i64) | i64) = \\r ->\n    let f: unit -> i64 = \\() -> r.length\n    f\nlet u = {\n    let text = to_string 123456789;\n    let r = ref text;\n    make r\n}\nmatch u with\n| :? (unit -> i64) as f -> f ()\n| :? i64 as k -> k\n".to_owned(),
+        "def make :: ref string -> ((unit -> i64) | i64) = \\r ->\n    let f: unit -> i64 = \\() -> r.length\n    f\nlet u = {\n    let text = str 123456789;\n    let r = ref text;\n    make r\n}\nmatch u with\n| :? (unit -> i64) as f -> f ()\n| :? i64 as k -> k\n".to_owned(),
     ];
     let generic = "def wrap :: own Maybe<'a> -> (Maybe<Maybe<'a>> | i64) = \\x -> Some x\n\ndef first :: own (Maybe<Maybe<'a>> | i64) -> Maybe<'a> = \\u ->\n    match u with\n    | :? Maybe<Maybe<'a>> as m -> (match m with | Some inner -> inner | None -> None)\n    | :? i64 -> None\n\n";
     let named = "def wrap :: own Maybe<'a> -> Result<Maybe<Maybe<'a>>, i64> = \\x -> Ok (Some x)\n\ndef first :: own Result<Maybe<Maybe<'a>>, i64> -> Maybe<'a> = \\u ->\n    match u with\n    | Ok m -> (match m with | Some inner -> inner | None -> None)\n    | Error _ -> None\n\n";
-    let leak = "let u = {\n    let text = to_string 123456789;\n    let r = ref text;\n    let s = Some r;\n    wrap s\n}\nmatch first u with\n| Some t -> t.length\n| None -> 0\n";
+    let leak = "let u = {\n    let text = str 123456789;\n    let r = ref text;\n    let s = Some r;\n    wrap s\n}\nmatch first u with\n| Some t -> t.length\n| None -> 0\n";
     // A `dyn` value that holds a borrow, as the type argument of the same calls.
     let shown = "record View {r} { value: ref {r} string }\n\ninstance Display<View> {\n    fn display v = $\"{v.value}\"\n}\n\ndef show {r} :: ref {r} string -> dyn Display {r} = \\t -> Dyn.of (View { value: t })\n\n";
-    let leak_dyn = "let u = {\n    let text = to_string 123456789;\n    let r = ref text;\n    let d = show r;\n    let s = Some d;\n    wrap s\n}\nmatch first u with\n| Some _ -> 1\n| None -> 0\n";
+    let leak_dyn = "let u = {\n    let text = str 123456789;\n    let r = ref text;\n    let d = show r;\n    let s = Some d;\n    wrap s\n}\nmatch first u with\n| Some _ -> 1\n| None -> 0\n";
     for source in leaks.iter().cloned().chain(
         [generic, named]
             .into_iter()
@@ -8577,7 +8577,7 @@ fn members_that_hold_borrows_keep_their_loans() {
             "{generic}record View {{r}} {{ value: ref {{r}} string }}\n\ndef keep :: ref string -> (View | i64) = \\t -> View {{ value: t }}\n\n\
              def make :: ref string -> ((unit -> i64) | i64) = \\r ->\n    let f: unit -> i64 = \\() -> r.length\n    f\n\n\
              test \"the borrows of a union are read while their owner lives\" =\n    \
-             let text = to_string 123456789\n    \
+             let text = str 123456789\n    \
              let r = ref text\n    \
              let s = Some r\n    \
              let u = wrap s\n    \

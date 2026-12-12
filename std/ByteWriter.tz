@@ -348,7 +348,7 @@ def hex :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.
 /// ```
 def hex_up :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_hex value true output
 
-/// Appends the shortest round-trip ASCII text of `f64` `value` (identical to `to_string`, including
+/// Appends the shortest round-trip ASCII text of `f64` `value` (identical to `str`, including
 /// `nan`, `inf`, `-inf`, and `-0`) directly to `output` with zero temporary string allocation.
 ///
 /// ```tsuzuri run=3.14

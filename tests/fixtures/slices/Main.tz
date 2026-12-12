@@ -27,7 +27,7 @@ export def slice_string_refs :: i64
 fn slice_string_refs =
     let values = new ["first" + "!", "second" + "!"]
     let borrowed = first (ref values[1..])
-    let copied = clone_string borrowed
+    let copied = strdup borrowed
     copied.length + values[0].length
 
 def copy_middle :: own unit -> [i64]

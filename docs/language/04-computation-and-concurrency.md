@@ -99,9 +99,9 @@ let lower = identity { let! value = 42; return value }
 また、感嘆符を伴わない無修飾の `do expression` は単なる `unit` 型の通常式であり、モナド計算を実行する `do! expression` とは明確に区別されます。
 
 ```text
-let! line = IO.readln ()
+let! line = IO.gets ()
 let! value = line
-do! IO.writeln value
+do! IO.puts value
 ```
 
 上記のトップレベルコードのエントリーポイント型は、推論によって `IO<Maybe<unit>>` となります。まず `IO` アクションが実行されて 1 行を読み取り、その結果が `Some` であった場合にのみ後続の標準出力書き込みを実行します。

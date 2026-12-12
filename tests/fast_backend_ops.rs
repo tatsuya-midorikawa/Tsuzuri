@@ -494,7 +494,7 @@ fn float_cases(suite: &mut Suite, ty: &str) {
     }
     // Conversions from integers, and back where the value is in range.
     for source in [8u32, 16, 32, 64] {
-        for (to_float, to_int, name) in [
+        for (flt, int, name) in [
             ("sitofp", "fptosi", "signed"),
             ("uitofp", "fptoui", "unsigned"),
         ] {
@@ -505,11 +505,11 @@ fn float_cases(suite: &mut Suite, ty: &str) {
             };
             suite.add(
                 &group,
-                format!("{ty} {to_float} from i{source}"),
+                format!("{ty} {flt} from i{source}"),
                 Kind::Float,
                 vec![],
                 format!(
-                    "{narrow}  %r = {to_float} i{source} %i to {ty}\n{}  ret i64 %o\n",
+                    "{narrow}  %r = {flt} i{source} %i to {ty}\n{}  ret i64 %o\n",
                     float_fold(ty, "%r")
                 ),
             );
@@ -521,11 +521,11 @@ fn float_cases(suite: &mut Suite, ty: &str) {
             if exact {
                 suite.add(
                     &group,
-                    format!("{ty} {to_int} round trip i{source} ({name})"),
+                    format!("{ty} {int} round trip i{source} ({name})"),
                     Kind::Float,
                     vec![],
                     format!(
-                        "{narrow}  %f = {to_float} i{source} %i to {ty}\n  %r = {to_int} {ty} %f to i{source}\n{}  ret i64 %o\n",
+                        "{narrow}  %f = {flt} i{source} %i to {ty}\n  %r = {int} {ty} %f to i{source}\n{}  ret i64 %o\n",
                         int_fold(source, "%r")
                     ),
                 );

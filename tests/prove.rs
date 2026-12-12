@@ -437,7 +437,7 @@ fn smt_semantics_match_native_execution() {
         let mut program = String::from("def main :: unit -> i32 = \\() ->\n");
         for (index, &(symbol, _, a, b)) in cases.iter().enumerate() {
             program.push_str(&format!(
-                "    let a{index}: {} = {}\n    let b{index}: {} = {}\n    Debug.print (ref (to_string (a{index} {symbol} b{index})))\n",
+                "    let a{index}: {} = {}\n    let b{index}: {} = {}\n    Debug.print (ref (str (a{index} {symbol} b{index})))\n",
                 kind.name,
                 literal(a),
                 kind.name,

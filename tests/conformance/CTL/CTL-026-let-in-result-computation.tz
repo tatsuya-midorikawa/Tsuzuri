@@ -9,7 +9,7 @@ def line_total :: i64 -> i64 -> Result<i64, string> = \price qty ->
 
 def show :: own Result<i64, string> -> string = \result ->
     match result with
-    | Ok n -> to_string n
+    | Ok n -> str n
     | Error e -> e
 
 show (line_total 120 3) + " / " + show (line_total 120 0)

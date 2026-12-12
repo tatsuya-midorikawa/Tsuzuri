@@ -148,19 +148,19 @@ def cxx_passes :: unit -> string = \() ->
 def no_boundary_aborts :: unit -> string = \() ->
     let thrower = TzThrower.make ()
     TzThrower.boom_plain (ref thrower)
-    do! IO.writeln "not reached"
+    do! IO.puts "not reached"
     "not reached"
 
 def on_call :: unit -> unit = \() ->
     throw_plain ()
-    do! IO.writeln "not reached"
+    do! IO.puts "not reached"
 
 // A callback that catches at a boundary and then calls the host without one: the host's @try
 // around the callback does not see the second exception.
 def on_call_after_boundary :: unit -> unit = \() ->
-    do! IO.writeln (nsexception ())
+    do! IO.puts (nsexception ())
     throw_plain ()
-    do! IO.writeln "not reached"
+    do! IO.puts "not reached"
 
 def callback_aborts :: unit -> string = \() ->
     let caught = host_try on_call
@@ -279,16 +279,16 @@ def run :: string -> string = \name ->
 
 def report_case :: string -> unit = \name ->
     let line = run name
-    do! IO.writeln line
+    do! IO.puts line
 
 // Every case leaves the program's heap as it found it (`--allocator counting`).
 def main :: Array<string> -> i32 = \arguments ->
     if arguments.length == 0 then
-        do! IO.writeln "usage: exceptions <case>"
+        do! IO.puts "usage: exceptions <case>"
         2
     else
         let start = Alloc.snapshot ()
         report_case arguments[0]
         let used = Alloc.since start
-        do! IO.writeln $"live {used.allocs - used.frees}"
+        do! IO.puts $"live {used.allocs - used.frees}"
         0

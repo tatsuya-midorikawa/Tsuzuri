@@ -11,7 +11,7 @@ fn os_kind_text kind =
 
 /// "<Net.ErrorKind> <Os.ErrorKind> <system code>".
 def failure_text :: own Os.Error -> string
-fn failure_text error = to_string (Net.error_kind error) + " " + os_kind_text error.kind + " " + to_string error.code
+fn failure_text error = str (Net.error_kind error) + " " + os_kind_text error.kind + " " + str error.code
 
 /// "<count>: <address> ..." of what a resolve found, or its failure.
 def addresses_text :: own Result<[Net.Address], Os.Error> -> string
@@ -19,7 +19,7 @@ fn addresses_text result =
 	match result with
 	| Result.Error error -> failure_text error
 	| Result.Ok found ->
-		let mut text = to_string found.length + ":"
+		let mut text = str found.length + ":"
 		let mut index = 0
 		while index < found.length do
 			text = text + " " + Net.address_text found[index]
@@ -34,7 +34,7 @@ fn rec resolve_each hosts index =
 	else
 		let resolving = Net.resolve (String.repeat 1 (ref hosts[index])) 80
 		IO.bind (\found ->
-			IO.bind (\_done -> resolve_each hosts (index + 1)) (IO.writeln (addresses_text found))) resolving
+			IO.bind (\_done -> resolve_each hosts (index + 1)) (IO.puts (addresses_text found))) resolving
 
 def main :: own unit -> i32 = \() ->
 	do! resolve_each (Corpus.hosts ()) 0

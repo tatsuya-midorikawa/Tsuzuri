@@ -219,7 +219,7 @@ def main :: unit -> i32 = \() ->
 
     // u0.allocs == 1 (only the 100-element [i64] output array = 800 bytes, 0 input copies).
     // u1.allocs == 101 (1 outer [[ubyte]] array + 100 per-chunk [ubyte] outputs, 0 input copies).
-    do! IO.writeln ($"{u0.allocs}:{u0.bytes}:{u1.allocs}")
+    do! IO.puts ($"{u0.allocs}:{u0.bytes}:{u1.allocs}")
     0
 "#;
     let dir = scratch_dir("init-with");
@@ -493,7 +493,7 @@ def main :: unit -> i32 = \() ->
     let leaked = u_live.allocs - u_live.frees
     assert (leaked == 0)
 
-    do! IO.writeln ($"{k1 == dr1}:{k1 <= max_p}:{nested[0] > 0}:{leaked}")
+    do! IO.puts ($"{k1 == dr1}:{k1 <= max_p}:{nested[0] > 0}:{leaked}")
     0
 "#;
     let dir = scratch_dir("init-with-worker");
@@ -1002,7 +1002,7 @@ def main :: unit -> i32 = \() ->
     let sizes = [0i64, 1, 64, 511, 512, 513, 8193]
     for idx in 0 ..< sizes.length do
         check_size sizes[idx] (idx + 3)
-    do! IO.writeln "boundaries-ok"
+    do! IO.puts "boundaries-ok"
     0
 "#;
     let boundary_tz = native_dir.join("Main.tz");
@@ -1067,7 +1067,7 @@ def main :: unit -> i32 = \() ->
     assert (run_impure 1 == 100)
     assert (run_impure 16 == 16 * 100 + (15 * 16) / 2)
     assert (run_impure 64 == 64 * 100 + (63 * 64) / 2)
-    do! IO.writeln "impure-sync-ok"
+    do! IO.puts "impure-sync-ok"
     0
 "#;
     let sync_tz = sync_dir.join("Main.tz");

@@ -271,7 +271,7 @@ fn lowers_common_numeric_casts_to_native_instructions() {
     let module = analyze(
         "def narrow :: f64 -> f32\nfn narrow x = x as f32\n\
          def widen :: f32 -> f64\nfn widen x = x as f64\n\
-         def integer :: f64 -> i64\nfn integer x = (x as i64) + to_int x",
+         def integer :: f64 -> i64\nfn integer x = (x as i64) + int x",
     )
     .unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
@@ -317,7 +317,7 @@ fn accepts_moves_borrows_partial_moves_and_local_mutation() {
         "fn f() -> string { let s = \"x\"; let r = &s; let _ = r.length; s }",
         "fn id(s: &string) -> &string { s } fn f() -> i64 { let s = \"x\"; id(&s).length }",
         "fn choose(left: &string, right: &string) -> &string { left } fn use() -> i64 { let left = \"left\"; let right = \"right\"; choose(&left, &right).length }",
-        "fn first(s: &[string]) -> &string { &s[0] } fn f() -> string { let a = [\"a\", \"b\"]; clone_string(first(&a)) }",
+        "fn first(s: &[string]) -> &string { &s[0] } fn f() -> string { let a = [\"a\", \"b\"]; strdup(first(&a)) }",
         "fn f(x: &mut i64) -> unit { *x = *x + 1; } fn g() -> i64 { let mut x = 1; f(&mut x); x }",
         "fn f() -> string { let mut x = \"a\"; let r = &mut x; *r = \"b\"; x }",
         "fn f() -> i64 { let mut x = 1; let a = &x; let b = &x; let n = *a + *b; x = n; x }",
@@ -327,7 +327,7 @@ fn accepts_moves_borrows_partial_moves_and_local_mutation() {
         "fn f() -> bool { let s = \"x\"; s == s && { let t = \"x\"; t } == s }",
         "fn f() -> string { let mut s = \"a\"; let t = s; s = \"b\"; t + s }",
         "fn f(flag: bool) -> string { let s = \"a\"; if flag { s } else { s } }",
-        "fn f() -> string { let s = \"\\u{1f600}\\n\\0\"; clone_string(&s) }",
+        "fn f() -> string { let s = \"\\u{1f600}\\n\\0\"; strdup(&s) }",
         "fn f(x: i32) -> i32 { let a: [i32] = [x, 2, 3, 4]; let b = a; a[0] + b[1] }",
         "fn f() -> unit { (); {} }",
     ] {

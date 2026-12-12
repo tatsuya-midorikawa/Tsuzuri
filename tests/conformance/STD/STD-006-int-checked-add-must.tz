@@ -1,6 +1,6 @@
 def show :: i32 -> i32 -> string = \x y ->
     match Int.checked_add x y with
-    | Some value -> to_string value
+    | Some value -> str value
     | None -> "none"
 
 show 20 22 + " " + show 2147483647 1

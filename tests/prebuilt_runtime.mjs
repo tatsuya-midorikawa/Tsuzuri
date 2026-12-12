@@ -64,12 +64,12 @@ fn main() {
   const project = join(directory, 'project');
   mkdirSync(project);
   const source = join(project, 'Main.tz');
-  writeFileSync(source, 'export def value :: i64 = (to_string 42).length\n'
+  writeFileSync(source, 'export def value :: i64 = (str 42).length\n'
     + 'export def sine :: f64 -> f64 = \\x -> Math.sin x + Math.sqrt x\n'
     + 'export def math_checks :: bool =\n'
     + '    Math.cos 0.0 == 1.0 && Math.pow 2.0 3.0 == 8.0 && Math.log 1.0 == 0.0\n'
     + '    && Math.exp 0.0 == 1.0 && Math.sin 0.0 == 0.0\n'
-    + '    && Math.is_nan (Math.sqrt (-1.0)) && to_string (Math.sqrt (-0.0)) == "-0"\n'
+    + '    && Math.is_nan (Math.sqrt (-1.0)) && str (Math.sqrt (-0.0)) == "-0"\n'
     + 'assert (math_checks())\n42\n');
   let victim;
   for (const optimization of ['-O0', '-O3']) {

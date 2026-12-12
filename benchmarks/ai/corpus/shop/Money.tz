@@ -5,7 +5,7 @@ def with_tax :: i64 -> i64 -> i64 = \cents percent -> cents + percent_of cents p
 
 def with_discount :: i64 -> i64 -> i64 = \cents percent -> cents - percent_of cents percent
 
-def pad2 :: i64 -> string = \n -> if n < 10 then $"0{n}" else to_string n
+def pad2 :: i64 -> string = \n -> if n < 10 then $"0{n}" else str n
 
 def show :: i64 -> string = \cents -> $"{cents / 100}.{pad2 (cents % 100)}"
 

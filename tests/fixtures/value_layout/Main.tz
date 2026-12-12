@@ -126,7 +126,7 @@ def big_code :: ref Big -> i64
 fn big_code value =
     match value with
     | G0 n -> n
-    | G1 x -> to_int (x * 2.0)
+    | G1 x -> int (x * 2.0)
     | G2 text -> text.length
     | G256 -> 256
     | G255 -> 255
@@ -274,7 +274,7 @@ fn wideness count =
 
 def rich_value :: own i64 -> Rich
 fn rich_value i =
-    if i % 4 == 0 then Name ("n" + to_string i) elif i % 4 == 1 then Count i elif i % 4 == 2 then Pair (i, i % 2 == 0) else Nada
+    if i % 4 == 0 then Name ("n" + str i) elif i % 4 == 1 then Count i elif i % 4 == 2 then Pair (i, i % 2 == 0) else Nada
 
 def rich_code :: ref Rich -> i64
 fn rich_code value =
@@ -343,7 +343,7 @@ union Label = Named of string | Anonymous
 record Holder { id: i64, name: Maybe<string>, tags: Maybe<[string]> }
 
 def alias_value :: own i64 -> Alias
-fn alias_value i = if i % 3 == 0 then Spelled ("t" + to_string i) else NoAlias
+fn alias_value i = if i % 3 == 0 then Spelled ("t" + str i) else NoAlias
 
 def alias_length :: ref Alias -> i64
 fn alias_length alias =
@@ -360,7 +360,7 @@ fn names count =
     total
 
 def label_value :: own i64 -> Label
-fn label_value i = if i % 2 == 0 then Named ("L" + to_string i) else Anonymous
+fn label_value i = if i % 2 == 0 then Named ("L" + str i) else Anonymous
 
 def label_length :: ref Label -> i64
 fn label_length label =
@@ -377,7 +377,7 @@ fn labels count =
     total
 
 def text_option :: own i64 -> Maybe<string>
-fn text_option i = if i % 4 == 0 then Some ("s" + to_string i) else None
+fn text_option i = if i % 4 == 0 then Some ("s" + str i) else None
 
 def text_option_length :: ref Maybe<string> -> i64
 fn text_option_length option =
@@ -411,7 +411,7 @@ fn number_options count =
     total
 
 def words_option :: own i64 -> Maybe<[string]>
-fn words_option i = if i % 2 == 0 then Some (new [string](i % 4, \j -> "w" + to_string j)) else None
+fn words_option i = if i % 2 == 0 then Some (new [string](i % 4, \j -> "w" + str j)) else None
 
 def words_code :: ref Maybe<[string]> -> i64
 fn words_code option =
@@ -473,7 +473,7 @@ fn holders count =
 
 def nested_option :: own i64 -> Maybe<Maybe<string>>
 fn nested_option i =
-    if i % 3 == 0 then None elif i % 3 == 1 then Some None else Some (Some ("n" + to_string i))
+    if i % 3 == 0 then None elif i % 3 == 1 then Some None else Some (Some ("n" + str i))
 
 def nested_length :: ref Maybe<Maybe<string>> -> i64
 fn nested_length option =
@@ -495,7 +495,7 @@ fn nested_options count =
 // A finished sequence is `Seq.empty` and an exhausted step is `None`, however the layout encodes them.
 export def sequences :: own i64 -> i64
 fn sequences n =
-    let mapped = Seq.map (\s -> s + "!") (Seq.once ("seq" + to_string n))
+    let mapped = Seq.map (\s -> s + "!") (Seq.once ("seq" + str n))
     let items = Seq.to_array mapped
     let empty: Seq<string> = Seq.empty()
     let none_items = Seq.to_array empty
@@ -525,7 +525,7 @@ fn references count =
 
 export def word_references :: own i64 -> i64
 fn word_references count =
-    let words = new [string](count, \i -> "w" + to_string i)
+    let words = new [string](count, \i -> "w" + str i)
     let long = Array.try_findr (\word -> word.length > 3) (ref words)
     match long with
     | Some word -> word.length * 1000 + count
@@ -536,7 +536,7 @@ fn word_references count =
 union Tagline = Hushed | Words of string deriving (Eq, Ord, Hash, Display)
 
 def tagline :: own i64 -> Tagline
-fn tagline i = if i % 3 == 0 then Hushed else Words ("t" + to_string i)
+fn tagline i = if i % 3 == 0 then Hushed else Words ("t" + str i)
 
 def flags :: Ord<'a> => own 'a -> own 'a -> i64
 fn flags left right =

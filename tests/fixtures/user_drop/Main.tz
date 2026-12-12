@@ -30,7 +30,7 @@ record Formatted { id: i64 }
 
 instance Drop<Formatted> {
     fn drop value =
-        let text = to_string value.id
+        let text = str value.id
         drop_log text.length
 }
 

@@ -22,7 +22,7 @@ using Geometry
 
 def main :: unit -> i32 = \() ->
     let r = Shape.Rect (3, 4)
-    do! IO.writeln (Shape.area r + Geometry::Shape.area (Shape.Circle 1))
+    do! IO.puts (Shape.area r + Geometry::Shape.area (Shape.Circle 1))
     0
 ```
 
@@ -53,7 +53,7 @@ def classify :: i64 -> string = \n ->
 def main :: unit -> i32 = \() ->
     let p = Point { x: 1, y: 2 }
     let q = { p with y = 5 }
-    do! IO.writeln $"{q} {p < q} {classify 70}"
+    do! IO.puts $"{q} {p < q} {classify 70}"
     0
 ```
 
@@ -61,7 +61,7 @@ def main :: unit -> i32 = \() ->
 - `'a` is a type variable. A local `let` function is not generic: use a `def`.
 - Constraints: `def add :: Add<'a> => own 'a -> own 'a -> 'a = \x y -> x + y`; several: `(Add<'a>, Copy<'a>) =>`. A call without the instance is E1005.
 - A bare `'a` parameter borrows; write `own 'a` to consume or return it.
-- Built-in classes: `Add Sub Mul Div Rem Neg Pow`, `Eq Ord`, `Display` (`to_string x`), `Hash`, `Default`, `Parse` (`let n: Maybe<i64> = Parse.parse (ref "42")`), `Drop`; markers `Copy Send Sync`.
+- Built-in classes: `Add Sub Mul Div Rem Neg Pow`, `Eq Ord`, `Display` (`str x`), `Hash`, `Default`, `Parse` (`let n: Maybe<i64> = Parse.parse (ref "42")`), `Drop`; markers `Copy Send Sync`.
 - A class goes in a `.tt` file, instances in `.tz`; call a method via its module: `Shapes.Shape.area x`. `instance Add<P> { fn add a b = ... }` gives `+`; `instance Eq<'a> => Eq<Box<'a>>` is conditional. One instance per class and type.
 - `dyn C` holds any value with a `C` instance (`Dyn.of v`).
 ```tsuzuri project=classes file=Shapes.tt
@@ -85,7 +85,7 @@ def total :: Shapes.Shape<'a> => ref ['a] -> i64 = \xs ->
 def main :: unit -> i32 = \() ->
     let squares = [Sq { side: 1 }, Sq { side: 3 }]
     let mixed: [dyn Shapes.Shape] = [Dyn.of (Sq { side: 2 }), Dyn.of (Rect { w: 2, h: 5 })]
-    do! IO.writeln $"{total squares} {total mixed}"
+    do! IO.puts $"{total squares} {total mixed}"
     0
 ```
 
@@ -114,14 +114,14 @@ def quarter :: i64 -> Result<i64, string> = \n ->
 def main :: unit -> i32 = \() ->
     let squares = Parallel.init 4 (\i -> i * i)
     match quarter (Array.sum squares) with
-    | Ok q -> do! IO.writeln q
-    | Error e -> do! IO.writeln e
+    | Ok q -> do! IO.puts q
+    | Error e -> do! IO.puts e
     0
 ```
 
 ## Strings, characters, numbers
-- `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `clone_string s`.
-- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `to_string v` uses `Display`.
+- `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `strdup s`.
+- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `str v` uses `Display`.
 - Literals default to `i32` / `f64` (`5i64`, `5i8u`, `1.5f32`, `5I` `bigint`, `1r64` / `0.1r128` `Rational`). `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are `10^-S` fixed-point (`Fixed`).
 - `as` converts numbers: narrowing wraps, float to int truncates/saturates (NaN -> 0). For `char` use `Char.to_u16`.
 

@@ -459,7 +459,7 @@ fn kg_build_verify_clean_export_round_trip() {
     let output = tsuzuri(&root, &["kg", "verify"]);
     assert_eq!(
         stdout(&output),
-        "kg: ok (14 nodes, 19 files, source e6ca80fbf1eb)\n",
+        "kg: ok (14 nodes, 19 files, source 11f84205cd27)\n",
         "{}",
         stderr(&output)
     );

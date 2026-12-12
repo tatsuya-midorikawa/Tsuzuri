@@ -31,5 +31,5 @@ def run :: unit -> string = \() ->
     summarize snapshot misses
 
 def main :: unit -> i32 = \() ->
-    do! IO.writeln (run ())
+    do! IO.puts (run ())
     0

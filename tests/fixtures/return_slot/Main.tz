@@ -27,7 +27,7 @@ def explain :: own i64 -> Result<i64, string>
 fn explain n =
     if n > 0 then Ok n
     elif n == 0 then Error "zero"
-    else Error ("negative " + to_string (-n))
+    else Error ("negative " + str (-n))
 
 export def slot_explain :: own i64 -> i64
 fn slot_explain n =
@@ -36,7 +36,7 @@ fn slot_explain n =
     | Error text -> text.length
 
 def label :: own i64 -> Maybe<string>
-fn label n = if n > 0 then Some ("item " + to_string n) else None
+fn label n = if n > 0 then Some ("item " + str n) else None
 
 export def slot_label :: own i64 -> i64
 fn slot_label n =
@@ -47,7 +47,7 @@ fn slot_label n =
 // One exit moves a local out, the other drops it at the end of the scope.
 def scratch :: own i64 -> Result<i64, string>
 fn scratch n =
-    let text = "scratch " + to_string n
+    let text = "scratch " + str n
     if n > 0 then Ok text.length else Error text
 
 export def slot_scratch :: own i64 -> i64

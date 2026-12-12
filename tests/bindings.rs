@@ -257,7 +257,7 @@ fn declarations_snapshot_for_small_module() {
          export def norm :: ref Point -> f64\n\
          fn norm point = point.x * point.x + point.y * point.y\n\
          export def tag :: ref [ubyte] -> bool -> string\n\
-         fn tag bytes flag = if flag then to_string bytes.length else \"\"\n",
+         fn tag bytes flag = if flag then str bytes.length else \"\"\n",
     )
     .unwrap();
     let banner = format!(

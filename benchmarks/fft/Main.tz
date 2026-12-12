@@ -31,7 +31,7 @@ def main :: unit -> i32 = \() ->
             let p = Fft.fwd_parallel (ref v)
             let! c = now ()
             if round > 0 then
-                do! IO.writeln ($"fft {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
+                do! IO.puts ($"fft {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
     for shape in [[1024, 1024], [2048, 2048], [300, 500], [16, 256, 256], [1009, 1013]] do
         let mut total = 1
         for extent in shape do
@@ -45,6 +45,6 @@ def main :: unit -> i32 = \() ->
             let p = Fft.fwd2_parallel (ref v)
             let! c = now ()
             if round > 0 then
-                do! IO.writeln ($"fft2 {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
-    do! IO.writeln ($"processors {Routine.max_procs ()} of {Routine.cpu_count ()}")
+                do! IO.puts ($"fft2 {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
+    do! IO.puts ($"processors {Routine.max_procs ()} of {Routine.cpu_count ()}")
     0

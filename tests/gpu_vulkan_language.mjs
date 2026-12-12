@@ -367,19 +367,19 @@ fn name backend = match backend with
     | Gpu.Auto -> "auto"
 
 def main :: unit -> i32 = \\() ->
-    let! a = IO.writeln ("before " + name (Gpu.last_backend ()))
+    let! a = IO.puts ("before " + name (Gpu.last_backend ()))
     let auto = Result.get (Gpu.request Gpu.Auto)
     let small = Gpu.to_array (Gpu.map (ref auto) mix (Gpu.init (ref auto) 1000 (\\index -> index * 3 - 7)))
-    let! b = IO.writeln ("auto small " + name (Gpu.last_backend ()) + " " + to_string small[1])
+    let! b = IO.puts ("auto small " + name (Gpu.last_backend ()) + " " + str small[1])
     let big = Gpu.to_array (Gpu.map (ref auto) wide (Gpu.init (ref auto) 100000 (\\index -> (index as i64) * 3i64)))
-    let! c = IO.writeln ("auto wide " + name (Gpu.last_backend ()) + " " + to_string big[1])
+    let! c = IO.puts ("auto wide " + name (Gpu.last_backend ()) + " " + str big[1])
     match Gpu.request Gpu.Vulkan with
     | Result.Error _ ->
-        let! e = IO.writeln "vulkan unavailable"
+        let! e = IO.puts "vulkan unavailable"
         0
     | Result.Ok device ->
         let explicit = Gpu.to_array (Gpu.map (ref device) mix (Gpu.init (ref device) 1000 (\\index -> index * 3 - 7)))
-        let! d = IO.writeln ("explicit " + name (Gpu.last_backend ()) + " " + to_string explicit[1])
+        let! d = IO.puts ("explicit " + name (Gpu.last_backend ()) + " " + str explicit[1])
         0
 `;
 const programPath = join(directory, "program");
@@ -484,8 +484,8 @@ fn branchy_calls _unit = {
 }
 
 def main :: unit -> i32 = \\() ->
-    let! a = IO.writeln ("branchy " + to_string (branchy_calls ()))
-    let! b = IO.writeln ("straight " + to_string (straight_calls ()))
+    let! a = IO.puts ("branchy " + str (branchy_calls ()))
+    let! b = IO.puts ("straight " + str (straight_calls ()))
     0
 `);
     check("weights: the compiler prices a branchy kernel by its cheaper path, and Gpu.Auto keeps 1,000,000 lanes of it on the CPU reference", () => {

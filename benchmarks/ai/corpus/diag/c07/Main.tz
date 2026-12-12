@@ -30,5 +30,5 @@ def count_at :: ref [Point] -> Point -> i64 = \points target ->
 def main :: unit -> i32 = \() ->
     let points = [Point { x: 1, y: 2 }, origin(), Point { x: 1, y: 2 }]
     let seg = Segment { from: origin(), to_point: Point { x: 4, y: 6 } }
-    do! IO.writeln $"{count_at points (Point { x: 1, y: 2 })} {length_of seg} {is_degenerate (shift seg origin())}"
+    do! IO.puts $"{count_at points (Point { x: 1, y: 2 })} {length_of seg} {is_degenerate (shift seg origin())}"
     0

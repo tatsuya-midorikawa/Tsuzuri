@@ -25,8 +25,8 @@ private def write_text_with :: own i32 -> ref string -> ref string -> Result<uni
 /// ```tsuzuri
 /// let! loaded = File.read_all "photo.png"
 /// match loaded with
-/// | Result.Ok bytes -> IO.writeln (to_string bytes.length + " bytes")
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok bytes -> IO.puts (str bytes.length + " bytes")
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\() -> read_with (ref path)) (IO.pure ())
 
@@ -35,8 +35,8 @@ def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\
 /// ```tsuzuri
 /// let! loaded = File.reads "notes.txt"
 /// match loaded with
-/// | Result.Ok text -> IO.write text
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok text -> IO.print text
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() ->
     match read_with (ref path) with
@@ -48,8 +48,8 @@ def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() -
 /// ```tsuzuri
 /// let! written = File.write_all "data.bin" [1ubyte, 2ubyte, 3ubyte]
 /// match written with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def write_all :: own string -> own [ubyte] -> IO<Result<unit, Os.Error>> = \path data -> IO.map (\() -> write_with 0i32 (ref path) (ref data)) (IO.pure ())
 
@@ -58,8 +58,8 @@ def write_all :: own string -> own [ubyte] -> IO<Result<unit, Os.Error>> = \path
 /// ```tsuzuri
 /// let! written = File.writes "notes.txt" "first line\n"
 /// match written with
-/// | Result.Ok _ -> IO.writeln "saved"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "saved"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def writes :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 0i32 (ref path) (ref text)) (IO.pure ())
 
@@ -68,8 +68,8 @@ def writes :: own string -> own string -> IO<Result<unit, Os.Error>> = \path tex
 /// ```tsuzuri
 /// let! appended = File.append "app.log" "started\n"
 /// match appended with
-/// | Result.Ok _ -> IO.writeln "logged"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "logged"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def append :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 1i32 (ref path) (ref text)) (IO.pure ())
 
@@ -78,8 +78,8 @@ def append :: own string -> own string -> IO<Result<unit, Os.Error>> = \path tex
 /// ```tsuzuri
 /// let! removed = File.rm "old.log"
 /// match removed with
-/// | Result.Ok _ -> IO.writeln "removed"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "removed"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() ->
     let nothing: [ubyte] = []
@@ -137,8 +137,8 @@ def open :: own string -> own Mode -> IO<Result<Handle, Os.Error>> = \path mode 
 /// # let handle = Result.get opened
 /// let! chunk = File.read handle 4096
 /// match chunk with
-/// | Result.Ok bytes -> IO.writeln (if bytes.length == 0 then "end of file" else to_string bytes.length + " bytes")
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok bytes -> IO.puts (if bytes.length == 0 then "end of file" else str bytes.length + " bytes")
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def read :: own Handle -> own i64 -> IO<Result<[ubyte], Os.Error>> = \handle count -> IO.map (\() ->
     let nothing: [ubyte] = []
@@ -162,9 +162,9 @@ def write :: own Handle -> own [ubyte] -> IO<Result<unit, Os.Error>> = \handle d
 /// # let handle = Result.get opened
 /// let mut buffer = Array.create 4096 0ubyte
 /// match File.read_into handle (ref mut buffer) with
-/// | Result.Ok 0 -> IO.writeln "end of file"
-/// | Result.Ok count -> IO.writeln (to_string count + " bytes")
-/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// | Result.Ok 0 -> IO.puts "end of file"
+/// | Result.Ok count -> IO.puts (str count + " bytes")
+/// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \handle buffer ->
     let received = Os.__read_into handle.id buffer
@@ -178,8 +178,8 @@ def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \han
 /// # let handle = Result.get opened
 /// let data = [104ubyte, 105ubyte, 10ubyte]
 /// match File.write_slice handle (ref data) with
-/// | Result.Ok _ -> IO.writeln "written"
-/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// | Result.Ok _ -> IO.puts "written"
+/// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error> = \handle slice ->
     let status = Os.__write_slice handle.id slice
@@ -192,8 +192,8 @@ def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error> = \handle
 /// ```tsuzuri
 /// let mut buffer = Array.create 4096 0ubyte
 /// match File.read_into (File.stdin ()) (ref mut buffer) with
-/// | Result.Ok count -> IO.writeln (to_string count + " bytes")
-/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// | Result.Ok count -> IO.puts (str count + " bytes")
+/// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def stdin :: own unit -> Handle = \_unit -> Handle { id: -1 }
 
@@ -205,7 +205,7 @@ def stdin :: own unit -> Handle = \_unit -> Handle { id: -1 }
 /// let data = [104ubyte, 105ubyte, 10ubyte]
 /// match File.write_slice (File.stdout ()) (ref data) with
 /// | Result.Ok _ -> IO.pure ()
-/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def stdout :: own unit -> Handle = \_unit -> Handle { id: -2 }
 
@@ -217,7 +217,7 @@ def stdout :: own unit -> Handle = \_unit -> Handle { id: -2 }
 /// let data = [101ubyte, 114ubyte, 114ubyte, 10ubyte]
 /// match File.write_slice (File.stderr ()) (ref data) with
 /// | Result.Ok _ -> IO.pure ()
-/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def stderr :: own unit -> Handle = \_unit -> Handle { id: -3 }
 
@@ -241,8 +241,8 @@ def flush :: own Handle -> IO<Result<unit, Os.Error>> = \handle -> IO.map (\() -
 /// # let handle = Result.get opened
 /// let! closed = File.close handle
 /// match closed with
-/// | Result.Ok _ -> IO.writeln "closed"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "closed"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def close :: own Handle -> IO<Result<unit, Os.Error>> = \handle -> IO.map (\() ->
     let status = Os.__close handle.id
@@ -254,9 +254,9 @@ def close :: own Handle -> IO<Result<unit, Os.Error>> = \handle -> IO.map (\() -
 /// ```tsuzuri
 /// let! header = File.with_open "data.bin" File.Read (\handle -> File.read handle 16)
 /// match header with
-/// | Result.Ok (Result.Ok bytes) -> IO.writeln (to_string bytes.length + " bytes")
-/// | Result.Ok (Result.Error error) -> IO.writeln (Os.message error)
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok (Result.Ok bytes) -> IO.puts (str bytes.length + " bytes")
+/// | Result.Ok (Result.Error error) -> IO.puts (Os.message error)
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def with_open :: Capture<'a> => own string -> own Mode -> own (Handle -> IO<'a>) -> IO<Result<'a, Os.Error>> = \path mode body ->
     open path mode |> IO.bind (\opened ->
@@ -296,8 +296,8 @@ private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error>
 /// ```tsuzuri
 /// let! described = File.stat "notes.txt"
 /// match described with
-/// | Result.Ok info -> IO.writeln (to_string info.size + " bytes")
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok info -> IO.puts (str info.size + " bytes")
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def stat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 4i32 (ref path)) (IO.pure ())
 
@@ -305,7 +305,7 @@ def stat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() 
 ///
 /// ```tsuzuri
 /// let! described = File.lstat "current"
-/// IO.writeln (match described with
+/// IO.puts (match described with
 ///     | Result.Ok info -> (match info.kind with | File.Symlink -> "a symbolic link" | _ -> "not a link")
 ///     | Result.Error error -> Os.message error)
 /// ```

@@ -776,10 +776,10 @@ fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
 fn const_eval_accepts_unqualified_clone_string_implicit_and_explicit_borrow() {
     let source = r#"
 const Base: string = "hello"
-const Implicit: string = clone_string "world"
-const Explicit: string = clone_string (ref Base)
+const Implicit: string = strdup "world"
+const Explicit: string = strdup (ref Base)
 const def dup :: string -> string
-fn dup s = clone_string (ref s)
+fn dup s = strdup (ref s)
 const ViaDef: string = dup "ok"
 const TotalLen: i64 = String.len (ref Implicit) + String.len (ref Explicit) + String.len (ref ViaDef)
 export def main_len :: i64

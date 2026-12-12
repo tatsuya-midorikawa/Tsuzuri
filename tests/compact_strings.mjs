@@ -241,17 +241,17 @@ fn append_empty_extern long =
     pm16_empty_owned_string () + suffix
 
 export def roundtrip :: ref string -> string
-fn roundtrip s = clone_string s
+fn roundtrip s = strdup s
 
 export def short_churn :: own i64 -> i64
 fn short_churn k =
     let base = "0123456789abcdef_0123456789abcdef"
     let base_u16 = "\\u3042\\u3044\\u3046\\u3048\\u304a\\u304b\\u304d\\u304f\\u3051"
     let a = match String.slice 0 15 (ref base) with | Some s -> s | None -> ""
-    let b = clone_string (ref a)
+    let b = strdup (ref a)
     let c = match String.slice 0 7 (ref base_u16) with | Some s -> s | None -> ""
-    let d = clone_string (ref c)
-    let n = to_string (k + 12345)
+    let d = strdup (ref c)
+    let n = str (k + 12345)
     let p: Maybe<i64> = Parse.parse (ref n)
     (if a == b && c == d then 1 else 0) + a.length + c.length + Maybe.or 0 p
 `);

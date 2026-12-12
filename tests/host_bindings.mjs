@@ -173,7 +173,7 @@ try {
   for (const name of ["liba", "libb"]) {
     writeFileSync(join(two, name, "Tsuzuri.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\n\n[dependencies]\ncommon = { path = "../common" }\n`);
   }
-  writeFileSync(join(two, "liba", "Lib.tz"), "export def coordinate_sum :: ref Common::Geo.Point -> f64\nfn coordinate_sum point = point.x + point.y\n\nexport def greet :: ref string -> string\nfn greet name = clone_string name\n");
+  writeFileSync(join(two, "liba", "Lib.tz"), "export def coordinate_sum :: ref Common::Geo.Point -> f64\nfn coordinate_sum point = point.x + point.y\n\nexport def greet :: ref string -> string\nfn greet name = strdup name\n");
   writeFileSync(join(two, "libb", "Lib.tz"), "export def origin :: own i64 -> Common::Geo.Point\nfn origin x = Common::Geo.Point { x: x as f64, y: 0.5 }\n\nexport def total :: ref [i64] -> i64\nfn total values = Array.sum values\n\nexport def echo :: ref utf8string -> utf8string\nfn echo text = Utf8String.clone text\n\nexport def divide :: own i64 -> own i64 -> i64\nfn divide a b = a / b\n");
   // On POSIX libb uses --trap-mode return; on Windows libb uses --allocator small while liba uses
   // system, verifying DLL-specific tsuzuri_free resolution across mixed allocators and CRT heaps.

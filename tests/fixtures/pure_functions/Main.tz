@@ -17,7 +17,7 @@ pure def largest_x :: [Point] -> i64 = \points ->
     let sorted = Array.sort points
     if sorted.length == 0 then 0 else (Array.at (sorted.length - 1) (ref sorted)).x
 
-pure def renamed :: Named -> string -> Named = \p s -> Named { name: clone_string s, n: p.n }
+pure def renamed :: Named -> string -> Named = \p s -> Named { name: strdup s, n: p.n }
 
 pure def first_or :: Maybe<[i64]> -> i64 = \m ->
     match m with

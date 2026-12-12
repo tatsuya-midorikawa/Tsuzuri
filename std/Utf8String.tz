@@ -173,7 +173,7 @@ private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> ow
 /// let c2 = [0xA5ubyte, 0xE6ubyte, 0x9Cubyte, 0xACubyte, 0xE8ubyte, 0xAAubyte, 0x9Eubyte]
 /// let s1 = Utf8String.decode_step false (ref c1) (Utf8String.decoder ())
 /// let s2 = Utf8String.decode_step true (ref c2) s1.decoder
-/// let head = match s2.prefix with | Maybe.Some ch -> to_string ch | Maybe.None -> ""
+/// let head = match s2.prefix with | Maybe.Some ch -> str ch | Maybe.None -> ""
 /// head + String.from_utf8 s2.valid
 /// ```
 pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r } = \eof chunk decoder ->

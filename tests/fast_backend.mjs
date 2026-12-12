@@ -329,8 +329,8 @@ function checks(compilerArgument) {
 
 def main :: unit -> i32 = \\() ->
     let xs = [1, 2, 3]
-    do! IO.writeln (pick xs 1)
-    do! IO.writeln (pick xs 7)
+    do! IO.puts (pick xs 1)
+    do! IO.puts (pick xs 7)
     0
 `);
       const programs = {};
@@ -368,7 +368,7 @@ def main :: unit -> i32 = \\() ->
       "export def scale_text :: ref string -> i64 -> i64",
       "fn scale_text s k = s.length * k",
       "export def copy_text :: ref string -> string",
-      "fn copy_text s = clone_string s",
+      "fn copy_text s = strdup s",
       "export def rec fib :: i64 -> i64",
       "fn rec fib n = if n <= 1 then n else fib (n - 1) + fib (n - 2)",
       "export def wide_div :: i64 -> i64 -> i64",
@@ -452,7 +452,7 @@ def main :: unit -> i32 = \\() ->
     }
 
 def main :: unit -> i32 = \\() ->
-    do! IO.writeln (sum 99 0)
+    do! IO.puts (sum 99 0)
     0
 `);
       const build = (backend, label) => {
@@ -489,7 +489,7 @@ def main :: unit -> i32 = \\() ->
         writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 41\n");
         writeFileSync(join(splitProject, "Main.tz"), [
           "def main :: unit -> i32 = \\() ->",
-          "    do! IO.writeln (Alpha.even_n 2000000 + Gamma.offset ())",
+          "    do! IO.puts (Alpha.even_n 2000000 + Gamma.offset ())",
           "    0",
           "",
         ].join("\n"));
@@ -546,7 +546,7 @@ def main :: unit -> i32 = \\() ->
         writeFileSync(join(wSplit, "Suffix.tz"), "def tail :: unit -> string\nfn tail _u = \"!\"\n");
         writeFileSync(join(wSplit, "Main.tz"), [
           "def main :: unit -> i32 = \\() ->",
-          "    do! IO.writeln (Words.greet \"tz\" + Suffix.tail ())",
+          "    do! IO.puts (Words.greet \"tz\" + Suffix.tail ())",
           "    0",
           "",
         ].join("\n"));
