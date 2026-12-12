@@ -124,7 +124,7 @@ function compile(optimization, simd) {
   const ir = join(scratch, `raw-${tag}.ll`);
   execute(compiler, ["build", fixture, "--target", "wasm32", `-O${optimization}`, ...(simd ? ["--wasm-feature", "simd128"] : []), "--emit", "llvm", "-o", ir]);
   let text = readFileSync(ir, "utf8");
-  for (const [name, type] of [["alloc", "ptr"], ["free", "void"], ["realloc", "ptr"]]) {
+  for (const [name, type] of [["alloc", "noalias ptr"], ["free", "void"], ["realloc", "ptr"]]) {
     const head = `define internal ${type} @tz.${name}(`;
     assert.ok(text.includes(head), `the runtime defines ${head}`);
     text = text.replace(head, `define internal ${type} @test.base_${name}(`);
