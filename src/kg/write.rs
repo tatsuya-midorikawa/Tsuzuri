@@ -27,7 +27,8 @@ const ATTEMPTS: usize = 3;
 /// Age past which an unlocked lock file is treated as left behind by a crashed process.
 const STALE_LOCK_AGE: Duration = Duration::from_secs(5);
 /// Maximum total time a contended staging writer waits to acquire the publish lock before swap.
-const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(5);
+/// Strictly exceeds `STALE_LOCK_AGE` so a waiting writer can always recover a crash-orphaned lock.
+const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -283,7 +284,9 @@ impl PublishLock {
         {
             match OpenOptions::new().write(true).create_new(true).open(path) {
                 Ok(file) => {
-                    if file.try_lock().is_err() {
+                    // Wait for the OS lock on the inode we exclusively created so a concurrent
+                    // transient probe can never cause us to abandon an unlocked lock file on disk.
+                    if file.lock().is_err() {
                         return Ok(None);
                     }
                     #[cfg(unix)]
@@ -319,6 +322,22 @@ impl PublishLock {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
+            // Pre-check age before opening so contending writers never open or lock a fresh file
+            // between another publisher's `create_new` and `lock`.
+            let Ok(path_meta) = std::fs::symlink_metadata(path) else {
+                return false;
+            };
+            if !path_meta.is_file() || path_meta.file_type().is_symlink() {
+                return false;
+            }
+            let pre_stale = path_meta
+                .modified()
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age >= STALE_LOCK_AGE);
+            if !pre_stale {
+                return false;
+            }
             let Ok(file) = OpenOptions::new().write(true).open(path) else {
                 return false;
             };
