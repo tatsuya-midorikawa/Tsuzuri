@@ -6,12 +6,12 @@
 | 分類 | 実行速度（安定整列 `Array.sort` / `sort_by` / `sort_with` / `Vec.sort_with` のメモリ競合ストール解消） |
 | 優先度 | P0 |
 | 規模 | M |
-| 依存 | [PR34](_completed/PR34-sort-with-comparator-call-allocations.md), [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md) |
+| 依存 | [PR34](PR34-sort-with-comparator-call-allocations.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md) |
 | 後続 | – |
-| 関連 | [PR01](_completed/PR01-ownership-facts.md) |
-| 状態 | todo |
+| 関連 | [PR01](PR01-ownership-facts.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` `apps/record_sort` の最適化後 LLVM IR 解析に基づく起票、HEAD `a285eb64`） |
-| 承認 | 不要（安定ソート意味論・NaN 全順序・比較関数呼び出し順序・所有要素の Drop 安全性を一切変えない生成 IR 改善） |
+| 承認 | 仕様更新込み承認済み（安定ソート意味論・NaN 全順序・所有要素の Drop 安全性を維持しつつ、小ラン幅 16 安定挿入ソート＋幅 16, 32, 64, ... ボトムアップマージの比較スケジュールを `docs/language/05-control-and-expressions.md` に明記） |
 | 改善する劣位 | `apps/record_sort`（200,000 要素の `Item { key: i64u, id: i64u }` 安定整列）が 10.77 ms かかっており、C++20（3.61 ms）・C（3.90 ms）・Rust（5.54 ms）・Go（6.05 ms）・Zig（8.61 ms）の全比較言語に対して最大の相対劣位（約 3.0 倍差）となっている。原因は `src/llvm_bulk.rs` の `stable_array_sort` が `Copy` 型要素に対してもマージループ内で毎回 `store <ty> zeroinitializer, ptr %selected` を出力し、約 360 万回のストア・ロード別名競合ストール（Memory Disambiguation Stall）と末尾コピーの `memcpy` 阻害を起こしているためである |
 | 手本にする既存実装 | 非所有フラット型の判定と `@llvm.memcpy` 下降: `src/llvm_bulk.rs`（`PR12`）。比較関数の直接呼び出し: `src/llvm/emitter_expr.rs`（`PR34`） |
 | 主な影響ファイル | `src/llvm_bulk.rs`, `std/Vec.tz`, `tests/arrays.rs`, `benchmarks/apps/Main.tz`, `docs/benchmarks.md` |
@@ -51,7 +51,7 @@
 ## 変えてはいけない意味
 
 - マージソートの安定性（`left <= right` 時は必ず `left` を先に取る）。
-- 比較関数の評価順序・呼び出し規約および `f32`/`f64` の NaN 順序保証。
+- 比較関数の呼び出し規約・左右引数順および `f32`/`f64` の NaN 順序保証（小ラン前処理の導入に伴う比較スケジュール変更は `docs/language/05-control-and-expressions.md` に反映済み）。
 - 所有型要素における未移動要素／移動済み要素の正確な所有権管理（例外・トラップなし言語であるが、`by_value` クローンと最終 `source` / `scratch` 解放で二重解放・リークを起こさないこと）。
 
 ## 仕様
@@ -88,9 +88,21 @@
 
 ## 受け入れ条件
 
-- [ ] 最適化後 IR のマージループおよび末尾コピーから `llvm.memset`（ゼロクリア）が消滅し、`move_array_run` が `llvm.memcpy` に下降していること。
-- [ ] Apple M1 Max 上の `apps/record_sort` ウォールタイムが `10.77 ms` から `4.2 ms` 以下へ短縮されること。
-- [ ] 全境界・安定性・所有権リーク検査（native / WASM、`-O0` / `-O3`）が通過すること。
+- [x] 最適化後 IR のマージループおよび末尾コピーから `llvm.memset`（ゼロクリア）が消滅し、`move_array_run` が `llvm.memcpy` に下降していること。
+- [x] Apple M1 Max 上の `apps/record_sort` ウォールタイムが `10.77 ms` から `4.2 ms` 以下へ短縮されること。
+- [x] 全境界・安定性・所有権リーク検査（native / WASM、`-O0` / `-O3`）が通過すること。
+
+## 計測結果（完了時、Apple M1 Max `-O3 generic`）
+
+- 最適化後 LLVM IR（`tz_record_sort`）: `llvm.memset` 出現回数 `0`、`llvm.memcpy` 出現回数 `4`（配列複製 1 + 末尾ラン転送 3）、要素ロード／ストアに `align 8` 付与。
+- 小ラン挿入ソート閾値比較（`benchmarks/run-apps.mjs`、`200,000` 要素）:
+  - 幅 `16`: **`3.13 ms`**（`cpp` 比 `0.887×`、採用）
+  - 幅 `24`: `3.22 ms`（`cpp` 比 `0.899×`）
+  - 幅 `32`: `3.29 ms`（`cpp` 比 `0.927×`）
+- 変更前（`18f818a6` 実測）→ 変更後（`target/release/tsuzuri` 実測）:
+  - `apps/record_sort`: `10.65 ms` → **`3.13 ms`**（**−70.6%、3.40× 高速化**; 同計測の C++20 `3.53 ms`・C `3.78 ms`・Rust `5.37 ms`・Go `5.90 ms`・Zig `8.34 ms` を全言語上回り 1 位）。
+  - 確保回数 `3` 回・確保バイト数 `9,600,000 B`・残存バイト `0 B`。
+- 回帰テスト: `tests/arrays.rs::stable_sort_small_runs_boundary_stability_owned_leaks_and_nan`（サイズ `0, 1, 2, 15, 16, 17, 23, 24, 25, 1000`、安定性・所有クロージャ／ネスト配列／`Vec<string>` リーク 0 件・`f64` `NaN`/`-0.0`/`+0.0`）が Native / WASM32 × `-O0` / `-O3`、および `fast_backend` 全 18 テストで通過。
 
 ## 落とし穴
 

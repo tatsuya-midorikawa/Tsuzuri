@@ -618,3 +618,176 @@ test "Array.sort_by projection trap propagates" =
         }
     }
 }
+
+/// PR37: `stable_array_sort` omits per-element `zeroinitializer` stores, lowers `move_array_run`
+/// to `@llvm.memcpy`, and runs stable small-run insertion sort across all run boundaries on
+/// native and WebAssembly at `-O0` and `-O3` without leaking owned elements or altering NaN order.
+#[test]
+fn stable_sort_small_runs_boundary_stability_owned_leaks_and_nan() {
+    let source = r#"record Item { key: i64, id: i64 }
+
+def cmp_item :: own Item -> own Item -> i64
+fn cmp_item l r = if l.key < r.key then -1 else if l.key > r.key then 1 else 0
+
+def check_stable :: ref [Item] -> bool
+fn check_stable xs =
+    let mut ok = true
+    for i in 1i64 ..< xs.length do
+        let prev = xs[i - 1]
+        let curr = xs[i]
+        if !(prev.key < curr.key || (prev.key == curr.key && prev.id < curr.id)) then ok = false
+    ok
+
+def check_size :: own i64 -> bool
+fn check_size n =
+    let rev = new [Item](n, \i -> Item { key: (n - i) % 7, id: i })
+    let asc = new [Item](n, \i -> Item { key: i / 3, id: i })
+    let eq = new [Item](n, \i -> Item { key: 5, id: i })
+    let rnd = new [Item](n, \i -> Item { key: ((i * 2654435761i64) ^ (i * 40503i64)) % 11, id: i })
+    let s1 = Array.sort_with cmp_item (ref rev)
+    let s2 = Array.sort_with cmp_item (ref asc)
+    let s3 = Array.sort_with cmp_item (ref eq)
+    let s4 = Array.sort_with cmp_item (ref rnd)
+    let s5 = Array.__sort_with (\l r -> cmp_item (deref l) (deref r)) (ref rnd)
+    let mut same = s4.length == n && s5.length == n
+    for i in 0i64 ..< n do
+        if s4[i].key != s5[i].key || s4[i].id != s5[i].id then same = false
+    s1.length == n && s2.length == n && s3.length == n && same
+        && check_stable (ref s1) && check_stable (ref s2) && check_stable (ref s3) && check_stable (ref s4)
+
+def sort_owned_closures :: own i64 -> bool
+fn sort_owned_closures n =
+    let fns = new [(i64 * (i64 -> i64))](n, \i -> ((n - i) % 7, \x -> x + i))
+    let sorted = Array.sort_with (\l r ->
+        match (l, r) with
+        | ((lk, _), (rk, _)) -> lk - rk) (ref fns)
+    let mut ok = sorted.length == n
+    for i in 1i64 ..< n do
+        match (sorted[i - 1], sorted[i]) with
+        | ((pk, pf), (ck, cf)) ->
+            if !(pk < ck || (pk == ck && pf 0 < cf 0)) then ok = false
+    ok
+
+def sort_nested_arrays :: own i64 -> bool
+fn sort_nested_arrays n =
+    let rows = new [[i64]](n, \i -> [(n - i) % 5, i])
+    let sorted = Array.__sort_with (\l r -> l[0] - r[0]) (ref rows)
+    let mut ok = sorted.length == n
+    for i in 1i64 ..< n do
+        let p = sorted[i - 1][0] - sorted[i][0]
+        if p > 0 then ok = false
+        if p == 0 && sorted[i - 1][1] >= sorted[i][1] then ok = false
+    ok
+
+def sort_owned_vec_strings :: own i64 -> bool
+fn sort_owned_vec_strings n =
+    let mut words: Vec<string> = Vec.with_capacity n
+    for i in 0i64 ..< n do
+        words = Vec.push_owned ($"k_{(n - i) % 7}_id_{1000 + i}") words
+    words = Vec.sort_withr (\l r -> String.compare l r) words
+    let mut ok = Vec.length (ref words) == n
+    for i in 1i64 ..< n do
+        if String.compare (Vec.at (i - 1) (ref words)) (Vec.at i (ref words)) > 0 then ok = false
+    ok
+
+test "stability across insertion-sort and merge-pass boundary sizes" =
+    let sizes = [0i64, 1, 2, 15, 16, 17, 23, 24, 25, 1000]
+    let mut ok = true
+    for n in sizes do
+        if !check_size n then ok = false
+    Test.is_true ok
+
+test "owned closures, nested arrays, and string vecs sort stably with zero heap leaks" =
+    let sizes = [0i64, 1, 2, 15, 16, 17, 23, 24, 25, 100]
+    let start = Alloc.snapshot ()
+    let mut ok = true
+    for n in sizes do
+        if !sort_owned_closures n then ok = false
+        if !sort_nested_arrays n then ok = false
+        if !sort_owned_vec_strings n then ok = false
+    let used = Alloc.since start
+    Test.is_true (ok && used.allocs > 0 && used.allocs == used.frees)
+
+test "f64 NaN and signed zero ordering across boundary sizes" =
+    let nan = 0.0 / 0.0
+    let mut ok = true
+    for n in [0i64, 1, 2, 15, 16, 17, 24, 25] do
+        let xs = new [f64](n, \i ->
+            if i % 5 == 0 then nan
+            elif i % 5 == 1 then -0.0
+            elif i % 5 == 2 then 0.0
+            elif i % 5 == 3 then -((i as f64) + 1.0)
+            else (i as f64) + 1.0)
+        let sorted = Array.sort_with (\a b -> if a < b then -1 elif a > b then 1 else 0) (ref xs)
+        if sorted.length != n then ok = false
+        let mut seen_nan = false
+        let mut neg_zeros = 0i64
+        let mut pos_zeros = 0i64
+        let mut first_zero_is_neg = true
+        for i in 0i64 ..< n do
+            let v = sorted[i]
+            if v != v then seen_nan = true
+            else
+                if seen_nan then ok = false
+                if i > 0 && sorted[i - 1] == sorted[i - 1] && sorted[i - 1] > v then ok = false
+                if v == 0.0 then
+                    if 1.0 / v < 0.0 then
+                        neg_zeros = neg_zeros + 1
+                    else
+                        if neg_zeros == 0 && pos_zeros == 0 then first_zero_is_neg = false
+                        pos_zeros = pos_zeros + 1
+        if n >= 3 && (!first_zero_is_neg || neg_zeros == 0 || pos_zeros == 0) then ok = false
+    Test.is_true ok
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        // `check_size` lowers via `stable_array_sort` with `@llvm.memcpy` tail runs, natural
+        // element alignment (`align 8`), and no `zeroinitializer` element-clear stores.
+        let memcpy = if wasm {
+            "@llvm.memcpy.p0.p0.i32("
+        } else {
+            "@llvm.memcpy.p0.p0.i64("
+        };
+        assert!(
+            ir.contains(memcpy),
+            "expected {memcpy} in sort IR (wasm={wasm})"
+        );
+        assert!(
+            !ir.contains("store %tz.record.Main.Item zeroinitializer"),
+            "unexpected zeroinitializer store in Item sort IR (wasm={wasm})"
+        );
+        assert!(
+            ir.contains("store %tz.record.Main.Item ") && ir.contains(", align 8"),
+            "expected aligned Item stores in sort IR (wasm={wasm})"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

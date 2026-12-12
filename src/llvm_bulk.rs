@@ -2224,24 +2224,147 @@ impl FunctionEmitter<'_, '_> {
         direct: Option<&BorrowedCall>,
         by_value: bool,
     ) -> String {
+        const SORT_RUN_WIDTH: u64 = 16;
+        let elem_ty = self.ty(element);
+        let align = layout_bound(element, self.module, true).1.max(1);
         let array_type = Type::Array(Box::new(element.clone()));
         let copied = self.clone_value(&array_type, array_value);
         let data = self.value(format!("extractvalue %tz.array {copied}, 0"));
         let length = self.value(format!("extractvalue %tz.array {array_value}, 1"));
         let (_, scratch) = self.allocate_array(element, &length);
+
+        // PR37: stable small-run insertion sort in place on the cloned `data` buffer before
+        // bottom-up merge passes begin at `width = SORT_RUN_WIDTH`.
+        let block_slot = self.spill(&Type::I64, "0");
+        let i_slot = self.slot(&Type::I64);
+        let j_slot = self.slot(&Type::I64);
+        let key_slot = self.slot(element);
+        let ins_block = self.label();
+        let ins_block_body = self.label();
+        let ins_outer = self.label();
+        let ins_check = self.label();
+        let ins_shift_init = self.label();
+        let ins_inner = self.label();
+        let ins_inner_cmp = self.label();
+        let ins_inner_shift = self.label();
+        let ins_place = self.label();
+        let ins_outer_next = self.label();
+        let ins_block_next = self.label();
+        let merge_init = self.label();
+
+        self.jump(&ins_block);
+        self.begin(&ins_block);
+        let block_start = self.value(format!("load i64, ptr {block_slot}"));
+        let has_block = self.value(format!("icmp ult i64 {block_start}, {length}"));
+        self.branch(&has_block, &ins_block_body, &merge_init);
+
+        self.begin(&ins_block_body);
+        let rem = self.value(format!("sub i64 {length}, {block_start}"));
+        let short_run = self.value(format!("icmp ult i64 {rem}, {SORT_RUN_WIDTH}"));
+        let run_len = self.value(format!(
+            "select i1 {short_run}, i64 {rem}, i64 {SORT_RUN_WIDTH}"
+        ));
+        let block_end = self.value(format!("add i64 {block_start}, {run_len}"));
+        let first_i = self.value(format!("add i64 {block_start}, 1"));
+        self.instruction(format!("store i64 {first_i}, ptr {i_slot}"));
+        self.jump(&ins_outer);
+
+        self.begin(&ins_outer);
+        let idx_i = self.value(format!("load i64, ptr {i_slot}"));
+        let more_i = self.value(format!("icmp ult i64 {idx_i}, {block_end}"));
+        self.branch(&more_i, &ins_check, &ins_block_next);
+
+        self.begin(&ins_check);
+        let prev_idx = self.value(format!("sub i64 {idx_i}, 1"));
+        let prev_ptr = self.element_pointer(element, &data, &prev_idx);
+        let curr_ptr = self.element_pointer(element, &data, &idx_i);
+        let need_shift = self.compare_sort_elements(
+            element,
+            align,
+            &prev_ptr,
+            &curr_ptr,
+            dynamic_comparator,
+            direct,
+            by_value,
+        );
+        self.branch(&need_shift, &ins_shift_init, &ins_outer_next);
+
+        self.begin(&ins_shift_init);
+        let key_val = self.value(format!("load {elem_ty}, ptr {curr_ptr}, align {align}"));
+        let prev_val = self.value(format!("load {elem_ty}, ptr {prev_ptr}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {key_val}, ptr {key_slot}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {prev_val}, ptr {curr_ptr}, align {align}"
+        ));
+        self.instruction(format!("store i64 {prev_idx}, ptr {j_slot}"));
+        self.jump(&ins_inner);
+
+        self.begin(&ins_inner);
+        let idx_j = self.value(format!("load i64, ptr {j_slot}"));
+        let can_shift = self.value(format!("icmp ugt i64 {idx_j}, {block_start}"));
+        self.branch(&can_shift, &ins_inner_cmp, &ins_place);
+
+        self.begin(&ins_inner_cmp);
+        let jm1 = self.value(format!("sub i64 {idx_j}, 1"));
+        let jm1_ptr = self.element_pointer(element, &data, &jm1);
+        let shift_more = self.compare_sort_elements(
+            element,
+            align,
+            &jm1_ptr,
+            &key_slot,
+            dynamic_comparator,
+            direct,
+            by_value,
+        );
+        self.branch(&shift_more, &ins_inner_shift, &ins_place);
+
+        self.begin(&ins_inner_shift);
+        let jm1_val = self.value(format!("load {elem_ty}, ptr {jm1_ptr}, align {align}"));
+        let j_ptr = self.element_pointer(element, &data, &idx_j);
+        self.instruction(format!(
+            "store {elem_ty} {jm1_val}, ptr {j_ptr}, align {align}"
+        ));
+        self.instruction(format!("store i64 {jm1}, ptr {j_slot}"));
+        self.jump(&ins_inner);
+
+        self.begin(&ins_place);
+        let final_j = self.value(format!("load i64, ptr {j_slot}"));
+        let final_j_ptr = self.element_pointer(element, &data, &final_j);
+        let key_final = self.value(format!("load {elem_ty}, ptr {key_slot}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {key_final}, ptr {final_j_ptr}, align {align}"
+        ));
+        self.jump(&ins_outer_next);
+
+        self.begin(&ins_outer_next);
+        let next_i = self.value(format!("add i64 {idx_i}, 1"));
+        self.instruction(format!("store i64 {next_i}, ptr {i_slot}"));
+        self.jump(&ins_outer);
+
+        self.begin(&ins_block_next);
+        self.instruction(format!("store i64 {block_end}, ptr {block_slot}"));
+        self.jump(&ins_block);
+
+        self.begin(&merge_init);
         let pointer_type = Type::Reference(Box::new(Type::Unit), false);
         let source_slot = self.spill(&pointer_type, &data);
         let target_slot = self.spill(&pointer_type, &scratch);
-        let width_slot = self.spill(&Type::I64, "1");
+        let width_slot = self.spill(&Type::I64, &SORT_RUN_WIDTH.to_string());
         let base_slot = self.spill(&Type::I64, "0");
         let left_slot = self.slot(&Type::I64);
         let right_slot = self.slot(&Type::I64);
         let output_slot = self.slot(&Type::I64);
         let pass = self.label();
         let runs = self.label();
-        let merge = self.label();
+        let merge_start = self.label();
+        let copy_only_left = self.label();
         let choose = self.label();
-        let tails = self.label();
+        let take_l = self.label();
+        let take_r = self.label();
+        let copy_right_tail = self.label();
+        let copy_left_tail = self.label();
         let next_run = self.label();
         let next_pass = self.label();
         let done = self.label();
@@ -2262,100 +2385,66 @@ impl FunctionEmitter<'_, '_> {
         let short = self.value(format!("icmp ult i64 {remaining}, {width}"));
         let count = self.value(format!("select i1 {short}, i64 {remaining}, i64 {width}"));
         let finish = self.value(format!("add i64 {middle}, {count}"));
+        let has_right_run = self.value(format!("icmp ult i64 {middle}, {finish}"));
+        self.branch(&has_right_run, &merge_start, &copy_only_left);
+        self.begin(&copy_only_left);
+        self.move_array_run(element, &source, &target, &base, &middle, &base);
+        self.jump(&next_run);
+        self.begin(&merge_start);
         self.instruction(format!("store i64 {base}, ptr {left_slot}"));
         self.instruction(format!("store i64 {middle}, ptr {right_slot}"));
         self.instruction(format!("store i64 {base}, ptr {output_slot}"));
-        self.jump(&merge);
-        self.begin(&merge);
+        self.jump(&choose);
+        self.begin(&choose);
         let left = self.value(format!("load i64, ptr {left_slot}"));
         let right = self.value(format!("load i64, ptr {right_slot}"));
         let output = self.value(format!("load i64, ptr {output_slot}"));
-        let has_left = self.value(format!("icmp ult i64 {left}, {middle}"));
-        let has_right = self.value(format!("icmp ult i64 {right}, {finish}"));
-        let both = self.value(format!("and i1 {has_left}, {has_right}"));
-        self.branch(&both, &choose, &tails);
-        self.begin(&choose);
         let left_pointer = self.element_pointer(element, &source, &left);
         let right_pointer = self.element_pointer(element, &source, &right);
-        let (arg_type, left_arg, right_arg) = if by_value {
-            let left_raw = self.value(format!("load {}, ptr {left_pointer}", self.ty(element)));
-            let left_val = self.clone_value(element, &left_raw);
-            let right_raw = self.value(format!("load {}, ptr {right_pointer}", self.ty(element)));
-            let right_val = self.clone_value(element, &right_raw);
-            (element.clone(), left_val, right_val)
-        } else {
-            let left_borrow = self.borrowed_element(element, &left_pointer);
-            let right_borrow = self.borrowed_element(element, &right_pointer);
-            (
-                Type::Reference(Box::new(element.clone()), false),
-                left_borrow,
-                right_borrow,
-            )
-        };
-        let comparison = if let Some(call) = direct {
-            self.emit_borrowed_call(call, &[left_arg, right_arg])
-        } else {
-            let (comparator_value, comparator_type) =
-                dynamic_comparator.expect("dynamic sort passes comparator closure");
-            let (partial, rest) = self.apply_value(
-                comparator_value,
-                comparator_type,
-                Some((&arg_type, &left_arg)),
-                true,
-            );
-            self.apply_value(&partial, &rest, Some((&arg_type, &right_arg)), false)
-                .0
-        };
-        let mut take_right = self.value(format!("icmp sgt i64 {comparison}, 0"));
-        if matches!(element, Type::Binary(32 | 64)) {
-            let left_value = self.value(format!("load {}, ptr {left_pointer}", self.ty(element)));
-            let right_value = self.value(format!("load {}, ptr {right_pointer}", self.ty(element)));
-            let left_nan = self.value(format!(
-                "fcmp uno {} {left_value}, {left_value}",
-                self.ty(element)
-            ));
-            let right_nan = self.value(format!(
-                "fcmp uno {} {right_value}, {right_value}",
-                self.ty(element)
-            ));
-            let unordered = self.value(format!("or i1 {left_nan}, {right_nan}"));
-            let right_number = self.value(format!("xor i1 {right_nan}, true"));
-            let nan_order = self.value(format!("and i1 {left_nan}, {right_number}"));
-            take_right = self.value(format!(
-                "select i1 {unordered}, i1 {nan_order}, i1 {take_right}"
-            ));
-        }
-        let selected = self.value(format!(
-            "select i1 {take_right}, ptr {right_pointer}, ptr {left_pointer}"
-        ));
-        let value = self.value(format!("load {}, ptr {selected}", self.ty(element)));
         let output_pointer = self.element_pointer(element, &target, &output);
+        let take_right = self.compare_sort_elements(
+            element,
+            align,
+            &left_pointer,
+            &right_pointer,
+            dynamic_comparator,
+            direct,
+            by_value,
+        );
+        self.branch(&take_right, &take_r, &take_l);
+        self.begin(&take_l);
+        let left_val = self.value(format!("load {elem_ty}, ptr {left_pointer}, align {align}"));
         self.instruction(format!(
-            "store {} {value}, ptr {output_pointer}",
-            self.ty(element)
+            "store {elem_ty} {left_val}, ptr {output_pointer}, align {align}"
         ));
-        self.instruction(format!(
-            "store {} zeroinitializer, ptr {selected}",
-            self.ty(element)
-        ));
-        let advanced_left = self.value(format!("add i64 {left}, 1"));
-        let advanced_right = self.value(format!("add i64 {right}, 1"));
-        let next_left = self.value(format!(
-            "select i1 {take_right}, i64 {left}, i64 {advanced_left}"
-        ));
-        let next_right = self.value(format!(
-            "select i1 {take_right}, i64 {advanced_right}, i64 {right}"
-        ));
-        let next_output = self.value(format!("add i64 {output}, 1"));
+        let next_left = self.value(format!("add i64 {left}, 1"));
+        let next_output_l = self.value(format!("add i64 {output}, 1"));
         self.instruction(format!("store i64 {next_left}, ptr {left_slot}"));
+        self.instruction(format!("store i64 {next_output_l}, ptr {output_slot}"));
+        let more_left = self.value(format!("icmp ult i64 {next_left}, {middle}"));
+        self.branch(&more_left, &choose, &copy_right_tail);
+        self.begin(&take_r);
+        let right_val = self.value(format!(
+            "load {elem_ty}, ptr {right_pointer}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {right_val}, ptr {output_pointer}, align {align}"
+        ));
+        let next_right = self.value(format!("add i64 {right}, 1"));
+        let next_output_r = self.value(format!("add i64 {output}, 1"));
         self.instruction(format!("store i64 {next_right}, ptr {right_slot}"));
-        self.instruction(format!("store i64 {next_output}, ptr {output_slot}"));
-        self.jump(&merge);
-        self.begin(&tails);
-        self.move_array_run(element, &source, &target, &left, &middle, &output);
-        let remaining_left = self.value(format!("sub i64 {middle}, {left}"));
-        let right_output = self.value(format!("add i64 {output}, {remaining_left}"));
-        self.move_array_run(element, &source, &target, &right, &finish, &right_output);
+        self.instruction(format!("store i64 {next_output_r}, ptr {output_slot}"));
+        let more_right = self.value(format!("icmp ult i64 {next_right}, {finish}"));
+        self.branch(&more_right, &choose, &copy_left_tail);
+        self.begin(&copy_right_tail);
+        let tail_right = self.value(format!("load i64, ptr {right_slot}"));
+        let tail_out_r = self.value(format!("load i64, ptr {output_slot}"));
+        self.move_array_run(element, &source, &target, &tail_right, &finish, &tail_out_r);
+        self.jump(&next_run);
+        self.begin(&copy_left_tail);
+        let tail_left = self.value(format!("load i64, ptr {left_slot}"));
+        let tail_out_l = self.value(format!("load i64, ptr {output_slot}"));
+        self.move_array_run(element, &source, &target, &tail_left, &middle, &tail_out_l);
         self.jump(&next_run);
         self.begin(&next_run);
         self.instruction(format!("store i64 {finish}, ptr {base_slot}"));
@@ -2383,6 +2472,82 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
+    /// Evaluates whether `right_pointer` must precede `left_pointer` in stable sort order:
+    /// strictly `compare(left, right) > 0`, with `f32`/`f64` NaN placed after numbers while
+    /// preserving original order for equal keys and two NaNs.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_sort_elements(
+        &mut self,
+        element: &Type,
+        align: usize,
+        left_pointer: &str,
+        right_pointer: &str,
+        dynamic_comparator: Option<(&str, &Type)>,
+        direct: Option<&BorrowedCall>,
+        by_value: bool,
+    ) -> String {
+        let elem_ty = self.ty(element);
+        let (arg_type, left_arg, right_arg, loaded_pair) = if by_value {
+            let left_raw = self.value(format!("load {elem_ty}, ptr {left_pointer}, align {align}"));
+            let left_val = self.clone_value(element, &left_raw);
+            let right_raw = self.value(format!(
+                "load {elem_ty}, ptr {right_pointer}, align {align}"
+            ));
+            let right_val = self.clone_value(element, &right_raw);
+            (
+                element.clone(),
+                left_val,
+                right_val,
+                Some((left_raw, right_raw)),
+            )
+        } else {
+            let left_borrow = self.borrowed_element(element, left_pointer);
+            let right_borrow = self.borrowed_element(element, right_pointer);
+            (
+                Type::Reference(Box::new(element.clone()), false),
+                left_borrow,
+                right_borrow,
+                None,
+            )
+        };
+        let comparison = if let Some(call) = direct {
+            self.emit_borrowed_call(call, &[left_arg, right_arg])
+        } else {
+            let (comparator_value, comparator_type) =
+                dynamic_comparator.expect("dynamic sort passes comparator closure");
+            let (partial, rest) = self.apply_value(
+                comparator_value,
+                comparator_type,
+                Some((&arg_type, &left_arg)),
+                true,
+            );
+            self.apply_value(&partial, &rest, Some((&arg_type, &right_arg)), false)
+                .0
+        };
+        let mut take_right = self.value(format!("icmp sgt i64 {comparison}, 0"));
+        if matches!(element, Type::Binary(32 | 64)) {
+            let (left_value, right_value) = if let Some((left_raw, right_raw)) = &loaded_pair {
+                (left_raw.clone(), right_raw.clone())
+            } else {
+                (
+                    self.value(format!("load {elem_ty}, ptr {left_pointer}, align {align}")),
+                    self.value(format!(
+                        "load {elem_ty}, ptr {right_pointer}, align {align}"
+                    )),
+                )
+            };
+            let left_nan = self.value(format!("fcmp uno {elem_ty} {left_value}, {left_value}"));
+            let right_nan = self.value(format!("fcmp uno {elem_ty} {right_value}, {right_value}"));
+            let unordered = self.value(format!("or i1 {left_nan}, {right_nan}"));
+            let right_number = self.value(format!("xor i1 {right_nan}, true"));
+            let nan_order = self.value(format!("and i1 {left_nan}, {right_number}"));
+            take_right = self.value(format!(
+                "select i1 {unordered}, i1 {nan_order}, i1 {take_right}"
+            ));
+        }
+        take_right
+    }
+
     fn move_array_run(
         &mut self,
         element: &Type,
@@ -2393,21 +2558,9 @@ impl FunctionEmitter<'_, '_> {
         output: &str,
     ) {
         let count = self.value(format!("sub i64 {finish}, {start}"));
-        self.array_loop(&count, |emitter, index| {
-            let from = emitter.value(format!("add i64 {start}, {index}"));
-            let to = emitter.value(format!("add i64 {output}, {index}"));
-            let source = emitter.element_pointer(element, source, &from);
-            let target = emitter.element_pointer(element, target, &to);
-            let value = emitter.value(format!("load {}, ptr {source}", emitter.ty(element)));
-            emitter.instruction(format!(
-                "store {} {value}, ptr {target}",
-                emitter.ty(element)
-            ));
-            emitter.instruction(format!(
-                "store {} zeroinitializer, ptr {source}",
-                emitter.ty(element)
-            ));
-        });
+        let source_ptr = self.element_pointer(element, source, start);
+        let target_ptr = self.element_pointer(element, target, output);
+        self.vector_copy_slots(element, &target_ptr, &source_ptr, &count, false);
     }
 
     fn bump_arena_state(&mut self, arena_ty: &Type, arena_ptr: &str) -> String {
