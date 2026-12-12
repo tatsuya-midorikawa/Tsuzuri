@@ -343,7 +343,7 @@ test "ref mut iterator partial consumption, break, continue, and single Drop on 
             && drops_after_break == 1
             && drops_after_full == 2
             && joined == "stopbeta"
-            && Vec.length (ref words) == 1
+            && Vec.len (ref words) == 1
     )
 
 test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
@@ -352,7 +352,7 @@ test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
     let crlf_multi = "a\r\n\r\nbc\r\n"B
     let c0 = Iter.count (Iter.lines_bytes (ref empty_b))
     let c1 = Iter.count (Iter.lines_bytes (ref lf_only))
-    let mut lens: Vec<i64> = Vec.with_capacity 4
+    let mut lens: Vec<i64> = Vec.with_cap 4
     for l in Iter.lines_bytes (ref crlf_multi) do Vec.push_mut l.length (ref mut lens)
 
     let jp = u8"吾輩は猫である。名前はまだ無い。"

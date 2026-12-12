@@ -142,7 +142,7 @@ fn deep_cancel =
     let last = Context.done (ref chain[9999])
     match Channel.recv last with
     | Maybe.Some _ -> 0
-    | Maybe.None -> Vec.length (ref chain)
+    | Maybe.None -> Vec.len (ref chain)
 
 // after_func runs on cancel; a stopped one never runs.
 export def after_func_on_cancel :: i64

@@ -27,14 +27,14 @@ fn emits(source: &str) -> [String; 2] {
 
 const BASE: &str = "let t = Tensor.init [2, 3, 4] (\\i -> i)\nlet v = Tensor.view (ref t)\n";
 
-const ACCEPTED: &str = "let t = Tensor.init [2, 3, 4] (\\i -> i)\nlet v = Tensor.view (ref t)\nlet p = Tensor.permute [2, 0, 1] (ref v)\nlet slice = Tensor.index_axis 1 2 (ref v)\nlet window = Tensor.narrow 2 1 2 (ref v)\nlet packed = Tensor.to_tensor (ref p)\nlet sum = Tensor.fold (\\acc x -> acc * 3 + x) 0 (ref slice)\nlet flat = Tensor.reshape_view [6, 4] (ref v)\nlet matrix = Tensor.as_matrix_view (ref flat)\nlet back = Tensor.of_matrix_view matrix\nlet mapped = Tensor.map (\\x -> x + 1) (ref window)\nlet mapped_view = Tensor.view (ref mapped)\nlet raw = [1, 2, 3, 4, 5, 6]\nlet borrowed = Tensor.borrow [3, 2] (ref raw)\nderef (Tensor.at [1, 2, 3] (ref v)) + deref (Tensor.at [3, 1, 2] (ref p)) + Tensor.rank (ref slice) + Tensor.count (ref window) + Maybe.get (Tensor.get [1, 0, 0] (ref v)) + (if Maybe.is_some (ref (Tensor.get [2, 0, 0] (ref v))) then 1 else 0) + deref (Array.at 5 (Tensor.as_array (ref packed))) + sum + deref (MatrixView.at 5 3 matrix) + deref (Tensor.at [4, 2] (ref back)) + Array.length (Tensor.shape (ref mapped_view)) + deref (Tensor.at [2, 1] (ref borrowed)) + (if Tensor.is_contiguous (ref p) then 1 else 0)";
+const ACCEPTED: &str = "let t = Tensor.init [2, 3, 4] (\\i -> i)\nlet v = Tensor.view (ref t)\nlet p = Tensor.permute [2, 0, 1] (ref v)\nlet slice = Tensor.index_axis 1 2 (ref v)\nlet window = Tensor.narrow 2 1 2 (ref v)\nlet packed = Tensor.own (ref p)\nlet sum = Tensor.fold (\\acc x -> acc * 3 + x) 0 (ref slice)\nlet flat = Tensor.reshape_view [6, 4] (ref v)\nlet matrix = Tensor.as_matrix_view (ref flat)\nlet back = Tensor.of_matrix_view matrix\nlet mapped = Tensor.map (\\x -> x + 1) (ref window)\nlet mapped_view = Tensor.view (ref mapped)\nlet raw = [1, 2, 3, 4, 5, 6]\nlet borrowed = Tensor.borrow [3, 2] (ref raw)\nderef (Tensor.at [1, 2, 3] (ref v)) + deref (Tensor.at [3, 1, 2] (ref p)) + Tensor.rank (ref slice) + Tensor.count (ref window) + Maybe.get (Tensor.get [1, 0, 0] (ref v)) + (if Maybe.is_some (ref (Tensor.get [2, 0, 0] (ref v))) then 1 else 0) + deref (Array.at 5 (Tensor.as_array (ref packed))) + sum + deref (MatrixView.at 5 3 matrix) + deref (Tensor.at [4, 2] (ref back)) + Array.len (Tensor.shape (ref mapped_view)) + deref (Tensor.at [2, 1] (ref borrowed)) + (if Tensor.is_contiguous (ref p) then 1 else 0)";
 
 #[test]
 fn tensors_accept_the_documented_operations() {
     emits(ACCEPTED);
     // Owners: construction, conversions with Matrix, reshape without copying, the flat buffer.
     emits(
-        "let m = Matrix.init 2 3 (\\i j -> i * 10 + j)\nlet t = Tensor.of_matrix m\nlet r = Tensor.reshape [3, 2] t\nlet length = Array.length (Tensor.as_array (ref r))\nlet back = Tensor.to_matrix r\nlet flat = Tensor.to_array (Tensor.of_array [2, 2] [1, 2, 3, 4])\nlength + Matrix.rows (ref back) + flat.length",
+        "let m = Matrix.init 2 3 (\\i j -> i * 10 + j)\nlet t = Tensor.of_matrix m\nlet r = Tensor.reshape [3, 2] t\nlet length = Array.len (Tensor.as_array (ref r))\nlet back = Tensor.to_matrix r\nlet flat = Tensor.to_array (Tensor.of_array [2, 2] [1, 2, 3, 4])\nlength + Matrix.rows (ref back) + flat.length",
     );
     emits(
         "let t = Tensor.of_array [] [7]\nlet v = Tensor.view (ref t)\nderef (Tensor.at [] (ref v))",
@@ -82,7 +82,7 @@ fn tensor_views_borrow_their_owner() {
     );
     assert!(message.contains("does not live long enough"), "{message}");
     for source in [
-        "let moved = t\nTensor.rank (ref v) + Array.length (Tensor.as_array (ref moved))",
+        "let moved = t\nTensor.rank (ref v) + Array.len (Tensor.as_array (ref moved))",
         "let reshaped = Tensor.reshape [24] t\nTensor.rank (ref v)",
         "let flat = Tensor.to_array t\nTensor.rank (ref v)",
     ] {
@@ -105,7 +105,7 @@ fn tensor_views_borrow_their_owner() {
     );
     // The owner is usable again after the last use of the views.
     emits(&format!(
-        "{BASE}let rank = Tensor.rank (ref v)\nlet moved = t\nrank + Array.length (Tensor.as_array (ref moved))"
+        "{BASE}let rank = Tensor.rank (ref v)\nlet moved = t\nrank + Array.len (Tensor.as_array (ref moved))"
     ));
 }
 
@@ -120,7 +120,7 @@ fn tensor_constraints_follow_array_rules() {
         emits(&format!("{words}{source}"));
     }
     for source in [
-        "let n = Tensor.to_tensor (ref v)\nlet view = Tensor.view (ref n)\nTensor.rank (ref view)",
+        "let n = Tensor.own (ref v)\nlet view = Tensor.view (ref n)\nTensor.rank (ref view)",
         "Tensor.fold (\\total s -> total + 1) 0 (ref v)",
         "Maybe.is_some (ref (Tensor.get [0] (ref v)))",
         "let n = Tensor.map (\\s -> 1) (ref v)\nlet view = Tensor.view (ref n)\nTensor.rank (ref view)",
@@ -217,7 +217,7 @@ fn tensor_compound_assign_and_scalar_in_place_semantics_and_traps() {
     let mut emp: Tensor<f64> = Tensor.zeros [0, 3]
     emp += 9.0
     emp += Tensor.zeros [1, 3]
-    let ok_emp = Array.length (Tensor.as_array (ref emp)) == 0
+    let ok_emp = Array.len (Tensor.as_array (ref emp)) == 0
 
     let mut raw = [1, 2, 3, 4, 5, 6]
     let mut m = Tensor.borrow_mut [2, 3] (ref mut raw)

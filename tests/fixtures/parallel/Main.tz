@@ -41,7 +41,7 @@ fn parallel_copy_functions =
 export def parallel_callback_snapshots :: own i64 -> i64
 fn parallel_callback_snapshots count =
     let seed = Vec.push_owned 7 Vec.empty()
-    let callback = \index -> { let values = Vec.push_owned index seed; Vec.length (ref values) }
+    let callback = \index -> { let values = Vec.push_owned index seed; Vec.len (ref values) }
     let values = Parallel.init count callback
     Array.sum (ref values)
 

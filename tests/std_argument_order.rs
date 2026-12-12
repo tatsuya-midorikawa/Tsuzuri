@@ -908,7 +908,7 @@ fn the_old_order_of_the_functions_that_moved_the_array_is_rejected() {
         "Array.scan_back (\\x acc -> acc + x) (ref xs) 0",
         "Array.map_fold_back (\\x acc -> (x, acc)) (ref xs) 0",
         "Array.index_of (ref xs) (ref 1)",
-        "Array.binary_search (ref xs) (ref 1)",
+        "Array.bsearch (ref xs) (ref 1)",
         "Array.update xs 0 (\\x -> x + 1)",
         "Array.swap xs 0 1",
         "Array.write (ref mut xs) 0 1",
@@ -951,7 +951,7 @@ fn the_new_order_type_checks() {
         "Array.scan_back (\\x acc -> acc + x) 0 (ref xs)",
         "Array.map_fold_back (\\x acc -> (x, acc)) 0 (ref xs)",
         "Array.index_of (ref 1) (ref xs)",
-        "Array.binary_search (ref 1) (ref xs)",
+        "Array.bsearch (ref 1) (ref xs)",
         "Array.write 0 1 xs",
         "Array.copy_within 0 1 2 xs",
         "Array.swap_in 0 1 xs",
@@ -995,7 +995,7 @@ const PRELUDE: &str = "let map = HashMap.insert 1 10 (HashMap.empty())\n\
 fn the_old_order_of_the_other_modules_is_rejected() {
     accepts(&format!("{PRELUDE}0"));
     let calls = [
-        "HashMap.contains_key (ref map) 1",
+        "HashMap.has (ref map) 1",
         "HashMap.get (ref map) 1",
         "HashMap.at (ref map) 1",
         "HashMap.insert map 2 20",
@@ -1003,7 +1003,7 @@ fn the_old_order_of_the_other_modules_is_rejected() {
         "HashSet.contains (ref hashed) 1",
         "HashSet.insert hashed 2",
         "HashSet.remove hashed 1",
-        "Map.contains_key (ref ordered) 1",
+        "Map.has (ref ordered) 1",
         "Map.get (ref ordered) 1",
         "Map.at (ref ordered) 1",
         "Map.insert ordered 2 20",
@@ -1051,7 +1051,7 @@ fn the_old_order_of_the_other_modules_is_rejected() {
 #[test]
 fn the_new_order_of_the_other_modules_type_checks() {
     let calls = [
-        "HashMap.contains_key 1 (ref map)",
+        "HashMap.has 1 (ref map)",
         "HashMap.get 1 (ref map)",
         "HashMap.at 1 (ref map)",
         "HashMap.insert 2 20 map",
@@ -1059,7 +1059,7 @@ fn the_new_order_of_the_other_modules_type_checks() {
         "HashSet.contains 1 (ref hashed)",
         "HashSet.insert 2 hashed",
         "HashSet.remove 1 hashed",
-        "Map.contains_key 1 (ref ordered)",
+        "Map.has 1 (ref ordered)",
         "Map.get 1 (ref ordered)",
         "Map.at 1 (ref ordered)",
         "Map.insert 2 20 ordered",
@@ -1119,13 +1119,13 @@ fn pipelines_pass_the_collection_on() {
 #[test]
 fn pipelines_pass_the_other_subjects_on() {
     for source in [
-        "let map = HashMap.empty() |> HashMap.insert 1 10 |> HashMap.insert 2 20 |> HashMap.remove 1\nHashMap.length (ref map)",
-        "let map = Map.empty() |> Map.insert 1 10 |> Map.insert 2 20 |> Map.remove 1\nMap.length (ref map)",
-        "let set = Set.empty() |> Set.insert 3 |> Set.insert 1 |> Set.remove 3\nSet.length (ref set)",
-        "let set = HashSet.empty() |> HashSet.insert 3 |> HashSet.insert 1 |> HashSet.remove 3\nHashSet.length (ref set)",
+        "let map = HashMap.empty() |> HashMap.insert 1 10 |> HashMap.insert 2 20 |> HashMap.remove 1\nHashMap.len (ref map)",
+        "let map = Map.empty() |> Map.insert 1 10 |> Map.insert 2 20 |> Map.remove 1\nMap.len (ref map)",
+        "let set = Set.empty() |> Set.insert 3 |> Set.insert 1 |> Set.remove 3\nSet.len (ref set)",
+        "let set = HashSet.empty() |> HashSet.insert 3 |> HashSet.insert 1 |> HashSet.remove 3\nHashSet.len (ref set)",
         "let map = HashMap.insert 1 10 (HashMap.empty())\nmap |> HashMap.get 1",
-        "let pair = Arena.empty() |> Arena.insert_owned 7\nmatch pair with\n| (arena, handle) ->\n    let bumped = arena |> Arena.update_owned handle (\\x -> x + 1)\n    Arena.length (ref bumped)",
-        "let mut arena: Arena<i64> = Arena.empty()\nlet handle = ref mut arena |> Arena.insert 7\nref mut arena |> Arena.update handle (\\x -> x + 1)\nArena.length (ref arena)",
+        "let pair = Arena.empty() |> Arena.insert_owned 7\nmatch pair with\n| (arena, handle) ->\n    let bumped = arena |> Arena.update_owned handle (\\x -> x + 1)\n    Arena.len (ref bumped)",
+        "let mut arena: Arena<i64> = Arena.empty()\nlet handle = ref mut arena |> Arena.insert 7\nref mut arena |> Arena.update handle (\\x -> x + 1)\nArena.len (ref arena)",
         "let text = \"hello world\"\nlet word = text |> String.sub 6 5\nMaybe.get word",
         "let text = \"ab\"\ntext |> String.repeat 3",
         "let bytes = u8\"hello\"\nlet part = bytes |> Utf8String.slice 1 3\nMaybe.get part",
@@ -1167,8 +1167,8 @@ fn a_mutable_array_pipes_into_the_functions_that_write_it() {
         "let mut xs = [1, 2, 3]\nref mut xs |> Array.swap_in 0 2\nxs[0]",
         "let mut xs = [1, 2, 3]\nref mut xs |> Array.fill 1 2 7\nxs[1]",
         "let mut xs = [1, 2, 3]\nref mut xs |> Array.copy_within 0 1 2\nxs[1]",
-        "let mut xs = [3, 1, 2]\nref mut xs |> Array.sort_in_place_with (\\a b -> a - b)\nxs[0]",
-        "let mut xs = [3, 1, 2]\nref mut xs |> Array.sort_in_place_by (\\a -> -a)\nxs[0]",
+        "let mut xs = [3, 1, 2]\nref mut xs |> Array.sort_with_mut (\\a b -> a - b)\nxs[0]",
+        "let mut xs = [3, 1, 2]\nref mut xs |> Array.sort_by_mut (\\a -> -a)\nxs[0]",
         "let mut xs = [3, 1, 2]\nxs |> Array.set 0 5\nxs[0]",
     ] {
         accepts(source);
@@ -1193,8 +1193,8 @@ fn partial_applications_compose() {
         "let both = Array.update_at 0 9 >> Array.swap 0 1\nlet changed = both [1, 2, 3]\nchanged[0]",
         "let both = List.sort >> List.rev\nlet top = both [|3, 1, 2|]\ntop.length",
         "let both = Vec.sort >> Vec.reverse\nlet top = both (Vec.of_array [3, 1, 2])\ntop[0]",
-        "let both = HashMap.insert 1 10 >> HashMap.insert 2 20\nlet map = both (HashMap.empty())\nHashMap.length (ref map)",
-        "let both = Set.insert 1 >> Set.remove 2\nlet set = both (Set.empty())\nSet.length (ref set)",
+        "let both = HashMap.insert 1 10 >> HashMap.insert 2 20\nlet map = both (HashMap.empty())\nHashMap.len (ref map)",
+        "let both = Set.insert 1 >> Set.remove 2\nlet set = both (Set.empty())\nSet.len (ref set)",
         "let shout = String.trim >> String.repeat 2\nlet text = \"  ab \"\ntext |> shout",
         "let chain = Maybe.bind (\\x -> Maybe.Some (x + 1)) >> Maybe.map (\\x -> x * 2)\nMaybe.get (chain (Maybe.Some 1))",
         "let chain = Result.bind (\\x -> Result.Ok (x + 1)) >> Result.map (\\x -> x * 2)\nlet ok: Result<i64, string> = Result.Ok 1\nResult.get (chain ok)",

@@ -204,7 +204,7 @@ export def sorted :: i64 -> i64 = \n ->
     let mut text = ""
     for item in Set.iter set do
         text = text + Display.display item + ";"
-    checksum text * 1000 + Set.length set
+    checksum text * 1000 + Set.len set
 
 // hashed: n keys of at most 10 distinct values in a HashSet, and the number of times each was inserted in a HashMap.
 export def hashed :: i64 -> i64 = \n ->
@@ -223,7 +223,7 @@ export def hashed :: i64 -> i64 = \n ->
         | Some count -> count
         | None -> 0
     let absent = if HashSet.contains (key 10) seen then 1 else 0
-    HashSet.length seen + HashMap.length counts * 100 + first * 10000 + text * 1000000 + absent * 100000000
+    HashSet.len seen + HashMap.len counts * 100 + first * 10000 + text * 1000000 + absent * 100000000
 
 // digest: the hash of key x, and whether a named union with the same cases in the same order has the same hash.
 union Named = Number of i64 | Text of string deriving (Hash)
@@ -316,7 +316,7 @@ def table :: own string -> string = \text ->
         | :? Map<string, i64> as map ->
             let mut sum = 0i64
             for (_, item) in Map.iter map do sum = sum + deref item
-            $"m:{Map.length map}:{sum}"
+            $"m:{Map.len map}:{sum}"
 
 // decoded: JSON texts made from x, one for each kind, then the texts that no member reads or that the selected member
 // refuses, then whether doc x .. doc (x + 4) and a derived record come back equal from their own JSON.

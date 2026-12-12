@@ -1,5 +1,5 @@
 //! M23 Phase 2: weak references to Objective-C objects (`ObjC.Weak<C>`, `ObjC.weak`,
-//! `ObjC.load_weak`, `ObjC.copy_weak`).
+//! `ObjC.load`, `ObjC.dup_weak`).
 //!
 //! The expected shapes are written by hand from clang's lowering of `__weak` (ticket section
 //! 現状 6: `objc_initWeak`, `objc_loadWeakRetained`, `objc_copyWeak`, `objc_destroyWeak`) and from
@@ -116,7 +116,7 @@ fn accepts_weak_references_in_values() {
 record Controller { window: ObjC.Weak<NSWindow>, others: Vec<ObjC.Weak<NSWindow>> }
 
 def alive :: ref ObjC.Weak<NSWindow> -> bool = \\weak ->
-    let loaded = ObjC.load_weak weak
+    let loaded = ObjC.load weak
     Maybe.is_some (ref loaded)
 
 def keep :: own ObjC.Weak<NSWindow> -> Maybe<ObjC.Weak<NSWindow>> = \\weak -> Maybe.Some weak
@@ -124,16 +124,16 @@ def keep :: own ObjC.Weak<NSWindow> -> Maybe<ObjC.Weak<NSWindow>> = \\weak -> Ma
 export def run :: i64 = \\() ->
     let window = make ()
     let weak = ObjC.weak (ref window)
-    let copy = ObjC.copy_weak (ref weak)
+    let copy = ObjC.dup_weak (ref weak)
     // A weak reference to a base class: the class comes from the expected type.
     let base: ObjC.Weak<NSResponder> = ObjC.weak (ObjC.upcast (ref window))
     let mut others: Vec<ObjC.Weak<NSWindow>> = Vec.empty()
     Vec.push_mut copy (ref mut others)
     let controller = Controller { window: weak, others: others }
-    let kept = keep (ObjC.copy_weak (ref controller.window))
-    let pair = (ObjC.copy_weak (ref controller.window), 1)
-    let anchored = Anchor.create (ObjC.copy_weak (ref controller.window))
-    if alive (ref controller.window) && Maybe.is_some (ref kept) && Maybe.is_some (ref (ObjC.load_weak (ref base))) then 1 else 0
+    let kept = keep (ObjC.dup_weak (ref controller.window))
+    let pair = (ObjC.dup_weak (ref controller.window), 1)
+    let anchored = Anchor.create (ObjC.dup_weak (ref controller.window))
+    if alive (ref controller.window) && Maybe.is_some (ref kept) && Maybe.is_some (ref (ObjC.load (ref base))) then 1 else 0
 ",
     ));
 }
@@ -226,7 +226,7 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
     // A function value of the three functions.
     rejects(
         &with_classes(
-            "def f :: unit -> i64 = \\() ->\n    let g: ref ObjC.Weak<NSWindow> -> Maybe<NSWindow> = ObjC.load_weak\n    1\n0\n",
+            "def f :: unit -> i64 = \\() ->\n    let g: ref ObjC.Weak<NSWindow> -> Maybe<NSWindow> = ObjC.load\n    1\n0\n",
         ),
         DiagnosticKind::ObjcBuiltinNotCalled,
     );
@@ -257,7 +257,7 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
 def f :: unit -> i64 = \\() ->
     let shared = make_shared ()
     let weak = ObjC.weak (ref shared)
-    let g = \\() -> Maybe.is_some (ref (ObjC.load_weak (ref weak)))
+    let g = \\() -> Maybe.is_some (ref (ObjC.load (ref weak)))
     if g () then 1 else 0
 0
 ",
@@ -298,7 +298,7 @@ fn trap_mode_return_excludes_weak_references() {
     // object goes (the second Copilot review of #160). The driver refuses the combination.
     for body in [
         "    let weak = ObjC.weak (ref window)\n    1\n",
-        "    let weak = ObjC.weak (ref window)\n    let copy = ObjC.copy_weak (ref weak)\n    1\n",
+        "    let weak = ObjC.weak (ref window)\n    let copy = ObjC.dup_weak (ref weak)\n    1\n",
     ] {
         let source = with_classes(&format!(
             "export def run :: i64 = \\() ->\n    let window = make ()\n{body}"
@@ -320,14 +320,14 @@ fn trap_mode_return_excludes_weak_references() {
         assert!(text.contains("\"code\":\"E2000\""), "{text}");
         assert!(text.contains("\"kind\":\"option_conflict\""), "{text}");
         assert!(
-            text.contains("--trap-mode return cannot be combined with ObjC.weak or ObjC.copy_weak"),
+            text.contains("--trap-mode return cannot be combined with ObjC.weak or ObjC.dup_weak"),
             "{text}"
         );
         let _ = fs::remove_dir_all(root);
     }
     // A program that only loads weak references makes no box, and the check does not count it.
     let module = accepts(&with_classes(
-        "def alive :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load_weak weak))\n0\n",
+        "def alive :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load weak))\n0\n",
     ));
     assert!(!llvm::uses_weak_references(&module));
 }
@@ -354,7 +354,7 @@ def main :: unit -> i32 = \\() ->
     let shared = make_shared ()
     let weak = ObjC.weak (ref shared)
     tzroutine {
-        let loaded = ObjC.load_weak (ref weak)
+        let loaded = ObjC.load (ref weak)
         let _alive = Maybe.is_some (ref loaded)
     }
     0
@@ -370,8 +370,8 @@ fn lowers_to_a_box_that_libobjc_registers() {
 export def run :: i64 = \\() ->
     let window = make ()
     let weak = ObjC.weak (ref window)
-    let copy = ObjC.copy_weak (ref weak)
-    let loaded = ObjC.load_weak (ref copy)
+    let copy = ObjC.dup_weak (ref weak)
+    let loaded = ObjC.load (ref copy)
     if Maybe.is_some (ref loaded) then 1 else 0
 ",
         )),
@@ -384,14 +384,14 @@ export def run :: i64 = \\() ->
         "{}",
         weak.join("\n")
     );
-    let copy = body(&ir, "@tz.fn.$builtin.ObjC.copy_weak.");
+    let copy = body(&ir, "@tz.fn.$builtin.ObjC.dup_weak.");
     let alloc = at(&copy, "call nonnull ptr @tz.alloc(i64 8)");
     assert!(
         copy[alloc + 1].contains("call void @objc_copyWeak(ptr "),
         "{}",
         copy.join("\n")
     );
-    let load = body(&ir, "@tz.fn.$builtin.ObjC.load_weak.");
+    let load = body(&ir, "@tz.fn.$builtin.ObjC.load.");
     at(&load, "call ptr @objc_loadWeakRetained(ptr ");
     // The drop: a moved-out value (zero) has no box; any other unregisters and frees its box.
     let run = body(&ir, "@tz.fn.Main.run(");
@@ -438,7 +438,7 @@ fn only_an_apple_target_reaches_a_weak_reference() {
 export def run :: i64 = \\() ->
     let window = make ()
     let weak = ObjC.weak (ref window)
-    if Maybe.is_some (ref (ObjC.load_weak (ref weak))) then 1 else 0
+    if Maybe.is_some (ref (ObjC.load (ref weak))) then 1 else 0
 ",
     ));
     // A value that only ever holds `None` still drops through `objc_destroyWeak`: the third
@@ -465,7 +465,7 @@ fn has_the_effect_extern_and_needs_ffi() {
         "\
 def make_weak :: ref NSWindow -> ObjC.Weak<NSWindow> = \\window -> ObjC.weak window
 
-def read :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load_weak weak))
+def read :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load weak))
 0
 ",
     ));
@@ -488,7 +488,7 @@ def read :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC
     let read = effects_of("read");
     assert!(read.contains(Effect::Extern));
     let impure = check_err(&with_classes(
-        "pure def f :: ref NSWindow -> bool = \\w -> Maybe.is_some (ref (ObjC.load_weak (ref (ObjC.weak w))))\n0\n",
+        "pure def f :: ref NSWindow -> bool = \\w -> Maybe.is_some (ref (ObjC.load (ref (ObjC.weak w))))\n0\n",
     ));
     assert_eq!(impure.code, "E1029", "{}", impure.message);
     let root = temp_project(

@@ -172,7 +172,7 @@ fn run_inner log =
     let c = Guard { id: 4, log: Arc.share log }
     let d = (a + b) + (b + c)
     // Temporaries (a+b)=3 and (b+c)=6 were dropped; a, b, c, d are still live.
-    let mid_len = Mutex.with_lock (Arc.get log) (\\v -> Vec.length (ref v))
+    let mid_len = Mutex.with_lock (Arc.get log) (\\v -> Vec.len (ref v))
     assert (mid_len == 2)
     a.id + b.id + c.id + d.id
 export def verify_drops :: i64
@@ -181,7 +181,7 @@ fn verify_drops =
     let sum = run_inner (ref log)
     assert (sum == 16)
     let drops = Mutex.with_lock (Arc.get (ref log)) (\\v ->
-        let n = Vec.length (ref v)
+        let n = Vec.len (ref v)
         assert (n == 6)
         [v[0], v[1], v[2], v[3], v[4], v[5]])
     assert (drops.length == 6)

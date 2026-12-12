@@ -187,7 +187,7 @@ fn call_arguments_convert_to_exclusive_slices() {
         "{FILL}def whole :: ref mut [i64] -> unit = \\array -> fill array 1\n\nlet mut values: [i64] = [1, 2, 3, 4, 5]\nfill (ref mut values) 7\nfill values 7\nfill &mut values 7\nwhole (ref mut values)\nlet converted: ref mut [i64..] = ref mut values\nArray.write 0 9 converted\nvalues.length\n"
     ));
     accepts(
-        "def sum_shared :: ref [i64] -> i64 = \\values -> Array.sum values\n\nlet mut values: [i64] = [1, 2, 3]\nlet part = ref mut values[1..]\nsum_shared part + Array.sum part + Array.length part\n",
+        "def sum_shared :: ref [i64] -> i64 = \\values -> Array.sum values\n\nlet mut values: [i64] = [1, 2, 3]\nlet part = ref mut values[1..]\nsum_shared part + Array.sum part + Array.len part\n",
     );
     let ir = accepts(
         "def pass :: 'a -> 'a = \\value -> value\n\nlet mut values: [i64] = [1, 2, 3]\nlet whole = pass (ref mut values)\nlet size = whole.length\nlet part = pass (ref mut values[1..])\nArray.write 0 5 part\nsize + part.length\n",
@@ -256,7 +256,7 @@ fn in_place_writes_check_bounds_before_drop_and_store() {
 #[test]
 fn split_halves_share_one_loan() {
     accepts(
-        "def rec negate_all :: ref mut [i64..] -> unit = \\values ->\n    let length = Array.length values\n    if length == 1 then\n        let value = values[0]\n        Array.write 0 (0 - value) values\n    elif length > 1 then\n        match Array.split_at_mut (length / 2) values with\n        | (left, right) ->\n            negate_all left\n            negate_all right\n\ndef alternate :: ref mut [i64..] -> unit = \\values ->\n    match Array.split_at_mut 2 values with\n    | (left, right) ->\n        Array.write 0 10 left\n        Array.write 0 30 right\n        Array.write 1 20 left\n        Array.write 1 40 right\n",
+        "def rec negate_all :: ref mut [i64..] -> unit = \\values ->\n    let length = Array.len values\n    if length == 1 then\n        let value = values[0]\n        Array.write 0 (0 - value) values\n    elif length > 1 then\n        match Array.split_at_mut (length / 2) values with\n        | (left, right) ->\n            negate_all left\n            negate_all right\n\ndef alternate :: ref mut [i64..] -> unit = \\values ->\n    match Array.split_at_mut 2 values with\n    | (left, right) ->\n        Array.write 0 10 left\n        Array.write 0 30 right\n        Array.write 1 20 left\n        Array.write 1 40 right\n",
     );
     rejects(
         "def f :: ref mut [i64..] -> unit = \\values ->\n    match Array.split_at_mut 1 values with\n    | (left, right) ->\n        Array.write 0 1 values\n        Array.write 0 2 left\n        Array.write 0 3 right\n",
@@ -273,7 +273,7 @@ fn split_halves_share_one_loan() {
 #[test]
 fn sort_in_place_specializes_only_when_used() {
     let ir = accepts(
-        "let mut numbers: [i64] = [3, 1, 2]\nlet mut words: [string] = [\"b\", \"a\"]\nArray.sort_in_place (ref mut numbers)\nArray.sort_in_place (ref mut words)\nnumbers[0] + words[0].length\n",
+        "let mut numbers: [i64] = [3, 1, 2]\nlet mut words: [string] = [\"b\", \"a\"]\nArray.sort_mut (ref mut numbers)\nArray.sort_mut (ref mut words)\nnumbers[0] + words[0].length\n",
     );
     assert!(ir.contains("sort_in_place"), "{ir}");
     let ir = accepts("let values: [i64] = [3, 1, 2]\nvalues[0]\n");
@@ -283,7 +283,7 @@ fn sort_in_place_specializes_only_when_used() {
 #[test]
 fn exclusive_slice_ir_is_deterministic_and_allocation_free() {
     let ir = accepts(&format!(
-        "{FILL}def rec negate_all :: ref mut [i64..] -> unit = \\values ->\n    let length = Array.length values\n    if length == 1 then\n        let value = values[0]\n        Array.write 0 (0 - value) values\n    elif length > 1 then\n        match Array.split_at_mut (length / 2) values with\n        | (left, right) ->\n            negate_all left\n            negate_all right\n"
+        "{FILL}def rec negate_all :: ref mut [i64..] -> unit = \\values ->\n    let length = Array.len values\n    if length == 1 then\n        let value = values[0]\n        Array.write 0 (0 - value) values\n    elif length > 1 then\n        match Array.split_at_mut (length / 2) values with\n        | (left, right) ->\n            negate_all left\n            negate_all right\n"
     ));
     for name in ["fill", "negate_all"] {
         let function = ir
@@ -297,7 +297,7 @@ fn exclusive_slice_ir_is_deterministic_and_allocation_free() {
 #[test]
 fn parallel_chunks_lend_disjoint_exclusive_slices() {
     let ir = accepts(
-        "def scale :: i64 -> ref mut [i64..] -> unit = \\start chunk ->\n    for index in 0i64 .. (chunk.length - 1) do Array.write index (start + index) chunk\n\nlet mut values: [i64] = [1, 2, 3]\nlet offset = 7i64\nParallel.for_each_chunk 2 scale (ref mut values)\nParallel.for_each_chunk 2 (\\start chunk -> Array.write 0 (start + offset) chunk) (ref mut values)\nlet mut words: [string] = [\"b\", \"a\"]\nParallel.for_each_chunk 1 (\\_start chunk -> Array.sort_in_place chunk) (ref mut words)\nvalues[0]\n",
+        "def scale :: i64 -> ref mut [i64..] -> unit = \\start chunk ->\n    for index in 0i64 .. (chunk.length - 1) do Array.write index (start + index) chunk\n\nlet mut values: [i64] = [1, 2, 3]\nlet offset = 7i64\nParallel.for_each_chunk 2 scale (ref mut values)\nParallel.for_each_chunk 2 (\\start chunk -> Array.write 0 (start + offset) chunk) (ref mut values)\nlet mut words: [string] = [\"b\", \"a\"]\nParallel.for_each_chunk 1 (\\_start chunk -> Array.sort_mut chunk) (ref mut words)\nvalues[0]\n",
     );
     assert!(ir.contains("@tsuzuri_tz_parallel("), "{ir}");
     for (source, code, fragment) in [
@@ -405,7 +405,7 @@ fn in_place_writes_that_main_accepts_stay_accepted() {
         "def put :: own (unit -> i64) -> ref mut [(unit -> i64)..] -> unit\nfn put f target = Array.write 0 f target\nlet base = 4\nlet mut arr = [\\() -> 1]\nput (\\() -> base) (ref mut arr)\narr[0] ()\n",
         "def rotate :: ref mut [(unit -> i64)..] -> unit\nfn rotate arr =\n    let second = arr[1]\n    Array.write 0 second arr\nlet mut a = [\\() -> 1, \\() -> 2]\nrotate (ref mut a)\na[0] ()\n",
         "def g {r} :: own 'a -> ref mut MatrixView.Mut<'a> {r} -> unit\nfn g x m = MatrixView.write 0 0 x m\nlet a = 1\nlet b = 2\nlet base = 4\nlet mut data = [\\() -> 1, \\() -> 2]\nlet mut grid = MatrixView.of_array_mut 1 2 (ref mut data)\ng (\\() -> base) (ref mut grid)\nlet mut cells = [ref a, ref a]\nlet mut row = MatrixView.of_array_mut 1 2 (ref mut cells)\ng (ref b) (ref mut row)\ndata[0] () + deref cells[0]\n",
-        "let base = 1000\nlet source = [\\() -> 7, \\() -> 8]\nlet mut data = [\\() -> 1, \\() -> 2]\nlet mut grid = MatrixView.of_array_mut 1 2 (ref mut data)\nMatrixView.write 0 1 (\\() -> 20) (ref mut grid)\nMatrixView.fill (\\() -> base) (ref mut grid)\nMatrixView.copy_from (MatrixView.of_array 1 2 source) (ref mut grid)\nMatrixView.map_in_place (\\f -> \\() -> f () + 1) (ref mut grid)\nref mut grid |> MatrixView.write 0 0 (\\() -> base)\ndata[0] () + data[1] ()\n",
+        "let base = 1000\nlet source = [\\() -> 7, \\() -> 8]\nlet mut data = [\\() -> 1, \\() -> 2]\nlet mut grid = MatrixView.of_array_mut 1 2 (ref mut data)\nMatrixView.write 0 1 (\\() -> 20) (ref mut grid)\nMatrixView.fill (\\() -> base) (ref mut grid)\nMatrixView.copy_from (MatrixView.of_array 1 2 source) (ref mut grid)\nMatrixView.map_mut (\\f -> \\() -> f () + 1) (ref mut grid)\nref mut grid |> MatrixView.write 0 0 (\\() -> base)\ndata[0] () + data[1] ()\n",
         "def put :: own 'a -> ref mut ['a..] -> unit\nfn put x arr = Array.write 0 x arr\nlet f = put (\\() -> 1)\nlet mut a = [\\() -> 2]\nf (ref mut a)\nlet w = Array.set 0 (\\() -> 5)\nw (ref mut a)\na[0] ()\n",
     ] {
         accepts(source);
@@ -1018,11 +1018,11 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
     let array = include_str!("../std/Array.tz");
     for (source, expected) in [
         (
-            "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_with (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
+            "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_with_mut (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
             &[("E1014", "borrow_conflict", (1962, 15))][..],
         ),
         (
-            "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_in_place_by (\\x -> x ()) (ref mut arr)\narr[0] ()",
+            "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_by_mut (\\x -> x ()) (ref mut arr)\narr[0] ()",
             &[("E1014", "borrow_conflict", (1975, 15))][..],
         ),
     ] {
@@ -1076,7 +1076,7 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
             (2, 18),
         ),
         (
-            "def push :: own 'a -> ref mut Vec<'a> -> unit\nfn push x v = Vec.push_mut x v\nlet base = 2\nlet mut v: Vec<(unit -> i64)> = Vec.empty()\npush (\\() -> base) (ref mut v)\nVec.length (ref v)",
+            "def push :: own 'a -> ref mut Vec<'a> -> unit\nfn push x v = Vec.push_mut x v\nlet base = 2\nlet mut v: Vec<(unit -> i64)> = Vec.empty()\npush (\\() -> base) (ref mut v)\nVec.len (ref v)",
             "E1013",
             "store_region_unnamed",
             (2, 15),
@@ -1105,7 +1105,7 @@ fn a_call_of_a_function_value_stores_only_where_a_borrow_fits() {
         // r13_local_lambda_acc
         "def keep :: ref mut [(unit -> i64)..] -> unit\nfn keep arr = Array.write 0 (\\() -> 1) arr\ndef run :: i64 -> i64\nfn run n =\n    let mut fs = [\\() -> 0]\n    keep (ref mut fs)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + fs[0] ()\nrun 12345",
         // r16_local_lambda_vec_seed
-        "def run :: i64 -> i64\nfn run n =\n    let mut v = Vec.of_array [\\() -> 0]\n    Vec.push_mut (\\() -> 1) (ref mut v)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + Vec.length (ref v)\nrun 12345",
+        "def run :: i64 -> i64\nfn run n =\n    let mut v = Vec.of_array [\\() -> 0]\n    Vec.push_mut (\\() -> 1) (ref mut v)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + Vec.len (ref v)\nrun 12345",
         // r17_local_lambda_refs_seed
         "def run :: i64 -> i64\nfn run n =\n    let p = 1\n    let q = 2\n    let mut refs = [ref p]\n    Array.set 0 (ref q) (ref mut refs)\n    let name = to_string n\n    let mut buf = [0]\n    let add = \\(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out\n    add (ref mut buf) (ref name)\n    let moved = name\n    buf[0] + String.len moved + deref refs[0]\nrun 12345",
         // r01_fnvalue_int_acc

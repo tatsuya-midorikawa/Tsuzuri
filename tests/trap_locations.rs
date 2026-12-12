@@ -173,7 +173,7 @@ fn trap_table_is_deterministic_and_uses_the_source_map() {
 
 #[test]
 fn typed_builtins_keep_guard_kinds_and_user_call_sites() {
-    let source = "export def replace :: i64 -> i64\nfn replace index = { let values = Array.__set index 3 [1, 2]; values.length }\nexport def reserve :: i64 -> i64\nfn reserve count = { let values: Vec<i64> = Vec.with_capacity count; Vec.length (ref values) }\nexport def decode :: i64 -> i64\nfn decode index = { let text = u8\"text\"; match Utf8String.decode_at index (ref text) with | (_, next) -> next }\nexport def units :: i64\nfn units = (String.of_u16 [1i16u]).length";
+    let source = "export def replace :: i64 -> i64\nfn replace index = { let values = Array.__set index 3 [1, 2]; values.length }\nexport def reserve :: i64 -> i64\nfn reserve count = { let values: Vec<i64> = Vec.with_cap count; Vec.len (ref values) }\nexport def decode :: i64 -> i64\nfn decode index = { let text = u8\"text\"; match Utf8String.decode_at index (ref text) with | (_, next) -> next }\nexport def units :: i64\nfn units = (String.of_u16 [1i16u]).length";
     let module = tsuzuri::analyze(source).unwrap();
     let sources = [TrapSource {
         path: "Main.tz",
@@ -195,7 +195,7 @@ fn typed_builtins_keep_guard_kinds_and_user_call_sites() {
     .unwrap();
     for (kind, expression) in [
         (TrapKind::BoundsCheck, "Array.__set index 3 [1, 2]"),
-        (TrapKind::AllocationSize, "Vec.with_capacity count"),
+        (TrapKind::AllocationSize, "Vec.with_cap count"),
         (
             TrapKind::BoundsCheck,
             "Utf8String.decode_at index (ref text)",
@@ -315,7 +315,7 @@ fn trap_context_preserves_collections_closures_and_parallel_abis() {
     ));
     fs::create_dir(&root).unwrap();
     let input = root.join("Main.tz");
-    let source = "export def stress :: i64\nfn stress =\n    let source = [3, 1, 2]\n    let sorted = Array.sort (ref source)\n    let linked = Array.to_list (ref sorted)\n    let mapped = List.map (\\value -> value + 1) (ref linked)\n    let values = Vec.push_owned 4 (Vec.of_array sorted)\n    let results = Parallel.init 4 (\\index -> index + 1)\n    assert (source[0] == 3)\n    List.fold (\\total value -> total + value) 0 (ref mapped) + Vec.length (ref values) + Array.sum (ref results)\n\
+    let source = "export def stress :: i64\nfn stress =\n    let source = [3, 1, 2]\n    let sorted = Array.sort (ref source)\n    let linked = Array.to_list (ref sorted)\n    let mapped = List.map (\\value -> value + 1) (ref linked)\n    let values = Vec.push_owned 4 (Vec.of_array sorted)\n    let results = Parallel.init 4 (\\index -> index + 1)\n    assert (source[0] == 3)\n    List.fold (\\total value -> total + value) 0 (ref mapped) + Vec.len (ref values) + Array.sum (ref results)\n\
         export def assert_failure :: i64 -> unit\nfn assert_failure x = assert (x > 0)\n\
         export def step_failure :: i64 -> unit\nfn step_failure step = for _value in 0 .. step ..= 10 do ()\n\
         export def vec_failure :: i64 -> i64\nfn vec_failure index = { let values = Vec.push_owned 1 Vec.empty(); deref (Vec.at index (ref values)) }\n\

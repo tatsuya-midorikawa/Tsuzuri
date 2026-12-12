@@ -154,7 +154,7 @@ fn rec total node =
     let current = Rc.get node
     let mut result = current.value
     let mut index = 0
-    while index < Vec.length (ref current.children) do
+    while index < Vec.len (ref current.children) do
         result = result + total (ref current.children[index])
         index = index + 1
     result
@@ -344,7 +344,7 @@ fn shared_named_types =
     let product = match nested with
         | Maybe.Some outer -> inner_product (ref outer)
         | Maybe.None -> 0
-    (Vec.length (ref items) * 10 + text) * 1000000 + area * 1000 + product
+    (Vec.len (ref items) * 10 + text) * 1000000 + area * 1000 + product
 
 def parent_value :: ref Rc<TreeNode> -> i64
 fn parent_value node =
@@ -366,7 +366,7 @@ fn rc_weak_parent =
     let weak = Rc.weak_count (ref root)
     let mut children = 0
     let mut index = 0
-    while index < Vec.length (ref top.children) do
+    while index < Vec.len (ref top.children) do
         children = children + (Rc.get (ref top.children[index])).value
         index = index + 1
     Owned.drop root

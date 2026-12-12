@@ -1143,7 +1143,7 @@ fn definitions(ir: &str, prefix: &str) -> usize {
         .count()
 }
 
-/// Two lambdas with one body, and `Array.length` over two element types with one layout.
+/// Two lambdas with one body, and `Array.len` over two element types with one layout.
 const EQUAL_GENERATED_FUNCTIONS: &str = "record Meters { value: i64 }\n\
     record Seconds { value: i64 }\n\
     \n\
@@ -1154,19 +1154,19 @@ const EQUAL_GENERATED_FUNCTIONS: &str = "record Meters { value: i64 }\n\
         let seconds = [Seconds { value: seed }]\n    \
         let one = apply (\\x -> x + 1) seed\n    \
         let two = apply (\\y -> y + 1) seed\n    \
-        Array.length meters + Array.length seconds + one + two\n";
+        Array.len meters + Array.len seconds + one + two\n";
 
 #[test]
 fn equal_generated_functions_are_merged_into_one_definition() {
     let module = accepts(EQUAL_GENERATED_FUNCTIONS);
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
     assert_eq!(definitions(&ir, "tz.fn.$lambda."), 2, "{ir}");
-    assert_eq!(definitions(&ir, "tz.fn.Array.length.$mono."), 2, "{ir}");
+    assert_eq!(definitions(&ir, "tz.fn.Array.len.$mono."), 2, "{ir}");
 
     let merged = llvm::deduplicate_generated_functions(&ir).expect("equal generated functions");
     assert_eq!(definitions(&merged, "tz.fn.$lambda."), 1, "{merged}");
     assert_eq!(
-        definitions(&merged, "tz.fn.Array.length.$mono."),
+        definitions(&merged, "tz.fn.Array.len.$mono."),
         1,
         "{merged}"
     );

@@ -659,7 +659,7 @@ def main :: [string] -> i32 = \args ->
     let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
     let msg = Utf8String.to_bytes u8"chunk1"
     if args.length == 0 then
-        let mut sockets: Vec<Net.UdpSocket> = Vec.with_capacity 280
+        let mut sockets: Vec<Net.UdpSocket> = Vec.with_cap 280
         for _i in 0 .. 279 do
             let! opened = Net.bind_udp any_udp
             Vec.push_mut (Result.get opened) (ref mut sockets)

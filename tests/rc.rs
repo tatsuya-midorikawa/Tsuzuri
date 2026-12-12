@@ -815,7 +815,7 @@ fn an_implicit_drop_keeps_what_the_dropped_value_holds() {
     // dropping every fact of the program (`E1013` `task_result_retains_borrow` at 12:19); the store
     // facts track that store, so the facts apply again.
     for source in [
-        "record Stash { w: (unit -> i64) -> unit, f: unit -> i64 }\ninstance Drop<Stash> {\n    fn drop s = { let w = s.w; let g = s.f; w g }\n}\nlet map = HashMap.insert 1 (\\() -> 42) (HashMap.empty())\nlet map = HashMap.remove 1 map\nHashMap.length (ref map)",
+        "record Stash { w: (unit -> i64) -> unit, f: unit -> i64 }\ninstance Drop<Stash> {\n    fn drop s = { let w = s.w; let g = s.f; w g }\n}\nlet map = HashMap.insert 1 (\\() -> 42) (HashMap.empty())\nlet map = HashMap.remove 1 map\nHashMap.len (ref map)",
         "record Stash { w: (unit -> i64) -> unit, f: unit -> i64 }\ninstance Drop<Stash> {\n    fn drop s = { let w = s.w; let g = s.f; w g }\n}\ndef pass :: ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn pass _key f = f\ndef wrap :: i64 -> own (unit -> i64) -> (unit -> i64)\nfn wrap key f = pass (ref key) f\nwrap 1 (\\() -> 42) ()",
         "record Stash { cell: Arc<Mutex<[unit -> i64]>>, f: unit -> i64 }\ninstance Drop<Stash> {\n    fn drop s = { let g = s.f; Mutex.with_lock (Arc.get (ref s.cell)) (\\slot -> Array.write 0 g slot) }\n}\ndef reader :: own Arc<Mutex<[unit -> i64]>> -> (unit -> i64)\nfn reader a = \\() -> Mutex.with_lock (Arc.get (ref a)) (\\slot -> slot[0] ())\ndef pass :: own Stash -> own (unit -> i64) -> (unit -> i64)\nfn pass s r =\n    let _held = s\n    r\ndef run :: unit -> i64\nfn run u =\n    let a = Arc.new (Mutex.create [\\() -> 0])\n    let a1 = Arc.share (ref a)\n    let a2 = Arc.share (ref a)\n    let r = reader a2\n    let text = to_string 123456789\n    let borrowed = ref text\n    let f = pass (Stash { cell: a1, f: \\() -> String.len borrowed }) r\n    let junk = [to_string 987654321, to_string 111111111, to_string 222222222]\n    f () + junk.length\nrun ()",
         "record Stash { cell: Arc<Mutex<[unit -> i64]>>, f: unit -> i64 }\ninstance Drop<Stash> {\n    fn drop s = { let g = s.f; Mutex.with_lock (Arc.get (ref s.cell)) (\\slot -> Array.write 0 g slot) }\n}\ndef reader :: own Arc<Mutex<[unit -> i64]>> -> (unit -> i64)\nfn reader a = \\() -> Mutex.with_lock (Arc.get (ref a)) (\\slot -> slot[0] ())\ndef pass :: ref string -> own Stash -> own (unit -> i64) -> (unit -> i64)\nfn pass _key s r =\n    let _held = s\n    r\ndef wrap :: own string -> own Stash -> own (unit -> i64) -> (unit -> i64)\nfn wrap key s r = pass (ref key) s r\ndef run :: unit -> i64\nfn run u =\n    let a = Arc.new (Mutex.create [\\() -> 0])\n    let r = reader (Arc.share (ref a))\n    let f = wrap \"abc\" (Stash { cell: Arc.share (ref a), f: \\() -> 5 }) r\n    f ()\nrun ()",
@@ -2664,7 +2664,7 @@ fn recursive_shared_values_drop_through_the_pending_list() {
         let bottom = leaf 4\n\
         let shared = Rc.share (ref bottom)\n\
         let top = Rc.new (Node { value: 1, children: Vec.push bottom (Vec.push shared (Vec.empty())) })\n\
-        Vec.length (ref (Rc.get (ref top)).children)";
+        Vec.len (ref (Rc.get (ref top)).children)";
     for ir in emits(tree) {
         assert!(ir.contains(
             "define internal void @\"tz.shared.drop.rc.Main.Node\"(ptr %node, ptr %pending)"
@@ -2713,10 +2713,10 @@ fn defines_named_types(ir: &str) {
 #[test]
 fn named_types_reached_only_through_shared_pointers_are_defined() {
     for source in [
-        "let items: Vec<Rc<Maybe<string>>> = Vec.empty()\nVec.length (ref items)",
+        "let items: Vec<Rc<Maybe<string>>> = Vec.empty()\nVec.len (ref items)",
         "record Pair<'a> { left: 'a, right: 'a }\nlet pair: Maybe<Rc<Pair<i64>>> = Maybe.Some (Rc.new (Pair { left: 3, right: 5 }))\nmatch pair with\n| Maybe.Some shared -> Rc.strong_count (ref shared)\n| Maybe.None -> 0",
         "let nested: Maybe<Arc<(i64 * Maybe<Arc<i64>>)>> = Maybe.Some (Arc.new (7, Maybe.Some (Arc.new 11)))\nmatch nested with\n| Maybe.Some outer -> Arc.strong_count (ref outer)\n| Maybe.None -> 0",
-        "let weak: Vec<Arc.Weak<Maybe<string>>> = Vec.empty()\nVec.length (ref weak)",
+        "let weak: Vec<Arc.Weak<Maybe<string>>> = Vec.empty()\nVec.len (ref weak)",
     ] {
         for ir in emits(source) {
             defines_named_types(&ir);
@@ -3347,7 +3347,7 @@ fn a_value_that_a_branch_moves_or_a_jump_drops_keeps_no_borrow_of_a_later_local(
         (
             "record Caller { f: unit -> i64 }\ninstance Drop<Caller> {\n    fn drop c = do! IO.writeln (\"drop \" + to_string (c.f ()))\n}\ndef run :: i64 -> i64\nfn run n =\n    let mut i = 0\n    while i < 2 do\n        let mut holder = Caller { f: \\() -> 0 }\n        let k = { let text0 = to_string n; let t = ref text0; holder = Caller { f: \\() -> String.len t }; if i == 0 then break else (); holder = Caller { f: \\() -> 9 }; 1 }\n        i = i + k\n    0\nrun 123456789",
             "assignment_extends_borrow",
-            (10, 125),
+            (10, 122),
         ),
         // x04: a break in a for loop
         (
@@ -6355,7 +6355,7 @@ fn a_partial_application_by_a_builtin_shares_the_cell_of_the_function_value() {
         "Array.foldr (\\acc x -> { Mutex.with_lock (Arc.get (ref a2)) (\\slot -> Array.write 0 acc slot); \\() -> String.len text + deref x }) (\\() -> 0) (ref xs)",
     ] {
         let main = format!(
-            "record Reading {{ f: unit -> i64 }}\ninstance Drop<Reading> {{\n    fn drop r = do! IO.writeln (to_string (r.f ()))\n}}\ndef folded :: i64 -> i64\nfn folded _n =\n    let text0 = to_string 123456789\n    let text = ref text0\n    let a = Arc.new (Mutex.create [\\() -> 0])\n    let a2 = Arc.share (ref a)\n    let xs = [1, 2]\n    let ys = [|1, 2|]\n    let last = {fold}\n    Mutex.with_lock (Arc.get (ref a)) (\\slot -> slot[0] ()) * 100 + last () + xs.length * 0 + List.length ys * 0\ndef held :: i64 -> i64\nfn held _n =\n    let mut holder = Reading {{ f: \\() -> 0 }}\n    let text0 = to_string 123456789\n    let t = ref text0\n    holder = Reading {{ f: \\() -> String.len t }}\n    let k = holder.f ()\n    holder = Reading {{ f: \\() -> 3 }}\n    k\ndo! IO.writeln (to_string (folded 1 + held 1))\n"
+            "record Reading {{ f: unit -> i64 }}\ninstance Drop<Reading> {{\n    fn drop r = do! IO.writeln (to_string (r.f ()))\n}}\ndef folded :: i64 -> i64\nfn folded _n =\n    let text0 = to_string 123456789\n    let text = ref text0\n    let a = Arc.new (Mutex.create [\\() -> 0])\n    let a2 = Arc.share (ref a)\n    let xs = [1, 2]\n    let ys = [|1, 2|]\n    let last = {fold}\n    Mutex.with_lock (Arc.get (ref a)) (\\slot -> slot[0] ()) * 100 + last () + xs.length * 0 + List.len ys * 0\ndef held :: i64 -> i64\nfn held _n =\n    let mut holder = Reading {{ f: \\() -> 0 }}\n    let text0 = to_string 123456789\n    let t = ref text0\n    holder = Reading {{ f: \\() -> String.len t }}\n    let k = holder.f ()\n    holder = Reading {{ f: \\() -> 3 }}\n    k\ndo! IO.writeln (to_string (folded 1 + held 1))\n"
         );
         accepts_in_both_editions(&[("Main.tz", &main)]);
     }
@@ -8326,7 +8326,7 @@ fn keeping_interpreter(ops: usize, subs: usize, history: usize, depth: usize) ->
                 r - 1
             ));
         }
-        let lengths: Vec<String> = (0..depth).map(|r| format!("Array.length ret{r}")).collect();
+        let lengths: Vec<String> = (0..depth).map(|r| format!("Array.len ret{r}")).collect();
         source = source
             .replacen("    let mut saved = main\n", &declarations, 1)
             .replacen("    let mut back = 0\n", "", 1)

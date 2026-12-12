@@ -599,8 +599,8 @@ fn echo_bytes data port =
 /// to the host: the echo of 1024 bytes through buffers up there, and the capacity that was held meanwhile.
 export def high_echo :: own i64 -> i64
 fn high_echo port =
-	let low: Vec<ubyte> = Vec.with_capacity 1073741824
-	let high: Vec<ubyte> = Vec.with_capacity 1073741824
+	let low: Vec<ubyte> = Vec.with_cap 1073741824
+	let high: Vec<ubyte> = Vec.with_cap 1073741824
 	let! connected = Net.connect (loopback port) (Maybe.Some 5000)
 	match connected with
 	| Result.Error error -> 0 - 1000 - kind_code error
@@ -609,7 +609,7 @@ fn high_echo port =
 		let! outcome = collect stream 1024 0 0
 		let! _closed = Net.close stream
 		match outcome with
-		| (count, sum) -> if count == 1024 then sum + Vec.capacity (ref low) / 1073741824 + Vec.capacity (ref high) / 1073741824 else 0 - 2000 - count
+		| (count, sum) -> if count == 1024 then sum + Vec.cap (ref low) / 1073741824 + Vec.cap (ref high) / 1073741824 else 0 - 2000 - count
 
 /// E22 on wasm32 (`--wasm-feature net`): `read_into`, `write_slice`, `set_nodelay`, and `nodelay` against a
 /// Node echo peer. Returns sum of 256 echoed bytes plus flags encoding nodelay, empty slice, timeout, EOF, and

@@ -69,10 +69,10 @@ fn write_files dir =
     do! IO.writeln $"out_zip64.npz={if Result.is_ok (ref wide_file) then "ok" else "io"}"
     let singles = Tensor.init [2, 2] (\i -> (to_float i + 0.5) as f32)
     let safe = [("w", TensorCodec.to_raw (Tensor.view (ref singles))), ("b", TensorCodec.to_raw (Tensor.view (ref labels))), ("flags", TensorCodec.to_raw (ref flags_window))]
-    let! safe_file = TensorIO.save_safetensors $"{dir}/out_plain.safetensors" (ref safe)
+    let! safe_file = TensorIO.save_st $"{dir}/out_plain.safetensors" (ref safe)
     do! IO.writeln $"out_plain.safetensors={outcome (ref safe_file)}"
     let metadata = [("format", "pt"), ("note", "é \"quoted\"")]
-    let! safe_with = TensorIO.save_safetensors_with (ref metadata) $"{dir}/out.safetensors" (ref safe)
+    let! safe_with = TensorIO.save_st_with (ref metadata) $"{dir}/out.safetensors" (ref safe)
     do! IO.writeln $"out.safetensors={outcome (ref safe_with)}"
     let table = Tensor.of_array [3, 2] [1.5, -2.25, 1024.0, 0.1, 1.0 / 0.0, 3.0e-300]
     let table_window = Tensor.view (ref table)
@@ -133,7 +133,7 @@ fn read_files dir =
     do! IO.writeln $"in.npz={archive_text stored}"
     let! packed = TensorIO.load_npz $"{dir}/in_compressed.npz"
     do! IO.writeln $"in_compressed.npz={archive_text packed}"
-    let! safe = TensorIO.load_safetensors $"{dir}/in.safetensors"
+    let! safe = TensorIO.load_st $"{dir}/in.safetensors"
     do! IO.writeln $"in.safetensors={archive_text safe}"
     let! comma = TensorIO.load_csv (TensorCodec.csv ()) $"{dir}/in.csv"
     do! IO.writeln $"in.csv={table_text comma}"
@@ -180,61 +180,61 @@ fn mapped_text opened =
         let elements =
             if dtype == TensorCodec.F64 then
                 let window: Tensor.View<f64> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.I32 then
                 let window: Tensor.View<i32> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.I64 then
                 let window: Tensor.View<i64> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.F32 then
                 let window: Tensor.View<f32> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.F16 then
                 let window: Tensor.View<f16> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.U8 then
                 let window: Tensor.View<i8u> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.Bool then
                 let window: Tensor.View<bool> = TensorIO.view (ref mapped)
-                $"{Tensor.to_array (Tensor.to_tensor (ref window))}"
+                $"{Tensor.to_array (Tensor.own (ref window))}"
             elif dtype == TensorCodec.Complex128 then
                 let window: Tensor.View<Complex<f64>> = TensorIO.view (ref mapped)
-                let parts = Tensor.to_array (Tensor.to_tensor (ref window))
+                let parts = Tensor.to_array (Tensor.own (ref window))
                 $"{new [f64](parts.length * 2, \index -> if index % 2 == 0 then parts[index / 2].re else parts[index / 2].im)}"
             else "?"
         $"{TensorCodec.dtype_name (ref dtype)} {TensorIO.mapped_shape (ref mapped)} {elements}"
 
 def map_files :: own string -> i64
 fn map_files dir =
-    let! plain = TensorIO.open_mmap_npy $"{dir}/in_f64.npy"
+    let! plain = TensorIO.mmap_npy $"{dir}/in_f64.npy"
     do! IO.writeln $"in_f64.npy={mapped_text plain}"
-    let! fortran = TensorIO.open_mmap_npy $"{dir}/in_fortran.npy"
+    let! fortran = TensorIO.mmap_npy $"{dir}/in_fortran.npy"
     do! IO.writeln $"in_fortran.npy={mapped_text fortran}"
-    let! ints = TensorIO.open_mmap_npy $"{dir}/in_i32.npy"
+    let! ints = TensorIO.mmap_npy $"{dir}/in_i32.npy"
     do! IO.writeln $"in_i32.npy={mapped_text ints}"
-    let! flags = TensorIO.open_mmap_npy $"{dir}/in_bool.npy"
+    let! flags = TensorIO.mmap_npy $"{dir}/in_bool.npy"
     do! IO.writeln $"in_bool.npy={mapped_text flags}"
-    let! pairs = TensorIO.open_mmap_npy $"{dir}/in_c128.npy"
+    let! pairs = TensorIO.mmap_npy $"{dir}/in_c128.npy"
     do! IO.writeln $"in_c128.npy={mapped_text pairs}"
-    let! halves = TensorIO.open_mmap_npy $"{dir}/in_f16.npy"
+    let! halves = TensorIO.mmap_npy $"{dir}/in_f16.npy"
     do! IO.writeln $"in_f16.npy={mapped_text halves}"
-    let! bytes = TensorIO.open_mmap_npy $"{dir}/in_u8.npy"
+    let! bytes = TensorIO.mmap_npy $"{dir}/in_u8.npy"
     do! IO.writeln $"in_u8.npy={mapped_text bytes}"
-    let! nothing = TensorIO.open_mmap_npy $"{dir}/in_empty.npy"
+    let! nothing = TensorIO.mmap_npy $"{dir}/in_empty.npy"
     do! IO.writeln $"in_empty.npy={mapped_text nothing}"
-    let! scalar = TensorIO.open_mmap_npy $"{dir}/in_scalar.npy"
+    let! scalar = TensorIO.mmap_npy $"{dir}/in_scalar.npy"
     do! IO.writeln $"in_scalar.npy={mapped_text scalar}"
-    let! typed = TensorIO.open_mmap_npy_as TensorCodec.F64 $"{dir}/in_f64.npy"
+    let! typed = TensorIO.mmap_npy_as TensorCodec.F64 $"{dir}/in_f64.npy"
     do! IO.writeln $"as f64={mapped_text typed}"
-    let! mistyped = TensorIO.open_mmap_npy_as TensorCodec.F32 $"{dir}/in_f64.npy"
+    let! mistyped = TensorIO.mmap_npy_as TensorCodec.F32 $"{dir}/in_f64.npy"
     do! IO.writeln $"as f32={mapped_text mistyped}"
-    let! weights = TensorIO.open_mmap_safetensors "w" $"{dir}/in.safetensors"
+    let! weights = TensorIO.mmap_st "w" $"{dir}/in.safetensors"
     do! IO.writeln $"safetensors w={mapped_text weights}"
-    let! labels = TensorIO.open_mmap_safetensors "labels" $"{dir}/in.safetensors"
+    let! labels = TensorIO.mmap_st "labels" $"{dir}/in.safetensors"
     do! IO.writeln $"safetensors labels={mapped_text labels}"
-    let! absent = TensorIO.open_mmap_safetensors "absent" $"{dir}/in.safetensors"
+    let! absent = TensorIO.mmap_st "absent" $"{dir}/in.safetensors"
     do! IO.writeln $"safetensors absent={mapped_text absent}"
     let! summed = TensorIO.with_mmap_npy $"{dir}/in_f64.npy" (\mapped ->
         let window: Tensor.View<f64> = TensorIO.view mapped
@@ -242,21 +242,21 @@ fn map_files dir =
     match summed with
     | Result.Ok sum -> do! IO.writeln $"with={sum}"
     | Result.Error error -> do! IO.writeln $"with={failure (ref error)}"
-    let! big = TensorIO.open_mmap_npy $"{dir}/in_be.npy"
+    let! big = TensorIO.mmap_npy $"{dir}/in_be.npy"
     do! IO.writeln $"in_be.npy={mapped_text big}"
-    let! bad_flags = TensorIO.open_mmap_npy $"{dir}/in_bad_bool.npy"
+    let! bad_flags = TensorIO.mmap_npy $"{dir}/in_bad_bool.npy"
     do! IO.writeln $"in_bad_bool.npy={mapped_text bad_flags}"
-    let! unaligned = TensorIO.open_mmap_npy $"{dir}/in_unaligned.npy"
+    let! unaligned = TensorIO.mmap_npy $"{dir}/in_unaligned.npy"
     do! IO.writeln $"in_unaligned.npy={mapped_text unaligned}"
-    let! cut = TensorIO.open_mmap_npy $"{dir}/in_cut.npy"
+    let! cut = TensorIO.mmap_npy $"{dir}/in_cut.npy"
     do! IO.writeln $"in_cut.npy={mapped_text cut}"
-    let! empty = TensorIO.open_mmap_npy $"{dir}/in_zero_bytes.npy"
+    let! empty = TensorIO.mmap_npy $"{dir}/in_zero_bytes.npy"
     do! IO.writeln $"in_zero_bytes.npy={mapped_text empty}"
-    let! missing = TensorIO.open_mmap_npy $"{dir}/missing.npy"
+    let! missing = TensorIO.mmap_npy $"{dir}/missing.npy"
     do! IO.writeln $"missing={mapped_text missing}"
-    let! pipe = TensorIO.open_mmap_npy $"{dir}/pipe.npy"
+    let! pipe = TensorIO.mmap_npy $"{dir}/pipe.npy"
     do! IO.writeln $"pipe={mapped_text pipe}"
-    let! folder = TensorIO.open_mmap_npy dir
+    let! folder = TensorIO.mmap_npy dir
     do! IO.writeln $"directory={mapped_text folder}"
     0
 
@@ -267,7 +267,7 @@ fn map_often dir count =
     let mut done = 0
     let mut failed = 0
     while done < count && failed == 0 do
-        let! opened = TensorIO.open_mmap_npy $"{dir}/big.npy"
+        let! opened = TensorIO.mmap_npy $"{dir}/big.npy"
         match opened with
         | Result.Ok mapped -> if TensorIO.mapped_dtype (ref mapped) != TensorCodec.U8 then failed = 1
         | Result.Error _ -> failed = 1
@@ -277,7 +277,7 @@ fn map_often dir count =
 
 def map_wrongly :: own string -> i64
 fn map_wrongly dir =
-    let! opened = TensorIO.open_mmap_npy $"{dir}/in_f64.npy"
+    let! opened = TensorIO.mmap_npy $"{dir}/in_f64.npy"
     match opened with
     | Result.Ok mapped ->
         do! IO.writeln "before"

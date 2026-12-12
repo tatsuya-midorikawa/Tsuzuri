@@ -2428,7 +2428,7 @@ mod tests {
                 let mut text = String::new();
                 for function in 0..12 {
                     text += &format!(
-                        "def f{function} :: i64 -> i64 = \\x ->\n    let unused{function} = x + {index}\n    let kept = [x, {function}]\n    let copy = kept\n    Array.length (ref kept) + Array.length (ref copy)\n\n"
+                        "def f{function} :: i64 -> i64 = \\x ->\n    let unused{function} = x + {index}\n    let kept = [x, {function}]\n    let copy = kept\n    Array.len (ref kept) + Array.len (ref copy)\n\n"
                     );
                 }
                 (format!("Module{index}.tz"), text)

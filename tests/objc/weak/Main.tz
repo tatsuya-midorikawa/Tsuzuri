@@ -45,7 +45,7 @@ def discard :: own 'a -> unit = \_value -> ()
 
 /// The tag of the object that `weak` refers to, or 0 once it is gone.
 def tag_of :: ref ObjC.Weak<TzWeakProbe> -> i64 = \weak ->
-    match ObjC.load_weak weak with
+    match ObjC.load weak with
     | Maybe.Some probe -> TzWeakProbe.tag (ref probe)
     | Maybe.None -> 0
 
@@ -102,7 +102,7 @@ def copy :: unit -> string = \() ->
     let before = Alloc.snapshot ()
     let probe = make 3
     let weak = ObjC.weak (ref probe)
-    let copied = ObjC.copy_weak (ref weak)
+    let copied = ObjC.dup_weak (ref weak)
     let a = tag_of (ref weak)
     let b = tag_of (ref copied)
     discard weak
@@ -122,13 +122,13 @@ def immortal :: unit -> string = \() ->
     let text: NSString = ObjC.literal "abc"
     let weak_text = ObjC.weak (ref text)
     discard text
-    $"{Maybe.is_some (ref (ObjC.load_weak (ref weak_number)))} {Maybe.is_some (ref (ObjC.load_weak (ref weak_text)))}"
+    $"{Maybe.is_some (ref (ObjC.load (ref weak_number)))} {Maybe.is_some (ref (ObjC.load (ref weak_text)))}"
 
 // libobjc aborts when a class refuses weak references, as for `__weak`.
 def refusing :: unit -> string = \() ->
     let object = make_refusing ()
     let weak = ObjC.weak (ref object)
-    $"{Maybe.is_some (ref (ObjC.load_weak (ref weak)))}"
+    $"{Maybe.is_some (ref (ObjC.load (ref weak)))}"
 
 // A weak reference to a `sync` class moves to a tzroutine, which loads it on its own thread.
 def sync_thread :: unit -> string = \() ->
@@ -149,12 +149,12 @@ def sync_thread :: unit -> string = \() ->
 // A timer that no run loop holds is deallocated once its last strong reference goes, and it
 // releases its target then: the weak reference to it reads as `None`.
 def timer :: unit -> string = \() ->
-    let (probe, weak_timer) = ObjC.with_autorelease_pool (\() ->
+    let (probe, weak_timer) = ObjC.pool (\() ->
         let probe = make 5
         let timer = NSTimer.make 1.0 (ObjC.upcast (ref probe)) (ObjC.sel "tag") None false
         let weak_timer = ObjC.weak (ref timer)
         (probe, weak_timer))
-    let gone = Maybe.is_none (ref (ObjC.load_weak (ref weak_timer)))
+    let gone = Maybe.is_none (ref (ObjC.load (ref weak_timer)))
     let held = live ()
     discard probe
     $"{gone} {held} {live ()}"

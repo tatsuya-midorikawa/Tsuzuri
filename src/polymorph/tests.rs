@@ -51,7 +51,7 @@ mod tests {
         crate::analyze(
             "record Box<'a> { value: 'a }\nclass Size<'a> { def size :: ref 'a -> i64 }\n\
             instance Size<'a> => Size<Box<'a>> { fn size value = Size.size (ref value.value) }\n\
-            instance Size<string> { fn size value = value.length }\ninstance Size<[i32]> { fn size value = Array.length value }\n\
+            instance Size<string> { fn size value = value.length }\ninstance Size<[i32]> { fn size value = Array.len value }\n\
             record Point { x: i64, label: string } deriving (Eq, Ord, Display)\n\
             let boxed = Box { value: Box { value: \"abc\" } }\nlet items = [1, 2, 3]\n\
             let p = Point { x: 1, label: \"p\" }\nlet q = Point { x: 2, label: \"q\" }\n\

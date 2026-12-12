@@ -22,23 +22,23 @@ fn rejects(source: &str, code: &str) {
 fn priority_queue_is_opaque_noncopy_and_opt_in() {
     accepts(
         "let queue: PriorityQueue<string, i64> = PriorityQueue.empty()\n\
-         let queue = PriorityQueue.enqueue \"task\" 5 queue\n\
-         PriorityQueue.length (ref queue)",
+         let queue = PriorityQueue.push \"task\" 5 queue\n\
+         PriorityQueue.len (ref queue)",
     );
     for source in [
         "let queue: PriorityQueue<i64, i64> = PriorityQueue { items: Vec.empty(), count: 0 }\n0",
-        "let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 2\nqueue.count",
-        "let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 2\nqueue.items.length",
-        "let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 2\nlet other = { queue with count = 0 }\nPriorityQueue.length (ref other)",
-        "let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 2\nmatch queue with | PriorityQueue { items = items, count = count } -> count",
+        "let queue = PriorityQueue.empty() |> PriorityQueue.push 1 2\nqueue.count",
+        "let queue = PriorityQueue.empty() |> PriorityQueue.push 1 2\nqueue.items.length",
+        "let queue = PriorityQueue.empty() |> PriorityQueue.push 1 2\nlet other = { queue with count = 0 }\nPriorityQueue.len (ref other)",
+        "let queue = PriorityQueue.empty() |> PriorityQueue.push 1 2\nmatch queue with | PriorityQueue { items = items, count = count } -> count",
         "let entry = PriorityQueue.Entry { element: 1, priority: 2 }\n0",
     ] {
         rejects(source, "E1022");
     }
     rejects(
-        "let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 2\n\
+        "let queue = PriorityQueue.empty() |> PriorityQueue.push 1 2\n\
          let other = queue\n\
-         PriorityQueue.length (ref queue) + PriorityQueue.length (ref other)",
+         PriorityQueue.len (ref queue) + PriorityQueue.len (ref other)",
         "E1012",
     );
     rejects(
@@ -50,7 +50,7 @@ fn priority_queue_is_opaque_noncopy_and_opt_in() {
     assert!(error.message.contains("reserved"), "{}", error.message);
 
     // Unused opt-in module emits no IR.
-    let baseline = analyze("let mut xs = Vec.of_array [3, 1, 2]\nVec.length (ref xs)").unwrap();
+    let baseline = analyze("let mut xs = Vec.of_array [3, 1, 2]\nVec.len (ref xs)").unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&baseline, llvm::Entry::Library, wasm).unwrap();
         assert!(!ir.contains("PriorityQueue"), "{ir}");
@@ -63,7 +63,7 @@ fn priority_queue_preserves_borrowing_and_store_safety() {
     accepts(
         "let text = \"outer\"\n\
          let queue: PriorityQueue<ref string, i64> = PriorityQueue.empty()\n\
-         let queue = PriorityQueue.enqueue (ref text) 1 queue\n\
+         let queue = PriorityQueue.push (ref text) 1 queue\n\
          match PriorityQueue.peek (ref queue) with\n\
          | Maybe.Some (item, _) -> item.length\n\
          | Maybe.None -> 0",
@@ -71,9 +71,9 @@ fn priority_queue_preserves_borrowing_and_store_safety() {
     // Moving the borrowed owner while the queue still holds its reference is rejected (E1014).
     rejects(
         "let text = \"outer\"\n\
-         let queue = PriorityQueue.empty() |> PriorityQueue.enqueue (ref text) 1\n\
+         let queue = PriorityQueue.empty() |> PriorityQueue.push (ref text) 1\n\
          let moved = text\n\
-         PriorityQueue.length (ref queue) + moved.length",
+         PriorityQueue.len (ref queue) + moved.length",
         "E1014",
     );
     // Storing a borrowed value through `enqueue_mut` into a longer-lived queue is rejected (A31, E1013).
@@ -81,16 +81,16 @@ fn priority_queue_preserves_borrowing_and_store_safety() {
         "let mut queue: PriorityQueue<ref string, i64> = PriorityQueue.empty()\n\
          {\n\
              let local = \"short\";\n\
-             PriorityQueue.enqueue_mut (ref local) 1 (ref mut queue)\n\
+             PriorityQueue.push_mut (ref local) 1 (ref mut queue)\n\
          }\n\
-         PriorityQueue.length (ref queue)",
+         PriorityQueue.len (ref queue)",
         "E1013",
     );
     // `peek` borrows the queue and prevents mutation while alive.
     rejects(
         "let mut queue = PriorityQueue.of_array [(\"a\", 1), (\"b\", 2)]\n\
          let top = PriorityQueue.peek (ref queue)\n\
-         PriorityQueue.enqueue_mut \"c\" 0 (ref mut queue)\n\
+         PriorityQueue.push_mut \"c\" 0 (ref mut queue)\n\
          match top with | Maybe.Some (item, _) -> item.length | Maybe.None -> 0",
         "E1014",
     );
@@ -103,8 +103,8 @@ fn priority_queue_preserves_borrowing_and_store_safety() {
     // Priority must implement Ord.
     rejects(
         "record Unordered { x: i64 }\n\
-         let queue = PriorityQueue.empty() |> PriorityQueue.enqueue 1 (Unordered { x: 1 })\n\
-         PriorityQueue.length (ref queue)",
+         let queue = PriorityQueue.empty() |> PriorityQueue.push 1 (Unordered { x: 1 })\n\
+         PriorityQueue.len (ref queue)",
         "E1005",
     );
 }
@@ -121,7 +121,7 @@ fn drain_priorities queue =
     let mut current = queue
     let mut out: Vec<'p> = Vec.empty()
     while !(PriorityQueue.is_empty (ref current)) do
-        match PriorityQueue.dequeue current with
+        match PriorityQueue.pop current with
         | (rest, Maybe.Some (_, priority)) ->
             current = rest
             out = Vec.push_owned priority out
@@ -132,30 +132,30 @@ private def drain_mut_priorities :: (Ord<'p>, Copy<'e>, Copy<'p>) => ref mut Pri
 fn drain_mut_priorities queue =
     let mut out: Vec<'p> = Vec.empty()
     while !(PriorityQueue.is_empty (ref queue)) do
-        match PriorityQueue.dequeue_mut queue with
+        match PriorityQueue.pop_mut queue with
         | Maybe.Some (_, priority) -> out = Vec.push_owned priority out
         | Maybe.None -> ()
     Vec.to_array out
 
 test "empty and single-element queues" =
     let empty: PriorityQueue<i64, i64> = PriorityQueue.empty()
-    eq (PriorityQueue.length (ref empty)) 0
-    eq (PriorityQueue.capacity (ref empty)) 0
+    eq (PriorityQueue.len (ref empty)) 0
+    eq (PriorityQueue.cap (ref empty)) 0
     eq (PriorityQueue.is_empty (ref empty)) true
     eq (Maybe.is_none (ref (PriorityQueue.peek (ref empty)))) true
-    match PriorityQueue.dequeue empty with
+    match PriorityQueue.pop empty with
     | (still_empty, popped) ->
-        eq (PriorityQueue.length (ref still_empty)) 0
+        eq (PriorityQueue.len (ref still_empty)) 0
         eq (Maybe.is_none (ref popped)) true
-    let one = PriorityQueue.empty() |> PriorityQueue.enqueue 42 7
-    eq (PriorityQueue.length (ref one)) 1
+    let one = PriorityQueue.empty() |> PriorityQueue.push 42 7
+    eq (PriorityQueue.len (ref one)) 1
     eq (PriorityQueue.is_empty (ref one)) false
     match PriorityQueue.peek (ref one) with
     | Maybe.Some (element, priority) ->
         eq (deref element) 42
         eq (deref priority) 7
     | Maybe.None -> assert false
-    match PriorityQueue.dequeue one with
+    match PriorityQueue.pop one with
     | (rest, Maybe.Some (element, priority)) ->
         eq element 42
         eq priority 7
@@ -171,53 +171,53 @@ test "four-ary boundaries duplicates ascending descending and Floyd of_array" =
         let expected = Array.sort (ref descending)
         let mut q1: PriorityQueue<i64, i64> = PriorityQueue.empty()
         for i in 0 ..< n do
-            q1 = PriorityQueue.enqueue i (n - i) q1
+            q1 = PriorityQueue.push i (n - i) q1
         eq (drain_priorities q1) expected
 
         // Floyd O(n) of_array + dequeue_mut.
         let mut q2 = PriorityQueue.of_array pairs
-        eq (PriorityQueue.length (ref q2)) n
+        eq (PriorityQueue.len (ref q2)) n
         eq (drain_mut_priorities (ref mut q2)) expected
 
         // Duplicates: priorities with many ties.
         let mut q3: PriorityQueue<i64, i64> = PriorityQueue.empty()
         let dup_expected = new [i64](n, \i -> (i * 7 + 3) % 5)
         for i in 0 ..< n do
-            PriorityQueue.enqueue_mut i ((i * 7 + 3) % 5) (ref mut q3)
+            PriorityQueue.push_mut i ((i * 7 + 3) % 5) (ref mut q3)
         eq (drain_mut_priorities (ref mut q3)) (Array.sort (ref dup_expected))
 
 test "of_seq builds valid heap" =
     let input = [(1, 50), (2, 10), (3, 40), (4, 20), (5, 30), (6, 10)]
     let queue = PriorityQueue.of_seq (Array.to_seq (ref input))
-    eq (PriorityQueue.length (ref queue)) 6
+    eq (PriorityQueue.len (ref queue)) 6
     eq (drain_priorities queue) [10, 10, 20, 30, 40, 50]
 
 test "dequeue_enqueue and enqueue_dequeue boundary cases" =
     // Empty queue: dequeue_enqueue enqueues and returns None.
     let e0: PriorityQueue<string, i64> = PriorityQueue.empty()
-    match PriorityQueue.dequeue_enqueue "only" 10 e0 with
+    match PriorityQueue.pop_push "only" 10 e0 with
     | (q1, popped) ->
         eq (Maybe.is_none (ref popped)) true
-        eq (PriorityQueue.length (ref q1)) 1
+        eq (PriorityQueue.len (ref q1)) 1
         // Single-element dequeue_enqueue replaces the sole node.
-        match PriorityQueue.dequeue_enqueue "next" 20 q1 with
+        match PriorityQueue.pop_push "next" 20 q1 with
         | (q2, Maybe.Some (old_el, old_p)) ->
             eq old_el "only"
             eq old_p 10
-            eq (PriorityQueue.length (ref q2)) 1
+            eq (PriorityQueue.len (ref q2)) 1
             // Multi-element: new priority smaller than children stays at root; larger sinks to leaf.
-            let q3 = q2 |> PriorityQueue.enqueue "b" 30 |> PriorityQueue.enqueue "c" 40 |> PriorityQueue.enqueue "d" 50 |> PriorityQueue.enqueue "e" 60 |> PriorityQueue.enqueue "f" 70
-            let cap_before = PriorityQueue.capacity (ref q3)
-            match PriorityQueue.dequeue_enqueue "tiny" 5 q3 with
+            let q3 = q2 |> PriorityQueue.push "b" 30 |> PriorityQueue.push "c" 40 |> PriorityQueue.push "d" 50 |> PriorityQueue.push "e" 60 |> PriorityQueue.push "f" 70
+            let cap_before = PriorityQueue.cap (ref q3)
+            match PriorityQueue.pop_push "tiny" 5 q3 with
             | (q4, Maybe.Some (p1, k1)) ->
                 eq p1 "next"
                 eq k1 20
-                eq (PriorityQueue.capacity (ref q4)) cap_before
-                match PriorityQueue.dequeue_enqueue "huge" 999 q4 with
+                eq (PriorityQueue.cap (ref q4)) cap_before
+                match PriorityQueue.pop_push "huge" 999 q4 with
                 | (q5, Maybe.Some (p2, k2)) ->
                     eq p2 "tiny"
                     eq k2 5
-                    eq (PriorityQueue.capacity (ref q5)) cap_before
+                    eq (PriorityQueue.cap (ref q5)) cap_before
                     eq (drain_priorities q5) [30, 40, 50, 60, 70, 999]
                 | _ -> assert false
             | _ -> assert false
@@ -225,7 +225,7 @@ test "dequeue_enqueue and enqueue_dequeue boundary cases" =
 
     // Empty queue: enqueue_dequeue returns incoming immediately without modifying queue.
     let e1: PriorityQueue<string, i64> = PriorityQueue.empty()
-    match PriorityQueue.enqueue_dequeue "fast" 1 e1 with
+    match PriorityQueue.push_pop "fast" 1 e1 with
     | (still_empty, (el, pr)) ->
         eq el "fast"
         eq pr 1
@@ -233,15 +233,15 @@ test "dequeue_enqueue and enqueue_dequeue boundary cases" =
 
     // Non-empty enqueue_dequeue: incoming <= top takes fast path; incoming > top replaces root.
     let q = PriorityQueue.of_array [("a", 10), ("b", 20), ("c", 30), ("d", 40), ("e", 50)]
-    match PriorityQueue.enqueue_dequeue "smaller" 5 q with
+    match PriorityQueue.push_pop "smaller" 5 q with
     | (q1, (el1, p1)) ->
         eq el1 "smaller"
         eq p1 5
-        match PriorityQueue.enqueue_dequeue "equal" 10 q1 with
+        match PriorityQueue.push_pop "equal" 10 q1 with
         | (q2, (el2, p2)) ->
             eq el2 "equal"
             eq p2 10
-            match PriorityQueue.enqueue_dequeue "larger" 35 q2 with
+            match PriorityQueue.push_pop "larger" 35 q2 with
             | (q3, (el3, p3)) ->
                 eq el3 "a"
                 eq p3 10
@@ -249,25 +249,25 @@ test "dequeue_enqueue and enqueue_dequeue boundary cases" =
 
 test "in-place dequeue_enqueue_mut and Top-K streaming with enqueue_dequeue_mut" =
     let mut empty: PriorityQueue<i64, i64> = PriorityQueue.empty()
-    eq (Maybe.is_none (ref (PriorityQueue.dequeue_enqueue_mut 1 10 (ref mut empty)))) true
-    eq (PriorityQueue.length (ref empty)) 1
-    match PriorityQueue.dequeue_enqueue_mut 2 20 (ref mut empty) with
+    eq (Maybe.is_none (ref (PriorityQueue.pop_push_mut 1 10 (ref mut empty)))) true
+    eq (PriorityQueue.len (ref empty)) 1
+    match PriorityQueue.pop_push_mut 2 20 (ref mut empty) with
     | Maybe.Some (el, p) ->
         eq el 1
         eq p 10
     | Maybe.None -> assert false
 
     // Top-5 largest out of 100 values via min-heap of size 5.
-    let mut top5: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 5
+    let mut top5: PriorityQueue<i64, i64> = PriorityQueue.with_cap 5
     for i in 0 ..< 100 do
         let value = (i * 37 + 13) % 100
-        if PriorityQueue.length (ref top5) < 5 then
-            PriorityQueue.enqueue_mut value value (ref mut top5)
+        if PriorityQueue.len (ref top5) < 5 then
+            PriorityQueue.push_mut value value (ref mut top5)
         else
-            let _discarded = PriorityQueue.enqueue_dequeue_mut value value (ref mut top5)
+            let _discarded = PriorityQueue.push_pop_mut value value (ref mut top5)
             ()
-    eq (PriorityQueue.length (ref top5)) 5
-    eq (PriorityQueue.capacity (ref top5)) 5
+    eq (PriorityQueue.len (ref top5)) 5
+    eq (PriorityQueue.cap (ref top5)) 5
     eq (drain_mut_priorities (ref mut top5)) [95, 96, 97, 98, 99]
 
 test "NaN and signed-zero f64 priorities maintain total order without looping" =
@@ -296,39 +296,39 @@ test "NaN and signed-zero f64 priorities maintain total order without looping" =
 
     // enqueue_dequeue with NaN against normal priority and normal against NaN.
     let qf = PriorityQueue.of_array [(1, 1.0), (2, 2.0)]
-    match PriorityQueue.enqueue_dequeue 3 nan qf with
+    match PriorityQueue.push_pop 3 nan qf with
     | (qf1, (el, pr)) ->
         eq el 3
         eq (is_nan pr) true
-        let qf2 = PriorityQueue.enqueue 4 nan qf1
-        match PriorityQueue.enqueue_dequeue 5 0.5 qf2 with
+        let qf2 = PriorityQueue.push 4 nan qf1
+        match PriorityQueue.push_pop 5 0.5 qf2 with
         | (qf3, (el2, pr2)) ->
             eq el2 4
             eq (is_nan pr2) true
             eq (drain_priorities qf3) [0.5, 1.0, 2.0]
 
 test "capacity clear ensure_capacity trim_excess and iter" =
-    let mut q: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 16
-    for i in 0 ..< 10 do PriorityQueue.enqueue_mut i (10 - i) (ref mut q)
+    let mut q: PriorityQueue<i64, i64> = PriorityQueue.with_cap 16
+    for i in 0 ..< 10 do PriorityQueue.push_mut i (10 - i) (ref mut q)
     let mut sum = 0
     for (_e, p) in PriorityQueue.iter (ref q) do sum = sum + deref p
     eq sum 55
     // Owned clear keeps capacity for zero-reallocation reuse.
     q = PriorityQueue.clear q
-    eq (PriorityQueue.length (ref q)) 0
-    eq (PriorityQueue.capacity (ref q) >= 16) true
-    for i in 0 ..< 16 do PriorityQueue.enqueue_mut i (16 - i) (ref mut q)
-    eq (PriorityQueue.capacity (ref q)) 16
+    eq (PriorityQueue.len (ref q)) 0
+    eq (PriorityQueue.cap (ref q) >= 16) true
+    for i in 0 ..< 16 do PriorityQueue.push_mut i (16 - i) (ref mut q)
+    eq (PriorityQueue.cap (ref q)) 16
     // ensure_capacity_mut grows when needed and keeps existing elements.
-    PriorityQueue.ensure_capacity_mut 40 (ref mut q)
-    eq (PriorityQueue.capacity (ref q) >= 40) true
-    eq (PriorityQueue.length (ref q)) 16
+    PriorityQueue.grow_mut 40 (ref mut q)
+    eq (PriorityQueue.cap (ref q) >= 40) true
+    eq (PriorityQueue.len (ref q)) 16
     // trim_excess shrinks when below 90% occupancy.
-    q = PriorityQueue.trim_excess q
-    eq (PriorityQueue.capacity (ref q)) 16
+    q = PriorityQueue.shrink q
+    eq (PriorityQueue.cap (ref q)) 16
     // ensure_capacity owned.
-    q = PriorityQueue.ensure_capacity 64 q
-    eq (PriorityQueue.capacity (ref q) >= 64) true
+    q = PriorityQueue.grow 64 q
+    eq (PriorityQueue.cap (ref q) >= 64) true
     eq (drain_priorities q) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
 record Tracked { id: i64, drops: Arc<Atomic<i64>> }
@@ -344,14 +344,14 @@ fn tracked id counter = Tracked { id: id, drops: Arc.share counter }
 private def drop_scenario_operations :: ref Arc<Atomic<i64>> -> unit
 fn drop_scenario_operations counter =
     let mut q: PriorityQueue<Tracked, string> = PriorityQueue.empty()
-    PriorityQueue.enqueue_mut (tracked 1 counter) "delta" (ref mut q)
-    PriorityQueue.enqueue_mut (tracked 2 counter) "alpha" (ref mut q)
-    PriorityQueue.enqueue_mut (tracked 3 counter) "gamma" (ref mut q)
-    PriorityQueue.enqueue_mut (tracked 4 counter) "beta" (ref mut q)
-    PriorityQueue.enqueue_mut (tracked 5 counter) "epsilon" (ref mut q)
+    PriorityQueue.push_mut (tracked 1 counter) "delta" (ref mut q)
+    PriorityQueue.push_mut (tracked 2 counter) "alpha" (ref mut q)
+    PriorityQueue.push_mut (tracked 3 counter) "gamma" (ref mut q)
+    PriorityQueue.push_mut (tracked 4 counter) "beta" (ref mut q)
+    PriorityQueue.push_mut (tracked 5 counter) "epsilon" (ref mut q)
     eq (Atomic.load (Arc.get counter)) 0
 
-    q = match PriorityQueue.dequeue q with
+    q = match PriorityQueue.pop q with
     | (q1, Maybe.Some (t, p)) ->
         eq t.id 2
         eq p "alpha"
@@ -359,7 +359,7 @@ fn drop_scenario_operations counter =
     | _ -> unreachable ()
     eq (Atomic.load (Arc.get counter)) 1
 
-    q = match PriorityQueue.dequeue_enqueue (tracked 6 counter) "zeta" q with
+    q = match PriorityQueue.pop_push (tracked 6 counter) "zeta" q with
     | (q2, Maybe.Some (t, p)) ->
         eq t.id 4
         eq p "beta"
@@ -367,14 +367,14 @@ fn drop_scenario_operations counter =
     | _ -> unreachable ()
     eq (Atomic.load (Arc.get counter)) 2
 
-    q = match PriorityQueue.enqueue_dequeue (tracked 7 counter) "aaa" q with
+    q = match PriorityQueue.push_pop (tracked 7 counter) "aaa" q with
     | (q3, (t, p)) ->
         eq t.id 7
         eq p "aaa"
         q3
     eq (Atomic.load (Arc.get counter)) 3
 
-    q = match PriorityQueue.enqueue_dequeue (tracked 8 counter) "zzz" q with
+    q = match PriorityQueue.push_pop (tracked 8 counter) "zzz" q with
     | (q4, (t, p)) ->
         eq t.id 1
         eq p "delta"
@@ -383,14 +383,14 @@ fn drop_scenario_operations counter =
 
 private def drop_scenario_clear_mut :: ref Arc<Atomic<i64>> -> unit
 fn drop_scenario_clear_mut counter =
-    let mut q: PriorityQueue<Tracked, i64> = PriorityQueue.with_capacity 8
+    let mut q: PriorityQueue<Tracked, i64> = PriorityQueue.with_cap 8
     for i in 0 ..< 6 do
-        PriorityQueue.enqueue_mut (tracked i counter) (6 - i) (ref mut q)
+        PriorityQueue.push_mut (tracked i counter) (6 - i) (ref mut q)
     eq (Atomic.load (Arc.get counter)) 0
     PriorityQueue.clear_mut (ref mut q)
-    eq (PriorityQueue.length (ref q)) 0
+    eq (PriorityQueue.len (ref q)) 0
     eq (Atomic.load (Arc.get counter)) 6
-    PriorityQueue.enqueue_mut (tracked 99 counter) 1 (ref mut q)
+    PriorityQueue.push_mut (tracked 99 counter) 1 (ref mut q)
     eq (Atomic.load (Arc.get counter)) 6
 
 private def drop_scenario_of_array_clear :: ref Arc<Atomic<i64>> -> unit
@@ -404,7 +404,7 @@ fn drop_scenario_of_array_clear counter =
     eq (Atomic.load (Arc.get counter)) 0
     q = PriorityQueue.clear q
     eq (Atomic.load (Arc.get counter)) 3
-    eq (PriorityQueue.capacity (ref q) >= 3) true
+    eq (PriorityQueue.cap (ref q) >= 3) true
 
 test "non-Copy and Drop elements are dropped exactly once without leaks or double drops" =
     let counter1 = Arc.new (Atomic.create 0)
@@ -424,7 +424,7 @@ test "property test matches Array.sort on random inputs" =
         let expected = Array.sort (ref values)
         let mut q1: PriorityQueue<i64, i64> = PriorityQueue.empty()
         for i in 0 ..< values.length do
-            PriorityQueue.enqueue_mut i values[i] (ref mut q1)
+            PriorityQueue.push_mut i values[i] (ref mut q1)
         let out1 = drain_mut_priorities (ref mut q1)
         let pairs = new [(i64 * i64)](values.length, \i -> (i, values[i]))
         let q2 = PriorityQueue.of_array pairs
@@ -434,29 +434,29 @@ test "property test matches Array.sort on random inputs" =
 
 const TRAPS: &str = r#"
 test "with_capacity rejects negative" =
-    let _q: PriorityQueue<i64, i64> = PriorityQueue.with_capacity (-1)
+    let _q: PriorityQueue<i64, i64> = PriorityQueue.with_cap (-1)
     ()
 
 test "ensure_capacity rejects negative" =
     let q: PriorityQueue<i64, i64> = PriorityQueue.empty()
-    let _q2 = PriorityQueue.ensure_capacity (-1) q
+    let _q2 = PriorityQueue.grow (-1) q
     ()
 
 test "ensure_capacity_mut rejects negative" =
     let mut q: PriorityQueue<i64, i64> = PriorityQueue.empty()
-    PriorityQueue.ensure_capacity_mut (-1) (ref mut q)
+    PriorityQueue.grow_mut (-1) (ref mut q)
 "#;
 
 const REUSE_ALLOCS: &str = r#"
 test "clear and dequeue_mut reuse backing capacity with zero allocations" =
-    let mut q: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 32
+    let mut q: PriorityQueue<i64, i64> = PriorityQueue.with_cap 32
     let before = Alloc.snapshot ()
     for round in 0 ..< 5 do
         for i in 0 ..< 32 do
-            PriorityQueue.enqueue_mut i ((i * 17 + round) % 32) (ref mut q)
+            PriorityQueue.push_mut i ((i * 17 + round) % 32) (ref mut q)
         let mut prev = -1
         while !(PriorityQueue.is_empty (ref q)) do
-            match PriorityQueue.dequeue_mut (ref mut q) with
+            match PriorityQueue.pop_mut (ref mut q) with
             | Maybe.Some (_, p) ->
                 assert (p >= prev)
                 prev = p

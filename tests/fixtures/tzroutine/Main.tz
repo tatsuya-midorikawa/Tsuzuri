@@ -71,7 +71,7 @@ fn moves_owned =
     let items = [1, 2, 3, 4]
     tzroutine {
         let _text = Atomic.fetch_add (Arc.get (ref mine)) (String.len (ref text))
-        let _items = Atomic.fetch_add (Arc.get (ref mine)) (Array.length (ref items))
+        let _items = Atomic.fetch_add (Arc.get (ref mine)) (Array.len (ref items))
     }
     wait_for (ref lengths) 13i64
     Atomic.load (Arc.get (ref lengths))

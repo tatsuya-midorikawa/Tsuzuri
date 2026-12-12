@@ -297,4 +297,4 @@ fn frozen_inline_mutation count =
     st.offset = 2
     Array.write 0 99 (ref mut st.table)
     let b = scan_push (ref st) (ref mut out) count
-    a + b + Vec.length (ref out)
+    a + b + Vec.len (ref out)

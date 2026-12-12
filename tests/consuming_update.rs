@@ -111,7 +111,7 @@ fn run_scope log seed =
         moved_res: make_res 11 "m" log,
         overwritten_res: make_res 22 "o" log,
         kept_res: make_res 33 "k" log,
-        stack: Vec.with_capacity 4,
+        stack: Vec.with_cap 4,
         offset: seed + 5
     }
     let extracted_res = s0.moved_res
@@ -133,7 +133,7 @@ fn run_scope log seed =
         Vec.push (iter + 1) (ref mut cur_stack)
         s1 = { s1 with stack = cur_stack, offset = s1.offset + 1 }
         iter = iter + 1
-    let sum = s1.offset + Vec.length (ref s1.stack) + extracted_res.text.length
+    let sum = s1.offset + Vec.len (ref s1.stack) + extracted_res.text.length
     if before_update_log == 0 && after_update_log == 22 then sum else -1
 
 export def verify_partial_move_update :: i64 -> i64

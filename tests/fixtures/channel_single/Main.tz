@@ -64,7 +64,7 @@ fn length_capacity =
     let other = Channel.share values
     Channel.send values 1
     Channel.send other 2
-    Channel.length values * 100 + Channel.capacity other * 10 + Channel.length other
+    Channel.len values * 100 + Channel.cap other * 10 + Channel.len other
 
 // `for` over a buffered channel of unit that was closed.
 export def unit_signals :: i64
@@ -85,12 +85,12 @@ fn dropped_items =
     let other = Channel.share texts
     Channel.send texts "left"
     Channel.send other "behind"
-    Channel.length texts
+    Channel.len texts
 
 export def make_negative :: i64
 fn make_negative =
     let values: Channel<i64> = Channel.make (-1)
-    Channel.capacity values
+    Channel.cap values
 
 export def send_closed :: i64
 fn send_closed =
@@ -131,7 +131,7 @@ fn direction_ops =
         | Result.Ok _ -> 1
         | Result.Error _ -> 0
     let other = SendOnly.share out
-    let sizes = SendOnly.length other * 10 + ReceiveOnly.capacity input
+    let sizes = SendOnly.len other * 10 + ReceiveOnly.cap input
     SendOnly.close other
     let mut length = 0i64
     for text in input do

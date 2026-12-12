@@ -257,7 +257,7 @@ fn fixed_array_init_takes_the_length_from_the_expected_type() {
 #[test]
 fn fixed_arrays_slice_into_shared_borrows() {
     let ir = accepts(
-        "def sum :: ref [i64] -> i64\nfn sum xs =\n    let mut total = 0i64\n    for x in xs do total = total + x\n    total\ndef f :: [i64; 5] -> ref [i64; 5] -> i64\nfn f v r = sum v + sum (ref v[1..3]) + sum r + Array.length v\ndef load :: [f32; 4] -> f32\nfn load v =\n    let lanes: f32x4 = Simd.load v 0\n    Simd.extract lanes 3",
+        "def sum :: ref [i64] -> i64\nfn sum xs =\n    let mut total = 0i64\n    for x in xs do total = total + x\n    total\ndef f :: [i64; 5] -> ref [i64; 5] -> i64\nfn f v r = sum v + sum (ref v[1..3]) + sum r + Array.len v\ndef load :: [f32; 4] -> f32\nfn load v =\n    let lanes: f32x4 = Simd.load v 0\n    Simd.extract lanes 3",
     );
     assert!(
         function(&ir, "f").contains("insertvalue %tz.array zeroinitializer, ptr"),
@@ -465,7 +465,7 @@ fn run_guards log =
 test "fixed-array exclusive slices execute with zero allocations and exact drops" =
     let before = Alloc.snapshot ()
     let mut counts: [i64; 6] = [50, 10, 40, 20, 60, 30]
-    Array.sort_in_place (ref mut counts[1..<5])
+    Array.sort_mut (ref mut counts[1..<5])
     match Array.split_at_mut 3 (ref mut counts) with
     | (left, right) ->
         Array.swap_in 0 2 left

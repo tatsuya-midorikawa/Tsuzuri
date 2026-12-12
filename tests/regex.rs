@@ -77,7 +77,7 @@ fn probe seed =
         let found_b = (if Maybe.is_some (ref first_b) then 1 else 0) + (if Maybe.is_some (ref later_b) then 1 else 0)
         let spanned = (if Maybe.is_some (ref spans) then 1 else 0) + (if Maybe.is_some (ref spans8) then 1 else 0) + (if Maybe.is_some (ref spans_b) then 1 else 0)
         let named = if Maybe.is_some (ref ranges) then 1 else 0
-        let lengths = all.length + all8.length + all_b.length + Vec.length (ref buf16) + Vec.length (ref buf8) + Vec.length (ref bufb) + replaced.length + replaced8.length + pieces.length + pieces8.length
+        let lengths = all.length + all8.length + all_b.length + Vec.len (ref buf16) + Vec.len (ref buf8) + Vec.len (ref bufb) + replaced.length + replaced8.length + pieces.length + pieces8.length
         groups + flags + found + found8 + found_b + spanned + named + lengths + steps + escaped.length + version.length + folding.length
 "#;
 
@@ -400,9 +400,9 @@ test "bytes API, utf8 API, and find_all_*_into agree and reuse buffer with zero 
         "\\p{Lu}+",
         "😀|😁"
     ]
-    let mut buf_b: Vec<(i64 * i64)> = Vec.with_capacity 64
-    let mut buf_u8: Vec<(i64 * i64)> = Vec.with_capacity 64
-    let mut buf_u16: Vec<(i64 * i64)> = Vec.with_capacity 64
+    let mut buf_b: Vec<(i64 * i64)> = Vec.with_cap 64
+    let mut buf_u8: Vec<(i64 * i64)> = Vec.with_cap 64
+    let mut buf_u16: Vec<(i64 * i64)> = Vec.with_cap 64
     for pat in patterns do
         let re = Result.get (Regex.compile (ref pat))
         for text8 in samples do
@@ -435,7 +435,7 @@ test "bytes API, utf8 API, and find_all_*_into agree and reuse buffer with zero 
     let re_dfa = Result.get (Regex.compile (ref "a[^a]{0,30}b"))
     let hot = u8"walking bringing a12345b 吾輩は猫である"
     let hot_b = Utf8String.as_bytes (ref hot)
-    let mut reuse: Vec<(i64 * i64)> = Vec.with_capacity 32
+    let mut reuse: Vec<(i64 * i64)> = Vec.with_cap 32
     let snap = Alloc.snapshot ()
     reuse = Vec.clear reuse
     Regex.find_all_bytes_into (ref re_lit) hot_b (ref mut reuse)
@@ -510,7 +510,7 @@ test "pathological DFA state-cap fallback [01]*1[01]{12} stays exact and linear"
     // exercising seamless fallback to the linear-time PikeVM on both UTF-8 and UTF-16.
     let re = Result.get (Regex.compile (ref "[01]*1[01]{12}"))
     // Build a de Bruijn-like mixed 0/1 string that forces >2048 distinct 13-bit suffixes before matching.
-    let mut bits_v: Vec<ubyte> = Vec.with_capacity 4096
+    let mut bits_v: Vec<ubyte> = Vec.with_cap 4096
     let mut state: i64 = 1
     for _ in 0 ..< 3000 do
         state = (state * 1103515245 + 12345) % 2147483648
@@ -518,7 +518,7 @@ test "pathological DFA state-cap fallback [01]*1[01]{12} stays exact and linear"
         Vec.push_mut ch (ref mut bits_v)
     // Append a guaranteed non-matching separator then a known match at the end.
     Vec.push_mut 120ubyte (ref mut bits_v)
-    let tail_start = Vec.length (ref bits_v)
+    let tail_start = Vec.len (ref bits_v)
     Vec.push_mut 49ubyte (ref mut bits_v)
     for _ in 0 ..< 12 do Vec.push_mut 48ubyte (ref mut bits_v)
     let hay = Vec.to_array bits_v

@@ -5,9 +5,9 @@ fn answer input =
     let point = Point { x: input + 2, label: "point" }
     let values = [point.x]
     let chain = [|input|]
-    let capacity: Vec<i64> = Vec.with_capacity 2
+    let capacity: Vec<i64> = Vec.with_cap 2
     let pair = (input + 2, true)
-    assert (chain.length == 1 && Vec.length (ref capacity) == 0)
+    assert (chain.length == 1 && Vec.len (ref capacity) == 0)
     assert (values[0] == point.x)
     let captured = \offset -> point.x + offset
     let expected = match pair with | (value, flag) -> if flag then value else 0

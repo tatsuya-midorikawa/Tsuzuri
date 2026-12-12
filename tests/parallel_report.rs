@@ -269,7 +269,7 @@ fn the_suggested_edits_compile_and_leave_no_suggestions() {
 #[test]
 fn borrowed_heap_elements_are_suggested_as_map_ref() {
     let source = "def lengths :: ref [[i64]] -> [i64]\n\
-                  fn lengths rows = Array.map Array.length rows\n\
+                  fn lengths rows = Array.map Array.len rows\n\
                   def sizes :: ref [string] -> [i64]\n\
                   fn sizes texts = Array.map String.len texts\n\
                   def copies :: ref [[i64]] -> [[i64]]\n\

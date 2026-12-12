@@ -138,8 +138,8 @@ def matmul :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>
         let n = plan.right.cols
         let mut out = new [f64](m * n, \_ -> 0.0)
         if m > 0 && n > 0 && k > 0 then
-            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
-            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
             cblas_dgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 (ref mut out) (n as i32)
@@ -163,8 +163,8 @@ def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<
         let n = plan.right.cols
         let mut out = new [f32](m * n, \_ -> 0.0f32)
         if m > 0 && n > 0 && k > 0 then
-            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
-            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
             cblas_sgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0f32 a plan.left.lead b plan.right.lead 0.0f32 (ref mut out) (n as i32)
@@ -194,8 +194,8 @@ def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f
         let one = Complex { re: 1.0, im: 0.0 }
         let mut out = new [Complex<f64>](m * n, \_ -> Complex { re: 0.0, im: 0.0 })
         if m > 0 && n > 0 && k > 0 then
-            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
-            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
             cblas_zgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
@@ -222,8 +222,8 @@ def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Compl
         let one = Complex { re: 1.0f32, im: 0.0f32 }
         let mut out = new [Complex<f32>](m * n, \_ -> Complex { re: 0.0f32, im: 0.0f32 })
         if m > 0 && n > 0 && k > 0 then
-            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
-            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
             let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
             let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
             cblas_cgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)

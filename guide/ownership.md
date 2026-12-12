@@ -17,7 +17,7 @@ No GC: an owned value has one owner, a binding, and is freed when it leaves scop
 ## Borrows
 - `ref x` reads; many may coexist. `ref mut x` writes, needs `let mut x` (else E1014), and excludes every other use of `x` until its last use (E1014). `deref r` reads, `deref r = v` writes.
 - Calls borrow for you: `f x` for a `ref T` parameter, or with `let mut x` for `ref mut T`.
-- Slices: `ref xs[a..b]` includes `b` (`..<`/`<..`/`<..<` open ends; `xs[^0]` is last) and is `ref [T]`. `ref mut xs[a..b]` (needs `let mut xs`) is `ref mut [T..]`, edited by `Array.write i v`, `Array.swap_in i j`, `Array.sort_in_place`, `Array.split_at_mut k`.
+- Slices: `ref xs[a..b]` includes `b` (`..<`/`<..`/`<..<` open ends; `xs[^0]` is last) and is `ref [T]`. `ref mut xs[a..b]` (needs `let mut xs`) is `ref mut [T..]`, edited by `Array.write i v`, `Array.swap_in i j`, `Array.sort_mut`, `Array.split_at_mut k`.
 - The subject is lent last: `Array.write 0 (xs[1] * 10) xs` works, `xs |> Array.write 0 (xs[1] * 10)` is E1014. So are moving or reassigning a borrowed owner and writing through `ref T`. A lambda cannot capture `ref mut` (E1005).
 - Non-Copy elements: `Array.mapr (\s -> s.length) names` and `Array.foldr` pass references.
 ```tsuzuri run=9%2030%2047
@@ -28,7 +28,7 @@ def main :: unit -> i32 = \() ->
     let mut xs = [5, 3, 9, 1]
     let mut n = total (ref xs[0..<2])
     bump n
-    Array.sort_in_place (ref mut xs[0..])
+    Array.sort_mut (ref mut xs[0..])
     Array.write 0 (xs[1] * 10) xs
     do! IO.writeln $"{n} {xs[0]} {total xs}"
     0
@@ -59,4 +59,4 @@ def main :: unit -> i32 = \() ->
 
 ## Performance
 - `tsuzuri check . --warn implicit-copy` flags implicit array and list copies (W1006): borrow, or copy with `Array.copy (ref xs)`.
-- Rebinding reuses the buffer when the old value is not read again: `xs = Array.update_at i v xs`, `v = Vec.push_owned x v`. `Vec.with_capacity n` preallocates.
+- Rebinding reuses the buffer when the old value is not read again: `xs = Array.update_at i v xs`, `v = Vec.push_owned x v`. `Vec.with_cap n` preallocates.

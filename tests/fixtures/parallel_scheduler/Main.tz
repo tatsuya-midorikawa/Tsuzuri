@@ -44,7 +44,7 @@ fn parallel_copy_functions =
 export def parallel_callback_snapshots :: own i64 -> i64
 fn parallel_callback_snapshots count =
     let seed = Vec.push_owned 7 Vec.empty()
-    let callback = \index -> { let values = Vec.push_owned index seed; Vec.length (ref values) }
+    let callback = \index -> { let values = Vec.push_owned index seed; Vec.len (ref values) }
     let values = Parallel.init count callback
     Array.sum (ref values)
 
@@ -187,7 +187,7 @@ fn chunk_captured count size =
 export def chunk_strings :: own i64 -> i64
 fn chunk_strings count =
     let mut words = new [string](count, \index -> to_string (count - index))
-    Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_in_place chunk) (ref mut words)
+    Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_mut chunk) (ref mut words)
     let mut sum = 0i64
     for word in words do sum = sum * 31 + word.length
     sum

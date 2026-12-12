@@ -84,7 +84,7 @@ fn keyed_map count =
         map = HashMap.insert (keyed (if step % 2 == 0 then 1 else 0) (step % 13) (step % 7)) step map
         step = step + 1
     let probe = keyed 1 4 4
-    HashMap.length (ref map) * 1000 + (if HashMap.contains_key probe (ref map) then deref (HashMap.at probe (ref map)) else -1)
+    HashMap.len (ref map) * 1000 + (if HashMap.has probe (ref map) then deref (HashMap.at probe (ref map)) else -1)
 
 def spread_of :: own i64 -> Spread
 fn spread_of i = Spread { a: (i % 7) as i8, b: i * 1000 + 17, c: (i % 5) as i8, d: (i * 3) as i32, e: i % 3 == 0 }
@@ -144,7 +144,7 @@ fn replaced n =
 export def ledger_array :: own i64 -> i64
 fn ledger_array count =
     let all = new [Ledger](count, \i -> ledger_of i)
-    Array.foldr (\total l -> total + ledger_sum l) 0 (ref all) + Array.length (ref all)
+    Array.foldr (\total l -> total + ledger_sum l) 0 (ref all) + Array.len (ref all)
 
 record Rows { open: bool, entries: [i64], level: i8 }
 

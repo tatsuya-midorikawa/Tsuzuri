@@ -3,7 +3,7 @@
 // argument. The host counts its probe objects between init and dealloc (`tzobjc_live`), so the expected
 // output of every case comes from the host, not from this compiler. The autorelease pools of the cases
 // are pushed and popped through `extern` declarations, which share their symbols with the calls that the
-// compiler writes for the pool of `@main` (M10); tests/objc/pools uses `ObjC.with_autorelease_pool`.
+// compiler writes for the pool of `@main` (M10); tests/objc/pools uses `ObjC.pool`.
 
 @trusted
 extern class NSObject : ObjC.Object
@@ -170,7 +170,7 @@ def hold_many :: unit -> i64 = \() ->
     let probes = [make (), new_probe (), make ()]
     let vector = Vec.add (make ()) (Vec.add (new_probe ()) (Vec.empty()))
     let moved = holder
-    live () + 0 * (tag (ref moved.probe) + tag (ref probes[1]) + Vec.length (ref vector))
+    live () + 0 * (tag (ref moved.probe) + tag (ref probes[1]) + Vec.len (ref vector))
 
 def moves :: unit -> string = \() ->
     let pool = pool_push ()

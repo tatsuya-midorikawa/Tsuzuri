@@ -233,43 +233,43 @@ mod tests {
     /// The inputs of tests/copy_cost.rs, all 19 of them.
     const SOURCES: [&str; 19] = [
         // tests/copy_cost.rs `REUSED`.
-        "let a = [1, 2, 3]\nlet b = a\nArray.length (ref a) + Array.length (ref b)",
+        "let a = [1, 2, 3]\nlet b = a\nArray.len (ref a) + Array.len (ref b)",
         // tests/copy_cost.rs `MOVED`.
-        "let a = [1, 2, 3]\nlet b = a\nArray.length (ref b)",
+        "let a = [1, 2, 3]\nlet b = a\nArray.len (ref b)",
         // tests/copy_cost.rs `MOVED_TWICE`.
-        "let a = [1, 2, 3]\nlet b = a\nlet c = b\nArray.length (ref c)",
+        "let a = [1, 2, 3]\nlet b = a\nlet c = b\nArray.len (ref c)",
         // tests/copy_cost.rs `SCALAR`.
         "let n = 5\nlet m = n\nn + m",
         // tests/copy_cost.rs `SCALAR_RECORD`.
         "record Point { value: i64 }\nlet p = Point { value: 1 }\nlet q = p\np.value + q.value",
         // tests/copy_cost.rs `FIELD`.
-        "record Bag { items: [i64] }\nlet bag = Bag { items: [1, 2] }\nlet xs = bag.items\nlet ys = bag.items\nArray.length (ref xs) + Array.length (ref ys)",
+        "record Bag { items: [i64] }\nlet bag = Bag { items: [1, 2] }\nlet xs = bag.items\nlet ys = bag.items\nArray.len (ref xs) + Array.len (ref ys)",
         // tests/copy_cost.rs `LIST_REUSED`.
-        "let a = [|1, 2, 3|]\nlet b = a\nList.length (ref a) + List.length (ref b)",
+        "let a = [|1, 2, 3|]\nlet b = a\nList.len (ref a) + List.len (ref b)",
         // tests/copy_cost.rs `ARGUMENT_KEPT`.
-        "def total :: [i64] -> i64\nfn total values = Array.length (ref values)\nlet a = [1, 2]\ntotal a + Array.length (ref a)",
+        "def total :: [i64] -> i64\nfn total values = Array.len (ref values)\nlet a = [1, 2]\ntotal a + Array.len (ref a)",
         // tests/copy_cost.rs `ARGUMENT_MOVED`.
-        "def total :: [i64] -> i64\nfn total values = Array.length (ref values)\nlet a = [1, 2]\ntotal a",
+        "def total :: [i64] -> i64\nfn total values = Array.len (ref values)\nlet a = [1, 2]\ntotal a",
         // tests/copy_cost.rs `AGGREGATE_COPY`.
-        "record Bag { items: [i64] }\nlet bag = Bag { items: [1] }\nlet other = bag\nArray.length (ref bag.items) + Array.length (ref other.items)",
+        "record Bag { items: [i64] }\nlet bag = Bag { items: [1] }\nlet other = bag\nArray.len (ref bag.items) + Array.len (ref other.items)",
         // tests/copy_cost.rs `DEREFERENCE`.
-        "def copy_array :: ref [i64] -> [i64]\nfn copy_array values = *values\nlet a = [1, 2, 3]\nlet b = copy_array (ref a)\nArray.length (ref a) + Array.length (ref b)",
+        "def copy_array :: ref [i64] -> [i64]\nfn copy_array values = *values\nlet a = [1, 2, 3]\nlet b = copy_array (ref a)\nArray.len (ref a) + Array.len (ref b)",
         // tests/copy_cost.rs `CLOSURE`.
         "let offset = 1\nlet add = x -> x + offset\nlet f = add\nf 1 + add 2",
         // tests/copy_cost.rs `SPECIALIZED`.
         "def dup :: Copy<'a> => 'a -> ('a * 'a)\nfn dup value = (value, value)\nlet a = dup [1, 2]\nlet b = dup [1.5]\n0",
         // tests/copy_cost.rs `EXPLICIT`.
-        "let a = [1, 2, 3]\nlet b = Array.copy (ref a)\nArray.length (ref a) + Array.length (ref b)",
+        "let a = [1, 2, 3]\nlet b = Array.copy (ref a)\nArray.len (ref a) + Array.len (ref b)",
         // tests/copy_cost.rs `EXPLICIT_LIST`.
-        "let a = [|1, 2, 3|]\nlet b = List.copy (ref a)\nList.length (ref a) + List.length (ref b)",
+        "let a = [|1, 2, 3|]\nlet b = List.copy (ref a)\nList.len (ref a) + List.len (ref b)",
         // tests/copy_cost.rs `BINDING`.
-        "let pair = ([1, 2], 3)\nlet count = match pair with\n    | (items, n) -> Array.length (ref items) + n\nlet r = ref pair\ncount",
+        "let pair = ([1, 2], 3)\nlet count = match pair with\n    | (items, n) -> Array.len (ref items) + n\nlet r = ref pair\ncount",
         // tests/copy_cost.rs `ELEMENT`.
-        "let rows = [[1, 2], [3]]\nlet mut total = 0\nfor row in rows do\n    let kept = row\n    total = total + Array.length (ref kept)\ntotal",
+        "let rows = [[1, 2], [3]]\nlet mut total = 0\nfor row in rows do\n    let kept = row\n    total = total + Array.len (ref kept)\ntotal",
         // tests/copy_cost.rs `DERIVED`.
         "record Bag { items: [i64], tags: [|i64|] } deriving (Eq, Ord, Default, Hash, Display)\nlet a = Bag { items: [1, 2], tags: [|3|] }\nlet b: Bag = Default.default()\nlet same = if a == b then 1 else 0\nlet order = if a < b then 1 else 0\nlet shown = Display.display a\nsame + order + shown.length + (Hash.hash (ref a) as i64)",
         // tests/copy_cost.rs `OWNED`.
-        "let items = [1, 2, 3]\nlet count = Owned.function (\\extra -> { let kept = items; Array.length (ref kept) + extra })\nOwned.call (ref count) 1",
+        "let items = [1, 2, 3]\nlet count = Owned.function (\\extra -> { let kept = items; Array.len (ref kept) + extra })\nOwned.call (ref count) 1",
     ];
 
     /// tests/gpu.rs `DEVICE_PROGRAM`, whose calls of `Gpu.map` and `Gpu.init` `lower_kernels`

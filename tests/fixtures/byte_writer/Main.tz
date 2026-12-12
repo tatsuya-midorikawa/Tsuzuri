@@ -24,7 +24,7 @@ fn sample_utf8 which =
 export def escape_hash :: own i64 -> own i64 -> i64
 fn escape_hash mode which =
     let text = sample_utf8 which
-    let mut out: Vec<ubyte> = Vec.with_capacity 256
+    let mut out: Vec<ubyte> = Vec.with_cap 256
     let mut ok = true
     if mode == 0 then ByteWriter.html_esc_utf8 (ref text) (ref mut out)
     elif mode == 1 then ByteWriter.json_esc_utf8 (ref text) (ref mut out)
@@ -44,7 +44,7 @@ export def json_controls_hash :: own i64 -> i64
 fn json_controls_hash mode =
     let controls = new [ubyte](32, \i -> i as ubyte)
     if mode == 0 then
-        let mut out: Vec<ubyte> = Vec.with_capacity 256
+        let mut out: Vec<ubyte> = Vec.with_cap 256
         ByteWriter.json_esc (ref controls) (ref mut out)
         fnv64 (Vec.as_slice (ref out))
     else
@@ -78,12 +78,12 @@ fn url_decode_invalid which =
         | 2 -> u8"0123456789abcdef%ZZ"
         | 3 -> u8"0123456789abcdef%2g"
         | _ -> u8"0123456789abcdef%"
-    let mut out: Vec<ubyte> = Vec.with_capacity 64
+    let mut out: Vec<ubyte> = Vec.with_cap 64
     let prefix = u8"kept"
     ByteWriter.utf8 (ref prefix) (ref mut out)
     match ByteWriter.url_dec_into true (Utf8String.as_bytes (ref bad)) (ref mut out) with
     | Result.Error ByteWriter.InvalidPercentEscape ->
-        if Vec.length (ref out) == 4 then 1 else 0
+        if Vec.len (ref out) == 4 then 1 else 0
     | _ -> 0
 
 // Verify f64 and f64_fixed formatting (shortest + fixed precision + NaN/Inf/-Inf/-0.0 + ties-to-even).
@@ -100,7 +100,7 @@ fn float_hash which precision =
         | 6 -> -1.0 / 0.0
         | 7 -> 1.25
         | _ -> 1.35
-    let mut out: Vec<ubyte> = Vec.with_capacity 128
+    let mut out: Vec<ubyte> = Vec.with_cap 128
     if precision < 0 then ByteWriter.f64 value (ref mut out)
     else ByteWriter.f64_fixed precision value (ref mut out)
     let mut buf = new [ubyte](128, \_ -> 0ubyte)
@@ -118,6 +118,6 @@ fn float_hash which precision =
 // Precision outside 0..=4096 must trap.
 export def bad_precision :: own i64 -> i64
 fn bad_precision precision =
-    let mut out: Vec<ubyte> = Vec.with_capacity 64
+    let mut out: Vec<ubyte> = Vec.with_cap 64
     ByteWriter.f64_fixed precision 1.5 (ref mut out)
-    Vec.length (ref out)
+    Vec.len (ref out)

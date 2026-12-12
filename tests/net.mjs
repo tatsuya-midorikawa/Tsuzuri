@@ -868,8 +868,8 @@ def main :: unit -> i32 = \\() ->
 
     // 4. 16 concurrent close-while-waiting streams (keep peer handles open until every reader reports closed)
     let cl_ch: Channel<i64> = Channel.make 16
-    let mut cl_peers: Vec<Net.TcpStream> = Vec.with_capacity 16
-    let mut cl_servers: Vec<Net.TcpStream> = Vec.with_capacity 16
+    let mut cl_peers: Vec<Net.TcpStream> = Vec.with_cap 16
+    let mut cl_servers: Vec<Net.TcpStream> = Vec.with_cap 16
     for _i in 0 ..< 16 do
         let! c_res = Net.connect addr (Maybe.Some 5000)
         let c = Result.get c_res
@@ -1204,7 +1204,7 @@ def main :: unit -> i32 = \\() ->
     let unit_a = [3ubyte, 5ubyte]
     let unit_empty: [ubyte] = []
     let mut expected_bytes = 0
-    let mut many_vec: Vec<ref [ubyte]> = Vec.with_capacity 1200
+    let mut many_vec: Vec<ref [ubyte]> = Vec.with_cap 1200
     for i in 0 ..< 1200 do
         if i % 5 == 0 then Vec.push_mut (ref unit_empty) (ref mut many_vec)
         else
@@ -1824,7 +1824,7 @@ def main :: Array<string> -> i32 = \\args ->
     mkdirSync(pr11Portable, { recursive: true });
     writeFileSync(join(pr11Portable, "Main.tz"), `def main :: unit -> i32 = \\() ->
     let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
-    let mut list: Vec<Net.UdpSocket> = Vec.with_capacity 270
+    let mut list: Vec<Net.UdpSocket> = Vec.with_cap 270
     for _i in 0 .. 269 do
         let! opened = Net.bind_udp any_udp
         Vec.push_mut (Result.get opened) (ref mut list)
@@ -1887,13 +1887,13 @@ def main :: Array<string> -> i32 = \\args ->
 
     // Read trickled responses with a generous setup deadline, then switch to 30 ms for the deliberate timeout probe.
     let mut br = BufIo.reader_cap 16 (BufIo.tcp_with_timeout (Maybe.Some 5000) stream)
-    let mut line: Vec<ubyte> = Vec.with_capacity 128
+    let mut line: Vec<ubyte> = Vec.with_cap 128
     assert (Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)) == true)
     assert (Vec.to_array line == [43ubyte, 80ubyte, 79ubyte, 78ubyte, 71ubyte])
-    line = Vec.with_capacity 128
+    line = Vec.with_cap 128
     // Large line (90 bytes > 16-byte buffer capacity) with CRLF split across trickled chunks.
     assert (Result.get (BufIo.read_line 128 (ref mut line) (ref mut br)) == true)
-    assert (Vec.length (ref line) == 90)
+    assert (Vec.len (ref line) == 90)
 
     // Accumulate both "PA" bytes safely across possible short TCP reads before arming the 30 ms timeout.
     while (BufIo.buffered (ref br)).length < 2 do
@@ -1920,7 +1920,7 @@ def main :: Array<string> -> i32 = \\args ->
     Vec.clear_mut (ref mut line)
     assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == true)
     assert (Vec.to_array line == [80ubyte, 65ubyte, 82ubyte, 84ubyte])
-    line = Vec.with_capacity 32
+    line = Vec.with_cap 32
     let mut exact4 = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
     let ex_res = BufIo.read_exact (ref mut exact4[0 ..< 4]) (ref mut br)
     assert (Result.is_ok (ref ex_res))

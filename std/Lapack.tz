@@ -93,7 +93,7 @@ private def flip :: own i64 -> own i64 -> own [f64] -> [f64] = \rows cols values
     let packed = Tensor.of_array [rows, cols] values
     let window = Tensor.view (ref packed)
     let turned = Tensor.transpose (ref window)
-    Tensor.to_array (Tensor.to_tensor (ref turned))
+    Tensor.to_array (Tensor.own (ref turned))
 
 /// Solves the square system `A * X = B` of `f64` operands by the `dgesv` of the LAPACK library that the
 /// program links (LU decomposition with partial pivoting; the explicit backend of NC12, where `Linalg.solve`
@@ -132,8 +132,8 @@ def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>,
         if n == 0 || count == 0 then Result.Ok (Tensor.of_array (Array.copy rhs_shape) (new [f64](n * count, \_ -> 0.0)))
         else
             let turned = Tensor.transpose coefficients
-            let mut a = Tensor.to_array (Tensor.to_tensor (ref turned))
-            let mut b = flip n count (Tensor.to_array (Tensor.to_tensor rhs))
+            let mut a = Tensor.to_array (Tensor.own (ref turned))
+            let mut b = flip n count (Tensor.to_array (Tensor.own rhs))
             let mut pivots = new [i32](n, \_ -> 0i32)
             let mut order = n as i32
             let mut columns = count as i32
@@ -168,7 +168,7 @@ def cholesky :: ref Tensor.View<f64> -> Result<Tensor<f64>, Error> = \view ->
         else
             // The row-major matrix is the transpose in column-major order, so the upper triangle that
             // LAPACK reads and writes is the lower triangle of the tensor.
-            let mut a = Tensor.to_array (Tensor.to_tensor view)
+            let mut a = Tensor.to_array (Tensor.own view)
             let upper: [ubyte] = [85 as ubyte]
             let mut order = n as i32
             let mut lda = n as i32
@@ -206,7 +206,7 @@ private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64>
                 // The row-major `[m, n]` matrix is its transpose (`n` rows, `m` columns) in column-major order.
                 // The transpose of `U * S * Vt` is `transpose Vt * S * transpose U`, so the left factor that
                 // LAPACK writes in column-major order is `Vt` in row-major order, and its right factor is `U`.
-                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut a = Tensor.to_array (Tensor.own view)
                 let mut s = new [f64](k, \_ -> 0.0)
                 let mut u = new [f64](m * u_cols, \_ -> 0.0)
                 let mut vt = new [f64](vt_rows * n, \_ -> 0.0)
@@ -295,7 +295,7 @@ def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error> =
             | Result.Ok least ->
                 // As in `cholesky`, the upper triangle of the column-major matrix is the lower triangle of
                 // the tensor.
-                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut a = Tensor.to_array (Tensor.own view)
                 let mut w = new [f64](n, \_ -> 0.0)
                 let vectors: [ubyte] = [86 as ubyte]
                 let upper: [ubyte] = [85 as ubyte]

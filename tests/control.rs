@@ -431,7 +431,7 @@ fn a_poisoned_recognizer_still_binds_its_payload_names() {
         ),
         (
             "def (|Many|Few|) :: i64 -> 'T = \\value ->\n{body}    if value < 10 then Many [value] else Few value\n",
-            "| Many (h :: t) -> h + List.length t | Few n -> n | _ -> 0",
+            "| Many (h :: t) -> h + List.len t | Few n -> n | _ -> 0",
         ),
         (
             "def (|Inner|Outer|) :: i64 -> 'T = \\value ->\n{body}    if value < 10 then Inner (Maybe.Some (value, value)) else Outer value\n",

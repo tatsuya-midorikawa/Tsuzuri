@@ -820,17 +820,17 @@ function evaluate(program, input) {
 // check that every block is freed when `run` returns.
 
 const OWNED_HELPERS = [
-  "def h_len :: ref Vec<i32> -> i64\nfn h_len v = (Vec.length v)",
-  "def h_sum :: ref Vec<i32> -> i64\nfn h_sum v = ({ let mut acc: i64 = 0i64; for i in 0i64 ..< (Vec.length v) do { acc = (acc + ((v[i]) as i64)); () }; acc })",
+  "def h_len :: ref Vec<i32> -> i64\nfn h_len v = (Vec.len v)",
+  "def h_sum :: ref Vec<i32> -> i64\nfn h_sum v = ({ let mut acc: i64 = 0i64; for i in 0i64 ..< (Vec.len v) do { acc = (acc + ((v[i]) as i64)); () }; acc })",
   // Edition 2027 reads an unmarked parameter that owns memory as a borrow (A18); `own` takes it by value.
   "def h_grow :: own Vec<i32> -> i32 -> Vec<i32>\nfn h_grow v x = (Vec.push_owned (x + 1i32) (Vec.push_owned x v))",
   "def h_pop :: own Vec<i32> -> Vec<i32>\nfn h_pop v = (match Vec.pop v with | (rest, _) -> rest)",
-  "def h_drop :: own Vec<i32> -> i64\nfn h_drop v = (Vec.length (ref v))",
+  "def h_drop :: own Vec<i32> -> i64\nfn h_drop v = (Vec.len (ref v))",
   "def h_arr :: own Vec<i32> -> i64\nfn h_arr v =\n    let a: [i32] = Vec.to_array v\n    ((Array.sum (ref a)) as i64)",
   "def h_cat :: own string -> own string -> string\nfn h_cat a b = (a + b)",
   "def h_slen :: ref string -> i64\nfn h_slen s = (String.len s)",
   "def h_take :: own string -> i64\nfn h_take s = (String.len (ref s))",
-  "def h_qlen :: ref Vec<string> -> i64\nfn h_qlen q = (Vec.length q)",
+  "def h_qlen :: ref Vec<string> -> i64\nfn h_qlen q = (Vec.len q)",
 ].join("\n\n");
 
 function generateOwned(seed, maxDepth) {
@@ -937,7 +937,7 @@ function sourceOwned(program, tail) {
     const t = s.text !== undefined ? JSON.stringify(s.text) : "";
     lines.push("    " + (() => {
       switch (s.op) {
-        case "newvec": return `let mut ${s.n}: Vec<i32> = ${s.init === "empty" ? "Vec.empty()" : s.init === "capacity" ? "Vec.with_capacity 4" : `Vec.of_array [${s.items.map((v) => literalText(I32, v)).join(", ")}]`}`;
+        case "newvec": return `let mut ${s.n}: Vec<i32> = ${s.init === "empty" ? "Vec.empty()" : s.init === "capacity" ? "Vec.with_cap 4" : `Vec.of_array [${s.items.map((v) => literalText(I32, v)).join(", ")}]`}`;
         case "newstr": return `let mut ${s.n}: string = ${t}`;
         case "newq": return `let mut ${s.n}: Vec<string> = Vec.empty()`;
         // Edition 2027: `Vec.push` updates the Vec in place through an exclusive borrow and returns unit (h_grow
@@ -946,7 +946,7 @@ function sourceOwned(program, tail) {
         case "grow": return `${s.n} = h_grow ${s.n} ${e32Text(s.e)}`;
         case "pop": return `${s.n} = h_pop ${s.n}`;
         case "loop": return `for ${s.i} in 0i64 ..= ${literalText(I64, BigInt(s.count))} do { Vec.push (${s.i} as i32) ${s.n}; () }`;
-        case "whilepop": return `while ((Vec.length (ref ${s.n})) > 1i64) do { ${s.n} = h_pop ${s.n}; () }`;
+        case "whilepop": return `while ((Vec.len (ref ${s.n})) > 1i64) do { ${s.n} = h_pop ${s.n}; () }`;
         case "len": return `let ${s.out} = h_len (ref ${s.n})`;
         case "sum": return `let ${s.out} = h_sum (ref ${s.n})`;
         case "clone": return `let mut ${s.n}: Vec<i32> = Vec.clone (ref ${s.from})`;

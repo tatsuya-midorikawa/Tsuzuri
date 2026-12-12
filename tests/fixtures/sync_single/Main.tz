@@ -84,7 +84,7 @@ fn sync_map_single =
     let found = match SyncMap.load (ref map) (ref 2) with
         | Maybe.Some value -> value
         | Maybe.None -> 0
-    found * 10 + removed + SyncMap.length (ref map) * 100
+    found * 10 + removed + SyncMap.len (ref map) * 100
 
 export def mutex_nested_single :: i64
 fn mutex_nested_single =

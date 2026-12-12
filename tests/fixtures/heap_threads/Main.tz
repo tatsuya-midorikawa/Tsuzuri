@@ -45,4 +45,4 @@ export def grow :: own i64 -> i64
 fn grow count =
     let mut values: Vec<i64> = Vec.empty()
     for index in 0 ..= (count - 1) do values = Vec.push_owned index values
-    Vec.length (ref values)
+    Vec.len (ref values)

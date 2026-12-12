@@ -698,7 +698,7 @@ fn f _unit = 1
         kind: "field_access_non_record",
         message_has: &[],
         patterns: &[&[".", "@<ident>", "("]],
-        help: "there are no methods; call the module function, as in 'Array.length xs' or 'Array.map f xs'",
+        help: "there are no methods; call the module function, as in 'Array.len xs' or 'Array.map f xs'",
         bad: r#"def f :: [i64] -> [i64] = \xs -> xs.map(\x -> x + 1)
 "#,
         good: r#"def f :: [i64] -> [i64] = \xs -> Array.map (\x -> x + 1) xs
@@ -841,27 +841,27 @@ let p = Point { x: 1, y: 2 }
     },
     Hint {
         id: "module-len",
-        title: "Length is .length, String.len, or Array.length",
+        title: "Length is .length or Array.len",
         kind: "unknown_module_member",
         message_has: &[],
-        patterns: &[&["<upper>", ".", "@len"], &["<upper>", ".", "@size"]],
-        help: "the length of an array, list, or string is 'xs.length', 'String.len s', or 'Array.length xs'",
-        bad: r#"def f :: [i64] -> i64 = \xs -> Array.len xs
+        patterns: &[&["<upper>", ".", "@size"]],
+        help: "the length of an array, list, or string is 'xs.length', 'Array.len xs', or 'String.len s'",
+        bad: r#"def f :: [i64] -> i64 = \xs -> Array.size xs
 "#,
-        good: r#"def f :: [i64] -> i64 = \xs -> Array.length xs
+        good: r#"def f :: [i64] -> i64 = \xs -> Array.len xs
 "#,
         fix: None,
     },
     Hint {
         id: "len-function",
-        title: "Length is .length or Array.length",
+        title: "Length is .length or Array.len",
         kind: "unknown_value",
         message_has: &[],
         patterns: &[&["@len", "<ident>"]],
-        help: "the length of an array, list, or string is 'xs.length' or 'Array.length xs'",
+        help: "the length of an array, list, or string is 'xs.length' or 'Array.len xs'",
         bad: r#"def f :: [i64] -> i64 = \xs -> len xs
 "#,
-        good: r#"def f :: [i64] -> i64 = \xs -> Array.length xs
+        good: r#"def f :: [i64] -> i64 = \xs -> Array.len xs
 "#,
         fix: None,
     },

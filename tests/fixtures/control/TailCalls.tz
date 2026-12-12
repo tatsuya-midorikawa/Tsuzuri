@@ -14,12 +14,12 @@ fn tail_cycle n = ca n 0
 def rec ping_list :: own i64 -> own [|i64|] -> own i64 -> i64
 def and pong_list :: own i64 -> own [|i64|] -> own i64 -> i64
 fn rec ping_list n xs acc =
-    if n == 0 then acc + List.length xs
+    if n == 0 then acc + List.len xs
     else
         let next = [|n, n + 1|]
         pong_list (n - 1) next (acc + List.fold_owned (\s v -> s * 3 + v) 0 xs)
 and pong_list n xs acc =
-    if n == 0 then acc + List.length xs
+    if n == 0 then acc + List.len xs
     else
         let next = [|n * 2, n, n + 3|]
         ping_list (n - 1) next (acc + List.fold_owned (\s v -> s * 5 + v) 0 xs)

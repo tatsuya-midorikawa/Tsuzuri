@@ -34,7 +34,7 @@ fn rec count_nodes tree =
 def make_and_drop :: own i64 -> i64
 fn make_and_drop n =
     let xs = new [i64](n, \i -> i)
-    Array.length (ref xs)
+    Array.len (ref xs)
 
 def build_and_drop_tree :: unit -> i64
 fn build_and_drop_tree _unit =
@@ -55,7 +55,7 @@ test "new array: one block of n elements" =
     let small = new [i64](10, \i -> i)
     let stack_used = Alloc.since stack_start
     expect "new [i64](10) promoted" 0 0 0 0 stack_used
-    assert (Array.length (ref xs) == 10 && Array.length (ref small) == 10)
+    assert (Array.len (ref xs) == 10 && Array.len (ref small) == 10)
 
 // Rule: dynamic allocate_array requests one byte even for length zero; constant length 0 promotes to zero allocs (PM12).
 test "new array of length 0: one block of one byte" =
@@ -68,7 +68,7 @@ test "new array of length 0: one block of one byte" =
     let empty = new [i64](0, \i -> i)
     let stack_used = Alloc.since stack_start
     expect "new [i64](0) promoted" 0 0 0 0 stack_used
-    assert (Array.length (ref xs) == 0 && Array.length (ref empty) == 0)
+    assert (Array.len (ref xs) == 0 && Array.len (ref empty) == 0)
 
 // Rule: a literal without new lives on the stack (stack-and-heap.md).
 test "array literal without new: nothing on the heap" =
@@ -85,7 +85,7 @@ test "array literal with new: one block" =
     let xs = new [1i64, 2i64, 3i64]
     let used = Alloc.since start
     expect "new [1, 2, 3]" 1 0 0 24 used
-    assert (Array.length (ref xs) == 3)
+    assert (Array.len (ref xs) == 3)
 
 // Rule: [] is null with length zero; new [] allocates one byte (stack-and-heap.md).
 test "empty array: [] has no block, new [] has one byte" =
@@ -97,7 +97,7 @@ test "empty array: [] has no block, new [] has one byte" =
     let heap_empty: [i64] = new []
     let used_new = Alloc.since before_new
     expect "new []" 1 0 0 1 used_new
-    assert (Array.length (ref empty) == 0 && Array.length (ref heap_empty) == 0)
+    assert (Array.len (ref empty) == 0 && Array.len (ref heap_empty) == 0)
 
 // Rule: Array.map returns one new array of the result. 10 x 8 bytes.
 test "Array.map: one result block" =
@@ -125,7 +125,7 @@ test "Array.append: one block of both lengths" =
     let c = Array.append (ref a) (ref b)
     let used = Alloc.since start
     expect "Array.append" 1 0 0 120 used
-    assert (Array.length (ref c) == 15)
+    assert (Array.len (ref c) == 15)
 
 // Rule: Array.rev returns one new array of the same length. 50 x 8 bytes.
 test "Array.rev: one block of the same size" =
@@ -142,7 +142,7 @@ test "reading an array allocates nothing" =
     let start = Alloc.snapshot ()
     let total = Array.sum (ref xs)
     let folded = Array.fold (\acc x -> acc + x) 0 (ref xs)
-    let first = xs[0] + Array.length (ref xs)
+    let first = xs[0] + Array.len (ref xs)
     let mut looped = 0
     for i in 0i64 ..= 99i64 do looped = looped + xs[i]
     let used = Alloc.since start
@@ -197,9 +197,9 @@ test "Array.update_at in a loop on an array that is borrowed elsewhere: one copy
     let used = Alloc.since start
     let r = ref xs
     expect "Array.update_at loop with a borrow" 10 0 10 8000 used
-    assert (Array.length r == 100)
+    assert (Array.len r == 100)
 
-// Rule: a borrow that ends at its call (`Array.length (ref xs)`) does not exclude earlier or
+// Rule: a borrow that ends at its call (`Array.len (ref xs)`) does not exclude earlier or
 // later last-use moves (ownership.md, PM10).
 test "Array.update_at in a loop followed by a call-ending borrow: in place" =
     let mut xs = new [i64](100, \_i -> 0)
@@ -208,7 +208,7 @@ test "Array.update_at in a loop followed by a call-ending borrow: in place" =
         xs = Array.update_at i 1 xs
     let used = Alloc.since start
     expect "Array.update_at loop before call-ending borrow" 0 0 0 0 used
-    assert (Array.length (ref xs) == 100)
+    assert (Array.len (ref xs) == 100)
 
 // Rule: binding an array to another name while using both copies it (ownership.md).
 test "using an array after binding it elsewhere: one implicit copy" =
@@ -237,15 +237,15 @@ test "Array.filter: collects through a Vec that doubles from 4" =
     let ys = Array.filter (\x -> x % 2 == 0) (ref xs)
     let used = Alloc.since start
     expect "Array.filter" 1 3 0 480 used
-    assert (Array.length (ref ys) == 25)
+    assert (Array.len (ref ys) == 25)
 
-// Rule: Array.sort_in_place promises no allocation (array.md and its doc comment).
-test "Array.sort_in_place: no allocation" =
+// Rule: Array.sort_mut promises no allocation (array.md and its doc comment).
+test "Array.sort_mut: no allocation" =
     let mut xs = new [i64](100, \i -> 100 - i)
     let start = Alloc.snapshot ()
-    Array.sort_in_place (ref mut xs)
+    Array.sort_mut (ref mut xs)
     let used = Alloc.since start
-    expect "Array.sort_in_place" 0 0 0 0 used
+    expect "Array.sort_mut" 0 0 0 0 used
     assert (xs[0] == 1 && xs[99] == 100)
 
 // --- Vec ---
@@ -256,7 +256,7 @@ test "Vec.empty: no block" =
     let v: Vec<i64> = Vec.empty()
     let used = Alloc.since start
     expect "Vec.empty" 0 0 0 0 used
-    assert (Vec.length (ref v) == 0)
+    assert (Vec.len (ref v) == 0)
 
 // Rule: initial Vec capacity is four (vec.md). 4 x 8 bytes.
 test "Vec.push_owned: the first push allocates four elements" =
@@ -265,7 +265,7 @@ test "Vec.push_owned: the first push allocates four elements" =
     for i in 1i64 ..= 4i64 do v = Vec.push_owned i v
     let used = Alloc.since start
     expect "4 pushes" 1 0 0 32 used
-    assert (Vec.length (ref v) == 4)
+    assert (Vec.len (ref v) == 4)
 
 // Rule: a full Vec doubles capacity (vec.md). The fifth push resizes 32 to 64 bytes.
 test "Vec.push_owned: the fifth push doubles the capacity by realloc" =
@@ -274,7 +274,7 @@ test "Vec.push_owned: the fifth push doubles the capacity by realloc" =
     for i in 1i64 ..= 5i64 do v = Vec.push_owned i v
     let used = Alloc.since start
     expect "5 pushes" 1 1 0 96 used
-    assert (Vec.capacity (ref v) == 8)
+    assert (Vec.cap (ref v) == 8)
 
 // Rule: capacities 4,8,16,32,64,128 mean one allocation, five resizes,
 // and 8 x (4+8+16+32+64+128) = 2016 requested bytes.
@@ -284,16 +284,16 @@ test "Vec.push_owned: 100 pushes realloc five times" =
     for i in 1i64 ..= 100i64 do v = Vec.push_owned i v
     let used = Alloc.since start
     expect "100 pushes" 1 5 0 2016 used
-    assert (Vec.capacity (ref v) == 128)
+    assert (Vec.cap (ref v) == 128)
 
 // Rule: with_capacity n reserves all n elements (vec.md). 100 x 8 bytes.
-test "Vec.with_capacity: no realloc while the capacity lasts" =
+test "Vec.with_cap: no realloc while the capacity lasts" =
     let start = Alloc.snapshot ()
-    let mut v: Vec<i64> = Vec.with_capacity 100
+    let mut v: Vec<i64> = Vec.with_cap 100
     for i in 1i64 ..= 100i64 do v = Vec.push_owned i v
     let used = Alloc.since start
     expect "with_capacity 100" 1 0 0 800 used
-    assert (Vec.length (ref v) == 100)
+    assert (Vec.len (ref v) == 100)
 
 // Rule: Vec.to_array moves its buffer, as Array.filter relies on.
 test "Vec.to_array: moves the buffer" =
@@ -303,17 +303,17 @@ test "Vec.to_array: moves the buffer" =
     let xs = Vec.to_array v
     let used = Alloc.since start
     expect "Vec.to_array" 0 0 0 0 used
-    assert (Array.length (ref xs) == 100)
+    assert (Array.len (ref xs) == 100)
 
 // Rule: length and capacity only read metadata (vec.md).
-test "Vec.length and Vec.capacity: no allocation" =
+test "Vec.len and Vec.cap: no allocation" =
     let mut v: Vec<i64> = Vec.empty()
     for i in 1i64 ..= 10i64 do v = Vec.push_owned i v
     let start = Alloc.snapshot ()
-    let length = Vec.length (ref v)
-    let capacity = Vec.capacity (ref v)
+    let length = Vec.len (ref v)
+    let capacity = Vec.cap (ref v)
     let used = Alloc.since start
-    expect "Vec.length" 0 0 0 0 used
+    expect "Vec.len" 0 0 0 0 used
     assert (length == 10 && capacity == 16)
 
 // Rule: three element arrays plus one Vec buffer (capacity four) are four blocks.
@@ -324,7 +324,7 @@ test "Vec of arrays: one block per array and one for the Vec" =
     for _i in 1i64 ..= 3i64 do v = Vec.push_owned (new [i64](2, \k -> k)) v
     let used = Alloc.since start
     expect_events "3 arrays in a Vec" 4 0 0 used
-    assert (Vec.length (ref v) == 3)
+    assert (Vec.len (ref v) == 3)
 
 // --- string ---
 
@@ -432,7 +432,7 @@ test "Maybe holding an array: the array only" =
     let used = Alloc.since start
     expect "Maybe.Some array" 1 0 0 32 used
     match found with
-    | Maybe.Some xs -> assert (Array.length (ref xs) == 4)
+    | Maybe.Some xs -> assert (Array.len (ref xs) == 4)
     | Maybe.None -> assert false
 
 // Rule: Rc.new allocates count+value; its owned array has a block too. Rc.share only counts.
@@ -445,7 +445,7 @@ test "Rc.new allocates one block, Rc.share none" =
     let b = Rc.share (ref a)
     let shared = Alloc.since before_share
     expect "Rc.share" 0 0 0 0 shared
-    assert (Array.length (ref (Rc.get (ref b))) == 4)
+    assert (Array.len (ref (Rc.get (ref b))) == 4)
 
 // Rule: a non-escaping closure keeps its environment on the stack (stack-and-heap.md).
 // Passing captured closures to library functions can allocate on wasm32 and is not covered.
@@ -491,7 +491,7 @@ test "an outer window contains the windows inside it" =
     let outer_used = Alloc.since outer
     expect "inner" 1 0 0 32 inner_used
     expect "outer" 2 0 0 64 outer_used
-    assert (Array.length (ref a) + Array.length (ref b) == 8)
+    assert (Array.len (ref a) + Array.len (ref b) == 8)
 
 // --- Matrix and Tensor consuming operations (PM10) ---
 
@@ -507,7 +507,7 @@ test "Matrix.to_array: moves buffer without copying Copy elements" =
     let a2 = Matrix.to_array m2
     let d2 = Alloc.since s2
     expect "Matrix.to_array 2000" 0 0 0 0 d2
-    assert (Array.length (ref a1) == 1000 && Array.length (ref a2) == 2000)
+    assert (Array.len (ref a1) == 1000 && Array.len (ref a2) == 2000)
 
 // Rule: Matrix.set updates a uniquely owned matrix in place without copying elements (matrix.md).
 test "Matrix.set: replaces element in place without copying Copy elements" =
@@ -535,7 +535,7 @@ test "Tensor.to_array: moves buffer without copying Copy elements" =
     let a2 = Tensor.to_array t2
     let d2 = Alloc.since s2
     expect "Tensor.to_array 2000" 0 0 1 0 d2
-    assert (Array.length (ref a1) == 1000 && Array.length (ref a2) == 2000)
+    assert (Array.len (ref a1) == 1000 && Array.len (ref a2) == 2000)
 
 // Rule: Tensor.of_matrix allocates only the 2-element shape (16 bytes) and moves the buffer (tensor.md).
 test "Tensor.of_matrix: allocates shape only without copying Copy elements" =
@@ -549,7 +549,7 @@ test "Tensor.of_matrix: allocates shape only without copying Copy elements" =
     let t2 = Tensor.of_matrix m2
     let d2 = Alloc.since s2
     expect "Tensor.of_matrix 2000" 1 0 0 16 d2
-    assert (Array.length (Tensor.as_array (ref t1)) == 1000 && Array.length (Tensor.as_array (ref t2)) == 2000)
+    assert (Array.len (Tensor.as_array (ref t1)) == 1000 && Array.len (Tensor.as_array (ref t2)) == 2000)
 
 // Rule: Tensor.to_matrix moves the buffer and frees only the 2-element shape (tensor.md).
 test "Tensor.to_matrix: moves buffer without copying Copy elements" =
@@ -579,7 +579,7 @@ test "Tensor.reshape: moves shape and buffer without copying Copy elements" =
     let r2 = Tensor.reshape sh2 t2
     let d2 = Alloc.since s2
     expect "Tensor.reshape 2000" 0 0 1 0 d2
-    assert (Array.length (Tensor.as_array (ref r1)) == 1000 && Array.length (Tensor.as_array (ref r2)) == 2000)
+    assert (Array.len (Tensor.as_array (ref r1)) == 1000 && Array.len (Tensor.as_array (ref r2)) == 2000)
 
 // Rule: Tensor.reshape_infer allocates only the resolved shape (16 bytes for rank 2), freeing spec and old shape.
 test "Tensor.reshape_infer: allocates resolved shape only without copying Copy elements" =
@@ -595,7 +595,7 @@ test "Tensor.reshape_infer: allocates resolved shape only without copying Copy e
     let r2 = Tensor.reshape_infer sp2 t2
     let d2 = Alloc.since s2
     expect "Tensor.reshape_infer 2000" 1 0 2 16 d2
-    assert (Array.length (Tensor.as_array (ref r1)) == 1000 && Array.length (Tensor.as_array (ref r2)) == 2000)
+    assert (Array.len (Tensor.as_array (ref r1)) == 1000 && Array.len (Tensor.as_array (ref r2)) == 2000)
 
 // Rule: Tensor.try_reshape allocates only the resolved shape (16 bytes for rank 2), freeing spec and old shape.
 test "Tensor.try_reshape: allocates resolved shape only without copying Copy elements" =
@@ -611,7 +611,7 @@ test "Tensor.try_reshape: allocates resolved shape only without copying Copy ele
     let r2 = Result.get (Tensor.try_reshape sp2 t2)
     let d2 = Alloc.since s2
     expect "Tensor.try_reshape 2000" 1 0 2 16 d2
-    assert (Array.length (Tensor.as_array (ref r1)) == 1000 && Array.length (Tensor.as_array (ref r2)) == 2000)
+    assert (Array.len (Tensor.as_array (ref r1)) == 1000 && Array.len (Tensor.as_array (ref r2)) == 2000)
 
 // Rule: Tensor.update allocates only the temporary Mut window metadata (shape + strides, O(rank)), never copying elements.
 test "Tensor.update: mutates in place without copying Copy elements" =

@@ -63,7 +63,7 @@ extern "tzhost_throw_plain" def throw_plain :: unit -> unit
 record Kept { error: ObjC.Exception, tag: i64 }
 
 def text :: ref ObjC.Exception -> string = \e ->
-    $"{ObjC.exception_name e}: {ObjC.exception_reason e}"
+    $"{ObjC.exc_name e}: {ObjC.exc_reason e}"
 
 def report :: Result<unit, ObjC.Exception> -> string = \r ->
     match r with
@@ -75,19 +75,19 @@ def nsexception :: unit -> string = \() ->
     let thrower = TzThrower.make ()
     match TzThrower.boom (ref thrower) with
     | Ok () -> "not caught"
-    | Error e -> $"{ObjC.exception_name (ref e)}: {ObjC.exception_reason (ref e)}"
+    | Error e -> $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
 
 def not_nsexception :: unit -> string = \() ->
     let thrower = TzThrower.make ()
     match TzThrower.boomString (ref thrower) with
     | Ok () -> "not caught"
-    | Error e -> $"[{ObjC.exception_name (ref e)}] [{ObjC.exception_reason (ref e)}]"
+    | Error e -> $"[{ObjC.exc_name (ref e)}] [{ObjC.exc_reason (ref e)}]"
 
 def nil_reason :: unit -> string = \() ->
     let thrower = TzThrower.make ()
     match TzThrower.nilReason (ref thrower) with
     | Ok () -> "not caught"
-    | Error e -> $"[{ObjC.exception_name (ref e)}] [{ObjC.exception_reason (ref e)}]"
+    | Error e -> $"[{ObjC.exc_name (ref e)}] [{ObjC.exc_reason (ref e)}]"
 
 def rec caught :: ref TzThrower -> ObjC.Exception = \thrower ->
     match TzThrower.boomKept thrower with
@@ -186,7 +186,7 @@ def catch_thousand :: unit -> i64 = \() ->
 // when `main` counts the heap.
 def tzroutine_case :: unit -> string = \() ->
     let shared = 0
-    let counts = Routine.scope (ref shared) 1 (\_ _ -> ObjC.with_autorelease_pool catch_thousand)
+    let counts = Routine.scope (ref shared) 1 (\_ _ -> ObjC.pool catch_thousand)
     $"{counts[0]}"
 
 // The record results (in registers and through `sret`) and an owned buffer, returned and thrown.
@@ -256,7 +256,7 @@ def out_round :: unit -> string * Maybe<TzCounted> = \() ->
 def drop_place :: own Maybe<TzCounted> -> unit = \_place -> ()
 
 def out_params :: unit -> string = \() ->
-    let (line, place) = ObjC.with_autorelease_pool out_round
+    let (line, place) = ObjC.pool out_round
     let held = counted_live ()
     drop_place place
     $"{line} | {held} {counted_live ()}"

@@ -14,9 +14,9 @@
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=3
-/// List.length [|10, 20, 30|]
+/// List.len [|10, 20, 30|]
 /// ```
-def length :: ref [|'a|] -> i64 = \values -> values.length
+def len :: ref [|'a|] -> i64 = \values -> values.length
 
 /// Whether `values` has no elements.
 ///
@@ -68,7 +68,7 @@ private def common_length :: own i64 -> own i64 -> i64 = \left right -> if left 
 ///
 /// ```tsuzuri run=0
 /// let none: [|i32|] = List.empty()
-/// List.length none
+/// List.len none
 /// ```
 def empty :: [|'a|] = [||]
 
@@ -186,7 +186,7 @@ def try_exactly_one :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if value
 /// The first `count` elements; `count` is in `0 .. values.length`. The walk stops after `count` elements, however long
 /// `values` is.
 private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
-    let mut taken = Vec.with_capacity count
+    let mut taken = Vec.with_cap count
     let mut index = 0
     for value in values do
         if index == count then break
@@ -398,7 +398,7 @@ def iteri2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> unit) -> ref [|'a|
 /// List.mapi (\i x -> i * 10 + x) [|1, 2, 3|]
 /// ```
 def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transform values ->
-    let mut mapped = Vec.with_capacity values.length
+    let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
         mapped = Vec.push_owned (transform index value) mapped
@@ -414,7 +414,7 @@ def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transfo
 /// List.mapir (\i s -> (i, s.length)) [|"ab", "c"|]
 /// ```
 def mapir :: own (i64 -> ref 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transform values ->
-    let mut mapped = Vec.with_capacity values.length
+    let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
         mapped = Vec.push_owned (transform index (ref value)) mapped
@@ -432,7 +432,7 @@ def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref [|'a|] -> ref [|
     let first = List.to_array left
     let second = List.to_array right
     let count = common_length first.length second.length
-    let mut mapped = Vec.with_capacity count
+    let mut mapped = Vec.with_cap count
     let mut index = 0
     while index < count do
         mapped = Vec.push_owned (transform first[index] second[index]) mapped
@@ -451,7 +451,7 @@ def mapi2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> 'c) -> ref [|'a|] -
     let first = List.to_array left
     let second = List.to_array right
     let count = common_length first.length second.length
-    let mut mapped = Vec.with_capacity count
+    let mut mapped = Vec.with_cap count
     let mut index = 0
     while index < count do
         mapped = Vec.push_owned (transform index first[index] second[index]) mapped
@@ -471,7 +471,7 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
     let two = List.to_array second
     let three = List.to_array third
     let count = common_length one.length (common_length two.length three.length)
-    let mut mapped = Vec.with_capacity count
+    let mut mapped = Vec.with_cap count
     let mut index = 0
     while index < count do
         mapped = Vec.push_owned (transform one[index] two[index] three[index]) mapped
@@ -603,7 +603,7 @@ private def references :: ref [|'a|] -> Vec<ref 'a> = \values -> List.foldr (\co
 def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> 'state = \folder initial values ->
     let elements = references values
     let mut state = initial
-    let mut index = Vec.length (ref elements)
+    let mut index = Vec.len (ref elements)
     while index > 0 do
         index = index - 1
         state = folder elements[index] state
@@ -1422,7 +1422,7 @@ def to_seqr :: ref [|'a|] -> Seq<ref 'a> = \values ->
     Seq.unfold (\state ->
         match state with
         | (elements, index) ->
-            if index < Vec.length (ref elements) then Maybe.Some (elements[index], (elements, index + 1))
+            if index < Vec.len (ref elements) then Maybe.Some (elements[index], (elements, index + 1))
             else Maybe.None) (references values, 0)
 
 /// A sequence of the elements of `values`, in order.
@@ -1439,7 +1439,7 @@ def to_seq :: Copy<'a> => ref [|'a|] -> Seq<'a> = \values ->
     Seq.unfold (\state ->
         match state with
         | (elements, index) ->
-            if index < Vec.length (ref elements) then Maybe.Some (deref elements[index], (elements, index + 1))
+            if index < Vec.len (ref elements) then Maybe.Some (deref elements[index], (elements, index + 1))
             else Maybe.None) (references values, 0)
 
 // ---- Duplicates and groups ----
@@ -1511,9 +1511,9 @@ def sort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_li
 /// @complexity O(n log n)
 ///
 /// ```tsuzuri run=[|3,%202,%201|]
-/// List.sort_descending [|1, 3, 2|]
+/// List.rsort [|1, 3, 2|]
 /// ```
-def sort_descending :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_list (Array.sort_descending (List.to_array values))
+def rsort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_list (Array.rsort (List.to_array values))
 
 /// The elements of `values` ordered by `comparer`, which returns a negative number, 0 or a positive number as its first
 /// argument comes before, ties with, or comes after its second.
@@ -1539,9 +1539,9 @@ def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|]
 /// @complexity O(n log n)
 ///
 /// ```tsuzuri run=[|-3,%202,%201|]
-/// List.sort_by_descending (\x -> x * x) [|1, -3, 2|]
+/// List.rsort_by (\x -> x * x) [|1, -3, 2|]
 /// ```
-def sort_by_descending :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> Array.to_list (Array.sort_by_descending projection (List.to_array values))
+def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> Array.to_list (Array.rsort_by projection (List.to_array values))
 
 // ---- Randomness: `_by` takes a randomizer, `_with` a `Random.Pcg`, and the plain form seeds one from the OS ----
 
@@ -1605,7 +1605,7 @@ def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] 
 /// ```tsuzuri run=5
 /// let generator = Random.pcg 42i64u 54i64u
 /// match List.random_choices_with generator 5 [|10, 20, 30|] with
-/// | (chosen, _) -> List.length chosen
+/// | (chosen, _) -> List.len chosen
 /// ```
 def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref [|'a|] -> ([|'a|] * Random.Pcg) = \generator count values ->
     match Array.random_choices_with generator count (List.to_array values) with
@@ -1628,7 +1628,7 @@ def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] -
 /// ```tsuzuri run=3
 /// let generator = Random.pcg 42i64u 54i64u
 /// match List.random_sample_with generator 3 [|10, 20, 30, 40, 50|] with
-/// | (sampled, _) -> List.length (List.distinct sampled)
+/// | (sampled, _) -> List.len (List.distinct sampled)
 /// ```
 def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref [|'a|] -> ([|'a|] * Random.Pcg) = \generator count values ->
     match Array.random_sample_with generator count (List.to_array values) with

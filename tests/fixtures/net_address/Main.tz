@@ -8,7 +8,7 @@ fn show input =
 def render :: own unit -> string
 fn render _unit =
 	let inputs = Corpus.inputs ()
-	let mut lines: Vec<string> = Vec.with_capacity inputs.length
+	let mut lines: Vec<string> = Vec.with_cap inputs.length
 	let mut index = 0
 	while index < inputs.length do
 		lines = Vec.push_owned (show (ref inputs[index])) lines

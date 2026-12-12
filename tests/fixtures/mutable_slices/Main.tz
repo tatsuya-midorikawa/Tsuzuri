@@ -1,6 +1,6 @@
 def rec negate_all :: ref mut [i64..] -> unit
 fn rec negate_all values =
-    let length = Array.length values
+    let length = Array.len values
     if length == 1 then
         let value = values[0]
         Array.write 0 (0 - value) values
@@ -125,7 +125,7 @@ fn sorted_same count =
         seed = lcg seed
         Array.write index (seed % 100) part
     let sorted = Array.sort (ref values)
-    Array.sort_in_place (ref mut values)
+    Array.sort_mut (ref mut values)
     let mut same = true
     for index in 0i64 ..= (count - 1) do
         if sorted[index] != values[index] then same = false
@@ -142,7 +142,7 @@ fn sort_sizes =
 export def sort_signed_zero :: i64
 fn sort_signed_zero =
     let mut values: [f64] = [0.0, -0.0, 1.0, -0.0, 0.0]
-    Array.sort_in_place (ref mut values)
+    Array.sort_mut (ref mut values)
     let mut sum = 0i64
     let mut bit = 1i64
     for value in values do
@@ -153,7 +153,7 @@ fn sort_signed_zero =
 export def sort_strings :: i64
 fn sort_strings =
     let mut words: [string] = ["pear", "fig", "apple", "kiwi", "banana", "fig"]
-    Array.sort_in_place (ref mut words)
+    Array.sort_mut (ref mut words)
     let mut sum = 0i64
     for word in words do sum = sum * 10 + word.length
     sum
@@ -224,7 +224,7 @@ fn parallel_captured count size =
 export def parallel_strings :: own i64 -> i64
 fn parallel_strings count =
     let mut words = new [string](count, \index -> to_string (count - index))
-    Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_in_place chunk) (ref mut words)
+    Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_mut chunk) (ref mut words)
     let mut sum = 0i64
     for word in words do sum = sum * 31 + word.length
     sum
@@ -324,7 +324,7 @@ fn matrix_writes =
     MatrixView.copy_from (MatrixView.of_array 2 2 source) (ref mut again)
     let copied = data[0] () * 10 + data[3] ()
     let mut last = MatrixView.of_array_mut 2 2 (ref mut data)
-    MatrixView.map_in_place (\f -> \() -> f () + 1) (ref mut last)
+    MatrixView.map_mut (\f -> \() -> f () + 1) (ref mut last)
     let mapped = data[0] () * 10 + data[3] ()
     let a = 1
     let b = 2

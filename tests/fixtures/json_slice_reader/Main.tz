@@ -10,7 +10,7 @@ fn summary extra =
     | Error _ -> -1
     | Ok start ->
         let mut reader = start
-        let mut texts = Vec.with_capacity 16
+        let mut texts = Vec.with_cap 16
         let mut total = extra
         let mut going = true
         while going do
@@ -20,4 +20,4 @@ fn summary extra =
             | Ok Json.EndOfInput -> going = false
             | Ok _ -> ()
             | Error _ -> going = false
-        total + Vec.length (ref texts)
+        total + Vec.len (ref texts)

@@ -116,7 +116,7 @@ fn owned_items =
         | Maybe.Some text -> String.len text
         | Maybe.None -> 0
     let numbers = match Channel.recv arrays with
-        | Maybe.Some values -> Array.length (ref values)
+        | Maybe.Some values -> Array.len (ref values)
         | Maybe.None -> 0
     first * 10 + numbers
 

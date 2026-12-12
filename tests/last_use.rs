@@ -483,7 +483,7 @@ fn borrowed_and_foreach_sources_are_never_transferred() {
 fn pm10_b1_b2_b3_b4_borrow_lifetimes() {
     // B1: borrow that ends at a direct call allows a later last-use move (0 copies).
     allocations(
-        r"def f :: [i64] -> [i64] = \xs -> { let _n = Array.length (ref xs); xs }",
+        r"def f :: [i64] -> [i64] = \xs -> { let _n = Array.len (ref xs); xs }",
         "f",
         0,
     );

@@ -2196,7 +2196,7 @@ fn a46_union_named_regions_split_loans_and_prevent_escapes() {
         (
             program(
                 EITHER_BORROW,
-                "let mut items = Vec.empty()\nVec.push_mut (EitherBorrow.Left (ref long)) (ref mut items)\n{ let short = \"xy\"; Vec.push_mut (EitherBorrow.Right (ref short)) (ref mut items); }\nVec.length (ref items)",
+                "let mut items = Vec.empty()\nVec.push_mut (EitherBorrow.Left (ref long)) (ref mut items)\n{ let short = \"xy\"; Vec.push_mut (EitherBorrow.Right (ref short)) (ref mut items); }\nVec.len (ref items)",
             ),
             "E1013",
             "",
@@ -2404,7 +2404,7 @@ fn collect_all =
         Vec.push_mut tok (ref mut toks)
     // Lending iterator (borrows its own inline buffer) works within each iteration.
     let lend_ok = lending_sum ()
-    Vec.length (ref lines) + Vec.length (ref toks) + lend_ok
+    Vec.len (ref lines) + Vec.len (ref toks) + lend_ok
 
 record Lending { buf: [ubyte; 4], count: i64 }
 instance Iterator<Lending, ref [ubyte]> {

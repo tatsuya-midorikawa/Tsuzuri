@@ -521,7 +521,7 @@ test "binary overflow-depth user drop matches exact deepest-first LIFO order" =
             expected = Vec.push_owned 2070 expected
         else
             expected = Vec.push_owned (1000 + level) expected
-    let mut ok = root_id == 1 && count == Vec.length (ref expected) && used.allocs == used.frees
+    let mut ok = root_id == 1 && count == Vec.len (ref expected) && used.allocs == used.frees
     if ok then
         for i in 0i64 ..< count do
             if Atomic.load (ref inner.entries[i]) != expected[i] then ok = false
@@ -553,7 +553,7 @@ test "ternary/mixed overflow-depth user drop matches exact deepest-first LIFO or
             else
                 expected = Vec.push_owned (20000 + level) expected
             expected = Vec.push_owned (10000 + level) expected
-    let mut ok = root_id == 1 && count == Vec.length (ref expected) && used.allocs == used.frees
+    let mut ok = root_id == 1 && count == Vec.len (ref expected) && used.allocs == used.frees
     if ok then
         for i in 0i64 ..< count do
             if Atomic.load (ref inner.entries[i]) != expected[i] then ok = false

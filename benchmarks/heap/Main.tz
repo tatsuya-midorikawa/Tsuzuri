@@ -12,7 +12,7 @@ export def steady_churn :: own i64 -> own i64 -> own i64 -> own i64u -> i64u
 fn steady_churn slots rounds spread seed =
     assert (slots > 0 && slots <= 1000000 && rounds >= 0 && rounds <= 100000000 && spread > 0 && spread <= 100000)
     let mut state = seed
-    let mut values: Vec<[i64u]> = Vec.with_capacity slots
+    let mut values: Vec<[i64u]> = Vec.with_cap slots
     for _index in 0 ..= (slots - 1) do
         state = step state
         values = Vec.push_owned (block state (1 + ((state >>> 40) as i64) % spread)) values

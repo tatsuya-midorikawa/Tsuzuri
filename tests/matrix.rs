@@ -125,7 +125,7 @@ fn matrix_constraints_match_array_apis() {
     for source in [
         "let s = Matrix.at 0 1 (ref w)\ns.length",
         "let r = Matrix.row 0 (ref w)\nr.length",
-        "Array.length (ref (Matrix.to_array w))",
+        "Array.len (ref (Matrix.to_array w))",
         "Matrix.rows (ref w) + Matrix.cols (ref w)",
     ] {
         emits(&format!("{words}{source}"));

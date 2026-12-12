@@ -67,7 +67,7 @@ def split_names :: ref [ubyte] -> Result<[string], Error> = \bytes ->
     while index < bytes.length do
         if bytes[index] == 0ubyte then count = count + 1
         index = index + 1
-    let mut names: Vec<string> = Vec.with_capacity count
+    let mut names: Vec<string> = Vec.with_cap count
     let mut start = 0
     let mut failed = false
     index = 0

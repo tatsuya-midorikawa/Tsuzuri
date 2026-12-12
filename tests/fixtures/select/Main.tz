@@ -157,7 +157,7 @@ fn same_channel_twice =
     select
     | recv x from values -> match x with | Maybe.Some v -> got = got + v | Maybe.None -> ()
     | recv y from values -> match y with | Maybe.Some v -> got = got + v | Maybe.None -> ()
-    got * 10 + Channel.length values
+    got * 10 + Channel.len values
 
 // A select in a loop, 100,000 times: the frame does not grow.
 export def in_loop :: i64
@@ -168,7 +168,7 @@ fn in_loop =
         select
         | send (i as i64) to values -> ()
         | recv x from values -> match x with | Maybe.Some v -> sum = sum + v | Maybe.None -> ()
-    sum + Channel.length values
+    sum + Channel.len values
 
 // An item type that only a borrowed channel names still has a definition for its slot.
 record Boxed<'a> { value: 'a }

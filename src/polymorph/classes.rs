@@ -5910,7 +5910,7 @@ impl Classes {
                 return Err(Diagnostic::of(
                     DiagnosticKind::CaptureExclusiveInReusableFunction,
                     format!(
-                        "cannot capture {} in a reusable function; an ObjC.Block owns a heap Block reference released on drop, and a copy of the function value would release it twice; pass it as an argument, copy it with ObjC.copy_block, or move it into an Owned.function or tzroutine body",
+                        "cannot capture {} in a reusable function; an ObjC.Block owns a heap Block reference released on drop, and a copy of the function value would release it twice; pass it as an argument, copy it with ObjC.dup_block, or move it into an Owned.function or tzroutine body",
                         constraint.ty.display(types)
                     ),
                     constraint.span,

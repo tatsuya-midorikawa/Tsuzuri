@@ -321,7 +321,7 @@ fn sync_map =
         sum = sum + (match SyncMap.load shared (ref key) with
             | Maybe.Some value -> value
             | Maybe.None -> -1000000)
-    sum * 1000 + SyncMap.length shared
+    sum * 1000 + SyncMap.len shared
 
 // An array in a cell: a shared borrow of it (with_read, a predicate of Cond.wait_with, the value
 // of OnceValue.get) is its slice value, an exclusive one (with_write, the body) is its place.

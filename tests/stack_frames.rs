@@ -107,9 +107,9 @@ fn assert_bracketed(body: &str, address: &str, bytes: usize) {
 const TOTAL: &str = "def total :: i64 -> i64
 fn total n = {
     let a = [|n, n + 1, n + 2|];
-    let b = List.length a;
+    let b = List.len a;
     let c = [|b, b, b, b|];
-    List.length c + b
+    List.len c + b
 }";
 
 #[test]
@@ -135,10 +135,10 @@ fn brackets_temporary_literals_and_loop_literals() {
          fn f n =
              if n > 0 then
                  let a = [|n, n, n, n|]
-                 List.length a + n
+                 List.len a + n
              else
                  let b = [|1, 2, 3, n|]
-                 List.length b - n",
+                 List.len b - n",
         "f",
     );
     let found = allocas(&body, "{ ptr, i64, i64, [4 x i64] }");
@@ -167,7 +167,7 @@ fn brackets_temporary_literals_and_loop_literals() {
              if n == 0 then acc
              else
                  let xs = [|n, n, n|]
-                 count (n - 1) (acc + List.length xs)",
+                 count (n - 1) (acc + List.len xs)",
         "count",
     );
     let (entry, rest) = body.split_once("\nloop:\n").unwrap();
@@ -189,7 +189,7 @@ fn leaves_the_frames_that_one_value_may_hold_without_markers() {
             "def f :: i64 -> i64
              fn f n = {
                  let a = if n > 0 then [|n, n|] else [|1, 2|];
-                 List.length a
+                 List.len a
              }",
             "{ ptr, i64, i64, [2 x i64] }",
             2,
@@ -198,7 +198,7 @@ fn leaves_the_frames_that_one_value_may_hold_without_markers() {
             "def f :: i64 -> i64
              fn f n = {
                  let a = match n with | 0 -> [|n, n|] | 1 -> [|1, 2|] | _ -> [|3, n|];
-                 List.length a
+                 List.len a
              }",
             "{ ptr, i64, i64, [2 x i64] }",
             3,
@@ -208,7 +208,7 @@ fn leaves_the_frames_that_one_value_may_hold_without_markers() {
              fn f n = {
                  let mut a = [|n, n|];
                  a = [|1, n|];
-                 List.length a
+                 List.len a
              }",
             "{ ptr, i64, i64, [2 x i64] }",
             1,
@@ -235,7 +235,7 @@ fn leaves_the_frames_that_one_value_may_hold_without_markers() {
              a = [|1, n|];
              let b = if n > 0 then [|n, n|] else [|1, 2|];
              let c = [|n, n, n|];
-             List.length a + List.length b + List.length c
+             List.len a + List.len b + List.len c
          }",
         "f",
     );
@@ -248,7 +248,7 @@ fn leaves_the_frames_that_one_value_may_hold_without_markers() {
         "def f :: i64 -> i64
          fn f n = {
              let a = match (n, n) with | (x, y) -> [|x, y|];
-             List.length a
+             List.len a
          }",
         "f",
     );
@@ -266,7 +266,7 @@ fn keeps_the_markers_of_locals_that_an_if_chooses_between() {
              let a = [|n, n|];
              let b = [|1, n|];
              let c = if n > 0 then a else b;
-             List.length c
+             List.len c
          }",
         "f",
     );
@@ -290,7 +290,7 @@ fn leaves_the_frames_of_simd_vectors_without_markers() {
         let ir = emit(
             "record Masked { small: i8, mask: mask32x4, vector: i32x4 }
              def vector_list :: i64 -> i64
-             fn vector_list n = { let v: i32x4 = Simd.splat (n as i32); let xs = [|v|]; List.length xs }
+             fn vector_list n = { let v: i32x4 = Simd.splat (n as i32); let xs = [|v|]; List.len xs }
              def vector_array :: i64 -> i64
              fn vector_array n = { let v: i32x4 = Simd.splat (n as i32); let xs = [v, v]; xs.length }
              def masked :: i64 -> i64
@@ -301,7 +301,7 @@ fn leaves_the_frames_of_simd_vectors_without_markers() {
                  xs.length
              }
              def plain :: i64 -> i64
-             fn plain n = { let xs = [|n, n|]; List.length xs }",
+             fn plain n = { let xs = [|n, n|]; List.len xs }",
             wasm,
         );
         for (name, ty) in [
@@ -328,7 +328,7 @@ fn leaves_buffers_and_environments_without_markers_and_skips_unsettled_layouts()
              def g :: i64 -> i64
              fn g n = { let a = n + 1; let b = n * 2; let add = \\i -> i + a + b; add 1 + add 2 }
              def wide :: i128 -> i64
-             fn wide n = { let values = [|n, n + 1|]; List.length values }",
+             fn wide n = { let values = [|n, n + 1|]; List.len values }",
             wasm,
         );
         // The buffers and the environments are heap values on a Windows host. They have allocas and
@@ -410,7 +410,7 @@ fn lifetime_markers_do_not_consume_trap_sites() {
 #[test]
 fn declares_lifetime_intrinsics_once_with_runtime_ir() {
     // The numeric and the math runtime of a module declare the intrinsics too, and a module can declare each once.
-    let frames = "let values = [|n, n + 1|]; List.length values";
+    let frames = "let values = [|n, n + 1|]; List.len values";
     let half = "let half = (n as f16) + (n as f16)";
     for (what, body) in [
         ("no runtime", frames.to_owned()),
@@ -456,7 +456,7 @@ fn bindings(literals: &[usize]) -> String {
         body.push_str(&format!("let l{index} = {}; ", list_literal(*count)));
     }
     let lengths: Vec<_> = (0..literals.len())
-        .map(|index| format!("List.length l{index}"))
+        .map(|index| format!("List.len l{index}"))
         .collect();
     format!(
         "def f :: i64 -> i64\nfn f n = {{ {body}{} + n }}",
@@ -537,7 +537,7 @@ fn literals_buffers_and_environments_share_the_function_budget() {
             .map(|(index, count)| format!("let l{index} = {}; ", list_literal(*count)))
             .collect::<String>();
         let source = format!(
-            "def f :: i64 -> i64\nfn f n = {{ {literals}{}{}{}List.length l0 + List.length l1 + {lengths} }}",
+            "def f :: i64 -> i64\nfn f n = {{ {literals}{}{}{}List.len l0 + List.len l1 + {lengths} }}",
             concatenation("j1", "x"),
             concatenation("j2", "y"),
             concatenation("j3", "z"),
@@ -555,7 +555,7 @@ fn literals_buffers_and_environments_share_the_function_budget() {
         // The buffers come first here: 768 bytes, a literal of 32,512 (33,280 in all), and the second
         // literal would make 65,792.
         let source = format!(
-            "def f :: i64 -> i64\nfn f n = {{ {}{}{}{literals}List.length l0 + List.length l1 + {lengths} }}",
+            "def f :: i64 -> i64\nfn f n = {{ {}{}{}{literals}List.len l0 + List.len l1 + {lengths} }}",
             concatenation("j1", "x"),
             concatenation("j2", "y"),
             concatenation("j3", "z"),

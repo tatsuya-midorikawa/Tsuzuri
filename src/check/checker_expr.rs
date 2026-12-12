@@ -4388,7 +4388,7 @@ impl<'a> Checker<'a> {
                 .as_deref()
                 .map_or_else(|| "its target".to_owned(), |n| format!("'{n}'"));
             let overlap_help = format!(
-                "the right side borrows {base_label}, which '{op_str}' writes; copy it first with 'Tensor.to_tensor' or 'Tensor.clone', bound with 'let'"
+                "the right side borrows {base_label}, which '{op_str}' writes; copy it first with 'Tensor.own' or 'Tensor.clone', bound with 'let'"
             );
             self.compound_blocks.push((
                 (span.source, span.start, span.end),

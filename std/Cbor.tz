@@ -87,8 +87,8 @@ private def bignum :: own Vec<ubyte> -> own bool -> ref string -> Vec<ubyte> = \
         little = Vec.push_owned (low as ubyte) little
         rest = rest / BigInt.of_i64 256
     let tagged = head output 6 (if negative then 3i64u else 2i64u)
-    let mut bytes = head tagged 2 (Vec.length (ref little) as i64u)
-    let mut index = Vec.length (ref little) - 1
+    let mut bytes = head tagged 2 (Vec.len (ref little) as i64u)
+    let mut index = Vec.len (ref little) - 1
     while index >= 0 do
         bytes = Vec.push_owned little[index] bytes
         index = index - 1
@@ -140,7 +140,7 @@ private def rec item :: own Vec<ubyte> -> ref Json.Value -> Result<Vec<ubyte>, J
                 | Result.Error error -> Result.Error error
         result
     | Json.Object members ->
-        let mut entries = Vec.with_capacity members.length
+        let mut entries = Vec.with_cap members.length
         let mut problem = Maybe.None
         for index in 0 ..= (members.length - 1) do
             if Maybe.is_none (ref problem) then
@@ -156,7 +156,7 @@ private def rec item :: own Vec<ubyte> -> ref Json.Value -> Result<Vec<ubyte>, J
         | Maybe.Some error -> Result.Error error
         | Maybe.None ->
             let mut sorted = Vec.to_array entries
-            Array.sort_in_place (ref mut sorted)
+            Array.sort_mut (ref mut sorted)
             let mut repeated = -1
             for index in 1 ..= (sorted.length - 1) do
                 match sorted[index] with
@@ -245,13 +245,13 @@ private def bignum_text :: ref [ubyte] -> own i64 -> own i64 -> own bool -> stri
 
 /// The repeated key of a map that comes first, as `Json.parse` reports it.
 private def repeated :: ref Vec<(string * Json.Value)> -> i64 = \members ->
-    let count = Vec.length members
-    let mut keys = Vec.with_capacity count
+    let count = Vec.len members
+    let mut keys = Vec.with_cap count
     for index in 0 ..= (count - 1) do
         match members[index] with
         | (key, _) -> keys = Vec.push_owned (clone_string (ref key), index) keys
     let mut sorted = Vec.to_array keys
-    Array.sort_in_place (ref mut sorted)
+    Array.sort_mut (ref mut sorted)
     let mut found = -1
     for index in 1 ..= (count - 1) do
         match sorted[index] with

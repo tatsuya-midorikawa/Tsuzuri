@@ -75,12 +75,12 @@ record Builder { items: Vec<i64>, tag: i64 }
 
 const def build_sequence :: i64 -> [i64]
 fn build_sequence n =
-    let mut v: Vec<i64> = Vec.with_capacity 4
+    let mut v: Vec<i64> = Vec.with_cap 4
     let initially_empty = Vec.is_empty (ref v)
-    let init_cap = Vec.capacity (ref v)
+    let init_cap = Vec.cap (ref v)
     let empty_v: Vec<i64> = Vec.empty()
     let (v_empty_popped, empty_pop) = Vec.pop empty_v
-    let empty_pop_ok = match empty_pop with | Maybe.None -> Vec.length (ref v_empty_popped) | Maybe.Some _ -> 99
+    let empty_pop_ok = match empty_pop with | Maybe.None -> Vec.len (ref v_empty_popped) | Maybe.Some _ -> 99
     for i in 0 ..< n do
         if i % 2 == 0 then Vec.push_mut (i * 10) (ref mut v)
         else Vec.push (i * 10) (ref mut v)
@@ -94,7 +94,7 @@ fn build_sequence n =
     let g_oob = match Vec.get 99 (ref v) with | Maybe.Some x -> x | Maybe.None -> 7
     let mut cloned = Vec.clone (ref v)
     cloned = Vec.reserve 10 cloned
-    let reserved_cap_ok = if Vec.capacity (ref cloned) >= 15 then 1 else 0
+    let reserved_cap_ok = if Vec.cap (ref cloned) >= 15 then 1 else 0
     cloned = Vec.swap 0 1 cloned
     cloned = Vec.set 0 (cloned[0] + 1) cloned
     cloned = Vec.push_owned 999 cloned
@@ -105,7 +105,7 @@ fn build_sequence n =
     let (rest, pop_val) = popped
     let mut trimmed = Vec.truncate 2 rest
     trimmed = Vec.clear trimmed
-    let after_clear = Vec.length (ref trimmed)
+    let after_clear = Vec.len (ref trimmed)
     let mut builder = Builder { items: Vec.of_array [3, 4], tag: 5 }
     Vec.push_mut 6 (ref mut builder.items)
     let b_arr = Vec.to_array builder.items
@@ -203,7 +203,7 @@ const BadRanges: Maybe<[(i64 * i64)]> = Unicode.property_ranges "NoSuchProp"
 
 private const def build_ascii_class_table :: [ubyte]
 fn build_ascii_class_table =
-    let mut table: Vec<ubyte> = Vec.with_capacity 128
+    let mut table: Vec<ubyte> = Vec.with_cap 128
     for code in 0 ..< 128 do
         let ch = Utf8Char.of_u32_unchecked (code as i32u)
         let mut flags: ubyte = 0ubyte
@@ -690,16 +690,16 @@ fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
             "freeze Vec",
         ),
         (
-            "const def bad :: i64 -> Vec<i64>\nfn bad n = Vec.with_capacity n\n0",
+            "const def bad :: i64 -> Vec<i64>\nfn bad n = Vec.with_cap n\n0",
             "plain values",
         ),
         // 2. Virtual Vec element count (> 262,144) and virtual byte limit (> 16 MiB) trigger E1026.
         (
-            "const def huge_cap :: [i64]\nfn huge_cap =\n    let v: Vec<i64> = Vec.with_capacity 300000\n    Vec.to_array v\nconst V: [i64] = huge_cap()\nV.length",
+            "const def huge_cap :: [i64]\nfn huge_cap =\n    let v: Vec<i64> = Vec.with_cap 300000\n    Vec.to_array v\nconst V: [i64] = huge_cap()\nV.length",
             "compiler limit",
         ),
         (
-            "const def huge_bytes :: [[i64; 16]]\nfn huge_bytes =\n    let v: Vec<[i64; 16]> = Vec.with_capacity 200000\n    Vec.to_array v\nconst V: [[i64; 16]] = huge_bytes()\nV.length",
+            "const def huge_bytes :: [[i64; 16]]\nfn huge_bytes =\n    let v: Vec<[i64; 16]> = Vec.with_cap 200000\n    Vec.to_array v\nconst V: [[i64; 16]] = huge_bytes()\nV.length",
             "compiler limit",
         ),
         (
@@ -708,7 +708,7 @@ fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
         ),
         // 3. Vec / string / char runtime traps become compile-time E1026 diagnostics.
         (
-            "const def neg_cap :: [i64]\nfn neg_cap =\n    let v: Vec<i64> = Vec.with_capacity (-1)\n    Vec.to_array v\nconst V: [i64] = neg_cap()\nV.length",
+            "const def neg_cap :: [i64]\nfn neg_cap =\n    let v: Vec<i64> = Vec.with_cap (-1)\n    Vec.to_array v\nconst V: [i64] = neg_cap()\nV.length",
             "negative Vec capacity",
         ),
         (

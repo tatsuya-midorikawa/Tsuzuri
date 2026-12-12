@@ -1,1 +1,1 @@
-def f :: [i64] -> i64 = \xs -> Array.len xs
+def f :: [i64] -> i64 = \xs -> Array.size xs

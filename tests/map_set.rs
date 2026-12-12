@@ -3,7 +3,7 @@ use tsuzuri::{analyze, llvm};
 
 #[test]
 fn ordered_containers_are_opaque_noncopy_owned_values() {
-    let source = "let map: Map<i64, string> = Map.empty()\nlet set = Set.singleton \"key\"\nMap.length (&map) + Set.length (&set)";
+    let source = "let map: Map<i64, string> = Map.empty()\nlet set = Set.singleton \"key\"\nMap.len (&map) + Set.len (&set)";
     let module = analyze(source).unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
@@ -15,24 +15,22 @@ fn ordered_containers_are_opaque_noncopy_owned_values() {
     for source in [
         "let map: Map<i64, i64> = Map { entries: Vec.empty() }\n0",
         "let map = Map.singleton 1 2\nmap.entries.length",
-        "let map = Map.singleton 1 2\nlet other = { map with entries = Vec.empty() }\nMap.length (&other)",
-        "let map = Map.singleton 1 2\nmatch map with | Map { entries = storage } -> Vec.length (&storage)",
-        "let set = Set.singleton 1\nmatch set with | { entries = storage } -> Vec.length (&storage)",
+        "let map = Map.singleton 1 2\nlet other = { map with entries = Vec.empty() }\nMap.len (&other)",
+        "let map = Map.singleton 1 2\nmatch map with | Map { entries = storage } -> Vec.len (&storage)",
+        "let set = Set.singleton 1\nmatch set with | { entries = storage } -> Vec.len (&storage)",
         "let map: Map<i64, i64> = Map { head: Vec.empty(), rest: Vec.empty(), length: 0 }\n0",
         "let map = Map.singleton 1 2\nmap.head.length",
-        "let map = Map.singleton 1 2\nlet other = { map with length = 5 }\nMap.length (&other)",
-        "let map = Map.singleton 1 2\nmatch map with | Map { rest = storage } -> Vec.length (&storage)",
-        "let set = Set.singleton 1\nmatch set with | { head = storage } -> Vec.length (&storage)",
+        "let map = Map.singleton 1 2\nlet other = { map with length = 5 }\nMap.len (&other)",
+        "let map = Map.singleton 1 2\nmatch map with | Map { rest = storage } -> Vec.len (&storage)",
+        "let set = Set.singleton 1\nmatch set with | { head = storage } -> Vec.len (&storage)",
         "let set = Set.singleton 1\nset.rest.length",
     ] {
         assert_eq!(analyze(source).unwrap_err().code, "E1022", "{source}");
     }
     assert_eq!(
-        analyze(
-            "let map = Map.singleton 1 2\nlet other = map\nMap.length (&map) + Map.length (&other)"
-        )
-        .unwrap_err()
-        .code,
+        analyze("let map = Map.singleton 1 2\nlet other = map\nMap.len (&map) + Map.len (&other)")
+            .unwrap_err()
+            .code,
         "E1012"
     );
     assert_eq!(
@@ -61,7 +59,7 @@ fn ordered_lookup_updates_and_snapshots_use_only_required_constraints() {
         ("let map = Map.singleton 1 \"x\"\nMap.get 1 (&map)", "E1005"),
         ("let map = Map.singleton \"x\" 1\nMap.keys (&map)", "E1005"),
         (
-            "let map = Map.singleton 1 2\nlet next = Map.insert 2 3 map\nMap.length (&map)",
+            "let map = Map.singleton 1 2\nlet next = Map.insert 2 3 map\nMap.len (&map)",
             "E1012",
         ),
         (
@@ -73,7 +71,7 @@ fn ordered_lookup_updates_and_snapshots_use_only_required_constraints() {
             "E1013",
         ),
         (
-            "record Key { value: i64 }\nlet map = Map.insert (Key { value: 1 }) 2 (Map.empty())\nMap.length (&map)",
+            "record Key { value: i64 }\nlet map = Map.insert (Key { value: 1 }) 2 (Map.empty())\nMap.len (&map)",
             "E1005",
         ),
     ] {
@@ -85,10 +83,10 @@ fn ordered_lookup_updates_and_snapshots_use_only_required_constraints() {
 fn set_algebra_and_borrowed_map_values_preserve_ownership() {
     assert_eq!(analyze("let union = 1\nunion").unwrap_err().code, "E0002");
     for source in [
-        "let left = Set.insert 2 (Set.singleton 1)\nlet right = Set.insert 3 (Set.singleton 2)\nlet common = Set.intersect (&left) (&right)\nlet different = Set.difference (&left) (&right)\nlet both = Set.union left right\nSet.length (&common) + Set.length (&different) + Set.length (&both)",
+        "let left = Set.insert 2 (Set.singleton 1)\nlet right = Set.insert 3 (Set.singleton 2)\nlet common = Set.intersect (&left) (&right)\nlet different = Set.difference (&left) (&right)\nlet both = Set.union left right\nSet.len (&common) + Set.len (&different) + Set.len (&both)",
         "let set = Set.union (Set.singleton \"x\") (Set.insert \"y\" (Set.singleton \"x\"))\nSet.fold (\\total key -> total + key.length) 0 (&set)",
         "let text = \"borrowed\"\nlet map = Map.singleton 1 (ref text)\nlet value = Map.at 1 (&map)\nvalue.length",
-        "let map = Map.singleton 1 (Owned.function (\\() -> 42))\nlet map = Map.remove 1 map\nMap.length (&map)",
+        "let map = Map.singleton 1 (Owned.function (\\() -> 42))\nlet map = Map.remove 1 map\nMap.len (&map)",
     ] {
         let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
         for wasm in [false, true] {
@@ -105,7 +103,7 @@ fn set_algebra_and_borrowed_map_values_preserve_ownership() {
             "E1013",
         ),
         (
-            "let mut value = 1\nlet map = Map.singleton 0 (ref mut value)\nMap.length (&map)",
+            "let mut value = 1\nlet map = Map.singleton 0 (ref mut value)\nMap.len (&map)",
             "E1013",
         ),
         ("record Wrapped { map: Map<i64, ref mut string> }", "E1013"),
@@ -126,7 +124,7 @@ fn set_algebra_and_borrowed_map_values_preserve_ownership() {
 fn owned_map_heavy_churn_leaks_zero_and_nan_traps_preserved() {
     let churn_source = r#"def make_vec :: own i64 -> own i64 -> Vec<string>
 fn make_vec key tag =
-    let mut v: Vec<string> = Vec.with_capacity 2
+    let mut v: Vec<string> = Vec.with_cap 2
     v = Vec.push_owned ($"k{key}_v{tag}") v
     v = Vec.push_owned ($"tail_{tag}") v
     v
@@ -139,19 +137,19 @@ fn run_owned_churn _u =
         let k = (i * 353) % 700
         map = Map.insert ($"key_{1000 + k}") (make_vec k 1) map
     let split_chunks = Map.chunk_count (ref map)
-    let split_ok = split_chunks >= 2 && Map.length (ref map) == 700 && Map.invariants_hold (ref map)
+    let split_ok = split_chunks >= 2 && Map.len (ref map) == 700 && Map.invariants_hold (ref map)
     // Heavy overwrite of existing owned values: old Vec<string> must drop, retained string key must stay valid.
     for i in 0i64 ..< 700 do
         let k = (i * 197) % 700
         map = Map.insert ($"key_{1000 + k}") (make_vec k 2) map
-    let mut values_ok = Map.length (ref map) == 700 && Map.chunk_count (ref map) == split_chunks
+    let mut values_ok = Map.len (ref map) == 700 && Map.chunk_count (ref map) == split_chunks
     for k in 0i64 ..< 700 do
         let v = Map.at ($"key_{1000 + k}") (ref map)
-        if Vec.length v != 2 || String.compare (Vec.at 0 v) (ref $"k{k}_v2") != 0 then values_ok = false
+        if Vec.len v != 2 || String.compare (Vec.at 0 v) (ref $"k{k}_v2") != 0 then values_ok = false
     // Remove 600 keys to trigger chunk merges back down to 1 chunk, then clear the rest.
     for i in 0i64 ..< 600 do
         map = Map.remove ($"key_{1000 + i}") map
-    let merged_ok = Map.length (ref map) == 100 && Map.chunk_count (ref map) == 1 && Map.invariants_hold (ref map)
+    let merged_ok = Map.len (ref map) == 100 && Map.chunk_count (ref map) == 1 && Map.invariants_hold (ref map)
     for i in 600i64 ..< 700 do
         map = Map.remove ($"key_{1000 + i}") map
     let empty_ok = Map.is_empty (ref map) && Map.chunk_count (ref map) == 0 && Map.invariants_hold (ref map)
@@ -163,10 +161,10 @@ fn run_owned_set_churn _u =
     for i in 0i64 ..< 700 do
         let k = (i * 353) % 700
         set = Set.insert ($"s_{1000 + k}") set
-    let split_ok = Set.chunk_count (ref set) >= 2 && Set.length (ref set) == 700 && Set.invariants_hold (ref set)
+    let split_ok = Set.chunk_count (ref set) >= 2 && Set.len (ref set) == 700 && Set.invariants_hold (ref set)
     for i in 0i64 ..< 600 do
         set = Set.remove ($"s_{1000 + i}") set
-    let merged_ok = Set.chunk_count (ref set) == 1 && Set.length (ref set) == 100 && Set.invariants_hold (ref set)
+    let merged_ok = Set.chunk_count (ref set) == 1 && Set.len (ref set) == 100 && Set.invariants_hold (ref set)
     for i in 600i64 ..< 700 do
         set = Set.remove ($"s_{1000 + i}") set
     split_ok && merged_ok && Set.is_empty (ref set) && Set.chunk_count (ref set) == 0
@@ -257,7 +255,7 @@ test "Map.get NaN traps on non-empty map" =
 test "Map.singleton NaN traps on lookup and insert" =
     let nan = 0.0 / 0.0
     let m = Map.singleton nan 1
-    let _ = Map.contains_key 1.0 (ref m)
+    let _ = Map.has 1.0 (ref m)
 
 test "Map.singleton NaN traps on insert" =
     let nan = 0.0 / 0.0

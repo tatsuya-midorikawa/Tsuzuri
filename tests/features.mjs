@@ -1540,7 +1540,7 @@ const suites = {
     ],
     traps: [["map_at_missing", []], ["nan_query", []], ["nan_stored", []]],
     inspect(ir) {
-      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Map\.(?:locate|chunk_of|chunk_total|get|at|contains_key)[^\n]*\{([\s\S]*?)^\}/gm)];
+      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Map\.(?:locate|chunk_of|chunk_total|get|at|has|has_ref)[^\n]*\{([\s\S]*?)^\}/gm)];
       assert.ok(lookups.length > 0);
       for (const [, body] of lookups) assert.doesNotMatch(body, /@tz\.(?:alloc|realloc)\(/);
     },
@@ -1561,7 +1561,7 @@ const suites = {
     ],
     traps: [],
     inspect(ir) {
-      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Map\.(?:locate|chunk_of|chunk_total|beyond_last|get|contains_key)[^\n]*\{([\s\S]*?)^\}/gm)];
+      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Map\.(?:locate|chunk_of|chunk_total|beyond_last|get|has|has_ref)[^\n]*\{([\s\S]*?)^\}/gm)];
       assert.ok(lookups.length > 0);
       for (const [, body] of lookups) assert.doesNotMatch(body, /@tz\.(?:alloc|realloc)\(/);
     },
@@ -1782,7 +1782,7 @@ const suites = {
     traps: [["hash_at_missing", []], ["hash_nan_insert", []], ["hash_nan_query_empty", []], ["hash_set_nan", []],
       ["hash_capacity_negative", []], ["hash_capacity_huge", []]],
     inspect(ir) {
-      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.HashMap\.(?:mix|sip13|sip_round|hash_of|probe|find|contains_key|get|at)[^\n]*\{([\s\S]*?)^\}/gm)];
+      const lookups = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.HashMap\.(?:mix|sip13|sip_round|hash_of|probe|find|has|has_ref|get|at)[^\n]*\{([\s\S]*?)^\}/gm)];
       assert.ok(lookups.length > 0);
       for (const [, body] of lookups) assert.doesNotMatch(body, /@tz\.(?:alloc|realloc)\(/);
     },

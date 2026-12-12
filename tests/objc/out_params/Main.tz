@@ -111,7 +111,7 @@ def rec wait_for_zero :: i64 -> i64 = \rounds ->
 
 // The written object is retained: once the pool is gone the place alone holds it.
 def fail_then_drain :: bool -> string = \method ->
-    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+    let (inside, error) = ObjC.pool (\() ->
         let mut error: Maybe<TzErr> = None
         let failed = fail method 7 (ref mut error)
         ($"{failed} {live ()}", error))
@@ -119,7 +119,7 @@ def fail_then_drain :: bool -> string = \method ->
 
 // A call that writes nothing leaves the place as it was.
 def succeed_keeps :: bool -> string = \method ->
-    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+    let (inside, error) = ObjC.pool (\() ->
         let mut error: Maybe<TzErr> = None
         let _ = fail method 3 (ref mut error)
         let ok = succeed method (ref mut error)
@@ -128,7 +128,7 @@ def succeed_keeps :: bool -> string = \method ->
 
 // The callee reads the object that the place held before the call.
 def peek_reads :: bool -> string = \method ->
-    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+    let (inside, error) = ObjC.pool (\() ->
         let mut error: Maybe<TzErr> = None
         let _ = fail method 5 (ref mut error)
         let seen = peek method (ref mut error)
@@ -139,7 +139,7 @@ def peek_reads :: bool -> string = \method ->
 
 // A second object replaces the first, which the writeback releases.
 def replace :: bool -> string = \method ->
-    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+    let (inside, error) = ObjC.pool (\() ->
         let mut error: Maybe<TzErr> = None
         let _ = fail method 1 (ref mut error)
         let _ = fail method 2 (ref mut error)
@@ -148,7 +148,7 @@ def replace :: bool -> string = \method ->
 
 // A written nil makes the place `None` and releases what it held.
 def write_nil_clears :: bool -> string = \method ->
-    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+    let (inside, error) = ObjC.pool (\() ->
         let mut error: Maybe<TzErr> = None
         let _ = fail method 4 (ref mut error)
         let _ = write_nil method (ref mut error)
@@ -173,7 +173,7 @@ def code_of :: Maybe<NSError> -> i64 = \error ->
 
 // Foundation's own out-parameters, read after the pool that held what Foundation autoreleased.
 def foundation :: unit -> string = \() ->
-    let (items, written, listing, writing) = ObjC.with_autorelease_pool (\() ->
+    let (items, written, listing, writing) = ObjC.pool (\() ->
         let mut listing: Maybe<NSError> = None
         let mut writing: Maybe<NSError> = None
         let manager = NSFileManager.default_manager ()
@@ -186,7 +186,7 @@ def foundation :: unit -> string = \() ->
 
 // NSJSONSerialization reports a parse error (NSPropertyListReadCorruptError, 3840).
 def json :: unit -> string = \() ->
-    let (parsed, error) = ObjC.with_autorelease_pool (\() ->
+    let (parsed, error) = ObjC.pool (\() ->
         let mut error: Maybe<NSError> = None
         let data = NSData.with_bytes (ref u8"{oops")
         let parsed = NSJSONSerialization.parse (ref data) 0 (ref mut error)

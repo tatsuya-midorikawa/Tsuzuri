@@ -4872,7 +4872,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("Main.tz"),
-            "let values = [1, 2]\nArray.length (ref values)\n",
+            "let values = [1, 2]\nArray.len (ref values)\n",
         )
         .unwrap();
         let project = Project::load_with_overlays(&root, &BTreeMap::new());

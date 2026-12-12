@@ -1,4 +1,4 @@
-// M10: `ObjC.with_autorelease_pool`, the pool of `@main`, and the pools that the scheduler runs
+// M10: `ObjC.pool`, the pool of `@main`, and the pools that the scheduler runs
 // around each run of a tzroutine. tests/objc_pools.mjs links this program with
 // tests/objc_pools_host.m and Foundation and runs one case for each argument. The host counts its
 // objects between init and dealloc (`tzpool_live`), so the expected output of every case comes
@@ -64,7 +64,7 @@ def rec wait_for_zero :: i64 -> i64 = \rounds ->
 
 // Ten objects are alive inside the pool and none after it.
 def explicit :: unit -> string = \() ->
-    let inside = ObjC.with_autorelease_pool (\() ->
+    let inside = ObjC.pool (\() ->
         autorelease 10
         live ())
     $"{inside} {live ()}"
@@ -72,14 +72,14 @@ def explicit :: unit -> string = \() ->
 // Pools nest: the inner one releases its four objects, the outer one its three. An object that
 // the function returns is owned by the caller and outlives the pool.
 def nested :: unit -> string = \() ->
-    let counts = ObjC.with_autorelease_pool (\() ->
+    let counts = ObjC.pool (\() ->
         autorelease 3
-        let both = ObjC.with_autorelease_pool (\() ->
+        let both = ObjC.pool (\() ->
             autorelease 4
             live ())
         $"{both} {live ()}")
     let none = live ()
-    let kept = ObjC.with_autorelease_pool (\() -> make ())
+    let kept = ObjC.pool (\() -> make ())
     let one = live ()
     let value = tag (ref kept)
     discard kept
@@ -90,7 +90,7 @@ def nested :: unit -> string = \() ->
 def migrate_worker :: unit -> i64 = \() ->
     let mut moved = 0
     for _ in 1 ..= 50 do
-        let changed = ObjC.with_autorelease_pool (\() ->
+        let changed = ObjC.pool (\() ->
             let before = thread ()
             autorelease 1
             Time.sleep (Time.millisecond())
@@ -113,7 +113,7 @@ def migrate :: unit -> string = \() ->
 // Every element is handled inside a pool of its own, on whichever thread runs its chunk.
 def parallel :: unit -> string = \() ->
     let squares = Parallel.map (\(n: i64) ->
-        ObjC.with_autorelease_pool (\() ->
+        ObjC.pool (\() ->
             autorelease n
             n * n)) (Array.init 64 (\i -> i + 1))
     let total = Array.fold (\sum n -> sum + n) 0 squares
@@ -124,7 +124,7 @@ def parallel :: unit -> string = \() ->
 // that do go into the pool are the host's. The class is bound to its thread, which the pool keeps.
 def churn :: i64 -> unit = \count ->
     for _ in 1 ..= count / 1000 do
-        ObjC.with_autorelease_pool (\() ->
+        ObjC.pool (\() ->
             NSMutableArray.array () |> ignore
             autorelease 1000)
 
@@ -140,7 +140,7 @@ def held_by_main :: unit -> string = \() ->
 
 // Foundation's formatting on the stack of a tzroutine of the default size.
 def stack :: unit -> string = \() -> on_routine (Owned.function (\() ->
-    let report = ObjC.with_autorelease_pool (\() ->
+    let report = ObjC.pool (\() ->
         stack_base ()
         let total = foundation_work 10000
         $"{total > 0} {stack_used ()}")
@@ -171,7 +171,7 @@ def auto_exit :: unit -> string = \() ->
 // wait, and what `Routine.with_locked_thread` autoreleases lasts until the tzroutine next gives
 // its thread back.
 def locked :: unit -> string = \() -> on_routine (Owned.function (\() ->
-    let pooled = ObjC.with_autorelease_pool (\() ->
+    let pooled = ObjC.pool (\() ->
         autorelease 5
         Time.sleep (Time.millisecond())
         Routine.yield ()

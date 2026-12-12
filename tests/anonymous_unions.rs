@@ -1048,7 +1048,7 @@ fn injects_read_parameters() {
 fn injects_array_elements() {
     passes(
         &format!(
-            "{COUNT}test \"elements\" =\n    let items: [(i64 | string | bool)] = [1, \"two\", true, -4]\n    let mut total = 0\n    for item in items do\n        total = total + (match item with\n            | :? i64 as n -> n\n            | :? string as s -> s.length\n            | :? bool as b -> if b then 1 else 0)\n    assert (total == 1)\n    let list: [|(i64 | string)|] = [|5, \"abc\"|]\n    assert (List.length list == 2)\n    let wrapped: Maybe<(i64 | string)> = Some 1\n    let pair: ((i64 | string) * (bool | string)) = (2, \"x\")\n    assert (match wrapped with\n        | Some (:? i64 as n) -> n == 1\n        | _ -> false)\n    assert (match pair with\n        | (:? i64 as n, :? string as s) -> n + s.length == 3\n        | _ -> false)\n"
+            "{COUNT}test \"elements\" =\n    let items: [(i64 | string | bool)] = [1, \"two\", true, -4]\n    let mut total = 0\n    for item in items do\n        total = total + (match item with\n            | :? i64 as n -> n\n            | :? string as s -> s.length\n            | :? bool as b -> if b then 1 else 0)\n    assert (total == 1)\n    let list: [|(i64 | string)|] = [|5, \"abc\"|]\n    assert (List.len list == 2)\n    let wrapped: Maybe<(i64 | string)> = Some 1\n    let pair: ((i64 | string) * (bool | string)) = (2, \"x\")\n    assert (match wrapped with\n        | Some (:? i64 as n) -> n == 1\n        | _ -> false)\n    assert (match pair with\n        | (:? i64 as n, :? string as s) -> n + s.length == 3\n        | _ -> false)\n"
         ),
         Edition::E2026,
     );
@@ -1317,7 +1317,7 @@ fn injects_through_select_checked_and_holes() {
 #[test]
 fn collection_literals_pick_their_member() {
     passes(
-        "test \"collections\" =\n    let empty: ([i64] | string) = []\n    let fixed: ([i64; 3] | string) = [1, 2, 3]\n    let list: ([|i64|] | bool) = [|1, 2|]\n    let none: ([|string|] | bool) = [||]\n    let heap: ([i64] | bool) = new [4, 5]\n    let tuple: ((i64 * [string]) | bool) = (1, [])\n    assert (match empty with | :? [i64] as a -> a.length == 0 | :? string -> false)\n    assert (match fixed with | :? [i64; 3] as a -> a[2] == 3 | :? string -> false)\n    assert (match list with | :? [|i64|] as l -> List.length l == 2 | :? bool -> false)\n    assert (match none with | :? [|string|] as l -> List.length l == 0 | :? bool -> false)\n    assert (match heap with | :? [i64] as a -> a[1] == 5 | :? bool -> false)\n    assert (match tuple with | :? (i64 * [string]) as t -> (match t with | (n, xs) -> n + xs.length == 1) | :? bool -> false)\n",
+        "test \"collections\" =\n    let empty: ([i64] | string) = []\n    let fixed: ([i64; 3] | string) = [1, 2, 3]\n    let list: ([|i64|] | bool) = [|1, 2|]\n    let none: ([|string|] | bool) = [||]\n    let heap: ([i64] | bool) = new [4, 5]\n    let tuple: ((i64 * [string]) | bool) = (1, [])\n    assert (match empty with | :? [i64] as a -> a.length == 0 | :? string -> false)\n    assert (match fixed with | :? [i64; 3] as a -> a[2] == 3 | :? string -> false)\n    assert (match list with | :? [|i64|] as l -> List.len l == 2 | :? bool -> false)\n    assert (match none with | :? [|string|] as l -> List.len l == 0 | :? bool -> false)\n    assert (match heap with | :? [i64] as a -> a[1] == 5 | :? bool -> false)\n    assert (match tuple with | :? (i64 * [string]) as t -> (match t with | (n, xs) -> n + xs.length == 1) | :? bool -> false)\n",
         Edition::E2026,
     );
     // Two array members: the elements decide.
@@ -3419,7 +3419,7 @@ fn derived_record_with_anonymous_field() {
 #[test]
 fn hashset_and_map_keys() {
     passes(
-        "def key :: own (i64 | string) -> (i64 | string) = \\v -> v\n\ndef found :: own Maybe<i64> -> i64 = \\m ->\n    match m with\n    | Some n -> n\n    | None -> -1\n\ntest \"hash keys\" =\n    let seen: HashSet<(i64 | string)> = HashSet.empty() |> HashSet.insert (key 1) |> HashSet.insert (key \"one\") |> HashSet.insert (key 1) |> HashSet.insert (key \"1\")\n    assert (HashSet.length seen == 3)\n    assert (HashSet.contains (key \"one\") seen)\n    assert (HashSet.contains (key 1) seen)\n    assert (not (HashSet.contains (key 2) seen))\n    let table: HashMap<(i64 | string), i64> = HashMap.empty() |> HashMap.insert (key \"one\") 10 |> HashMap.insert (key 1) 20 |> HashMap.insert (key \"one\") 30\n    assert (HashMap.length table == 2)\n    assert (found (HashMap.get (key \"one\") table) == 30)\n    assert (found (HashMap.get (key 1) table) == 20)\n    assert (found (HashMap.get (key \"1\") table) == -1)\n\ntest \"ordered keys\" =\n    let set: Set<(i64 | string)> = Set.empty() |> Set.insert (key \"one\") |> Set.insert (key 2) |> Set.insert (key 1) |> Set.insert (key \"one\")\n    assert (Set.length set == 3)\n    assert (Set.contains (key 2) set)\n    assert (not (Set.contains (key \"two\") set))\n    let map: Map<(i64 | string), i64> = Map.empty() |> Map.insert (key \"one\") 10 |> Map.insert (key 1) 20 |> Map.insert (key \"one\") 30\n    assert (Map.length map == 2)\n    assert (found (Map.get (key \"one\") map) == 30)\n    assert (found (Map.get (key 1) map) == 20)\n    assert (found (Map.get (key 2) map) == -1)\n    let mut keys = \"\"\n    for (k, _) in Map.iter map do\n        keys = keys + Display.display k + \";\"\n    assert (keys == \"1;one;\")\n",
+        "def key :: own (i64 | string) -> (i64 | string) = \\v -> v\n\ndef found :: own Maybe<i64> -> i64 = \\m ->\n    match m with\n    | Some n -> n\n    | None -> -1\n\ntest \"hash keys\" =\n    let seen: HashSet<(i64 | string)> = HashSet.empty() |> HashSet.insert (key 1) |> HashSet.insert (key \"one\") |> HashSet.insert (key 1) |> HashSet.insert (key \"1\")\n    assert (HashSet.len seen == 3)\n    assert (HashSet.contains (key \"one\") seen)\n    assert (HashSet.contains (key 1) seen)\n    assert (not (HashSet.contains (key 2) seen))\n    let table: HashMap<(i64 | string), i64> = HashMap.empty() |> HashMap.insert (key \"one\") 10 |> HashMap.insert (key 1) 20 |> HashMap.insert (key \"one\") 30\n    assert (HashMap.len table == 2)\n    assert (found (HashMap.get (key \"one\") table) == 30)\n    assert (found (HashMap.get (key 1) table) == 20)\n    assert (found (HashMap.get (key \"1\") table) == -1)\n\ntest \"ordered keys\" =\n    let set: Set<(i64 | string)> = Set.empty() |> Set.insert (key \"one\") |> Set.insert (key 2) |> Set.insert (key 1) |> Set.insert (key \"one\")\n    assert (Set.len set == 3)\n    assert (Set.contains (key 2) set)\n    assert (not (Set.contains (key \"two\") set))\n    let map: Map<(i64 | string), i64> = Map.empty() |> Map.insert (key \"one\") 10 |> Map.insert (key 1) 20 |> Map.insert (key \"one\") 30\n    assert (Map.len map == 2)\n    assert (found (Map.get (key \"one\") map) == 30)\n    assert (found (Map.get (key 1) map) == 20)\n    assert (found (Map.get (key 2) map) == -1)\n    let mut keys = \"\"\n    for (k, _) in Map.iter map do\n        keys = keys + Display.display k + \";\"\n    assert (keys == \"1;one;\")\n",
         Edition::E2027,
     );
 }
@@ -3772,7 +3772,7 @@ def collection :: own string -> string = \text ->
         match value with
         | :? i64 as n -> $"i64 {n}"
         | :? utf8string as s -> $"utf8string {s.length}"
-        | :? Map<string, i64> as map -> $"map {Map.length map}"
+        | :? Map<string, i64> as map -> $"map {Map.len map}"
     | Error error -> Display.display error
 
 def sequence :: own string -> string = \text ->
@@ -3780,7 +3780,7 @@ def sequence :: own string -> string = \text ->
     match decoded with
     | Ok value ->
         match value with
-        | :? Set<i64> as set -> $"set {Set.length set}"
+        | :? Set<i64> as set -> $"set {Set.len set}"
         | :? string as s -> "string " + s
         | :? bool as b -> $"bool {b}"
     | Error error -> Display.display error
@@ -3890,7 +3890,7 @@ test "dyn Encode supports encode_into on anonymous unions" =
     let word: (i64 | string) = "one"
     let number: (i64 | string) = 1
     let stored: [dyn Encode] = [Dyn.of word, Dyn.of number, Dyn.of (1, "one")]
-    let mut buf: Vec<ubyte> = Vec.with_capacity 64
+    let mut buf: Vec<ubyte> = Vec.with_cap 64
     for item in stored do
         assert (Result.is_ok (ref (Json.encode_into item (ref mut buf))))
         Vec.push_mut 59ubyte (ref mut buf)
@@ -7998,12 +7998,12 @@ test "widened keys" =
         let key: (f64 | i64 | string) = narrow_key (i % 3)
         counts = Map.insert key (before + 1) counts
         wide = HashSet.insert k wide
-    assert (HashSet.length wide == 3)
+    assert (HashSet.len wide == 3)
     let half: (f64 | i64 | string) = 0.5
     let wide = HashSet.insert half wide
     let probe: (f64 | i64 | string) = "s1"
     let one: (f64 | i64 | string) = 1
-    assert (HashSet.length wide == 4 && HashSet.contains probe wide)
+    assert (HashSet.len wide == 4 && HashSet.contains probe wide)
     assert (not (HashSet.contains one wide))
     let other: (f64 | i64 | string) = 0.5
     let counts = Map.insert other 9 counts
@@ -8025,9 +8025,9 @@ test "narrowed keys" =
     let s2: (i64 | string) = "s2"
     let four: (i64 | string) = 4
     let three: (i64 | string) = 3
-    assert (HashMap.length seen == 4)
+    assert (HashMap.len seen == 4)
     assert (found (HashMap.get s2 seen) == 2 && found (HashMap.get four seen) == 4)
-    assert (not (HashMap.contains_key three seen))
+    assert (not (HashMap.has three seen))
     let mut flags: HashSet<(f64 | i64 | bool)> = HashSet.empty()
     for i in 0i64 ..< 5 do
         let v: (f64 | i64 | bool) = if i == 0 then 1 elif i == 1 then true elif i == 2 then 2.5 elif i == 3 then 1 else false
@@ -8040,7 +8040,7 @@ test "narrowed keys" =
     let yes: (i64 | bool) = true
     let uno: (i64 | bool) = 1
     let two: (i64 | bool) = 2
-    assert (HashSet.length flags == 4 && HashSet.length kept == 3)
+    assert (HashSet.len flags == 4 && HashSet.len kept == 3)
     assert (HashSet.contains yes kept && HashSet.contains uno kept)
     assert (not (HashSet.contains two kept))
 "#
@@ -8658,7 +8658,7 @@ def json_of :: Encode<'a> => own 'a -> string = \value ->
     set = HashSet.insert u set
     set = HashSet.insert k set
     let probe: Pairs = empties ()
-    assert (HashSet.length set == 3 && HashSet.contains probe set)
+    assert (HashSet.len set == 3 && HashSet.contains probe set)
 
 test "decoded" =
     let v: Cells = read2 "[1, \"a\"]"
@@ -8818,7 +8818,7 @@ test "binders" =
     let a7: (i64 | [(i64 | string)]) = 7
     let a2: (i64 | [(i64 | string)]) = 2
     let keys: HashSet<[(i64 | string)]> = HashSet.empty() |> HashSet.insert (key a7) |> HashSet.insert (key a) |> HashSet.insert (key a2) |> HashSet.insert (key b) |> HashSet.insert (key c)
-    assert (HashSet.length keys == 4)
+    assert (HashSet.len keys == 4)
     let one: [(i64 | string)] = [1, "b"]
     assert (HashSet.contains one keys)
 "#;

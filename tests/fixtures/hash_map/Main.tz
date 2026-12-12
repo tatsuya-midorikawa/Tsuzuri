@@ -14,10 +14,10 @@ fn run_map_ops start count seed =
         elif op < 6 then
             map = HashMap.remove key map
         else
-            let found = HashMap.contains_key key (ref map)
+            let found = HashMap.has key (ref map)
             acc = acc * 31 + (if found then deref (HashMap.at key (ref map)) else 7)
         step = step + 1
-    HashMap.fold (\total key value -> total * 31 + deref key * 7 + deref value) (acc * 1000003 + HashMap.length (ref map)) (ref map)
+    HashMap.fold (\total key value -> total * 31 + deref key * 7 + deref value) (acc * 1000003 + HashMap.len (ref map)) (ref map)
 
 private def run_set_ops :: own HashSet<i64> -> own i64 -> own i64 -> i64
 fn run_set_ops start count seed =
@@ -37,7 +37,7 @@ fn run_set_ops start count seed =
         else
             acc = acc * 31 + (if HashSet.contains key (ref set) then 1 else 7)
         step = step + 1
-    HashSet.fold (\total key -> total * 31 + deref key * 7) (acc * 1000003 + HashSet.length (ref set)) (ref set)
+    HashSet.fold (\total key -> total * 31 + deref key * 7) (acc * 1000003 + HashSet.len (ref set)) (ref set)
 
 export def hash_ops :: own i64 -> own i64 -> i64
 fn hash_ops count seed = run_map_ops HashMap.empty() count seed
@@ -49,13 +49,13 @@ export def hash_seeded_ops :: own i64 -> own i64 -> own i64 -> i64
 fn hash_seeded_ops count seed table_seed = run_map_ops (HashMap.with_seed (table_seed as i64u)) count seed
 
 export def hash_seeded_capacity_ops :: own i64 -> own i64 -> own i64 -> i64
-fn hash_seeded_capacity_ops count seed table_seed = run_map_ops (HashMap.with_capacity_and_seed (count / 2) (table_seed as i64u)) count seed
+fn hash_seeded_capacity_ops count seed table_seed = run_map_ops (HashMap.with_cap_seed (count / 2) (table_seed as i64u)) count seed
 
 export def hash_set_seeded_ops :: own i64 -> own i64 -> own i64 -> i64
 fn hash_set_seeded_ops count seed table_seed = run_set_ops (HashSet.with_seed (table_seed as i64u)) count seed
 
 export def hash_set_seeded_capacity_ops :: own i64 -> own i64 -> own i64 -> i64
-fn hash_set_seeded_capacity_ops count seed table_seed = run_set_ops (HashSet.with_capacity_and_seed (count / 2) (table_seed as i64u)) count seed
+fn hash_set_seeded_capacity_ops count seed table_seed = run_set_ops (HashSet.with_cap_seed (count / 2) (table_seed as i64u)) count seed
 
 export def hash_sip13 :: own i64 -> own i64 -> own i64 -> i64
 fn hash_sip13 key0 key1 message = (HashMap.sip13 (key0 as i64u) (key1 as i64u) (message as i64u)) as i64
@@ -72,7 +72,7 @@ fn hash_borrowed_keys count =
     index = 0
     while index < 2 * count do
         let key = to_string index
-        let present = HashMap.contains_key_ref (ref key) (ref map)
+        let present = HashMap.has_ref (ref key) (ref map)
         if present then found = found + 1
         let value =
             match HashMap.get_ref (ref key) (ref map) with
@@ -91,9 +91,9 @@ fn hash_borrowed_keys count =
     index = 0
     while index < 2 * count do
         let key = to_string index
-        if index % 2 == 0 && HashMap.contains_key_ref (ref key) (ref map) then still = still + 1
+        if index % 2 == 0 && HashMap.has_ref (ref key) (ref map) then still = still + 1
         index = index + 1
-    sum * 1000003 + found * 1009 + HashMap.length (ref map) * 7 + still
+    sum * 1000003 + found * 1009 + HashMap.len (ref map) * 7 + still
 
 export def hash_set_borrowed_keys :: own i64 -> i64
 fn hash_set_borrowed_keys count =
@@ -120,7 +120,7 @@ fn hash_set_borrowed_keys count =
         let key = to_string index
         if HashSet.contains_ref (ref key) (ref set) then left = left + 1
         index = index + 1
-    found * 1000003 + left * 1009 + HashSet.length (ref set)
+    found * 1000003 + left * 1009 + HashSet.len (ref set)
 
 private def flood_mix :: own i64u -> i64
 fn flood_mix hash =
@@ -130,9 +130,9 @@ fn flood_mix hash =
 
 private def colliding_keys :: own i64 -> Vec<i64>
 fn colliding_keys count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     let mut candidate = 0
-    while Vec.length (ref keys) < count do
+    while Vec.len (ref keys) < count do
         if ((flood_mix (Hash.hash (ref candidate))) & 2047) == 0 then keys = Vec.push_owned candidate keys
         candidate = candidate + 1
     keys
@@ -141,20 +141,20 @@ private def flood_map :: own HashMap<i64, i64> -> ref Vec<i64> -> i64
 fn flood_map start keys =
     let mut map = start
     let mut index = 0
-    while index < Vec.length keys do
+    while index < Vec.len keys do
         map = HashMap.insert keys[index] index map
         index = index + 1
-    assert (HashMap.length (ref map) == Vec.length keys)
+    assert (HashMap.len (ref map) == Vec.len keys)
     HashMap.longest_probe (ref map)
 
 private def flood_set :: own HashSet<i64> -> ref Vec<i64> -> i64
 fn flood_set start keys =
     let mut set = start
     let mut index = 0
-    while index < Vec.length keys do
+    while index < Vec.len keys do
         set = HashSet.insert keys[index] set
         index = index + 1
-    assert (HashSet.length (ref set) == Vec.length keys)
+    assert (HashSet.len (ref set) == Vec.len keys)
     HashSet.longest_probe (ref set)
 
 export def hash_flood :: own i64 -> i64
@@ -163,7 +163,7 @@ fn hash_flood table_seed =
     let seed = table_seed as i64u
     let unkeyed = flood_map HashMap.empty() (ref keys)
     let keyed = flood_map (HashMap.with_seed seed) (ref keys)
-    let sized = flood_map (HashMap.with_capacity_and_seed 600 seed) (ref keys)
+    let sized = flood_map (HashMap.with_cap_seed 600 seed) (ref keys)
     let unkeyed_set = flood_set HashSet.empty() (ref keys)
     let keyed_set = flood_set (HashSet.with_seed seed) (ref keys)
     if unkeyed >= 500 && unkeyed_set >= 500 && keyed <= 64 && sized <= 64 && keyed_set <= 64 then 1 else 0
@@ -182,7 +182,7 @@ fn hash_strings count =
         map = HashMap.insert (to_string (index % 9)) (to_string index) map
         index = index + 1
     map = HashMap.remove "3" map
-    HashMap.length (ref map) * 100000 + HashMap.fold (\total _key value -> total * 7 + value.length) 0 (ref map)
+    HashMap.len (ref map) * 100000 + HashMap.fold (\total _key value -> total * 7 + value.length) 0 (ref map)
 
 record Bucketed { value: i64 } deriving (Eq)
 
@@ -205,12 +205,12 @@ fn hash_collisions count =
     index = 0
     while index < count do
         if index % 3 != 0 then
-            assert (HashMap.contains_key (Bucketed { value: index }) (ref map))
+            assert (HashMap.has (Bucketed { value: index }) (ref map))
             total = total + deref (HashMap.at (Bucketed { value: index }) (ref map))
         else
-            assert (!(HashMap.contains_key (Bucketed { value: index }) (ref map)))
+            assert (!(HashMap.has (Bucketed { value: index }) (ref map)))
         index = index + 1
-    total * 1000 + HashMap.length (ref map)
+    total * 1000 + HashMap.len (ref map)
 
 export def hash_iter_order :: i64
 fn hash_iter_order =
@@ -272,16 +272,16 @@ fn hash_task_drop =
     let text = "owned capture"
     let map = HashMap.insert 1 (Pending { text: text }) HashMap.empty()
     let empty = HashMap.remove 1 map
-    HashMap.length (ref empty)
+    HashMap.len (ref empty)
 
 export def hash_capacity :: own i64 -> i64
 fn hash_capacity count =
-    let mut map: HashMap<i64, i64> = HashMap.with_capacity count
+    let mut map: HashMap<i64, i64> = HashMap.with_cap count
     let mut index = 0
     while index < count do
         map = HashMap.insert index index map
         index = index + 1
-    HashMap.length (ref map)
+    HashMap.len (ref map)
 
 export def hash_at_missing :: i64
 fn hash_at_missing =
@@ -292,27 +292,27 @@ fn hash_at_missing =
 export def hash_nan_insert :: i64
 fn hash_nan_insert =
     let map = HashMap.insert (0.0 / 0.0) 1 HashMap.empty()
-    HashMap.length (ref map)
+    HashMap.len (ref map)
 
 export def hash_nan_query_empty :: bool
 fn hash_nan_query_empty =
     let map: HashMap<f64, i64> = HashMap.empty()
-    HashMap.contains_key (0.0 / 0.0) (ref map)
+    HashMap.has (0.0 / 0.0) (ref map)
 
 export def hash_set_nan :: i64
 fn hash_set_nan =
     let set = HashSet.insert (0.0 / 0.0) HashSet.empty()
-    HashSet.length (ref set)
+    HashSet.len (ref set)
 
 export def hash_capacity_negative :: i64
 fn hash_capacity_negative =
-    let map: HashMap<i64, i64> = HashMap.with_capacity (-1)
-    HashMap.length (ref map)
+    let map: HashMap<i64, i64> = HashMap.with_cap (-1)
+    HashMap.len (ref map)
 
 export def hash_capacity_huge :: i64
 fn hash_capacity_huge =
-    let map: HashMap<i64, i64> = HashMap.with_capacity 1152921504606846977
-    HashMap.length (ref map)
+    let map: HashMap<i64, i64> = HashMap.with_cap 1152921504606846977
+    HashMap.len (ref map)
 
 // A28: removing a function from a map borrows the key only while `remove` runs.
 export def hash_remove_functions :: own i64 -> i64
@@ -330,10 +330,10 @@ fn hash_remove_functions count =
     let mut total = 0
     let mut key = 0
     while key < count do
-        if HashMap.contains_key key (ref map) then
+        if HashMap.has key (ref map) then
             total = total + (deref (HashMap.at key (ref map))) 1
         key = key + 1
-    HashMap.length (ref map) * 1000000 + total
+    HashMap.len (ref map) * 1000000 + total
 
 // The key that `remove_ref` borrowed moves after the call.
 export def hash_remove_ref_then_move :: i64
@@ -342,7 +342,7 @@ fn hash_remove_ref_then_move =
     let key = "a"
     let map = HashMap.remove_ref (ref key) map
     let moved = key
-    (deref (HashMap.at "b" (ref map))) () + HashMap.length (ref map) * 10 + moved.length * 100
+    (deref (HashMap.at "b" (ref map))) () + HashMap.len (ref map) * 10 + moved.length * 100
 
 // An owned function that owns a string: removing it from the map drops both once.
 export def hash_owned_function_drop :: i64
@@ -350,4 +350,4 @@ fn hash_owned_function_drop =
     let text = "owned capture"
     let map = HashMap.insert 1 (Owned.function (\() -> text.length)) HashMap.empty()
     let empty = HashMap.remove 1 map
-    HashMap.length (ref empty)
+    HashMap.len (ref empty)

@@ -478,12 +478,12 @@ fn send_and_sync_are_checked_at_the_types_that_a_constructor_variable_stands_for
 #[test]
 fn routine_scope_shares_a_sync_borrow() {
     for source in [
-        "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.length (ref seen)",
+        "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.len (ref seen)",
         "let table = [1i64, 2i64, 3i64]\nlet sums = Routine.scope (ref table) 3 (\\shared index -> Array.sum shared + index)\nArray.sum (ref sums)",
         "let text = \"shared\"\nlet lengths = Routine.scope (ref text) 2 (\\shared index -> shared.length + index)\nArray.sum (ref lengths)",
         "let shared = Arc.new (Atomic.create 0i64)\nlet seen = Routine.scope (ref shared) 2 (\\arc index -> Atomic.fetch_add (Arc.get arc) index)\nArray.sum (ref seen)",
-        "let lock = Mutex.create 0i64\nlet seen = Routine.scope (ref lock) 4 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + index; deref value }))\nArray.length (ref seen)",
-        "let seen = Routine.scope (ref 5i64) 0 (\\shared index -> deref shared + index)\nArray.length (ref seen)",
+        "let lock = Mutex.create 0i64\nlet seen = Routine.scope (ref lock) 4 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + index; deref value }))\nArray.len (ref seen)",
+        "let seen = Routine.scope (ref 5i64) 0 (\\shared index -> deref shared + index)\nArray.len (ref seen)",
         "let outer = Routine.scope (ref 1i64) 2 (\\shared index -> Array.sum (ref (Routine.scope shared 2 (\\inner position -> deref inner + position + index))))\nArray.sum (ref outer)",
     ] {
         emits(source);
@@ -657,7 +657,7 @@ fn a_mutex_result_never_holds_a_borrow_of_the_locked_value() {
 #[test]
 fn mutex_programs_type_check_and_the_closure_result_is_owned() {
     for source in [
-        "let lock = Mutex.create [1i64, 2i64]\nMutex.with_lock (ref lock) (\\values -> Array.length (deref values))",
+        "let lock = Mutex.create [1i64, 2i64]\nMutex.with_lock (ref lock) (\\values -> Array.len (deref values))",
         "let lock = Mutex.create 5i64\nlet seen = Mutex.with_lock (ref lock) (\\value -> { deref value = deref value + 1; deref value })\nseen + Mutex.into_inner lock",
         "record Totals { count: i64, sum: i64 }\nlet lock = Mutex.create (Totals { count: 0, sum: 0 })\nMutex.with_lock (ref lock) (\\totals -> { deref totals = Totals { count: (deref totals).count + 1, sum: (deref totals).sum + 5 }; (deref totals).sum })",
         "let outer = Mutex.create 1i64\nlet inner = Mutex.create 2i64\nlet borrowed = ref inner\nMutex.with_lock (ref outer) (\\_a -> Mutex.with_lock borrowed (\\b -> deref b))",
@@ -908,7 +908,7 @@ fn group_lengths(ir: &str) -> Vec<&str> {
 
 #[test]
 fn routine_scope_is_one_group_of_children() {
-    let source = "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.length (ref seen)";
+    let source = "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.len (ref seen)";
     let [native, wasm] = emits(source);
     for ir in [&native, &wasm] {
         assert!(
@@ -930,14 +930,14 @@ fn routine_scope_is_one_group_of_children() {
         assert_eq!(group_lengths(ir), ["4"], "{ir}");
     }
     let [native, wasm] = emits(
-        "let counter = Atomic.create 0i64\nlet few = Routine.scope (ref counter) 3 (\\shared index -> Atomic.fetch_add shared index)\nlet many = Routine.scope (ref counter) 5000 (\\shared index -> Atomic.fetch_add shared index)\nArray.length (ref few) + Array.length (ref many)",
+        "let counter = Atomic.create 0i64\nlet few = Routine.scope (ref counter) 3 (\\shared index -> Atomic.fetch_add shared index)\nlet many = Routine.scope (ref counter) 5000 (\\shared index -> Atomic.fetch_add shared index)\nArray.len (ref few) + Array.len (ref many)",
     );
     for ir in [&native, &wasm] {
         assert_eq!(group_lengths(ir), ["3", "5000"], "{ir}");
     }
     // A count that is not known is the same value that sizes the array of results: one slot, one child.
     let [native, wasm] = emits(
-        "def spread :: i64 -> i64\nfn spread n =\n    let counter = Atomic.create 0i64\n    let seen = Routine.scope (ref counter) n (\\shared index -> Atomic.fetch_add shared index)\n    Array.length (ref seen)\nspread 6",
+        "def spread :: i64 -> i64\nfn spread n =\n    let counter = Atomic.create 0i64\n    let seen = Routine.scope (ref counter) n (\\shared index -> Atomic.fetch_add shared index)\n    Array.len (ref seen)\nspread 6",
     );
     for ir in [&native, &wasm] {
         let lengths = group_lengths(ir);
@@ -1108,7 +1108,7 @@ fn channel_lowering_calls_the_runtime_and_closes_by_drop() {
     for source in [
         "let values = Parallel.init 2 (\\index -> index + 1)\nArray.sum (ref values)",
         "let lock = Mutex.create 0i64\nMutex.with_lock (ref lock) (\\value -> deref value)",
-        "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 2 (\\shared index -> Atomic.fetch_add shared index)\nArray.length (ref seen)",
+        "let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 2 (\\shared index -> Atomic.fetch_add shared index)\nArray.len (ref seen)",
     ] {
         for ir in emits(source) {
             assert!(

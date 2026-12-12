@@ -68,7 +68,7 @@ test "phase1_contractions_and_einsum" =
     let vb3 = Tensor.view (ref b_3d_bcast)
     // Create non-contiguous A with identical logical values via permute -> clone -> permute
     let p021 = Tensor.permute [0, 2, 1] (ref vab)
-    let a_perm_src = Tensor.to_tensor (ref p021)
+    let a_perm_src = Tensor.own (ref p021)
     let vaps = Tensor.view (ref a_perm_src)
     let va_noncontig = Tensor.permute [0, 2, 1] (ref vaps)
     match (Linalg.matmul (ref vab) (ref vb2), Linalg.matmul (ref vab) (ref vb3), Linalg.matmul (ref va_noncontig) (ref vb2)) with

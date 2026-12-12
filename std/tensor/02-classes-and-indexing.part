@@ -154,7 +154,7 @@ private def slice_raw { r } :: ref [Slice.Axis] -> ref { r } ['a] -> own i64 -> 
 /// let t = Tensor.init [3, 3] (\i -> i)
 /// let v = Tensor.view (ref t)
 /// let sub = Tensor.slice [Slice.step 2 0 (-1), Slice.step 2 0 (-1)] (ref v)
-/// Tensor.to_array (Tensor.to_tensor (ref sub))
+/// Tensor.to_array (Tensor.own (ref sub))
 /// ```
 def slice { r } :: own [Slice.Axis] -> ref View<'a> { r } -> View<'a> { r } = \axes view -> slice_raw (ref axes) view.data view.offset (ref view.shape) (ref view.strides) false
 
@@ -306,8 +306,8 @@ private def sel_layout :: ref [Slice.Sel] -> own i64 -> ref [i64] -> ref [i64] -
         if shape[d] == 0 then input_empty = true else ()
     let mut new_offset = if input_empty then 0 else offset
     let mut out_empty = input_empty
-    let mut out_shape = Vec.with_capacity out_rank
-    let mut out_strides = Vec.with_capacity out_rank
+    let mut out_shape = Vec.with_cap out_rank
+    let mut out_strides = Vec.with_cap out_rank
     let mut in_axis = 0
     for i in 0i64 ..< sels.length do
         match sels[i] with
@@ -364,7 +364,7 @@ private def sel_layout :: ref [Slice.Sel] -> own i64 -> ref [i64] -> ref [i64] -
             in_axis = in_axis + 1
     else ()
     if out_empty then
-        let mut zero_strides = Vec.with_capacity out_rank
+        let mut zero_strides = Vec.with_cap out_rank
         for _d in 0i64 ..< out_rank do
             Vec.push_mut 0 (ref mut zero_strides)
         (0, out_shape, zero_strides)

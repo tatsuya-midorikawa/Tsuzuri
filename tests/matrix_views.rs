@@ -26,11 +26,11 @@ fn emits(source: &str) -> [String; 2] {
 }
 
 const BASE: &str =
-    "let m = Matrix.init 3 4 (\\i j -> i * 10 + j)\nlet whole = MatrixView.of_matrix (ref m)\n";
+    "let m = Matrix.init 3 4 (\\i j -> i * 10 + j)\nlet whole = MatrixView.of (ref m)\n";
 
-const READ_ONLY: &str = "let m = Matrix.init 3 4 (\\i j -> i * 10 + j)\nlet whole = MatrixView.of_matrix (ref m)\nlet t = MatrixView.transpose whole\nlet window = MatrixView.sub 1 1 2 2 whole\nlet column = MatrixView.col 2 whole\nlet top = MatrixView.row 0 whole\nlet copy = MatrixView.to_matrix t\nlet sum = MatrixView.fold (\\acc x -> acc + x) 0 window\nlet product = MatrixView.mul t whole\nlet mapped = MatrixView.map (\\x -> x * 2) window\nlet strided = MatrixView.strided 1 2 2 4 2 (Matrix.as_array (ref m))\nderef (MatrixView.at 2 1 t) + MatrixView.rows column + MatrixView.cols top + sum + Maybe.or 0 (MatrixView.get 0 3 top) + deref (Matrix.at 3 2 (ref copy)) + deref (Matrix.at 3 3 (ref product)) + deref (Matrix.at 1 0 (ref mapped)) + MatrixView.offset strided + MatrixView.row_stride strided + MatrixView.col_stride strided + Array.length (MatrixView.data whole)";
+const READ_ONLY: &str = "let m = Matrix.init 3 4 (\\i j -> i * 10 + j)\nlet whole = MatrixView.of (ref m)\nlet t = MatrixView.transpose whole\nlet window = MatrixView.sub 1 1 2 2 whole\nlet column = MatrixView.col 2 whole\nlet top = MatrixView.row 0 whole\nlet copy = MatrixView.own t\nlet sum = MatrixView.fold (\\acc x -> acc + x) 0 window\nlet product = MatrixView.mul t whole\nlet mapped = MatrixView.map (\\x -> x * 2) window\nlet strided = MatrixView.strided 1 2 2 4 2 (Matrix.as_array (ref m))\nderef (MatrixView.at 2 1 t) + MatrixView.rows column + MatrixView.cols top + sum + Maybe.or 0 (MatrixView.get 0 3 top) + deref (Matrix.at 3 2 (ref copy)) + deref (Matrix.at 3 3 (ref product)) + deref (Matrix.at 1 0 (ref mapped)) + MatrixView.offset strided + MatrixView.row_stride strided + MatrixView.col_stride strided + Array.len (MatrixView.data whole)";
 
-const MUTABLE: &str = "let mut data = [0, 0, 0, 0, 0, 0, 0, 0, 0]\nlet mut view = MatrixView.of_array_mut 3 3 (ref mut data)\nMatrixView.write 1 2 7 (ref mut view)\nMatrixView.fill 4 (ref mut view)\nlet row = MatrixView.row_mut 1 (ref mut view)\nArray.write 0 9 row\nlet mut inner = MatrixView.sub_mut 1 1 2 2 (ref mut view)\nMatrixView.fill 1 (ref mut inner)\nlet source = [10, 20, 30, 40]\nlet from = MatrixView.of_array 2 2 (ref source)\nlet mut corner = MatrixView.sub_mut 0 0 2 2 (ref mut view)\nMatrixView.copy_from (MatrixView.transpose from) (ref mut corner)\nMatrixView.map_in_place (\\x -> x + 1) (ref mut corner)\nlet seen = MatrixView.freeze (ref view)\nlet total = MatrixView.fold (\\acc x -> acc + x) 0 seen\nlet flipped = MatrixView.transpose_mut view\nlet last = MatrixView.freeze (ref flipped)\ntotal + MatrixView.rows last";
+const MUTABLE: &str = "let mut data = [0, 0, 0, 0, 0, 0, 0, 0, 0]\nlet mut view = MatrixView.of_array_mut 3 3 (ref mut data)\nMatrixView.write 1 2 7 (ref mut view)\nMatrixView.fill 4 (ref mut view)\nlet row = MatrixView.row_mut 1 (ref mut view)\nArray.write 0 9 row\nlet mut inner = MatrixView.sub_mut 1 1 2 2 (ref mut view)\nMatrixView.fill 1 (ref mut inner)\nlet source = [10, 20, 30, 40]\nlet from = MatrixView.of_array 2 2 (ref source)\nlet mut corner = MatrixView.sub_mut 0 0 2 2 (ref mut view)\nMatrixView.copy_from (MatrixView.transpose from) (ref mut corner)\nMatrixView.map_mut (\\x -> x + 1) (ref mut corner)\nlet seen = MatrixView.freeze (ref view)\nlet total = MatrixView.fold (\\acc x -> acc + x) 0 seen\nlet flipped = MatrixView.transpose_mut view\nlet last = MatrixView.freeze (ref flipped)\ntotal + MatrixView.rows last";
 
 #[test]
 fn matrix_views_accept_the_documented_operations() {
@@ -38,7 +38,7 @@ fn matrix_views_accept_the_documented_operations() {
     emits(MUTABLE);
     // A view of a view, and several views of one owner, at once.
     emits(&format!(
-        "{BASE}let a = MatrixView.sub 0 0 2 2 whole\nlet b = MatrixView.transpose a\nlet c = MatrixView.of_matrix (ref m)\nMatrixView.rows a + MatrixView.rows b + MatrixView.cols c"
+        "{BASE}let a = MatrixView.sub 0 0 2 2 whole\nlet b = MatrixView.transpose a\nlet c = MatrixView.of (ref m)\nMatrixView.rows a + MatrixView.rows b + MatrixView.cols c"
     ));
     // The owner is usable again after the last use of its views.
     emits(&format!(
@@ -74,7 +74,7 @@ fn matrix_view_records_are_opaque() {
 #[test]
 fn views_borrow_their_owner_and_cannot_outlive_it() {
     let message = rejects(
-        "def leak {r} :: ref {r} Matrix<i64> -> MatrixView<i64> {r}\nfn leak outer =\n    let m = Matrix.init 2 2 (\\i j -> i + j)\n    MatrixView.of_matrix (ref m)\n0",
+        "def leak {r} :: ref {r} Matrix<i64> -> MatrixView<i64> {r}\nfn leak outer =\n    let m = Matrix.init 2 2 (\\i j -> i + j)\n    MatrixView.of (ref m)\n0",
         "E1013",
     );
     assert!(message.contains("does not live long enough"), "{message}");
@@ -140,7 +140,7 @@ fn writable_views_hold_an_exclusive_borrow() {
 
 #[test]
 fn view_constraints_follow_array_rules() {
-    let words = "let w = Matrix.init 2 2 (\\i j -> \"x\")\nlet v = MatrixView.of_matrix (ref w)\n";
+    let words = "let w = Matrix.init 2 2 (\\i j -> \"x\")\nlet v = MatrixView.of (ref w)\n";
     for source in [
         "let s = MatrixView.at 0 1 v\ns.length",
         "MatrixView.rows (MatrixView.transpose (MatrixView.sub 0 0 1 2 v))",
@@ -148,7 +148,7 @@ fn view_constraints_follow_array_rules() {
         emits(&format!("{words}{source}"));
     }
     for source in [
-        "let n = MatrixView.to_matrix v\nMatrix.rows (ref n)",
+        "let n = MatrixView.own v\nMatrix.rows (ref n)",
         "MatrixView.fold (\\total s -> total + 1) 0 v",
         "Maybe.is_some (ref (MatrixView.get 0 0 v))",
         "let n = MatrixView.map (\\s -> 1) v\nMatrix.rows (ref n)",
@@ -166,7 +166,7 @@ fn view_constraints_follow_array_rules() {
     ));
     for source in [
         "MatrixView.fill \"z\" (ref mut view)",
-        "MatrixView.map_in_place (\\s -> s) (ref mut view)",
+        "MatrixView.map_mut (\\s -> s) (ref mut view)",
     ] {
         let message = rejects(&format!("{mut_words}{source}"), "E1005");
         assert!(
@@ -213,7 +213,7 @@ fn view_modules_load_with_the_modules_they_use() {
 fn view_products_use_the_same_separately_rounded_kernel() {
     for literal in ["1.5f32", "1.5", "3i64"] {
         let source = format!(
-            "let a = Matrix.init 2 2 (\\i j -> {literal})\nlet v = MatrixView.of_matrix (ref a)\nlet p = MatrixView.mul (MatrixView.transpose v) v\nMatrix.rows (ref p)"
+            "let a = Matrix.init 2 2 (\\i j -> {literal})\nlet v = MatrixView.of (ref a)\nlet p = MatrixView.mul (MatrixView.transpose v) v\nMatrix.rows (ref p)"
         );
         for ir in emits(&source) {
             assert!(

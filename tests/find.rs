@@ -88,7 +88,7 @@ fn std_search_ranks_exact_before_borrow_before_partial() {
     let text = stdout(&output);
     let lines: Vec<&str> = text.lines().collect();
     assert!(
-        lines.contains(&"exact   Array.length :: ref ['a] -> i64"),
+        lines.contains(&"exact   Array.len :: ref ['a] -> i64"),
         "{text}"
     );
     assert!(lines.contains(&"exact   Array.sum :: Numeric<'a> => ref ['a] -> 'a"));

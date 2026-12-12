@@ -426,7 +426,7 @@ fn agrees text bytes event =
                 same && Json.token_equals (ref utf8) bytes (ref lexeme) && !(Json.token_equals (ref other) bytes (ref lexeme))
             else
                 match unescaped with
-                | Error error -> error.kind == Json.LoneSurrogate && Vec.length (ref buffer) == 0
+                | Error error -> error.kind == Json.LoneSurrogate && Vec.len (ref buffer) == 0
                 | Ok _ -> false
 
 /// The byte reader's events written again with the incremental writer: the FNV-1a hash of the output, the

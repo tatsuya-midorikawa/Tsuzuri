@@ -123,8 +123,8 @@ fn hostile kind =
         | Result.Ok _ -> 0
         | Result.Error error -> error_number (ref error)
     elif kind == 5 then archive_error (TensorCodec.decode_npz (Array.copy (ref good)))
-    elif kind == 6 then archive_error (TensorCodec.decode_safetensors (Array.copy (ref good)))
-    elif kind == 7 then archive_error (TensorCodec.decode_safetensors [255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 123ubyte, 125ubyte])
+    elif kind == 6 then archive_error (TensorCodec.decode_st (Array.copy (ref good)))
+    elif kind == 7 then archive_error (TensorCodec.decode_st [255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 123ubyte, 125ubyte])
     elif kind == 8 then
         match TensorCodec.inflate 100 [7ubyte, 255ubyte, 255ubyte] with
         | Result.Ok _ -> 0
@@ -225,10 +225,10 @@ fn safetensors_round_trip _unused =
     let narrow = Tensor.init [3] (\i -> (i + 1) as i8u)
     let middle = Tensor.init [2, 2] (\i -> (i * 7) as i32)
     let tensors = [("narrow", TensorCodec.to_raw (Tensor.view (ref narrow))), ("wide", TensorCodec.to_raw (Tensor.view (ref wide))), ("middle", TensorCodec.to_raw (Tensor.view (ref middle)))]
-    let file = Result.get (TensorCodec.encode_safetensors_with [("format", "pt"), ("step", "3")] (ref tensors))
-    let plain = Result.get (TensorCodec.encode_safetensors (ref tensors))
-    let place = Result.get (TensorCodec.inspect_safetensors "wide" (ref file))
-    let archive = Result.get (TensorCodec.decode_safetensors file)
+    let file = Result.get (TensorCodec.encode_st_with [("format", "pt"), ("step", "3")] (ref tensors))
+    let plain = Result.get (TensorCodec.encode_st (ref tensors))
+    let place = Result.get (TensorCodec.inspect_st "wide" (ref file))
+    let archive = Result.get (TensorCodec.decode_st file)
     let first: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "wide" (ref archive)
     let second: Result<Tensor<i8u>, TensorCodec.Error> = TensorCodec.archive_get "narrow" (ref archive)
     let third: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "middle" (ref archive)

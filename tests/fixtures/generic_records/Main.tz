@@ -94,7 +94,7 @@ fn guard_drops tally n =
         | Maybe.None -> -1
     let text = "abc"
     let shown_length = (Display.display (ref shown)).length
-    guards[0].call text + shown_length * 10 + counter.count * 100 + received * 10000 + Vec.length (ref holders) * 100000 + Rc.strong_count (ref shared) * 1000000
+    guards[0].call text + shown_length * 10 + counter.count * 100 + received * 10000 + Vec.len (ref holders) * 100000 + Rc.strong_count (ref shared) * 1000000
 
 def weighted :: own [Pair<i64, i64>] -> i64
 fn weighted pairs =
@@ -220,4 +220,4 @@ fn convention_drops n =
         | Maybe.Some boxed -> boxed.value "abcdefghi"
         | Maybe.None -> -1
     let channels = Vec.clear channels
-    (read + received * 10000000 + Vec.length (ref channels)) * 100000000 + Atomic.load (Arc.get (ref tally))
+    (read + received * 10000000 + Vec.len (ref channels)) * 100000000 + Atomic.load (Arc.get (ref tally))

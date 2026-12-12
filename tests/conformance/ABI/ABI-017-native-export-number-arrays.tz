@@ -1,5 +1,5 @@
 export def total :: ref [f32] -> ref [i8] -> ref [i64u] -> f32 = \values bytes words ->
-    Array.fold (\sum value -> sum + value) 0.0f32 values + ((Array.length bytes + Array.length words) as f32)
+    Array.fold (\sum value -> sum + value) 0.0f32 values + ((Array.len bytes + Array.len words) as f32)
 
 0
 

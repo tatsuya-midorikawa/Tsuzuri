@@ -1,5 +1,5 @@
 //! M04 Phase 1 + Phase 2: Objective-C / Apple C Blocks (`ObjC.Block<F>`, `ObjC.block`,
-//! `ObjC.copy_block`, `ObjC.call_block`, Block arguments on `extern def` / `extern class` /
+//! `ObjC.dup_block`, `ObjC.call`, Block arguments on `extern def` / `extern class` /
 //! `extern class export`, and Block results via `objc_retainBlock`).
 
 use std::fs;
@@ -152,13 +152,13 @@ fn rejects_invalid_block_types_positions_and_call_forms() {
         DiagnosticKind::ObjcObjectPosition,
     );
 
-    // `ObjC.call_block` used as function value or partially applied -> `E1008` `objc_block_not_called`.
+    // `ObjC.call` used as function value or partially applied -> `E1008` `objc_block_not_called`.
     rejects(
-        "def f :: ref ObjC.Block<(i64 -> i64 -> i64)> -> (i64 -> i64) = \\b -> ObjC.call_block b 1\n",
+        "def f :: ref ObjC.Block<(i64 -> i64 -> i64)> -> (i64 -> i64) = \\b -> ObjC.call b 1\n",
         DiagnosticKind::ObjcBlockNotCalled,
     );
     rejects(
-        "def f :: unit -> i64 = \\() ->\n    let _g: ref ObjC.Block<(i64 -> i64)> -> (i64 -> i64) = ObjC.call_block\n    0\n",
+        "def f :: unit -> i64 = \\() ->\n    let _g: ref ObjC.Block<(i64 -> i64)> -> (i64 -> i64) = ObjC.call\n    0\n",
         DiagnosticKind::ObjcBlockNotCalled,
     );
 
@@ -179,12 +179,12 @@ fn enforces_non_copy_send_sync_and_capture_rules() {
 
     // Staged function with intermediate `let` returning a closure cannot be passed to `ObjC.block` (`E1008` `fnptr_argument`).
     rejects(
-        "def staged_let :: i64 -> (unit -> i64) = \\tok ->\n    let y = tok + 1\n    \\() -> y\ndef bad :: unit -> i64 = \\() ->\n    let b = ObjC.block staged_let 0\n    ObjC.call_block (ref b) ()\n",
+        "def staged_let :: i64 -> (unit -> i64) = \\tok ->\n    let y = tok + 1\n    \\() -> y\ndef bad :: unit -> i64 = \\() ->\n    let b = ObjC.block staged_let 0\n    ObjC.call (ref b) ()\n",
         DiagnosticKind::FnptrArgument,
     );
     // Reusable function cannot capture `ObjC.Block<F>` (`E1005` `capture_exclusive_in_reusable_function`).
     rejects(
-        "def tick :: i64 -> unit = \\_t -> ()\ndef bad :: unit -> (unit -> unit) = \\() ->\n    let b = ObjC.block tick 0\n    \\() -> ObjC.call_block (ref b) ()\n",
+        "def tick :: i64 -> unit = \\_t -> ()\ndef bad :: unit -> (unit -> unit) = \\() ->\n    let b = ObjC.block tick 0\n    \\() -> ObjC.call (ref b) ()\n",
         DiagnosticKind::CaptureExclusiveInReusableFunction,
     );
 
@@ -194,17 +194,17 @@ def tick :: i64 -> i64 -> i64 = \\tok x -> tok + x
 
 def send_and_share :: unit -> i64 = \\() ->
     let b1 = ObjC.block tick 10
-    let b2 = ObjC.copy_block (ref b1)
+    let b2 = ObjC.dup_block (ref b1)
     let shared = Arc.new b1
     let shared2 = Arc.share (ref shared)
     let ch: Channel<i64> = Channel.make 1
     let sig = Channel.share ch
     tzroutine {
-        let v1 = ObjC.call_block (Arc.get (ref shared2)) 5
-        let v2 = ObjC.call_block (ref b2) 7
+        let v1 = ObjC.call (Arc.get (ref shared2)) 5
+        let v2 = ObjC.call (ref b2) 7
         Channel.send sig (v1 + v2)
     }
-    let once_fn = Owned.function (\\() -> ObjC.call_block (Arc.get (ref shared)) 1)
+    let once_fn = Owned.function (\\() -> ObjC.call (Arc.get (ref shared)) 1)
     let v3 = Owned.call (ref once_fn) ()
     match Channel.recv ch with
     | Maybe.Some s -> s + v3
@@ -306,7 +306,7 @@ export def run_c_blocks :: i64 -> i64 = \\tok ->
     );
 
     // Full Objective-C + Phase 2 (`enumerate` signature `"v32@?0@8Q16^B24"`, `+0` `objc_retainBlock`
-    // vs `@returns_retained`, M03 IMP taking `ref ObjC.Block<F>`, nested Block `M14` D10, and `ObjC.call_block`).
+    // vs `@returns_retained`, M03 IMP taking `ref ObjC.Block<F>`, nested Block `M14` D10, and `ObjC.call`).
     let full_src = format!(
         "{NSOBJECT}\
 @trusted
@@ -322,8 +322,8 @@ extern \"TzFetcher\" class export Fetcher : NSObject {{
 }}
 
 def on_fetch :: ref Fetcher -> i64 -> ref ObjC.Block<(bool -> unit)> -> unit = \\_self _tok done ->
-    let copy = ObjC.copy_block done
-    ObjC.call_block (ref copy) true
+    let copy = ObjC.dup_block done
+    ObjC.call (ref copy) true
 
 def on_enum :: i64 -> Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit = \\_tok _obj idx stop ->
     if idx == 1i64u then
@@ -332,16 +332,16 @@ def on_enum :: i64 -> Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit = \
         ()
 
 def on_nested :: i64 -> ref ObjC.Block<(i64 -> i64)> -> i64 = \\_tok inner ->
-    ObjC.call_block inner 21
+    ObjC.call inner 21
 
 export def exercise_phase2 :: i64 -> i64 = \\tok ->
     let eb = ObjC.block on_enum tok
     let mut stop = false
-    ObjC.call_block (ref eb) Maybe.None 1i64u (ref mut stop)
+    ObjC.call (ref eb) Maybe.None 1i64u (ref mut stop)
     let b0 = host_get_plus0_block ()
     let _ = host_new_plus1_block ()
     let nb = ObjC.block on_nested tok
-    ObjC.call_block (ref nb) (ref b0)
+    ObjC.call (ref nb) (ref b0)
 "
     );
     let full_mod = accepts(&full_src);
@@ -374,7 +374,7 @@ fn gates_wasm_linux_trap_return_and_domain() {
 def tick :: i64 -> unit = \\_tok -> ()
 def main :: unit -> i32 = \\() ->
     let b = ObjC.block tick 0
-    ObjC.call_block (ref b) ()
+    ObjC.call (ref b) ()
     0
 ";
     let module = accepts(src);
@@ -458,7 +458,7 @@ def main :: unit -> i32 = \\() -> hold ()
 extern \"c_new_block\" def c_new_block :: unit -> ObjC.Block<(i64 -> i64)>
 export def use_retained :: i64 = \\() ->
     let b = c_new_block ()
-    ObjC.call_block (ref b) 7
+    ObjC.call (ref b) 7
 ",
     );
     let pure_retained_ir = apple(&pure_retained, llvm::Entry::Library);
@@ -499,32 +499,32 @@ export def test_unit_blocks :: i64 = \\() ->
     let b1 = ObjC.block unit_implicit 10
     let b2 = ObjC.block unit_explicit 20
     let b3 = ObjC.block unit_staged 30
-    ObjC.call_block (ref b1) () + ObjC.call_block (ref b2) () + ObjC.call_block (ref b3) ()
+    ObjC.call (ref b1) () + ObjC.call (ref b2) () + ObjC.call (ref b3) ()
 
 def test_family :: ref TzFactory -> i64 = \\f ->
     let a = TzFactory.copy_handler ()
     let _ = TzFactory.new_opt_handler ()
     let c = TzFactory.init_handler f
-    ObjC.call_block (ref a) 1 + ObjC.call_block (ref c) 2
+    ObjC.call (ref a) 1 + ObjC.call (ref c) 2
 
 export def test_borrowed_override :: i64 = \\() ->
     let b = TzFactory.copy_borrowed ()
-    ObjC.call_block (ref b) 3
+    ObjC.call (ref b) 3
 
 export def test_boundary_and_out :: i64 = \\() ->
     tzroutine { () }
     let r1 = match TzFactory.risky_handler () with
-        | Result.Ok b -> ObjC.call_block (ref b) 4
+        | Result.Ok b -> ObjC.call (ref b) 4
         | Result.Error _ -> 0
     let r1b = match c_risky_blk () with
-        | Result.Ok b -> ObjC.call_block (ref b) 4
+        | Result.Ok b -> ObjC.call (ref b) 4
         | Result.Error _ -> 0
     let mut e1: Maybe<NSError> = Maybe.None
     let b2 = TzFactory.handler_err (ref mut e1)
     let mut e2: Maybe<NSError> = Maybe.None
     let _ = c_canon_i64 (ref mut e2)
     let b3 = c_canon_blk (ref mut e2)
-    r1 + r1b + ObjC.call_block (ref b2) 5 + ObjC.call_block (ref b3) 6
+    r1 + r1b + ObjC.call (ref b2) 5 + ObjC.call (ref b3) 6
 ",
     );
     let edge_ir = apple(&edge_mod, llvm::Entry::Library);

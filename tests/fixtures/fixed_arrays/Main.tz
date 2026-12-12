@@ -139,7 +139,7 @@ fn trap_slice =
 export def fixed_mut_slice :: own i64 -> i64
 fn fixed_mut_slice x =
     let mut v: [i64; 5] = [x, x + 4, x + 1, x + 3, x + 2]
-    Array.sort_in_place (ref mut v[1..<5])
+    Array.sort_mut (ref mut v[1..<5])
     match Array.split_at_mut 2 (ref mut v) with
     | (left, right) ->
         Array.write 0 (left[0] + 10) left

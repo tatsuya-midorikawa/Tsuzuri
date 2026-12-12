@@ -256,7 +256,7 @@ private def slice_push_utf8_scalar { r } :: own i64 -> ref mut SliceWriter { r }
 /// Appends a single byte `byte` to `output`.
 ///
 /// ```tsuzuri run=65
-/// let mut out: Vec<ubyte> = Vec.with_capacity 8
+/// let mut out: Vec<ubyte> = Vec.with_cap 8
 /// ByteWriter.u8 65ubyte (ref mut out)
 /// out[0] as i64
 /// ```
@@ -265,7 +265,7 @@ def u8 :: own ubyte -> ref mut Vec<ubyte> -> unit = \byte output -> Vec.push_mut
 /// Appends all bytes of `bytes` to `output` with a single bulk copy (`Vec.extend_slice`).
 ///
 /// ```tsuzuri run=hi
-/// let mut out: Vec<ubyte> = Vec.with_capacity 8
+/// let mut out: Vec<ubyte> = Vec.with_cap 8
 /// let src: [ubyte] = [104ubyte, 105ubyte]
 /// ByteWriter.put (ref src) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -275,7 +275,7 @@ def put :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output -> Vec.exte
 /// Appends the UTF-8 bytes of `text` to `output` without copying or re-validating.
 ///
 /// ```tsuzuri run=hello
-/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// let mut out: Vec<ubyte> = Vec.with_cap 16
 /// let text = u8"hello"
 /// ByteWriter.utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -287,7 +287,7 @@ def utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> Vec.e
 /// encode as the replacement character U+FFFD (`EF BF BD`).
 ///
 /// ```tsuzuri run=aé😀
-/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// let mut out: Vec<ubyte> = Vec.with_cap 16
 /// let text = "aé😀"
 /// ByteWriter.str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -314,7 +314,7 @@ def str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
 /// temporary string allocation (writes directly into `output`'s spare capacity via `integer.ll`).
 ///
 /// ```tsuzuri run=-9223372036854775808
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// ByteWriter.i64 (-9223372036854775808) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -324,7 +324,7 @@ def i64 :: own i64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter._
 /// temporary string allocation.
 ///
 /// ```tsuzuri run=18446744073709551615
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// ByteWriter.u64 18446744073709551615i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -333,7 +333,7 @@ def u64 :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.
 /// Appends the lowercase ASCII hexadecimal representation of `value` (without `0x`) to `output`.
 ///
 /// ```tsuzuri run=deadbeef
-/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// let mut out: Vec<ubyte> = Vec.with_cap 16
 /// ByteWriter.hex 3735928559i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -342,7 +342,7 @@ def hex :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.
 /// Appends the uppercase ASCII hexadecimal representation of `value` (without `0x`) to `output`.
 ///
 /// ```tsuzuri run=DEADBEEF
-/// let mut out: Vec<ubyte> = Vec.with_capacity 16
+/// let mut out: Vec<ubyte> = Vec.with_cap 16
 /// ByteWriter.hex_up 3735928559i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -352,7 +352,7 @@ def hex_up :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWrit
 /// `nan`, `inf`, `-inf`, and `-0`) directly to `output` with zero temporary string allocation.
 ///
 /// ```tsuzuri run=3.14
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// ByteWriter.f64 3.14 (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -364,7 +364,7 @@ def f64 :: own f64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter._
 /// `output` already has enough capacity (traps when `precision < 0` or `> 4096`).
 ///
 /// ```tsuzuri run=19.95
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// ByteWriter.f64_fixed 2 19.95 (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
@@ -377,7 +377,7 @@ def f64_fixed :: own i64 -> own f64 -> ref mut Vec<ubyte> -> unit = \precision v
 /// bulk-copying clean spans with `Vec.extend_slice`.
 ///
 /// ```tsuzuri run=&lt;a%20href=&quot;x&quot;&gt;A%20&amp;%20&#39;B&#39;&lt;/a&gt;
-/// let mut out: Vec<ubyte> = Vec.with_capacity 64
+/// let mut out: Vec<ubyte> = Vec.with_cap 64
 /// let raw = u8"<a href=\"x\">A & 'B'</a>"
 /// ByteWriter.html_esc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -397,7 +397,7 @@ def html_esc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
 /// `&gt;`, `&quot;`, `&#39;`).
 ///
 /// ```tsuzuri run=1%20&lt;%202%20&amp;%203%20&gt;%200
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// let text = u8"1 < 2 & 3 > 0"
 /// ByteWriter.html_esc_utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -409,7 +409,7 @@ def html_esc_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output
 /// UTF-8 and lone surrogates encode as U+FFFD.
 ///
 /// ```tsuzuri run=a&amp;b&lt;😀&gt;
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// let text = "a&b<😀>"
 /// ByteWriter.html_esc_str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -440,7 +440,7 @@ def html_esc_str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
 /// 16-byte SIMD chunk scanning and bulk `Vec.extend_slice`.
 ///
 /// ```tsuzuri run=a\"b\\c\nd
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// let raw = u8"a\"b\\c\nd"
 /// ByteWriter.json_esc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -459,7 +459,7 @@ def json_esc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
 /// Appends the JSON-escaped content (without surrounding quotes) of UTF-8 `text` to `output`.
 ///
 /// ```tsuzuri run=hi\t\"ok\"
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// let text = u8"hi\t\"ok\""
 /// ByteWriter.json_esc_utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -471,7 +471,7 @@ def json_esc_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output
 /// pairs encode as 4-byte UTF-8; lone surrogates escape as `\uXXXX` matching `std/Json.tz`.
 ///
 /// ```tsuzuri run=line1\n\"😀\"
-/// let mut out: Vec<ubyte> = Vec.with_capacity 32
+/// let mut out: Vec<ubyte> = Vec.with_cap 32
 /// let text = "line1\n\"😀\""
 /// ByteWriter.json_esc_str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -501,7 +501,7 @@ def json_esc_str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
 /// passed through verbatim in 16-byte SIMD chunks; all other bytes encoded as uppercase `%XX`).
 ///
 /// ```tsuzuri run=hello%2520world%252F%253Fq%253D1~_.-
-/// let mut out: Vec<ubyte> = Vec.with_capacity 64
+/// let mut out: Vec<ubyte> = Vec.with_cap 64
 /// let raw = u8"hello world/?q=1~_.-"
 /// ByteWriter.url_enc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
@@ -525,8 +525,8 @@ def url_enc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
 /// when `false`, `+` is preserved literally. On `InvalidPercentEscape`, `output` is left untouched.
 ///
 /// ```tsuzuri run=a%20b+c%20|%20a+b%20c
-/// let mut q: Vec<ubyte> = Vec.with_capacity 32
-/// let mut p: Vec<ubyte> = Vec.with_capacity 32
+/// let mut q: Vec<ubyte> = Vec.with_cap 32
+/// let mut p: Vec<ubyte> = Vec.with_cap 32
 /// let raw = u8"a+b%2Bc"
 /// let _ = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref raw)) (ref mut q)
 /// let raw2 = u8"a+b%20c"

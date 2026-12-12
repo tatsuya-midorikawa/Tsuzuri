@@ -139,7 +139,7 @@ const USE_ALL: &str = "\
 def describe :: Result<unit, ObjC.Exception> -> string = \\r ->
     match r with
     | Ok () -> \"ok\"
-    | Error e -> $\"{ObjC.exception_name (ref e)}: {ObjC.exception_reason (ref e)}\"
+    | Error e -> $\"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}\"
 
 export def run :: i64 = \\() ->
     let thrower = TzThrower.make ()
@@ -754,7 +754,7 @@ def main :: unit -> i32 = \\() ->
         match host_value n with
         | Ok v -> v
         | Error _ -> 0) [1, 2, 3]
-    if Array.length values == 3 then 0 else 1
+    if Array.len values == 3 then 0 else 1
 ",
         )),
         llvm::Entry::Console,
@@ -978,7 +978,7 @@ def main :: unit -> i32 = \\() ->
 
 #[test]
 fn the_readers_have_the_effect_extern_and_need_ffi() {
-    let source = "def name :: ref ObjC.Exception -> string = \\e -> ObjC.exception_name e\n\ndef reason :: ref ObjC.Exception -> string = \\e -> ObjC.exception_reason e\n";
+    let source = "def name :: ref ObjC.Exception -> string = \\e -> ObjC.exc_name e\n\ndef reason :: ref ObjC.Exception -> string = \\e -> ObjC.exc_reason e\n";
     let module = accepts(source);
     let summary = effects::summarize(
         &module,
@@ -1004,13 +1004,12 @@ fn the_readers_have_the_effect_extern_and_need_ffi() {
         "\
 def keep :: own ObjC.Exception -> unit = \\e ->
     tzroutine {
-        let _text = ObjC.exception_reason (ref e)
+        let _text = ObjC.exc_reason (ref e)
     }
 ",
     );
     // The type of the readers.
-    let module =
-        accepts("def f :: ref ObjC.Exception -> string = \\e -> ObjC.exception_reason e\n");
+    let module = accepts("def f :: ref ObjC.Exception -> string = \\e -> ObjC.exc_reason e\n");
     let types = module.types();
     let f = module.functions.iter().find(|f| f.name == "f").unwrap();
     assert_eq!(
@@ -1028,7 +1027,7 @@ def keep :: own ObjC.Exception -> unit = \\e ->
             ),
             (
                 "Main.tz",
-                "def reason :: ref ObjC.Exception -> string = \\e -> ObjC.exception_reason e\n\ndef main :: unit -> i32 = \\() -> 0\n",
+                "def reason :: ref ObjC.Exception -> string = \\e -> ObjC.exc_reason e\n\ndef main :: unit -> i32 = \\() -> 0\n",
             ),
         ],
     );
@@ -1041,7 +1040,7 @@ def keep :: own ObjC.Exception -> unit = \\e ->
     assert!(!output.status.success(), "{text}");
     assert!(
         text.contains(
-            "the root package may not use capability 'ffi' ('ObjC.exception_reason'); add \"ffi\" to allow in [capabilities]"
+            "the root package may not use capability 'ffi' ('ObjC.exc_reason'); add \"ffi\" to allow in [capabilities]"
         ),
         "{text}"
     );
@@ -1061,7 +1060,7 @@ fn the_readers_ask_the_runtime_and_copy_units() {
 export def run :: i64 = \\() ->
     match host_value 1 with
     | Ok v -> v
-    | Error e -> String.len (ObjC.exception_name (ref e)) + String.len (ObjC.exception_reason (ref e))
+    | Error e -> String.len (ObjC.exc_name (ref e)) + String.len (ObjC.exc_reason (ref e))
 ",
             ),
         )],
@@ -1080,7 +1079,7 @@ export def run :: i64 = \\() ->
         String::from_utf8_lossy(&output.stderr)
     );
     let ir = fs::read_to_string(&out).unwrap();
-    for name in ["exception_name", "exception_reason"] {
+    for name in ["exc_name", "exc_reason"] {
         let lines = body(&ir, &format!("@tz.builtin.ObjC.{name}("));
         let text = lines.join("\n");
         // The class is looked up at run time: no class reference, no CoreFoundation link.
@@ -1101,7 +1100,7 @@ export def run :: i64 = \\() ->
         assert!(text.contains(", [2 x i64] %"), "{text}");
         assert_eq!(
             text.contains("@class_respondsToSelector"),
-            name == "exception_reason",
+            name == "exc_reason",
             "{text}"
         );
     }

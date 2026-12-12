@@ -10,7 +10,7 @@ record HashMap<'key, 'value> { entries: Vec<Entry<'key, 'value>>, slots: Slots, 
 ///
 /// ```tsuzuri run=0
 /// let map: HashMap<string, i64> = HashMap.empty()
-/// HashMap.length map
+/// HashMap.len map
 /// ```
 def empty :: HashMap<'key, 'value> = HashMap { entries: Vec.empty(), slots: Empty, key0: 0i64u, key1: 0i64u, keyed: false }
 
@@ -19,9 +19,9 @@ def empty :: HashMap<'key, 'value> = HashMap { entries: Vec.empty(), slots: Empt
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=2
-/// HashMap.empty() |> HashMap.insert "a" 1 |> HashMap.insert "b" 2 |> HashMap.insert "a" 3 |> HashMap.length
+/// HashMap.empty() |> HashMap.insert "a" 1 |> HashMap.insert "b" 2 |> HashMap.insert "a" 3 |> HashMap.len
 /// ```
-def length :: ref HashMap<'key, 'value> -> i64 = \map -> Vec.length (ref map.entries)
+def len :: ref HashMap<'key, 'value> -> i64 = \map -> Vec.len (ref map.entries)
 
 /// Whether the map has no entries.
 ///
@@ -30,7 +30,7 @@ def length :: ref HashMap<'key, 'value> -> i64 = \map -> Vec.length (ref map.ent
 /// ```tsuzuri run=true
 /// HashMap.empty() |> HashMap.insert 1 "one" |> HashMap.remove 1 |> HashMap.is_empty
 /// ```
-def is_empty :: ref HashMap<'key, 'value> -> bool = \map -> length map == 0
+def is_empty :: ref HashMap<'key, 'value> -> bool = \map -> len map == 0
 
 private def mix :: own i64u -> i64 = \hash ->
     let first = (hash ^ (hash >>> 33)) * 0xff51afd7ed558ccd
@@ -104,10 +104,10 @@ private def empty_slots :: own i64 -> Slots = \size ->
 private def slots_len :: ref Slots -> i64 = \slots ->
     match slots with
     | Empty -> 0
-    | B1 table -> Vec.length (ref table)
-    | B2 table -> Vec.length (ref table)
-    | B4 table -> Vec.length (ref table)
-    | B8 table -> Vec.length (ref table)
+    | B1 table -> Vec.len (ref table)
+    | B2 table -> Vec.len (ref table)
+    | B4 table -> Vec.len (ref table)
+    | B8 table -> Vec.len (ref table)
 
 private def probe_i8 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> -> ref [i8] -> ref 'key -> own i64 -> (i64 * i64) = \entries table key hash ->
     let mask = table.length - 1
@@ -168,7 +168,7 @@ private def rebuild_i8 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i8> = \
     let mut table = new [i8](size, \_index -> -1i8)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
-    let count = Vec.length entries
+    let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
@@ -181,7 +181,7 @@ private def rebuild_i16 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i16> =
     let mut table = new [i16](size, \_index -> -1i16)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
-    let count = Vec.length entries
+    let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
@@ -194,7 +194,7 @@ private def rebuild_i32 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i32> =
     let mut table = new [i32](size, \_index -> -1i32)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
-    let count = Vec.length entries
+    let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
@@ -207,7 +207,7 @@ private def rebuild_i64 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i64> =
     let mut table = new [i64](size, \_index -> -1i64)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
-    let count = Vec.length entries
+    let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
@@ -255,11 +255,11 @@ private def insert_slot_i64 :: ref mut [i64..] -> own i64 -> own i64 -> unit = \
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=1
-/// HashMap.with_capacity 100 |> HashMap.insert "a" 1 |> HashMap.length
+/// HashMap.with_cap 100 |> HashMap.insert "a" 1 |> HashMap.len
 /// ```
-def with_capacity :: own i64 -> HashMap<'key, 'value> = \count ->
+def with_cap :: own i64 -> HashMap<'key, 'value> = \count ->
     let size = table_size count
-    if count == 0 then empty() else HashMap { entries: Vec.with_capacity count, slots: empty_slots size, key0: 0i64u, key1: 0i64u, keyed: false }
+    if count == 0 then empty() else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: 0i64u, key1: 0i64u, keyed: false }
 
 /// An empty map whose hashes are keyed by `seed`, so keys chosen to share table positions under the
 /// fixed mixing of `empty` spread out. The 128-bit key is two SplitMix64 outputs of the seed, and the
@@ -278,12 +278,12 @@ def with_seed :: own i64u -> HashMap<'key, 'value> = \seed -> HashMap { entries:
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=20
-/// let map = HashMap.with_capacity_and_seed 16 2026i64u |> HashMap.insert 1 10 |> HashMap.insert 2 20
+/// let map = HashMap.with_cap_seed 16 2026i64u |> HashMap.insert 1 10 |> HashMap.insert 2 20
 /// HashMap.get 2 map |> Maybe.or 0
 /// ```
-def with_capacity_and_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \count seed ->
+def with_cap_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \count seed ->
     let size = table_size count
-    if count == 0 then with_seed seed else HashMap { entries: Vec.with_capacity count, slots: empty_slots size, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15i64u), keyed: true }
+    if count == 0 then with_seed seed else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15i64u), keyed: true }
 
 /// An empty map keyed by a seed from the operating system (`Random.next_u64`). A failure to get one is
 /// reported, never replaced by a fixed seed. Not available on the default wasm32 target, which has no
@@ -295,7 +295,7 @@ def with_capacity_and_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \co
 /// def main :: unit -> i32 = \() ->
 ///     let! made = HashMap.try_randomized ()
 ///     match made with
-///     | Result.Ok map -> if HashMap.contains_key "a" (HashMap.insert "a" 1 map) then 0 else 1
+///     | Result.Ok map -> if HashMap.has "a" (HashMap.insert "a" 1 map) then 0 else 1
 ///     | Result.Error _ -> 2
 /// ```
 def try_randomized :: own unit -> IO<Result<HashMap<'key, 'value>, Os.Error>> = \_unit -> IO.map (\seed ->
@@ -311,31 +311,31 @@ def try_randomized :: own unit -> IO<Result<HashMap<'key, 'value>, Os.Error>> = 
 /// def main :: unit -> i32 = \() ->
 ///     let! map = HashMap.randomized ()
 ///     let counts = map |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
-///     if HashMap.length counts == 2 then 0 else 1
+///     if HashMap.len counts == 2 then 0 else 1
 /// ```
 def randomized :: own unit -> IO<HashMap<'key, 'value>> = \_unit -> IO.map (\made -> Result.get made) (try_randomized ())
 
 /// Whether an entry has `key`, which is borrowed.
 ///
 /// @complexity expected O(1), worst O(n)
-/// @see HashMap.contains_key
+/// @see HashMap.has
 ///
 /// ```tsuzuri run=true
 /// let key = "tea"
-/// HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.contains_key_ref (ref key)
+/// HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.has_ref (ref key)
 /// ```
-def contains_key_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashMap<'key, 'value> -> bool = \key map -> find map key >= 0
+def has_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashMap<'key, 'value> -> bool = \key map -> find map key >= 0
 
 /// Whether an entry has `key`.
 ///
 /// @complexity expected O(1), worst O(n)
-/// @see HashMap.contains_key_ref
+/// @see HashMap.has_ref
 ///
 /// ```tsuzuri run=true%20false
 /// let map = HashMap.empty() |> HashMap.insert 1 "one"
-/// $"{HashMap.contains_key 1 map} {HashMap.contains_key 2 map}"
+/// $"{HashMap.has 1 map} {HashMap.has 2 map}"
 /// ```
-def contains_key :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> bool = \key map -> contains_key_ref (ref key) map
+def has :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> bool = \key map -> has_ref (ref key) map
 
 /// The value for `key`, which is borrowed, or `None`.
 ///
@@ -464,7 +464,7 @@ private def clear_slots_mut :: ref mut Slots -> unit = \slots ->
 /// ```
 def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key value map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     let size = slots_len (ref map.slots)
     let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
     let slot = match found_pair with | (pos, _) -> pos
@@ -493,11 +493,11 @@ def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> ref mut Ha
 ///
 /// ```tsuzuri run=1%2030
 /// let map = HashMap.empty() |> HashMap.insert "a" 10 |> HashMap.insert "a" 30
-/// $"{HashMap.length map} {deref (HashMap.at "a" map)}"
+/// $"{HashMap.len map} {deref (HashMap.at "a" map)}"
 /// ```
 def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key value map ->
     let hash = hash_of (ref map) (ref key)
-    let count = length (ref map)
+    let count = len (ref map)
     let size = slots_len (ref map.slots)
     let found = probe (ref map) (ref key) hash
     let slot_pos = match found with | (pos, _) -> pos
@@ -603,7 +603,7 @@ private def unlink_and_relink_mut :: ref Vec<Entry<'key, 'value>> -> ref mut Slo
     | B8 table -> unlink_and_relink_i64 entries (Vec.as_mut_slice table) start index last
 
 private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \slot index map ->
-    let last = Vec.length (ref map.entries) - 1
+    let last = Vec.len (ref map.entries) - 1
     unlink_and_relink_mut (ref map.entries) (ref mut map.slots) slot index last
     if index != last then Array.swap_in index last (Vec.as_mut_slice (ref mut map.entries))
     match Vec.pop_mut (ref mut map.entries) with
@@ -620,11 +620,11 @@ private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'v
 /// let mut map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5
 /// let key = "tea"
 /// let removed = HashMap.remove_mut (ref key) (ref mut map) |> Maybe.or 0
-/// $"{removed} {HashMap.length (ref map)}"
+/// $"{removed} {HashMap.len (ref map)}"
 /// ```
 def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 key
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     if count == 0 then Maybe.None else
         let found_pair = probe_parts (ref map.entries) (ref map.slots) key hash
         let slot = match found_pair with | (pos, _) -> pos
@@ -639,12 +639,12 @@ def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashMap<'key, 'v
 /// ```tsuzuri run=0%201
 /// let mut map = HashMap.empty() |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
 /// HashMap.clear_mut (ref mut map)
-/// let before = HashMap.length (ref map)
+/// let before = HashMap.len (ref map)
 /// let _ = HashMap.insert_mut "c" 3 (ref mut map)
-/// $"{before} {HashMap.length (ref map)}"
+/// $"{before} {HashMap.len (ref map)}"
 /// ```
 def clear_mut :: ref mut HashMap<'key, 'value> -> unit = \map ->
-    if Vec.length (ref map.entries) > 0 then
+    if Vec.len (ref map.entries) > 0 then
         Vec.clear_mut (ref mut map.entries)
         clear_slots_mut (ref mut map.slots)
 
@@ -652,18 +652,18 @@ def clear_mut :: ref mut HashMap<'key, 'value> -> unit = \map ->
 ///
 /// @complexity O(k)
 /// @since 0.1.0
-/// @see HashMap.with_capacity
+/// @see HashMap.with_cap
 ///
 /// ```tsuzuri run=2
 /// let mut map: HashMap<i64, i64> = HashMap.empty()
 /// HashMap.reserve_mut 32 (ref mut map)
 /// let _ = HashMap.insert_mut 1 10 (ref mut map)
 /// let _ = HashMap.insert_mut 2 20 (ref mut map)
-/// HashMap.length (ref map)
+/// HashMap.len (ref map)
 /// ```
 def reserve_mut :: own i64 -> ref mut HashMap<'key, 'value> -> unit = \additional map ->
     assert (additional >= 0)
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     assert (additional <= 1152921504606846976 - count)
     let needed = count + additional
     if needed > 0 then
@@ -682,11 +682,11 @@ def reserve_mut :: own i64 -> ref mut HashMap<'key, 'value> -> unit = \additiona
 /// let mut map: HashMap<string, i64> = HashMap.empty()
 /// let first = HashMap.get_or_insert_mut "a" 10 (ref mut map)
 /// let second = HashMap.get_or_insert_mut "a" 99 (ref mut map)
-/// $"{first} {second} {HashMap.length (ref map)}"
+/// $"{first} {second} {HashMap.len (ref map)}"
 /// ```
 def get_or_insert_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> ref mut HashMap<'key, 'value> -> 'value = \key default_value map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     let size = slots_len (ref map.slots)
     let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
     let slot = match found_pair with | (pos, _) -> pos
@@ -714,11 +714,11 @@ def get_or_insert_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own
 /// let a = HashMap.get_or_insert_with_mut "a" (\() -> 10) (ref mut map)
 /// let a2 = HashMap.get_or_insert_with_mut "a" (\() -> 99) (ref mut map)
 /// let b = HashMap.get_or_insert_with_mut "b" (\() -> 20) (ref mut map)
-/// $"{a} {a2} {b} {HashMap.length (ref map)}"
+/// $"{a} {a2} {b} {HashMap.len (ref map)}"
 /// ```
 def get_or_insert_with_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own (unit -> 'value) -> ref mut HashMap<'key, 'value> -> 'value = \key make map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     let size = slots_len (ref map.slots)
     let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
     let slot = match found_pair with | (pos, _) -> pos
@@ -750,7 +750,7 @@ def get_or_insert_with_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -
 /// ```
 def get_or_insert_with_ref_mut { r } :: (Hash<'key>, Eq<'key>) => own 'key -> own (unit -> 'value) -> ref mut { r } HashMap<'key, 'value> -> ref { r } 'value = \key make map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.length (ref map.entries)
+    let count = Vec.len (ref map.entries)
     let size = slots_len (ref map.slots)
     let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
     let slot = match found_pair with | (pos, _) -> pos
@@ -812,11 +812,11 @@ private def remove_at_slot_owned :: own i64 -> own i64 -> own HashMap<'key, 'val
 /// ```tsuzuri run=false%201
 /// let key = "tea"
 /// let map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5 |> HashMap.remove_ref (ref key)
-/// $"{HashMap.contains_key_ref (ref key) map} {HashMap.length map}"
+/// $"{HashMap.has_ref (ref key) map} {HashMap.len map}"
 /// ```
 def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map ->
     let hash = hash_of (ref map) key
-    let count = length (ref map)
+    let count = len (ref map)
     if count == 0 then map else
         let found = probe (ref map) key hash
         let slot = match found with | (pos, _) -> pos
@@ -915,7 +915,7 @@ def longest_probe :: ref HashMap<'key, 'value> -> i64 = \map ->
 /// let map = HashMap.empty() |> HashMap.insert 2 20 |> HashMap.insert 1 10
 /// HashMap.to_array map |> Array.sort
 /// ```
-def to_array :: (Copy<'key>, Copy<'value>) => ref HashMap<'key, 'value> -> [('key * 'value)] = \map -> new [('key * 'value)](length map, \index -> (map.entries[index].key, map.entries[index].value))
+def to_array :: (Copy<'key>, Copy<'value>) => ref HashMap<'key, 'value> -> [('key * 'value)] = \map -> new [('key * 'value)](len map, \index -> (map.entries[index].key, map.entries[index].value))
 
 /// The keys, in the order of the entries (see `iter`).
 ///
@@ -925,7 +925,7 @@ def to_array :: (Copy<'key>, Copy<'value>) => ref HashMap<'key, 'value> -> [('ke
 /// let map = HashMap.empty() |> HashMap.insert 3 "c" |> HashMap.insert 1 "a" |> HashMap.insert 2 "b"
 /// HashMap.keys map |> Array.sort
 /// ```
-def keys :: Copy<'key> => ref HashMap<'key, 'value> -> ['key] = \map -> new ['key](length map, \index -> map.entries[index].key)
+def keys :: Copy<'key> => ref HashMap<'key, 'value> -> ['key] = \map -> new ['key](len map, \index -> map.entries[index].key)
 
 /// The values, in the order of the entries (see `iter`).
 ///
@@ -935,7 +935,7 @@ def keys :: Copy<'key> => ref HashMap<'key, 'value> -> ['key] = \map -> new ['ke
 /// let map = HashMap.empty() |> HashMap.insert "c" 30 |> HashMap.insert "a" 10 |> HashMap.insert "b" 20
 /// HashMap.values map |> Array.sort
 /// ```
-def values :: Copy<'value> => ref HashMap<'key, 'value> -> ['value] = \map -> new ['value](length map, \index -> map.entries[index].value)
+def values :: Copy<'value> => ref HashMap<'key, 'value> -> ['value] = \map -> new ['value](len map, \index -> map.entries[index].value)
 
 /// Folds `folder` over the entries, in the order of the entries (see `iter`), starting from `initial`.
 ///
@@ -948,13 +948,13 @@ def values :: Copy<'value> => ref HashMap<'key, 'value> -> ['value] = \map -> ne
 def fold :: own ('state -> ref 'key -> ref 'value -> 'state) -> own 'state -> ref HashMap<'key, 'value> -> 'state = \folder initial map ->
     let mut state = initial
     let mut index = 0
-    while index < length map do
+    while index < len map do
         state = folder state (ref map.entries[index].key) (ref map.entries[index].value)
         index = index + 1
     state
 
 private def rec iter_from :: ref HashMap<'key, 'value> -> own i64 -> Seq<(ref 'key * ref 'value)> = \map index -> Seq.defer (\() ->
-    if index < length map then (iter_from map (index + 1), Maybe.Some (ref map.entries[index].key, ref map.entries[index].value))
+    if index < len map then (iter_from map (index + 1), Maybe.Some (ref map.entries[index].key, ref map.entries[index].value))
     else (Seq.empty(), Maybe.None))
 
 /// A sequence of references to the keys and values, in the order of the entries: the order of insertion, until a

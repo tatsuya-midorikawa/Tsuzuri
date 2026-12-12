@@ -1,4 +1,4 @@
-// NC09: `Fft.fft` against `Fft.fft_parallel`, and `Fft.fft2` against `Fft.fft2_parallel`, on batches larger than
+// NC09: `Fft.fwd` against `Fft.fwd_parallel`, and `Fft.fwd2` against `Fft.fwd2_parallel`, on batches larger than
 // one parallel chunk. A shape is transformed ten times; the first round is not printed and every other one is a
 // line with its two times, so no sample is lost. `same` says that both gave the same values in that round.
 // `node benchmarks/run-fft.mjs <compiler>` builds and runs this program and reads the lines.
@@ -26,9 +26,9 @@ def main :: unit -> i32 = \() ->
         let v = Tensor.view (ref t)
         for round in 0i64 ..< 10 do
             let! a = now ()
-            let s = Fft.fft (ref v)
+            let s = Fft.fwd (ref v)
             let! b = now ()
-            let p = Fft.fft_parallel (ref v)
+            let p = Fft.fwd_parallel (ref v)
             let! c = now ()
             if round > 0 then
                 do! IO.writeln ($"fft {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
@@ -40,9 +40,9 @@ def main :: unit -> i32 = \() ->
         let v = Tensor.view (ref t)
         for round in 0i64 ..< 10 do
             let! a = now ()
-            let s = Fft.fft2 (ref v)
+            let s = Fft.fwd2 (ref v)
             let! b = now ()
-            let p = Fft.fft2_parallel (ref v)
+            let p = Fft.fwd2_parallel (ref v)
             let! c = now ()
             if round > 0 then
                 do! IO.writeln ($"fft2 {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")

@@ -185,7 +185,7 @@ fn declaration_headers_head_rule_coverage_rule_and_overlaps() {
 fn orphan_rules_and_std_overlap_locations() {
     for src in [
         "instance Mul<Tensor<f64>, f64, Tensor<f64>> { fn mul l _ = Tensor.clone l }\n0\n",
-        "instance Neg<Tensor.View<f64>, Tensor<f64>> { fn neg v = Tensor.to_tensor v }\n0\n",
+        "instance Neg<Tensor.View<f64>, Tensor<f64>> { fn neg v = Tensor.own v }\n0\n",
         "instance Mul<i64, Tensor<f64>, Tensor<f64>> { fn mul _ r = Tensor.clone r }\n0\n",
     ] {
         check_err(src, "E1016", "orphan_instance");
@@ -417,7 +417,7 @@ fn mul_two t = t * 2
          let t = Tensor.of_array [1] [item]\n\
          let scaled = item * t\n\
          let moved = base\n\
-         Vec.length scaled[0].data + Vec.length (ref moved)\n",
+         Vec.len scaled[0].data + Vec.len (ref moved)\n",
         Edition::E2028,
     )
     .unwrap_err();

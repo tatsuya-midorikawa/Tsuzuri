@@ -41,7 +41,7 @@ private def choose :: own Source -> own i64u -> own i64u -> (i64u * Source) = \s
 private def record_choice :: own Source -> own i64u -> own i64u -> (i64u * Source) = \source bound proposal ->
     match source with
     | (random, recorded, replaying, choices) ->
-        let position = Vec.length (ref choices)
+        let position = Vec.len (ref choices)
         let wanted =
             if !replaying then
                 proposal
@@ -203,7 +203,7 @@ def array_up_to :: own i64 -> own Gen<'a> -> Gen<['a]> = \limit element ->
         let mut current = source
         let mut going = true
         while going do
-            if Vec.length (ref values) >= limit then
+            if Vec.len (ref values) >= limit then
                 going = false
             else
                 match random_bits current with

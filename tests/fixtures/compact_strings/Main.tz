@@ -81,13 +81,13 @@ fn probe_hash a b =
     let mut set: HashSet<string> = HashSet.empty()
     set = HashSet.insert (variant a 3) set
     set = HashSet.insert (variant b 0) set
-    let mut total = HashMap.length (ref map) * 1000 + HashSet.length (ref set)
+    let mut total = HashMap.len (ref map) * 1000 + HashSet.len (ref set)
     let mut x = 0
     while x < 4 do
         let key = variant a x
         let other = variant b x
-        total = total * 7 + (if HashMap.contains_key_ref (ref key) (ref map) then 1 else 0)
-        total = total * 7 + (if HashMap.contains_key_ref (ref other) (ref map) then 1 else 0)
+        total = total * 7 + (if HashMap.has_ref (ref key) (ref map) then 1 else 0)
+        total = total * 7 + (if HashMap.has_ref (ref other) (ref map) then 1 else 0)
         total = total * 7 + (if HashSet.contains_ref (ref key) (ref set) then 1 else 0)
         total = total * 7 + (match HashMap.get_ref (ref key) (ref map) with | Some value -> value | None -> 0 - 1)
         x = x + 1

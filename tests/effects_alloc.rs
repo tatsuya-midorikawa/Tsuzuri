@@ -161,7 +161,7 @@ fn allocating_std_calls_are_alloc() {
 
 #[test]
 fn reading_std_calls_are_not_alloc() {
-    no_alloc("def f :: ref [i64] -> i64 = \\xs -> Array.length xs + Array.sum xs");
+    no_alloc("def f :: ref [i64] -> i64 = \\xs -> Array.len xs + Array.sum xs");
     no_alloc("def f :: ref string -> i64 = \\s -> s.length");
     no_alloc("def f :: f64 -> f64 = \\x -> Math.sqrt x + Math.abs x");
     no_alloc("def f :: i64 -> i64 = \\x -> Int.abs x + Int.max x 3");

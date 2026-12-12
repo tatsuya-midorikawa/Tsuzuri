@@ -204,7 +204,7 @@ pure def geometric :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> *
 /// ```
 pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \alpha shape generator ->
     assert (Tensor.rank alpha == 1)
-    let parameters = Tensor.to_array (Tensor.to_tensor alpha)
+    let parameters = Tensor.to_array (Tensor.own alpha)
     let k = parameters.length
     assert (k > 0)
     let mut largest = 0.0
@@ -267,7 +267,7 @@ pure def multivariate_normal :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> 
         | Result.Error error -> Result.Error error
         | Result.Ok factor ->
             let n = mean_shape[0]
-            let center = Tensor.to_array (Tensor.to_tensor mean)
+            let center = Tensor.to_array (Tensor.own mean)
             let lower = Tensor.as_array (ref factor)
             let rows = volume (ref shape)
             let mut out_shape = Vec.empty()
@@ -349,7 +349,7 @@ def shuffle_axis :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref mut Tensor.Mu
 /// ```
 pure def choice_weighted :: Copy<'a> => own i64 -> own bool -> ref Tensor.View<f64> -> own Random.Pcg64 -> ref Tensor.View<'a> -> (Tensor<'a> * Random.Pcg64) = \count replace weights generator source ->
     assert (count >= 0 && Tensor.rank source >= 1 && Tensor.rank weights == 1)
-    let odds = Tensor.to_array (Tensor.to_tensor weights)
+    let odds = Tensor.to_array (Tensor.own weights)
     let extent = (Tensor.shape source)[0]
     assert (odds.length == extent)
     let mut total = 0.0

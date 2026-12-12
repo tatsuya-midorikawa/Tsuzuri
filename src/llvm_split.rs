@@ -4065,7 +4065,7 @@ entry:
         ),
         (
             "One.tz",
-            "def run :: i64 -> i64\nfn run n = Lib.hop n 7 + Lib.tock n 7\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n\ndef frames :: i64 -> i64\nfn frames n =\n    let xs = [|n, n + 1, n + 2|]\n    List.fold (\\s v -> s + v) 0 xs + List.length xs\n",
+            "def run :: i64 -> i64\nfn run n = Lib.hop n 7 + Lib.tock n 7\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n\ndef frames :: i64 -> i64\nfn frames n =\n    let xs = [|n, n + 1, n + 2|]\n    List.fold (\\s v -> s + v) 0 xs + List.len xs\n",
         ),
         (
             "Two.tz",

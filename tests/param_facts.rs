@@ -1232,7 +1232,7 @@ fn wasm_entry k =
     let mut out: Vec<i64> = Vec.empty()
     let a = scan_with_push (ref st) (ref mut out)
     let b = scan_static (k & 3) (ref mut out)
-    a + b + Vec.length (ref out)
+    a + b + Vec.len (ref out)
 
 test "PR25 inline mutation soundness, split_at_mut siblings, string append, and static constants" =
     // 1. Mutate record field and owned array buffers between two potentially inlined calls.
@@ -1245,7 +1245,7 @@ test "PR25 inline mutation soundness, split_at_mut siblings, string append, and 
     let b = scan_with_push (ref st) (ref mut out)
     Test.is_true (a == 224)
     Test.is_true (b == 1728)
-    Test.is_true (Vec.length (ref out) == 32)
+    Test.is_true (Vec.len (ref out) == 32)
     Test.is_true (out[0] == 14)
     Test.is_true (out[16] == 108)
 

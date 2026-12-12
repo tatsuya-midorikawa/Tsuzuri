@@ -80,12 +80,12 @@ fn bump_arena_is_opaque_noncopy_noncapture_reserved_and_opt_in() {
     }
     // Non-Copy: moving `pool` invalidates further use.
     rejects(
-        "let pool = BumpArena.empty()\nlet other = pool\nBumpArena.allocated_bytes (ref pool) + BumpArena.allocated_bytes (ref other)",
+        "let pool = BumpArena.empty()\nlet other = pool\nBumpArena.used (ref pool) + BumpArena.used (ref other)",
         "E1012",
     );
     // Non-Capture: cannot capture a Drop value by value in a reusable closure.
     rejects(
-        "let pool = BumpArena.empty()\nlet f = \\() -> BumpArena.allocated_bytes (ref pool)\nf ()",
+        "let pool = BumpArena.empty()\nlet f = \\() -> BumpArena.used (ref pool)\nf ()",
         "E1005",
     );
     // Non-exportable and non-const.
@@ -168,7 +168,7 @@ fn bump_arena_enforces_borrow_exclusivity_and_scope_lifetime() {
         "let mut pool = BumpArena.empty()\nlet s = BumpArena.fill_slice 4 9i64 (ref pool)\nBumpArena.reset (ref mut pool)\ns[0]",
         "let mut pool = BumpArena.empty()\nlet v = BumpArena.alloc 7i64 (ref pool)\nBumpArena.reset (ref mut pool)\nderef v",
         // Moving `pool` while a slice is live is also E1014.
-        "let pool = BumpArena.empty()\nlet data = [1ubyte, 2ubyte]\nlet s = BumpArena.copy_slice (ref data) (ref pool)\nlet moved = pool\ns.length + BumpArena.allocated_bytes (ref moved)",
+        "let pool = BumpArena.empty()\nlet data = [1ubyte, 2ubyte]\nlet s = BumpArena.copy_slice (ref data) (ref pool)\nlet moved = pool\ns.length + BumpArena.used (ref moved)",
         // A borrowed view record wrapping a BumpArena slice blocks reset with E1014.
         "record RespView {r} { bulk: ref {r} [ubyte] }\nlet mut pool = BumpArena.empty()\nlet raw = [65ubyte, 66ubyte]\nlet view = RespView { bulk: BumpArena.copy_slice (ref raw) (ref pool) }\nBumpArena.reset (ref mut pool)\nview.bulk.length",
     ] {
@@ -184,7 +184,7 @@ fn bump_arena_enforces_borrow_exclusivity_and_scope_lifetime() {
         "def escape :: unit -> ref [ubyte]\nfn escape _ =\n    let pool = BumpArena.empty()\n    BumpArena.alloc_bytes 8 (ref pool)\n(escape ()).length",
         "let escaped = {\n    let pool = BumpArena.empty();\n    let data = [1i64, 2i64];\n    BumpArena.copy_slice (ref data) (ref pool)\n}\nescaped[0]",
         "record RespView {r} { bulk: ref {r} [ubyte] }\nlet escaped = {\n    let pool = BumpArena.empty();\n    let raw = [65ubyte];\n    RespView { bulk: BumpArena.copy_slice (ref raw) (ref pool) }\n}\nescaped.bulk.length",
-        "(BumpArena.alloc_bytes 8 (BumpArena.with_capacity 16)).length",
+        "(BumpArena.alloc_bytes 8 (BumpArena.with_cap 16)).length",
     ] {
         rejects(source, "E1013");
     }
@@ -205,7 +205,7 @@ fn bump_arena_enforces_borrow_exclusivity_and_scope_lifetime() {
          let piped = ref pool |> BumpArena.alloc_bytes 8\n\
          let n = piped.length\n\
          ref mut pool |> BumpArena.reset\n\
-         sum1 + n + BumpArena.allocated_bytes (ref pool)",
+         sum1 + n + BumpArena.used (ref pool)",
     );
 }
 
@@ -213,7 +213,7 @@ fn bump_arena_enforces_borrow_exclusivity_and_scope_lifetime() {
 fn bump_arena_is_send_and_not_sync() {
     // Send: owned BumpArena moves cleanly into a tzroutine.
     emits(
-        "let pool = BumpArena.with_capacity 128\n\
+        "let pool = BumpArena.with_cap 128\n\
          let _t = tzroutine {\n\
              let s = BumpArena.init_slice 4 (\\i -> i) (ref pool);\n\
              assert (s[3] == 3)\n\
@@ -273,9 +273,9 @@ fn bump_arena_is_send_and_not_sync() {
 #[test]
 fn bump_arena_shared_ops_are_rejected_in_pure_def() {
     for body in [
-        "    let _ = BumpArena.alloc_bytes 1 pool\n    BumpArena.allocated_bytes pool",
-        "    BumpArena.allocated_bytes pool",
-        "    BumpArena.capacity pool",
+        "    let _ = BumpArena.alloc_bytes 1 pool\n    BumpArena.used pool",
+        "    BumpArena.used pool",
+        "    BumpArena.cap pool",
         "    let v = BumpArena.alloc 42i64 pool\n    deref v",
         "    let src = [1i64, 2i64]\n    let s = BumpArena.copy_slice (ref src) pool\n    s.length",
         "    let s = BumpArena.fill_slice 4 7i64 pool\n    s.length",
@@ -296,11 +296,11 @@ fn bump_arena_shared_ops_are_rejected_in_pure_def() {
 fn bump_arena_ir_contains_inline_fast_path_and_cold_slow_path() {
     let source = "export def run :: i64 -> i64\n\
         fn run n =\n\
-            let mut pool = BumpArena.with_capacity 256\n\
+            let mut pool = BumpArena.with_cap 256\n\
             let s = BumpArena.alloc_bytes n (ref pool)\n\
             let len = s.length\n\
             BumpArena.reset (ref mut pool)\n\
-            len + BumpArena.allocated_bytes (ref pool)\n";
+            len + BumpArena.used (ref pool)\n";
     for ir in emits(source) {
         assert_eq!(
             ir.matches("define internal i64 @tz.bump.new(i64 %capacity)")
@@ -342,9 +342,9 @@ test "10000 slices x 100 batches have zero OS allocations after warmup" =
         let part = ref source[0 ..< len]
         let copied = BumpArena.copy_slice part (ref pool)
         warmup_sum = warmup_sum + (copied[0] as i64) + (copied[len - 1] as i64)
-    assert (warmup_sum > 0 && BumpArena.allocated_bytes (ref pool) > 100000)
+    assert (warmup_sum > 0 && BumpArena.used (ref pool) > 100000)
     BumpArena.reset (ref mut pool)
-    assert (BumpArena.allocated_bytes (ref pool) == 0)
+    assert (BumpArena.used (ref pool) == 0)
     let start = Alloc.snapshot ()
     let mut total = 0i64
     for _batch in 1i64 ..< 100i64 do
@@ -357,14 +357,14 @@ test "10000 slices x 100 batches have zero OS allocations after warmup" =
         assert (batch_sum == warmup_sum)
         total = total + batch_sum
         BumpArena.reset (ref mut pool)
-        assert (BumpArena.allocated_bytes (ref pool) == 0)
+        assert (BumpArena.used (ref pool) == 0)
     let used = Alloc.since start
     assert (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0)
     assert (total == warmup_sum * 99)
 
 test "chunk growth preserves pointer immutability for all earlier slices" =
     // Start with a tiny chunk so we cross many chunk boundaries (32 -> 64 -> 128 -> 256 -> ...).
-    let mut pool = BumpArena.with_capacity 32
+    let mut pool = BumpArena.with_cap 32
     let s0 = BumpArena.init_slice 17 (\i -> ((i + 1) * 3) as ubyte) (ref pool)
     let s1 = BumpArena.init_slice 29 (\i -> ((i + 5) * 7) as ubyte) (ref pool)
     let mut kept: Vec<RespView> = Vec.empty()
@@ -385,10 +385,10 @@ test "chunk growth preserves pointer immutability for all earlier slices" =
         assert (v.bulk.length == len)
         for i in 0i64 ..< len do
             assert (v.bulk[i] == (((k * 13 + i * 5 + 1) % 251) as ubyte))
-    assert (BumpArena.capacity (ref pool) > 2000)
+    assert (BumpArena.cap (ref pool) > 2000)
 
 test "alignment and heterogeneous flat Copy types stay exact" =
-    let pool = BumpArena.with_capacity 48
+    let pool = BumpArena.with_cap 48
     let b1 = BumpArena.alloc_bytes 1 (ref pool)
     let u16s = BumpArena.init_slice 5 (\i -> (1000 + i) as i16) (ref pool)
     let b2 = BumpArena.alloc_bytes 3 (ref pool)
@@ -432,7 +432,7 @@ test "edge cases, zero lengths, self-copy, reentrant init, and drop cleanup" =
     let start = Alloc.snapshot ()
     {
         let mut empty_pool = BumpArena.empty();
-        assert (BumpArena.allocated_bytes (ref empty_pool) == 0 && BumpArena.capacity (ref empty_pool) == 0);
+        assert (BumpArena.used (ref empty_pool) == 0 && BumpArena.cap (ref empty_pool) == 0);
         BumpArena.reset (ref mut empty_pool);
         BumpArena.reset (ref mut empty_pool);
         let z0 = BumpArena.alloc_bytes 0 (ref empty_pool);
@@ -441,9 +441,9 @@ test "edge cases, zero lengths, self-copy, reentrant init, and drop cleanup" =
         let z2 = BumpArena.init_slice 0 (\_ -> { assert false; 0i64 }) (ref empty_pool);
         let z3 = BumpArena.fill_slice 0 42i64 (ref empty_pool);
         assert (z0.length == 0 && z1.length == 0 && z2.length == 0 && z3.length == 0);
-        assert (BumpArena.allocated_bytes (ref empty_pool) == 0 && BumpArena.capacity (ref empty_pool) == 0);
+        assert (BumpArena.used (ref empty_pool) == 0 && BumpArena.cap (ref empty_pool) == 0);
         let _u = BumpArena.alloc (Empty {}) (ref empty_pool);
-        assert (BumpArena.allocated_bytes (ref empty_pool) == 1);
+        assert (BumpArena.used (ref empty_pool) == 1);
         // Copy a slice that already lives inside the same BumpArena.
         let a = BumpArena.init_slice 5 (\i -> i * 2) (ref empty_pool);
         let b = BumpArena.copy_slice a (ref empty_pool);
@@ -456,7 +456,7 @@ test "edge cases, zero lengths, self-copy, reentrant init, and drop cleanup" =
         }) pool_ref;
         for i in 0i64 ..< 8i64 do assert (outer[i] == (i + 1) * 2 + i);
         // Temporary BumpArena via BorrowOperand drops cleanly without leaking.
-        let tmp_cap = BumpArena.capacity (BumpArena.with_capacity 64);
+        let tmp_cap = BumpArena.cap (BumpArena.with_cap 64);
         assert (tmp_cap == 64);
         // Force multi-chunk growth then drop the arena at block exit.
         for _ in 0i64 ..< 30i64 do
@@ -468,7 +468,7 @@ test "edge cases, zero lengths, self-copy, reentrant init, and drop cleanup" =
     assert (used.allocs > 0 && used.allocs == used.frees)
 
 test "with_capacity serves first batch with zero extra allocations" =
-    let pool = BumpArena.with_capacity 4096
+    let pool = BumpArena.with_cap 4096
     let start = Alloc.snapshot ()
     let mut sum = 0i64
     for i in 0i64 ..< 100i64 do
@@ -514,7 +514,7 @@ fn bump_arena_negative_sizes_trap() {
     let bin = env!("CARGO_BIN_EXE_tsuzuri");
 
     for (name, source) in [
-        ("with_capacity", "let _p = BumpArena.with_capacity (-1)\n0"),
+        ("with_capacity", "let _p = BumpArena.with_cap (-1)\n0"),
         (
             "alloc_bytes",
             "let p = BumpArena.empty()\nlet _s = BumpArena.alloc_bytes (-1) (ref p)\n0",

@@ -85,7 +85,7 @@ fn map_count size seed =
         let count = Maybe.or 0 (Map.get key (ref counts))
         counts = Map.insert key (count + 1) counts
         keys = Set.insert (key & 255) keys
-    let mut total = Map.length (ref counts) as i64u * 1000003 + Set.length (ref keys) as i64u
+    let mut total = Map.len (ref counts) as i64u * 1000003 + Set.len (ref keys) as i64u
     for key in 0i64u ..= 1023i64u do total = fold total (Maybe.or 0 (Map.get key (ref counts)))
     total
 
@@ -202,7 +202,7 @@ fn graph_bfs size seed =
         for (source, _destination) in edges do
             let degree = degrees[source] + 1
             degrees = Vec.set source degree degrees
-        let mut offsets = Vec.push_owned 0i64 (Vec.with_capacity (size + 1))
+        let mut offsets = Vec.push_owned 0i64 (Vec.with_cap (size + 1))
         let mut running = 0i64
         for index in 0i64 ..= size - 1 do
             running = running + degrees[index]
@@ -216,9 +216,9 @@ fn graph_bfs size seed =
             cursor = Vec.set source (position + 1) cursor
         let mut distances = Vec.of_array (new [i64](size, \_ -> -1))
         distances = Vec.set 0 0 distances
-        let mut queue = Vec.push_owned 0i64 (Vec.with_capacity size)
+        let mut queue = Vec.push_owned 0i64 (Vec.with_cap size)
         let mut head = 0i64
-        while head < Vec.length (ref queue) do
+        while head < Vec.len (ref queue) do
             let source = queue[head]
             head = head + 1
             let distance = distances[source] + 1

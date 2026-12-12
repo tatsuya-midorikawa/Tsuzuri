@@ -70,7 +70,7 @@ fn phantom_parameters_are_std_opaque_only() {
         "E1024",
     );
     emits(&format!(
-        "{NODE}let mut graph: Arena<Node> = Arena.empty()\nlet handle = Arena.insert (Node {{ value: 1, edges: Vec.empty() }}) (ref mut graph)\nArena.length (ref graph) + (Arena.at handle (ref graph)).value"
+        "{NODE}let mut graph: Arena<Node> = Arena.empty()\nlet handle = Arena.insert (Node {{ value: 1, edges: Vec.empty() }}) (ref mut graph)\nArena.len (ref graph) + (Arena.at handle (ref graph)).value"
     ));
     rejects("record Bad { value: i64, edges: Vec<Bad> }\n0", "E1010");
 }
@@ -90,7 +90,7 @@ fn arena_types_are_opaque_noncopy_owned_values() {
         assert!(message.contains("is opaque"), "{source}\n{message}");
     }
     rejects(
-        "let arena: Arena<i64> = Arena.empty()\nlet other = arena\nArena.length (ref arena) + Arena.length (ref other)",
+        "let arena: Arena<i64> = Arena.empty()\nlet other = arena\nArena.len (ref arena) + Arena.len (ref other)",
         "E1012",
     );
     rejects(
@@ -100,14 +100,14 @@ fn arena_types_are_opaque_noncopy_owned_values() {
     rejects("const bad: Arena<i64> = Arena.empty()\n0", "E1026");
     let error = tsuzuri::analyze_modules(&[("Arena", "")]).unwrap_err();
     assert_eq!(error.code, "E1011", "{}", error.message);
-    let source = "let mut first: Arena<i64> = Arena.empty()\nlet mut second: Arena<string> = Arena.with_capacity 2\nlet _handle = Arena.insert 1 (ref mut first)\nlet other = Arena.insert \"x\" (ref mut second)\nArena.length (ref first) + Arena.length (ref second) + (if Arena.contains other (ref second) then 1 else 0)";
+    let source = "let mut first: Arena<i64> = Arena.empty()\nlet mut second: Arena<string> = Arena.with_cap 2\nlet _handle = Arena.insert 1 (ref mut first)\nlet other = Arena.insert \"x\" (ref mut second)\nArena.len (ref first) + Arena.len (ref second) + (if Arena.contains other (ref second) then 1 else 0)";
     emits(source);
 }
 
 #[test]
 fn handles_are_typed_copy_and_send() {
     emits(
-        "let mut arena: Arena<string> = Arena.empty()\nlet handle = Arena.insert \"x\" (ref mut arena)\nlet copy = handle\nlet checked = (Parallel.init 1 (\\_index -> copy))[0] == handle\nassert (checked && Arena.contains copy (ref arena) && Arena.contains handle (ref arena))\nArena.length (ref arena)",
+        "let mut arena: Arena<string> = Arena.empty()\nlet handle = Arena.insert \"x\" (ref mut arena)\nlet copy = handle\nlet checked = (Parallel.init 1 (\\_index -> copy))[0] == handle\nassert (checked && Arena.contains copy (ref arena) && Arena.contains handle (ref arena))\nArena.len (ref arena)",
     );
     emits(
         "let mut arena: Arena<ref string> = Arena.empty()\nlet text = \"borrowed\"\nlet handle = Arena.insert (ref text) (ref mut arena)\n(Parallel.init 1 (\\_index -> handle))[0] == handle",
@@ -129,7 +129,7 @@ fn arena_borrows_follow_ownership_rules() {
         "{message}"
     );
     let message = rejects(
-        "let arena: Arena<string> = Arena.empty()\nlet view = ref arena\ntzroutine { let _length = Arena.length view }\n0",
+        "let arena: Arena<string> = Arena.empty()\nlet view = ref arena\ntzroutine { let _length = Arena.len view }\n0",
         "E1013",
     );
     assert!(
@@ -137,7 +137,7 @@ fn arena_borrows_follow_ownership_rules() {
         "{message}"
     );
     let message = rejects(
-        "let arena: Arena<i64> = Arena.empty()\nlet _moved = Arena.insert_owned 5 arena\nArena.length (ref arena)",
+        "let arena: Arena<i64> = Arena.empty()\nlet _moved = Arena.insert_owned 5 arena\nArena.len (ref arena)",
         "E1012",
     );
     assert!(
@@ -148,7 +148,7 @@ fn arena_borrows_follow_ownership_rules() {
 
 #[test]
 fn arena_ir_has_one_atomic_counter() {
-    let source = "let first: Arena<i64> = Arena.empty()\nlet second: Arena<string> = Arena.with_capacity 4\nArena.length (ref first) + Arena.length (ref second)";
+    let source = "let first: Arena<i64> = Arena.empty()\nlet second: Arena<string> = Arena.with_cap 4\nArena.len (ref first) + Arena.len (ref second)";
     for ir in emits(source) {
         assert_eq!(
             ir.matches("@tz.arena.next_id = internal global i64 0")
@@ -164,7 +164,7 @@ fn arena_ir_has_one_atomic_counter() {
         assert_eq!(ir.matches("atomicrmw").count(), 1);
         assert!(ir.matches("declare void @llvm.trap").count() <= 1);
     }
-    for ir in emits("let map = Map.singleton 1 2\nMap.length (ref map)") {
+    for ir in emits("let map = Map.singleton 1 2\nMap.len (ref map)") {
         assert!(!ir.contains("tz.arena"));
         assert!(!ir.contains("atomicrmw"));
     }
@@ -173,13 +173,13 @@ fn arena_ir_has_one_atomic_counter() {
 #[test]
 fn arena_api_programs_emit_for_both_targets() {
     for source in [
-        "let mut arena: Arena<string> = Arena.with_capacity 2\nlet a = Arena.insert \"a\" (ref mut arena)\nlet b = Arena.insert \"bc\" (ref mut arena)\nlet first = Arena.get a (ref arena)\nlet total = (match first with | Maybe.Some text -> text.length | Maybe.None -> 0) + (Arena.at b (ref arena)).length\nlet value = Arena.remove a (ref mut arena)\nlet c = Arena.insert \"def\" (ref mut arena)\ntotal + Arena.length (ref arena) + (if Arena.contains a (ref arena) then 100 else 0) + (if c == a then 1000 else 0) + (match value with | Maybe.Some text -> text.length | Maybe.None -> 0)",
+        "let mut arena: Arena<string> = Arena.with_cap 2\nlet a = Arena.insert \"a\" (ref mut arena)\nlet b = Arena.insert \"bc\" (ref mut arena)\nlet first = Arena.get a (ref arena)\nlet total = (match first with | Maybe.Some text -> text.length | Maybe.None -> 0) + (Arena.at b (ref arena)).length\nlet value = Arena.remove a (ref mut arena)\nlet c = Arena.insert \"def\" (ref mut arena)\ntotal + Arena.len (ref arena) + (if Arena.contains a (ref arena) then 100 else 0) + (if c == a then 1000 else 0) + (match value with | Maybe.Some text -> text.length | Maybe.None -> 0)",
         "let mut arena: Arena<i64> = Arena.empty()\nlet handle = Arena.insert 1 (ref mut arena)\nArena.update handle (\\value -> value + 41) (ref mut arena)\nlet mut total = 0\nfor (key, value) in Arena.iter (ref arena) do\n    if key == handle then total = total + deref value\ntotal",
         &format!(
             "{NODE}def cycle :: i64\nfn cycle =\n    let mut graph: Arena<Node> = Arena.empty()\n    let a = Arena.insert (Node {{ value: 1, edges: Vec.empty() }}) (ref mut graph)\n    let b = Arena.insert (Node {{ value: 20, edges: Vec.push a (Vec.empty()) }}) (ref mut graph)\n    Arena.update a (link b) (ref mut graph)\n    let first = Arena.at a (ref graph)\n    let second = Arena.at first.edges[0] (ref graph)\n    let back = Arena.at second.edges[0] (ref graph)\n    let mut total = 0\n    for (handle, node) in Arena.iter (ref graph) do\n        total = total + node.value\n        if handle == a then total = total + 100\n    first.value + second.value + back.value + total\ncycle()"
         ),
-        "let arena: Arena<i64> = Arena.empty()\nmatch Arena.insert_owned 1 arena with\n| (filled, handle) ->\n    match Arena.remove_owned handle filled with\n    | (removed, _value) ->\n        let updated = Arena.update_owned handle (\\value -> value + 1) removed\n        Arena.length (ref updated)",
-        "let keys: Map<Arena.Handle<i64>, i64> = Map.empty()\nlet mut arena: Arena<i64> = Arena.empty()\nlet handle = Arena.insert 7 (ref mut arena)\nlet map = Map.insert handle 3 keys\nlet table = HashMap.insert handle 4 (HashMap.empty())\nMaybe.get (Map.get handle (ref map)) + Maybe.get (HashMap.get handle (ref table)) + Arena.length (ref arena)",
+        "let arena: Arena<i64> = Arena.empty()\nmatch Arena.insert_owned 1 arena with\n| (filled, handle) ->\n    match Arena.remove_owned handle filled with\n    | (removed, _value) ->\n        let updated = Arena.update_owned handle (\\value -> value + 1) removed\n        Arena.len (ref updated)",
+        "let keys: Map<Arena.Handle<i64>, i64> = Map.empty()\nlet mut arena: Arena<i64> = Arena.empty()\nlet handle = Arena.insert 7 (ref mut arena)\nlet map = Map.insert handle 3 keys\nlet table = HashMap.insert handle 4 (HashMap.empty())\nMaybe.get (Map.get handle (ref map)) + Maybe.get (HashMap.get handle (ref table)) + Arena.len (ref arena)",
     ] {
         emits(source);
     }
@@ -299,7 +299,7 @@ fn build =
          let h1 = Arena.insert 1 (ref mut g)\n\
          let h2 = Arena.insert 2 (ref mut g)\n\
          let (a, b) = ref mut g[h1, h2]\n\
-         let _len = Arena.length (ref g)\n\
+         let _len = Arena.len (ref g)\n\
          deref a + deref b",
         "E1014",
     );
@@ -343,7 +343,7 @@ fn a55_optional_chaining_and_arena_cyclic_diagnostics() {
         "record Node { peer: Arena.Handle<Node>, seen: i64 }\n\
          let mut g: Arena<Node> = Arena.empty()\n\
          let h = Arena.cyclic g {\n\
-             let a = Node { peer: a, seen: Arena.length (ref g) }\n\
+             let a = Node { peer: a, seen: Arena.len (ref g) }\n\
              a\n\
          }\n\
          g[h].seen",
@@ -475,7 +475,7 @@ let () = u
 let a1 = match lookup_map m (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
 let a2 = match lookup_map_opt m (Maybe.Some (ref s)) with | Maybe.Some r -> deref r | Maybe.None -> 0
 let a3 = match lookup_hm hm (ref s) with | Maybe.Some r -> deref r | Maybe.None -> 0
-a1 + a2 + a3 + Arena.length g
+a1 + a2 + a3 + Arena.len g
 ";
     for ir in emits_2028(ref_keys_and_semicolon) {
         assert!(!ir.is_empty());

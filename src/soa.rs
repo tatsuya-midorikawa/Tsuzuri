@@ -356,7 +356,7 @@ pub(super) fn declare_soa_methods(
                 alloc_fields.push(builder.record_field("len", builder.i64_lit(0)?));
                 alloc_fields.push(builder.record_field("cap", builder.name("$cap")?));
                 for index in 0..base.fields.len() {
-                    let col = builder.builtin("Vec.with_capacity", vec![builder.name("$cap")?])?;
+                    let col = builder.builtin("Vec.with_cap", vec![builder.name("$cap")?])?;
                     alloc_fields.push(builder.record_field(&format!("col_{index}"), col));
                 }
                 let alloc_branch = builder.record_lit(&soa_key, alloc_fields)?;

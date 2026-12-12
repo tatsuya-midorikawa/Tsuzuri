@@ -271,7 +271,7 @@ async function runSuite(
 	await serverCleared('diagnostics of a file in a deleted folder', vscode.Uri.joinPath(moved, 'Inner.tz'));
 	console.log('VS Code: renaming or deleting a file or folder that is not open clears its language server diagnostics.');
 
-	await replace('def reuse :: own [i64] -> i64\nfn reuse a =\n    let b = a\n    Array.length (ref a) + Array.length (ref b)\n');
+	await replace('def reuse :: own [i64] -> i64\nfn reuse a =\n    let b = a\n    Array.len (ref a) + Array.len (ref b)\n');
 	const hints = await waitFor('implicit copy inlay hint', async () => {
 		const values = await vscode.commands.executeCommand<vscode.InlayHint[]>('vscode.executeInlayHintProvider', uri, new vscode.Range(0, 0, 4, 0));
 		return values?.length ? values : undefined;

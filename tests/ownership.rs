@@ -38,7 +38,7 @@ def run :: i64 -> i64 = \seed ->
     let mut r = ref mut a
     mk_loop r r.head (loop_lo (ref r) 0)
     let mut v = Vec.of_array [10, 20]
-    push_len (ref mut v) (Vec.length (ref v))
+    push_len (ref mut v) (Vec.len (ref v))
     a.nodes[2] + a.nodes[3] + a.nodes[4] + v[2]
 "#;
     for wasm in [false, true] {
@@ -299,7 +299,7 @@ test "a52 phase 1 builtins and zero heap allocation" =
     assert (anchor_acc == 50)
 
 test "a52 phase 2 serial higher-order callbacks and nested captures" =
-    let mut out: Vec<i64> = Vec.with_capacity 8
+    let mut out: Vec<i64> = Vec.with_cap 8
     let mut acc = 0i64
     let xs = [2i64, 4i64, 6i64]
 
@@ -518,7 +518,7 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
             ),
             // 7. Lazy sequence HOF (`Seq.map`) stores callback in lazy step -> E1005.
             (
-                "let mut sum = 0\nlet s = Seq.map (\\x -> { sum = sum + x; x }) (Seq.once 1)\nArray.length (Seq.to_array s) + sum",
+                "let mut sum = 0\nlet s = Seq.map (\\x -> { sum = sum + x; x }) (Seq.once 1)\nArray.len (Seq.to_array s) + sum",
                 &["E1005"][..],
             ),
             // 8. Re-entrant HOF `f (f 0)` and indirect `f (apply_one (\() -> f 0))` -> E1005.

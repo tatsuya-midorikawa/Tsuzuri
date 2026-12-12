@@ -122,12 +122,12 @@ def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> 
 /// ```tsuzuri
 /// let weights = Tensor.of_array [2] [1.0f32, 2.0f32]
 /// let tensors = [("w", TensorCodec.to_raw (Tensor.view weights))]
-/// let! saved = TensorIO.save_safetensors "model.safetensors" (ref tensors)
+/// let! saved = TensorIO.save_st "model.safetensors" (ref tensors)
 /// match saved with
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_safetensors :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_safetensors tensors)
+def save_st :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \path tensors -> store path (TensorCodec.encode_st tensors)
 
 /// Writes named tensors as a Safetensors file with a `__metadata__` map of text to text.
 ///
@@ -135,25 +135,25 @@ def save_safetensors :: own string -> ref [(string * TensorCodec.Raw)] -> IO<Res
 /// let weights = Tensor.of_array [2] [1.0f32, 2.0f32]
 /// let tensors = [("w", TensorCodec.to_raw (Tensor.view weights))]
 /// let metadata = [("format", "pt")]
-/// let! saved = TensorIO.save_safetensors_with (ref metadata) "model.safetensors" (ref tensors)
+/// let! saved = TensorIO.save_st_with (ref metadata) "model.safetensors" (ref tensors)
 /// match saved with
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def save_safetensors_with :: ref [(string * string)] -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \metadata path tensors -> store path (TensorCodec.encode_safetensors_with metadata tensors)
+def save_st_with :: ref [(string * string)] -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>> = \metadata path tensors -> store path (TensorCodec.encode_st_with metadata tensors)
 
 /// Reads a Safetensors file as an archive; take its tensors out with `TensorCodec.archive_get`.
 ///
 /// ```tsuzuri
-/// let! loaded = TensorIO.load_safetensors "model.safetensors"
+/// let! loaded = TensorIO.load_st "model.safetensors"
 /// match loaded with
 /// | Result.Ok archive -> IO.writeln (TensorCodec.archive_names (ref archive))
 /// | Result.Error error -> IO.writeln (Display.display (ref error))
 /// ```
-def load_safetensors :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
+def load_st :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
-    | Result.Ok bytes -> checked (TensorCodec.decode_safetensors bytes)) (File.read_all path)
+    | Result.Ok bytes -> checked (TensorCodec.decode_st bytes)) (File.read_all path)
 
 /// Writes a window of rank 0, 1 or 2 as a table of text in UTF-8; see `TensorCodec.encode_csv`.
 ///
@@ -265,7 +265,7 @@ private def open_safetensors :: ref string -> ref string -> Result<MappedTensor,
     match map_file path with
     | Result.Error error -> Result.Error error
     | Result.Ok mapping ->
-        match TensorCodec.inspect_safetensors name (mapped_bytes (ref mapping)) with
+        match TensorCodec.inspect_st name (mapped_bytes (ref mapping)) with
         | Result.Error error -> Result.Error (Codec error)
         | Result.Ok header -> adopt Maybe.None header mapping
 
@@ -275,36 +275,36 @@ private def open_safetensors :: ref string -> ref string -> Result<MappedTensor,
 /// column-major file is used in place. WebAssembly cannot map files: the result there is an `Io` error.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_npy "weights.npy"
+/// let! opened = TensorIO.mmap_npy "weights.npy"
 /// match opened with
 /// | Result.Ok mapped ->
 ///     let window: Tensor.View<f64> = TensorIO.view (ref mapped)
 ///     IO.writeln (Tensor.count (ref window))
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_npy :: own string -> IO<Result<MappedTensor, Error>> = \path -> IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure ())
+def mmap_npy :: own string -> IO<Result<MappedTensor, Error>> = \path -> IO.map (\() -> open_npy Maybe.None (ref path)) (IO.pure ())
 
 /// Maps an `.npy` file read-only as `open_mmap_npy` does, and also checks its dtype: a file of another dtype
 /// is `Codec (DtypeMismatch ...)`, so that `view` of that element type cannot trap.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_npy_as TensorCodec.F32 "weights.npy"
+/// let! opened = TensorIO.mmap_npy_as TensorCodec.F32 "weights.npy"
 /// match opened with
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor, Error>> = \dtype path -> IO.map (\() -> open_npy (Maybe.Some dtype) (ref path)) (IO.pure ())
+def mmap_npy_as :: own TensorCodec.Dtype -> own string -> IO<Result<MappedTensor, Error>> = \dtype path -> IO.map (\() -> open_npy (Maybe.Some dtype) (ref path)) (IO.pure ())
 
 /// Maps a Safetensors file read-only and selects the tensor `name` of it. The whole header is checked as
-/// `TensorCodec.decode_safetensors` does; the elements of the tensor must be aligned in the file.
+/// `TensorCodec.decode_st` does; the elements of the tensor must be aligned in the file.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_safetensors "encoder.weight" "model.safetensors"
+/// let! opened = TensorIO.mmap_st "encoder.weight" "model.safetensors"
 /// match opened with
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
 /// ```
-def open_mmap_safetensors :: own string -> own string -> IO<Result<MappedTensor, Error>> = \name path -> IO.map (\() -> open_safetensors (ref name) (ref path)) (IO.pure ())
+def mmap_st :: own string -> own string -> IO<Result<MappedTensor, Error>> = \name path -> IO.map (\() -> open_safetensors (ref name) (ref path)) (IO.pure ())
 
 /// Maps an `.npy` file read-only, calls `body` with it, and releases the mapping before the action returns.
 /// A `MappedTensor` cannot be carried across a `let!` (it is a `Drop` value), so this is the form to use in
@@ -326,7 +326,7 @@ def with_mmap_npy :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -
 /// The dtype of the elements of a mapped file.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_npy "weights.npy"
+/// let! opened = TensorIO.mmap_npy "weights.npy"
 /// match opened with
 /// | Result.Ok mapped -> IO.writeln (TensorCodec.dtype_name (TensorIO.mapped_dtype (ref mapped)))
 /// | Result.Error error -> IO.writeln (Display.display error)
@@ -336,7 +336,7 @@ def mapped_dtype :: ref MappedTensor -> TensorCodec.Dtype = \mapped -> mapped.dt
 /// The shape of a mapped file.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_npy "weights.npy"
+/// let! opened = TensorIO.mmap_npy "weights.npy"
 /// match opened with
 /// | Result.Ok mapped -> IO.writeln $"{TensorIO.mapped_shape (ref mapped)}"
 /// | Result.Error error -> IO.writeln (Display.display error)
@@ -349,7 +349,7 @@ def mapped_shape { r } :: ref { r } MappedTensor -> ref { r } [i64] = \mapped ->
 /// released.
 ///
 /// ```tsuzuri
-/// let! opened = TensorIO.open_mmap_npy_as TensorCodec.F64 "weights.npy"
+/// let! opened = TensorIO.mmap_npy_as TensorCodec.F64 "weights.npy"
 /// match opened with
 /// | Result.Ok mapped ->
 ///     let window: Tensor.View<f64> = TensorIO.view (ref mapped)

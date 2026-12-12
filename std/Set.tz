@@ -14,14 +14,14 @@ private const BULK_FILL: i64 = 384
 
 /// Takes the item at `index` out of `items` in constant time, which moves the last item to `index`; `put` with the same `index` undoes that.
 private def take :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
-    let last = Vec.length (ref items) - 1
+    let last = Vec.len (ref items) - 1
     match Vec.pop (Vec.swap index last items) with
     | (rest, Maybe.Some item) -> (rest, item)
     | (_, Maybe.None) -> unreachable ()
 
 private def put :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
     let pushed = Vec.push_owned item items
-    let last = Vec.length (ref pushed) - 1
+    let last = Vec.len (ref pushed) - 1
     Vec.swap index last pushed
 
 private def insert_at :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
@@ -32,7 +32,7 @@ private def remove_at :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
 
 private def reverse :: own Vec<'a> -> Vec<'a> = \items ->
     let mut result = items
-    let count = Vec.length (ref result)
+    let count = Vec.len (ref result)
     let mut index = 0
     while index < count / 2 do
         result = Vec.swap index (count - 1 - index) result
@@ -53,7 +53,7 @@ private def join :: own Vec<'a> -> own Vec<'a> -> Vec<'a> = \head tail ->
 ///
 /// ```tsuzuri run=0
 /// let set: Set<i64> = Set.empty()
-/// Set.length set
+/// Set.len set
 /// ```
 def empty :: Set<'key> = Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
 
@@ -71,9 +71,9 @@ def singleton :: own 'key -> Set<'key> = \key -> Set { head: Vec.push_owned key 
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=2
-/// Set.empty() |> Set.insert 2 |> Set.insert 1 |> Set.insert 2 |> Set.length
+/// Set.empty() |> Set.insert 2 |> Set.insert 1 |> Set.insert 2 |> Set.len
 /// ```
-def length :: ref Set<'key> -> i64 = \set -> set.length
+def len :: ref Set<'key> -> i64 = \set -> set.length
 
 /// Whether the set has no keys.
 ///
@@ -84,7 +84,7 @@ def length :: ref Set<'key> -> i64 = \set -> set.length
 /// ```
 def is_empty :: ref Set<'key> -> bool = \set -> set.length == 0
 
-private def chunk_total :: ref Set<'key> -> i64 = \set -> if set.length == 0 then 0 else 1 + Vec.length (ref set.rest)
+private def chunk_total :: ref Set<'key> -> i64 = \set -> if set.length == 0 then 0 else 1 + Vec.len (ref set.rest)
 
 /// The number of chunks that hold the keys (0 for an empty set). A diagnostic for tests, like `HashSet.longest_probe`.
 ///
@@ -112,7 +112,7 @@ private def locate_checked :: Ord<'key> => ref Set<'key> -> ref 'key -> (i64 * i
         while low < high do
             let middle = low + ((high - low) >>> 1)
             let chunk = chunk_of set middle
-            let last = Vec.length chunk - 1
+            let last = Vec.len chunk - 1
             if Ord.lt (ref chunk[last]) key then low = middle + 1 else high = middle
         let slice = Vec.as_slice (chunk_of set low)
         let size = slice.length
@@ -164,7 +164,7 @@ private def add_key :: own Set<'key> -> i64 -> i64 -> own 'key -> Set<'key> = \s
     if count == 0 then Set { head: Vec.push_owned key (Vec.empty()), rest: Vec.empty(), length: 1 }
     else
         let total = chunk_total (ref set)
-        let size = Vec.length (chunk_of (ref set) chunk)
+        let size = Vec.len (chunk_of (ref set) chunk)
         if size < MAX_CHUNK then
             match take_chunk set chunk with
             | (hole, keys) -> put_chunk hole chunk (insert_at keys offset key) (count + 1)
@@ -188,7 +188,7 @@ private def beyond_last :: Ord<'key> => ref Set<'key> -> ref 'key -> bool = \set
     if set.length == 0 then false
     else
         let keys = chunk_of set (chunk_total set - 1)
-        let last = Vec.length keys - 1
+        let last = Vec.len keys - 1
         if set.length == 1 then assert (Eq.eq (ref keys[last]) (ref keys[last]))
         Ord.lt (ref keys[last]) key
 
@@ -202,7 +202,7 @@ private def beyond_last :: Ord<'key> => ref Set<'key> -> ref 'key -> bool = \set
 def insert :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
     if beyond_last (ref set) (ref key) then
         let chunk = chunk_total (ref set) - 1
-        let size = Vec.length (chunk_of (ref set) chunk)
+        let size = Vec.len (chunk_of (ref set) chunk)
         add_key set chunk size key
     else
         match locate_checked (ref set) (ref key) with
@@ -218,16 +218,16 @@ private def merge_next :: own Set<'key> -> i64 -> Set<'key> = \set index ->
 
 /// Restores the rule for neighbouring chunks after chunk `index` lost a key: it merges with the chunk before it or, failing that, after it.
 private def shrink :: own Set<'key> -> i64 -> Set<'key> = \set index ->
-    let size = Vec.length (chunk_of (ref set) index)
-    if index > 0 && Vec.length (chunk_of (ref set) (index - 1)) + size <= MERGE_LIMIT then merge_next set (index - 1)
-    elif index + 1 < chunk_total (ref set) && size + Vec.length (chunk_of (ref set) (index + 1)) <= MERGE_LIMIT then merge_next set index
+    let size = Vec.len (chunk_of (ref set) index)
+    if index > 0 && Vec.len (chunk_of (ref set) (index - 1)) + size <= MERGE_LIMIT then merge_next set (index - 1)
+    elif index + 1 < chunk_total (ref set) && size + Vec.len (chunk_of (ref set) (index + 1)) <= MERGE_LIMIT then merge_next set index
     else set
 
 /// Removes chunk `index`, which holds one key; the next chunk becomes `head` when that is chunk 0.
 private def delete_chunk :: own Set<'key> -> i64 -> Set<'key> = \set index ->
     let count = set.length - 1
     if index == 0 then
-        if Vec.length (ref set.rest) == 0 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
+        if Vec.len (ref set.rest) == 0 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
         else
             match remove_at set.rest 0 with
             | (others, first) -> Set { head: first, rest: others, length: count }
@@ -248,7 +248,7 @@ def remove :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
     | (chunk, offset) ->
         if offset >= 0 then
             let count = set.length
-            if Vec.length (chunk_of (ref set) chunk) == 1 then delete_chunk set chunk
+            if Vec.len (chunk_of (ref set) chunk) == 1 then delete_chunk set chunk
             else
                 match take_chunk set chunk with
                 | (hole, keys) ->
@@ -261,7 +261,7 @@ def remove :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
 private def append_keys :: Copy<'key> => own Vec<'key> -> ref Vec<'key> -> Vec<'key> = \output keys ->
     let mut result = output
     let mut offset = 0
-    while offset < Vec.length keys do
+    while offset < Vec.len keys do
         result = Vec.push_owned keys[offset] result
         offset = offset + 1
     result
@@ -274,9 +274,9 @@ private def append_keys :: Copy<'key> => own Vec<'key> -> ref Vec<'key> -> Vec<'
 /// Set.empty() |> Set.insert 9 |> Set.insert 1 |> Set.insert 5 |> Set.to_array
 /// ```
 def to_array :: Copy<'key> => ref Set<'key> -> ['key] = \set ->
-    let mut output = append_keys (Vec.with_capacity set.length) (ref set.head)
+    let mut output = append_keys (Vec.with_cap set.length) (ref set.head)
     let mut chunk = 0
-    while chunk < Vec.length (ref set.rest) do
+    while chunk < Vec.len (ref set.rest) do
         output = append_keys output (ref set.rest[chunk])
         chunk = chunk + 1
     Vec.__into_array output
@@ -295,7 +295,7 @@ def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref Set<'key> ->
     let mut chunk = 0
     while chunk < total do
         let keys = chunk_of set chunk
-        let count = Vec.length keys
+        let count = Vec.len keys
         let mut offset = 0
         while offset < count do
             state = folder state (ref keys[offset])
@@ -312,7 +312,7 @@ private def chunk_list :: own Set<'key> -> Vec<Vec<'key>> = \set -> if set.lengt
 
 /// Gives `keys` the last chunk of `chunks` when `keys` has run out.
 private def refill :: own Vec<Vec<'a>> -> own Vec<'a> -> (Vec<Vec<'a>> * Vec<'a>) = \chunks keys ->
-    if Vec.length (ref keys) > 0 then (chunks, keys)
+    if Vec.len (ref keys) > 0 then (chunks, keys)
     else
         match Vec.pop chunks with
         | (rest, Maybe.Some chunk) -> (rest, chunk)
@@ -343,7 +343,7 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
     let mut left_keys: Vec<'key> = Vec.empty()
     let mut right_keys: Vec<'key> = Vec.empty()
     let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_capacity (if left_count + right_count < BULK_FILL then left_count + right_count else BULK_FILL)
+    let mut current: Vec<'key> = Vec.with_cap (if left_count + right_count < BULK_FILL then left_count + right_count else BULK_FILL)
     let mut total = 0
     let mut more = true
     while more do
@@ -355,8 +355,8 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
         | (rest, keys) ->
             right_chunks = rest
             right_keys = keys
-        let left_length = Vec.length (ref left_keys)
-        let right_length = Vec.length (ref right_keys)
+        let left_length = Vec.len (ref left_keys)
+        let right_length = Vec.len (ref right_keys)
         if left_length == 0 && right_length == 0 then more = false
         else
             let order = if left_length == 0 then -1 else if right_length == 0 then 1 else compare_keys (ref left_keys[left_length - 1]) (ref right_keys[right_length - 1])
@@ -378,23 +378,23 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
             if order == 0 then
                 match Vec.pop right_keys with
                 | (remaining, _duplicate) -> right_keys = remaining
-            if Vec.length (ref current) == BULK_FILL then
+            if Vec.len (ref current) == BULK_FILL then
                 finished = Vec.push_owned (reverse current) finished
-                current = Vec.with_capacity BULK_FILL
-    if Vec.length (ref current) > 0 then finished = Vec.push_owned (reverse current) finished
+                current = Vec.with_cap BULK_FILL
+    if Vec.len (ref current) > 0 then finished = Vec.push_owned (reverse current) finished
     from_chunks (reverse finished) total
 
 /// The key at `offset` of chunk `chunk`, copied. Like `append_keys`, it reads through its own parameter.
 private def key_at :: Copy<'key> => ref Set<'key> -> i64 -> i64 -> 'key = \set chunk offset -> if chunk == 0 then set.head[offset] else set.rest[chunk - 1][offset]
 
-private def chunk_size :: ref Set<'key> -> i64 -> i64 = \set chunk -> if chunk == 0 then Vec.length (ref set.head) else Vec.length (ref set.rest[chunk - 1])
+private def chunk_size :: ref Set<'key> -> i64 -> i64 = \set chunk -> if chunk == 0 then Vec.len (ref set.head) else Vec.len (ref set.rest[chunk - 1])
 
 private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> bool -> Set<'key> = \left right include_equal ->
     let left_count = left.length
     let right_count = right.length
     let capacity = if include_equal && right_count < left_count then right_count else left_count
     let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_capacity (if capacity < BULK_FILL then capacity else BULK_FILL)
+    let mut current: Vec<'key> = Vec.with_cap (if capacity < BULK_FILL then capacity else BULK_FILL)
     let mut total = 0
     let mut left_index = 0
     let mut left_chunk = 0
@@ -415,9 +415,9 @@ private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> 
             if (order == 0) == include_equal then
                 current = Vec.push_owned (key_at left left_chunk left_offset) current
                 total = total + 1
-                if Vec.length (ref current) == BULK_FILL then
+                if Vec.len (ref current) == BULK_FILL then
                     finished = Vec.push_owned current finished
-                    current = Vec.with_capacity BULK_FILL
+                    current = Vec.with_cap BULK_FILL
             left_index = left_index + 1
             if left_offset + 1 < chunk_size left left_chunk then left_offset = left_offset + 1
             else
@@ -430,7 +430,7 @@ private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> 
                 else
                     right_chunk = right_chunk + 1
                     right_offset = 0
-    if Vec.length (ref current) > 0 then finished = Vec.push_owned current finished
+    if Vec.len (ref current) > 0 then finished = Vec.push_owned current finished
     from_chunks finished total
 
 /// The keys that are in both `left` and `right`.
@@ -458,7 +458,7 @@ def difference :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> S
 private def rec iter_from :: ref Set<'key> -> i64 -> i64 -> Seq<ref 'key> = \set chunk offset -> Seq.defer (\() ->
     if chunk < chunk_total set then
         let keys = chunk_of set chunk
-        let next = if offset + 1 < Vec.length keys then iter_from set chunk (offset + 1) else iter_from set (chunk + 1) 0
+        let next = if offset + 1 < Vec.len keys then iter_from set chunk (offset + 1) else iter_from set (chunk + 1) 0
         (next, Maybe.Some (ref keys[offset]))
     else (Seq.empty(), Maybe.None))
 
@@ -486,18 +486,18 @@ def iter :: ref Set<'key> -> Seq<ref 'key> = \set -> iter_from set 0 0
 /// ```
 def invariants_hold :: Ord<'key> => ref Set<'key> -> bool = \set ->
     let total = chunk_total set
-    let mut valid = set.length > 0 || (Vec.length (ref set.head) == 0 && Vec.length (ref set.rest) == 0)
+    let mut valid = set.length > 0 || (Vec.len (ref set.head) == 0 && Vec.len (ref set.rest) == 0)
     let mut sum = 0
     let mut chunk = 0
     while chunk < total do
         let keys = chunk_of set chunk
-        let size = Vec.length keys
+        let size = Vec.len keys
         if size < 1 || size > MAX_CHUNK then valid = false
-        if chunk > 0 && Vec.length (chunk_of set (chunk - 1)) + size <= MERGE_LIMIT then valid = false
+        if chunk > 0 && Vec.len (chunk_of set (chunk - 1)) + size <= MERGE_LIMIT then valid = false
         if size > 0 then
             if chunk > 0 then
                 let before = chunk_of set (chunk - 1)
-                if !(Ord.lt (ref before[Vec.length before - 1]) (ref keys[0])) then valid = false
+                if !(Ord.lt (ref before[Vec.len before - 1]) (ref keys[0])) then valid = false
             let mut offset = 1
             while offset < size do
                 if !(Ord.lt (ref keys[offset - 1]) (ref keys[offset])) then valid = false

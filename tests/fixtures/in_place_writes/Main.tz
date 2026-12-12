@@ -201,7 +201,7 @@ fn matrix_writers =
     MatrixView.write 0 1 (\() -> 20) (ref mut grid)
     MatrixView.fill (\() -> base) (ref mut grid)
     MatrixView.copy_from (MatrixView.of_array 1 2 source) (ref mut grid)
-    MatrixView.map_in_place (\f -> \() -> f () + 1) (ref mut grid)
+    MatrixView.map_mut (\f -> \() -> f () + 1) (ref mut grid)
     ref mut grid |> MatrixView.write 0 0 (\() -> base)
     data[0] () + data[1] ()
 
@@ -800,7 +800,7 @@ fn handed_borrow_called_then_pushed =
     Vec.push_mut (to_string 123456789) (ref mut v0)
     let a = hand_then_push (ref mut v0) (\g -> g ())
     let b = hand_then_push_relay (ref mut v0) (\g -> g () * 2)
-    a * 1000 + b * 10 + Vec.length (ref v0) / 10
+    a * 1000 + b * 10 + Vec.len (ref v0) / 10
 
 // A value whose drop runs code beside a borrow that its drop cannot reach: the guard's drop reads
 // only its number, so the borrowed string may be replaced after the record's last use, and

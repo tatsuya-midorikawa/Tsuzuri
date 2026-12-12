@@ -89,7 +89,7 @@ private def rec visit :: ref string -> ref string -> own Vec<string> -> Result<V
 /// ```
 def walk :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() ->
     let empty = ""
-    let start: Vec<string> = Vec.with_capacity 0
+    let start: Vec<string> = Vec.with_cap 0
     match visit (ref path) (ref empty) start with
     | Result.Ok found -> Result.Ok (Vec.to_array found)
     | Result.Error error -> Result.Error error) (IO.pure ())

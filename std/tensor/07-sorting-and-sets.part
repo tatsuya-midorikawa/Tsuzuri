@@ -27,7 +27,7 @@ def sort :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \axis
 /// Tensor.to_array (Tensor.sort_flat (Tensor.view t))
 /// ```
 def sort_flat :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let sorted = Array.sort_with total_cmp (ref packed.data)
     Tensor { shape: [sorted.length], data: sorted }
 
@@ -49,7 +49,7 @@ def argsort :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<i64> = \
 /// Tensor.to_array (Tensor.argsort_flat (Tensor.view t))
 /// ```
 def argsort_flat :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<i64> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let idx = stable_argsort_slice (ref packed.data)
     Tensor { shape: [idx.length], data: idx }
 
@@ -66,7 +66,7 @@ def lexsort :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<i64> = \keys ->
     let n = keys.shape[1]
     if n == 0 || k_rows == 0 then Tensor { shape: [n], data: new [i64](n, \i -> i) }
     else
-        let kp = to_tensor keys
+        let kp = own keys
         let kd = ref kp.data
         let idx = new [i64](n, \i -> i)
         let sorted = Array.sort_with (\i j ->
@@ -181,7 +181,7 @@ private def bsearch_sorted :: Ord<'a> => own SearchSide -> ref ['a] -> own 'a ->
 /// ```
 def searchsorted :: (Ord<'a>, Copy<'a>) => own SearchSide -> ref View<'a> -> ref View<'a> -> Tensor<i64> = \side sorted values ->
     assert (sorted.shape.length == 1)
-    let sp = to_tensor sorted
+    let sp = own sorted
     let sd = ref sp.data
     map (\v -> bsearch_sorted side sd v) values
 
@@ -192,7 +192,7 @@ def searchsorted :: (Ord<'a>, Copy<'a>) => own SearchSide -> ref View<'a> -> ref
 /// Tensor.to_array (Tensor.unique (Tensor.view t))
 /// ```
 def unique :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let n = packed.data.length
     if n == 0 then Tensor { shape: [0], data: [] }
     else
@@ -216,7 +216,7 @@ def unique :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view ->
 /// $"{Tensor.as_array u.values} {Tensor.as_array u.indices} {Tensor.as_array u.inverse} {Tensor.as_array u.counts}"
 /// ```
 def unique_full :: (Ord<'a>, Copy<'a>) => ref View<'a> -> UniqueResult<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let pd = ref packed.data
     let n = pd.length
     if n == 0 then
@@ -316,8 +316,8 @@ def intersect1d :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor
 /// Tensor.to_array (Tensor.union1d (Tensor.view a) (Tensor.view b))
 /// ```
 def union1d :: (Ord<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
-    let lp = to_tensor left
-    let rp = to_tensor right
+    let lp = own left
+    let rp = own right
     let combined = Tensor { shape: [lp.data.length + rp.data.length], data: Array.append (ref lp.data) (ref rp.data) }
     unique (ref (Tensor.view combined))
 

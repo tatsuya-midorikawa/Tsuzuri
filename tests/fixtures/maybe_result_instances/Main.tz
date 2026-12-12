@@ -111,7 +111,7 @@ fn keys count =
     for key in Map.keys (ref ordered) do
         code = code * 10 + (match key with | Result.Ok n -> n + 1 | Result.Error n -> n + 3)
     let none = Maybe.or (-1) (HashMap.get Maybe.None (ref hashed))
-    HashMap.length (ref hashed) * 100000000 + (none + 1) * 100000 + code
+    HashMap.len (ref hashed) * 100000000 + (none + 1) * 100000 + code
 
 // The operators borrow their operands: an owned payload is still there to move after the comparison.
 export def borrowed_operands :: i64

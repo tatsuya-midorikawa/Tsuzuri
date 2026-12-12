@@ -33,7 +33,7 @@ fn makes_sends_and_receives() {
          let taken = match Channel.try_recv ch with\n    | Channel.Received.Item v -> v\n    | Channel.Received.Empty -> 0\n    | Channel.Received.Disconnected -> 0\n\
          let other = Channel.share ch\n\
          Channel.close other\n\
-         first + tried + taken + Channel.length ch + Channel.capacity ch\n",
+         first + tried + taken + Channel.len ch + Channel.cap ch\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     for declaration in [
@@ -59,7 +59,7 @@ fn makes_sends_and_receives() {
     // A channel of plain items frees its block without taking items out of it.
     assert!(!ir.contains("@tsuzuri_tz_chan_drain"));
     let owned = accepts(
-        "let ch: Channel<string> = Channel.make 2\nChannel.send ch \"left\"\nChannel.length ch\n",
+        "let ch: Channel<string> = Channel.make 2\nChannel.send ch \"left\"\nChannel.len ch\n",
     );
     assert!(
         llvm::emit(&owned, llvm::Entry::Console)
@@ -89,7 +89,7 @@ fn checks_the_types_of_a_channel() {
         assert_eq!(analyze(source).expect_err(source).code, "E1022", "{source}");
     }
     assert_eq!(
-        analyze("let ch: Channel<i64> = Channel.make 1\nlet f: unit -> i64 = \\() -> Channel.length ch\nf ()\n")
+        analyze("let ch: Channel<i64> = Channel.make 1\nlet f: unit -> i64 = \\() -> Channel.len ch\nf ()\n")
             .expect_err("a Channel is not Capture")
             .code,
         "E1005"
@@ -163,7 +163,7 @@ fn an_item_holds_no_borrow() {
         "let ch: Channel<i64 -> i64> = Channel.make 1\nlet k = 5i64\nChannel.send ch (\\x -> x + k)\nmatch Channel.recv ch with\n| Maybe.Some f -> f 1\n| Maybe.None -> 0\n",
     );
     accepts(
-        "let ch: Channel<Owned.Function<unit, unit>> = Channel.make 1\nChannel.send ch (Owned.function (\\() -> ()))\nChannel.length ch\n",
+        "let ch: Channel<Owned.Function<unit, unit>> = Channel.make 1\nChannel.send ch (Owned.function (\\() -> ()))\nChannel.len ch\n",
     );
     // DataChannel's message names the sender, as before.
     let message = rejects(
@@ -301,7 +301,7 @@ fn last_diagnostic(output: &std::process::Output) -> serde_json::Value {
 fn threads_take_data_channel_and_freestanding_takes_neither() {
     let directory = project(
         "threads",
-        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.length ch\n",
+        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.len ch\n",
     );
     let output_path = directory.join("out.wasm");
     let output = output_path.to_str().unwrap();
@@ -378,8 +378,8 @@ fn a_deadlock_traps_at_the_wait() {
 #[test]
 fn direction_handles_send_or_receive_only() {
     let module = accepts(
-        "def produce :: own SendOnly<i64> -> unit\nfn produce out =\n    SendOnly.send out 1\n    let _tried = SendOnly.try_send out 2\n    let copy = SendOnly.share out\n    let _len = SendOnly.length copy + SendOnly.capacity copy\n    SendOnly.close out\n\n\
-         let ch: Channel<i64> = Channel.make 2\nlet input = Channel.receive_only ch\nproduce (Channel.send_only ch)\nlet mut sum = 0i64\nfor v in input do\n    sum = sum + v\nlet more = ReceiveOnly.share input\nmatch ReceiveOnly.try_recv more with\n| Channel.Received.Disconnected -> sum + ReceiveOnly.length input + ReceiveOnly.capacity more\n| _ -> 0\n",
+        "def produce :: own SendOnly<i64> -> unit\nfn produce out =\n    SendOnly.send out 1\n    let _tried = SendOnly.try_send out 2\n    let copy = SendOnly.share out\n    let _len = SendOnly.len copy + SendOnly.cap copy\n    SendOnly.close out\n\n\
+         let ch: Channel<i64> = Channel.make 2\nlet input = Channel.receive_only ch\nproduce (Channel.send_only ch)\nlet mut sum = 0i64\nfor v in input do\n    sum = sum + v\nlet more = ReceiveOnly.share input\nmatch ReceiveOnly.try_recv more with\n| Channel.Received.Disconnected -> sum + ReceiveOnly.len input + ReceiveOnly.cap more\n| _ -> 0\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     // The three handles share the channel's runtime calls.
@@ -411,7 +411,7 @@ fn direction_handles_send_or_receive_only() {
             "E1022",
         ),
         (
-            "let ch: Channel<i64> = Channel.make 1\nlet out = Channel.send_only ch\nlet f: unit -> i64 = \\() -> SendOnly.length out\nf ()\n",
+            "let ch: Channel<i64> = Channel.make 1\nlet out = Channel.send_only ch\nlet f: unit -> i64 = \\() -> SendOnly.len out\nf ()\n",
             "E1005",
         ),
         (
@@ -507,7 +507,7 @@ fn a_failure_domain_leaves_no_parallel_work_that_a_trap_left() {
 fn trap_mode_return_refuses_a_channel() {
     let directory = project(
         "trap-return",
-        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.length ch\n",
+        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.len ch\n",
     );
     let output = directory.join("out.o");
     let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -542,7 +542,7 @@ fn a_partial_try_send_borrows_the_channel() {
         "borrow_outlives_block",
     );
     accepts(
-        "let ch: Channel<i64> = Channel.make 1\nlet send = Channel.try_send ch\nmatch send 3 with\n| Result.Ok _ -> Channel.length ch\n| Result.Error _ -> 0\n",
+        "let ch: Channel<i64> = Channel.make 1\nlet send = Channel.try_send ch\nmatch send 3 with\n| Result.Ok _ -> Channel.len ch\n| Result.Error _ -> 0\n",
     );
 }
 
@@ -552,7 +552,7 @@ fn objects_link_the_one_thread_channels() {
     // links as wasm64).
     let directory = project(
         "wasm-object",
-        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.length ch\n",
+        "export def f :: i64 -> i64\nfn f n =\n    let ch: Channel<i64> = Channel.make 1\n    Channel.send ch n\n    Channel.len ch\n",
     );
     for target in ["wasm32", "wasm64"] {
         let output = directory.join(format!("{target}.o"));

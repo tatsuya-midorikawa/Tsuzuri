@@ -1,4 +1,4 @@
-// M10: `ObjC.with_autorelease_pool`, the pool of the `@main` of an Objective-C image, and the pools
+// M10: `ObjC.pool`, the pool of the `@main` of an Objective-C image, and the pools
 // that the scheduler runs around each run of a tzroutine, end to end on macOS. The fixture is
 // linked with a host without ARC (tests/objc_pools_host.m) that counts its objects between init
 // and dealloc; every expected line is derived from those counts, never from the compiler under

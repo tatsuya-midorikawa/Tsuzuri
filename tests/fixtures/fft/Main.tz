@@ -45,68 +45,68 @@ fn same left right =
 export def fft_digest :: own i64 -> i64
 fn fft_digest n =
     let t = Tensor.of_array [n] (signal n)
-    digest 1024.0 (Fft.fft (Tensor.view (ref t)))
+    digest 1024.0 (Fft.fwd (Tensor.view (ref t)))
 
 export def ifft_digest :: own i64 -> i64
 fn ifft_digest n =
     let t = Tensor.of_array [n] (signal n)
-    digest 65536.0 (Fft.ifft (Tensor.view (ref t)))
+    digest 65536.0 (Fft.inv (Tensor.view (ref t)))
 
 export def ortho_digest :: own i64 -> i64
 fn ortho_digest n =
     let t = Tensor.of_array [n] (signal n)
     let v = Tensor.view (ref t)
-    let forward = digest 4096.0 (Fft.fft_with (Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Ortho }) (ref v))
-    let scaled = digest 4096.0 (Fft.fft_with (Fft.Options { axis: 0, n: Maybe.None, norm: Fft.Norm.Forward }) (ref v))
+    let forward = digest 4096.0 (Fft.fwd_with (Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Ortho }) (ref v))
+    let scaled = digest 4096.0 (Fft.fwd_with (Fft.Options { axis: 0, n: Maybe.None, norm: Fft.Norm.Forward }) (ref v))
     mix forward scaled
 
 export def padded_digest :: own i64 -> own i64 -> i64
 fn padded_digest n length =
     let t = Tensor.of_array [n] (signal n)
-    digest 1024.0 (Fft.fft_with (Fft.Options { axis: -1, n: Maybe.Some length, norm: Fft.Norm.Backward }) (Tensor.view (ref t)))
+    digest 1024.0 (Fft.fwd_with (Fft.Options { axis: -1, n: Maybe.Some length, norm: Fft.Norm.Backward }) (Tensor.view (ref t)))
 
 export def rfft_digest :: own i64 -> i64
 fn rfft_digest n =
     let t = Tensor.of_array [n] (samples n)
-    digest 1024.0 (Fft.rfft (Tensor.view (ref t)))
+    digest 1024.0 (Fft.r2c (Tensor.view (ref t)))
 
 // The first n / 2 + 1 values of the signal as a half spectrum.
 export def irfft_digest :: own i64 -> i64
 fn irfft_digest n =
     let t = Tensor.of_array [n / 2 + 1] (signal (n / 2 + 1))
-    digest_real 65536.0 (Fft.irfft_len n (Tensor.view (ref t)))
+    digest_real 65536.0 (Fft.c2r_len n (Tensor.view (ref t)))
 
 export def hfft_digest :: own i64 -> i64
 fn hfft_digest n =
     let t = Tensor.of_array [n / 2 + 1] (signal (n / 2 + 1))
-    digest_real 1024.0 (Fft.hfft_len n (Tensor.view (ref t)))
+    digest_real 1024.0 (Fft.h2r_len n (Tensor.view (ref t)))
 
 export def fft2_digest :: own i64 -> own i64 -> i64
 fn fft2_digest rows cols =
     let t = Tensor.of_array [rows, cols] (signal (rows * cols))
     let v = Tensor.view (ref t)
-    mix (digest 1024.0 (Fft.fft2 (ref v))) (digest 65536.0 (Fft.ifftn (ref v)))
+    mix (digest 1024.0 (Fft.fwd2 (ref v))) (digest 65536.0 (Fft.invn (ref v)))
 
 export def axis_digest :: own i64 -> own i64 -> i64
 fn axis_digest rows cols =
     let t = Tensor.of_array [rows, cols] (signal (rows * cols))
-    digest 1024.0 (Fft.fft_axis 0 (Tensor.view (ref t)))
+    digest 1024.0 (Fft.fwd_axis 0 (Tensor.view (ref t)))
 
 export def rfft2_digest :: own i64 -> own i64 -> i64
 fn rfft2_digest rows cols =
     let t = Tensor.of_array [rows, cols] (samples (rows * cols))
-    digest 1024.0 (Fft.rfft2 (Tensor.view (ref t)))
+    digest 1024.0 (Fft.r2c2 (Tensor.view (ref t)))
 
 // rfft2 and back: the number of samples that do not return within 1e-9.
 export def real_round_trip :: own i64 -> own i64 -> i64
 fn real_round_trip rows cols =
     let source = samples (rows * cols)
     let t = Tensor.of_array [rows, cols] (Array.copy (ref source))
-    match Fft.rfft2 (Tensor.view (ref t)) with
+    match Fft.r2c2 (Tensor.view (ref t)) with
     | Result.Error _ -> -1
     | Result.Ok spectrum ->
         let options = Fft.NdOptions { axes: Maybe.Some [0, 1], shape: Maybe.Some [rows, cols], norm: Fft.Norm.Backward }
-        match Fft.irfftn_with options (Tensor.view (ref spectrum)) with
+        match Fft.c2rn_with options (Tensor.view (ref spectrum)) with
         | Result.Error _ -> -2
         | Result.Ok back ->
             let values = Tensor.as_array (ref back)
@@ -119,7 +119,7 @@ export def f32_digest :: own i64 -> i64
 fn f32_digest n =
     let source = signal n
     let t = Tensor.of_array [n] (new [Complex<f32>](n, \j -> Complex.of (source[j].re as f32) (source[j].im as f32)))
-    match Fft.fft (Tensor.view (ref t)) with
+    match Fft.fwd (Tensor.view (ref t)) with
     | Result.Ok spectrum ->
         let values = Tensor.as_array (ref spectrum)
         let mut total = values.length
@@ -132,14 +132,14 @@ export def shift_digest :: own i64 -> own i64 -> i64
 fn shift_digest rows cols =
     let t = Tensor.init [rows, cols] (\index -> index)
     let v = Tensor.view (ref t)
-    let shifted = Fft.fftshift (ref v)
-    let unshifted = Fft.ifftshift (ref v)
+    let shifted = Fft.shift (ref v)
+    let unshifted = Fft.ishift (ref v)
     let mut total = 0
     for value in Tensor.as_array (ref shifted) do
         total = mix total value
     for value in Tensor.as_array (ref unshifted) do
         total = mix total value
-    match Fft.fftshift_axes [-1] (ref v) with
+    match Fft.shift_axes [-1] (ref v) with
     | Result.Ok last ->
         for value in Tensor.as_array (ref last) do
             total = mix total value
@@ -149,8 +149,8 @@ fn shift_digest rows cols =
 // fftfreq and rfftfreq times n with the spacing 1/4: the integers 4 k.
 export def freq_digest :: own i64 -> i64
 fn freq_digest n =
-    let all = Fft.fftfreq 0.25 n
-    let half = Fft.rfftfreq 0.25 n
+    let all = Fft.freq 0.25 n
+    let half = Fft.rfreq 0.25 n
     let mut total = 0
     for value in Tensor.as_array (ref all) do
         total = mix total (rounded (n as f64) value)
@@ -165,16 +165,16 @@ fn plan_agrees n =
     let t = Tensor.of_array [n] (Array.copy (ref source))
     let v = Tensor.view (ref t)
     let made: Result<Fft.Plan<f64>, Fft.Error> = Fft.plan n Fft.Direction.Direct
-    match (made, Fft.fft (ref v)) with
+    match (made, Fft.fwd (ref v)) with
     | (Result.Ok plan, Result.Ok expected) ->
-        let needed = Fft.plan_work_length (ref plan)
+        let needed = Fft.plan_work_len (ref plan)
         let mut work = new [Complex<f64>](needed, \_ -> Complex.of 0.0 0.0)
         let mut output = new [Complex<f64>](n, \_ -> Complex.of 0.0 0.0)
         let mut data = Array.copy (ref source)
-        match (Fft.execute_into (ref plan) (ref source) (ref mut work) (ref mut output), Fft.execute_in_place (ref plan) (ref mut work) (ref mut data)) with
+        match (Fft.exec_into (ref plan) (ref source) (ref mut work) (ref mut output), Fft.exec_mut (ref plan) (ref mut work) (ref mut data)) with
         | (Result.Ok _, Result.Ok _) ->
             let wanted = Tensor.as_array (ref expected)
-            let mut agree = same (Fft.execute (ref plan) (ref v)) (Fft.fft (ref v))
+            let mut agree = same (Fft.exec (ref plan) (ref v)) (Fft.fwd (ref v))
             for index in 0i64 ..< n do
                 if !(output[index] == wanted[index] && data[index] == wanted[index]) then agree = false
             if agree then 1 else 0
@@ -186,8 +186,8 @@ export def parallel_agrees :: own i64 -> own i64 -> own i64 -> i64
 fn parallel_agrees batch rows cols =
     let t = Tensor.of_array [batch, rows, cols] (signal (batch * rows * cols))
     let v = Tensor.view (ref t)
-    let line = same (Fft.fft_parallel (ref v)) (Fft.fft (ref v)) && same (Fft.ifft_parallel (ref v)) (Fft.ifft (ref v))
-    let plane = same (Fft.fft2_parallel (ref v)) (Fft.fft2 (ref v)) && same (Fft.ifft2_parallel (ref v)) (Fft.ifft2 (ref v))
+    let line = same (Fft.fwd_parallel (ref v)) (Fft.fwd (ref v)) && same (Fft.inv_parallel (ref v)) (Fft.inv (ref v))
+    let plane = same (Fft.fwd2_parallel (ref v)) (Fft.fwd2 (ref v)) && same (Fft.inv2_parallel (ref v)) (Fft.inv2 (ref v))
     if line && plane then 1 else 0
 
 private def code :: Result<Tensor<Complex<f64>>, Fft.Error> -> i64
@@ -206,16 +206,16 @@ fn error_codes which =
     let v = Tensor.view (ref t)
     let empty: Tensor<Complex<f64>> = Tensor.of_array [2, 0] []
     let ev = Tensor.view (ref empty)
-    if which == 0 then code (Fft.fft (ref ev))
-    elif which == 1 then code (Fft.fft_axis 0 (ref ev))
-    elif which == 2 then code (Fft.fft_axis 2 (ref v))
-    elif which == 3 then code (Fft.fftn_with (Fft.NdOptions { axes: Maybe.Some [0, -2], shape: Maybe.None, norm: Fft.Norm.Backward }) (ref v))
-    elif which == 4 then code (Fft.fft_with (Fft.Options { axis: -1, n: Maybe.Some (-7), norm: Fft.Norm.Backward }) (ref v))
-    elif which == 5 then code (Fft.fftn_with (Fft.NdOptions { axes: Maybe.Some [0, 1], shape: Maybe.Some [4], norm: Fft.Norm.Backward }) (ref v))
-    elif which == 6 then code (Fft.fft2_parallel (ref ev))
-    else code (Fft.fft2 (ref v))
+    if which == 0 then code (Fft.fwd (ref ev))
+    elif which == 1 then code (Fft.fwd_axis 0 (ref ev))
+    elif which == 2 then code (Fft.fwd_axis 2 (ref v))
+    elif which == 3 then code (Fft.fwdn_with (Fft.NdOptions { axes: Maybe.Some [0, -2], shape: Maybe.None, norm: Fft.Norm.Backward }) (ref v))
+    elif which == 4 then code (Fft.fwd_with (Fft.Options { axis: -1, n: Maybe.Some (-7), norm: Fft.Norm.Backward }) (ref v))
+    elif which == 5 then code (Fft.fwdn_with (Fft.NdOptions { axes: Maybe.Some [0, 1], shape: Maybe.Some [4], norm: Fft.Norm.Backward }) (ref v))
+    elif which == 6 then code (Fft.fwd2_parallel (ref ev))
+    else code (Fft.fwd2 (ref v))
 
 export def trap_fftfreq_without_samples :: own i64 -> i64
 fn trap_fftfreq_without_samples n =
-    let frequencies = Fft.fftfreq 1.0 n
+    let frequencies = Fft.freq 1.0 n
     (Tensor.as_array (ref frequencies)).length

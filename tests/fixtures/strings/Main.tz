@@ -316,7 +316,7 @@ def stream_lossy_chunked :: ref [ubyte] -> own i64 -> utf8string
 fn stream_lossy_chunked bytes step_size =
     let mut dec = Utf8String.decoder ()
     let _was_pending = Utf8String.has_pending dec
-    let mut out: Vec<ubyte> = Vec.with_capacity bytes.length
+    let mut out: Vec<ubyte> = Vec.with_cap bytes.length
     let mut pos = 0
     while pos < bytes.length do
         let next = if pos + step_size < bytes.length then pos + step_size else bytes.length

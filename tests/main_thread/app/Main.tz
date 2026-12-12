@@ -123,7 +123,7 @@ def after_order :: unit -> i32 = \() ->
     0
 
 def main :: Array<string> -> i32 = \args ->
-    let named = Array.length args > 0
+    let named = Array.len args > 0
     if named && args[0] == "runloop" then
         runloop ()
     elif named && args[0] == "from_main" then

@@ -49,7 +49,7 @@ fn shape count =
 const STANDARD_LENGTH: &str = r"def sum_all :: ref [i64] -> i64
 fn sum_all values =
     let mut total = 0
-    for i in 0 .. Array.length values - 1 do
+    for i in 0 .. Array.len values - 1 do
         total = total + values[i]
     total
 
@@ -438,7 +438,7 @@ fn owned4 data pos =
 
 def vec4 :: ref Vec<ubyte> -> i64 -> i64
 fn vec4 data pos =
-    if pos >= 0 && pos <= Vec.length data - 4 then
+    if pos >= 0 && pos <= Vec.len data - 4 then
         (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
     else
         -1
@@ -545,7 +545,7 @@ fn lengths_are_assumed_not_negative_after_the_public_checks() {
             );
         }
         // A reference to a string or a `Vec` is a pointer: the read of its length has the fact,
-        // both when `Vec.length` lowers inline (`vec4`) and when lifted as a function value.
+        // both when `Vec.len` lowers inline (`vec4`) and when lifted as a function value.
         for symbol in ["@tz.fn.Main.text2(", "@tz.fn.Main.vec4("] {
             assert!(
                 function(&ir, symbol).contains("call void @llvm.assume("),
@@ -553,12 +553,12 @@ fn lengths_are_assumed_not_negative_after_the_public_checks() {
             );
         }
         let lifted = library_ir(
-            "export def apply_len :: i64\nfn apply_len =\n    let v: Vec<i64> = Vec.empty()\n    let f = Vec.length\n    f (ref v)\n",
+            "export def apply_len :: i64\nfn apply_len =\n    let v: Vec<i64> = Vec.empty()\n    let f = Vec.len\n    f (ref v)\n",
             wasm,
         );
         assert_eq!(assumes_beyond_lengths(&lifted), Vec::<String>::new());
         assert!(
-            function(&lifted, "@tz.builtin.Vec.length.").contains("call void @llvm.assume("),
+            function(&lifted, "@tz.builtin.Vec.len.").contains("call void @llvm.assume("),
             "{lifted}"
         );
         // The public wrapper has no fact: its unsigned check rejects a negative host length.
@@ -690,7 +690,7 @@ const PR31_UNPROVEN_VEC_AND_RECORD: &str = r#"record Packet { bytes: [ubyte], bu
 def vec_let4 :: ref Vec<ubyte> -> i64 -> i64
 fn vec_let4 data pos =
     if pos >= 0 then
-        let count = Vec.length data
+        let count = Vec.len data
         if pos <= count - 4 then
             (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
         else
@@ -712,7 +712,7 @@ fn vec_prop4 data pos =
 def vec_mut4 :: ref mut Vec<ubyte> -> i64 -> i64
 fn vec_mut4 data pos =
     if pos >= 0 then
-        let count = Vec.length (ref data)
+        let count = Vec.len (ref data)
         if pos <= count - 4 then
             (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
         else
@@ -723,7 +723,7 @@ fn vec_mut4 data pos =
 def record_vec4 :: ref Packet -> i64 -> i64
 fn record_vec4 pkt pos =
     if pos >= 0 then
-        let count = Vec.length (ref pkt.buf)
+        let count = Vec.len (ref pkt.buf)
         if pos <= count - 4 then
             (pkt.buf[pos] as i64) ||| ((pkt.buf[pos + 1] as i64) <<< 8) ||| ((pkt.buf[pos + 2] as i64) <<< 16) ||| ((pkt.buf[pos + 3] as i64) <<< 24)
         else
@@ -734,7 +734,7 @@ fn record_vec4 pkt pos =
 def record_arr4 :: ref Packet -> i64 -> i64
 fn record_arr4 pkt pos =
     if pos >= 0 then
-        let count = Array.length (ref pkt.bytes)
+        let count = Array.len (ref pkt.bytes)
         if pos <= count - 4 then
             (pkt.bytes[pos] as i64) ||| ((pkt.bytes[pos + 1] as i64) <<< 8) ||| ((pkt.bytes[pos + 2] as i64) <<< 16) ||| ((pkt.bytes[pos + 3] as i64) <<< 24)
         else
@@ -745,7 +745,7 @@ fn record_arr4 pkt pos =
 def vec_short4 :: ref Vec<ubyte> -> i64 -> i64
 fn vec_short4 data pos =
     if pos >= 0 then
-        let count = Vec.length data
+        let count = Vec.len data
         if pos <= count - 3 then
             (data[pos] as i64) ||| ((data[pos + 1] as i64) <<< 8) ||| ((data[pos + 2] as i64) <<< 16) ||| ((data[pos + 3] as i64) <<< 24)
         else
@@ -2403,7 +2403,7 @@ def at_u8 :: ref utf8string -> i64 -> i64
 fn at_u8 s i = if i < 0 || i >= Utf8String.len s then -1 else s[i] as i64
 
 def at_vec :: ref Vec<i64> -> i64 -> i64
-fn at_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i] + deref (Vec.at i v)
+fn at_vec v i = if i < 0 || i >= Vec.len v then -1 else v[i] + deref (Vec.at i v)
 
 export def shape :: i64 -> i64
 fn shape i =
@@ -2437,7 +2437,7 @@ fn shape seed =
         r"def sum_vec :: ref Vec<i64> -> i64
 fn sum_vec values =
     let mut total = 0
-    for i in 0 ..< Vec.length values do
+    for i in 0 ..< Vec.len values do
         total = total + values[i] + deref (Vec.at i values)
     total
 
@@ -2507,7 +2507,7 @@ fn shape i =
 fn shape n =
     let mut v = Vec.of_array [10, 20, 30]
     let mut total = 0
-    for i in 0 ..< Vec.length (ref v) do
+    for i in 0 ..< Vec.len (ref v) do
         v = Vec.truncate n v
         total = total + v[i]
     total
@@ -2580,7 +2580,7 @@ def else_str_u8_vec :: ref string -> ref utf8string -> ref Vec<i64> -> i64 -> i6
 fn else_str_u8_vec s u v i =
     let a = if i < 0 || i >= String.len s then 0 else s[i] as i64
     let b = if i < 0 || i >= Utf8String.len u then 0 else u[i] as i64
-    let c = if i < 0 || i >= Vec.length v then 0 else v[i]
+    let c = if i < 0 || i >= Vec.len v then 0 else v[i]
     a + b + c
 
 0
@@ -2607,7 +2607,7 @@ fn ok_all idx =
     let cs1 = if idx < 0 || idx >= s_latin.length then 3 else s_latin[idx] as i64
     let cs2 = if idx < 0 || idx >= s_utf16.length then 4 else s_utf16[idx] as i64
     let cu = if idx < 0 || idx >= u.length then 9 else u[idx] as i64
-    let cv = if idx < 0 || idx >= Vec.length (ref v) then 11 else v[idx] + deref (Vec.at idx (ref v))
+    let cv = if idx < 0 || idx >= Vec.len (ref v) then 11 else v[idx] + deref (Vec.at idx (ref v))
     dfa + cs1 + cs2 + cu + cv
 
 export def neg_mask_trap :: own i64 -> i64
@@ -2632,7 +2632,7 @@ export def vec_trunc_trap :: own i64 -> i64
 fn vec_trunc_trap n =
     let mut v = Vec.of_array [10, 20, 30]
     let mut total = 0
-    for i in 0 ..< Vec.length (ref v) do
+    for i in 0 ..< Vec.len (ref v) do
         v = Vec.truncate n v
         total = total + v[i]
     total

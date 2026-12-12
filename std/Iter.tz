@@ -729,10 +729,10 @@ def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it
 /// Calls `action` on each element of `iter` in order.
 ///
 /// ```tsuzuri run=ok
-/// Iter.range 1 4 |> Iter.for_each (\x -> assert (x > 0))
+/// Iter.range 1 4 |> Iter.each (\x -> assert (x > 0))
 /// "ok"
 /// ```
-def for_each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit = \action iter ->
+def each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit = \action iter ->
     for item in iter do action item
 
 /// True as soon as an element of `iter` satisfies `predicate`, short-circuiting remaining elements.
@@ -809,7 +809,7 @@ def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->
 /// Appends every element of `iter` into `output`, reusing `output`'s existing capacity.
 ///
 /// ```tsuzuri run=[1,%202,%203]
-/// let mut out: Vec<i64> = Vec.with_capacity 4
+/// let mut out: Vec<i64> = Vec.with_cap 4
 /// Iter.collect_into (Iter.range 1 4) (ref mut out)
 /// Vec.to_array out
 /// ```
@@ -820,7 +820,7 @@ def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \i
 ///
 /// ```tsuzuri run=3
 /// let v = Iter.range 0 3 |> Iter.to_vec
-/// Vec.length (ref v)
+/// Vec.len (ref v)
 /// ```
 def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a> = \iter ->
     let mut out: Vec<'a> = Vec.empty()

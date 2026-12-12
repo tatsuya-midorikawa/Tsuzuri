@@ -858,7 +858,7 @@ fn answer n =
     let guards = Vec.clear guards
     let _chain = Link (Guard { weight: 4, call: text_length }, End)
     let shared = Rc.new (Link (Guard { weight: 5, call: text_length }, End))
-    (Display.display (ref d)).length * 1000 + read * 100 + Vec.length (ref guards) * 10 + Rc.strong_count (ref shared)
+    (Display.display (ref d)).length * 1000 + read * 100 + Vec.len (ref guards) * 10 + Rc.strong_count (ref shared)
 answer 3
 ",
     );
@@ -904,7 +904,7 @@ fn answer n =
     Vec.push (Guard { weight: 1, call: text_length }) guards
     let read = guards[0].call \"abcde\" + n
     let guards = Vec.clear guards
-    read + Vec.length (ref guards)
+    read + Vec.len (ref guards)
 answer 3
 ",
         tsuzuri::syntax::Edition::E2027,

@@ -71,13 +71,13 @@ fn scene_round_trip =
     match back with
     | Ok copy ->
         let again = Result.get (Json.serialize (ref copy))
-        again == text && copy.name == "a" && copy.points[0].x == 1 && copy.points[0].y == 0.5 && Vec.length (ref copy.shapes) == 3
+        again == text && copy.name == "a" && copy.points[0].x == 1 && copy.points[0].y == 0.5 && Vec.len (ref copy.shapes) == 3
     | Error _ -> false
 
 /// `[` n times and `]` n times.
 export def nesting :: own i64 -> i64
 fn nesting count =
-    let mut bytes = Vec.with_capacity (count * 2)
+    let mut bytes = Vec.with_cap (count * 2)
     for _index in 1 ..= count do bytes = Vec.push_owned 91ubyte bytes
     for _index in 1 ..= count do bytes = Vec.push_owned 93ubyte bytes
     let text = Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
@@ -86,7 +86,7 @@ fn nesting count =
 /// `{"a":` n times, `1`, and `}` n times.
 export def object_nesting :: own i64 -> i64
 fn object_nesting count =
-    let mut bytes = Vec.with_capacity (count * 6 + 1)
+    let mut bytes = Vec.with_cap (count * 6 + 1)
     for _index in 1 ..= count do
         bytes = Vec.push_owned 58ubyte (Vec.push_owned 34ubyte (Vec.push_owned 97ubyte (Vec.push_owned 34ubyte (Vec.push_owned 123ubyte bytes))))
     bytes = Vec.push_owned 49ubyte bytes
@@ -97,7 +97,7 @@ fn object_nesting count =
 /// An input of 64 MiB + 1 bytes is refused before it is read.
 export def too_large :: i64
 fn too_large =
-    let mut bytes = Vec.with_capacity 67108865
+    let mut bytes = Vec.with_cap 67108865
     for _index in 1 ..= 67108865 do bytes = Vec.push_owned 32ubyte bytes
     let text = Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
     status (Json.parse (ref text))
@@ -319,7 +319,7 @@ fn container_hash case =
 /// The integers from `count - 1` down to 0.
 def descending_keys :: own i64 -> Vec<i64>
 fn descending_keys count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     for index in 1 ..= count do keys = Vec.push_owned (count - index) keys
     keys
 
@@ -333,7 +333,7 @@ fn key_name number =
 /// The JSON object of `count` members whose keys descend: `key_name n` and `n` from `count - 1` to 0.
 def descending_object :: own i64 -> utf8string
 fn descending_object count =
-    let mut members = Vec.with_capacity count
+    let mut members = Vec.with_cap count
     for index in 1 ..= count do
         let number = count - index
         members = Vec.push_owned (key_name number, Result.get (Json.encode (ref number))) members
@@ -354,7 +354,7 @@ fn descending case count =
         | Ok set -> Set.fold (\position key -> if position >= 0 && deref key == position then position + 1 else -1) 0 (ref set)
         | Error error -> error_status (ref error)
     | 1 ->
-        let mut pairs = Vec.with_capacity count
+        let mut pairs = Vec.with_cap count
         for index in 1 ..= count do pairs = Vec.push_owned (count - index, (count - index) * 3) pairs
         let text = Result.get (Json.serialize (ref pairs))
         let decoded: Result<Map<i64, i64>, Json.Error> = Json.deserialize (ref text)
@@ -372,7 +372,7 @@ fn descending case count =
 /// repeats the key of the element `count / 3` and the last element repeats the first (0).
 def scattered :: own i64 -> Vec<i64>
 fn scattered count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     for index in 0 ..= (count - 1) do
         let source = if index == count - 1 then 0 elif index == count / 2 then count / 3 else index
         keys = Vec.push_owned ((source * 7919) % count) keys

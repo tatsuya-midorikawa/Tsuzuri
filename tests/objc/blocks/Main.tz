@@ -130,7 +130,7 @@ def on_nonnull :: i64 -> Maybe<ref ObjC.Object> -> bool = \_tok obj ->
     | Maybe.None -> false
 
 def on_fetch :: ref TzBlockFetcher -> i64 -> ref ObjC.Block<(i64 -> unit)> -> unit = \_self tok completion ->
-    let _ = tok |> Anchor.update (\(_old: Maybe<ObjC.Block<(i64 -> unit)>>) -> Maybe.Some (ObjC.copy_block completion))
+    let _ = tok |> Anchor.update (\(_old: Maybe<ObjC.Block<(i64 -> unit)>>) -> Maybe.Some (ObjC.dup_block completion))
     ()
 
 def on_dispatch_unit :: i64 -> unit -> unit = \tok () ->
@@ -138,10 +138,10 @@ def on_dispatch_unit :: i64 -> unit -> unit = \tok () ->
     ()
 
 def on_nested_apply :: i64 -> ref ObjC.Block<(i64 -> i64)> -> i64 = \tok inner ->
-    tok + ObjC.call_block inner 15
+    tok + ObjC.call inner 15
 
 def copy_then_drop :: ref ObjC.Block<(unit -> unit)> -> i64 = \b ->
-    let c = ObjC.copy_block b
+    let c = ObjC.dup_block b
     host_refcount (ref c)
 
 def exercise_returned_blocks :: unit -> i64 = \() ->
@@ -150,12 +150,12 @@ def exercise_returned_blocks :: unit -> i64 = \() ->
     let b2 = TzBlkFactory.copy_adder 30
     let mut slot: Maybe<TzBlkFactory> = Maybe.Some (TzBlkFactory.holder 40)
     let b3 = host_take_from_slot (ref mut slot)
-    let v0 = ObjC.call_block (ref b0) 5
+    let v0 = ObjC.call (ref b0) 5
     let v1 = match b1_opt with
-        | Maybe.Some b1 -> ObjC.call_block (ref b1) 7
+        | Maybe.Some b1 -> ObjC.call (ref b1) 7
         | Maybe.None -> -1000
-    let v2 = ObjC.call_block (ref b2) 8
-    let v3 = ObjC.call_block (ref b3) 9
+    let v2 = ObjC.call (ref b2) 8
+    let v3 = ObjC.call (ref b3) 9
     v0 + v1 + v2 + v3 - 87
 
 def run_case :: ref string -> i32 = \mode ->
@@ -235,22 +235,22 @@ def run_case :: ref string -> i32 = \mode ->
             match saved with
             | Maybe.Some b ->
                 host_invoke_i64_block b 12
-                ObjC.call_block b 30
+                ObjC.call b 30
             | Maybe.None -> ())
         do! IO.writeln $"{host_completion_total ()}"
         0
     elif mode == "returned" then
-        let sum = ObjC.with_autorelease_pool (\() -> exercise_returned_blocks ())
+        let sum = ObjC.pool (\() -> exercise_returned_blocks ())
         let live = host_tracked_live ()
         do! IO.writeln $"{sum} {live}"
         0
     elif mode == "call_received" then
         let adder = host_make_mut_adder 100
         let mut flipped = false
-        let r1 = ObjC.call_block (ref adder) 23 (ref mut flipped)
+        let r1 = ObjC.call (ref adder) 23 (ref mut flipped)
         let inner = host_make_plus0 50
         let outer = ObjC.block on_nested_apply 10
-        let r2 = ObjC.call_block (ref outer) (ref inner)
+        let r2 = ObjC.call (ref outer) (ref inner)
         do! IO.writeln $"{r1} {flipped} {r2}"
         0
     elif mode == "after_main" then
