@@ -4,7 +4,7 @@
 ; (an allocation counts its size, a resize its new size), 4 live bytes, 5 peak of the live bytes.
 @tz.heap.counts = internal global [6 x i64] zeroinitializer, align 8
 
-define internal ptr @tz.alloc(i64 %size) nounwind {
+define internal noalias ptr @tz.alloc(i64 %size) nounwind {
 entry:
   %large = icmp ugt i64 %size, 9223372036854775791
   br i1 %large, label %fail, label %request

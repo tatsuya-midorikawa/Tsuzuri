@@ -1960,6 +1960,23 @@ def main :: unit -> i32 = \\() ->
       }
     }
   }
+  // GA11: exercise WASI poll_oneoff millisecond rounding repeatedly so early wakeups are retried.
+  program("timing-short-wasi", `
+def clocks_text :: own Result<i64, Os.Error> -> own Result<i64, Os.Error> -> string = \\before after ->
+    match (before, after) with
+    | (Result.Ok first, Result.Ok second) -> "elapsed:" + to_string (second - first)
+    | _ -> "failed"
+
+def main :: unit -> i32 = \\() ->
+    let mut step = 0
+    while step < 20 do
+        let! before = Time.mono ()
+        let! slept = Time.msleep 5
+        let! after = Time.mono ()
+        do! say (unit_text slept + ":" + clocks_text before after)
+        step = step + 1
+    0
+`);
   for (const optimization of optimizations) {
     const cwd = scratch("wasi-environment", optimization);
     const result = runWasi("environment", optimization, cwd, { args: ["\u03b1", "", "b c"], env: { TZ_E08: "v\u00e4rde" } });
@@ -1970,6 +1987,57 @@ def main :: unit -> i32 = \\() ->
     const difference = BigInt(timed[2].slice("unix:".length)) - BigInt(Date.now()) * 1_000_000n;
     assert.ok(difference < 60_000_000_000n && difference > -60_000_000_000n, timed[2]);
     assert.deepEqual(timed.slice(3), ["invalid input", "ok"]);
+    const shortSleeps = lines(runWasi("timing-short-wasi", optimization, cwd));
+    assert.equal(shortSleeps.length, 20);
+    for (const entry of shortSleeps) {
+      assert.ok(entry.startsWith("ok:elapsed:"), entry);
+      assert.ok(BigInt(entry.slice("ok:elapsed:".length)) >= 5_000_000n, entry);
+    }
+    const earlyWakeupCheck = execute(process.execPath, [
+      "--no-warnings",
+      "--input-type=module",
+      "-e",
+      `import { readFileSync } from "node:fs";
+import { WASI } from "node:wasi";
+const [wasmPath, dir] = process.argv.slice(1);
+const wasi = new WASI({ version: "preview1", args: [wasmPath], preopens: { "/work": dir } });
+const imports = wasi.getImportObject();
+const base = imports.wasi_snapshot_preview1;
+let mono = 1_000_000_000n;
+const timeouts = [];
+let memory;
+imports.wasi_snapshot_preview1 = {
+  ...base,
+  clock_time_get(id, precision, outPtr) {
+    if (id !== 1) return base.clock_time_get(id, precision, outPtr);
+    new DataView(memory.buffer).setBigUint64(outPtr, mono, true);
+    return 0;
+  },
+  poll_oneoff(inPtr, outPtr, nsubscriptions, neventsPtr) {
+    const dv = new DataView(memory.buffer);
+    const timeout = dv.getBigUint64(inPtr + 24, true);
+    timeouts.push(timeout.toString());
+    if (timeouts.length === 1) {
+      mono += 15_000_000n;
+      return 27;
+    }
+    mono += timeouts.length === 2 ? 34_500_000n : timeout;
+    for (let i = 0; i < 32; i++) dv.setUint8(outPtr + i, 0);
+    dv.setUint32(neventsPtr, 1, true);
+    return 0;
+  },
+};
+const instance = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasmPath)), imports);
+memory = instance.exports.memory;
+wasi.start(instance);
+console.log("timeouts:" + timeouts.join(","));`,
+      wasiBuild("timing", optimization),
+      cwd,
+    ]);
+    const earlyLines = lines(earlyWakeupCheck);
+    assert.equal(earlyLines[0], "elapsed:50000000");
+    assert.equal(earlyLines[1], "ok");
+    assert.deepEqual(earlyLines.slice(3), ["invalid input", "ok", "timeouts:50000000,35000000,500000"]);
     assert.deepEqual(lines(runWasi("random", optimization, cwd)), [
       "ok:", "lengths:1000,1000 same:false", "invalid input", "invalid input", "word", "length:1048576",
     ]);

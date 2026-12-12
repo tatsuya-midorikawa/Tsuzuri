@@ -305,6 +305,57 @@ pub(crate) fn darwin_report_in_place(
     }
 }
 
+/// PM17: in a standalone single-threaded native executable without external link inputs, `heap-small`
+/// needs neither the weak `@tz_small_shared` pointer (`__DATA,__data`) nor a `thread_local` cache
+/// pointer (`__DATA,__thread_vars` / `.tls$`), leaving only zerofill `.bss` (`filesize = 0`) and
+/// avoiding TLS bootstrap calls on `@tz.alloc.fast` and `@tz_small_free`.
+pub(crate) fn single_thread_small_heap_in_place(
+    ir: &mut String,
+    symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
+    const MARKER: &str = "%struct.tz_small_state = type ";
+    let Some(start) = ir.rfind(MARKER) else {
+        return;
+    };
+    let tail = &ir[start..];
+    if !has_line(
+        tail,
+        "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+    ) {
+        return;
+    }
+    let rewritten = tail
+        .replace(
+            "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+            "",
+        )
+        .replace(
+            "load ptr, ptr @tz_small_shared, align 8",
+            "getelementptr i8, ptr @tz_small_own, i64 0",
+        )
+        .replace(
+            "@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8",
+            "@tz_small_tc = internal unnamed_addr global ptr null, align 8",
+        )
+        .replace(
+            "declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)",
+            "",
+        )
+        .replace(
+            "tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
+            "getelementptr i8, ptr @tz_small_tc, i64 0",
+        )
+        .replace(
+            "call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
+            "getelementptr i8, ptr @tz_small_tc, i64 0",
+        );
+    ir.replace_range(start.., &rewritten);
+    if let Some(symbols) = symbols {
+        symbols.remove("tz_small_shared");
+        symbols.remove("llvm.threadlocal.address.p0");
+    }
+}
+
 /// Whether a line of `text` is `line`, as `text.lines().any(|candidate| candidate == line)` tells, which ends a line at
 /// `\n` or `\r\n`. The text is searched for `line`, which holds no line end.
 fn has_line(text: &str, line: &str) -> bool {
@@ -2005,7 +2056,10 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
                 && !line.contains("@tsuzuri_alloc(")
                 && !line.contains("@tz.abi.alloc(");
             out.push_str(line);
-        } else if eligible && line.contains(" ptr @tz.alloc(") {
+        } else if eligible
+            && line.contains(" ptr @tz.alloc(")
+            && !line.contains("call ptr @tz.alloc(i64 ptrtoint ")
+        {
             changed = true;
             out.push_str(&line.replace(" ptr @tz.alloc(", " ptr @tz.alloc.fast("));
         } else {
@@ -3450,6 +3504,7 @@ fn emit_program_in_sections(
     };
     let mut globals = Globals {
         wasm,
+        wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
         wasm_simd128: wasm && instrumentation.wasm_simd128,
         spawns: concurrency.spawns,
         scheduler: !wasm && (concurrency.spawns || concurrency.parallel),
@@ -4555,12 +4610,14 @@ go:\n\
         }
     }
     let needs_calloc = runtime_symbols.contains("tz.calloc");
+    let needs_wasm_heap_fits = runtime_symbols.contains("tz.wasm.heap_fits");
     if runtime_symbols.prefix("tz.string.")
         || reads_counters
         || runtime_symbols.prefix("tz.utf8string.")
         || runtime_symbols.prefix("tz.free")
         || runtime_symbols.prefix("tz.alloc")
         || needs_calloc
+        || needs_wasm_heap_fits
         || runtime_symbols.prefix("tz.realloc")
     {
         let string_runtime = output.len();
@@ -4685,6 +4742,21 @@ go:\n\
                 instrumentation.trap_return,
                 allocator,
                 has_extern_calloc,
+            );
+        }
+        if needs_wasm_heap_fits {
+            output.push_str(
+                "\ndefine internal void @tz.wasm.heap_fits(i64 %size) nounwind {\n\
+entry:\n\
+  %latin1_fits = icmp ule i64 %size, 16777184\n\
+  br i1 %latin1_fits, label %done, label %refuse\n\
+refuse:\n\
+  %block = call ptr @tz.alloc(i64 %size)\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+done:\n\
+  ret void\n\
+}\n",
             );
         }
         // The names of the string and heap runtimes, which the choices above no longer read, keep the set the
@@ -5286,6 +5358,7 @@ struct WorkerGlobalsTemplate {
     tzroutine: bool,
     blocking_externs: bool,
     wasm: bool,
+    wasm_limited_heap: bool,
     wasm_simd128: bool,
     memory64: bool,
     traps: bool,
@@ -5318,6 +5391,7 @@ impl WorkerGlobalsTemplate {
             tzroutine: self.tzroutine,
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
+            wasm_limited_heap: self.wasm_limited_heap,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.then(traps::Marks::default),
@@ -5676,6 +5750,7 @@ struct Globals {
     next_metadata: usize,
     facts: facts::Metadata,
     wasm: bool,
+    wasm_limited_heap: bool,
     /// A WebAssembly build with `--wasm-feature simd128`: `Simd.to_bitmask` of 32 lanes uses `i8x16.bitmask` (F19).
     wasm_simd128: bool,
     memory64: bool,
@@ -5774,6 +5849,7 @@ impl Globals {
             tzroutine: self.tzroutine,
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
+            wasm_limited_heap: self.wasm_limited_heap,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.is_some(),
@@ -5897,6 +5973,7 @@ impl Default for Globals {
             next_metadata,
             facts: facts::Metadata::default(),
             wasm: false,
+            wasm_limited_heap: false,
             wasm_simd128: false,
             memory64: false,
             traps: None,
@@ -9680,6 +9757,7 @@ fn emit_typed_builtin(
             facts::Metadata::default()
         },
         wasm: shared_globals.wasm,
+        wasm_limited_heap: shared_globals.wasm_limited_heap,
         wasm_simd128: shared_globals.wasm_simd128,
         memory64: shared_globals.memory64,
         f16: shared_globals.f16,

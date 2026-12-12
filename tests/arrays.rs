@@ -793,3 +793,109 @@ test "f64 NaN and signed zero ordering across boundary sizes" =
         }
     }
 }
+
+#[test]
+fn pr39_array_fold_and_fold_owned_direct_call_zero_allocs() {
+    let source = r#"def top_step :: own i64 -> own i64 -> i64 = \acc x -> acc * 10 + x
+
+def scaled_step :: own i64 -> own i64 -> own i64 -> i64 = \scale acc x -> acc + scale * x
+
+test "Array.fold and Array.fold_owned direct and pipe calls make zero closure allocations" =
+    let empty: [i64] = []
+    let one = [7i64]
+    let many = [1i64, 2, 3, 4, 5]
+    let weights = [10i64, 20, 30, 40, 50, 60]
+    let tag1 = "captured_non_sso_string_payload_12345"
+    let tag2 = "captured_non_sso_string_payload_67890"
+    let wref = ref weights
+    let tref = ref tag2
+    let k = 3i64
+    let s0 = Alloc.snapshot ()
+    let a0 = Array.fold top_step 99 (ref empty)
+    let a1 = Array.fold_owned top_step 4 (ref one)
+    let a2 = Array.fold (\acc x -> acc * 10 + x) 0 (ref many)
+    let a3 = Array.fold_owned (\acc x -> acc + k * x + wref[x] + (ref tag1).length) 0 (ref many)
+    let a4 = Array.fold (scaled_step 5) 0 (ref many)
+    let a5 = (ref many) |> Array.fold (\acc x -> acc * 10 + x + k) 0
+    let a6 = [2i64, 4, 6] |> Array.fold_owned (\acc x -> acc + wref[x / 2] + k) 0
+    let a7 = Array.foldr (\acc x -> acc + deref x + tref.length) 0 (ref many)
+    let a8 = (ref many) |> Array.foldr (\acc x -> acc * 10 + deref x) 0
+    let a9 = Array.fold_back (\x acc -> acc * 10 + x) 0 (ref many)
+    let a10 = (ref many) |> Array.fold_back_owned (\x acc -> acc * 10 + x + k) 0
+    let a11 = Array.foldr_back (\x acc -> acc * 10 + deref x) 0 (ref many)
+    let stats = Alloc.since s0
+    Test.equal (ref 99i64) (ref a0)
+    Test.equal (ref 47i64) (ref a1)
+    Test.equal (ref 12345i64) (ref a2)
+    Test.equal (ref 430i64) (ref a3)
+    Test.equal (ref 75i64) (ref a4)
+    Test.equal (ref 45678i64) (ref a5)
+    Test.equal (ref 99i64) (ref a6)
+    Test.equal (ref 200i64) (ref a7)
+    Test.equal (ref 12345i64) (ref a8)
+    Test.equal (ref 54321i64) (ref a9)
+    Test.equal (ref 87654i64) (ref a10)
+    Test.equal (ref 54321i64) (ref a11)
+    Test.equal (ref 0i64) (ref stats.allocs)
+    Test.equal (ref 0i64) (ref stats.frees)
+
+def run_owned_folds :: ref string -> ref [i64] -> ref [i64] -> ref [i64] -> bool = \base empty one many ->
+    let r_empty = Array.fold_owned (\acc _x -> acc + "z") (base + "init") empty
+    let r_one = Array.fold_owned (\acc x -> if x == 1 then base + "replaced_long_payload" else acc) (base + "first") one
+    let r_many = many |> Array.fold_owned (\acc x -> acc + "_" + to_string x) (base + "seq")
+    r_empty == "0123456789abcdef_0123456789abcdef_init"
+        && r_one == "0123456789abcdef_0123456789abcdef_replaced_long_payload"
+        && r_many == "0123456789abcdef_0123456789abcdef_seq_1_2_3_4"
+
+test "Array.fold_owned with owned heap string state drops every intermediate accumulator" =
+    let empty: [i64] = []
+    let one = [1i64]
+    let many = [1i64, 2, 3, 4]
+    let base = "0123456789abcdef_0123456789abcdef_"
+    let s0 = Alloc.snapshot ()
+    let ok = run_owned_folds (ref base) (ref empty) (ref one) (ref many)
+    let stats = Alloc.since s0
+    Test.is_true ok
+    Test.is_true (stats.allocs > 0)
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        for line in ir.lines() {
+            if line.contains("call ") {
+                assert!(
+                    !line.contains("@tz.fn.Array.fold") && !line.contains("@tz.apply."),
+                    "expected inline direct fold loop without Array.fold/curried apply calls (wasm={wasm}): {line}"
+                );
+            }
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

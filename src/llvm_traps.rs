@@ -186,6 +186,8 @@ fn runtime_kind(function: &str) -> TrapKind {
             | "@tz.realloc.base"
             | "@tz.heap.alloc.unlocked"
             | "@tz.heap.realloc.unlocked"
+            | "@tz.string.latin1_fits"
+            | "@tz.wasm.heap_fits"
     ) {
         TrapKind::AllocationFailure
     } else if function.contains("concat") || function.ends_with(".append") {

@@ -174,6 +174,10 @@ impl RuntimeSymbols {
         self.0.contains(name)
     }
 
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
     pub(crate) fn prefix(&self, prefix: &str) -> bool {
         self.0
             .range(prefix.to_owned()..)

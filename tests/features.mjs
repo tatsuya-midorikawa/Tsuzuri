@@ -6182,22 +6182,22 @@ define void @release(ptr %value) { call void @tz.free(ptr %value) ret void }
       const module = new WebAssembly.Module(readFileSync(output));
       assert.deepEqual(WebAssembly.Module.imports(module), []);
       const fresh = () => new WebAssembly.Instance(module).exports;
-      for (const neighborSize of [32n, 128n]) {
+      for (const neighborSize of [80n, 176n]) {
         const api = fresh();
-        const original = api.allocate(32n), neighbor = api.allocate(neighborSize), guard = api.allocate(16n);
-        new Uint8Array(api.memory.buffer, original, 32).fill(0x5a);
+        const original = api.allocate(80n), neighbor = api.allocate(neighborSize), guard = api.allocate(80n);
+        new Uint8Array(api.memory.buffer, original, 80).fill(0x5a);
         api.release(neighbor);
-        const grown = api.resize(original, 32n, neighborSize === 32n ? 70n : 80n);
+        const grown = api.resize(original, 80n, 160n);
         assert.equal(grown, original);
-        assert.ok(new Uint8Array(api.memory.buffer, grown, 32).every((value) => value === 0x5a));
-        if (neighborSize === 128n) {
-          const remainder = api.allocate(64n);
-          assert.equal(remainder, original + 96);
+        assert.ok(new Uint8Array(api.memory.buffer, grown, 80).every((value) => value === 0x5a));
+        if (neighborSize === 176n) {
+          const remainder = api.allocate(96n);
+          assert.equal(remainder, original + 176);
           api.release(remainder);
         }
         api.release(grown);
         api.release(guard);
-        const combined = api.allocate(neighborSize === 32n ? 100n : 200n);
+        const combined = api.allocate(neighborSize === 80n ? 160n : 256n);
         assert.equal(combined, original);
         api.release(combined);
       }
@@ -6217,8 +6217,10 @@ define void @release(ptr %value) { call void @tz.free(ptr %value) ret void }
         const allocated = api.resize(0, 0n, 32n);
         assert.notEqual(allocated, 0);
         assert.equal(api.resize(allocated, 32n, 16n), allocated);
-        assert.equal(api.resize(allocated, 16n, 0n), 0);
-        assert.equal(api.allocate(32n), allocated);
+        const slabGrown = api.resize(allocated, 16n, 48n);
+        assert.notEqual(slabGrown, 0);
+        assert.equal(api.resize(slabGrown, 48n, 0n), 0);
+        assert.equal(api.allocate(48n), allocated);
         assert.throws(() => api.resize(0, 0n, 16777185n), WebAssembly.RuntimeError);
       }
     }

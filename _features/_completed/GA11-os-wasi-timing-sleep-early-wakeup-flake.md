@@ -7,8 +7,8 @@
 | 規模 | S（`src/runtime/os-wasi.c` の `poll_oneoff` スリープループまたは `tests/os.mjs:1968` の計測条件を確認して修正） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G96](_completed/G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を CI に組み込んだチケット） |
-| 状態 | todo |
+| 関連 | [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を CI に組み込んだチケット） |
+| 状態 | done（2026-12-13。`src/runtime/os-wasi.c` の `tsuzuri_os_sleep` で開始時の単調クロック `clock_time_get(MONOTONIC)` を記録し、残余ナノ秒で `poll_oneoff` を再試行するループ（`EINTR` 再試行・符号なしオーバーフロー防止・非回復エラー即時返却）を導入して POSIX `nanosleep` と同等の下限待機を保証。`tests/os.mjs` に 20 反復の WASI 短時間スリープ検査および決定的早期起床・`EINTR` 検証を追加） |
 | 起票 | 2026-12-12（バッチトレイン 16（PR #297）の CI 検証および `main` ベースライン（`48701270285`）で複数回発生したため分離起票） |
 | 承認 | 不要（テストのフレークまたは WASI スリープ下限の不具合修正） |
 | 主な影響ファイル | `src/runtime/os-wasi.c`, `tests/os.mjs` |
@@ -29,8 +29,8 @@
 
 ## 受け入れ条件
 
-- [ ] Linux CI（`linux-x64`・`linux-arm64`）で `node tests/os.mjs <tsuzuri>` の WASI `timing` アサーションが早期起床で失敗しない。
-- [ ] ネイティブ（POSIX・Windows）および WASI の `Time.sleep_ms` 契約と矛盾しない。
+- [x] Linux CI（`linux-x64`・`linux-arm64`）で `node tests/os.mjs <tsuzuri>` の WASI `timing` アサーションが早期起床で失敗しない。
+- [x] ネイティブ（POSIX・Windows）および WASI の `Time.sleep_ms` 契約と矛盾しない。
 
 ## 対象外
 

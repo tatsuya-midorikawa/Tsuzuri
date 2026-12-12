@@ -817,20 +817,46 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn concat_length(&mut self, left: &TypedExpr, right: &TypedExpr) -> String {
-        let left_borrowed = matches!(left.kind, TypedExprKind::ReferenceOperand(_));
-        let right_borrowed = matches!(right.kind, TypedExprKind::ReferenceOperand(_));
-        let (lhs, left_frames) = if left_borrowed {
-            self.read_operand(left)
+        let mut left_source = left;
+        while let Some(value) = owned_string_identity(left_source, self.module) {
+            left_source = value;
+        }
+        let (a, left_drop) = if let TypedExprKind::Binary(BinaryOp::Add, l1, l2) = &left_source.kind
+        {
+            let previous = std::mem::replace(&mut self.current_span, left_source.span);
+            let len = self.concat_length(l1, l2);
+            self.current_span = previous;
+            (len, None)
         } else {
-            self.take_operand(left)
+            let left_borrowed = matches!(left.kind, TypedExprKind::ReferenceOperand(_));
+            let (lhs, left_frames) = if left_borrowed {
+                self.read_operand(left)
+            } else {
+                self.take_operand(left)
+            };
+            let len = self.string_length(&left.ty, &lhs);
+            (len, Some((left_borrowed, lhs, left_frames)))
         };
-        let (rhs, right_frames) = if right_borrowed {
-            self.read_operand(right)
-        } else {
-            self.take_operand(right)
-        };
-        let a = self.string_length(&left.ty, &lhs);
-        let b = self.string_length(&left.ty, &rhs);
+        let mut right_source = right;
+        while let Some(value) = owned_string_identity(right_source, self.module) {
+            right_source = value;
+        }
+        let (b, right_drop) =
+            if let TypedExprKind::Binary(BinaryOp::Add, r1, r2) = &right_source.kind {
+                let previous = std::mem::replace(&mut self.current_span, right_source.span);
+                let len = self.concat_length(r1, r2);
+                self.current_span = previous;
+                (len, None)
+            } else {
+                let right_borrowed = matches!(right.kind, TypedExprKind::ReferenceOperand(_));
+                let (rhs, right_frames) = if right_borrowed {
+                    self.read_operand(right)
+                } else {
+                    self.take_operand(right)
+                };
+                let len = self.string_length(&right.ty, &rhs);
+                (len, Some((right_borrowed, rhs, right_frames)))
+            };
         let length = self.value(format!("add i64 {a}, {b}"));
         let overflow = self.value(format!("icmp ult i64 {length}, {a}"));
         let valid = self.value(format!("xor i1 {overflow}, 1"));
@@ -838,16 +864,30 @@ impl FunctionEmitter<'_, '_> {
         if left.ty == Type::String {
             let fits = self.value(format!("icmp ule i64 {length}, 9007199254740991"));
             self.guard(&fits, TrapKind::AllocationSize);
+            if self.globals.wasm_limited_heap {
+                if self.globals.strings == strings::StringForm::Compact {
+                    self.instruction(format!("call void @tz.string.latin1_fits(i64 {length})"));
+                } else {
+                    let bytes = self.value(format!("shl i64 {length}, 1"));
+                    self.instruction(format!("call void @tz.wasm.heap_fits(i64 {bytes})"));
+                }
+            }
+        } else if self.globals.wasm_limited_heap {
+            self.instruction(format!("call void @tz.wasm.heap_fits(i64 {length})"));
         }
-        if left_borrowed {
-            self.release_operand(left, &lhs, &left_frames);
-        } else {
-            self.drop_framed(&left.ty, &lhs, &left_frames);
+        if let Some((left_borrowed, lhs, left_frames)) = left_drop {
+            if left_borrowed {
+                self.release_operand(left, &lhs, &left_frames);
+            } else {
+                self.drop_framed(&left.ty, &lhs, &left_frames);
+            }
         }
-        if right_borrowed {
-            self.release_operand(right, &rhs, &right_frames);
-        } else {
-            self.drop_framed(&right.ty, &rhs, &right_frames);
+        if let Some((right_borrowed, rhs, right_frames)) = right_drop {
+            if right_borrowed {
+                self.release_operand(right, &rhs, &right_frames);
+            } else {
+                self.drop_framed(&right.ty, &rhs, &right_frames);
+            }
         }
         length
     }
