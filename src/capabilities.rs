@@ -512,7 +512,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 108] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 115] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -553,9 +553,11 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 108] = [
     "Checksum.__crc32_update",
     "Checksum.__crc32c_update",
     "Checksum.__adler32_update",
-    // D27: SIMD substring search reads only the borrowed strings it receives.
+    // D27 / PR40: SIMD substring search, split, and replace touch only the borrowed strings and heap memory.
     "String.__find_from",
     "String.__rfind",
+    "String.__split_single",
+    "String.__replace_single",
     "Array.__set",
     "Array.__sort_with",
     "Array.__sort_with_value",
@@ -589,6 +591,12 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 108] = [
     "Vec.__pop_unchecked",
     "Vec.__slice_with_len",
     "Vec.__mut_slice_with_len",
+    // PR38 / PR40: bulk chunk transfer and exact-capacity array promotion touch only memory.
+    "Vec.__insert_at",
+    "Vec.__remove_at",
+    "Vec.__split_off",
+    "Vec.__append",
+    "Vec.__into_array",
     "Arena.__next_id",
     // C17: BumpArena allocates and reuses heap chunks in memory only.
     "BumpArena.__new",

@@ -3,8 +3,8 @@ use tsuzuri::analyze;
 use tsuzuri::llvm::{self, Allocator, EmitOptions, Entry, F16Path, StringForm};
 
 #[test]
-fn the_forms_have_names_and_the_default_is_utf16() {
-    assert_eq!(StringForm::DEFAULT, StringForm::Utf16);
+fn the_forms_have_names_and_the_default_is_compact() {
+    assert_eq!(StringForm::DEFAULT, StringForm::Compact);
     assert_eq!(StringForm::default(), StringForm::DEFAULT);
     for form in [StringForm::Utf16, StringForm::Compact] {
         assert_eq!(StringForm::parse(form.name()), Some(form));
@@ -51,7 +51,7 @@ fn the_environment_chooses_the_form_and_a_wrong_name_is_an_error() {
         irs.push((value, ir.expect("the build writes its IR")));
     }
     for (value, ir) in &irs {
-        let compact = *value == Some("compact");
+        let compact = *value != Some("utf16");
         assert_eq!(
             ir.contains("@tz.string.allocate_latin1"),
             compact,
@@ -230,8 +230,11 @@ fn the_utf16_form_never_makes_latin1_and_the_explicit_form_is_the_default() {
         for (wasm, simd) in [(false, false), (true, false), (true, true)] {
             let module = analyze(source).unwrap();
             let utf16 = emit(source, StringForm::Utf16, wasm, simd);
+            let compact = emit(source, StringForm::Compact, wasm, simd);
             let default = llvm::emit_with_options(&module, options(wasm, simd)).unwrap();
-            if matches!(environment.as_str(), "" | "utf16") {
+            if matches!(environment.as_str(), "" | "compact") {
+                assert_eq!(compact, default, "{source}");
+            } else if environment == "utf16" {
                 assert_eq!(utf16, default, "{source}");
             }
             for name in [

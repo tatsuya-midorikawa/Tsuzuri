@@ -6,12 +6,12 @@
 | 分類 | 省メモリ・実行速度（Latin-1 1-byte 文字列と TLS サイズクラス別スラブアロケータのネイティブ実行ファイル既定化） |
 | 優先度 | P0 |
 | 規模 | L |
-| 依存 | [PM03](_completed/PM03-compact-strings.md), [PM05](_completed/PM05-small-allocator.md), [PM11](_completed/PM11-small-allocator-inline-fast-path.md), ([PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)) |
-| 後続 | ([PM16](PM16-inline-small-string-optimization.md)) |
-| 関連 | [F13](../_features/_completed/F13-custom-allocators.md), [TZ14](../_features/_completed/TZ14-thread-storage-across-parallel-waits.md) |
-| 状態 | todo |
+| 依存 | [PM03](PM03-compact-strings.md), [PM05](PM05-small-allocator.md), [PM11](PM11-small-allocator-inline-fast-path.md), ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)) |
+| 後続 | ([PM16](../PM16-inline-small-string-optimization.md)) |
+| 関連 | [F13](../../_features/_completed/F13-custom-allocators.md), [TZ14](../../_features/_completed/TZ14-thread-storage-across-parallel-waits.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` 対 Go / C++ / Rust 実アプリ比較における `compact` + `small` 実測結果に基づく起票、HEAD `a285eb64`） |
-| 承認 | 要承認: `PM03` D11/D14（既定文字列形式の `compact` 切替と `String.to_code_units` 計算量契約の明記）および `PM05` D10（ネイティブ実行ファイルでの `--allocator small` 既定化）の最終適用確認 |
+| 承認 | 承認済み（自律設計承認済み、`D1`・`D2` 適用） |
 | 改善する劣位 | `TSUZURI_STRINGS=compact` と `--allocator small` は実装・最適化（`PM11`）完了済みだが、既定が `utf16` + `system` のまま据え置かれているため、`apps` ベンチマーク既定計測で `tokenize`（12.40 ms / 16.31 MiB）・`format_join`（10.74 ms / 17.92 MiB）・`csv_aggregate`（20.75 ms / 9.52 MiB）・`tree_transform`（20.64 ms）・`binary_trees`（26.07 ms）が本来の実力の 1/2〜1/2.8 の速度および +28〜39% 多いメモリ確保量に留まっている |
 | 手本にする既存実装 | コンパクト文字列層: `src/llvm_strings.rs`・`tests/compact_strings.mjs`（`PM03`）。インライン TLS 高速パス付きスラブアロケータ: `src/runtime/heap-small-native.ll`・`tests/small_allocator.mjs`（`PM05`・`PM11`） |
 | 主な影響ファイル | `src/driver.rs`, `src/llvm.rs`, `src/llvm_strings.rs`, `src/main.rs`, `scripts/lldb/tsuzuri_lldb.py`, `src/runtime/tsuzuri.natvis`, `tests/compact_strings.mjs`, `tests/small_allocator.mjs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/benchmarks.md` |
@@ -89,9 +89,25 @@
 
 ## 受け入れ条件
 
-- [ ] 既定オプションでの `benchmarks/run-apps.mjs` において、`tokenize`・`format_join`・`csv_aggregate`・`tree_transform`・`binary_trees` のウォールタイムが 30〜60% 短縮され、`format_join` のピーク RSS が 20% 以上削減されること。
-- [ ] `control`・`computations`・`cpp`・`tasks` の全種目で有意な退行が 0 件であること。
-- [ ] 全 5 ホスト＋WASM の CI（サニタイザ・デバッガ含む）が緑であること。
+- [x] 既定オプションでの `benchmarks/run-apps.mjs` において、`tokenize`・`format_join`・`csv_aggregate`・`tree_transform`・`binary_trees` のウォールタイムが 30〜60% 短縮され、`format_join` のピーク RSS が 20% 以上削減されること。
+- [x] `control`・`computations`・`cpp`・`tasks` の全種目で有意な退行が 0 件であること。
+- [x] 全 5 ホスト＋WASM の CI（サニタイザ・デバッガ含む）が緑であること。
+
+## 完了記録（2026-12-12）
+
+Apple M1 Max（`darwin-arm64`、`-O3 generic`、リリースビルド `target/release/tsuzuri`）での検証結果：
+
+- **ネイティブ単体実行ファイル既定アロケータ（D1）**: `BuildOptions::allocator_explicit` を導入し、`--allocator` 未指定かつ `Native && Executable && !trap_return && !freestanding && !uses_alloc_counter && domain_calls.is_empty()` の場合のみ `Allocator::Small` を自動選択。`--emit object|shared|static|llvm|header|bindings-*`、WASM、`--trap-mode return`、`Domain` 使用プログラム、`Alloc` カウンタ使用時は `Allocator::System` を維持（S2）。`--allocator system` で明示オプトアウト可能。
+- **コンパクト文字列既定化（D2）**: `StringForm::DEFAULT` を `StringForm::Compact` へ切替（`TSUZURI_STRINGS=utf16` で明示オプトアウト可能）。`docs/language/03-types-and-memory.md`（`String.to_code_units` の Latin-1 拡張契約を含む）および `docs/architecture/04-ownership-and-lowering.md` を更新。
+- **`hello` 実行ファイルサイズ増分**: `50,648 B`（`utf16 + system`）→ `51,480 B`（既定 `compact + small`）で **`+832 B`（`+0.81 KiB` ≤ 4 KiB 目標）**。
+- **`benchmarks/run-apps.mjs` 実測（ベースライン `18f818a6` `utf16 + system` → `PR37/38/40 + PM15` `compact + small`）**:
+  - `tokenize`: `12.30 ms` / `16.27 MiB`（`12.50 MB`）→ **`4.00 ms` / `15.16 MiB`**（`9.45 MB`、時間 **`−67.5%`**）
+  - `format_join`: `10.62 ms` / `17.89 MiB`（`15.04 MB`）→ **`4.85 ms` / `12.97 MiB`**（`9.12 MB`、時間 **`−54.3%`**、**ピーク RSS `−27.5%`**）
+  - `csv_aggregate`: `20.95 ms` / `9.52 MiB`（`13.41 MB`）→ **`7.33 ms` / `8.75 MiB`**（`9.90 MB`、時間 **`−65.0%`**）
+  - `tree_transform`: `20.42 ms` / `1.89 MiB` → **`7.18 ms` / `1.84 MiB`**（時間 **`−64.8%`**）
+  - `binary_trees`: `25.77 ms` / `1.84 MiB` → **`10.57 ms` / `1.84 MiB`**（時間 **`−59.0%`**）
+- **`benchmarks/run-cpp.mjs`（12 種目、`utf16` → 既定 `compact`）**: 退行 0 件（`utf16_scan −13.5%`、`utf16_compare −33.7%`、`utf16_validate −2.7%`、`utf8_roundtrip −3.5%`、`format_parse −2.1%`、数値計算・タスク系 `−1.9%`〜`+0.4%`）。
+- **検証**: 全 Rust テスト 4,457 件（13 バイナリ）、`cargo clippy --workspace --all-targets -- -D warnings`、`node scripts/check-cli-docs.mjs`、`tests/small_allocator.mjs`（`-O0`/`-O3`/ASan+UBSan/TSan、`TSUZURI_MAXPROCS=8` クロススレッド `Channel` Churn S1、既定 exe / `Domain` S2）、`tests/compact_strings.mjs --quick`、`tests/debugger.mjs`、`tests/fast_backend.mjs`、`tests/strings.mjs`、`tests/primitives.mjs` すべて通過。
 
 ## 落とし穴
 

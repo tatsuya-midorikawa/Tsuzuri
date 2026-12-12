@@ -340,7 +340,10 @@ Build options:
                          tsuzuri_try_<name>, which returns a status and a trap record instead
                          of ending the process (implies --trap-info for object and llvm)
     --allocator system|host|counting|small
-                         Heap of native or WASM output (default: system; counting also with run and test).
+                         Heap of native or WASM output (default: small for standalone native
+                         executables without Domain; system for objects, shared libraries, LLVM IR,
+                         headers, bindings, WASM, --trap-mode return, and Domain programs; counting
+                         also with run and test).
                          host calls tsuzuri_host_alloc/free/realloc, which the host defines
                          (WASM imports them from tsuzuri_heap); counting adds the counts that
                          tsuzuri_alloc_stats reports; small serves blocks of up to 512 bytes
@@ -432,10 +435,11 @@ Code generation:
                          + - * and on loop counters that a range proof shows cannot overflow;
                          audit keeps the wrapping instruction and traps where a proof is wrong,
                          for tests. Any other value is an error.
-  TSUZURI_STRINGS        utf16 or compact (default: utf16). compact stores a string whose code
+  TSUZURI_STRINGS        utf16 or compact (default: compact). compact stores a string whose code
                          units are all at most 0xFF with one byte per unit (Latin-1) and any other
-                         string as UTF-16. The values, the order, the hash, the output, and the
-                         host ABI (always UTF-16) do not change. Any other value is an error.
+                         string as UTF-16; utf16 forces 16-bit UTF-16 storage everywhere. The
+                         values, the order, the hash, the output, and the host ABI (always UTF-16)
+                         do not change. Any other value is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit
@@ -2031,6 +2035,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         cache: !no_cache,
         trap_return,
         allocator: allocator.unwrap_or_default(),
+        allocator_explicit: allocator.is_some(),
         freestanding,
         strip,
         wasm_opt,

@@ -8,9 +8,9 @@ import { spawnSync } from "node:child_process";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = resolve(process.argv[2] ?? join(root, "target/debug/tsuzuri"));
 const clang = process.env.TSUZURI_CLANG ?? "clang";
-// PM03: with TSUZURI_STRINGS=compact a literal of Latin-1 text is made of bytes, so a concatenation reaches
-// the 128-unit stack buffer's capacity of 256 bytes before it needs the heap.
-const compactStrings = process.env.TSUZURI_STRINGS === "compact";
+// PM03/PM15: compact strings are the default (TSUZURI_STRINGS=utf16 opts out). A literal of Latin-1 text
+// is made of bytes, so a concatenation reaches the 128-unit stack buffer's capacity of 256 bytes before heap.
+const compactStrings = process.env.TSUZURI_STRINGS !== "utf16";
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-primitives-"));
 function execute(program, args, success = true) {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 180_000, maxBuffer: 4 * 1024 * 1024 });

@@ -292,7 +292,7 @@ try {
   for (const compact of [false, true]) {
     for (const optimization of ["-O0", "-O3"]) {
       const out = join(root, `w20-${compact ? "compact" : "utf16"}${optimization}`);
-      const env = compact ? { ...process.env, TSUZURI_STRINGS: "compact" } : process.env;
+      const env = { ...process.env, TSUZURI_STRINGS: compact ? "compact" : "utf16" };
       const res = spawnSync(compiler, ["build", w20Dir, "--no-cache", optimization, "--link", host, "-l", "pthread", "-o", out], { encoding: "utf8", env });
       assert.equal(res.status, 0, res.stderr);
       assert.equal(execute(out, []).stdout.trim(), "42");

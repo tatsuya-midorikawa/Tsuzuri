@@ -95,16 +95,16 @@ pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_STRINGS";
 /// Which strings the emitter makes, and so which forms its code and runtime must read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StringForm {
-    /// Every string has 16-bit units. The IR is the one of the compiler before PM03.
-    #[default]
+    /// Every string has 16-bit units. Escape hatch via `TSUZURI_STRINGS=utf16`.
     Utf16,
-    /// A string whose units are all at most 0xFF may have one byte per unit.
+    /// A string whose units are all at most 0xFF may have one byte per unit (default, PM15).
+    #[default]
     Compact,
 }
 
 impl StringForm {
-    /// The form when nothing chooses one.
-    pub const DEFAULT: Self = Self::Utf16;
+    /// The form when nothing chooses one (PM15: compact by default; `TSUZURI_STRINGS=utf16` opts out).
+    pub const DEFAULT: Self = Self::Compact;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn forms_have_stable_names() {
-        assert_eq!(StringForm::DEFAULT, StringForm::Utf16);
+        assert_eq!(StringForm::DEFAULT, StringForm::Compact);
         for form in [StringForm::Utf16, StringForm::Compact] {
             assert_eq!(StringForm::parse(form.name()), Some(form));
         }
