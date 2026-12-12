@@ -355,12 +355,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// slot's adapter converts the data to the method's receiver, so the call has the same
     /// type for every stored type, as WASM's indirect calls require.
     pub(in crate::llvm) fn dyn_dispatch(&mut self, slot: u32, slots: u32) {
-        let pair = match &self.function.signature.parameters[0] {
-            Type::Reference(..) => self.value("load %tz.dyn, ptr %p0"),
-            _ => "%p0".to_owned(),
+        let (data, vtable) = match &self.function.signature.parameters[0] {
+            Type::Reference(..) => {
+                // PM19 D1: pass `%p0` (address of `%tz.dyn` field 0 in caller storage) so inline
+                // payloads are borrowed or mutated in place without a stack copy or dangling ref,
+                // while heap adapters dereference `%p0` once to load the cell pointer.
+                let vtable_slot =
+                    self.value("getelementptr inbounds %tz.dyn, ptr %p0, i32 0, i32 1");
+                let vtable = self.value(format!("load ptr, ptr {vtable_slot}"));
+                ("%p0".to_owned(), vtable)
+            }
+            _ => {
+                let data = self.value("extractvalue %tz.dyn %p0, 0");
+                let vtable = self.value("extractvalue %tz.dyn %p0, 1");
+                (data, vtable)
+            }
         };
-        let data = self.value(format!("extractvalue %tz.dyn {pair}, 0"));
-        let vtable = self.value(format!("extractvalue %tz.dyn {pair}, 1"));
         let pointer = self.value(format!(
             "getelementptr inbounds {}, ptr {vtable}, i32 0, i32 {DYN_SLOTS}, i64 {slot}",
             dyn_vtable_prefix(slots as usize)
@@ -3430,11 +3440,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let key = target.vtable_key();
         let value = self.expression(argument);
         if self.module.vtables.contains_key(&(key.clone(), ty.clone())) {
-            let size = self.cell_size(ty);
-            let cell = self.value(format!("call ptr @tz.alloc(i64 {size})"));
-            self.instruction(format!("store {} {value}, ptr {cell}", self.ty(ty)));
+            let wasm32 = self.globals.wasm && !self.globals.memory64;
+            let data = if is_inline_dyn_payload(ty, self.module, wasm32) {
+                let (size, _) = target_storage_layout(ty, self.module, wasm32);
+                if size == 0 {
+                    "null".to_owned()
+                } else {
+                    let slot = self.fresh();
+                    self.allocas.push(format!("{slot} = alloca ptr"));
+                    self.instruction(format!("store ptr null, ptr {slot}"));
+                    self.instruction(format!("store {} {value}, ptr {slot}", self.ty(ty)));
+                    self.value(format!("load ptr, ptr {slot}"))
+                }
+            } else {
+                let size = self.cell_size(ty);
+                let cell = self.value(format!("call ptr @tz.alloc(i64 {size})"));
+                self.instruction(format!("store {} {value}, ptr {cell}", self.ty(ty)));
+                cell
+            };
             let pair = self.value(format!(
-                "insertvalue %tz.dyn zeroinitializer, ptr {cell}, 0"
+                "insertvalue %tz.dyn zeroinitializer, ptr {data}, 0"
             ));
             let vtable = dyn_vtable_symbol(&key, ty, self.module);
             return self.value(format!("insertvalue %tz.dyn {pair}, ptr {vtable}, 1"));

@@ -3335,8 +3335,9 @@ const suites = {
       assert.match(ir, /%"tz\.record\.Channel\.Channel\[dyn\[Shapes\.Shape\+send\]\]"/);
       // Named.id, then Shape's area, grow, into_area, and describe; `upcast_area` upcasts to Named.
       assert.match(ir, /@"tz\.vtable\.Shapes\.Shape\[Main\.Square\]" = internal unnamed_addr constant \{ ptr, ptr, i64, i64, \[5 x ptr\], \[1 x ptr\] \}/);
-      // The copy vtable has a clone slot; the vtable of two classes has an upcast table.
-      assert.match(ir, /@"tz\.vtable\.Shapes\.Shape\+copy\[Main\.Square\]" = internal unnamed_addr constant \{ ptr, ptr, i64, i64, \[5 x ptr\] \} \{ ptr @"tz\.dyn\.drop\[Main\.Square\]", ptr @"tz\.dyn\.clone\[Main\.Square\]"/);
+      // PM19: 8-byte Copy `Square` is inline (null drop/clone slots); heap Copy `[i64]` keeps drop/clone slots.
+      assert.match(ir, /@"tz\.vtable\.Shapes\.Shape\+copy\[Main\.Square\]" = internal unnamed_addr constant \{ ptr, ptr, i64, i64, \[5 x ptr\] \} \{ ptr null, ptr null,/);
+      assert.match(ir, /@"tz\.vtable\.Shapes\.Shape\+copy\[array\[i64\]\]" = internal unnamed_addr constant \{ ptr, ptr, i64, i64, \[5 x ptr\] \} \{ ptr @"tz\.dyn\.drop\[array\[i64\]\]", ptr @"tz\.dyn\.clone\[array\[i64\]\]"/);
       assert.match(ir, /@"tz\.vtable\.Shapes\.Shape,Shapes\.Tagged\[Main\.Square\]" = internal unnamed_addr constant \{ ptr, ptr, i64, i64, \[6 x ptr\], \[1 x ptr\] \}/);
       assert.match(ir, /getelementptr inbounds \{ ptr, ptr, i64, i64, \[5 x ptr\] \}, ptr %v\d+, i32 0, i32 4, i64 4/);
     },

@@ -133,4 +133,17 @@
       <Item Name="[error]" Condition="$tag == 1">$payload.Error</Item>
     </Expand>
   </Type>
+  <!-- PM19: a `dyn` vtable header whose `drop` slot is null stores its Copy payload inline in
+       `data` (offset 0 of `%tz.dyn`); a non-null `drop` slot indicates a heap-boxed payload. -->
+  <Type Name="dyn.vtable">
+    <DisplayString Condition="drop == 0">{{ inline size={size} align={align} }}</DisplayString>
+    <DisplayString>{{ heap size={size} align={align} }}</DisplayString>
+    <Expand>
+      <Item Name="[storage]">drop == 0 ? "inline" : "heap"</Item>
+      <Item Name="drop">drop</Item>
+      <Item Name="clone">clone</Item>
+      <Item Name="size">size</Item>
+      <Item Name="align">align</Item>
+    </Expand>
+  </Type>
 </AutoVisualizer>

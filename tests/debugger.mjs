@@ -329,6 +329,30 @@ function verify() {
   assert.match(placed, /\(Main\.Spread\) spread = [\s\S]*?a = (?:1|'\\x01')[\s\S]*?b = 1005[\s\S]*?c = (?:3|'\\x03')[\s\S]*?d = 400[\s\S]*?e = true/);
   assert.match(placed, /\(Main\.Frame\) frame = [\s\S]*?first = true[\s\S]*?inner = [\s\S]*?b = 1005[\s\S]*?d = 400[\s\S]*?last = 7/);
 
+  // PM19: `dyn` values format both inline SBO payloads (`drop == null` in vtable) and heap payloads.
+  const dynView = join(root, "dyn-view");
+  mkdirSync(dynView);
+  writeFileSync(join(dynView, "Shapes.tt"), "class Shape<'a> { def area :: ref 'a -> i64 }\n");
+  writeFileSync(join(dynView, "Main.tz"), [
+    "record Square { side: i64 }",
+    "record Rect { w: i64, h: i64 }",
+    "instance Shapes.Shape<Square> { fn area s = s.side * s.side }",
+    "instance Shapes.Shape<Rect> { fn area r = r.w * r.h }",
+    "",
+    "def inspect :: i64 -> i64",
+    "fn inspect side =",
+    "    let small: dyn Shapes.Shape = Dyn.of (Square { side: side })",
+    "    let big: dyn Shapes.Shape = Dyn.of (Rect { w: side, h: side + 1 })",
+    "    Shapes.Shape.area (ref small) + Shapes.Shape.area (ref big)",
+    "",
+    "inspect 5",
+    "",
+  ].join("\n"));
+  const dynOut = sections(session(dynView, ["breakpoint set -f Main.tz -l 10", "run", "frame variable small big", "kill"]))
+    .find(part => part.command === "frame variable small big").text;
+  assert.match(dynOut, /\(dyn Shapes\.Shape\) small = <dyn (?:Main\.Square|0x[0-9a-f]+) inline=0x5>/, dynOut);
+  assert.match(dynOut, /\(dyn Shapes\.Shape\) big = <dyn (?:Main\.Rect|0x[0-9a-f]+) heap=0x[0-9a-f]+>/, dynOut);
+
   // G62: in a build cut into codegen units (`--debug-map`, or `TSUZURI_CODEGEN_UNITS=split` with a `.dwarf`), the
   // entry that calls `main` at its declaration is in the unit of `main`. A breakpoint on the column of a call in the
   // body of a one-line `main` binds and stops in the body, as in a build of one unit, not at the entry's call.

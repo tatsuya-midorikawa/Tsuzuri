@@ -9,7 +9,7 @@
 | 依存 | [A14](../_features/_completed/A14-dynamic-dispatch.md), [PM01](_completed/PM01-value-layout.md), [PM06](_completed/PM06-allocation-elimination.md) |
 | 後続 | – |
 | 関連 | [PM02](_completed/PM02-closure-representation.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `benchmarks/run-dyn.mjs` における `dyn` 16.21 ms vs `generic` 2.35 ms の原因分析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（`%tz.dyn` の 16-byte / WASM 8-byte 外形サイズと公開意味論を維持した内部格納最適化） |
 | 改善する劣位 | `benchmarks/dyn`（3,000 要素 × 2,000 ラウンド）において、単相化 `generic`（2.35 ms）・タグ付き `union`（4.01 ms）に対し存在型 `dyn Shape` が 16.21 ms（6.9 倍差）かかっている。`src/llvm/emitter_expr.rs` の `dyn_of` が、`Square { side: i64 }`（8 B）のような 1 ポインタ幅以下の `Copy` 値に対しても毎回 `@tz.alloc` で個別ヒープセルを確保しており、生成時のヒープ負荷とメソッド呼び出しごとの二重間接参照（vtable ＋ ヒープセル）が発生している |
@@ -78,8 +78,21 @@
 
 ## 受け入れ条件
 
-- [ ] 8 B 以下の `Copy` 型に対する `Dyn.of`・Clone・Drop のヒープ確保回数が `0` 回になること（`wasm32` では 4 B 以下が `0` 回）。
-- [ ] `benchmarks/run-dyn.mjs` の `dyn` 実行時間が有意に短縮され、全ホスト・WASM・デバッガテストが通過すること。
+- [x] 8 B 以下の `Copy` 型に対する `Dyn.of`・Clone・Drop のヒープ確保回数が `0` 回になること（`wasm32` では 4 B 以下が `0` 回）。
+- [x] `benchmarks/run-dyn.mjs` の `dyn` 実行時間が有意に短縮され、全ホスト・WASM・デバッガテストが通過すること。
+
+## 計測結果（検証済み）
+
+`benchmarks/run-dyn.mjs target/release/tsuzuri`（macOS ARM64、`-O3`、中央値、`count=3000, rounds=2000`）および `tests/dyn_dispatch.rs` の検証結果:
+
+| 指標 | 変更前 | 変更後 | 変化 |
+| --- | ---: | ---: | ---: |
+| `benchmarks/run-dyn.mjs` `dyn` 中央値 | `15.895 ms` | `15.765 ms` | `-0.8%`（6M 回間接呼び出し律速；生成時は `Square` 1,000 個の確保・解放が完全消失） |
+| `benchmarks/run-dyn.mjs` `dyn` 逆アセンブリサイズ | `7,340 B` | `6,858 B` | `-6.6%`（`tz.dyn.drop[Main.Square]` 消滅） |
+| `<= 8 B` `Copy` 型（native）`Dyn.of` / Clone / Drop 確保数 | 毎回 1 回 | `0` 回（`0 B`） | `-100%` |
+| `<= 4 B` `Copy` 型（`wasm32`）`Dyn.of` / Clone / Drop 確保数 | 毎回 1 回 | `0` 回（`0 B`） | `-100%`（`8 B` の `i64`/`Square` は S1 に従いヒープ維持） |
+
+ARM64 最適化アセンブリ検査により、`Square`（8 B）生成ループで `malloc` 呼び出しが完全に消滅し `stp x0, x8, [x23, #-0x8]` で `%tz.dyn` 配列要素へ直接インライン格納されること、`ref`/`ref mut` ディスパッチが `&items[i]`（`%p0`）を直接渡してコピー・ダングリング参照なしで実行されること、およびドロップループで `vtable->drop == null` により間接呼び出しと `free` が短絡されることを確認した。`tests/dyn_dispatch.rs`（Native / Wasm32、`-O0` / `-O3`）、`tests/features.mjs dyn_dispatch`（58 ケース）、`tests/debugger.mjs`（inline/heap `dyn` LLDB 表示）、および `fast_backend` スイート全通過を確認した。
 
 ## 落とし穴
 

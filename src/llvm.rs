@@ -48,7 +48,8 @@ use frame::Frame;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
 pub(crate) use layout::{
-    Niche, UnionLayout, drop_flag, layout_bound, storage_layout, union_layout,
+    Niche, UnionLayout, drop_flag, layout_bound, storage_layout, target_storage_layout,
+    union_layout,
 };
 use layout::{tag_type, tag_width};
 
@@ -6585,11 +6586,30 @@ fn dyn_vtable_symbol(key: &crate::check::DynType, ty: &Type, module: &CheckedMod
     )
 }
 
-/// Drops a dyn value through its vtable; moved-out storage is zero and drops nothing.
-const DYN_DROP: &str = "define internal void @tz.dyn.drop(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %drop\ndrop:\n  %data = extractvalue %tz.dyn %value, 0\n  %destroy = load ptr, ptr %vtable\n  call void %destroy(ptr %data)\n  br label %exit\nexit:\n  ret void\n}\n\n";
+/// Whether a concrete value of type `ty` fits inline inside `%tz.dyn`'s first pointer word
+/// without heap allocation (PM19): requires no destructor (`!needs_drop`) and size/alignment within
+/// the target's pointer width (8 bytes on 64-bit native/wasm64, 4 bytes on wasm32).
+pub(in crate::llvm) fn is_inline_dyn_payload(
+    ty: &Type,
+    module: &CheckedModule,
+    wasm32: bool,
+) -> bool {
+    if ty.needs_drop(&module.types()) {
+        return false;
+    }
+    let ptr_bytes = if wasm32 { 4 } else { 8 };
+    let (size, align) = target_storage_layout(ty, module, wasm32);
+    size <= ptr_bytes && align <= ptr_bytes
+}
 
-/// Clones a `Copy` dyn value through its vtable's clone slot into new data.
-const DYN_CLONE: &str = "define internal %tz.dyn @tz.dyn.clone(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %copy\ncopy:\n  %data = extractvalue %tz.dyn %value, 0\n  %slot = getelementptr inbounds { ptr, ptr }, ptr %vtable, i32 0, i32 1\n  %clone = load ptr, ptr %slot\n  %new = call ptr %clone(ptr %data)\n  %result = insertvalue %tz.dyn %value, ptr %new, 0\n  ret %tz.dyn %result\nexit:\n  ret %tz.dyn %value\n}\n\n";
+/// Drops a dyn value through its vtable; moved-out storage (`vtable == null`) and inline Copy
+/// payloads (`vtable.drop == null`, PM19) skip the indirect call and free nothing.
+const DYN_DROP: &str = "define internal void @tz.dyn.drop(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %check\ncheck:\n  %destroy = load ptr, ptr %vtable\n  %inline = icmp eq ptr %destroy, null\n  br i1 %inline, label %exit, label %drop\ndrop:\n  %data = extractvalue %tz.dyn %value, 0\n  call void %destroy(ptr %data)\n  br label %exit\nexit:\n  ret void\n}\n\n";
+
+/// Clones a `Copy` dyn value through its vtable's clone slot; moved-out storage (`vtable == null`)
+/// and inline `Copy` payloads (`vtable.clone == null`, PM19) return the pair directly with zero
+/// heap allocations.
+const DYN_CLONE: &str = "define internal %tz.dyn @tz.dyn.clone(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %check\ncheck:\n  %slot = getelementptr inbounds { ptr, ptr }, ptr %vtable, i32 0, i32 1\n  %clone = load ptr, ptr %slot\n  %inline = icmp eq ptr %clone, null\n  br i1 %inline, label %exit, label %copy\ncopy:\n  %data = extractvalue %tz.dyn %value, 0\n  %new = call ptr %clone(ptr %data)\n  %result = insertvalue %tz.dyn %value, ptr %new, 0\n  ret %tz.dyn %result\nexit:\n  ret %tz.dyn %value\n}\n\n";
 
 /// The vtables whose slot functions the program emits, after their slot adapters and the drop
 /// and clone functions of their stored types (A14 D4), in deterministic canonical-type order.
@@ -6626,6 +6646,7 @@ fn emit_dyn_tables(
         ordered.push((key, id_ty, functions, name));
     }
     ordered.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.3.cmp(&b.3)));
+    let wasm32 = globals.wasm && !globals.memory64;
     for (key, ty, functions, name) in ordered {
         let ty = &ty;
         // Any function of the module gives the helpers' emitters their context.
@@ -6643,11 +6664,11 @@ fn emit_dyn_tables(
                 )
             };
         }
-        // The header's `size` and `align` are the model's upper bound for documentation; no code
-        // reads them. The allocations of the cell and of its clone use the LLVM size instead.
-        let (size, align) = storage_layout(ty, module);
-        let size = size.max(1);
-        if drops.insert(ty.clone()) {
+        let inline = is_inline_dyn_payload(ty, module, wasm32);
+        // The header's `size` and `align` document the target layout; heap allocations use the
+        // LLVM `ptrtoint` size expression instead.
+        let (size, align) = target_storage_layout(ty, module, wasm32);
+        if !inline && drops.insert(ty.clone()) {
             let mut drop = emitter!();
             if ty.needs_drop(&module.types()) {
                 let value = drop.value(format!("load {}, ptr %data", drop.ty(ty)));
@@ -6657,7 +6678,7 @@ fn emit_dyn_tables(
             drop.instruction("ret void");
             output.push_str(&drop.auxiliary(&format!("void @\"tz.dyn.drop[{name}]\"(ptr %data)")));
         }
-        if key.copy && clones.insert(ty.clone()) {
+        if !inline && key.copy && clones.insert(ty.clone()) {
             let mut clone = emitter!();
             let bytes = clone.cell_size(ty);
             let copy = clone.value(format!("call ptr @tz.alloc(i64 {bytes})"));
@@ -6671,11 +6692,14 @@ fn emit_dyn_tables(
             clone.instruction(format!("ret ptr {copy}"));
             output.push_str(&clone.auxiliary(&format!("ptr @\"tz.dyn.clone[{name}]\"(ptr %data)")));
         }
-        for &id in functions {
+        let layout = &module.dyn_layouts[key];
+        for (slot_idx, &id) in functions.iter().enumerate() {
             if adapters.insert(id) {
                 output.push_str(&dyn_adapter(
                     module,
                     id,
+                    ty,
+                    layout.by_reference[slot_idx],
                     builtins,
                     intrinsics,
                     globals,
@@ -6683,19 +6707,23 @@ fn emit_dyn_tables(
                 ));
             }
         }
-        let layout = &module.dyn_layouts[key];
         let slots = functions
             .iter()
             .map(|id| format!("ptr @\"tz.dyn.slot.{}\"", globals.function_name(*id)))
             .collect::<Vec<_>>()
             .join(", ");
-        let clone = if key.copy {
+        let drop_slot = if inline {
+            "ptr null".into()
+        } else {
+            format!("ptr @\"tz.dyn.drop[{name}]\"")
+        };
+        let clone_slot = if !inline && key.copy {
             format!("ptr @\"tz.dyn.clone[{name}]\"")
         } else {
             "ptr null".into()
         };
         let mut fields = format!(
-            "ptr @\"tz.dyn.drop[{name}]\", {clone}, i64 {size}, i64 {align}, [{} x ptr] [{slots}]",
+            "{drop_slot}, {clone_slot}, i64 {size}, i64 {align}, [{} x ptr] [{slots}]",
             functions.len()
         );
         if !layout.upcasts.is_empty() {
@@ -6720,13 +6748,21 @@ fn emit_dyn_tables(
     output
 }
 
-/// The slot adapter of a method function (A14 D4): `R (ptr data, A1, ..., An)` turns the data of
-/// a dyn value into the method's receiver, the reference itself, the slice it holds, or the
-/// value moved out of its freed allocation, and calls the method directly. A method defined
-/// with fewer parameters returns a function that takes the rest.
+/// The slot adapter of a method function (A14 D4, PM19 D1): `R (ptr data, A1, ..., An)`.
+/// - When `by_reference` is true (the class method takes `ref 'a` / `ref mut 'a`), `dyn_dispatch`
+///   passes the address of `%tz.dyn` field 0 in caller storage: an inline payload already lives at
+///   `%data` (zero copies, in-place `ref mut`, and exact borrow lifetime), while a heap payload
+///   dereferences `%data` once to load the cell pointer.
+/// - When `by_reference` is false (the class method takes `own 'a`), `dyn_dispatch` passes field 0
+///   by value: an inline payload is unpacked from `%data` with no free, while a heap payload loads
+///   directly from `%data` and frees the cell (even when the stored type is itself a reference such
+///   as `ref [i64]` or `ref utf8string`).
+#[allow(clippy::too_many_arguments)]
 fn dyn_adapter(
     module: &CheckedModule,
     id: usize,
+    stored_ty: &Type,
+    by_reference: bool,
     builtins: &mut Builtins,
     intrinsics: &mut BTreeSet<String>,
     globals: &mut Globals,
@@ -6742,20 +6778,37 @@ fn dyn_adapter(
         globals,
         specializations,
     );
+    let wasm32 = adapter.globals.wasm && !adapter.globals.memory64;
+    let inline = is_inline_dyn_payload(stored_ty, module, wasm32);
     let receiver_type = &function.signature.parameters[0];
-    let receiver = match receiver_type {
-        Type::Reference(..) if receiver_type.slice_element().is_some() => {
-            adapter.value("load %tz.array, ptr %data")
+    let receiver = if by_reference {
+        if inline {
+            "%data".to_owned()
+        } else {
+            let cell = adapter.value("load ptr, ptr %data");
+            if receiver_type.slice_element().is_some() {
+                adapter.value(format!("load %tz.array, ptr {cell}"))
+            } else if matches!(receiver_type, Type::Reference(inner, false) if **inner == Type::Utf8String)
+            {
+                adapter.value(format!("load %tz.utf8string, ptr {cell}"))
+            } else {
+                cell
+            }
         }
-        Type::Reference(inner, false) if **inner == Type::Utf8String => {
-            adapter.value("load %tz.utf8string, ptr %data")
+    } else if inline {
+        let (size, _) = target_storage_layout(stored_ty, module, wasm32);
+        if size == 0 {
+            "zeroinitializer".to_owned()
+        } else {
+            let slot = adapter.fresh();
+            adapter.allocas.push(format!("{slot} = alloca ptr"));
+            adapter.instruction(format!("store ptr %data, ptr {slot}"));
+            adapter.value(format!("load {}, ptr {slot}", adapter.ty(receiver_type)))
         }
-        Type::Reference(..) => "%data".to_owned(),
-        ty => {
-            let value = adapter.value(format!("load {}, ptr %data", adapter.ty(ty)));
-            adapter.instruction("call void @tz.free(ptr %data)");
-            value
-        }
+    } else {
+        let value = adapter.value(format!("load {}, ptr %data", adapter.ty(receiver_type)));
+        adapter.instruction("call void @tz.free(ptr %data)");
+        value
     };
     let mut parameters = vec!["ptr %data".to_owned()];
     let mut values = vec![(receiver_type.clone(), receiver)];
@@ -8019,17 +8072,19 @@ fn references_with_vtables(
             if let [ty, Type::Dyn(target)] = instance.types.as_slice() {
                 let key = target.vtable_key();
                 let id_ty = codegen_identity(ty);
-                if let Some(functions) = module.vtables.get(&(key.clone(), ty.clone())) {
-                    pending.extend(functions);
-                    vtables.push((key.clone(), id_ty.clone()));
-                }
-                if let Some(layout) = module.dyn_layouts.get(&key) {
-                    for upcast_target in &layout.upcasts {
-                        if let Some(functions) =
-                            module.vtables.get(&(upcast_target.clone(), ty.clone()))
-                        {
-                            pending.extend(functions);
-                            vtables.push((upcast_target.clone(), id_ty.clone()));
+                let mut upcast_worklist = vec![key.clone()];
+                let mut seen_keys = BTreeSet::from([key]);
+                while let Some(current_key) = upcast_worklist.pop() {
+                    if let Some(functions) = module.vtables.get(&(current_key.clone(), ty.clone()))
+                    {
+                        pending.extend(functions);
+                        vtables.push((current_key.clone(), id_ty.clone()));
+                    }
+                    if let Some(layout) = module.dyn_layouts.get(&current_key) {
+                        for upcast_target in &layout.upcasts {
+                            if seen_keys.insert(upcast_target.clone()) {
+                                upcast_worklist.push(upcast_target.clone());
+                            }
                         }
                     }
                 }
