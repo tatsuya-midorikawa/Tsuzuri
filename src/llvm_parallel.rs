@@ -1,5 +1,83 @@
 use super::*;
 
+const PARALLEL_INLINE_CUTOFF: u64 = 512;
+
+fn parallel_type_holds_function(ty: &Type, types: &crate::check::TypeContext<'_>) -> bool {
+    types.reaches(ty, |part| {
+        matches!(part, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
+    })
+}
+
+fn parallel_capture_impure(ty: &Type, types: &crate::check::TypeContext<'_>) -> bool {
+    parallel_type_holds_function(ty, types)
+        || ty.holds_cell(types)
+        || types.reaches(ty, |part| {
+            matches!(part, Type::Shared(..) | Type::Handle(..)) || part.has_user_drop(types)
+        })
+}
+
+fn adapted_parallel_callback<'a>(
+    module: &CheckedModule,
+    callback: &'a TypedExpr,
+) -> Option<&'a TypedExpr> {
+    let TypedExprKind::Block { bindings, result } = &callback.kind else {
+        return None;
+    };
+    let [(local, value)] = bindings.as_slice() else {
+        return None;
+    };
+    let TypedExprKind::Closure(id, captures) = &result.kind else {
+        return None;
+    };
+    let [capture] = captures.as_slice() else {
+        return None;
+    };
+    if local.provenance != crate::syntax::Provenance::Generated
+        || !local.name.starts_with("$convention.")
+        || !matches!(capture.kind, TypedExprKind::Local(captured) if captured == local.id)
+    {
+        return None;
+    }
+    let adapter = &module.functions[*id];
+    let (captured, parameters) = adapter.parameters.split_first()?;
+    let TypedExprKind::Call(called, arguments) = &adapter.body.kind else {
+        return None;
+    };
+    let forwarded = arguments.iter().all(|argument| {
+        let mut argument = argument;
+        while let TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Cast(inner) = &argument.kind
+        {
+            argument = inner;
+        }
+        matches!(argument.kind, TypedExprKind::Local(local)
+            if parameters.iter().any(|parameter| parameter.id == local))
+    });
+    (adapter.capture_count == 1
+        && forwarded
+        && matches!(called.kind, TypedExprKind::Local(local) if local == captured.id))
+    .then_some(value)
+}
+
+fn unwrapped_parallel_callback<'a>(
+    module: &CheckedModule,
+    mut callback: &'a TypedExpr,
+) -> &'a TypedExpr {
+    loop {
+        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) =
+            &callback.kind
+        {
+            callback = inner;
+        } else if let Some(inner) = adapted_parallel_callback(module, callback) {
+            callback = inner;
+        } else {
+            return callback;
+        }
+    }
+}
+
 struct Kernel<'a> {
     operation: Builtin,
     input: &'a Type,
@@ -364,6 +442,135 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("add i64 {whole}, {partial}"))
     }
 
+    fn parallel_callback_is_pure(
+        &self,
+        arguments: &[TypedExpr],
+        callback_index: usize,
+        arity: usize,
+        result_type: &Type,
+    ) -> bool {
+        let types = self.module.types();
+        if parallel_type_holds_function(result_type, &types)
+            || arguments
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| index != callback_index)
+                .any(|(_, argument)| parallel_type_holds_function(&argument.ty, &types))
+        {
+            return false;
+        }
+        let callback = unwrapped_parallel_callback(self.module, &arguments[callback_index]);
+        let check_user = |id: usize| {
+            let function = &self.module.functions[id];
+            !parallel_type_holds_function(&function.signature.result, &types)
+                && matches!(
+                    crate::check::pure_rules::reachable_effect(self.module, id),
+                    Ok(None)
+                )
+        };
+        match &callback.kind {
+            TypedExprKind::Closure(id, captures) => {
+                let function = &self.module.functions[*id];
+                captures.len() + arity == function.parameters.len()
+                    && !captures
+                        .iter()
+                        .any(|capture| parallel_capture_impure(&capture.ty, &types))
+                    && check_user(*id)
+            }
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                arity == self.module.functions[*id].parameters.len() && check_user(*id)
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                !crate::check::pure_rules::builtin_impure(instance.builtin)
+                    && !crate::check::effects::builtin_facts(instance.builtin).dynamic
+            }
+            TypedExprKind::Local(local_id) => {
+                if let Some(target) = self.known_closures.get(local_id) {
+                    let function = &self.module.functions[target.function];
+                    target.bound + arity == function.parameters.len()
+                        && !function.parameters[..target.bound]
+                            .iter()
+                            .any(|parameter| parallel_capture_impure(&parameter.ty, &types))
+                        && check_user(target.function)
+                } else {
+                    matches!(
+                        &callback.ty,
+                        Type::Function(parameters, result)
+                            if parameters.pure
+                                && parameters.len() == arity
+                                && !parallel_type_holds_function(result, &types)
+                    )
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn parallel_fold_loop(
+        &mut self,
+        length: &str,
+        acc_ty: &str,
+        initial: &str,
+        body: impl FnOnce(&mut Self, &str, &str) -> String,
+    ) -> String {
+        let entry = self.block.clone();
+        let condition = self.label();
+        let element = self.label();
+        let advance = self.label();
+        let step = self.increment_block(&advance);
+        let exit = self.label();
+        let index = self.fresh();
+        let next = self.fresh();
+        let acc = self.fresh();
+        self.jump(&condition);
+        self.begin(&condition);
+        self.instruction(format!(
+            "{index} = phi i64 [ 0, %{entry} ], [ {next}, %{step} ]"
+        ));
+        let acc_phi_line = self.lines.len();
+        self.instruction(format!(
+            "{acc} = phi {acc_ty} [ {initial}, %{entry} ], [ __TZ_FOLD_NEXT__, %{step} ]"
+        ));
+        let more = self.value(format!("icmp ult i64 {index}, {length}"));
+        self.branch(&more, &element, &exit);
+        self.begin(&element);
+        let next_acc = body(self, &index, &acc);
+        self.jump(&advance);
+        self.begin(&advance);
+        self.audit_increment(&step, 64, &index, "1", Flags::UNSIGNED);
+        let words = self.flag_text(Flags::UNSIGNED);
+        self.instruction(format!("{next} = add {words}i64 {index}, 1"));
+        self.jump(&condition);
+        debug_assert!(self.lines[acc_phi_line].contains("__TZ_FOLD_NEXT__"));
+        self.lines[acc_phi_line] =
+            self.lines[acc_phi_line].replacen("__TZ_FOLD_NEXT__", &next_acc, 1);
+        self.begin(&exit);
+        acc
+    }
+
+    fn parallel_item_argument(
+        &mut self,
+        operation: Builtin,
+        input_type: &Type,
+        input: &str,
+        index: &str,
+    ) -> (Type, String) {
+        if operation == Builtin::ParallelInit {
+            return (Type::I64, index.to_owned());
+        }
+        let pointer = self.value(format!(
+            "getelementptr inbounds {}, ptr {input}, i64 {index}",
+            self.ty(input_type)
+        ));
+        if operation == Builtin::ParallelMapRef {
+            let value = self.borrowed_element(input_type, &pointer);
+            (Type::Reference(Box::new(input_type.clone()), false), value)
+        } else {
+            let value = self.value(format!("load {}, ptr {pointer}", self.ty(input_type)));
+            (input_type.clone(), self.clone_value(input_type, &value))
+        }
+    }
+
     /// The element loop of one chunk of `Parallel.init`, `map`, `map_ref`, and `reduce`.
     fn parallel_items(
         &mut self,
@@ -372,87 +579,98 @@ impl FunctionEmitter<'_, '_> {
         callback: &str,
         direct: Option<&BorrowedCall>,
     ) {
-        let emitter = self;
-        let first = emitter.parallel_bound("%chunk", &loaded[0], &loaded[1]);
-        let next = emitter.value("add i64 %chunk, 1");
-        let last = emitter.parallel_bound(&next, &loaded[0], &loaded[1]);
-        let count = emitter.value(format!("sub i64 {last}, {first}"));
-        let reduce = kernel.operation == Builtin::ParallelReduce;
-        let accumulator = if reduce {
-            let initial = emitter.clone_value(kernel.element, &loaded[4]);
-            Some(emitter.spill(kernel.element, &initial))
-        } else {
-            None
-        };
-        emitter.array_loop(&count, |emitter, offset| {
-            let index = emitter.value(format!("add i64 {first}, {offset}"));
-            let mut arguments = Vec::new();
-            if kernel.operation == Builtin::ParallelInitWith {
-                arguments.push((kernel.input.clone(), loaded[2].clone()));
-                arguments.push((Type::I64, index.clone()));
+        let first = self.parallel_bound("%chunk", &loaded[0], &loaded[1]);
+        let next = self.value("add i64 %chunk, 1");
+        let last = self.parallel_bound(&next, &loaded[0], &loaded[1]);
+        let count = self.value(format!("sub i64 {last}, {first}"));
+        if kernel.operation == Builtin::ParallelReduce {
+            let ssa_acc = !kernel.element.needs_drop(&self.module.types())
+                && Self::direct_ssa_leaves(kernel.element, self.module).is_some();
+            let partial = if ssa_acc {
+                let elem_ty = self.ty(kernel.element);
+                self.parallel_fold_loop(&count, &elem_ty, &loaded[4], |emitter, offset, acc| {
+                    let index = emitter.value(format!("add i64 {first}, {offset}"));
+                    let argument = emitter.parallel_item_argument(
+                        kernel.operation,
+                        kernel.input,
+                        &loaded[2],
+                        &index,
+                    );
+                    emitter.parallel_apply(
+                        callback,
+                        kernel.callback,
+                        direct,
+                        &[(kernel.element.clone(), acc.to_owned()), argument],
+                    )
+                })
             } else {
-                let (argument_type, argument) = if kernel.operation == Builtin::ParallelInit {
-                    (Type::I64, index.clone())
-                } else {
-                    let pointer = emitter.value(format!(
-                        "getelementptr inbounds {}, ptr {}, i64 {index}",
-                        emitter.ty(kernel.input),
-                        loaded[2]
-                    ));
-                    if kernel.operation == Builtin::ParallelMapRef {
-                        let value = emitter.borrowed_element(kernel.input, &pointer);
-                        (
-                            Type::Reference(Box::new(kernel.input.clone()), false),
-                            value,
-                        )
-                    } else {
-                        let value = emitter
-                            .value(format!("load {}, ptr {pointer}", emitter.ty(kernel.input)));
-                        (
-                            kernel.input.clone(),
-                            emitter.clone_value(kernel.input, &value),
-                        )
-                    }
-                };
-                if let Some(accumulator) = &accumulator {
+                let initial = self.clone_value(kernel.element, &loaded[4]);
+                let accumulator = self.spill(kernel.element, &initial);
+                self.array_loop(&count, |emitter, offset| {
+                    let index = emitter.value(format!("add i64 {first}, {offset}"));
                     let before = emitter.value(format!(
                         "load {}, ptr {accumulator}",
                         emitter.ty(kernel.element)
                     ));
-                    arguments.push((kernel.element.clone(), before));
-                }
-                arguments.push((argument_type, argument));
-            }
-            let value = emitter.parallel_apply(callback, kernel.callback, direct, &arguments);
-            let pointer = if let Some(accumulator) = &accumulator {
-                accumulator.clone()
-            } else {
-                emitter.value(format!(
-                    "getelementptr inbounds {}, ptr {}, i64 {index}",
-                    emitter.ty(kernel.element),
-                    loaded[3]
+                    let argument = emitter.parallel_item_argument(
+                        kernel.operation,
+                        kernel.input,
+                        &loaded[2],
+                        &index,
+                    );
+                    let value = emitter.parallel_apply(
+                        callback,
+                        kernel.callback,
+                        direct,
+                        &[(kernel.element.clone(), before), argument],
+                    );
+                    emitter.instruction(format!(
+                        "store {} {value}, ptr {accumulator}",
+                        emitter.ty(kernel.element)
+                    ));
+                });
+                self.value(format!(
+                    "load {}, ptr {accumulator}",
+                    self.ty(kernel.element)
                 ))
             };
+            let pointer = self.value(format!(
+                "getelementptr inbounds {}, ptr {}, i64 %chunk",
+                self.ty(kernel.element),
+                loaded[3]
+            ));
+            self.instruction(format!(
+                "store {} {partial}, ptr {pointer}",
+                self.ty(kernel.element)
+            ));
+            return;
+        }
+        self.array_loop(&count, |emitter, offset| {
+            let index = emitter.value(format!("add i64 {first}, {offset}"));
+            let arguments = if kernel.operation == Builtin::ParallelInitWith {
+                vec![
+                    (kernel.input.clone(), loaded[2].clone()),
+                    (Type::I64, index.clone()),
+                ]
+            } else {
+                vec![emitter.parallel_item_argument(
+                    kernel.operation,
+                    kernel.input,
+                    &loaded[2],
+                    &index,
+                )]
+            };
+            let value = emitter.parallel_apply(callback, kernel.callback, direct, &arguments);
+            let pointer = emitter.value(format!(
+                "getelementptr inbounds {}, ptr {}, i64 {index}",
+                emitter.ty(kernel.element),
+                loaded[3]
+            ));
             emitter.instruction(format!(
                 "store {} {value}, ptr {pointer}",
                 emitter.ty(kernel.element)
             ));
         });
-        if let Some(accumulator) = accumulator {
-            let partial = emitter.value(format!(
-                "load {}, ptr {accumulator}",
-                emitter.ty(kernel.element)
-            ));
-            let pointer = emitter.value(format!(
-                "getelementptr inbounds {}, ptr {}, i64 %chunk",
-                emitter.ty(kernel.element),
-                loaded[3]
-            ));
-            emitter.instruction(format!(
-                "store {} {partial}, ptr {pointer}",
-                emitter.ty(kernel.element)
-            ));
-        }
     }
 
     pub(super) fn parallel_expression(
@@ -478,8 +696,11 @@ impl FunctionEmitter<'_, '_> {
         }
         let reduce = operation == Builtin::ParallelReduce;
         let initialize = operation == Builtin::ParallelInit;
+        let arity = if reduce { 2 } else { 1 };
         let callback_index = usize::from(reduce || initialize);
         let callback_type = &arguments[callback_index].ty;
+        let inline_cutoff = !self.globals.wasm
+            && self.parallel_callback_is_pure(arguments, callback_index, arity, result_type);
         let mut direct = None;
         let mut materialized = None;
         let mut values = Vec::new();
@@ -490,7 +711,6 @@ impl FunctionEmitter<'_, '_> {
             if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                 values.push(self.operand_borrow(argument, operand, &mut operands));
             } else if index == callback_index {
-                let arity = if reduce { 2 } else { 1 };
                 let target =
                     call_specialization::target(argument, &self.known_closures, self.module)
                         .filter(|target| {
@@ -541,92 +761,351 @@ impl FunctionEmitter<'_, '_> {
             element.as_ref().clone()
         };
         self.allocation_size(&self.ty(&element), &length);
-        let chunks = self.parallel_count(&length);
         let result = if reduce {
-            let result = self.slot(&element);
-            let empty = self.value(format!("icmp eq i64 {chunks}, 0"));
-            let no_work = self.label();
-            let work = self.label();
-            let done = self.label();
-            self.branch(&empty, &no_work, &work);
-            self.begin(&no_work);
-            self.instruction(format!(
-                "store {} {}, ptr {result}",
-                self.ty(&element),
-                values[0]
-            ));
-            self.jump(&done);
-            self.begin(&work);
-            let (partials, output) = self.allocate_array(&element, &chunks);
-            self.parallel_launch(
-                Kernel {
-                    operation,
-                    input: &input_type,
-                    element: &element,
-                    callback: callback_type,
-                    direct: direct.as_ref(),
-                },
-                Data {
-                    length: &length,
-                    chunks: &chunks,
-                    input: &input,
-                    output: &output,
-                    identity: &values[0],
-                    callback,
-                },
-            );
-            let initial = self.clone_value(&element, &values[0]);
-            self.instruction(format!(
-                "store {} {initial}, ptr {result}",
-                self.ty(&element)
-            ));
-            self.array_loop(&chunks, |emitter, chunk| {
-                let pointer = emitter.value(format!(
-                    "getelementptr inbounds {}, ptr {output}, i64 {chunk}",
-                    emitter.ty(&element)
-                ));
-                let partial =
-                    emitter.value(format!("load {}, ptr {pointer}", emitter.ty(&element)));
-                emitter.instruction(format!(
-                    "store {} zeroinitializer, ptr {pointer}",
-                    emitter.ty(&element)
-                ));
-                let before = emitter.value(format!("load {}, ptr {result}", emitter.ty(&element)));
-                let value = emitter.parallel_apply(
-                    callback,
-                    callback_type,
-                    direct.as_ref(),
-                    &[(element.clone(), before), (element.clone(), partial)],
+            let needs_drop = element.needs_drop(&self.module.types());
+            let ssa_acc = !needs_drop && Self::direct_ssa_leaves(&element, self.module).is_some();
+            if ssa_acc {
+                let elem_ty = self.ty(&element);
+                if inline_cutoff {
+                    let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                    let entry_end = self.block.clone();
+                    let nonempty = self.label();
+                    let inline = self.label();
+                    let work = self.label();
+                    let done = self.label();
+                    self.branch(&empty, &done, &nonempty);
+                    self.begin(&nonempty);
+                    let small =
+                        self.value(format!("icmp ule i64 {length}, {PARALLEL_INLINE_CUTOFF}"));
+                    self.branch(&small, &inline, &work);
+                    self.begin(&inline);
+                    let partial = self.parallel_fold_loop(
+                        &length,
+                        &elem_ty,
+                        &values[0],
+                        |emitter, index, acc| {
+                            let argument = emitter.parallel_item_argument(
+                                operation,
+                                &input_type,
+                                &input,
+                                index,
+                            );
+                            emitter.parallel_apply(
+                                callback,
+                                callback_type,
+                                direct.as_ref(),
+                                &[(element.clone(), acc.to_owned()), argument],
+                            )
+                        },
+                    );
+                    let inline_res = self.parallel_apply(
+                        callback,
+                        callback_type,
+                        direct.as_ref(),
+                        &[
+                            (element.clone(), values[0].clone()),
+                            (element.clone(), partial),
+                        ],
+                    );
+                    let inline_end = self.block.clone();
+                    self.jump(&done);
+                    self.begin(&work);
+                    let chunks = self.parallel_count(&length);
+                    let (partials, output) = self.allocate_array(&element, &chunks);
+                    self.parallel_launch(
+                        Kernel {
+                            operation,
+                            input: &input_type,
+                            element: &element,
+                            callback: callback_type,
+                            direct: direct.as_ref(),
+                        },
+                        Data {
+                            length: &length,
+                            chunks: &chunks,
+                            input: &input,
+                            output: &output,
+                            identity: &values[0],
+                            callback,
+                        },
+                    );
+                    let work_res = self.parallel_fold_loop(
+                        &chunks,
+                        &elem_ty,
+                        &values[0],
+                        |emitter, chunk, acc| {
+                            let pointer = emitter.value(format!(
+                                "getelementptr inbounds {elem_ty}, ptr {output}, i64 {chunk}"
+                            ));
+                            let partial = emitter.value(format!("load {elem_ty}, ptr {pointer}"));
+                            emitter.parallel_apply(
+                                callback,
+                                callback_type,
+                                direct.as_ref(),
+                                &[
+                                    (element.clone(), acc.to_owned()),
+                                    (element.clone(), partial),
+                                ],
+                            )
+                        },
+                    );
+                    self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
+                    let work_end = self.block.clone();
+                    self.jump(&done);
+                    self.begin(&done);
+                    self.value(format!(
+                        "phi {elem_ty} [ {}, %{entry_end} ], [ {inline_res}, %{inline_end} ], [ {work_res}, %{work_end} ]",
+                        values[0]
+                    ))
+                } else {
+                    let chunks = self.parallel_count(&length);
+                    let empty = self.value(format!("icmp eq i64 {chunks}, 0"));
+                    let entry_end = self.block.clone();
+                    let work = self.label();
+                    let done = self.label();
+                    self.branch(&empty, &done, &work);
+                    self.begin(&work);
+                    let (partials, output) = self.allocate_array(&element, &chunks);
+                    self.parallel_launch(
+                        Kernel {
+                            operation,
+                            input: &input_type,
+                            element: &element,
+                            callback: callback_type,
+                            direct: direct.as_ref(),
+                        },
+                        Data {
+                            length: &length,
+                            chunks: &chunks,
+                            input: &input,
+                            output: &output,
+                            identity: &values[0],
+                            callback,
+                        },
+                    );
+                    let work_res = self.parallel_fold_loop(
+                        &chunks,
+                        &elem_ty,
+                        &values[0],
+                        |emitter, chunk, acc| {
+                            let pointer = emitter.value(format!(
+                                "getelementptr inbounds {elem_ty}, ptr {output}, i64 {chunk}"
+                            ));
+                            let partial = emitter.value(format!("load {elem_ty}, ptr {pointer}"));
+                            emitter.parallel_apply(
+                                callback,
+                                callback_type,
+                                direct.as_ref(),
+                                &[
+                                    (element.clone(), acc.to_owned()),
+                                    (element.clone(), partial),
+                                ],
+                            )
+                        },
+                    );
+                    self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
+                    let work_end = self.block.clone();
+                    self.jump(&done);
+                    self.begin(&done);
+                    self.value(format!(
+                        "phi {elem_ty} [ {}, %{entry_end} ], [ {work_res}, %{work_end} ]",
+                        values[0]
+                    ))
+                }
+            } else {
+                let result = self.slot(&element);
+                let work = self.label();
+                let done = self.label();
+                if inline_cutoff {
+                    let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                    let no_work = self.label();
+                    let nonempty = self.label();
+                    let inline = self.label();
+                    self.branch(&empty, &no_work, &nonempty);
+                    self.begin(&no_work);
+                    self.instruction(format!(
+                        "store {} {}, ptr {result}",
+                        self.ty(&element),
+                        values[0]
+                    ));
+                    self.jump(&done);
+                    self.begin(&nonempty);
+                    let small =
+                        self.value(format!("icmp ule i64 {length}, {PARALLEL_INLINE_CUTOFF}"));
+                    self.branch(&small, &inline, &work);
+                    self.begin(&inline);
+                    let seed = self.clone_value(&element, &values[0]);
+                    self.instruction(format!("store {} {seed}, ptr {result}", self.ty(&element)));
+                    self.array_loop(&length, |emitter, index| {
+                        let before =
+                            emitter.value(format!("load {}, ptr {result}", emitter.ty(&element)));
+                        let argument =
+                            emitter.parallel_item_argument(operation, &input_type, &input, index);
+                        let value = emitter.parallel_apply(
+                            callback,
+                            callback_type,
+                            direct.as_ref(),
+                            &[(element.clone(), before), argument],
+                        );
+                        emitter.instruction(format!(
+                            "store {} {value}, ptr {result}",
+                            emitter.ty(&element)
+                        ));
+                    });
+                    let partial = self.value(format!("load {}, ptr {result}", self.ty(&element)));
+                    let combined = self.parallel_apply(
+                        callback,
+                        callback_type,
+                        direct.as_ref(),
+                        &[
+                            (element.clone(), values[0].clone()),
+                            (element.clone(), partial),
+                        ],
+                    );
+                    self.instruction(format!(
+                        "store {} {combined}, ptr {result}",
+                        self.ty(&element)
+                    ));
+                    self.jump(&done);
+                } else {
+                    let chunks_check = self.parallel_count(&length);
+                    let empty = self.value(format!("icmp eq i64 {chunks_check}, 0"));
+                    let no_work = self.label();
+                    self.branch(&empty, &no_work, &work);
+                    self.begin(&no_work);
+                    self.instruction(format!(
+                        "store {} {}, ptr {result}",
+                        self.ty(&element),
+                        values[0]
+                    ));
+                    self.jump(&done);
+                }
+                self.begin(&work);
+                let chunks = self.parallel_count(&length);
+                let (partials, output) = self.allocate_array(&element, &chunks);
+                self.parallel_launch(
+                    Kernel {
+                        operation,
+                        input: &input_type,
+                        element: &element,
+                        callback: callback_type,
+                        direct: direct.as_ref(),
+                    },
+                    Data {
+                        length: &length,
+                        chunks: &chunks,
+                        input: &input,
+                        output: &output,
+                        identity: &values[0],
+                        callback,
+                    },
                 );
-                emitter.instruction(format!(
-                    "store {} {value}, ptr {result}",
-                    emitter.ty(&element)
+                let initial = self.clone_value(&element, &values[0]);
+                self.instruction(format!(
+                    "store {} {initial}, ptr {result}",
+                    self.ty(&element)
                 ));
-            });
-            self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
-            self.drop_value(&element, &values[0]);
-            self.jump(&done);
-            self.begin(&done);
-            self.value(format!("load {}, ptr {result}", self.ty(&element)))
+                self.array_loop(&chunks, |emitter, chunk| {
+                    let pointer = emitter.value(format!(
+                        "getelementptr inbounds {}, ptr {output}, i64 {chunk}",
+                        emitter.ty(&element)
+                    ));
+                    let partial =
+                        emitter.value(format!("load {}, ptr {pointer}", emitter.ty(&element)));
+                    if needs_drop {
+                        emitter.instruction(format!(
+                            "store {} zeroinitializer, ptr {pointer}",
+                            emitter.ty(&element)
+                        ));
+                    }
+                    let before =
+                        emitter.value(format!("load {}, ptr {result}", emitter.ty(&element)));
+                    let value = emitter.parallel_apply(
+                        callback,
+                        callback_type,
+                        direct.as_ref(),
+                        &[(element.clone(), before), (element.clone(), partial)],
+                    );
+                    emitter.instruction(format!(
+                        "store {} {value}, ptr {result}",
+                        emitter.ty(&element)
+                    ));
+                });
+                self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
+                self.drop_value(&element, &values[0]);
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!("load {}, ptr {result}", self.ty(&element)))
+            }
         } else {
             let (result, output) = self.allocate_array(&element, &length);
-            self.parallel_launch(
-                Kernel {
-                    operation,
-                    input: &input_type,
-                    element: &element,
-                    callback: callback_type,
-                    direct: direct.as_ref(),
-                },
-                Data {
-                    length: &length,
-                    chunks: &chunks,
-                    input: &input,
-                    output: &output,
-                    identity: "0",
-                    callback,
-                },
-            );
+            if inline_cutoff {
+                let inline = self.label();
+                let parallel = self.label();
+                let done = self.label();
+                let small = self.value(format!("icmp ule i64 {length}, {PARALLEL_INLINE_CUTOFF}"));
+                self.branch(&small, &inline, &parallel);
+                self.begin(&inline);
+                self.array_loop(&length, |emitter, index| {
+                    let argument =
+                        emitter.parallel_item_argument(operation, &input_type, &input, index);
+                    let value = emitter.parallel_apply(
+                        callback,
+                        callback_type,
+                        direct.as_ref(),
+                        &[argument],
+                    );
+                    let pointer = emitter.value(format!(
+                        "getelementptr inbounds {}, ptr {output}, i64 {index}",
+                        emitter.ty(&element)
+                    ));
+                    emitter.instruction(format!(
+                        "store {} {value}, ptr {pointer}",
+                        emitter.ty(&element)
+                    ));
+                });
+                self.jump(&done);
+                self.begin(&parallel);
+                let chunks = self.parallel_count(&length);
+                self.parallel_launch(
+                    Kernel {
+                        operation,
+                        input: &input_type,
+                        element: &element,
+                        callback: callback_type,
+                        direct: direct.as_ref(),
+                    },
+                    Data {
+                        length: &length,
+                        chunks: &chunks,
+                        input: &input,
+                        output: &output,
+                        identity: "0",
+                        callback,
+                    },
+                );
+                self.jump(&done);
+                self.begin(&done);
+            } else {
+                let chunks = self.parallel_count(&length);
+                self.parallel_launch(
+                    Kernel {
+                        operation,
+                        input: &input_type,
+                        element: &element,
+                        callback: callback_type,
+                        direct: direct.as_ref(),
+                    },
+                    Data {
+                        length: &length,
+                        chunks: &chunks,
+                        input: &input,
+                        output: &output,
+                        identity: "0",
+                        callback,
+                    },
+                );
+            }
             result
         };
         if let Some(call) = &direct {

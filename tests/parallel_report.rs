@@ -339,3 +339,40 @@ fn the_entries_stop_at_one_thousand() {
     );
     assert_eq!(json.lines().count(), 1001);
 }
+
+#[test]
+fn pr42_cutoff_boundaries_and_impure_sites_keep_report_unchanged() {
+    let source = r#"def run :: unit -> i64
+fn run _unit =
+    let s512 = new [i64](512, \i -> i)
+    let s8193 = new [i64](8193, \i -> i)
+    let a = Array.sum (ref (new [i64](512, \i -> i)))
+    let b = Array.sum (ref (new [i64](8193, \i -> i)))
+    let c = Parallel.init 64 (\i -> i + 1)
+    let d = Parallel.map (\x -> x * 2) (ref s512)
+    let e = Parallel.reduce 0 (\l r -> l + r) (ref s8193)
+    let f = Parallel.sum (ref s512)
+    let hits = Arc.new (Atomic.create 0i64)
+    let h = Arc.share (ref hits)
+    let g = Parallel.init 8 (\i -> Atomic.fetch_add (Arc.get (ref h)) i)
+    a + b + c.length + d.length + e + f + g.length + Atomic.load (Arc.get (ref hits))
+"#;
+    let directory = project("pr42_parallel_report", &[("Main.tz".into(), source.into())]);
+    let text = report(&directory, false);
+    assert_eq!(
+        text,
+        "parallel report: 1 suggestions, 5 sites\n\
+         ./Main.tz:6:13: suggestion: Array.sum can be Parallel.sum: integer sums are the same in any order\n\
+         \x20 fix (maybe): replace 'Array.sum' with 'Parallel.sum'\n\
+         ./Main.tz:7:13: site: Parallel.init callback is pure (parallel_safe: true)\n\
+         ./Main.tz:8:13: site: Parallel.map callback is pure (parallel_safe: true)\n\
+         ./Main.tz:9:13: site: Parallel.reduce callback is pure (parallel_safe: true)\n\
+         ./Main.tz:10:13: site: Parallel.sum callback is pure (parallel_safe: true)\n\
+         ./Main.tz:13:13: site: Parallel.init callback is not pure (parallel_safe: false): the callback reaches 'Atomic.fetch_add' (effect: atomic)\n"
+    );
+    let json = report(&directory, true);
+    assert_eq!(
+        json.lines().next().unwrap(),
+        r#"{"schema":"tz-report-parallel/1","suggestions":1,"sites":5,"truncated":0}"#
+    );
+}

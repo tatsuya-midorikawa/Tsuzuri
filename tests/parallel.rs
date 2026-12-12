@@ -796,3 +796,403 @@ fn parallel_init_with_report_and_worker_distinction() {
     assert!(!stdout.contains("Parallel.init_with_worker"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn llvm_function_body<'a>(ir: &'a str, header_needle: &str) -> &'a str {
+    let start = ir
+        .find(header_needle)
+        .unwrap_or_else(|| panic!("missing {header_needle} in IR:\n{ir}"));
+    let rest = &ir[start..];
+    let end = rest.find("\n}\n").expect("closing brace") + 3;
+    &rest[..end]
+}
+
+/// PR42: `ParallelReduce` keeps `Copy` accumulators in SSA `phi` registers without `alloca` spills
+/// (preserving strict IEEE-754 `fadd` without fast-math), pure callbacks emit a native `<= 512`
+/// inline sequential cutoff matching sequential/WASM across `0, 1, 64, 511, 512, 513, 8193`, and
+/// impure callbacks (`Atomic`, `Mutex`, `Channel`, `Debug`, user `Drop`) never emit the cutoff.
+#[test]
+fn pr42_ssa_reduce_and_inline_cutoff_boundaries_and_impure_scheduler() {
+    let [pure_native, pure_wasm] = f22_emits(
+        r#"export def sum_i64 :: ref [i64] -> i64
+fn sum_i64 xs = Parallel.sum xs
+
+export def sum_ubyte :: ref [ubyte] -> i64
+fn sum_ubyte xs = (Parallel.sum xs) as i64
+
+export def sum_f64 :: ref [f64] -> f64
+fn sum_f64 xs = Parallel.sum xs
+
+export def init_i64 :: i64 -> i64
+fn init_i64 n = (Parallel.init n (\i -> i * 3 + 1)).length
+
+export def map_i64 :: ref [i64] -> i64
+fn map_i64 xs = (Parallel.map (\x -> x + 7) xs).length
+"#,
+    );
+    for idx in 0..5 {
+        let header = format!("define internal void @tz.parallel.chunk.{idx}(");
+        let chunk_ir = llvm_function_body(&pure_native, &header);
+        assert!(
+            !chunk_ir.contains("alloca"),
+            "chunk {idx} must not spill to alloca:\n{chunk_ir}"
+        );
+        if idx >= 2 {
+            assert!(
+                chunk_ir.lines().filter(|l| l.contains(" = phi ")).count() >= 2,
+                "Copy ParallelReduce chunk {idx} must carry index and accumulator in SSA phi:\n{chunk_ir}"
+            );
+        }
+        let wasm_chunk = llvm_function_body(&pure_wasm, &header);
+        assert!(!wasm_chunk.contains("alloca"), "{wasm_chunk}");
+    }
+    assert!(
+        pure_native.matches("icmp ule i64 ").any(|_| true) && pure_native.contains(", 512\n"),
+        "native pure Parallel.* must emit <= 512 cutoff:\n{pure_native}"
+    );
+    assert!(
+        !pure_wasm.contains(", 512\n"),
+        "WASM Parallel.* must preserve runtime entry without native cutoff:\n{pure_wasm}"
+    );
+    for forbidden in ["fadd fast", "fadd reassoc", "fadd contract", "fadd nsz"] {
+        assert!(
+            !pure_native.contains(forbidden) && !pure_wasm.contains(forbidden),
+            "floating-point reduction must not enable {forbidden}"
+        );
+    }
+
+    // S1: impure callbacks (Atomic, Mutex, Channel, Debug, user Drop, unknown fn) must NOT emit
+    // the `<= 512` inline cutoff.
+    let [impure_native, _] = {
+        let source = r#"record Tracked { flag: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop t =
+        let _ = Atomic.fetch_add (Arc.get (ref t.flag)) 1
+        ()
+}
+export def atomic_init :: i64 -> i64
+fn atomic_init n =
+    let hits = Arc.new (Atomic.create 0i64)
+    let h = Arc.share (ref hits)
+    let xs = Parallel.init n (\i -> Atomic.fetch_add (Arc.get (ref h)) (i + 1))
+    Atomic.load (Arc.get (ref hits)) + xs.length
+
+export def debug_map :: ref [i64] -> i64
+fn debug_map xs = (Parallel.map (\x -> Debug.trace x) xs).length
+
+export def mutex_reduce :: ref [i64] -> i64
+fn mutex_reduce xs =
+    let lock = Arc.new (Mutex.create 0i64)
+    let l = Arc.share (ref lock)
+    Parallel.reduce 0 (\a b -> {
+        Mutex.with_lock (Arc.get (ref l)) (\v -> { deref v = deref v + 1 });
+        a + b
+    }) xs
+
+export def drop_init :: i64 -> i64
+fn drop_init n =
+    let flag = Arc.new (Atomic.create 0i64)
+    let f = Arc.share (ref flag)
+    let xs = Parallel.init n (\i -> {
+        let _t = Tracked { flag: Arc.share (ref f) };
+        i
+    })
+    Atomic.load (Arc.get (ref flag)) + xs.length
+"#;
+        let module = analyze_with_edition(source, Edition::E2027)
+            .unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+        assert_eq!(
+            native,
+            llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+        );
+        assert!(llvm::duplicate_declarations(&native).is_empty());
+        [native, String::new()]
+    };
+    assert!(
+        !impure_native.contains(", 512"),
+        "impure Parallel.* callbacks must never emit sequential cutoff:\n{impure_native}"
+    );
+
+    let dir = scratch_dir("pr42");
+    let native_dir = dir.join("native");
+    let sync_dir = dir.join("sync");
+    let domain_dir = dir.join("domain");
+    let wasm_dir = dir.join("wasm");
+    for sub in [&native_dir, &sync_dir, &domain_dir, &wasm_dir] {
+        std::fs::create_dir_all(sub).unwrap();
+    }
+
+    // Boundary sizes 0, 1, 64, 511, 512, 513, 8193 across init, map, map_ref, reduce, sum, fold,
+    // wrapping integers, heap-owning Copy arrays (leak-checked via counting allocator), and IEEE-754
+    // `-0.0` / `+0.0` / `NaN`.
+    let boundary_prog = r#"def check_size :: own i64 -> own i64 -> unit
+fn check_size n bias =
+    let a = bias + 11
+    let b = bias * 3 - 5
+    let c = bias + 29
+    let d = bias - 17
+    let seq_init = new [i64](n, \i -> (i * a + b) - (c - d))
+    let par_init = Parallel.init n (\i -> (i * a + b) - (c - d))
+    assert (par_init.length == n)
+    for i in 0 ..< n do
+        assert (par_init[i] == seq_init[i])
+
+    let seq_map = Array.map_owned (\x -> x * 5 - a + c) (ref seq_init)
+    let par_map = Parallel.map (\x -> x * 5 - a + c) (ref seq_init)
+    assert (par_map.length == n)
+    for i in 0 ..< n do
+        assert (par_map[i] == seq_map[i])
+
+    let words = new [string](n, \i -> if i % 2 == 0 then "alpha" else "bravo_charlie")
+    let par_lens = Parallel.map_ref (\w -> w.length) (ref words)
+    let seq_lens = new [i64](n, \i -> words[i].length)
+    assert (Parallel.sum (ref par_lens) == Array.sum (ref seq_lens))
+
+    assert (Parallel.sum (ref seq_init) == Array.sum (ref seq_init))
+
+    let bytes = new [i8](n, \i -> (if i % 4 == 0 then 120i8 else if i % 4 == 1 then 127i8 else if i % 4 == 2 then -128i8 else -55i8))
+    assert (Parallel.sum (ref bytes) == Array.sum (ref bytes))
+
+    let ubytes = new [ubyte](n, \i -> ((i * 73 + 251) % 256) as ubyte)
+    assert (Parallel.sum (ref ubytes) == Array.sum (ref ubytes))
+
+    let monoids = new [Monoids.Sum<i64>](n, \i -> Monoids.Sum { value: i * 2 - 7 })
+    assert ((Parallel.fold (ref monoids)).value == (Array.fold_monoid (ref monoids)).value)
+
+    // Non-commutative subtraction: verify <= 512 inline path matches single-chunk semantics.
+    let small_vals = new [i64](n, \i -> (i % 13) - 6)
+    let sub_res = Parallel.reduce 10 (\l r -> l - r) (ref small_vals)
+    let expected_sub = if n == 0 then 10 else {
+        let mut chunk_acc = 10i64;
+        for i in 0 ..< n do
+            chunk_acc = chunk_acc - small_vals[i];
+        10 - chunk_acc
+    }
+    assert (n > 4096 || sub_res == expected_sub)
+
+    // Heap-owning Copy `[i64]` accumulator: must not leak or double-drop on any branch.
+    let snap = Alloc.snapshot ()
+    let boxed_sum = {
+        let rows = new [[i64]](n, \i -> [i + 1]);
+        let folded = Parallel.reduce [3i64] (\l r -> [l[0] + r[0]]) (ref rows);
+        folded[0]
+    }
+    let usage = Alloc.since snap
+    assert (usage.allocs == usage.frees)
+    let expected_tri = (n * (n + 1)) / 2
+    let expected_boxed = if n == 0 then 3 else if n <= 4096 then 6 + expected_tri else 12 + expected_tri
+    assert (boxed_sum == expected_boxed)
+
+    // IEEE-754 `-0.0`, `+0.0`, and `NaN` preservation (S2).
+    let neg_zeros = new [f64](n, \_ -> -0.0)
+    let kept_neg_zero = Parallel.reduce (-0.0) (\l r -> l + r) (ref neg_zeros)
+    assert (kept_neg_zero == 0.0 && 1.0 / kept_neg_zero < 0.0)
+    let sum_pos_zero = Parallel.sum (ref neg_zeros)
+    assert (sum_pos_zero == 0.0 && 1.0 / sum_pos_zero > 0.0)
+    let _ = if n > 0 then {
+        let nan_at = n / 2;
+        let with_nan = new [f64](n, \i -> if i == nan_at then 0.0 / 0.0 else 1.5);
+        let nan_sum = Parallel.sum (ref with_nan);
+        assert (nan_sum != nan_sum);
+        0
+    } else 0
+    ()
+
+def main :: unit -> i32 = \() ->
+    let sizes = [0i64, 1, 64, 511, 512, 513, 8193]
+    for idx in 0 ..< sizes.length do
+        check_size sizes[idx] (idx + 3)
+    do! IO.writeln "boundaries-ok"
+    0
+"#;
+    let boundary_tz = native_dir.join("Main.tz");
+    std::fs::write(&boundary_tz, boundary_prog).unwrap();
+    for opt in ["-O0", "-O3"] {
+        for procs in ["1", "4"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", "--allocator", "counting", opt])
+                .arg(&boundary_tz)
+                .env("TSUZURI_MAXPROCS", procs)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "PR42 boundaries {opt} P={procs}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "boundaries-ok");
+        }
+    }
+
+    // Runtime verification of S1: small impure callbacks (n = 0, 1, 16, 64) with Atomic, Mutex,
+    // and unbuffered Channel rendezvous against a concurrent tzroutine complete without deadlock.
+    let sync_prog = r#"def run_impure :: own i64 -> i64
+fn run_impure n =
+    let req: Arc<Channel<i64>> = Arc.new (Channel.make 0)
+    let rep: Arc<Channel<i64>> = Arc.new (Channel.make 0)
+    let req_worker = Arc.share (ref req)
+    let rep_worker = Arc.share (ref rep)
+    tzroutine {
+        for _step in 0 ..< n do
+            match Channel.recv (Arc.get (ref req_worker)) with
+            | Maybe.Some v -> Channel.send (Arc.get (ref rep_worker)) (v + 100)
+            | Maybe.None -> ()
+    }
+    let counter = Arc.new (Atomic.create 0i64)
+    let c_init = Arc.share (ref counter)
+    let req_cb = Arc.share (ref req)
+    let rep_cb = Arc.share (ref rep)
+    let built = Parallel.init n (\i -> {
+        let _ = Atomic.fetch_add (Arc.get (ref c_init)) 1;
+        Channel.send (Arc.get (ref req_cb)) i;
+        match Channel.recv (Arc.get (ref rep_cb)) with
+        | Maybe.Some v -> v
+        | Maybe.None -> -1
+    })
+    let lock = Arc.new (Mutex.create 0i64)
+    let l_red = Arc.share (ref lock)
+    let reduced = Parallel.reduce 0 (\a b -> {
+        Mutex.with_lock (Arc.get (ref l_red)) (\v -> { deref v = deref v + 1 });
+        a + b
+    }) (ref built)
+    let hits = Atomic.load (Arc.get (ref counter))
+    let calls = Mutex.with_lock (Arc.get (ref lock)) (\v -> deref v)
+    assert (hits == n)
+    assert (calls == (if n == 0 then 0 else n + 1))
+    reduced
+
+def main :: unit -> i32 = \() ->
+    assert (run_impure 0 == 0)
+    assert (run_impure 1 == 100)
+    assert (run_impure 16 == 16 * 100 + (15 * 16) / 2)
+    assert (run_impure 64 == 64 * 100 + (63 * 64) / 2)
+    do! IO.writeln "impure-sync-ok"
+    0
+"#;
+    let sync_tz = sync_dir.join("Main.tz");
+    std::fs::write(&sync_tz, sync_prog).unwrap();
+    for opt in ["-O0", "-O3"] {
+        for procs in ["1", "4"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&sync_tz)
+                .env("TSUZURI_MAXPROCS", procs)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "PR42 impure sync {opt} P={procs}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "impure-sync-ok"
+            );
+        }
+    }
+
+    // Negative length on Parallel.init still traps cleanly inside Domain.run.
+    let domain_tz = domain_dir.join("Main.tz");
+    std::fs::write(
+        &domain_tz,
+        r#"def main :: unit -> i32 = \() ->
+    let trapped = match Domain.run (\() -> (Parallel.init (-1) (\i -> i)).length) with
+    | Result.Ok _ -> false
+    | Result.Error _ -> true
+    assert trapped
+    0
+"#,
+    )
+    .unwrap();
+    let dom_out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O3"])
+        .arg(&domain_tz)
+        .output()
+        .unwrap();
+    assert!(
+        dom_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dom_out.stderr)
+    );
+
+    // Standalone WASM parity at -O0 and -O3 across 0, 1, 64, 511, 512, 513, 8193.
+    let wasm_tz = wasm_dir.join("Main.tz");
+    std::fs::write(
+        &wasm_tz,
+        r#"export def wasm_check :: i64 -> i64
+fn wasm_check n =
+    let xs = Parallel.init n (\i -> (i * 7) - 3)
+    let ys = Parallel.map (\x -> x * 2 + 1) (ref xs)
+    let sub = Parallel.reduce 10 (\l r -> l - r) (ref xs)
+    let neg0 = new [f64](n, \_ -> -0.0)
+    let z = Parallel.reduce (-0.0) (\l r -> l + r) (ref neg0)
+    let sign_ok = if z == 0.0 && 1.0 / z < 0.0 then 1i64 else 0i64
+    Parallel.sum (ref ys) + sub + sign_ok
+"#,
+    )
+    .unwrap();
+    let expected_for = |n: i64| -> i64 {
+        let xs: Vec<i64> = (0..n).map(|i| i * 7 - 3).collect();
+        let ys_sum: i64 = xs.iter().map(|x| x * 2 + 1).sum();
+        let sub = if n == 0 {
+            10
+        } else if n <= 4096 {
+            let chunk = xs.iter().fold(10i64, |acc, &x| acc - x);
+            10 - chunk
+        } else {
+            let chunks = 3i64;
+            let mut partials = Vec::new();
+            for c in 0..chunks {
+                let first = ((n / chunks) * c + ((n % chunks) * c) / chunks) as usize;
+                let last = ((n / chunks) * (c + 1) + ((n % chunks) * (c + 1)) / chunks) as usize;
+                partials.push(xs[first..last].iter().fold(10i64, |acc, &x| acc - x));
+            }
+            partials.into_iter().fold(10i64, |acc, p| acc - p)
+        };
+        ys_sum + sub + 1
+    };
+    let checks: Vec<String> = [0i64, 1, 64, 511, 512, 513, 8193]
+        .into_iter()
+        .map(|n| {
+            format!(
+                "if (inst.exports.tz_wasm_check({n}n) !== {}n) throw new Error('mismatch at {n}');",
+                expected_for(n)
+            )
+        })
+        .collect();
+    for opt in ["-O0", "-O3"] {
+        let wasm_out = dir.join(format!("pr42_{}.wasm", &opt[1..]));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--no-cache", "--target", "wasm32", opt, "-o"])
+            .arg(&wasm_out)
+            .arg(&wasm_tz)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt}\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\
+             const mod = new WebAssembly.Module(fs.readFileSync({}));\
+             if (WebAssembly.Module.imports(mod).length !== 0) throw new Error('imports');\
+             const inst = new WebAssembly.Instance(mod, {{}});\
+             {}",
+            serde_json::to_string(wasm_out.to_str().unwrap()).unwrap(),
+            checks.join("")
+        );
+        let run = std::process::Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm run {opt}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
