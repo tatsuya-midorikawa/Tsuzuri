@@ -2408,3 +2408,216 @@ test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm3
         );
     }
 }
+
+#[test]
+fn pr39_literal_concat_fold_noalias_and_concat_length_boundaries() {
+    let ir_source = r#"export def folded :: i64 -> i64 = \n ->
+    let a = "hello" + " world"
+    let b = "0123456789abcdef" + "_more_latin1_bytes_" + "end"
+    let c = u8"hello" + u8" " + u8"world"
+    a.length + b.length + c.length + n
+"#;
+    let ir_mod = analyze(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        for allocator in [
+            llvm::Allocator::System,
+            llvm::Allocator::Host,
+            llvm::Allocator::Counting,
+        ] {
+            let ir = llvm::emit_with_options(
+                &ir_mod,
+                llvm::EmitOptions {
+                    entry: llvm::Entry::Library,
+                    wasm,
+                    wasm_simd128: false,
+                    debug_output: false,
+                    runtime_objects: false,
+                    allocator,
+                    f16: llvm::F16Path::Soft,
+                },
+            )
+            .unwrap();
+            assert!(
+                ir.contains("define internal noalias ptr @tz.alloc("),
+                "wasm={wasm} allocator={allocator:?}"
+            );
+            assert!(
+                !ir.contains("noalias ptr @tz.realloc("),
+                "realloc must never carry noalias (S3): wasm={wasm} allocator={allocator:?}"
+            );
+            let fn_body = ir
+                .split("define internal fastcc ")
+                .find(|part| part.contains("@tz.fn.Main.folded("))
+                .unwrap()
+                .split("\n}")
+                .next()
+                .unwrap();
+            for forbidden in [
+                "@tz.string.concat",
+                "@tz.string.append",
+                "@tz.utf8string.concat",
+                "@tz.utf8string.append",
+                "@tz.alloc(",
+            ] {
+                assert!(
+                    !fn_body.contains(forbidden),
+                    "unexpected {forbidden} in folded body (wasm={wasm}):\n{fn_body}"
+                );
+            }
+        }
+    }
+
+    let ok_source = r#"def make_ascii :: own i64 -> string = \count ->
+    let mut chunk = "x"
+    let mut rem = count
+    let mut out = ""
+    while rem > 0 do
+        if (rem & 1) != 0 then out = out + (ref chunk)
+        rem = rem / 2
+        if rem > 0 then chunk = (ref chunk) + (ref chunk)
+    out
+
+def make_u8 :: own i64 -> utf8string = \count ->
+    let mut chunk = u8"x"
+    let mut rem = count
+    let mut out = u8""
+    while rem > 0 do
+        if (rem & 1) != 0 then out = out + (ref chunk)
+        rem = rem / 2
+        if rem > 0 then chunk = (ref chunk) + (ref chunk)
+    out
+
+def record_step :: ref mut i64 -> own i64 -> own string -> string = \tr tag s ->
+    deref tr = deref tr * 10 + tag
+    s
+
+test "literal concat and chained (s1 + s2).length allocate zero heap blocks and preserve order" =
+    let long_l1_a = make_ascii 90
+    let long_l1_b = make_ascii 85
+    let long_l1_c = make_ascii 70
+    let mut long_u16 = ""
+    for _ in 0i64 ..< 25 do
+        long_u16 = long_u16 + "\u3042\u3044\u3046\u3048"
+    let long_u8_a = make_u8 95
+    let long_u8_b = make_u8 80
+    let step_a = make_ascii 90
+    let step_b = make_ascii 85
+    let step_c = make_ascii 70
+    let s0 = Alloc.snapshot ()
+    let lit1 = "hello" + " world"
+    let lit2 = "0123456789abcdef" + "_0123456789abcdef" + "!"
+    let lit3 = u8"alpha" + u8"_" + u8"beta"
+    let mut trace = 0i64
+    let n_sso = ((ref lit1) + "!").length
+    let n_l1 = ((record_step (ref mut trace) 1 step_a + record_step (ref mut trace) 2 step_b) + record_step (ref mut trace) 3 step_c).length
+    let n_borrow_l1 = ((ref long_l1_a) + (ref long_l1_b) + (ref long_l1_c)).length
+    let n_u16 = ((ref long_u16) + (ref long_l1_a) + "\u304a").length
+    let n_u8 = ((ref long_u8_a) + (ref long_u8_b) + u8"!").length
+    let ok = lit1 == "hello world"
+        && lit2 == "0123456789abcdef_0123456789abcdef!"
+        && lit3 == u8"alpha_beta"
+        && n_sso == 12
+        && n_l1 == 245
+        && n_borrow_l1 == 245
+        && n_u16 == 191
+        && n_u8 == 176
+        && trace == 123
+    let stats = Alloc.since s0
+    Test.is_true ok
+    Test.equal (ref 0i64) (ref stats.allocs)
+    Test.equal (ref 3i64) (ref stats.frees)
+
+def check_str_ceiling :: unit -> bool = \() ->
+    let s = make_ascii 2097148
+    let s0 = Alloc.snapshot ()
+    let exact_str = ((ref s) + (ref s) + (ref s) + (ref s)).length
+    let s_stats = Alloc.since s0
+    exact_str == 8388592 && s_stats.allocs == 0 && s_stats.frees == 0
+
+def check_u8_ceiling :: unit -> bool = \() ->
+    let u = make_u8 2097148
+    let u0 = Alloc.snapshot ()
+    let exact_u8 = ((ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u)).length
+    let u_stats = Alloc.since u0
+    exact_u8 == 16777184 && u_stats.allocs == 0 && u_stats.frees == 0
+
+test "exact WASM 16 MiB string and utf8string concat_length ceiling succeeds with zero allocs" =
+    Test.is_true (check_str_ceiling ())
+    Test.is_true (check_u8_ceiling ())
+"#;
+    let ok_mod = analyze(ok_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &ok_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let trap_source = r#"def make_ascii :: own i64 -> string = \count ->
+    let mut chunk = "x"
+    let mut rem = count
+    let mut out = ""
+    while rem > 0 do
+        if (rem & 1) != 0 then out = out + (ref chunk)
+        rem = rem / 2
+        if rem > 0 then chunk = (ref chunk) + (ref chunk)
+    out
+
+def make_u8 :: own i64 -> utf8string = \count ->
+    let mut chunk = u8"x"
+    let mut rem = count
+    let mut out = u8""
+    while rem > 0 do
+        if (rem & 1) != 0 then out = out + (ref chunk)
+        rem = rem / 2
+        if rem > 0 then chunk = (ref chunk) + (ref chunk)
+    out
+
+test "string concat_length one unit over WASM heap limit traps (S1)" =
+    let s = make_ascii 2097148
+    let over = ((ref s) + (ref s) + (ref s) + (ref s) + "x").length
+    Test.is_true (over > 0)
+
+test "utf8string concat_length one byte over WASM heap limit traps (S1)" =
+    let u = make_u8 2097148
+    let over = ((ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u) + (ref u) + u8"x").length
+    Test.is_true (over > 0)
+"#;
+    let trap_mod = analyze(trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &trap_mod,
+            &TestOptions {
+                target: Target::Wasm32,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Wasm32 -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "Wasm32 -O{optimization} {} must trap on WASM heap limit overflow",
+                result.case.name
+            );
+        }
+    }
+}

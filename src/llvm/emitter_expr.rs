@@ -1864,6 +1864,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Match(m) => {
                 self.match_expression(&m.local, &m.value, &m.arms, &expression.ty, false, None)
             }
+            TypedExprKind::String(text) if text.is_empty() => "zeroinitializer".into(),
             TypedExprKind::String(text) => {
                 let (name, word) = self.string_literal(text);
                 let ty = self.ty(&expression.ty);
@@ -2081,6 +2082,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     && partial.len() + 1 == self.module.functions[id].parameters.len()
                 {
                     return self.higher_order_builtin_pipe(instance, &inner.ty, argument, partial);
+                }
+                if let TypedExprKind::Call(inner, partial) = &callee.kind
+                    && let Some((id, forward, by_ref)) = self.std_array_fold_target(inner)
+                    && let [folder, initial] = partial.as_slice()
+                    && let Some(result) = self
+                        .try_emit_array_fold_pipe(id, forward, by_ref, argument, folder, initial)
+                {
+                    return result;
                 }
                 if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                     // `temp |> f` borrows the temporary until `f` returns.
@@ -4210,6 +4219,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return self.higher_order_builtin_call(instance, &callee.ty, arguments);
         }
+        if let Some((id, forward, by_ref)) = self.std_array_fold_target(callee)
+            && let [folder, initial, values] = arguments
+            && let Some(result) = self.try_emit_array_fold_call(
+                id,
+                forward,
+                by_ref,
+                folder,
+                initial,
+                values,
+                &arguments[1..],
+            )
+        {
+            return result;
+        }
         if arguments
             .iter()
             .any(|argument| matches!(argument.kind, TypedExprKind::BorrowOperand(_)))
@@ -4785,6 +4808,210 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         for (ty, value, frames) in call.cleanup.iter().rev() {
             self.drop_framed(ty, value, frames);
         }
+    }
+
+    fn std_array_fold_target(&self, callee: &TypedExpr) -> Option<(usize, bool, bool)> {
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        let function = self.module.functions.get(id)?;
+        if !escape::is_std_array_fold(function) {
+            return None;
+        }
+        match function
+            .name
+            .split(".$mono.")
+            .next()
+            .unwrap_or(&function.name)
+        {
+            "fold" => Some((id, true, false)),
+            "foldr" => Some((id, true, true)),
+            "fold_back" => Some((id, false, false)),
+            "foldr_back" => Some((id, false, true)),
+            _ => None,
+        }
+    }
+
+    fn can_prepare_known_call(&mut self, expression: &TypedExpr, arity: usize) -> bool {
+        let Some(target) =
+            call_specialization::target(expression, &self.known_closures, self.module)
+        else {
+            return false;
+        };
+        target.bound + arity == self.module.functions[target.function].parameters.len()
+            && self.specializations.can_borrow(target, self.module)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_emit_array_fold_call(
+        &mut self,
+        id: usize,
+        forward: bool,
+        by_ref: bool,
+        folder: &TypedExpr,
+        initial: &TypedExpr,
+        values: &TypedExpr,
+        later: &[TypedExpr],
+    ) -> Option<String> {
+        let Type::Reference(inner, false) = &values.ty else {
+            return None;
+        };
+        let Type::Array(element) = inner.as_ref() else {
+            return None;
+        };
+        if matches!(folder.kind, TypedExprKind::BorrowOperand(_))
+            || matches!(initial.kind, TypedExprKind::BorrowOperand(_))
+            || !self.closure_unaffected_by(folder, later)
+        {
+            return None;
+        }
+        let temporary_base = self.temporaries.len();
+        let direct = self.prepare_known_call(folder, 2)?;
+        let init_val = self.expression(initial);
+        let mut operand_cleanup = Vec::new();
+        let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {
+            self.operand_borrow(values, operand, &mut operand_cleanup)
+        } else {
+            self.expression(values)
+        };
+        let result = self.emit_array_fold_loop(
+            forward,
+            by_ref,
+            &direct,
+            &initial.ty,
+            &init_val,
+            element,
+            &array_val,
+        );
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&direct);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(&initial.ty, &result, &[]);
+        self.cover_call(id);
+        Some(result)
+    }
+
+    fn try_emit_array_fold_pipe(
+        &mut self,
+        id: usize,
+        forward: bool,
+        by_ref: bool,
+        values: &TypedExpr,
+        folder: &TypedExpr,
+        initial: &TypedExpr,
+    ) -> Option<String> {
+        let Type::Reference(inner, false) = &values.ty else {
+            return None;
+        };
+        let Type::Array(element) = inner.as_ref() else {
+            return None;
+        };
+        if matches!(folder.kind, TypedExprKind::BorrowOperand(_))
+            || matches!(initial.kind, TypedExprKind::BorrowOperand(_))
+            || !self.closure_unaffected_by(folder, std::slice::from_ref(initial))
+            || !self.can_prepare_known_call(folder, 2)
+        {
+            return None;
+        }
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {
+            self.operand_borrow(values, operand, &mut operand_cleanup)
+        } else {
+            self.expression(values)
+        };
+        let direct = self
+            .prepare_known_call(folder, 2)
+            .expect("pre-checked known call target");
+        let init_val = self.expression(initial);
+        let result = self.emit_array_fold_loop(
+            forward,
+            by_ref,
+            &direct,
+            &initial.ty,
+            &init_val,
+            element,
+            &array_val,
+        );
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&direct);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(&initial.ty, &result, &[]);
+        self.cover_call(id);
+        Some(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_array_fold_loop(
+        &mut self,
+        forward: bool,
+        by_ref: bool,
+        direct: &BorrowedCall,
+        state_ty: &Type,
+        init_val: &str,
+        element: &Type,
+        array_val: &str,
+    ) -> String {
+        let length = self.value(format!("extractvalue %tz.array {array_val}, 1"));
+        self.assume_length(&length);
+        let data = self.value(format!("extractvalue %tz.array {array_val}, 0"));
+        let state_llvm_ty = self.ty(state_ty);
+        let elem_llvm_ty = self.ty(element);
+        let state_slot = self.slot(state_ty);
+        self.instruction(format!(
+            "store {state_llvm_ty} {init_val}, ptr {state_slot}"
+        ));
+        let preheader = self.block.clone();
+        let header = self.label();
+        let body = self.label();
+        let latch = self.label();
+        let exit = self.label();
+        let idx = self.fresh();
+        let next_idx = self.fresh();
+        let start_idx = if forward { "0" } else { length.as_str() };
+        self.jump(&header);
+
+        self.begin(&header);
+        self.instruction(format!(
+            "{idx} = phi i64 [ {start_idx}, %{preheader} ], [ {next_idx}, %{latch} ]"
+        ));
+        let more = if forward {
+            self.value(format!("icmp ult i64 {idx}, {length}"))
+        } else {
+            self.value(format!("icmp sgt i64 {idx}, 0"))
+        };
+        self.branch(&more, &body, &exit);
+
+        self.begin(&body);
+        let elem_idx = if forward {
+            idx.clone()
+        } else {
+            self.value(format!("sub i64 {idx}, 1"))
+        };
+        let cur_state = self.value(format!("load {state_llvm_ty}, ptr {state_slot}"));
+        let elem_ptr = self.element_pointer(element, &data, &elem_idx);
+        let elem_arg = if by_ref {
+            self.borrowed_element(element, &elem_ptr)
+        } else {
+            let raw = self.value(format!("load {elem_llvm_ty}, ptr {elem_ptr}"));
+            self.clone_value(element, &raw)
+        };
+        let call_args = if forward {
+            [cur_state, elem_arg]
+        } else {
+            [elem_arg, cur_state]
+        };
+        let updated = self.emit_borrowed_call(direct, &call_args);
+        self.instruction(format!("store {state_llvm_ty} {updated}, ptr {state_slot}"));
+        self.jump(&latch);
+
+        self.begin(&latch);
+        let step_op = if forward { "add" } else { "sub" };
+        self.instruction(format!("{next_idx} = {step_op} i64 {idx}, 1"));
+        self.jump(&header);
+
+        self.begin(&exit);
+        self.value(format!("load {state_llvm_ty}, ptr {state_slot}"))
     }
 
     pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {

@@ -14,6 +14,23 @@ pub(super) fn staying_locals_in(
     staying_locals_with(body, Some((module, eligible)))
 }
 
+pub(in crate::llvm) fn is_std_array_fold(function: &CheckedFunction) -> bool {
+    if function.origin.module != ModuleOrigin::Std
+        || function.module != "Array"
+        || function.parameters.len() != 3
+    {
+        return false;
+    }
+    matches!(
+        function
+            .name
+            .split(".$mono.")
+            .next()
+            .unwrap_or(&function.name),
+        "fold" | "foldr" | "fold_back" | "foldr_back"
+    )
+}
+
 fn staying_locals_with(
     body: &TypedExpr,
     context: Option<(&CheckedModule, &[BTreeSet<usize>])>,
@@ -90,12 +107,13 @@ fn staying_locals_with(
                         TypedExprKind::Call(inner, partial)
                             if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(id))
                             if partial.len() + 1 == module.functions[id].parameters.len()
-                                && call_specialization::builtin_wrapper(&module.functions[id])
-                                    .is_some_and(|instance| {
-                                        call_specialization::is_inline_higher_order_builtin(
-                                            instance.builtin,
-                                        )
-                                    })) =>
+                                && (is_std_array_fold(&module.functions[id])
+                                    || call_specialization::builtin_wrapper(&module.functions[id])
+                                        .is_some_and(|instance| {
+                                            call_specialization::is_inline_higher_order_builtin(
+                                                instance.builtin,
+                                            )
+                                        }))) =>
                         {
                             let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
                                 unreachable!()
