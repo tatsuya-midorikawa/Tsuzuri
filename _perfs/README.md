@@ -98,7 +98,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR39 | [`@tz.alloc` の `noalias` 属性統一・文字列リテラル連結の定数畳み込み・`Array.fold` 系の既知クロージャ直接展開](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) | P2 | M | PR01, PR27, PR34, PM06 | todo |
 | PR40 | [`String.split` / `replace` の単一パス SIMD 走査化と容量一致 `Vec` のゼロコピー配列昇格](PR40-string-split-replace-single-pass-simd-and-vec-into-array.md) | P1 | M | PR05, PM03, PR12, (PM15) | todo |
 | PR41 | [純 Tsuzuri `Linalg.matmul` の厳密 IEEE 754 レジスタタイリング（`4×8` SIMD マイクロカーネル）と並列 `B` パネル共有](PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md) | P1 | L | NC08, PR15, TZ11 | todo |
-| PR42 | [`Parallel.reduce` / `sum` のチャンク内 SSA アキュムレータ化・整数ベクトルリダクションと小規模逐次カットオフ](PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md) | P2 | M | TZ11, PR22, PR27 | todo |
+| PR42 | [`Parallel.reduce` / `sum` のチャンク内 SSA アキュムレータ化・整数ベクトルリダクションと小規模逐次カットオフ](_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md) | P2 | M | TZ11, PR22, PR27 | done（2026-12-12。`ParallelReduce` の `Copy` アキュムレータ SSA `phi` 化と純粋コールバック限定 `<= 512` インライン逐次カットオフを実装。Windows x64 `-O3` の `small`（64）ウォーム平均で `Parallel.init` 0.0094 → 0.0002 ms（47.7×）・`Parallel.map` 0.0124 → 0.0003 ms（43.4×）・`Parallel.sum` 0.0121 → 0.0002 ms（60.2×）・事前確保 `sum-only` 0.0146 → 0.0001 ms（155.5×）） |
 
 ### PM. メモリと成果物サイズ
 
