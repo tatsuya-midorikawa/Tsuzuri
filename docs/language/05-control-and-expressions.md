@@ -1768,7 +1768,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 <!-- generated:complexity:Array -->
 | 関数 | 計算量 | 版 | 関連 |
 | --- | --- | --- | --- |
-| `Array.length` | $O(1)$ | - | - |
+| `Array.len` | $O(1)$ | - | - |
 | `Array.is_empty` | $O(1)$ | - | - |
 | `Array.empty` | $O(1)$ | - | - |
 | `Array.singleton` | $O(1)$ | - | - |
@@ -1863,7 +1863,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Array.contains` | $O(n)$ | - | `Array.containsr` |
 | `Array.index_of` | $O(n)$ | - | - |
 | `Array.equal` | $O(n)$ | - | - |
-| `Array.binary_search` | $O(\log n)$ | - | - |
+| `Array.bsearch` | $O(\log n)$ | - | - |
 | `Array.copy` | $O(n)$ | - | - |
 | `Array.rev` | $O(n)$ | - | - |
 | `Array.append` | $O(n + m)$ | - | - |
@@ -1898,28 +1898,28 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Array.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
 | `Array.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
 | `Array.sort` | $O(n \log n)$ | - | - |
-| `Array.sort_descending` | $O(n \log n)$ | - | - |
+| `Array.rsort` | $O(n \log n)$ | - | - |
 | `Array.sort_with` | $O(n \log n)$ | - | - |
 | `Array.sort_by` | $O(n \log n)$ | - | - |
-| `Array.sort_by_descending` | $O(n \log n)$ | - | - |
-| `Array.sort_in_place_with` | $O(n \log n)$ | - | - |
-| `Array.sort_in_place_by` | $O(n \log n)$ | - | - |
-| `Array.sort_in_place` | $O(n \log^2 n)$ | - | - |
+| `Array.rsort_by` | $O(n \log n)$ | - | - |
+| `Array.sort_with_mut` | $O(n \log n)$ | - | - |
+| `Array.sort_by_mut` | $O(n \log n)$ | - | - |
+| `Array.sort_mut` | $O(n \log^2 n)$ | - | - |
 | `Array.sum_pairwise` | $O(n)$ | - | `Array.sum`, `Array.sum_kahan` |
 | `Array.sum_kahan` | $O(n)$ | - | `Array.sum`, `Array.sum_pairwise` |
 | `Array.dot` | $O(n)$ | - | `Array.dot_fma` |
 | `Array.dot_fma` | $O(n)$ | - | `Array.dot` |
-| `Array.random_shuffle_in_place_by` | $O(n)$ | - | - |
+| `Array.random_shuffle_by_mut` | $O(n)$ | - | - |
 | `Array.random_shuffle_by` | $O(n)$ | - | - |
 | `Array.random_choice_by` | $O(1)$ | - | - |
 | `Array.random_choices_by` | $O(k)$ | - | - |
 | `Array.random_sample_by` | $O(n)$ | - | - |
-| `Array.random_shuffle_in_place_with` | $O(n)$ | - | - |
+| `Array.random_shuffle_with_mut` | $O(n)$ | - | - |
 | `Array.random_shuffle_with` | $O(n)$ | - | - |
 | `Array.random_choice_with` | $O(1)$ | - | - |
 | `Array.random_choices_with` | $O(k)$ | - | - |
 | `Array.random_sample_with` | $O(n)$ | - | - |
-| `Array.random_shuffle_in_place` | $O(n)$ | - | - |
+| `Array.random_shuffle_mut` | $O(n)$ | - | - |
 | `Array.random_shuffle` | $O(n)$ | - | - |
 | `Array.random_choice` | $O(1)$ | - | - |
 | `Array.random_choices` | $O(k)$ | - | - |
@@ -1934,14 +1934,14 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.iter` | $O(1)$ | - | - |
 | `Vec.of_seq` | $O(n)$ | - | - |
 | `Vec.of_list` | $O(n)$ | - | - |
-| `Vec.set_capacity` | $O(k)$ | - | - |
-| `Vec.ensure_capacity` | $O(k)$ | - | - |
+| `Vec.set_cap` | $O(k)$ | - | - |
+| `Vec.grow` | $O(k)$ | - | - |
 | `Vec.reserve_mut` | $O(k)$ | 0.1.0 | - |
-| `Vec.ensure_capacity_mut` | $O(k)$ | 0.1.0 | `Vec.ensure_capacity` |
+| `Vec.grow_mut` | $O(k)$ | 0.1.0 | `Vec.grow` |
 | `Vec.pop_mut` | $O(1)$ | 0.1.0 | - |
 | `Vec.clear_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.truncate_mut` | $O(n)$ | 0.1.0 | - |
-| `Vec.trim_excess` | $O(n)$ | - | - |
+| `Vec.shrink` | $O(n)$ | - | - |
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
 | `Vec.extend_slice` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.add_range` |
@@ -1985,20 +1985,20 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.find_last_index_range` | $O(n)$ | - | - |
 | `Vec.existsr` | $O(n)$ | - | `Vec.exists` |
 | `Vec.exists` | $O(n)$ | - | `Vec.existsr` |
-| `Vec.true_for_allr` | $O(n)$ | - | `Vec.true_for_all` |
-| `Vec.true_for_all` | $O(n)$ | - | `Vec.true_for_allr` |
+| `Vec.allr` | $O(n)$ | - | `Vec.all` |
+| `Vec.all` | $O(n)$ | - | `Vec.allr` |
 | `Vec.findr` | $O(n)$ | - | `Vec.find` |
 | `Vec.find` | $O(n)$ | - | `Vec.findr` |
 | `Vec.find_lastr` | $O(n)$ | - | `Vec.find_last` |
 | `Vec.find_last` | $O(n)$ | - | `Vec.find_lastr` |
 | `Vec.find_all` | $O(n)$ | - | - |
-| `Vec.binary_searchr` | $O(\log n)$ | - | `Vec.binary_search` |
-| `Vec.binary_search` | $O(\log n)$ | - | `Vec.binary_searchr` |
-| `Vec.binary_search_withr` | $O(\log n)$ | - | `Vec.binary_search_with` |
-| `Vec.binary_search_with` | $O(\log n)$ | - | `Vec.binary_search_withr` |
-| `Vec.binary_search_range` | $O(\log n)$ | - | - |
-| `Vec.for_eachr` | $O(n)$ | - | `Vec.for_each` |
-| `Vec.for_each` | $O(n)$ | - | `Vec.for_eachr` |
+| `Vec.bsearchr` | $O(\log n)$ | - | `Vec.bsearch` |
+| `Vec.bsearch` | $O(\log n)$ | - | `Vec.bsearchr` |
+| `Vec.bsearch_withr` | $O(\log n)$ | - | `Vec.bsearch_with` |
+| `Vec.bsearch_with` | $O(\log n)$ | - | `Vec.bsearch_withr` |
+| `Vec.bsearch_range` | $O(\log n)$ | - | - |
+| `Vec.eachr` | $O(n)$ | - | `Vec.each` |
+| `Vec.each` | $O(n)$ | - | `Vec.eachr` |
 | `Vec.convert_allr` | $O(n)$ | - | `Vec.convert_all` |
 | `Vec.convert_all` | $O(n)$ | - | `Vec.convert_allr` |
 | `Vec.as_slice` | $O(1)$ | 0.1.0 | - |
@@ -2018,10 +2018,10 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | --- | --- |
 | `Map.empty` | $O(1)$ |
 | `Map.singleton` | $O(1)$ |
-| `Map.length` | $O(1)$ |
+| `Map.len` | $O(1)$ |
 | `Map.is_empty` | $O(1)$ |
 | `Map.chunk_count` | $O(1)$ |
-| `Map.contains_key` | $O(\log n)$ |
+| `Map.has` | $O(\log n)$ |
 | `Map.get` | $O(\log n)$ |
 | `Map.at` | $O(\log n)$ |
 | `Map.insert` | $O(n)$ |
@@ -2041,7 +2041,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | --- | --- |
 | `Set.empty` | $O(1)$ |
 | `Set.singleton` | $O(1)$ |
-| `Set.length` | $O(1)$ |
+| `Set.len` | $O(1)$ |
 | `Set.is_empty` | $O(1)$ |
 | `Set.chunk_count` | $O(1)$ |
 | `Set.contains` | $O(\log n)$ |
@@ -2062,16 +2062,16 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 関数 | 計算量 | 版 | 関連 |
 | --- | --- | --- | --- |
 | `HashMap.empty` | $O(1)$ | - | - |
-| `HashMap.length` | $O(1)$ | - | - |
+| `HashMap.len` | $O(1)$ | - | - |
 | `HashMap.is_empty` | $O(1)$ | - | - |
 | `HashMap.sip13` | $O(1)$ | - | - |
-| `HashMap.with_capacity` | $O(k)$ | - | - |
+| `HashMap.with_cap` | $O(k)$ | - | - |
 | `HashMap.with_seed` | $O(1)$ | - | - |
-| `HashMap.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashMap.with_cap_seed` | $O(k)$ | - | - |
 | `HashMap.try_randomized` | $O(1)$ | - | - |
 | `HashMap.randomized` | $O(1)$ | - | - |
-| `HashMap.contains_key_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key` |
-| `HashMap.contains_key` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.contains_key_ref` |
+| `HashMap.has_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.has` |
+| `HashMap.has` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.has_ref` |
 | `HashMap.get_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get` |
 | `HashMap.get` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.get_ref` |
 | `HashMap.at_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at` |
@@ -2081,7 +2081,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
 | `HashMap.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashMap.remove_ref` |
 | `HashMap.clear_mut` | $O(k)$ | 0.1.0 | - |
-| `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_capacity` |
+| `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_cap` |
 | `HashMap.get_or_insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
 | `HashMap.get_or_insert_with_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
 | `HashMap.get_or_insert_with_ref_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
@@ -2103,18 +2103,18 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 関数 | 計算量 | 版 | 関連 |
 | --- | --- | --- | --- |
 | `HashSet.empty` | $O(1)$ | - | - |
-| `HashSet.with_capacity` | $O(k)$ | - | - |
-| `HashSet.length` | $O(1)$ | - | - |
+| `HashSet.with_cap` | $O(k)$ | - | - |
+| `HashSet.len` | $O(1)$ | - | - |
 | `HashSet.is_empty` | $O(1)$ | - | - |
 | `HashSet.with_seed` | $O(1)$ | - | - |
-| `HashSet.with_capacity_and_seed` | $O(k)$ | - | - |
+| `HashSet.with_cap_seed` | $O(k)$ | - | - |
 | `HashSet.try_randomized` | $O(1)$ | - | - |
 | `HashSet.randomized` | $O(1)$ | - | - |
 | `HashSet.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashSet.insert` |
 | `HashSet.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
 | `HashSet.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashSet.remove_ref` |
 | `HashSet.clear_mut` | $O(k)$ | 0.1.0 | - |
-| `HashSet.reserve_mut` | $O(k)$ | 0.1.0 | `HashSet.with_capacity` |
+| `HashSet.reserve_mut` | $O(k)$ | 0.1.0 | `HashSet.with_cap` |
 | `HashSet.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove` |
 | `HashSet.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.remove_ref` |
 | `HashSet.contains_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains` |
@@ -2130,7 +2130,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 <!-- generated:complexity:List -->
 | 関数 | 計算量 | 関連 |
 | --- | --- | --- |
-| `List.length` | $O(1)$ | - |
+| `List.len` | $O(1)$ | - |
 | `List.is_empty` | $O(1)$ | - |
 | `List.copy` | $O(n)$ | - |
 | `List.empty` | $O(1)$ | - |
@@ -2240,10 +2240,10 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `List.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
 | `List.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
 | `List.sort` | $O(n \log n)$ | - |
-| `List.sort_descending` | $O(n \log n)$ | - |
+| `List.rsort` | $O(n \log n)$ | - |
 | `List.sort_with` | $O(n \log n)$ | - |
 | `List.sort_by` | $O(n \log n)$ | - |
-| `List.sort_by_descending` | $O(n \log n)$ | - |
+| `List.rsort_by` | $O(n \log n)$ | - |
 | `List.random_shuffle_by` | $O(n)$ | - |
 | `List.random_shuffle_with` | $O(n)$ | - |
 | `List.random_choice_by` | $O(n)$ | - |
@@ -2263,16 +2263,15 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 <!-- generated:complexity:String -->
 | 関数 | 計算量 |
 | --- | --- |
-| `String.length` | $O(1)$ |
+| `String.len` | $O(1)$ |
 | `String.find` | $O(n + m)$ |
 | `String.rfind` | $O(n + m)$ |
 | `String.contains` | $O(n + m)$ |
-| `String.starts_with` | $O(m)$ |
-| `String.ends_with` | $O(m)$ |
+| `String.has_pfx` | $O(m)$ |
+| `String.has_sfx` | $O(m)$ |
 | `String.slice` | $O(k)$ |
 | `String.sub` | $O(k)$ |
 | `String.decode_at` | $O(1)$ |
-| `String.char_count` | $O(1)$ |
 | `String.chars` | $O(n)$ |
 | `String.join` | $O(n + k)$ |
 | `String.concat` | $O(n + k)$ |
@@ -2280,8 +2279,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `String.trim_start` | $O(n)$ |
 | `String.trim_end` | $O(n)$ |
 | `String.trim` | $O(n)$ |
-| `String.to_ascii_lower` | $O(n)$ |
-| `String.to_ascii_upper` | $O(n)$ |
+| `String.lower` | $O(n)$ |
+| `String.upper` | $O(n)$ |
 | `String.repeat` | $O(k)$ |
 | `String.replace` | $O(n + m + k)$ |
 <!-- /generated:complexity:String -->

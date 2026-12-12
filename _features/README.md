@@ -446,7 +446,8 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA08 | [ホバーが、書いた式の型ではなく、暗黙の参照外しの後の型を表示する箇所が増えた](_completed/GA08-hover-shows-auto-dereferenced-type-instead-of-written-expression.md) | P3 | S | – | done（2026-12-11。検査器が被演算子と同じ Span で挿入する `Dereference` と `Rc.get`・`Arc.get` の呼び出しの項目の優先度を下げ、ホバーはその位置に書いた式の型を表示する。`.` の補完の受け手は変えない。現状 (3) は原因が別なので GA10 に分離） |
 | GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](_completed/GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | done（2026-12-12。案 (a) を採用: `Copy` ペイロードのビュー局所を値渡し経路（`owned = true`）へ戻し分岐レス `select` IR を復元。50/50 ランダム `-O3` で native 5.73×・wasm32 7.13× 高速化） |
 | GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](_completed/GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | done（2026-12-12。`src/semantic.rs` で宣言 Span と一致する省略 `$` 使用と同一 Span の合成 `UnionPayload` をホバー項目から除外し、左辺の記述式の型を表示） |
-| GA11 | [`tests/os.mjs` の WASI `timing` 検査が Linux CI で 50 ms 未満の早期起床により不安定に失敗する](GA11-os-wasi-timing-sleep-early-wakeup-flake.md) | P3 | S | – | todo |
+| GA11 | [`tests/os.mjs` の WASI `timing` 検査が Linux CI で 50 ms 未満の早期起床により不安定に失敗する](_completed/GA11-os-wasi-timing-sleep-early-wakeup-flake.md) | P3 | S | – | done（2026-12-13。`src/runtime/os-wasi.c` の `tsuzuri_os_sleep` で開始時の単調クロックを記録し残余ナノ秒で `poll_oneoff` を再試行するループを導入、`EINTR`・早期起床の決定論的回帰テストを `tests/os.mjs` に追加） |
+| GA12 | [Windows CI で `kg::concurrent_publish_stress_preserves_valid_graph` が並行読取中の `rename` 拒否（`os error 5`）で断続的に失敗する](GA12-kg-windows-concurrent-publish-rename-access-denied.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -597,9 +598,9 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | KS01 | [Linux kernel coding style 準拠の公式スタイル規約とシンプル命名原則の文書化](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md) | P1 | S | – | done（2026-12-12。`docs/language`・`guide/`・`AGENTS.md`・`README.md`・`GUIDE.md` に公式スタイル規約・命名 2 大原則・`UPPER_SNAKE_CASE` 定数例・標準インデントブロック例を整備） |
 | KS02 | [`std/` コードベースのスタイル正規化（4スペース統一・`private const` 大文字化・一体記法整理）](_completed/KS02-std-formatting-and-style-normalization.md) | P1 | M | (KS01) | done（2026-12-12。公開 API 不変（`api-diff` 0 件）のまま `std/` 81 ファイルを 4 スペース統一、95 件の `private const` を `UPPER_SNAKE_CASE` 化、トップレベル `def`+`fn` 2,958 箇所を一体記法へ統一） |
 | KS03 | [OS・パス・環境・時刻・文字モジュールの関数名シンプル化と重複排除](_completed/KS03-std-sys-and-char-simple-names.md) | P1 | M | KS02 | done（2026-12-12。汎用改名診断 `E1040`（`renamed_std_function`）＋ `tsuzuri fix` 1 ラウンド書き換え基盤を実装し、`Dir`/`File`/`Path`/`Env`/`Time`/`Char`/`Utf8Char` 7 モジュール 32 関数をシンプル化、`std` doc-test 1,884 件・conformance 283 件通過） |
-| KS04 | [`Maybe` / `Result`・文字列・バイト列・I/O バッファモジュールの関数名シンプル化と重複排除](KS04-std-core-text-and-bytes-simple-names.md) | P1 | L | KS03 | todo |
-| KS05 | [コレクション・数値・FFI モジュールの関数名シンプル化と重複排除](KS05-std-collections-numeric-and-ffi-simple-names.md) | P2 | L | KS04 | todo |
-| KS06 | [`IO` モジュールと無修飾組み込み関数の C 風シンプル化](KS06-io-and-unqualified-builtins-simple-names.md) | P2 | L | KS05 | todo |
+| KS04 | [`Maybe` / `Result`・文字列・バイト列・I/O バッファモジュールの関数名シンプル化と重複排除](_completed/KS04-std-core-text-and-bytes-simple-names.md) | P1 | L | KS03 | done（2026-12-13。`Maybe`/`Result`/`String`/`Utf8String`/`ZString`/`ZUtf8String`/`Bytes`/`SmallBytes`/`ByteWriter`/`BufIo`/`Json` 11 モジュール 112 旧関数名をシンプル化し `String.char_count` を `String.len` へ統合、8 組み込みと内部フック・`E1040`＋`tsuzuri fix` 1 ラウンド移行を同期） |
+| KS05 | [コレクション・数値・FFI モジュールの関数名シンプル化と重複排除](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md) | P2 | L | KS04 | done（2026-12-13。コレクション 16 モジュール・数値 5 モジュール・`ObjC` の計 22 モジュール 138 旧関数名を共通短語彙・重複排除名へ統一し、16 組み込み・`@soa`・`std/Tensor.tz`・`E1040`＋`tsuzuri fix` 1 ラウンド移行を同期） |
+| KS06 | [`IO` モジュールと無修飾組み込み関数の C 風シンプル化](_completed/KS06-io-and-unqualified-builtins-simple-names.md) | P2 | L | KS05 | done（2026-12-13。`IO` 公開 10 関数を `print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版へ、無修飾組み込み 4 関数を `strdup`/`str`/`int`/`flt` へ改名し、`tsuzuri_io.*` ホスト ABI 保全・`renamed_builtin`（`E1040`）＋KG golden・`vsc/`・全ガイド例の一括同期を完了） |
 
 ## 推奨フェーズ
 
@@ -1608,16 +1609,16 @@ C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの
 
 ## 追加チケット（2026-12-11。Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化：KS01〜KS06）
 
-Linux kernel coding style（v4.10 全20章）との照合調査および「標準ライブラリの関数名を `printf` のように極力シンプル・非説明的にし、`Dir.make` のようにモジュール名と意味が重複しない名称にする」設計決定（HEAD `434b917f`）に基づき、[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md) を起票した。共通の記録は [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) にあり、標準ライブラリ公開 API の改名は `docs/stability.md` の「既知の例外」として承認済みである。
+Linux kernel coding style（v4.10 全20章）との照合調査および「標準ライブラリの関数名を `printf` のように極力シンプル・非説明的にし、`Dir.make` のようにモジュール名と意味が重複しない名称にする」設計決定（HEAD `434b917f`）に基づき、[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)〜[KS06](_completed/KS06-io-and-unqualified-builtins-simple-names.md) を起票した。共通の記録は [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06) にあり、標準ライブラリ公開 API の改名は `docs/stability.md` の「既知の例外」として承認済みである。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
 | 文書 | [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md) | Ch.1 案1（4スペース・ネスト3段以内・`match`/`\|` 同列・1行1文）、Ch.2（80桁基準・文字列非分割）、Ch.3（`def ... = \x ->` 一本化）、Ch.12（`const` は `UPPER_SNAKE_CASE`・整数型名維持）、および命名2大原則を `docs/language.md`・`guide/`・`AGENTS.md`・`README.md` に明文化 | 実装完了（D-70） |
 | 整理 | [KS02](_completed/KS02-std-formatting-and-style-normalization.md) | 公開 API 不変のまま、`std/` のタブ 24 ファイル＋混在 1 ファイルを `tsuzuri fmt` で 4 スペース統一し、全 `private const` 78 個の `UPPER_SNAKE_CASE` 化と `def`+`fn` 分離記法の一体記法化を実施 | 実装完了（D-70） |
 | API | [KS03](_completed/KS03-std-sys-and-char-simple-names.md) | 汎用改名診断 `E1040`（`renamed_std_function`）＋ `tsuzuri fix` を整備し、内部フックなしの 7 モジュール（`Dir.make`/`rm`/`ls`, `File.stat`/`lstat`/`rm`, `Path.base`/`up`/`ext`, `Env.cwd`/`exe`/`os`, `Time.mono`/`unix`/`msleep`, `Char`/`Utf8Char` の `is_alpha` 等 32 関数）をシンプル化 | 実装完了（D-70） |
-| API | [KS04](KS04-std-core-text-and-bytes-simple-names.md) | `Maybe`/`Result`（`or`, `or_fn`, `is_err`, `err`, `map_err`）、`String`/`Utf8String`/`ZString`/`ZUtf8String`（`len`, `of_u16`, `str` 等）、`Bytes`/`SmallBytes`/`ByteWriter`/`BufIo`/`Json` から `_byte`・`_ascii`・`write_`・`_buf` 等の重複と説明語を除去 | 承認済み（D-70） |
-| API | [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md) | コレクション共通語彙（`len`, `cap`, `with_cap`, `grow`, `shrink`, `bsearch`, `rsort`, `all`, `each`, `has`, `*_mut`）への統一と、`PriorityQueue.push`/`pop`、`Fft.fwd`/`inv`、`MatrixView.of`、`TensorCodec`/`TensorIO`（`*_st`, `mmap_*`）、`ObjC`（`pool`, `call`, `load`）の重複解消 | 承認済み（D-70） |
-| API | [KS06](KS06-io-and-unqualified-builtins-simple-names.md) | `IO` の入出力 10 関数（`print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版）および無修飾組み込み 4 関数（`strdup`, `str`, `int`, `flt`、`renamed_builtin`）を C 風語彙へ統一（WASM/C ホスト ABI `tsuzuri_io.*` は維持） | 承認済み（D-70） |
+| API | [KS04](_completed/KS04-std-core-text-and-bytes-simple-names.md) | `Maybe`/`Result`（`or`, `or_fn`, `is_err`, `err`, `map_err`）、`String`/`Utf8String`/`ZString`/`ZUtf8String`（`len`, `of_u16`, `str` 等）、`Bytes`/`SmallBytes`/`ByteWriter`/`BufIo`/`Json` から `_byte`・`_ascii`・`write_`・`_buf` 等の重複と説明語を除去 | 実装完了（D-70） |
+| API | [KS05](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md) | コレクション共通語彙（`len`, `cap`, `with_cap`, `grow`, `shrink`, `bsearch`, `rsort`, `all`, `each`, `has`, `*_mut`）への統一と、`PriorityQueue.push`/`pop`、`Fft.fwd`/`inv`、`MatrixView.of`、`TensorCodec`/`TensorIO`（`*_st`, `mmap_*`）、`ObjC`（`pool`, `call`, `load`）の重複解消 | 実装完了（D-70） |
+| API | [KS06](_completed/KS06-io-and-unqualified-builtins-simple-names.md) | `IO` の入出力 10 関数（`print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版）および無修飾組み込み 4 関数（`strdup`, `str`, `int`, `flt`、`renamed_builtin`）を C 風語彙へ統一（WASM/C ホスト ABI `tsuzuri_io.*` は維持） | 実装完了（D-70） |
 
 ### 進め方
 
