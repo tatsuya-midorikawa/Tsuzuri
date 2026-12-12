@@ -24,7 +24,7 @@ private def checked :: own Result<'a, TensorCodec.Error> -> Result<'a, Error> = 
 // Writes the encoded bytes, or reports why there are none.
 private def store :: own string -> own Result<[ubyte], TensorCodec.Error> -> IO<Result<unit, Error>> = \path encoded ->
     match encoded with
-    | Result.Ok bytes -> IO.map written (File.write_bytes path bytes)
+    | Result.Ok bytes -> IO.map written (File.write_all path bytes)
     | Result.Error error -> IO.pure (Result.Error (Codec error))
 
 /// Writes a window as an `.npy` file, byte for byte what NumPy's `np.save` writes. The window is encoded
@@ -53,7 +53,7 @@ def save_npy :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'
 def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
-    | Result.Ok bytes -> checked (TensorCodec.decode_npy (ref bytes))) (File.read_bytes path)
+    | Result.Ok bytes -> checked (TensorCodec.decode_npy (ref bytes))) (File.read_all path)
 
 /// Writes a `TensorCodec.Raw` as an `.npy` file.
 ///
@@ -77,7 +77,7 @@ def save_npy_raw :: own string -> ref TensorCodec.Raw -> IO<Result<unit, Error>>
 def load_npy_raw :: own string -> IO<Result<TensorCodec.Raw, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
-    | Result.Ok bytes -> checked (TensorCodec.decode_npy_raw (ref bytes))) (File.read_bytes path)
+    | Result.Ok bytes -> checked (TensorCodec.decode_npy_raw (ref bytes))) (File.read_all path)
 
 /// Writes named tensors as an uncompressed `.npz` file (NumPy's `np.savez`).
 ///
@@ -115,7 +115,7 @@ def save_npz_compressed :: own string -> ref [(string * TensorCodec.Raw)] -> IO<
 def load_npz :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
-    | Result.Ok bytes -> checked (TensorCodec.decode_npz bytes)) (File.read_bytes path)
+    | Result.Ok bytes -> checked (TensorCodec.decode_npz bytes)) (File.read_all path)
 
 /// Writes named tensors as a Safetensors file without metadata.
 ///
@@ -153,7 +153,7 @@ def save_safetensors_with :: ref [(string * string)] -> own string -> ref [(stri
 def load_safetensors :: own string -> IO<Result<TensorCodec.Archive, Error>> = \path -> IO.map (\loaded ->
     match loaded with
     | Result.Error error -> Result.Error (Io error)
-    | Result.Ok bytes -> checked (TensorCodec.decode_safetensors bytes)) (File.read_bytes path)
+    | Result.Ok bytes -> checked (TensorCodec.decode_safetensors bytes)) (File.read_all path)
 
 /// Writes a window of rank 0, 1 or 2 as a table of text in UTF-8; see `TensorCodec.encode_csv`.
 ///
@@ -167,7 +167,7 @@ def load_safetensors :: own string -> IO<Result<TensorCodec.Archive, Error>> = \
 /// ```
 def save_csv :: Display<'a> => own TensorCodec.CsvOptions -> own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>> = \options path view ->
     match TensorCodec.encode_csv options view with
-    | Result.Ok text -> IO.map written (File.write_bytes path (Utf8String.to_bytes text))
+    | Result.Ok text -> IO.map written (File.write_all path (Utf8String.to_bytes text))
     | Result.Error error -> IO.pure (Result.Error (Codec error))
 
 /// Reads a table of text in UTF-8 as a tensor of rank 2 of the element type that the context asks for; see
@@ -186,7 +186,7 @@ def load_csv :: Parse<'a> => own TensorCodec.CsvOptions -> own string -> IO<Resu
     | Result.Ok bytes ->
         match Utf8String.from_bytes bytes with
         | Maybe.Some text -> checked (TensorCodec.decode_csv options (ref text))
-        | Maybe.None -> Result.Error (Codec (TensorCodec.CsvParseError (0, "the file is not UTF-8")))) (File.read_bytes path)
+        | Maybe.None -> Result.Error (Codec (TensorCodec.CsvParseError (0, "the file is not UTF-8")))) (File.read_all path)
 
 // A whole file mapped read-only. The value owns the mapping: dropping it releases the mapping, once.
 private record Mapping { address: i64, length: i64 }

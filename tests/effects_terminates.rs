@@ -66,7 +66,7 @@ fn terminates_rejects_self_tail_recursion_and_mutual_recursion() {
 fn terminates_rejects_blocking_builtins() {
     let (message, kind) = verdict(
         "",
-        "def f :: unit -> IO<Result<string, Os.Error>> = \\() -> File.read_text \"a.txt\"",
+        "def f :: unit -> IO<Result<string, Os.Error>> = \\() -> File.reads \"a.txt\"",
     )
     .unwrap_err();
     assert_eq!(kind, Some("effect_diverge_in_terminates"), "{message}");

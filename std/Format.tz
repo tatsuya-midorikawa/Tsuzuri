@@ -26,7 +26,7 @@ private def is_fill_unit :: ref string -> own i64 -> bool = \text index ->
 
 private def align_of :: ref string -> own i64 -> Align = \text index -> if is_at text index '<' then AlignLeft else (if is_at text index '^' then AlignCenter else AlignRight)
 
-private def digit_at :: ref string -> own i64 -> i64 = \text index -> if index < text.length && Char.is_ascii_digit (Char.of_u16 text[index]) then (text[index] as i64) - 48 else -1
+private def digit_at :: ref string -> own i64 -> i64 = \text index -> if index < text.length && Char.is_digit (Char.of_u16 text[index]) then (text[index] as i64) - 48 else -1
 
 private def kind_at :: ref string -> own i64 -> Kind = \text index ->
     if index >= text.length then KindPlain else

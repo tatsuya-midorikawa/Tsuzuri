@@ -367,7 +367,7 @@ fn names_the_removed_async_forms() {
         "call the work directly (in a tzroutine, I/O waits without stopping other tzroutines)";
     const ALL: &str =
         "spawn a tzroutine per job and wait with WaitGroup, or with ErrGroup for the first error";
-    const CLOCK: &str = "use Time.sleep, Time.monotonic_ns, or Routine.yield";
+    const CLOCK: &str = "use Time.sleep, Time.mono, or Routine.yield";
     const HOST: &str = "the host-driven executor was removed; call exports from host threads (native) or await the export's Promise (WebAssembly with --wasm-feature jspi)";
     for (source, message, help) in [
         (
@@ -1499,4 +1499,290 @@ fn a_union_named_like_the_replacement_module_makes_the_fix_say_std() {
         );
         analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
     }
+}
+
+/// KS03: all 32 renamed std functions across 7 modules (`Dir`, `File`, `Path`, `Env`, `Time`,
+/// `Char`, `Utf8Char`), with sample call arguments that type-check against the new name.
+const RENAMED_KS03: [(&str, &str, &str, &str); 32] = [
+    ("Dir", "create", "make", "\"d\""),
+    ("Dir", "remove", "rm", "\"d\""),
+    ("Dir", "list", "ls", "\".\""),
+    ("File", "metadata", "stat", "\"f\""),
+    ("File", "link_metadata", "lstat", "\"f\""),
+    ("File", "remove", "rm", "\"f\""),
+    ("File", "read_bytes", "read_all", "\"f\""),
+    ("File", "read_text", "reads", "\"f\""),
+    ("File", "write_bytes", "write_all", "\"f\" [1ubyte]"),
+    ("File", "write_text", "writes", "\"f\" \"x\""),
+    ("File", "append_text", "append", "\"f\" \"x\""),
+    ("Path", "file_name", "base", "\"a/b.txt\""),
+    ("Path", "parent", "up", "\"a/b.txt\""),
+    ("Path", "extension", "ext", "\"a/b.txt\""),
+    ("Env", "current_dir", "cwd", "()"),
+    ("Env", "executable_path", "exe", "()"),
+    ("Env", "os_version", "os", "()"),
+    ("Time", "monotonic_ns", "mono", "()"),
+    ("Time", "unix_ns", "unix", "()"),
+    ("Time", "sleep_ms", "msleep", "1"),
+    ("Char", "is_ascii_alphabetic", "is_alpha", "'a'"),
+    ("Char", "is_ascii_digit", "is_digit", "'5'"),
+    ("Char", "is_ascii_lower", "is_lower", "'a'"),
+    ("Char", "is_ascii_upper", "is_upper", "'A'"),
+    ("Char", "to_ascii_lower", "lower", "'A'"),
+    ("Char", "to_ascii_upper", "upper", "'a'"),
+    ("Utf8Char", "is_ascii_alphabetic", "is_alpha", "u8'a'"),
+    ("Utf8Char", "is_ascii_digit", "is_digit", "u8'5'"),
+    ("Utf8Char", "is_ascii_lower", "is_lower", "u8'a'"),
+    ("Utf8Char", "is_ascii_upper", "is_upper", "u8'A'"),
+    ("Utf8Char", "to_ascii_lower", "lower", "u8'A'"),
+    ("Utf8Char", "to_ascii_upper", "upper", "u8'a'"),
+];
+
+#[test]
+fn ks03_all_32_old_std_names_report_e1040_and_fix_cleanly() {
+    for (module, old, new, args) in RENAMED_KS03 {
+        let source = format!("let _v = {module}.{old} {args}\n0\n");
+        let error = analyze(&source).expect_err(&source);
+        assert_eq!(error.code, "E1040", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("renamed_std_function"), "{source}");
+        assert_eq!(
+            error.message,
+            format!("'{module}.{old}' is now '{module}.{new}'"),
+            "{source}"
+        );
+        let written = format!("{module}.{old}");
+        let start = source.find(&written).unwrap();
+        assert_eq!(
+            (error.span.start, error.span.end),
+            (start, start + written.len()),
+            "{source}"
+        );
+        assert_eq!(error.fixes.len(), 1, "{source}");
+        let fix = &error.fixes[0];
+        assert_eq!(fix.applicability.as_str(), "certain", "{source}");
+        assert_eq!(fix.title, format!("write '{module}.{new}'"), "{source}");
+        assert_eq!(fix.edits.len(), 1, "{source}");
+        let edit = &fix.edits[0];
+        assert_eq!(edit.text, new, "{source}");
+        assert_eq!(
+            (edit.span.start, edit.span.end),
+            (start + module.len() + 1, start + written.len()),
+            "{source}"
+        );
+        let fixed = format!(
+            "{}{}{}",
+            &source[..edit.span.start],
+            edit.text,
+            &source[edit.span.end..]
+        );
+        analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
+    }
+}
+
+#[test]
+fn ks03_std_prefix_spaces_pipes_and_type_apply_report_e1040() {
+    for (source, written, message, title, expected) in [
+        (
+            "let _v = std::Dir.create \"d\"\n0\n",
+            "std::Dir.create",
+            "'std::Dir.create' is now 'std::Dir.make'",
+            "write 'std::Dir.make'",
+            "let _v = std::Dir.make \"d\"\n0\n",
+        ),
+        (
+            "let _v = Path . file_name \"a/b.txt\"\n0\n",
+            "Path . file_name",
+            "'Path.file_name' is now 'Path.base'",
+            "write 'Path.base'",
+            "let _v = Path . base \"a/b.txt\"\n0\n",
+        ),
+        (
+            "let _v = \"a/b.txt\" |> Path.extension\n0\n",
+            "Path.extension",
+            "'Path.extension' is now 'Path.ext'",
+            "write 'Path.ext'",
+            "let _v = \"a/b.txt\" |> Path.ext\n0\n",
+        ),
+        (
+            "let _v = 'A' |> std::Char.to_ascii_lower\n0\n",
+            "std::Char.to_ascii_lower",
+            "'std::Char.to_ascii_lower' is now 'std::Char.lower'",
+            "write 'std::Char.lower'",
+            "let _v = 'A' |> std::Char.lower\n0\n",
+        ),
+        (
+            "let _v = (Env.current_dir) ()\n0\n",
+            "Env.current_dir",
+            "'Env.current_dir' is now 'Env.cwd'",
+            "write 'Env.cwd'",
+            "let _v = (Env.cwd) ()\n0\n",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, "E1040", "{source}\n{}", error.message);
+        assert_eq!(error.kind, Some("renamed_std_function"), "{source}");
+        assert_eq!(error.message, message, "{source}");
+        let start = source.find(written).unwrap();
+        assert_eq!(
+            (error.span.start, error.span.end),
+            (start, start + written.len()),
+            "{source}"
+        );
+        let fix = &error.fixes[0];
+        assert_eq!(fix.title, title, "{source}");
+        let edit = &fix.edits[0];
+        let fixed = format!(
+            "{}{}{}",
+            &source[..edit.span.start],
+            edit.text,
+            &source[edit.span.end..]
+        );
+        assert_eq!(fixed, expected, "{source}");
+        analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
+    }
+    // `TypeApply` (`Module.old::<...>`) also reports `E1040` rather than `E1002`.
+    let ta = "let _f = Dir.create::<i64>\n0\n";
+    let error = analyze(ta).expect_err(ta);
+    assert_eq!(error.code, "E1040", "{ta}\n{}", error.message);
+    assert_eq!(error.kind, Some("renamed_std_function"), "{ta}");
+}
+
+#[test]
+fn ks03_tsuzuri_fix_migrates_all_32_names_in_one_round() {
+    let directory =
+        std::env::temp_dir().join(format!("tsuzuri-ks03-fix-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut old_lines = String::from("def main :: unit -> i32 = \\() ->\n");
+    let mut new_lines = String::from("def main :: unit -> i32 = \\() ->\n");
+    for (idx, (module, old, new, args)) in RENAMED_KS03.iter().enumerate() {
+        let (old_expr, new_expr) = match idx % 4 {
+            0 => (
+                format!("std::{module}.{old} {args}"),
+                format!("std::{module}.{new} {args}"),
+            ),
+            1 => (
+                format!("{module} . {old} {args}"),
+                format!("{module} . {new} {args}"),
+            ),
+            2 if !args.contains(' ') && *args != "()" => (
+                format!("{args} |> {module}.{old}"),
+                format!("{args} |> {module}.{new}"),
+            ),
+            _ => (
+                format!("{module}.{old} {args}"),
+                format!("{module}.{new} {args}"),
+            ),
+        };
+        old_lines.push_str(&format!("    let _v{idx} = {old_expr}\n"));
+        new_lines.push_str(&format!("    let _v{idx} = {new_expr}\n"));
+    }
+    old_lines.push_str("    0\n");
+    new_lines.push_str("    0\n");
+    std::fs::write(directory.join("Main.tz"), &old_lines).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["fix", directory.to_str().unwrap(), "--json"])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let fixes: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["event"] == "fix")
+        .collect();
+    assert_eq!(fixes.len(), 32, "{stdout}");
+    for fix in fixes {
+        assert_eq!(fix["status"], "applied", "{stdout}");
+        assert_eq!(fix["round"], 1, "{stdout}");
+        assert_eq!(fix["code"], "E1040", "{stdout}");
+        assert_eq!(fix["kind"], "renamed_std_function", "{stdout}");
+    }
+    let summary = events.last().expect("summary");
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["stop"], "fixed_point", "{stdout}");
+    assert_eq!(summary["applied"], 32, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("Main.tz")).unwrap(),
+        new_lines
+    );
+    let check = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["check", directory.to_str().unwrap()])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn ks03_user_defined_same_name_modules_keep_e1002_and_time_sleep_stays_distinct() {
+    // S1: a user-defined module in its own namespace (`Tools/Dir.tz`, `Tools/Time.tz`) must keep
+    // `E1002` (`unknown_module_member`), while `std::Dir` still emits `E1040`.
+    let user_dir = (
+        "Tools/Dir.tz",
+        "namespace Tools\n\ndef custom :: unit -> i64 = \\() -> 1\n",
+    );
+    let user_time = (
+        "Tools/Time.tz",
+        "namespace Tools\n\ndef custom :: unit -> i64 = \\() -> 2\n",
+    );
+    for (call, own) in [
+        ("Dir.create \"d\"", user_dir),
+        ("Tools::Dir.list \".\"", user_dir),
+        ("Time.monotonic_ns ()", user_time),
+        ("Tools::Time.sleep_ms 1", user_time),
+    ] {
+        let main = format!("namespace Tools\n\nlet _x = {call}\n0\n");
+        let error = analyze_modules(&[("Main.tz", &main), own]).unwrap_err();
+        assert_eq!(error.code, "E1002", "{main}\n{}", error.message);
+        assert_eq!(error.kind, Some("unknown_module_member"), "{main}");
+        assert!(error.fixes.is_empty(), "{main}");
+    }
+    let std_main = "namespace Tools\n\nlet _x = std::Dir.create \"d\"\n0\n";
+    let error = analyze_modules(&[("Main.tz", std_main), user_dir]).unwrap_err();
+    assert_eq!(error.code, "E1040", "{}", error.message);
+    assert_eq!(error.kind, Some("renamed_std_function"));
+    assert_eq!(error.fixes[0].edits[0].text, "make");
+
+    // S2: builtin `Time.sleep :: i64 -> unit` stays distinct from `Time.msleep :: i64 -> IO<Result<unit, Os.Error>>`.
+    let distinct = "\
+def main :: unit -> i32 = \\() ->
+    let _u: unit = Time.sleep 1000
+    let _io: IO<Result<unit, Os.Error>> = Time.msleep 1
+    0
+";
+    analyze(distinct).unwrap_or_else(|e| panic!("{distinct}\n{}: {}", e.code, e.message));
+}
+
+#[test]
+fn ks03_char_and_utf8char_new_names_evaluate_in_const_and_pure() {
+    let source = "\
+const C_ALPHA: bool = Utf8Char.is_alpha u8'g'
+const C_DIGIT: bool = Utf8Char.is_digit u8'7'
+const C_LOWER: bool = Utf8Char.is_lower u8'a'
+const C_UPPER: bool = Utf8Char.is_upper u8'Z'
+const C_TO_LOWER: utf8char = Utf8Char.lower u8'Q'
+const C_TO_UPPER: utf8char = Utf8Char.upper u8'q'
+
+pure def check_char :: own char -> bool = \\c ->
+    Char.is_alpha c || Char.is_digit c || Char.is_lower (Char.lower c) || Char.is_upper (Char.upper c)
+
+def main :: unit -> i32 = \\() ->
+    if C_ALPHA && C_DIGIT && C_LOWER && C_UPPER && C_TO_LOWER == u8'q' && C_TO_UPPER == u8'Q' && check_char 'A' then 0 else 1
+";
+    analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
 }

@@ -59,16 +59,16 @@ const nativeSource = (count, kernel, [cpuRounds, gpuRounds]) => `${prelude(count
 def main :: unit -> i32 = \\() ->
     let reference = Result.get (Gpu.request Gpu.CpuReference)
     let values = Gpu.to_array (Gpu.init_relaxed (ref reference) ${count} sample)
-    let! cpu_start = Time.monotonic_ns ()
+    let! cpu_start = Time.mono ()
     let cpu_total = rounds (ref reference) (ref values) ${cpuRounds}
-    let! cpu_end = Time.monotonic_ns ()
-    let! open_start = Time.monotonic_ns ()
+    let! cpu_end = Time.mono ()
+    let! open_start = Time.mono ()
     let device = Result.get (Gpu.request Gpu.WebGpu)
-    let! open_end = Time.monotonic_ns ()
+    let! open_end = Time.mono ()
     let first_total = rounds (ref device) (ref values) 1
-    let! first_end = Time.monotonic_ns ()
+    let! first_end = Time.mono ()
     let gpu_total = rounds (ref device) (ref values) ${gpuRounds}
-    let! gpu_end = Time.monotonic_ns ()
+    let! gpu_end = Time.mono ()
     let cpu_check = rounds (ref reference) (ref values) 3
     let gpu_check = rounds (ref device) (ref values) 3
     do! IO.writeln (Result.get cpu_end - Result.get cpu_start)

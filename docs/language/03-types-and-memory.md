@@ -491,8 +491,8 @@ def swap_text {r s} :: ref mut {r} Note {s} -> ref {s} string -> ref {s} string
 | `Utf8Char.to_u32` | `utf8char -> i32u` |
 | `Utf8Char.of_u32` | `i32u -> Maybe<utf8char>`。不正なスカラー値の場合は `None` を返却 |
 | `Utf8Char.of_u32_unchecked` | `i32u -> utf8char`。不正なスカラー値が渡された場合は安全にトラップ |
-| 両モジュールの `is_ascii_digit`／`is_ascii_alphabetic`／`is_ascii_lower`／`is_ascii_upper` | 対応する文字型を受け取り、ASCII 判定結果の `bool` を返却 |
-| 両モジュールの `to_ascii_lower`／`to_ascii_upper` | 大小文字変換を行った同一の文字型を返却（非 ASCII 文字は無変換で維持） |
+| 両モジュールの `is_digit`／`is_alpha`／`is_lower`／`is_upper` | 対応する文字型を受け取り、ASCII 判定結果の `bool` を返却 |
+| 両モジュールの `lower`／`upper` | 大小文字変換を行った同一の文字型を返却（非 ASCII 文字は無変換で維持） |
 
 `Display` 型クラスによる文字列化の結果は、両型ともに UTF-16 の `string` となります。`char` は常に 1 コード単位、`utf8char` のうち補助平面の文字は 2 コード単位のサロゲートペアへと変換されます。
 `Parse` による復元処理は、`char` であれば厳密に 1 コード単位、`utf8char` であれば厳密に 1 スカラー値で構成された `string` に対してのみ成功します。

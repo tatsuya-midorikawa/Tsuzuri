@@ -118,7 +118,7 @@ pure def deferred :: i64 -> IO<i64> = \n -> IO.map (\value -> { Debug.print (ref
 export def t_pure_deferred :: i64 -> i64 = \n -> { let action = deferred n; n + n + 1 }
 
 export def t_pure_std_weaken :: i64 -> i64 = \n ->
-    let lower: char -> char = Char.to_ascii_lower
+    let lower: char -> char = Char.lower
     if lower 'A' == 'a' then n + n + 1 else 0
 
 export def t_qualified_factory :: i64 -> i64 = \n ->

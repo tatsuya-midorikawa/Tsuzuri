@@ -75,12 +75,12 @@ fn character_types_compare_without_numeric_coercion() {
 #[test]
 fn character_modules_use_explicit_typed_conversions() {
     for source in [
-        "Char.to_u16 (Char.to_ascii_upper 'a')",
+        "Char.to_u16 (Char.upper 'a')",
         "Char.of_u16 55296i16u == '\\uD800'",
-        "Utf8Char.to_u32 (Utf8Char.to_ascii_lower u8'A')",
+        "Utf8Char.to_u32 (Utf8Char.lower u8'A')",
         "Maybe.get (Utf8Char.of_u32 128512i32u) == u8'\\u{1F600}'",
         "Utf8Char.of_u32_unchecked 65i32u == u8'A'",
-        "Char.is_ascii_digit '5' && Utf8Char.is_ascii_alphabetic u8'z'",
+        "Char.is_digit '5' && Utf8Char.is_alpha u8'z'",
     ] {
         let module = analyze(source).unwrap();
         for wasm in [false, true] {

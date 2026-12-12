@@ -112,7 +112,7 @@ fn float_signs =
 export def flags_letters :: own i64 -> i64
 fn flags_letters index =
     let letter = Letters[index % 2]
-    (if Flags[index] then 1 else 0) + (if letter == 'a' then 10 else 0) + (if Char.is_ascii_lower Letters[index % 2] then 100 else 0)
+    (if Flags[index] then 1 else 0) + (if letter == 'a' then 10 else 0) + (if Char.is_lower Letters[index % 2] then 100 else 0)
 
 export def empty_single :: i64
 fn empty_single = Empty.length * 1000 + Single.length * 100 + Single[0]

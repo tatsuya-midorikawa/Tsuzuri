@@ -23,22 +23,22 @@ private def write_text_with :: own i32 -> ref string -> ref string -> Result<uni
 /// Reads a whole file. The path is the system's, so a relative one starts at the working directory.
 ///
 /// ```tsuzuri
-/// let! loaded = File.read_bytes "photo.png"
+/// let! loaded = File.read_all "photo.png"
 /// match loaded with
 /// | Result.Ok bytes -> IO.writeln (to_string bytes.length + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_bytes :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\() -> read_with (ref path)) (IO.pure ())
+def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\() -> read_with (ref path)) (IO.pure ())
 
 /// Reads a whole file as UTF-8. A byte order mark is kept; invalid UTF-8 is `InvalidEncoding`.
 ///
 /// ```tsuzuri
-/// let! loaded = File.read_text "notes.txt"
+/// let! loaded = File.reads "notes.txt"
 /// match loaded with
 /// | Result.Ok text -> IO.write text
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def read_text :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() ->
+def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() ->
     match read_with (ref path) with
     | Result.Error error -> Result.Error error
     | Result.Ok bytes -> Os.decode bytes) (IO.pure ())
@@ -46,42 +46,42 @@ def read_text :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\
 /// Creates or truncates a file and writes the bytes. A failure part way leaves a partial file.
 ///
 /// ```tsuzuri
-/// let! written = File.write_bytes "data.bin" [1ubyte, 2ubyte, 3ubyte]
+/// let! written = File.write_all "data.bin" [1ubyte, 2ubyte, 3ubyte]
 /// match written with
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_bytes :: own string -> own [ubyte] -> IO<Result<unit, Os.Error>> = \path data -> IO.map (\() -> write_with 0i32 (ref path) (ref data)) (IO.pure ())
+def write_all :: own string -> own [ubyte] -> IO<Result<unit, Os.Error>> = \path data -> IO.map (\() -> write_with 0i32 (ref path) (ref data)) (IO.pure ())
 
 /// Creates or truncates a file and writes the text as UTF-8.
 ///
 /// ```tsuzuri
-/// let! written = File.write_text "notes.txt" "first line\n"
+/// let! written = File.writes "notes.txt" "first line\n"
 /// match written with
 /// | Result.Ok _ -> IO.writeln "saved"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def write_text :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 0i32 (ref path) (ref text)) (IO.pure ())
+def writes :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 0i32 (ref path) (ref text)) (IO.pure ())
 
 /// Appends the text as UTF-8, creating the file when it is missing.
 ///
 /// ```tsuzuri
-/// let! appended = File.append_text "app.log" "started\n"
+/// let! appended = File.append "app.log" "started\n"
 /// match appended with
 /// | Result.Ok _ -> IO.writeln "logged"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def append_text :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 1i32 (ref path) (ref text)) (IO.pure ())
+def append :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 1i32 (ref path) (ref text)) (IO.pure ())
 
 /// Removes a file or a symbolic link, not what a link points to.
 ///
 /// ```tsuzuri
-/// let! removed = File.remove "old.log"
+/// let! removed = File.rm "old.log"
 /// match removed with
 /// | Result.Ok _ -> IO.writeln "removed"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def remove :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() ->
+def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() ->
     let nothing: [ubyte] = []
     write_with 4i32 (ref path) (ref nothing)) (IO.pure ())
 
@@ -269,7 +269,7 @@ def with_open :: Capture<'a> => own string -> own Mode -> own (Handle -> IO<'a>)
                     | Result.Ok _ -> Result.Ok value
                     | Result.Error error -> Result.Error error)))
 
-/// What a path is. `Symlink` only comes from `link_metadata`; `Other` is a device, a socket, a pipe, and the like.
+/// What a path is. `Symlink` only comes from `lstat`; `Other` is a device, a socket, a pipe, and the like.
 union EntryKind = Regular | Directory | Symlink | Other
 
 /// What the system knows about a path: its kind, its size in bytes, and when it was last modified, in
@@ -294,19 +294,19 @@ private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error>
 /// Describes a path, following a symbolic link to what it points at.
 ///
 /// ```tsuzuri
-/// let! described = File.metadata "notes.txt"
+/// let! described = File.stat "notes.txt"
 /// match described with
 /// | Result.Ok info -> IO.writeln (to_string info.size + " bytes")
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def metadata :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 4i32 (ref path)) (IO.pure ())
+def stat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 4i32 (ref path)) (IO.pure ())
 
 /// Describes a path itself: a symbolic link is described, not followed.
 ///
 /// ```tsuzuri
-/// let! described = File.link_metadata "current"
+/// let! described = File.lstat "current"
 /// IO.writeln (match described with
 ///     | Result.Ok info -> (match info.kind with | File.Symlink -> "a symbolic link" | _ -> "not a link")
 ///     | Result.Error error -> Os.message error)
 /// ```
-def link_metadata :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 5i32 (ref path)) (IO.pure ())
+def lstat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 5i32 (ref path)) (IO.pure ())

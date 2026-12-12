@@ -658,10 +658,10 @@ bump ()
     }
   }
 
-  // TZ05 / W11: Time.sleep_ms in a tzroutine waits without its thread (the hook of os.c): a watcher
+  // TZ05 / W11: Time.msleep in a tzroutine waits without its thread (the hook of os.c): a watcher
   // sees the sleeper asleep, which needs the thread while it sleeps (with one P too). The sleeper
   // starts when the watcher runs, and the watcher yields until it has woken. Time.after's value is
-  // on Time.monotonic_ns's clock, and not early.
+  // on Time.mono's clock, and not early.
   {
     const sleeping = project(`def run :: unit -> string
 fn run _ =
@@ -673,7 +673,7 @@ fn run _ =
     tzroutine {
         let _go = Channel.recv start
         Atomic.store (Arc.get (ref sleeper_state)) 1
-        let! _slept = Time.sleep_ms 100
+        let! _slept = Time.msleep 100
         Atomic.store (Arc.get (ref sleeper_state)) 2
     }
     let watcher_state = Arc.share (ref state)
@@ -697,12 +697,12 @@ run ()
 `);
     const valued = project(`def run :: unit -> string
 fn run _ =
-    let! before = Time.monotonic_ns ()
+    let! before = Time.mono ()
     let deadline = Time.after (10 * Time.millisecond())
     let sent = match Channel.recv deadline with
         | Maybe.Some time -> time
         | Maybe.None -> 0
-    let! after = Time.monotonic_ns ()
+    let! after = Time.mono ()
     match (before, after) with
     | (Result.Ok first, Result.Ok last) -> if first + 10 * Time.millisecond() <= sent && sent <= last then "in order" else $"{first} {sent} {last}"
     | _ -> "no clock"
@@ -712,7 +712,7 @@ run ()
     for (const optimization of ["-O0", "-O3"]) {
       for (const procs of ["1", "4"]) {
         const run = cli(["run", sleeping, optimization], true, { TSUZURI_MAXPROCS: procs });
-        assert.equal(lines(run.stdout), "worker ran\n", `Time.sleep_ms ${optimization} P${procs}`);
+        assert.equal(lines(run.stdout), "worker ran\n", `Time.msleep ${optimization} P${procs}`);
         runs++;
       }
       const run = cli(["run", valued, optimization]);
@@ -722,7 +722,7 @@ run ()
   }
 
   // A timer is the scheduler's: WebAssembly waits for JSPI (TZ09), and --trap-mode return refuses it
-  // as it refuses a tzroutine. Time.sleep alone is Time.sleep_ms's wait there, an OS API.
+  // as it refuses a tzroutine. Time.sleep alone is Time.msleep's wait there, an OS API.
   const timed = project("export def f :: i64 -> i64\nfn f n =\n    let _deadline = Time.after Time.second()\n    n\n");
   const timedWasm = cli(["build", timed, "--target", "wasm32", "-o", join(temporary, "timed.wasm"), "--json"], false);
   assert.match(timedWasm.stderr, /"code":"E2000"/);

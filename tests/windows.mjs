@@ -1528,7 +1528,7 @@ if (isMain) {
   }
   const osObjDir = join(directory, "os-obj");
   mkdirSync(osObjDir);
-  writeFileSync(join(osObjDir, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! _ = File.read_text "missing.txt"\n    0\n');
+  writeFileSync(join(osObjDir, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! _ = File.reads "missing.txt"\n    0\n');
   const osObjRejected = cli(["build", osObjDir, "--emit", "object", "--no-cache", "-o", join(directory, "os-obj.obj"), "--json"], false);
   assert.equal(diagnostic(osObjRejected).code, "E2002");
   assert.match(diagnostic(osObjRejected).message, /operating-system runtime/);

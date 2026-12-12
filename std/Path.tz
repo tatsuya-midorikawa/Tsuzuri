@@ -27,11 +27,11 @@ private def name_start :: ref string -> own i64 -> i64 = \path end ->
 /// "a" and "/" and "" have none.
 ///
 /// ```tsuzuri run=/usr%20none
-/// let up = Path.parent "/usr/bin/" |> Maybe.default_value "none"
-/// let top = Path.parent "a" |> Maybe.default_value "none"
+/// let up = Path.up "/usr/bin/" |> Maybe.default_value "none"
+/// let top = Path.up "a" |> Maybe.default_value "none"
 /// $"{up} {top}"
 /// ```
-def parent :: ref string -> Maybe<string> = \path ->
+def up :: ref string -> Maybe<string> = \path ->
     let end = name_end path
     if end == 1 && path[0] == 47i16u then Maybe.None
     else
@@ -45,11 +45,11 @@ def parent :: ref string -> Maybe<string> = \path ->
 /// The last name of a path, or `None` for "", "/", ".", and "..".
 ///
 /// ```tsuzuri run=report.txt%20none
-/// let name = Path.file_name "docs/report.txt" |> Maybe.default_value "none"
-/// let dots = Path.file_name "docs/.." |> Maybe.default_value "none"
+/// let name = Path.base "docs/report.txt" |> Maybe.default_value "none"
+/// let dots = Path.base "docs/.." |> Maybe.default_value "none"
 /// $"{name} {dots}"
 /// ```
-def file_name :: ref string -> Maybe<string> = \path ->
+def base :: ref string -> Maybe<string> = \path ->
     let end = name_end path
     let start = name_start path end + 1
     if end == 0 || (end == 1 && path[0] == 47i16u) then Maybe.None
@@ -60,12 +60,12 @@ def file_name :: ref string -> Maybe<string> = \path ->
 /// What follows the last "." of the last name; a name that starts with its only "." has none.
 ///
 /// ```tsuzuri run=gz%20none
-/// let last = Path.extension "backup.tar.gz" |> Maybe.default_value "none"
-/// let hidden = Path.extension ".bashrc" |> Maybe.default_value "none"
+/// let last = Path.ext "backup.tar.gz" |> Maybe.default_value "none"
+/// let hidden = Path.ext ".bashrc" |> Maybe.default_value "none"
 /// $"{last} {hidden}"
 /// ```
-def extension :: ref string -> Maybe<string> = \path ->
-    match file_name path with
+def ext :: ref string -> Maybe<string> = \path ->
+    match base path with
     | Maybe.None -> Maybe.None
     | Maybe.Some name ->
         let mut dot = name.length - 1

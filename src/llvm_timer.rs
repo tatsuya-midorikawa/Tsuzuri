@@ -112,7 +112,7 @@ impl FunctionEmitter<'_, '_> {
     /// `Time.sleep`: the scheduler's timer, which parks a tzroutine without its thread (a sleep
     /// in a critical section traps, as a yield does). A WebAssembly program that spawns has the
     /// timers of the tzroutine runtime of JSPI (TZ09); any other has no timer: it waits as
-    /// `Time.sleep_ms` does, for the milliseconds rounded up.
+    /// `Time.msleep` does, for the milliseconds rounded up.
     fn time_sleep(&mut self) {
         if self.globals.wasm && !self.globals.spawns {
             let quotient = self.value("sdiv i64 %arg0, 1000000");
