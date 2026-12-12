@@ -9,7 +9,7 @@ entry:
   ret i32 %address
 }
 
-define internal ptr @tz.alloc(i64 %size) {
+define internal noalias ptr @tz.alloc(i64 %size) {
 entry:
   call void @tsuzuri_threads_heap_lock()
   %result = call ptr @tz.heap.alloc.unlocked(i64 %size)

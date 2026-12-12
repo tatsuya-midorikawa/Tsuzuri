@@ -2,7 +2,7 @@ declare ptr @malloc(i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
 
-define internal ptr @tz.alloc(i64 %size) nounwind {
+define internal noalias ptr @tz.alloc(i64 %size) nounwind {
 entry:
   %pointer = call ptr @malloc(i64 %size)
   %failed = icmp eq ptr %pointer, null

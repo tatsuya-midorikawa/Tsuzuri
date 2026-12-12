@@ -6,10 +6,10 @@
 | 分類 | 実行速度・省メモリ（アロケータ別名解析属性の統一・短命文字列連結除去・高階配列畳み込みの間接呼び出し削減） |
 | 優先度 | P2 |
 | 規模 | M |
-| 依存 | [PR01](_completed/PR01-ownership-facts.md), [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR34](_completed/PR34-sort-with-comparator-call-allocations.md), [PM06](_completed/PM06-allocation-elimination.md) |
+| 依存 | [PR01](PR01-ownership-facts.md), [PR27](PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR34](PR34-sort-with-comparator-call-allocations.md), [PM06](PM06-allocation-elimination.md) |
 | 後続 | – |
-| 関連 | [PM03](_completed/PM03-compact-strings.md), [PM11](_completed/PM11-small-allocator-inline-fast-path.md) |
-| 状態 | todo |
+| 関連 | [PM03](PM03-compact-strings.md), [PM11](PM11-small-allocator-inline-fast-path.md) |
+| 状態 | done（2026-12-13。全ヒープ断片の `@tz.alloc` 戻り値へ `noalias` を付与（`@tz.realloc` は除外）、`src/constants.rs` で文字列リテラル連結の定数畳み込みと `src/llvm_frame.rs` で WASM ヒープ上限ガードを維持した連鎖 `(s1 + s2).length` 確保除去を実装、`src/llvm/emitter_expr.rs` で `Array.fold` / `fold_owned` / `foldr` / `fold_back` / `foldr_back` の既知 2 引数クロージャ直接・パイプライン呼び出しをインライン直接ループ展開。`computations/std_option_owned` は起票時 `0.019009 ms`（PM16 後変更前 `0.001588 ms`）→ `0.001576 ms`（Rust `0.001864 ms` を上回る、確保回数 `0`）、交互実行の `apps/closure_pipeline` は `2.9094 ms` → `2.8909 ms`（起票時 `2.9529 ms`）、`apps/record_sort` は `3.1908 ms` → `3.1653 ms`） |
 | 起票 | 2026-12-11（`v2026.12.10` `computations/std_option_owned`・`apps/closure_pipeline` の生成 IR 監査に基づく起票、HEAD `a285eb64`） |
 | 承認 | 不要（外部仕様・トラップ条件・評価順序を一切変えないコンパイラ内部最適化） |
 | 改善する劣位 | ① `computations/std_option_owned` が 0.0190 ms と Rust（0.0019 ms）比で 10 倍遅い。`"hello" + " world"` のような文字列リテラル同士の `+` が実行時ヒープ連結のまま残っており、さらに `(text + "!").length` のように長さのみを取得して即破棄する連結もヒープ確保を行っている。② `src/runtime/heap-small-native.ll` には `noalias` がある一方、既定の `src/runtime/heap-native.ll`・`heap-wasm.ll`・`heap-wasm64.ll` の `@tz.alloc` 戻り値に `noalias` が付与されていない。③ `std/Array.tz` の `Array.fold` / `Array.fold_owned` 等が 2 引数関数をカリー化 `%tz.closure` として 2 段間接呼び出ししており、`apps/closure_pipeline`（2.95 ms vs C 2.42 ms / Rust 2.43 ms）等で余分なクロージャ呼び出し層が生じている |
@@ -86,8 +86,8 @@
 
 ## 受け入れ条件
 
-- [ ] `computations/std_option_owned` のウォールタイムが `0.0190 ms` から `0.003 ms` 以下へ短縮されること。
-- [ ] `apps/closure_pipeline` のウォールタイムが改善し、全ホスト・WASM テストスイートが通過すること。
+- [x] `computations/std_option_owned` のウォールタイムが `0.0190 ms` から `0.003 ms` 以下へ短縮されること。
+- [x] `apps/closure_pipeline` のウォールタイムが改善し、全ホスト・WASM テストスイートが通過すること。
 
 ## 落とし穴
 
