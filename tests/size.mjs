@@ -260,6 +260,64 @@ section("an executable with the runtime embedded is collected at link time like 
   }
 });
 
+section("non-concurrent native executables elide blocking-call hooks and writable __DATA,__data while objects and tzroutines keep them (PM17)", () => {
+  const hello = example("hello");
+  const helloO3 = build(hello, ["-O3"]);
+  const helloNoCache = build(hello, ["-O3", "--no-cache"]);
+  assert.equal(execute(helloO3).stdout.trim(), "5050");
+  assert.equal(execute(helloNoCache).stdout.trim(), "5050");
+  if (process.platform !== "win32") {
+    for (const [label, file] of [["default -O3", helloO3], ["--no-cache -O3", helloNoCache]]) {
+      const symbols = symbolNames(file);
+      if (symbols === null) continue;
+      assert.ok(!symbols.has("tsuzuri_blocking_enter_hook"), `${label} elides tsuzuri_blocking_enter_hook`);
+      assert.ok(!symbols.has("tsuzuri_blocking_exit_hook"), `${label} elides tsuzuri_blocking_exit_hook`);
+      assert.ok(!symbols.has("tz_small_shared"), `${label} elides weak tz_small_shared pointer`);
+    }
+    const helloObj = build(hello, ["-O3", "--emit", "object"], ".o");
+    const objSymbols = symbolNames(helloObj);
+    if (objSymbols !== null) {
+      assert.ok(objSymbols.has("tsuzuri_blocking_enter_hook"), "--emit object preserves tsuzuri_blocking_enter_hook (S2)");
+      assert.ok(objSymbols.has("tsuzuri_blocking_exit_hook"), "--emit object preserves tsuzuri_blocking_exit_hook (S2)");
+    }
+    const concurrent = build(example("tzroutines"), ["-O3"]);
+    assert.equal(execute(concurrent).status, 0);
+    const concurrentSymbols = symbolNames(concurrent);
+    if (concurrentSymbols !== null) {
+      assert.ok(concurrentSymbols.has("tsuzuri_blocking_enter_hook"), "tzroutines executable keeps tsuzuri_blocking_enter_hook (S1)");
+      assert.ok(concurrentSymbols.has("tsuzuri_blocking_exit_hook"), "tzroutines executable keeps tsuzuri_blocking_exit_hook (S1)");
+    }
+    // Attribute-derived `@link(...)` libraries may call back from worker threads or hook blocking I/O.
+    const attrLinked = join(directory, "pm17-attr-link");
+    mkdirSync(attrLinked, { recursive: true });
+    writeFileSync(
+      join(attrLinked, "Main.tz"),
+      [
+        '@link("c")',
+        'extern "abs" def c_abs :: i32 -> i32',
+        "export def echo :: string -> i64 = \\s -> s.length",
+        'do! IO.writeln (to_string (c_abs (-42i32)))',
+        "",
+      ].join("\n"),
+    );
+    const attrExe = build(attrLinked, ["-O3"]);
+    assert.equal(execute(attrExe).stdout.trim(), "42");
+    const attrSymbols = symbolNames(attrExe);
+    if (attrSymbols !== null) {
+      assert.ok(attrSymbols.has("tz_small_shared"), "@link executable preserves tz_small_shared");
+      assert.ok(attrSymbols.has("tsuzuri_blocking_enter_hook"), "@link executable preserves tsuzuri_blocking_enter_hook");
+    }
+  }
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    assert.ok(statSync(helloO3).size <= 35000, `darwin-arm64 hello -O3 size ${statSync(helloO3).size} <= 35000 B`);
+    const layout = spawnSync("size", ["-m", helloO3], { encoding: "utf8" });
+    if (!layout.error && layout.status === 0) {
+      assert.ok(!/Section __data:/m.test(layout.stdout), `darwin-arm64 hello -O3 has no __DATA,__data:\n${layout.stdout}`);
+      assert.ok(!/Section __thread_vars:/m.test(layout.stdout), `darwin-arm64 hello -O3 has no __DATA,__thread_vars:\n${layout.stdout}`);
+    }
+  }
+});
+
 section("--strip drops the local symbols and leaves the program as it is", () => {
   const project = example("hello");
   for (const extra of [[], ["--no-cache"], ["-Oz"]]) {
