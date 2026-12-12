@@ -45,8 +45,8 @@ class Ord<'s> => Text<'s> {
     /// The offset in units of the first match of the pattern (the first argument) in the text, or `None`.
     ///
     /// ```tsuzuri run=2%204
-    /// let wide = Text.find "b" "😀b" |> Maybe.default_value (-1)
-    /// let bytes = Text.find u8"b" u8"😀b" |> Maybe.default_value (-1)
+    /// let wide = Text.find "b" "😀b" |> Maybe.or (-1)
+    /// let bytes = Text.find u8"b" u8"😀b" |> Maybe.or (-1)
     /// $"{wide} {bytes}"
     /// ```
     def find :: ref 's -> ref 's -> Maybe<i64>
@@ -54,8 +54,8 @@ class Ord<'s> => Text<'s> {
     /// The offset in units of the last match of the pattern (the first argument) in the text, or `None`.
     ///
     /// ```tsuzuri run=5%20-1
-    /// let last = Text.rfind "a" "banana" |> Maybe.default_value (-1)
-    /// let none = Text.rfind u8"x" u8"banana" |> Maybe.default_value (-1)
+    /// let last = Text.rfind "a" "banana" |> Maybe.or (-1)
+    /// let none = Text.rfind u8"x" u8"banana" |> Maybe.or (-1)
     /// $"{last} {none}"
     /// ```
     def rfind :: ref 's -> ref 's -> Maybe<i64>
@@ -85,8 +85,8 @@ class Ord<'s> => Text<'s> {
     /// `utf8string`, both ends must also be on a scalar boundary.
     ///
     /// ```tsuzuri run=suz%20?
-    /// let wide = Text.slice 1 4 "Tsuzuri" |> Maybe.default_value "?"
-    /// let bytes = Text.slice 1 2 u8"é" |> Maybe.default_value u8"?"
+    /// let wide = Text.slice 1 4 "Tsuzuri" |> Maybe.or "?"
+    /// let bytes = Text.slice 1 2 u8"é" |> Maybe.or u8"?"
     /// $"{wide} {bytes}"
     /// ```
     def slice :: i64 -> i64 -> ref 's -> Maybe<'s>
@@ -95,7 +95,7 @@ class Ord<'s> => Text<'s> {
     /// on a scalar boundary.
     ///
     /// ```tsuzuri run=zu
-    /// Text.sub 3 2 u8"Tsuzuri" |> Maybe.default_value u8"?"
+    /// Text.sub 3 2 u8"Tsuzuri" |> Maybe.or u8"?"
     /// ```
     def sub :: i64 -> i64 -> ref 's -> Maybe<'s>
 

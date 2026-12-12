@@ -113,7 +113,7 @@ def ensure_capacity_mut :: own i64 -> ref mut Vec<'a> -> unit = \capacity values
 ///
 /// ```tsuzuri run=3%202
 /// let mut values = Vec.of_array [1, 2, 3]
-/// let last = Vec.pop_mut (ref mut values) |> Maybe.default_value 0
+/// let last = Vec.pop_mut (ref mut values) |> Maybe.or 0
 /// $"{last} {Vec.length (ref values)}"
 /// ```
 def pop_mut :: ref mut Vec<'a> -> Maybe<'a> = \values -> Vec.__pop_mut values
@@ -901,7 +901,7 @@ def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate v
 /// @see Vec.findr
 ///
 /// ```tsuzuri run=3
-/// Vec.of_array [1, 2, 3, 4] |> Vec.find (\n -> n > 2) |> Maybe.default_value 0
+/// Vec.of_array [1, 2, 3, 4] |> Vec.find (\n -> n > 2) |> Maybe.or 0
 /// ```
 def find :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
     let index = find_index predicate values
@@ -928,7 +928,7 @@ def find_lastr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predic
 /// @see Vec.find_lastr
 ///
 /// ```tsuzuri run=4
-/// Vec.of_array [2, 4, 5] |> Vec.find_last (\n -> n % 2 == 0) |> Maybe.default_value 0
+/// Vec.of_array [2, 4, 5] |> Vec.find_last (\n -> n % 2 == 0) |> Maybe.or 0
 /// ```
 def find_last :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
     let index = find_last_index predicate values

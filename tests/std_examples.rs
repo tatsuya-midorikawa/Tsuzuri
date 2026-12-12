@@ -99,7 +99,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("Slice", 12),
     ("SmallBytes", 24),
     ("SmallVec", 24),
-    ("String", 21),
+    // KS04 merged `String.len` into `String.len`: 21 public functions became 20.
+    ("String", 20),
     ("SyncMap", 8),
     ("Tensor", 27),
     ("TensorCodec", 31),

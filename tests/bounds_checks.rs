@@ -2397,10 +2397,10 @@ fn shape n =
 fn at_arr xs i = if i < 0 || i >= xs.length then -1 else xs[i]
 
 def at_str :: ref string -> i64 -> i64
-fn at_str s i = if i < 0 || i >= String.length s then -1 else s[i] as i64
+fn at_str s i = if i < 0 || i >= String.len s then -1 else s[i] as i64
 
 def at_u8 :: ref utf8string -> i64 -> i64
-fn at_u8 s i = if i < 0 || i >= Utf8String.length s then -1 else s[i] as i64
+fn at_u8 s i = if i < 0 || i >= Utf8String.len s then -1 else s[i] as i64
 
 def at_vec :: ref Vec<i64> -> i64 -> i64
 fn at_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i] + deref (Vec.at i v)
@@ -2578,8 +2578,8 @@ fn dfa_lookup tab state_mask s b =
 @no_trap
 def else_str_u8_vec :: ref string -> ref utf8string -> ref Vec<i64> -> i64 -> i64
 fn else_str_u8_vec s u v i =
-    let a = if i < 0 || i >= String.length s then 0 else s[i] as i64
-    let b = if i < 0 || i >= Utf8String.length u then 0 else u[i] as i64
+    let a = if i < 0 || i >= String.len s then 0 else s[i] as i64
+    let b = if i < 0 || i >= Utf8String.len u then 0 else u[i] as i64
     let c = if i < 0 || i >= Vec.length v then 0 else v[i]
     a + b + c
 

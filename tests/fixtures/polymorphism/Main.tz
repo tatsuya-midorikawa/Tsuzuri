@@ -168,11 +168,11 @@ export def implicit_borrows :: i64
 fn implicit_borrows = {
     let text = "\u{1f600}";
     let bytes = u8"\u{1f600}";
-    let length = String.length;
+    let length = String.len;
     assert (length text == length ref text);
     assert (apply length text == 2);
     assert ((text |> length) == 2);
-    assert (Utf8String.length bytes == 4);
+    assert (Utf8String.len bytes == 4);
     let copied = clone_string text;
     assert (copied == text);
     let mut number = 1;

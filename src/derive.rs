@@ -824,14 +824,14 @@ impl Build<'_> {
             }
             bindings.push(self.bind(
                 "$failed0",
-                self.apply("Result.is_error", vec![self.borrow("$shape")?])?,
+                self.apply("Result.is_err", vec![self.borrow("$shape")?])?,
             ));
             for index in 0..count {
                 let failed = self.binary(
                     BinaryOp::Or,
                     self.name(&format!("$failed{index}"))?,
                     self.apply(
-                        "Result.is_error",
+                        "Result.is_err",
                         vec![self.borrow(&format!("$field{index}"))?],
                     )?,
                 )?;
@@ -1361,10 +1361,10 @@ impl Build<'_> {
             let failure = self.construct(
                 "Result.Result",
                 "Error",
-                self.apply("Result.get_error", vec![self.name("$index")?])?,
+                self.apply("Result.err", vec![self.name("$index")?])?,
             )?;
             let result = self.conditional(
-                self.apply("Result.is_error", vec![self.borrow("$index")?])?,
+                self.apply("Result.is_err", vec![self.borrow("$index")?])?,
                 failure,
                 selected,
             )?;

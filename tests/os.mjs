@@ -666,7 +666,7 @@ def main :: unit -> i32 = \\() ->
   writeFileSync(join(winE24Dir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
     let! opened_w = File.open "e24.bin" File.Write
-    let mut bw = BufIo.writer_with_capacity 64 (Result.get opened_w)
+    let mut bw = BufIo.writer_cap 64 (Result.get opened_w)
     let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
     let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
     let w_snap = Alloc.snapshot ()
@@ -675,11 +675,11 @@ def main :: unit -> i32 = \\() ->
         let _ = BufIo.write_byte ((65 + (i % 26)) as ubyte) (ref mut bw)
     let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
     let w_delta = Alloc.since w_snap
-    let wh = Result.get (BufIo.writer_into_inner bw)
+    let wh = Result.get (BufIo.into_winner bw)
     let! _ = File.close wh
 
     let! opened_r = File.open "e24.bin" File.Read
-    let mut br = BufIo.reader_with_capacity 32 (Result.get opened_r)
+    let mut br = BufIo.reader_cap 32 (Result.get opened_r)
     let mut line: Vec<ubyte> = Vec.with_capacity 256
     let r_snap = Alloc.snapshot ()
     let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
@@ -697,7 +697,7 @@ def main :: unit -> i32 = \\() ->
     let ex_res = BufIo.read_exact (ref mut tail[0 ..< 2]) (ref mut br)
     let ex_ok = Result.is_ok (ref ex_res)
     let r_delta = Alloc.since r_snap
-    let rh = BufIo.reader_into_inner br
+    let rh = BufIo.into_rinner br
     let! _ = File.close rh
     do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
@@ -2288,7 +2288,7 @@ def main :: unit -> i32 = \\() ->
     writeFileSync(join(e24FileDir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
     let! opened_w = File.open "e24.bin" File.Write
-    let mut bw = BufIo.writer_with_capacity 64 (Result.get opened_w)
+    let mut bw = BufIo.writer_cap 64 (Result.get opened_w)
     let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
     let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
     let w_snap = Alloc.snapshot ()
@@ -2297,11 +2297,11 @@ def main :: unit -> i32 = \\() ->
         let _ = BufIo.write_byte ((65 + (i % 26)) as ubyte) (ref mut bw)
     let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
     let w_delta = Alloc.since w_snap
-    let wh = Result.get (BufIo.writer_into_inner bw)
+    let wh = Result.get (BufIo.into_winner bw)
     let! _ = File.close wh
 
     let! opened_r = File.open "e24.bin" File.Read
-    let mut br = BufIo.reader_with_capacity 32 (Result.get opened_r)
+    let mut br = BufIo.reader_cap 32 (Result.get opened_r)
     let mut line: Vec<ubyte> = Vec.with_capacity 256
     let r_snap = Alloc.snapshot ()
     let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
@@ -2320,7 +2320,7 @@ def main :: unit -> i32 = \\() ->
     let ex_ok = Result.is_ok (ref ex_res)
     let eof_ok = !(Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)))
     let r_delta = Alloc.since r_snap
-    let rh = BufIo.reader_into_inner br
+    let rh = BufIo.into_rinner br
     let! _ = File.close rh
     do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
@@ -2349,7 +2349,7 @@ def main :: unit -> i32 = \\() ->
         | Result.Error e ->
             result = Os.message (ref e)
             break
-    let msg = Utf8String.from_string (result + "\\n")
+    let msg = Utf8String.of_str (result + "\\n")
     let _ = File.write_slice (File.stderr ()) (Utf8String.as_bytes (ref msg))
     0
 `);
@@ -2387,7 +2387,7 @@ def main :: unit -> i32 = \\() ->
     let r_slice = unit_text (File.write_slice (File.stdout ()) (ref empty))
     let! r_write = File.write (File.stdout ()) []
     let! r_flush = File.flush (File.stdout ())
-    let msg = Utf8String.from_string (r_slice + "|" + unit_text r_write + "|" + unit_text r_flush + "\\n")
+    let msg = Utf8String.of_str (r_slice + "|" + unit_text r_write + "|" + unit_text r_flush + "\\n")
     let _ = File.write_slice (File.stderr ()) (Utf8String.as_bytes (ref msg))
     0
 `);
@@ -2437,7 +2437,7 @@ def absolute :: unit -> bool = \\() ->
     tzroutine {
         let! path = Env.exe ()
         Channel.send out (match path with
-            | Result.Ok text -> String.starts_with "/" (ref text)
+            | Result.Ok text -> String.has_pfx "/" (ref text)
             | Result.Error _ -> false)
     }
     match Channel.recv results with
@@ -2503,7 +2503,7 @@ process.exitCode = result.status ?? 1;
 def main :: unit -> i32 = \\() ->
     let! _prompt = IO.write "Name: "
     let! line = IO.readln ()
-    do! IO.writeln (Maybe.default_value "<eof>" line)
+    do! IO.writeln (Maybe.or "<eof>" line)
     do! IO.write_errln "note"
     0
 `);

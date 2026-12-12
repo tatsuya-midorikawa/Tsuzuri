@@ -1600,18 +1600,18 @@ mod tests {
     #[test]
     fn qualified_names_come_first_and_win_when_alone() {
         let pool = vec![
-            pooled("Array.length", 1),
-            pooled("String.length", 1),
+            pooled("String.len", 1),
+            pooled("Utf8String.len", 1),
             pooled("count", 0),
         ];
-        let found = suggest("length", &pool);
+        let found = suggest("len", &pool);
         assert_eq!(
             found.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
-            ["Array.length", "String.length"]
+            ["String.len", "Utf8String.len"]
         );
         assert!(best(&found).is_none());
-        let found = suggest("length", &pool[..1]);
-        assert_eq!(best(&found).unwrap().text, "Array.length");
+        let found = suggest("len", &pool[..1]);
+        assert_eq!(best(&found).unwrap().text, "String.len");
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn message result =
     match result with
     | Ok _ -> 0
     | Error error ->
-        let text = Utf8String.from_string (ref (Display.display (ref error)))
+        let text = Utf8String.of_str (ref (Display.display (ref error)))
         fnv (ref text)
 
 def text_hash :: own Result<utf8string, Json.Error> -> i64
@@ -245,7 +245,7 @@ fn text_rules case =
     | 5 -> text_hash (Json.serialize (ref "\u2028\u007f/\"\\\uD83D\uDE00\uDC00"))
     | 6 ->
         let units = new [i16u](32, \index -> index as i16u)
-        text_hash (Json.serialize (ref (String.from_code_units units)))
+        text_hash (Json.serialize (ref (String.of_u16 units)))
     | 7 -> text_hash (Json.serialize (ref (-0.0)))
     | 8 -> text_hash (Json.serialize (ref 10000000.0))
     | 9 -> text_hash (Json.serialize (ref 0.1f32))
@@ -327,7 +327,7 @@ fn descending_keys count =
 def key_name :: own i64 -> string
 fn key_name number =
     let mut digits = to_string number
-    while String.length (ref digits) < 5 do digits = "0" + digits
+    while String.len (ref digits) < 5 do digits = "0" + digits
     "k" + digits
 
 /// The JSON object of `count` members whose keys descend: `key_name n` and `n` from `count - 1` to 0.
@@ -338,7 +338,7 @@ fn descending_object count =
         let number = count - index
         members = Vec.push_owned (key_name number, Result.get (Json.encode (ref number))) members
     let object = Json.Object (Vec.to_array members)
-    Json.to_utf8string (ref object)
+    Json.to_utf8 (ref object)
 
 /// `count` entries whose keys descend: inserting them into the sorted `Map` or `Set` one by one in
 /// document order would move up to 511 entries of the first chunk each time. The number of entries when they come
@@ -482,7 +482,7 @@ export def pretty :: own i64 -> i64
 fn pretty indent =
     let text = u8"{\"a\":[1,{\"b\":[]},{}],\"c\":\"d\",\"e\":{\"f\":null}}"
     let value = Result.get (Json.parse (ref text))
-    let indented = Json.to_utf8string_pretty indent (ref value)
+    let indented = Json.to_utf8_pretty indent (ref value)
     fnv (ref indented)
 
 def write_all :: own unit -> Result<utf8string, Json.Error>
@@ -493,7 +493,7 @@ fn write_all _unit = Result {
     let! w3 = Json.write_null w2
     let! w4 = Json.write_bool true w3
     let! w5 = Json.write_number (ref (Maybe.get (Json.numeral (ref u8"1.50")))) w4
-    let! w6 = Json.write_json (ref (Json.Object [("x", Json.Items [])])) w5
+    let! w6 = Json.put_raw (ref (Json.Object [("x", Json.Items [])])) w5
     let! w7 = Json.close_array w6
     let! w8 = Json.write_key (ref "b\n") w7
     let! w9 = Json.write_text (ref "x\"y\uD800") w8
@@ -600,5 +600,5 @@ fn stream_text case =
 /// The FNV-1a hash of the event text of the pull parser for case `case`.
 export def stream_events :: own i64 -> i64
 fn stream_events case =
-    let text = Utf8String.from_string (ref (events (stream_text case)))
+    let text = Utf8String.of_str (ref (events (stream_text case)))
     fnv (ref text)

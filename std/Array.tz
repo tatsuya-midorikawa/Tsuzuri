@@ -164,7 +164,7 @@ def last :: Copy<'a> => ref ['a] -> 'a = \values ->
 ///
 /// ```tsuzuri run=0
 /// let none: [i64] = []
-/// Maybe.default_value 0 (Array.try_last none)
+/// Maybe.or 0 (Array.try_last none)
 /// ```
 def try_last :: Copy<'a> => ref ['a] -> Maybe<'a> = \values -> if values.length == 0 then Maybe.None else Maybe.Some values[values.length - 1]
 
@@ -894,7 +894,7 @@ def find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate v
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=-1
-/// Maybe.default_value (-1) (Array.try_find_index_back (\x -> x > 5) [1, 2, 3])
+/// Maybe.or (-1) (Array.try_find_index_back (\x -> x > 5) [1, 2, 3])
 /// ```
 def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64> = \predicate values ->
     let mut index = values.length
@@ -948,7 +948,7 @@ def find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a = \predicate values -
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=6
-/// Maybe.default_value 0 (Array.try_find_back (\x -> x % 2 == 0) [1, 4, 6, 7])
+/// Maybe.or 0 (Array.try_find_back (\x -> x % 2 == 0) [1, 4, 6, 7])
 /// ```
 def try_find_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a> = \predicate values ->
     let mut index = values.length

@@ -280,7 +280,7 @@ def main :: unit -> i32 = \() ->
 pure def map_err :: Anchor.Error -> i32 = \e -> Com.anchor_error e
 def main :: unit -> i32 = \() ->
     let r: Result<i32, Anchor.Error> = Result.Error Anchor.Error.Stale
-    match Result.map_error Com.anchor_error r with
+    match Result.map_err Com.anchor_error r with
     | Ok v -> v
     | Error hr -> map_err Anchor.Error.Busy + hr
 "#,

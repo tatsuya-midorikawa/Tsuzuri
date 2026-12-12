@@ -61,23 +61,22 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("FixedArray", "init") => Some("FixedArray.init"),
             ("Bool", "likely") => Some("Bool.likely"),
             ("Bool", "unlikely") => Some("Bool.unlikely"),
-            ("String", "length") => Some("String.length"),
+            ("String", "len" | "length" | "char_count") => Some("String.len"),
             ("String", "slice") => Some("String.slice"),
             ("String", "sub") => Some("String.sub"),
             ("String", "decode_at") => Some("String.decode_at"),
-            ("String", "char_count") => Some("String.char_count"),
             ("String", "chars") => Some("String.chars"),
-            ("String", "to_code_units") => Some("String.to_code_units"),
-            ("String", "from_code_units") => Some("String.from_code_units"),
+            ("String", "to_u16" | "to_code_units") => Some("String.to_u16"),
+            ("String", "of_u16" | "from_code_units") => Some("String.of_u16"),
             ("String", "compare") => Some("String.compare"),
             ("String", "from_utf8") => Some("String.from_utf8"),
             ("String", "from_utf8_lossy") => Some("String.from_utf8_lossy"),
             ("String", "is_well_formed") => Some("String.is_well_formed"),
             ("String", "to_well_formed") => Some("String.to_well_formed"),
-            ("Utf8String", "length") => Some("Utf8String.length"),
+            ("Utf8String", "len" | "length") => Some("Utf8String.len"),
             ("Utf8String", "slice") => Some("Utf8String.slice"),
             ("Utf8String", "sub") => Some("Utf8String.sub"),
-            ("Utf8String", "char_count") => Some("Utf8String.char_count"),
+            ("Utf8String", "count_chars" | "char_count") => Some("Utf8String.count_chars"),
             ("Utf8String", "chars") => Some("Utf8String.chars"),
             ("Utf8String", "to_bytes") => Some("Utf8String.to_bytes"),
             ("Utf8String", "from_bytes") => Some("Utf8String.from_bytes"),
@@ -88,7 +87,7 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("Utf8String", "from_slice_lossy") => Some("Utf8String.from_slice_lossy"),
             ("Utf8String", "decode_at") => Some("Utf8String.decode_at"),
             ("Utf8String", "compare") => Some("Utf8String.compare"),
-            ("Utf8String", "from_string") => Some("Utf8String.from_string"),
+            ("Utf8String", "of_str" | "from_string") => Some("Utf8String.of_str"),
             ("Utf8String", "clone") => Some("Utf8String.clone"),
             ("Char", "to_u16") => Some("Char.to_u16"),
             ("Char", "of_u16") => Some("Char.of_u16"),
@@ -131,23 +130,22 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
     matches!(
         (name, total, index),
         (
-            "String.length"
-                | "String.char_count"
+            "String.len"
                 | "String.chars"
                 | "String.from_utf8"
                 | "String.from_utf8_lossy"
                 | "String.is_well_formed"
                 | "String.to_well_formed"
                 | "clone_string"
-                | "Utf8String.length"
-                | "Utf8String.char_count"
+                | "Utf8String.len"
+                | "Utf8String.count_chars"
                 | "Utf8String.chars"
                 | "Utf8String.as_bytes"
                 | "Utf8String.is_valid"
                 | "Utf8String.valid_up_to"
                 | "Utf8String.from_slice"
                 | "Utf8String.from_slice_lossy"
-                | "Utf8String.from_string"
+                | "Utf8String.of_str"
                 | "Utf8String.clone"
                 | "Unicode.property_ranges",
             1,

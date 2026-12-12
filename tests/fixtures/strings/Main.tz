@@ -40,21 +40,21 @@ fn length index = (sample index).length
 export def module_length :: own i64 -> i64
 fn module_length index =
     let text = sample index
-    let get_length: ref string -> i64 = String.length
-    let size = String.length ref text
+    let get_length: ref string -> i64 = String.len
+    let size = String.len ref text
     assert (size == text.length && get_length ref text == size)
-    assert ((ref text |> String.length) == size)
+    assert ((ref text |> String.len) == size)
     size
 
 export def utf8_module_length :: own i64 -> i64
 fn utf8_module_length index =
     let text = sample index
     let repaired = String.to_well_formed ref text
-    let bytes = Utf8String.from_string ref repaired
-    let get_length: ref utf8string -> i64 = Utf8String.length
-    let size = Utf8String.length ref bytes
+    let bytes = Utf8String.of_str ref repaired
+    let get_length: ref utf8string -> i64 = Utf8String.len
+    let size = Utf8String.len ref bytes
     assert (size == bytes.length && get_length ref bytes == size)
-    assert ((ref bytes |> Utf8String.length) == size)
+    assert ((ref bytes |> Utf8String.len) == size)
     size
 
 export def unit_at :: own i64 -> own i64 -> i16u
@@ -143,7 +143,7 @@ fn repaired_unit which index =
 export def round_trip :: own i64 -> i64
 fn round_trip which =
     let text = sample which
-    let bytes = Utf8String.from_string ref text
+    let bytes = Utf8String.of_str ref text
     let copy = Utf8String.clone ref bytes
     assert (bytes == copy)
     let decoded = String.from_utf8 ref bytes
@@ -155,7 +155,7 @@ fn round_trip which =
 export def encoded_byte :: own i64 -> own i64 -> ubyte
 fn encoded_byte which index =
     let text = sample which
-    (Utf8String.from_string ref text)[index]
+    (Utf8String.of_str ref text)[index]
 
 def legacy :: utf8string
 fn legacy = u8"\0aé日本語\u{1F600}\"\\\n\r\t"
@@ -314,8 +314,8 @@ fn utf8_validity fill count packed length suffix =
 
 def stream_lossy_chunked :: ref [ubyte] -> own i64 -> utf8string
 fn stream_lossy_chunked bytes step_size =
-    let mut dec = Utf8String.empty_decoder ()
-    let _was_pending = Utf8String.decoder_has_pending dec
+    let mut dec = Utf8String.decoder ()
+    let _was_pending = Utf8String.has_pending dec
     let mut out: Vec<ubyte> = Vec.with_capacity bytes.length
     let mut pos = 0
     while pos < bytes.length do
@@ -346,7 +346,7 @@ fn utf8_lossy_hash fill count packed length suffix =
         match Utf8String.try_borrow (ref bytes) with
         | Maybe.Some view -> is_ok && utf8_same view (ref bytes)
         | Maybe.None -> !is_ok
-    if !(val_ok && bor_ok && s1 == u8_lossy && s7 == u8_lossy && String.from_utf8 (ref u8_lossy) == u16_lossy && Utf8String.from_string (ref u16_lossy) == u8_lossy) then
+    if !(val_ok && bor_ok && s1 == u8_lossy && s7 == u8_lossy && String.from_utf8 (ref u8_lossy) == u16_lossy && Utf8String.of_str (ref u16_lossy) == u8_lossy) then
         -1
     else
         let mut h = 14695981039346656037i64u

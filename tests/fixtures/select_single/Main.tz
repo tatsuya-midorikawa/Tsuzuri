@@ -24,7 +24,7 @@ fn buffered_send =
         | send "abc" to values -> 1
         | default -> 0
     let length = match Channel.try_recv values with
-        | Channel.Received.Item text -> String.length text
+        | Channel.Received.Item text -> String.len text
         | _ -> 0
     sent * 10 + length
 

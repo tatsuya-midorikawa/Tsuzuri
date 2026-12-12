@@ -863,7 +863,7 @@ fn a_graph_that_follows_the_bodies_of_the_root_uses_reduced_analysis() {
         "app/Main.tz",
         &PLAIN.replace(
             "    0\n",
-            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.writeln (to_string (String.length boxed.value))\n    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.writeln (to_string (String.len boxed.value))\n    0\n",
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
@@ -987,7 +987,7 @@ def unused_generic :: i64 -> i64 = \\x ->
     let g = \\y -> y * 2
     let b = Boxed { item: g x }
     let s = Display.display b
-    String.length s + pick x 0
+    String.len s + pick x 0
 ",
     );
     let main_with_seed = |seed: i64| {

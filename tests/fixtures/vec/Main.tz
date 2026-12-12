@@ -58,7 +58,7 @@ fn vec_clone =
 export def vec_get :: own i64 -> i64
 fn vec_get index =
     let values = Vec.push_owned 42 (Vec.empty())
-    Maybe.default_value (-1) (Vec.get index (ref values))
+    Maybe.or (-1) (Vec.get index (ref values))
 
 export def vec_capture :: i64
 fn vec_capture =

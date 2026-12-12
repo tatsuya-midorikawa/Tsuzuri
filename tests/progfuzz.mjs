@@ -828,8 +828,8 @@ const OWNED_HELPERS = [
   "def h_drop :: own Vec<i32> -> i64\nfn h_drop v = (Vec.length (ref v))",
   "def h_arr :: own Vec<i32> -> i64\nfn h_arr v =\n    let a: [i32] = Vec.to_array v\n    ((Array.sum (ref a)) as i64)",
   "def h_cat :: own string -> own string -> string\nfn h_cat a b = (a + b)",
-  "def h_slen :: ref string -> i64\nfn h_slen s = (String.length s)",
-  "def h_take :: own string -> i64\nfn h_take s = (String.length (ref s))",
+  "def h_slen :: ref string -> i64\nfn h_slen s = (String.len s)",
+  "def h_take :: own string -> i64\nfn h_take s = (String.len (ref s))",
   "def h_qlen :: ref Vec<string> -> i64\nfn h_qlen q = (Vec.length q)",
 ].join("\n\n");
 

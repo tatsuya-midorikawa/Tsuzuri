@@ -113,7 +113,7 @@ fn owned_items =
         Channel.send array_out [4, 5]
     }
     let first = match Channel.recv texts with
-        | Maybe.Some text -> String.length text
+        | Maybe.Some text -> String.len text
         | Maybe.None -> 0
     let numbers = match Channel.recv arrays with
         | Maybe.Some values -> Array.length (ref values)

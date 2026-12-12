@@ -51,8 +51,8 @@ def to_i64 :: ref BigInt -> Maybe<i64> = \value ->
 /// The bigint that `text` spells: an optional `-` and decimal digits.
 ///
 /// ```tsuzuri run=-123456789012345678901234567890%200
-/// let parsed = BigInt.of_string "-123456789012345678901234567890" |> Maybe.default_value 0I
-/// let invalid = BigInt.of_string "12a" |> Maybe.default_value 0I
+/// let parsed = BigInt.of_string "-123456789012345678901234567890" |> Maybe.or 0I
+/// let invalid = BigInt.of_string "12a" |> Maybe.or 0I
 /// $"{parsed} {invalid}"
 /// ```
 def of_string :: ref string -> Maybe<BigInt> = \text ->
@@ -265,7 +265,7 @@ instance Display<BigInt> {
             while index > 0 do
                 index = index - 1
                 let mut digits = to_string value.limbs[index]
-                while String.length (ref digits) < 9 do digits = "0" + digits
+                while String.len (ref digits) < 9 do digits = "0" + digits
                 text = text + digits
             text
 }

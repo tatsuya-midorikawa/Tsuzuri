@@ -202,11 +202,11 @@ fn checks_local_let_rec_types_and_captures() {
         "def f :: i64 -> bool -> i64 = \\n flag ->\n    let rec go = \\k -> if k == 0 then (if flag then n else 0) else go (k - 1)\n    go 3\n",
         "def f :: i64 -> i64 = \\n ->\n    let c = 'a'\n    let rec go = \\k -> if k == 0 then (if c == 'a' then 1 else 0) else go (k - 1)\n    go n\n",
         "def f :: [i64] -> i64 = \\values ->\n    let data = ref values\n    let rec go = \\i -> if i == data.length then 0 else data[i] + go (i + 1)\n    go 0\n",
-        "def f :: string -> i64 = \\text ->\n    let view = ref text\n    let rec go = \\i -> if i == 0 then String.length view else go (i - 1)\n    go 2\n",
+        "def f :: string -> i64 = \\text ->\n    let view = ref text\n    let rec go = \\i -> if i == 0 then String.len view else go (i - 1)\n    go 2\n",
         "record P { x: i64, y: i64 }\ndef f :: i64 -> i64 = \\n ->\n    let p = P { x: 1, y: 2 }\n    let pair = (3, 4)\n    let rec go = \\k -> if k == 0 then p.x + p.y else go (k - 1)\n    go n\n",
         "def f :: [i64; 3] -> i64 = \\fixed ->\n    let rec go = \\i -> if i == 3 then 0 else fixed[i] + go (i + 1)\n    go 0\n",
         "def f :: i64 -> i64 = \\n ->\n    let scale = 2\n    let rec go = \\k -> if k == 0 then scale else go (k - 1)\n    go n\n",
-        "def f :: string -> i64 -> i64 = \\text n ->\n    let rec go = \\k -> if k == 0 then String.length (ref text) else go (k - 1)\n    go n\n",
+        "def f :: string -> i64 -> i64 = \\text n ->\n    let rec go = \\k -> if k == 0 then String.len (ref text) else go (k - 1)\n    go n\n",
         "def f :: [i64] -> i64 = \\values ->\n    let rec go = \\i -> if i == values.length then 0 else values[i] + go (i + 1)\n    go 0\n",
         "def f :: [|i64|] -> i64 = \\values ->\n    let rec go = \\k -> if k == 0 then List.length (ref values) else go (k - 1)\n    go 2\n",
         "def f :: i64 -> i64 = \\n ->\n    let values = Vec.push 7 (Vec.empty())\n    let rec go = \\k -> if k == 0 then Vec.length (ref values) else go (k - 1)\n    go n\n",
@@ -267,7 +267,7 @@ fn checks_local_let_rec_types_and_captures() {
     // The body borrows what it captures: it cannot move it out, also into a nested closure.
     for source in [
         "def f :: string -> i64 -> string = \\text n ->\n    let rec go = \\k -> if k == 0 then text else go (k - 1)\n    go n\n",
-        "def f :: string -> i64 -> i64 = \\text n ->\n    let rec go = \\k ->\n        let g = \\j -> String.length (ref text) + j\n        if k == 0 then g 1 else go (k - 1)\n    go n\n",
+        "def f :: string -> i64 -> i64 = \\text n ->\n    let rec go = \\k ->\n        let g = \\j -> String.len (ref text) + j\n        if k == 0 then g 1 else go (k - 1)\n    go n\n",
     ] {
         let error = rejects(source, "E1012");
         assert_eq!(
@@ -277,7 +277,7 @@ fn checks_local_let_rec_types_and_captures() {
     }
     // The closure holds the borrow, so it cannot leave the function that owns the string.
     rejects(
-        "def make :: string -> (i64 -> i64) = \\text ->\n    let rec go = \\k -> if k == 0 then String.length (ref text) else go (k - 1)\n    go\n",
+        "def make :: string -> (i64 -> i64) = \\text ->\n    let rec go = \\k -> if k == 0 then String.len (ref text) else go (k - 1)\n    go\n",
         "E1013",
     );
 }
@@ -317,7 +317,7 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
     assert!(!body.contains("%tz.closure"), "{body}");
     // A string is passed on as a pointer, the same way.
     let ir = accepts(
-        "def total :: string -> i64 = \\text ->\n    let rec go = \\i acc -> if i == String.length (ref text) then acc else go (i + 1) (acc + 1)\n    go 0 0\n",
+        "def total :: string -> i64 = \\text ->\n    let rec go = \\i acc -> if i == String.len (ref text) then acc else go (i + 1) (acc + 1)\n    go 0 0\n",
     );
     let (symbol, body) = &lifted(&ir)[0];
     assert!(
@@ -331,7 +331,7 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
     // An immutable shared-reference parameter forwarded unchanged points outside the frame too,
     // so the tail call becomes a loop; passing a borrow of a local inside the body stays a call.
     let ir = accepts(
-        "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.length view else go view (i - 1)\n    go (ref text) 3\n",
+        "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.len view else go view (i - 1)\n    go (ref text) 3\n",
     );
     let (symbol, body) = &lifted(&ir)[0];
     assert!(
@@ -339,7 +339,7 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
         "{body}"
     );
     let ir = accepts(
-        "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.length view else { let local = \"x\"; go (ref local) (i - 1) }\n    go (ref text) 3\n",
+        "def length :: string -> i64 = \\text ->\n    let rec go = \\view i -> if i == 0 then String.len view else { let local = \"x\"; go (ref local) (i - 1) }\n    go (ref text) 3\n",
     );
     let (symbol, body) = &lifted(&ir)[0];
     assert!(
@@ -420,7 +420,7 @@ fn local_let_rec_groups_share_captures_and_call_each_other_directly() {
     }
     // The members capture different values: the group takes the union, borrowed or not.
     accepts(
-        "def f :: string -> [i64] -> i64 = \\text values ->\n    let rec a = \\k -> if k == 0 then String.length (ref text) else b (k - 1)\n    and b = \\k -> if k == 0 then values.length else a (k - 1)\n    a 3\n",
+        "def f :: string -> [i64] -> i64 = \\text values ->\n    let rec a = \\k -> if k == 0 then String.len (ref text) else b (k - 1)\n    and b = \\k -> if k == 0 then values.length else a (k - 1)\n    a 3\n",
     );
     // Three functions, the last one used only through the others.
     accepts(
@@ -450,7 +450,7 @@ fn local_let_rec_functions_call_earlier_and_enclosing_ones_directly() {
     assert_eq!(lifted(&ir).len(), 2, "{ir}");
     // The earlier function's borrowed captures are borrowed again by the later one.
     accepts(
-        "def h :: string -> i64 -> i64 = \\text n ->\n    let rec a = \\m -> if m == 0 then String.length (ref text) else a (m - 1)\n    let rec b = \\m -> a m + String.length (ref text)\n    b n\n",
+        "def h :: string -> i64 -> i64 = \\text n ->\n    let rec a = \\m -> if m == 0 then String.len (ref text) else a (m - 1)\n    let rec b = \\m -> a m + String.len (ref text)\n    b n\n",
     );
 }
 
@@ -464,8 +464,8 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     // passing `s` on as a reference parameter passed the string where a reference was expected.
     // The same holds for a record, and for a function that is a local of the outer body.
     for source in [
-        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.length (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
-        "record Labeled { value: i64, label: string }\ndef f :: i64 -> i64 = \\n ->\n    let rec outer = \\(item: Labeled) ->\n        let rec inner = \\j -> if j == 0 then item.value + String.length (ref item.label) else inner (j - 1)\n        inner 3\n    outer (Labeled { value: n, label: to_string n })\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
+        "record Labeled { value: i64, label: string }\ndef f :: i64 -> i64 = \\n ->\n    let rec outer = \\(item: Labeled) ->\n        let rec inner = \\j -> if j == 0 then item.value + String.len (ref item.label) else inner (j - 1)\n        inner 3\n    outer (Labeled { value: n, label: to_string n })\nlet shown = f 5\n",
         "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\k ->\n        let held = \\x -> x + n\n        let rec inner = \\j -> held j\n        inner k\n    outer 1\nlet shown = f 5\n",
     ] {
         let ir = accepts(source);
@@ -478,7 +478,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
         );
     }
     let ir = accepts(
-        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.length (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
+        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
     );
     let functions = lifted(&ir);
     assert_eq!(functions.len(), 2, "{ir}");
@@ -501,7 +501,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     }
     // The body of a loop is part of the function body, so a group there calls the earlier one directly.
     let ir = accepts(
-        "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec early = \\k -> k + String.length (ref text)\n    let mut total = 0i64\n    for i in 0i64 .. 2i64 do\n        let rec later = \\k -> early k + i\n        total = total + later 1\n    total\nlet shown = f 12345\n",
+        "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec early = \\k -> k + String.len (ref text)\n    let mut total = 0i64\n    for i in 0i64 .. 2i64 do\n        let rec later = \\k -> early k + i\n        total = total + later 1\n    total\nlet shown = f 12345\n",
     );
     let functions = lifted(&ir);
     assert_eq!(functions.len(), 2, "{ir}");
@@ -552,12 +552,12 @@ fn local_let_rec_borrows_what_a_match_only_reads() {
     for source in [
         "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec go = \\k ->\n        if k == 0 then\n            match text with\n            | \"12345\" -> 1\n            | _ -> 2\n        else go (k - 1)\n    go 3\nlet shown = f 12345\n",
         "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some _ -> 1\n            | Maybe.None -> 2\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
-        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match ref found with\n            | Maybe.Some s -> String.length s\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match ref found with\n            | Maybe.Some s -> String.len s\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
     ] {
         accepts(source);
     }
     let error = rejects(
-        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some s -> String.length (ref s)\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some s -> String.len (ref s)\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
         "E1012",
     );
     assert_eq!(
@@ -566,7 +566,7 @@ fn local_let_rec_borrows_what_a_match_only_reads() {
     );
     // A nested closure that moves a borrowed value is reported where the closure is written, not
     // at the declaration of the value.
-    let source = "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec go = \\k ->\n        let g = \\x -> x + String.length (ref text)\n        if k == 0 then g 1 else go (k - 1)\n    go 3\nlet shown = f 12345\n";
+    let source = "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec go = \\k ->\n        let g = \\x -> x + String.len (ref text)\n        if k == 0 then g 1 else go (k - 1)\n    go 3\nlet shown = f 12345\n";
     let error = rejects(source, "E1012");
     assert_eq!(error.span.start, source.find("\\x ->").unwrap());
 }

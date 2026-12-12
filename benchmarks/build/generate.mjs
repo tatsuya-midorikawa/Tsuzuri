@@ -28,7 +28,7 @@ function tsuzuriModule(index, { salt, extra }) {
       `\n    let shape = if x % 3 == 0 then Dot x else (if x % 3 == 1 then Span (x, x + ${c}) else Empty)\n    match shape with\n    | Dot value -> value\n    | Span (left, right) -> left * right\n    | Empty -> x + ${c + 2n}`,
       ` twice x + twice ${c}i64u`,
       `\n    let offset = x % ${c}\n    let add = \\value -> value + offset\n    add (add x)`,
-      `\n    let text = "m${index}-" + to_string x\n    x + (String.length text as i64u)`,
+      `\n    let text = "m${index}-" + to_string x\n    x + (String.len text as i64u)`,
       `\n    let values = new [i64u](8, \\i -> (i as i64u) * x + ${c})\n    let mut total = 0i64u\n    for value in values do\n        total = total + value\n    total`,
       ` count (x % 16) x`,
     ];
@@ -251,8 +251,8 @@ ${range(modules).map((index) => `    sum = sum + Module${index}.run seed`).join(
 
 def main :: unit -> i32 = \\() ->
     let! line = IO.readln ()
-    let text = Maybe.default_value "" line
-    let seed = String.length text as i64u
+    let text = Maybe.or "" line
+    let seed = String.len text as i64u
     do! IO.writeln (to_string (total seed))
     0
 `;

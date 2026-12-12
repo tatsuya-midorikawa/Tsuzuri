@@ -29,7 +29,7 @@ private def first_nul :: ref utf8string -> Maybe<i64> = \text ->
 ///
 /// ```tsuzuri run=Tsuzuri%203
 /// let ok = match ZUtf8String.of u8"Tsuzuri" with
-///     | Result.Ok z -> ZUtf8String.to_utf8string (ref z)
+///     | Result.Ok z -> ZUtf8String.utf8 (ref z)
 ///     | Result.Error _ -> u8"?"
 /// let bad = match ZUtf8String.of u8"abc\0d" with
 ///     | Result.Ok _ -> -1
@@ -49,9 +49,9 @@ def of :: ref utf8string -> Result<ZUtf8String, Error> = \text ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=hello
-/// ZUtf8String.to_utf8string (ZUtf8String.literal "hello")
+/// ZUtf8String.utf8 (ZUtf8String.literal "hello")
 /// ```
-def to_utf8string :: ref ZUtf8String -> utf8string = \zutf8string ->
+def utf8 :: ref ZUtf8String -> utf8string = \zutf8string ->
     let count = Int.max 0 (zutf8string.bytes.length - 1)
     match Utf8String.from_bytes (Array.truncate count (ref zutf8string.bytes)) with
     | Maybe.Some text -> text

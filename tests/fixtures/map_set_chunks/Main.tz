@@ -310,7 +310,7 @@ fn run_map range operations =
                 map = Map.remove key map
                 table = table_remove table key
             ok = ok && Map.contains_key key (ref map) == table.present[key]
-            ok = ok && Maybe.default_value (-1) (Map.get key (ref map)) == (if table.present[key] then table.values[key] else -1)
+            ok = ok && Maybe.or (-1) (Map.get key (ref map)) == (if table.present[key] then table.values[key] else -1)
         if step % 32 == 0 then ok = ok && Map.invariants_hold (ref map)
         step = step + 1
     ok && Map.invariants_hold (ref map) && map_agrees (ref table) (ref map)

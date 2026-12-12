@@ -54,7 +54,7 @@ let polled: i64 = match Job.try_wait pending_job with
     | Result.Error later -> Job.wait later
 
 let rx: ReceiveOnly<string> = Job.spawn (Owned.function (\() -> "chan")) |> Job.into_channel
-let from_rx = Maybe.default_value "" (ReceiveOnly.recv (ref rx))
+let from_rx = Maybe.or "" (ReceiveOnly.recv (ref rx))
 
 $"{s}:{n}:{Vec.length (ref v)}:{f 3}:{polled}:{from_rx}"
 "#,
@@ -95,11 +95,11 @@ fn rejects_second_wait_capture_borrows_and_non_send() {
     );
     // Capturing a borrow in the spawned function or function value is E1013.
     rejects(
-        "let local = \"borrowed\"\nlet view = ref local\nlet _job = Job.spawn (Owned.function (\\() -> String.length view))\n0\n",
+        "let local = \"borrowed\"\nlet view = ref local\nlet _job = Job.spawn (Owned.function (\\() -> String.len view))\n0\n",
         "E1013",
     );
     rejects(
-        "let local = \"borrowed\"\nlet r = ref local\nlet fv: unit -> i64 = \\() -> String.length r\nlet _job = Job.spawn (Owned.function fv)\n0\n",
+        "let local = \"borrowed\"\nlet r = ref local\nlet fv: unit -> i64 = \\() -> String.len r\nlet _job = Job.spawn (Owned.function fv)\n0\n",
         "E1013",
     );
 }

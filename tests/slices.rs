@@ -137,7 +137,7 @@ def parse_cli :: ref [string] -> i64 = \args ->
 
 @no_alloc
 def probe_byte_lit :: ref [ubyte] -> bool = \line ->
-    Bytes.starts_with "PING\r\n"B line
+    Bytes.has_pfx "PING\r\n"B line
 
 def owned_ping :: unit -> [ubyte] = \() ->
     "PING\r\n"B

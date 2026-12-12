@@ -289,10 +289,10 @@ fn map_wrongly dir =
 def main :: unit -> i32 = \() ->
     let! listed = Env.args ()
     let none: [string] = []
-    let args = Result.default_value none listed
+    let args = Result.or none listed
     let mode = if args.length > 0 then $"{args[0]}" else ""
     let dir = if args.length > 1 then $"{args[1]}" else "."
-    let count = if args.length > 2 then Maybe.default_value 0 (Parse.parse (ref args[2])) else 0
+    let count = if args.length > 2 then Maybe.or 0 (Parse.parse (ref args[2])) else 0
     let status =
         if mode == "write" then write_files dir
         elif mode == "read" then read_files dir

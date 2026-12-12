@@ -132,9 +132,9 @@ Check
 #[test]
 fn string_and_utf8string_scanning_in_const_and_const_def() {
     let source = r#"
-const Utf8Len: i64 = Utf8String.length u8"aéあ😀"
-const Utf8Chars: i64 = Utf8String.char_count u8"aéあ😀"
-const Utf16Len: i64 = String.length "aéあ😀"
+const Utf8Len: i64 = Utf8String.len u8"aéあ😀"
+const Utf8Chars: i64 = Utf8String.count_chars u8"aéあ😀"
+const Utf16Len: i64 = String.len "aéあ😀"
 const Utf8Bytes: [ubyte] = Utf8String.to_bytes u8"ab"
 const Cmp: i64 = Utf8String.compare u8"abc" u8"abd"
 
@@ -142,7 +142,7 @@ const def scan_utf8 :: utf8string -> [i64]
 fn scan_utf8 text =
     let mut out: Vec<i64> = Vec.empty()
     let mut offset = 0
-    while offset < Utf8String.length (ref text) do
+    while offset < Utf8String.len (ref text) do
         let (ch, next) = Utf8String.decode_at offset (ref text)
         let code = Utf8Char.to_u32 ch as i64
         let upper = Utf8Char.to_u32 (Utf8Char.upper ch) as i64
@@ -159,11 +159,11 @@ fn scan_utf8 text =
     let u16 = String.from_utf8 (ref text)
     let (first_c, next_u16) = String.decode_at 0 (ref u16)
     Vec.push_mut ((Char.to_u16 first_c as i64) * 10 + next_u16) (ref mut out)
-    let units = String.to_code_units u16
-    let rebuilt = String.from_code_units units
+    let units = String.to_u16 u16
+    let rebuilt = String.of_u16 units
     Vec.push_mut (if String.is_well_formed (ref rebuilt) then rebuilt.length else -1) (ref mut out)
-    let back8 = Utf8String.from_string (ref rebuilt)
-    Vec.push_mut (Utf8String.length (ref back8)) (ref mut out)
+    let back8 = Utf8String.of_str (ref rebuilt)
+    Vec.push_mut (Utf8String.len (ref back8)) (ref mut out)
     Vec.to_array out
 
 const Scanned: [i64] = scan_utf8 u8"aéあ😀"
@@ -299,14 +299,14 @@ fn compile_dfa pattern =
     Vec.push_mut false (ref mut accept)
 
     let mut cur = 0
-    while offset < Utf8String.length (ref pattern) do
+    while offset < Utf8String.len (ref pattern) do
         let b = pattern[offset]
         let next_state = state_count
         state_count += 1
         for _ in 0 ..< 256 do
             Vec.push_mut (-1i32) (ref mut states)
         Vec.push_mut false (ref mut accept)
-        if b == 92ubyte && offset + 1 < Utf8String.length (ref pattern) then
+        if b == 92ubyte && offset + 1 < Utf8String.len (ref pattern) then
             let kind = pattern[offset + 1]
             for c in 0 ..< 256 do
                 let ok =
@@ -449,14 +449,14 @@ fn compile_dfa pattern =
     Vec.push_mut false (ref mut accept)
     let mut cur = 0
     let mut offset = 0
-    while offset < Utf8String.length (ref pattern) do
+    while offset < Utf8String.len (ref pattern) do
         let b = pattern[offset]
         let next_state = state_count
         state_count += 1
         for _ in 0 ..< 256 do
             Vec.push_mut (-1i32) (ref mut states)
         Vec.push_mut false (ref mut accept)
-        if b == 92ubyte && offset + 1 < Utf8String.length (ref pattern) then
+        if b == 92ubyte && offset + 1 < Utf8String.len (ref pattern) then
             let kind = pattern[offset + 1]
             for c in 0 ..< 256 do
                 let ok =
@@ -594,7 +594,7 @@ fn main args =
         }}
     let mut routine_total = 0
     for _ in 0 ..< 4 do
-        routine_total += Maybe.default_value 0 (Channel.recv (ref ch))
+        routine_total += Maybe.or 0 (Channel.recv (ref ch))
     let workers_ok = worker_sums.length == 4 && routine_total == 100
     // Expected: mat_sum = 1+2+3+4+5+0 = 15; owned_sum = 5 + 1280 + 3 + 60 + 1 = 1349 -> base = 151349
     let ok =
@@ -781,7 +781,7 @@ const Explicit: string = clone_string (ref Base)
 const def dup :: string -> string
 fn dup s = clone_string (ref s)
 const ViaDef: string = dup "ok"
-const TotalLen: i64 = String.length (ref Implicit) + String.length (ref Explicit) + String.length (ref ViaDef)
+const TotalLen: i64 = String.len (ref Implicit) + String.len (ref Explicit) + String.len (ref ViaDef)
 export def main_len :: i64
 fn main_len = TotalLen
 "#;

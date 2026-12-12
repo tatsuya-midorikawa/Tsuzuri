@@ -192,9 +192,9 @@ fn evaluates_binary_float_rounding_special_values_and_casts() {
 #[test]
 fn temporary_constant_borrows_do_not_escape() {
     for expression in [
-        "String.length (&Text)",
-        "String.length ref Text",
-        "String.length Text",
+        "String.len (&Text)",
+        "String.len ref Text",
+        "String.len Text",
         "Array.length (&Values)",
     ] {
         let source =
@@ -433,7 +433,7 @@ fn const_def_bodies_reject_unsupported_operations() {
             "operator on a record, tuple, array, or union",
         ),
         (
-            "fn f n = to_string n |> String.length",
+            "fn f n = to_string n |> String.len",
             "'to_string' is not a const def",
         ),
         (
@@ -445,10 +445,7 @@ fn const_def_bodies_reject_unsupported_operations() {
             "fn f n = (\\x -> x + 1) n",
             "only a const def can be called",
         ),
-        (
-            "fn f n = String.length (Display.display n)",
-            "not a const def",
-        ),
+        ("fn f n = String.len (Display.display n)", "not a const def"),
     ] {
         let source = format!(
             "extern def host :: i64 -> i64\ndef plain :: i64 -> i64\nfn plain x = x\nconst def f :: i64 -> i64\n{body}\n0"
@@ -982,7 +979,7 @@ fn plain_constants_read_in_place_are_static_data() {
         "Array.sum (ref Grid[1..3])",
         "(Corner.x as i64) + Corner.y",
         "(ref Corner).y",
-        "String.length $\"{Answer}\"",
+        "String.len $\"{Answer}\"",
         "let mut total = 0\nfor x in Table do\n    total = total + x\ntotal",
     ] {
         let data = static_data(&plain_program(body));
@@ -1020,7 +1017,7 @@ fn values_and_unused_constants_are_not_static_data() {
         "let g = Grid\ng[1]",
         "Answer + 1",
         "match Favorite with\n| Missing -> 0\n| Value value -> value\n| Backup value -> value * 10",
-        "String.length (&Text) + String.length ref Text + Names.length",
+        "String.len (&Text) + String.len ref Text + Names.length",
         "let names = Names\nnames.length",
     ] {
         let data = static_data(&plain_program(body));
@@ -1203,7 +1200,7 @@ fn static_data_has_the_bits_of_its_constants() {
 #[test]
 fn static_data_ir_is_deterministic() {
     let source = plain_program(
-        "Table[0] + Grid[1] + Array.sum (ref Table) + (Corner.x as i64) + String.length $\"{Answer}\"",
+        "Table[0] + Grid[1] + Array.sum (ref Table) + (Corner.x as i64) + String.len $\"{Answer}\"",
     );
     let module = analyze(&source).unwrap();
     for wasm in [false, true] {

@@ -160,12 +160,12 @@ fn function_results_retain_only_the_arguments_that_reach_them() {
         "def rec pass_n :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec pass_n n key f = if n == 0 then f else pass_n (n - 1) key f\ndef wrap :: i64 -> (unit -> i64) -> (unit -> i64)\nfn wrap key f = pass_n 3 (ref key) f\nlet g = wrap 1 (\\() -> 42)\ng ()".to_owned(),
         "def rec ping :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec ping n key f = if n == 0 then f else pong (n - 1) key f\ndef rec pong :: i64 -> ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn rec pong n key f = ping n key f\ndef wrap :: i64 -> (unit -> i64) -> (unit -> i64)\nfn wrap key f = ping 3 (ref key) f\nlet g = wrap 1 (\\() -> 42)\ng ()".to_owned(),
         // The text decides which function comes back; neither holds it.
-        "def pick :: ref string -> own (unit -> i64) -> own (unit -> i64) -> (unit -> i64)\nfn pick text f g = if String.length text > 2 then f else g\ndef choose :: i64 -> (unit -> i64)\nfn choose n =\n    let text = to_string n\n    pick (ref text) (\\() -> 1) (\\() -> 2)\nlet g = choose 100\ng ()".to_owned(),
+        "def pick :: ref string -> own (unit -> i64) -> own (unit -> i64) -> (unit -> i64)\nfn pick text f g = if String.len text > 2 then f else g\ndef choose :: i64 -> (unit -> i64)\nfn choose n =\n    let text = to_string n\n    pick (ref text) (\\() -> 1) (\\() -> 2)\nlet g = choose 100\ng ()".to_owned(),
     ] {
         accepts(&source);
     }
     const KEEP: &str =
-        "def keep :: ref string -> (unit -> i64)\nfn keep text = \\() -> String.length text\n";
+        "def keep :: ref string -> (unit -> i64)\nfn keep text = \\() -> String.len text\n";
     for (source, code, kind) in [
         (
             format!("{KEEP}def leak :: own string -> (unit -> i64)\nfn leak text = keep (ref text)\n0"),
@@ -178,24 +178,24 @@ fn function_results_retain_only_the_arguments_that_reach_them() {
             "task_capture_retains_borrow",
         ),
         (
-            "def make :: unit -> [unit -> i64]\nfn make _unit =\n    let texts = [\"a\", \"bc\"]\n    Array.mapr (\\text -> \\() -> String.length text) (ref texts)\nlet fs = make ()\nArray.length (ref fs)".to_owned(),
+            "def make :: unit -> [unit -> i64]\nfn make _unit =\n    let texts = [\"a\", \"bc\"]\n    Array.mapr (\\text -> \\() -> String.len text) (ref texts)\nlet fs = make ()\nArray.length (ref fs)".to_owned(),
             "E1013",
             "borrow_outlives_block",
         ),
         // The fixed point raises a recursive function to retaining when one path captures.
         (
-            "def rec keep_n :: i64 -> ref string -> (unit -> i64)\nfn rec keep_n n text = if n == 0 then \\() -> String.length text else keep_n (n - 1) text\ndef leak :: own string -> (unit -> i64)\nfn leak text = keep_n 3 (ref text)\n0".to_owned(),
+            "def rec keep_n :: i64 -> ref string -> (unit -> i64)\nfn rec keep_n n text = if n == 0 then \\() -> String.len text else keep_n (n - 1) text\ndef leak :: own string -> (unit -> i64)\nfn leak text = keep_n 3 (ref text)\n0".to_owned(),
             "E1013",
             "task_result_retains_borrow",
         ),
         (
-            "def rec ping :: i64 -> ref string -> (unit -> i64)\nfn rec ping n text = if n == 0 then \\() -> 0 else pong (n - 1) text\ndef rec pong :: i64 -> ref string -> (unit -> i64)\nfn rec pong n text = if n == 0 then \\() -> String.length text else ping n text\ndef leak :: own string -> (unit -> i64)\nfn leak text = ping 3 (ref text)\n0".to_owned(),
+            "def rec ping :: i64 -> ref string -> (unit -> i64)\nfn rec ping n text = if n == 0 then \\() -> 0 else pong (n - 1) text\ndef rec pong :: i64 -> ref string -> (unit -> i64)\nfn rec pong n text = if n == 0 then \\() -> String.len text else ping n text\ndef leak :: own string -> (unit -> i64)\nfn leak text = ping 3 (ref text)\n0".to_owned(),
             "E1013",
             "task_result_retains_borrow",
         ),
         // A callback that receives the reference may put it in what it returns.
         (
-            "def apply_key :: ref string -> own (ref string -> unit -> i64) -> (unit -> i64)\nfn apply_key text f = f text\ndef leak :: own string -> (unit -> i64)\nfn leak text = apply_key (ref text) (\\t -> \\() -> String.length t)\n0".to_owned(),
+            "def apply_key :: ref string -> own (ref string -> unit -> i64) -> (unit -> i64)\nfn apply_key text f = f text\ndef leak :: own string -> (unit -> i64)\nfn leak text = apply_key (ref text) (\\t -> \\() -> String.len t)\n0".to_owned(),
             "E1013",
             "task_result_retains_borrow",
         ),
@@ -209,7 +209,7 @@ fn function_results_retain_only_the_arguments_that_reach_them() {
 #[test]
 fn function_result_facts_follow_each_specialization() {
     const TRAITS: &str = "class Make<'value> {\n    def make :: ref string -> 'value\n}\n";
-    const MAIN: &str = "record Holder { run: unit -> i64 }\ninstance Traits.Make<Holder> {\n    fn make text = Holder { run: \\() -> String.length text }\n}\nrecord Counter { run: unit -> i64 }\ninstance Traits.Make<Counter> {\n    fn make text =\n        let length = String.length text\n        Counter { run: \\() -> length }\n}\ndef pick :: ref string -> own HashMap<i64, 'v> -> HashMap<i64, 'v>\n  @'v : Traits.Make\nfn pick text map = HashMap.insert 1 (Traits.Make.make text) map\n";
+    const MAIN: &str = "record Holder { run: unit -> i64 }\ninstance Traits.Make<Holder> {\n    fn make text = Holder { run: \\() -> String.len text }\n}\nrecord Counter { run: unit -> i64 }\ninstance Traits.Make<Counter> {\n    fn make text =\n        let length = String.len text\n        Counter { run: \\() -> length }\n}\ndef pick :: ref string -> own HashMap<i64, 'v> -> HashMap<i64, 'v>\n  @'v : Traits.Make\nfn pick text map = HashMap.insert 1 (Traits.Make.make text) map\n";
     let accepted = format!(
         "{MAIN}def count :: own string -> HashMap<i64, Counter>\nfn count text = pick (ref text) (HashMap.empty())\nlet map = count \"abc\"\nHashMap.length (ref map)"
     );
@@ -244,12 +244,12 @@ fn a_pipeline_that_completes_a_call_uses_its_facts() {
     ));
     // The piped argument is the one that the result keeps.
     rejects_with_kind(
-        "def keep :: own (unit -> i64) -> ref string -> (unit -> i64)\nfn keep f text =\n    let g = \\() -> String.length text\n    g\ndef leak :: own string -> (unit -> i64)\nfn leak text = ref text |> keep (\\() -> 1)\n0",
+        "def keep :: own (unit -> i64) -> ref string -> (unit -> i64)\nfn keep f text =\n    let g = \\() -> String.len text\n    g\ndef leak :: own string -> (unit -> i64)\nfn leak text = ref text |> keep (\\() -> 1)\n0",
         "E1013",
         "task_result_retains_borrow",
     );
     rejects_with_kind(
-        "def keep :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn keep text f =\n    let g = \\() -> String.length text\n    g\ndef leak :: own string -> (unit -> i64)\nfn leak text = (\\() -> 1) |> keep (ref text)\n0",
+        "def keep :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn keep text f =\n    let g = \\() -> String.len text\n    g\ndef leak :: own string -> (unit -> i64)\nfn leak text = (\\() -> 1) |> keep (ref text)\n0",
         "E1013",
         "task_result_retains_borrow",
     );
@@ -301,7 +301,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
         }
     }
     const KEEP: &str =
-        "def keep :: ref string -> (unit -> i64)\nfn keep text = \\() -> String.length text\n";
+        "def keep :: ref string -> (unit -> i64)\nfn keep text = \\() -> String.len text\n";
     for (source, direct, piped) in [
         // keep_leak: the result captures the reference.
         (
@@ -313,7 +313,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
         ),
         // A body that lends a way to write keeps what the callee stores there (A31's store facts).
         (
-            "def mark :: ref string -> ref mut [(unit -> i64)] -> unit\nfn mark text r = Array.write 0 (\\() -> String.length text) r\ndef make :: ref string -> (unit -> i64)\nfn make text =\n    let mut g = [\\() -> 0]\n    mark text (ref mut g)\n    g[0]\ndef leak :: own string -> (unit -> i64)\nfn leak text = make (ref text)\n0".to_owned(),
+            "def mark :: ref string -> ref mut [(unit -> i64)] -> unit\nfn mark text r = Array.write 0 (\\() -> String.len text) r\ndef make :: ref string -> (unit -> i64)\nfn make text =\n    let mut g = [\\() -> 0]\n    mark text (ref mut g)\n    g[0]\ndef leak :: own string -> (unit -> i64)\nfn leak text = make (ref text)\n0".to_owned(),
             "make (ref text)",
             "ref text |> make",
         ),
@@ -327,7 +327,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
     // `stash` returns that borrow and revokes the closed result that `closed_returns` proved
     // (A31), and the pipeline keeps the borrow of `text`.
     rejects_with_kind(
-        "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.length text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    ref text |> stash\nlet f = leak 123456789\nf ()",
+        "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    ref text |> stash\nlet f = leak 123456789\nf ()",
         "E1013",
         "borrow_outlives_block",
     );
@@ -340,7 +340,7 @@ fn a_pipeline_into_a_unary_function_uses_its_facts() {
 /// Both forms are rejected at the call, where `leak` returns what borrows its `text`.
 #[test]
 fn a_call_of_a_lock_writer_keeps_the_written_borrow_in_both_forms() {
-    let direct = "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.length text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text)\nlet f = leak 123456789\nf ()";
+    let direct = "def stash :: ref string -> (unit -> i64)\nfn stash text =\n    let m = Mutex.create [\\() -> 0]\n    Mutex.with_lock (ref m) (\\slot -> Array.write 0 (\\() -> String.len text) slot)\n    let arr = Mutex.into_inner m\n    arr[0]\ndef leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    stash (ref text)\nlet f = leak 123456789\nf ()";
     assert!(direct.contains("stash (ref text)"));
     for source in [
         direct.to_owned(),
@@ -373,7 +373,7 @@ fn a_call_of_a_lock_writer_keeps_the_written_borrow_in_both_forms() {
 #[test]
 fn inferred_facts_keep_what_a_type_variable_may_hold() {
     const SNEAKY: &str = "def sneaky :: ref 'k -> own (ref 'k -> 'v) -> own ('v -> (unit -> i64)) -> (unit -> i64)\nfn sneaky x f wrap = wrap (f x)\ndef g :: own 'a -> own (ref 'a -> 'v) -> own ('v -> (unit -> i64)) -> i64\nfn g x f w =\n    let h = sneaky (ref x) f w\n    let moved = x\n    h ()\n";
-    let source = format!("{SNEAKY}g \"abc\" (\\t -> \\() -> String.length t) (\\k -> k)");
+    let source = format!("{SNEAKY}g \"abc\" (\\t -> \\() -> String.len t) (\\k -> k)");
     let error = analyze(&source).expect_err(&source);
     assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
     assert_eq!(
@@ -391,7 +391,7 @@ fn inferred_facts_keep_what_a_type_variable_may_hold() {
     );
     accepts(&format!("{SNEAKY}g 5 (\\t -> \\() -> deref t) (\\k -> k)"));
     // The abstract body does not see what `Array.write` stores either.
-    let stash = "def stash :: ref 'k -> own (ref 'k -> (unit -> i64)) -> (unit -> i64)\nfn stash x f =\n    let mut arr = [\\() -> 0]\n    Array.write 0 (f x) (ref mut arr)\n    arr[0]\ndef g :: own 'a -> own (ref 'a -> (unit -> i64)) -> i64\nfn g x f =\n    let h = stash (ref x) f\n    let moved = x\n    h ()\ng \"abc\" (\\t -> \\() -> String.length t)";
+    let stash = "def stash :: ref 'k -> own (ref 'k -> (unit -> i64)) -> (unit -> i64)\nfn stash x f =\n    let mut arr = [\\() -> 0]\n    Array.write 0 (f x) (ref mut arr)\n    arr[0]\ndef g :: own 'a -> own (ref 'a -> (unit -> i64)) -> i64\nfn g x f =\n    let h = stash (ref x) f\n    let moved = x\n    h ()\ng \"abc\" (\\t -> \\() -> String.len t)";
     let error = analyze(stash).expect_err(stash);
     assert_eq!(error.code, "E1005", "{stash}\n{}", error.message);
     assert_eq!(
@@ -421,7 +421,7 @@ fn an_exhausted_fixed_point_keeps_the_facts_that_settled() {
         ));
         if index == 0 {
             source.push_str(&format!(
-                "if String.length t0 > 100 then f{next} {} else\n    let g = \\() -> String.length t0\n    g\n",
+                "if String.len t0 > 100 then f{next} {} else\n    let g = \\() -> String.len t0\n    g\n",
                 rotated.join(" ")
             ));
         } else {

@@ -122,7 +122,7 @@ fn unicode_tables_are_linked_only_on_use() {
     for source in [
         "export def answer :: i64 -> i64\nfn answer x = x + 1",
         "Unicode.version ()",
-        "let text = \"Straße\"\nString.to_ascii_upper (ref text)",
+        "let text = \"Straße\"\nString.upper (ref text)",
     ] {
         for ir in library(&accepts(source)) {
             assert!(!ir.contains("@tz.unicode."), "{source}\n{ir}");

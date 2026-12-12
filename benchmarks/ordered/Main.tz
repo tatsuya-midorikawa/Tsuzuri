@@ -42,7 +42,7 @@ fn lookup_random size =
     let map = filled (ref keys)
     let! first = Time.mono ()
     let mut total = 0i64u
-    for index in 0i64 ..= size - 1 do total = fold total (Maybe.default_value 0 (Map.get keys[index] (ref map)))
+    for index in 0i64 ..= size - 1 do total = fold total (Maybe.or 0 (Map.get keys[index] (ref map)))
     let! second = Time.mono ()
     (total, Result.get second - Result.get first)
 
@@ -73,11 +73,11 @@ fn update_counter size =
     for _index in 0i64 ..= size - 1 do
         state = next_state state
         let key = (state >>> 33) & 1023
-        let count = Maybe.default_value 0 (Map.get key (ref counts))
+        let count = Maybe.or 0 (Map.get key (ref counts))
         counts = Map.insert key (count + 1) counts
     let! second = Time.mono ()
     let mut total = 0i64u
-    for key in 0i64u ..= 1023i64u do total = fold total (Maybe.default_value 0 (Map.get key (ref counts)))
+    for key in 0i64u ..= 1023i64u do total = fold total (Maybe.or 0 (Map.get key (ref counts)))
     (total, Result.get second - Result.get first)
 
 def set_algebra :: i64 -> (i64u * i64)

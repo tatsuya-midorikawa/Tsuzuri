@@ -7399,7 +7399,7 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// bound value stores a borrow of its local instead (`drop_keeps_self`).
     ///
     /// `origin` is the expression that gives the value, when it is known: a lambda whose captures
-    /// run no code when they are dropped (`\() -> String.length bt`) runs none either, whatever its
+    /// run no code when they are dropped (`\() -> String.len bt`) runs none either, whatever its
     /// type says (`value_runs_drop_code`).
     ///
     /// A `Drop.drop` may also hand what the value holds, or a borrow of the value, to a function
@@ -7586,7 +7586,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .any(|value| self.value_runs_drop_code(Some(value), &value.ty, depth + 1))
             }
             // A literal drops its elements, and a record or union value its own `Drop.drop` when
-            // its type has one: `Ctx { buf: ref mut arr, cb: \() -> String.length nr }` drops a
+            // its type has one: `Ctx { buf: ref mut arr, cb: \() -> String.len nr }` drops a
             // reference and a lambda that captured one, which run nothing.
             E::Array(elements) | E::List(elements) | E::Tuple(elements) => elements
                 .iter()
@@ -8335,7 +8335,7 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// A31: the locals of a block are dropped at its end in the reverse order of their
     /// declarations, so a value whose drop may run a user `Drop.drop` (`drop_reads`) must not hold
     /// a borrow of a local declared after it in the same block: that local is gone when the
-    /// `Drop.drop` runs and may read the borrow (`holder = Caller { f: \() -> String.length t }`
+    /// `Drop.drop` runs and may read the borrow (`holder = Caller { f: \() -> String.len t }`
     /// with `holder` declared before the string). The check looks at what each local holds when
     /// the block ends, however it got there: an assignment, a write in place, a lock's callback, or
     /// a store in a hidden environment. A value moved away whole on every path is not dropped

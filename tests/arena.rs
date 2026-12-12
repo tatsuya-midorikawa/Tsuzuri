@@ -438,7 +438,7 @@ let nums = [5i64]
 let words = [\"ab\"]
 let b1 = Maybe.Some (Boxed { item: 10i64, opt: Maybe.Some 20i64 })
 let b2 = Maybe.Some (Boxed { item: \"ok\", opt: Maybe.Some \"yes\" })
-let s1 = Maybe.default_value 0 (first_copy nums) + Maybe.default_value 0 (proj_copy b1) + Maybe.default_value 0 (flat_copy b1)
+let s1 = Maybe.or 0 (first_copy nums) + Maybe.or 0 (proj_copy b1) + Maybe.or 0 (flat_copy b1)
 let f1 = match first_ref words with | Maybe.Some r -> r.length | Maybe.None -> 0
 let f2 = match proj_ref b2 with | Maybe.Some r -> r.length | Maybe.None -> 0
 let f3 = match flat_ref b2 with | Maybe.Some r -> r.length | Maybe.None -> 0
@@ -719,7 +719,7 @@ fn a56_postfix_at_lookup_places_borrows_and_diagnostics() {
          r.value",
         "let xs = [10, 20, 30]\n\
          let mut i = 0\n\
-         Maybe.default_value 0 (i?@[{ i = 2; ref xs }]) + i",
+         Maybe.or 0 (i?@[{ i = 2; ref xs }]) + i",
         // `key?@[container]` is an argument of a `ref` parameter like `container?[key]`.
         "def has :: ref Maybe<i64> -> bool = \\m -> Maybe.is_some m\n\
          let xs = [1, 2, 3]\n\
@@ -831,7 +831,7 @@ let key = \"k\"
 let a4 = match lookup_opt_map (Maybe.Some (ref names)) (ref key) with | Maybe.Some r -> deref r | Maybe.None -> 0
 let nums = [5i64]
 let words = [\"ab\"]
-let a5 = Maybe.default_value 0 (first_copy nums) + (match first_ref words with | Maybe.Some r -> r.length | Maybe.None -> 0)
+let a5 = Maybe.or 0 (first_copy nums) + (match first_ref words with | Maybe.Some r -> r.length | Maybe.None -> 0)
 a1 + a2 + a3 + a4 + a5 + \"k\"@[names]
 ";
     for ir in emits_2028(generic_and_ref_keys) {
@@ -871,17 +871,17 @@ let mut g: Arena<Node> = Arena.empty()
 let c = Arena.insert (Node { value: 30, next: Maybe.None }) (ref mut g)
 let b = Arena.insert (Node { value: 20, next: Maybe.Some c }) (ref mut g)
 let a = Arena.insert (Node { value: 10, next: Maybe.Some b }) (ref mut g)
-let l1 = Maybe.default_value 0 (lent_length (ref some))
+let l1 = Maybe.or 0 (lent_length (ref some))
 let l2 = match lent_label (ref some) with | Maybe.Some text -> text.length | Maybe.None -> 0
 let l3 = match ref_label (Maybe.Some (ref bag)) with | Maybe.Some text -> text.length | Maybe.None -> 0
-let l4 = Maybe.default_value 0 (rc_count (ref shared))
-let l5 = Maybe.default_value 0 (lent_argument (ref some))
-let l6 = Maybe.default_value 0 (walk (ref g) a)
-let l7 = Maybe.default_value 0 (owned_length (Maybe.Some (Bag { label: \"moved\", count: 1 })))
+let l4 = Maybe.or 0 (rc_count (ref shared))
+let l5 = Maybe.or 0 (lent_argument (ref some))
+let l6 = Maybe.or 0 (walk (ref g) a)
+let l7 = Maybe.or 0 (owned_length (Maybe.Some (Bag { label: \"moved\", count: 1 })))
 let shelf = Maybe.Some (Shelf { top: Maybe.Some (Bag { label: \"top\", count: 9 }), tag: Maybe.Some 3 })
-let l9 = Maybe.default_value 0 (top_label (ref shelf)) + Maybe.default_value 0 (shelf_tag (ref shelf))
+let l9 = Maybe.or 0 (top_label (ref shelf)) + Maybe.or 0 (shelf_tag (ref shelf))
 let l10 = match top_bag (ref shelf) with | Maybe.Some bag -> bag.count | Maybe.None -> 0
-let l8 = Maybe.default_value 0 (owned_argument some)
+let l8 = Maybe.or 0 (owned_argument some)
 l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10
 ";
     for ir in emits_2028(lent_and_owned) {
@@ -893,7 +893,7 @@ l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10
         "def half :: i64 -> Maybe<i64> = \\x -> if x % 2 == 0 then Maybe.Some (x / 2) else Maybe.None\n\
          def chain :: Maybe<i64> -> i64 -> Maybe<i64> = \\m k -> m |?> half |?> $ + k |> ($ |?> $ * 2)\n\
          def boxed :: Maybe<i64> -> i64 -> Maybe<i64> = \\m k -> Maybe.map (\\x -> x + k) m\n\
-         Maybe.default_value 0 (chain (Maybe.Some 8) 1) + Maybe.default_value 0 (boxed (Maybe.Some 8) 1)",
+         Maybe.or 0 (chain (Maybe.Some 8) 1) + Maybe.or 0 (boxed (Maybe.Some 8) 1)",
     );
     for ir in inline {
         let body = |name: &str| {
@@ -919,7 +919,7 @@ record Node { name: Maybe<string> }
 def inc :: i64 -> i64 = \\x -> x + 1
 def some :: ref Maybe<i64> -> bool = \\m -> Maybe.is_some m
 def bang :: ref string -> string = \\text -> text + \"!\"
-def len :: Maybe<string> -> i64 = \\m -> Maybe.default_value 0 (m |?> $.length)
+def len :: Maybe<string> -> i64 = \\m -> Maybe.or 0 (m |?> $.length)
 def take :: string -> i64 = \\text -> text.length
 def field_length :: Bag -> Maybe<i64> = \\b -> b.label |?> $.length
 def field_point_free :: ref Bag -> Maybe<i64> = \\b -> b.label |?> take
@@ -938,15 +938,15 @@ let bag = Bag { label: Maybe.Some \"abc\", count: 1 }
 let xs = [Maybe.Some \"x\", Maybe.None]
 let mut g: Arena<Node> = Arena.empty()
 let h = Arena.insert (Node { name: Maybe.Some \"n\" }) (ref mut g)
-let c = Maybe.default_value 0 (field_length bag) + Maybe.default_value 0 (field_point_free (ref bag))
-let d = Maybe.default_value 0 (bag.label |?> take) + Maybe.default_value 0 (xs[0] |?> take) + Maybe.default_value 0 (g[h].name |?> take)
+let c = Maybe.or 0 (field_length bag) + Maybe.or 0 (field_point_free (ref bag))
+let d = Maybe.or 0 (bag.label |?> take) + Maybe.or 0 (xs[0] |?> take) + Maybe.or 0 (g[h].name |?> take)
 let kept = bag.count + xs.length
 let rc = pass (pass_block (Maybe.Some (Rc.new (Bag { label: Maybe.None, count: 7 }))))
 let e = match rc with | Maybe.Some shared -> shared.count | Maybe.None -> 0
 let nested = Maybe.Some (Maybe.Some \"four\")
 let f = match lent_nested (ref nested) with | Maybe.Some text -> text.length | Maybe.None -> 0
 let numbers = Maybe.Some (Maybe.Some 5)
-let n = Maybe.default_value 0 (copy_nested (ref numbers)) + Maybe.default_value 0 ((owned_nested nested) |?> $.length)
+let n = Maybe.or 0 (copy_nested (ref numbers)) + Maybe.or 0 ((owned_nested nested) |?> $.length)
 if a then b + c + d + kept + e + f + n else 0
 ";
     for ir in emits_2028(arguments_places_and_topics) {
@@ -980,7 +980,7 @@ if a then b + c + d + kept + e + f + n else 0
     );
     rejects_2028(
         "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
-         Maybe.default_value 0 (Maybe.Some \"ab\" |?> twice $ $)",
+         Maybe.or 0 (Maybe.Some \"ab\" |?> twice $ $)",
         "E1012",
     );
     // A stage with `$` binds a left side that is a `let mut` variable, so a non-Copy one is moved
@@ -1184,7 +1184,7 @@ let holder = Holder { label: \"ab\", loud: Loud { name: \"v\" } }
              do! text_of n |> pad $ 1 |> ignore $\n    \
              return n + 1\n\
          }\n\
-         Maybe.default_value 0 built",
+         Maybe.or 0 built",
     );
 
     // The stages that still bind: a `let mut` variable, what an exclusive reference reaches (the
@@ -1298,18 +1298,18 @@ fn run n =
     same_failure(
         &format!(
             "{BAG}let m = bag.label |> Maybe {{ let! n = Maybe.Some 1; return pad $ n }}\n\
-             let shown = Maybe.default_value 0 m\nshown + bag.count"
+             let shown = Maybe.or 0 m\nshown + bag.count"
         ),
         &format!(
             "{BAG}let m = Maybe {{ let! n = Maybe.Some 1; return pad bag.label n }}\n\
-             let shown = Maybe.default_value 0 m\nshown + bag.count"
+             let shown = Maybe.or 0 m\nshown + bag.count"
         ),
         "E1012",
         "'bag'",
     );
     accepts(&format!(
         "{BAG}let m = {{ bag.label }} |> Maybe {{ let! n = Maybe.Some 1; return pad $ n }}\n\
-         let shown = Maybe.default_value 0 m\nshown + bag.count"
+         let shown = Maybe.or 0 m\nshown + bag.count"
     ));
     same_failure(
         &format!(
@@ -1566,39 +1566,39 @@ def bump :: mut Bag -> i64 = \\b -> { b.count = b.count + 10; b.count }
 def take_bag :: own Bag -> i64 = \\b -> b.label.length + b.count
 
 let m = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.Some \"inner\" })
-let b1 = Maybe.default_value 0 (m |?> count_of) +
-    Maybe.default_value 0 (m |?> pad_bag $ 10) +
-    Maybe.default_value 0 (m |?> $.count) +
-    Maybe.default_value 0 (m |?> $.label.length)
+let b1 = Maybe.or 0 (m |?> count_of) +
+    Maybe.or 0 (m |?> pad_bag $ 10) +
+    Maybe.or 0 (m |?> $.count) +
+    Maybe.or 0 (m |?> $.label.length)
 let borrowed_lbl: Maybe<ref string> = m |?> (ref $.label)
 let borrowed_opt: Maybe<ref string> = m |?> (ref $.opt)
 let b2 = (match borrowed_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0) +
     (match borrowed_opt with | Maybe.Some t -> t.length | Maybe.None -> 0)
-let cap_m_rec = Maybe.default_value 0 (m |?> {
+let cap_m_rec = Maybe.or 0 (m |?> {
     let rec add_bag: i64 -> i64 = \\extra -> $.label.length + extra;
     add_bag 6
 })
-let shadow_m_block = Maybe.default_value 0 (m |?> { let m = 3; $.label.length + m })
+let shadow_m_block = Maybe.or 0 (m |?> { let m = 3; $.label.length + m })
 let m_for_closure = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.None })
 let cap_m = m_for_closure |?> (\\extra -> $.label.length + extra)
 let m_shadow = Maybe.Some (Bag { label: \"hello\", count: 4, opt: Maybe.None })
 let b3 = cap_m_rec +
     shadow_m_block +
     (match cap_m with | Maybe.Some f -> f 6 | Maybe.None -> 0) +
-    Maybe.default_value 0 (m_shadow |?> (\\m_shadow -> $.label.length + m_shadow) 3)
-let consumed_m = Maybe.default_value 0 (m |?> take_bag)
+    Maybe.or 0 (m_shadow |?> (\\m_shadow -> $.label.length + m_shadow) 3)
+let consumed_m = Maybe.or 0 (m |?> take_bag)
 
 let rows = Maybe.Some [[1, 2], [3, 4]]
-let b4 = Maybe.default_value 0 (rows |?> $[1][0]) +
-    Maybe.default_value 0 (rows |?> $?[1] |?> $?[1]) +
-    Maybe.default_value 0 (rows |?> $.length)
+let b4 = Maybe.or 0 (rows |?> $[1][0]) +
+    Maybe.or 0 (rows |?> $?[1] |?> $?[1]) +
+    Maybe.or 0 (rows |?> $.length)
 let tail = Rc.new (PipeLink { value: 20, next: Maybe.None })
 let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some tail }))
-let b5 = Maybe.default_value 0 (first |?> $.next |?> $.value) +
-    Maybe.default_value 0 (first |?> $.value)
+let b5 = Maybe.or 0 (first |?> $.next |?> $.value) +
+    Maybe.or 0 (first |?> $.value)
 let mut target = Bag { label: \"mut\", count: 1, opt: Maybe.None }
 let m_ref_mut = Maybe.Some (ref mut target)
-let b6 = Maybe.default_value 0 (m_ref_mut |?> bump) + Maybe.default_value 0 (m_ref_mut |?> bump $)
+let b6 = Maybe.or 0 (m_ref_mut |?> bump) + Maybe.or 0 (m_ref_mut |?> bump $)
 let b6_after = target.count
 
 let maybes = [Maybe.Some (Bag { label: \"x\", count: 2, opt: Maybe.None }), Maybe.None]
@@ -1606,19 +1606,19 @@ let mut view_sum = 0
 for elem in maybes do {
     let v_lbl: Maybe<ref string> = elem |?> $.label;
     view_sum = view_sum +
-        Maybe.default_value 0 (elem |?> count_of) +
-        Maybe.default_value 0 (elem |?> $.label.length) +
+        Maybe.or 0 (elem |?> count_of) +
+        Maybe.or 0 (elem |?> $.label.length) +
         (match v_lbl with | Maybe.Some s -> s.length | Maybe.None -> 0)
 }
 
 let nested = Maybe.Some (Maybe.Some \"abcd\")
-let b7 = Maybe.default_value 0 (nested |?> ($ |?> $.length)) +
-    Maybe.default_value 0 (nested |?> $ |?> $.length)
+let b7 = Maybe.or 0 (nested |?> ($ |?> $.length)) +
+    Maybe.or 0 (nested |?> $ |?> $.length)
 let mp = Maybe.Some (Pair { a: \"aa\", b: \"bbb\" })
 let only_a: Maybe<string> = mp |?> $.a
-let b8 = Maybe.default_value 0 (only_a |?> $.length)
+let b8 = Maybe.or 0 (only_a |?> $.length)
 let mut reassign = Maybe.Some \"hello\"
-let b9 = Maybe.default_value 0 (reassign |?> { reassign = Maybe.None; $.length })
+let b9 = Maybe.or 0 (reassign |?> { reassign = Maybe.None; $.length })
 b1 + b2 + b3 + consumed_m + b4 + b5 + b6 + b6_after + view_sum + b7 + b8 + b9
 ";
     for ir in emits_2028(optional_pipe_places) {
@@ -1629,8 +1629,8 @@ b1 + b2 + b3 + consumed_m + b4 + b5 + b6 + b6_after + view_sum + b7 + b8 + b9
         "record Bag { label: string }\n\
          def take :: own Bag -> i64 = \\b -> b.label.length\n\
          let m = Maybe.Some (Bag { label: \"ab\" })\n\
-         let a = Maybe.default_value 0 (m |?> take)\n\
-         a + Maybe.default_value 0 (m |?> $.label.length)",
+         let a = Maybe.or 0 (m |?> take)\n\
+         a + Maybe.or 0 (m |?> $.label.length)",
         "E1012",
     );
     assert!(
@@ -1641,7 +1641,7 @@ b1 + b2 + b3 + consumed_m + b4 + b5 + b6 + b6_after + view_sum + b7 + b8 + b9
     let opt_twice = rejects_2028(
         "def twice :: own string -> own string -> i64 = \\a b -> a.length + b.length\n\
          let m = Maybe.Some \"ab\"\n\
-         Maybe.default_value 0 (m |?> twice $ $)",
+         Maybe.or 0 (m |?> twice $ $)",
         "E1012",
     );
     assert!(
@@ -1682,10 +1682,10 @@ def update_param {r} :: own Maybe<ref mut {r} Bag> -> i64 = \\m ->
     let a = m |?> { $.count += 5; $.count }
     let b = m |?> { $.count += $.count; $.label += \"x\"; (deref $).count += 2; $.count + $.label.length }
     let c = m |?> $.count
-    Maybe.default_value 0 a + Maybe.default_value 0 b + Maybe.default_value 0 c
+    Maybe.or 0 a + Maybe.or 0 b + Maybe.or 0 c
 
 def read_rows_param :: own Maybe<[[string]]> -> i64 = \\rows ->
-    Maybe.default_value 0 (rows |?> (one ())@[$].length)
+    Maybe.or 0 (rows |?> (one ())@[$].length)
 
 let mut bag = Bag { label: \"m\", count: 1 }
 let m = Maybe.Some (ref mut bag)
@@ -1728,11 +1728,11 @@ let e1 = mut_m |?> { mut_m = Maybe.None; $.count += 5; $.count }
 let mut mut_rows = Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]]
 let e2 = mut_rows |?> { mut_rows = Maybe.None; (one ())@[$].length }
 
-Maybe.default_value 0 a1 + Maybe.default_value 0 a2 + Maybe.default_value 0 a3 + bag_after +
-    from_param + Maybe.default_value 0 b1 + Maybe.default_value 0 c1 +
-    Maybe.default_value 0 d1 + Maybe.default_value 0 d2 + Maybe.default_value 0 d3 + d4 +
-    Maybe.default_value 0 d5 + Maybe.default_value 0 d6 + Maybe.default_value 0 d7 +
-    Maybe.default_value 0 e1 + Maybe.default_value 0 e2
+Maybe.or 0 a1 + Maybe.or 0 a2 + Maybe.or 0 a3 + bag_after +
+    from_param + Maybe.or 0 b1 + Maybe.or 0 c1 +
+    Maybe.or 0 d1 + Maybe.or 0 d2 + Maybe.or 0 d3 + d4 +
+    Maybe.or 0 d5 + Maybe.or 0 d6 + Maybe.or 0 d7 +
+    Maybe.or 0 e1 + Maybe.or 0 e2
 ";
     for ir in emits_2028(source) {
         assert!(!ir.is_empty());
@@ -1742,7 +1742,7 @@ Maybe.default_value 0 a1 + Maybe.default_value 0 a2 + Maybe.default_value 0 a3 +
     for ir in emits(
         "def one :: unit -> i64 = \\() -> 1\n\
          let rows = Maybe.Some [[\"a\", \"bb\"], [\"ccc\"]]\n\
-         Maybe.default_value 0 (rows |?> (one ())@[$].length)",
+         Maybe.or 0 (rows |?> (one ())@[$].length)",
     ) {
         assert!(!ir.is_empty());
     }
@@ -1751,7 +1751,7 @@ Maybe.default_value 0 a1 + Maybe.default_value 0 a2 + Maybe.default_value 0 a3 +
     rejects_2028(
         "let mut rows = [[\"a\"], [\"bb\"]]\n\
          let m = Maybe.Some (ref mut rows)\n\
-         Maybe.default_value 0 (m |?> ({ Array.write 0 [\"x\"] $; 1 })@[$].length)",
+         Maybe.or 0 (m |?> ({ Array.write 0 [\"x\"] $; 1 })@[$].length)",
         "E1014",
     );
 }
@@ -1902,7 +1902,7 @@ fn ga09_optional_pipe_copy_view_local_uses_value_at_entry_ir() {
 def total :: [Maybe<i64>] -> i64 = \\maybes ->
     let mut sum = 0
     for m in maybes do
-        sum = sum + Maybe.default_value 0 (m |?> $ + 1)
+        sum = sum + Maybe.or 0 (m |?> $ + 1)
     sum
 
 total [Maybe.Some 1, Maybe.None, Maybe.Some 3]
@@ -1912,7 +1912,7 @@ def total :: [Maybe<i64>] -> i64 = \\maybes ->
     let mut sum = 0
     for m in maybes do
         let v = m
-        sum = sum + Maybe.default_value 0 (v |?> $ + 1)
+        sum = sum + Maybe.or 0 (v |?> $ + 1)
     sum
 
 total [Maybe.Some 1, Maybe.None, Maybe.Some 3]
@@ -1952,30 +1952,30 @@ def sub :: i64 -> i64 -> i64 = \\a b -> a - b
 def sum_inc :: [Maybe<i64>] -> i64 = \\xs ->
     let mut s = 0
     for m in xs do
-        s = s + Maybe.default_value 0 (m |?> inc)
+        s = s + Maybe.or 0 (m |?> inc)
     s
 
 def sum_sub :: [Maybe<i64>] -> i64 = \\xs ->
     let mut s = 0
     for m in xs do
-        s = s + Maybe.default_value 0 (m |?> sub $ 1)
+        s = s + Maybe.or 0 (m |?> sub $ 1)
     s
 
 def sum_refs {r} :: [Maybe<ref {r} Bag>] -> i64 = \\xs ->
     let mut s = 0
     for m in xs do
-        s = s + Maybe.default_value 0 (m |?> $.count)
+        s = s + Maybe.or 0 (m |?> $.count)
     s
 
 def from_box :: ref Box -> i64 = \\b ->
     match b with
-    | Box.Full m -> Maybe.default_value 0 (m |?> $ + 1)
+    | Box.Full m -> Maybe.or 0 (m |?> $ + 1)
     | Box.Empty -> 0
 
 def sum_pairs :: [Maybe<(i64 * i64)>] -> i64 = \\xs ->
     let mut s = 0
     for m in xs do
-        s = s + Maybe.default_value 0 (m |?> match $ with | (a, b) -> a + b)
+        s = s + Maybe.or 0 (m |?> match $ with | (a, b) -> a + b)
     s
 
 let bag = Bag { label: \"x\", count: 5 }
@@ -2018,7 +2018,7 @@ sum_inc [Maybe.Some 1, Maybe.None] +
          def take :: own Bag -> i64 = \\b -> b.label.length\n\
          let maybes = [Maybe.Some (Bag { label: \"a\" }), Maybe.None]\n\
          let mut sum = 0\n\
-         for m in maybes do { sum = sum + Maybe.default_value 0 (m |?> take) }\n\
+         for m in maybes do { sum = sum + Maybe.or 0 (m |?> take) }\n\
          sum",
         "E1012",
     );

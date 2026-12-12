@@ -321,7 +321,7 @@ Build options:
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
     --warn untrusted-extern
                          Report W1010 at extern functions that are used but not marked '@trusted'
-    --warn unwrap          Report W1011 at Maybe.get, Result.get, and Result.get_error in root code
+    --warn unwrap          Report W1011 at Maybe.get, Result.get, and Result.err in root code
     --report parallel      check only: print the Array calls that Parallel can replace and whether the
                            callbacks of the Parallel calls are pure, on stdout
     --contracts off|check|test|prove
@@ -478,7 +478,7 @@ struct Arguments {
     warn_implicit_copy: bool,
     /// E15: report W1010 at the root package's used extern functions without `@trusted`.
     warn_untrusted_extern: bool,
-    /// NS05: report W1011 at root-package uses of `Maybe.get`, `Result.get`, and `Result.get_error`.
+    /// NS05: report W1011 at root-package uses of `Maybe.get`, `Result.get`, and `Result.err`.
     warn_unwrap: bool,
     /// F15 `check --report parallel`: print the parallel report on stdout after a successful check.
     report_parallel: bool,

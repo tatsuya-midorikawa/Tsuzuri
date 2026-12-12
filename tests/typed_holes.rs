@@ -666,7 +666,7 @@ fn a56_typed_holes_and_attributes_coexist_with_postfix_at() {
     // A hole stays a hole next to the new operators, as a key and as a container.
     let key = one("let xs = [1, 2, 3]\nlet y: i64 = ?@[xs]\ny\n");
     assert_eq!(key.code, "E1030");
-    let optional_key = one("let xs = [1, 2, 3]\nMaybe.default_value 0 (?pick?@[xs])\n");
+    let optional_key = one("let xs = [1, 2, 3]\nMaybe.or 0 (?pick?@[xs])\n");
     assert_eq!(optional_key.code, "E1030");
     assert!(
         optional_key.message.contains("'?pick'"),

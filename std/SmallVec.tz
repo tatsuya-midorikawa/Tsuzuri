@@ -176,7 +176,7 @@ def as_slice :: ref SmallVec<'a, N> -> ref ['a] = \values ->
 ///
 /// ```tsuzuri run=20
 /// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20, 30]
-/// SmallVec.get 1 v |> Maybe.default_value 0
+/// SmallVec.get 1 v |> Maybe.or 0
 /// ```
 def get :: Copy<'a> => own i64 -> ref SmallVec<'a, N> -> Maybe<'a> = \index values ->
     if index < 0 || index >= values.len then Maybe.None
@@ -323,7 +323,7 @@ def extend_slice :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit = \i
 ///
 /// ```tsuzuri run=20%201
 /// let mut v: SmallVec<i64, 4> = SmallVec.of_array [10, 20]
-/// let last = SmallVec.pop_mut (ref mut v) |> Maybe.default_value 0
+/// let last = SmallVec.pop_mut (ref mut v) |> Maybe.or 0
 /// $"{last} {SmallVec.length (ref v)}"
 /// ```
 def pop_mut :: Copy<'a> => ref mut SmallVec<'a, N> -> Maybe<'a> = \values ->

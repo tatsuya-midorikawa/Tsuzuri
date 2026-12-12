@@ -198,20 +198,20 @@ fn shape i =
     let parsed: Maybe<f64> = Parse.parse (ref text)
     let number: Maybe<i128> = Parse.parse (ref "123")
     let wide: Maybe<i64> = Parse.parse (ref "9\u0663")
-    (Maybe.default_value 0.0 parsed as i64) + (if Maybe.is_none (ref wide) then 1 else 0) + i
+    (Maybe.or 0.0 parsed as i64) + (if Maybe.is_none (ref wide) then 1 else 0) + i
 "#,
     r#"export def shape :: i64 -> i64
 fn shape i =
-    let units = String.to_code_units "a\u00e9"
-    let back = String.from_code_units units
+    let units = String.to_u16 "a\u00e9"
+    let back = String.of_u16 units
     let maybe: Maybe<string> = if i > 0 then Maybe.Some "caf\u00e9" else Maybe.None
     back.length + (match maybe with | Some text -> text.length | None -> 0 - 1)
 "#,
     r#"export def shape :: i64 -> i64
 fn shape i =
     let shown = to_string ["a", "b\u00e9", "c\u3042"]
-    let utf8 = Utf8String.from_string (ref shown)
-    shown.length + Utf8String.length (ref utf8) + i
+    let utf8 = Utf8String.of_str (ref shown)
+    shown.length + Utf8String.len (ref utf8) + i
 "#,
     r#"extern def host_note :: ref string -> i64
 

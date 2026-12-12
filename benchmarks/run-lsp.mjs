@@ -54,8 +54,8 @@ ${picks.map((index) => `    sum = sum + Module${index}.run seed`).join("\n")}
 
 def main :: unit -> i32 = \\() ->
     let! line = IO.readln ()
-    let text = Maybe.default_value "" line
-    let seed = String.length text as i64u
+    let text = Maybe.or "" line
+    let seed = String.len text as i64u
     do! IO.writeln (to_string (total seed))
     0
 `);

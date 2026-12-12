@@ -79,7 +79,7 @@ fn utf16_validate count seed =
 export def utf8_roundtrip :: own i64 -> own i64 -> i64
 fn utf8_roundtrip count seed =
     let text = make_text count seed
-    let bytes = Utf8String.from_string ref text
+    let bytes = Utf8String.of_str ref text
     let restored = String.from_utf8 ref bytes
     assert (text == restored)
     text_sum ref restored + bytes.length

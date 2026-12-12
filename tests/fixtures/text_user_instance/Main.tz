@@ -8,8 +8,8 @@ instance Text<Name> {
 	fn find needle text = String.find (ref needle.value) (ref text.value)
 	fn rfind needle text = String.rfind (ref needle.value) (ref text.value)
 	fn contains needle text = String.contains (ref needle.value) (ref text.value)
-	fn starts_with prefix text = String.starts_with (ref prefix.value) (ref text.value)
-	fn ends_with suffix text = String.ends_with (ref suffix.value) (ref text.value)
+	fn starts_with prefix text = String.has_pfx (ref prefix.value) (ref text.value)
+	fn ends_with suffix text = String.has_sfx (ref suffix.value) (ref text.value)
 	fn slice first last text = match String.slice first last (ref text.value) with | Some part -> Some (Name { value: part }) | None -> None
 	fn sub first count text = match String.sub first count (ref text.value) with | Some part -> Some (Name { value: part }) | None -> None
 	fn join separator parts = Name { value: String.join (ref separator.value) (ref (Array.mapr (\part -> clone_string (ref part.value)) parts)) }
@@ -20,8 +20,8 @@ instance Text<Name> {
 	fn trim text = Name { value: String.trim (ref text.value) }
 	fn trim_start text = Name { value: String.trim_start (ref text.value) }
 	fn trim_end text = Name { value: String.trim_end (ref text.value) }
-	fn to_ascii_lower text = Name { value: String.to_ascii_lower (ref text.value) }
-	fn to_ascii_upper text = Name { value: String.to_ascii_upper (ref text.value) }
+	fn to_ascii_lower text = Name { value: String.lower (ref text.value) }
+	fn to_ascii_upper text = Name { value: String.upper (ref text.value) }
 	fn repeat count text = Name { value: String.repeat count (ref text.value) }
 	fn replace needle replacement text = Name { value: String.replace (ref needle.value) (ref replacement.value) (ref text.value) }
 }

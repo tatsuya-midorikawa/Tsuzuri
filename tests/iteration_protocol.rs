@@ -385,7 +385,7 @@ test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
         c0 == 0
             && c1 == 1
             && Vec.to_array lens == [1, 0, 2]
-            && scalar_count == Utf8String.char_count (ref jp)
+            && scalar_count == Utf8String.count_chars (ref jp)
             && iter_count == expected.length
             && span_checksum > 0
             && used.allocs == 0

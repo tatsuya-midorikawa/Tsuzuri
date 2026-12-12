@@ -466,7 +466,7 @@ fn programs_without_a_non_cpu_backend_keep_the_cpu_only_gpu_module() {
     }
     // Naming any non-CPU backend makes a program device aware, even without a kernel.
     for backend in ["Vulkan", "Cuda", "Metal", "Auto", "WebGpu"] {
-        let source = format!("let outcome = Gpu.request Gpu.{backend}\nResult.is_error (&outcome)");
+        let source = format!("let outcome = Gpu.request Gpu.{backend}\nResult.is_err (&outcome)");
         let module = analyze(&source).unwrap();
         assert!(module.gpu.kernels.is_empty(), "{backend}");
         let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Console, false).unwrap();

@@ -1222,10 +1222,10 @@ fn a57_formats_optional_pipes_and_pipe_topics_idempotently() {
         }
         assert_eq!(
             formatted_in(
-                "def f::Maybe<i64>->i64->i64=\\m k->Maybe.default_value 0 (m|?>$+k|?>( $*$ ))\n",
+                "def f::Maybe<i64>->i64->i64=\\m k->Maybe.or 0 (m|?>$+k|?>( $*$ ))\n",
                 edition,
             ),
-            "def f :: Maybe<i64> -> i64 -> i64 = \\m k -> Maybe.default_value 0 (m |?> $ + k |?> ($ * $))\n",
+            "def f :: Maybe<i64> -> i64 -> i64 = \\m k -> Maybe.or 0 (m |?> $ + k |?> ($ * $))\n",
             "{edition:?}"
         );
     }

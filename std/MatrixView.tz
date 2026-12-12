@@ -126,7 +126,7 @@ def at { r } :: own i64 -> own i64 -> MatrixView<'a> { r } -> ref { r } 'a = \ro
 /// ```tsuzuri run=5%20true
 /// let data = [1, 2, 3, 4, 5, 6]
 /// let view = MatrixView.of_array 2 3 data
-/// $"{Maybe.default_value 0 (MatrixView.get 1 1 view)} {Maybe.is_none (MatrixView.get 2 0 view)}"
+/// $"{Maybe.or 0 (MatrixView.get 1 1 view)} {Maybe.is_none (MatrixView.get 2 0 view)}"
 /// ```
 def get { r } :: Copy<'a> => own i64 -> own i64 -> MatrixView<'a> { r } -> Maybe<'a> = \row col view ->
     if row < 0 || row >= view.rows || col < 0 || col >= view.cols then Maybe.None

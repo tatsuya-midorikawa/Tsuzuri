@@ -47,7 +47,7 @@ fn json_module_is_reserved_and_loaded() {
     accepts(
         "union Token = Text of string | Number of i64\nlet token = Text \"a\"\nmatch token with\n| Text _ -> 1\n| Number n -> n",
     );
-    accepts("const Text: string = \"hello\"\nString.length (ref Text)");
+    accepts("const Text: string = \"hello\"\nString.len (ref Text)");
 }
 
 #[test]
@@ -65,10 +65,10 @@ fn numeral_functions_type_check() {
 #[test]
 fn parse_signature_and_ir_are_deterministic() {
     let used = ir(
-        "def round :: utf8string -> utf8string\nfn round text =\n    match Json.parse (ref text) with\n    | Ok value -> Json.to_utf8string (ref value)\n    | Error error -> Utf8String.from_string (ref (Display.display (ref error)))\n",
+        "def round :: utf8string -> utf8string\nfn round text =\n    match Json.parse (ref text) with\n    | Ok value -> Json.to_utf8 (ref value)\n    | Error error -> Utf8String.of_str (ref (Display.display (ref error)))\n",
     );
     assert!(used.contains("@tz.fn.Json.parse("), "{used}");
-    assert!(used.contains("@tz.fn.Json.to_utf8string("));
+    assert!(used.contains("@tz.fn.Json.to_utf8("));
     let unused = ir("def answer :: i64 -> i64\nfn answer x = x + 1\n");
     assert!(!unused.contains("Json."), "{unused}");
     rejects("let value = Json.parse \"[1]\"\n()", "E1003");
@@ -384,7 +384,7 @@ fn phase_two_instances_type_check() {
         accepts(&round_trip(ty));
     }
     accepts(
-        "union Color = Red | Green deriving (Encode, Decode, Eq, Ord, Hash)\nrecord Palette { by_name: Map<Color, f16>, used: HashSet<Color> } deriving (Encode, Decode)\ndef text :: ref Palette -> Result<utf8string, Json.Error>\nfn text palette = Json.serialize_pretty 2 palette\n",
+        "union Color = Red | Green deriving (Encode, Decode, Eq, Ord, Hash)\nrecord Palette { by_name: Map<Color, f16>, used: HashSet<Color> } deriving (Encode, Decode)\ndef text :: ref Palette -> Result<utf8string, Json.Error>\nfn text palette = Json.encode_pretty 2 palette\n",
     );
     // Decoding a map or set needs the key operations of its container.
     let message = rejects(&round_trip("Map<Json.Value, i64>"), "E1005");
@@ -392,7 +392,7 @@ fn phase_two_instances_type_check() {
     let message = rejects(&round_trip("HashSet<Json.Value>"), "E1005");
     assert!(message.contains("Hash<Json.Value>"), "{message}");
     accepts(
-        "def pretty :: ref Json.Value -> utf8string\nfn pretty value = Json.to_utf8string_pretty 4 value\n",
+        "def pretty :: ref Json.Value -> utf8string\nfn pretty value = Json.to_utf8_pretty 4 value\n",
     );
 }
 
@@ -719,7 +719,7 @@ test "token_equals and unescape_into refuse a token that is not a string of the 
     let refused = match Json.unescape_into input (ref number) (ref mut buffer) with
         | Error error -> code (ref error) == SYNTAX_1
         | Ok _ -> false
-    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_error (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && !(Json.token_equals u8"a" input (ref reversed)) && Result.is_error (ref (Json.unescape_into input (ref reversed) (ref mut buffer))) && Vec.length (ref buffer) == 0)
+    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_err (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && !(Json.token_equals u8"a" input (ref reversed)) && Result.is_err (ref (Json.unescape_into input (ref reversed) (ref mut buffer))) && Vec.length (ref buffer) == 0)
 
 test "token_equals holds only for a string token of the input that spells the text" =
     let text = u8"[12, \"a\\u0062\", \"plain\"]"

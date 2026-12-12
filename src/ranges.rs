@@ -1369,13 +1369,16 @@ fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bo
         return false;
     };
     let function = &module.functions[id];
+    let base = function.name.split(".$mono.").next();
     function.origin.module == ModuleOrigin::Std
-        && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
         && function.parameters.len() == 1
-        && function.name.split(".$mono.").next() == Some("length")
+        && matches!(
+            (function.module.as_str(), base),
+            ("Array", Some("length")) | ("String" | "Utf8String", Some("len"))
+        )
 }
 
-/// `.length` or `Array.length` / `String.length` / `Utf8String.length` / `Vec.length`, returning
+/// `.length` or `Array.length` / `String.len` / `Utf8String.len` / `Vec.length`, returning
 /// the collection target (F12, PR24).
 fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Target> {
     match &expression.kind {
@@ -2844,7 +2847,7 @@ def else_str :: ref string -> i64 -> i16u
 fn else_str s i = if i < 0 || i >= s.length then 0i16u else s[i]
 
 def else_u8 :: ref utf8string -> i64 -> ubyte
-fn else_u8 s i = if i < 0 || i >= Utf8String.length s then 0ubyte else s[i]
+fn else_u8 s i = if i < 0 || i >= Utf8String.len s then 0ubyte else s[i]
 
 def else_vec :: ref Vec<i64> -> i64 -> i64
 fn else_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i]

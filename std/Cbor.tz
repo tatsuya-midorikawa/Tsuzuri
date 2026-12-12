@@ -121,7 +121,7 @@ private def number :: own Vec<ubyte> -> ref Json.Numeral -> Result<Vec<ubyte>, J
 /// The bytes of `text` as a CBOR text string; a lone surrogate gives `LoneSurrogate`.
 private def text_item :: own Vec<ubyte> -> ref string -> Result<Vec<ubyte>, Json.Error> = \output text ->
     if !(String.is_well_formed text) then Result.Error (failure Json.LoneSurrogate (- 1)) else
-        let bytes = Utf8String.to_bytes (Utf8String.from_string text)
+        let bytes = Utf8String.to_bytes (Utf8String.of_str text)
         let mut out = head output 3 (bytes.length as i64u)
         for byte in bytes do out = Vec.push_owned byte out
         Result.Ok out
@@ -235,7 +235,7 @@ private def float_value :: own i64u -> own i64 -> own i64 -> Maybe<f64> = \bits 
         let magnitude = (significand as f64) * two_to power
         Maybe.Some (if negative then -magnitude else magnitude)
 
-private def numeral_of :: own string -> Json.Value = \text -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.from_string (ref text)))))
+private def numeral_of :: own string -> Json.Value = \text -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (ref text)))))
 
 /// The decimal text of an unsigned big-endian magnitude, `-1 - n` for a negative bignum.
 private def bignum_text :: ref [ubyte] -> own i64 -> own i64 -> own bool -> string = \bytes first last negative ->
@@ -375,7 +375,7 @@ private def and members_at :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> Re
 /// ```tsuzuri run=[1,-1,1.5]
 /// let bytes: [ubyte] = [131, 1, 32, 249, 62, 0]
 /// match Cbor.decode bytes with
-/// | Ok value -> String.from_utf8 (Json.to_utf8string value)
+/// | Ok value -> String.from_utf8 (Json.to_utf8 value)
 /// | Error error -> Display.display error
 /// ```
 def decode :: ref [ubyte] -> Result<Json.Value, Json.Error> = \bytes ->

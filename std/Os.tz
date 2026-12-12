@@ -31,7 +31,7 @@ def message :: ref Error -> string = \error ->
 /// | Result.Error _ -> []
 /// ```
 def encode :: ref string -> Result<utf8string, Error> = \text ->
-    if String.is_well_formed text then Result.Ok (Utf8String.from_string text)
+    if String.is_well_formed text then Result.Ok (Utf8String.of_str text)
     else Result.Error (Error { kind: InvalidEncoding, code: 0i32 })
 
 /// Decodes a status the runtime returned: `(kind <<< 32) | code`, with kind 1 to 7 in declaration order.

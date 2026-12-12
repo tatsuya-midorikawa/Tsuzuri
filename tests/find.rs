@@ -117,12 +117,12 @@ fn the_borrow_tier_ignores_one_outer_ref() {
     let root = Root::new("borrow");
     let text = stdout(&find(&root, &["string -> i64"]));
     assert!(
-        text.contains("borrow  String.length :: ref string -> i64\n"),
+        text.contains("borrow  String.len :: ref string -> i64\n"),
         "{text}"
     );
-    assert!(text.contains("borrow  String.char_count :: ref string -> i64\n"));
+    assert!(!text.contains("String.char_count"), "{text}");
     let text = stdout(&find(&root, &["ref string -> string -> bool"]));
-    for name in ["String.contains", "String.ends_with", "String.starts_with"] {
+    for name in ["String.contains", "String.has_pfx", "String.has_sfx"] {
         assert!(text.contains(&format!("borrow  {name} :: ")), "{text}");
     }
     assert!(!text.contains("exact "));
@@ -154,9 +154,9 @@ fn result_and_takes_options() {
     let text = stdout(&find(&root, &["--limit", "100", "--result", "bool"]));
     assert!(text.contains("exact   Array.is_empty :: "), "{text}");
     let text = stdout(&find(&root, &["--takes", "string", "--result", "i64"]));
-    assert!(text.contains("borrow  String.length :: "), "{text}");
+    assert!(text.contains("borrow  String.len :: "), "{text}");
     let text = stdout(&find(&root, &["--takes", "ref string", "--result", "i64"]));
-    assert!(text.contains("exact   String.length :: "), "{text}");
+    assert!(text.contains("exact   String.len :: "), "{text}");
 }
 
 #[test]

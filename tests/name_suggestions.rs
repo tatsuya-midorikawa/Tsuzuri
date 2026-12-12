@@ -93,7 +93,7 @@ fn a_bare_member_name_gets_qualified_candidates() {
     assert!(
         found
             .iter()
-            .any(|(name, how, _)| *name == "String.length" && *how == "qualify")
+            .any(|(name, how, _)| *name == "List.length" && *how == "qualify")
     );
     assert!(diagnostic.fixes.is_empty());
     assert!(

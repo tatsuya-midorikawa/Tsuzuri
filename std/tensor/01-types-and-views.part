@@ -331,8 +331,8 @@ def at { r } :: own [i64] -> ref View<'a> { r } -> ref { r } 'a = \index view ->
 /// ```tsuzuri run=4%20-1
 /// let t = Tensor.init [2, 3] (\i -> i)
 /// let v = Tensor.view t
-/// let inside = Maybe.default_value (-1) (Tensor.get [1, 1] v)
-/// let outside = Maybe.default_value (-1) (Tensor.get [2, 0] v)
+/// let inside = Maybe.or (-1) (Tensor.get [1, 1] v)
+/// let outside = Maybe.or (-1) (Tensor.get [2, 0] v)
 /// $"{inside} {outside}"
 /// ```
 def get :: Copy<'a> => own [i64] -> ref View<'a> -> Maybe<'a> = \index view ->

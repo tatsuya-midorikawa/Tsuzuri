@@ -215,7 +215,7 @@ fn rejects_moving_fields_out_of_drop_types() {
 #[test]
 fn allows_copy_fields_and_borrows_of_drop_types() {
     accepts(&format!(
-        "{RESOURCE}{MAKE}def take :: Resource -> i64 = \\value -> value.id\nexport def reads :: i64\nfn reads =\n    let r = make 1\n    let length = String.length (ref r.name)\n    let first = (make 2).id\n    let slot = Full 3\n    let payload = match slot with | Full value -> value | Empty -> 0\n    r.id + length + first + payload + take r\nunion Slot = Empty | Full of i64\ninstance Drop<Slot> {{ fn drop _value = drop_log 1 }}\n"
+        "{RESOURCE}{MAKE}def take :: Resource -> i64 = \\value -> value.id\nexport def reads :: i64\nfn reads =\n    let r = make 1\n    let length = String.len (ref r.name)\n    let first = (make 2).id\n    let slot = Full 3\n    let payload = match slot with | Full value -> value | Empty -> 0\n    r.id + length + first + payload + take r\nunion Slot = Empty | Full of i64\ninstance Drop<Slot> {{ fn drop _value = drop_log 1 }}\n"
     ));
 }
 
@@ -354,7 +354,7 @@ fn fingerprint(source: &str) -> String {
 #[test]
 fn use_bindings_bind_drop_values_in_blocks_and_computations() {
     let module = accepts(&format!(
-        "{RESOURCE}{MAKE}export def scoped :: i64\nfn scoped =\n    use first = make 1\n    use second: Resource = make 2\n    first.id + second.id\nexport def braced :: i64\nfn braced = {{ use first = make 3; use _guard = make 4; first.id }}\nexport def computed :: i64\nfn computed =\n    let result = Maybe {{\n        use _held = make 5\n        let! value = Maybe.Some 10\n        return value + 1\n    }}\n    Maybe.default_value 0 result\nexport def bound :: i64\nfn bound =\n    let result = Maybe {{\n        use! resource = Maybe.Some (make 6)\n        return resource.id\n    }}\n    Maybe.default_value 0 result\nexport def spawned :: i64\nfn spawned =\n    tzroutine {{\n        use inner = make 7\n        let _id = inner.id\n    }}\n    0\nexport def resulted :: i64\nfn resulted =\n    let result: Result<i64, string> = Result {{\n        use! resource = Result.Ok (make 8)\n        return resource.id\n    }}\n    Result.get result\n"
+        "{RESOURCE}{MAKE}export def scoped :: i64\nfn scoped =\n    use first = make 1\n    use second: Resource = make 2\n    first.id + second.id\nexport def braced :: i64\nfn braced = {{ use first = make 3; use _guard = make 4; first.id }}\nexport def computed :: i64\nfn computed =\n    let result = Maybe {{\n        use _held = make 5\n        let! value = Maybe.Some 10\n        return value + 1\n    }}\n    Maybe.or 0 result\nexport def bound :: i64\nfn bound =\n    let result = Maybe {{\n        use! resource = Maybe.Some (make 6)\n        return resource.id\n    }}\n    Maybe.or 0 result\nexport def spawned :: i64\nfn spawned =\n    tzroutine {{\n        use inner = make 7\n        let _id = inner.id\n    }}\n    0\nexport def resulted :: i64\nfn resulted =\n    let result: Result<i64, string> = Result {{\n        use! resource = Result.Ok (make 8)\n        return resource.id\n    }}\n    Result.get result\n"
     ));
     assert_eq!(module.user_drops.len(), 1);
     assert!(fingerprint("use x = 1\nx").contains("using: true"));
@@ -552,7 +552,7 @@ fn owned_function_lambdas_only_borrow_their_captures() {
         "{prefix}    let id = held.id\n    let add = \\x -> x + id\n    let owned = Owned.function add\n    Owned.call (ref owned) 1\n"
     ));
     accepts(&format!(
-        "{prefix}    let shape = Maybe.Some 3\n    let base = 10\n    let scale = \\x -> x * base\n    let inner = Owned.function (\\x -> scale x + held.id + String.length (ref held.name))\n    let outer = Owned.function (\\x -> match ref shape with | Maybe.Some size -> Owned.call (ref inner) x + size | Maybe.None -> 0)\n    Owned.call (ref outer) 1\n"
+        "{prefix}    let shape = Maybe.Some 3\n    let base = 10\n    let scale = \\x -> x * base\n    let inner = Owned.function (\\x -> scale x + held.id + String.len (ref held.name))\n    let outer = Owned.function (\\x -> match ref shape with | Maybe.Some size -> Owned.call (ref inner) x + size | Maybe.None -> 0)\n    Owned.call (ref outer) 1\n"
     ));
 }
 
@@ -587,7 +587,7 @@ fn owned_call_returning_function_requires_capture_on_bound_argument() {
     // Second argument borrows still flow into a returned function, and 1-argument `Owned.call (ref w)`
     // still retains the borrow of `w`.
     rejects(
-        "def borrow_first :: ref string -> unit -> i64\nfn borrow_first text _u = String.length text\n\
+        "def borrow_first :: ref string -> unit -> i64\nfn borrow_first text _u = String.len text\n\
          def bad :: unit -> (unit -> i64)\nfn bad _u =\n    let w = Owned.function borrow_first\n    let text = String.repeat 4 (ref \"abcdefgh\")\n    Owned.call (ref w) (ref text)\nbad () ()\n",
         "E1013",
         "borrowed value does not live long enough",
@@ -630,13 +630,13 @@ fn b11_early_return_ownership_borrows_and_drop_order() {
     // `call_facts` tracks loans returned through early `return` in unannotated helper functions:
     rejects(
         "def choose :: ref string -> ref string -> bool -> ref string = \\a b take_a ->\n    if take_a then return a\n    b\n\
-         export def bad :: i64\nfn bad =\n    let mut s1 = String.repeat 2 (ref \"abcd\")\n    let s2 = String.repeat 2 (ref \"wxyz\")\n    let r = choose (ref s1) (ref s2) true\n    s1 = \"replaced\"\n    String.length r\n",
+         export def bad :: i64\nfn bad =\n    let mut s1 = String.repeat 2 (ref \"abcd\")\n    let s2 = String.repeat 2 (ref \"wxyz\")\n    let r = choose (ref s1) (ref s2) true\n    s1 = \"replaced\"\n    String.len r\n",
         "E1014",
         "conflicts with a live borrow",
     );
     // A31 drop-order violation on early `return` when an earlier user-Drop local holds a borrow of a later local:
     rejects(
-        "record Holder { r: ref string }\ninstance Drop<Holder> {\n    fn drop h = ignore (String.length h.r)\n}\n\
+        "record Holder { r: ref string }\ninstance Drop<Holder> {\n    fn drop h = ignore (String.len h.r)\n}\n\
          export def bad :: i64\nfn bad =\n    let seed = String.repeat 2 (ref \"seed\")\n    let mut holder = Holder { r: ref seed }\n    if true then\n        let inner = String.repeat 2 (ref \"temp\")\n        holder = Holder { r: ref inner }\n        return 0\n    1\n",
         "E1013",
         "dropped",

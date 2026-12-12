@@ -1164,7 +1164,7 @@ fn reuse_state s counter =
     Vec.truncate_mut 100 (ref mut s.nums)
     let len_after_noop_trunc = Vec.length (ref s.nums)
     Vec.truncate_mut 5 (ref mut s.nums)
-    let p1 = Vec.pop_mut (ref mut s.nums) |> Maybe.default_value (-1)
+    let p1 = Vec.pop_mut (ref mut s.nums) |> Maybe.or (-1)
     Vec.clear_mut (ref mut s.nums)
     let empty_pop = Maybe.is_none (ref (Vec.pop_mut (ref mut s.nums)))
     let used = Alloc.since start
@@ -1210,7 +1210,7 @@ test "string Vec pop_mut truncate_mut clear_mut drop cleanly" =
     Vec.push_mut ("b" + "2") (ref mut words)
     Vec.push_mut ("c" + "3") (ref mut words)
     Vec.push_mut ("d" + "4") (ref mut words)
-    let last = Vec.pop_mut (ref mut words) |> Maybe.default_value ""
+    let last = Vec.pop_mut (ref mut words) |> Maybe.or ""
     Vec.truncate_mut 2 (ref mut words)
     let mid = deref (Vec.at 1 (ref words)) == "b2"
     Vec.clear_mut (ref mut words)

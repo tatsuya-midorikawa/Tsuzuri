@@ -142,24 +142,24 @@ fn removing_from_a_map_of_functions_does_not_borrow_the_key() {
         "let map = HashMap.insert \"a\" (\\() -> 42) (HashMap.empty())\nlet key = \"a\"\nlet map = HashMap.remove_ref (&key) map\nlet moved = key\nHashMap.length (&map) + moved.length",
         "let map = HashMap.insert 1 (\\() -> 42) (HashMap.empty())\nlet key = 1\nlet map = HashMap.remove_ref (&key) map\ntzroutine {\n    let _n = HashMap.length (ref map)\n}\n0",
         // A function that borrows `text` stays in a map that `text` outlives.
-        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.length borrowed) (HashMap.empty()))\n(deref (HashMap.at 1 (&map))) ()",
+        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.len borrowed) (HashMap.empty()))\n(deref (HashMap.at 1 (&map))) ()",
         "let set = HashSet.insert \"a\" (HashSet.empty())\nlet key = \"a\"\nlet set = HashSet.remove_ref (&key) set\nlet moved = key\nHashSet.length (&set) + moved.length",
     ] {
         accepts(source);
     }
     // The map still holds the borrows of the functions in it.
     rejects_with_kind(
-        "def make :: unit -> HashMap<i64, unit -> i64>\nfn make _unit =\n    let text = \"abc\"\n    let borrowed = ref text\n    HashMap.remove 2 (HashMap.insert 1 (\\() -> String.length borrowed) (HashMap.empty()))\nlet map = make ()\nHashMap.length (&map)",
+        "def make :: unit -> HashMap<i64, unit -> i64>\nfn make _unit =\n    let text = \"abc\"\n    let borrowed = ref text\n    HashMap.remove 2 (HashMap.insert 1 (\\() -> String.len borrowed) (HashMap.empty()))\nlet map = make ()\nHashMap.length (&map)",
         "E1013",
         "borrow_outlives_block",
     );
     rejects_with_kind(
-        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.length borrowed) (HashMap.empty()))\ntzroutine {\n    let _n = HashMap.length (ref map)\n}\n0",
+        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.len borrowed) (HashMap.empty()))\ntzroutine {\n    let _n = HashMap.length (ref map)\n}\n0",
         "E1013",
         "task_capture_retains_borrow",
     );
     rejects_with_kind(
-        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.length borrowed) (HashMap.empty()))\nlet moved = text\nHashMap.length (&map) + moved.length",
+        "let text = \"abc\"\nlet borrowed = ref text\nlet map = HashMap.remove 2 (HashMap.insert 1 (\\() -> String.len borrowed) (HashMap.empty()))\nlet moved = text\nHashMap.length (&map) + moved.length",
         "E1014",
         "borrow_conflict",
     );

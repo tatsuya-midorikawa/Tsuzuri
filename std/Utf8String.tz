@@ -21,9 +21,9 @@ record StreamStep { r } { decoder: StreamDecoder, prefix: Maybe<utf8char>, valid
 /// The number of UTF-8 bytes in `text`.
 ///
 /// ```tsuzuri run=3%202
-/// $"{Utf8String.length u8"abc"} {Utf8String.length u8"é"}"
+/// $"{Utf8String.len u8"abc"} {Utf8String.len u8"é"}"
 /// ```
-def length :: ref utf8string -> i64 = \text -> text.length
+def len :: ref utf8string -> i64 = \text -> text.length
 
 /// The byte offset of the longest well-formed UTF-8 prefix of `bytes` (`bytes.length` when all of
 /// `bytes` is well-formed UTF-8).
@@ -61,7 +61,7 @@ pure def try_borrow :: ref [ubyte] -> Maybe<ref utf8string> = \bytes ->
 /// let bad = [0x61ubyte, 0xE0ubyte, 0x80ubyte]
 /// let s1 = match Utf8String.validate (ref good) with | Result.Ok t -> $"ok:{t.length}" | Result.Error _ -> "err"
 /// let s2 = match Utf8String.validate (ref cut) with | Result.Ok _ -> "ok" | Result.Error e -> $"cut:{e.valid_up_to}:{Maybe.is_none (ref e.error_len)}"
-/// let s3 = match Utf8String.validate (ref bad) with | Result.Ok _ -> "ok" | Result.Error e -> $"bad:{e.valid_up_to}:{Maybe.default_value (-1) e.error_len}"
+/// let s3 = match Utf8String.validate (ref bad) with | Result.Ok _ -> "ok" | Result.Error e -> $"bad:{e.valid_up_to}:{Maybe.or (-1) e.error_len}"
 /// $"{s1} {s2} {s3}"
 /// ```
 pure def validate :: ref [ubyte] -> Result<ref utf8string, Error> = \bytes ->
@@ -74,18 +74,18 @@ pure def validate :: ref [ubyte] -> Result<ref utf8string, Error> = \bytes ->
 /// An empty streaming UTF-8 decoder with no buffered bytes.
 ///
 /// ```tsuzuri run=false
-/// Utf8String.decoder_has_pending (Utf8String.empty_decoder ())
+/// Utf8String.has_pending (Utf8String.decoder ())
 /// ```
-pure def empty_decoder :: unit -> StreamDecoder = \_unit -> StreamDecoder { packed: 0i32u }
+pure def decoder :: unit -> StreamDecoder = \_unit -> StreamDecoder { packed: 0i32u }
 
 /// Whether `decoder` currently holds 1 to 3 incomplete trailing UTF-8 bytes from a previous chunk.
 ///
 /// ```tsuzuri run=true
 /// let chunk = [0xE6ubyte, 0x97ubyte]
-/// let step = Utf8String.decode_step false (ref chunk) (Utf8String.empty_decoder ())
-/// Utf8String.decoder_has_pending step.decoder
+/// let step = Utf8String.decode_step false (ref chunk) (Utf8String.decoder ())
+/// Utf8String.has_pending step.decoder
 /// ```
-pure def decoder_has_pending :: own StreamDecoder -> bool = \decoder -> decoder.packed != 0i32u
+pure def has_pending :: own StreamDecoder -> bool = \decoder -> decoder.packed != 0i32u
 
 private pure def pack_pending :: own i64 -> own ubyte -> own ubyte -> own ubyte -> StreamDecoder = \len b0 b1 b2 ->
     let w = (len as i32u) ||| ((b0 as i32u) <<< 8i32u) ||| ((b1 as i32u) <<< 16i32u) ||| ((b2 as i32u) <<< 24i32u)
@@ -99,16 +99,16 @@ private pure def pending_byte :: own StreamDecoder -> own i64 -> ubyte = \decode
 private pure def make_pending :: ref [ubyte] -> own i64 -> StreamDecoder = \src start ->
     let rem = src.length - start
     let n = if rem <= 0 then 0 elif rem >= 3 then 3 else rem
-    let b0 = if n >= 1 then Maybe.default_value 0ubyte (Array.try_item start src) else 0ubyte
-    let b1 = if n >= 2 then Maybe.default_value 0ubyte (Array.try_item (start + 1) src) else 0ubyte
-    let b2 = if n >= 3 then Maybe.default_value 0ubyte (Array.try_item (start + 2) src) else 0ubyte
+    let b0 = if n >= 1 then Maybe.or 0ubyte (Array.try_item start src) else 0ubyte
+    let b1 = if n >= 2 then Maybe.or 0ubyte (Array.try_item (start + 1) src) else 0ubyte
+    let b2 = if n >= 3 then Maybe.or 0ubyte (Array.try_item (start + 2) src) else 0ubyte
     pack_pending n b0 b1 b2
 
 private pure def combined_byte :: own StreamDecoder -> own i64 -> ref [ubyte] -> own i64 -> own i64 -> ubyte = \decoder p chunk take idx ->
     if idx < p then pending_byte decoder idx
     else
         let ci = idx - p
-        if ci >= 0 && ci < take then Maybe.default_value 0ubyte (Array.try_item ci chunk) else 0ubyte
+        if ci >= 0 && ci < take then Maybe.or 0ubyte (Array.try_item ci chunk) else 0ubyte
 
 private pure def is_cont_byte :: own ubyte -> bool = \b -> (b &&& 0xC0ubyte) == 0x80ubyte
 
@@ -140,10 +140,10 @@ private pure def decode_combined_scalar :: own ubyte -> own ubyte -> own ubyte -
         if total == 2 then ((b0 &&& 31i32u) <<< 6i32u) ||| (b1 &&& 63i32u)
         elif total == 3 then ((b0 &&& 15i32u) <<< 12i32u) ||| ((b1 &&& 63i32u) <<< 6i32u) ||| (b2 &&& 63i32u)
         else ((b0 &&& 7i32u) <<< 18i32u) ||| ((b1 &&& 63i32u) <<< 12i32u) ||| ((b2 &&& 63i32u) <<< 6i32u) ||| (b3 &&& 63i32u)
-    Maybe.default_value u8'\u{FFFD}' (Utf8Char.of_u32 raw)
+    Maybe.or u8'\u{FFFD}' (Utf8Char.of_u32 raw)
 
 private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> own bool -> ref { r } [ubyte] -> own i64 -> StreamStep { r } = \ch malformed eof chunk start ->
-    let empty = empty_decoder ()
+    let empty = decoder ()
     if start >= 0 && start <= chunk.length then
         match Utf8String.__validate_detail start chunk.length chunk with
         | (_, 0) ->
@@ -171,13 +171,13 @@ private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> ow
 /// ```tsuzuri run=日本語
 /// let c1 = [0xE6ubyte, 0x97ubyte]
 /// let c2 = [0xA5ubyte, 0xE6ubyte, 0x9Cubyte, 0xACubyte, 0xE8ubyte, 0xAAubyte, 0x9Eubyte]
-/// let s1 = Utf8String.decode_step false (ref c1) (Utf8String.empty_decoder ())
+/// let s1 = Utf8String.decode_step false (ref c1) (Utf8String.decoder ())
 /// let s2 = Utf8String.decode_step true (ref c2) s1.decoder
 /// let head = match s2.prefix with | Maybe.Some ch -> to_string ch | Maybe.None -> ""
 /// head + String.from_utf8 s2.valid
 /// ```
 pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder -> StreamStep { r } = \eof chunk decoder ->
-    let empty = empty_decoder ()
+    let empty = Utf8String.decoder ()
     let p = (decoder.packed &&& 0xFFi32u) as i64
     if p > 0 then
         if chunk.length == 0 then
@@ -245,7 +245,7 @@ private def push_utf8_char :: own utf8char -> ref mut Vec<ubyte> -> unit = \ch o
 /// replacements to `output` while retaining any 1-to-3-byte incomplete trailing prefix in `state`.
 ///
 /// ```tsuzuri run=true
-/// let mut dec = Utf8String.empty_decoder ()
+/// let mut dec = Utf8String.decoder ()
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
 /// Utf8String.push_lossy (ref mut dec) [0xE6ubyte, 0x97ubyte] (ref mut out)
 /// Utf8String.push_lossy (ref mut dec) [0xA5ubyte, 0xE4ubyte, 0xB8ubyte] (ref mut out)
@@ -272,7 +272,7 @@ def push_lossy :: ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> 
 /// into `output`.
 ///
 /// ```tsuzuri run=true
-/// let mut dec = Utf8String.empty_decoder ()
+/// let mut dec = Utf8String.decoder ()
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
 /// Utf8String.push_lossy (ref mut dec) [0x61ubyte, 0xF0ubyte, 0x9Fubyte] (ref mut out)
 /// Utf8String.finish_lossy dec (ref mut out)
@@ -303,12 +303,12 @@ private def matches_at :: ref utf8string -> ref utf8string -> own i64 -> bool = 
 
 private def boundary :: ref utf8string -> own i64 -> bool = \text offset -> offset == 0 || offset == text.length || (text[offset] & 192ubyte) != 128ubyte
 
-// D25: the searches use `Bytes.find_slice` and `Bytes.rfind_slice` (a vector scan and Two-Way, linear in the worst
+// D25: the searches use `Bytes.find_sub` and `Bytes.rfind_sub` (a vector scan and Two-Way, linear in the worst
 // case). In valid UTF-8 a match of a valid needle starts and ends between characters, so the byte offsets are the
 // offsets of characters.
 private def next_match :: ref utf8string -> ref utf8string -> own i64 -> i64 = \needle text start ->
     let bytes = Utf8String.as_bytes text
-    match Bytes.find_slice (Utf8String.as_bytes needle) (ref bytes[start ..< text.length]) with
+    match Bytes.find_sub (Utf8String.as_bytes needle) (ref bytes[start ..< text.length]) with
     | Maybe.Some at -> start + at
     | Maybe.None -> -1
 
@@ -316,19 +316,19 @@ private def next_match :: ref utf8string -> ref utf8string -> own i64 -> i64 = \
 /// at 0. The search takes linear time in the worst case.
 ///
 /// ```tsuzuri run=3%20-1
-/// let at = Utf8String.find u8"l" u8"héllo" |> Maybe.default_value (-1)
-/// let missing = Utf8String.find u8"x" u8"héllo" |> Maybe.default_value (-1)
+/// let at = Utf8String.find u8"l" u8"héllo" |> Maybe.or (-1)
+/// let missing = Utf8String.find u8"x" u8"héllo" |> Maybe.or (-1)
 /// $"{at} {missing}"
 /// ```
-def find :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.find_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
+def find :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.find_sub (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
 /// The byte offset of the last occurrence of `needle` in `text`, or `None` when there is none; an empty `needle` is at
 /// `text.length`. The search takes linear time in the worst case.
 ///
 /// ```tsuzuri run=3
-/// Utf8String.rfind u8"an" u8"banana" |> Maybe.default_value (-1)
+/// Utf8String.rfind u8"an" u8"banana" |> Maybe.or (-1)
 /// ```
-def rfind :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.rfind_slice (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
+def rfind :: ref utf8string -> ref utf8string -> Maybe<i64> = \needle text -> Bytes.rfind_sub (Utf8String.as_bytes needle) (Utf8String.as_bytes text)
 
 /// Whether `needle` occurs in `text`.
 ///
@@ -342,23 +342,23 @@ def contains :: ref utf8string -> ref utf8string -> bool = \needle text ->
 /// Whether `text` begins with `prefix`.
 ///
 /// ```tsuzuri run=true%20false
-/// $"{Utf8String.starts_with u8"Tsu" u8"Tsuzuri"} {Utf8String.starts_with u8"zu" u8"Tsuzuri"}"
+/// $"{Utf8String.has_pfx u8"Tsu" u8"Tsuzuri"} {Utf8String.has_pfx u8"zu" u8"Tsuzuri"}"
 /// ```
-def starts_with :: ref utf8string -> ref utf8string -> bool = \prefix text -> matches_at prefix text 0
+def has_pfx :: ref utf8string -> ref utf8string -> bool = \prefix text -> matches_at prefix text 0
 
 /// Whether `text` ends with `suffix`.
 ///
 /// ```tsuzuri run=true%20false
-/// $"{Utf8String.ends_with u8"ri" u8"Tsuzuri"} {Utf8String.ends_with u8"Tsu" u8"Tsuzuri"}"
+/// $"{Utf8String.has_sfx u8"ri" u8"Tsuzuri"} {Utf8String.has_sfx u8"Tsu" u8"Tsuzuri"}"
 /// ```
-def ends_with :: ref utf8string -> ref utf8string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
+def has_sfx :: ref utf8string -> ref utf8string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
 
 /// The bytes of `text` from `first` up to, but not including, `last`; `None` when a position is negative,
 /// `last < first`, `last` is past the end, or a position falls inside a character.
 ///
 /// ```tsuzuri run=hé%20?
-/// let piece = Utf8String.slice 0 3 u8"héllo" |> Maybe.default_value u8"?"
-/// let inside = Utf8String.slice 0 2 u8"héllo" |> Maybe.default_value u8"?"
+/// let piece = Utf8String.slice 0 3 u8"héllo" |> Maybe.or u8"?"
+/// let inside = Utf8String.slice 0 2 u8"héllo" |> Maybe.or u8"?"
 /// $"{piece} {inside}"
 /// ```
 def slice :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first last text ->
@@ -370,8 +370,8 @@ def slice :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first 
 /// does not start and end between characters.
 ///
 /// ```tsuzuri run=é%20?
-/// let piece = Utf8String.sub 1 2 u8"héllo" |> Maybe.default_value u8"?"
-/// let outside = Utf8String.sub 3 9 u8"héllo" |> Maybe.default_value u8"?"
+/// let piece = Utf8String.sub 1 2 u8"héllo" |> Maybe.or u8"?"
+/// let outside = Utf8String.sub 3 9 u8"héllo" |> Maybe.or u8"?"
 /// $"{piece} {outside}"
 /// ```
 def sub :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first count text ->
@@ -380,9 +380,9 @@ def sub :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first co
 /// The number of Unicode scalars in `text`.
 ///
 /// ```tsuzuri run=5%206
-/// $"{Utf8String.char_count u8"héllo"} {Utf8String.length u8"héllo"}"
+/// $"{Utf8String.count_chars u8"héllo"} {Utf8String.len u8"héllo"}"
 /// ```
-def char_count :: ref utf8string -> i64 = \text ->
+def count_chars :: ref utf8string -> i64 = \text ->
     let mut index = 0
     let mut count = 0
     while index < text.length do
@@ -396,7 +396,7 @@ def char_count :: ref utf8string -> i64 = \text ->
 /// Utf8String.chars u8"hé"
 /// ```
 def chars :: ref utf8string -> [utf8char] = \text ->
-    let mut result: Vec<utf8char> = Vec.with_capacity (char_count text)
+    let mut result: Vec<utf8char> = Vec.with_capacity (count_chars text)
     let mut index = 0
     while index < text.length do
         match Utf8String.decode_at index text with | (value, next) ->
@@ -439,7 +439,7 @@ def concat :: ref [utf8string] -> utf8string = \parts ->
 /// ```
 def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text ->
     if separator.length == 0 then
-        let mut output: Vec<utf8string> = Vec.with_capacity (char_count text)
+        let mut output: Vec<utf8string> = Vec.with_capacity (count_chars text)
         let mut index = 0
         while index < text.length do
             match Utf8String.decode_at index text with | (_, next) ->
@@ -456,9 +456,9 @@ def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text 
             let bytes = Utf8String.as_bytes text
             let mut cursor = 0
             while cursor < text.length do
-                match Bytes.find_byte_from cursor target bytes with
+                match Bytes.find_from cursor target bytes with
                 | Maybe.Some at ->
-                    if matches < 32 then Array.write matches at (ref mut inline_buf[0..])
+                    if matches < 32 then Array.write matches at (ref mut inline_buf[0 ..])
                     else overflow = Vec.push_owned at overflow
                     matches = matches + 1
                     cursor = at + 1
@@ -466,7 +466,7 @@ def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text 
         else
             let mut at = next_match separator text 0
             while at >= 0 do
-                if matches < 32 then Array.write matches at (ref mut inline_buf[0..])
+                if matches < 32 then Array.write matches at (ref mut inline_buf[0 ..])
                 else overflow = Vec.push_owned at overflow
                 matches = matches + 1
                 at = next_match separator text (at + separator.length)
@@ -516,16 +516,16 @@ def trim :: ref utf8string -> utf8string = \text ->
 /// `text` with the ASCII letters `A` to `Z` made lowercase; every other byte is kept.
 ///
 /// ```tsuzuri run=tsuzuri%20Äb
-/// Utf8String.to_ascii_lower u8"TSUZURI ÄB"
+/// Utf8String.lower u8"TSUZURI ÄB"
 /// ```
-def to_ascii_lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
+def lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other byte is kept.
 ///
 /// ```tsuzuri run=STRAßE
-/// Utf8String.to_ascii_upper u8"straße"
+/// Utf8String.upper u8"straße"
 /// ```
-def to_ascii_upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
+def upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
@@ -550,7 +550,7 @@ def repeat :: own i64 -> ref utf8string -> utf8string = \count text ->
 def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string = \needle replacement text ->
     let added = Utf8String.as_bytes replacement
     if needle.length == 0 then
-        let occurrences = char_count text + 1
+        let occurrences = count_chars text + 1
         let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
         let size = add_length text.length inserted
         if size == 0 then u8""
@@ -573,9 +573,9 @@ def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string 
             let bytes = Utf8String.as_bytes text
             let mut cursor = 0
             while cursor < text.length do
-                match Bytes.find_byte_from cursor target bytes with
+                match Bytes.find_from cursor target bytes with
                 | Maybe.Some at ->
-                    if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0..])
+                    if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0 ..])
                     else overflow = Vec.push_owned at overflow
                     occurrences = occurrences + 1
                     cursor = at + 1
@@ -583,7 +583,7 @@ def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string 
         else
             let mut at = next_match needle text 0
             while at >= 0 do
-                if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0..])
+                if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0 ..])
                 else overflow = Vec.push_owned at overflow
                 occurrences = occurrences + 1
                 at = next_match needle text (at + needle.length)
@@ -606,14 +606,14 @@ def replace :: ref utf8string -> ref utf8string -> ref utf8string -> utf8string 
 
 // `utf8string` is a `Text`: each method calls the function of the same name in `Utf8String`.
 instance Text<utf8string> {
-    fn length text = Utf8String.length text
+    fn length text = Utf8String.len text
     fn compare left right = Utf8String.compare left right
     fn clone text = Utf8String.clone text
     fn find needle text = Utf8String.find needle text
     fn rfind needle text = Utf8String.rfind needle text
     fn contains needle text = Utf8String.contains needle text
-    fn starts_with prefix text = Utf8String.starts_with prefix text
-    fn ends_with suffix text = Utf8String.ends_with suffix text
+    fn starts_with prefix text = Utf8String.has_pfx prefix text
+    fn ends_with suffix text = Utf8String.has_sfx suffix text
     fn slice first last text = Utf8String.slice first last text
     fn sub first count text = Utf8String.sub first count text
     fn join separator parts = Utf8String.join separator parts
@@ -622,8 +622,8 @@ instance Text<utf8string> {
     fn trim text = Utf8String.trim text
     fn trim_start text = Utf8String.trim_start text
     fn trim_end text = Utf8String.trim_end text
-    fn to_ascii_lower text = Utf8String.to_ascii_lower text
-    fn to_ascii_upper text = Utf8String.to_ascii_upper text
+    fn to_ascii_lower text = Utf8String.lower text
+    fn to_ascii_upper text = Utf8String.upper text
     fn repeat count text = Utf8String.repeat count text
     fn replace needle replacement text = Utf8String.replace needle replacement text
 }

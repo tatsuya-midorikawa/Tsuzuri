@@ -952,15 +952,12 @@ fn callers_resolves_std_and_project_builtin_functions() {
     let text = stdout(&project_callers);
     assert!(text.contains("1 App::Main.codes  Main.tz:1:"), "{text}");
     let nodes = std::fs::read_to_string(root.join("target/tz/kg/nodes.jsonl")).unwrap();
-    assert!(!nodes.contains("Utf8String.from_string"), "{nodes}");
+    assert!(!nodes.contains("Utf8String.of_str"), "{nodes}");
     assert!(!nodes.contains("Array.swap_in"), "{nodes}");
 
     // Std builtins not referenced by the project resolve against the std KG.
     for (symbol, expected_callers) in [
-        (
-            "Utf8String.from_string",
-            &["Cbor.text_item", "Os.encode"][..],
-        ),
+        ("Utf8String.of_str", &["Cbor.text_item", "Os.encode"][..]),
         (
             "Utf8String.decode_at",
             &["Unicode.decode", "Utf8String.split"][..],

@@ -445,7 +445,7 @@ fn combinators i =
     let second = Maybe.bind (\s -> if s.length > 3 then Some (s + "?") else None) first
     let third = Maybe.filter (\s -> s.length > 4) second
     let fourth = Maybe.or_else (\() -> Some "fallback") third
-    (Maybe.default_value "none" fourth).length
+    (Maybe.or "none" fourth).length
 
 // Each assignment drops the value that it replaces.
 export def reassign :: own i64 -> i64

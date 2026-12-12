@@ -235,7 +235,7 @@ const MODULES: &[(&str, Kind)] = &[
 const PINNED: &[(&str, &str, &[&str])] = &[
     ("Net", "parse_address", &["ref string"]),
     ("Net", "parse_ip", &["i64", "ref string"]),
-    ("Json", "serialize_pretty", &["i64", "ref 'a"]),
+    ("Json", "encode_pretty", &["i64", "ref 'a"]),
 ];
 
 /// The parameter types of the signature in `def name :: [Constraint =>] t1 -> t2 -> result`: every type before the
@@ -1033,7 +1033,7 @@ fn the_old_order_of_the_other_modules_is_rejected() {
         "Regex.find_at (ref re) (ref text) 0",
         "Json.write_bool (Json.writer ()) true",
         "Json.write_text (Json.writer ()) (ref text)",
-        "Json.to_utf8string_pretty (ref value) 2",
+        "Json.to_utf8_pretty (ref value) 2",
         "Net.parse_ip (ref text) 80",
     ];
     for call in calls {
@@ -1090,7 +1090,7 @@ fn the_new_order_of_the_other_modules_type_checks() {
         "Regex.replace_all (ref re) (ref text) (ref text)",
         "Json.write_bool true (Json.writer ())",
         "Json.write_text (ref text) (Json.writer ())",
-        "Json.to_utf8string_pretty 2 (ref value)",
+        "Json.to_utf8_pretty 2 (ref value)",
         "Net.parse_ip 80 (ref text)",
     ];
     for call in calls {

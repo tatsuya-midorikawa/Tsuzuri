@@ -40,17 +40,17 @@ fn try_ops =
         | Result.Ok _ -> 1
         | Result.Error _ -> 0
     let full = match Channel.try_send values "bcd" with
-        | Result.Error (Channel.SendError.Full item) -> String.length item
+        | Result.Error (Channel.SendError.Full item) -> String.len item
         | _ -> 0
     let item = match Channel.try_recv values with
-        | Channel.Received.Item text -> String.length text
+        | Channel.Received.Item text -> String.len text
         | _ -> 0
     let empty = match Channel.try_recv values with
         | Channel.Received.Empty -> 1
         | _ -> 0
     Channel.close values
     let closed = match Channel.try_send values "ef" with
-        | Result.Error (Channel.SendError.Closed item) -> String.length item
+        | Result.Error (Channel.SendError.Closed item) -> String.len item
         | _ -> 0
     let disconnected = match Channel.try_recv values with
         | Channel.Received.Disconnected -> 1
@@ -135,7 +135,7 @@ fn direction_ops =
     SendOnly.close other
     let mut length = 0i64
     for text in input do
-        length = length + String.length text
+        length = length + String.len text
     let closed = match ReceiveOnly.try_recv input with
         | Channel.Received.Disconnected -> 1
         | _ -> 0

@@ -127,7 +127,7 @@ extern "tzhost_value" def host_value :: i64 -> Result<i64, ObjC.Exception>
 def count :: Result<unit, ObjC.Exception> -> i64 = \\r ->
     match r with
     | Ok () -> 0
-    | Error e -> String.length (ObjC.exception_reason (ref e))
+    | Error e -> String.len (ObjC.exception_reason (ref e))
 
 export def run :: i64 -> i64 = \\n ->
     let thrower = TzThrower.make ()

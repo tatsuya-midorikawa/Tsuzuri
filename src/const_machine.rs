@@ -3428,7 +3428,7 @@ impl<'a> Run<'a, '_> {
         use rules::ConstStdOp as Op;
         let span = template.span;
         match op {
-            Op::StringLength | Op::StringCharCount => {
+            Op::StringLength => {
                 let [text_val] =
                     <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
                 let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =

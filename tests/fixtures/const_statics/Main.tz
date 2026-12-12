@@ -168,10 +168,10 @@ fn values_stay_values =
 export def strings_stay_values :: i64
 fn strings_stay_values =
     let text = Text
-    String.length (ref Text) + text.length + Names.length + String.length ref Text
+    String.len (ref Text) + text.length + Names.length + String.len ref Text
 
 export def scalar_borrow :: i64
-fn scalar_borrow = String.length $"{Answer}" + (Answer + 1)
+fn scalar_borrow = String.len $"{Answer}" + (Answer + 1)
 
 export def hot_loop :: own i64 -> i64
 fn hot_loop count =

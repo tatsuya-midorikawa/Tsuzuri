@@ -448,20 +448,20 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
         for (source, expected_codes) in [
             // 1. A31 lock-borrow escape through captured `ref mut` or outer `let mut` -> E1013.
             (
-                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_arr = new [ref seed]\nlet slot_slice = ref mut outer_arr[0..1]\nMutex.with_lock (ref m) (\\inner -> { Array.write 0 (ref inner) slot_slice })\nString.length outer_arr[0]",
+                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_arr = new [ref seed]\nlet slot_slice = ref mut outer_arr[0..1]\nMutex.with_lock (ref m) (\\inner -> { Array.write 0 (ref inner) slot_slice })\nString.len outer_arr[0]",
                 &["E1013"][..],
             ),
             (
-                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_slot = ref seed\nMutex.with_lock (ref m) (\\inner -> { outer_slot = ref inner })\nString.length outer_slot",
+                "let seed = \"seed\"\nlet m = Mutex.create \"secret\"\nlet mut outer_slot = ref seed\nMutex.with_lock (ref m) (\\inner -> { outer_slot = ref inner })\nString.len outer_slot",
                 &["E1013"][..],
             ),
             (
-                "let seed = \"seed\"\nlet rw = RwMutex.create \"secret\"\nlet mut outer_slot = ref seed\nRwMutex.with_read (ref rw) (\\inner -> { outer_slot = inner })\nString.length outer_slot",
+                "let seed = \"seed\"\nlet rw = RwMutex.create \"secret\"\nlet mut outer_slot = ref seed\nRwMutex.with_read (ref rw) (\\inner -> { outer_slot = inner })\nString.len outer_slot",
                 &["E1013"][..],
             ),
             // 2. A31 local-borrow escape into outer `let mut` inside callback -> E1013.
             (
-                "let seed = \"seed\"\nlet mut outer_slot = ref seed\nArray.iter (\\_x -> { let local = \"tmp\"; outer_slot = ref local }) (ref [1])\nString.length outer_slot",
+                "let seed = \"seed\"\nlet mut outer_slot = ref seed\nArray.iter (\\_x -> { let local = \"tmp\"; outer_slot = ref local }) (ref [1])\nString.len outer_slot",
                 &["E1013"][..],
             ),
             // 2b. Returning or storing a borrow of an exclusive capture across multiple serial
@@ -471,11 +471,11 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
                 &["E1013"][..],
             ),
             (
-                "def twice_fn :: own (unit -> Maybe<unit -> i64>) -> i64\nfn twice_fn f =\n    match (f (), f ()) with\n    | (Maybe.Some first, Maybe.Some second) -> first () + second ()\n    | _ -> 0\nlet mut text = u8\"init\"\ntwice_fn (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; let view = ref text; Maybe.Some (\\() -> Utf8String.length view) })",
+                "def twice_fn :: own (unit -> Maybe<unit -> i64>) -> i64\nfn twice_fn f =\n    match (f (), f ()) with\n    | (Maybe.Some first, Maybe.Some second) -> first () + second ()\n    | _ -> 0\nlet mut text = u8\"init\"\ntwice_fn (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; let view = ref text; Maybe.Some (\\() -> Utf8String.len view) })",
                 &["E1013"][..],
             ),
             (
-                "def run2 :: own (unit -> unit) -> unit\nfn run2 f = { f (); f () }\nlet seed = u8\"seed\"\nlet mut text = u8\"init\"\nlet mut out = new [ref seed]\nlet out_slice = ref mut out[0..<1]\nrun2 (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; Array.write 0 (ref text) out_slice })\nUtf8String.length out[0]",
+                "def run2 :: own (unit -> unit) -> unit\nfn run2 f = { f (); f () }\nlet seed = u8\"seed\"\nlet mut text = u8\"init\"\nlet mut out = new [ref seed]\nlet out_slice = ref mut out[0..<1]\nrun2 (\\() -> { text = u8\"reallocated-\" + u8\"buffer\"; Array.write 0 (ref text) out_slice })\nUtf8String.len out[0]",
                 &["E1013"][..],
             ),
             // 2c. Nested lambda inside `Routine.with_locked_thread` escaping a borrow of a mutated

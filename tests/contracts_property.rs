@@ -147,7 +147,7 @@ fn generated_properties_keep_arguments_and_result_names() {
                   def scoped :: i64 -> i64 = \\x ->\n    @requires x >= 0 && x < 1000\n    @ensures \\x -> x == 1000\n    @ensures \\_ -> x < 1000\n    @ensures \\x -> x > 999\n    1000\n\
                   def once :: i64 -> string = \\x ->\n    @requires x >= 0 && x < 1000\n    @ensures \\_ -> x < 1000\n    @ensures \\x -> x.length > 0 && x.length < 4\n    $\"{x}\"\n\
                   def label :: i64 -> string = \\x ->\n    @requires x >= 0\n    @ensures \\x -> x.length > 0\n    @ensures \\_ -> x >= 0\n    @ensures \\x -> x.length < 30\n    $\"{x}\"\n\
-                  def boxed :: i64 -> i64 = \\x ->\n    @requires x >= 0 && x < 1000\n    @ensures \\r -> { let m = Maybe { return @old (x) + 1 }; Maybe.default_value 0 m == r }\n    x + 1\n\
+                  def boxed :: i64 -> i64 = \\x ->\n    @requires x >= 0 && x < 1000\n    @ensures \\r -> { let m = Maybe { return @old (x) + 1 }; Maybe.or 0 m == r }\n    x + 1\n\
                   def narrow :: i8 -> i8 = \\x ->\n    @requires x > 0i8\n    @ensures \\r -> r == 1i8\n    1i8\n";
     let root = project("scopes", source);
     let (code, stdout, stderr) = test(&["--contracts", "test"], &root);

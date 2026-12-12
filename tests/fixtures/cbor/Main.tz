@@ -131,7 +131,7 @@ export def decode_hash :: own i64 -> i64
 fn decode_hash case =
     let bytes = unhex (ref (cbor_input case))
     match Cbor.decode (ref bytes) with
-    | Ok value -> text_fnv (ref (Json.to_utf8string (ref value)))
+    | Ok value -> text_fnv (ref (Json.to_utf8 (ref value)))
     | Error error -> error_status (ref error)
 
 /// `[` nested `count` times around an empty array: 0x81 repeated, then 0x80.
@@ -211,7 +211,7 @@ fn set_message keys =
     let decoded: Result<Set<i64>, Json.Error> = Cbor.deserialize (ref bytes)
     match decoded with
     | Ok _ -> 0
-    | Error error -> text_fnv (ref (Utf8String.from_string (ref (Display.display (ref error)))))
+    | Error error -> text_fnv (ref (Utf8String.of_str (ref (Display.display (ref error)))))
 
 /// Keys repeated in a random order, from CBOR: the error names the element at the smallest index
 /// whose key repeats an earlier key. `count` 0 decodes `[9, 1, 9, 5, 1]`, others `scattered count`.
@@ -228,13 +228,13 @@ fn bignum_round_trip digits sign =
     while index < digits do
         text = text + "9"
         index = index + 1
-    let value = Json.Number (Maybe.get (Json.numeral (ref (Utf8String.from_string (ref text)))))
+    let value = Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (ref text)))))
     match Cbor.encode (ref value) with
     | Error _ -> 2
     | Ok bytes ->
         match Cbor.decode (ref bytes) with
         | Error error -> error_status (ref error)
-        | Ok back -> if Json.to_utf8string (ref back) == Utf8String.from_string (ref text) then 1 else 0
+        | Ok back -> if Json.to_utf8 (ref back) == Utf8String.of_str (ref text) then 1 else 0
 
 /// A positive bignum (tag 2) of `length` bytes 0xff, the largest value of that length.
 export def bignum_bytes :: own i64 -> i64

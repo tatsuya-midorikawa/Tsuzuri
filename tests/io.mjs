@@ -94,7 +94,7 @@ let _unreported = IO.try_write_errln "must not run"
 IO {
     do! IO.write "Name: "
     let! line = IO.readln ()
-    do! IO.writeln (Maybe.default_value "<eof>" line)
+    do! IO.writeln (Maybe.or "<eof>" line)
     do! IO.write_err "no"
     do! IO.write_errln "te"
 }
@@ -357,7 +357,7 @@ int main(void) {
   writeFileSync(source, `IO {
     for _index in [0, 1, 2, 3, 4, 5, 6, 7, 8] do {
         let! line = IO.readln ()
-        do! IO.writeln (Maybe.default_value "<eof>" line)
+        do! IO.writeln (Maybe.or "<eof>" line)
     }
 }
 `);
@@ -493,7 +493,7 @@ IO {
     assert.equal(result.instance.exports.tsuzuri_main(), 0);
     assert.equal(result.stdout, "2334411\n");
   }
-  writeFileSync(source, "IO { let! line = IO.readln (); do! IO.writeln (Maybe.default_value \"\" line) }\n");
+  writeFileSync(source, "IO { let! line = IO.readln (); do! IO.writeln (Maybe.or \"\" line) }\n");
   const trapped = execute(compiler, ["run", source, "--json"], { input: Buffer.from([0xff, 10]) }, false);
   assert.equal(trapped.status, 1);
   assert.equal(JSON.parse(trapped.stderr.trim()).code, "E2005");

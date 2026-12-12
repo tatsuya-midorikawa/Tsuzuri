@@ -1090,13 +1090,13 @@ def checked :: std::Result<i64, string> -> i64 = \\result ->
 let local = Result { value: 2 }
 let work: std::Owned.Function<unit, i64> = std::Owned.function (\\() -> 3)
 let values: std::Vec<i64> = std::Vec.empty()
-let sum = std::Int.checked_add 1 2 |> std::Maybe.default_value 0
+let sum = std::Int.checked_add 1 2 |> std::Maybe.or 0
 let next = std::Maybe.get (std::Maybe.map (\\n -> n + 1) (Maybe.Some 0))
 checked (std::Result.Ok 40) + local.value + std::Owned.call (ref work) () + values.length + sum + next",
     )])
     .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     llvm::emit(&module, llvm::Entry::Console).unwrap();
-    analyze_modules(&[("Main.tz", "using std\nMaybe.default_value 0 (Some 5)")]).unwrap();
+    analyze_modules(&[("Main.tz", "using std\nMaybe.or 0 (Some 5)")]).unwrap();
     // The requester's union hides the std module of the same name in a case
     // path; other modules still see the std case.
     analyze_modules(&[

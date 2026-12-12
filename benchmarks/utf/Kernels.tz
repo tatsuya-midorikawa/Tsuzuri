@@ -19,14 +19,14 @@ fn utf_to_utf8 kind size repeat =
     let text = utf_text kind size
     let mut total = 0
     for _ in 1 ..= repeat do
-        let bytes = Utf8String.from_string ref text
+        let bytes = Utf8String.of_str ref text
         total = total + bytes.length
     total
 
 export def utf_from_utf8 :: own i64 -> own i64 -> own i64 -> i64
 fn utf_from_utf8 kind size repeat =
     let text = utf_text kind size
-    let bytes = Utf8String.from_string ref text
+    let bytes = Utf8String.of_str ref text
     let mut total = 0
     for _ in 1 ..= repeat do
         let decoded = String.from_utf8 ref bytes

@@ -723,7 +723,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | RationalScalarOp => facts(None, false, true, false, false, false, None),
         // B5
         ArrayUpdate => facts(None, false, true, false, true, false, None),
-        // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
+        // B6. `String.to_u16` and `String.of_u16` widen or narrow the units into a
         // new buffer when the program's strings are compact; the rule does not depend on the form.
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
         | Utf8StringFromSlice | Utf8StringFromSliceLossy | StringFromUtf8Lossy

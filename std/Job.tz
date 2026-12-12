@@ -40,7 +40,7 @@ def wait :: own Job<'a> -> 'a = \job ->
 /// ```tsuzuri run=done
 /// let ch: Channel<string> = Channel.make 1
 /// let tx = Channel.share ch
-/// let job = Job.spawn (Owned.function (\() -> Maybe.default_value "" (Channel.recv ch)))
+/// let job = Job.spawn (Owned.function (\() -> Maybe.or "" (Channel.recv ch)))
 /// match Job.try_wait job with
 /// | Result.Ok v -> v
 /// | Result.Error pending ->
@@ -63,7 +63,7 @@ def try_wait :: own Job<'a> -> Result<'a, Job<'a>> = \job ->
 /// select
 /// | recv item from rx ->
 ///     let _stopped = Timer.stop timer
-///     Maybe.default_value "" item
+///     Maybe.or "" item
 /// | recv _ from timeout -> "timeout"
 /// ```
 def into_channel :: own Job<'a> -> ReceiveOnly<'a> = \job ->

@@ -516,7 +516,7 @@ fn label kind =
 fn declares_only_reached_net_builtins() {
     // The address functions are pure Tsuzuri: no runtime on any target.
     let pure = module(
-        "export def port_of :: i64\nfn port_of =\n    let text = \"[::1]:8080\"\n    match Net.parse_address (&text) with\n    | Maybe.Some address -> Net.port address + String.length (&Net.address_text address)\n    | Maybe.None -> 0\n",
+        "export def port_of :: i64\nfn port_of =\n    let text = \"[::1]:8080\"\n    match Net.parse_address (&text) with\n    | Maybe.Some address -> Net.port address + String.len (&Net.address_text address)\n    | Maybe.None -> 0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&pure, llvm::Entry::Library, wasm);
@@ -1591,7 +1591,7 @@ def main :: Array<string> -> i32 = \args ->
     assert (expect_range server (size - 1000) 1000)
     assert (sent_is (Net.send_file client file size 10 (Maybe.Some 5000)) 0)
     assert (sent_is (Net.send_file client file 0 0 (Maybe.Some 5000)) 0)
-    assert (Result.is_error (ref (Net.send_file client file (-1) 10 (Maybe.Some 5000))))
+    assert (Result.is_err (ref (Net.send_file client file (-1) 10 (Maybe.Some 5000))))
 
     let wg = WaitGroup.create ()
     let good = Arc.new (Atomic.create 0)
@@ -1626,13 +1626,13 @@ def main :: Array<string> -> i32 = \args ->
     assert (expect_range held_in 4096 (size - 4096))
     WaitGroup.wait (ref wg_held)
     assert (Atomic.load (Arc.get (ref held_good)) == 1)
-    assert (Result.is_error (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
+    assert (Result.is_err (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
     let! _ = File.close other
     let! _ = Net.close held_out
     let! _ = Net.close held_in
 
     let! _ = Net.close client
-    assert (Result.is_error (ref (Net.send_file client file 0 10 (Maybe.Some 5000))))
+    assert (Result.is_err (ref (Net.send_file client file 0 10 (Maybe.Some 5000))))
     let! _ = Net.close server
     let! _ = Net.close_listener listener
     let! _ = File.close file

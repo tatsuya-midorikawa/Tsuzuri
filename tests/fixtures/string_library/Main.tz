@@ -14,7 +14,7 @@ fn sample index = match index with
 def utf8_sample :: own i64 -> utf8string
 fn utf8_sample index =
     let text = sample index
-    Utf8String.from_string (ref text)
+    Utf8String.of_str (ref text)
 
 def hash :: own string -> i64
 fn hash text =
@@ -34,11 +34,11 @@ fn text_operation operation first second =
     let needle = sample second
     let replacement = "-"
     match operation with
-    | 0 -> Maybe.default_value (-1) (String.find (ref needle) (ref text))
-    | 1 -> Maybe.default_value (-1) (String.rfind (ref needle) (ref text))
+    | 0 -> Maybe.or (-1) (String.find (ref needle) (ref text))
+    | 1 -> Maybe.or (-1) (String.rfind (ref needle) (ref text))
     | 2 -> if String.contains (ref needle) (ref text) then 1 else 0
-    | 3 -> if String.starts_with (ref needle) (ref text) then 1 else 0
-    | 4 -> if String.ends_with (ref needle) (ref text) then 1 else 0
+    | 3 -> if String.has_pfx (ref needle) (ref text) then 1 else 0
+    | 4 -> if String.has_sfx (ref needle) (ref text) then 1 else 0
     | 5 -> hash (String.replace (ref needle) (ref replacement) (ref text))
     | 6 ->
         let parts = String.split (ref needle) (ref text)
@@ -52,8 +52,8 @@ fn text_operation operation first second =
         let parts = [text, needle]
         hash (String.join (ref replacement) (ref parts))
     | 9 -> hash (String.trim (ref text))
-    | 10 -> hash (String.to_ascii_lower (ref text))
-    | 11 -> hash (String.to_ascii_upper (ref text))
+    | 10 -> hash (String.lower (ref text))
+    | 11 -> hash (String.upper (ref text))
     | 12 -> String.compare (ref text) (ref needle)
     | 13 -> hash (String.repeat 2 (ref text))
     | _ -> 0
@@ -64,11 +64,11 @@ fn utf8_operation operation first second =
     let needle = utf8_sample second
     let replacement = u8"-"
     match operation with
-    | 0 -> Maybe.default_value (-1) (Utf8String.find (ref needle) (ref text))
-    | 1 -> Maybe.default_value (-1) (Utf8String.rfind (ref needle) (ref text))
+    | 0 -> Maybe.or (-1) (Utf8String.find (ref needle) (ref text))
+    | 1 -> Maybe.or (-1) (Utf8String.rfind (ref needle) (ref text))
     | 2 -> if Utf8String.contains (ref needle) (ref text) then 1 else 0
-    | 3 -> if Utf8String.starts_with (ref needle) (ref text) then 1 else 0
-    | 4 -> if Utf8String.ends_with (ref needle) (ref text) then 1 else 0
+    | 3 -> if Utf8String.has_pfx (ref needle) (ref text) then 1 else 0
+    | 4 -> if Utf8String.has_sfx (ref needle) (ref text) then 1 else 0
     | 5 -> hash_utf8 (Utf8String.replace (ref needle) (ref replacement) (ref text))
     | 6 ->
         let parts = Utf8String.split (ref needle) (ref text)
@@ -82,8 +82,8 @@ fn utf8_operation operation first second =
         let parts = [text, needle]
         hash_utf8 (Utf8String.join (ref replacement) (ref parts))
     | 9 -> hash_utf8 (Utf8String.trim (ref text))
-    | 10 -> hash_utf8 (Utf8String.to_ascii_lower (ref text))
-    | 11 -> hash_utf8 (Utf8String.to_ascii_upper (ref text))
+    | 10 -> hash_utf8 (Utf8String.lower (ref text))
+    | 11 -> hash_utf8 (Utf8String.upper (ref text))
     | 12 ->
         let order = Utf8String.compare (ref text) (ref needle)
         assert ((order < 0) == (text < needle) && (order > 0) == (text > needle))
@@ -104,19 +104,19 @@ fn utf8_slice which first last =
 export def character_units :: i64
 fn character_units =
     let text = "\u65E5\u672C\u8A9E\u{1F600}"
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     let units = String.chars (ref text)
     let scalars = Utf8String.chars (ref bytes)
     assert (units.length == 5 && scalars.length == 4)
     let first = match String.decode_at 3 (ref text) with | (value, next) -> Char.to_u16 value as i64 + next
     let second = match Utf8String.decode_at 9 (ref bytes) with | (value, next) -> Utf8Char.to_u32 value as i64 + next
-    first + second + String.char_count (ref text) + Utf8String.char_count (ref bytes)
+    first + second + String.len (ref text) + Utf8String.count_chars (ref bytes)
 
 export def all_unit_transfer :: i64
 fn all_unit_transfer =
     let units = new [i16u](65536, \index -> index as i16u)
-    let text = String.from_code_units units
-    let moved = String.to_code_units text
+    let text = String.of_u16 units
+    let moved = String.to_u16 text
     Array.fold_owned (\total value -> total + value as i64) 0 (ref moved)
 
 export def validate_bytes :: own i32 -> i64

@@ -224,7 +224,7 @@ fn copy_chain(n: usize, fillers: usize) -> String {
         source.push_str(&format!("    let mut u{k} = ref y\n"));
     }
     source.push_str(&format!(
-        "    let mut z = 0\n    let mut i = 0\n    while i < n do\n        z = z + String.length u{}\n",
+        "    let mut z = 0\n    let mut i = 0\n    while i < n do\n        z = z + String.len u{}\n",
         n - 1
     ));
     for k in (1..n).rev() {
@@ -232,7 +232,7 @@ fn copy_chain(n: usize, fillers: usize) -> String {
     }
     source.push_str("        u0 = ref a\n");
     for _ in 0..fillers {
-        source.push_str("        z = z + String.length y\n");
+        source.push_str("        z = z + String.len y\n");
     }
     source.push_str("        i = i + 1\n    z\ndo! IO.writeln (to_string (run 3))\n");
     source
@@ -262,7 +262,7 @@ fn interpreter(ops: usize, subs: usize) -> String {
     source.push_str("        | Ret ->\n            code = saved\n            pc = back\n        | Halt -> running = false\n");
     for j in 0..ops {
         source.push_str(&format!(
-            "        | Op{j} (a, b) ->\n            acc = acc + String.length a * {} - String.length b\n            pc = pc + 1\n",
+            "        | Op{j} (a, b) ->\n            acc = acc + String.len a * {} - String.len b\n            pc = pc + 1\n",
             j + 1
         ));
     }
@@ -357,7 +357,7 @@ fn pipeline(stages: usize, places: usize, reads: usize) -> String {
     source.push_str("    let mut pc = 0\n    let mut acc = 0\n    while pc < n do\n");
     for j in 0..stages {
         for _ in 0..reads {
-            source.push_str(&format!("        acc = acc + String.length s{j}.name\n"));
+            source.push_str(&format!("        acc = acc + String.len s{j}.name\n"));
         }
     }
     for j in (1..stages).rev() {
@@ -401,7 +401,7 @@ fn state_machine(states: usize, reads: usize, history: usize, fields: usize) -> 
         for read in 0..reads.div_ceil(4) {
             if read % 2 == 0 {
                 source.push_str(&format!(
-                    "            score = score + String.length cur.name * {}\n",
+                    "            score = score + String.len cur.name * {}\n",
                     arm + 1
                 ));
             } else {
@@ -413,7 +413,7 @@ fn state_machine(states: usize, reads: usize, history: usize, fields: usize) -> 
     }
     let mut checks = Vec::new();
     for h in 0..history {
-        checks.push(format!("String.length prev{h}.name > 1"));
+        checks.push(format!("String.len prev{h}.name > 1"));
         if fields >= 2 {
             checks.push(format!("prev{h}.weight > {h}"));
         }

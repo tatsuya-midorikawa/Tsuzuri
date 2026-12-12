@@ -159,7 +159,7 @@ fn rec standard_loop remaining next state =
 
 def option_step :: own i64 -> own i64 -> i64
 fn option_step state salt =
-    Maybe.default_value (state ^ salt) (Maybe {
+    Maybe.or (state ^ salt) (Maybe {
         let! value = if (state & 7) == 0 then None else Some (state ^ salt)
         return mix value salt
     })
@@ -195,7 +195,7 @@ fn option_owned_step state salt =
         let! text = if (state & 7) == 0 then None else Some ("hello" + " world")
         return (text + "!").length
     }
-    mix state salt ^ Maybe.default_value 0 result
+    mix state salt ^ Maybe.or 0 result
 
 def direct_option_owned_step :: own i64 -> own i64 -> i64
 fn direct_option_owned_step state salt =
@@ -209,7 +209,7 @@ fn option_length_step state salt =
         let! length = if (state & 7) == 0 then None else Some 12
         return length
     }
-    mix state salt ^ Maybe.default_value 0 result
+    mix state salt ^ Maybe.or 0 result
 
 def direct_option_length_step :: own i64 -> own i64 -> i64
 fn direct_option_length_step state salt =

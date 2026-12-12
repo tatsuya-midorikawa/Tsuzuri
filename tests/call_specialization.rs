@@ -552,7 +552,7 @@ fn chain_source(chains: usize) -> String {
         writeln!(
             source,
             "def step{index} :: i64 -> i64
-             fn step{index} state = Maybe.default_value (-1) (Maybe {{ let! a = pick (state + {index}) 1; let! b = pick a 2; return a + b }})"
+             fn step{index} state = Maybe.or (-1) (Maybe {{ let! a = pick (state + {index}) 1; let! b = pick a 2; return a + b }})"
         )
         .unwrap();
     }

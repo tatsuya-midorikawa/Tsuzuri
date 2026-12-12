@@ -95,7 +95,7 @@ def try_readln :: own unit -> IO<Result<Maybe<string>, Error>> = \_unit -> IO { 
 ///
 /// ```tsuzuri
 /// let! line = IO.readln ()
-/// do! IO.writeln (Maybe.default_value "" line)
+/// do! IO.writeln (Maybe.or "" line)
 /// ```
 def readln :: own unit -> IO<Maybe<string>> = \_unit -> map Result.get (try_readln ())
 
@@ -103,7 +103,7 @@ private def try_output :: (Display<'a>, Capture<'a>) => own i32 -> own bool -> o
     let text = Display.display (ref value)
     if String.is_well_formed (ref text) then
         let output = if newline then text + "\n" else text
-        let bytes = Utf8String.from_string (ref output)
+        let bytes = Utf8String.of_str (ref output)
         match IO.__write destination (ref bytes) with
         | 0 -> Result.Ok ()
         | 2 -> Result.Error Unavailable

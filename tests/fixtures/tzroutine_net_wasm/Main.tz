@@ -105,7 +105,7 @@ fn write_races_close =
         let mut rounds = 0
         while !failed && rounds < 10000 do
             let! written = Net.write stream (Array.init 65536 (\at -> (at % 256) as ubyte)) Maybe.None
-            failed = Result.is_error (ref written)
+            failed = Result.is_err (ref written)
             if rounds == 0 then
                 Channel.send signal ()
             rounds = rounds + 1

@@ -299,14 +299,14 @@ def described :: own Result<Doc, Json.Error> -> string = \decoded ->
         | :? Point as p -> $"p:{p.x},{p.y}"
 
 def read :: own string -> string = \text ->
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     described (Json.deserialize (ref bytes))
 
 type Table = (i64 | Map<string, i64>)
 
 // A map member reads an object and an array of [key, value] arrays; the i64 member reads a number.
 def table :: own string -> string = \text ->
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     let decoded: Result<Table, Json.Error> = Json.deserialize (ref bytes)
     match decoded with
     | Error error -> "e:" + Display.display error

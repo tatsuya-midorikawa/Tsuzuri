@@ -17,7 +17,7 @@ fn sum_of bytes =
 	total
 
 def bytes_of :: ref string -> [ubyte]
-fn bytes_of text = Utf8String.to_bytes (Utf8String.from_string text)
+fn bytes_of text = Utf8String.to_bytes (Utf8String.of_str text)
 
 def nothing :: own unit -> [ubyte]
 fn nothing _unit = []

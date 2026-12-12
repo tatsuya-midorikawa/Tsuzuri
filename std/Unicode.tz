@@ -63,7 +63,7 @@ private const def category_ranges :: own i64 -> [(i64 * i64)] = \mask ->
 /// `Alphabetic`, `White_Space` and `Join_Control`. `None` for other names. Each call decodes the table.
 ///
 /// ```tsuzuri run=[(8204,%208205)]
-/// Unicode.property_ranges "Join_Control" |> Maybe.default_value []
+/// Unicode.property_ranges "Join_Control" |> Maybe.or []
 /// ```
 def property_ranges :: ref string -> Maybe<[(i64 * i64)]> = \name ->
     let mask = category_mask name
@@ -262,7 +262,7 @@ private def encode16 :: own Vec<i64> -> string = \codes ->
         let code = codes[index]
         if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)
         else units = Vec.push_owned (code as i16u) units
-    String.from_code_units (Vec.to_array units)
+    String.of_u16 (Vec.to_array units)
 
 private def encode8 :: own Vec<i64> -> utf8string = \codes ->
     let mut bytes: Vec<ubyte> = Vec.with_capacity (Vec.length (ref codes))
@@ -355,7 +355,7 @@ private def normalized :: own NormalizationForm -> ref [i64] -> Vec<i64> = \form
 /// ```tsuzuri run=2%201
 /// let decomposed = Unicode.normalize Unicode.Nfd "é"
 /// let composed = Unicode.normalize Unicode.Nfc decomposed
-/// $"{String.length decomposed} {String.length composed}"
+/// $"{String.len decomposed} {String.len composed}"
 /// ```
 def normalize :: own NormalizationForm -> ref string -> string = \form text ->
     let none = u8""

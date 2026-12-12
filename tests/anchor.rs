@@ -92,7 +92,7 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
         ),
         // Anchor.read returning closure borrowing anchored value -> E1013 / anchor_result_retains_borrow
         (
-            "def main :: unit -> i32 = \\() ->\n    let a = Anchor.create \"hi\"\n    let _r = Anchor.read (\\(s: ref string) -> \\() -> String.length s) (Anchor.token (ref a))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let a = Anchor.create \"hi\"\n    let _r = Anchor.read (\\(s: ref string) -> \\() -> String.len s) (Anchor.token (ref a))\n    0\n",
             "E1013",
             Some(DiagnosticKind::AnchorResultRetainsBorrow),
         ),
@@ -104,13 +104,13 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
         ),
         // Anchor.create holding closure with borrowed environment -> E1013 / anchor_value_retains_borrow
         (
-            "def main :: unit -> i32 = \\() ->\n    let local = \"hi\"\n    let r = ref local\n    let _a = Anchor.create (\\() -> String.length r)\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let local = \"hi\"\n    let r = ref local\n    let _a = Anchor.create (\\() -> String.len r)\n    0\n",
             "E1013",
             Some(DiagnosticKind::AnchorValueRetainsBorrow),
         ),
         // Anchor.update returning closure with borrowed environment -> E1013 / anchor_value_retains_borrow
         (
-            "def main :: unit -> i32 = \\() ->\n    let a = Anchor.create (\\() -> 0)\n    let local = \"hi\"\n    let r = ref local\n    let _u = Anchor.update (\\(_old: unit -> i64) -> \\() -> String.length r) (Anchor.token (ref a))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let a = Anchor.create (\\() -> 0)\n    let local = \"hi\"\n    let r = ref local\n    let _u = Anchor.update (\\(_old: unit -> i64) -> \\() -> String.len r) (Anchor.token (ref a))\n    0\n",
             "E1013",
             Some(DiagnosticKind::AnchorValueRetainsBorrow),
         ),

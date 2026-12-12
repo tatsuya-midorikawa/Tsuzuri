@@ -248,7 +248,7 @@ fn declarations_named_text_coexist_with_the_class() {
 #[test]
 fn unused_text_instances_never_reach_the_ir() {
     let ir = accepts(
-        "export def answer :: i64\nfn answer = String.length \"abc\" + Utf8String.length u8\"abcd\"\n",
+        "export def answer :: i64\nfn answer = String.len \"abc\" + Utf8String.len u8\"abcd\"\n",
     );
     assert!(!ir.contains("@tz.fn.String.$instance"), "{ir}");
     assert!(!ir.contains("@tz.fn.Utf8String.$instance"), "{ir}");

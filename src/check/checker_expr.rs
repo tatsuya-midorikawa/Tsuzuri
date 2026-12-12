@@ -5594,7 +5594,7 @@ impl<'a> Checker<'a> {
                 self.place_argument(expression, expected, pending)
             }
             // A temporary is borrowed like a call's result:
-            // `xs |> Array.map f |> Array.sum`, `String.length "text"` and `List.length [|1, 2|]`.
+            // `xs |> Array.map f |> Array.sum`, `String.len "text"` and `List.length [|1, 2|]`.
             ExprKind::Binary(..)
             | ExprKind::Unary(..)
             | ExprKind::Cast(..)
@@ -14759,6 +14759,15 @@ impl<'a> Checker<'a> {
                                     self.names.function(self.module, &canonical, callee.span)?
                             {
                                 return Ok(id);
+                            }
+                            if qualified_builtin(&replacement).is_some() {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::TypeArgumentCount,
+                                    format!(
+                                        "builtin '{replacement}' takes no explicit '::<...>' arguments"
+                                    ),
+                                    span,
+                                ));
                             }
                         }
                     }

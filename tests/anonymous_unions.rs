@@ -1491,7 +1491,7 @@ fn comparisons_and_exports_keep_their_rules() {
 #[test]
 fn type_test_binds_member_type() {
     passes(
-        "def count :: own (i64 | string | bool) -> i64 = \\v ->\n    match v with\n    | :? i64 as n -> n + 1\n    | :? string as s -> String.length s\n    | :? bool as _ -> 100\n\ndef whole :: own (i64 | string) -> (i64 | string) = \\v ->\n    match v with\n    | (:? i64 as n) as all -> if n > 0 then all else 0\n    | :? string as s -> s\n\ndef either :: own (i32 | i64 | string) -> i64 = \\v ->\n    match v with\n    | :? i32 | :? i64 -> 1\n    | :? string -> 2\n\ntest \"bindings\" =\n    assert (count 41 + count \"ab\" + count true == 144)\n    assert (match whole 5 with | :? i64 as n -> n == 5 | :? string -> false)\n    assert (match whole (-5) with | :? i64 as n -> n == 0 | :? string -> false)\n    assert (either 1i32 + either 1i64 + either \"x\" == 4)\n",
+        "def count :: own (i64 | string | bool) -> i64 = \\v ->\n    match v with\n    | :? i64 as n -> n + 1\n    | :? string as s -> String.len s\n    | :? bool as _ -> 100\n\ndef whole :: own (i64 | string) -> (i64 | string) = \\v ->\n    match v with\n    | (:? i64 as n) as all -> if n > 0 then all else 0\n    | :? string as s -> s\n\ndef either :: own (i32 | i64 | string) -> i64 = \\v ->\n    match v with\n    | :? i32 | :? i64 -> 1\n    | :? string -> 2\n\ntest \"bindings\" =\n    assert (count 41 + count \"ab\" + count true == 144)\n    assert (match whole 5 with | :? i64 as n -> n == 5 | :? string -> false)\n    assert (match whole (-5) with | :? i64 as n -> n == 0 | :? string -> false)\n    assert (either 1i32 + either 1i64 + either \"x\" == 4)\n",
         Edition::E2026,
     );
     // The binder has the member's type, not the union's.
@@ -1664,8 +1664,8 @@ fn type_test_binder_always_binds() {
          \n\
          def inner :: own (i64 | Maybe<i64>) -> i64 = \\v ->\n    match v with\n    | :? Maybe<i64> as None -> (match None with | Some n -> n | None -> -1)\n    | :? i64 as n -> n\n\n\
          def guarded :: own (i64 | Maybe<i64>) -> i64 = \\v ->\n    | :? Maybe<i64> as Some -> (match Some with | Some n -> n * 2 | None -> -2)\n    | :? i64 as Red -> Red + 1\n\n\
-         def recognized :: own (i64 | string) -> i64 = \\v ->\n    match v with\n    | :? i64 as Even -> Even\n    | :? string as Small -> String.length Small\n\n\
-         def nested :: own (Maybe<(i64 | string)> * bool) -> i64 = \\v ->\n    match v with\n    | (Some (:? i64 as None), true) | (Some (:? i64 as None), false) -> None\n    | (Some (:? string as Large), _) -> String.length Large + 100\n    | (None, _) -> 0\n\n\
+         def recognized :: own (i64 | string) -> i64 = \\v ->\n    match v with\n    | :? i64 as Even -> Even\n    | :? string as Small -> String.len Small\n\n\
+         def nested :: own (Maybe<(i64 | string)> * bool) -> i64 = \\v ->\n    match v with\n    | (Some (:? i64 as None), true) | (Some (:? i64 as None), false) -> None\n    | (Some (:? string as Large), _) -> String.len Large + 100\n    | (None, _) -> 0\n\n\
          test \"binders\" =\n    \
              assert (inner (Some 5) == 5)\n    \
              assert (inner None == -1)\n    \
@@ -3714,7 +3714,7 @@ fn dyn_encode_stores_anonymous_union() {
     let mut all = ""
     for item in stored do
         all = all + (match Encode.encode item with
-            | Ok json -> String.from_utf8 (ref (Json.to_utf8string (ref json)))
+            | Ok json -> String.from_utf8 (ref (Json.to_utf8 (ref json)))
             | Error error -> Display.display error) + ";"
     assert (all == "\"one\";1;[1,\"one\"];")
 "#,
@@ -3728,7 +3728,7 @@ fn decode_selects_member_by_kind() {
 
 type Doc = (i64 | bool | string | [i64] | Point)
 
-def bytes :: own string -> utf8string = \text -> Utf8String.from_string (ref text)
+def bytes :: own string -> utf8string = \text -> Utf8String.of_str (ref text)
 
 def read :: own string -> string = \text ->
     let decoded: Result<Doc, Json.Error> = Json.deserialize (ref (bytes text))
@@ -4378,7 +4378,7 @@ fn injected_operands_move_with_their_own_help() {
             " (clone_string ref s)",
         ),
         (
-            "let a: (i64 | utf8string) = u8\"s1\"\nlet s = u8\"s1\"\nlet same = a < s\nUtf8String.length (ref s)\n",
+            "let a: (i64 | utf8string) = u8\"s1\"\nlet s = u8\"s1\"\nlet same = a < s\nUtf8String.len (ref s)\n",
             "s",
             " (Utf8String.clone ref s)",
         ),
@@ -4521,7 +4521,7 @@ fn decode_mismatch_names_member_kinds() {
     passes(
         r#"record Point { x: i64 } deriving (Decode)
 
-def bytes :: own string -> utf8string = \text -> Utf8String.from_string (ref text)
+def bytes :: own string -> utf8string = \text -> Utf8String.of_str (ref text)
 
 def refusal :: own Result<'a, Json.Error> -> string = \decoded ->
     match decoded with
@@ -4587,10 +4587,10 @@ def text :: Encode<'a> => own 'a -> string = \value ->
     | Error error -> Display.display error
 
 def cell :: own string -> Result<Cell, Json.Error> = \text ->
-    Json.deserialize (ref (Utf8String.from_string (ref text)))
+    Json.deserialize (ref (Utf8String.of_str (ref text)))
 
 def shape :: own string -> Result<Shape, Json.Error> = \text ->
-    Json.deserialize (ref (Utf8String.from_string (ref text)))
+    Json.deserialize (ref (Utf8String.of_str (ref text)))
 
 def refusal :: own Result<'a, Json.Error> -> string = \decoded ->
     match decoded with
@@ -4666,10 +4666,10 @@ def rec weight :: ref Tree -> i64 = \tree ->
         sum
 
 def read :: own string -> Result<Tree, Json.Error> = \source ->
-    Json.deserialize (ref (Utf8String.from_string (ref source)))
+    Json.deserialize (ref (Utf8String.of_str (ref source)))
 
 def apply :: own (ref Json.Value -> Result<(i64 | string), Json.Error>) -> own string -> string = \decode source ->
-    match Json.parse (ref (Utf8String.from_string (ref source))) with
+    match Json.parse (ref (Utf8String.of_str (ref source))) with
     | Error error -> Display.display error
     | Ok json ->
         match decode (ref json) with
@@ -4752,7 +4752,7 @@ def allocations :: (unit -> i64) -> i64 = \f ->
     if value == 6 && used.frees == used.allocs then used.allocs else -1
 
 def parsed :: own string -> Json.Value = \text ->
-    Result.get (Json.parse (ref (Utf8String.from_string (ref text))))
+    Result.get (Json.parse (ref (Utf8String.of_str (ref text))))
 
 def counted :: own Result<(i64 | [i64]), Json.Error> -> i64 = \result ->
     match result with
@@ -6351,13 +6351,13 @@ fn narrowing_binder_always_binds() {
          \n\
          def size :: own (i64 | Maybe<i64>) -> i64 = \\v ->\n    match v with\n    | :? i64 as n -> n\n    | :? Maybe<i64> as m -> (match m with | Some n -> n * 10 | None -> -10)\n\n\
          def num :: (i64 | f64) -> i64 = \\v ->\n    match v with\n    | :? i64 as n -> n\n    | :? f64 -> 1000\n\n\
-         def inner :: own (i64 | string | Maybe<i64>) -> i64 = \\v ->\n    match v with\n    | :? (i64 | Maybe<i64>) as None -> size None\n    | :? string as s -> String.length s\n\n\
-         def guarded :: own (i64 | string | Maybe<i64>) -> i64 = \\v ->\n    | :? (i64 | Maybe<i64>) as Some -> size Some + 1\n    | :? string as Red -> String.length Red\n\n\
-         def recognized :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | :? (i64 | string) as Even -> (match Even with | :? i64 as n -> n | :? string as s -> String.length s)\n    | :? f64 as Small -> if Small > 1.0 then 100 else 200\n\n\
-         def whole :: own (i64 | string) -> i64 = \\v ->\n    match v with\n    | :? (string | i64) as Large -> (match Large with | :? i64 as n -> n | :? string as s -> String.length s)\n\n\
-         def when_guard :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | :? (i64 | f64) as None when num None > 5 -> num None\n    | :? (i64 | f64) as Even -> num Even + 1\n    | :? string as Green -> String.length Green\n\n\
-         def with_whole :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | (:? (i64 | f64) as Red) as whole -> num Red + (match whole with | :? string -> 0 | _ -> 10)\n    | :? string as s -> String.length s\n\n\
-         def tupled :: own ((i64 | f64 | string) * bool) -> i64 = \\p ->\n    match p with\n    | (:? (i64 | f64) as Some, true) | (:? (i64 | f64) as Some, false) -> num Some\n    | (:? string as s, _) -> String.length s\n\n\
+         def inner :: own (i64 | string | Maybe<i64>) -> i64 = \\v ->\n    match v with\n    | :? (i64 | Maybe<i64>) as None -> size None\n    | :? string as s -> String.len s\n\n\
+         def guarded :: own (i64 | string | Maybe<i64>) -> i64 = \\v ->\n    | :? (i64 | Maybe<i64>) as Some -> size Some + 1\n    | :? string as Red -> String.len Red\n\n\
+         def recognized :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | :? (i64 | string) as Even -> (match Even with | :? i64 as n -> n | :? string as s -> String.len s)\n    | :? f64 as Small -> if Small > 1.0 then 100 else 200\n\n\
+         def whole :: own (i64 | string) -> i64 = \\v ->\n    match v with\n    | :? (string | i64) as Large -> (match Large with | :? i64 as n -> n | :? string as s -> String.len s)\n\n\
+         def when_guard :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | :? (i64 | f64) as None when num None > 5 -> num None\n    | :? (i64 | f64) as Even -> num Even + 1\n    | :? string as Green -> String.len Green\n\n\
+         def with_whole :: own (i64 | f64 | string) -> i64 = \\v ->\n    match v with\n    | (:? (i64 | f64) as Red) as whole -> num Red + (match whole with | :? string -> 0 | _ -> 10)\n    | :? string as s -> String.len s\n\n\
+         def tupled :: own ((i64 | f64 | string) * bool) -> i64 = \\p ->\n    match p with\n    | (:? (i64 | f64) as Some, true) | (:? (i64 | f64) as Some, false) -> num Some\n    | (:? string as s, _) -> String.len s\n\n\
          test \"binders\" =\n    \
              assert (inner (Some 5) == 50)\n    \
              assert (inner 3 == 3)\n    \
@@ -7867,7 +7867,7 @@ fn old_values_are_injected() {
 #[test]
 fn arrows_in_annotations_do_not_hide_type_tests() {
     // pick f 5 is 5 (f (Some 5) holds), pick f 7 is -7, pick f true is 100 and pick f false is 200.
-    let source = "def pick :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    | ((g: Maybe<i64> -> bool), :? i64 as n) -> if g (Some n) then n else -n\n    | (_, :? bool as b) -> if b then 100 else 200\n\ndef guarded :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    | ((g: Maybe<i64> -> bool), :? i64 as n) when g (Some n) -> n\n    | _ -> 0\n\ndef matched :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    match (g, v) with\n    | ((g: Maybe<i64> -> bool), :? i64 as n) -> if g (Some n) then n else -n\n    | _ -> 0\n\ntest \"pick\" =\n    let five = \\m -> Maybe.default_value 0 m == 5\n    assert (pick five 5 == 5)\n    assert (pick five 7 == -7)\n    assert (pick five true == 100)\n    assert (pick five false == 200)\n    assert (guarded five 5 == 5)\n    assert (guarded five 7 == 0)\n    assert (matched five 5 == 5)\n    assert (matched five 7 == -7)\n";
+    let source = "def pick :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    | ((g: Maybe<i64> -> bool), :? i64 as n) -> if g (Some n) then n else -n\n    | (_, :? bool as b) -> if b then 100 else 200\n\ndef guarded :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    | ((g: Maybe<i64> -> bool), :? i64 as n) when g (Some n) -> n\n    | _ -> 0\n\ndef matched :: (Maybe<i64> -> bool) -> own (i64 | bool) -> i64 = \\g v ->\n    match (g, v) with\n    | ((g: Maybe<i64> -> bool), :? i64 as n) -> if g (Some n) then n else -n\n    | _ -> 0\n\ntest \"pick\" =\n    let five = \\m -> Maybe.or 0 m == 5\n    assert (pick five 5 == 5)\n    assert (pick five 7 == -7)\n    assert (pick five true == 100)\n    assert (pick five false == 200)\n    assert (guarded five 5 == 5)\n    assert (guarded five 7 == 0)\n    assert (matched five 5 == 5)\n    assert (matched five 7 == -7)\n";
     let program = parsed(source);
     assert!(program.uses_anonymous_unions);
     passes(source, Edition::E2026);
@@ -8065,7 +8065,7 @@ def json_of :: Encode<'a> => own 'a -> string = \value ->
     | Error error -> Display.display error
 
 def back :: own string -> Result<Holder, Json.Error> = \text ->
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     Json.deserialize (ref bytes)
 
 test "widened" =
@@ -8262,7 +8262,7 @@ fn annotation_types_do_not_hide_type_tests() {
             "own (bool | Maybe<i64>)",
             "(bool | Maybe<i64>)",
             "(Some 6)",
-            "(match x with | :? Maybe<i64> as m -> Maybe.default_value 0 m | :? bool -> 1)",
+            "(match x with | :? Maybe<i64> as m -> Maybe.or 0 m | :? bool -> 1)",
             6,
         ),
         (
@@ -8626,7 +8626,7 @@ type Cells = (((i64 | string) * (i64 | string)) | ((i64 | string) * f64))
 def empties :: unit -> (['a] * ['a]) = \_ -> ([], [])
 
 def read2 :: Decode<'a> => own string -> ('a * 'a) = \text ->
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     Json.deserialize (ref bytes) |> Result.get
 
 def json_of :: Encode<'a> => own 'a -> string = \value ->
