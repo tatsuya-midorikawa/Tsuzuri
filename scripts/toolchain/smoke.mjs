@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { runtimeObjectCount } from './runtime.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -55,9 +56,10 @@ try {
   const runtime = JSON.parse(await readFile(path.join(tools, 'share/runtime/manifest.json'), 'utf8'));
   assert.equal(runtime.format, 2);
   assert.match(runtime.resource_fingerprint, /^[0-9a-f]{64}$/);
-  // numeric/math and the three C combinations of cpu.c and io.c (TZ12 removed task.c), at O0-O3; on macOS also the
-  // two combinations with cpu.c that report through unified logging, at O0-O3, and the report destination (M19).
-  assert.equal(runtime.objects.length, process.platform === 'darwin' ? 45 : 36);
+  // numeric/math, the three C combinations of cpu.c and io.c (TZ12 removed task.c), and the two non-concurrent
+  // io.c combinations without blocking hooks (PM17), at O0-O3; on macOS also the two combinations with cpu.c that
+  // report through unified logging, at O0-O3, and the report destination (M19).
+  assert.equal(runtime.objects.length, runtimeObjectCount(process.platform));
   // G51: bundled runtime objects must not embed random staging directory paths.
   for (const item of runtime.objects) {
     const objectBytes = await readFile(path.join(tools, 'share/runtime', item.file));

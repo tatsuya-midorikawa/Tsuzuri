@@ -31,10 +31,11 @@ export const mathObjectSource = source => source.replace(/^define internal (.*?@
   (line, signature, name) => /^tz_math_.*_f(32|64)$/.test(name) && !inlineMath(name)
     ? `define hidden ${signature}` : line);
 
-/** The objects of a full bundle: numeric/math (native and two WebAssembly variants) and the three C combinations of
- * cpu.c and io.c at O0-O3; on macOS also the two combinations with cpu.c built to report through unified logging at
- * O0-O3, and the report destination itself (M19). */
-export const runtimeObjectCount = platform => platform === 'darwin' ? 45 : 36;
+/** The objects of a full bundle: numeric/math (native and two WebAssembly variants), the three C combinations of
+ * cpu.c and io.c at O0-O3, and the two io.c combinations without blocking-call hooks for non-concurrent executables
+ * at O0-O3 (PM17); on macOS also the two combinations with cpu.c built to report through unified logging at O0-O3,
+ * and the report destination itself (M19). */
+export const runtimeObjectCount = platform => platform === 'darwin' ? 53 : 44;
 
 /** Build the exact generic objects selected by driver::compile_runtime_object. */
 export async function bundleRuntime(destination, { clang = null, native = true } = {}) {
@@ -84,6 +85,17 @@ export async function bundleRuntime(destination, { clang = null, native = true }
           if (process.platform === 'darwin' && mask & 2) {
             const reporting = ['-std=c11', '-c', ...nativeArgs, `-O${optimization}`, '-DTZ_REPORT_OSLOG', ...sections];
             await compile('native-c', source, reporting, `native-c-${mask}-oslog-O${optimization}`, 'c');
+          }
+          // PM17: a standalone executable without tzroutines builds units that carry io.c with TZ_NO_BLOCKING_HOOKS
+          // (combined with TZ_REPORT_OSLOG when cpu.c is also present on macOS).
+          if (mask & 4) {
+            const flags = process.platform === 'darwin' && (mask & 2)
+              ? ['-DTZ_REPORT_OSLOG', '-DTZ_NO_BLOCKING_HOOKS']
+              : ['-DTZ_NO_BLOCKING_HOOKS'];
+            const id = process.platform === 'darwin' && (mask & 2)
+              ? `native-c-${mask}-oslog-nohooks-O${optimization}`
+              : `native-c-${mask}-nohooks-O${optimization}`;
+            await compile('native-c', source, ['-std=c11', '-c', ...nativeArgs, `-O${optimization}`, ...flags, ...sections], id, 'c');
           }
         }
       }

@@ -66,6 +66,10 @@ struct tz_io_buffer {
  * part that has this block defines them; a program without tzroutines leaves them null. */
 #ifndef TSUZURI_BLOCKING_HOOKS_DEFINED
 #define TSUZURI_BLOCKING_HOOKS_DEFINED
+#if defined(TZ_NO_BLOCKING_HOOKS)
+#define TZ_BLOCKING_ENTER() ((void)0)
+#define TZ_BLOCKING_EXIT() ((void)0)
+#else
 #include <stdatomic.h>
 /* Windows has no weak data: a selectany definition is shared by the units that define it (the runner of
  * `tsuzuri test` compiles each part of the runtime alone). */
@@ -83,6 +87,7 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_blocking_exit
     } while (0)
 #define TZ_BLOCKING_ENTER() TZ_BLOCKING_CALL(tsuzuri_blocking_enter_hook)
 #define TZ_BLOCKING_EXIT() TZ_BLOCKING_CALL(tsuzuri_blocking_exit_hook)
+#endif
 #endif
 
 static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
