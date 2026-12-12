@@ -305,6 +305,57 @@ pub(crate) fn darwin_report_in_place(
     }
 }
 
+/// PM17: in a standalone single-threaded native executable without external link inputs, `heap-small`
+/// needs neither the weak `@tz_small_shared` pointer (`__DATA,__data`) nor a `thread_local` cache
+/// pointer (`__DATA,__thread_vars` / `.tls$`), leaving only zerofill `.bss` (`filesize = 0`) and
+/// avoiding TLS bootstrap calls on `@tz.alloc.fast` and `@tz_small_free`.
+pub(crate) fn single_thread_small_heap_in_place(
+    ir: &mut String,
+    symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
+    const MARKER: &str = "%struct.tz_small_state = type ";
+    let Some(start) = ir.rfind(MARKER) else {
+        return;
+    };
+    let tail = &ir[start..];
+    if !has_line(
+        tail,
+        "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+    ) {
+        return;
+    }
+    let rewritten = tail
+        .replace(
+            "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+            "",
+        )
+        .replace(
+            "load ptr, ptr @tz_small_shared, align 8",
+            "getelementptr i8, ptr @tz_small_own, i64 0",
+        )
+        .replace(
+            "@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8",
+            "@tz_small_tc = internal unnamed_addr global ptr null, align 8",
+        )
+        .replace(
+            "declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)",
+            "",
+        )
+        .replace(
+            "tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
+            "getelementptr i8, ptr @tz_small_tc, i64 0",
+        )
+        .replace(
+            "call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
+            "getelementptr i8, ptr @tz_small_tc, i64 0",
+        );
+    ir.replace_range(start.., &rewritten);
+    if let Some(symbols) = symbols {
+        symbols.remove("tz_small_shared");
+        symbols.remove("llvm.threadlocal.address.p0");
+    }
+}
+
 /// Whether a line of `text` is `line`, as `text.lines().any(|candidate| candidate == line)` tells, which ends a line at
 /// `\n` or `\r\n`. The text is searched for `line`, which holds no line end.
 fn has_line(text: &str, line: &str) -> bool {
@@ -2005,7 +2056,10 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
                 && !line.contains("@tsuzuri_alloc(")
                 && !line.contains("@tz.abi.alloc(");
             out.push_str(line);
-        } else if eligible && line.contains(" ptr @tz.alloc(") {
+        } else if eligible
+            && line.contains(" ptr @tz.alloc(")
+            && !line.contains("call ptr @tz.alloc(i64 ptrtoint ")
+        {
             changed = true;
             out.push_str(&line.replace(" ptr @tz.alloc(", " ptr @tz.alloc.fast("));
         } else {

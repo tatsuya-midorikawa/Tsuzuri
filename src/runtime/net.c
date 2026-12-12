@@ -165,6 +165,10 @@ typedef struct pollfd tz_net_pollfd;
 #ifndef TSUZURI_BLOCKING_HOOKS_DEFINED
 #define TSUZURI_BLOCKING_HOOKS_DEFINED
 #include <stdatomic.h>
+#if defined(TZ_NO_BLOCKING_HOOKS)
+#define TZ_BLOCKING_ENTER() ((void)0)
+#define TZ_BLOCKING_EXIT() ((void)0)
+#else
 /* Windows has no weak data: a selectany definition is shared by the units that define it (the runner of
  * `tsuzuri test` compiles each part of the runtime alone). */
 #if defined(_WIN32)
@@ -181,6 +185,7 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_blocking_exit
     } while (0)
 #define TZ_BLOCKING_ENTER() TZ_BLOCKING_CALL(tsuzuri_blocking_enter_hook)
 #define TZ_BLOCKING_EXIT() TZ_BLOCKING_CALL(tsuzuri_blocking_exit_hook)
+#endif
 #endif
 
 /* net.c's hooks (TZ08 Phase 2), which the scheduler sets when it starts: the wait of a tzroutine for

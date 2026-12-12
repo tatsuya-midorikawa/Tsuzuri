@@ -6,10 +6,10 @@
 | 分類 | 成果物サイズ（シングルスレッド実行ファイルの可変 `__DATA` セグメント排除と定数出力簡約） |
 | 優先度 | P2 |
 | 規模 | S |
-| 依存 | [PM08](_completed/PM08-binary-size.md), [PB01](_completed/PB01-prebuilt-runtime.md), [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), ([PR36](_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md)) |
+| 依存 | [PM08](PM08-binary-size.md), [PB01](PB01-prebuilt-runtime.md), [TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md), ([PR36](PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md)) |
 | 後続 | – |
-| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md) |
-| 状態 | todo |
+| 関連 | [PB13](PB13-parallel-thinlto-and-lto-cache.md) |
+| 状態 | done（2026-12-13。`io.c`/`os.c`/`net.c`/`gpu.c` に `-DTZ_NO_BLOCKING_HOOKS` 分岐と事前ビルドオブジェクトを追加し、シングルスレッド単体実行ファイルの `heap-small` 可変 `@tz_small_shared`・TLS `@tz_small_tc` もゼロフィル `.bss` へ簡約。`darwin-arm64` の `examples/hello` `-O3` が `51,496 B` → `34,792 B`、`--strip -Oz` が `50,488 B` → `33,896 B`、`--allocator system -O3` が `50,696 B` → `34,104 B` へ縮小し、`__DATA,__data`・`__DATA,__thread_vars` を完全排除） |
 | 起票 | 2026-12-11（`v2026.12.10` `examples/hello` Mach-O セクション解析に基づく起票、HEAD `a285eb64`） |
 | 承認 | 不要（外部仕様・並行実行時のブロッキング退避セマンティクスを一切変更しない内部リンク最適化） |
 | 改善する劣位 | `examples/hello` のネイティブ `-O3` 実行ファイルが 50,648 B となり、C の `clang -O3`（33,432 B）より 17,216 B（+51.5%）大きい。セクション解析の結果、`src/runtime/io.c` 等が定義する 2 個の weak 関数ポインタ `_tsuzuri_blocking_enter_hook` / `_tsuzuri_blocking_exit_hook`（計 16 B）が存在するためだけに、`darwin-arm64` リンカが 16 KiB（16,384 B）の可変 `__DATA,__data` ページを 1 ページ丸ごと追加割り当てしていることが判明した |
@@ -82,8 +82,8 @@
 
 ## 受け入れ条件
 
-- [ ] `darwin-arm64` における `examples/hello` Native `-O3` 実行ファイルサイズが `50,648 B` から `35,000 B` 以下へ縮小すること。
-- [ ] 全 5 ホストで並行 I/O テスト（`tzroutines`・`net`）が通過すること。
+- [x] `darwin-arm64` における `examples/hello` Native `-O3` 実行ファイルサイズが `50,648 B`（`PM15`/`PM16` 既定 `small` アロケータ適用後 `51,496 B`）から `35,000 B` 以下（実測 **`34,792 B`**、`--allocator system` で **`34,104 B`**、`--strip -Oz` で **`33,896 B`**）へ縮小すること。
+- [x] 全 5 ホストで並行 I/O テスト（`tzroutines`・`net`）が通過すること。
 
 ## 落とし穴
 
