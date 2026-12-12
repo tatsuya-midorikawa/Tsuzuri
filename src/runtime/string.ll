@@ -1,4 +1,4 @@
-define internal void @tz.string.copy(ptr %to, ptr %from, i64 %length) nounwind {
+define internal void @tz.string.copy(ptr noalias %to, ptr noalias readonly %from, i64 %length) nounwind {
 entry:
   br label %loop
 loop:
@@ -291,4 +291,79 @@ valid:
   ret i1 true
 invalid:
   ret i1 false
+}
+
+; PR40: single-allocation UTF-16 String.slice (`[first, last)`, caller checked bounds).
+define internal %tz.string @tz.string.slice(ptr %data, i64 %word, i64 %first, i64 %last) nounwind {
+entry:
+  %length = sub i64 %last, %first
+  %empty = icmp eq i64 %length, 0
+  br i1 %empty, label %zero, label %copy
+zero:
+  ret %tz.string zeroinitializer
+copy:
+  %result = call %tz.string @tz.string.allocate(i64 %length)
+  %target = extractvalue %tz.string %result, 0
+  %source = getelementptr inbounds i16, ptr %data, i64 %first
+  call void @tz.string.copy(ptr %target, ptr %source, i64 %length)
+  ret %tz.string %result
+}
+
+; PR40: single-allocation UTF-16 String.join with bulk unit copies.
+define internal %tz.string @tz.string.join(ptr %separator, i64 %separator_length, ptr %parts, i64 %count) nounwind {
+entry:
+  br label %size_test
+size_test:
+  %size_index = phi i64 [ 0, %entry ], [ %size_next, %size_step ]
+  %total = phi i64 [ 0, %entry ], [ %grown, %size_step ]
+  %size_more = icmp ult i64 %size_index, %count
+  br i1 %size_more, label %size_body, label %allocate
+size_body:
+  %size_pointer = getelementptr inbounds %tz.string, ptr %parts, i64 %size_index
+  %size_part = load %tz.string, ptr %size_pointer
+  %size_length = extractvalue %tz.string %size_part, 1
+  %not_first = icmp ne i64 %size_index, 0
+  %extra = select i1 %not_first, i64 %separator_length, i64 0
+  %with_separator = add i64 %total, %extra
+  %grown = add i64 %with_separator, %size_length
+  %fits = icmp ule i64 %grown, 9007199254740991
+  br i1 %fits, label %size_step, label %fail
+size_step:
+  %size_next = add i64 %size_index, 1
+  br label %size_test
+fail:
+  call void @llvm.trap()
+  unreachable
+allocate:
+  %result = call %tz.string @tz.string.allocate(i64 %total)
+  %output = extractvalue %tz.string %result, 0
+  br label %write_test
+write_test:
+  %index = phi i64 [ 0, %allocate ], [ %next, %write_step ]
+  %offset = phi i64 [ 0, %allocate ], [ %after_part, %write_step ]
+  %more = icmp ult i64 %index, %count
+  br i1 %more, label %write_body, label %done
+write_body:
+  %first = icmp eq i64 %index, 0
+  br i1 %first, label %write_part, label %write_separator
+write_separator:
+  %sep_target = getelementptr inbounds i16, ptr %output, i64 %offset
+  call void @tz.string.copy(ptr %sep_target, ptr %separator, i64 %separator_length)
+  %after_separator = add i64 %offset, %separator_length
+  br label %write_part
+write_part:
+  %part_offset = phi i64 [ %offset, %write_body ], [ %after_separator, %write_separator ]
+  %part_pointer = getelementptr inbounds %tz.string, ptr %parts, i64 %index
+  %part = load %tz.string, ptr %part_pointer
+  %part_data = extractvalue %tz.string %part, 0
+  %part_length = extractvalue %tz.string %part, 1
+  %part_target = getelementptr inbounds i16, ptr %output, i64 %part_offset
+  call void @tz.string.copy(ptr %part_target, ptr %part_data, i64 %part_length)
+  %after_part = add i64 %part_offset, %part_length
+  br label %write_step
+write_step:
+  %next = add i64 %index, 1
+  br label %write_test
+done:
+  ret %tz.string %result
 }

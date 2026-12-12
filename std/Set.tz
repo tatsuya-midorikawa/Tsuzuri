@@ -279,7 +279,7 @@ def to_array :: Copy<'key> => ref Set<'key> -> ['key] = \set ->
     while chunk < Vec.length (ref set.rest) do
         output = append_keys output (ref set.rest[chunk])
         chunk = chunk + 1
-    Vec.to_array output
+    Vec.__into_array output
 
 /// Folds `folder` over the keys in ascending order, starting from `initial`.
 ///

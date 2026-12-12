@@ -2348,6 +2348,10 @@ pub enum Builtin {
     /// `Vec.__append :: Vec<'a> -> Vec<'a> -> Vec<'a>` (PR38) moves all elements of `tail` to the end of `head` with
     /// `@llvm.memcpy` and frees `tail`'s buffer. Private to std `Vec`/`Map`/`Set`.
     VecAppend,
+    /// `Vec.__into_array :: own Vec<'a> -> ['a]` (PR40) transfers `{ ptr, len }` directly into `%tz.array` with zero
+    /// allocation or copy when `len > 0 && len == cap`, allocates a 1B non-null empty array (freeing any excess
+    /// buffer) when `len == 0`, and shrinks with `@tz.realloc` when `0 < len < cap`. Private to stdlib modules.
+    VecIntoArray,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.
@@ -2415,6 +2419,14 @@ pub enum Builtin {
     /// substring search on a `string` (UTF-16 or compact Latin-1). Private to the std `String` and
     /// `Regex` modules.
     StringRfind,
+    /// `String.__split_single :: ref string -> ref string -> [string]` (PR40): single-pass SIMD
+    /// split for a 1-code-unit separator with stack offset buffer and exact single result array
+    /// allocation. Private to the std `String` module.
+    StringSplitSingle,
+    /// `String.__replace_single :: ref string -> ref string -> ref string -> string` (PR40):
+    /// single-pass SIMD replace for a 1-code-unit needle with stack offset buffer and exact
+    /// single output string allocation. Private to the std `String` module.
+    StringReplaceSingle,
     Utf8StringCompare,
     IntMin,
     IntMax,

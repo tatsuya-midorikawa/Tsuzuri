@@ -259,10 +259,16 @@ impl FunctionEmitter<'_, '_> {
         );
     }
 
-    /// D27: the body of `String.__find_from` (forward from `start`) and `String.__rfind` (reverse).
-    /// Supports both UTF-16 (`<8 x i16>` / `i64` SWAR) and compact Latin-1 (`<16 x i8>` / `i64` SWAR),
-    /// including mixed `(Latin-1, UTF-16)` and `(UTF-16, Latin-1)` pairs in `TSUZURI_STRINGS=compact`.
+    /// D27/PR40: the body of `String.__find_from`, `String.__rfind`, `String.__split_single`, and
+    /// `String.__replace_single`. Supports both UTF-16 (`<8 x i16>` / `i64` SWAR) and compact
+    /// Latin-1 (`<16 x i8>` / `i64` SWAR), including mixed pairs in `TSUZURI_STRINGS=compact`.
     pub(super) fn string_search(&mut self, builtin: Builtin, ty: &Type) -> String {
+        if builtin == Builtin::StringSplitSingle {
+            return self.string_split_single();
+        }
+        if builtin == Builtin::StringReplaceSingle {
+            return self.string_replace_single();
+        }
         let reverse = builtin == Builtin::StringRfind;
         let result = ty.after_arguments(builtin.scheme().parameters.len());
         let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
@@ -1336,6 +1342,642 @@ impl FunctionEmitter<'_, '_> {
         let operation = if backward { "sub" } else { "add" };
         self.instruction(format!("{next} = {operation} i64 {position}, 1"));
         self.jump(&head);
+    }
+
+    /// PR40: appends one match position `hit_pos` into the dynamic offset buffer backed initially
+    /// by `stack_buf` (64 `i64` entries) and grown via `@tz.alloc` / `@tz.realloc` on overflow.
+    fn emit_push_offset(
+        &mut self,
+        stack_buf: &str,
+        ptr_slot: &str,
+        cap_slot: &str,
+        count_slot: &str,
+        hit_pos: &str,
+    ) {
+        self.intrinsics.insert(
+            "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)".into(),
+        );
+        let c = self.value(format!("load i64, ptr {count_slot}"));
+        let cap = self.value(format!("load i64, ptr {cap_slot}"));
+        let need_grow = self.value(format!("icmp eq i64 {c}, {cap}"));
+        let grow = self.label();
+        let grow_from_stack = self.label();
+        let grow_from_heap = self.label();
+        let grow_done = self.label();
+        let store_hit = self.label();
+        self.branch(&need_grow, &grow, &store_hit);
+
+        self.begin(&grow);
+        let new_cap = self.value(format!("shl i64 {cap}, 1"));
+        let new_bytes = self.value(format!("shl i64 {new_cap}, 3"));
+        let cur_ptr = self.value(format!("load ptr, ptr {ptr_slot}"));
+        let is_stack = self.value(format!("icmp eq ptr {cur_ptr}, {stack_buf}"));
+        self.branch(&is_stack, &grow_from_stack, &grow_from_heap);
+
+        self.begin(&grow_from_stack);
+        let alloc_ptr = self.value(format!("call ptr @tz.alloc(i64 {new_bytes})"));
+        self.instruction(format!(
+            "call void @llvm.memcpy.p0.p0.i64(ptr {alloc_ptr}, ptr {stack_buf}, i64 512, i1 false)"
+        ));
+        let stack_end = self.block.clone();
+        self.jump(&grow_done);
+
+        self.begin(&grow_from_heap);
+        let old_bytes = self.value(format!("shl i64 {cap}, 3"));
+        let realloc_ptr = self.value(format!(
+            "call ptr @tz.realloc(ptr {cur_ptr}, i64 {old_bytes}, i64 {new_bytes})"
+        ));
+        let heap_end = self.block.clone();
+        self.jump(&grow_done);
+
+        self.begin(&grow_done);
+        let next_ptr = self.value(format!(
+            "phi ptr [ {alloc_ptr}, %{stack_end} ], [ {realloc_ptr}, %{heap_end} ]"
+        ));
+        self.instruction(format!("store ptr {next_ptr}, ptr {ptr_slot}"));
+        self.instruction(format!("store i64 {new_cap}, ptr {cap_slot}"));
+        self.jump(&store_hit);
+
+        self.begin(&store_hit);
+        let buf = self.value(format!("load ptr, ptr {ptr_slot}"));
+        let off_ptr = self.value(format!("getelementptr inbounds i64, ptr {buf}, i64 {c}"));
+        self.instruction(format!("store i64 {hit_pos}, ptr {off_ptr}"));
+        let c_next = self.value(format!("add i64 {c}, 1"));
+        self.instruction(format!("store i64 {c_next}, ptr {count_slot}"));
+    }
+
+    /// PR40: frees the overflow offset buffer when `offsets_ptr` outgrew `stack_buf`.
+    fn free_overflow_offsets(&mut self, stack_buf: &str, offsets_ptr: &str) {
+        let on_heap = self.value(format!("icmp ne ptr {offsets_ptr}, {stack_buf}"));
+        let do_free = self.label();
+        let after_free = self.label();
+        self.branch(&on_heap, &do_free, &after_free);
+        self.begin(&do_free);
+        self.instruction(format!("call void @tz.free(ptr {offsets_ptr})"));
+        self.jump(&after_free);
+        self.begin(&after_free);
+    }
+
+    /// PR40: scans `0 .. txt_len` in 16-byte SIMD (or `i64` SWAR) blocks + scalar tail, recording
+    /// every match position in a single pass into `offsets_buf: [64 x i64]` (spilling to a
+    /// growable heap buffer only when more than 64 matches occur). Returns `(count, offsets_ptr)`.
+    fn scan_single_unit_offsets(
+        &mut self,
+        lanes: Lanes,
+        pattern: &Pattern<'_>,
+        txt_len: &str,
+        offsets_buf: &str,
+    ) -> (String, String) {
+        const STACK_CAP: i64 = 64;
+        let width = lanes.width();
+        let bits_ty = lanes.bits();
+        let bits_type_ir = match bits_ty {
+            "i8" => Type::Integer(8, false),
+            "i16" => Type::Integer(16, false),
+            _ => Type::I64,
+        };
+        let pos_slot = self.spill(&Type::I64, "0");
+        let count_slot = self.spill(&Type::I64, "0");
+        let cap_slot = self.spill(&Type::I64, &STACK_CAP.to_string());
+        let ptr_slot = self.fresh();
+        self.allocas
+            .push(format!("{ptr_slot} = alloca ptr, align 8"));
+        self.instruction(format!("store ptr {offsets_buf}, ptr {ptr_slot}"));
+        let bits_slot = self.slot(&bits_type_ir);
+
+        let vec_head = self.label();
+        let vec_body = self.label();
+        let vec_extract_init = self.label();
+        let vec_extract = self.label();
+        let vec_extract_one = self.label();
+        let vec_step = self.label();
+        let tail_head = self.label();
+        let tail_body = self.label();
+        let tail_hit = self.label();
+        let tail_step = self.label();
+        let done = self.label();
+
+        self.jump(&vec_head);
+        self.begin(&vec_head);
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        let rem = self.value(format!("sub i64 {txt_len}, {pos}"));
+        let can_vec = self.value(format!("icmp uge i64 {rem}, {width}"));
+        self.branch(&can_vec, &vec_body, &tail_head);
+
+        self.begin(&vec_body);
+        let mask = self.probe_block(lanes, pattern, &pos);
+        let bits = self.mask_bits(lanes, &mask);
+        let has_hit = self.value(format!("icmp ne {bits_ty} {bits}, 0"));
+        self.branch(&has_hit, &vec_extract_init, &vec_step);
+
+        self.begin(&vec_extract_init);
+        self.instruction(format!("store {bits_ty} {bits}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
+
+        self.begin(&vec_extract);
+        let rem_bits = self.value(format!("load {bits_ty}, ptr {bits_slot}"));
+        let more_bits = self.value(format!("icmp ne {bits_ty} {rem_bits}, 0"));
+        self.branch(&more_bits, &vec_extract_one, &vec_step);
+
+        self.begin(&vec_extract_one);
+        let lane_idx =
+            self.marked_byte(bits_ty, lanes.bit_count(), lanes.shift(), &rem_bits, false);
+        let hit_pos = self.value(format!("add i64 {pos}, {lane_idx}"));
+        self.emit_push_offset(offsets_buf, &ptr_slot, &cap_slot, &count_slot, &hit_pos);
+        let bits_m1 = self.value(format!("sub {bits_ty} {rem_bits}, 1"));
+        let cleared = self.value(format!("and {bits_ty} {rem_bits}, {bits_m1}"));
+        self.instruction(format!("store {bits_ty} {cleared}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
+
+        self.begin(&vec_step);
+        let next_pos = self.value(format!("add i64 {pos}, {width}"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        self.jump(&vec_head);
+
+        self.begin(&tail_head);
+        let tpos = self.value(format!("load i64, ptr {pos_slot}"));
+        let more_tail = self.value(format!("icmp ult i64 {tpos}, {txt_len}"));
+        self.branch(&more_tail, &tail_body, &done);
+
+        self.begin(&tail_body);
+        let matched = self.probe_unit(pattern, &tpos);
+        self.branch(&matched, &tail_hit, &tail_step);
+
+        self.begin(&tail_hit);
+        self.emit_push_offset(offsets_buf, &ptr_slot, &cap_slot, &count_slot, &tpos);
+        self.jump(&tail_step);
+
+        self.begin(&tail_step);
+        let tpos_next = self.value(format!("add i64 {tpos}, 1"));
+        self.instruction(format!("store i64 {tpos_next}, ptr {pos_slot}"));
+        self.jump(&tail_head);
+
+        self.begin(&done);
+        let count = self.value(format!("load i64, ptr {count_slot}"));
+        let ptr = self.value(format!("load ptr, ptr {ptr_slot}"));
+        (count, ptr)
+    }
+
+    /// PR40: body of `String.__split_single` (1-code-unit separator `%arg0`, text `%arg1`).
+    fn string_split_single(&mut self) -> String {
+        let sep_val = self.value("load %tz.string, ptr %arg0");
+        let sep_data = self.value(format!("extractvalue %tz.string {sep_val}, 0"));
+        let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+        let txt_val = self.value("load %tz.string, ptr %arg1");
+        let txt_data = self.value(format!("extractvalue %tz.string {txt_val}, 0"));
+        let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_len = self.string_count(&Type::String, &txt_word);
+        let sep_unit = if self.globals.strings == StringForm::Compact {
+            self.string_unit(&sep_data, &sep_word, "0")
+        } else {
+            self.value(format!("load i16, ptr {sep_data}"))
+        };
+        if self.globals.strings == StringForm::Compact {
+            let txt_latin1 = self.string_is_latin1(&txt_word);
+            let is_latin1 = self.label();
+            let no_match = self.label();
+            let u8_scan = self.label();
+            let is_utf16 = self.label();
+            self.branch(&txt_latin1, &is_latin1, &is_utf16);
+
+            self.begin(&is_latin1);
+            let too_wide = self.value(format!("icmp ugt i16 {sep_unit}, 255"));
+            self.branch(&too_wide, &no_match, &u8_scan);
+
+            self.begin(&no_match);
+            let (single_arr, single_data) = self.allocate_array(&Type::String, "1");
+            let cloned = self.value(format!(
+                "call %tz.string @tz.string.new(ptr {txt_data}, i64 {txt_word})"
+            ));
+            self.instruction(format!("store %tz.string {cloned}, ptr {single_data}"));
+            self.instruction(format!("ret %tz.array {single_arr}"));
+
+            self.begin(&u8_scan);
+            let sep_byte = self.value(format!("trunc i16 {sep_unit} to i8"));
+            let u8_res = self.emit_single_unit_split(
+                ElemWidth::U8,
+                &txt_data,
+                &txt_word,
+                &txt_len,
+                &sep_byte,
+            );
+            self.instruction(format!("ret %tz.array {u8_res}"));
+
+            self.begin(&is_utf16);
+            self.emit_single_unit_split(ElemWidth::U16, &txt_data, &txt_word, &txt_len, &sep_unit)
+        } else {
+            self.emit_single_unit_split(ElemWidth::U16, &txt_data, &txt_word, &txt_len, &sep_unit)
+        }
+    }
+
+    fn emit_single_unit_split(
+        &mut self,
+        elem: ElemWidth,
+        txt_data: &str,
+        txt_word: &str,
+        txt_len: &str,
+        sep_val: &str,
+    ) -> String {
+        let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
+        let lanes = Lanes::new(elem, vector);
+        let splat = self.splat(lanes, sep_val);
+        let pattern = Pattern {
+            data: txt_data,
+            elem,
+            tests: vec![(None, sep_val, splat)],
+            all: false,
+        };
+        let offsets_buf = self.fresh();
+        self.allocas
+            .push(format!("{offsets_buf} = alloca [64 x i64], align 16"));
+
+        let (total_matches, offsets_ptr) =
+            self.scan_single_unit_offsets(lanes, &pattern, txt_len, &offsets_buf);
+        let total_parts = self.value(format!("add i64 {total_matches}, 1"));
+        let (result_arr, result_data) = self.allocate_array(&Type::String, &total_parts);
+
+        let start_slot = self.spill(&Type::I64, "0");
+        let k_slot = self.spill(&Type::I64, "0");
+        let fill_head = self.label();
+        let fill_body = self.label();
+        let write_final = self.label();
+
+        self.jump(&fill_head);
+        self.begin(&fill_head);
+        let k = self.value(format!("load i64, ptr {k_slot}"));
+        let more_buf = self.value(format!("icmp ult i64 {k}, {total_matches}"));
+        self.branch(&more_buf, &fill_body, &write_final);
+
+        self.begin(&fill_body);
+        let off_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_ptr}, i64 {k}"
+        ));
+        let end_pos = self.value(format!("load i64, ptr {off_ptr}"));
+        let start_pos = self.value(format!("load i64, ptr {start_slot}"));
+        let piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {start_pos}, i64 {end_pos})"
+        ));
+        let out_ptr = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {k}"
+        ));
+        self.instruction(format!("store %tz.string {piece}, ptr {out_ptr}"));
+        let next_start = self.value(format!("add i64 {end_pos}, 1"));
+        self.instruction(format!("store i64 {next_start}, ptr {start_slot}"));
+        let k_next = self.value(format!("add i64 {k}, 1"));
+        self.instruction(format!("store i64 {k_next}, ptr {k_slot}"));
+        self.jump(&fill_head);
+
+        self.begin(&write_final);
+        self.free_overflow_offsets(&offsets_buf, &offsets_ptr);
+        let final_start = self.value(format!("load i64, ptr {start_slot}"));
+        let final_piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {final_start}, i64 {txt_len})"
+        ));
+        let last_ptr = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {total_matches}"
+        ));
+        self.instruction(format!("store %tz.string {final_piece}, ptr {last_ptr}"));
+        result_arr
+    }
+
+    /// PR40: body of `String.__replace_single` (1-code-unit needle `%arg0`, replacement `%arg1`,
+    /// text `%arg2`).
+    fn string_replace_single(&mut self) -> String {
+        let needle_val = self.value("load %tz.string, ptr %arg0");
+        let needle_data = self.value(format!("extractvalue %tz.string {needle_val}, 0"));
+        let needle_word = self.value(format!("extractvalue %tz.string {needle_val}, 1"));
+        let repl_val = self.value("load %tz.string, ptr %arg1");
+        let repl_data = self.value(format!("extractvalue %tz.string {repl_val}, 0"));
+        let repl_word = self.value(format!("extractvalue %tz.string {repl_val}, 1"));
+        let repl_len = self.string_count(&Type::String, &repl_word);
+        let txt_val = self.value("load %tz.string, ptr %arg2");
+        let txt_data = self.value(format!("extractvalue %tz.string {txt_val}, 0"));
+        let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_len = self.string_count(&Type::String, &txt_word);
+        let needle_unit = if self.globals.strings == StringForm::Compact {
+            self.string_unit(&needle_data, &needle_word, "0")
+        } else {
+            self.value(format!("load i16, ptr {needle_data}"))
+        };
+        if self.globals.strings == StringForm::Compact {
+            let txt_latin1 = self.string_is_latin1(&txt_word);
+            let is_latin1 = self.label();
+            let no_match = self.label();
+            let u8_scan = self.label();
+            let is_utf16 = self.label();
+            self.branch(&txt_latin1, &is_latin1, &is_utf16);
+
+            self.begin(&is_latin1);
+            let too_wide = self.value(format!("icmp ugt i16 {needle_unit}, 255"));
+            self.branch(&too_wide, &no_match, &u8_scan);
+
+            self.begin(&no_match);
+            let cloned = self.value(format!(
+                "call %tz.string @tz.string.new(ptr {txt_data}, i64 {txt_word})"
+            ));
+            self.instruction(format!("ret %tz.string {cloned}"));
+
+            self.begin(&u8_scan);
+            let needle_byte = self.value(format!("trunc i16 {needle_unit} to i8"));
+            let u8_res = self.emit_single_unit_replace(
+                ElemWidth::U8,
+                (&txt_data, &txt_word, &txt_len),
+                &needle_byte,
+                (&repl_data, &repl_word, &repl_len),
+            );
+            self.instruction(format!("ret %tz.string {u8_res}"));
+
+            self.begin(&is_utf16);
+            self.emit_single_unit_replace(
+                ElemWidth::U16,
+                (&txt_data, &txt_word, &txt_len),
+                &needle_unit,
+                (&repl_data, &repl_word, &repl_len),
+            )
+        } else {
+            self.emit_single_unit_replace(
+                ElemWidth::U16,
+                (&txt_data, &txt_word, &txt_len),
+                &needle_unit,
+                (&repl_data, &repl_word, &repl_len),
+            )
+        }
+    }
+
+    fn emit_single_unit_replace(
+        &mut self,
+        txt_elem: ElemWidth,
+        (txt_data, txt_word, txt_len): (&str, &str, &str),
+        needle_val: &str,
+        (repl_data, repl_word, repl_len): (&str, &str, &str),
+    ) -> String {
+        let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
+        let lanes = Lanes::new(txt_elem, vector);
+        let splat = self.splat(lanes, needle_val);
+        let pattern = Pattern {
+            data: txt_data,
+            elem: txt_elem,
+            tests: vec![(None, needle_val, splat)],
+            all: false,
+        };
+        let offsets_buf = self.fresh();
+        self.allocas
+            .push(format!("{offsets_buf} = alloca [64 x i64], align 16"));
+
+        let (total_matches, offsets_ptr) =
+            self.scan_single_unit_offsets(lanes, &pattern, txt_len, &offsets_buf);
+        let none_found = self.value(format!("icmp eq i64 {total_matches}, 0"));
+        let ret_clone = self.label();
+        let build = self.label();
+        self.branch(&none_found, &ret_clone, &build);
+
+        self.begin(&ret_clone);
+        let cloned = self.value(format!(
+            "call %tz.string @tz.string.new(ptr {txt_data}, i64 {txt_word})"
+        ));
+        self.instruction(format!("ret %tz.string {cloned}"));
+
+        self.begin(&build);
+        self.intrinsics
+            .insert("declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)".into());
+        let mul = self.value(format!(
+            "call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {total_matches}, i64 {repl_len})"
+        ));
+        let inserted = self.value(format!("extractvalue {{ i64, i1 }} {mul}, 0"));
+        let mul_ovf = self.value(format!("extractvalue {{ i64, i1 }} {mul}, 1"));
+        let no_ovf = self.value(format!("xor i1 {mul_ovf}, true"));
+        let ins_ok = self.value(format!("icmp ule i64 {inserted}, 9007199254740991"));
+        let mul_ok = self.value(format!("and i1 {no_ovf}, {ins_ok}"));
+        self.guard(&mul_ok, TrapKind::AllocationSize);
+        let base_len = self.value(format!("sub i64 {txt_len}, {total_matches}"));
+        let out_len = self.value(format!("add i64 {base_len}, {inserted}"));
+        let len_ok = self.value(format!("icmp ule i64 {out_len}, 9007199254740991"));
+        self.guard(&len_ok, TrapKind::AllocationSize);
+        let empty_out = self.value(format!("icmp eq i64 {out_len}, 0"));
+        let ret_empty = self.label();
+        let write_out = self.label();
+        self.branch(&empty_out, &ret_empty, &write_out);
+
+        self.begin(&ret_empty);
+        self.free_overflow_offsets(&offsets_buf, &offsets_ptr);
+        self.instruction("ret %tz.string zeroinitializer");
+
+        self.begin(&write_out);
+
+        // Dispatch output encoding once outside all copy loops: Latin-1 when txt is U8 and repl
+        // is Latin-1/empty; UTF-16 otherwise.
+        if txt_elem == ElemWidth::U8 {
+            let repl_latin1 = self.string_is_latin1(repl_word);
+            let repl_empty = self.value(format!("icmp eq i64 {repl_len}, 0"));
+            let out_latin1 = self.value(format!("or i1 {repl_latin1}, {repl_empty}"));
+            let latin1_path = self.label();
+            let wide_path = self.label();
+            self.branch(&out_latin1, &latin1_path, &wide_path);
+
+            self.begin(&latin1_path);
+            let res_l1 = self.emit_replace_write(
+                &offsets_buf,
+                &offsets_ptr,
+                &total_matches,
+                &out_len,
+                txt_data,
+                txt_len,
+                repl_data,
+                repl_len,
+                ElemWidth::U8,
+                ElemWidth::U8,
+                ElemWidth::U8,
+            );
+            self.instruction(format!("ret %tz.string {res_l1}"));
+
+            self.begin(&wide_path);
+            self.emit_replace_write(
+                &offsets_buf,
+                &offsets_ptr,
+                &total_matches,
+                &out_len,
+                txt_data,
+                txt_len,
+                repl_data,
+                repl_len,
+                ElemWidth::U8,
+                ElemWidth::U16,
+                ElemWidth::U16,
+            )
+        } else if self.globals.strings == StringForm::Compact {
+            let repl_latin1 = self.string_is_latin1(repl_word);
+            let repl_l1 = self.label();
+            let repl_u16 = self.label();
+            self.branch(&repl_latin1, &repl_l1, &repl_u16);
+
+            self.begin(&repl_l1);
+            let res_a = self.emit_replace_write(
+                &offsets_buf,
+                &offsets_ptr,
+                &total_matches,
+                &out_len,
+                txt_data,
+                txt_len,
+                repl_data,
+                repl_len,
+                ElemWidth::U16,
+                ElemWidth::U8,
+                ElemWidth::U16,
+            );
+            self.instruction(format!("ret %tz.string {res_a}"));
+
+            self.begin(&repl_u16);
+            self.emit_replace_write(
+                &offsets_buf,
+                &offsets_ptr,
+                &total_matches,
+                &out_len,
+                txt_data,
+                txt_len,
+                repl_data,
+                repl_len,
+                ElemWidth::U16,
+                ElemWidth::U16,
+                ElemWidth::U16,
+            )
+        } else {
+            self.emit_replace_write(
+                &offsets_buf,
+                &offsets_ptr,
+                &total_matches,
+                &out_len,
+                txt_data,
+                txt_len,
+                repl_data,
+                repl_len,
+                ElemWidth::U16,
+                ElemWidth::U16,
+                ElemWidth::U16,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_replace_write(
+        &mut self,
+        offsets_buf: &str,
+        offsets_ptr: &str,
+        total_matches: &str,
+        out_len: &str,
+        txt_data: &str,
+        txt_len: &str,
+        repl_data: &str,
+        repl_len: &str,
+        txt_elem: ElemWidth,
+        repl_elem: ElemWidth,
+        out_elem: ElemWidth,
+    ) -> String {
+        let out_str = if out_elem == ElemWidth::U8 {
+            self.value(format!(
+                "call %tz.string @tz.string.allocate_latin1(i64 {out_len})"
+            ))
+        } else {
+            self.value(format!(
+                "call %tz.string @tz.string.allocate(i64 {out_len})"
+            ))
+        };
+        let out_data = self.value(format!("extractvalue %tz.string {out_str}, 0"));
+        let start_slot = self.spill(&Type::I64, "0");
+        let out_off_slot = self.spill(&Type::I64, "0");
+        let k_slot = self.spill(&Type::I64, "0");
+
+        let emit_copy = |emitter: &mut Self,
+                         dst_base: &str,
+                         dst_off: &str,
+                         src_base: &str,
+                         src_off: &str,
+                         len: &str,
+                         src_elem: ElemWidth,
+                         dst_elem: ElemWidth| {
+            let dst = emitter.value(format!(
+                "getelementptr inbounds {}, ptr {dst_base}, i64 {dst_off}",
+                dst_elem.ty()
+            ));
+            let src = emitter.value(format!(
+                "getelementptr inbounds {}, ptr {src_base}, i64 {src_off}",
+                src_elem.ty()
+            ));
+            match (src_elem, dst_elem) {
+                (ElemWidth::U8, ElemWidth::U8) => {
+                    emitter.instruction(format!(
+                        "call void @tz.string.copy_bytes(ptr {dst}, ptr {src}, i64 {len})"
+                    ));
+                }
+                (ElemWidth::U8, ElemWidth::U16) => {
+                    emitter.instruction(format!(
+                        "call void @tz.string.widen(ptr {dst}, ptr {src}, i64 {len})"
+                    ));
+                }
+                (ElemWidth::U16, ElemWidth::U16) => {
+                    emitter.instruction(format!(
+                        "call void @tz.string.copy(ptr {dst}, ptr {src}, i64 {len})"
+                    ));
+                }
+                (ElemWidth::U16, ElemWidth::U8) => unreachable!("U16 never narrows to U8"),
+            }
+        };
+
+        let fill_head = self.label();
+        let fill_body = self.label();
+        let write_final = self.label();
+
+        self.jump(&fill_head);
+        self.begin(&fill_head);
+        let k = self.value(format!("load i64, ptr {k_slot}"));
+        let more_buf = self.value(format!("icmp ult i64 {k}, {total_matches}"));
+        self.branch(&more_buf, &fill_body, &write_final);
+
+        self.begin(&fill_body);
+        let off_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_ptr}, i64 {k}"
+        ));
+        let end_pos = self.value(format!("load i64, ptr {off_ptr}"));
+        let start_pos = self.value(format!("load i64, ptr {start_slot}"));
+        let out_off = self.value(format!("load i64, ptr {out_off_slot}"));
+        let span_len = self.value(format!("sub i64 {end_pos}, {start_pos}"));
+        emit_copy(
+            self, &out_data, &out_off, txt_data, &start_pos, &span_len, txt_elem, out_elem,
+        );
+        let after_span = self.value(format!("add i64 {out_off}, {span_len}"));
+        emit_copy(
+            self,
+            &out_data,
+            &after_span,
+            repl_data,
+            "0",
+            repl_len,
+            repl_elem,
+            out_elem,
+        );
+        let after_repl = self.value(format!("add i64 {after_span}, {repl_len}"));
+        let next_start = self.value(format!("add i64 {end_pos}, 1"));
+        self.instruction(format!("store i64 {next_start}, ptr {start_slot}"));
+        self.instruction(format!("store i64 {after_repl}, ptr {out_off_slot}"));
+        let k_next = self.value(format!("add i64 {k}, 1"));
+        self.instruction(format!("store i64 {k_next}, ptr {k_slot}"));
+        self.jump(&fill_head);
+
+        self.begin(&write_final);
+        self.free_overflow_offsets(offsets_buf, offsets_ptr);
+        let final_start = self.value(format!("load i64, ptr {start_slot}"));
+        let final_off = self.value(format!("load i64, ptr {out_off_slot}"));
+        let tail_len = self.value(format!("sub i64 {txt_len}, {final_start}"));
+        emit_copy(
+            self,
+            &out_data,
+            &final_off,
+            txt_data,
+            &final_start,
+            &tail_len,
+            txt_elem,
+            out_elem,
+        );
+        out_str
     }
 }
 

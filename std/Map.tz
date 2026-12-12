@@ -344,7 +344,7 @@ def to_array :: (Copy<'key>, Copy<'value>) => ref Map<'key, 'value> -> [('key * 
     while chunk < Vec.length (ref map.rest) do
         output = append_pairs output (ref map.rest[chunk])
         chunk = chunk + 1
-    Vec.to_array output
+    Vec.__into_array output
 
 /// The keys in ascending order.
 ///
@@ -359,7 +359,7 @@ def keys :: Copy<'key> => ref Map<'key, 'value> -> ['key] = \map ->
     while chunk < Vec.length (ref map.rest) do
         output = append_keys output (ref map.rest[chunk])
         chunk = chunk + 1
-    Vec.to_array output
+    Vec.__into_array output
 
 /// The values in ascending order of their keys.
 ///
@@ -374,7 +374,7 @@ def values :: Copy<'value> => ref Map<'key, 'value> -> ['value] = \map ->
     while chunk < Vec.length (ref map.rest) do
         output = append_values output (ref map.rest[chunk])
         chunk = chunk + 1
-    Vec.to_array output
+    Vec.__into_array output
 
 /// Folds `folder` over the entries in ascending key order, starting from `initial`.
 ///

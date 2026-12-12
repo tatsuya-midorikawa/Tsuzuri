@@ -4173,6 +4173,80 @@ impl<'a> Run<'a, '_> {
                     None => self.maybe_value(template, None),
                 }
             }
+            StringSplitSingle => {
+                let [sep_val, text_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf16(sep))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(text))),
+                ) = (
+                    sep_val.as_expr().map(|e| &e.kind),
+                    text_val.as_expr().map(|e| &e.kind),
+                )
+                else {
+                    return Err(unsupported(span));
+                };
+                if sep.len() != 1 {
+                    return Err(unsupported(span));
+                }
+                let unit = sep[0];
+                let str_tpl = TypedExpr {
+                    kind: TypedExprKind::Int(0),
+                    ty: Type::String,
+                    span,
+                };
+                let mut parts = Vec::new();
+                let mut start = 0usize;
+                for (i, &u) in text.iter().enumerate() {
+                    if u == unit {
+                        parts.push(EvalValue::leaf(
+                            TypedExprKind::String(StringLiteral::Utf16(text[start..i].to_vec())),
+                            &str_tpl,
+                        ));
+                        start = i + 1;
+                    }
+                }
+                parts.push(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(text[start..].to_vec())),
+                    &str_tpl,
+                ));
+                self.aggregate_array(template, parts)
+            }
+            StringReplaceSingle => {
+                let [needle_val, repl_val, text_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf16(needle))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(repl))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(text))),
+                ) = (
+                    needle_val.as_expr().map(|e| &e.kind),
+                    repl_val.as_expr().map(|e| &e.kind),
+                    text_val.as_expr().map(|e| &e.kind),
+                )
+                else {
+                    return Err(unsupported(span));
+                };
+                if needle.len() != 1 {
+                    return Err(unsupported(span));
+                }
+                let unit = needle[0];
+                let mut out = Vec::with_capacity(text.len());
+                for &u in text {
+                    if u == unit {
+                        out.extend_from_slice(repl);
+                    } else {
+                        out.push(u);
+                    }
+                }
+                if out.len() > 9_007_199_254_740_991 {
+                    return Err(trapped(span, "string length exceeds limit"));
+                }
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(out)),
+                    template,
+                ))
+            }
             StringRfind => {
                 let [needle_val, text_val] =
                     <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
@@ -4312,7 +4386,7 @@ impl<'a> Run<'a, '_> {
                     ty: template.ty.clone(),
                 }))
             }
-            VecToArray => {
+            VecToArray | VecIntoArray => {
                 let [vec_val] =
                     <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
                 let EvalValue::Vec(cv) = vec_val else {

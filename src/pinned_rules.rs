@@ -385,6 +385,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecRemoveAt
         | Builtin::VecSplitOff
         | Builtin::VecAppend
+        | Builtin::VecIntoArray
         | Builtin::TensorCodecToBytes
         | Builtin::TensorCodecOfBytes
         | Builtin::TensorIOMmapSlice
@@ -411,6 +412,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::StringCompare
         | Builtin::StringFindFrom
         | Builtin::StringRfind
+        | Builtin::StringSplitSingle
+        | Builtin::StringReplaceSingle
         | Builtin::Utf8StringCompare
         | Builtin::IntMin
         | Builtin::IntMax

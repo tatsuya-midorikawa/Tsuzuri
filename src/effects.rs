@@ -1208,7 +1208,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecInsertAt
         | VecSplitOff
         | VecAppend
+        | VecIntoArray
         | VecSplice
+        | StringSplitSingle
+        | StringReplaceSingle
         | VecExtendSlice
         | VecInsertSlice
         | VecExtendFromWithin

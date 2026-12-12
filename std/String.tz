@@ -155,6 +155,29 @@ def concat :: ref [string] -> string = \parts ->
     let empty = ""
     join (ref empty) parts
 
+@cold
+private def split_multi :: ref string -> ref string -> [string] = \separator text ->
+    let mut inline_buf: [i64; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut overflow: Vec<i64> = Vec.empty()
+    let mut matches = 0
+    let mut index = 0
+    while index <= text.length - separator.length do
+        match String.__find_from index separator text with
+        | Maybe.Some at ->
+            if matches < 32 then Array.write matches at (ref mut inline_buf[0..])
+            else overflow = Vec.push_owned at overflow
+            matches = matches + 1
+            index = at + separator.length
+        | Maybe.None -> break
+    let mut output: Vec<string> = Vec.with_capacity (matches + 1)
+    let mut start = 0
+    for i in 0 ..< matches do
+        let at = if i < 32 then inline_buf[i] else overflow[i - 32]
+        output = Vec.push_owned (Maybe.get (slice start at text)) output
+        start = at + separator.length
+    output = Vec.push_owned (Maybe.get (slice start text.length text)) output
+    Vec.__into_array output
+
 /// Splits `text` at each `separator`; matches at the ends or next to each other give empty elements, and an empty
 /// `separator` splits between code units.
 ///
@@ -166,25 +189,10 @@ def concat :: ref [string] -> string = \parts ->
 def split :: ref string -> ref string -> [string] = \separator text ->
     if separator.length == 0 then
         new [string](text.length, \index -> Maybe.get (slice index (index + 1) text))
+    elif separator.length == 1 then
+        String.__split_single separator text
     else
-        let mut count = 1
-        let mut index = 0
-        while index <= text.length - separator.length do
-            match String.__find_from index separator text with
-            | Maybe.Some at ->
-                count = count + 1
-                index = at + separator.length
-            | Maybe.None -> break
-        let mut output: Vec<string> = Vec.with_capacity count
-        let mut start = 0
-        while start <= text.length - separator.length do
-            match String.__find_from start separator text with
-            | Maybe.Some at ->
-                output = Vec.push_owned (Maybe.get (slice start at text)) output
-                start = at + separator.length
-            | Maybe.None -> break
-        output = Vec.push_owned (Maybe.get (slice start text.length text)) output
-        Vec.to_array output
+        split_multi separator text
 
 private def whitespace :: own i16u -> bool = \value -> value == 32i16u || (value >= 9i16u && value <= 13i16u)
 
@@ -258,6 +266,37 @@ def repeat :: own i64 -> ref string -> string = \count text ->
         assert (size <= 9007199254740991)
         String.from_code_units (new [i16u](size, \index -> text[index % text.length]))
 
+@cold
+private def replace_multi :: ref string -> ref string -> ref string -> string = \needle replacement text ->
+    let mut inline_buf: [i64; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut overflow: Vec<i64> = Vec.empty()
+    let mut occurrences = 0
+    let mut offset = 0
+    while offset <= text.length - needle.length do
+        match String.__find_from offset needle text with
+        | Maybe.Some at ->
+            if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0..])
+            else overflow = Vec.push_owned at overflow
+            occurrences = occurrences + 1
+            offset = at + needle.length
+        | Maybe.None -> break
+    if occurrences == 0 then clone_string text
+    else
+        let removed = Maybe.get (Int.checked_mul occurrences needle.length)
+        let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+        let size = add_length (text.length - removed) inserted
+        if size == 0 then ""
+        else
+            let mut output: Vec<i16u> = Vec.with_capacity size
+            let mut start = 0
+            for i in 0 ..< occurrences do
+                let at = if i < 32 then inline_buf[i] else overflow[i - 32]
+                output = append_range output text start at
+                output = append_range output replacement 0 replacement.length
+                start = at + needle.length
+            output = append_range output text start text.length
+            String.from_code_units (Vec.__into_array output)
+
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`.
 ///
 /// @complexity O(n + m + k)
@@ -270,38 +309,19 @@ def replace :: ref string -> ref string -> ref string -> string = \needle replac
         let occurrences = text.length + 1
         let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
         let size = add_length text.length inserted
-        let mut output: Vec<i16u> = Vec.with_capacity size
-        let mut index = 0
-        while index <= text.length do
-            output = append_range output replacement 0 replacement.length
-            if index < text.length then output = Vec.push_owned text[index] output
-            index = index + 1
-        String.from_code_units (Vec.to_array output)
-    else
-        let mut occurrences = 0
-        let mut offset = 0
-        while offset <= text.length - needle.length do
-            match String.__find_from offset needle text with
-            | Maybe.Some at ->
-                occurrences = occurrences + 1
-                offset = at + needle.length
-            | Maybe.None -> break
-        if occurrences == 0 then clone_string text
+        if size == 0 then ""
         else
-            let removed = Maybe.get (Int.checked_mul occurrences needle.length)
-            let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
-            let size = add_length (text.length - removed) inserted
             let mut output: Vec<i16u> = Vec.with_capacity size
-            let mut start = 0
-            while start <= text.length - needle.length do
-                match String.__find_from start needle text with
-                | Maybe.Some at ->
-                    output = append_range output text start at
-                    output = append_range output replacement 0 replacement.length
-                    start = at + needle.length
-                | Maybe.None -> break
-            output = append_range output text start text.length
-            String.from_code_units (Vec.to_array output)
+            let mut index = 0
+            while index <= text.length do
+                output = append_range output replacement 0 replacement.length
+                if index < text.length then output = Vec.push_owned text[index] output
+                index = index + 1
+            String.from_code_units (Vec.__into_array output)
+    elif needle.length == 1 then
+        String.__replace_single needle replacement text
+    else
+        replace_multi needle replacement text
 
 // `string` is a `Text`: each method calls the function of the same name in `String` (`clone` calls `clone_string`).
 instance Text<string> {

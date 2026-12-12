@@ -48,6 +48,8 @@ const STRING_TAKEN: &[&str] = &[
     "tz.utf8string.from_string",
     "tz.string.is_well_formed",
     "tz.string.to_well_formed",
+    "tz.string.slice",
+    "tz.string.join",
 ];
 /// The definitions that the layer replaces and nothing calls any more: ASCII text is Latin-1.
 const STRING_DROPPED: &[&str] = &["tz.string.from_ascii"];
@@ -273,14 +275,11 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
-    /// In the compact form, `String.slice` and `String.join` of the standard library are runtime
-    /// calls: written in the language, each builds a vector of UTF-16 units and `from_code_units`
-    /// narrows it, which costs a second allocation and pass for every Latin-1 result. Returns
-    /// whether it wrote the body of the function being emitted, whose parameters are `%p0`, ....
+    /// PR40: `String.slice` and `String.join` of the standard library lower directly to single-
+    /// allocation runtime calls in both UTF-16 and compact forms, avoiding per-unit `Vec.push_owned`
+    /// loops and secondary narrowing allocations. Returns whether it wrote the body of the function
+    /// being emitted, whose parameters are `%p0`, ....
     pub(super) fn compact_body(&mut self) -> bool {
-        if self.globals.strings != StringForm::Compact {
-            return false;
-        }
         match compact_replacement(self.function) {
             Some(CompactBody::Slice) => {
                 let result = self.function.signature.result.clone();
@@ -317,7 +316,7 @@ impl FunctionEmitter<'_, '_> {
         let text = self.value("load %tz.string, ptr %p2");
         let data = self.value(format!("extractvalue %tz.string {text}, 0"));
         let word = self.value(format!("extractvalue %tz.string {text}, 1"));
-        let length = self.value(format!("and i64 {word}, {MASK}"));
+        let length = self.string_count(&Type::String, &word);
         let before = self.value("icmp slt i64 %p0, 0");
         let inverted = self.value("icmp slt i64 %p1, %p0");
         let beyond = self.value(format!("icmp sgt i64 %p1, {length}"));

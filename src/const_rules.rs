@@ -226,6 +226,8 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::StringCompare
             | Builtin::StringFindFrom
             | Builtin::StringRfind
+            | Builtin::StringSplitSingle
+            | Builtin::StringReplaceSingle
             | Builtin::Utf8StringToBytes
             | Builtin::Utf8StringFromBytes
             | Builtin::Utf8StringAsBytes
@@ -258,6 +260,7 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::VecClone
             | Builtin::VecOfArray
             | Builtin::VecToArray
+            | Builtin::VecIntoArray
             | Builtin::VecSetCapacity
             | Builtin::VecInsert
             | Builtin::VecSplice
@@ -292,17 +295,23 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
             | StringTryFromUtf8Slice
             | StringCompare
             | StringRfind
+            | StringSplitSingle
+            | StringReplaceSingle
             | Utf8StringCompare,
             0,
         )
         | (
             VecGet | VecInsertSlice | Utf8StringDecodeAt | StringCompare | StringFindFrom
-            | StringRfind | Utf8StringCompare,
+            | StringRfind | StringSplitSingle | StringReplaceSingle | Utf8StringCompare,
             1,
         )
-        | (Utf8StringFromValidSlice | Utf8StringValidateDetail | StringFindFrom, 2) => {
-            Position::Place
-        }
+        | (
+            Utf8StringFromValidSlice
+            | Utf8StringValidateDetail
+            | StringFindFrom
+            | StringReplaceSingle,
+            2,
+        ) => Position::Place,
         _ => Position::Value,
     }
 }
