@@ -4498,6 +4498,33 @@ fn build_complete_keyed(
     if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
+    if options.target == Target::Native
+        && options.emit == Emit::Executable
+        && options.allocator == llvm::Allocator::Small
+        && links.is_empty()
+    {
+        let syms = runtime_symbols.get_or_insert_with(|| match &direct_sections {
+            Some(sections) => crate::runtime_cache::RuntimeSymbols::collect_sections(sections, ""),
+            None => crate::runtime_cache::RuntimeSymbols::collect(&text),
+        });
+        if !syms.prefix("tsuzuri_tz_")
+            && !syms.prefix("tsuzuri_parallel_")
+            && !syms.prefix("tsuzuri_domain_")
+            && !syms.prefix("tsuzuri_channel_")
+            && !syms.prefix("tsuzuri_mainthread_")
+            && !syms.prefix("tsuzuri_gpu_")
+            && !syms.prefix("tz.callback.")
+            && !syms.prefix("tz.com.")
+            && !syms.contains("tz.objc.register_classes")
+            && !syms.prefix("OBJC_CLASS_$_")
+        {
+            let tail = direct_sections
+                .as_mut()
+                .and_then(|secs| secs.last_mut())
+                .unwrap_or(&mut text);
+            llvm::single_thread_small_heap_in_place(tail, runtime_symbols.as_mut());
+        }
+    }
     if platform.windows()
         && options.target == Target::Native
         && !(options.emit == Emit::Header || options.emit.is_kernel())
@@ -5680,6 +5707,16 @@ fn build_complete_keyed(
             // of io.c alone keeps its arguments, which are the ones of the prebuilt object.
             if report_runtime && (tzroutine_runtime || cpu_runtime || main_thread_runtime) {
                 runtime.arg("-DTZ_REPORT_OSLOG");
+            }
+            // PM17: a standalone executable without tzroutines or external link inputs elides the
+            // weak blocking-call hook globals and atomic loads in io.c, os.c, net.c, and gpu.c.
+            if options.emit == Emit::Executable
+                && !tzroutine_runtime
+                && links.paths.is_empty()
+                && links.libraries.is_empty()
+                && (io_runtime || os_runtime || net_runtime || gpu_runtime)
+            {
+                runtime.arg("-DTZ_NO_BLOCKING_HOOKS");
             }
             if async_preempt {
                 runtime.arg("-DTZ_ASYNC_PREEMPT");
