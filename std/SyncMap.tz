@@ -8,7 +8,7 @@ record SyncMap<'k, 'v> { inner: RwMutex<HashMap<'k, 'v>> }
 ///
 /// ```tsuzuri run=0
 /// let map: SyncMap<i64, string> = SyncMap.create ()
-/// SyncMap.length (ref map)
+/// SyncMap.len (ref map)
 /// ```
 def create :: (Send<'k>, Send<'v>) => own unit -> SyncMap<'k, 'v> = \_unit -> SyncMap { inner: RwMutex.create (HashMap.empty()) }
 
@@ -44,7 +44,7 @@ def with_value :: (Hash<'k>, Eq<'k>, Send<'b>) => ref SyncMap<'k, 'v> -> ref 'k 
 /// SyncMap.store (ref map) "a" 1
 /// SyncMap.store (ref map) "b" 2
 /// SyncMap.store (ref map) "a" 3
-/// SyncMap.length (ref map)
+/// SyncMap.len (ref map)
 /// ```
 def store :: (Hash<'k>, Eq<'k>, Send<'k>, Send<'v>) => ref SyncMap<'k, 'v> -> own 'k -> own 'v -> unit = \map key value ->
     // The callback can run more than once as far as its type says, so it borrows the pair in a
@@ -92,13 +92,13 @@ def load_or_store :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'k>, Send<'v>) => ref Syn
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
 /// SyncMap.store (ref map) 1 10
 /// let removed = SyncMap.delete (ref map) (ref 1)
-/// $"{removed}\n{SyncMap.length (ref map)}"
+/// $"{removed}\n{SyncMap.len (ref map)}"
 /// ```
 def delete :: (Hash<'k>, Eq<'k>) => ref SyncMap<'k, 'v> -> ref 'k -> bool = \map key -> RwMutex.with_write (ref map.inner) (\table -> {
     let old = SyncMap.__replace (HashMap.empty()) table;
-    let before = HashMap.length (ref old);
+    let before = HashMap.len (ref old);
     let left = HashMap.remove_ref key old;
-    let removed = HashMap.length (ref left) < before;
+    let removed = HashMap.len (ref left) < before;
     deref table = left;
     removed
 })
@@ -108,9 +108,9 @@ def delete :: (Hash<'k>, Eq<'k>) => ref SyncMap<'k, 'v> -> ref 'k -> bool = \map
 /// ```tsuzuri run=1
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
 /// SyncMap.store (ref map) 1 10
-/// SyncMap.length (ref map)
+/// SyncMap.len (ref map)
 /// ```
-def length :: ref SyncMap<'k, 'v> -> i64 = \map -> RwMutex.with_read (ref map.inner) (\table -> HashMap.length table)
+def len :: ref SyncMap<'k, 'v> -> i64 = \map -> RwMutex.with_read (ref map.inner) (\table -> HashMap.len table)
 
 /// Calls the function for each key and value under the read lock (Go's `m.Range(f)`, in no
 /// particular order). A write to the same map from inside it traps: the tzroutine holds its lock.
@@ -121,13 +121,13 @@ def length :: ref SyncMap<'k, 'v> -> i64 = \map -> RwMutex.with_read (ref map.in
 /// SyncMap.store (ref map) 2 20
 /// let total = Arc.new (Atomic.create 0i64)
 /// let mine = Arc.get (ref total)
-/// SyncMap.for_each (ref map) (\_key value -> {
+/// SyncMap.each (ref map) (\_key value -> {
 ///     let _old = Atomic.fetch_add mine (deref value);
 ///     ()
 /// })
 /// Atomic.load mine
 /// ```
-def for_each :: ref SyncMap<'k, 'v> -> own (ref 'k -> ref 'v -> unit) -> unit = \map visit -> RwMutex.with_read (ref map.inner) (\table -> HashMap.fold (\_state key value -> visit key value) () table)
+def each :: ref SyncMap<'k, 'v> -> own (ref 'k -> ref 'v -> unit) -> unit = \map visit -> RwMutex.with_read (ref map.inner) (\table -> HashMap.fold (\_state key value -> visit key value) () table)
 
 /// Takes the pair out of its cell, once: `store` and `load_or_store` lend it to their callback.
 private def take :: Send<'a> => ref Mutex<Maybe<'a>> -> Maybe<'a> = \pending -> Mutex.with_lock pending (\slot -> SyncMap.__replace Maybe.None slot)

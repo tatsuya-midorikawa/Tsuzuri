@@ -9,7 +9,7 @@ fn byte_writer_types_private_builtins_and_simd_ir_contracts() {
     let source = r#"
 export def exercise :: own i64 -> own f64 -> i64
 fn exercise seed amount =
-    let mut out: Vec<ubyte> = Vec.with_capacity 512
+    let mut out: Vec<ubyte> = Vec.with_cap 512
     let lit = u8"hello <world> & \"json\" \\ \n ~_.-"
     let text = "UTF-16 café 😀"
     ByteWriter.u8 91ubyte (ref mut out)
@@ -37,7 +37,7 @@ fn exercise seed amount =
     let _ = ByteWriter.buf_html_esc (Utf8String.as_bytes (ref lit)) (ref mut sw)
     let _ = ByteWriter.buf_json_esc (Utf8String.as_bytes (ref lit)) (ref mut sw)
     let _ = ByteWriter.buf_url_enc (Utf8String.as_bytes (ref lit)) (ref mut sw)
-    Vec.length (ref out) + ByteWriter.buf_len (ref sw) + ByteWriter.buf_rem (ref sw)
+    Vec.len (ref out) + ByteWriter.buf_len (ref sw) + ByteWriter.buf_rem (ref sw)
 "#;
     let module = analyze(source)
         .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -117,7 +117,7 @@ fn exercise seed amount =
     }
 }
 
-/// D31: rendering a 24-product HTML catalog (~8.7 KB) into a pre-reserved `Vec.with_capacity 16384`,
+/// D31: rendering a 24-product HTML catalog (~8.7 KB) into a pre-reserved `Vec.with_cap 16384`,
 /// running every `Vec<ubyte>` writer (including UTF-16 `string`, floats, HTML/JSON/URL escaping),
 /// and running every fixed-capacity `SliceWriter` operation (including `BufferFull` rollback)
 /// perform 0 heap allocations on native and WebAssembly at `-O0` and `-O3`.
@@ -125,7 +125,7 @@ fn exercise seed amount =
 fn byte_writer_zero_alloc_catalog_and_all_primitives_native_and_wasm() {
     let source = r#"
 test "24-product HTML catalog renders with 0 heap allocations" =
-    let mut out: Vec<ubyte> = Vec.with_capacity 16384
+    let mut out: Vec<ubyte> = Vec.with_cap 16384
     let open_doc = u8"<!doctype html><html><body><table><tbody>"
     let close_doc = u8"</tbody></table></body></html>"
     let tr_open = u8"<tr data-id=\""
@@ -161,14 +161,14 @@ test "24-product HTML catalog renders with 0 heap allocations" =
         ByteWriter.utf8 (ref tr_close) (ref mut out)
     ByteWriter.utf8 (ref close_doc) (ref mut out)
     let used = Alloc.since start
-    let rendered = Vec.length (ref out)
+    let rendered = Vec.len (ref out)
     Test.is_true (
         used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
         && rendered > 6000 && rendered < 16384
     )
 
 test "all Vec writers and URL decode allocate 0 blocks when capacity is reserved" =
-    let mut out: Vec<ubyte> = Vec.with_capacity 4096
+    let mut out: Vec<ubyte> = Vec.with_cap 4096
     let raw_bytes: [ubyte] = [65ubyte, 66ubyte, 67ubyte]
     let u8_text = u8"plain & <tag> \"quote\" 'apos' \\ \n\t"
     let u16_text = "hello café 日本語 😀 <\"\\>"
@@ -197,9 +197,9 @@ test "all Vec writers and URL decode allocate 0 blocks when capacity is reserved
     ByteWriter.json_esc_str (ref u16_text) (ref mut out)
     ByteWriter.url_enc (Utf8String.as_bytes (ref u8_text)) (ref mut out)
     let ok_dec = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref enc_url)) (ref mut out)
-    let len_before_bad = Vec.length (ref out)
+    let len_before_bad = Vec.len (ref out)
     let bad_dec = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref bad_url)) (ref mut out)
-    let len_after_bad = Vec.length (ref out)
+    let len_after_bad = Vec.len (ref out)
     let used = Alloc.since start
     Test.is_true (
         used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
@@ -296,37 +296,37 @@ test "HTML and JSON SIMD scanners match scalar across all offsets 0..48" =
     for offset in 0 ..< 48 do
         let mut src = new [ubyte](48, \_ -> 97ubyte)
         Array.write offset 38ubyte (ref mut src)
-        let mut out_html: Vec<ubyte> = Vec.with_capacity 64
+        let mut out_html: Vec<ubyte> = Vec.with_cap 64
         ByteWriter.html_esc (ref src) (ref mut out_html)
-        if Vec.length (ref out_html) != 52 then all_ok = false
+        if Vec.len (ref out_html) != 52 then all_ok = false
         if out_html[offset] != 38ubyte || out_html[offset + 1] != 97ubyte || out_html[offset + 2] != 109ubyte || out_html[offset + 3] != 112ubyte || out_html[offset + 4] != 59ubyte then all_ok = false
 
         let mut jsrc = new [ubyte](48, \_ -> 120ubyte)
         Array.write offset 10ubyte (ref mut jsrc)
-        let mut out_json: Vec<ubyte> = Vec.with_capacity 64
+        let mut out_json: Vec<ubyte> = Vec.with_cap 64
         ByteWriter.json_esc (ref jsrc) (ref mut out_json)
-        if Vec.length (ref out_json) != 49 then all_ok = false
+        if Vec.len (ref out_json) != 49 then all_ok = false
         if out_json[offset] != 92ubyte || out_json[offset + 1] != 110ubyte then all_ok = false
 
         let mut usrc = new [ubyte](48, \_ -> 65ubyte)
         Array.write offset 32ubyte (ref mut usrc)
-        let mut out_url: Vec<ubyte> = Vec.with_capacity 64
+        let mut out_url: Vec<ubyte> = Vec.with_cap 64
         ByteWriter.url_enc (ref usrc) (ref mut out_url)
-        if Vec.length (ref out_url) != 50 then all_ok = false
+        if Vec.len (ref out_url) != 50 then all_ok = false
         if out_url[offset] != 37ubyte || out_url[offset + 1] != 50ubyte || out_url[offset + 2] != 48ubyte then all_ok = false
     Test.is_true all_ok
 
 test "URL encode and decode round-trip all 256 byte values" =
     let raw = new [ubyte](256, \i -> i as ubyte)
-    let mut encoded: Vec<ubyte> = Vec.with_capacity 1024
+    let mut encoded: Vec<ubyte> = Vec.with_cap 1024
     ByteWriter.url_enc (ref raw) (ref mut encoded)
-    let mut decoded: Vec<ubyte> = Vec.with_capacity 256
+    let mut decoded: Vec<ubyte> = Vec.with_cap 256
     let res = ByteWriter.url_dec_into false (Vec.as_slice (ref encoded)) (ref mut decoded)
-    let mut match_all = res == Result.Ok () && Vec.length (ref decoded) == 256
+    let mut match_all = res == Result.Ok () && Vec.len (ref decoded) == 256
     for i in 0 ..< 256 do
         if decoded[i] != (i as ubyte) then match_all = false
     // Every unreserved byte stays 1 byte (26+26+10+4 = 66), other 190 bytes become 3 bytes -> 66 + 570 = 636.
-    Test.is_true (match_all && Vec.length (ref encoded) == 636)
+    Test.is_true (match_all && Vec.len (ref encoded) == 636)
 
 test "UTF-16 surrogate pairs and lone surrogates in string, HTML, and JSON writers" =
     let lone_hi = String.of_u16 [97i16u, 55296i16u, 98i16u]
@@ -334,19 +334,19 @@ test "UTF-16 surrogate pairs and lone surrogates in string, HTML, and JSON write
     let pair = String.of_u16 [55357i16u, 56832i16u]
     let hi_eof = String.of_u16 [55296i16u]
 
-    let mut s_out: Vec<ubyte> = Vec.with_capacity 32
+    let mut s_out: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.str (ref lone_hi) (ref mut s_out)
-    let mut h_out: Vec<ubyte> = Vec.with_capacity 32
+    let mut h_out: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.html_esc_str (ref lone_lo) (ref mut h_out)
-    let mut p_out: Vec<ubyte> = Vec.with_capacity 32
+    let mut p_out: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.str (ref pair) (ref mut p_out)
-    let mut j_hi: Vec<ubyte> = Vec.with_capacity 32
+    let mut j_hi: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.json_esc_str (ref lone_hi) (ref mut j_hi)
-    let mut j_lo: Vec<ubyte> = Vec.with_capacity 32
+    let mut j_lo: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.json_esc_str (ref lone_lo) (ref mut j_lo)
-    let mut j_eof: Vec<ubyte> = Vec.with_capacity 32
+    let mut j_eof: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.json_esc_str (ref hi_eof) (ref mut j_eof)
-    let mut j_pair: Vec<ubyte> = Vec.with_capacity 32
+    let mut j_pair: Vec<ubyte> = Vec.with_cap 32
     ByteWriter.json_esc_str (ref pair) (ref mut j_pair)
 
     let u_s = Maybe.get (Utf8String.from_bytes (Vec.to_array s_out))

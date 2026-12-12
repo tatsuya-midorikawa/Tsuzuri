@@ -65,7 +65,7 @@ fn in_loop =
         select
         | send (i as i64) to values -> ()
         | recv x from values -> match x with | Maybe.Some v -> sum = sum + v | Maybe.None -> ()
-    sum + Channel.length values
+    sum + Channel.len values
 
 export def send_closed :: i64
 fn send_closed =

@@ -840,7 +840,7 @@ def matmul_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Ten
 /// let mut dst = Tensor.borrow_mut [2, 2] (ref mut buf)
 /// let _ = Linalg.matmul_into (ref va) (ref vb) (ref mut dst)
 /// let fv = Tensor.freeze (ref dst)
-/// Tensor.to_array (Tensor.to_tensor (ref fv))
+/// Tensor.to_array (Tensor.own (ref fv))
 /// ```
 def matmul_into :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ref mut Tensor.Mut<'a> -> Result<unit, Error> = \left right out ->
     match matmul left right with
@@ -911,8 +911,8 @@ def vdot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<
     if Tensor.count left != Tensor.count right then
         Result.Error (Error.ShapeMismatch (Array.copy (Tensor.shape left), Array.copy (Tensor.shape right)))
     else
-        let lp = Tensor.to_tensor left
-        let rp = Tensor.to_tensor right
+        let lp = Tensor.own left
+        let rp = Tensor.own right
         let la = Tensor.as_array (ref lp)
         let ra = Tensor.as_array (ref rp)
         let mut acc = 0i64 as 'a
@@ -935,8 +935,8 @@ def vdot_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref 
     if Tensor.count left != Tensor.count right then
         Result.Error (Error.ShapeMismatch (Array.copy (Tensor.shape left), Array.copy (Tensor.shape right)))
     else
-        let lp = Tensor.to_tensor left
-        let rp = Tensor.to_tensor right
+        let lp = Tensor.own left
+        let rp = Tensor.own right
         let la = Tensor.as_array (ref lp)
         let ra = Tensor.as_array (ref rp)
         let mut acc: Complex<'a> = Complex.zero ()
@@ -973,8 +973,8 @@ def inner :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result
 /// Tensor.to_array (Linalg.outer (ref va) (ref vb))
 /// ```
 def outer :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<'a> = \left right ->
-    let lp = Tensor.to_tensor left
-    let rp = Tensor.to_tensor right
+    let lp = Tensor.own left
+    let rp = Tensor.own right
     let la = Tensor.as_array (ref lp)
     let ra = Tensor.as_array (ref rp)
     let m = la.length
@@ -994,8 +994,8 @@ def outer :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor
 /// Tensor.count (ref vc)
 /// ```
 def outer_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref Tensor.View<Complex<'a>> -> Tensor<Complex<'a>> = \left right ->
-    let lp = Tensor.to_tensor left
-    let rp = Tensor.to_tensor right
+    let lp = Tensor.own left
+    let rp = Tensor.own right
     let la = Tensor.as_array (ref lp)
     let ra = Tensor.as_array (ref rp)
     let m = la.length
@@ -1029,8 +1029,8 @@ def kron :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<
         let total = prod_shape (ref out_sh)
         if total == 0 then Tensor.of_array out_sh []
         else
-            let lp = Tensor.to_tensor left
-            let rp = Tensor.to_tensor right
+            let lp = Tensor.own left
+            let rp = Tensor.own right
             let la = Tensor.as_array (ref lp)
             let ra = Tensor.as_array (ref rp)
             let l_strides = row_major_strides (ref ls)
@@ -1078,8 +1078,8 @@ def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a
                     else norm)
                 let l_perm = Tensor.permute (Array.copy (ref perm)) left
                 let r_perm = Tensor.permute perm right
-                let lp = Tensor.to_tensor (ref l_perm)
-                let rp = Tensor.to_tensor (ref r_perm)
+                let lp = Tensor.own (ref l_perm)
+                let rp = Tensor.own (ref r_perm)
                 let la = Tensor.as_array (ref lp)
                 let ra = Tensor.as_array (ref rp)
                 let lpv = Tensor.view (ref lp)
@@ -1111,7 +1111,7 @@ def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a
                         else i - 1)
                     let tmp_v = Tensor.view (ref tmp_t)
                     let inv_v = Tensor.permute inv_perm (ref tmp_v)
-                    Result.Ok (Tensor.to_tensor (ref inv_v))
+                    Result.Ok (Tensor.own (ref inv_v))
 
 /// Zero-copy strided diagonal window across `(axis1, axis2)` at `offset`, appending the diagonal axis last (`np.diagonal`).
 ///
@@ -1119,7 +1119,7 @@ def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a
 /// let t = Tensor.of_array [3, 3] [1, 2, 3, 4, 5, 6, 7, 8, 9]
 /// let tv = Tensor.view (ref t)
 /// match Linalg.diagonal_view 0 0 1 (ref tv) with
-/// | Result.Ok dv -> Tensor.to_array (Tensor.to_tensor (ref dv))
+/// | Result.Ok dv -> Tensor.to_array (Tensor.own (ref dv))
 /// | Result.Error _ -> []
 /// ```
 def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor.View<'a>, Error> = \offset axis1 axis2 view ->
@@ -1166,7 +1166,7 @@ def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Res
 /// ```
 def diagonal :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \offset axis1 axis2 view ->
     match diagonal_view offset axis1 axis2 view with
-    | Result.Ok dv -> Result.Ok (Tensor.to_tensor (ref dv))
+    | Result.Ok dv -> Result.Ok (Tensor.own (ref dv))
     | Result.Error e -> Result.Error e
 
 /// Sums along diagonals at `offset` across `(axis1, axis2)` (`np.trace`; 0-D tensor for 2-D inputs).
@@ -1235,8 +1235,8 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
                 let perm_b = Array.append (ref ax_b) (ref free_b)
                 let pa_v = Tensor.permute perm_a left
                 let pb_v = Tensor.permute perm_b right
-                let ta = Tensor.to_tensor (ref pa_v)
-                let tb = Tensor.to_tensor (ref pb_v)
+                let ta = Tensor.own (ref pa_v)
+                let tb = Tensor.own (ref pb_v)
                 let fa_ext = new [i64](free_a_len, \i -> l_sh[free_a[i]])
                 let k_ext = new [i64](ax_a.length, \i -> l_sh[ax_a[i]])
                 let fb_ext = new [i64](free_b_len, \i -> r_sh[free_b[i]])
@@ -1294,7 +1294,7 @@ private record ParsedSubscript {
 private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
     let cs = String.chars term
     let n = cs.length
-    let mut labels = Vec.with_capacity n
+    let mut labels = Vec.with_cap n
     let mut i = 0
     let mut has_ell = false
     let mut ok = true
@@ -1351,7 +1351,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
             Result.Error (Error.InvalidEinsum (String.trim spec))
         else
             let n_ops = shapes.length
-            let mut raw_inputs = Vec.with_capacity n_ops
+            let mut raw_inputs = Vec.with_cap n_ops
             let mut ok = true
             for i in 0i64 ..< n_ops do
                 match parse_einsum_term (ref lhs_terms[i]) with
@@ -1360,7 +1360,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
             let raw_in_arr = Vec.to_array raw_inputs
             if !ok then Result.Error (Error.InvalidEinsum (String.trim spec))
             else
-                let mut ell_shapes = Vec.with_capacity n_ops
+                let mut ell_shapes = Vec.with_cap n_ops
                 for i in 0i64 ..< n_ops do
                     let rt = ref raw_in_arr[i]
                     let sh = ref shapes[i]
@@ -1391,8 +1391,8 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                     else
                         let ell_rank = bcast_ell.length
                         let inputs = new [[i64]](n_ops, \i -> expand_ellipsis (ref raw_in_arr[i]) ell_rank)
-                        let mut dim_labels = Vec.with_capacity 16
-                        let mut dim_sizes = Vec.with_capacity 16
+                        let mut dim_labels = Vec.with_cap 16
+                        let mut dim_sizes = Vec.with_cap 16
                         for b in 0i64 ..< ell_rank do
                             dim_labels = Vec.push_owned ((- 1000) + b) dim_labels
                             dim_sizes = Vec.push_owned bcast_ell[b] dim_sizes
@@ -1441,7 +1441,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                                     for idx in 0i64 ..< dl_arr.length do
                                         if dl_arr[idx] == lbl then
                                             Array.write idx (counts[idx] + 1) (ref mut counts)
-                            let mut named_unique = Vec.with_capacity dl_arr.length
+                            let mut named_unique = Vec.with_cap dl_arr.length
                             for idx in 0i64 ..< dl_arr.length do
                                 if dl_arr[idx] >= 0 && counts[idx] == 1 then
                                     named_unique = Vec.push_owned dl_arr[idx] named_unique
@@ -1467,7 +1467,7 @@ private def label_needed_outside_pair :: own i64 -> own i64 -> own i64 -> ref [[
         needed
 
 private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> [i64] = \i_op j_op terms final_out ->
-    let mut res = Vec.with_capacity (terms[i_op].length + terms[j_op].length)
+    let mut res = Vec.with_cap (terms[i_op].length + terms[j_op].length)
     for lbl in ref terms[i_op] do
         if !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
             res = Vec.push_owned lbl res
@@ -1490,11 +1490,11 @@ def einsum_path :: ref string -> ref [[i64]] -> Result<[(i64 * i64)], Error> = \
     | Result.Ok parsed ->
         let mut terms = new [[i64]](parsed.inputs.length, \op ->
             // Deduplicate within each operand before pairwise scheduling.
-            let mut u = Vec.with_capacity parsed.inputs[op].length
+            let mut u = Vec.with_cap parsed.inputs[op].length
             for lbl in ref parsed.inputs[op] do
                 if !(Vec.contains lbl (ref u)) then u = Vec.push_owned lbl u
             Vec.to_array u)
-        let mut steps: Vec<(i64 * i64)> = Vec.with_capacity (if terms.length > 1 then terms.length - 1 else 0)
+        let mut steps: Vec<(i64 * i64)> = Vec.with_cap (if terms.length > 1 then terms.length - 1 else 0)
         while terms.length > 1 do
             let m = terms.length
             let mut best_i = 0
@@ -1513,7 +1513,7 @@ def einsum_path :: ref string -> ref [[i64]] -> Result<[(i64 * i64)], Error> = \
                         best_j = j
             steps = Vec.push_owned (best_i, best_j) steps
             let merged = pair_result_labels best_i best_j (ref terms) (ref parsed.output)
-            let mut next_terms = Vec.with_capacity (m - 1)
+            let mut next_terms = Vec.with_cap (m - 1)
             for k in 0i64 ..< m do
                 if k != best_i && k != best_j then
                     next_terms = Vec.push_owned (Array.copy (ref terms[k])) next_terms
@@ -1535,16 +1535,16 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
         if want_sh0 == sh0 then Tensor.clone (ref tensor)
         else
             match Tensor.broadcast_to want_sh0 (ref tv0) with
-            | Result.Ok bv -> Tensor.to_tensor (ref bv)
+            | Result.Ok bv -> Tensor.own (ref bv)
             | Result.Error _ -> Tensor.clone (ref tensor)
     // Build unique labels present in `cur_labels`.
-    let mut uniq = Vec.with_capacity cur_labels.length
+    let mut uniq = Vec.with_cap cur_labels.length
     for lbl in cur_labels do
         if !(Vec.contains lbl (ref uniq)) then
             uniq = Vec.push_owned lbl uniq
     let uniq_arr = Vec.to_array uniq
     // Keep only labels present in `target_keep` in `target_keep` order.
-    let mut kept = Vec.with_capacity target_keep.length
+    let mut kept = Vec.with_cap target_keep.length
     for lbl in target_keep do
         if label_present_in lbl (ref uniq_arr) then
             kept = Vec.push_owned lbl kept
@@ -1562,7 +1562,7 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
                 found)
             let bv = Tensor.view (ref bcast_t)
             let pv = Tensor.permute perm (ref bv)
-            (Tensor.to_tensor (ref pv), kept_arr)
+            (Tensor.own (ref pv), kept_arr)
         else
             // General single-operand diagonal + sum reduction over unique coordinate space `uniq_arr`.
             let u_sizes = new [i64](uniq_arr.length, \i -> lookup_label_size dim_labels dim_sizes uniq_arr[i])
@@ -1603,10 +1603,10 @@ private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -
     // - `contract`: in `la` AND `lb` AND NOT in `out_labels`
     // - `free_a`: in `la` AND NOT in `lb` (and in `out_labels`)
     // - `free_b`: in `lb` AND NOT in `la` (and in `out_labels`)
-    let mut batch_v = Vec.with_capacity la.length
-    let mut contract_v = Vec.with_capacity la.length
-    let mut free_a_v = Vec.with_capacity la.length
-    let mut free_b_v = Vec.with_capacity lb.length
+    let mut batch_v = Vec.with_cap la.length
+    let mut contract_v = Vec.with_cap la.length
+    let mut free_a_v = Vec.with_cap la.length
+    let mut free_b_v = Vec.with_cap lb.length
     for lbl in la do
         if label_present_in lbl lb then
             if label_present_in lbl out_labels then batch_v = Vec.push_owned lbl batch_v
@@ -1656,21 +1656,21 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
     | Result.Ok parsed ->
         let n_ops = operands.length
         if n_ops == 1 then
-            let t0 = Tensor.to_tensor (ref operands[0])
+            let t0 = Tensor.own (ref operands[0])
             let (res, _) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) t0 (ref parsed.inputs[0]) (ref parsed.output)
             Result.Ok res
         else
             match einsum_path spec (ref shapes) with
             | Result.Error e -> Result.Error e
             | Result.Ok schedule ->
-                let mut cur_tensors: Vec<Tensor<'a>> = Vec.with_capacity n_ops
-                let mut cur_terms: Vec<[i64]> = Vec.with_capacity n_ops
+                let mut cur_tensors: Vec<Tensor<'a>> = Vec.with_cap n_ops
+                let mut cur_terms: Vec<[i64]> = Vec.with_cap n_ops
                 for op in 0i64 ..< n_ops do
-                    let mut u = Vec.with_capacity parsed.inputs[op].length
+                    let mut u = Vec.with_cap parsed.inputs[op].length
                     for lbl in ref parsed.inputs[op] do
                         if !(Vec.contains lbl (ref u)) then u = Vec.push_owned lbl u
                     let u_arr = Vec.to_array u
-                    let t_in = Tensor.to_tensor (ref operands[op])
+                    let t_in = Tensor.own (ref operands[op])
                     let (simp_t, simp_lbls) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) t_in (ref parsed.inputs[op]) (ref u_arr)
                     cur_tensors = Vec.push_owned simp_t cur_tensors
                     cur_terms = Vec.push_owned simp_lbls cur_terms
@@ -1685,8 +1685,8 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
                     let rhs_t = Tensor.clone (ref tensors_arr[j_op])
                     let contracted = contract_einsum_pair zero_val add_fn mul_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) lhs_t (ref terms_arr[i_op]) rhs_t (ref terms_arr[j_op]) (ref out_lbls)
                     let m = terms_arr.length
-                    let mut next_tensors = Vec.with_capacity (m - 1)
-                    let mut next_terms = Vec.with_capacity (m - 1)
+                    let mut next_tensors = Vec.with_cap (m - 1)
+                    let mut next_terms = Vec.with_cap (m - 1)
                     for k in 0i64 ..< m do
                         if k != i_op && k != j_op then
                             next_tensors = Vec.push_owned (Tensor.clone (ref tensors_arr[k])) next_tensors
@@ -1832,7 +1832,7 @@ def lu :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'
             Result.Ok (Tensor.of_array p_sh [], Tensor.of_array l_sh [], Tensor.of_array u_sh [], Tensor.of_array piv_sh [])
         else
             let zero: 'a = 0i64 as 'a
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut p_out = new ['a](batch_n * m * m, \_ -> zero)
             let mut l_out = new ['a](batch_n * m * k_min, \_ -> zero)
@@ -1986,7 +1986,7 @@ def cholesky :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Erro
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array out_sh [])
         else
             let zero: 'a = 0i64 as 'a
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut out = new ['a](batch_n * n * n, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
@@ -2094,7 +2094,7 @@ def qr :: Elementary<'a> => own QrMode -> ref Tensor.View<'a> -> Result<(Tensor<
         if batch_n == 0 then Result.Ok (Tensor.of_array q_sh [], Tensor.of_array r_sh [])
         else
             let zero: 'a = 0i64 as 'a
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut q_out = new ['a](batch_n * m * q_cols, \_ -> zero)
             let mut r_out = new ['a](batch_n * r_rows * n, \_ -> zero)
@@ -2176,8 +2176,8 @@ private def prepare_batched_rhs :: Copy<'a> => ref Tensor.View<'a> -> ref Tensor
                         Tensor.strided (Tensor.offset b_view) (Array.copy b_sh) (Array.copy (Tensor.strides b_view)) (Tensor.data b_view)
                 match (Tensor.broadcast_to full_a_sh a_view, Tensor.broadcast_to full_b_sh (ref b_2d_view)) with
                 | (Result.Ok av_b, Result.Ok bv_b) ->
-                    let at = Tensor.to_tensor (ref av_b)
-                    let bt = Tensor.to_tensor (ref bv_b)
+                    let at = Tensor.own (ref av_b)
+                    let bt = Tensor.own (ref bv_b)
                     Result.Ok (batch, n, nrhs, is_vec, Tensor.to_array at, Tensor.to_array bt)
                 | _ -> Result.Error (Error.ShapeMismatch (Array.copy a_sh, Array.copy b_sh))
 
@@ -2260,8 +2260,8 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
                 let full_p_sh = append_dims (ref batch) [n]
                 match (Tensor.broadcast_to full_l_sh l_view, Tensor.broadcast_to full_p_sh pivots_view) with
                 | (Result.Ok lv_b, Result.Ok pv_b) ->
-                    let lt = Tensor.to_tensor (ref lv_b)
-                    let pt = Tensor.to_tensor (ref pv_b)
+                    let lt = Tensor.own (ref lv_b)
+                    let pt = Tensor.own (ref pv_b)
                     let l_data = Tensor.as_array (ref lt)
                     let p_data = Tensor.as_array (ref pt)
                     let batch_n = prod_shape (ref batch)
@@ -2396,7 +2396,7 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
             let one: 'a = 1i64 as 'a
             let neg_inf: 'a = (zero - one) / zero
             let eps = machine_eps ()
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut signs = new ['a](batch_n, \_ -> one)
             let mut logs = new ['a](batch_n, \_ -> zero)
@@ -2446,7 +2446,7 @@ def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = 
             let zero: 'a = 0i64 as 'a
             let one: 'a = 1i64 as 'a
             let eps = machine_eps ()
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let out = new ['a](batch_n, \b ->
                 if n == 0 then one
@@ -2489,12 +2489,12 @@ def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<T
         let id2_v = Tensor.view (ref id2)
         let id_bcast =
             match Tensor.broadcast_to full_sh (ref id2_v) with
-            | Result.Ok bv -> Tensor.to_tensor (ref bv)
+            | Result.Ok bv -> Tensor.own (ref bv)
             | Result.Error _ -> Tensor.identity n
         if power == 0 then Result.Ok id_bcast
         else
             let base_res =
-                if power > 0 then Result.Ok (Tensor.to_tensor view)
+                if power > 0 then Result.Ok (Tensor.own view)
                 else inv view
             match base_res with
             | Result.Error e -> Result.Error e
@@ -2565,7 +2565,7 @@ private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a
 /// Linalg.norm (ref tv)
 /// ```
 def norm :: Elementary<'a> => ref Tensor.View<'a> -> 'a = \view ->
-    let packed = Tensor.to_tensor view
+    let packed = Tensor.own view
     slice_vec_norm VectorNorm.L2 (Tensor.as_array (ref packed))
 
 /// Vector norm (`L1`, `L2`, `Inf`, `NegInf`, `P p`) over all elements (`axis = None`) or along `Some ax`.
@@ -2587,7 +2587,7 @@ def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own boo
         let sh = Tensor.shape view
         match axis with
         | Maybe.None ->
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let v = slice_vec_norm ord (Tensor.as_array (ref packed))
             let out_sh: [i64] = if keepdims then new [i64](sh.length, \_ -> 1) else []
             Result.Ok (Tensor.of_array out_sh [v])
@@ -2806,7 +2806,7 @@ def svd :: Elementary<'a> => own SvdOptions -> ref Tensor.View<'a> -> Result<(Te
             Result.Ok (Tensor.of_array u_sh [], Tensor.of_array s_sh [], Tensor.of_array vt_sh [])
         else
             let zero: 'a = 0i64 as 'a
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut u_out = new ['a](batch_n * m * u_cols, \_ -> zero)
             let mut s_out = new ['a](batch_n * k_min, \_ -> zero)
@@ -2954,14 +2954,14 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
             let zero: 'a = 0i64 as 'a
             match ord with
             | MatrixNorm.Frobenius ->
-                let packed = Tensor.to_tensor view
+                let packed = Tensor.own view
                 let pd = Tensor.as_array (ref packed)
                 let out = new ['a](batch_n, \b ->
                     let sub = Array.sub (b * m * n) (m * n) pd
                     slice_vec_norm VectorNorm.L2 (ref sub))
                 Result.Ok (Tensor.of_array batch_sh out)
             | MatrixNorm.One ->
-                let packed = Tensor.to_tensor view
+                let packed = Tensor.own view
                 let pd = Tensor.as_array (ref packed)
                 let out = new ['a](batch_n, \b ->
                     let mut best = zero
@@ -2973,7 +2973,7 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
                     best)
                 Result.Ok (Tensor.of_array batch_sh out)
             | MatrixNorm.Infinity ->
-                let packed = Tensor.to_tensor view
+                let packed = Tensor.own view
                 let pd = Tensor.as_array (ref packed)
                 let out = new ['a](batch_n, \b ->
                     let mut best = zero
@@ -3093,7 +3093,7 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
                 let ud = Tensor.as_array (ref u)
                 let sd = Tensor.as_array (ref s)
                 let vtd = Tensor.as_array (ref vt)
-                let bp = Tensor.to_tensor rhs
+                let bp = Tensor.own rhs
                 let bd = Tensor.as_array (ref bp)
                 let s0 = if k > 0 then sd[0] else zero
                 let thresh = (max_mn as 'a) * eps * s0
@@ -3117,7 +3117,7 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
                 // Residuals: `||A X - B||_2^2` per column when `m > n` and `rnk == n`, else empty `[0]` (`np.linalg.lstsq`).
                 let res_t =
                     if m > n && rnk == n then
-                        let ap = Tensor.to_tensor coeff
+                        let ap = Tensor.own coeff
                         let ad = Tensor.as_array (ref ap)
                         let res_vals = new ['a](nrhs, \col ->
                             let mut rss = zero
@@ -3313,7 +3313,7 @@ def eigh :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [], Tensor.of_array v_sh [])
         else
             let zero: 'a = 0i64 as 'a
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut w_out = new ['a](batch_n * n, \_ -> zero)
             let mut v_out = new ['a](batch_n * n * n, \_ -> zero)
@@ -3499,7 +3499,7 @@ def eigh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> ->
         else
             let zero: 'a = 0i64 as 'a
             let z0: Complex<'a> = Complex.zero ()
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut w_out = new ['a](batch_n * n, \_ -> zero)
             let mut u_out = new [Complex<'a>](batch_n * n * n, \_ -> z0)
@@ -3888,7 +3888,7 @@ def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Co
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [], Tensor.of_array v_sh [])
         else
             let z0: Complex<'a> = Complex.zero ()
-            let packed = Tensor.to_tensor view
+            let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut w_out = new [Complex<'a>](batch_n * n, \_ -> z0)
             let mut v_out = new [Complex<'a>](batch_n * n * n, \_ -> z0)

@@ -142,7 +142,7 @@ private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [
     elif out_shape.length == 0 then
         Tensor { shape: out_shape, data: [f left.data[left.offset] right.data[right.offset]] }
     else
-        let mut out: Vec<'c> = Vec.with_capacity total
+        let mut out: Vec<'c> = Vec.with_cap total
         map2_push_axis f left right (ref out_shape) 0 left.offset right.offset (ref mut out)
         Tensor { shape: out_shape, data: Vec.to_array out }
 
@@ -281,7 +281,7 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
         elif out_shape.length == 0 then
             Result.Ok (Tensor { shape: out_shape, data: [f a.data[a.offset] b.data[b.offset] c.data[c.offset]] })
         else
-            let mut out: Vec<'d> = Vec.with_capacity total
+            let mut out: Vec<'d> = Vec.with_cap total
             map3_push_axis f a b c (ref out_shape) 0 a.offset b.offset c.offset (ref mut out)
             Result.Ok (Tensor { shape: out_shape, data: Vec.to_array out })
     else
@@ -296,7 +296,7 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
                 elif common.length == 0 then
                     Result.Ok (Tensor { shape: common, data: [f a.data[a.offset] b.data[b.offset] c.data[c.offset]] })
                 else
-                    let mut out: Vec<'d> = Vec.with_capacity total
+                    let mut out: Vec<'d> = Vec.with_cap total
                     map3_push_axis f a b c (ref common) 0 a.offset b.offset c.offset (ref mut out)
                     Result.Ok (Tensor { shape: common, data: Vec.to_array out })
 
@@ -414,10 +414,10 @@ private def map2_in_place_kernel { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> '
 /// let mut buf = [1, 2, 3, 4]
 /// let mut dst = Tensor.borrow_mut [2, 2] (ref mut buf)
 /// let rhs = Tensor.of_array [2] [10, 20]
-/// let _ = Tensor.map2_in_place (\x y -> x + y) (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.map2_mut (\x y -> x + y) (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def map2_in_place { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \f rhs target ->
+def map2_mut { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \f rhs target ->
     if not (can_broadcast_to (ref rhs.shape) (ref target.shape)) then
         Result.Error (Error.IncompatibleBroadcast (Array.copy (ref rhs.shape), Array.copy (ref target.shape)))
     else
@@ -1525,7 +1525,7 @@ def fma_into { a b c r } :: (Float<'a>, Copy<'a>) => ref View<'a> { a } -> ref V
 /// let _ = Tensor.add_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def add_in_place { s r } :: (Add<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x + y) rhs target
+def add_in_place { s r } :: (Add<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x + y) rhs target
 
 private def add_in_place_or_trap { r } :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x + y) rhs target
 
@@ -1538,7 +1538,7 @@ private def add_in_place_or_trap { r } :: (Add<'a>, Copy<'a>) => ref View<'a> ->
 /// let _ = Tensor.sub_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def sub_in_place { s r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x - y) rhs target
+def sub_in_place { s r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x - y) rhs target
 
 private def sub_in_place_or_trap { r } :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x - y) rhs target
 
@@ -1551,7 +1551,7 @@ private def sub_in_place_or_trap { r } :: (Sub<'a>, Copy<'a>) => ref View<'a> ->
 /// let _ = Tensor.mul_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def mul_in_place { s r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x * y) rhs target
+def mul_in_place { s r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x * y) rhs target
 
 private def mul_in_place_or_trap { r } :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x * y) rhs target
 
@@ -1564,7 +1564,7 @@ private def mul_in_place_or_trap { r } :: (Mul<'a>, Copy<'a>) => ref View<'a> ->
 /// let _ = Tensor.div_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def div_in_place { s r } :: (Div<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x / y) rhs target
+def div_in_place { s r } :: (Div<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x / y) rhs target
 
 private def div_in_place_or_trap { r } :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x / y) rhs target
 
@@ -1577,7 +1577,7 @@ private def div_in_place_or_trap { r } :: (Div<'a>, Copy<'a>) => ref View<'a> ->
 /// let _ = Tensor.rem_in_place (Tensor.view rhs) (ref mut dst)
 /// $"{buf}"
 /// ```
-def rem_in_place { s r } :: (Rem<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_in_place (\x y -> x % y) rhs target
+def rem_in_place { s r } :: (Rem<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x % y) rhs target
 
 private def rem_in_place_or_trap { r } :: (Rem<'a>, Copy<'a>) => ref View<'a> -> ref mut Mut<'a> { r } -> unit = \rhs target -> map2_in_place_or_trap (\x y -> x % y) rhs target
 
@@ -1788,7 +1788,7 @@ def sqrt_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'
         let slice = ref view.data[view.offset ..< view.offset + total]
         Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sqrt slice }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: Parallel.map Math.sqrt (ref packed.data) }
 
 /// Writes `Math.sqrt` into `target` with zero heap allocations.
@@ -1895,7 +1895,7 @@ def sin_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tens
         let slice = ref view.data[view.offset ..< view.offset + total]
         Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sin slice }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: Parallel.map Math.sin (ref packed.data) }
 
 /// Element-wise `Math.cos`.
@@ -1919,7 +1919,7 @@ def cos_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tens
         let slice = ref view.data[view.offset ..< view.offset + total]
         Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.cos slice }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: Parallel.map Math.cos (ref packed.data) }
 
 /// Element-wise `Math.tan`.
@@ -2024,7 +2024,7 @@ def exp_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tens
         let slice = ref view.data[view.offset ..< view.offset + total]
         Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.exp slice }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: Parallel.map Math.exp (ref packed.data) }
 
 /// Writes `Math.exp` into `target` with zero heap allocations.
@@ -2075,7 +2075,7 @@ def log_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tens
         let slice = ref view.data[view.offset ..< view.offset + total]
         Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.log slice }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: Parallel.map Math.log (ref packed.data) }
 
 /// Writes `Math.log` into `target` with zero heap allocations.
@@ -2412,8 +2412,8 @@ def outer_with :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -
     let total = volume (ref out_shape)
     if total == 0 then Tensor { shape: out_shape, data: [] }
     else
-        let lp = to_tensor left
-        let rp = to_tensor right
+        let lp = own left
+        let rp = own right
         let r_len = rp.data.length
         let l_data = ref lp.data
         let r_data = ref rp.data
@@ -2432,7 +2432,7 @@ def accumulate :: Copy<'a> => own ('a -> 'a -> 'a) -> own i64 -> ref View<'a> ->
     let total = volume (ref out_shape)
     if total == 0 then Tensor { shape: out_shape, data: [] }
     else
-        let packed = to_tensor view
+        let packed = own view
         let mut out = Array.copy (ref packed.data)
         let dim = out_shape[norm]
         if dim > 1 then
@@ -2537,7 +2537,7 @@ private def reduce_axis_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> 
     reduce_axes_core allow_empty reducer (ref axes) keepdims view
 
 private def reduce_full_slice :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref View<'a> -> 'b = \allow_empty reducer view ->
-    let packed = to_tensor view
+    let packed = own view
     if !allow_empty then assert (packed.data.length > 0)
     reducer (ref packed.data)
 

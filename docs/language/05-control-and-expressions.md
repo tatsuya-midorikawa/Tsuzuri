@@ -423,14 +423,14 @@ fn rec negate_all values =
 
 let mut values: [i64] = [3, -1, 4, 1, 5]
 negate_all (ref mut values)       // 配列全体の排他スライスへ変換される
-Array.sort_in_place (ref mut values[1..])
+Array.sort_mut (ref mut values[1..])
 ```
 
 排他スライス式 `ref mut values[start..<end]`（edition 2028 の閉区間なら `ref mut values[start..end]`、記号形式では `&mut`）は、`let mut` で束縛された名前付き配列、または排他参照・排他スライスの参照先の区間を排他的に借用し、型 `ref mut [T..]` の値を返却します。
 型 `[T..]` は `ref mut` の直後にだけ記述でき、`[T..]` 単独や `ref [T..]` は `E1005` です。範囲の評価順序と境界検査は共有スライスと同じで、少なくとも一方の境界が必要です（全体は `ref mut values[0..]`。`ref mut values[..]` は `E0002`）。
 リテラルや関数の戻り値などの一時値、`let` で束縛された配列、共有参照を元にした排他スライスは `E1014` です。
 排他スライスの長さは固定で、添字による読み取り、`.length`、`for`、再スライス（`ref mut slice[a..b]` と `ref slice[a..b]`）、`ref [T]` を受け取る関数への受け渡しは共有スライスと同じように行えます。
-要素の置換は `Array.write index value slice`（F# 互換の名前 `Array.set` も同じ関数です）、交換は `Array.swap_in first second slice`、互いに素な二つの排他スライスへの分割は `Array.split_at_mut middle slice`、安定整列は `Array.sort_in_place slice` で行います。排他スライスはどの関数でも最後の引数なので、`ref mut values |> Array.write 0 1` のようにパイプでつなげられます。
+要素の置換は `Array.write index value slice`（F# 互換の名前 `Array.set` も同じ関数です）、交換は `Array.swap_in first second slice`、互いに素な二つの排他スライスへの分割は `Array.split_at_mut middle slice`、安定整列は `Array.sort_mut slice` で行います。排他スライスはどの関数でも最後の引数なので、`ref mut values |> Array.write 0 1` のようにパイプでつなげられます。
 `write` と `swap_in` は全引数の評価後に境界を検査し、`write` は検査の成功後に旧要素を解放してから新しい値を格納します。`split_at_mut` は `0 <= middle <= length` に違反するとトラップします。
 
 `ref mut [T..]` を要求する場所へ `ref mut values` を書くと、配列全体の排他スライスになります。関数呼び出しの実引数では、`let mut` の配列そのものや `ref mut [T]` の参照も同じように変換されます。
@@ -564,9 +564,9 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 
 ### Vec
 
-`Vec<T>` は、動的な要素追加が可能な所有権付きの可変長バッファ型であり、常に非 Copy 型として扱われます。インスタンスの生成には `Vec.empty()`、事前確保を行う `Vec.with_capacity count`、配列・列・リストからの `Vec.of_array`・`Vec.of_seq`・`Vec.of_list` を使用します。
-`Vec` モジュールは、.NET の `List<T>` のメンバー（コンストラクター、`Capacity`、`Count`、インデクサーを含む）に、同じ名前（snake_case）の関数で対応します。`AsReadOnly` だけは、共有借用 `ref values` が代わりです。引数は .NET の順に並べ、**`Vec` は最後の引数**です（`Vec.insert index item values`、`Vec.index_of_range item index count values`）。F# の `List` や `Array` と同じ形なので、`|>` と `>>` でつなげられ、前の引数が同じ `Vec` を借りて計算することもできます（`Vec.insert (Vec.length (ref values)) item values`）。
-`Vec.length`、`Vec.capacity`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`binary_search`、`for_each`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
+`Vec<T>` は、動的な要素追加が可能な所有権付きの可変長バッファ型であり、常に非 Copy 型として扱われます。インスタンスの生成には `Vec.empty()`、事前確保を行う `Vec.with_cap count`、配列・列・リストからの `Vec.of_array`・`Vec.of_seq`・`Vec.of_list` を使用します。
+`Vec` モジュールは、.NET の `List<T>` のメンバー（コンストラクター、`Capacity`、`Count`、インデクサーを含む）に、同じ名前（snake_case）の関数で対応します。`AsReadOnly` だけは、共有借用 `ref values` が代わりです。引数は .NET の順に並べ、**`Vec` は最後の引数**です（`Vec.insert index item values`、`Vec.index_of_range item index count values`）。F# の `List` や `Array` と同じ形なので、`|>` と `>>` でつなげられ、前の引数が同じ `Vec` を借りて計算することもできます（`Vec.insert (Vec.len (ref values)) item values`）。
+`Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`binary_search`、`for_each`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
 `push`・`add`・`insert`・`remove_at`・`reverse`・`sort` などの更新操作は所有する Vec インスタンスを消費して更新後の新しい Vec インスタンスを返却します。`remove` と `remove_all` は結果との組 `(Vec, bool)`・`(Vec, i64)`、`pop` はタプル `(残りのVec, Maybe<末尾要素>)` を返します。
 `Vec.get`、`clone`、および要素を値で受け取るコールバックの関数（`find_index`、`exists`、`sort_with`、`remove_all`、`get_range` など）は要素型に対して `Copy` 制約を要求します。関数名の末尾に `r` を付けた形（`find_indexr`、`existsr`、`sort_withr`、`remove_allr`、`containsr` など）は要素や探す値を借用するので、`Copy` でない要素にも使えます。`_from` と `_range` を付けた範囲指定の関数は、値で受ける形だけです。
 `push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放し、
@@ -574,14 +574,14 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 `at` は要素への共有借用参照を返し、範囲外アクセスの場合は安全にトラップします（`get` は範囲外に対して `None` を返します）。
 インデックス添字アクセスおよび `for` ループによる走査にも対応しており、非 Copy な要素は借用参照として安全に取り扱われます（要素への排他参照は関数 `Vec.at_mut` で得ます。添字の形の排他借用 `ref mut values[i]` はありません）。
 `Vec.extend_slice items (ref mut values)` は、スライス `items: ref [T]` の要素を `Vec` の末尾へその場で複製します（`Copy<T>` が必要です。容量は `add_range` と同じ規則で増え、複製に clone の要らない要素（数値と、それだけからなるレコード・タプルなど）は容量の確保の後の `llvm.memcpy` 1 回です）。`add_range` と `insert_range` もスライスから直接複製し、一時配列を確保しません。容量が足りていれば、これらはヒープを 1 回も確保しません。
-`Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.length (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
+`Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.len (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
 `Vec.as_slice (ref values)` は初期化済みの要素 `[0, length)` を共有スライス `ref [T]` として、`Vec.as_mut_slice (ref mut values)` は排他スライス `ref mut [T..]` として、複製なしで貸します（`Array`・`Simd`・`Net` のスライスを受け取る関数へそのまま渡せます。`as_mut_slice` は長さも容量も変えません）。`Vec.at_mut index (ref mut values)` は 1 要素への排他参照 `ref mut T` を返し、範囲外の添字は `at` と同じくトラップします（`deref` で書き換えるほか、入れ子の `Vec` を `Vec.push_mut x (Vec.at_mut i (ref mut rows))` のようにその場で伸ばせます）。
-C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容量調整する操作も提供されます。`Vec.pop_mut (ref mut values)` は末尾要素の所有権を `Maybe<T>` として取り出し（空なら `None`、容量維持）、`Vec.clear_mut (ref mut values)` は全要素を解放して長さを `0` にし（平たい要素型では要素ループなしの長さに `0` を格納する 1 命令へ下降、容量維持）、`Vec.truncate_mut length (ref mut values)` は長さを `length` 以下へ縮めて余剰要素を解放します（負数はトラップ、平たい要素型はループなし）。`Vec.reserve_mut additional (ref mut values)` および `Vec.ensure_capacity_mut capacity (ref mut values)` はそれぞれ `reserve`・`ensure_capacity` と同一の容量拡張規則・`AllocationSize` トラップ条件でバッファ容量をインプレースに確保します。`Vec.pop_mut` が返す `Maybe<T>` は取り出した要素が保持していた借用（contents loan）のみを引き継ぎ、`Vec` 自体への排他借用は呼び出し終了時に解除されます。
+C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容量調整する操作も提供されます。`Vec.pop_mut (ref mut values)` は末尾要素の所有権を `Maybe<T>` として取り出し（空なら `None`、容量維持）、`Vec.clear_mut (ref mut values)` は全要素を解放して長さを `0` にし（平たい要素型では要素ループなしの長さに `0` を格納する 1 命令へ下降、容量維持）、`Vec.truncate_mut length (ref mut values)` は長さを `length` 以下へ縮めて余剰要素を解放します（負数はトラップ、平たい要素型はループなし）。`Vec.reserve_mut additional (ref mut values)` および `Vec.grow_mut capacity (ref mut values)` はそれぞれ `reserve`・`ensure_capacity` と同一の容量拡張規則・`AllocationSize` トラップ条件でバッファ容量をインプレースに確保します。`Vec.pop_mut` が返す `Maybe<T>` は取り出した要素が保持していた借用（contents loan）のみを引き継ぎ、`Vec` 自体への排他借用は呼び出し終了時に解除されます。
 これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身の要素を追記するときは `Vec.extend_from_within` を使います（`Vec.clone` で作った複製のスライスも渡せます）。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` のオーナーに残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。`extend_from_within` は同じ `Vec` の要素を複製するだけなので、`Vec` のオーナーが持つ借用の集合は変わりません。
 
 .NET が例外を投げる場面（範囲外の添字、負の個数、`Vec` の外に出る範囲、長さより小さい `set_capacity`、足りない書き込み先の配列など）は安全にトラップします。.NET が `-1` を返す検索（`index_of`、`find_index` など）と、二分探索の補数（`-1 - 位置`）は同じ値を返します。`find` と `find_last` は、見つからないと `None` を返します。
 内部バッファの容量は .NET の `List<T>` と同じ規則（空なら 4、以降は 2 倍、足りなければ必要な個数）で増え、`set_capacity`・`ensure_capacity`・`trim_excess` の値も一致します。要素数、容量、および合計バイト数の整数オーバーフロー、ならびに負の容量指定は安全にトラップします。
-`sort`・`sort_range`・`sort_with` などの並べ替えは安定です（.NET の `Sort` は不安定です）。`Ord` の順に並べる `sort` と `sort_range` は、NaN を他のどの数より前に置きます（.NET の `double.CompareTo` と同じです）。比較関数を渡す形のうち、`sort_with`・`sort_range_with` は `Array.sort_in_place_with` で並べるので、要素が `f32`・`f64` のときは NaN を通常の数値の後ろに置き、`sort_withr`・`sort_range_withr` は NaN を特別に扱わず、渡された関数のとおりに並べます。`sort`・`sort_range`・`sort_withr`・`sort_range_withr` はその場で行い、追加の領域を使いません。`contains`・`index_of`・`remove` は `Eq`（`==`）で比べるので、浮動小数点数の NaN は見つかりません（.NET の `Equals` は NaN を NaN と等しいとみなします）。
+`sort`・`sort_range`・`sort_with` などの並べ替えは安定です（.NET の `Sort` は不安定です）。`Ord` の順に並べる `sort` と `sort_range` は、NaN を他のどの数より前に置きます（.NET の `double.CompareTo` と同じです）。比較関数を渡す形のうち、`sort_with`・`sort_range_with` は `Array.sort_with_mut` で並べるので、要素が `f32`・`f64` のときは NaN を通常の数値の後ろに置き、`sort_withr`・`sort_range_withr` は NaN を特別に扱わず、渡された関数のとおりに並べます。`sort`・`sort_range`・`sort_withr`・`sort_range_withr` はその場で行い、追加の領域を使いません。`contains`・`index_of`・`remove` は `Eq`（`==`）で比べるので、浮動小数点数の NaN は見つかりません（.NET の `Equals` は NaN を NaN と等しいとみなします）。
 デストラクタによる破棄や `clone` による複製は実際に初期化済みの要素数（length）のみを対象として実行され、未初期化の余剰容量メモリを読み取ることはありません。`clone` は容量を長さにそろえます（`new List<T>(list)` と同じです）。
 `Vec.of_array` および `Vec.to_array` は所有権を持つ内部バッファをそのまま引き渡すため、要素データの無駄なディープコピーは発生しません（ただし、Copy 配列の引数渡しやスタック配置配列のヒープ昇格処理は、言語の通常の所有権規則に従って安全に行われます）。.NET の `ToArray` は複製しますが、`Vec.to_array` は `Vec` を消費します。空の配列が渡された場合は不要なヒープバッファが即座に解放され、空の Vec インスタンスとして正規化されます。
 なお、クロージャの内部へキャプチャされた Vec は、クロージャが複製される際に独立した内部スナップショットが安全に作成されます（容量もそのまま複製され、複製した関数は元と同じに振る舞います。容量を長さにそろえるのは明示的な `Vec.clone` だけです）。利用者向けの詳細と例は言語リファレンスの [Vec](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/vec.md) にあります。
@@ -1219,7 +1219,7 @@ to_string (HashSet.to_array (ref set))    // ['a', 'd', 'c']
 def main :: unit -> i32 = \() ->
     let! made = HashMap.randomized ()
     let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.writeln (to_string (HashMap.length (ref filled)))
+    do! IO.writeln (to_string (HashMap.len (ref filled)))
     0
 ```
 
@@ -1234,7 +1234,7 @@ seed は反復順序に影響せず、seed 付きのmapの順序は同じ操作�
 def main :: unit -> i32 = \() ->
     let! made = HashMap.randomized ()
     let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.writeln (to_string (HashMap.length (ref filled)))
+    do! IO.writeln (to_string (HashMap.len (ref filled)))
     0
 ```
 
@@ -1279,8 +1279,8 @@ na.value + nb.value
 | API | 型 | 計算量 | 無効・予約中ハンドル |
 |---|---|---|---|
 | `Arena.empty()` | `Arena<'a>` | $O(1)$、確保なし | – |
-| `Arena.with_capacity count` | `own i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
-| `Arena.length arena` | `ref Arena<'a> -> i64` | $O(1)$ | – |
+| `Arena.with_cap count` | `own i64 -> Arena<'a>` | $O(1)$ | –（負の容量はトラップ） |
+| `Arena.len arena` | `ref Arena<'a> -> i64` | $O(1)$ | – |
 | `Arena.contains handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> bool` | $O(1)$ | `false` |
 | `Arena.get handle arena` | `own Arena.Handle<'a> -> ref Arena<'a> -> Maybe<ref 'a>` | $O(1)$ | `None` |
 | `Arena.get_mut handle arena` | `own Arena.Handle<'a> -> ref mut Arena<'a> -> Maybe<ref mut 'a>` | $O(1)$ | `None` |
@@ -1323,15 +1323,15 @@ std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで
 | API | 型 | 計算量 | 備考 |
 |---|---|---|---|
 | `BumpArena.empty()` | `BumpArena` | $O(1)$ | 初回確保までデータチャンク未確保 |
-| `BumpArena.with_capacity cap` | `own i64 -> BumpArena` | $O(1)$ | 初期チャンクを事前確保（負値はトラップ） |
+| `BumpArena.with_cap cap` | `own i64 -> BumpArena` | $O(1)$ | 初期チャンクを事前確保（負値はトラップ） |
 | `BumpArena.alloc_bytes count arena` | `{r} :: own i64 -> ref {r} BumpArena -> ref {r} [ubyte]` | 償却 $O(1)$ | 0 初期化バイトスライス（負値はトラップ、0 は空スライス） |
 | `BumpArena.copy_slice source arena` | `{r} :: Copy<'a> => ref ['a] -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | フラット要素型限定。結果寿命は `arena` のみに依存 |
 | `BumpArena.init_slice count init arena` | `{r} :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | フラット要素型限定（負値はトラップ、0 は `init` 未呼出） |
 | `BumpArena.fill_slice count value arena` | `{r} :: Copy<'a> => own i64 -> own 'a -> ref {r} BumpArena -> ref {r} ['a]` | $O(n)$ | フラット要素型限定（負値はトラップ） |
 | `BumpArena.alloc value arena` | `{r} :: Copy<'a> => own 'a -> ref {r} BumpArena -> ref {r} 'a` | 償却 $O(1)$ | フラット単一要素を配置 |
 | `BumpArena.reset arena` | `ref mut BumpArena -> unit` | $O(1)$ | 確保済みチャンクを保持しカーソルを先頭へリセット |
-| `BumpArena.allocated_bytes arena` | `ref BumpArena -> i64` | $O(1)$ | 生成または直前 `reset` 以降の確保バイト総計 |
-| `BumpArena.capacity arena` | `ref BumpArena -> i64` | $O(1)$ | 保持中チャンクの使用可能容量総計（バイト） |
+| `BumpArena.used arena` | `ref BumpArena -> i64` | $O(1)$ | 生成または直前 `reset` 以降の確保バイト総計 |
+| `BumpArena.cap arena` | `ref BumpArena -> i64` | $O(1)$ | 保持中チャンクの使用可能容量総計（バイト） |
 
 内部プリミティブ `BumpArena.__*` は std の `BumpArena` モジュール専用であり、ユーザーコードからの直接参照は `E1022` です。`Drop` は連結された全チャンクと状態ヘッダを解放します。
 
@@ -1406,7 +1406,7 @@ std の型でも、`Arena.Handle<'a>` のように型引数をフィールドで
 | `Channel.try_send ch item` | `ref Channel<'a> -> 'a -> Result<unit, Channel.SendError<'a>>` | 待たない。入れられなければ `Error (Full item)`、閉じていれば `Error (Closed item)` |
 | `Channel.try_recv ch` | `ref Channel<'a> -> Channel.Received<'a>` | 待たない。`Item v`・`Empty`（開いていて空）・`Disconnected`（閉じて空） |
 | `Channel.close ch` | `ref Channel<'a> -> unit` | 閉じる。待っている受信側は `None`、送信側はトラップで起きる。2 回目は `Tsuzuri runtime: close of closed Channel` を書いてトラップ |
-| `Channel.length ch`・`Channel.capacity ch` | `ref Channel<'a> -> i64` | 入っている要素の数・容量 |
+| `Channel.len ch`・`Channel.cap ch` | `ref Channel<'a> -> i64` | 入っている要素の数・容量 |
 | `Channel.share ch` | `ref Channel<'a> -> Channel<'a>` | 同じチャンネルのハンドルをもう 1 つ作る |
 
 - `union SendError<'a> = Full of 'a | Closed of 'a`、`union Received<'a> = Item of 'a | Empty | Disconnected`（1 つのモジュールの中で case の名前は一意なので、`try_recv` の「閉じて空」は `Disconnected`）。
@@ -1590,7 +1590,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 リストの添字は先行する chunk の数に比例するので、`List` の関数はリストを添字で回さず、`for` で走査するか、いったん配列へコピーして処理します。F# のリストと違ってリストどうしは末尾を共有しないため、`append` や `skip` は要素を複製します。
 なお、`Array.copy` および `List.copy` は、借用したコレクションの全要素を明示的に複製して新しい独立所有コレクションを構築する関数です（要素型に対して `Copy` 制約を要求します）。
 要素型が何も所有せず借用も持たない `Copy` 型（整数・浮動小数点数・`bool`・文字、それらだけからなるレコード・タプル・固定長配列など）のとき、共有スライスの値の `deref`（`Array.copy`・`Array.sub`・`Array.take`・`Array.skip`・`Array.tail`・`Array.split_at` などの本体）・`Array.append`・`Array.concat`・`Vec.clone` は、要素ごとの loop ではなく `llvm.memcpy` でコピーします（PR12）。最適化の水準（`-O0` を含む）に依らずこの経路を通り、WebAssembly では `memory.copy` になります。配列・関数などを含む要素型は、従来どおり要素を 1 つずつ複製します。結果、トラップ、計算量 $O(n)$ はどちらの経路でも同じです。
-排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.copy_within`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_in_place`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
+排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.copy_within`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_mut`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
 `Array.copy_within source_index target_index count slice`（`Copy<'a> => i64 -> i64 -> i64 -> ref mut ['a..] -> unit`、C13）は、同じ排他スライスの中で `source_index` からの `count` 要素を `target_index` からの位置へコピーします。2 つの範囲は重なってもよく、結果は元の範囲を先にすべて読んでから書き込んだもの（C の `memmove`、Rust の `copy_within`、.NET の 1 つの配列での `Array.Copy`）と同じです。添字の順は `Array.blit` と同じで、`count >= 0`、両方の添字が 0 以上、`source_index <= length - count`、`target_index <= length - count` のどれかが偽なら、要素を書き換える前に範囲外（`index out of bounds`）でトラップします。`Array.blit` と `Array.fill` の範囲の違反は、従来どおり `assert` のトラップ（`assertion failed`）です。書き込みながらコピー元を繰り返す LZ77 の一致の展開（重なりを前から 1 要素ずつコピーした結果）は `memmove` と意味が異なるので、`copy_within` には含めません。
 要素型が何も所有せず借用も持たない `Copy` 型（整数・浮動小数点数・`bool`・文字、それらだけからなるレコード・タプル・固定長配列など）のとき、`Array.blit`・`Array.copy_within`・`Array.fill` は範囲を 1 回検査したあと、要素ごとの呼び出しや境界検査なしに、それぞれ `llvm.memcpy`・`llvm.memmove`・`llvm.memset`（1 バイトの要素と、ビットがすべて 0 の数値。浮動小数点数はビットで判定するので `-0.0` は含みません）で書き込み、ほかの値の `fill` は格納のループで書き込みます。最適化の水準（`-O0` を含む）に依らずこの経路を通り、WebAssembly では bulk-memory の命令（`memory.copy`・`memory.fill`）になります。配列・関数・借用などを含む要素型は、従来どおり要素を 1 つずつ複製して書き込み、置き換えた要素を drop します（`copy_within` は、コピー元を書き換える前に読む向きで進みます）。結果と計算量 $O(n)$ はどちらの経路でも同じです。
 キャッシュのプリフェッチのヒントとして、コンパイラ組み込みの `Array.prefetch_read index values`（`i64 -> ref [T] -> unit`）と `Array.prefetch_write index slice`（`i64 -> ref mut [T..] -> unit`）が提供されます（F17）。添字の要素を含むキャッシュラインを読み取り用・書き込み用にプリフェッチするよう CPU に伝えるだけで、観測できる効果を持たず、計算量は $O(1)$ です。範囲外の添字（負の値、長さ以上、空の配列）はトラップせず何もしません（範囲内のときだけ要素のアドレスを作ります）。
@@ -1639,7 +1639,7 @@ Bytes.store_u16_le 4 513i16u (ref mut header)          // 01 02
 let magic = Bytes.load_u32_be 0 (ref header)           // 0x89504E47
 let width = Bytes.load_u16_le 4 header                 // 513
 let signed = (Bytes.load_u16_be 0 header) as i16       // 0x8950 は -30384
-let mut out: Vec<ubyte> = Vec.with_capacity 6
+let mut out: Vec<ubyte> = Vec.with_cap 6
 Bytes.push_u32_be 0x89504E47i32u (ref mut out)         // 89 50 4E 47（長さ 4）
 Bytes.push_u16_le 513i16u (ref mut out)                // 01 02（長さ 6）
 let line: [ubyte] = [71, 69, 84, 32, 47, 13, 10, 72, 111, 115, 116, 13, 10]   // "GET /\r\nHost\r\n"
@@ -1675,7 +1675,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 - 読み取りと書き込みの効果は `trap` だけで、確保も複製もしません。`@no_alloc`・`@no_copy`・`@terminates` の関数と、読み取りは `pure def` からも呼べます（`pure def` は排他参照を受け取れません）。範囲内と証明できない呼び出しは、`@no_trap` の関数では `E1031` です。
 - 範囲内と証明できる読み取り・書き込みの呼び出しは、検査を生成せず、その場で 1 回の読み書きをします（PR15。[配列の添字](#配列連結リストとレコード)と同じ解析）。証明できるのは、位置の取りうる値が `0` 以上で、長さの下限（`assert (bytes.length >= 8)` などの条件やリテラルの長さ）から `W` を引いた値以下に収まるときと、位置が `pos` か `pos + c` で、`pos >= 0 && pos <= bytes.length - k`（`c + W <= k`）が成り立つ `if` の then ブランチ・`while` の本体・`assert` の後の文で `pos` がまだ変わっていないとき（`pos = pos + c` の後は余裕が `c` 減ります。条件の中で `pos` を代入する条件は何も証明しません）です。証明した呼び出しは `@no_trap` の関数からも呼べます。
 - 生成コードは、検査の後の 1 回の非整列のロード・ストア（LLVM の `load`・`store` の `i16`・`i32`・`i64`、`align 1`）です。対応するすべてのターゲット（x86-64・AArch64・wasm32・wasm64）はリトルエンディアンなので、`_le` はそのまま、`_be` は `@llvm.bswap` を 1 回挟みます。`-O3` では呼び出し元へインライン展開され、AArch64 では `ldr`・`str`（`_be` は `rev` が加わります）、x86-64 では `mov`（`_be` は `bswap` が加わります）、WebAssembly では `align=1` の `i32.load`・`i64.load` などになります（WebAssembly にはバイト順を入れ替える命令がないので、`_be` は数個のシフトと論理演算に展開されます）。結果は最適化の水準と native・WebAssembly のどれでも同じです。
-- 追記（`push_*`）は値、最後に `ref mut Vec<ubyte>` の順で、`W` バイトをそのバイト順で `Vec` の末尾へ追加し、長さを `W` だけ増加させます（`let mut` の `Vec` はそのまま渡しても排他借用になります）。値の式は同じ `Vec` を読めますが、パイプは `Vec` を先に借りるので `E1014` です。容量が十分な（`length + W <= capacity`）ときは比較 1 回・非整列のストア 1 回・長さのストア 1 回だけで、不足するときだけ `Vec.extend_slice` と同じ規則（2 倍、空なら 4、それでも不足なら必要な長さ）で容量を拡張してから書きます。長さの合計が `i64` を超える場合はどの容量にも収まらず、容量の拡張が確保の大きさの検査でトラップします。効果は `alloc` だけで（論理のトラップを持たないので `@no_trap`・`@no_copy`・`@terminates` の関数から呼べます）、`@no_alloc` の関数からの呼び出しは `E1031` です。`Vec.with_capacity` で最終の大きさを確保しておけば、事前のゼロ埋めなしに確保 0 回で書き込めます。`-O3` では呼び出し元へインライン展開され、AArch64・x86-64 のループでは、`ref mut` の引数の `Vec` への追記が容量との比較と分岐・語のストア・長さのストアになり（データのアドレスと容量はレジスターに残ります。`_be` は `rev`・`bswap` が加わります）、局所の `Vec` では長さもレジスターに残り、長さのストアも除去されます。wasm32 では `Vec` の欄を反復ごとに再読み込みします。
+- 追記（`push_*`）は値、最後に `ref mut Vec<ubyte>` の順で、`W` バイトをそのバイト順で `Vec` の末尾へ追加し、長さを `W` だけ増加させます（`let mut` の `Vec` はそのまま渡しても排他借用になります）。値の式は同じ `Vec` を読めますが、パイプは `Vec` を先に借りるので `E1014` です。容量が十分な（`length + W <= capacity`）ときは比較 1 回・非整列のストア 1 回・長さのストア 1 回だけで、不足するときだけ `Vec.extend_slice` と同じ規則（2 倍、空なら 4、それでも不足なら必要な長さ）で容量を拡張してから書きます。長さの合計が `i64` を超える場合はどの容量にも収まらず、容量の拡張が確保の大きさの検査でトラップします。効果は `alloc` だけで（論理のトラップを持たないので `@no_trap`・`@no_copy`・`@terminates` の関数から呼べます）、`@no_alloc` の関数からの呼び出しは `E1031` です。`Vec.with_cap` で最終の大きさを確保しておけば、事前のゼロ埋めなしに確保 0 回で書き込めます。`-O3` では呼び出し元へインライン展開され、AArch64・x86-64 のループでは、`ref mut` の引数の `Vec` への追記が容量との比較と分岐・語のストア・長さのストアになり（データのアドレスと容量はレジスターに残ります。`_be` は `rev`・`bswap` が加わります）、局所の `Vec` では長さもレジスターに残り、長さのストアも除去されます。wasm32 では `Vec` の欄を反復ごとに再読み込みします。
 - 検索（`find*`・`rfind*`）は、探すバイト（`find_from` では先頭に開始位置）または探す部分列 `needle`、最後に検索されるバイト列 `ref [ubyte]`（配列全体・スライス・固定長配列）の順です（`Bytes.find_sub needle bytes`）。結果は最初（`rfind*` は最後）に一致した位置（バイト列の先頭からのバイト数）の `Some`、一致がなければ `None` で、`Array.index_of`・`Utf8String.find` と同じ形です。`find_byte2`・`find_byte3` は 2・3 種類のどれかのバイトが最初に現れる位置です。空の `needle` は `find_sub` では `Some 0`、`rfind_sub` では `Some length` で、バイト列より長い `needle` は `None` です。`find_from start` は位置 `start` 以降だけを検索し、負の `start` は 0 と同じ、`start >= length` は `None` です（Java の `indexOf(ch, fromIndex)` と同じ規則で、トラップしません）。`Vec<ubyte>` は `Vec.as_slice` で渡します。
 - 検索はバイト列の外を読まず、境界の検査・トラップ・確保・複製のどれも持たない純粋な関数です。`pure def` と `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` の関数から呼べます。結果はターゲット（x86-64・AArch64・wasm32・wasm64、simd128 の有無）と最適化の水準によらず同じです。
 - 検索の生成コードは、native と `--wasm-feature simd128` の WebAssembly では 16 バイトのベクトル（`load <16 x i8>`、`align 1`）の走査で、64 バイト以上が残る間は 4 ブロックの比較の論理和を 1 回の `@llvm.vector.reduce.or` で調べ、一致を含むブロックだけビットマスク（`bitcast <16 x i1> to i16`）と `@llvm.cttz`（後方は `@llvm.ctlz`）で位置を求めます。残りは 16 バイトずつ、最後のブロックは直前のブロックと重ねて読み、走査済みの位置をマスクで除きます。16 バイトに満たないバイト列は 1 バイトずつ読みます。simd128 を持たない WebAssembly では、LLVM がベクトルを 1 バイトずつに分解する代わりに、8 バイトの語ごとに一致したバイトを SWAR の厳密なマスク（バイトの間の桁上がりのない形）で求めます。`find` の AArch64 の `-O3` の主ループは 64 バイトあたり `ldp` 2 回・`cmeq` 4 回・`orr` 3 回・`umaxv` 1 回と分岐で、境界の検査を含みません。

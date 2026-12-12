@@ -116,7 +116,7 @@ section("the level changes only the inline attribute of the closure functions of
 });
 
 section("-O1 and above keep one definition of equal generated functions, and every level prints the same (PB15)", () => {
-  // Two pairs of lambdas with one body each (one pair captures), and `Array.length` over two records of one layout.
+  // Two pairs of lambdas with one body each (one pair captures), and `Array.len` over two records of one layout.
   const library = [
     "record Meters { value: i64 }",
     "record Seconds { value: i64 }",
@@ -131,7 +131,7 @@ section("-O1 and above keep one definition of equal generated functions, and eve
     "    let two = apply (\\y -> y + 1) one",
     "    let three = apply (\\x -> x * 3 + offset) two",
     "    let four = apply (\\y -> y * 3 + offset) three",
-    "    Array.length meters * 1000 + Array.length seconds * 100 + four",
+    "    Array.len meters * 1000 + Array.len seconds * 100 + four",
     "",
   ].join("\n");
   // The library is the WebAssembly module, which imports nothing; the program prints `run 5`.

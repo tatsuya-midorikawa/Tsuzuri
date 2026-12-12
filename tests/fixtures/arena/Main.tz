@@ -24,8 +24,8 @@ fn arena_cycle =
 
 export def arena_ring :: own i64 -> i64
 fn arena_ring count =
-    let mut graph: Arena<Node> = Arena.with_capacity count
-    let mut handles: Vec<Arena.Handle<Node>> = Vec.with_capacity count
+    let mut graph: Arena<Node> = Arena.with_cap count
+    let mut handles: Vec<Arena.Handle<Node>> = Vec.with_cap count
     let mut index = 0
     while index < count do
         let handle = Arena.insert (Node { value: index, edges: Vec.empty() }) (ref mut graph)
@@ -98,7 +98,7 @@ fn arena_churn count =
         index = index + 1
     let mut live = 0
     for (_handle, value) in Arena.iter (ref arena) do live = live + deref value
-    live * 3 + removed * 5 + stale * 7 + Arena.length (ref arena) * 11
+    live * 3 + removed * 5 + stale * 7 + Arena.len (ref arena) * 11
 
 export def arena_order :: i64
 fn arena_order =
@@ -153,7 +153,7 @@ fn arena_foreign =
     match Arena.get ha (ref b) with
     | Maybe.Some _value -> total = total + 1000
     | Maybe.None -> total = total + 100
-    assert (Arena.length (ref a) == 1)
+    assert (Arena.len (ref a) == 1)
     total
 
 export def arena_capture :: i64
@@ -213,7 +213,7 @@ fn arena_task =
 
 def fill_sum :: own i64 -> own i64 -> i64
 fn fill_sum offset count =
-    let mut arena: Arena<i64> = Arena.with_capacity count
+    let mut arena: Arena<i64> = Arena.with_cap count
     let mut index = 0
     while index < count do
         let _handle = Arena.insert (offset * count + index) (ref mut arena)
@@ -299,12 +299,12 @@ fn arena_update_stale =
     let handle = Arena.insert 42 (ref mut arena)
     let _removed = Arena.remove handle (ref mut arena)
     Arena.update handle (\value -> value + 1) (ref mut arena)
-    Arena.length (ref arena)
+    Arena.len (ref arena)
 
 export def arena_negative_capacity :: i64
 fn arena_negative_capacity =
-    let arena: Arena<i64> = Arena.with_capacity (-1)
-    Arena.length (ref arena)
+    let arena: Arena<i64> = Arena.with_cap (-1)
+    Arena.len (ref arena)
 
 export def arena_at_reserved :: i64
 fn arena_at_reserved =

@@ -5,12 +5,12 @@ A generic type needs as many type arguments as its declaration has type paramete
 
 ## Bad
 ```tsuzuri
-def size :: Map<string> -> i64 = \scores -> Map.length scores
+def size :: Map<string> -> i64 = \scores -> Map.len scores
 ```
 
 ## Good
 ```tsuzuri
-def size :: Map<string, i64> -> i64 = \scores -> Map.length scores
+def size :: Map<string, i64> -> i64 = \scores -> Map.len scores
 ```
 Write the type arguments separated by commas inside `<...>`.
 

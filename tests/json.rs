@@ -483,7 +483,7 @@ fn streaming_reader_and_writer_type_check() {
 #[test]
 fn byte_reader_type_checks_and_stays_opaque() {
     accepts(
-        "def count :: ref [ubyte] -> i64\nfn count input =\n    let mut total = 0\n    match Json.slice_reader input with\n    | Ok start ->\n        let mut reader = start\n        let mut text = Vec.with_capacity 16\n        let mut going = true\n        while going do\n            match Json.next_token input (ref mut reader) with\n            | Ok (Json.KeyToken key) -> if Json.token_equals (ref u8\"id\") input (ref key) then total = total + 1 else ignore (Json.skip_value input (ref mut reader))\n            | Ok (Json.TextToken token) -> ignore (Json.unescape_into input (ref token) (ref mut text))\n            | Ok Json.EndOfInput -> going = false\n            | Ok _ -> ()\n            | Error _ -> going = false\n        total + Vec.length (ref text)\n    | Error _ -> -1\n",
+        "def count :: ref [ubyte] -> i64\nfn count input =\n    let mut total = 0\n    match Json.slice_reader input with\n    | Ok start ->\n        let mut reader = start\n        let mut text = Vec.with_cap 16\n        let mut going = true\n        while going do\n            match Json.next_token input (ref mut reader) with\n            | Ok (Json.KeyToken key) -> if Json.token_equals (ref u8\"id\") input (ref key) then total = total + 1 else ignore (Json.skip_value input (ref mut reader))\n            | Ok (Json.TextToken token) -> ignore (Json.unescape_into input (ref token) (ref mut text))\n            | Ok Json.EndOfInput -> going = false\n            | Ok _ -> ()\n            | Error _ -> going = false\n        total + Vec.len (ref text)\n    | Error _ -> -1\n",
     );
     for source in [
         "let reader = Json.SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }\n0",
@@ -677,7 +677,7 @@ test "unescape_into resolves every escape into a buffer with room without alloca
     let text = u8"[\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\" \\/\\b\\f\\n\\r\\t\\\\\", \"plain\"]"
     let input = Utf8String.as_bytes (ref text)
     let mut reader = Result.get (Json.slice_reader input)
-    let mut buffer = Vec.with_capacity 64
+    let mut buffer = Vec.with_cap 64
     ignore (Json.next_token input (ref mut reader))
     let first = Json.next_token input (ref mut reader)
     let second = Json.next_token input (ref mut reader)
@@ -699,14 +699,14 @@ test "a lone surrogate cannot become UTF-8 and leaves the buffer as it was" =
     let mut buffer = Vec.empty()
     ignore (Json.next_token input (ref mut reader))
     let mut offsets = Vec.empty()
-    while Vec.length (ref offsets) < 3 do
+    while Vec.len (ref offsets) < 3 do
         match Json.next_token input (ref mut reader) with
         | Ok (Json.TextToken token) ->
             match Json.unescape_into input (ref token) (ref mut buffer) with
             | Error error -> offsets = Vec.push_owned (code (ref error)) offsets
             | Ok _ -> offsets = Vec.push_owned 0 offsets
         | _ -> offsets = Vec.push_owned (-1) offsets
-    Test.is_true (Vec.to_array offsets == [LONE_4, LONE_15, LONE_25] && Vec.length (ref buffer) == 0)
+    Test.is_true (Vec.to_array offsets == [LONE_4, LONE_15, LONE_25] && Vec.len (ref buffer) == 0)
 
 test "token_equals and unescape_into refuse a token that is not a string of the input" =
     let text = u8"[12, \"a\\u0062\"]"
@@ -719,7 +719,7 @@ test "token_equals and unescape_into refuse a token that is not a string of the 
     let refused = match Json.unescape_into input (ref number) (ref mut buffer) with
         | Error error -> code (ref error) == SYNTAX_1
         | Ok _ -> false
-    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_err (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && !(Json.token_equals u8"a" input (ref reversed)) && Result.is_err (ref (Json.unescape_into input (ref reversed) (ref mut buffer))) && Vec.length (ref buffer) == 0)
+    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_err (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && !(Json.token_equals u8"a" input (ref reversed)) && Result.is_err (ref (Json.unescape_into input (ref reversed) (ref mut buffer))) && Vec.len (ref buffer) == 0)
 
 test "token_equals holds only for a string token of the input that spells the text" =
     let text = u8"[12, \"a\\u0062\", \"plain\"]"
@@ -1026,10 +1026,10 @@ record Ints {
 test "Signals encode_into and decode_bytes allocate nothing" =
     let s1 = Signals { delay: Some 42, count: -9223372036854775808, active: true }
     let s2 = Signals { delay: None, count: 0, active: false }
-    let mut buf: Vec<ubyte> = Vec.with_capacity 128
+    let mut buf: Vec<ubyte> = Vec.with_cap 128
     let start_enc = Alloc.snapshot ()
     let r1 = Json.encode_into (ref s1) (ref mut buf)
-    let len1 = Vec.length (ref buf)
+    let len1 = Vec.len (ref buf)
     let r2 = Json.encode_into (ref s2) (ref mut buf)
     let used_enc = Alloc.since start_enc
     let ok_enc = Result.is_ok (ref r1) && Result.is_ok (ref r2) && used_enc.allocs == 0 && used_enc.reallocs == 0 && used_enc.frees == 0
@@ -1063,12 +1063,12 @@ test "union, tuple, and anonymous union encode_into and decode_bytes allocate no
     let tup: (i64 * bool * i32u) = (-99, false, 4294967295i32u)
     let anon1: (i64 | bool) = 123456
     let anon2: (i64 | bool) = false
-    let mut b1: Vec<ubyte> = Vec.with_capacity 64
-    let mut b2: Vec<ubyte> = Vec.with_capacity 64
-    let mut b3: Vec<ubyte> = Vec.with_capacity 64
-    let mut bt: Vec<ubyte> = Vec.with_capacity 64
-    let mut ba1: Vec<ubyte> = Vec.with_capacity 64
-    let mut ba2: Vec<ubyte> = Vec.with_capacity 64
+    let mut b1: Vec<ubyte> = Vec.with_cap 64
+    let mut b2: Vec<ubyte> = Vec.with_cap 64
+    let mut b3: Vec<ubyte> = Vec.with_cap 64
+    let mut bt: Vec<ubyte> = Vec.with_cap 64
+    let mut ba1: Vec<ubyte> = Vec.with_cap 64
+    let mut ba2: Vec<ubyte> = Vec.with_cap 64
     let start = Alloc.snapshot ()
     let ok_e = Result.is_ok (ref (Json.encode_into (ref e1) (ref mut b1)))
         && Result.is_ok (ref (Json.encode_into (ref e2) (ref mut b2)))
@@ -1097,8 +1097,8 @@ test "all 10 integer types encode and decode boundary values without allocating"
         f: 255i8u, g: 65535i16u, h: 4294967295i32u, i: 18446744073709551615i64u,
         j: 340282366920938463463374607431768211455i128u
     }
-    let mut b_lo: Vec<ubyte> = Vec.with_capacity 256
-    let mut b_hi: Vec<ubyte> = Vec.with_capacity 256
+    let mut b_lo: Vec<ubyte> = Vec.with_cap 256
+    let mut b_hi: Vec<ubyte> = Vec.with_cap 256
     let neg_zero = u8"-0"
     let start = Alloc.snapshot ()
     let ok1 = Result.is_ok (ref (Json.encode_into (ref lo) (ref mut b_lo)))
@@ -1116,10 +1116,10 @@ test "all 10 integer types encode and decode boundary values without allocating"
     Test.is_true (ok1 && ok2 && d_lo == Ok lo && d_hi == Ok hi && nz_u64 == Ok 0i64u && nz_u128 == Ok 0i128u && nz_i64 == Ok 0 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && eq_lo && eq_hi)
 
 test "encode_into rolls back output length and bytes on NonFinite error" =
-    let mut buf: Vec<ubyte> = Vec.with_capacity 128
+    let mut buf: Vec<ubyte> = Vec.with_cap 128
     let prefix = u8"PREFIX:"
     Vec.extend_slice (Utf8String.as_bytes (ref prefix)) (ref mut buf)
-    let cap_before = Vec.capacity (ref buf)
+    let cap_before = Vec.cap (ref buf)
     let nan = 0.0 / 0.0
     let inf = 1.0 / 0.0
     let ninf = -1.0 / 0.0
@@ -1133,7 +1133,7 @@ test "encode_into rolls back output length and bytes on NonFinite error" =
     m = Map.insert "ok" 1.5 m
     m = Map.insert "bad" nan m
     let r4 = Json.encode_into (ref m) (ref mut buf)
-    let ok4 = r4 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix) && Vec.capacity (ref buf) == cap_before
+    let ok4 = r4 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix) && Vec.cap (ref buf) == cap_before
     Test.is_true (ok1 && ok2 && ok3 && ok4)
 "#;
     runs_everywhere(source, 5);

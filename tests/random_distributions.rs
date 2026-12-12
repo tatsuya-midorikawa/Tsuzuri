@@ -130,7 +130,7 @@ test "spawned children are the children of numpy" =
         (three (Random.pcg64_from_seed (ref children[0])))[0], (three (Random.pcg64_from_seed (ref children[1])))[0],
         (three (Random.pcg64_from_seed (ref children[2])))[0], (three (Random.pcg64_from_seed (ref later[0])))[0],
         (three (Random.pcg64_from_seed (ref later[1])))[0], (three (Random.pcg64_from_seed (ref again)))[0]]
-    assert (Array.length (Array.distinct firsts) == 6)
+    assert (Array.len (Array.distinct firsts) == 6)
     let (nobody, _) = Random.seed_sequence_spawn 0 (Random.seed_sequence [1i64u])
     assert (nobody.length == 0)
 

@@ -643,7 +643,7 @@ fn holes_that_are_places_stay_borrows() {
 #[test]
 fn holes_that_are_not_places_are_temporaries() {
     for holes in [
-        "{id n}{Array.length xs}{String.len s}",
+        "{id n}{Array.len xs}{String.len s}",
         "{n + 1}{-n}{n == 1}{!b}{n as i32}",
         "{1}{\"abc\"}{'c'}{true}{1.5}{()}{[1, 2, 3]}",
         "{if b then 1 else 2}",

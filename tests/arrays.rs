@@ -411,7 +411,7 @@ fn make_i64_input n =
 
 def make_table :: own i64 -> Vec<(string * i64)>
 fn make_table n =
-    let mut tbl: Vec<(string * i64)> = Vec.with_capacity n
+    let mut tbl: Vec<(string * i64)> = Vec.with_cap n
     for i in 0i64 ..< n do
         let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
         tbl = Vec.push_owned ($"key_{k}_{i}", i) tbl
@@ -683,11 +683,11 @@ fn sort_nested_arrays n =
 
 def sort_owned_vec_strings :: own i64 -> bool
 fn sort_owned_vec_strings n =
-    let mut words: Vec<string> = Vec.with_capacity n
+    let mut words: Vec<string> = Vec.with_cap n
     for i in 0i64 ..< n do
         words = Vec.push_owned ($"k_{(n - i) % 7}_id_{1000 + i}") words
     words = Vec.sort_withr (\l r -> String.compare l r) words
-    let mut ok = Vec.length (ref words) == n
+    let mut ok = Vec.len (ref words) == n
     for i in 1i64 ..< n do
         if String.compare (Vec.at (i - 1) (ref words)) (Vec.at i (ref words)) > 0 then ok = false
     ok

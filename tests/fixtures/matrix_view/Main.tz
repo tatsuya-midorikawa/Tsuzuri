@@ -8,7 +8,7 @@ fn flag value = if value then 1 else 0
 // of the copy `to_matrix` makes (which must read the same elements).
 private def digest { r } :: MatrixView<i64> { r } -> i64
 fn digest view =
-    let copy = MatrixView.to_matrix view
+    let copy = MatrixView.own view
     let mut total = 7
     total = mix total (MatrixView.rows view)
     total = mix total (MatrixView.cols view)
@@ -24,7 +24,7 @@ fn digest view =
 export def layouts :: own i64 -> own i64 -> i64
 fn layouts rows cols =
     let m = Matrix.init rows cols (\i j -> i * 100 + j)
-    let whole = MatrixView.of_matrix (ref m)
+    let whole = MatrixView.of (ref m)
     let flipped = MatrixView.transpose whole
     let inner = MatrixView.sub 1 1 (rows - 1) (cols - 1) whole
     let twisted = MatrixView.transpose inner
@@ -46,7 +46,7 @@ fn layouts rows cols =
 export def degenerate :: own i64 -> own i64 -> i64
 fn degenerate rows cols =
     let m = Matrix.init rows cols (\i j -> i * 100 + j + 1)
-    let whole = MatrixView.of_matrix (ref m)
+    let whole = MatrixView.of (ref m)
     mix (digest whole) (digest (MatrixView.transpose whole))
 
 export def array_view :: own i64 -> own i64 -> i64
@@ -64,7 +64,7 @@ fn strided_layout offset rows cols row_stride col_stride =
 export def access :: own i64 -> own i64 -> i64
 fn access rows cols =
     let m = Matrix.init rows cols (\i j -> i * 100 + j)
-    let view = MatrixView.transpose (MatrixView.of_matrix (ref m))
+    let view = MatrixView.transpose (MatrixView.of (ref m))
     let mut total = 3
     for i in (-1) ..= (MatrixView.rows view) do
         for j in (-1) ..= (MatrixView.cols view) do
@@ -130,7 +130,7 @@ fn product_check64 rows inner cols seed span =
     let right = Matrix.transpose (ref b)
     let expected = oracle_product rows inner cols (Matrix.as_array (ref left)) (Matrix.as_array (ref right))
     let plain = Matrix.mul (ref left) (ref right)
-    let windowed = MatrixView.mul (MatrixView.transpose (MatrixView.of_matrix (ref a))) (MatrixView.transpose (MatrixView.of_matrix (ref b)))
+    let windowed = MatrixView.mul (MatrixView.transpose (MatrixView.of (ref a))) (MatrixView.transpose (MatrixView.of (ref b)))
     differences (ref expected) (Matrix.as_array (ref windowed)) + differences (Matrix.as_array (ref plain)) (Matrix.as_array (ref windowed))
 
 private def product_check32 :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
@@ -141,7 +141,7 @@ fn product_check32 rows inner cols seed span =
     let right = Matrix.transpose (ref b)
     let expected = oracle_product rows inner cols (Matrix.as_array (ref left)) (Matrix.as_array (ref right))
     let plain = Matrix.mul (ref left) (ref right)
-    let windowed = MatrixView.mul (MatrixView.transpose (MatrixView.of_matrix (ref a))) (MatrixView.transpose (MatrixView.of_matrix (ref b)))
+    let windowed = MatrixView.mul (MatrixView.transpose (MatrixView.of (ref a))) (MatrixView.transpose (MatrixView.of (ref b)))
     differences (ref expected) (Matrix.as_array (ref windowed)) + differences (Matrix.as_array (ref plain)) (Matrix.as_array (ref windowed))
 
 private def product_sweep :: own (i64 -> i64 -> i64 -> i64 -> i64 -> i64) -> own i64 -> own i64 -> i64
@@ -170,7 +170,7 @@ export def view_product_entry64 :: own i64 -> own i64 -> own i64 -> own i64 -> o
 fn view_product_entry64 rows inner cols seed index =
     let a = Matrix.init inner rows (\k i -> special64 ((i * 37 + k * 11 + seed) % 10))
     let b = Matrix.init cols inner (\j k -> special64 ((k * 13 + j * 29 + seed + 3) % 10))
-    let product = MatrixView.mul (MatrixView.transpose (MatrixView.of_matrix (ref a))) (MatrixView.transpose (MatrixView.of_matrix (ref b)))
+    let product = MatrixView.mul (MatrixView.transpose (MatrixView.of (ref a))) (MatrixView.transpose (MatrixView.of (ref b)))
     let flat = Matrix.as_array (ref product)
     flat[index]
 
@@ -179,7 +179,7 @@ export def view_int_product :: own i64 -> own i64 -> i64
 fn view_int_product n seed =
     let a = Matrix.init (n + 1) n (\k i -> (i * 31 + k * 17 + seed) * 6364136223846793005)
     let b = Matrix.init (n + 2) (n + 1) (\j k -> (k * 31 + j * 17 + seed + 1) * 6364136223846793005)
-    let product = MatrixView.mul (MatrixView.transpose (MatrixView.of_matrix (ref a))) (MatrixView.transpose (MatrixView.of_matrix (ref b)))
+    let product = MatrixView.mul (MatrixView.transpose (MatrixView.of (ref a))) (MatrixView.transpose (MatrixView.of (ref b)))
     Matrix.fold (\total x -> total * 31 + x) 0 (ref product)
 
 // Every writable-window operation once; needs rows >= 2 and cols >= 2. The buffer is read after the last use of the window.
@@ -199,9 +199,9 @@ fn mut_script rows cols =
     let mut flipped = MatrixView.transpose_mut window
     MatrixView.write (cols - 1) (rows - 1) 55 (ref mut flipped)
     let mut block = MatrixView.sub_mut 1 1 (cols - 1) (rows - 1) (ref mut flipped)
-    MatrixView.copy_from (MatrixView.sub 1 1 (cols - 1) (rows - 1) (MatrixView.transpose (MatrixView.of_matrix (ref source)))) (ref mut block)
+    MatrixView.copy_from (MatrixView.sub 1 1 (cols - 1) (rows - 1) (MatrixView.transpose (MatrixView.of (ref source)))) (ref mut block)
     let mut head = MatrixView.sub_mut 0 0 1 rows (ref mut flipped)
-    MatrixView.map_in_place (\x -> x * 3 + 1) (ref mut head)
+    MatrixView.map_mut (\x -> x * 3 + 1) (ref mut head)
     let mut total = mix 0 seen
     let mut index = 0
     while index < rows * cols do
@@ -231,7 +231,7 @@ fn owned_matrix n =
     let m = Matrix.init n (n + 1) (\i j -> i * 10 + j)
     let mut data = Matrix.to_array m
     let mut window = MatrixView.of_array_mut n (n + 1) (ref mut data)
-    MatrixView.map_in_place (\x -> x + 1000) (ref mut window)
+    MatrixView.map_mut (\x -> x + 1000) (ref mut window)
     let back = Matrix.of_array n (n + 1) data
     Matrix.fold mix 0 (ref back)
 
@@ -239,7 +239,7 @@ fn owned_matrix n =
 export def owned_elements :: own i64 -> i64
 fn owned_elements n =
     let words = Matrix.init n (n + 1) (\i j -> $"{i}:{j}")
-    let view = MatrixView.transpose (MatrixView.of_matrix (ref words))
+    let view = MatrixView.transpose (MatrixView.of (ref words))
     let part = MatrixView.sub 1 0 (MatrixView.rows view - 1) (MatrixView.cols view) view
     let mut total = 0
     for i in 0i64 ..= (MatrixView.rows part - 1) do
@@ -256,13 +256,13 @@ fn huge_empty =
     let tall = MatrixView.strided 0 4611686018427387904 0 0 0 (ref data)
     let none = MatrixView.strided 0 0 0 0 0 (ref data)
     let folded = MatrixView.fold mix 7 tall
-    let copy = MatrixView.to_matrix tall
+    let copy = MatrixView.own tall
     let mapped = MatrixView.map (\x -> x + 1) tall
     let product = MatrixView.mul tall none
     let mut buffer: [i64] = []
     let mut window = MatrixView.of_array_mut 4611686018427387904 0 (ref mut buffer)
     MatrixView.fill 9 (ref mut window)
-    MatrixView.map_in_place (\x -> x * 2) (ref mut window)
+    MatrixView.map_mut (\x -> x * 2) (ref mut window)
     MatrixView.copy_from tall (ref mut window)
     let mut total = mix 0 folded
     total = mix total (Matrix.rows (ref copy))
@@ -283,27 +283,27 @@ fn of_array_trap =
 export def sub_trap :: own i64 -> own i64 -> own i64 -> own i64 -> i64
 fn sub_trap row col rows cols =
     let m = Matrix.init 4 5 (\i j -> i + j)
-    MatrixView.rows (MatrixView.sub row col rows cols (MatrixView.of_matrix (ref m)))
+    MatrixView.rows (MatrixView.sub row col rows cols (MatrixView.of (ref m)))
 
 export def row_trap :: own i64 -> i64
 fn row_trap index =
     let m = Matrix.init 4 5 (\i j -> i + j)
-    MatrixView.rows (MatrixView.row index (MatrixView.of_matrix (ref m)))
+    MatrixView.rows (MatrixView.row index (MatrixView.of (ref m)))
 
 export def col_trap :: own i64 -> i64
 fn col_trap index =
     let m = Matrix.init 4 5 (\i j -> i + j)
-    MatrixView.rows (MatrixView.col index (MatrixView.of_matrix (ref m)))
+    MatrixView.rows (MatrixView.col index (MatrixView.of (ref m)))
 
 export def at_trap :: own i64 -> own i64 -> i64
 fn at_trap row col =
     let m = Matrix.init 4 5 (\i j -> i + j)
-    deref (MatrixView.at row col (MatrixView.transpose (MatrixView.of_matrix (ref m))))
+    deref (MatrixView.at row col (MatrixView.transpose (MatrixView.of (ref m))))
 
 export def mul_trap :: i64
 fn mul_trap =
     let m = Matrix.init 2 3 (\i j -> i + j)
-    let view = MatrixView.of_matrix (ref m)
+    let view = MatrixView.of (ref m)
     Matrix.rows (ref (MatrixView.mul view view))
 
 // The left window has 10^16 elements that are not one run of the buffer: copying it first would fail to allocate.
@@ -366,7 +366,7 @@ fn mut_copy_trap =
     let mut data = [1, 2, 3, 4, 5, 6]
     let source = Matrix.init 3 2 (\i j -> i + j)
     let mut window = MatrixView.of_array_mut 2 3 (ref mut data)
-    MatrixView.copy_from (MatrixView.of_matrix (ref source)) (ref mut window)
+    MatrixView.copy_from (MatrixView.of (ref source)) (ref mut window)
     1
 
 // A37: chained MatrixView slice on a temporary MatrixView.

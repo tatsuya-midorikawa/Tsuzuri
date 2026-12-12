@@ -858,7 +858,7 @@ export def run :: i64 =
     let mut ms: Maybe<string> = Some ("a" + "b")
     apply_some (ref mut ms) (\s -> deref s = s + "!")
     let mut mv: Maybe<Vec<i64>> = Some (Vec.empty())
-    if let Some v = ref mut mv when Vec.length (ref v) == 0 then
+    if let Some v = ref mut mv when Vec.len (ref v) == 0 then
         Vec.push_mut 42 v
     let mut db = Open [1, 2, 3]
     if let Open xs = ref mut db then

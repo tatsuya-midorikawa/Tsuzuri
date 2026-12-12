@@ -25,12 +25,12 @@ fn scope_programs() -> Vec<(String, Option<(&'static str, &'static str)>)> {
     let borrows = Some(("E1013", "parallel_callback_borrows_environment"));
     let captures_rc = Some(("E1005", "capture_rc_in_function_value"));
     let mut programs: Vec<(String, Option<(&str, &str)>)> = [
-        ("let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.length (ref seen)", None),
+        ("let counter = Atomic.create 0i64\nlet seen = Routine.scope (ref counter) 4 (\\shared index -> Atomic.fetch_add shared index)\nArray.len (ref seen)", None),
         ("let table = [1i64, 2i64, 3i64]\nlet sums = Routine.scope (ref table) 3 (\\shared index -> Array.sum shared + index)\nArray.sum (ref sums)", None),
         ("let text = \"shared\"\nlet lengths = Routine.scope (ref text) 2 (\\shared index -> shared.length + index)\nArray.sum (ref lengths)", None),
         ("let shared = Arc.new (Atomic.create 0i64)\nlet seen = Routine.scope (ref shared) 2 (\\arc index -> Atomic.fetch_add (Arc.get arc) index)\nArray.sum (ref seen)", None),
-        ("let lock = Mutex.create 0i64\nlet seen = Routine.scope (ref lock) 4 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + index; deref value }))\nArray.length (ref seen)", None),
-        ("let seen = Routine.scope (ref 5i64) 0 (\\shared index -> deref shared + index)\nArray.length (ref seen)", None),
+        ("let lock = Mutex.create 0i64\nlet seen = Routine.scope (ref lock) 4 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + index; deref value }))\nArray.len (ref seen)", None),
+        ("let seen = Routine.scope (ref 5i64) 0 (\\shared index -> deref shared + index)\nArray.len (ref seen)", None),
         ("let outer = Routine.scope (ref 1i64) 2 (\\shared index -> Array.sum (ref (Routine.scope shared 2 (\\inner position -> deref inner + position + index))))\nArray.sum (ref outer)", None),
         ("let counted = Rc.new 1\nlet seen = Routine.scope (ref counted) 2 (\\_shared index -> index)\n0", sync),
         ("let pending = Owned.function (\\() -> 1)\nlet seen = Routine.scope (ref pending) 2 (\\_shared index -> index)\n0", sync),

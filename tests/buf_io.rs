@@ -85,7 +85,7 @@ fn parse_pair =
     let mut w = BufIo.writer_cap 8 out
     let _ = BufIo.write_bytes (Vec.as_slice (ref line)) (ref mut w)
     let final_vec = Result.get (BufIo.into_winner w)
-    Vec.length (ref final_vec)
+    Vec.len (ref final_vec)
 "#,
     )
     .unwrap();
@@ -112,7 +112,7 @@ fn copy_line inp outp =
     let _ = BufIo.read_line 256 (ref mut line) (ref mut r)
     let _ = BufIo.write_bytes (Vec.as_slice (ref line)) (ref mut w)
     let _ = BufIo.flush (ref mut w)
-    Vec.length (ref line)
+    Vec.len (ref line)
 export def entry_val :: i64
 fn entry_val =
     copy_line (File.stdin ()) (File.stdout ())
@@ -373,7 +373,7 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
     match BufIo.read_until 10ubyte 0 (ref mut z_out) (ref mut r_zero) with
     | Result.Error err -> if !(is_limit_exceeded (ref err)) then ok = false
     | Result.Ok _ -> ok = false
-    if Vec.length (ref z_out) != 0 then ok = false
+    if Vec.len (ref z_out) != 0 then ok = false
     if Result.get (BufIo.read_byte (ref mut r_zero)) != Maybe.Some 65ubyte then ok = false
     if Result.get (BufIo.read_until 10ubyte 0 (ref mut z_out) (ref mut r_zero)) != 0 then ok = false
     match BufIo.read_until 10ubyte (-1) (ref mut z_out) (ref mut r_zero) with
@@ -423,7 +423,7 @@ test "fill_more compaction and reader buffer state consistency across transient 
 test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recovery, and 0 steady-state allocs" =
     let mut ok = true
     let sink1 = PartialFaultySink {
-        written: Vec.with_capacity 512,
+        written: Vec.with_cap 512,
         max_step: 1024,
         calls: 0,
         flushes: 0,
@@ -444,7 +444,7 @@ test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recov
     if used.allocs != 0 || used.bytes != 0 then ok = false
     let done1 = Result.get (BufIo.into_winner w1)
     if done1.calls != 1 || done1.flushes != 2 then ok = false
-    if Vec.length (ref done1.written) != 300 then ok = false
+    if Vec.len (ref done1.written) != 300 then ok = false
 
     // Partial writes (max_step = 4) + error after partial flush preserves exact suffix [4..9].
     let sink2 = PartialFaultySink {

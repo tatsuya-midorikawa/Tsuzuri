@@ -53,7 +53,7 @@ const FSHARP_FUNCTIONS: [&str; 117] = [
     "iteri",
     "iteri2",
     "last",
-    "length",
+    "len",
     "map",
     "map2",
     "map3",
@@ -90,6 +90,8 @@ const FSHARP_FUNCTIONS: [&str; 117] = [
     "remove_many_at",
     "replicate",
     "rev",
+    "rsort",
+    "rsort_by",
     "scan",
     "scan_back",
     "singleton",
@@ -97,8 +99,6 @@ const FSHARP_FUNCTIONS: [&str; 117] = [
     "skip_while",
     "sort",
     "sort_by",
-    "sort_by_descending",
-    "sort_descending",
     "sort_with",
     "split_at",
     "split_into",
@@ -424,16 +424,16 @@ fn callbacks_take_values_and_the_r_forms_borrow() {
 
 #[test]
 fn list_literals_are_borrowed_like_array_literals() {
-    // `Array.length [1, 2]` has always borrowed its temporary; a list literal does the same.
+    // `Array.len [1, 2]` has always borrowed its temporary; a list literal does the same.
     for source in [
-        "List.length [|1, 2, 3|]",
-        "List.length [|\"a\", \"b\"|]",
+        "List.len [|1, 2, 3|]",
+        "List.len [|\"a\", \"b\"|]",
         "List.map (\\x -> x + 1) [|1, 2|]",
         "List.rev [|1, 2|]",
         "List.fold (\\total x -> total + x) 0 [|1, 2|]",
         "List.zip [|1, 2|] [|3, 4|]",
-        "[|1, 2|] |> List.length",
-        "List.length (List.cons 1 [|2|])",
+        "[|1, 2|] |> List.len",
+        "List.len (List.cons 1 [|2|])",
     ] {
         accepts(source);
     }

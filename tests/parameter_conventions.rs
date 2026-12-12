@@ -1908,7 +1908,7 @@ fn annotated_reference_callbacks_over_number_literals() {
     for body in [
         "let ys = [1, 2, 3] |> Array.map (\\(x: ref i64) -> { let view: ref i64 = x; deref view * 2 }); ys[2]",
         "let xs = [1, 2, 3]; xs |> Array.fold (\\acc (x: ref i64) -> acc + deref x) 0",
-        "let ys = [|1, 2, 3|] |> List.map (\\(x: ref i64) -> deref x * 2); List.length ys",
+        "let ys = [|1, 2, 3|] |> List.map (\\(x: ref i64) -> deref x * 2); List.len ys",
         "let ys = Array.map (\\(x: ref i64) -> deref x * 2) [1, 2, 3]; ys[2]",
         "let xs = [1, 2, 3]; let first = xs[0] + 10; (xs |> Array.fold (\\acc (x: ref i64) -> acc + deref x) 0) + first",
         "let xs = [1, 2, 3]; let g = \\() -> xs.length; (xs |> Array.fold (\\acc (x: ref i64) -> acc + deref x) 0) + g ()",

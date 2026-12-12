@@ -84,10 +84,10 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
     for source in [
         // Moving one or multiple non-Copy fields before overwriting all of them in `with`.
         "record State { stack: Vec<i64>, label: string, offset: i64 }\n\
-         let state = State { stack: Vec.with_capacity 4, label: \"init\", offset: 10 }\n\
+         let state = State { stack: Vec.with_cap 4, label: \"init\", offset: 10 }\n\
          let stack = Vec.push 42 state.stack\n\
          let next = { state with stack, offset = state.offset + 1 }\n\
-         Vec.length (ref next.stack) + next.label.length + next.offset",
+         Vec.len (ref next.stack) + next.label.length + next.offset",
         // Multiple moved fields overwritten, mixed with an unmoved owned field that gets dropped.
         "record Bundle { a: Vec<i64>, b: string, c: string, d: i64 }\n\
          let bundle = Bundle { a: Vec.empty(), b: \"one\", c: \"two\", d: 7 }\n\
@@ -103,7 +103,7 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
          let next = { outer with inner = Inner { left: taken + \"!\", right: \"c\" }, count = outer.count + 1 }\n\
          next.inner.left.length + next.count",
         // Generic record: moving an overwritten field does not infer Copy<'a>.
-        "record Pair<'a, 'b> { first: 'a, second: 'b }\ndef replace_first :: Pair<'a, 'b> -> 'a -> ('a * Pair<'a, 'b>)\nfn replace_first pair replacement = { let previous = pair.first; (previous, { pair with first = replacement }) }\nlet (old_vec, updated) = replace_first (Pair { first: Vec.of_array [1, 2], second: \"kept\" }) (Vec.of_array [3])\nVec.length (ref old_vec) + Vec.length (ref updated.first) + updated.second.length",
+        "record Pair<'a, 'b> { first: 'a, second: 'b }\ndef replace_first :: Pair<'a, 'b> -> 'a -> ('a * Pair<'a, 'b>)\nfn replace_first pair replacement = { let previous = pair.first; (previous, { pair with first = replacement }) }\nlet (old_vec, updated) = replace_first (Pair { first: Vec.of_array [1, 2], second: \"kept\" }) (Vec.of_array [3])\nVec.len (ref old_vec) + Vec.len (ref updated.first) + updated.second.length",
         // Exclusive borrow in a moved-out field releases its target once dead before record update.
         "record MutView {r} { stack: Vec<i64>, view: ref mut {r} i64 }\n\
          let mut x = 1\n\
@@ -113,7 +113,7 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
          deref taken = 10\n\
          let next = { state with view = ref mut y }\n\
          x = 20\n\
-         deref next.view + x + Vec.length (ref next.stack)",
+         deref next.view + x + Vec.len (ref next.stack)",
     ] {
         accepts(source);
     }
@@ -185,7 +185,7 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
 
     // B14: tuple destructuring assignment enforces A31 stored-borrow lifetimes, exclusivity, and non-Copy moves.
     accepts(
-        "let mut a = \"one\"\nlet mut b = Vec.of_array [1, 2]\n(a, _, b) = (\"two\", Vec.of_array [9], b)\na.length + Vec.length (ref b)",
+        "let mut a = \"one\"\nlet mut b = Vec.of_array [1, 2]\n(a, _, b) = (\"two\", Vec.of_array [9], b)\na.length + Vec.len (ref b)",
     );
     rejects(
         "let long = \"long\"\nlet mut out = ref long\n{ let short = \"short\" + \"!\"; (out, _) = (ref short, 1) }\nout.length",

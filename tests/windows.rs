@@ -285,7 +285,7 @@ fn cross_links_with_microsoft_sdk_when_requested() {
     // natively (TZ12).
     for source in [
         "export def answer :: i64\nfn answer =\n    let value = 42\n    Debug.print (&value)\n    let group: ErrGroup<string> = ErrGroup.create ()\n    ErrGroup.go group (Owned.function (\\() -> Result.Ok ()))\n    let values = Parallel.init 1 (\\_index -> value)\n    match ErrGroup.wait group with\n    | Result.Ok _ -> values[0]\n    | Result.Error _ -> 0",
-        "export def answer :: i64\nfn answer =\n    let lock = Mutex.create 40i64\n    let seen = Routine.scope (ref lock) 2 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + 1; index }))\n    Mutex.into_inner lock + Array.length (ref seen) - 2",
+        "export def answer :: i64\nfn answer =\n    let lock = Mutex.create 40i64\n    let seen = Routine.scope (ref lock) 2 (\\shared index -> Mutex.with_lock shared (\\value -> { deref value = deref value + 1; index }))\n    Mutex.into_inner lock + Array.len (ref seen) - 2",
         "export def answer :: i64\nfn answer =\n    match DataChannel.bounded 2 with\n    | (sender, receiver) ->\n        let _sent = DataChannel.send (ref sender) 42\n        match DataChannel.recv (ref receiver) with\n        | Maybe.Some item -> item\n        | Maybe.None -> 0",
     ] {
         cross_link(&sdk, source);

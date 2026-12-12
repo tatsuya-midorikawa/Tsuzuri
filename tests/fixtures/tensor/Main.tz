@@ -8,7 +8,7 @@ fn flag value = if value then 1 else 0
 // the fold of the copy `to_tensor` makes.
 private def digest :: ref Tensor.View<i64> -> i64
 fn digest view =
-    let copy = Tensor.to_tensor view
+    let copy = Tensor.own view
     let packed = Tensor.view (ref copy)
     let shape = Tensor.shape view
     let strides = Tensor.strides view
@@ -75,7 +75,7 @@ fn maps a b c =
     let v = Tensor.view (ref t)
     let rotated = Tensor.permute [2, 0, 1] (ref v)
     let doubled = Tensor.map (\x -> x * 2 + 1) (ref v)
-    let packed = Tensor.to_tensor (ref rotated)
+    let packed = Tensor.own (ref rotated)
     let tail = Tensor.narrow 2 1 (c - 1) (ref v)
     let slice = Tensor.map (\x -> x + 5) (ref tail)
     let doubled_view = Tensor.view (ref doubled)
@@ -120,9 +120,9 @@ fn empties =
     total = mix total (once (Tensor.reshape_view [1, 1, 1] (ref sv)))
     total = mix total (once (Tensor.reshape_view [0, 5] (ref fv)))
     let mapped = Tensor.map (\x -> x + 1) (ref nv)
-    total = mix total (Array.length (Tensor.as_array (ref mapped)))
+    total = mix total (Array.len (Tensor.as_array (ref mapped)))
     let moved = Tensor.reshape [0, 3, 3] (Tensor.of_array [3, 0] (new [i64](0, \_ -> 0)))
-    mix total (Array.length (Tensor.as_array (ref moved)))
+    mix total (Array.len (Tensor.as_array (ref moved)))
 
 // Tensors with n axes of extent 1; at most 16 axes are allowed.
 export def rank_limit :: own i64 -> i64
@@ -165,7 +165,7 @@ fn owners n =
     let window = Tensor.borrow [2, n] (ref raw)
     let total = mix sum (digest (ref window))
     let kept = Tensor.to_array t
-    mix total (Array.length (ref kept))
+    mix total (Array.len (ref kept))
 
 // Windows and owners over elements that own memory (strings) borrow them; nothing is copied or leaked.
 export def owned_tensor :: own i64 -> i64
@@ -209,7 +209,7 @@ fn huge_empty =
     let flipped = Tensor.permute [1, 0] (ref tv)
     let reshaped = Tensor.reshape_view [0, 4611686018427387904] (ref tv)
     let mapped = Tensor.map (\x -> x + 1) (ref tv)
-    let packed = Tensor.to_tensor (ref cv)
+    let packed = Tensor.own (ref cv)
     let mapped_view = Tensor.view (ref mapped)
     let packed_view = Tensor.view (ref packed)
     let mut total = 0
@@ -228,22 +228,22 @@ fn matrix_window_trap offset rows cols row_stride col_stride =
 export def init_trap :: own i64 -> own i64 -> i64
 fn init_trap a b =
     let t = Tensor.init [a, b] element
-    Array.length (Tensor.as_array (ref t))
+    Array.len (Tensor.as_array (ref t))
 
 export def overflow_trap :: own i64 -> i64
 fn overflow_trap tail =
     let t = Tensor.init [4294967296, 4294967296, tail] element
-    Array.length (Tensor.as_array (ref t))
+    Array.len (Tensor.as_array (ref t))
 
 export def of_array_trap :: i64
 fn of_array_trap =
     let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5]
-    Array.length (Tensor.as_array (ref t))
+    Array.len (Tensor.as_array (ref t))
 
 export def reshape_trap :: i64
 fn reshape_trap =
     let t = Tensor.reshape [5, 5] (Tensor.init [2, 3] element)
-    Array.length (Tensor.as_array (ref t))
+    Array.len (Tensor.as_array (ref t))
 
 export def borrow_trap :: i64
 fn borrow_trap =
@@ -340,7 +340,7 @@ export def nc02_views :: i64
 fn nc02_views =
     let data = [10, 20, 30, 40, 50, 60]
     let rev = Tensor.strided 5 [2, 3] [-3, -1] (ref data)
-    let rev_t = Tensor.to_tensor (ref rev)
+    let rev_t = Tensor.own (ref rev)
     let rev_tv = Tensor.view (ref rev_t)
     let fbuf = Tensor.as_fortran (ref rev_tv)
     let fstrides = Tensor.fortran_strides [2, 3]
@@ -378,13 +378,13 @@ fn nc02_mut =
         Tensor.fill 5 (ref mut r1)
         let mut f = Tensor.flip_mut 1 m
         Tensor.write [0, 0] 9 (ref mut f)
-        Tensor.map_in_place (\x -> x + 1) m) t0
+        Tensor.map_mut (\x -> x + 1) m) t0
     let mut data = [0, 0, 0, 0, 0, 0]
     let mut m = Tensor.borrow_mut [2, 3] (ref mut data)
     let src_v = Tensor.view (ref t1)
     Tensor.copy_from (ref src_v) (ref mut m)
     let mut evens = Tensor.step_mut 1 2 (ref mut m)
-    Tensor.map_in_place (\x -> x * 2) (ref mut evens)
+    Tensor.map_mut (\x -> x * 2) (ref mut evens)
     let frozen = Tensor.freeze (ref m)
     let mut total = Tensor.fold mix 0 (ref frozen)
     let flat = Tensor.as_slice_mut (ref mut m)

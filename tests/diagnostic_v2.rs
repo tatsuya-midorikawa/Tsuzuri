@@ -38,7 +38,7 @@ def g :: i64 -> Pointt = \n -> Point { x: n, y: n }
 
 def h :: Point -> i64 = \p -> p.z
 
-def k :: unit -> i64 = \_ -> Array.lenght [1, 2, 3]
+def k :: unit -> i64 = \_ -> Array.bserch (ref 1) [1, 2, 3]
 
 def m :: unit -> i64 = \_ -> length_off "abc"
 
@@ -255,7 +255,7 @@ def h :: string -> i64 = \s -> s "x"
 
 0
 "#;
-const STD2: &str = r#"def f :: i64 = Array.length 5
+const STD2: &str = r#"def f :: i64 = Array.len 5
 
 0
 "#;
@@ -916,19 +916,13 @@ fn std_parameter_note_points_into_std() {
     assert_eq!(diagnostic["code"], "E1003");
     let related = &diagnostic["related"][0];
     assert_eq!(related["role"], "expected_because");
-    assert_eq!(
-        related["message"],
-        "parameter 1 of 'length' is declared here"
-    );
+    assert_eq!(related["message"], "parameter 1 of 'len' is declared here");
     assert_eq!(
         related["path"].as_str().unwrap().replace('\\', "/"),
         "std/Array.tz"
     );
     let std = include_str!("../std/Array.tz");
-    let declared = std[..std.find("def length ::").unwrap()]
-        .matches('\n')
-        .count()
-        + 1;
+    let declared = std[..std.find("def len ::").unwrap()].matches('\n').count() + 1;
     assert_eq!(related["span"]["line"], declared);
 }
 

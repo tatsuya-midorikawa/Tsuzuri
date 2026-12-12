@@ -365,7 +365,7 @@ def permute { r } :: own [i64] -> ref View<'a> { r } -> View<'a> { r } = \axes v
 /// let t = Tensor.init [2, 3] (\i -> i)
 /// let v = Tensor.view t
 /// let column = Tensor.index_axis 1 2 v
-/// Tensor.to_array (Tensor.to_tensor column)
+/// Tensor.to_array (Tensor.own column)
 /// ```
 def index_axis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis position view ->
     let rank = view.shape.length
@@ -378,7 +378,7 @@ def index_axis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r
 /// let t = Tensor.init [2, 4] (\i -> i)
 /// let v = Tensor.view t
 /// let middle = Tensor.narrow 1 1 2 v
-/// Tensor.to_array (Tensor.to_tensor middle)
+/// Tensor.to_array (Tensor.own middle)
 /// ```
 def narrow { r } :: own i64 -> own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis start length view ->
     let rank = view.shape.length
@@ -456,9 +456,9 @@ private def rec gather :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own 
 /// ```tsuzuri run=[0,%203,%201,%204,%202,%205]
 /// let t = Tensor.init [2, 3] (\i -> i)
 /// let v = Tensor.view t
-/// Tensor.to_array (Tensor.to_tensor (Tensor.permute [1, 0] v))
+/// Tensor.to_array (Tensor.own (Tensor.permute [1, 0] v))
 /// ```
-def to_tensor :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
+def own :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
     let total = volume (ref view.shape)
     if total == 0 then Tensor { shape: Array.copy (ref view.shape), data: Array.init 0 (\_ -> view.data[0]) }
     elif is_contiguous view then Tensor { shape: Array.copy (ref view.shape), data: Array.sub view.offset total view.data }
@@ -483,7 +483,7 @@ def map :: Copy<'a> => own ('a -> 'b) -> ref View<'a> -> Tensor<'b> = \transform
         let start = view.offset
         Tensor { shape: Array.copy (ref view.shape), data: new ['b](total, \i -> transform view.data[start + i]) }
     else
-        let packed = to_tensor view
+        let packed = own view
         Tensor { shape: packed.shape, data: new ['b](total, \i -> transform packed.data[i]) }
 
 /// Views a rank 2 window as a matrix window without copying; traps unless the rank is 2 and both
@@ -503,7 +503,7 @@ def as_matrix_view { r } :: ref View<'a> { r } -> MatrixView<'a> { r } = \view -
 ///
 /// ```tsuzuri run=[1,%202]%203
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
-/// let window = MatrixView.transpose (MatrixView.of_matrix m)
+/// let window = MatrixView.transpose (MatrixView.of m)
 /// let v = Tensor.of_matrix_view window
 /// $"{Tensor.strides v} {deref (Tensor.at [0, 1] v)}"
 /// ```
@@ -519,7 +519,7 @@ def of_matrix_view { r } :: MatrixView<'a> { r } -> View<'a> { r } = \window ->
 /// ```tsuzuri run=[4,%203,%202,%201]
 /// let data = [1, 2, 3, 4]
 /// let rev = Tensor.strided 3 [4] [-1] (ref data)
-/// Tensor.to_array (Tensor.to_tensor (ref rev))
+/// Tensor.to_array (Tensor.own (ref rev))
 /// ```
 def strided { r } :: own i64 -> own [i64] -> own [i64] -> ref { r } ['a] -> View<'a> { r } = \offset shape strides data ->
     check_strided_bounds offset (ref shape) (ref strides) data.length
@@ -556,7 +556,7 @@ def is_f_contiguous :: ref View<'a> -> bool = \view ->
 /// let v = Tensor.view t
 /// Tensor.to_array (Tensor.as_contiguous (Tensor.permute [1, 0] v))
 /// ```
-def as_contiguous :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> to_tensor view
+def as_contiguous :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> own view
 
 // Writes the elements of a view in column-major (Fortran) order into `out`.
 private def rec gather_fortran :: Copy<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref mut ['a..] -> own i64 -> i64 = \data shape strides axis offset out position ->
@@ -603,7 +603,7 @@ def clone :: Copy<'a> => ref Tensor<'a> -> Tensor<'a> = \tensor -> Tensor { shap
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.clone_view (Tensor.view t))
 /// ```
-def clone_view :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> to_tensor view
+def clone_view :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view -> own view
 
 /// Converts every element of a window using `convert` into a new contiguous tensor.
 ///
@@ -796,10 +796,10 @@ private def rec map_in_place_axis :: Copy<'a> => own ('a -> 'a) -> ref mut ['a..
 /// ```tsuzuri run=[1,%204,%209,%2016]
 /// let mut data = [1, 2, 3, 4]
 /// let mut m = Tensor.borrow_mut [2, 2] (ref mut data)
-/// Tensor.map_in_place (\x -> x * x) (ref mut m)
+/// Tensor.map_mut (\x -> x * x) (ref mut m)
 /// $"{data}"
 /// ```
-def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
+def map_mut { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
     let total = volume (ref view.shape)
     if total > 0 then
         if view.shape.length == 0 then
@@ -991,7 +991,7 @@ def broadcast_shape :: ref [i64] -> ref [i64] -> Result<[i64], Error> = \left ri
 /// let t = Tensor.of_array [1, 2] [1, 2]
 /// let v = Tensor.view (ref t)
 /// match Tensor.broadcast_to [2, 2] (ref v) with
-/// | Result.Ok bv -> Tensor.to_array (Tensor.to_tensor (ref bv))
+/// | Result.Ok bv -> Tensor.to_array (Tensor.own (ref bv))
 /// | Result.Error _ -> []
 /// ```
 def broadcast_to :: own [i64] -> ref View<'a> -> Result<View<'a>, Error> = \target view ->
@@ -1023,7 +1023,7 @@ def broadcast_to :: own [i64] -> ref View<'a> -> Result<View<'a>, Error> = \targ
 /// let av = Tensor.view (ref a)
 /// let bv = Tensor.view (ref b)
 /// match Tensor.broadcast_pair (ref av) (ref bv) with
-/// | Result.Ok (ba, bb) -> $"{Tensor.shape (ref ba)} {Tensor.to_array (Tensor.to_tensor (ref ba))} {Tensor.to_array (Tensor.to_tensor (ref bb))}"
+/// | Result.Ok (ba, bb) -> $"{Tensor.shape (ref ba)} {Tensor.to_array (Tensor.own (ref ba))} {Tensor.to_array (Tensor.own (ref bb))}"
 /// | Result.Error _ -> "err"
 /// ```
 def broadcast_pair :: ref View<'a> -> ref View<'b> -> Result<(View<'a> * View<'b>), Error> = \left right ->
@@ -1342,7 +1342,7 @@ def diagonal :: Copy<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
 /// Tensor.to_array (Tensor.diag_flat 0 (Tensor.view t))
 /// ```
 def diag_flat :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
-    let flat = to_tensor view
+    let flat = own view
     let flat_1d = reshape [flat.data.length] flat
     diag k (ref (Tensor.view (ref flat_1d)))
 
@@ -1372,7 +1372,7 @@ def tri :: Numeric<'a> => own i64 -> own i64 -> own i64 -> Tensor<'a> = \rows co
 def tril :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
-    let packed = to_tensor view
+    let packed = own view
     let rows = packed.shape[rank - 2]
     let cols = packed.shape[rank - 1]
     let plane = rows * cols
@@ -1398,7 +1398,7 @@ def tril :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \
 def triu :: (Default<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
-    let packed = to_tensor view
+    let packed = own view
     let rows = packed.shape[rank - 2]
     let cols = packed.shape[rank - 1]
     let plane = rows * cols

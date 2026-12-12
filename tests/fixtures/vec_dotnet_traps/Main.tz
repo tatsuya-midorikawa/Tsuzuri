@@ -25,9 +25,9 @@ fn probed value order =
 
 // ---- Capacity ----
 
-test "set_capacity below the length" = sink (Vec.set_capacity 2 (numbers()))
-test "set_capacity negative" = sink (Vec.set_capacity (-1) (numbers()))
-test "ensure_capacity negative" = sink (Vec.ensure_capacity (-1) (numbers()))
+test "set_capacity below the length" = sink (Vec.set_cap 2 (numbers()))
+test "set_capacity negative" = sink (Vec.set_cap (-1) (numbers()))
+test "ensure_capacity negative" = sink (Vec.grow (-1) (numbers()))
 
 // ---- Adding ----
 
@@ -100,9 +100,9 @@ test "find_last_index_range with a negative count" = sink (Vec.find_last_index_r
 test "find_last_index_range with too large a count" = sink (Vec.find_last_index_range 1 3 (\_number -> true) (numbers()))
 test "find_last_index_range of an empty Vec with a count" = sink (Vec.find_last_index_range (-1) 1 (\_number -> true) (no_numbers()))
 
-test "binary_search_range below zero" = sink (Vec.binary_search_range (-1) 1 2 (\left right -> left - right) (numbers()))
-test "binary_search_range with a negative count" = sink (Vec.binary_search_range 0 (-1) 2 (\left right -> left - right) (numbers()))
-test "binary_search_range past the length" = sink (Vec.binary_search_range 2 2 2 (\left right -> left - right) (numbers()))
+test "binary_search_range below zero" = sink (Vec.bsearch_range (-1) 1 2 (\left right -> left - right) (numbers()))
+test "binary_search_range with a negative count" = sink (Vec.bsearch_range 0 (-1) 2 (\left right -> left - right) (numbers()))
+test "binary_search_range past the length" = sink (Vec.bsearch_range 2 2 2 (\left right -> left - right) (numbers()))
 
 // ---- Ranges and copies ----
 
@@ -161,7 +161,7 @@ test "exists stops at the first match in order" =
 
 test "true_for_all stops at the first rejection in order" =
     let values = Vec.of_array [1, 2, 3, 4]
-    sink (Vec.true_for_all (\number -> seen number (number < 3)) values)
+    sink (Vec.all (\number -> seen number (number < 3)) values)
     assert false
 
 test "find_last looks backward in order" =
@@ -181,7 +181,7 @@ test "find_last_index_range looks backward from the start in order" =
 
 test "for_each visits the elements in order" =
     let values = Vec.of_array [1, 2, 3]
-    Vec.for_each (\number -> sink (seen number true)) values
+    Vec.each (\number -> sink (seen number true)) values
     assert false
 
 test "convert_all converts the elements in order" =
@@ -196,7 +196,7 @@ test "find_all tests the elements in order" =
 
 test "binary_search_with probes the elements like .NET in order" =
     let values = Vec.of_array [10, 20, 30, 40, 50]
-    sink (Vec.binary_search_with 40 (\left right -> probed left (left - right)) values)
+    sink (Vec.bsearch_with 40 (\left right -> probed left (left - right)) values)
     assert false
 
 // END

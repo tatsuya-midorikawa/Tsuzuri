@@ -25,9 +25,9 @@ fn vec_pop_order count =
 export def vec_growth :: i64
 fn vec_growth =
     let values = Vec.push_owned 0i64 (Vec.empty())
-    let first = Vec.capacity (ref values)
+    let first = Vec.cap (ref values)
     let values = Vec.reserve 4 values
-    first * 100 + Vec.capacity (ref values)
+    first * 100 + Vec.cap (ref values)
 
 export def vec_set_swap :: i64
 fn vec_set_swap =
@@ -41,7 +41,7 @@ fn vec_set_swap =
 
 export def vec_strings :: own i64 -> i64
 fn vec_strings count =
-    let mut values: Vec<string> = Vec.with_capacity 0
+    let mut values: Vec<string> = Vec.with_cap 0
     for index in 0 ..= (count - 1) do values = Vec.push_owned ("owned" + "!") values
     let values = Vec.truncate 2 values
     let values = Vec.clear values
@@ -70,7 +70,7 @@ export def vec_empty_transfer :: i64
 fn vec_empty_transfer =
     let array = new [i64](0, \index -> index)
     let values = Vec.of_array array
-    let capacity = Vec.capacity (ref values)
+    let capacity = Vec.cap (ref values)
     let array = Vec.to_array values
     capacity + array.length
 
@@ -86,7 +86,7 @@ fn vec_bounds =
 
 export def vec_negative_capacity :: i64
 fn vec_negative_capacity =
-    let values: Vec<i64> = Vec.with_capacity (-1)
+    let values: Vec<i64> = Vec.with_cap (-1)
     values.length
 
 export def vec_negative_reserve :: i64
@@ -103,7 +103,7 @@ fn vec_overflow_reserve =
 
 export def vec_overflow_capacity :: i64
 fn vec_overflow_capacity =
-    let values: Vec<i64> = Vec.with_capacity 9223372036854775807
+    let values: Vec<i64> = Vec.with_cap 9223372036854775807
     values.length
 
 export def vec_negative_truncate :: i64

@@ -23,7 +23,7 @@ fn form_of which = if which == 0 then Unicode.Nfc elif which == 1 then Unicode.N
 private def chunk :: own i64 -> own i64 -> string
 fn chunk start step =
     let stop = if start + 69632 > 1114112 then 1114112 else start + 69632
-    let mut units: Vec<i16u> = Vec.with_capacity (2 * (stop - start))
+    let mut units: Vec<i16u> = Vec.with_cap (2 * (stop - start))
     let mut code = start
     while code < stop do
         if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)

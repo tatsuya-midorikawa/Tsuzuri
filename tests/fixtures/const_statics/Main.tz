@@ -80,7 +80,7 @@ export def squares_window :: own i64 -> i64
 fn squares_window count = sum_of (window_of count)
 
 export def squares_length :: i64
-fn squares_length = Squares.length + Array.length (ref Squares) + Array.length Squares
+fn squares_length = Squares.length + Array.len (ref Squares) + Array.len Squares
 
 export def primes_total :: i64
 fn primes_total =

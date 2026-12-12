@@ -99,8 +99,8 @@ test "unfold of many elements" =
     eq values[99999] 99999
 
 test "length is_empty" =
-    eq (Array.length [1, 2, 3]) 3
-    eq (Array.length no_ints) 0
+    eq (Array.len [1, 2, 3]) 3
+    eq (Array.len no_ints) 0
     Test.is_true (Array.is_empty no_ints)
     Test.is_true (!(Array.is_empty [1]))
 
@@ -391,9 +391,9 @@ test "contains containsr index_of equal binary_search compare_with" =
     Test.is_true (Array.equal [1, 2] [1, 2])
     Test.is_true (!(Array.equal [1, 2] [1, 3]))
     Test.is_true (!(Array.equal [1, 2] [1]))
-    some_eq (Array.binary_search (ref 2) [1, 2, 2, 5]) 1
-    none (Array.binary_search (ref 4) [1, 2, 2, 5])
-    none (Array.binary_search (ref 4) no_ints)
+    some_eq (Array.bsearch (ref 2) [1, 2, 2, 5]) 1
+    none (Array.bsearch (ref 4) [1, 2, 2, 5])
+    none (Array.bsearch (ref 4) no_ints)
     eq (Array.compare_with (\a b -> a - b) [1, 2, 3] [1, 2, 3]) 0
     eq (Array.compare_with (\a b -> a - b) [1, 2] [1, 2, 3]) (-1)
     eq (Array.compare_with (\a b -> a - b) [1, 2, 3] [1, 2]) 1
@@ -553,29 +553,29 @@ test "distinct except count_by group_by keep keys that hold a NaN apart" =
 test "the keyed functions handle a larger array" =
     let values = new [i64](20000, \i -> (i * 7919) % 10007)
     eq (Array.sort_by (\x -> x) values) (Array.sort values)
-    eq (Array.sort_by_descending (\x -> x) values) (Array.sort_descending values)
-    eq (Array.length (Array.distinct values)) 10007
-    eq (Array.length (Array.group_by (\x -> x % 1000) values)) 1000
-    eq (Array.length (Array.count_by (\x -> x % 1000) values)) 1000
+    eq (Array.rsort_by (\x -> x) values) (Array.rsort values)
+    eq (Array.len (Array.distinct values)) 10007
+    eq (Array.len (Array.group_by (\x -> x % 1000) values)) 1000
+    eq (Array.len (Array.count_by (\x -> x % 1000) values)) 1000
     let mut in_place = values
-    Array.sort_in_place_by (\x -> x) in_place
+    Array.sort_by_mut (\x -> x) in_place
     eq in_place (Array.sort values)
 
 // ---- Sorting ----
 
 test "sort sort_descending sort_by sort_by_descending sort_with" =
     eq (Array.sort [8, 4, 3, 1, 6, 1]) [1, 1, 3, 4, 6, 8]
-    eq (Array.sort_descending [8, 4, 3, 1, 6, 1]) [8, 6, 4, 3, 1, 1]
+    eq (Array.rsort [8, 4, 3, 1, 6, 1]) [8, 6, 4, 3, 1, 1]
     eq (Array.sort no_ints) no_ints
     eq (Array.sort [2.5, 1.5, 3.5]) [1.5, 2.5, 3.5]
-    eq (Array.sort_descending [2.5, 1.5, 3.5]) [3.5, 2.5, 1.5]
+    eq (Array.rsort [2.5, 1.5, 3.5]) [3.5, 2.5, 1.5]
     eq (Array.sort_by (\x -> x * x) [-3, 2, -1, 4]) [-1, 2, -3, 4]
-    eq (Array.sort_by_descending (\x -> x * x) [-3, 2, -1, 4]) [4, -3, 2, -1]
+    eq (Array.rsort_by (\x -> x * x) [-3, 2, -1, 4]) [4, -3, 2, -1]
     eq (Array.sort_with (\a b -> a - b) [3, 1, 2]) [1, 2, 3]
     eq (Array.sort_with (\a b -> b - a) [3, 1, 2]) [3, 2, 1]
     let pairs = [(0, 2), (1, 3), (2, 2), (3, 2)]
     eq (Array.sort_by (\p -> match p with | (_, size) -> size) pairs) [(0, 2), (2, 2), (3, 2), (1, 3)]
-    eq (Array.sort_by_descending (\p -> match p with | (_, size) -> size) pairs) [(1, 3), (0, 2), (2, 2), (3, 2)]
+    eq (Array.rsort_by (\p -> match p with | (_, size) -> size) pairs) [(1, 3), (0, 2), (2, 2), (3, 2)]
     eq (Array.sort_with (\a b -> match (a, b) with | ((_, x), (_, y)) -> x - y) pairs) [(0, 2), (2, 2), (3, 2), (1, 3)]
 
 // A comparer that owns a collection: the adapter of `sort_with` borrows the comparer, so a comparison copies the
@@ -596,7 +596,7 @@ test "sort_with works with a comparer that owns a table" =
     eq order.length 1500
     Test.is_true (ordered_by_table (ref order) (ref table))
     let mut in_place = new [i64](1500, \i -> i)
-    Array.sort_in_place_with (\a b -> table[a] - table[b]) in_place
+    Array.sort_with_mut (\a b -> table[a] - table[b]) in_place
     Test.is_true (ordered_by_table (ref in_place) (ref table))
 
 // `sort_by` computes its keys from a loop that calls the projection as it is, not through a copy of its environment.
@@ -605,7 +605,7 @@ test "sort_by and sort_by_descending work with a projection that owns a table" =
     let indices = new [i64](1500, \i -> i)
     let ascending = Array.sort_by (\x -> table[x]) indices
     Test.is_true (ordered_by_table (ref ascending) (ref table))
-    let descending = Array.sort_by_descending (\x -> table[x]) indices
+    let descending = Array.rsort_by (\x -> table[x]) indices
     eq descending.length 1500
     let reversed = Array.rev descending
     Test.is_true (ordered_by_table (ref reversed) (ref table))
@@ -617,20 +617,20 @@ test "sort_by sort_by_descending sort_in_place_by put NaN keys last like sort" =
     let sorted = Array.sort values
     eq (Array.sub 0 3 sorted) [0.5, 1.0, 2.0]
     Test.is_true (is_nan sorted[3] && is_nan sorted[4])
-    let sorted_descending = Array.sort_descending values
+    let sorted_descending = Array.rsort values
     eq (Array.sub 0 3 sorted_descending) [2.0, 1.0, 0.5]
     Test.is_true (is_nan sorted_descending[3] && is_nan sorted_descending[4])
     let ascending = Array.sort_by (\x -> x) values
     eq (Array.sub 0 3 ascending) [0.5, 1.0, 2.0]
     Test.is_true (is_nan ascending[3] && is_nan ascending[4])
-    let descending = Array.sort_by_descending (\x -> x) values
+    let descending = Array.rsort_by (\x -> x) values
     eq (Array.sub 0 3 descending) [2.0, 1.0, 0.5]
     Test.is_true (is_nan descending[3] && is_nan descending[4])
     let with_comparer = Array.sort_with (\a b -> if a < b then -1 else if a > b then 1 else 0) values
     eq (Array.sub 0 3 with_comparer) [0.5, 1.0, 2.0]
     Test.is_true (is_nan with_comparer[3] && is_nan with_comparer[4])
     let mut in_place = values
-    Array.sort_in_place_by (\x -> x) in_place
+    Array.sort_by_mut (\x -> x) in_place
     eq (Array.sub 0 3 in_place) [0.5, 1.0, 2.0]
     Test.is_true (is_nan in_place[3] && is_nan in_place[4])
     let tagged = [(0, nan), (1, 1.0), (2, nan), (3, 0.5)]
@@ -639,7 +639,7 @@ test "sort_by sort_by_descending sort_in_place_by put NaN keys last like sort" =
     eq (id_at (ref by_key) 1) 1
     eq (id_at (ref by_key) 2) 0
     eq (id_at (ref by_key) 3) 2
-    let by_key_descending = Array.sort_by_descending (\p -> match p with | (_, key) -> key) tagged
+    let by_key_descending = Array.rsort_by (\p -> match p with | (_, key) -> key) tagged
     eq (id_at (ref by_key_descending) 0) 1
     eq (id_at (ref by_key_descending) 1) 3
     eq (id_at (ref by_key_descending) 2) 0
@@ -651,7 +651,7 @@ test "sort_by sort_by_descending sort_in_place_by put NaN keys last like sort" =
     eq (id_at (ref by_pair) 0) (id_at (ref by_sort) 0)
     eq (id_at (ref by_pair) 1) (id_at (ref by_sort) 1)
     eq (id_at (ref by_pair) 0) 0
-    let by_pair_descending = Array.sort_by_descending (\p -> p) composite
+    let by_pair_descending = Array.rsort_by (\p -> p) composite
     eq (id_at (ref by_pair_descending) 0) 1
     eq (id_at (ref by_pair_descending) 1) 0
     // Of two keys that `Ord` leaves unordered, the one that differs from itself goes last.
@@ -668,7 +668,7 @@ test "NaN of f32 and f16 in the sorts" =
     let sorted32 = Array.sort singles
     eq (Array.sub 0 2 sorted32) [0.5f32, 1.0f32]
     Test.is_true (sorted32[2] != sorted32[2])
-    let descending32 = Array.sort_descending singles
+    let descending32 = Array.rsort singles
     eq (Array.sub 0 2 descending32) [1.0f32, 0.5f32]
     Test.is_true (descending32[2] != descending32[2])
     let with32 = Array.sort_with (\a b -> if a < b then -1 else if a > b then 1 else 0) singles
@@ -682,25 +682,25 @@ test "NaN of f32 and f16 in the sorts" =
     let by_key16 = Array.sort_by (\x -> x) halves
     eq (Array.sub 0 2 by_key16) [0.5f16, 1.0f16]
     Test.is_true (by_key16[2] != by_key16[2])
-    let by_key16_descending = Array.sort_by_descending (\x -> x) halves
+    let by_key16_descending = Array.rsort_by (\x -> x) halves
     eq (Array.sub 0 2 by_key16_descending) [1.0f16, 0.5f16]
     Test.is_true (by_key16_descending[2] != by_key16_descending[2])
 
 test "sort_in_place sort_in_place_by sort_in_place_with" =
     let mut xs = [8, 4, 3, 1, 6, 1]
-    Array.sort_in_place xs
+    Array.sort_mut xs
     eq xs [1, 1, 3, 4, 6, 8]
     let mut ys = [3, -1, 2, -4]
-    Array.sort_in_place_by (\x -> x * x) ys
+    Array.sort_by_mut (\x -> x * x) ys
     eq ys [-1, 2, 3, -4]
     let mut zs = [3, 1, 2]
-    Array.sort_in_place_with (\a b -> b - a) zs
+    Array.sort_with_mut (\a b -> b - a) zs
     eq zs [3, 2, 1]
     let mut many = Array.init 100 (\i -> (i * 37) % 101)
-    Array.sort_in_place many
+    Array.sort_mut many
     eq many (Array.sort (Array.init 100 (\i -> (i * 37) % 101)))
     let mut words = ["pear", "fig", "apple"]
-    Array.sort_in_place words
+    Array.sort_mut words
     eq words ["apple", "fig", "pear"]
 
 // ---- Updating ----
@@ -799,9 +799,9 @@ test "random_*_by with a fixed randomizer" =
     eq (Array.sort (Array.random_shuffle_by (\() -> 0.5) xs)) xs
     eq (Array.random_shuffle_by (\() -> 0.5) no_ints) no_ints
     let mut ys = [1, 2, 3, 4, 5]
-    Array.random_shuffle_in_place_by (\() -> 0.0) ys
+    Array.random_shuffle_by_mut (\() -> 0.0) ys
     eq ys [1, 2, 3, 4, 5]
-    Array.random_shuffle_in_place_by (\() -> 0.99) ys
+    Array.random_shuffle_by_mut (\() -> 0.99) ys
     eq ys [5, 1, 2, 3, 4]
 
 test "random_*_with a Pcg generator" =
@@ -828,7 +828,7 @@ test "random_*_with a Pcg generator" =
     match Array.random_sample_with generator 5 xs with
     | (items, _) -> eq (Array.sort items) xs
     let mut zs = [1, 2, 3, 4, 5, 6, 7, 8]
-    let _next = Array.random_shuffle_in_place_with generator zs
+    let _next = Array.random_shuffle_with_mut generator zs
     eq (Array.sort zs) [1, 2, 3, 4, 5, 6, 7, 8]
     match Array.random_choices_with generator 0 no_ints with
     | (items, _) -> eq items no_ints
@@ -837,7 +837,7 @@ test "random_*_with a Pcg generator" =
 
 test "ownership: elements that are not Copy" =
     let words = ["pear", "fig", "apple"]
-    eq (Array.length words) 3
+    eq (Array.len words) 3
     Test.equal (Array.at 2 words) "apple"
     Test.equal (Array.minr words) "apple"
     Test.equal (Array.maxr words) "pear"
@@ -846,7 +846,7 @@ test "ownership: elements that are not Copy" =
     eq (Array.countr (\w -> w.length == 4) words) 1
     Test.is_true (Array.equal words ["pear", "fig", "apple"])
     let mut sortable = ["pear", "fig", "apple"]
-    Array.sort_in_place sortable
+    Array.sort_mut sortable
     eq sortable ["apple", "fig", "pear"]
 
 test "a pipeline reads like F#" =
@@ -890,7 +890,7 @@ test "a mutable array pipes into the functions that write it" =
     ref mut xs |> Array.blit 0 1 2 (ref source)
     eq xs [9, 100, 200, 7, 0]
     let mut ys = [3, 1, 2]
-    ref mut ys |> Array.sort_in_place_with (\a b -> a - b)
+    ref mut ys |> Array.sort_with_mut (\a b -> a - b)
     eq ys [1, 2, 3]
     match Array.split_at_mut 1 (ref mut ys) with
     | (left, right) ->

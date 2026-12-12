@@ -1,6 +1,6 @@
 def words :: own i64 -> Vec<string>
 fn words count =
-    let mut output: Vec<string> = Vec.with_capacity count
+    let mut output: Vec<string> = Vec.with_cap count
     for index in 0 ..= (count - 1) do output = Vec.push_owned ("word-" + to_string index) output
     output
 

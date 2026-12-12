@@ -56,7 +56,7 @@ let polled: i64 = match Job.try_wait pending_job with
 let rx: ReceiveOnly<string> = Job.spawn (Owned.function (\() -> "chan")) |> Job.into_channel
 let from_rx = Maybe.or "" (ReceiveOnly.recv (ref rx))
 
-$"{s}:{n}:{Vec.length (ref v)}:{f 3}:{polled}:{from_rx}"
+$"{s}:{n}:{Vec.len (ref v)}:{f 3}:{polled}:{from_rx}"
 "#,
     );
     assert!(llvm::spawns(&module));
@@ -112,7 +112,7 @@ fn enforces_opacity_reserved_module_and_effect_contracts() {
         "E1022",
     );
     rejects(
-        "def peek :: ref Job<i64> -> i64\nfn peek job = ReceiveOnly.length (ref job.rx)\n0\n",
+        "def peek :: ref Job<i64> -> i64\nfn peek job = ReceiveOnly.len (ref job.rx)\n0\n",
         "E1022",
     );
     rejects(

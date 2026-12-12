@@ -22,7 +22,7 @@ instance Drop<BumpArena> {
 ///
 /// ```tsuzuri run=0
 /// let pool = BumpArena.empty()
-/// BumpArena.allocated_bytes (ref pool)
+/// BumpArena.used (ref pool)
 /// ```
 def empty :: BumpArena = BumpArena { state: BumpArena.__new 0 }
 
@@ -31,10 +31,10 @@ def empty :: BumpArena = BumpArena { state: BumpArena.__new 0 }
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=1024
-/// let pool = BumpArena.with_capacity 1024
-/// BumpArena.capacity (ref pool)
+/// let pool = BumpArena.with_cap 1024
+/// BumpArena.cap (ref pool)
 /// ```
-def with_capacity :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena.__new capacity }
+def with_cap :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena.__new capacity }
 
 /// Allocates `count` zero-initialized bytes in `arena`; a negative count traps.
 ///
@@ -106,10 +106,10 @@ def alloc { r } :: Copy<'a> => own 'a -> ref { r } BumpArena -> ref { r } 'a = \
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=0
-/// let mut pool = BumpArena.with_capacity 64
+/// let mut pool = BumpArena.with_cap 64
 /// let _first = BumpArena.alloc_bytes 16 (ref pool)
 /// BumpArena.reset (ref mut pool)
-/// BumpArena.allocated_bytes (ref pool)
+/// BumpArena.used (ref pool)
 /// ```
 def reset :: ref mut BumpArena -> unit = \arena -> BumpArena.__reset arena
 
@@ -121,16 +121,16 @@ def reset :: ref mut BumpArena -> unit = \arena -> BumpArena.__reset arena
 /// let pool = BumpArena.empty()
 /// let _a = BumpArena.alloc_bytes 8 (ref pool)
 /// let _b = BumpArena.fill_slice 2 0i64 (ref pool)
-/// BumpArena.allocated_bytes (ref pool)
+/// BumpArena.used (ref pool)
 /// ```
-def allocated_bytes :: ref BumpArena -> i64 = \arena -> BumpArena.__allocated_bytes arena
+def used :: ref BumpArena -> i64 = \arena -> BumpArena.__allocated_bytes arena
 
 /// The total usable chunk capacity in bytes currently retained by `arena`.
 ///
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=true
-/// let pool = BumpArena.with_capacity 256
-/// BumpArena.capacity (ref pool) >= 256
+/// let pool = BumpArena.with_cap 256
+/// BumpArena.cap (ref pool) >= 256
 /// ```
-def capacity :: ref BumpArena -> i64 = \arena -> BumpArena.__capacity arena
+def cap :: ref BumpArena -> i64 = \arena -> BumpArena.__capacity arena

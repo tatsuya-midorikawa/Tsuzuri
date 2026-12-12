@@ -42,43 +42,43 @@ fn module_uses_tensor(module: &CheckedModule) -> bool {
 fn all_thirteen_tensor_element_types_emit_deterministic_headers_ir_and_python_bindings() {
     let src = r#"
 export def roundtrip_i8 :: ref Tensor.View<i8> -> Tensor<i8>
-fn roundtrip_i8 v = Tensor.to_tensor v
+fn roundtrip_i8 v = Tensor.own v
 
 export def roundtrip_i16 :: ref Tensor.View<i16> -> Tensor<i16>
-fn roundtrip_i16 v = Tensor.to_tensor v
+fn roundtrip_i16 v = Tensor.own v
 
 export def roundtrip_i32 :: ref Tensor.View<i32> -> Tensor<i32>
-fn roundtrip_i32 v = Tensor.to_tensor v
+fn roundtrip_i32 v = Tensor.own v
 
 export def roundtrip_i64 :: ref Tensor.View<i64> -> Tensor<i64>
-fn roundtrip_i64 v = Tensor.to_tensor v
+fn roundtrip_i64 v = Tensor.own v
 
 export def roundtrip_ubyte :: ref Tensor.View<ubyte> -> Tensor<ubyte>
-fn roundtrip_ubyte v = Tensor.to_tensor v
+fn roundtrip_ubyte v = Tensor.own v
 
 export def roundtrip_i16u :: ref Tensor.View<i16u> -> Tensor<i16u>
-fn roundtrip_i16u v = Tensor.to_tensor v
+fn roundtrip_i16u v = Tensor.own v
 
 export def roundtrip_i32u :: ref Tensor.View<i32u> -> Tensor<i32u>
-fn roundtrip_i32u v = Tensor.to_tensor v
+fn roundtrip_i32u v = Tensor.own v
 
 export def roundtrip_i64u :: ref Tensor.View<i64u> -> Tensor<i64u>
-fn roundtrip_i64u v = Tensor.to_tensor v
+fn roundtrip_i64u v = Tensor.own v
 
 export def roundtrip_f32 :: ref Tensor.View<f32> -> Tensor<f32>
-fn roundtrip_f32 v = Tensor.to_tensor v
+fn roundtrip_f32 v = Tensor.own v
 
 export def roundtrip_f64 :: ref Tensor.View<f64> -> Tensor<f64>
-fn roundtrip_f64 v = Tensor.to_tensor v
+fn roundtrip_f64 v = Tensor.own v
 
 export def roundtrip_bool :: ref Tensor.View<bool> -> Tensor<bool>
-fn roundtrip_bool v = Tensor.to_tensor v
+fn roundtrip_bool v = Tensor.own v
 
 export def roundtrip_c32 :: ref Tensor.View<Complex<f32>> -> Tensor<Complex<f32>>
-fn roundtrip_c32 v = Tensor.to_tensor v
+fn roundtrip_c32 v = Tensor.own v
 
 export def roundtrip_c64 :: ref Tensor.View<Complex<f64>> -> Tensor<Complex<f64>>
-fn roundtrip_c64 v = Tensor.to_tensor v
+fn roundtrip_c64 v = Tensor.own v
 "#;
     let (dir, module) = check_ok("all13", src);
     assert!(module_uses_tensor(&module));
@@ -196,11 +196,11 @@ fn unsupported_tensor_element_and_direction_combinations_report_e1008() {
         ),
         (
             "owned_param",
-            "export def bad :: Tensor<f64> -> i64\nfn bad t = Array.length (Tensor.as_array (ref t))\n",
+            "export def bad :: Tensor<f64> -> i64\nfn bad t = Array.len (Tensor.as_array (ref t))\n",
         ),
         (
             "ref_owned_param",
-            "export def bad :: ref Tensor<f64> -> i64\nfn bad t = Array.length (Tensor.as_array t)\n",
+            "export def bad :: ref Tensor<f64> -> i64\nfn bad t = Array.len (Tensor.as_array t)\n",
         ),
         (
             "view_return",

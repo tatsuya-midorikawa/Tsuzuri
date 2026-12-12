@@ -405,7 +405,7 @@ def main :: unit -> i32 = \() ->
     let d1 = Arc.share (ref dropped)
     let mk1 = \() -> {
         let _ = Atomic.fetch_add (Arc.get (ref c1)) 1;
-        Compressor { buf: new [i64](4, \_ -> 0), seen: Vec.with_capacity 8, uses: 0, drops: Arc.share (ref d1) }
+        Compressor { buf: new [i64](4, \_ -> 0), seen: Vec.with_cap 8, uses: 0, drops: Arc.share (ref d1) }
     }
     let res = Parallel.init_with_worker 1000 (ref input) mk1 (\src w i -> {
         let base = i * 4;

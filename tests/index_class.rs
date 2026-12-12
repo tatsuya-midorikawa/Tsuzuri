@@ -429,7 +429,7 @@ fn std_view_chains_on_temporary_views_stay_accepted() {
          let t = Tensor.init [4, 3] (\\i -> i + 100)\n\
          let v = Tensor.view (ref t)\n\
          let row = first_row (ref v)\n\
-         $\"{Tensor.to_array (Tensor.to_tensor (ref row))} {corner (ref t)}\"",
+         $\"{Tensor.to_array (Tensor.own (ref row))} {corner (ref t)}\"",
     );
 }
 
@@ -1380,7 +1380,7 @@ def main :: unit -> i32 = \\() ->
     cplx[0..1] += Complex.of 0.5 (-0.5)
     let mut ov = Tensor.init [5] (\\i -> i * 10)
     let snap_v = ref ov[..^1]
-    let prev = Tensor.to_tensor (ref snap_v)
+    let prev = Tensor.own (ref snap_v)
     ov[1..] += prev
     0i32
 ";
@@ -1603,7 +1603,7 @@ def main :: unit -> i32 = \\() ->
         assert!(
             ov.help
                 .as_deref()
-                .is_some_and(|h| h.contains("Tensor.to_tensor") && h.contains("Tensor.clone")),
+                .is_some_and(|h| h.contains("Tensor.own") && h.contains("Tensor.clone")),
             "{overlap_src}: {ov:?}"
         );
     }

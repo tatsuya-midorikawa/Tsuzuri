@@ -111,7 +111,7 @@ fn map_remove =
     let map = Map.insert 3 (resource 3) (Map.insert 2 (resource 2) (Map.insert 1 (resource 1) (Map.empty())))
     let rest = Map.remove 2 map
     drop_log 100
-    Map.length (ref rest)
+    Map.len (ref rest)
 
 export def generic :: i64
 fn generic =
@@ -287,7 +287,7 @@ fn packed_reassign =
 export def packed_array :: i64
 fn packed_array =
     let all = new [Packed](3, \i -> Packed { flag: i % 2 == 0, id: i + 1, mark: (i + 3) as i8, name: "n" })
-    Array.length (ref all)
+    Array.len (ref all)
 
 export def packed_temporary :: i64
 fn packed_temporary = (Packed { flag: true, id: 6, mark: 9, name: "t" }).id

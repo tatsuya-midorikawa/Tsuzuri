@@ -584,7 +584,7 @@ fn safetensors_files_from_the_format_description_decode() {
         let first = &list(&case["entries"])[0];
         let _ = writeln!(
             source,
-            "    match TensorCodec.inspect_safetensors {:?} (ref file) with",
+            "    match TensorCodec.inspect_st {:?} (ref file) with",
             text(&first["name"])
         );
         let _ = writeln!(
@@ -593,7 +593,7 @@ fn safetensors_files_from_the_format_description_decode() {
             shape_of(&first["shape"])
         );
         let _ = writeln!(source, "    | Result.Error _ -> assert false");
-        source.push_str("    match TensorCodec.decode_safetensors file with\n");
+        source.push_str("    match TensorCodec.decode_st file with\n");
         source.push_str("    | Result.Error _ -> assert false\n");
         source.push_str("    | Result.Ok archive ->\n");
         let pairs: Vec<String> = list(&case["metadata"])
@@ -616,17 +616,17 @@ fn safetensors_files_from_the_format_description_decode() {
     let middle = Tensor.of_array [2, 2] [1i32, 2i32, 3i32, 4i32]
     let flags = Tensor.of_array [3] [true, false, true]
     let tensors = [("narrow", TensorCodec.to_raw (Tensor.view (ref narrow))), ("wide", TensorCodec.to_raw (Tensor.view (ref wide))), ("middle", TensorCodec.to_raw (Tensor.view (ref middle))), ("flags", TensorCodec.to_raw (Tensor.view (ref flags)))]
-    let file = Result.get (TensorCodec.encode_safetensors_with [("k", "v \"quoted\" é")] (ref tensors))
+    let file = Result.get (TensorCodec.encode_st_with [("k", "v \"quoted\" é")] (ref tensors))
     // The header length is a multiple of 8, and the larger element types come first.
     assert (file[0] % 8ubyte == 0ubyte)
-    let wide_place = Result.get (TensorCodec.inspect_safetensors "wide" (ref file))
-    let middle_place = Result.get (TensorCodec.inspect_safetensors "middle" (ref file))
-    let narrow_place = Result.get (TensorCodec.inspect_safetensors "narrow" (ref file))
-    let flags_place = Result.get (TensorCodec.inspect_safetensors "flags" (ref file))
+    let wide_place = Result.get (TensorCodec.inspect_st "wide" (ref file))
+    let middle_place = Result.get (TensorCodec.inspect_st "middle" (ref file))
+    let narrow_place = Result.get (TensorCodec.inspect_st "narrow" (ref file))
+    let flags_place = Result.get (TensorCodec.inspect_st "flags" (ref file))
     assert (wide_place.data_offset % 8 == 0 && middle_place.data_offset == wide_place.data_offset + 16)
     assert (narrow_place.data_offset == middle_place.data_offset + 16 && flags_place.data_offset == narrow_place.data_offset + 3)
     assert (flags_place.data_offset + 3 == file.length)
-    let archive = Result.get (TensorCodec.decode_safetensors file)
+    let archive = Result.get (TensorCodec.decode_st file)
     assert (TensorCodec.archive_metadata (ref archive) == [("k", "v \"quoted\" é")])
     let back: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "wide" (ref archive)
     assert (Tensor.to_array (Result.get back) == [1.5, -2.5])
@@ -636,13 +636,13 @@ fn safetensors_files_from_the_format_description_decode() {
 test "safetensors names and dtypes that cannot be written" =
     let t = Tensor.of_array [1] [1.0f32]
     let complex = Tensor.of_array [1] [Complex.of 1.0f32 2.0f32]
-    match TensorCodec.encode_safetensors [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_st [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_safetensors [("__metadata__", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_st [("__metadata__", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_safetensors [("c", TensorCodec.to_raw (Tensor.view (ref complex)))] with
+    match TensorCodec.encode_st [("c", TensorCodec.to_raw (Tensor.view (ref complex)))] with
     | Result.Error (TensorCodec.UnsupportedDtype _) -> ()
     | _ -> assert false
 "##,
@@ -655,7 +655,7 @@ fn hostile_safetensors_input_is_an_error_and_never_a_trap() {
     let reference = reference();
     let cases = list(&reference["safetensors_errors"]);
     assert!(cases.len() >= 25, "{}", cases.len());
-    let source = archive_error_tests("safetensors", "TensorCodec.decode_safetensors", cases);
+    let source = archive_error_tests("safetensors", "TensorCodec.decode_st", cases);
     assert_eq!(run_tz_test("safetensors-errors", &source), cases.len());
 }
 

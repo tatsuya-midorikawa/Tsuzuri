@@ -713,7 +713,7 @@ fn objc_autorelease_pool_direct_call_drops_captures_before_pop() {
     let module = analyze(
         "def pooled :: own string -> i64 -> i64 -> i64 -> i64 -> i64
          fn pooled text a b c d =
-             ObjC.with_autorelease_pool (\\() -> text.length + a + b + c + d)",
+             ObjC.pool (\\() -> text.length + a + b + c + d)",
     )
     .unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();

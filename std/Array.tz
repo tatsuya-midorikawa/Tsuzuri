@@ -11,9 +11,9 @@
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=3
-/// Array.length [10, 20, 30]
+/// Array.len [10, 20, 30]
 /// ```
-def length :: ref ['a] -> i64 = \values -> values.length
+def len :: ref ['a] -> i64 = \values -> values.length
 
 /// Whether `values` has no elements.
 ///
@@ -33,7 +33,7 @@ def is_empty :: ref ['a] -> bool = \values -> values.length == 0
 ///
 /// ```tsuzuri run=0
 /// let none: [i64] = Array.empty()
-/// Array.length none
+/// Array.len none
 /// ```
 def empty :: ['a] = []
 
@@ -1312,11 +1312,11 @@ def equal :: Eq<'a> => ref ['a] -> ref ['a] -> bool = \left right -> Eq.eq left 
 /// @complexity O(log n)
 ///
 /// ```tsuzuri run=at%202
-/// match Array.binary_search 5 [1, 3, 5, 7] with
+/// match Array.bsearch 5 [1, 3, 5, 7] with
 /// | Some index -> $"at {index}"
 /// | None -> "missing"
 /// ```
-def binary_search :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
+def bsearch :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
     let mut lower = 0
     let mut upper = values.length
     while lower < upper do
@@ -1798,7 +1798,7 @@ private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('
             match HashMap.get_ref (ref key) (ref groups) with
             | Maybe.Some found -> group = found
             | Maybe.None ->
-                group = Vec.length (ref keys)
+                group = Vec.len (ref keys)
                 groups = HashMap.insert key group groups
                 keys = Vec.push_owned key keys
         else
@@ -1806,7 +1806,7 @@ private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('
             match HashMap.get_ref (ref code) (ref code_groups) with
             | Maybe.Some found -> group = found
             | Maybe.None ->
-                group = Vec.length (ref keys)
+                group = Vec.len (ref keys)
                 code_groups = HashMap.insert code group code_groups
                 keys = Vec.push_owned key keys
         owners = Vec.push_owned group owners
@@ -1878,9 +1878,9 @@ def sort :: Ord<'a> => ref ['a] -> ['a] = \values -> Array.__sort_with (\left ri
 /// @complexity O(n log n)
 ///
 /// ```tsuzuri run=[3,%202,%201]
-/// Array.sort_descending [3, 1, 2]
+/// Array.rsort [3, 1, 2]
 /// ```
-def sort_descending :: Ord<'a> => ref ['a] -> ['a] = \values -> Array.__sort_with (\left right -> if Ord.lt left right then 1i64 else 0i64) values
+def rsort :: Ord<'a> => ref ['a] -> ['a] = \values -> Array.__sort_with (\left right -> if Ord.lt left right then 1i64 else 0i64) values
 
 /// The elements ordered by `comparer`, which returns a negative number, zero or a positive number when its first
 /// argument goes before, with or after its second; equal elements keep their order.
@@ -1911,7 +1911,7 @@ private def key_order :: Ord<'key> => ref ['key] -> own bool -> [i64] = \keys de
 /// The keys of `values`, from a loop that calls `projection` directly: a callback that a closure also captures (as the
 /// initializer of `new` would) cannot be specialized, and then every call copies its environment.
 private def keys_of :: Copy<'a> => own ('a -> 'key) -> ref ['a] -> ['key] = \projection values ->
-    let mut keys = Vec.with_capacity values.length
+    let mut keys = Vec.with_cap values.length
     let mut index = 0
     while index < values.length do
         keys = Vec.push_owned (projection values[index]) keys
@@ -1935,9 +1935,9 @@ def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \
 /// @complexity O(n log n)
 ///
 /// ```tsuzuri run=[23,%2032,%2011,%2021]
-/// Array.sort_by_descending (\x -> x % 10) [23, 11, 32, 21]
+/// Array.rsort_by (\x -> x % 10) [23, 11, 32, 21]
 /// ```
-def sort_by_descending :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
+def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
     let keys = keys_of projection values
     let order = key_order (ref keys) true
     new ['a](values.length, \position -> values[order[position]])
@@ -1954,10 +1954,10 @@ private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \targe
 ///
 /// ```tsuzuri run=[3,%202,%201]
 /// let mut values = [1, 3, 2]
-/// Array.sort_in_place_with (\a b -> b - a) values
+/// Array.sort_with_mut (\a b -> b - a) values
 /// values
 /// ```
-def sort_in_place_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit = \comparer values ->
+def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit = \comparer values ->
     let sorted = sort_with comparer values
     overwrite values (ref sorted)
 
@@ -1967,10 +1967,10 @@ def sort_in_place_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] ->
 ///
 /// ```tsuzuri run=[11,%2032,%2023]
 /// let mut values = [23, 11, 32]
-/// Array.sort_in_place_by (\x -> x % 10) values
+/// Array.sort_by_mut (\x -> x % 10) values
 /// values
 /// ```
-def sort_in_place_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
+def sort_by_mut :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
     let sorted = sort_by projection values
     overwrite values (ref sorted)
 
@@ -1983,10 +1983,10 @@ def sort_in_place_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a
 ///
 /// ```tsuzuri run=[5,%201,%202,%203]
 /// let mut values = [5, 3, 1, 2]
-/// Array.sort_in_place (ref mut values[1..])
+/// Array.sort_mut (ref mut values[1..])
 /// values
 /// ```
-def sort_in_place :: Ord<'a> => ref mut ['a..] -> unit = \values ->
+def sort_mut :: Ord<'a> => ref mut ['a..] -> unit = \values ->
     let length = values.length
     let blocks = length / 20
     for block in 0i64 ..= (blocks - 1) do
@@ -2159,10 +2159,10 @@ private def shuffle_by :: own (unit -> f64) -> ref mut ['a..] -> unit = \randomi
 ///
 /// ```tsuzuri run=[4,%201,%202,%203]
 /// let mut values = [1, 2, 3, 4]
-/// Array.random_shuffle_in_place_by (\() -> 0.99) values
+/// Array.random_shuffle_by_mut (\() -> 0.99) values
 /// values
 /// ```
-def random_shuffle_in_place_by :: own (unit -> f64) -> ref mut ['a..] -> unit = \randomizer values -> shuffle_by randomizer values
+def random_shuffle_by_mut :: own (unit -> f64) -> ref mut ['a..] -> unit = \randomizer values -> shuffle_by randomizer values
 
 /// A shuffled copy of `source`. `randomizer` returns numbers in `[0, 1)`; any other number traps.
 ///
@@ -2243,10 +2243,10 @@ private def shuffle_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \ge
 ///
 /// ```tsuzuri run=[1,%202,%203,%204]
 /// let mut values = [1, 2, 3, 4]
-/// let _next = Array.random_shuffle_in_place_with (Random.pcg 42i64u 54i64u) values
+/// let _next = Array.random_shuffle_with_mut (Random.pcg 42i64u 54i64u) values
 /// Array.sort values
 /// ```
-def random_shuffle_in_place_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \generator values -> shuffle_with generator values
+def random_shuffle_with_mut :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \generator values -> shuffle_with generator values
 
 /// Like `random_shuffle_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///
@@ -2301,7 +2301,7 @@ def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> 
 ///
 /// ```tsuzuri run=3
 /// match Array.random_sample_with (Random.pcg 7i64u 54i64u) 3 [1, 2, 3, 4, 5] with
-/// | (items, _next) -> Array.length (Array.distinct items)
+/// | (items, _next) -> Array.len (Array.distinct items)
 /// ```
 def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
     assert (count >= 0 && count <= source.length)
@@ -2334,13 +2334,13 @@ private def shuffled_with :: own Random.Pcg -> own ['a] -> ['a] = \generator sou
 ///
 /// ```tsuzuri
 /// def main :: unit -> i32 = \() ->
-///     let! result = Array.random_shuffle_in_place [1, 2, 3, 4]
+///     let! result = Array.random_shuffle_mut [1, 2, 3, 4]
 ///     match result with
 ///     | Ok shuffled -> do! IO.writeln $"{shuffled}"
 ///     | Error _ -> do! IO.writeln "no entropy"
 ///     0
 /// ```
-def random_shuffle_in_place :: own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
+def random_shuffle_mut :: own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
 
 /// A shuffled copy of `source`, from a generator seeded from the operating system when the action runs.
 ///

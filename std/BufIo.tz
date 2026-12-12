@@ -454,7 +454,7 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
 /// $"{joined}|{eof}"
 /// ```
 def read_line :: ByteRead<'r> => own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<bool, Error> = \max_bytes output source ->
-    let start_len = Vec.length output
+    let start_len = Vec.len output
     match read_until 10ubyte max_bytes output source with
     | Result.Error error -> Result.Error error
     | Result.Ok 0 -> Result.Ok false
@@ -591,7 +591,7 @@ def flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error> = \ta
 /// let _ = BufIo.write_byte 2ubyte (ref mut w)
 /// let _ = BufIo.write_byte 3ubyte (ref mut w)
 /// let vec_out = Result.get (BufIo.into_winner w)
-/// Vec.length (ref vec_out)
+/// Vec.len (ref vec_out)
 /// ```
 def write_byte :: ByteWrite<'w> => own ubyte -> ref mut BufWriter<'w> -> Result<unit, Error> = \byte target ->
     let cap = target.buf.length
@@ -693,7 +693,7 @@ def write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Resu
 /// let out: Vec<ubyte> = Vec.empty()
 /// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_byte 1ubyte (ref mut w)
-/// Vec.length (BufIo.winner (ref w))
+/// Vec.len (BufIo.winner (ref w))
 /// ```
 def winner :: ref BufWriter<'w> -> ref 'w = \target -> ref target.inner
 
@@ -706,7 +706,7 @@ def winner :: ref BufWriter<'w> -> ref 'w = \target -> ref target.inner
 /// Vec.push_mut 9ubyte (BufIo.winner_mut (ref mut w))
 /// let _ = BufIo.write_byte 10ubyte (ref mut w)
 /// let vec_out = Result.get (BufIo.into_winner w)
-/// Vec.length (ref vec_out)
+/// Vec.len (ref vec_out)
 /// ```
 def winner_mut :: ref mut BufWriter<'w> -> ref mut 'w = \target -> ref mut target.inner
 
@@ -718,7 +718,7 @@ def winner_mut :: ref mut BufWriter<'w> -> ref mut 'w = \target -> ref mut targe
 /// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_bytes (ref [10ubyte, 20ubyte, 30ubyte]) (ref mut w)
 /// let vec_out = Result.get (BufIo.into_winner w)
-/// Vec.length (ref vec_out)
+/// Vec.len (ref vec_out)
 /// ```
 def into_winner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)> = \target ->
     let mut owned = target
@@ -733,7 +733,7 @@ def into_winner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error * Buf
 /// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_bytes (ref [7ubyte, 8ubyte]) (ref mut w)
 /// let (vec_out, pending) = BufIo.into_wparts w
-/// $"{Vec.length (ref vec_out)} {pending.length}"
+/// $"{Vec.len (ref vec_out)} {pending.length}"
 /// ```
 def into_wparts :: own BufWriter<'w> -> ('w * [ubyte]) = \target ->
     let pending = Array.sub 0 target.filled (ref target.buf)

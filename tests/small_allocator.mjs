@@ -292,21 +292,21 @@ fn cross_thread_churn count =
     tzroutine {
         for i in 0i64 ..< half do
             let len = 2 + (i % 60)
-            let mut v: Vec<i64> = Vec.with_capacity len
+            let mut v: Vec<i64> = Vec.with_cap len
             for k in 0i64 ..< len do v = Vec.push_owned (i + k) v
             Channel.send tx1 v
     }
     tzroutine {
         for i in half ..< count do
             let len = 2 + (i % 60)
-            let mut v: Vec<i64> = Vec.with_capacity len
+            let mut v: Vec<i64> = Vec.with_cap len
             for k in 0i64 ..< len do v = Vec.push_owned (i + k) v
             Channel.send tx2 v
     }
     let mut received = 0i64
     for _i in 0i64 ..< count do
         match Channel.recv ch with
-        | Maybe.Some v -> received = received + Vec.length (ref v)
+        | Maybe.Some v -> received = received + Vec.len (ref v)
         | Maybe.None -> ()
     received
 `);
@@ -331,7 +331,7 @@ fn grown i =
     for k in 1 ..= 40 do
         values = Vec.add (k + shift) values
     let mut total = 0i64
-    for k in 0 ..< Vec.length (ref values) do
+    for k in 0 ..< Vec.len (ref values) do
         total = total + values[k]
     total
 `);

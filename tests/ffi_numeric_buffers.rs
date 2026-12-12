@@ -294,9 +294,9 @@ fn wasm_rejects_reached_numeric_buffers_and_allows_unreached() {
         "extern \"f\" def f :: ref [Complex<f64>] -> i32\nexport def run :: i32 -> i32\nfn run _v = f (ref [Complex { re: 1.0, im: 2.0 }])\n",
         "extern \"f\" def f :: ref mut [Complex<f32>..] -> i32\nexport def run :: i32 -> i32\nfn run _v = { let mut z = [Complex { re: 1.0f32, im: 2.0f32 }]; f (ref mut z[0..<1]) }\n",
         // An export that takes a buffer which only native targets pass.
-        "export def run :: ref [f32] -> i32\nfn run xs = Array.length xs as i32\n",
-        "export def run :: ref [i32] -> i32\nfn run xs = Array.length xs as i32\n",
-        "export def run :: ref [i64u] -> i32\nfn run xs = Array.length xs as i32\n",
+        "export def run :: ref [f32] -> i32\nfn run xs = Array.len xs as i32\n",
+        "export def run :: ref [i32] -> i32\nfn run xs = Array.len xs as i32\n",
+        "export def run :: ref [i64u] -> i32\nfn run xs = Array.len xs as i32\n",
     ];
     for (idx, source) in reached.into_iter().enumerate() {
         let module =
@@ -338,7 +338,7 @@ fn wasm_rejects_reached_numeric_buffers_and_allows_unreached() {
     llvm::emit_target(&module, llvm::Entry::Library, true)
         .expect("an unreached native-only extern is ignored on WASM");
     // The portable buffers of an export stay on WASM.
-    let portable = "export def run :: ref [f64] -> ref [i64] -> ref [ubyte] -> i32\nfn run a b c = (Array.length a + Array.length b + Array.length c) as i32\n";
+    let portable = "export def run :: ref [f64] -> ref [i64] -> ref [ubyte] -> i32\nfn run a b c = (Array.len a + Array.len b + Array.len c) as i32\n";
     let module = analyze(portable).unwrap();
     llvm::emit_target(&module, llvm::Entry::Library, true)
         .expect("the portable export buffers stay on WASM");
@@ -353,7 +353,7 @@ fn sum_f32 xs = Array.fold (\acc x -> acc + x) 0.0f32 xs
 
 export def count_all :: ref [i8] -> ref [i16] -> ref [i32] -> ref [i16u] -> ref [i32u] -> ref [i64u] -> i64
 fn count_all a b c d e f =
-    Array.length a + Array.length b + Array.length c + Array.length d + Array.length e + Array.length f
+    Array.len a + Array.len b + Array.len c + Array.len d + Array.len e + Array.len f
 "#;
     let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();

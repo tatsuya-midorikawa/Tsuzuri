@@ -172,7 +172,7 @@ def p11 :: i64 -> i64 = \n ->
 def p12 :: i64 -> i64 = \n ->
     let h = \z -> ?
     n
-def p13 :: [i64] -> i64 = \xs -> Array.length ?
+def p13 :: [i64] -> i64 = \xs -> Array.len ?
 def p14 :: i64 -> i64 = \n -> g ? true
 def p15 :: i64 -> i64 = \n -> ? n
 p01 1
@@ -301,10 +301,10 @@ fn candidates_use_locals_and_are_ranked() {
     assert_eq!(names.len(), 10, "{names:?}");
     // `xs` is an owned `[i64]` (edition 2026), lent with `ref`. A result of a known type comes
     // before a result that is a type variable, then the names in order.
-    assert_eq!(names[0], "Array.length (ref xs)");
+    assert_eq!(names[0], "Array.len (ref xs)");
     assert_eq!(
         hole.detail.candidates[0].signature,
-        "Array.length :: ref ['a] -> i64"
+        "Array.len :: ref ['a] -> i64"
     );
     let product = names
         .iter()
@@ -419,7 +419,7 @@ fn candidates_are_capped_and_deterministic() {
     assert_eq!(line["candidates"].as_array().unwrap().len(), 10);
     // Without a manifest the CLI reads the latest edition, where the parameter is borrowed
     // (`ref [i64]`) and is passed on as it is.
-    assert_eq!(line["candidates"][0]["name"], "Array.length xs");
+    assert_eq!(line["candidates"][0]["name"], "Array.len xs");
     assert_eq!(line["scope"][0]["type"], "ref [i64]");
 }
 
@@ -512,7 +512,7 @@ fn a_hole_in_a_constant_reports_its_type() {
 fn the_classes_of_the_expected_type_hold() {
     // `count_copies` needs `Copy<'a>`, which `string` lacks: only `numbers` fits.
     let hole = one(
-        "def count_copies :: Copy<'a> => ref ['a] -> i64 = \\xs -> Array.length xs\ndef f :: ref [string] -> ref [i64] -> i64 = \\names numbers -> count_copies ?\nf (ref [\"a\"]) (ref [1])\n",
+        "def count_copies :: Copy<'a> => ref ['a] -> i64 = \\xs -> Array.len xs\ndef f :: ref [string] -> ref [i64] -> i64 = \\names numbers -> count_copies ?\nf (ref [\"a\"]) (ref [1])\n",
     );
     assert_eq!(scope_names(&hole), ["numbers", "names"]);
     let names = candidate_names(&hole);

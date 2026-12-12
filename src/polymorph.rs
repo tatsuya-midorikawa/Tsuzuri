@@ -2755,7 +2755,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the arena id primitive is private to the standard Arena module; create arenas with Arena.empty or Arena.with_capacity",
+                "the arena id primitive is private to the standard Arena module; create arenas with Arena.empty or Arena.with_cap",
                 span,
             ));
         }
@@ -2764,7 +2764,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the bump-arena primitives are private to the standard BumpArena module; use BumpArena.empty, BumpArena.with_capacity, BumpArena.copy_slice, BumpArena.init_slice, BumpArena.alloc_bytes or BumpArena.reset",
+                "the bump-arena primitives are private to the standard BumpArena module; use BumpArena.empty, BumpArena.with_cap, BumpArena.copy_slice, BumpArena.init_slice, BumpArena.alloc_bytes or BumpArena.reset",
                 span,
             ));
         }
@@ -2877,7 +2877,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the mapping primitives are private to the standard TensorIO module; map a file with TensorIO.open_mmap_npy or TensorIO.with_mmap_npy",
+                "the mapping primitives are private to the standard TensorIO module; map a file with TensorIO.mmap_npy or TensorIO.with_mmap_npy",
                 span,
             ));
         }
@@ -2961,7 +2961,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the Vec primitives are private to the standard Vec module; use its API instead (Vec.insert, Vec.remove_range, Vec.set_capacity, Vec.sort, Vec.extend_slice, Vec.extend_from_within, Vec.as_slice, Vec.at_mut, ...)",
+                "the Vec primitives are private to the standard Vec module; use its API instead (Vec.insert, Vec.remove_range, Vec.set_cap, Vec.sort, Vec.extend_slice, Vec.extend_from_within, Vec.as_slice, Vec.at_mut, ...)",
                 span,
             ));
         }

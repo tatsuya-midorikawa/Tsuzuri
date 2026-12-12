@@ -307,9 +307,9 @@ fn standard_instances_follow_the_rules_of_deriving() {
         "let value = Some [1, 2]\nHash.hash (ref value)",
         "let missing: Maybe<string> = Default.default()\nMaybe.is_none (ref missing)",
         "let missing: Maybe<i64 -> i64> = Default.default()\nMaybe.is_none (ref missing)",
-        "let keys = HashSet.empty() |> HashSet.insert (Some \"a\") |> HashSet.insert None\nHashSet.length (ref keys)",
-        "let keys: Set<Result<i64, string>> = Set.empty() |> Set.insert (Ok 1) |> Set.insert (Error \"a\")\nSet.length (ref keys)",
-        "let counts: Map<Maybe<i64>, i64> = Map.empty() |> Map.insert None 1\nMap.length (ref counts)",
+        "let keys = HashSet.empty() |> HashSet.insert (Some \"a\") |> HashSet.insert None\nHashSet.len (ref keys)",
+        "let keys: Set<Result<i64, string>> = Set.empty() |> Set.insert (Ok 1) |> Set.insert (Error \"a\")\nSet.len (ref keys)",
+        "let counts: Map<Maybe<i64>, i64> = Map.empty() |> Map.insert None 1\nMap.len (ref counts)",
         "def same :: Eq<'a> => ref Maybe<'a> -> ref Maybe<'a> -> bool\nfn same left right = Eq.eq left right\nlet value = Some \"a\"\nsame (ref value) (ref value)",
         "def lowest :: Ord<'a> => ref Result<'a, 'e> -> ref Result<'a, 'e> -> bool\nfn lowest left right = Ord.lt left right\n0",
     ] {

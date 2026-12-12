@@ -178,7 +178,7 @@ fn function_results_retain_only_the_arguments_that_reach_them() {
             "task_capture_retains_borrow",
         ),
         (
-            "def make :: unit -> [unit -> i64]\nfn make _unit =\n    let texts = [\"a\", \"bc\"]\n    Array.mapr (\\text -> \\() -> String.len text) (ref texts)\nlet fs = make ()\nArray.length (ref fs)".to_owned(),
+            "def make :: unit -> [unit -> i64]\nfn make _unit =\n    let texts = [\"a\", \"bc\"]\n    Array.mapr (\\text -> \\() -> String.len text) (ref texts)\nlet fs = make ()\nArray.len (ref fs)".to_owned(),
             "E1013",
             "borrow_outlives_block",
         ),
@@ -211,17 +211,17 @@ fn function_result_facts_follow_each_specialization() {
     const TRAITS: &str = "class Make<'value> {\n    def make :: ref string -> 'value\n}\n";
     const MAIN: &str = "record Holder { run: unit -> i64 }\ninstance Traits.Make<Holder> {\n    fn make text = Holder { run: \\() -> String.len text }\n}\nrecord Counter { run: unit -> i64 }\ninstance Traits.Make<Counter> {\n    fn make text =\n        let length = String.len text\n        Counter { run: \\() -> length }\n}\ndef pick :: ref string -> own HashMap<i64, 'v> -> HashMap<i64, 'v>\n  @'v : Traits.Make\nfn pick text map = HashMap.insert 1 (Traits.Make.make text) map\n";
     let accepted = format!(
-        "{MAIN}def count :: own string -> HashMap<i64, Counter>\nfn count text = pick (ref text) (HashMap.empty())\nlet map = count \"abc\"\nHashMap.length (ref map)"
+        "{MAIN}def count :: own string -> HashMap<i64, Counter>\nfn count text = pick (ref text) (HashMap.empty())\nlet map = count \"abc\"\nHashMap.len (ref map)"
     );
     analyze_modules(&[("Main.tz", &accepted), ("Traits.tt", TRAITS)])
         .unwrap_or_else(|error| panic!("{accepted}\n{}: {}", error.code, error.message));
     for (tail, kind) in [
         (
-            "def leak :: own string -> HashMap<i64, Holder>\nfn leak text = pick (ref text) (HashMap.empty())\nlet map = leak \"abc\"\nHashMap.length (ref map)",
+            "def leak :: own string -> HashMap<i64, Holder>\nfn leak text = pick (ref text) (HashMap.empty())\nlet map = leak \"abc\"\nHashMap.len (ref map)",
             "task_result_retains_borrow",
         ),
         (
-            "def leak :: i64 -> HashMap<i64, Holder>\nfn leak n =\n    let text = to_string n\n    pick (ref text) (HashMap.empty())\nlet map = leak 1\nHashMap.length (ref map)",
+            "def leak :: i64 -> HashMap<i64, Holder>\nfn leak n =\n    let text = to_string n\n    pick (ref text) (HashMap.empty())\nlet map = leak 1\nHashMap.len (ref map)",
             "borrow_outlives_block",
         ),
     ] {
@@ -429,7 +429,7 @@ fn an_exhausted_fixed_point_keeps_the_facts_that_settled() {
         }
     }
     source.push_str(&format!(
-        "let s = \"abc\"\nlet hr = (f0 {}) ()\nlet map = HashMap.insert 1 (\\() -> 42) (HashMap.empty())\nlet map = HashMap.remove 1 map\nhr + HashMap.length (ref map)",
+        "let s = \"abc\"\nlet hr = (f0 {}) ()\nlet map = HashMap.insert 1 (\\() -> 42) (HashMap.empty())\nlet map = HashMap.remove 1 map\nhr + HashMap.len (ref map)",
         vec!["(ref s)"; 16].join(" ")
     ));
     analyze(&source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));

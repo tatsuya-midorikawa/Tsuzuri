@@ -310,7 +310,7 @@ fn keeping_interpreter(ops: usize, subs: usize, depth: usize) -> String {
             r - 1
         ));
     }
-    let lengths: Vec<String> = (0..depth).map(|r| format!("Array.length ret{r}")).collect();
+    let lengths: Vec<String> = (0..depth).map(|r| format!("Array.len ret{r}")).collect();
     source = source
         .replacen("    let mut saved = main\n", &declarations, 1)
         .replacen("    let mut back = 0\n", "", 1)

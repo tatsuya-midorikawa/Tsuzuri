@@ -53,7 +53,7 @@ fn make count = Array.init count (\\index -> (index as i32) * 7 + 3)
 def checksum :: Gpu.Buffer<i32> -> i32
 fn checksum buffer = {
     let values = Gpu.to_array buffer;
-    values[0] + values[Array.length (ref values) - 1]
+    values[0] + values[Array.len (ref values) - 1]
 }
 `;
 const step = (name, backend, call) => `def ${name}_step :: ref [i32] -> Gpu.Buffer<i32>

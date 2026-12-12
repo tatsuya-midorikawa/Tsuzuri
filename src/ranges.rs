@@ -1369,16 +1369,13 @@ fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bo
         return false;
     };
     let function = &module.functions[id];
-    let base = function.name.split(".$mono.").next();
     function.origin.module == ModuleOrigin::Std
+        && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
         && function.parameters.len() == 1
-        && matches!(
-            (function.module.as_str(), base),
-            ("Array", Some("length")) | ("String" | "Utf8String", Some("len"))
-        )
+        && function.name.split(".$mono.").next() == Some("len")
 }
 
-/// `.length` or `Array.length` / `String.len` / `Utf8String.len` / `Vec.length`, returning
+/// `.length` or `Array.len` / `String.len` / `Utf8String.len` / `Vec.len`, returning
 /// the collection target (F12, PR24).
 fn length_root(module: &CheckedModule, expression: &TypedExpr) -> Option<Target> {
     match &expression.kind {
@@ -2186,7 +2183,7 @@ mod tests {
             def backward :: ref [i64] -> i64\n\
             fn backward values =\n    let mut total = 0\n    for i in values.length - 1 .. -1 .. 0 do\n        total = total + values[i]\n    total\n\
             def standard :: ref [i64] -> i64\n\
-            fn standard values =\n    let mut total = 0\n    for i in 0 .. Array.length values - 1 do\n        total = total + values[i]\n    total\n\
+            fn standard values =\n    let mut total = 0\n    for i in 0 .. Array.len values - 1 do\n        total = total + values[i]\n    total\n\
             def owned :: i64 -> i64\n\
             fn owned count =\n    let values = new [i64](count, \\i -> i)\n    let mut total = 0\n    for i in 0 .. values.length - 1 do\n        total = total + values[i]\n    total\n\
             def counted :: ref [i64] -> i64\n\
@@ -2479,7 +2476,7 @@ mod tests {
                 &["- nsw"],
             ),
             (
-                "ref [i64] -> i64\nfn f values = Array.length values - 1",
+                "ref [i64] -> i64\nfn f values = Array.len values - 1",
                 &["- nsw"],
             ),
             ("ref string -> i64\nfn f text = text.length * 2", &["* nuw"]),
@@ -2850,7 +2847,7 @@ def else_u8 :: ref utf8string -> i64 -> ubyte
 fn else_u8 s i = if i < 0 || i >= Utf8String.len s then 0ubyte else s[i]
 
 def else_vec :: ref Vec<i64> -> i64 -> i64
-fn else_vec v i = if i < 0 || i >= Vec.length v then -1 else v[i]
+fn else_vec v i = if i < 0 || i >= Vec.len v then -1 else v[i]
 
 def else_bad_and :: ref string -> i64 -> i16u
 fn else_bad_and s i = if i < 0 && i >= s.length then 0i16u else s[i]
@@ -2863,7 +2860,7 @@ fn else_mut_cond s start =
 def vec_loop :: ref Vec<i64> -> i64
 fn vec_loop v =
     let mut total = 0
-    for i in 0 ..< Vec.length v do
+    for i in 0 ..< Vec.len v do
         total = total + v[i]
     total
 
@@ -2871,14 +2868,14 @@ def vec_truncated :: i64 -> i64
 fn vec_truncated n =
     let mut v = Vec.of_array [10, 20, 30]
     let mut total = 0
-    for i in 0 ..< Vec.length (ref v) do
+    for i in 0 ..< Vec.len (ref v) do
         v = Vec.truncate n v
         total = total + v[i]
     total
 
 def vec_clear_mut :: ref mut Vec<i64> -> i64 -> i64
 fn vec_clear_mut v i =
-    if i >= 0 && i < Vec.length v then
+    if i >= 0 && i < Vec.len v then
         Vec.clear_mut v
         v[i]
     else 0";

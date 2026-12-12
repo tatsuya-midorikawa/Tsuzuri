@@ -15,7 +15,7 @@ def cumsum :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view 
 /// Tensor.to_array (Tensor.cumsum_flat (Tensor.view t))
 /// ```
 def cumsum_flat :: Numeric<'a> => ref View<'a> -> Tensor<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let n = packed.data.length
     let flat = Tensor { shape: [n], data: packed.data }
     accumulate (\acc x -> acc + x) 0 (ref (Tensor.view flat))
@@ -35,7 +35,7 @@ def cumprod :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view
 /// Tensor.to_array (Tensor.cumprod_flat (Tensor.view t))
 /// ```
 def cumprod_flat :: Numeric<'a> => ref View<'a> -> Tensor<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let n = packed.data.length
     let flat = Tensor { shape: [n], data: packed.data }
     accumulate (\acc x -> acc * x) 0 (ref (Tensor.view flat))
@@ -83,7 +83,7 @@ def diff :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view ->
 def diff_n :: Numeric<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = \n axis view ->
     assert (n >= 0)
     let norm = normalize_axis axis view.shape.length
-    let mut cur = to_tensor view
+    let mut cur = own view
     for _ in 0i64 ..< n do
         cur = diff norm (ref (Tensor.view cur))
     cur
@@ -95,7 +95,7 @@ def diff_n :: Numeric<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = 
 /// Tensor.to_array (Tensor.ediff1d (Tensor.view t))
 /// ```
 def ediff1d :: Numeric<'a> => ref View<'a> -> Tensor<'a> = \view ->
-    let packed = to_tensor view
+    let packed = own view
     let n = packed.data.length
     let out_n = if n > 1 then n - 1 else 0
     let p_data = ref packed.data
@@ -163,7 +163,7 @@ def trapezoid_x :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tenso
     assert (x.shape[0] == y.shape[norm])
     let zero: 'a = 0i64 as 'a
     let half: 'a = (1i64 as 'a) / (2i64 as 'a)
-    let xp = to_tensor x
+    let xp = own x
     let xd = ref xp.data
     reduce_axis_core true (\line ->
         if line.length < 2 then zero
@@ -209,8 +209,8 @@ private def convolve_raw :: Numeric<'a> => own ConvolveMode -> ref ['a] -> ref [
 /// ```
 def convolve :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \mode left right ->
     assert (left.shape.length == 1 && right.shape.length == 1)
-    let lp = to_tensor left
-    let rp = to_tensor right
+    let lp = own left
+    let rp = own right
     convolve_raw mode (ref lp.data) (ref rp.data)
 
 /// Discrete 1-D cross-correlation of non-empty 1-D tensors `left` and `right` (`np.correlate`).
@@ -222,8 +222,8 @@ def convolve :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> 
 /// ```
 def correlate :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \mode left right ->
     assert (left.shape.length == 1 && right.shape.length == 1)
-    let lp = to_tensor left
-    let rp = to_tensor right
+    let lp = own left
+    let rp = own right
     let rn = rp.data.length
     assert (rn > 0)
     let rev = new ['a](rn, \i -> rp.data[rn - 1 - i])
@@ -242,8 +242,8 @@ def interp :: Float<'a> => ref View<'a> -> ref View<'a> -> ref View<'a> -> Tenso
     assert (xp.shape.length == 1 && fp.shape.length == 1)
     let n = xp.shape[0]
     assert (n > 0 && fp.shape[0] == n)
-    let xpp = to_tensor xp
-    let fpp = to_tensor fp
+    let xpp = own xp
+    let fpp = own fp
     interp_extrap fpp.data[0] fpp.data[n - 1] (ref (Tensor.view xpp)) (ref (Tensor.view fpp)) x
 
 /// Piecewise-linear 1-D interpolation with explicit `left_val` (`x < xp[0]`) and `right_val` (`x > xp[n-1]`).
@@ -258,8 +258,8 @@ def interp_extrap :: Float<'a> => own 'a -> own 'a -> ref View<'a> -> ref View<'
     assert (xp.shape.length == 1 && fp.shape.length == 1)
     let n = xp.shape[0]
     assert (n > 0 && fp.shape[0] == n)
-    let xpp = to_tensor xp
-    let fpp = to_tensor fp
+    let xpp = own xp
+    let fpp = own fp
     let xd = ref xpp.data
     let fd = ref fpp.data
     for i in 1i64 ..< n do
@@ -443,10 +443,10 @@ def quantile_with :: Float<'a> => own QuantileOptions -> own 'a -> ref View<'a> 
 /// ```
 def quantiles :: Float<'a> => own QuantileMethod -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \method qs view ->
     assert (qs.shape.length == 1)
-    let packed = to_tensor view
+    let packed = own view
     assert (packed.data.length > 0)
     let sorted = Array.sort_with total_cmp (ref packed.data)
-    let q_packed = to_tensor qs
+    let q_packed = own qs
     let m = q_packed.data.length
     Tensor { shape: [m], data: new ['a](m, \i -> eval_sorted_quantile method q_packed.data[i] (ref sorted)) }
 
@@ -574,7 +574,7 @@ private def check_monotonic_edges :: Float<'a> => ref ['a] -> unit = \edges ->
 /// ```
 def histogram :: Float<'a> => own i64 -> ref View<'a> -> (Tensor<i64> * Tensor<'a>) = \bins view ->
     assert (bins >= 1)
-    let packed = to_tensor view
+    let packed = own view
     let edges_arr = uniform_bin_edges bins (ref packed.data)
     let edges_t = Tensor { shape: [bins + 1], data: edges_arr }
     let counts_t = histogram_edges (ref (Tensor.view edges_t)) (ref (Tensor.view packed))
@@ -590,10 +590,10 @@ def histogram :: Float<'a> => own i64 -> ref View<'a> -> (Tensor<i64> * Tensor<'
 /// ```
 def histogram_edges :: Float<'a> => ref View<'a> -> ref View<'a> -> Tensor<i64> = \edges view ->
     assert (edges.shape.length == 1)
-    let ep = to_tensor edges
+    let ep = own edges
     check_monotonic_edges (ref ep.data)
     let nb = ep.data.length - 1
-    let vp = to_tensor view
+    let vp = own view
     let mut counts = new [i64](nb, \_ -> 0)
     for x in ref vp.data do
         let b = locate_hist_bin (ref ep.data) x
@@ -610,11 +610,11 @@ def histogram_edges :: Float<'a> => ref View<'a> -> ref View<'a> -> Tensor<i64> 
 /// ```
 def histogram_weighted :: Float<'a> => ref View<'a> -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \edges weights view ->
     assert (edges.shape.length == 1 && weights.shape == view.shape)
-    let ep = to_tensor edges
+    let ep = own edges
     check_monotonic_edges (ref ep.data)
     let nb = ep.data.length - 1
-    let wp = to_tensor weights
-    let vp = to_tensor view
+    let wp = own weights
+    let vp = own view
     let zero: 'a = 0i64 as 'a
     let mut sums = new ['a](nb, \_ -> zero)
     for i in 0i64 ..< vp.data.length do
@@ -633,8 +633,8 @@ def histogram_weighted :: Float<'a> => ref View<'a> -> ref View<'a> -> ref View<
 /// ```
 def histogram2d :: Float<'a> => own i64 -> own i64 -> ref View<'a> -> ref View<'a> -> (Tensor<i64> * Tensor<'a> * Tensor<'a>) = \bins_x bins_y x y ->
     assert (bins_x >= 1 && bins_y >= 1 && x.shape.length == 1 && y.shape.length == 1 && x.shape[0] == y.shape[0])
-    let xp = to_tensor x
-    let yp = to_tensor y
+    let xp = own x
+    let yp = own y
     let ex = uniform_bin_edges bins_x (ref xp.data)
     let ey = uniform_bin_edges bins_y (ref yp.data)
     let mut counts = new [i64](bins_x * bins_y, \_ -> 0)
@@ -662,7 +662,7 @@ def histogramdd :: Float<'a> => ref [i64] -> ref View<'a> -> (Tensor<i64> * [Ten
     let out_shape = Array.copy bins
     for d in 0i64 ..< n_dims do
         assert (bins[d] >= 1)
-    let sp = to_tensor sample
+    let sp = own sample
     let sp_data = ref sp.data
     let edges_list = new [Tensor<'a>](n_dims, \d ->
         let col = new ['a](n_samples, \r -> sp_data[r * n_dims + d])
@@ -690,7 +690,7 @@ def histogramdd :: Float<'a> => ref [i64] -> ref View<'a> -> (Tensor<i64> * [Ten
 /// ```
 def bincount :: own i64 -> ref View<i64> -> Tensor<i64> = \minlength view ->
     assert (minlength >= 0 && view.shape.length == 1)
-    let vp = to_tensor view
+    let vp = own view
     let mut max_v = -1
     for v in ref vp.data do
         assert (v >= 0)
@@ -711,8 +711,8 @@ def bincount :: own i64 -> ref View<i64> -> Tensor<i64> = \minlength view ->
 /// ```
 def bincount_weighted :: Float<'a> => own i64 -> ref View<'a> -> ref View<i64> -> Tensor<'a> = \minlength weights view ->
     assert (minlength >= 0 && view.shape.length == 1 && weights.shape == view.shape)
-    let vp = to_tensor view
-    let wp = to_tensor weights
+    let vp = own view
+    let wp = own weights
     let mut max_v = -1
     for v in ref vp.data do
         assert (v >= 0)
@@ -735,7 +735,7 @@ def bincount_weighted :: Float<'a> => own i64 -> ref View<'a> -> ref View<i64> -
 /// ```
 def digitize :: (Ord<'a>, Copy<'a>) => own bool -> ref View<'a> -> ref View<'a> -> Tensor<i64> = \right bins view ->
     assert (bins.shape.length == 1 && bins.shape[0] >= 1)
-    let bp = to_tensor bins
+    let bp = own bins
     let bd = ref bp.data
     let m = bd.length
     let mut inc = true
@@ -772,7 +772,7 @@ def cov :: Float<'a> => ref View<'a> -> Tensor<'a> = \view -> cov_with true 1 vi
 def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a> = \rowvar ddof view ->
     let rank = view.shape.length
     assert (rank == 1 || rank == 2)
-    let packed = to_tensor view
+    let packed = own view
     let n_vars = if rank == 1 then 1 elif rowvar then view.shape[0] else view.shape[1]
     let n_obs = if rank == 1 then view.shape[0] elif rowvar then view.shape[1] else view.shape[0]
     let zero: 'a = 0i64 as 'a

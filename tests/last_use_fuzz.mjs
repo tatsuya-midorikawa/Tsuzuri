@@ -102,7 +102,7 @@ function render(statements, indent = "    ") {
       case "jump": return line(`if ${expression(s.condition)} then ${s.kind} else ()`);
       case "closure": return line(`let ${s.name} = \\k -> ${s.array}[k % 4] + ${s.extra}`);
       case "borrow": return line(`let ${s.name} = ref ${s.array}`);
-      case "borrow_call": return line(`t = t + Array.length (ref ${s.array})\n`) + line(`Array.write ${s.index} ${s.value} (ref mut ${s.array}[0..])`);
+      case "borrow_call": return line(`t = t + Array.len (ref ${s.array})\n`) + line(`Array.write ${s.index} ${s.value} (ref mut ${s.array}[0..])`);
       case "borrow_bound": return line(`let r_${s.name} = ref ${s.array}\n`) + line(`let u_${s.name} = Array.__set ${s.index} ${s.value} ${s.array}\n`) + line(`let ${s.name} = r_${s.name}[${s.index}] + u_${s.name}[${s.index}]`);
       case "borrow_then_return": return line(`let ${s.name} = (write_ret ${s.offset} ${s.value})[0] + (len_ret (new [i64](4, \\i -> i + ${s.offset})))[1]`);
       case "match": {
@@ -192,7 +192,7 @@ function execute(statements, env) {
   }
 }
 function source(tree) {
-  return `def maybe :: i64 -> Maybe<[i64]> = \\v -> Maybe.Some (new [i64](4, \\i -> i + v))\ndef write_ret :: own i64 -> own i64 -> [i64] = \\off val -> { let mut out = new [i64](4, \\i -> i + off); Array.write 0 val (ref mut out[0..]); out }\ndef len_ret :: own [i64] -> [i64] = \\xs -> { let _n = Array.length (ref xs); xs }\n\ndef run :: i64 -> i64 = \\n ->\n${render(tree.statements)}\n    ${expression(tree.result)}\n\ndef main :: unit -> i32 = \\() ->\n${inputs.map(n => `    do! IO.writeln (to_string (run ${n}i64))`).join("\n")}\n    0\n`;
+  return `def maybe :: i64 -> Maybe<[i64]> = \\v -> Maybe.Some (new [i64](4, \\i -> i + v))\ndef write_ret :: own i64 -> own i64 -> [i64] = \\off val -> { let mut out = new [i64](4, \\i -> i + off); Array.write 0 val (ref mut out[0..]); out }\ndef len_ret :: own [i64] -> [i64] = \\xs -> { let _n = Array.len (ref xs); xs }\n\ndef run :: i64 -> i64 = \\n ->\n${render(tree.statements)}\n    ${expression(tree.result)}\n\ndef main :: unit -> i32 = \\() ->\n${inputs.map(n => `    do! IO.writeln (to_string (run ${n}i64))`).join("\n")}\n    0\n`;
 }
 mkdirSync(directory, { recursive: true });
 try {

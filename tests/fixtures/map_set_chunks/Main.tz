@@ -38,7 +38,7 @@ fn merge_after_removals =
     let before = chunks (ref map)
     map = Map.remove 0 map
     let after = chunks (ref map)
-    start * 10000000 + before * 1000000 + after * 1000 + Map.length (ref map)
+    start * 10000000 + before * 1000000 + after * 1000 + Map.len (ref map)
 
 export def head_deleted :: i64
 fn head_deleted =
@@ -46,7 +46,7 @@ fn head_deleted =
     let before = chunks (ref map)
     for key in 0i64 ..= 511 do map = Map.remove key map
     let after = chunks (ref map)
-    before * 100000 + after * 1000 + Map.length (ref map)
+    before * 100000 + after * 1000 + Map.len (ref map)
 
 export def tail_deleted :: i64
 fn tail_deleted =
@@ -80,7 +80,7 @@ fn array_key_selection intersection =
     let selected =
         if intersection then Set.intersect (ref left) (ref right)
         else Set.difference (ref left) (ref right)
-    Set.length (ref selected) * 100 + Set.fold (\sum key -> sum + Array.sum key) 0 (ref selected)
+    Set.len (ref selected) * 100 + Set.fold (\sum key -> sum + Array.sum key) 0 (ref selected)
 
 // Inputs occupy 9.6 MB; one selected-key copy fits in 16 MiB, two comparison copies do not.
 export def large_array_key_selection :: bool -> i64
@@ -90,8 +90,8 @@ fn large_array_key_selection intersection =
     let selected =
         if intersection then Set.intersect (ref left) (ref right)
         else Set.difference (ref left) (ref right)
-    Set.length (ref left) + Set.length (ref right) +
-        Set.fold (\sum key -> sum + Array.length key + key[0] + key[599999]) 0 (ref selected)
+    Set.len (ref left) + Set.len (ref right) +
+        Set.fold (\sum key -> sum + Array.len key + key[0] + key[599999]) 0 (ref selected)
 
 instance Eq<Probe> {
     fn eq left right = left.value == right.value
@@ -147,7 +147,7 @@ fn comparison_bounds size =
     for _index in 0i64 ..= size - 1 do
         state = next_state state
         let before = Atomic.load (ref hits)
-        let found = Map.contains_key (Probe { value: (state >>> 20) as i64, hits: ref hits }) (ref map)
+        let found = Map.has (Probe { value: (state >>> 20) as i64, hits: ref hits }) (ref map)
         assert found
         if Atomic.load (ref hits) - before > lookup_bound (Map.chunk_count (ref map)) && failure == 0 then failure = 12
     if Atomic.load (ref hits) - phase_start > total_bound && failure == 0 then failure = 22
@@ -211,7 +211,7 @@ fn use_map hits =
     map = Map.insert second first map
     map = Map.insert first first map
     let found = Map.get first (ref map)
-    let present = Map.contains_key second (ref map)
+    let present = Map.has second (ref map)
     let at_value = (Map.at first (ref map)).value
     let keys = Map.keys (ref map)
     let values = Map.values (ref map)
@@ -224,7 +224,7 @@ fn use_map hits =
     let sizes = keys.length + values.length + pairs.length
     let found_value = match found with | Maybe.Some probe -> probe.value | Maybe.None -> 0
     let removed = Map.remove second map
-    sizes + total + seen + Map.length (ref removed) + at_value + (if present then 1 else 0) + found_value
+    sizes + total + seen + Map.len (ref removed) + at_value + (if present then 1 else 0) + found_value
 
 def use_set :: ref Atomic<i64> -> i64
 fn use_set hits =
@@ -239,10 +239,10 @@ fn use_set hits =
     let total = Set.fold (\sum key -> sum + key.value) 0 (ref left)
     let mut seen = 0
     for key in Set.iter (ref left) do seen = seen + key.value
-    let sizes = keys.length + Set.length (ref common) + Set.length (ref different)
+    let sizes = keys.length + Set.len (ref common) + Set.len (ref different)
     let both = Set.union left right
     let present = Set.contains first (ref both)
-    sizes + total + seen + Set.length (ref both) + (if present then 1 else 0)
+    sizes + total + seen + Set.len (ref both) + (if present then 1 else 0)
 
 // 33 = use_map 20 + use_set 13, derived in the ticket.
 export def borrowed_keys_and_values :: i64
@@ -292,7 +292,7 @@ fn map_agrees table map =
     let values = Map.values map
     let expected_keys = table_keys table
     let expected_values = table_values table
-    same (ref keys) (ref expected_keys) && same (ref values) (ref expected_values) && Map.length map == expected_keys.length
+    same (ref keys) (ref expected_keys) && same (ref values) (ref expected_values) && Map.len map == expected_keys.length
 
 def run_map :: i64 -> [(i64 * i64)] -> bool
 fn run_map range operations =
@@ -309,7 +309,7 @@ fn run_map range operations =
             elif kind == 1 then
                 map = Map.remove key map
                 table = table_remove table key
-            ok = ok && Map.contains_key key (ref map) == table.present[key]
+            ok = ok && Map.has key (ref map) == table.present[key]
             ok = ok && Maybe.or (-1) (Map.get key (ref map)) == (if table.present[key] then table.values[key] else -1)
         if step % 32 == 0 then ok = ok && Map.invariants_hold (ref map)
         step = step + 1
@@ -319,7 +319,7 @@ def set_agrees :: ref Table -> ref Set<i64> -> bool
 fn set_agrees table set =
     let keys = Set.to_array set
     let expected = table_keys table
-    same (ref keys) (ref expected) && Set.length set == expected.length
+    same (ref keys) (ref expected) && Set.len set == expected.length
 
 def build_set :: i64 -> [(i64 * i64)] -> (Set<i64> * Table)
 fn build_set range operations =
@@ -376,7 +376,7 @@ def profile_operations :: i64 -> i64u -> [(i64 * i64)]
 fn profile_operations profile seed =
     let range = profile_range profile
     let inserts = profile_inserts profile
-    let mut operations = Vec.with_capacity (profile_count profile)
+    let mut operations = Vec.with_cap (profile_count profile)
     let mut state = seed
     for _step in 0i64 ..= profile_count profile - 1 do
         state = next_state state

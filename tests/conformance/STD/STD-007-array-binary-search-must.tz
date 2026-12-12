@@ -1,6 +1,6 @@
 let scores = [5, 2, 9, 1, 8]
 let ascending = Array.sort (ref scores)
-match Array.binary_search (ref 5) (ref ascending) with
+match Array.bsearch (ref 5) (ref ascending) with
 | Some i -> to_string i
 | None -> "not found"
 

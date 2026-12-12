@@ -4095,7 +4095,7 @@ fn build_complete_keyed(
     if options.trap_return && llvm::uses_autorelease_pool(module) {
         return Err(driver_error_of(
             DiagnosticKind::OptionConflict,
-            "--trap-mode return cannot be combined with ObjC.with_autorelease_pool: a trap would leave the pool and its objects on the host's thread; put the host's own autorelease pool around the call instead",
+            "--trap-mode return cannot be combined with ObjC.pool: a trap would leave the pool and its objects on the host's thread; put the host's own autorelease pool around the call instead",
         ));
     }
     // M23: a trap that returns to the host frees the tracked box of a weak reference without
@@ -4103,7 +4103,7 @@ fn build_complete_keyed(
     if options.trap_return && llvm::uses_weak_references(module) {
         return Err(driver_error_of(
             DiagnosticKind::OptionConflict,
-            "--trap-mode return cannot be combined with ObjC.weak or ObjC.copy_weak: a trap would free the box of a weak reference that libobjc still knows; keep weak references in the host, or build without --trap-mode return",
+            "--trap-mode return cannot be combined with ObjC.weak or ObjC.dup_weak: a trap would free the box of a weak reference that libobjc still knows; keep weak references in the host, or build without --trap-mode return",
         ));
     }
     if options.trap_return && llvm::uses_objc_blocks(module) {

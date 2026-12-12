@@ -51,7 +51,7 @@ fn go xs n =
         let _e = folded (ref arr)
         let _f = yielding n
     }
-    Array.length xs + n
+    Array.len xs + n
 ";
 
 const KERNELS: &str = "def square :: i64 -> i64
@@ -197,7 +197,7 @@ fn recursion_through_a_closure_is_checked() {
 
 #[test]
 fn a_loop_that_only_allocates_is_not_checked() {
-    let source = "export def built :: i64 -> i64\nfn built n =\n    let mut values: Vec<i64> = Vec.empty()\n    for i in 1 ..= n do\n        values = Vec.push (i * 2) values\n    Vec.length (ref values)\n\
+    let source = "export def built :: i64 -> i64\nfn built n =\n    let mut values: Vec<i64> = Vec.empty()\n    for i in 1 ..= n do\n        values = Vec.push (i * 2) values\n    Vec.len (ref values)\n\
          export def go :: i64 -> i64\nfn go n =\n    tzroutine { let _ = built n }\n    n\n";
     let ir = emit(source);
     assert_eq!(
@@ -265,7 +265,7 @@ fn go xs n =
     let _d = doubled_sum n
     let _e = folded (ref arr)
     let _f = yielding n
-    Array.length xs + n
+    Array.len xs + n
 ";
     let plain = emit(&format!("{KERNELS}{plain_go}"));
     let spawning = emit(&format!("{KERNELS}{SPAWN_KERNELS}"));

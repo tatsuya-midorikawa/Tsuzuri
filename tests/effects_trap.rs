@@ -353,7 +353,7 @@ fn array_try_item_is_trap_free() {
     no_trap(
         "def f :: ref [i64] -> i64 -> i64 = \\xs i ->\n    match Array.try_item i xs with\n    | Some x -> x\n    | None -> 0",
     );
-    no_trap("def f :: ref [i64] -> i64 = \\xs -> Array.length xs");
+    no_trap("def f :: ref [i64] -> i64 = \\xs -> Array.len xs");
     trap(
         "def f :: ref [i64] -> i64 -> i64 = \\xs i -> Array.get i xs",
         "this call reaches 'Array.get', which indexes without a proof",

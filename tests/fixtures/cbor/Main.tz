@@ -168,7 +168,7 @@ fn scene_hash =
 /// The integers from `count - 1` down to 0.
 def descending_keys :: own i64 -> Vec<i64>
 fn descending_keys count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     for index in 1 ..= count do keys = Vec.push_owned (count - index) keys
     keys
 
@@ -186,7 +186,7 @@ fn descending case count =
         | Ok set -> Set.fold (\position key -> if position >= 0 && deref key == position then position + 1 else -1) 0 (ref set)
         | Error error -> error_status (ref error)
     | _ ->
-        let mut pairs = Vec.with_capacity count
+        let mut pairs = Vec.with_cap count
         for index in 1 ..= count do pairs = Vec.push_owned (count - index, (count - index) * 3) pairs
         let bytes = Result.get (Cbor.serialize (ref pairs))
         let decoded: Result<Map<i64, i64>, Json.Error> = Cbor.deserialize (ref bytes)
@@ -198,7 +198,7 @@ fn descending case count =
 /// repeats the key of the element `count / 3` and the last element repeats the first (0).
 def scattered :: own i64 -> Vec<i64>
 fn scattered count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     for index in 0 ..= (count - 1) do
         let source = if index == count - 1 then 0 elif index == count / 2 then count / 3 else index
         keys = Vec.push_owned ((source * 7919) % count) keys

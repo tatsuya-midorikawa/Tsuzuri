@@ -28,10 +28,10 @@ private def last_index :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 ->
 ///
 /// ```tsuzuri run=3
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
-/// let window = MatrixView.of_matrix m
+/// let window = MatrixView.of m
 /// deref (MatrixView.at 1 0 window)
 /// ```
-def of_matrix { r } :: ref { r } Matrix<'a> -> MatrixView<'a> { r } = \matrix ->
+def of { r } :: ref { r } Matrix<'a> -> MatrixView<'a> { r } = \matrix ->
     let cols = Matrix.cols matrix
     MatrixView { data: Matrix.as_array matrix, offset: 0, rows: Matrix.rows matrix, cols: cols, row_stride: cols, col_stride: 1 }
 
@@ -53,7 +53,7 @@ def of_array { r } :: own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r
 /// ```tsuzuri run=[2,%204,%206]
 /// let data = [1, 2, 3, 4, 5, 6]
 /// let column = MatrixView.strided 1 3 1 2 0 data
-/// Matrix.to_array (MatrixView.to_matrix column)
+/// Matrix.to_array (MatrixView.own column)
 /// ```
 def strided { r } :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref { r } ['a] -> MatrixView<'a> { r } = \offset rows cols row_stride col_stride data ->
     assert (checked_count rows cols >= 0 && last_index offset rows cols row_stride col_stride < data.length)
@@ -146,7 +146,7 @@ def transpose { r } :: MatrixView<'a> { r } -> MatrixView<'a> { r } = \view -> M
 /// ```tsuzuri run=[5,%206,%208,%209]
 /// let data = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 /// let corner = MatrixView.sub 1 1 2 2 (MatrixView.of_array 3 3 data)
-/// Matrix.to_array (MatrixView.to_matrix corner)
+/// Matrix.to_array (MatrixView.own corner)
 /// ```
 def sub { r } :: own i64 -> own i64 -> own i64 -> own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \row col rows cols view ->
     assert (row >= 0 && col >= 0 && rows >= 0 && cols >= 0 && row <= view.rows && col <= view.cols && rows <= view.rows - row && cols <= view.cols - col)
@@ -157,7 +157,7 @@ def sub { r } :: own i64 -> own i64 -> own i64 -> own i64 -> MatrixView<'a> { r 
 /// ```tsuzuri run=[4,%205,%206]
 /// let data = [1, 2, 3, 4, 5, 6]
 /// let line = MatrixView.row 1 (MatrixView.of_array 2 3 data)
-/// Matrix.to_array (MatrixView.to_matrix line)
+/// Matrix.to_array (MatrixView.own line)
 /// ```
 def row { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \index view -> sub index 0 1 view.cols view
 
@@ -166,7 +166,7 @@ def row { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \inde
 /// ```tsuzuri run=[2,%205]
 /// let data = [1, 2, 3, 4, 5, 6]
 /// let column = MatrixView.col 1 (MatrixView.of_array 2 3 data)
-/// Matrix.to_array (MatrixView.to_matrix column)
+/// Matrix.to_array (MatrixView.own column)
 /// ```
 def col { r } :: own i64 -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \index view -> sub 0 index view.rows 1 view
 
@@ -184,9 +184,9 @@ def is_contiguous { r } :: MatrixView<'a> { r } -> bool = \view -> view.rows * v
 /// ```tsuzuri run=[1,%204,%202,%205,%203,%206]
 /// let data = [1, 2, 3, 4, 5, 6]
 /// let flipped = MatrixView.transpose (MatrixView.of_array 2 3 data)
-/// Matrix.to_array (MatrixView.to_matrix flipped)
+/// Matrix.to_array (MatrixView.own flipped)
 /// ```
-def to_matrix { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
+def own { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
     let count = view.rows * view.cols
     if count == 0 then Matrix.init view.rows view.cols (\_row _col -> view.data[0])
     elif is_contiguous view then Matrix.of_array view.rows view.cols (Array.sub view.offset count view.data)
@@ -239,8 +239,8 @@ def map { r } :: Copy<'a> => own ('a -> 'b) -> MatrixView<'a> { r } -> Matrix<'b
 /// ```
 def mul { r s } :: Numeric<'a> => MatrixView<'a> { r } -> MatrixView<'a> { s } -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
-    let packed_left = to_matrix left
-    let packed_right = to_matrix right
+    let packed_left = own left
+    let packed_right = own right
     Matrix.mul (ref packed_left) (ref packed_right)
 
 /// Takes an exclusive row-major array of rows * cols elements as a writable window.
@@ -360,10 +360,10 @@ def copy_from { s r } :: Copy<'a> => MatrixView<'a> { s } -> ref mut Mut<'a> { r
 /// ```tsuzuri run=[1,%204,%209,%2016]
 /// let mut data = [1, 2, 3, 4]
 /// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.map_in_place (\x -> x * x) (ref mut grid)
+/// MatrixView.map_mut (\x -> x * x) (ref mut grid)
 /// $"{data}"
 /// ```
-def map_in_place { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
+def map_mut { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
     if view.rows > 0 && view.cols > 0 then
         for i in 0i64 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
@@ -387,11 +387,11 @@ private def validate_2d_axis :: own i64 -> ref Slice.Axis -> (i64 * i64 * i64) =
 ///
 /// ```tsuzuri run=[4,%206]
 /// let m = Matrix.of_array 2 3 [1, 2, 3, 4, 5, 6]
-/// let v = MatrixView.of_matrix m
+/// let v = MatrixView.of m
 /// let r = Slice.at 1
 /// let c = Slice.every 2
 /// let sub = MatrixView.slice (ref r) (ref c) v
-/// Matrix.to_array (MatrixView.to_matrix sub)
+/// Matrix.to_array (MatrixView.own sub)
 /// ```
 def slice { r } :: ref Slice.Axis -> ref Slice.Axis -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \row_axis col_axis view ->
     let (r_start, new_rows, r_step) = validate_2d_axis view.rows row_axis
@@ -427,7 +427,7 @@ instance Copy<'a> => Index<MatrixView<'a>, (i64 * i64), 'a> {
 
 instance Index<Matrix<'a>, (Slice.Axis * Slice.Axis), MatrixView<'a>> {
     fn index axes self =
-        let mv = of_matrix self
+        let mv = of self
         match axes with
         | (r_axis, c_axis) -> slice (ref r_axis) (ref c_axis) mv
 }
@@ -498,7 +498,7 @@ private pure def resolve_2d_pos :: own i64 -> ref Slice.Pos -> i64 = \dim pos ->
 
 instance Index<Matrix<'a>, (Slice.Sel * Slice.Sel), MatrixView<'a>> {
     fn index sels self =
-        let mv = of_matrix self
+        let mv = of self
         match sels with
         | (r_sel, c_sel) ->
             match sel_layout_2d (ref r_sel) (ref c_sel) mv.offset mv.rows mv.cols mv.row_stride mv.col_stride with

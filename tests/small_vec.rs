@@ -26,7 +26,7 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
          tzroutine { let _n = SmallBytes.len (Arc.get (ref shared)) }\n\
          let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]\n\
          let shared_v = Arc.new v\n\
-         tzroutine { let _m = SmallVec.length (Arc.get (ref shared_v)) }\n\
+         tzroutine { let _m = SmallVec.len (Arc.get (ref shared_v)) }\n\
          0",
     );
     for source in [
@@ -36,13 +36,13 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
         "let b = SmallBytes.empty()\nmatch b with | SmallBytes { heap = h, len = l, inline = i, spilled = s } -> l",
         "let v: SmallVec<i64, 4> = SmallVec.empty()\nv.len",
         "let v: SmallVec<i64, 4> = SmallVec.empty()\nv.spilled",
-        "let v: SmallVec<i64, 4> = SmallVec.empty()\nlet other = { v with len = 1 }\nSmallVec.length (ref other)",
+        "let v: SmallVec<i64, 4> = SmallVec.empty()\nlet other = { v with len = 1 }\nSmallVec.len (ref other)",
     ] {
         rejects(source, "E1022");
     }
     for source in [
         "let b = SmallBytes.of_utf8 u8\"hi\"\nlet c = b\nSmallBytes.len (ref b) + SmallBytes.len (ref c)",
-        "let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2]\nlet w = v\nSmallVec.length (ref v) + SmallVec.length (ref w)",
+        "let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2]\nlet w = v\nSmallVec.len (ref v) + SmallVec.len (ref w)",
     ] {
         rejects(source, "E1012");
     }
@@ -58,7 +58,7 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
         assert!(error.message.contains("reserved"), "{}", error.message);
     }
     // Unused opt-in modules emit no IR.
-    let baseline = analyze("let mut xs = Vec.of_array [1, 2, 3]\nVec.length (ref xs)").unwrap();
+    let baseline = analyze("let mut xs = Vec.of_array [1, 2, 3]\nVec.len (ref xs)").unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&baseline, llvm::Entry::Library, wasm).unwrap();
         assert!(
@@ -265,23 +265,23 @@ test "SmallBytes Eq Ord Hash Display and HashMap key match identically across in
 test "SmallVec generic const N inline spill and boundary cases" =
     // N = 0 immediately spills on first push.
     let mut z: SmallVec<i64, 0> = SmallVec.empty()
-    eq (SmallVec.inline_capacity (ref z)) 0
+    eq (SmallVec.inline_cap (ref z)) 0
     eq (SmallVec.is_inline (ref z)) true
     eq (SmallVec.as_slice (ref z)).length 0
     SmallVec.push_mut 7 (ref mut z)
     eq (SmallVec.is_inline (ref z)) false
-    eq (SmallVec.length (ref z)) 1
+    eq (SmallVec.len (ref z)) 1
     eq (deref (SmallVec.at 0 (ref z))) 7
 
     // N = 4: inline up to 4, spill on 5.
     let mut v: SmallVec<i64, 4> = SmallVec.empty()
     for i in 1 ..= 4 do SmallVec.push_mut (i * 10) (ref mut v)
     eq (SmallVec.is_inline (ref v)) true
-    eq (SmallVec.capacity (ref v)) 4
+    eq (SmallVec.cap (ref v)) 4
     eq (Array.sum (SmallVec.as_slice (ref v))) 100
     SmallVec.push_mut 50 (ref mut v)
     eq (SmallVec.is_inline (ref v)) false
-    eq (SmallVec.length (ref v)) 5
+    eq (SmallVec.len (ref v)) 5
     eq (Array.sum (SmallVec.as_slice (ref v))) 150
 
     // Pop back to 3 and compare with inline SmallVec<i64, 4> of [10, 20, 30].
@@ -302,7 +302,7 @@ test "SmallVec generic const N inline spill and boundary cases" =
     eq (deref (SmallVec.at 1 (ref v))) 25
     let more = [35, 45, 55, 65]
     SmallVec.extend_slice (ref more) (ref mut v)
-    eq (SmallVec.length (ref v)) 7
+    eq (SmallVec.len (ref v)) 7
     eq (SmallVec.to_array (SmallVec.clone (ref v))) [10, 25, 30, 35, 45, 55, 65]
     SmallVec.clear_mut (ref mut v)
     eq (SmallVec.is_empty (ref v)) true
@@ -314,7 +314,7 @@ test "SmallVec generic const N inline spill and boundary cases" =
     eq (SmallVec.is_inline (ref pairs)) true
     SmallVec.push_mut (Pair { a: 5, b: 6 }) (ref mut pairs)
     eq (SmallVec.is_inline (ref pairs)) false
-    eq (SmallVec.length (ref pairs)) 3
+    eq (SmallVec.len (ref pairs)) 3
     eq (deref (SmallVec.at 2 (ref pairs))) (Pair { a: 5, b: 6 })
 
 private def run_drop_wraps :: ref Arc<Atomic<i64>> -> unit
@@ -531,7 +531,7 @@ fn c20_soa_validation_opacity_and_borrow_safety() {
             "E1022",
         ),
         (
-            "let mut v = Vec.with_capacity 4\nVec.__push_unchecked 0 7i64 (ref mut v)\n0",
+            "let mut v = Vec.with_cap 4\nVec.__push_unchecked 0 7i64 (ref mut v)\n0",
             "E1022",
         ),
         (

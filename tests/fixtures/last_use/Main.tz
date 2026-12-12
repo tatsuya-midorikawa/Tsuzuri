@@ -154,7 +154,7 @@ def put_view { r } :: ref { r } [i64] -> ref mut [View { r }..] -> unit = \src v
 
 export def borrow_call_move :: own i64 -> i64 = \n ->
     let xs = new [i64](4, \i -> i + n)
-    let len = Array.length (ref xs)
+    let len = Array.len (ref xs)
     let ys = Array.__set 0 77 xs
     ys[0] + ys[1] * 10 + len * 100
 
@@ -188,7 +188,7 @@ export def lend_owned_record :: own i64 -> i64 = \n ->
     let mut v = View { data: ref fallback }
     let slot = Slot { dst: ref mut v }
     let l = lend (ref xs) slot
-    let len = Array.length l.data
+    let len = Array.len l.data
     let ys = Array.__set 0 9 xs
     v.data[0] * 100 + ys[0] + len * 10
 

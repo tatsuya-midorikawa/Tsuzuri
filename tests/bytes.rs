@@ -209,15 +209,15 @@ fn pushes_take_the_vec_last() {
         let source = format!(
             "let mut out: Vec<ubyte> = Vec.empty()\n\
              Bytes.push_{name} 1{word} (ref mut out)\n\
-             Bytes.push_{name} (Vec.length (ref out) as {word}) (ref mut out)\n\
+             Bytes.push_{name} (Vec.len (ref out) as {word}) (ref mut out)\n\
              ref mut out |> Bytes.push_{name} 2{word}\n\
              Bytes.push_{name} 3{word} out\n\
-             (Bytes.load_{name} 2 (Vec.as_slice (ref out)) as i64) + Vec.length (ref out)"
+             (Bytes.load_{name} 2 (Vec.as_slice (ref out)) as i64) + Vec.len (ref out)"
         );
         analyze(&source)
             .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
     }
-    let source = "@no_trap @no_copy @terminates\ndef put :: own i64u -> ref mut Vec<ubyte> -> unit\nfn put word out =\n    Bytes.push_u64_be word out\n    Bytes.push_u32_le (word as i32u) out\n    Bytes.push_u16_be (word as i16u) out\nlet mut out: Vec<ubyte> = Vec.with_capacity 14\nput 1i64u (ref mut out)\nVec.length (ref out)";
+    let source = "@no_trap @no_copy @terminates\ndef put :: own i64u -> ref mut Vec<ubyte> -> unit\nfn put word out =\n    Bytes.push_u64_be word out\n    Bytes.push_u32_le (word as i32u) out\n    Bytes.push_u16_be (word as i16u) out\nlet mut out: Vec<ubyte> = Vec.with_cap 14\nput 1i64u (ref mut out)\nVec.len (ref out)";
     analyze(source).unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
 }
 
@@ -252,7 +252,7 @@ fn pushes_reject_other_types_orders_and_borrows() {
             "E1003",
         ),
         (
-            "let mut out: Vec<ubyte> = Vec.empty()\nref mut out |> Bytes.push_u16_be (Vec.length (ref out) as i16u)\n0",
+            "let mut out: Vec<ubyte> = Vec.empty()\nref mut out |> Bytes.push_u16_be (Vec.len (ref out) as i16u)\n0",
             "E1014",
         ),
         (
@@ -284,7 +284,7 @@ fn pushes_lower_to_one_comparison_and_two_stores() {
     for (name, ty) in WORDS {
         source.push_str(&format!("    Bytes.push_{name} (word as {ty}) out\n"));
     }
-    source.push_str("    Vec.length out\n");
+    source.push_str("    Vec.len out\n");
     let module =
         analyze(&source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
@@ -353,7 +353,7 @@ fn pushes_lower_to_one_comparison_and_two_stores() {
 /// On native and WASM at -O0 and -O3.
 #[test]
 fn pushes_into_reserved_room_allocate_nothing() {
-    let source = "test \"pushes into reserved room allocate nothing\" =\n    let mut out: Vec<ubyte> = Vec.with_capacity 29\n    let start = Alloc.snapshot ()\n    Vec.push_mut 0xAA (ref mut out)\n    Bytes.push_u16_le 0x0102i16u (ref mut out)\n    Bytes.push_u16_be 0x0304i16u (ref mut out)\n    Bytes.push_u32_le 0x05060708i32u (ref mut out)\n    Bytes.push_u32_be 0x090A0B0Ci32u (ref mut out)\n    Bytes.push_u64_le 0x1112131415161718i64u (ref mut out)\n    Bytes.push_u64_be 0x2122232425262728i64u (ref mut out)\n    let used = Alloc.since start\n    let bytes = Vec.as_slice (ref out)\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref out) == 29 && Vec.capacity (ref out) == 29 && Bytes.load_u16_le 1 bytes == 0x0102i16u && Bytes.load_u16_be 3 bytes == 0x0304i16u && Bytes.load_u32_le 5 bytes == 0x05060708i32u && Bytes.load_u32_be 9 bytes == 0x090A0B0Ci32u && Bytes.load_u64_le 13 bytes == 0x1112131415161718i64u && Bytes.load_u64_be 21 bytes == 0x2122232425262728i64u && out[1] == 2 && out[2] == 1 && out[3] == 3 && out[28] == 0x28)\n\ntest \"one byte short grows once, on the last word\" =\n    let mut out: Vec<ubyte> = Vec.with_capacity 15\n    let start = Alloc.snapshot ()\n    Bytes.push_u64_le 1i64u (ref mut out)\n    let first = Alloc.since start\n    Bytes.push_u64_be 2i64u (ref mut out)\n    let used = Alloc.since start\n    Test.is_true (first.reallocs == 0 && used.allocs == 0 && used.reallocs == 1 && used.frees == 0 && Vec.capacity (ref out) == 30 && Vec.length (ref out) == 16 && out[0] == 1 && out[7] == 0 && out[8] == 0 && out[15] == 2)\n";
+    let source = "test \"pushes into reserved room allocate nothing\" =\n    let mut out: Vec<ubyte> = Vec.with_cap 29\n    let start = Alloc.snapshot ()\n    Vec.push_mut 0xAA (ref mut out)\n    Bytes.push_u16_le 0x0102i16u (ref mut out)\n    Bytes.push_u16_be 0x0304i16u (ref mut out)\n    Bytes.push_u32_le 0x05060708i32u (ref mut out)\n    Bytes.push_u32_be 0x090A0B0Ci32u (ref mut out)\n    Bytes.push_u64_le 0x1112131415161718i64u (ref mut out)\n    Bytes.push_u64_be 0x2122232425262728i64u (ref mut out)\n    let used = Alloc.since start\n    let bytes = Vec.as_slice (ref out)\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.len (ref out) == 29 && Vec.cap (ref out) == 29 && Bytes.load_u16_le 1 bytes == 0x0102i16u && Bytes.load_u16_be 3 bytes == 0x0304i16u && Bytes.load_u32_le 5 bytes == 0x05060708i32u && Bytes.load_u32_be 9 bytes == 0x090A0B0Ci32u && Bytes.load_u64_le 13 bytes == 0x1112131415161718i64u && Bytes.load_u64_be 21 bytes == 0x2122232425262728i64u && out[1] == 2 && out[2] == 1 && out[3] == 3 && out[28] == 0x28)\n\ntest \"one byte short grows once, on the last word\" =\n    let mut out: Vec<ubyte> = Vec.with_cap 15\n    let start = Alloc.snapshot ()\n    Bytes.push_u64_le 1i64u (ref mut out)\n    let first = Alloc.since start\n    Bytes.push_u64_be 2i64u (ref mut out)\n    let used = Alloc.since start\n    Test.is_true (first.reallocs == 0 && used.allocs == 0 && used.reallocs == 1 && used.frees == 0 && Vec.cap (ref out) == 30 && Vec.len (ref out) == 16 && out[0] == 1 && out[7] == 0 && out[8] == 0 && out[15] == 2)\n";
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for target in [Target::Native, Target::Wasm32] {
@@ -1258,15 +1258,15 @@ xs[7] as i64"#,
         r#"@no_copy @terminates
 def rep_vec :: own i64 -> own i64 -> ref mut Vec<ubyte> -> unit
 fn rep_vec d c out = Bytes.extend_repeat_within d c out
-let mut v: Vec<ubyte> = Vec.with_capacity 16
+let mut v: Vec<ubyte> = Vec.with_cap 16
 Vec.push_mut 65ubyte (ref mut v)
 Vec.push_mut 66ubyte (ref mut v)
-rep_vec (Vec.length (ref v)) 5 (ref mut v)
+rep_vec (Vec.len (ref v)) 5 (ref mut v)
 ref mut v |> Bytes.extend_repeat_within 2 3
-Vec.length (ref v)"#,
+Vec.len (ref v)"#,
         r#"pure def pure_lz :: ref [ubyte] -> [ubyte]
 fn pure_lz seed =
-    let mut v: Vec<ubyte> = Vec.with_capacity 32
+    let mut v: Vec<ubyte> = Vec.with_cap 32
     Vec.extend_slice seed (ref mut v)
     Bytes.extend_repeat_within seed.length 12 (ref mut v)
     let mut arr = Vec.to_array v
@@ -1320,7 +1320,7 @@ let s = "abc"B
             "E1003",
         ),
         (
-            "let mut v: Vec<ubyte> = Vec.empty()\nref mut v |> Bytes.extend_repeat_within (Vec.length (ref v)) 1",
+            "let mut v: Vec<ubyte> = Vec.empty()\nref mut v |> Bytes.extend_repeat_within (Vec.len (ref v)) 1",
             "E1014",
         ),
     ] {
@@ -1347,7 +1347,7 @@ fn mix buf out tbl idx num =
 
 export def run_mix :: f64 -> i64 = \num ->
     let mut buf = new [ubyte](32, \_ -> 1ubyte)
-    let mut out: Vec<ubyte> = Vec.with_capacity 32
+    let mut out: Vec<ubyte> = Vec.with_cap 32
     Vec.push_mut 1ubyte (ref mut out)
     Vec.push_mut 2ubyte (ref mut out)
     let tbl: i8ux16 = Simd.splat 3ubyte
@@ -1511,7 +1511,7 @@ def verify_vec_repeat :: unit -> bool
 fn verify_vec_repeat _unit =
     let mut ok = true
     // 1. Pre-reserved Vec<ubyte>: 0 allocations across all distances 1..=40 and counts 0..=300.
-    let mut pre: Vec<ubyte> = Vec.with_capacity 400
+    let mut pre: Vec<ubyte> = Vec.with_cap 400
     let mut ref_buf = new [ubyte](400, \_ -> 0ubyte)
     let counts = [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 129, 300]
     let start = Alloc.snapshot ()
@@ -1550,12 +1550,12 @@ fn verify_vec_repeat _unit =
             if Vec.as_slice (ref dyn_v) != ref ref_buf[0 ..< dist + cnt] then
                 ok = false
         // `count == 0` after passing bounds check must not grow capacity.
-        let mut zero_cap: Vec<ubyte> = Vec.with_capacity dist
+        let mut zero_cap: Vec<ubyte> = Vec.with_cap dist
         for i in 0 ..< dist do
             Vec.push_mut (i as ubyte) (ref mut zero_cap)
-        let cap_before = Vec.capacity (ref zero_cap)
+        let cap_before = Vec.cap (ref zero_cap)
         Bytes.extend_repeat_within dist 0 (ref mut zero_cap)
-        if Vec.capacity (ref zero_cap) != cap_before || Vec.length (ref zero_cap) != dist then
+        if Vec.cap (ref zero_cap) != cap_before || Vec.len (ref zero_cap) != dist then
             ok = false
     ok
 
@@ -1573,11 +1573,11 @@ fn wasm_trap_probe target dist cnt =
 
 export def wasm_vec_trap_probe :: own i64 -> own i64 -> i64
 fn wasm_vec_trap_probe dist cnt =
-    let mut v: Vec<ubyte> = Vec.with_capacity 16
+    let mut v: Vec<ubyte> = Vec.with_cap 16
     for i in 0 ..< 16 do
         Vec.push_mut ((0xC1 + i) as ubyte) (ref mut v)
     Bytes.extend_repeat_within dist cnt (ref mut v)
-    Vec.length (ref v)
+    Vec.len (ref v)
 
 test "exhaustive distance 1..=40 x count 0..=300 repeat copy and canary check" =
     Test.is_true (verify_repeat_sweep ())

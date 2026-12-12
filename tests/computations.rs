@@ -1637,7 +1637,7 @@ fn io_builder_mutable_loops_and_capture_safety() {
         "record Decoder { buffer: string, count: i64 }
 union Step = | Keep of i64 | Skip | Stop
 def stream_sum :: i64 -> IO<i64> = \\limit -> IO {
-    let mut acc: Vec<i64> = Vec.with_capacity 4
+    let mut acc: Vec<i64> = Vec.with_cap 4
     let mut dec = Decoder { buffer: \"\", count: 0 }
     let mut idx = 0
     while idx < limit do
@@ -1657,7 +1657,7 @@ def stream_sum :: i64 -> IO<i64> = \\limit -> IO {
     let! left = IO.pure 5i64
     and! right = IO.pure 7i64
     let mut total = left + right + dec.count + dec.buffer.length
-    for pos in 0 .. Vec.length (ref acc) - 1 do
+    for pos in 0 .. Vec.len (ref acc) - 1 do
         total = total + acc[pos]
     return total
 }
@@ -1708,7 +1708,7 @@ with_resources"
         let mut local_vec = seed
         let! extra = IO.pure 5i64
         local_vec = Vec.push extra local_vec
-        return Vec.length (ref local_vec)
+        return Vec.len (ref local_vec)
     }
     IO {
         let! a = act
@@ -1781,12 +1781,12 @@ snapshot_twice",
         ),
         // Outer non-Copy `Vec` moved into `IO` cannot be used again in outer scope -> E1012.
         (
-            "let v = Vec.of_array [1i64, 2i64]\nlet act1 = IO { let w = v; return Vec.length (ref w) }\nlet act2 = IO { let w = v; return Vec.length (ref w) }\n(act1, act2)",
+            "let v = Vec.of_array [1i64, 2i64]\nlet act1 = IO { let w = v; return Vec.len (ref w) }\nlet act2 = IO { let w = v; return Vec.len (ref w) }\n(act1, act2)",
             "E1012",
         ),
         // Outer non-Copy `Vec` moved inside a `while` loop inside `IO` -> E1012.
         (
-            "let v = Vec.of_array [1i64, 2i64]\nlet act = IO {\n    let mut n = 0\n    while n < 2 do\n        let w = v\n        n = n + Vec.length (ref w)\n    return n\n}\nIO { let! a = act; let! b = act; return a + b }",
+            "let v = Vec.of_array [1i64, 2i64]\nlet act = IO {\n    let mut n = 0\n    while n < 2 do\n        let w = v\n        n = n + Vec.len (ref w)\n    return n\n}\nIO { let! a = act; let! b = act; return a + b }",
             "E1012",
         ),
         // Outer `let mut` variable mutated or `ref mut`-borrowed inside `IO` -> E1014.

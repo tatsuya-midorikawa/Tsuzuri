@@ -21,7 +21,7 @@ fn array_basics =
     let pairs = Array.zip (ref sub) (ref reversed)
     let nested = [sub, reversed]
     let concatenated = Array.concat (ref nested)
-    Array.length (ref values) + Array.sum (ref joined) + Array.sum (ref concatenated) + pairs.length
+    Array.len (ref values) + Array.sum (ref joined) + Array.sum (ref concatenated) + pairs.length
 
 export def borrowed_search :: i64
 fn borrowed_search =
@@ -113,7 +113,7 @@ export def first_duplicate :: i64
 fn first_duplicate =
     let values = [1, 2, 2, 2, 3]
     let needle = 2
-    Maybe.get (Array.binary_search (ref needle) (ref values))
+    Maybe.get (Array.bsearch (ref needle) (ref values))
 
 export def filtered :: i64
 fn filtered =
@@ -153,7 +153,7 @@ fn foldr_union_state =
         | Error _ -> -1
     let fourth = match rendered with
         | Ok items ->
-            let count = Vec.length (ref items)
+            let count = Vec.len (ref items)
             (String.join (ref ",") (ref (Vec.to_array items))).length * 1000 + count
         | Error _ -> -1
     first * 1000000 + second * 10000 + third * 100000000 + fourth

@@ -680,19 +680,19 @@ def main :: unit -> i32 = \\() ->
 
     let! opened_r = File.open "e24.bin" File.Read
     let mut br = BufIo.reader_cap 32 (Result.get opened_r)
-    let mut line: Vec<ubyte> = Vec.with_capacity 256
+    let mut line: Vec<ubyte> = Vec.with_cap 256
     let r_snap = Alloc.snapshot ()
     let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l1 = Vec.length (ref line)
+    let l1 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok2 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l2 = Vec.length (ref line)
+    let l2 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok3 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l3 = Vec.length (ref line)
+    let l3 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok4 = Result.get (BufIo.read_line 256 (ref mut line) (ref mut br))
-    let l4 = Vec.length (ref line)
+    let l4 = Vec.len (ref line)
     let mut tail = [0ubyte, 0ubyte]
     let ex_res = BufIo.read_exact (ref mut tail[0 ..< 2]) (ref mut br)
     let ex_ok = Result.is_ok (ref ex_res)
@@ -995,7 +995,7 @@ fn found map count =
     let mut index = 0
     while index < count do
         let key = index * 7919 - 5000
-        if HashMap.contains_key key (ref map) && deref (HashMap.at key (ref map)) == index then total = total + 1
+        if HashMap.has key (ref map) && deref (HashMap.at key (ref map)) == index then total = total + 1
         index = index + 1
     total
 
@@ -1003,7 +1003,7 @@ def map_text :: own HashMap<i64, i64> -> string
 fn map_text start =
     let map = fill start 2000
     let sum = HashMap.fold (\\total _key value -> total + deref value) 0 (ref map)
-    $"len:{HashMap.length (ref map)} found:{found (ref map) 2000} sum:{sum}"
+    $"len:{HashMap.len (ref map)} found:{found (ref map) 2000} sum:{sum}"
 
 def tried_text :: own Result<HashMap<i64, i64>, Os.Error> -> string
 fn tried_text made =
@@ -1024,7 +1024,7 @@ fn set_text start =
         let key = to_string index
         if HashSet.contains_ref (ref key) (ref set) then present = present + 1
         index = index + 1
-    $"len:{HashSet.length (ref set)} present:{present}"
+    $"len:{HashSet.len (ref set)} present:{present}"
 
 def flood_mix :: i64u -> i64
 fn flood_mix hash =
@@ -1034,9 +1034,9 @@ fn flood_mix hash =
 
 def colliding_keys :: i64 -> Vec<i64>
 fn colliding_keys count =
-    let mut keys = Vec.with_capacity count
+    let mut keys = Vec.with_cap count
     let mut candidate = 0
-    while Vec.length (ref keys) < count do
+    while Vec.len (ref keys) < count do
         if ((flood_mix (Hash.hash (ref candidate))) & 2047) == 0 then keys = Vec.push_owned candidate keys
         candidate = candidate + 1
     keys
@@ -1046,10 +1046,10 @@ fn flood_text start =
     let keys = colliding_keys 600
     let mut map = start
     let mut index = 0
-    while index < Vec.length (ref keys) do
+    while index < Vec.len (ref keys) do
         map = HashMap.insert keys[index] index map
         index = index + 1
-    if HashMap.length (ref map) == 600 && HashMap.longest_probe (ref map) <= 64 then "flood ok" else "flood bad"
+    if HashMap.len (ref map) == 600 && HashMap.longest_probe (ref map) <= 64 then "flood ok" else "flood bad"
 
 def main :: unit -> i32 = \\() ->
     let! made = HashMap.randomized ()
@@ -1114,7 +1114,7 @@ def main :: unit -> i32 = \\() ->
     let source = new [i64](200, \\i -> i * 3)
     let! shuffled = Array.random_shuffle source
     do! say (shuffle_text shuffled (ref source))
-    let! moved = Array.random_shuffle_in_place source
+    let! moved = Array.random_shuffle_mut source
     do! say (shuffle_text moved (ref source))
     let! choice = Array.random_choice source
     do! say (choice_text choice (ref source))
@@ -1125,7 +1125,7 @@ def main :: unit -> i32 = \\() ->
     let! none = Array.random_choices 0 source
     do! say (picked_text none (ref source))
     let words = ["a", "bb", "ccc", "dddd"]
-    let! mixed = Array.random_shuffle_in_place words
+    let! mixed = Array.random_shuffle_mut words
     do! say (words_text mixed)
     0
 `);
@@ -2302,19 +2302,19 @@ def main :: unit -> i32 = \\() ->
 
     let! opened_r = File.open "e24.bin" File.Read
     let mut br = BufIo.reader_cap 32 (Result.get opened_r)
-    let mut line: Vec<ubyte> = Vec.with_capacity 256
+    let mut line: Vec<ubyte> = Vec.with_cap 256
     let r_snap = Alloc.snapshot ()
     let ok1 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l1 = Vec.length (ref line)
+    let l1 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok2 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l2 = Vec.length (ref line)
+    let l2 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok3 = Result.get (BufIo.read_line 64 (ref mut line) (ref mut br))
-    let l3 = Vec.length (ref line)
+    let l3 = Vec.len (ref line)
     Vec.clear_mut (ref mut line)
     let ok4 = Result.get (BufIo.read_line 256 (ref mut line) (ref mut br))
-    let l4 = Vec.length (ref line)
+    let l4 = Vec.len (ref line)
     let mut tail = [0ubyte, 0ubyte]
     let ex_res = BufIo.read_exact (ref mut tail[0 ..< 2]) (ref mut br)
     let ex_ok = Result.is_ok (ref ex_res)

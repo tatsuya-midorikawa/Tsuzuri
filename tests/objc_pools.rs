@@ -1,4 +1,4 @@
-//! M10: `ObjC.with_autorelease_pool`, the pool of the `@main` of an Objective-C image, and the
+//! M10: `ObjC.pool`, the pool of the `@main` of an Objective-C image, and the
 //! runtime macro that makes the scheduler run a pool around each run of a tzroutine.
 //!
 //! The expected shapes are written by hand from the ticket (the order lock, push, call, drop,
@@ -121,8 +121,7 @@ fn with_classes(rest: &str) -> String {
 
 #[test]
 fn the_pool_calls_its_function_and_returns_its_result() {
-    let module =
-        accepts("def f :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> 1)\n0\n");
+    let module = accepts("def f :: unit -> i64 = \\() -> ObjC.pool (\\() -> 1)\n0\n");
     let f = module
         .functions
         .iter()
@@ -130,18 +129,18 @@ fn the_pool_calls_its_function_and_returns_its_result() {
         .unwrap();
     assert_eq!(f.signature.result, tsuzuri::check::Type::I64);
     // The result is whatever the function returns, an owned value too.
-    accepts("def f :: unit -> string = \\() -> ObjC.with_autorelease_pool (\\() -> \"text\")\n0\n");
-    accepts("def f :: unit -> unit = \\() -> ObjC.with_autorelease_pool (\\() -> ())\n0\n");
+    accepts("def f :: unit -> string = \\() -> ObjC.pool (\\() -> \"text\")\n0\n");
+    accepts("def f :: unit -> unit = \\() -> ObjC.pool (\\() -> ())\n0\n");
     // The pipeline form and the function value.
     accepts(
-        "def f :: unit -> i64 = \\() -> (\\() -> 1) |> ObjC.with_autorelease_pool\n\
-         def g :: unit -> i64 = \\() ->\n    let pool = ObjC.with_autorelease_pool\n    pool (\\() -> 2)\n0\n",
+        "def f :: unit -> i64 = \\() -> (\\() -> 1) |> ObjC.pool\n\
+         def g :: unit -> i64 = \\() ->\n    let pool = ObjC.pool\n    pool (\\() -> 2)\n0\n",
     );
     // The argument is a function of `unit`.
     for source in [
-        "let x = ObjC.with_autorelease_pool 1\n0\n",
-        "let x = ObjC.with_autorelease_pool (\\(n: i64) -> n)\n0\n",
-        "let x: string = ObjC.with_autorelease_pool (\\() -> 1)\n0\n",
+        "let x = ObjC.pool 1\n0\n",
+        "let x = ObjC.pool (\\(n: i64) -> n)\n0\n",
+        "let x: string = ObjC.pool (\\() -> 1)\n0\n",
     ] {
         assert_eq!(check_err(source).code, "E1003", "{source}");
     }
@@ -152,18 +151,18 @@ fn the_pool_is_a_pinning_boundary() {
     // Code that touches a thread-bound class runs inside the pool, and `pinned` stops there.
     let module = accepts(&with_classes(
         "\
-def pooled :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> touch ())
+def pooled :: unit -> i64 = \\() -> ObjC.pool (\\() -> touch ())
 
-def piped :: unit -> i64 = \\() -> (\\() -> touch ()) |> ObjC.with_autorelease_pool
+def piped :: unit -> i64 = \\() -> (\\() -> touch ()) |> ObjC.pool
 
-def named :: unit -> i64 = \\() -> ObjC.with_autorelease_pool touch
+def named :: unit -> i64 = \\() -> ObjC.pool touch
 
 def main :: unit -> i32 = \\() ->
     tzroutine {
         let _a = pooled ()
         let _b = piped ()
         let _c = named ()
-        let _d = ObjC.with_autorelease_pool (\\() -> touch ())
+        let _d = ObjC.pool (\\() -> touch ())
     }
     0
 ",
@@ -196,7 +195,7 @@ def main :: unit -> i32 = \\() ->
     // A pool keeps some thread, not the main thread: code of the main thread stays out of a
     // tzroutine, and runs in a pool of `main`.
     let main_thread = check_err(&with_classes(
-        "def main :: unit -> i32 = \\() ->\n    tzroutine {\n        ObjC.with_autorelease_pool (\\() -> view ())\n    }\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    tzroutine {\n        ObjC.pool (\\() -> view ())\n    }\n    0\n",
     ));
     assert_eq!(
         main_thread.kind,
@@ -205,11 +204,11 @@ def main :: unit -> i32 = \\() ->
         main_thread.message
     );
     accepts(&with_classes(
-        "def main :: unit -> i32 = \\() ->\n    ObjC.with_autorelease_pool (\\() -> view ())\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    ObjC.pool (\\() -> view ())\n    0\n",
     ));
     // The value of the function is not one that escapes with `pinned` code in it.
     let escaping = check_err(&with_classes(
-        "let hold = \\() -> touch ()\nlet _n = ObjC.with_autorelease_pool hold\n0\n",
+        "let hold = \\() -> touch ()\nlet _n = ObjC.pool hold\n0\n",
     ));
     assert_eq!(
         escaping.kind,
@@ -221,19 +220,12 @@ def main :: unit -> i32 = \\() ->
 
 #[test]
 fn the_pool_has_the_effect_extern() {
-    let impure = check_err(
-        "pure def f :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> 1)\n0\n",
-    );
+    let impure = check_err("pure def f :: unit -> i64 = \\() -> ObjC.pool (\\() -> 1)\n0\n");
     assert_eq!(impure.code, "E1029", "{}", impure.message);
-    assert!(
-        impure.message.contains("ObjC.with_autorelease_pool"),
-        "{}",
-        impure.message
-    );
+    assert!(impure.message.contains("ObjC.pool"), "{}", impure.message);
     // The effect is `extern` in a program that names no class too, and nothing else of the
     // pool: no allocation and no trap.
-    let module =
-        accepts("def f :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> 1)\n0\n");
+    let module = accepts("def f :: unit -> i64 = \\() -> ObjC.pool (\\() -> 1)\n0\n");
     let summary = effects::summarize(
         &module,
         effects::Options::new(effects::Scope::All, EffectSet::ALL),
@@ -250,9 +242,8 @@ fn the_pool_has_the_effect_extern() {
         assert!(!found.contains(absent), "{absent:?}");
     }
     // As for `ObjC.retain`, a checked attribute does not hold over a call of the runtime.
-    let attribute = check_err(
-        "@no_alloc\ndef f :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> 1)\n0\n",
-    );
+    let attribute =
+        check_err("@no_alloc\ndef f :: unit -> i64 = \\() -> ObjC.pool (\\() -> 1)\n0\n");
     assert_eq!(
         attribute.kind,
         Some(DiagnosticKind::EffectExternInAttribute.id()),
@@ -272,7 +263,7 @@ fn the_pool_needs_the_capability_ffi() {
             ),
             (
                 "Main.tz",
-                "def main :: unit -> i32 = \\() -> ObjC.with_autorelease_pool (\\() -> 0)\n",
+                "def main :: unit -> i32 = \\() -> ObjC.pool (\\() -> 0)\n",
             ),
         ],
     );
@@ -285,7 +276,7 @@ fn the_pool_needs_the_capability_ffi() {
     assert!(!output.status.success(), "{text}");
     assert!(
         text.contains(
-            "the root package may not use capability 'ffi' ('ObjC.with_autorelease_pool'); add \"ffi\" to allow in [capabilities]"
+            "the root package may not use capability 'ffi' ('ObjC.pool'); add \"ffi\" to allow in [capabilities]"
         ),
         "{text}"
     );
@@ -294,8 +285,7 @@ fn the_pool_needs_the_capability_ffi() {
     let _ = fs::remove_dir_all(root);
 }
 
-const POOL_ONLY: &str =
-    "export def run :: own i64 -> i64\nfn run n = ObjC.with_autorelease_pool (\\() -> n + 1)\n";
+const POOL_ONLY: &str = "export def run :: own i64 -> i64\nfn run n = ObjC.pool (\\() -> n + 1)\n";
 
 #[test]
 fn pool_builtin_pins_only_where_the_scheduler_runs() {
@@ -303,7 +293,7 @@ fn pool_builtin_pins_only_where_the_scheduler_runs() {
     // the pop are all, and the tzroutine runtime is not linked.
     let ir = apple(&accepts(POOL_ONLY), llvm::Entry::Library);
     assert!(!ir.contains("tsuzuri_tz_"), "{ir}");
-    let lines = body(&ir, "@tz.builtin.ObjC.with_autorelease_pool.");
+    let lines = body(&ir, "@tz.builtin.ObjC.pool.");
     let push = at(&lines, "call ptr @objc_autoreleasePoolPush()");
     let drop = at(&lines, "call void @tz.closure.drop(");
     let pop = at(&lines, "call void @objc_autoreleasePoolPop(ptr ");
@@ -332,12 +322,12 @@ fn pool_builtin_pins_only_where_the_scheduler_runs() {
     // A program that starts a tzroutine, and one whose `Parallel.*` runs chunks on helper
     // tzroutines: the thread is kept from before the push to after the pop.
     for program in [
-        "def work :: unit -> i64 = \\() -> ObjC.with_autorelease_pool (\\() -> 1)\n\
+        "def work :: unit -> i64 = \\() -> ObjC.pool (\\() -> 1)\n\
          def main :: unit -> i32 = \\() ->\n    tzroutine {\n        let _n = work ()\n    }\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    let squares = Parallel.map (\\(n: i64) -> ObjC.with_autorelease_pool (\\() -> n * n)) [1, 2, 3]\n    if squares[0] == 1 then 0 else 1\n",
+        "def main :: unit -> i32 = \\() ->\n    let squares = Parallel.map (\\(n: i64) -> ObjC.pool (\\() -> n * n)) [1, 2, 3]\n    if squares[0] == 1 then 0 else 1\n",
     ] {
         let ir = apple(&accepts(program), llvm::Entry::Console);
-        let lines = body(&ir, "@tz.builtin.ObjC.with_autorelease_pool.");
+        let lines = body(&ir, "@tz.builtin.ObjC.pool.");
         let lock = at(&lines, "call void @tsuzuri_tz_lock_thread()");
         let push = at(&lines, "call ptr @objc_autoreleasePoolPush()");
         let drop = at(&lines, "call void @tz.closure.drop(");
@@ -367,7 +357,7 @@ extern \"objc_autoreleasePoolPop\" def pool_pop :: i64 -> unit
 export def run :: own i64 -> i64
 fn run n =
     let pool = pool_push ()
-    let m = ObjC.with_autorelease_pool (\\() -> n + 1)
+    let m = ObjC.pool (\\() -> n + 1)
     pool_pop pool
     m
 ",
@@ -419,7 +409,7 @@ fn main_pool_only_in_programs_that_use_objc() {
     let (ir, lines) = console_main(&with_classes(
         "@trusted\nextern \"tzobjc_each\" def each :: (i64 -> i64) -> i64\n\n\
          def bump :: i64 -> i64 = \\n -> n + 1\n\n\
-         def main :: unit -> i32 = \\() ->\n    let _n = touch () + each bump\n    tzroutine {\n        let _m = ObjC.with_autorelease_pool (\\() -> touch ())\n    }\n    0\n",
+         def main :: unit -> i32 = \\() ->\n    let _n = touch () + each bump\n    tzroutine {\n        let _m = ObjC.pool (\\() -> touch ())\n    }\n    0\n",
     ));
     let enter = position(&lines, "@tsuzuri_tz_scope_enter()");
     let push = position(&lines, PUSH);
@@ -472,8 +462,7 @@ fn main_pool_only_in_programs_that_use_objc() {
     );
 
     // A program whose only use of Objective-C is a pool.
-    let (ir, lines) =
-        console_main("def main :: unit -> i32 = \\() -> ObjC.with_autorelease_pool (\\() -> 0)\n");
+    let (ir, lines) = console_main("def main :: unit -> i32 = \\() -> ObjC.pool (\\() -> 0)\n");
     assert!(lines.iter().any(|line| line == PUSH), "{ir}");
     assert!(lines.iter().any(|line| line == POP), "{ir}");
 
@@ -547,7 +536,7 @@ fn a_builtin_body_that_releases_declares_the_release() {
 fn only_an_apple_target_reaches_the_pool() {
     let called = accepts(POOL_ONLY);
     let value = accepts(
-        "export def run :: own i64 -> i64\nfn run n =\n    let pool = ObjC.with_autorelease_pool\n    pool (\\() -> n + 1)\n",
+        "export def run :: own i64 -> i64\nfn run n =\n    let pool = ObjC.pool\n    pool (\\() -> n + 1)\n",
     );
     for module in [&called, &value] {
         let wasm = llvm::emit_target(module, llvm::Entry::Library, true).unwrap_err();
@@ -663,7 +652,7 @@ fn trap_mode_return_excludes_the_pool() {
     // on the host's thread. The driver refuses the combination before it looks at the target.
     for source in [
         POOL_ONLY,
-        "export def run :: own i64 -> i64\nfn run n =\n    let pool = ObjC.with_autorelease_pool\n    pool (\\() -> n + 1)\n",
+        "export def run :: own i64 -> i64\nfn run n =\n    let pool = ObjC.pool\n    pool (\\() -> n + 1)\n",
     ] {
         let root = temp_project("trap-return", &[("Main.tz", source)]);
         let output = Command::new(bin())
@@ -682,7 +671,7 @@ fn trap_mode_return_excludes_the_pool() {
         assert!(text.contains("\"code\":\"E2000\""), "{text}");
         assert!(text.contains("\"kind\":\"option_conflict\""), "{text}");
         assert!(
-            text.contains("--trap-mode return cannot be combined with ObjC.with_autorelease_pool"),
+            text.contains("--trap-mode return cannot be combined with ObjC.pool"),
             "{text}"
         );
         let _ = fs::remove_dir_all(root);

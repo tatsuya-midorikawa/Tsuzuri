@@ -159,7 +159,7 @@ fn os_builtins_declare_runtime_only_when_reached() {
 #[test]
 fn seeded_hash_containers_need_no_runtime_but_randomized_ones_do() {
     let seeded = module(
-        "export def seeded :: i64\nfn seeded =\n    let map: HashMap<i64, i64> = HashMap.insert 1 2 (HashMap.with_seed 7i64u)\n    HashMap.length (&map) + HashMap.longest_probe (&map)\n",
+        "export def seeded :: i64\nfn seeded =\n    let map: HashMap<i64, i64> = HashMap.insert 1 2 (HashMap.with_seed 7i64u)\n    HashMap.len (&map) + HashMap.longest_probe (&map)\n",
     );
     for wasm in [false, true] {
         let ir = ir(&seeded, llvm::Entry::Library, wasm);
@@ -167,7 +167,7 @@ fn seeded_hash_containers_need_no_runtime_but_randomized_ones_do() {
         assert!(!ir.contains("wasm-import-module"), "{ir}");
     }
     let randomized = module(
-        "def main :: unit -> i32 = \\() ->\n    let! map = HashMap.randomized ()\n    let map: HashMap<i64, i64> = map\n    do! IO.writeln (HashMap.length (&map))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! map = HashMap.randomized ()\n    let map: HashMap<i64, i64> = map\n    do! IO.writeln (HashMap.len (&map))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&randomized, llvm::Entry::Library, wasm);

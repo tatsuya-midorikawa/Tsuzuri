@@ -1,7 +1,7 @@
 def sum_all :: ref [i64] -> i64
 fn sum_all values =
     let mut total = 0
-    for i in 0 ..= Array.length values - 1 do
+    for i in 0 ..= Array.len values - 1 do
         total = total + values[i]
     total
 

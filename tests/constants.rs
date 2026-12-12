@@ -195,7 +195,7 @@ fn temporary_constant_borrows_do_not_escape() {
         "String.len (&Text)",
         "String.len ref Text",
         "String.len Text",
-        "Array.length (&Values)",
+        "Array.len (&Values)",
     ] {
         let source =
             format!("const Text: string = \"hello\"\nconst Values: [i64] = [1, 2]\n{expression}");
@@ -968,9 +968,9 @@ fn plain_constants_read_in_place_are_static_data() {
     for body in [
         "Table[1]",
         "Table.length",
-        "Array.length Table",
-        "Array.length (ref Table)",
-        "Array.length &Table",
+        "Array.len Table",
+        "Array.len (ref Table)",
+        "Array.len &Table",
         "Array.sum Table",
         "Array.sum (ref Table[1..3])",
         "Grid[2]",
@@ -994,7 +994,7 @@ fn plain_constants_read_in_place_are_static_data() {
 #[test]
 fn static_data_is_defined_once_per_constant_and_only_when_used() {
     let data = static_data(&plain_program(
-        "Table[0] + Table[1] + Array.length (ref Table) + Grid[0] + Table.length",
+        "Table[0] + Table[1] + Array.len (ref Table) + Grid[0] + Table.length",
     ));
     assert_eq!(data.len(), 2, "{data:?}");
     assert!(data[0].starts_with("@tz.static."), "{data:?}");
@@ -1104,7 +1104,7 @@ fn static_data_is_never_written_moved_or_exclusively_borrowed() {
     for source in [
         "const Table: [i64] = [1, 2]\ndef replace :: ref mut [i64] -> unit\nfn replace xs = *xs = [1]\nreplace (ref mut Table)",
         "const Table: [i64] = [1, 2]\nlet r = ref mut Table\nr.length",
-        "const Table: [i64] = [1, 2]\ndef sort :: unit -> unit\nfn sort _ = Array.sort_in_place (ref mut Table[0..2])\nsort ()",
+        "const Table: [i64] = [1, 2]\ndef sort :: unit -> unit\nfn sort _ = Array.sort_mut (ref mut Table[0..2])\nsort ()",
         "const Table: [i64] = [1, 2]\nTable[0] = 5\nTable[0]",
     ] {
         let error = analyze(source).unwrap_err();

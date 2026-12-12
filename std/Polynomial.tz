@@ -94,7 +94,7 @@ pure def eval_complex :: Elementary<'a> => own Complex<'a> -> ref ['a] -> Comple
 /// Tensor.to_array (Polynomial.eval_tensor [1.0, 2.0, 3.0] (Tensor.view xs))
 /// ```
 pure def eval_tensor :: Elementary<'a> => ref ['a] -> ref Tensor.View<'a> -> Tensor<'a> = \coefficients points ->
-    let packed = Tensor.to_tensor points
+    let packed = Tensor.own points
     let values = Tensor.as_array (ref packed)
     let out = new ['a](values.length, \index -> eval values[index] coefficients)
     Tensor.of_array (Array.copy (Tensor.shape points)) out
@@ -263,7 +263,7 @@ pure def from_roots_complex :: Elementary<'a> => ref [Complex<'a>] -> [Complex<'
 private def vector :: Elementary<'a> => ref Tensor.View<'a> -> Result<['a], Error> = \view ->
     let rank = (Tensor.shape view).length
     if rank != 1 then Result.Error (Error.InvalidRank rank)
-    else Result.Ok (Tensor.to_array (Tensor.to_tensor view))
+    else Result.Ok (Tensor.to_array (Tensor.own view))
 
 // Row `i` of the result holds the `terms` basis values at `points[i]`: basis 0 is the powers, 1 the Chebyshev
 // polynomials of the first kind, 2 the Legendre polynomials.

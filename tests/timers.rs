@@ -134,7 +134,7 @@ fn the_function_of_a_timer_holds_no_borrow() {
 
 #[test]
 fn the_period_of_a_tick_must_be_positive() {
-    let module = accepts("let ticks = Time.tick 0\nChannel.length (ref ticks)\n");
+    let module = accepts("let ticks = Time.tick 0\nChannel.len (ref ticks)\n");
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(ir.contains("icmp sgt i64 %arg0, 0"), "{ir}");
 }
@@ -213,7 +213,7 @@ fn the_timers_load_what_their_types_name() {
         ("let quote = '\"'\nTime.after 1\n", "Channel"),
         ("$\"{Time.after 1}\"\n", "Channel"),
         (
-            "$\"a {{b}} {Channel.length (ref (Time.tick 1))} c\"\n",
+            "$\"a {{b}} {Channel.len (ref (Time.tick 1))} c\"\n",
             "Channel",
         ),
         ("$\"{\"x\"}{Time.after_func 1 f}\"\n", "Timer"),

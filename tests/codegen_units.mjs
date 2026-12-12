@@ -1122,7 +1122,7 @@ fn local n =
 def frames :: i64 -> i64
 fn frames n =
     let xs = [|n, n + 1, n + 2|]
-    List.fold (\s v -> s + v) 0 xs + List.length xs
+    List.fold (\s v -> s + v) 0 xs + List.len xs
 `,
   "Two.tz": String.raw`def run :: i64 -> i64
 fn run n = Lib.skip n 9 + Lib.tock (n + 1) 9i64

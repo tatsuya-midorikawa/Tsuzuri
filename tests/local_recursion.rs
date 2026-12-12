@@ -208,8 +208,8 @@ fn checks_local_let_rec_types_and_captures() {
         "def f :: i64 -> i64 = \\n ->\n    let scale = 2\n    let rec go = \\k -> if k == 0 then scale else go (k - 1)\n    go n\n",
         "def f :: string -> i64 -> i64 = \\text n ->\n    let rec go = \\k -> if k == 0 then String.len (ref text) else go (k - 1)\n    go n\n",
         "def f :: [i64] -> i64 = \\values ->\n    let rec go = \\i -> if i == values.length then 0 else values[i] + go (i + 1)\n    go 0\n",
-        "def f :: [|i64|] -> i64 = \\values ->\n    let rec go = \\k -> if k == 0 then List.length (ref values) else go (k - 1)\n    go 2\n",
-        "def f :: i64 -> i64 = \\n ->\n    let values = Vec.push 7 (Vec.empty())\n    let rec go = \\k -> if k == 0 then Vec.length (ref values) else go (k - 1)\n    go n\n",
+        "def f :: [|i64|] -> i64 = \\values ->\n    let rec go = \\k -> if k == 0 then List.len (ref values) else go (k - 1)\n    go 2\n",
+        "def f :: i64 -> i64 = \\n ->\n    let values = Vec.push 7 (Vec.empty())\n    let rec go = \\k -> if k == 0 then Vec.len (ref values) else go (k - 1)\n    go n\n",
         "record Named { name: string, size: i64 }\ndef f :: Named -> i64 = \\item ->\n    let rec go = \\k -> if k == 0 then item.size else go (k - 1)\n    go 2\n",
         "def f :: i64 -> i64 = \\n ->\n    let double = \\x -> x * 2\n    let rec go = \\k -> if k == 0 then 0 else double k + go (k - 1)\n    go n\n",
     ] {
@@ -370,7 +370,7 @@ fn local_let_rec_values_escape_as_closures() {
         // Applied to one argument.
         "def partial :: i64 -> (i64 -> i64) = \\step ->\n    let rec add = \\x y -> if x == 0 then y else add (x - 1) (y + step)\n    add 3\n",
         // Passed to a function from its own body, which builds a new closure.
-        "def f :: i64 -> [i64] = \\n ->\n    let rec spread = \\k -> if k <= 0 then [0] else Array.map spread [k - 1] |> Array.length |> (\\count -> [count as i64])\n    spread n\n",
+        "def f :: i64 -> [i64] = \\n ->\n    let rec spread = \\k -> if k <= 0 then [0] else Array.map spread [k - 1] |> Array.len |> (\\count -> [count as i64])\n    spread n\n",
         // The functions of a group, returned together.
         "def pair :: i64 -> (i64 -> bool) * (i64 -> bool) = \\base ->\n    let rec even = \\m -> if m == base then true else odd (m - 1)\n    and odd = \\m -> if m == base then false else even (m - 1)\n    (even, odd)\n",
         // A closure inside the body that mentions the function.

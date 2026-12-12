@@ -9,23 +9,8 @@ const STD_VEC: &str = include_str!("../std/Vec.tz");
 /// The functions of `Vec` that are compiler builtins instead of std source (`Vec.push` and the rest of the module that
 /// existed before the members of `List<T>`).
 const BUILTINS: [&str; 17] = [
-    "at",
-    "capacity",
-    "clear",
-    "clone",
-    "empty",
-    "get",
-    "is_empty",
-    "length",
-    "of_array",
-    "pop",
-    "push",
-    "reserve",
-    "set",
-    "swap",
-    "to_array",
-    "truncate",
-    "with_capacity",
+    "at", "cap", "clear", "clone", "empty", "get", "is_empty", "len", "of_array", "pop", "push",
+    "reserve", "set", "swap", "to_array", "truncate", "with_cap",
 ];
 
 /// Every public member of `List<T>` (.NET 10), with the functions of `Vec` that stand for it. An overload that is a
@@ -34,14 +19,14 @@ const BUILTINS: [&str; 17] = [
 /// has `extend_from_within` (C16), the `AddRange` of a `GetRange` of the same list without the temporary list.
 const MEMBERS: [(&str, &[&str]); 63] = [
     ("List<T>()", &["empty"]),
-    ("List<T>(Int32)", &["with_capacity"]),
+    ("List<T>(Int32)", &["with_cap"]),
     (
         "List<T>(IEnumerable<T>)",
         &["of_array", "of_list", "of_seq", "clone"],
     ),
-    ("Capacity (get)", &["capacity"]),
-    ("Capacity (set)", &["set_capacity"]),
-    ("Count", &["length"]),
+    ("Capacity (get)", &["cap"]),
+    ("Capacity (set)", &["set_cap"]),
+    ("Count", &["len"]),
     ("Item[Int32] (get)", &["at", "get"]),
     ("Item[Int32] (set)", &["set"]),
     ("Add", &["add"]),
@@ -53,14 +38,14 @@ const MEMBERS: [(&str, &[&str]); 63] = [
     ("CollectionsMarshal.AsSpan", &["as_slice", "as_mut_slice"]),
     ("ref CollectionsMarshal.AsSpan(list)[index]", &["at_mut"]),
     ("AddRange(GetRange(Int32, Int32))", &["extend_from_within"]),
-    ("BinarySearch(T)", &["binary_search", "binary_searchr"]),
+    ("BinarySearch(T)", &["bsearch", "bsearchr"]),
     (
         "BinarySearch(T, IComparer<T>)",
-        &["binary_search_with", "binary_search_withr"],
+        &["bsearch_with", "bsearch_withr"],
     ),
     (
         "BinarySearch(Int32, Int32, T, IComparer<T>)",
-        &["binary_search_range"],
+        &["bsearch_range"],
     ),
     ("Clear", &["clear", "clear_mut"]),
     ("Contains", &["contains", "containsr"]),
@@ -68,10 +53,7 @@ const MEMBERS: [(&str, &[&str]); 63] = [
     ("CopyTo(T[])", &["copy_to"]),
     ("CopyTo(T[], Int32)", &["copy_to_at"]),
     ("CopyTo(Int32, T[], Int32, Int32)", &["copy_to_range"]),
-    (
-        "EnsureCapacity",
-        &["ensure_capacity", "ensure_capacity_mut"],
-    ),
+    ("EnsureCapacity", &["grow", "grow_mut"]),
     ("Exists", &["exists", "existsr"]),
     ("Find", &["find", "findr"]),
     ("FindAll", &["find_all"]),
@@ -94,7 +76,7 @@ const MEMBERS: [(&str, &[&str]); 63] = [
         "FindLastIndex(Int32, Int32, Predicate<T>)",
         &["find_last_index_range"],
     ),
-    ("ForEach", &["for_each", "for_eachr"]),
+    ("ForEach", &["each", "eachr"]),
     ("GetEnumerator", &["iter"]),
     ("GetRange", &["get_range"]),
     ("IndexOf(T)", &["index_of", "index_ofr"]),
@@ -120,8 +102,8 @@ const MEMBERS: [(&str, &[&str]); 63] = [
         &["sort_range", "sort_range_with", "sort_range_withr"],
     ),
     ("ToArray", &["to_array"]),
-    ("TrimExcess", &["trim_excess"]),
-    ("TrueForAll", &["true_for_all", "true_for_allr"]),
+    ("TrimExcess", &["shrink"]),
+    ("TrueForAll", &["all", "allr"]),
     ("(not in .NET) pop", &["pop", "pop_mut"]),
     ("(not in .NET) push", &["push"]),
     ("(not in .NET) reserve", &["reserve", "reserve_mut"]),
@@ -136,22 +118,22 @@ const NOT_PROVIDED: [&str; 1] = ["AsReadOnly"];
 
 /// The `r` forms, which borrow each element or the item to look for.
 const BORROWING_FORMS: [&str; 16] = [
-    "binary_search_withr",
-    "binary_searchr",
+    "allr",
+    "bsearch_withr",
+    "bsearchr",
     "containsr",
     "convert_allr",
+    "eachr",
     "existsr",
     "find_indexr",
     "find_last_indexr",
     "find_lastr",
     "findr",
-    "for_eachr",
     "index_ofr",
     "last_index_ofr",
     "remove_allr",
     "remover",
     "sort_withr",
-    "true_for_allr",
 ];
 
 fn count_tests(source: &str) -> usize {
@@ -394,12 +376,12 @@ fn value_forms_need_copy_elements_and_r_forms_borrow() {
     // The value forms copy an element to give it to the callback, so a Vec of strings is rejected.
     for call in [
         "Vec.exists (\\w -> w.length > 0) words",
-        "Vec.true_for_all (\\w -> w.length > 0) words",
+        "Vec.all (\\w -> w.length > 0) words",
         "Vec.find (\\w -> w.length > 0) words",
         "Vec.find_all (\\w -> w.length > 0) words",
         "Vec.find_index (\\w -> w.length > 0) words",
         "Vec.find_last_index (\\w -> w.length > 0) words",
-        "Vec.for_each (\\w -> assert (w.length > 0)) words",
+        "Vec.each (\\w -> assert (w.length > 0)) words",
         "Vec.convert_all (\\w -> w.length) words",
         "Vec.sort_with (\\a b -> a.length - b.length) words",
         "Vec.get_range 0 1 words",
@@ -413,10 +395,10 @@ fn value_forms_need_copy_elements_and_r_forms_borrow() {
     // The r forms borrow each element, so they accept any element type.
     for call in [
         "Vec.existsr (\\w -> w.length > 0) words",
-        "Vec.true_for_allr (\\w -> w.length > 0) words",
+        "Vec.allr (\\w -> w.length > 0) words",
         "Vec.find_indexr (\\w -> w.length > 0) words",
         "Vec.find_last_indexr (\\w -> w.length > 0) words",
-        "Vec.for_eachr (\\w -> assert (w.length > 0)) words",
+        "Vec.eachr (\\w -> assert (w.length > 0)) words",
         "Vec.convert_allr (\\w -> w.length) words",
         "match Vec.remove_allr (\\w -> w.length > 5) words with | (rest, removed) -> removed",
         "(Vec.sort_withr (\\a b -> a.length - b.length) words).length",
@@ -426,8 +408,8 @@ fn value_forms_need_copy_elements_and_r_forms_borrow() {
         "Vec.index_ofr (ref target) words",
         "Vec.last_index_ofr (ref target) words",
         "match Vec.remover (ref target) words with | (rest, found) -> found",
-        "Vec.binary_searchr (ref target) words",
-        "Vec.binary_search_withr (ref target) (\\a b -> a.length - b.length) words",
+        "Vec.bsearchr (ref target) words",
+        "Vec.bsearch_withr (ref target) (\\a b -> a.length - b.length) words",
     ] {
         accepts(&format!(
             "let words = Vec.of_array [\"a\"]\nlet target = \"a\"\n{call}"
@@ -442,7 +424,7 @@ fn value_forms_need_copy_elements_and_r_forms_borrow() {
         "Vec.index_of_range \"a\" 0 1 words",
         "Vec.last_index_of_from \"a\" 0 words",
         "Vec.last_index_of_range \"a\" 0 1 words",
-        "Vec.binary_search \"a\" words",
+        "Vec.bsearch \"a\" words",
         "(Vec.add \"b\" words).length",
         "(Vec.insert 0 \"b\" words).length",
         "(Vec.remove_at 0 words).length",
@@ -452,9 +434,9 @@ fn value_forms_need_copy_elements_and_r_forms_borrow() {
         "(Vec.sort words).length",
         "(Vec.sort_range 0 1 words).length",
         "(Vec.append (Vec.empty()) words).length",
-        "(Vec.set_capacity 5 words).length",
-        "(Vec.ensure_capacity 5 words).length",
-        "(Vec.trim_excess words).length",
+        "(Vec.set_cap 5 words).length",
+        "(Vec.grow 5 words).length",
+        "(Vec.shrink words).length",
         "match Vec.remove \"a\" words with | (rest, found) -> found",
     ] {
         accepts(&format!("let words = Vec.of_array [\"a\"]\n{call}"));
@@ -471,8 +453,8 @@ fn updates_consume_the_vec_and_loans_block_them() {
         "Vec.remove_range 0 1 values",
         "Vec.reverse values",
         "Vec.sort values",
-        "Vec.set_capacity 9 values",
-        "Vec.trim_excess values",
+        "Vec.set_cap 9 values",
+        "Vec.shrink values",
     ] {
         rejects(
             &format!("let values = Vec.of_array [1, 2]\nlet changed = {update}\nvalues.length"),
@@ -529,7 +511,7 @@ fn updates_consume_the_vec_and_loans_block_them() {
         );
     }
     accepts(
-        "let mut values = Vec.of_array [2, 1]\nvalues = Vec.sort values\nvalues = Vec.insert 1 9 values\nvalues = Vec.remove_range 0 1 values\nvalues = Vec.set_capacity 8 values\nvalues[0]",
+        "let mut values = Vec.of_array [2, 1]\nvalues = Vec.sort values\nvalues = Vec.insert 1 9 values\nvalues = Vec.remove_range 0 1 values\nvalues = Vec.set_cap 8 values\nvalues[0]",
     );
 }
 
@@ -573,11 +555,11 @@ fn the_vec_is_the_last_argument_so_pipelines_and_compositions_work() {
     );
     // An argument before the Vec may borrow it, because the Vec itself is moved last.
     accepts(
-        "let mut values = Vec.of_array [1, 2]\nvalues = Vec.insert (Vec.length (ref values)) 3 values\nvalues[2]",
+        "let mut values = Vec.of_array [1, 2]\nvalues = Vec.insert (Vec.len (ref values)) 3 values\nvalues[2]",
     );
     // The call consumes the Vec, so the old binding cannot be used after it.
     rejects(
-        "let values = Vec.of_array [1, 2]\nlet more = Vec.insert (Vec.length (ref values)) 3 values\nvalues.length",
+        "let values = Vec.of_array [1, 2]\nlet more = Vec.insert (Vec.len (ref values)) 3 values\nvalues.length",
         "E1012",
     );
 }
@@ -589,7 +571,7 @@ fn the_r_suffix_names_the_borrowing_forms() {
     }
     // The members that existed before keep their names and their types, except that the Vec is now the last argument.
     accepts(
-        "let mut values: Vec<i64> = Vec.empty()\nvalues = Vec.push 1 values\nvalues = Vec.set 0 2 values\nvalues = Vec.swap 0 0 values\nlet size = Vec.length (ref values)\nlet space = Vec.capacity (ref values)\nmatch Vec.pop values with | (rest, last) -> Vec.is_empty (ref rest)",
+        "let mut values: Vec<i64> = Vec.empty()\nvalues = Vec.push 1 values\nvalues = Vec.set 0 2 values\nvalues = Vec.swap 0 0 values\nlet size = Vec.len (ref values)\nlet space = Vec.cap (ref values)\nmatch Vec.pop values with | (rest, last) -> Vec.is_empty (ref rest)",
     );
     accepts(
         "let values = Vec.of_array [1, 2]\nlet copy = Vec.clone (ref values)\nlet items = Vec.to_array copy\nfor word in Vec.iter (ref values) do ()\nitems[0]",

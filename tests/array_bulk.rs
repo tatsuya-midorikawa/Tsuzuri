@@ -15,7 +15,7 @@ fn array_bulk_source_apis_and_borrowed_results() {
         "let values = [\"a\", \"bb\"]\n(Maybe.get (Array.try_findr (text -> text.length == 2) (ref values))).length",
         "let values = [3, 1, 2]\n*(Array.minr (ref values))",
         "let values = [1, 2, 3]\nArray.foldr_back (value -> state -> deref value + state) 0 (ref values)",
-        "let values = [1, 2, 2, 3]\nlet target = 2\nMaybe.get (Array.binary_search (ref target) (ref values))",
+        "let values = [1, 2, 2, 3]\nlet target = 2\nMaybe.get (Array.bsearch (ref target) (ref values))",
         "let left = [\"first\", \"second\"]\nlet right = [\"first\", \"second\"]\nArray.equal (ref left) (ref right)",
     ] {
         let module = analyze(source)
@@ -365,7 +365,7 @@ fn function_body<'a>(ir: &'a str, name: &str) -> &'a str {
 /// `memcpy` copies their headers. The length is the pointer width of the target, and the intrinsic is declared once.
 #[test]
 fn copies_of_plain_elements_lower_to_memcpy() {
-    let source = "def run :: ref [ubyte] -> ref [(i32 * i64)] -> ref [[i64]] -> ref [[[i64]]] -> ref Vec<f64> -> i64\nfn run bytes pairs rows nested numbers =\n    let a = Array.append bytes bytes\n    let b = Array.append pairs pairs\n    let c = Array.append rows rows\n    let d = Array.concat rows\n    let e = Array.concat nested\n    let f = Vec.clone numbers\n    let g = deref (ref bytes[1..<2])\n    a.length + b.length + c.length + d.length + e.length + Vec.length (ref f) + g.length\n";
+    let source = "def run :: ref [ubyte] -> ref [(i32 * i64)] -> ref [[i64]] -> ref [[[i64]]] -> ref Vec<f64> -> i64\nfn run bytes pairs rows nested numbers =\n    let a = Array.append bytes bytes\n    let b = Array.append pairs pairs\n    let c = Array.append rows rows\n    let d = Array.concat rows\n    let e = Array.concat nested\n    let f = Vec.clone numbers\n    let g = deref (ref bytes[1..<2])\n    a.length + b.length + c.length + d.length + e.length + Vec.len (ref f) + g.length\n";
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     let header_copy = "ptrtoint (ptr getelementptr (%tz.array, ptr null, i32 1) to i64)\n";

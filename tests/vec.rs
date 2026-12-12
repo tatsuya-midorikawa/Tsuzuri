@@ -65,11 +65,11 @@ fn vec_capacity_and_clone_lowering() {
         "let values = Vec.push 42 (Vec.empty())\nvalues[0]",
         "let values = Vec.push \"owned\" (Vec.empty())\n(Vec.at 0 (ref values)).length",
         "let values = Vec.of_array [1, 2]\nlet values = Vec.reserve 10 values\nlet values = Vec.swap 0 1 values\nlet values = Vec.set 0 42 values\nlet array = Vec.to_array values\narray[0]",
-        "let values = Vec.push 42 (Vec.empty())\nmatch Vec.pop values with | (remaining, item) -> Vec.length (ref remaining) + Maybe.get item",
-        "let values = Vec.push \"owned\" (Vec.empty())\nlet values = Vec.truncate 0 values\nlet values = Vec.clear values\nVec.length (ref values)",
-        "let values: Vec<i64> = Vec.empty()\nVec.length (ref values)",
-        "let values: Vec<string> = Vec.with_capacity 4\nVec.capacity (ref values)",
-        "let values: Vec<i64> = Vec.with_capacity 4\nlet copy = Vec.clone (ref values)\nVec.is_empty (ref copy)",
+        "let values = Vec.push 42 (Vec.empty())\nmatch Vec.pop values with | (remaining, item) -> Vec.len (ref remaining) + Maybe.get item",
+        "let values = Vec.push \"owned\" (Vec.empty())\nlet values = Vec.truncate 0 values\nlet values = Vec.clear values\nVec.len (ref values)",
+        "let values: Vec<i64> = Vec.empty()\nVec.len (ref values)",
+        "let values: Vec<string> = Vec.with_cap 4\nVec.cap (ref values)",
+        "let values: Vec<i64> = Vec.with_cap 4\nlet copy = Vec.clone (ref values)\nVec.is_empty (ref copy)",
     ] {
         let module = analyze(source).unwrap();
         for wasm in [false, true] {
@@ -101,15 +101,15 @@ fn vec_views_block_the_vec_while_they_live() {
     for (body, code) in [
         // The slice of a Vec cannot be copied into that Vec: its shared borrow and the exclusive one overlap.
         (
-            "Vec.extend_slice (Vec.as_slice (ref v)) (ref mut v)\nVec.length (ref v)",
+            "Vec.extend_slice (Vec.as_slice (ref v)) (ref mut v)\nVec.len (ref v)",
             "E1014",
         ),
         (
-            "v = Vec.add_range (Vec.as_slice (ref v)) v\nVec.length (ref v)",
+            "v = Vec.add_range (Vec.as_slice (ref v)) v\nVec.len (ref v)",
             "E1014",
         ),
         (
-            "v = Vec.insert_range 0 (Vec.as_slice (ref v)) v\nVec.length (ref v)",
+            "v = Vec.insert_range 0 (Vec.as_slice (ref v)) v\nVec.len (ref v)",
             "E1014",
         ),
         // A live shared slice keeps the Vec from growing, moving and being lent exclusively.
@@ -126,7 +126,7 @@ fn vec_views_block_the_vec_while_they_live() {
             "E1014",
         ),
         (
-            "let s = Vec.as_slice (ref v)\nlet moved = v\ns.length + Vec.length (ref moved)",
+            "let s = Vec.as_slice (ref v)\nlet moved = v\ns.length + Vec.len (ref moved)",
             "E1014",
         ),
         (
@@ -135,7 +135,7 @@ fn vec_views_block_the_vec_while_they_live() {
         ),
         // A live exclusive view keeps every other use out, reads too.
         (
-            "let m = Vec.as_mut_slice (ref mut v)\nVec.length (ref v) + m.length",
+            "let m = Vec.as_mut_slice (ref mut v)\nVec.len (ref v) + m.length",
             "E1014",
         ),
         (
@@ -215,12 +215,12 @@ fn copies_and_element_writes_keep_the_loans_of_the_elements() {
 #[test]
 fn vec_views_end_with_their_last_use() {
     for body in [
-        "let s = Vec.as_slice (ref v)\nlet t = Vec.as_slice (ref v)\ns.length + t.length + Vec.length (ref v)",
-        "let s = Vec.as_slice (ref v)\nlet n = Array.sum s\nVec.push_mut n (ref mut v)\nVec.length (ref v)",
-        "let m = Vec.as_mut_slice (ref mut v)\nArray.sort_in_place m\nVec.push_mut 3 (ref mut v)\nv[0]",
-        "let e = Vec.at_mut 1 (ref mut v)\nderef e = 7\nVec.extend_slice (ref more) (ref mut v)\nv[1] + Vec.length (ref v)",
-        "Vec.extend_slice (ref more) (ref mut v)\nlet moved = more\nVec.length (ref v) + moved.length",
-        "let copy = Vec.clone (ref v)\nVec.extend_slice (Vec.as_slice (ref copy)) (ref mut v)\nVec.length (ref v)",
+        "let s = Vec.as_slice (ref v)\nlet t = Vec.as_slice (ref v)\ns.length + t.length + Vec.len (ref v)",
+        "let s = Vec.as_slice (ref v)\nlet n = Array.sum s\nVec.push_mut n (ref mut v)\nVec.len (ref v)",
+        "let m = Vec.as_mut_slice (ref mut v)\nArray.sort_mut m\nVec.push_mut 3 (ref mut v)\nv[0]",
+        "let e = Vec.at_mut 1 (ref mut v)\nderef e = 7\nVec.extend_slice (ref more) (ref mut v)\nv[1] + Vec.len (ref v)",
+        "Vec.extend_slice (ref more) (ref mut v)\nlet moved = more\nVec.len (ref v) + moved.length",
+        "let copy = Vec.clone (ref v)\nVec.extend_slice (Vec.as_slice (ref copy)) (ref mut v)\nVec.len (ref v)",
     ] {
         accepts(&format!(
             "let mut v = Vec.of_array [2, 1]\nlet more = [3]\n{body}"
@@ -242,7 +242,7 @@ fn function_body<'a>(ir: &'a str, prefix: &str) -> &'a str {
 /// allocated or freed on the way (`add_range` and `insert_range` used to copy the slice into one first).
 #[test]
 fn slice_copies_lower_to_memcpy_without_a_temporary_array() {
-    let source = "export def copied :: i64\nfn copied =\n    let more: [ubyte] = [1, 2, 3]\n    let mut values: Vec<ubyte> = Vec.with_capacity 8\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 1 (ref more) values\n    Vec.length (ref values)\n";
+    let source = "export def copied :: i64\nfn copied =\n    let more: [ubyte] = [1, 2, 3]\n    let mut values: Vec<ubyte> = Vec.with_cap 8\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 1 (ref more) values\n    Vec.len (ref values)\n";
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for wasm in [false, true] {
@@ -296,7 +296,7 @@ fn slice_copies_lower_to_memcpy_without_a_temporary_array() {
 /// need a clone allocate one block each and nothing else. On native and WASM at -O0 and -O3.
 #[test]
 fn slice_copies_into_reserved_room_allocate_nothing() {
-    let source = "test \"flat copies allocate nothing\" =\n    let more: [ubyte] = [1, 2, 3, 4, 5]\n    let mut values: Vec<ubyte> = Vec.with_capacity 32\n    let start = Alloc.snapshot ()\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 2 (ref more) values\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 15 && values[2] == 1 && values[7] == 3)\n\ntest \"nested copies allocate one block per element\" =\n    let more = [[1, 2], [3]]\n    let mut values: Vec<[i64]> = Vec.with_capacity 8\n    let start = Alloc.snapshot ()\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 0 (ref more) values\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 6 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 6)\n\ntest \"views allocate nothing\" =\n    let mut values = Vec.of_array [3, 1, 2]\n    let start = Alloc.snapshot ()\n    let total = Array.sum (Vec.as_slice (ref values))\n    Array.sort_in_place (Vec.as_mut_slice (ref mut values))\n    let slot = Vec.at_mut 2 (ref mut values)\n    deref slot = deref slot + total\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && values[0] == 1 && values[2] == 9)\n";
+    let source = "test \"flat copies allocate nothing\" =\n    let more: [ubyte] = [1, 2, 3, 4, 5]\n    let mut values: Vec<ubyte> = Vec.with_cap 32\n    let start = Alloc.snapshot ()\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 2 (ref more) values\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.len (ref values) == 15 && values[2] == 1 && values[7] == 3)\n\ntest \"nested copies allocate one block per element\" =\n    let more = [[1, 2], [3]]\n    let mut values: Vec<[i64]> = Vec.with_cap 8\n    let start = Alloc.snapshot ()\n    Vec.extend_slice (ref more) (ref mut values)\n    let values = Vec.add_range (ref more) values\n    let values = Vec.insert_range 0 (ref more) values\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 6 && used.reallocs == 0 && used.frees == 0 && Vec.len (ref values) == 6)\n\ntest \"views allocate nothing\" =\n    let mut values = Vec.of_array [3, 1, 2]\n    let start = Alloc.snapshot ()\n    let total = Array.sum (Vec.as_slice (ref values))\n    Array.sort_mut (Vec.as_mut_slice (ref mut values))\n    let slot = Vec.at_mut 2 (ref mut values)\n    deref slot = deref slot + total\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && values[0] == 1 && values[2] == 9)\n";
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for target in [Target::Native, Target::Wasm32] {
@@ -329,7 +329,7 @@ fn slice_copies_into_reserved_room_allocate_nothing() {
 #[test]
 fn vec_views_keep_the_effect_promises() {
     accepts(
-        "@no_alloc\n@no_trap\n@no_copy\ndef total :: ref Vec<i64> -> i64\nfn total values = Array.sum (Vec.as_slice values)\n@no_alloc\n@no_copy\ndef sort_all :: ref mut Vec<i64> -> unit\nfn sort_all values = Array.sort_in_place (Vec.as_mut_slice values)\n@no_alloc\n@no_copy\ndef bump :: ref mut Vec<i64> -> unit\nfn bump values =\n    let slot = Vec.at_mut 0 values\n    deref slot = deref slot + 1\n0",
+        "@no_alloc\n@no_trap\n@no_copy\ndef total :: ref Vec<i64> -> i64\nfn total values = Array.sum (Vec.as_slice values)\n@no_alloc\n@no_copy\ndef sort_all :: ref mut Vec<i64> -> unit\nfn sort_all values = Array.sort_mut (Vec.as_mut_slice values)\n@no_alloc\n@no_copy\ndef bump :: ref mut Vec<i64> -> unit\nfn bump values =\n    let slot = Vec.at_mut 0 values\n    deref slot = deref slot + 1\n0",
     );
     rejects(
         "@no_trap\ndef bump :: ref mut Vec<i64> -> unit\nfn bump values =\n    let slot = Vec.at_mut 0 values\n    deref slot = deref slot + 1\n0",
@@ -350,16 +350,16 @@ fn vec_views_keep_the_effect_promises() {
 fn extend_from_within_keeps_the_borrow_rules() {
     let three = "let mut v = Vec.of_array [1, 2, 3]\n";
     for body in [
-        "Vec.extend_from_within (Vec.length (ref v) - 2) 2 (ref mut v)\nv[4]",
+        "Vec.extend_from_within (Vec.len (ref v) - 2) 2 (ref mut v)\nv[4]",
         "ref mut v |> Vec.extend_from_within 0 1\nv[3]",
-        "Vec.extend_from_within 3 0 (ref mut v)\nVec.length (ref v)",
-        "let n = Vec.length (ref v)\nVec.extend_from_within 0 n (ref mut v)\nVec.extend_from_within n n (ref mut v)\nv[8]",
+        "Vec.extend_from_within 3 0 (ref mut v)\nVec.len (ref v)",
+        "let n = Vec.len (ref v)\nVec.extend_from_within 0 n (ref mut v)\nVec.extend_from_within n n (ref mut v)\nv[8]",
     ] {
         accepts(&format!("{three}{body}"));
     }
     for (body, code) in [
         (
-            "ref mut v |> Vec.extend_from_within (Vec.length (ref v) - 1) 1\nv[3]",
+            "ref mut v |> Vec.extend_from_within (Vec.len (ref v) - 1) 1\nv[3]",
             "E1014",
         ),
         (
@@ -413,7 +413,7 @@ fn extend_from_within_keeps_the_borrow_rules() {
 /// that need no clone go with one `llvm.memcpy`; nothing else is allocated or freed. The same IR on every run.
 #[test]
 fn extend_from_within_lowers_to_one_check_and_a_memcpy_from_the_grown_buffer() {
-    let source = "export def copied :: i64\nfn copied =\n    let mut values: Vec<i64> = Vec.with_capacity 2\n    Vec.push_mut 7 (ref mut values)\n    Vec.extend_from_within 0 1 (ref mut values)\n    Vec.extend_from_within 0 2 (ref mut values)\n    Vec.length (ref values)\n";
+    let source = "export def copied :: i64\nfn copied =\n    let mut values: Vec<i64> = Vec.with_cap 2\n    Vec.push_mut 7 (ref mut values)\n    Vec.extend_from_within 0 1 (ref mut values)\n    Vec.extend_from_within 0 2 (ref mut values)\n    Vec.len (ref values)\n";
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for wasm in [false, true] {
@@ -492,7 +492,7 @@ fn extend_from_within_lowers_to_one_check_and_a_memcpy_from_the_grown_buffer() {
 /// the new length; elements that need a clone allocate one block each. On native and WASM at -O0 and -O3.
 #[test]
 fn extend_from_within_allocates_only_to_grow() {
-    let source = "test \"a copy into reserved room allocates nothing\" =\n    let mut values: Vec<i64> = Vec.with_capacity 16\n    Vec.extend_slice (ref [1, 2, 3, 4]) (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    Vec.extend_from_within 0 7 (ref mut values)\n    Vec.extend_from_within 14 0 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 14 && Vec.capacity (ref values) == 16 && values[4] == 2 && values[6] == 4 && values[13] == 4)\n\ntest \"a copy past the capacity reallocates once\" =\n    let mut values = Vec.of_array [1, 2, 3, 4]\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    let middle = Alloc.since start\n    Vec.extend_from_within 0 7 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (middle.reallocs == 1 && used.allocs == 0 && used.reallocs == 2 && used.frees == 0 && Vec.capacity (ref values) == 16 && Vec.length (ref values) == 14 && values[6] == 4 && values[13] == 4)\n\ntest \"nested copies allocate one block per element\" =\n    let mut values: Vec<[i64]> = Vec.with_capacity 8\n    Vec.push_mut [1, 2] (ref mut values)\n    Vec.push_mut [3] (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 0 2 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 2 && used.reallocs == 0 && used.frees == 0 && Vec.length (ref values) == 4 && (Vec.at 2 (ref values))[1] == 2 && (Vec.at 3 (ref values))[0] == 3)\n";
+    let source = "test \"a copy into reserved room allocates nothing\" =\n    let mut values: Vec<i64> = Vec.with_cap 16\n    Vec.extend_slice (ref [1, 2, 3, 4]) (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    Vec.extend_from_within 0 7 (ref mut values)\n    Vec.extend_from_within 14 0 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Vec.len (ref values) == 14 && Vec.cap (ref values) == 16 && values[4] == 2 && values[6] == 4 && values[13] == 4)\n\ntest \"a copy past the capacity reallocates once\" =\n    let mut values = Vec.of_array [1, 2, 3, 4]\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 1 3 (ref mut values)\n    let middle = Alloc.since start\n    Vec.extend_from_within 0 7 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (middle.reallocs == 1 && used.allocs == 0 && used.reallocs == 2 && used.frees == 0 && Vec.cap (ref values) == 16 && Vec.len (ref values) == 14 && values[6] == 4 && values[13] == 4)\n\ntest \"nested copies allocate one block per element\" =\n    let mut values: Vec<[i64]> = Vec.with_cap 8\n    Vec.push_mut [1, 2] (ref mut values)\n    Vec.push_mut [3] (ref mut values)\n    let start = Alloc.snapshot ()\n    Vec.extend_from_within 0 2 (ref mut values)\n    let used = Alloc.since start\n    Test.is_true (used.allocs == 2 && used.reallocs == 0 && used.frees == 0 && Vec.len (ref values) == 4 && (Vec.at 2 (ref values))[1] == 2 && (Vec.at 3 (ref values))[0] == 3)\n";
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for target in [Target::Native, Target::Wasm32] {
@@ -527,7 +527,7 @@ fn extend_from_within_allocates_only_to_grow() {
 /// caller's `Vec.push` / `Vec.push_mut` site.
 #[test]
 fn vec_push_hot_cold_split_and_single_check() {
-    let source = "export def push_all :: i64 -> i64\nfn push_all n =\n    let mut a: Vec<i64> = Vec.empty()\n    let mut b: Vec<ubyte> = Vec.empty()\n    let mut c: Vec<string> = Vec.empty()\n    for i in 0 .. n do\n        Vec.push_mut i (ref mut a)\n        Vec.push_mut (i as ubyte) (ref mut b)\n        c = Vec.push_owned (to_string i) c\n    Vec.length (ref a) + Vec.length (ref b) + Vec.length (ref c)\n";
+    let source = "export def push_all :: i64 -> i64\nfn push_all n =\n    let mut a: Vec<i64> = Vec.empty()\n    let mut b: Vec<ubyte> = Vec.empty()\n    let mut c: Vec<string> = Vec.empty()\n    for i in 0 .. n do\n        Vec.push_mut i (ref mut a)\n        Vec.push_mut (i as ubyte) (ref mut b)\n        c = Vec.push_owned (to_string i) c\n    Vec.len (ref a) + Vec.len (ref b) + Vec.len (ref c)\n";
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for wasm in [false, true] {
@@ -640,28 +640,28 @@ fn vec_push_growth_boundaries_and_drop_elements() {
 test "empty Vec growth sequence matches 0->4->8->16->32 for push and push_mut" =
     let mut vm: Vec<i64> = Vec.empty()
     let mut vo: Vec<i64> = Vec.empty()
-    let mut ok = Vec.capacity (ref vm) == 0 && Vec.capacity (ref vo) == 0
+    let mut ok = Vec.cap (ref vm) == 0 && Vec.cap (ref vo) == 0
     for i in 0 ..= 16 do
         Vec.push_mut (i * 3) (ref mut vm)
         vo = Vec.push_owned (i * 3) vo
         let expected_cap = if i < 4 then 4 elif i < 8 then 8 elif i < 16 then 16 else 32
-        ok = ok && Vec.length (ref vm) == i + 1 && Vec.capacity (ref vm) == expected_cap
-        ok = ok && Vec.length (ref vo) == i + 1 && Vec.capacity (ref vo) == expected_cap
+        ok = ok && Vec.len (ref vm) == i + 1 && Vec.cap (ref vm) == expected_cap
+        ok = ok && Vec.len (ref vo) == i + 1 && Vec.cap (ref vo) == expected_cap
     for i in 0 ..= 16 do
         ok = ok && vm[i] == i * 3 && vo[i] == i * 3
     Test.is_true ok
 
 test "non-power-of-two with_capacity doubles cleanly" =
-    let mut v1: Vec<i64> = Vec.with_capacity 1
-    let mut v2: Vec<i64> = Vec.with_capacity 2
-    let mut v3: Vec<i64> = Vec.with_capacity 3
-    let mut v5: Vec<i64> = Vec.with_capacity 5
+    let mut v1: Vec<i64> = Vec.with_cap 1
+    let mut v2: Vec<i64> = Vec.with_cap 2
+    let mut v3: Vec<i64> = Vec.with_cap 3
+    let mut v5: Vec<i64> = Vec.with_cap 5
     for i in 0 ..= 6 do
         Vec.push_mut i (ref mut v1)
         Vec.push_mut i (ref mut v2)
         Vec.push_mut i (ref mut v3)
         Vec.push_mut i (ref mut v5)
-    Test.is_true (Vec.capacity (ref v1) == 8 && Vec.capacity (ref v2) == 8 && Vec.capacity (ref v3) == 12 && Vec.capacity (ref v5) == 10 && v1[6] == 6 && v3[6] == 6 && v5[6] == 6)
+    Test.is_true (Vec.cap (ref v1) == 8 && Vec.cap (ref v2) == 8 && Vec.cap (ref v3) == 12 && Vec.cap (ref v5) == 10 && v1[6] == 6 && v3[6] == 6 && v5[6] == 6)
 
 test "Drop elements and zero-sized records push across growth boundaries" =
     let mut words: Vec<string> = Vec.empty()
@@ -669,12 +669,12 @@ test "Drop elements and zero-sized records push across growth boundaries" =
     for i in 0 ..= 9 do
         Vec.push_mut (to_string i) (ref mut words)
         Vec.push_mut (EmptyRec {}) (ref mut units)
-    Test.is_true (Vec.length (ref words) == 10 && Vec.capacity (ref words) == 16 && deref (Vec.at 0 (ref words)) == "0" && deref (Vec.at 9 (ref words)) == "9" && Vec.length (ref units) == 10 && Vec.capacity (ref units) == 16)
+    Test.is_true (Vec.len (ref words) == 10 && Vec.cap (ref words) == 16 && deref (Vec.at 0 (ref words)) == "0" && deref (Vec.at 9 (ref words)) == "9" && Vec.len (ref units) == 10 && Vec.cap (ref units) == 16)
 
 test "multiple push_mut calls in one loop allocate zero times inside capacity" =
-    let mut a: Vec<i64> = Vec.with_capacity 64
-    let mut b: Vec<i64> = Vec.with_capacity 64
-    let mut c: Vec<i64> = Vec.with_capacity 64
+    let mut a: Vec<i64> = Vec.with_cap 64
+    let mut b: Vec<i64> = Vec.with_cap 64
+    let mut c: Vec<i64> = Vec.with_cap 64
     let start = Alloc.snapshot ()
     for i in 0 ..= 63 do
         Vec.push_mut i (ref mut a)
@@ -737,13 +737,13 @@ fn vec_push_grow_one_overflow_traps_at_call_site() {
         "fn push_mut_site x =\n",
         "    let mut v: Vec<i64> = Vec.empty()\n",
         "    Vec.push_mut x (ref mut v)\n",
-        "    Vec.length (ref v)\n",
+        "    Vec.len (ref v)\n",
         "\n",
         "export def push_site :: i64 -> i64\n",
         "fn push_site x =\n",
         "    let v: Vec<i64> = Vec.empty()\n",
         "    let v = Vec.push_owned x v\n",
-        "    Vec.length (ref v)\n",
+        "    Vec.len (ref v)\n",
     );
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -1014,12 +1014,12 @@ fn vec_mut_ops_lower_flat_clear_and_truncate_without_loops() {
 
     let source = r#"export def flat_ops :: i64
 fn flat_ops =
-    let mut v: Vec<i64> = Vec.with_capacity 8
+    let mut v: Vec<i64> = Vec.with_cap 8
     Vec.push_mut 1 (ref mut v)
     Vec.push_mut 2 (ref mut v)
     Vec.truncate_mut 1 (ref mut v)
     Vec.clear_mut (ref mut v)
-    Vec.length (ref v)
+    Vec.len (ref v)
 "#;
     let module = analyze_modules(&[("Main.tz", source)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -1155,14 +1155,14 @@ record State {
 def reuse_state :: ref mut State -> Arc<Atomic<i64>> -> bool
 fn reuse_state s counter =
     Vec.reserve_mut 16 (ref mut s.nums)
-    Vec.ensure_capacity_mut 8 (ref mut s.words)
-    let cap_nums = Vec.capacity (ref s.nums)
-    let cap_words = Vec.capacity (ref s.words)
+    Vec.grow_mut 8 (ref mut s.words)
+    let cap_nums = Vec.cap (ref s.nums)
+    let cap_words = Vec.cap (ref s.words)
     let start = Alloc.snapshot ()
     for i in 0 ..= 7 do
         Vec.push_mut (i * 10) (ref mut s.nums)
     Vec.truncate_mut 100 (ref mut s.nums)
-    let len_after_noop_trunc = Vec.length (ref s.nums)
+    let len_after_noop_trunc = Vec.len (ref s.nums)
     Vec.truncate_mut 5 (ref mut s.nums)
     let p1 = Vec.pop_mut (ref mut s.nums) |> Maybe.or (-1)
     Vec.clear_mut (ref mut s.nums)
@@ -1189,7 +1189,7 @@ fn reuse_state s counter =
 
     cap_nums >= 16
         && cap_words >= 8
-        && Vec.capacity (ref s.nums) == cap_nums
+        && Vec.cap (ref s.nums) == cap_nums
         && len_after_noop_trunc == 8
         && p1 == 40
         && empty_pop
@@ -1205,7 +1205,7 @@ test "ref mut State Vec ops keep capacity and exact Drop counts" =
     Test.is_true ok
 
 test "string Vec pop_mut truncate_mut clear_mut drop cleanly" =
-    let mut words: Vec<string> = Vec.with_capacity 8
+    let mut words: Vec<string> = Vec.with_cap 8
     Vec.push_mut ("a" + "1") (ref mut words)
     Vec.push_mut ("b" + "2") (ref mut words)
     Vec.push_mut ("c" + "3") (ref mut words)
@@ -1214,7 +1214,7 @@ test "string Vec pop_mut truncate_mut clear_mut drop cleanly" =
     Vec.truncate_mut 2 (ref mut words)
     let mid = deref (Vec.at 1 (ref words)) == "b2"
     Vec.clear_mut (ref mut words)
-    Test.is_true (last == "d4" && mid && Vec.is_empty (ref words) && Vec.capacity (ref words) == 8)
+    Test.is_true (last == "d4" && mid && Vec.is_empty (ref words) && Vec.cap (ref words) == 8)
 "#;
     let module = analyze_with_edition(source, Edition::LATEST)
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -1258,7 +1258,7 @@ test "overflowing reserve_mut traps" =
 
 test "negative ensure_capacity_mut traps" =
     let mut v = Vec.of_array [1, 2]
-    Vec.ensure_capacity_mut (-1) (ref mut v)
+    Vec.grow_mut (-1) (ref mut v)
 "#;
     let trap_module =
         analyze(traps).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -1389,7 +1389,7 @@ fn make_i64_input n =
 
 def make_table :: own i64 -> Vec<(string * i64)>
 fn make_table n =
-    let mut tbl: Vec<(string * i64)> = Vec.with_capacity n
+    let mut tbl: Vec<(string * i64)> = Vec.with_cap n
     for i in 0i64 ..< n do
         let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
         tbl = Vec.push_owned ($"key_{k}_{i}", i) tbl
@@ -1411,7 +1411,7 @@ test "Vec.sort_with on 1000 i64 allocates only 2 blocks" =
     let start = Alloc.snapshot ()
     let v = Vec.sort_with (\a b -> a - b) v
     let used = Alloc.since start
-    let mut ok = Vec.length (ref v) == 1000
+    let mut ok = Vec.len (ref v) == 1000
     for i in 1i64 ..< 1000 do
         if v[i - 1] > v[i] then ok = false
     Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
@@ -1423,20 +1423,20 @@ test "Vec.sort_with capturing ref Vec<(string * i64)> allocates only 2 blocks" =
     let start = Alloc.snapshot ()
     let v = Vec.sort_with (\a b -> cmp_tbl_val tbl_ref a b) v
     let used = Alloc.since start
-    let mut ok = Vec.length (ref v) == 1000
+    let mut ok = Vec.len (ref v) == 1000
     for i in 1i64 ..< 1000 do
         if cmp_tbl_val tbl_ref v[i - 1] v[i] > 0 then ok = false
     Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
 
 test "Vec.sort_withr on 1000 non-Copy strings and capturing comparator allocates nothing" =
-    let mut words: Vec<string> = Vec.with_capacity 1000
+    let mut words: Vec<string> = Vec.with_cap 1000
     for i in 0i64 ..< 1000 do
         let k = ((i * 2654435761i64) ^ (i * 40503i64)) % 100000i64
         words = Vec.push_owned $"key_{k}_{i}" words
     let s1 = Alloc.snapshot ()
     let words = Vec.sort_withr (\a b -> String.compare a b) words
     let u1 = Alloc.since s1
-    let mut ok1 = Vec.length (ref words) == 1000
+    let mut ok1 = Vec.len (ref words) == 1000
     for i in 1i64 ..< 1000 do
         if String.compare (Vec.at (i - 1) (ref words)) (Vec.at i (ref words)) > 0 then ok1 = false
 
@@ -1446,7 +1446,7 @@ test "Vec.sort_withr on 1000 non-Copy strings and capturing comparator allocates
     let s2 = Alloc.snapshot ()
     let idx = Vec.sort_withr (\l r -> cmp_tbl_ref tbl_ref l r) idx
     let u2 = Alloc.since s2
-    let mut ok2 = Vec.length (ref idx) == 200
+    let mut ok2 = Vec.len (ref idx) == 200
     for i in 1i64 ..< 200 do
         if cmp_tbl_val tbl_ref idx[i - 1] idx[i] > 0 then ok2 = false
     Test.is_true (u1.allocs == 0 && u1.reallocs == 0 && u1.frees == 0 && ok1 && u2.allocs == 0 && u2.reallocs == 0 && u2.frees == 0 && ok2)
@@ -1454,18 +1454,18 @@ test "Vec.sort_withr on 1000 non-Copy strings and capturing comparator allocates
 test "Vec.sort_with and Vec.sort_withr preserve stability on equal keys" =
     let v1 = Vec.of_array (new [(i64 * i64)](200, \i -> ((i * 37) % 11, i)))
     let v1 = Vec.sort_with (\a b -> match (a, b) with | ((ka, _), (kb, _)) -> ka - kb) v1
-    let mut ok1 = Vec.length (ref v1) == 200
+    let mut ok1 = Vec.len (ref v1) == 200
     for i in 1i64 ..< 200 do
         match (v1[i - 1], v1[i]) with
         | ((k0, o0), (k1, o1)) -> if !(k0 < k1 || (k0 == k1 && o0 < o1)) then ok1 = false
 
-    let mut v2: Vec<(i64 * string)> = Vec.with_capacity 64
+    let mut v2: Vec<(i64 * string)> = Vec.with_cap 64
     for i in 0i64 ..< 64 do
         v2 = Vec.push_owned ((i * 19) % 7, $"v{i}") v2
     let s = Alloc.snapshot ()
     let v2 = Vec.sort_withr (\a b -> match (a, b) with | ((ka, _), (kb, _)) -> ka - kb) v2
     let u = Alloc.since s
-    let mut ok2 = Vec.length (ref v2) == 64 && u.allocs == 0
+    let mut ok2 = Vec.len (ref v2) == 64 && u.allocs == 0
     for i in 1i64 ..< 64 do
         match (Vec.at (i - 1) (ref v2), Vec.at i (ref v2)) with
         | ((k0, s0), (k1, s1)) ->
@@ -1507,7 +1507,7 @@ fn vec_sort_with_comparator_traps_propagate() {
     let source = r#"test "Vec.sort_with comparator trap propagates" =
     let v = Vec.of_array [3, 1, 42, 2]
     let v = Vec.sort_with (\a b -> { assert (a != 42 && b != 42); a - b }) v
-    Test.is_true (Vec.length (ref v) == 4)
+    Test.is_true (Vec.len (ref v) == 4)
 
 test "Vec.sort_withr comparator trap propagates on Vec<string>" =
     let mut v: Vec<string> = Vec.empty()
@@ -1517,7 +1517,7 @@ test "Vec.sort_withr comparator trap propagates on Vec<string>" =
     let boom = "boom"
     let boom_ref = ref boom
     let v = Vec.sort_withr (\a b -> { assert (String.compare a boom_ref != 0 && String.compare b boom_ref != 0); String.compare a b }) v
-    Test.is_true (Vec.length (ref v) == 3)
+    Test.is_true (Vec.len (ref v) == 3)
 "#;
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));

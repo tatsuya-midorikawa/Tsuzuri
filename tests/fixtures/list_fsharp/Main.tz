@@ -121,8 +121,8 @@ test "unfold of many elements" =
 
 test "length is_empty" =
     let no_ints: [|i64|] = [||]
-    eq (List.length [|1, 2, 3|]) 3
-    eq (List.length no_ints) 0
+    eq (List.len [|1, 2, 3|]) 3
+    eq (List.len no_ints) 0
     Test.is_true (List.is_empty no_ints)
     Test.is_true (!(List.is_empty [|1|]))
 
@@ -631,27 +631,27 @@ test "distinct except count_by group_by keep keys that hold a NaN apart" =
 test "the keyed functions handle a larger list" =
     let values = List.init 20000 (\i -> (i * 7919) % 10007)
     eq (List.sort_by (\x -> x) values) (List.sort values)
-    eq (List.sort_by_descending (\x -> x) values) (List.sort_descending values)
-    eq (List.length (List.distinct values)) 10007
-    eq (List.length (List.group_by (\x -> x % 1000) values)) 1000
-    eq (List.length (List.count_by (\x -> x % 1000) values)) 1000
+    eq (List.rsort_by (\x -> x) values) (List.rsort values)
+    eq (List.len (List.distinct values)) 10007
+    eq (List.len (List.group_by (\x -> x % 1000) values)) 1000
+    eq (List.len (List.count_by (\x -> x % 1000) values)) 1000
 
 // ---- Sorting ----
 
 test "sort sort_descending sort_by sort_by_descending sort_with" =
     let no_ints: [|i64|] = [||]
     eq (List.sort [|8, 4, 3, 1, 6, 1|]) [|1, 1, 3, 4, 6, 8|]
-    eq (List.sort_descending [|8, 4, 3, 1, 6, 1|]) [|8, 6, 4, 3, 1, 1|]
+    eq (List.rsort [|8, 4, 3, 1, 6, 1|]) [|8, 6, 4, 3, 1, 1|]
     eq (List.sort no_ints) no_ints
     eq (List.sort [|2.5, 1.5, 3.5|]) [|1.5, 2.5, 3.5|]
-    eq (List.sort_descending [|2.5, 1.5, 3.5|]) [|3.5, 2.5, 1.5|]
+    eq (List.rsort [|2.5, 1.5, 3.5|]) [|3.5, 2.5, 1.5|]
     eq (List.sort_by (\x -> x * x) [|-3, 2, -1, 4|]) [|-1, 2, -3, 4|]
-    eq (List.sort_by_descending (\x -> x * x) [|-3, 2, -1, 4|]) [|4, -3, 2, -1|]
+    eq (List.rsort_by (\x -> x * x) [|-3, 2, -1, 4|]) [|4, -3, 2, -1|]
     eq (List.sort_with (\a b -> a - b) [|3, 1, 2|]) [|1, 2, 3|]
     eq (List.sort_with (\a b -> b - a) [|3, 1, 2|]) [|3, 2, 1|]
     let pairs = [|(0, 2), (1, 3), (2, 2), (3, 2)|]
     eq (List.sort_by (\p -> match p with | (_, size) -> size) pairs) [|(0, 2), (2, 2), (3, 2), (1, 3)|]
-    eq (List.sort_by_descending (\p -> match p with | (_, size) -> size) pairs) [|(1, 3), (0, 2), (2, 2), (3, 2)|]
+    eq (List.rsort_by (\p -> match p with | (_, size) -> size) pairs) [|(1, 3), (0, 2), (2, 2), (3, 2)|]
     eq (List.sort_with (\a b -> match (a, b) with | ((_, x), (_, y)) -> x - y) pairs) [|(0, 2), (2, 2), (3, 2), (1, 3)|]
 
 // A comparer that owns a collection: the adapter of `Array.sort_with`, which `List.sort_with` uses, borrows the
@@ -699,13 +699,13 @@ test "sort sort_by sort_by_descending put NaN last" =
     let sorted = List.sort values
     eq (List.take 3 sorted) [|0.5, 1.0, 2.0|]
     Test.is_true (is_nan sorted[3] && is_nan sorted[4])
-    let sorted_descending = List.sort_descending values
+    let sorted_descending = List.rsort values
     eq (List.take 3 sorted_descending) [|2.0, 1.0, 0.5|]
     Test.is_true (is_nan sorted_descending[3] && is_nan sorted_descending[4])
     let ascending = List.sort_by (\x -> x) values
     eq (List.take 3 ascending) [|0.5, 1.0, 2.0|]
     Test.is_true (is_nan ascending[3] && is_nan ascending[4])
-    let descending = List.sort_by_descending (\x -> x) values
+    let descending = List.rsort_by (\x -> x) values
     eq (List.take 3 descending) [|2.0, 1.0, 0.5|]
     Test.is_true (is_nan descending[3] && is_nan descending[4])
     let with_comparer = List.sort_with (\a b -> if a < b then -1 else if a > b then 1 else 0) values
@@ -717,7 +717,7 @@ test "sort sort_by sort_by_descending put NaN last" =
     eq (id_at (ref by_key) 1) 1
     eq (id_at (ref by_key) 2) 0
     eq (id_at (ref by_key) 3) 2
-    let by_key_descending = List.sort_by_descending (\p -> match p with | (_, key) -> key) tagged
+    let by_key_descending = List.rsort_by (\p -> match p with | (_, key) -> key) tagged
     eq (id_at (ref by_key_descending) 0) 1
     eq (id_at (ref by_key_descending) 1) 3
     eq (id_at (ref by_key_descending) 2) 0
@@ -729,7 +729,7 @@ test "sort sort_by sort_by_descending put NaN last" =
     eq (id_at (ref by_pair) 0) (id_at (ref by_sort) 0)
     eq (id_at (ref by_pair) 1) (id_at (ref by_sort) 1)
     eq (id_at (ref by_pair) 0) 0
-    let by_pair_descending = List.sort_by_descending (\p -> p) composite
+    let by_pair_descending = List.rsort_by (\p -> p) composite
     eq (id_at (ref by_pair_descending) 0) 1
     eq (id_at (ref by_pair_descending) 1) 0
     // Of two keys that `Ord` leaves unordered, the one that differs from itself goes last.
@@ -746,7 +746,7 @@ test "NaN of f32 and f16 in the sorts" =
     let sorted32 = List.sort singles
     eq (List.take 2 sorted32) [|0.5f32, 1.0f32|]
     Test.is_true (sorted32[2] != sorted32[2])
-    let descending32 = List.sort_descending singles
+    let descending32 = List.rsort singles
     eq (List.take 2 descending32) [|1.0f32, 0.5f32|]
     Test.is_true (descending32[2] != descending32[2])
     let with32 = List.sort_with (\a b -> if a < b then -1 else if a > b then 1 else 0) singles
@@ -760,7 +760,7 @@ test "NaN of f32 and f16 in the sorts" =
     let by_key16 = List.sort_by (\x -> x) halves
     eq (List.take 2 by_key16) [|0.5f16, 1.0f16|]
     Test.is_true (by_key16[2] != by_key16[2])
-    let by_key16_descending = List.sort_by_descending (\x -> x) halves
+    let by_key16_descending = List.rsort_by (\x -> x) halves
     eq (List.take 2 by_key16_descending) [|1.0f16, 0.5f16|]
     Test.is_true (by_key16_descending[2] != by_key16_descending[2])
 
@@ -868,7 +868,7 @@ test "lists of several chunks give the same results as lists of one chunk" =
     let many = chunked count
     let one = flat count
     eq many one
-    eq (List.length many) count
+    eq (List.len many) count
     eq (List.item 7000 many) 7000
     eq (List.last many) (count - 1)
     eq (List.take 6000 many) (List.take 6000 one)
@@ -907,25 +907,25 @@ test "lists of several chunks give the same results as lists of one chunk" =
     eq (List.split_into 7 many) (List.split_into 7 one)
     eq (List.pairwise many) (List.pairwise one)
     eq (List.indexed many) (List.indexed one)
-    eq (List.sort_descending many) (List.rev one)
+    eq (List.rsort many) (List.rev one)
     eq (List.distinct many) one
-    eq (List.length (List.group_by (\x -> x % 10) many)) 10
+    eq (List.len (List.group_by (\x -> x % 10) many)) 10
     eq (List.insert_at 5000 (-1) many) (List.insert_at 5000 (-1) one)
     eq (List.remove_at 5000 many) (List.remove_at 5000 one)
     eq (List.update_at 5000 (-1) many) (List.update_at 5000 (-1) one)
     eq (List.to_array many) (List.to_array one)
     eq (List.of_seq (List.to_seq many)) one
-    eq (List.length (List.collect (\x -> [|x, x|]) many)) 20000
-    eq (List.length (List.choose (\x -> if x % 2 == 0 then Maybe.Some x else Maybe.None) many)) 5000
-    eq (List.length (List.unfold (\s -> if s < count then Maybe.Some (s, s + 1) else Maybe.None) 0)) count
+    eq (List.len (List.collect (\x -> [|x, x|]) many)) 20000
+    eq (List.len (List.choose (\x -> if x % 2 == 0 then Maybe.Some x else Maybe.None) many)) 5000
+    eq (List.len (List.unfold (\s -> if s < count then Maybe.Some (s, s + 1) else Maybe.None) 0)) count
     match List.split_at 6000 many with
     | (front, back) ->
         eq front (List.take 6000 one)
         eq back (List.skip 6000 one)
     match List.partition (\x -> x % 2 == 0) many with
     | (even, odd) ->
-        eq (List.length even) 5000
-        eq (List.length odd) 5000
+        eq (List.len even) 5000
+        eq (List.len odd) 5000
     match List.map_fold_back (\x acc -> (x, acc + x)) 0 many with
     | (mapped, total) ->
         eq mapped one
@@ -935,14 +935,14 @@ test "lists of several chunks give the same results as lists of one chunk" =
 
 test "ownership: elements that are not Copy" =
     let words = [|"pear", "fig", "apple"|]
-    eq (List.length words) 3
+    eq (List.len words) 3
     Test.equal (List.minr words) "apple"
     Test.equal (List.maxr words) "pear"
     Test.is_true (List.containsr "fig" words)
     Test.is_true (List.existsr (\w -> w.length == 4) words)
     eq (List.mapr (\w -> w.length) words) [|4, 3, 5|]
     let more = List.cons "plum" words
-    eq (List.length more) 4
+    eq (List.len more) 4
     eq (List.of_seq (Seq.map (\w -> w.length) (List.to_seqr more))) [|4, 4, 3, 5|]
 
 test "a pipeline reads like F#" =

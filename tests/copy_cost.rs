@@ -7,29 +7,29 @@ const ARRAY: &str = "implicit copy of an array allocates and copies every elemen
 const LIST: &str = "implicit copy of a list allocates and copies every element; borrow it with 'ref', or call 'List.copy' to make the copy explicit";
 const AGGREGATE: &str = "implicit copy of a value that contains arrays or lists copies all of them; borrow it with 'ref', or use the value only once so that it moves";
 
-const REUSED: &str = "let a = [1, 2, 3]\nlet b = a\nArray.length (ref a) + Array.length (ref b)";
-const MOVED: &str = "let a = [1, 2, 3]\nlet b = a\nArray.length (ref b)";
-const MOVED_TWICE: &str = "let a = [1, 2, 3]\nlet b = a\nlet c = b\nArray.length (ref c)";
+const REUSED: &str = "let a = [1, 2, 3]\nlet b = a\nArray.len (ref a) + Array.len (ref b)";
+const MOVED: &str = "let a = [1, 2, 3]\nlet b = a\nArray.len (ref b)";
+const MOVED_TWICE: &str = "let a = [1, 2, 3]\nlet b = a\nlet c = b\nArray.len (ref c)";
 const SCALAR: &str = "let n = 5\nlet m = n\nn + m";
 const SCALAR_RECORD: &str =
     "record Point { value: i64 }\nlet p = Point { value: 1 }\nlet q = p\np.value + q.value";
-const FIELD: &str = "record Bag { items: [i64] }\nlet bag = Bag { items: [1, 2] }\nlet xs = bag.items\nlet ys = bag.items\nArray.length (ref xs) + Array.length (ref ys)";
-const LIST_REUSED: &str =
-    "let a = [|1, 2, 3|]\nlet b = a\nList.length (ref a) + List.length (ref b)";
-const ARGUMENT_KEPT: &str = "def total :: [i64] -> i64\nfn total values = Array.length (ref values)\nlet a = [1, 2]\ntotal a + Array.length (ref a)";
-const ARGUMENT_MOVED: &str = "def total :: [i64] -> i64\nfn total values = Array.length (ref values)\nlet a = [1, 2]\ntotal a";
-const AGGREGATE_COPY: &str = "record Bag { items: [i64] }\nlet bag = Bag { items: [1] }\nlet other = bag\nArray.length (ref bag.items) + Array.length (ref other.items)";
-const DEREFERENCE: &str = "def copy_array :: ref [i64] -> [i64]\nfn copy_array values = *values\nlet a = [1, 2, 3]\nlet b = copy_array (ref a)\nArray.length (ref a) + Array.length (ref b)";
+const FIELD: &str = "record Bag { items: [i64] }\nlet bag = Bag { items: [1, 2] }\nlet xs = bag.items\nlet ys = bag.items\nArray.len (ref xs) + Array.len (ref ys)";
+const LIST_REUSED: &str = "let a = [|1, 2, 3|]\nlet b = a\nList.len (ref a) + List.len (ref b)";
+const ARGUMENT_KEPT: &str = "def total :: [i64] -> i64\nfn total values = Array.len (ref values)\nlet a = [1, 2]\ntotal a + Array.len (ref a)";
+const ARGUMENT_MOVED: &str =
+    "def total :: [i64] -> i64\nfn total values = Array.len (ref values)\nlet a = [1, 2]\ntotal a";
+const AGGREGATE_COPY: &str = "record Bag { items: [i64] }\nlet bag = Bag { items: [1] }\nlet other = bag\nArray.len (ref bag.items) + Array.len (ref other.items)";
+const DEREFERENCE: &str = "def copy_array :: ref [i64] -> [i64]\nfn copy_array values = *values\nlet a = [1, 2, 3]\nlet b = copy_array (ref a)\nArray.len (ref a) + Array.len (ref b)";
 const CLOSURE: &str = "let offset = 1\nlet add = x -> x + offset\nlet f = add\nf 1 + add 2";
 const SPECIALIZED: &str = "def dup :: Copy<'a> => 'a -> ('a * 'a)\nfn dup value = (value, value)\nlet a = dup [1, 2]\nlet b = dup [1.5]\n0";
 const EXPLICIT: &str =
-    "let a = [1, 2, 3]\nlet b = Array.copy (ref a)\nArray.length (ref a) + Array.length (ref b)";
+    "let a = [1, 2, 3]\nlet b = Array.copy (ref a)\nArray.len (ref a) + Array.len (ref b)";
 const EXPLICIT_LIST: &str =
-    "let a = [|1, 2, 3|]\nlet b = List.copy (ref a)\nList.length (ref a) + List.length (ref b)";
-const BINDING: &str = "let pair = ([1, 2], 3)\nlet count = match pair with\n    | (items, n) -> Array.length (ref items) + n\nlet r = ref pair\ncount";
-const ELEMENT: &str = "let rows = [[1, 2], [3]]\nlet mut total = 0\nfor row in rows do\n    let kept = row\n    total = total + Array.length (ref kept)\ntotal";
+    "let a = [|1, 2, 3|]\nlet b = List.copy (ref a)\nList.len (ref a) + List.len (ref b)";
+const BINDING: &str = "let pair = ([1, 2], 3)\nlet count = match pair with\n    | (items, n) -> Array.len (ref items) + n\nlet r = ref pair\ncount";
+const ELEMENT: &str = "let rows = [[1, 2], [3]]\nlet mut total = 0\nfor row in rows do\n    let kept = row\n    total = total + Array.len (ref kept)\ntotal";
 const DERIVED: &str = "record Bag { items: [i64], tags: [|i64|] } deriving (Eq, Ord, Default, Hash, Display)\nlet a = Bag { items: [1, 2], tags: [|3|] }\nlet b: Bag = Default.default()\nlet same = if a == b then 1 else 0\nlet order = if a < b then 1 else 0\nlet shown = Display.display a\nsame + order + shown.length + (Hash.hash (ref a) as i64)";
-const OWNED: &str = "let items = [1, 2, 3]\nlet count = Owned.function (\\extra -> { let kept = items; Array.length (ref kept) + extra })\nOwned.call (ref count) 1";
+const OWNED: &str = "let items = [1, 2, 3]\nlet count = Owned.function (\\extra -> { let kept = items; Array.len (ref kept) + extra })\nOwned.call (ref count) 1";
 
 fn module(source: &str) -> CheckedModule {
     tsuzuri::analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"))

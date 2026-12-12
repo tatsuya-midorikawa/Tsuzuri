@@ -984,7 +984,7 @@ fn formatting_matches_the_library_formatter() {
 #[test]
 fn inlay_hints_show_implicit_copies() {
     use serde_json::json;
-    let text = "record Bag { items: [i64] }\ndef total :: own Bag -> i64\nfn total bag =\n    let xs = bag.items\n    let ys = bag.items\n    Array.length (ref xs) + Array.length (ref ys)\ndef reuse :: own [i64] -> i64\nfn reuse a =\n    let b = a\n    let moved = [1]\n    let n = 2\n    let m = n\n    Array.length (ref a) + Array.length (ref b) + Array.length (ref moved) + m\n";
+    let text = "record Bag { items: [i64] }\ndef total :: own Bag -> i64\nfn total bag =\n    let xs = bag.items\n    let ys = bag.items\n    Array.len (ref xs) + Array.len (ref ys)\ndef reuse :: own [i64] -> i64\nfn reuse a =\n    let b = a\n    let moved = [1]\n    let n = 2\n    let m = n\n    Array.len (ref a) + Array.len (ref b) + Array.len (ref moved) + m\n";
     let broken = format!("{text}fn (");
     let responses = stepwise(&[("Main.tz", text)], "utf-16", |uri| {
         let request = |id: u64, range: serde_json::Value| json!({"id": id, "method": "textDocument/inlayHint", "params": {"textDocument": {"uri": uri("Main.tz")}, "range": range}});
@@ -1979,18 +1979,18 @@ fn opt_in_view_and_tensor_modules_complete_when_named() {
     use serde_json::json;
     let cases: [(&str, &str, &str, &[&str]); 2] = [
         (
-            "let a = Matrix.init 2 2 (\\i j -> i)\nlet v = MatrixView.of_matrix (ref a)\nlet n = MatrixView.rows v\n",
-            "let a = Matrix.init 2 2 (\\i j -> i)\nlet v = MatrixView.of_matrix (ref a)\nlet n = MatrixView.",
+            "let a = Matrix.init 2 2 (\\i j -> i)\nlet v = MatrixView.of (ref a)\nlet n = MatrixView.rows v\n",
+            "let a = Matrix.init 2 2 (\\i j -> i)\nlet v = MatrixView.of (ref a)\nlet n = MatrixView.",
             "let n = MatrixView.",
             &[
-                "of_matrix",
+                "of",
                 "of_array",
                 "strided",
                 "transpose",
                 "sub",
                 "row",
                 "col",
-                "to_matrix",
+                "own",
                 "mul",
                 "of_array_mut",
                 "write",
@@ -1999,7 +1999,7 @@ fn opt_in_view_and_tensor_modules_complete_when_named() {
                 "transpose_mut",
                 "fill",
                 "copy_from",
-                "map_in_place",
+                "map_mut",
                 "freeze",
             ],
         ),
@@ -2019,7 +2019,7 @@ fn opt_in_view_and_tensor_modules_complete_when_named() {
                 "index_axis",
                 "narrow",
                 "reshape_view",
-                "to_tensor",
+                "own",
                 "as_matrix_view",
                 "of_matrix_view",
             ],
@@ -5266,7 +5266,7 @@ def main :: own unit -> i32 = \\() ->
 fn pb40_rename_after_parameter_rename_preserves_semantic_index() {
     let consts = "\
 const NO_INTS: [i64] = []
-def empty_len :: unit -> i64 = \\() -> Array.length (ref NO_INTS)
+def empty_len :: unit -> i64 = \\() -> Array.len (ref NO_INTS)
 export def store_ref :: i64
 fn store_ref =
     let a = 1

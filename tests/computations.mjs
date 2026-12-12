@@ -513,7 +513,7 @@ fn build_stream seed = IO {
         let next_steps = state.steps + 1
         state = { state with steps = next_steps }
     let mut sum = state.steps * 1000 + state.text.length
-    for idx in 0 .. Vec.length (ref state.items) - 1 do
+    for idx in 0 .. Vec.len (ref state.items) - 1 do
         sum = sum + state.items[idx]
     return sum
 }
@@ -586,7 +586,7 @@ fn b12_entry seed =
             let! v = IO.pure extra
             Vec.push_mut v (ref mut acc)
         let mut total = 0
-        for k in 0 .. Vec.length (ref acc) - 1 do
+        for k in 0 .. Vec.len (ref acc) - 1 do
             total = total + acc[k]
         return total
     }

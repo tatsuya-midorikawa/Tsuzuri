@@ -9,7 +9,7 @@ fn fold total value = total * 31 + value
 
 def random_keys :: i64 -> [i64u]
 fn random_keys size =
-    let mut keys = Vec.with_capacity size
+    let mut keys = Vec.with_cap size
     let mut state = 88172645463325252
     for _index in 0i64 ..= size - 1 do
         state = next_state state
@@ -34,7 +34,7 @@ fn insert_random size =
     let! first = Time.mono ()
     let map = filled (ref keys)
     let! second = Time.mono ()
-    (Map.length (ref map) as i64u, Result.get second - Result.get first)
+    (Map.len (ref map) as i64u, Result.get second - Result.get first)
 
 def lookup_random :: i64 -> (i64u * i64)
 fn lookup_random size =
@@ -53,7 +53,7 @@ fn remove_random size =
     let! first = Time.mono ()
     for index in 0i64 ..= size - 1 do map = Map.remove keys[index] map
     let! second = Time.mono ()
-    (Map.length (ref map) as i64u, Result.get second - Result.get first)
+    (Map.len (ref map) as i64u, Result.get second - Result.get first)
 
 def insert_ascending :: i64 -> (i64u * i64)
 fn insert_ascending size =
@@ -61,7 +61,7 @@ fn insert_ascending size =
     let mut map: Map<i64, i64> = Map.empty()
     for index in 0i64 ..= size - 1 do map = Map.insert index 1 map
     let! second = Time.mono ()
-    (Map.length (ref map) as i64u, Result.get second - Result.get first)
+    (Map.len (ref map) as i64u, Result.get second - Result.get first)
 
 // The map_count kernel of benchmarks/apps: `size` updates of the counters of 1,024 keys.
 def update_counter :: i64 -> (i64u * i64)
@@ -89,7 +89,7 @@ fn set_algebra size =
     let different = Set.difference (ref left) (ref right)
     let both = Set.union left right
     let! second = Time.mono ()
-    ((Set.length (ref common) + Set.length (ref different) + Set.length (ref both)) as i64u, Result.get second - Result.get first)
+    ((Set.len (ref common) + Set.len (ref different) + Set.len (ref both)) as i64u, Result.get second - Result.get first)
 
 def main :: Array<string> -> i32 = \args ->
     let size: i64 = Maybe.get (Parse.parse (ref args[1]))

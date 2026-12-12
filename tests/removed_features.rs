@@ -181,7 +181,7 @@ fn a_function_of_the_program_keeps_its_mismatch() {
     std::fs::create_dir_all(directory.join("App")).unwrap();
     std::fs::write(
         directory.join("App/Channel.tz"),
-        "namespace App\n\ndef recv :: ref std::Channel<i64> -> i64\nfn recv ch = std::Channel.length ch\n",
+        "namespace App\n\ndef recv :: ref std::Channel<i64> -> i64\nfn recv ch = std::Channel.len ch\n",
     )
     .unwrap();
     std::fs::write(
@@ -2360,4 +2360,533 @@ def main :: unit -> i32 = \\() ->
     if !(Result.is_err (ref decoded)) && !(Result.is_err (ref t)) && Result.get decoded == e then 0 else 1
 ";
     analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+}
+
+const KS05_HEADER: &str = "\
+@trusted
+extern class NSObject : ObjC.Object {}
+";
+
+const KS05_SETUP: &str = "\
+let mut _arr = [3, 1, 2]
+let _v: Vec<i64> = Vec.of_array [1, 2, 3]
+let mut _vm: Vec<i64> = Vec.of_array [1, 2, 3]
+let _lst = [|3, 1, 2|]
+let _sv: SmallVec<i64, 4> = SmallVec.of_array [1, 2]
+let _mp: Map<i64, i64> = Map.singleton 1 10
+let _st: Set<i64> = Set.singleton 1
+let _hm: HashMap<i64, i64> = HashMap.insert 1 10 (HashMap.empty())
+let _hs: HashSet<i64> = HashSet.insert 1 (HashSet.empty())
+let _pq: PriorityQueue<i64, i64> = PriorityQueue.push 10 1 (PriorityQueue.empty())
+let mut _pqm: PriorityQueue<i64, i64> = PriorityQueue.push 10 1 (PriorityQueue.empty())
+let _ar: Arena<i64> = Arena.empty()
+let _ba = BumpArena.empty()
+let _ch: Channel<i64> = Channel.make 1
+let _so: SendOnly<i64> = Channel.send_only (ref _ch)
+let _ro: ReceiveOnly<i64> = Channel.receive_only (ref _ch)
+let _sm: SyncMap<i64, i64> = SyncMap.create ()
+let _c1 = Complex.of 1.0 0.0
+let _ct1 = Tensor.of_array [4] [_c1, _c1, _c1, _c1]
+let _ct2 = Tensor.of_array [2, 2] [_c1, _c1, _c1, _c1]
+let _rt1 = Tensor.of_array [4] [1.0, 2.0, 3.0, 4.0]
+let _rt2 = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
+let _fopt = Fft.options()
+let _ndopt = Fft.nd_options()
+let _plan: Fft.Plan<f64> = Result.get (Fft.plan 4 Fft.Direct)
+let _csrc = [_c1, _c1, _c1, _c1]
+let mut _cdst = [_c1, _c1, _c1, _c1]
+let mut _cwrk = [_c1, _c1, _c1, _c1]
+let _mat = Matrix.of_array 2 2 [1.0, 2.0, 3.0, 4.0]
+let mut _marr = [1.0, 2.0, 3.0, 4.0]
+let mut _mvm = MatrixView.of_array_mut 2 2 (ref mut _marr)
+let mut _tarr = [1.0, 2.0, 3.0, 4.0]
+let mut _tm = Tensor.borrow_mut [4] (ref mut _tarr)
+let _raw = TensorCodec.to_raw (Tensor.view _rt1)
+let _st_items: [(string * TensorCodec.Raw)] = [(\"x\", _raw)]
+let _st_meta: [(string * string)] = [(\"k\", \"v\")]
+let _st_bytes: [ubyte] = [0ubyte]
+";
+
+/// KS05: all 138 renamed std function names across 22 modules.
+const RENAMED_KS05: [(&str, &str, &str, &str); 138] = [
+    ("Array", "length", "len", "(ref _arr)"),
+    ("Array", "binary_search", "bsearch", "(ref 2) (ref _arr)"),
+    ("Array", "sort_descending", "rsort", "(ref _arr)"),
+    (
+        "Array",
+        "sort_by_descending",
+        "rsort_by",
+        "(\\x -> x) (ref _arr)",
+    ),
+    ("Array", "sort_in_place", "sort_mut", "(ref mut _arr)"),
+    (
+        "Array",
+        "sort_in_place_by",
+        "sort_by_mut",
+        "(\\x -> x) (ref mut _arr)",
+    ),
+    (
+        "Array",
+        "sort_in_place_with",
+        "sort_with_mut",
+        "(\\a b -> a - b) (ref mut _arr)",
+    ),
+    (
+        "Array",
+        "random_shuffle_in_place",
+        "random_shuffle_mut",
+        "[1, 2]",
+    ),
+    (
+        "Array",
+        "random_shuffle_in_place_by",
+        "random_shuffle_by_mut",
+        "(\\() -> 0.5) (ref mut _arr)",
+    ),
+    (
+        "Array",
+        "random_shuffle_in_place_with",
+        "random_shuffle_with_mut",
+        "(Random.pcg 1i64u 2i64u) (ref mut _arr)",
+    ),
+    ("Vec", "length", "len", "(ref _v)"),
+    ("Vec", "capacity", "cap", "(ref _v)"),
+    ("Vec", "with_capacity", "with_cap", "4 => Vec<i64>"),
+    ("Vec", "set_capacity", "set_cap", "4 (Vec.of_array [1, 2])"),
+    ("Vec", "ensure_capacity", "grow", "8 (Vec.of_array [1, 2])"),
+    ("Vec", "ensure_capacity_mut", "grow_mut", "8 (ref mut _vm)"),
+    ("Vec", "trim_excess", "shrink", "(Vec.of_array [1, 2])"),
+    ("Vec", "true_for_all", "all", "(\\x -> x > 0) (ref _v)"),
+    (
+        "Vec",
+        "true_for_allr",
+        "allr",
+        "(\\x -> deref x > 0) (ref _v)",
+    ),
+    ("Vec", "for_each", "each", "(\\_x -> ()) (ref _v)"),
+    ("Vec", "for_eachr", "eachr", "(\\_x -> ()) (ref _v)"),
+    ("Vec", "binary_search", "bsearch", "2 (ref _v)"),
+    ("Vec", "binary_searchr", "bsearchr", "(ref 2) (ref _v)"),
+    (
+        "Vec",
+        "binary_search_with",
+        "bsearch_with",
+        "2 (\\a b -> a - b) (ref _v)",
+    ),
+    (
+        "Vec",
+        "binary_search_withr",
+        "bsearch_withr",
+        "(ref 2) (\\a b -> deref a - deref b) (ref _v)",
+    ),
+    (
+        "Vec",
+        "binary_search_range",
+        "bsearch_range",
+        "0 2 2 (\\a b -> a - b) (ref _v)",
+    ),
+    ("List", "length", "len", "(ref _lst)"),
+    ("List", "sort_descending", "rsort", "(ref _lst)"),
+    (
+        "List",
+        "sort_by_descending",
+        "rsort_by",
+        "(\\x -> x) (ref _lst)",
+    ),
+    ("SmallVec", "length", "len", "(ref _sv)"),
+    ("SmallVec", "capacity", "cap", "(ref _sv)"),
+    ("SmallVec", "inline_capacity", "inline_cap", "(ref _sv)"),
+    ("Map", "length", "len", "(ref _mp)"),
+    ("Map", "contains_key", "has", "1 (ref _mp)"),
+    ("Set", "length", "len", "(ref _st)"),
+    ("HashMap", "length", "len", "(ref _hm)"),
+    (
+        "HashMap",
+        "with_capacity",
+        "with_cap",
+        "4 => HashMap<i64, i64>",
+    ),
+    (
+        "HashMap",
+        "with_capacity_and_seed",
+        "with_cap_seed",
+        "4 1i64u => HashMap<i64, i64>",
+    ),
+    ("HashMap", "contains_key", "has", "1 (ref _hm)"),
+    (
+        "HashMap",
+        "contains_key_ref",
+        "has_ref",
+        "(ref 1) (ref _hm)",
+    ),
+    ("HashSet", "length", "len", "(ref _hs)"),
+    ("HashSet", "with_capacity", "with_cap", "4 => HashSet<i64>"),
+    (
+        "HashSet",
+        "with_capacity_and_seed",
+        "with_cap_seed",
+        "4 1i64u => HashSet<i64>",
+    ),
+    (
+        "PriorityQueue",
+        "with_capacity",
+        "with_cap",
+        "4 => PriorityQueue<i64, i64>",
+    ),
+    ("PriorityQueue", "length", "len", "(ref _pq)"),
+    ("PriorityQueue", "capacity", "cap", "(ref _pq)"),
+    ("PriorityQueue", "ensure_capacity", "grow", "8 _pq"),
+    (
+        "PriorityQueue",
+        "ensure_capacity_mut",
+        "grow_mut",
+        "8 (ref mut _pqm)",
+    ),
+    ("PriorityQueue", "trim_excess", "shrink", "_pq"),
+    (
+        "PriorityQueue",
+        "enqueue",
+        "push",
+        "10 1 (PriorityQueue.empty())",
+    ),
+    (
+        "PriorityQueue",
+        "enqueue_mut",
+        "push_mut",
+        "10 1 (ref mut _pqm)",
+    ),
+    ("PriorityQueue", "dequeue", "pop", "_pq"),
+    ("PriorityQueue", "dequeue_mut", "pop_mut", "(ref mut _pqm)"),
+    (
+        "PriorityQueue",
+        "enqueue_dequeue",
+        "push_pop",
+        "10 1 (PriorityQueue.empty())",
+    ),
+    (
+        "PriorityQueue",
+        "enqueue_dequeue_mut",
+        "push_pop_mut",
+        "10 1 (ref mut _pqm)",
+    ),
+    (
+        "PriorityQueue",
+        "dequeue_enqueue",
+        "pop_push",
+        "10 1 (PriorityQueue.empty())",
+    ),
+    (
+        "PriorityQueue",
+        "dequeue_enqueue_mut",
+        "pop_push_mut",
+        "10 1 (ref mut _pqm)",
+    ),
+    ("Iter", "for_each", "each", "(\\_x -> ()) (Iter.range 0 2)"),
+    ("Arena", "with_capacity", "with_cap", "4 => Arena<i64>"),
+    ("Arena", "length", "len", "(ref _ar)"),
+    ("BumpArena", "with_capacity", "with_cap", "64"),
+    ("BumpArena", "allocated_bytes", "used", "(ref _ba)"),
+    ("BumpArena", "capacity", "cap", "(ref _ba)"),
+    ("Channel", "length", "len", "(ref _ch)"),
+    ("Channel", "capacity", "cap", "(ref _ch)"),
+    ("ReceiveOnly", "length", "len", "(ref _ro)"),
+    ("ReceiveOnly", "capacity", "cap", "(ref _ro)"),
+    ("SendOnly", "length", "len", "(ref _so)"),
+    ("SendOnly", "capacity", "cap", "(ref _so)"),
+    ("SyncMap", "length", "len", "(ref _sm)"),
+    ("SyncMap", "for_each", "each", "(ref _sm) (\\_k _val -> ())"),
+    ("Fft", "fft", "fwd", "(Tensor.view _ct1)"),
+    ("Fft", "fft_with", "fwd_with", "_fopt (Tensor.view _ct1)"),
+    ("Fft", "fft_axis", "fwd_axis", "0 (Tensor.view _ct1)"),
+    ("Fft", "fft_parallel", "fwd_parallel", "(Tensor.view _ct1)"),
+    ("Fft", "ifft", "inv", "(Tensor.view _ct1)"),
+    ("Fft", "ifft_with", "inv_with", "_fopt (Tensor.view _ct1)"),
+    ("Fft", "ifft_axis", "inv_axis", "0 (Tensor.view _ct1)"),
+    ("Fft", "ifft_parallel", "inv_parallel", "(Tensor.view _ct1)"),
+    ("Fft", "fft2", "fwd2", "(Tensor.view _ct2)"),
+    (
+        "Fft",
+        "fft2_parallel",
+        "fwd2_parallel",
+        "(Tensor.view _ct2)",
+    ),
+    ("Fft", "ifft2", "inv2", "(Tensor.view _ct2)"),
+    (
+        "Fft",
+        "ifft2_parallel",
+        "inv2_parallel",
+        "(Tensor.view _ct2)",
+    ),
+    ("Fft", "fftn", "fwdn", "(Tensor.view _ct2)"),
+    ("Fft", "fftn_with", "fwdn_with", "_ndopt (Tensor.view _ct2)"),
+    ("Fft", "ifftn", "invn", "(Tensor.view _ct2)"),
+    (
+        "Fft",
+        "ifftn_with",
+        "invn_with",
+        "_ndopt (Tensor.view _ct2)",
+    ),
+    ("Fft", "rfft", "r2c", "(Tensor.view _rt1)"),
+    ("Fft", "rfft_with", "r2c_with", "_fopt (Tensor.view _rt1)"),
+    ("Fft", "rfft_axis", "r2c_axis", "0 (Tensor.view _rt1)"),
+    ("Fft", "rfft2", "r2c2", "(Tensor.view _rt2)"),
+    ("Fft", "rfftn", "r2cn", "(Tensor.view _rt2)"),
+    (
+        "Fft",
+        "rfftn_with",
+        "r2cn_with",
+        "_ndopt (Tensor.view _rt2)",
+    ),
+    ("Fft", "irfft", "c2r", "(Tensor.view _ct1)"),
+    ("Fft", "irfft_len", "c2r_len", "4 (Tensor.view _ct1)"),
+    ("Fft", "irfft_with", "c2r_with", "_fopt (Tensor.view _ct1)"),
+    ("Fft", "irfft2", "c2r2", "(Tensor.view _ct2)"),
+    ("Fft", "irfftn", "c2rn", "(Tensor.view _ct2)"),
+    (
+        "Fft",
+        "irfftn_with",
+        "c2rn_with",
+        "_ndopt (Tensor.view _ct2)",
+    ),
+    ("Fft", "hfft", "h2r", "(Tensor.view _ct1)"),
+    ("Fft", "hfft_len", "h2r_len", "4 (Tensor.view _ct1)"),
+    ("Fft", "hfft_with", "h2r_with", "_fopt (Tensor.view _ct1)"),
+    ("Fft", "ihfft", "r2h", "(Tensor.view _rt1)"),
+    ("Fft", "ihfft_with", "r2h_with", "_fopt (Tensor.view _rt1)"),
+    ("Fft", "fftshift", "shift", "(Tensor.view _rt1)"),
+    (
+        "Fft",
+        "fftshift_axes",
+        "shift_axes",
+        "[0] (Tensor.view _rt1)",
+    ),
+    ("Fft", "ifftshift", "ishift", "(Tensor.view _rt1)"),
+    (
+        "Fft",
+        "ifftshift_axes",
+        "ishift_axes",
+        "[0] (Tensor.view _rt1)",
+    ),
+    ("Fft", "fftfreq", "freq", "1.0 4"),
+    ("Fft", "rfftfreq", "rfreq", "1.0 4"),
+    ("Fft", "execute", "exec", "(ref _plan) (Tensor.view _ct1)"),
+    (
+        "Fft",
+        "execute_into",
+        "exec_into",
+        "(ref _plan) (ref _csrc) (ref mut _cwrk) (ref mut _cdst)",
+    ),
+    (
+        "Fft",
+        "execute_in_place",
+        "exec_mut",
+        "(ref _plan) (ref mut _cwrk) (ref mut _cdst)",
+    ),
+    ("Fft", "plan_length", "plan_len", "(ref _plan)"),
+    ("Fft", "plan_work_length", "plan_work_len", "(ref _plan)"),
+    ("MatrixView", "of_matrix", "of", "(ref _mat)"),
+    (
+        "MatrixView",
+        "to_matrix",
+        "own",
+        "(MatrixView.of (ref _mat))",
+    ),
+    (
+        "MatrixView",
+        "map_in_place",
+        "map_mut",
+        "(\\x -> x) (ref mut _mvm)",
+    ),
+    ("Tensor", "to_tensor", "own", "(Tensor.view _rt1)"),
+    (
+        "Tensor",
+        "map_in_place",
+        "map_mut",
+        "(\\x -> x) (ref mut _tm)",
+    ),
+    (
+        "Tensor",
+        "map2_in_place",
+        "map2_mut",
+        "(\\x y -> x + y) (Tensor.view _rt1) (ref mut _tm)",
+    ),
+    (
+        "TensorCodec",
+        "encode_safetensors",
+        "encode_st",
+        "(ref _st_items)",
+    ),
+    (
+        "TensorCodec",
+        "encode_safetensors_with",
+        "encode_st_with",
+        "(ref _st_meta) (ref _st_items)",
+    ),
+    ("TensorCodec", "decode_safetensors", "decode_st", "[0ubyte]"),
+    (
+        "TensorCodec",
+        "inspect_safetensors",
+        "inspect_st",
+        "\"x\" (ref _st_bytes)",
+    ),
+    (
+        "TensorIO",
+        "load_safetensors",
+        "load_st",
+        "\"f.safetensors\"",
+    ),
+    (
+        "TensorIO",
+        "save_safetensors",
+        "save_st",
+        "\"f.safetensors\" (ref _st_items)",
+    ),
+    (
+        "TensorIO",
+        "save_safetensors_with",
+        "save_st_with",
+        "(ref _st_meta) \"f.safetensors\" (ref _st_items)",
+    ),
+    ("TensorIO", "open_mmap_npy", "mmap_npy", "\"f.npy\""),
+    (
+        "TensorIO",
+        "open_mmap_npy_as",
+        "mmap_npy_as",
+        "TensorCodec.F64 \"f.npy\"",
+    ),
+    (
+        "TensorIO",
+        "open_mmap_safetensors",
+        "mmap_st",
+        "\"x\" \"f.safetensors\"",
+    ),
+    ("ObjC", "exception_name", "exc_name", "_exc"),
+    ("ObjC", "exception_reason", "exc_reason", "_exc"),
+    ("ObjC", "with_autorelease_pool", "pool", "(\\() -> 1)"),
+    ("ObjC", "call_block", "call", "_blk 1"),
+    ("ObjC", "copy_block", "dup_block", "_blk"),
+    ("ObjC", "load_weak", "load", "_wk"),
+    ("ObjC", "copy_weak", "dup_weak", "_wk"),
+];
+
+fn ks05_case_fn(idx: usize, module: &str, func: &str, args: &str) -> String {
+    if module == "ObjC" {
+        return format!(
+            "def case_{idx} :: ref ObjC.Exception -> ref ObjC.Block<(i64 -> i64)> -> ref ObjC.Weak<NSObject> -> i64 = \\_exc _blk _wk ->\n    let _v = {module}.{func} {args}\n    0\n\n"
+        );
+    }
+    let mut out = format!("def case_{idx} :: unit -> i64 = \\() ->\n");
+    for line in KS05_SETUP.lines() {
+        out.push_str(&format!("    {line}\n"));
+    }
+    if let Some((call_args, ty)) = args.split_once(" => ") {
+        out.push_str(&format!(
+            "    let _v: {ty} = {module}.{func} {call_args}\n    0\n\n"
+        ));
+    } else {
+        out.push_str(&format!("    let _v = {module}.{func} {args}\n    0\n\n"));
+    }
+    out
+}
+
+#[test]
+fn ks05_all_138_old_std_names_report_e1040_and_fix_cleanly() {
+    for chunk in RENAMED_KS05.chunks(35) {
+        let mut source = String::from(KS05_HEADER);
+        for (idx, (module, old, _, args)) in chunk.iter().enumerate() {
+            source.push_str(&ks05_case_fn(idx, module, old, args));
+        }
+        source.push_str("0\n");
+        let set = analyze_all(&source).expect_err(&source);
+        assert_eq!(set.diagnostics.len(), chunk.len(), "{:#?}", set.diagnostics);
+        let mut edits = Vec::new();
+        for (error, (module, old, new, _)) in set.diagnostics.iter().zip(chunk.iter()) {
+            assert_eq!(error.code, "E1040", "{}", error.message);
+            assert_eq!(error.kind, Some("renamed_std_function"));
+            assert_eq!(
+                error.message,
+                format!("'{module}.{old}' is now '{module}.{new}'")
+            );
+            assert_eq!(error.fixes.len(), 1);
+            let fix = &error.fixes[0];
+            assert_eq!(fix.applicability.as_str(), "certain");
+            assert_eq!(fix.title, format!("write '{module}.{new}'"));
+            let edit = &fix.edits[0];
+            assert_eq!(edit.text, *new);
+            assert_eq!(&source[edit.span.start..edit.span.end], *old);
+            edits.push(edit);
+        }
+        let fixed = tsuzuri::diagnostic::apply_edits(&source, &edits).unwrap();
+        analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
+    }
+}
+
+#[test]
+fn ks05_tsuzuri_fix_migrates_names_in_one_round_and_soa_works() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/scratch/ks05-fix-all-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+
+    let old_src = "\
+@soa
+record Particle { x: f64, y: f64 }
+
+def main :: unit -> i32 = \\() ->
+    let mut xs = [3, 1, 2]
+    Array.sort_in_place (ref mut xs)
+    let v: Vec<i64> = std::Vec.with_capacity 4
+    let pq = PriorityQueue.enqueue 10 1 (PriorityQueue.empty())
+    let (_, top) = PriorityQueue . dequeue pq
+    let m = HashMap.insert \"k\" 5 (HashMap.with_capacity 2)
+    let ok = HashMap.contains_key \"k\" (ref m)
+    let soa = ParticleSoa.with_capacity 4
+    let wg = WaitGroup.create ()
+    WaitGroup.wait (ref wg)
+    if Array.length (ref xs) == 3 && Vec.capacity (ref v) >= 4 && Maybe.or (0, 0) top == (10, 1) && ok && ParticleSoa.capacity (ref soa) == 4 then 0 else 1
+";
+    let new_src = "\
+@soa
+record Particle { x: f64, y: f64 }
+
+def main :: unit -> i32 = \\() ->
+    let mut xs = [3, 1, 2]
+    Array.sort_mut (ref mut xs)
+    let v: Vec<i64> = std::Vec.with_cap 4
+    let pq = PriorityQueue.push 10 1 (PriorityQueue.empty())
+    let (_, top) = PriorityQueue . pop pq
+    let m = HashMap.insert \"k\" 5 (HashMap.with_cap 2)
+    let ok = HashMap.has \"k\" (ref m)
+    let soa = ParticleSoa.with_capacity 4
+    let wg = WaitGroup.create ()
+    WaitGroup.wait (ref wg)
+    if Array.len (ref xs) == 3 && Vec.cap (ref v) >= 4 && Maybe.or (0, 0) top == (10, 1) && ok && ParticleSoa.capacity (ref soa) == 4 then 0 else 1
+";
+    std::fs::write(directory.join("Main.tz"), old_src).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["fix", directory.to_str().unwrap(), "--json"])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let summary = events.last().expect("summary");
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["applied"], 8, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("Main.tz")).unwrap(),
+        new_src
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }

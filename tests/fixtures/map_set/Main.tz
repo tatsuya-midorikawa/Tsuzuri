@@ -11,7 +11,7 @@ fn map_insert_lookup count =
     assert (keys.length == values.length && values.length == pairs.length)
     index = 0
     while index < keys.length do
-        assert (Map.contains_key keys[index] (ref map))
+        assert (Map.has keys[index] (ref map))
         assert (Maybe.get (Map.get keys[index] (ref map)) == values[index])
         index = index + 1
     Map.fold (\total key value -> total * 31 + deref key * 7 + deref value) 0 (ref map)
@@ -88,7 +88,7 @@ fn map_task_drop =
     let text = "owned capture"
     let map = Map.singleton 1 (Owned.function (\() -> text.length))
     let empty = Map.remove 1 map
-    Map.length (ref empty)
+    Map.len (ref empty)
 
 record Key { name: string } deriving (Eq, Ord)
 
@@ -106,9 +106,9 @@ fn map_at_missing =
 export def nan_query :: i64
 fn nan_query =
     let map = Map.insert (0.0 / 0.0) 1 (Map.empty())
-    Map.length (ref map)
+    Map.len (ref map)
 
 export def nan_stored :: bool
 fn nan_stored =
     let map = Map.singleton (0.0 / 0.0) 1
-    Map.contains_key 1.0 (ref map)
+    Map.has 1.0 (ref map)

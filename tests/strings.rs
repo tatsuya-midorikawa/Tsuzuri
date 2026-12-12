@@ -1627,7 +1627,7 @@ fn stream_via_step data width =
     let mut dec = Utf8String.decoder ()
     let mut had_err = false
     let mut step_allocs = 0
-    let mut out: Vec<ubyte> = Vec.with_capacity 16
+    let mut out: Vec<ubyte> = Vec.with_cap 16
     let mut offset = 0
     let mut finished = false
     while !finished do
@@ -2035,9 +2035,9 @@ test "Utf8String.split and replace single-pass SIMD boundaries and multi-byte UT
         let replaced = Utf8String.replace (ref sep) (ref u8"😀") (ref joined)
         Test.is_true (replaced == Utf8String.join (ref u8"😀") (ref parts))
 
-test "Vec.with_capacity n + n pushes + array promotion allocates once (exact-fit zero-copy)" =
+test "Vec.with_cap n + n pushes + array promotion allocates once (exact-fit zero-copy)" =
     let start = Alloc.snapshot ()
-    let mut v: Vec<i64> = Vec.with_capacity 32
+    let mut v: Vec<i64> = Vec.with_cap 32
     for i in 0i64 ..< 32 do
         v = Vec.push_owned (i * 3) v
     let arr = Vec.to_array v
@@ -2271,7 +2271,7 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
         eq n (match some_a with | Some s -> s.length | None -> -1)
         map = HashMap.insert (clone_string (ref b)) (n + 100) map
         set = HashSet.insert (clone_string (ref a)) set
-        Test.is_true (HashMap.contains_key_ref (ref wide_b) (ref map))
+        Test.is_true (HashMap.has_ref (ref wide_b) (ref map))
         eq (n + 100) (match HashMap.get_ref (ref wide_b) (ref map) with | Some v -> v | None -> -1)
         Test.is_true (HashSet.contains_ref (ref a_clone) (ref set))
 

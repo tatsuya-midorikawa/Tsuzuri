@@ -194,7 +194,7 @@ fn fold_orbit_hash =
     let mut grouped: [i64] = new [i64](2 * pairs.length, \index ->
         match pairs[index / 2] with
         | (code, folded) -> if index % 2 == 0 then folded * 2097152 + code else folded * 2097152 + folded)
-    Array.sort_in_place (ref mut grouped)
+    Array.sort_mut (ref mut grouped)
     let mut keyed: Vec<i64> = Vec.empty()
     let mut start = 0
     while start < grouped.length do
@@ -207,7 +207,7 @@ fn fold_orbit_hash =
             previous = member
         start = stop
     let mut members = Vec.to_array keyed
-    Array.sort_in_place (ref mut members)
+    Array.sort_mut (ref mut members)
     let mut hash = 0
     let mut orbits = 0
     start = 0

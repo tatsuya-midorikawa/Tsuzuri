@@ -12,7 +12,7 @@ export def snapshot_shift_accumulate :: i64
 fn snapshot_shift_accumulate =
     let mut a = Tensor.init [5] (\i -> i * 10)
     let v = ref a[.. ^1]
-    let prev = Tensor.to_tensor (ref v)
+    let prev = Tensor.own (ref v)
     a[1 ..] += prev
     let arr = Tensor.as_array (ref a)
     arr[0] + arr[1] * 10 + arr[2] * 100 + arr[3] * 1000 + arr[4] * 10000

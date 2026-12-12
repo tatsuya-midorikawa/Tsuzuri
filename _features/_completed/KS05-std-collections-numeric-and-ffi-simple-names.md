@@ -7,8 +7,8 @@
 | 規模 | L |
 | 依存 | KS04 |
 | 後続 | KS06 |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
+| 状態 | done（2026-12-13。コレクション 16 モジュールおよび `Fft`・`MatrixView`・`Tensor`・`TensorCodec`・`TensorIO`・`ObjC` 計 22 モジュール 138 旧名を簡潔な関数名へ改名し、`std/Tensor.tz` 再生成、16 組み込み関数と内部フック更新、`renamed_std_function` による `E1040` + `tsuzuri fix` 1 ラウンド移行を実装） |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70。改名一覧および `docs/stability.md` の「既知の例外」扱いを承認） |
 | 改善する劣位 | `Vec`・`Array`・`List` に `.NET` 直訳の説明的命名（`ensure_capacity`, `trim_excess`, `true_for_all`, `sort_by_descending`, `binary_search`）や `_in_place` と `_mut` の不統一があり、さらに `PriorityQueue.enqueue`（`queue` 重複）、`Fft.fft`（39/48 関数で `fft` 重複）、`MatrixView.of_matrix`、`ObjC.call_block` / `load_weak` などの意味重複が存在する |
 | 手本にする既存実装 | KS03・KS04（`renamed_std_function` による `E1040` + `tsuzuri fix`）、G35（`complexity:Array`〜`complexity:HashSet` の 7 生成ブロック） |
@@ -20,7 +20,7 @@
    - コレクション全般の長さ・容量・検索・整列・反復・in-place 接尾辞を C 風の短い語彙（`len`, `cap`, `with_cap`, `bsearch`, `rsort`, `grow`, `shrink`, `all`, `each`, `has`, `*_mut`）へ統一する。
    - `PriorityQueue`（`enqueue`/`dequeue` → `push`/`pop`）、`Fft`（`fft`/`ifft` → `fwd`/`inv` 等）、`MatrixView` / `Tensor`、`TensorCodec` / `TensorIO`（`safetensors` → `st`, `open_mmap_*` → `mmap_*`）、`ObjC`（`call_block` → `call` 等）のモジュール名・型名重複を解消する。
 2. **触ってはいけない**: D-59 の引数順序、`Array.sum` / `Array.min` / `Array.max` の実行時 CPU ディスパッチ（`src/llvm_arrays.rs` 等が関数名を参照している場合は新旧整合を確認；`sum` / `min` / `max` 自体は改名しない）、`@soa` 自動導出の意味論（`src/soa.rs` が生成する `Vec.with_cap` 呼び出しのみ新名へ更新）。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `src/soa.rs`・`src/copies.rs`・`src/coverage.rs` の `Array.length` / `Vec.with_capacity` 参照箇所、③ `scripts/gen-docs.mjs` の `PLACEMENTS`（7 つの `complexity:*` ブロック）。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `src/soa.rs`・`src/copies.rs`・`src/coverage.rs` の `Array.length` / `Vec.with_capacity` 参照箇所、③ `scripts/gen-docs.mjs` の `PLACEMENTS`（7 つの `complexity:*` ブロック）。
 4. **完了の見分け方**: 全旧名が `E1040` + `tsuzuri fix` で 1 ラウンド変換され、`docs/language.md` の `complexity:*` 7 ブロックと `std/Tensor.tz` が再生成一致し、T2 全テスト（`@soa`・SIMD・`Fft`・`ObjC` 含む）と `check-pr-ready.mjs` が通る。
 
 ## 目的
@@ -126,9 +126,9 @@
 
 ## 受け入れ条件
 
-- [ ] 仕様 1・2 の全関数が新名で動作し、旧名は `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
-- [ ] `PriorityQueue`・`Fft`・`MatrixView`・`ObjC` の意味重複が解消されている。
-- [ ] `gen-tensor-operators.mjs --check`・`gen-docs.mjs --check`・`check-guide.mjs`・T2 全テスト・`check-pr-ready.mjs` が通過する。
+- [x] 仕様 1・2 の全関数が新名で動作し、旧名は `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
+- [x] `PriorityQueue`・`Fft`・`MatrixView`・`ObjC` の意味重複が解消されている。
+- [x] `gen-tensor-operators.mjs --check`・`gen-docs.mjs --check`・`check-guide.mjs`・T2 全テスト・`check-pr-ready.mjs` が通過する。
 
 ## 落とし穴
 

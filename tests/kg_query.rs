@@ -515,7 +515,7 @@ fn find_searches_the_graph_by_type() {
         "{text}"
     );
     assert!(
-        text.contains("exact   Array.length :: ref ['a] -> i64\n"),
+        text.contains("exact   Array.len :: ref ['a] -> i64\n"),
         "{text}"
     );
     // A constraint on a primitive type follows the builtin class's rule: `Float<i64>` fails.
@@ -805,20 +805,20 @@ fn no_refresh_reads_an_existing_std_kg() {
             .output()
             .unwrap()
     };
-    let output = run(&["kg", "show", "Array.length", "--no-refresh"]);
+    let output = run(&["kg", "show", "Array.len", "--no-refresh"]);
     assert!(
-        stderr(&output).contains("unknown id 'Array.length'"),
+        stderr(&output).contains("unknown id 'Array.len'"),
         "{}",
         stderr(&output)
     );
     assert!(!root.join("cache/kg-std").exists());
     assert!(run(&["kg", "build", "--std"]).status.success());
-    let output = run(&["kg", "show", "Array.length", "--no-refresh"]);
+    let output = run(&["kg", "show", "Array.len", "--no-refresh"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&output).starts_with("Array.length\n"));
+    assert!(stdout(&output).starts_with("Array.len\n"));
     let output = run(&["kg", "find", "ref ['a] -> i64", "--no-refresh"]);
     assert!(
-        stdout(&output).contains("exact   Array.length :: ref ['a] -> i64\n"),
+        stdout(&output).contains("exact   Array.len :: ref ['a] -> i64\n"),
         "{}",
         stdout(&output)
     );
@@ -837,10 +837,10 @@ fn std_ids_resolve_when_the_std_kg_exists() {
             .output()
             .unwrap()
     };
-    let output = run(&["kg", "show", "Array.length"]);
+    let output = run(&["kg", "show", "Array.len"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
-    assert!(text.starts_with("Array.length\n"), "{text}");
+    assert!(text.starts_with("Array.len\n"), "{text}");
     assert!(text.contains("\nsignature: "), "{text}");
     // A call into std from the project is an edge of the project's graph.
     let output = run(&["kg", "callers", "IO.writeln"]);
@@ -901,7 +901,7 @@ fn forward_queries_of_std_functions_walk_the_std_graph() {
     assert!(json.contains("\"Tail::Wrap.wrap\""), "{json}");
     // A search reads the whole first line of a description, past the 100 characters a card shows.
     let found = run(&["search", "NaN", "--std", "--budget", "20000"]);
-    assert!(found.contains(" Array.sort_in_place  "), "{found}");
+    assert!(found.contains(" Array.sort_mut  "), "{found}");
 }
 
 #[test]

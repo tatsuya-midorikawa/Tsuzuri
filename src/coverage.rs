@@ -445,7 +445,7 @@ mod tests {
     fn plan_is_sorted_deduplicated_and_skips_std_and_tests() {
         let source = "def classify :: i64 -> i64\nfn classify x =\n    if x > 0 then\n        1\n    else\n        0\n\n\
             def id :: 'a -> 'a\nfn id value = value\n\
-            def lengths :: [i64] -> i64\nfn lengths values = Array.length (ref values) + id 1 + { let text = id \"x\"; text.length }\n\
+            def lengths :: [i64] -> i64\nfn lengths values = Array.len (ref values) + id 1 + { let text = id \"x\"; text.length }\n\
             test \"positive\" = Test.is_true (classify 5 == 1 && (if true then 1 else 2) == 1)\n";
         let module = crate::analyze(source).unwrap();
         let first = plan(&module);

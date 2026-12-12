@@ -477,7 +477,7 @@ def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tens
     let zero: 'a = 0i64 as 'a
     if weights.shape.length == 1 && rank != 1 then
         assert (weights.shape[0] == view.shape[norm])
-        let w_packed = to_tensor weights
+        let w_packed = own weights
         let w_sum = slice_sum (ref w_packed.data)
         assert (w_sum != zero)
         let w_arr = ref w_packed.data

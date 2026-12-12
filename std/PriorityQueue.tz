@@ -18,7 +18,7 @@ record PriorityQueue<'element, 'priority> { items: Vec<Entry<'element, 'priority
 private def priority_lt :: Ord<'priority> => ref 'priority -> ref 'priority -> bool = \left right ->
     Ord.lt left right || (!(Ord.lt right left) && !(Eq.eq left left) && Eq.eq right right)
 
-/// The capacity growth rule matching `Vec.ensure_capacity` (.NET): twice the capacity (4 for none),
+/// The capacity growth rule matching `Vec.grow` (.NET): twice the capacity (4 for none),
 /// or `required` if that is larger.
 private def grown_capacity :: own i64 -> own i64 -> i64 = \current required ->
     let doubled =
@@ -83,7 +83,7 @@ private def sift_down_hole :: (Ord<'priority>, Copy<'element>, Copy<'priority>) 
 /// Floyd's O(n) bottom-up 4-ary heap construction.
 private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority> = \items ->
     let mut owned = items
-    let count = Vec.length (ref owned)
+    let count = Vec.len (ref owned)
     if count > 1 then
         let view = Vec.as_mut_slice (ref mut owned)
         let mut start = (count - 2) >>> 2
@@ -100,7 +100,7 @@ private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> 
 ///
 /// ```tsuzuri run=0
 /// let queue: PriorityQueue<string, i64> = PriorityQueue.empty()
-/// PriorityQueue.length queue
+/// PriorityQueue.len queue
 /// ```
 def empty :: PriorityQueue<'element, 'priority> = PriorityQueue { items: Vec.empty(), count: 0 }
 
@@ -109,10 +109,10 @@ def empty :: PriorityQueue<'element, 'priority> = PriorityQueue { items: Vec.emp
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=16
-/// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 16
-/// PriorityQueue.capacity queue
+/// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_cap 16
+/// PriorityQueue.cap queue
 /// ```
-def with_capacity :: own i64 -> PriorityQueue<'element, 'priority> = \capacity -> PriorityQueue { items: Vec.with_capacity capacity, count: 0 }
+def with_cap :: own i64 -> PriorityQueue<'element, 'priority> = \capacity -> PriorityQueue { items: Vec.with_cap capacity, count: 0 }
 
 /// Builds a priority queue from `(element, priority)` pairs in O(n) time using Floyd's bottom-up heapify.
 ///
@@ -126,9 +126,9 @@ def with_capacity :: own i64 -> PriorityQueue<'element, 'priority> = \capacity -
 /// ```
 def of_array :: Ord<'priority> => own [('element * 'priority)] -> PriorityQueue<'element, 'priority> = \pairs ->
     let mut source = Vec.of_array pairs
-    let count = Vec.length (ref source)
-    let mut items: Vec<Entry<'element, 'priority>> = Vec.with_capacity count
-    while Vec.length (ref source) > 0 do
+    let count = Vec.len (ref source)
+    let mut items: Vec<Entry<'element, 'priority>> = Vec.with_cap count
+    while Vec.len (ref source) > 0 do
         match Vec.pop source with
         | (rest, Maybe.Some (element, priority)) ->
             source = rest
@@ -143,7 +143,7 @@ def of_array :: Ord<'priority> => own [('element * 'priority)] -> PriorityQueue<
 /// ```tsuzuri run=10
 /// let source = [(1, 30), (2, 10), (3, 20)]
 /// let queue = PriorityQueue.of_seq (Array.to_seq (ref source))
-/// match PriorityQueue.dequeue queue with
+/// match PriorityQueue.pop queue with
 /// | (_, Maybe.Some (_, priority)) -> priority
 /// | (_, Maybe.None) -> -1
 /// ```
@@ -162,19 +162,19 @@ def of_seq :: Ord<'priority> => own Seq<('element * 'priority)> -> PriorityQueue
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=2
-/// PriorityQueue.empty() |> PriorityQueue.enqueue "a" 2 |> PriorityQueue.enqueue "b" 1 |> PriorityQueue.length
+/// PriorityQueue.empty() |> PriorityQueue.push "a" 2 |> PriorityQueue.push "b" 1 |> PriorityQueue.len
 /// ```
-def length :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
+def len :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
 
 /// The number of elements the backing buffer can hold without reallocating.
 ///
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=8
-/// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 8
-/// PriorityQueue.capacity queue
+/// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_cap 8
+/// PriorityQueue.cap queue
 /// ```
-def capacity :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.capacity (ref queue.items)
+def cap :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.cap (ref queue.items)
 
 /// Whether the queue holds no elements.
 ///
@@ -191,7 +191,7 @@ def is_empty :: ref PriorityQueue<'element, 'priority> -> bool = \queue -> queue
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=b:1
-/// let queue = PriorityQueue.empty() |> PriorityQueue.enqueue "a" 5 |> PriorityQueue.enqueue "b" 1
+/// let queue = PriorityQueue.empty() |> PriorityQueue.push "a" 5 |> PriorityQueue.push "b" 1
 /// match PriorityQueue.peek queue with
 /// | Maybe.Some (element, priority) -> $"{element}:{deref priority}"
 /// | Maybe.None -> "empty"
@@ -221,20 +221,20 @@ def iter :: ref PriorityQueue<'element, 'priority> -> Seq<(ref 'element * ref 'p
 /// Inserts `element` with `priority` in place into the 4-ary min-heap.
 ///
 /// @complexity amortized O(log n), worst O(n)
-/// @see PriorityQueue.enqueue
+/// @see PriorityQueue.push
 ///
 /// ```tsuzuri run=b
 /// let mut queue: PriorityQueue<string, i64> = PriorityQueue.empty()
-/// PriorityQueue.enqueue_mut "a" 3 (ref mut queue)
-/// PriorityQueue.enqueue_mut "b" 1 (ref mut queue)
+/// PriorityQueue.push_mut "a" 3 (ref mut queue)
+/// PriorityQueue.push_mut "b" 1 (ref mut queue)
 /// match PriorityQueue.peek (ref queue) with
 /// | Maybe.Some (element, _) -> $"{element}"
 /// | Maybe.None -> ""
 /// ```
-def enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit = \element priority queue ->
+def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit = \element priority queue ->
     let index = queue.count
     let entry = Entry { element: element, priority: priority }
-    if index < Vec.length (ref queue.items) then
+    if index < Vec.len (ref queue.items) then
         Array.write index entry (Vec.as_mut_slice (ref mut queue.items))
     else
         Vec.push_mut entry (ref mut queue.items)
@@ -244,15 +244,15 @@ def enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Pr
 /// Inserts `element` with `priority` and returns the updated queue.
 ///
 /// @complexity amortized O(log n), worst O(n)
-/// @see PriorityQueue.enqueue_mut
+/// @see PriorityQueue.push_mut
 ///
 /// ```tsuzuri run=1
-/// let queue = PriorityQueue.empty() |> PriorityQueue.enqueue "a" 3 |> PriorityQueue.enqueue "b" 1
-/// match PriorityQueue.dequeue queue with
+/// let queue = PriorityQueue.empty() |> PriorityQueue.push "a" 3 |> PriorityQueue.push "b" 1
+/// match PriorityQueue.pop queue with
 /// | (_, Maybe.Some (_, priority)) -> priority
 /// | (_, Maybe.None) -> -1
 /// ```
-def enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
+def push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
     let index = queue.count
     let entry = Entry { element: element, priority: priority }
     let mut items = Vec.truncate index queue.items
@@ -263,15 +263,15 @@ def enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQu
 /// Removes and returns the minimal `(element, priority)` pair, or `None` when empty.
 ///
 /// @complexity O(log n)
-/// @see PriorityQueue.dequeue_mut
+/// @see PriorityQueue.pop_mut
 ///
 /// ```tsuzuri run=b%201
 /// let queue = PriorityQueue.of_array [("a", 3), ("b", 1), ("c", 2)]
-/// match PriorityQueue.dequeue queue with
+/// match PriorityQueue.pop queue with
 /// | (rest, Maybe.Some (element, priority)) -> $"{element} {priority}"
 /// | (_, Maybe.None) -> ""
 /// ```
-def dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \queue ->
+def pop :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \queue ->
     let count = queue.count
     if count == 0 then (queue, Maybe.None)
     else
@@ -294,15 +294,15 @@ def dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (Prio
 /// keeping the backing capacity for zero-reallocation reuse.
 ///
 /// @complexity O(log n)
-/// @see PriorityQueue.dequeue
+/// @see PriorityQueue.pop
 ///
 /// ```tsuzuri run=10%2020
 /// let mut queue = PriorityQueue.of_array [(1, 20), (2, 10)]
-/// let first = match PriorityQueue.dequeue_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
-/// let second = match PriorityQueue.dequeue_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let first = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let second = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
-def dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \queue ->
+def pop_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \queue ->
     let count = queue.count
     if count == 0 then Maybe.None
     else
@@ -318,20 +318,20 @@ def dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut 
 /// When the queue is empty, enqueues `(element, priority)` and returns `None`.
 ///
 /// @complexity amortized O(log n), worst O(n)
-/// @see PriorityQueue.dequeue_enqueue_mut
+/// @see PriorityQueue.pop_push_mut
 ///
 /// ```tsuzuri run=low%20mid
 /// let queue = PriorityQueue.of_array [("mid", 20), ("low", 10)]
-/// match PriorityQueue.dequeue_enqueue "high" 30 queue with
+/// match PriorityQueue.pop_push "high" 30 queue with
 /// | (next, Maybe.Some (first, _)) ->
 ///     match PriorityQueue.peek next with
 ///     | Maybe.Some (second, _) -> $"{first} {second}"
 ///     | Maybe.None -> ""
 /// | _ -> ""
 /// ```
-def dequeue_enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \element priority queue ->
+def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>) = \element priority queue ->
     let count = queue.count
-    if count == 0 then (enqueue element priority queue, Maybe.None)
+    if count == 0 then (push element priority queue, Maybe.None)
     else
         let items = Vec.truncate count queue.items
         let entry = Entry { element: element, priority: priority }
@@ -356,18 +356,18 @@ def dequeue_enqueue :: Ord<'priority> => own 'element -> own 'priority -> own Pr
 /// In-place `dequeue_enqueue` with single-store 4-ary hole sifting and no reallocation when non-empty.
 ///
 /// @complexity amortized O(log n), worst O(n)
-/// @see PriorityQueue.dequeue_enqueue
+/// @see PriorityQueue.pop_push
 ///
 /// ```tsuzuri run=10%2020
 /// let mut queue = PriorityQueue.of_array [(1, 20), (2, 10)]
-/// let first = match PriorityQueue.dequeue_enqueue_mut 3 30 (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
-/// let second = match PriorityQueue.dequeue_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let first = match PriorityQueue.pop_push_mut 3 30 (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let second = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
-def dequeue_enqueue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \element priority queue ->
+def pop_push_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \element priority queue ->
     let count = queue.count
     if count == 0 then
-        enqueue_mut element priority queue
+        push_mut element priority queue
         Maybe.None
     else
         let top = queue.items[0]
@@ -382,20 +382,20 @@ def dequeue_enqueue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => 
 /// `(element, priority)` immediately without modifying the heap; otherwise replaces the root in one `sift_down`.
 ///
 /// @complexity O(log n)
-/// @see PriorityQueue.enqueue_dequeue_mut
+/// @see PriorityQueue.push_pop_mut
 ///
 /// ```tsuzuri run=new%20old
 /// let queue = PriorityQueue.of_array [("old", 10)]
-/// match PriorityQueue.enqueue_dequeue "new" 5 queue with
+/// match PriorityQueue.push_pop "new" 5 queue with
 /// | (q1, (first, _)) ->
-///     match PriorityQueue.enqueue_dequeue "big" 20 q1 with
+///     match PriorityQueue.push_pop "big" 20 q1 with
 ///     | (_, (second, _)) -> $"{first} {second}"
 /// ```
-def enqueue_dequeue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * ('element * 'priority)) = \element priority queue ->
+def push_pop :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * ('element * 'priority)) = \element priority queue ->
     if queue.count == 0 || !(priority_lt (ref queue.items[0].priority) (ref priority)) then
         (queue, (element, priority))
     else
-        match dequeue_enqueue element priority queue with
+        match pop_push element priority queue with
         | (next, Maybe.Some popped) -> (next, popped)
         | (_, Maybe.None) -> unreachable ()
 
@@ -403,15 +403,15 @@ def enqueue_dequeue :: Ord<'priority> => own 'element -> own 'priority -> own Pr
 /// hole-sifting `sift_down` otherwise.
 ///
 /// @complexity O(log n)
-/// @see PriorityQueue.enqueue_dequeue
+/// @see PriorityQueue.push_pop
 ///
 /// ```tsuzuri run=5%2010
 /// let mut queue = PriorityQueue.of_array [(1, 10)]
-/// let first = match PriorityQueue.enqueue_dequeue_mut 2 5 (ref mut queue) with | (_, p) -> p
-/// let second = match PriorityQueue.enqueue_dequeue_mut 3 20 (ref mut queue) with | (_, p) -> p
+/// let first = match PriorityQueue.push_pop_mut 2 5 (ref mut queue) with | (_, p) -> p
+/// let second = match PriorityQueue.push_pop_mut 3 20 (ref mut queue) with | (_, p) -> p
 /// $"{first} {second}"
 /// ```
-def enqueue_dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> ('element * 'priority) = \element priority queue ->
+def push_pop_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> ('element * 'priority) = \element priority queue ->
     let count = queue.count
     if count == 0 || !(priority_lt (ref queue.items[0].priority) (ref priority)) then
         (element, priority)
@@ -431,8 +431,8 @@ def enqueue_dequeue_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => 
 /// @see PriorityQueue.clear_mut
 ///
 /// ```tsuzuri run=0%20true
-/// let queue = PriorityQueue.with_capacity 16 |> PriorityQueue.enqueue "a" 1 |> PriorityQueue.clear
-/// $"{PriorityQueue.length queue} {PriorityQueue.capacity queue >= 16}"
+/// let queue = PriorityQueue.with_cap 16 |> PriorityQueue.push "a" 1 |> PriorityQueue.clear
+/// $"{PriorityQueue.len queue} {PriorityQueue.cap queue >= 16}"
 /// ```
 def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue -> PriorityQueue { items: Vec.clear queue.items, count: 0 }
 
@@ -442,10 +442,10 @@ def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, '
 /// @see PriorityQueue.clear
 ///
 /// ```tsuzuri run=0
-/// let mut queue: PriorityQueue<string, i64> = PriorityQueue.with_capacity 16
-/// PriorityQueue.enqueue_mut "a" 1 (ref mut queue)
+/// let mut queue: PriorityQueue<string, i64> = PriorityQueue.with_cap 16
+/// PriorityQueue.push_mut "a" 1 (ref mut queue)
 /// PriorityQueue.clear_mut (ref mut queue)
-/// PriorityQueue.length (ref queue)
+/// PriorityQueue.len (ref queue)
 /// ```
 def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
     queue.items = Vec.empty()
@@ -454,32 +454,32 @@ def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
 /// Ensures the backing buffer can hold at least `capacity` elements; traps when `capacity` is negative.
 ///
 /// @complexity O(k)
-/// @see PriorityQueue.ensure_capacity_mut
+/// @see PriorityQueue.grow_mut
 ///
 /// ```tsuzuri run=true
-/// let queue: PriorityQueue<i64, i64> = PriorityQueue.empty() |> PriorityQueue.ensure_capacity 32
-/// PriorityQueue.capacity queue >= 32
+/// let queue: PriorityQueue<i64, i64> = PriorityQueue.empty() |> PriorityQueue.grow 32
+/// PriorityQueue.cap queue >= 32
 /// ```
-def ensure_capacity :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \capacity queue ->
+def grow :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \capacity queue ->
     let compact = Vec.truncate queue.count queue.items
-    PriorityQueue { items: Vec.ensure_capacity capacity compact, count: queue.count }
+    PriorityQueue { items: Vec.grow capacity compact, count: queue.count }
 
 /// Ensures the backing buffer can hold at least `capacity` elements in place; traps when `capacity` is negative.
 ///
 /// @complexity O(k)
-/// @see PriorityQueue.ensure_capacity
+/// @see PriorityQueue.grow
 ///
 /// ```tsuzuri run=true
 /// let mut queue: PriorityQueue<i64, i64> = PriorityQueue.empty()
-/// PriorityQueue.ensure_capacity_mut 32 (ref mut queue)
-/// PriorityQueue.capacity (ref queue) >= 32
+/// PriorityQueue.grow_mut 32 (ref mut queue)
+/// PriorityQueue.cap (ref queue) >= 32
 /// ```
-def ensure_capacity_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut PriorityQueue<'element, 'priority> -> unit = \capacity queue ->
+def grow_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut PriorityQueue<'element, 'priority> -> unit = \capacity queue ->
     assert (capacity >= 0)
-    let current = Vec.capacity (ref queue.items)
+    let current = Vec.cap (ref queue.items)
     if current < capacity then
         let target = grown_capacity current capacity
-        let mut next: Vec<Entry<'element, 'priority>> = Vec.with_capacity target
+        let mut next: Vec<Entry<'element, 'priority>> = Vec.with_cap target
         let count = queue.count
         if count > 0 then
             let slice = Vec.as_slice (ref queue.items)
@@ -491,9 +491,9 @@ def ensure_capacity_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref m
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=2
-/// let queue = PriorityQueue.with_capacity 32 |> PriorityQueue.enqueue 1 2 |> PriorityQueue.enqueue 2 1 |> PriorityQueue.trim_excess
-/// PriorityQueue.capacity queue
+/// let queue = PriorityQueue.with_cap 32 |> PriorityQueue.push 1 2 |> PriorityQueue.push 2 1 |> PriorityQueue.shrink
+/// PriorityQueue.cap queue
 /// ```
-def trim_excess :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue ->
+def shrink :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue ->
     let compact = Vec.truncate queue.count queue.items
-    PriorityQueue { items: Vec.trim_excess compact, count: queue.count }
+    PriorityQueue { items: Vec.shrink compact, count: queue.count }

@@ -42,7 +42,7 @@ private def slices_lt :: ref [ubyte] -> ref [ubyte] -> bool = \left right ->
 private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let count = items.length
     if count > 0 then
-        let existing = Vec.length (ref bytes.heap)
+        let existing = Vec.len (ref bytes.heap)
         let current = bytes.len
         let reusable = if existing > current then existing - current else 0
         let overwrite = if count < reusable then count else reusable
@@ -91,7 +91,7 @@ def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
         for i in 0 ..< count do inline[i] = slice[i]
         SmallBytes { heap: Vec.empty(), len: count, inline: inline, spilled: false }
     else
-        let mut heap: Vec<ubyte> = Vec.with_capacity count
+        let mut heap: Vec<ubyte> = Vec.with_cap count
         Vec.extend_slice slice (ref mut heap)
         SmallBytes { heap: heap, len: count, inline: zero_inline (), spilled: true }
 
@@ -140,7 +140,7 @@ def len :: ref SmallBytes -> i64 = \bytes -> bytes.len
 /// ```tsuzuri run=30
 /// SmallBytes.empty() |> SmallBytes.cap
 /// ```
-def cap :: ref SmallBytes -> i64 = \bytes -> if bytes.spilled then Vec.capacity (ref bytes.heap) else INLINE_CAPACITY
+def cap :: ref SmallBytes -> i64 = \bytes -> if bytes.spilled then Vec.cap (ref bytes.heap) else INLINE_CAPACITY
 
 /// Whether no bytes are held.
 ///
@@ -249,7 +249,7 @@ def to_utf8 :: ref SmallBytes -> Maybe<utf8string> = \bytes -> Utf8String.from_s
 def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
     let count = bytes.len
     if bytes.spilled then
-        if count < Vec.length (ref bytes.heap) then
+        if count < Vec.len (ref bytes.heap) then
             Array.write count byte (Vec.as_mut_slice (ref mut bytes.heap))
         else
             Vec.push_mut byte (ref mut bytes.heap)
@@ -258,7 +258,7 @@ def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
         bytes.inline[count] = byte
         bytes.len = count + 1
     else
-        let mut heap: Vec<ubyte> = Vec.with_capacity (spill_capacity (count + 1))
+        let mut heap: Vec<ubyte> = Vec.with_cap (spill_capacity (count + 1))
         Vec.extend_slice (ref bytes.inline[0 ..< count]) (ref mut heap)
         Vec.push_mut byte (ref mut heap)
         bytes.heap = heap
@@ -299,7 +299,7 @@ def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
                 for i in 0 ..< extra do bytes.inline[count + i] = items[i]
                 bytes.len = count + extra
             else
-                let mut heap: Vec<ubyte> = Vec.with_capacity (spill_capacity (count + extra))
+                let mut heap: Vec<ubyte> = Vec.with_cap (spill_capacity (count + extra))
                 if count > 0 then Vec.extend_slice (ref bytes.inline[0 ..< count]) (ref mut heap)
                 Vec.extend_slice items (ref mut heap)
                 bytes.heap = heap

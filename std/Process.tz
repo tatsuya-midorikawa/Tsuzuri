@@ -5,7 +5,7 @@ record Output { code: i32, signal: i32, stdout: [ubyte], stderr: [ubyte] }
 /// The arguments as the runtime takes them: each followed by a NUL byte. A lone surrogate is
 /// `InvalidEncoding` and a NUL inside an argument is `InvalidInput`, since it would split the argument.
 private def join_arguments :: ref [string] -> Result<[ubyte], Os.Error> = \args ->
-    let mut joined: Vec<ubyte> = Vec.with_capacity 0
+    let mut joined: Vec<ubyte> = Vec.with_cap 0
     let mut problem = 0
     let mut index = 0
     while index < args.length && problem == 0 do

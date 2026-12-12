@@ -392,7 +392,7 @@ fn check_svd a u_cols vt_rows result =
             for p in 0i64 ..< k do
                 sum = sum + left[i * u_cols + p] * sigma[p] * right[p * n + j]
             sum)
-        let original = Tensor.to_array (Tensor.to_tensor a)
+        let original = Tensor.to_array (Tensor.own a)
         let vtt = Tensor.transpose (ref vvt)
         let known = portable (Linalg.svdvals a)
         sizes && ordered && gap (ref rebuilt) (ref original) < 1e-6 && orthonormal_gap (ref vu) < 1e-6 && orthonormal_gap (ref vtt) < 1e-6 && gap (ref sigma) (ref known) < 1e-6
@@ -438,7 +438,7 @@ test "eigh gives ascending eigenvalues and orthonormal eigenvectors" =
     let vm = Tensor.view (ref m)
     let mt = Tensor.transpose (ref vm)
     // M + transpose(M) is symmetric.
-    let symmetric = Tensor.of_array [5, 5] (Array.map2 (\x y -> x + y) (Tensor.as_array (ref m)) (ref (Tensor.to_array (Tensor.to_tensor (ref mt)))))
+    let symmetric = Tensor.of_array [5, 5] (Array.map2 (\x y -> x + y) (Tensor.as_array (ref m)) (ref (Tensor.to_array (Tensor.own (ref mt)))))
     let vsymmetric = Tensor.view (ref symmetric)
     match Lapack.eigh (ref vsymmetric) with
     | Result.Ok (w, v) ->

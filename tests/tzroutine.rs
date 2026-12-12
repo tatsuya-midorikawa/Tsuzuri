@@ -75,7 +75,7 @@ fn checks_the_body_and_the_captures() {
     accepts("let n = 5\ntzroutine {\n    let _m = n + 1\n}\nn\n");
     // Inside the body, a borrow of the body's own values is free.
     accepts(
-        "tzroutine {\n    let items = [1, 2, 3]\n    let first = ref items\n    let _n = Array.length first\n}\n0\n",
+        "tzroutine {\n    let items = [1, 2, 3]\n    let first = ref items\n    let _n = Array.len first\n}\n0\n",
     );
     // `let` ends at a newline, and tzroutines nest.
     accepts(

@@ -7,7 +7,7 @@ use tsuzuri::llvm::{self, Allocator, EmitOptions, Entry};
 const HEAP: &str = include_str!("../src/runtime/heap-counting.ll");
 const EXPORT: &str =
     "export def total_allocs :: i64\nfn total_allocs = (Alloc.snapshot ()).allocs\n";
-const PROGRAM: &str = "let xs = new [i64](10, \\i -> i)\nlet start = Alloc.snapshot ()\nlet ys = Array.map (\\x -> x + 1) (ref xs)\nlet used = Alloc.since start\nused.bytes + Array.length (ref ys)\n";
+const PROGRAM: &str = "let xs = new [i64](10, \\i -> i)\nlet start = Alloc.snapshot ()\nlet ys = Array.map (\\x -> x + 1) (ref xs)\nlet used = Alloc.since start\nused.bytes + Array.len (ref ys)\n";
 const EVENTS: &str = r#"
 test "map" =
     let xs = new [i64](10, \i -> i)

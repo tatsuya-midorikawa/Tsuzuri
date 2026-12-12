@@ -172,7 +172,7 @@ fn grow i =
     let s = Array.sum (ref inner)
     for k in 1 ..= 40 do
         v = Vec.add (k + s) v
-    Vec.length (ref v)
+    Vec.len (ref v)
 
 export def run :: i64 -> i64
 fn run n =
@@ -187,7 +187,7 @@ fn grow i =
     let mut v: Vec<i64> = Vec.empty()
     for k in 1 ..= 64 do
         v = Vec.add (k + i) v
-    Vec.length (ref v)
+    Vec.len (ref v)
 
 export def run :: i64 -> i64
 fn run n =

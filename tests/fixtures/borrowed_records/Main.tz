@@ -189,8 +189,8 @@ fn exclusive_vec count =
     while index < count do
         buffer = append buffer index
         index = index + 1
-    let length = Vec.length buffer.items
-    length * 1000 + Vec.length items
+    let length = Vec.len buffer.items
+    length * 1000 + Vec.len items
 
 export def exclusive_1 :: i64
 fn exclusive_1 =
@@ -508,7 +508,7 @@ fn a42_compressor_and_if_let =
     let mut mv: Maybe<Vec<i64>> = Maybe.Some (Vec.empty())
     if let Maybe.Some v = ref mut mv then
         Vec.push 11 v
-    if let Maybe.Some v = ref mut mv when Vec.length (ref v) == 1 then
+    if let Maybe.Some v = ref mut mv when Vec.len (ref v) == 1 then
         Vec.push 19 v
     let mv_score = match ref mv with
         | Maybe.Some v -> v[0] + v[1]

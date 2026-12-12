@@ -4,7 +4,7 @@ fn explicit_copy =
     let b = Array.copy (ref a)
     let xs = [|4, 5|]
     let ys = List.copy (ref xs)
-    Array.length (ref a) + Array.length (ref b) + List.length (ref xs) + List.length (ref ys) + b[0] + b[2]
+    Array.len (ref a) + Array.len (ref b) + List.len (ref xs) + List.len (ref ys) + b[0] + b[2]
 
 export def copy_sum :: own i64 -> i64
 fn copy_sum count =
@@ -17,12 +17,12 @@ fn nested_copy count =
     let rows = Array.init count (\row -> Array.init row (\column -> column))
     let copied = Array.copy (ref rows)
     let mut total = 0
-    for row in copied do total = total + Array.length (ref row)
-    total + Array.length (ref rows)
+    for row in copied do total = total + Array.len (ref row)
+    total + Array.len (ref rows)
 
 export def list_copy :: own i64 -> i64
 fn list_copy count =
     let values = new [|i64|](count, \index -> index * 2)
     let copied = List.copy (ref values)
     let sum = \state value -> state + value
-    List.fold_owned sum 0 (ref values) + List.fold_owned sum 0 (ref copied) + List.length (ref copied)
+    List.fold_owned sum 0 (ref values) + List.fold_owned sum 0 (ref copied) + List.len (ref copied)

@@ -39,9 +39,9 @@ fn maybe_fix(diagnostic: &Diagnostic) -> (&str, &str) {
 }
 
 const NEAR_LOCAL: &str = "let total = 1\nlet y = totl + 1\ny\n";
-const BARE_MEMBER: &str = "let xs = [1, 2]\nlength (ref xs)\n";
-const MEMBER_TYPO: &str = "let xs = [1, 2]\nArray.lenght (ref xs)\n";
-const MODULE_TYPO: &str = "let xs = [1, 2]\nAray.length (ref xs)\n";
+const BARE_MEMBER: &str = "let xs = [1, 2]\nlen (ref xs)\n";
+const MEMBER_TYPO: &str = "let xs = [1, 2]\nArray.bserch (ref 1) (ref xs)\n";
+const MODULE_TYPO: &str = "let xs = [1, 2]\nAray.len (ref xs)\n";
 const TYPE_TYPO: &str = "record Point { x: i64 }\nlet p: Pointt = Point { x: 1 }\np\n";
 const FIELD_ACCESS: &str = "record P { count: i64 }\nlet p = P { count: 1 }\np.cont\n";
 const FIELD_LITERAL: &str = "record P { count: i64 }\nlet p = P { cont: 1 }\np\n";
@@ -84,23 +84,23 @@ fn no_near_name_leaves_the_diagnostic_unchanged() {
 fn a_bare_member_name_gets_qualified_candidates() {
     let diagnostic = first(BARE_MEMBER);
     assert_eq!(diagnostic.code, "E1002");
-    assert_eq!(diagnostic.message, "unknown value 'length'");
+    assert_eq!(diagnostic.message, "unknown value 'len'");
     let found = candidates(&diagnostic);
     assert!(
-        found.contains(&("Array.length", "qualify", "function")),
+        found.contains(&("Array.len", "qualify", "function")),
         "{found:?}"
     );
     assert!(
         found
             .iter()
-            .any(|(name, how, _)| *name == "List.length" && *how == "qualify")
+            .any(|(name, how, _)| *name == "String.len" && *how == "qualify")
     );
     assert!(diagnostic.fixes.is_empty());
     assert!(
         diagnostic
             .help
             .as_deref()
-            .is_some_and(|help| help.starts_with("did you mean one of: 'Array.length'")),
+            .is_some_and(|help| help.starts_with("did you mean one of: 'Array.len'")),
         "{:?}",
         diagnostic.help
     );
@@ -112,16 +112,16 @@ fn a_module_member_typo_gets_the_member_name() {
     assert_eq!(diagnostic.code, "E1002");
     assert_eq!(
         diagnostic.message,
-        "module 'Array' has no function or union case 'lenght'"
+        "module 'Array' has no function or union case 'bserch'"
     );
-    assert_eq!(spanned(MEMBER_TYPO, &diagnostic), "lenght");
+    assert_eq!(spanned(MEMBER_TYPO, &diagnostic), "bserch");
     assert_eq!(
         candidates(&diagnostic)[0],
-        ("length", "similar", "function")
+        ("bsearch", "similar", "function")
     );
     assert_eq!(
         maybe_fix(&diagnostic),
-        ("Replace 'lenght' with 'length'", "length")
+        ("Replace 'bserch' with 'bsearch'", "bsearch")
     );
 }
 
@@ -209,12 +209,12 @@ fn an_ambiguous_best_gets_no_fix() {
 fn messages_codes_and_spans_do_not_change() {
     for (source, code, message, spelled) in [
         (NEAR_LOCAL, "E1002", "unknown value 'totl'", "totl"),
-        (BARE_MEMBER, "E1002", "unknown value 'length'", "length"),
+        (BARE_MEMBER, "E1002", "unknown value 'len'", "len"),
         (
             MEMBER_TYPO,
             "E1002",
-            "module 'Array' has no function or union case 'lenght'",
-            "lenght",
+            "module 'Array' has no function or union case 'bserch'",
+            "bserch",
         ),
         (MODULE_TYPO, "E1002", "unknown value 'Aray'", "Aray"),
         (
