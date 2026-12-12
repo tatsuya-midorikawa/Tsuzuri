@@ -381,6 +381,10 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecPopUnchecked
         | Builtin::VecSliceWithLen
         | Builtin::VecMutSliceWithLen
+        | Builtin::VecInsertAt
+        | Builtin::VecRemoveAt
+        | Builtin::VecSplitOff
+        | Builtin::VecAppend
         | Builtin::TensorCodecToBytes
         | Builtin::TensorCodecOfBytes
         | Builtin::TensorIOMmapSlice

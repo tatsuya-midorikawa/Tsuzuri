@@ -1233,7 +1233,7 @@ impl FunctionEmitter<'_, '_> {
                     "phi %tz.vec [ %arg1, %{unchanged} ], [ {resized}, %{resized_block} ]"
                 ))
             }
-            VecInsert => {
+            VecInsert | VecInsertAt => {
                 let length = self.value("extractvalue %tz.vec %arg2, 1");
                 let valid = self.value(format!("icmp ule i64 %arg0, {length}"));
                 self.guard(&valid, TrapKind::BoundsCheck);
@@ -1249,6 +1249,101 @@ impl FunctionEmitter<'_, '_> {
                 self.vector_copy_slots(element, &target, &slot, &tail, true);
                 self.instruction(format!("store {} %arg1, ptr {slot}", self.ty(element)));
                 self.value(format!("insertvalue %tz.vec {grown}, i64 {required}, 1"))
+            }
+            VecRemoveAt => {
+                let result = signature.after_arguments(2);
+                let length = self.value("extractvalue %tz.vec %arg1, 1");
+                let valid = self.value(format!("icmp ult i64 %arg0, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let data = self.value("extractvalue %tz.vec %arg1, 0");
+                let slot = self.element_pointer(element, &data, "%arg0");
+                let removed = self.value(format!("load {}, ptr {slot}", self.ty(element)));
+                let next_length = self.value(format!("sub i64 {length}, 1"));
+                let tail = self.value(format!("sub i64 {next_length}, %arg0"));
+                let after = self.value("add i64 %arg0, 1");
+                let source = self.element_pointer(element, &data, &after);
+                self.vector_copy_slots(element, &slot, &source, &tail, true);
+                let updated =
+                    self.value(format!("insertvalue %tz.vec %arg1, i64 {next_length}, 1"));
+                let tuple = self.value(format!(
+                    "insertvalue {} zeroinitializer, %tz.vec {updated}, 0",
+                    self.ty(&result)
+                ));
+                self.value(format!(
+                    "insertvalue {} {tuple}, {} {removed}, 1",
+                    self.ty(&result),
+                    self.ty(element)
+                ))
+            }
+            VecSplitOff => {
+                let result = signature.after_arguments(2);
+                let length = self.value("extractvalue %tz.vec %arg1, 1");
+                let valid = self.value(format!("icmp ule i64 %arg0, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let tail_len = self.value(format!("sub i64 {length}, %arg0"));
+                let empty_tail = self.value(format!("icmp eq i64 {tail_len}, 0"));
+                let empty = self.label();
+                let nonempty = self.label();
+                let done = self.label();
+                self.branch(&empty_tail, &empty, &nonempty);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&nonempty);
+                let tail_data = self.vector_buffer(element, &tail_len);
+                let head_data = self.value("extractvalue %tz.vec %arg1, 0");
+                let source = self.element_pointer(element, &head_data, "%arg0");
+                self.vector_copy_slots(element, &tail_data, &source, &tail_len, false);
+                let tail_vec = self.make_vector(&tail_data, &tail_len, &tail_len);
+                let nonempty_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let tail = self.value(format!(
+                    "phi %tz.vec [ zeroinitializer, %{empty} ], [ {tail_vec}, %{nonempty_block} ]"
+                ));
+                let head = self.value("insertvalue %tz.vec %arg1, i64 %arg0, 1");
+                let tuple = self.value(format!(
+                    "insertvalue {} zeroinitializer, %tz.vec {head}, 0",
+                    self.ty(&result)
+                ));
+                self.value(format!(
+                    "insertvalue {} {tuple}, %tz.vec {tail}, 1",
+                    self.ty(&result)
+                ))
+            }
+            VecAppend => {
+                let tail_data = self.value("extractvalue %tz.vec %arg1, 0");
+                let tail_len = self.value("extractvalue %tz.vec %arg1, 1");
+                let tail_cap = self.value("extractvalue %tz.vec %arg1, 2");
+                let tail_empty = self.value(format!("icmp eq i64 {tail_len}, 0"));
+                let empty = self.label();
+                let free_empty = self.label();
+                let nonempty = self.label();
+                let done = self.label();
+                self.branch(&tail_empty, &empty, &nonempty);
+                self.begin(&empty);
+                let has_buf = self.value(format!("icmp ne i64 {tail_cap}, 0"));
+                self.branch(&has_buf, &free_empty, &done);
+                self.begin(&free_empty);
+                self.instruction(format!("call void @tz.free(ptr {tail_data})"));
+                self.jump(&done);
+                self.begin(&nonempty);
+                let head_len = self.value("extractvalue %tz.vec %arg0, 1");
+                let room = self.value(format!("sub i64 9223372036854775807, {head_len}"));
+                let fits = self.value(format!("icmp ule i64 {tail_len}, {room}"));
+                self.guard(&fits, TrapKind::AllocationSize);
+                let next_len = self.value(format!("add i64 {head_len}, {tail_len}"));
+                let grown = self.grow_vector(element, "%arg0", &next_len);
+                let head_data = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+                let target = self.element_pointer(element, &head_data, &head_len);
+                self.vector_copy_slots(element, &target, &tail_data, &tail_len, false);
+                self.instruction(format!("call void @tz.free(ptr {tail_data})"));
+                let merged = self.value(format!("insertvalue %tz.vec {grown}, i64 {next_len}, 1"));
+                let nonempty_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!(
+                    "phi %tz.vec [ %arg0, %{empty} ], [ %arg0, %{free_empty} ], [ {merged}, %{nonempty_block} ]"
+                ))
             }
             VecSplice => {
                 let length = self.value("extractvalue %tz.vec %arg3, 1");

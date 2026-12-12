@@ -2335,6 +2335,19 @@ pub enum Builtin {
     VecPopUnchecked,
     VecSliceWithLen,
     VecMutSliceWithLen,
+    /// `Vec.__insert_at :: i64 -> 'a -> Vec<'a> -> Vec<'a>` (PR38) inserts `item` at `index`, shifting `[index..len)`
+    /// up with `@llvm.memmove` without cloning or zero-clearing. Private to std `Vec`/`Map`/`Set`.
+    VecInsertAt,
+    /// `Vec.__remove_at :: i64 -> Vec<'a> -> (Vec<'a> * 'a)` (PR38) removes and returns the element at `index`,
+    /// shifting `[index + 1..len)` down with `@llvm.memmove` without cloning or zero-clearing. Private to std
+    /// `Vec`/`Map`/`Set`.
+    VecRemoveAt,
+    /// `Vec.__split_off :: i64 -> Vec<'a> -> (Vec<'a> * Vec<'a>)` (PR38) moves `[at..len)` into a fresh exact-fit
+    /// `Vec` with `@llvm.memcpy` and truncates the original to `at`. Private to std `Vec`/`Map`/`Set`.
+    VecSplitOff,
+    /// `Vec.__append :: Vec<'a> -> Vec<'a> -> Vec<'a>` (PR38) moves all elements of `tail` to the end of `head` with
+    /// `@llvm.memcpy` and frees `tail`'s buffer. Private to std `Vec`/`Map`/`Set`.
+    VecAppend,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.

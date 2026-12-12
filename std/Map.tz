@@ -24,56 +24,18 @@ private def put :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item -
     Vec.swap index last pushed
 
 private def insert_at :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
-    let mut result = Vec.push_owned item items
-    let mut position = Vec.length (ref result) - 1
-    while position > index do
-        result = Vec.swap position (position - 1) result
-        position = position - 1
-    result
+    Vec.__insert_at index item items
 
 private def remove_at :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
-    let mut result = items
-    let last = Vec.length (ref result) - 1
-    let mut position = index
-    while position < last do
-        result = Vec.swap position (position + 1) result
-        position = position + 1
-    match Vec.pop result with
-    | (rest, Maybe.Some item) -> (rest, item)
-    | (_, Maybe.None) -> unreachable ()
-
-private def reverse :: own Vec<'a> -> Vec<'a> = \items ->
-    let mut result = items
-    let count = Vec.length (ref result)
-    let mut index = 0
-    while index < count / 2 do
-        result = Vec.swap index (count - 1 - index) result
-        index = index + 1
-    result
+    Vec.__remove_at index items
 
 /// Moves the items from `at` on into a new `Vec`, in order.
 private def split_off :: own Vec<'a> -> i64 -> (Vec<'a> * Vec<'a>) = \items at ->
-    let mut head = items
-    let mut tail = Vec.with_capacity (Vec.length (ref head) - at)
-    while Vec.length (ref head) > at do
-        match Vec.pop head with
-        | (rest, Maybe.Some item) ->
-            head = rest
-            tail = Vec.push_owned item tail
-        | (rest, Maybe.None) -> head = rest
-    (head, reverse tail)
+    Vec.__split_off at items
 
 /// Appends the items of `tail` to `head`, in order.
 private def join :: own Vec<'a> -> own Vec<'a> -> Vec<'a> = \head tail ->
-    let mut result = head
-    let mut rest = reverse tail
-    while Vec.length (ref rest) > 0 do
-        match Vec.pop rest with
-        | (remaining, Maybe.Some item) ->
-            rest = remaining
-            result = Vec.push_owned item result
-        | (remaining, Maybe.None) -> rest = remaining
-    result
+    Vec.__append head tail
 
 /// An empty map.
 ///
@@ -129,30 +91,42 @@ def chunk_count :: ref Map<'key, 'value> -> i64 = \map -> chunk_total map
 /// Chunk `index` in key order: `head` for 0, `rest[index - 1]` after it.
 private def chunk_of :: ref Map<'key, 'value> -> i64 -> ref Vec<Entry<'key, 'value>> = \map index -> if index == 0 then ref map.head else ref map.rest[index - 1]
 
+/// Where `key` is (caller already verified `Eq.eq key key`): `(chunk, offset)` when an entry has it, and `(chunk, -1 - offset)` when none has,
+/// where `offset` is the place in `chunk` where an entry for it would go. Every map with more than one entry has already verified all stored
+/// keys on insertion; a 1-entry map may have come from `Map.singleton` without `Ord`, so its single key is verified once here.
+@inline
+private def locate_checked :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i64) = \map key ->
+    let total = chunk_total map
+    if total == 0 then (0, -1)
+    else
+        if map.length == 1 then assert (Eq.eq (ref map.head[0].key) (ref map.head[0].key))
+        let mut low = 0
+        let mut high = total - 1
+        while low < high do
+            let middle = low + ((high - low) >>> 1)
+            let chunk = chunk_of map middle
+            let last = Vec.length chunk - 1
+            if Ord.lt (ref chunk[last].key) key then low = middle + 1 else high = middle
+        let slice = Vec.as_slice (chunk_of map low)
+        let size = slice.length
+        if size == 0 then (low, -1)
+        else
+            let mut base = 0
+            let mut rem = size
+            while rem > 1 do
+                let half = rem >>> 1
+                let mid = base + half
+                if !(Ord.lt key (ref slice[mid].key)) then base = mid
+                rem = rem - half
+            if Ord.lt (ref slice[base].key) key then (low, -1 - (base + 1))
+            elif base == 0 && Ord.lt key (ref slice[0].key) then (low, -1)
+            else (low, base)
+
 /// Where `key` is: `(chunk, offset)` when an entry has it, and `(chunk, -1 - offset)` when none has, where `offset` is the place in `chunk`
 /// where an entry for it would go. The chunk is the first one whose last key is not less than `key`, or the last chunk. An empty map gives `(0, -1)`.
 private def locate :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i64) = \map key ->
     assert (Eq.eq key key)
-    let total = chunk_total map
-    if total == 0 then (0, -1)
-    else
-        let mut low = 0
-        let mut high = total - 1
-        while low < high do
-            let middle = low + (high - low) / 2
-            let chunk = chunk_of map middle
-            let last = Vec.length chunk - 1
-            assert (Eq.eq (ref chunk[last].key) (ref chunk[last].key))
-            if Ord.lt (ref chunk[last].key) key then low = middle + 1 else high = middle
-        let entries = chunk_of map low
-        let size = Vec.length entries
-        let mut start = 0
-        let mut stop = size
-        while start < stop do
-            let middle = start + (stop - start) / 2
-            assert (Eq.eq (ref entries[middle].key) (ref entries[middle].key))
-            if Ord.lt (ref entries[middle].key) key then start = middle + 1 else stop = middle
-        if start < size && !(Ord.lt key (ref entries[start].key)) then (low, start) else (low, -1 - start)
+    locate_checked map key
 
 /// Whether an entry has `key`.
 ///
@@ -218,17 +192,17 @@ private def put_chunk :: own Map<'key, 'value> -> i64 -> own Vec<Entry<'key, 'va
     if index == 0 then Map { head: chunk, rest: map.rest, length: count }
     else Map { head: map.head, rest: put map.rest (index - 1) chunk, length: count }
 
-/// The hot path of a counter update: it keeps the old key and takes the chunk out of the map only when the entry is not in `head`.
+/// The hot path of a counter update: replaces `value` directly in place via `Vec.at_mut`, keeping the old key untouched and avoiding `take`/`put` round-trips.
 private def replace_value :: own Map<'key, 'value> -> i64 -> i64 -> own 'value -> Map<'key, 'value> = \map chunk offset value ->
-    let count = map.length
+    let mut owned = map
     if chunk == 0 then
-        match take map.head offset with
-        | (remaining, old) -> Map { head: put remaining offset (Entry { key: old.key, value: value }), rest: map.rest, length: count }
+        let entry = Vec.at_mut offset (ref mut owned.head)
+        entry.value = value
     else
-        match take map.rest (chunk - 1) with
-        | (others, entries) ->
-            match take entries offset with
-            | (remaining, old) -> Map { head: map.head, rest: put others (chunk - 1) (put remaining offset (Entry { key: old.key, value: value })), length: count }
+        let entries = Vec.at_mut (chunk - 1) (ref mut owned.rest)
+        let entry = Vec.at_mut offset entries
+        entry.value = value
+    owned
 
 /// Puts `entry` at `offset` of chunk `chunk`. A full chunk splits in two halves first, except at the end of the last chunk, which starts a new chunk.
 private def add_entry :: own Map<'key, 'value> -> i64 -> i64 -> own Entry<'key, 'value> -> Map<'key, 'value> = \map chunk offset entry ->
@@ -261,7 +235,7 @@ private def beyond_last :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> boo
     else
         let entries = chunk_of map (chunk_total map - 1)
         let last = Vec.length entries - 1
-        assert (Eq.eq (ref entries[last].key) (ref entries[last].key))
+        if map.length == 1 then assert (Eq.eq (ref entries[last].key) (ref entries[last].key))
         Ord.lt (ref entries[last].key) key
 
 /// Adds an entry for `key` with `value`, or replaces the value of the entry that has `key`.
@@ -278,7 +252,7 @@ def insert :: Ord<'key> => own 'key -> own 'value -> own Map<'key, 'value> -> Ma
         let size = Vec.length (chunk_of (ref map) chunk)
         add_entry map chunk size (Entry { key: key, value: value })
     else
-        match locate (ref map) (ref key) with
+        match locate_checked (ref map) (ref key) with
         | (chunk, offset) ->
             if offset >= 0 then replace_value map chunk offset value
             else add_entry map chunk (-1 - offset) (Entry { key: key, value: value })

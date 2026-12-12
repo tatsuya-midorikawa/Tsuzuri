@@ -1,3 +1,4 @@
+use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, llvm};
 
 #[test]
@@ -114,5 +115,184 @@ fn set_algebra_and_borrowed_map_values_preserve_ownership() {
         ),
     ] {
         assert_eq!(analyze(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+/// PR38: `Map` / `Set` in-place value replacement (`Vec.at_mut`), bulk `@llvm.memmove` /
+/// `@llvm.memcpy` chunk operations (`Vec.__insert_at` / `__remove_at` / `__split_off` /
+/// `__append`), and hoisted `Eq.eq` checks preserve zero leaks on owned `Map<string, Vec<string>>`,
+/// chunk invariants across splits and merges, and `f64::NAN` traps on native and WebAssembly.
+#[test]
+fn owned_map_heavy_churn_leaks_zero_and_nan_traps_preserved() {
+    let churn_source = r#"def make_vec :: own i64 -> own i64 -> Vec<string>
+fn make_vec key tag =
+    let mut v: Vec<string> = Vec.with_capacity 2
+    v = Vec.push_owned ($"k{key}_v{tag}") v
+    v = Vec.push_owned ($"tail_{tag}") v
+    v
+
+def run_owned_churn :: unit -> bool
+fn run_owned_churn _u =
+    let mut map: Map<string, Vec<string>> = Map.empty()
+    // Insert 700 keys in scrambled order to force chunk splits (MaxChunk = 512 -> 2+ chunks).
+    for i in 0i64 ..< 700 do
+        let k = (i * 353) % 700
+        map = Map.insert ($"key_{1000 + k}") (make_vec k 1) map
+    let split_chunks = Map.chunk_count (ref map)
+    let split_ok = split_chunks >= 2 && Map.length (ref map) == 700 && Map.invariants_hold (ref map)
+    // Heavy overwrite of existing owned values: old Vec<string> must drop, retained string key must stay valid.
+    for i in 0i64 ..< 700 do
+        let k = (i * 197) % 700
+        map = Map.insert ($"key_{1000 + k}") (make_vec k 2) map
+    let mut values_ok = Map.length (ref map) == 700 && Map.chunk_count (ref map) == split_chunks
+    for k in 0i64 ..< 700 do
+        let v = Map.at ($"key_{1000 + k}") (ref map)
+        if Vec.length v != 2 || String.compare (Vec.at 0 v) (ref $"k{k}_v2") != 0 then values_ok = false
+    // Remove 600 keys to trigger chunk merges back down to 1 chunk, then clear the rest.
+    for i in 0i64 ..< 600 do
+        map = Map.remove ($"key_{1000 + i}") map
+    let merged_ok = Map.length (ref map) == 100 && Map.chunk_count (ref map) == 1 && Map.invariants_hold (ref map)
+    for i in 600i64 ..< 700 do
+        map = Map.remove ($"key_{1000 + i}") map
+    let empty_ok = Map.is_empty (ref map) && Map.chunk_count (ref map) == 0 && Map.invariants_hold (ref map)
+    split_ok && values_ok && merged_ok && empty_ok
+
+def run_owned_set_churn :: unit -> bool
+fn run_owned_set_churn _u =
+    let mut set: Set<string> = Set.empty()
+    for i in 0i64 ..< 700 do
+        let k = (i * 353) % 700
+        set = Set.insert ($"s_{1000 + k}") set
+    let split_ok = Set.chunk_count (ref set) >= 2 && Set.length (ref set) == 700 && Set.invariants_hold (ref set)
+    for i in 0i64 ..< 600 do
+        set = Set.remove ($"s_{1000 + i}") set
+    let merged_ok = Set.chunk_count (ref set) == 1 && Set.length (ref set) == 100 && Set.invariants_hold (ref set)
+    for i in 600i64 ..< 700 do
+        set = Set.remove ($"s_{1000 + i}") set
+    split_ok && merged_ok && Set.is_empty (ref set) && Set.chunk_count (ref set) == 0
+
+test "Map<string, Vec<string>> and Set<string> churn preserves invariants with zero leaks" =
+    let start = Alloc.snapshot ()
+    let ok = run_owned_churn () && run_owned_set_churn ()
+    let used = Alloc.since start
+    Test.is_true (ok && used.allocs > 0 && used.allocs == used.frees)
+
+test "Map overwrite allocates nothing for i64 values" =
+    let mut map: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 600 do
+        map = Map.insert i i map
+    let start = Alloc.snapshot ()
+    for i in 0i64 ..< 600 do
+        map = Map.insert i (i * 2) map
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Maybe.get (Map.get 599 (ref map)) == 1198)
+"#;
+    let module =
+        analyze(churn_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let memmove = if wasm {
+            "@llvm.memmove.p0.p0.i32("
+        } else {
+            "@llvm.memmove.p0.p0.i64("
+        };
+        assert!(
+            ir.contains(memmove),
+            "expected {memmove} in Map/Set chunk ops (wasm={wasm})"
+        );
+        // `Map.replace_value` mutates the entry's value slot in place without growing or popping.
+        if let Some(pos) = ir.find("define internal fastcc ") {
+            for block in ir[pos..].split("define internal fastcc ").skip(1) {
+                if block.contains("tz.fn.Map.replace_value.") {
+                    let body = block.split("\n}\n").next().unwrap();
+                    assert!(
+                        !body.contains("@tz.vec.grow_one("),
+                        "replace_value must not call @tz.vec.grow_one:\n{body}"
+                    );
+                    assert!(
+                        !body.contains("tz.fn.Map.take."),
+                        "replace_value must not call Map.take:\n{body}"
+                    );
+                }
+            }
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let nan_source = r#"test "Map.insert NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = Map.insert nan 1 (Map.empty())
+
+test "Map.get NaN traps on non-empty map" =
+    let nan = 0.0 / 0.0
+    let m = Map.empty() |> Map.insert 1.0 1 |> Map.insert 2.0 2
+    let _ = Map.get nan (ref m)
+
+test "Map.singleton NaN traps on lookup and insert" =
+    let nan = 0.0 / 0.0
+    let m = Map.singleton nan 1
+    let _ = Map.contains_key 1.0 (ref m)
+
+test "Map.singleton NaN traps on insert" =
+    let nan = 0.0 / 0.0
+    let _ = Map.singleton nan 1 |> Map.insert 2.0 2
+
+test "Set.insert NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = Set.insert nan (Set.empty())
+
+test "Set.singleton NaN traps on contains" =
+    let nan = 0.0 / 0.0
+    let s = Set.singleton nan
+    let _ = Set.contains 1.0 (ref s)
+"#;
+    let nan_module =
+        analyze(nan_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &nan_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 6);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped on NaN",
+                    result.case.name
+                );
+            }
+        }
     }
 }
