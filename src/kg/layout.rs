@@ -231,7 +231,9 @@ pub(crate) fn build_subset(
                     "union",
                     LayoutShape::Union {
                         layout: shape,
-                        tag_bytes: (shape != "niche").then(|| layout::tag_width(&ty, module)),
+                        tag_bytes: (shape != "niche")
+                            .then(|| layout::tag_width(&ty, module))
+                            .filter(|&width| width > 0),
                         niche,
                         cases,
                     },

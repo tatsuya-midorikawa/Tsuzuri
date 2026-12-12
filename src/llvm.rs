@@ -3410,9 +3410,9 @@ fn emit_program_in_sections(
         if module.types().recursive(&ty) {
             let _ = writeln!(
                 union_definitions,
-                "{} = type {{ ptr, ptr, ptr, i32, {} }}",
+                "{} = type {}",
                 recursive::node_type(&ty, module),
-                layout::node_region(&ty, module)
+                recursive::node_definition(&ty, module)
             );
         } else {
             let destination = match union_layout(*id, arguments, module) {
@@ -8999,8 +8999,8 @@ struct FunctionEmitter<'a, 'b> {
     /// The span that debug locations use instead of `current_span` (G16 D7).
     debug_span: Option<Span>,
     trap_kind: Option<TrapKind>,
-    drop_pending: Option<String>,
-    clone_pending: Option<String>,
+    drop_pending: Option<recursive::DropPending>,
+    clone_pending: Option<recursive::ClonePending>,
     /// Whether this body counts coverage regions: a counted user function of a covered runner.
     counted: bool,
     /// Whether the integer overflow report covers this body's arithmetic (A23).

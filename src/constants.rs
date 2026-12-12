@@ -663,6 +663,7 @@ fn check_constant_lambdas_ownership(
         compound_assigns: Default::default(),
         objc: Default::default(),
         com: Default::default(),
+        generic_recursive_children: std::sync::OnceLock::new(),
     };
     crate::ownership::check(&shell)
 }

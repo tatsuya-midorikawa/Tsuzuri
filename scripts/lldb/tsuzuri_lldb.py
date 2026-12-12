@@ -473,8 +473,8 @@ class CollectionProvider:
 
 
 def union_node_type(sbtype):
-    """The structure with `$tag` or `$niche` that a value of `sbtype` holds, or that it points to
-    as a recursive union's node; otherwise None."""
+    """The structure with `$tag`, `$niche`, or `$empty` that a value of `sbtype` holds, or that it
+    points to as a recursive union's node; otherwise None."""
     node = sbtype.GetCanonicalType()
     if node.IsPointerType():
         node = node.GetPointeeType().GetCanonicalType()
@@ -483,7 +483,7 @@ def union_node_type(sbtype):
     if node.GetTypeClass() != lldb.eTypeClassStruct:
         return None
     names = field_names(node)
-    return node if "$tag" in names or "$niche" in names else None
+    return node if "$tag" in names or "$niche" in names or "$empty" in names else None
 
 
 def is_union(sbtype, _dict):
@@ -491,18 +491,24 @@ def is_union(sbtype, _dict):
 
 
 def empty_case(node):
-    """The case that a null node stands for: the first case without a payload."""
+    """The case that a null node stands for: the `$empty` enumerator of a tagless node, or the
+    first case without a payload in `$tag`."""
     payloads = set()
     tag = None
     for index in range(node.GetNumberOfFields()):
         field = node.GetFieldAtIndex(index)
-        if field.GetName() == "$tag":
+        if field.GetName() == "$empty":
+            members = strip(field.GetType()).GetEnumMembers()
+            if members.GetSize() > 0:
+                return members.GetTypeEnumMemberAtIndex(0).GetName()
+        elif field.GetName() == "$tag":
             tag = strip(field.GetType())
         elif field.GetName() == "$payload":
             payloads = set(field_names(field.GetType()))
-    for case in tag.GetEnumMembers():
-        if case.GetName() not in payloads:
-            return case.GetName()
+    if tag is not None:
+        for case in tag.GetEnumMembers():
+            if case.GetName() not in payloads:
+                return case.GetName()
     raise Unreadable()
 
 
@@ -522,6 +528,12 @@ def active_case(valobj):
     niche = value.GetChildMemberWithName("$niche")
     if niche.IsValid():
         return niche_case(value, niche)
+    if value.GetChildMemberWithName("$empty").IsValid():
+        payload = member(value, "$payload")
+        if payload.GetNumChildren() != 1:
+            raise Unreadable()
+        case = payload.GetChildAtIndex(0)
+        return case.GetName(), case
     tag = member(value, "$tag")
     code = tag.GetValueAsUnsigned()
     names = {case.GetValueAsUnsigned(): case.GetName() for case in strip(tag.GetType()).GetEnumMembers()}

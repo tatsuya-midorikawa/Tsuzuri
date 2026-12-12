@@ -724,16 +724,7 @@ impl DebugContext {
                 definitions,
             );
         }
-        let tag = self.tag_type(
-            (union, arguments),
-            ty,
-            &format!("{display}.$tag"),
-            module,
-            next,
-            definitions,
-        );
-        let tag = metadata(next, definitions, tag);
-        let tag_bytes = tag_width(ty, module);
+        let rec_layout = recursive.then(|| super::recursive::node_layout(ty, module));
         let (storage_size, storage_alignment) = match &shape {
             UnionLayout::Enum => (1, 1),
             UnionLayout::Common(payload) => layout(payload, module, self.wasm),
@@ -748,9 +739,74 @@ impl DebugContext {
             next,
             definitions,
         );
-        let header = if recursive { 3 * pointer } else { 0 };
+        if matches!(
+            rec_layout,
+            Some(super::recursive::NodeLayout::HeaderlessTagless { .. })
+        ) {
+            // PM18: a 2-case headerless tagless node holds only `$payload` at offset 0. An overlaid
+            // `$empty` enumeration names the null-pointer case so debuggers format both cases.
+            let empty_idx = super::recursive::empty_case(ty, module)
+                .expect("tagless recursive node has an empty case");
+            let byte = Type::Integer(8, false);
+            self.ty(&byte, module, next, definitions);
+            let base = self.bases[&byte];
+            let enumerator = metadata(
+                next,
+                definitions,
+                format!(
+                    "!DIEnumerator(name: {}, value: 0)",
+                    quote(&case_names(union, arguments, module)[empty_idx])
+                ),
+            );
+            let elements = list(&[enumerator], next, definitions);
+            let empty_field = metadata(
+                next,
+                definitions,
+                format!(
+                    "distinct !DICompositeType(tag: DW_TAG_enumeration_type, name: {}, size: 8, align: 8, baseType: !{base}, elements: !{elements})",
+                    quote(&format!("{display}.$empty"))
+                ),
+            );
+            let mut members = Vec::new();
+            if let Some(payload) = payload {
+                members.push((
+                    Member::new("$payload", payload, storage_size, storage_alignment),
+                    0,
+                ));
+            }
+            members.push((Member::new("$empty", empty_field, 1, 1), 0));
+            let node = *next;
+            *next += 1;
+            let definition = composite(
+                "DW_TAG_structure_type",
+                node,
+                &quote(&format!("{display}.node")),
+                (storage_size, storage_alignment),
+                members,
+                next,
+                definitions,
+            );
+            definitions.push(format!("!{node} = {definition}"));
+            let pointer = self.pointer_to(node, next, definitions);
+            return format!(
+                "!DIDerivedType(tag: DW_TAG_typedef, name: {}, baseType: !{pointer})",
+                quote(display)
+            );
+        }
+        let tag = self.tag_type(
+            (union, arguments),
+            ty,
+            &format!("{display}.$tag"),
+            module,
+            next,
+            definitions,
+        );
+        let tag = metadata(next, definitions, tag);
+        let tag_bytes = tag_width(ty, module);
+        let has_header = matches!(rec_layout, Some(super::recursive::NodeLayout::Generic));
+        let header = if has_header { 3 * pointer } else { 0 };
         let mut members = Vec::new();
-        if recursive {
+        if has_header {
             let opaque = self.opaque_pointer(next, definitions);
             for (index, field) in ["next", "drop", "clone"].into_iter().enumerate() {
                 members.push((
@@ -779,10 +835,15 @@ impl DebugContext {
                 definitions,
             );
         }
-        // The node `{ ptr, ptr, ptr, i32, payload }` of `emit_program`'s type definitions.
+        // The node `{ ptr, ptr, ptr, i32, payload }` (generic) or `{ i32, payload }` (headerless
+        // tagged) of `emit_program`'s type definitions.
         let node = *next;
         *next += 1;
-        let alignment = pointer.max(storage_alignment);
+        let alignment = if has_header {
+            pointer.max(storage_alignment)
+        } else {
+            tag_bytes.max(storage_alignment)
+        };
         let definition = composite(
             "DW_TAG_structure_type",
             node,

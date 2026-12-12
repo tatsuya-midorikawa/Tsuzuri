@@ -116,6 +116,15 @@
       <Item Name="[value]" Condition="$tag == 1">$payload.Some</Item>
     </Expand>
   </Type>
+  <!-- A recursive `Maybe<T>` is a pointer to `Maybe<T>.node`: null is `None`, and a non-null node
+       holds `$payload.Some` directly (PM18). -->
+  <Type Name="Maybe&lt;*&gt;.node">
+    <DisplayString Condition="this == 0">None</DisplayString>
+    <DisplayString>Some({$payload.Some})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="this != 0">$payload.Some</Item>
+    </Expand>
+  </Type>
   <Type Name="Result&lt;*,*&gt;">
     <DisplayString Condition="$tag == 0">Ok({$payload.Ok})</DisplayString>
     <DisplayString Condition="$tag == 1">Error({$payload.Error})</DisplayString>

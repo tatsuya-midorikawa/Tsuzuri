@@ -103,6 +103,7 @@ impl ResidentSnapshot {
             compound_assigns: CompoundOwnershipMeta::default(),
             objc: Default::default(),
             com: Default::default(),
+            generic_recursive_children: std::sync::OnceLock::new(),
         }
     }
 }
@@ -916,6 +917,7 @@ fn update_in_place(
     } else {
         snap.final_module.compound_assigns = compound_assigns;
     }
+    snap.final_module.generic_recursive_children.take();
 
     // Update SemanticIndex if requested (`lsp`).
     if indexing {
