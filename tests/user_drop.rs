@@ -307,19 +307,22 @@ fn drop_glue_calls_user_drop_before_fields() {
 
 #[test]
 fn recursive_drop_calls_user_drop_before_enqueue() {
+    // PM18: single self-recursive Drop union uses headerless tagged `{ i32, ptr }` and still calls
+    // the user drop once per node before reading/freeing it; every case still allocates a node.
     let module = accepts(
         "extern def drop_log :: i64 -> unit\nunion Counted = Stop | More of Counted\ninstance Drop<Counted> { fn drop _value = drop_log 1 }\nexport def chain :: i64\nfn chain =\n    let counted = More (More Stop)\n    match counted with | More _ -> 1 | Stop -> 0\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert!(ir.contains("%\"tz.rec.node.Main.Counted\" = type { i32, ptr }"));
     let body = function_body(&ir, "@\"tz.drop.rec.Main.Counted\"(");
     let symbol = user_drop_symbol(&module, "Main.Counted");
     let call = body
         .find(&format!("call fastcc i8 {symbol}(ptr "))
         .expect("the node helper calls the user drop");
-    let enqueue = body
-        .find("call void @tz.rec.enqueue(")
-        .expect("the helper queues the child node");
-    assert!(call < enqueue, "{body}");
+    let free = body
+        .find("call void @tz.free(")
+        .expect("the helper frees the node after dropping");
+    assert!(call < free, "{body}");
     // Every case owns a node, so the nullary first case is not null.
     let construct = function_body(&ir, "@tz.fn.Main.chain(");
     assert_eq!(
@@ -327,6 +330,21 @@ fn recursive_drop_calls_user_drop_before_enqueue() {
         3,
         "{construct}"
     );
+
+    // Mutually recursive Drop unions keep the generic pending queue and call user drop before enqueue.
+    let mutual = accepts(
+        "extern def drop_log :: i64 -> unit\nunion Ping = PStop | ToPong of Pong\nunion Pong = QStop | ToPing of Ping\ninstance Drop<Ping> { fn drop _value = drop_log 1 }\nexport def pair :: i64\nfn pair =\n    let p = ToPong (ToPing PStop)\n    match p with | ToPong _ -> 1 | PStop -> 0\n",
+    );
+    let mutual_ir = llvm::emit(&mutual, llvm::Entry::Library).unwrap();
+    let mutual_body = function_body(&mutual_ir, "@\"tz.drop.rec.Main.Ping\"(");
+    let mutual_symbol = user_drop_symbol(&mutual, "Main.Ping");
+    let call = mutual_body
+        .find(&format!("call fastcc i8 {mutual_symbol}(ptr "))
+        .expect("the mutual helper calls the user drop");
+    let enqueue = mutual_body
+        .find("call void @tz.rec.enqueue(")
+        .expect("the mutual helper queues the child node");
+    assert!(call < enqueue, "{mutual_body}");
 }
 
 fn fingerprint(source: &str) -> String {

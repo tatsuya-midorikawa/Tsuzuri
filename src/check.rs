@@ -3177,6 +3177,9 @@ pub struct CheckedModule {
     pub objc: crate::objc::ObjcClasses,
     /// W25: the `extern interface` declarations. Empty without them.
     pub com: crate::com::ComInterfaces,
+    /// PM18: recursive unions reachable inside another recursive union or a deferred `Rc`/`Arc`
+    /// block, which must retain the generic `%tz.rec.header` layout to share `DropPending::Generic`.
+    pub(crate) generic_recursive_children: std::sync::OnceLock<BTreeSet<Type>>,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -9194,6 +9197,7 @@ fn check_modules_collect(
                 .load(std::sync::atomic::Ordering::Relaxed),
             ..names.com.clone()
         },
+        generic_recursive_children: std::sync::OnceLock::new(),
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));

@@ -9,7 +9,7 @@
 | 依存 | [PM01](_completed/PM01-value-layout.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [B07](../_features/_completed/B07-user-drop.md), ([C10](../_features/_completed/C10-shared-ownership.md)) |
 | 後続 | – |
 | 関連 | [PM05](_completed/PM05-small-allocator.md), [PM11](_completed/PM11-small-allocator-inline-fast-path.md), [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `apps/binary_trees`・`tree_transform` の生成 IR `%"tz.rec.node.*"` 解析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（言語仕様・パターンマッチ意味論・`Drop` 実行順序・深さ無制限の定数スタック解放保証を一切変えない内部表現の縮小） |
 | 改善する劣位 | `src/llvm_recursive.rs` が生成するすべての再帰 `union` ヒープノード（`%"tz.rec.node.<Ty>"`）が、生存中にもかかわらず先頭に `{ ptr next, ptr drop_fn, ptr clone_fn }`（24 B）＋`i32 tag`（パディング込み 8 B）＝計 32 B のヘッダを抱えている。そのため `Tree = Leaf | Node of Tree * Tree` が 1 ノード **48 B**（C / C++ / Rust の `16 B` の **3.0 倍**、`binary_trees` で 48.86 MB 確保）、`Expr` も 1 ノード **48 B**（`tree_transform` で 38.04 MB 確保）に達し、1 ノード生成ごとに余分な 4 回のメモリストアが発生している |
@@ -89,8 +89,25 @@
 
 ## 受け入れ条件
 
-- [ ] `apps/binary_trees` の `alloc_bytes` が `48,864,000 B` から `16,288,000 B`（`−66.7%`）へ、`apps/tree_transform` の `alloc_bytes` が `38,043,072 B` から `19,021,536 B`（`−50.0%`）へ減少すること。
-- [ ] 両ワークロードのウォールタイムが有意に短縮され、深さ $10^6$ の解放・複製テストおよび `tests/debugger.mjs` が全通過すること。
+- [x] `apps/binary_trees` の `alloc_bytes` が `48,864,000 B` から `16,288,000 B`（`−66.7%`）へ、`apps/tree_transform` の `alloc_bytes` が `38,043,072 B` から `19,021,536 B`（`−50.0%`）へ減少すること。
+- [x] 両ワークロードのウォールタイムが有意に短縮され、深さ $10^6$ の解放・複製テストおよび `tests/debugger.mjs` が全通過すること。
+
+## 計測結果（検証済み）
+
+`benchmarks/run-apps.mjs target/release/tsuzuri`（macOS ARM64、`-O3`、システムアロケータ、中央値）の実装前後比較:
+
+| ワークロード | 指標 | 変更前 | 変更後 | 変化 |
+| --- | --- | ---: | ---: | ---: |
+| `binary_trees` | `alloc_bytes` | `48,864,000 B` | `16,288,000 B` | `-66.7%` |
+| `binary_trees` | `wall_time` | `25.416 ms` | `22.923 ms` | `-9.8%` |
+| `binary_trees` | `cpu_time` | `25.363 ms` | `22.867 ms` | `-9.8%` |
+| `binary_trees` | `peak_rss` | `1,933,312 B` | `1,835,008 B` | `-5.1%` |
+| `tree_transform` | `alloc_bytes` | `38,043,072 B` | `19,021,536 B` | `-50.0%` |
+| `tree_transform` | `wall_time` | `19.939 ms` | `19.102 ms` | `-4.2%` |
+| `tree_transform` | `cpu_time` | `19.918 ms` | `19.060 ms` | `-4.3%` |
+| `tree_transform` | `peak_rss` | `2,015,232 B` | `1,949,696 B` | `-3.3%` |
+
+深さ $10^6$ 右偏・左偏木および `[64 x ptr]` 溢れを誘発する二分・三分多分岐木の構築・Clone・Drop（`tests/recursive_types.rs`、Native / Wasm32、`-O0` / `-O3`、リーク 0 バイト）、`B07` D8 の `user_drop` 順序検証、`tests/debugger.mjs`、および `fast_backend` スイートの全通過を確認した。
 
 ## 落とし穴
 
