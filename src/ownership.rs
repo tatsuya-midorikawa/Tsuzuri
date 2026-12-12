@@ -326,14 +326,22 @@ pub(crate) fn check_all_with_facts(
 }
 
 /// Checks whether replacing `old_fn` with `new_fn` at `id` preserves `facts` for all other
-/// functions in `module` (PB11 Phase 2).
+/// functions in `module` (PB11 Phase 2, extended in PB40 for span/local-name-only updates even
+/// when another module in the project sets `facts.seeded` / `sinks` / `escapes`).
 pub(crate) fn is_fact_neutral_pair(
     module: &CheckedModule,
     id: usize,
     old_fn: &crate::check::CheckedFunction,
     new_fn: &crate::check::CheckedFunction,
+    new_compounds: &crate::check::CompoundOwnershipMeta,
     facts: &CopyFacts,
 ) -> bool {
+    // An edit that changes only source spans or user-written local/parameter names (such as
+    // `W1001` prefixing or functions shifted below an edit) is invisible to every `CallFacts`
+    // pass, including store/sink/escape analyses in unrelated modules.
+    if same_ownership_shape(old_fn, new_fn, &module.compound_assigns, new_compounds) {
+        return true;
+    }
     if facts.0.seeded || facts.0.drops_write || facts.0.sinks || facts.0.escapes {
         return false;
     }
@@ -362,6 +370,351 @@ pub(crate) fn is_fact_neutral_pair(
             .all(|p| !matches!(p.ty, Type::Function(..) | Type::Reference(_, false)))
         && !has_loan_seed_or_retention_call(module, &old_fn.body, &types)
         && !has_loan_seed_or_retention_call(module, &new_fn.body, &types)
+}
+
+fn same_local_shape(a: &Local, b: &Local) -> bool {
+    a.id == b.id
+        && a.ty == b.ty
+        && a.mutable == b.mutable
+        && a.provenance == b.provenance
+        && a.is_temp_index_base() == b.is_temp_index_base()
+        && a.retags_payload() == b.retags_payload()
+        && a.hides_narrowed() == b.hides_narrowed()
+}
+
+fn same_ownership_shape(
+    a: &crate::check::CheckedFunction,
+    b: &crate::check::CheckedFunction,
+    old_compounds: &crate::check::CompoundOwnershipMeta,
+    new_compounds: &crate::check::CompoundOwnershipMeta,
+) -> bool {
+    a.module == b.module
+        && a.name == b.name
+        && a.exported == b.exported
+        && a.signature == b.signature
+        && a.read_by_default == b.read_by_default
+        && a.region_sources == b.region_sources
+        && a.callback_contracts == b.callback_contracts
+        && a.region_slots == b.region_slots
+        && a.origin.index_method == b.origin.index_method
+        && a.capture_count == b.capture_count
+        && a.is_once == b.is_once
+        && a.owned_captures == b.owned_captures
+        && a.contracts.requires == 0
+        && b.contracts.requires == 0
+        && a.contracts.ensures == 0
+        && b.contracts.ensures == 0
+        && a.parameters.len() == b.parameters.len()
+        && a.parameters
+            .iter()
+            .zip(&b.parameters)
+            .all(|(left, right)| same_local_shape(left, right))
+        && same_expr_shape(&a.body, &b.body, old_compounds, new_compounds)
+}
+
+fn same_expr_list(
+    a: &[TypedExpr],
+    b: &[TypedExpr],
+    old_c: &crate::check::CompoundOwnershipMeta,
+    new_c: &crate::check::CompoundOwnershipMeta,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| same_expr_shape(x, y, old_c, new_c))
+}
+
+fn same_expr_opt(
+    a: Option<&TypedExpr>,
+    b: Option<&TypedExpr>,
+    old_c: &crate::check::CompoundOwnershipMeta,
+    new_c: &crate::check::CompoundOwnershipMeta,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => same_expr_shape(x, y, old_c, new_c),
+        _ => false,
+    }
+}
+
+fn same_expr_shape(
+    a: &TypedExpr,
+    b: &TypedExpr,
+    old_c: &crate::check::CompoundOwnershipMeta,
+    new_c: &crate::check::CompoundOwnershipMeta,
+) -> bool {
+    if a.ty != b.ty {
+        return false;
+    }
+    match (&a.kind, &b.kind) {
+        (E::Error, E::Error)
+        | (E::Unit, E::Unit)
+        | (E::Break, E::Break)
+        | (E::Continue, E::Continue)
+        | (E::RaisedException, E::RaisedException)
+        | (E::Reraise, E::Reraise) => true,
+        (E::Int(x), E::Int(y)) => x == y,
+        (E::Float(x), E::Float(y)) => x == y,
+        (E::Rational(x), E::Rational(y)) => x == y,
+        (E::String(x), E::String(y)) => x == y,
+        (E::ByteString(x), E::ByteString(y)) => x == y,
+        (E::Bool(x), E::Bool(y)) => x == y,
+        (E::Local(x), E::Local(y)) | (E::Static(x), E::Static(y)) => x == y,
+        (E::Function(x), E::Function(y)) => x == y,
+        (E::GenericFunction(xi, xt), E::GenericFunction(yi, yt)) => xi == yi && xt == yt,
+        (E::Method(x), E::Method(y)) => x == y,
+        (E::ConstParam(x), E::ConstParam(y)) => x == y,
+        (E::Unary(xo, xv), E::Unary(yo, yv)) => xo == yo && same_expr_shape(xv, yv, old_c, new_c),
+        (E::Binary(xo, xl, xr), E::Binary(yo, yl, yr)) => {
+            xo == yo
+                && same_expr_shape(xl, yl, old_c, new_c)
+                && same_expr_shape(xr, yr, old_c, new_c)
+        }
+        (E::Call(xf, xa), E::Call(yf, ya)) => {
+            same_expr_shape(xf, yf, old_c, new_c) && same_expr_list(xa, ya, old_c, new_c)
+        }
+        (E::Closure(xi, xc), E::Closure(yi, yc)) => {
+            xi == yi && same_expr_list(xc, yc, old_c, new_c)
+        }
+        (E::Return(x), E::Return(y))
+        | (E::RoutineGo(x), E::RoutineGo(y))
+        | (E::NewLiteral(x), E::NewLiteral(y))
+        | (E::Length(x), E::Length(y))
+        | (E::StringLength(x), E::StringLength(y))
+        | (E::BorrowOperand(x), E::BorrowOperand(y))
+        | (E::Dereference(x), E::Dereference(y))
+        | (E::ReferenceOperand(x), E::ReferenceOperand(y))
+        | (E::Cast(x), E::Cast(y))
+        | (E::SaturatingIndex(x), E::SaturatingIndex(y))
+        | (E::UnionTag(x), E::UnionTag(y))
+        | (E::Checked(x), E::Checked(y)) => same_expr_shape(x, y, old_c, new_c),
+        (E::Borrow(xo, xm), E::Borrow(yo, ym)) => {
+            if xm != ym {
+                return false;
+            }
+            if !*xm {
+                let explicit =
+                    |expr: &TypedExpr, op: &TypedExpr, c: &crate::check::CompoundOwnershipMeta| {
+                        expr.span != op.span
+                            && c.explicit_rvalue_borrows.contains(&(
+                                expr.span.source,
+                                expr.span.start,
+                                expr.span.end,
+                            ))
+                    };
+                if explicit(a, xo, old_c) != explicit(b, yo, new_c) {
+                    return false;
+                }
+            }
+            same_expr_shape(xo, yo, old_c, new_c)
+        }
+        (E::Assign(xl, xr), E::Assign(yl, yr))
+        | (E::Index(xl, xr), E::Index(yl, yr))
+        | (E::NewArray(xl, xr), E::NewArray(yl, yr))
+        | (E::NewList(xl, xr), E::NewList(yl, yr)) => {
+            same_expr_shape(xl, yl, old_c, new_c) && same_expr_shape(xr, yr, old_c, new_c)
+        }
+        (E::Field(xe, xf), E::Field(ye, yf)) | (E::ListTail(xe, xf), E::ListTail(ye, yf)) => {
+            xf == yf && same_expr_shape(xe, ye, old_c, new_c)
+        }
+        (
+            E::If {
+                condition: xc,
+                then_branch: xt,
+                else_branch: xe,
+            },
+            E::If {
+                condition: yc,
+                then_branch: yt,
+                else_branch: ye,
+            },
+        ) => {
+            same_expr_shape(xc, yc, old_c, new_c)
+                && same_expr_shape(xt, yt, old_c, new_c)
+                && same_expr_shape(xe, ye, old_c, new_c)
+        }
+        (
+            E::While {
+                condition: xc,
+                body: xb,
+            },
+            E::While {
+                condition: yc,
+                body: yb,
+            },
+        ) => same_expr_shape(xc, yc, old_c, new_c) && same_expr_shape(xb, yb, old_c, new_c),
+        (E::ForRange(x), E::ForRange(y)) => {
+            same_local_shape(&x.local, &y.local)
+                && x.descending == y.descending
+                && x.exclusive == y.exclusive
+                && x.start_open == y.start_open
+                && same_expr_shape(&x.start, &y.start, old_c, new_c)
+                && same_expr_shape(&x.step, &y.step, old_c, new_c)
+                && same_expr_shape(&x.finish, &y.finish, old_c, new_c)
+                && same_expr_shape(&x.body, &y.body, old_c, new_c)
+        }
+        (E::ForEach(x), E::ForEach(y)) => {
+            same_local_shape(&x.owner, &y.owner)
+                && same_local_shape(&x.local, &y.local)
+                && same_expr_shape(&x.source, &y.source, old_c, new_c)
+                && same_expr_shape(&x.body, &y.body, old_c, new_c)
+        }
+        (
+            E::Block {
+                bindings: xb,
+                result: xr,
+            },
+            E::Block {
+                bindings: yb,
+                result: yr,
+            },
+        ) => {
+            xb.len() == yb.len()
+                && xb.iter().zip(yb).all(|((xl, xe), (yl, ye))| {
+                    same_local_shape(xl, yl) && same_expr_shape(xe, ye, old_c, new_c)
+                })
+                && same_expr_shape(xr, yr, old_c, new_c)
+        }
+        (E::Match(x), E::Match(y)) => {
+            same_local_shape(&x.local, &y.local)
+                && same_expr_shape(&x.value, &y.value, old_c, new_c)
+                && x.arms.len() == y.arms.len()
+                && x.arms.iter().zip(&y.arms).all(|(xa, ya)| {
+                    xa.borrowed == ya.borrowed
+                        && xa.alternatives.len() == ya.alternatives.len()
+                        && xa
+                            .alternatives
+                            .iter()
+                            .zip(&ya.alternatives)
+                            .all(|(xalt, yalt)| {
+                                xalt.steps.len() == yalt.steps.len()
+                                    && xalt.steps.iter().zip(&yalt.steps).all(|(xs, ys)| {
+                                        match (xs, ys) {
+                                            (
+                                                crate::check::PatternStep::Test(xe),
+                                                crate::check::PatternStep::Test(ye),
+                                            ) => same_expr_shape(xe, ye, old_c, new_c),
+                                            (
+                                                crate::check::PatternStep::Bind(xl, xe),
+                                                crate::check::PatternStep::Bind(yl, ye),
+                                            ) => {
+                                                same_local_shape(xl, yl)
+                                                    && same_expr_shape(xe, ye, old_c, new_c)
+                                            }
+                                            _ => false,
+                                        }
+                                    })
+                                    && xalt.bindings.len() == yalt.bindings.len()
+                                    && xalt.bindings.iter().zip(&yalt.bindings).all(
+                                        |((xl, xe), (yl, ye))| {
+                                            same_local_shape(xl, yl)
+                                                && same_expr_shape(xe, ye, old_c, new_c)
+                                        },
+                                    )
+                            })
+                        && same_expr_opt(xa.guard.as_ref(), ya.guard.as_ref(), old_c, new_c)
+                        && same_expr_shape(&xa.body, &ya.body, old_c, new_c)
+                })
+        }
+        (E::Record(x), E::Record(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((xf, xe), (yf, ye))| xf == yf && same_expr_shape(xe, ye, old_c, new_c))
+        }
+        (
+            E::RecordUpdate {
+                base: xb,
+                fields: xf,
+            },
+            E::RecordUpdate {
+                base: yb,
+                fields: yf,
+            },
+        ) => {
+            same_expr_shape(xb, yb, old_c, new_c)
+                && xf.len() == yf.len()
+                && xf
+                    .iter()
+                    .zip(yf)
+                    .all(|((xk, xe), (yk, ye))| xk == yk && same_expr_shape(xe, ye, old_c, new_c))
+        }
+        (E::Array(x), E::Array(y)) | (E::List(x), E::List(y)) | (E::Tuple(x), E::Tuple(y)) => {
+            same_expr_list(x, y, old_c, new_c)
+        }
+        (
+            E::Slice {
+                value: xv,
+                start: xs,
+                end: xe,
+            },
+            E::Slice {
+                value: yv,
+                start: ys,
+                end: ye,
+            },
+        ) => {
+            same_expr_shape(xv, yv, old_c, new_c)
+                && same_expr_opt(xs.as_deref(), ys.as_deref(), old_c, new_c)
+                && same_expr_opt(xe.as_deref(), ye.as_deref(), old_c, new_c)
+        }
+        (
+            E::FromEnd {
+                offset: xo,
+                after: xa,
+            },
+            E::FromEnd {
+                offset: yo,
+                after: ya,
+            },
+        ) => xa == ya && same_expr_shape(xo, yo, old_c, new_c),
+        (
+            E::Construct {
+                union_id: xu,
+                case_id: xc,
+                payload: xp,
+            },
+            E::Construct {
+                union_id: yu,
+                case_id: yc,
+                payload: yp,
+            },
+        ) => xu == yu && xc == yc && same_expr_opt(xp.as_deref(), yp.as_deref(), old_c, new_c),
+        (
+            E::UnionPayload {
+                value: xv,
+                case_id: xc,
+            },
+            E::UnionPayload {
+                value: yv,
+                case_id: yc,
+            },
+        ) => xc == yc && same_expr_shape(xv, yv, old_c, new_c),
+        (E::StructuralCompare(xo, xa), E::StructuralCompare(yo, ya)) => {
+            xo == yo && same_expr_list(xa, ya, old_c, new_c)
+        }
+        (E::StructuralHash(x), E::StructuralHash(y))
+        | (E::StructuralDisplay(x), E::StructuralDisplay(y)) => same_expr_list(x, y, old_c, new_c),
+        (E::Parallel(xb, xa), E::Parallel(yb, ya)) => {
+            xb == yb && same_expr_list(xa, ya, old_c, new_c)
+        }
+        (E::Try(x), E::Try(y)) => {
+            same_expr_shape(&x.body, &y.body, old_c, new_c)
+                && same_expr_shape(&x.handler, &y.handler, old_c, new_c)
+                && same_expr_opt(x.finally.as_ref(), y.finally.as_ref(), old_c, new_c)
+        }
+        (
+            E::DynDispatch {
+                slot: xs,
+                slots: xt,
+            },
+            E::DynDispatch {
+                slot: ys,
+                slots: yt,
+            },
+        ) => xs == ys && xt == yt,
+        _ => false,
+    }
 }
 
 fn closure_targets(body: &TypedExpr) -> Vec<usize> {

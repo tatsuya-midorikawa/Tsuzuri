@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Project {
     pub sources: Vec<SourceFile>,
     pub manifests: Vec<SourceFile>,
@@ -1618,6 +1618,31 @@ impl Project {
                 .map(|source| source.text.as_str()),
         );
         self.add_std(named);
+    }
+
+    /// Synchronizes embedded std sources with the opt-in modules named by user sources (PB40),
+    /// matching `Project::load_for_editor`. No-op when the set of loaded std paths is unchanged.
+    pub(crate) fn sync_named_std(&mut self) {
+        let wanted = crate::stdlib::sources_for(
+            self.sources
+                .iter()
+                .filter(|source| source.origin != ModuleOrigin::Std)
+                .map(|source| source.text.as_str()),
+        );
+        let mut current = self
+            .sources
+            .iter()
+            .filter(|source| source.origin == ModuleOrigin::Std);
+        let unchanged = wanted
+            .iter()
+            .all(|(path, _)| current.next().is_some_and(|s| s.path == Path::new(path)))
+            && current.next().is_none();
+        if unchanged {
+            return;
+        }
+        self.sources
+            .retain(|source| source.origin != ModuleOrigin::Std);
+        self.add_std(wanted);
     }
 
     /// Adds the std sources of `wanted` that the project does not have.

@@ -5156,3 +5156,151 @@ def run :: i64 =
         )
     );
 }
+
+/// PB40: in-memory `fix_all` and `fix_edit` preserve exact equivalence with `tsuzuri fix` CLI
+/// across single-round (including unused parameter rename alongside a stored-loan sibling module)
+/// and chained multi-round `Certain` fixes (`E1040` unlocking `W1001`), respect `only: ["quickfix"]`,
+/// and keep `SemanticIndex` fresh after applying the edits.
+#[test]
+fn pb40_code_action_fix_all_matches_cli_across_single_and_chained_rounds() {
+    use serde_json::json;
+
+    // Sibling module that sets `CallFacts.seeded` via stored references in an array.
+    let seeded = "\
+export def store_ref :: i64
+fn store_ref =
+    let a = 1
+    let b = 2
+    let mut slots = [ref a]
+    Array.write 0 (ref b) slots
+    deref slots[0]
+";
+    // Chained 2-round `Certain` fixes: round 1 fixes `E1040` (`IO.write_line` -> `IO.writeln`),
+    // unlocking round 2 `W1001` fixes on both a local (`first`) and a parameter (`b`).
+    let chained = "\
+def alpha :: own i64 -> i64 = \\n -> {
+    let first = n + 1;
+    n
+}
+
+def gamma :: own i64 -> own i64 -> i64 = \\a b -> a
+
+def main :: own unit -> i32 = \\() ->
+    do! IO.write_line (alpha 1 + gamma 2 3)
+    0
+";
+    // Compare against `tsuzuri fix` CLI on identical files.
+    let cli_root = std::env::temp_dir().join(format!(
+        "tsuzuri-pb40-cli-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&cli_root);
+    std::fs::create_dir_all(&cli_root).unwrap();
+    std::fs::write(cli_root.join("Seeded.tz"), seeded).unwrap();
+    std::fs::write(cli_root.join("Main.tz"), chained).unwrap();
+    let cli_out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["fix", cli_root.to_str().unwrap()])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    assert!(cli_out.status.success(), "{cli_out:?}");
+    let cli_fixed = std::fs::read_to_string(cli_root.join("Main.tz")).unwrap();
+    std::fs::remove_dir_all(&cli_root).unwrap();
+    assert!(cli_fixed.contains("IO.writeln"), "{cli_fixed}");
+    assert!(cli_fixed.contains("let _first ="), "{cli_fixed}");
+    assert!(cli_fixed.contains("\\a _b -> a"), "{cli_fixed}");
+
+    let mut main_uri = String::new();
+    let responses = stepwise(
+        &[("Seeded.tz", seeded), ("Main.tz", chained)],
+        "utf-16",
+        |uri| {
+            main_uri = uri("Main.tz");
+            let e1040_line = chained
+                .lines()
+                .position(|line| line.contains("IO.write_line"))
+                .unwrap();
+            vec![
+                // 0: `only: ["quickfix"]` skips `source.fixAll.tsuzuri`
+                json!({"id": 1, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": main_uri}, "range": range(e1040_line, 8, 22), "context": {"diagnostics": [], "only": ["quickfix"]}}}),
+                // 1: `only: ["source.fixAll"]` runs chained rounds (E1040 -> W1001)
+                json!({"id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": main_uri}, "range": range(0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]}}}),
+                // Apply the fixed text and verify hover sees the updated `_b` parameter (non-stale SemanticIndex).
+                json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": main_uri, "version": 2}, "contentChanges": [{"text": cli_fixed}]}}),
+                // 2: hover on `_b`
+                json!({"id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": main_uri}, "position": position(&cli_fixed, "_b ->", "utf-16")}}),
+            ]
+        },
+    );
+    let qf_actions = responses[0]["result"].as_array().unwrap();
+    assert!(
+        qf_actions
+            .iter()
+            .all(|action| action["kind"].as_str() == Some("quickfix")),
+        "{qf_actions:?}"
+    );
+    assert!(
+        !qf_actions.is_empty(),
+        "expected E1040 quickfix: {qf_actions:?}"
+    );
+
+    let fix_all_actions = responses[1]["result"].as_array().unwrap();
+    assert_eq!(fix_all_actions.len(), 1, "{fix_all_actions:?}");
+    assert_eq!(fix_all_actions[0]["kind"], "source.fixAll.tsuzuri");
+    let edits = fix_all_actions[0]["edit"]["changes"][main_uri.as_str()]
+        .as_array()
+        .unwrap();
+    assert_eq!(apply_text_edits(chained, edits), cli_fixed);
+
+    let hover = responses[2]["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected hover on _b: {}", responses[2]));
+    assert!(hover.contains("_b"), "stale semantic index hover: {hover}");
+}
+
+/// PB40: incremental `ResidentSnapshot` updates preserve `const` references in `SemanticIndex`
+/// (which `constants::fold` rewrites in `abstract_fns`) across parameter-name and local-name
+/// rename verification even alongside a stored-loan sibling module.
+#[test]
+fn pb40_rename_after_parameter_rename_preserves_semantic_index() {
+    let consts = "\
+const NO_INTS: [i64] = []
+def empty_len :: unit -> i64 = \\() -> Array.length (ref NO_INTS)
+export def store_ref :: i64
+fn store_ref =
+    let a = 1
+    let b = 2
+    let mut slots = [ref a]
+    Array.write 0 (ref b) slots
+    deref slots[0] + empty_len ()
+";
+    let main = "\
+def alpha :: own i64 -> i64 = \\n -> {
+    let first = n + 1;
+    let second = n + 2;
+    n
+}
+
+def gamma :: own i64 -> own i64 -> i64 = \\a b -> a
+
+def main :: own unit -> i32 = \\() ->
+    do! IO.writeln (alpha 1 + gamma 2 3)
+    0
+";
+    let responses = scripted(
+        &[("Consts.tz", consts), ("Main.tz", main)],
+        "utf-16",
+        |uri| {
+            let u = uri("Main.tz");
+            vec![
+                rename_request(1, &u, main, "alpha ::", "renamed_probe"),
+                rename_request(2, &u, main, "n ->", "renamed_probe"),
+                rename_request(3, &u, main, "first =", "renamed_probe"),
+            ]
+        },
+    );
+    assert!(responses[0].get("error").is_none(), "r0: {}", responses[0]);
+    assert!(responses[1].get("error").is_none(), "r1: {}", responses[1]);
+    assert!(responses[2].get("error").is_none(), "r2: {}", responses[2]);
+}

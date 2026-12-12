@@ -485,18 +485,25 @@ fn collect(
 }
 
 /// Applies the edits of `chosen` to the project's texts, each file in one pass, saving the text
-/// of a file before its first change.
-fn apply(project: &mut Project, chosen: &[Candidate], saved: &mut BTreeMap<usize, String>) {
+/// of a file before its first change. Returns whether any edited file's opt-in std module triggers
+/// changed.
+fn apply(project: &mut Project, chosen: &[Candidate], saved: &mut BTreeMap<usize, String>) -> bool {
     let mut by_source: BTreeMap<usize, Vec<&ResolvedEdit>> = BTreeMap::new();
     for edit in chosen.iter().flat_map(|candidate| &candidate.edits) {
         by_source.entry(edit.source).or_default().push(edit);
     }
+    let mut std_triggers_changed = false;
     for (source, mut edits) in by_source {
         edits.sort_by_key(|edit| (edit.start, edit.end));
         let text = &project.sources[source].text;
+        let spliced = splice(text, &edits);
+        if !std_triggers_changed && !crate::stdlib::same_opt_in_triggers(text, &spliced) {
+            std_triggers_changed = true;
+        }
         saved.entry(source).or_insert_with(|| text.clone());
-        project.sources[source].text = splice(text, &edits);
+        project.sources[source].text = spliced;
     }
+    std_triggers_changed
 }
 
 /// `text` with the sorted, disjoint `edits` applied.
@@ -632,9 +639,22 @@ pub fn run(
     analyze: &mut dyn FnMut(&Project) -> Analysis,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, SourceError> {
+    let initial = analyze(project);
+    run_with_initial(project, options, initial, analyze, cancelled)
+}
+
+/// [`run`] reusing an already-computed initial [`Analysis`] for round 1 (PB40), so callers such
+/// as the language server's `source.fixAll` skip a redundant cold analysis of the unedited project.
+pub fn run_with_initial(
+    project: &mut Project,
+    options: &Options,
+    initial: Analysis,
+    analyze: &mut dyn FnMut(&Project) -> Analysis,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Report, SourceError> {
     let mut saved = BTreeMap::new();
     let mut applied: Vec<(FixRecord, Vec<ResolvedEdit>)> = Vec::new();
-    let mut current = analyze(project);
+    let mut current = initial;
     let original = current.clone();
     let mut rounds = 0;
     let (stop, skipped) = loop {
@@ -659,9 +679,10 @@ pub fn run(
                 last: current,
             });
         }
-        apply(project, &chosen, &mut saved);
-        // A fix may name an opt-in std module that the sources did not (`DataChannel`, TZ03).
-        project.require_named_std();
+        if apply(project, &chosen, &mut saved) {
+            // A fix may name an opt-in std module that the sources did not (`DataChannel`, TZ03).
+            project.require_named_std();
+        }
         let next = analyze(project);
         if let Some(diagnostic) =
             worsened(project, &current, &without_fixable(project, &next, options))
@@ -1837,5 +1858,50 @@ mod tests {
                 "\n"
             )
         );
+    }
+
+    #[test]
+    fn run_with_initial_skips_first_analysis_and_rolls_back_on_regression() {
+        let mut p = project("a");
+        let initial = renames(&p, &[('a', "b")]);
+        let calls = std::cell::Cell::new(0usize);
+        let report = run_with_initial(
+            &mut p,
+            &options(Scope::Project),
+            initial,
+            &mut |proj| {
+                calls.set(calls.get() + 1);
+                renames(proj, &[('a', "b"), ('b', "c")])
+            },
+            &never,
+        )
+        .unwrap();
+        // Round 1 used `initial`, round 2 analyzed `"b"` -> `"c"`, round 3 verified `"c"` clean.
+        assert_eq!(calls.get(), 2);
+        assert_eq!(report.rounds, 2);
+        assert_eq!(report.files[0].fixed, "c");
+
+        let mut bad = project("x");
+        let initial_bad = x_warnings(&bad);
+        let error = run_with_initial(
+            &mut bad,
+            &options(Scope::Project),
+            initial_bad,
+            &mut |_| {
+                analysis(
+                    vec![Diagnostic::of(
+                        DiagnosticKind::TypeMismatch,
+                        "expected i64, found bool",
+                        Span::new(0, 1).in_source(0),
+                    )],
+                    0,
+                    Vec::new(),
+                )
+            },
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(error.diagnostic.code, "E2008");
+        assert_eq!(bad.sources[0].text, "x");
     }
 }

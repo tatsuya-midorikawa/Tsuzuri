@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use crate::check::semantic::{Reference, Role, SemanticIndex, SymbolKind};
 use crate::check::{ModuleOrigin, semantic};
 use crate::copies::{CopyKind, CopySite};
-use crate::diagnostic::{Applicability, Diagnostic, Edit, Fix, Severity, Span, apply_edits};
+use crate::diagnostic::{
+    Applicability, Diagnostic, DiagnosticSet, Edit, Fix, Severity, Span, apply_edits,
+};
 use crate::driver::Project;
 use crate::syntax::{CONTEXTUAL_KEYWORDS, Token, TokenKind};
 use serde_json::{Value, json};
@@ -325,12 +327,37 @@ struct ProjectState {
     diagnostics: Vec<Diagnostic>,
     /// The counts of all reported diagnostics, which a fix is verified against.
     counts: DiagnosticCounts,
+    /// When the last analysis failed with errors, `(omitted, omitted_is_lower_bound)` of its
+    /// `DiagnosticSet`; `None` when it succeeded with warnings only (PB40).
+    error_meta: Option<(usize, bool)>,
     /// The implicit array and list copies that inlay hints show (A15).
     copies: Vec<CopySite>,
     /// The inferred effects of the functions with effect attributes, by the position of the
     /// declared name (A20).
     effects: BTreeMap<(usize, usize), String>,
     modules: ModuleNames,
+}
+
+impl ProjectState {
+    /// Reconstructs the `crate::fix::Analysis` of this state for round 1 of `source.fixAll` (PB40).
+    fn fix_analysis(&self) -> crate::fix::Analysis {
+        match self.error_meta {
+            None => crate::fix::Analysis {
+                errors: DiagnosticSet::from_diagnostics([], self.project.root),
+                warnings: self.diagnostics.clone(),
+            },
+            Some((omitted, omitted_is_lower_bound)) => crate::fix::Analysis {
+                errors: DiagnosticSet {
+                    diagnostics: self.diagnostics.clone(),
+                    omitted,
+                    omitted_is_lower_bound,
+                    counts: self.counts.clone().unwrap_or_default(),
+                    data_channel_candidates: Vec::new(),
+                },
+                warnings: Vec::new(),
+            },
+        }
+    }
 }
 
 struct Session {
@@ -672,7 +699,8 @@ impl Session {
                 && self.buffers.contains_key(&source.path)
         });
         let dep_cache = self.dep_cache.entry(directory.to_owned()).or_default();
-        let (analyzed, diagnostics, counts) = analyze_cached(&project, allow_reduced, dep_cache);
+        let (analyzed, diagnostics, counts, error_meta) =
+            analyze_cached(&project, allow_reduced, dep_cache);
         let prev_state = self
             .projects
             .get(directory)
@@ -733,6 +761,7 @@ impl Session {
                 mappers,
                 diagnostics,
                 counts,
+                error_meta,
                 copies,
                 effects,
                 modules,
@@ -1355,7 +1384,7 @@ impl Session {
         }
         let project = Project::load_for_editor(directory, &overlays)
             .map_err(|error| format!("{}: {}", error.diagnostic.code, error.diagnostic.message))?;
-        let (renamed, diagnostics, _) = analyze(&project);
+        let (renamed, diagnostics, _, _) = analyze(&project);
         let describe =
             |diagnostic: &Diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message);
         let Some((renamed, _)) = renamed else {
@@ -1511,11 +1540,11 @@ impl Session {
         let state = &self.projects[directory];
         let mut actions = Vec::new();
         if asks(&["quickfix"]) {
-            actions = self.quick_fixes(directory, state, source_id, params, cancelled)?;
+            actions = self.quick_fixes(state, source_id, params, cancelled)?;
         }
         if !automatic
             && asks(&["source", "source.fixAll", FIX_ALL])
-            && let Some(action) = self.fix_all(directory, state, source_id, cancelled)?
+            && let Some(action) = self.fix_all(state, source_id, cancelled)?
         {
             actions.push(action);
         }
@@ -1523,20 +1552,18 @@ impl Session {
     }
 
     /// `source.fixAll.tsuzuri`: every `certain` fix of the document, applied by `tsuzuri fix`'s
-    /// rounds to the project with the open buffers. `None` when the project has no `certain` fix,
-    /// the run fails, or nothing in the document changes; -32800 when `cancelled` says so before a
-    /// round. The project loads the std modules that `tsuzuri fix` and the analysis load
-    /// (`load_for_editor`, PB08 O6), so the rounds see the diagnostics whose fixes the quick fixes
-    /// offer.
+    /// rounds to an in-memory clone of `state.project` (reusing `state.diagnostics` for round 1
+    /// and resident diagnostics-only analysis for verification rounds, PB40). `None` when the
+    /// project has no `certain` fix, the run fails, or nothing in the document changes; -32800
+    /// when `cancelled` says so before a round.
     fn fix_all(
         &self,
-        directory: &Path,
         state: &ProjectState,
         source_id: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Value>, (i64, String)> {
         // Only a `certain` fix that edits this document alone can change it: without one, skip
-        // loading and analyzing the project again.
+        // cloning and analyzing the project again.
         let root = state.project.root;
         if !state.diagnostics.iter().any(|diagnostic| {
             diagnostic.fixes.iter().any(|fix| {
@@ -1552,31 +1579,19 @@ impl Session {
         if cancelled() {
             return Err(request_cancelled());
         }
-        let overlays: BTreeMap<PathBuf, String> = self
-            .buffers
-            .iter()
-            .map(|(path, buffer)| (path.clone(), buffer.text.clone()))
-            .collect();
-        let Ok(mut project) = Project::load_for_editor(directory, &overlays) else {
-            return Ok(None);
-        };
+        let mut project = state.project.clone();
         let path = &state.project.sources[source_id].path;
-        let Some(index) = project
-            .sources
-            .iter()
-            .position(|source| source.path == *path)
-        else {
-            return Ok(None);
-        };
         let options = crate::fix::Options {
             threshold: crate::fix::Threshold::Certain,
-            scope: crate::fix::Scope::File(index),
+            scope: crate::fix::Scope::File(source_id),
             only_codes: None,
         };
-        let Ok(report) = crate::fix::run(
+        let initial = state.fix_analysis();
+        let Ok(report) = crate::fix::run_with_initial(
             &mut project,
             &options,
-            &mut crate::fix::analyze_project,
+            initial,
+            &mut analyze_for_fix,
             cancelled,
         ) else {
             return Ok(None);
@@ -1584,7 +1599,11 @@ impl Session {
         if report.stop == crate::fix::Stop::Cancelled {
             return Err(request_cancelled());
         }
-        let Some(change) = report.files.iter().find(|change| change.source == index) else {
+        let Some(change) = report
+            .files
+            .iter()
+            .find(|change| change.source == source_id)
+        else {
             return Ok(None);
         };
         let mapper = PositionMapper::new(&change.original, self.encoding);
@@ -1613,7 +1632,6 @@ impl Session {
     /// The quick fixes of the diagnostics in the requested range.
     fn quick_fixes(
         &self,
-        directory: &Path,
         state: &ProjectState,
         source_id: usize,
         params: &Value,
@@ -1642,7 +1660,7 @@ impl Session {
                 if cancelled() {
                     return Err(request_cancelled());
                 }
-                let Ok(edit) = self.fix_edit(directory, state, diagnostic, fix) else {
+                let Ok(edit) = self.fix_edit(state, diagnostic, fix) else {
                     continue;
                 };
                 actions.push(json!({
@@ -1699,11 +1717,13 @@ impl Session {
     /// removes `diagnostic` (see `fix_removes`).
     fn fix_edit(
         &self,
-        directory: &Path,
         state: &ProjectState,
         diagnostic: &Diagnostic,
         fix: &Fix,
     ) -> Result<Value, String> {
+        let Some(before) = &state.counts else {
+            return Err("too many diagnostics to verify the fix".into());
+        };
         let mut edited: BTreeMap<usize, Vec<&Edit>> = BTreeMap::new();
         for edit in &fix.edits {
             let id = edit.span.source.unwrap_or(state.project.root);
@@ -1717,21 +1737,34 @@ impl Session {
             }
             edited.entry(id).or_default().push(edit);
         }
-        let mut overlays: BTreeMap<PathBuf, String> = self
-            .buffers
-            .iter()
-            .map(|(path, buffer)| (path.clone(), buffer.text.clone()))
-            .collect();
+        let mut edited_texts: BTreeMap<usize, String> = BTreeMap::new();
+        let mut std_triggers_changed = false;
         for (id, edits) in &edited {
             let file = &state.project.sources[*id];
             let text =
                 apply_edits(&file.text, edits).ok_or("the edits overlap or are out of range")?;
-            overlays.insert(file.path.clone(), text);
+            if text.len() > crate::syntax::MAX_SOURCE_BYTES {
+                return Err(format!(
+                    "source exceeds the {}-byte limit",
+                    crate::syntax::MAX_SOURCE_BYTES
+                ));
+            }
+            if !std_triggers_changed && !crate::stdlib::same_opt_in_triggers(&file.text, &text) {
+                std_triggers_changed = true;
+            }
+            edited_texts.insert(*id, text);
         }
-        let project = Project::load_for_editor(directory, &overlays)
-            .map_err(|error| format!("{}: {}", error.diagnostic.code, error.diagnostic.message))?;
-        let (_, _, after) = analyze(&project);
-        let (Some(before), Some(after)) = (&state.counts, &after) else {
+        let after = if std_triggers_changed {
+            let mut project = state.project.clone();
+            for (id, text) in edited_texts {
+                project.sources[id].text = text;
+            }
+            project.sync_named_std();
+            analyze_counts(&project, &BTreeMap::new())
+        } else {
+            analyze_counts(&state.project, &edited_texts)
+        };
+        let Some(after) = &after else {
             return Err("too many diagnostics to verify the fix".into());
         };
         fix_removes(diagnostic, before, after)?;
@@ -1950,16 +1983,73 @@ fn diagnostic_counts(diagnostics: &[Diagnostic]) -> BTreeMap<(Severity, &'static
     counts
 }
 
-/// Analyzes a project; a successful index also records `def` and `fn` heads. Like the commands of
-/// the command line, it uses the available cores, at most 8, unless `TSUZURI_THREADS` says
-/// otherwise (PB08 O5); the result does not depend on the number.
-fn analyze(
-    project: &Project,
-) -> (
+fn project_source_inputs<'a>(
+    project: &'a Project,
+    overrides: &'a BTreeMap<usize, String>,
+) -> Vec<crate::SourceInput<'a>> {
+    project
+        .sources
+        .iter()
+        .enumerate()
+        .map(|(id, source)| crate::SourceInput {
+            path: if source.origin == ModuleOrigin::User {
+                source.relative_path.to_str().unwrap()
+            } else {
+                source.path.to_str().unwrap()
+            },
+            text: overrides
+                .get(&id)
+                .map_or(source.text.as_str(), String::as_str),
+            origin: source.origin,
+            namespace: &source.namespace,
+            edition: source.edition,
+            package: project.dependency_package(source),
+        })
+        .collect()
+}
+
+/// Diagnostics-only analysis for verifying a candidate quick fix (`fix_edit`, PB40).
+fn analyze_counts(project: &Project, overrides: &BTreeMap<usize, String>) -> DiagnosticCounts {
+    let inputs = project_source_inputs(project, overrides);
+    match crate::analyze_inputs_for_editor_diagnostics(
+        &inputs,
+        crate::parallel::Parallelism::command_line(),
+    ) {
+        Ok(warnings) => Some(diagnostic_counts(&warnings)),
+        Err(errors) => (!errors.omitted_is_lower_bound).then_some(errors.counts),
+    }
+}
+
+/// Diagnostics-only analysis for `source.fixAll` verification rounds (PB40).
+fn analyze_for_fix(project: &Project) -> crate::fix::Analysis {
+    let empty = BTreeMap::new();
+    let inputs = project_source_inputs(project, &empty);
+    match crate::analyze_inputs_for_editor_diagnostics(
+        &inputs,
+        crate::parallel::Parallelism::command_line(),
+    ) {
+        Ok(warnings) => crate::fix::Analysis {
+            errors: DiagnosticSet::from_diagnostics([], project.root),
+            warnings,
+        },
+        Err(errors) => crate::fix::Analysis {
+            errors,
+            warnings: Vec::new(),
+        },
+    }
+}
+
+type AnalyzeResult = (
     Option<(SemanticIndex, crate::copies::EditorModule)>,
     Vec<Diagnostic>,
     DiagnosticCounts,
-) {
+    Option<(usize, bool)>,
+);
+
+/// Analyzes a project; a successful index also records `def` and `fn` heads. Like the commands of
+/// the command line, it uses the available cores, at most 8, unless `TSUZURI_THREADS` says
+/// otherwise (PB08 O5); the result does not depend on the number.
+fn analyze(project: &Project) -> AnalyzeResult {
     let mut empty = Vec::new();
     analyze_cached(project, false, &mut empty)
 }
@@ -1968,27 +2058,9 @@ fn analyze_cached(
     project: &Project,
     allow_reduced: bool,
     dep_cache: &mut Vec<crate::CachedEditorDep>,
-) -> (
-    Option<(SemanticIndex, crate::copies::EditorModule)>,
-    Vec<Diagnostic>,
-    DiagnosticCounts,
-) {
-    let inputs: Vec<_> = project
-        .sources
-        .iter()
-        .map(|source| crate::SourceInput {
-            path: if source.origin == ModuleOrigin::User {
-                source.relative_path.to_str().unwrap()
-            } else {
-                source.path.to_str().unwrap()
-            },
-            text: &source.text,
-            origin: source.origin,
-            namespace: &source.namespace,
-            edition: source.edition,
-            package: project.dependency_package(source),
-        })
-        .collect();
+) -> AnalyzeResult {
+    let empty = BTreeMap::new();
+    let inputs = project_source_inputs(project, &empty);
     let mut semantic = SemanticIndex::default();
     match crate::analyze_inputs_for_editor_cached(
         &inputs,
@@ -2001,13 +2073,17 @@ fn analyze_cached(
         Ok(mut module) => {
             let warnings = module.take_warnings();
             let counts = Some(diagnostic_counts(&warnings));
-            (Some((semantic, module)), warnings, counts)
+            (Some((semantic, module)), warnings, counts, None)
         }
-        Err(errors) => (
-            None,
-            errors.diagnostics,
-            (!errors.omitted_is_lower_bound).then_some(errors.counts),
-        ),
+        Err(errors) => {
+            let meta = Some((errors.omitted, errors.omitted_is_lower_bound));
+            (
+                None,
+                errors.diagnostics,
+                (!errors.omitted_is_lower_bound).then_some(errors.counts),
+                meta,
+            )
+        }
     }
 }
 
@@ -4155,6 +4231,27 @@ mod tests {
         let result = session.code_actions(&root, source, &elsewhere, &cancelled);
         assert_eq!(result.unwrap_err().0, -32800);
         assert_eq!(calls.get(), 1);
+        // PB40 S2: a `Certain` fix whose application introduces an error must roll back and omit
+        // `source.fixAll.tsuzuri` instead of returning broken edits.
+        let mut broken = Diagnostic::of(
+            crate::diagnostic::DiagnosticKind::UnusedLocal,
+            "synthetic broken fix",
+            Span::new(0, 2).in_source(source),
+        );
+        broken.fixes.push(Fix {
+            title: "Break syntax".to_owned(),
+            applicability: Applicability::Certain,
+            edits: vec![Edit {
+                span: Span::new(0, 2).in_source(source),
+                text: "(((".to_owned(),
+            }],
+        });
+        session.projects.get_mut(&root).unwrap().diagnostics = vec![broken];
+        let fix_all_only = json!({"textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "context": {"diagnostics": [], "only": ["source.fixAll"]}});
+        let actions = session
+            .code_actions(&root, source, &fix_all_only, &never)
+            .unwrap();
+        assert_eq!(actions, json!([]));
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

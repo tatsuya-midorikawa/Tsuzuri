@@ -1850,6 +1850,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
             let warnings: Vec<_> = module
