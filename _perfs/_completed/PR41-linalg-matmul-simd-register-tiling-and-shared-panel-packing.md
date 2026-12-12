@@ -6,9 +6,9 @@
 | 分類 | 実行速度（外部 BLAS 非依存の純 Tsuzuri 線形代数 `Linalg.matmul` / `matmul_parallel` の高スループット化） |
 | 優先度 | P1 |
 | 規模 | L |
-| 依存 | [NC08](../_features/_completed/NC08-linalg-core-and-einsum.md), [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md), [TZ11](../_features/_completed/TZ11-parallel-on-scheduler.md) |
+| 依存 | [NC08](../../_features/_completed/NC08-linalg-core-and-einsum.md), [PR15](PR15-loop-slack-margin-bounds-proofs.md), [TZ11](../../_features/_completed/TZ11-parallel-on-scheduler.md) |
 | 後続 | – |
-| 関連 | [PR02](_completed/PR02-integer-ranges.md), [PR24](_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
+| 関連 | [PR02](PR02-integer-ranges.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
 | 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `1024×1024 f64` 純 `Linalg` 144.86 ms のマイクロカーネル・キャッシュ効率監査に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（昇順 `k = 0 ..< K` の個別乗算・加算丸め順序を 1 bit 違わず維持する内部アルゴリズム改善） |

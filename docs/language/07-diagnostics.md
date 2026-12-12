@@ -168,7 +168,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1037` | `trusted_duplicate_property`, `trusted_interface_property`, `trusted_no_trap_weak`, `trusted_pure_last_error`, `trusted_repeated`, `trusted_type_property`, `trusted_unknown_property`, `trusted_view_property`, `trusted_wrong_target` |
 | `E1038` | `domain_argument_not_closure`, `domain_body_not_pure`, `domain_capture_not_plain`, `domain_not_called_directly`, `domain_result_not_plain`, `domain_target_unsupported` |
 | `E1039` | `monoid_float_instance` |
-| `E1040` | `removed_async`, `removed_net_async`, `removed_task_api`, `removed_task_expression`, `removed_task_type`, `renamed_io_function`, `renamed_to_data_channel` |
+| `E1040` | `removed_async`, `removed_net_async`, `removed_task_api`, `removed_task_expression`, `removed_task_type`, `renamed_io_function`, `renamed_std_function`, `renamed_to_data_channel` |
 | `E1041` | `anonymous_union_ambiguous_literal`, `anonymous_union_ambiguous_member`, `anonymous_union_duplicate_member`, `anonymous_union_indistinct_members`, `anonymous_union_instance`, `anonymous_union_type_variable`, `type_test_narrow_borrowed`, `type_test_not_anonymous_union`, `type_test_not_member`, `type_test_union`, `type_test_unknown_scrutinee` |
 | `E1042` | `index_view_not_writable`, `index_view_requires_ref` |
 | `E1043` | `ambiguous_instance_candidates` |

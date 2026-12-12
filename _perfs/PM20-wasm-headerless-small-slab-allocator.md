@@ -8,7 +8,7 @@
 | 規模 | L |
 | 依存 | [PM05](_completed/PM05-small-allocator.md), [F11](../_features/_completed/F11-wasm-memory-limit.md) |
 | 後続 | – |
-| 関連 | [PM11](_completed/PM11-small-allocator-inline-fast-path.md), [PM18](PM18-recursive-union-headerless-nodes-and-intrusive-drop.md) |
+| 関連 | [PM11](_completed/PM11-small-allocator-inline-fast-path.md), [PM18](_completed/PM18-recursive-union-headerless-nodes-and-intrusive-drop.md) |
 | 状態 | todo |
 | 起票 | 2026-12-12（`PM05` 完了時に将来課題 `PM05b` として記録されていた WASM 16B ヘッダオーバーヘッドの正式起票、HEAD `feda2d07`） |
 | 承認 | 不要（`--wasm-max-memory` 上限契約・OOM トラップ種別・WASM インポートゼロ保証を維持した内部ヒープ改善） |
