@@ -5,7 +5,7 @@
   "project": "shop",
   "version": "0.1.0",
   "complete": true,
-  "source_hash": "e6ca80fbf1eb9b066a7f1afa4f79261ce2ed5cbd229d478f7e7e1d1f91d46a29",
+  "source_hash": "11f84205cd27ee34ad648aa6d9b066373acd930034ff2991ce3d764f03da8665",
   "counts": {
     "modules": 3,
     "nodes": 14,
@@ -21,7 +21,7 @@
   "modules": [
     {"name":"Acme::Shop::Cart","key":"Cart","origin":"project","path":"Cart.tz","source":"c8c348888d52c1d983daffa18a714c1e9e15e59a36f3d31d8cee28030ca6c388"},
     {"name":"Acme::Shop::Main","key":"Main","origin":"project","path":"Main.tz","source":"d7208bd0a04aed88790357d4a0edde9cbb0b5aa25a44ea69910d70e700a1ae65"},
-    {"name":"Acme::Shop::Report","key":"Report","origin":"project","path":"Report.tz","source":"7237e471f39805e5e942408672a00109b96aea9268cd0fec271574b67cc90fc0"}
+    {"name":"Acme::Shop::Report","key":"Report","origin":"project","path":"Report.tz","source":"131ed65943f09628703a28f542e7fb563cc270b659c131e3536ae6718b8bd95a"}
   ],
   "files": {
     "brief/L0.md": "4122ac4cbf888693a02c322cd7140bccaa6ac5dd80b38e12ce186667b304bd74",
@@ -32,12 +32,12 @@
     "brief/L2/Acme.Shop.Cart.line_total.md": "d51c9c8a026ea3860a85617c10297ac0a331c5a1da099e0f97c35a379b11092c",
     "brief/L2/Acme.Shop.Cart.total.md": "11a20ef787a574ecb2599dc05aea205a2a97707634880805ea0037a5a09c58b0",
     "brief/L2/Acme.Shop.Main.main.md": "32d82930cdcc82da72765478048b10cc1a0055830e93715e7a409c440d9ec86e",
-    "brief/L2/Acme.Shop.Report.print_total.md": "beb1967dd9ef38730328a27b66a22f3a3eb611169441ee497ff5e592a291046a",
+    "brief/L2/Acme.Shop.Report.print_total.md": "ecf19b9d52e7de7035b297c8b693666188e9c8f90a8a3199dddb170ece050190",
     "diag.jsonl": "72933608c473e84b438b278e6a74eb3c67636db5c7d8378afc7b972ce24c19c5",
-    "edges.jsonl": "81ceee79ece41d50698a24581a50cd8314bdc45f4a9a50e16ab2ad92fe6537b1",
+    "edges.jsonl": "fc24a4e2c9958818eb579469e1f3d91a088ddc39d924672d88c507f129c19aa5",
     "facts/Cart.jsonl": "eb9c8489bd4f132d3bf6922d064522a7aac251a7947c1b6d9897a2cf2235567d",
-    "facts/Main.jsonl": "ccae11c5d188b5baf11e63dc7beb6d37096fdc9d6717c89c213934da1feacdec",
-    "facts/Report.jsonl": "b15ce3067b27d756eed100216e2b366ba9d617d76d674d17cc94c163b42b4c87",
+    "facts/Main.jsonl": "5e81dfb44d5701f349ae9777cd8ebab921a8a1b28e5f89acc30ce5b4320df489",
+    "facts/Report.jsonl": "694a244e089220d84201d05b79d9773fdc312f1debf7bb59d83807bad6dcb1a7",
     "layout/Cart.jsonl": "bc943ed30148439196d197a8d7e59443fb684b5714a73bb2ef32219cf13145e8",
     "nodes.jsonl": "6a53090ddea39cb4feb714b971e50927cc54fa2d61aba5185e1932358de6a75a",
     "tests.jsonl": "412f96bae1f9af2f9764d4abdcd3651f4896be65935e51d0a3a6501a1312e618",

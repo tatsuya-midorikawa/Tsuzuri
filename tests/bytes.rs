@@ -688,7 +688,7 @@ fn entry seed =
 }
 
 /// D20: all 13 `Bytes` ASCII integer functions allocate zero heap blocks (`Alloc.since` == 0)
-/// natively and on WebAssembly at `-O0` and `-O3`, and match `to_string`/format across all widths.
+/// natively and on WebAssembly at `-O0` and `-O3`, and match `str`/format across all widths.
 #[test]
 fn ascii_integer_functions_allocate_nothing_at_runtime() {
     let source = r#"

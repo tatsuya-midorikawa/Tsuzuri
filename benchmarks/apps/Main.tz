@@ -39,7 +39,7 @@ export def format_join :: own i64 -> own i64u -> i64u
 fn format_join size seed =
     assert (size >= 0 && size <= 10000000)
     if size == 0 then 0 else
-        let parts = new [string](size, \index -> to_string (hash (seed + index as i64u)))
+        let parts = new [string](size, \index -> str (hash (seed + index as i64u)))
         let separator = ","
         let text = String.join (ref separator) (ref parts)
         let fields = String.split (ref separator) (ref text)
@@ -53,7 +53,7 @@ fn csv_aggregate size seed =
     if size == 0 then 0 else
         let parts = new [string](size, \index ->
             let value = hash (seed + index as i64u)
-            to_string (value >>> 60) + "," + to_string ((value >>> 20) & 65535))
+            str (value >>> 60) + "," + str ((value >>> 20) & 65535))
         let newline = "\n"
         let comma = ","
         let text = String.join (ref newline) (ref parts)

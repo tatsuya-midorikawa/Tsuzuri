@@ -182,11 +182,11 @@ fn evaluation_order_checked_overflow_and_rhs_guards_hold() {
     std::fs::write(
         &main_tz,
         r#"def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 def pick { r } :: ref mut { r } i64 -> i64 -> ref mut { r } i64 = \r n ->
-    do! IO.writeln ("place " + to_string n)
+    do! IO.puts ("place " + str n)
     r
 
 def next :: ref mut i64 -> i64 = \k ->
@@ -203,7 +203,7 @@ def checked_bump :: ref mut i8 -> Result<unit, Exception> = \r ->
 def main :: unit -> i32 = \() ->
     let mut x = 1
     deref (pick (ref mut x) 1) += say 2
-    do! IO.writeln (to_string x)
+    do! IO.puts (str x)
     let mut k = 1
     let mut xs = [10, 20, 30]
     xs[next (ref mut k)] += 5
@@ -215,7 +215,7 @@ def main :: unit -> i32 = \() ->
     let caught = match checked_bump (ref mut ov) with
         | Result.Error _ -> ov == 125i8
         | Result.Ok () -> false
-    do! IO.writeln ($"{k}:{xs[1]}:{self_dbl}:{s}:{caught}")
+    do! IO.puts ($"{k}:{xs[1]}:{self_dbl}:{s}:{caught}")
     0i32
 "#,
     )
@@ -716,7 +716,7 @@ def main :: unit -> i32 = \() ->
     let _ma = return_model_after_add (ref u_ret)
     let um1 = Alloc.since sm1
 
-    do! IO.writeln ($"{u1.allocs}/{u2.allocs}/{u3.allocs}/{u4.allocs}/{u5.allocs} bcast={ub1.allocs == ub2.allocs} ret={up0.allocs == up1.allocs && up0.bytes == up1.bytes} mret={um0.allocs == um1.allocs && um0.bytes == um1.bytes}")
+    do! IO.puts ($"{u1.allocs}/{u2.allocs}/{u3.allocs}/{u4.allocs}/{u5.allocs} bcast={ub1.allocs == ub2.allocs} ret={up0.allocs == up1.allocs && up0.bytes == up1.bytes} mret={um0.allocs == um1.allocs && um0.bytes == um1.bytes}")
     0i32
 "#,
     )
@@ -1023,40 +1023,40 @@ def main :: unit -> i32 = \() ->
     let mut r = ref mut xs
     (deref r)[{ r = ref mut ys; 0 }] += 50
     (deref r)[1] += 7
-    do! IO.writeln ($"{xs[0]} {ys[0]} {ys[1]}")
+    do! IO.puts ($"{xs[0]} {ys[0]} {ys[1]}")
     let mut h1 = Holder { items: [1, 2, 3] }
     let mut h2 = Holder { items: [4, 5, 6] }
     let mut rh = ref mut h1
     (deref rh).items[{ rh = ref mut h2; 0 }] += 50
     rh.items[{ rh = ref mut h1; 1 }] += 70
-    do! IO.writeln ($"{h1.items[0]} {h2.items[0]} {h1.items[1]} {h2.items[1]}")
+    do! IO.puts ($"{h1.items[0]} {h2.items[0]} {h1.items[1]} {h2.items[1]}")
     let mut ps = [P { a: 1, b: 2 }]
     let mut qs = [P { a: 5, b: 6 }]
     let mut rp = ref mut ps
     (deref rp)[{ rp = ref mut qs; 0 }].a += 50
-    do! IO.writeln ($"{ps[0].a} {qs[0].a}")
+    do! IO.puts ($"{ps[0].a} {qs[0].a}")
     let mut g1 = [[1, 2], [3, 4]]
     let mut g2 = [[5, 6], [7, 8]]
     let mut rg = ref mut g1
     (deref rg)[{ rg = ref mut g2; 0 }][1] += 70
     (deref rg)[1][{ rg = ref mut g1; 0 }] += 9
-    do! IO.writeln ($"{g1[0][1]} {g2[0][1]} {g1[1][0]} {g2[1][0]}")
+    do! IO.puts ($"{g1[0][1]} {g2[0][1]} {g1[1][0]} {g2[1][0]}")
     let mut vs = [1, 2, 3, 4]
     let mut ws = [5, 6, 7, 8]
     let mut s = ref mut vs[0..]
     s[{ s = ref mut ws[0..]; 0 }] += 50
-    do! IO.writeln ($"{vs[0]} {ws[0]}")
+    do! IO.puts ($"{vs[0]} {ws[0]}")
     let mut cs = [1, 2, 3]
     let mut ds = [4, 5, 6]
     let mut cell = Cell { items: ref mut cs, tag: 0 }
     (deref cell.items)[{ cell = Cell { items: ref mut ds, tag: 1 }; 0 }] += 50
     let tag = cell.tag
-    do! IO.writeln ($"{cs[0]} {ds[0]} {tag}")
+    do! IO.puts ($"{cs[0]} {ds[0]} {tag}")
     let mut ms = [Money { cents: 1 }]
     let mut ns = [Money { cents: 4 }]
     let mut rm = ref mut ms
     (deref rm)[{ rm = ref mut ns; 0 }] += Money { cents: 50 }
-    do! IO.writeln ($"{ms[0].cents} {ns[0].cents}")
+    do! IO.puts ($"{ms[0].cents} {ns[0].cents}")
     let pick = 1
     let mut us = [1, 2, 3]
     let mut ts = [4, 5, 6]
@@ -1064,7 +1064,7 @@ def main :: unit -> i32 = \() ->
     (deref ru)[if pick > 0 then { ru = ref mut ts; 0 } else 1] += 50
     let mut rv = ref mut us
     (deref rv)[match pick with | 1 -> { rv = ref mut ts; 1 } | _ -> 2] += 70
-    do! IO.writeln ($"{us[0]} {us[1]} {ts[0]} {ts[1]}")
+    do! IO.puts ($"{us[0]} {us[1]} {ts[0]} {ts[1]}")
     0i32
 "#,
     )
@@ -1253,7 +1253,7 @@ export def run :: i64 -> i32 = \_ ->
     let mut h = Cell { items: ref mut xs, tag: 0 }
     (deref h.items)[h.tag] += 50
     (deref h.items)[h.tag + 1] += 70
-    do! IO.writeln ($"{xs[0]} {xs[1]}")
+    do! IO.puts ($"{xs[0]} {xs[1]}")
     let mut ys = [1, 2, 3]
     let mut c2 = Cell { items: ref mut ys, tag: 0 }
     (deref c2.items)[0] += 50
@@ -1270,7 +1270,7 @@ export def run :: i64 -> i32 = \_ ->
     let mut ctr = Counter { value: ref mut total, step: 50 }
     deref ctr.value += ctr.step
     deref ctr.value += 20
-    do! IO.writeln ($"{ys[0]} {ys[1]} {zs[0]} {zs[1]} {vec[0]} {vec[1]} {total}")
+    do! IO.puts ($"{ys[0]} {ys[1]} {zs[0]} {zs[1]} {vec[0]} {vec[1]} {total}")
     0i32
 "#,
     )
@@ -1446,18 +1446,18 @@ export def run :: i64 -> i32 = \_ ->
     let mut xs = [1, 2, 3]
     let mut i = 0
     xs[i] += { i = 2; 50 }
-    do! IO.writeln ($"{xs[0]} {xs[1]} {xs[2]}")
+    do! IO.puts ($"{xs[0]} {xs[1]} {xs[2]}")
 
     let mut ps = [1, 2, 3]
     let mut qs = [4, 5, 6]
     let mut r = ref mut ps
     (deref r)[0] += { r = ref mut qs; 50 }
-    do! IO.writeln ($"{ps[0]} {qs[0]}")
+    do! IO.puts ($"{ps[0]} {qs[0]}")
 
     let mut grid = [[1, 2], [3, 4]]
     let mut j = 0
     grid[j][{ j = 1; 0 }] += 70
-    do! IO.writeln ($"{grid[0][0]} {grid[1][0]}")
+    do! IO.puts ($"{grid[0][0]} {grid[1][0]}")
 
     let mut bag = Bag { xs: [1, 2, 3] }
     let mut bi = 0
@@ -1474,7 +1474,7 @@ export def run :: i64 -> i32 = \_ ->
     vec[vi] += { vi = 2; 50 }
     let mut rv = ref mut vec
     (deref rv)[1] += { rv = ref mut vec2; 60 }
-    do! IO.writeln ($"{bag.xs[0]} {sl_arr[0]} {sl_arr[1]} {sl_other[1]} {vec[0]} {vec[1]} {vec2[1]}")
+    do! IO.puts ($"{bag.xs[0]} {sl_arr[0]} {sl_arr[1]} {sl_other[1]} {vec[0]} {vec[1]} {vec2[1]}")
 
     let mut foo = Foo { v: 1 }
     let mut fi = 0
@@ -1489,7 +1489,7 @@ export def run :: i64 -> i32 = \_ ->
     let mut nums2 = [Num { n: 4 }]
     let mut rn = ref mut nums
     (deref rn)[0] += { rn = ref mut nums2; Num { n: 50 } }
-    do! IO.writeln ($"{foo.v} {fs[0].v} {fs[1].v} {gs[1].v} {nums[0].n} {nums2[0].n}")
+    do! IO.puts ($"{foo.v} {fs[0].v} {fs[1].v} {gs[1].v} {nums[0].n} {nums2[0].n}")
 
     let mut cs = [Foo { v: 1 }]
     let mut es = [Foo { v: 9 }]
@@ -1497,7 +1497,7 @@ export def run :: i64 -> i32 = \_ ->
     let mut other = Cell { items: ref mut gs, tag: 0 }
     let o = ref mut other
     (deref cell.items)[0][{ o.items = ref mut es; cell.items.length - 1 }] += 50
-    do! IO.writeln ($"{cs[0].v}")
+    do! IO.puts ($"{cs[0].v}")
     0i32
 "#,
     )
@@ -1589,7 +1589,7 @@ WebAssembly.instantiate(bytes, {
     let mut qs = [Tensor.ones [2]]
     let mut r = ref mut ps
     (deref r)[0][0..<1] += { r = ref mut qs; 50.0 }
-    do! IO.writeln ($"{t[0]} {ps[0][0]} {qs[0][0]}")
+    do! IO.puts ($"{t[0]} {ps[0][0]} {qs[0][0]}")
     0i32
 "#,
     )

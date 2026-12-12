@@ -40,7 +40,7 @@ export def generic_scalar :: i64 = generic_identity 42
 // A27: a call whose result is still open is lent to a read parameter like a value.
 export def call_result_temporaries :: i64 =
     let next = Owned.function (\value -> value + 1)
-    let show = Owned.function (\(n: i64) -> to_string n)
+    let show = Owned.function (\(n: i64) -> str n)
     let xs = [41i64, 2]
     let m = Maybe.Some "hello"
     let a = generic_identity (Owned.call (ref next) 41)
@@ -369,18 +369,18 @@ export def annotated_reference_stores :: i64 -> i64 = \n ->
 // caller's data; a function reached through a tuple pattern is called as the parameter.
 record LaterOwner { name: string, count: i64 }
 def later_kept :: mut LaterOwner -> mut [(unit -> i64)] -> unit = \(owner: ref mut LaterOwner) (slot: ref mut [(unit -> i64)]) -> { let name = ref owner.name; Array.write 0 (\() -> String.len name) slot; owner.count = 5 }
-def later_handed :: mut Vec<string> -> ((unit -> i64) -> unit) -> unit = \(words: ref mut Vec<string>) use -> { let first = ref words[0]; use (\() -> String.len first); Vec.push_mut (to_string 1) words; Vec.push_mut (to_string 2) words }
+def later_handed :: mut Vec<string> -> ((unit -> i64) -> unit) -> unit = \(words: ref mut Vec<string>) use -> { let first = ref words[0]; use (\() -> String.len first); Vec.push_mut (str 1) words; Vec.push_mut (str 2) words }
 def later_view :: (Maybe<string> * i64) -> mut [(unit -> i64)] -> unit = \(pair: ref (Maybe<string> * i64)) (slot: ref mut [(unit -> i64)]) -> match deref pair with | (Maybe.Some text, _) -> { let r = ref text; Array.write 0 (\() -> String.len r) slot } | _ -> ()
-def later_path :: (((unit -> i64) -> unit) * i64) -> i64 = \((use, z): ref (((unit -> i64) -> unit) * i64)) -> { let text = to_string 1234567; let r = ref text; use (\() -> String.len r); z }
+def later_path :: (((unit -> i64) -> unit) * i64) -> i64 = \((use, z): ref (((unit -> i64) -> unit) * i64)) -> { let text = str 1234567; let r = ref text; use (\() -> String.len r); z }
 
 export def annotated_reference_later_rules :: i64 -> i64 = \n ->
-    let mut owner = LaterOwner { name: to_string (n * 1000), count: 0 }
+    let mut owner = LaterOwner { name: str (n * 1000), count: 0 }
     let mut kept = [\() -> 0]
     later_kept owner kept
     let mut words: Vec<string> = Vec.empty()
-    Vec.push_mut (to_string n) (ref mut words)
+    Vec.push_mut (str n) (ref mut words)
     later_handed words (\g -> { let _x = g (); () })
-    let pair = (Maybe.Some (to_string (n * 10)), 1)
+    let pair = (Maybe.Some (str (n * 10)), 1)
     let mut viewed = [\() -> 0]
     later_view pair viewed
     let m = Mutex.create [\() -> 0]
@@ -413,13 +413,13 @@ def drop_cell :: string -> Mutex<[DropCaller]> -> unit = \(s: ref string) (m: re
 export def annotated_reference_drop_rules :: i64 -> i64 = \n ->
     let m = Mutex.create [\() -> 0]
     let mr = ref m
-    let mut owner = DropRec { name: to_string n, count: 3 }
+    let mut owner = DropRec { name: str n, count: 3 }
     drop_shared owner (\g -> Mutex.with_lock mr (\slot -> Array.write 0 g slot))
     let shared = Mutex.with_lock mr (\slot -> slot[0] ()) + owner.count
-    let pair = DropPair { h: DropHolder { cell: Mutex.create [\() -> 0] }, s: to_string (n * 7) }
+    let pair = DropPair { h: DropHolder { cell: Mutex.create [\() -> 0] }, s: str (n * 7) }
     let part = drop_part pair
-    let temps = drop_temps (DropHolder { cell: Mutex.create [\() -> 0] }) (to_string (n * 11))
-    let text = to_string (n * 13)
+    let temps = drop_temps (DropHolder { cell: Mutex.create [\() -> 0] }) (str (n * 11))
+    let text = str (n * 13)
     let callers = Mutex.create [DropCaller { f: \() -> 0 }]
     drop_cell text callers
     let cell = Mutex.with_lock (ref callers) (\b -> b[0].f ())

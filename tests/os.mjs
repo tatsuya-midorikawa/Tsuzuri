@@ -44,7 +44,7 @@ fn digits bytes =
     let mut index = 0
     while index < bytes.length do
         if index > 0 then out = out + ","
-        out = out + to_string (bytes[index] as i64)
+        out = out + str (bytes[index] as i64)
         index = index + 1
     out
 
@@ -59,7 +59,7 @@ fn names_text result =
     match result with
     | Result.Ok names ->
         let separator = "|"
-        "ok:" + to_string names.length + ":" + String.join (ref separator) (ref names)
+        "ok:" + str names.length + ":" + String.join (ref separator) (ref names)
     | Result.Error error -> Os.message (ref error)
 
 def option_text :: own Result<Maybe<string>, Os.Error> -> string
@@ -72,11 +72,11 @@ fn option_text result =
 def length_text :: own Result<[ubyte], Os.Error> -> string
 fn length_text result =
     match result with
-    | Result.Ok bytes -> "length:" + to_string bytes.length
+    | Result.Ok bytes -> "length:" + str bytes.length
     | Result.Error error -> Os.message (ref error)
 
 def say :: own string -> IO<unit>
-fn say text = IO.writeln text
+fn say text = IO.puts text
 `;
 
 const builds = new Map();
@@ -224,7 +224,7 @@ def main :: Array<string> -> i32 = \\main_args ->
     let env_joined = match env_args with
         | Result.Ok xs -> String.join (ref sep) (ref xs)
         | Result.Error e -> "ERR:" + Os.message (ref e)
-    do! say ("same:" + to_string (main_joined == env_joined) + ":" + env_joined)
+    do! say ("same:" + str (main_joined == env_joined) + ":" + env_joined)
     let! present = Env.var "TZ_W11_VAR"
     do! say (option_text present)
     let! empty_v = Env.var "TZ_W11_EMPTY"
@@ -253,8 +253,8 @@ def main :: unit -> i32 = \\() ->
     let! bad_rnd = Random.bytes (-1)
     let! bad_sleep = Time.msleep (-1)
     do! say (unit_text slept)
-    do! say (to_string (Result.get t1 - Result.get t0))
-    do! say (to_string (Result.get u))
+    do! say (str (Result.get t1 - Result.get t0))
+    do! say (str (Result.get u))
     do! say (length_text rnd)
     do! say (length_text bad_rnd)
     do! say (unit_text bad_sleep)
@@ -290,7 +290,7 @@ def main :: unit -> i32 = \\() ->
     do! say (match meta with
         | Result.Ok m ->
             let k = match m.kind with | File.Regular -> "file" | File.Directory -> "dir" | File.Symlink -> "link" | File.Other -> "other"
-            k + ":" + to_string m.size + ":" + to_string m.modified_ns
+            k + ":" + str m.size + ":" + str m.modified_ns
         | Result.Error e -> Os.message (ref e))
     0
 `);
@@ -307,7 +307,7 @@ def run_summary :: own Result<Process.Output, Os.Error> -> string
 fn run_summary result =
     match result with
     | Result.Ok out ->
-        "ok:" + to_string out.code + ":" + to_string out.signal + ":" + text_of (ref out.stdout) + ":" + text_of (ref out.stderr)
+        "ok:" + str out.code + ":" + str out.signal + ":" + text_of (ref out.stdout) + ":" + text_of (ref out.stderr)
     | Result.Error e -> "err:" + Os.message (ref e)
 
 def clone_str :: ref string -> string
@@ -398,8 +398,8 @@ def main :: unit -> i32 = \\() ->
         | Result.Error e -> Os.message (ref e)
     let r_bad_write = unit_text (File.write_slice r_handle (ref rbuf))
     let! _rc = File.close r_handle
-    do! say ("w:" + to_string w_ok + ":" + to_string w_used.allocs + ":" + to_string w_used.bytes)
-    do! say ("r:" + to_string r_ok + ":" + to_string total + ":" + to_string r_used.allocs + ":" + to_string r_used.bytes)
+    do! say ("w:" + str w_ok + ":" + str w_used.allocs + ":" + str w_used.bytes)
+    do! say ("r:" + str r_ok + ":" + str total + ":" + str r_used.allocs + ":" + str r_used.bytes)
     do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write)
     0
 ` + prelude);
@@ -699,7 +699,7 @@ def main :: unit -> i32 = \\() ->
     let r_delta = Alloc.since r_snap
     let rh = BufIo.into_rinner br
     let! _ = File.close rh
-    do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    do! IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
 `);
   for (const optimization of optimizations) {
@@ -924,13 +924,13 @@ def main :: unit -> i32 = \\() ->
 def clocks_text :: own Result<i64, Os.Error> -> own Result<i64, Os.Error> -> string
 fn clocks_text before after =
     match (before, after) with
-    | (Result.Ok first, Result.Ok second) -> "elapsed:" + to_string (second - first)
+    | (Result.Ok first, Result.Ok second) -> "elapsed:" + str (second - first)
     | _ -> "failed"
 
 def unix_text :: own Result<i64, Os.Error> -> string
 fn unix_text result =
     match result with
-    | Result.Ok value -> "unix:" + to_string value
+    | Result.Ok value -> "unix:" + str value
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
@@ -952,7 +952,7 @@ def pair_text :: own Result<[ubyte], Os.Error> -> own Result<[ubyte], Os.Error> 
 fn pair_text first second =
     match (first, second) with
     | (Result.Ok left, Result.Ok right) ->
-        "lengths:" + to_string left.length + "," + to_string right.length + " same:" + to_string (digits (ref left) == digits (ref right))
+        "lengths:" + str left.length + "," + str right.length + " same:" + str (digits (ref left) == digits (ref right))
     | _ -> "failed"
 
 def word_text :: own Result<i64u, Os.Error> -> string
@@ -1016,12 +1016,12 @@ fn set_text start =
     let mut set = start
     let mut index = 0
     while index < 500 do
-        set = HashSet.insert (to_string index) set
+        set = HashSet.insert (str index) set
         index = index + 1
     let mut present = 0
     index = 0
     while index < 1000 do
-        let key = to_string index
+        let key = str index
         if HashSet.contains_ref (ref key) (ref set) then present = present + 1
         index = index + 1
     $"len:{HashSet.len (ref set)} present:{present}"
@@ -1079,19 +1079,19 @@ fn members picked source = Array.forall (\\item -> Array.contains item source) p
 def shuffle_text :: own Result<[i64], Os.Error> -> ref [i64] -> string
 fn shuffle_text result source =
     match result with
-    | Result.Ok shuffled -> "length:" + to_string shuffled.length + " permutation:" + to_string (same_elements (ref shuffled) source)
+    | Result.Ok shuffled -> "length:" + str shuffled.length + " permutation:" + str (same_elements (ref shuffled) source)
     | Result.Error error -> Os.message (ref error)
 
 def choice_text :: own Result<i64, Os.Error> -> ref [i64] -> string
 fn choice_text result source =
     match result with
-    | Result.Ok value -> "member:" + to_string (Array.contains value source)
+    | Result.Ok value -> "member:" + str (Array.contains value source)
     | Result.Error error -> Os.message (ref error)
 
 def picked_text :: own Result<[i64], Os.Error> -> ref [i64] -> string
 fn picked_text result source =
     match result with
-    | Result.Ok picked -> "length:" + to_string picked.length + " members:" + to_string (members (ref picked) source)
+    | Result.Ok picked -> "length:" + str picked.length + " members:" + str (members (ref picked) source)
     | Result.Error error -> Os.message (ref error)
 
 def sample_text :: own Result<[i64], Os.Error> -> ref [i64] -> string
@@ -1099,7 +1099,7 @@ fn sample_text result source =
     match result with
     | Result.Ok picked ->
         let kept = Array.distinct picked
-        "length:" + to_string picked.length + " members:" + to_string (members (ref picked) source) + " distinct:" + to_string (kept.length == picked.length)
+        "length:" + str picked.length + " members:" + str (members (ref picked) source) + " distinct:" + str (kept.length == picked.length)
     | Result.Error error -> Os.message (ref error)
 
 def words_text :: own Result<[string], Os.Error> -> string
@@ -1107,7 +1107,7 @@ fn words_text result =
     match result with
     | Result.Ok words ->
         let letters = Array.foldr (\\total word -> total + word.length) 0 words
-        "length:" + to_string words.length + " letters:" + to_string letters
+        "length:" + str words.length + " letters:" + str letters
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
@@ -1148,19 +1148,19 @@ fn members picked source = List.forall (\\item -> List.contains item source) pic
 def shuffle_text :: own Result<[|i64|], Os.Error> -> ref [|i64|] -> string
 fn shuffle_text result source =
     match result with
-    | Result.Ok shuffled -> "length:" + to_string shuffled.length + " permutation:" + to_string (same_elements (ref shuffled) source)
+    | Result.Ok shuffled -> "length:" + str shuffled.length + " permutation:" + str (same_elements (ref shuffled) source)
     | Result.Error error -> Os.message (ref error)
 
 def choice_text :: own Result<i64, Os.Error> -> ref [|i64|] -> string
 fn choice_text result source =
     match result with
-    | Result.Ok value -> "member:" + to_string (List.contains value source)
+    | Result.Ok value -> "member:" + str (List.contains value source)
     | Result.Error error -> Os.message (ref error)
 
 def picked_text :: own Result<[|i64|], Os.Error> -> ref [|i64|] -> string
 fn picked_text result source =
     match result with
-    | Result.Ok picked -> "length:" + to_string picked.length + " members:" + to_string (members (ref picked) source)
+    | Result.Ok picked -> "length:" + str picked.length + " members:" + str (members (ref picked) source)
     | Result.Error error -> Os.message (ref error)
 
 def sample_text :: own Result<[|i64|], Os.Error> -> ref [|i64|] -> string
@@ -1168,7 +1168,7 @@ fn sample_text result source =
     match result with
     | Result.Ok picked ->
         let kept = List.distinct picked
-        "length:" + to_string picked.length + " members:" + to_string (members (ref picked) source) + " distinct:" + to_string (kept.length == picked.length)
+        "length:" + str picked.length + " members:" + str (members (ref picked) source) + " distinct:" + str (kept.length == picked.length)
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
@@ -1232,7 +1232,7 @@ fn words _unit =
     while index < 6 do
         match Random.pcg_next_u32 state with
         | (value, next) ->
-            out = out + to_string value + " "
+            out = out + str value + " "
             state = next
         index = index + 1
     out
@@ -1245,7 +1245,7 @@ fn longs _unit =
     while index < 3 do
         match Random.pcg_next_u64 state with
         | (value, next) ->
-            out = out + to_string value + " "
+            out = out + str value + " "
             state = next
         index = index + 1
     out
@@ -1253,7 +1253,7 @@ fn longs _unit =
 def zero :: unit -> string
 fn zero _unit =
     match Random.pcg_next_u32 (Random.pcg 0i64u 0i64u) with
-    | (value, _) -> to_string value
+    | (value, _) -> str value
 
 def main :: unit -> i32 = \\() ->
     do! say (words ())
@@ -1390,7 +1390,7 @@ fn digest text =
     "ext a.tar.gz -> Some gz", "ext .bashrc -> None", "ext a. -> Some ", "ext a/b.d/c -> None",
     "permission denied (os error 13)", "other",
   ].join("\n") + "\n";
-  const paths = program("paths", `${pathText}\ndef main :: unit -> i32 = \\() ->\n    do! IO.write (report ())\n    0\n`);
+  const paths = program("paths", `${pathText}\ndef main :: unit -> i32 = \\() ->\n    do! IO.print (report ())\n    0\n`);
   const exported = join(root, "project-paths-wasm");
   mkdirSync(exported, { recursive: true });
   writeFileSync(join(exported, "Main.tz"), `${pathText}\nexport def path_digest :: i64 -> i64\nfn path_digest n = digest (report ()) + n\n`);
@@ -1441,7 +1441,7 @@ def rec drain :: own File.Handle -> i64 -> IO<string>
 fn rec drain handle total = IO {
     let! chunk = File.read handle 4
     return! match chunk with
-        | Result.Ok bytes -> if bytes.length == 0 then IO.pure ("total:" + to_string total) else drain handle (total + bytes.length)
+        | Result.Ok bytes -> if bytes.length == 0 then IO.pure ("total:" + str total) else drain handle (total + bytes.length)
         | Result.Error error -> IO.pure (Os.message (ref error))
 }
 
@@ -1586,7 +1586,7 @@ fn scoped_text result =
 def scoped_bytes :: own Result<Result<[ubyte], Os.Error>, Os.Error> -> string
 fn scoped_bytes result =
     match result with
-    | Result.Ok (Result.Ok bytes) -> "bytes:" + to_string bytes.length
+    | Result.Ok (Result.Ok bytes) -> "bytes:" + str bytes.length
     | Result.Ok (Result.Error error) -> "inner:" + Os.message (ref error)
     | Result.Error error -> "outer:" + Os.message (ref error)
 
@@ -1594,13 +1594,13 @@ def main :: unit -> i32 = \\() ->
     let! before = count ()
     let! failures = churn 1500 0
     let! after = count ()
-    do! say ("churn:" + to_string failures + " same:" + to_string (before == after))
+    do! say ("churn:" + str failures + " same:" + str (before == after))
     let! a = File.open "data.txt" File.Read
     let! b = File.open "data.txt" File.Read
     let! c = File.open "data.txt" File.Read
     let! during = hold a b c
     let! settled = count ()
-    do! say ("hold:" + to_string (during - before) + " same:" + to_string (before == settled))
+    do! say ("hold:" + str (during - before) + " same:" + str (before == settled))
     let! scoped = File.with_open "scoped.txt" File.Write (\\handle -> File.write handle [97ubyte])
     do! say (scoped_text scoped)
     let! inner = File.with_open "scoped.txt" File.Write (\\handle -> File.read handle 1)
@@ -1610,7 +1610,7 @@ def main :: unit -> i32 = \\() ->
     let! reread = File.with_open "scoped.txt" File.Read (\\handle -> File.read handle 8)
     do! say (scoped_bytes reread)
     let! last = count ()
-    do! say ("scoped same:" + to_string (before == last))
+    do! say ("scoped same:" + str (before == last))
     0
 `);
   const fdDirectory = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
@@ -1640,7 +1640,7 @@ fn kind_text kind =
 def meta_text :: own Result<File.Metadata, Os.Error> -> string
 fn meta_text result =
     match result with
-    | Result.Ok meta -> kind_text meta.kind + " " + to_string meta.size + " " + to_string meta.modified_ns
+    | Result.Ok meta -> kind_text meta.kind + " " + str meta.size + " " + str meta.modified_ns
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
@@ -1765,19 +1765,19 @@ fn text_of bytes =
 def output_text :: own Result<Process.Output, Os.Error> -> string
 fn output_text result =
     match result with
-    | Result.Ok output -> "code=" + to_string output.code + " signal=" + to_string output.signal + " out=[" + text_of (ref output.stdout) + "] err=[" + text_of (ref output.stderr) + "]"
+    | Result.Ok output -> "code=" + str output.code + " signal=" + str output.signal + " out=[" + text_of (ref output.stdout) + "] err=[" + text_of (ref output.stderr) + "]"
     | Result.Error error -> Os.message (ref error)
 
 def sizes_text :: own Result<Process.Output, Os.Error> -> string
 fn sizes_text result =
     match result with
-    | Result.Ok output -> "code=" + to_string output.code + " out=" + to_string output.stdout.length + " err=" + to_string output.stderr.length
+    | Result.Ok output -> "code=" + str output.code + " out=" + str output.stdout.length + " err=" + str output.stderr.length
     | Result.Error error -> Os.message (ref error)
 
 def same_text :: own Result<Process.Output, Os.Error> -> own [ubyte] -> string
 fn same_text result input =
     match result with
-    | Result.Ok output -> "code=" + to_string output.code + " same=" + to_string (Array.equal (ref input) (ref output.stdout)) + " length=" + to_string output.stdout.length
+    | Result.Ok output -> "code=" + str output.code + " same=" + str (Array.equal (ref input) (ref output.stdout)) + " length=" + str output.stdout.length
     | Result.Error error -> Os.message (ref error)
 
 def big_input :: unit -> [ubyte]
@@ -1837,7 +1837,7 @@ def main :: unit -> i32 = \\() ->
     let! before = count ()
     let! failures = spawn_many 300 0
     let! after = count ()
-    do! say ("spawned failures:" + to_string failures + " same:" + to_string (before == after))
+    do! say ("spawned failures:" + str failures + " same:" + str (before == after))
     0
 `);
   for (const optimization of optimizations) {
@@ -1964,7 +1964,7 @@ def main :: unit -> i32 = \\() ->
   program("timing-short-wasi", `
 def clocks_text :: own Result<i64, Os.Error> -> own Result<i64, Os.Error> -> string = \\before after ->
     match (before, after) with
-    | (Result.Ok first, Result.Ok second) -> "elapsed:" + to_string (second - first)
+    | (Result.Ok first, Result.Ok second) -> "elapsed:" + str (second - first)
     | _ -> "failed"
 
 def main :: unit -> i32 = \\() ->
@@ -2141,10 +2141,10 @@ def main :: unit -> i32 = \\() ->
     let mut guard = [99ubyte, 99ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 88ubyte, 88ubyte]
     let sub_n = Result.get (File.read_into sh_r (ref mut guard[2 ..< 6]))
     let! _scr = File.close sh_r
-    do! say ("w:" + to_string w_ok + ":" + to_string w_used.allocs + ":" + to_string w_used.bytes)
-    do! say ("r:" + to_string r_ok + ":" + to_string total + ":" + to_string r_used.allocs + ":" + to_string r_used.bytes)
+    do! say ("w:" + str w_ok + ":" + str w_used.allocs + ":" + str w_used.bytes)
+    do! say ("r:" + str r_ok + ":" + str total + ":" + str r_used.allocs + ":" + str r_used.bytes)
     do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write + "|" + r_closed + "|" + w_closed)
-    do! say ("sub:" + to_string sub_n + ":" + digits (ref guard))
+    do! say ("sub:" + str sub_n + ":" + digits (ref guard))
     0
 ` + prelude);
   const bufIoProg = optimization => {
@@ -2199,7 +2199,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! res = Process.run child [] payload
     match res with
     | Result.Ok out ->
-        do! say ("code:" + to_string out.code + ":" + digits (ref out.stdout) + "|" + digits (ref out.stderr))
+        do! say ("code:" + str out.code + ":" + digits (ref out.stdout) + "|" + digits (ref out.stderr))
         0
     | Result.Error e ->
         do! say ("err:" + Os.message (ref e))
@@ -2214,7 +2214,7 @@ def main :: unit -> i32 = \\() ->
     let bad_w = unit_text (File.write_slice (File.stdin ()) (ref [1ubyte]))
     let bad_r1 = match File.read_into (File.stdout ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
     let bad_r2 = match File.read_into (File.stderr ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
-    let after_r = match File.read_into (File.stdin ()) (ref mut buf) with | Result.Ok n -> "read:" + to_string n + ":" + digits (ref buf[0 ..< n]) | Result.Error e -> Os.message (ref e)
+    let after_r = match File.read_into (File.stdin ()) (ref mut buf) with | Result.Ok n -> "read:" + str n + ":" + digits (ref buf[0 ..< n]) | Result.Error e -> Os.message (ref e)
     let after_w = unit_text (File.write_slice (File.stdout ()) (ref [65ubyte, 66ubyte, 10ubyte]))
     let after_e = unit_text (File.write_slice (File.stderr ()) (ref [69ubyte, 10ubyte]))
     do! say (unit_text c0 + "|" + unit_text c1 + "|" + unit_text c2)
@@ -2322,7 +2322,7 @@ def main :: unit -> i32 = \\() ->
     let r_delta = Alloc.since r_snap
     let rh = BufIo.into_rinner br
     let! _ = File.close rh
-    do! IO.writeln $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    do! IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
 `);
     const e24NativeExe = join(e24FileDir, `e24-native${optimization}`);
@@ -2501,10 +2501,10 @@ process.exitCode = result.status ?? 1;
   // Standard input and output use the same host, with the contract of the native runtime.
   const wasiIo = program("wasi-io", `
 def main :: unit -> i32 = \\() ->
-    let! _prompt = IO.write "Name: "
-    let! line = IO.readln ()
-    do! IO.writeln (Maybe.or "<eof>" line)
-    do! IO.write_errln "note"
+    let! _prompt = IO.print "Name: "
+    let! line = IO.gets ()
+    do! IO.puts (Maybe.or "<eof>" line)
+    do! IO.eputs "note"
     0
 `);
   for (const optimization of optimizations) {
@@ -2569,7 +2569,7 @@ fn sum_text result =
         while index < data.length do
             sum = (sum * 31 + (data[index] as i64)) % 1000000007
             index = index + 1
-        "ok:" + to_string data.length + ":" + to_string sum
+        "ok:" + str data.length + ":" + str sum
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
@@ -2599,19 +2599,19 @@ def main :: unit -> i32 = \\() ->
 def size_text :: own Result<File.Metadata, Os.Error> -> string
 fn size_text result =
     match result with
-    | Result.Ok meta -> "size:" + to_string meta.size
+    | Result.Ok meta -> "size:" + str meta.size
     | Result.Error error -> Os.message (ref error)
 
 def count_text :: own Result<[string], Os.Error> -> string
 fn count_text result =
     match result with
-    | Result.Ok names -> "walked:" + to_string names.length
+    | Result.Ok names -> "walked:" + str names.length
     | Result.Error error -> Os.message (ref error)
 
 def output_length_text :: own Result<Process.Output, Os.Error> -> string
 fn output_length_text result =
     match result with
-    | Result.Ok output -> "ran:" + to_string output.stdout.length
+    | Result.Ok output -> "ran:" + str output.stdout.length
     | Result.Error error -> Os.message (ref error)
 
 def handle_text :: own Result<File.Handle, Os.Error> -> IO<string>

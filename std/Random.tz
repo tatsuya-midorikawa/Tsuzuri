@@ -23,7 +23,7 @@ private def word :: own Result<[ubyte], Os.Error> -> Result<i64u, Os.Error> = \b
 ///
 /// ```tsuzuri
 /// let! sample = Random.bytes 16
-/// do! IO.writeln (match sample with
+/// do! IO.puts (match sample with
 ///     | Result.Ok bytes -> $"{bytes.length} bytes"
 ///     | Result.Error error -> Os.message error)
 /// ```
@@ -33,7 +33,7 @@ def bytes :: own i64 -> IO<Result<[ubyte], Os.Error>> = \count -> IO.map (\() ->
 ///
 /// ```tsuzuri
 /// let! word = Random.next_u64 ()
-/// do! IO.writeln (Result.or 0i64u word)
+/// do! IO.puts (Result.or 0i64u word)
 /// ```
 def next_u64 :: own unit -> IO<Result<i64u, Os.Error>> = \_unit -> IO.map (\() -> word (gather 8)) (IO.pure ())
 
@@ -225,7 +225,7 @@ private def pcg64_of_entropy :: own Result<[ubyte], Os.Error> -> Result<Pcg64, O
 ///
 /// ```tsuzuri
 /// let! seeded = Random.pcg64_from_os ()
-/// do! IO.writeln (match seeded with
+/// do! IO.puts (match seeded with
 ///     | Result.Ok generator ->
 ///         let (value, _) = Random.pcg64_next_f64 generator
 ///         $"{value < 1.0}"

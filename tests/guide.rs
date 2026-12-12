@@ -471,7 +471,7 @@ fn the_checker_rejects_edition_blocks() {
     );
 }
 
-const MAIN_TZ: &str = "namespace Acme::Try\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n";
+const MAIN_TZ: &str = "namespace Acme::Try\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n";
 
 #[test]
 fn new_writes_the_agent_files() {

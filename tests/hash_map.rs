@@ -293,12 +293,12 @@ test "with_seed HashSet and Json encoding order stay intact across B1->B2" =
     let mut seeded: HashMap<string, i64> = HashMap.with_seed 20261207i64u
     let mut set: HashSet<i64> = HashSet.with_seed 99i64u
     for i in 0 ..< 80 do
-        seeded = HashMap.insert ("k" + to_string i) i seeded
+        seeded = HashMap.insert ("k" + str i) i seeded
         set = HashSet.insert i set
     eq (HashMap.len (ref seeded)) 80
     eq (HashSet.len (ref set)) 80
     for i in 0 ..< 80 do
-        let key = "k" + to_string i
+        let key = "k" + str i
         eq (Maybe.get (HashMap.get_ref (ref key) (ref seeded))) i
         eq (HashSet.contains i (ref set)) true
     // Remove half from HashSet and verify remaining.

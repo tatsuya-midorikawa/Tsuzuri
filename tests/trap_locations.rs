@@ -48,7 +48,8 @@ fn emitted_guards_record_source_sites_without_success_path_reports() {
             assert!(first.ir.contains("@tsuzuri_trap_site"));
         }
 
-        let text = "def observe :: string -> i64\nfn observe value = (to_string (\n  value + \"xyz\"\n)).length";
+        let text =
+            "def observe :: string -> i64\nfn observe value = (str (\n  value + \"xyz\"\n)).length";
         let module = tsuzuri::analyze(text).unwrap();
         fn concatenation(expression: &tsuzuri::check::TypedExpr) -> Option<Span> {
             if matches!(
@@ -455,7 +456,7 @@ fn trap_aware_ir_executes_on_native_and_wasm_at_both_levels() {
         export def verify :: bool -> unit\nfn verify flag = assert flag\n\
         export def indirect :: bool -> unit\nfn indirect flag = { let check = assert; check flag }\n\
         export def allocate :: i64 -> i64\nfn allocate length = { let values = new [i64](length, index -> index); values.length }\n\
-        export def soft :: i64 -> i64\nfn soft number = { let text = to_string (number as d128); let parsed: Maybe<d128> = Parse.parse (ref text); Maybe.get parsed as i64 }\n\
+        export def soft :: i64 -> i64\nfn soft number = { let text = str (number as d128); let parsed: Maybe<d128> = Parse.parse (ref text); Maybe.get parsed as i64 }\n\
         export def closure :: i64 -> i64\nfn closure number = { let values = new [number, number + 1]; let read = index -> values[index]; let copied = read; copied 0 + read 1 }";
     let module = tsuzuri::analyze(source).unwrap();
     let sources = [TrapSource {

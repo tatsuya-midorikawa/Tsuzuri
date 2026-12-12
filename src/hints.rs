@@ -508,14 +508,14 @@ pub static TABLE: &[Hint] = &[
     },
     Hint {
         id: "display-to-string",
-        title: "to_string and Display.display",
+        title: "str and Display.display",
         kind: "class_has_no_method",
         message_has: &["no method 'to_string'"],
         patterns: &[&["Display", ".", "@to_string"]],
-        help: "use 'to_string value' to consume a value or 'Display.display value' to borrow it",
+        help: "use 'str value' to consume a value or 'Display.display value' to borrow it",
         bad: r#"let s = Display.to_string 5
 "#,
-        good: r#"let s = to_string 5
+        good: r#"let s = str 5
 "#,
         fix: None,
     },
@@ -638,14 +638,14 @@ fn f _unit = 1
     },
     Hint {
         id: "print-macro",
-        title: "Printing is IO.writeln",
+        title: "Printing is IO.puts",
         kind: "unknown_value",
         message_has: &[],
         patterns: &[&["@println", "!"]],
-        help: "write a line with 'IO.writeln' in an IO block, or use 'Debug.print' while debugging",
+        help: "write a line with 'IO.puts' in an IO block, or use 'Debug.print' while debugging",
         bad: r#"def f :: unit -> unit = \_ -> println!("x")
 "#,
-        good: r#"IO.writeln "x"
+        good: r#"IO.puts "x"
 "#,
         fix: None,
     },

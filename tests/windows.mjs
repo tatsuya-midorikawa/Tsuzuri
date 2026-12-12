@@ -344,7 +344,7 @@ function runGuiStage(compiler, clang, directory) {
   const manifestGuiDir = join(directory, "manifest-gui");
   mkdirSync(manifestGuiDir, { recursive: true });
   writeFileSync(join(manifestGuiDir, "Tsuzuri.toml"), '[package]\nname = "gui-app"\nversion = "0.1.0"\n\n[windows]\nsubsystem = "windows"\n');
-  writeFileSync(join(manifestGuiDir, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! res = IO.try_writeln "hi"\n    match res with\n    | Result.Ok () -> 0\n    | Result.Error IO.Unavailable -> 13\n    | Result.Error _ -> 11\n\ntest "runner stays console" = assert (1 + 1 == 2)\n');
+  writeFileSync(join(manifestGuiDir, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! res = IO.try_puts "hi"\n    match res with\n    | Result.Ok () -> 0\n    | Result.Error IO.Unavailable -> 13\n    | Result.Error _ -> 11\n\ntest "runner stays console" = assert (1 + 1 == 2)\n');
   const subsysCacheDir = join(directory, "subsys-cache");
   mkdirSync(subsysCacheDir, { recursive: true });
   const cacheEnv = { TSUZURI_CACHE_DIR: subsysCacheDir };
@@ -1376,7 +1376,7 @@ function runUcrtArgumentsDifferential(compiler, clang, directory) {
   mkdirSync(tzDir, { recursive: true });
   writeFileSync(
     join(tzDir, "Main.tz"),
-    'def main :: Array<string> -> i32 = \\args ->\n    let separator = "]["\n    do! IO.writeln ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n',
+    'def main :: Array<string> -> i32 = \\args ->\n    let separator = "]["\n    do! IO.puts ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n',
   );
   const tzExes = ["-O0", "-O3"].map((optimization) => {
     const out = join(directory, `w33-arguments${optimization}.exe`);
@@ -1777,15 +1777,15 @@ if (isMain) {
   mkdirSync(wideRun);
   writeFileSync(join(wideRun, "Main.tz"), [
     "def main :: unit -> i32 = \\() ->",
-    "    let! first_line = IO.readln ()",
-    "    let! second_line = IO.readln ()",
+    "    let! first_line = IO.gets ()",
+    "    let! second_line = IO.gets ()",
     "    let first = Maybe.get first_line",
     "    let second = Maybe.get second_line",
     "    let a: i128 = Maybe.get (Parse.parse (ref first))",
     "    let b: i128 = Maybe.get (Parse.parse (ref second))",
     "    let ua: i128u = a as i128u",
     "    let ub: i128u = b as i128u",
-    "    do! IO.writeln $\"{a / b} {a % b} {ua / ub} {ua % ub}\"",
+    "    do! IO.puts $\"{a / b} {a % b} {ua / ub} {ua % ub}\"",
     "    0",
     "",
   ].join("\n"));

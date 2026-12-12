@@ -196,7 +196,7 @@ int main(int argc, char **argv) {
       for (const [operation, name] of selection) {
         const call = operation === "leading_zeros" ? `${name} l${index}` : `${name} l${index} r${index}`;
         const text = String(reference(operation, left, right, 0n, bits, signed));
-        statements.push(`    do! IO.writeln (${call})`, `    do! IO.writeln ($"{(${call}):>4}")`);
+        statements.push(`    do! IO.puts (${call})`, `    do! IO.puts ($"{(${call}):>4}")`);
         expected.push(text, text.padStart(4));
       }
     }
@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
       shownLines += expected.length;
     }
   }
-  console.log(`integer intrinsics beside number formatting: ${shownLines} printed lines (IO.writeln and ">4" interpolation), native -O0/-O3`);
+  console.log(`integer intrinsics beside number formatting: ${shownLines} printed lines (IO.puts and ">4" interpolation), native -O0/-O3`);
 
   let stringified = 0;
   for (const signed of [true, false]) {
@@ -223,7 +223,7 @@ int main(int argc, char **argv) {
     }
     const project = join(temporary, `stringified-${type}`);
     mkdirSync(project);
-    writeFileSync(join(project, "Main.tz"), selection.map(([operation, name]) => `export def digits_${operation} :: ${type} -> i64 = \\x ->\n    (to_string (${operation === "leading_zeros" ? `${name} x` : `${name} x 3`})).length\n`).join("\n"));
+    writeFileSync(join(project, "Main.tz"), selection.map(([operation, name]) => `export def digits_${operation} :: ${type} -> i64 = \\x ->\n    (str (${operation === "leading_zeros" ? `${name} x` : `${name} x 3`})).length\n`).join("\n"));
     for (const optimization of [0, 3]) {
       const wasm = join(temporary, `stringified-${type}-${optimization}.wasm`);
       cli(["build", project, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
@@ -237,7 +237,7 @@ int main(int argc, char **argv) {
       }
     }
   }
-  console.log(`integer intrinsics beside to_string: ${stringified} WASM cases (i32, i32u), no imports`);
+  console.log(`integer intrinsics beside str: ${stringified} WASM cases (i32, i32u), no imports`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

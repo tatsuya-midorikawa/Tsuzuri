@@ -1,9 +1,9 @@
 def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 def body :: i64 -> i64 -> i64 = \a b ->
-    do! IO.writeln "body"
+    do! IO.puts "body"
     a + b
 body (say 1) (say 2)
 

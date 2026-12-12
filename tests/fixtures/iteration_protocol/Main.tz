@@ -41,7 +41,7 @@ fn seq_map_filter count =
 export def seq_owned :: own i64 -> i64
 fn seq_owned count =
     let counter = Counter { start: 0, finish: count }
-    let text = Seq.map (\value -> to_string value) (Counter.iter (ref counter))
+    let text = Seq.map (\value -> str value) (Counter.iter (ref counter))
     let filtered = Seq.filter (\value -> value.length % 2 == 0) text
     let mut total = 0
     for value in filtered do total = total + value.length

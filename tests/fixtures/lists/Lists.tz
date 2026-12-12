@@ -49,7 +49,7 @@ fn list_owned n = {
     let moved = strings;
     let nested = new [|[|string|]|](n, \i -> new [|string|](i + 1, \j -> "xy"));
     if n == 0 { moved.length + nested.length }
-    else { (clone_string (ref moved[n - 1])).length + nested[n - 1].length + nested[n - 1][0].length }
+    else { (strdup (ref moved[n - 1])).length + nested[n - 1].length + nested[n - 1][0].length }
 }
 
 export def list_capture :: own i64 -> i64

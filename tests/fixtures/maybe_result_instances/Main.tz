@@ -57,7 +57,7 @@ fn slot_order left right = flags (slot_of left) (slot_of right)
 // The key is maybe_of key, the value Ok "x" for a text below 100 and Error (text - 100) otherwise.
 export def entry_order :: own i64 -> own i64 -> own i64 -> own i64 -> i64
 fn entry_order left_key left_text right_key right_text =
-    let entry = \key text -> Entry { key: maybe_of key, value: if text < 100 then Result.Ok ("x" + to_string text) else Result.Error (text - 100) }
+    let entry = \key text -> Entry { key: maybe_of key, value: if text < 100 then Result.Ok ("x" + str text) else Result.Error (text - 100) }
     flags (entry left_key left_text) (entry right_key right_text)
 
 export def hash_maybe :: own i64 -> i64
@@ -93,7 +93,7 @@ fn display_value which =
         | 7 -> { let value = Maybe.Some [1, 2]; Display.display (ref value) }
         | 8 -> { let value = Maybe.Some (-1.5); Display.display (ref value) }
         | 9 -> { let value: Result<Maybe<i64>, string> = Result.Ok (Maybe.Some 3); $"<{value}>" }
-        | 10 -> { let value: Result<i64, i64> = Result.Error 2; to_string value }
+        | 10 -> { let value: Result<i64, i64> = Result.Error 2; str value }
         | 11 -> { let value = Entry { key: Maybe.Some 1, value: Result.Ok "x" }; Display.display (ref value) }
         | _ -> { let value = Slot.Filled (Maybe.Some 2.5); Display.display (ref value) }
     Hash.hash (ref text) as i64

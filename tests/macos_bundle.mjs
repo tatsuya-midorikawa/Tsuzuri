@@ -59,10 +59,10 @@ function rejected(args, code, kind, options = {}) {
 const PROBE = `def main :: unit -> i32 = \\() ->
     let! directory = Env.cwd ()
     let! executable = Env.exe ()
-    do! IO.writeln (match directory with
+    do! IO.puts (match directory with
         | Result.Ok text -> "cwd=" + text
         | Result.Error error -> Os.message (ref error))
-    do! IO.writeln (match executable with
+    do! IO.puts (match executable with
         | Result.Ok text -> "exe=" + text
         | Result.Error error -> Os.message (ref error))
     0
@@ -652,7 +652,7 @@ ${keys.map(key => `\t<key>${key}</key>\n\t<true/>`).join("\n")}
       const dylib = join(vendor, "libm16.dylib");
       must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", "@rpath/libm16.dylib", join(library, "lib.c"), "-o", dylib]);
       must("codesign", ["--remove-signature", dylib]);
-      const main = '@trusted\nextern "m16_value" def m16_value :: unit -> i32\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln $"value={m16_value ()}"\n    0\n';
+      const main = '@trusted\nextern "m16_value" def m16_value :: unit -> i32\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts $"value={m16_value ()}"\n    0\n';
       const manifest = keys => '[macos]\nbundle_id = "dev.example.embedded"\nhardened_runtime = true\nentitlements = "app.entitlements"\nembed = ["../g2-vendor/libm16.dylib"]\n' + keys;
       const source = project(manifest(""), main);
       writeFileSync(join(source, "app.entitlements"), entitlements(NETWORK));

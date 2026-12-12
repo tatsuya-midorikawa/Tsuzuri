@@ -96,6 +96,6 @@ fn run _ =
 def main :: unit -> i32
 fn main _ =
     tzroutine {
-        do! IO.writeln (run ())
+        do! IO.puts (run ())
     }
     0

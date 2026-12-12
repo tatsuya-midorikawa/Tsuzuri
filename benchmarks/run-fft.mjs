@@ -93,7 +93,7 @@ const one = ([module, label]) => `        let forward${module}: Result<${module}
                 let _a = ${module}.execute_in_place forward (ref mut work) (ref mut data)
                 let _b = ${module}.execute_in_place inverse (ref mut work) (ref mut data)
             let! stop = now ()
-            do! IO.writeln ($"${label} n={n} {(stop - start) / (2 * rounds)} ns/transform")
+            do! IO.puts ($"${label} n={n} {(stop - start) / (2 * rounds)} ns/transform")
         | _ -> ()
 `;
 const kernels = `def wave :: own i64 -> [Complex<f64>]

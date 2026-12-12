@@ -1,5 +1,5 @@
 def say :: i64 -> i64 = \n ->
-    do! IO.writeln (to_string n)
+    do! IO.puts (str n)
     n
 
 let r = false && (say 1 == 1)

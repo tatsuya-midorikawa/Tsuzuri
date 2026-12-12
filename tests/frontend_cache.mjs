@@ -271,7 +271,7 @@ def unreached :: i64 -> i64 = \\x ->
   const writePb28Main = (seed) => writeFileSync(join(pb28App, "Main.tz"), `using Sdk
 
 def main :: unit -> i32 = \\() ->
-    do! IO.writeln (to_string (Core.compute ${seed}))
+    do! IO.puts (str (Core.compute ${seed}))
     0
 
 export def calc :: i64 -> i64 = \\n -> Core.compute (n + ${seed})

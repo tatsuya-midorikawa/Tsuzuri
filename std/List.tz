@@ -1648,8 +1648,8 @@ private def listed :: Copy<'a> => own IO<Result<['a], Os.Error>> -> IO<Result<[|
 /// def main :: unit -> i32 = \() ->
 ///     let! shuffled = List.random_shuffle [|1, 2, 3|]
 ///     match shuffled with
-///     | Ok values -> do! IO.writeln $"{values}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok values -> do! IO.puts $"{values}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_shuffle :: Copy<'a> => own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \values -> listed (Array.random_shuffle (List.to_array values))
@@ -1663,8 +1663,8 @@ def random_shuffle :: Copy<'a> => own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \
 /// def main :: unit -> i32 = \() ->
 ///     let! chosen = List.random_choice [|10, 20, 30|]
 ///     match chosen with
-///     | Ok value -> do! IO.writeln $"{value}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok value -> do! IO.puts $"{value}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_choice :: Copy<'a> => own [|'a|] -> IO<Result<'a, Os.Error>> = \values -> Array.random_choice (List.to_array values)
@@ -1677,8 +1677,8 @@ def random_choice :: Copy<'a> => own [|'a|] -> IO<Result<'a, Os.Error>> = \value
 /// def main :: unit -> i32 = \() ->
 ///     let! chosen = List.random_choices 2 [|10, 20, 30|]
 ///     match chosen with
-///     | Ok values -> do! IO.writeln $"{values}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok values -> do! IO.puts $"{values}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_choices :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_choices count (List.to_array values))
@@ -1691,8 +1691,8 @@ def random_choices :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.
 /// def main :: unit -> i32 = \() ->
 ///     let! sampled = List.random_sample 2 [|10, 20, 30|]
 ///     match sampled with
-///     | Ok values -> do! IO.writeln $"{values}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok values -> do! IO.puts $"{values}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_sample :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_sample count (List.to_array values))

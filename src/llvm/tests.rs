@@ -521,13 +521,13 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         let ir = library_utf16(
             "let bytes = u8\"42\"\n\
              let text = Display.display ref bytes\n\
-             let consumed = to_string bytes\n\
-             let number = to_string 42\n\
+             let consumed = str bytes\n\
+             let number = str 42\n\
              let parsed: Maybe<f64> = Parse.parse ref number\n\
-             let truth = to_string true\n\
+             let truth = str true\n\
              let parsed_bool: Maybe<bool> = Parse.parse ref truth\n0",
         );
-        for (name, consumed) in [("display", false), ("to_string", true)] {
+        for (name, consumed) in [("display", false), ("str", true)] {
             let start = format!("define internal %tz.string @tz.builtin.{name}.utf8string(");
             let body = ir
                 .split(&start)
@@ -768,7 +768,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         // integer is not (it has a runtime of its own, without declarations).
         let ir = library(
             "def run :: i32 -> i32 -> f64 -> string\n\
-             fn run left right x = {\n    let low = Int.min left right;\n    to_string (x + (low as f64))\n}",
+             fn run left right x = {\n    let low = Int.min left right;\n    str (x + (low as f64))\n}",
         );
         // The runtime of the number formatting is linked, and it declares `llvm.smin.i32` too.
         assert!(ir.contains("define weak hidden i32 @tz_soft_format("));
@@ -785,7 +785,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
     fn integers_are_shown_without_the_numeric_runtime() {
         let ir = library(
             "def run :: i32 -> i8u -> i128 -> string\n\
-             fn run left right wide = to_string left + to_string right + to_string wide",
+             fn run left right wide = str left + str right + str wide",
         );
         assert!(ir.contains("define internal i32 @tz.integer.format("));
         assert!(ir.contains("define internal i32 @tz.integer.format128("));
@@ -797,7 +797,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(!ir.contains("tz_bid"), "{ir}");
         // A float or a decimal, parsed or shown, still links it.
         for source in [
-            "def run :: f64 -> string\nfn run x = to_string x",
+            "def run :: f64 -> string\nfn run x = str x",
             "def run :: string -> Maybe<f64>\nfn run text = Parse.parse ref text",
             "def run :: string -> Maybe<d64>\nfn run text = Parse.parse ref text",
         ] {
@@ -1843,7 +1843,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
     }
 
     /// A program with lambdas and strings, for the tests of PB22.
-    const PB22_SOURCE: &str = "def run :: i64u -> i64u = \\seed ->\n    let offset = seed % 7\n    let add = \\value -> value + offset\n    add (add seed)\n\ndef main :: unit -> i32 = \\() ->\n    let text = \"n\" + to_string (run 5i64u)\n    do! IO.writeln text\n    0\n";
+    const PB22_SOURCE: &str = "def run :: i64u -> i64u = \\seed ->\n    let offset = seed % 7\n    let add = \\value -> value + offset\n    add (add seed)\n\ndef main :: unit -> i32 = \\() ->\n    let text = \"n\" + str (run 5i64u)\n    do! IO.puts text\n    0\n";
 
     fn names(ir: &str) -> Option<crate::runtime_cache::RuntimeSymbols> {
         Some(crate::runtime_cache::RuntimeSymbols::collect(ir))
@@ -2141,7 +2141,7 @@ def dead_two :: string -> string = \\s ->
 ";
         let main_source = "\
 def main :: unit -> i32 = \\() ->
-    do! IO.writeln (to_string (Lib.compute 4))
+    do! IO.puts (str (Lib.compute 4))
     0
 
 export def entry_val :: i64 -> i64 = \\n -> Lib.compute n

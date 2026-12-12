@@ -335,7 +335,7 @@ fn prunes_unused_std_functions_types_and_helpers() {
 fn keeps_builtins_and_parallel_functions_working() {
     let module = analyze(
         "export def answer :: i64\nfn answer = {\n    assert (sqrt 4.0 == 2.0);\n    \
-         let s = \"text\";\n    let t = clone_string ref s;\n    \
+         let s = \"text\";\n    let t = strdup ref s;\n    \
          let parts = Parallel.init 2 (\\index -> 20 + index * 2);\n    \
          parts[0] + parts[1] + t.length - 4\n}",
     )
@@ -344,7 +344,7 @@ fn keeps_builtins_and_parallel_functions_working() {
     for symbol in [
         "@tz.builtin.sqrt",
         "@tz.builtin.assert",
-        "@tz.builtin.clone_string",
+        "@tz.builtin.strdup",
     ] {
         assert!(ir.contains(symbol), "{symbol}\n{ir}");
     }

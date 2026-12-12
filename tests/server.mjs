@@ -862,7 +862,7 @@ int wmain(void) {
     writeFileSync(join(dep, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../sdk" }\n`);
     const local = "\nrecord Local { value: i64 }\n";
     const shown = `${local}\ninstance Display<Local> {\n    fn display local = $"{local.value}"\n}\n`;
-    const source = (value, extra = "") => `def total :: i64 -> i64 = \\x ->\n    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: x, right: ${value} })\n    pair.left\n${extra}\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (total 1))\n    0\n`;
+    const source = (value, extra = "") => `def total :: i64 -> i64 = \\x ->\n    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: x, right: ${value} })\n    pair.left\n${extra}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (total 1))\n    0\n`;
     const states = [
       ["the first analysis", source(2)],
       ["a body, with the same length and with another", source(3)],
@@ -916,7 +916,7 @@ int wmain(void) {
     writeFileSync(join(sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
     writeFileSync(join(sdk, "Guard.tz"), "def checked :: i64 -> i64 = \\x ->\n    @requires x > 0\n    x + 10\n\ndef unused :: i64 -> i64 = \\x -> x * 2\n");
     writeFileSync(join(dep, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../sdk" }\n`);
-    const makeMain = (arg) => `def main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (Sdk::Guard.checked ${arg}))\n    0\n`;
+    const makeMain = (arg) => `def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Guard.checked ${arg}))\n    0\n`;
     writeFileSync(join(dep, "Main.tz"), makeMain(1));
     const server = startServer([dep]);
     await ready(server, dep);

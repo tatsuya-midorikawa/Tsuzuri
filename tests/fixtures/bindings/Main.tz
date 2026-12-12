@@ -66,7 +66,7 @@ export def copy_values :: ref [i64] -> [i64]
 fn copy_values values = Array.map_owned (\value -> value) values
 
 export def copy_text :: ref string -> string
-fn copy_text text = clone_string text
+fn copy_text text = strdup text
 
 export def copy_utf8 :: ref utf8string -> utf8string
 fn copy_utf8 text = Utf8String.clone text

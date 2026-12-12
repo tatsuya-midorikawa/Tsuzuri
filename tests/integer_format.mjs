@@ -1,5 +1,5 @@
 // PM08: differential test of the integer runtime in src/runtime/integer.ll: the decimal text of an integer
-// (to_string, Display, interpolation), the text of a format hole ({n:+}, {n:x}, {n:X}, {n:o}, {n:b}), and
+// (str, Display, interpolation), the text of a format hole ({n:+}, {n:x}, {n:X}, {n:o}, {n:b}), and
 // Parse.parse of an integer type.
 //   node tests/integer_format.mjs
 // The expected results come from tests/integer_format_reference.py (Python's own text and its own reading of

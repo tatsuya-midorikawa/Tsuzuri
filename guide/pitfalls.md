@@ -3,7 +3,7 @@
 Each line is a wrong form, the code that `tsuzuri check` reports, and the right form. All are checked against this compiler. `tsuzuri explain CODE` explains a code.
 
 ## Forms from other languages
-- `IO.writeln s` as a statement is E1003 (`expected unit, found IO<unit>`): `do! IO.writeln s`.
+- `IO.puts s` as a statement is E1003 (`expected unit, found IO<unit>`): `do! IO.puts s`.
 - `else if` on a new line is E0002: `elif`.
 - `n + 1.5` and `"a" + 1` are E1003: `n as f64 + 1.5`, `$"a{n}"`.
 - `Vec.empty ()` is E1006: `Vec.empty()`. `main` must return `i32` (E1003).

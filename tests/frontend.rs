@@ -471,7 +471,7 @@ def main :: unit -> i32 = \\() ->
     let x = 9i64
     let y = 4i64
     let chosen = borrow_i64 (pick_ref true (ref x) (ref y))
-    do! IO.writeln ($\"{s_len} {b1} {b2} {b3} {chosen}\")
+    do! IO.puts ($\"{s_len} {b1} {b2} {b3} {chosen}\")
     0
 ";
     fs::write(&main_tz, program).unwrap();

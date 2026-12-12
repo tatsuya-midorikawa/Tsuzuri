@@ -359,8 +359,8 @@ let window = Tensor.view (ref t)
 let! saved = TensorIO.save_npy "x.npy" (ref window)
 let! loaded = TensorIO.load_npy_raw "x.npy"
 match (saved, loaded) with
-| (Result.Ok _, Result.Ok raw) -> IO.writeln raw.data.length
-| _ -> IO.writeln "failed"
+| (Result.Ok _, Result.Ok raw) -> IO.puts raw.data.length
+| _ -> IO.puts "failed"
 `);
   const ir = join(root, "plain.ll");
   execute(compiler, ["build", plain, "--emit", "llvm", "-o", ir]);

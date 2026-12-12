@@ -172,7 +172,7 @@ fn shape i =
     r#"export def shape :: i64 -> i64
 fn shape i =
     let a = "abc" + "\u3042"
-    let b = to_string i
+    let b = str i
     let same = if a == b then 1 else 0
     let before = if a < b then 2 else 0
     let mut c = a + b
@@ -194,7 +194,7 @@ fn shape i =
 "#,
     r#"export def shape :: i64 -> i64
 fn shape i =
-    let text = to_string 3.5
+    let text = str 3.5
     let parsed: Maybe<f64> = Parse.parse (ref text)
     let number: Maybe<i128> = Parse.parse (ref "123")
     let wide: Maybe<i64> = Parse.parse (ref "9\u0663")
@@ -209,7 +209,7 @@ fn shape i =
 "#,
     r#"export def shape :: i64 -> i64
 fn shape i =
-    let shown = to_string ["a", "b\u00e9", "c\u3042"]
+    let shown = str ["a", "b\u00e9", "c\u3042"]
     let utf8 = Utf8String.of_str (ref shown)
     shown.length + Utf8String.len (ref utf8) + i
 "#,
@@ -217,7 +217,7 @@ fn shape i =
 
 export def shape :: i64 -> i64
 fn shape i =
-    let text = "caf\u00e9 " + to_string i
+    let text = "caf\u00e9 " + str i
     host_note (&text) + i
 "#,
 ];
@@ -474,8 +474,7 @@ fn the_niche_of_a_maybe_string_is_the_sign_of_the_word_and_a_latin1_word_is_posi
 
 #[test]
 fn the_host_boundary_stays_utf16() {
-    let source =
-        "export def echo :: ref string -> string\nfn echo text = clone_string text + \"!\"\n";
+    let source = "export def echo :: ref string -> string\nfn echo text = strdup text + \"!\"\n";
     let compact = emit(source, StringForm::Compact, false, false);
     assert!(
         compact.contains("call %tz.string @tz.string.to_utf16("),

@@ -842,7 +842,7 @@ test "Array.fold and Array.fold_owned direct and pipe calls make zero closure al
 def run_owned_folds :: ref string -> ref [i64] -> ref [i64] -> ref [i64] -> bool = \base empty one many ->
     let r_empty = Array.fold_owned (\acc _x -> acc + "z") (base + "init") empty
     let r_one = Array.fold_owned (\acc x -> if x == 1 then base + "replaced_long_payload" else acc) (base + "first") one
-    let r_many = many |> Array.fold_owned (\acc x -> acc + "_" + to_string x) (base + "seq")
+    let r_many = many |> Array.fold_owned (\acc x -> acc + "_" + str x) (base + "seq")
     r_empty == "0123456789abcdef_0123456789abcdef_init"
         && r_one == "0123456789abcdef_0123456789abcdef_replaced_long_payload"
         && r_many == "0123456789abcdef_0123456789abcdef_seq_1_2_3_4"

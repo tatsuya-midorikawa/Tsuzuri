@@ -69,7 +69,7 @@ fn now_ns _ =
 def emit_sample :: i64 -> i64 -> i64 -> unit
 fn emit_sample case_id round elapsed_ns =
     if round >= 0 then
-        do! IO.writeln (to_string case_id + "\\t" + to_string round + "\\t" + to_string elapsed_ns)
+        do! IO.puts (str case_id + "\\t" + str round + "\\t" + str elapsed_ns)
 
 def main :: unit -> i32
 fn main _unit =

@@ -253,13 +253,13 @@ fn string_identity_keeps_literal_and_length_only_optimizations() {
     for wasm in [false, true] {
         let ir = emit(
             "def literal :: i64
-             fn literal = (to_string (\"a\" + to_string \"😀\")).length
+             fn literal = (str (\"a\" + str \"😀\")).length
              def length :: string -> i64
-             fn length value = (to_string (to_string (value + \"xyz\"))).length
+             fn length value = (str (str (value + \"xyz\"))).length
              def local :: i64
-             fn local = { let text = to_string (\"a\" + \"😀\"); text.length + text[0] as i64 }
+             fn local = { let text = str (\"a\" + \"😀\"); text.length + text[0] as i64 }
              def moved :: string -> i64
-             fn moved text = (to_string text).length",
+             fn moved text = (str text).length",
             wasm,
         );
         for name in ["literal", "length", "local", "moved"] {
@@ -272,7 +272,7 @@ fn string_identity_keeps_literal_and_length_only_optimizations() {
                 !body.contains(".new(") && !body.contains("ptr @tz.alloc("),
                 "{body}"
             );
-            assert!(!body.contains("to_string"), "{body}");
+            assert!(!body.contains("@tz.builtin.str"), "{body}");
         }
         let body = function(&ir, "length");
         assert!(body.contains("icmp ult i64"), "{body}");

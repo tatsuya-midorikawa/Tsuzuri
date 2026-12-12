@@ -5122,23 +5122,40 @@ pub(crate) fn removed_feature(
     }
 }
 
-/// The help of `E1040` for the renamed functions of `IO` (E17).
-const RENAMED_IO_HELP: &str = "the line and stderr functions of IO use 'ln' and 'err' (IO.readln, IO.writeln, IO.write_err, IO.write_errln, and their 'try_' forms)";
+/// The help of `E1040` for the renamed functions of `IO` (E17, KS06).
+const RENAMED_IO_HELP: &str = "the input and output functions of IO are IO.gets, IO.print, IO.puts, IO.eprint, IO.eputs, and their 'try_' forms; run 'tsuzuri fix' to update calls";
 
-/// E17: the name of the function of the std module `IO` that replaced `name`, which the
-/// functions that read or write a line (`ln`) or write to standard error (`err`) had before.
-/// `IO.write_line` and its alias `IO.writeln` became the one `IO.writeln`. It is asked only when
-/// `IO.name` resolves to nothing and `IO` is the std module (`Checker::renamed_io_function`).
+/// KS06 (and E17): maps all 18 legacy `IO` function names (10 E17 names + 8 pre-E17 names)
+/// directly to their current C-style names (`print`, `puts`, `eprint`, `eputs`, `gets`, and
+/// `try_` forms) in one `tsuzuri fix` round. Asked only when `IO.name` resolves to nothing and
+/// `IO` is the std module (`Checker::renamed_io_function`).
 pub(crate) fn renamed_io_function(name: &str) -> Option<&'static str> {
     Some(match name {
-        "try_read_line" => "try_readln",
-        "read_line" => "readln",
-        "try_write_line" => "try_writeln",
-        "try_write_error" => "try_write_err",
-        "try_write_error_line" => "try_write_errln",
-        "write_line" => "writeln",
-        "write_error" => "write_err",
-        "write_error_line" => "write_errln",
+        "write" => "print",
+        "writeln" | "write_line" => "puts",
+        "write_err" | "write_error" => "eprint",
+        "write_errln" | "write_error_line" => "eputs",
+        "readln" | "read_line" => "gets",
+        "try_write" => "try_print",
+        "try_writeln" | "try_write_line" => "try_puts",
+        "try_write_err" | "try_write_error" => "try_eprint",
+        "try_write_errln" | "try_write_error_line" => "try_eputs",
+        "try_readln" | "try_read_line" => "try_gets",
+        _ => return None,
+    })
+}
+
+const RENAMED_BUILTIN_HELP: &str = "built-in conversion and copy functions use concise C-style names (strdup, str, int, flt); run 'tsuzuri fix' to update calls";
+
+/// KS06: unqualified built-in functions renamed under D-70 (`E1040` `renamed_builtin`), checked
+/// only after local bindings, type parameters, active patterns, module-local `def`, `Builtin::ALL`,
+/// and union cases all fail to resolve.
+pub(crate) fn renamed_builtin(name: &str) -> Option<(Builtin, &'static str)> {
+    Some(match name {
+        "clone_string" => (Builtin::CloneString, "strdup"),
+        "to_string" => (Builtin::ToString, "str"),
+        "to_int" => (Builtin::ToInt, "int"),
+        "to_float" => (Builtin::ToFloat, "flt"),
         _ => return None,
     })
 }

@@ -161,12 +161,12 @@ fn resolves_qualified_cases_across_modules() {
 def remote :: Shapes.Shape -> i64
 fn remote shape =
     match shape with
-    | Shapes.Circle r -> to_int r
+    | Shapes.Circle r -> int r
     | Shapes.Empty -> 0
 def local :: Shape -> i64
 fn local shape =
     match shape with
-    | Shape.Circle r -> to_int r
+    | Shape.Circle r -> int r
     | Empty -> 1
 remote (Shapes.Shape.Circle 2.0) + remote Shapes.Empty + local (Circle 3.0) + local Shape.Empty + Shapes.size (Shapes.Circle 4.0)",
         ),
@@ -176,7 +176,7 @@ remote (Shapes.Shape.Circle 2.0) + remote Shapes.Empty + local (Circle 3.0) + lo
 def size :: Shape -> i64
 fn size shape =
     match shape with
-    | Circle r -> to_int r
+    | Circle r -> int r
     | Empty -> 0",
         ),
     ])
@@ -569,7 +569,7 @@ fn area shape =
     | Rect (w, h) -> w * h
     | Empty -> 0.0
 export def scaled :: i64
-fn scaled = to_int (area (Rect (3.0, 4.0)) * 10.0)
+fn scaled = int (area (Rect (3.0, 4.0)) * 10.0)
 "
     ));
     assert!(shapes.contains("%\"tz.union.Main.Shape\" = type { i8, [2 x i64] }"));

@@ -1,9 +1,9 @@
 let xs = [10, 20, 30]
 let a = match Array.try_item 1 (ref xs) with
-| Some v -> to_string v
+| Some v -> str v
 | None -> "none"
 let b = match Array.try_item 99 (ref xs) with
-| Some v -> to_string v
+| Some v -> str v
 | None -> "none"
 $"{a} {b}"
 

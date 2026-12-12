@@ -280,7 +280,7 @@ try {
     "            if back == astral then zlen (ref z) else -88",
     "        | Result.Error _ -> -77",
     '    let nul_err = match ZString.of "ab\\0cd" with',
-    '        | Result.Error err -> if to_string err == "U+0000 at UTF-16 index 2 cannot be in a NUL-terminated string" then 1 else 0',
+    '        | Result.Error err -> if str err == "U+0000 at UTF-16 index 2 cannot be in a NUL-terminated string" then 1 else 0',
     "        | Result.Ok _ -> 0",
     "    let opt_some = opt_zlen (Maybe.Some lit)",
     "    let opt_none = opt_zlen Maybe.None",

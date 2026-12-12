@@ -32,7 +32,7 @@ def of_i64 :: own i64 -> BigInt = \value ->
 ///
 /// ```tsuzuri run=-12345%20none
 /// let small = match BigInt.to_i64 (-12345I) with
-///     | Some value -> to_string value
+///     | Some value -> str value
 ///     | None -> "none"
 /// let huge = if Maybe.is_some (BigInt.to_i64 9223372036854775808I) then "some" else "none"
 /// $"{small} {huge}"
@@ -260,11 +260,11 @@ instance Display<BigInt> {
     fn display value =
         if value.limbs.length == 0 then "0" else
             let last = value.limbs.length - 1
-            let mut text = (if value.negative then "-" else "") + to_string value.limbs[last]
+            let mut text = (if value.negative then "-" else "") + str value.limbs[last]
             let mut index = last
             while index > 0 do
                 index = index - 1
-                let mut digits = to_string value.limbs[index]
+                let mut digits = str value.limbs[index]
                 while String.len (ref digits) < 9 do digits = "0" + digits
                 text = text + digits
             text

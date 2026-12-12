@@ -93,7 +93,7 @@ function outcome(path, args, extra = {}) {
 
 const hello = join(scratch, "hello");
 mkdirSync(hello);
-writeFileSync(join(hello, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    do! IO.writeln "hello"\n    0\n');
+writeFileSync(join(hello, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    0\n');
 
 const programs = [
   { name: "hello", source: hello, args: [], expected: "hello\n" },

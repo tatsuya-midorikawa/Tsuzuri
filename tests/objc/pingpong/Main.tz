@@ -20,5 +20,5 @@ def pingpong :: unit -> string = \() ->
     $"{value}"
 
 def main :: unit -> i32 = \() ->
-    do! IO.writeln (pingpong ())
+    do! IO.puts (pingpong ())
     0

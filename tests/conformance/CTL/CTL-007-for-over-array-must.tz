@@ -1,6 +1,6 @@
 let mut text = ""
 for n in [3, 1, 2] do
-    text = text + to_string n
+    text = text + str n
 text
 
 // rule: CTL-007

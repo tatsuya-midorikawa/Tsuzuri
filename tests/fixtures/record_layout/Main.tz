@@ -107,13 +107,13 @@ fn crates n =
 export def cargos :: own i64 -> i64
 fn cargos n =
     let wide: Cargo<i64> = Cargo { first: n % 2 == 0, value: n * 3, last: n % 3 == 0 }
-    let text = Cargo { first: true, value: "cargo" + to_string n, last: false }
+    let text = Cargo { first: true, value: "cargo" + str n, last: false }
     let flag = Cargo { first: false, value: n % 4 == 0, last: true }
     let marks = (if wide.first then 1 else 0) + (if wide.last then 2 else 0) + (if text.first then 4 else 0) + (if text.last then 8 else 0) + (if flag.first then 16 else 0) + (if flag.last then 32 else 0)
     wide.value * 1000 + text.value.length * 100 + (if flag.value then 64 else 0) + marks
 
 def ledger_of :: own i64 -> Ledger
-fn ledger_of n = Ledger { open: n % 2 == 0, name: "ledger" + to_string n, level: (n % 50) as i8, entries: [n, n + 1, n + 2] }
+fn ledger_of n = Ledger { open: n % 2 == 0, name: "ledger" + str n, level: (n % 50) as i8, entries: [n, n + 1, n + 2] }
 
 def ledger_sum :: ref Ledger -> i64
 fn ledger_sum l = (if l.open then 1 else 0) + l.name.length * 10 + (l.level as i64) * 100 + Array.sum (ref l.entries) * 1000

@@ -2071,7 +2071,7 @@ mod tests {
                     "\n    let offset = x % {c}\n    let add = \\value -> value + offset\n    add (add x)"
                 ),
                 7 => format!(
-                    "\n    let text = \"m{index}-\" + to_string x\n    x + (String.len text as i64u)"
+                    "\n    let text = \"m{index}-\" + str x\n    x + (String.len text as i64u)"
                 ),
                 8 => format!(
                     "\n    let values = new [i64u](8, \\i -> (i as i64u) * x + {c})\n    let mut total = 0i64u\n    for value in values do\n        total = total + value\n    total"

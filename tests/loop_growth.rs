@@ -212,7 +212,7 @@ fn chain_source(links: usize) -> String {
     for k in 0..links {
         source.push_str(&format!("        q{k} = ref (deref q{}).a\n", k + 1));
     }
-    source.push_str("        i = i + 1\n    q0.v + q1.v\ndo! IO.writeln (to_string (run 3))\n");
+    source.push_str("        i = i + 1\n    q0.v + q1.v\ndo! IO.puts (str (run 3))\n");
     source
 }
 
@@ -234,7 +234,7 @@ fn copy_chain(n: usize, fillers: usize) -> String {
     for _ in 0..fillers {
         source.push_str("        z = z + String.len y\n");
     }
-    source.push_str("        i = i + 1\n    z\ndo! IO.writeln (to_string (run 3))\n");
+    source.push_str("        i = i + 1\n    z\ndo! IO.puts (str (run 3))\n");
     source
 }
 
@@ -277,7 +277,7 @@ fn interpreter(ops: usize, subs: usize) -> String {
         source.push_str(&format!("    let sub{j} = [Op1 (\"abc\", \"d\"), Ret]\n"));
     }
     source.push_str(&format!(
-        "    exec (ref main) {}n\ndo! IO.writeln (to_string (run 100))\n",
+        "    exec (ref main) {}n\ndo! IO.puts (str (run 100))\n",
         (0..subs)
             .map(|j| format!("(ref sub{j}) "))
             .collect::<String>()
@@ -370,7 +370,7 @@ fn pipeline(stages: usize, places: usize, reads: usize) -> String {
         source.push_str(&format!("            | {p} -> ref i{p}\n"));
     }
     source.push_str(&format!(
-        "            | _ -> ref i{}\n        pc = pc + 1\n    acc % 1000\ndo! IO.writeln (to_string (run 50))\n",
+        "            | _ -> ref i{}\n        pc = pc + 1\n    acc % 1000\ndo! IO.puts (str (run 50))\n",
         places - 1
     ));
     source
@@ -438,7 +438,7 @@ fn state_machine(states: usize, reads: usize, history: usize, fields: usize) -> 
             source.push_str(&format!("            | {k} -> ref s{k}\n"));
         }
     }
-    source.push_str("        i = i + 1\n    score + matches\ndo! IO.writeln (to_string (run (ref [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9])))\n");
+    source.push_str("        i = i + 1\n    score + matches\ndo! IO.puts (str (run (ref [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9])))\n");
     source
 }
 

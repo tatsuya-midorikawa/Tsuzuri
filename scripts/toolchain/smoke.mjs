@@ -91,8 +91,8 @@ try {
   const project = path.join(directory, 'project # [one]');
   await mkdir(project);
   await writeFile(path.join(project, 'Main.tz'),
-    'def main :: Array<string> -> i32 = \\args ->\n    let! _line = IO.readln ()\n    do! IO.writeln "42"\n'
-    + '    let separator = "]["\n    do! IO.writeln ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n\n'
+    'def main :: Array<string> -> i32 = \\args ->\n    let! _line = IO.gets ()\n    do! IO.puts "42"\n'
+    + '    let separator = "]["\n    do! IO.puts ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n\n'
     + 'test "same" = assert false\ntest "same" = assert true\n'
     + 'test "parallel" = { let values = Parallel.init 2 (\\index -> index + 1); assert (values.length == 2) }\n');
   run(compiler, ['check', project, '--json']);
@@ -150,7 +150,7 @@ try {
     '        | Maybe.Some true -> waited = waited + 1',
     '        | _ -> ()',
     '    if spans[0] >= 10 && spans[1] >= 11 && spans[2] >= 12 && waited == 2 then',
-    '        do! IO.writeln "waited"',
+    '        do! IO.puts "waited"',
     '        0',
     '    else',
     '        1',
@@ -175,7 +175,7 @@ try {
     const numeric = path.join(directory, 'numeric');
     await mkdir(numeric);
     await writeFile(path.join(numeric, 'Main.tz'),
-      'export def answer :: i64 = (to_string 4.5).length\nexport def sine :: f64 -> f64 = \\x -> Math.sin x\n42\n');
+      'export def answer :: i64 = (str 4.5).length\nexport def sine :: f64 -> f64 = \\x -> Math.sin x\n42\n');
     const bundled = { ...environment, TSUZURI_TIME_PASSES: '1', TSUZURI_CACHE_DIR: path.join(directory, 'prebuilt-cache') };
     // Preserve the environment used to build these objects; other smoke checks intentionally
     // supply bogus SDK locations to prove the source fallback is also independent.
@@ -208,7 +208,7 @@ try {
     // The native C runtime of a program that writes through IO is the bundle's io.c part.
     const taskProject = path.join(directory, 'prebuilt-io');
     await mkdir(taskProject);
-    await writeFile(path.join(taskProject, 'Main.tz'), 'IO {\n    do! IO.writeln "2"\n}\n');
+    await writeFile(path.join(taskProject, 'Main.tz'), 'IO {\n    do! IO.puts "2"\n}\n');
     const taskArtifact = path.join(directory, `prebuilt-io-app${suffix}`);
     run(compiler, ['build', taskProject, '-O0', '-o', taskArtifact], { env: bundled });
     assert.equal(run(taskArtifact, []).stdout, '2\n');
@@ -224,7 +224,7 @@ try {
     const originalObject = await readFile(corruptPath);
     await writeFile(corruptPath, 'corrupt');
     // Integer text is part of the module, so only a float's text needs the numeric object that was just corrupted.
-    await writeFile(path.join(numeric, 'Main.tz'), 'export def answer :: i64 = (to_string 4.5).length\n43\n');
+    await writeFile(path.join(numeric, 'Main.tz'), 'export def answer :: i64 = (str 4.5).length\n43\n');
     const fallback = path.join(directory, `prebuilt-fallback${suffix}`);
     run(compiler, ['build', numeric, '-O0', '-o', fallback], { env: bundled });
     assert.equal(run(fallback, []).stdout, '43\n');
@@ -267,7 +267,7 @@ try {
   console.log('Bundled native -Oz --strip: linked and executed.');
   await mkdir(path.join(created, 'Shapes'));
   await writeFile(path.join(created, 'Shapes', 'Square.tz'), 'namespace Acme::Smoke::Shapes\n\ndef side :: i64 -> i64 = \\x -> x * 2\n');
-  await writeFile(path.join(created, 'Main.tz'), 'namespace Acme::Smoke\n\nusing Acme::Smoke::Shapes\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (Square.side 20 + Shapes::Square.side 1)\n    0\n');
+  await writeFile(path.join(created, 'Main.tz'), 'namespace Acme::Smoke\n\nusing Acme::Smoke::Shapes\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (Square.side 20 + Shapes::Square.side 1)\n    0\n');
   const application = path.join(directory, `namespaces${suffix}`);
   run(compiler, ['build', created, '--no-cache', '-o', application]);
   assert.equal(run(application, []).stdout, '42\n');
@@ -331,7 +331,7 @@ try {
     );
     const wasiDir = path.join(ubsanDir, 'wasi-o0');
     await mkdir(wasiDir);
-    await writeFile(path.join(wasiDir, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.writeln "hi"\n    0\n');
+    await writeFile(path.join(wasiDir, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hi"\n    0\n');
     const wasiModule = path.join(ubsanDir, 'wasi-o0.wasm');
     run(compiler, ['build', wasiDir, '--target', 'wasm32', '--wasm-host', 'wasi', '-O0', '--no-cache', '-o', wasiModule]);
     const wasiRun = run(process.execPath, [
@@ -349,7 +349,7 @@ try {
       const linuxObjDir = path.join(ubsanDir, 'linux-obj-o0');
       await mkdir(linuxObjDir);
       await writeFile(path.join(linuxObjDir, 'Main.tz'),
-        'export def greet :: i64 -> i64 = \\x ->\n    do! IO.writeln "hi"\n    x + 41\n');
+        'export def greet :: i64 -> i64 = \\x ->\n    do! IO.puts "hi"\n    x + 41\n');
       const linuxObj = path.join(ubsanDir, 'linux-obj-o0.o');
       const linuxHostC = path.join(ubsanDir, 'linux-obj-host.c');
       const linuxHostExe = path.join(ubsanDir, 'linux-obj-host');

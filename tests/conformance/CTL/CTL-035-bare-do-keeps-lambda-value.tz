@@ -3,7 +3,7 @@ def main :: unit -> i32 = \() ->
         let n = 41
         do Debug.print "x"
         n + 1
-    do! IO.writeln (to_string (f ()))
+    do! IO.puts (str (f ()))
     0
 
 // rule: CTL-035

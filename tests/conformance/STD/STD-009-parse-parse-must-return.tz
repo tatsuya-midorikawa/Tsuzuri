@@ -1,5 +1,5 @@
 def show :: Maybe<i64> -> string = \m -> match m with
-    | Some v -> to_string v
+    | Some v -> str v
     | None -> "none"
 let good = "42"
 let bad = "4x2"

@@ -557,7 +557,7 @@ int main(int argc, char **argv) {
   }
   const directRunDir = join(temporary, "direct-break-run");
   mkdirSync(directRunDir);
-  writeFileSync(join(directRunDir, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 5 then break\n    do! IO.writeln $\"n={n}\"\n    n as i32\n");
+  writeFileSync(join(directRunDir, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 5 then break\n    do! IO.puts $\"n={n}\"\n    n as i32\n");
   const ranDirect = execute(compiler, ["run", directRunDir], false);
   assert.equal(ranDirect.status, 1);
   assert.match(ranDirect.stderr, /program exited with code 5/);
@@ -578,7 +578,7 @@ int main(int argc, char **argv) {
     Lookup: "def weight :: own i64 -> i64\nfn weight n =\n    match n with\n    | 0 -> 17\n    | 1 -> 3\n    | 2 -> 29\n    | _ -> 7\n\nexport def sum :: own i64 -> own i64 -> i64\nfn sum n seed =\n    let mut total = seed\n    for i in 0 ..< n do\n        total = total + weight ((seed + i) & 3) * (i + 1)\n    total\n",
     Wide: `def weight :: own i64 -> own i64 -> i64\nfn weight n x =\n    match n with\n${Array.from({ length: 40 }, (_, k) => `    | ${k} -> n * ${k * 7 + 3} + x * ${k + 2} - ${k * k}\n`).join("")}    | _ -> x\n\nexport def sum :: own i64 -> own i64 -> i64\nfn sum n seed =\n    let mut total = seed\n    for i in 0 ..< n do\n        total = total + weight ((seed + i) & 63) i\n    total\n`,
   };
-  const main = "def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n\nlet! line = IO.readln ()\nmatch line with\n| Maybe.Some text -> IO.writeln (run text.length)\n| Maybe.None -> IO.writeln \"?\"\n";
+  const main = "def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n\nlet! line = IO.gets ()\nmatch line with\n| Maybe.Some text -> IO.puts (run text.length)\n| Maybe.None -> IO.puts \"?\"\n";
   const quiet = (label, args) => assert.doesNotMatch(cli(args).stderr, /loop not unrolled|pass-failed/, label);
   for (const [name, source] of [...Object.entries(loops), ["Main", main]]) {
     const directory = join(temporary, `unroll-${name}`);

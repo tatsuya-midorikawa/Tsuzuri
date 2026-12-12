@@ -192,7 +192,7 @@ function execute(statements, env) {
   }
 }
 function source(tree) {
-  return `def maybe :: i64 -> Maybe<[i64]> = \\v -> Maybe.Some (new [i64](4, \\i -> i + v))\ndef write_ret :: own i64 -> own i64 -> [i64] = \\off val -> { let mut out = new [i64](4, \\i -> i + off); Array.write 0 val (ref mut out[0..]); out }\ndef len_ret :: own [i64] -> [i64] = \\xs -> { let _n = Array.len (ref xs); xs }\n\ndef run :: i64 -> i64 = \\n ->\n${render(tree.statements)}\n    ${expression(tree.result)}\n\ndef main :: unit -> i32 = \\() ->\n${inputs.map(n => `    do! IO.writeln (to_string (run ${n}i64))`).join("\n")}\n    0\n`;
+  return `def maybe :: i64 -> Maybe<[i64]> = \\v -> Maybe.Some (new [i64](4, \\i -> i + v))\ndef write_ret :: own i64 -> own i64 -> [i64] = \\off val -> { let mut out = new [i64](4, \\i -> i + off); Array.write 0 val (ref mut out[0..]); out }\ndef len_ret :: own [i64] -> [i64] = \\xs -> { let _n = Array.len (ref xs); xs }\n\ndef run :: i64 -> i64 = \\n ->\n${render(tree.statements)}\n    ${expression(tree.result)}\n\ndef main :: unit -> i32 = \\() ->\n${inputs.map(n => `    do! IO.puts (str (run ${n}i64))`).join("\n")}\n    0\n`;
 }
 mkdirSync(directory, { recursive: true });
 try {

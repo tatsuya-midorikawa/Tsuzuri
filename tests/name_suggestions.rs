@@ -63,9 +63,9 @@ fn a_near_local_gets_a_help_and_a_maybe_fix() {
 
 #[test]
 fn no_near_name_leaves_the_diagnostic_unchanged() {
-    let source = "let count = 1\nlet y = cnt + 1\ny\n";
+    let source = "let count = 1\nlet y = zzz + 1\ny\n";
     let diagnostic = first(source);
-    assert_eq!(diagnostic.message, "unknown value 'cnt'");
+    assert_eq!(diagnostic.message, "unknown value 'zzz'");
     assert!(diagnostic.detail.candidates.is_empty());
     assert!(diagnostic.fixes.is_empty());
     let json = diagnostic.json("Main.tz", source);

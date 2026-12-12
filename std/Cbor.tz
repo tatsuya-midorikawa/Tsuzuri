@@ -165,7 +165,7 @@ private def rec item :: own Vec<ubyte> -> ref Json.Value -> Result<Vec<ubyte>, J
                     | (other, _, _) -> if key == other && (repeated < 0 || position < repeated) then repeated = position
             if repeated >= 0 then
                 match members[repeated] with
-                | (key, _) -> Result.Error (failure (Json.DuplicateKey (clone_string (ref key))) (- 1))
+                | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) (- 1))
             else
                 let mut bytes = head output 5 (members.length as i64u)
                 for index in 0 ..= (sorted.length - 1) do
@@ -241,7 +241,7 @@ private def numeral_of :: own string -> Json.Value = \text -> Json.Number (Maybe
 private def bignum_text :: ref [ubyte] -> own i64 -> own i64 -> own bool -> string = \bytes first last negative ->
     let mut value = BigInt.of_i64 0
     for index in first ..= (last - 1) do value = value * BigInt.of_i64 256 + BigInt.of_i64 (bytes[index] as i64)
-    if negative then to_string (BigInt.of_i64 (- 1) - value) else to_string value
+    if negative then str (BigInt.of_i64 (- 1) - value) else str value
 
 /// The repeated key of a map that comes first, as `Json.parse` reports it.
 private def repeated :: ref Vec<(string * Json.Value)> -> i64 = \members ->
@@ -249,7 +249,7 @@ private def repeated :: ref Vec<(string * Json.Value)> -> i64 = \members ->
     let mut keys = Vec.with_cap count
     for index in 0 ..= (count - 1) do
         match members[index] with
-        | (key, _) -> keys = Vec.push_owned (clone_string (ref key), index) keys
+        | (key, _) -> keys = Vec.push_owned (strdup (ref key), index) keys
     let mut sorted = Vec.to_array keys
     Array.sort_mut (ref mut sorted)
     let mut found = -1
@@ -288,7 +288,7 @@ private def simple :: ref [ubyte] -> own i64 -> own i64 -> Result<(Json.Value * 
         | Result.Ok (bits, next) ->
             let value = if info == 25 then float_value bits 5 10 elif info == 26 then float_value bits 8 23 else float_value bits 11 52
             match value with
-            | Maybe.Some number -> Result.Ok (numeral_of (to_string number), next)
+            | Maybe.Some number -> Result.Ok (numeral_of (str number), next)
             | Maybe.None -> Result.Error (failure Json.NonFinite start)
     elif info == 31 then Result.Error (failure Json.Syntax start)
     elif info == 24 && start + 1 < bytes.length && bytes[start + 1] < 32ubyte then Result.Error (failure Json.Syntax start)
@@ -306,8 +306,8 @@ private def rec value_at :: ref [ubyte] -> own i64 -> own i64 -> Result<(Json.Va
             | Result.Error error -> Result.Error error
             | Result.Ok (count, next) ->
                 let remaining = bytes.length - next
-                if major == 0 then Result.Ok (numeral_of (to_string count), next)
-                elif major == 1 then Result.Ok (numeral_of (to_string (-1i128 - (count as i128))), next)
+                if major == 0 then Result.Ok (numeral_of (str count), next)
+                elif major == 1 then Result.Ok (numeral_of (str (-1i128 - (count as i128))), next)
                 elif major == 2 then Result.Error (failure (Json.Unsupported "byte string") start)
                 elif major == 3 then
                     if count > (remaining as i64u) then Result.Error (failure Json.UnexpectedEnd bytes.length) else
@@ -322,7 +322,7 @@ private def rec value_at :: ref [ubyte] -> own i64 -> own i64 -> Result<(Json.Va
                     elif major == 4 then items_at bytes next (count as i64) depth
                     else members_at bytes next (count as i64) depth
                 elif count == 2i64u || count == 3i64u then bignum_at bytes start next (count == 3i64u)
-                else Result.Error (failure (Json.Unsupported ("tag " + to_string count)) start)
+                else Result.Error (failure (Json.Unsupported ("tag " + str count)) start)
 private def and items_at :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> Result<(Json.Value * i64), Json.Error> = \bytes start count depth ->
     let mut items = Vec.empty()
     let mut position = start
@@ -364,7 +364,7 @@ private def and members_at :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> Re
         let duplicate = repeated (ref members)
         if duplicate >= 0 then
             match members[duplicate] with
-            | (key, _) -> Result.Error (failure (Json.DuplicateKey (clone_string (ref key))) offsets[duplicate])
+            | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) offsets[duplicate])
         else Result.Ok (Json.Object (Vec.to_array members), position)
 /// The `Json.Value` of one CBOR data item (RFC 8949) of at most 64 MiB. It reads the JSON data
 /// model: integers, bignums (tags 2 and 3), finite floats, text strings, arrays, maps with text

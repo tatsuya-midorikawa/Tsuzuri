@@ -49,7 +49,7 @@ def run_one :: i32 -> i64 = \which ->
 def main :: Array<string> -> i32 = \args ->
     if args.length < 2 then 2i32
     else
-        let mode = clone_string (ref args[0])
+        let mode = strdup (ref args[0])
         let which = which_of (ref args[1])
         let committed =
             if mode == "main" then
@@ -66,5 +66,5 @@ def main :: Array<string> -> i32 = \args ->
                 | Maybe.None -> -9998
             else
                 -9997
-        do! IO.writeln (to_string committed)
+        do! IO.puts (str committed)
         if committed > 0 then 0i32 else 1i32

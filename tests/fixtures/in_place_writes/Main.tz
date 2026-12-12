@@ -284,7 +284,7 @@ fn blit_then_write_source =
 export def lock_read_then_move :: i64
 fn lock_read_then_move =
     let m = Mutex.create [\() -> 3]
-    let text = to_string 123456789
+    let text = str 123456789
     let borrowed = ref text
     let n = Mutex.with_lock (ref m) (\slot -> slot[0] () + String.len borrowed)
     let moved = text
@@ -297,7 +297,7 @@ fn peek t a = a[0] () + String.len t
 
 export def partial_read_then_move :: i64
 fn partial_read_then_move =
-    let text = to_string 123456789
+    let text = str 123456789
     let m = Mutex.create [\() -> 3]
     let n = Mutex.with_lock (ref m) (peek (ref text))
     let moved = text
@@ -310,7 +310,7 @@ fn apply g arr = g arr
 
 export def function_value_read_then_move :: i64
 fn function_value_read_then_move =
-    let text = to_string 123456789
+    let text = str 123456789
     let borrowed = ref text
     let mut arr = [\() -> 3]
     let n = apply (\a -> a[0] () + String.len borrowed) (ref mut arr)
@@ -329,7 +329,7 @@ fn make text =
 
 def leak :: own i64 -> (unit -> i64)
 fn leak n =
-    let text = to_string n
+    let text = str n
     make (ref text)
 
 export def closed_cell_read :: i64
@@ -345,7 +345,7 @@ fn apply_read w arr = w arr
 
 export def read_parameter_writes_owned :: i64
 fn read_parameter_writes_owned =
-    let text = to_string 123
+    let text = str 123
     let borrowed = ref text
     let mut arr = [\() -> 1]
     apply_read (\_a -> ()) (ref mut arr)
@@ -356,7 +356,7 @@ fn read_parameter_writes_owned =
 
 export def read_parameter_reads_capture :: i64
 fn read_parameter_reads_capture =
-    let text = to_string 123456789
+    let text = str 123456789
     let borrowed = ref text
     let mut arr = [\() -> 1]
     apply_read (\a -> { let k = borrowed.length; Array.write 0 (\() -> k) a }) (ref mut arr)
@@ -372,7 +372,7 @@ export def local_lambda_adds_lengths :: i64
 fn local_lambda_adds_lengths =
     let mut fs = [\() -> 0]
     Array.set 0 (\() -> 1) (ref mut fs)
-    let name = to_string 12345
+    let name = str 12345
     let mut buf = [0]
     let add = \(out: ref mut [i64..]) (s: ref string) -> Array.write 0 (out[0] + String.len s) out
     add (ref mut buf) (ref name)
@@ -396,7 +396,7 @@ export def handlers_then_move :: i64
 fn handlers_then_move =
     let w = swapper (Arc.new (Mutex.create [\() -> 0]))
     let hs = [add_length, twice_length]
-    let name = to_string 12345
+    let name = str 12345
     let k = hs[0] (ref name) 1
     let moved = name
     k + hs[1] (ref moved) 2 + w (\() -> 3)
@@ -404,7 +404,7 @@ fn handlers_then_move =
 // The borrowed text outlives the function value that keeps the borrow in its cell.
 export def owned_cell_keeps_a_long_lived_borrow :: i64
 fn owned_cell_keeps_a_long_lived_borrow =
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let text = ref text0
     let w = swapper (Arc.new (Mutex.create [\() -> 0]))
     let first = w (\() -> String.len text)
@@ -423,14 +423,14 @@ export def equality_keeps_an_operand :: i64
 fn equality_keeps_an_operand =
     let m = Mutex.create [\() -> 0]
     let c1 = Named { m: ref m, name: "a" }
-    let c2 = Named { m: ref m, name: to_string 123456789 }
+    let c2 = Named { m: ref m, name: str 123456789 }
     let e = c1 == c2
     Mutex.with_lock (ref m) (\slot -> slot[0] ()) + (if e then 0 else 1)
 
 // `List.foldr` gives the callback its own result as the next state, which the callback stores.
 export def fold_state_comes_back :: i64
 fn fold_state_comes_back =
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let text = ref text0
     let a = Arc.new (Mutex.create [\() -> 0])
     let a2 = Arc.share (ref a)
@@ -444,7 +444,7 @@ fn fold_state_comes_back =
 // the result of any call of a function value for one).
 export def array_fold_state_comes_back :: i64
 fn array_fold_state_comes_back =
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let text = ref text0
     let a = Arc.new (Mutex.create [\() -> 0])
     let a2 = Arc.share (ref a)
@@ -478,7 +478,7 @@ fn dispatch_table_then_move =
     let table = [\(x: i64) -> x + 1, \(x: i64) -> x * 2]
     let t = ref table
     let ops = [\(s: ref string) -> t[0] (String.len s)]
-    let name = to_string 12345
+    let name = str 12345
     let k = ops[0] (ref name)
     let moved = name
     let sizes = Array.map (\x -> x + 1) [1, 2]
@@ -493,7 +493,7 @@ export def other_type_handlers_then_move :: i64
 fn other_type_handlers_then_move =
     let w = swapper (Arc.new (Mutex.create [\() -> 0]))
     let hs = two_step_handlers ()
-    let name = to_string 12345
+    let name = str 12345
     let t = ref name
     let k = hs[0] (\() -> String.len t) 1
     let moved = name
@@ -501,7 +501,7 @@ fn other_type_handlers_then_move =
 
 def with_length :: i64 -> ((unit -> i64) -> i64) -> i64
 fn with_length n k =
-    let s = to_string n
+    let s = str n
     let b = ref s
     k (\() -> String.len b)
 
@@ -510,7 +510,7 @@ export def callback_calls_a_callee_closure :: i64
 fn callback_calls_a_callee_closure =
     let ys = Array.map (\x -> x + 1) [1, 2, 3]
     let mut arr = [\() -> 0]
-    let t = to_string 5
+    let t = str 5
     let bt = ref t
     Array.set 0 (\() -> String.len bt) (ref mut arr)
     with_length 123456789 (\get -> get () * 2) + ys[0] + arr[0] ()
@@ -520,7 +520,7 @@ export def closure_over_references_then_move :: i64
 fn closure_over_references_then_move =
     let m = Mutex.create [\() -> 1]
     let rm = ref m
-    let text = to_string 12345
+    let text = str 12345
     let bt = ref text
     let f = \() -> Mutex.with_lock rm (\slot -> slot[0] ()) + String.len bt
     let k = f () + f ()
@@ -536,7 +536,7 @@ fn invoke_handler h s = h.run s
 export def handler_record_then_move :: i64
 fn handler_record_then_move =
     let h = TextHandler { run: \s -> String.len s }
-    let text = to_string 12345
+    let text = str 12345
     let k = invoke_handler (ref h) (ref text)
     let moved = text
     k + moved.length + h.run (ref moved)
@@ -547,7 +547,7 @@ export def seq_step_writes_a_long_lived_borrow :: i64
 fn seq_step_writes_a_long_lived_borrow =
     let m = Mutex.create [\() -> 0]
     let mr = ref m
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let t = ref text0
     let s = Seq.defer (\() -> { Mutex.with_lock mr (\slot -> Array.write 0 (\() -> String.len t) slot); (Seq.empty(), Maybe.Some 1) })
     let mut total = 0
@@ -569,7 +569,7 @@ fn registry_and_mapped_handlers =
     let r = reg (\() -> 5)
     let ks = [1, 2, 3]
     let hs = Array.map (\k -> \f -> f () + k) ks
-    let text = to_string 123456789
+    let text = str 123456789
     let tr = ref text
     let a = hs[0] (\() -> String.len tr)
     let moved = text
@@ -583,7 +583,7 @@ fn plus_seven k = k + 7
 export def functions_beside_a_named_function :: i64
 fn functions_beside_a_named_function =
     let base = plus_seven
-    let text = to_string 123456789
+    let text = str 123456789
     let tr = ref text
     let ks = [1, 2]
     let adders = Array.map (\k -> \(j: i64) -> String.len tr + k + j) ks
@@ -602,7 +602,7 @@ instance Drop<InboxStash> {
 export def drop_moves_its_inbox_through_a_share :: i64
 fn drop_moves_its_inbox_through_a_share =
     let a = Arc.new (Mutex.create [\() -> 0])
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     { let t = ref text0; let s = InboxStash { inbox: Arc.new (Mutex.create [\() -> 0]), out: Arc.share (ref a) }; Mutex.with_lock (Arc.get (ref s.inbox)) (\slot -> Array.write 0 (\() -> String.len t) slot); () }
     Mutex.with_lock (Arc.get (ref a)) (\slot -> slot[0] ())
 
@@ -619,7 +619,7 @@ instance Drop<TransferStash> {
 export def drop_moves_its_inbox_in_a_helper :: i64
 fn drop_moves_its_inbox_in_a_helper =
     let a = Arc.new (Mutex.create [\() -> 0])
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     { let t = ref text0; let s = TransferStash { inbox: Arc.new (Mutex.create [\() -> 0]), out: Arc.share (ref a) }; Mutex.with_lock (Arc.get (ref s.inbox)) (\slot -> Array.write 0 (\() -> String.len t) slot); () }
     Mutex.with_lock (Arc.get (ref a)) (\slot -> slot[0] ())
 
@@ -642,7 +642,7 @@ fn handler_read_from_an_rc =
     let reg = registry ()
     let r = Rc.new (\f -> f () + 1)
     let h = deref (Rc.get (ref r))
-    let text = to_string 12345
+    let text = str 12345
     let first = { let t = ref text; h (\() -> String.len t) }
     let moved = text
     first + moved.length + reg (\() -> 3) + reg (\() -> 1)
@@ -658,7 +658,7 @@ fn handlers_taken_out_by_patterns =
     let g = match m with | Maybe.Some x -> x | Maybe.None -> \_f -> 0
     let p = (\f -> f () * 3, 2)
     let k = match p with | (y, _) -> y
-    let text = to_string 12345
+    let text = str 12345
     let first = { let t = ref text; h (\() -> String.len t) + g (\() -> String.len t) + k (\() -> String.len t) }
     let moved = text
     first + moved.length + reg (\() -> 3)
@@ -680,7 +680,7 @@ fn put_shared_then_owned slot =
 
 export def shared_cell_written_after_the_share :: i64
 fn shared_cell_written_after_the_share =
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let mut arr = [Arc.new (Mutex.create [\() -> 0])]
     put_shared_then_write (ref text0) (ref mut arr)
     let mut brr = [Rc.new (Mutex.create [\() -> 0])]
@@ -702,7 +702,7 @@ instance Drop<ShareStash> {
 
 export def dropped_share_hands_the_block :: i64
 fn dropped_share_hands_the_block =
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let t = ref text0
     let reg = swap_registry ()
     { let r = Rc.new (ShareStash { f: \() -> String.len t, out: reg }); let _r2 = Rc.share (ref r); let _w = Rc.downgrade (ref r); () }
@@ -716,8 +716,8 @@ fn pattern_parameters_call_what_they_get =
     let mr = ref m
     let put = \f -> Mutex.with_lock mr (\slot -> Array.write 0 f slot)
     put (\() -> 2)
-    let lk = \(use: (unit -> i64) -> unit) -> { let s = to_string 123456789; let b = ref s; use (\() -> String.len b); 10 }
-    let lt = \(use, z) -> { let s = to_string 12345; let b = ref s; use (\() -> String.len b); z }
+    let lk = \(use: (unit -> i64) -> unit) -> { let s = str 123456789; let b = ref s; use (\() -> String.len b); 10 }
+    let lt = \(use, z) -> { let s = str 12345; let b = ref s; use (\() -> String.len b); z }
     let k = lk (\f -> { let _x = f (); () }) + lt ((\f -> { let _x = f (); () }), 20)
     k + Mutex.with_lock (ref m) (\slot -> slot[0] ())
 
@@ -732,8 +732,8 @@ fn put_field_view r slot = match r with | NamedView { name: s, k: _ } -> { let s
 
 export def views_of_the_callers_data :: i64
 fn views_of_the_callers_data =
-    let v0 = Maybe.Some (to_string 123456789)
-    let r0 = NamedView { name: to_string 12345, k: 1 }
+    let v0 = Maybe.Some (str 123456789)
+    let r0 = NamedView { name: str 12345, k: 1 }
     let mut arr = [\() -> 0, \() -> 0]
     put_view (ref v0) (ref mut arr)
     put_field_view (ref r0) (ref mut arr)
@@ -755,7 +755,7 @@ fn drop_runner_after_its_borrows =
     let a = Arc.new (Mutex.create [\() -> 3])
     let reader = CellReader { cell: Arc.share (ref a) }
     let k = take_cell a
-    let text0 = to_string 12345
+    let text0 = str 12345
     let t = ref text0
     let later = CellReader { cell: Arc.new (Mutex.create [\() -> String.len t]) }
     k + Mutex.with_lock (Arc.get (ref later.cell)) (\slot -> slot[0] ())
@@ -772,7 +772,7 @@ fn put_name_then_count r slot =
 
 export def disjoint_field_after_a_stored_borrow :: i64
 fn disjoint_field_after_a_stored_borrow =
-    let mut v0 = Counted { name: to_string 123456789, count: 3 }
+    let mut v0 = Counted { name: str 123456789, count: 3 }
     let mut arr = [\() -> 0]
     put_name_then_count (ref mut v0) (ref mut arr)
     arr[0] () * 100 + v0.count
@@ -786,7 +786,7 @@ fn hand_then_push v use =
     let k = use (\() -> String.len sr)
     let mut i = 0
     while i < 20 do {
-        Vec.push_mut (to_string i) v
+        Vec.push_mut (str i) v
         i = i + 1
     }
     k
@@ -797,7 +797,7 @@ fn hand_then_push_relay v use = hand_then_push v use
 export def handed_borrow_called_then_pushed :: i64
 fn handed_borrow_called_then_pushed =
     let mut v0: Vec<string> = Vec.empty()
-    Vec.push_mut (to_string 123456789) (ref mut v0)
+    Vec.push_mut (str 123456789) (ref mut v0)
     let a = hand_then_push (ref mut v0) (\g -> g ())
     let b = hand_then_push_relay (ref mut v0) (\g -> g () * 2)
     a * 1000 + b * 10 + Vec.len (ref v0) / 10
@@ -815,13 +815,13 @@ record GuardedLabel { guard: Guarded, label: ref string }
 
 export def drop_beside_a_borrow_it_cannot_read :: i64
 fn drop_beside_a_borrow_it_cannot_read =
-    let mut text = to_string 123456789
+    let mut text = str 123456789
     let c = GuardedLabel { guard: Guarded { id: 1 }, label: ref text }
     let len = String.len c.label
-    text = to_string 5
-    let first = to_string 12
+    text = str 5
+    let first = str 12
     let mut d = GuardedLabel { guard: Guarded { id: 2 }, label: ref first }
-    let later = to_string 1234
+    let later = str 1234
     d = GuardedLabel { guard: Guarded { id: 3 }, label: ref later }
     len * 100 + String.len (ref text) * 10 + String.len d.label
 
@@ -839,7 +839,7 @@ fn read_once r = r.f ()
 export def drop_runners_moved_on_one_path_or_left_at_a_break :: i64
 fn drop_runners_moved_on_one_path_or_left_at_a_break =
     let mut holder = Reading { f: \() -> 0 }
-    let text0 = to_string 123456789
+    let text0 = str 123456789
     let t = ref text0
     holder = Reading { f: \() -> String.len t }
     let k = if String.len t > 5 then read_once holder else 0
@@ -847,7 +847,7 @@ fn drop_runners_moved_on_one_path_or_left_at_a_break =
     let mut i = 0
     let mut seen = 0
     while i < 3 do
-        let text1 = to_string 12345
+        let text1 = str 12345
         let t1 = ref text1
         let mut inner = Reading { f: \() -> String.len t1 }
         seen = seen + inner.f ()
@@ -869,18 +869,18 @@ fn lock_contents_copied_out_of_their_callbacks =
     let rm2 = ref m2
     Mutex.with_lock (ref m) (\a -> { let f = a[0]; Mutex.with_lock rm2 (\b -> Array.write 0 f b) })
     Mutex.with_lock (ref m) (\a -> Array.write 0 (\() -> 5) a)
-    let shares = Mutex.create [Arc.new (to_string 123)]
+    let shares = Mutex.create [Arc.new (str 123)]
     let s2 = Mutex.create [Arc.new "x"]
     let rs2 = ref s2
     Mutex.with_lock (ref shares) (\a -> { let s = Arc.share (ref a[0]); Mutex.with_lock rs2 (\b -> Array.write 0 s b) })
     Mutex.with_lock (ref shares) (\a -> Array.write 0 (Arc.new "yy") a)
     let mut v: Vec<string> = Vec.empty()
-    Vec.push_mut (to_string 12345) (ref mut v)
+    Vec.push_mut (str 12345) (ref mut v)
     let strings = Mutex.create v
     let len = read_first (ref strings) (\s -> String.len s)
     let sm: SyncMap<i64, string> = SyncMap.create ()
     let one = 1
-    SyncMap.store (ref sm) 1 (to_string 1234)
+    SyncMap.store (ref sm) 1 (str 1234)
     let found = match SyncMap.with_value (ref sm) (ref one) (\t -> String.len t) with
                 | Maybe.Some k -> k
                 | Maybe.None -> 0
@@ -894,7 +894,7 @@ export def catch_all_handler_inside_a_try :: i64 -> i64
 fn catch_all_handler_inside_a_try n =
     let r = try
                 let mut holder = Reading { f: \() -> 0 }
-                let text0 = to_string 123456789
+                let text0 = str 123456789
                 let t = ref text0
                 holder = Reading { f: \() -> String.len t }
                 let inner = try
@@ -919,7 +919,7 @@ fn keep_after s mut c =
     c.f ()
 
 export def parameter_holder_after_what_it_borrows :: i64
-fn parameter_holder_after_what_it_borrows = keep_after (to_string 123456789) (Reading { f: \() -> 1 })
+fn parameter_holder_after_what_it_borrows = keep_after (str 123456789) (Reading { f: \() -> 1 })
 
 // Review round 8: a function hands a shared borrow of what its `ref mut` parameter points at to a
 // function value that keeps it (in a mutex, in a registry); the caller reads the value afterwards.
@@ -945,11 +945,11 @@ export def shared_borrows_handed_to_function_values :: i64
 fn shared_borrows_handed_to_function_values =
     let m = Mutex.create [\() -> 0]
     let mr = ref m
-    let mut v0 = NamedCount { name: to_string 123456789, count: 3 }
+    let mut v0 = NamedCount { name: str 123456789, count: 3 }
     hand_name (ref mut v0) (\g -> Mutex.with_lock mr (\slot -> Array.write 0 g slot))
     let first = Mutex.with_lock mr (\slot -> slot[0] ()) + v0.count
     let reg = make_name_registry ()
-    let mut v1 = NamedCount { name: to_string 1234, count: 5 }
+    let mut v1 = NamedCount { name: str 1234, count: 5 }
     hand_name_to (ref mut v1) reg
     let second = reg (\() -> 1) + v1.count
     first * 100 + second
@@ -986,7 +986,7 @@ fn recorded out = Mutex.with_lock (Arc.get out) (\o -> o[0])
 export def pattern_variables_in_drop_order :: i64
 fn pattern_variables_in_drop_order =
     let out = Arc.new (Mutex.create [0])
-    let k = match (to_string 123456789, Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) }) with
+    let k = match (str 123456789, Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) }) with
             | (s, c) ->
                 let t = ref s
                 Mutex.with_lock (ref c.cell) (\b -> Array.write 0 (\() -> String.len t) b)
@@ -1002,14 +1002,14 @@ fn keep_in c s =
 export def temporaries_in_drop_order :: i64
 fn temporaries_in_drop_order =
     let out = Arc.new (Mutex.create [0])
-    let k = keep_in (ref (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })) (ref (to_string 123456789))
+    let k = keep_in (ref (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })) (ref (str 123456789))
     k * 100 + recorded (ref out)
 
 record RecordedPair { c: Recorder, s: string }
 
 def pair_parts :: ref Arc<Mutex<[i64]>> -> i64
 fn pair_parts out =
-    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 }
+    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 }
     let t = ref p.s
     Mutex.with_lock (ref p.c.cell) (\b -> Array.write 0 (\() -> String.len t) b)
     1
@@ -1022,7 +1022,7 @@ fn keep_part p =
 
 def pair_parts_in_a_callee :: ref Arc<Mutex<[i64]>> -> i64
 fn pair_parts_in_a_callee out =
-    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 }
+    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 }
     keep_part (ref p)
 
 // The recorder field is declared before the string field, so it is dropped first; the callee's
@@ -1045,7 +1045,7 @@ fn keep_owned s c =
 export def owned_parameter_cells :: i64
 fn owned_parameter_cells =
     let out = Arc.new (Mutex.create [0])
-    let k = keep_owned (to_string 123456789) (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })
+    let k = keep_owned (str 123456789) (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })
     k * 100 + recorded (ref out)
 
 // A31, after review 9: a callee that keeps a borrow of a part of what its `ref mut` parameter
@@ -1067,7 +1067,7 @@ fn keep_part_apply f p = f p
 
 def exclusive_parts :: i64 -> ref Arc<Mutex<[i64]>> -> i64
 fn exclusive_parts how out =
-    let mut p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 }
+    let mut p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 }
     match how with
     | 0 -> keep_part_mut (ref mut p)
     | 1 -> keep_part_relay (ref mut p)
@@ -1087,7 +1087,7 @@ fn exclusive_parts_in_drop_order =
 record RecordedTriple { c: Recorder, s: string, n: i64 }
 
 def make_triple :: i64 -> ref Arc<Mutex<[i64]>> -> RecordedTriple
-fn make_triple k out = RecordedTriple { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789, n: k }
+fn make_triple k out = RecordedTriple { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789, n: k }
 
 def keep_triple :: ref mut RecordedTriple -> i64
 fn keep_triple p =
@@ -1109,7 +1109,7 @@ fn whole_replacement_in_drop_order =
 // The block of an `Rc` holds one value, whose recorder field is dropped before its string field.
 def block_parts :: ref Arc<Mutex<[i64]>> -> i64
 fn block_parts out =
-    let rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 })
+    let rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 })
     let p = Rc.get (ref rc)
     let t = ref p.s
     Mutex.with_lock (ref p.c.cell) (\b -> Array.write 0 (\() -> String.len t + 4) b)
@@ -1132,7 +1132,7 @@ fn relay_two f c s = f c s
 export def relayed_temporaries_in_drop_order :: i64
 fn relayed_temporaries_in_drop_order =
     let out = Arc.new (Mutex.create [0])
-    relay_two keep_text (ref (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })) (ref (to_string 123456789))
+    relay_two keep_text (ref (Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out) })) (ref (str 123456789))
     recorded (ref out)
 
 // A31, review round 11. The borrows of an old value's own parts end with it: the local is moved
@@ -1186,7 +1186,7 @@ fn read_cell_first m _u = Mutex.with_lock m (\b -> b[0] ())
 
 def watched :: ref Arc<Mutex<[i64]>> -> i64
 fn watched out =
-    let s = to_string 123456789
+    let s = str 123456789
     let m = Mutex.create [\() -> 0]
     let _w = Watcher { read: read_cell_first (ref m), out: Arc.share out }
     let t = ref s
@@ -1216,7 +1216,7 @@ fn reference_variables_leave_the_part =
 // of the block, whose recorder field is dropped before its string field.
 def shared_owner_parts :: ref Arc<Mutex<[i64]>> -> i64
 fn shared_owner_parts out =
-    let rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 })
+    let rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 })
     let inner = Rc.share (ref rc)
     let t = ref (Rc.get (ref inner)).s
     Mutex.with_lock (ref (Rc.get (ref rc)).c.cell) (\b -> Array.write 0 (\() -> String.len t + 9) b)
@@ -1237,7 +1237,7 @@ fn apply_parts f p =
 
 def handed_parts :: ref Arc<Mutex<[i64]>> -> i64
 fn handed_parts out =
-    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: to_string 123456789 }
+    let p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out }, s: str 123456789 }
     apply_parts keep_text (ref p)
 
 export def parts_handed_to_function_values :: i64
@@ -1256,8 +1256,8 @@ fn keep_own_text p =
 
 def chosen_target :: bool -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64
 fn chosen_target first out1 out2 =
-    let a = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 12345 }
-    let b = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 1234567 }
+    let a = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 12345 }
+    let b = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 1234567 }
     let r = if first then ref a else ref b
     keep_own_text r
 
@@ -1275,9 +1275,9 @@ fn one_of_two_targets_keeps_its_own_part =
 // gone: the old block is dropped with the borrow, whose recorder is dropped before the string.
 def replaced_shared_block :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64
 fn replaced_shared_block out1 out2 =
-    let mut rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 123 })
+    let mut rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 123 })
     let k = { let inner = Rc.share (ref rc); let p = Rc.get (ref inner); keep_text (ref p.c) (ref p.s); 1 }
-    rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 2], out: Arc.share out2 }, s: to_string 1 })
+    rc = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 2], out: Arc.share out2 }, s: str 1 })
     k
 
 export def replaced_rc_drops_its_block_parts :: i64
@@ -1293,7 +1293,7 @@ def renew_recorded :: ref mut RecordedPair -> ref Arc<Mutex<[i64]>> -> i64
 fn renew_recorded p out2 =
     let t = ref p.s
     Mutex.with_lock (ref p.c.cell) (\b -> Array.write 0 (\() -> String.len t + 1) b)
-    deref p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 3], out: Arc.share out2 }, s: to_string 1 }
+    deref p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 3], out: Arc.share out2 }, s: str 1 }
     1
 
 export def replaced_target_with_an_arc_drops_its_parts :: i64
@@ -1301,7 +1301,7 @@ fn replaced_target_with_an_arc_drops_its_parts =
     let out1 = Arc.new (Mutex.create [0])
     let out2 = Arc.new (Mutex.create [0])
     let k = {
-        let mut p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out1) }, s: to_string 1234 };
+        let mut p = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share (ref out1) }, s: str 1234 };
         renew_recorded (ref mut p) (ref out2)
     }
     k * 100 + recorded (ref out1) * 10 + recorded (ref out2)
@@ -1320,10 +1320,10 @@ fn apply_cross f a b = { f a b; 1 }
 
 def crossed_pairs :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64
 fn crossed_pairs out1 out2 out3 out4 =
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 12345 }
-    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 1234567 }
-    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: to_string 123 }
-    let p4 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: to_string 1234567890 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 12345 }
+    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 1234567 }
+    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: str 123 }
+    let p4 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: str 1234567890 }
     let k = apply_cross cross_recorded (ref p2) (ref p1)
     ref p3 |> cross_recorded (ref p3)
     cross_recorded (ref p4) (if k > 0 then ref p1 else ref p4)
@@ -1356,10 +1356,10 @@ fn each_recorded f target values = { f target (ref values[1]); 1 }
 
 def bound_parts :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64
 fn bound_parts out1 out2 out3 out4 =
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 12345 }
-    let values = [RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: to_string 1 }, RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: to_string 123456789 }]
-    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 1234567 }
-    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: to_string 123 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 12345 }
+    let values = [RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: str 1 }, RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: str 123456789 }]
+    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 1234567 }
+    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: str 123 }
     ref p2 |> cross3_recorded (ref p3) (ref p1)
     each_recorded cross_recorded (ref p2) (ref values)
 
@@ -1391,14 +1391,14 @@ fn recorded_until_exit out1 out2 out3 =
     while i < 4 do
         i = i + 1
         let out = if i == 1 then out1 else if i == 2 then out2 else out3
-        total = total + record_length (ref (fresh_recorder out (70 + i))) (ref (to_string 12345)) ({ if i == 2 then continue else (); if i == 3 then break else (); i })
+        total = total + record_length (ref (fresh_recorder out (70 + i))) (ref (str 12345)) ({ if i == 2 then continue else (); if i == 3 then break else (); i })
     total
 
 def recorded_or_overflow :: ref Arc<Mutex<[i64]>> -> i64 -> i64
 fn recorded_or_overflow out n =
     let outcome =
         try
-            record_length (ref (fresh_recorder out 75)) (ref (to_string 123)) (@checked n * n)
+            record_length (ref (fresh_recorder out 75)) (ref (str 123)) (@checked n * n)
         with
         | e -> e
     match outcome with
@@ -1422,9 +1422,9 @@ fn early_exits_drop_pending_temporaries =
 // after `p1`, keep borrows of `p1`'s string and are dropped first.
 def chosen_pairs :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64 -> i64
 fn chosen_pairs out1 out2 out3 k =
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 12345 }
-    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 1234567 }
-    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: to_string 123 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 12345 }
+    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 1234567 }
+    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: str 123 }
     let chosen = if k < 0 then cross_recorded else cross_recorded
     ref p1 |> chosen (ref p2)
     let g = chosen (ref p3)
@@ -1445,10 +1445,10 @@ fn local_function_values_keep_the_part =
 // named function is in tests/rc.rs, for the reason that `bound_parts` gives.)
 def matched_pairs :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64 -> i64
 fn matched_pairs out1 out2 out3 out4 k =
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 12345 }
-    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 1234567 }
-    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: to_string 123 }
-    let p4 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: to_string 1234567890 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 12345 }
+    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 1234567 }
+    let p3 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, s: str 123 }
+    let p4 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, s: str 1234567890 }
     let chosen = match k with
         | 0 -> cross_recorded
         | _ -> { cross_recorded }
@@ -1492,10 +1492,10 @@ fn cross_coarse a b =
 
 def coarse_pairs :: ref Arc<Mutex<[i64]>> -> i64 -> i64
 fn coarse_pairs out1 k =
-    let mut x = CoarseX { a: CoarseD { s: to_string 12, e: [Rc.new (coarse_leaf (to_string 12345))] }, z: to_string 1 }
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 7 }
+    let mut x = CoarseX { a: CoarseD { s: str 12, e: [Rc.new (coarse_leaf (str 12345))] }, z: str 1 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 7 }
     let r = apply_coarse_on k (ref x) (cross_coarse (ref p1))
-    x.z = to_string 123
+    x.z = str 123
     r + String.len (ref x.z)
 
 export def wrapped_coarse_parts_keep_the_outside :: i64
@@ -1517,12 +1517,12 @@ fn apply_coarse_lambda k x f = (\(_u: unit) -> apply_coarse k x f) ()
 
 def passed_pairs :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64 -> i64
 fn passed_pairs out1 out2 k =
-    let mut x = CoarseX { a: CoarseD { s: to_string 12, e: [Rc.new (coarse_leaf (to_string 12345))] }, z: to_string 1 }
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 7 }
-    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 7 }
+    let mut x = CoarseX { a: CoarseD { s: str 12, e: [Rc.new (coarse_leaf (str 12345))] }, z: str 1 }
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 7 }
+    let p2 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 7 }
     let r = apply_coarse_partial k (ref x) (cross_coarse (ref p1))
     let s = apply_coarse_lambda k (ref x) (cross_coarse (ref p2))
-    x.z = to_string 1234
+    x.z = str 1234
     r + s + String.len (ref x.z)
 
 export def passed_on_parts_keep_the_outside :: i64
@@ -1548,8 +1548,8 @@ fn cross_other a b =
 
 def unrelated_pairs :: ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> ref Arc<Mutex<[i64]>> -> i64
 fn unrelated_pairs out1 out2 out3 out4 =
-    let r2 = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: to_string 1234567 })
-    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: to_string 12345 }
+    let r2 = Rc.new (RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out1 }, s: str 1234567 })
+    let p1 = RecordedPair { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out2 }, s: str 12345 }
     let h = SharedPairs { rc: Rc.share (ref r2), other: Rc.new (RecordedOther { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out3 }, n: 1 }) }
     let a = Rc.get (ref h.rc)
     let o = Rc.new (RecordedOther { c: Recorder { cell: Mutex.create [\() -> 0], out: Arc.share out4 }, n: 2 })

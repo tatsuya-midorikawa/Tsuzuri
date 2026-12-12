@@ -51,7 +51,7 @@ private def run_with :: ref string -> ref [string] -> ref [ubyte] -> Result<Outp
 /// ```tsuzuri
 /// let! sorted = Process.run "sort" [] (Utf8String.to_bytes u8"pear\napple\n")
 /// match sorted with
-/// | Result.Ok output -> IO.writeln ("exit code " + to_string output.code)
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok output -> IO.puts ("exit code " + str output.code)
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def run :: own string -> own [string] -> own [ubyte] -> IO<Result<Output, Os.Error>> = \program args input -> IO.map (\() -> run_with (ref program) (ref args) (ref input)) (IO.pure ())

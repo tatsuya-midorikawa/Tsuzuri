@@ -29,18 +29,18 @@ fn provides_display_for_primitives_and_parse_for_numbers_and_bool() {
         "f64", "f128", "d32", "d64", "d128", "bool",
     ] {
         accepts(&format!(
-            "def show :: {ty} -> string\nfn show value = to_string value
+            "def show :: {ty} -> string\nfn show value = str value
              def display :: &{ty} -> string\nfn display value = Display.display value
              def parse :: &string -> Maybe<{ty}>\nfn parse text = Parse.parse text"
         ));
     }
-    accepts("to_string ()");
+    accepts("str ()");
     accepts("let text = \"abc\"\nDisplay.display (&text)");
-    let ir = accepts("to_string 42");
+    let ir = accepts("str 42");
     // An integer has its own formatter; floats and decimals still use the numeric runtime.
     assert!(ir.contains("@tz.integer.format"));
     assert!(!ir.contains("@tz_soft_"), "{ir}");
-    assert!(accepts("to_string 0.1").contains("@tz_soft_format"));
+    assert!(accepts("str 0.1").contains("@tz_soft_format"));
     // An integer is parsed by the integer runtime; floats and decimals by the numeric runtime.
     let ir = accepts("def parse :: &string -> Maybe<i64>\nfn parse s = Parse.parse s");
     assert!(ir.contains("@tz.integer.parse("), "{ir}");
@@ -55,7 +55,7 @@ fn provides_display_for_primitives_and_parse_for_numbers_and_bool() {
 fn method_values_and_generic_constraints_use_normal_specialization() {
     accepts(
         "def render :: Display<'a> => 'a -> string
-         fn render value = to_string value
+         fn render value = str value
          let show = Display.display
          let value = 42
          show (&value) + render true",
@@ -76,14 +76,14 @@ fn user_instances_are_used_by_to_string_and_parse() {
     let ir = accepts(
         "record Label { text: string }
          instance Display<Label> {
-             fn display value = clone_string (&value.text)
+             fn display value = strdup (&value.text)
          }
          instance Parse<Label> {
-             fn parse text = Some (Label { text: clone_string text })
+             fn parse text = Some (Label { text: strdup text })
          }
          let text = \"owned\"
          let parsed: Maybe<Label> = Parse.parse (&text)
-         to_string (Maybe.get parsed)",
+         str (Maybe.get parsed)",
     );
     assert!(ir.contains("$instance."));
     accepts(
@@ -91,12 +91,12 @@ fn user_instances_are_used_by_to_string_and_parse() {
          instance Display<Flag> {
              fn display flag = match flag with | On -> \"on\" | Off -> \"off\"
          }
-         to_string On",
+         str On",
     );
     rejects(
         "record Label { text: string }
          instance Display<Label> {
-             fn display value = to_string (Label { text: clone_string (&value.text) })
+             fn display value = str (Label { text: strdup (&value.text) })
          }
          0",
         "E1019",
@@ -107,7 +107,7 @@ fn user_instances_are_used_by_to_string_and_parse() {
 fn rejects_missing_or_overridden_instances_and_preserves_ownership() {
     for (source, code) in [
         (
-            "record R { x: i64 }\ndef f :: R -> string\nfn f r = to_string r",
+            "record R { x: i64 }\ndef f :: R -> string\nfn f r = str r",
             "E1005",
         ),
         (
@@ -118,11 +118,11 @@ fn rejects_missing_or_overridden_instances_and_preserves_ownership() {
             "def f :: &string -> Maybe<unit>\nfn f text = Parse.parse text",
             "E1005",
         ),
-        ("def to_string :: i64\nfn to_string = 1", "E1001"),
+        ("def str :: i64\nfn str = 1", "E1001"),
         ("instance Display<i64> { fn display x = \"\" }", "E1016"),
         ("instance Parse<bool> { fn parse x = None }", "E1016"),
         (
-            "let text = \"owned\"\nlet rendered = to_string text\ntext.length",
+            "let text = \"owned\"\nlet rendered = str text\ntext.length",
             "E1012",
         ),
     ] {
@@ -134,7 +134,7 @@ fn rejects_missing_or_overridden_instances_and_preserves_ownership() {
          let parsed: Maybe<i64> = Parse.parse (&text)
          text.length + rendered.length",
     );
-    let ir = accepts("def transfer :: string -> string\nfn transfer text = to_string text");
+    let ir = accepts("def transfer :: string -> string\nfn transfer text = str text");
     let transfer = ir
         .split(" @tz.fn.Main.transfer(")
         .nth(1)
@@ -143,15 +143,15 @@ fn rejects_missing_or_overridden_instances_and_preserves_ownership() {
         .next()
         .unwrap();
     assert!(!transfer.contains("call %tz.string @tz.string.new"));
-    let to_string = ir
-        .split("define internal %tz.string @tz.builtin.to_string.string(")
+    let str_fn = ir
+        .split("define internal %tz.string @tz.builtin.str.string(")
         .nth(1)
         .unwrap()
         .split("\n}\n")
         .next()
         .unwrap();
-    assert!(to_string.contains("ret %tz.string %x"), "{to_string}");
-    assert!(!to_string.contains("call "), "{to_string}");
+    assert!(str_fn.contains("ret %tz.string %x"), "{str_fn}");
+    assert!(!str_fn.contains("call "), "{str_fn}");
     let ir = accepts("def copy :: &string -> string\nfn copy text = Display.display text");
     let display = ir
         .split("define internal %tz.string @tz.builtin.display.string(")
@@ -168,7 +168,7 @@ fn rejects_missing_or_overridden_instances_and_preserves_ownership() {
 
 #[test]
 fn missing_standard_maybe_is_diagnosed_only_when_parse_is_used() {
-    analyze_modules_with_std(&[("Main", "to_string 42")], &[]).unwrap();
+    analyze_modules_with_std(&[("Main", "str 42")], &[]).unwrap();
     let error =
         analyze_modules_with_std(&[("Main", "let text = \"42\"\nParse.parse (&text)")], &[])
             .unwrap_err();

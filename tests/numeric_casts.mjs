@@ -105,15 +105,15 @@ try {
       : floatInputs.map((value) => from.bits === 32 ? Math.fround(value) : value);
     for (const input of inputs) cases.push({ name, from, to, input, expected: expected(input, to) });
   }
-  definitions.push("export def builtin_int :: f64 -> i64\nfn builtin_int x = to_int x");
-  definitions.push("export def builtin_float :: i64 -> f64\nfn builtin_float x = to_float x");
+  definitions.push("export def builtin_int :: f64 -> i64\nfn builtin_int x = int x");
+  definitions.push("export def builtin_float :: i64 -> f64\nfn builtin_float x = flt x");
   for (const value of floatInputs) {
     cases.push({ name: "builtin_int", from: floats[1], to: integers[6], input: value, expected: expected(value, integers[6]) });
   }
   for (const value of integerInputs(integers[6])) {
     cases.push({ name: "builtin_float", from: integers[6], to: floats[1], input: value, expected: expected(value, floats[1]) });
   }
-  definitions.push("(to_float 42) as i64");
+  definitions.push("(flt 42) as i64");
   writeFileSync(source, definitions.join("\n"));
   cli(["build", source, "--emit", "header", "-o", join(temporary, "casts.h")]);
   const statements = cases.flatMap((test) => {

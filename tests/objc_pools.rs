@@ -442,7 +442,7 @@ fn main_pool_only_in_programs_that_use_objc() {
 
     // The IO entry: the wait is inside `tsuzuri_main`.
     let (_, lines) = console_main(&with_classes(
-        "IO {\n    let n = shared ()\n    do! IO.writeln $\"{n}\"\n}\n",
+        "IO {\n    let n = shared ()\n    do! IO.puts $\"{n}\"\n}\n",
     ));
     let push = position(&lines, PUSH);
     let call = position(&lines, "%result = call i32 @tsuzuri_main()");

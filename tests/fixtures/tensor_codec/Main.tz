@@ -39,19 +39,19 @@ fn npy_crc kind =
         let t = Tensor.init shape (\i -> (i * 1234567890123456789) as i64u)
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     elif kind == 9 then
-        let t = Tensor.init shape (\i -> (to_float i * 0.25 - 1.5) as f16)
+        let t = Tensor.init shape (\i -> (flt i * 0.25 - 1.5) as f16)
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     elif kind == 10 then
-        let t = Tensor.init shape (\i -> (to_float i * 0.25 - 1.5) as f32)
+        let t = Tensor.init shape (\i -> (flt i * 0.25 - 1.5) as f32)
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     elif kind == 11 then
-        let t = Tensor.init shape (\i -> to_float i * 0.1 - 1.5)
+        let t = Tensor.init shape (\i -> flt i * 0.1 - 1.5)
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     elif kind == 12 then
-        let t = Tensor.init shape (\i -> Complex.of ((to_float i * 0.5) as f32) ((0.0 - to_float i) as f32))
+        let t = Tensor.init shape (\i -> Complex.of ((flt i * 0.5) as f32) ((0.0 - flt i) as f32))
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     elif kind == 13 then
-        let t = Tensor.init shape (\i -> Complex.of (to_float i * 0.1) (0.0 - to_float i))
+        let t = Tensor.init shape (\i -> Complex.of (flt i * 0.1) (0.0 - flt i))
         crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
     else -1
 
@@ -59,7 +59,7 @@ fn npy_crc kind =
 /// exchanged (`kind` 0), its rows reversed (1), or every other column (2).
 export def npy_window_crc :: own i64 -> i64
 fn npy_window_crc kind =
-    let t = Tensor.init [3, 4] (\i -> to_float i * 0.1 - 1.5)
+    let t = Tensor.init [3, 4] (\i -> flt i * 0.1 - 1.5)
     let whole = Tensor.view (ref t)
     let window = if kind == 0 then Tensor.permute [1, 0] (ref whole) elif kind == 1 then Tensor.flip_axis 0 (ref whole) else Tensor.slice [Slice.all(), Slice.every 2] (ref whole)
     crc (ref (Result.get (TensorCodec.encode_npy (ref window))))
@@ -68,7 +68,7 @@ fn npy_window_crc kind =
 /// an integer (the elements are `i - 3`).
 export def npy_round_trip :: own i64 -> i64
 fn npy_round_trip count =
-    let t = Tensor.init [count] (\i -> (to_float (i - 3)) as f32)
+    let t = Tensor.init [count] (\i -> (flt (i - 3)) as f32)
     let file = Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))
     let header = Result.get (TensorCodec.inspect_npy (ref file))
     let decoded: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.decode_npy (ref file)
@@ -111,7 +111,7 @@ fn archive_error outcome =
 
 export def hostile :: own i64 -> i64
 fn hostile kind =
-    let t = Tensor.init [4] (\i -> to_float i)
+    let t = Tensor.init [4] (\i -> flt i)
     let good = Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))
     if kind == 0 then raw_error (TensorCodec.decode_npy_raw [1ubyte, 2ubyte, 3ubyte])
     elif kind == 1 then raw_error (TensorCodec.decode_npy_raw (ref good[0 ..< good.length - 1]))
@@ -177,11 +177,11 @@ fn inflate_zlib kind =
 /// tensors that came back equal, times 1000, plus the number of names.
 export def npz_round_trip :: own i64 -> own i64 -> i64
 fn npz_round_trip compress zip64 =
-    let weights = Tensor.init [20, 10] (\i -> to_float (i % 9) * 0.5)
+    let weights = Tensor.init [20, 10] (\i -> flt (i % 9) * 0.5)
     let labels = Tensor.init [7] (\i -> i * i - 20)
     let flags = Tensor.init [5] (\i -> i % 2 == 0)
-    let halves = Tensor.init [3] (\i -> (to_float i * 0.5) as f16)
-    let pairs = Tensor.init [2] (\i -> Complex.of (to_float i) (to_float (i + 1)))
+    let halves = Tensor.init [3] (\i -> (flt i * 0.5) as f16)
+    let pairs = Tensor.init [2] (\i -> Complex.of (flt i) (flt (i + 1)))
     let tensors = [("weights", TensorCodec.to_raw (Tensor.view (ref weights))), ("labels", TensorCodec.to_raw (Tensor.view (ref labels))), ("flags", TensorCodec.to_raw (Tensor.view (ref flags))), ("halves", TensorCodec.to_raw (Tensor.view (ref halves))), ("pairs", TensorCodec.to_raw (Tensor.view (ref pairs)))]
     let options = TensorCodec.NpzOptions { compress: compress != 0, zip64: zip64 != 0 }
     let file = Result.get (TensorCodec.encode_npz_with options (ref tensors))
@@ -221,7 +221,7 @@ fn archive_size archive =
 /// checks that hold.
 export def safetensors_round_trip :: own i64 -> i64
 fn safetensors_round_trip _unused =
-    let wide = Tensor.init [4] (\i -> to_float i * 1.5)
+    let wide = Tensor.init [4] (\i -> flt i * 1.5)
     let narrow = Tensor.init [3] (\i -> (i + 1) as i8u)
     let middle = Tensor.init [2, 2] (\i -> (i * 7) as i32)
     let tensors = [("narrow", TensorCodec.to_raw (Tensor.view (ref narrow))), ("wide", TensorCodec.to_raw (Tensor.view (ref wide))), ("middle", TensorCodec.to_raw (Tensor.view (ref middle)))]

@@ -1267,9 +1267,9 @@ mod tests {
             );
         }
         for source in [
-            "IO { let! line = IO.readln (); do! IO.writeln (Maybe.or \"\" line) }",
-            "IO { for number in [1, 2] do do! IO.writeln number }",
-            "IO { while false do do! IO.writeln 1 }",
+            "IO { let! line = IO.gets (); do! IO.puts (Maybe.or \"\" line) }",
+            "IO { for number in [1, 2] do do! IO.puts number }",
+            "IO { while false do do! IO.puts 1 }",
             "IO {\n    let! left = IO.pure 20\n    and! right = IO.pure 22\n    return left + right\n}",
         ] {
             let module =

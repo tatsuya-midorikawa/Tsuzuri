@@ -4024,7 +4024,7 @@ const suites = {
       ["text_rules", [4n], fnv64([0xf0, 0x9f, 0x98, 0x80])],
       ["text_rules", [5n], jsonTextHash(JSON.stringify("\u2028\u007f/\"\\\ud83d\ude00\udc00"))],
       ["text_rules", [6n], jsonTextHash(JSON.stringify(String.fromCharCode(...Array.from({ length: 32 }, (_, index) => index))))],
-      // Numbers keep the shortest round-trip text of `to_string`, unlike JSON.stringify ("0", "10000000").
+      // Numbers keep the shortest round-trip text of `str`, unlike JSON.stringify ("0", "10000000").
       ["text_rules", [7n], jsonTextHash("-0")], ["text_rules", [8n], jsonTextHash("1e+7")], ["text_rules", [9n], jsonTextHash("0.1")],
       ["text_rules", [10n], jsonTextHash("[1,null]")], ["text_rules", [11n], jsonTextHash("[1,null,[2,3]]")],
       ["text_rules", [12n], jsonTextHash(`[${-(1n << 127n)},${(1n << 128n) - 1n},true,"é"]`)],
@@ -4381,7 +4381,7 @@ const suites = {
         ...signedValues.map((v) => ["digits_i64", [v], BigInt(v.toString(10).length)]),
         ...unsignedValues.map((v) => ["digits_u64", [v], BigInt(BigInt.asUintN(64, v).toString(10).length)]),
         ...unsignedValues.map((v) => ["digits_hex", [v], BigInt(BigInt.asUintN(64, v).toString(16).length)]),
-        // Exact-capacity writes match `to_string` / format spec byte-for-byte and round-trip through parse.
+        // Exact-capacity writes match `str` / format spec byte-for-byte and round-trip through parse.
         ...signedValues.map((v) => ["write_matches_format", [0n, v], BigInt(textOf(0, v).length)]),
         ...unsignedValues.flatMap((v) => [1, 2, 3].map((kind) =>
           ["write_matches_format", [BigInt(kind), v], BigInt(textOf(kind, v).length)])),

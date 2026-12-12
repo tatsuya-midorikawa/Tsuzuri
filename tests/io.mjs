@@ -87,16 +87,16 @@ function interactive(args) {
 }
 
 try {
-  writeFileSync(source, `let _unused = IO.writeln "must not run"
-let _unread = IO.readln ()
-let _untried = IO.try_readln ()
-let _unreported = IO.try_write_errln "must not run"
+  writeFileSync(source, `let _unused = IO.puts "must not run"
+let _unread = IO.gets ()
+let _untried = IO.try_gets ()
+let _unreported = IO.try_eputs "must not run"
 IO {
-    do! IO.write "Name: "
-    let! line = IO.readln ()
-    do! IO.writeln (Maybe.or "<eof>" line)
-    do! IO.write_err "no"
-    do! IO.write_errln "te"
+    do! IO.print "Name: "
+    let! line = IO.gets ()
+    do! IO.puts (Maybe.or "<eof>" line)
+    do! IO.eprint "no"
+    do! IO.eputs "te"
 }
 `);
   const input = "hello\0\u65e5\u672c\ud83d\ude00\r\n";
@@ -356,8 +356,8 @@ int main(void) {
 
   writeFileSync(source, `IO {
     for _index in [0, 1, 2, 3, 4, 5, 6, 7, 8] do {
-        let! line = IO.readln ()
-        do! IO.writeln (Maybe.or "<eof>" line)
+        let! line = IO.gets ()
+        do! IO.puts (Maybe.or "<eof>" line)
     }
 }
 `);
@@ -377,29 +377,29 @@ fn report result = match result with
     | Result.Error IO.ReadFailed -> "read-failed"
     | Result.Error IO.Unavailable -> "unavailable"
 IO {
-    let! input = IO.try_readln ()
-    do! IO.write_errln (match input with
+    let! input = IO.try_gets ()
+    do! IO.eputs (match input with
         | Result.Ok Maybe.None -> "eof"
         | Result.Ok (Maybe.Some text) -> "line:" + text
         | Result.Error IO.InvalidEncoding -> "encoding"
         | Result.Error IO.Unavailable -> "unavailable"
         | Result.Error _ -> "read-failed")
-    let! invalid = IO.try_write "\\uD800"
-    do! IO.write_errln (report invalid)
-    let! output = IO.try_write "ok"
-    do! IO.write_errln (report output)
-    let! invalid_line = IO.try_writeln "\\uDC00"
-    do! IO.write_errln (report invalid_line)
-    let! line = IO.try_writeln "!"
-    do! IO.write_errln (report line)
-    let! invalid_err = IO.try_write_err "\\uD800x"
-    do! IO.write_errln (report invalid_err)
-    let! err = IO.try_write_err "err:"
-    do! IO.write_errln (report err)
-    let! invalid_errln = IO.try_write_errln "x\\uDFFF"
-    do! IO.write_errln (report invalid_errln)
-    let! errln = IO.try_write_errln "errln"
-    do! IO.write_errln (report errln)
+    let! invalid = IO.try_print "\\uD800"
+    do! IO.eputs (report invalid)
+    let! output = IO.try_print "ok"
+    do! IO.eputs (report output)
+    let! invalid_line = IO.try_puts "\\uDC00"
+    do! IO.eputs (report invalid_line)
+    let! line = IO.try_puts "!"
+    do! IO.eputs (report line)
+    let! invalid_err = IO.try_eprint "\\uD800x"
+    do! IO.eputs (report invalid_err)
+    let! err = IO.try_eprint "err:"
+    do! IO.eputs (report err)
+    let! invalid_errln = IO.try_eputs "x\\uDFFF"
+    do! IO.eputs (report invalid_errln)
+    let! errln = IO.try_eputs "errln"
+    do! IO.eputs (report errln)
 }
 `);
   const reports = (read, stdout) => `${read}\nencoding\n${stdout}\nencoding\n${stdout}\nencoding\nerr:written\nencoding\nerrln\nwritten\n`;
@@ -429,22 +429,22 @@ IO {
       const closedIn = execute("sh", ["-c", 'exec "$1" <&-', "sh", executable]);
       assert.equal(closedIn.stderr, reports("unavailable", "written"));
 
-      writeFileSync(probeSource, `let! r1 = IO.try_write_errln "x"
-let! r2 = IO.try_write_err ""
-do! IO.writeln (match (r1, r2) with | (Result.Error IO.Unavailable, Result.Error IO.Unavailable) -> "unavailable" | _ -> "other")
+      writeFileSync(probeSource, `let! r1 = IO.try_eputs "x"
+let! r2 = IO.try_eprint ""
+do! IO.puts (match (r1, r2) with | (Result.Error IO.Unavailable, Result.Error IO.Unavailable) -> "unavailable" | _ -> "other")
 `);
       const errProbeExe = join(probeRoot, `err-probe${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", errProbeExe]);
       assert.equal(execute("sh", ["-c", 'exec "$1" 2>&-', "sh", errProbeExe]).stdout, "unavailable\n");
 
-      writeFileSync(probeSource, `let! r = IO.try_write ""
-do! IO.write_errln (match r with | Result.Error IO.Unavailable -> "unavailable" | _ -> "other")
+      writeFileSync(probeSource, `let! r = IO.try_print ""
+do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ -> "other")
 `);
       const emptyOutExe = join(probeRoot, `empty-out${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", emptyOutExe]);
       assert.equal(execute("sh", ["-c", 'exec "$1" >&-', "sh", emptyOutExe]).stderr, "unavailable\n");
 
-      writeFileSync(probeSource, 'IO {\n    do! IO.writeln "x"\n    do! IO.write_err "after"\n}\n');
+      writeFileSync(probeSource, 'IO {\n    do! IO.puts "x"\n    do! IO.eprint "after"\n}\n');
       const trapClosedExe = join(probeRoot, `trap-closed${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", trapClosedExe]);
       const trappedClosed = execute("sh", ["-c", 'exec "$1" >&-', "sh", trapClosedExe], {}, false);
@@ -474,15 +474,15 @@ do! IO.write_errln (match r with | Result.Error IO.Unavailable -> "unavailable" 
   }
 
   writeFileSync(source, `def announce :: i64 -> IO<i64>
-fn announce value = IO { do! IO.write value; return value + 1 }
+fn announce value = IO { do! IO.print value; return value + 1 }
 IO {
     let! first = IO.bind announce (IO.pure 2)
     let! second = IO.bind IO.pure (announce 3)
     let! third = IO.map (\\value -> value + 1) (IO.pure 3)
-    for number in [first, second, third] do do! IO.write number
+    for number in [first, second, third] do do! IO.print number
     let! left = IO.pure 5
     and! right = IO.pure 6
-    do! IO.writeln (left + right)
+    do! IO.puts (left + right)
 }
 `);
   for (const optimization of ["-O0", "-O3"]) {
@@ -493,7 +493,7 @@ IO {
     assert.equal(result.instance.exports.tsuzuri_main(), 0);
     assert.equal(result.stdout, "2334411\n");
   }
-  writeFileSync(source, "IO { let! line = IO.readln (); do! IO.writeln (Maybe.or \"\" line) }\n");
+  writeFileSync(source, "IO { let! line = IO.gets (); do! IO.puts (Maybe.or \"\" line) }\n");
   const trapped = execute(compiler, ["run", source, "--json"], { input: Buffer.from([0xff, 10]) }, false);
   assert.equal(trapped.status, 1);
   assert.equal(JSON.parse(trapped.stderr.trim()).code, "E2005");
@@ -501,11 +501,11 @@ IO {
   // The writers without try_ trap where their try_ form gives an Error (here an isolated surrogate),
   // after what they wrote before is out. A closed standard output does not stop the writers to
   // standard error.
-  for (const [name, stdout, stderr] of [["write", "x", ""], ["writeln", "x\n", ""], ["write_err", "", "x"], ["write_errln", "", "x\n"]]) {
+  for (const [name, stdout, stderr] of [["print", "x", ""], ["puts", "x\n", ""], ["eprint", "", "x"], ["eputs", "", "x\n"]]) {
     writeFileSync(source, `IO {
     do! IO.${name} "x"
     do! IO.${name} "\\uD800"
-    do! IO.writeln "unreachable"
+    do! IO.puts "unreachable"
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
@@ -536,10 +536,10 @@ IO {
   }
   // On a closed standard output, write and writeln trap at their first write (WriteFailed): the write
   // to standard error after them does not run.
-  for (const [name, stdout] of [["write", "x"], ["writeln", "x\n"]]) {
+  for (const [name, stdout] of [["print", "x"], ["puts", "x\n"]]) {
     writeFileSync(source, `IO {
     do! IO.${name} "x"
-    do! IO.write_err "after"
+    do! IO.eprint "after"
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
@@ -740,43 +740,43 @@ fn functions =
     Maybe.get (Gate.forwarded (Some 41))
 `);
   const implicitCases = [
-    ["read", `let! line = IO.readln ()
+    ["read", `let! line = IO.gets ()
 let! value = line
-do! IO.writeln value
-do! IO.writeln "done"
+do! IO.puts value
+do! IO.puts "done"
 `, "hello\ndone\n", ""],
     ["result", `def gather :: IO<Result<Maybe<string>, IO.Error>>
 fn gather =
-    let! result = IO.try_readln ()
+    let! result = IO.try_gets ()
     let! option = result
     let! text = option
     return text
 let! result = gather()
-do! IO.writeln (match result with
+do! IO.puts (match result with
     | Ok (Some text) -> text
     | Ok None -> "eof"
     | Error _ -> "failed")
 `, "hello\n", "eof\n"],
     ["custom", `def gather :: IO<Gate.Value<Maybe<unit>>>
 fn gather =
-    let! line = IO.readln ()
+    let! line = IO.gets ()
     let source = if Maybe.is_none (ref line) then Gate.Stop "stopped" else Gate.Next line
     let! option = source
     let! text = option
-    do! IO.writeln text
+    do! IO.puts text
     return ()
 let! result = gather()
-do! IO.writeln (match result with | Gate.Stop message -> message | Gate.Next _ -> "done")
+do! IO.puts (match result with | Gate.Stop message -> message | Gate.Next _ -> "done")
 `, "hello\ndone\n", "stopped\n"],
-    ["drop", `let! line = IO.readln ()
+    ["drop", `let! line = IO.gets ()
 let! text = line
 return new [text]
 `, "", ""],
-    ["functions", `let! line = IO.readln ()
+    ["functions", `let! line = IO.gets ()
 let! option = Helpers.echo (IO.pure line)
 let! text = option
-do! IO.writeln text
-do! IO.writeln (Helpers.functions())
+do! IO.puts text
+do! IO.puts (Helpers.functions())
   `, "hello\n378\n", ""],
   ];
   for (const [name, text, successOutput, eofOutput] of implicitCases) {

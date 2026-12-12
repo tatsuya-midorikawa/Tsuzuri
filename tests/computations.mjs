@@ -228,9 +228,9 @@ int main(int argc, char **argv) {
   mkdirSync(entryDir);
   const entryMain = join(entryDir, "Main.tz");
   const entryChecks = [
-    ["let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.writeln $\"n={n}\"\nn\n", "n=3\n3\n"],
-    ["for k in [1, 2] do\n    do! IO.writeln $\"k={k}\"\ndo! IO.writeln \"done\"\n0\n", "k=1\nk=2\ndone\n0\n"],
-    ["let mut n = 0\nif n == 0 then\n    n = 4\ndo! IO.writeln $\"n={n}\"\nn\n", "n=4\n4\n"],
+    ["let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.puts $\"n={n}\"\nn\n", "n=3\n3\n"],
+    ["for k in [1, 2] do\n    do! IO.puts $\"k={k}\"\ndo! IO.puts \"done\"\n0\n", "k=1\nk=2\ndone\n0\n"],
+    ["let mut n = 0\nif n == 0 then\n    n = 4\ndo! IO.puts $\"n={n}\"\nn\n", "n=4\n4\n"],
   ];
   for (const [source, expectedStdout] of entryChecks) {
     writeFileSync(entryMain, source);
@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
   for (const [source, expectedStdout] of [
     ["let mut n = 0\ndo Debug.print \"w38\"\nn\n", "0\n"],
     ["do Debug.print \"w38\"\n\"s\"\n", "s\n"],
-    ["do Debug.print \"w38\"\nIO.writeln \"y\"\n", "y\n"],
+    ["do Debug.print \"w38\"\nIO.puts \"y\"\n", "y\n"],
   ]) {
     writeFileSync(entryMain, source);
     for (const optimization of [0, 3]) {
@@ -287,13 +287,13 @@ int main(int argc, char **argv) {
   // `do` statements, and a `do!` in an arm of that expression runs where it is written.
   const inMain = (body) => `def main :: unit -> i32 = \\() ->\n${body.split("\n").map((line) => `    ${line}`).join("\n")}\n`;
   for (const [body, expectedStdout] of [
-    ["let f = \\() ->\n    let n = 5\n    do Debug.print \"w43\"\n    n\ndo! IO.writeln (to_string (f ()))\n0", "5\n"],
-    ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\ndo! IO.writeln (to_string (f (Maybe.Some 3)))\n0", "3\n"],
-    ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\ndo! IO.writeln (to_string v)\n0", "1\n"],
-    ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        do! IO.writeln \"t\"\n        1\n    | false -> 0\ndo! IO.writeln (to_string (f true))\n0", "t\n1\n"],
+    ["let f = \\() ->\n    let n = 5\n    do Debug.print \"w43\"\n    n\ndo! IO.puts (str (f ()))\n0", "5\n"],
+    ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\ndo! IO.puts (str (f (Maybe.Some 3)))\n0", "3\n"],
+    ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\ndo! IO.puts (str v)\n0", "1\n"],
+    ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        do! IO.puts \"t\"\n        1\n    | false -> 0\ndo! IO.puts (str (f true))\n0", "t\n1\n"],
     // W46: bare `do` without binds ending in `if` or `while` runs directly.
-    ["let f = \\c ->\n    do Debug.print \"w43\"\n    if c then 1 else 2\ndo! IO.writeln (to_string (f true) + \",\" + to_string (f false))\n0", "1,2\n"],
-    ["let f = \\() ->\n    let mut n = 0\n    do Debug.print \"w43\"\n    while n < 3 do\n        n = n + 1\n        Debug.print (to_string n)\nf ()\ndo! IO.writeln \"ok\"\n0", "ok\n"],
+    ["let f = \\c ->\n    do Debug.print \"w43\"\n    if c then 1 else 2\ndo! IO.puts (str (f true) + \",\" + str (f false))\n0", "1,2\n"],
+    ["let f = \\() ->\n    let mut n = 0\n    do Debug.print \"w43\"\n    while n < 3 do\n        n = n + 1\n        Debug.print (str n)\nf ()\ndo! IO.puts \"ok\"\n0", "ok\n"],
   ]) {
     writeFileSync(entryMain, inMain(body));
     for (const optimization of [0, 3]) {
@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
   // W46: top-level bare `do` without binds ending in `if` or `while`.
   for (const [source, expectedStdout, stderrPattern] of [
     ["do Debug.print \"w46\"\nif true then 1 else 2\n", "1\n", /w46/],
-    ["let mut n = 0\ndo Debug.print \"w46\"\nwhile n < 3 do\n    n = n + 1\n    Debug.print (to_string n)\n", "", /w46[\s\S]*1[\s\S]*2[\s\S]*3/],
+    ["let mut n = 0\ndo Debug.print \"w46\"\nwhile n < 3 do\n    n = n + 1\n    Debug.print (str n)\n", "", /w46[\s\S]*1[\s\S]*2[\s\S]*3/],
   ]) {
     writeFileSync(entryMain, source);
     for (const optimization of [0, 3]) {
@@ -503,7 +503,7 @@ fn build_stream seed = IO {
         | Finish -> break
         | Emit value ->
             let items = Vec.push_owned value state.items
-            let updated_text = state.text + to_string value + ";"
+            let updated_text = state.text + str value + ";"
             state = State { text: updated_text, items: items, steps: state.steps + 1 }
     for bonus in [3i64, 4i64, 5i64] do
         use _for_guard = guard $"drop:f{bonus}"
@@ -543,7 +543,7 @@ let and_order = IO {
     return left + right
 }
 let! ordered_sum = and_order
-do! IO.writeln $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
+do! IO.puts $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
 `);
   // Expected for seed = 2:
   // cursor 1 -> Emit 12 ("12;"), cursor 2 -> SkipOne, cursor 3 -> Emit 32 ("12;32;"),
@@ -676,7 +676,7 @@ let act = IO {
 }
 let! a = act
 let! b = act
-do! IO.writeln (a + b)
+do! IO.puts (a + b)
 `);
   const b12Neg = cli(["check", b12NegDir, "--json"], false);
   assert.equal(b12Neg.status, 1);

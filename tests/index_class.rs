@@ -79,7 +79,7 @@ def main :: unit -> i32 = \\() ->
     let b = g[\"abc\"]
     let c = g[\"\"]
     let d = g[\"ab\"]
-    do! IO.writeln ($\"{a}:{b}:{c}:{d}:{key.length}\")
+    do! IO.puts ($\"{a}:{b}:{c}:{d}:{key.length}\")
     0
 ";
     let dir = std::env::temp_dir().join(format!("tsuzuri-nc04-custom-mut-{}", std::process::id()));
@@ -552,22 +552,22 @@ instance Index<Foo, i64, i64> {
     fn index k self = self.v + deref k
 }
 def say :: string -> i64 -> i64 = \\label val ->
-    do! IO.writeln ($\"{label}\")
+    do! IO.puts ($\"{label}\")
     val
 def mk :: unit -> Foo = \\() ->
-    do! IO.writeln \"base\"
+    do! IO.puts \"base\"
     Foo { v: 100 }
 def arr :: unit -> [i64] = \\() ->
-    do! IO.writeln \"arr\"
+    do! IO.puts \"arr\"
     [10, 20, 30]
 def pick { r } :: ref mut { r } Foo -> ref mut { r } Foo = \\foo ->
-    do! IO.writeln \"pick\"
+    do! IO.puts \"pick\"
     foo
 def say_range :: i64 -> i64 -> Slice.Axis = \\a b ->
-    do! IO.writeln \"slice1\"
+    do! IO.puts \"slice1\"
     Slice.range a b
 def say_slice :: i64 -> Slice.Axis = \\i ->
-    do! IO.writeln \"slice2\"
+    do! IO.puts \"slice2\"
     Slice.at i
 def main :: unit -> i32 = \\() ->
     let a = (mk ())[say \"key\" 1]
@@ -576,7 +576,7 @@ def main :: unit -> i32 = \\() ->
     let t = Tensor.init [3, 2] (\\i -> i + 10)
     let sub = ref t[[say_range 0 2]][[say_slice 1]]
     let c = (arr ())[say \"akey\" 1]
-    do! IO.writeln ($\"{a}:{b}:{sub[[0]]}:{c}\")
+    do! IO.puts ($\"{a}:{b}:{sub[[0]]}:{c}\")
     0
 ";
     let out = run_main("eval-read", prog);
@@ -598,27 +598,27 @@ instance Index<Foo, i64, i64> {
 }
 instance IndexMut<Foo, i64, i64> {
     fn index_mut k x self =
-        do! IO.writeln \"body\"
+        do! IO.puts \"body\"
         deref self = Foo { v: (deref k) * 100 + x }
 }
 record Node { value: i64, next: Maybe<Arena.Handle<Node>> }
 def say :: string -> i64 -> i64 = \\label val ->
-    do! IO.writeln ($\"{label}\")
+    do! IO.puts ($\"{label}\")
     val
 def mk :: unit -> Foo = \\() ->
-    do! IO.writeln \"base\"
+    do! IO.puts \"base\"
     Foo { v: 100 }
 def arr :: unit -> [i64] = \\() ->
-    do! IO.writeln \"arr\"
+    do! IO.puts \"arr\"
     [10, 20, 30]
 def pick { r } :: ref mut { r } Foo -> ref mut { r } Foo = \\foo ->
-    do! IO.writeln \"pick\"
+    do! IO.puts \"pick\"
     foo
 def seen { r } :: string -> ref { r } Arena<Node> -> ref { r } Arena<Node> = \\label g ->
-    do! IO.writeln ($\"{label}\")
+    do! IO.puts ($\"{label}\")
     g
 def handle :: string -> Arena.Handle<Node> -> Arena.Handle<Node> = \\label h ->
-    do! IO.writeln ($\"{label}\")
+    do! IO.puts ($\"{label}\")
     h
 def main :: unit -> i32 = \\() ->
     let a = (say \"key\" 1)@[mk ()]
@@ -640,7 +640,7 @@ def main :: unit -> i32 = \\() ->
     let f = Maybe.or 6 ((Maybe.Some (handle \"okey\" h))?@[seen \"oarena\" (ref g)]?.value)
     let k = Maybe.or 6 ((handle \"pkey2\" h)?@[seen \"parena\" (ref g)]?.value)
     (handle \"gkey\" h)@[g].value = say \"grhs\" 8
-    do! IO.writeln ($\"{a}:{b}:{c}:{v1}:{v2}:{v3}:{d}:{e}:{f}:{k}:{h@[g].value}\")
+    do! IO.puts ($\"{a}:{b}:{c}:{v1}:{v2}:{v3}:{d}:{e}:{f}:{k}:{h@[g].value}\")
     0
 ";
     let out = run_main("eval-postfix-at", prog);
@@ -706,7 +706,7 @@ def main :: unit -> i32 = \\() ->
     let _gone = Arena.remove c (ref mut g)
     let cut = Maybe.or 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
     let gone = Maybe.or (-1) (c?@[g]?.value)
-    do! IO.writeln ($\"{redirected}:{grown}:{read}:{written}:{compound}:{optional}:{i}:{plain}:{j}:{trace}:{ws[0]}:{whole}:{cut}:{gone}\")
+    do! IO.puts ($\"{redirected}:{grown}:{read}:{written}:{compound}:{optional}:{i}:{plain}:{j}:{trace}:{ws[0]}:{whole}:{cut}:{gone}\")
     0
 ";
     let out = run_main("eval-postfix-at-changes", prog);
@@ -719,17 +719,17 @@ fn index_mut_evaluates_the_right_side_first() {
 record Foo { v: i64 }
 instance IndexMut<Foo, i64, i64> {
     fn index_mut k x self =
-        do! IO.writeln \"body\"
+        do! IO.puts \"body\"
         deref self = Foo { v: (deref k) * 100 + x }
 }
 def say :: string -> i64 -> i64 = \\label val ->
-    do! IO.writeln ($\"{label}\")
+    do! IO.puts ($\"{label}\")
     val
 def pick { r } :: ref mut { r } Foo -> ref mut { r } Foo = \\foo ->
-    do! IO.writeln \"pick\"
+    do! IO.puts \"pick\"
     foo
 def pick_array { r } :: ref mut { r } [i64] -> ref mut { r } [i64] = \\xs ->
-    do! IO.writeln \"pick_arr\"
+    do! IO.puts \"pick_arr\"
     xs
 def main :: unit -> i32 = \\() ->
     let mut foo = Foo { v: 0 }
@@ -744,7 +744,7 @@ def main :: unit -> i32 = \\() ->
     let mut i = 0
     foo[i] = { i = 2; 7 }
     let v4 = foo.v
-    do! IO.writeln ($\"{v1}:{xs[1]}:{v2}:{v3}:{v4}\")
+    do! IO.puts ($\"{v1}:{xs[1]}:{v2}:{v3}:{v4}\")
     0
 ";
     let out = run_main("eval-write", prog);
@@ -842,7 +842,7 @@ def main :: unit -> i32 = \\() ->
     let mut m = Foo { v: 2 }
     let mut rm = ref mut m
     (deref rm)[rm.v - 1] = 5
-    do! IO.writeln ($\"{read_val}:{r.v}:{m.v}\")
+    do! IO.puts ($\"{read_val}:{r.v}:{m.v}\")
     0
 ";
     let out = run_main("d9-mut-ref", prog);
@@ -1674,7 +1674,7 @@ def main :: unit -> i32 = \() ->
     (deref r)[{ r = ref mut fs; 1 }][n] += 7
     (deref r)[{ r = ref mut gs; 1 }][n] = 9
     (deref r)[n][{ r = ref mut fs; 3 }] = 8
-    do! IO.writeln ($"{fs[0].v} {fs[1].v} {gs[0].v} {gs[1].v}")
+    do! IO.puts ($"{fs[0].v} {fs[1].v} {gs[0].v} {gs[1].v}")
     let mut a: Arena<Node> = Arena.empty()
     let mut b: Arena<Node> = Arena.empty()
     let ha = Arena.insert (Node { value: 1 }) (ref mut a)
@@ -1684,7 +1684,7 @@ def main :: unit -> i32 = \() ->
     let mut rg = ref mut ga
     (deref rg)[{ rg = ref mut gb; 0 }].nodes[ha].value += 50
     (deref rg)[0].nodes[{ rg = ref mut ga; hb }].value += 70
-    do! IO.writeln ($"{ga[0].nodes[ha].value} {gb[0].nodes[hb].value}")
+    do! IO.puts ($"{ga[0].nodes[ha].value} {gb[0].nodes[hb].value}")
     let mut ta = [Tensor.init [2, 2] (\i -> i + 1)]
     let mut tb = [Tensor.init [2, 2] (\i -> i + 11)]
     let mut rt = ref mut ta
@@ -1694,7 +1694,7 @@ def main :: unit -> i32 = \() ->
     w += 5
     let sa = Tensor.sum (Tensor.view (ref ta[0]))
     let sb = Tensor.sum (Tensor.view (ref tb[0]))
-    do! IO.writeln ($"{ta[0][0, 0]} {ta[0][1, 0]} {ta[0][1, 1]} {tb[0][0, 0]} {tb[0][1, 1]} {sa} {sb}")
+    do! IO.puts ($"{ta[0][0, 0]} {ta[0][1, 0]} {ta[0][1, 1]} {tb[0][0, 0]} {tb[0][1, 1]} {sa} {sb}")
     0
 "#;
     let out = run_main("g86-redirect", prog);
@@ -1710,12 +1710,12 @@ def main :: unit -> i32 = \() ->
     let mut ra = ref mut a
     (deref ra)[{ ra = ref mut b; ha }].value += 50
     (deref ra)[{ ra = ref mut a; hb }].value = 9
-    do! IO.writeln ($"{a[ha].value} {b[hb].value}")
+    do! IO.puts ($"{a[ha].value} {b[hb].value}")
     let mut ga = Graph { nodes: a }
     let mut gb = Graph { nodes: b }
     let mut rg = ref mut ga
     rg.nodes[{ rg = ref mut gb; ha }].value += 70
-    do! IO.writeln ($"{ga.nodes[ha].value} {gb.nodes[hb].value}")
+    do! IO.puts ($"{ga.nodes[ha].value} {gb.nodes[hb].value}")
     0
 "#;
     let out = run_main("g86-arena", arena);
@@ -1736,9 +1736,9 @@ def main :: unit -> i32 = \() ->
     let ha = Arena.insert (Node { value: 1 }) (ref mut a)
     let hb = Arena.insert (Node { value: 4 }) (ref mut b)
     let mut ra = ref mut a
-    do! IO.writeln "before"
+    do! IO.puts "before"
     (deref ra)[{ ra = ref mut b; hb }].value += 50
-    do! IO.writeln ($"after {a[ha].value} {b[hb].value}")
+    do! IO.puts ($"after {a[ha].value} {b[hb].value}")
     0
 "#,
     )

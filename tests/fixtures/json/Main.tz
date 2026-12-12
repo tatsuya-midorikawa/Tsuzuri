@@ -326,7 +326,7 @@ fn descending_keys count =
 /// "k" and `number` in five digits.
 def key_name :: own i64 -> string
 fn key_name number =
-    let mut digits = to_string number
+    let mut digits = str number
     while String.len (ref digits) < 5 do digits = "0" + digits
     "k" + digits
 
@@ -556,7 +556,7 @@ fn event_text text event =
     | Json.TextToken token -> "S" + Result.get (Json.token_text text token) + (if token.escaped then "!" else "")
     | Json.NumberToken token ->
         let numeral = Result.get (Json.token_numeral text token)
-        "N" + String.from_utf8 (ref numeral.text) + "@" + to_string token.start
+        "N" + String.from_utf8 (ref numeral.text) + "@" + str token.start
     | Json.BoolToken flag -> if flag then "T" else "F"
     | Json.NullToken -> "Z"
     | Json.EndOfInput -> "$"
@@ -570,7 +570,7 @@ fn events text =
     while going do
         match state with
         | Error error ->
-            out = out + "|" + to_string (error_status (ref error))
+            out = out + "|" + str (error_status (ref error))
             going = false
             state = Error error
         | Ok reader ->
@@ -580,7 +580,7 @@ fn events text =
                 if event == Json.EndOfInput then going = false
                 state = Ok after
             | Error error ->
-                out = out + "|" + to_string (error_status (ref error))
+                out = out + "|" + str (error_status (ref error))
                 going = false
                 state = Error error
     out

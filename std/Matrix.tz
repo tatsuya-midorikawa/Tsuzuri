@@ -116,7 +116,7 @@ def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b> = \transfo
 ///
 /// ```tsuzuri run=1234
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
-/// Matrix.fold (\text x -> text + to_string x) "" m
+/// Matrix.fold (\text x -> text + str x) "" m
 /// ```
 def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Matrix<'a> -> 'state = \folder initial matrix -> Array.fold_owned folder initial (ref matrix.data)
 

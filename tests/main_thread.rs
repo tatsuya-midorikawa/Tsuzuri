@@ -437,7 +437,7 @@ fn the_other_entries_drop_at_the_end_of_their_boundaries() {
     // An IO entry: `@main` only calls `tsuzuri_main`, whose returns are the boundary's.
     let io = accepts(
         "def work :: unit -> unit = \\() -> ()\n\n\
-         MainThread.post (Owned.function (\\() -> work ()))\nIO.writeln \"start\"\n",
+         MainThread.post (Owned.function (\\() -> work ()))\nIO.puts \"start\"\n",
     );
     let console = llvm::emit(&io, llvm::Entry::Console).unwrap();
     let entry = definition(&console, "tsuzuri_main");

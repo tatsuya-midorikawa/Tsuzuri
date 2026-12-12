@@ -432,7 +432,7 @@ private def rec fold_axis :: Copy<'a> => own ('state -> 'a -> 'state) -> ref ['a
 /// ```tsuzuri run=1324
 /// let t = Tensor.init [2, 2] (\i -> i + 1)
 /// let v = Tensor.view t
-/// Tensor.fold (\text x -> text + to_string x) "" (Tensor.permute [1, 0] v)
+/// Tensor.fold (\text x -> text + str x) "" (Tensor.permute [1, 0] v)
 /// ```
 def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref View<'a> -> 'state = \folder initial view ->
     if volume (ref view.shape) == 0 then initial

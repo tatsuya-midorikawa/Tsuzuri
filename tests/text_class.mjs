@@ -28,11 +28,19 @@ const methods = ['length', 'compare', 'clone', 'find', 'rfind', 'contains', 'sta
 const ir = build('text_class_calls', join(scratch, 'calls.ll'), ['--emit', 'llvm', '-O0']).toString('utf8');
 const bodies = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.(String|Utf8String)\.\$instance\.\d+\.(\w+)\([^\n]*\{\n([\s\S]*?)^\}/gm)];
 assert.equal(bodies.length, 2 * methods.length, 'the instance methods of both types that the program calls');
+const targetNames = {
+  length: 'len',
+  starts_with: 'has_pfx',
+  ends_with: 'has_sfx',
+  to_ascii_lower: 'lower',
+  to_ascii_upper: 'upper',
+};
 for (const [, type, method, body] of bodies) {
   const calls = body.split('\n').filter((line) => /\bcall\b/.test(line) && !line.includes('@llvm.assume('));
   assert.equal(calls.length, 1, `${type}.${method} makes one call`);
-  const callee = method === 'clone' ? (type === 'String' ? '@tz.fn.$builtin.clone_string' : '@tz.fn.$builtin.Utf8String.clone')
-    : method === 'compare' ? `@tz.fn.$builtin.${type}.compare` : `@tz.fn.${type}.${method}`;
+  const target = targetNames[method] ?? method;
+  const callee = method === 'clone' ? (type === 'String' ? '@tz.fn.$builtin.strdup' : '@tz.fn.$builtin.Utf8String.clone')
+    : method === 'compare' ? `@tz.fn.$builtin.${type}.compare` : `@tz.fn.${type}.${target}`;
   assert.ok(calls[0].includes(`${callee}(`), `${type}.${method} calls ${callee}: ${calls[0]}`);
 }
 for (const type of ['String', 'Utf8String']) {

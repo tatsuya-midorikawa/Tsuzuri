@@ -300,7 +300,7 @@ def (|Length|) :: ref string -> i64
 fn (|Length|) text = text.length
 
 def (|Copy|) :: ref string -> string
-fn (|Copy|) text = clone_string text
+fn (|Copy|) text = strdup text
 
 def (|Mark|_|) :: ref mut i64 -> own i64 -> own bool -> own i64 -> bool
 fn (|Mark|_|) state digit accepted n = { deref state = deref state * 10 + digit; accepted }

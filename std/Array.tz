@@ -2336,8 +2336,8 @@ private def shuffled_with :: own Random.Pcg -> own ['a] -> ['a] = \generator sou
 /// def main :: unit -> i32 = \() ->
 ///     let! result = Array.random_shuffle_mut [1, 2, 3, 4]
 ///     match result with
-///     | Ok shuffled -> do! IO.writeln $"{shuffled}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok shuffled -> do! IO.puts $"{shuffled}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_shuffle_mut :: own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
@@ -2350,8 +2350,8 @@ def random_shuffle_mut :: own ['a] -> IO<Result<['a], Os.Error>> = \source -> en
 /// def main :: unit -> i32 = \() ->
 ///     let! result = Array.random_shuffle [1, 2, 3, 4]
 ///     match result with
-///     | Ok shuffled -> do! IO.writeln $"{shuffled}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok shuffled -> do! IO.puts $"{shuffled}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_shuffle :: Copy<'a> => own ['a] -> IO<Result<['a], Os.Error>> = \source -> entropy (\generator -> shuffled_with generator source)
@@ -2365,8 +2365,8 @@ def random_shuffle :: Copy<'a> => own ['a] -> IO<Result<['a], Os.Error>> = \sour
 /// def main :: unit -> i32 = \() ->
 ///     let! result = Array.random_choice [10, 20, 30]
 ///     match result with
-///     | Ok item -> do! IO.writeln $"{item}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok item -> do! IO.puts $"{item}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>> = \source -> entropy (\generator ->
@@ -2381,8 +2381,8 @@ def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>> = \source 
 /// def main :: unit -> i32 = \() ->
 ///     let! result = Array.random_choices 5 [10, 20, 30]
 ///     match result with
-///     | Ok items -> do! IO.writeln $"{items}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok items -> do! IO.puts $"{items}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->
@@ -2397,8 +2397,8 @@ def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Erro
 /// def main :: unit -> i32 = \() ->
 ///     let! result = Array.random_sample 2 [10, 20, 30]
 ///     match result with
-///     | Ok items -> do! IO.writeln $"{items}"
-///     | Error _ -> do! IO.writeln "no entropy"
+///     | Ok items -> do! IO.puts $"{items}"
+///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
 def random_sample :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->

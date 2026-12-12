@@ -6,7 +6,7 @@ union ExceptionKind = OverflowException
 record Exception { kind: ExceptionKind, msg: string }
 
 instance Err<Exception> {
-    fn msg error = clone_string (ref error.msg)
+    fn msg error = strdup (ref error.msg)
 }
 
 /// The exception that a checked operation raised with the runtime code `code`.

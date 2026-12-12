@@ -74,7 +74,7 @@ fn parses_local_let_rec_bindings() {
         ),
         // A body that runs IO binds.
         (
-            "def main :: unit -> i32 = \\() ->\n    let rec go = \\n -> if n == 0 then 0 else go (n - 1)\n    do! IO.writeln (to_string (go 3))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let rec go = \\n -> if n == 0 then 0 else go (n - 1)\n    do! IO.puts (str (go 3))\n    0\n",
             (1, 0),
         ),
         // An annotation, and a lambda in parentheses.
@@ -464,8 +464,8 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     // passing `s` on as a reference parameter passed the string where a reference was expected.
     // The same holds for a record, and for a function that is a local of the outer body.
     for source in [
-        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
-        "record Labeled { value: i64, label: string }\ndef f :: i64 -> i64 = \\n ->\n    let rec outer = \\(item: Labeled) ->\n        let rec inner = \\j -> if j == 0 then item.value + String.len (ref item.label) else inner (j - 1)\n        inner 3\n    outer (Labeled { value: n, label: to_string n })\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (str n)\nlet five = f 12345\n",
+        "record Labeled { value: i64, label: string }\ndef f :: i64 -> i64 = \\n ->\n    let rec outer = \\(item: Labeled) ->\n        let rec inner = \\j -> if j == 0 then item.value + String.len (ref item.label) else inner (j - 1)\n        inner 3\n    outer (Labeled { value: n, label: str n })\nlet shown = f 5\n",
         "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\k ->\n        let held = \\x -> x + n\n        let rec inner = \\j -> held j\n        inner k\n    outer 1\nlet shown = f 5\n",
     ] {
         let ir = accepts(source);
@@ -478,7 +478,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
         );
     }
     let ir = accepts(
-        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (to_string n)\nlet five = f 12345\n",
+        "def f :: i64 -> i64 = \\n ->\n    let rec outer = \\s ->\n        let rec inner = \\j -> if j == 0 then String.len (ref s) else inner (j - 1)\n        inner 3\n    outer (str n)\nlet five = f 12345\n",
     );
     let functions = lifted(&ir);
     assert_eq!(functions.len(), 2, "{ir}");
@@ -501,7 +501,7 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
     }
     // The body of a loop is part of the function body, so a group there calls the earlier one directly.
     let ir = accepts(
-        "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec early = \\k -> k + String.len (ref text)\n    let mut total = 0i64\n    for i in 0i64 .. 2i64 do\n        let rec later = \\k -> early k + i\n        total = total + later 1\n    total\nlet shown = f 12345\n",
+        "def f :: i64 -> i64 = \\n ->\n    let text = str n\n    let rec early = \\k -> k + String.len (ref text)\n    let mut total = 0i64\n    for i in 0i64 .. 2i64 do\n        let rec later = \\k -> early k + i\n        total = total + later 1\n    total\nlet shown = f 12345\n",
     );
     let functions = lifted(&ir);
     assert_eq!(functions.len(), 2, "{ir}");
@@ -550,14 +550,14 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
 #[test]
 fn local_let_rec_borrows_what_a_match_only_reads() {
     for source in [
-        "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec go = \\k ->\n        if k == 0 then\n            match text with\n            | \"12345\" -> 1\n            | _ -> 2\n        else go (k - 1)\n    go 3\nlet shown = f 12345\n",
-        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some _ -> 1\n            | Maybe.None -> 2\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
-        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match ref found with\n            | Maybe.Some s -> String.len s\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let text = str n\n    let rec go = \\k ->\n        if k == 0 then\n            match text with\n            | \"12345\" -> 1\n            | _ -> 2\n        else go (k - 1)\n    go 3\nlet shown = f 12345\n",
+        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (str n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some _ -> 1\n            | Maybe.None -> 2\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (str n)\n    let rec go = \\k ->\n        if k == 0 then\n            match ref found with\n            | Maybe.Some s -> String.len s\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
     ] {
         accepts(source);
     }
     let error = rejects(
-        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (to_string n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some s -> String.len (ref s)\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let found: Maybe<string> = Maybe.Some (str n)\n    let rec go = \\k ->\n        if k == 0 then\n            match found with\n            | Maybe.Some s -> String.len (ref s)\n            | Maybe.None -> 0\n        else go (k - 1)\n    go 2\nlet shown = f 5\n",
         "E1012",
     );
     assert_eq!(
@@ -566,7 +566,7 @@ fn local_let_rec_borrows_what_a_match_only_reads() {
     );
     // A nested closure that moves a borrowed value is reported where the closure is written, not
     // at the declaration of the value.
-    let source = "def f :: i64 -> i64 = \\n ->\n    let text = to_string n\n    let rec go = \\k ->\n        let g = \\x -> x + String.len (ref text)\n        if k == 0 then g 1 else go (k - 1)\n    go 3\nlet shown = f 12345\n";
+    let source = "def f :: i64 -> i64 = \\n ->\n    let text = str n\n    let rec go = \\k ->\n        let g = \\x -> x + String.len (ref text)\n        if k == 0 then g 1 else go (k - 1)\n    go 3\nlet shown = f 12345\n";
     let error = rejects(source, "E1012");
     assert_eq!(error.span.start, source.find("\\x ->").unwrap());
 }
@@ -580,7 +580,7 @@ fn local_let_rec_in_computation_expressions() {
         // The builder is the expected result type.
         "def compute :: i64 -> Maybe<i64> = \\n ->\n    let rec fib = \\k -> if k < 2 then k else fib (k - 1) + fib (k - 2)\n    let! start = Maybe.Some n\n    return fib start\nlet shown = compute 6\nshown\n",
         // The builder is the first `let!` source, after the `let rec` that precedes it.
-        "def main :: unit -> i32 = \\() ->\n    let rec sum = \\k -> if k == 0 then 0 else k + sum (k - 1)\n    let! _line = IO.readln ()\n    do! IO.writeln (to_string (sum 10))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let rec sum = \\k -> if k == 0 then 0 else k + sum (k - 1)\n    let! _line = IO.gets ()\n    do! IO.puts (str (sum 10))\n    0\n",
         "let compute = \\n ->\n    let rec fib = \\k -> if k < 2 then k else fib (k - 1) + fib (k - 2)\n    let! start = Maybe.Some n\n    return fib start\ncompute 6\n",
         // A group in the body of a computation whose builder is the expected result type: the
         // members are bound together, before and after a `let!`, and in the middle of the statements.
@@ -590,8 +590,8 @@ fn local_let_rec_in_computation_expressions() {
         "let job = Maybe {\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    return even 6\n}\nMaybe.get job\n",
         // The other lowerings bind consecutive statements together: IO run directly, and a builder
         // with groups before and after a `let!` (a builder without `Run` is below).
-        "def main :: unit -> i32 = \\() ->\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.writeln (to_string (even 10))\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"start\"\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.writeln (to_string (odd 7))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.puts (str (even 10))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"start\"\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.puts (str (odd 7))\n    0\n",
         "def compute :: i64 -> Maybe<bool> = \\n ->\n    let! a = Maybe.Some n\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    let! b = Maybe.Some (a + 1)\n    let rec up = \\k -> if k == 0 then 0 else down (k - 1) + 1\n    and down = \\k -> if k == 0 then 0 else up (k - 1) + 1\n    return even b && up a == a\nlet shown = compute 6\nshown\n",
     ] {
         let module = analyze(source)
@@ -664,7 +664,7 @@ fn unused_local_let_rec_warns() {
 /// the lifted function were a call, whether the function captures numbers or a borrowed array.
 #[test]
 fn deep_local_tail_recursion_does_not_grow_the_stack() {
-    let source = "record StepLog { id: i64 }\ninstance Drop<StepLog> {\n    fn drop self = do! IO.writeln $\"drop {self.id}\"\n}\n\ndef rec sum_ref :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec sum_ref values i acc = if i >= values.length then acc else sum_ref values (i + 1) (acc + values[i])\n\ndef rec trace_drop :: ref [i64] -> own i64 -> i64\nfn rec trace_drop values n =\n    let item = StepLog { id: values[n] }\n    if n == 0 then item.id else trace_drop values (n - 1)\n\ndef triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0 + sum_ref (ref values) 0 0\n\ndef main :: unit -> i32 = \\() ->\n    let small = [10, 20, 30]\n    do! IO.writeln (to_string (trace_drop (ref small) 2))\n    do! IO.writeln (to_string (triangle 1000000))\n    do! IO.writeln (to_string (walk 1000000))\n    0\n";
+    let source = "record StepLog { id: i64 }\ninstance Drop<StepLog> {\n    fn drop self = do! IO.puts $\"drop {self.id}\"\n}\n\ndef rec sum_ref :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec sum_ref values i acc = if i >= values.length then acc else sum_ref values (i + 1) (acc + values[i])\n\ndef rec trace_drop :: ref [i64] -> own i64 -> i64\nfn rec trace_drop values n =\n    let item = StepLog { id: values[n] }\n    if n == 0 then item.id else trace_drop values (n - 1)\n\ndef triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0 + sum_ref (ref values) 0 0\n\ndef main :: unit -> i32 = \\() ->\n    let small = [10, 20, 30]\n    do! IO.puts (str (trace_drop (ref small) 2))\n    do! IO.puts (str (triangle 1000000))\n    do! IO.puts (str (walk 1000000))\n    0\n";
     let ir = accepts(source);
     let functions = lifted(&ir);
     assert!(

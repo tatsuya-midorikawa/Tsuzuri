@@ -36,7 +36,7 @@ fn doubled values =
     mapped
 
 export def greet :: ref string -> string
-fn greet name = clone_string name + "!"
+fn greet name = strdup name + "!"
 
 export def divide :: own i64 -> own i64 -> i64
 fn divide a b = a / b

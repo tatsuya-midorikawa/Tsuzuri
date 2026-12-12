@@ -1,7 +1,7 @@
 tzroutine {
-    do! IO.writeln "first"
+    do! IO.puts "first"
     let! line = IO.pure "second"
-    do! IO.writeln line
+    do! IO.puts line
 }
 0
 

@@ -312,7 +312,7 @@ fn owning_generic_callbacks_constrain_implicit_borrows_before_value_arguments() 
     let source = "def apply :: own ('a -> 'b) -> own 'a -> 'b = \\f x -> f x\n\
         export def answer :: i64 = { let text = \"abc\"; \
         let size = apply String.len text; \
-        let copied = clone_string text; assert (copied == text); \
+        let copied = strdup text; assert (copied == text); \
         size + text.length }\n";
     assert_eq!(ir("2027", source), ir("2026", source));
     let borrowed = source
@@ -429,7 +429,7 @@ fn call_results_without_a_known_type_are_lent_to_read_parameters() {
         ("    let g = \\value -> value + 1\n", "id (g input)"),
         ("    let xs = [input, 2]\n", "id (Array.get 0 xs)"),
         (
-            "    let mk = Owned.function (\\(n: i64) -> to_string n)\n",
+            "    let mk = Owned.function (\\(n: i64) -> str n)\n",
             "String.len (Owned.call (ref mk) input)",
         ),
     ];
@@ -1606,7 +1606,7 @@ fn function_clauses_after_a_moving_pattern_are_named_as_the_second_use() {
                 "    let f = \\(s: string) ->",
                 "        | t when t.length > 3 -> 1",
                 "        | _ -> 0",
-                "    f (to_string 12345)",
+                "    f (str 12345)",
             ]),
             "let f = \\",
             "->\n        ",
@@ -2376,8 +2376,8 @@ fn annotated_reference_parameters_keep_their_in_place_writes_tracked() {
             put,
             "export def run :: i64 -> i64 = \\n ->",
             "    let mut arr = [\\() -> 0]",
-            "    { let local = to_string n; put arr local (\\(s: ref string) -> s.length) }",
-            "    let other = to_string 987654321",
+            "    { let local = str n; put arr local (\\(s: ref string) -> s.length) }",
+            "    let other = str 987654321",
             "    arr[0] () + other.length * 0",
         ])
     };
@@ -2393,7 +2393,7 @@ fn annotated_reference_parameters_keep_their_in_place_writes_tracked() {
             "    let m = Mutex.create [\\() -> 0]",
             "    let mr = ref m",
             &format!(
-                "    {{ let texts = [to_string n, \"bb\"]; let ks = Array.map (\\{parameter} -> {{ Mutex.with_lock mr (\\slot -> Array.write 0 (\\() -> t.length) slot); 1 }}) texts; () }}"
+                "    {{ let texts = [str n, \"bb\"]; let ks = Array.map (\\{parameter} -> {{ Mutex.with_lock mr (\\slot -> Array.write 0 (\\() -> t.length) slot); 1 }}) texts; () }}"
             ),
             "    Mutex.with_lock mr (\\slot -> slot[0] ())",
         ])
@@ -2441,7 +2441,7 @@ fn annotated_reference_parameters_keep_their_in_place_writes_tracked() {
             put,
             "def consume :: own string -> i64 = \\text -> text.length",
             "export def run :: i64 -> i64 = \\n ->",
-            "    let local = to_string n",
+            "    let local = str n",
             "    let mut arr = [\\() -> 0]",
             "    put arr local",
             "    let c = consume local",
@@ -2628,7 +2628,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
     // of them (`annotated_reference_later_rules`). No program here changed between the two merges
     // except through A31's rules, which change the twin in the same way.
     const SLOT: &str = "ref mut [(unit -> i64)]";
-    const OTHER: &str = "let other = [to_string 777777, to_string 88888888, to_string 12345678]";
+    const OTHER: &str = "let other = [str 777777, str 88888888, str 12345678]";
     const RECORD: &[&str] = &["record Rec { name: string, count: i64 }"];
     const SINK: [&str; 4] = [
         "let m = Mutex.create [\\() -> 0]",
@@ -2677,7 +2677,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
     };
     let handed = |run: &'static [&'static str]| LaterRule {
         prelude: &[
-            "def push_all :: ref mut Vec<string> -> unit\nfn push_all v = { let mut i = 0; while i < 100 do { Vec.push_mut (to_string i) v; i = i + 1 } }",
+            "def push_all :: ref mut Vec<string> -> unit\nfn push_all v = { let mut i = 0; while i < 100 do { Vec.push_mut (str i) v; i = i + 1 } }",
         ],
         explicit: "ref mut Vec<string> -> ((unit -> i64) -> unit) -> unit".to_string(),
         conventions: "mut Vec<string> -> ((unit -> i64) -> unit) -> unit".to_string(),
@@ -2723,10 +2723,8 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         conventions: "(((unit -> i64) -> unit) * i64) -> i64".to_string(),
         plain: "p",
         annotated: "((use, z): ref (((unit -> i64) -> unit) * i64))".to_string(),
-        body: "match p with | (use, z) -> { let s = to_string 123456789; let b = ref s; use (\\() -> String.len b); z }",
-        annotated_body: Some(
-            "let s = to_string 123456789; let b = ref s; use (\\() -> String.len b); z",
-        ),
+        body: "match p with | (use, z) -> { let s = str 123456789; let b = ref s; use (\\() -> String.len b); z }",
+        annotated_body: Some("let s = str 123456789; let b = ref s; use (\\() -> String.len b); z"),
         run,
     };
     let maybe = |run: &'static [&'static str]| LaterRule {
@@ -2735,7 +2733,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         conventions: "Maybe<(unit -> i64) -> unit> -> i64".to_string(),
         plain: "p",
         annotated: "(p: ref Maybe<(unit -> i64) -> unit>)".to_string(),
-        body: "match p with | Maybe.Some use -> { let s = to_string 123456789; let b = ref s; use (\\() -> String.len b); 3 } | Maybe.None -> 0",
+        body: "match p with | Maybe.Some use -> { let s = str 123456789; let b = ref s; use (\\() -> String.len b); 3 } | Maybe.None -> 0",
         annotated_body: None,
         run,
     };
@@ -2745,7 +2743,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         conventions: "Box -> i64".to_string(),
         plain: "p",
         annotated: "(p: ref Box)".to_string(),
-        body: "let s = to_string 123456789; let b = ref s; p.use (\\() -> String.len b); p.z",
+        body: "let s = str 123456789; let b = ref s; p.use (\\() -> String.len b); p.z",
         annotated_body: None,
         run,
     };
@@ -2754,10 +2752,10 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         // at is replaced afterwards (`m01`).
         (
             record(
-                "let sr = ref r.name; Array.write 0 (\\() -> String.len sr) slot; r.name = to_string 5",
+                "let sr = ref r.name; Array.write 0 (\\() -> String.len sr) slot; r.name = str 5",
                 "unit",
                 &[
-                    "let mut v0 = Rec { name: to_string n, count: 0 }",
+                    "let mut v0 = Rec { name: str n, count: 0 }",
                     "let mut arr = [\\() -> 0]",
                     "CALL (ref mut v0) (ref mut arr)",
                     OTHER,
@@ -2770,10 +2768,10 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         // The same with a pushed vector whose element the stored borrow points at (`m03`).
         (
             element(
-                "let sr = ref v[0]; Array.write 0 (\\() -> String.len sr) slot; let mut i = 0; while i < 100 do { Vec.push_mut (to_string i) v; i = i + 1 }",
+                "let sr = ref v[0]; Array.write 0 (\\() -> String.len sr) slot; let mut i = 0; while i < 100 do { Vec.push_mut (str i) v; i = i + 1 }",
                 &[
                     "let mut v0: Vec<string> = Vec.empty()",
-                    "Vec.push_mut (to_string n) (ref mut v0)",
+                    "Vec.push_mut (str n) (ref mut v0)",
                     "let mut arr = [\\() -> 0]",
                     "CALL (ref mut v0) (ref mut arr)",
                     OTHER,
@@ -2790,7 +2788,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 "let m = Mutex.create [\\() -> 0]",
                 "let mr = ref m",
                 "let mut v0: Vec<string> = Vec.empty()",
-                "Vec.push_mut (to_string n) (ref mut v0)",
+                "Vec.push_mut (str n) (ref mut v0)",
                 "CALL (ref mut v0) (\\g -> Mutex.with_lock mr (\\slot -> Array.write 0 g slot))",
                 OTHER,
                 "Mutex.with_lock mr (\\slot -> slot[0] ()) + other.length * 0",
@@ -2803,7 +2801,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         (
             view(&[
                 "let mut arr = [\\() -> 0]",
-                "{ let v0 = Maybe.Some (to_string n); CALL (ref v0) (ref mut arr) }",
+                "{ let v0 = Maybe.Some (str n); CALL (ref v0) (ref mut arr) }",
                 OTHER,
                 "arr[0] () + other.length * 0",
             ]),
@@ -2813,7 +2811,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         (
             nested_view(&[
                 "let mut arr = [\\() -> 0]",
-                "{ let pp = (Maybe.Some (to_string n), 1); CALL (ref pp) (ref mut arr) }",
+                "{ let pp = (Maybe.Some (str n), 1); CALL (ref pp) (ref mut arr) }",
                 OTHER,
                 "arr[0] () + other.length * 0",
             ]),
@@ -2824,7 +2822,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
             view_callback(&[
                 "let mx = Mutex.create [\\() -> 0]",
                 "let mr = ref mx",
-                "let k = { let v0 = Maybe.Some (to_string n); CALL (ref v0) (\\f -> Mutex.with_lock mr (\\slot -> Array.write 0 f slot)) }",
+                "let k = { let v0 = Maybe.Some (str n); CALL (ref v0) (\\f -> Mutex.with_lock mr (\\slot -> Array.write 0 f slot)) }",
                 OTHER,
                 "k + Mutex.with_lock (ref mx) (\\slot -> slot[0] ()) + other.length * 0",
             ]),
@@ -2907,7 +2905,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 "let sr = ref r.name; Array.write 0 (\\() -> String.len sr) slot; r.count = 5",
                 "unit",
                 &[
-                    "let mut v0 = Rec { name: to_string n, count: 0 }",
+                    "let mut v0 = Rec { name: str n, count: 0 }",
                     "let mut arr = [\\() -> 0]",
                     "CALL (ref mut v0) (ref mut arr)",
                     "arr[0] () + v0.count",
@@ -2920,7 +2918,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 "let sr = ref r.name; Array.write 0 (\\() -> String.len sr) slot; String.len (ref r.name) + r.count",
                 "i64",
                 &[
-                    "let mut v0 = Rec { name: to_string n, count: 1 }",
+                    "let mut v0 = Rec { name: str n, count: 1 }",
                     "let mut arr = [\\() -> 0]",
                     "let k = CALL (ref mut v0) (ref mut arr)",
                     "arr[0] () + k",
@@ -2933,7 +2931,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 "let sr = ref r.name; Array.write 0 (\\() -> String.len sr) slot",
                 "unit",
                 &[
-                    "let mut v0 = Rec { name: to_string n, count: 3 }",
+                    "let mut v0 = Rec { name: str n, count: 3 }",
                     "let mut arr = [\\() -> 0]",
                     "CALL (ref mut v0) (ref mut arr)",
                     "arr[0] () + v0.count",
@@ -2946,7 +2944,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 "let sr = ref v[0]; Array.write 0 (\\() -> String.len sr) slot",
                 &[
                     "let mut v0: Vec<string> = Vec.empty()",
-                    "Vec.push_mut (to_string n) (ref mut v0)",
+                    "Vec.push_mut (str n) (ref mut v0)",
                     "let mut arr = [\\() -> 0]",
                     "CALL (ref mut v0) (ref mut arr)",
                     "arr[0] () + v0.length",
@@ -2964,11 +2962,11 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
                 conventions: "mut Vec<string> -> ((unit -> i64) -> i64) -> i64".to_string(),
                 plain: "v use",
                 annotated: "(v: ref mut Vec<string>) use".to_string(),
-                body: "let sr = ref v[0]; let k = use (\\() -> String.len sr); let mut i = 0; while i < 100 do { Vec.push_mut (to_string i) v; i = i + 1 }; k",
+                body: "let sr = ref v[0]; let k = use (\\() -> String.len sr); let mut i = 0; while i < 100 do { Vec.push_mut (str i) v; i = i + 1 }; k",
                 annotated_body: None,
                 run: &[
                     "let mut v0: Vec<string> = Vec.empty()",
-                    "Vec.push_mut (to_string n) (ref mut v0)",
+                    "Vec.push_mut (str n) (ref mut v0)",
                     "CALL (ref mut v0) (\\g -> g ())",
                 ],
             },
@@ -2977,7 +2975,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         (
             handed(&[
                 "let mut v0: Vec<string> = Vec.empty()",
-                "Vec.push_mut (to_string n) (ref mut v0)",
+                "Vec.push_mut (str n) (ref mut v0)",
                 "CALL (ref mut v0) (\\g -> { let _x = g (); () })",
                 "v0.length",
             ]),
@@ -2985,7 +2983,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         ),
         (
             view(&[
-                "let v0 = Maybe.Some (to_string n)",
+                "let v0 = Maybe.Some (str n)",
                 "let mut arr = [\\() -> 0]",
                 "CALL (ref v0) (ref mut arr)",
                 "arr[0] ()",
@@ -2994,7 +2992,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         ),
         (
             nested_view(&[
-                "let pp = (Maybe.Some (to_string n), 1)",
+                "let pp = (Maybe.Some (str n), 1)",
                 "let mut arr = [\\() -> 0]",
                 "CALL (ref pp) (ref mut arr)",
                 "arr[0] ()",
@@ -3003,7 +3001,7 @@ fn annotated_reference_parameters_follow_the_later_rules_of_in_place_writes() {
         ),
         (
             view_callback(&[
-                "let v0 = Maybe.Some (to_string n)",
+                "let v0 = Maybe.Some (str n)",
                 "let mx = Mutex.create [\\() -> 0]",
                 "let mr = ref mx",
                 "let k = CALL (ref v0) (\\f -> Mutex.with_lock mr (\\slot -> Array.write 0 f slot))",
@@ -3065,16 +3063,16 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
     // 12), a reference that points to one of two values (`if n > 0 then ref mut a else ref mut b`)
     // made each value keep a borrow of the other's part, so every spelling of the safe order was
     // rejected (`assignment_extends_borrow` at `a`); the unsafe order is still rejected.
-    const OTHER: &str = "let other = [to_string 777777, to_string 88888888, to_string 12345678]";
-    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.writeln (\"drop \" + to_string (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
-    const CALLER: &str = "record Caller { f: unit -> i64 }\ninstance Drop<Caller> {\n    fn drop c = do! IO.writeln (\"drop \" + to_string (c.f ()))\n}";
+    const OTHER: &str = "let other = [str 777777, str 88888888, str 12345678]";
+    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.puts (\"drop \" + str (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
+    const CALLER: &str = "record Caller { f: unit -> i64 }\ninstance Drop<Caller> {\n    fn drop c = do! IO.puts (\"drop \" + str (c.f ()))\n}";
     const LOOK: &str = "def look :: ref string -> i64\nfn look t =\n    match String.find (ref \"9\") t with\n    | Maybe.Some i -> i\n    | Maybe.None -> -1";
     const LOCK_RUN: &[&str] = &[
-        "let m = Mutex.create [to_string n]",
+        "let m = Mutex.create [str n]",
         "let m2 = Mutex.create [\\() -> 0]",
         "let rm2 = ref m2",
         "Mutex.with_lock (ref m) (\\a -> CALL a rm2)",
-        "Mutex.with_lock (ref m) (\\a -> Array.set 0 (to_string 5) a)",
+        "Mutex.with_lock (ref m) (\\a -> Array.set 0 (str 5) a)",
         OTHER,
         "Mutex.with_lock rm2 (\\b -> b[0] ()) + other.length * 0",
     ];
@@ -3179,7 +3177,7 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
     const SHARED_RUN: [&str; 4] = [
         "let m = Mutex.create [\\() -> 0]",
         "let mr = ref m",
-        "let mut v0 = Rec { name: to_string n, count: 3 }",
+        "let mut v0 = Rec { name: str n, count: 3 }",
         "CALL (ref mut v0) (\\g -> Mutex.with_lock mr (\\slot -> Array.write 0 g slot))",
     ];
     // (case, code, kind, whether the `if` spelling reports the same code and kind)
@@ -3198,7 +3196,7 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
                 SHARED_RUN[1],
                 SHARED_RUN[2],
                 SHARED_RUN[3],
-                "v0.name = to_string 1",
+                "v0.name = str 1",
                 "Mutex.with_lock mr (\\slot -> slot[0] ()) + v0.count",
             ]),
             "E1014",
@@ -3208,7 +3206,7 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
         (
             temps(
                 false,
-                &["CALL (to_string n) (Holder { cell: Mutex.create [\\() -> 0] })"],
+                &["CALL (str n) (Holder { cell: Mutex.create [\\() -> 0] })"],
             ),
             "E1013",
             "assignment_extends_borrow",
@@ -3217,7 +3215,7 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
         (
             cell(&[
                 "let m0 = Mutex.create [Caller { f: \\() -> 0 }]",
-                "let s0 = to_string n",
+                "let s0 = str n",
                 "let k = CALL (ref s0) (ref m0)",
                 "k",
             ]),
@@ -3226,7 +3224,7 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
             true,
         ),
         (
-            cell(&["CALL (to_string n) (Mutex.create [Caller { f: \\() -> 0 }])"]),
+            cell(&["CALL (str n) (Mutex.create [Caller { f: \\() -> 0 }])"]),
             "E1013",
             "assignment_extends_borrow",
             false,
@@ -3396,13 +3394,13 @@ fn annotated_reference_parameters_follow_the_drop_order_and_lock_rules_of_in_pla
         (
             temps(
                 true,
-                &["CALL (Holder { cell: Mutex.create [\\() -> 0] }) (to_string n)"],
+                &["CALL (Holder { cell: Mutex.create [\\() -> 0] }) (str n)"],
             ),
             false,
         ),
         (
             cell(&[
-                "let s0 = to_string n",
+                "let s0 = str n",
                 "let m0 = Mutex.create [Caller { f: \\() -> 0 }]",
                 "let k = CALL (ref s0) (ref m0)",
                 "k",
@@ -3501,8 +3499,8 @@ fn annotated_reference_parameters_follow_the_replacement_rules_of_in_place_write
     // conventions twins cannot dereference their value views (`E1005`), so the annotated `def` is
     // compared with `twin`. Before this merge every unsafe spelling here, the twin too, was
     // accepted and read freed text (`-1`).
-    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.writeln (\"drop \" + to_string (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
-    const HOLDER2: &str = "record Holder2 { cell: Arc<Mutex<[unit -> i64]>> }\ninstance Drop<Holder2> {\n    fn drop h = do! IO.writeln (\"drop \" + to_string (Mutex.with_lock (Arc.get (ref h.cell)) (\\b -> b[0] ())))\n}";
+    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.puts (\"drop \" + str (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
+    const HOLDER2: &str = "record Holder2 { cell: Arc<Mutex<[unit -> i64]>> }\ninstance Drop<Holder2> {\n    fn drop h = do! IO.puts (\"drop \" + str (Mutex.with_lock (Arc.get (ref h.cell)) (\\b -> b[0] ())))\n}";
     const LOOK: &str = "def look :: ref string -> i64\nfn look t =\n    match String.find (ref \"9\") t with\n    | Maybe.Some i -> i\n    | Maybe.None -> -1";
     const PA: &str = "record PA { h: Holder, a: [string] }\ndef mkpa :: unit -> PA\nfn mkpa _u = PA { h: Holder { cell: Mutex.create [\\() -> 0] }, a: [String.repeat 4 (ref \"123456789\")] }";
     const COPY_OUT: &str = "def copy_out :: ref [unit -> i64] -> ref Mutex<[unit -> i64]> -> unit\nfn copy_out b out = Mutex.with_lock out (\\o -> Array.write 0 b[0] o)";
@@ -3628,7 +3626,7 @@ fn annotated_reference_parameters_passed_to_a_function_value_with_temporaries() 
         program(&[
             "record Holder { cell: Mutex<[unit -> i64]> }",
             "instance Drop<Holder> {",
-            "    fn drop h = do! IO.writeln (\"drop \" + to_string (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))",
+            "    fn drop h = do! IO.puts (\"drop \" + str (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))",
             "}",
             "def look :: ref string -> i64",
             "fn look t =",
@@ -3706,7 +3704,7 @@ fn annotated_reference_parameters_follow_the_kept_parts_of_in_place_writes() {
     // unsafe order fails with the twin's code and kind at the same expression. Before this merge
     // every spelling of the safe order was rejected (`self_referential_store` at `p1`, or
     // `assignment_extends_borrow` for the reference to one of two values), A31's own too.
-    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.writeln (\"drop \" + to_string (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
+    const HOLDER: &str = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.puts (\"drop \" + str (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}";
     const LOOK: &str = "def look :: ref string -> i64\nfn look t =\n    match String.find (ref \"9\") t with\n    | Maybe.Some i -> i\n    | Maybe.None -> -1";
     const PAIR_OK: &str = "record PairOk { h: Holder, s: string }\ndef mkpo :: unit -> PairOk\nfn mkpo _u = PairOk { h: Holder { cell: Mutex.create [\\() -> 0] }, s: String.repeat 4 (ref \"123456789\") }";
     const CROSS_BODY: &str =
@@ -3938,7 +3936,7 @@ fn annotated_reference_parameters_follow_the_loop_rules_of_in_place_writes() {
     // spelling, A31's own too, and the `loopplace` loop did not settle.
     const HOLDER: &str = r#"record Holder { cell: Mutex<[unit -> i64]> }
 instance Drop<Holder> {
-    fn drop h = do! IO.writeln ("drop " + to_string (Mutex.with_lock (ref h.cell) (\b -> b[0] ())))
+    fn drop h = do! IO.puts ("drop " + str (Mutex.with_lock (ref h.cell) (\b -> b[0] ())))
 }
 def look :: ref string -> i64
 fn look t =
@@ -4001,7 +3999,7 @@ fn run n =
     let out = mkh ()
     let k = renew (ref mut p0) (ref out) n
     Mutex.with_lock (ref out.cell) (\b -> b[0] ()) + k
-do! IO.writeln (to_string (run 1))
+do! IO.puts (str (run 1))
 "#;
     const KEEP: &str = "    let t = ref p.a[0]\n    Mutex.with_lock (ref p.h.cell) (\\b -> Array.write 0 (\\() -> look t) b)\n";
     const REPLACE: &str = "    deref p = mkpa ()\n";
@@ -4080,7 +4078,7 @@ fn run n =
     let out = mkh ()
     let p1 = P { s: String.repeat 4 (ref "123456789"), f: \() -> 5 }
     stash (ref p1) (ref out) n
-do! IO.writeln (to_string (run 1))
+do! IO.puts (str (run 1))
 "#,
         );
         source
@@ -4139,7 +4137,7 @@ fn run n =
     let keep = Arc.new (Mutex.create [\() -> 0])
     let k = run2 (ref mut b) (Arc.share (ref keep)) n
     Mutex.with_lock (Arc.get (ref keep)) (\c -> c[0] ()) + k
-do! IO.writeln (to_string (run 1))
+do! IO.puts (str (run 1))
 "#,
         );
         source

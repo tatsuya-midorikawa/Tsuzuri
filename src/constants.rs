@@ -112,8 +112,8 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             if text == "not" {
                 return Some("not");
             }
-            if text == "clone_string" {
-                return Some("clone_string");
+            if matches!(text, "strdup" | "clone_string") {
+                return Some("strdup");
             }
             let (module, member) = text.split_once('.')?;
             match_mod_member(module, member)
@@ -136,7 +136,7 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
                 | "String.from_utf8_lossy"
                 | "String.is_well_formed"
                 | "String.to_well_formed"
-                | "clone_string"
+                | "strdup"
                 | "Utf8String.len"
                 | "Utf8String.count_chars"
                 | "Utf8String.chars"

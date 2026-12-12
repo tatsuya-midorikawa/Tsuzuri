@@ -446,9 +446,9 @@ def check :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -> bool
     if failed then
         match shrink generator property failing with
         | (smallest, shrinks) ->
-            let header = "property failed at case " + to_string (case + 1) + " of " + to_string cases + " (seed " + to_string seed + ")"
+            let header = "property failed at case " + str (case + 1) + " of " + str cases + " (seed " + str seed + ")"
             let found = "counterexample: " + describe show generator smallest
-            let original = "shrunk " + to_string shrinks + " times from " + describe show generator failing
+            let original = "shrunk " + str shrinks + " times from " + describe show generator failing
             Debug.print (ref header)
             Debug.print (ref found)
             Debug.print (ref original)
@@ -511,15 +511,15 @@ def check_where :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -
             | _ -> true
         match shrink generator holds failing with
         | (smallest, shrinks) ->
-            let header = "property failed after " + to_string (tried + 1) + " tries (seed " + to_string seed + ")"
+            let header = "property failed after " + str (tried + 1) + " tries (seed " + str seed + ")"
             let found = "counterexample: " + describe show generator smallest
-            let original = "shrunk " + to_string shrinks + " times from " + describe show generator failing
+            let original = "shrunk " + str shrinks + " times from " + describe show generator failing
             Debug.print (ref header)
             Debug.print (ref found)
             Debug.print (ref original)
             assert false
     elif valid < cases then
-        Debug.print (ref ("property gave up: " + to_string valid + " of " + to_string cases + " values were valid after " + to_string tried + " tries (seed " + to_string seed + ")"))
+        Debug.print (ref ("property gave up: " + str valid + " of " + str cases + " values were valid after " + str tried + " tries (seed " + str seed + ")"))
         assert false
 
 /// Checks `property` on 100 valid values of `generator`, as `check_where` with `Display.display`.

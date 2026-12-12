@@ -6,7 +6,7 @@ def step :: ref mut State -> i64 -> i64 -> unit = \s a b ->
 
 let mut st = State { count: 5 }
 step (ref mut st) st.count (peek (ref st))
-do! IO.writeln $"{st.count}"
+do! IO.puts $"{st.count}"
 
 // rule: OWN-035
 // expect: stdout "20\n"

@@ -94,7 +94,7 @@ fn hint_text_follows_the_style() {
             hint.id,
             hint.help
         );
-        // A title starts with a capital or with an identifier, as in `to_string and Display.display`.
+        // A title starts with a capital or with an identifier, as in `str and Display.display`.
         assert!(
             !hint.title.is_empty() && hint.title.len() <= 60 && !hint.title.ends_with('.'),
             "{}: {}",

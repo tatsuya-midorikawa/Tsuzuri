@@ -645,7 +645,7 @@ mod tests {
                 order: (1, 4, 9),
                 span: loc.clone(),
                 length: 1,
-                via: vec!["IO.writeln".into()],
+                via: vec!["IO.puts".into()],
                 left_out: 0,
             },
         );

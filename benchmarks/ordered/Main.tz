@@ -93,7 +93,7 @@ fn set_algebra size =
 
 def main :: Array<string> -> i32 = \args ->
     let size: i64 = Maybe.get (Parse.parse (ref args[1]))
-    let name = clone_string (ref args[0])
+    let name = strdup (ref args[0])
     let outcome =
         if name == "insert_random" then insert_random size
         elif name == "lookup_random" then lookup_random size
@@ -102,5 +102,5 @@ def main :: Array<string> -> i32 = \args ->
         elif name == "update_counter" then update_counter size
         else set_algebra size
     match outcome with
-    | (checksum, elapsed) -> do! IO.writeln $"{name} {size} {checksum} {elapsed}"
+    | (checksum, elapsed) -> do! IO.puts $"{name} {size} {checksum} {elapsed}"
     0

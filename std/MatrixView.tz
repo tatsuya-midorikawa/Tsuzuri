@@ -205,7 +205,7 @@ def own { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
 /// ```tsuzuri run=1324
 /// let data = [1, 2, 3, 4]
 /// let flipped = MatrixView.transpose (MatrixView.of_array 2 2 data)
-/// MatrixView.fold (\text x -> text + to_string x) "" flipped
+/// MatrixView.fold (\text x -> text + str x) "" flipped
 /// ```
 def fold { r } :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> MatrixView<'a> { r } -> 'state = \folder initial view ->
     if view.rows == 0 || view.cols == 0 then initial else

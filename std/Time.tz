@@ -14,8 +14,8 @@ private def pause :: own i64 -> Result<unit, Os.Error> = \milliseconds ->
 /// let! _slept = Time.msleep 10
 /// let! stop = Time.mono ()
 /// match (start, stop) with
-/// | (Result.Ok first, Result.Ok last) -> IO.writeln (to_string ((last - first) / 1000000) + " ms")
-/// | _ -> IO.writeln "no clock"
+/// | (Result.Ok first, Result.Ok last) -> IO.puts (str ((last - first) / 1000000) + " ms")
+/// | _ -> IO.puts "no clock"
 /// ```
 def mono :: own unit -> IO<Result<i64, Os.Error>> = \_unit -> IO.map (\() -> reading 0i32) (IO.pure ())
 
@@ -24,8 +24,8 @@ def mono :: own unit -> IO<Result<i64, Os.Error>> = \_unit -> IO.map (\() -> rea
 /// ```tsuzuri
 /// let! now = Time.unix ()
 /// match now with
-/// | Result.Ok nanoseconds -> IO.writeln (to_string (nanoseconds / 1000000000) + " s since 1970")
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok nanoseconds -> IO.puts (str (nanoseconds / 1000000000) + " s since 1970")
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def unix :: own unit -> IO<Result<i64, Os.Error>> = \_unit -> IO.map (\() -> reading 1i32) (IO.pure ())
 
@@ -34,7 +34,7 @@ def unix :: own unit -> IO<Result<i64, Os.Error>> = \_unit -> IO.map (\() -> rea
 /// ```tsuzuri
 /// let! slept = Time.msleep 250
 /// match slept with
-/// | Result.Ok _ -> IO.writeln "a quarter second later"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "a quarter second later"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def msleep :: own i64 -> IO<Result<unit, Os.Error>> = \milliseconds -> IO.map (\() -> pause milliseconds) (IO.pure ())

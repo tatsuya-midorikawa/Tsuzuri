@@ -12,7 +12,7 @@ No GC: an owned value has one owner, a binding, and is freed when it leaves scop
 - A plain parameter of a heap type (`string`, array, `Vec`, record that needs freeing), a bare `'a` or a function borrows like `ref T`; numbers pass by value.
 - A move in one `if`/`match` branch, or in a loop body of an outer value, makes the next use E1012.
 - `let t = r.title` moves one field; the Copy fields of `r` stay readable. A non-Copy element cannot move out of `xs[i]`: use `ref xs[i]`. `{ r with f = v }` consumes a non-Copy `r`. A lambda that names a non-Copy local moves it in (a later use is E1012); a `ref mut` borrow, an `Atomic` or a `Mutex` cannot be captured (E1005).
-- Fix E1012: borrow (`ref T`), copy (`clone_string s`, `Array.copy (ref xs)`), or move last.
+- Fix E1012: borrow (`ref T`), copy (`strdup s`, `Array.copy (ref xs)`), or move last.
 
 ## Borrows
 - `ref x` reads; many may coexist. `ref mut x` writes, needs `let mut x` (else E1014), and excludes every other use of `x` until its last use (E1014). `deref r` reads, `deref r = v` writes.
@@ -30,7 +30,7 @@ def main :: unit -> i32 = \() ->
     bump n
     Array.sort_mut (ref mut xs[0..])
     Array.write 0 (xs[1] * 10) xs
-    do! IO.writeln $"{n} {xs[0]} {total xs}"
+    do! IO.puts $"{n} {xs[0]} {total xs}"
     0
 ```
 - Through a `let mut` owner, a `ref mut T`, or a `mut T` parameter (it borrows to write), `p.x = v` and `xs[i] = v` assign in place. `Vec.push x v` mutates `v` and returns unit. `Array`/`List` `map`, `iter`, `fold` pass read views.
@@ -42,7 +42,7 @@ def bump :: i64 -> mut Counter -> unit = \step c -> c.value = c.value + step
 def main :: unit -> i32 = \() ->
     let mut c = Counter { value: 40 }
     bump 2 c
-    do! IO.writeln c.value
+    do! IO.puts c.value
     0
 ```
 

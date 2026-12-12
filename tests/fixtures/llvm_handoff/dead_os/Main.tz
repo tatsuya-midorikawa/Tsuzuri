@@ -4,5 +4,5 @@
 def never_called :: own string -> IO<Result<string, Os.Error>> = \path -> File.reads path
 
 def main :: unit -> i32 = \() ->
-    do! IO.writeln "ok"
+    do! IO.puts "ok"
     0

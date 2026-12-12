@@ -61,7 +61,7 @@ for o in options do
 for m in mixed do
     total = total + m.b + m.d
 for s in shapes do
-    total = total + to_int (area s)
+    total = total + int (area s)
 for s in smalls do
     total = total + small s
 for f in flags do

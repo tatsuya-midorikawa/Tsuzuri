@@ -119,8 +119,8 @@ fn implicit_arguments_cover_places_functions_and_pipelines() {
         ),
     ]);
     same_ir(&[
-        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string ref text; String.len ref text + Utf8String.len ref bytes + copied.length + text.length }",
-        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string text; String.len text + Utf8String.len bytes + copied.length + text.length }",
+        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = strdup ref text; String.len ref text + Utf8String.len ref bytes + copied.length + text.length }",
+        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = strdup text; String.len text + Utf8String.len bytes + copied.length + text.length }",
     ]);
     same_ir(&[
         "def f :: i64\nfn f = { let text = \"lambda\"; (\\(value: ref string) -> value.length) (ref text) }",

@@ -11,7 +11,7 @@
   },
   "Console entry": {
     "prefix": "main",
-    "body": ["def main :: unit -> i32 = \\\\() ->", "    do! IO.writeln \"${1:Hello, Tsuzuri!}\"", "    $0", "    0"],
+    "body": ["def main :: unit -> i32 = \\\\() ->", "    do! IO.puts \"${1:Hello, Tsuzuri!}\"", "    $0", "    0"],
     "description": "Main.tz entry point; its value is the exit code"
   },
   "Console entry with arguments": {
@@ -36,7 +36,7 @@
   },
   "Try finally": {
     "prefix": "tryfinally",
-    "body": ["try", "    ${1:@checked x + 1}", "with", "| ${2:e} -> ${3:e}", "finally", "    ${4:do! IO.writeln \"done\"}$0"],
+    "body": ["try", "    ${1:@checked x + 1}", "with", "| ${2:e} -> ${3:e}", "finally", "    ${4:do! IO.puts \"done\"}$0"],
     "description": "try ... with ... finally expression"
   },
   "Test": {

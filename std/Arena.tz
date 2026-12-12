@@ -469,7 +469,7 @@ private def rec iter_from :: ref Arena<'a> -> own i64 -> Seq<(Handle<'a> * ref '
 /// for value in 1i64 ..= 3 do
 ///     let _handle = Arena.insert value (ref mut arena)
 /// let mut text = ""
-/// for (_handle, value) in Arena.iter arena do text = text + to_string (deref value)
+/// for (_handle, value) in Arena.iter arena do text = text + str (deref value)
 /// text
 /// ```
 def iter :: ref Arena<'a> -> Seq<(Handle<'a> * ref 'a)> = \arena -> iter_from arena 0

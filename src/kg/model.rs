@@ -1229,7 +1229,7 @@ mod tests {
         let spliced = |recorded: [u64; 3]| {
             let mut model = crate::kg::collect_sources(&[(
                 "Main.tz",
-                "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"text\"\n    0\n",
+                "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"text\"\n    0\n",
             )])
             .unwrap();
             model.splice(

@@ -43,7 +43,7 @@ fn text_operation operation first second =
     | 6 ->
         let parts = String.split (ref needle) (ref text)
         let mut total = parts.length
-        for part in parts do total = total * 31 + hash (clone_string (ref part))
+        for part in parts do total = total * 31 + hash (strdup (ref part))
         total
     | 7 ->
         let parts = [text, needle]

@@ -444,7 +444,7 @@ extern \"w18_peek\" def peek_hwnd :: ref Hwnd -> i64
             "E1008",
         ),
         ("make_hwnd 1 == make_hwnd 2", "E1005"),
-        ("to_string (make_hwnd 1)", "E1005"),
+        ("str (make_hwnd 1)", "E1005"),
         ("pure def bad :: own Hwnd -> i64\nfn bad _h = 1\n1", "E1029"),
     ] {
         assert_eq!(code(&format!("{prelude}\n{bad}")), expected, "{bad}");
@@ -568,7 +568,7 @@ fn extern_types_are_noncopy_leaf_types() {
     );
     // The handle has no instances: it is neither displayed nor compared.
     for body in [
-        "def show :: i64 -> string\nfn show start = to_string (counter_new start)\nshow 1",
+        "def show :: i64 -> string\nfn show start = str (counter_new start)\nshow 1",
         "def same :: i64 -> bool\nfn same start = counter_new start == counter_new start\nsame 1",
     ] {
         assert_eq!(code(&with_handles(body)), "E1005", "{body}");

@@ -73,9 +73,9 @@ fn strings_drop =
 
 export def heap_strings :: own i64 -> i64
 fn heap_strings count =
-    let mut texts = new [string](count, \index -> to_string index)
+    let mut texts = new [string](count, \index -> str index)
     let words = ref mut texts[0..]
-    for index in 0i64 ..= (count - 1) do Array.write index (to_string (index * 10)) words
+    for index in 0i64 ..= (count - 1) do Array.write index (str (index * 10)) words
     let mut sum = 0i64
     for word in texts do sum = sum + word.length
     sum
@@ -223,7 +223,7 @@ fn parallel_captured count size =
 
 export def parallel_strings :: own i64 -> i64
 fn parallel_strings count =
-    let mut words = new [string](count, \index -> to_string (count - index))
+    let mut words = new [string](count, \index -> str (count - index))
     Parallel.for_each_chunk 7 (\_start chunk -> Array.sort_mut chunk) (ref mut words)
     let mut sum = 0i64
     for word in words do sum = sum * 31 + word.length
@@ -371,7 +371,7 @@ fn a51_conn_slab_zero_alloc =
         state: i * 10,
         rlen: 0,
         rbuf: Array.zero_create 4,
-        label: to_string (i + 100)
+        label: str (i + 100)
     })
     let mut fixed_counts: [i64; 3] = [1, 2, 3]
     update_conn_slab (ref mut conns) (ref mut fixed_counts)

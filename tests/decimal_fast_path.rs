@@ -90,7 +90,7 @@ def math_ops :: d64 -> d64 -> d64 -> d64 = \a b c ->
     Math.min y (Math.max a c)
 
 def hash_and_text :: d64 -> i64u = \x ->
-    let s = $"{x} {x:.2f} {to_string x}"
+    let s = $"{x} {x:.2f} {str x}"
     let parsed: Maybe<d64> = Parse.parse (ref s)
     let v = Maybe.or 0.0d64 parsed
     Hash.hash (ref v)

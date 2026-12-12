@@ -108,6 +108,6 @@ def main :: unit -> i32 = \() ->
     let first = numbers ()
     let second = window ()
     pool_pop pool
-    do! IO.writeln first
-    do! IO.writeln second
+    do! IO.puts first
+    do! IO.puts second
     0

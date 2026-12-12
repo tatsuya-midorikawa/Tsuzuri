@@ -1,6 +1,6 @@
 def main :: own unit -> i32 = \() ->
-    do! IO.write "Name: "
-    let! line = IO.readln ()
+    do! IO.print "Name: "
+    let! line = IO.gets ()
     let name = Maybe.or "world" line
-    do! IO.writeln ("Hello, " + name + "!")
+    do! IO.puts ("Hello, " + name + "!")
     0

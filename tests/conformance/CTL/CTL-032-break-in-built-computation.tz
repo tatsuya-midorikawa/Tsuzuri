@@ -1,7 +1,7 @@
 def run :: unit -> IO<unit> = \() ->
     do! IO.pure ()
     while true do
-        do! IO.writeln "x"
+        do! IO.puts "x"
         break
 
 run ()

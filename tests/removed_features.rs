@@ -577,19 +577,29 @@ fn run n = n + 1
     assert_eq!(error.kind, Some("removed_async"), "{}", error.message);
 }
 
-/// E17: the old names of the functions of `IO` and the names that replaced them.
-const RENAMED_IO: [(&str, &str); 8] = [
-    ("try_read_line", "try_readln"),
-    ("read_line", "readln"),
-    ("try_write_line", "try_writeln"),
-    ("try_write_error", "try_write_err"),
-    ("try_write_error_line", "try_write_errln"),
-    ("write_line", "writeln"),
-    ("write_error", "write_err"),
-    ("write_error_line", "write_errln"),
+/// E17 & KS06: all 18 legacy names of `IO` (10 E17 names + 8 pre-E17 names) and their C-style replacements.
+const RENAMED_IO: [(&str, &str); 18] = [
+    ("write", "print"),
+    ("writeln", "puts"),
+    ("write_line", "puts"),
+    ("write_err", "eprint"),
+    ("write_error", "eprint"),
+    ("write_errln", "eputs"),
+    ("write_error_line", "eputs"),
+    ("readln", "gets"),
+    ("read_line", "gets"),
+    ("try_write", "try_print"),
+    ("try_writeln", "try_puts"),
+    ("try_write_line", "try_puts"),
+    ("try_write_err", "try_eprint"),
+    ("try_write_error", "try_eprint"),
+    ("try_write_errln", "try_eputs"),
+    ("try_write_error_line", "try_eputs"),
+    ("try_readln", "try_gets"),
+    ("try_read_line", "try_gets"),
 ];
 
-const IO_HELP: &str = "the line and stderr functions of IO use 'ln' and 'err' (IO.readln, IO.writeln, IO.write_err, IO.write_errln, and their 'try_' forms)";
+const IO_HELP: &str = "the input and output functions of IO are IO.gets, IO.print, IO.puts, IO.eprint, IO.eputs, and their 'try_' forms; run 'tsuzuri fix' to update calls";
 
 /// The argument of a call of the `IO` function `name`.
 fn io_argument(name: &str) -> &'static str {
@@ -653,37 +663,44 @@ fn the_io_fix_keeps_the_module_as_written() {
         (
             "let action = std::IO.write_line \"x\"\n0\n",
             "std::IO.write_line",
-            "'std::IO.write_line' is now 'std::IO.writeln'",
-            "write 'std::IO.writeln'",
+            "'std::IO.write_line' is now 'std::IO.puts'",
+            "write 'std::IO.puts'",
+            "let action = std::IO.puts \"x\"\n0\n",
+        ),
+        (
             "let action = std::IO.writeln \"x\"\n0\n",
+            "std::IO.writeln",
+            "'std::IO.writeln' is now 'std::IO.puts'",
+            "write 'std::IO.puts'",
+            "let action = std::IO.puts \"x\"\n0\n",
         ),
         (
             "let action = IO . write_line \"x\"\n0\n",
             "IO . write_line",
-            "'IO.write_line' is now 'IO.writeln'",
-            "write 'IO.writeln'",
-            "let action = IO . writeln \"x\"\n0\n",
+            "'IO.write_line' is now 'IO.puts'",
+            "write 'IO.puts'",
+            "let action = IO . puts \"x\"\n0\n",
         ),
         (
             "let action = (IO.write_error_line) \"x\"\n0\n",
             "IO.write_error_line",
-            "'IO.write_error_line' is now 'IO.write_errln'",
-            "write 'IO.write_errln'",
-            "let action = (IO.write_errln) \"x\"\n0\n",
+            "'IO.write_error_line' is now 'IO.eputs'",
+            "write 'IO.eputs'",
+            "let action = (IO.eputs) \"x\"\n0\n",
         ),
         (
             "let action = \"x\" |> IO.try_write_error\n0\n",
             "IO.try_write_error",
-            "'IO.try_write_error' is now 'IO.try_write_err'",
-            "write 'IO.try_write_err'",
-            "let action = \"x\" |> IO.try_write_err\n0\n",
+            "'IO.try_write_error' is now 'IO.try_eprint'",
+            "write 'IO.try_eprint'",
+            "let action = \"x\" |> IO.try_eprint\n0\n",
         ),
         (
             "let action = std::IO . read_line ()\n0\n",
             "std::IO . read_line",
-            "'std::IO.read_line' is now 'std::IO.readln'",
-            "write 'std::IO.readln'",
-            "let action = std::IO . readln ()\n0\n",
+            "'std::IO.read_line' is now 'std::IO.gets'",
+            "write 'std::IO.gets'",
+            "let action = std::IO . gets ()\n0\n",
         ),
     ] {
         let (found, fix_title, fixed) = renamed_io(source, written);
@@ -697,7 +714,7 @@ fn the_io_fix_keeps_the_module_as_written() {
 /// A `main` that uses every renamed function of `IO` under the names that `name` gives.
 fn io_program(name: impl Fn(&str) -> String) -> String {
     format!(
-        "def main :: unit -> i32 = \\() ->\n    let! line = {} ()\n    let! tried = {} ()\n    do! {} (Maybe.or \"\" line)\n    do! {} (Result.is_ok tried)\n    do! {} \"a\"\n    do! {} \"b\"\n    let! one = {} \"c\"\n    let! two = {} \"d\"\n    let! three = {} \"e\"\n    do! IO.writeln (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! line = {} ()\n    let! tried = {} ()\n    do! {} (Maybe.or \"\" line)\n    do! {} (Result.is_ok tried)\n    do! {} \"a\"\n    do! {} \"b\"\n    let! one = {} \"c\"\n    let! two = {} \"d\"\n    let! three = {} \"e\"\n    do! IO.puts (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
         name("read_line"),
         name("try_read_line"),
         name("write_line"),
@@ -832,7 +849,7 @@ fn tsuzuri_fix_writes_the_new_io_names() {
     );
     assert_eq!(
         std::fs::read_to_string(directory.join("Other.tz")).unwrap(),
-        "def greet :: unit -> IO<unit>\nfn greet _unit = \"hi\" |> IO.writeln\n"
+        "def greet :: unit -> IO<unit>\nfn greet _unit = \"hi\" |> IO.puts\n"
     );
     let check = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .arg("check")
@@ -1169,7 +1186,7 @@ fn a_rename_shows_the_other_errors_of_the_function() {
     assert_eq!(summary["remaining_errors"], 1, "{stdout}");
     assert_eq!(
         std::fs::read_to_string(directory.join("Main.tz")).unwrap(),
-        "let a = IO.writeln 3\nlet b = DataChannel.bounded 3\n0\n"
+        "let a = IO.puts 3\nlet b = DataChannel.bounded 3\n0\n"
     );
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -2889,4 +2906,147 @@ def main :: unit -> i32 = \\() ->
         new_src
     );
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn ks06_all_18_io_and_4_builtin_names_migrate_in_one_round() {
+    let builtin_help = "built-in conversion and copy functions use concise C-style names (strdup, str, int, flt); run 'tsuzuri fix' to update calls";
+    for (old, new, arg) in [
+        ("clone_string", "strdup", "\"hi\""),
+        ("to_string", "str", "42"),
+        ("to_int", "int", "3.5"),
+        ("to_float", "flt", "7i64"),
+    ] {
+        let source = format!("let v = {old} {arg}\n0\n");
+        let error = analyze(&source).expect_err(&source);
+        assert_eq!(error.code, "E1040", "{}", error.message);
+        assert_eq!(error.kind, Some("renamed_builtin"));
+        assert_eq!(error.message, format!("'{old}' is now '{new}'"));
+        assert_eq!(error.help.as_deref(), Some(builtin_help));
+        assert_eq!(error.fixes.len(), 1);
+        let fix = &error.fixes[0];
+        assert_eq!(fix.applicability.as_str(), "certain");
+        assert_eq!(fix.title, format!("write '{new}'"));
+        let edit = &fix.edits[0];
+        assert_eq!(&source[edit.span.start..edit.span.end], old);
+        assert_eq!(edit.text, new);
+        let fixed = tsuzuri::diagnostic::apply_edits(&source, &[edit]).unwrap();
+        analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
+    }
+
+    // Explicit `::<...>` on an old builtin name reports E1040 (`renamed_builtin`) first.
+    let err = analyze("let v = to_string::<i64> 42\n0\n").unwrap_err();
+    assert_eq!(err.code, "E1040");
+    assert_eq!(err.kind, Some("renamed_builtin"));
+
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/scratch/ks06-fix-all-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+
+    let mut old_lines = vec![
+        String::from("const COPIED: string = clone_string (ref \"ok\")"),
+        String::from("def main :: unit -> i32 = \\() ->"),
+        String::from("    let s1 = clone_string (ref COPIED)"),
+        String::from("    let s2 = 42 |> to_string"),
+        String::from("    let n = to_int (to_float 9i64)"),
+    ];
+    let mut new_lines = vec![
+        String::from("const COPIED: string = strdup (ref \"ok\")"),
+        String::from("def main :: unit -> i32 = \\() ->"),
+        String::from("    let s1 = strdup (ref COPIED)"),
+        String::from("    let s2 = 42 |> str"),
+        String::from("    let n = int (flt 9i64)"),
+    ];
+    for (idx, (old, new)) in RENAMED_IO.iter().enumerate() {
+        let arg = io_argument(old);
+        let prefix = if idx % 3 == 0 { "std::IO" } else { "IO" };
+        old_lines.push(format!("    let _a{idx} = {prefix}.{old} {arg}"));
+        new_lines.push(format!("    let _a{idx} = {prefix}.{new} {arg}"));
+    }
+    old_lines.push(String::from(
+        "    if s1.length + s2.length + n == 13 then 0 else 1\n",
+    ));
+    new_lines.push(String::from(
+        "    if s1.length + s2.length + n == 13 then 0 else 1\n",
+    ));
+    let old_src = old_lines.join("\n");
+    let new_src = new_lines.join("\n");
+
+    std::fs::write(directory.join("Main.tz"), &old_src).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["fix", directory.to_str().unwrap(), "--json"])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let summary = events.last().expect("summary");
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["applied"], 5 + RENAMED_IO.len(), "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("Main.tz")).unwrap(),
+        new_src
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn ks06_local_and_module_shadowing_is_preserved() {
+    // Stop Condition S2: local bindings and module-local functions named like the old OR new
+    // builtins shadow cleanly without triggering E1040 or being hijacked by builtins.
+    let shadowed_locals = "\
+def run :: string -> i64 = \\str ->
+    let int = 10
+    let flt = 2.5
+    let strdup = \\(s: ref string) -> s.length
+    let to_string = \\(n: i64) -> n + 1
+    let clone_string = \\(n: i64) -> n * 2
+    let to_int = \\(n: i64) -> n + 3
+    let to_float = \\(n: i64) -> n + 4
+    strdup (ref str) + int + (flt as i64) + to_string 1 + clone_string 2 + to_int 3 + to_float 4
+
+run \"abc\"
+";
+    analyze(shadowed_locals)
+        .unwrap_or_else(|e| panic!("{shadowed_locals}\n{}: {}", e.code, e.message));
+
+    let shadowed_module_defs = "\
+def to_string :: i64 -> string = \\n -> $\"custom:{n}\"
+def clone_string :: ref string -> string = \\s -> strdup s
+def to_int :: i64 -> i64 = \\n -> n + 1
+def to_float :: f64 -> f64 = \\x -> x + 1.0
+
+let s = clone_string (ref (to_string (to_int 5)))
+s.length + int (to_float 1.0)
+";
+    analyze(shadowed_module_defs)
+        .unwrap_or_else(|e| panic!("{shadowed_module_defs}\n{}: {}", e.code, e.message));
+
+    // User module `App::IO` keeps E1002 for post-E17 names (`writeln`, `readln`) too.
+    let own = (
+        "App/IO.tz",
+        "namespace App\n\ndef hello :: unit -> i64 = \\() -> 1\n",
+    );
+    for call in [
+        "IO.writeln \"x\"",
+        "App::IO.readln ()",
+        "IO.try_write \"x\"",
+    ] {
+        let main = format!("namespace App\n\nlet _a = {call}\n0\n");
+        let error = analyze_modules(&[("Main.tz", &main), own]).unwrap_err();
+        assert_eq!(error.code, "E1002", "{main}\n{}", error.message);
+        assert_eq!(error.kind, Some("unknown_module_member"), "{main}");
+    }
 }

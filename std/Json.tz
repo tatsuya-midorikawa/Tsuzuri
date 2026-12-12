@@ -216,7 +216,7 @@ private def first_duplicate :: ref Vec<(string * Value)> -> i64 = \members ->
 
 private def repeated :: ref Vec<(string * Value)> -> own i64 -> own i64 -> Maybe<Error> = \members duplicate offset ->
     match members[duplicate] with
-    | (key, _) -> Maybe.Some (failure (DuplicateKey (clone_string key)) offset)
+    | (key, _) -> Maybe.Some (failure (DuplicateKey (strdup key)) offset)
 
 /// The offset of the opening quote of the key of member `member` of the object whose `{` is at `start`. The members
 /// before it parsed, so reading them again cannot fail; only an object with a repeated key reads them again.
@@ -558,14 +558,14 @@ instance Display<Error> {
             | TooLarge -> "input larger than 64 MiB"
             | NonFinite -> "non-finite number"
             | NumberRange -> "number out of range"
-            | ExpectedType name -> "expected " + clone_string name
+            | ExpectedType name -> "expected " + strdup name
             | MissingField name -> "missing field " + quoted name
             | UnknownCase name -> "unknown case " + quoted name
             | LoneSurrogate -> "lone surrogate in string"
             | InvalidUtf8 -> "invalid UTF-8"
-            | Unsupported name -> "unsupported " + clone_string name
+            | Unsupported name -> "unsupported " + strdup name
         let text = "json: " + kind
-        if error.offset >= 0 then text + " at byte " + to_string error.offset else text
+        if error.offset >= 0 then text + " at byte " + str error.offset else text
 }
 
 private def expected :: own string -> Error = \name -> failure (ExpectedType name) (- 1)
@@ -963,7 +963,7 @@ private def peek_kind :: ref [ubyte] -> ref mut SliceReader -> Result<i64, Error
 private def reject_kind :: ref string -> ref [ubyte] -> ref mut SliceReader -> Error = \expected_name input reader ->
     match skip_value_checked input reader with
     | Result.Error parse_err -> parse_err
-    | Result.Ok _ -> expected (clone_string expected_name)
+    | Result.Ok _ -> expected (strdup expected_name)
 
 /// Next UTF-16 code unit from validated JSON string bytes `input[pos ..< finish)`.
 private def next_string_unit :: ref [ubyte] -> own i64 -> own i64 -> (i64 * i64 * i64) = \input pos pending ->
@@ -1323,7 +1323,7 @@ private def rec decode_tuple_slot :: Decode<'a> => ref [ubyte] -> ref mut SliceR
     elif peek_array_end input reader then
         match next_token input reader with
         | Result.Error error -> deref problem = Maybe.Some error
-        | Result.Ok _ -> deref problem = Maybe.Some (expected ("array of " + to_string count))
+        | Result.Ok _ -> deref problem = Maybe.Some (expected ("array of " + str count))
         deref ended = true
         Maybe.None
     else
@@ -1370,7 +1370,7 @@ private def finish_tuple_from :: ref [ubyte] -> ref mut SliceReader -> own i64 -
                         open = false
             match parse_err with
             | Maybe.Some error -> deref problem = Maybe.Some error
-            | Maybe.None -> deref problem = Maybe.Some (expected ("array of " + to_string count))
+            | Maybe.None -> deref problem = Maybe.Some (expected ("array of " + str count))
 
 private def value_text_at :: ref [ubyte] -> own i64 -> string = \input offset ->
     let mut reader = SliceReader { position: offset, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }
@@ -1758,7 +1758,7 @@ instance Decode<r128> {
 }
 
 instance Encode<string> {
-    fn rec encode value = Result.Ok (Text (clone_string value))
+    fn rec encode value = Result.Ok (Text (strdup value))
     fn rec encode_into value output =
         emit_string_into value output
         Result.Ok ()
@@ -1767,7 +1767,7 @@ instance Encode<string> {
 instance Decode<string> {
     fn rec decode value =
         match value with
-        | Text text -> Result.Ok (clone_string text)
+        | Text text -> Result.Ok (strdup text)
         | _ -> Result.Error (expected "string")
     fn rec decode_from input reader =
         match next_token input reader with
@@ -1958,8 +1958,8 @@ instance Decode<'a> => Decode<[|'a|]> {
 
 private def tuple_shape :: ref Value -> own i64 -> Result<unit, Error> = \value count ->
     match value with
-    | Items items -> if items.length == count then Result.Ok () else Result.Error (expected ("array of " + to_string count))
-    | _ -> Result.Error (expected ("array of " + to_string count))
+    | Items items -> if items.length == count then Result.Ok () else Result.Error (expected ("array of " + str count))
+    | _ -> Result.Error (expected ("array of " + str count))
 
 private def rec push_encoded :: Encode<'a> => own Result<Vec<Value>, Error> -> ref 'a -> Result<Vec<Value>, Error> = \items value ->
     match items with
@@ -2247,7 +2247,7 @@ private def rec decode_entry :: (Decode<'k>, Decode<'v>) => ref Value -> own i64
     | Object members ->
         match members[index] with
         | (key, item) ->
-            let name = Text (clone_string (ref key))
+            let name = Text (strdup (ref key))
             match (Decode.decode (ref name), Decode.decode (ref item)) with
             | (Result.Ok decoded, Result.Ok element) -> Result.Ok (decoded, element)
             | (Result.Error error, _) -> Result.Error error
@@ -2269,7 +2269,7 @@ private def entry_name :: ref Value -> own i64 -> string = \value index ->
     match value with
     | Object members ->
         match members[index] with
-        | (key, _) -> clone_string (ref key)
+        | (key, _) -> strdup (ref key)
     | Items items ->
         let element = match items[index] with
             | Items pair -> if pair.length == 2 then to_utf8 (ref pair[0]) else to_utf8 (ref items[index])
@@ -2615,7 +2615,7 @@ private def rec copy_value :: ref Value -> Value = \value ->
     | Null -> Null
     | Bool flag -> Bool flag
     | Number numeral -> Number (Numeral { text: Utf8String.clone (ref numeral.text) })
-    | Text text -> Text (clone_string text)
+    | Text text -> Text (strdup text)
     | Items items ->
         let mut copies = Vec.with_cap items.length
         for index in 0 ..= (items.length - 1) do copies = Vec.push_owned (copy_value (ref items[index])) copies
@@ -2624,7 +2624,7 @@ private def rec copy_value :: ref Value -> Value = \value ->
         let mut copies = Vec.with_cap members.length
         for index in 0 ..= (members.length - 1) do
             match members[index] with
-            | (key, item) -> copies = Vec.push_owned (clone_string (ref key), copy_value (ref item)) copies
+            | (key, item) -> copies = Vec.push_owned (strdup (ref key), copy_value (ref item)) copies
         Object (Vec.to_array copies)
 
 instance Encode<Value> {
@@ -3027,7 +3027,7 @@ def rec finish_slot_utf16 :: Decode<'a> => own i64 -> ref string -> ref mut Mayb
         | Result.Ok value -> deref slot = Maybe.Some value
         | Result.Error _ ->
             state.err_field = index
-            state.err = Maybe.Some (failure (MissingField (clone_string name)) (- 1))
+            state.err = Maybe.Some (failure (MissingField (strdup name)) (- 1))
 
 /// Whether streaming record decoding recorded a fatal parse error or field error.
 def object_failed :: ref DecodeObjectState -> bool = \state -> Maybe.is_some (ref state.fatal) || Maybe.is_some (ref state.err)
@@ -3269,7 +3269,7 @@ def case_index :: ref Value -> ref [string] -> ref [bool] -> Result<i64, Error> 
     match value with
     | Text name ->
         let index = name_index names name
-        if index < 0 then Result.Error (failure (UnknownCase (clone_string name)) (- 1))
+        if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (- 1))
         elif payloads[index] then Result.Error (expected "object")
         else Result.Ok index
     | Object members ->
@@ -3277,7 +3277,7 @@ def case_index :: ref Value -> ref [string] -> ref [bool] -> Result<i64, Error> 
             match members[0] with
             | (name, _) ->
                 let index = name_index names name
-                if index < 0 then Result.Error (failure (UnknownCase (clone_string name)) (- 1))
+                if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (- 1))
                 elif payloads[index] then Result.Ok index
                 else Result.Error (expected "string")
     | _ -> Result.Error (expected "string or object")

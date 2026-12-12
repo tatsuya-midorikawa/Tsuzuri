@@ -159,12 +159,12 @@ fn owned count =
     for _index in 1 ..= count do
         let maybe = Some ("ab" + "c")
         let length = Maybe.get (Maybe.map_ref size (ref maybe))
-        let copy = Maybe.get (Maybe.bind_ref (\text -> Some (clone_string text)) (ref maybe))
+        let copy = Maybe.get (Maybe.bind_ref (\text -> Some (strdup text)) (ref maybe))
         let filtered = Maybe.filter (\text -> size text == 3) maybe
         let joined = Maybe.get (Maybe.bind (\text -> Some (text + "!")) filtered)
         let result: Result<string, i64> = Ok copy
         let mapped = Result.map_ref size (ref result)
-        let bound = Result.bind_ref (\text -> Ok (clone_string text)) (ref result)
+        let bound = Result.bind_ref (\text -> Ok (strdup text)) (ref result)
         let error: Result<string, string> = Error ("ba" + "d")
         let error = Result.map_err (\text -> text + "!") error
         total = total + length + joined.length + Result.get mapped +

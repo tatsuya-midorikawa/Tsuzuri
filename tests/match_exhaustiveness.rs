@@ -427,7 +427,7 @@ fn let_destructuring_accepts_irrefutable_patterns_and_rejects_refutable_ones() {
             "record Point { x: i64, y: string }\nlet p = Point { x: 10, y: \"hello\" }\nlet Point { x: x, y: y } = p\nx + String.len (ref y)\n",
             "union Boxed = Wrap of i64\nlet Wrap n = Wrap 42\nn\n",
             "const def sum_pair :: (i64 * i64) -> i64\nfn sum_pair pair =\n    let (a, b) = pair\n    a + b\nconst TOTAL: i64 = sum_pair (20, 22)\nTOTAL\n",
-            "def main :: unit -> i32 = \\() ->\n    let (a, b) = (20i32, 22i32)\n    do! IO.writeln (to_string (a + b))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let (a, b) = (20i32, 22i32)\n    do! IO.puts (str (a + b))\n    0\n",
         ] {
             let module = tsuzuri::analyze_with_edition(source, edition).expect(source);
             let _ = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).expect(source);
@@ -516,7 +516,7 @@ fn b16_shorthand_match_lambda_semantics_conventions_diagnostics_and_ir() {
              def run :: Resp -> i64 = \\resp ->\n\
              \x20   let out = decode_with (\\match\n\
              \x20       | SimpleString s -> Result.Ok s.length\n\
-             \x20       | ErrorReply err -> Result.Error (ServerError (clone_string (ref err)))\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError (strdup (ref err)))\n\
              \x20       | Integer n when n > 0 -> Result.Ok n\n\
              \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
              \x20   match out with\n\
@@ -530,7 +530,7 @@ fn b16_shorthand_match_lambda_semantics_conventions_diagnostics_and_ir() {
              def run :: Resp -> i64 = \\resp ->\n\
              \x20   let out = decode_with (\\arg -> match arg with\n\
              \x20       | SimpleString s -> Result.Ok s.length\n\
-             \x20       | ErrorReply err -> Result.Error (ServerError (clone_string (ref err)))\n\
+             \x20       | ErrorReply err -> Result.Error (ServerError (strdup (ref err)))\n\
              \x20       | Integer n when n > 0 -> Result.Ok n\n\
              \x20       | Integer n -> Result.Error (Unexpected n)) resp\n\
              \x20   match out with\n\

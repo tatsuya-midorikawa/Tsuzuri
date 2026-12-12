@@ -432,10 +432,7 @@ fn const_def_bodies_reject_unsupported_operations() {
             "fn f n = if (n, n) == (n, n) then n else 0",
             "operator on a record, tuple, array, or union",
         ),
-        (
-            "fn f n = to_string n |> String.len",
-            "'to_string' is not a const def",
-        ),
+        ("fn f n = str n |> String.len", "'str' is not a const def"),
         (
             "fn f n = n |> plain",
             "'plain' is not a const def; mark it 'const def'",

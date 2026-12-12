@@ -710,12 +710,12 @@ total
             );
         }
 
-        // 2. Dynamic discovery paths: borrowed arithmetic adapters, tuple intrinsics, to_string,
+        // 2. Dynamic discovery paths: borrowed arithmetic adapters, tuple intrinsics, str,
         // anonymous unions, Dyn.of + upcast, and user Drop glue waves.
         let traits = "class Base<'a> {\n    def base :: ref 'a -> i64\n}\nclass Base<'a> => Derived<'a> {\n    def derived :: ref 'a -> i64\n}\n";
         let dynamic = r#"record Meter { n: i64 }
 instance Add<Meter> { fn add a b = Meter { n: a.n + b.n } }
-instance Display<Meter> { fn display a = to_string a.n }
+instance Display<Meter> { fn display a = str a.n }
 instance Traits.Base<Meter> { fn base a = a.n }
 instance Traits.Derived<Meter> { fn derived a = a.n + 1 }
 
@@ -726,7 +726,7 @@ def apply_bin :: ('a -> 'a -> 'a) -> 'a -> 'a -> 'a = \op a b -> op a b
 def pair_eq :: Eq<'a> => ('a * i64) -> ('a * i64) -> bool = \a b ->
     let eq_fn = Eq.eq
     eq_fn (ref a) (ref b)
-def show_val :: Display<'a> => 'a -> string = \v -> to_string v
+def show_val :: Display<'a> => 'a -> string = \v -> str v
 def hold_guard :: 'a -> i64 = \_x ->
     let _g = Guard { tag: 7 }
     1

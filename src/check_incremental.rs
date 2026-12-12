@@ -1393,7 +1393,7 @@ mod tests {
     #[test]
     fn incremental_body_edit_hits_fast_path_and_matches_cold_ir_and_diagnostics() {
         let mut resident = crate::resident::ResidentState::new();
-        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (Alpha.run 7 + Beta.run 9)\n    0\n";
+        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Alpha.run 7 + Beta.run 9)\n    0\n";
         let alpha_0 = synthetic_mod(63);
         let beta_0 = synthetic_mod(100);
 
@@ -1483,7 +1483,7 @@ mod tests {
             "def run :: i64u -> i64u = \\seed ->",
             "def run :: i64u -> i64u -> i64u = \\seed extra ->\n    let _ = extra",
         );
-        let main_sig = "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (Alpha.run 7 1 + Beta.run 9)\n    0\n";
+        let main_sig = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Alpha.run 7 1 + Beta.run 9)\n    0\n";
         {
             let _scope = crate::resident::Scope::enter(&mut resident);
             let res = crate::analyze_modules_with_edition(
@@ -1569,7 +1569,7 @@ def guarded :: i64 -> i64 = \\n ->
                  let v = match d with | Ok k -> k | Error _ -> 0\n    \
                  id_val (Dep.guarded (base + v + n))\n\
                  def main :: unit -> i32 = \\() ->\n    \
-                 do! IO.writeln (to_string (step 1))\n    \
+                 do! IO.puts (str (step 1))\n    \
                  0\n\
                  pure def double_it :: i64 -> i64 = \\n -> n + n + {lit}\n"
             )

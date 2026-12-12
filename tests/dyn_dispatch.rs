@@ -455,11 +455,11 @@ fn dyn_values_are_owned() {
 #[test]
 fn builtin_instances_fill_vtables() {
     let ir = accepts(
-        "def f :: i64 -> string\nfn f x =\n    let shown: dyn Display = Dyn.of x\n    to_string shown",
+        "def f :: i64 -> string\nfn f x =\n    let shown: dyn Display = Dyn.of x\n    str shown",
     );
     assert!(ir.contains("@\"tz.vtable.Display[i64]\""), "{ir}");
     accepts(
-        "record Point { x: i64 } deriving (Display)\ndef f :: string\nfn f =\n    let shown: dyn Display = Dyn.of (Point { x: 1 })\n    to_string shown",
+        "record Point { x: i64 } deriving (Display)\ndef f :: string\nfn f =\n    let shown: dyn Display = Dyn.of (Point { x: 1 })\n    str shown",
     );
 }
 
@@ -580,7 +580,7 @@ fn dyn_values_count_two_pointers_in_the_value_limit() {
 #[test]
 fn display_and_hash_dispatch_user_instances() {
     let ir = accepts(
-        "record Point { x: i64, y: i64 } deriving (Display, Hash)\ndef f :: string\nfn f =\n    let shown: dyn Display = Dyn.of (Point { x: 1, y: 2 })\n    let hashed: dyn Hash = Dyn.of (Point { x: 1, y: 2 })\n    to_string shown + to_string (Hash.hash (ref hashed))",
+        "record Point { x: i64, y: i64 } deriving (Display, Hash)\ndef f :: string\nfn f =\n    let shown: dyn Display = Dyn.of (Point { x: 1, y: 2 })\n    let hashed: dyn Hash = Dyn.of (Point { x: 1, y: 2 })\n    str shown + str (Hash.hash (ref hashed))",
     );
     assert!(ir.contains("@\"tz.vtable.Display[Main.Point]\""), "{ir}");
     assert!(ir.contains("@\"tz.vtable.Hash[Main.Point]\""), "{ir}");

@@ -1613,7 +1613,7 @@ fn direct_computation(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
 }
 
 /// Top-level code that ends in a plain expression, such as `0` after
-/// `do! IO.writeln "hi" |> ignore`, runs its IO binds directly when its
+/// `do! IO.puts "hi" |> ignore`, runs its IO binds directly when its
 /// builder is `IO`; that expression is the entry's value. Code that ends in
 /// `do!` or `return`, or uses another builder, builds its computation.
 pub(super) fn direct_entry(expression: &mut Expr) {

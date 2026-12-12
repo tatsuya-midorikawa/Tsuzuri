@@ -6,14 +6,14 @@ union Error = ReadFailed | WriteFailed | InvalidEncoding | Unavailable
 ///
 /// ```tsuzuri run=42
 /// let! answer = IO.pure 42
-/// do! IO.writeln answer
+/// do! IO.puts answer
 /// ```
 def pure :: Capture<'a> => own 'a -> IO<'a> = \value -> IO { work: \() -> value }
 
 /// An action that runs `action` and then the action that `next` makes from its value.
 ///
 /// ```tsuzuri run=hello
-/// IO.pure "hello" |> IO.bind (\text -> IO.writeln text)
+/// IO.pure "hello" |> IO.bind (\text -> IO.puts text)
 /// ```
 def bind :: own ('a -> IO<'b>) -> own IO<'a> -> IO<'b> = \next action -> IO { work: \() -> {
     let value = action.work ();
@@ -24,7 +24,7 @@ def bind :: own ('a -> IO<'b>) -> own IO<'a> -> IO<'b> = \next action -> IO { wo
 ///
 /// ```tsuzuri run=5
 /// let! length = IO.pure "hello" |> IO.map (\text -> text.length)
-/// do! IO.writeln length
+/// do! IO.puts length
 /// ```
 def map :: own ('a -> 'b) -> own IO<'a> -> IO<'b> = \transform action -> IO { work: \() -> transform (action.work ()) }
 
@@ -44,7 +44,7 @@ def ReturnFrom :: own IO<'a> -> IO<'a> = \action -> action
 /// ```tsuzuri run=hello%20Tsuzuri
 /// IO {
 ///     let! name = IO.pure "Tsuzuri"
-///     do! IO.writeln $"hello {name}"
+///     do! IO.puts $"hello {name}"
 /// }
 /// ```
 def Bind :: own IO<'a> -> own ('a -> IO<'b>) -> IO<'b> = \action next -> bind next action
@@ -73,13 +73,13 @@ def BindReturn :: own IO<'a> -> own ('a -> 'b) -> IO<'b> = \action transform -> 
 /// when the read fails, or `Error InvalidEncoding` for a line that is not valid UTF-8.
 ///
 /// ```tsuzuri
-/// let! line = IO.try_readln ()
-/// do! IO.writeln (match line with
+/// let! line = IO.try_gets ()
+/// do! IO.puts (match line with
 ///     | Result.Ok (Maybe.Some text) -> text
 ///     | Result.Ok Maybe.None -> "end of input"
 ///     | Result.Error _ -> "read failed")
 /// ```
-def try_readln :: own unit -> IO<Result<Maybe<string>, Error>> = \_unit -> IO { work: \() ->
+def try_gets :: own unit -> IO<Result<Maybe<string>, Error>> = \_unit -> IO { work: \() ->
     match IO.__read_line () with
     | (0, bytes) ->
         match String.__try_from_utf8_slice (ref bytes) with
@@ -90,14 +90,14 @@ def try_readln :: own unit -> IO<Result<Maybe<string>, Error>> = \_unit -> IO { 
     | _ -> Result.Error ReadFailed
 }
 
-/// An action that reads one line of standard input like `try_readln`; it traps where
-/// `try_readln` gives an `Error`.
+/// An action that reads one line of standard input like `try_gets`; it traps where
+/// `try_gets` gives an `Error`.
 ///
 /// ```tsuzuri
-/// let! line = IO.readln ()
-/// do! IO.writeln (Maybe.or "" line)
+/// let! line = IO.gets ()
+/// do! IO.puts (Maybe.or "" line)
 /// ```
-def readln :: own unit -> IO<Maybe<string>> = \_unit -> map Result.get (try_readln ())
+def gets :: own unit -> IO<Maybe<string>> = \_unit -> map Result.get (try_gets ())
 
 private def try_output :: (Display<'a>, Capture<'a>) => own i32 -> own bool -> own 'a -> IO<Result<unit, Error>> = \destination newline value -> IO { work: \() ->
     let text = Display.display (ref value)
@@ -116,70 +116,70 @@ private def try_output :: (Display<'a>, Capture<'a>) => own i32 -> own bool -> o
 /// output does not exist, and `Error WriteFailed` when the write fails.
 ///
 /// ```tsuzuri run=hi!
-/// let! written = IO.try_write "hi"
-/// do! IO.writeln (if Result.is_ok written then "!" else "?")
+/// let! written = IO.try_print "hi"
+/// do! IO.puts (if Result.is_ok written then "!" else "?")
 /// ```
-def try_write :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 false value
+def try_print :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 false value
 
 /// An action that writes the display form of `value` and an LF to standard output, with the errors
-/// of `try_write`.
+/// of `try_print`.
 ///
 /// ```tsuzuri run=hello%0Atrue
-/// let! written = IO.try_writeln "hello"
-/// do! IO.writeln (Result.is_ok written)
+/// let! written = IO.try_puts "hello"
+/// do! IO.puts (Result.is_ok written)
 /// ```
-def try_writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 true value
+def try_puts :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 1i32 true value
 
 /// An action that writes the display form of `value` to standard error without a newline, with the
-/// errors of `try_write`.
+/// errors of `try_print`.
 ///
 /// ```tsuzuri run=true
-/// let! written = IO.try_write_err "note: "
-/// do! IO.writeln (Result.is_ok written)
+/// let! written = IO.try_eprint "note: "
+/// do! IO.puts (Result.is_ok written)
 /// ```
-def try_write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 false value
+def try_eprint :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 false value
 
 /// An action that writes the display form of `value` and an LF to standard error, with the errors
-/// of `try_write`.
+/// of `try_print`.
 ///
 /// ```tsuzuri run=true
-/// let! written = IO.try_write_errln "note"
-/// do! IO.writeln (Result.is_ok written)
+/// let! written = IO.try_eputs "note"
+/// do! IO.puts (Result.is_ok written)
 /// ```
-def try_write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 true value
+def try_eputs :: (Display<'a>, Capture<'a>) => own 'a -> IO<Result<unit, Error>> = \value -> try_output 2i32 true value
 
 /// An action that writes the display form of `value` to standard output without a newline; it traps
-/// where `try_write` gives an `Error`.
+/// where `try_print` gives an `Error`.
 ///
 /// ```tsuzuri run=ab
-/// do! IO.write "a"
-/// do! IO.write "b"
+/// do! IO.print "a"
+/// do! IO.print "b"
 /// ```
-def write :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write value)
+def print :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_print value)
 
 /// An action that writes the display form of `value` and an LF to standard output; it traps where
-/// `try_writeln` gives an `Error`.
+/// `try_puts` gives an `Error`.
 ///
 /// ```tsuzuri run=first%0Asecond
-/// do! IO.writeln "first"
-/// do! IO.writeln "second"
+/// do! IO.puts "first"
+/// do! IO.puts "second"
 /// ```
-def writeln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_writeln value)
+def puts :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_puts value)
 
 /// An action that writes the display form of `value` to standard error without a newline; it traps
-/// where `try_write_err` gives an `Error`.
+/// where `try_eprint` gives an `Error`.
 ///
 /// ```tsuzuri run=on%20stdout
-/// do! IO.write_err "on stderr "
-/// do! IO.writeln "on stdout"
+/// do! IO.eprint "on stderr "
+/// do! IO.puts "on stdout"
 /// ```
-def write_err :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write_err value)
+def eprint :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_eprint value)
 
 /// An action that writes the display form of `value` and an LF to standard error; it traps where
-/// `try_write_errln` gives an `Error`.
+/// `try_eputs` gives an `Error`.
 ///
 /// ```tsuzuri run=on%20stdout
-/// do! IO.write_errln "on stderr"
-/// do! IO.writeln "on stdout"
+/// do! IO.eputs "on stderr"
+/// do! IO.puts "on stdout"
 /// ```
-def write_errln :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_write_errln value)
+def eputs :: (Display<'a>, Capture<'a>) => own 'a -> IO<unit> = \value -> map Result.get (try_eputs value)

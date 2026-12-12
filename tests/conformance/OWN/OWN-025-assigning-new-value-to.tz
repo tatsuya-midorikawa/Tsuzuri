@@ -1,13 +1,13 @@
 record Ticket { id: i64 }
 
 instance Drop<Ticket> {
-    fn drop value = do! IO.writeln ("drop " + to_string value.id)
+    fn drop value = do! IO.puts ("drop " + str value.id)
 }
 
 def main :: unit -> i32 = \() ->
     let mut t = Ticket { id: 1 }
     t = Ticket { id: 2 }
-    do! IO.writeln "assigned"
+    do! IO.puts "assigned"
     0
 
 // rule: OWN-025

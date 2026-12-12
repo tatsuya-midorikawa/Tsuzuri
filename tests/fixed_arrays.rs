@@ -414,17 +414,17 @@ fn fixed_arrays_slice_into_exclusive_borrows_and_preserve_safety() {
         ),
         // A31: storing a short-lived borrow into a fixed-length array through an exclusive slice
         (
-            "def f :: own i64 -> i64\nfn f n =\n    let outer = to_string n\n    let mut slots: [ref string; 2] = [ref outer, ref outer]\n    if n > 0 then\n        let inner = to_string (n + 1)\n        Array.write 0 (ref inner) (ref mut slots)\n    slots[0].length\n",
+            "def f :: own i64 -> i64\nfn f n =\n    let outer = str n\n    let mut slots: [ref string; 2] = [ref outer, ref outer]\n    if n > 0 then\n        let inner = str (n + 1)\n        Array.write 0 (ref inner) (ref mut slots)\n    slots[0].length\n",
             "E1013",
             "assignment_extends_borrow",
         ),
         (
-            "def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 2] = [\\() -> 0, \\() -> 1]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns[0..1])\n    fns[0]\n",
+            "def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = str n\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 2] = [\\() -> 0, \\() -> 1]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns[0..1])\n    fns[0]\n",
             "E1013",
             "borrow_outlives_block",
         ),
         (
-            "def f :: i64\nfn f =\n    let text = to_string 12345\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 1] = [\\() -> 0]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns)\n    let moved = text\n    fns[0] () + moved.length\n",
+            "def f :: i64\nfn f =\n    let text = str 12345\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 1] = [\\() -> 0]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns)\n    let moved = text\n    fns[0] () + moved.length\n",
             "E1014",
             "borrow_conflict",
         ),
@@ -485,8 +485,8 @@ test "fixed-array exclusive slices execute with zero allocations and exact drops
     Test.is_true (raw[1] == 0x08i8u && raw[8] == 0x01i8u)
 
     // Non-Copy strings (including literal-frame relocation) and nested stack arrays
-    let mut words: [string; 3] = ["alpha", "beta", to_string 999]
-    Array.write 0 (to_string 42) (ref mut words[0..<2])
+    let mut words: [string; 3] = ["alpha", "beta", str 999]
+    Array.write 0 (str 42) (ref mut words[0..<2])
     Array.swap_in 0 1 (ref mut words)
     Test.is_true (words[0] == "beta" && words[1] == "42" && words[2] == "999")
 
@@ -707,7 +707,7 @@ fn write_magic8 pos out =
         ),
         // A31: moving source after storing borrow through `sub_fixed_mut` -> E1014
         (
-            "def f :: own i64 -> i64\nfn f n =\n    let text = to_string n\n    let fallback = to_string 0\n    let mut slots: [ref string] = [ref fallback, ref fallback]\n    match Array.try_as_fixed_mut (ref mut slots) with\n    | Some (dst: ref mut [ref string; 2]) -> Array.write 1 (ref text) (ref mut dst)\n    | None -> ()\n    let moved = text\n    slots[1].length + moved.length\n",
+            "def f :: own i64 -> i64\nfn f n =\n    let text = str n\n    let fallback = str 0\n    let mut slots: [ref string] = [ref fallback, ref fallback]\n    match Array.try_as_fixed_mut (ref mut slots) with\n    | Some (dst: ref mut [ref string; 2]) -> Array.write 1 (ref text) (ref mut dst)\n    | None -> ()\n    let moved = text\n    slots[1].length + moved.length\n",
             "E1014",
             "borrow_conflict",
         ),

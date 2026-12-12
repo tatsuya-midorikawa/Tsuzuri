@@ -1,7 +1,7 @@
 let mut n = 0
 while n < 3 do
     n = n + 1
-do! IO.writeln $"n={n}"
+do! IO.puts $"n={n}"
 n
 
 // rule: CTL-033

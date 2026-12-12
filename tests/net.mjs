@@ -380,7 +380,7 @@ try {
     writeFileSync(join(connecting, "Main.tz"), `def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref "127.0.0.1:9"))
     let! connected = Net.connect address Maybe.None
-    do! IO.writeln (Result.is_ok (ref connected))
+    do! IO.puts (Result.is_ok (ref connected))
     0
 `);
     for (const optimization of optimizations) {
@@ -768,7 +768,7 @@ def main :: unit -> i32 = \\() ->
         match Channel.recv done with
         | Maybe.Some n -> sum = sum + n
         | Maybe.None -> ()
-    do! IO.writeln $"keepalive-bytes: {sum}"
+    do! IO.puts $"keepalive-bytes: {sum}"
     0
 `);
     // A failed run reports the build, the Ps and the netpoller, how the program ended (a trap is the signal SIGILL or
@@ -800,7 +800,7 @@ def main :: unit -> i32 = \\() ->
             | Result.Ok s ->
                 let! _c = Net.close s
                 "connected"
-            | Result.Error err -> to_string (Net.error_kind err))
+            | Result.Error err -> str (Net.error_kind err))
     }
     let refused_kind = Maybe.get (Channel.recv refused_ch)
     assert (refused_kind == "ConnectionRefused")
@@ -832,7 +832,7 @@ def main :: unit -> i32 = \\() ->
     assert (Maybe.get (Channel.recv udp_ch) == 9 && ureply_len == 9)
     let! uquiet = Net.recv_from ua 64 (Maybe.Some 25)
     match uquiet with
-    | Result.Error err -> assert (to_string (Net.error_kind err) == "TimedOut")
+    | Result.Error err -> assert (str (Net.error_kind err) == "TimedOut")
     | Result.Ok _ -> assert false
     let! _cu1 = Net.close_udp ua
     let! _cu2 = Net.close_udp ub
@@ -896,7 +896,7 @@ def main :: unit -> i32 = \\() ->
         let! _cc = Net.close cl_peers[i]
     assert (closed_ok == 16)
     let! _cl = Net.close_listener listener
-    do! IO.writeln "pr21-matrix-ok"
+    do! IO.puts "pr21-matrix-ok"
     0
 `);
     const netpollModes = process.platform === "linux" ? [{}, { TSUZURI_NETPOLL: "epoll" }] : [{}];
@@ -939,7 +939,7 @@ def main :: unit -> i32 = \\() ->
         ended = ended + Maybe.get (Channel.recv closed)
     let! _cp = Net.close peer
     let! _cl = Net.close_listener listener
-    do! IO.writeln $"reads that the close ended: {ended}"
+    do! IO.puts $"reads that the close ended: {ended}"
     0
 `);
     for (const optimization of optimizations) {
@@ -1007,7 +1007,7 @@ def main :: unit -> i32 = \\() ->
         let! _closed_peer = Net.close peer
     let! _closed_file = File.close file
     let! _closed_listener = Net.close_listener listener
-    do! IO.writeln $"calls that a close of their stream ended: {total}"
+    do! IO.puts $"calls that a close of their stream ended: {total}"
     0
 `);
     for (const optimization of optimizations) {
@@ -1302,7 +1302,7 @@ def main :: unit -> i32 = \\() ->
     | Result.Error e -> assert (Net.error_kind e == Net.ConnectionRefused)
     | Result.Ok _ -> assert false
     let! _ = File.rm $"{args[0]}"
-    do! IO.writeln "e23-portable-ok"
+    do! IO.puts "e23-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1613,7 +1613,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = Net.close_unix_listener ul
     let! _ = File.rm $"{args[0]}/e26.sock"
     let! _ = File.close file
-    do! IO.writeln "e26-portable-ok"
+    do! IO.puts "e26-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1803,7 +1803,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = Net.close client2
     let! _ = Net.close server2
     let! _ = Net.close_listener l_ctx
-    do! IO.writeln "e25-portable-ok"
+    do! IO.puts "e25-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1845,7 +1845,7 @@ def main :: Array<string> -> i32 = \\args ->
         | Os.InvalidInput -> ()
         | _ -> assert false
     | Result.Ok _ -> assert false
-    do! IO.writeln "pr11-chunks-ok"
+    do! IO.puts "pr11-chunks-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1868,7 +1868,7 @@ def main :: Array<string> -> i32 = \\args ->
     const e24NetDir = join(root, "e24-net-bufio");
     mkdirSync(e24NetDir, { recursive: true });
     writeFileSync(join(e24NetDir, "Main.tz"), `def main :: unit -> i32 = \\() ->
-    let! addr_line = IO.readln ()
+    let! addr_line = IO.gets ()
     let addr_text = Maybe.get addr_line
     let addr = Maybe.get (Net.parse_address (ref addr_text))
     let! connected = Net.connect addr (Maybe.Some 5000)
@@ -1927,7 +1927,7 @@ def main :: Array<string> -> i32 = \\args ->
     assert (exact4 == [1ubyte, 2ubyte, 3ubyte, 4ubyte])
     assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == false)
     let! _ = Net.close raw_stream
-    do! IO.writeln $"e24-net:{w_delta.allocs}:{w_delta.bytes}"
+    do! IO.puts $"e24-net:{w_delta.allocs}:{w_delta.bytes}"
     0
 `);
     for (const optimization of optimizations) {
@@ -1980,7 +1980,7 @@ def main :: Array<string> -> i32 = \\args ->
     const g93Dir = join(root, "g93-timeout");
     mkdirSync(g93Dir, { recursive: true });
     writeFileSync(join(g93Dir, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
-    do! IO.writeln "g93-fail-stdout"
+    do! IO.puts "g93-fail-stdout"
     Debug.print (ref "g93-fail-stderr")
     1
 `);

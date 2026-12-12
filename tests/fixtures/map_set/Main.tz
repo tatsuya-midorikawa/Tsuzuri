@@ -21,7 +21,7 @@ fn map_replace_drop count =
     let mut map: Map<string, string> = Map.empty()
     let mut index = 0
     while index < count do
-        map = Map.insert (to_string (index % 9)) (to_string index) map
+        map = Map.insert (str (index % 9)) (str index) map
         index = index + 1
     Map.fold (\total key value -> total + key.length + value.length) 0 (ref map)
 

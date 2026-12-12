@@ -173,7 +173,7 @@ fn implicit_borrows = {
     assert (apply length text == 2);
     assert ((text |> length) == 2);
     assert (Utf8String.len bytes == 4);
-    let copied = clone_string text;
+    let copied = strdup text;
     assert (copied == text);
     let mut number = 1;
     let reference = ref mut number;

@@ -1711,7 +1711,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .get(&place.root)
                         .map(|(local, _)| &local.ty);
                     let copy = match ty {
-                        Some(Type::String) => format!(" (clone_string ref {name})"),
+                        Some(Type::String) => format!(" (strdup ref {name})"),
                         Some(Type::Utf8String) => format!(" (Utf8String.clone ref {name})"),
                         _ => String::new(),
                     };

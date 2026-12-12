@@ -1464,7 +1464,7 @@ fn brief_cards_reuse_unchanged_dependency_cards_and_update_incident_edges() {
     .unwrap();
     std::fs::write(
         app.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"a\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"a\"\n    0\n",
     )
     .unwrap();
 
@@ -1497,7 +1497,7 @@ fn brief_cards_reuse_unchanged_dependency_cards_and_update_incident_edges() {
     // Edit `Main.tz` to call `Sdk::Target.ping`, leaving `Sdk::Keep` untouched.
     std::fs::write(
         app.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (Sdk::Target.ping 3))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Target.ping 3))\n    0\n",
     )
     .unwrap();
     build_into(&reused_dir);

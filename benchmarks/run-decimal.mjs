@@ -66,7 +66,7 @@ export def tz_d64_format_parse :: i64 -> i64 = \\n ->
     let mut ok_sum = 0i64
     for i in 0 ..< n do
         let v = (((i % 50000) + 1) as d64) * 0.01d64
-        let s = to_string v
+        let s = str v
         let parsed: Maybe<d64> = Parse.parse (ref s)
         let back = Maybe.or 0.00d64 parsed
         ok_sum = ok_sum + ((back * 100.00d64) as i64)

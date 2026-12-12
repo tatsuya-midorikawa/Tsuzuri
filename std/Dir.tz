@@ -20,8 +20,8 @@ private def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operati
 /// ```tsuzuri
 /// let! listed = Dir.ls "."
 /// match listed with
-/// | Result.Ok names -> IO.writeln (String.join ", " names)
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok names -> IO.puts (String.join ", " names)
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def ls :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() -> list_with (ref path)) (IO.pure ())
 
@@ -30,8 +30,8 @@ def ls :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() ->
 /// ```tsuzuri
 /// let! created = Dir.make "build"
 /// match created with
-/// | Result.Ok _ -> IO.writeln "created"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "created"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def make :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 2i32 (ref path)) (IO.pure ())
 
@@ -40,8 +40,8 @@ def make :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> c
 /// ```tsuzuri
 /// let! removed = Dir.rm "build"
 /// match removed with
-/// | Result.Ok _ -> IO.writeln "removed"
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok _ -> IO.puts "removed"
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 3i32 (ref path)) (IO.pure ())
 
@@ -84,8 +84,8 @@ private def rec visit :: ref string -> ref string -> own Vec<string> -> Result<V
 /// ```tsuzuri
 /// let! found = Dir.walk "src"
 /// match found with
-/// | Result.Ok paths -> IO.writeln (to_string paths.length + " entries")
-/// | Result.Error error -> IO.writeln (Os.message error)
+/// | Result.Ok paths -> IO.puts (str paths.length + " entries")
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 def walk :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() ->
     let empty = ""

@@ -59,7 +59,7 @@ def tcp_with_timeout :: own Maybe<i64> -> own Net.TcpStream -> TcpTimeout = \tim
 /// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
 /// # let stream = Result.get connected
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 1000) stream
-/// IO.writeln (Net.address_text (Net.peer_addr (BufIo.tcp_stream timed)))
+/// IO.puts (Net.address_text (Net.peer_addr (BufIo.tcp_stream timed)))
 /// ```
 def tcp_stream :: own TcpTimeout -> Net.TcpStream = \wrapped -> wrapped.stream
 
@@ -69,7 +69,7 @@ def tcp_stream :: own TcpTimeout -> Net.TcpStream = \wrapped -> wrapped.stream
 /// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
 /// # let stream = Result.get connected
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 1500) stream
-/// IO.writeln (to_string (Maybe.or 0 (BufIo.tcp_timeout timed)))
+/// IO.puts (str (Maybe.or 0 (BufIo.tcp_timeout timed)))
 /// ```
 def tcp_timeout :: own TcpTimeout -> Maybe<i64> = \wrapped -> wrapped.timeout
 

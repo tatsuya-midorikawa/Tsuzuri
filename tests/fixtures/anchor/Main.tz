@@ -79,18 +79,18 @@ fn busy_matrix =
         | Result.Ok v -> v
         | Result.Error _ -> 0
     let u_in_r = match Anchor.read (\(_s: ref string) ->
-        let suffix = clone_string (ref extra1)
+        let suffix = strdup (ref extra1)
         match Anchor.update (\old -> old + suffix) tok with
         | Result.Error Anchor.Busy -> 2
         | _ -> 0) tok with
         | Result.Ok v -> v
         | Result.Error _ -> 0
     let _upd = Anchor.update (\(old: string) ->
-        let cap1 = clone_string (ref extra2)
+        let cap1 = strdup (ref extra2)
         let c3 = match Anchor.read (\s -> String.len s + String.len (ref cap1)) tok with
             | Result.Error Anchor.Busy -> 3
             | _ -> 0
-        let cap2 = clone_string (ref extra2)
+        let cap2 = strdup (ref extra2)
         let c4 = match Anchor.update (\x -> x + cap2) tok with
             | Result.Error Anchor.Busy -> 4
             | _ -> 0
@@ -167,7 +167,7 @@ fn forged =
     // All anchors are now gone (table epoch resets on next create).
     let fresh = Anchor.create 30i64
     let c4 = is_stale keep_tok
-    let text_ok = if to_string Anchor.Stale == "stale anchor token" then 1 else 0
+    let text_ok = if str Anchor.Stale == "stale anchor token" then 1 else 0
     Owned.drop fresh
     c0 + c1 + c2 + c3 + c4 + text_ok * 10
 
@@ -178,7 +178,7 @@ fn wrong_type =
     let bad = match Anchor.read (\s -> String.len s) tok with
         | Result.Error Anchor.WrongType -> 1
         | _ -> 0
-    let shown = if to_string Anchor.WrongType == "anchor token has a different value type" then 10 else 0
+    let shown = if str Anchor.WrongType == "anchor token has a different value type" then 10 else 0
     bad + shown
 
 export def many :: i64

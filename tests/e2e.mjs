@@ -586,7 +586,7 @@ export fn module_result() -> f64 {
   let Point = Callback { distance: functions[0] };
   let left: Left.Value = Left.Value { x: 20 };
   let right = Right.Value { x: 16 };
-  apply(Point.distance, p) + to_float(Left.value(left) + Right.value(right))
+  apply(Point.distance, p) + flt(Left.value(left) + Right.value(right))
 }
 export fn module_tail() -> i64 { Loop.sum(1_000_000, [0, 1]) }
 export fn module_pipe() -> i64 { Loop.down(1_000_000) }
@@ -845,7 +845,7 @@ try {
   // normalized (a short name or another letter case), so the file system compares the two there.
   const located = join(temporary, "located");
   mkdirSync(located);
-  writeFileSync(join(located, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let! path = Env.exe ()\n    do! IO.writeln (match path with\n        | Result.Ok text -> text\n        | Result.Error error -> Os.message (ref error))\n    0\n");
+  writeFileSync(join(located, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let! path = Env.exe ()\n    do! IO.puts (match path with\n        | Result.Ok text -> text\n        | Result.Error error -> Os.message (ref error))\n    0\n");
   const locatedProgram = join(located, process.platform === "win32" ? "located.exe" : "located");
   cli(["build", located, "-O0", "-o", locatedProgram]);
   const reported = execute(locatedProgram, []).stdout.replace(/\r?\n$/, "");

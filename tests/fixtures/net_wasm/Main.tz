@@ -496,7 +496,7 @@ fn os_kind_text kind =
 
 /// "<Net.ErrorKind> <Os.ErrorKind> <system code>": the text of a failure in the lines of `udp_lines`.
 def failure_text :: own Os.Error -> string
-fn failure_text error = to_string (Net.error_kind error) + " " + os_kind_text error.kind + " " + to_string error.code
+fn failure_text error = str (Net.error_kind error) + " " + os_kind_text error.kind + " " + str error.code
 
 def unit_text :: own Result<unit, Os.Error> -> string
 fn unit_text result =
@@ -507,7 +507,7 @@ fn unit_text result =
 def udp_text :: own Result<([ubyte] * Net.Address), Os.Error> -> string
 fn udp_text result =
 	match result with
-	| Result.Ok (bytes, _) -> "datagram:" + to_string bytes.length
+	| Result.Ok (bytes, _) -> "datagram:" + str bytes.length
 	| Result.Error error -> failure_text error
 
 /// A datagram to a port that nobody listens on is no failure of the receive that follows it (Windows would report the ICMP
@@ -552,7 +552,7 @@ fn udp_lines _seed =
 		let! c = Net.close_udp sender
 		let truncated = udp_text cut + " then " + udp_text after + " then " + udp_text blank
 		let closed = unit_text a + " " + unit_text b + " " + unit_text c
-		"exchange: " + to_string exchange + " " + to_string (ok_value (ref sent)) + "\nquiet: " + udp_text quiet + "\nvanished: " + vanished + "\ntruncated: " + truncated + "\nclosed: " + closed
+		"exchange: " + str exchange + " " + str (ok_value (ref sent)) + "\nquiet: " + udp_text quiet + "\nvanished: " + vanished + "\ntruncated: " + truncated + "\nclosed: " + closed
 	| _ -> "no sockets"
 
 /// A connection that its peer reset before the program accepted it still has the peer's address. The program listens twice and
