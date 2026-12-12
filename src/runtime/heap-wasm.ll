@@ -6,6 +6,9 @@
 @tz.heap.fast = internal global [32 x i32] zeroinitializer
 @tz.heap.fastmask = internal global i32 0
 @tz.heap.largest = internal global i32 0
+@tz.slab.partial = internal global [4 x i32] zeroinitializer
+@tz.slab.dir = internal global [256 x i32] zeroinitializer
+@tz.slab.counts = internal global [256 x i32] zeroinitializer
 declare i32 @llvm.wasm.memory.size.i32(i32)
 declare i32 @llvm.wasm.memory.grow.i32(i32, i32)
 declare i32 @llvm.cttz.i32(i32, i1)
@@ -471,12 +474,381 @@ refused:
   ret ptr null
 }
 
-define internal ptr @tz.alloc(i64 %size) nounwind {
+define internal i1 @tz.slab.is(i32 %addr) nounwind {
+entry:
+  %l1 = lshr i32 %addr, 24
+  %dirp = getelementptr [256 x i32], ptr @tz.slab.dir, i32 0, i32 %l1
+  %leaf = load i32, ptr %dirp
+  %has_leaf = icmp ne i32 %leaf, 0
+  br i1 %has_leaf, label %probe, label %no
+probe:
+  %chunk = lshr i32 %addr, 12
+  %bit_idx = and i32 %chunk, 4095
+  %word_idx = lshr i32 %bit_idx, 5
+  %bit_pos = and i32 %bit_idx, 31
+  %leafp = inttoptr i32 %leaf to ptr
+  %wordp = getelementptr i32, ptr %leafp, i32 %word_idx
+  %word = load i32, ptr %wordp
+  %shifted = lshr i32 %word, %bit_pos
+  %bit = trunc i32 %shifted to i1
+  ret i1 %bit
+no:
+  ret i1 false
+}
+
+define internal i32 @tz.slab.lead(i32 %block) nounwind {
+entry:
+  %rem = and i32 %block, 4095
+  %aligned = icmp eq i32 %rem, 0
+  %pad = sub i32 4096, %rem
+  %tiny = icmp eq i32 %pad, 16
+  %adjusted = select i1 %tiny, i32 4112, i32 %pad
+  %lead = select i1 %aligned, i32 0, i32 %adjusted
+  ret i32 %lead
+}
+
+define internal i32 @tz.slab.alloc_page() noinline nounwind {
+entry:
+  %seen = load i32, ptr @tz.heap.largest
+  %faded = lshr i32 %seen, 6
+  %fading = sub i32 %seen, %faded
+  %bigger = icmp ugt i32 4096, %fading
+  %largest = select i1 %bigger, i32 4096, i32 %fading
+  store i32 %largest, ptr @tz.heap.largest
+  br label %restart
+restart:
+  %flushed = phi i1 [ false, %entry ], [ true, %flushing ]
+  %head = load i32, ptr @tz.heap.free
+  br label %search
+search:
+  %block = phi i32 [ %head, %restart ], [ %next, %advance ]
+  %held = phi i32 [ 0, %restart ], [ %heldnext, %advance ]
+  %empty = icmp eq i32 %block, 0
+  br i1 %empty, label %miss, label %inspect
+inspect:
+  %p = inttoptr i32 %block to ptr
+  %flags = load i32, ptr %p
+  %capacity = and i32 %flags, -16
+  %nextp = getelementptr i8, ptr %p, i32 4
+  %next = load i32, ptr %nextp
+  %lead = call i32 @tz.slab.lead(i32 %block)
+  %needed = add i32 %lead, 4096
+  %enough = icmp uge i32 %capacity, %needed
+  br i1 %enough, label %candidate, label %advance
+advance:
+  %heldnext = phi i32 [ %held, %inspect ], [ %heldsel, %hold ]
+  br label %search
+candidate:
+  %rest = sub i32 %capacity, %needed
+  %restlarge = icmp uge i32 %rest, 65536
+  %quarter = lshr i32 %rest, 2
+  %wasteful = icmp uge i32 %quarter, %needed
+  %cut = and i1 %restlarge, %wasteful
+  %midpoint = lshr i32 %capacity, 1
+  %plausible = icmp ule i32 %midpoint, %largest
+  %keep = and i1 %cut, %plausible
+  br i1 %keep, label %hold, label %reuse
+hold:
+  %unheld = icmp eq i32 %held, 0
+  %heldsel = select i1 %unheld, i32 %block, i32 %held
+  br label %advance
+miss:
+  %passed = icmp ne i32 %held, 0
+  br i1 %passed, label %prefertop, label %nofit
+nofit:
+  br i1 %flushed, label %bump, label %check_flush
+check_flush:
+  %pending = load i32, ptr @tz.heap.fastmask
+  %stocked = icmp ne i32 %pending, 0
+  br i1 %stocked, label %flushing, label %bump
+flushing:
+  call void @tz.heap.flush()
+  br label %restart
+prefertop:
+  %topbegin = load i32, ptr @tz.heap.end
+  %toplead = call i32 @tz.slab.lead(i32 %topbegin)
+  %topneeded = add i32 %toplead, 4096
+  %topgrown = call i1 @tz.heap.extend(i32 %topbegin, i32 %topneeded)
+  br i1 %topgrown, label %from_top_pref, label %reuseheld
+from_top_pref:
+  %topend = add i32 %topbegin, %topneeded
+  store i32 %topend, ptr @tz.heap.end
+  br label %init_top
+bump:
+  %begin = load i32, ptr @tz.heap.end
+  %blead = call i32 @tz.slab.lead(i32 %begin)
+  %bneeded = add i32 %blead, 4096
+  %grown = call i1 @tz.heap.extend(i32 %begin, i32 %bneeded)
+  br i1 %grown, label %from_bump, label %refused
+from_bump:
+  %end = add i32 %begin, %bneeded
+  store i32 %end, ptr @tz.heap.end
+  br label %init_top
+init_top:
+  %tbase = phi i32 [ %topbegin, %from_top_pref ], [ %begin, %from_bump ]
+  %tlead = phi i32 [ %toplead, %from_top_pref ], [ %blead, %from_bump ]
+  %tpage = add i32 %tbase, %tlead
+  %tpagep = inttoptr i32 %tpage to ptr
+  store i32 4096, ptr %tpagep
+  %has_tlead = icmp ne i32 %tlead, 0
+  br i1 %has_tlead, label %split_top, label %register
+split_top:
+  %tbasep = inttoptr i32 %tbase to ptr
+  store i32 %tlead, ptr %tbasep
+  call void @tz.heap.release(i32 %tbase)
+  br label %register
+reuse:
+  br label %carve_chosen
+reuseheld:
+  %hlead = call i32 @tz.slab.lead(i32 %held)
+  %hneeded = add i32 %hlead, 4096
+  br label %carve_chosen
+carve_chosen:
+  %cblock = phi i32 [ %block, %reuse ], [ %held, %reuseheld ]
+  %clead = phi i32 [ %lead, %reuse ], [ %hlead, %reuseheld ]
+  %cneeded = phi i32 [ %needed, %reuse ], [ %hneeded, %reuseheld ]
+  %taken = call i32 @tz.heap.carve(i32 %cblock, i32 %cneeded)
+  %takenp = inttoptr i32 %taken to ptr
+  %tflags = load i32, ptr %takenp
+  %tactual = and i32 %tflags, -16
+  %cpage = add i32 %taken, %clead
+  %has_clead = icmp ne i32 %clead, 0
+  br i1 %has_clead, label %split_carved, label %register
+split_carved:
+  %cslab_cap = sub i32 %tactual, %clead
+  %cpagep = inttoptr i32 %cpage to ptr
+  store i32 %cslab_cap, ptr %cpagep
+  store i32 %clead, ptr %takenp
+  call void @tz.heap.release(i32 %taken)
+  br label %register
+register:
+  %page = phi i32 [ %tpage, %init_top ], [ %tpage, %split_top ], [ %cpage, %carve_chosen ], [ %cpage, %split_carved ]
+  %l1 = lshr i32 %page, 24
+  %dirp = getelementptr [256 x i32], ptr @tz.slab.dir, i32 0, i32 %l1
+  %existing_leaf = load i32, ptr %dirp
+  %has_leaf = icmp ne i32 %existing_leaf, 0
+  br i1 %has_leaf, label %set_bit, label %alloc_leaf
+alloc_leaf:
+  %fast_slot = getelementptr [32 x i32], ptr @tz.heap.fast, i32 0, i32 31
+  %fast_head = load i32, ptr %fast_slot
+  %fast_hit = icmp ne i32 %fast_head, 0
+  br i1 %fast_hit, label %pop_leaf, label %slow_leaf
+pop_leaf:
+  %fhp = inttoptr i32 %fast_head to ptr
+  %fpayload = getelementptr i8, ptr %fhp, i32 16
+  %fnext = load i32, ptr %fpayload
+  store i32 %fnext, ptr %fast_slot
+  br label %check_leaf
+slow_leaf:
+  %spayload = call ptr @tz.heap.alloc_slow(i32 528)
+  br label %check_leaf
+check_leaf:
+  %new_leafp = phi ptr [ %fpayload, %pop_leaf ], [ %spayload, %slow_leaf ]
+  %leaf_null = icmp eq ptr %new_leafp, null
+  br i1 %leaf_null, label %rollback_page, label %zero_leaf
+rollback_page:
+  call void @tz.heap.release(i32 %page)
+  ret i32 0
+zero_leaf:
+  br label %zero_loop
+zero_loop:
+  %zi = phi i32 [ 0, %zero_leaf ], [ %znext, %zero_body ]
+  %zdone = icmp eq i32 %zi, 128
+  br i1 %zdone, label %publish_leaf, label %zero_body
+zero_body:
+  %zwp = getelementptr i32, ptr %new_leafp, i32 %zi
+  store i32 0, ptr %zwp
+  %znext = add i32 %zi, 1
+  br label %zero_loop
+publish_leaf:
+  %new_leaf = ptrtoint ptr %new_leafp to i32
+  store i32 %new_leaf, ptr %dirp
+  br label %set_bit
+set_bit:
+  %leaf = phi i32 [ %existing_leaf, %register ], [ %new_leaf, %publish_leaf ]
+  %leafp = inttoptr i32 %leaf to ptr
+  %chunk = lshr i32 %page, 12
+  %bit_idx = and i32 %chunk, 4095
+  %word_idx = lshr i32 %bit_idx, 5
+  %bit_pos = and i32 %bit_idx, 31
+  %mask = shl i32 1, %bit_pos
+  %wordp = getelementptr i32, ptr %leafp, i32 %word_idx
+  %old_word = load i32, ptr %wordp
+  %new_word = or i32 %old_word, %mask
+  store i32 %new_word, ptr %wordp
+  %cntp = getelementptr [256 x i32], ptr @tz.slab.counts, i32 0, i32 %l1
+  %cnt = load i32, ptr %cntp
+  %ncnt = add i32 %cnt, 1
+  store i32 %ncnt, ptr %cntp
+  ret i32 %page
+refused:
+  ret i32 0
+}
+
+define internal ptr @tz.slab.alloc(i32 %cls) nounwind {
+entry:
+  %slotp = getelementptr [4 x i32], ptr @tz.slab.partial, i32 0, i32 %cls
+  %page = load i32, ptr %slotp
+  %has_page = icmp ne i32 %page, 0
+  br i1 %has_page, label %from_partial, label %new_slab
+from_partial:
+  %pagep = inttoptr i32 %page to ptr
+  %fheadp = getelementptr i8, ptr %pagep, i32 32
+  %fhead = load i32, ptr %fheadp
+  %has_free = icmp ne i32 %fhead, 0
+  br i1 %has_free, label %pop_free, label %bump_slot
+pop_free:
+  %itemp = inttoptr i32 %fhead to ptr
+  %next_free = load i32, ptr %itemp
+  store i32 %next_free, ptr %fheadp
+  %bumpp0 = getelementptr i8, ptr %pagep, i32 28
+  %bump0 = load i32, ptr %bumpp0
+  br label %took_slot
+bump_slot:
+  %bumpp1 = getelementptr i8, ptr %pagep, i32 28
+  %bump1 = load i32, ptr %bumpp1
+  %csizep = getelementptr i8, ptr %pagep, i32 16
+  %csize = load i32, ptr %csizep
+  %next_bump = add i32 %bump1, %csize
+  store i32 %next_bump, ptr %bumpp1
+  %bumped = getelementptr i8, ptr %pagep, i32 %bump1
+  br label %took_slot
+took_slot:
+  %result = phi ptr [ %itemp, %pop_free ], [ %bumped, %bump_slot ]
+  %rem_free = phi i32 [ %next_free, %pop_free ], [ 0, %bump_slot ]
+  %bump_after = phi i32 [ %bump0, %pop_free ], [ %next_bump, %bump_slot ]
+  %inusep = getelementptr i8, ptr %pagep, i32 24
+  %inuse = load i32, ptr %inusep
+  %inuse_next = add i32 %inuse, 1
+  store i32 %inuse_next, ptr %inusep
+  %no_free = icmp eq i32 %rem_free, 0
+  %at_end = icmp eq i32 %bump_after, 4096
+  %full = and i1 %no_free, %at_end
+  br i1 %full, label %unlink_full, label %done
+unlink_full:
+  %next_slabp = getelementptr i8, ptr %pagep, i32 40
+  %next_slab = load i32, ptr %next_slabp
+  store i32 %next_slab, ptr %slotp
+  store i32 0, ptr %next_slabp
+  %prev_slabp = getelementptr i8, ptr %pagep, i32 48
+  store i32 0, ptr %prev_slabp
+  %has_next_slab = icmp ne i32 %next_slab, 0
+  br i1 %has_next_slab, label %fix_next_prev, label %done
+fix_next_prev:
+  %nslabp = inttoptr i32 %next_slab to ptr
+  %nprevp = getelementptr i8, ptr %nslabp, i32 48
+  store i32 0, ptr %nprevp
+  br label %done
+new_slab:
+  %fresh = call i32 @tz.slab.alloc_page()
+  %missing = icmp eq i32 %fresh, 0
+  br i1 %missing, label %none, label %init_slab
+init_slab:
+  %freshp = inttoptr i32 %fresh to ptr
+  %cls1 = add i32 %cls, 1
+  %fcsize = shl i32 %cls1, 4
+  %fcsizep = getelementptr i8, ptr %freshp, i32 16
+  store i32 %fcsize, ptr %fcsizep
+  %fclsp = getelementptr i8, ptr %freshp, i32 20
+  store i32 %cls, ptr %fclsp
+  %finusep = getelementptr i8, ptr %freshp, i32 24
+  store i32 1, ptr %finusep
+  %fbump = add i32 64, %fcsize
+  %fbumpp = getelementptr i8, ptr %freshp, i32 28
+  store i32 %fbump, ptr %fbumpp
+  %ffreep = getelementptr i8, ptr %freshp, i32 32
+  store i32 0, ptr %ffreep
+  %fnextp = getelementptr i8, ptr %freshp, i32 40
+  store i32 0, ptr %fnextp
+  %fprevp = getelementptr i8, ptr %freshp, i32 48
+  store i32 0, ptr %fprevp
+  store i32 %fresh, ptr %slotp
+  %first_slot = getelementptr i8, ptr %freshp, i32 64
+  ret ptr %first_slot
+done:
+  ret ptr %result
+none:
+  ret ptr null
+}
+
+define internal void @tz.slab.release_empty(i32 %page) noinline nounwind {
+entry:
+  %pagep = inttoptr i32 %page to ptr
+  %clsp = getelementptr i8, ptr %pagep, i32 20
+  %cls = load i32, ptr %clsp
+  %nextp = getelementptr i8, ptr %pagep, i32 40
+  %next = load i32, ptr %nextp
+  %prevp = getelementptr i8, ptr %pagep, i32 48
+  %prev = load i32, ptr %prevp
+  %has_prev = icmp ne i32 %prev, 0
+  br i1 %has_prev, label %unlink_prev, label %unlink_head
+unlink_prev:
+  %prev_pagep = inttoptr i32 %prev to ptr
+  %prev_nextp = getelementptr i8, ptr %prev_pagep, i32 40
+  store i32 %next, ptr %prev_nextp
+  br label %unlink_next
+unlink_head:
+  %headp = getelementptr [4 x i32], ptr @tz.slab.partial, i32 0, i32 %cls
+  store i32 %next, ptr %headp
+  br label %unlink_next
+unlink_next:
+  %has_next = icmp ne i32 %next, 0
+  br i1 %has_next, label %fix_next, label %clear_bit
+fix_next:
+  %next_pagep = inttoptr i32 %next to ptr
+  %next_prevp = getelementptr i8, ptr %next_pagep, i32 48
+  store i32 %prev, ptr %next_prevp
+  br label %clear_bit
+clear_bit:
+  %l1 = lshr i32 %page, 24
+  %dirp = getelementptr [256 x i32], ptr @tz.slab.dir, i32 0, i32 %l1
+  %leaf = load i32, ptr %dirp
+  %leafp = inttoptr i32 %leaf to ptr
+  %chunk = lshr i32 %page, 12
+  %bit_idx = and i32 %chunk, 4095
+  %word_idx = lshr i32 %bit_idx, 5
+  %bit_pos = and i32 %bit_idx, 31
+  %bit = shl i32 1, %bit_pos
+  %inv = xor i32 %bit, -1
+  %wordp = getelementptr i32, ptr %leafp, i32 %word_idx
+  %old_word = load i32, ptr %wordp
+  %new_word = and i32 %old_word, %inv
+  store i32 %new_word, ptr %wordp
+  call void @tz.heap.release(i32 %page)
+  %cntp = getelementptr [256 x i32], ptr @tz.slab.counts, i32 0, i32 %l1
+  %cnt = load i32, ptr %cntp
+  %ncnt = sub i32 %cnt, 1
+  store i32 %ncnt, ptr %cntp
+  %no_slabs = icmp eq i32 %ncnt, 0
+  br i1 %no_slabs, label %free_leaf, label %exit
+free_leaf:
+  store i32 0, ptr %dirp
+  %leaf_hdr = sub i32 %leaf, 16
+  call void @tz.heap.release(i32 %leaf_hdr)
+  br label %exit
+exit:
+  ret void
+}
+
+define internal noalias ptr @tz.alloc(i64 %size) nounwind {
 entry:
   %fits = icmp ule i64 %size, 16777184
   br i1 %fits, label %start, label %fail
 start:
   %small = trunc i64 %size to i32
+  %slab_eligible = icmp ule i32 %small, 64
+  br i1 %slab_eligible, label %try_slab, label %block_alloc
+try_slab:
+  %nz = icmp ne i32 %small, 0
+  %dec = sext i1 %nz to i32
+  %adj = add i32 %small, %dec
+  %scls = lshr i32 %adj, 4
+  %sptr = call ptr @tz.slab.alloc(i32 %scls)
+  %shit = icmp ne ptr %sptr, null
+  br i1 %shit, label %slab_done, label %block_alloc
+slab_done:
+  ret ptr %sptr
+block_alloc:
   %rounded = add i32 %small, 31
   %masked = and i32 %rounded, -16
   %short = icmp ult i32 %masked, 32
@@ -512,6 +884,50 @@ entry:
   %null = icmp eq ptr %pointer, null
   br i1 %null, label %exit, label %start
 start:
+  %addr = ptrtoint ptr %pointer to i32
+  %isslab = call i1 @tz.slab.is(i32 %addr)
+  br i1 %isslab, label %slab_free, label %block_free
+slab_free:
+  %spage = and i32 %addr, -4096
+  %spagep = inttoptr i32 %spage to ptr
+  %inusep = getelementptr i8, ptr %spagep, i32 24
+  %inuse = load i32, ptr %inusep
+  %next_inuse = sub i32 %inuse, 1
+  %emptied = icmp eq i32 %next_inuse, 0
+  br i1 %emptied, label %slab_empty, label %slab_push
+slab_empty:
+  call void @tz.slab.release_empty(i32 %spage)
+  br label %exit
+slab_push:
+  store i32 %next_inuse, ptr %inusep
+  %fheadp = getelementptr i8, ptr %spagep, i32 32
+  %fhead = load i32, ptr %fheadp
+  %bumpp = getelementptr i8, ptr %spagep, i32 28
+  %bump = load i32, ptr %bumpp
+  %no_free = icmp eq i32 %fhead, 0
+  %at_end = icmp eq i32 %bump, 4096
+  %was_full = and i1 %no_free, %at_end
+  store i32 %fhead, ptr %pointer
+  store i32 %addr, ptr %fheadp
+  br i1 %was_full, label %relink_partial, label %exit
+relink_partial:
+  %sclsp = getelementptr i8, ptr %spagep, i32 20
+  %scls = load i32, ptr %sclsp
+  %sheadp = getelementptr [4 x i32], ptr @tz.slab.partial, i32 0, i32 %scls
+  %old_head = load i32, ptr %sheadp
+  %snextp = getelementptr i8, ptr %spagep, i32 40
+  store i32 %old_head, ptr %snextp
+  %sprevp = getelementptr i8, ptr %spagep, i32 48
+  store i32 0, ptr %sprevp
+  store i32 %spage, ptr %sheadp
+  %had_head = icmp ne i32 %old_head, 0
+  br i1 %had_head, label %fix_old_head, label %exit
+fix_old_head:
+  %ohp = inttoptr i32 %old_head to ptr
+  %ohprevp = getelementptr i8, ptr %ohp, i32 48
+  store i32 %spage, ptr %ohprevp
+  br label %exit
+block_free:
   %header = getelementptr i8, ptr %pointer, i32 -16
   %flags = load i32, ptr %header
   %size = and i32 %flags, -16
@@ -558,12 +974,31 @@ allocate:
   %fresh = call ptr @tz.alloc(i64 %new_size)
   ret ptr %fresh
 inspect:
+  %payload = ptrtoint ptr %old to i32
+  %isslab = call i1 @tz.slab.is(i32 %payload)
+  br i1 %isslab, label %slab_inspect, label %block_inspect
+slab_inspect:
+  %spage = and i32 %payload, -4096
+  %spagep = inttoptr i32 %spage to ptr
+  %scsizep = getelementptr i8, ptr %spagep, i32 16
+  %scsize32 = load i32, ptr %scsizep
+  %scsize = zext i32 %scsize32 to i64
+  %sfits = icmp ule i64 %new_size, %scsize
+  br i1 %sfits, label %reused, label %slab_move
+slab_move:
+  %srepl = call ptr @tz.alloc(i64 %new_size)
+  %sbound = icmp ult i64 %old_size, %scsize
+  %scopy = select i1 %sbound, i64 %old_size, i64 %scsize
+  %scount = trunc i64 %scopy to i32
+  call void @llvm.memcpy.p0.p0.i32(ptr %srepl, ptr %old, i32 %scount, i1 false)
+  call void @tz.free(ptr %old)
+  ret ptr %srepl
+block_inspect:
   %small = trunc i64 %new_size to i32
   %rounded = add i32 %small, 31
   %masked = and i32 %rounded, -16
   %short = icmp ult i32 %masked, 32
   %needed = select i1 %short, i32 32, i32 %masked
-  %payload = ptrtoint ptr %old to i32
   %block = sub i32 %payload, 16
   %header = inttoptr i32 %block to ptr
   br label %reread

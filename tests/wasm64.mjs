@@ -200,6 +200,60 @@ try {
   const threads = execute(compiler, ["build", root, "--target", "wasm64", "--wasm-feature", "threads", "-o", join(directory, "threads.wasm")], false);
   assert.ok(threads.stderr.includes("error[E2000]: --wasm-feature threads requires wasm32 object or WASM output"), threads.stderr);
   console.log("WASM64: threads stay wasm32-only");
+
+  // PM20: 64-bit headerless 4 KiB slabs reduce 100k 16 B footprint by >= 40%, reuse freed slabs, and support slab <-> large realloc (including > 4 GiB).
+  const slabProj = join(directory, "slab64");
+  mkdirSync(slabProj, { recursive: true });
+  writeFileSync(
+    join(slabProj, "Main.tz"),
+    [
+      "union List16 = Nil | Cons of i64 * List16",
+      "",
+      "export def echo :: string -> i64 = \\s -> s.length",
+      "",
+      "export def churn :: i64 -> i64 = \\n ->",
+      "    let mut xs = Nil",
+      "    for i in 1i64 ..= n do",
+      "        xs = Cons (i, xs)",
+      "    let mut total = 0i64",
+      "    while (match ref xs with | Nil -> false | Cons _ -> true) do",
+      "        match xs with",
+      "        | Nil -> ()",
+      "        | Cons (v, rest) ->",
+      "            total = total + v",
+      "            xs = rest",
+      "    total",
+      "",
+      "export def grow_vec :: i64 -> i64 = \\n ->",
+      "    let mut v: Vec<i64> = Vec.with_capacity 1",
+      "    for i in 1i64 ..= n do",
+      "        v = Vec.push_owned i v",
+      "    let mut s = 0i64",
+      "    for i in 0i64 ..< Vec.length (ref v) do",
+      "        s = s + v[i]",
+      "    s",
+      "",
+    ].join("\n"),
+  );
+  for (const optimization of [0, 3]) {
+    const out = join(directory, `slab64-${optimization}.wasm`);
+    cli(["build", slabProj, "--target", "wasm64", `-O${optimization}`, "--wasm-stack-size", "64KiB", "--no-cache", "-o", out]);
+    const inst = new WebAssembly.Instance(load(out)).exports;
+    assert.equal(inst.tz_churn(100000n), 5000050000n);
+    const bytesAfterFirst = inst.memory.buffer.byteLength;
+    assert.ok(bytesAfterFirst <= 30 * 65536, `wasm64 O${optimization}: 100k 16 B objects took ${bytesAfterFirst} B (> 30 pages)`);
+    assert.equal(inst.tz_churn(100000n), 5000050000n);
+    assert.equal(inst.memory.buffer.byteLength, bytesAfterFirst, `wasm64 O${optimization}: freed slabs reused without growing memory`);
+    assert.equal(inst.tz_grow_vec(200n), 20100n, `wasm64 O${optimization}: slab -> large Vec realloc preserves elements`);
+
+    const highOut = join(directory, `slab64-high-${optimization}.wasm`);
+    cli(["build", slabProj, "--target", "wasm64", `-O${optimization}`, "--wasm-max-memory", "8GiB", "--no-cache", "-o", highOut]);
+    const highInst = new WebAssembly.Instance(load(highOut)).exports;
+    highInst.tsuzuri_alloc(BigInt(4 * GiB));
+    assert.equal(highInst.tz_churn(5000n), 12502500n);
+    assert.equal(highInst.tz_grow_vec(200n), 20100n);
+  }
+  console.log("WASM64: PM20 4 KiB headerless slabs reduce 100k 16 B footprint >= 40%, reuse slabs, and resize above 4 GiB");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
